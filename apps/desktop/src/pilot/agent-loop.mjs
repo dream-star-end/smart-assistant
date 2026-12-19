@@ -78,6 +78,53 @@ function desiredToggle(goal,name) {
   if (on!==off) return on
 }
 
+// A guide may attest an explicit UI state, not an arbitrary business result.
+// Each predicate names exactly which native property must be present and true/false.
+const stateChecks = [
+  [/^(开启|打开|启用|勾选|on|checked|enabled)$/i, 'checked', true, '已勾选'],
+  [/^(关闭|关掉|停用|未勾选|取消勾选|off|unchecked|disabled)$/i, 'checked', false, '未勾选'],
+  [/^(选中|selected)$/i, 'selected', true, '已选中'],
+  [/^(未选中|取消选中|unselected|notselected)$/i, 'selected', false, '未选中'],
+]
+const passiveClause = /^(?:请)?(?:(?:其他|其它|其余)(?:选项|设置)?|(?:如果|若)?(?:已经|已)(?:开启|关闭|勾选|选中)就)?(?:不要|别|无需|不用)(?:再)?(?:进行)?(?:任何)?(?:操作|点击|点|动|改动|更改)$/
+
+function guideProof(m,items,obs) {
+  let goal=m.goal
+  const controls=new Map()
+  for (const c of [...items].sort((a,b)=>b.name.length-a.name.length)) {
+    const found=obs.controls.filter(n=>n.name===c.name)
+    if (found.length!==1 || !sameNode(c,found[0]) || found[0].secure) return
+    if (m.initialStates.get(identityOf(obs.window.id,c))!==stateOf(c)) return
+    // Both the goal and exported labels exclude control characters. Replace
+    // up to four labels before parsing state words (also common in labels).
+    const ref=String.fromCharCode(controls.size+1)
+    controls.set(ref,c)
+    goal=goal.replaceAll(c.name,ref)
+  }
+
+  // Every requested state must be verified, including any omitted by the model.
+  // Never discard an unknown instruction merely because the first one matched.
+  const proofs=new Set()
+  for (const part of goal.split(/[，,。.!?！？；;]|然后|并且|且|并(?=开|关)|\b(?:then|and)\b/i)) {
+    const clause=part.replace(/\s+|[「」“”"]/g,'')
+    if (!clause || passiveClause.test(clause) || /^(donotclick|donothing)$/i.test(clause)) continue
+    const refs=clause.match(/[\x01-\x04]/g)
+    if (!refs) return
+    const state=clause.replace(/^(?:请)?(?:帮我)?(?:只需|只要|仅需|只)?(?:确认|核实|检查|核对|验证|查看|verify(?:that)?|confirm(?:that)?|check(?:that)?)?(?:一下)?/i,'')
+      .replace(/[\x01-\x04](?:(?:和|、|与|及)[\x01-\x04])*/,'')
+      .replace(/^(?:现在|当前)?(?:是否|为|均|都|is|are)?(?:已经|已)?/i,'').replace(/状态$/,'')
+    const predicate=stateChecks.find(([pattern])=>pattern.test(state))
+    if (!predicate) return
+    const [,key,value,status]=predicate
+    for (const ref of refs) {
+      const current=controls.get(ref)
+      if (current?.[key]!==value) return
+      proofs.add([current.scope,current.name,status].filter(Boolean).join(' · '))
+    }
+  }
+  return proofs.size ? [...proofs] : undefined
+}
+
 function finishedEvidence(m,items,windowId) {
   let primary=false
   for (const c of items) {
@@ -218,11 +265,14 @@ export async function runAgent({mission:m, signal:parent, read, decide, driver, 
         }
         if (op==='done') {
           if (m.pending) throw unknown()
-          if (!finishedEvidence(m,step.evidence,obs.window.id)) return pause('可见控件不足以证明目标已达成，请核对结果')
+          const proof=m.mode==='guide'
+            ? guideProof(m,step.evidence,obs)
+            : finishedEvidence(m,step.evidence,obs.window.id) && step.evidence.map(label)
+          if (!proof) return pause('可见控件不足以证明目标已达成，请核对结果')
           await checkpoint?.clear(m.task)
           check()
           m.verified=true
-          return status('done','界面核验：'+step.evidence.map(label).join('；'),{choices:[]})
+          return status('done','界面核验：'+proof.join('；'),{choices:[]})
         }
         if (op==='inspect') { obs=await inspect(obs); continue next }
         if (op==='wait') {

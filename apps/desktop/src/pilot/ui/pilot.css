@@ -31,7 +31,7 @@
   white-space: nowrap;
 }
 .summary strong { font-size: 12px; font-weight: 600; color: var(--text); }
-#phase, #target, #hotkey, .flow button, #shortcut {
+#phase, #target, #hotkey, #selected-model, .flow button, #shortcut {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -112,6 +112,14 @@
   scrollbar-width: thin;
   border-bottom: 1px solid var(--border);
   padding: 14px 16px 12px;
+}
+#models { margin-top:8px; gap:5px; }
+#models button { flex:1 1 auto; padding:5px 0; border-color:var(--border); }
+#models button[aria-pressed=true] { color:var(--accent); border-color:var(--accent); background:var(--accent-soft); font-weight:600; }
+#selected-model { flex-shrink:0; }
+@media (max-width: 380px) {
+  /* Keep the mode, recording meter and stop control clear on small displays. */
+  .summary:has(#phase:not(:empty)) #selected-model { display:none; }
 }
 #modes { background:var(--canvas); padding:3px; border-radius:10px; gap:3px; }
 #modes button { flex:1; font-size:13px; padding:6px 2px; }

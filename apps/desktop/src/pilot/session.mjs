@@ -78,14 +78,22 @@ export function createPilotSession({ driver, plan, update, paint, store, confirm
       passive = undefined
     }
   }
-  function stop(message = '已暂停') {
+  function stop(message = '已暂停', nextDecision) {
     interrupt(true)
     recording = undefined
     driver.stop()
-    if (mission?.pending) message = '已停止，末步可能已生效，请核对结果'
+    const unresolved = !!mission?.pending
+    if (unresolved) message = '已停止，末步可能已生效，请核对结果'
     if (mission) mission.question = false
+    if (nextDecision) {
+      // Don't transfer goals, prior receipts or local text to another model.
+      // Keep the encrypted checkpoint until unresolved input is checked.
+      mission = undefined
+      decide = nextDecision
+    }
     clearSelection()
     emit({ phase: 'paused', message, choices: [], canContinue:false, level: 0, transcript: '' })
+    return unresolved
   }
   async function refresh() {
     if (disposed || active || passive) return

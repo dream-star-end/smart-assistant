@@ -8,7 +8,7 @@ import { buildApplicationMenuTemplate, buildMoreMenuTemplate } from '../src/desk
 import { buildTrayMenuTemplate } from '../src/desktop-tray.mjs'
 import { pilotLimit } from '../src/pilot/limits.mjs'
 
-function fixture(t) {
+function fixture(t, overrides = {}) {
   const windows = [], hotkeys = new Map(), actions = []
   const monitor = { id: 1, bounds: { x: 0, y: 0, width: 1280, height: 800 } }
   monitor.workArea = monitor.bounds
@@ -46,7 +46,7 @@ function fixture(t) {
     BrowserWindow, ipcMain: new EventEmitter(), powerMonitor: new EventEmitter(),
     screen: Object.assign(new EventEmitter(), {
       getCursorScreenPoint: () => ({ x: 0, y: 0 }), getDisplayNearestPoint: () => monitor,
-      getAllDisplays: () => [monitor], getDisplayMatching: () => monitor, screenToDipPoint: p => p,
+      getAllDisplays: () => [monitor], getDisplayMatching: () => monitor, screenToDipPoint: p => p, dipToScreenPoint: p => p,
     }),
     globalShortcut: {
       register(key, fn) { hotkeys.set(key, fn); return true },
@@ -65,6 +65,7 @@ function fixture(t) {
       stop() {}, dispose() {},
     }),
     getRoot: () => 'test-fixture-no-workflows',
+    ...overrides,
   })
   t.after(() => pilot.dispose())
   const send = (window, ...args) => {
@@ -171,4 +172,109 @@ test('explicit agent mode bypasses local rules and cannot silently fall back whe
   send(bar,'send','点击设置')
   await tick()
   assert.equal(actions.length,1)
+})
+
+const helium = 'antigravity-gemini-helium'
+const astra = 'gpt-6.3-astra'
+const answer = op => ({
+  proposal: { message:'选择目标', steps:[op] },
+  usage: { input:1, output:1, reasoning:0, cached:0 },
+})
+async function waitFor(fn) {
+  for (let i=0; i<100 && !fn(); i++) await new Promise(r=>setTimeout(r,5))
+  assert.ok(fn(), 'expected Pilot event was not observed')
+}
+
+test('only valid trusted model changes take effect in agent modes; switching aborts the active lease and forgets the old task', async t => {
+  const requests=[]
+  let release
+  const {pilot,windows,send,actions,electron}=fixture(t, {
+    createDecision:({model})=>async(frame,signal)=>{
+      requests.push({model,frame,signal})
+      if (requests.length===1) return new Promise(r=>{ release=r })
+      return answer({op:'ask'})
+    },
+  })
+  pilot.open()
+  await tick()
+  const bar=windows[0]
+  const state=()=>bar.msgs.filter(([event])=>event==='pilot:state').at(-1)[1]
+  send(bar,'model',helium)
+  assert.equal(state().model,astra)
+  send(bar,'mode','agent')
+  for (const forged of ['gemini-helium-high', 'antigravity-gemini-helium-remote', {}, null]) {
+    send(bar,'model',forged)
+    assert.equal(state().model,astra)
+  }
+  electron.ipcMain.emit('pilot:action',{sender:bar.webContents,senderFrame:{url:BAR_URL}},'model',helium)
+  assert.equal(state().model,astra)
+  send(bar,'send','点击设置')
+  await waitFor(()=>!!release)
+  assert.equal(requests[0].model,astra)
+  send(bar,'model',astra)
+  assert.equal(requests[0].signal.aborted,false)
+  send(bar,'model',helium)
+  assert.equal(requests[0].signal.aborted,true)
+  assert.equal(state().model,helium)
+  assert.equal(state().goal,'')
+  assert.equal(state().progress,null)
+  release(answer({op:'click',ref:'c1'}))
+  await tick()
+  assert.equal(state().phase,'idle')
+  assert.equal(actions.length,0)
+  send(bar,'send','继续')
+  await waitFor(()=>state().canContinue)
+  assert.equal(requests[1].model,helium)
+  assert.notEqual(requests[1].frame.task,requests[0].frame.task)
+  assert.equal(requests[1].frame.goal,'继续')
+  send(bar,'model',astra)
+  send(bar,'send','改成另一个')
+  await waitFor(()=>state().canContinue)
+  assert.equal(requests[2].model,astra)
+  assert.equal(requests[2].frame.goal,'改成另一个')
+  assert.notEqual(requests[2].frame.task,requests[1].frame.task)
+  send(bar,'mode','guide')
+  send(bar,'model',helium)
+  send(bar,'send','标注设置')
+  await waitFor(()=>state().canContinue)
+  assert.equal(requests[3].frame.mode,'guide')
+  assert.equal(requests[3].model,helium)
+  send(bar,'close')
+  pilot.open()
+  await tick()
+  assert.equal(windows.at(-1).msgs.at(-1)[1].model,astra)
+})
+
+test('model switch cancels continuous voice and new screenshot consent names the selected provider',async t=>{
+  let finishAuth
+  const {pilot,windows,send,electron}=fixture(t,{
+    getAuth:()=>new Promise(resolve=>{finishAuth=resolve}),
+    createDecision:()=>async()=>answer({op:'inspect'}),
+    createDriver:()=>({
+      observe:()=>({window:{id:'12:34',title:'测试',app:'文档',bounds:{x:0,y:0,width:900,height:600}},controls:[],windows:[]}),
+      stop(){},dispose(){},
+    }),
+  })
+  const prompts=[]
+  electron.desktopCapturer={getSources:async()=>[{
+    id:'window:34:0',name:'测试',
+    thumbnail:{isEmpty:()=>false,getSize:()=>({width:900,height:600}),toJPEG:()=>Buffer.from('preview'),resize:()=>({})},
+  }]}
+  electron.dialog.showMessageBox=async(_,args)=>{prompts.push(args);return {response:0}}
+  pilot.open()
+  await tick()
+  const bar=windows[0]
+  send(bar,'mode','guide')
+  send(bar,'continuous',true)
+  assert.ok(bar.msgs.some(([event,value])=>event==='pilot:recorder' && value==='start'))
+  send(bar,'model',helium)
+  assert.ok(bar.msgs.some(([event,value])=>event==='pilot:recorder' && value==='cancel'))
+  assert.equal(bar.msgs.at(-1)[1].continuous,false)
+  finishAuth(null)
+  await tick()
+  assert.equal(bar.msgs.at(-1)[1].phase,'idle')
+  send(bar,'send','看下图标在哪')
+  await waitFor(()=>prompts.length)
+  assert.match(prompts[0].message,/Gemini Helium Low/)
+  assert.doesNotMatch(prompts[0].message,/Astra/)
 })
