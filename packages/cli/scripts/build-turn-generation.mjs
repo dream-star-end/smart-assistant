@@ -2,13 +2,13 @@
 // dispatch inbox, model policy, cancellation/error classes or any storage handle.
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
-import { join, relative, resolve, dirname, sep } from 'node:path'
+import { join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const modules = [
   'sessionSubmit', 'sessionTurnRunner', 'session/submitContextPrep',
   'session/turnEvents', 'session/turnTerminal', 'session/turnFinalizer',
-  'session/turnCompletedPersist', 'session/turnRetryLoop',
+  'session/turnCompletedPersist', 'session/turnRetryLoop', 'session/runnerFailure',
 ]
 
 export async function buildTurnGeneration({ root, esbuild, walk }) {
@@ -54,6 +54,9 @@ export async function buildTurnGeneration({ root, esbuild, walk }) {
   // Any change to the host ABI or installed dependencies requires the normal
   // container drain. No "compatible" flag supplied by the candidate is trusted.
   const hash = createHash('sha256').update('turn-core-v1\0')
+  // A repeat build must not feed its previous output into the host ABI.
+  const artifact = join(dist, 'turn-core.mjs')
+  const abiFile = join(dist, 'turn-core.abi')
   const files = ['package-lock.json', 'package.json', 'claude-code-best/dist/cli.js'].map(p => join(root, p))
   for (const pkg of ['gateway', 'protocol', 'storage', 'kernel', 'plugin-sdk', 'cli', 'mcp-memory']) {
     const base = join(root, 'packages', pkg)
@@ -61,12 +64,11 @@ export async function buildTurnGeneration({ root, esbuild, walk }) {
     if (existsSync(join(base, 'dist'))) files.push(...walk(join(base, 'dist'), () => true))
   }
   for (const path of files.sort()) {
-    if (allowed.has(path) || !existsSync(path)) continue
+    if (allowed.has(path) || path === artifact || path === abiFile || !existsSync(path)) continue
     hash.update(relative(root, path)).update('\0')
       .update(createHash('sha256').update(readFileSync(path)).digest())
   }
-  const artifact = join(dist, 'turn-core.mjs')
   writeFileSync(artifact, build.outputFiles[0].contents)
-  writeFileSync(join(dirname(artifact), 'turn-core.abi'), hash.digest('hex') + '\n')
+  writeFileSync(abiFile, hash.digest('hex') + '\n')
   return artifact
 }

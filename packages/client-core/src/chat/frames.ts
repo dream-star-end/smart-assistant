@@ -47,6 +47,7 @@ export type {
   CostWaivedWire,
   ColdStartWire,
   RelayReadyWire,
+  RuntimeYieldWire,
   FrontendBuildWire,
   ContextRebuiltWire,
   ContextPressureBreakdown,

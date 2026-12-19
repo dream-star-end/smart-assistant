@@ -137,20 +137,37 @@ export function makeReleaseDelivery(
   leader: () => boolean, inject: Inject,
   projectFor = releaseProject,
   read = snapshot,
+  beforeRuntimeVerify?: (uid: bigint) => Promise<boolean>,
 ) {
   async function dispatch(input: CronOriginInjectInput): Promise<CronOriginInjectResult | { kind: "superseded" }> {
     const i = { uid: String(input.uid), sessionId: input.sessionId, agentId: input.agentId };
     const project = await projectFor(i);
     if (project === null) return { kind: "gone" };
-    const status = await read(db => {
-      const subscription = db.prepare(`SELECT s.project FROM release_subscription_v1 s JOIN outbox o
+    const authorize = () => read(db => {
+      const subscription = db.prepare(`SELECT s.project,
+        (o.kind='satisfied' AND s.on_success='verify' AND
+         julianday(o.created_at) >= julianday('now','-90 minutes') AND
+         julianday(o.deadline) > julianday('now','+5 minutes') AND
+         EXISTS (SELECT 1 FROM lease WHERE id=s.lease_id AND resource='deploy:selfhost')) AS verify
+        FROM release_subscription_v1 s JOIN outbox o
         ON o.lease_id=s.lease_id WHERE o.transport_id=? AND s.uid=? AND s.session_key=?`)
-        .get(input.clientMessageId, i.uid, key(i)) as { project: string } | undefined;
+        .get(input.clientMessageId, i.uid, key(i)) as { project: string; verify: number } | undefined;
       if (!subscription || project !== subscription.project) return "gone";
-      return validReleaseAction(db, i, project, input) ? "current" : "superseded";
+      if (!validReleaseAction(db, i, project, input)) return "superseded";
+      return subscription.verify === 1 ? "verify" : "current";
     });
-    if (status !== "current") return { kind: status };
+    const status = await authorize();
+    if (status === "gone" || status === "superseded") return { kind: status };
     if (!leader()) return { kind: "no_transport" };
+    if (status === "verify" && beforeRuntimeVerify) {
+      // Use the original durable worker retry, never an alternate queue,
+      // session or ACK. Expiry/preview cannot suppress verification forever.
+      if (await beforeRuntimeVerify(input.uid)) return { kind: "in_flight" };
+      if (await projectFor(i) !== project) return { kind: "gone" };
+      const checked = await authorize();
+      if (checked === "gone" || checked === "superseded") return { kind: checked };
+      if (!leader()) return { kind: "no_transport" };
+    }
     const result = await inject(input);
     if (result.kind === "in_flight") {
       rememberBusyRelease(input.clientMessageId, `c:${i.uid}:${i.sessionId}`, async () => { await dispatch(input); });

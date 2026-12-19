@@ -8701,6 +8701,11 @@
             ],
             "type": "object"
           },
+          "runtimeYieldMs": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          },
           "type": {
             "const": "sys.relay_ready",
             "type": "string"
@@ -8708,6 +8713,34 @@
         },
         "required": [
           "type"
+        ],
+        "type": "object"
+      }
+    },
+    "runtime:sys.runtime_yield": {
+      "direction": "outbound",
+      "frameType": "sys.runtime_yield",
+      "source": "framesSchema.ts",
+      "schema": {
+        "properties": {
+          "containerId": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "type": {
+            "const": "sys.runtime_yield",
+            "type": "string"
+          },
+          "waitMs": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "type",
+          "containerId",
+          "waitMs"
         ],
         "type": "object"
       }

@@ -7,7 +7,7 @@ import { lstat, readFile, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { RUNTIME_CHANNEL_LABEL_KEY } from "../compute-pool/containerService.js";
-import { atImageBoundary, holdImagePeers } from "../dispatch/imageHandoffGate.js";
+import { atImageBoundary, cancelImageReservation, claimImagePeers } from "../dispatch/imageHandoffGate.js";
 import { isContainerStopFenced } from "../dispatch/containerStopFence.js";
 import { isV5Channel } from "../runtimeChannel.js";
 import { RUNTIME_BOOT_HASH_LABEL_KEY, RUNTIME_RELEASE_LABEL_KEY } from "./platformBundle.js";
@@ -17,6 +17,7 @@ import { markCandidateRetiringProtectedInTx, resolveReadyDesiredRuntime } from "
 import {
   DRAIN_FENCE_TTL_MS, runStaleRollPrepareRequest, runStaleRollRetireRequest, stopDockerThenConvergeVanished,
 } from "./v3staleRuntimeRollStop.js";
+import { turnHostFull } from "./turnHostCapacity.js";
 import { getV3ContainerStatus } from "./v3supervisor.js";
 import {
   V3_MANAGED_LABEL_KEY, V3_UID_LABEL_KEY, supervisorLog,
@@ -80,9 +81,10 @@ async function sealedBootAbi(source: string): Promise<string> {
   } catch { return ""; }
 }
 
-type Change = "image" | "boot" | "abi";
+type Change = "image" | "boot" | "abi" | "capacity";
 async function coldChange(
   deps: V3SupervisorDeps, s: V3ContainerStatus, raw: string, readAbi: typeof sealedBootAbi,
+  confirmedCapacity = false,
 ): Promise<Change | undefined> {
   if (!eligible(deps, s) || !matchesImageReceipt(deps, raw)) return;
   const target = JSON.parse(raw);
@@ -103,6 +105,10 @@ async function coldChange(
   if (boot !== target.boot) return "boot";
   const abi = await readAbi(source);
   if (SHA.test(abi) && abi !== target.abi) return "abi";
+  // The probe is a scheduling hint, never an authority. Under PG locks
+  // recheck immutable evidence only, never wait for a container round-trip.
+  if (abi === target.abi && deps.bridgeSecret &&
+      (confirmedCapacity || await turnHostFull(s, release, target.release))) return "capacity";
 }
 
 async function inspectBoundary(deps: V3SupervisorDeps, s: V3ContainerStatus, release: string) {
@@ -118,24 +124,31 @@ async function inspectBoundary(deps: V3SupervisorDeps, s: V3ContainerStatus, rel
 }
 
 async function handoff(
-  deps: V3SupervisorDeps, status: V3ContainerStatus, release: string, retry: () => void,
+  deps: V3SupervisorDeps, status: V3ContainerStatus, release: string, retry: () => Promise<void>,
   readPointer: typeof sealedPointer, readAbi: typeof sealedBootAbi,
 ): Promise<"defer" | "removed"> {
   const id = status.containerId;
   const desired = resolveReadyDesiredRuntime(deps);
-  if (!desired) return "defer";
+  if (!desired) { atImageBoundary(id); return "defer"; }
   const raw = await readPointer(deps);
   const change = await coldChange(deps, status, raw, readAbi);
-  if (!change) return "defer";
+  if (!change) { atImageBoundary(id); return "defer"; }
   const snapshot = await inspectBoundary(deps, status, release);
-  if (!snapshot?.version) return "defer";
-  const defer = () => { atImageBoundary(id, retry); return "defer" as const; };
+  if (!snapshot?.version) { atImageBoundary(id); return "defer"; }
+  const defer = () => {
+    atImageBoundary(id, retry);
+    cancelImageReservation(id);
+    return "defer" as const;
+  };
   if (snapshot.busy !== false) return defer();
 
   const target = await deps.docker.getImage(deps.image).inspect().catch(() => null);
   if (!target || target.Id !== desired.imageId ||
-      !target.Config?.Labels?.["oc.runtime.features"]?.split(/\s+/).includes("v3-sink")) return "defer";
-  const gate = holdImagePeers(id);
+      !target.Config?.Labels?.["oc.runtime.features"]?.split(/\s+/).includes("v3-sink")) {
+    atImageBoundary(id);
+    return "defer";
+  }
+  const gate = claimImagePeers(id);
   if (!gate) return defer();
   const row = { id, userId: status.userId, containerInternalId: status.dockerContainerId };
   const owner = "image:" + id + ":" + randomUUID();
@@ -156,7 +169,7 @@ async function handoff(
     const mark = await markCandidateRetiringProtectedInTx(
       deps, row, desired, snapshot.version, 0, started, Date.now, supervisorLog,
       { release, stillCurrent: async () => {
-        if (await coldChange(deps, status, raw, readAbi) !== change) return false;
+        if (await coldChange(deps, status, raw, readAbi, change === "capacity") !== change) return false;
         return await readPointer(deps) === raw && gate.idle() && !isContainerStopFenced(id);
       } },
     );
@@ -192,13 +205,18 @@ export function makeImageHandoff(
   const resume = async (uid: number, expected: string) => {
     try {
       const current = await getV3ContainerStatus(deps, uid);
-      if (current?.dockerContainerId !== expected || !await coldChange(deps, current, await readPointer(deps), readAbi)) return;
+      if (current?.dockerContainerId !== expected) return;
+      if (!await coldChange(deps, current, await readPointer(deps), readAbi)) {
+        atImageBoundary(current.containerId);
+        return;
+      }
       // Discovery must not turn a busy PG row into periodic foreground
       // readiness/self-heal attempts. The singleflight repeats this check.
       const snapshot = await inspectBoundary(deps, current, release);
-      if (!snapshot?.version) return;
+      if (!snapshot?.version) { atImageBoundary(current.containerId); return; }
       if (snapshot.busy !== false) {
-        atImageBoundary(current.containerId, () => { void resume(uid, expected); });
+        atImageBoundary(current.containerId, () => resume(uid, expected));
+        cancelImageReservation(current.containerId);
         return;
       }
       await wake(BigInt(uid));
@@ -207,7 +225,21 @@ export function makeImageHandoff(
     }
   };
   return {
-    retire: s => handoff(deps, s, release, () => { void resume(s.userId, s.dockerContainerId); }, readPointer, readAbi),
+    retire: s => handoff(deps, s, release, () => resume(s.userId, s.dockerContainerId), readPointer, readAbi),
+    async beforeVerify(userId) {
+      // A verification turn must not become a new reader of the very old
+      // runtime it is supposed to verify. Do not provision a missing writer.
+      const uid = Number(userId);
+      if (!Number.isSafeInteger(uid) || uid <= 0 || !isV5Channel()) return false;
+      const current = await getV3ContainerStatus(deps, uid);
+      if (!current || !await coldChange(deps, current, await readPointer(deps), readAbi)) return false;
+      const snapshot = await inspectBoundary(deps, current, release);
+      if (!snapshot?.version) return false;
+      const retry = () => resume(uid, current.dockerContainerId);
+      atImageBoundary(current.containerId, retry);
+      if (!snapshot.busy) void retry();
+      return true;
+    },
     async discover(limit) {
       if (limit < 1 || !isV5Channel()) return 0;
       const raw = await readPointer(deps);

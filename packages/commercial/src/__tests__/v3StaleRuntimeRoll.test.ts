@@ -50,7 +50,7 @@ import {
 import { SYNTHETIC_EVAL_MANIFEST_LABEL } from "../agent-sandbox/syntheticEvalOverlay.js";
 import { makeImageHandoff, matchesImageReceipt } from "../agent-sandbox/v3ImageHandoff.js";
 import { makeUidSingleflight } from "../agent-sandbox/ensureContainerSingleflight.js";
-import { registerImagePeer } from "../dispatch/imageHandoffGate.js";
+import { atImageBoundary, noteImageTurnEnd, registerImagePeer, signalImageBoundary, writerWaitMs } from "../dispatch/imageHandoffGate.js";
 import { hydrateDurableRetiringContainers } from "../bootstrap/runtimeSupervisorBootstrap.js";
 import { RUNTIME_CHANNEL_LABEL_KEY } from "../compute-pool/containerService.js";
 import { resetPool, setPoolOverride } from "../db/index.js";
@@ -1183,6 +1183,7 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
         assert.equal(wakes, 0);
         pool.seedTurn({ agent_container_id: id, status: "accepted", at: minutesAgo(1) });
         await deps.imageHandoff.discover(1);
+        assert.equal(await deps.imageHandoff.beforeVerify!(BigInt(uid)), true);
         assert.equal(wakes, 0, "background discovery must not run readiness/self-heal on an accepted turn");
         assert.equal((await ensure(BigInt(uid))).containerId, id);
         assert.equal(row.update_required, false);
@@ -1193,7 +1194,20 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
         assert.deepEqual(events, ["hold", "release"]);
         assert.equal(rig.stopped.length, 0);
         gateway.setActiveTurns(0);
-        await runIdleSweepTick(deps, { imageHandoffOnly: true, batchLimit: 1 });
+        if (change === "abi") {
+          // A new wave is already running; its last terminal lands before the
+          // outer transaction is visible. There is no scheduler tick here.
+          pool.turns[0]!.status = "accepted";
+          noteImageTurnEnd(id);
+          assert.ok(writerWaitMs(id) > 0);
+          await new Promise(r => setTimeout(r, 200));
+          assert.equal(wakes, 0);
+          assert.equal(row.update_required, false);
+          pool.turns[0]!.status = "terminal";
+          for (let i = 0; i < 100 && !joined; i++) await new Promise(r => setTimeout(r, 25));
+        } else {
+          await runIdleSweepTick(deps, { imageHandoffOnly: true, batchLimit: 1 });
+        }
         assert.equal(wakes, 1);
         assert.ok(joined);
         assert.notEqual((await joined).containerId, id);
@@ -2515,4 +2529,62 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
       assert.equal(isContainerStopFenced(containerId), false);
     }
   });
+});
+
+test("OCV5-1393: coalesced headless terminal edges survive an in-progress check and cannot revive a canceled handoff", async () => {
+  const id = 9139303;
+  let release!: () => void;
+  const busy = new Promise<void>(resolve => { release = resolve; });
+  let first!: () => void;
+  const started = new Promise<void>(resolve => { first = resolve; });
+  let n = 0;
+  try {
+    atImageBoundary(id, async () => {
+      if (++n === 1) { first(); await busy; }
+      else atImageBoundary(id);
+    });
+    noteImageTurnEnd(id);
+    const deadline = setTimeout(first, 2000);
+    await started;
+    clearTimeout(deadline);
+    assert.equal(n, 1);
+    for (let i = 0; i < 100; i++) signalImageBoundary(id);
+    release();
+    await new Promise(r => setTimeout(r, 350));
+    assert.equal(n, 2);
+    assert.equal(writerWaitMs(id), 0);
+    atImageBoundary(id, () => { n++; });
+    signalImageBoundary(id);
+    atImageBoundary(id);
+    await new Promise(r => setTimeout(r, 180));
+    assert.equal(n, 2);
+  } finally {
+    release();
+    atImageBoundary(id);
+  }
+});
+
+test("OCV5-1393: ESM capacity requires an exact response for this boot, target and container", async t => {
+  const { turnHostFull } = await import("../agent-sandbox/turnHostCapacity.js");
+  const lane = { base: OLD_RELEASE_NAME, capacityTarget: DESIRED_RELEASE_NAME, state: "capacity" };
+  let reply = { ok: true, containerId: "23", turnRuntime: lane };
+  const srv = createHttpServer((req, res) => {
+    assert.equal(req.url, "/healthz");
+    assert.equal(req.headers.authorization, undefined);
+    res.end(JSON.stringify(reply));
+  });
+  await new Promise<void>(resolve => srv.listen(0, "127.0.0.1", resolve));
+  t.after(() => { srv.close(); });
+  const addr = srv.address();
+  assert.ok(addr && typeof addr !== "string");
+  const status = { boundIp: "127.0.0.1", port: addr.port, containerId: 23, userId: 3,
+    dockerContainerId: "t", hostId: null, state: "running" as const, lastWsActivity: null };
+  const probe = () => turnHostFull(status, OLD_RELEASE_NAME, DESIRED_RELEASE_NAME);
+  assert.equal(await probe(), true);
+  for (const delta of [{ base: "other" }, { state: "rejected" }, { capacityTarget: "old" }]) {
+    reply.turnRuntime = { ...lane, ...delta };
+    assert.equal(await probe(), false);
+  }
+  reply = { ok: true, containerId: "24", turnRuntime: lane };
+  assert.equal(await probe(), false);
 });

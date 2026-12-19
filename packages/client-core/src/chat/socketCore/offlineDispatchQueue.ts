@@ -1,3 +1,4 @@
+import { yieldingToRuntime } from './runtimeYield'
 import { parseDispatchAttempt } from '../dispatchClaimPolicy'
 import { clearTurnTiming, mintMsgId, replaceMessageSlice } from '../model'
 import { DISPATCH_PERSIST_TIMEOUT_MS } from '../pure'
@@ -389,7 +390,7 @@ export function countTransportPendingOfflineItems(ctx: SocketCoreCtx): number {
 }
 
 export function pumpPendingDispatchesFlow(ctx: SocketCoreCtx): void {
-  if (!ctx.ws || ctx.ws.readyState !== 1 || !ctx.relayReady) return
+  if (!ctx.ws || ctx.ws.readyState !== 1 || !ctx.relayReady || yieldingToRuntime(ctx)) return
   for (const item of ctx.offlineQueue) {
     if (item.state !== 'queued' || item._steerPendingKey) continue
     const sess = ctx.sessions.get(item.sessId)

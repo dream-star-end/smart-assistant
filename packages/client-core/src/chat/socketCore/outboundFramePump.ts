@@ -1,3 +1,4 @@
+import { acceptRuntimeYield } from './runtimeYield'
 import { contextRebuiltRow } from '../contextRebuilt'
 import { reconcileOrphanControlPending, settleTurnStopSettlement } from '../controlReceipts'
 import type {
@@ -374,6 +375,7 @@ function handleRelayReadyFrame(ctx: SocketCoreCtx, relay: RelayReadyWire): void 
     for (const sess of ctx.sessions.values()) ctx.reconcileContainerForSession(sess)
   }
   ctx.relayReady = true
+  acceptRuntimeYield(ctx, relay.containerId, relay.runtimeYieldMs ?? 0, true)
   if (ctx.reconnectAttempts > 0 && !ctx.backoffResetTimer) {
     ctx.backoffResetTimer = setTimeout(() => {
       ctx.backoffResetTimer = null
@@ -621,6 +623,9 @@ function dispatchSysRuntimeFrame(ctx: SocketCoreCtx, f: OutboundWire): boolean {
       ctx.host?.onAssistantInflightPush?.(frame)
       return true
     }
+    case 'sys.runtime_yield':
+      acceptRuntimeYield(ctx, f.containerId, f.waitMs)
+      return true
     case 'sys.relay_ready':
       handleRelayReadyFrame(ctx, f as RelayReadyWire)
       return true

@@ -77,6 +77,54 @@ describe("OCV5-428 dispatch status (pre-admission activity)", () => {
     vi.useRealTimers();
   });
 
+  test("OCV5-1393: yield before outbox send; new writer resumes once, not on a stale release", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+    const saved: string[] = [];
+    const sock = makeSocket({ persistPendingDispatch: async (_, item) => { saved.push(item.msgId); } });
+    sock.setGateReady(true);
+    const ws = FakeWS.instances.at(-1)!;
+    ws.handshake();
+    const frame = (o: object) => ws.onmessage?.({ data: JSON.stringify(o) });
+    const sends = () => ws.sent.map(s => JSON.parse(s)).filter(f => f.type === "inbound.message");
+    frame({ type: "sys.relay_ready", containerId: 8, runtimeYieldMs: 8000 });
+    await sock.sendMessage({ sessId: "s1", agentId: "main", text: "保留原消息" });
+    const id = userIds(sock)[0];
+    await vi.advanceTimersByTimeAsync(50);
+    expect(saved).toContain(id);
+    expect(sends()).toHaveLength(0);
+    expect(sock.sessions.get("s1")!._sendingInFlight).toBeFalsy();
+    frame({ type: "sys.runtime_yield", containerId: 7, waitMs: 0 });
+    expect(sends()).toHaveLength(0);
+    frame({ type: "sys.relay_ready", containerId: 9 });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(sends().map(f => f.clientMessageId)).toEqual([id]);
+    admit(ws, id!);
+    frame({ type: "sys.runtime_yield", containerId: 8, waitMs: 8000 });
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(sends()).toHaveLength(1);
+    expect(ws.readyState).toBe(1);
+  });
+
+  test("OCV5-1393: no lost wake if a writer gives up, duplicate hints never push a deadline out", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+    const sock = makeSocket();
+    sock.setGateReady(true);
+    const ws = FakeWS.instances.at(-1)!;
+    ws.handshake();
+    const frame = (o: object) => ws.onmessage?.({ data: JSON.stringify(o) });
+    frame({ type: "sys.relay_ready", containerId: 8 });
+    frame({ type: "sys.runtime_yield", containerId: 8, waitMs: 500 });
+    await sock.sendMessage({ sessId: "s1", agentId: "main", text: "fallback" });
+    await vi.advanceTimersByTimeAsync(400);
+    frame({ type: "sys.runtime_yield", containerId: 8, waitMs: 8000 });
+    expect(sock.sessions.get("s1")!._sendingInFlight).toBeFalsy();
+    await vi.advanceTimersByTimeAsync(101);
+    expect(sock.sessions.get("s1")!._sendingInFlight).toBe(true);
+    expect(ws.sent.filter(s => JSON.parse(s).type === "inbound.message")).toHaveLength(1);
+  });
+
   test("container still starting: queued message is `connecting`, never in-flight", () => {
     vi.useFakeTimers();
     vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);

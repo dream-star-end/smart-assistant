@@ -162,6 +162,7 @@ export interface V3SupervisorDeps {
   imageHandoff?: {
     retire(status: V3ContainerStatus): Promise<"defer" | "removed">;
     discover(limit: number): Promise<number>;
+    beforeVerify?(uid: bigint): Promise<boolean>;
   };
   /** Personal test-only fresh container lane; omitted entirely while OFF. */
   cc5?: RemoteLaneRuntimePort;
