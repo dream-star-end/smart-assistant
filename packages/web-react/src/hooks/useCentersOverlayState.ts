@@ -67,6 +67,7 @@ export type ComposerPrefillState = {
   nonce: number;
   mode?: "replace" | "append";
   selectPlaceholder?: boolean;
+  appMode?: boolean;
   libraryFiles?: ComposerLibraryFileRef[];
   roundtableHandoff?: RoundtableHandoffPayload;
 };

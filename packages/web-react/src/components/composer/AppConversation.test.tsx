@@ -1,0 +1,88 @@
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import { Composer } from "../Composer";
+import { ToastProvider } from "../ui";
+
+afterEach(() => { cleanup(); localStorage.clear(); sessionStorage.clear(); });
+
+async function select(id: "app-kit" | "website-mode") {
+  const plus = screen.getByRole("button", { name: "更多选项" });
+  fireEvent.pointerDown(plus, { button: 0, pointerType: "mouse" });
+  fireEvent.click(plus);
+  fireEvent.click(await screen.findByTestId("composer-menu-" + id, {}, { timeout: 8000 }));
+  await waitFor(() => expect(screen.queryByTestId("composer-plus-menu-content")).not.toBeInTheDocument());
+}
+const send = () => fireEvent.click(screen.getByRole("button", {name:"发送"}));
+const type = (text: string) => fireEvent.change(screen.getByLabelText("消息输入框"), {target: {value:text}});
+
+test("应用开发直接在对话中开始，保留原文，不弹表单，不代发，多轮无需重选", async () => {
+  const onSend = vi.fn();
+  render(<ToastProvider><Composer draftKey="alice:d" placeholder="和助手对话…" onSend={onSend} /></ToastProvider>);
+  const original = screen.getByLabelText("消息输入框") as HTMLTextAreaElement;
+  type("做一个家庭记账 App");
+  original.setSelectionRange(2, 4);
+  await select("app-kit");
+  const field=screen.getByLabelText("消息输入框");
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.queryByText("加入对话草稿")).not.toBeInTheDocument();
+  expect(screen.queryByText("测试签名")).not.toBeInTheDocument();
+  expect(await screen.findByTestId("composer-app-mode-tray", {}, {timeout:6000})).toHaveTextContent("应用开发");
+  expect(field).toBe(original);
+  expect(field).toHaveValue("做一个家庭记账 App");
+  expect([original.selectionStart, original.selectionEnd]).toEqual([2,4]);
+  await waitFor(()=>expect(field).toHaveFocus());
+  expect(onSend).not.toHaveBeenCalled();
+  send();
+  expect(onSend.mock.calls[0]?.[0]).toBe("[应用开发模式]\n\n做一个家庭记账 App");
+  expect(field).toHaveValue("");
+  expect(field.getAttribute("placeholder")).toContain("应用");
+  type("换成周报，保留原来的数据");
+  send();
+  expect(onSend.mock.calls[1]?.[0]).toBe("[应用开发模式]\n\n换成周报，保留原来的数据");
+  fireEvent.click(screen.getByRole("button", { name: "关闭应用开发模式" }));
+  type("普通问题");
+  send();
+  expect(onSend.mock.calls[2]?.[0]).toBe("普通问题");
+}, 22000);
+
+test("空模式不发空任务，与网站模式双向互斥；可再次点选退出", async () => {
+  const onSend = vi.fn();
+  render(<ToastProvider><Composer onSend={onSend} /></ToastProvider>);
+  await select("website-mode");
+  await select("app-kit");
+  expect(screen.queryByTestId("composer-website-mode-tray")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", {name:"发送"})).toBeDisabled();
+  type("我的作品集");
+  await select("website-mode");
+  expect(screen.queryByTestId("composer-app-mode-tray")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("消息输入框")).toHaveValue("我的作品集");
+  send();
+  expect(onSend.mock.calls[0][0]).toMatch(/^\[网站构建模式\]/);
+  expect(onSend.mock.calls[0][0]).not.toContain("[应用开发模式]");
+  await select("app-kit");
+  await select("app-kit");
+  expect(screen.queryByTestId("composer-app-mode-tray")).not.toBeInTheDocument();
+},22000);
+
+test("新会话转正保留模式，跨会话和账号立即隔离；编辑恢复模式且不改用户的原文",async()=>{
+  const onSend=vi.fn();
+  const ui=(draftKey:string,scope:string,edit=false)=><ToastProvider>
+    <Composer draftKey={draftKey} buildModeKey={scope} onSend={onSend}
+      prefill={edit ? {nonce:1,text:"支持鸿蒙平板",appMode:true} : null} />
+  </ToastProvider>;
+  const view=render(ui("alice:new","alice:123"));
+  await select("app-kit");
+  view.rerender(ui("alice:123","alice:123"));
+  expect(await screen.findByTestId("composer-app-mode-tray", {}, {timeout:6000})).toBeInTheDocument();
+  view.rerender(ui("alice:456","alice:456"));
+  expect(screen.queryByTestId("composer-app-mode-tray")).not.toBeInTheDocument();
+  await select("website-mode");
+  view.rerender(ui("alice:456","alice:456",true));
+  expect(screen.queryByTestId("composer-website-mode-tray")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("消息输入框")).toHaveValue("支持鸿蒙平板");
+  send();
+  expect(onSend.mock.calls[0][0]).toBe("[应用开发模式]\n\n支持鸿蒙平板");
+  view.rerender(ui("bob:456","bob:456"));
+  expect(screen.queryByTestId("composer-app-mode-tray")).not.toBeInTheDocument();
+},20000);

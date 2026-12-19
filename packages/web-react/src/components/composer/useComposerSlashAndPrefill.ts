@@ -28,6 +28,7 @@ export type ComposerPrefill = {
   nonce: number;
   mode?: "replace" | "append";
   selectPlaceholder?: boolean;
+  appMode?: boolean;
   libraryFiles?: ComposerLibraryFileRef[];
   roundtableHandoff?: RoundtableHandoffPayload;
 };
@@ -45,10 +46,12 @@ export function useComposerPrefill(
   setValue: (next: SetStateAction<string>) => void,
   onMergeLibraryFiles: (files: ComposerLibraryFileRef[]) => void,
   onRoundtableHandoff?: (handoff: RoundtableHandoffPayload) => void,
+  onRestoreAppMode?: () => void,
 ) {
   useLayoutEffect(() => {
     if (!prefill || appliedPrefills.has(prefill)) return;
     appliedPrefills.add(prefill);
+    if (prefill.appMode && prefill.mode !== "append") onRestoreAppMode?.();
     if (prefill.roundtableHandoff) onRoundtableHandoff?.(prefill.roundtableHandoff);
     if (prefill.libraryFiles?.length) onMergeLibraryFiles(prefill.libraryFiles);
     if (prefill.mode === "append") {
@@ -66,7 +69,7 @@ export function useComposerPrefill(
         else el.setSelectionRange(el.value.length, el.value.length);
       }
     });
-  }, [prefill, setValue, onMergeLibraryFiles, onRoundtableHandoff, textareaRef]);
+  }, [prefill, setValue, onMergeLibraryFiles, onRoundtableHandoff, onRestoreAppMode, textareaRef]);
 
   useEffect(() => {
     if (!replyTo) return;

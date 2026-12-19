@@ -276,6 +276,12 @@ test("Composer 真实菜单进入云端设备池，草稿保留原文且不会�
   fireEvent.pointerDown(plus, { button: 0, pointerType: "mouse" });
   fireEvent.click(plus);
   fireEvent.click(await screen.findByTestId("composer-menu-app-kit", {}, {timeout: 8000}));
+  await waitFor(() => expect(screen.queryByTestId("composer-plus-menu-content")).not.toBeInTheDocument());
+  expect(await screen.findByTestId("composer-app-mode-tray", {}, {timeout:6000})).toBeVisible();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  fireEvent.pointerDown(plus, { button: 0, pointerType: "mouse" });
+  fireEvent.click(plus);
+  fireEvent.click(await screen.findByTestId("composer-menu-app-tools"));
   fireEvent.click(await screen.findByText("云端设备池", {}, {timeout: 8000}));
   fireEvent.click(screen.getByRole("checkbox", { name: "Android AVD" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "鸿蒙专属设备" }));

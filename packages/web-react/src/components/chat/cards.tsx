@@ -18,6 +18,7 @@ import {
   ListTodo,
   RotateCcw,
   Sparkles,
+  Smartphone,
   MessageSquare,
   MoreHorizontal,
   Pencil,
@@ -731,8 +732,11 @@ function UserContextChipsRow({
       className={cn("flex flex-wrap items-center gap-1.5", hasBody && "mb-2")}
     >
       {chips.map((chip, idx) => {
+        const ChipIcon = chip.kind === "website" ? Globe : chip.kind === "app" ? Smartphone
+          : chip.kind === "skill" || chip.kind === "plugin" ? Sparkles
+          : chip.kind === "session" ? History : FileText;
         const toneClass =
-          chip.kind === "website"
+          chip.kind === "website" || chip.kind === "app"
             ? "border-info/30 bg-info-soft/80 text-info"
             : chip.kind === "skill"
               ? "border-accent/25 bg-accent-soft/80 text-accent"
@@ -748,15 +752,8 @@ function UserContextChipsRow({
               toneClass,
             )}
           >
-            {chip.kind === "website" ? (
-              <Globe size={11} strokeWidth={1.75} aria-hidden className="shrink-0" />
-            ) : chip.kind === "skill" ? (
-              <Sparkles size={11} strokeWidth={1.75} aria-hidden className="shrink-0" />
-            ) : chip.kind === "session" ? (
-              <History size={11} strokeWidth={1.75} aria-hidden className="shrink-0 text-muted" />
-            ) : (
-              <FileText size={11} strokeWidth={1.75} aria-hidden className="shrink-0 text-muted" />
-            )}
+            <ChipIcon size={11} strokeWidth={1.75} aria-hidden className={cn("shrink-0",
+              (chip.kind === "session" || chip.kind === "library") && "text-muted")} />
             <span className="truncate">{chip.label}</span>
           </span>
         );
@@ -880,7 +877,8 @@ export function UserCard({
   const parsedContext = parseUserContextChips(msg.text || "");
   const hasContextChips = parsedContext.chips.length > 0;
   const displayBody = hasContextChips ? parsedContext.body : msg.text;
-  const copyText = hasContextChips && parsedContext.body ? parsedContext.body : (msg.text || "");
+  const appMode = parsedContext.chips[0]?.kind === "app";
+  const copyText = parsedContext.body || (appMode ? parsedContext.chips.map((c) => c.label).join(" · ") : msg.text || "");
   return (
     // OCV5-307 节奏:每轮从用户提问开始,上方多留一点呼吸(pt-3),问与答之间收紧。
     // 桌面(hover:hover)上动作条贴在气泡左侧底边、绝对定位不占高度 —— 原先它在气泡下方
@@ -916,7 +914,7 @@ export function UserCard({
                 size="sm"
                 shape="square"
                 className="oc-btn-tactile [@media(hover:none)]:size-11"
-                onClick={() => cb?.onQuote?.(msg)}
+                onClick={() => cb?.onQuote?.(appMode ? { ...msg, text: copyText } : msg)}
               >
                 <Quote size={15} strokeWidth={1.75} />
               </IconButton>

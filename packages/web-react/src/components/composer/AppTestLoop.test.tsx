@@ -83,6 +83,12 @@ test("真实工作台交接到本对话，保留原草稿且不会自动发送",
   fireEvent.pointerDown(plus, { button: 0, pointerType: "mouse" });
   fireEvent.click(plus);
   fireEvent.click(await screen.findByTestId("composer-menu-app-kit", {}, { timeout: 8000 }));
+  await waitFor(() => expect(screen.queryByTestId("composer-plus-menu-content")).not.toBeInTheDocument());
+  expect(await screen.findByTestId("composer-app-mode-tray", {}, {timeout:6000})).toBeVisible();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  fireEvent.pointerDown(plus, { button: 0, pointerType: "mouse" });
+  fireEvent.click(plus);
+  fireEvent.click(await screen.findByTestId("composer-menu-app-tools"));
   fireEvent.click(await screen.findByText("测试修复", {}, { timeout: 8000 }));
   fireEvent.change(screen.getByLabelText("希望验证的行为（可选）"), { target: { value: "双击保存只写一次" } });
   fireEvent.click(screen.getByText("生成测试修复任务"));

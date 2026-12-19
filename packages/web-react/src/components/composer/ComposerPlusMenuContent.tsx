@@ -96,6 +96,8 @@ export function ComposerPlusMenuContent({
   onSelectLibraryFile,
   websiteMode = false,
   onToggleWebsiteMode,
+  appMode = false,
+  onToggleAppMode,
   appDraftKey,
   onAppDraft,
   activePlugins,
@@ -115,9 +117,9 @@ export function ComposerPlusMenuContent({
     onSelectPlugin || onOpenRepo || onOpenPluginsManage || (activePlugins && activePlugins.length > 0),
   );
   const showExpertsItem = Boolean(onSelectExpert || onSelectExpertTeam || onOpenExperts);
-  const showWorkspaceEnhancements = Boolean(onToggleWebsiteMode || canGoal || onAppDraft);
+  const showWorkspaceEnhancements = Boolean(onToggleWebsiteMode || canGoal || onToggleAppMode);
   const [appOwner, setAppOwner] = useState<{ key?: string } | null>(null);
-  useEffect(() => setAppOwner(null), [appDraftKey]);
+  useEffect(() => setAppOwner(null), [appDraftKey, appMode]);
   const enabledPluginBadgeCount = (activePlugins?.length ?? 0) + (hasBoundRepo ? 1 : 0);
 
   // 选中会接管焦点的菜单项（目标 / 仓库弹窗）时：
@@ -454,14 +456,15 @@ export function ComposerPlusMenuContent({
               </>
             )}
 
-            {onAppDraft && (
+            {onToggleAppMode && (
               <DropdownMenuItem
                 data-testid="composer-menu-app-kit"
-                onSelect={() => handoffToOverlay(() => setAppOwner({ key: appDraftKey }))}
+                onSelect={() => handoffToOverlay(onToggleAppMode)}
                 className="gap-2.5 rounded-lg px-2.5 py-2"
               >
                 <Smartphone size={16} aria-hidden />
-                <span className="flex-1 font-medium">应用开发</span>
+                <span className="flex-1 font-medium">应用开发模式</span>
+                {appMode && <Check size={14} strokeWidth={2} aria-hidden className="shrink-0 text-info" />}
               </DropdownMenuItem>
             )}
             {onToggleWebsiteMode && (
@@ -480,6 +483,17 @@ export function ComposerPlusMenuContent({
               </DropdownMenuItem>
             )}
 
+            {appMode && onAppDraft && (
+              <DropdownMenuItem
+                data-testid="composer-menu-app-tools"
+                onSelect={() => handoffToOverlay(() => setAppOwner({ key: appDraftKey }))}
+                className="gap-2.5 rounded-lg px-2.5 py-2"
+              >
+                <Monitor size={16} aria-hidden />
+                <span className="flex-1 font-medium">开发者工具</span>
+                <ChevronRight size={14} aria-hidden className="shrink-0 text-faint" />
+              </DropdownMenuItem>
+            )}
             {canGoal && (
               <DropdownMenuItem
                 data-product-feature={PRODUCT_CAPABILITIES.sessionGoal.id}
@@ -740,7 +754,7 @@ export function ComposerPlusMenuContent({
           </div>
         )}
       </DropdownMenuContent>
-      {appOwner && appOwner.key === appDraftKey && onAppDraft && (
+      {appMode && appOwner && appOwner.key === appDraftKey && onAppDraft && (
         <LazyBoundary fallback={null}>
           <AppWorkbench onClose={() => setAppOwner(null)} onDraft={onAppDraft} />
         </LazyBoundary>

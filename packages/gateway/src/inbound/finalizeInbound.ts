@@ -21,6 +21,7 @@ import { projectCcbExecutionDescriptor } from '../subprocessRunner.js'
 import { PromptPrivacyUnavailableError } from '../promptPrivacyPolicy.js'
 import { notePrivacyRejection } from '../turnDispatchInbox.js'
 import { getSystemHelpBootstrap } from '../systemHelpFrames.js'
+import { isAppDevelopmentRequest } from './appDevelopmentMode.js'
 import type {
   ExtendedInboundMessage,
   ExternalImageEditQueueState,
@@ -257,6 +258,7 @@ export function buildLeaderSubmitOptions(opts: {
   failoverReplay?: FailoverReplayControl
 }) {
   const { frame, turnOpts, turnAuthority } = opts
+  const systemHelpBootstrap = getSystemHelpBootstrap(frame)
   const inboundRecovery = frame.content.recovery
   const automaticRetryState = buildAutomaticRetryState(inboundRecovery, turnOpts.safeClientMessageId)
   const resetNativeSession =
@@ -265,7 +267,10 @@ export function buildLeaderSubmitOptions(opts: {
     inboundRecovery.resetNativeSession === true
   return {
     readOnly: opts.turnReadOnly,
-    systemHelpBootstrap: getSystemHelpBootstrap(frame),
+    systemHelpBootstrap,
+    ...(!opts.adapter && !systemHelpBootstrap && turnOpts.safeClientMessageId &&
+      isAppDevelopmentRequest(frame, opts.sessionKey, opts.agent.id)
+      ? { appDevelopmentMode: true as const } : {}),
     historicalMessages: opts.masterHistoricalMessages,
     codexRoute: turnOpts.safeCodexRoute,
     grokRoute: turnOpts.safeGrokRoute,

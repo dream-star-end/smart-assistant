@@ -8,10 +8,7 @@ import { AppTestSigning } from "./AppTestSigning";
 import { fileDigest, actions, appBrief, platforms, readEvidence, type Platform } from "./appEvidence";
 
 type Props = { onDraft: (text: string) => void; onClose: () => void };
-export default function AppWorkbench({ onDraft: addDraft, onClose }: Props) {
-  function onDraft(text: string) {
-    addDraft(text + "\n先用 oc-memory skill-view coding-suite --subfile references/app-development.md 加载平台手册，按手册固定本批工具版本；未提供该命令时使用平台内置 coding-suite。");
-  }
+export default function AppWorkbench({ onDraft, onClose }: Props) {
   const [page, setPage] = useState("开发任务");
   const [chosen, setChosen] = useState<Platform[]>(["harmony", "android", "ios"]);
   const [action, setAction] = useState<keyof typeof actions>("create");
@@ -45,8 +42,8 @@ export default function AppWorkbench({ onDraft: addDraft, onClose }: Props) {
   }
   const canSubmit = chosen.length > 0 && (action !== "create" || !!brief.trim());
   return (
-    <Modal open size="lg" mobile="fullscreen" title="应用开发"
-      description="使用当前会话的工作区与执行环境，按系统分别验证。"
+    <Modal open size="lg" mobile="fullscreen" title="开发者工具"
+      description="按需手动配置。也可以直接在对话里描述需求。"
       onOpenChange={(open) => { if (!open) onClose(); }}
       footer={<>
         <Button type="button" variant="secondary" onClick={onClose}>{page === "开发任务" ? "取消" : "关闭"}</Button>
@@ -92,7 +89,7 @@ export default function AppWorkbench({ onDraft: addDraft, onClose }: Props) {
             rows={3} maxLength={3000} value={brief} onChange={(e) => setBrief(e.target.value)}
             placeholder={action === "create" ? "例如：能离线拍照、保存草稿的巡检应用" : "可在对话中关联已有仓库或附件"} />
         </label>
-        <p className="text-meta text-muted">加入后可编辑，发送才开始。将退出网站构建模式。构建依赖匹配的工具链和已授权设备。</p>
+        <p className="text-meta text-muted">加入后可编辑，发送才开始。</p>
         </>}
         {page === "运行记录" && <div className="oc-surface-recessed grid gap-2 rounded-xl p-4">
           <strong>查看运行记录</strong>

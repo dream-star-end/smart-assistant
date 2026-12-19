@@ -13,3 +13,10 @@ describe('sessionTitleFromText', () => {
     expect(sessionTitleFromText(`${fifty}乙`)).toBe(`${fifty}…`)
   })
 })
+
+test("应用开发标题使用真实需求，不占用标题长度或吞掉手写的同名词", () => {
+  const text = "我的家庭记账本"
+  expect(sessionTitleFromText("[应用开发模式]\n\n" + text)).toBe(text)
+  expect(sessionTitleFromText("[应用开发模式]\r\n\r\n" + "测".repeat(51))).toBe("测".repeat(50) + "…")
+  expect(sessionTitleFromText("[应用开发模式] 这是一个例子")).toBe("[应用开发模式] 这是一个例子")
+})

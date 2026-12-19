@@ -40,7 +40,12 @@ function setup(
     ...extra,
   } as unknown as ChatCardActionsInput;
   const { result, rerender } = renderHook((props) => useChatCardActions(props), { initialProps: input });
-  return { input, switchSession: (activeId: string | undefined) => rerender({ ...input, activeId }), edit: (msg: ChatMessage) => result.current.cardCallbacks.onEditResend!(msg) };
+  return {
+    input,
+    editQueued: (msg: ChatMessage) => result.current.cardCallbacks.onEditQueued!(msg),
+    switchSession: (activeId: string | undefined) => rerender({ ...input, activeId }),
+    edit: (msg: ChatMessage) => result.current.cardCallbacks.onEditResend!(msg),
+  };
 }
 
 afterEach(() => {
@@ -123,4 +128,33 @@ it("P1 Interact-3: 输入框已有未发送草稿时先确认是否覆盖，恢�
     "原消息包含附件，文字已填入输入框，如需带附件发送请重新添加",
     "info",
   );
+});
+
+it("编辑应用消息先取完整原文，模式单独恢复，不重复把标记写入输入框", async () => {
+  const { input, edit } = setup(async (m) => ({
+    ...m, text: "[应用开发模式]\r\n\r\n做一个记账本\r\n可离线", _userPayloadDeferred: undefined,
+  }));
+  await edit(placeholder);
+  expect(input.setComposerPrefill).toHaveBeenCalledWith({
+    text: "做一个记账本\r\n可离线", appMode: true, nonce: expect.any(Number),
+  });
+});
+
+it("编辑队列读取最新正文，仅移除应用标记，保留其它上下文和用户同名文字", () => {
+  const editQueuedMessage = vi.fn()
+    .mockReturnValueOnce("[应用开发模式]\n[使用技能] /ui\n\n制作应用")
+    .mockReturnValueOnce("[应用开发模式] 解释这个词");
+  const { input, editQueued } = setup(async (m) => m, {
+    sockRef: { current: { editQueuedMessage } } as unknown as ChatCardActionsInput["sockRef"],
+  });
+  const queued = { id: "q", role: "user", text: "旧内容", ts: 1, status: "queued" } as ChatMessage;
+  editQueued(queued);
+  expect(editQueuedMessage).toHaveBeenCalledWith("s1", "q");
+  expect(input.setComposerPrefill).toHaveBeenLastCalledWith({
+    text: "[使用技能] /ui\n\n制作应用", appMode: true, nonce: expect.any(Number),
+  });
+  editQueued(queued);
+  expect(input.setComposerPrefill).toHaveBeenLastCalledWith({
+    text: "[应用开发模式] 解释这个词", nonce: expect.any(Number),
+  });
 });

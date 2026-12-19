@@ -10,6 +10,7 @@ import {
 import { getEngineContextMessages } from '@openclaude/storage'
 import { isCc5ResumeId, parseCc5ResumeId } from '../engine/cc5ResumeId.js'
 import { isCcbSlashCommandPrompt } from '../ccbNativeCompaction.js'
+import { appDevelopmentTitle, withAppDevelopmentWorkflow } from '../inbound/appDevelopmentMode.js'
 import {
   applyPendingCheckpointToSession,
   beginCheckpointTurnOutcome,
@@ -477,7 +478,11 @@ export async function prepareSubmitRunnerPayload(args: {
   effectiveMasterHistoricalMessages: unknown[] | null
   contextOverflowRetryInputs: string[]
 }> {
-  const { session, userTextOrBlocks, opts, consumingModelSwitch, transition, deps, onHistoryGuard } = args
+  const { session, opts, consumingModelSwitch, transition, deps, onHistoryGuard } = args
+  // A runner-only hint: no change to the original user text, FTS or replay.
+  const appMode = opts?.appDevelopmentMode === true && opts.modelSwitchInternal === undefined &&
+    !session._turnInternalCompact && !session.parentSessionKey && session.channel === 'webchat'
+  const userTextOrBlocks = appMode ? withAppDevelopmentWorkflow(args.userTextOrBlocks) : args.userTextOrBlocks
   let runnerPayload = await prependEfficiencyNoteIfEligible(session, userTextOrBlocks, opts, deps)
   const masterHistoricalMessages = Array.isArray(opts?.historicalMessages)
     ? opts.historicalMessages
@@ -539,7 +544,8 @@ export async function prepareSubmitRunnerPayload(args: {
     if (injected) runnerPayload = injected
   }
   if (!session._turnInternalCompact && session.turns === 0 && session.currentUserText) {
-    const title = session.currentUserText.slice(0, 50).replace(/\s+/g, ' ').trim()
+    const titleText = appMode ? appDevelopmentTitle(session.currentUserText) : session.currentUserText
+    const title = titleText.slice(0, 50).replace(/\s+/g, ' ').trim()
     if (title) session.title = title
   }
   return {

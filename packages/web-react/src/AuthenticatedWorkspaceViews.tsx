@@ -247,6 +247,7 @@ export function renderAuthenticatedWorkspace(
       consumeGoalIntent={overlays.consumeGoalIntent}
       handleCompactSession={handleCompactSession} setContextHealthOpen={setContextHealthOpen}
       modelPickerOpen={overlays.modelPickerOpen} setModelPickerOpen={overlays.setModelPickerOpen}
+      draftSessionId={session.draftSessionId}
       onComposerFocus={sessionPreheat.onComposerFocus}
       onComposerInputStart={sessionPreheat.onComposerInputStart}
     />

@@ -1,4 +1,6 @@
-export type UserContextChipKind = "website" | "skill" | "session" | "library";
+export const APP_MODE_MARKER = "[应用开发模式]";
+
+export type UserContextChipKind = "website" | "app" | "plugin" | "skill" | "session" | "library";
 
 export type UserContextChip = {
   kind: UserContextChipKind;
@@ -78,12 +80,26 @@ function parseSessionItems(payload: string): UserContextChip[] {
   return chips;
 }
 
+/** Editing a sent/queued message restores the mode independently of the draft.
+ * Keep hand-written same-line text and other explicit context lines verbatim. */
+export function appEditContent(text: string): { text: string; appMode?: boolean } {
+  if (!text.startsWith(APP_MODE_MARKER)) return { text };
+  const rest = text.slice(APP_MODE_MARKER.length);
+  if (rest && !/^\r?\n/.test(rest)) return { text };
+  return { appMode: true, text: rest.replace(/^(?:\r?\n){1,2}/, "") };
+}
+
 function parseContextLine(line: string): UserContextChip[] | null {
   const trimmed = line.trim();
   if (!trimmed) return null;
 
   if (WEBSITE_LINE_RE.test(trimmed)) {
     return [{ kind: "website", label: "网站构建模式" }];
+  }
+
+  const plugins = /^\[使用插件\] (.+) — 请优先使用上述插件工具完成本轮任务。$/.exec(trimmed);
+  if (plugins) {
+    return splitOutsideParens(plugins[1] ?? "").map(label => ({ kind: "plugin", label: label.trim() }));
   }
 
   const skillMatch = SKILL_LINE_RE.exec(trimmed);
@@ -118,7 +134,7 @@ function parseContextLine(line: string): UserContextChip[] | null {
 }
 
 /**
- * 解析由输入舱「+」菜单拼入消息顶部的结构化上下文前缀（网站构建模式 / 技能 / 最近会话 / 资料库文件），
+ * 解析由输入舱「+」菜单拼入消息顶部的结构化上下文前缀（应用开发 / 网站构建模式 / 技能 / 最近会话 / 资料库文件），
  * 剥离内部 `id:...` 与容器路径，返回清爽的只读引用 Chip 列表与纯净用户正文。
  * 保持对网关发送协议与历史回放消息的 100% 向后兼容。
  */
@@ -133,7 +149,9 @@ export function parseUserContextChips(text: string): ParsedUserContext {
     const nlIdx = text.indexOf("\n", cursor);
     const lineEnd = nlIdx === -1 ? text.length : nlIdx;
     const rawLine = text.slice(cursor, lineEnd).replace(/\r$/, "");
-    const parsed = parseContextLine(rawLine);
+    const parsed: UserContextChip[] | null = cursor === 0 && rawLine === APP_MODE_MARKER
+      ? [{ kind: "app", label: "应用开发" }]
+      : parseContextLine(rawLine);
     if (!parsed) break;
     chips.push(...parsed);
     matchedLines += 1;

@@ -6,5 +6,7 @@
 export const EMPTY_SESSION_TITLE = '新对话'
 
 export function sessionTitleFromText(text: string): string {
+  // Build mode is context, not the subject of the new conversation.
+  text = text.replace(/^\[应用开发模式\](?:\r?\n(?:\r?\n)?|$)/, '')
   return text.length > 50 ? `${text.slice(0, 50)}…` : text || EMPTY_SESSION_TITLE
 }

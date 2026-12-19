@@ -513,21 +513,11 @@ export function renderTrayShell(
   const dragActive = att[9];
   const dragProps = att[10];
   const swarmAttr = swarmMode ? "true" : undefined;
-  if (!hasTray) {
-    return (
-      <div
-        data-testid="composer-shell"
-        data-swarm={swarmAttr}
-        className={cn("oc-composer-dock rounded-2xl bg-surface", dragActive && "ring-2 ring-ring")}
-        {...dragProps}
-      >
-        {dockBody}
-      </div>
-    );
-  }
+  // Keep the textarea, selection and the mobile keyboard mounted when
+  // toggling a mode. In the plain layout the stack adds no visual boxes.
   return (
     <div
-      className={cn(
+      className={!hasTray ? "contents" : cn(
         "group/tray-stack relative isolate transition-[padding] duration-200 motion-reduce:transition-none",
         trayStackDepth === 1 && "pt-[8px]",
         trayStackDepth >= 2 && "pt-[14px]",
@@ -535,15 +525,15 @@ export function renderTrayShell(
     >
       {renderTrayPeeks(trayStackDepth)}
       <div
-        data-testid="composer-shell"
-        data-swarm={swarmAttr}
-        className={cn(
+        data-testid={hasTray ? "composer-shell" : undefined}
+        data-swarm={hasTray ? swarmAttr : undefined}
+        className={!hasTray ? "contents" : cn(
           "oc-composer-tray relative z-[2] rounded-xl2 p-1",
           !hasGuaranteedTray &&
             "has-[[data-testid=composer-project-slot]:empty]:border-transparent has-[[data-testid=composer-project-slot]:empty]:bg-transparent has-[[data-testid=composer-project-slot]:empty]:p-0 has-[[data-testid=composer-project-slot]:empty]:shadow-none",
           dragActive && "ring-2 ring-ring",
         )}
-        {...dragProps}
+        {...(hasTray ? dragProps : {})}
       >
         {resolvedTrayItems.length > 0 && (
           <LazyBoundary
@@ -583,7 +573,12 @@ export function renderTrayShell(
             />
           </LazyBoundary>
         )}
-        <div data-swarm={swarmAttr} className="oc-composer-dock rounded-2xl bg-surface">
+        <div
+          data-testid={hasTray ? undefined : "composer-shell"}
+          data-swarm={swarmAttr}
+          className={cn("oc-composer-dock rounded-2xl bg-surface", !hasTray && dragActive && "ring-2 ring-ring")}
+          {...(hasTray ? {} : dragProps)}
+        >
           {dockBody}
         </div>
       </div>
