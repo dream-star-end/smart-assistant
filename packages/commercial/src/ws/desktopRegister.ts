@@ -24,14 +24,22 @@ import { invalidateDesktopRowMiss } from "../desktop/desktopRowCache.js";
 import { extractDesktopTlsContext, type PeerCertReader } from "../desktop/tlsContext.js";
 import { getDesktopFlagSnapshot } from "../desktop/flags.js";
 import { createPgDesktopIdentityRepo } from "../http/desktopEnroll.js";
-import { DesktopMuxSession, MUX_VERSION, type MuxTransport } from "./desktopMux.js";
+import {
+  DesktopMuxSession,
+  FRAME_HEADER_SIZE,
+  MAX_FRAME_PAYLOAD,
+  MUX_VERSION,
+  type MuxTransport,
+} from "./desktopMux.js";
 
 import { markV3ContainerActivity, type V3SupervisorDeps } from "../agent-sandbox/v3supervisor.js";
 import { rootLogger } from "../logging/logger.js";
 
 export const DESKTOP_REGISTER_PATH = "/ws/desktop-container-register";
 
-const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+export const DESKTOP_REGISTER_WS_MAX_PAYLOAD = MAX_FRAME_PAYLOAD + FRAME_HEADER_SIZE + 4096;
+
+const wss = new WebSocketServer({ noServer: true, maxPayload: DESKTOP_REGISTER_WS_MAX_PAYLOAD });
 
 export interface DesktopRegisterDeps {
   identityRepo?: DesktopIdentityRepo;

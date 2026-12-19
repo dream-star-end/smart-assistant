@@ -1,4 +1,8 @@
-import { secureRefreshTokenKey } from './profileRegistry.mjs'
+import {
+  listProfileCredentials,
+  purgeProfileCredentials,
+  secureRefreshTokenKey,
+} from './profileRegistry.mjs'
 import { validateProfileOrigin } from './security-policy.mjs'
 
 /**
@@ -169,10 +173,22 @@ export async function refreshNativeProductAccessToken({
     if (typeof body.refresh_token !== 'string' || !body.refresh_token) {
       return { ok: false, error: 'missing-refresh-token' }
     }
-    // Never write back credentials for a profile that was deleted mid-flight.
+    // Never write back credentials for a profile that was deleted or logged out mid-flight.
     const stillLive = resolveLiveProfile(registry, profileId, initialProfile.instanceUid)
     if (!stillLive || stillLive.origin !== initialProfile.origin) {
       return { ok: false, error: 'profile-removed' }
+    }
+    const currentStored = await secureStore.get(key)
+    if (currentStored !== refreshToken) {
+      if (currentStored === null) {
+        void revokeNativeRefreshToken({
+          origin: liveProfile.origin,
+          refreshToken: body.refresh_token,
+          fetchImpl,
+        })
+        return { ok: false, error: 'session-cleared' }
+      }
+      return { ok: false, error: 'token-superseded' }
     }
     await secureStore.set(key, body.refresh_token)
     return {
@@ -388,5 +404,139 @@ export async function resolveActiveProductAccessToken({
   }
 
   return { ok: false, error: 'no-token-channel' }
+}
+
+// limit-registered: desktop.auth.native_logout_timeout_ms
+export const NATIVE_LOGOUT_TIMEOUT_MS = 5000
+
+/**
+ * Revoke a Native DPAPI refresh token on the server via `POST ${origin}/api/auth/logout`
+ * using the native header contract (`X-OpenClaude-Client-Mode: native` +
+ * `X-OpenClaude-Refresh-Token`). Never throws; returns `{ ok, status?, error? }`.
+ */
+export async function revokeNativeRefreshToken({
+  origin,
+  refreshToken,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = NATIVE_LOGOUT_TIMEOUT_MS,
+} = {}) {
+  const canonical = validateProfileOrigin(origin)
+  if (!canonical) return { ok: false, error: 'invalid-origin' }
+  if (typeof refreshToken !== 'string' || refreshToken.length === 0) {
+    return { ok: false, error: 'missing-refresh-token' }
+  }
+  try {
+    const init = {
+      method: 'POST',
+      redirect: 'error',
+      headers: {
+        ...NATIVE_HEADERS,
+        'x-openclaude-refresh-token': refreshToken,
+      },
+    }
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0 && typeof AbortSignal?.timeout === 'function') {
+      init.signal = AbortSignal.timeout(timeoutMs)
+    }
+    const response = await fetchImpl(`${canonical}/api/auth/logout`, init)
+    return { ok: response.ok === true, status: response.status }
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : 'network-error',
+    }
+  }
+}
+
+/**
+ * Clear and revoke Native DPAPI refresh token(s) + in-memory session state for a profile.
+ *
+ * Order of operations:
+ *   1. Synchronously evict in-memory `lastNativeUserIdByProfile` and `nativeAuthController`
+ *      session state BEFORE any await so concurrent callers (Pilot, GitHub link) cannot reuse
+ *      logged-out or mismatched-user tokens.
+ *   2. Snapshot stored Native RTs matching `(profileId, instanceUid, origin)` (optionally excluding
+ *      `excludeUserId`) and immediately purge them from `secureStore` before any network call.
+ *   3. Asynchronously send `POST ${origin}/api/auth/logout` (native headers, bounded timeout,
+ *      swallowed network errors) so server RT revocation never blocks local cleanup.
+ */
+export async function clearNativeProfileSession({
+  registry,
+  profileId = registry?.activeProfileId,
+  instanceUid,
+  origin,
+  secureStore,
+  lastNativeUserIdByProfile,
+  nativeAuthController,
+  fetchImpl = globalThis.fetch,
+  timeoutMs = NATIVE_LOGOUT_TIMEOUT_MS,
+  excludeUserId,
+} = {}) {
+  const liveProfile = typeof profileId === 'string' ? registry?.getProfile?.(profileId) : null
+  const resolvedInstanceUid = instanceUid ?? liveProfile?.instanceUid
+  const resolvedOrigin = origin ?? liveProfile?.origin
+  const excluded =
+    excludeUserId !== undefined && excludeUserId !== null && String(excludeUserId).length > 0
+      ? String(excludeUserId)
+      : null
+
+  // 1. Synchronously clear in-memory tracking & cached session access_token.
+  if (typeof profileId === 'string' && profileId.length > 0) {
+    if (lastNativeUserIdByProfile && typeof lastNativeUserIdByProfile.get === 'function') {
+      const tracked = lastNativeUserIdByProfile.get(profileId)
+      if (excluded === null || (tracked !== undefined && String(tracked) !== excluded)) {
+        lastNativeUserIdByProfile.delete(profileId)
+      }
+    }
+    if (nativeAuthController && typeof nativeAuthController.clearProfileSession === 'function') {
+      const cached = nativeAuthController.getSessionAccessToken?.(profileId)
+      if (excluded === null || (cached && String(cached.userId) !== excluded)) {
+        nativeAuthController.clearProfileSession(profileId)
+      }
+    }
+  }
+
+  if (!secureStore || (!profileId && !resolvedInstanceUid)) {
+    return { removed: 0, revokedCount: 0, revokePromise: Promise.resolve([]) }
+  }
+
+  const scope = {
+    profileId,
+    instanceUid: resolvedInstanceUid,
+    origin: resolvedOrigin,
+    excludeUserId: excluded ?? undefined,
+  }
+
+  // 2. Read stored Native RTs then immediately purge local storage before network I/O.
+  let entries = []
+  try {
+    entries = await listProfileCredentials(secureStore, scope)
+  } catch {
+    entries = []
+  }
+  let removed = 0
+  try {
+    removed = await purgeProfileCredentials(secureStore, scope)
+  } catch {
+    removed = 0
+  }
+
+  // 3. Fire-and-forget server-side revocation (bounded timeout, errors ignored).
+  const revokePromise = Promise.all(
+    entries.map((entry) =>
+      revokeNativeRefreshToken({
+        origin: entry.origin,
+        refreshToken: entry.refreshToken,
+        fetchImpl,
+        timeoutMs,
+      }).catch(() => ({ ok: false, error: 'network-error' })),
+    ),
+  )
+  void revokePromise.catch(() => {})
+
+  return {
+    removed,
+    revokedCount: entries.length,
+    revokePromise,
+  }
 }
 

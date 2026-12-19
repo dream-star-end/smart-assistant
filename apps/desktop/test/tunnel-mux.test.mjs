@@ -6,8 +6,11 @@ import test from 'node:test'
 
 import {
   FLAG_FIN,
+  FLAG_MORE,
   FRAME_HEADER_SIZE,
   MAX_FRAME_PAYLOAD,
+  MAX_WS_CHUNK_RAW_BYTES,
+  MAX_WS_MESSAGE_BYTES,
   MuxProtocolError,
   MuxType,
   createMuxDecoder,
@@ -135,4 +138,32 @@ test('bad header payloadLen fail-closes the mux http server', async () => {
   pair.master.send(hdr)
   await new Promise((r) => setTimeout(r, 20))
   assert.equal(closed, true)
+})
+
+test('full 65536B payload Mux frame encodes and decodes cleanly (65546B wire)', () => {
+  const payload = Buffer.alloc(MAX_FRAME_PAYLOAD, 0x3c)
+  const wire = encodeFrame(MuxType.HTTP_DATA, FLAG_FIN, 7, payload)
+  assert.equal(wire.length, MAX_FRAME_PAYLOAD + FRAME_HEADER_SIZE)
+  const { frames, rest } = decodeFrames(wire)
+  assert.equal(rest.length, 0)
+  assert.equal(frames.length, 1)
+  assert.equal(frames[0].streamId, 7)
+  assert.equal(frames[0].flags, FLAG_FIN)
+  assert.deepEqual(frames[0].payload, payload)
+})
+
+test('WS_DATA chunking constants guarantee base64 JSON envelope fits within MAX_FRAME_PAYLOAD', () => {
+  assert.equal(FLAG_MORE, 0x02)
+  assert.ok(MAX_WS_MESSAGE_BYTES >= 4 * 1024 * 1024)
+  const maxChunk = Buffer.alloc(MAX_WS_CHUNK_RAW_BYTES, 0xab)
+  const wire = encodeJsonFrame(
+    MuxType.WS_DATA,
+    9,
+    { opcode: 2, data: maxChunk.toString('base64') },
+    FLAG_MORE,
+  )
+  assert.ok(wire.length - FRAME_HEADER_SIZE <= MAX_FRAME_PAYLOAD)
+  const { frames } = decodeFrames(wire)
+  assert.equal(frames.length, 1)
+  assert.equal(frames[0].flags, FLAG_MORE)
 })

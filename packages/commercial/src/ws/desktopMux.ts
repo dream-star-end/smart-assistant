@@ -2,7 +2,8 @@
  * oc-desktop-mux/1 — versioned reverse-tunnel frames (design v2 §4.4).
  *
  * Header (big-endian, 10 bytes): u8 type | u8 flags | u32 streamId | u32 payloadLen
- * flags.bit0 = FIN (last DATA chunk in that direction).
+ * flags.bit0 = FIN (last HTTP_DATA chunk in that direction).
+ * flags.bit1 = MORE (more WS_DATA chunks follow for the current WebSocket message).
  */
 
 import { EventEmitter } from "node:events";
@@ -18,8 +19,11 @@ export const MUX_PROTOCOL_NAME = "oc-desktop-mux/1";
 export const FRAME_HEADER_SIZE = 10;
 export const MAX_FRAME_PAYLOAD = reg("commercial.ws_desktop_mux.max_frame_payload", 64 * 1024, "bytes", "Maximum payload size per oc-desktop-mux/1 binary frame", "L0_physical");
 export const MAX_HTTP_BODY = reg("commercial.ws_desktop_mux.max_http_body", 64 * 1024, "bytes", "Maximum HTTP request/response body chunk buffered in desktop mux stream", "L0_physical");
+export const MAX_WS_CHUNK_RAW_BYTES = reg("commercial.ws_desktop_mux.max_ws_chunk_raw_bytes", 44 * 1024, "bytes", "Maximum raw WebSocket message bytes per base64-encoded WS_DATA mux frame before chunking", "L1_protocol");
+export const MAX_WS_MESSAGE_BYTES = reg("commercial.ws_desktop_mux.max_ws_message_bytes", 4 * 1024 * 1024, "bytes", "Maximum reassembled WebSocket message size across chunked WS_DATA mux frames", "L1_protocol");
 export const MAX_STREAMS_PER_TUNNEL = reg("commercial.ws_desktop_mux.max_streams_per_tunnel", 32, "streams", "Maximum concurrent multiplexed streams per desktop tunnel", "L2_budget", "backpressure");
 export const FLAG_FIN = 0x01;
+export const FLAG_MORE = 0x02;
 export const HEARTBEAT_INTERVAL_MS = 15_000;
 export const HEARTBEAT_TIMEOUT_MS = reg("commercial.ws_desktop_mux.heartbeat_timeout_ms", 45_000, "ms", "Desktop mux heartbeat silence threshold before closing tunnel");
 export const HEARTBEAT_MIN_INTERVAL_MS = 5_000;
@@ -150,6 +154,12 @@ interface HttpWaiter {
   bytes: number;
 }
 
+interface WsAssembly {
+  opcode: number;
+  chunks: Buffer[];
+  bytes: number;
+}
+
 /**
  * Minimal EventEmitter that duck-types `ws` WebSocket enough for userChatBridge.
  */
@@ -195,6 +205,7 @@ export class DesktopMuxSession {
   private readonly streams = new Map<number, { kind: "http" | "ws" }>();
   private readonly httpWait = new Map<number, HttpWaiter>();
   private readonly wsStreams = new Map<number, DesktopBridgedSocket>();
+  private readonly wsAssemblies = new Map<number, WsAssembly>();
   private closed = false;
   private lastBeat = Date.now();
   private readonly beatWatch: ReturnType<typeof setInterval>;
@@ -207,7 +218,7 @@ export class DesktopMuxSession {
     private readonly transport: MuxTransport,
     private readonly hooks: MuxSessionHooks = {},
   ) {
-    this.maxFrameBytes = hooks.maxFrameBytes ?? MAX_HTTP_BODY;
+    this.maxFrameBytes = hooks.maxFrameBytes ?? MAX_WS_MESSAGE_BYTES;
     const onMsg = (data: unknown) => {
       try {
         const raw = toBuffer(data);
@@ -287,16 +298,37 @@ export class DesktopMuxSession {
     this.streams.set(streamId, { kind: "ws" });
     const sock = new DesktopBridgedSocket(
       (data, isBinary) => {
+        if (!this.wsStreams.has(streamId)) {
+          throw new MuxProtocolError("CLOSED", "ws stream closed", streamId);
+        }
         if (data.length > this.maxFrameBytes) {
-          this.reset(streamId, "BODY_TOO_LARGE", "ws frame too large");
+          this.abortWsStream(streamId, "BODY_TOO_LARGE", "ws frame too large", 1009, "message_too_large");
+          throw new MuxProtocolError("BODY_TOO_LARGE", "ws frame too large", streamId);
+        }
+        const opcode = isBinary ? 2 : 1;
+        if (data.length <= MAX_WS_CHUNK_RAW_BYTES) {
+          this.send(encodeJsonFrame(MuxType.WS_DATA, streamId, {
+            opcode,
+            data: data.toString("base64"),
+          }));
           return;
         }
-        this.send(encodeJsonFrame(MuxType.WS_DATA, streamId, {
-          opcode: isBinary ? 2 : 1,
-          data: data.toString("base64"),
-        }));
+        for (let offset = 0; offset < data.length; offset += MAX_WS_CHUNK_RAW_BYTES) {
+          const end = Math.min(offset + MAX_WS_CHUNK_RAW_BYTES, data.length);
+          const more = end < data.length;
+          this.send(encodeJsonFrame(
+            MuxType.WS_DATA,
+            streamId,
+            {
+              opcode,
+              data: data.subarray(offset, end).toString("base64"),
+            },
+            more ? FLAG_MORE : 0,
+          ));
+        }
       },
       (code, reason) => {
+        if (!this.wsStreams.has(streamId)) return;
         this.send(encodeJsonFrame(MuxType.WS_CLOSE, streamId, { code: code ?? 1000, reason: reason ?? "" }));
         this.finishStream(streamId);
       },
@@ -506,11 +538,10 @@ export class DesktopMuxSession {
       this.finishHttp(frame.streamId);
     }
     const sock = this.wsStreams.get(frame.streamId);
+    this.finishStream(frame.streamId);
     if (sock) {
       sock.terminate();
-      this.wsStreams.delete(frame.streamId);
     }
-    this.streams.delete(frame.streamId);
   }
 
   private onWsData(frame: MuxFrame): void {
@@ -523,25 +554,95 @@ export class DesktopMuxSession {
     try {
       obj = parseJsonPayload(frame.payload);
     } catch {
-      this.reset(frame.streamId, "PROTOCOL", "bad WS_DATA");
+      this.abortWsStream(frame.streamId, "PROTOCOL", "bad WS_DATA", 1002, "bad_ws_data");
       return;
     }
     const b64 = typeof obj.data === "string" ? obj.data : "";
-    const data = Buffer.from(b64, "base64");
-    if (data.length > this.maxFrameBytes) {
-      this.reset(frame.streamId, "BODY_TOO_LARGE", "ws frame too large");
+    const chunk = Buffer.from(b64, "base64");
+    const opcode = obj.opcode === 2 ? 2 : 1;
+    const more = (frame.flags & FLAG_MORE) !== 0;
+    const existing = this.wsAssemblies.get(frame.streamId);
+
+    if (more) {
+      if (existing) {
+        if (obj.opcode !== undefined && opcode !== existing.opcode) {
+          this.abortWsStream(frame.streamId, "PROTOCOL", "ws chunk opcode mismatch", 1002, "ws_opcode_mismatch");
+          return;
+        }
+        const nextBytes = existing.bytes + chunk.length;
+        if (nextBytes > this.maxFrameBytes) {
+          this.abortWsStream(frame.streamId, "BODY_TOO_LARGE", "ws frame too large", 1009, "message_too_large");
+          return;
+        }
+        existing.chunks.push(chunk);
+        existing.bytes = nextBytes;
+      } else {
+        if (chunk.length > this.maxFrameBytes) {
+          this.abortWsStream(frame.streamId, "BODY_TOO_LARGE", "ws frame too large", 1009, "message_too_large");
+          return;
+        }
+        this.wsAssemblies.set(frame.streamId, {
+          opcode,
+          chunks: [chunk],
+          bytes: chunk.length,
+        });
+      }
       return;
     }
-    sock.pushMessage(data, obj.opcode === 2);
+
+    if (existing) {
+      this.wsAssemblies.delete(frame.streamId);
+      if (obj.opcode !== undefined && opcode !== existing.opcode) {
+        this.abortWsStream(frame.streamId, "PROTOCOL", "ws chunk opcode mismatch", 1002, "ws_opcode_mismatch");
+        return;
+      }
+      const totalBytes = existing.bytes + chunk.length;
+      if (totalBytes > this.maxFrameBytes) {
+        this.abortWsStream(frame.streamId, "BODY_TOO_LARGE", "ws frame too large", 1009, "message_too_large");
+        return;
+      }
+      existing.chunks.push(chunk);
+      sock.pushMessage(Buffer.concat(existing.chunks, totalBytes), existing.opcode === 2);
+      return;
+    }
+
+    if (chunk.length > this.maxFrameBytes) {
+      this.abortWsStream(frame.streamId, "BODY_TOO_LARGE", "ws frame too large", 1009, "message_too_large");
+      return;
+    }
+    sock.pushMessage(chunk, opcode === 2);
   }
 
   private onWsClose(frame: MuxFrame): void {
     const sock = this.wsStreams.get(frame.streamId);
+    this.finishStream(frame.streamId);
     if (sock) {
-      sock.close(1000, "peer");
-      this.wsStreams.delete(frame.streamId);
+      let code = 1000;
+      let reason = "peer";
+      if (frame.payload.length > 0) {
+        try {
+          const obj = parseJsonPayload(frame.payload);
+          if (typeof obj.code === "number" && Number.isInteger(obj.code)) code = obj.code;
+          if (typeof obj.reason === "string") reason = obj.reason;
+        } catch { /* fallback to defaults */ }
+      }
+      sock.close(code, reason);
     }
-    this.streams.delete(frame.streamId);
+  }
+
+  private abortWsStream(
+    streamId: number,
+    resetCode: string,
+    resetMessage: string,
+    wsCloseCode: number,
+    wsCloseReason: string,
+  ): void {
+    const sock = this.wsStreams.get(streamId);
+    this.reset(streamId, resetCode, resetMessage);
+    this.finishStream(streamId);
+    if (sock) {
+      try { sock.close(wsCloseCode, wsCloseReason); } catch { /* best-effort: bridged socket may already be closed */ }
+    }
   }
 
   private reset(streamId: number, code: string, message: string): void {
@@ -564,6 +665,7 @@ export class DesktopMuxSession {
   private finishStream(streamId: number): void {
     this.streams.delete(streamId);
     this.wsStreams.delete(streamId);
+    this.wsAssemblies.delete(streamId);
   }
 
   private failClosed(err: unknown): void {
@@ -579,11 +681,13 @@ export class DesktopMuxSession {
       w.reject(new MuxProtocolError("CLOSED", reason, id));
     }
     this.httpWait.clear();
-    for (const sock of this.wsStreams.values()) {
-      try { sock.terminate(); } catch { /* */ }
-    }
+    const openWs = [...this.wsStreams.values()];
     this.wsStreams.clear();
+    this.wsAssemblies.clear();
     this.streams.clear();
+    for (const sock of openWs) {
+      try { sock.terminate(); } catch { /* best-effort: teardown bridged sockets during shutdown */ }
+    }
     try { this.transport.close(4001, reason.slice(0, 120)); } catch { /* */ }
     this.hooks.onClose?.(reason);
   }

@@ -5,6 +5,7 @@ import { formatApprovalDetail } from './approvalWindow.mjs'
 import { parseOpenClaudeDeepLink } from './desktop-protocol.mjs'
 import { redactSecrets } from './identity.mjs'
 import { LOCAL_HOST_ORIGIN } from './ipc-contract.mjs'
+import { isSafeExternalUrl } from './security-policy.mjs'
 
 export { LOCAL_HOST_ORIGIN, formatApprovalDetail }
 export const DESKTOP_APP_ID = 'chat.claudeai.clarvy'
@@ -840,6 +841,11 @@ export function createEnrollmentController({
         const authUrl = typeof json.auth_url === 'string' ? json.auth_url : ''
         if (!enrollmentId || !authUrl) {
           throw new Error('invalid enroll start response')
+        }
+        if (!isSafeExternalUrl(authUrl, { allowMailto: false })) {
+          const error = new Error('invalid enroll auth_url')
+          error.code = 'INVALID_AUTH_URL'
+          throw error
         }
         const expiresAt = Date.parse(json.expires_at) || now() + ENROLL_TTL_MS
         inFlight = { enrollmentId, verifier, expiresAt }
