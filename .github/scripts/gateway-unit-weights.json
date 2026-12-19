@@ -4,7 +4,7 @@
   "packages/gateway/src/__tests__/advisorConsultAntigravityRoute.test.ts": 3461,
   "packages/gateway/src/__tests__/advisorConsultCcbRoute.test.ts": 15196,
   "packages/gateway/src/__tests__/advisorConsultRestart.test.ts": 5246,
-  "packages/gateway/src/__tests__/advisorConsultRoute.test.ts": 41013,
+  "packages/gateway/src/__tests__/advisorConsultRoute.test.ts": 11073,
   "packages/gateway/src/__tests__/advisorConsultSpawnRoute.test.ts": 3975,
   "packages/gateway/src/__tests__/antigravityAdapter.test.ts": 13432,
   "packages/gateway/src/__tests__/antigravityDeadlockReclaim.test.ts": 3848,

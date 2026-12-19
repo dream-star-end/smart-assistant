@@ -1,5 +1,6 @@
 import * as assert from 'node:assert/strict'
 import { readFileSync, writeFileSync, statSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
@@ -406,20 +407,36 @@ describe('buildCodexLaunchOverrides', () => {
 
   it('任何情况下不注入 shell_environment_policy(env 值经 -c 会泄进 argv/日志;mmx 走文件通道)', async () => {
     const { buildCodexLaunchOverrides } = await import('../codexLaunchOverrides.js')
-    process.env.OPENCLAUDE_V3_MASTER_BASE_URL = 'http://172.31.0.1:18892'
-    process.env.OPENCLAUDE_V3_CONTAINER_TOKEN = 'tok-must-not-appear'
+    // Keep the real authenticated fetch and its fallback, without relying
+    // on a private bridge address timing out (or reaching a live master).
+    const token = 'tok-must-not-appear'
+    let authenticated = false
+    const master = createServer((req, res) => {
+      authenticated ||= req.headers.authorization === `Bearer ${token}`
+      res.writeHead(503, { connection: 'close' })
+      res.end()
+    })
+    await new Promise<void>((resolve, reject) => {
+      master.once('error', reject)
+      master.listen(0, '127.0.0.1', resolve)
+    })
     try {
-      const out = await buildCodexLaunchOverrides({
+      const addr = master.address()
+      assert.ok(addr && typeof addr !== 'string')
+      const out = await withEnv({
+        OPENCLAUDE_V3_MASTER_BASE_URL: `http://127.0.0.1:${addr.port}`,
+        OPENCLAUDE_V3_CONTAINER_TOKEN: token,
+      }, () => buildCodexLaunchOverrides({
         agentId: 'test-agent',
         sessionDir: dir,
         gatewayPort: 18789,
         gatewayToken: 'tok-xyz',
-      })
+      }))
+      assert.ok(authenticated, 'the test token must exercise the master request')
       assert.ok(!out.argvOverrides.some((s) => s.includes('shell_environment_policy')))
-      assert.ok(!out.argvOverrides.some((s) => s.includes('tok-must-not-appear')))
+      assert.ok(!out.argvOverrides.some((s) => s.includes(token)))
     } finally {
-      delete process.env.OPENCLAUDE_V3_MASTER_BASE_URL
-      delete process.env.OPENCLAUDE_V3_CONTAINER_TOKEN
+      await new Promise<void>((resolve) => master.close(() => resolve()))
     }
   })
 

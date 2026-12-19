@@ -1659,15 +1659,23 @@ describe('M4c recovery contracts', () => {
     writeFileSync(barrier, 'go')
     const [one, two] = await Promise.all([a.result, b.result])
     assert.equal(one.consultId, two.consultId)
+    assert.deepEqual([one.reused, two.reused].sort(), [false, true])
     const { gw, billing } = await makeGateway()
     gw._advisorConsults.close()
     gw._advisorConsults = new AdvisorConsultStore(dbPath)
+    // Both writers have exited. No job can settle the accepted row. Exercise
+    // the real wait and stale-record recovery without a full production wait.
+    gw._advisorConsultWaitMs = 60
     const headers = consultHeaders({ [CONSULT_INVOCATION_HEADER]: 'cinv-conflict-proc' })
     const winnerQuestion = one.reused ? two.question : one.question
     const loserQuestion = winnerQuestion === 'why red?' ? 'a different question' : 'why red?'
     const ok = await http(gw, 'POST', '/api/agents/advisor/consult', { question: winnerQuestion }, headers)
     const conflict = await http(gw, 'POST', '/api/agents/advisor/consult', { question: loserQuestion }, headers)
     assert.equal(ok.status, 200)
+    assert.equal(ok.body.consultId, one.consultId)
+    assert.equal(ok.body.reused, true)
+    assert.equal(ok.body.status, 'failed')
+    assert.equal(gw._advisorConsults.findById(one.consultId).state, 'failed')
     assert.equal(conflict.status, 409)
     assert.equal(billing.admits.length, 0)
     assert.equal(gw._spawnCount ?? 0, 0)
