@@ -4,10 +4,11 @@
 
 不要用 `KillMode=none`。不要 `systemctl restart openclaude*` 通配（同机还有老个人版 `openclaude.service`）。
 
-## 1. `openclaude-v5-deploy-*`（发布 runner）
+## 1. `openclaude-v5-deploy-*` / `oc-v5-lease-train-*` / `oc-v5-drain-prepare-*`（发布 runner 与自托管列车）
 
 - **不要** systemctl restart / kill 这些 unit。
-- 它们是一次性 `systemd-run` 的 deploy 控制器（`scripts/v5-deploy-detached.sh`），权威收口走 `scripts/deploy-v5.sh --abort` / `--rollback` / `--recover`。
+- `openclaude-v5-deploy-*` 是一次性 `systemd-run` 的商业 deploy 控制器（`scripts/v5-deploy-detached.sh`），权威收口走 `scripts/deploy-v5.sh --abort` / `--rollback` / `--recover`。
+- `oc-v5-lease-train-*` 与 `oc-v5-drain-prepare-*` 是自托管 `v5-lease-worker.sh` 拉起的一次性列车/预构建 transient unit（2026-12-19：python3.12 安全更新触发 `needrestart` 向 `oc-v5-lease-train-20261219T061309Z-0cf994d69ee0.service` 发 SIGTERM 致 rc=143 失败）；它们执行完自动退出并 `--collect` 回收，绝不应被 `needrestart` 自动重启。
 - RemainAfterExit=yes 的 `active (exited)` 残留不是在飞发布；`MainPID=0`。清残留用 `systemctl stop <unit>`（会跑 ExecStopPost 恢复 apt timer）。
 - 在飞判定：`systemctl show openclaude-v5-deploy-*.service -p MainPID -p SubState`，MainPID ≠ 0 才是活的。
 
