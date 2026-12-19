@@ -20,8 +20,12 @@ export const SITE_PAY_MAX_DAILY_LIMIT_CENTS = 1_000_000_000n
 export const SITE_PAY_T3_FREEZE_HOURS = 72
 export const SITE_PAY_ORDER_TTL_MS = 15 * 60 * 1000
 export const SITE_PAY_PAYOUT_CLAIM_TTL_MS = 30 * 60 * 1000
-export const SITE_PAY_DEFAULT_AI_MODEL = 'antigravity-gemini-4-hydrogen'
-export const SITE_PAY_ALLOWED_AI_MODELS = ['antigravity-gemini-4-hydrogen'] as const
+export const SITE_PAY_DEFAULT_AI_MODEL = 'antigravity-gemini-4-neon'
+export const SITE_PAY_ALLOWED_AI_MODELS = [
+  'antigravity-gemini-4-neon',
+  'antigravity-gemini-4-carbon',
+  'antigravity-gemini-4-hydrogen',
+] as const
 
 export type SitePaymentStatus =
   | 'none'

@@ -752,6 +752,38 @@ describe('configPointerSelfHeal', () => {
     }
   })
 
+  it('heals unroutable antigravity-gemini-4-hydrogen to Neon while leaving routable Hydrogen untouched', () => {
+    const commercialCatalog = makeCatalog({
+      models: [
+        { modelId: 'antigravity-gemini-4-hydrogen', engine: 'antigravity', providerId: 'antigravity' },
+        { modelId: 'antigravity-gemini-4-neon', engine: 'antigravity', providerId: 'antigravity' },
+      ],
+    })
+    const kept = resolveHealedModelPointer('antigravity-gemini-4-hydrogen', commercialCatalog)
+    assert.equal(kept.changed, false)
+    assert.equal(kept.to, 'antigravity-gemini-4-hydrogen')
+
+    const selfhostCatalog = makeCatalog({
+      models: [
+        { modelId: 'antigravity-gemini-4-neon', engine: 'antigravity', providerId: 'antigravity' },
+        { modelId: 'antigravity-gemini-4-neon-remote', engine: 'antigravity', providerId: 'antigravity' },
+        { modelId: 'pi-gemini-4-neon', engine: 'pi', providerId: 'google-ai-ultra' },
+      ],
+    })
+    const healed = resolveHealedModelPointer('antigravity-gemini-4-hydrogen', selfhostCatalog)
+    assert.equal(healed.changed, true)
+    assert.equal(healed.to, 'antigravity-gemini-4-neon')
+    assert.equal(healed.reason, 'legacy_alias')
+
+    const healedRemote = resolveHealedModelPointer('antigravity-gemini-4-hydrogen-remote', selfhostCatalog)
+    assert.equal(healedRemote.changed, true)
+    assert.equal(healedRemote.to, 'antigravity-gemini-4-neon-remote')
+
+    const healedPi = resolveHealedModelPointer('pi-gemini-4-hydrogen', selfhostCatalog)
+    assert.equal(healedPi.changed, true)
+    assert.equal(healedPi.to, 'pi-gemini-4-neon')
+  })
+
   it('T2 Blocker #1: openclaude.json shares ${configPath}.lock and preserves concurrent OAuth updates', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'oc-heal-lock-'))
     try {

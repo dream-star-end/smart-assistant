@@ -93,6 +93,17 @@ describe('normalizeFanoutTasks — 入参校验', () => {
     assert.equal(r.tasks[1].effort, undefined, '非白名单 effort 丢弃 → 用成员默认档位')
     assert.equal(r.tasks[1].toolsets, undefined)
   })
+
+  it('effort=xhigh 合法透传(与网关 httpHandlers 保持一致),非白名单仍丢弃', () => {
+    const r = normalizeFanoutTasks([
+      { goal: '深度分析', effort: 'xhigh' },
+      { goal: '普通任务', effort: 'invalid-tier' },
+    ])
+    assert.equal(r.ok, true)
+    if (!r.ok) return
+    assert.equal(r.tasks[0].effort, 'xhigh')
+    assert.equal(r.tasks[1].effort, undefined)
+  })
 })
 
 describe('aggregateDelegateFanoutResults — 结果聚合 + 单项失败隔离', () => {

@@ -30,7 +30,7 @@
 
 export const ANTIGRAVITY_DEFAULT_STRONG_MODEL = 'antigravity-gemini-4-neon' as const
 export const ANTIGRAVITY_DEFAULT_ARCHITECT_MODEL = 'antigravity-gemini-4-carbon' as const
-export const ANTIGRAVITY_DEFAULT_FAST_MODEL = 'antigravity-gemini-4-hydrogen' as const
+export const ANTIGRAVITY_DEFAULT_FAST_MODEL = 'antigravity-gemini-4-neon' as const
 
 export type AntigravityFailoverTier =
   | 'flagship'
@@ -102,16 +102,14 @@ const LOCAL_AGY_FAILOVER: Readonly<Record<string, readonly string[]>> = Object.f
   'antigravity-gemini-4-neon': [
     'antigravity-gemini-4-neon-remote',
     'antigravity-gemini-4-carbon',
-    'antigravity-gemini-4-hydrogen',
   ],
   'antigravity-gemini-4-carbon': [
     'antigravity-gemini-4-carbon-remote',
     'antigravity-gemini-4-neon',
-    'antigravity-gemini-4-hydrogen',
   ],
   'antigravity-gemini-4-hydrogen': [
-    'antigravity-gemini-4-hydrogen-remote',
     'antigravity-gemini-4-neon',
+    'antigravity-gemini-4-neon-remote',
     'antigravity-gemini-4-carbon',
   ],
   'antigravity-orchestrator-neon': [
@@ -131,18 +129,16 @@ const REMOTE_AGY_FAILOVER: Readonly<Record<string, readonly string[]>> = Object.
     'antigravity-gemini-4-neon',
     'antigravity-gemini-4-carbon-remote',
     'antigravity-gemini-4-carbon',
-    'antigravity-gemini-4-hydrogen',
   ],
   'antigravity-gemini-4-carbon-remote': [
     'antigravity-gemini-4-carbon',
     'antigravity-gemini-4-neon-remote',
     'antigravity-gemini-4-neon',
-    'antigravity-gemini-4-hydrogen',
   ],
   'antigravity-gemini-4-hydrogen-remote': [
-    'antigravity-gemini-4-hydrogen',
     'antigravity-gemini-4-neon-remote',
     'antigravity-gemini-4-neon',
+    'antigravity-gemini-4-carbon',
   ],
   'antigravity-orchestrator-neon-remote': [
     'antigravity-orchestrator-neon',
@@ -160,20 +156,18 @@ const FLAGSHIP_CHAIN: readonly string[] = Object.freeze([
   'antigravity-gemini-4-neon',
   'antigravity-gemini-4-carbon',
   'antigravity-gemini-4-neon-remote',
-  'antigravity-gemini-4-hydrogen',
 ])
 
 const BALANCED_CHAIN: readonly string[] = Object.freeze([
   'antigravity-gemini-4-neon',
-  'antigravity-gemini-4-hydrogen',
-  'antigravity-gemini-4-neon-remote',
   'antigravity-gemini-4-carbon',
+  'antigravity-gemini-4-neon-remote',
 ])
 
 const FAST_CHAIN: readonly string[] = Object.freeze([
-  'antigravity-gemini-4-hydrogen',
   'antigravity-gemini-4-neon',
-  'antigravity-gemini-4-hydrogen-remote',
+  'antigravity-gemini-4-neon-remote',
+  'antigravity-gemini-4-carbon',
 ])
 
 export function resolveAntigravityFailoverTier(modelId: string): AntigravityFailoverTier {

@@ -68,12 +68,30 @@ export const ANTIGRAVITY_ORCHESTRATOR_EXTRA_AUX_ALIASES = [
 export const ANTIGRAVITY_ORCHESTRATOR_CLAUDE_LEGACY_ALIAS = "claude-sonnet-4-6" as const;
 export const ANTIGRAVITY_ORCHESTRATOR_CLAUDE_CANONICAL = "claude-sonnet-5-5-medium" as const;
 
+/** CLI 1.5.29 tiered subagent aliases mapped to canonical catalog upstream IDs for settlement. */
+export const ANTIGRAVITY_ORCHESTRATOR_TIERED_ALIASES: Readonly<Record<string, string>> = Object.freeze({
+  "gemini-4-hydrogen-tiered-high": "gemini-4-hydrogen-high",
+  "gemini-helium-tiered-xhigh": "gemini-helium-xhigh",
+});
+
 export const ANTIGRAVITY_ORCHESTRATOR_SUBCALL_UPSTREAM_MODELS: readonly string[] = [
   "gemini-flash-worker-agy",
+  "gemini-4-neon-low",
+  "gemini-4-neon-medium",
+  "gemini-4-neon-high",
+  "gemini-4-neon-xhigh",
+  "gemini-4-carbon-low",
+  "gemini-4-carbon-medium",
+  "gemini-4-carbon-high",
+  "gemini-helium-low",
+  "gemini-helium-medium",
+  "gemini-helium-high",
+  "gemini-helium-xhigh",
   "gemini-4-hydrogen-low",
   "gemini-4-hydrogen-medium",
   "gemini-4-hydrogen-high",
   "gemini-4-hydrogen-xhigh",
+  ...Object.keys(ANTIGRAVITY_ORCHESTRATOR_TIERED_ALIASES),
   "gemini-3.8-flash-low",
   "gemini-3.8-flash-medium",
   "gemini-3.8-flash-high",

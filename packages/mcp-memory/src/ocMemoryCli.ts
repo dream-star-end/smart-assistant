@@ -135,7 +135,7 @@ const USAGE = [
   '  oc-memory archival-search "<query>" [--limit N]',
   '  oc-memory archival-delete <id>',
   '  oc-memory delegate-wait <jobId> [<jobId>...]',
-  '  oc-memory delegate --goal "<text>" [--agent-id ID] [--model SLUG] [--member-name NAME] [--workspace inherit|share|branch] [--context "..."] [--effort low|medium|high] [--toolsets a,b] [--resume-session-key KEY] [--allow-self]',
+  '  oc-memory delegate --goal "<text>" [--agent-id ID] [--model SLUG] [--member-name NAME] [--workspace inherit|share|branch] [--context "..."] [--effort low|medium|high|xhigh] [--toolsets a,b] [--resume-session-key KEY] [--allow-self]',
   '  oc-memory request-review --draft "<text>" [--mode execution|deliberation] [--revision-note "..."] [--resume-session-key KEY]',
   '  oc-memory consult-advisor --question "<text>" [--concern "..."]',
   '  oc-memory mcp-batch [--list-servers | --list-tools <id> | --script <code_or_@file>] [--mcp-config <path>] [--servers a,b]',

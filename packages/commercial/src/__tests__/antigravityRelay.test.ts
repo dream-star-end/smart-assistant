@@ -1594,24 +1594,33 @@ test('INC-20261112-AGY-ROUTE-LIFETIME: actual resolver keeps an authorized turn 
 describe('Orchestrator Carbon relay worker allowlist and directory eligibility (OCV5-783)', () => {
   test('antigravity-orchestrator-carbon route forwards planner + gemini-flash-worker-agy + aux while isolating other routes', async () => {
     const orchToken = await mintRoute('antigravity-orchestrator-carbon')
-    for (const upstreamModel of ['gemini-pro-orchestrator', 'gemini-flash-worker-agy', 'gemini-3.5-flash-lite']) {
+    for (const upstreamModel of [
+      'gemini-pro-orchestrator',
+      'gemini-flash-worker-agy',
+      'gemini-4-carbon-high',
+      'gemini-4-neon-high',
+      'gemini-3.5-flash-lite',
+    ]) {
       const { status, captured } = await relay(
         `${ANTIGRAVITY_RELAY_PREFIX}/route/${orchToken}/v1internal:streamGenerateContent?alt=sse`,
         { body: generateBody(upstreamModel) },
         { status: 200, body: SSE },
+        { totalsCost: () => 0n },
       )
       assert.equal(status, 200, `expected 200 for ${upstreamModel} on orchestrator route`)
       assert.equal(captured.usage[0]?.upstreamModel, upstreamModel)
       assert.equal(captured.usage[0]?.routeModelId, 'antigravity-orchestrator-carbon')
     }
 
-    const forbiddenOnOrch = await relay(
-      `${ANTIGRAVITY_RELAY_PREFIX}/route/${orchToken}/v1internal:streamGenerateContent?alt=sse`,
-      { body: generateBody('gemini-4-carbon-high') },
-      { status: 200, body: SSE },
-    )
-    assert.equal(forbiddenOnOrch.status, 403)
-    assert.match(forbiddenOnOrch.text, /ANTIGRAVITY_MODEL_NOT_ALLOWED/)
+    for (const forbidden of ['gemini-pro-orchestrator-neon', 'claude-opus-5-5-high']) {
+      const forbiddenOnOrch = await relay(
+        `${ANTIGRAVITY_RELAY_PREFIX}/route/${orchToken}/v1internal:streamGenerateContent?alt=sse`,
+        { body: generateBody(forbidden) },
+        { status: 200, body: SSE },
+      )
+      assert.equal(forbiddenOnOrch.status, 403, `expected 403 for ${forbidden} on orchestrator-carbon route`)
+      assert.match(forbiddenOnOrch.text, /ANTIGRAVITY_MODEL_NOT_ALLOWED/)
+    }
 
     const carbonToken = await mintRoute('antigravity-gemini-4-carbon')
     const workerOnCarbon = await relay(
@@ -1681,20 +1690,26 @@ describe('Gemini 4 Neon & Orchestrator Neon relay allowlist and directory eligib
     }
   })
 
-  test('antigravity-orchestrator-neon route forwards planner + gemini-flash-worker-agy + aux while isolating carbon and raw neon', async () => {
+  test('antigravity-orchestrator-neon route forwards planner + CLI 1.5.29 subcalls + worker + aux while isolating other orchestrators and unapproved models', async () => {
     const orchNeonToken = await mintRoute('antigravity-orchestrator-neon')
-    for (const upstreamModel of ['gemini-pro-orchestrator-neon', 'gemini-flash-worker-agy', 'gemini-3.5-flash-lite']) {
+    for (const upstreamModel of [
+      'gemini-pro-orchestrator-neon',
+      'gemini-flash-worker-agy',
+      'gemini-4-neon-high',
+      'gemini-3.5-flash-lite',
+    ]) {
       const { status, captured } = await relay(
         `${ANTIGRAVITY_RELAY_PREFIX}/route/${orchNeonToken}/v1internal:streamGenerateContent?alt=sse`,
         { body: generateBody(upstreamModel) },
         { status: 200, body: SSE },
+        { totalsCost: () => 0n },
       )
       assert.equal(status, 200, `expected 200 for ${upstreamModel} on orchestrator-neon route`)
       assert.equal(captured.usage[0]?.upstreamModel, upstreamModel)
       assert.equal(captured.usage[0]?.routeModelId, 'antigravity-orchestrator-neon')
     }
 
-    for (const forbidden of ['gemini-pro-orchestrator', 'gemini-4-neon-high']) {
+    for (const forbidden of ['gemini-pro-orchestrator', 'claude-opus-5-5-high']) {
       const res = await relay(
         `${ANTIGRAVITY_RELAY_PREFIX}/route/${orchNeonToken}/v1internal:streamGenerateContent?alt=sse`,
         { body: generateBody(forbidden) },

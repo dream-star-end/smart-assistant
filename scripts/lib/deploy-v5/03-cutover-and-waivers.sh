@@ -944,7 +944,7 @@ record_declared_gate_waivers() {
 validation_scope_preflight() { # pinned source (read only)
   [[ "$VALIDATION_PROFILE" == skip-grok ]] || return 0
   local m saw_grok=0
-  for m in ${V5_TURN_ENGINE_MATRIX_DEFAULT:-antigravity-gemini-4-hydrogen deepseek-v4-flash}; do
+  for m in ${V5_TURN_ENGINE_MATRIX_DEFAULT:-antigravity-gemini-4-neon deepseek-v4-flash}; do
     [[ "$m" == grok-build ]] && saw_grok=1
   done
   if [[ "$saw_grok" != 1 ]]; then
@@ -980,7 +980,7 @@ validation_scope_bind() {
 }
 validation_scope_grok_matrix_planned() {
   [[ "$VALIDATION_PROFILE" == normal && "${V5_SMOKE_TURN:-1}" == 1 && "${V5_SMOKE_E2E:-1}" == 1 ]] || return 1
-  local raw="${V5_TURN_MODELS:-${V5_TURN_ENGINE_MATRIX_DEFAULT:-antigravity-gemini-4-hydrogen deepseek-v4-flash}}"
+  local raw="${V5_TURN_MODELS:-${V5_TURN_ENGINE_MATRIX_DEFAULT:-antigravity-gemini-4-neon deepseek-v4-flash}}"
   local normalized="${raw//$'\r'/ }"
   normalized="${normalized//$'\n'/ }"
   local -a model_list=()
@@ -989,7 +989,7 @@ validation_scope_grok_matrix_planned() {
   local model has_primary=0 has_ccb=0
   for model in "${model_list[@]}"; do
     case "$model" in
-      antigravity-gemini-4-hydrogen|grok-build) has_primary=1 ;;
+      antigravity-gemini-4-neon|antigravity-gemini-4-hydrogen|grok-build) has_primary=1 ;;
       deepseek-v4-flash) has_ccb=1 ;;
     esac
   done

@@ -21,7 +21,7 @@ const spec = (agentId: string | null, model: string | null = null): TaskboardExe
 })
 const config = (agents: AgentDef[]): AgentsConfig => ({ agents, routes: [], default: 'main' })
 
-const AGY_PREF = ['antigravity-gemini-4-neon', 'antigravity-gemini-4-carbon', 'antigravity-gemini-4-hydrogen']
+const AGY_PREF = ['antigravity-gemini-4-neon', 'antigravity-gemini-4-carbon']
 
 test('task preflight follows stage > agent > auto without changing configuration or routing preference', async () => {
   for (const [stageModel, agentModel, expectedModel, expectedAgentModel, preferred, preferAgent] of [

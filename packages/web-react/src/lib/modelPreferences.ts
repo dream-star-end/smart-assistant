@@ -1,5 +1,5 @@
 import { DEFAULT_CODEX_ENGINE_MODEL } from "@openclaude/protocol/engineModels";
-import { isCodexLocalUltraModel } from "@openclaude/protocol/browser";
+import { ASSISTANT_PRIMARY_MODEL_PREFERENCE, isCodexLocalUltraModel } from "@openclaude/protocol/browser";
 import type { PublicModel } from "./types";
 
 export type PreferenceEffort = "low" | "medium" | "high" | "xhigh" | "max";
@@ -135,6 +135,23 @@ export function resolveSessionModel(
     ? models.find((m) => m.id === sessionModelId && m.degraded !== true)
     : undefined;
   return own?.id ?? initialModelFromPreferences(models, prefs);
+}
+
+/**
+ * 个人助理主会话（web-assistant-*）模型解析：助理模式隐藏模型选择器，优先选用
+ * GPT-6.3-Astra（400K 优先，次选标准 Astra）；若当前账号无权使用或不可用，则平滑
+ * 回落至 resolveSessionModel。
+ */
+export function resolveAssistantPrimaryModel(
+  models: PublicModel[],
+  sessionModelId: string | undefined,
+  prefs: PrefsView,
+): string | undefined {
+  for (const candidate of ASSISTANT_PRIMARY_MODEL_PREFERENCE) {
+    const preferred = models.find((m) => m.id === candidate && m.degraded !== true);
+    if (preferred?.id) return preferred.id;
+  }
+  return resolveSessionModel(models, sessionModelId, prefs);
 }
 
 export type SessionModelHistoryEntry = {

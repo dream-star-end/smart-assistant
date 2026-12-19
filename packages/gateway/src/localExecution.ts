@@ -271,7 +271,7 @@ export function decideLocalExecution(args: {
   const selfhostAntigravityFallback = failoverActive
     ? [
         { raw: 'antigravity-gemini-4-neon', fromAgent: false },
-        { raw: 'antigravity-gemini-4-hydrogen', fromAgent: false },
+        { raw: 'antigravity-gemini-4-carbon', fromAgent: false },
       ]
     : []
   const candidates: CandidateEntry[] = explicitModel

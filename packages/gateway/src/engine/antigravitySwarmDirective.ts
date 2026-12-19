@@ -338,12 +338,12 @@ function buildSwarmModelRuleLines(opts: {
   const hasAllowlist = Array.isArray(opts.availableLocalSwarmModels)
   const hint = formatAvailableLocalSwarmModelsHint(opts.availableLocalSwarmModels)
   const modelRuleLine = hint
-    ? `2. **按成员模型选择（显式分层 · 防全员重模）**：Coordinator **必须按职责默认快慢分层**——为只读侦察（\`scout\`/\`explorer\`）和集成快验（\`verifier\`/\`integrator\`）**默认显式指定**放行列表中的轻量快档（如 \`gemini-4-hydrogen-medium\` / \`low\` 或当前家族 \`medium\`/\`low\`），**仅核心复杂写手（\`author\`）用 \`high\`/\`xhigh\`**（或留空 \`model\` 继承高档主模型；杜绝全员旗舰重模烧穿配额，绝不黑盒降级）。可在 \`swarm{action:"add", model:"..."}\` 中指定或对 \`waiting\` 成员用 \`swarm{action:"model", name:"...", model:"..."}\` 切换。仅可使用本次已放行的 Antigravity 自带模型：${hint}（即使 \`swarm{action:"models"}\` 显示其他未授权或旧版模型也请勿选用，中继会按白名单拒放；不支持外部非 Antigravity 模型，系统按各成员实际模型独立计费）。`
+    ? `2. **按成员模型选择（显式分层 · 防全员重模）**：Coordinator **必须按职责默认快慢分层**——为只读侦察（\`scout\`/\`explorer\`）和集成快验（\`verifier\`/\`integrator\`）**默认显式指定**放行列表中的轻量快档（如 \`gemini-4-neon-low\` / \`medium\` 或当前家族 \`low\`/\`medium\`），**仅核心复杂写手（\`author\`）用 \`high\`/\`xhigh\`**（或留空 \`model\` 继承高档主模型；杜绝全员旗舰重模烧穿配额，绝不黑盒降级）。可在 \`swarm{action:"add", model:"..."}\` 中指定或对 \`waiting\` 成员用 \`swarm{action:"model", name:"...", model:"..."}\` 切换。仅可使用本次已放行的 Antigravity 自带模型：${hint}（即使 \`swarm{action:"models"}\` 显示其他未授权或旧版模型也请勿选用，中继会按白名单拒放；不支持外部非 Antigravity 模型，系统按各成员实际模型独立计费）。`
     : hasAllowlist
       ? '2. **按成员模型选择**：本轮绑定账号未放行额外蜂群成员模型，招募成员时请留空 `model` 继承当前会话模型（切勿指定未放行或外部模型）。'
-      : '2. **按成员模型选择（显式分层 · 防全员重模）**：Coordinator 必须按职责默认快慢分层——为只读侦察（`scout`/`explorer`）与集成快验（`verifier`/`integrator`）默认显式指定轻量快档（如 `gemini-4-hydrogen-medium`/`low` 或当前家族 `medium`），仅核心复杂写手用 `high`/`xhigh`（杜绝全员旗舰重模烧穿配额）；可先用 `swarm{action:"models"}` 查看 Antigravity 自带可用模型，再在 `swarm{action:"add", model:"..."}` 中指定（或对 `waiting` 成员用 `swarm{action:"model", name:"...", model:"..."}` 切换；仅限平台已放行的 Antigravity 自带模型，不支持外部模型，系统按实际模型独立计费）。'
+      : '2. **按成员模型选择（显式分层 · 防全员重模）**：Coordinator 必须按职责默认快慢分层——为只读侦察（`scout`/`explorer`）与集成快验（`verifier`/`integrator`）默认显式指定轻量快档（如 `gemini-4-neon-low`/`medium` 或当前家族 `low`/`medium`），仅核心复杂写手用 `high`/`xhigh`（杜绝全员旗舰重模烧穿配额）；可先用 `swarm{action:"models"}` 查看 Antigravity 自带可用模型，再在 `swarm{action:"add", model:"..."}` 中指定（或对 `waiting` 成员用 `swarm{action:"model", name:"...", model:"..."}` 切换；仅限平台已放行的 Antigravity 自带模型，不支持外部模型，系统按实际模型独立计费）。'
   const resumedModelRule = hint
-    ? `快慢分层选模（\`scout\`/\`verifier\`/\`integrator\` 默认显式选快档如 \`hydrogen-medium\`/\`low\` 或家族 \`medium\`，仅复杂写手用 \`high\`/\`xhigh\`，限已放行的 Antigravity 自带模型：${hint}；勿选列表外模型）`
+    ? `快慢分层选模（\`scout\`/\`verifier\`/\`integrator\` 默认显式选快档如 \`neon-low\`/\`medium\` 或家族 \`medium\`，仅复杂写手用 \`high\`/\`xhigh\`，限已放行的 Antigravity 自带模型：${hint}；勿选列表外模型）`
     : hasAllowlist
       ? '招募成员留空 `model` 继承主模型'
       : '默认快慢分层选模（`scout`/`verifier`/`integrator` 显式选已放行的 Antigravity 自带快档，复杂写手用高档）'
@@ -375,7 +375,7 @@ function buildAntigravitySwarmOnDirective(opts: {
     ? familyRule
     : opts.isRemoteAntigravity
       ? '   - **混合跨家族编排**：远端原生成员用 swarm add。其他引擎用 delegate_task / delegate_tasks，指定可用的 model 和唯一 memberName，进度与结果会显示在同一蜂群看板。'
-      : '   - **混合跨家族编排**：如需调度非 Antigravity 跨家族模型（如 `gpt-6.2-astra`、`deepseek-v4-flash`、`MiniMax-M4`、`kimi-k3`、`pi-gemini-*`），直接用 `delegate_task` / `delegate_tasks` 并传 `memberName`（写代码时加 `workspace:"share"`），系统会自动命名续聊、隔离 worktree 并统一投影到同一块 SwarmBoard 看板，可与原生 `swarm{action:"add"}` 并行发射。'
+      : '   - **混合跨家族编排**：如需调度非 Antigravity 跨家族模型（如 `gpt-6.3-astra`、`deepseek-v4-flash`、`MiniMax-M4`、`kimi-k3`、`pi-gemini-*`），直接用 `delegate_task` / `delegate_tasks` 并传 `memberName`（写代码时加 `workspace:"share"`），系统会自动命名续聊、隔离 worktree 并统一投影到同一块 SwarmBoard 看板，可与原生 `swarm{action:"add"}` 并行发射。'
   const resumedLocalWorkerBoundary = opts.isRemoteAntigravity
     ? ''
     : '；本地 `swarm` 无 `channel` 子命令；原生 worker 无 MCP 工具（`fork:"coordinator"` 时须在 `brief` 提醒勿调 `oc_bash`/`oc_grep`/`skill_view`，改在 `run_command` 调 `oc-memory`/`rg` 等 CLI，>10s 必传 `NotificationTimeoutSeconds` 禁 `sleep`）' + (opts.allowCrossFamily ? '；跨家族模型用 `delegate_task`/`delegate_tasks` 传 `memberName`（写码加 `workspace:"share"`）自动投影同看板' : '；' + familyRule)

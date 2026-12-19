@@ -164,7 +164,7 @@ export const TOOLS = [
         model: { type: 'string', description: '可选 catalog 精确 slug(见「委派可用型号」,勿截短)' },
         goal: { type: 'string', description: '任务目标(唯一必填,字段名固定 goal)' },
         context: { type: 'string' },
-        effort: { type: 'string', enum: ['low', 'medium', 'high'] },
+        effort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh'] },
         toolsets: {
           type: 'array',
           items: { type: 'string' },
@@ -204,7 +204,7 @@ export const TOOLS = [
               model: { type: 'string', description: '精确型号 slug' },
               goal: { type: 'string' },
               context: { type: 'string' },
-              effort: { type: 'string', enum: ['low', 'medium', 'high'] },
+              effort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh'] },
               toolsets: { type: 'array', items: { type: 'string' } },
               resumeSessionKey: { type: 'string' },
               allowSelf: { type: 'boolean' },

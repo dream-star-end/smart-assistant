@@ -2,7 +2,7 @@ import { cursorModelSupportsContextTier } from "@openclaude/protocol/engineModel
 import { normalizeServiceTierForModel, type ServiceTier } from "@openclaude/protocol/serviceTiers";
 import {SWITCH_COST_WARNING,type AuthorizeSwitch} from './useModelSwitchCost';
 import {mintMsgId} from '../lib/chat/model';
-import type {ModelSwitchCostRequest} from '@openclaude/protocol/browser';
+import { isAssistantPrimarySessionId, type ModelSwitchCostRequest } from '@openclaude/protocol/browser';
 /**
  * Active session model switching and collaboration mode (solo/team/advisor): selection, persistence and doc sync
  *
@@ -12,7 +12,7 @@ import type {ModelSwitchCostRequest} from '@openclaude/protocol/browser';
 import { useEffect, useRef, useCallback, useState } from "react";
 import { FORCED_UNATTENDED_SWITCH_SUFFIX, isForcedUnattendedModel } from "../lib/engineCapabilityHints";
 import type { ExecutionEnv } from "../lib/modelExecutionEnv";
-import { resolveNewSessionModel, resolveSessionModel } from "../lib/modelPreferences";
+import { resolveAssistantPrimaryModel, resolveNewSessionModel, resolveSessionModel } from "../lib/modelPreferences";
 import { useDesktopModelAutoAdapt } from "./useDesktopExecutionEnv";
 import { freshSessionRequiredForSwitch, freshSessionSwitchNotice, modelSwitchCompactionReason } from "../lib/modelSwitch";
 import {
@@ -166,7 +166,10 @@ export function useSessionModelAndCollab({
   // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setModelId is App useState setter/useRef passed in, stable
   useEffect(() => {
     if (demo || models.length === 0 || !activeId) return;
-    applyResolvedForEnv(resolveSessionModel(models, activeSessionModelId, modelPrefs), activeId);
+    const resolved = isAssistantPrimarySessionId(activeId)
+      ? resolveAssistantPrimaryModel(models, activeSessionModelId, modelPrefs)
+      : resolveSessionModel(models, activeSessionModelId, modelPrefs);
+    applyResolvedForEnv(resolved, activeId);
   }, [demo, models, activeId, activeSessionModelId, modelPrefs, applyResolvedForEnv]);
   const newSessionDefaultModel = resolveNewSessionModel(
     models,
