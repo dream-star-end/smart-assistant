@@ -8,13 +8,10 @@
   "yellowZoneFiles": {
     "packages/gateway/box-gpt-web-mod/chatgptWebCore.mjs": 2999,
     "packages/web-react/browser-tests/baselines/87d4554-MessageRenderer.tsx": 2156,
-    "scripts/agent-remote/conformance/harness.ts": 2018,
-    "scripts/agent-remote/conformance/runner.ts": 2227,
     "scripts/check-v5-box-incident-proofs.ts": 2728,
     "scripts/check-v5-tutorials.ts": 2296,
     "scripts/v5-selfhost-master-release-lib.sh": 2553,
-    "scripts/v5-selfhost-watch.sh": 2213,
-    "scripts/v5-synthetic-eval-run-arm.mjs": 2053
+    "scripts/v5-selfhost-watch.sh": 2213
   },
   "orangeZoneLimit": 800,
   "orangeZoneSlack": 0,
@@ -209,7 +206,7 @@
     "packages/web-react/src/components/chat/OutputsView.tsx": 1132,
     "packages/web-react/src/components/chat/PermissionCard.tsx": 1186,
     "packages/web-react/src/components/chat/QuickAskWindow.tsx": 1264,
-    "packages/web-react/src/components/chat/cards.tsx": 1676,
+    "packages/web-react/src/components/chat/cards.tsx": 1674,
     "packages/web-react/src/components/chat/deliverablePreview.ts": 854,
     "packages/web-react/src/components/iui/schema.ts": 1292,
     "packages/web-react/src/components/manage/SkillEditor.tsx": 1247,
@@ -253,7 +250,7 @@
     "scripts/ocv5-289/boxExecProbe.ts": 833,
     "scripts/ocv5-289/boxSignedToolLiveProbe.ts": 1333,
     "scripts/ops/requeue-failed-tape-jobs.ts": 871,
-    "scripts/v5-problem-card-review.ts": 1283,
+    "scripts/v5-problem-card-review.ts": 1279,
     "scripts/v5-selfheal-drill.ts": 1438,
     "scripts/v5-selfhost-feedback-daily.ts": 1733,
     "scripts/v5-sessions-backfill-pg.ts": 1361

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "suiteDigest": "a4bce51f60ed784926c781f91dd2691cd64708dec88b2fefe595bfe585273207",
+  "suiteDigest": "2a8ab06367205ea833dc0b422be52b7bc39d2af7ab76e31e0d886e25a83111e1",
   "drivers": {
     "codex": {
       "driverId": "codex",
@@ -177,5 +177,5 @@
       ]
     }
   },
-  "proofSha256": "51b7984372c5566e8fc4885571e517642ccad4d36b3caa6b6188e78072ecf855"
+  "proofSha256": "9780788308b523ec310a0a9f8d158c8356472b880b0f54383ad77153bb1e8e98"
 }
