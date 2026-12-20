@@ -434,7 +434,7 @@ const FENCE_OPEN = /^( {0,3})(`{3,}|~{3,})[ \t]*([^\s`]*)[^\n`]*$/;
 type UiFencesToMarkdownOptions = { systemActionReferences?: "preserve" | "plain" };
 export function uiFencesToMarkdown(text: string, streaming = false, options: UiFencesToMarkdownOptions = {}): string {
   const rendering = options.systemActionReferences !== undefined;
-  if (rendering ? !/`{3,}|~{3,}/.test(text) : !text.includes("```ui") && !text.includes("~~~ui")) return text;
+  if (rendering ? !/`{3,}|~{3,}/.test(text) : !text.includes("```ui") && !text.includes("~~~ui") && !/(?:`{3,}|~{3,})[ \t]*openui\b/i.test(text)) return text;
   const lines = normalizeInlineUiFences(text).split("\n");
   const out: string[] = [];
   let i = 0;
@@ -451,6 +451,13 @@ export function uiFencesToMarkdown(text: string, streaming = false, options: UiF
     let j = i + 1;
     while (j < lines.length && !closeRe.test(lines[j]!)) j += 1;
     const closed = j < lines.length;
+    if (lang === "openui") {
+      // Values edited in an interactive view are local, not authoritative answer data.
+      // Never turn strings in the program into Markdown links, actions or new fences.
+      if (closed || !streaming) out.push("（交互视图 · 请参考正文）");
+      i = closed ? j + 1 : lines.length;
+      continue;
+    }
     if (lang !== "ui") {
       // 非 ui 围栏整段原样保留(里面即使出现 ```ui 也不是真的组件)。
       const block = lines.slice(i, closed ? j + 1 : lines.length);

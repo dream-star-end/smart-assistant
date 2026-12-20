@@ -58,11 +58,17 @@ const F = "```";
 
 /**
  * 常驻只放轻量触发目录与极简输入预测格式；完整组件字段协议按需经 `oc-system skill ui` 加载。
- * 避免 9.5 KB 完整 schema 常驻占窗，也避免新模型因只看到条件式加载指针而不触发组件或预测（OCV5-884）。
+ * 避免完整 schema 常驻占窗，也避免新模型因只看到条件式加载指针而不触发组件或预测（OCV5-884）。
  */
+export const TASKBOARD_UI_PROMPT = [
+  "交互式回答(Intelligent UI)：适合展示、对比或操作时优先用 `ui`：`table/chart/stats/progress/kv`、`compare/steps/timeline/route/outline`、`calculator/quiz/form/choice/tabs/suggestions`、`cards/draft/callout/deliverables/citations/runbook/prompt_template/flashcards`。",
+  "写组件前用 Bash 查 `/run/oc/platform/current/bin/oc-system skill ui`（每会话一次）。",
+].join("\n");
+
+// 任务正文和评论为只读 Markdown，保留原组件提示；只有 Web 聊天可生成本地联动面板。
 export const INTELLIGENT_UI_PROMPT = [
-  "交互式回答(Intelligent UI)已开启：当原生组件能让回答更直观、更好对比或便于交互操作时优先使用（表格/图表/指标 `table/chart/stats/progress/kv`、对比/步骤/时间线/路线/大纲 `compare/steps/timeline/route/outline`、计算器/测验/表单/点选/标签页 `calculator/quiz/form/choice/tabs/suggestions`、卡片/成稿/提示框/交付物/文献/命令流/模板/闪卡 `cards/draft/callout/deliverables/citations/runbook/prompt_template/flashcards`）。",
-  "写 `ui` 组件块前，先用 Bash 加载 `/run/oc/platform/current/bin/oc-system skill ui` 查字段协议（同会话加载一次即可）。",
+  TASKBOARD_UI_PROMPT,
+  "普通文字优先。现有组件做不到控件与图表联动时用 `openui`，正文保留结论和默认值。技术问答、审批、只读分享不用。",
 ].join("\n");
 
 export const INPUT_PREDICTION_PROMPT = [
@@ -76,8 +82,9 @@ export const INPUT_PREDICTION_PROMPT = [
 export type IntelligentUiSurface = "webchat" | "taskboard";
 
 export function buildIntelligentUiPrompt(options: { componentsEnabled: boolean; predictionEnabled: boolean; surface?: IntelligentUiSurface }): string | null {
+  const components = options.surface === "taskboard" ? TASKBOARD_UI_PROMPT : INTELLIGENT_UI_PROMPT;
   const parts = [
-    ...(options.componentsEnabled ? [INTELLIGENT_UI_PROMPT] : []),
+    ...(options.componentsEnabled ? [components] : []),
     ...(options.surface !== "taskboard" && options.predictionEnabled ? [INPUT_PREDICTION_PROMPT] : []),
   ];
   return parts.length ? parts.join("\n\n") : null;

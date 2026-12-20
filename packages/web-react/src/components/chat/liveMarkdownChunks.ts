@@ -29,7 +29,7 @@ const DEFINITIONS = /^ {0,3}\[[^\]\n]+\]:/m;
  * re-partition. Matched anywhere (inside quotes, list items, any indent) on purpose: a false positive
  * only keeps chunks. */
 const DET_HEAD = "<details(?:\\s[^<>]*)?>(?:[ \\t]*(?:\\r?\\n|$)|[ \\t]*<summary\\b)";
-const STATEFUL_BLOCK = new RegExp(`(?:\`{3,}|~{3,})\\s*(?:options|ui|html|htmlpreview)\\b|(?:^|\\n)[ \\t>]*${DET_HEAD}`, "i");
+const STATEFUL_BLOCK = new RegExp(`(?:\`{3,}|~{3,})\\s*(?:options|ui|openui|html|htmlpreview)\\b|(?:^|\\n)[ \\t>]*${DET_HEAD}`, "i");
 const DETAILS_OPEN = new RegExp(`^(?: {0,3}(?:>[ \\t]?)*)? {0,3}${DET_HEAD}`, "i");
 const DETAILS_CLOSE = /<\/details\s*>/gi;
 

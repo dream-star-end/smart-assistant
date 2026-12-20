@@ -36,6 +36,7 @@ registerDomainViews({
   deliverable: () => import("../src/components/chat/DeliverableRichPreview"),
   liveBrowser: () => import("../src/components/chat/LiveBrowserStage"),
   iui: () => import("../src/components/iui/IuiBlock"),
+  openui: () => import("../src/components/iui/openui/OpenUiBlock"),
   swarm: () => import("../src/components/chat/SwarmViews"),
   agentGroup: () => import("../src/components/chat/AgentGroupCard"),
   processList: () => import("../src/components/chat/delegateProcessList"),
