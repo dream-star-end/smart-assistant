@@ -20,6 +20,7 @@ import {
 import { SESSION_ROW_HEIGHT, DEFAULT_PROJECT_ID, PROJECT_ROW_HEIGHT } from "./sidebar/constants";
 import { flattenSidebarItems } from "./sidebar/flattenItems";
 import { HighlightedText } from "./sidebar/highlight";
+import { DesktopSidebar } from "./sidebar/DesktopSidebar";
 
 loadBeforeAll(preloadAccountMenu);
 
@@ -2272,11 +2273,96 @@ describe("Sidebar SIDEBAR-R1 行菜单：右键 / 触屏长按", () => {
     fireEvent(el, ev);
   }
 
+  it("手机不挂隐藏桌面树，首显后切回窄屏再展开保留搜索状态", () => {
+    const desktop = (visible: boolean) => (
+      <DesktopSidebar visible={visible} userId={user.id}>
+        {sidebarEl({ sessions: rows, activeId: "s-a" })}
+      </DesktopSidebar>
+    );
+    const view = render(desktop(false));
+    expect(view.container.querySelector("aside")).toBeNull();
+    view.rerender(desktop(true));
+    const search = openSidebarSearch();
+    fireEvent.change(search, { target: { value: "别的" } });
+    view.rerender(desktop(false));
+    view.rerender(desktop(true));
+    expect(screen.getByDisplayValue("别的")).toBe(search);
+    expect(screen.getByRole("button", { name: "别的会话" })).toBeInTheDocument();
+  });
+
+  it("手机已有展开的归档仍按原时机加载", () => {
+    localStorage.setItem("oc_v5_sidebar_archived_expanded:u1", "1");
+    const onLoadArchived = vi.fn();
+    render(
+      <DesktopSidebar visible={false} userId={user.id}>
+        {sidebarEl({ sessions: rows, onLoadArchived })}
+      </DesktopSidebar>,
+    );
+    expect(onLoadArchived).toHaveBeenCalledTimes(1);
+  });
+
+  it("未打开的行不生成项目菜单，键盘首次展开就能移到目标项目", () => {
+    const onMoveToProject = vi.fn();
+    const target = project({ id: "p-work", name: "工作" });
+    const read = vi.fn(() => "工作");
+    const projects = [Object.defineProperty(target, "name", { get: read })];
+    renderSidebar({ sessions: rows, activeId: "s-a", projects, defaultViewMode: "recent", onMoveToProject });
+    const initial = read.mock.calls.length;
+    const row = screen.getByRole("button", { name: "当前会话" }).closest("[data-session-row]")!;
+    const trigger = within(row as HTMLElement).getByRole("button", { name: "更多" });
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    const move = screen.getByRole("menuitem", { name: /移动到项目/ });
+    expect(read.mock.calls.length).toBeGreaterThan(initial);
+    fireEvent.keyDown(move, { key: "ArrowRight" });
+    fireEvent.click(screen.getByRole("menuitem", { name: "工作" }));
+    expect(onMoveToProject).toHaveBeenCalledWith(rows[0], "p-work");
+  });
+
   it("右键会话行直接打开行菜单", () => {
     renderSidebar({ sessions: rows, activeId: "s-a" });
     const row = screen.getByRole("button", { name: "别的会话" }).closest("div")!;
     fireEvent.contextMenu(row);
     expect(screen.getByRole("menuitem", { name: "重命名" })).toBeInTheDocument();
+  });
+
+  it("无悬停时只预装当前行菜单，媒体能力变化与首次长按均保留入口", () => {
+    vi.useFakeTimers();
+    const original = window.matchMedia;
+    const listeners = new Set<() => void>();
+    let noHover = true;
+    window.matchMedia = ((query: string) => ({
+      matches: query === "(hover: none)" ? noHover : query === "(max-width: 639px)",
+      media: query,
+      addEventListener: (_event: string, callback: () => void) => {
+        if (query === "(hover: none)") listeners.add(callback);
+      },
+      removeEventListener: (_event: string, callback: () => void) => listeners.delete(callback),
+    })) as unknown as typeof window.matchMedia;
+    try {
+      const onSelect = vi.fn();
+      const { container } = renderSidebar({ sessions: rows, activeId: "s-a", onSelect });
+      const buttons = () => container.querySelectorAll('[data-session-row] button[aria-label="更多"]');
+      expect(buttons()).toHaveLength(1);
+      expect(buttons()[0]?.closest("[data-session-row]")).toHaveTextContent("当前会话");
+      const setHoverCapability = (value: boolean) => act(() => {
+        noHover = value;
+        for (const notify of listeners) notify();
+      });
+      setHoverCapability(false);
+      expect(buttons()).toHaveLength(2);
+      setHoverCapability(true);
+      expect(buttons()).toHaveLength(1);
+      const other = screen.getByRole("button", { name: "别的会话" });
+      touchPointer("pointerDown", other);
+      act(() => { vi.advanceTimersByTime(500); });
+      touchPointer("pointerUp", other);
+      fireEvent.click(other);
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(screen.getByRole("menuitem", { name: "重命名" })).toBeInTheDocument();
+    } finally {
+      window.matchMedia = original;
+      vi.useRealTimers();
+    }
   });
 
   it("触屏长按 ≥450ms 打开行菜单，且松手后的 click 不切换会话", () => {

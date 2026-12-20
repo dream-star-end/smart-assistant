@@ -2,6 +2,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   countSubstantiveHistoryMessages,
+  hasSubstantiveHistory,
   deriveHistoryLoadPhase,
   HISTORY_SKELETON_CAP_MS,
   HISTORY_SKELETON_GRACE_MS,
@@ -38,6 +39,68 @@ afterEach(() => {
 });
 
 describe("useHistorySkeleton", () => {
+  test("冷切首帧和快速回填不再为三个 false 截止标记额外重绘，旧计时不串到新会话", () => {
+    vi.useFakeTimers();
+    const renders = vi.fn();
+    const { result, rerender } = renderHook((input: HistorySkeletonInput) => {
+      renders(input.activeId);
+      return useHistorySkeleton(input);
+    }, { initialProps: base({ wsMessageCount: 1 }) });
+    renders.mockClear();
+    rerender(base({ activeId: "cold-b", historyLoading: true }));
+    expect(result.current.historySurface).toBe("skeleton");
+    act(() => { vi.advanceTimersByTime(300); });
+    rerender(base({ activeId: "cold-b", wsMessageCount: 1 }));
+    expect(result.current.historySurface).toBe("messages");
+    rerender(base({ activeId: "cold-c" }));
+    expect(renders).toHaveBeenCalledTimes(3);
+    act(() => { vi.advanceTimersByTime(HISTORY_SKELETON_GRACE_MS - 1); });
+    expect(result.current.historySurface).toBe("skeleton");
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(result.current.historySurface).toBe("empty");
+    rerender(base({ activeId: "cold-b" }));
+    expect(result.current.historySurface).toBe("skeleton");
+    rerender(base({ activeId: "cold-c" }));
+    expect(result.current.historySurface).toBe("skeleton");
+    act(() => { vi.advanceTimersByTime(HISTORY_SKELETON_GRACE_MS); });
+    expect(result.current.historySurface).toBe("empty");
+  });
+
+  test("使用同一时刻判定待确认卡，遇到正文即停", () => {
+    const cards = [
+      { role: "system" }, { role: "runtime-event" },
+      { role: "permission", _resolved: true },
+      { role: "permission", _askUserExpiresAt: 100 },
+    ];
+    expect(hasSubstantiveHistory(cards, 100)).toBe(false);
+    expect(hasSubstantiveHistory(cards, 99)).toBe(true);
+    const read = vi.fn(() => "user");
+    expect(hasSubstantiveHistory([...cards, { role: "assistant" }, { get role() { return read(); } }], 100)).toBe(true);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  test("热会话来回切换不补发空的截止状态更新，回到冷会话仍重新计时", () => {
+    vi.useFakeTimers();
+    const renders = vi.fn();
+    const { result, rerender } = renderHook((input: HistorySkeletonInput) => {
+      renders(input.activeId);
+      return useHistorySkeleton(input);
+    }, { initialProps: base() });
+    act(() => { vi.advanceTimersByTime(HISTORY_SKELETON_CAP_MS); });
+    expect(result.current.historySurface).toBe("empty");
+    rerender(base({ activeId: "hot-a", wsMessageCount: 2 }));
+    renders.mockClear();
+    for (const activeId of ["hot-b", "hot-a", "hot-b"]) {
+      rerender(base({ activeId, wsMessageCount: 1 }));
+      expect(result.current.historySurface).toBe("messages");
+    }
+    expect(renders).toHaveBeenCalledTimes(3);
+    rerender(base());
+    expect(result.current.historySurface).toBe("skeleton");
+    act(() => { vi.advanceTimersByTime(HISTORY_SKELETON_GRACE_MS); });
+    expect(result.current.historySurface).toBe("empty");
+  });
+
   test("meta 未知（深链）→ GRACE 窗内骨架，过后 empty", () => {
     vi.useFakeTimers();
     const { result } = renderHook(() => useHistorySkeleton(base()));

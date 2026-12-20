@@ -9,6 +9,13 @@ import {
 
 export { countSubstantiveHistoryMessages, isSubstantiveHistoryMessage };
 
+export function hasSubstantiveHistory(
+  messages: Parameters<typeof countSubstantiveHistoryMessages>[0],
+  nowMs = Date.now(),
+): boolean {
+  return messages.some((message) => isSubstantiveHistoryMessage(message, nowMs));
+}
+
 /**
  * 冷会话加载骨架（moved out of App.tsx, FINDINGS §7 step 3a, OCV5-466）。
  *
@@ -34,7 +41,7 @@ export interface HistorySkeletonInput {
   activeId: string | undefined;
   sessions: ReadonlyArray<{ id: string; messageCount?: number }>;
   gated: boolean;
-  /** wsMessages.length */
+  /** Only zero vs nonzero matters; callers may stop at the first substantive message. */
   wsMessageCount: number;
   wsSending: boolean;
   /** demo 回放的本地消息数与忙碌态。 */
@@ -79,39 +86,42 @@ export function useHistorySkeleton(input: HistorySkeletonInput): {
   const { demo, activeId, sessions } = input;
   const loadPhase = deriveHistoryLoadPhase(input);
   const skipColdTimers = demo || !activeId || loadPhase === "settled";
-  // activeId 变化即同步派生重置截止标记，彻底消除旧会话 >8s 后切冷会话首帧闪现欢迎页；
-  // 命中预取缓存或已落定时跳过三层定时器，消除 800ms 闪烁窗口。
-  const [expiredState, setExpiredState] = useState<{
-    sessionId: string | undefined;
-    grace: boolean;
-    cap: boolean;
-    slow: boolean;
-  }>({ sessionId: activeId, grace: false, cap: false, slow: false });
+  // 只有真正超时才发布状态。快速切换或历史及时返回时，共享 null 空态，
+  // 不为重置三个 false 标记再触发整棵工作区重绘。
+  const timerOwner = skipColdTimers ? undefined : activeId;
+  const [expired, setExpired] = useState<{
+    sessionId: string;
+    grace?: boolean;
+    cap?: boolean;
+    slow?: boolean;
+  } | null>(null);
   useEffect(() => {
-    setExpiredState({ sessionId: activeId, grace: false, cap: false, slow: false });
-    if (skipColdTimers) return;
-    const t1 = setTimeout(
-      () => setExpiredState((prev) => (prev.sessionId === activeId ? { ...prev, grace: true } : prev)),
-      HISTORY_SKELETON_GRACE_MS,
-    );
-    const t2 = setTimeout(
-      () => setExpiredState((prev) => (prev.sessionId === activeId ? { ...prev, cap: true } : prev)),
-      HISTORY_SKELETON_CAP_MS,
-    );
-    const t3 = setTimeout(
-      () => setExpiredState((prev) => (prev.sessionId === activeId ? { ...prev, slow: true } : prev)),
-      HISTORY_SKELETON_SLOW_MS,
-    );
-    return () => {
-      clearTimeout(t1);
-      clearTimeout(t2);
-      clearTimeout(t3);
+    setExpired(null);
+    if (!timerOwner) return;
+    let cancelled = false;
+    const expire = (flag: "grace" | "cap" | "slow") => {
+      if (cancelled) return;
+      setExpired((prev) => ({
+        ...(prev?.sessionId === timerOwner ? prev : null),
+        sessionId: timerOwner,
+        [flag]: true,
+      }));
     };
-  }, [activeId, skipColdTimers]);
-  const expiredForActive = expiredState.sessionId === activeId;
-  const historyGraceExpired = expiredForActive && expiredState.grace;
-  const historyCapExpired = expiredForActive && expiredState.cap;
-  const historySlow = expiredForActive && expiredState.slow;
+    const grace = setTimeout(() => expire("grace"), HISTORY_SKELETON_GRACE_MS);
+    const slow = setTimeout(() => expire("slow"), HISTORY_SKELETON_SLOW_MS);
+    const cap = setTimeout(() => expire("cap"), HISTORY_SKELETON_CAP_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(grace);
+      clearTimeout(slow);
+      clearTimeout(cap);
+    };
+  }, [timerOwner]);
+  // 首帧就隔离旧会话的超时状态，不能等 effect 清理后才显示新会话骨架。
+  const current = expired?.sessionId === timerOwner ? expired : null;
+  const historyGraceExpired = current?.grace === true;
+  const historyCapExpired = current?.cap === true;
+  const historySlow = current?.slow === true;
 
   const activeMeta = !demo && activeId ? sessions.find((s) => s.id === activeId) : undefined;
   const hasHistoryError = !demo && input.historyError !== null;

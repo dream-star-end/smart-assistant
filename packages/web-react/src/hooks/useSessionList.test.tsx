@@ -389,6 +389,27 @@ describe("useSessionList 新建会话", () => {
 });
 
 describe("useSessionList history loading fence", () => {
+  test("历史返回同一模型或已不在列表的会话时保留列表引用，真实更改只替换目标行", async () => {
+    const { result } = await renderSessionList({ confirmResult: false, promptResult: null });
+    const id = "webdropme001";
+    async function load(target: string, modelId: string) {
+      vi.mocked(api.getSession).mockResolvedValueOnce({ ...detail(target), modelId });
+      await act(async () => result.current.loadHistory(target, { force: true }));
+    }
+    await load(id, "model-a");
+    const before = result.current.sessions;
+    expect(before.find((s) => s.id === id)?.modelId).toBe("model-a");
+    await load(id, "model-a");
+    expect(result.current.sessions).toBe(before);
+    await load("webabsent001", "model-b");
+    expect(result.current.sessions).toBe(before);
+    await load(id, "model-b");
+    expect(result.current.sessions).not.toBe(before);
+    expect(result.current.sessions.find((s) => s.id === id)?.modelId).toBe("model-b");
+    expect(result.current.sessions.find((s) => s.id !== id)).toBe(before.find((s) => s.id !== id));
+    expect(before.find((s) => s.id === id)?.modelId).toBe("model-a");
+  });
+
   for (const agentId of ["main", "research-assistant"]) {
     for (const status of ["pending", "responded"] as const) {
       test(`permission recovery: empty incremental GET and tape reload forward ${agentId}/${status}`, async () => {

@@ -8,6 +8,7 @@ import {
 } from "./appLazyViews";
 import { BootSplash } from "./components/BootSplash";
 import { Sidebar } from "./components/Sidebar";
+import { DesktopSidebar } from "./components/sidebar/DesktopSidebar";
 import { AppChatViewport, type AppChatLazyViews } from "./components/chat/AppChatViewport";
 import {
   AppDetailInspectorPane,
@@ -272,7 +273,11 @@ export function renderAuthenticatedWorkspace(
         </LazyBoundary>
       )}
       {!assistantMode && !overlays.collapsed && (
-        <div className="hidden md:contents">
+        <DesktopSidebar
+          key={user?.id}
+          visible={isMdViewport || viewportClass === "wide"}
+          userId={user?.id}
+        >
           <Sidebar
             {...sidebarProps}
             layout={{
@@ -284,7 +289,7 @@ export function renderAuthenticatedWorkspace(
               onCollapse: () => overlays.setCollapsed(true),
             }}
           />
-        </div>
+        </DesktopSidebar>
       )}
       <Sheet open={!assistantMode && overlays.mobileNavOpen && !isMdViewport} onOpenChange={overlays.setMobileNavOpen} side="left" srTitle="会话导航" className="w-[268px] max-w-[82vw] md:hidden" overlayClassName="md:hidden">
         <Sidebar {...sidebarProps} layout={{ mobile: true, onCollapse: () => overlays.setMobileNavOpen(false), collapseLabel: "关闭导航" }} />

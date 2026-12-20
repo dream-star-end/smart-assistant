@@ -19,7 +19,7 @@ import {
   useSessionInputPrediction,
 } from "./hooks/useContextGovernance";
 import { filterModelsForExecutionEnv } from "./lib/modelExecutionEnv";
-import { countSubstantiveHistoryMessages, useHistorySkeleton } from "./hooks/useHistorySkeleton";
+import { hasSubstantiveHistory, useHistorySkeleton } from "./hooks/useHistorySkeleton";
 import { useInflightDelegates } from "./hooks/useInflightDelegates";
 import { useRepoBinding } from "./hooks/useRepoBinding";
 import { useResponseRatings } from "./hooks/useResponseRatings";
@@ -460,7 +460,7 @@ function useWorkspaceInteractions(props: AuthenticatedWorkspaceProps, session: W
     enabled: !demo && authed && laneReady && !gated && navActions.inWorkspace && chatOpen,
   });
   const { loadingHistory, historySurface, slowHistory } = useHistorySkeleton({
-    demo, activeId, sessions, gated, wsMessageCount: countSubstantiveHistoryMessages(wsMessages),
+    demo, activeId, sessions, gated, wsMessageCount: hasSubstantiveHistory(wsMessages) ? 1 : 0,
     wsSending, demoMessageCount: messages.length, demoBusy: busy,
     serverListSettled: sessionList.serverListSettled, historyLoading: sessionList.historyLoading,
     historySettled: sessionList.historySettled, historyError: sessionList.historyError,

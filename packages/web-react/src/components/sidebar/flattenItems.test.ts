@@ -30,6 +30,25 @@ function project(over: Partial<ChatProject> & { id: string; name: string }): Cha
 }
 
 describe("flattenSidebarItems empty project hints", () => {
+  it("项目计数含置顶、不含归档，项目多时只遍历一次归属", () => {
+    const projects = Array.from({ length: 60 }, (_, i) => project({ id: String(i), name: String(i) }));
+    let lookups = 0;
+    const sessions = Array.from({ length: 600 }, (_, i) => {
+      const row = session({ id: String(i), pinned: i < 60, archived: i >= 540 });
+      return Object.defineProperty(row, "projectId", { get() { lookups++; return String(i % 60); } });
+    });
+    const items = flattenSidebarItems({
+      searching: false, showProjects: true, pinned: sessions.slice(0, 60), projects,
+      sessions, projectSessions: new Map(), ungroupedGroups: [], archived: [],
+      archivedExpanded: false, searchHits: [], searchRemote: "idle", localEmpty: false,
+    });
+    const counts = items.flatMap((item) =>
+      item.kind === "project" && item.project.id !== DEFAULT_PROJECT_ID ? [item.count] : [],
+    );
+    expect(counts).toEqual(projects.map(() => 9));
+    expect(lookups).toBeLessThanOrEqual(sessions.length * 2);
+  });
+
   // UI-1：空项目不再占一行「暂无会话 新建会话」（体验官截图里每个空项目都多一行）；计数 0 已经说明，
   // 项目行自带「+」/ 菜单「新建会话」。原用例「空非默认项目 hint 带 projectId」锁的是被删掉的那一行。
   it("展开的空项目只有项目行，不再跟一行「暂无会话」", () => {

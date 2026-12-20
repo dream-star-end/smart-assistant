@@ -227,7 +227,7 @@ export function flattenSidebarItems(input: FlattenInput): FlatItem[] {
   }
 
   // 整个活动列表为空（新用户 / 全部归档）才叠大 CTA；否则空分组只占一行普通提示（S-01）。
-  const listEmpty = input.sessions.filter((s) => !s.archived).length === 0;
+  const listEmpty = !input.sessions.some((s) => !s.archived);
 
   // 零会话且零项目：只渲染一块引导空态，不再摆「项目 +」「未分类 0」骨架（S-13）。
   // 「已归档」开关在下面照常追加——归档列表按需拉取，此刻计数 0 不代表真没有。
@@ -296,9 +296,14 @@ export function flattenSidebarItems(input: FlattenInput): FlatItem[] {
       height: input.coarsePointer ? GROUP_HEADER_HEIGHT_TOUCH : GROUP_HEADER_HEIGHT,
     });
     if (!projectsGroupCollapsed) {
+      // Displayed children exclude pinned rows; project totals include them.
+      const counts = new Map<string, number>();
+      for (const { projectId, archived } of input.sessions) {
+        if (!archived && projectId != null) counts.set(projectId, (counts.get(projectId) ?? 0) + 1);
+      }
       for (const p of input.projects) {
         const kids = input.projectSessions.get(p.id) ?? [];
-        const count = input.sessions.filter((s) => s.projectId === p.id && !s.archived).length;
+        const count = counts.get(p.id) ?? 0;
         const collapsed = input.collapsedProjectIds?.has(p.id) ?? false;
         items.push({
           kind: "project",

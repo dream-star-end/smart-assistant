@@ -68,6 +68,7 @@ export const SessionRow = memo(function SessionRow({
   onToggleSelected,
   onEnterMultiSelect,
   allowDrag,
+  noHover,
   highlightQuery,
   projectHint,
 }: {
@@ -98,6 +99,8 @@ export const SessionRow = memo(function SessionRow({
   onToggleSelected: (id: string) => void;
   onEnterMultiSelect: (id: string) => void;
   allowDrag: boolean;
+  /** Exact (hover: none) media query, not inferred from the viewport width. */
+  noHover?: boolean;
   /** 搜索态：标题里的命中词与消息命中一样用 <mark> 标出（S-11）。 */
   highlightQuery?: string;
   /** 「最近」视图与搜索结果中显示会话所在项目微胶囊。 */
@@ -107,11 +110,16 @@ export const SessionRow = memo(function SessionRow({
   // 「更多」菜单关闭后的焦点归还：鼠标关闭不把焦点拉回 hover 才可见的触发钮（原行为），
   // 键盘关闭则保留 Radix 默认把焦点还给触发钮，Tab 序列不再从 body 重头开始（SR-02）。
   const menuViaKeyboardRef = useRef(false);
-  const [menuOpen, setMenuOpen] = useState(false);
+  // null: never opened. Keep the trigger mounted, but don't build every
+  // project's menu entry on every row until needed. Retain it for exit/focus.
+  const [menuOpen, setMenuOpen] = useState<boolean | null>(null);
   // 触屏长按：iOS Safari 不派发 contextmenu，自己计时；长按成功后吞掉随后的那次 click，
   // 避免「呼出菜单 + 顺带切会话」。每次按下先复位，残留标记不会吞掉下一次正常点按。
   const pressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
   const swallowClickRef = useRef(false);
+  // On touch the inactive trigger is already CSS-invisible and absolute.
+  // Long press and contextmenu live on the row, so either can mount it open.
+  const mountMenu = active || !noHover || menuOpen !== null;
   const cancelPress = () => {
     if (!pressRef.current) return;
     window.clearTimeout(pressRef.current.timer);
@@ -268,7 +276,7 @@ export const SessionRow = memo(function SessionRow({
               {durationText}
             </span>
           )}
-          <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+          {mountMenu && <DropdownMenu open={menuOpen === true} onOpenChange={setMenuOpen}>
             <DropdownMenuTrigger asChild>
               <IconButton
                 aria-label="更多"
@@ -286,7 +294,7 @@ export const SessionRow = memo(function SessionRow({
                 <MoreHorizontal size={14} strokeWidth={1.65} />
               </IconButton>
             </DropdownMenuTrigger>
-            <DropdownMenuContent
+            {menuOpen !== null && <DropdownMenuContent
               align="end"
               className="w-44 rounded-xl"
               onKeyDown={() => {
@@ -376,8 +384,8 @@ export const SessionRow = memo(function SessionRow({
                 <Trash2 size={14} strokeWidth={1.65} className="shrink-0" />
                 删除
               </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+            </DropdownMenuContent>}
+          </DropdownMenu>}
         </div>
       </div>
     </div>

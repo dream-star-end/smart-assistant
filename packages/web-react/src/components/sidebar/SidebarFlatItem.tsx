@@ -29,6 +29,7 @@ export type SidebarFlatRenderContext = {
   q: string;
   searching: boolean;
   coarse: boolean;
+  noHover: boolean;
   now: number;
   activeId?: string;
   activeProjectId: string | null;
@@ -221,6 +222,7 @@ function renderSessionItem(
       onToggleSelected={rowActions.toggleSelected}
       onEnterMultiSelect={rowActions.enterMultiSelect}
       allowDrag={!ctx.coarse}
+      noHover={ctx.noHover}
       highlightQuery={ctx.searching ? ctx.q : undefined}
       projectHint={
         (ctx.searching || item.showProjectChip) && s.projectId
