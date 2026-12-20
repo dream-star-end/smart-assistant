@@ -8,7 +8,12 @@ import { createTunnelClient, TunnelState } from '../tunnel/tunnelClient.mjs'
 import { createApprovalController } from './workspace/approval.mjs'
 import { classifyPermissionFrame, createApprovalBridge, shouldForwardGatewayFrame } from './approvalBridge.mjs'
 import { fetchArtifact } from './runtime/fetchArtifact.mjs'
-import { resolveRuntimeManifest, shouldDownloadRuntimeArtifact } from './runtime/manifest.mjs'
+import {
+  assertAuthorityKeyringFingerprint,
+  normalizeAuthorityKeyring,
+  resolveRuntimeManifest,
+  shouldDownloadRuntimeArtifact,
+} from './runtime/manifest.mjs'
 import { applyWorkspaceToGatewaySpawn } from './workspace/applySpawn.mjs'
 import { buildWorkspaceEnv } from './workspace/workspaceEnv.mjs'
 import { snapshotWorkspace } from './workspace/snapshot.mjs'
@@ -25,6 +30,7 @@ export function createHostRuntime(opts = {}) {
     deviceCaPem,
     localProofHash,
     keyringFp = '',
+    authorityKeyring = '',
     gatewayCommand,
     gatewayArgs = [],
     gatewayEntry,
@@ -225,6 +231,7 @@ export function createHostRuntime(opts = {}) {
 
     let resolvedClaudeCodePath = claudeCodePath
     let resolvedKeyringFp = keyringFp
+    let resolvedAuthorityKeyring = authorityKeyring
     try {
       const resolvedManifest = await resolveRuntimeManifest({
         remoteUrl: runtimeManifestUrl,
@@ -236,6 +243,12 @@ export function createHostRuntime(opts = {}) {
       })
       if (typeof resolvedManifest?.keyring_fp === 'string' && resolvedManifest.keyring_fp.trim()) {
         resolvedKeyringFp = resolvedManifest.keyring_fp.trim()
+      }
+      if (typeof resolvedManifest?.authority_keyring === 'string' && resolvedManifest.authority_keyring.trim()) {
+        resolvedAuthorityKeyring = assertAuthorityKeyringFingerprint(
+          resolvedManifest.authority_keyring,
+          resolvedManifest.keyring_fp || resolvedKeyringFp,
+        )
       }
       if (shouldDownloadRuntimeArtifact(resolvedManifest)) {
         const fetched = await fetchArtifact({
@@ -256,6 +269,18 @@ export function createHostRuntime(opts = {}) {
       emit('runtime_unavailable', { reason: err.code || err.message })
     }
 
+    // Mint before spawning the gateway so its child receives the authenticated
+    // container/user identity on the very first bridge connection.  Previously
+    // mint happened after gateway.start(), guaranteeing a missing attestation.
+    const minted = await minter.mint('mint')
+    const containerId = Number(identity.getContainerId()) || Number(minted.container_id)
+    const userId = Number(minted.user_id) || Number(identity.getUserId?.())
+    resolvedAuthorityKeyring = normalizeAuthorityKeyring(resolvedAuthorityKeyring)
+    if (!resolvedAuthorityKeyring || !Number.isSafeInteger(containerId) || containerId <= 0 ||
+        !Number.isSafeInteger(userId) || userId <= 0) {
+      emit('authority_unavailable', { reason: 'missing-desktop-model-authority-material' })
+    }
+
     gateway = createGatewayProcess({
       command: gatewayCommand,
       args: gatewayArgs,
@@ -272,6 +297,9 @@ export function createHostRuntime(opts = {}) {
       claudeCodePath: resolvedClaudeCodePath,
       claudeCodeEntry,
       claudeCodeRuntime,
+      authorityKeyring: resolvedAuthorityKeyring,
+      containerId,
+      userId,
       extraEnv: spawnOpts.extraEnv,
       onGatewayState,
       onDegraded: (info) => {
@@ -284,10 +312,7 @@ export function createHostRuntime(opts = {}) {
     try {
       await gateway.start()
       await snapshotRoots(roots)
-      const minted = await minter.mint('mint')
       minter.start(minted.expires_in)
-
-      const containerId = Number(identity.getContainerId()) || Number(minted.container_id)
       tunnel = createTunnelClient({
         identity,
         registerOrigin,

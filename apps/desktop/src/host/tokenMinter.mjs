@@ -41,6 +41,9 @@ function parseTokenResponse(status, raw) {
     token: json.token,
     expires_in: Number(json.expires_in) || 3600,
     container_id: json.container_id ?? null,
+    user_id: Number.isSafeInteger(Number(json.user_id)) && Number(json.user_id) > 0
+      ? Number(json.user_id)
+      : null,
     generation: Number(json.generation) || 0,
     ...(json.session_kept_alive === true ? { session_kept_alive: true } : {}),
     ...(typeof json.cert_expires_at === 'string' ? { cert_expires_at: json.cert_expires_at } : {}),
@@ -164,7 +167,7 @@ export function createTokenMinter({
         cert_expires_at: result.cert_expires_at ?? null,
       })
     }
-    identity.setSession(result.token, result.generation, result.container_id)
+    identity.setSession(result.token, result.generation, result.container_id, result.user_id)
     onRotated?.({
       reason,
       generation: result.generation,

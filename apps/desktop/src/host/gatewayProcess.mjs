@@ -100,6 +100,9 @@ export function buildGatewayEnv({
   claudeCodePath,
   claudeCodeEntry,
   claudeCodeRuntime,
+  authorityKeyring,
+  containerId,
+  userId,
   extraEnv = {},
 }) {
   const resolvedMasterPort = Number(masterProxyPort) || 18792
@@ -125,14 +128,35 @@ export function buildGatewayEnv({
     }),
   })
   for (const key of FORBIDDEN_GATEWAY_ENV) delete env[key]
+  // These values are supplied by Host from the authenticated desktop control
+  // plane.  They are deliberately applied *after* stripForbiddenGatewayEnv so
+  // user-controlled base/extra env cannot impersonate a container identity.
+  const cid = Number(containerId)
+  const uid = Number(userId)
+  if (Number.isSafeInteger(cid) && cid > 0 && Number.isSafeInteger(uid) && uid > 0 &&
+      typeof authorityKeyring === 'string' && authorityKeyring.trim()) {
+    env.OC_CONTAINER_ID = String(cid)
+    env.OC_USER_ID = String(uid)
+    env.OC_MODEL_AUTHORITY = '1'
+    env.OC_MODEL_AUTHORITY_KEYRING = authorityKeyring.trim()
+  }
   Reflect.deleteProperty(env, 'ANTHROPIC_API_KEY')
   return env
 }
 
-export function assertGatewayEnvSafe(env) {
+export function assertGatewayEnvSafe(env, { allowTrustedAuthority = false } = {}) {
   for (const key of FORBIDDEN_GATEWAY_ENV) {
+    if (allowTrustedAuthority && (key === 'OC_CONTAINER_ID' || key === 'OC_USER_ID' ||
+        key === 'OC_MODEL_AUTHORITY' || key === 'OC_MODEL_AUTHORITY_KEYRING')) continue
     if (Object.prototype.hasOwnProperty.call(env, key) && env[key] != null && env[key] !== '') {
       throw new Error(`gateway env must not contain ${key}`)
+    }
+  }
+  if (allowTrustedAuthority && Object.prototype.hasOwnProperty.call(env, 'OC_MODEL_AUTHORITY')) {
+    if (env.OC_MODEL_AUTHORITY !== '1' || !/^[1-9][0-9]*$/.test(String(env.OC_CONTAINER_ID || '')) ||
+        !/^[1-9][0-9]*$/.test(String(env.OC_USER_ID || '')) ||
+        typeof env.OC_MODEL_AUTHORITY_KEYRING !== 'string' || !env.OC_MODEL_AUTHORITY_KEYRING.trim()) {
+      throw new Error('trusted model authority env is incomplete')
     }
   }
   if (typeof env.OPENCLAUDE_V3_CONTAINER_TOKEN === 'string' && env.OPENCLAUDE_V3_CONTAINER_TOKEN.startsWith('oc-v3.')) {
@@ -205,6 +229,9 @@ export function createGatewayProcess({
   claudeCodePath,
   claudeCodeEntry,
   claudeCodeRuntime,
+  authorityKeyring,
+  containerId,
+  userId,
   extraEnv = {},
   cwd,
   healthzPath = '/healthz',
@@ -303,9 +330,12 @@ export function createGatewayProcess({
       claudeCodePath,
       claudeCodeEntry,
       claudeCodeRuntime,
+      authorityKeyring,
+      containerId,
+      userId,
       extraEnv: currentExtraEnv,
     })
-    assertGatewayEnvSafe(env)
+    assertGatewayEnvSafe(env, { allowTrustedAuthority: true })
     lastEnv = env
 
     if (!command && effectiveBroker && typeof effectiveBroker.spawn === 'function') {

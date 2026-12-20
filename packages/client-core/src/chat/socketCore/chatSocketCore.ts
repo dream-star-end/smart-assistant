@@ -868,6 +868,9 @@ export class ChatSocketCore implements SocketCoreCtx {
       this.sessions.set(sessId, s)
       this.reconcileContainerForSession(s)
       this.scheduleNotify()
+    } else if (title && title !== '新对话' && (!s.title || s.title === '新对话')) {
+      s.title = title
+      this.scheduleNotify()
     }
     return s
   }

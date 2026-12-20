@@ -1,0 +1,661 @@
+"""Offline runtime integration checks for OCV5-1470.
+
+Exercises v5_pool_permit, v5_pool_vm_once, v5_pool_ingress, and v5_pool_broker
+end-to-end using real Unix sockets, real git repositories, real SQLite release
+queue DBs, and real /proc/locks parsing -- never touches commercial hosts or KVM.
+"""
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+
+def _load(name, filename):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(filename))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+guard = _load('v5_pool_guard', 'v5_pool_guard.py')
+permit_mod = _load('v5_pool_permit', 'v5_pool_permit.py')
+vm_once = _load('v5_pool_vm_once', 'v5_pool_vm_once.py')
+ingress_mod = _load('v5_pool_ingress', 'v5_pool_ingress.py')
+broker_mod = _load('v5_pool_broker', 'v5_pool_broker.py')
+
+JOB_A = 'a' * 32
+JOB_B = 'b' * 32
+LOCK_1 = '1' * 64
+LOCK_2 = '2' * 64
+LOCK_3 = '3' * 64
+LOCK_4 = '4' * 64
+
+
+def _make_proc(root, mem_kb=24 * 1024 * 1024, cpu_psi='0.50', mem_psi='0.10', io_psi='0.20', locks=''):
+    proc = root / 'proc'
+    (proc / 'sys/kernel/random').mkdir(parents=True, exist_ok=True)
+    (proc / 'pressure').mkdir(parents=True, exist_ok=True)
+    (proc / 'sys/kernel/random/boot_id').write_text('boot-test-1470\n', encoding='ascii')
+    (proc / 'meminfo').write_text(f'MemTotal:       32000000 kB\nMemAvailable:   {mem_kb} kB\n', encoding='ascii')
+    (proc / 'pressure/cpu').write_text(f'some avg10={cpu_psi} avg60=0.00 avg300=0.00 total=0\n', encoding='ascii')
+    (proc / 'pressure/memory').write_text(f'some avg10={mem_psi} avg60=0.00 avg300=0.00 total=0\n', encoding='ascii')
+    (proc / 'pressure/io').write_text(f'some avg10={io_psi} avg60=0.00 avg300=0.00 total=0\n', encoding='ascii')
+    (proc / 'locks').write_text(locks, encoding='ascii')
+    return proc
+
+
+def _make_release_queue_db(path, statuses=()):
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.execute(
+            'CREATE TABLE release_queue_jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL)'
+        )
+        for idx, st in enumerate(statuses):
+            conn.execute('INSERT INTO release_queue_jobs VALUES (?, ?)', (f'rq-{idx}', st))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _fake_sqfs(tag):
+    return b'hsqs' + tag.encode('ascii') + (b'\x00' * 128)
+
+
+class PermitDaemonTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.proc = _make_proc(self.root)
+        self.mut = self.root / 'production-mutation.lock'
+        self.mut.write_text('', encoding='ascii')
+        self.mon = self.root / 'monitor-state.json'
+        self.mon.write_text(json.dumps({'checks': {'svc_v5': {'status': 'ok'}, 'http_v5': {'status': 'ok'}}}),
+                            encoding='utf-8')
+        self.rq = self.root / 'development-release-queue.db'
+        _make_release_queue_db(self.rq, statuses=('completed',))
+        self.disk = self.root / 'pool-disk'
+        self.disk.mkdir()
+        self.disabled = self.root / 'oc-v5-pool.disabled'
+        self.marker = self.root / 'planned-maintenance.json'
+        self.run_dir = self.root / 'run'
+        self.run_dir.mkdir()
+
+    def _cfg(self, deploy_probe=None, http_probe=None):
+        return permit_mod.PermitConfig(
+            proc=self.proc,
+            disk=self.disk,
+            disk_paths=(self.disk,),
+            mutation_lock=self.mut,
+            monitor_state=self.mon,
+            release_queue_db=self.rq,
+            require_release_queue_db=True,
+            disabled_flag=self.disabled,
+            deploy_markers=(self.marker,),
+            permit_path=self.run_dir / 'permit.json',
+            ctl_sock=self.run_dir / 'permit-ctl.sock',
+            allowed_uid=os.getuid(),
+            deploy_state_probe=deploy_probe or (lambda _cfg: (True, 'A', 'ok')),
+            http_probe=http_probe or (lambda _u, _t, _m, _v: (True, True, 'ok')),
+            tick_sec=0.1,
+        )
+
+    def _run_probes_isolated(self, cfg, starting=True, now_wall=None):
+        with patch.object(permit_mod, 'probe_isolated', return_value=(True, 'ok')), \
+                patch.object(permit_mod, 'trusted_file', side_effect=lambda p, required_uid=0: p.lstat()), \
+                patch.object(permit_mod.os, 'statvfs', return_value=SimpleNamespace(f_blocks=100, f_bfree=50, f_bavail=50)):
+            return permit_mod.run_probes(cfg, starting=starting, now_wall=now_wall)
+
+    def test_probes_green_and_fail_closed_matrix(self):
+        cfg = self._cfg()
+        green = self._run_probes_isolated(cfg, starting=True)
+        self.assertTrue(green.admissible, green.reasons)
+        doc = permit_mod.build_permit_doc(green, job=JOB_A)
+        # Must pass original v5_pool_guard.permission() unchanged.
+        self.assertEqual(guard.permission(doc, 'boot-test-1470', doc['sample_ms'] + 500), JOB_A)
+
+        # 1. Kill switch
+        self.disabled.touch()
+        self.assertFalse(self._run_probes_isolated(cfg).enabled)
+        self.assertFalse(self._run_probes_isolated(cfg).admissible)
+        self.disabled.unlink()
+
+        # 2. Deploy state not stable / candidate_slot present
+        cfg_deploy = self._cfg(deploy_probe=lambda _c: (False, 'A', 'deploy phase=canary candidate=B'))
+        res = self._run_probes_isolated(cfg_deploy)
+        self.assertTrue(res.deploy_pending)
+        self.assertFalse(res.admissible)
+
+        # 3. Active slot latency > 1000ms
+        cfg_slow = self._cfg(http_probe=lambda _u, _t, _m, _v: (True, False, 'latency 1200ms>1000ms'))
+        res = self._run_probes_isolated(cfg_slow)
+        self.assertFalse(res.latency_ok)
+        self.assertFalse(res.admissible)
+
+        # 4. Egress / slot unhealthy
+        cfg_bad_http = self._cfg(http_probe=lambda _u, _t, _m, _v: (False, False, 'http status=503'))
+        self.assertFalse(self._run_probes_isolated(cfg_bad_http).healthy)
+
+        # 5. Monitor state bad / planned / stale (>300s) vs non-host info warning allowlist
+        self.mon.write_text(json.dumps({'checks': {'svc_v5': {'status': 'bad'}}}), encoding='utf-8')
+        self.assertFalse(self._run_probes_isolated(cfg).healthy)
+        self.mon.write_text(json.dumps({
+            'checks': {
+                'svc_v5': {'status': 'ok'},
+                'ci_base_red': {'status': 'bad'},
+                'gate_waivers': {'status': 'bad'},
+                'friction_pipeline': {'status': 'bad'},
+            },
+        }), encoding='utf-8')
+        self.assertTrue(self._run_probes_isolated(cfg).healthy)
+        # Only non-host checks without any ok host check must fail closed
+        self.mon.write_text(json.dumps({'checks': {'ci_base_red': {'status': 'bad'}}}), encoding='utf-8')
+        self.assertFalse(self._run_probes_isolated(cfg).healthy)
+        self.mon.write_text(json.dumps({'checks': {'svc_v5': {'status': 'planned'}}}), encoding='utf-8')
+        self.assertTrue(self._run_probes_isolated(cfg).deploy_pending)
+        self.mon.write_text(json.dumps({'checks': {'svc_v5': {'status': 'ok'}}}), encoding='utf-8')
+        stale_now = self.mon.stat().st_mtime + 305
+        self.assertFalse(self._run_probes_isolated(cfg, now_wall=stale_now).healthy)
+
+        # 6. /proc/locks shows production-mutation.lock held (never flock!)
+        st = self.mut.lstat()
+        lock_line = f'1: FLOCK ADVISORY WRITE 999 {os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino} 0 EOF\n'
+        (self.proc / 'locks').write_text(lock_line, encoding='ascii')
+        self.assertTrue(self._run_probes_isolated(cfg).deploy_pending)
+        (self.proc / 'locks').write_text('', encoding='ascii')
+
+        # 7. Release queue has active or queued item
+        _make_release_queue_db(self.root / 'rq-active.db', statuses=('active',))
+        cfg_rq = self._cfg()
+        cfg_rq.release_queue_db = self.root / 'rq-active.db'
+        self.assertTrue(self._run_probes_isolated(cfg_rq).deploy_pending)
+
+        # 8. Deploy marker present
+        self.marker.write_text('{}', encoding='ascii')
+        self.assertTrue(self._run_probes_isolated(cfg).deploy_pending)
+        self.marker.unlink()
+
+        # 9. Memory headroom: 15 GiB fails starting (>=20 GiB) but passes running (>=12 GiB)
+        (self.proc / 'meminfo').write_text('MemAvailable:   15728640 kB\n', encoding='ascii')
+        self.assertFalse(self._run_probes_isolated(cfg, starting=True).healthy)
+        self.assertTrue(self._run_probes_isolated(cfg, starting=False).healthy)
+        (self.proc / 'meminfo').write_text('MemAvailable:   24000000 kB\n', encoding='ascii')
+
+        # 10. PSI exceeded
+        (self.proc / 'pressure/io').write_text('some avg10=3.50 avg60=0.00\n', encoding='ascii')
+        self.assertFalse(self._run_probes_isolated(cfg).healthy)
+        (self.proc / 'pressure/io').write_text('some avg10=0.20 avg60=0.00\n', encoding='ascii')
+
+        # 11. Disk >= 85%
+        with patch.object(permit_mod, 'probe_isolated', return_value=(True, 'ok')), \
+                patch.object(permit_mod, 'trusted_file', side_effect=lambda p, required_uid=0: p.lstat()), \
+                patch.object(permit_mod.os, 'statvfs', return_value=SimpleNamespace(f_blocks=100, f_bfree=15, f_bavail=15)):
+            self.assertFalse(permit_mod.run_probes(cfg).healthy)
+
+    def test_ctl_socket_acquire_revoke_and_release(self):
+        cfg = self._cfg()
+        healthy_flag = {'ok': True}
+
+        def dynamic_probe(_cfg, starting=True):
+            return permit_mod.ProbeResult(
+                boot='boot-test-1470',
+                sample_ms=permit_mod.boottime_ms(),
+                healthy=healthy_flag['ok'],
+                latency_ok=True,
+                isolated=True,
+                deploy_pending=False,
+                enabled=True,
+                reasons=[] if healthy_flag['ok'] else ['injected fault'],
+            )
+
+        daemon = permit_mod.PermitDaemon(cfg, probe_fn=dynamic_probe)
+        t = threading.Thread(target=daemon.serve_forever, daemon=True)
+        t.start()
+        self.addCleanup(lambda: (daemon.stop(), t.join(timeout=3)))
+        for _ in range(50):
+            if cfg.ctl_sock.exists():
+                break
+            time.sleep(0.05)
+
+        def ctl(payload):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(2)
+                s.connect(str(cfg.ctl_sock))
+                s.sendall((permit_mod.encode(payload) + '\n').encode('ascii'))
+                s.shutdown(socket.SHUT_WR)
+                return json.loads(s.makefile('rb').readline(4096).decode('ascii'))
+
+        st = ctl({'op': 'status'})
+        self.assertTrue(st['ok'] and st['admissible'] and not st['busy'])
+
+        # Acquire job A; second job B rejected while busy
+        self.assertTrue(ctl({'op': 'acquire', 'job': JOB_A})['ok'])
+        self.assertFalse(ctl({'op': 'acquire', 'job': JOB_B})['ok'])
+        written = json.loads(cfg.permit_path.read_text(encoding='ascii'))
+        self.assertEqual(guard.permission(written, 'boot-test-1470', written['sample_ms'] + 100), JOB_A)
+
+        # Probe fails -> permit immediately revoked within <=1s tick
+        healthy_flag['ok'] = False
+        time.sleep(0.3)
+        revoked = json.loads(cfg.permit_path.read_text(encoding='ascii'))
+        self.assertEqual(revoked['job'], '')
+        self.assertFalse(revoked['healthy'])
+        with self.assertRaises(guard.Denied):
+            guard.permission(revoked, 'boot-test-1470', revoked['sample_ms'] + 100)
+
+        # Recover -> re-acquire -> explicit release clears job immediately
+        healthy_flag['ok'] = True
+        self.assertTrue(ctl({'op': 'acquire', 'job': JOB_B})['ok'])
+        self.assertTrue(ctl({'op': 'release', 'job': JOB_B})['was_active'])
+        released = json.loads(cfg.permit_path.read_text(encoding='ascii'))
+        self.assertEqual(released['job'], '')
+
+
+class VmLauncherTests(unittest.TestCase):
+    def test_validates_inputs_and_builds_foreground_offline_qemu_argv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pool_root = root / 'pool'
+            for sub in ('images', 'deps', f'jobs/{JOB_A}'):
+                (pool_root / sub).mkdir(parents=True)
+            for img in ('guest-vmlinuz', 'guest-initrd.img', 'guest-rootfs.sqfs'):
+                p = pool_root / 'images' / img
+                p.write_bytes(b'img')
+                p.chmod(0o444)
+            deps_file = pool_root / 'deps' / f'deps-{LOCK_1}.sqfs'
+            deps_file.write_bytes(_fake_sqfs('d1'))
+            deps_file.chmod(0o444)
+            job_dir = pool_root / 'jobs' / JOB_A
+            (job_dir / 'job.ext4').write_bytes(b'ext4')
+            (job_dir / 'job.ext4').chmod(0o444)
+            (job_dir / 'deps.sha256').write_text(LOCK_1 + '\n', encoding='ascii')
+            (job_dir / 'deps.sha256').chmod(0o444)
+            fake_qemu = root / 'qemu-system-x86_64'
+            fake_qemu.write_text('#!/bin/sh\n', encoding='ascii')
+            fake_qemu.chmod(0o755)
+            peer_sock_path = job_dir / 'peer.sock'
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.addCleanup(srv.close)
+            srv.bind(str(peer_sock_path))
+            peer_sock_path.chmod(0o660)
+
+            cfg = vm_once.LauncherConfig(
+                pool_root=pool_root,
+                qemu_bin=fake_qemu,
+                trusted_uid=os.getuid(),
+                require_non_root=False,
+            )
+            with patch.object(vm_once, '_check_trusted_ancestors'):
+                inputs = vm_once.resolve_job_inputs(JOB_A, cfg)
+                argv = vm_once.build_qemu_argv(inputs, cfg)
+                self.assertEqual(argv[0], str(fake_qemu))
+                self.assertIn('-enable-kvm', argv)
+                self.assertIn('-no-reboot', argv)
+                self.assertIn('q35,accel=kvm,usb=off,vmport=off', argv)
+                self.assertIn('host,-vmx,-pmu', argv)
+                self.assertIn('none', argv)
+                self.assertNotIn('-daemonize', argv)
+                self.assertNotIn('-virtfs', argv)
+                self.assertEqual(sum(1 for a in argv if 'readonly=on' in a), 3)
+                self.assertTrue(any('name=oc.v5.pool.0' in a for a in argv))
+                self.assertTrue(any('serial=oc-rootfs' in a for a in argv))
+                self.assertTrue(any('serial=oc-deps' in a for a in argv))
+                self.assertTrue(any('serial=oc-job' in a for a in argv))
+
+                # Reject bad job id
+                with self.assertRaises(vm_once.LaunchError):
+                    vm_once.resolve_job_inputs('../escape', cfg)
+
+                # Reject symlinked deps image
+                deps_file.unlink()
+                deps_file.symlink_to(pool_root / 'images/guest-vmlinuz')
+                with self.assertRaises(vm_once.LaunchError):
+                    vm_once.resolve_job_inputs(JOB_A, cfg)
+
+                # Main rejects CLI arguments
+                with patch.object(sys, 'argv', ['oc-v5-pool-vm-once', '--extra']):
+                    self.assertEqual(vm_once.main(cfg), 75)
+
+
+class EndToEndBrokerIngressTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def _init_git_repo(self, repo_dir):
+        repo_dir.mkdir(parents=True)
+        env = {'PATH': '/usr/local/bin:/usr/bin:/bin', 'HOME': str(repo_dir),
+               'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null'}
+
+        def git(*args):
+            return subprocess.check_output(
+                ['/usr/bin/git', '-C', str(repo_dir),
+                 '-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
+                 '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=/dev/null', *args],
+                env=env, stderr=subprocess.DEVNULL,
+            ).decode('ascii').strip()
+
+        git('init', '-q')
+        lock_bytes = b'{"name":"openclaude","lockfileVersion":3}\n'
+        (repo_dir / 'package-lock.json').write_bytes(lock_bytes)
+        (repo_dir / 'node_modules').mkdir()
+        (repo_dir / 'node_modules/.package-lock.json').write_bytes(lock_bytes)
+        (repo_dir / 'src.ts').write_text('export const x = 1\n', encoding='ascii')
+        git('add', 'package-lock.json', 'src.ts')
+        git('commit', '-qm', 'init')
+        base = git('rev-parse', 'HEAD')
+        # Stage a change without committing so tree != HEAD^{tree}
+        (repo_dir / 'src.ts').write_text('export const x = 2\n', encoding='ascii')
+        git('add', 'src.ts')
+        tree = git('write-tree')
+        self.assertNotEqual(tree, git('rev-parse', 'HEAD^{tree}'))
+        lock_sha = hashlib.sha256(lock_bytes).hexdigest()
+        return base, tree, lock_sha
+
+    def test_full_broker_ingress_permit_vm_pipeline_and_cleanup(self):
+        # 1. Start PermitDaemon
+        run_dir = self.root / 'run'
+        run_dir.mkdir()
+        pool_root = self.root / 'pool'
+        (pool_root / 'images').mkdir(parents=True)
+        for img in ('guest-vmlinuz', 'guest-initrd.img', 'guest-rootfs.sqfs'):
+            (pool_root / 'images' / img).write_bytes(b'img')
+
+        admissible_flag = {'ok': True}
+
+        def probe_fn(_cfg, starting=True):
+            return permit_mod.ProbeResult(
+                boot='boot-e2e',
+                sample_ms=permit_mod.boottime_ms(),
+                healthy=admissible_flag['ok'],
+                latency_ok=True,
+                isolated=True,
+                deploy_pending=False,
+                enabled=True,
+            )
+
+        pcfg = permit_mod.PermitConfig(
+            permit_path=run_dir / 'permit.json',
+            ctl_sock=run_dir / 'permit-ctl.sock',
+            allowed_uid=os.getuid(),
+            tick_sec=0.1,
+        )
+        pdaemon = permit_mod.PermitDaemon(pcfg, probe_fn=probe_fn)
+        pt = threading.Thread(target=pdaemon.serve_forever, daemon=True)
+        pt.start()
+        self.addCleanup(lambda: (pdaemon.stop(), pt.join(timeout=3)))
+        for _ in range(50):
+            if pcfg.ctl_sock.exists():
+                break
+            time.sleep(0.05)
+
+        # 2. Start IngressServer with fake VM peer & fstrim observer
+        events = {'starts': 0, 'stops': 0, 'fstrims': 0, 'vm_rc': 0, 'tamper': False, 'unpacked_tree': None}
+
+        def fake_ext4(staging_dir, img_path, _pack_size):
+            # Verify staging has job.json + valid git packfile that unpacks cleanly
+            meta = json.loads((staging_dir / 'job.json').read_text(encoding='ascii'))
+            pack_bytes = (staging_dir / 'source.pack').read_bytes()
+            self.assertTrue(pack_bytes.startswith(b'PACK'))
+            with tempfile.TemporaryDirectory() as unpack_dir:
+                u = Path(unpack_dir)
+                env = {'PATH': '/usr/local/bin:/usr/bin:/bin', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null'}
+                subprocess.check_call(['/usr/bin/git', '-C', str(u), 'init', '-q'], env=env)
+                p = subprocess.run(['/usr/bin/git', '-C', str(u), 'unpack-objects', '-q'], input=pack_bytes, env=env, check=True)
+                self.assertEqual(p.returncode, 0)
+                subprocess.check_call(['/usr/bin/git', '-C', str(u), 'update-ref', '--no-deref', 'HEAD', meta['snapshot']['base']], env=env)
+                subprocess.check_call(['/usr/bin/git', '-C', str(u), 'read-tree', meta['snapshot']['tree']], env=env)
+                subprocess.check_call(['/usr/bin/git', '-C', str(u), 'checkout-index', '-a', '-f'], env=env)
+                events['unpacked_tree'] = subprocess.check_output(['/usr/bin/git', '-C', str(u), 'write-tree'], env=env).decode().strip()
+                self.assertEqual((u / 'src.ts').read_text(encoding='ascii'), 'export const x = 2\n')
+            img_path.write_bytes(b'fake-ext4')
+
+        def fake_unit(action, _unit):
+            if action == 'start':
+                events['starts'] += 1
+
+                def fake_vm():
+                    time.sleep(0.05)
+                    job_dirs = list((pool_root / 'jobs').iterdir())
+                    if not job_dirs:
+                        return
+                    psock = job_dirs[0] / 'peer.sock'
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                        s.settimeout(3)
+                        s.connect(str(psock))
+                        line = s.makefile('rb').readline(2049)
+                        req = json.loads(line.decode('ascii'))
+                        reply = dict(req, rc=events['vm_rc'])
+                        if events['tamper']:
+                            reply['nonce'] = '0' * 32
+                        s.sendall((ingress_mod.encode(reply) + '\n').encode('ascii'))
+
+                threading.Thread(target=fake_vm, daemon=True).start()
+            elif action == 'stop':
+                events['stops'] += 1
+
+        icfg = ingress_mod.IngressConfig(
+            ingress_sock=run_dir / 'ingress.sock',
+            permit_ctl_sock=pcfg.ctl_sock,
+            run_lock_path=run_dir / 'ingress-run.lock',
+            deps_lock_path=run_dir / 'ingress-deps.lock',
+            pool_root=pool_root,
+            allowed_client_uids=(os.getuid(),),
+            vm_peer_uid=os.getuid(),
+            vm_peer_gid=os.getgid(),
+            skip_chown=True,
+            unit_controller=fake_unit,
+            ext4_builder=fake_ext4,
+            fstrim_runner=lambda _p: events.__setitem__('fstrims', events['fstrims'] + 1),
+            vm_connect_timeout_sec=5.0,
+            vm_result_timeout_sec=5.0,
+        )
+        iserver = ingress_mod.IngressServer(icfg)
+        it = threading.Thread(target=iserver.serve_forever, daemon=True)
+        it.start()
+        self.addCleanup(lambda: (iserver.stop(), it.join(timeout=3)))
+        for _ in range(50):
+            if icfg.ingress_sock.exists():
+                break
+            time.sleep(0.05)
+
+        # Direct Unix transport mimicking ssh_client_relay -> ingress.sock
+        class UnixTransport:
+            def call(self, header_line, body_path=None, timeout=10.0, max_reply=16384):
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                    s.settimeout(timeout)
+                    s.connect(str(icfg.ingress_sock))
+                    s.sendall(header_line)
+                    if body_path is not None:
+                        s.sendall(Path(body_path).read_bytes())
+                    s.shutdown(socket.SHUT_WR)
+                    return s.makefile('rb').readline(max_reply + 1)
+
+        # 3. Prepare local git repo + BrokerServer
+        repo_dir = self.root / 'canonical'
+        base, tree, lock_sha = self._init_git_repo(repo_dir)
+        rq_db = self.root / 'rq.db'
+        _make_release_queue_db(rq_db, statuses=('completed',))
+        deps_built = {'count': 0}
+
+        def fake_deps_builder(_checkout, out_path, _lock):
+            deps_built['count'] += 1
+            Path(out_path).write_bytes(_fake_sqfs('deps-' + str(deps_built['count'])))
+
+        bcfg = broker_mod.BrokerConfig(
+            guest_sock=run_dir / 'guest.sock',
+            dispatch_lock_path=run_dir / 'broker-dispatch.lock',
+            deps_build_lock_path=run_dir / 'broker-deps-build.lock',
+            disabled_flag=self.root / 'broker.disabled',
+            release_queue_db=rq_db,
+            canonical_repo=repo_dir,
+            worktrees_dir=self.root / 'worktrees',
+            deps_cache_dir=self.root / 'deps-cache',
+            allowed_uid=os.getuid(),
+            transport=UnixTransport(),
+            deps_builder=fake_deps_builder,
+        )
+        bserver = broker_mod.BrokerServer(bcfg)
+        bt = threading.Thread(target=bserver.serve_forever, daemon=True)
+        bt.start()
+        self.addCleanup(lambda: (bserver.stop(), bt.join(timeout=3)))
+        for _ in range(50):
+            if bcfg.guest_sock.exists():
+                break
+            time.sleep(0.05)
+
+        def call_broker(req):
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(10)
+                s.connect(str(bcfg.guest_sock))
+                s.sendall((broker_mod.encode(req) + '\n').encode('ascii'))
+                s.shutdown(socket.SHUT_WR)
+                return s.makefile('rb').readline(2049)
+
+        fake_fs_ok = SimpleNamespace(f_blocks=100000, f_bfree=50000, f_bavail=50000, f_frsize=4096)
+        fake_fs_full = SimpleNamespace(f_blocks=100000, f_bfree=10000, f_bavail=10000, f_frsize=4096)
+        with patch.object(ingress_mod.os, 'statvfs', return_value=fake_fs_ok):
+            req1 = {
+                'v': 1,
+                'nonce': '1' * 32,
+                'profile': 'protocol',
+                'snapshot': {'base': base, 'tree': tree, 'lock': lock_sha, 'node': 'v20.20.2', 'npm': '10.8.2', 'ts': '5.9.3'},
+            }
+            # First run: auto-builds & syncs deps, runs VM, cleans up job dir, calls fstrim
+            raw1 = call_broker(req1)
+            self.assertEqual(json.loads(raw1.decode('ascii')), {**req1, 'rc': 0})
+            self.assertEqual(deps_built['count'], 1)
+            self.assertEqual(events['unpacked_tree'], tree)
+            self.assertEqual(events['starts'], 1)
+            self.assertEqual(events['stops'], 1)
+            self.assertEqual(events['fstrims'], 1)
+            self.assertEqual(list((pool_root / 'jobs').iterdir()), [])
+            self.assertEqual(json.loads(pcfg.permit_path.read_text(encoding='ascii'))['job'], '')
+
+            # Second run with non-zero guest exit code (75): reuses synced deps without rebuild, preserves rc=75
+            events['vm_rc'] = 75
+            req2 = dict(req1, nonce='2' * 32)
+            raw2 = call_broker(req2)
+            self.assertEqual(json.loads(raw2.decode('ascii')), {**req2, 'rc': 75})
+            self.assertEqual(deps_built['count'], 1)
+
+            # Tampered VM response -> UNAVAILABLE\n
+            events['vm_rc'] = 0
+            events['tamper'] = True
+            self.assertEqual(call_broker(dict(req1, nonce='3' * 32)), b'UNAVAILABLE\n')
+            events['tamper'] = False
+
+            # Permit inadmissible -> UNAVAILABLE\n
+            admissible_flag['ok'] = False
+            self.assertEqual(call_broker(dict(req1, nonce='4' * 32)), b'UNAVAILABLE\n')
+            admissible_flag['ok'] = True
+
+            # Active local release queue -> broker refuses without calling commercial
+            _make_release_queue_db(self.root / 'rq-busy.db', statuses=('queued',))
+            bcfg.release_queue_db = self.root / 'rq-busy.db'
+            self.assertEqual(call_broker(dict(req1, nonce='5' * 32)), b'UNAVAILABLE\n')
+            bcfg.release_queue_db = rq_db
+
+            # Verify deps pruning keeps at most 2 old versions (3 total)
+            tr = UnixTransport()
+            for lock_id, tag in ((LOCK_2, 'b'), (LOCK_3, 'c'), (LOCK_4, 'd')):
+                data = _fake_sqfs(tag)
+                sha = hashlib.sha256(data).hexdigest()
+                p = self.root / f'{tag}.sqfs'
+                p.write_bytes(data)
+                hdr = (ingress_mod.encode({'cmd': 'SYNC_DEPS', 'lock': lock_id, 'sha256': sha, 'size': len(data)}) + '\n').encode('ascii')
+                res = json.loads(tr.call(hdr, body_path=p).decode('ascii'))
+                self.assertTrue(res['ok'], res)
+                time.sleep(0.02)
+            deps_files = sorted(f.name for f in (pool_root / 'deps').iterdir())
+            self.assertEqual(len(deps_files), 3)
+            self.assertIn(f'deps-{LOCK_4}.sqfs', deps_files)
+
+        # Disk >= 85% -> ingress refuses RUN and SYNC_DEPS fail-closed
+        with patch.object(ingress_mod.os, 'statvfs', return_value=fake_fs_full):
+            self.assertEqual(call_broker(dict(req1, nonce='6' * 32)), b'UNAVAILABLE\n')
+
+        # Verify ssh_client_relay ignores SSH_ORIGINAL_COMMAND and proxies STATUS cleanly
+        r_in, w_in = os.pipe()
+        r_out, w_out = os.pipe()
+        os.write(w_in, b'{"cmd":"STATUS"}\n')
+        os.close(w_in)
+        orig_lstat = Path.lstat
+
+        def safe_lstat(p):
+            st = orig_lstat(p)
+            if p == icfg.ingress_sock.parent:
+                return SimpleNamespace(st_mode=0o040755, st_uid=os.getuid())
+            return st
+
+        with os.fdopen(r_in, 'rb', closefd=True) as f_in, \
+                os.fdopen(w_out, 'wb', closefd=True) as f_wout, \
+                patch.dict(os.environ, SSH_ORIGINAL_COMMAND='rm -rf /'), \
+                patch.object(sys, 'stdin', f_in), \
+                patch.object(sys, 'stdout', f_wout), \
+                patch.object(Path, 'lstat', autospec=True, side_effect=safe_lstat):
+            rc = ingress_mod.ssh_client_relay(icfg.ingress_sock, expected_server_uid=os.getuid())
+            self.assertEqual(rc, 0)
+        with os.fdopen(r_out, 'rb', closefd=True) as f_out:
+            status_doc = json.loads(f_out.read().decode('ascii'))
+        self.assertTrue(status_doc['ok'])
+        self.assertEqual(len(status_doc['deps']), 3)
+
+        # Reject invalid SYNC_DEPS sha256, non-squashfs magic, and unknown commands
+        bad_data = b'NOTSQFS' + b'\x00' * 32
+        bad_file = self.root / 'bad.sqfs'
+        bad_file.write_bytes(bad_data)
+        bad_hdr = (ingress_mod.encode({
+            'cmd': 'SYNC_DEPS',
+            'lock': LOCK_1,
+            'sha256': hashlib.sha256(bad_data).hexdigest(),
+            'size': len(bad_data),
+        }) + '\n').encode('ascii')
+        with patch.object(ingress_mod.os, 'statvfs', return_value=fake_fs_ok):
+            bad_res = json.loads(tr.call(bad_hdr, body_path=bad_file).decode('ascii'))
+            self.assertFalse(bad_res['ok'])
+            self.assertEqual(tr.call(b'{"cmd":"SHELL"}\n'), b'UNAVAILABLE\n')
+
+        # SshIngressTransport refuses unconfigured host/key and builds strict SSH argv
+        unconfigured = broker_mod.BrokerConfig(remote_host='')
+        with self.assertRaises(RuntimeError):
+            broker_mod.SshIngressTransport(unconfigured)._ssh_argv()
+        key = self.root / 'id_ed25519'
+        kh = self.root / 'known_hosts'
+        key.write_text('key', encoding='ascii')
+        kh.write_text('host ssh-ed25519 AAAA\n', encoding='ascii')
+        configured = broker_mod.BrokerConfig(
+            remote_host='10.0.0.2', remote_user='oc-pool-ingress', ssh_key=key, known_hosts=kh
+        )
+        ssh_argv = broker_mod.SshIngressTransport(configured)._ssh_argv()
+        self.assertIn('-F', ssh_argv)
+        self.assertIn('IdentitiesOnly=yes', ssh_argv)
+        self.assertIn('StrictHostKeyChecking=yes', ssh_argv)
+        self.assertEqual(ssh_argv[-1], 'oc-pool-ingress@10.0.0.2')
+
+    def test_image_builder_syntax_and_help(self):
+        builder = Path(__file__).with_name('v5_pool_image_builder.sh')
+        self.assertTrue(builder.is_file())
+        subprocess.check_call(['/bin/bash', '-n', str(builder)])
+        out = subprocess.check_output(['/bin/bash', str(builder), '--help'], text=True)
+        for token in ('all|kernel|initrd|rootfs|deps', '--out', '--repo', '--deps-source'):
+            self.assertIn(token, out)
+
+
+if __name__ == '__main__':
+    unittest.main()
