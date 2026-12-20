@@ -392,7 +392,7 @@ test('OCV5-1361: visible UI surface projects capsule unread, bottom waiting_huma
     assert.doesNotMatch(brief.text, /高耗每日上限/)
   }
 
-  // When an actual quota anomaly is detected, it is projected proactively into visibleUi
+  // An unrelated turn is not a second notification channel for the office watcher.
   quotaAnomaly = {
     severity: 'warning',
     reason: 'hourly_spike',
@@ -404,10 +404,24 @@ test('OCV5-1361: visible UI surface projects capsule unread, bottom waiting_huma
     detectedAt: Date.now(),
     fingerprint: '1h:2026-12-17T15:8400',
   }
-  const withAnomaly = await readSurface('帮我看下现在情况')
+  inbox.enqueueCallback({
+    userId: uid, originSessionKey: parent, jobId: 'quota-anomaly-old', terminalVersion: 1,
+    notifyPolicy: 'immediate', payload: { goal: '额度异常消耗提醒', office: true },
+  })
+  const unrelated = await readSurface('你接手推进')
+  assert.ok(unrelated)
+  assert.match(unrelated.text, /未读事务更新数":2/)
+  assert.match(unrelated.text, /托管复查/)
+  assert.doesNotMatch(unrelated.text, /额度异常|8400|请提醒核查/)
+  const notifications = await readSurface('未读通知有哪些')
+  assert.ok(notifications)
+  assert.match(notifications.text, /额度异常消耗提醒/)
+  assert.doesNotMatch(notifications.text, /8400/)
+  const withAnomaly = await readSurface('帮我看下现在的用量')
   assert.ok(withAnomaly)
   assert.match(withAnomaly.text, /额度异常提醒/)
   assert.match(withAnomaly.text, /8400/)
+  assert.doesNotMatch(withAnomaly.text, /请提醒核查/)
 })
 
 

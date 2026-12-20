@@ -38,7 +38,7 @@ describe("quotaAnomaly detector (OCV5-1361)", () => {
     );
   });
 
-  test("fires hourly_spike when 1h spend reaches absolute threshold regardless of history", () => {
+  test("uses the absolute threshold when there is no reliable hourly history", () => {
     const anomaly = detectQuotaAnomalyFromStats(
       {
         last1hCredits: 5_200,
@@ -92,6 +92,25 @@ describe("quotaAnomaly detector (OCV5-1361)", () => {
       NOW,
     );
     assert.equal(anomaly, null);
+  });
+
+  test("a busy hour above 5000 is not a spike for a regular heavy user; still check the daily window", () => {
+    const stats = {
+      last1hCredits: 5_263,
+      last1hRequests: 30,
+      last24hCredits: 70_000,
+      prior7dDailyAvgCredits: 68_400,
+      prior7dActiveDays: 7,
+    };
+    for (const last1hCredits of [5_263, 5_755, 7_442]) {
+      assert.equal(detectQuotaAnomalyFromStats({ ...stats, last1hCredits }, NOW), null);
+    }
+    const daily = detectQuotaAnomalyFromStats({ ...stats, last24hCredits: 273_600 }, NOW);
+    assert.equal(daily?.reason, "daily_spike");
+    assert.equal(daily?.ratio, 4);
+    const surge = detectQuotaAnomalyFromStats({ ...stats, last1hCredits: 17_100 }, NOW);
+    assert.equal(surge?.reason, "hourly_spike");
+    assert.equal(surge?.ratio, 6);
   });
 
   test("fires daily_spike when 24h spend >= 8000 and >= 4x established 7d daily average", () => {

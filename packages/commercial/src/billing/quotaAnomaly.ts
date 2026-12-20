@@ -32,7 +32,7 @@ export interface QuotaSpendStats {
 
 /** Minimum 1h spend before checking relative spike against user's hourly average. */
 export const HOURLY_SPIKE_MIN_CREDITS = 2_000;
-/** Absolute 1h spend that always signals abnormal consumption regardless of history. */
+/** Fallback 1h spend threshold when the account has no reliable hourly baseline. */
 export const HOURLY_ABSOLUTE_ALERT_CREDITS = 5_000;
 /** Relative multiplier over baseline hourly average required for 1h spike alert. */
 export const HOURLY_SPIKE_RATIO = 6;
@@ -69,7 +69,9 @@ export function detectQuotaAnomalyFromStats(
   if (h1 >= HOURLY_SPIKE_MIN_CREDITS) {
     const hasHourlyBaseline = priorDays >= 1 && priorHourlyAvg >= HOURLY_BASELINE_MIN_CREDITS;
     const ratio = hasHourlyBaseline ? Number((h1 / priorHourlyAvg).toFixed(1)) : null;
-    if (h1 >= HOURLY_ABSOLUTE_ALERT_CREDITS || (ratio !== null && ratio >= HOURLY_SPIKE_RATIO)) {
+    // A high absolute spend can be routine. Let those hours fall through to
+    // the independent daily check rather than masking a sustained surge.
+    if (ratio === null ? h1 >= HOURLY_ABSOLUTE_ALERT_CREDITS : ratio >= HOURLY_SPIKE_RATIO) {
       const bucket = Math.floor(nowMs / SIX_HOURS_MS);
       return {
         severity: "warning",

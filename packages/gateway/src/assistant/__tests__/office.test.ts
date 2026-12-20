@@ -319,7 +319,7 @@ test('edge release is a single quiet signal for an already enabled stage; it doe
   assert.deepEqual(db.prepare("SELECT status FROM tb_ticket WHERE id='UP-2'").get(),{status:'ready'})
 })
 
-test('OCV5-1361: proactive quota anomaly alert fires once per fingerprint only when abnormal, never when normal', async t => {
+test('quota alerts: immediate on a real spike, coalesce unread across windows and restarts', async t => {
   const { db, inbox, uid, counters } = setup(t)
   const wakes: string[] = []
   const immediateAlerts: Array<{ id: string; title: string; text: string; originSessionKey: string }> = []
@@ -335,7 +335,7 @@ test('OCV5-1361: proactive quota anomaly alert fires once per fingerprint only w
     fingerprint: string
   } | null = null
 
-  const office = new AssistantOffice({
+  const createOffice = () => new AssistantOffice({
     uid,
     inbox,
     db: () => db,
@@ -354,6 +354,7 @@ test('OCV5-1361: proactive quota anomaly alert fires once per fingerprint only w
       immediateAlerts.push({ id, title, text, originSessionKey })
     },
   })
+  const office = createOffice()
   t.after(() => office.stop())
 
   // Normal usage: zero alerts, zero inbox notifications
@@ -390,11 +391,59 @@ test('OCV5-1361: proactive quota anomaly alert fires once per fingerprint only w
   assert.equal(wakes.length, 1)
   assert.equal(immediateAlerts.length, 1)
 
-  // New anomaly window fingerprint: alerts again
-  anomaly = { ...anomaly, credits: 6400, fingerprint: '1h:2026-12-17T16:6400' }
-  counters.now += 3_600_000
-  await office.tick()
+  // Crossing the detector's bucket boundary is not a new incident, even after delivery.
+  const hour = 3_600_000
+  assert.equal(inbox.markDelivered(cb!.id), 1)
+  office.stop()
+  const restarted = createOffice()
+  t.after(() => restarted.stop())
+  anomaly = { ...anomaly, credits: 3280, fingerprint: 'hourly_spike:2' }
+  counters.now += 6 * hour
+  await restarted.tick()
+  assert.equal(wakes.length, 1)
+  assert.equal(immediateAlerts.length, 1)
+  counters.now += 24 * hour
+  anomaly = { ...anomaly, fingerprint: 'hourly_spike:6' }
+  await restarted.tick()
+  assert.equal(inbox.countUnread(uid), 1, 'delivery does not mean read')
+  assert.equal(immediateAlerts.length, 1)
+  assert.equal(inbox.markRead(uid, wakes[0]!), 1)
+  inbox.enqueueCallback({
+    userId: 'other', originSessionKey: 'another', terminalVersion: 1, jobId: wakes[0]!,
+    notifyPolicy: 'immediate', payload: { office: true }, createdAt: counters.now,
+  })
+  await restarted.tick()
   assert.equal(wakes.length, 2)
   assert.equal(immediateAlerts.length, 2)
+
+  // Reading does not cancel the rolling 24h limit.
+  const second = inbox.callbackForJob(uid, wakes[1]!)!
+  inbox.markDelivered(second.id)
+  inbox.markRead(uid, second.jobId)
+  counters.now += 6 * hour
+  anomaly = { ...anomaly, fingerprint: 'hourly_spike:7' }
+  await restarted.tick()
+  assert.equal(immediateAlerts.length, 2)
+  counters.now += 18 * hour
+  anomaly = { ...anomaly, fingerprint: 'hourly_spike:10' }
+  await restarted.tick()
+  assert.equal(immediateAlerts.length, 3)
+
+  // An independent day-long surge is still actionable; ignoring it cannot mute it forever.
+  anomaly = { ...anomaly, reason: 'daily_spike', credits: 32_000, windowLabel: '近 24 小时', fingerprint: 'daily_spike:4' }
+  await restarted.tick()
+  assert.equal(immediateAlerts.length, 4)
+  const daily = inbox.callbackForJob(uid, wakes[3]!)!
+  inbox.markDelivered(daily.id)
+  counters.now += 7 * 24 * hour
+  anomaly = { ...anomaly, fingerprint: 'daily_spike:11' }
+  await restarted.tick()
+  assert.equal(immediateAlerts.length, 5)
+  // Unlike a delivered (but unread) alert, an outstanding replay still owns delivery.
+  counters.now += 8 * 24 * hour
+  anomaly = { ...anomaly, fingerprint: 'daily_spike:19' }
+  await restarted.tick()
+  assert.equal(immediateAlerts.length, 5)
+  assert.equal(inbox.listPendingConfirmations(uid).length, 0)
 })
 
