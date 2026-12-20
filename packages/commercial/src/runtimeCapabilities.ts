@@ -26,6 +26,8 @@
  * bump epoch + 等所有快照/运行容器收敛,才允许清 marker 并关 flag。
  */
 
+import { lstatSync, readFileSync } from "node:fs";
+import path from "node:path";
 import {
   LOSSLESS_TURN_TAPE_CAPABILITY,
   LOSSLESS_TURN_TAPE_RUNTIME_BATCH_CAPABILITY,
@@ -80,6 +82,72 @@ export function assertModelAuthorityCutoverFloor(env: NodeJS.ProcessEnv = proces
   );
 }
 
+const GITHUB_REPO_SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const GITHUB_ORIGIN_URL_RE = /github\.com[:/]([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+?)(?:\.git)?$/i;
+const GOVERNANCE_GH_ENV_KEYS = ["HOME", "GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN"] as const;
+
+export function parseGithubRepoSlug(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  if (GITHUB_REPO_SLUG_RE.test(trimmed)) return trimmed;
+  const match = GITHUB_ORIGIN_URL_RE.exec(trimmed);
+  const slug = match?.[1];
+  return slug && GITHUB_REPO_SLUG_RE.test(slug) ? slug : undefined;
+}
+
+function readBoundedRegularFile(filePath: string, maxBytes: number): string | undefined {
+  try {
+    const st = lstatSync(filePath);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > maxBytes) return undefined;
+    return readFileSync(filePath, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveGitConfigPath(repoRoot: string): string | undefined {
+  const dotGit = path.join(repoRoot, ".git");
+  try {
+    const st = lstatSync(dotGit);
+    if (st.isDirectory()) return path.join(dotGit, "config");
+    if (st.isFile() && st.size <= 4096) {
+      const content = readFileSync(dotGit, "utf8").trim();
+      const match = /^gitdir:\s*(.+)$/im.exec(content);
+      if (!match?.[1]) return undefined;
+      const gitDir = path.resolve(repoRoot, match[1].trim());
+      const commonRaw = readBoundedRegularFile(path.join(gitDir, "commondir"), 4096)?.trim();
+      const configDir = commonRaw ? path.resolve(gitDir, commonRaw) : gitDir;
+      return path.join(configDir, "config");
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+/** Resolve `owner/repo` from `<repoRoot>/.git/config` `[remote "origin"]` URL without spawning git. */
+export function readGitOriginGithubRepo(repoRoot: string): string | undefined {
+  const configPath = resolveGitConfigPath(repoRoot);
+  if (!configPath) return undefined;
+  const raw = readBoundedRegularFile(configPath, 65_536);
+  if (!raw) return undefined;
+  let inOriginSection = false;
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
+    if (trimmed.startsWith("[")) {
+      inOriginSection = /^\[remote\s+"origin"\]$/i.test(trimmed);
+      continue;
+    }
+    if (!inOriginSection) continue;
+    const urlMatch = /^url\s*=\s*(.+)$/i.exec(trimmed);
+    if (urlMatch?.[1]) {
+      return parseGithubRepoSlug(urlMatch[1]);
+    }
+  }
+  return undefined;
+}
+
 /** OCV5-914: 个人版自托管视觉治理控制面路径配置（经 platform-config 唯一权威入口读取 env）。 */
 export function loadSelfhostGovernanceEnvConfig(env: NodeJS.ProcessEnv = process.env): {
   governorRoot: string;
@@ -89,9 +157,19 @@ export function loadSelfhostGovernanceEnvConfig(env: NodeJS.ProcessEnv = process
   repoRoot: string;
   deployLockPath: string;
   githubRepo?: string;
+  commandEnv?: Readonly<Record<string, string>>;
 } {
   const governorRoot = env.OC_GOVERNOR_ROOT?.trim() || "/opt/openclaude/harness-gate";
   const repoRoot = env.OC_V5_SELFHOST_REPO_ROOT?.trim() || "/opt/openclaude/openclaude-v5-selfhost";
+  const githubRepo =
+    parseGithubRepoSlug(env.GITHUB_REPOSITORY) ??
+    parseGithubRepoSlug(env.GH_REPO) ??
+    readGitOriginGithubRepo(repoRoot);
+  const commandEnv: Record<string, string> = {};
+  for (const key of GOVERNANCE_GH_ENV_KEYS) {
+    const val = env[key]?.trim();
+    if (val) commandEnv[key] = val;
+  }
   return {
     governorRoot,
     governorBin: env.OC_V5_GOVERNOR_BIN?.trim() || `${governorRoot}/bin/oc-governor`,
@@ -100,6 +178,7 @@ export function loadSelfhostGovernanceEnvConfig(env: NodeJS.ProcessEnv = process
       env.OC_V5_DEPLOY_SCRIPT?.trim() || `${repoRoot}/scripts/deploy-v5-selfhost.sh`,
     repoRoot,
     deployLockPath: env.OC_V5_DEPLOY_LOCK_PATH?.trim() || "/run/openclaude-v5-selfhost/deploy.lock",
-    githubRepo: env.GITHUB_REPOSITORY?.trim() || undefined,
+    githubRepo,
+    ...(Object.keys(commandEnv).length > 0 ? { commandEnv } : {}),
   };
 }

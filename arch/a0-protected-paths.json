@@ -21,6 +21,7 @@
         "scripts/check-a0-monotonic.ts",
         "scripts/lib/a0MonotonicRules.ts",
         "scripts/lib/a0ApprovalReceipt.ts",
+        "scripts/lib/a0PathsDigest.ts",
         "scripts/lib/a0RangeCarryOver.ts",
         "scripts/lib/gitRangeInspect.ts",
         "scripts/lib/globMatch.ts",

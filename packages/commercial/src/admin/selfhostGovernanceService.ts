@@ -656,11 +656,11 @@ export function createSelfhostGovernanceService(config: SelfhostGovernanceConfig
   const auditModel = config.auditModel?.trim() || DEFAULT_AUDIT_MODEL;
   const execFn = config.execFileFn ?? defaultExecFile;
   const commandEnv: Readonly<Record<string, string>> = {
+    ...(config.commandEnv ?? {}),
     PATH: config.commandPath ?? DEFAULT_SAFE_PATH,
     OC_GOVERNOR_ROOT: governorRoot,
     ...(config.githubRepo ? { GITHUB_REPOSITORY: config.githubRepo } : {}),
     ...(config.auditModel ? { OC_GOVERNOR_AUDIT_MODEL: auditModel } : {}),
-    ...(config.commandEnv ?? {}),
   };
   const rt: GovernanceRuntime = {
     governorRoot, governorBin: config.governorBin, ctrlDir,

@@ -685,6 +685,37 @@ describe("http/admin/governance (real createCommercialHandler router)", () => {
     const ghLog = await readFile(ghLogPath, "utf8");
     assert.match(ghLog, new RegExp(`repos/openclaude/openclaude/statuses/${headSha}`));
 
+    // 4b. Multi-file A0 approval exceeding GitHub's 140-char inline path limit compacts to paths=sha256:<32hex> and succeeds via card HTTP endpoint!
+    await writeFile(ghLogPath, "", "utf8");
+    await execFileAsync(
+      REAL_GOVERNOR_SH,
+      [
+        "record-pending-approval",
+        "--id", "gov-real-a0-multi-02",
+        "--kind", "a0_approval",
+        "--code", "A0_PROTECTED_MODIFIED",
+        "--branch", "feat/v5-selfhost",
+        "--sha", headSha,
+        "--repo-root", repoDir,
+        "--files",
+        "scripts/check-v5-box-incident-proofs.ts",
+        "scripts/check-v5-tutorials.ts",
+        "scripts/lib/v5-selfhost-prewarm.sh",
+        "scripts/v5-selfhost-master-release-lib.sh",
+      ],
+      { env: envWithRoot },
+    );
+    const a0MultiLoaded = (await dispatch(handler, "GET", "/api/admin/governance/approvals/gov-real-a0-multi-02", { token: tokenUid3 })).json().approval as PendingGovernanceApproval;
+    const a0MultiDecide = await dispatch(handler, "POST", "/api/admin/governance/approvals/gov-real-a0-multi-02/decide", {
+      token: tokenUid3,
+      body: { decision: "approve", expectedVersion: a0MultiLoaded.version, expectedSha256: a0MultiLoaded.sha256, note: "多文件 A0 卡片发布验证" },
+    });
+    assert.equal(a0MultiDecide.status, 200);
+    assert.equal((a0MultiDecide.json().approval as PendingGovernanceApproval).status, "approved");
+    const ghMultiLog = await readFile(ghLogPath, "utf8");
+    assert.match(ghMultiLog, new RegExp(`repos/openclaude/openclaude/statuses/${headSha}`));
+    assert.match(ghMultiLog, /paths=sha256:[0-9a-f]{32}/);
+
     // 5. Steward P1 regression: crashed mid-'approving' docs MUST self-heal via HTTP GET/overview/decide/resume!
     // Subtest 3 exercises real oc-governor.sh against real wall-clock time (no injected frozen `now`),
     // so crash-recovery fixtures must compute createdAt/expiresAt/decidedAt relative to Date.now().

@@ -18,6 +18,7 @@ import {
   translateAuditEntry,
 } from "../selfhostGovernanceFormat.js";
 import { createSelfhostGovernanceService } from "../selfhostGovernanceService.js";
+import { loadSelfhostGovernanceEnvConfig, readGitOriginGithubRepo } from "../../runtimeCapabilities.js";
 import {
   GovernanceServiceError,
   isBlockedGovernanceBranch,
@@ -1674,5 +1675,89 @@ describe("selfhostGovernanceService", () => {
       (e: unknown) => e instanceof GovernanceServiceError && e.status === 403 && e.code === "COMMERCIAL_BRANCH_FORBIDDEN",
     );
     assert.equal(calls.length, callsBeforeForbidden);
+  });
+
+  it("loadSelfhostGovernanceEnvConfig auto-resolves githubRepo from env or .git/config origin and forwards only whitelisted gh auth env", async () => {
+    const repoHttps = path.join(tmpRoot, "repo-https");
+    const repoSsh = path.join(tmpRoot, "repo-ssh");
+    const repoWt = path.join(tmpRoot, "repo-wt");
+    const repoNonGh = path.join(tmpRoot, "repo-nongh");
+    await mkdir(path.join(repoHttps, ".git"), { recursive: true });
+    await mkdir(path.join(repoSsh, ".git"), { recursive: true });
+    await mkdir(path.join(repoNonGh, ".git"), { recursive: true });
+    await mkdir(repoWt, { recursive: true });
+    await writeFile(
+      path.join(repoHttps, ".git", "config"),
+      '[core]\n\trepositoryformatversion = 0\n[remote "upstream"]\n\turl = https://github.com/other/wrong.git\n[remote "origin"]\n\turl = https://github.com/dream-star-end/smart-assistant.git\n',
+      "utf8",
+    );
+    await writeFile(
+      path.join(repoSsh, ".git", "config"),
+      '[remote "origin"]\n\turl = git@github.com:dream-star-end/smart-assistant.git\n',
+      "utf8",
+    );
+    await writeFile(
+      path.join(repoNonGh, ".git", "config"),
+      '[remote "origin"]\n\turl = https://gitlab.example.com/team/repo.git\n',
+      "utf8",
+    );
+    // Worktree .git pointer file -> commondir -> config
+    const wtGitDir = path.join(repoHttps, ".git", "worktrees", "wt1");
+    await mkdir(wtGitDir, { recursive: true });
+    await writeFile(path.join(wtGitDir, "commondir"), "../..\n", "utf8");
+    await writeFile(path.join(repoWt, ".git"), `gitdir: ${wtGitDir}\n`, "utf8");
+
+    assert.equal(readGitOriginGithubRepo(repoHttps), "dream-star-end/smart-assistant");
+    assert.equal(readGitOriginGithubRepo(repoSsh), "dream-star-end/smart-assistant");
+    assert.equal(readGitOriginGithubRepo(repoWt), "dream-star-end/smart-assistant");
+    assert.equal(readGitOriginGithubRepo(repoNonGh), undefined);
+
+    // 1. Auto-discovers origin when GITHUB_REPOSITORY/GH_REPO are unset; forwards ONLY whitelisted gh auth vars
+    const cfgAuto = loadSelfhostGovernanceEnvConfig({
+      OC_V5_SELFHOST_REPO_ROOT: repoHttps,
+      HOME: "/root",
+      GH_CONFIG_DIR: "/root/.config/gh",
+      GH_TOKEN: "test-gh-token-value",
+      DATABASE_URL: "postgres://user:pass@localhost/db",
+      OPENAI_API_KEY: "test-unrelated-key",
+    });
+    assert.equal(cfgAuto.githubRepo, "dream-star-end/smart-assistant");
+    assert.deepEqual(cfgAuto.commandEnv, {
+      HOME: "/root",
+      GH_CONFIG_DIR: "/root/.config/gh",
+      GH_TOKEN: "test-gh-token-value",
+    });
+
+    // 2. Explicit GITHUB_REPOSITORY beats GH_REPO and git origin
+    const cfgExplicit = loadSelfhostGovernanceEnvConfig({
+      OC_V5_SELFHOST_REPO_ROOT: repoHttps,
+      GITHUB_REPOSITORY: "explicit-org/explicit-repo",
+      GH_REPO: "fallback-org/fallback-repo",
+    });
+    assert.equal(cfgExplicit.githubRepo, "explicit-org/explicit-repo");
+    assert.equal(cfgExplicit.commandEnv, undefined);
+
+    // 3. commandEnv cannot override pinned PATH / OC_GOVERNOR_ROOT / GITHUB_REPOSITORY inside createSelfhostGovernanceService
+    const calls: RecordedExec[] = [];
+    await writeApproval(makeSignedApprovalDoc({ id: "gov-a0-envpin-01", kind: "a0_approval", code: "A0_GUARDRAIL_CHANGED" }));
+    const svc = createSelfhostGovernanceService({
+      governorRoot: govRoot,
+      governorBin: "/usr/local/bin/oc-governor",
+      cockpitDir,
+      githubRepo: "dream-star-end/smart-assistant",
+      commandEnv: {
+        HOME: "/root",
+        PATH: "/evil/bin",
+        OC_GOVERNOR_ROOT: "/evil/root",
+        GITHUB_REPOSITORY: "evil/repo",
+      },
+      execFileFn: createFakeGovernor(calls),
+      now: NOW_DATE,
+    });
+    await svc.decideApproval("gov-a0-envpin-01", { decision: "approve", note: "verify pinned env" }, "admin:3");
+    assert.equal(calls[0]!.env?.HOME, "/root");
+    assert.equal(calls[0]!.env?.OC_GOVERNOR_ROOT, govRoot);
+    assert.equal(calls[0]!.env?.GITHUB_REPOSITORY, "dream-star-end/smart-assistant");
+    assert.notEqual(calls[0]!.env?.PATH, "/evil/bin");
   });
 });

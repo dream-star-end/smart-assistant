@@ -655,11 +655,18 @@ risk_card = f"[A0-RISK-CARD] SHA {sha[:12]} approved by {actor} until {expires_i
 doc = {"schemaVersion": 1, "sha": sha, "reason": reason, "approvedBy": actor, "issuedAt": issued_norm, "expiresAt": expires_iso, "sha256": digest, "riskCard": risk_card}
 if hmac_hex is not None: doc["hmacSha256"] = hmac_hex
 if paths: doc["allowedPaths"] = paths
+has_glob = any(ch in p for p in paths for ch in ("*", "?", "[", "]", "{", "}"))
+has_unsafe_inline = any(ch in p for p in paths for ch in (" ", "\t", ",", "|", ";"))
 paths_tag = "*" if not paths else ",".join(paths)
 meta_prefix = f"sha={sha[:12]} exp={expires_iso} digest={digest[:16]} paths={paths_tag}"
 reason_clean = " ".join(reason.split())
 max_reason_len = 140 - len(meta_prefix) - 3
-gh_desc_overflow = max_reason_len < 8
+if paths and (max_reason_len < 8 or has_unsafe_inline) and not has_glob:
+    paths_hash = hashlib.sha256(f"a0-paths-v1\n{paths_canonical}\n".encode("utf-8")).hexdigest()[:32]
+    paths_tag = f"sha256:{paths_hash}"
+    meta_prefix = f"sha={sha[:12]} exp={expires_iso} digest={digest[:16]} paths={paths_tag}"
+    max_reason_len = 140 - len(meta_prefix) - 3
+gh_desc_overflow = max_reason_len < 8 or (bool(paths) and has_unsafe_inline and has_glob)
 gh_desc = "" if gh_desc_overflow else f"{meta_prefix} | {reason_clean if len(reason_clean) <= max_reason_len else reason_clean[:max(8, max_reason_len - 3)] + '...'}"[:140]
 print(json.dumps({"doc": doc, "riskCard": risk_card, "ghDesc": gh_desc, "ghDescOverflow": gh_desc_overflow, "ghMetaLen": len(meta_prefix), "reason": reason}, ensure_ascii=False))
 PY

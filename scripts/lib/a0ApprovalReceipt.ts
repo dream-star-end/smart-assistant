@@ -15,10 +15,11 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { lstatSync, readFileSync } from 'node:fs'
 import path from 'node:path'
+import { canonicalizeA0AllowedPaths, computeA0PathsDigest } from './a0PathsDigest.js'
 import { type FetchLike, verifyGithubA0Approval } from './githubTrustedApproval.js'
 import { globToRegExp, matchesAnyGlob } from './globMatch.js'
 
-export { globToRegExp, matchesAnyGlob }
+export { canonicalizeA0AllowedPaths, computeA0PathsDigest, globToRegExp, matchesAnyGlob }
 
 export interface A0ApprovalReceipt {
   schemaVersion: 1
@@ -56,15 +57,6 @@ export const STRICT_ISO_TIMESTAMP_RE =
 
 export function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
-}
-
-/** Normalize and sort allowedPaths by UTF-8 byte order for canonical payload binding (undefined -> '*'). */
-export function canonicalizeA0AllowedPaths(allowedPaths?: readonly string[]): string {
-  if (allowedPaths === undefined) return '*'
-  const normalized = [...new Set(allowedPaths.map((p) => p.trim()))].sort((a, b) =>
-    Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8')),
-  )
-  return JSON.stringify(normalized)
 }
 
 /**
