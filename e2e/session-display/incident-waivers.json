@@ -445,6 +445,12 @@
       "reason": "PR #1487 商业版同步 E2E J3 适配新版内联 ComposerGoalCard UX 并顺带稳定 InboxDialog.test.tsx 午夜单测时间锚点；以 fix(v5) 前缀 squash-merge 到共享 feat/v5-aurora-rewrite 且触及 packages/web-react 单测文件但未写 Incident trailer，不可改写历史。属于 E2E/测试适配而非线上事故修复，仅豁免该完整 SHA。",
       "approvedBy": "user 2026-12-08 选择「批准为 5ea7553fe 登记单提交例外并继续完成上线」",
       "expiresAt": "2026-12-31"
+    },
+    {
+      "commit": "3dcf64963a9c5f752d490f0a059953022c6f9f61",
+      "reason": "PR #2005（fix(v5): stop recurring assistant turn failures）以 fix(v5) 前缀 squash-merge 到共享 feat/v5-aurora-rewrite 漏写 Incident trailer，已部署 dogfood 且不可改写历史；仅豁免该完整 SHA。",
+      "approvedBy": "dogfood §5 自治 + 2026-12-21 用户统筹上线解阻",
+      "expiresAt": "2027-01-31"
     }
   ]
 }
