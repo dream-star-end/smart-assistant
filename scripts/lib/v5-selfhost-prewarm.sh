@@ -508,7 +508,7 @@ cmd_prewarm_artifacts() {
     || die "prewarm web archive failed"
   donor="$(find_master_release_donor "$staging/package-lock.json" || true)"
   if [[ -n "$donor" ]]; then
-    cp -al "$donor/node_modules" "$staging/node_modules" || die "prewarm deps copy failed"
+    copy_master_donor_node_modules "$donor" "$staging" || die "prewarm deps copy failed"
     break_hardlink_restore_exec "$staging" || die "prewarm deps executables failed"
   else
     ( cd "$staging" && ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm ci --no-audit --no-fund ) || die "prewarm npm ci failed"

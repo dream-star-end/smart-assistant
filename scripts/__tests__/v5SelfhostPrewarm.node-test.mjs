@@ -255,8 +255,11 @@ test("actual warm entry builds archived web A outside deploy lock, defers Docker
     write_flavor_manifest() { [[ "$2" == selfhost && "$3" == "$SHA" ]]; echo '{}' >"$1/flavor.manifest.json"; }
     oc_hotcfg_finalize_release() { touch "$T/finalizer-called"; oc_hotcfg_install_deps_in_image "$1" "$2"; }
     oc_hotcfg_install_deps_in_image() { echo BAD >"$T/docker-run"; }
-    mkdir -p "$T/seed-donor/packages/web-react" "$T/seed-donor/node_modules"
+    mkdir -p "$T/seed-donor/packages/web-react/node_modules/@openuidev/react-lang" "$T/seed-donor/packages/web-react/node_modules/.bin" "$T/seed-donor/node_modules"
     chmod 0755 "$T/seed-donor" "$T/seed-donor/packages" "$T/seed-donor/packages/web-react" "$T/seed-donor/node_modules"
+    echo 'export {};' > "$T/seed-donor/packages/web-react/node_modules/@openuidev/react-lang/index.js"
+    printf '#!/bin/sh\necho ok\n' > "$T/seed-donor/packages/web-react/node_modules/.bin/tool"
+    chmod 0444 "$T/seed-donor/packages/web-react/node_modules/.bin/tool"
     echo donor-seed-info > "$T/seed-donor/packages/web-react/tsconfig.tsbuildinfo"
     chmod 0644 "$T/seed-donor/packages/web-react/tsconfig.tsbuildinfo"
     find_master_release_donor() { echo "$T/seed-donor"; }
@@ -265,6 +268,9 @@ test("actual warm entry builds archived web A outside deploy lock, defers Docker
       if flock -n "$SELFHOST_PREPARE_LOCK" true; then return 1; fi
       [[ "$*" == 'run build --workspace packages/web-react' && "$NODE_OPTIONS" == --max-old-space-size=4096 ]] || return 1
       test "$(cat packages/web-react/tsconfig.tsbuildinfo)" = donor-seed-info || return 1
+      test -f packages/web-react/node_modules/@openuidev/react-lang/index.js || return 1
+      test -x packages/web-react/node_modules/.bin/tool || return 1
+      test ! -x "$T/seed-donor/packages/web-react/node_modules/.bin/tool" || return 1
       mkdir -p packages/web-react/dist
       echo '<meta name="oc-build" content="abcdef123456">' > packages/web-react/dist/index.html
       echo warm-buildinfo > packages/web-react/tsconfig.tsbuildinfo
@@ -668,5 +674,35 @@ test("web copy rejects corruption and donor mutation after lookup using frozen v
     # A donor changed between lookup and copy is rejected by the full seal before copying.
     if copy_verified_web_dist "$bucket" "$T/staging"; then exit 1; fi
     test ! -e "$T/staging/packages/web-react/dist"
+  `));
+});
+
+test("copy_master_donor_node_modules hardlinks workspace-nested node_modules safely and restores exec bits", (t) => {
+  const f = fixture(t);
+  ok(run(f, `
+    mkdir -p "$T/donor/node_modules/rootpkg" \
+      "$T/donor/packages/web-react/node_modules/@openuidev/react-lang" \
+      "$T/donor/packages/channels/wechat/node_modules/.bin" \
+      "$T/donor/packages/removed/node_modules/oldpkg" \
+      "$T/donor/packages/sym" \
+      "$T/outside/secret" \
+      "$T/stage/packages/web-react" \
+      "$T/stage/packages/channels/wechat" \
+      "$T/stage/packages/sym"
+    echo root > "$T/donor/node_modules/rootpkg/index.js"
+    echo nested > "$T/donor/packages/web-react/node_modules/@openuidev/react-lang/index.js"
+    printf '#!/bin/sh\necho ok\n' > "$T/donor/packages/channels/wechat/node_modules/.bin/tool"
+    chmod 0444 "$T/donor/packages/channels/wechat/node_modules/.bin/tool"
+    echo old > "$T/donor/packages/removed/node_modules/oldpkg/index.js"
+    echo secret > "$T/outside/secret/index.js"
+    ln -s "$T/outside" "$T/donor/packages/sym/node_modules"
+    copy_master_donor_node_modules "$T/donor" "$T/stage"
+    break_hardlink_restore_exec "$T/stage"
+    test -f "$T/stage/node_modules/rootpkg/index.js"
+    test -f "$T/stage/packages/web-react/node_modules/@openuidev/react-lang/index.js"
+    test -x "$T/stage/packages/channels/wechat/node_modules/.bin/tool"
+    test ! -x "$T/donor/packages/channels/wechat/node_modules/.bin/tool"
+    test ! -e "$T/stage/packages/removed/node_modules"
+    test ! -e "$T/stage/packages/sym/node_modules"
   `));
 });
