@@ -441,7 +441,7 @@ export function initializeShell() {
     zoomFactor: 1,
     platform: '',
     appVersion: '0.5.0',
-    activeProfile: { id: 'prod', name: '生产版', origin: 'https://claudeai.chat', deployEnv: 'prod' },
+    activeProfile: { id: 'prod', name: '商业版', origin: 'https://claudeai.chat', deployEnv: 'prod' },
     profiles: [],
     settings: { autoLaunch: false, closeToTray: false, localModeEnabled: false },
     update: null,
@@ -483,7 +483,7 @@ export function initializeShell() {
       value.activeProfile && typeof value.activeProfile === 'object'
         ? {
             id: typeof value.activeProfile.id === 'string' ? value.activeProfile.id : 'prod',
-            name: typeof value.activeProfile.name === 'string' ? value.activeProfile.name : '生产版',
+            name: typeof value.activeProfile.name === 'string' ? value.activeProfile.name : '商业版',
             origin:
               typeof value.activeProfile.origin === 'string'
                 ? value.activeProfile.origin

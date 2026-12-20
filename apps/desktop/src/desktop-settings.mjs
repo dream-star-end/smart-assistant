@@ -83,6 +83,7 @@ export function normalizeProfileBindings(value) {
 
 export function normalizeDesktopSettings(value) {
   const src = value != null && typeof value === 'object' ? value : {}
+  const installOrigin = validateProfileOrigin(src.installOrigin)
   const customProfiles = normalizeCustomProfiles(src.customProfiles)
   const profileBindings = normalizeProfileBindings(src.profileBindings)
   const rawActiveId = typeof src.activeProfileId === 'string' ? src.activeProfileId.trim() : ''
@@ -90,6 +91,7 @@ export function normalizeDesktopSettings(value) {
   const activeProfileId = validProfileIds.has(rawActiveId) ? rawActiveId : DEFAULT_PROFILE_ID
 
   return {
+    ...(installOrigin ? { installOrigin } : {}),
     closeToTray: src.closeToTray === true,
     localModeEnabled: src.localModeEnabled === true,
     autoLaunch: src.autoLaunch === true,
@@ -101,6 +103,7 @@ export function normalizeDesktopSettings(value) {
 
 function cloneSettings(settings) {
   return {
+    ...(settings.installOrigin ? { installOrigin: settings.installOrigin } : {}),
     closeToTray: settings.closeToTray === true,
     localModeEnabled: settings.localModeEnabled === true,
     autoLaunch: settings.autoLaunch === true,
@@ -108,6 +111,37 @@ function cloneSettings(settings) {
     customProfiles: settings.customProfiles.map((profile) => ({ ...profile })),
     profileBindings: settings.profileBindings.map((binding) => ({ ...binding })),
   }
+}
+
+// Apply a new installer once, before any window, enrollment or bootstrap.
+// Reuse an existing profile by exact origin, never by display name or id.
+// A later manual switch must survive restarts and same-site upgrades.
+export function installTargetPatch(settings, { edition, origin }) {
+  const personal = edition === 'personal'
+  if (typeof origin !== 'string' || !origin.startsWith('https://') ||
+      validateProfileOrigin(origin) !== origin ||
+      (personal ? origin === PINNED_APP_ORIGIN : edition !== 'commercial' || origin !== PINNED_APP_ORIGIN)) {
+    throw new Error('Invalid desktop install target')
+  }
+  if (settings.installOrigin === origin) return
+  // The previous, unmarked version was commercial. Keep its manual profile selection.
+  if (!personal && !settings.installOrigin) {
+    return { installOrigin: origin }
+  }
+  const customProfiles = [...settings.customProfiles]
+  let id = DEFAULT_PROFILE_ID
+  if (personal) {
+    const existing = customProfiles.find(profile => profile.origin === origin)
+    if (existing) {
+      id = existing.id
+    } else {
+      if (customProfiles.length >= MAX_CUSTOM_PROFILES) throw new Error('Desktop profile limit reached')
+      id = 'personal'
+      for (let i = 1; customProfiles.some(profile => profile.id === id); i++) id = `personal-${i}`
+      customProfiles.push({ id, name: '个人版', origin, deployEnv: 'dogfood' })
+    }
+  }
+  return { installOrigin: origin, customProfiles, activeProfileId: id, localModeEnabled: false }
 }
 
 export class DesktopSettingsStore {
@@ -138,6 +172,11 @@ export class DesktopSettingsStore {
       this.settings = normalizeDesktopSettings(DEFAULT_DESKTOP_SETTINGS)
     }
     return cloneSettings(this.settings)
+  }
+
+  async applyInstallTarget(target) {
+    const patch = installTargetPatch(this.settings, target)
+    if (patch) await this.update(patch)
   }
 
   snapshot() {

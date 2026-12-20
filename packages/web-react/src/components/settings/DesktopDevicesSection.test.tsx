@@ -74,6 +74,39 @@ afterEach(() => {
 });
 
 describe("DesktopDevicesSection", () => {
+  test("当前站点与安装包匹配时显示版别，旧地址的安装包不回落到公共下载", async () => {
+    const personal = { ...CONFIGURED_RELEASE, edition: "personal" as const, installOrigin: location.origin };
+    vi.spyOn(api, "getDesktopDevices").mockResolvedValue(ACTIVE_DEVICES);
+    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValueOnce(personal)
+      .mockResolvedValueOnce({ ...personal, installOrigin: "https://old.example.org" });
+    const view = render(<DesktopDevicesSection auth={auth} />);
+    expect(await screen.findByText(/默认连接个人版/)).toBeVisible();
+    expect(screen.getByTestId("desktop-download-cta")).toHaveAttribute("href", personal.platforms["win32-x64"].url);
+    expect(screen.getByText("设备详情").closest("details")?.open).toBe(false);
+    view.unmount();
+    resetDesktopReleaseCacheForTest();
+    render(<DesktopDevicesSection auth={auth} />);
+    expect(await screen.findByText("当前站点暂无匹配的安装包。")).toBeVisible();
+    expect(within(screen.getByTestId("desktop-download-card")).queryByRole("link")).toBeNull();
+  });
+
+  test("商业版优先推荐本机系统，校验码复制失败仍可手动选取完整值", async () => {
+    Object.defineProperty(navigator, "userAgent", { value: "Windows NT 10.0; Win64; x64", configurable: true });
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) }, configurable: true,
+    });
+    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue({ ...CONFIGURED_RELEASE, edition: "commercial" });
+    vi.spyOn(api, "getDesktopDevices").mockResolvedValue(ACTIVE_DEVICES);
+    render(<DesktopDevicesSection auth={auth} />);
+    expect(await screen.findByText(/默认连接商业版/)).toBeVisible();
+    const windows = within(screen.getByTestId("desktop-download-primary"));
+    expect(windows.getByText("推荐")).toBeVisible();
+    fireEvent.click(windows.getByText("文件与校验码"));
+    fireEvent.click(windows.getByRole("button", { name: "复制校验码" }));
+    expect(await windows.findByRole("alert")).toHaveTextContent("手动选中校验码");
+    expect(windows.getByTestId("desktop-download-sha256")).toHaveTextContent(CONFIGURED_RELEASE.platforms["win32-x64"].sha256!);
+  });
+
   test("设备满额只禁用新增，保留精确到设备的管理入口", async () => {
     vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(CONFIGURED_RELEASE);
     vi.spyOn(api, "getDesktopDevices")
@@ -137,7 +170,12 @@ describe("DesktopDevicesSection", () => {
     );
     expect(screen.getByTestId("desktop-download-secondary")).toHaveTextContent("macOS");
 
-    // SHA-256 一键复制（主平台）
+    // 默认不堆叠校验码和发行说明；按需展开，失败时完整值也能手动复制。
+    const summary = screen.getAllByText("文件与校验码")[0]!;
+    expect(summary.closest("details")?.open).toBe(false);
+    expect(screen.getByText("更新说明").closest("details")?.open).toBe(false);
+    fireEvent.click(summary);
+    expect(screen.getByTestId("desktop-download-sha256")).toHaveTextContent(CONFIGURED_RELEASE.platforms["win32-x64"].sha256!);
     const copyButtons = screen.getAllByRole("button", { name: /复制校验码/ });
     fireEvent.click(copyButtons[0]!);
     await waitFor(() =>

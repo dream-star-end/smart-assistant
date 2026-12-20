@@ -75,6 +75,51 @@ function makeRes() {
 }
 
 describe("desktopReleases (OCV5-1274)", () => {
+  test("selfhost JSON + yml only expose this site's verified tag for Win and both Macs", async () => {
+    const host = "personal.example.org";
+    const tag = "desktop-v0.5.4-personal-3b4c25c3b559a494";
+    const base = `https://github.com/dream-star-end/smart-assistant/releases/download/${tag}/`;
+    const env = {
+      OC_DESKTOP_RELEASE_VERSION: "0.5.4",
+      OC_DESKTOP_RELEASE_PUBLIC: "1",
+      OC_DESKTOP_WIN_DOWNLOAD_URL: `${base}Clarvy-Setup-0.5.4-x64.exe`,
+      OC_DESKTOP_WIN_SHA256: "a".repeat(64),
+      OC_DESKTOP_MAC_ARM64_URL: `${base}Clarvy-0.5.4-arm64.dmg`,
+      OC_DESKTOP_MAC_ARM64_SHA256: "b".repeat(64),
+      OC_DESKTOP_MAC_X64_URL: `${base}Clarvy-0.5.4-x64.dmg`,
+      OC_DESKTOP_MAC_X64_SHA256: "c".repeat(64),
+    };
+    const deps = { ...makeDeps(), isSelfhostV5: true };
+    const req = { headers: { host } } as IncomingMessage;
+    const json = makeRes();
+    await handleDesktopReleasesLatest(req, json.res, makeCtx(), deps, env);
+    const manifest = JSON.parse(json.getBody()) as ReturnType<typeof buildDesktopReleaseManifest>;
+    assert.equal(manifest.edition, "personal");
+    assert.equal(manifest.installOrigin, `https://${host}`);
+    assert.ok(manifest.releasePageUrl.endsWith(`/tag/${tag}`));
+    assert.deepEqual(Object.values(manifest.platforms).map(asset => asset.url),
+      [env.OC_DESKTOP_WIN_DOWNLOAD_URL, env.OC_DESKTOP_MAC_ARM64_URL, env.OC_DESKTOP_MAC_X64_URL]);
+    const yml = makeRes();
+    await handleDesktopReleasesLatestYml(req, yml.res, makeCtx(), deps, env);
+    assert.ok(yml.getBody().includes(env.OC_DESKTOP_WIN_DOWNLOAD_URL));
+    for (const badHost of ["", "new.example.org", "claudeai.chat", `user@${host}`, `${host}/other`]) {
+      const bad = buildDesktopReleaseManifest(env, badHost);
+      assert.equal(bad.configured, false);
+      assert.equal(bad.releasePageUrl, "");
+      assert.ok(Object.values(bad.platforms).every(asset => !asset.url && !asset.sha256));
+      assert.equal(renderElectronUpdaterLatestYml(bad, env), null);
+    }
+    const prod = buildDesktopReleaseManifest(env);
+    assert.equal(prod.edition, "commercial");
+    assert.ok(Object.values(prod.platforms).every(asset => !asset.url));
+    const mixed = buildDesktopReleaseManifest({
+      ...env, OC_DESKTOP_WIN_DOWNLOAD_URL: env.OC_DESKTOP_WIN_DOWNLOAD_URL.replace(tag, "desktop-v0.5.4"),
+      OC_DESKTOP_MAC_ARM64_SHA256: "", OC_DESKTOP_MAC_X64_URL: env.OC_DESKTOP_MAC_ARM64_URL,
+    }, host);
+    assert.ok(Object.values(mixed.platforms).every(asset => !asset.url));
+    assert.equal(mixed.releasePageUrl, "");
+  });
+
   test("unconfigured env returns configured=false with GitHub fallback page and latest.yml 404", async () => {
     const manifest = buildDesktopReleaseManifest({});
     assert.equal(manifest.version, "0.5.0");

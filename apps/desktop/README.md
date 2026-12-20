@@ -12,6 +12,13 @@ Clarvy（从简）Desktop（`@openclaude/desktop`）是 OpenClaude V5 的跨平�
 完整架构、安全、CI 与发布验收见
 [`docs/V5_WINDOWS_DESKTOP.md`](../../docs/V5_WINDOWS_DESKTOP.md)。
 
+## 安装包与默认站点
+
+- 商业版使用 `desktop-v<package.version>`，默认连接 `https://claudeai.chat`。个人版与商业版共用源码、不共用发行标签；个人版仅作为预发布，不接管 GitHub Latest。
+- 个人版须先确认**可公开的、长期稳定的 HTTPS 站点**。将无尾斜杠的 origin 设为发布仓库 Actions 变量 `CLARVY_PERSONAL_ORIGIN`；用同一环境变量运行 `node apps/desktop/scripts/prepare-release.mjs --print-tag` 得到专属标签（版本 + personal + origin 的 SHA-256 前 16 位）。该标记仅用于匹配版本与站点，不能代替签名。不要在仓库提交自用站点地址或凭证。
+- 两个平台的 Tag 任务各自校验版本、站点及其 `/api/client/bootstrap` 的 dogfood 身份，打包进 app.asar，再由安装包冒烟校验。发布后在对应实例逐平台配置现有的 `OC_DESKTOP_RELEASE_VERSION`、GitHub 直链、SHA-256、大小与签名状态。个人版只接受匹配当前 HTTPS Host、标签及文件名的直链，不使用公共 Latest 或拼接其他包的校验值。域名变化须发布新标签并更新下载配置。
+- 首次启动或安装不同站点的包时，按 origin 选择或新增独立服务器配置；同站重启/升级保留用户主动切换。不会根据下载参数、剪贴板或深链自动信任新站点，不会从浏览器复制账号凭证。既有商业版更新信任边界保持不变。
+
 ## 架构边界
 
 ```text
