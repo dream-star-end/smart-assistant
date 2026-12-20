@@ -74,10 +74,10 @@ test("视频只在解码绘制后启控，跨帧手势沿用按下序号，失�
   vi.stubGlobal("EncodedVideoChunk", class { constructor(data: object) { Object.assign(this, data); } });
   vi.stubGlobal("VideoDecoder", class {
     static isConfigSupported = async () => ({ supported: true });
-    constructor(private init: VideoDecoderInit) {}
+    constructor(private init: { output: (frame: Pick<VideoFrame, "displayWidth" | "displayHeight" | "timestamp" | "close">) => void }) {}
     configure() {}
     decode(chunk: EncodedVideoChunk) {
-      this.init.output({ displayWidth: 540, displayHeight: 1170, timestamp: chunk.timestamp, close } as VideoFrame);
+      this.init.output({ displayWidth: 540, displayHeight: 1170, timestamp: chunk.timestamp, close });
     }
     close() {}
   });
