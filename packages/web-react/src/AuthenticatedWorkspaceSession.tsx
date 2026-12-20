@@ -230,12 +230,8 @@ export function useWorkspaceSession({
     demo,
     userId: user?.id ?? null,
     enabled: authed || overlays.changelogOpen,
+    open: overlays.changelogOpen,
   });
-  useEffect(() => {
-    if (overlays.changelogOpen && changelog.latestVersion) {
-      changelog.markSeen(changelog.latestVersion);
-    }
-  }, [overlays.changelogOpen, changelog.latestVersion, changelog.markSeen]);
   const openContainerPreview = useCallback((url: string) => overlays.setContainerPreviewUrl(url), [overlays.setContainerPreviewUrl]);
   const featureProbes = useFeatureCapabilityProbes({
     demo, userId: user?.id ?? null, signedIn: !!user, auth, authRef, authed,

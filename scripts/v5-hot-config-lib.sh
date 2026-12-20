@@ -77,7 +77,7 @@ hot_config_reason_for_class() {
       printf '%s\n' "源码/schema/迁移/lockfile。请改用完整 deploy；含前端时加 --with-dist。"
       ;;
     changelog)
-      printf '%s\n' "changelog.json 由网关从 OPENCLAUDE_HOME 读盘(/api/changelog)，V5 deploy-v5.sh 不会把它 rsync 到 HOME（那是 V3 路径）。改仓库内该文件走 --hot-config 是静默空发布。"
+      printf '%s\n' "V5 的 /api/public/changelog 读取 release 内的 changelog.json；公告经审批后走完整发布，含新配图时加 --with-dist，不走 --hot-config。"
       ;;
     catalog-bundle)
       printf '%s\n' "model-catalog JSON 是 platform bundle 叶子，运行时读 /run/oc/platform/current/etc-codex/…，不是 master release 树。上下线走 admin catalog/DB；改这份 JSON 要重建 platform bundle，不是 --hot-config。"

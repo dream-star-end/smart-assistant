@@ -200,6 +200,7 @@ export function SidebarAccountFooter({ account }: { account: SidebarAccountProps
               if (open) {
                 void preloadAccountMenu().catch(() => {});
                 setAccountMenuOpened(true);
+                account.onCheckChangelog?.();
               }
             }}
           >

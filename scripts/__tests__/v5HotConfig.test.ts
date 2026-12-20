@@ -66,14 +66,15 @@ test('hot-config rejects web-react public assets as a silent empty frontend publ
   }
 })
 
-test('hot-config rejects changelog.json because V5 never publishes it to HOME', () => {
+test('hot-config rejects changelog.json and directs approved notes to a full release', () => {
   const dir = initRepo()
   try {
     commitFiles(dir, { 'changelog.json': '{"currentVersion":"v0.0.1","releases":[]}\n' }, 'log')
     const result = sh([lib, '--check'], { OC_V5_HOT_CONFIG_REPO_ROOT: dir })
     assert.equal(result.status, 2, result.stdout + result.stderr)
-    assert.match(result.stderr, /OPENCLAUDE_HOME/)
-    assert.match(result.stderr, /静默空发布/)
+    assert.match(result.stderr, /\/api\/public\/changelog/)
+    assert.match(result.stderr, /审批.*完整发布/)
+    assert.doesNotMatch(result.stderr, /OPENCLAUDE_HOME/)
     assert.doesNotMatch(result.stderr, /全部落在 hot-config 白名单/)
   } finally {
     rmSync(dir, { recursive: true, force: true })

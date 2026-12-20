@@ -21,7 +21,7 @@ Usage:
   with-dist         仅前端生效面: --with-dist 或 --dist
   admin-catalog     admin catalog API / --publish-luna / --hide-luna;JSON 另需重建 platform bundle
   live-env          持 production-mutation lease 写 /etc/openclaude/commercial-v5.env
-  no-deploy         文档 / V5 不会发布的 changelog
+  no-deploy         仅文档（更新日志随服务端 release 发布）
   mixed             多条互不包含的操作面,需拆开做
   unknown           识别不出,人工判断
 
@@ -36,7 +36,7 @@ action_for_class() {
   case "$1" in
     frontend) printf '%s\n' "with-dist: deploy-v5.sh --with-dist 或 --dist" ;;
     source) printf '%s\n' "deploy: deploy-v5.sh(含前端再加 --with-dist)" ;;
-    changelog) printf '%s\n' "no-deploy: V5 不把 changelog.json 拷到 HOME;改 OPENCLAUDE_HOME 或走 V3" ;;
+    changelog) printf '%s\n' "deploy: 更新日志经审批后随 release 发布；按渠道核验 /api/public/changelog，含新配图时加 --with-dist" ;;
     catalog-bundle) printf '%s\n' "admin-catalog: admin catalog API / --publish-luna / --hide-luna;改 JSON 要重建 platform bundle" ;;
     env-template) printf '%s\n' "live-env: 持 lease 写 /etc/openclaude/commercial-v5.env(remote_env_set)" ;;
     docs) printf '%s\n' "no-deploy: 文档不是部署产物" ;;
@@ -46,16 +46,15 @@ action_for_class() {
 
 pick_route() {
   local has_unknown=0 has_source=0 has_frontend=0 has_catalog=0 has_env=0
-  local has_changelog=0 has_docs=0
+  local has_docs=0
   local c
   for c in "$@"; do
     case "$c" in
       unknown) has_unknown=1 ;;
-      source) has_source=1 ;;
+      source|changelog) has_source=1 ;;
       frontend) has_frontend=1 ;;
       catalog-bundle) has_catalog=1 ;;
       env-template) has_env=1 ;;
-      changelog) has_changelog=1 ;;
       docs) has_docs=1 ;;
     esac
   done
@@ -91,7 +90,7 @@ pick_route() {
     printf '%s\n' live-env
     return 0
   fi
-  if [[ "$has_changelog" == 1 || "$has_docs" == 1 ]]; then
+  if [[ "$has_docs" == 1 ]]; then
     printf '%s\n' no-deploy
     return 0
   fi
@@ -151,6 +150,9 @@ route="$(pick_route "${classes[@]}")"
 echo ""
 echo "route: $route"
 echo "how:   $(route_how "$route")"
+if [[ " ${classes[*]} " == *" frontend "* && " ${classes[*]} " != *" changelog "* ]]; then
+  echo "note:  若有用户可见的变化，请核对是否需要补充更新日志；公告须经审批，勿直接公开提交记录。"
+fi
 echo "note:  --hot-config 是安全带(打印本表后拒绝部署)。本脚本只顾问、不写生产。"
 
 if [[ "$route" == unknown || "$route" == mixed ]]; then

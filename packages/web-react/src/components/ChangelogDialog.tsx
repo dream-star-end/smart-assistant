@@ -339,19 +339,20 @@ export function ChangelogDialog({
           }
         }}
       >
-        {loading && !data ? (
-          <ReleaseSkeleton />
-        ) : error && !data ? (
+        {error && (
           <div className="py-4">
             <Notice
-              tone="failed"
-              title="暂时无法加载更新日志"
+              tone={data ? "attention" : "failed"}
+              title={data ? "刷新失败，以下是上次加载的更新日志" : "暂时无法加载更新日志"}
               actions={onRetry ? [{ label: "重试", onClick: onRetry }] : undefined}
             >
               {error}
             </Notice>
           </div>
-        ) : releases.length === 0 ? (
+        )}
+        {!data && loading ? (
+          <ReleaseSkeleton />
+        ) : !data && error ? null : releases.length === 0 ? (
           <div
             data-testid="changelog-empty"
             className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-bg/50 px-6 py-14 text-center"

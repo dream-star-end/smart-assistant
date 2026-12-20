@@ -298,6 +298,20 @@ describe("ChangelogDialog", () => {
       <ChangelogDialog
         open
         onOpenChange={() => {}}
+        data={SAMPLE_CHANGELOG}
+        error="网络连接超时"
+        onRetry={onRetry}
+      />,
+    );
+    expect(screen.getByText("刷新失败，以下是上次加载的更新日志")).toBeInTheDocument();
+    expect(screen.getByText("更新日志与体验焕新")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(onRetry).toHaveBeenCalledTimes(2);
+
+    rerender(
+      <ChangelogDialog
+        open
+        onOpenChange={() => {}}
         data={{ schemaVersion: 2, currentVersion: "", releases: [] }}
       />,
     );
@@ -307,6 +321,104 @@ describe("ChangelogDialog", () => {
 });
 
 describe("useChangelog", () => {
+  const previous: ChangelogResponse = {
+    ...SAMPLE_CHANGELOG,
+    currentVersion: "1.0.0.1",
+    releases: SAMPLE_CHANGELOG.releases.slice(1),
+  };
+
+  it("长开页面打开日志时重新校验，打开期间读到的新版才记为已读", async () => {
+    const get = vi.spyOn(api, "getChangelog")
+      .mockResolvedValueOnce(previous)
+      .mockResolvedValue(SAMPLE_CHANGELOG);
+    const { result, rerender } = renderHook(
+      (open: boolean) => useChangelog({ open, userId: "reader" }),
+      { initialProps: false },
+    );
+    await waitFor(() => expect(result.current.latestVersion).toBe("1.0.0.1"));
+    expect(result.current.hasUnread).toBe(true);
+    rerender(true);
+    await waitFor(() => expect(result.current.latestVersion).toBe("1.0.0.2"));
+    expect(result.current.hasUnread).toBe(false);
+    expect(localStorage.getItem("oc_changelog_seen_v2_reader")).toBe("1.0.0.2");
+    rerender(false);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("返回前台与账号菜单共用刷新冷却和在途请求，关闭后返回的新版保持未读", async () => {
+    let finish!: (value: ChangelogResponse) => void;
+    const pending = new Promise<ChangelogResponse>((resolve) => { finish = resolve; });
+    const get = vi.spyOn(api, "getChangelog")
+      .mockResolvedValueOnce(previous)
+      .mockReturnValue(pending);
+    const { result, rerender, unmount } = renderHook(
+      (open: boolean) => useChangelog({ open, userId: "reader" }),
+      { initialProps: false },
+    );
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    act(() => result.current.refreshIfStale());
+    expect(get).toHaveBeenCalledTimes(1);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 61_000);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    expect(get).toHaveBeenCalledTimes(1);
+    visibility.mockReturnValue("visible");
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    expect(get).toHaveBeenCalledTimes(2);
+    act(() => result.current.refreshIfStale());
+    rerender(true);
+    rerender(false);
+    expect(get).toHaveBeenCalledTimes(2);
+    await act(async () => finish(SAMPLE_CHANGELOG));
+    expect(result.current.hasUnread).toBe(true);
+    expect(localStorage.getItem("oc_changelog_seen_v2_reader")).toBe("1.0.0.1");
+    unmount();
+    clock.mockReturnValue(now + 125_000);
+    fireEvent.focus(window);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("真实请求要求浏览器重新校验缓存，停用后取消请求且旧响应不能覆盖新结果", async () => {
+    let finish!: (value: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    const fetcher = vi.spyOn(globalThis, "fetch")
+      .mockReturnValueOnce(pending)
+      .mockResolvedValueOnce(Response.json(SAMPLE_CHANGELOG));
+    const { result, rerender } = renderHook(
+      (enabled: boolean) => useChangelog({ enabled }),
+      { initialProps: true },
+    );
+    await waitFor(() => expect(fetcher).toHaveBeenCalledWith(
+      "/api/public/changelog",
+      expect.objectContaining({ cache: "no-cache" }),
+    ));
+    const signal = fetcher.mock.calls[0]?.[1]?.signal;
+    rerender(false);
+    expect(signal?.aborted).toBe(true);
+    rerender(true);
+    await waitFor(() => expect(result.current.latestVersion).toBe("1.0.0.2"));
+    await act(async () => finish(Response.json(previous)));
+    expect(result.current.latestVersion).toBe("1.0.0.2");
+  });
+
+  it("后台刷新失败保留旧内容，重试成功后更新未读提示", async () => {
+    vi.spyOn(api, "getChangelog")
+      .mockResolvedValueOnce(previous)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(SAMPLE_CHANGELOG);
+    const { result } = renderHook(() => useChangelog({ userId: "reader" }));
+    await waitFor(() => expect(result.current.latestVersion).toBe("1.0.0.1"));
+    act(() => result.current.markSeen());
+    act(() => result.current.reload());
+    await waitFor(() => expect(result.current.error).toBeTruthy());
+    expect(result.current.data).toEqual(previous);
+    await act(async () => result.current.reload());
+    expect(result.current.error).toBeNull();
+    expect(result.current.latestVersion).toBe("1.0.0.2");
+    expect(result.current.hasUnread).toBe(true);
+  });
+
   it("按 userId 隔离已读记录，切换账号互不污染，markSeen 清除未读提示", async () => {
     const spy = vi.spyOn(api, "getChangelog").mockResolvedValue(SAMPLE_CHANGELOG);
 
