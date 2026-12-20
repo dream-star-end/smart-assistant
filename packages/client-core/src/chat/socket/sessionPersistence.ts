@@ -232,35 +232,6 @@ function mergeStoredIntoExistingSession(
     existing._writeEpoch = stored._writeEpoch;
   }
   let changed = restoreRejectedNoticeMetadata(existing, stored);
-  if (stored.title && stored.title !== "新对话" && (!existing.title || existing.title === "新对话")) {
-    existing.title = stored.title;
-    changed = true;
-  }
-  const existingHasHigherServerCursor =
-    (existing._historyRevision ?? 0) > (stored._historyRevision ?? 0) ||
-    (existing._maxSeq ?? 0) > (stored._maxSeq ?? 0);
-  if (existing.messages.length === 0 && !existing._sendingInFlight && !existingHasHigherServerCursor) {
-    const restoredMessages = sanitizeStoredMessagesOnLoad(stored.messages);
-    if (restoredMessages.length > 0) {
-      existing.messages = restoredMessages;
-      existing._blockIdToMsgId = new Map();
-      existing._agentGroups = new Map();
-      rebuildIndexes(existing);
-      normalizeDelegateCards(existing);
-      normalizeGoalCards(existing);
-      existing.messages = repairPostFinalProcessOrder(existing.messages);
-      if (typeof stored.lastAt === "number" && stored.lastAt > existing.lastAt) {
-        existing.lastAt = stored.lastAt;
-      }
-      if (typeof stored.updatedAt === "number" && (existing.updatedAt ?? 0) < stored.updatedAt) {
-        existing.updatedAt = stored.updatedAt;
-      }
-      if (typeof stored._selectedModelId === "string" && stored._selectedModelId && !existing._selectedModelId) {
-        existing._selectedModelId = stored._selectedModelId;
-      }
-      changed = true;
-    }
-  }
   const referenced = carryLegacySizeRequestReferences(existing.messages, stored.messages ?? []);
   if (referenced !== existing.messages) {
     existing.messages = referenced;

@@ -713,48 +713,4 @@ describe('ChatSocketCore zero-DOM transport & lifecycle hooks (P1-3B)', () => {
       h.socket.stop()
     }
   })
-
-  it('loadStored restores title and messages into an empty idle placeholder without clobbering higher server cursor', () => {
-    const h = createHarness()
-    try {
-      const placeholder = h.socket.ensureSession('sess-idb-race', 'main')
-      assert.equal(placeholder.title, '新对话')
-      assert.equal(placeholder.messages.length, 0)
-
-      h.socket.loadStored({
-        id: 'sess-idb-race',
-        agentId: 'main',
-        title: '请咨询顾问核对约束',
-        createdAt: 1000,
-        lastAt: 2000,
-        updatedAt: 2000,
-        _writeEpoch: 5,
-        _selectedModelId: 'glm-5.2',
-        messages: [
-          { id: 'u1', role: 'user', text: '请咨询顾问核对约束', ts: 1500, status: 'replied' },
-          { id: 'a1', role: 'assistant', text: '已核对', ts: 1600 },
-        ],
-      })
-      assert.equal(placeholder.title, '请咨询顾问核对约束')
-      assert.equal(placeholder.messages.length, 2)
-      assert.equal(placeholder._writeEpoch, 5)
-      assert.equal(placeholder._selectedModelId, 'glm-5.2')
-
-      // Higher server historyRevision must not be overwritten by older stored messages
-      const newer = h.socket.ensureSession('sess-newer-rev', 'main')
-      newer._historyRevision = 3
-      h.socket.loadStored({
-        id: 'sess-newer-rev',
-        agentId: 'main',
-        title: '旧本地标题',
-        createdAt: 1000,
-        lastAt: 2000,
-        _historyRevision: 1,
-        messages: [{ id: 'stale-u', role: 'user', text: 'stale', ts: 1500 }],
-      })
-      assert.equal(newer.messages.length, 0)
-    } finally {
-      h.socket.stop()
-    }
-  })
 })
