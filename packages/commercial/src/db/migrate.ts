@@ -421,6 +421,11 @@ async function verifyManualApplySessionAndCatalog(
 
   const isTestDb = Boolean(liveDbName && TEST_DB_NAME_RE.test(liveDbName));
   if (!isTestDb) {
+    // OCV5-1453: this bridge artifact is intentionally incapable of retiring
+    // the predecessor's indexes. A separate protected release must own Contract.
+    if (ctx.version === "20261215095530_desktop_fleet_contract") {
+      throw new MigrationIntegrityError("desktop fleet Contract requires the post-bridge release");
+    }
     if (opts.testCatalogMode !== undefined) {
       throw new FlavorIdentityError(
         `testCatalogMode=${opts.testCatalogMode} is forbidden against non-test database \`${liveDbName ?? ""}\``,

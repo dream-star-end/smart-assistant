@@ -37,6 +37,7 @@ import {
   type DesktopEnrollHandlerOverrides,
   type DesktopPlatform,
   buildPgDesktopIdentityRepo,
+  desktopDeviceLimit,
   handleDesktopDevicesListImpl,
   isAllZero,
   loadDesktopUser,
@@ -45,8 +46,6 @@ import {
   requireAssembled,
   requireNotKilled,
 } from "./desktopEnrollHelpers.js";
-
-const DEVICE_LIMIT = 5;
 
 const _lim = createLimitRegistry();
 const reg = (
@@ -81,7 +80,7 @@ export function handleDesktopDevicesList(
   deps: CommercialHttpDeps,
   overrides: DesktopEnrollHandlerOverrides = {},
 ): Promise<void> {
-  return handleDesktopDevicesListImpl(req, res, ctx, deps, DEVICE_LIMIT, overrides);
+  return handleDesktopDevicesListImpl(req, res, ctx, deps, overrides);
 }
 
 export {
@@ -208,7 +207,9 @@ async function requireDeviceCapacity(uid: number, runner: Pool | PoolClient = ge
     "SELECT COUNT(*)::int AS n FROM desktop_devices WHERE user_id = $1 AND revoked_at IS NULL",
     [uid],
   );
-  if (live.rows[0]!.n >= DEVICE_LIMIT) throw new HttpError(409, "DEVICE_LIMIT", "desktop device limit reached");
+  if (live.rows[0]!.n >= (await desktopDeviceLimit(runner))) {
+    throw new HttpError(409, "DEVICE_LIMIT", "desktop device limit reached");
+  }
 }
 
 export async function handleDesktopEnrollConfirm(
