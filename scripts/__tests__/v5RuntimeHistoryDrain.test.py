@@ -54,6 +54,12 @@ class RuntimeHistoryDrainTest(unittest.TestCase):
         self.large_history()
         body = r'''eval "$(declare -f oc_hotcfg__history_verify_line | sed '1s/oc_hotcfg__history_verify_line/fixture_verify_line/')"
 VERIFY_CALLS="$3"
+# Count records parsed by Bash, not wall time. Even a reader that skips
+# verification after the match can still consume the whole pipe byte by byte.
+read() {
+  builtin read "$@" || return 1
+  printf 'line\n' >> "$VERIFY_CALLS.reads"
+}
 oc_hotcfg__history_verify_line(){ printf 'verify\n' >> "$VERIFY_CALLS"; fixture_verify_line "$1"; }
 "$4" "$2" "$5"
 '''
@@ -63,11 +69,14 @@ oc_hotcfg__history_verify_line(){ printf 'verify\n' >> "$VERIFY_CALLS"; fixture_
             with self.subTest(getter=getter, nth=nth):
                 if self.calls.exists():
                     self.calls.unlink()
+                reads = self.calls.with_suffix('.reads')
+                reads.write_text('')
                 result = self.run_shell(body, getter, nth)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(len(result.stdout.splitlines()), 1)
                 self.assertEqual(json.loads(result.stdout)['seq'], expected)
                 self.assertEqual(self.calls.read_text().splitlines(), ['verify'] * count)
+                self.assertEqual(len(reads.read_text().splitlines()), count)
 
     def test_invalid_tail_is_skipped_and_legacy_checksums_still_normalize(self):
         invalid = row(3); invalid['checksum'] = '0' * 64
