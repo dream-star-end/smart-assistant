@@ -221,6 +221,8 @@ describe("协议文案", () => {
     assert.match(CORE_UI_PROTOCOL, /"curve".*参数中点/);
     assert.match(CORE_UI_PROTOCOL, /"measure".*计 1 项和 1 个标注/);
     assert.match(CORE_UI_PROTOCOL, /默认值、最小、最大、分界点/);
+    assert.match(CORE_UI_PROTOCOL, /Playback\(\$i,title/);
+    assert.match(CORE_UI_PROTOCOL, /reduced-motion/);
     assert.doesNotMatch(INTELLIGENT_UI_PROMPT, /Diagram\(|Experiment\(|@Sqrt/);
     assert.match(CORE_UI_PROTOCOL, /Diagram\(title,\[图元\],note\?\)/);
     assert.match(CORE_UI_PROTOCOL, /Experiment\(\[输入和指标\],\[主图和说明\]\)/);
