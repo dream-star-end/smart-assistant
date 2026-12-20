@@ -32,6 +32,7 @@ function fixture(accounts: bigint[], rows: BoxProfileRow[], random = 0,
   const health = new BoxProfileHealth(() => clock.t);
   const launches: Array<{ account: string; config: string | null }> = [];
   let stdout = "synthetic-exec-ok";
+  let onEnsure: (() => void) | undefined;
   let current = rows;
   let storeFails = false;
   const guard: Record<string, "ok" | "refuse"> = {};
@@ -60,6 +61,7 @@ function fixture(accounts: bigint[], rows: BoxProfileRow[], random = 0,
     }, health, cacheMs: 0, ...(policy ? { policy } : {}) },
     fetch: async (url, init) => {
       if (url.endsWith("/GetSandBoxRunState")) return Response.json({ state: "SAND_BOX_RUN_STATE_RUNNING" });
+      if (url.endsWith("/EnsureSandBox")) onEnsure?.();
       if (url.endsWith("/EnsureSandBox")) return Response.json({ execDaemonUrl: `https://box${accountOf(init)}.example.cursorvm.com`,
         execDaemonAuthToken: "t", networkToken: "n" });
       if (url.endsWith("/agent.v1.ControlService/Exec")) {
@@ -92,7 +94,7 @@ function fixture(accounts: bigint[], rows: BoxProfileRow[], random = 0,
     await target.dispose?.();
     return out;
   };
-  return { launch, advance: (ms: number) => { clock.t += ms; }, health, guard, guarded, setStoreFails: (v: boolean) => { storeFails = v; }, tick: () => { clock.t += 91_000; }, setRows: (r: BoxProfileRow[]) => { current = r; }, setStdout: (s: string) => { stdout = s; }, resolver, args };
+  return { launch, launches, onEnsure: (fn: () => void) => { onEnsure = fn; }, advance: (ms: number) => { clock.t += ms; }, health, guard, guarded, setStoreFails: (v: boolean) => { storeFails = v; }, tick: () => { clock.t += 91_000; }, setRows: (r: BoxProfileRow[]) => { current = r; }, setStdout: (s: string) => { stdout = s; }, resolver, args };
 }
 
 const uids = Array.from({ length: 60 }, (_, i) => BigInt(500 + i));
@@ -427,4 +429,91 @@ test("when every login is only weekly-exhausted the request still reaches one", 
   ]);
   const out = await f.launch(7n, { loginScope: "all" });
   assert.ok(out.profile === "cc3" || out.profile === "cc4");
+});
+
+// OCV5-1438: a previous run can fill the account while this call is waiting
+// for its Box. Re-select before handing the target to the journal, never
+// after a model launch or for an observer of an existing run.
+const saved = (profile: string) => stored(20n, profile, { accountFingerprint: profile.padStart(12, "0") });
+test("a concurrent full window before admission moves the same request once, without launching A", async () => {
+  const f = fixture([20n], [saved("default"), saved("b")], 0, undefined,
+    { ...BOX_PROFILE_POLICY, defaultFirst: true });
+  const chat = { loginScope: "all", stickyKey: "shared", allowWakeIfHibernated: true };
+  let ensures = 0;
+  f.onEnsure(() => {
+    if (++ensures === 1) f.health.observe("20:default", {
+      kind: "rate_limit", status: "rejected", utilization: 1, resetsAtMs: now + 3_600_000,
+      windows: { fiveHour: { utilization: 1, resetsAtMs: now + 3_600_000 } },
+    });
+  });
+  const launch = await f.launch(7n, chat);
+  assert.equal(launch.profile, "b");
+  assert.deepEqual(f.launches, [{ account: "box20", config: "/home/box/.claude-b" }]);
+  assert.equal(f.health.recentLaunches("20:default"), 0);
+  assert.equal(f.health.recentLaunches("20:b"), 1);
+  assert.equal(ensures, 2);
+  assert.equal((await f.launch(7n, chat)).profile, "b");
+});
+
+test("quota re-selection never uses a newly deselected login or falls back to implicit default", async () => {
+  const f = fixture([20n], [saved("default"), saved("b")], 0, undefined,
+    { ...BOX_PROFILE_POLICY, defaultFirst: true });
+  f.onEnsure(() => {
+    f.health.observe("20:default", {
+      kind: "rate_limit", status: "rejected", utilization: 1, resetsAtMs: now + 3_600_000,
+      windows: { sevenDay: { utilization: 1, resetsAtMs: now + 3_600_000 } },
+    });
+    f.setRows([]);
+  });
+  await assert.rejects(f.launch(7n, { loginScope: "all", allowWakeIfHibernated: true }),
+    (e: unknown) => e instanceof BoxAccountResolverError && e.code === "BOX_ACCOUNT_UNAVAILABLE");
+  assert.equal(f.launches.length, 0);
+});
+
+test("a concurrent near-limit signal alone cannot request an extra resolution", async () => {
+  const f = fixture([20n], [saved("default"), saved("b")], 0, undefined,
+    { ...BOX_PROFILE_POLICY, defaultFirst: true });
+  let ensures = 0;
+  f.onEnsure(() => {
+    ensures++;
+    f.health.observe("20:default", {
+      kind: "rate_limit", status: "allowed_warning", utilization: 0.99, resetsAtMs: now + 3_600_000,
+      windows: { fiveHour: { utilization: 0.99, resetsAtMs: now + 3_600_000 } },
+    });
+  });
+  assert.equal((await f.launch(7n, { loginScope: "all", allowWakeIfHibernated: true })).profile, "default");
+  assert.equal(ensures, 1);
+  assert.equal(f.launches.length, 1);
+});
+
+test("a second late depletion does not launch B or try C, even with three enabled logins", async () => {
+  const f = fixture([20n], [saved("default"), saved("b"), saved("c")],
+    0, undefined, { ...BOX_PROFILE_POLICY, defaultFirst: true });
+  let ensures = 0;
+  f.onEnsure(() => {
+    const profiles = ++ensures === 1 ? ["default"] : ["b", "c"];
+    for (const p of profiles) f.health.observe(`20:${p}`, {
+      kind: "rate_limit", status: "rejected", utilization: 1, resetsAtMs: now + 3_600_000,
+      windows: { fiveHour: { utilization: 1, resetsAtMs: now + 3_600_000 } },
+    });
+  });
+  await assert.rejects(f.launch(7n, { loginScope: "all", allowWakeIfHibernated: true }),
+    (e: unknown) => e instanceof BoxAccountResolverError && e.code === "BOX_ACCOUNT_UNAVAILABLE");
+  assert.equal(f.launches.length, 0);
+  assert.equal(ensures, 2);
+});
+
+test("a second directory for the same Claude identity is not a quota spare", async () => {
+  const f = fixture([20n], [saved("default"), { ...saved("b"), accountFingerprint: saved("default").accountFingerprint }],
+    0, undefined, { ...BOX_PROFILE_POLICY, defaultFirst: true });
+  let ensures = 0;
+  f.onEnsure(() => {
+    ensures++;
+    f.health.observe("20:default", {
+      kind: "rate_limit", status: "rejected", utilization: 1, resetsAtMs: now + 3_600_000,
+      windows: { fiveHour: { utilization: 1, resetsAtMs: now + 3_600_000 } },
+    });
+  });
+  assert.equal((await f.launch(7n, { loginScope: "all", allowWakeIfHibernated: true })).profile, "default");
+  assert.equal(ensures, 1);
 });

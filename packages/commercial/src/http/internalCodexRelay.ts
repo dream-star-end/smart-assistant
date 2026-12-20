@@ -81,7 +81,9 @@ import {
   buildCodexModelsCacheKey,
   createModelsCacheTap,
 } from '../middleware/codexModelsFallbackCache.js'
-import { CODEX_RELAY_PREFIX } from '@openclaude/protocol'
+import { CODEX_RELAY_PREFIX, codexTransportModelId } from '@openclaude/protocol'
+import { rebindCodexApiRoute } from '../account-pool/codexApiHandoff.js'
+import { canHandoffRequest, isQuotaRefusal, readHandoffPreview } from '../account-pool/policy/requestHandoff.js'
 import {
   buildCodexRelayLocalBaseUrl,
   codexRelayBasePathForUpstream,
@@ -154,6 +156,7 @@ export interface CodexRelayDeps {
   upstreamBaseUrl?: string
   resolveDispatcher?: (accountId: bigint) => Promise<CodexRelayDispatcherInfo>
   resolveRouteContext?: typeof resolveCodexRouteContext
+  rebindApiRoute?: typeof rebindCodexApiRoute
   markCredentialFailure?: typeof markRelayCredentialFailure
   markCredentialSuccess?: typeof markRelayCredentialSuccess
   /** 非 route 路径的 fallback 代注(方案 B5/3b):仅当容器没带上游 Authorization
@@ -448,7 +451,7 @@ export function relayErrorShape(err: unknown): { errorName?: string; errorCode?:
 }
 
 export function isRelayCredentialFailureStatus(status: number): boolean {
-  return status >= 500 || status === 401 || status === 403 || status === 429
+  return status >= 500 || status === 401 || status === 402 || status === 403 || status === 429
 }
 
 export interface ParsedCodexQuotaHeaders {
@@ -888,7 +891,9 @@ async function readBoundedBody(req: IncomingMessage, maxBytes = 40 * 1024 * 1024
   return Buffer.concat(chunks)
 }
 
-async function spoolBailianCodexResponseBody(req: IncomingMessage): Promise<{
+async function spoolBailianCodexResponseBody(
+  req: IncomingMessage, replay?: ReturnType<typeof createCodexReplayBody>,
+): Promise<{
   tempDir: string
   path: string
   mayContainVisionToolOutput: boolean
@@ -907,6 +912,7 @@ async function spoolBailianCodexResponseBody(req: IncomingMessage): Promise<{
   const scanner = new Transform({
     transform(chunk, _encoding, callback) {
       const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      replay?.capture(bytes)
       const searchable = tail.length > 0 ? Buffer.concat([tail, bytes]) : bytes
       sawFunctionOutput ||= searchable.includes(functionMarker)
       sawInputImage ||= searchable.includes(imageMarker)
@@ -916,6 +922,7 @@ async function spoolBailianCodexResponseBody(req: IncomingMessage): Promise<{
   })
   try {
     await pipeline(req, scanner, createWriteStream(path, { mode: 0o600 }))
+    replay?.finish()
     return { tempDir, path, mayContainVisionToolOutput: sawFunctionOutput && sawInputImage }
   } catch (err) {
     await rm(tempDir, { recursive: true, force: true }).catch(() => {})
@@ -1539,6 +1546,10 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
     let activeImageAttemptNo = 0
     let imageUpstreamSucceeded = false
 
+    const apiReplay = method === 'POST' && mappedSuffix === '/responses' && routeReq.route &&
+      routeContext?.credential.wire_api === 'responses' && routeContext.credential.preferred_auth_method === 'apikey'
+    const replayBody = apiReplay || (handoffKey && deps.healthTracker && deps.triggerCodexDisableFanout)
+      ? createCodexReplayBody(req) : undefined
     const needsBailianVisionCompat = method === 'POST'
       && mappedSuffix === '/responses'
       && routeContext?.modelId === 'qwen3.8-max'
@@ -1546,7 +1557,7 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
       && routeContext.credential.wire_api === 'responses'
     if (needsBailianVisionCompat && routeContext) {
       try {
-        const spooled = await spoolBailianCodexResponseBody(req)
+        const spooled = await spoolBailianCodexResponseBody(req, replayBody)
         responsesRequestTempDir = spooled.tempDir
         if (spooled.mayContainVisionToolOutput) {
           const promoted = promoteBailianCodexVisionToolOutputs(await readFile(spooled.path))
@@ -1559,6 +1570,7 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
         }
         responsesRequestBody ??= createReadStream(spooled.path) as unknown as BodyInit
       } catch (err) {
+        replayBody?.dispose()
         zeroBuffer(routeContext.apiKey)
         if (fallbackAccessToken) zeroBuffer(fallbackAccessToken)
         if (responsesRequestTempDir) {
@@ -1717,8 +1729,6 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
 
     let upstreamStartedAt = 0
     const observeResponses = method === 'POST' && mappedSuffix === '/responses' && !needsBailianVisionCompat
-    const replayBody = handoffKey && deps.healthTracker && deps.triggerCodexDisableFanout
-      ? createCodexReplayBody(req) : undefined
     const observeModels = method === 'GET' && mappedSuffix === '/models'
     const observeRequest = observeResponses || observeModels
     // Personal route only, with bound account, trace and server-issued request id.
@@ -1932,8 +1942,10 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
             pgPool: deps.pgPool,
             relayLog,
           })
-          if (attempt !== 0 || !extraCodexHeader?.replay || !handoffKey || binding.accountGroupId == null ||
-              !buffered429Body || res.headersSent || res.destroyed || controller.signal.aborted) break
+          if (!extraCodexHeader?.replay || !handoffKey || binding.accountGroupId == null || !buffered429Body ||
+              !canHandoffRequest({ status: upstream.status, headers: upstream.headers, body: buffered429Body,
+                attempt, signal: controller.signal, committed: res.headersSent || res.destroyed,
+                explicitQuota: extraCodexHeader.replay })) break
           const bytes = replayBody?.take()
           if (!bytes) break
           const next = await waitForCodexReplacement({
@@ -1959,6 +1971,51 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
           init.body = undefined
         }
       }
+      let routeQuota = false
+      if (apiReplay && routeContext && routeReq.route && replayBody) {
+        const rejectedRoute = routeContext
+        // The API key belongs to the active route, not to the OAuth container.
+        // CAS the existing token instead of minting a new lease or retrying a turn.
+        for (let attempt = 0; attempt <= 1 && (upstream.status === 429 || upstream.status === 402); attempt++) {
+          const refusal = {
+            status: upstream.status, headers: upstream.headers, body: await readHandoffPreview(upstream),
+          }
+          routeQuota = isQuotaRefusal(refusal)
+          if (!canHandoffRequest({ ...refusal, attempt, signal: controller.signal,
+            committed: res.headersSent || res.destroyed })) break
+          const bytes = replayBody.take(codexTransportModelId(rejectedRoute.modelId))
+          if (!bytes) break
+          const owner = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization).catch(() => null)
+          if (owner?.containerId !== identity.containerId || owner.userId !== identity.userId) break
+          const next: ResolvedCodexRouteContext | null = await (deps.rebindApiRoute ?? rebindCodexApiRoute)({
+            token: routeReq.token, userId: BigInt(identity.userId), containerId: identity.containerId,
+            route: rejectedRoute, previousAuth: outgoingHeaders.get('authorization') ?? '', signal: controller.signal,
+          }).catch(() => null)
+          if (!next) break
+          try {
+            if (controller.signal.aborted || res.destroyed || res.headersSent) break
+            outgoingHeaders = new Headers(outgoingHeaders)
+            for (const name of ['chatgpt-account-id', 'openai-project', 'openai-organization', 'x-codex-turn-state', 'x-codex-routing-hint']) {
+              outgoingHeaders.delete(name)
+            }
+            outgoingHeaders.set('authorization', `Bearer ${next.apiKey.toString('utf8')}`)
+          } finally { zeroBuffer(next.apiKey) }
+          void markCredentialFailure(rejectedRoute.credential.id, `http_${upstream.status}`,
+            classifyHttpOutcome(upstream.status, upstream.headers, new Date(), { quotaHint: true })).catch(() => {})
+          void upstream.body?.cancel().catch(() => {})
+          relayLog.info('codex_api_quota_handoff', { nextCredentialId: String(next.credential.id) })
+          routeContext = next
+          routeQuota = false
+          relayLog = logForAccount(null)
+          init.headers = outgoingHeaders
+          // A promoted Bailian payload already contains the generated companion
+          // message. Never promote it twice or replay the untransformed source.
+          init.body = typeof responsesRequestBody === 'string' ? responsesRequestBody : bytes as unknown as BodyInit
+          if (hasCodexTurnId(req)) res.setHeader(CODEX_REPLAYED_HEADER, '1')
+          upstream = await fetchUpstream()
+          init.body = undefined
+        }
+      }
       replayBody?.dispose()
       if (observeRequest) observeTiming({ stage: 'headers', elapsedMs: performance.now() - upstreamStartedAt,
         status: upstream.status,
@@ -1976,7 +2033,7 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
           void markCredentialFailure(
             routeContext.credential.id,
             `http_${upstream.status}`,
-            classifyHttpOutcome(upstream.status, upstream.headers, new Date()),
+            classifyHttpOutcome(upstream.status, upstream.headers, new Date(), { quotaHint: routeQuota }),
           ).catch(() => {})
         } else {
           void markCredentialSuccess(routeContext.credential.id).catch(() => {})

@@ -1,5 +1,6 @@
 import type { IncomingMessage } from 'node:http'
 import { createLimitRegistry } from '@openclaude/kernel'
+import { isSelfContainedRequest } from '../account-pool/policy/requestHandoff.js'
 
 const limits = createLimitRegistry()
 function budget(scope: string, value: number): number {
@@ -80,7 +81,7 @@ function selfContained(body: unknown): boolean {
 
 /** Side tap only. Never pause/drain the incoming stream. Parse only when a
  * replay is requested, and retain the allocation charge until dispose(). */
-export function createCodexReplayBody(req: IncomingMessage) {
+export function createCodexReplayBody(req: IncomingMessage, validate: (value: unknown) => boolean = selfContained) {
   const encoding = req.headers['content-encoding']
   const length = req.headers['content-length']
   const expected = length === undefined ? null : Number(length)
@@ -119,14 +120,18 @@ export function createCodexReplayBody(req: IncomingMessage) {
       if (!size || (expected !== null && size !== expected)) return dispose()
       finished = true
     },
-    take(): Buffer | null {
+    take(expectedModel?: string): Buffer | null {
       if (closed) return null
       closed = true
       if (finished && !req.aborted && req.complete !== false) {
         try {
           const wire = bytes.subarray(0, size)
           const json = new TextDecoder('utf-8', { fatal: true }).decode(wire)
-          if (selfContained(JSON.parse(json))) return wire
+          const value = JSON.parse(json)
+          // Native Codex puts its local correlation IDs in client_metadata.
+          // They are not upstream session references. Never strip wire bytes.
+          if (validate(value) && (expectedModel === undefined ||
+              (value?.model === expectedModel && isSelfContainedRequest({ ...value, client_metadata: undefined })))) return wire
         } catch { /* Invalid or excessively nested JSON: keep the original response. */ }
       }
       dispose()

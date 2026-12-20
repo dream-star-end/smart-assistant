@@ -266,3 +266,16 @@ test("POST /internal/box/exec-target: the endpoint for an entitled uid; refusal,
     assert.deepEqual([(await first).status, (await second).status], [200, 200]);
   } finally { server.closeAllConnections(); await new Promise<void>((r) => server.close(() => r())); }
 });
+
+test("interactive launch leaves a login with a full persisted 5h window, even with no scalar or bench", async () => {
+  const { service } = logins([
+    row("default", { quota5h: 1, quota5hResetsAt: new Date(Date.now() + 3_600_000) }),
+    row("spare"), row("off", { enabled: false }),
+  ]);
+  const chosen = await service.choose(3n, ACCOUNT, { prefer: "default" });
+  assert.equal(chosen.kind, "login");
+  if (chosen.kind === "login") {
+    assert.equal(chosen.profile, "spare");
+    assert.equal(chosen.alternatives, 0);
+  }
+});

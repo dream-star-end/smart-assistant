@@ -9,6 +9,9 @@ import { pipeline } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
 import { request } from "undici";
 import type { Dispatcher } from "undici";
+import { sendPoolRequest, type KeyMember } from "./keyHandoff.js";
+import { apiKeyPoolHasMembers, apiKeyPoolShouldQuery, reportApiKeyOutcome, selectApiKey } from "../account-pool/apiKeyPool.js";
+import { classifyHttpOutcome } from "../account-pool/policy/outcome.js";
 import { directEgressDispatcher } from "../account-pool/egressDispatcher.js";
 import {
   ContainerIdentityError,
@@ -343,10 +346,22 @@ function headerValue(value: string | string[] | undefined): string | undefined {
 export function makeZcodeRelayHandler(deps: {
   identityRepo: ContainerIdentityRepo;
   codingPlanKey: string;
+  /** zcode has a dedicated service. Never revive a retired zai provider. */
+  pool?: {
+    configured(): boolean;
+    select(sticky: string, userId: bigint, excludeMemberId?: string): Promise<KeyMember | null>;
+    report: typeof reportApiKeyOutcome;
+  };
   requestFn?: typeof request;
   /** Test override. Production uses directEgressDispatcher() to bypass the global proxy. */
   dispatcher?: Dispatcher;
 }): ZcodeRelayHandler {
+  const pool = deps.pool ?? {
+    configured: () => apiKeyPoolShouldQuery("zcode") || apiKeyPoolHasMembers("zcode"),
+    select: (sticky: string, userId: bigint, excludeMemberId?: string) =>
+      selectApiKey("zcode", sticky, undefined, { userId, excludeMemberId }),
+    report: reportApiKeyOutcome,
+  };
   return async (req, res, ctx) => {
     setSecurityHeaders(res);
     const requestId = ensureRequestId(req);
@@ -423,12 +438,17 @@ export function makeZcodeRelayHandler(deps: {
       error(res, 404, "ZCODE_ROUTE_EXPIRED", requestId);
       return;
     }
-    const key = deps.codingPlanKey.trim();
-    if (!key) {
+    const sticky = "zcode:u:" + route.userId;
+    let member = pool.configured() ? await pool.select(sticky, route.userId).catch(() => null) : null;
+    const initialKey = member?.apiKey ?? (pool.configured() ? "" : deps.codingPlanKey.trim());
+    if (!initialKey) {
       error(res, 503, "ZCODE_UPSTREAM_UNAVAILABLE", requestId);
       return;
     }
-    let keyBuf: Buffer | null = Buffer.from(key, "utf8");
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    req.once("aborted", stop);
+    res.once("close", stop);
     const journal = journalFor(match[1]!, ctx.boundIp, req.headers.authorization);
     try {
       const rawBody = await readLimited(req, 2 * 1024 * 1024);
@@ -438,7 +458,7 @@ export function makeZcodeRelayHandler(deps: {
       // process-global EnvHttpProxyAgent (Japanese sing-box). api.z.ai via
       // that proxy ECONNRESETs; empty catch mapped it to 503.
       const dispatcher = deps.dispatcher ?? directEgressDispatcher();
-      const upstream = await (deps.requestFn ?? request)(ZCODE_OFFICIAL_UPSTREAM, {
+      const send = (key: string) => (deps.requestFn ?? request)(ZCODE_OFFICIAL_UPSTREAM, {
         method: "POST",
         headers: {
           "x-api-key": key,
@@ -449,7 +469,25 @@ export function makeZcodeRelayHandler(deps: {
         },
         body,
         dispatcher,
+        signal: controller.signal,
       });
+      if (req.aborted || res.destroyed) return;
+      const upstream = member ? await sendPoolRequest({
+        service: "zcode", first: member, payload: JSON.parse(body.toString("utf8")),
+        signal: controller.signal, send, report: pool.report, committed: () => res.headersSent || res.destroyed,
+        select: async (exclude) => {
+          const next = await pool.select(sticky, route.userId, exclude);
+          if (!next || controller.signal.aborted) return null;
+          const current = await resolveZcodeRelayRoute({token: route.token, containerId: identity.containerId, userId: route.userId});
+          return current?.requestId === route.requestId && current.modelId === route.modelId ? next : null;
+        },
+        switched: (next) => { member = next; },
+      }) : await send(initialKey);
+      if (member) {
+        void pool.report(member.memberId, classifyHttpOutcome(upstream.statusCode, null, new Date(), {
+          quotaHint: "quotaRefusal" in upstream && upstream.quotaRefusal === true,
+        })).catch(() => {});
+      }
       res.statusCode = upstream.statusCode;
       for (const [rawKey, rawValue] of Object.entries(upstream.headers)) {
         const headerKey = rawKey.toLowerCase();
@@ -466,8 +504,8 @@ export function makeZcodeRelayHandler(deps: {
       }
     } finally {
       finishJournal(match[1]!, journal);
-      keyBuf?.fill(0);
-      keyBuf = null;
+      req.off("aborted", stop);
+      res.off("close", stop);
     }
   };
 }

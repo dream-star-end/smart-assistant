@@ -19,6 +19,7 @@ import {
   CURSOR_SAND_NON_RETRYABLE_SUFFIX,
   CURSOR_SAND_UPSTREAM_STALLED,
   CURSOR_SAND_UPSTREAM_TERMINATED,
+  type CursorSandServeResult,
   type TerminalEvidence,
   errorMessage,
   isNonRetryableUpstreamReason,
@@ -121,6 +122,9 @@ export interface ServeMessagesOptions {
    * / non-streaming `model`). Defaults to the upstream model id.
    */
   echoModel?: string
+  /** External pool only: before any frame or terminal hook. Null preserves the
+   * original rejection; an alternate result owns both the response and usage. */
+  onInitialRefusal?: (upstream: Response) => Promise<CursorSandServeResult | null>
   /**
    * Optional per-call hook invoked at every terminal exit *before* writing a
    * success `message_stop` / assistant JSON or an error frame.

@@ -36,6 +36,8 @@ export function apiKeyServices(audio = false): string[] {
     GEMINI_PLATFORM_POOL_SERVICE,
     OPENAI_PLATFORM_POOL_SERVICE,
     "openai",
+    "zcode",
+    "anthropic",
     ...Object.keys(STATIC_PROVIDER_META),
   ];
 }

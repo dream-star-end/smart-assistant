@@ -13,6 +13,8 @@
  */
 
 import { createHash } from 'node:crypto'
+import { sendPoolRequest } from '../../../keyHandoff.js'
+import { inspectExternalQuota } from './quotaHandoff.js'
 import { request } from 'undici'
 import {
   apiKeyPoolShouldQuery,
@@ -28,6 +30,8 @@ import {
   DEFAULT_REFRESH_SKEW_MS,
   refreshCodexAccountToken,
 } from '../../../../account-pool/refresh.js'
+import { query } from '../../../../db/queries.js'
+import { getCodexAccountRuntimeChannel } from '../../../../runtimeChannel.js'
 import { pickCodexAccountForBinding } from '../../../../account-pool/scheduler.js'
 import { getCodexTokenSnapshot } from '../../../../account-pool/store.js'
 import { extractChatGptAccountId } from '../../../../codex-auth/extractAccountId.js'
@@ -54,6 +58,7 @@ export interface CodexDriverDeps {
   healthTracker?: Pick<AccountHealthTracker, 'onSuccess' | 'applyOutcome'>
   requestFn?: typeof request
   pickAccount?: (userId: bigint) => Promise<bigint | null>
+  pickAlternative?: (ctx: DriverExecutionContext, prior: bigint) => Promise<bigint | null>
   getTokenSnapshot?: typeof getCodexTokenSnapshot
   refreshAccountToken?: typeof refreshCodexAccountToken
   now?: () => number
@@ -61,6 +66,7 @@ export interface CodexDriverDeps {
   selectOpenAiApiKey?: (
     stickyKey: string,
     userId: bigint,
+    excludeMemberId?: string,
   ) => Promise<{ memberId: string; apiKey: string } | null>
 }
 
@@ -137,6 +143,22 @@ function mapStatusToPoolOutcome(status: number, detail: string, retryAfterSec?: 
   return { kind: 'client_error' as const, detail }
 }
 
+async function pickSameGroup(ctx: DriverExecutionContext, prior: bigint): Promise<bigint | null> {
+  const result = await query<{group_id: string}>(
+    `SELECT a.group_id::text AS group_id FROM claude_accounts a
+       JOIN account_groups g ON g.id = a.group_id AND g.enabled AND g.kind = 'official_oauth'
+       JOIN account_group_models m ON m.group_id = g.id
+      WHERE a.id = $1 AND a.provider = 'codex' AND g.provider = a.provider
+        AND a.runtime_channel = $2 AND m.model_id = $3`,
+    [String(prior), getCodexAccountRuntimeChannel(), ctx.canonicalModel],
+  )
+  const groupId = result.rows[0]?.group_id
+  if (!groupId) return null
+  return (await pickCodexAccountForBinding(codexBindingAffinityKey(ctx.userId), {
+    groupId, excludeAccountId: prior,
+  }))?.account_id ?? null
+}
+
 export function makeCodexDriver(deps: CodexDriverDeps = {}) {
   const requestFn = deps.requestFn ?? request
   const pickAccount =
@@ -152,13 +174,13 @@ export function makeCodexDriver(deps: CodexDriverDeps = {}) {
     // 1. Prefer official OpenAI API key pool if configured
     const selectOfficialKey =
       deps.selectOpenAiApiKey ??
-      (async (stickyKey: string, userId: bigint) => {
+      (async (stickyKey: string, userId: bigint, excludeMemberId?: string) => {
         if (!apiKeyPoolShouldQuery('openai')) return null
-        const picked = await selectApiKey('openai', stickyKey, undefined, { userId })
+        const picked = await selectApiKey('openai', stickyKey, undefined, { userId, excludeMemberId })
         return picked ? { memberId: picked.memberId, apiKey: picked.apiKey } : null
       })
 
-    const officialKey = await selectOfficialKey(
+    let officialKey = await selectOfficialKey(
       `ext-openai:u:${ctx.userId.toString()}`,
       ctx.userId,
     ).catch(() => null)
@@ -175,10 +197,10 @@ export function makeCodexDriver(deps: CodexDriverDeps = {}) {
             stream: ctx.stream,
           })
       try {
-        const res = await requestFn(url, {
+        const send = (key: string) => requestFn(url, {
           method: 'POST',
           headers: {
-            authorization: `Bearer ${officialKey.apiKey}`,
+            authorization: `Bearer ${key}`,
             'content-type': 'application/json',
             accept: ctx.stream ? 'text/event-stream' : 'application/json',
             'accept-encoding': 'identity',
@@ -191,6 +213,12 @@ export function makeCodexDriver(deps: CodexDriverDeps = {}) {
           signal: ctx.signal,
         })
 
+        const res = await sendPoolRequest({
+          first: officialKey, service: 'openai', signal: ctx.signal, payload: ctx.rawBody, send,
+          select: exclude => selectOfficialKey('ext-openai:u:' + ctx.userId, ctx.userId, exclude),
+          switched: next => { officialKey = next },
+        })
+
         if (res.statusCode < 200 || res.statusCode >= 300) {
           const detail = await readErrorBodyShort(res.body)
           const retryAfterSec = parseRetryAfterSec(
@@ -198,7 +226,7 @@ export function makeCodexDriver(deps: CodexDriverDeps = {}) {
           )
           void reportApiKeyOutcome(
             officialKey.memberId,
-            mapStatusToPoolOutcome(res.statusCode, detail, retryAfterSec),
+            res.quotaRefusal ? {kind:'quota_exhausted',resetAt:null} : mapStatusToPoolOutcome(res.statusCode, detail, retryAfterSec),
           )
           return {
             ok: false,
@@ -262,8 +290,8 @@ export function makeCodexDriver(deps: CodexDriverDeps = {}) {
     }
 
     // 2. Codex OAuth account pool (`claude_accounts(provider='codex')`)
-    const accountId = await pickAccount(ctx.userId)
-    if (accountId === null) {
+    const first = await pickAccount(ctx.userId)
+    if (first === null) {
       return {
         ok: false,
         status: 503,
@@ -272,6 +300,10 @@ export function makeCodexDriver(deps: CodexDriverDeps = {}) {
       }
     }
 
+    return runAccount(ctx, first, 0)
+  }
+
+  async function runAccount(ctx: DriverExecutionContext, accountId: bigint, attempt: number): Promise<DriverResult> {
     let egress: Awaited<ReturnType<typeof resolveCodexAccountEgressDispatcher>>
     try {
       egress = await resolveEgress(accountId)
@@ -367,6 +399,7 @@ export function makeCodexDriver(deps: CodexDriverDeps = {}) {
     codexBody.include = ['reasoning.encrypted_content']
 
     try {
+      ctx.signal?.throwIfAborted()
       const res = await requestFn(CODEX_BACKEND_RESPONSES_URL, {
         method: 'POST',
         dispatcher: egress.dispatcher,
@@ -378,14 +411,19 @@ export function makeCodexDriver(deps: CodexDriverDeps = {}) {
       })
 
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        const detail = await readErrorBodyShort(res.body)
-        const retryAfterSec = parseRetryAfterSec(
-          res.headers['retry-after'] as string | string[] | undefined,
-        )
+        const refused = await inspectExternalQuota(ctx, res, attempt)
+        const detail = await readErrorBodyShort(refused.body)
+        const retryAfterSec = parseRetryAfterSec(res.headers['retry-after'] as string | string[] | undefined)
         if (deps.healthTracker && res.statusCode !== 400) {
-          void deps.healthTracker
-            .applyOutcome(accountId, mapStatusToPoolOutcome(res.statusCode, detail, retryAfterSec))
-            .catch(() => {})
+          void deps.healthTracker.applyOutcome(accountId, refused.quota
+            ? {kind:'quota_exhausted',resetAt:null}
+            : mapStatusToPoolOutcome(res.statusCode, detail, retryAfterSec)).catch(() => {})
+        }
+        // Do not escape a caller-pinned director account or switch to paid API keys.
+        const select = deps.pickAlternative ?? (deps.pickAccount ? undefined : pickSameGroup)
+        if (refused.retry && select && !ctx.signal?.aborted) {
+          const next = await select(ctx, accountId).catch(() => null)
+          if (next && next !== accountId && !ctx.signal?.aborted) return runAccount(ctx, next, 1)
         }
         return {
           ok: false,

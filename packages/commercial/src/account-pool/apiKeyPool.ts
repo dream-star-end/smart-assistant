@@ -245,11 +245,20 @@ export async function selectApiKey(
   service: string,
   stickyKey: string,
   keyFn: () => Buffer = loadKmsKey,
-  opts: { userId?: bigint | string | null } = {},
+  opts: { userId?: bigint | string | null; excludeMemberId?: string } = {},
 ): Promise<SelectedApiKey | null> {
+  // A quota handoff must consult fresh membership, even if asynchronous
+  // cooldown reporting hasn't committed yet. Never retry a stale cached key.
+  const candidates = opts.excludeMemberId === undefined ? await rows() : (await query<SecretRow>(
+    `SELECT ${MEMBER_COLUMNS}, key_enc, key_nonce FROM pool_api_keys
+     WHERE service = $1 AND status = 'active' AND id <> $2
+       AND (cooldown_until IS NULL OR cooldown_until <= now()) ORDER BY id`,
+    [service, opts.excludeMemberId],
+  )).rows
   const now = Date.now()
-  const usable = (await rows()).filter(
-    (r) => r.service === service && r.status === 'active' && (r.cooldown_until === null || r.cooldown_until.getTime() <= now),
+  const usable = candidates.filter(
+    (r) => r.service === service && r.id !== opts.excludeMemberId &&
+      r.status === 'active' && (r.cooldown_until === null || r.cooldown_until.getTime() <= now),
   )
   if (usable.length === 0) return null
   let ranked = rankWRH(usable, {

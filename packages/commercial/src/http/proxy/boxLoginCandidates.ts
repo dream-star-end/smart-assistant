@@ -6,21 +6,26 @@ import type { BoxProfileRow } from "./boxClaudeProfileStore.js";
 import { BOX_PROFILE_MAX_COOLDOWN_MS, type BoxProfileHealth, type BoxProfileHealthState } from "./boxProfileHealth.js";
 import type { BoxProfileCandidate } from "./boxProfileScheduler.js";
 
-/** Weekly quota is spent (已用完), not merely near the 0.92 spill line. A reset
- * in the future is decisive. With no reset, trust a reading only for one weekly
- * window; older than that, the scalar utilization path already forgot it. */
-function weeklyQuotaExhausted(prior: BoxProfileHealthState | undefined, durable: BoxProfileRow | undefined, nowMs: number): boolean {
+/** Only an exhausted plan window counts, not a plain rate limit, a transient
+ * failure or the scheduler's near-limit spill threshold. Compare each
+ * window independently: the scalar may already describe another window. */
+export function boxQuotaWindowFull(prior: BoxProfileHealthState | undefined,
+  durable: BoxProfileRow | undefined, nowMs: number): boolean {
   const durableAt = durable?.healthUpdatedAt?.getTime() ?? 0;
   const priorAt = prior?.updatedAtMs ?? 0;
-  const memory = prior?.windows?.sevenDay;
-  const useMemory = memory !== undefined && priorAt >= durableAt;
-  const utilization = useMemory ? memory.utilization : durable?.quota7d;
-  const resetsAt = useMemory ? memory.resetsAtMs : durable?.quota7dResetsAt?.getTime() ?? null;
-  if (utilization === null || utilization === undefined || !(utilization >= 1)) return false;
-  if (resetsAt !== null && resetsAt !== undefined) return resetsAt > nowMs;
-  const updatedAt = useMemory ? priorAt : durableAt;
-  if (!updatedAt) return false;
-  return nowMs >= updatedAt && nowMs - updatedAt <= BOX_PROFILE_MAX_COOLDOWN_MS;
+  return (["fiveHour", "sevenDay"] as const).some((window) => {
+    const short = window === "fiveHour";
+    const memory = prior?.windows?.[window];
+    const useMemory = memory !== undefined && priorAt >= durableAt;
+    const utilization = useMemory ? memory.utilization : short ? durable?.quota5h : durable?.quota7d;
+    if (utilization == null || !(utilization >= 1)) return false;
+    const resetsAt = useMemory ? memory.resetsAtMs
+      : (short ? durable?.quota5hResetsAt : durable?.quota7dResetsAt)?.getTime();
+    if (resetsAt != null) return resetsAt > nowMs;
+    const updatedAt = useMemory ? priorAt : durableAt;
+    const age = nowMs - updatedAt;
+    return updatedAt > 0 && age >= 0 && age <= (short ? 5 * 3_600_000 : BOX_PROFILE_MAX_COOLDOWN_MS);
+  });
 }
 
 export function boxLoginCandidates(args: { accountId: bigint; weight: number;
@@ -41,7 +46,7 @@ export function boxLoginCandidates(args: { accountId: bigint; weight: number;
     const key = boxProfileKey(args.accountId, login.profile);
     if (args.skip?.has(key)) continue;
     const durable = args.own.find((item) => item.profile === login.profile);
-    // load() replaces the whole state and drops in-memory weekly windows when the
+    // load() replaces the whole state and drops in-memory plan windows when the
     // durable row is newer. Read the live window first.
     const prior = args.health.get(key);
     if (durable?.healthUpdatedAt) {
@@ -54,9 +59,9 @@ export function boxLoginCandidates(args: { accountId: bigint; weight: number;
       (reason === "login_required" || reason === "profile_unsafe");
     let cooldownActive = args.health.cooldownActive(key);
     let cooldownQuotaOnly = reason === "quota_exhausted";
-    if (weeklyQuotaExhausted(prior, durable, nowMs)) {
+    if (boxQuotaWindowFull(prior, durable, nowMs)) {
       cooldownActive = true;
-      // A logged-out or unsafe login is not a quota last resort. Weekly-full
+      // A logged-out or unsafe login is not a quota last resort. A full window
       // alone still is, so an all-exhausted pool can return the real refusal.
       if (!hardBench) cooldownQuotaOnly = true;
     }

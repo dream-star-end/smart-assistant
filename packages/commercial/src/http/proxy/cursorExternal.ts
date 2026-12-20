@@ -32,6 +32,10 @@
  */
 
 import { AccountHealthTracker, InMemoryHealthRedis } from "../../account-pool/health.js";
+import {
+  canHandoffRequest, isQuotaRefusal, isSelfContainedRequest, readHandoffPreview,
+} from "../../account-pool/policy/requestHandoff.js";
+import { cursorModelFamily } from "../../account-pool/cursorQuota.js";
 import type { PoolOutcome } from "../../account-pool/policy/outcome.js";
 import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -73,6 +77,7 @@ import {
   consumeReadyRecord,
   newCursorExternalBillingId,
   type CursorExternalApiOutbox,
+  type CursorExternalIntentRecord,
   type CursorExternalReadyRecord,
 } from "../../billing/cursorExternalApiOutbox.js";
 import {
@@ -331,6 +336,7 @@ export function makeCursorExternalRoute(deps: CursorExternalDeps): CursorExterna
     const snapshot = await loadSnapshot(account.id);
     if (!snapshot) return null;
     try {
+      if (snapshot.id !== account.id) return null;
       if (snapshot.credential_kind === "session" && !snapshot.machine_id) {
         log?.warn("cursor_external_session_machine_id_missing", { accountId: account.id.toString() });
         return null;
@@ -421,30 +427,29 @@ export function makeCursorExternalRoute(deps: CursorExternalDeps): CursorExterna
 
     // 4) pick an eligible cursor pool row (+ build/reuse its relay). A row whose
     //    credential cannot be materialised is dropped and we try the next one.
-    const nowDate = new Date(nowMs);
-    const cooledNow = pruneCooldowns(nowMs);
     const accounts = await listCursorAccounts();
-    const excluded = new Set<string>(cooledNow);
-    let account: AccountRow | null = null;
-    let relay: CursorSandRelayLike | null = null;
-    for (;;) {
-      account = selectCursorAccount({
-        accounts,
-        model,
-        now: nowDate,
-        cooled: excluded,
-        sticky: (await cursorUserAffinity(uid, { accounts, model, now: nowDate, cooled: excluded })) ?? stickyFor(uid, nowMs),
-      });
-      if (!account) break;
-      try {
-        relay = await relayFor(account);
-      } catch (err) {
-        userLog.warn("cursor_external_snapshot_failed", { accountId: account.id.toString(), err: errSummary(err) });
-        relay = null;
+    const excluded = pruneCooldowns(nowMs);
+    const choose = async (rows: AccountRow[]) => {
+      const at = now();
+      const date = new Date(at);
+      for (;;) {
+        const candidate = selectCursorAccount({
+          accounts: rows, model, now: date, cooled: excluded,
+          sticky: (await cursorUserAffinity(uid, { accounts: rows, model, now: date, cooled: excluded })) ?? stickyFor(uid, at),
+        });
+        if (!candidate) return null;
+        try {
+          const relay = await relayFor(candidate);
+          if (relay) return { account: candidate, relay };
+        } catch (err) {
+          userLog.warn("cursor_external_snapshot_failed", { accountId: candidate.id.toString(), err: errSummary(err) });
+        }
+        excluded.add(candidate.id.toString());
       }
-      if (relay) break;
-      excluded.add(account.id.toString());
-    }
+    };
+    const chosen = await choose(accounts);
+    const account = chosen?.account;
+    const relay = chosen?.relay;
     if (!account || !relay) {
       userLog.warn("cursor_external_pool_unavailable", {
         model,
@@ -463,7 +468,7 @@ export function makeCursorExternalRoute(deps: CursorExternalDeps): CursorExterna
       );
       return;
     }
-    const accountId = account.id;
+    let accountId = account.id;
     sticky.set(uid.toString(), { accountId, expiresAt: nowMs + stickyTtl });
 
     // 5) run the relay. Anthropic semantics: missing `stream` = non-streaming.
@@ -476,24 +481,25 @@ export function makeCursorExternalRoute(deps: CursorExternalDeps): CursorExterna
     const basis = captureCursorPricingBasis(pricing, process.env, new Date(nowMs));
     const outbox = deps.outbox;
 
+    const intent: CursorExternalIntentRecord = {
+      schema: 1,
+      phase: "intent",
+      billingId: billingRequestId,
+      userId: uid.toString(),
+      modelId: model,
+      accountId: accountId.toString(),
+      apiKeyId: args.identity.apiKey?.id?.toString() ?? null,
+      sessionId: attribution.sessionId,
+      turnKey: attribution.turnKey,
+      parentTurnKey: attribution.parentTurnKey,
+      parentSessionId: attribution.parentSessionId,
+      delegateAgentId: attribution.delegateAgentId,
+      basis,
+      createdAt: new Date(nowMs).toISOString(),
+    };
     if (outbox) {
       try {
-        await outbox.writeIntent({
-          schema: 1,
-          phase: "intent",
-          billingId: billingRequestId,
-          userId: uid.toString(),
-          modelId: model,
-          accountId: accountId.toString(),
-          apiKeyId: args.identity.apiKey?.id?.toString() ?? null,
-          sessionId: attribution.sessionId,
-          turnKey: attribution.turnKey,
-          parentTurnKey: attribution.parentTurnKey,
-          parentSessionId: attribution.parentSessionId,
-          delegateAgentId: attribution.delegateAgentId,
-          basis,
-          createdAt: new Date(nowMs).toISOString(),
-        });
+        await outbox.writeIntent(intent);
       } catch (err) {
         userLog.error("cursor_external_intent_persist_failed", {
           model,
@@ -549,20 +555,9 @@ export function makeCursorExternalRoute(deps: CursorExternalDeps): CursorExterna
             }),
           );
           const ready: CursorExternalReadyRecord = {
-            schema: 1,
+            ...intent,
             phase: "ready",
-            billingId: billingRequestId,
-            userId: uid.toString(),
-            modelId: model,
             accountId: accountId.toString(),
-            apiKeyId: args.identity.apiKey?.id?.toString() ?? null,
-            sessionId: attribution.sessionId,
-            turnKey: attribution.turnKey,
-            parentTurnKey: attribution.parentTurnKey,
-            parentSessionId: attribution.parentSessionId,
-            delegateAgentId: attribution.delegateAgentId,
-            basis,
-            createdAt: new Date(nowMs).toISOString(),
             engineStatus,
             terminalCode,
             usage: ev.evidence.usage,
@@ -583,12 +578,64 @@ export function makeCursorExternalRoute(deps: CursorExternalDeps): CursorExterna
     let result: CursorSandServeResult | null = null;
     let failure: unknown = null;
     const startedAt = nowMs;
-    try {
-      result = await relay.serveMessages(relayBody, res, ac.signal, {
+    let exhausted: bigint | null = null;
+    const committed = () => closed || req.aborted || res.destroyed || res.writableEnded || res.headersSent || !!sealPromise;
+    const serve = (target: CursorSandRelayLike, attempt: 0 | 1): Promise<CursorSandServeResult> => {
+      const options: ServeMessagesOptions = {
         echoModel: requestedModel,
         ...(outbox ? { onTerminal: (ev) => sealOnce(ev).then(() => undefined) } : {}),
         ...(deps.forceBufferedStreaming ? { bufferedStreaming: true } : {}),
-      });
+      };
+      // Legacy, ungrouped credentials have no authorized peer boundary.
+      if (account.group_id != null) {
+        options.onInitialRefusal = async (response) => {
+          const refusal = { status: response.status, headers: response.headers, body: await readHandoffPreview(response) };
+          if (!isQuotaRefusal(refusal)) return null;
+          exhausted = accountId;
+          cooled.set(accountId.toString(), now() + cooldownMs);
+          excluded.add(accountId.toString());
+          if (sticky.get(uid.toString())?.accountId === accountId) sticky.delete(uid.toString());
+          void reportAccountOutcome(accountId, { kind: "quota_exhausted" }).catch(() => {});
+          if (!canHandoffRequest({ ...refusal, signal: ac.signal, committed: committed(), attempt }) ||
+              !isSelfContainedRequest(relayBody)) return null;
+
+          // Only the rejected stateless inference is re-encoded. A cannot
+          // seal the outbox before delivery of B's evidence.
+          let next: Awaited<ReturnType<typeof choose>>;
+          try {
+            const rows = await listCursorAccounts();
+            if (committed() || ac.signal.aborted) return null;
+            const caps = await affinitySettings();
+            const at = now();
+            for (const id of pruneCooldowns(at)) excluded.add(id);
+            next = await choose(rows.filter(row =>
+              row.group_id === account.group_id && row.runtime_channel === account.runtime_channel &&
+              !/BLOCKED/i.test(row.cursor_sand_access_state ?? "") &&
+              ((row.cursor_sand_usage_pct ?? 0) < 100 || (row.cursor_sand_next_reset_at?.getTime() ?? Infinity) <= at) &&
+              (cursorModelFamily(model) !== "other_models" || row.cursor_quota_class !== "cursor_only") &&
+              underRateCap("cursor", row.id.toString(), caps.ratePerMin)));
+            if (!next || committed() || ac.signal.aborted) return null;
+            const prior = relays.get(accountId.toString());
+            const replacement = relays.get(next.account.id.toString());
+            if (!prior || !replacement || prior.token.equals(replacement.token)) return null;
+            // Same logical billing id. writeIntent refuses to replace a ready record.
+            await outbox?.writeIntent({ ...intent, accountId: next.account.id.toString() });
+          } catch {
+            userLog.warn("cursor_external_handoff_unavailable", { model, requestId });
+            return null;
+          }
+          if (committed() || ac.signal.aborted) return null;
+          accountId = next.account.id;
+          sticky.set(uid.toString(), { accountId, expiresAt: now() + stickyTtl });
+          void response.body?.cancel().catch(() => {});
+          userLog.info("cursor_external_quota_handoff", { model, requestId, nextAccountId: accountId.toString() });
+          return serve(next.relay, 1);
+        };
+      }
+      return target.serveMessages(relayBody, res, ac.signal, options);
+    };
+    try {
+      result = await serve(relay, 0);
     } catch (err) {
       failure = err;
     } finally {
@@ -642,7 +689,7 @@ export function makeCursorExternalRoute(deps: CursorExternalDeps): CursorExterna
         });
         incrAnthropicProxyReject("upstream_auth");
       } else {
-        if (result.status === 429) {
+        if (result.status === 429 && exhausted !== accountId) {
           void reportAccountOutcome(accountId, { kind: "rate_limited", retryAfterMs: null }).catch(() => {});
         }
         userLog.warn("cursor_external_upstream_rejected", {

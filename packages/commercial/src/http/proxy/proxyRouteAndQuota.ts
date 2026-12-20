@@ -217,8 +217,8 @@ export function wireAndValidateUpstreamConfig(args: {
     route.kind === 'static' ? route.provider.id : undefined,
     {
       apiKeyPoolConfigured: (service) => apiKeyPoolConfiguredServices().has(service),
-      selectApiKey: (service, sticky, userId) =>
-        selectApiKey(service, sticky, undefined, { userId }),
+      selectApiKey: (service, sticky, userId, excludeMemberId) =>
+        selectApiKey(service, sticky, undefined, { userId, excludeMemberId }),
       apiKeyPoolHasMembers,
     },
   )

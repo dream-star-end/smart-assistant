@@ -480,7 +480,7 @@ export interface PickUpstreamDeps {
    * 未注入或池为空 → 用 staticProviderKeys 的 env key(旧行为)。
    */
   /** OCV5-424: userId enables user-level affinity inside the pool. */
-  selectApiKey?: (service: string, stickyKey: string, userId?: bigint) => Promise<SelectedApiKey | null>;
+  selectApiKey?: (service: string, stickyKey: string, userId?: bigint, excludeMemberId?: string) => Promise<SelectedApiKey | null>;
   /**
    * OCV5-424:该服务池是否已有成员(任何状态)。有成员时池是权威:选不到可用 key(全部
    * 冷却 / 管理员停用)就返回 pool_unavailable,不回落 env key。
@@ -789,6 +789,7 @@ function makeAnthropicKeyUpstream(
     upstreamModel,
     dispatcher: undefined,
     shouldUpdateQuotaFromResponse: false,
+    providerId: member.service,
     poolMember: { service: member.service, memberId: member.memberId },
     applyUpstreamAuth(safeHeaders) {
       // safeHeaders 来自 buildSafeUpstreamHeaders 白名单,不含 authorization;只设 x-api-key。

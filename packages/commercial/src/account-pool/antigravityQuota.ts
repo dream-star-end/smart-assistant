@@ -167,6 +167,17 @@ function projectOf(json: unknown): string | null {
   return typeof id === 'string' && id.trim() ? id : null
 }
 
+/** The CLI's project belongs to the original account. Use the replacement's
+ * own dispatcher and grant, never reuse the project in a quota-refused body. */
+export async function loadAntigravityRelayProject(
+  token: Buffer, dispatcher: Dispatcher, requestFn?: typeof request, acceptLanguage?: string,
+): Promise<string | null> {
+  const result = await defaultPost(
+    LOAD_CODE_ASSIST, token.toString('utf8'), eligibilityRequest(), dispatcher, requestFn, acceptLanguage,
+  )
+  return result.status === 200 ? projectOf(result.json) : null
+}
+
 /** Authentication cooldowns require a fresh project grant, not cached quota windows. */
 export async function checkAntigravityEligibility(
   accountId: string,

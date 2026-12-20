@@ -186,7 +186,7 @@ export async function bootstrapInternalProxyAndListeners(
     deps.proxyPort !== undefined &&
     deps.selfHostUuid
   ) {
-    await importEnvApiKeys(staticProviderKeysFromConfig(deps.cfg)).catch((err) =>
+    await importEnvApiKeys({ ...staticProviderKeysFromConfig(deps.cfg), zcode: deps.cfg.ZAI_CODING_PLAN_KEY }).catch((err) =>
       console.warn("[commercial] api-key pool env import failed:", (err as Error)?.message ?? err),
     );
     await primeApiKeyPool().catch(() => {
@@ -296,7 +296,7 @@ export async function bootstrapInternalProxyAndListeners(
         release: async ({ routeToken, containerId, userId }) => {
           const context = await resolveGrokRouteContext({ token: routeToken, containerId, userId });
           if (!context) return false;
-          await expireGrokRouteContextByLease(context.accountId, context.slotId);
+          await expireGrokRouteContextByLease(context.accountId, context.slotId, undefined, (id, slot) => deps.scheduler.releaseCodexSlot(id, slot));
           deps.scheduler.releaseCodexSlot(context.accountId, context.slotId);
           return true;
         },

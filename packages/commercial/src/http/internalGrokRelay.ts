@@ -6,6 +6,10 @@ import { createPassiveRelayTiming } from '../middleware/passiveRelayTiming.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { pipeline } from 'node:stream/promises'
 import { request, type Dispatcher } from 'undici'
+import { Readable } from 'node:stream'
+import { moveGrokRoute, type GrokHandoffScheduler } from '../account-pool/grokRouteHandoff.js'
+import { canHandoffRequest, isSelfContainedRequest, readHandoffError } from '../account-pool/policy/requestHandoff.js'
+import { createCodexReplayBody } from './codexReplayBody.js'
 import {
   ContainerIdentityError,
   verifyContainerIdentity,
@@ -90,9 +94,9 @@ export function classifyGrokRelayStatus(status: number): GrokRelayOutcome {
 export function makeGrokRelayHealthRecorder(deps: {
   health: Pick<AccountHealthTracker, 'onSuccess' | 'onFailure' | 'applyOutcome'>
   query?: typeof query
-}): (accountId: bigint, statusCode: number) => Promise<void> {
+}): (accountId: bigint, statusCode: number, quota?: boolean) => Promise<void> {
   const q = deps.query ?? query
-  return async (accountId, statusCode) => {
+  return async (accountId, statusCode, quota) => {
     const outcome = classifyGrokRelayStatus(statusCode)
     if (outcome === 'client_error') return
     if (outcome === 'success') {
@@ -121,7 +125,7 @@ export function makeGrokRelayHealthRecorder(deps: {
     if (statusCode === 429 || statusCode === 402) {
       await deps.health.applyOutcome(
         accountId,
-        statusCode === 429 ? { kind: 'rate_limited', retryAfterMs: null } : { kind: 'quota_exhausted', resetAt: null },
+        statusCode === 429 && !quota ? { kind: 'rate_limited', retryAfterMs: null } : { kind: 'quota_exhausted', resetAt: null },
         { errorMsg: `grok_http_${statusCode}` },
       )
       return
@@ -187,6 +191,27 @@ function upstreamHeaders(req: IncomingMessage, accessToken: Buffer, modelId: str
   return out
 }
 
+function standaloneChat(body: unknown): boolean {
+  if (!isSelfContainedRequest(body)) return false
+  const messages = (body as Record<string, unknown>).messages
+  if (!Array.isArray(messages) || !messages.length) return false
+  const calls = new Set<string>()
+  for (const item of messages) {
+    if (!item || typeof item !== 'object' || item.function_call || item.role === 'function') return false
+    if (item.role === 'tool') {
+      if (!calls.delete(item.tool_call_id) || item.content == null) return false
+    } else if (item.tool_calls != null) {
+      if (item.role !== 'assistant' || !Array.isArray(item.tool_calls)) return false
+      for (const tool of item.tool_calls) {
+        if (!tool || typeof tool.id !== 'string' || !tool.id || calls.has(tool.id) ||
+            !tool.function?.name || typeof tool.function.arguments !== 'string') return false
+        calls.add(tool.id)
+      }
+    } else if (item.content == null) return false
+  }
+  return calls.size === 0
+}
+
 export function makeGrokRelayHandler(deps: {
   identityRepo: ContainerIdentityRepo
   logger?: Pick<Logger, 'info'>
@@ -195,7 +220,9 @@ export function makeGrokRelayHandler(deps: {
   freshToken?: typeof getFreshGrokAccessToken
   resolveDispatcher?: (accountId: bigint) => Promise<{ dispatcher: Dispatcher }>
   requestFn?: typeof request
-  recordStatus?: (accountId: bigint, statusCode: number) => Promise<void>
+  recordStatus?: ReturnType<typeof makeGrokRelayHealthRecorder>
+  scheduler?: GrokHandoffScheduler
+  handoffRoute?: typeof moveGrokRoute
   renewSlot?: (accountId: bigint, slotId: string) => boolean
 }): GrokRelayHandler {
   return async (req, res, ctx) => {
@@ -203,7 +230,7 @@ export function makeGrokRelayHandler(deps: {
     setSecurityHeaders(res)
     const requestId = ensureRequestId(req)
     res.setHeader(REQUEST_ID_HEADER, requestId)
-    let identity
+    let identity: Awaited<ReturnType<typeof verifyContainerIdentity>>
     try {
       identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
     } catch (err) {
@@ -216,18 +243,12 @@ export function makeGrokRelayHandler(deps: {
     const suffix = match[2]!
     const method = (req.method ?? 'GET').toUpperCase()
     if (!ALLOWED.has(`${method} ${suffix}`)) { error(res, 405, 'METHOD_NOT_ALLOWED', requestId); return }
-    const context = await (deps.resolveContext ?? resolveGrokRouteContext)({
-      token: match[1]!,
-      containerId: identity.containerId,
-      userId: BigInt(identity.userId),
-    })
+    const owner = { token: match[1]!, containerId: identity.containerId, userId: BigInt(identity.userId) }
+    const resolve = deps.resolveContext ?? resolveGrokRouteContext
+    const context = await resolve(owner)
     if (!context || !GROK_RELAY_MODEL_IDS.has(context.modelId)) { error(res, 404, 'GROK_ROUTE_EXPIRED', requestId); return }
     if (context.kind === 'delegate') {
-      const billed = await (deps.hasDelegateBilling ?? hasInflightDelegateGrokBilling)({
-        token: match[1]!,
-        containerId: identity.containerId,
-        userId: BigInt(identity.userId),
-      })
+      const billed = await (deps.hasDelegateBilling ?? hasInflightDelegateGrokBilling)(owner)
       if (!billed) { error(res, 403, 'GROK_DELEGATE_NOT_BILLED', requestId); return }
     }
     if (!isModelAvailable(context.modelId)) { error(res, 503, 'GROK_MODEL_UNAVAILABLE', requestId); return }
@@ -239,7 +260,7 @@ export function makeGrokRelayHandler(deps: {
     }, receivedAt)
     stage('proxy_received')
     stage('route_ready')
-    let accessToken: Buffer | null = null
+    let active = context
     if (deps.renewSlot && !deps.renewSlot(context.accountId, context.slotId)) {
       error(res, 409, 'GROK_SLOT_LEASE_LOST', requestId)
       return
@@ -249,39 +270,32 @@ export function makeGrokRelayHandler(deps: {
     // A co-located Master can additionally refresh its in-memory slot while a
     // single upstream HTTP request is flowing.
     const renewTimer = deps.renewSlot ? setInterval(() => {
-      if (!deps.renewSlot?.(context.accountId, context.slotId)) {
+      if (!deps.renewSlot?.(active.accountId, active.slotId)) {
         res.destroy(new Error('GROK_SLOT_LEASE_LOST'))
       }
     }, 60_000) : null
     renewTimer?.unref()
-    try {
-      // Same selfhost workaround as device auth: xAI is reachable from the
-      // master host, but the bound sing-box egress is IPv6-only and RST.
-      // Explicit direct Agent also bypasses the process-global EnvHttpProxyAgent.
-      stage('upstream_prepare_started')
-      const route = await (deps.resolveDispatcher ?? (async () =>
-        ({ dispatcher: directEgressDispatcher() })))(context.accountId)
-      accessToken = await (deps.freshToken ?? getFreshGrokAccessToken)(context.accountId)
-      stage('upstream_prepare_complete')
-      stage('fetch_started')
-      const upstream = await (deps.requestFn ?? request)(`${GROK_OFFICIAL_UPSTREAM_BASE_URL}${suffix}${parsed.search}`, {
-        method: method as 'GET' | 'POST',
-        dispatcher: route.dispatcher,
-        headers: upstreamHeaders(req, accessToken, context.modelId),
-        body: method === 'GET' ? undefined : req,
-      })
-      stage('headers_received', { statusCode: upstream.statusCode })
-      res.statusCode = upstream.statusCode
-      for (const [rawKey, rawValue] of Object.entries(upstream.headers)) {
-        const key = rawKey.toLowerCase()
-        if (!HOP.has(key) && key !== 'content-length' && rawValue !== undefined) {
-          res.setHeader(rawKey, Array.isArray(rawValue) ? rawValue : String(rawValue))
-        }
+    const controller = new AbortController()
+    const { signal } = controller
+    const abort = () => controller.abort()
+    req.once('aborted', abort)
+    res.once('close', abort)
+    const tap = deps.scheduler && deps.recordStatus && !context.slotId.startsWith('hop:') &&
+      (suffix === '/chat/completions' || suffix === '/responses') &&
+      [...parsed.searchParams.keys()].every(key => key === 'stream')
+      ? createCodexReplayBody(req, suffix === '/chat/completions' ? standaloneChat : undefined) : undefined
+    async function* capturedBody() {
+      for await (const chunk of req) {
+        tap!.capture(chunk)
+        yield chunk
       }
+      tap!.finish()
+    }
+    try {
       // Account feedback. Production injects makeGrokRelayHealthRecorder (shared
       // AccountHealthTracker → 3-strike cooldown); the bare counter fallback
       // only exists for callers that have no tracker (tests / legacy wiring).
-      const recordStatus = deps.recordStatus ?? (async (accountId: bigint, statusCode: number) => {
+      const recordStatus: ReturnType<typeof makeGrokRelayHealthRecorder> = deps.recordStatus ?? (async (accountId: bigint, statusCode: number) => {
         await query(
           `UPDATE claude_accounts SET
              success_count = success_count + CASE WHEN $2::int < 400 THEN 1 ELSE 0 END,
@@ -292,8 +306,76 @@ export function makeGrokRelayHandler(deps: {
           [String(accountId), statusCode],
         )
       })
-      void recordStatus(context.accountId, upstream.statusCode).catch(() => {})
-      await pipeline(upstream.body, res)
+      const url = `${GROK_OFFICIAL_UPSTREAM_BASE_URL}${suffix}${parsed.search}`
+      const send = deps.requestFn ?? request
+      const prepare = async (target: typeof active) => {
+        const route = await (deps.resolveDispatcher ?? (async () =>
+          ({ dispatcher: directEgressDispatcher() })))(target.accountId)
+        const token = await (deps.freshToken ?? getFreshGrokAccessToken)(target.accountId)
+        try {
+          signal.throwIfAborted()
+          const headers = upstreamHeaders(req, token, target.modelId)
+          return { method: method as 'GET' | 'POST', dispatcher: route.dispatcher, headers, signal }
+        } finally { token.fill(0) }
+      }
+      stage('upstream_prepare_started')
+      const first = await prepare(context)
+      stage('upstream_prepare_complete')
+      stage('fetch_started')
+      let upstream = await send(url, { ...first, body: method === 'GET' ? undefined : tap ? Readable.from(capturedBody(), { objectMode: false }) : req })
+      let body: Readable = upstream.body
+      let recorded = false
+      const contentType = String(upstream.headers['content-type'] ?? '')
+      if (tap && deps.scheduler && (upstream.statusCode === 429 || upstream.statusCode === 402) &&
+          !contentType.toLowerCase().includes('text/event-stream')) {
+        const refused = await readHandoffError(body)
+        body = refused.body
+        const headers = new Headers({ 'content-type': contentType })
+        if (canHandoffRequest({ status: upstream.statusCode, headers, body: refused.preview,
+          signal, committed: res.headersSent || res.destroyed, attempt: 0 })) {
+          recorded = true
+          const cooled = await recordStatus(context.accountId, upstream.statusCode, true).then(() => true, () => false)
+          const wire = cooled && tap.take()
+          // A failure preparing B is still a refusal on A. Once dispatched,
+          // B owns the result, including errors — never attempt a third call.
+          if (wire && !signal.aborted) {
+            const scheduler = deps.scheduler
+            const replacement = await (async () => {
+              const next = await (deps.handoffRoute ?? moveGrokRoute)({ ...owner, scheduler, current: context, signal })
+              if (!next || next.accountId === context.accountId || next.modelId !== context.modelId ||
+                  next.kind !== context.kind || signal.aborted) return null
+              const options = await prepare(next)
+              const stillOwner = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+              if (stillOwner.userId !== identity.userId || stillOwner.containerId !== identity.containerId) return null
+              const last = await resolve(owner)
+              if (!last || last.accountId !== next.accountId || last.slotId !== next.slotId ||
+                  last.kind !== next.kind || last.modelId !== next.modelId || !isModelAvailable(last.modelId)) return null
+              if (next.kind === 'delegate' && !await (deps.hasDelegateBilling ?? hasInflightDelegateGrokBilling)(owner)) return null
+              if (deps.renewSlot && !deps.renewSlot(next.accountId, next.slotId)) return null
+              return { next, options }
+            })().catch(() => null)
+            if (replacement && !signal.aborted && !res.headersSent && !res.destroyed) {
+              active = replacement.next
+              stage('quota_handoff')
+              body.destroy()
+              upstream = await send(url, { ...replacement.options, body: wire })
+              body = upstream.body
+              recorded = false
+            }
+          }
+        }
+      }
+      tap?.dispose()
+      stage('headers_received', { statusCode: upstream.statusCode })
+      res.statusCode = upstream.statusCode
+      for (const [rawKey, rawValue] of Object.entries(upstream.headers)) {
+        const key = rawKey.toLowerCase()
+        if (!HOP.has(key) && key !== 'content-length' && rawValue !== undefined) {
+          res.setHeader(rawKey, Array.isArray(rawValue) ? rawValue : String(rawValue))
+        }
+      }
+      if (!recorded) void recordStatus(active.accountId, upstream.statusCode).catch(() => {})
+      await pipeline(body, res)
       stage('stream_complete')
     } catch (err) {
       stage('relay_failed')
@@ -304,7 +386,9 @@ export function makeGrokRelayHandler(deps: {
       }
     } finally {
       if (renewTimer !== null) clearInterval(renewTimer)
-      accessToken?.fill(0)
+      tap?.dispose()
+      req.off('aborted', abort)
+      res.off('close', abort)
     }
   }
 }

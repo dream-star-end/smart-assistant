@@ -24,6 +24,7 @@ import {
   listActiveGrokRouteLeases,
   resolveGrokRouteContext,
 } from '../account-pool/groups.js'
+import { moveGrokRoute, type GrokHandoffScheduler } from '../account-pool/grokRouteHandoff.js'
 import { generatePersona } from '../account-pool/persona.js'
 import { query, tx } from '../db/queries.js'
 import { useDedicatedTestDatabase } from './helpers/db.js'
@@ -313,4 +314,61 @@ describe('grok route lease semantics', () => {
     assert.equal((await rowBySlot('reap-settled'))!.status, 'expired')
     assert.equal((await rowBySlot('reap-inflight'))!.status, 'active')
   })
+})
+
+test('quota handoff preserves the token, respects target capacity and releases by original billing identity', async t => {
+  if (db.skipIfUnavailable(t)) return
+  const owner = await makeActor('lease-handoff')
+  const a = await makeAccount('hop-origin')
+  const b = await makeAccount('hop-dest')
+  const slotId = 'original'
+  const route = await createLease({ ...owner, accountId: a, slotId })
+  const full = await createLease({ ...owner, accountId: b, slotId: 'busy' })
+  const orphan = await createLease({ ...owner, accountId: a, slotId: 'orphan' })
+  assert.ok(route && full && orphan)
+  const lookup = { ...owner, token: route.token }
+  const current = await resolveGrokRouteContext(lookup)
+  assert.ok(current)
+  const released: string[] = []
+  const scheduler: GrokHandoffScheduler = {
+    maxConcurrent: 1,
+    pick: async input => {
+      assert.equal(input.groupId, await groupId())
+      assert.equal(input.provider, 'grok')
+      assert.equal(input.userId, owner.userId)
+      return { account_id: b, slotId: 'provisional', token: Buffer.from('test') } as never
+    },
+    releaseCodexSlot: (id, slot) => { released.push(id + ':' + slot) },
+  }
+  const args = { ...lookup, scheduler, current, signal: new AbortController().signal }
+  assert.equal(await moveGrokRoute(args), null, 'no handoff for an active origin')
+  await query("UPDATE claude_accounts SET status='cooldown',cooldown_until=NOW()+INTERVAL '10 minutes' WHERE id=$1", [String(a)])
+  assert.equal(await moveGrokRoute(args), null, 'full account cannot receive another lease')
+  assert.ok(await expireGrokRouteContextByLease(b, 'busy'))
+  assert.equal(await moveGrokRoute({ ...args, userId: owner.userId + 1n }), null)
+  const race = await Promise.all([moveGrokRoute(args), moveGrokRoute(args)])
+  assert.equal(race.filter(Boolean).length, 1)
+  const moved = await resolveGrokRouteContext(lookup)
+  assert.equal(moved?.accountId, b)
+  assert.equal(moved?.modelId, current.modelId)
+  assert.equal(moved?.slotId, 'hop:' + a + ':' + slotId)
+  assert.equal(await createLease({ ...owner, accountId: b, slotId: 'racing', maxConcurrent: 1 }), null)
+  assert.ok(released.length >= 2 && released.length <= 3)
+  assert.ok(released.every(value => value === b + ':provisional'))
+  assert.ok(await expireGrokRouteContextByLease(a, slotId, undefined, scheduler.releaseCodexSlot))
+  assert.deepEqual(released.slice(-2), [b + ':' + moved?.slotId, a + ':' + slotId])
+  assert.equal(await resolveGrokRouteContext(lookup), null)
+  assert.equal(await expireGrokRouteContextByLease(a, slotId), false)
+
+  // The original billing journal remains immutable across the move; cleanup
+  // must still recognize it if the terminal frame is lost.
+  const migrated = await moveGrokRoute({ ...args, token: orphan.token, current: { ...current, slotId: 'orphan' } })
+  assert.ok(migrated)
+  await query(
+    `INSERT INTO request_finalize_journal(request_id, user_id, state, ctx, precheck_credits)
+     VALUES ('req-hop-settled', $1, 'committed', $2::jsonb, 0)`,
+    [String(owner.userId), JSON.stringify({ grokSlotId: 'orphan', grokAccountId: String(a) })],
+  )
+  await expireSettledGrokRouteLeases()
+  assert.equal((await rowBySlot(migrated.slotId))?.status, 'expired')
 })

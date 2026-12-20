@@ -529,6 +529,7 @@ export async function hasActiveOfficialOAuthAccountInGroup(
 export async function pickRelayCredentialForGroup(
   groupId: bigint | string,
   runner?: QueryRunner,
+  replacing?: RelayCredentialRow,
 ): Promise<RelayCredentialRow | null> {
   const res = await query<RawRelayCredentialRow>(
     `SELECT ${RELAY_COLS}
@@ -546,7 +547,13 @@ export async function pickRelayCredentialForGroup(
     id: (r) => String(r.id),
     weight: (r) => healthWeight(r.health_score),
   });
-  return ranked[0] ?? null;
+  if (!replacing) return ranked[0] ?? null;
+  return ranked.find((c) =>
+    c.id !== replacing.id && c.group_id === replacing.group_id && c.health_score > 0 &&
+    c.model_provider === replacing.model_provider && c.base_url === replacing.base_url &&
+    c.wire_api === replacing.wire_api && c.preferred_auth_method === replacing.preferred_auth_method &&
+    c.disable_response_storage === replacing.disable_response_storage
+  ) ?? null;
 }
 
 export function hashRouteToken(token: string): string {
@@ -927,14 +934,22 @@ export async function expireGrokRouteContextByLease(
   accountId: bigint,
   slotId: string,
   runner?: QueryRunner,
+  releaseMirror?: (accountId: bigint, slotId: string) => void,
 ): Promise<boolean> {
-  const res = await query(
+  const res = await query<{ account_id: string; slot_id: string }>(
     `UPDATE grok_route_contexts
         SET status = 'expired', expires_at = NOW()
-      WHERE account_id = $1 AND slot_id = $2 AND status = 'active'`,
-    [String(accountId), slotId],
+      WHERE ((account_id = $1 AND slot_id = $2) OR slot_id = $3) AND status = 'active'
+      RETURNING account_id::text AS account_id, slot_id`,
+    [String(accountId), slotId, `hop:${accountId}:${slotId}`],
     runner,
   );
+  for (const row of res.rows) {
+    const origin = /^hop:([1-9][0-9]*):(.+)$/.exec(row.slot_id);
+    if (!origin) continue;
+    releaseMirror?.(BigInt(row.account_id), row.slot_id);
+    releaseMirror?.(BigInt(origin[1]!), origin[2]!);
+  }
   return (res.rowCount ?? 0) > 0;
 }
 
@@ -968,16 +983,17 @@ export async function expireSettledGrokRouteLeases(
           OR (
             EXISTS (
               SELECT 1 FROM request_finalize_journal j
-               WHERE j.ctx->>'grokSlotId' = c.slot_id
-                 AND j.ctx->>'grokAccountId' = c.account_id::text
+               WHERE ((j.ctx->>'grokSlotId' = c.slot_id AND j.ctx->>'grokAccountId' = c.account_id::text)
+                      OR 'hop:' || (j.ctx->>'grokAccountId') || ':' || (j.ctx->>'grokSlotId') = c.slot_id)
                  AND j.state IN ('committed', 'finalizing', 'aborted')
             )
             AND NOT EXISTS (
               SELECT 1 FROM turn_dispatches d
               JOIN request_finalize_journal j2 ON j2.request_id = d.billing_request_id
-               WHERE d.model = 'grok-build'
+               WHERE d.model IN ('grok-build', 'grok-build-fast')
                  AND d.status = ANY(ARRAY['admitted','accepted','rejecting'])
-                 AND j2.ctx->>'grokSlotId' = c.slot_id
+                 AND (j2.ctx->>'grokSlotId' = c.slot_id
+                      OR 'hop:' || (j2.ctx->>'grokAccountId') || ':' || (j2.ctx->>'grokSlotId') = c.slot_id)
             )
           )
         )`,

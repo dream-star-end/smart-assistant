@@ -65,7 +65,7 @@ import {
   DEFAULT_PROXY_RATE_LIMIT,
   DEFAULT_MAX_CONCURRENT_PER_UID,
 } from "../http/anthropicProxy.js";
-import { assertPlatformDefaultModelConfigured, staticProviderKeysFromConfig } from "../http/proxy/staticProviderMeta.js";
+import { assertPlatformDefaultModelConfigured, staticProviderKeysFromConfig, STATIC_PROVIDER_META } from "../http/proxy/staticProviderMeta.js";
 import {
   apiKeyPoolConfiguredServices,
   selectApiKey,
@@ -112,7 +112,7 @@ import { rootLogger } from "../logging/logger.js";
 import { CODEX_TOKEN_REFRESH_PATH } from "../http/internalCodexTokenRefresh.js";
 import { CODEX_RELAY_PREFIX } from "../http/internalCodexRelay.js";
 import { bindEgressTrace, egressTraceBindingCounts, egressTurnRoute } from "../http/egressTrace.js";
-import { GROK_RELAY_PREFIX, makeGrokRelayHandler } from "../http/internalGrokRelay.js";
+import { GROK_RELAY_PREFIX, makeGrokRelayHandler, makeGrokRelayHealthRecorder } from "../http/internalGrokRelay.js";
 import { ZCODE_RELAY_PREFIX, makeZcodeRelayHandler } from "../http/internalZcodeRelay.js";
 import { configureZcodeRelayKv, createIoredisZcodeRelayKv } from "../billing/zcodeRouteContext.js";
 import { ANTIGRAVITY_RELAY_PREFIX, makeAntigravityRelayHandler } from "../http/internalAntigravityRelay.js";
@@ -279,7 +279,7 @@ export async function startEgress(): Promise<void> {
   // 静态 key 解析表 —— proxyHandler 与延迟探测器(0105)共用同一份,防两处漂移。
   const staticProviderKeys = staticProviderKeysFromConfig(cfg);
   // OCV5-424:env key 幂等导入为各自服务池成员(source='env'),池快照后台保鲜。
-  await importEnvApiKeys(staticProviderKeys).catch((err) => {
+  await importEnvApiKeys({ ...staticProviderKeys, zcode: cfg.ZAI_CODING_PLAN_KEY }).catch((err) => {
     console.warn("[egress] api-key pool env import failed:", (err as Error)?.message ?? err);
   });
   startApiKeyPoolCache();
@@ -639,8 +639,8 @@ export async function startEgress(): Promise<void> {
       });
     },
     staticProviderKeys,
-    // OCV5-520: honor Go pool disables/rotation without changing other providers.
-    apiKeyPoolEnabled: ["opencodego"],
+    // Only catalogued static services; never implicitly authorize an OAuth → API tier change.
+    apiKeyPoolEnabled: Object.keys(STATIC_PROVIDER_META),
     getPhase6AccountUuidEnforce,
     getSessionPinMode,
     listEnabledAccountGroupsForModel: listEnabledGroupsForModel,
@@ -712,7 +712,10 @@ export async function startEgress(): Promise<void> {
       });
     },
   });
-  const grokRelayHandler = makeGrokRelayHandler({ identityRepo, logger: log });
+  const grokRelayHandler = makeGrokRelayHandler({
+    identityRepo, logger: log, scheduler,
+    recordStatus: makeGrokRelayHealthRecorder({ health: healthTracker }),
+  });
   const zcodeRelayHandler = makeZcodeRelayHandler({
     identityRepo,
     codingPlanKey: cfg.ZAI_CODING_PLAN_KEY ?? "",

@@ -36,8 +36,12 @@ import {
 import {
   type AntigravityPoolOutcome,
   classifyAntigravityUpstream,
+  parseRetryAfterMs,
+  type pickAntigravityAccount,
   reportAntigravityOutcome,
 } from '../account-pool/antigravityPool.js'
+import { loadAntigravityRelayProject } from '../account-pool/antigravityQuota.js'
+import { createAntigravitySpill, inspectAntigravityRefusal, type AntigravitySpill } from './antigravityHandoff.js'
 import { directEgressDispatcher } from '../account-pool/egressDispatcher.js'
 import { renewInflight } from '../account-pool/policy/affinity.js'
 import {
@@ -174,6 +178,7 @@ export interface AntigravityRelayDeps {
       Partial<Pick<AntigravityEgressDispatcher, 'acceptLanguage'>>
   >
   resolveRoute?: typeof resolveAntigravityRelayRoute
+  pickReplacement?: typeof pickAntigravityAccount
   renewInflightFn?: typeof renewInflight
   touchDispatchLease?: (input: TouchDispatchLeaseByBillingRequestIdInput) => Promise<boolean>
   dispatchLeaseTouchMinIntervalMs?: number
@@ -269,6 +274,7 @@ export async function recordAntigravityRelayUsage(row: AntigravityUsageRow): Pro
  * per-call costs: settlement rounds once on the turn total (Codex r2 P1).
  */
 interface InflightSlot {
+  spill?: AntigravitySpill
   count: number
   reserved: bigint
   recorded: AntigravityUsageTotals
@@ -447,19 +453,6 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
       inFlightDispatchLeaseTouch.delete(key)
     }
   }
-  const freshToken =
-    deps.freshToken ??
-    ((accountId: bigint) =>
-      getFreshAntigravityAccessToken(accountId, {
-        clientSecret: deps.clientSecret,
-        onAuthFailure: async (id, err) => {
-          await (deps.reportOutcome ?? reportAntigravityOutcome)(
-            id,
-            { kind: 'auth_invalid' },
-            err.message,
-          )
-        },
-      }))
   const reportOutcome = deps.reportOutcome ?? reportAntigravityOutcome
   const reportModelOutcome = deps.reportModelOutcome ?? reportAntigravityModelOutcome
   const modelCoolingUntil = deps.modelCoolingUntil ?? antigravityModelCoolingUntil
@@ -638,8 +631,8 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
       current.slot.reserved -= current.estimate
       current.slot.touchedAt = ts
     }
+    let payload: Record<string, unknown> | undefined
     if (generate) {
-      let payload: Record<string, unknown>
       try {
         const value = JSON.parse(body!.toString('utf8')) as unknown
         if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -753,53 +746,71 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
       reservation = { slot, auxSlot, estimate, lane: isAuxLane ? 'aux' : 'primary' }
     }
 
-    let accessToken: Buffer | null = null
-    try {
-      if (generate) stage('precheck_complete')
+    const spill = payload && reservation?.lane === 'primary'
+      ? createAntigravitySpill({ route, req, res, ctx, deps, modelId: cooldownModelId, payload })
+      : undefined
+    const prepare = async (accountId: bigint, replacement = false, cachedProject?: string) => {
       let upstreamDispatcher: Dispatcher
       let upstreamAcceptLanguage: string | undefined
-      try {
-        if (deps.dispatcher) {
-          upstreamDispatcher = deps.dispatcher
-        } else if (deps.resolveDispatcher) {
-          const resolved = await deps.resolveDispatcher(route.accountId)
-          upstreamDispatcher = resolved.dispatcher
-          upstreamAcceptLanguage = resolved.acceptLanguage
-        } else if (!deps.requestFn || !deps.freshToken) {
-          const resolved = await resolveAntigravityAccountEgressDispatcher(route.accountId)
-          upstreamDispatcher = resolved.dispatcher
-          upstreamAcceptLanguage = resolved.acceptLanguage
-        } else {
-          upstreamDispatcher = directEgressDispatcher()
-        }
-      } catch (err) {
-        error(
-          res,
-          503,
-          err instanceof AntigravityEgressError
-            ? 'ANTIGRAVITY_EGRESS_UNAVAILABLE'
-            : 'ANTIGRAVITY_UPSTREAM_UNAVAILABLE',
-          requestId,
-        )
-        return
+      if (deps.dispatcher) {
+        upstreamDispatcher = deps.dispatcher
+      } else if (deps.resolveDispatcher) {
+        const resolved = await deps.resolveDispatcher(accountId)
+        upstreamDispatcher = resolved.dispatcher
+        upstreamAcceptLanguage = resolved.acceptLanguage
+      } else if (!deps.requestFn || !deps.freshToken) {
+        const resolved = await resolveAntigravityAccountEgressDispatcher(accountId)
+        upstreamDispatcher = resolved.dispatcher
+        upstreamAcceptLanguage = resolved.acceptLanguage
+      } else {
+        upstreamDispatcher = directEgressDispatcher()
       }
+      stage('auth_prepare_started')
+      const accessToken = deps.freshToken
+        ? await deps.freshToken(accountId)
+        : await getFreshAntigravityAccessToken(accountId, {
+            clientSecret: deps.clientSecret,
+            dispatcher: upstreamDispatcher,
+            ...(upstreamAcceptLanguage ? { acceptLanguage: upstreamAcceptLanguage } : {}),
+            onAuthFailure: (id, err) => reportOutcome(id, { kind: 'auth_invalid' }, err.message),
+          })
       try {
-        stage('auth_prepare_started')
-        accessToken = deps.freshToken
-          ? await freshToken(route.accountId)
-          : await getFreshAntigravityAccessToken(route.accountId, {
-              clientSecret: deps.clientSecret,
-              dispatcher: upstreamDispatcher,
-              ...(upstreamAcceptLanguage ? { acceptLanguage: upstreamAcceptLanguage } : {}),
-              onAuthFailure: async (id, err) => {
-                await (deps.reportOutcome ?? reportAntigravityOutcome)(
-                  id,
-                  { kind: 'auth_invalid' },
-                  err.message,
-                )
-              },
-            })
         stage('auth_prepare_complete')
+        const headers: Record<string, string> = {
+          authorization: `Bearer ${accessToken.toString('utf8')}`,
+        }
+        for (const name of FORWARD_REQUEST_HEADERS) {
+          const value = req.headers[name]
+          if (typeof value === 'string' && value.length <= 512) headers[name] = value
+        }
+        if (upstreamAcceptLanguage) {
+          headers['accept-language'] = upstreamAcceptLanguage
+        }
+        const project = replacement
+          ? cachedProject ?? await loadAntigravityRelayProject(
+              accessToken, upstreamDispatcher, deps.requestFn, upstreamAcceptLanguage,
+            )
+          : undefined
+        return { dispatcher: upstreamDispatcher, headers, project }
+      } finally {
+        accessToken.fill(0)
+      }
+    }
+    const replacement = (id: bigint, project?: string) => prepare(id, true, project)
+    try {
+      if (generate) stage('precheck_complete')
+      let accountId = route.accountId
+      const prior = reservation?.slot.spill
+      const follow = prior && spill?.matches(prior) ? prior : undefined
+      let first
+      try {
+        if (follow && spill) {
+          first = await spill.prepare(follow, replacement)
+          if (!first) throw new Error('ANTIGRAVITY_HANDOFF_UNAVAILABLE')
+          accountId = first.target.accountId
+        } else {
+          first = { ...await prepare(accountId), body }
+        }
       } catch (err) {
         error(
           res,
@@ -813,29 +824,36 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
         )
         return
       }
-      const headers: Record<string, string> = {
-        authorization: `Bearer ${accessToken.toString('utf8')}`,
-      }
-      for (const name of FORWARD_REQUEST_HEADERS) {
-        const value = req.headers[name]
-        if (typeof value === 'string' && value.length <= 512) headers[name] = value
-      }
-      if (upstreamAcceptLanguage) {
-        headers['accept-language'] = upstreamAcceptLanguage
-      }
-      stage('fetch_started')
-      const upstream = await (deps.requestFn ?? request)(
-        `${ANTIGRAVITY_UPSTREAM_BASE_URL}/v1internal:${rpc}${parsed.search}`,
-        {
+      const send = (attempt: { dispatcher: Dispatcher; headers: Record<string, string>; body?: Buffer }) =>
+        (deps.requestFn ?? request)(`${ANTIGRAVITY_UPSTREAM_BASE_URL}/v1internal:${rpc}${parsed.search}`, {
           method: method as 'GET' | 'POST',
-          dispatcher: upstreamDispatcher,
-          headers,
-          body,
-        },
-      )
+          dispatcher: attempt.dispatcher, headers: attempt.headers, body: attempt.body,
+        })
+      stage('fetch_started')
+      let upstream = await send(first)
+      let responseBody: AsyncIterable<Buffer> = upstream.body
+      let quotaOutcome: AntigravityPoolOutcome | undefined
+      for (let attempt = 0; attempt < 2 && spill && reservation &&
+           (upstream.statusCode === 429 || upstream.statusCode === 402); attempt++) {
+        const refusal = await inspectAntigravityRefusal(upstream, res, attempt)
+        responseBody = refusal.body
+        if (!refusal.quota) break
+        const delay = parseRetryAfterMs(upstream.headers['retry-after'], now())
+        quotaOutcome = { kind: 'quota_exhausted', resetAt: delay ? new Date(now() + delay) : null }
+        if (attempt || !refusal.retry) break
+        const next = await spill.prepare(follow ? undefined : reservation.slot.spill, replacement, accountId).catch(() => null)
+        if (!next || res.headersSent || res.destroyed || req.aborted) break
+        void reportOutcome(accountId, quotaOutcome, `antigravity_http_${upstream.statusCode}`).catch(() => {})
+        quotaOutcome = undefined
+        stage('quota_handoff', { statusCode: upstream.statusCode })
+        accountId = next.target.accountId
+        upstream = await send(next)
+        responseBody = upstream.body
+        if (upstream.statusCode >= 200 && upstream.statusCode < 300) reservation.slot.spill = next.target
+      }
       stage('headers_received', { statusCode: upstream.statusCode })
       const reportStatus = (status: number): void => {
-        const classified = classifyAntigravityUpstream(status, upstream.headers, now())
+        const classified = quotaOutcome ?? classifyAntigravityUpstream(status, upstream.headers, now())
         // A 5xx on a generate call is the model's capacity (other models on the
         // account keep working): cool that model, not the whole account.
         const outcome: AntigravityPoolOutcome =
@@ -843,14 +861,14 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
             ? { kind: 'model_unavailable' }
             : classified
         void reportOutcome(
-          route.accountId,
+          accountId,
           outcome,
           outcome.kind === 'success' ? null : `antigravity_http_${status}`,
         ).catch(() => {})
         if (generate && !isAntigravityOrchestratorAuxUpstream(meteredUpstream)) {
           const modelOk = classified.kind === 'success'
           if (modelOk || classified.kind === 'upstream_error') {
-            void reportModelOutcome(route.accountId, cooldownModelId, modelOk).catch(() => {})
+            void reportModelOutcome(accountId, cooldownModelId, modelOk).catch(() => {})
           }
         }
       }
@@ -871,7 +889,7 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
       let holding = !!tap && upstream.statusCode < 400
       const held: Buffer[] = []
       let heldBytes = 0
-      for await (const chunk of upstream.body) {
+      for await (const chunk of responseBody) {
         if ((chunk as Buffer).length > 0) stage('first_byte')
         tap?.push(chunk as Buffer)
         if (holding) {
@@ -898,7 +916,7 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
           callId: randomUUID(),
           requestId: route.requestId,
           userId: route.userId,
-          accountId: route.accountId,
+          accountId,
           routeModelId: route.modelId,
           upstreamModel: meteredUpstream,
           requestType,
@@ -960,7 +978,7 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
     } finally {
       // After recordUsage: the call's real cost is metered before its reservation goes.
       release()
-      accessToken?.fill(0)
+      spill?.release()
     }
   }
 }
