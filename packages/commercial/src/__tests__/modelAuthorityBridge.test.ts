@@ -2257,6 +2257,37 @@ describe("bridge B3 — 受理后 GoalState 失败 → dispatch CAS terminal(exe
     }
   });
 
+  test("enrichment soft deadline extends while preparation is active, then transfers once", async () => {
+    let releaseHistory: ((rows: unknown[]) => void) | null = null;
+    let historyStarted = false;
+    const historyGate = new Promise<unknown[]>((resolve) => { releaseHistory = resolve; });
+    const rig = await startRig({
+      attest: "yes",
+      durableDispatch: true,
+      admitUserTurn: async (input) => fakeAdmittedDispatch(input),
+      // Deliberately finish after the 100ms soft budget but before its bounded
+      // grace cap. A valid turn must transfer, not show a timeout card.
+      loadMasterSessionMessages: async () => { historyStarted = true; return await historyGate; },
+      promptQueuePreparationTimeoutMs: 100,
+    });
+    try {
+      const ws = await openClient(rig.port);
+      ws.send(inboundFrame({
+        clientMessageId: "cm-history-soft-deadline",
+        idempotencyKey: "web:cm-history-soft-deadline:0",
+        peer: { id: "sess-history-soft-deadline", kind: "dm" },
+      }));
+      await waitFor(() => historyStarted, 2_000);
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      releaseHistory!([]);
+      await waitFor(() => rig.containerSeen.some((row) => row.includes('"type":"inbound.message"')), 2_000);
+      ws.terminate();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    } finally {
+      await stopRig(rig);
+    }
+  });
+
 
   test("R4-B4 event loop 阻塞越过 deadline → transfer 同步拒绝，不依赖 timer callback", async () => {
     const queries: { sql: string; params: unknown[] }[] = [];

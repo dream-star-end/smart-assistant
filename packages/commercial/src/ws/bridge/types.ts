@@ -164,6 +164,8 @@ export interface EnrichmentDispatchState {
   phase: EnrichmentDispatchPhase;
   closedFailureCode: string;
   deadlineAt: number;
+  /** Hard cap for a preparation that is still executing past the soft budget. */
+  hardDeadlineAt?: number;
   timer: ReturnType<typeof setTimeout> | null;
 }
 
