@@ -17,7 +17,7 @@ export class ReleaseBridgeError extends Error {
       | 'RELEASE_BRIDGE_UNAVAILABLE'
       | 'RELEASE_BRIDGE_HTTP'
       | 'RELEASE_BRIDGE_BAD_RESPONSE',
-    message = code,
+    message: string = code,
   ) {
     super(message)
     this.name = 'ReleaseBridgeError'
