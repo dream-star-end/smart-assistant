@@ -1450,6 +1450,16 @@ cmd_cutover() {
     PYTHONDONTWRITEBYTECODE=1 python3 -B "$rel/scripts/agent-remote/sync-v4-nodes.py" --config "$remote_v4_sync_cfg" 2>&1 | sed 's/^/  /' \
       || cutover_clog "  ⚠ remote-v4 节点自动同步失败(仅告警,不回滚)"
   fi
+  if [[ -f "$SCRIPT_DIR/lib/selfhost_flow_bridge.py" ]]; then
+    local fb_out="" fb_rc=0 fb_line=""
+    fb_out="$(python3 -I -B "$SCRIPT_DIR/lib/selfhost_flow_bridge.py" "$rel" "$MASTER_LIVE_LINK" "$V5_ENV" 2>&1)" || fb_rc=$?
+    if [[ -n "$fb_out" ]]; then
+      while IFS= read -r fb_line; do cutover_clog "  $fb_line"; done <<<"$fb_out"
+    fi
+    if [[ "$fb_rc" != 0 ]]; then
+      cutover_clog "  ⚠ flow-bridge 自动优雅重启未完成(rc=$fb_rc,仅告警,不回滚)"
+    fi
+  fi
   if [[ "${SELFHOST_SPLIT_PREPARED:-0}" == 1 ]]; then selfhost_prepared_complete "$head" "$rel" || cutover_clog "  ⚠ prepared receipt cleanup deferred"; fi
   # 收尾 GC(仅告警,不回滚):master keep 3(OCV5-376) + runtime/overlay/assets 保护集 GC。
   selfhost_prepared_gc bash "$SCRIPT_DIR/v5-release-gc.sh" \
