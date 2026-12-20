@@ -1260,6 +1260,96 @@ describe('OCV5-1371 internalCodexRelay health tracking, 429 classification & ant
     )
     assert.equal(parsedHdr.snap?.util7d, 75)
     assert.equal(parsedHdr.snap?.util5h, undefined)
+
+    // 7) Live pro/prolite single-window payload: secondary sentinel (window-minutes=0,
+    //    used=0, reset-at="", reset-after-seconds=0) MUST NOT overwrite primary 7d bucket.
+    const sevenDayResetSec = Math.floor((now.getTime() + 604651 * 1000) / 1000)
+    const parsedProlite = parseCodexQuotaHeaders(
+      new Headers({
+        'x-codex-primary-used-percent': '27',
+        'x-codex-primary-window-minutes': '10080',
+        'x-codex-primary-reset-at': String(sevenDayResetSec),
+        'x-codex-primary-reset-after-seconds': '604651',
+        'x-codex-secondary-used-percent': '0',
+        'x-codex-secondary-window-minutes': '0',
+        'x-codex-secondary-reset-at': '',
+        'x-codex-secondary-reset-after-seconds': '0',
+      }),
+      now,
+    )
+    assert.deepEqual(parsedProlite.snap, {
+      util7d: 27,
+      reset7d: new Date(sevenDayResetSec * 1000).toISOString(),
+    })
+    assert.equal(parsedProlite.anyWindowExhausted, false)
+
+    // 8) Primary 10080 + secondary missing window-minutes MUST NOT collide into 7d bucket
+    const parsedNoSecMins = parseCodexQuotaHeaders(
+      new Headers({
+        'x-codex-primary-used-percent': '100',
+        'x-codex-primary-window-minutes': '10080',
+        'x-codex-primary-reset-at': String(sevenDayResetSec),
+        'x-codex-secondary-used-percent': '0',
+        'x-codex-secondary-reset-after-seconds': '0',
+      }),
+      now,
+    )
+    assert.deepEqual(parsedNoSecMins.snap, {
+      util7d: 100,
+      reset7d: new Date(sevenDayResetSec * 1000).toISOString(),
+    })
+    assert.equal(parsedNoSecMins.anyWindowExhausted, true)
+
+    // 9) Disabled secondary sentinel with used=100 MUST NOT mark account exhausted
+    const parsedDisabledExhausted = parseCodexQuotaHeaders(
+      new Headers({
+        'x-codex-primary-used-percent': '27',
+        'x-codex-primary-window-minutes': '10080',
+        'x-codex-primary-reset-at': String(sevenDayResetSec),
+        'x-codex-secondary-used-percent': '100',
+        'x-codex-secondary-window-minutes': '0',
+        'x-codex-secondary-reset-after-seconds': '86400',
+      }),
+      now,
+    )
+    assert.deepEqual(parsedDisabledExhausted.snap, {
+      util7d: 27,
+      reset7d: new Date(sevenDayResetSec * 1000).toISOString(),
+    })
+    assert.equal(parsedDisabledExhausted.anyWindowExhausted, false)
+    assert.equal(parsedDisabledExhausted.anyFutureResetAt?.getTime(), sevenDayResetSec * 1000)
+
+    // 10) Reversed window durations (primary=10080, secondary=300) map accurately
+    const parsedReversed = parseCodexQuotaHeaders(
+      new Headers({
+        'x-codex-primary-used-percent': '18',
+        'x-codex-primary-window-minutes': '10080',
+        'x-codex-primary-reset-at': String(sevenDayResetSec),
+        'x-codex-secondary-used-percent': '42',
+        'x-codex-secondary-window-minutes': '300',
+        'x-codex-secondary-reset-at': String(resetEpochSec),
+      }),
+      now,
+    )
+    assert.deepEqual(parsedReversed.snap, {
+      util7d: 18,
+      reset7d: new Date(sevenDayResetSec * 1000).toISOString(),
+      util5h: 42,
+      reset5h: new Date(resetEpochSec * 1000).toISOString(),
+    })
+
+    // 11) Primary disabled (window-minutes=0) + secondary without duration does not guess 7d
+    const parsedPrimDisabled = parseCodexQuotaHeaders(
+      new Headers({
+        'x-codex-primary-used-percent': '0',
+        'x-codex-primary-window-minutes': '0',
+        'x-codex-primary-reset-after-seconds': '0',
+        'x-codex-secondary-used-percent': '12',
+        'x-codex-secondary-reset-after-seconds': '3600',
+      }),
+      now,
+    )
+    assert.equal(parsedPrimDisabled.snap, null)
   })
 
   test('/responses 2xx calls onSuccess and persists quota headers; /models 200 NEVER calls onSuccess', async () => {
