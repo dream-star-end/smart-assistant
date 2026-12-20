@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { assertFlavorForMigrate } from "../../packages/commercial/src/flavor/assertFlavor.js";
 import { readDeployV5SourceSync } from "../lib/deployV5Source.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -146,6 +147,39 @@ describe("assert-flavor.sh matches TS fixtures", () => {
     ], { encoding: "utf8" });
     assert.notEqual(cross.status, 0);
     assert.match(`${cross.stderr}${cross.stdout}`, /cross-write|builder-only/);
+  });
+
+  test("commercial builder binds the migration runner to exactly the production database", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "commercial-db-binding-"));
+    const pin = "e".repeat(40);
+    const minted = spawnSync("bash", [
+      path.join(root, "scripts/deploy-v5.sh"), "--mint-flavor-manifest", dir, "commercial", pin,
+    ], { encoding: "utf8" });
+    assert.equal(minted.status, 0, minted.stderr);
+    const manifestPath = path.join(dir, "flavor.manifest.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    assert.equal(manifest.sourceCommit, pin);
+    assert.deepEqual(manifest.expectedDbNames, ["openclaude_commercial"]);
+    const hostname = "ser135234097086";
+    const installRoot = "/opt/openclaude/openclaude-v5-releases/rel-eeeeeeeee-20261220-000000";
+    const signals = { manifestPath, hostname, installRoot, env: {}, dockerenv: false, required: true };
+    for (const dbName of ["openclaude_commercial", "openclaude", "openclaude_v5_selfhost", "openclaude_commercial_test"]) {
+      const check = spawnSync("bash", [
+        shLib, "identity", "--manifest", manifestPath, "--hostname", hostname, "--root", installRoot,
+        "--dockerenv", "0", "--sidecar", "0", "--db", dbName,
+      ], { encoding: "utf8", env: { PATH: process.env.PATH } });
+      const verify = () => assertFlavorForMigrate(signals, async () => ({ dbName, dbProfile: "" }));
+      if (dbName === "openclaude_commercial") {
+        assert.equal(check.status, 0, check.stderr);
+        assert.equal((await verify()).status, "ok");
+      } else {
+        assert.equal(check.status, 1, check.stderr);
+        await assert.rejects(verify, /not in expectedDbNames|refuses selfhost db/);
+      }
+    }
+    await assert.rejects(() => assertFlavorForMigrate(signals, async () => ({
+      dbName: "openclaude_commercial", dbProfile: "v5-selfhost",
+    })), /refuses session profile/);
   });
 
   test("B2: missing manifest with --generation 1 is fail-closed", () => {

@@ -463,7 +463,7 @@ write_flavor_manifest() {
     builder="deploy-v5.sh"
     hosts='["kl-mirror","ser135234097086"]'
     roots='["/opt/openclaude/openclaude-v5","/opt/openclaude/openclaude-v5-b"]'
-    dbs='["openclaude"]'
+    dbs='["openclaude_commercial"]'
   fi
   mkdir -p "$dest"
   local tmp
