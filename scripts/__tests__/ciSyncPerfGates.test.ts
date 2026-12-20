@@ -985,8 +985,9 @@ test("v5-ops: selfhost runtime prunes only the CI command from a canonical stage
   }
   writeFileSync(path, source);
   mkdirSync(join(stage, ".github"));
+  mkdirSync(join(stage, "scripts", "__tests__"), { recursive: true });
   prune();
-  assert.equal(readFileSync(path, "utf8"), source);
+  assert.equal(readFileSync(path, "utf8"), JSON.stringify(expected, null, 2) + "\n");
 });
 
 test("v5-ops: ordered TS files run in isolated children, fail closed and report TAP", t => {
