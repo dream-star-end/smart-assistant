@@ -34,6 +34,13 @@ export const PRODUCER_BROWSER = String.raw`
   if (!await signedIn() || await tab.getByRole('dialog').count()) return false
   await tab.waitForURL(new RegExp('^https://www[.]flowmusic[.]app/session/'+uuid+'$'))
   if (!await signedIn()) return false
+  if (job.receipt && await side.evaluate(el => !!el.closest('[inert]'))) {
+    const chats = button('Chats')
+    if (!await chats.isVisible() || !await signedIn()) return false
+    await chats.click()
+    await tab.waitForFunction(() => Array.from(document.querySelectorAll('button[aria-label="New side chat"]'))
+      .filter(el=>el.getBoundingClientRect().width).at(-1)?.closest('[inert]') === null)
+  }
   await side.click()
   await tab.waitForURL(blank)
   await main.locator('button[aria-label="Side chat options"]').waitFor()
@@ -137,6 +144,7 @@ export const PRODUCER_BROWSER = String.raw`
   try {
     if (!await bound() || !/\.mp3$/i.test(file.suggestedFilename())) return false
     await file.saveAs(job.output)
+    if (job.receipt) return { session: sessionRoute.exec(route)[1], key, song: id }
     return true
   } finally {
     await file.delete().catch(()=>{})

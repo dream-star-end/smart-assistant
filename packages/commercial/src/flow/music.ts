@@ -2,6 +2,7 @@
 // The editor lives in a disposable tab. Only a download from this request may cross the boundary.
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { type SongReceipt, parseSongReceipt } from './retention.js'
 import { PRODUCER_BROWSER } from './producer.js'
 import { validSlot, type Slot } from './servicePool.js'
 
@@ -26,16 +27,18 @@ with tempfile.TemporaryDirectory(dir="/home/agent/.openclaude") as folder:
     root=Path(folder)
     dst=root/"track.mp3"
     program=root/"action.js"
-    args=dict(output=str(dst),title=req["title"],input=req.get("input"))
+    args=dict(output=str(dst),title=req["title"],input=req.get("input"),receipt=True)
     program.write_text("async page => { const job="+json.dumps(args,ensure_ascii=True)+";\n"+req["program"]+"\n}")
     call(["open","https://www.flowmusic.app/"],42)
     ok=call(["run-code","--filename",str(program)],250 if args["input"] else 42)
-    if ok!=b"true": raise ValueError()
+    if ok!=b"true" and (not args["input"] or len(ok)>512 or not isinstance(json.loads(ok),dict)):
+        raise ValueError()
     if not args["input"]: sys.stdout.buffer.write(b"ok")
     else:
         with os.fdopen(os.open(dst,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as f:
             info=os.fstat(f.fileno())
             if not stat.S_ISREG(info.st_mode) or not 0<info.st_size<=33554432: raise ValueError()
+            sys.stdout.buffer.write(json.dumps(json.loads(ok),separators=(',',':')).encode()+b"\n")
             sys.stdout.buffer.write(f.read(info.st_size))
 `
 
@@ -108,7 +111,7 @@ export interface MusicInput {
   lyrics?: string
 }
 
-function invoke(slot: Slot, input?: MusicInput, signal?: AbortSignal): Promise<Buffer> {
+function invoke(slot: Slot, input?: MusicInput, signal?: AbortSignal, title = `CJ${randomUUID().replaceAll('-', '')}`): Promise<Buffer> {
   if (!validSlot(slot) || (input !== undefined && (!input.sound.trim() || input.sound.length > 2200 ||
     typeof input.instrumental !== 'boolean' || (input.lyrics?.length ?? 0) > 2000)))
     throw new Error('FLOW_MUSIC_INVALID')
@@ -117,7 +120,7 @@ function invoke(slot: Slot, input?: MusicInput, signal?: AbortSignal): Promise<B
     const p = execFile(
       '/usr/bin/docker',
       ['exec', '-i', '--user', '1000', 'oc-v5-u3', '/usr/bin/python3', '-I', '-B', '-c', DRIVER],
-      { encoding: 'buffer', timeout: 300000, maxBuffer: 32 * 1024 * 1024, killSignal: 'SIGKILL' },
+      { encoding: 'buffer', timeout: 300000, maxBuffer: 32 * 1024 * 1024 + 1024, killSignal: 'SIGKILL' },
       (error, bytes) => {
         if (error || signal?.aborted || !bytes.length) reject(new Error('FLOW_MUSIC_UNAVAILABLE'))
         else resolve(bytes)
@@ -130,7 +133,7 @@ function invoke(slot: Slot, input?: MusicInput, signal?: AbortSignal): Promise<B
           slot,
           input,
           program: MUSIC_BROWSER,
-          title: 'CJ' + randomUUID().replaceAll('-', ''),
+          title,
         }),
       )
   })
@@ -144,9 +147,25 @@ export async function verifyMusic(slot: Slot) {
   }
 }
 
-export async function generateMusic(slot: Slot, input: MusicInput, signal: AbortSignal) {
-  const bytes = await invoke(slot, input, signal)
-  return stripMusicTags(bytes)
+// Only the exact delivered buffer may register a side chat. No IDs in workflow metadata.
+type Commit = (path: string, sha: string) => Promise<void>
+const commits = new WeakMap<Buffer, Commit>()
+export function musicCommit(bytes: Buffer): Commit | undefined {
+  const fn = commits.get(bytes)
+  commits.delete(bytes)
+  return fn
+}
+
+export async function generateMusic(slot: Slot, input: MusicInput, signal: AbortSignal,
+  delivered?: (receipt: SongReceipt, path: string, sha: string) => Promise<void>) {
+  const request = `CJ${randomUUID().replaceAll('-', '')}`
+  const bytes = await invoke(slot, input, signal, request)
+  const split = bytes.indexOf(10)
+  if (split < 0 || split > 512) throw new Error('FLOW_MUSIC_FORMAT')
+  const audio = stripMusicTags(bytes.subarray(split+1))
+  const receipt = parseSongReceipt(JSON.parse(bytes.toString('utf8',0,split)),request)
+  if (delivered && receipt) commits.set(audio, (path,sha) => delivered(receipt,path,sha))
+  return audio
 }
 
 // Only deliver audio frames, not the service account's artist, cover or project tags.

@@ -30,6 +30,7 @@ import {
 } from './protocol.js'
 import { POOL_VERSION, type FlowServicePool, type Slot } from './servicePool.js'
 import type { FlowFileRecord, FlowStore } from './store.js'
+import { FlowRetention, type SongReceipt } from './retention.js'
 import { validateSanitizedSvg } from './svgSanitize.js'
 
 const SESSION_STALE_MS = 60_000
@@ -95,6 +96,8 @@ export interface FlowJobView {
 }
 
 export interface FlowResultBody {
+  project_seal?: string
+  empty_seal?: string
   job_nonce: string
   ok: boolean
   error_code?: string
@@ -158,6 +161,7 @@ interface PollWaiter {
 }
 
 interface LiveJob {
+  epoch?: number
   pooled: boolean
   slot?: Slot
   id: string
@@ -197,6 +201,7 @@ export function deterministicFlowJobId(executionKey: string): string {
 export class FlowBridgeHub {
   private readonly personalStudio: boolean
   private readonly pool?: FlowServicePool
+  private readonly retention?: FlowRetention
   private readonly store: FlowStore
   private readonly billing: FlowBilling
   private readonly stateRoot: string
@@ -223,6 +228,7 @@ export class FlowBridgeHub {
   constructor(opts: FlowBridgeHubOptions) {
     this.personalStudio = opts.personalStudio === true
     this.pool = this.personalStudio ? opts.servicePool : undefined
+    if (this.pool) this.retention = new FlowRetention(opts.stateRoot)
     this.store = opts.store
     this.billing = opts.billing
     this.stateRoot = opts.stateRoot
@@ -291,7 +297,25 @@ export class FlowBridgeHub {
   poolView() {
     if (!this.pool) return null
     return { worker: this.poolWorkerOnline(), managed: this.pool.managed, allUsers: this.allowedUids === 'all',
-      members: this.pool.list(this.occupiedSlots()), queued: this.queue.length }
+      members: this.pool.list(this.occupiedSlots()).map(m=>({...m,retention:this.retention?.stats(m.slot)})), queued: this.queue.length }
+  }
+
+  // Called at dispatch, then only after the Studio blob and take both commit.
+  musicDelivery(slot:Slot) {
+    const epoch=this.pool?.retentionEpoch(slot)
+    return async (target:SongReceipt,path:string,sha:string)=>{
+      if (!epoch || !this.retention)return
+      await this.retention.register({slot,epoch,target,file:{path,sha}})
+        .catch(()=>this.log.warn('flow_retention_receipt_failed',{slot}))
+    }
+  }
+
+  private async rememberProject(job: LiveJob, project?:string|null, seal?:string, file?:{path:string;sha:string}) {
+    if (!this.retention || !job.slot || !job.epoch || !job.pooled || !project || !seal ||
+        isDirectFlowCliMode(job.spec.mode) || (!file && job.spec.sources.length))return
+    const target={kind:'project' as const,project,seal,count:file?1+job.spec.sources.length:0}
+    await this.retention.register({slot:job.slot,epoch:job.epoch,target,file:file??null})
+      .catch(()=>this.log.warn('flow_retention_receipt_failed',{slot:job.slot}))
   }
 
   ownerFlowState(slot: Slot) {
@@ -518,6 +542,7 @@ export class FlowBridgeHub {
             const slot = sess.bridgeVersion === POOL_VERSION ? this.pool?.pick(this.occupiedSlots()) : undefined
             if (!slot) { i++; continue }
             pending.slot = slot
+            pending.epoch = this.pool?.retentionEpoch(slot)
           } else if (this.usesStudioBrowser(pending.userId) &&
                      !['1.1-studio', POOL_VERSION].includes(sess.bridgeVersion)) {
             i++
@@ -744,6 +769,9 @@ export class FlowBridgeHub {
     const sess = this.sessions.get(sessionId)
     if (sess) sess.lastSeenAt = Date.now()
 
+    const project = body.flow_project_id
+    const seal = body.ok===true ? body.project_seal : undefined
+    const empty = body.ok===false && body.error_code==='FLOW_STUDIO_BROWSER_SETUP' ? body.empty_seal : undefined
     let restore: (() => Promise<void>) | undefined
     if (job.slot) {
       // Never expose service project identifiers or upstream diagnostics to a tenant.
@@ -771,6 +799,7 @@ export class FlowBridgeHub {
       const code = (body.error_code ?? 'FLOW_FAILED').trim() || 'FLOW_FAILED'
       const upstream = body.upstream_error_code?.trim() || null
       await this.terminateJob(job, 'failed', code, upstream)
+      if(empty)await this.rememberProject(job,project,empty)
       if (restore) void restore().catch(() => this.log.warn('flow_busy_recheck_held', { slot: job.slot }))
       return
     }
@@ -907,6 +936,8 @@ export class FlowBridgeHub {
     job.chunks.clear()
     this.notifyWaiters(job)
     this.dispatchQueued()
+    if (records.length===1 && writtenPaths[0] && records[0] && seal)
+      await this.rememberProject(job,project,seal,{path:writtenPaths[0],sha:records[0].sha256})
   }
 
   // ---------------------------------------------------------------------------
@@ -1221,5 +1252,16 @@ export class FlowBridgeHub {
     }
 
     this.dispatchQueued()
+    const pool=this.pool
+    if (pool?.managed && !this.stopped && this.retention && this.poolWorkerOnline()) {
+      void this.retention.tick(r=>{
+        if (this.stopped || this.queue.length || !this.poolWorkerOnline())return 'skip'
+        const row=pool.list(this.occupiedSlots()).find(m=>m.slot===r.slot)
+        if (!row || row.checkedAt!==r.epoch)return 'hold'
+        return row.status!=='active' || row.busy || row.musicBusy ||
+          (r.target.kind==='music' && !row.music) ? 'skip' : 'ready'
+      },r=>pool.claimCleanup(r.slot,r.epoch),now)
+        .catch(()=>this.log.warn('flow_retention_unavailable',{}))
+    }
   }
 }

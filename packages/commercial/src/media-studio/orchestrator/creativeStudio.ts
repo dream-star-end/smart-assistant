@@ -1,3 +1,4 @@
+import { musicCommit } from '../../flow/music.js'
 import { speechParts } from './speech.js'
 import { reserveAudio } from './googleAudio.js'
 import { randomUUID } from 'node:crypto'
@@ -323,6 +324,11 @@ export async function runCreative(deps: ExecuteDeps, task: StudioTask, signal: A
     })
     await finishStudioTask(c, task, { status: 'done' })
   })
+  const commit=out.bytes && musicCommit(out.bytes)
+  if(commit && blob){
+    const saved=await deps.blobs.open(BigInt(uid),blob.sha).catch(()=>null)
+    if(saved)await commit(saved.path,saved.sha)
+  }
 }
 
 export async function failCreative(deps: ExecuteDeps, task: StudioTask) {

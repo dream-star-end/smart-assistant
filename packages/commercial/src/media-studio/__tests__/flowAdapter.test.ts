@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -318,12 +318,15 @@ it('service pool requires verified login; isolates user files and bills once acr
   const bytes = Buffer.from('89504e470d0a1a0a', 'hex')
   const sha256 = sha256Hex(bytes)
   await hub.putChunk(id, first.job_nonce, session, 0, 0, bytes, sha256)
-  await hub.result(id, session, { ok: true, job_nonce: first.job_nonce, flow_project_id: 'hidden',
+  await hub.result(id, session, { ok: true, job_nonce: first.job_nonce, flow_project_id: 'hidden_pool_project', project_seal: sha256,
     flow_media_ids: ['hidden'], files: [{ idx: 0, bytes: bytes.length, sha256, mime: 'image/png', chunks: 1 }] })
   const firstView = await hub.view('2506', id, 0)
   assert.equal(firstView?.status, 'succeeded')
   assert.deepEqual(firstView?.flow_media_ids, [])
   assert.equal(firstView?.flow_project_id, null)
+  const receiptFiles=()=>readdir(join(dir,'pool-retention-v1'))
+  assert.equal((await receiptFiles()).length,1)
+  assert.ok(!JSON.stringify(firstView).includes('hidden_pool_project'))
   assert.ok(await hub.fileFor('2506', id, 0))
   assert.equal(await hub.view('3', id, 0), null)
   assert.equal(await hub.fileFor('247', id, 0), null)
@@ -342,6 +345,7 @@ it('service pool requires verified login; isolates user files and bills once acr
     error_code: 'FLOW_STUDIO_BROWSER_SETUP', upstream_error_code: 'private' })
   const failed = await hub.view('247', checkId, 0)
   assert.equal(failed?.error_code, 'FLOW_POOL_PREFLIGHT')
+  assert.equal((await receiptFiles()).length,1)
   assert.ok(!failed?.upstream_error_code)
   assert.equal(hub.poolView()?.members[0]?.status, 'active')
   assert.equal(hub.bridgeOnline(), true)

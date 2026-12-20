@@ -43,6 +43,15 @@ class StudioTest(unittest.TestCase):
         with self.assertRaisesRegex(bridge.Failure, "OFFLINE"):
             self.run_job()
 
+    def test_only_sealed_empty_pool_preflight_is_reported(self):
+        self.job['pool_slot'] = 2
+        self.a.studio_action = Mock(return_value=dict(code="SETUP", project="project_test", empty_seal="d"*64))
+        result = self.run_job()
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["flow_project_id"], "project_test")
+        self.assertEqual(result["empty_seal"], "d"*64)
+        self.a.studio_action.assert_called_once()
+
     def test_busy_login_consent_over_cap(self):
         for reply, error in [({"code": "LOGIN"}, "LOGIN"), ({"code": "BUSY"}, "BUSY"),
                              ({"code": "CONSENT"}, "EXIT_46"), ({**self.ready, "quote": 11}, "SETUP")]:
