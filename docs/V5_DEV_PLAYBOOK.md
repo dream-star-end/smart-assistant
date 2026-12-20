@@ -223,6 +223,7 @@ find packages/commercial/src -name '*.test.ts' ! -name '*.integ.test.ts' | sort 
 - lint 红线:**不跑 biome --write 全文件 reformat**;只手工修自己引入的违规。
 
 ### 2.5 合并与收尾
+- **商业版发版前**先执行 §4.6 的 `v5-release-queue.sh notes`。把公告与本批发布放在同一张审批单，批准后只追加公告，最终以含公告的受保护合入 SHA 入队，不在生产写锁内等人。
 - 实现完 → Codex 审计到 PASS → **先合受保护 PR**,用 `gh pr view --json mergeCommit`
   记下精确 merge SHA。此时还不要占 unique active。
 - 合入后再走队列:`submit` → `wait`/`acquire` → `pin`,钉的是 **merge SHA**,不是 PR head:
@@ -776,6 +777,35 @@ finalize/abort/recover 等写 lane 的统一硬门；目标 rollback/canary rele
    此后只可退到兼容应用，禁止退回 `0652508cb`。正式版移除一次性入口，保留回退下限。
 
 ### 4.6 发版节奏(2026-07-06 起,P1.5 制度化)
+
+**更新日志是发布准备的一部分，不等同于提交列表。** 以下在发版控制机的受信工作树执行。个人版日常功能 PR 在
+`deploy/v5/changelog-candidates/<稳定英文短名>.json` 放一条面向普通用户的素材，
+例如 `{"tag":"feature","title":"…","description":"…","tip":"…"}`。
+分类为 `feature`、`improvement`、`fix`；可配 `image:{src,alt,caption?}`，
+只引用随版本提供的 `/changelog/` 或 `/tutorials/` 图片。补录时可附 `since`（功能实际合入的完整 SHA）；
+同一提交可有多条素材。已发布短名不可复用。仅个人版、开关未开放或未验证的变化不写进商业素材。
+脚本按提交范围自动列待核对的界面变更，按未消费的素材归类生成图文，不公开内部记录，不从文件名猜产品能力。
+
+1. **准备**：`BASE` 取上次实际稳定版的完整 sourceCommit，`CODE` 取本批代码的完整合入 SHA。
+   省略 `--base` 时用最近一次队列 `finish --result deployed` 做准备参考，首批、回滚后、队列与线上不一致时必须显式校准。
+   `scripts/v5-release-queue.sh notes --base "$BASE" --sha "$CODE" --review` 给内部核对清单；去掉 `--review` 得到拟公开的版本、内容和图片说明。
+   无用户变化不升版、不生成空公告。若有遗漏，在功能 PR 补素材后重取 CODE；不把 Git 标题、内部工单或凭证复制到公告。
+2. **一次确认**：把本批范围、风险、验证及回滚方案写入工作树外的 `PLAN` 文本文件，运行
+   `scripts/v5-release-queue.sh notes --base "$BASE" --sha "$CODE" --request "$PLAN"`。
+   这会新建**一张**包含发布和日志的待批准 OCV5 任务。把完整可读草案展示给用户，按返回编号使用 `present_task_approval`，不要另起公告审批。
+   提交结果不明时先查任务，勿重复创建。审批不代替受保护 PR、生产红线或其他既有强门。
+3. **批准后封版**：在 CODE 干净独立工作树执行
+   `scripts/v5-release-queue.sh notes --base "$BASE" --sha "$CODE" --apply "$TICKET"`。
+   仅该步骤会写入 `changelog.json`。须从本人任务面板取得含 `ticket_approved` 人工事件的 `oc-task ticket get --with-activity` 记录；旧版 CLI、代理人批准、批准后编辑、正文或哈希不符均不能代发。
+   只提交该文件走正常公告审签和受保护 PR。最终合入树相对 CODE 仅可变化该文件，审批后夹带代码或基线变化须重新拟单；不要改写已发布历史。
+4. **发布**：按 §2.5 走队列，`pin` 追加 `--notes-base "$BASE"`。有待发素材而遗漏审批时拒绝普通 pin；
+   紧急修复或明确延期可在 pin 加 `--defer-notes "具体原因"`，原因写队列事件、未消费素材下次仍在。这不能放行任何未确认的正式条目，也不豁免热修授权。
+   带新图须包含前端产物。实际发布会重新比对持锁捕获的前任、队列 SHA、完整公告和本人审批；不以任务状态或 pin 当上线成功。
+5. **验收**：预热、灰度与验证失败均不签发回执。正式 deploy/dist/finalize 成功后核对 stable、活动槽、制品与写锁，在发布目录外原子更新
+   `.changelog-published.json`（仅公告摘要与生效日）。商业版只展示当前制品中已有回执的托管公告，历史条目兼容；个人版可提前查看已审批的条目。
+   对比 `/api/public/changelog` 与 `/api/changelog` 的版本、日期、配图与未读点，再 finish；回退只收缩到旧版，不能新增条目。
+   如果服务已生效而回执失败，不假报公告成功，也不为补公告盲目重发；保留现场、核实实际状态并按正式恢复流程处理。不得手写回执。
+
 全量现网后告别"随改随发"。规则(可按运营数据调整):
 - **常规批次攒窗口发**:非紧急任务先在 task branch 完成审查/CI，进入全局发布 FIFO；
   只有队首 active 任务在窗口内合并 canonical 并完成上线，后续 PR 保持未合并。默认每日

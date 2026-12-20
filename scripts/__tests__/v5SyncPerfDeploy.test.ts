@@ -1036,7 +1036,12 @@ if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" <<<"$body"; else printf '%s\\n' "$bo
       const q = (args: string[]) => spawnSync(path.join(root, 'scripts/v5-release-queue.sh'), args, { cwd: root, encoding: 'utf8', env: qEnv })
       const qid = q(['submit', '--task', 'pf', '--branch', 'feat/x', '--sha', head, '--actor', 't']).stdout.trim()
       assert.equal(q(['acquire', '--id', qid, '--owner', 't']).status, 0)
-      assert.equal(q(['pin', '--id', qid, '--sha', head, '--actor', 't']).status, 0)
+      const pin = q([
+        'pin', '--id', qid, '--sha', head, '--actor', 't',
+        '--defer-notes', '隔离 CI 预检，不发布公告',
+      ])
+      assert.equal(pin.status, 0, pin.stderr)
+      assert.equal(pin.stdout.trim(), head)
 
       // 1) Unsafe stateDir mode=755 -> MUST fail preflight
       chmodSync(stateDir, 0o755)

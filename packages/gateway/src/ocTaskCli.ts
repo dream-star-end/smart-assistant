@@ -40,7 +40,7 @@ ticket   list [--project-id ID] [--status S] [--type T] [--priority P] [--assign
               stdout may be a 64KiB pipe: with --limit >8 use --ndjson (one ticket
               per line, streamed) or redirect to a file, else a single-blob JSON
               can reach the reader cut mid-string.
-         get <idOrIdent>
+         get <idOrIdent> [--with-activity]  # include activity, newest first
          create --project-id ID --type bug|feature|spike|chore --title TITLE
                 [--body MD] [--priority P0-P3] [--severity S] [--labels a,b] [--assignee A]
          update <idOrIdent> --expected-version N [--title T] [--body MD] [--priority P]
@@ -200,6 +200,8 @@ export type TaskCliPlan =
       body?: unknown
       /** ticket get 额外拉评论,动手前必须看返工要求。 */
       extraGets?: string[]
+      /** 可选完整审计流水，不能把查询失败当作没有记录。 */
+      withActivity?: boolean
       /** 逐条流式输出(每行一个 item),避免单块写被 64KiB 管道缓冲截断。 */
       ndjson?: boolean
       /** 省略每条 item 的重字段(body/comments),只留 <field>Bytes 计数。 */
@@ -217,6 +219,7 @@ function request(
     query?: Record<string, string>
     body?: unknown
     extraGets?: string[]
+    withActivity?: boolean
     ndjson?: boolean
     slim?: boolean
   } = {},
@@ -289,9 +292,12 @@ function planTicket(
     }
     case 'get': {
       const id = positional[0]
-      if (!id) return usage('ticket get <idOrIdent>')
+      if (!id || ('with-activity' in flags && flags['with-activity'] !== 'true')) {
+        return usage('ticket get <idOrIdent> [--with-activity]')
+      }
       return request('GET', `/tickets/${encodeSeg(id)}`, {
         extraGets: [`/tickets/${encodeSeg(id)}/comments`],
+        ...(flags['with-activity'] === 'true' ? { withActivity: true } : {}),
       })
     }
     case 'create': {
@@ -782,6 +788,45 @@ function apiErrorText(json: unknown, fallback: string): { error: string; code?: 
   return { error: fallback }
 }
 
+async function reportFailure(result: TaskFetchResult): Promise<number> {
+  const { error, code } = apiErrorText(
+    result.json,
+    result.unreachable ? 'gateway unreachable' : `HTTP ${result.status}`,
+  )
+  await writeJson(wrapError(error, code))
+  writeErr(result.unreachable ? error : `${result.status} ${code ?? ''} ${error}`.trim())
+  return result.unreachable ? TASK_CLI_EXIT.unreachable : exitCodeForHttp(result.status, code)
+}
+
+// /activity 按 created_at 正序分页，不能把第一页当作最新记录。
+async function fetchActivity(
+  endpoint: TaskboardEndpoint,
+  path: string,
+  ticketId: unknown,
+): Promise<TaskFetchResult> {
+  const invalid = { ok: false, status: 502, json: { error: 'invalid ticket activity response' } }
+  if (typeof ticketId !== 'string' || !ticketId) return invalid
+  const limit = 500
+  const rows: unknown[] = []
+  const seen = new Set<string>()
+  for (;;) {
+    const page = await taskboardFetch(endpoint, 'GET', `${path}/activity`, {
+      query: { limit: String(limit), offset: String(rows.length) },
+    })
+    if (!page.ok) return page
+    const items = (page.json as { items?: unknown } | null)?.items
+    if (!Array.isArray(items) || items.length > limit) return invalid
+    for (const item of items) {
+      if (item?.ticketId !== ticketId || typeof item.id !== 'string' || seen.has(item.id)) {
+        return invalid
+      }
+      seen.add(item.id)
+      rows.push(item)
+    }
+    if (items.length < limit) return { ok: true, status: 200, json: rows.reverse() }
+  }
+}
+
 async function execute(plan: Extract<TaskCliPlan, { kind: 'request' }>): Promise<number> {
   const resolved = resolveTaskboardEndpoint()
   if (!resolved.ok) {
@@ -793,28 +838,24 @@ async function execute(plan: Extract<TaskCliPlan, { kind: 'request' }>): Promise
     query: plan.query,
     body: plan.body,
   })
-  if (primary.unreachable) {
-    const msg = apiErrorText(primary.json, 'gateway unreachable').error
-    await writeJson(wrapError(msg))
-    writeErr(msg)
-    return TASK_CLI_EXIT.unreachable
-  }
-  if (!primary.ok) {
-    const { error, code } = apiErrorText(primary.json, `HTTP ${primary.status}`)
-    await writeJson(wrapError(error, code))
-    writeErr(`${primary.status} ${code ?? ''} ${error}`.trim())
-    return exitCodeForHttp(primary.status, code)
-  }
+  if (!primary.ok) return reportFailure(primary)
 
   let payload: unknown = primary.json
   if (plan.extraGets?.length) {
     const extras: Record<string, unknown> = {}
     for (const extra of plan.extraGets) {
       const got = await taskboardFetch(resolved.endpoint, 'GET', extra)
+      if (!got.ok && plan.withActivity) return reportFailure(got)
       if (got.ok) {
         const key = extra.endsWith('/comments') ? 'comments' : extra.split('/').pop() || 'extra'
         extras[key] = got.json
       }
+    }
+    if (plan.withActivity) {
+      const id = (primary.json as { ticket?: { id?: unknown } } | null)?.ticket?.id
+      const activity = await fetchActivity(resolved.endpoint, plan.path, id)
+      if (!activity.ok) return reportFailure(activity)
+      extras.activity = activity.json
     }
     if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
       payload = { ...(payload as Record<string, unknown>), ...extras }

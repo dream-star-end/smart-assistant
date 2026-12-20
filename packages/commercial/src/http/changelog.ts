@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { readFile, stat } from 'node:fs/promises'
+import { readFile, realpath, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -18,6 +18,8 @@ const MAX_CACHE_ENTRIES = 32
 type CachedChangelog = {
   mtimeMs: number
   size: number
+  ino: number
+  receipt?: string
   body: string
   etag: string
 }
@@ -71,7 +73,7 @@ function defaultCandidatePaths(): string[] {
 
 async function resolveReadableChangelog(
   explicitPath: string | undefined,
-): Promise<{ path: string; mtimeMs: number; size: number } | null> {
+): Promise<{ path: string; mtimeMs: number; size: number; ino: number } | null> {
   const candidates =
     typeof explicitPath === 'string' && explicitPath.trim().length > 0
       ? [explicitPath.trim()]
@@ -82,9 +84,10 @@ async function resolveReadableChangelog(
     if (tried.has(candidate)) continue
     tried.add(candidate)
     try {
-      const info = await stat(candidate)
+      const path = await realpath(candidate)
+      const info = await stat(path)
       if (info.isFile()) {
-        return { path: candidate, mtimeMs: info.mtimeMs, size: info.size }
+        return { path, mtimeMs: info.mtimeMs, size: info.size, ino: info.ino }
       }
     } catch {
       // Try next fallback candidate silently
@@ -93,26 +96,67 @@ async function resolveReadableChangelog(
   return null
 }
 
+type SourceRelease = ChangelogRelease & { publication?: { id?: unknown } | null }
+
+// Release directories are immutable. Only the sibling receipt is replaced at
+// successful cutover/rollback. Compare bytes, not a timestamp or file length.
+async function readReceipt(path: string): Promise<string> {
+  return readFile(resolve(dirname(path), '../.changelog-published.json'), 'utf8').catch(() => '')
+}
+
+function publishedReleases(releases: SourceRelease[], receipt: string): ChangelogRelease[] {
+  let dates: Record<string, unknown> = {}
+  try {
+    const data = JSON.parse(receipt)
+    if (data?.schemaVersion === 1 && data.published && typeof data.published === 'object'
+      && !Array.isArray(data.published)) {
+      dates = data.published
+    }
+  } catch {
+    // Missing or invalid receipt: keep legacy releases, never expose a draft.
+  }
+  return releases.flatMap((release) => {
+    if (!release || !Object.hasOwn(release, 'publication')) return [release]
+    const id = release.publication?.id
+    if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) return []
+    const date = dates[id]
+    if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)
+      || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) {
+      return []
+    }
+    return [{ ...release, date }]
+  })
+}
+
 async function loadChangelogPayload(
   explicitPath: string | undefined,
   includePreview: boolean,
-): Promise<{ body: string; etag: string }> {
+  selfhost: boolean,
+): Promise<{ body: string; etag: string; receipt?: string }> {
   const located = await resolveReadableChangelog(explicitPath)
   if (!located) {
     return { body: EMPTY_BODY, etag: EMPTY_ETAG }
   }
 
-  const cacheKey = `${located.path}\0${includePreview ? '1' : '0'}`
+  const cacheKey = `${located.path}\0${includePreview}\0${selfhost}`
   const cached = changelogCache.get(cacheKey)
-  if (cached && cached.mtimeMs === located.mtimeMs && cached.size === located.size) {
-    return { body: cached.body, etag: cached.etag }
+  let receipt: string | undefined
+  if (cached && cached.ino === located.ino && cached.mtimeMs === located.mtimeMs && cached.size === located.size) {
+    if (cached.receipt === undefined) return cached
+    receipt = await readReceipt(located.path)
+    if (cached.receipt === receipt) return cached
   }
 
   try {
     const rawText = await readFile(located.path, 'utf8')
     const parsed = JSON.parse(rawText) as {
       currentVersion?: string
-      releases?: ChangelogRelease[]
+      releases?: SourceRelease[]
+    }
+    if (!selfhost && Array.isArray(parsed?.releases)
+      && parsed.releases.some((r) => r && Object.hasOwn(r, 'publication'))) {
+      receipt ??= await readReceipt(located.path)
+      parsed.releases = publishedReleases(parsed.releases, receipt)
     }
     const filtered = filterChangelogForEdition(parsed, { includePreview })
     const body = JSON.stringify(filtered)
@@ -125,10 +169,12 @@ async function loadChangelogPayload(
     changelogCache.set(cacheKey, {
       mtimeMs: located.mtimeMs,
       size: located.size,
+      ino: located.ino,
+      receipt,
       body,
       etag,
     })
-    return { body, etag }
+    return { body, etag, receipt }
   } catch {
     return { body: EMPTY_BODY, etag: EMPTY_ETAG }
   }
@@ -149,9 +195,11 @@ export async function handleGetPublicChangelog(
     'changelog_include_preview',
     () => (deps.isSelfhostV5 === true ? true : undefined),
   )
-  const { body, etag } = await loadChangelogPayload(deps.changelogPath, includePreview)
+  const { body, etag, receipt } = await loadChangelogPayload(
+    deps.changelogPath, includePreview, deps.isSelfhostV5 === true,
+  )
 
-  res.setHeader('Cache-Control', CACHE_CONTROL_VALUE)
+  res.setHeader('Cache-Control', receipt === undefined ? CACHE_CONTROL_VALUE : 'public, no-cache')
   res.setHeader('ETag', etag)
 
   if (ifNoneMatchMatches(req.headers['if-none-match'], etag)) {

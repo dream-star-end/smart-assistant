@@ -88,8 +88,15 @@ test("INC-20260923-EMPTY-TURN-NO-REPLY: actual Gateway engine terminal and callb
         await page.goto(preview.url);
         // Gate readiness precedes deep-link restoration. Filling the temporary
         // new-session draft lets selection replace it with the target's empty draft.
-        // The sidebar stays mounted on mobile, so wait for selection, not visibility.
-        await page.locator('[data-session-row] button[aria-current="true"][aria-label="库存看板"]').waitFor({state:"attached"});
+        // Empty sessions have no header title. On phones the session list
+        // mounts only when opened; inspect selection without selecting a row.
+        const drawer = width === 390 ? page.getByRole("dialog", { name: "会话导航" }) : null;
+        if (drawer) await page.getByRole("button", { name: /^打开菜单/ }).click();
+        await (drawer ?? page).locator('[data-session-row] button[aria-current="true"][aria-label="库存看板"]').waitFor();
+        if (drawer) {
+          await drawer.getByRole("button", { name: "关闭导航", exact: true }).click();
+          await drawer.waitFor({ state: "hidden" });
+        }
         await page.getByPlaceholder(/对话/).fill("EMPTY_REAL_COMPOSER_REQUEST");
         holdTerminalReads=mode==="empty";
         await page.getByRole("button",{name:"发送",exact:true}).click();
