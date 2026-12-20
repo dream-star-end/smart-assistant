@@ -9,6 +9,17 @@ import { niceTicks } from "./ChartBlock";
 import { formatNumber, specToMarkdown, tableToTsv, uiCodeToMarkdown, uiFencesToMarkdown, withUnit } from "./toMarkdown";
 
 describe("parseUiBlock", () => {
+  it("only recovers the complete local calculator when its own catalog key is echoed", () => {
+    const spec = '{"type":"calculator","inputs":[{"id":"n","label":"次数","value":10}],"outputs":[{"id":"cost","label":"费用","formula":"n*12"}]}';
+    const result = parseUiBlock(" calculator: " + spec, false);
+    expect(result).toEqual({ ok: true, complete: true, value: JSON.parse(spec) });
+    expect(result.ok && validateSpec(result.value, false).ok).toBe(true);
+    for (const block of ["calculator:" + spec.slice(0, -1), "calculator:" + spec + "{}",
+      'calculator:{"type":"system_proposal"}', 'calculator:{"type":"next"}', "table:" + spec, "text calculator:" + spec]) {
+      for (const live of [false, true]) expect(parseUiBlock(block, live).ok).toBe(false);
+    }
+  });
+
   it("parses a complete object and ignores trailing prose after it", () => {
     const r = parseUiBlock('{"type":"callout","body":"x"}\n多余的说明', false);
     expect(r).toEqual({ ok: true, value: { type: "callout", body: "x" }, complete: true });

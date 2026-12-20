@@ -232,6 +232,13 @@ export function parseUiBlock(code: string, allowPartial: boolean): ParseResult {
   if (!code.trim()) return { ok: false, reason: "empty" };
   if (new TextEncoder().encode(code).length > IUI_MAX_BLOCK_BYTES) return { ok: false, reason: "too_large" };
   const first = code.search(/\S/);
+  // OCV5-1469: one model copied the calculator catalog prefix into a ui fence.
+  // Match only that literal prefix + one complete object of the same local
+  // type. No partial repair, generic prefix stripping or privileged card path.
+  if (code.startsWith("calculator:", first)) {
+    const value = tryParseObject(code.slice(first + "calculator:".length));
+    if (value?.type === "calculator") return { ok: true, value, complete: true };
+  }
   if (code[first] !== "{") return { ok: false, reason: "not_object" };
 
   const result = parseSource(code, allowPartial);

@@ -1,6 +1,9 @@
 import { createContext, Fragment, useContext, useState, type CSSProperties, type ReactNode } from "react";
 import { createLibrary, defineComponent, reactive, useStateField } from "@openuidev/react-lang";
+import { defineFunction } from "@openuidev/lang-core";
 import { z } from "zod";
+import { Diagram } from "./Diagram";
+import { localMath } from "./localMath";
 import { Switch } from "../../ui/Switch";
 import { Bars, Meter, Metric, Trend, UnitGrid } from "./Visuals";
 import { Breakdown } from "./Breakdown";
@@ -151,7 +154,26 @@ function check(name: "Toggle" | "Checkbox") {
 
 export const library = createLibrary({
   root: "Col",
+  functions: Object.entries(localMath).map(([name, compute]) => defineFunction({
+    name, description: "Local scalar math", params: z.object({ value: z.number() }),
+    fn: ({ value }) => Number.isFinite(value) ? compute(value) : Number.NaN,
+  })),
   components: [
+    defineComponent({
+      name: "Experiment", description: "Inputs and results alongside a visual",
+      props: z.object({ controls: items, views: items }),
+      component: ({ props, renderNode }) => (
+        <div className="grid min-w-0 grid-cols-1 items-start gap-4 @[560px]:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+          <div className={column}><Children items={props.controls} render={renderNode} /></div>
+          <div className={column}><Children items={props.views} render={renderNode} /></div>
+        </div>
+      ),
+    }),
+    defineComponent({
+      name: "Diagram", description: "Bound vector diagram",
+      props: z.object({ title: label, marks: z.array(z.unknown()).max(24), note: label.optional() }),
+      component: ({ props }) => <Diagram {...props} />,
+    }),
     layout("Col", column),
     layout("Row", "flex flex-wrap items-stretch gap-2 [&>*]:min-w-0 [&>*]:flex-1 [&>*]:basis-28"),
     layout("Card", column + " rounded-xl border border-border p-3"),
