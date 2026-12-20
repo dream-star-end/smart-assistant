@@ -492,7 +492,7 @@ function parseCodexWindowMinutes(raw: string | null): number | null {
   const trimmed = raw.trim()
   if (!/^\d+$/.test(trimmed)) return null
   const n = Number.parseInt(trimmed, 10)
-  return Number.isFinite(n) && n > 0 ? n : null
+  return Number.isFinite(n) && n >= 0 ? n : null
 }
 
 function pickLaterDate(a: Date | null, b: Date | null): Date | null {
@@ -503,19 +503,40 @@ function pickLaterDate(a: Date | null, b: Date | null): Date | null {
 
 export function parseCodexQuotaHeaders(headers: Headers, now: Date = new Date()): ParsedCodexQuotaHeaders {
   const nowMs = now.getTime()
-  const primaryUsed = parseCodexPercentHeader(headers.get('x-codex-primary-used-percent'))
-  const primaryReset =
-    parseResetAt(headers.get('x-codex-primary-reset-at'))
-    ?? parseCodexResetAfterSeconds(headers.get('x-codex-primary-reset-after-seconds'), now)
+  // OpenAI sends window-minutes=0 / used-percent=0 / reset-at="" / reset-after-seconds=0
+  // as an absent-window sentinel on 7d-only plans (e.g. pro / prolite).
   const primaryMins = parseCodexWindowMinutes(headers.get('x-codex-primary-window-minutes'))
-  const primaryBucket: '5h' | '7d' = primaryMins === 10080 ? '7d' : '5h'
+  const primaryDisabled = primaryMins === 0
+  const primaryUsed = primaryDisabled ? null : parseCodexPercentHeader(headers.get('x-codex-primary-used-percent'))
+  const primaryReset = primaryDisabled
+    ? null
+    : (parseResetAt(headers.get('x-codex-primary-reset-at'))
+      ?? parseCodexResetAfterSeconds(headers.get('x-codex-primary-reset-after-seconds'), now))
 
-  const secondaryUsed = parseCodexPercentHeader(headers.get('x-codex-secondary-used-percent'))
-  const secondaryReset =
-    parseResetAt(headers.get('x-codex-secondary-reset-at'))
-    ?? parseCodexResetAfterSeconds(headers.get('x-codex-secondary-reset-after-seconds'), now)
   const secondaryMins = parseCodexWindowMinutes(headers.get('x-codex-secondary-window-minutes'))
-  const secondaryBucket: '5h' | '7d' = secondaryMins === 300 ? '5h' : '7d'
+  const secondaryDisabled = secondaryMins === 0
+  const secondaryUsed = secondaryDisabled ? null : parseCodexPercentHeader(headers.get('x-codex-secondary-used-percent'))
+  const secondaryReset = secondaryDisabled
+    ? null
+    : (parseResetAt(headers.get('x-codex-secondary-reset-at'))
+      ?? parseCodexResetAfterSeconds(headers.get('x-codex-secondary-reset-after-seconds'), now))
+
+  const primaryBucket: '5h' | '7d' | null =
+    primaryMins === 10080
+      ? '7d'
+      : primaryMins === 300
+        ? '5h'
+        : primaryMins === null && secondaryMins !== 300
+          ? '5h'
+          : null
+  const secondaryBucket: '5h' | '7d' | null =
+    secondaryMins === 300
+      ? '5h'
+      : secondaryMins === 10080
+        ? '7d'
+        : secondaryMins === null && !primaryDisabled && primaryBucket !== '7d'
+          ? '7d'
+          : null
 
   const snap: {
     util5h?: number
@@ -534,8 +555,8 @@ export function parseCodexQuotaHeaders(headers: Headers, now: Date = new Date())
       else snap.reset7d = iso
     }
   }
-  assignBucket(primaryBucket, primaryUsed, primaryReset)
-  assignBucket(secondaryBucket, secondaryUsed, secondaryReset)
+  if (primaryBucket !== null) assignBucket(primaryBucket, primaryUsed, primaryReset)
+  if (secondaryBucket !== null) assignBucket(secondaryBucket, secondaryUsed, secondaryReset)
 
   const primaryFutureReset = primaryReset !== null && primaryReset.getTime() > nowMs ? primaryReset : null
   const secondaryFutureReset = secondaryReset !== null && secondaryReset.getTime() > nowMs ? secondaryReset : null
