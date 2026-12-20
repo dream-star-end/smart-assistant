@@ -175,7 +175,8 @@ async function studioBrowser(page, j) {
     }
     if (!verify && !model.test(await family.innerText({ timeout: 2500 }))) {
       await click(family)
-      await click(page.getByRole('menuitem', { name: model }))
+      const choices = page.getByRole('menuitem', { name: model })
+      await click(j.model === 'veo-lite' ? choices.filter({ hasNotText: /Lower Priority|低优先级/i }) : choices)
     }
     check(model.test(await family.innerText({ timeout: 2500 })))
     if (video) {
@@ -344,6 +345,11 @@ async function studioBrowser(page, j) {
         page.waitForEvent('download', { timeout: 18000 }), click(original),
       ])
       await file.saveAs(j.dest)
+      // A missing proof must never invalidate a downloaded, paid result.
+      if (j.slot != null && typeof flowProjectSeal === 'function' && project() === id) {
+        const seal = await page.evaluate(flowProjectSeal, 1 + j.inputs.length).catch(() => null)
+        if (seal && project() === id) return { code: 'OK', seal }
+      }
       return { code: 'OK' }
     }
     if (j.step === 'prepare_wait_upload') {
@@ -432,6 +438,11 @@ async function studioBrowser(page, j) {
     await generate.click({ timeout: 4000 })
     return { code: 'SENT', before }
   } catch {
+    if (j.slot != null && j.step === 'prepare' && !j.inputs.length && project() === j.project &&
+        typeof flowProjectSeal === 'function') {
+      const empty = await page.evaluate(flowProjectSeal, 0).catch(() => null)
+      if (empty && project() === j.project) return { code: 'SETUP', project: j.project, empty_seal: empty }
+    }
     return submitted ? error('UNCERTAIN') : missingEditor()
   }
 }

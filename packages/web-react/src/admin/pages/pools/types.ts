@@ -95,6 +95,7 @@ export interface FlowPoolView {
     busy: boolean;
     music?: boolean;
     musicBusy?: boolean;
+    retention?: { pending: number; cleaned: number; review: number };
     checkedAt: number | null;
   }>;
 }

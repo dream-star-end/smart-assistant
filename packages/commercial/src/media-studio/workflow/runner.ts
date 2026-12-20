@@ -1,3 +1,4 @@
+import { musicCommit } from '../../flow/music.js'
 // OCV5-1378 Media Studio DAG workflow execution engine: wave-based scheduler,
 // node executors across image/video/tts/music/sfx/upscale/stt/qa/compare/compose,
 // and failure cascade cancellation.
@@ -173,6 +174,7 @@ interface TakeMetaRow {
 }
 
 interface NodeExecutionOutcome {
+  afterCommit?: () => Promise<void>
   activeTakeId: string | null
   outputData: Record<string, unknown>
   takeId?: string
@@ -1068,6 +1070,7 @@ async function runCreativeNode(
     source: out.bytes,
     ref: { kind: 'take', id: takeId },
   })
+  const commit=musicCommit(out.bytes)
   const durationMs =
     out.durationMs ??
     (input.mediaKind === 'audio' ? (audioDurationMs(out.mime, out.bytes) ?? undefined) : undefined)
@@ -1077,6 +1080,10 @@ async function runCreativeNode(
     blobSha: stored.sha,
     costCredits: 0n,
     model: input.job.kind,
+    afterCommit:commit ? async ()=>{
+      const saved=await deps.blobs.open(input.userId,stored.sha).catch(()=>null)
+      if(saved)await commit(saved.path,saved.sha)
+    } : undefined,
     takeMeta: {
       workflowNodeId: input.node.id,
       runId: input.runId,
@@ -2155,6 +2162,7 @@ export async function executeWorkflowNodeTask(
 
     await finishStudioTask(c, task, { status: 'done' })
   })
+  await outcome.afterCommit?.()
 }
 
 /**

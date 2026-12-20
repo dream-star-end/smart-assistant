@@ -124,7 +124,7 @@ def studio_programs(server):
     if server != "http://127.0.0.1:18790":
         raise Failure("studio browser requires the personal local master")
     here = Path(__file__).resolve().parent
-    return (here.joinpath("studio_runner.py").read_text(), here.joinpath("studio_browser.js").read_text())
+    return (here.joinpath("studio_runner.py").read_text(), here.joinpath("project_seal.js").read_text() + "\n" + here.joinpath("studio_browser.js").read_text())
 
 
 class Client:
@@ -517,6 +517,10 @@ class Assignment:
         try:
             ready = self.studio_action(params, sources, output)
             code = ready.get("code")
+            if code == "SETUP" and slot and not inputs and ready.get("empty_seal"):
+                # Only a confirmed, untouched, pre-submit project is eligible.
+                return dict(ok=False, error_code="FLOW_STUDIO_BROWSER_SETUP",
+                            flow_project_id=ready["project"], empty_seal=ready["empty_seal"])
             if code == "CONSENT":
                 raise Failure("FLOW_CLI_EXIT_46")
             if code in ("BUSY", "LOGIN", "SETUP"):
@@ -545,7 +549,8 @@ class Assignment:
                 result = self.studio_action(params, [], output)
                 if result.get("code") == "OK":
                     return dict(ok=True, files=[self.upload(0, output, j["kind"])],
-                                flow_credits=quote, flow_media_ids=[], flow_project_id=project)
+                                flow_credits=quote, flow_media_ids=[], flow_project_id=project,
+                                **({"project_seal": result["seal"]} if slot and result.get("seal") else {}))
                 if result.get("code") != "WAIT":
                     raise ValueError()
         except (Failure, KeyError, TypeError, ValueError) + IO_ERRORS as exc:

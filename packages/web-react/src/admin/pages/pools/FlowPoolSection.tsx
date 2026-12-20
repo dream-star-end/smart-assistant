@@ -94,6 +94,11 @@ export function FlowPoolSection({ view, refresh }: { view: FlowPoolView; refresh
         <div key={m.slot} className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
           <div>
             <span className="text-sm font-medium text-fg">服务账号 {m.slot} · {labels[m.status]}{m.busy ? " · 使用中" : ""}</span>
+            {m.retention && (
+              <p className="text-meta text-muted" title="仅限新任务。交付满 24 小时后清理上游项目或侧聊，保留歌曲；确认未提交的空项目保留 72 小时。归属不明或内容变化时不删。已清理和待核查记录保留 30 天。">
+                自动清理 · 待处理 {m.retention.pending} · 已清理 {m.retention.cleaned} · 待核查 {m.retention.review}
+              </p>
+            )}
             {m.checkedAt && <p className="text-meta text-muted">上次验证 {new Date(m.checkedAt).toLocaleString()}</p>}
           </div>
           <div className="flex flex-wrap items-center gap-2">

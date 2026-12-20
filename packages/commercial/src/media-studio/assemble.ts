@@ -174,7 +174,7 @@ export async function createStudioFromConfig(
         {
           ready: () => hub.musicReady(),
           music: (uid, input, signal) =>
-            hub.withMusic(uid, (slot) => generateMusic(slot, input, signal)),
+            hub.withMusic(uid, (slot) => generateMusic(slot, input, signal, hub.musicDelivery(slot))),
         },
       )
     : undefined
