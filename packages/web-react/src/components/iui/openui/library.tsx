@@ -2,7 +2,9 @@ import { createContext, Fragment, useContext, useState, type CSSProperties, type
 import { createLibrary, defineComponent, reactive, useStateField } from "@openuidev/react-lang";
 import { z } from "zod";
 import { Switch } from "../../ui/Switch";
-import { Bars, Meter, Metric, Trend } from "./Visuals";
+import { Bars, Meter, Metric, Trend, UnitGrid } from "./Visuals";
+import { Breakdown } from "./Breakdown";
+import { compareTrend, walkthrough } from "./Explorers";
 
 // Only host-owned controls. No HTML, model-supplied attributes, URLs, scripts or tool bridge.
 export const ResetContext = createContext<() => void>(() => {});
@@ -14,6 +16,7 @@ const items = z.array(z.unknown()).max(64);
 // OpenUI tags object schemas by identity. Each component needs its own clone, even
 // when two controls deliberately expose the same positional signature.
 const series = z.object({ title: label, labels: z.array(label), values: z.array(z.number()), unit });
+const progress = z.object({ label, value: z.number(), max: z.number(), unit });
 const range = z.object({
   value: reactive(z.number()), label, min: z.number(), max: z.number(), step: z.number().optional(), unit,
 });
@@ -21,7 +24,7 @@ const choice = z.object({ value: reactive(z.string()), label, options: z.array(l
 
 const line = "flex min-w-0 items-center justify-between gap-3";
 const input = "min-w-0 rounded-md border border-border bg-surface px-2.5 py-1.5 text-fg focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11 max-md:text-base";
-const column = "grid grid-cols-1 content-start gap-3.5";
+const column = "grid grid-cols-1 content-start gap-4";
 
 // The SDK omits unresolved references, then keys arrays by current index. Key
 // each child before handing it to the SDK so insertions don't steal a draft,
@@ -150,12 +153,12 @@ export const library = createLibrary({
   root: "Col",
   components: [
     layout("Col", column),
-    layout("Row", "flex flex-wrap items-center gap-3 [&>*]:min-w-0 [&>*]:flex-1 [&>*]:basis-28"),
-    layout("Card", column + " rounded-lg bg-fg/[0.03] p-3"),
+    layout("Row", "flex flex-wrap items-stretch gap-2 [&>*]:min-w-0 [&>*]:flex-1 [&>*]:basis-28"),
+    layout("Card", column + " rounded-xl border border-border p-3"),
     defineComponent({
       name: "Grid", description: "Responsive grid", props: z.object({ items, columns: z.number().optional() }),
       component: ({ props, renderNode }) => (
-        <div className={column + (props.columns === 3 ? " @[430px]:grid-cols-3" : " @[430px]:grid-cols-2")}>
+        <div className={column + (props.columns === 3 ? " @[460px]:grid-cols-3" : " @[380px]:grid-cols-2")}>
           <Children items={props.items} render={renderNode} />
         </div>
       ),
@@ -168,11 +171,17 @@ export const library = createLibrary({
       component: ({ props }) => <Metric {...props} />,
     }),
     defineComponent({
-      name: "Meter", description: "Progress", props: z.object({ label, value: z.number(), max: z.number(), unit }),
+      name: "Meter", description: "Progress", props: progress.clone(),
       component: ({ props }) => <Meter {...props} />,
+    }),
+    defineComponent({
+      name: "UnitGrid", description: "Count discrete units", props: progress.clone(),
+      component: ({ props }) => <UnitGrid {...props} />,
     }),
     defineComponent({ name: "Trend", description: "Line", props: series.clone(), component: ({ props }) => <Trend {...props} /> }),
     defineComponent({ name: "Bars", description: "Bars", props: series.clone(), component: ({ props }) => <Bars {...props} /> }),
+    defineComponent({ name: "Breakdown", description: "Selectable parts of a whole", props: series.clone(), component: ({ props }) => <Breakdown {...props} /> }),
+    walkthrough, compareTrend,
     numeric("Slider"), numeric("NumberInput"), select("Select"), select("Segments"), check("Toggle"), check("Checkbox"),
     defineComponent({
       name: "ResetButton", description: "Restore this block", props: z.object({ label }),
