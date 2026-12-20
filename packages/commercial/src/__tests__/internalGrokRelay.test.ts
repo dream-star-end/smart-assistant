@@ -452,11 +452,13 @@ describe('grok relay account health feedback', () => {
     await recorder(53n, 200)
     await recorder(53n, 400)
     await recorder(53n, 429)
+    await recorder(53n, 429, true)
     await recorder(53n, 402)
     await recorder(53n, 403)
     assert.deepEqual(calls, [
       'ok:53',
       'outcome:53:rate_limited:grok_http_429',
+      'outcome:53:quota_exhausted:grok_http_429',
       'outcome:53:quota_exhausted:grok_http_402',
       'fail:53:grok_http_403',
     ])
@@ -553,5 +555,103 @@ describe('internal Grok relay model allowlist', () => {
     assert.equal(result.status, 404)
     assert.equal(result.captured.calls, 0)
     assert.match(result.body, /grok route expired/)
+  })
+})
+
+describe('Grok quota handoff', () => {
+  const quota = '{"error":{"code":"quota_exhausted"}}'
+  const chat = JSON.stringify({ messages: [
+    { role: 'user', content: 'do it' },
+    { role: 'assistant', tool_calls: [{ id: 'x', type: 'function', function: { name: 'run', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'x', content: 'done' },
+  ] })
+
+  async function run(opts: {
+    body?: string; code?: number; refusal?: string; path?: string
+    secondQuota?: boolean; exhausted?: boolean; revoked?: boolean; expired?: boolean
+  } = {}) {
+    const events: string[] = []
+    const tokens: Buffer[] = []
+    let billed = true
+    let route = { accountId: 11n, modelId: 'grok-build-fast', kind: 'delegate' as const, slotId: 's' }
+    const handler = makeGrokRelayHandler({
+      identityRepo: repo(),
+      scheduler: {} as never,
+      resolveContext: async () => opts.expired && route.accountId === 22n ? null : route,
+      hasDelegateBilling: async () => billed,
+      handoffRoute: async ({ current }) => {
+        events.push('move:' + current.accountId)
+        if (opts.exhausted) return null
+        route = { ...route, accountId: 22n, slotId: 'hop:11:s' }
+        if (opts.revoked) billed = false
+        return route
+      },
+      resolveDispatcher: async id => ({ dispatcher: { id } as never }),
+      freshToken: async id => {
+        const token = Buffer.from('fixture-' + id)
+        tokens.push(token)
+        return token
+      },
+      recordStatus: async (id, status) => { events.push('status:' + id + ':' + status) },
+      requestFn: (async (_url: unknown, init: { headers: Record<string, string>; dispatcher: { id: bigint }; body: unknown }) => {
+        const id = init.dispatcher.id
+        events.push('fetch:' + id)
+        assert.equal(init.headers.authorization, 'Bearer fixture-' + id)
+        assert.equal(init.headers['x-grok-model-override'], 'grok-build-fast')
+        const bytes = Buffer.isBuffer(init.body) ? init.body.toString() : await bodyText(init.body)
+        assert.equal(bytes, opts.body ?? chat)
+        if (id === 11n) return {
+          statusCode: opts.code ?? 429, headers: { 'x-only-a': 'yes', 'content-type': 'application/json' },
+          body: Readable.from([opts.refusal ?? quota]),
+        }
+        return {
+          statusCode: opts.secondQuota ? 429 : 200,
+          headers: { 'x-only-b': 'yes' }, body: Readable.from([opts.secondQuota ? quota : 'ok']),
+        }
+      }) as never,
+    })
+    const server = createServer((req, res) => { void handler(req, res, CTX) })
+    const port = await listen(server)
+    try {
+      const path = opts.path ?? 'chat/completions'
+      const response = await fetch(`http://127.0.0.1:${port}${GROK_RELAY_PREFIX}/route/${ROUTE_TOKEN}/v1/${path}`, {
+        method: 'POST', headers: { authorization: 'Bearer ' + CONTAINER_TOKEN, 'content-type': 'application/json' },
+        body: opts.body ?? chat,
+      })
+      const result = await response.text()
+      assert.ok(tokens.every(t => t.every(b => b === 0)))
+      return { events, result, status: response.status, headers: response.headers }
+    } finally { await close(server) }
+  }
+
+  test('only the rejected request moves; B auth, model, egress and result are consistent', async () => {
+    for (const opts of [{}, { code: 402, path: 'responses', body: '{"input":"hi"}' }]) {
+      const r = await run(opts)
+      assert.equal(r.result, 'ok')
+      assert.equal(r.status, 200)
+      assert.equal(r.headers.get('x-only-a'), null)
+      assert.equal(r.headers.get('x-only-b'), 'yes')
+      assert.deepEqual(r.events, ['fetch:11', 'status:11:' + (opts.code ?? 429), 'move:11', 'fetch:22', 'status:22:200'])
+    }
+    const r = await run({secondQuota: true})
+    assert.equal(r.status, 429)
+    assert.equal(r.headers.get('x-only-b'), 'yes')
+    assert.deepEqual(r.events, ['fetch:11','status:11:429','move:11','fetch:22','status:22:429'])
+  })
+
+  test('pass through unsafe, ambiguous, unauthorized and exhausted cases without a second dispatch', async () => {
+    for (const opts of [
+      { refusal: '{"error":{"code":"rate_limit_exceeded"}}' }, {code: 401}, {code: 500},
+      { body: '{"previous_response_id":"a","input":"hi"}', path: 'responses' },
+      { body: '{"messages":[{"role":"tool","tool_call_id":"orphan","content":"done"}]}' },
+      { path: 'images/generations' }, { exhausted: true }, { revoked: true }, { expired: true },
+    ]) {
+      const r = await run(opts)
+      assert.equal(r.status, opts.code ?? 429)
+      assert.equal(r.result, opts.refusal ?? quota)
+      assert.equal(r.headers.get('x-only-a'), 'yes')
+      assert.deepEqual(r.events.filter(e => e.startsWith('fetch:')), ['fetch:11'])
+      assert.equal(r.events.filter(e => e.startsWith('status:')).length, 1)
+    }
   })
 })

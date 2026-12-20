@@ -17,7 +17,7 @@ import { listBoxProfiles, writeBoxProfileHealth, type BoxProfileRow } from "./bo
 import { BoxProfileHealth } from "./boxProfileHealth.js";
 import { BOX_PROFILE_GUARD_REFUSED, makeBoxProfileGuard } from "./boxProfileDiscovery.js";
 import { scopeBoxExecToProfile } from "./boxProfileExec.js";
-import { boxLoginCandidates } from "./boxLoginCandidates.js";
+import { boxLoginCandidates, boxQuotaWindowFull } from "./boxLoginCandidates.js";
 import { BOX_PROFILE_POLICY, pickBoxProfile, type BoxProfileCandidate,
   type BoxProfilePolicy } from "./boxProfileScheduler.js";
 import { affinitySettings, resolveAffinity } from "../../account-pool/policy/affinity.js";
@@ -73,6 +73,12 @@ export class BoxEgressNotConfiguredError extends BoxAccountResolverError {
  * shared one). Raised before any lease or admission, so the caller can pick another login. */
 class BoxProfileUnsafeError extends BoxAccountResolverError {
   constructor(readonly key: string) { super("BOX_PROFILE_UNSAFE"); }
+}
+
+/** A different run filled a login during Box resolution. At this point the
+ * caller has not received a target, leased a session or dispatched the CLI. */
+class BoxPrelaunchQuotaChanged extends BoxAccountResolverError {
+  constructor(readonly alternatives: ReadonlyMap<string, string>) { super("BOX_ACCOUNT_UNAVAILABLE", "quota_changed"); }
 }
 
 type FetchFn = (url: string, init: RequestInit, dispatcher: Dispatcher | undefined) => Promise<Response>;
@@ -283,8 +289,8 @@ export class BoxAccountResolver {
 
   private async chooseLogin(rows: AccountRow[], args: { uid: bigint; requestId: string;
     upstreamModel: string; loginScope?: BoxLoginScope; stickyKey?: string }, nowMs: number,
-    skip: ReadonlySet<string>):
-    Promise<{ accountId: bigint; profile: string } | "legacy" | null> {
+    skip: ReadonlySet<string>, alternatives?: ReadonlyMap<string, string>):
+    Promise<{ accountId: bigint; profile: string; spares: ReadonlyMap<string, string> } | "legacy" | null> {
     const profiles = this.deps.profiles!;
     const selectable = cursorSelectableAccounts({ accounts: rows, model: args.upstreamModel,
       now: new Date(nowMs), cooled: new Set() });
@@ -293,7 +299,9 @@ export class BoxAccountResolver {
     const idsKey = ids.map(String).sort().join(",");
     const cacheMs = profiles.cacheMs ?? 5_000;
     const scope: BoxLoginScope = args.loginScope ?? "default";
-    const cached = this.profileCache.get(scope);
+    // A second selection needs a fresh authorization read. Never fall back
+    // to stale rows or the implicit legacy login after a quota handoff.
+    const cached = alternatives ? undefined : this.profileCache.get(scope);
     let stored: BoxProfileRow[];
     if (cached && cached.ids === idsKey && nowMs - cached.atMs < cacheMs) {
       stored = cached.rows;
@@ -311,11 +319,25 @@ export class BoxAccountResolver {
         } else throw new BoxAccountResolverError("BOX_PROFILE_STORE_UNAVAILABLE");
       }
     }
-    if (stored.length === 0) return "legacy";
+    if (stored.length === 0) return alternatives ? null : "legacy";
+    // Logins are named directories, not identities. A renamed alias of the
+    // exhausted Claude account is not a spare; a replaced login is not the
+    // same candidate that was approved by the first read.
+    const fingerprints = new Map(stored.map((r) => [boxProfileKey(r.accountId, r.profile), r.accountFingerprint]));
     const candidates: BoxProfileCandidate[] = [];
     for (const { row, weight } of selectable) {
-      candidates.push(...boxLoginCandidates({ accountId: row.id, weight,
-        own: stored.filter((item) => item.accountId === row.id), health: profiles.health, skip, nowMs }));
+      const own = stored.filter((item) => item.accountId === row.id);
+      if (alternatives && !own.length) continue;
+      const logins = boxLoginCandidates({ accountId: row.id, weight, own, health: profiles.health, skip, nowMs });
+      for (const c of logins) {
+        if (alternatives) {
+          const key = boxProfileKey(c.accountId, c.profile);
+          const permitted = alternatives.get(key);
+          if (!permitted || permitted !== fingerprints.get(key) || c.cooldownActive ||
+              (c.utilization !== null && c.utilization >= 1)) continue;
+        }
+        candidates.push(c);
+      }
     }
     for (const candidate of candidates) {
       candidate.boxLoad = candidates.filter((other) => other.accountId === candidate.accountId)
@@ -343,7 +365,17 @@ export class BoxAccountResolver {
     log.info("box_login_picked", { accountId: pick.candidate.accountId.toString(),
       profile: pick.candidate.profile, reason: pick.reason, candidates: candidates.length,
       ...(moved ? { movedFrom: moved } : {}) });
-    return { accountId: pick.candidate.accountId, profile: pick.candidate.profile };
+    const spares = new Map<string, string>();
+    const selected = fingerprints.get(boxProfileKey(pick.candidate.accountId, pick.candidate.profile));
+    if (selected && !alternatives) {
+      for (const c of candidates) {
+        if (c.cooldownActive || (c.utilization !== null && c.utilization >= 1)) continue;
+        const key = boxProfileKey(c.accountId, c.profile);
+        const id = fingerprints.get(key);
+        if (id && id !== selected) spares.set(key, id);
+      }
+    }
+    return { accountId: pick.candidate.accountId, profile: pick.candidate.profile, spares };
   }
 
   /** Live check, on the Box and immediately before the target is handed out, that a non-default
@@ -399,9 +431,15 @@ export class BoxAccountResolver {
     /** The chat this launch belongs to (its CLI session id): it stays on the login it last ran on. */
     stickyKey?: string }): Promise<BoxResolvedTarget> {
     const refused = new Set<string>();
+    let alternatives: ReadonlyMap<string, string> | undefined;
     for (let attempt = 0; ; attempt++) {
-      try { return await this.resolveOnce(args, refused); }
+      try { return await this.resolveOnce(args, refused, alternatives); }
       catch (error) {
+        if (error instanceof BoxPrelaunchQuotaChanged && !alternatives) {
+          alternatives = error.alternatives;
+          log.info("box_prelaunch_quota_handoff", { candidates: alternatives.size });
+          continue;
+        }
         if (!(error instanceof BoxProfileUnsafeError)) throw error;
         // The guard refused this login: bench it and let the scheduler pick another.
         this.deps.profiles?.health.observe(error.key, { kind: "profile_unsafe" });
@@ -429,7 +467,8 @@ export class BoxAccountResolver {
      * its spool): no login is scheduled, so an unrelated login's health or selection cannot block it
      * and nothing is logged as a pick; a CLI launch through it is refused (OCV5-390). */
     noLaunch?: boolean;
-    loginScope?: BoxLoginScope; stickyKey?: string }, refused: ReadonlySet<string>): Promise<BoxResolvedTarget> {
+    loginScope?: BoxLoginScope; stickyKey?: string }, refused: ReadonlySet<string>,
+    alternatives?: ReadonlyMap<string, string>): Promise<BoxResolvedTarget> {
     if (args.signal.aborted) throw new BoxAccountResolverError("BOX_RESOLVE_ABORTED");
     const now = this.deps.now ?? Date.now;
     const scopedRows = (await this.deps.list()).filter((row) =>
@@ -443,7 +482,7 @@ export class BoxAccountResolver {
       || args.noLaunch === true
       || (args.requiredAccountId !== undefined && args.allowWakeIfHibernated !== true);
     const choice = this.deps.profiles && !inspectOnly
-      ? await this.chooseLogin(rows, args, now(), refused) : "legacy";
+      ? await this.chooseLogin(rows, args, now(), refused, alternatives) : "legacy";
     if (choice === null) throw new BoxAccountResolverError("BOX_ACCOUNT_UNAVAILABLE");
     if (choice === "legacy") {
       const picked = selectCursorAccount({ accounts: rows, model: args.upstreamModel,
@@ -596,6 +635,13 @@ export class BoxAccountResolver {
       const transport = new BoxExecTransport(descriptor, fetchImpl, assertCurrent, { refreshTarget });
       if (this.deps.profiles && !inspectOnly && profile !== BOX_DEFAULT_PROFILE) {
         await this.guardLogin(transport, accountId, profile, args.signal);
+      }
+      // Last safe boundary: after acquiring/guarding the descriptor, but before
+      // journal admission. The post-launch stream is never a retry authority.
+      if (choice !== "legacy" && args.allowWakeIfHibernated === true &&
+          (alternatives || choice.spares.size) && !args.signal.aborted &&
+          boxQuotaWindowFull(this.deps.profiles?.health.get(boxProfileKey(accountId, profile)), undefined, now())) {
+        throw new BoxPrelaunchQuotaChanged(choice.spares);
       }
       const scoped = this.deps.profiles
         ? scopeBoxExecToProfile(transport, { key: boxProfileKey(accountId, profile), profile,

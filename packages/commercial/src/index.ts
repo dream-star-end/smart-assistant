@@ -249,7 +249,7 @@ export async function registerCommercial(
         const healthTracker = bootCtx.healthTracker!;
         const scheduler = bootCtx.scheduler!;
         return makeGrokRelayHandler({
-          identityRepo,
+          identityRepo, scheduler,
           logger: rootLogger.child({ subsys: "grokRelay" }),
           recordStatus: makeGrokRelayHealthRecorder({ health: healthTracker }),
           renewSlot: (accountId, slotId) => {

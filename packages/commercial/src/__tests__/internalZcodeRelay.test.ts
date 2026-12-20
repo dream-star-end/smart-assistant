@@ -293,3 +293,56 @@ describe("internal ZCode relay dispatcher", () => {
     }
   });
 });
+
+test("ZCode: one committed route, only explicit quota can use an alternate key; never fall back to disabled env", async () => {
+  for (const scenario of ["quota", "both", "burst", "pinned", "disabled", "same", "expired"]) {
+    const token = await mintRoute();
+    const calls: Array<{auth:string; body:string}> = [];
+    const reports: string[] = [];
+    const handler = makeZcodeRelayHandler({
+      identityRepo: repo(), codingPlanKey:"unreachable-raw-config",
+      pool: {
+        configured: () => true,
+        select: async (_, user, exclude) => {
+          assert.equal(user, 42n);
+          if (scenario === "disabled") return null;
+          if (exclude && scenario === "expired") _resetZcodeRelayRoutesForTests();
+          const id = exclude && scenario !== "same" ? "B" : "A";
+          return {memberId:id,apiKey:"fixture-" + id};
+        },
+        report: async (id,outcome) => { reports.push(id+":"+outcome.kind); },
+      },
+      requestFn: (async (_url:unknown, init:{headers:Record<string,string>; body:Buffer}) => {
+        calls.push({auth:init.headers.authorization,body:init.body.toString()});
+        const fail = calls.length === 1 || scenario === "both";
+        return {statusCode:fail?429:200, headers:{'content-type':'application/json'},
+          body:Readable.from([fail ? JSON.stringify({error:{code:scenario==="burst"?"rate_limited":"usage_limit_reached"}}) : '{"ok":true}'])};
+      }) as never,
+    });
+    const server = createServer((req,res) => { void handler(req,res,CTX) });
+    const port = await listen(server);
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}${ZCODE_RELAY_PREFIX}/route/${token}/v1/messages`,{
+        method:"POST",headers:{authorization:'Bearer '+CONTAINER_TOKEN,'content-type':'application/json'},
+        body:JSON.stringify({model:'ignored',messages:[{role:'user',content:'test'}],...(scenario==='pinned'?{container:'old'}:{})}),
+      });
+      assert.equal(response.status,scenario==='disabled'?503:scenario==='quota'?200:429,scenario);
+      const answer=await response.text();
+      if(scenario==='quota'||scenario==='both') {
+        assert.deepEqual(calls.map(x=>x.auth),['Bearer fixture-A','Bearer fixture-B']);
+        assert.equal(calls[0].body,calls[1].body);
+        assert.deepEqual(reports, ['A:quota_exhausted',scenario==='both'?'B:quota_exhausted':'B:success']);
+        if(scenario==='quota') assert.equal(answer,'{"ok":true}');
+      } else {
+        assert.equal(calls.length,scenario==='disabled'?0:1);
+        if (calls.length) {
+          assert.ok(answer.includes('error'));
+          assert.deepEqual(reports, [scenario==='burst' ? 'A:rate_limited' : 'A:quota_exhausted']);
+        }
+      }
+    } finally {
+      _resetZcodeRelayStreamJournalsForTests();
+      await close(server);
+    }
+  }
+});

@@ -2460,3 +2460,155 @@ describe('Antigravity aux/monitoring billing attribution & concurrency slot deco
     }
   })
 })
+
+describe('Antigravity explicit quota handoff', () => {
+  const refusal = JSON.stringify({ error: { code: 429, status: 'RESOURCE_EXHAUSTED', details: [{ reason: 'QUOTA_EXHAUSTED' }] } })
+  const contents = [{ role: 'user', parts: [{ text: 'message' }] }]
+  const payload = { ...JSON.parse(generateBody('gemini-3.8-flash-high')), request: { contents } }
+  const routePath = (token: string) => `${ANTIGRAVITY_RELAY_PREFIX}/route/${token}/v1internal:streamGenerateContent?alt=sse`
+  const fixture = async (opts: {
+    noProject?: boolean; revoked?: boolean; secondRefusal?: boolean; noSpare?: boolean; third?: boolean
+  } = {}) => {
+    const token = await mintRoute()
+    const calls: Array<{ id: string; project: string; data: unknown; lang: string }> = []
+    const tokens: Buffer[] = []
+    const picks: string[] = []
+    const projects: string[] = []
+    const dep: Partial<AntigravityRelayDeps> = {
+      pickReplacement: async args => {
+        if (!args?.reserveToken || !args.handoff || args.modelId !== 'antigravity-gemini-3.8-flash' ||
+            args.userId !== 42n || !await args.skip?.(7n)) throw new Error('invalid handoff')
+        picks.push(args.reserveToken)
+        if (opts.noSpare) return null
+        const { acquireInflight } = await import('../account-pool/policy/affinity.js')
+        const id = opts.third && await args.skip?.(8n) ? 9n : 8n
+        if (await args.skip?.(id)) throw new Error('invalid replacement')
+        acquireInflight('antigravity', String(id), args.reserveToken)
+        return { accountId: id, email: 'fixture@example.invalid' }
+      },
+      modelCoolingUntil: async () => null,
+      freshToken: async id => {
+        const value = Buffer.from('fixture-' + id)
+        tokens.push(value)
+        return value
+      },
+      resolveDispatcher: async id => ({ dispatcher: { id: String(id) } as never, acceptLanguage: 'lang-' + id }),
+      requestFn: (async (url: string, init: {
+        headers: Record<string, string>; dispatcher: { id: string }; body: string | Buffer
+      }) => {
+        const id = init.dispatcher.id
+        assert.equal(init.headers.authorization, 'Bearer fixture-' + id)
+        if (url.endsWith(':loadCodeAssist')) {
+          projects.push(id)
+          assert.equal(init.headers['accept-language'], 'lang-' + id)
+          if (opts.revoked) await expireAntigravityRelayRoute(token)
+          const meta = opts.noProject ? {} : { cloudaicompanionProject: { id: id === '8' ? 'p-2' : 'p-3' } }
+          return { statusCode: 200, headers: {}, body: { text: async () => JSON.stringify(meta) } }
+        }
+        const data = JSON.parse(init.body.toString())
+        calls.push({ id, project: data.project, data, lang: init.headers['accept-language'] })
+        const reject = id === '7' || opts.secondRefusal || (opts.third && calls.length === 3)
+        return {
+          statusCode: reject ? 429 : 200,
+          headers: { 'content-type': reject ? 'application/json' : 'text/event-stream' },
+          body: Readable.from((reject ? [refusal] : SSE).map(v => Buffer.from(v))),
+        }
+      }) as never,
+    }
+    return {
+      token, calls, picks, tokens, projects,
+      send: (wire = payload) => relay(routePath(token), { body: JSON.stringify(wire) }, { status: 503, body: [] }, dep),
+    }
+  }
+
+  test('same model and turn, switch project, grant and egress once; subsequent call follows B with one metered stream', async () => {
+    const f = await fixture()
+    const result = await f.send()
+    assert.equal(result.status, 200)
+    assert.equal(result.text, SSE.join(''))
+    assert.deepEqual(result.captured.outcomes.map(o => [o.accountId, o.outcome.kind]), [[7n, 'quota_exhausted'], [8n, 'success']])
+    assert.deepEqual(result.captured.usage.map(u => [u.accountId, u.requestId, u.promptTokens]), [[8n, REQUEST_ID, 11885]])
+    assert.equal((await f.send()).status, 200)
+    assert.deepEqual(f.calls.map(c => [c.id, c.project, c.lang]), [['7', 'p-1', 'lang-7'], ['8', 'p-2', 'lang-8'], ['8', 'p-2', 'lang-8']])
+    assert.deepEqual(f.calls[1].data, { ...payload, project: 'p-2' })
+    assert.deepEqual(f.projects, ['8'])
+    assert.equal(new Set(f.picks).size, 2)
+    assert.ok(f.tokens.every(buf => buf.every(b => !b)))
+    const { inflightCount } = await import('../account-pool/policy/affinity.js')
+    assert.equal(inflightCount('antigravity', '8'), 0)
+    assert.equal(_antigravityInflightForTests().get(f.token)?.count, 0)
+  })
+
+  test('only a request-level trajectory UUID can be rebuilt, scoped to the new project', async () => {
+    for (const field of ['sessionId', 'session_id']) {
+      const f = await fixture()
+      const original = '10000000-1234-4abc-898b-340024015023'
+      const wire = { ...payload, request: { contents, [field]: original } }
+      assert.equal((await f.send(wire)).status, 200)
+      assert.equal((await f.send(wire)).status, 200)
+      const ids = f.calls.map(c => (c.data as typeof wire).request[field])
+      assert.equal(ids[0], original)
+      assert.notEqual(ids[1], original)
+      assert.match(ids[1], /^[a-f0-9-]{36}$/)
+      assert.equal(ids[2], ids[1])
+    }
+  })
+
+  test('another request later in the same turn has its own budget of one handoff', async () => {
+    const f = await fixture({ third: true })
+    assert.equal((await f.send()).status, 200)
+    const result = await f.send()
+    assert.equal(result.status, 200)
+    assert.deepEqual(f.calls.map(c => c.id), ['7', '8', '8', '9'])
+    assert.deepEqual(f.projects, ['8', '9'])
+    assert.deepEqual(result.captured.usage.map(u => u.accountId), [9n])
+    const { inflightCount } = await import('../account-pool/policy/affinity.js')
+    for (const id of ['8', '9']) assert.equal(inflightCount('antigravity', id), 0)
+  })
+
+  test('expired authority, missing fresh project or no alternate leaves original rejection intact and releases leases', async () => {
+    for (const opts of [{ noProject: true }, { revoked: true }, { noSpare: true }]) {
+      const f = await fixture(opts)
+      const result = await f.send()
+      assert.equal(result.status, 429)
+      assert.equal(result.text, refusal)
+      assert.equal(f.calls.length, 1)
+      assert.equal(f.picks.length, 1)
+      assert.ok(f.tokens.every(buf => buf.every(b => !b)))
+      const { inflightCount } = await import('../account-pool/policy/affinity.js')
+      assert.equal(inflightCount('antigravity', '8'), 0)
+    }
+  })
+
+  test('second quota stops at B with no third send or double usage', async () => {
+    const f = await fixture({ secondRefusal: true })
+    const result = await f.send()
+    assert.equal(result.status, 429)
+    assert.equal(f.calls.length, 2)
+    assert.equal(f.picks.length, 1)
+    assert.deepEqual(result.captured.usage.map(u => u.accountId), [8n])
+    assert.deepEqual(result.captured.outcomes.map(o => [o.accountId, o.outcome.kind]), [[7n, 'quota_exhausted'], [8n, 'quota_exhausted']])
+  })
+
+  test('ordinary burst limiting, stateful bodies, or already streamed errors never select a spare', async () => {
+    for (const [status, reply, extra] of [
+      [429, '{"error":{"status":"RESOURCE_EXHAUSTED"}}', {}],
+      [429, JSON.stringify({ ...JSON.parse(refusal), usageMetadata: { promptTokenCount: 1 } }), {}],
+      [429, refusal, { sessionId: 'account-scoped-opaque-handle' }],
+      [429, refusal, { sessionId: '10000000-1234-4abc-898b-340024015023', cachedContent: 'p-1/hidden' }],
+      [429, refusal, { cachedContent: 'projects/p-1/cachedContents/1' }],
+      [429, refusal, { contents: [{ parts: [{ fileData: { fileUri: 'gs://p-1/file' } }] }] }],
+      [200, 'data: ' + refusal + '\n\n', {}],
+    ] as const) {
+      const token = await mintRoute()
+      let picks = 0
+      const result = await relay(routePath(token),
+        { body: JSON.stringify({ ...payload, request: { contents, ...extra } }) },
+        { status, headers: { 'content-type': 'application/json' }, body: [reply] },
+        { pickReplacement: async () => { picks++; return null } })
+      assert.equal(result.status, status)
+      assert.equal(result.text, reply)
+      assert.equal(picks, 0)
+    }
+  })
+})

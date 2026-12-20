@@ -23,7 +23,9 @@ export interface BoxProfileRow {
   cooldownUntil: Date | null;
   lastReason: string | null;
   healthUpdatedAt: Date | null;
-  /** Weekly window from migration 0309. Absent when that migration has not run. */
+  /** Plan windows from migration 0309. Absent when that migration has not run. */
+  quota5h?: number | null;
+  quota5hResetsAt?: Date | null;
   quota7d?: number | null;
   quota7dResetsAt?: Date | null;
 }
@@ -46,6 +48,7 @@ interface RawRow { account_id: string; profile: string; enabled: boolean; is_def
   email_hint: string | null; account_fingerprint: string | null; org_type: string | null;
   last_seen_at: Date | null; utilization: number | null; cooldown_until: Date | null;
   last_reason: string | null; health_updated_at: Date | null;
+  quota_5h?: number | null; quota_5h_resets_at?: Date | null;
   quota_7d?: number | null; quota_7d_resets_at?: Date | null }
 
 function map(row: RawRow): BoxProfileRow {
@@ -54,6 +57,7 @@ function map(row: RawRow): BoxProfileRow {
     emailHint: row.email_hint, accountFingerprint: row.account_fingerprint, orgType: row.org_type,
     lastSeenAt: row.last_seen_at, utilization: row.utilization, cooldownUntil: row.cooldown_until,
     lastReason: row.last_reason, healthUpdatedAt: row.health_updated_at,
+    ...("quota_5h" in row ? { quota5h: row.quota_5h ?? null, quota5hResetsAt: row.quota_5h_resets_at ?? null } : {}),
     ...("quota_7d" in row ? { quota7d: row.quota_7d ?? null, quota7dResetsAt: row.quota_7d_resets_at ?? null } : {}) };
 }
 
@@ -73,15 +77,15 @@ function missingColumn(error: unknown): boolean {
 
 async function selectBoxProfiles(where: string, params: unknown[]): Promise<BoxProfileRow[]> {
   const order = "ORDER BY account_id, profile";
-  const weekly = ", quota_7d::float8 AS quota_7d, quota_7d_resets_at";
+  const windows = ", quota_5h::float8 AS quota_5h, quota_5h_resets_at, quota_7d::float8 AS quota_7d, quota_7d_resets_at";
   try {
-    const result = await query<RawRow>(`SELECT ${COLUMNS}${weekly} FROM box_claude_profiles ${where} ${order}`, params);
+    const result = await query<RawRow>(`SELECT ${COLUMNS}${windows} FROM box_claude_profiles ${where} ${order}`, params);
     return result.rows.map(map);
   } catch (error) {
     if (missingTable(error)) return [];
     if (!missingColumn(error)) throw error;
   }
-  // Personal databases that predate migration 0309 have no weekly columns.
+  // Personal databases that predate migration 0309 have no quota window columns.
   try {
     const result = await query<RawRow>(`SELECT ${COLUMNS} FROM box_claude_profiles ${where} ${order}`, params);
     return result.rows.map(map);

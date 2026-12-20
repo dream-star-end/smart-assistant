@@ -57,7 +57,7 @@ describe('v3CodexRelay local gateway', () => {
     assert.equal(isLoopbackRemoteAddress(undefined), false)
   })
 
-  test('only a trusted official POST replay receipt marks a turn, not other turns or client headers', async () => {
+  test('only a trusted official or token-route POST replay receipt marks a turn, not other turns or client headers', async () => {
     const marker = 'x-openclaude-codex-replayed'
     const server = createServer((req, res) => {
       void handleV3CodexRelayLocal(req, res, { masterBaseUrl: 'http://master.internal', containerToken: 'test' }, {
@@ -80,6 +80,8 @@ describe('v3CodexRelay local gateway', () => {
     const path = '/backend-api/codex/responses?receipt'
     try {
       await post('/v1/responses?receipt', meta)
+      await post('/route/invalid/responses?receipt', meta)
+      await post(`/route/${'f'.repeat(64)}/responses`, meta)
       await post('/backend-api/codex/responses', meta)
       await post(path, meta, 'GET')
       await post(path, '{"root_turn_id":"root"}')
@@ -90,6 +92,9 @@ describe('v3CodexRelay local gateway', () => {
       assert.equal(takeCodexReplay('t2'), false)
       assert.equal(takeCodexReplay('t1'), true)
       assert.equal(takeCodexReplay('t1'), false)
+      assert.equal(takeCodexReplay('root'), true)
+      await post(`/route/${'f'.repeat(64)}/responses?receipt`, meta)
+      assert.equal(takeCodexReplay('t1'), true)
       assert.equal(takeCodexReplay('root'), true)
     } finally {
       await close(server)

@@ -14,6 +14,8 @@
  */
 
 import { createHash } from 'node:crypto'
+import { sendPoolRequest } from '../../../keyHandoff.js'
+import { inspectExternalQuota } from './quotaHandoff.js'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { antigravityCliModelId } from '@openclaude/protocol'
 import { type Dispatcher, request } from 'undici'
@@ -79,6 +81,7 @@ export interface AntigravityDriverDeps {
   selectGeminiApiKey?: (
     stickyKey: string,
     userId: bigint,
+    excludeMemberId?: string,
   ) => Promise<{ memberId: string; apiKey: string } | null>
   now?: () => number
 }
@@ -199,13 +202,13 @@ export function makeAntigravityDriver(deps: AntigravityDriverDeps) {
     // 1. Prefer official Gemini API key pool if configured
     const selectOfficialKey =
       deps.selectGeminiApiKey ??
-      (async (stickyKey: string, userId: bigint) => {
+      (async (stickyKey: string, userId: bigint, excludeMemberId?: string) => {
         if (!apiKeyPoolShouldQuery('gemini')) return null
-        const picked = await selectApiKey('gemini', stickyKey, undefined, { userId })
+        const picked = await selectApiKey('gemini', stickyKey, undefined, { userId, excludeMemberId })
         return picked ? { memberId: picked.memberId, apiKey: picked.apiKey } : null
       })
 
-    const officialKey = await selectOfficialKey(
+    let officialKey = await selectOfficialKey(
       `ext-gemini:u:${ctx.userId.toString()}`,
       ctx.userId,
     ).catch(() => null)
@@ -217,11 +220,11 @@ export function makeAntigravityDriver(deps: AntigravityDriverDeps) {
       const rpc = ctx.stream ? 'streamGenerateContent?alt=sse' : 'generateContent'
       const url = `${GEMINI_OFFICIAL_BASE_URL}/${encodeURIComponent(officialModel)}:${rpc}`
       try {
-        const res = await requestFn(url, {
+        const send = (key: string) => requestFn(url, {
           method: 'POST',
           dispatcher: directEgressDispatcher(),
           headers: {
-            'x-goog-api-key': officialKey.apiKey,
+            'x-goog-api-key': key,
             'content-type': 'application/json',
             accept: ctx.stream ? 'text/event-stream' : 'application/json',
             'user-agent': 'OpenClaude/5',
@@ -233,11 +236,17 @@ export function makeAntigravityDriver(deps: AntigravityDriverDeps) {
           signal: ctx.signal,
         })
 
+        const res = await sendPoolRequest({
+          first: officialKey, service: 'gemini', signal: ctx.signal, payload: ctx.rawBody, send,
+          select: exclude => selectOfficialKey('ext-gemini:u:' + ctx.userId, ctx.userId, exclude),
+          switched: next => { officialKey = next },
+        })
+
         if (res.statusCode < 200 || res.statusCode >= 300) {
           const detail = await readErrorBodyShort(res.body)
           void reportApiKeyOutcome(
             officialKey.memberId,
-            mapHttpStatusToApiKeyOutcome(res.statusCode, detail),
+            res.quotaRefusal ? {kind:'quota_exhausted',resetAt:null} : mapHttpStatusToApiKeyOutcome(res.statusCode, detail),
           )
           return {
             ok: false,
@@ -324,7 +333,11 @@ export function makeAntigravityDriver(deps: AntigravityDriverDeps) {
       }
     }
 
-    const accountId = picked.accountId
+    return runAccount(ctx, picked.accountId, clientSecret, geminiBody, 0)
+  }
+
+  async function runAccount(ctx: DriverExecutionContext, accountId: bigint, clientSecret: string,
+    geminiBody: ReturnType<typeof encodeToGeminiRequest>, attempt: number): Promise<DriverResult> {
     let released = false
     const releaseSlot = (): void => {
       if (released) return
@@ -388,6 +401,11 @@ export function makeAntigravityDriver(deps: AntigravityDriverDeps) {
         egress.acceptLanguage,
       )
 
+      if (attempt > 0 && !project) {
+        releaseSlot()
+        return {ok:false, status:503, code:'UPSTREAM_AUTH_UNAVAILABLE', message:'Account project unavailable', accountId}
+      }
+      ctx.signal?.throwIfAborted()
       const upstreamModel =
         antigravityCliModelId(ctx.canonicalModel, ctx.canonicalRequest.thinking?.effort) ??
         ctx.upstreamModel
@@ -419,7 +437,8 @@ export function makeAntigravityDriver(deps: AntigravityDriverDeps) {
       })
 
       if (res.statusCode < 200 || res.statusCode >= 300) {
-        const detail = await readErrorBodyShort(res.body)
+        const refused = await inspectExternalQuota(ctx, res, attempt)
+        const detail = await readErrorBodyShort(refused.body)
         const outcome = classifyAntigravityUpstream(
           res.statusCode,
           res.headers as Record<string, string | string[] | undefined>,
@@ -429,9 +448,21 @@ export function makeAntigravityDriver(deps: AntigravityDriverDeps) {
           void reportOutcome(accountId, { kind: 'model_unavailable' }, detail).catch(() => {})
           void reportModelOutcome(accountId, ctx.canonicalModel, false).catch(() => {})
         } else {
-          void reportOutcome(accountId, outcome, detail).catch(() => {})
+          void reportOutcome(accountId, refused.quota ? {kind:'quota_exhausted',resetAt:null} : outcome, detail).catch(() => {})
         }
         releaseSlot()
+        if (refused.retry && !ctx.signal?.aborted) {
+          const next = await pickAccount({
+            userId:ctx.userId, modelId:ctx.canonicalModel, reserveToken:ctx.requestId, handoff:true,
+            skip:async id => id === accountId || (await modelCoolingUntil(id, ctx.canonicalModel)) !== null,
+          }).catch(() => null)
+          if (next) {
+            if (next.accountId !== accountId && !ctx.signal?.aborted) {
+              return runAccount(ctx, next.accountId, clientSecret, geminiBody, 1)
+            }
+            releaseInflightFn(ctx.requestId)
+          }
+        }
         const retryAfterSec =
           outcome.kind === 'rate_limited' && outcome.retryAfterMs !== null
             ? Math.max(1, Math.ceil(outcome.retryAfterMs / 1000))

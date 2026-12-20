@@ -66,3 +66,14 @@ test("a logged-out bench stays ineligible as a quota last resort when the week i
   assert.equal(candidate?.cooldownActive, true);
   assert.equal(candidate?.cooldownQuotaOnly, false);
 });
+
+test("full five-hour window blocks a sticky login only until its own reset", () => {
+  const health = new BoxProfileHealth(() => now);
+  const own = [row({ quota5h: 1, quota5hResetsAt: new Date(now + 3_600_000), quota7d: 0.1 })];
+  const pick = (nowMs: number) => boxLoginCandidates({ accountId: 20n, weight: 1, health, nowMs, own })[0]!;
+  assert.equal(pick(now).cooldownActive, true);
+  assert.equal(pick(now).cooldownQuotaOnly, true);
+  assert.equal(pick(now + 3_600_000).cooldownActive, false);
+  assert.equal(boxLoginCandidates({ accountId: 20n, weight: 1, health, nowMs: now,
+    own: [row({ quota5h: 1, healthUpdatedAt: new Date(now - 6 * 3_600_000) })] })[0]?.cooldownActive, false);
+});

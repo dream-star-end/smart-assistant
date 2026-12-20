@@ -10,8 +10,8 @@
  *   - never writes status='disabled' (admin intent only, disabled_by='admin');
  *   - every automatic state is a cooldown that expires or is probed, so nothing
  *     needs a human;
- *   - a 429 cools the account; the request is NOT retried on another account
- *     in-flight (anti-ban rule from http/proxy/core.ts).
+ *   - a burst 429 never rotates credentials. Only a confirmed quota refusal
+ *     can spill a self-contained generate to a different ready member once.
  * A 5xx on a generate call is the model's, not the account's: it only moves
  * counters here and cools that model on that account in Redis
  * (antigravityModelCooldown.ts).
@@ -150,6 +150,8 @@ export async function pickAntigravityAccount(
      * the per-account in-flight ceiling. Neither mode bypasses model/account eligibility.
      */
     strictCapacity?: boolean
+    /** Relay handoff: never half-open or overflow on behalf of a retry. */
+    handoff?: boolean
   } = {},
 ): Promise<AntigravityAccountPick | null> {
   const res = await (deps.pool ?? getPool()).query<{
@@ -170,6 +172,7 @@ export async function pickAntigravityAccount(
   )
   const usable: typeof res.rows = []
   for (const row of res.rows) {
+    if (deps.handoff && (row.status !== 'active' || row.health_score < 80 || !row.available_models)) continue
     if (deps.modelId && !antigravityAccountSupportsModel(row.available_models, deps.modelId, Date.now())) continue
     if (deps.skip && (await deps.skip(BigInt(row.id)))) continue
     usable.push(row)
@@ -186,7 +189,7 @@ export async function pickAntigravityAccount(
     }
   }
   const caps = await affinitySettings()
-  const limits = antigravityAdmissionLimits(deps.strictCapacity)
+  const limits = deps.handoff ? 'strict' : antigravityAdmissionLimits(deps.strictCapacity)
   const uncapped = preferredCapacity(usable, caps, limits)
   if (uncapped.length === 0) return null
   const bestTier = Math.min(...uncapped.map(tier))

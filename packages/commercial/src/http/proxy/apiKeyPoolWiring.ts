@@ -19,8 +19,8 @@ export function scopedApiKeyPoolWiring(
   if (providerId === undefined || !enabled(providerId)) return {};
   return {
     apiKeyPoolConfigured: (service) => enabled(service) && pool.apiKeyPoolConfigured(service),
-    selectApiKey: (service, sticky, userId) => enabled(service)
-      ? pool.selectApiKey(service, sticky, userId)
+    selectApiKey: (service, sticky, userId, exclude) => enabled(service)
+      ? pool.selectApiKey(service, sticky, userId, exclude)
       : Promise.resolve(null),
     apiKeyPoolHasMembers: (service) => enabled(service) && pool.apiKeyPoolHasMembers(service),
   };

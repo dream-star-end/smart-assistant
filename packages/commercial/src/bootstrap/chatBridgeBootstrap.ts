@@ -697,7 +697,7 @@ export function createCommercialUserChatBridge(deps: {
       clientSecret: deps.cfg.OC_ANTIGRAVITY_OAUTH_CLIENT_SECRET ?? "",
     }),
     releaseGrokRouteLease: async (accountId, slotId) => {
-      await expireGrokRouteContextByLease(accountId, slotId);
+      await expireGrokRouteContextByLease(accountId, slotId, undefined, (id, slot) => deps.scheduler.releaseCodexSlot(id, slot));
       deps.scheduler.releaseCodexSlot(accountId, slotId);
     },
     pgPool: getPool(),

@@ -202,3 +202,22 @@ test('selfhost cannot overflow onto accounts excluded by model availability or c
   assert.equal(inflightCount(SERVICE, '3'), 0)
   pg.assertNoUnexpectedQueries()
 })
+
+test('quota handoff excludes unhealthy / unverified members and never overflows a full candidate', async () => {
+  configureAffinitySettings(settings(1), true)
+  const models = { 'gemini-3.8-flash-tiered': { remainingFraction: 0.7, resetTime: null } }
+  const pg = fakePg([
+    account('1', undefined, models),
+    { ...account('2', undefined, models), health_score: 60 },
+    account('3'),
+    { ...account('4', undefined, models), status: 'cooldown' },
+  ])
+  const pick = (reserveToken: string) => pickAntigravityAccount({
+    userId: USER, modelId: MODEL, handoff: true, reserveToken,
+  })
+  assert.equal((await pick('spill-1'))?.accountId, 1n)
+  assert.equal(await pick('spill-2'), null)
+  releaseInflight('spill-1')
+  assert.equal((await pick('spill-2'))?.accountId, 1n)
+  pg.assertNoUnexpectedQueries()
+})

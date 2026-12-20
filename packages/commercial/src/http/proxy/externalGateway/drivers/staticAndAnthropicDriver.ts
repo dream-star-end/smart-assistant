@@ -22,6 +22,7 @@ import {
   staticProviderOutputConfigEfforts,
 } from '@openclaude/protocol'
 import { request } from 'undici'
+import { sendPoolRequest, type KeyMember } from '../../../keyHandoff.js'
 import {
   apiKeyPoolHasMembers,
   apiKeyPoolShouldQuery,
@@ -71,6 +72,7 @@ export interface StaticAndAnthropicDriverDeps {
     service: string,
     stickyKey: string,
     userId: bigint,
+    excludeMemberId?: string,
   ) => Promise<{ memberId: string; apiKey: string } | null>
   poolHasMembers?: (service: string) => boolean
 }
@@ -217,9 +219,9 @@ export function makeStaticAndAnthropicDriver(deps: StaticAndAnthropicDriverDeps)
   const poolHasMembers = deps.poolHasMembers ?? apiKeyPoolHasMembers
   const selectPoolApiKey =
     deps.selectPoolApiKey ??
-    (async (service: string, stickyKey: string, userId: bigint) => {
+    (async (service: string, stickyKey: string, userId: bigint, excludeMemberId?: string) => {
       if (!apiKeyPoolShouldQuery(service)) return null
-      const picked = await selectApiKey(service, stickyKey, undefined, { userId })
+      const picked = await selectApiKey(service, stickyKey, undefined, { userId, excludeMemberId })
       return picked ? { memberId: picked.memberId, apiKey: picked.apiKey } : null
     })
 
@@ -256,6 +258,12 @@ export function makeStaticAndAnthropicDriver(deps: StaticAndAnthropicDriverDeps)
     } else {
       spec = findRouteProviderForModel(ctx.canonicalModel)
     }
+
+    const service = spec?.id ?? 'anthropic'
+    const dispatchUpstream = (opts: Parameters<typeof sendPrepared>[0]) =>
+      sendPrepared(opts, service, ctx, exclude => selectPoolApiKey(
+        service, 'ext-' + service + ':u:' + ctx.userId, ctx.userId, exclude,
+      ))
 
     // Explicitly block direct external access to Claude OAuth pool!
     if (!spec) {
@@ -523,7 +531,7 @@ export function makeStaticAndAnthropicDriver(deps: StaticAndAnthropicDriverDeps)
   }
 }
 
-async function dispatchUpstream(opts: {
+async function sendPrepared(opts: {
   requestFn: typeof request
   url: string
   headers: Record<string, string>
@@ -534,22 +542,29 @@ async function dispatchUpstream(opts: {
   wireProtocol: 'anthropic' | 'openai_chat' | 'openai_responses' | 'gemini'
   memberId: string | null
   signal?: AbortSignal
-}): Promise<DriverResult> {
+}, service: string, ctx: DriverExecutionContext, select: (exclude: string) => Promise<KeyMember | null>): Promise<DriverResult> {
   try {
-    const res = await opts.requestFn(opts.url, {
+    const body = JSON.stringify(opts.body)
+    const useKey = 'x-api-key' in opts.headers
+    const raw = useKey ? opts.headers['x-api-key'] : opts.headers.authorization?.replace(/^Bearer /, '')
+    const send = (key: string) => opts.requestFn(opts.url, {
       method: 'POST',
       ...(opts.dispatcher ? { dispatcher: opts.dispatcher } : {}),
-      headers: opts.headers,
-      body: JSON.stringify(opts.body),
-      headersTimeout: UPSTREAM_HEADERS_TIMEOUT_MS,
-      bodyTimeout: UPSTREAM_BODY_TIMEOUT_MS,
+      headers: key === raw ? opts.headers : {
+        ...opts.headers, ...(useKey ? { 'x-api-key': key } : { authorization: 'Bearer ' + key }),
+      },
+      body, headersTimeout: UPSTREAM_HEADERS_TIMEOUT_MS, bodyTimeout: UPSTREAM_BODY_TIMEOUT_MS,
       signal: opts.signal,
     })
+    const res = opts.memberId && raw ? await sendPoolRequest({
+      service, payload: ctx.rawBody, first: { memberId: opts.memberId, apiKey: raw },
+      signal: opts.signal, send, select, switched: next => { opts.memberId = next.memberId },
+    }) : await send(raw)
 
     if (res.statusCode < 200 || res.statusCode >= 300) {
       const detail = await readErrorBodyShort(res.body)
       if (opts.memberId) {
-        void reportApiKeyOutcome(opts.memberId, mapStatusToPoolOutcome(res.statusCode, detail))
+        void reportApiKeyOutcome(opts.memberId, "quotaRefusal" in res && res.quotaRefusal ? {kind:'quota_exhausted',resetAt:null} : mapStatusToPoolOutcome(res.statusCode, detail))
       }
       return {
         ok: false,

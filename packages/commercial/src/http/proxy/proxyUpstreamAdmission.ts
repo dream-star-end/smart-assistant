@@ -642,12 +642,17 @@ export async function admitInflightJournalAndDispatchRoundTrip(args: {
           })
       : undefined,
     ...(() => {
-      if (route.kind !== 'static') return {}
+      // An already-admitted Claude API key may rotate within its own tier.
+      // Never allow subscription traffic to switch to a paid key here.
+      if (route.kind !== 'static') return route.kind === 'oauth' &&
+        session.accountId == null && session.poolMember?.service === 'claude'
+        ? { staticKeySelector: pickDeps.selectApiKey } : {}
       const staticRoute = route
       const primary = session.providerId === staticRoute.provider.id
       const declared =
         staticRouteFallback(staticRoute.provider.id, session.upstreamModel) !== undefined
       return {
+        staticKeySelector: pickDeps.selectApiKey,
         recordServedUpstream: healthFallback !== undefined || !primary || declared,
         ...(primary && declared
           ? {

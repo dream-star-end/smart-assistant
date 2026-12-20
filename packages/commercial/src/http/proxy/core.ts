@@ -49,7 +49,9 @@ import {
   stripProviderBoundAssistantBlocks,
   errSummary,
 } from "./shared.js";
-import type { PreparedUpstreamSession } from "./upstream.js";
+import type { PickUpstreamDeps, PreparedUpstreamSession } from "./upstream.js";
+import { withStaticKeyHandoff } from "./staticKeyHandoff.js";
+import { isSelfContainedRequest } from "../../account-pool/policy/requestHandoff.js";
 import { createGeminiGoFetch } from "./geminiGoBridge.js";
 import { createOpenAIChatGoFetch } from "./openAiChatGoBridge.js";
 import { createOpenAIResponsesGoFetch } from "./openAiResponsesGoBridge.js";
@@ -175,6 +177,9 @@ export interface RoundTripCtx {
    * primary refuses (429/402/5xx) before anything streamed.
    */
   fallbackSession?: () => Promise<PreparedUpstreamSession | null>;
+  /** Only the scoped static selector is eligible; never a subscription or Box slot. */
+  staticKeySelector?: PickUpstreamDeps["selectApiKey"];
+  reportKeyOutcome?: typeof reportApiKeyOutcome;
   /** OCV5-482: keep the serving provider/model in the usage price snapshot. */
   recordServedUpstream?: boolean;
   /** Box CLI calls are non-replayable: never strip signed history and invoke it again. */
@@ -364,14 +369,29 @@ export async function runUpstreamRoundTrip(ctx: RoundTripCtx): Promise<void> {
         localFulfillment = true;
       },
     };
+    const reportKey = ctx.reportKeyOutcome ?? reportApiKeyOutcome;
+    const committed = () => res.headersSent || res.writableEnded || res.destroyed || req.aborted;
+    let keySwapped = false;
+    let keyQuota = false;
+    const primaryFetch = withStaticKeyHandoff(fetchFn, {
+      session, body, uid, sessionId, signal: ac.signal, committed,
+      select: ctx.staticKeySelector, report: reportKey,
+      onQuota: () => { keyQuota = true; },
+      onSwitch: (poolMember, status) => {
+        keySwapped = true;
+        keyQuota = false;
+        session = { ...session, poolMember };
+        userLog.info("proxy_static_key_handoff", { provider: session.providerId, status });
+      },
+    });
     const roundTripFetch =
       session.transport === "gemini-go"
-        ? createGeminiGoFetch(fetchFn)
+        ? createGeminiGoFetch(primaryFetch)
         : session.transport === "openai-chat-go"
-          ? createOpenAIChatGoFetch(fetchFn, bridgeOptions)
+          ? createOpenAIChatGoFetch(primaryFetch, bridgeOptions)
           : session.transport === "openai-responses-go"
-            ? createOpenAIResponsesGoFetch(fetchFn, bridgeOptions)
-            : fetchFn;
+            ? createOpenAIResponsesGoFetch(primaryFetch, bridgeOptions)
+            : primaryFetch;
     let upstream = await observedFetch("primary", roundTripFetch, session.endpoint, fetchInit);
     let upstreamErrorPreview: string | null = null;
     if (upstream.status === 400) {
@@ -380,7 +400,7 @@ export async function runUpstreamRoundTrip(ctx: RoundTripCtx): Promise<void> {
       } catch {
         upstreamErrorPreview = "";
       }
-      if (!ctx.noHistoryRewriteRetry && session.transport === undefined && isProviderBoundHistoryError(upstreamErrorPreview)) {
+      if (!keySwapped && !ctx.noHistoryRewriteRetry && session.transport === undefined && isProviderBoundHistoryError(upstreamErrorPreview)) {
         const stripped = stripProviderBoundAssistantBlocks(upstreamMessages);
         if (stripped.blocksStripped > 0) {
           userLog.info("proxy_provider_bound_history_retry", {
@@ -397,19 +417,23 @@ export async function runUpstreamRoundTrip(ctx: RoundTripCtx): Promise<void> {
     }
     // OCV5-482:主上游(如 OpenCode Go 周额度用尽 429)拒绝且路由声明了回落上游 → 尚未向客户端
     // 写任何字节，先把主 key 的结果交池策略(冷却;池恢复后自动回主上游)，本请求在回落上游重试一次。
-    if (ctx.fallbackSession && (upstream.status === 429 || upstream.status === 402 || upstream.status >= 500)) {
+    if (ctx.fallbackSession && !keySwapped && fetchAttempt === 1 && !ac.signal.aborted && !committed() &&
+        (upstream.status === 429 || upstream.status === 402 || upstream.status >= 500) &&
+        isSelfContainedRequest(body)) {
       const primaryPreview = upstreamErrorPreview ?? (await upstream.text().catch(() => "")).slice(0, 500);
       upstreamErrorPreview = primaryPreview;
       const fallback = await ctx.fallbackSession().catch((err: unknown) => {
         userLog.warn("proxy_static_fallback_prepare_failed", { err: errSummary(err) });
         return null;
       });
-      if (fallback) {
+      if (fallback && (ac.signal.aborted || committed())) {
+        fallback.zeroizeSecrets();
+      } else if (fallback) {
         if (session.poolMember) {
-          void reportApiKeyOutcome(
+          void reportKey(
             session.poolMember.memberId,
             classifyHttpOutcome(upstream.status, upstream.headers, new Date(), {
-              quotaHint: /GoUsageLimitError|usage limit/i.test(primaryPreview),
+              quotaHint: keyQuota || /GoUsageLimitError|usage limit/i.test(primaryPreview),
             }),
           );
         }
@@ -422,6 +446,7 @@ export async function runUpstreamRoundTrip(ctx: RoundTripCtx): Promise<void> {
         });
         session.zeroizeSecrets();
         session = fallback;
+        keyQuota = false;
         const fallbackHeaders = buildSafeUpstreamHeaders(req.headers);
         session.applyUpstreamAuth(fallbackHeaders, body, userLog);
         upstream = await observedFetch("declared_fallback", fetchFn, session.endpoint, {
@@ -468,11 +493,11 @@ export async function runUpstreamRoundTrip(ctx: RoundTripCtx): Promise<void> {
       // 订阅号仍不在同一请求内换号重试(见下方 429 透传说明)。
       const poolOutcome = isClientBadRequest
         ? ({ kind: "client_error", detail: "invalid_request" } as const)
-        : classifyHttpOutcome(upstream.status, upstream.headers, new Date(), { quotaHint: isQuotaExhausted });
+        : classifyHttpOutcome(upstream.status, upstream.headers, new Date(), { quotaHint: isQuotaExhausted || keyQuota });
       attachPoolOutcome(err, poolOutcome);
       // API-key 池成员(无 claude_accounts 槽位,finalize 不经 scheduler.release)直接上报。
       if (session.poolMember) {
-        void reportApiKeyOutcome(session.poolMember.memberId, poolOutcome);
+        void reportKey(session.poolMember.memberId, poolOutcome);
       }
       if (isClientBadRequest) {
         userLog.warn("proxy_upstream_invalid_request", {
@@ -600,7 +625,7 @@ export async function runUpstreamRoundTrip(ctx: RoundTripCtx): Promise<void> {
     // OCV5-424:API-key 池成员拿到健康 2xx 头 → 成功上报(health 回升、退避级别归零)。
     // 本地搜索合成 200 没有碰过模型 key,不能拿来证明 provider 健康。
     if (!localFulfillment && session.poolMember) {
-      void reportApiKeyOutcome(session.poolMember.memberId, { kind: "success" });
+      void reportKey(session.poolMember.memberId, { kind: "success" });
     }
     // M9 配额可见性 — 从上游响应头抽 5h/7d utilization + reset,fire-and-forget
     // UPDATE accounts。30s 进程内 throttle + SQL WHERE + 全局 cap 32 三层防护,

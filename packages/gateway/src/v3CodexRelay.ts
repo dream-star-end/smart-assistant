@@ -144,7 +144,8 @@ export async function handleV3CodexRelayLocal(
     })
     res.statusCode = upstream.status
     if (track) {
-      if (parsed.pathname === `${V3_CODEX_RELAY_PREFIX}/backend-api/codex/responses` &&
+      const suffix = parsed.pathname.slice(V3_CODEX_RELAY_PREFIX.length)
+      if ((suffix === '/backend-api/codex/responses' || /^\/route\/[a-f0-9]{64}\/responses$/.test(suffix)) &&
           upstream.headers.get(CODEX_REPLAY_HEADER) === '1') {
         noteCodexReplay(req.headers['x-codex-turn-metadata'])
       }

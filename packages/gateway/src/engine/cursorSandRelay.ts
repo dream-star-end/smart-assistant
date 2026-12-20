@@ -605,6 +605,12 @@ export class CursorSandRelay {
     }
     const upstream = opened.response
     if (!upstream.ok || !upstream.body) {
+      // Never applied to credential exchange, in-stream errors or the tool-correction request.
+      if ((upstream.status === 429 || upstream.status === 402) && options.onInitialRefusal &&
+          !signal.aborted && !res.headersSent && !res.writableEnded && !res.destroyed) {
+        const alternate = await options.onInitialRefusal(upstream)
+        if (alternate) return alternate
+      }
       return handleUpstreamHttpError({
         upstream,
         upstreamModel: opened.upstreamModel,
