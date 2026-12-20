@@ -3,6 +3,7 @@
  * (`GET /api/desktop/releases/latest`, `GET /api/desktop/releases/latest.yml`).
  */
 
+import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { RateLimitConfig } from "../middleware/rateLimit.js";
 import { enforceRateLimit, type CommercialHttpDeps, type RequestContext } from "./handlers.js";
@@ -30,6 +31,8 @@ export interface DesktopPlatformRelease {
 }
 
 export interface DesktopReleaseManifest {
+  edition: "personal" | "commercial";
+  installOrigin: string | null;
   version: string;
   configured: boolean;
   releasePageUrl: string;
@@ -115,55 +118,85 @@ function yamlSingleQuote(value: string): string {
   return `'${cleaned.replace(/'/g, "''")}'`;
 }
 
+// Only the server flavor chooses the edition. Host may *narrow* the configured
+// personal assets to this HTTPS site; it never supplies a download URL or a
+// desktop navigation target. See apps/desktop/scripts/prepare-release.mjs.
+function personalSite(host: string): string | null {
+  if (!/^[a-z0-9.-]+(?::[0-9]+)?$/i.test(host)) return null;
+  try {
+    const url = new URL(`https://${host}`);
+    if (url.hostname === "claudeai.chat" || url.host !== host.toLowerCase().replace(/:443$/, "")) return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
 export function buildDesktopReleaseManifest(
   env: NodeJS.ProcessEnv = process.env,
+  personalHost?: string,
 ): DesktopReleaseManifest {
   const version = parseSafeVersion(env.OC_DESKTOP_RELEASE_VERSION);
   const repo = parseSafeRepo(env.OC_DESKTOP_GITHUB_REPO);
-  const releasePageUrl = `https://github.com/${repo}/releases/latest`;
+  const personal = personalHost !== undefined;
+  const origin = personal ? personalSite(personalHost) : "https://claudeai.chat";
+  const siteId = personal && origin ? createHash("sha256").update(origin).digest("hex").slice(0, 16) : null;
+  const tag = `desktop-v${encodeURIComponent(version)}${siteId ? `-personal-${siteId}` : ""}`;
+  const base = `https://github.com/${repo}/releases`;
+  function assetUrl(raw: string | undefined, name: string, sha: string | undefined): string | null {
+    const url = parseSafeHttpUrl(raw);
+    if (!url || !origin) return null;
+    // Never offer a generic/old commercial build as a personal download,
+    // or use its checksums for a synthesized URL belonging to a different tag.
+    if (personal) {
+      return siteId && parseSha256(sha) && url === `${base}/download/${tag}/${name}` ? url : null;
+    }
+    // Preserve existing commercial CDN naming and signed download links.
+    return url.includes("-personal-") ? null : url;
+  }
 
-  const explicitWinUrl = parseSafeHttpUrl(env.OC_DESKTOP_WIN_DOWNLOAD_URL);
   const winDefaultFileName = `Clarvy-Setup-${version}-x64.exe`;
-  const winUrl =
-    explicitWinUrl ??
-    (isTruthyFlag(env.OC_DESKTOP_RELEASE_PUBLIC)
-      ? `https://github.com/${repo}/releases/download/desktop-v${encodeURIComponent(version)}/${winDefaultFileName}`
-      : null);
-
-  const macArm64Url = parseSafeHttpUrl(env.OC_DESKTOP_MAC_ARM64_URL);
-  const macX64Url = parseSafeHttpUrl(env.OC_DESKTOP_MAC_X64_URL);
+  const winUrl = assetUrl(env.OC_DESKTOP_WIN_DOWNLOAD_URL, winDefaultFileName, env.OC_DESKTOP_WIN_SHA256) ??
+    (!personal && !env.OC_DESKTOP_WIN_DOWNLOAD_URL?.trim() && isTruthyFlag(env.OC_DESKTOP_RELEASE_PUBLIC)
+      ? `${base}/download/${tag}/${winDefaultFileName}` : null);
+  const macArm64Url = assetUrl(env.OC_DESKTOP_MAC_ARM64_URL, `Clarvy-${version}-arm64.dmg`, env.OC_DESKTOP_MAC_ARM64_SHA256);
+  const macX64Url = assetUrl(env.OC_DESKTOP_MAC_X64_URL, `Clarvy-${version}-x64.dmg`, env.OC_DESKTOP_MAC_X64_SHA256);
+  const available = Boolean(winUrl || macArm64Url || macX64Url);
+  const releasePageUrl = personal ? (available ? `${base}/tag/${tag}` : "") : `${base}/latest`;
   const notes = (env.OC_DESKTOP_RELEASE_NOTES ?? "").trim().slice(0, 2000);
   const publishedAt = parseIsoTimestamp(env.OC_DESKTOP_RELEASE_PUBLISHED_AT);
   const winSigned = isTruthyFlag(env.OC_DESKTOP_WIN_SIGNED);
   const macSigned = isTruthyFlag(env.OC_DESKTOP_MAC_SIGNED);
 
   return {
+    edition: personal ? "personal" : "commercial",
+    installOrigin: available ? origin : null,
     version,
     configured: Boolean(winUrl),
     releasePageUrl,
-    publishedAt,
-    notes,
+    publishedAt: available ? publishedAt : null,
+    notes: available ? notes : "",
     platforms: {
       "win32-x64": {
         url: winUrl,
         fileName: fileNameFromUrl(winUrl, winDefaultFileName),
-        sha256: parseSha256(env.OC_DESKTOP_WIN_SHA256),
-        size: parsePositiveInt(env.OC_DESKTOP_WIN_SIZE),
-        signed: winSigned,
+        sha256: winUrl ? parseSha256(env.OC_DESKTOP_WIN_SHA256) : null,
+        size: winUrl ? parsePositiveInt(env.OC_DESKTOP_WIN_SIZE) : null,
+        signed: Boolean(winUrl && winSigned),
       },
       "darwin-arm64": {
         url: macArm64Url,
         fileName: fileNameFromUrl(macArm64Url, `Clarvy-${version}-arm64.dmg`),
-        sha256: parseSha256(env.OC_DESKTOP_MAC_ARM64_SHA256),
-        size: parsePositiveInt(env.OC_DESKTOP_MAC_ARM64_SIZE),
-        signed: macSigned,
+        sha256: macArm64Url ? parseSha256(env.OC_DESKTOP_MAC_ARM64_SHA256) : null,
+        size: macArm64Url ? parsePositiveInt(env.OC_DESKTOP_MAC_ARM64_SIZE) : null,
+        signed: Boolean(macArm64Url && macSigned),
       },
       "darwin-x64": {
         url: macX64Url,
         fileName: fileNameFromUrl(macX64Url, `Clarvy-${version}-x64.dmg`),
-        sha256: parseSha256(env.OC_DESKTOP_MAC_X64_SHA256),
-        size: parsePositiveInt(env.OC_DESKTOP_MAC_X64_SIZE),
-        signed: macSigned,
+        sha256: macX64Url ? parseSha256(env.OC_DESKTOP_MAC_X64_SHA256) : null,
+        size: macX64Url ? parsePositiveInt(env.OC_DESKTOP_MAC_X64_SIZE) : null,
+        signed: Boolean(macX64Url && macSigned),
       },
     },
   };
@@ -192,27 +225,27 @@ export function renderElectronUpdaterLatestYml(
 }
 
 export async function handleDesktopReleasesLatest(
-  _req: IncomingMessage,
+  req: IncomingMessage,
   res: ServerResponse,
   ctx: RequestContext,
   deps: CommercialHttpDeps,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
   await enforceRateLimit(deps, DESKTOP_RELEASES_RATE_LIMIT, ctx.clientIp);
-  sendJson(res, 200, buildDesktopReleaseManifest(env), {
+  sendJson(res, 200, buildDesktopReleaseManifest(env, deps.isSelfhostV5 ? req.headers.host ?? "" : undefined), {
     "Cache-Control": "public, max-age=120",
   });
 }
 
 export async function handleDesktopReleasesLatestYml(
-  _req: IncomingMessage,
+  req: IncomingMessage,
   res: ServerResponse,
   ctx: RequestContext,
   deps: CommercialHttpDeps,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
   await enforceRateLimit(deps, DESKTOP_RELEASES_RATE_LIMIT, ctx.clientIp);
-  const manifest = buildDesktopReleaseManifest(env);
+  const manifest = buildDesktopReleaseManifest(env, deps.isSelfhostV5 ? req.headers.host ?? "" : undefined);
   const yml = renderElectronUpdaterLatestYml(manifest, env);
   if (!yml) {
     throw new HttpError(404, "RELEASE_NOT_CONFIGURED", "desktop release is not configured");

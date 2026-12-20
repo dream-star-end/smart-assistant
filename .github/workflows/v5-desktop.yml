@@ -180,6 +180,15 @@ jobs:
       - name: Check desktop package
         run: npm --prefix apps/desktop run check
 
+      - name: Bind release to the verified installation site
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
+        shell: bash
+        env:
+          CLARVY_PERSONAL_ORIGIN: ${{ vars.CLARVY_PERSONAL_ORIGIN }}
+        run: |
+          node apps/desktop/scripts/prepare-release.mjs "$GITHUB_REF_NAME"
+          node --input-type=module -e "import { installTarget } from './apps/desktop/src/install-target.mjs'; console.log('CLARVY_SMOKE_EXPECT_ORIGIN=' + installTarget.origin)" >> "$GITHUB_ENV"
+
       - name: Build unsigned Windows NSIS package
         # PR jobs must never receive signing credentials. This workflow deliberately
         # builds unsigned artifacts on every trigger; the protected release-signing
@@ -425,6 +434,15 @@ jobs:
       - name: Check desktop package
         run: npm --prefix apps/desktop run check
 
+      - name: Bind release to the verified installation site
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
+        shell: bash
+        env:
+          CLARVY_PERSONAL_ORIGIN: ${{ vars.CLARVY_PERSONAL_ORIGIN }}
+        run: |
+          node apps/desktop/scripts/prepare-release.mjs "$GITHUB_REF_NAME"
+          node --input-type=module -e "import { installTarget } from './apps/desktop/src/install-target.mjs'; console.log('CLARVY_SMOKE_EXPECT_ORIGIN=' + installTarget.origin)" >> "$GITHUB_ENV"
+
       - name: Build unsigned macOS DMG and ZIP
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
@@ -658,9 +676,15 @@ jobs:
             echo "no release assets found to publish" >&2
             exit 1
           fi
+          flags=()
+          edition="商业版"
+          if [[ "$TAG" == *-personal-* ]]; then
+            flags+=(--prerelease --latest=false)
+            edition="个人版"
+          fi
           notes_file="${RUNNER_TEMP}/desktop-release-notes.md"
           {
-            echo "## Clarvy（从简）桌面版 ${TAG}"
+            echo "## Clarvy（从简）桌面版 · ${edition} ${TAG}"
             echo ""
             echo "跨平台桌面安装包（Windows x64 NSIS + macOS arm64/x64 DMG & ZIP）。"
             echo ""
@@ -674,6 +698,6 @@ jobs:
             gh release upload "$TAG" "${assets[@]}" --clobber
           else
             gh release create "$TAG" "${assets[@]}" \
-              --title "Clarvy Desktop $TAG" \
+              "${flags[@]}" --title "Clarvy Desktop $edition $TAG" \
               --notes-file "$notes_file"
           fi

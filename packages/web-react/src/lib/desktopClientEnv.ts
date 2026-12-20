@@ -306,7 +306,7 @@ function resolvePlatformAsset(opts: {
   const fileName = opts.asset?.fileName?.trim() || opts.defaultFileName;
   const allowDirect = opts.requireConfiguredFlag ? opts.release.configured : true;
   const directUrl = allowDirect && isSafeHttpUrl(opts.asset?.url) ? opts.asset.url.trim() : null;
-  const fallbackUrl = isSafeHttpUrl(opts.release.releasePageUrl)
+  const fallbackUrl = opts.release.edition !== "personal" && isSafeHttpUrl(opts.release.releasePageUrl)
     ? opts.release.releasePageUrl.trim()
     : null;
   return {
@@ -331,15 +331,23 @@ function resolvePlatformAsset(opts: {
   };
 }
 
+// Old servers have no edition field. A stale personal release must not
+// leak into the landing page, login screen or settings on another site.
+function matchesDownloadSite(release: DesktopReleaseLatest): boolean {
+  if (release.edition !== "personal") return true;
+  return Boolean(release.installOrigin && typeof location !== "undefined" &&
+    release.installOrigin === location.origin && release.installOrigin !== OFFICIAL_DESKTOP_UPDATE_ORIGIN);
+}
+
 export function resolveWindowsDownload(
   release: DesktopReleaseLatest | null,
 ): ResolvedWindowsDownload | null {
-  if (!release) return null;
+  if (!release || !matchesDownloadSite(release)) return null;
   const win = release.platforms?.["win32-x64"];
   const version = release.version?.trim() || "0.5.0";
   const fileName = win?.fileName?.trim() || `Clarvy-Setup-${version}-x64.exe`;
   const directUrl = release.configured && isSafeHttpUrl(win?.url) ? win.url.trim() : null;
-  const fallbackUrl = isSafeHttpUrl(release.releasePageUrl) ? release.releasePageUrl.trim() : null;
+  const fallbackUrl = release.edition !== "personal" && isSafeHttpUrl(release.releasePageUrl) ? release.releasePageUrl.trim() : null;
   return {
     href: directUrl ?? fallbackUrl,
     isDirect: Boolean(directUrl),
@@ -354,7 +362,7 @@ export function resolveWindowsDownload(
 export function resolvePlatformDownloads(
   release: DesktopReleaseLatest | null,
 ): ResolvedPlatformDownloads | null {
-  if (!release) return null;
+  if (!release || !matchesDownloadSite(release)) return null;
   const version = release.version?.trim() || "0.5.0";
   const releasePageUrl = isSafeHttpUrl(release.releasePageUrl)
     ? release.releasePageUrl.trim()
@@ -493,7 +501,7 @@ export function resolveDesktopUpdateCapability(opts: {
   shellHint?: DesktopShellUpdateHint | null;
 }): DesktopUpdateCapability {
   const { env, release, shellHint } = opts;
-  const latestVersion = release?.version?.trim().replace(/^[vV]/, "") || null;
+  const latestVersion = release && matchesDownloadSite(release) ? release.version?.trim().replace(/^[vV]/, "") || null : null;
   const hasNewVersion = Boolean(
     latestVersion && isNewerDesktopVersion(env.desktopVersion, latestVersion),
   );

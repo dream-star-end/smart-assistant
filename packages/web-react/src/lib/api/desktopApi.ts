@@ -52,6 +52,8 @@ export interface DesktopReleasePlatformAsset {
 }
 
 export interface DesktopReleaseLatest {
+  edition?: "personal" | "commercial";
+  installOrigin?: string | null;
   version: string;
   configured: boolean;
   releasePageUrl: string;

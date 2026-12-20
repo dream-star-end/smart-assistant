@@ -45,7 +45,8 @@ import {
   retainNotification,
   shouldReleaseNotificationOnClose,
 } from './download-notify.mjs'
-import { DesktopSettingsStore } from './desktop-settings.mjs'
+import { installTarget } from './install-target.mjs'
+import { DEFAULT_DESKTOP_SETTINGS, DesktopSettingsStore, installTargetPatch } from './desktop-settings.mjs'
 import {
   createDesktopTray,
   hideWindowForTray,
@@ -224,6 +225,8 @@ let creatingMainWindow = null
 let smokeMenuOpenCount = 0
 let applicationMenu = null
 let desktopSettingsStore = null
+let profilesReady = false
+let pendingLaunchLink = null
 let desktopTrayApi = null
 let pilot = null
 let isQuitting = false
@@ -248,7 +251,7 @@ let lastGatewayState = null
 const pendingApprovals = createPendingApprovalStore()
 const profileOriginRegistry = defaultProfileOriginRegistry
 const authFlowRegistry = new AuthFlowRegistry({ registry: profileOriginRegistry })
-const profileMeta = new Map([['prod', { name: '生产版', deployEnv: 'prod' }]])
+const profileMeta = new Map([['prod', { name: '商业版', deployEnv: 'prod' }]])
 const lastNativeUserIdByProfile = new Map()
 const webSessionFailedExchanges = new WeakMap()
 let authSessionGeneration = 0
@@ -280,7 +283,7 @@ function describeProfile(entry) {
   const meta = profileMeta.get(entry.id)
   return {
     id: entry.id,
-    name: meta?.name || (entry.id === 'prod' ? '生产版' : entry.id),
+    name: meta?.name || (entry.id === 'prod' ? '商业版' : entry.id),
     origin: entry.origin,
     deployEnv: meta?.deployEnv || (entry.id === 'prod' ? 'prod' : 'custom'),
     builtin: entry.builtin === true,
@@ -295,7 +298,7 @@ function listProfilesForShell() {
 function activeProfileForShell() {
   return describeProfile(profileOriginRegistry.getProfile(profileOriginRegistry.activeProfileId)) || {
     id: 'prod',
-    name: '生产版',
+    name: '商业版',
     origin: PINNED_APP_ORIGIN,
     deployEnv: 'prod',
     builtin: true,
@@ -367,6 +370,8 @@ async function restorePersistedProfiles() {
   const desiredActiveId = desktopSettingsStore.activeProfileId
   if (profileOriginRegistry.hasProfile(desiredActiveId)) {
     profileOriginRegistry.setActive(desiredActiveId)
+  } else if (installTarget.edition === 'personal') {
+    throw new Error('Cannot restore the selected desktop profile')
   } else {
     profileOriginRegistry.setActive('prod')
     needsSync = true
@@ -2409,7 +2414,7 @@ async function loadClientBootstrapForActiveProfile() {
     const activeId = profileOriginRegistry.activeProfileId
     const prevMeta = profileMeta.get(activeId) || {}
     profileMeta.set(activeId, {
-      name: prevMeta.name || result.data.instanceName || (activeId === 'prod' ? '生产版' : activeId),
+      name: prevMeta.name || result.data.instanceName || (activeId === 'prod' ? '商业版' : activeId),
       deployEnv: result.data.deployEnv || prevMeta.deployEnv || 'prod',
     })
     pushShellState()
@@ -2992,7 +2997,7 @@ async function addCustomProfile({ id, name, origin, deployEnv } = {}) {
 
 async function removeCustomProfile(profileId) {
   if (profileId === 'prod' || !profileOriginRegistry.hasProfile(profileId)) {
-    return { ok: false, error: '无法移除默认生产实例' }
+    return { ok: false, error: '无法移除内置商业版' }
   }
   if (profileSwitching || localAction) return { ok: false, error: '正在切换，请稍候' }
   const removed = profileOriginRegistry.list().find(item => item.id === profileId)
@@ -3090,7 +3095,9 @@ async function installDesktopTray() {
     onError: (error) => console.error('[windows] desktop settings save failed:', error.message),
   })
   await desktopSettingsStore.load()
+  await desktopSettingsStore.applyInstallTarget(installTarget)
   await restorePersistedProfiles()
+  profilesReady = true
   applyAutoLaunchSetting(desktopSettingsStore.autoLaunch)
   const icon = await loadTrayIcon(nativeImage, {
     app,
@@ -3157,6 +3164,8 @@ function normalStartUrl() {
 }
 
 async function ensureNormalMainWindow() {
+  // macOS activation and a second launch can race the initial settings read.
+  if (!profilesReady) return null
   if (isAlive(mainWindow)) return mainWindow
   if (creatingMainWindow) return creatingMainWindow
   const startUrl = pendingDeepLinkTarget || normalStartUrl()
@@ -3353,6 +3362,10 @@ if (!hasSingleInstanceLock) {
 } else {
   app.on('second-instance', (_event, argv) => {
     const deepLink = findOpenClaudeUrlInArgv(argv)
+    if (!profilesReady) {
+      if (deepLink) pendingLaunchLink = deepLink
+      return
+    }
     if (deepLink && applyDeepLink(deepLink)) return
     const intent = parseLaunchIntent(argv)
     if (!isAlive(mainWindow)) {
@@ -3395,6 +3408,13 @@ if (!hasSingleInstanceLock) {
       }
       if (smokeTest) {
         try {
+          // Check the actual target packed into this binary, not just CI source files.
+          const fresh = { ...DEFAULT_DESKTOP_SETTINGS, ...installTargetPatch(DEFAULT_DESKTOP_SETTINGS, installTarget) }
+          const selected = fresh.customProfiles.find(item => item.id === fresh.activeProfileId)
+          assert.equal(selected?.origin ?? PINNED_APP_ORIGIN, installTarget.origin)
+          if (process.env.CLARVY_SMOKE_EXPECT_ORIGIN) {
+            assert.equal(installTarget.origin, process.env.CLARVY_SMOKE_EXPECT_ORIGIN)
+          }
           const { runPilotSmoke } = await import('./pilot/smoke.mjs')
           await runPilotSmoke({ app, BrowserWindow, screen, ipcMain, powerMonitor, session, safeStorage })
         } catch (error) {
@@ -3451,6 +3471,10 @@ if (!hasSingleInstanceLock) {
       powerBridge.attachElectron({ powerMonitor, net })
       const launchDeepLink = findOpenClaudeUrlInArgv(process.argv)
       if (launchDeepLink) applyDeepLink(launchDeepLink)
+      if (pendingLaunchLink) {
+        applyDeepLink(pendingLaunchLink)
+        pendingLaunchLink = null
+      }
       openUrlQueue.markReady()
       await ensureNormalMainWindow()
       await startingServices
