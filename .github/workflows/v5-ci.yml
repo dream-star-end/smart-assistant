@@ -22,12 +22,8 @@ env:
   ONNXRUNTIME_NODE_INSTALL_CUDA: skip
 
 jobs:
-  # 调度闸(2026-08-22):required 6 个 check 与轻量非 required 仍立即入队。
-  # typecheck 在 suite matrix 里,needs 不能指向单个 matrix 分片;新建秒级独立
-  # job,让重的非 required(commercial-integ 三分片、web-react-browser)等它完成
-  # 再抢 runner。sentinel 失败会 skip 二梯队——它们本就不挡合并。
-  # 不给 required 6 job 互加 needs;不改既有 job 名与 npm 命令(保 parity /
-  # branch protection 上下文名)。
+  # 7 个 required check 优先入队，不依赖计时、集成预算或 tested-tree。
+  # 第二梯队保留原有依赖以及各自的失败/取消判断；任务名和测试命令不变。
   # 合并后 push 去重(2026-10-08):push 的 commit 的 tree 已被某次全绿 pull_request 运行原样测过
   # (该运行 tested-tree 产物记录的被测 tree 与之逐字节相同)→ 下面所有 job 跳过。tree 不同(base
   # 前进,即 strict=false 下 push CI 要抓的语义冲突)、产物缺失或任何查询失败 → 全量跑。
@@ -60,9 +56,11 @@ jobs:
   # PR 运行记下自己真正测的那棵 tree(checkout 的是 refs/pull/N/merge,不是 PR head)与覆盖模式
   # (coverage=full|filtered)。合并后 push 的 same-tree 仅当「tree 相同且 coverage=full」才允许
   # 跳过 push CI;裁剪过的 PR 绝不能替代 push 全量执行。
+  # Keep proof uploads out of the first burst. This is ordering only:
+  # always() below still records the tree if the budget fails or is skipped.
   tested-tree:
     name: tested-tree
-    needs: [changes]
+    needs: [changes, integ-budget]
     if: ${{ always() && !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
@@ -150,20 +148,30 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: bash .github/scripts/ci-commercial-paths-filter.sh
 
+  # A full first wave already has 20 test jobs. Only integ-budget joins
+  # that burst; this timer and tested-tree are queued behind the metadata job.
   ci-queue-sentinel:
     name: ci-queue-sentinel
-    needs: [same-tree, changes]
+    needs: [same-tree, changes, integ-budget]
     if: ${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - name: First-wave scheduling gate
-        # Wait until `changes` finishes so first-wave jobs (typecheck, lint, gateway shards,
-        # storage, web-react) enqueue alongside commercial-unit and v5-ops during this 20s
-        # window before second-wave jobs (commercial-integ, web-react-browser,
-        # node-agent-go, protocol, client-core, channels) fan out and saturate the 20 concurrent runners.
+        env:
+          BUDGET_RESULT: ${{ needs.integ-budget.result }}
+          STARTED_S: ${{ needs.integ-budget.outputs.started_s }}
         run: |
-          echo 'first-wave jobs claiming runners'
+          # Budget starts only after changes. Count its work and our queue
+          # time toward the 20s head start, allowing for whole-second rounding.
+          now=$(date +%s) || now=''
+          if [[ "$BUDGET_RESULT" == success && "$STARTED_S" =~ ^[1-9][0-9]{9}$ && "$now" =~ ^[1-9][0-9]{9}$ ]]; then
+            elapsed=$((now - STARTED_S))
+            if (( elapsed > 1 && elapsed <= 600 )); then
+              if (( elapsed < 21 )); then sleep "$((21 - elapsed))"; fi
+              exit 0
+            fi
+          fi
           sleep 20
 
   suite:
@@ -988,7 +996,11 @@ jobs:
     timeout-minutes: 10
     outputs:
       include: ${{ steps.budget.outputs.include }}
+      started_s: ${{ steps.wave.outputs.started_s }}
     steps:
+      - name: Mark first-wave head start
+        id: wave
+        run: echo "started_s=$(date +%s)" >> "$GITHUB_OUTPUT"
       - name: Checkout
         uses: actions/checkout@v4
         with:

@@ -3,11 +3,14 @@
 Workflow:`.github/workflows/v5-ci.yml`
 触发:push / PR 到 **feat/v5-aurora-rewrite**,以及手动 `workflow_dispatch`。
 调度分两梯队、`fail-fast: false`(一个套件失败不取消其余,永远看全量结果)。
-第一梯队立即入队:产生 7 个 required check 的测试任务(`lint` / `typecheck` / `gateway` / `storage` /
-`web-react` / `commercial-unit (known-failures diff gate)` / `v5-ops`)和秒级调度闸 `ci-queue-sentinel`。
-第二梯队(`protocol`、`client-core`、`channels`、`web-react-browser`、`node-agent-go`、`commercial-integ`)
-等调度闸结束后再抢 runner。集成预算检查只读清单与工作流，不安装依赖或启动数据库，
-因此与调度闸并行；真正的集成分片仍须等调度闸和预算检查均通过。预算检查和集成分片
+第一梯队是产生 7 个 required check 的任务（`lint` / `typecheck` / `gateway` / `storage` /
+`web-react` / `commercial-unit (known-failures diff gate)` / `v5-ops`），全量时已有 20 个测试作业。
+路径判定后，只有只读的 `integ-budget` 与它们一起争取执行名额。`tested-tree` 和
+`ci-queue-sentinel` 在预算作业结束或跳过后入队，不要求预算成功。调度闸从预算作业
+开始计算 20 秒的先行时间，计入预算检查和调度闸自身的排队时间；预算未通过、跳过或
+时钟数据异常时仍等满 20 秒。第二梯队（`protocol`、`client-core`、`channels`、
+`web-react-browser`、`node-agent-go`、`commercial-integ`）在调度闸结束后入队。
+真正的集成分片仍须等调度闸和预算检查均通过。预算检查和集成分片
 使用相同的路径条件：只有明确不受影响才裁剪，路径判定失败或输出缺失时仍运行。
 调度不替代测试，仍由各 job 的 `if` 判定是否执行。互相独立的 npm 和系统依赖并行安装，
 包括浏览器的中文字体和集成 pr-2、pr-9 的独立 Redis；任一失败即阻断后续测试。Gateway 在仅复制源码和历史的临时目录安装一次依赖，再用 UID/GID 1000 测试。
