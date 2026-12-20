@@ -178,7 +178,15 @@ def main(session=interact, prepare=None):
         # Confirm consecutive real WMS focus reports before dispatching AA.
         # System readiness can trail the reported boot flag on a slow host.
         # Do not shorten the known good settle window or replay a rejected AA.
-        if receive(22 if slow_boot else 14) is not None:
+        settle = 22 if slow_boot else 14
+        if prepare:
+            # The power service may start late or reset its policy during boot.
+            if receive(10) is not None:
+                return
+            require(bound())
+            prepare(command)
+            settle -= 10
+        if receive(settle) is not None:
             return
         stable = 0
         focus = None
