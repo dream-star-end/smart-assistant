@@ -17,12 +17,18 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
 import {
+  computeA0PathsDigest,
   computeA0ReceiptDigest,
   computeA0ReceiptHmac,
   verifyA0ApprovalFile,
 } from '../lib/a0ApprovalReceipt.js'
 import { signArchStewardReceipt } from '../lib/archStewardReceipt.js'
 import { ARCH_STEWARD_RECEIPT_SCHEMA_VERSION } from '../lib/archStewardTypes.js'
+import {
+  A0_GITHUB_STATUS_CONTEXT,
+  evaluateA0CommitStatus,
+  normalizeTrustedLogins,
+} from '../lib/githubApprovalParsers.js'
 import {
   AUDIT_SH,
   GOVERNOR_SH,
@@ -167,8 +173,8 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
         `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> "${ghLog}"\n`,
         { mode: 0o755 },
       )
-      // 1a. B2: Long allowedPaths that cannot fit in GitHub 140-char description with --publish-github-status MUST FAIL-CLOSED!
-      const overflowRes = runBash(
+      // 1a. B2: Overflowing GLOB allowedPaths with --publish-github-status MUST STILL FAIL-CLOSED!
+      const overflowGlobRes = runBash(
         GOVERNOR_SH,
         [
           'approve-a0',
@@ -177,9 +183,11 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
           '--reason',
           '   Trimmed valid A0 governance reason   ',
           '--allowed-path',
-          'scripts/check-a0-monotonic.ts',
+          'scripts/check-*.ts',
           '--allowed-path',
-          'arch/a0-protected-paths.json',
+          'packages/commercial/src/billing/**/*.ts',
+          '--allowed-path',
+          'arch/a0-protected-paths*.json',
           '--publish-github-status',
           '--github-repo',
           'dream-star-end/openclaude',
@@ -191,12 +199,109 @@ describe('Host 4-Gate Control Plane (oc-governor + sync-referee + installer)', (
         },
       )
       assert.equal(
-        overflowRes.status,
+        overflowGlobRes.status,
         1,
-        'overflowing allowedPaths with --publish-github-status MUST fail closed (never drop scope!)',
+        'overflowing glob allowedPaths with --publish-github-status MUST fail closed (never drop scope!)',
       )
-      assert.match(overflowRes.stderr, /cannot publish oc-v5\/a0-approval.*refusing to silently drop allowedPaths/)
-      assert.equal(existsSync(ghLog), false, 'failed overflow publish must NOT call gh api')
+      assert.match(overflowGlobRes.stderr, /cannot publish oc-v5\/a0-approval.*refusing to silently drop allowedPaths/)
+      assert.equal(existsSync(ghLog), false, 'failed glob overflow publish must NOT call gh api')
+
+      // 1a-2: Concrete multi-file allowedPaths overflowing 140 chars MUST compact to paths=sha256:<32hex>
+      // and verify byte-for-byte with evaluateA0CommitStatus (strict exact-set parity, zero scope drop!).
+      const multiPathsSha = 'b'.repeat(40)
+      const multiConcretePaths = [
+        'scripts/v5-selfhost-master-release-lib.sh',
+        'scripts/lib/v5-selfhost-prewarm.sh',
+        'scripts/check-v5-box-incident-proofs.ts',
+        'scripts/check-v5-tutorials.ts',
+      ]
+      const ghMultiRes = runBash(
+        GOVERNOR_SH,
+        [
+          'approve-a0',
+          '--sha',
+          multiPathsSha,
+          '--reason',
+          'Wave 2 multi-file A0 modularization approved',
+          ...multiConcretePaths.flatMap((p) => ['--allowed-path', p]),
+          '--publish-github-status',
+          '--github-repo',
+          'dream-star-end/openclaude',
+        ],
+        {
+          OC_GOVERNOR_ROOT: tmp,
+          OC_GOVERNOR_NOW_ISO: issuedAt,
+          PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+        },
+      )
+      assert.equal(ghMultiRes.status, 0, ghMultiRes.stderr)
+      const expectedPathsDigest32 = computeA0PathsDigest(multiConcretePaths).slice(0, 32)
+      const ghMultiArgs = readFileSync(ghLog, 'utf8')
+      assert.match(ghMultiArgs, /context=oc-v5\/a0-approval/)
+      assert.match(ghMultiArgs, /state=success/)
+      const descMatch = ghMultiArgs.match(/description=(.+)/)
+      assert.ok(descMatch?.[1], `expected description= in gh args:\n${ghMultiArgs}`)
+      const publishedDesc = descMatch[1].trim()
+      assert.ok(publishedDesc.length <= 140, `description exceeds 140 chars: ${publishedDesc.length}`)
+      assert.ok(
+        publishedDesc.includes(`paths=sha256:${expectedPathsDigest32}`),
+        `expected paths=sha256:${expectedPathsDigest32} in ${publishedDesc}`,
+      )
+      const multiDoc = JSON.parse(
+        readFileSync(path.join(tmp, 'control', 'a0-approvals', `${multiPathsSha}.json`), 'utf8'),
+      )
+      assert.deepEqual(
+        multiDoc.allowedPaths,
+        [...multiConcretePaths].sort(),
+        'host receipt MUST still store full explicit allowedPaths array',
+      )
+      const trustedSet = normalizeTrustedLogins(['dream-star-end'])
+      const statusEntry = {
+        context: A0_GITHUB_STATUS_CONTEXT,
+        state: 'success',
+        description: publishedDesc,
+        creator: { login: 'dream-star-end' },
+        created_at: issuedAt,
+      }
+      const exactMatchVerdict = evaluateA0CommitStatus(
+        [statusEntry],
+        multiPathsSha,
+        [...multiConcretePaths].reverse(),
+        trustedSet,
+        Date.parse(nowIso),
+        'gh:test',
+      )
+      assert.equal(exactMatchVerdict?.valid, true, exactMatchVerdict?.reason)
+      const extraFileVerdict = evaluateA0CommitStatus(
+        [statusEntry],
+        multiPathsSha,
+        [...multiConcretePaths, 'changelog.json'],
+        trustedSet,
+        Date.parse(nowIso),
+        'gh:test',
+      )
+      assert.equal(extraFileVerdict?.valid, false)
+      assert.match(extraFileVerdict?.reason ?? '', /paths digest mismatch/)
+      const emptyPathsVerdict = evaluateA0CommitStatus(
+        [statusEntry],
+        multiPathsSha,
+        [],
+        trustedSet,
+        Date.parse(nowIso),
+        'gh:test',
+      )
+      assert.equal(emptyPathsVerdict?.valid, false)
+      const badShortHashVerdict = evaluateA0CommitStatus(
+        [{ ...statusEntry, description: publishedDesc.replace(expectedPathsDigest32, 'deadbeef') }],
+        multiPathsSha,
+        multiConcretePaths,
+        trustedSet,
+        Date.parse(nowIso),
+        'gh:test',
+      )
+      assert.equal(badShortHashVerdict?.valid, false)
+      assert.match(badShortHashVerdict?.reason ?? '', /invalid paths=sha256 digest format/)
+      writeFileSync(ghLog, '')
 
       // 1b. Compact allowedPaths + --publish-github-status succeeds & explicitly includes paths=
       const ghShortSha = 'f'.repeat(40)

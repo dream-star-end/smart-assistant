@@ -4,6 +4,8 @@
  * Extracted from `githubTrustedApproval.ts` so parsing/validation rules remain zero-network,
  * single-responsibility, and A0-protected.
  */
+import { timingSafeEqual } from 'node:crypto'
+import { computeA0PathsDigest } from './a0PathsDigest.js'
 import {
   type GithubPrReviewEntry,
   type GithubStatusEntry,
@@ -21,6 +23,7 @@ export const A0_GITHUB_STATUS_CONTEXT = 'oc-v5/a0-approval'
 export const STEWARD_GITHUB_STATUS_CONTEXT = 'oc-v5/arch-steward'
 
 const DIGEST_PREFIX_RE = /^(?:sha256|hmac-sha256):[0-9a-f]{12,64}$/i
+const PATHS_SHA256_RE = /^sha256:([0-9a-f]{32}|[0-9a-f]{64})$/i
 const DRY_RUN_MARKER_RE = /\b(?:dry[-_]?run|example|mock|placeholder|stub|fake)\b/i
 const REVOKED_MARKER_RE = /\brevok(?:e|ed|ing)\b/i
 const VALID_MODEL_FAMILY_SET = new Set<string>(MODEL_FAMILIES)
@@ -211,7 +214,34 @@ export function evaluateA0CommitStatus(
       `${A0_GITHUB_STATUS_CONTEXT} missing required explicit paths= scope token (refusing to treat omitted paths as unrestricted)`,
     )
   }
-  if (pathsRaw !== '*') {
+  if (pathsRaw.toLowerCase().startsWith('sha256:')) {
+    const hashMatch = PATHS_SHA256_RE.exec(pathsRaw)
+    if (!hashMatch) {
+      return rejectA0Status(
+        source,
+        creator,
+        `${A0_GITHUB_STATUS_CONTEXT} has invalid paths=sha256 digest format "${pathsRaw}"`,
+      )
+    }
+    if (a0Paths.length === 0) {
+      return rejectA0Status(
+        source,
+        creator,
+        `${A0_GITHUB_STATUS_CONTEXT} paths=sha256 digest cannot authorize an empty A0 path set`,
+      )
+    }
+    const expectedHex = hashMatch[1]!.toLowerCase()
+    const actualHex = computeA0PathsDigest(a0Paths).slice(0, expectedHex.length)
+    const expectedBuf = Buffer.from(expectedHex, 'hex')
+    const actualBuf = Buffer.from(actualHex, 'hex')
+    if (expectedBuf.length !== actualBuf.length || !timingSafeEqual(expectedBuf, actualBuf)) {
+      return rejectA0Status(
+        source,
+        creator,
+        `${A0_GITHUB_STATUS_CONTEXT} paths digest mismatch (approved concrete path set does not match A0 changes: ${a0Paths.join(', ')})`,
+      )
+    }
+  } else if (pathsRaw !== '*') {
     const globs = pathsRaw
       .split(',')
       .map((p) => p.trim())
