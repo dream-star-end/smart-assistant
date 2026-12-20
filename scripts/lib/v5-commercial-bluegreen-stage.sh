@@ -7,6 +7,7 @@
 # Sourced by scripts/deploy-v5.sh (not executed directly).
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/v5-commercial-bluegreen-egress.sh"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/v5-commercial-strict-egress.sh"
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/v5-commercial-bluegreen-bundle.sh"
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/v5-commercial-bluegreen-runtime.sh"
 _reset_commercial_runtime_dual_slot_state
@@ -1618,7 +1619,14 @@ deploy_dual_slot_graceful_cutover() { # <target_release> <prev_release> <egress_
 
   ds_snapshot
   ds_assert_phase stable
-  if [[ "${COMMERCIAL_RUNTIME_DUAL_SLOT_CHANGE:-0}" == 1 ]]; then
+  if commercial_dual_slot_required && [[ "${RESTART_EGRESS:-0}" == 1 && "$DRY" != 1 ]]; then
+    (( KEEP_OLD_STANDBY_SEC > 0 )) || { echo "✗ 严格联发要求旧主保持热备" >&2; return 1; }
+    if [[ "${COMMERCIAL_RUNTIME_DUAL_SLOT_CHANGE:-0}" == 1 ]]; then
+      new_operation_id deploy-bg-rt-joint
+    else
+      new_operation_id deploy-bg-joint
+    fi
+  elif [[ "${COMMERCIAL_RUNTIME_DUAL_SLOT_CHANGE:-0}" == 1 ]]; then
     new_operation_id deploy-bg-rt
   else
     new_operation_id deploy-bg
@@ -1736,7 +1744,12 @@ deploy_dual_slot_graceful_cutover() { # <target_release> <prev_release> <egress_
     echo "✗ commit stable 后 active lane 未指向新槽(got=${ACTIVE_SLOT:-<none>}:${ACTIVE_PORT:-<none>} want=$cand:$(slot_port "$cand"))" >&2
     exit 1
   fi
-  if [[ "${RESTART_EGRESS:-0}" == 1 ]]; then
+  if [[ "${RESTART_EGRESS:-0}" == 1 && "$DRY" != 1 ]] && commercial_dual_slot_required; then
+    strict_egress_commit "$reldir" "$DS_generation" || {
+      mark_deploy_recovery_required "strict joint activation receipt not confirmed; preserve both slots"
+      exit 1
+    }
+  elif [[ "${RESTART_EGRESS:-0}" == 1 ]]; then
     deploy_dual_slot_activate_egress_or_rollback "$reldir" "$egress_prev" "$DS_generation"
   elif [[ "$DRY" != 1 ]] && ! verify_public_surface deploy; then
     end_planned_maintenance || true

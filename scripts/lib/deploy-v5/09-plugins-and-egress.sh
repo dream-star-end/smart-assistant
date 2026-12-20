@@ -617,6 +617,10 @@ activate_egress_release() {
   # OCV5-391: a release that ships the slot templates is served by a slot flip (no window in
   # which the shared port is closed); an older release (rollback) goes back to the legacy unit.
   ssh "$KL_HOST" "test -f '$reldir/deploy/v5/$V5_EGRESS_SLOT_SERVICE_TPL'" && slots=1
+  if strict_egress_required; then
+    [[ "$slots" == 1 ]] || return 1
+    strict_egress_transport "$prev" || return 1
+  fi
   if ! ssh "$KL_HOST" "set -Eeuo pipefail
     rm -f '$tmplink'
     ln -s '$reldir' '$tmplink'
@@ -658,6 +662,10 @@ activate_egress_release() {
     if [[ "$(egress_running_cwd)" == "$prev" ]] && wait_for_egress_release_ready "$prev" 0 30; then
       echo "  ✓ egress 仍由旧 release 服务，指针已回切:$prev" >&2
       return 1
+    fi
+    if strict_egress_required; then
+      mark_deploy_recovery_required "strict egress activation uncertain; refuse legacy restart"
+      return 79
     fi
     if egress_restart_in_place && wait_for_egress_release_ready "$prev" 0 60; then
       echo "  ✓ egress 已回切旧 release:$prev" >&2

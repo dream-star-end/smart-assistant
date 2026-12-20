@@ -615,6 +615,15 @@ finalize_ready_egress_transition() {
   # still carries the pre-finalize ACTIVE_STATE_* cache. Refresh it before any
   # post-commit failure can call rollback, and before smoke chooses a port.
   ACTIVE_STATE_LOADED=0
+  if strict_egress_required; then
+    # Step 7 is already committed. A recovery may seal evidence only; it
+    # must not replay the flip or enter the in-place legacy rollback.
+    resolve_active_lane || return 1
+    assert_release_required_migrations "$DS_active_release" || return 1
+    strict_egress_commit "$DS_active_release" "$DS_generation" || return 1
+    verify_public_surface recover || return 1
+    return 0
+  fi
   if ! resolve_active_lane; then
     echo "✗ stable handoff active lane refresh failed；第一动作=官方 rollback" >&2
     rollback || return 1
