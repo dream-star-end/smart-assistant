@@ -55,7 +55,7 @@ export class OfficeRecords {
   }
 
   inspect(uid: string, db: TaskboardDb | null, queue: OfficeQueue, now: number, watching: boolean,
-    post: (key: string, title: string, output: string) => void): AssistantFollow[] {
+    post: (key: string, title: string, output: string, topic?: string) => void): AssistantFollow[] {
     return this.list(uid).map(row => {
       const item = queue.focus.find(t => t.identifier === row.identifier)
       const ticket = db?.prepare<[string, string], { status: string }>(`SELECT t.status FROM tb_ticket t
@@ -73,7 +73,8 @@ export class OfficeRecords {
       if (watching) {
         if (row.stamp && stamp !== row.stamp && item?.reason !== 'held') {
           post(JSON.stringify([row.subscription, row.revision, stamp]), `跟进 · ${row.identifier}`,
-            [title, next, evidence].filter(Boolean).join('\n'))
+            [title, next, evidence].filter(Boolean).join('\n'),
+            item?.reason === 'working' || item?.reason === 'queued' ? 'follow:' + row.subscription : undefined)
         }
         this.db.prepare(`UPDATE assistant_follows SET checked_at=?,stamp=?,title=?,
           revision=revision+CASE WHEN stamp=? THEN 0 ELSE 1 END WHERE user_id=? AND ticket_id=?`)
@@ -91,8 +92,11 @@ export class OfficeRecords {
   }
 
   canSuggest(uid: string, now: number) {
+    const day = 86_400_000
     return !this.db.prepare(`SELECT 1 FROM assistant_callback_inbox
-      WHERE user_id=? AND job_id GLOB 'idea-*' AND created_at>=? LIMIT 1`).get(uid, now - 86_400_000)
+      WHERE user_id=? AND job_id GLOB 'idea-*'
+      AND (created_at>? OR (read_at IS NULL AND state!='read' AND created_at>?)) LIMIT 1`)
+      .get(uid, now - day, now - 7 * day)
   }
 
   // Structured success receipts only. Never mine raw chats, model replies or

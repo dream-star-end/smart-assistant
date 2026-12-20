@@ -327,12 +327,16 @@ test('OCV5-1361: visible UI surface projects capsule unread, bottom waiting_huma
   inbox.enqueueCallback({
     userId: uid,
     originSessionKey: parent,
-    jobId: 'duty-watch-1',
+    jobId: 'review-1',
     terminalVersion: 1,
     notifyPolicy: 'quiet_pill',
     payload: { goal: '托管复查', agentId: 'main', office: true, output: '发现 2 条待复查项目变化' },
   })
 
+  inbox.enqueueCallback({
+    userId: uid, originSessionKey: parent, jobId: 'review-2', terminalVersion: 1,
+    notifyPolicy: 'quiet_pill', payload: { office: true, goal: '托管复查', output: '新的复查汇总' },
+  })
   let quotaAnomaly: {
     severity: 'warning'
     reason: 'hourly_spike' | 'daily_spike'
@@ -382,7 +386,7 @@ test('OCV5-1361: visible UI surface projects capsule unread, bottom waiting_huma
     assert.ok(brief, `expected live surface brief for "${query}"`)
     assert.match(brief.text, /用户当前屏幕可见状态/)
     assert.match(brief.text, /未读事务更新数":1/)
-    assert.match(brief.text, /托管复查/)
+    assert.doesNotMatch(brief.text, /托管复查/)
     assert.match(brief.text, /当前无待确认的后台派发确认卡/)
     assert.match(brief.text, /OCV5-1145/)
     assert.match(brief.text, /OCV5-1360/)
@@ -411,11 +415,12 @@ test('OCV5-1361: visible UI surface projects capsule unread, bottom waiting_huma
   const unrelated = await readSurface('你接手推进')
   assert.ok(unrelated)
   assert.match(unrelated.text, /未读事务更新数":2/)
-  assert.match(unrelated.text, /托管复查/)
+  assert.doesNotMatch(unrelated.text, /托管复查/)
   assert.doesNotMatch(unrelated.text, /额度异常|8400|请提醒核查/)
   const notifications = await readSurface('未读通知有哪些')
   assert.ok(notifications)
   assert.match(notifications.text, /额度异常消耗提醒/)
+  assert.match(notifications.text, /托管复查/)
   assert.doesNotMatch(notifications.text, /8400/)
   const withAnomaly = await readSurface('帮我看下现在的用量')
   assert.ok(withAnomaly)

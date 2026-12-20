@@ -253,6 +253,49 @@ test('sessions are owner-bound, reversible, summary-only; signed depth and self-
   assert.equal(isAssistantOrchestratorSession(parent), false)
 })
 
+test('passive snapshots count once across feed pages, retain history and never mask another owner, decision or failure', async t => {
+  const f = await fixture(t)
+  const inbox = f.io.inbox
+  const post = (n: number, key = parent, userId = 'u', extra = {}) => inbox.enqueueCallback({
+    userId, originSessionKey: key, jobId: 'review-' + n, terminalVersion: 1,
+    notifyPolicy: 'quiet_pill', createdAt: n, payload: { office: true, goal: '托管复查', output: '进度 ' + n, ...extra },
+  })
+  for (let n = 1; n <= 55; n++) post(n)
+  post(56, parent, 'other')
+  post(57, parent, 'u', {error: '失败'})
+  post(58, parent, 'u', {riskAlert: true})
+  post(59, 'agent:main:webchat:dm:web-other')
+  assert.equal(inbox.countUnread('other'), 1)
+  const feed = (await f.call('inflight')).body
+  assert.equal(feed.unreadCompletedCount, 4)
+  const ids = feed.items.filter((i: {unread?:boolean}) => i.unread).map((i: {jobId:string}) => i.jobId)
+  assert.deepEqual(ids, ['review-59', 'review-58', 'review-57', 'review-55'])
+  assert.equal(inbox.history('u', Number.MAX_SAFE_INTEGER, 100).length, 58)
+  assert.equal((await f.call('inbox/mark-read', { jobId: 'review-55' })).body.markedCount, 1)
+  assert.equal((await f.call('inflight')).body.unreadCompletedCount, 3, 'previous snapshots do not resurface')
+  assert.equal(inbox.callbackForJob('u','review-54')?.readAt, null, 'no fabricated read receipt')
+  post(60)
+  await f.call('inbox/mark-read', { jobId: 'review-54' })
+  assert.equal(inbox.countUnread('u'), 4, 'a late read cannot clear a newer snapshot')
+})
+
+test('delivered quota reminders fold separately from pending delivery, legacy and daily spikes', async t => {
+  const f = await fixture(t)
+  const inbox = f.io.inbox
+  const post = (suffix: string) => inbox.enqueueCallback({
+    userId: 'u', originSessionKey: parent, jobId: 'quota-anomaly-' + suffix, terminalVersion: 1,
+    notifyPolicy: 'immediate', payload: { office: true, goal: '额度异常消耗提醒' },
+  }).item.id
+  const delivered = ['old1', 'old2', 'hourly_spike-1', 'hourly_spike-2', 'daily_spike-1'].map(post)
+  assert.equal(inbox.markDelivered(delivered), 5)
+  const pending = post('hourly_spike-3')
+  assert.equal((await f.call('inflight')).body.unreadCompletedCount, 4)
+  assert.equal(inbox.peekPendingByPolicy('u', parent, 'immediate')[0]?.id, pending)
+  assert.equal(inbox.markDelivered(pending), 1)
+  assert.equal((await f.call('inflight')).body.unreadCompletedCount, 3)
+  assert.equal(inbox.history('u', Number.MAX_SAFE_INTEGER).length, 6)
+})
+
 test('inflight merges unread completed items with phase/summary, degrades safely, and inbox/mark-read clears unread count', async t => {
   const f = await fixture(t)
   const path = 'workers/dlgjob-a/cancel'

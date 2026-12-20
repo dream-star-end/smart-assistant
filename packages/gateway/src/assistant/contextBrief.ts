@@ -77,10 +77,14 @@ function buildVisibleUiFacts(opts: {
   const pendingConfirmations = inbox
     .listPendingConfirmations(uid, now)
     .filter((c) => c.parentSessionKey === parent)
-  const unreadItems = inbox.listUnreadCompleted(uid).filter((item) =>
-    item.originSessionKey === parent &&
-    (opts.includeQuota || opts.includeNotifications || !item.jobId.startsWith('quota-anomaly-')))
-  const unreadCount = inbox.context.unreadCount(uid, parent)
+  const unreadItems = inbox.listUnreadCompleted(uid, 50, parent).filter(item => {
+    if (opts.includeNotifications) return true
+    if (item.jobId.startsWith('quota-anomaly-')) return opts.includeQuota
+    return item.payload.office !== true || item.notifyPolicy !== 'quiet_pill' ||
+      Boolean(item.payload.error || item.payload.riskAlert || item.payload.deliveryFailed) ||
+      item.jobId.startsWith('scope-')
+  })
+  const unreadCount = inbox.countUnread(uid, parent)
   const activeOps = inbox
     .listActiveOperations(uid)
     .filter((op) => op.request?.parentSessionKey === parent)
@@ -89,7 +93,7 @@ function buildVisibleUiFacts(opts: {
   // Only the office watcher initiates alerts. A normal turn must not echo
   // live spend or old unread notices, but the capsule count stays truthful.
   const quotaAnomaly = opts.includeQuota ? masterSurface?.quotaAnomaly : null
-  const hasActionableVisibleState = Boolean(pendingConfirmations.length || unreadCount ||
+  const hasActionableVisibleState = Boolean(pendingConfirmations.length || unreadItems.length ||
     local?.important.length || local?.routine.length || platform.length || quotaAnomaly)
   const status = masterSurface?.pendingStatus ?? (masterSurface ? 'partial' : 'unavailable')
   const complete = status === 'ok' && !masterSurface?.pendingTruncated
@@ -243,11 +247,12 @@ export function installAssistantContext(host: object, sources: Sources) {
       const parent = s.sessionKey
       const now = sources.now?.() ?? Date.now()
       const board = (sources.board ?? personalBoard)()
+      const includeNotifications = /通知|未读|事务更新|托管复查|巡查|\b(?:unread|notifications?)\b/i.test(query)
       const visibleUi = buildVisibleUiFacts({
         inbox, uid, parent, now, board, masterSurface,
         includeRunningTitles: baseNeed.overview || baseNeed.surface || baseNeed.resume,
         includeQuota: /额度|用量|积分|消耗|开销|\b(?:quota|credits?|usage|spend)\b/i.test(query),
-        includeNotifications: /通知|未读|事务更新|\b(?:unread|notifications?)\b/i.test(query),
+        includeNotifications,
       })
       const need = !baseNeed.bytes && visibleUi.hasActionableVisibleState
         ? { ...baseNeed, bytes: 2400 }
@@ -310,7 +315,7 @@ export function installAssistantContext(host: object, sources: Sources) {
       // named ticket takes precedence over detail on unrelated pending items.
       if (need.ids.length) facts.push(...work)
       facts.push(...visibleUi.first)
-      if (need.surface) facts.push(...visibleUi.rest)
+      if (need.surface || includeNotifications) facts.push(...visibleUi.rest)
       if (need.overview || need.follow) {
         facts.push(...work.slice(0, 3), ...tasks.slice(0, 3), ...work.slice(3), ...tasks.slice(3))
       } else {
@@ -318,7 +323,7 @@ export function installAssistantContext(host: object, sources: Sources) {
         if (!grant && !visibleUi.hasActionableVisibleState && !need.surface && need.work && !need.recall && facts.length === 2) return
       }
       if (pointers.length) facts.push({ id: 'recall', data: { 相关记忆标题_按需查原件: pointers } })
-      if (!need.surface && (need.overview || need.follow)) facts.push(...visibleUi.rest)
+      if (!need.surface && !includeNotifications && (need.overview || need.follow)) facts.push(...visibleUi.rest)
       const cursor = comparable ? inbox.context.baseline(uid, parent, now) : undefined
       const page = renderBrief(facts, need, cursor)
       const snapshot = comparable ? page.cursor : undefined

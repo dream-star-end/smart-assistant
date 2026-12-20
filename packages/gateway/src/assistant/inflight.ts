@@ -206,7 +206,7 @@ export async function inflight(io: AssistantRoutesIo, userId: string, url: URL):
     }
     const selected = jobId ? io.inbox.callbackForJob(userId, jobId) : undefined
     const unreadItems = io.inbox.listUnreadCompleted(userId)
-    const recent = io.inbox.listRecentItems(userId)
+    const recent = io.inbox.listRecentUpdates(userId)
     unreadCompletedCount = io.inbox.countUnread(userId)
     const seen = new Set<string>()
     for (const item of [...(selected ? [selected] : []), ...unreadItems, ...recent]) {

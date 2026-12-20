@@ -109,6 +109,23 @@ test('ideas use three distinct, recent same-owner successes; no implicit approva
   assert.equal(inbox.callbackForJob(uid, wakes[0])?.notifyPolicy, 'quiet_pill')
 })
 
+test('follow progress is one live snapshot per subscription; review and completion remain independent', async t => {
+  const { office, uid, db, add, inbox, counters } = setup(t)
+  add('AA-8', 'ready')
+  await office.handle(uid, { action: 'follow', identifier: 'AA-8' })
+  for (const status of ['running', 'ready', 'running', 'waiting_human', 'done']) {
+    counters.now += 1000
+    db.prepare("UPDATE tb_ticket SET status=?,updated_at=? WHERE id='AA-8'").run(status, counters.now)
+    await office.tick()
+  }
+  const feed = inbox.listUnreadCompleted(uid)
+  assert.equal(feed.length, 3)
+  assert.match(String(feed[0]?.payload.output), /已关单/)
+  assert.match(String(feed[1]?.payload.output), /验收/)
+  assert.match(String(feed[2]?.payload.output), /跟进执行回执/)
+  assert.equal(inbox.history(uid, Number.MAX_SAFE_INTEGER).length, 5)
+})
+
 test('deadline crossings trigger a digest change even with no ticket edit; archived data is never unchanged', async t => {
   const { projectDigest } = await import('../changeDuty.js')
   const { office, add, uid, db, counters } = setup(t)
@@ -230,6 +247,47 @@ test('explicit duties use the real wake-index contract; no double create, no cro
   await next.handle(uid, { action: 'remove', id: job.id })
   assert.equal(jobs.length, 2)
   assert.equal(inbox.countUnread(uid), 2)
+})
+
+test('identical duty results share one unread slot; distinct output, failures and separate duties survive', async t => {
+  const { office, uid, inbox, jobs, runs, counters, create } = setup(t)
+  const cmd = { action: 'create', hours: 6, projectId: 'project' }
+  await office.handle(uid, { ...cmd, goal: '核对工作' })
+  await office.handle(uid, { ...cmd, goal: '核对另一件事' })
+  const addRun = (job: CronJobWithMeta, summary: string, failed = false) => {
+    const finishedAt = ++counters.now
+    runs.unshift({ id: String(finishedAt), jobId: job.id, trigger: 'scheduled', startedAt: finishedAt - 1,
+      status: failed ? 'failed' : 'succeeded', summary, durationMs: 1, finishedAt })
+    job.lastRunFinishedAt = new Date(finishedAt).toISOString()
+  }
+  addRun(jobs[0], '正常')
+  addRun(jobs[0], '正常')
+  addRun(jobs[0], '有新交付')
+  addRun(jobs[0], '连接失败', true)
+  addRun(jobs[0], '连接失败', true)
+  addRun(jobs[1], '正常')
+  await office.tick()
+  assert.equal(inbox.countUnread(uid), 5)
+  assert.equal(inbox.history(uid, Number.MAX_SAFE_INTEGER).length, 6)
+  office.stop()
+  const restarted = create()
+  t.after(() => restarted.stop())
+  await restarted.tick()
+  assert.equal(inbox.countUnread(uid), 5)
+  assert.equal(inbox.listUnreadCompleted(uid).filter(r => r.payload.error).length, 2)
+})
+
+test('unread automation suggestions back off for a week, not once per new goal per day', t => {
+  const { inbox, uid, counters } = setup(t)
+  const now = counters.now, day = 86_400_000
+  inbox.enqueueCallback({ userId: uid, jobId: 'idea-first', originSessionKey: 'p', terminalVersion: 1,
+    notifyPolicy: 'quiet_pill', payload: { office: true }, createdAt: now })
+  assert.equal(inbox.officeRecords.canSuggest(uid, now + 2 * day), false)
+  assert.equal(inbox.officeRecords.canSuggest('4', now + 2 * day), true)
+  assert.equal(inbox.officeRecords.canSuggest(uid, now + 7 * day), true)
+  inbox.markRead(uid, 'idea-first')
+  assert.equal(inbox.officeRecords.canSuggest(uid, now + day / 2), false)
+  assert.equal(inbox.officeRecords.canSuggest(uid, now + 2 * day), true)
 })
 
 test('background health cannot be forged by loading UI; missed window, ranking and revocation survive restart', async t => {

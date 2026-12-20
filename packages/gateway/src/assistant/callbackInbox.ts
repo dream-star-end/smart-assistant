@@ -105,6 +105,35 @@ const columns = `id, user_id AS userId, origin_session_key AS originSessionKey,
   job_id AS jobId, terminal_version AS terminalVersion, notify_policy AS notifyPolicy,
   state, payload_json AS payloadJson, created_at AS createdAt, delivered_at AS deliveredAt,
   read_at AS readAt`
+// Only replaceable office snapshots participate. Match the partial index
+// exactly to avoid reparsing long reports on every feed refresh. Admission,
+// delivery and the receipt ledger never consult this presentation filter.
+const officeTopic = `CASE
+  WHEN NOT ((notify_policy='quiet_pill' AND (job_id GLOB 'review-*' OR job_id GLOB 'report-*'
+    OR job_id GLOB 'follow-*' OR job_id GLOB 'watch-*'))
+    OR (notify_policy='immediate' AND state IN ('delivered','read') AND job_id GLOB 'quota-anomaly-*')) THEN NULL
+  WHEN NOT json_valid(payload_json) THEN NULL
+  WHEN json_extract(payload_json,'$.office') IS NOT 1
+    OR json_extract(payload_json,'$.error') IS NOT NULL
+    OR json_extract(payload_json,'$.riskAlert') OR json_extract(payload_json,'$.deliveryFailed') THEN NULL
+  WHEN job_id GLOB 'review-*' THEN 'review'
+  WHEN job_id GLOB 'quota-anomaly-hourly_spike-*' THEN 'quota-hour'
+  WHEN job_id GLOB 'quota-anomaly-daily_spike-*' THEN 'quota-day'
+  WHEN job_id GLOB 'quota-anomaly-*' THEN 'quota-legacy'
+  ELSE json_extract(payload_json,'$.officeTopic') END`
+// Rank before pagination AND read filtering so reading today's summary
+// cannot resurrect yesterday's. Isolate every account and parent session.
+const currentFeed = `user_id=@uid AND id NOT IN (
+  SELECT id FROM (
+    SELECT id, row_number() OVER (
+      PARTITION BY origin_session_key, ${officeTopic} ORDER BY created_at DESC, id DESC
+    ) AS position FROM assistant_callback_inbox
+    WHERE user_id=@uid AND ${officeTopic} IS NOT NULL
+  ) WHERE position > 1
+)`
+const unreadFeed = `${currentFeed} AND read_at IS NULL AND state!='read'
+  AND (@parent IS NULL OR origin_session_key=@parent)`
+
 type CallbackRow = Omit<CallbackItem, 'payload'> & { payloadJson: string }
 function decode({ payloadJson, ...row }: CallbackRow): CallbackItem {
   return { ...row, payload: JSON.parse(payloadJson) }
@@ -199,6 +228,9 @@ export class AssistantCallbackInbox {
         UNIQUE(user_id, origin_session_key, job_id, terminal_version)
       );
       CREATE INDEX IF NOT EXISTS assistant_pending ON assistant_callback_inbox(user_id, state, id);
+      CREATE INDEX IF NOT EXISTS assistant_office_topic_v1
+        ON assistant_callback_inbox(user_id,origin_session_key,${officeTopic},created_at DESC,id DESC)
+        WHERE ${officeTopic} IS NOT NULL;
       CREATE TABLE IF NOT EXISTS assistant_orchestrators (
         session_key TEXT PRIMARY KEY, user_id TEXT NOT NULL
       );
@@ -752,14 +784,22 @@ export class AssistantCallbackInbox {
       WHERE user_id=? AND read_at IS NULL AND state!='read'`).run(now, userId).changes
   }
 
-  countUnread(userId: string) {
-    return this.db.prepare<[string], { n: number }>(
-      "SELECT count(*) AS n FROM assistant_callback_inbox WHERE user_id=? AND read_at IS NULL AND state!='read'").get(userId)!.n
+  countUnread(userId: string, parent?: string) {
+    return this.db.prepare<{uid:string;parent:string|null}, { n: number }>(
+      `SELECT count(*) AS n FROM assistant_callback_inbox WHERE ${unreadFeed}`,
+    ).get({ uid: userId, parent: parent ?? null })!.n
   }
 
-  listUnreadCompleted(userId: string, limit = 50) {
-    return this.db.prepare<[string, number], CallbackRow>(`SELECT ${columns} FROM assistant_callback_inbox
-      WHERE user_id=? AND read_at IS NULL AND state IN ('pending','delivered') ORDER BY id DESC LIMIT ?`).all(userId, limit).map(decode)
+  listUnreadCompleted(userId: string, limit = 50, parent?: string) {
+    return this.db.prepare<{uid:string;parent:string|null;limit:number}, CallbackRow>(
+      `SELECT ${columns} FROM assistant_callback_inbox WHERE ${unreadFeed} ORDER BY id DESC LIMIT @limit`,
+    ).all({ uid: userId, parent: parent ?? null, limit }).map(decode)
+  }
+
+  listRecentUpdates(userId: string, limit = 50) {
+    return this.db.prepare<{uid:string;limit:number}, CallbackRow>(
+      `SELECT ${columns} FROM assistant_callback_inbox WHERE ${currentFeed} ORDER BY id DESC LIMIT @limit`,
+    ).all({ uid: userId, limit }).map(decode)
   }
 
   history(userId: string, before: number, limit = 51) {
