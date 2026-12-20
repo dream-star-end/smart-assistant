@@ -104,7 +104,13 @@ async function run(signer: AuthoritySigner, lease: string, now: number, opts: Db
   const db = fakePool(opts)
   const handler = makeTurnLeaseRenewHandler({ identityRepo, pgPool: db.pool, selfhostRemoteScopes: opts.selfhost,
     getSigner: () => signer, now: () => now })
-  const req = new Req({ turnKey: key, lease, remote: opts.remote ?? opts.scope !== undefined }); const res = new Res()
+  const req = new Req({
+    turnKey: key,
+    lease,
+    ...(opts.remote !== undefined || opts.scope !== undefined
+      ? { remote: opts.remote ?? opts.scope !== undefined }
+      : {}),
+  }); const res = new Res()
   await handler(req as unknown as IncomingMessage, res as unknown as ServerResponse,
     { hostUuid: 'host-1', boundIp: '172.30.0.7' })
   return { res, sql: db.sql }
