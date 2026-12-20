@@ -601,6 +601,51 @@ test('empty matrices do not enqueue; only a proven no-op may satisfy the origina
   }
 })
 
+test('commercial weights balance the four real shard lists without changing discovery or other splits', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'commercial-parts-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const gate = '.github/scripts/commercial-unit-gate.sh'
+  const planner = '.github/scripts/commercial-unit-plan.mjs'
+  for (const file of [gate, planner]) writeRel(dir, file, readFileSync(join(ROOT, file), 'utf8'))
+  const prefix = 'packages/commercial/src/'
+  const files = Array.from({ length: 19 }, (_, i) => prefix + String(i).padStart(2, '0') + ' test.test.ts')
+  for (const file of [...files].reverse()) writeRel(dir, file, '')
+  writeRel(dir, prefix + 'excluded.integ.test.ts', '')
+  const slow = [files[0]!, files[4]!, files[8]!, files[12]!]
+  const fileMs = Object.fromEntries([...slow, prefix + 'deleted.test.ts'].map(f => [f, 5000]))
+  const save = (residualMs: number[]) => writeRel(dir, '.github/scripts/commercial-unit-weights.json',
+    JSON.stringify({ residualMs, fileMs }))
+  const run = (spec: string) => spawnSync('bash', [gate, '--list-shard'], {
+    cwd: dir, encoding: 'utf8', env: { ...process.env, COMMERCIAL_UNIT_SHARD: spec },
+  })
+  const list = (spec: string) => {
+    const result = run(spec)
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trimEnd().split('\n')
+  }
+  assert.equal(run('1/4').status, 2, 'missing weights must not silently fall back')
+  assert.deepEqual(list(''), files)
+  assert.deepEqual(list('2/3'), files.filter((_, i) => i % 3 === 1))
+  save([300, 200, 100, 0])
+  const parts = [1, 2, 3, 4].map(i => list(i + '/4'))
+  assert.deepEqual(parts.map(p => p.length), [5, 5, 5, 4])
+  assert.deepEqual(parts.flat().sort(), files)
+  assert.deepEqual(parts.map(p => p.filter(f => slow.includes(f))), [...slow].reverse().map(f => [f]))
+  assert.deepEqual(list('4/4'), parts[3])
+  save([0, 0, 0])
+  assert.equal(run('1/4').status, 2)
+  fileMs[slow[0]!] = -1
+  save([0, 0, 0, 0])
+  assert.equal(run('1/4').status, 2)
+  fileMs[slow[0]!] = 5000
+  save([0, 0, 0, 0])
+  for (const input of [files.join('\n'), [...files, files[0]].join('\n') + '\n']) {
+    const bad = spawnSync(process.execPath, [planner, '1'], { cwd: dir, input, encoding: 'utf8' })
+    assert.notEqual(bad.status, 0)
+    assert.equal(bad.stdout, '')
+  }
+})
+
 test('gateway weights schedule only discovered files, deterministically and without dropping new tests', t => {
   const dir = mkdtempSync(join(tmpdir(), 'gateway-parts-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))

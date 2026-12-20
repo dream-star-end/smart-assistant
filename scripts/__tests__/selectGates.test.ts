@@ -27,6 +27,14 @@ function ids(files: string[]) {
 }
 
 describe("selectGates scenarios", () => {
+  test("commercial-unit planner and timings select the full unit gate", () => {
+    const gate = ids([".github/scripts/commercial-unit-gate.sh"]);
+    assert.ok(gate.includes("test:commercial:unit:gate"));
+    for (const file of ["commercial-unit-plan.mjs", "commercial-unit-weights.json"]) {
+      assert.deepEqual(ids([".github/scripts/" + file]), gate);
+    }
+  });
+
   test("(a) 只改一个普通 md/文案 → 零质量门", () => {
     const sel = selectGates(["docs/playbook.md"]);
     assert.deepEqual(sel.selected, []);

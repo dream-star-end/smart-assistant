@@ -6,7 +6,7 @@
 #   COMMERCIAL_UNIT_SHARD=k/N (1 <= k <= N, 如 1/4..4/4)
 #     未设置时 100% 保持原行为(跑全量 npm run test:commercial:unit)。
 #     设置时按与 package.json test:commercial:unit 完全一致的 find 规则枚举并 LC_ALL=C sort,
-#     按 idx % N == k - 1 轮询切分(N 片并集 == 100% 全量、零重叠、空片/非法格式 fail-closed),
+#     四片按历史耗时均衡，其它分母仍按 idx % N 轮转(并集 == 100% 全量、零重叠、空片/非法格式 fail-closed),
 #     通过同一 test-mutex.sh + tsx 参数执行并将 TAP 喂给 diff-known-failures.sh。
 #     注意:分片模式依赖 commercial-unit.txt 为空基线(当前 0 条, fail_max=0, cancelled_max=0)。
 #   --list-shard:仅输出当前(或全量)待测文件列表(每行一个)后退出,供单测核验并集/互斥与校验逻辑。
@@ -55,11 +55,19 @@ if [[ -n "$shard_spec" ]]; then
     echo "::error::no commercial unit test files found under packages/commercial/src" >&2
     exit 2
   fi
-  for (( i = 0; i < ${#all_files[@]}; i++ )); do
-    if (( i % shard_total == shard_index - 1 )); then
-      shard_files+=("${all_files[$i]}")
-    fi
-  done
+  if [[ "$shard_total" == 4 ]]; then
+    selected=$(node .github/scripts/commercial-unit-plan.mjs "$shard_index" <<< "$listing") || {
+      echo "::error::commercial unit shard planning failed" >&2
+      exit 2
+    }
+    if [[ -n "$selected" ]]; then mapfile -t shard_files <<< "$selected"; fi
+  else
+    for (( i = 0; i < ${#all_files[@]}; i++ )); do
+      if (( i % shard_total == shard_index - 1 )); then
+        shard_files+=("${all_files[$i]}")
+      fi
+    done
+  fi
   if [[ ${#shard_files[@]} -eq 0 ]]; then
     echo "::error::COMMERCIAL_UNIT_SHARD='${shard_spec}' selected 0 test files (total=${#all_files[@]}) — empty shard rejected" >&2
     exit 2
