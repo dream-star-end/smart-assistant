@@ -41,11 +41,11 @@ function PlatformAvailability({ platform }: { platform: Exclude<Platform, "harmo
       setState("unavailable");
       return () => { current = false; };
     }
-    void fetchAuthenticatedJson<{ available?: boolean; reason?: string; setup?: string }>(auth, "/api/app-lab/device", {
+    void fetchAuthenticatedJson<{ available?: boolean; reason?: string; setup?: string }>(auth, `/api/app-lab/${platform}`, {
       method: "POST",
       cache: "no-store",
       signal: AbortSignal.timeout(8000),
-      body: JSON.stringify({ op: "availability", platform }),
+      body: JSON.stringify({ op: "availability" }),
     }).then((data) => {
       if (!current) return;
       if (data.available === true) {
@@ -53,7 +53,7 @@ function PlatformAvailability({ platform }: { platform: Exclude<Platform, "harmo
         setReason(data.reason || data.setup || "隔离节点已就绪，等待平台预览适配。");
       } else {
         setState("unavailable");
-        setReason(data.reason || "尚未配置该平台的隔离设备节点。");
+        setReason(data.setup || data.reason || "尚未配置该平台的隔离设备节点。");
       }
     }).catch((error) => {
       if (!current) return;
