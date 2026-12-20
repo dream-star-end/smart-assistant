@@ -164,6 +164,8 @@ export interface EnrichmentDispatchState {
   phase: EnrichmentDispatchPhase;
   closedFailureCode: string;
   deadlineAt: number;
+  /** Hard cap for a preparation that is still executing past the soft budget. */
+  hardDeadlineAt?: number;
   timer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -340,6 +342,8 @@ export interface ExternalEngineLaneBaseArgs {
   persistUserRow: boolean;
   recoveryJob: ClaimedRecoveryJob | undefined;
   pretrackedEnrichment: EnrichmentDispatchState | undefined;
+  /** Internal Codex→Antigravity failover; never a user-requested model switch. */
+  automaticFailover?: boolean;
   rejectPromptQueueDispatch: (code: string) => void;
   forwardPreparedFrame: (
     frameData: RawData,

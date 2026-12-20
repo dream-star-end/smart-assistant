@@ -38,13 +38,21 @@ selfhost_turn_pointer() {
 
 selfhost_turn_stage() {
   local dir="$1" release="$2" bundle="$3" image="$4"
-  local name="${release##*/}" dist="$release/packages/gateway/dist" abi boot sha tmp json
+  local name="${release##*/}" dist="$release/packages/gateway/dist" abi boot sha tmp json base_abi_file base_abi
   [[ "$name" =~ ^rel-[0-9a-f]{12}$ && "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
   [[ "$release" == "$OC_HOTCFG_RELEASES_ROOT/$name" && "$(realpath -e "$release")" == "$release" ]] || return 1
   [[ "$bundle" == "$OC_HOTCFG_PLATFORM_ROOT"/bundles/* && "$(realpath -e "$bundle")" == "$bundle" ]] || return 1
   [[ "$(realpath -e "$OC_HOTCFG_PLATFORM_ROOT/current" 2>/dev/null)" == "$bundle" ]] || return 1
   [[ -f "$dist/turn-core.mjs" && ! -L "$dist/turn-core.mjs" && -f "$dist/turn-core.abi" ]] || return 1
   abi="$(cat "$dist/turn-core.abi")" || return 1
+  # Hot generation loading is only safe when the running gateway and the
+  # candidate share the exact same host ABI. Publishing a mismatched pointer
+  # leaves the live daemon in `incompatible` while old sessions keep routing
+  # through a half-updated tuple. A full gateway restart must land first.
+  base_abi_file="${OC_HOTCFG_TURN_BASE_ABI:-/opt/openclaude/packages/gateway/dist/turn-core.abi}"
+  [[ -f "$base_abi_file" && ! -L "$base_abi_file" ]] || return 1
+  base_abi="$(cat "$base_abi_file")" || return 1
+  [[ "$abi" == "$base_abi" ]] || return 1
   boot="$(jq -er .bootHash "$bundle/MANIFEST.json")" || return 1
   [[ "$abi" =~ ^[0-9a-f]{64}$ && "$boot" =~ ^[0-9a-f]{12}$ ]] || return 1
   sha="$(sha256sum "$dist/turn-core.mjs")" || return 1

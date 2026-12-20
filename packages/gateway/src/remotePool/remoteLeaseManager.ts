@@ -316,6 +316,7 @@ export function startTurnLeaseRenewal(opts: StartTurnLeaseRenewalOptions): () =>
       const renewed = await refreshTurnModelAuthorityLease(opts.turnKey, opts.leaseHolder, {
         ...(opts.renewLease ? { renew: opts.renewLease } : {}),
         signal: controller.signal,
+        remote: true,
         onRetry: (err, failures) => {
           if (failures === 1 && !stopped && opts.isActive()) opts.onRenewalFailure?.(err)
           if (failures === 1 || failures % 10 === 0) {

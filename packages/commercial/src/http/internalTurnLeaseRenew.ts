@@ -24,7 +24,7 @@ import { lockTurnBillingKeys } from '../billing/turnLock.js'
 import { hasExtendableHeadlessLease, resolveDispatchRowExecutionSpan } from '../dispatch/executionSpanRegistry.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
 import type { AuthoritySigner } from '../ws/authoritySigner.js'
-import { proveUnrelatedRemoteEpochs } from './remoteLeaseScope.js'
+import { proveUnrelatedActiveTurnEpochs, proveUnrelatedRemoteEpochs } from './remoteLeaseScope.js'
 import { REQUEST_ID_HEADER, ensureRequestId, isObj, setSecurityHeaders } from './util.js'
 
 export { TURN_LEASE_RENEW_PATH } from '@openclaude/protocol'
@@ -94,7 +94,8 @@ export function makeTurnLeaseRenewHandler(deps: TurnLeaseRenewHandlerDeps): Turn
       typeof raw.turnKey !== 'string' ||
       !TURN_KEY_RE.test(raw.turnKey) ||
       typeof raw.lease !== 'string' ||
-      raw.lease.length > 20_000
+      raw.lease.length > 20_000 ||
+      (raw.remote !== undefined && typeof raw.remote !== 'boolean')
     ) {
       sendJson(res, 400, { error: { code: 'INVALID_BODY', message: 'turnKey or lease malformed' } })
       return
@@ -108,6 +109,8 @@ export function makeTurnLeaseRenewHandler(deps: TurnLeaseRenewHandlerDeps): Turn
       return
     }
     const now = (deps.now ?? Date.now)()
+    const remoteTurn = raw.remote === true
+    const remoteHintPresent = raw.remote !== undefined
     let lease: TurnLease
     try {
       lease = verifyTurnLease(raw.lease, signer.reader().keyring(), now, { allowExpired: true })
@@ -298,16 +301,51 @@ export function makeTurnLeaseRenewHandler(deps: TurnLeaseRenewHandlerDeps): Turn
       )
       const current = epoch.rowCount ? BigInt(epoch.rows[0]!.epoch) : null
       if (current === null || current !== BigInt(lease.securityEpoch)) {
-        const allowed = deps.selfhostRemoteScopes && current !== null &&
+        let allowed: boolean | null = null
+        let remoteScopeRevoked = false
+        if (deps.selfhostRemoteScopes && current !== null &&
           active?.status === 'accepted' && active.turn_key === raw.turnKey &&
-          active.agent_container_id === String(identity.containerId) &&
-          active.billing_request_id && active.dispatch_id
-          ? await proveUnrelatedRemoteEpochs(client, lease, current, raw.turnKey,
-              active.billing_request_id, active.dispatch_id, active.attempt_no)
-          : null
+          active.agent_container_id === String(identity.containerId)) {
+          // Remote-v4 uses the stronger journal + binding proof.  During the
+          // rolling upgrade, old containers omit `remote`; try that proof
+          // first, then use the model-scoped proof only when no remote journal
+          // exists. Explicit remote=true never takes the weaker path.
+          try {
+            if ((!remoteHintPresent || remoteTurn) && active.billing_request_id && active.dispatch_id) {
+              allowed = await proveUnrelatedRemoteEpochs(client, lease, current, raw.turnKey,
+                active.billing_request_id, active.dispatch_id, active.attempt_no)
+              remoteScopeRevoked = allowed === false
+            }
+            if (!remoteTurn && allowed === null) {
+              allowed = await proveUnrelatedActiveTurnEpochs(
+                client,
+                lease,
+                current,
+                [lease.canonicalModel, ...(lease.auxModels ?? [])],
+                active.billing_request_id && active.dispatch_id
+                  ? {
+                      requestId: active.billing_request_id,
+                      dispatchId: active.dispatch_id,
+                      attempt: active.attempt_no,
+                      turnKey: raw.turnKey,
+                    }
+                  : undefined,
+              )
+            }
+          } catch (err) {
+            // Older selfhost databases may not have the additive scope table
+            // yet.  Do not turn that compatibility gap into a 500; fail closed
+            // as a config change and let the caller start a fresh turn.
+            log.warn('turn_lease_scope_proof_unavailable', {
+              requestId,
+              error: err instanceof Error ? err.message : String(err),
+            })
+            allowed = null
+          }
+        }
         if (allowed !== true || current === null) {
           await client.query('ROLLBACK')
-          const code = allowed === false ? 'REMOTE_LEASE_REVOKED' : 'MODEL_CONFIG_CHANGED'
+          const code = remoteScopeRevoked ? 'REMOTE_LEASE_REVOKED' : 'MODEL_CONFIG_CHANGED'
           sendJson(res, 409, { error: { code, message: 'model security epoch changed' } })
           return
         }

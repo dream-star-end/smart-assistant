@@ -500,6 +500,7 @@ async function handoffCodexToAntigravityLane(args: {
     persistUserRow: lane.persistUserRow,
     recoveryJob: lane.recoveryJob,
     pretrackedEnrichment: lane.pretrackedEnrichment,
+    automaticFailover: true,
     rejectPromptQueueDispatch: lane.rejectPromptQueueDispatch,
     forwardPreparedFrame: lane.forwardPreparedFrame,
     antigravityTurnIdentity: turnIdentity,

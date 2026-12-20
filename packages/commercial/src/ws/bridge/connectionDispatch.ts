@@ -324,16 +324,51 @@ export function trackEnrichmentDispatch(
 ): EnrichmentDispatchState {
   const existing = ctx.enrichmentDispatches.get(record.clientMessageId);
   if (existing && existing.record === record) return existing;
+  const now = Date.now();
+  const softBudgetMs = ctx.shared.config.promptQueuePreparationTimeoutMs;
+  // The existing preparation budget is a useful fast-fail signal, but it is
+  // not a safe hard deadline: a legitimate history/skill read can finish just
+  // after the budget while the lane is still running (and preparation counters
+  // may not yet reflect that async boundary). Give the request a bounded grace
+  // window instead of terminalizing a turn that can still transfer exactly
+  // once. The cap prevents a genuinely hung lane from remaining admitted.
   const state: EnrichmentDispatchState = {
     record,
     phase: "enriching",
     closedFailureCode,
-    deadlineAt: Date.now() + ctx.shared.config.promptQueuePreparationTimeoutMs,
+    deadlineAt: now + softBudgetMs,
+    hardDeadlineAt: now + softBudgetMs * 3,
     timer: null,
   };
   ctx.enrichmentDispatches.set(record.clientMessageId, state);
+  function armDeadlineTimer(): void {
+    state.timer = setTimeout(() => {
+      state.timer = null;
+      if (state.phase !== "enriching") return;
+      if (Date.now() < state.deadlineAt) {
+        armDeadlineTimer();
+        return;
+      }
+      expireIfDue();
+    }, Math.max(0, state.deadlineAt - Date.now()));
+    state.timer.unref?.();
+  }
   const expireIfDue = (): boolean => {
     if (state.phase !== "enriching" || Date.now() < state.deadlineAt) return false;
+    const hardDeadlineAt = state.hardDeadlineAt ?? state.deadlineAt;
+    if (Date.now() < hardDeadlineAt) {
+      // Keep the original order and identity; only move the local deadline.
+      // beginEnrichmentTransfer performs the same check synchronously in case
+      // the event loop wakes late.
+      state.deadlineAt = Math.min(Date.now() + softBudgetMs, hardDeadlineAt);
+      ctx.bridgeLog?.info("user-chat-bridge: enrichment soft deadline extended", {
+        dispatchId: record.dispatchId,
+        preparationInFlight: ctx.preparationInFlight,
+        hardDeadlineAt,
+      });
+      armDeadlineTimer();
+      return false;
+    }
     if (!terminalizeEnrichmentDispatch(ctx, state, "dispatch_enrichment_timeout")) return false;
     if (!ctx.cleaned && ctx.userWs.readyState === WebSocket.OPEN) {
       sendErrorFrame(
@@ -346,18 +381,6 @@ export function trackEnrichmentDispatch(
     return true;
   };
   ctx.enrichmentDeadlineChecks.set(state, expireIfDue);
-  const armDeadlineTimer = (): void => {
-    state.timer = setTimeout(() => {
-      state.timer = null;
-      if (state.phase !== "enriching") return;
-      if (Date.now() < state.deadlineAt) {
-        armDeadlineTimer();
-        return;
-      }
-      expireIfDue();
-    }, Math.max(0, state.deadlineAt - Date.now()));
-    state.timer.unref?.();
-  };
   armDeadlineTimer();
   if (ctx.cleaned) {
     terminalizeEnrichmentDispatch(ctx, state, closedFailureCode);

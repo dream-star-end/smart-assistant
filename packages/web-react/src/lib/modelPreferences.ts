@@ -146,14 +146,21 @@ export function resolveSessionModel(
 
 /**
  * 个人助理主会话（web-assistant-*）模型解析：助理模式隐藏模型选择器，优先选用
- * GPT-6.3-Astra（400K 优先，次选标准 Astra）；若当前账号无权使用或不可用，则平滑
- * 回落至 resolveSessionModel。
+ * GPT-6.3-Astra 标准版优先，400K 仅作为可用的显式/历史档位回落；若当前账号无权
+ * 使用或不可用，则平滑回落至 resolveSessionModel。
  */
 export function resolveAssistantPrimaryModel(
   models: PublicModel[],
   sessionModelId: string | undefined,
   prefs: PrefsView,
 ): string | undefined {
+  // Assistant preference is a default for a new session, not a migration
+  // policy. Keep a healthy model already persisted on this session exactly as
+  // selected; changing it here later appears as a user model switch.
+  const persisted = sessionModelId
+    ? models.find((m) => m.id === sessionModelId && m.degraded !== true)?.id
+    : undefined;
+  if (persisted) return persisted;
   for (const candidate of ASSISTANT_PRIMARY_MODEL_PREFERENCE) {
     const preferred = models.find((m) => m.id === candidate && m.degraded !== true);
     if (preferred?.id) return preferred.id;
