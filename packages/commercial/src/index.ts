@@ -39,6 +39,7 @@ import { getPool } from "./db/index.js";
 import { cursorExternalApiOutboxDirForFlavor } from "./billing/cursorExternalApiOutbox.js";
 import { configureModelAvailability } from "./billing/modelAvailability.js";
 import { CommercialBootstrapRegistry } from "./bootstrap/moduleRegistry.js";
+import { bindCandidateRuntime } from "./bootstrap/candidateRuntime.js";
 import { createChannelsAndConnectorsModule } from "./bootstrap/modules/channelsAndConnectorsModule.js";
 import {
   createBootstrapContext,
@@ -147,6 +148,7 @@ export async function registerCommercial(
       ? cursorExternalApiOutboxDirForFlavor(flavorIdentity.flavor)
       : null;
 
+  await bindCandidateRuntime(flavorIdentity);
   const cfg = loadConfig();
   const runtimeChannel = process.env.OC_RUNTIME_CHANNEL?.trim() || "v3";
   const controlPlaneEnabled = resolveControlPlaneLeader(process.env, runtimeChannel);

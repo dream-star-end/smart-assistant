@@ -514,6 +514,14 @@ describe("platformBundleRefresh — real bundle tree hot-refresh + dynamic ensur
         bundleRev: bundleA.bundleRev,
         bootHash: bundleA.bootHash,
       });
+      const runtimeRelease = "/var/lib/openclaude-v5/runtime-releases/rel-765432abcdef";
+      runtimeTuple.releasePath = runtimeRelease;
+      assert.equal(hooks.getPlatformBundleSnapshot().runtimeRelease, undefined, "desired is not mounted");
+      runtimeTuple.releaseResolvedPath = runtimeRelease;
+      assert.equal(hooks.getPlatformBundleSnapshot().runtimeRelease, runtimeRelease);
+      assert.equal(hooks.getPlatformBundleSnapshot().runtimeImageId, TEST_IMAGE_ID);
+      delete runtimeTuple.releasePath;
+      delete runtimeTuple.releaseResolvedPath;
 
       // 1. Before refresh: running container matches bundleA bootHash -> warm reuse
       const warm = await ensureRunning(101n);

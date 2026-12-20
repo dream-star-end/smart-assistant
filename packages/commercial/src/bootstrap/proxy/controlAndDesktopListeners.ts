@@ -238,6 +238,12 @@ export function startDesktopTlsListenerInBackground(args: {
   });
 }
 
+// Only advertise what the supervisor actually resolved, never the desired env.
+function runtimeMountProof(tuple?: V3RuntimeTuple) {
+  if (!tuple?.releaseResolvedPath || !tuple.imageId || tuple.releaseResolvedPath !== tuple.releasePath) return {};
+  return { runtimeRelease: tuple.releaseResolvedPath, runtimeImageId: tuple.imageId };
+}
+
 export function createPlatformBundleControlHooks(args: {
   getRuntimeTuple?: () => V3RuntimeTuple | undefined;
   env?: NodeJS.ProcessEnv;
@@ -253,6 +259,7 @@ export function createPlatformBundleControlHooks(args: {
         bundleResolvedPath: tuple?.bundleResolvedPath ?? null,
         bundleRev: tuple?.bundleRev ?? null,
         bootHash: tuple?.bootHash ?? null,
+        ...runtimeMountProof(tuple),
       };
     },
     refreshPlatformBundle: (bundlePath: string): PlatformBundleRefreshResult => {
@@ -294,6 +301,7 @@ export function createPlatformBundleControlHooks(args: {
         bundleRev: resolved.bundleRev,
         bootHash: resolved.bootHash,
         previousBundleRev,
+        ...runtimeMountProof(tuple),
       };
     },
   };

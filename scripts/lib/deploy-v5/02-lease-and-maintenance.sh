@@ -407,6 +407,7 @@ cleanup_deploy_process() {
   [[ "$PLANNED_MAINTENANCE_ACTIVE" == 1 ]] && end_planned_maintenance >/dev/null 2>&1
   # 释放远端 lease 先于本地 holder(锁序反向):kill 后台 ssh → 远端 flock 随通道关闭而释放。
   release_production_mutation_lease >/dev/null 2>&1
+  cleanup_private_box_preparation
   [[ "$DEPLOY_HOLDER_OWNED" == 1 ]] && rm -f "${DEPLOY_LOCK}.holder"
   [[ "$KNOWLEDGE_PLANET_VERIFY_HOLDER_OWNED" == 1 ]] \
     && rm -f "${KNOWLEDGE_PLANET_VERIFY_LOCK}.holder"
@@ -415,6 +416,86 @@ cleanup_deploy_process() {
   host_maint_restore_owned "${HOST_MAINT_DEPLOY_ID:-}"
   deploy_ssh_mux_cleanup >/dev/null 2>&1 || true
   exit "$rc"
+}
+
+# Controller-only, process-private preparation. No cache supplied by a caller,
+# donor node_modules, remote writes, inherited deployment locks or test credentials.
+# This does NOT attest any tests. All real gates still run on every cache miss.
+PRIVATE_BOX_WORK=""; PRIVATE_BOX_PID=""; PRIVATE_BOX_START=""; PRIVATE_BOX_BINDING=""
+
+prepare_frozen_box_tree() {
+  local full_sha="$1" box_cand="$2"
+  [[ "$full_sha" =~ ^[a-f0-9]{40}$ && -d "$box_cand" && ! -L "$box_cand" ]] || return 1
+  if ! git -c tar.umask=0022 -C "$REPO_ROOT" archive --format=tar "$full_sha" | ( umask 022 && tar --no-same-permissions --no-same-owner -x -C "$box_cand" ); then
+    echo "✗ box success recovery: git archive $full_sha failed" >&2
+    return 1
+  fi
+  if ! timeout 900 npm --prefix "$box_cand" ci --ignore-scripts --no-audit --no-fund; then
+    echo "✗ box success recovery: npm ci inside the frozen archive failed; refusing the checkout and donor node_modules" >&2
+    return 1
+  fi
+}
+
+private_box_binding() {
+  local dir="$1" sha="$2" node_version npm_version identity
+  [[ "$sha" =~ ^[a-f0-9]{40}$ && "$dir" =~ ^/tmp/ocv5-box-private\.[a-zA-Z0-9]{10}$ &&
+     -d "$dir" && ! -L "$dir" && -O "$dir" && "$(stat -c %a "$dir")" == 700 ]] || return 1
+  identity="$(stat -c '%d:%i' "$dir")" || return 1
+  node_version="$(node --version)" || return 1
+  npm_version="$(npm --version)" || return 1
+  printf '%s:%s:%s:%s\n' "$identity" "$sha" "$node_version" "$npm_version"
+}
+
+start_private_box_preparation() {
+  [[ "${MODE:-}" == deploy && "${DRY:-1}" == 0 && "${REQUIRE_DUAL_SLOT:-0}" == 1 ]] || return 0
+  local sha="${CI_GREEN_PASSED_SHA:-}" barrier
+  [[ -z "$PRIVATE_BOX_WORK" && -n "${OC_V5_RELEASE_QUEUE_ID:-}" && "${ALLOW_UNVERIFIED_CI:-1}" == 0 ]] || return 1
+  assert_ci_green_process_local "$sha" prebuild || return 1
+  PRIVATE_BOX_WORK="$(mktemp -d /tmp/ocv5-box-private.XXXXXXXXXX)" || return 1
+  PRIVATE_BOX_BINDING="$(private_box_binding "$PRIVATE_BOX_WORK" "$sha")" || return 1
+  mkdir -m 700 "$PRIVATE_BOX_WORK/tree" || return 1
+  exec {barrier}>"$PRIVATE_BOX_WORK/lock" || return 1
+  flock -x "$barrier" || { exec {barrier}>&-; return 1; }
+  (
+    trap - EXIT
+    set -euo pipefail
+    close_mutation_lane_inherited_locks
+    unset DATABASE_URL OC_V5_PROOF_TEST_DATABASE_URL TEST_DATABASE_URL OCV5_289_JOURNAL_TEST_DATABASE_URL
+    prepare_frozen_box_tree "$sha" "$PRIVATE_BOX_WORK/tree" || exit 1
+    printf '%s\n' "$PRIVATE_BOX_BINDING" > "$PRIVATE_BOX_WORK/ready"
+  ) >"$PRIVATE_BOX_WORK/build.log" 2>&1 &
+  PRIVATE_BOX_PID=$!
+  exec {barrier}>&-
+  PRIVATE_BOX_START="$(process_start_time "$PRIVATE_BOX_PID")" || [[ -f "$PRIVATE_BOX_WORK/ready" ]] || return 1
+  echo "  ✓ controller: started isolated Box preparation for $sha before production lease" >&2
+}
+
+consume_private_box_preparation() {
+  local sha="$1" dest="$2" work="$PRIVATE_BOX_WORK" binding
+  binding="$(private_box_binding "$work" "$sha")" || return 1
+  [[ "$binding" == "$PRIVATE_BOX_BINDING" && -d "$dest" && ! -L "$dest" ]] || return 1
+  flock -w 940 "$work/lock" true || return 1
+  [[ -f "$work/ready" && ! -L "$work/ready" && "$(<"$work/ready")" == "$binding" &&
+     -d "$work/tree" && ! -L "$work/tree" ]] || {
+    echo "✗ isolated Box preparation absent, failed or drifted; no proof reused" >&2
+    return 1
+  }
+  mv -T -- "$work/tree" "$dest" || return 1
+}
+
+cleanup_private_box_preparation() {
+  [[ -n "${PRIVATE_BOX_WORK:-}" ]] || return 0
+  if [[ -n "$PRIVATE_BOX_PID" ]]; then
+    if [[ -n "$PRIVATE_BOX_START" ]] && same_live_process "$PRIVATE_BOX_PID" "$PRIVATE_BOX_START"; then
+      commercial_kill_pid_tree "$PRIVATE_BOX_PID"
+    fi
+    wait "$PRIVATE_BOX_PID" 2>/dev/null || true
+  fi
+  if [[ "$PRIVATE_BOX_WORK" =~ ^/tmp/ocv5-box-private\.[a-zA-Z0-9]{10}$ &&
+        -d "$PRIVATE_BOX_WORK" && ! -L "$PRIVATE_BOX_WORK" && -O "$PRIVATE_BOX_WORK" ]]; then
+    rm -rf -- "$PRIVATE_BOX_WORK"
+  fi
+  PRIVATE_BOX_WORK=""; PRIVATE_BOX_PID=""; PRIVATE_BOX_START=""; PRIVATE_BOX_BINDING=""
 }
 
 # ───────────────────────── production-mutation lease(RFC §1.2)────────────────
@@ -441,6 +522,8 @@ acquire_production_mutation_lease() {  # [<wait_secs>=60]
     MUTATION_HOLDER_IDENTITY="dry-run"
     return 0
   fi
+  if [[ "${MODE:-}" == deploy ]]; then COMMERCIAL_PREPARE_STARTED_AT="$(commercial_stage_time)"; fi
+  start_private_box_preparation || return 1
   local out got=0 waited=0 remote_script ttl_isolated=0 holder_isolated=0 i
   local lease_monitor_was_on=0
   local lease_ttl="$MUTATION_LEASE_TTL_SECONDS"

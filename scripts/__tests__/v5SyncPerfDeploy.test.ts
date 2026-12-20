@@ -386,6 +386,8 @@ exit 0
       const src = readDeployV5SourceSync(root)
       const mBr = src.match(/^build_release\(\) \{[\s\S]*?^\}/m)
       assert.ok(mBr, 'must extract build_release')
+      const frozenBox = src.match(/^prepare_frozen_box_tree\(\) \{[\s\S]*?^\}/m)
+      assert.ok(frozenBox, 'must exercise the shared archive/install helper')
 
       const harness = path.join(dir, 'run.sh')
       writeFileSync(
@@ -423,11 +425,17 @@ write_release_baseline_manifest() { return 0; }
 publish_strong_release() { mv -T "$1" "$2"; : > "$2/.complete"; }
 record_dist_reuse_in_complete() { return 0; }
 ssh() {
+  if [[ "$1" == -C ]]; then
+    [[ "\${2-} \${3-} \${4-} \${5-}" == "-o ControlMaster=no -o ControlPath=none" ]] || return 97
+    shift 5
+  fi
+  [[ "$1" == local-stub ]] || return 97
   shift
   if [[ "$1" == "bash" || "$1" == "python3" ]]; then "$@"
   else bash -c "$1"
   fi
 }
+${frozenBox[0]}
 ${mBr[0]}
 build_release
 `,

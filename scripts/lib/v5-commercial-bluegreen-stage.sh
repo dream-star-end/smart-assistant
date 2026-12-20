@@ -8,6 +8,8 @@
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/v5-commercial-bluegreen-egress.sh"
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/v5-commercial-bluegreen-bundle.sh"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/v5-commercial-bluegreen-runtime.sh"
+_reset_commercial_runtime_dual_slot_state
 
 print_deploy_usage() {
   cat <<'USAGE'
@@ -21,6 +23,7 @@ L0/L1 真蓝绿分级切流:
                                  desired CAS + refresh-desired + 四门槛 → 旧槽优雅排空(有在飞不踢 4509,归零后静默迁移空闲 WS) → 热备/stable
   --keep-old-standby-sec=<N>     切流后旧槽热备秒数(cutover/双槽 deploy 默认 900 即 15 分钟;传 0 立即停旧槽;legacy --finalize 默认 0)
   --single-slot-idle             普通 deploy 显式禁用双槽优雅排空，回退原单槽原地重启 + 强空窗(commercial_wait_for_cutover_idle)
+  --require-dual-slot            普通 --with-dist 严格双槽；允许同镜像的隔离 runtime 换版，拒绝单槽降级
   --drain-ws-on-timeout          已弃用(fail-closed:有在飞 nonSurvivableInFlight>0 时严禁强踢 4509,仅在归零且无活跃回合时迁移空闲 WS)
 
 常规与队列/灰度选项:
@@ -1519,6 +1522,7 @@ commercial_graceful_drain_cutover_enabled() {
 commercial_can_use_dual_slot_graceful_cutover() { # <prev_release> <target_release> <hc_any> <hc_bundle> <hc_release>
   local prev_rel="$1" target_rel="$2" hc_any="${3:-0}" hc_bundle="${4:-0}" hc_release="${5:-0}"
   _reset_commercial_bundle_dual_slot_state
+  _reset_commercial_runtime_dual_slot_state
   commercial_graceful_drain_cutover_enabled || { echo "  · 普通 deploy 已显式指定单槽强空窗(--single-slot-idle 或 OC_V5_COMMERCIAL_GRACEFUL_DRAIN_CUTOVER=0)→ 回退 commercial_wait_for_cutover_idle"; return 1; }
   if [[ "${RESTART_EGRESS:-0}" == 1 ]]; then
     commercial_assert_egress_dual_slot_ready "$target_rel" "${CAPTURED_EGRESS_PREDECESSOR:-}" || return 1
@@ -1541,7 +1545,17 @@ commercial_can_use_dual_slot_graceful_cutover() { # <prev_release> <target_relea
     fi
     if [[ "$hc_release" == 1 ]]; then
       local cur_rel cur_img; cur_rel="$(remote_env_get OC_RUNTIME_RELEASE 2>/dev/null || true)"; cur_img="$(remote_env_get OC_RUNTIME_IMAGE_ID 2>/dev/null || true)"
-      [[ -n "${BUILT_RUNTIME_RELEASE:-}" && "$cur_rel" == "$BUILT_RUNTIME_RELEASE" && ( -z "${RUNTIME_IMAGE_ID:-}" || "$cur_img" == "$RUNTIME_IMAGE_ID" ) ]] || { _reset_commercial_bundle_dual_slot_state; echo "  · 检测到 OC_RUNTIME_RELEASE/IMAGE 变更(cur_rel=${cur_rel:-<none>} want_rel=${BUILT_RUNTIME_RELEASE:-<none>})→ 回退单槽 joint hotcfg saga + 强空窗"; return 1; }
+      if [[ -z "${BUILT_RUNTIME_RELEASE:-}" || "$cur_rel" != "$BUILT_RUNTIME_RELEASE" ||
+            ( -n "${RUNTIME_IMAGE_ID:-}" && "$cur_img" != "$RUNTIME_IMAGE_ID" ) ]]; then
+        # A runtime-only transition uses the same durable handoff with identical bundle revs.
+        if ! commercial_dual_slot_required || [[ "$hc_bundle" != 1 ]] ||
+           ! commercial_assert_bundle_dual_slot_ready "$target_rel" "$cur_bundle" "$want_bundle" ||
+           ! commercial_assert_runtime_dual_slot_ready "$prev_rel" "$target_rel" "$cur_rel" "$cur_img"; then
+          _reset_commercial_bundle_dual_slot_state
+          echo "  · OC_RUNTIME_RELEASE/IMAGE 变更不符合隔离双槽交接条件"
+          return 1
+        fi
+      fi
     fi
   fi
   local cur_slot="${ACTIVE_SLOT:-}" cand="" cand_unit=""
@@ -1604,7 +1618,11 @@ deploy_dual_slot_graceful_cutover() { # <target_release> <prev_release> <egress_
 
   ds_snapshot
   ds_assert_phase stable
-  new_operation_id deploy-bg
+  if [[ "${COMMERCIAL_RUNTIME_DUAL_SLOT_CHANGE:-0}" == 1 ]]; then
+    new_operation_id deploy-bg-rt
+  else
+    new_operation_id deploy-bg
+  fi
   PREWARM_SKIP_UNIT_STOP=1
   ds_cas_or_die "phase='canary', candidate_slot='$cand', candidate_release='$(ds_lit "$reldir")', transition_step=1, operation_id='$OP'" 1 "ordinary dual-slot deploy begin candidate=$cand release=$reldir"
 
@@ -1630,7 +1648,15 @@ deploy_dual_slot_graceful_cutover() { # <target_release> <prev_release> <egress_
   cancel_slot_standby_stop_timer "$cand" || _deploy_bg_prep_recover "cancel_slot_standby_stop_timer 失败"
   prepare_idle_candidate_slot_for_release "$cand" "$reldir" || _deploy_bg_prep_recover "prepare_idle_candidate_slot_for_release 拒绝复用繁忙槽"
   init_candidate_slot "$cand" "$reldir" || _deploy_bg_prep_recover "init_candidate_slot 失败"
-  ds_cas_or_die "transition_step=2" 2 "ordinary dual-slot candidate slot $cand initialized"
+  if [[ "${COMMERCIAL_RUNTIME_DUAL_SLOT_CHANGE:-0}" == 1 ]]; then
+    # The new process must see one durable generation at boot, through verification and recovery.
+    ds_cas_or_die "generation=generation+1, transition_step=2" 2 "isolated runtime candidate initialized"
+    assert_mutation_lease_alive "register-candidate-runtime" || exit 86
+    register_dual_slot_pending_bundle_transition "$reldir" "$prev" "$DS_generation" "$cand" "$old" 1 \
+      || _deploy_bg_prep_recover "candidate runtime registration failed"
+  else
+    ds_cas_or_die "transition_step=2" 2 "ordinary dual-slot candidate slot $cand initialized"
+  fi
 
   PREWARM_SKIP_UNIT_STOP=0
   CANDIDATE_PREP_RECOVERED=0
@@ -1638,12 +1664,14 @@ deploy_dual_slot_graceful_cutover() { # <target_release> <prev_release> <egress_
   verify_slot_running_release "$cand" "$reldir" || _deploy_bg_prep_recover "candidate 进程 release 绑定校验失败"
   smoke_candidate_healthz "$(slot_port "$cand")" "$cand" || _deploy_bg_prep_recover "candidate 公口 /healthz 深度健康未过"
   verify_candidate_bundle_refresh_ready "$cand" || _deploy_bg_prep_recover "candidate platform bundle 热刷新能力或新 bundle canary_boot 校验未过"
+  verify_pending_runtime_candidate "$cand" "$DS_generation" "$reldir" || _deploy_bg_prep_recover "candidate runtime mismatch"
   ds_cas_or_die "transition_step=3" 3 "ordinary dual-slot candidate unit started + verified"
 
   capability_matrix_preflight "$prev" "$reldir" || _deploy_bg_prep_recover "capability matrix preflight 失败"
   local salt target_gen
   salt="$(openssl rand -hex 16 2>/dev/null || echo "salt-$OP")"
   target_gen=$((DS_generation + 1))
+  if [[ "${COMMERCIAL_RUNTIME_DUAL_SLOT_CHANGE:-0}" == 1 ]]; then target_gen="$DS_generation"; fi
   ds_cas_or_die "generation=$target_gen, cohort_salt='$salt', cohort_percent=0, cohort_allowlist='{}'::bigint[], transition_step=4" 4 "ordinary dual-slot reserved gen=$target_gen"
   [[ "$DRY" != 1 ]] || DS_generation="$target_gen"
 
@@ -1663,10 +1691,16 @@ deploy_dual_slot_graceful_cutover() { # <target_release> <prev_release> <egress_
     exit 86
   }
   verify_slot_running_release "$cand" "$reldir" || _deploy_bg_prep_recover "发布 READY 前进程 release 漂移"
-  register_dual_slot_pending_bundle_transition "$reldir" "$prev" "$DS_generation" "$cand" "$old" \
-    || _deploy_bg_prep_recover "登记 durable dual-slot bundle transition(pending) 失败"
+  if [[ "${COMMERCIAL_RUNTIME_DUAL_SLOT_CHANGE:-0}" == 1 ]]; then
+    verify_pending_runtime_candidate "$cand" "$DS_generation" "$reldir" || _deploy_bg_prep_recover "runtime changed during verification"
+  else
+    register_dual_slot_pending_bundle_transition "$reldir" "$prev" "$DS_generation" "$cand" "$old" \
+      || _deploy_bg_prep_recover "登记 durable dual-slot bundle transition(pending) 失败"
+  fi
   _write_prewarm_only_state "$DS_generation" "$cand" "$reldir" || _deploy_bg_prep_recover "写入 .prewarm-only.state 失败"
   ds_cas_or_die "cohort_percent=0, cohort_allowlist='{}'::bigint[], transition_step=$DS_STEP_CANARY_READY" "$DS_STEP_CANARY_READY" "ordinary dual-slot candidate READY"
+  local prepared_at switching_at switched_at
+  prepared_at="$(commercial_stage_time)"
 
   egress_gate_prelude || _deploy_bg_prep_recover "egress 前置门槛未过"
   if declare -F weibo_plugin_pre_activation_bracket >/dev/null 2>&1; then
@@ -1684,6 +1718,7 @@ deploy_dual_slot_graceful_cutover() { # <target_release> <prev_release> <egress_
     fi
   fi
 
+  switching_at="$(commercial_stage_time)"
   ds_cas_or_die "phase='finalizing', transition_step=0, operation_id='$OP'" 0 "ordinary dual-slot finalize-begin candidate=$cand $(egress_baseline_journal_fragment)"
   if [[ "$DRY" == 1 ]]; then
     DS_phase="finalizing"
@@ -1709,8 +1744,10 @@ deploy_dual_slot_graceful_cutover() { # <target_release> <prev_release> <egress_
     exit 1
   fi
   end_planned_maintenance
+  switched_at="$(commercial_stage_time)"
   smoke_sourcemap_sealed || exit 1
   mark_gate_waivers_committed
+  commercial_emit_stage_times "$prepared_at" "$switching_at" "$switched_at" "$(commercial_stage_time)"
   gc_releases
   [[ "$hc_any" == 1 ]] && gc_runtime_artifacts
   echo "✓ deploy 完成(双槽优雅排空切流, release=$reldir, active_slot=$cand, old_slot=$old, standby=${KEEP_OLD_STANDBY_SEC}s$([[ "${COMMERCIAL_BUNDLE_DUAL_SLOT_CHANGE:-0}" == 1 ]] && echo ', bundle=dual-slot')$([[ "${RESTART_EGRESS:-0}" == 1 ]] && echo ', egress=dual-slot'))。"

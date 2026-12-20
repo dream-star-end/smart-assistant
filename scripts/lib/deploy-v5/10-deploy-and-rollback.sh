@@ -71,7 +71,12 @@ deploy() {
   if hotcfg_bundle_axis_on; then hc_bundle=1; hc_any=1; fi
   if hotcfg_release_axis_on; then hc_release=1; hc_any=1; fi
   [[ "$DISABLE_BUNDLE_FLAG" == 1 || "$DISABLE_RELEASE_FLAG" == 1 ]] && hc_any=1
+  if commercial_dual_slot_required && [[ "$DRY" != 1 && ( "$hc_bundle" != 1 || "$hc_release" != 1 ) ]]; then
+    echo '✗ Strict dual-slot deployment requires both live runtime and platform axes' >&2
+    return 1
+  fi
   if [[ "$hc_any" == 1 ]] && ! assert_direct_turn_timeline_pair "$kp_previous_release" "$BUILT_RELEASE" "runtime hotcfg activation"; then
+    if commercial_dual_slot_required; then return 1; fi
     if [[ "$DISABLE_BUNDLE_FLAG" == 1 || "$DISABLE_RELEASE_FLAG" == 1 ]]; then
       echo "✗ 首次 direct timeline capability 升级不能与 hotcfg disable 轴变更合并；先完成普通单-master deploy。" >&2
       exit 1
@@ -99,8 +104,8 @@ deploy() {
     deploy_dual_slot_graceful_cutover "$BUILT_RELEASE" "$kp_previous_release" "$egress_prev_release" "$hc_any"
     return $?
   fi
-  if [[ -n "${FLEET_BRIDGE_PIN:-}" ]]; then
-    echo "✗ OCV5-1453 requires dual-slot prewarm and cutover; refusing single-slot fallback" >&2
+  if commercial_dual_slot_required; then
+    echo "✗ This release requires dual-slot prewarm and cutover; refusing single-slot fallback" >&2
     return 1
   fi
   commercial_wait_for_cutover_idle "$kp_previous_release" || {
