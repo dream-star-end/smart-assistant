@@ -354,7 +354,14 @@ finalize() {
         exit 1
       fi
       verify_slot_running_release "$cand" "$kp_candidate_release" || exit 1
-      if _runtime_handoff_required; then
+      if strict_egress_required; then
+        # Keep the operation tag; no forward action without the ready row.
+        verify_pending_runtime_candidate "$cand" "$DS_generation" "$kp_candidate_release" || exit 1
+        local joint_record
+        joint_record="$(_strict_egress_record "$kp_candidate_release" "$DS_generation")" || exit 1
+        [[ "$joint_record" == *'|ready' ]] || exit 1
+        OP="$DS_operation_id"
+      elif _runtime_handoff_required; then
         # A resumed READY canary must not lose the durable v2 operation
         # discriminator when switching to the finalize journal.
         verify_pending_runtime_candidate "$cand" "$DS_generation" "$kp_candidate_release" || exit 1
@@ -429,6 +436,9 @@ finalize_run_steps() {
       exit 1
     }
   fi
+
+  local eff_standby="$KEEP_OLD_STANDBY_SEC"
+  if strict_egress_required && (( eff_standby <= 0 )); then eff_standby=900; fi
 
   # ① percent=100 观察窗(step1)
   if [[ "$DRY" == 1 || "$DS_transition_step" -lt 1 ]]; then
@@ -561,14 +571,15 @@ finalize_run_steps() {
     # step<6:先优雅排空旧槽(有在飞不踢 4509,归零且无活跃回合才迁空闲 WS),再热备延时收口或立即停旧 unit
     if [[ "$DRY" == 1 || "$DS_transition_step" -lt 6 ]]; then
       finalize_graceful_drain_or_abort "$old" "$cand"
-      local eff_standby="$KEEP_OLD_STANDBY_SEC"
       if [[ "${CUTOVER_DRAIN_WS_SKIPPED_ACTIVE_TURNS:-0}" == 1 ]] && (( eff_standby <= 0 )); then
         eff_standby="${OC_V5_DEPLOY_KEEP_OLD_STANDBY_SEC:-900}"
         echo "  · 旧槽($old)仍有活跃 turn_dispatches(已跳过 4509)→ 自动转为热备 ${eff_standby}s 自然收口"
       fi
       if (( eff_standby > 0 )); then
         unfence_cutover_slot_if_needed "$old" "" 1 || { WAIVER_PRESERVE_ON_UNCERTAIN=1; exit 1; }
-        schedule_old_slot_standby_stop "$old" "$eff_standby" "$DS_generation" "$old_release" || exit 1
+        if ! strict_egress_required; then
+          schedule_old_slot_standby_stop "$old" "$eff_standby" "$DS_generation" "$old_release" || exit 1
+        fi
         ds_cas_or_die "transition_step=6" 6 "old unit $old kept in hot standby (${eff_standby}s)"
       else
         renew_cutover_fence_and_verify_zero_inflight "$old" || exit 1
@@ -578,6 +589,22 @@ finalize_run_steps() {
         ds_cas_or_die "transition_step=6" 6 "old unit $old stopped"
       fi
     fi
+    # Step 6 is the first checkpoint past the original egress conservation
+    # gate and the last one where --abort can safely route back to the old unit.
+    if strict_egress_required; then
+      local joint_rc=0
+      strict_egress_precommit "$cand" "$candidate_release" "$DS_generation" || joint_rc=$?
+      if (( joint_rc != 0 )); then
+        case "$joint_rc" in 78|79|86) exit "$joint_rc" ;; esac
+        require_mutation_lease_for_compensation "strict-egress" || exit 86
+        echo '✗ 出口联合验证未通过，按原代次 abort，禁止原地重启现役主服务' >&2
+        abort
+        exit 1
+      fi
+      # Do not spend the old master's standby window on the joint validation.
+      schedule_old_slot_standby_stop "$old" "$eff_standby" "$DS_generation" "$old_release" || exit 1
+      assert_mutation_lease_alive strict-egress-stable || exit 86
+    fi
     # ⑦ commit stable(step7)。BLOCKER 4:previous_active_release←旧 active_release(rollback 权威血缘;
     #    PG SET 表达式全引用 OLD 行 → previous←旧 active、active←旧 candidate,一次原子对调)。
     ds_cas_or_die "active_slot='$cand', previous_active_release=active_release, active_release=candidate_release, candidate_slot=NULL, candidate_release=NULL, phase='stable', transition_step=0, cohort_percent=0" 7 "finalize commit active_slot=$cand phase=stable (previous←old active)"
@@ -586,8 +613,8 @@ finalize_run_steps() {
     # 收敛后 Caddy re-render(此刻 active=cand,无 candidate → 回 seed 形态,默认→新 active + preview-host 同步)
     caddy_render_reload
   fi
-  if (( KEEP_OLD_STANDBY_SEC > 0 )); then
-    echo "  ✓ master finalize steps 完成:active_slot=$cand(原 candidate 已成新主+leader+VIP),旧 slot=$old 保持热备 ${KEEP_OLD_STANDBY_SEC}s(到期非阻塞自动停机)。"
+  if (( eff_standby > 0 )); then
+    echo "  ✓ master finalize steps 完成:active_slot=$cand(原 candidate 已成新主+leader+VIP),旧 slot=$old 保持热备 ${eff_standby}s(到期非阻塞自动停机)。"
   else
     echo "  ✓ master finalize steps 完成:active_slot=$cand(原 candidate 已成新主+leader+VIP),旧 slot=$old 已停。"
   fi
@@ -603,7 +630,9 @@ abort() {
   if [[ "$DS_phase" == "aborting" || ( "$DS_phase" == "finalizing" && "$DS_transition_step" -ge 2 ) || ( "$DS_phase" == "canary" && ( "$DS_transition_step" -ge "$DS_STEP_CANARY_READY" || "${DS_cohort_percent:-0}" -gt 0 ) ) ]]; then
     cand_exposed=1
   fi
-  if [[ "$DS_phase" == "aborting" && -n "${DS_operation_id:-}" ]]; then
+  if strict_egress_required && [[ "$DS_phase" == finalizing || "$DS_phase" == aborting ]]; then
+    OP="$DS_operation_id"
+  elif [[ "$DS_phase" == "aborting" && -n "${DS_operation_id:-}" ]]; then
     OP="$DS_operation_id"; echo "  · abort resume:沿用状态行原 operation_id=$OP"
   else
     new_operation_id abort
@@ -676,11 +705,18 @@ abort_continue() {
     sshk "rm -f '$csrc.newlink.'* 2>/dev/null || true"
     ds_cas_or_die "transition_step=3" 3 "candidate unit $cand stopped"
   fi
+  local joint_abort=0
+  if [[ "$DRY" != 1 ]] && strict_egress_required; then
+    strict_egress_abort_receipt || { mark_deploy_recovery_required "joint abort receipt unconfirmed"; return 1; }
+    joint_abort=1
+  fi
   # ④ CAS phase=stable,candidate_*=NULL,percent=0(cookie 靠 generation 不匹配自动失效)——guard -lt 4
   if [[ "$DRY" == 1 || "$DS_transition_step" -lt 4 ]]; then
     ds_cas_or_die "phase='stable', candidate_slot=NULL, candidate_release=NULL, cohort_percent=0, transition_step=0, operation_id=NULL" 4 "abort commit → stable (old active=$old)"
   fi
-  rollback_egress_transition_for_generation "$DS_generation" || return 1
+  if [[ "$joint_abort" != 1 ]]; then
+    rollback_egress_transition_for_generation "$DS_generation" || return 1
+  fi
   _clear_prewarm_only_state; mark_gate_waivers_revoked; cleanup_uncommitted_gate_waivers || true
   echo "✓ --abort 完成:回退到旧 active_slot=$old;candidate=$cand 已停。cohort cookie 靠 generation 失配自动失效。"
 }

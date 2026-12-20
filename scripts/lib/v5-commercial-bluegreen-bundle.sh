@@ -738,6 +738,12 @@ REMOTE
 
 rollback_dual_slot_bundle_transition_if_present() { # <generation>
   local generation="${1:-0}"
+  if [[ "$DRY" != 1 && "${DS_phase:-}" == aborting ]] && strict_egress_required; then
+    strict_egress_restore "$DS_candidate_release" "$generation" || {
+      mark_deploy_recovery_required "cannot verify original egress; preserve both masters and runtime journal"
+      return 1
+    }
+  fi
   if [[ "$DRY" == 1 ]]; then
     echo "  [dry-run] 检查并回退可能存在的 dual-slot bundle transition(gen=$generation)"
     return 0
