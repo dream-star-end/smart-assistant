@@ -5,7 +5,7 @@ import { z } from "zod";
 import { Diagram } from "./Diagram";
 import { localMath } from "./localMath";
 import { Switch } from "../../ui/Switch";
-import { Bars, Meter, Metric, Trend, UnitGrid } from "./Visuals";
+import { Bars, Meter, Metric, Outcome, Trend, UnitGrid } from "./Visuals";
 import { Breakdown } from "./Breakdown";
 import { compareTrend, walkthrough } from "./Explorers";
 
@@ -32,7 +32,7 @@ const column = "grid grid-cols-1 content-start gap-4";
 // The SDK omits unresolved references, then keys arrays by current index. Key
 // each child before handing it to the SDK so insertions don't steal a draft,
 // focus or a chart's open details. A statement may appear more than once.
-function Children({ items, render }: { items: unknown[]; render: (item: unknown) => ReactNode }) {
+function Children({ items, render, rail }: { items: unknown[]; rail?: boolean; render: (item: unknown) => ReactNode }) {
   const deferred = useContext(DeferredContext);
   const occurrences = new Map<string, number>();
   return items.map((item, i) => {
@@ -42,7 +42,15 @@ function Children({ items, render }: { items: unknown[]; render: (item: unknown)
     if (deferred.includes(id)) return null;
     const n = occurrences.get(id) ?? 0;
     occurrences.set(id, n + 1);
-    return <Fragment key={id + ":" + n}>{render(item)}</Fragment>;
+    const key = id + ":" + n;
+    // Only direct secondary readings share a row. Keep the wrapper and its
+    // key stable even as a new sibling resolves during streaming.
+    if (rail) {
+      const metric = (item as { typeName?: string }).typeName === "Metric";
+      return <div key={key} className="min-w-0" data-reading={metric || undefined}
+        style={{ flex: metric ? "1 1 7rem" : "1 1 100%" }}>{render(item)}</div>;
+    }
+    return <Fragment key={key}>{render(item)}</Fragment>;
   });
 }
 
@@ -164,8 +172,10 @@ export const library = createLibrary({
       props: z.object({ controls: items, views: items }),
       component: ({ props, renderNode }) => (
         <div className="grid min-w-0 grid-cols-1 items-start gap-4 @[560px]:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-          <div className={column}><Children items={props.controls} render={renderNode} /></div>
-          <div className={column}><Children items={props.views} render={renderNode} /></div>
+          <div className="@container flex min-w-0 flex-wrap content-start gap-3" data-oui-controls="">
+            <Children items={props.controls} render={renderNode} rail />
+          </div>
+          <div className={column + " @container"}><Children items={props.views} render={renderNode} /></div>
         </div>
       ),
     }),
@@ -188,6 +198,12 @@ export const library = createLibrary({
     copy("Title", "text-title font-semibold"), copy("Text", "text-body"),
     copy("Caption", "text-meta text-muted"),
     copy("Badge", "justify-self-start rounded-full bg-accent-soft px-2 py-0.5 text-meta text-accent-strong"),
+    defineComponent({
+      name: "Outcome", description: "One key result and what it means",
+      props: z.object({ label, value, unit, detail: label.optional(),
+        tone: z.enum(["accent", "green", "amber", "red"]).optional() }),
+      component: ({ props }) => <Outcome {...props} />,
+    }),
     defineComponent({
       name: "Metric", description: "Key figure", props: z.object({ label, value, unit, note: label.optional() }),
       component: ({ props }) => <Metric {...props} />,

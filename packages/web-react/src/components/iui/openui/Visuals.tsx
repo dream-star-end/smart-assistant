@@ -27,6 +27,25 @@ export function display(value: number | string, unit?: string) {
   return body + (/^[a-zA-Z]/.test(suffix) ? " " : "") + suffix;
 }
 
+const inks = { accent: "var(--accent-strong)", green: "var(--success)", amber: "var(--warning)", red: "var(--danger)" };
+
+// A single visual anchor for a decision. Both the label and the explanation
+// convey meaning without color. Never show a verdict for an invalid result.
+export function Outcome({ label, value, unit, detail, tone }: {
+  label: string; value: number | string; unit?: string; detail?: string; tone?: keyof typeof inks;
+}) {
+  const result = display(value, unit);
+  const color = result !== "—" && typeof tone === "string" && Object.hasOwn(inks, tone) ? inks[tone] : inks.accent;
+  return (
+    <div className="grid min-w-0 grid-cols-1 gap-1 rounded-xl p-3 wrap-anywhere" data-oui-outcome=""
+      style={{ background: "color-mix(in oklch, " + color + " 7%, transparent)" }}>
+      <span className="text-meta font-medium">{text(label, 240)}</span>
+      <strong className="text-title font-semibold tabular-nums" style={{ color }}>{result}</strong>
+      {result !== "—" && text(detail) && <span className="text-meta text-muted">{text(detail, 240)}</span>}
+    </div>
+  );
+}
+
 export function Metric({ label, value, unit, note }: Omit<Reading, "value"> & { value: string | number; note?: string }) {
   return (
     <div className={block + " rounded-lg bg-fg/[0.035] px-3 py-2.5 content-start gap-y-1"}>
