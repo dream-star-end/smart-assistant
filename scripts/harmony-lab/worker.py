@@ -141,7 +141,7 @@ def capture(phone):
             phone._hdc("shell", "rm", "-f", remote)
 
 
-def main():
+def main(session=interact, prepare=None):
     os.umask(0o077)
     require(os.getuid() != 0 and not os.environ.get("SSH_AUTH_SOCK") and
             sorted(x.name for x in Path("/sys/class/net").iterdir()) == ["lo"] and
@@ -169,13 +169,24 @@ def main():
         boot_started = time.monotonic()
         wait_boot(emu)
         slow_boot = time.monotonic() - boot_started > 160
+        if prepare:
+            require(bound())
+            prepare(command)
         install()
         stage("launch")
         # The boot flag can precede the first usable home window by seconds.
         # Confirm consecutive real WMS focus reports before dispatching AA.
         # System readiness can trail the reported boot flag on a slow host.
         # Do not shorten the known good settle window or replay a rejected AA.
-        if receive(22 if slow_boot else 14) is not None:
+        settle = 22 if slow_boot else 14
+        if prepare:
+            # The power service may start late or reset its policy during boot.
+            if receive(10) is not None:
+                return
+            require(bound())
+            prepare(command)
+            settle -= 10
+        if receive(settle) is not None:
             return
         stable = 0
         focus = None
@@ -203,7 +214,7 @@ def main():
             if phone.foreground():
                 break
         require(phone.foreground())
-        interact(phone, lambda: capture(phone), bound)
+        session(phone, lambda: capture(phone), bound)
     finally:
         try:
             run([BIN, "-stop", NAME, "-instancePath", HVD], timeout=6)

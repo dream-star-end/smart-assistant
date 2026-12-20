@@ -1,3 +1,4 @@
+import { playVideo, supportsVideo, type FrameStatus } from "./harmonyVideo";
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { useAuthAccessGeneration } from "../../hooks/useAuthAccessGeneration";
 import { useOptionalAuth } from "../../hooks/useProjectScope";
@@ -8,16 +9,14 @@ const stages = {
   allocating: "正在分配独占实例", image: "正在校验鸿蒙镜像", boot: "正在启动系统",
   install: "正在安装从简", launch: "正在打开应用", ready: "设备已启动",
 };
-type Snapshot = {
-  stage: keyof typeof stages; seq: number; remaining: number; fresh: boolean;
-  pending: boolean; enabled: boolean; png?: string;
-};
+type Snapshot = FrameStatus & { png?: string };
 type Point = [number, number];
 type Session = {
   id: string; epoch: number; seq: number; timer?: number; sent: boolean;
+  stream?: AbortController; drawn?: number;
   awaitingGesture?: boolean; revision: number; gesture?: { id: number; seq: number; start: Point };
 };
-function point(e: PointerEvent<HTMLImageElement>): Point | undefined {
+function point(e: PointerEvent<HTMLElement>): Point | undefined {
   const b = e.currentTarget.getBoundingClientRect();
   const x = Math.floor((e.clientX - b.left) * 720 / b.width);
   const y = Math.floor((e.clientY - b.top) * 1560 / b.height);
@@ -37,6 +36,9 @@ export function HarmonySimulator() {
   const auth = useOptionalAuth();
   const generation = useAuthAccessGeneration(auth);
   const job = useRef<Session | null>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [video, setVideo] = useState(false);
+  const [streaming, setStreaming] = useState(false);
   const [available, setAvailable] = useState(false);
   const [active, setActive] = useState(false);
   const [state, setState] = useState<Snapshot>();
@@ -46,19 +48,20 @@ export function HarmonySimulator() {
   const [notice, setNotice] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [stale, setStale] = useState(false);
-  const fresh = !stale && state?.fresh && !!picture && displayed === state.seq;
+  const fresh = !stale && state?.fresh && (streaming || (!!picture && displayed === state.seq));
   const touch = !!(fresh && state?.enabled && !busy && !state.pending);
 
   useEffect(() => {
     let current = true;
-    setAvailable(false);
+    setAvailable(false); setVideo(false);
     if (!auth) { setNotice("请先登录已授权的个人版账号。"); return; }
-    void fetchAuthenticatedJson<{ available: boolean }>(auth, "/api/app-lab/harmony", {
+    void fetchAuthenticatedJson<{ available: boolean; video?: boolean }>(auth, "/api/app-lab/harmony", {
       method: "POST", cache: "no-store", signal: AbortSignal.timeout(8000),
       body: JSON.stringify({ op: "availability" }),
-    }).then(data => {
+    }).then(async data => {
+      const canPlay = !!data.video && await supportsVideo();
       if (!current) return;
-      setAvailable(data.available === true);
+      setVideo(canPlay); setAvailable(data.available === true);
       setNotice(data.available === true ? "" : "尚未配置鸿蒙模拟器节点。");
     }).catch(e => { if (current) setNotice(message(e)); });
     return () => { current = false; };
@@ -74,6 +77,7 @@ export function HarmonySimulator() {
   function stop(s: Session, reason = "") {
     if (job.current !== s) return;
     job.current = null;
+    s.stream?.abort(); setStreaming(false);
     window.clearTimeout(s.timer);
     void send(s, "stop").catch(() => undefined);
     setPicture(undefined); setDisplayed(0); setState(undefined); setActive(false);
@@ -85,8 +89,19 @@ export function HarmonySimulator() {
   }, [generation, auth]);
   useEffect(() => {
     const close = () => { if (job.current) stop(job.current); };
+    const blur = () => {
+      if (job.current?.stream) stop(job.current, "已离开视频窗口，设备已请求释放。");
+    };
+    const hidden = () => { if (document.visibilityState === "hidden") blur(); };
     window.addEventListener("pagehide", close);
-    return () => { window.removeEventListener("pagehide", close); close(); };
+    window.addEventListener("blur", blur);
+    document.addEventListener("visibilitychange", hidden);
+    return () => {
+      window.removeEventListener("pagehide", close);
+      window.removeEventListener("blur", blur);
+      document.removeEventListener("visibilitychange", hidden);
+      close();
+    };
   }, [auth]);
   useEffect(() => {
     if (!picture) return;
@@ -94,6 +109,34 @@ export function HarmonySimulator() {
     return () => window.clearTimeout(timer);
   }, [picture]);
 
+  function decoded(s: Session, next: FrameStatus) {
+    if (job.current !== s) return;
+    if (next.fresh) {
+      s.seq = next.seq; s.drawn = performance.now();
+      setStale(false);
+      if (!s.sent && s.awaitingGesture && !next.pending) {
+        s.awaitingGesture = false;
+        if (!next.enabled) setNotice("画面或操作范围已变，手势未执行。请确认新画面后重新启用操作。");
+      }
+    }
+    if (!s.sent) setState(old => old && old.stage === next.stage && old.pending === next.pending &&
+      old.enabled === next.enabled && old.fresh === next.fresh &&
+      Math.ceil(old.remaining / 60000) === Math.ceil(next.remaining / 60000) ? old : next);
+  }
+  async function stream(s: Session) {
+    if (!s.stream || !auth) return;
+    // Periodic authenticated lease renewal; frames arrive exclusively on watch.
+    const renew = async () => {
+      if (job.current !== s) return;
+      try {
+        await send(s, "renew", { seq: s.seq });
+        if (job.current === s) s.timer = window.setTimeout(renew, 12000);
+      } catch (e) { stop(s, message(e)); }
+    };
+    s.timer = window.setTimeout(renew, 12000);
+    try { await playVideo(auth, s.id, s.stream, () => canvas.current, status => decoded(s, status)); }
+    catch { stop(s, "视频已断开或应用已离开前台，设备已请求释放。"); }
+  }
   async function refresh(s: Session) {
     if (job.current !== s) return;
     try {
@@ -119,24 +162,26 @@ export function HarmonySimulator() {
     } catch (e) { stop(s, message(e)); }
   }
   async function start() {
-    if (!auth || !available || job.current || !confirmed) return;
+    if (!auth || !available || job.current || !confirmed || document.visibilityState === "hidden") return;
     const id = Array.from(crypto.getRandomValues(new Uint8Array(24)), n => n.toString(16).padStart(2, "0")).join("");
     const s: Session = { id, epoch: auth.snapshot().epoch, seq: 0, revision: 0, sent: false };
     job.current = s; setNotice(""); setActive(true);
     try {
-      await send(s, "start");
+      if (video) { s.stream = new AbortController(); setStreaming(true); }
+      await send(s, video ? "video" : "start");
       if (job.current !== s) { void send(s, "stop").catch(() => undefined); return; }
-      await refresh(s);
+      if (s.stream) { void stream(s); } else await refresh(s);
     } catch (e) { stop(s, message(e)); }
   }
-  async function command(op: "enable" | "disable" | "tap" | "swipe" | "back", points: number[] = []) {
+  async function command(op: "enable" | "disable" | "tap" | "swipe" | "back", points: number[] = [], seq?: number) {
     const s = job.current;
     if (!s || s.sent || document.visibilityState === "hidden" ||
         (op !== "disable" && (op === "enable" ? !fresh : !touch))) return;
+    if (s.stream && op !== "disable" && (!s.drawn || performance.now() - s.drawn > 2100)) return;
     s.revision++; s.sent = true; s.gesture = undefined; setBusy(true); setNotice("");
     const toggle = op === "enable" || op === "disable";
     try {
-      await send(s, op, op === "disable" ? {} : toggle ? { seq: s.seq } : { seq: s.seq, points });
+      await send(s, op, op === "disable" ? {} : toggle ? { seq: s.seq } : { seq: seq ?? s.seq, points });
       if (job.current === s) s.awaitingGesture = !toggle;
       if (job.current === s) setState(v => v && (toggle
         ? { ...v, enabled: op === "enable" } : { ...v, pending: true }));
@@ -149,7 +194,7 @@ export function HarmonySimulator() {
       if (job.current === s) { s.sent = false; setBusy(false); }
     }
   }
-  function down(e: PointerEvent<HTMLImageElement>) {
+  function down(e: PointerEvent<HTMLElement>) {
     const s = job.current;
     if (!s || !touch || !e.isPrimary || e.button !== 0) return;
     const start = point(e);
@@ -157,15 +202,16 @@ export function HarmonySimulator() {
     e.currentTarget.setPointerCapture(e.pointerId);
     s.gesture = { id: e.pointerId, start, seq: s.seq };
   }
-  function up(e: PointerEvent<HTMLImageElement>) {
+  function up(e: PointerEvent<HTMLElement>) {
     const s = job.current;
     if (!s?.gesture || s.gesture.id !== e.pointerId) return;
     const { start, seq } = s.gesture;
     s.gesture = undefined;
     const end = point(e);
-    if (!end || !touch || seq !== s.seq) return;
-    if (Math.hypot(start[0] - end[0], start[1] - end[1]) < 12) void command("tap", start);
-    else void command("swipe", [...start, ...end]);
+    // Keep the original down-frame id. Only the node can prove equality across frames.
+    if (!end || !touch || (!s.stream && seq !== s.seq)) return;
+    if (Math.hypot(start[0] - end[0], start[1] - end[1]) < 12) void command("tap", start, seq);
+    else void command("swipe", [...start, ...end], seq);
   }
   const status = !active ? "未启动" : !state ? stages.allocating :
     state.stage !== "ready" ? stages[state.stage] : state.pending || busy ? "等待设备响应" :
@@ -173,21 +219,27 @@ export function HarmonySimulator() {
   return (
     <section className="grid min-w-0 gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]" aria-label="鸿蒙模拟器">
       <div className="oc-surface-recessed grid min-w-0 place-items-center rounded-2xl p-3">
-        {picture && !stale ? <img key={picture.seq} alt="鸿蒙设备实时画面" draggable={false}
+        {streaming && <canvas ref={canvas} width={540} height={1170} hidden={!fresh} aria-label="鸿蒙设备实时视频"
+          className={"max-h-[54dvh] max-w-full select-none rounded-xl " + (touch ? "touch-none cursor-pointer" : "")}
+          style={{ width: "auto", height: "auto", aspectRatio: "6/13" }}
+          onPointerDown={down} onPointerUp={up}
+           onLostPointerCapture={() => { if (job.current) job.current.gesture = undefined; }}
+           onPointerCancel={() => { if (job.current) job.current.gesture = undefined; }} />}
+        {!streaming && picture && !stale ? <img key={picture.seq} alt="鸿蒙设备实时画面" draggable={false}
           className={"max-h-[54dvh] max-w-full select-none rounded-xl " + (touch ? "touch-none cursor-pointer" : "")}
           width={720} height={1560} style={{ width: "auto", height: "auto" }}
           src={picture.src} onLoad={() => setDisplayed(picture.seq)}
           onError={() => { if (job.current) stop(job.current, "画面校验失败，已断开。"); }}
           onPointerDown={down} onPointerUp={up}
           onLostPointerCapture={() => { if (job.current) job.current.gesture = undefined; }}
-          onPointerCancel={() => { if (job.current) job.current.gesture = undefined; }} /> :
+          onPointerCancel={() => { if (job.current) job.current.gesture = undefined; }} /> : streaming && fresh ? null :
           <div className="grid min-h-48 place-content-center gap-2 text-center">
             <strong>HarmonyOS 6.0</strong>
             <span className="text-meta text-muted">{active ? status : "手机 · 720 × 1560"}</span>
           </div>}
       </div>
       <div className="flex min-w-0 flex-col gap-3 py-1">
-        <strong>从简 · 鸿蒙模拟器</strong>
+        <strong>从简 · 鸿蒙模拟器</strong>{video && <span className="text-meta text-muted">实时视频 · VP8 · 540×1170</span>}
         <p className="text-meta text-muted" role="status">{status}
           {state?.stage === "ready" && " · 剩余 " + Math.ceil(state.remaining / 60000) + " 分钟"}</p>
         {notice && <p role="alert" className="text-meta text-warning-fg">{notice}</p>}
@@ -208,7 +260,7 @@ export function HarmonySimulator() {
           <p className="text-meta">{state?.enabled ? "在画面上点击或拖动滑动。每次操作后请等待新画面。" : "确认前台画面后可启用点击、滑动和返回。"}</p>
           <Button type="button" variant="secondary" onClick={() => job.current && stop(job.current, "已断开并请求释放设备。")}>结束并释放</Button>
         </>}
-        <p className="text-meta text-muted">仅供离线测试，请勿登录或输入隐私数据。离开应用即停控；关闭工具、断连或节点保护触发时释放。单次最长 15 分钟。</p>
+        <p className="text-meta text-muted">仅供离线测试，请勿登录或输入隐私数据。离开应用即停控；视频窗口失焦时释放设备；关闭工具、断连或节点保护触发时释放。单次最长 15 分钟。</p>
       </div>
     </section>
   );
