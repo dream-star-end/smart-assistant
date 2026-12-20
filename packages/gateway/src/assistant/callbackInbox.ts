@@ -648,6 +648,15 @@ export class AssistantCallbackInbox {
     return getAssistantRoutingMetrics(this.db, userId, windowHours, now)
   }
 
+  // Read the durable receipt, not the last page of the activity feed. An
+  // automatic delivery is not a read, even after a gateway restart.
+  latestQuotaAlert(userId: string, prefix: string) {
+    return this.db.prepare<[string, string], Pick<CallbackItem, 'createdAt' | 'state' | 'readAt' | 'notifyPolicy'>>(
+      `SELECT created_at AS createdAt, state, read_at AS readAt, notify_policy AS notifyPolicy
+       FROM assistant_callback_inbox WHERE user_id=? AND job_id GLOB ? ORDER BY id DESC LIMIT 1`,
+    ).get(userId, prefix + '*')
+  }
+
   hasCallbackForJob(userId: string, jobId: string): boolean {
     if (!jobId) return false
     const row = this.db.prepare<[string, string], { n: number }>(

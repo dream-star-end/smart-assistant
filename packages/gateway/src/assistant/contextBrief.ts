@@ -70,19 +70,25 @@ function buildVisibleUiFacts(opts: {
   board: TaskboardDb | null
   masterSurface: AssistantVisibleSurfaceSnapshot | null
   includeRunningTitles: boolean
+  includeQuota: boolean
+  includeNotifications: boolean
 }) {
   const { inbox, uid, parent, now, board, masterSurface, includeRunningTitles } = opts
   const pendingConfirmations = inbox
     .listPendingConfirmations(uid, now)
     .filter((c) => c.parentSessionKey === parent)
-  const unreadItems = inbox.listUnreadCompleted(uid).filter((item) => item.originSessionKey === parent)
+  const unreadItems = inbox.listUnreadCompleted(uid).filter((item) =>
+    item.originSessionKey === parent &&
+    (opts.includeQuota || opts.includeNotifications || !item.jobId.startsWith('quota-anomaly-')))
   const unreadCount = inbox.context.unreadCount(uid, parent)
   const activeOps = inbox
     .listActiveOperations(uid)
     .filter((op) => op.request?.parentSessionKey === parent)
   const local = readLocalBoardDecisions(board)
   const platform = masterSurface?.pendingDecisions ?? []
-  const quotaAnomaly = masterSurface?.quotaAnomaly
+  // Only the office watcher initiates alerts. A normal turn must not echo
+  // live spend or old unread notices, but the capsule count stays truthful.
+  const quotaAnomaly = opts.includeQuota ? masterSurface?.quotaAnomaly : null
   const hasActionableVisibleState = Boolean(pendingConfirmations.length || unreadCount ||
     local?.important.length || local?.routine.length || platform.length || quotaAnomaly)
   const status = masterSurface?.pendingStatus ?? (masterSurface ? 'partial' : 'unavailable')
@@ -110,7 +116,7 @@ function buildVisibleUiFacts(opts: {
             ...(quotaAnomaly.baselineCredits != null ? { 平时均值: quotaAnomaly.baselineCredits } : {}),
             ...(quotaAnomaly.ratio != null ? { 倍数: `${quotaAnomaly.ratio}x` } : {}),
             ...(quotaAnomaly.topModel ? { 主要模型: label(quotaAnomaly.topModel, 64) } : {}),
-            说明: '请提醒核查异常消耗；正常额度不阻断执行。',
+            说明: '仅供回答用量问题，不重复推送或中断任务。',
           },
         } : {}),
       },
@@ -240,6 +246,8 @@ export function installAssistantContext(host: object, sources: Sources) {
       const visibleUi = buildVisibleUiFacts({
         inbox, uid, parent, now, board, masterSurface,
         includeRunningTitles: baseNeed.overview || baseNeed.surface || baseNeed.resume,
+        includeQuota: /额度|用量|积分|消耗|开销|\b(?:quota|credits?|usage|spend)\b/i.test(query),
+        includeNotifications: /通知|未读|事务更新|\b(?:unread|notifications?)\b/i.test(query),
       })
       const need = !baseNeed.bytes && visibleUi.hasActionableVisibleState
         ? { ...baseNeed, bytes: 2400 }

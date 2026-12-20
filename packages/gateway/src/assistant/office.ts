@@ -13,6 +13,8 @@ import { emptyQueue, inspectQueue, personalBoard, signalFor, type OfficeQueue } 
 import { CHANGE_PREFIX, REPORT_PREFIX, projectDigest } from './changeDuty.js'
 
 const INTERVAL = 5 * 60_000
+const QUOTA_COOLDOWN = 24 * 60 * 60_000
+const UNREAD_QUOTA_COOLDOWN = 7 * QUOTA_COOLDOWN
 type Clock = Pick<CronScheduler, 'listJobsWithMeta' | 'listJobRuns' | 'addJob' | 'updateJob' | 'removeJob'>
 interface Ports {
   uid: string
@@ -288,6 +290,31 @@ export class AssistantOffice {
     }
   }
 
+  private notifyQuotaAnomaly(anomaly: AssistantQuotaAnomaly, now: number) {
+    const { inbox, uid } = this.ports
+    // Bucket changes alone are not a reason to wake the assistant. Keep
+    // acute and sustained spikes independent, and bound even an unread mute.
+    const prefix = `quota-anomaly-${anomaly.reason}-`
+    const previous = inbox.latestQuotaAlert(uid, prefix)
+    if (previous) {
+      if (previous.state === 'pending' && previous.notifyPolicy === 'immediate') return
+      const unread = previous.state !== 'read' && previous.readAt == null
+      if (now - previous.createdAt < (unread ? UNREAD_QUOTA_COOLDOWN : QUOTA_COOLDOWN)) return
+    }
+    const fingerprint = hash(anomaly.fingerprint)
+    const alertKey = prefix + fingerprint
+    // The previous release keyed receipts by fingerprint alone.
+    if (inbox.hasCallbackForJob(uid, alertKey) || inbox.hasCallbackForJob(uid, `quota-anomaly-${fingerprint}`)) return
+    const parts = [
+      `检测到${anomaly.windowLabel}额度消耗明显偏高（累计 ${anomaly.credits} 积分${
+        anomaly.ratio != null ? `，约为平时均值的 ${anomaly.ratio} 倍` : ''
+      }）。`,
+      anomaly.topModel ? `主要消耗模型：${anomaly.topModel}。` : '',
+      '任务仍在运行。若不是计划内用量，请检查后台任务是否重复执行。',
+    ].filter(Boolean)
+    this.post(alertKey, '额度异常消耗提醒', parts.join(' '), false, now, 'immediate')
+  }
+
   private observe(queue: OfficeQueue, now: number) {
     if (queue.board === 'unavailable') return
     const { inbox, uid } = this.ports
@@ -406,19 +433,7 @@ export class AssistantOffice {
     if (background && !this.stopped && this.ports.checkQuotaAnomaly && inbox.getPrimarySession(uid)) {
       try {
         const anomaly = await this.ports.checkQuotaAnomaly()
-        if (anomaly && !this.stopped) {
-          const alertKey = `quota-anomaly-${hash(anomaly.fingerprint)}`
-          if (!inbox.hasCallbackForJob(uid, alertKey)) {
-            const parts = [
-              `检测到${anomaly.windowLabel}额度消耗明显偏高（累计 ${anomaly.credits} 积分${
-                anomaly.ratio != null ? `，约为平时均值的 ${anomaly.ratio} 倍` : ''
-              }）。`,
-              anomaly.topModel ? `主要消耗模型：${anomaly.topModel}。` : '',
-              '当前未自动中断任何任务；如非预期批处理，建议核查正在运行的后台任务或告诉我需要停止哪一项。',
-            ].filter(Boolean)
-            this.post(alertKey, '额度异常消耗提醒', parts.join(' '), false, now, 'immediate')
-          }
-        }
+        if (anomaly && !this.stopped) this.notifyQuotaAnomaly(anomaly, now)
       } catch (error) {
         this.ports.warn(error)
       }
