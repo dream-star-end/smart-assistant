@@ -284,6 +284,8 @@ async function runWorker(): Promise<void> {
     assert.equal(cancelled.pg.outcome, null)
     assert.equal(cancelled.local.state, 'rejected')
     assert.equal(cancelled.local.outcome, 'not_accepted')
+    const revocations = () => pool.query('SELECT scope_key, reason FROM revoked_action_scopes')
+    assert.deepEqual((await revocations()).rows, [], 'local cancellation must not revoke before the terminal CAS')
     const next = await tick(hardCap)
     assert.ok(gets >= beforeGets + 2, 'next tick must perform another real GET')
     assert.equal(next.rejectedTerminal, 1)
@@ -291,6 +293,9 @@ async function runWorker(): Promise<void> {
     const terminal = await state(identity)
     assert.equal(terminal.pg.status, 'terminal')
     assert.equal(terminal.pg.outcome, 'not_accepted')
+    assert.deepEqual((await revocations()).rows, [
+      { scope_key: 'dispatch:' + identity.dispatchId, reason: 'dispatch_not_accepted' },
+    ], 'terminal CAS must revoke exactly the cancelled dispatch')
     console.log('journey=hardcap-exact-cancel-next-tick PASS source=' + sha)
 
     probeWrites = false

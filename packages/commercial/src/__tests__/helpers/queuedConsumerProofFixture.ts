@@ -34,6 +34,9 @@ export async function installQueuedConsumerProofFixture(input: { pool: Pool; sch
 
   await guarded(async client => {
     await client.query(`
+      -- Local dependencies of the revocation migration; never refer to public tables.
+      CREATE TABLE users (id bigint PRIMARY KEY);
+      CREATE TABLE system_action_receipts (id bigint PRIMARY KEY);
       CREATE TABLE client_sessions (id text, user_id text, deleted_at bigint, messages text DEFAULT '[]', PRIMARY KEY(id,user_id));
       CREATE TABLE agent_containers (id bigint PRIMARY KEY, user_id bigint, state text, runtime_kind text);
       CREATE TABLE request_finalize_journal (request_id text PRIMARY KEY, ctx jsonb DEFAULT '{}', state text, updated_at timestamptz NOT NULL DEFAULT NOW());
@@ -51,6 +54,8 @@ export async function installQueuedConsumerProofFixture(input: { pool: Pool; sch
       '0239_turn_dispatch_shutdown_ctx.sql',
       '0267_turn_dispatches_agent_container.sql',
       '0323_turn_dispatches_trace_id.sql',
+      '20261213033000_p0_authz_revocation_and_system_action_proposals.sql',
+      '20261216143000_ocp02_agent_process_journal.sql',
     ]) {
       await client.query(await readFile(new URL('../../db/migrations/' + migration, import.meta.url), 'utf8'))
     }
