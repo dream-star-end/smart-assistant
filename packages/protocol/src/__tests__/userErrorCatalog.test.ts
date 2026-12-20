@@ -29,6 +29,16 @@ test('account verification requires action, not automatic continuation', () => {
   assert.doesNotMatch(e.message, /请继续/)
 })
 
+test('Antigravity admission failure is actionable instead of the generic execution copy', () => {
+  const e = getUserError('ANTIGRAVITY_UNAVAILABLE')
+  assert.equal(e.code, 'antigravity_unavailable')
+  assert.equal(e.category, 'model')
+  assert.equal(e.retryable, false)
+  assert.ok(e.actions.includes('switch_model'))
+  assert.match(e.message, /切换其他模型/)
+  assert.doesNotMatch(e.message, /这次操作未能完成/)
+})
+
 test('display aliases do not modify billing or automatic recovery policy', () => {
   assert.equal(getUserError('PROMPT_TOO_LARGE').code, 'context_too_long')
   assert.equal(getUserError('ANTIGRAVITY_PROMPT_TOO_LARGE').code, 'context_too_long')
