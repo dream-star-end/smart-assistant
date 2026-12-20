@@ -445,6 +445,8 @@ export async function executeAntigravityTurnLane(args: AntigravityLaneArgs): Pro
       args.authorityModelCapture,
       args.recoveryJob,
       args.pretrackedEnrichment,
+      false,
+      args.automaticFailover === true,
     );
     if (enriched === null) return;
     dispatchRecord = lookupAdmittedDispatch(ctx, enriched);

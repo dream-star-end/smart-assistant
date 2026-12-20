@@ -340,6 +340,8 @@ export interface ExternalEngineLaneBaseArgs {
   persistUserRow: boolean;
   recoveryJob: ClaimedRecoveryJob | undefined;
   pretrackedEnrichment: EnrichmentDispatchState | undefined;
+  /** Internal Codex→Antigravity failover; never a user-requested model switch. */
+  automaticFailover?: boolean;
   rejectPromptQueueDispatch: (code: string) => void;
   forwardPreparedFrame: (
     frameData: RawData,

@@ -215,6 +215,22 @@ export function useComposerSend({
       if (canSendInMode && !canSendInMode(target?.sessionId ?? activeId ?? draftSessionId)) return false;
       const route = sockRef.current?.execution;
       const sid = target?.sessionId ?? activeId ?? draftSessionId;
+      // Resolve the model before any environment or billing guard. Personal
+      // assistant sessions hide the model picker, so the render-time model can
+      // briefly be the new assistant default while the persisted session still
+      // owns another model. Authorizing that transient value would show a
+      // model-switch charge card even though the user did not switch models.
+      const persistedSessionModelId = sessionsRef.current.find((session) => session.id === sid)?.modelId;
+      const isAssistantSend = assistantMode || isAssistantPrimarySessionId(sid);
+      const persistedAssistantModelId = persistedSessionModelId &&
+        (models.length === 0 || models.some((m) => m.id === persistedSessionModelId && m.degraded !== true))
+        ? persistedSessionModelId
+        : undefined;
+      const effectiveModelId = isAssistantSend
+        ? (persistedAssistantModelId ?? ASSISTANT_PRIMARY_MODEL_PREFERENCE.find((id) =>
+            models.some((m) => m.id === id && m.degraded !== true),
+          ) ?? modelId)
+        : modelId;
       // Capture the environment shown when Send was pressed. A session can
       // move while collaboration/model authorization is still awaiting HTTP.
       // Focus changes are fine; a different destination needs a new send.
@@ -231,14 +247,14 @@ export function useComposerSend({
         toast("执行环境尚未确认。请在「＋」的运行环境中重新检查，或切换到云端。", "info");
         return false;
       }
-      if (route?.executionEnv === "desktop" && !isModelIdRemotePool(modelId, models)) {
+      if (route?.executionEnv === "desktop" && !isModelIdRemotePool(effectiveModelId, models)) {
         toast("当前模型不能在本机使用。请选择远程服务池模型，或切回云端容器。", "info");
         return false;
       }
       if (persistentTurn === true && (
           !publicCfg?.featureCodexPersistent || demo || assistantMode || imageEdit || activeExpertTeam ||
           route?.executionEnv === "desktop" || !isTopLevelCollabAgent(agent.id) ||
-          !canRunPersistent(models.find(row => row.id === modelId), collabUi.mode, serviceTier) ||
+          !canRunPersistent(models.find(row => row.id === effectiveModelId), collabUi.mode, serviceTier) ||
           (publicCfg.featureSessionGoals && sockRef.current?.getSession?.(sid)?.goalState?.status === "active"))) {
         toast("当前会话不能使用持续模式。请检查模型、速度和协作模式，消息未发送。", "info");
         return false;
@@ -333,7 +349,7 @@ export function useComposerSend({
         ? { state: effectiveInitialCollab, recoveredAdvisor: false }
         : await runPrepareAdvisorSend({
             agentId: agent.id, original: effectiveInitialCollab, auth, sessionId: originalSessionId,
-            parentEngine: models.find((row) => row.id === modelId)?.engine ?? collabUi.parentEngine,
+            parentEngine: models.find((row) => row.id === effectiveModelId)?.engine ?? collabUi.parentEngine,
             isCurrent: recoveryIdentityIsCurrent,
             update: (state, recovered) => {
               if (!recoveryIsCurrent()) return false;
@@ -355,14 +371,14 @@ export function useComposerSend({
           messageCount: 0,
           // 项目下新建：草稿建行即归属目标项目，首发定格会话模型。
           ...(sendProjectId ? { projectId: sendProjectId } : {}),
-          ...(modelId ? { modelId } : {}),
+          ...(effectiveModelId ? { modelId: effectiveModelId } : {}),
         };
         // 显式档位选择存在才落地(未选择 = 继续继承全局偏好,不写键)。
         if (sessionEffort !== undefined) writeSessionEffort(sessionId, sessionEffort);
         writeContextTier(sessionId, contextTier);
-        writeSessionServiceTier(sessionId, normalizeServiceTierForModel(modelId, serviceTier));
+        writeSessionServiceTier(sessionId, normalizeServiceTierForModel(effectiveModelId, serviceTier));
         sockRef.current?.ensureSession(sessionId, agent.id, sessionTitle);
-        if (modelId) sockRef.current?.setSessionModel(sessionId, modelId);
+        if (effectiveModelId) sockRef.current?.setSessionModel(sessionId, effectiveModelId);
         if (!assistantMode && auth && isTopLevelCollabAgent(agent.id) && !recoveredAdvisor && !activeExpertTeam) {
           const keepCollab = keepCollabChoiceOnSaveFailure(latestCollab.mode);
           persistInitialCollab = async () => {
@@ -412,7 +428,7 @@ export function useComposerSend({
         }
       }
       const slashSwarm = assistantMode ? null : parseSwarmSlashCommand(text);
-      const modelIsAntigravity = isAntigravityModelForUi(modelId, models);
+      const modelIsAntigravity = isAntigravityModelForUi(effectiveModelId, models);
       if (slashSwarm?.matched && !modelIsAntigravity) {
         toast("蜂群模式仅支持 Antigravity 模型，请先在输入框底部切换至 Gemini 4 / Antigravity 模型", "info");
         return false;
@@ -420,7 +436,7 @@ export function useComposerSend({
       const sendCollab = sendCollabFields({
         ...latestCollab,
         agentId: agent.id,
-        parentEngine: models.find((row) => row.id === modelId)?.engine ?? latestCollab.parentEngine,
+        parentEngine: models.find((row) => row.id === effectiveModelId)?.engine ?? latestCollab.parentEngine,
         expertTeam: assistantMode ? null : activeExpertTeam,
         swarmSupported: modelIsAntigravity,
       });
@@ -441,7 +457,7 @@ export function useComposerSend({
       const teamLeaderTurn = effectiveCollabMode === "team";
       const effectiveSwarmMode = effectiveCollabMode === "swarm";
       const promptForTurn = formatMessageReplyPrompt(text,replyTo);
-      const normalizedTurnTier = normalizeServiceTierForModel(modelId, serviceTier);
+      const normalizedTurnTier = normalizeServiceTierForModel(effectiveModelId, serviceTier);
       const effectiveTurnTier =
         normalizedTurnTier &&
         isTopLevelCollabAgent(agent.id) &&
@@ -450,7 +466,7 @@ export function useComposerSend({
           ? await import("../lib/modelSwitchCostClient")
               .then((m) =>
                 m.resolveEffectiveTurnServiceTier({
-                  model: modelId,
+                  model: effectiveModelId,
                   serviceTier: normalizedTurnTier,
                   agentId: agent.id,
                   collabMode: effectiveCollabMode,
@@ -469,9 +485,9 @@ export function useComposerSend({
         : undefined;
       const bypassSwitchAuth =
         !imageEdit &&
-        Boolean(modelId) &&
+        Boolean(effectiveModelId) &&
         canBypassSameModelSwitchAuthorization(existingSessionForSwitchAuth, {
-          model: modelId,
+          model: effectiveModelId,
           agentId: agent.id,
           teamMode: teamLeaderTurn,
           swarmMode: effectiveSwarmMode,
@@ -479,16 +495,16 @@ export function useComposerSend({
           ...(effectiveCollabMode === "advisor" && sendCollab.advisorModel
             ? { advisorModel: sendCollab.advisorModel }
             : {}),
-          ...(cursorModelSupportsContextTier(modelId) ? { contextTier } : {}),
+          ...(cursorModelSupportsContextTier(effectiveModelId) ? { contextTier } : {}),
           ...(effectiveTurnTier ? { serviceTier: effectiveTurnTier } : {}),
         });
       const authorization =
-        !imageEdit && modelId && authorizeSwitch && !bypassSwitchAuth
+        !imageEdit && effectiveModelId && authorizeSwitch && !bypassSwitchAuth
           ? await authorizeSwitch(
               {
                 sessionId,
                 requestId: mintMsgId(),
-                targetModel: modelId,
+                targetModel: effectiveModelId,
                 agentId: agent.id,
                 teamMode: teamLeaderTurn,
                 collabMode: effectiveCollabMode,
@@ -497,7 +513,7 @@ export function useComposerSend({
                   : {}),
                 text: promptForTurn,
                 mediaCount: media?.length ?? 0,
-                ...(cursorModelSupportsContextTier(modelId) ? { contextTier } : {}),
+                ...(cursorModelSupportsContextTier(effectiveModelId) ? { contextTier } : {}),
                 ...(effectiveTurnTier ? { serviceTier: effectiveTurnTier } : {}),
               },
               {
@@ -510,7 +526,7 @@ export function useComposerSend({
               },
             )
           : undefined;
-      if (!imageEdit && modelId && authorizeSwitch && !bypassSwitchAuth && !authorization) {
+      if (!imageEdit && effectiveModelId && authorizeSwitch && !bypassSwitchAuth && !authorization) {
         return false;
       }
       if (!recoveryIdentityIsCurrent() || (canSendInMode && !canSendInMode(sessionId))) return false;
@@ -548,17 +564,10 @@ export function useComposerSend({
           });
         }
       }
-      const isAssistantSession = assistantMode || isAssistantPrimarySessionId(sessionId);
-      const effectiveModelId = isAssistantSession
-        ? (ASSISTANT_PRIMARY_MODEL_PREFERENCE.find((id) =>
-            models.some((m) => m.id === id && m.degraded !== true),
-          ) ?? modelId)
-        : modelId;
-      const existing = currentSessions.find((session) => session.id === sessionId);
-      // An empty row can belong to another device. Neither its cached model nor a
-      // desktop-only projection is permission to update a saved selection.
-      if (effectiveModelId && ((!createdSession && existing && !existing.modelId) ||
-          (isAssistantSession && existing?.modelId !== effectiveModelId))) {
+      const existingSessionModelId = currentSessions.find((session) => session.id === sessionId)?.modelId;
+      const isAssistantSession = isAssistantSend;
+      const existingHasModel = Boolean(existingSessionModelId);
+      if ((materializedDraft || (!createdSession && !existingHasModel)) && effectiveModelId) {
         sockRef.current?.setSessionModel(sessionId, effectiveModelId);
         // 与 selectModel 共用 queueModelPatch 同会话单飞队列/水位，避免首发在途 PATCH 后落库覆盖用户随后的显式换模。
         if (!demo) queueModelPatch(sessionId, effectiveModelId);
@@ -609,7 +618,7 @@ export function useComposerSend({
           : {}),
         // Cursor Opus/Fable 上下文档位:只在当前模型支持分档时随帧发送;其它模型不带该字段
         // (master 对非分档模型本就忽略,但不发送可以让路由快照/日志更干净)。
-        ...(cursorModelSupportsContextTier(modelId) ? { contextTier } : {}),
+        ...(cursorModelSupportsContextTier(effectiveModelId) ? { contextTier } : {}),
         // OCV5-434 GPT Fast:只在当前模型支持且用户开着时随帧发送;不带 = 标准。
         ...(effectiveTurnTier ? { serviceTier: effectiveTurnTier } : {}),
       });
@@ -638,7 +647,7 @@ export function useComposerSend({
             lastAt: sentAtMs,
             updatedAt: new Date(sentAtMs).toISOString(),
             messageCount: (found?.messageCount ?? 0) + 1,
-            ...(modelId ? { modelId } : {}),
+            ...(effectiveModelId ? { modelId: effectiveModelId } : {}),
           };
           return [updated, ...c.filter((s) => s.id !== sid)];
         });

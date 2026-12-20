@@ -154,6 +154,13 @@ export function resolveAssistantPrimaryModel(
   sessionModelId: string | undefined,
   prefs: PrefsView,
 ): string | undefined {
+  // Assistant preference is a default for a new session, not a migration
+  // policy. Keep a healthy model already persisted on this session exactly as
+  // selected; changing it here later appears as a user model switch.
+  const persisted = sessionModelId
+    ? models.find((m) => m.id === sessionModelId && m.degraded !== true)?.id
+    : undefined;
+  if (persisted) return persisted;
   for (const candidate of ASSISTANT_PRIMARY_MODEL_PREFERENCE) {
     const preferred = models.find((m) => m.id === candidate && m.degraded !== true);
     if (preferred?.id) return preferred.id;

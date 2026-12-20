@@ -398,10 +398,11 @@ async function verifyTurnAdmissionGuards(args: {
   recoveryJob: ClaimedRecoveryJob | undefined;
   pretrackedEnrichment: EnrichmentDispatchState | undefined;
   temporaryImageFeature: boolean;
+  automaticFailover: boolean;
   turnLog: Logger | null;
   onReject?: (code: string) => void;
 }): Promise<boolean> {
-  const { ctx, frameObj, peerId, clientMessageId, pretrackedEnrichment, onReject } = args;
+  const { ctx, frameObj, peerId, clientMessageId, pretrackedEnrichment, automaticFailover, onReject } = args;
   const costRefusal = await checkModelSwitchFrame(
     ctx.shared.deps.modelSwitchCost,
     ctx.uid.toString(),
@@ -412,7 +413,10 @@ async function verifyTurnAdmissionGuards(args: {
       targetModel: args.historyModel,
       text: args.currentUserText,
       temporaryImageFeature: args.temporaryImageFeature,
-      waiveInteractiveConfirmation: pretrackedEnrichment !== undefined,
+      // A Codex→Antigravity handoff is an internal capacity decision. It must
+      // not be mistaken for a user model switch while the handoff is being
+      // admitted (the original frame still names the Codex model).
+      waiveInteractiveConfirmation: pretrackedEnrichment !== undefined || automaticFailover === true,
     },
   );
   if (costRefusal) {
@@ -462,6 +466,7 @@ export async function attachMasterTurnState(
   recoveryJob?: ClaimedRecoveryJob,
   pretrackedEnrichment?: EnrichmentDispatchState,
   temporaryImageFeature = false,
+  automaticFailover = false,
 ): Promise<Record<string, unknown> | null> {
   const peer = frameObj.peer;
   const peerId = peer && typeof peer === "object" ? (peer as { id?: unknown }).id : undefined;
@@ -495,7 +500,7 @@ export async function attachMasterTurnState(
     !(await verifyTurnAdmissionGuards({
       ctx, frameObj, peerId, clientMessageId, historyModel, currentUserText,
       persistUserRow, useDispatchAdmission, recoveryJob, pretrackedEnrichment,
-      temporaryImageFeature, turnLog, onReject,
+      temporaryImageFeature, automaticFailover, turnLog, onReject,
     }))
   ) {
     return null;

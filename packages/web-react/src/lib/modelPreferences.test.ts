@@ -200,13 +200,16 @@ describe("model preferences", () => {
     ).toBe("deepseek-v4-flash");
   });
 
-  test("个人助理主会话优先 GPT-6.3-Astra(400k 优先，次选标准 Astra，无权或降级回落会话默认)", () => {
+  test("个人助理新会话优先 GPT-6.3-Astra；已有健康会话模型不被静默迁移", () => {
     const withBoth: PublicModel[] = [
       { id: "deepseek-v4-flash", display_name: "DeepSeek V4 Flash" },
       { id: "gpt-6.3-astra", display_name: "GPT-6.3-Astra", supported_efforts: ["low", "medium", "high", "xhigh"] },
       { id: "gpt-6.3-astra-400k", display_name: "GPT-6.3-Astra 400K", supported_efforts: ["low", "medium", "high", "xhigh"] },
     ];
     expect(resolveAssistantPrimaryModel(withBoth, "deepseek-v4-flash", { default_model: "deepseek-v4-flash" })).toBe(
+      "deepseek-v4-flash",
+    );
+    expect(resolveAssistantPrimaryModel(withBoth, undefined, { default_model: "deepseek-v4-flash" })).toBe(
       "gpt-6.3-astra-400k",
     );
 

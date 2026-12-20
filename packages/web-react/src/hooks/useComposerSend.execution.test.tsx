@@ -41,6 +41,48 @@ test("a destination changed during send preparation needs a fresh send", async (
   }
 });
 
+test("persisted assistant model is used before switch authorization", async () => {
+  const id = "web-assistant-abc123";
+  const persistedModel = "gpt-6.3-astra";
+  const renderModel = "gpt-6.3-astra-400k";
+  const noop = () => {};
+  const auth = createMemoryAuthSession(noop, "fixture");
+  const send = vi.fn(async () => true);
+  const authorizeSwitch = vi.fn(async () => ({ id: "unexpected" }));
+  const fixture = {
+    activeId: id, draftSessionId: id, user: { id: "u" }, auth, authRef: { current: auth },
+    agent: { id: "main" }, modelId: renderModel,
+    models: [
+      { id: persistedModel, engine: "codex", supported_efforts: ["high"] },
+      { id: renderModel, engine: "codex", supported_efforts: ["high"] },
+    ],
+    sessions: [{ id, ownerUserId: "u", messageCount: 1, modelId: persistedModel }],
+    collabUi: { ...EMPTY_COLLAB_UI }, collabEpochRef: { current: 0 }, selectedSessionIdRef: { current: id },
+    draftProjectRef: { current: null }, stopRef: { current: false }, sendImplicitRatingRef: { current: null },
+    sockRef: { current: {
+      execution: { sessionId: id, deviceId: null, executionEnv: "cloud" },
+      getMessages: () => [],
+      getSession: () => ({
+        id,
+        agentId: "main",
+        messages: [{ role: "user", id: "prior", status: "sent", _routing: { model: persistedModel } }],
+        _lastRouting: { model: persistedModel },
+      }),
+      ensureSession: noop, setSessionModel: noop, send,
+    } },
+    authorizeSwitch, setSessions: noop, setChatError: noop, setCollabUi: noop,
+    setCollabSaveError: noop, toast: vi.fn(), queueModelPatch: vi.fn(),
+  } as unknown as ComposerSendInput;
+  const hook = renderHook(() => useComposerSend(fixture));
+  try {
+    await act(async () => { expect(await hook.result.current.send("keep going")).toBe(true); });
+    expect(authorizeSwitch).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ model: persistedModel }));
+  } finally {
+    hook.unmount();
+  }
+});
+
 for (const [model, mode] of [
   ["gpt-6.3-astra", "team"], ["gpt-6.2-sol", "team"],
   ["gpt-6.3-astra-400k", "solo"], ["gpt-6.3-astra-1m", "swarm"],

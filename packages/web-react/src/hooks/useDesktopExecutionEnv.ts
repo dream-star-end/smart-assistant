@@ -17,7 +17,7 @@ import {
 import {
   type ExecutionEnv,
   isModelIdRemotePool,
-  isRemotePoolModel,
+  pickRemotePoolFallbackModel,
 } from "../lib/modelExecutionEnv";
 import { isRunningInDesktopApp } from "../lib/desktopClientEnv";
 import type { AuthSession, PublicModel } from "../lib/types";
@@ -420,19 +420,31 @@ export function useDesktopModelAutoAdapt({
 
   const applyResolvedForEnv = useCallback(
     (candidateId: string | undefined, sid: string | undefined): boolean => {
+      if (!candidateId) {
+        setModelId(undefined);
+        return false;
+      }
       if (executionEnv !== "desktop" || isModelIdRemotePool(candidateId, models)) {
         setModelId(candidateId);
         return false;
       }
-      const fallback = models.find(row => row.id === `${candidateId}-remote` && isRemotePoolModel(row));
+      const fallback = pickRemotePoolFallbackModel(candidateId, models);
       if (fallback) {
         applyFallback(fallback, sid);
       } else {
-        setModelId(candidateId);
+        // Never leave a cloud-only model selected in desktop mode. Sending it
+        // would route into a local container that cannot attest the model
+        // authority capability and shows as an unexplained offline device.
+        const adaptKey = `${sid ?? "__draft__"}:__no_remote_pool__`;
+        setModelId(undefined);
+        if (lastAdaptTargetRef.current !== adaptKey) {
+          lastAdaptTargetRef.current = adaptKey;
+          toast("本机没有可用的远程服务池模型，请切回云端执行后再发送", "info");
+        }
       }
       return true;
     },
-    [applyFallback, executionEnv, models, setModelId],
+    [applyFallback, executionEnv, models, setModelId, toast],
   );
 
   useEffect(() => {

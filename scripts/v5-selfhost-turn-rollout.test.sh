@@ -18,6 +18,8 @@ printf '%064d\n' 4 >"$dist/turn-core.abi"
 echo 'export const test = 1' >"$dist/turn-core.mjs"
 printf 'OC_RUNTIME_IMAGE_ID=sha256:%064d\nOC_RUNTIME_RELEASE=%s\nOC_PLATFORM_BUNDLE=%s\n' \
   1 "$release" "$bundle" >"$root/env"
+printf '%064d\n' 4 >"$root/host-turn-core.abi"
+export OC_HOTCFG_TURN_BASE_ABI="$root/host-turn-core.abi"
 selfhost_turn_probe() { [[ "$2" == "$release" && ! -f "$root/bad" ]]; }
 
 # Exercise staging on any developer uid, including CI (the outer publish
