@@ -63,7 +63,7 @@ test("2. v5-ci.yml ci-queue-sentinel waits for changes so first-wave suite requi
   };
 
   const sentinelNeeds = needsOf("ci-queue-sentinel");
-  assert.deepEqual(sentinelNeeds, ["same-tree", "changes"]);
+  assert.deepEqual(sentinelNeeds, ["same-tree", "changes", "integ-budget"]);
   assert.match(wf.jobs["ci-queue-sentinel"]?.if ?? "", /\balways\(\)\s*&&\s*!cancelled\(\)/);
 
   const sleepRun = wf.jobs["ci-queue-sentinel"]?.steps?.map((s) => s.run ?? "").join("\n") ?? "";
@@ -73,16 +73,61 @@ test("2. v5-ci.yml ci-queue-sentinel waits for changes so first-wave suite requi
   for (const firstWave of ["suite", "web-react-parts", "web-react", "gateway-parts", "v5-ops-parts", "v5-ops", "commercial-unit"]) {
     assert.ok(!needsOf(firstWave).includes("ci-queue-sentinel"), `${firstWave} must NOT wait on ci-queue-sentinel`);
   }
-  // Only the metadata reader can overlap the sentinel. Real service jobs
-  // remain behind BOTH checks regardless of which one finishes first.
+  // The metadata reader is independent of the sentinel. Real service jobs
+  // still require both successful results, not merely completion.
   assert.deepEqual(needsOf("integ-budget"), ["same-tree", "changes"]);
   assert.deepEqual(needsOf("commercial-integ"), ["same-tree", "changes", "ci-queue-sentinel", "integ-budget"]);
   const budget = wf.jobs["integ-budget"]!;
   assert.ok(!("services" in budget));
   const scripts = budget.steps!.map(s => s.run).filter(Boolean);
-  assert.deepEqual(scripts, ["node --experimental-strip-types .github/scripts/integ-shard-budget.ts check-workflow .github/workflows/v5-ci.yml .github/integ-tiers"]);
+  assert.deepEqual(scripts, [
+    'echo "started_s=$(date +%s)" >> "$GITHUB_OUTPUT"',
+    "node --experimental-strip-types .github/scripts/integ-shard-budget.ts check-workflow .github/workflows/v5-ci.yml .github/integ-tiers",
+  ]);
   for (const secondWave of ["protocol", "client-core", "channels", "web-react-browser", "node-agent-go", "commercial-integ"]) {
     assert.ok(needsOf(secondWave).includes("ci-queue-sentinel"), `${secondWave} MUST wait on ci-queue-sentinel`);
+  }
+});
+
+test("CI queue: metadata waits outside the initial burst without becoming a success prerequisite", () => {
+  const { jobs } = parseYaml(readFileSync(V5_CI_YML, "utf8"));
+  const gate = jobs["ci-queue-sentinel"];
+  assert.deepEqual(jobs["tested-tree"].needs, ["changes", "integ-budget"]);
+  assert.equal(jobs["tested-tree"].if, "${{ always() && !cancelled() && github.event_name == 'pull_request' }}");
+  assert.equal(gate.if, "${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') }}");
+  for (const key of ["suite", "web-react-parts", "gateway-parts", "v5-ops-parts", "commercial-unit"]) {
+    for (const meta of ["tested-tree", "ci-queue-sentinel", "integ-budget"]) {
+      assert.ok(!jobs[key].needs.includes(meta), key + " must not wait for " + meta);
+    }
+  }
+  const budget = jobs["integ-budget"];
+  assert.equal(budget.steps[0].id, "wave");
+  assert.equal(budget.outputs.started_s, "${{ steps.wave.outputs.started_s }}");
+  const step = gate.steps[0];
+  assert.deepEqual(step.env, {
+    BUDGET_RESULT: "${{ needs.integ-budget.result }}",
+    STARTED_S: "${{ needs.integ-budget.outputs.started_s }}",
+  });
+  const dir = mkdtempSync(join(tmpdir(), "queue-gate-"));
+  try {
+    const output = join(dir, "output");
+    const fakeClock = "date() { printf '%s\\n' 1800000000; }\n";
+    execFileSync("bash", ["-euo", "pipefail", "-c", fakeClock + budget.steps[0].run],
+      { env: { ...process.env, GITHUB_OUTPUT: output } });
+    assert.equal(readFileSync(output, "utf8"), "started_s=1800000000\n");
+    const wait = (started: string, result = "success") => execFileSync("bash",
+      ["-euo", "pipefail", "-c", fakeClock + 'sleep() { echo "$1"; }\n' + step.run],
+      { encoding: "utf8", env: { ...process.env, STARTED_S: started, BUDGET_RESULT: result } }).trim();
+    for (const status of ["failure", "skipped", "cancelled", ""]) assert.equal(wait("1799999970", status), "20");
+    for (const time of ["", "0", "1+1", "1800000001", "1799999399", "1800000000", "1799999999"]) {
+      assert.equal(wait(time), "20", time);
+    }
+    assert.equal(wait("1799999992"), "13");
+    assert.equal(wait("1799999980"), "1");
+    assert.equal(wait("1799999979"), "");
+    assert.equal(wait("1799999800"), "");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -1062,8 +1107,10 @@ test("CI metadata: sparse inputs and real classifier, fetch diagnostics unless d
   const { jobs } = parseYaml(readFileSync(V5_CI_YML, "utf8"));
   const classify = jobs["ci-classify"];
   const budget = jobs["integ-budget"];
-  assert.equal(budget.steps[0].with["sparse-checkout"].trim(), ".github/scripts\n.github/workflows\n.github/integ-tiers");
-  assert.equal(budget.steps[1].with["node-version"], "22.x");
+  assert.equal(budget.steps[1].uses, "actions/checkout@v4");
+  assert.equal(budget.steps[1].with["sparse-checkout"].trim(), ".github/scripts\n.github/workflows\n.github/integ-tiers");
+  assert.equal(budget.steps[2].uses, "actions/setup-node@v4");
+  assert.equal(budget.steps[2].with["node-version"], "22.x");
   assert.equal(classify.steps[0].with["sparse-checkout"], ".github/scripts");
   assert.ok(classify.needs.includes("integ-budget"));
   const dir = mkdtempSync(join(tmpdir(), "ci-classify-workflow-"));
