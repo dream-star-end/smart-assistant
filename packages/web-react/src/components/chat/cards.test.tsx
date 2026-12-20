@@ -725,6 +725,21 @@ describe("AssistantCard MetaRow 时间", () => {
   });
 });
 
+test("普通首字、增量和完成不查找失败请求，转错误卡才按原轮次查找", () => {
+  const resolveRetryTarget = vi.fn(() => retryableUser);
+  const cb = { resolveRetryTarget, onRetrySend: vi.fn() };
+  const body = (text: string, sending: boolean) => (
+    <AssistantCard msg={{ id: "a1", role: "assistant", text, ts: 1, _clientMessageId: "u1" }}
+      ctx={{ ...ERR_CTX, sending }} cb={cb} />
+  );
+  const card = render(body("答", true));
+  card.rerender(body("答案", true));
+  card.rerender(body("答案完成", false));
+  expect(resolveRetryTarget).not.toHaveBeenCalled();
+  card.rerender(<AssistantCard msg={errMsg({ _clientMessageId: "u1" })} ctx={ERR_CTX} cb={cb} />);
+  expect(resolveRetryTarget).toHaveBeenCalledWith("u1");
+});
+
 describe("AssistantCard 切换模型按钮", () => {
   test("retry_or_switch 末轮错误卡在有 onOpenModelPicker 时渲染按钮并调用", () => {
     const onOpenModelPicker = vi.fn();

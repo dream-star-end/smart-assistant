@@ -22,6 +22,9 @@ export function isStreamingAppend(prev: ChatMessage[], next: ChatMessage[]): boo
   if (prev.length !== next.length || !a || !b || a.role !== "assistant" || b.role !== "assistant" ||
     a.id !== b.id || b._errorCode || b._completed || b.usage || b.status === "error" ||
     !a.text || !b.text || b.text.length <= a.text.length || !b.text.startsWith(a.text)) return false;
+  // An earlier whitespace-only delta can already have mounted this row.
+  // Don't coalesce the first readable text behind the gesture timeout.
+  if (!/\S/.test(a.text) && /\S/.test(b.text)) return false;
   // Only the text and transport stamps may change. Don't swallow e.g.
   // an error, action or completion appended together with the last text.
   for (const field of new Set([...Object.keys(a), ...Object.keys(b)])) {
