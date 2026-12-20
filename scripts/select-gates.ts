@@ -537,6 +537,8 @@ export const GATE_RULES: GateRule[] = [
     match: (f) =>
       f.startsWith("packages/commercial/") ||
       f === ".github/scripts/commercial-unit-gate.sh" ||
+      f === ".github/scripts/commercial-unit-plan.mjs" ||
+      f === ".github/scripts/commercial-unit-weights.json" ||
       f.startsWith(".github/known-failures/"),
     gates: ["test:commercial:unit:gate", "typecheck", "lint:agent-containers-sql"],
     typecheckProjects: ["packages/commercial", "packages/cli"],
