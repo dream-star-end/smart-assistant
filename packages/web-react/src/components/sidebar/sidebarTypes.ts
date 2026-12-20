@@ -146,6 +146,8 @@ export type SidebarAccountProps = {
   onOpenStudio?: () => void;
   /** 打开产品更新日志弹窗。 */
   onOpenChangelog?: () => void;
+  /** 展开账号菜单时检查更新，不标为已读。 */
+  onCheckChangelog?: () => void;
   /** 最新产品版本号（用于账号菜单等宽版本标签）。 */
   changelogVersion?: string | null;
   /** 是否存在未读更新日志。 */

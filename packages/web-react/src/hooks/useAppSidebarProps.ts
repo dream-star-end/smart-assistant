@@ -49,7 +49,7 @@ export type AppSidebarPropsInput = {
   openChatApps?: () => void;
   /** 可选：GET /api/features 运行时能力开关（缺省读取动态快照 / 编译期默认值）。 */
   serverFeatures?: RuntimeCapabilityFlags | null;
-  changelog?: { latestVersion?: string | null; hasUnread?: boolean };
+  changelog?: { latestVersion?: string | null; hasUnread?: boolean; refreshIfStale?: () => void };
   liveTerminal: ReturnType<typeof useLiveTerminals>["liveTerminal"];
   sessionNeedsYou: (id: string) => SessionNeedsYouKind | null;
   unreadSessions: { unreadIds: Set<string>; markRead: (id: string) => void };
@@ -259,6 +259,7 @@ function buildSidebarAccountProps(
       : undefined,
     changelogVersion: changelog?.latestVersion ?? null,
     changelogHasUnread: changelog?.hasUnread ?? false,
+    onCheckChangelog: changelog?.refreshIfStale,
   };
 }
 

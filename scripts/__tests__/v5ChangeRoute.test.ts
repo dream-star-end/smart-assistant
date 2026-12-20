@@ -54,6 +54,7 @@ test('frontend-only changeset routes to --with-dist', () => {
     const result = sh([advisor, '--repo', dir])
     assert.equal(result.status, 0, result.stdout + result.stderr)
     assert.match(result.stdout, /route: with-dist/)
+    assert.match(result.stdout, /核对是否需要补充更新日志/)
     assert.match(result.stdout, /--with-dist/)
     assert.match(result.stdout, /logo\.svg/)
   } finally {
@@ -141,15 +142,39 @@ test('catalog routes to admin API; catalog+env is mixed; unknown is fail-closed'
   }
 })
 
-test('docs and changelog are no-deploy', () => {
+test('docs alone remain no-deploy', () => {
   const dir = initRepo()
   try {
-    commitFiles(dir, { 'docs/note.md': 'hi\n', 'changelog.json': '{"releases":[]}\n' }, 'docs')
+    commitFiles(dir, { 'docs/note.md': 'hi\n' }, 'docs')
     const result = sh([advisor, '--repo', dir])
     assert.equal(result.status, 0, result.stdout + result.stderr)
     assert.match(result.stdout, /route: no-deploy/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('V5 reads approved announcements from the release, with dist for new artwork', () => {
+  for (const [extra, lane] of [
+    ['', 'deploy'],
+    ['docs/note.md', 'deploy'],
+    ['packages/web-react/public/changelog/cover.webp', 'deploy-with-dist'],
+    ['deploy/v5/commercial-v5.env.overrides', 'mixed'],
+  ] as const) {
+    const dir = initRepo()
+    try {
+      const files: Record<string, string> = { 'changelog.json': '{"releases":[]}\n' }
+      if (extra) files[extra] = 'example'
+      commitFiles(dir, files, 'announcement')
+      const result = sh([advisor, '--repo', dir])
+      assert.equal(result.status, lane === 'mixed' ? 2 : 0, result.stdout + result.stderr)
+      assert.ok(result.stdout.includes(`route: ${lane}\n`), result.stdout)
+      assert.match(result.stdout, /审批.*\/api\/public\/changelog/)
+      assert.doesNotMatch(result.stdout, /改 OPENCLAUDE_HOME/)
+      assert.doesNotMatch(result.stdout, /核对是否需要补充更新日志/)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   }
 })
 

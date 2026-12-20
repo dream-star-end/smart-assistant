@@ -154,6 +154,7 @@ function makeTestSidebarProps(extra: FlatSidebarTestProps = {}): SidebarProps {
       onOpenChatApps: extra.onOpenChatApps,
       onOpenStudio: extra.onOpenStudio,
       onOpenChangelog: extra.onOpenChangelog,
+      onCheckChangelog: extra.onCheckChangelog,
       changelogVersion: extra.changelogVersion,
       changelogHasUnread: extra.changelogHasUnread,
     },
@@ -518,14 +519,18 @@ describe("Sidebar 会话列表", () => {
 
   it("账号菜单在「意见反馈」正下方展示「更新日志」（含版本号与未读提示），且不再含代理直连入口", () => {
     const onOpenChangelog = vi.fn();
+    const onCheckChangelog = vi.fn();
     renderSidebar({
       onOpenAccount: () => {},
       onOpenFeedback: () => {},
       onOpenChangelog,
+      onCheckChangelog,
       changelogVersion: "1.0.0.1",
       changelogHasUnread: true,
     });
     openAccountMenu();
+    expect(onCheckChangelog).toHaveBeenCalledTimes(1);
+    expect(onOpenChangelog).not.toHaveBeenCalled();
     expect(screen.queryByRole("menuitem", { name: /直连/ })).toBeNull();
     expect(screen.queryByText("管理与接入")).toBeNull();
 

@@ -148,14 +148,18 @@ describe("buildAppSidebarProps（A-P1-2 / A-P1-3）", () => {
   it("透传更新日志版本号、未读标记与打开回调（触发时先收起移动端抽屉）", () => {
     const setMobileNavOpen = vi.fn();
     const setChangelogOpen = vi.fn();
+    const refreshIfStale = vi.fn();
     const base = makeInput();
     const props = buildAppSidebarProps({
       ...base,
-      changelog: { latestVersion: "1.0.0.2", hasUnread: true },
+      changelog: { latestVersion: "1.0.0.2", hasUnread: true, refreshIfStale },
       overlays: { ...base.overlays, setMobileNavOpen, setChangelogOpen },
     });
     expect(props.account.changelogVersion).toBe("1.0.0.2");
     expect(props.account.changelogHasUnread).toBe(true);
+    props.account.onCheckChangelog?.();
+    expect(refreshIfStale).toHaveBeenCalledOnce();
+    expect(setChangelogOpen).not.toHaveBeenCalled();
     props.account.onOpenChangelog?.();
     expect(setMobileNavOpen).toHaveBeenCalledWith(false);
     expect(setChangelogOpen).toHaveBeenCalledWith(true);
