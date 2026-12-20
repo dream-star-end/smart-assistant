@@ -99,6 +99,10 @@ deploy() {
     deploy_dual_slot_graceful_cutover "$BUILT_RELEASE" "$kp_previous_release" "$egress_prev_release" "$hc_any"
     return $?
   fi
+  if [[ -n "${FLEET_BRIDGE_PIN:-}" ]]; then
+    echo "✗ OCV5-1453 requires dual-slot prewarm and cutover; refusing single-slot fallback" >&2
+    return 1
+  fi
   commercial_wait_for_cutover_idle "$kp_previous_release" || {
     local idle_rc=$?
     echo "✗ 未证明商业空窗,live 未切换" >&2

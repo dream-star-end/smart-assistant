@@ -7,7 +7,8 @@
  */
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, symlink } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -16,6 +17,8 @@ import { describe, test } from "node:test";
 import { SignJWT } from "jose";
 import { generatePkceVerifier, pkceChallengeS256 } from "../connectors/pkce.js";
 import { query } from "../db/queries.js";
+import { runMigrations } from "../db/migrate.js";
+import { desktopDeviceLimit } from "../http/desktopEnrollHelpers.js";
 import { resetDesktopFlagCache, setDesktopSettingsLoader } from "../desktop/flags.js";
 import { createMemoryDesktopTunnelRegistry } from "../ws/desktopTunnelRegistry.js";
 import { DESKTOP_IDENTITY_PUBLIC_MESSAGE } from "../desktop/flags.js";
@@ -37,7 +40,7 @@ import { HttpError } from "../http/util.js";
 import { makeDesktopEnsureAttached, resetDesktopEnsureCacheForTest } from "../agent-sandbox/desktopEnsure.js";
 import { ContainerUnreadyError } from "../ws/userChatBridge.js";
 import { rootLogger } from "../logging/logger.js";
-import { useDedicatedTestDatabase } from "./helpers/db.js";
+import { resetTestSchemaForTest, useDedicatedTestDatabase } from "./helpers/db.js";
 
 // The nightly suite and the deployment proof may share a PG cluster, never a fixture DB.
 const db = useDedicatedTestDatabase(`desktop_enroll_${randomBytes(8).toString("hex")}_test`);
@@ -189,6 +192,99 @@ describe("desktop enrollment integ", () => {
       await assert.rejects(() => query("UPDATE desktop_enrollments SET platform='linux' WHERE id=$1", [enrollment_id]), { code: "23514" });
       await assert.rejects(() => query("UPDATE desktop_devices SET platform='linux' WHERE enrollment_id=$1", [enrollment_id]), { code: "23514" });
     }
+  });
+
+  test("OCV5-1453: real predecessor → single-device bridge → Contract → compatible rollback", async t => {
+    if (db.skipIfUnavailable(t)) return;
+    const dir = await mkdtemp(path.join(os.tmpdir(), "oc-fleet-bridge-"));
+    const ca = await mkdtemp(path.join(os.tmpdir(), "oc-bridge-ca-"));
+    const previous = ["OPENCLAUDE_DEVICE_CA_DIR", "OC_DESKTOP_VIRTUAL_CONTAINER"].map(k => [k, process.env[k]] as const);
+    t.after(async () => {
+      for (const [k, v] of previous) {
+        if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      }
+      setDesktopSettingsLoader(null);
+      resetDesktopFlagCache();
+      await rm(dir, { recursive: true, force: true });
+      await rm(ca, { recursive: true, force: true });
+      await runMigrations();
+    });
+    process.env.OPENCLAUDE_DEVICE_CA_DIR = ca;
+    process.env.OC_DESKTOP_VIRTUAL_CONTAINER = "1";
+    const src = fileURLToPath(new URL("../db/migrations/", import.meta.url));
+    const root = new URL("../../../../", import.meta.url);
+    const plan = JSON.parse(await readFile(new URL("deploy/v5/desktop-fleet-bridge.json", root), "utf8"));
+    const sql = await readFile(new URL("scripts/lib/v5-desktop-fleet-bridge.sql", root), "utf8");
+    const base = (await readdir(src)).filter(f => f.endsWith(".sql") && f < "20261213033000").sort();
+    assert.equal(base.length, 369);
+    const add = (name: string) => symlink(path.join(src, name), path.join(dir, name));
+    const extra = plan.requiredAfterPrevious as string[];
+    const ledger = [...base.map(f => f.slice(0, -4)), ...extra].join(",");
+    assert.equal(createHash("sha256").update(ledger).digest("hex"), plan.ledgerSha256);
+    const proof = async (list = ledger) => (await query<{ compatible: boolean }>(sql, [list])).rows[0]!.compatible;
+    await resetTestSchemaForTest();
+    await Promise.all(base.map(add));
+    await runMigrations({ dir, allowUnmanagedForTest: true });
+    assert.equal(await proof(), false);
+    const uid = Number((await query<{ id: string }>(
+      "INSERT INTO users(email,password_hash,role,status) VALUES ('bridge@t.local','x','user','active') RETURNING id",
+    )).rows[0]!.id);
+    const oldWrite = () => query<{ id: string }>(
+      `INSERT INTO agent_containers(user_id,secret_hash,state,runtime_channel,runtime_kind)
+       VALUES ($1,$2,'active','v3','docker') ON CONFLICT (user_id,runtime_channel,runtime_kind)
+       WHERE state='active' DO UPDATE SET updated_at=NOW() RETURNING id`, [uid, Buffer.alloc(32, 7)]);
+    const newWrite = () => query<{ id: string }>(
+      `INSERT INTO agent_containers(user_id,secret_hash,state,runtime_channel,runtime_kind)
+       VALUES ($1,$2,'active','v3','docker') ON CONFLICT (user_id,runtime_channel,runtime_kind)
+       WHERE state='active' AND runtime_kind='docker' DO UPDATE SET updated_at=NOW() RETURNING id`,
+      [uid, Buffer.alloc(32, 9)]);
+    const id = (await oldWrite()).rows[0]!.id;
+    await Promise.all(extra.map(name => add(name + ".sql")));
+    await runMigrations({ dir, allowUnmanagedForTest: true });
+    assert.equal(await proof(), true);
+    assert.equal(await proof(ledger.split(",").slice(1).join(",")), false);
+    assert.equal((await oldWrite()).rows[0]!.id, id);
+    assert.equal((await newWrite()).rows[0]!.id, id);
+    assert.equal(await desktopDeviceLimit(), 1);
+    setDesktopSettingsLoader(async () => ({ settingsOn: true, allowlist: [uid] }));
+    resetDesktopFlagCache();
+    const headers = { authorization: "Bearer " + await bearer(uid, "user") };
+    const deps = { jwtSecret: JWT, mailer: { send: async () => {} }, redis: memRedis(),
+      desktopTunnelRegistry: createMemoryDesktopTunnelRegistry() } as CommercialHttpDeps;
+    const enroll = async () => {
+      const pkce_verifier = generatePkceVerifier();
+      const start = response(), confirm = response();
+      await handleDesktopEnrollStart(request({ platform: "macos", app_id: "chat.claudeai.clarvy",
+        pkce_challenge: await pkceChallengeS256(pkce_verifier) }), start.res, ctx(), deps);
+      const { enrollment_id } = start.body();
+      await handleDesktopEnrollConfirm(request({ enrollment_id }, headers), confirm.res, ctx(), deps);
+      return () => handleDesktopEnrollFinish(request({ enrollment_id, code: confirm.body().code, pkce_verifier }),
+        response().res, ctx(), deps);
+    };
+    const first = await enroll(), second = await enroll();
+    await first();
+    await assert.rejects(second(), { status: 409, code: "DEVICE_LIMIT" });
+    await assert.rejects(enroll(), { status: 409, code: "DEVICE_LIMIT" });
+    const list = response();
+    await handleDesktopDevicesList(request({}, headers), list.res, ctx(), deps);
+    assert.equal(list.body().device_limit, 1);
+    const beforeDevices = list.body().devices;
+    assert.ok(Array.isArray(beforeDevices));
+    assert.equal(beforeDevices.length, 1);
+    await add(plan.requiresAbsent + ".sql");
+    await runMigrations({ dir, allowUnmanagedForTest: true });
+    assert.equal(await proof(), false);
+    assert.equal(await desktopDeviceLimit(), 5);
+    await assert.rejects(oldWrite(), { code: "42P10" });
+    assert.equal((await newWrite()).rows[0]!.id, id);
+    await (await enroll())();
+    const after = response();
+    await handleDesktopDevicesList(request({}, headers), after.res, ctx(), deps);
+    const afterDevices = after.body().devices;
+    assert.ok(Array.isArray(afterDevices));
+    assert.equal(afterDevices.length, 2);
+    assert.ok(afterDevices.some(row => row.id === beforeDevices[0].id));
+    assert.equal(after.body().device_limit, 5);
   });
 
   test("same-account native fleet: isolated credentials, last-place race, scoped pause and revoke", async t => {

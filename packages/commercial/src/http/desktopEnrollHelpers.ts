@@ -163,12 +163,39 @@ export function buildPgDesktopIdentityRepo(
   };
 }
 
+// Confirm, locked finish and the authenticated list must agree, including during
+// either concurrent DROP and on application rollback. Never cache across requests.
+export async function desktopDeviceLimit(runner?: QueryRunner): Promise<1 | 5> {
+  const { rows } = await query<{ ready: boolean }>(
+    `WITH expected(idx, tbl, keys, pred) AS (VALUES
+       ('uniq_ac_docker_channel_active', 'agent_containers', 'user_id,runtime_channel,runtime_kind',
+        '((state = ''active''::text) AND (runtime_kind = ''docker''::text))'),
+       ('uniq_desktop_live_container', 'desktop_devices', 'container_id', '(revoked_at IS NULL)'),
+       ('uniq_desktop_live_cert', 'desktop_devices', 'tls_client_fp', '(revoked_at IS NULL)'),
+       ('uniq_desktop_live_credential', 'desktop_devices', 'credential_hash', '(revoked_at IS NULL)')
+     )
+     SELECT to_regclass('public.uniq_ac_user_channel_kind_active') IS NULL
+        AND to_regclass('public.desktop_devices_one_live_per_user') IS NULL
+        AND (SELECT count(DISTINCT version) FROM public.schema_migrations WHERE version IN
+          ('20261215070000_desktop_fleet_expand','20261215095530_desktop_fleet_contract')) = 2
+        AND count(*) = 4 AS ready
+       FROM expected e JOIN pg_index i ON i.indexrelid = to_regclass('public.' || e.idx)
+        AND i.indrelid = to_regclass('public.' || e.tbl)
+        AND i.indisvalid AND i.indisready AND i.indislive AND i.indisunique AND i.indimmediate
+        AND i.indexprs IS NULL AND pg_get_expr(i.indpred, i.indrelid) = e.pred
+        AND (SELECT string_agg(pg_get_indexdef(i.indexrelid,k,true), ',' ORDER BY k)
+               FROM generate_series(1,i.indnkeyatts) k) = e.keys`,
+    [],
+    runner,
+  );
+  return rows[0]?.ready === true ? 5 : 1;
+}
+
 export async function handleDesktopDevicesListImpl(
   req: IncomingMessage,
   res: ServerResponse,
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
-  deviceLimit: number,
   overrides: DesktopEnrollHandlerOverrides = {},
 ): Promise<void> {
   const user = await (overrides.loadUser ?? loadDesktopUser)(deps, req);
@@ -258,7 +285,7 @@ export async function handleDesktopDevicesListImpl(
   sendJson(res, 200, {
     local_mode_available: true,
     ...(native ? { native_local: { version: 1, account: String(user.uid), state: native[0], device_id: currentId } } : {}),
-    device_limit: deviceLimit,
+    device_limit: await desktopDeviceLimit(overrides.runner),
     kill_switch: flags.killSwitch,
     active_routing_mode: activeRoutingMode,
     remote_pool_only: true,

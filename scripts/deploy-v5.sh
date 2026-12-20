@@ -490,8 +490,10 @@ NODE
   esac
 }
 
+source "$SCRIPT_DIR/lib/v5-desktop-fleet-bridge.sh"
+
 assert_required_migrations() { # <metadata-path> <local|remote>
-  local metadata="$1" location="$2" required_csv
+  local metadata="$1" location="$2" required_csv status
   if [[ "$DRY" == 1 && "$location" == remote ]]; then
     echo "  [dry-run] 校验远端 release metadata=$metadata 的 requiredMigrations 已全部记录"
     return 0
@@ -518,18 +520,36 @@ for migration in "${required[@]}"; do
   [[ -n "$sql_values" ]] && sql_values+=","
   sql_values+="('${migration}')"
 done
-missing="$(psql "$dburl" -X -v ON_ERROR_STOP=1 -tAc "WITH req(version) AS (VALUES ${sql_values}), counts AS (SELECT r.version, count(s.version) AS cnt FROM req r LEFT JOIN schema_migrations s ON s.version = r.version GROUP BY r.version) SELECT version FROM counts WHERE cnt <> 1 ORDER BY version;")"
-if [[ -n "$missing" ]]; then
+floor=""
+if [[ ",$required_csv," != *,20261215070000_desktop_fleet_expand,* ]]; then
+  # No rollback to an old Docker UPSERT once either singleton has retired.
+  floor=" UNION ALL SELECT 'incompatible_pre_expand_target' WHERE
+    EXISTS (SELECT FROM public.schema_migrations WHERE version='20261215095530_desktop_fleet_contract')
+    OR (SELECT count(*) FROM pg_index WHERE indisvalid AND indisready AND indislive AND indisunique
+        AND indexrelid IN ('public.uniq_ac_user_channel_kind_active'::regclass,
+                           'public.desktop_devices_one_live_per_user'::regclass)) <> 2"
+fi
+missing="$(psql "$dburl" -X -v ON_ERROR_STOP=1 -tAc "WITH req(version) AS (VALUES ${sql_values}), counts AS (SELECT r.version, count(s.version) AS cnt FROM req r LEFT JOIN schema_migrations s ON s.version = r.version GROUP BY r.version) SELECT version FROM counts WHERE cnt <> 1 ${floor} ORDER BY version;")"
+if [[ "$missing" == 20261215095530_desktop_fleet_contract ]]; then
+  # Signal a second, independent proof, not success. Normal success remains
+  # exit 0 with no stdout; an SSH failure (255) or psql error is never retried.
+  exit 47
+elif [[ -n "$missing" ]]; then
   echo "FATAL: required migration not applied (or duplicate): $(printf '%s' "$missing" | tr '\n' ',')" >&2
   exit 1
 fi
 REMOTE
   then
     echo "  ✓ requiredMigrations 已应用:$required_csv"
+    return 0
   else
-    echo "✗ requiredMigrations 远端校验失败:$required_csv" >&2
-    return 1
+    status=$?
   fi
+  if [[ "$status" == 47 ]] && assert_desktop_fleet_bridge "$metadata" "$location" "$required_csv"; then
+    return 0
+  fi
+  echo "✗ requiredMigrations 远端校验失败(status=$status):$required_csv" >&2
+  return 1
 }
 
 assert_p3_preserved_tuple_matches_candidate() { # <target full commit>
