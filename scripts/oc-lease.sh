@@ -19,6 +19,15 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/v5-lease-lib.sh
 source "$SCRIPT_DIR/v5-lease-lib.sh"
 
+# Agent containers intentionally do not mount the host Lease SQLite DB. When
+# the authenticated host bridge is configured, forward only register/status to
+# it; cancel/train remain host-only mutation paths.
+if [[ ! -e "${LEASE_DB:-/var/lib/openclaude-v5-selfhost/lease.db}" &&
+      -n "${OPENCLAUDE_V3_MASTER_BASE_URL:-${OC_V5_RELEASE_BRIDGE_URL:-}}" &&
+      ("${1:-}" == register || "${1:-}" == status) ]]; then
+  exec node "$SCRIPT_DIR/oc-lease-remote.mjs" "$@"
+fi
+
 usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 # 会话键:支持 OC_V5_LEASE_CALLBACK_SESSION / OC_SESSION_KEY / CCB OPENCLAUDE_SESSION_KEY；只支持 webchat dm。
@@ -644,11 +653,12 @@ lane="$eff_lane"
 }
 
 cmd_status() {
-  local resource="" id="" json=0
+  local resource="" id="" uid="" json=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --resource) resource="${2:-}"; shift 2 ;;
       --id) id="${2:-}"; shift 2 ;;
+      --uid) uid="${2:-}"; shift 2 ;;
       --json) json=1; shift ;;
       *) lease_die "status 未知参数:$1" ;;
     esac
@@ -656,12 +666,27 @@ cmd_status() {
   local where="1=1"
   [[ -n "$resource" ]] && where="$where AND resource='$(lease_q "$resource")'"
   [[ -n "$id" ]] && where="$where AND id='$(lease_q "$id")'"
+  if [[ -n "$uid" ]]; then
+    [[ "$uid" =~ ^[1-9][0-9]{0,18}$ ]] || lease_die "status uid 非法"
+    where="$where AND owner_uid=$(lease_q "$uid")"
+  fi
   if [[ "$json" == 1 ]]; then
     local j_leases j_pr_leases j_trains j_outbox
     j_leases="$(lease_sql_json "SELECT id,resource,mode,COALESCE(lane,'auto') lane,status,owner,substr(want_sha,1,12) want,ticket_ref,callback_session_key IS NOT NULL has_session_cb,created_at,updated_at,result_json FROM lease WHERE $where ORDER BY seq DESC LIMIT 50;")" || lease_die "读取 lease 失败"
     j_pr_leases="$(lease_sql_json "SELECT id,resource,mode,COALESCE(lane,'auto') lane,status,owner,want_pr,substr(COALESCE(promoted_sha,''),1,12) promoted_sha,promoted_lease_id,ticket_ref,callback_session_key IS NOT NULL has_session_cb,poll_attempts,last_error,created_at,updated_at,result_json FROM pr_lease WHERE $where ORDER BY seq DESC LIMIT 50;")" || lease_die "读取 pr_lease 失败"
-    j_trains="$(lease_sql_json "SELECT id,status,COALESCE(lane,'auto') lane,substr(target_sha,1,12) target,owner,executor_pid,rel_path,reason,created_at,finished_at FROM train ORDER BY seq DESC LIMIT 10;")" || lease_die "读取 train 失败"
-    j_outbox="$(lease_sql_json "SELECT id,kind,target_kind,target,attempts,next_attempt_at,last_error FROM outbox WHERE status='pending' ORDER BY created_at LIMIT 20;")" || lease_die "读取 outbox 失败"
+    # A uid-scoped bridge query must not expose the global train queue. Outbox
+    # rows are scoped to the requested lease (and owner) instead.
+    if [[ -n "$uid" ]]; then
+      j_trains='[]'
+      if [[ -n "$id" ]]; then
+        j_outbox="$(lease_sql_json "SELECT id,kind,target_kind,target,attempts,next_attempt_at,last_error FROM outbox WHERE status='pending' AND lease_id IN (SELECT id FROM lease WHERE id='$(lease_q "$id")' AND owner_uid=$(lease_q "$uid") UNION SELECT id FROM pr_lease WHERE id='$(lease_q "$id")' AND owner_uid=$(lease_q "$uid")) ORDER BY created_at LIMIT 20;")" || lease_die "读取 outbox 失败"
+      else
+        j_outbox='[]'
+      fi
+    else
+      j_trains="$(lease_sql_json "SELECT id,status,COALESCE(lane,'auto') lane,substr(target_sha,1,12) target,owner,executor_pid,rel_path,reason,created_at,finished_at FROM train ORDER BY seq DESC LIMIT 10;")" || lease_die "读取 train 失败"
+      j_outbox="$(lease_sql_json "SELECT id,kind,target_kind,target,attempts,next_attempt_at,last_error FROM outbox WHERE status='pending' ORDER BY created_at LIMIT 20;")" || lease_die "读取 outbox 失败"
+    fi
     [[ -n "$j_leases" ]] || j_leases='[]'
     [[ -n "$j_pr_leases" ]] || j_pr_leases='[]'
     [[ -n "$j_trains" ]] || j_trains='[]'

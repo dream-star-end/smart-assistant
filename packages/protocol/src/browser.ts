@@ -222,3 +222,18 @@ export * from './assistantMode.js'
 
 export * from './assistantOffice.js'
 export * from './ocp/index.js'
+export {
+  RELEASE_BRIDGE_PREFIX,
+  RELEASE_BRIDGE_RIDE_PATH,
+  RELEASE_BRIDGE_STATUS_PATH,
+} from './releaseBridge.js'
+export type {
+  ReleaseLane,
+  ReleaseMergeMethod,
+  ReleaseCallback,
+  ReleaseOnSuccess,
+  ReleaseRideRequest,
+  ReleaseBridgeReceipt,
+  ReleaseBridgeStatusRequest,
+  ReleaseBridgeStatusResponse,
+} from './releaseBridge.js'
