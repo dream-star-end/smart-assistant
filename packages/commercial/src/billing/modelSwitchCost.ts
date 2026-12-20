@@ -249,6 +249,7 @@ export class ModelSwitchCostService {
   private async calculate(
     uid: string,
     input: ModelSwitchCostRequest,
+    previewStickyModel?: string,
   ): Promise<{ quote: ModelSwitchCostQuote; grant?: Grant }> {
     const normalizedCollabMode = normalizeCollabMode({
       collabMode: input.collabMode,
@@ -287,6 +288,10 @@ export class ModelSwitchCostService {
         targetModel: canonical,
         targetAgent: input.agentId,
         isSourceModelRoutable: target.isSourceModelRoutable,
+        ...(previewStickyModel && target.engine === 'codex' &&
+          target.isSourceModelRoutable?.(previewStickyModel) &&
+          target.sourceEngine?.(previewStickyModel) === 'antigravity'
+          ? { previewStickyModel } : {}),
       },
     )
     const base: ModelSwitchCostQuote = {
@@ -442,8 +447,10 @@ export class ModelSwitchCostService {
     uid: string,
     input: ModelSwitchCostRequest,
     consent?: string,
+    // Only the HTTP handler supplies this. Admission always checks the actual execution lane.
+    previewStickyModel?: string,
   ): Promise<ModelSwitchCostQuote> {
-    const { quote, grant } = await this.calculate(uid, input)
+    const { quote, grant } = await this.calculate(uid, input, previewStickyModel)
     return grant && quote.canConfirm && this.matches(this.verify(consent, 'consent'), grant)
       ? { ...quote, requiresConfirmation: false, consent }
       : quote

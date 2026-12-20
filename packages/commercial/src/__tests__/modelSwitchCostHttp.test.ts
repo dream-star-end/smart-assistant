@@ -7,6 +7,7 @@ import { ModelSwitchCostError } from '../billing/modelSwitchCost.js'
 import { handleModelSwitchCost } from '../http/modelSwitchCost.js'
 import type { CommercialHttpDeps } from '../http/handlers.js'
 import { HttpError } from '../http/util.js'
+import { masterCodexFailover, masterFailoverKey } from '../ws/bridge/masterCodexFailover.js'
 
 test('cost API returns 503 for unavailable pricing and preserves user-action statuses', async () => {
   const jwtSecret = 'model-switch-http-test-secret-only-32-bytes'
@@ -54,4 +55,52 @@ test('cost API returns 503 for unavailable pricing and preserves user-action sta
       )
     }
   }
+})
+
+test('cost preview follows an existing scoped automatic failover without mutating its pin', async t => {
+  const jwtSecret = 'model-switch-http-sticky-test-secret'
+  const { token } = await signAccess({ sub: '765', role: 'user' }, jwtSecret)
+  const sessionId = 'model-switch-sticky-http'
+  const key = masterFailoverKey('765', 'main', sessionId, 'webchat', 'dm')
+  const priorFlag = process.env.OC_ANTIGRAVITY_FAILOVER
+  process.env.OC_ANTIGRAVITY_FAILOVER = '1'
+  t.after(() => {
+    masterCodexFailover.clearSessionFailoverPin(key)
+    if (priorFlag === undefined) delete process.env.OC_ANTIGRAVITY_FAILOVER
+    else process.env.OC_ANTIGRAVITY_FAILOVER = priorFlag
+  })
+  const pin = masterCodexFailover.selectRuntimeFailover({
+    sessionKey: key,
+    failedModel: 'gpt-6.3-astra-400k',
+    reason: 'no_available_account',
+    immediateTrip: true,
+    isRoutable: (model) => model === 'antigravity-gemini-4-neon',
+  })
+  assert.equal(pin?.toModel, 'antigravity-gemini-4-neon')
+  let previewModel: unknown
+  const request = Readable.from([
+    Buffer.from(JSON.stringify({
+      requestId: 'm-http-sticky',
+      targetModel: 'gpt-6.3-astra-400k',
+      agentId: 'main',
+      text: '继续',
+    })),
+  ]) as IncomingMessage
+  request.headers = { authorization: `Bearer ${token}` }
+  request.url = '/api/me/sessions/' + sessionId + '/model-switch-estimate'
+  const service = {
+    validateTarget: async () => {},
+    quote: async (...args: unknown[]) => {
+      previewModel = args[3]
+      return {}
+    },
+  }
+  await handleModelSwitchCost(
+    request,
+    { setHeader() {}, end() {} } as unknown as ServerResponse,
+    { jwtSecret, modelSwitchCost: service } as unknown as CommercialHttpDeps,
+  )
+  assert.equal(previewModel, 'antigravity-gemini-4-neon')
+  assert.equal(masterCodexFailover.peekSessionFailoverPin(key, 'gpt-6.3-astra-400k')?.failoverModel,
+    'antigravity-gemini-4-neon')
 })

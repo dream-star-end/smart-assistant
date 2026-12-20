@@ -52,6 +52,27 @@ function db(
     },
   } as unknown as Pool
 }
+test('sticky cost preview needs the saved model, executing model and agent to agree', async () => {
+  const astra = 'gpt-6.3-astra-400k'
+  const neon = 'antigravity-gemini-4-neon'
+  const options = { targetModel: astra, targetAgent: 'main', previewStickyModel: neon }
+  const base = db([tape('2', neon)], null)
+  let savedModel = astra
+  const pool = {
+    query: (sql: string, params: unknown[]) => sql.includes('model-switch-session-meta')
+      ? { rows: [{ model_id: savedModel, history_revision: '7', has_content: true }] }
+      : base.query(sql, params),
+  } as unknown as Pool
+  const read = (override: Partial<typeof options> = {}) =>
+    readSwitchContext(pool, '765', 'own', 'm-sticky', { ...options, ...override })
+  assert.equal((await read()).source, 'unchanged')
+  assert.equal((await read({ previewStickyModel: undefined })).source, 'unknown')
+  assert.equal((await read({ previewStickyModel: 'antigravity-gemini-4-carbon' })).source, 'unknown')
+  assert.equal((await read({ targetAgent: 'other' })).source, 'unknown')
+  savedModel = neon
+  assert.equal((await read()).source, 'unknown')
+})
+
 test('only exact last-call counters give a numeric context; optional exact cache fields mean zero', async () => {
   const ctx = await readSwitchContext(db([tape('2', 'cheap')]), '765', 'own', 'm-test-1', {
     targetModel: 'expensive',

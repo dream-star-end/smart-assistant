@@ -9,6 +9,7 @@ import { requireAuth } from './auth.js'
 import { readJsonBody, sendJson, HttpError } from './util.js'
 import type { CommercialHttpDeps } from './handlers.js'
 import { ModelSwitchCostError } from '../billing/modelSwitchCost.js'
+import { peekCodexContinuation } from '../ws/bridge/masterCodexFailover.js'
 
 export async function handleModelSwitchCost(
   req: IncomingMessage,
@@ -74,7 +75,7 @@ export async function handleModelSwitchCost(
     const result =
       typeof b.quoteToken === 'string'
         ? await service.confirm(user.id, input, b.quoteToken)
-        : await service.quote(user.id, input, b.consent as string | undefined)
+        : await service.quote(user.id, input, b.consent as string | undefined, peekCodexContinuation(user.id, input))
     res.setHeader('Cache-Control', 'no-store')
     sendJson(res, 200, result)
   } catch (e) {
