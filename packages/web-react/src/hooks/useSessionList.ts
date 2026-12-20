@@ -18,6 +18,7 @@ import type {
   User,
 } from "../lib/types";
 import type { UseChatSocket } from "./useChatSocket";
+import { applyHistoryModel, metaToSession, storedToSession } from "./sessionListRows";
 
 /** 历史重拉冷却（S2）：同会话此窗口内只拉一次；过后允许增量重拉（sinceSeq + server-wins 幂等）。*/
 const HISTORY_REFETCH_COOLDOWN_MS = 5000;
@@ -43,45 +44,6 @@ function makeLocalSession(title: string, ownerUserId: string): Session {
     projectId: null,
     runState: "idle",
     lastOutcome: null,
-  };
-}
-
-/** IndexedDB 注水的 StoredSession → 侧栏 Session（updatedAt 统一 ISO 串，便于排序展示）。*/
-function storedToSession(s: StoredSession, ownerUserId: string): Session {
-  return {
-    id: s.id,
-    title: s.title || "新对话",
-    ownerUserId,
-    createdAt: s.createdAt,
-    lastAt: s.lastAt,
-    updatedAt: new Date(s.updatedAt ?? s.lastAt ?? Date.now()).toISOString(),
-    messageCount: Array.isArray(s.messages) ? s.messages.length : 0,
-    // modelId 无值时不落键:upsertSessions 的 spread 合并按"键缺席=不表态"保留另一侧的值。
-    ...(s._selectedModelId ? { modelId: s._selectedModelId } : {}),
-  };
-}
-
-/** server canonical SessionMeta（gateway listSessions）→ 侧栏 Session。*/
-function metaToSession(m: SessionMeta, ownerUserId: string): Session {
-  return {
-    id: m.id,
-    title: m.title || "新对话",
-    ownerUserId,
-    createdAt: m.createdAt,
-    updatedAt: new Date(m.updatedAt ?? m.lastAt ?? Date.now()).toISOString(),
-    messageCount: m.messageCount ?? 0,
-    pinned: m.pinned === true,
-    projectId: m.projectId ?? null,
-    runState: m.runState === "running" ? "running" : "idle",
-    lastOutcome: m.lastOutcome ?? null,
-    lastErrorCode: m.lastErrorCode ?? null,
-    archived: m.archived === true,
-    unread: m.unread === true,
-    lastAt: m.lastAt,
-    // 服务端无值(该会话从未显式选过/PATCH 尚未落地)= 键缺席,server-wins 合并不清掉本地意图。
-    ...(m.modelId ? { modelId: m.modelId } : {}),
-    ...(m.agentId ? { agentId: m.agentId } : {}),
-    ...(m.lastMessagePreview ? { lastMessagePreview: m.lastMessagePreview } : {}),
   };
 }
 
@@ -517,11 +479,7 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
         }
         // 会话级模型选择侧栏回填：server-wins，detail 无值不清本地。
         if (freshModelId) {
-          setSessions((c) =>
-            c.map((s) =>
-              s.id === id && s.modelId !== freshModelId ? { ...s, modelId: freshModelId } : s,
-            ),
-          );
+          setSessions((current) => applyHistoryModel(current, id, freshModelId));
         }
         historyFetchedAtRef.current.set(id, Date.now());
         setHistorySettledIds((current) => {

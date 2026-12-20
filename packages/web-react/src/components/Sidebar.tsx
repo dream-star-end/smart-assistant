@@ -146,7 +146,8 @@ export const Sidebar = memo(function Sidebar({
 
   // Match the compact hit boxes when computing the virtual list offsets,
   // including narrow windows with a mouse or trackpad.
-  const coarse = useCoarsePointer() || viewportClass === "compact";
+  const noHover = useCoarsePointer();
+  const coarse = noHover || viewportClass === "compact";
   const userId = account.user?.id;
   const sessions = useMemo(
     () => (userId ? incomingSessions.filter((s) => s.ownerUserId === userId) : []),
@@ -496,6 +497,7 @@ export const Sidebar = memo(function Sidebar({
       q,
       searching,
       coarse,
+      noHover,
       now,
       activeId,
       activeProjectId,
