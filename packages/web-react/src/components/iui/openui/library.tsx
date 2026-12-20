@@ -7,7 +7,7 @@ import { localMath } from "./localMath";
 import { Switch } from "../../ui/Switch";
 import { Bars, Meter, Metric, Outcome, Trend, UnitGrid } from "./Visuals";
 import { Breakdown } from "./Breakdown";
-import { compareTrend, walkthrough } from "./Explorers";
+import { compareTrend, playback, walkthrough } from "./Explorers";
 
 // Only host-owned controls. No HTML, model-supplied attributes, URLs, scripts or tool bridge.
 export const ResetContext = createContext<() => void>(() => {});
@@ -219,7 +219,7 @@ export const library = createLibrary({
     defineComponent({ name: "Trend", description: "Line", props: series.clone(), component: ({ props }) => <Trend {...props} /> }),
     defineComponent({ name: "Bars", description: "Bars", props: series.clone(), component: ({ props }) => <Bars {...props} /> }),
     defineComponent({ name: "Breakdown", description: "Selectable parts of a whole", props: series.clone(), component: ({ props }) => <Breakdown {...props} /> }),
-    walkthrough, compareTrend,
+    walkthrough, compareTrend, playback,
     numeric("Slider"), numeric("NumberInput"), select("Select"), select("Segments"), check("Toggle"), check("Checkbox"),
     defineComponent({
       name: "ResetButton", description: "Restore this block", props: z.object({ label }),

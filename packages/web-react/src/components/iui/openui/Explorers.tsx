@@ -2,6 +2,7 @@ import { defineComponent, reactive, useStateField } from "@openuidev/react-lang"
 import { z } from "zod";
 import { CompareTrend } from "./Visuals";
 import { Walkthrough } from "./Walkthrough";
+import { Playback } from "./Playback";
 
 const label = z.string().max(240);
 const steps = z.array(label).min(2).max(6);
@@ -35,5 +36,18 @@ export const compareTrend = defineComponent({
     if (!field.isReactive || field.value == null) return null;
     const { title, labels, first, left, second, right, unit } = props;
     return <CompareTrend {...{ title, labels, first, left, second, right, unit }} current={field.value} change={field.setValue} />;
+  },
+});
+
+export const playback = defineComponent({
+  name: "Playback", description: "Play a bounded linked experiment",
+  props: z.object({
+    value: reactive(z.number()), title: label, labels: z.array(label).min(2).max(24),
+    details: z.array(label).min(2).max(24), stepMs: z.number().optional(),
+  }),
+  component: function Animation({ props, statementId }) {
+    const field = useStateField(statementId ?? "Playback", props.value);
+    if (!field.isReactive || field.value == null) return null;
+    return <Playback {...props} current={field.value} change={field.setValue} />;
   },
 });
