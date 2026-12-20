@@ -315,6 +315,8 @@ export function useChatSocket(opts: {
   refreshInbox?: () => void;
   /** 当前登录用户 id：IndexedDB 持久按它命名空间（隐私隔离）。null=不持久。*/
   userId?: string | null;
+  /** The locally minted, unsent draft. A restored empty session is not a draft. */
+  draftSessionId?: string;
   /** boot/登录从 IndexedDB 读回会话后回调（供侧栏装载本地会话）。*/
   onHydrated?: (stored: StoredSession[]) => void;
   /** GitHub 仓库绑定状态帧回调（容器→bridge→client）。交 useRepoBinding 消费。*/
@@ -353,6 +355,8 @@ export function useChatSocket(opts: {
   authorizeSwitchRef.current=opts.authorizeSwitch;
   const queueModelPatchRef = useRef(opts.queueModelPatch);
   queueModelPatchRef.current = opts.queueModelPatch;
+  const draftIdRef = useRef(opts.draftSessionId);
+  draftIdRef.current = opts.draftSessionId;
   const permissionLookupAtRef = useRef(new Map<string, number>());
   const permissionLookupFailRef = useRef(new Map<string, number>());
   const permissionLookupInflightRef = useRef(new Map<string, Promise<void>>());
@@ -581,13 +585,13 @@ export function useChatSocket(opts: {
       // fire-and-forget：建行是快 REST，远早于容器跑完 turn 后的 authored POST；失败不阻塞发送
       // （容器 append 自带重试 + syncSession GET 兜底）。messages:[] + baseSyncedAt:0 → 已存在
       // 则 rejected_stale 空操作，绝不 clobber server-authored 历史。
+      isLocalDraft: (sessId) => draftIdRef.current === sessId,
       ensureServerSession: async (sessId, agentId, title, modelId) => {
         const a = authRef.current;
         if (!a) return false; // 未登录:不标 ensured,登录后下次发送重试
         try {
-          // modelId(会话级模型选择)随建行携带;受理路径抢先建行(PR#126)时本 PUT 409,
-          // 由 socket 侧建行确认后的 persistSessionModel PATCH 收敛。
-          await api.putSession(a, sessId, {
+          // 已有行返回 applied:false；受理路径也可能抢先建行。仅本机草稿允许补写。
+          const result = await api.putSession(a, sessId, {
             agentId,
             // sidebar-B ST-01：空标题回退与侧栏/列表/搜索统一为「新对话」（lib/sessionTitle 单一权威）。
             title: title || EMPTY_SESSION_TITLE,
@@ -595,7 +599,7 @@ export function useChatSocket(opts: {
             ...(modelId ? { modelId } : {}),
             _baseSyncedAt: 0,
           });
-          return true; // PUT 200:建行确认
+          return result.applied ? "created" as const : true;
         } catch (e) {
           // 409 = 行已存在(并发抢先 / 已建)→ 同样视为已确认,不必重试;其余(网络/5xx/401)→ 重试。
           return (e as { status?: number } | null)?.status === 409;

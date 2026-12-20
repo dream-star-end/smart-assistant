@@ -37,12 +37,11 @@ import {
 import type { ImplicitReason } from "./hooks/useResponseRatings";
 import { useLiveMediaJobStore } from "./hooks/useSessionBackgroundTasks";
 import { useAssistantSession } from "./hooks/useAssistantSession";
-import { useSessionEngineOptions } from "./hooks/useSessionEngineOptions";
+import { useSessionPickerOptions } from "./hooks/useSessionPickerOptions";
 import { useSessionExecution } from "./hooks/useSessionExecution";
 import { genWsSessionId, useSessionList } from "./hooks/useSessionList";
 import { useSessionModelAndCollab } from "./hooks/useSessionModelAndCollab";
 import { useSidebarWidth } from "./hooks/useSidebarWidth";
-import { useSwarmFamily } from "./hooks/useSwarmUi";
 import { useWorkbenchBridge } from "./hooks/useWorkbenchBridge";
 import { DEFAULT_AGENT, type Agent } from "./lib/agents";
 import type { ExpertTeamPreset } from "./lib/expertCatalog";
@@ -401,8 +400,15 @@ export function useWorkspaceSession({
   const authorizeSwitch = useModelSwitchCost({ authRef, confirmDialog, toast });
   const switchOptionsRef = useRef<Partial<Pick<ModelSwitchCostRequest, "teamMode" | "collabMode" | "advisorModel" | "contextTier" | "serviceTier">>>({});
   const getSwitchOptions = useCallback(() => switchOptionsRef.current, []);
-  const { sessionEffort, setSessionEffort, contextTier, setContextTier, serviceTier, setServiceTier } =
-    useSessionEngineOptions(activeId);
+  const draftSessionId = useMemo(() => {
+    void activeId; void user?.id; void agent.id;
+    return genWsSessionId();
+  }, [activeId, user?.id, agent.id]);
+  const { sessionEffort, setSessionEffort, contextTier, setContextTier, serviceTier, setServiceTier,
+    swarmFamily, mirrorServiceTier, beginOptionsRead } = useSessionPickerOptions({
+    activeId, userId: demo ? undefined : user?.id, auth: demo ? null : auth, modelId: catalog.modelId,
+    draftSessionId, agentId: agent.id, sockRef, toast,
+  });
   const [assistantArtifact, setAssistantArtifact] = useState<AssistantArtifactTarget | null>(null);
   const [assistantBrowserTakeover, setAssistantBrowserTakeover] =
     useState<AssistantBrowserTakeoverTarget | null>(null);
@@ -416,13 +422,9 @@ export function useWorkspaceSession({
       setAssistantArtifact({ path: targetPath, name: req.title, previewUrl: req.previewUrl });
     },
     setPaneRequest: pane.setPaneRequest, setPaneOpen: pane.setPaneOpen,
-    setPaneSheetOpen: pane.setPaneSheetOpen, serviceTier, setServiceTier,
+    setPaneSheetOpen: pane.setPaneSheetOpen, serviceTier, setServiceTier: mirrorServiceTier,
   });
 
-  const draftSessionId = useMemo(() => {
-    void activeId; void user?.id; void agent.id;
-    return genWsSessionId();
-  }, [activeId, user?.id, agent.id]);
   const executionId = activeId ?? draftSessionId;
   const canChangeExecution = useCallback(
     () => sockRef.current?.execution?.sessionId === executionId &&
@@ -433,7 +435,7 @@ export function useWorkspaceSession({
     swarmMode: false, swarmRunning: false,
   });
   const modelCollab = useSessionModelAndCollab({
-    activeId, authorizeSwitch, getSwitchOptions, getSwarmState: () => swarmStateRef.current,
+    activeId, authorizeSwitch, getSwitchOptions, beginOptionsRead, getSwarmState: () => swarmStateRef.current,
     agent, auth, confirmDialog, demo, handleNew, modelId: catalog.modelId, modelPrefs: catalog.modelPrefs,
     modelSwitchPreparing: catalog.modelSwitchPreparing, models, queueModelPatch: sessionList.queueModelPatch,
     resetSessionList: sessionList.reset, sessions, sessionsResetRef, serviceTier, setServiceTier,
@@ -493,7 +495,6 @@ export function useWorkspaceSession({
   const selectedSessionIdRef = useRef(activeId);
   selectedSessionIdRef.current = activeId;
 
-  const swarmFamily = useSwarmFamily(demo ? undefined : user?.id, activeId, draftSessionId, toast);
   const assistant = useAssistantSession({
     enabled: assistantMode,
     preferred: assistantPreferred,

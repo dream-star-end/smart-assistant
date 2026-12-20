@@ -209,6 +209,68 @@ describe('Gateway HTTP collaboration-config ACCESS/default identity', () => {
     })
   })
 
+  it('stores explicit session engine options across GETs independently from the collaboration mode', async () => {
+    await withServer(async (base) => {
+      const access = { authorization: `Bearer ${ACCESS}`, 'content-type': 'application/json' }
+      const sessionId = 'collabengine1'
+      const route = '/api/collaboration-config'
+      const read = () => json(base, 'GET', `${route}?sessionId=${sessionId}`, access)
+      const write = (engineOptions: unknown) => json(base, 'PUT', route, access, { sessionId, engineOptions })
+      assert.equal((await write({ effort: 'high' })).status, 404)
+      const created = await json(base, 'PUT', `/api/sessions/${sessionId}`, access, {
+        agentId: 'main', title: 'engine options', modelId: 'gpt-6.3-astra',
+      })
+      assert.equal(created.status, 200)
+      const before = await read()
+      assert.deepEqual(before.body.engineOptions, {})
+      assert.equal((await json(base, 'GET', route, access)).body.engineOptions, undefined)
+      const patch = { effort: 'ultra', contextTier: '1m', swarmAllowCrossFamily: true }
+      assert.deepEqual((await write(patch)).body, { engineOptions: patch })
+      assert.deepEqual((await write({ serviceTier: 'fast' })).body, {
+        engineOptions: { ...patch, serviceTier: 'fast' },
+      })
+      const reset = { effort: null, serviceTier: null, swarmAllowCrossFamily: false }
+      assert.equal((await write(reset)).status, 200)
+      const after = await read()
+      assert.equal(after.body.rev, before.body.rev)
+      assert.deepEqual(after.body.session, before.body.session)
+      assert.deepEqual(after.body.engineOptions, { ...reset, contextTier: '1m' })
+      const mode = await json(base, 'PUT', route, access, {
+        sessionId, mode: 'team', expectedRev: before.body.rev,
+      })
+      assert.equal(mode.status, 200)
+      assert.deepEqual((await read()).body.engineOptions, after.body.engineOptions)
+    })
+  })
+
+  it('rejects non-session, unauthorized, mixed, invalid and one-shot engine writes', async () => {
+    await withServer(async (base) => {
+      const access = { authorization: `Bearer ${ACCESS}`, 'content-type': 'application/json' }
+      const sessionId = 'collabengine2'
+      const route = '/api/collaboration-config'
+      const body = { sessionId, engineOptions: { effort: 'high' } }
+      const created = await json(base, 'PUT', `/api/sessions/${sessionId}`, access, {
+        agentId: 'coder', title: 'private options',
+      })
+      assert.equal(created.status, 200)
+      assert.equal((await json(base, 'PUT', route, {}, body)).status, 401)
+      const user3 = { ...access, authorization: `Bearer ${jwt3}` }
+      assert.equal((await json(base, 'PUT', route, user3, body)).status, 404)
+      for (const invalid of [
+        { engineOptions: body.engineOptions }, { ...body, asDefault: true }, { ...body, mode: 'team' },
+        { ...body, expectedRev: 1 }, { ...body, advisorModel: 'gpt-6.3-astra' },
+        ...[{}, null, [], { effort: 'persistent' }, { contextTier: null }, { serviceTier: 'normal' },
+          { swarmAllowCrossFamily: 1 }, { effort: 'low', invalid: true }].map(engineOptions => ({ sessionId, engineOptions })),
+      ]) {
+        const got = await json(base, 'PUT', route, access, invalid)
+        assert.equal(got.status, 400, JSON.stringify(invalid))
+      }
+      const reread = await json(base, 'GET', `${route}?sessionId=${sessionId}`, access)
+      assert.deepEqual(reread.body.engineOptions, {})
+      assert.equal(reread.body.session.source, 'default')
+    })
+  })
+
   it('rejects missing token, bad bearer, and does not treat 401 as 503', async () => {
     await withServer(async (base) => {
       const missing = await json(base, 'GET', '/api/collaboration-config', { 'content-type': 'application/json' })
@@ -409,6 +471,11 @@ describe('Gateway HTTP collaboration-config ACCESS/default identity', () => {
           expectedRev: coderPutSwarm.body.rev,
         })
         assert.equal(hiddenPut.status, 400, hiddenAgent)
+        const hiddenOptions = await json(base, 'PUT', '/api/collaboration-config', {
+          ...trusted,
+          [COLLAB_BRIDGE_AGENT_HEADER]: hiddenAgent,
+        }, { sessionId: sid, engineOptions: { effort: 'low' } })
+        assert.equal(hiddenOptions.status, 400, hiddenAgent)
       }
     })
   })

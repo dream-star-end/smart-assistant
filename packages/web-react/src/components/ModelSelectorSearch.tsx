@@ -298,6 +298,11 @@ export function ModelPickerSearchBox({
   }
 
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    // Candidate navigation/confirmation belongs to the IME, not the result list.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) {
+      e.stopPropagation()
+      return
+    }
     if (e.key === 'Escape') {
       // Allow Radix DropdownMenu / Sheet to handle Escape and close the picker cleanly.
       return
@@ -389,10 +394,11 @@ export function ModelPickerDoneBar({
   return (
     <div
       className={cn(
-        'flex shrink-0 items-center justify-end border-t border-border/70 px-3.5 py-2',
+        'flex shrink-0 items-center justify-between gap-2 border-t border-border/70 px-3.5 py-2',
         className,
       )}
     >
+      <span className="text-caption text-muted">本对话 · 从下一条生效</span>
       <button
         type="button"
         data-testid="model-picker-done"

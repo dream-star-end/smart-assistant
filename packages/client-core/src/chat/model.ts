@@ -713,6 +713,9 @@ export type ChatSession = {
    *  本字段是"用户选择"(切会话恢复选择器用,选择即写,未发送也生效)。恢复时须经
    *  resolveSessionModel 校验仍可见且健康,否则回落 default_model。 */
   _selectedModelId?: string;
+  /** Only the creator of this draft may finish initializing its model after the
+   *  first PUT. Never hydrate this write intent from history or local storage. */
+  _pendingDraftModelId?: string;
   // ── frameSeq 去重游标（§3）──
   _lastFrameSeqByKey?: Record<string, number>;
   _lastFrameSeq?: number;

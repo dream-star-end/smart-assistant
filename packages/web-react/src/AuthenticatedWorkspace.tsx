@@ -90,7 +90,7 @@ function useWorkspaceInteractions(props: AuthenticatedWorkspaceProps, session: W
 
   const gate = useAgentGate(auth, navActions.inWorkspace && !demo);
   const chat = useChatSocket({
-    sessionGoalsEnabled,
+    draftSessionId, sessionGoalsEnabled,
     execution: desktopExecEnv,
     auth, authorizeSwitch, ready: gate.ready, laneReady, enabled: navActions.inWorkspace && !demo,
     defaultAgentId: "main", refreshBalance: refreshMe, refreshInbox: inbox.refreshUnread,

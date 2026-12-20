@@ -377,7 +377,7 @@ test('send model A shares queueModelPatch single-flight queue and cannot overwri
         id: SID,
         title: 'Materialized Goal draft',
         ownerUserId: 'u',
-        modelId: A,
+        // A row with no saved choice still needs its first model initialization.
         updatedAt: new Date(1000).toISOString(),
         messageCount: 0,
       },
@@ -405,6 +405,11 @@ test('send model A shares queueModelPatch single-flight queue and cannot overwri
   })
   expect(f.result.current.list.sessions.find((s) => s.id === SID)?.modelId).toBe(B)
   expect(serverModel).toBe(B)
+  // Another device has just changed an empty row. Sending with local B must not republish it.
+  serverModel = C
+  await act(async () => { expect(await f.result.current.composer.send('again')).toBe(true) })
+  expect(patches.map((p) => p.modelId)).toEqual([A, B])
+  expect(serverModel).toBe(C)
 })
 
 test('explicit default preference change resets draft pick even when resolved default ID stays equal (#1278)', async () => {
@@ -416,7 +421,7 @@ test('explicit default preference change resets draft pick even when resolved de
   const agent = { id: 'main', name: 'Main', description: '' }
   const noop = () => {}
 
-  const modelPrefsBefore = { default_model: A, default_model_updated_at: 100 }
+  const modelPrefsBefore = { default_model: B, default_model_updated_at: 100 }
   const history = [
     {
       id: SID,
@@ -459,7 +464,7 @@ test('explicit default preference change resets draft pick even when resolved de
   expect(setModelId).toHaveBeenLastCalledWith(C)
   setModelId.mockClear()
 
-  // Changing Settings > default model from A to B keeps resolved newSessionDefaultModel === B,
+  // Explicitly reselecting default model B keeps resolved newSessionDefaultModel === B,
   // but must still re-run the empty-draft effect and reset the draft selection C -> B.
   f.rerender({
     ...input,
@@ -1776,4 +1781,37 @@ test('executionEnv 切为 desktop 时自动同族回落至 remote_pool 模型并
     '已切换至本机执行环境，模型已自动适配为「Gemini 4 Neon 远程池」',
     'info',
   )
+})
+
+test('checking default commits the selected mode without another selection; saving does not publish the displayed model', async () => {
+  vi.spyOn(api, 'getCollaborationConfig').mockResolvedValue(doc('team', 2))
+  const put = vi.spyOn(api, 'putCollaborationConfig').mockResolvedValue(doc('team', 3))
+  const setSessionModel = vi.fn()
+  const f = setup()
+  f.rerender({ ...f.input, modelId: 'projected-remote', sockRef: {
+    current: { ensureServerSession: async () => true, setSessionModel } as unknown as UseChatSocket,
+  } })
+  await waitFor(() => expect(f.result.current.collabMode).toBe('team'))
+  await act(async () => f.result.current.setCollabAsDefault(true))
+  expect(put).toHaveBeenCalledWith(f.input.auth, {
+    mode: 'team', sessionId: 'own', advisorModel: null, expectedRev: 2, asDefault: true,
+  })
+  expect(setSessionModel).not.toHaveBeenCalled()
+  f.unmount()
+})
+
+test('focus takes a newer cross-device choice, but not over an unsaved local click', async () => {
+  const get = vi.spyOn(api, 'getCollaborationConfig').mockResolvedValue(doc('solo', 1))
+  const f = setup()
+  await waitFor(() => expect(f.result.current.collabUi.rev).toBe(1))
+  get.mockResolvedValue(doc('team', 2))
+  await act(async () => { window.dispatchEvent(new Event('focus')) })
+  expect(f.result.current.collabMode).toBe('team')
+  vi.spyOn(api, 'putCollaborationConfig').mockRejectedValue(new Error('offline'))
+  await act(async () => f.result.current.persistCollab('solo'))
+  get.mockResolvedValue(doc('team', 3))
+  await act(async () => { window.dispatchEvent(new Event('focus')) })
+  expect(f.result.current.collabMode).toBe('solo')
+  expect(f.result.current.collabSaveError).toBeTruthy()
+  f.unmount()
 })

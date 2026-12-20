@@ -281,6 +281,7 @@ export function useAppNavigationActions({
   // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setModelPrefs, setPreferenceEffort are App useState setter/useRef passed in, stable
   const applyConversationPreferences = useCallback(
     (prefs: PrefsView, patch?: Record<string, unknown>) => {
+      window.dispatchEvent(new Event("openclaude:conversation-preferences-applied"));
       setPreferenceEffort(prefs.default_effort);
       // default_model 变更经 modelPrefs → resolver effect 传导:只影响「无自有持久化选择」
       // 的会话与空会话态;已显式选过模型的会话保持自身选择(per-session 隔离语义)。

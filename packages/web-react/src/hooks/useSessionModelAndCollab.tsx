@@ -61,6 +61,7 @@ import type { ToastFn } from "../components/ui/Toast";
 
 export type SessionModelAndCollabInput = {
   activeId: string | undefined;
+  beginOptionsRead?: () => ((options: CollaborationConfigDoc["engineOptions"]) => void) | undefined;
   authorizeSwitch?: AuthorizeSwitch;
   getSwitchOptions?:()=>Partial<Pick<ModelSwitchCostRequest,'teamMode'|'collabMode'|'advisorModel'|'contextTier'|'serviceTier'>>;
   agent: Agent;
@@ -98,6 +99,7 @@ export type SessionModelAndCollabInput = {
 
 export function useSessionModelAndCollab({
   activeId,
+  beginOptionsRead,
   authorizeSwitch,
   getSwitchOptions,
   agent,
@@ -138,30 +140,28 @@ export function useSessionModelAndCollab({
   // "下一个新会话"的初始意图;空态显式选择只改 modelId state,不进本 effect 依赖,不被覆盖。
   const activeSessionModelId =
     !demo && activeId ? sessions.find((s) => s.id === activeId)?.modelId : undefined;
+  const fallbackNotice = useRef<string | undefined>(undefined);
   const nextSessionModelRef = useRef<string | undefined>(undefined);
   const draftExplicitModelRef = useRef<string | undefined>(undefined);
   const prevDraftContextRef = useRef({
     activeId,
     auth,
-    defaultModel: modelPrefs.default_model,
     defaultModelUpdatedAt: modelPrefs.default_model_updated_at,
   });
   if (
     prevDraftContextRef.current.activeId !== activeId ||
     prevDraftContextRef.current.auth !== auth ||
-    prevDraftContextRef.current.defaultModel !== modelPrefs.default_model ||
     prevDraftContextRef.current.defaultModelUpdatedAt !== modelPrefs.default_model_updated_at
   ) {
     prevDraftContextRef.current = {
       activeId,
       auth,
-      defaultModel: modelPrefs.default_model,
       defaultModelUpdatedAt: modelPrefs.default_model_updated_at,
     };
     draftExplicitModelRef.current = undefined;
   }
   const { applyResolvedForEnv } = useDesktopModelAutoAdapt({
-    executionEnv, models, serviceTier, setServiceTier, setModelId, toast,
+    executionEnv, models, setModelId, toast,
   });
   // biome-ignore lint/correctness/useExhaustiveDependencies: deps verbatim from App() (OCV5-472); setModelId is App useState setter/useRef passed in, stable
   useEffect(() => {
@@ -169,6 +169,13 @@ export function useSessionModelAndCollab({
     const resolved = isAssistantPrimarySessionId(activeId)
       ? resolveAssistantPrimaryModel(models, activeSessionModelId, modelPrefs)
       : resolveSessionModel(models, activeSessionModelId, modelPrefs);
+    const fallback = activeSessionModelId && resolved && resolved !== activeSessionModelId &&
+      !isAssistantPrimarySessionId(activeId) ? `${activeId}:${activeSessionModelId}:${resolved}` : undefined;
+    if (fallback && fallbackNotice.current !== fallback && executionEnv === "cloud") {
+      const display = models.find(row => row.id === resolved)?.display_name ?? resolved;
+      toast(`本对话原模型 ${activeSessionModelId} 暂不可用，当前显示 ${display}。发送前可重新选择。`, "info");
+    }
+    fallbackNotice.current = fallback;
     applyResolvedForEnv(resolved, activeId);
   }, [demo, models, activeId, activeSessionModelId, modelPrefs, applyResolvedForEnv]);
   const newSessionDefaultModel = resolveNewSessionModel(
@@ -185,6 +192,10 @@ export function useSessionModelAndCollab({
       draftExplicitModelRef.current = pinned;
     }
     // A late session-list refresh must not reapply the explicit draft pick.
+    if (draftExplicitModelRef.current && !models.some(m => m.id === draftExplicitModelRef.current && !m.degraded)) {
+      draftExplicitModelRef.current = undefined;
+      toast("草稿所选模型已不可用，发送前请确认当前模型。", "info");
+    }
     if (draftExplicitModelRef.current && executionEnv === "cloud" && modelId === draftExplicitModelRef.current) return;
     // Preserve the actual draft selection, not the temporary desktop twin.
     applyResolvedForEnv(draftExplicitModelRef.current ?? newSessionDefaultModel, undefined);
@@ -369,7 +380,12 @@ export function useSessionModelAndCollab({
   const collabMode = collabUi.mode;
   latestCollabModeRef.current = collabMode;
   const collabEpochRef = useRef(0);
-  const [collabAsDefault, setCollabAsDefault] = useState(false);
+  const [collabAsDefault, setDefaultChecked] = useState(false);
+  const optionsReadRef = useRef(beginOptionsRead);
+  optionsReadRef.current = beginOptionsRead;
+  const unsavedCollab = useRef(false);
+  const latestCollab = useRef(collabUi);
+  latestCollab.current = collabUi;
   const [collabSaveError, setCollabSaveError] = useState<string | null>(null);
   const latestUserIdRef = useRef(userId);
   latestUserIdRef.current = userId;
@@ -382,6 +398,7 @@ export function useSessionModelAndCollab({
   const latestModelsRef = useRef(models);
   latestModelsRef.current = models;
   const applyCollabDoc = useCallback((doc: Parameters<typeof docToUiState>[0]) => {
+    unsavedCollab.current = false;
     const next = docToUiState(doc);
     setCollabUi(next);
     setCollabSaveError(null);
@@ -471,6 +488,7 @@ export function useSessionModelAndCollab({
         );
         if (!authorization) return;
       }
+      unsavedCollab.current = true;
       // Optimistic mode only; configVersion stays empty until the server returns it.
       setCollabUi((cur) => ({ ...cur, mode, advisorModel, configVersion: "" }));
       setCollabSaveError(null);
@@ -497,13 +515,14 @@ export function useSessionModelAndCollab({
       // only advisor rolls back, so a failing save can never pin the session to advisor.
       // Inline error only (cleared on the next save): an error toast never auto-dismisses.
       const failSave = (msg: string) => {
+        if (asDefault) setDefaultChecked(false);
         if (!keepCollabChoiceOnSaveFailure(mode)) {
+          unsavedCollab.current = !previous.configVersion;
           setCollabUi(previous);
         }
         setCollabSaveError(msg);
       };
       if (activeId && sockRef.current) {
-        if (modelId) sockRef.current.setSessionModel(activeId, modelId);
         const title =
           sessions.find((session) => session.id === activeId)?.title || "新对话";
         const ensured = await sockRef.current.ensureServerSession(activeId, agent.id, title);
@@ -601,6 +620,14 @@ export function useSessionModelAndCollab({
     [authorizeSwitch,getSwitchOptions,activeId, agent.id, applyCollabDoc, auth, collabUi, demo, modelId, models, sessions, toast],
   );
   persistCollabRef.current = persistCollab;
+  // Selecting first, then ticking "also use for new chats" must commit without a second click.
+  const setCollabAsDefault = useCallback<React.Dispatch<React.SetStateAction<boolean>>>((action) => {
+    const checked = typeof action === "function" ? action(collabAsDefault) : action;
+    if (checked === collabAsDefault) return;
+    if (checked && collabUi.mode === "swarm" && !isAntigravityModelForUi(modelId, models)) return;
+    setDefaultChecked(checked);
+    if (checked) void persistCollab(collabUi.mode, { advisorModel: collabUi.advisorModel, asDefault: true });
+  }, [collabAsDefault, collabUi, modelId, models, persistCollab]);
   const setCollabMode = useCallback(
     (mode: CollabMode) => {
       void persistCollab(mode, { asDefault: collabAsDefault });
@@ -619,6 +646,7 @@ export function useSessionModelAndCollab({
     promotedCollabRef.current = null;
     const intent = promoted && promoted.sessionId === activeId && promoted.auth === auth
       && promoted.identityEpoch === auth?.snapshot().epoch ? promoted : null;
+    unsavedCollab.current = Boolean(intent && !intent.state.configVersion);
     setCollabUi((cur) => (intent?.state ?? {
       ...EMPTY_COLLAB_UI,
       advisorModels: cur.advisorModels,
@@ -626,7 +654,8 @@ export function useSessionModelAndCollab({
       advisorConsultParents: cur.advisorConsultParents,
       advisorConsultParentReason: cur.advisorConsultParentReason,
     }));
-    setCollabAsDefault(false);
+    setDefaultChecked(false);
+    setCollabSaveError(null);
     // auth is null until login/boot getMe (useAuth). authRef always holds the
     // MemoryAuthSession, including the anonymous epoch-0 object — do not GET on it.
     if (demo || !auth) return;
@@ -644,10 +673,12 @@ export function useSessionModelAndCollab({
       });
       return;
     }
+    const applyOptions = optionsReadRef.current?.();
     void api
       .getCollaborationConfig(collabAuth, activeId)
       .then((doc: CollaborationConfigDoc) => {
-        if (!isCurrent()) return;
+        applyOptions?.(doc.engineOptions);
+        if (!isCurrent() || latestCollab.current.rev > doc.rev) return;
         const canMigrateLegacySessionSwarm =
           Boolean(activeId) &&
           doc.session.mode === "solo" &&
@@ -770,6 +801,47 @@ export function useSessionModelAndCollab({
         setCollabSaveError(apiErrorMessage(err, "协作配置读取失败"));
       });
   }, [activeId, applyCollabDoc, auth, demo]);
+
+  // Another device can change a session without changing its model/list timestamp.
+  // Keep the visible selection while refreshing. Never replace an unsaved local mode.
+  useEffect(() => {
+    if (!auth || demo) return;
+    const identity = auth.snapshot().epoch;
+    let cancelled = false;
+    let loading = false;
+    const refresh = async () => {
+      if (document.visibilityState === "hidden" || loading || auth.snapshot().epoch !== identity) return;
+      loading = true;
+      const epoch = collabEpochRef.current;
+      const before = latestCollab.current;
+      const applyOptions = optionsReadRef.current?.();
+      try {
+        const doc = await api.getCollaborationConfig(auth, activeId);
+        if (cancelled || auth.snapshot().epoch !== identity) return;
+        applyOptions?.(doc.engineOptions);
+        if (epoch !== collabEpochRef.current || latestCollab.current !== before ||
+            unsavedCollab.current ||
+            doc.rev < before.rev) return;
+        if (doc.rev > before.rev || !before.configVersion) {
+          if (doc.session.mode !== before.mode || doc.session.advisorModel !== before.advisorModel) {
+            setDefaultChecked(false);
+          }
+          applyCollabDoc(doc);
+        }
+      } catch {
+        // A background refresh failure is not a user-initiated save failure.
+      } finally {
+        loading = false;
+      }
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [activeId, auth, demo, applyCollabDoc]);
 
   const cancelModelSwitch = useCallback(() => {
     const sid = modelSwitchSessionRef.current;

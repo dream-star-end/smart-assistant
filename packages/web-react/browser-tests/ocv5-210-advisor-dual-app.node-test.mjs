@@ -63,6 +63,7 @@ function startFixture(bundle, { defaultMode = "solo", holdFinals = false } = {})
   const sessions = new Map();
   const goals = new Map();
   const sessionCollab = new Map();
+  const sessionOptions = new Map();
   let defaultCollab = collabDoc({ defaultMode, session: { mode: defaultMode, advisorModel: null, configVersion: `v1:${defaultMode}:`, source: "default" } });
   const inbounds = [];
   const pendingFinals = new Map();
@@ -80,7 +81,7 @@ function startFixture(bundle, { defaultMode = "solo", holdFinals = false } = {})
   };
   const models = [
     { id: "glm-5.2", display_name: "GLM-5.2", engine: "ccb", available: true },
-    { id: "gpt-6.3-astra", display_name: "GPT-6 Astra", engine: "codex", available: true },
+    { id: "gpt-6.3-astra", display_name: "GPT-6 Astra", engine: "codex", available: true, supported_efforts: ["low", "high"] },
   ];
 
   const sessionDetail = (id) => {
@@ -94,10 +95,12 @@ function startFixture(bundle, { defaultMode = "solo", holdFinals = false } = {})
       pinned: false,
       createdAt: row.createdAt,
       lastAt: row.lastAt,
-      messages: [],
-      isPartial: true,
+      messages: row.messages ?? [],
+      isPartial: !row.messages,
       totalMessageCount: row.messageCount,
-      maxSeq: 0,
+      maxSeq: row.messages?.length ?? 0,
+      timelineGeneration: 1,
+      timelineSnapshotMaxSeq: row.messages?.length ?? 0,
       updatedAt: row.updatedAt,
       historyRevision: 0,
       modelId: row.modelId,
@@ -123,7 +126,7 @@ function startFixture(bundle, { defaultMode = "solo", holdFinals = false } = {})
       res.writeHead(status);
       res.end(JSON.stringify(body));
     };
-    if (path === "/" || path === "/index.html") {
+    if (path === "/" || path === "/index.html" || path.startsWith("/s/")) {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end(
         '<!doctype html><html><head><meta charset="utf-8"><meta name="oc-build" content="ocv5-210-m8"><style>svg{width:16px;height:16px}.fixed{position:fixed;top:0;left:0}.hidden{display:none}@media(min-width:768px){.md\\:contents{display:contents}}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden}</style></head><body><div id="root"></div></body></html>',
@@ -174,11 +177,17 @@ function startFixture(bundle, { defaultMode = "solo", holdFinals = false } = {})
     if (path === "/api/collaboration-config" && method === "GET") {
       const sid = url.searchParams.get("sessionId") || "";
       const doc = (sid && sessionCollab.get(sid)) || defaultCollab;
-      return json(200, doc);
+      return json(200, sid ? { ...doc, engineOptions: sessionOptions.get(sid) ?? {} } : doc);
     }
     if (path === "/api/collaboration-config" && method === "PUT") {
       if (writeStatus) return json(writeStatus, { error: "fixture: collaboration save rejected" });
       if (data.sessionId && !sessions.has(data.sessionId)) return json(404, { error: "session not found" });
+      if (data.engineOptions) {
+        if (!data.sessionId) return json(400, { error: "sessionId required" });
+        const engineOptions = { ...sessionOptions.get(data.sessionId), ...data.engineOptions };
+        sessionOptions.set(data.sessionId, engineOptions);
+        return json(200, { engineOptions });
+      }
       const prev = (data.sessionId && sessionCollab.get(data.sessionId)) || defaultCollab;
       const mode = data.mode || "solo";
       const advisorModel = mode === "advisor" ? data.advisorModel || "gpt-6.3-astra" : null;
@@ -407,7 +416,7 @@ function startFixture(bundle, { defaultMode = "solo", holdFinals = false } = {})
   return { http, inbounds, sessions, sessionCollab, pendingFinals, releaseFinal, setWriteStatus: status => { writeStatus = status; }, setSessionWriteStatus: status => { sessionWriteStatus = status; } };
 }
 
-async function bootPage(context, origin) {
+async function bootPage(context, origin, sessionId) {
   const page = await context.newPage();
   page.setDefaultTimeout(20_000);
   const errors = [];
@@ -415,7 +424,7 @@ async function bootPage(context, origin) {
   await page.addInitScript(() => {
     localStorage.setItem("oc_auth_hint", "1");
   });
-  await page.goto(origin);
+  await page.goto(sessionId ? `${origin}/s/${encodeURIComponent(sessionId)}` : origin);
   await page.addScriptTag({ url: `${origin}/__fixture/app.js` });
   try { await page.getByRole("button", { name: "选择对话模型" }).waitFor(); }
   catch (error) { throw new Error(`${error.message}; page errors=${JSON.stringify(errors)}; body=${await page.locator("body").innerText()}`); }
@@ -686,6 +695,88 @@ async function sendFixtureTurn(page, inbounds, text) {
   await fixtureIdle(page);
   return frame;
 }
+
+test("session engine options: desktop to isolated narrow App, WS dispatch and foreground refresh", { timeout: 120_000 }, async () => {
+  const { http, inbounds, sessions } = startFixture(await buildCollabApp());
+  const sessionId = "ocv5picker1478";
+  const modelId = "gpt-6.3-astra";
+  const now = Date.now();
+  sessions.set(sessionId, {
+    id: sessionId, modelId, agentId: "main", title: "跨端执行参数", messageCount: 1,
+    messages: [{ id: "seed", role: "user", text: "已有对话", ts: now, status: "replied",
+      _source: "server", _seq: 1, _orderSeq: 1, _timelineRecord: true }],
+    createdAt: now, lastAt: now, updatedAt: now,
+  });
+  await new Promise(done => http.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${http.address().port}`;
+  const endpoint = `${origin}/api/collaboration-config`;
+  const picker = page => page.getByRole("button", { name: "选择对话模型" }).filter({ hasText: "GPT-6.3-Astra" });
+  async function choose(page, selector, patch) {
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.url() === endpoint && r.request().method() === "PUT" && !!r.request().postDataJSON()?.engineOptions),
+      page.locator(selector).click(),
+    ]);
+    assert.equal(response.status(), 200);
+    assert.deepEqual(response.request().postDataJSON(), { sessionId, engineOptions: patch },
+      "only the edited field may be written back");
+    return (await response.json()).engineOptions;
+  }
+  async function closePickerAndSend({ page, errors }, text) {
+    await page.getByTestId("model-picker-done").click();
+    await page.getByTestId("model-picker-done").waitFor({ state: "hidden" });
+    try {
+      return await sendFixtureTurn(page, inbounds, text);
+    } catch (error) {
+      throw new Error(await dumpPage(page, inbounds, `${error.message}; errors=${JSON.stringify(errors)}`));
+    }
+  }
+  let browser;
+  try {
+    browser = await chromium.launch({ executablePath: resolveBrowserExecutable(), headless: true, args: ["--no-sandbox"] });
+    const desktop = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
+    const phone = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const a = await bootPage(desktop, origin, sessionId);
+    await a.page.getByTestId("message-text").filter({ hasText: "已有对话" }).waitFor();
+    await picker(a.page).click();
+    await a.page.locator('[data-service-tier="standard"][aria-pressed="true"]').waitFor();
+    await choose(a.page, '[data-effort="high"]', { effort: "high" });
+    assert.deepEqual(await choose(a.page, '[data-service-tier="fast"]', { serviceTier: "fast" }),
+      { effort: "high", serviceTier: "fast" });
+    await a.page.getByTestId("model-picker-done").click();
+
+    const b = await bootPage(phone, origin, sessionId);
+    await b.page.getByTestId("message-text").filter({ hasText: "已有对话" }).waitFor();
+    await picker(b.page).click();
+    const dock = b.page.getByTestId("model-picker-extras-dock");
+    await dock.locator('[data-effort="high"][aria-pressed="true"]').waitFor();
+    await dock.locator('[data-service-tier="fast"][aria-pressed="true"]').waitFor();
+    const sent = await closePickerAndSend(b, "窄屏按已同步档位发送");
+    assert.equal(sent.peer.id, sessionId);
+    assert.equal(sent.model, modelId);
+    assert.equal(sent.effortLevel, "high");
+    assert.equal(sent.serviceTier, "fast");
+
+    await picker(b.page).click();
+    assert.deepEqual(await choose(b.page, '[data-service-tier="standard"]', { serviceTier: null }),
+      { effort: "high", serviceTier: null });
+    await Promise.all([
+      a.page.waitForResponse(r => r.url() === `${endpoint}?sessionId=${sessionId}` && r.request().method() === "GET"),
+      a.page.evaluate(() => window.dispatchEvent(new Event("focus"))),
+    ]);
+    await picker(a.page).click();
+    await a.page.locator('[data-service-tier="standard"][aria-pressed="true"]').waitFor();
+    await a.page.locator('[data-effort="high"][aria-pressed="true"]').waitFor();
+    const resumed = await closePickerAndSend(a, "回到桌面按标准速度发送");
+    assert.equal(resumed.peer.id, sessionId);
+    assert.equal(resumed.effortLevel, "high");
+    assert.equal(resumed.serviceTier, undefined);
+    assert.deepEqual(inbounds, [sent, resumed]);
+    assert.deepEqual([...a.errors, ...b.errors], []);
+  } finally {
+    await browser?.close();
+    await new Promise(done => http.close(done));
+  }
+});
 
 // Regression fixture keeps account defaults separate from each session override.
 // A single shared doc makes a missing first-send PUT look successful.

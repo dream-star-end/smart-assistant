@@ -66,20 +66,30 @@ export function ensureServerSessionOnceFlow(
   const existing = ctx.serverSessionInflight.get(sess.id)
   if (existing) return existing
   const sid = sess.id
-  const pending = Promise.resolve()
-    .then(() => ctx.deps.ensureServerSession?.(sid, agentId, sess.title, sess._selectedModelId))
-    .then((ok) => {
-      ctx.serverSessionInflight.delete(sid)
-      if (ok && ctx.sessions.has(sid)) {
-        ctx.serverSessionEnsured.add(sid)
-        const chosen = ctx.sessions.get(sid)?._selectedModelId
-        if (chosen) void ctx.deps.persistSessionModel?.(sid, chosen)
-      }
-      return Boolean(ok)
+  const epoch = ctx.deps.getAuthEpoch()
+  const current = () => ctx.sessions.get(sid) === sess && ctx.deps.getAuthEpoch() === epoch
+  let submitted: string | undefined
+  const pending: Promise<boolean> = Promise.resolve()
+    .then(() => {
+      if (!current()) return false
+      submitted = sess._selectedModelId
+      return ctx.deps.ensureServerSession?.(sid, agentId, sess.title, submitted)
     })
-    .catch(() => {
-      ctx.serverSessionInflight.delete(sid)
-      return false
+    .then((result) => {
+      if (!result || !current()) return false
+      ctx.serverSessionEnsured.add(sid)
+      // Admission can insert the row before the draft PUT. Only its creator
+      // has a pending write; a restored device must never echo its stale model.
+      const intent = sess._pendingDraftModelId
+      sess._pendingDraftModelId = undefined
+      if (intent && intent === sess._selectedModelId && (result !== 'created' || intent !== submitted)) {
+        void ctx.deps.persistSessionModel?.(sid, intent)
+      }
+      return true
+    })
+    .catch(() => false)
+    .finally(() => {
+      if (ctx.serverSessionInflight.get(sid) === pending) ctx.serverSessionInflight.delete(sid)
     })
   ctx.serverSessionInflight.set(sid, pending)
   return pending
@@ -268,7 +278,9 @@ export async function sendUserMessageFlow(
     sess._recoveryStatus = undefined
   }
   sess._dispatchPaused = false
-  if (p.model) sess._selectedModelId = p.model
+  // Per-turn routing may be a local desktop projection or an availability
+  // fallback. It is not an explicit model selection for the shared session.
+  if (p.model && !sess._selectedModelId && !sess.messages.length) sess._selectedModelId = p.model
   void ctx.ensureServerSessionOnce(sess, p.agentId)
 
   const preparedSwitch =

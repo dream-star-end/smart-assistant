@@ -46,11 +46,11 @@ export function useSwarmFamily(
   }, [key, unsaved]);
   const allowed = !!key && (unsaved?.key === key ? unsaved.allowed : stored);
 
-  const setAllowed = useCallback((enabled: boolean) => {
+  const setAllowed = useCallback((enabled: boolean, fromServer = false) => {
     if (!key || !defaultKey) return;
     if (writeSwarmFamily(storedKey, enabled)) {
       setUnsaved(null);
-      if (activeId && !writeSwarmFamily(defaultKey, enabled)) {
+      if (activeId && !fromServer && !writeSwarmFamily(defaultKey, enabled)) {
         toast("当前对话已保存，但新对话的跨家族调用设置未能保存", "error");
       }
     } else {

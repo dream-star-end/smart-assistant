@@ -312,7 +312,7 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
             }
             if (r.updatedAt > st.floor) st.floor = r.updatedAt;
             if (st.pending === v) st.pending = undefined; // 期间无更新选择 → 收敛
-          } catch {
+          } catch (err) {
             // 失败(404 行未建/网络/5xx):
             //  - pending 仍是本值 → 解除并退出(本地意图仍在侧栏/socket/IndexedDB;服务端有
             //    旧值则下次 list server-wins 盖回可重选,行未建则由建行 PUT/收敛 PATCH 落地);
@@ -320,6 +320,11 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
             //    绝不 break —— 否则新 pending 永不出网且永久压制服务端载荷(Codex 审 MAJOR)。
             if (st.pending === v) {
               st.pending = undefined;
+              if (userIdRef.current === owner && cbRef.current.authSession === authAtStart &&
+                  authAtStart.snapshot().epoch === epochAtStart && activeIdRef.current === sessId &&
+                  !(err instanceof ApiError && err.status === 404)) {
+                toast("模型选择未能同步，重新打开对话时可能恢复原模型。", "info");
+              }
               break;
             }
           }
@@ -328,7 +333,7 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
         st.inflight = false;
       }
     })();
-  }, []);
+  }, [toast]);
 
   // IndexedDB 注水回调：把本地会话填进侧栏（本地优先；随后 listSessions server-wins 覆盖元数据）。
   const onHydrated = useCallback(

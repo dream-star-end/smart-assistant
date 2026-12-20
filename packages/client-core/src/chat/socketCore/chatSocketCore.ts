@@ -893,6 +893,10 @@ export class ChatSocketCore implements SocketCoreCtx {
     if (!s) return
     const changed = s._selectedModelId !== modelId
     s._selectedModelId = modelId
+    // A draft can be promoted while the initial PUT is still in flight.
+    if (!this.serverSessionEnsured.has(sessId) && (s._pendingDraftModelId || this.deps.isLocalDraft?.(sessId))) {
+      s._pendingDraftModelId = modelId
+    }
     s._preparedModelSwitch = modelSwitchId ? { id: modelSwitchId, targetModel: modelId } : undefined
     if (changed || modelSwitchId) this.scheduleNotify()
   }

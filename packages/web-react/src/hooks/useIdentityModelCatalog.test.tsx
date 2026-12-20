@@ -246,3 +246,23 @@ it('本地已有显式 dark 主题时，冷启动 preferences 返回 light 不�
   expect(syncThemeFromServer).not.toHaveBeenCalled()
   localStorage.removeItem(THEME_STORAGE_KEY)
 })
+
+it('refreshes model defaults on focus without replaying other prefs or racing a local save', async () => {
+  const f = fixture()
+  vi.spyOn(api, 'getPublicModels').mockResolvedValue(catalog('gpt-6.3-astra'))
+  const view = renderHook(f.harness, { initialProps: { identity: f.identity } })
+  await waitFor(() => expect(view.result.current.visible).toHaveLength(1))
+  f.prefsSpy.mockResolvedValueOnce({ prefs: { default_model: 'gpt-6.3-astra', default_effort: 'high', theme: 'dark' } } as never)
+  await act(async () => { window.dispatchEvent(new Event('focus')) })
+  expect(view.result.current.prefs.default_model).toBe('gpt-6.3-astra')
+  expect(view.result.current.effort).toBe('high')
+  expect(view.result.current.prefs.theme).toBeUndefined()
+  const read = deferred<never>()
+  f.prefsSpy.mockReturnValueOnce(read.promise)
+  await act(async () => {
+    window.dispatchEvent(new Event('focus'))
+    window.dispatchEvent(new Event('openclaude:conversation-preferences-applied'))
+    read.resolve({ prefs: { default_model: 'old' } } as never)
+  })
+  expect(view.result.current.prefs.default_model).toBe('gpt-6.3-astra')
+})
