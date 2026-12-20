@@ -6,6 +6,7 @@
 import { promises as fs } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
+import { encodeAuthorityKeyring } from '@openclaude/protocol'
 import { verifyCommercialJwtSync } from '../auth/jwtSync.js'
 import { authorityKeyringProvider } from '../billing/modelCatalogRuntime.js'
 import { loadDesktopOriginMaterialIfPresent, originSpkiPinBase64 } from '../desktop/deviceCa.js'
@@ -55,6 +56,11 @@ export interface DesktopRuntimeManifest {
   engine: 'ccb'
   min_version: string
   keyring_fp: string
+  /**
+   * Dynamic response-only field.  Bake manifests intentionally omit this;
+   * the authenticated endpoint appends the current public ring.
+   */
+  authority_keyring?: string
   artifacts: DesktopRuntimeArtifact[]
 }
 
@@ -94,10 +100,28 @@ function publicWebOrigin(deps: CommercialHttpDeps): string {
 
 /** Same fingerprint runtime-manifest and register_ok must emit. */
 export function liveKeyringFp(): string {
+  return liveAuthorityMaterial().keyringFp
+}
+
+/**
+ * Return only the current model-authority public keyring.  Keeping this next
+ * to liveKeyringFp() makes the fingerprint and payload come from the same
+ * read and prevents the desktop from accepting a mismatched keyring.
+ */
+export function liveAuthorityKeyring(): string {
+  return liveAuthorityMaterial().authorityKeyring
+}
+
+function liveAuthorityMaterial(): { keyringFp: string; authorityKeyring: string } {
   try {
-    return desktopKeyringFpFrom(authorityKeyringProvider()())
+    const keyring = authorityKeyringProvider()()
+    return {
+      keyringFp: desktopKeyringFpFrom(keyring),
+      authorityKeyring: encodeAuthorityKeyring(keyring),
+    }
   } catch {
-    return hashEmptyKeyring()
+    // An empty ring is fail-closed in the desktop gateway (no attestation).
+    return { keyringFp: hashEmptyKeyring(), authorityKeyring: '' }
   }
 }
 
@@ -145,6 +169,7 @@ export async function handleDesktopBootstrap(
   const egressPort = readDesktopPublicEgressPort()
   const pin = await originSpkiPinBase64(material.certPem)
   const origin = publicWebOrigin(deps).replace(/\/+$/, '')
+  const authority = liveAuthorityMaterial()
 
   sendJson(
     res,
@@ -158,6 +183,11 @@ export async function handleDesktopBootstrap(
       origin_spki_pin: pin,
       runtime_manifest_url: `${origin}/api/desktop/runtime-manifest`,
       min_app_version: readDesktopMinAppVersion(),
+      // Public verification material only.  The desktop gateway must attest
+      // model-authority frames before the tunnel is accepted; the private
+      // signing key never leaves the control plane.
+      keyring_fp: authority.keyringFp,
+      authority_keyring: authority.authorityKeyring,
     },
     { 'Cache-Control': 'public, max-age=300' },
   )
@@ -289,6 +319,7 @@ export async function handleDesktopRuntimeManifest(
     throw new HttpError(503, 'RUNTIME_MANIFEST_UNCONFIGURED', 'runtime manifest is not configured')
   }
   const body = await loadRuntimeManifestFile(filePath)
+  const authority = liveAuthorityMaterial()
   let artifacts = body.artifacts
   try {
     const reqUrl = new URL(req.url || '/api/desktop/runtime-manifest', 'https://localhost')
@@ -307,6 +338,7 @@ export async function handleDesktopRuntimeManifest(
   sendJson(res, 200, {
     ...body,
     artifacts,
-    keyring_fp: liveKeyringFp(),
+    keyring_fp: authority.keyringFp,
+    authority_keyring: authority.authorityKeyring,
   })
 }

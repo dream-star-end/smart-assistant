@@ -10,6 +10,7 @@ export function createIdentityBridge(record) {
   let token = null
   let generation = 0
   let containerId = persisted.containerId ?? null
+  let userId = persisted.userId ?? null
 
   const identity = {
     getCertPem() {
@@ -27,6 +28,9 @@ export function createIdentityBridge(record) {
     getContainerId() {
       return containerId
     },
+    getUserId() {
+      return userId
+    },
     getToken() {
       if (!token) throw new Error('oc-v3 session is not minted')
       return token
@@ -37,7 +41,7 @@ export function createIdentityBridge(record) {
     hasSession() {
       return typeof token === 'string' && token.startsWith('oc-v3.')
     },
-    setSession(nextToken, nextGeneration, nextContainerId) {
+    setSession(nextToken, nextGeneration, nextContainerId, nextUserId) {
       if (typeof nextToken !== 'string' || !nextToken.startsWith('oc-v3.')) {
         throw new TypeError('setSession requires oc-v3 token')
       }
@@ -45,6 +49,9 @@ export function createIdentityBridge(record) {
       if (nextGeneration !== undefined) generation = Number(nextGeneration) || 0
       if (nextContainerId !== undefined && nextContainerId !== null) {
         containerId = nextContainerId
+      }
+      if (nextUserId !== undefined && nextUserId !== null) {
+        userId = nextUserId
       }
     },
     clearSession() {

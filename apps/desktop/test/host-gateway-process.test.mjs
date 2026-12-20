@@ -59,6 +59,26 @@ test('buildGatewayEnv strips TRUST_BRIDGE trio and never puts oc-v3 in child env
   assertGatewayEnvSafe(env)
 })
 
+test('buildGatewayEnv injects only explicit authenticated desktop authority material', () => {
+  const ring = `k1:${Buffer.alloc(32, 7).toString('base64url')}`
+  const env = buildGatewayEnv({
+    baseEnv: { OC_CONTAINER_ID: '999', OC_USER_ID: '999', OC_MODEL_AUTHORITY_KEYRING: 'evil' },
+    localBridgeToken: 'aa'.repeat(32),
+    lahGwToken: createLahGwToken(),
+    lahToken: createLahToken(),
+    masterProxyPort: 18792,
+    containerId: 42,
+    userId: 3,
+    authorityKeyring: ring,
+  })
+  assert.equal(env.OC_CONTAINER_ID, '42')
+  assert.equal(env.OC_USER_ID, '3')
+  assert.equal(env.OC_MODEL_AUTHORITY, '1')
+  assert.equal(env.OC_MODEL_AUTHORITY_KEYRING, ring)
+  assertGatewayEnvSafe(env, { allowTrustedAuthority: true })
+  assert.throws(() => assertGatewayEnvSafe(env), /OC_CONTAINER_ID/)
+})
+
 test('assertGatewayEnvSafe rejects real provider keys, non-oc-lah auth tokens, and non-loopback relay URLs', () => {
   const lah = createLahToken()
   const env = buildGatewayEnv({

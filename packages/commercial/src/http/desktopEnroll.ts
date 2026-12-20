@@ -637,6 +637,12 @@ interface RotateContainerSecretResult {
   token: string;
   expires_in: number;
   container_id: number;
+  /**
+   * Authenticated desktop owner.  The desktop gateway uses this only as its
+   * process-local OC_USER_ID identity when consuming model-authority frames;
+   * it is not a credential and is safe to return alongside container_id.
+   */
+  user_id: number;
   generation: number;
   session_kept_alive?: boolean;
   cert_expires_at?: string;
@@ -757,6 +763,7 @@ async function rotateContainerSecret(
     token: `oc-v3.${containerId}.${secret}`,
     expires_in: DESKTOP_TOKEN_TTL_SEC,
     container_id: containerId,
+    user_id: userId,
     generation: newGeneration,
     ...(sessionKeptAlive !== undefined ? { session_kept_alive: sessionKeptAlive } : {}),
     ...(effectiveCertExpiresAt ? { cert_expires_at: effectiveCertExpiresAt.toISOString() } : {}),
