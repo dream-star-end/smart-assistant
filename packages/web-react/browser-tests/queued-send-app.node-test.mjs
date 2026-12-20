@@ -188,7 +188,10 @@ test("INC-20260923-QUEUE-ABOVE-COMPOSER: real App queues, edits and stops before
             await page.mouse.wheel(0, -600);
             await until("left the bottom", async () => (await gap()) > 400);
           };
-          await chat.getByText(/上一轮的长回复/).first().waitFor();
+          // The plain-text lazy fallback also matches and can be taller than
+          // the final answer by more than the whole 600px wheel gesture.
+          // Pin and scroll the rendered paragraphs, not the transient layout.
+          await chat.getByTestId("assistant-row").locator("p").filter({ hasText: /^上一轮的长回复。$/ }).last().waitFor();
           await until("long conversation initially at bottom", async () =>
             chat.evaluate(el => el.scrollTop > 700 && el.scrollHeight - el.clientHeight - el.scrollTop <= 2));
           const prompt = "OCV5-1379 follow-up";

@@ -56,6 +56,8 @@ const LazyIuiBlock = createRetryableLazy(() =>
   domainViews().iui().then((m) => ({ default: m.IuiBlock })),
 );
 
+const LazyOpenUiBlock = createRetryableLazy(() => domainViews().openui());
+
 const IUI_LAZY_FALLBACK = (
   <div
     className="oc-iui my-2 rounded-xl border border-border/70 bg-surface/60 px-3 py-2.5 text-meta text-faint"
@@ -457,7 +459,10 @@ function createCodeComponent({
   tutorialImage,
   readOnly,
   getLive,
-}: Pick<MarkdownProps, "tutorialImage" | "readOnly"> & { getLive: () => boolean | undefined }): Components["code"] {
+  answerId,
+  answerOffset = 0,
+  iuiEnabled,
+}: Pick<MarkdownProps, "tutorialImage" | "readOnly" | "answerId" | "answerOffset"> & { iuiEnabled: boolean; getLive: () => boolean | undefined }): Components["code"] {
   return function MarkdownCode({ className, children, node: _node, ...props }) {
     const label = /language-(\S+)/.exec(className || "")?.[1];
     const lang = label?.toLowerCase();
@@ -474,6 +479,16 @@ function createCodeComponent({
       const raw = nodeText(children).replace(/\n$/, "");
       if (lang === "mermaid") return <MermaidBlock code={raw} />;
       if (lang === "chart") return <ChartBlock code={raw} />;
+      if (lang === "openui") {
+        if (!iuiEnabled || readOnly) return <div className="text-meta text-muted">交互视图 · 请参考正文</div>;
+        const start = _node?.position?.start.offset;
+        const blockId = answerId && start !== undefined ? JSON.stringify([answerId, answerOffset + start]) : undefined;
+        return (
+          <LazyBoundary fallback={IUI_LAZY_FALLBACK}>
+            <LazyOpenUiBlock blockId={blockId} code={raw} live={liveNow} />
+          </LazyBoundary>
+        );
+      }
       if (lang === "ui") {
         if (isNextBlockCode(raw, !!liveNow)) return null;
         return (
@@ -535,6 +550,8 @@ function createAnchorComponent({ signMedia, readOnly }: Pick<MarkdownProps, "sig
 }
 
 export default function MarkdownImpl({
+  answerId,
+  answerOffset,
   children,
   signMedia,
   live,
@@ -577,10 +594,10 @@ export default function MarkdownImpl({
       details: ({ node: _node, ...props }) => <MarkdownDetails {...props} />,
       summary: ({ node: _node, ...props }) => <MarkdownSummary {...props} />,
       ...buildMediaComponents({ tutorialImage, signMedia, blockImages, readOnly }),
-      code: createCodeComponent({ tutorialImage, readOnly, getLive }),
+      code: createCodeComponent({ tutorialImage, readOnly, getLive, iuiEnabled, answerId, answerOffset }),
       a: createAnchorComponent({ signMedia, readOnly }),
     }),
-    [signMedia, blockImages, readOnly, tutorialImage, getLive],
+    [signMedia, blockImages, readOnly, tutorialImage, getLive, iuiEnabled, answerId, answerOffset],
   );
   const skipRichHighlight: SkipRichHighlightMode = tutorialImage ? false : readOnly ? "non-html" : "all";
   const rehypePlugins = useMemo(
@@ -641,8 +658,8 @@ function sharedHighlight(options: Parameters<typeof rehypeHighlight>[0]) {
 
 type SkipRichHighlightMode = false | "non-html" | "all";
 
-const RICH_NON_HTML_LANGS = new Set(["mermaid", "chart", "ui", "options"]);
-const RICH_ALL_LANGS = new Set(["mermaid", "chart", "ui", "options", "html", "htmlpreview"]);
+const RICH_NON_HTML_LANGS = new Set(["mermaid", "chart", "ui", "openui", "options"]);
+const RICH_ALL_LANGS = new Set(["mermaid", "chart", "ui", "openui", "options", "html", "htmlpreview"]);
 
 type HighlightOptions = {
   detect?: boolean;

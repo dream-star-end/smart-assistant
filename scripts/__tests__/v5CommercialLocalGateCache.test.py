@@ -523,6 +523,8 @@ commercial_cleanup_build_locals
     def test_build_release_real_lanes_cold_hit_and_failure(self) -> None:
         src = read_deploy_v5_source(REPO_ROOT)
         m_br = re.search(r"^build_release\(\) \{.*?^\}", src, re.M | re.S)
+        m_box = re.search(r"^prepare_frozen_box_tree\(\) \{.*?^\}", src, re.M | re.S)
+        self.assertIsNotNone(m_box, "frozen Box preparation helper missing")
         m_cl = re.search(r"^commercial_cleanup_build_locals\(\) \{.*?^\}", src, re.M | re.S)
         self.assertIsNotNone(m_br, "failed to extract build_release() from scripts/deploy-v5.sh")
         self.assertIsNotNone(m_cl, "failed to extract commercial_cleanup_build_locals() from scripts/deploy-v5.sh")
@@ -653,6 +655,11 @@ write_release_baseline_manifest() {{ return 0; }}
 publish_strong_release() {{ mv -T "$1" "$2"; : > "$2/.complete"; }}
 record_dist_reuse_in_complete() {{ return 0; }}
 ssh() {{
+  if [[ "$1" == "-C" ]]; then
+    [[ "$2 $3 $4 $5" == "-o ControlMaster=no -o ControlPath=none" ]] || return 97
+    shift 5
+  fi
+  [[ "$1" == "$KL_HOST" ]] || return 98
   shift
   if [[ "$1" == "bash" || "$1" == "python3" ]]; then
     "$@"
@@ -662,6 +669,7 @@ ssh() {{
 }}
 
 {m_cl.group(0)}
+{m_box.group(0)}
 {m_br.group(0)}
 
 build_release

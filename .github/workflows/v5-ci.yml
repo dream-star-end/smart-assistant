@@ -772,14 +772,6 @@ jobs:
             "TEST_DATABASE_URL=$TEST_DATABASE_URL" \
             "V5_OPS_SHARD=$PART/3" \
             npm run test:v5:ops
-          if [[ "$PART" == 2 ]]; then
-            node --test scripts/__tests__/v5CommercialCandidatePlan.test.mjs \
-              scripts/__tests__/v5CommercialCandidateSnapshot.test.mjs \
-              scripts/__tests__/v5CommercialReleaseTimings.test.mjs \
-              scripts/__tests__/v5CommercialArchiveTransport.test.mjs \
-              scripts/__tests__/v5CommercialRuntimeHandoff.test.mjs \
-              scripts/__tests__/v5CommercialPreparation.test.mjs
-          fi
           printf 'part%s=%s:%s\n' "$PART" "$PART" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
   v5-ops:

@@ -370,8 +370,14 @@ function activePinnedQueue(fx: ReturnType<typeof preflightFixture>, sha: string)
   const id = String(submit.stdout).trim()
   const acquire = fx.queue(['acquire', '--id', id, '--owner', 'preflight-test'])
   assert.equal(acquire.status, 0, String(acquire.stderr) + String(acquire.stdout))
-  const pin = fx.queue(['pin', '--id', id, '--sha', sha, '--actor', 'preflight-test'])
+  // The isolated queue pins the real checkout for L0, but has no commercial
+  // predecessor or publication approval. Leave all candidates unconsumed.
+  const pin = fx.queue([
+    'pin', '--id', id, '--sha', sha, '--actor', 'preflight-test',
+    '--defer-notes', '隔离 L0 预检，不发布公告',
+  ])
   assert.equal(pin.status, 0, String(pin.stderr) + String(pin.stdout))
+  assert.equal(String(pin.stdout).trim(), sha)
   return id
 }
 

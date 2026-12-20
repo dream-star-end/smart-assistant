@@ -56,6 +56,19 @@ valid_sha() {
   [[ "$1" =~ ^[0-9a-f]{40}$ ]]
 }
 
+# The queue is an aid to preparing the next window. It is not proof of the
+# serving predecessor: the deploy supervisor independently captures that SHA.
+notes_base() {
+  [[ -r "$QUEUE_DB" ]] || return 0
+  sqlite3 -readonly -noheader "$QUEUE_DB" "SELECT canonical_sha FROM release_queue_jobs
+    WHERE status='completed' AND result='deployed' AND canonical_sha IS NOT NULL
+    ORDER BY finished_at DESC, seq DESC LIMIT 1;"
+}
+
+release_notes() {
+  (cd "$SCRIPT_DIR/.." && node --import tsx "$SCRIPT_DIR/lib/v5-changelog.ts" --root "$REPO_ROOT" "$@")
+}
+
 init_db_locked() {
   mkdir -p "$(dirname "$QUEUE_DB")"
   sqlite3 "$QUEUE_DB" >/dev/null <<'SQL'
@@ -251,7 +264,7 @@ UPDATE release_queue_jobs
 INSERT INTO release_queue_events(job_id,event,actor,detail,created_at)
 VALUES
   ('$(sql_quote "$id")','pinned','$(sql_quote "$actor")',
-   'canonical_sha=$(sql_quote "$canonical_sha")','$(sql_quote "$created")');
+   'canonical_sha=$(sql_quote "$canonical_sha")$(sql_quote "${4:-}")','$(sql_quote "$created")');
 COMMIT;
 SQL
   printf '%s\n' "$canonical_sha"
@@ -590,7 +603,8 @@ Usage:
   v5-release-queue.sh heartbeat-daemon reap
   v5-release-queue.sh release --id ID --owner O
   v5-release-queue.sh wait --id ID --owner O [--timeout SECONDS]
-  v5-release-queue.sh pin --id ID --sha CANONICAL_SHA --actor A
+  v5-release-queue.sh notes [--base STABLE_SHA] [--sha SHA] [--review | --json | --request PLAN.md | --apply OCV5-N]
+  v5-release-queue.sh pin --id ID --sha CANONICAL_SHA --actor A [--notes-base STABLE_SHA] [--defer-notes REASON]
   v5-release-queue.sh assert [--id ID]
   v5-release-queue.sh check [--id ID]        # 只读、不取锁的 assert(发车预检用)
   v5-release-queue.sh finish --id ID --result deployed|not-deployed --reason R --actor A
@@ -616,6 +630,21 @@ command_name="${1:-}"
 shift
 
 case "$command_name" in
+  notes)
+    base=""; options=()
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --base) base="${2:-}"; shift 2 ;;
+        --request) options+=("$1" "$(realpath -e -- "$2")"); shift 2 ;;
+        --sha|--apply) options+=("$1" "$2"); shift 2 ;;
+        --json|--review) options+=("$1"); shift ;;
+        *) die "notes 未知参数:$1" ;;
+      esac
+    done
+    [[ -n "$base" ]] || base="$(notes_base)"
+    valid_sha "$base" || die "请以 --base 指定上次生效的商业版完整提交（首批或回滚后须核对）"
+    release_notes --base "$base" "${options[@]}"
+    ;;
   submit)
     task=""; branch=""; sha=""; actor="${USER:-unknown}"
     while [[ $# -gt 0 ]]; do
@@ -696,12 +725,14 @@ case "$command_name" in
     done
     ;;
   pin)
-    id=""; sha=""; actor=""
+    id=""; sha=""; actor=""; base=""; defer=""; detail=""
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --id) id="${2:-}"; shift 2 ;;
         --sha) sha="${2:-}"; shift 2 ;;
         --actor) actor="${2:-}"; shift 2 ;;
+        --notes-base) base="${2:-}"; shift 2 ;;
+        --defer-notes) defer="${2:-}"; shift 2 ;;
         *) die "pin 未知参数:$1" ;;
       esac
     done
@@ -709,7 +740,21 @@ case "$command_name" in
     valid_label "$actor" || die "非法 actor:$actor"
     sha="$(git -C "$REPO_ROOT" rev-parse "$sha^{commit}" 2>/dev/null || true)"
     valid_sha "$sha" || die "非法 canonical sha"
-    with_queue_lock pin_locked "$id" "$sha" "$actor"
+    # Old targets without the fragment mechanism and emergency deferrals
+    # must not depend on the task service. Deferral never authorizes content.
+    if git -C "$REPO_ROOT" cat-file -e "$sha:deploy/v5/changelog-candidates" 2>/dev/null; then
+      if [[ -n "$defer" ]]; then
+        [[ ${#defer} -ge 4 && ${#defer} -le 240 && "$defer" != *$'\n'* ]] || die "需填写明确的补记原因"
+        detail=" notes-deferred=$defer"
+        echo "更新日志延期，未记录的素材将留到下一批" >&2
+      else
+        [[ -n "$base" ]] || base="$(notes_base)"
+        valid_sha "$base" || die "首批或回滚后请核对并传 --notes-base 上次商业版完整提交"
+        release_notes --pin --base "$base" --sha "$sha"
+        detail=" notes-base=$base"
+      fi
+    fi
+    with_queue_lock pin_locked "$id" "$sha" "$actor" "$detail"
     ;;
   assert)
     id="${OC_V5_RELEASE_QUEUE_ID:-}"

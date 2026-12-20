@@ -27,6 +27,7 @@ const featureViews = {
   deliverable: () => import("./components/chat/DeliverableRichPreview"),
   liveBrowser: () => import("./components/chat/LiveBrowserStage"),
   iui: () => import("./components/iui/IuiBlock"),
+  openui: () => import("./components/iui/openui/OpenUiBlock"),
   swarm: () => import("./components/chat/SwarmViews"),
   agentGroup: () => import("./components/chat/AgentGroupCard"),
   processList: () => import("./components/chat/delegateProcessList"),

@@ -23,7 +23,7 @@ export function registerUiToMarkdownLoader(loader: UiToMarkdownLoader): void {
 
 /** 与 uiFencesToMarkdown 的快速路径同一判定。 */
 export function hasUiFence(text: string): boolean {
-  return text.includes("```ui") || text.includes("~~~ui");
+  return text.includes("```ui") || text.includes("~~~ui") || /(?:`{3,}|~{3,})[ \t]*openui\b/i.test(text);
 }
 
 export function loadUiToMarkdown(): Promise<UiToMarkdown> {
