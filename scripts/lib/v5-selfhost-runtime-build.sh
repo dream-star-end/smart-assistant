@@ -8,6 +8,30 @@ runtime_caps_from_metadata() {
     | jq -er '.runtimeCapabilities | join(" ")'
 }
 
+# The selfhost archive excludes both the ops tests and their GitHub runner.
+# Prune their npm command in the private tree too: hashing it into the boot
+# ABI would require draining every active turn for a CI-only list change.
+# Do this *before* input hashing, npm ci and sealing, never on a donor.
+selfhost_prune_ops_script() {
+  local stage="$1" path="$1/package.json"
+  [[ -f "$path" && ! -L "$path" ]] || return 1
+  [[ ! -e "$stage/.github" && ! -L "$stage/.github" &&
+     ! -e "$stage/scripts/__tests__" && ! -L "$stage/scripts/__tests__" ]] || return 0
+  node - "$path" <<'NODE'
+const fs = require('node:fs')
+const path = process.argv[2]
+const raw = fs.readFileSync(path)
+const pkg = JSON.parse(raw.toString('utf8'))
+const encode = () => Buffer.from(JSON.stringify(pkg, null, 2) + '\n')
+// A byte-exact round trip rules out lossy numbers, duplicate keys and
+// formatting changes. Otherwise keep the full original build input.
+if (typeof pkg?.scripts?.['test:v5:ops'] === 'string' && encode().equals(raw)) {
+  delete pkg.scripts['test:v5:ops']
+  fs.writeFileSync(path, encode())
+}
+NODE
+}
+
 build_runtime_release() {
   local sha="$1" caps nonce raw staging prev image_id warm reused="" can_try_reuse=0
   log "── build runtime release(git archive + prune + finalize) ──"
@@ -51,6 +75,8 @@ build_runtime_release() {
   rsync -a --exclude-from="$raw/packages/commercial/agent-sandbox/runtime-src-excludes.txt" "$raw/" "$staging/" \
     || { rm -rf "$raw" "$staging"; die "rsync prune 失败"; }
   rm -rf "$raw"
+  selfhost_prune_ops_script "$staging" \
+    || { rm -rf "$staging"; die "裁剪 runtime 测试入口失败"; }
   write_flavor_manifest "$staging" selfhost "$sha" \
     || { rm -rf "$staging"; die "写 runtime flavor.manifest.json 失败"; }
   if [[ "$can_try_reuse" == 1 ]]; then

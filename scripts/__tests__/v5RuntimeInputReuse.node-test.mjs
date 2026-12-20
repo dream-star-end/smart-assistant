@@ -229,6 +229,49 @@ test('gateway test-only edits reuse the runtime, but nearby probes still invalid
   assert.match(result.stderr, /runtime release reused \(runtimeInputDigest unchanged\)/)
 })
 
+test('selfhost prunes the ops command before sealing, not its neighbors or dependency inputs', t => {
+  const f = createFixture(t)
+  const manifest = {
+    name: 'fixture', workspaces: [],
+    scripts: { gateway: 'start-v1', 'test:v5:ops': 'test A', 'test:v5:ops:probe': 'keep' },
+  }
+  const commit = label => {
+    f.put('package.json', JSON.stringify(manifest, null, 2) + '\n')
+    f.git('add', '.')
+    f.git('commit', '-qm', label)
+    return f.git('rev-parse', 'HEAD')
+  }
+  const base = commit('baseline with ops')
+  manifest.scripts['test:v5:ops'] = 'test B'
+  const ops = commit('change only ops')
+  manifest.scripts.gateway = 'start-v2'
+  const gateway = commit('change gateway')
+  f.put('package-lock.json', '{"name":"fixture","lockfileVersion":3,"version":"2"}\n')
+  const lock = commit('change lock')
+  const result = runShell(f, `
+    build_runtime_release ${q(base)}
+    base="$BUILT_RUNTIME_RELEASE"
+    echo "OC_RUNTIME_RELEASE=$base" > "$V5_ENV"
+    build_runtime_release ${q(ops)}
+    test "$BUILT_RUNTIME_RELEASE" = "$base"
+    python3 "$SCRIPT_DIR/lib/v5-selfhost-digest.py" verify "$base" >/dev/null
+    jq -e '.scripts == {"gateway":"start-v1","test:v5:ops:probe":"keep"}' "$base/package.json"
+    PREWARM_RUNTIME_BUILD=1 OC_HOTCFG_RELEASES_ROOT="$T/warm" build_runtime_release ${q(ops)}
+    cmp "$base/package.json" "$BUILT_RUNTIME_RELEASE/package.json"
+    test "$BUILT_RUNTIME_RELEASE" != "$base"
+    build_runtime_release ${q(gateway)}
+    changed="$BUILT_RUNTIME_RELEASE"
+    test "$changed" != "$base"
+    jq -e '.scripts.gateway == "start-v2"' "$changed/package.json"
+    echo "OC_RUNTIME_RELEASE=$changed" > "$V5_ENV"
+    build_runtime_release ${q(lock)}
+    test "$BUILT_RUNTIME_RELEASE" != "$changed"
+    cmp "$BUILT_RUNTIME_RELEASE/package-lock.json" "$REPO_ROOT/package-lock.json"
+  `)
+  assert.match(result.stderr, /runtime release reused \(runtimeInputDigest unchanged\)/)
+  assert.deepEqual(JSON.parse(readFileSync(join(f.repo, 'package.json'), 'utf8')), manifest)
+})
+
 test('train summary recognizes verified runtime reuse, not a rejected candidate', (t) => {
   const f = createFixture(t)
   const summarize = (line) => {
