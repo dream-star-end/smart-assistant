@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
-import { utimes, writeFile } from 'node:fs/promises'
+import { mkdir, rename, symlink, unlink, utimes, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -122,6 +122,93 @@ describe('handleGetPublicChangelog', () => {
     )
     assert.equal(shBody.releases[0].highlights[0].image, undefined)
     assert.notEqual(commRes.headers().etag, shRes.headers().etag)
+  })
+
+  test('only stable receipts publish managed releases; rollback invalidates warm caches', async (t) => {
+    resetChangelogCacheForTest()
+    const root = mkdtempSync(join(tmpdir(), 'oc-changelog-publish-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const dir = join(root, 'releases', 'rel-x')
+    await mkdir(dir, { recursive: true })
+    await symlink(dir, join(root, 'live'))
+    const id = 'a'.repeat(64)
+    const other = 'b'.repeat(64)
+    const legacy = { version: '1.0.0.0', title: '旧版', date: '2026-12-01' }
+    const draft = { version: '1.0.1.0', title: '新版', date: '2026-12-17' }
+    await writeFile(join(dir, 'changelog.json'), JSON.stringify({
+      schemaVersion: 2,
+      currentVersion: draft.version,
+      releases: [{ ...draft, publication: { id, ticket: 'private' } }, legacy],
+    }))
+    const file = join(root, 'live', 'changelog.json')
+    const marker = join(root, 'releases', '.changelog-published.json')
+    const replace = async (key: string, date: string) => {
+      const tmp = `${marker}.new`
+      await writeFile(tmp, JSON.stringify({ schemaVersion: 1, published: { [key]: date } }))
+      const fixed = new Date('2026-12-20T12:00:00Z')
+      await utimes(tmp, fixed, fixed)
+      await rename(tmp, marker)
+    }
+    const get = async (etag = '', isSelfhostV5 = false) => {
+      const res = makeRes()
+      await handleGetPublicChangelog(makeReq({ 'if-none-match': etag }), res.res, dummyCtx, {
+        changelogPath: file, isSelfhostV5,
+      } as CommercialHttpDeps)
+      return res
+    }
+    const pending = await get()
+    assert.equal(JSON.parse(pending.body()).currentVersion, legacy.version)
+    assert.equal(pending.headers()['cache-control'], 'public, no-cache')
+    assert.ok(!pending.body().includes(draft.title))
+    const preview = await get('', true)
+    assert.equal(JSON.parse(preview.body()).currentVersion, draft.version)
+    assert.doesNotMatch(preview.body(), /publication|private/)
+    await replace(other, '2026-12-20')
+    assert.equal((await get(pending.headers().etag)).status(), 304)
+    await replace(id, '2026-12-20')
+    const live = await get(pending.headers().etag)
+    assert.equal(live.status(), 200)
+    assert.deepEqual(JSON.parse(live.body()), {
+      schemaVersion: 2,
+      currentVersion: draft.version,
+      releases: [{ ...draft, channel: 'public', date: '2026-12-20' }, { ...legacy, channel: 'public' }],
+    })
+    assert.equal((await get(live.headers().etag)).status(), 304)
+    await replace(other, '2026-12-20')
+    const rollback = await get(live.headers().etag)
+    assert.equal(rollback.status(), 200)
+    assert.equal(rollback.body(), pending.body())
+    await replace(id, '2026-12-21')
+    assert.equal(JSON.parse((await get()).body()).releases[0].date, '2026-12-21')
+    await unlink(marker)
+    assert.equal((await get()).body(), pending.body())
+    await replace(id, '2026-02-30')
+    assert.equal((await get()).body(), pending.body())
+    await writeFile(marker, '{invalid')
+    assert.equal((await get()).body(), pending.body())
+    await writeFile(marker, JSON.stringify({ schemaVersion: 2, published: { [id]: '2026-12-20' } }))
+    assert.equal((await get()).body(), pending.body())
+  })
+
+  test('malformed publication metadata cannot fall back to legacy publication', async (t) => {
+    resetChangelogCacheForTest()
+    const root = mkdtempSync(join(tmpdir(), 'oc-changelog-malformed-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const dir = join(root, 'rel-x')
+    await mkdir(dir)
+    const file = join(dir, 'changelog.json')
+    const release = { version: '1.0.1.0', date: '2026-12-20', title: '草案' }
+    await writeFile(file, JSON.stringify({
+      releases: [null, false, {}, { id: 'wrong' }].map((publication) => ({ ...release, publication })),
+    }))
+    await writeFile(join(root, '.changelog-published.json'), JSON.stringify({
+      schemaVersion: 1, published: { wrong: '2026-12-20' },
+    }))
+    const res = makeRes()
+    await handleGetPublicChangelog(makeReq(), res.res, dummyCtx, {
+      changelogPath: file,
+    } as CommercialHttpDeps)
+    assert.deepEqual(JSON.parse(res.body()), { schemaVersion: 2, currentVersion: '', releases: [] })
   })
 
   test('supports weak ETag 304 and invalidates cache when mtime changes', async (t) => {

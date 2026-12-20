@@ -15,7 +15,7 @@ project  list [--include-archived]
          create --key KEY --name NAME [--description TEXT] [--workspace PATH] [--labels a,b]
 ticket   list [--project-id ID] [--status S] [--type T] [--priority P] [--assignee A]
               [--stage-id ID] [--label L] [--q Q] [--limit N] [--offset N]
-         get <idOrIdent>
+         get <idOrIdent> [--with-activity]  # include activity, newest first
          create --project-id ID --type bug|feature|spike|chore --title TITLE
                 [--body MD] [--priority P0-P3] [--severity S] [--labels a,b] [--assignee A]
          update <idOrIdent> --expected-version N [--title T] [--body MD] [--priority P]

@@ -492,6 +492,62 @@ run_mutation_lane_supervised() { # <function> [args...]
   return 86
 }
 
+# Approval checks only read pinned Git objects and the owner's board. Nothing
+# from the working tree, queue --actor, or a candidate slot is a publish signal.
+changelog_preflight() {
+  CHANGELOG_BATCH_ID=""
+  CHANGELOG_TARGET=""
+  [[ "$DRY" != 1 ]] || return 0
+  case "$MODE" in deploy|dist|canary|finalize) ;; *) return 0 ;; esac
+  local base="${CAPTURED_RELEASE_SOURCE:-}" target checked
+  [[ "$base" =~ ^[a-f0-9]{40}$ ]] || return 1
+  target="$(resolve_release_source_commit)" || return 1
+  [[ "$target" =~ ^[a-f0-9]{40}$ ]] || return 1
+  if git -C "$REPO_ROOT" diff --quiet "$base" "$target" -- changelog.json; then return 0; fi
+  checked="$(cd "$SCRIPT_DIR/.." && node --import tsx "$SCRIPT_DIR/lib/v5-changelog.ts" \
+    --verify --root "$REPO_ROOT" --base "$base" --sha "$target")" || return 1
+  [[ "$checked" != '-' ]] || return 0
+  [[ "$checked" =~ ^[0-9a-f]{64}$ ]] || return 1
+  CHANGELOG_BATCH_ID="$checked"
+  CHANGELOG_TARGET="$target"
+}
+
+# Never infer publication from pin, finish, the first traffic flip, or a
+# successful candidate smoke. Only the successful, stable lane gets here.
+changelog_after_success() {
+  local lane="$1" sha="${CHANGELOG_TARGET:-}" id="${CHANGELOG_BATCH_ID:-}" active slot
+  [[ "$DRY" != 1 ]] || return 0
+  if [[ "$lane" == rollback ]]; then
+    [[ "${CAPTURED_RELEASE_SOURCE:-}" =~ ^[a-f0-9]{40}$ ]] || return 0
+    git -C "$REPO_ROOT" grep -q '"publication"' "$CAPTURED_RELEASE_SOURCE" -- changelog.json || return 0
+    id=-
+  else
+    [[ -n "$id" ]] || return 0
+    [[ "$id" =~ ^[a-f0-9]{64}$ && "$sha" =~ ^[a-f0-9]{40}$ ]] || return 1
+    [[ "$(resolve_release_source_commit)" == "$sha" ]] || return 1
+  fi
+  assert_mutation_lease_alive changelog-publication || return 86
+  ds_load || return 1
+  active="${DS_active_release:-}"; slot="${DS_active_slot:-}"
+  [[ "$DS_phase" == stable && "$slot" =~ ^[AB]$ && -z "${DS_candidate_release:-}" \
+    && "$active" == "$RELEASES_ROOT"/rel-* && "${active##*/}" =~ ^rel-[a-f0-9]{7,40}-[0-9]{8}-[0-9]{6}(-migrated)?$ \
+    && "${active%/*}" == "$RELEASES_ROOT" && "$(bg_current_release "$(slot_src "$slot")")" == "$active" ]] || return 1
+  if [[ "$id" == - ]]; then
+    sha="$(ssh "$KL_HOST" "jq -er .sourceCommit '$active/.complete'")" || return 1
+    [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || return 1
+  fi
+  # Reuse the mutation owner's exact remote fd/nonce/TTL verification.
+  {
+    sed '/^if __name__ ==/,$d' "$SCRIPT_DIR/lib/v5-validation-receipt.py"
+    cat "$SCRIPT_DIR/lib/v5-changelog-receipt.py"
+  } | ssh "$KL_HOST" python3 - "$RELEASES_ROOT" "$active" "$MUTATION_DEPLOY_ID" \
+    "$PRODUCTION_MUTATION_LOCK" "$MUTATION_ADMISSION_NONCE" "$sha" "$id" || {
+      echo "✗ 服务已切换，更新日志回执未确认；核对稳定版本和回执，勿盲目重发。" >&2
+      return 1
+    }
+  assert_mutation_lease_alive changelog-publication || return 86
+}
+
 run_selected_mode() { # [mode]
   local selected_mode="${1:-$MODE}"
   case "$selected_mode" in
@@ -502,8 +558,8 @@ run_selected_mode() { # [mode]
     baseline-census) run_ccb_baseline_remount census ;;
     baseline-remount) run_ccb_baseline_remount remount ;;
     install-monitor) install_v5_host_monitor ;;
-    deploy)    deploy ;;
-    dist)      deploy_dist ;;
+    deploy)    deploy; changelog_after_success deploy ;;
+    dist)      deploy_dist; changelog_after_success dist ;;
     model-authority-preflight) model_authority_preflight ;;
     enable-model-authority)    enable_model_authority ;;
     disable-model-authority)   disable_model_authority ;;
@@ -518,12 +574,14 @@ run_selected_mode() { # [mode]
     offline-recycle) assert_not_bluegreen_for_cutover; offline_recycle ;;
     stage)     assert_not_bluegreen_for_cutover; stage ;;
     activate-staged) assert_not_bluegreen_for_cutover; activate_staged ;;
-    rollback)  if commercial_policy_enabled; then commercial_policy_rollback; else rollback; fi ;;
+    rollback)
+      if commercial_policy_enabled; then commercial_policy_rollback; else rollback; fi
+      changelog_after_success rollback ;;
     reclaim-mutation-lease) reclaim_production_mutation_lease ;;
     reclaim-mutation-inflight) reclaim_mutation_lane_inflight ;;
     canary)    if [[ "$DEPLOY_STAGE" == "prewarm" ]]; then prewarm_candidate_slot; else canary; fi ;;
     promote)   promote ;;
-    finalize)  finalize ;;
+    finalize)  finalize; changelog_after_success finalize ;;
     abort)     abort ;;
     recover)   recover ;;
     authorize-emergency) record_emergency_authorization ;;
@@ -826,6 +884,7 @@ case "$MODE" in
       || capture_trusted_release_predecessor "$migrate_predecessor" || exit 1 ;;
 esac
 
+changelog_preflight || { echo "✗ 正式公告未通过本批次核验，未开始切换。" >&2; exit 1; }
 case "$MODE" in
   smoke|baseline-census|model-authority-preflight|model-authority-observation-status|reclaim-mutation-lease|reclaim-mutation-inflight|knowledge-planet-verify)
     run_selected_mode "$MODE" ;;

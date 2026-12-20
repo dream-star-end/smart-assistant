@@ -3,7 +3,11 @@
  * Run: npx tsx --test packages/gateway/src/__tests__/ocTaskCli.test.ts
  */
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { createServer } from 'node:http'
 import { describe, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 
 import {
   TASK_CLI_EXIT,
@@ -141,6 +145,58 @@ describe('planTaskCommand', () => {
       path: '/tickets/OCV5-42',
       extraGets: ['/tickets/OCV5-42/comments'],
     })
+  })
+
+  test('ticket get --with-activity keeps comments and fetches the latest audit rows beyond page one', async (t) => {
+    const comments = { items: [{ body: 'release notes' }] }
+    const ticket = { id: 't1', identifier: 'OCV5-42' }
+    const items = Array.from({ length: 501 }, (_, i) => ({
+      id: String(i),
+      ticketId: ticket.id,
+      createdAt: i,
+      actor: i === 500 ? 'human' : 'agent',
+      action: i === 500 ? 'ticket_approved' : 'field_updated',
+    }))
+    let failure = 0
+    const server = createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://localhost')
+      const path = '/api/board/tickets/OCV5-42'
+      if (req.method === 'GET' && url.pathname === path) return res.end(JSON.stringify({ ticket }))
+      if (req.method === 'GET' && url.pathname === `${path}/comments`) {
+        return res.end(JSON.stringify(comments))
+      }
+      if (req.method !== 'GET' || url.pathname !== `${path}/activity`) {
+        return res.writeHead(404).end()
+      }
+      const offset = Number(url.searchParams.get('offset') ?? 0)
+      const limit = Math.min(Number(url.searchParams.get('limit') ?? 100), 500)
+      if (failure && offset) return res.writeHead(failure).end('{}')
+      res.end(JSON.stringify({ items: items.slice(offset, offset + limit) }))
+    })
+    await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready))
+    t.after(() => { server.close() })
+    const addr = server.address()
+    assert.ok(addr && typeof addr !== 'string')
+    const entry = fileURLToPath(new URL('../ocTaskCli.ts', import.meta.url))
+    const run = () => promisify(execFile)(
+      process.execPath,
+      ['--import', 'tsx', entry, 'ticket', 'get', ticket.identifier, '--with-activity'],
+      {
+        env: {
+          OPENCLAUDE_HOME: '/nonexistent',
+          OPENCLAUDE_GATEWAY_PORT: String(addr.port),
+          OPENCLAUDE_GATEWAY_TOKEN: 'test-only',
+        },
+      },
+    )
+    const result = JSON.parse((await run()).stdout)
+    assert.deepEqual(result.ticket, ticket)
+    assert.deepEqual(result.comments, comments)
+    assert.deepEqual(result.activity, items.slice().reverse())
+    // HTTP failure and malformed HTTP 200 must both reject the partial history.
+    for (failure of [503, 200]) {
+      await assert.rejects(run(), { code: TASK_CLI_EXIT.api })
+    }
   })
 
   test('ticket create never sends identifier / version / id', () => {

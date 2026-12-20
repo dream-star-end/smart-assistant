@@ -372,6 +372,7 @@ capture_trusted_release_predecessor() { # [explicit-release-dir，仅供 hermeti
   }
   IFS=$'\t' read -r kind source short built artifact <<<"$probe"
   CAPTURED_RELEASE_PREDECESSOR="$current"
+  CAPTURED_RELEASE_SOURCE="$source"
   TRUSTED_LEGACY_PREDECESSOR=""; TRUSTED_LEGACY_SOURCE_COMMIT=""; TRUSTED_LEGACY_ARTIFACT_SHA256=""
   case "$kind" in
     strong)
@@ -384,6 +385,7 @@ capture_trusted_release_predecessor() { # [explicit-release-dir，仅供 hermeti
       }
       assert_release_metadata_matches_commit "$current" "$full" || return 1
       TRUSTED_LEGACY_PREDECESSOR="$current"
+      CAPTURED_RELEASE_SOURCE="$full"
       TRUSTED_LEGACY_SOURCE_COMMIT="$full"
       TRUSTED_LEGACY_ARTIFACT_SHA256="$artifact"
       ;;
