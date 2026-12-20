@@ -48,6 +48,43 @@ describe('advisorConfigStore', () => {
     assert.equal(await readFile(file, 'utf8'), '{not-json')
   })
 
+  it('merges concurrent engine patches without freezing inherited mode or invalidating collaboration CAS', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'oc-collab-'))
+    const file = join(dir, 'collaboration-config.json')
+    const a = new AdvisorConfigStore(file)
+    const b = new AdvisorConfigStore(file)
+    await Promise.all([
+      a.patchEngineOptions('web-a', { effort: 'high' }),
+      b.patchEngineOptions('web-a', { serviceTier: 'fast' }),
+      b.putDefault({ mode: 'team', advisorModel: null }, 0),
+    ])
+    const doc = a.read()
+    assert.equal(doc.rev, 1)
+    assert.equal(doc.sessions['web-a'], undefined)
+    assert.equal(resolveSessionCollab(doc, 'web-a').mode, 'team')
+    assert.deepEqual(doc.engineOptionsBySession?.['web-a'], { effort: 'high', serviceTier: 'fast' })
+    await b.patchEngineOptions('web-b', { effort: null })
+    await a.deleteSession('web-a')
+    assert.deepEqual(b.read().engineOptionsBySession, { 'web-b': { effort: null } })
+  })
+
+  it('ignores malformed optional engine data without breaking existing collaboration choices', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'oc-collab-'))
+    const file = join(dir, 'collaboration-config.json')
+    const store = new AdvisorConfigStore(file)
+    const original = await store.putSession('web-a', { mode: 'team', advisorModel: null }, 0)
+    await writeFile(file, JSON.stringify({
+      ...original,
+      engineOptionsBySession: {
+        'web-a': { effort: 'persistent' },
+        'web-b': { serviceTier: 'ultrafast' },
+      },
+    }))
+    const doc = store.read()
+    assert.equal(resolveSessionCollab(doc, 'web-a').mode, 'team')
+    assert.deepEqual(doc.engineOptionsBySession, { 'web-b': { serviceTier: 'ultrafast' } })
+  })
+
   it('putIntent asDefault does not replace an existing session save', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'oc-collab-'))
     const store = new AdvisorConfigStore(join(dir, 'collaboration-config.json'))

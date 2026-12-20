@@ -8,6 +8,7 @@ import type { LockedPublicModel, PublicModel } from '../lib/types'
 import { loadBeforeAll } from '../test/moduleLoad'
 import { ModelSelector, compactMobileModelLabel, modelLabel, preloadModelSelectorPanel, teamEngineLabel } from './ModelSelector'
 import { parseModelDisplayMeta } from './ModelSelectorExtras'
+import { usePersistentTurn } from './composer/persistentTurn'
 import { EFFORT_OPTIONS } from './settings/labels'
 
 loadBeforeAll(preloadModelSelectorPanel)
@@ -36,6 +37,17 @@ describe('ModelSelector 团队模式诚信显示', () => {
     const trigger = screen.getByRole('button', { name: '选择对话模型' })
     expect(trigger.textContent).toContain('GLM-5.2')
     expect(trigger.textContent).not.toContain('圆桌模式')
+  })
+
+  it('所选型号已不在目录时，不把列表首项或同家族型号当成当前选择', async () => {
+    render(<ModelSelector models={MODELS} selectedId="gpt-6-astra-1m" onSelect={() => {}} />)
+    const trigger = screen.getByRole('button', { name: '选择对话模型' })
+    expect(trigger).not.toHaveTextContent('GLM-5.2')
+    expect(trigger).toHaveTextContent('请选择模型')
+    expect(trigger).toBeEnabled()
+    openMenu(trigger)
+    await screen.findAllByRole('menuitem')
+    expect(document.querySelector('.model-picker-row-active')).toBeNull()
   })
 
   it('圆桌态：触发器保持可用并展示当前模型与圆桌微标，允许自由切换模型(OCV5-1053)', async () => {
@@ -380,7 +392,9 @@ describe('ModelSelector Cursor Opus/Fable 上下文档(turn 级 contextTier)', (
         onSelectContextTier={onSelectContextTier}
       />,
     )
-    openMenu(screen.getByRole('button', { name: '选择对话模型' }))
+    const trigger = screen.getByRole('button', { name: '选择对话模型' })
+    expect(trigger).toHaveTextContent('Opus 5 1M')
+    openMenu(trigger)
     await screen.findAllByRole('menuitem')
     const std = document.querySelector('[data-cursor-context="300k"]')
     const long = document.querySelector('[data-cursor-context="1m"]')
@@ -549,6 +563,15 @@ describe('ModelSelector GPT/Kimi 上下文档', () => {
     expect(trigger.textContent).toContain('x11.3')
   })
 
+  it('1M 上下文跟随真实型号显示在胶囊和摘要，不依赖 ID 后缀', async () => {
+    render(<ModelSelector models={MODELS} selectedId="kimi-k3" onSelect={vi.fn()} />)
+    const trigger = screen.getByRole('button', { name: '选择对话模型' })
+    expect(trigger).toHaveTextContent('Kimi K3 1M')
+    openMenu(trigger)
+    expect(await screen.findByTestId('model-picker-extras-summary')).toHaveTextContent('Kimi K3 1M')
+    expect(document.querySelector('[data-context="1m"]')).toHaveAttribute('aria-pressed', 'true')
+  })
+
   it('菜单收成 Kimi K3 一行，1M 开关改写 canonical id', async () => {
     const onSelect = vi.fn()
     render(<ModelSelector models={MODELS} selectedId="k3-256k" onSelect={onSelect} />)
@@ -637,6 +660,37 @@ describe('ModelSelector Astra 400K', () => {
     fireEvent.click(document.querySelector('[data-context="1m"]')!)
     expect(await screen.findByRole('dialog')).toHaveTextContent('1.5 倍')
     expect(onSelect).toHaveBeenCalledTimes(1)
+  })
+
+  it('持续模式标明仅本页下一条，切换型号失效后不再显示开启状态', async () => {
+    function Picker({ id }: { id: string }) {
+      const persistent = usePersistentTurn('session-1', id, true, vi.fn())
+      return persistent.wrap(
+        <ModelSelector models={models} selectedId={id} onSelect={vi.fn()} open />
+      )
+    }
+    const { rerender } = render(<Picker id="gpt-6.3-astra" />)
+    const toggle = await screen.findByRole('button', { name: /持续模式/ })
+    expect(toggle).toHaveTextContent('仅本页下一条')
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    expect(toggle).toHaveTextContent('已开启')
+    rerender(<Picker id="gpt-6.3-astra-400k" />)
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    expect(toggle).toHaveTextContent('已失效 · 清除')
+    fireEvent.click(toggle)
+    expect(toggle).toHaveTextContent('仅本页下一条')
+  })
+
+  it('400K 切换时不可选择已失效的标准或 1M 档位', async () => {
+    const onSelect = vi.fn()
+    render(<ModelSelector models={models.map(m => ({ ...m, degraded: !m.id.endsWith('400k') }))}
+      selectedId="gpt-6.3-astra-400k" onSelect={onSelect} open />)
+    const slider = await screen.findByTestId('model-picker-context-slider')
+    expect(slider.querySelector('[data-context="standard"]')).toBeDisabled()
+    expect(slider.querySelector('[data-context="1m"]')).toBeDisabled()
+    expect(slider.querySelector('[data-context="400k"]')).toBeEnabled()
+    expect(onSelect).not.toHaveBeenCalled()
   })
 
   it('never offers 400K when absent from the authorized catalog', async () => {
@@ -785,8 +839,11 @@ describe('ModelSelector 实时搜索过滤与键盘友好操作(P1 Interact-1)',
     expect(screen.queryByTestId('model-picker-search-empty')).toBeNull()
     expect(screen.getAllByRole('menuitem').some((i) => i.textContent?.includes('Alpha 0'))).toBe(true)
 
-    // 6. 搜索后按 Enter 直接选中第一项（单栏 !hasExtras 自动关闭）
+    // 6. 输入法确认候选不切换模型，确认后单独按 Enter 才选首项。
     fireEvent.change(input, { target: { value: 'Zebra Unique' } })
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+    expect(onSelect).not.toHaveBeenCalled()
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(onSelect).toHaveBeenCalledWith('plain-many-3')
   })
@@ -1789,6 +1846,48 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     expect(screen.getByRole('button', { name: '选择对话模型', hidden: true })).not.toHaveAttribute('data-swarm-active')
     expect(screen.queryByTestId('model-trigger-swarm-badge')).toBeNull()
     expect(screen.getByTestId('model-trigger-collab-badge')).toHaveTextContent('圆桌')
+  })
+
+  it.each([1280, 390])('旧蜂群偏好与模型不兼容时，%i px 面板与实际发送一致，允许明确保存单人', async (width) => {
+    const restore = stubViewport({ width, height: 844 })
+    const onSelectCollabMode = vi.fn()
+    const onCollabAsDefaultChange = vi.fn()
+    const picker = (mode: 'swarm' | 'solo') => (
+      <ModelSelector
+        models={SWARM_MODELS}
+        selectedId="gpt-6.2-astra"
+        onSelect={vi.fn()}
+        collabMode={mode}
+        onSelectCollabMode={onSelectCollabMode}
+        onCollabAsDefaultChange={onCollabAsDefaultChange}
+        swarmSupported={false}
+        open
+      />
+    )
+    try {
+      const { rerender } = render(picker('swarm'))
+      const segment = await screen.findByTestId('model-picker-collab-segments')
+      const solo = segment.querySelector<HTMLButtonElement>('[data-collab-mode="solo"]')!
+      const swarm = segment.querySelector('[data-collab-mode="swarm"]')
+      expect(solo).toHaveAttribute('aria-pressed', 'true')
+      expect(swarm).toBeDisabled()
+      expect(swarm).toHaveAttribute('aria-pressed', 'false')
+      expect(screen.queryByTestId('model-trigger-swarm-badge')).toBeNull()
+      expect(screen.queryByTestId('model-picker-extras-swarm-tag')).toBeNull()
+      expect(screen.queryByTestId('model-picker-sheet-swarm-tag')).toBeNull()
+      expect(screen.queryByTestId('model-picker-swarm-tiering-hint')).toBeNull()
+      expect(screen.getByTestId('model-picker-swarm-unsupported-hint')).toHaveTextContent('按单人发送')
+      expect(screen.getByLabelText('同时设为新对话的默认协作方式')).toBeDisabled()
+      expect(onSelectCollabMode).not.toHaveBeenCalled()
+      expect(onCollabAsDefaultChange).not.toHaveBeenCalled()
+      fireEvent.click(solo)
+      expect(onSelectCollabMode).toHaveBeenCalledWith('solo')
+      rerender(picker('solo'))
+      expect(screen.queryByTestId('model-picker-swarm-unsupported-hint')).toBeNull()
+      expect(screen.getByLabelText('同时设为新对话的默认协作方式')).toBeEnabled()
+    } finally {
+      restore()
+    }
   })
 
   it('OCV5-1053: 统一四态协作方式（单人/顾问/圆桌/蜂群）、顾问型号内联选择与默认复选框、短屏 Tab 完整承载', async () => {

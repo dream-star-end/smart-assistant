@@ -1,4 +1,3 @@
-import { normalizeServiceTierForModel, type ServiceTier } from "@openclaude/protocol/serviceTiers";
 import {
   type Dispatch,
   type SetStateAction,
@@ -385,8 +384,6 @@ export function useDesktopExecutionEnv(
 export interface DesktopModelAutoAdaptInput {
   executionEnv: ExecutionEnv;
   models: readonly PublicModel[];
-  serviceTier: ServiceTier | null;
-  setServiceTier?: (tier: ServiceTier | null) => void;
   setModelId: Dispatch<SetStateAction<string | undefined>>;
   toast: ToastFn;
 }
@@ -398,8 +395,6 @@ export interface DesktopModelAutoAdaptInput {
 export function useDesktopModelAutoAdapt({
   executionEnv,
   models,
-  serviceTier,
-  setServiceTier,
   setModelId,
   toast,
 }: DesktopModelAutoAdaptInput) {
@@ -409,10 +404,6 @@ export function useDesktopModelAutoAdapt({
     (fallback: PublicModel, sid: string | undefined) => {
       const adaptKey = `${sid ?? "__draft__"}:${fallback.id}`;
       setModelId(fallback.id);
-      if (setServiceTier) {
-        const nextTier = normalizeServiceTierForModel(fallback.id, serviceTier);
-        setServiceTier(nextTier);
-      }
       if (lastAdaptTargetRef.current === adaptKey) return;
       lastAdaptTargetRef.current = adaptKey;
       const displayName =
@@ -422,9 +413,7 @@ export function useDesktopModelAutoAdapt({
       toast(`已切换至本机执行环境，模型已自动适配为「${displayName}」`, "info");
     },
     [
-      serviceTier,
       setModelId,
-      setServiceTier,
       toast,
     ],
   );

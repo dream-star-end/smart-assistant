@@ -24,6 +24,7 @@ import {
 import { readFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename, join, resolve } from 'node:path'
+import { isRecord } from '@openclaude/kernel'
 import {
   isCollaborationMode,
   shouldServeInline,
@@ -42,7 +43,7 @@ import {
   listProvenAdvisorModels,
   openAdvisorEngines,
 } from './advisorMode.js'
-import { CollaborationConfigError, resolveSessionCollab } from './advisorConfigStore.js'
+import { CollaborationConfigError, resolveSessionCollab, resolveSessionEngineOptions } from './advisorConfigStore.js'
 import {
   handleMediaGetFailLocation,
   mediaCacheControlForFilename,
@@ -1201,6 +1202,7 @@ export async function handleCollaborationConfig(
       const listed = await catalogOptions()
       return this.sendJson(res, 200, {
         rev: doc.rev,
+        ...(sessionId ? { engineOptions: resolveSessionEngineOptions(doc, sessionId) } : {}),
         defaultMode: doc.defaultMode,
         defaultAdvisorModel: doc.defaultAdvisorModel
           ? advisorCanonicalModelId(doc.defaultAdvisorModel)
@@ -1230,20 +1232,17 @@ export async function handleCollaborationConfig(
   }
   if (req.method !== 'PUT') return this.sendError(res, 405, 'method not allowed')
   const body = await this.readBody(req)
-  let parsed: {
-    sessionId?: unknown
-    mode?: unknown
-    advisorModel?: unknown
-    expectedRev?: unknown
-    asDefault?: unknown
-  }
+  let parsed: unknown
   try {
-    parsed = JSON.parse(body) as typeof parsed
+    parsed = JSON.parse(body)
   } catch {
     return this.sendError(res, 400, 'invalid JSON')
   }
-  if (!isCollaborationMode(parsed.mode)) {
-    return this.sendError(res, 400, 'mode must be solo|advisor|team|swarm')
+  if (!isRecord(parsed)) return this.sendError(res, 400, 'invalid collaboration config')
+  const sessionId = typeof parsed.sessionId === 'string' ? parsed.sessionId : undefined
+  const optionsOnly = Object.hasOwn(parsed, 'engineOptions')
+  if (optionsOnly && (!sessionId || Object.keys(parsed).length !== 2)) {
+    return this.sendError(res, 400, 'engineOptions must be sent with only sessionId')
   }
   if (
     parsed.mode === 'advisor' &&
@@ -1255,7 +1254,6 @@ export async function handleCollaborationConfig(
     parsed.mode === 'advisor' && typeof parsed.advisorModel === 'string'
       ? parsed.advisorModel.trim()
       : null
-  const sessionId = typeof parsed.sessionId === 'string' ? parsed.sessionId : undefined
   let parentEngine: string | undefined
   if (sessionId) {
     const parent = await this._parentEngineForCollabSession({ sessionId, userId, req, url })
@@ -1292,6 +1290,13 @@ export async function handleCollaborationConfig(
       ? parsed.expectedRev
       : undefined
   try {
+    if (optionsOnly && sessionId) {
+      const engineOptions = await store.patchEngineOptions(sessionId, parsed.engineOptions)
+      return this.sendJson(res, 200, { engineOptions })
+    }
+    if (!isCollaborationMode(parsed.mode)) {
+      return this.sendError(res, 400, 'mode must be solo|advisor|team|swarm')
+    }
     const next = await store.putIntent({
       sessionId,
       asDefault: parsed.asDefault === true,

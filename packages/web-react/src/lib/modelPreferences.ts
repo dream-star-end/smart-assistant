@@ -1,11 +1,18 @@
 import { DEFAULT_CODEX_ENGINE_MODEL } from "@openclaude/protocol/engineModels";
-import { ASSISTANT_PRIMARY_MODEL_PREFERENCE, isCodexLocalUltraModel } from "@openclaude/protocol/browser";
+import { ASSISTANT_PRIMARY_MODEL_PREFERENCE, isAssistantPrimarySessionId, isCodexLocalUltraModel } from "@openclaude/protocol/browser";
 import type { PublicModel } from "./types";
 
 export type PreferenceEffort = "low" | "medium" | "high" | "xhigh" | "max";
 
 // The extra chat effort is not an account preference or a preheat parameter.
 export type SessionEffort = PreferenceEffort | "ultra";
+/** Only explicit, session-scoped fields cross devices. null clears an override, absence makes no change. */
+export type SessionEngineOptions = {
+  effort?: SessionEffort | null;
+  contextTier?: import("@openclaude/protocol/browser").CursorContextTier;
+  serviceTier?: import("@openclaude/protocol/browser").ServiceTier | null;
+  swarmAllowCrossFamily?: boolean;
+};
 export type UltraContext = { enabled: boolean; mode: string; serviceTier?: string | null };
 
 export function sessionEffortsFor(model?: PublicModel, ultra?: UltraContext): SessionEffort[] {
@@ -155,6 +162,7 @@ export function resolveAssistantPrimaryModel(
 }
 
 export type SessionModelHistoryEntry = {
+  id?: string;
   modelId?: string;
   messageCount?: number;
   lastAt?: number;
@@ -170,37 +178,25 @@ function sessionActivityAt(entry: SessionModelHistoryEntry): number {
   return 0;
 }
 
-/**
- * 新会话默认模型解析（U3）:
- * 默认取服务端/持久化会话列表中用户最近一次实际使用（messageCount > 0）的会话模型；
- * 若用户在本次会话期内显式修改过设置「默认模型」且时刻新于最近使用会话，则采用该显式默认；
- * 若最近使用模型已下架/不可见/降级或无历史会话，安全回落 initialModelFromPreferences。
- */
+/** 明确设置的账号默认跨端优先。未设置时才跟随最近使用，不让个人助理的固定路由接管普通对话。 */
 export function resolveNewSessionModel(
   models: PublicModel[],
   prefs: PrefsView,
   sessions: readonly SessionModelHistoryEntry[] = [],
 ): string | undefined {
+  const preferred = prefs.default_model && models.find(
+    (model) => model.id === prefs.default_model && model.degraded !== true,
+  );
+  if (preferred) return preferred.id;
   let latestSession: SessionModelHistoryEntry | undefined;
   let latestAt = -1;
   for (const session of sessions) {
-    if ((session.messageCount ?? 0) <= 0) continue;
+    if ((session.messageCount ?? 0) <= 0 || isAssistantPrimarySessionId(session.id)) continue;
     const at = sessionActivityAt(session);
     if (latestSession === undefined || at > latestAt) {
       latestSession = session;
       latestAt = at;
     }
-  }
-  if (
-    prefs.default_model &&
-    typeof prefs.default_model_updated_at === "number" &&
-    Number.isFinite(prefs.default_model_updated_at) &&
-    prefs.default_model_updated_at > latestAt
-  ) {
-    const explicitPreferred = models.find(
-      (m) => m.id === prefs.default_model && m.degraded !== true,
-    );
-    if (explicitPreferred?.id) return explicitPreferred.id;
   }
   const latestHealthy = latestSession?.modelId
     ? models.find((m) => m.id === latestSession.modelId && m.degraded !== true)

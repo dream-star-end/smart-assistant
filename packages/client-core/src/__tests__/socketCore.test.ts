@@ -148,6 +148,88 @@ function snapshot(active: string, status: 'accepted' | 'terminal'): SessionSnaps
   }
 }
 
+describe('OCV5-1478: session selection is not a per-turn routing snapshot', () => {
+  const sid = 'webmodel001'
+
+  it('never publishes a restored choice or desktop projection on the first send from another device', async t => {
+    const { socket } = createHarness('desktop')
+    t.after(() => socket.stop())
+    const writes: string[] = []
+    socket.deps.ensureServerSession = async () => true
+    socket.deps.persistSessionModel = (_, model) => { writes.push(model) }
+    socket.loadStored({
+      id: sid, agentId: 'main', title: 'Older tab', createdAt: 1, lastAt: 2,
+      _selectedModelId: 'gpt-6-luna',
+      messages: [{ id: 'first', role: 'user', text: 'earlier', ts: 2, status: 'sent' }],
+    })
+    const model = 'gpt-6-luna-remote'
+    assert.equal(await socket.sendMessage({ sessId: sid, agentId: 'main', model, text: 'next' }), true)
+    assert.equal(await socket.ensureServerSession(sid, 'main'), true)
+    const stored = socket.toStored(sid)!
+    assert.equal(stored._lastRouting?.model, model)
+    assert.equal(stored.messages.at(-1)?._routing?.model, model)
+    assert.equal(stored._selectedModelId, 'gpt-6-luna')
+    assert.deepEqual(writes, [])
+  })
+
+  it('converges a real draft after promotion and an explicit switch during PUT, never after reload', async t => {
+    const { socket } = createHarness('web')
+    const other = createHarness('mobile').socket
+    t.after(() => { socket.stop(); other.stop() })
+    let draft = sid
+    const writes: string[] = []
+    socket.deps.isLocalDraft = id => id === draft
+    socket.deps.persistSessionModel = other.deps.persistSessionModel = (_, model) => { writes.push(model) }
+    other.deps.ensureServerSession = () => true
+    let finish!: () => void
+    socket.deps.ensureServerSession = (_, _agent, _title, submitted) => {
+      assert.equal(submitted, 'A')
+      return new Promise<'created'>(resolve => { finish = () => resolve('created') })
+    }
+    socket.ensureSession(sid, 'main')
+    socket.setSessionModel(sid, 'A')
+    draft = 'another-draft'
+    const pending = socket.ensureServerSession(sid, 'main')
+    await Promise.resolve()
+    socket.setSessionModel(sid, 'B')
+    const snapshot = socket.toStored(sid)!
+    assert.ok(!('_pendingDraftModelId' in snapshot))
+    other.loadStored(snapshot)
+    assert.equal(await other.ensureServerSession(sid, 'main'), true)
+    assert.deepEqual(writes, [])
+    finish()
+    assert.equal(await pending, true)
+    assert.equal(await socket.ensureServerSession(sid, 'main'), true)
+    assert.deepEqual(writes, ['B'])
+  })
+
+  it('a late PUT for a removed session cannot finalize a replacement with the same id', async t => {
+    const { socket } = createHarness()
+    t.after(() => socket.stop())
+    const finishes: Array<(ok: boolean) => void> = []
+    const writes: string[] = []
+    socket.deps.isLocalDraft = id => id === sid
+    socket.deps.ensureServerSession = () => new Promise<boolean>(resolve => finishes.push(resolve))
+    socket.deps.persistSessionModel = (_, model) => { writes.push(model) }
+    socket.ensureSession(sid, 'main')
+    socket.setSessionModel(sid, 'A')
+    const old = socket.ensureServerSession(sid, 'main')
+    await Promise.resolve()
+    socket.removeSession(sid)
+    socket.ensureSession(sid, 'main')
+    socket.setSessionModel(sid, 'B')
+    const replacement = socket.ensureServerSession(sid, 'main')
+    await Promise.resolve()
+    finishes[0]!(true)
+    assert.equal(await old, false)
+    assert.equal(socket.ensureServerSession(sid, 'main'), replacement)
+    assert.deepEqual(writes, [])
+    finishes[1]!(true)
+    assert.equal(await replacement, true)
+    assert.deepEqual(writes, ['B'])
+  })
+})
+
 describe('OCV5-1367: waiting prompts survive transport and page replacement', () => {
   const id = 'queue'
   const request = { sessId: id, agentId: 'main', text: 'behind', displayText: 'preview', effortLevel: 'high' as const }

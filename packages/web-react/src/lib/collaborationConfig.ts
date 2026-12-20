@@ -28,6 +28,7 @@ export type CollaborationSession = {
 };
 
 export type CollaborationConfigDoc = {
+  engineOptions?: import("./modelPreferences").SessionEngineOptions;
   rev: number;
   defaultMode: CollabMode;
   defaultAdvisorModel: string | null;

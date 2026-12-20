@@ -128,7 +128,7 @@ describe("model preferences", () => {
     expect(extractAutoDreamFeature({ prefs: {} })).toBeNull();
   });
 
-  test("新会话默认模型(U3):优先取最近一次实际使用会话的持久化模型", () => {
+  test("新会话只在未设置默认时跟随最近的普通会话", () => {
     const models: PublicModel[] = [
       { id: "deepseek-v4-flash", display_name: "DeepSeek V4 Flash" },
       { id: "gpt-5.6-sol", display_name: "GPT-5.6-Sol" },
@@ -141,13 +141,17 @@ describe("model preferences", () => {
       { modelId: "deepseek-v4-flash", messageCount: 5, lastAt: 1_000 },
     ];
     expect(resolveNewSessionModel(models, {}, sessions)).toBe("gpt-5.6-sol");
-    // 静态历史 default_model 不压过最近实际使用模型
+    // 换端没有页面时间戳，账号默认依然生效。
+    expect(resolveNewSessionModel(models, {}, [
+      { id: "web-assistant-abc123", modelId: "glm-5.2", messageCount: 1, lastAt: 4_000 },
+      ...sessions,
+    ])).toBe("gpt-5.6-sol");
     expect(
       resolveNewSessionModel(models, { default_model: "deepseek-v4-flash" }, sessions),
-    ).toBe("gpt-5.6-sol");
+    ).toBe("deepseek-v4-flash");
   });
 
-  test("新会话默认模型(U3):设置中显式新改 default_model 优先,后续新发会话再次按最新实际使用接管", () => {
+  test("其他会话用过不同模型也不改写新会话默认", () => {
     const models: PublicModel[] = [
       { id: "deepseek-v4-flash", display_name: "DeepSeek V4 Flash" },
       { id: "gpt-5.6-sol", display_name: "GPT-5.6-Sol" },
@@ -167,7 +171,7 @@ describe("model preferences", () => {
         { default_model: "glm-5.2", default_model_updated_at: 2_500 },
         [{ modelId: "gpt-5.6-sol", messageCount: 2, lastAt: 3_000 }],
       ),
-    ).toBe("gpt-5.6-sol");
+    ).toBe("glm-5.2");
   });
 
   test("新会话默认模型(U3):最近使用模型已下架或降级时安全回落默认,不翻出更早的旧会话模型", () => {

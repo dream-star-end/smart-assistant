@@ -249,7 +249,7 @@ export function PreferencesTab({
       : ''
   const effortDisabled = models.length > 0 && effortOptions.length === 0
   const modelOptions = [
-    { value: '', label: '跟随专家默认' },
+    { value: '', label: '跟随最近使用' },
     ...(prefs.default_model && !models.some((m) => m.id === prefs.default_model)
       ? [{ value: prefs.default_model, label: prefs.default_model }]
       : []),
@@ -334,6 +334,7 @@ export function PreferencesTab({
                 options={modelOptions}
               />
             </label>
+            <p className="mt-1.5 text-caption text-muted">用于新对话。已有对话保留各自选择。</p>
             {Boolean(prefs.default_model && isForcedUnattendedModel(effortModel, prefs.default_model)) && (
               <p data-testid="settings-forced-unattended-hint" className="mt-1.5 text-caption text-muted">
                 {FORCED_UNATTENDED_SETTINGS_HINT}

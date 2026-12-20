@@ -1,3 +1,4 @@
+import type { SessionEngineOptions } from "./modelPreferences";
 export interface WorkspaceDraftHint {
   viewId: string;
   revision: number;
@@ -777,8 +778,21 @@ export const api = {
       ),
     ),
 
+  putSessionEngineOptions: (a: AuthSession, sessionId: string, engineOptions: SessionEngineOptions) =>
+    jsonOrThrow<{ engineOptions: SessionEngineOptions }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard("/api/collaboration-config", {
+          method: "PUT",
+          credentials: "include",
+          headers: bearerHeaders(t, true),
+          body: JSON.stringify({ sessionId, engineOptions }),
+        }),
+      ),
+    ),
+
   getCollaborationConfig: (a: AuthSession, sessionId?: string, opts?: { signal?: AbortSignal }) =>
     jsonOrThrow<{
+      engineOptions?: SessionEngineOptions;
       rev: number;
       defaultMode: "solo" | "advisor" | "team" | "swarm";
       defaultAdvisorModel: string | null;

@@ -28,6 +28,7 @@ import {
   cursorFamilyHasStandard,
   cursorPickerDef,
   grokBuildFastSelected,
+  isModelDegraded,
   modelCostLabel,
 } from '../lib/cursorModelPicker'
 import { EFFORT_OPTIONS, SESSION_EFFORT_OPTIONS } from '../lib/effortOptions'
@@ -433,6 +434,7 @@ export function ModelSelectorExtras({
       : []
 
   const contextValue = selectedContext ? contextPickerTier(selectedContext, selectedId) : 'standard'
+  const availableContextMembers = contextMembers.filter((m) => !isModelDegraded(m))
   const middle = selectedContext && 'middleId' in selectedContext
     ? contextMembers.find((m) => m.id === selectedContext.middleId)
     : undefined
@@ -443,7 +445,7 @@ export function ModelSelectorExtras({
             value: 'standard',
             label: '标准',
             summaryLabel: '标准',
-            disabled: !contextFamilyHasStandard(contextMembers, selectedContext),
+            disabled: !contextFamilyHasStandard(availableContextMembers, selectedContext),
             dataAttrs: { 'data-context': 'standard' },
           },
           ...(middle ? [{
@@ -452,7 +454,7 @@ export function ModelSelectorExtras({
             summaryLabel: '400K',
             subLabel: '标准价',
             title: '400K（与标准档单价相同，更长的上下文可能消耗更多额度）',
-            disabled: middle.degraded === true,
+            disabled: isModelDegraded(middle),
             dataAttrs: { 'data-context': '400k' },
           }] : []),
           {
@@ -462,7 +464,7 @@ export function ModelSelectorExtras({
             subLabel: '1.5×',
             srNote: '1.5 倍基础单价',
             title: '1M（1.5 倍基础单价）',
-            disabled: !contextFamilyHasLong(contextMembers, selectedContext),
+            disabled: !contextFamilyHasLong(availableContextMembers, selectedContext),
             dataAttrs: { 'data-context': '1m' },
           },
         ]
@@ -579,7 +581,7 @@ export function ModelSelectorExtras({
       <div
         className={cn(
           layout === 'column'
-            ? 'min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-3.5'
+            ? 'min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3'
             : compact
               ? 'space-y-3'
               : 'space-y-4',
@@ -840,7 +842,10 @@ function CollaborationExtrasSection({
   onSelectSwarmMode?: (enabled: boolean) => void
 }) {
   if (showCollabMode && onSelectCollabMode) {
-    const mode: CollabMode = collabMode ?? (swarmMode ? 'swarm' : 'solo')
+    // ModelSelector passes the saved choice and the capability-checked swarm flag separately.
+    // Mirror sendCollabFields without rewriting a preference just because the panel opened.
+    const swarmFallbackToSolo = collabMode === 'swarm' && !swarmMode
+    const mode: CollabMode = swarmFallbackToSolo ? 'solo' : collabMode ?? 'solo'
     const visibleAdvisorModels = filterAllowedAdvisorModels(advisorModels)
     const advisorBlocked = !advisorParentCapabilityAllowed({
       parentEngine,
@@ -862,7 +867,7 @@ function CollaborationExtrasSection({
       )
     const showInlineAdvisorDisabled =
       advisorDisabled && !(mode === 'advisor' && !advisorBlocked && visibleAdvisorModels.length === 0)
-    const showInlineSwarmDisabled = swarmDisabled && mode !== 'swarm'
+    const showInlineSwarmDisabled = swarmDisabled && !swarmFallbackToSolo
 
     return (
       <div data-testid="model-picker-collab-section" className="flex flex-col gap-2.5">
@@ -932,6 +937,16 @@ function CollaborationExtrasSection({
           </button>
         </fieldset>
 
+        {swarmFallbackToSolo && (
+          <p
+            role="status"
+            data-testid="model-picker-swarm-unsupported-hint"
+            className="px-1 text-caption leading-snug text-muted"
+          >
+            当前模型不支持蜂群，暂按单人发送。点「单人」可保存此选择。
+          </p>
+        )}
+
         {showInlineAdvisorDisabled && (
           <p
             data-testid="model-picker-advisor-disabled-hint"
@@ -950,7 +965,7 @@ function CollaborationExtrasSection({
           </p>
         )}
 
-        {mode === 'solo' && !compact && (
+        {mode === 'solo' && !compact && !swarmFallbackToSolo && (
           <p className="px-1 text-caption leading-snug text-muted">
             主模型独立完成。
           </p>
@@ -973,17 +988,7 @@ function CollaborationExtrasSection({
           />
         )}
 
-        {mode === 'swarm' &&
-          (swarmSupported ? (
-            <SwarmOptions />
-          ) : (
-            <p
-              data-testid="model-picker-swarm-unsupported-hint"
-              className="px-1 text-caption leading-relaxed text-warning"
-            >
-              {SWARM_UNSUPPORTED_REASON}；当前发送将按单人模式处理。
-            </p>
-          ))}
+        {mode === 'swarm' && <SwarmOptions />}
 
         {swarmRunning && (
           <p
@@ -998,6 +1003,7 @@ function CollaborationExtrasSection({
           <div className="px-1 pt-0.5">
             <Checkbox
               checked={!!collabAsDefault}
+              disabled={swarmFallbackToSolo && !collabAsDefault}
               onChange={(e) => onCollabAsDefaultChange(e.target.checked)}
               data-product-control
               label="同时设为新对话的默认协作方式"

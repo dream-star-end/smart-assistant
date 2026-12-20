@@ -292,4 +292,6 @@ export type PutSessionInput = {
 };
 
 /** PUT /api/sessions/:id 成功响应。 */
-export type PutSessionResult = { ok: true; applied: boolean; updatedAt: number };
+export type PutSessionResult =
+  | { ok: true; applied: true; updatedAt: number }
+  | { ok: true; applied: false; existed: true };
