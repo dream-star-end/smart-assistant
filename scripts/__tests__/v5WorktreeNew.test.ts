@@ -25,7 +25,7 @@ const runner = path.join(root, 'scripts/v5-worktree-new.sh')
 
 test('isolated worktree prechecks: admission, coalescing, guest and preemption', t => {
   if (process.platform !== 'linux') return t.skip('Linux host admission')
-  for (const part of ['client', 'peer', 'guard']) {
+  for (const part of ['client', 'peer', 'guard', 'runtime']) {
     execFileSync('python3', ['-I', '-B', path.join(root, 'scripts/lib/v5_pool_' + part + '_checks.py')], {
       cwd: root, timeout: 60000,
     })
