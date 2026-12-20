@@ -1,8 +1,8 @@
 [Unit]
-Description=Run OpenClaude v5 merged worktree garbage collector every 6 hours
+Description=Run OpenClaude v5 merged worktree garbage collector hourly under pressure, otherwise every 6 hours
 
 [Timer]
-OnCalendar=*-*-* 00/6:15:00
+OnCalendar=*-*-* *:15:00
 Persistent=true
 Unit=openclaude-v5-worktree-gc.service
 

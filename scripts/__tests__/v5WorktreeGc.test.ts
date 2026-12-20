@@ -58,6 +58,11 @@ function setOldTimes(wtPath: string, epoch: number) {
   const gitdir = git(wtPath, ['rev-parse', '--absolute-git-dir'])
   const idx = path.join(gitdir, 'index')
   if (existsSync(idx)) utimesSync(idx, epoch, epoch)
+  // Model real old events, not merely an old log inode.
+  const log = path.join(gitdir, 'logs/HEAD')
+  if (existsSync(log)) {
+    writeFileSync(log, readFileSync(log, 'utf8').replace(/> \d+ ([+-]\d{4})/g, `> ${epoch} $1`))
+  }
 }
 
 function makeSandbox() {
@@ -717,4 +722,70 @@ test('gc-merged-worktrees.sh ignores regular .egress-hash/.remote-relay-hash sta
   } finally {
     sb.cleanup()
   }
+})
+
+test('merged GC uses HEAD events, protects ignored data, open files, inbound links and reviewed identity', () => {
+  const sb = makeSandbox()
+  const gc = path.join(root, 'scripts/gc-merged-worktrees.sh')
+  const run = (...args: string[]) => {
+    const r = spawnSync('bash', [gc, '--repo', sb.mainRepo, '--min-age-hours', '6', ...args], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, OC_GC_DISABLE_GH: '1' },
+    })
+    assert.equal(r.status, 0, r.stderr + r.stdout)
+    return r.stdout
+  }
+  try {
+    writeFileSync(path.join(sb.mainRepo, '.gitignore'), '.env\nnode_modules/\n')
+    git(sb.mainRepo, ['add', '.gitignore'])
+    git(sb.mainRepo, ['commit', '-m', 'test ignore'])
+    git(sb.mainRepo, ['push', 'origin', 'feat/v5-aurora-rewrite'])
+    const add = (name: string, setup?: (wt: string) => void) => {
+      const wt = path.join(sb.base, 'wt-' + name)
+      git(sb.mainRepo, ['worktree', 'add', '-b', 'feat/' + name, wt])
+      setup?.(wt)
+      const old = Math.floor(Date.now() / 1000) - 48 * 3600
+      setOldTimes(wt, old)
+      const gd = git(wt, ['rev-parse', '--absolute-git-dir'])
+      utimesSync(path.join(gd, 'HEAD'), old, old)
+      // Rewriting the reflog during Git maintenance must not renew the TTL.
+      utimesSync(path.join(gd, 'logs/HEAD'), new Date(), new Date())
+      return wt
+    }
+    const ok = add('maintenance')
+    const env = add('private', wt => writeFileSync(path.join(wt, '.env'), 'private'))
+    const keep = add('donor')
+    symlinkSync(keep, path.join(sb.mainRepo, 'node_modules'))
+    const locked = add('locked')
+    git(sb.mainRepo, ['worktree', 'lock', locked])
+    const badLease = add('malformed', wt => writeFileSync(path.join(wt, '.oc-wt-lease.json'), '{'))
+    const recent = add('event')
+    const event = path.join(git(recent, ['rev-parse', '--absolute-git-dir']), 'logs/HEAD')
+    writeFileSync(event, readFileSync(event, 'utf8').replace(/> \d+ /g, `> ${Math.floor(Date.now() / 1000)} `))
+    const bad = add('badlog')
+    writeFileSync(path.join(git(bad, ['rev-parse', '--absolute-git-dir']), 'logs/HEAD'), 'invalid\n')
+    const unreviewed = add('unreviewed')
+    const dry = run('--dry-run')
+    assert.match(dry, /\[SKIP:recent\].*wt-event/)
+    assert.match(dry, /\[SKIP:reflog\].*wt-badlog/)
+    assert.match(dry, /\[SKIP:referenced\].*wt-donor/)
+    assert.match(dry, /\[SKIP:ignored\].*wt-private/)
+    const token = dry.match(/review=(wt-maintenance:\S+)/)?.[1]
+    assert.ok(token)
+    run('--apply', '--reviewed', token + '0')
+    assert.ok(existsSync(ok))
+    run('--apply', '--reviewed', token)
+    assert.ok(!existsSync(ok))
+    for (const w of [env, keep, locked, badLease, recent, bad, unreviewed]) assert.ok(existsSync(w))
+    assert.equal(readFileSync(path.join(env, '.env'), 'utf8'), 'private')
+  } finally {
+    sb.cleanup()
+  }
+})
+
+test('personal disk pressure, ticket, process, cache and release guards', () => {
+  const tests = path.join(root, 'scripts/__tests__/test_merged_worktree_gc.py')
+  const res = spawnSync('python3', ['-IB', tests], { encoding: 'utf8', cwd: root })
+  assert.equal(res.status, 0, res.stderr + res.stdout)
 })

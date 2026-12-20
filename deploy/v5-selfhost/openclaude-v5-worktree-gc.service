@@ -5,7 +5,9 @@ After=network.target
 [Service]
 Type=oneshot
 User=root
+WorkingDirectory=/opt/openclaude/openclaude-v5-selfhost
 Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-ExecStart=/usr/bin/env bash /opt/openclaude/openclaude-v5-selfhost/scripts/gc-merged-worktrees.sh --apply
+ExecStart=/usr/bin/env bash /opt/openclaude/openclaude-v5-selfhost/scripts/gc-merged-worktrees.sh --apply --scheduled
+SuccessExitStatus=75
 Nice=15
 IOSchedulingClass=idle

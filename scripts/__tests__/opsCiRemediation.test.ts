@@ -26,14 +26,14 @@ afterEach(() => {
 })
 
 describe('P0-3B worktree lease, GC, systemd templates, and swap breaker', () => {
-  test('systemd templates for worktree-gc (6h) and disk-gc (daily) exist with expected schedules', () => {
+  test('systemd templates for worktree-gc (hourly pressure probe) and disk-gc (daily) exist with expected schedules', () => {
     const wtSvc = readFileSync(path.join(ROOT, 'deploy/v5-selfhost/openclaude-v5-worktree-gc.service'), 'utf8')
     const wtTimer = readFileSync(path.join(ROOT, 'deploy/v5-selfhost/openclaude-v5-worktree-gc.timer'), 'utf8')
     const diskSvc = readFileSync(path.join(ROOT, 'deploy/v5-selfhost/openclaude-v5-disk-gc.service'), 'utf8')
     const diskTimer = readFileSync(path.join(ROOT, 'deploy/v5-selfhost/openclaude-v5-disk-gc.timer'), 'utf8')
 
-    assert.match(wtSvc, /gc-merged-worktrees\.sh --apply/)
-    assert.match(wtTimer, /OnCalendar=\*-\*-\* 00\/6:15:00/)
+    assert.match(wtSvc, /gc-merged-worktrees\.sh --apply --scheduled/)
+    assert.match(wtTimer, /OnCalendar=\*-\*-\* \*:15:00/)
     assert.match(diskSvc, /v5-host-disk-gc\.sh --apply/)
     assert.match(diskSvc, /SuccessExitStatus=75/)
     assert.match(diskTimer, /OnCalendar=\*-\*-\* 03:45:00/)
@@ -82,6 +82,9 @@ describe('P0-3B worktree lease, GC, systemd templates, and swap breaker', () => 
       }).trim()
       for (const f of ['HEAD', 'index', 'logs/HEAD']) {
         const p = path.join(gitDir, f)
+        if (f === 'logs/HEAD') {
+          writeFileSync(p, readFileSync(p, 'utf8').replace(/> \d+ ([+-]\d{4})/g, `> ${oldEpoch} $1`))
+        }
         if (existsSync(p)) utimesSync(p, oldEpoch, oldEpoch)
       }
     }
