@@ -1,70 +1,42 @@
-/**
- * 本会话的思考档位与 Cursor 上下文档位(per-session 记忆,切会话时回读)。
- * 从 App() 原样搬出(OCV5-376 P3):两组「状态 + 写入回调 + 切会话回读」;App 原位调用,
- * effect 顺序不变。语义见 lib/sessionEffort、lib/sessionContextTier。
- */
-import { useCallback, useEffect, useState } from "react";
 import type { CursorContextTier, ServiceTier } from "@openclaude/protocol/browser";
+import { useCallback, useEffect, useState } from "react";
+import type { SessionEffort } from "../lib/modelPreferences";
 import { readContextTierForSession, writeContextTier } from "../lib/sessionContextTier";
 import { readSessionEffort, writeSessionEffort } from "../lib/sessionEffort";
 import { readSessionServiceTier, writeSessionServiceTier } from "../lib/sessionServiceTier";
-import type { SessionEffort } from "../lib/modelPreferences";
 
-export function useSessionEngineOptions(activeId: string | undefined): {
-  sessionEffort: SessionEffort | null | undefined;
-  setSessionEffort: (value: SessionEffort | null) => void;
-  contextTier: CursorContextTier;
-  setContextTier: (tier: CursorContextTier) => void;
-  serviceTier: ServiceTier | null;
-  setServiceTier: (tier: ServiceTier | null) => void;
-} {
-  // 思考档位的会话级记忆(语义见 lib/sessionEffort):undefined = 未选择(继承
-  // preferences.default_effort);null = 显式跟随模型默认;档位 = 显式选择。
-  // 与 teamMode 同款 per-session 键;首条消息创建会话后同样落地当前 intent。
-  const [sessionEffort, setSessionEffortState] = useState<SessionEffort | null | undefined>(() =>
-    readSessionEffort(activeId),
-  );
-  const setSessionEffort = useCallback(
-    (value: SessionEffort | null) => {
-      setSessionEffortState(value);
-      writeSessionEffort(activeId, value);
-    },
-    [activeId],
-  );
+function readCached(id: string | undefined, userId?: string) {
+  // Authenticated sessions are server-authoritative. Do not reuse an unscoped
+  // localStorage row from another account before the session GET hydrates it.
+  if (userId) return { id, userId, sessionEffort: undefined, contextTier: readContextTierForSession(undefined), serviceTier: null };
+  return {
+    id, userId, sessionEffort: readSessionEffort(id),
+    contextTier: readContextTierForSession(id), serviceTier: readSessionServiceTier(id),
+  };
+}
+
+/** 本地镜像和草稿。同步入口与用户操作分开，水合不能触发远端回写。 */
+export function useSessionEngineOptions(activeId: string | undefined, userId?: string) {
+  const [cached, setCached] = useState(() => readCached(activeId, userId));
+  // Never expose another account/session's local mirror while navigation settles.
+  const current = cached.id === activeId && cached.userId === userId ? cached : readCached(activeId, userId);
   useEffect(() => {
-    setSessionEffortState(readSessionEffort(activeId));
-  }, [activeId]);
+    setCached(readCached(activeId, userId));
+  }, [activeId, userId]);
 
-  // Cursor Opus/Fable 上下文档位(300k 默认 / 1M;语义见 lib/sessionContextTier)。
-  // per-session 键优先,缺失继承全局最近选择,再缺失回产品默认 300k。
-  const [contextTier, setContextTierState] = useState<CursorContextTier>(() =>
-    readContextTierForSession(activeId),
-  );
-  const setContextTier = useCallback(
-    (tier: CursorContextTier) => {
-      setContextTierState(tier);
-      writeContextTier(activeId, tier);
-    },
-    [activeId],
-  );
-  useEffect(() => {
-    setContextTierState(readContextTierForSession(activeId));
-  }, [activeId]);
+  const setSessionEffort = useCallback((sessionEffort: SessionEffort | null) => {
+    setCached((prev) => prev.id === activeId && prev.userId === userId ? { ...prev, sessionEffort } : prev);
+    writeSessionEffort(activeId, sessionEffort);
+  }, [activeId, userId]);
+  const setContextTier = useCallback((contextTier: CursorContextTier) => {
+    setCached((prev) => prev.id === activeId && prev.userId === userId ? { ...prev, contextTier } : prev);
+    writeContextTier(activeId, contextTier);
+  }, [activeId, userId]);
+  const setServiceTier = useCallback((serviceTier: ServiceTier | null) => {
+    setCached((prev) => prev.id === activeId && prev.userId === userId && prev.serviceTier !== serviceTier ? { ...prev, serviceTier } : prev);
+    writeSessionServiceTier(activeId, serviceTier);
+  }, [activeId, userId]);
 
-  // OCV5-434 GPT Fast(语义见 lib/sessionServiceTier):会话级、默认关、不跨会话继承。
-  const [serviceTier, setServiceTierState] = useState<ServiceTier | null>(() =>
-    readSessionServiceTier(activeId),
-  );
-  const setServiceTier = useCallback(
-    (tier: ServiceTier | null) => {
-      setServiceTierState(tier);
-      writeSessionServiceTier(activeId, tier);
-    },
-    [activeId],
-  );
-  useEffect(() => {
-    setServiceTierState(readSessionServiceTier(activeId));
-  }, [activeId]);
-
+  const { sessionEffort, contextTier, serviceTier } = current;
   return { sessionEffort, setSessionEffort, contextTier, setContextTier, serviceTier, setServiceTier };
 }

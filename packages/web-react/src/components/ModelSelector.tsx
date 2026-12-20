@@ -1,4 +1,4 @@
-import { type CursorContextTier, DEFAULT_CODEX_ENGINE_MODEL, DEFAULT_CODEX_ENGINE_MODEL_DISPLAY_NAME, contextFamilyByModelId } from "@openclaude/protocol/engineModels";
+import { type CursorContextTier, DEFAULT_CODEX_ENGINE_MODEL, DEFAULT_CODEX_ENGINE_MODEL_DISPLAY_NAME, contextFamilyByModelId, cursorFamilySupportsContextTier } from "@openclaude/protocol/engineModels";
 import { type ServiceTier, normalizeServiceTierForModel, serviceTierBillingMultiplierNumber } from "@openclaude/protocol/serviceTiers";
 import { AlertTriangle, ChevronDown, Loader2 } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -6,6 +6,7 @@ import { useShortViewport, useViewportClass } from '../hooks/useMdViewport'
 import type { AdvisorModelOption, CollabMode } from '../lib/collaborationConfig'
 import {
   GROK_BUILD_MODEL_ID,
+  contextPickerTier,
   cursorPickerDef,
   grokBuildFastSelected,
   isGrokBuildCatalogId,
@@ -105,18 +106,21 @@ export function teamEngineLabel(
 
 function triggerLabel(
   models: PublicModel[],
-  selectedId: string | undefined,
+  selected: PublicModel | undefined,
   loading?: boolean,
+  contextTier?: CursorContextTier | null,
 ): string {
-  const selected = models.find((m) => m.id === selectedId)
   if (selected) {
     const cursor = cursorPickerDef(selected)
-    if (cursor) return cursor.familyLabel
+    if (cursor) {
+      return contextTier === '1m' && cursorFamilySupportsContextTier(cursor.family)
+        ? cursor.familyLabel + ' 1M'
+        : cursor.familyLabel
+    }
     const context = contextFamilyByModelId(selected.id)
     if (context) {
-      return 'middleId' in context && selected.id === context.middleId
-        ? context.familyLabel + ' 400K'
-        : context.familyLabel
+      const tier = contextPickerTier(context, selected.id)
+      return tier === 'standard' ? context.familyLabel : `${context.familyLabel} ${tier.toUpperCase()}`
     }
     if (isGrokBuildCatalogId(selected.id)) {
       const standard = models.find((m) => m.id === GROK_BUILD_MODEL_ID)
@@ -125,7 +129,7 @@ function triggerLabel(
     return modelLabel(selected)
   }
   if (loading) return '加载模型…'
-  return models[0] ? modelLabel(models[0]) : '暂无可用模型'
+  return models.length ? '请选择模型' : '暂无可用模型'
 }
 
 type ComposerDynamicPlacement = {
@@ -168,8 +172,7 @@ function resolveSelectorCatalog(
     ? filterModelsForExecutionEnv(lockedModels, 'desktop')
     : lockedModels
   const selected = effectiveModels.find((m) => m.id === selectedId)
-  const effectiveSelectedId = selected?.id ?? (isDesktopEnv ? undefined : selectedId)
-  return { isDesktopEnv, effectiveModels, effectiveLockedModels, selected, effectiveSelectedId }
+  return { isDesktopEnv, effectiveModels, effectiveLockedModels, selected }
 }
 
 /**
@@ -274,15 +277,14 @@ export function ModelSelector({
 }) {
   void teamEngineActive
   void teamLeaderModelId
-  const { isDesktopEnv, effectiveModels, effectiveLockedModels, selected, effectiveSelectedId } =
+  const { isDesktopEnv, effectiveModels, effectiveLockedModels, selected } =
     resolveSelectorCatalog(models, lockedModels, selectedId, executionEnv)
-  const selectedCursor = cursorPickerDef(
-    selected ?? (effectiveSelectedId ? { id: effectiveSelectedId } : null),
-  )
+  const effectiveSelectedId = selected?.id
+  const selectedCursor = cursorPickerDef(selected)
   const selectedDegraded = selected ? isDegraded(selected) : false
   const effectiveServiceTier = normalizeServiceTierForModel(effectiveSelectedId, serviceTier)
   const triggerCostMultiplier = serviceTierBillingMultiplierNumber(effectiveSelectedId, effectiveServiceTier)
-  const label = triggerLabel(effectiveModels, effectiveSelectedId, loading)
+  const label = triggerLabel(effectiveModels, selected, loading, contextTier)
   const mobileLabel = compactMobileModelLabel(label)
   const hasCompactLabel = mobileLabel !== label
   const fastTierMult = serviceTierBillingMultiplierNumber(effectiveSelectedId, 'fast')
@@ -362,10 +364,10 @@ export function ModelSelector({
   }
 
   const selectedPromo = promoLabelOf(selected)
-  const effectiveCollabMode: CollabMode = collabMode ?? (swarmMode ? 'swarm' : 'solo')
-  const swarmActive = Boolean(effectiveCollabMode === 'swarm' && swarmSupported !== false)
-  const teamActive = effectiveCollabMode === 'team'
-  const advisorActive = effectiveCollabMode === 'advisor'
+  const requestedCollabMode: CollabMode = collabMode ?? (swarmMode ? 'swarm' : 'solo')
+  const swarmActive = requestedCollabMode === 'swarm' && swarmSupported === true
+  const teamActive = requestedCollabMode === 'team'
+  const advisorActive = requestedCollabMode === 'advisor'
   const activeCollabBadgeMode: Exclude<CollabMode, 'solo'> | null = swarmActive
     ? 'swarm'
     : teamActive
@@ -580,7 +582,7 @@ export function ModelSelector({
     onSelectContextTier,
     serviceTier,
     onSelectServiceTier,
-    collabMode,
+    collabMode: requestedCollabMode,
     onSelectCollabMode,
     advisorModels,
     advisorModel,

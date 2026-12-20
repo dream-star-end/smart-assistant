@@ -5,11 +5,19 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
+import { isRecord } from '@openclaude/kernel'
 import { acquireKernelFileLock, paths } from '@openclaude/storage'
 import {
   type CollaborationMode,
+  type CursorContextTier,
+  type PlatformReasoningEffort,
+  type ServiceTier,
   collabConfigVersionOf,
+  isCanonicalSessionId,
   isCollaborationMode,
+  isCursorContextTier,
+  isServiceTier,
+  parsePlatformReasoningEffort,
 } from '@openclaude/protocol'
 import {
   CCB_ADVISOR_PROFILE_VERSION,
@@ -25,6 +33,36 @@ export type SessionCollabConfig = {
   updatedAt: number
 }
 
+// Picker intent only. Each turn still goes through the existing model capability
+// and consent checks. A missing effort inherits; null explicitly resets it.
+export type SessionEngineOptions = {
+  effort?: PlatformReasoningEffort | 'ultra' | null
+  contextTier?: CursorContextTier
+  serviceTier?: ServiceTier | null
+  swarmAllowCrossFamily?: boolean
+}
+
+function parseEngineOptions(raw: unknown): SessionEngineOptions | undefined {
+  if (!isRecord(raw)) return undefined
+  const patch: SessionEngineOptions = {}
+  for (const [key, value] of Object.entries(raw)) {
+    if (key === 'effort') {
+      const effort = value === null || value === 'ultra' ? value : parsePlatformReasoningEffort(value)
+      if (effort === undefined || effort !== value) return undefined
+      patch.effort = effort
+    } else if (key === 'contextTier' && isCursorContextTier(value)) {
+      patch.contextTier = value
+    } else if (key === 'serviceTier' && (value === null || isServiceTier(value))) {
+      patch.serviceTier = value
+    } else if (key === 'swarmAllowCrossFamily' && typeof value === 'boolean') {
+      patch.swarmAllowCrossFamily = value
+    } else {
+      return undefined
+    }
+  }
+  return Object.keys(patch).length ? patch : undefined
+}
+
 export type CollaborationConfigDoc = {
   format: typeof COLLAB_CONFIG_FORMAT
   rev: number
@@ -33,6 +71,8 @@ export type CollaborationConfigDoc = {
   provenEngines: string[]
   provenCcbModels: ProvenCcbAdvisorModel[]
   sessions: Record<string, SessionCollabConfig>
+  // Separate from sessions: changing speed must not pin an inherited collaboration mode.
+  engineOptionsBySession?: Record<string, SessionEngineOptions>
 }
 
 export class CollaborationConfigError extends Error {
@@ -131,6 +171,13 @@ export function parseCollaborationConfigDoc(raw: unknown): CollaborationConfigDo
   } catch {
     throw new CollaborationConfigError('CORRUPT', 'provenCcbModels invalid')
   }
+  // A bad optional row must not prevent reading the collaboration config.
+  const options = isRecord(rec.engineOptionsBySession)
+    ? Object.fromEntries(Object.entries(rec.engineOptionsBySession).flatMap(([id, value]) => {
+        const row = parseEngineOptions(value)
+        return row && isCanonicalSessionId(id) ? [[id, row] as const] : []
+      }))
+    : undefined
   return {
     format: COLLAB_CONFIG_FORMAT,
     rev: rec.rev as number,
@@ -139,7 +186,13 @@ export function parseCollaborationConfigDoc(raw: unknown): CollaborationConfigDo
     provenEngines,
     provenCcbModels,
     sessions,
+    ...(options ? { engineOptionsBySession: options } : {}),
   }
+}
+
+export function resolveSessionEngineOptions(doc: CollaborationConfigDoc, id: string): SessionEngineOptions {
+  const options = doc.engineOptionsBySession
+  return options && Object.hasOwn(options, id) ? options[id] : {}
 }
 
 export function resolveSessionCollab(
@@ -191,9 +244,10 @@ export class AdvisorConfigStore {
     }
   }
 
-  async mutate(
+  private async mutate(
     expectedRev: number | undefined,
     fn: (doc: CollaborationConfigDoc) => CollaborationConfigDoc,
+    scope: 'collaboration' | 'engineOptions' = 'collaboration',
   ): Promise<CollaborationConfigDoc> {
     mkdirSync(dirname(this.filePath), { recursive: true })
     const lock = await acquireKernelFileLock(this.lockPath, 8_000)
@@ -207,7 +261,7 @@ export class AdvisorConfigStore {
       }
       const next = fn(structuredClone(current))
       next.format = COLLAB_CONFIG_FORMAT
-      next.rev = current.rev + 1
+      next.rev = scope === 'engineOptions' ? current.rev : current.rev + 1
       parseCollaborationConfigDoc(next)
       const tmp = `${this.filePath}.${process.pid}.tmp`
       writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 })
@@ -216,6 +270,23 @@ export class AdvisorConfigStore {
     } finally {
       await lock.release()
     }
+  }
+
+  async patchEngineOptions(sessionId: string, raw: unknown): Promise<SessionEngineOptions> {
+    const patch = parseEngineOptions(raw)
+    if (!isCanonicalSessionId(sessionId) || !patch) {
+      throw new CollaborationConfigError('VALIDATION', 'sessionId and a valid non-empty engineOptions patch required')
+    }
+    // Read and merge under the same lock as collaboration writes. Other tabs
+    // may have changed individual fields since the picker loaded.
+    const next = await this.mutate(undefined, (doc) => {
+      doc.engineOptionsBySession = {
+        ...doc.engineOptionsBySession,
+        [sessionId]: { ...resolveSessionEngineOptions(doc, sessionId), ...patch },
+      }
+      return doc
+    }, 'engineOptions')
+    return resolveSessionEngineOptions(next, sessionId)
   }
 
   async putSession(
@@ -242,6 +313,7 @@ export class AdvisorConfigStore {
   async deleteSession(sessionId: string): Promise<CollaborationConfigDoc> {
     return this.mutate(undefined, (doc) => {
       delete doc.sessions[sessionId]
+      if (doc.engineOptionsBySession) delete doc.engineOptionsBySession[sessionId]
       return doc
     })
   }

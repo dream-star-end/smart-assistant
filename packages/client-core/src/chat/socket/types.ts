@@ -128,14 +128,17 @@ export type ChatSocketDeps = {
   ) => Promise<boolean | undefined> | Promise<void> | boolean | void;
   /** Refresh selected and in-flight sessions from PG GoalState REST authority on WS open. */
   syncGoalState?: (sessId: string) => Promise<void> | void;
-  /** Idempotent platform-owned client_sessions row creation before first turn / goal set. */
+  /** A locally minted draft, not an existing session which merely has no messages. */
+  isLocalDraft?: (sessId: string) => boolean;
+  /** Idempotent row creation. "created" confirms PUT applied its initial model;
+   *  true also covers a concurrent first-turn insert or an existing row. */
   ensureServerSession?: (
     sessId: string,
     agentId: string,
     title?: string,
     modelId?: string,
-  ) => Promise<boolean> | boolean;
-  /** Best-effort session model convergence PATCH after row creation. */
+  ) => Promise<boolean | "created"> | boolean | "created";
+  /** Best-effort convergence of the creator's draft model only. */
   persistSessionModel?: (sessId: string, modelId: string) => Promise<void> | void;
   /** Persist session snapshot to IndexedDB immediately (returns Promise when async store is bound). */
   persistSession?: (sessId: string) => unknown;

@@ -13,8 +13,8 @@
  *  - sessionId 为空(空会话态):读写只作用于内存 state,首条消息创建会话后由 App
  *    在显式选择存在时落地。
  *
- * 后端零改动:effortLevel 本就是 inbound.message 顶层路由字段(每条消息可切,切换 =
- * 重建 runner env);本模块只管前端持久化与继承规则。
+ * effortLevel 本就是 inbound.message 顶层路由字段(每条消息可切,切换 =
+ * 重建 runner env);本模块只管本地镜像；useSessionPickerOptions 负责跨端同步。
  */
 import type { SessionEffort } from "./modelPreferences";
 
@@ -23,6 +23,10 @@ const EFFORT_SESSION_PREFIX = "oc_v5_effort:";
 const EFFORT_FOLLOW_MODEL = "-";
 
 const VALID: readonly SessionEffort[] = ["low", "medium", "high", "xhigh", "max", "ultra"];
+
+export function isSessionEffort(value: unknown): value is SessionEffort {
+  return typeof value === "string" && (VALID as readonly string[]).includes(value);
+}
 
 export function effortSessionKey(sessionId: string): string {
   return `${EFFORT_SESSION_PREFIX}${sessionId}`;
@@ -38,7 +42,7 @@ export function readSessionEffort(sessionId: string | undefined): SessionEffort 
     const v = localStorage.getItem(effortSessionKey(sessionId));
     if (v === null) return undefined;
     if (v === EFFORT_FOLLOW_MODEL) return null;
-    return (VALID as readonly string[]).includes(v) ? (v as SessionEffort) : undefined;
+    return isSessionEffort(v) ? v : undefined;
   } catch {
     return undefined;
   }

@@ -39,5 +39,6 @@ test('api domain parts are disjoint and exposed on api by reference', () => {
   // Desktop multi-client browser PKCE authorize adds authorizeNative (299 → 300).
   // OCV5-1346: rename one owned desktop device by UUID (300 → 301).
   // OCV5-1377: remove retired frontend research library API proxies (301 → 298).
-  expect(Object.keys(api)).toHaveLength(298)
+  // OCV5-1478: persist per-session engine options across devices (+1 top-level API).
+  expect(Object.keys(api)).toHaveLength(299)
 })

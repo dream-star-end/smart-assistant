@@ -78,6 +78,7 @@ export function useIdentityModelCatalog(input: IdentityModelCatalogInput): void 
       !cancelled && authRef.current === auth && identityIsCurrent(identity, auth, identity.userId)
     if (!current()) return
     setModelsLoading(true)
+    let loaded = false
     const prefsFetchedAtMs = Date.now()
     Promise.all([api.getPublicModels(auth), api.getPreferences(auth).catch(() => undefined)])
       .then(([catalog, snapshot]) => {
@@ -96,6 +97,7 @@ export function useIdentityModelCatalog(input: IdentityModelCatalogInput): void 
           syncThemeFromServer(prefs.theme, prefsFetchedAtMs)
         }
         setCatalogOwner(identity)
+        loaded = true
       })
       .catch(() => {
         /* Keep only a same-owner cache; App masks all other owners immediately. */
@@ -103,6 +105,28 @@ export function useIdentityModelCatalog(input: IdentityModelCatalogInput): void 
       .finally(() => {
         if (current()) setModelsLoading(false)
       })
+    // Do not replay unrelated theme / notification settings on focus. A settings
+    // save in this page also invalidates any read which started before that save.
+    let readingDefaults = false
+    let localEdits = 0
+    const invalidate = () => { localEdits++ }
+    const refreshDefaults = async () => {
+      if (!loaded || document.visibilityState === 'hidden' || !current() || readingDefaults) return
+      const edit = localEdits
+      readingDefaults = true
+      try {
+        const snapshot = await api.getPreferences(auth)
+        if (!snapshot || !current() || edit !== localEdits) return
+        const { default_model, default_effort } = extractPrefs(snapshot)
+        setModelPrefs(prev => prev.default_model === default_model && prev.default_effort === default_effort
+          ? prev : { ...prev, default_model, default_effort })
+        setPreferenceEffort(default_effort)
+      } catch {
+        // Keep the last verified defaults while offline.
+      } finally {
+        readingDefaults = false
+      }
+    }
     const refreshModelsOnly = () => {
       if (!current()) return
       api
@@ -118,11 +142,17 @@ export function useIdentityModelCatalog(input: IdentityModelCatalogInput): void 
     }
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('openclaude:models-updated', refreshModelsOnly)
+      window.addEventListener('openclaude:conversation-preferences-applied', invalidate)
+      window.addEventListener('focus', refreshDefaults)
+      document.addEventListener('visibilitychange', refreshDefaults)
     }
     return () => {
       cancelled = true
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('openclaude:models-updated', refreshModelsOnly)
+        window.removeEventListener('openclaude:conversation-preferences-applied', invalidate)
+        window.removeEventListener('focus', refreshDefaults)
+        document.removeEventListener('visibilitychange', refreshDefaults)
       }
     }
   }, [

@@ -554,9 +554,11 @@ export function useComposerSend({
             models.some((m) => m.id === id && m.degraded !== true),
           ) ?? modelId)
         : modelId;
-      const existingSessionModelId = currentSessions.find((session) => session.id === sessionId)?.modelId;
-      const existingHasModel = Boolean(existingSessionModelId);
-      if ((materializedDraft || (!createdSession && !existingHasModel) || (isAssistantSession && existingSessionModelId !== effectiveModelId)) && effectiveModelId) {
+      const existing = currentSessions.find((session) => session.id === sessionId);
+      // An empty row can belong to another device. Neither its cached model nor a
+      // desktop-only projection is permission to update a saved selection.
+      if (effectiveModelId && ((!createdSession && existing && !existing.modelId) ||
+          (isAssistantSession && existing?.modelId !== effectiveModelId))) {
         sockRef.current?.setSessionModel(sessionId, effectiveModelId);
         // 与 selectModel 共用 queueModelPatch 同会话单飞队列/水位，避免首发在途 PATCH 后落库覆盖用户随后的显式换模。
         if (!demo) queueModelPatch(sessionId, effectiveModelId);
