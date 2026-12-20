@@ -117,6 +117,21 @@ export function TableBlock({ spec, notes, streaming, nested }: { spec: TableSpec
   const toggle = (col: number) =>
     setSort((s) => (s?.col !== col ? { col, dir: 1 } : s.dir === 1 ? { col, dir: -1 } : null));
 
+  // Keep the compact layout: expose CSV in an existing source/note row instead
+  // of requiring an invented title or adding an otherwise empty header.
+  const compactCsv = !streaming && !nested && !showTools && spec.rows.length > 0 && (spec.source || spec.note);
+  const csvButton = (
+    <button
+      type="button"
+      className="oc-iui-icon-btn"
+      aria-label={filtering ? `下载筛选后的 ${rows.length} 行为 CSV` : "下载为 CSV"}
+      title={filtering ? `下载筛选后的 ${rows.length} 行(CSV)` : "下载 CSV"}
+      onClick={() => downloadCsv(spec, rows.map((x) => x.r))}
+    >
+      <Download size={14} aria-hidden />
+    </button>
+  );
+
   return (
     <Frame
       kind="table"
@@ -128,6 +143,7 @@ export function TableBlock({ spec, notes, streaming, nested }: { spec: TableSpec
       notes={notes}
       streaming={streaming}
       copyText={() => specToMarkdown(spec)}
+      footerActions={compactCsv ? csvButton : undefined}
       actions={
         showTools ? (
           <>
@@ -164,15 +180,7 @@ export function TableBlock({ spec, notes, streaming, nested }: { spec: TableSpec
             >
               {copiedTsv ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}
             </button>
-            <button
-              type="button"
-              className="oc-iui-icon-btn"
-              aria-label={filtering ? `下载筛选后的 ${rows.length} 行为 CSV` : "下载为 CSV"}
-              title={filtering ? `下载筛选后的 ${rows.length} 行(CSV)` : "下载 CSV"}
-              onClick={() => downloadCsv(spec, rows.map((x) => x.r))}
-            >
-              <Download size={14} aria-hidden />
-            </button>
+            {csvButton}
           </>
         ) : undefined
       }
