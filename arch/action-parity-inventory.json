@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 585,
+    "totalEntries": 586,
     "bySurface": {
-      "http_commercial": 380,
+      "http_commercial": 381,
       "http_org": 40,
       "system_operation": 55,
       "gateway_bridge": 110
@@ -11,7 +11,7 @@
     "byCoverageStatus": {
       "full": 88,
       "partial": 79,
-      "manual_l3": 71,
+      "manual_l3": 72,
       "exempt_internal": 12,
       "unresolved": 335
     },
@@ -19,11 +19,11 @@
       "readable": 84,
       "direct_writable": 13,
       "confirm_required": 37,
-      "manual_only": 104,
+      "manual_only": 105,
       "exempt": 12,
       "unverified": 335
     },
-    "criticalDomainCount": 124,
+    "criticalDomainCount": 125,
     "linkedOperationCount": 90
   },
   "entries": [
@@ -6354,6 +6354,21 @@
       "businessCapability": "manual_only",
       "criticalDomain": false,
       "owner": "billing-core",
+      "targetMilestone": "P3"
+    },
+    {
+      "actionKey": "http_commercial:POST:/api/app-lab/harmony",
+      "sourceSurface": "http_commercial",
+      "method": "POST",
+      "canonicalPath": "/api/app-lab/harmony",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleHarmonyLab",
+      "authoritativePolicyId": "policy.app_lab.harmony.owner.manual_l3",
+      "coverageStatus": "manual_l3",
+      "businessCapability": "manual_only",
+      "criticalDomain": true,
+      "owner": "app-workbench",
       "targetMilestone": "P3"
     },
     {

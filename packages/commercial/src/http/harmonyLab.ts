@@ -1,0 +1,187 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { lstatSync } from 'node:fs'
+import type { RouteHandler } from './routes/shared.js'
+import { requireAuth } from './auth.js'
+import { requireActiveAccountVerifyDb } from './requireUser.js'
+import { HttpError, readJsonBody, sendJson } from './util.js'
+
+// Installed by the node operator, never resolved from a project, request, or user PATH.
+const worker = '/usr/local/libexec/clarvy-harmony-lab'
+function provisioned() {
+  const s = lstatSync(worker, { throwIfNoEntry: false })
+  return !!s?.isFile() && s.uid === 0 && !(s.mode & 0o022) && !!(s.mode & 0o111)
+}
+function launch() {
+  return spawn(worker, [], { cwd: '/', env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' }, shell: false })
+}
+
+const stages = ['allocating', 'image', 'boot', 'install', 'launch', 'ready'] as const
+type Stage = typeof stages[number]
+type Job = {
+  id: string; child: ChildProcessWithoutNullStreams; stage: Stage; expires: number
+  seen: number; frameAt: number; seq: number; png?: string; enabled: boolean
+  recent: Map<number, number>; pending: boolean; lastCommand: number; stopping: boolean
+}
+const error = (status: number, code: string) => new HttpError(status, code, '鸿蒙模拟器请求未完成')
+const bad = () => error(400, 'INVALID_LAB_REQUEST')
+const validSeq = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) >= 0
+const ttl = 15 * 60_000
+const maxAge = 7_000
+
+/** One owner, one private view. The node also takes an exclusive lock across process restarts. */
+export class HarmonyLab {
+  private job?: Job
+  constructor(private readonly start = launch, private readonly now = Date.now) {}
+
+  private stop(job: Job) {
+    if (this.job !== job || job.stopping) return
+    job.stopping = true
+    job.png = undefined
+    job.enabled = false
+    job.child.stdin.end('{"op":"stop"}\n')
+    const kill = setTimeout(() => {
+      if (this.job === job) job.child.kill('SIGKILL')
+    }, 14000)
+    kill.unref()
+    job.child.once('close', () => clearTimeout(kill))
+  }
+
+  sweep() {
+    const j = this.job
+    if (!j) return
+    const now = this.now()
+    if (now >= j.expires || now - j.seen >= 35_000 || (j.seq && now - j.frameAt > 18_000)) this.stop(j)
+    else if (j.seq && now - j.frameAt > maxAge) { j.enabled = false; j.png = undefined }
+  }
+
+  private read(job: Job, line: string) {
+    if (job.stopping || job !== this.job) return
+    const [tag, detail, hash, data] = line.split(' ')
+    if (tag === 'STAGE' && stages.slice(0, 5).some(s => s === detail) && !job.seq) {
+      job.stage = detail as Stage
+      return
+    }
+    if (line === 'ACK' || line === 'STALE') {
+      if (!job.pending) return this.stop(job)
+      job.pending = false
+      if (line === 'STALE') job.enabled = false
+      return
+    }
+    if (tag !== 'PNG' || detail !== String(job.seq + 1) || !data || !/^[A-Za-z0-9+/]+=*$/.test(data))
+      return this.stop(job)
+    const raw = Buffer.from(data, 'base64')
+    if (raw.length < 57 || raw.length > 2_097_152 ||
+      raw.readBigUInt64BE(0) !== 0x89504e470d0a1a0an || raw.readUInt32BE(16) !== 720 ||
+      raw.readUInt32BE(20) !== 1560 || createHash('sha256').update(raw).digest('hex') !== hash)
+      return this.stop(job)
+    if (job.seq === 0) job.expires = this.now() + ttl
+    job.seq++
+    job.frameAt = this.now()
+    if (!job.pending) {
+      // A newer capture can cross an input in transit. Only unchanged, consecutive
+      // bytes qualify. Never bridge a different screen, a gesture or an expiry.
+      if (job.png !== data) job.recent.clear()
+      for (const [seq, at] of job.recent) {
+        if (job.frameAt - at > maxAge || job.seq - seq > 8) job.recent.delete(seq)
+      }
+      job.recent.set(job.seq, job.frameAt)
+      job.png = data
+    }
+    job.stage = 'ready'
+  }
+
+  private open(id: string) {
+    const child = this.start()
+    const job: Job = { id, child, stage: 'allocating', expires: this.now() + 600_000,
+      seen: this.now(), recent: new Map(), seq: 0, frameAt: 0, enabled: false, pending: false, lastCommand: 0, stopping: false }
+    this.job = job
+    const timer = setInterval(() => this.sweep(), 1000)
+    timer.unref()
+    let buf = ''
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => {
+      if (job.stopping) return
+      buf += chunk
+      if (buf.length > 3_100_000) return this.stop(job)
+      let at: number
+      while ((at = buf.indexOf('\n')) >= 0) {
+        this.read(job, buf.slice(0, at))
+        buf = buf.slice(at + 1)
+      }
+    })
+    child.stderr.resume() // Neither transport details nor screenshots go to application logs.
+    const abort = () => this.stop(job)
+    child.on('error', abort)
+    child.stdin.on('error', abort)
+    child.stdout.on('error', abort)
+    child.once('close', () => {
+      clearInterval(timer)
+      job.png = undefined
+      if (this.job === job) this.job = undefined
+    })
+    return job
+  }
+
+  request(value: unknown) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw bad()
+    const body = value as Record<string, unknown>
+    const { id, op, seq, points } = body
+    if (typeof id !== 'string' || !/^[0-9a-f]{48}$/.test(id) || typeof op !== 'string') throw bad()
+    const shape = (keys: string) => {
+      if (Object.keys(body).sort().join(',') !== keys) throw bad()
+    }
+    this.sweep()
+    if (op === 'start') {
+      shape('id,op')
+      if (this.job && (this.job.id !== id || this.job.stopping)) throw error(409, 'LAB_BUSY')
+      if (!this.job) this.open(id)
+      return { stage: this.job?.stage }
+    }
+    const j = this.job
+    if (!j || id !== j.id || j.stopping) throw error(410, 'LAB_ENDED')
+    if (op === 'stop') { shape('id,op'); this.stop(j); return { stage: 'ended' } }
+    if (op === 'poll') {
+      shape('id,op,seq')
+      if (!validSeq(seq) || seq > j.seq) throw bad()
+      j.seen = this.now()
+      return { stage: j.stage, enabled: j.enabled, pending: j.pending, fresh: !!j.png,
+        seq: j.seq, remaining: Math.max(0, j.expires - this.now()),
+        ...(j.png && seq !== j.seq ? { png: j.png } : {}) }
+    }
+    if (op === 'disable') { shape('id,op'); j.enabled = false; return { enabled: false } }
+    const captured = validSeq(seq) ? j.recent.get(seq) : undefined
+    if (captured === undefined || this.now() - captured > maxAge || !j.png || j.pending)
+      throw error(409, 'FRAME_CHANGED')
+    if (op === 'enable') { shape('id,op,seq'); j.enabled = true; return { enabled: true } }
+    shape('id,op,points,seq')
+    const count = op === 'tap' ? 2 : op === 'swipe' ? 4 : op === 'back' ? 0 : -1
+    if (!Array.isArray(points) || points.length !== count ||
+        !points.every((n, i) => Number.isInteger(n) && n >= 0 && n < (i % 2 ? 1560 : 720))) throw bad()
+    if (!j.enabled || this.now() - j.lastCommand < 350) throw error(409, 'LAB_LOCKED')
+    j.lastCommand = this.now()
+    j.pending = true
+    j.recent.clear()
+    j.png = undefined
+    j.child.stdin.write(JSON.stringify({ op, seq, points }) + '\n')
+    return { pending: true }
+  }
+}
+const lab = new HarmonyLab()
+
+export const handleHarmonyLab: RouteHandler = async (req, res, _ctx, deps) => {
+  const user = await requireAuth(req, deps.jwtSecret)
+  const supervisor = deps.v3Supervisor
+  if (!supervisor?.imageHandoff || user.id !== '3' ||
+      !(await requireActiveAccountVerifyDb(user.id, ['user', 'admin'], supervisor.pool)))
+    throw error(403, 'LAB_FORBIDDEN')
+  res.setHeader('Cache-Control', 'no-store, private')
+  const body = await readJsonBody(req, 1024)
+  if (body && typeof body === 'object' && Object.keys(body).length === 1 &&
+      'op' in body && body.op === 'availability') {
+    sendJson(res, 200, { available: provisioned() })
+    return
+  }
+  if (!provisioned()) throw error(503, 'LAB_UNAVAILABLE')
+  sendJson(res, 200, lab.request(body))
+}
