@@ -187,6 +187,8 @@ export type UseSessionList = {
   retryInitialList: () => void;
   /** 当前活动会话的 canonical history 请求仍在途。用于避免慢响应期间误显空会话。 */
   historyLoading: boolean;
+  /** The list has landed but this commit's auto-select effect hasn't started the GET yet. */
+  autoSelectPending: boolean;
   /** 当前活动会话的 canonical history 请求已至少落定一次（成功或 404）。 */
   historySettled: boolean;
   /** GET 失败且按 sessionId+token 隔离。404 不算失败。 */
@@ -1149,6 +1151,8 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
     initialListStatus: demo ? ("ready" as const) : rawInitialListStatus,
     retryInitialList,
     historyLoading: activeId !== undefined && historyLoadingTokens.has(activeId),
+    autoSelectPending: !demo && !!auth && !holdAutoSelect && !autoSelectedRef.current &&
+      activeId === undefined && sessions.length > 0,
     historySettled: activeId !== undefined && historySettledIds.has(activeId),
     historyError: activeId
       ? (() => {

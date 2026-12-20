@@ -17,8 +17,15 @@ export function applyAutomaticRecoverySnapshot(
   ): void {
     if (!Array.isArray(recoveries)) return;
     const terminals = detectServerTerminalTurns(incoming);
+    if (terminals.size === 0) return;
+    // A completed tape can coexist with a late error on another row. Index the
+    // entire incoming snapshot, not just assistant rows or the final outcome.
+    const errorOwners = new Set<string>();
+    for (const message of incoming) {
+      if (message?._errorCode && message._clientMessageId) errorOwners.add(message._clientMessageId);
+    }
     for (const [cmid, kind] of terminals) {
-      if (kind === "completed" && !incoming.some((message) => message._clientMessageId === cmid && message._errorCode)) {
+      if (kind === "completed" && !errorOwners.has(cmid)) {
         effects.settle(cmid, "adopted");
         continue;
       }

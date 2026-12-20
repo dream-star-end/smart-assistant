@@ -4,6 +4,7 @@
  * zero-DOM implementation in `@openclaude/client-core` (OCV5-1185 P1-3B).
  */
 import { confirmDispatchDelivery } from '../deliveryConfirm'
+import { historyUserRow } from '../socket/historyUserRows'
 import {
   type DeletePendingDispatchOptions,
   parseDispatchAttempt,
@@ -406,9 +407,8 @@ export function clearPendingDispatchForSocket(
     removed._admissionWatchAttempt = 0
     ctx.maybePromoteToConnected()
   }
-  const user = ctx.sessions
-    .get(sessId)
-    ?.messages.find((message) => message.role === 'user' && message.id === clientMessageId)
+  const messages = ctx.sessions.get(sessId)?.messages
+  const user = messages && historyUserRow(messages, clientMessageId)
   const idem = opts?.idempotencyKey ?? removed?.payload.idempotencyKey
   const attempt = opts?.attempt ?? (idem ? parseDispatchAttempt(idem) : user?._sendAttempt)
   if (!removed && !opts && attempt === undefined) return false

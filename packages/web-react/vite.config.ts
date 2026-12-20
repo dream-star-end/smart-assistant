@@ -384,6 +384,20 @@ export default defineConfig(() => {
                 test: /node_modules[\\/]lucide-react[\\/]/,
                 priority: 15,
               },
+              // Group only icons already needed together on the authenticated path.
+              // $initial above keeps precedence. Keep public/shared icons (e.g.
+              // keyboard, terminal) and other centers' icons out of these groups:
+              // matching all Lucide imports pulls unused code into unrelated pages.
+              {
+                name: "lucide-workspace",
+                test: /node_modules[\\/]lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:app-window|archive|arrow-down|chart-column|cloud|command|compass|folder|folder-input|globe|inbox|list-checks|notebook-pen|panel-left|panels-top-left|paperclip|pin|pin-off|plug|radar|smartphone|square-check|trending-up|wifi-off)\.mjs$/,
+                priority: 14,
+              },
+              {
+                name: "lucide-timeline",
+                test: /node_modules[\\/]lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:camera|file-plus|hash|list-todo|panel-right|rectangle-ellipsis|target|thumbs-down|thumbs-up|type)\.mjs$/,
+                priority: 14,
+              },
               {
                 name: "radix-vendor",
                 test: /node_modules[\\/](@radix-ui|@floating-ui|aria-hidden|react-remove-scroll[^\\/]*|use-sidecar|use-callback-ref|get-nonce)[\\/]/,

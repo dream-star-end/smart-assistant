@@ -22,6 +22,7 @@ import {
 } from "../reducer";
 import { carryLegacySizeRequestReferences, freezeErrorCardSnapshots } from "../render";
 import { applyRejectedNoticeMetadata } from "../socketRecoveryHelpers";
+import { historyUserRow, withHistoryUserRows } from "./historyUserRows";
 import type { ServerMessagesArchive, SocketCtx } from "./types";
 
 function filterIncomingServerRows(
@@ -545,19 +546,23 @@ export function convergeTerminalTurnsInSession(
   activeRecoverySources?: ReadonlySet<string>,
 ): void {
   if (terminalTurns.size === 0) return;
-  for (const [cmid, kind] of terminalTurns) {
-    if (s._deferredTerminalErrorClientMessageId === cmid) continue;
-    const userRow = s.messages.find((m) => m.role === "user" && m.id === cmid);
-    if (userRow) updateUserRowStatusOnConverge(s, userRow, cmid, kind, activeRecoverySources);
-    if (s._sendingInFlight && s._activeClientMessageId === cmid) {
-      ctx.clearSendingState(s);
+  const settle = () => {
+    for (const [cmid, kind] of terminalTurns) {
+      if (s._deferredTerminalErrorClientMessageId === cmid) continue;
+      const userRow = historyUserRow(s.messages, cmid);
+      if (userRow) updateUserRowStatusOnConverge(s, userRow, cmid, kind, activeRecoverySources);
+      if (s._sendingInFlight && s._activeClientMessageId === cmid) {
+        ctx.clearSendingState(s);
+      }
+      const stopSettlement = s._stopSettlement;
+      if (stopSettlement?.clientMessageId === cmid && stopSettlement.controlId) {
+        ctx.settleControl(stopSettlement.controlId, "terminal");
+      }
+      ctx.finishDispatch(s.id, cmid);
     }
-    const stopSettlement = s._stopSettlement;
-    if (stopSettlement?.clientMessageId === cmid && stopSettlement.controlId) {
-      ctx.settleControl(stopSettlement.controlId, "terminal");
-    }
-    ctx.finishDispatch(s.id, cmid);
-  }
+  };
+  if (terminalTurns.size === 1) settle();
+  else withHistoryUserRows(s.messages, settle);
 }
 
 export function finalizeServerMessagesTail(

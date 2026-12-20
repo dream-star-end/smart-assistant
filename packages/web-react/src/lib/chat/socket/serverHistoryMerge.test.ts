@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { applyAutomaticRecoverySnapshot } from "@openclaude/client-core/chat/automaticRecoverySnapshot";
 import type { ChatMessage } from "../model";
+import { convergeTerminalTurnsInSession } from "./serverHistoryMerge";
 import { ChatSocket } from "../socket";
 
 function makeSocket(persistSession?: (id: string) => void): ChatSocket {
@@ -58,6 +60,104 @@ function buildTailPage(startTurn: number, turnCount: number): ChatMessage[] {
 afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
+});
+
+describe("批量恢复已完成的历史轮次", () => {
+  test("快照仅检查一次各行的错误归属，保留缺失快照与同轮迟到错误的区别", () => {
+    const sock = makeSocket();
+    const sess = sock.ensureSession("batch-snapshot", "main");
+    const incoming = buildTailPage(1, 160);
+    incoming.push({
+      id: "srv-late-error", role: "tool", text: "失败", ts: 200_000,
+      _clientMessageId: "m-turn-2", _errorCode: "internal", _source: "server",
+    });
+    sess.messages = incoming;
+    let reads = 0;
+    for (const row of incoming) {
+      const owner = row._clientMessageId;
+      Object.defineProperty(row, "_clientMessageId", { get() { reads++; return owner; } });
+    }
+    const settle = vi.fn();
+    const effects = { settle, defer: () => false };
+    applyAutomaticRecoverySnapshot(sess, incoming, undefined, effects);
+    expect(settle).not.toHaveBeenCalled();
+    applyAutomaticRecoverySnapshot(sess, incoming, [], effects);
+    expect(settle).toHaveBeenCalledTimes(159);
+    expect(settle).not.toHaveBeenCalledWith("m-turn-2", "adopted");
+    expect(settle).toHaveBeenLastCalledWith("m-turn-160", "adopted");
+    expect(reads).toBeLessThan(incoming.length * 8);
+    sock.stop();
+  });
+
+  test("多轮终态查找与行数线性相关；重复 ID 首条优先，延迟错误暂不收敛", () => {
+    const sock = makeSocket();
+    const sess = sock.ensureSession("batch-terminal", "main");
+    const rows = buildTailPage(1, 180);
+    const duplicate = { ...rows[0]!, status: "sent" as const };
+    sess.messages = [...rows, duplicate];
+    const terminal = new Map<string, "completed">();
+    let reads = 0;
+    for (const row of rows) {
+      if (row.role !== "user") continue;
+      row.status = "sent";
+      const id = row.id;
+      terminal.set(id, "completed");
+      Object.defineProperty(row, "id", { get() { reads++; return id; } });
+    }
+    sess._deferredTerminalErrorClientMessageId = "m-turn-3";
+    const finish = vi.spyOn(sock, "finishDispatch");
+    convergeTerminalTurnsInSession(sock, sess, terminal);
+    expect(reads).toBeLessThan(rows.length * 4);
+    expect(rows[0]?.status).toBe("replied");
+    expect(duplicate.status).toBe("sent");
+    expect(rows[4]?.status).toBe("sent");
+    expect(finish.mock.calls.map(([, id]) => id)).toEqual([...terminal.keys()].filter((id) => id !== "m-turn-3"));
+    sock.stop();
+  });
+
+  test("批量派发清理沿用首条的 attempt，异常退出后同一数组再编辑不读取旧索引", () => {
+    const clear = vi.fn(async () => {});
+    const sock = new ChatSocket({
+      getToken: () => "tok",
+      getAuthEpoch: () => 0,
+      silentRefresh: async (epoch) => ({ kind: "transient", epoch, retryAfterMs: 500 }),
+      onAuthExpired: () => {},
+      deletePendingDispatch: clear,
+      defaultAgentId: "main",
+    });
+    const session = sock.ensureSession("attempts", "main");
+    const [first, reply] = buildTailPage(1, 1);
+    session.messages = [
+      { ...first!, _sendAttempt: 3 }, reply!, { ...first!, _sendAttempt: 6 },
+    ];
+    const turns = new Map([["m-turn-1", "completed"], ["missing", "completed"]] as const);
+    convergeTerminalTurnsInSession(sock, session, turns);
+    expect(clear).toHaveBeenCalledTimes(1);
+    expect(clear).toHaveBeenCalledWith("attempts", "m-turn-1", expect.objectContaining({ attempt: 3 }));
+    const failure = vi.spyOn(sock, "finishDispatch").mockImplementationOnce(() => { throw new Error("stop batch"); });
+    expect(() => convergeTerminalTurnsInSession(sock, session, turns)).toThrow("stop batch");
+    failure.mockRestore();
+    session.messages[0] = { ...first!, _sendAttempt: 7 };
+    sock.finishDispatch(session.id, "m-turn-1");
+    expect(clear).toHaveBeenLastCalledWith("attempts", "m-turn-1", expect.objectContaining({ attempt: 7 }));
+    sock.stop();
+  });
+
+  test("真实首屏 100 单元仍保留所有正文、顺序及最后一轮终态", () => {
+    const sock = makeSocket();
+    const batch = buildTailPage(851, 50);
+    const expected = batch.map(({ id, text }) => [id, text]);
+    for (const row of batch) if (row.role === "user") row.status = "sent";
+    sock.applyServerMessages("bulk-tail", "main", batch, true, 1801, {
+      historyRevision: 9, timelineGeneration: 1, timelineCursor: "page-850",
+      timelineHasMore: true, timelineSnapshotMaxSeq: 1801, automaticRecoveries: [],
+    });
+    const sess = sock.sessions.get("bulk-tail")!;
+    expect(sess.messages.map(({ id, text }) => [id, text])).toEqual(expected);
+    expect(sess.messages.filter((m) => m.role === "user").every((m) => m.status === "replied")).toBe(true);
+    expect(sess._timelineHasMore).toBe(true);
+    sock.stop();
+  });
 });
 
 describe("OCV5-969: serverHistoryMerge 截断尾页与过期 _sendingInFlight 收敛", () => {
