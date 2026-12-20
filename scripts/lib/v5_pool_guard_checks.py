@@ -1,0 +1,170 @@
+"""Offline guard exercises. Never contacts a service or executes a launcher."""
+import importlib.util
+import os
+from pathlib import Path
+from types import SimpleNamespace
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+spec = importlib.util.spec_from_file_location('guard', Path(__file__).with_name('v5_pool_guard.py'))
+guard = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(guard)
+
+JOB = 'f' * 32
+GREEN = dict(boot='boot', sample_ms=1000, job=JOB, enabled=True, healthy=True,
+             latency_ok=True, isolated=True, deploy_pending=False)
+
+
+class Guard(unittest.TestCase):
+    def test_permit(self):
+        self.assertEqual(guard.permission(GREEN, 'boot', 3000), JOB)
+        with self.assertRaises(guard.Denied):
+            guard.unique_keys([('healthy', False), ('healthy', True)])
+        cases = [dict(healthy=False), dict(enabled=1), dict(latency_ok=None), dict(deploy_pending=True),
+                 dict(isolated=False), dict(boot='old'), dict(sample_ms=9000), dict(sample_ms=0),
+                 dict(sample_ms=True), dict(job='unknown'), dict(extra=1)]
+        for case in cases:
+            with self.subTest(case=case), self.assertRaises(guard.Denied):
+                guard.permission({**GREEN, **case}, 'boot', 4000)
+        for key in GREEN:
+            incomplete = GREEN.copy()
+            del incomplete[key]
+            with self.assertRaises(guard.Denied):
+                guard.permission(incomplete, 'boot', 3000)
+
+    def test_limits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            normal = {'memory.max': 8 * guard.GIB, 'memory.swap.max': 0, 'cpu.max': '400000 100000',
+                      'cpu.weight': 10, 'pids.max': 256,
+                      'io.max': '8:3 rbps=33554432 wbps=33554432 riops=500 wiops=500'}
+            for key, value in normal.items():
+                (root / key).write_text(str(value))
+            guard.limits(root, '8:3')
+            with self.assertRaises(guard.Denied):
+                guard.limits(root, '8:2')
+            for key, value in {'cpu.max': '500000 100000', 'cpu.weight': 11, 'pids.max': 257,
+                               'memory.max': 9 * guard.GIB, 'memory.swap.max': 1,
+                               'io.max': normal['io.max'].replace('riops=500', 'riops=900')}.items():
+                (root / key).write_text(str(value))
+                with self.subTest(limit=key), self.assertRaises(guard.Denied):
+                    guard.limits(root, '8:3')
+                (root / key).write_text(str(normal[key]))
+
+    def test_mutation_is_observed_not_locked(self):
+        fake = SimpleNamespace(st_dev=os.makedev(8, 10), st_ino=72112)
+        held = '6: FLOCK ADVISORY WRITE 1298 08:0a:72112 0 EOF'
+        guard.no_mutation(fake, held.replace('72112', '13'))
+        for row in (held, held.replace('6:', '6: ->')):
+            with self.assertRaises(guard.Denied):
+                guard.no_mutation(fake, row)
+
+    def test_disk(self):
+        for free in (0, 11, 15, 16):
+            fake = SimpleNamespace(f_blocks=100, f_bfree=free, f_bavail=free)
+            with patch.object(guard.os, 'statvfs', return_value=fake):
+                if free > 15:
+                    guard.disk_ok('/')
+                else:
+                    with self.assertRaises(guard.Denied):
+                        guard.disk_ok('/')
+
+    def test_pressure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            (proc / 'pressure').mkdir()
+            free = proc / 'meminfo'
+            free.write_text('MemAvailable: 22020096 kB\n')
+            for name in ('cpu', 'memory', 'io'):
+                (proc / 'pressure' / name).write_text('some avg10=0.00 avg60=0.00\n')
+            guard.headroom(proc, True)
+            free.write_text('MemAvailable: 14680064 kB\n')
+            with self.assertRaises(guard.Denied):
+                guard.headroom(proc, True)
+            guard.headroom(proc, False)
+            for name in ('cpu', 'memory', 'io'):
+                sample = proc / 'pressure' / name
+                for data in ('', 'some avg10=nan ', 'some avg10=11.10 '):
+                    sample.write_text(data)
+                    with self.assertRaises(guard.Denied):
+                        guard.headroom(proc, False)
+                sample.write_text('some avg10=0.00 ')
+            free.write_text('MemAvailable: 10485760 kB\n')
+            with self.assertRaises(guard.Denied):
+                guard.headroom(proc, False)
+
+    def test_never_start_if_unavailable(self):
+        with patch.object(guard, 'admit', side_effect=guard.Denied), patch.object(guard, 'launch') as launch:
+            with self.assertRaises(guard.Denied):
+                guard.supervise(Mock())
+            launch.assert_not_called()
+
+    def test_only_fixed_unprivileged_launcher_no_secrets(self):
+        with patch.object(guard, 'trusted') as check, \
+                patch.object(guard.pwd, 'getpwnam') as account, \
+                patch.object(guard.grp, 'getgrnam', return_value=SimpleNamespace(gr_gid=751)), \
+                patch.object(guard.subprocess, 'Popen') as popen:
+            account.return_value = SimpleNamespace(pw_uid=0)
+            with self.assertRaises(guard.Denied):
+                guard.launch(JOB)
+            popen.assert_not_called()
+            account.return_value = SimpleNamespace(pw_uid=732)
+            guard.launch(JOB)
+            check.assert_called_with(guard.LAUNCHER)
+            args, params = popen.call_args
+            self.assertEqual(args, (['/usr/local/libexec/oc-v5-pool-vm-once'],))
+            self.assertEqual(params['user'], 732)
+            self.assertEqual(params['group'], 751)
+            self.assertEqual(params['extra_groups'], [751])
+            self.assertEqual(params['env'], {'PATH': '/usr/bin:/bin', 'OC_POOL_JOB': JOB})
+
+    def test_duplicate_admission_denied_without_launch(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(guard, 'trusted'), \
+                patch.object(guard, 'PERMIT', Path(tmp) / 'permit.json'), \
+                patch.object(guard, 'PROC', Path(tmp)), patch.object(guard.os, 'getuid', return_value=0), \
+                patch.object(guard.os, 'geteuid', return_value=0), patch.object(guard.sys, 'argv', ['guard']), \
+                patch.dict(os.environ, WATCHDOG_USEC='5000000', NOTIFY_SOCKET='/unused'), \
+                patch.object(guard, 'supervise') as supervise, patch.object(guard.socket, 'socket') as sock, \
+                patch('sys.stderr'):
+            (Path(tmp) / 'self').mkdir()
+            (Path(tmp) / 'self/status').write_text('NoNewPrivs:\t1\n')
+            fd = os.open(tmp, os.O_DIRECTORY | os.O_RDONLY)
+            try:
+                guard.fcntl.flock(fd, guard.fcntl.LOCK_EX)
+                self.assertEqual(guard.main(), 75)
+                supervise.assert_not_called()
+                sock.assert_not_called()
+            finally:
+                os.close(fd)
+            supervise.return_value = 0
+            self.assertEqual(guard.main(), 0)
+            supervise.assert_called_once()
+
+    def test_running_preemption(self):
+        for issue in (FileNotFoundError(), guard.Denied(), 'e' * 32, 'expiry'):
+            vm = Mock()
+            vm.poll.return_value = None
+            notify = Mock()
+            with patch.object(guard, 'admit', side_effect=[JOB, JOB, issue]), \
+                    patch.object(guard, 'launch', return_value=vm) as launch, \
+                    patch.object(guard.time, 'monotonic', side_effect=[0, 1, 901 if issue == 'expiry' else 2]), \
+                    patch.object(guard.time, 'sleep'):
+                with self.assertRaises((guard.Denied, FileNotFoundError)):
+                    guard.supervise(notify)
+                launch.assert_called_once_with(JOB)
+                notify.assert_called_once_with(b'READY=1\nWATCHDOG=1')
+                vm.kill.assert_called_once()
+                vm.wait.assert_called_once_with(timeout=2)
+
+    def test_clean_exit_and_vm_error(self):
+        for status, expected in [(0, 0), (1, 75)]:
+            vm = Mock(returncode=status)
+            vm.poll.return_value = status
+            with patch.object(guard, 'admit', return_value=JOB), patch.object(guard, 'launch', return_value=vm):
+                self.assertEqual(guard.supervise(Mock()), expected)
+                vm.kill.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()

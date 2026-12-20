@@ -1,0 +1,129 @@
+"""Offline integration checks: actual flock, Unix socket, git and child exit codes."""
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import socket
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
+from unittest.mock import Mock, patch
+
+spec = importlib.util.spec_from_file_location('pool', Path(__file__).parents[1] / 'v5-build-pool.py')
+pool = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(pool)
+PIN = dict(base='b' * 40, tree='a' * 40, lock='c' * 64, node='v20.1.0', npm='10.1.0', ts='5.8.2')
+
+
+class Client(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cache = Path(tmp.name).resolve() / 'pool'
+        self.wt = Mock()
+        self.wt.snapshot.return_value = PIN
+        self.wt.dispatch.return_value = None
+        self.wt.local.return_value = 0
+
+    def test_overlap_but_not_future_replay(self):
+        for status in (0, 23):
+            started, waiting = threading.Event(), threading.Event()
+            def execute(profile):
+                started.set()
+                self.assertTrue(waiting.wait(5))
+                return status
+            self.wt.local.reset_mock()
+            self.wt.local.side_effect = execute
+            def observe(msg):
+                if msg.startswith('waiting outside'):
+                    waiting.set()
+            with ThreadPoolExecutor(max_workers=2) as p, patch.object(pool, 'log', observe):
+                first = p.submit(pool.precheck, self.wt, 'protocol', self.cache)
+                self.assertTrue(started.wait(5))
+                second = p.submit(pool.precheck, self.wt, 'protocol', self.cache)
+                self.assertEqual([first.result(10), second.result(10)], [status, status])
+            self.wt.local.assert_called_once_with('protocol')
+            self.assertEqual(pool.precheck(self.wt, 'protocol', self.cache), status)
+            self.assertEqual(self.wt.local.call_count, 2)
+
+    def test_collision_or_dead_leader_cannot_supply_success(self):
+        def failed():
+            raise RuntimeError('interrupted')
+        with self.assertRaises(RuntimeError):
+            pool.singleflight(self.cache, 'ab1', failed)
+        self.assertEqual(pool.singleflight(self.cache, 'ab1', lambda: 9), 9)
+        self.assertEqual(pool.singleflight(self.cache, 'ab2', lambda: 0), 0)
+        (self.cache / 'ab').unlink()
+        (self.cache / 'ab').symlink_to('/dev/null')
+        with self.assertRaises(OSError):
+            pool.singleflight(self.cache, 'ab1', lambda: 0)
+
+    def test_local_and_dirty(self):
+        self.assertEqual(pool.precheck(self.wt, 'kernel', self.cache, True), 0)
+        self.wt.snapshot.return_value = None
+        self.wt.local.return_value = 31
+        self.assertEqual(pool.precheck(self.wt, 'web-ts', self.cache), 31)
+        self.wt.dispatch.assert_not_called()
+        self.assertEqual(self.wt.local.call_count, 2)
+
+    def test_transport_unavailable_vs_guest_failure(self):
+        self.wt.local.return_value = 5
+        self.assertEqual(pool.precheck(self.wt, 'kernel', self.cache), 5)
+        for status in (0, 1, 75, 124, 255):
+            self.wt.dispatch.side_effect = lambda req: {**req, 'rc': status}
+            self.assertEqual(pool.precheck(self.wt, 'kernel', self.cache), status)
+        self.wt.local.assert_called_once()
+
+    def test_stale_pin_and_mismatches_fail_closed(self):
+        for bad in (dict(v=True), dict(rc=False), dict(rc=-1), dict(rc=256), dict(extra=''),
+                    dict(snapshot=dict(PIN, tree='c' * 40)), dict(profile='other'), dict(nonce='old')):
+            self.wt.dispatch.side_effect = lambda req: {**req, 'rc': 0, **bad}
+            with self.assertRaises(ValueError):
+                pool.precheck(self.wt, 'kernel', self.cache)
+        self.wt.dispatch.side_effect = lambda req: {**req, 'rc': 0}
+        self.wt.snapshot.side_effect = [PIN, PIN, dict(PIN, ts='5.5.0')]
+        self.assertEqual(pool.precheck(self.wt, 'kernel', self.cache), 75)
+        self.wt.local.assert_not_called()
+        with self.assertRaises(ValueError):
+            pool.decode(b'{"rc":1,"rc":0}')
+
+    def test_host_fallback_visible_to_gate(self):
+        tree = object.__new__(pool.Worktree)
+        tree.path = pool.REMOTE / 'sample'
+        with patch.dict(os.environ, OC_HOST_DETACH='1', OC_HOST_CLASS='light'), \
+                patch.object(pool.subprocess, 'run') as cmd:
+            cmd.return_value.returncode = 18
+            self.assertEqual(tree.local('web-ts'), 18)
+            args, kw = cmd.call_args
+            self.assertEqual(args[0][0], pool.HOST)
+            self.assertTrue(args[0][1].endswith('&& npm run typecheck --workspace packages/web-react'))
+            self.assertFalse(any(k.startswith('OC_HOST_') for k in kw['env']))
+
+    def test_unix_socket_and_bound_metadata(self):
+        req = dict(v=1, nonce='a' * 32, profile='kernel', snapshot=PIN)
+        path = self.cache.parent / 'broker'
+        def service():
+            sock, _ = server.accept()
+            with sock:
+                data = sock.makefile('rb').readline(2049)
+                self.assertEqual(json.loads(data), req)
+                sock.sendall((pool.encode(dict(req, rc=19)) + '\n').encode())
+        with socket.socket(socket.AF_UNIX) as server, patch.multiple(pool, SOCK=path, BROKER_UID=os.getuid()):
+            server.settimeout(4)
+            server.bind(str(path))
+            path.chmod(0o600)
+            server.listen()
+            wire = io.TextIOWrapper(io.BytesIO((pool.encode(req) + '\n').encode()))
+            with ThreadPoolExecutor(max_workers=1) as p, patch.object(pool.sys, 'stdin', wire), \
+                    redirect_stdout(io.StringIO()) as output:
+                result = p.submit(service)
+                self.assertEqual(pool.relay(), 0)
+                result.result(5)
+                self.assertEqual(json.loads(output.getvalue()), dict(req, rc=19))
+
+
+if __name__ == '__main__':
+    unittest.main()
