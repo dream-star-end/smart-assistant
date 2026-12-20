@@ -335,8 +335,14 @@ function resolvePlatformAsset(opts: {
 // leak into the landing page, login screen or settings on another site.
 function matchesDownloadSite(release: DesktopReleaseLatest): boolean {
   if (release.edition !== "personal") return true;
-  return Boolean(release.installOrigin && typeof location !== "undefined" &&
-    release.installOrigin === location.origin && release.installOrigin !== OFFICIAL_DESKTOP_UPDATE_ORIGIN);
+  if (!release.installOrigin || typeof location === "undefined" ||
+    release.installOrigin === OFFICIAL_DESKTOP_UPDATE_ORIGIN) return false;
+  if (release.installOrigin === location.origin) return true;
+  // Only this exact web response can advertise an IP-targeted installer
+  // through its temporary personal web URL. Never change desktop trust.
+  return release.downloadOrigin === location.origin &&
+    /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(location.origin) &&
+    /^https:\/\/(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(release.installOrigin);
 }
 
 export function resolveWindowsDownload(
