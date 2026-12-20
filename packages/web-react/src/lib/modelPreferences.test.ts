@@ -209,8 +209,11 @@ describe("model preferences", () => {
     expect(resolveAssistantPrimaryModel(withBoth, "deepseek-v4-flash", { default_model: "deepseek-v4-flash" })).toBe(
       "deepseek-v4-flash",
     );
-    expect(resolveAssistantPrimaryModel(withBoth, undefined, { default_model: "deepseek-v4-flash" })).toBe(
+    expect(resolveAssistantPrimaryModel(withBoth, "gpt-6.3-astra-400k", { default_model: "deepseek-v4-flash" })).toBe(
       "gpt-6.3-astra-400k",
+    );
+    expect(resolveAssistantPrimaryModel(withBoth, undefined, { default_model: "deepseek-v4-flash" })).toBe(
+      "gpt-6.3-astra",
     );
 
     const onlyStandard: PublicModel[] = [

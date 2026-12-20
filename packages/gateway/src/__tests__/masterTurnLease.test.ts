@@ -104,7 +104,7 @@ test('remote-v4 renewal marks the request for the stronger epoch proof', async (
   await renewTurnLease('turn', 'old', {
     remote: true,
     env: { OPENCLAUDE_V3_MASTER_BASE_URL: 'http://master', OPENCLAUDE_V3_CONTAINER_TOKEN: 'token' },
-    fetcher: (async (_url, opts) => {
+    fetcher: (async (_url: string, opts: { body?: string }) => {
       body = String(opts?.body ?? '')
       return {
         statusCode: 200,
