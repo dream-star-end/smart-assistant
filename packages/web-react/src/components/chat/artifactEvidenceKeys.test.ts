@@ -1,8 +1,28 @@
 import { describe, expect, test } from "vitest";
-import { artifactEvidenceKeys } from "./ProcessDisclosure";
+import { artifactEvidenceKeys, assistantCarriesDeliverable } from "./ProcessDisclosure";
+import type { ChatMessage } from "../../lib/chat/model";
 
 // OCV5-422: 时间线每次流式通知都要问每条助手正文的产物键;结果只取决于正文,按正文缓存。
 describe("artifactEvidenceKeys", () => {
+  test("流式原地替换、同 id 不同消息、围栏闭合都按当下完整文本判断", () => {
+    const path = "/home/agent/.openclaude/generated/result.csv";
+    const a: ChatMessage = { id: "answer", role: "assistant", text: "正文", ts: 1 };
+    const b = { ...a, text: path };
+    expect(assistantCarriesDeliverable(a)).toBe(false);
+    expect(assistantCarriesDeliverable(b)).toBe(true);
+    a.text = path;
+    expect(assistantCarriesDeliverable(a)).toBe(true);
+    a.text = ["~~~bash", path, "~~~"].join("\n");
+    expect(assistantCarriesDeliverable(a)).toBe(false);
+    expect(assistantCarriesDeliverable(b)).toBe(true);
+    a.text = "![图](https://example.org/image.png)";
+    expect(assistantCarriesDeliverable(a)).toBe(true);
+    a.text = a.text.replace("!", "?");
+    expect(assistantCarriesDeliverable(a)).toBe(false);
+    a.text = ["```htmlpreview", "<main>demo</main>", "```"].join("\n");
+    expect(assistantCarriesDeliverable(a)).toBe(true);
+  });
+
   test("同一正文返回同一份(冻结的)结果;正文变了重新计算", () => {
     const text = `看图：![图](/home/agent/.openclaude/generated/chart-${Math.random().toString(36).slice(2)}.png)`;
     const first = artifactEvidenceKeys(text);

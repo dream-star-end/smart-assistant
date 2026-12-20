@@ -345,6 +345,27 @@ describe("CommandPalette remote search", () => {
 });
 
 describe("CommandPalette", () => {
+  it("关闭后会话流式更新不再做本地排名；重开立即显示最新会话并支持键盘选择", () => {
+    const sessionNeedsYou = vi.fn(() => null);
+    const { props, input, rerender } = setup({ sessionNeedsYou });
+    type(input, "周报");
+    expect(sessionNeedsYou).toHaveBeenCalled();
+    rerender(<CommandPalette {...props} open={false} />);
+    sessionNeedsYou.mockClear();
+    const latest = [session("new", "最新会话", null, 1), ...SESSIONS];
+    for (let i = 0; i < 5; i++) {
+      rerender(<CommandPalette {...props} sessions={[...latest]} open={false} />);
+    }
+    expect(sessionNeedsYou).not.toHaveBeenCalled();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    rerender(<CommandPalette {...props} sessions={latest} />);
+    const reopened = screen.getByRole("combobox", { name: "搜索与跳转" });
+    expect(reopened).toHaveValue("");
+    expect(selected()).toHaveAttribute("data-palette-key", "session:new");
+    fireEvent.keyDown(reopened, { key: "Enter" });
+    expect(props.onOpenSession).toHaveBeenCalledWith("new");
+  });
+
   it("empty query shows recents (projects and chats) first, then actions", () => {
     pushPaletteRecent(USER, { kind: "session", id: "s-read" }, 1);
     pushPaletteRecent(USER, { kind: "project", id: PAPER.id }, 2);

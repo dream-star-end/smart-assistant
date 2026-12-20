@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isCodexEngineModel, type CursorContextTier } from "@openclaude/protocol/engineModels";
 import { normalizeServiceTierForModel, type ServiceTier } from "@openclaude/protocol/serviceTiers";
-import type { MessageReplyQuote } from "@openclaude/protocol/messageReplyTypes";
 import type { ModelSwitchCostRequest } from "@openclaude/protocol/modelSwitchCost";
 import type { OrgSection } from "../components/org/orgShared";
 import {
@@ -11,8 +10,6 @@ import {
   type Agent,
 } from "../lib/agents";
 import { api } from "../lib/api";
-import type { ChatMessage, ChatSession } from "../lib/chat/model";
-import { deriveConnBanner } from "../lib/chat/pure";
 import { isTopLevelCollabAgent, type CollabMode, type CollabUiState } from "../lib/collaborationConfig";
 import type { GoalSaveResult, GoalSetInput } from "../lib/goalPresentation";
 import { createGoalStarter } from "../lib/goalStart";
@@ -27,12 +24,6 @@ import {
 } from "../lib/modelPreferences";
 import { pushPaletteRecent } from "../lib/paletteRecents";
 import type { ResolvedIdentity } from "../lib/resolvedIdentity";
-import {
-  deriveSessionNeedsYou,
-  deriveSessionNeedsYouFromPreview,
-  getTicketApprovalPendingVersion,
-  subscribeTicketApprovalPending,
-} from "../lib/sessionStatus";
 import { isTaskboardEnabled } from "../lib/taskboardFeature";
 import type { AuthSession, ChatProject, LockedPublicModel, Message, PublicModel, Session } from "../lib/types";
 import {
@@ -45,9 +36,10 @@ import {
 } from "./useAppRoute";
 import type { QuickAskState, useCentersOverlayState } from "./useCentersOverlayState";
 import type { UseChatSocket } from "./useChatSocket";
-import { useDelayedConnBanner } from "./useDelayedConnBanner";
 import { catalogOwnerIsCurrent } from "./useIdentityModelCatalog";
 import type { useAppWorkspaceState } from "./useAppWorkspaceState";
+
+export { useAppDerivedChatState, useSessionNeedsYou } from "./useChatSessionActivity";
 
 const EMPTY_CATALOG_MODELS: PublicModel[] = [];
 const EMPTY_LOCKED_CATALOG_MODELS: LockedPublicModel[] = [];
@@ -533,98 +525,6 @@ export function usePaletteRecentsAndSearch(input: {
   return { paletteUserId, paletteSearchMessages, paletteSearchAssets };
 }
 
-export function useAppDerivedChatState(input: {
-  demo: boolean;
-  activeId: string | undefined;
-  activeSess: ChatSession | undefined;
-  chat: UseChatSocket;
-  gated: boolean;
-  wsMessages: ChatMessage[];
-  findOpen: boolean;
-  setFindOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  messageReplyTarget: { sessionId: string; quote: MessageReplyQuote } | null;
-  messages: Message[];
-  busy: boolean;
-  wsSending: boolean;
-}) {
-  const {
-    demo,
-    activeId,
-    chat,
-    gated,
-    wsMessages,
-    findOpen,
-    setFindOpen,
-    messageReplyTarget,
-    messages,
-    busy,
-    wsSending,
-  } = input;
-
-  const transientNotice = !demo && activeId ? chat.getTransientNotice(activeId) : null;
-  const environmentPrepVisible = !demo && !gated && chat.provisioning;
-  const rawConnBanner =
-    demo || (environmentPrepVisible && chat.browserOnline)
-      ? null
-      : deriveConnBanner({
-          cls: chat.status.cls,
-          label: chat.status.label,
-          browserOnline: chat.browserOnline,
-          provisioning: chat.provisioning,
-          activeSessionId: activeId,
-          restoreBannerSessionIds: chat.restoreBannerSessionIds,
-          transportPendingSessionIds: chat.transportPendingSessionIds,
-        });
-  const connBanner = useDelayedConnBanner(rawConnBanner);
-  const canRetryConnect =
-    connBanner?.tone === "warning" &&
-    chat.browserOnline &&
-    (typeof navigator === "undefined" || navigator.onLine !== false);
-
-  const composerReplyTo =
-    messageReplyTarget && messageReplyTarget.sessionId === activeId
-      ? messageReplyTarget.quote
-      : null;
-
-  const msgCount = wsMessages.length;
-  const metaVersion = chat.metaVersion;
-  const timelineMessages = useMemo(() => {
-    void msgCount;
-    void metaVersion;
-    return wsMessages.filter((m) => m.role !== "user" || m.status !== "queued");
-  }, [wsMessages, msgCount, metaVersion]);
-
-  const queuedOutgoing = useMemo(() => {
-    void msgCount;
-    void metaVersion;
-    return wsMessages.filter((m) => m.role === "user" && m.status === "queued");
-  }, [wsMessages, msgCount, metaVersion]);
-
-  const hasToolTimelineMessage = useMemo(
-    () => timelineMessages.some((m) => m.role === "tool"),
-    [timelineMessages],
-  );
-  const messageListFind = useMemo(
-    () => (findOpen ? { onClose: () => setFindOpen(false) } : undefined),
-    [findOpen, setFindOpen],
-  );
-  const showEmpty = demo
-    ? messages.length === 0 && !busy
-    : wsMessages.length === 0 && !wsSending;
-
-  return {
-    transientNotice,
-    connBanner,
-    canRetryConnect,
-    composerReplyTo,
-    timelineMessages,
-    queuedOutgoing,
-    hasToolTimelineMessage,
-    messageListFind,
-    showEmpty,
-  };
-}
-
 export function buildModelSwitchOptions(input: {
   agentId: string;
   teamMode: boolean;
@@ -705,30 +605,6 @@ export function resolveEffortState(input: {
   const candidate = input.sessionEffort !== undefined ? input.sessionEffort : input.preferenceEffort;
   const effortActive = candidate != null && effortSupported.includes(candidate) ? candidate : null;
   return { effortSupported, effortActive };
-}
-
-export function useSessionNeedsYou(input: { demo: boolean; chat: UseChatSocket; sessions: Session[] }) {
-  const { demo, chat, sessions } = input;
-  const ticketApprovalVersion = useSyncExternalStore(
-    subscribeTicketApprovalPending,
-    getTicketApprovalPendingVersion,
-    getTicketApprovalPendingVersion,
-  );
-  return useCallback(
-    (id: string) => {
-      void (chat.metaVersion ?? chat.version);
-      void ticketApprovalVersion;
-      if (demo) return null;
-      const liveSess = chat.getSession(id);
-      const fromLive = deriveSessionNeedsYou(liveSess);
-      if (fromLive) return fromLive;
-      if (!liveSess || liveSess.messages.length === 0) {
-        return deriveSessionNeedsYouFromPreview(sessions.find((s) => s.id === id));
-      }
-      return null;
-    },
-    [demo, chat, sessions, ticketApprovalVersion],
-  );
 }
 
 export function useAppRouteSync(input: {

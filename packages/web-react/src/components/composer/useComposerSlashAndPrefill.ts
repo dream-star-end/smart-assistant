@@ -253,12 +253,23 @@ export function useComposerPrediction(
     focusAtOffset(textareaRef, next.length);
   };
 
+  const minHeightHint = useRef<string | null>(null);
   useEffect(() => {
     const el = textareaRef.current;
     if (!el || typeof value !== "string") return;
-    el.style.height = "0px";
+    // At the CSS minimum, setting height to zero cannot shrink the box.
+    // A stale hint may skip the fast path, never the measurement. Verify
+    // every potential hit against live CSS, without style reads on taller lines.
+    const height = el.style.height;
+    if (height && (!minHeightHint.current || height === minHeightHint.current)) {
+      const min = el.ownerDocument.defaultView?.getComputedStyle(el).minHeight;
+      minHeightHint.current = min?.endsWith("px") ? min : null;
+    }
+    const atMinimum = height === minHeightHint.current;
+    if (!atMinimum) el.style.height = "0px";
     const ghostPx = ghostRest && ghostShown?.rest === ghostRest ? ghostShown.px : 0;
-    el.style.height = `${Math.min(Math.max(el.scrollHeight, ghostPx), 240)}px`;
+    const next = `${Math.min(Math.max(el.scrollHeight, ghostPx), 240)}px`;
+    if (!atMinimum || height !== next) el.style.height = next;
   }, [value, ghostRest, ghostShown, textareaRef]);
 
   return [

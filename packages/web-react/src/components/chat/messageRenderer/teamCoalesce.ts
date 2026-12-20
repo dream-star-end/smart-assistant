@@ -122,39 +122,42 @@ function buildDelegateCostByAnchor(
   return delegateCostByAnchor;
 }
 
-function countSliceTeamBatches(
+function indexSliceTeamBatches(
   slice: ChatMessage[],
   start: number,
   batchKeyOf: (absIdx: number) => string,
-): Map<string, number> {
-  const teamCount = new Map<string, number>();
+): Map<string, ChatMessage[]> {
+  // Batches may interleave with other cards and physical tape pages. Collect
+  // in encounter order once instead of rescanning the slice for each team.
+  const batches = new Map<string, ChatMessage[]>();
   for (let i = 0; i < slice.length; i++) {
-    if (isTeamPanelMember(slice[i])) {
-      const k = batchKeyOf(start + i);
-      teamCount.set(k, (teamCount.get(k) ?? 0) + 1);
-    }
+    const message = slice[i];
+    if (!isTeamPanelMember(message)) continue;
+    const key = batchKeyOf(start + i);
+    const members = batches.get(key);
+    if (members) members.push(message);
+    else batches.set(key, [message]);
   }
-  return teamCount;
+  return batches;
+}
+
+function prepareTeams(messages: ChatMessage[], slice: ChatMessage[], start: number) {
+  const { anchorOf, stageOf } = computeTurnAnchorsAndStages(messages);
+  const batchKeyOf = (idx: number) =>
+    `${anchorOf[idx]}:${stageOf[idx]}:${tapeRenderPageKey(messages[idx])}`;
+  const costs = buildDelegateCostByAnchor(messages, anchorOf);
+  return {
+    batchKeyOf,
+    batches: indexSliceTeamBatches(slice, start, batchKeyOf),
+    costsAt: (idx: number) => costs.get(anchorOf[idx] ?? -1),
+  };
 }
 
 function buildTeamLeafItem(
-  slice: ChatMessage[],
-  start: number,
-  batchKey: string,
+  members: ChatMessage[],
   sending: boolean,
-  batchKeyOf: (absIdx: number) => string,
-  costFor: (absIdx: number, m: ChatMessage) => string | undefined,
   delegateCosts: Record<string, string> | undefined,
 ): LeafRenderItem {
-  const members: ChatMessage[] = [];
-  const memberIdx: number[] = [];
-  for (let j = 0; j < slice.length; j++) {
-    const candidate = slice[j];
-    if (isTeamPanelMember(candidate) && batchKeyOf(start + j) === batchKey) {
-      members.push(candidate);
-      memberIdx.push(start + j);
-    }
-  }
   return {
     kind: "team",
     members,
@@ -162,8 +165,8 @@ function buildTeamLeafItem(
     // 否则成本后到时 TeamPanel 的 sig-only memo 会跳过重渲(见 TeamPanel 尾 memo 注释)。
     sig: members
       .map(
-        (mm, k) =>
-          `${safeMessageSignature(mm, { isLast: false, sending })}|c:${costFor(memberIdx[k] ?? 0, mm) ?? ""}|du:${tokenUsageSignature(delegateTokenUsage(mm))}`,
+        (mm) =>
+          `${safeMessageSignature(mm, { isLast: false, sending })}|c:${delegateCosts?.[mm._delegateAgentId ?? ""] ?? ""}|du:${tokenUsageSignature(delegateTokenUsage(mm))}`,
       )
       .join("||"),
     delegateCosts,
@@ -221,17 +224,10 @@ export function coalesceTeam(
   liveTurnUsage?: { clientMessageId: string; usage: LiveTurnTokenUsageSnapshot },
 ): LeafRenderItem[] {
   const total = messages.length;
-  const slice = messages.slice(start);
-  const { anchorOf, stageOf } = computeTurnAnchorsAndStages(messages);
+  const slice = start === 0 ? messages : messages.slice(start);
   const liveFallbackIdx = findLiveTurnUsageFallbackIndex(messages, liveTurnUsage);
-  const batchKeyOf = (absIdx: number): string =>
-    `${anchorOf[absIdx]}:${stageOf[absIdx]}:${tapeRenderPageKey(messages[absIdx])}`;
-  const delegateCostByAnchor = buildDelegateCostByAnchor(messages, anchorOf);
-  const costFor = (absIdx: number, m: ChatMessage): string | undefined =>
-    delegateCostByAnchor.get(anchorOf[absIdx] ?? -1)?.[m._delegateAgentId ?? ""];
-  const teamCount = countSliceTeamBatches(slice, start, batchKeyOf);
+  let teams: ReturnType<typeof prepareTeams> | undefined;
   const items: LeafRenderItem[] = [];
-  const emittedTeam = new Set<string>();
   const consumedThinking = new Set<number>();
 
   for (let i = 0; i < slice.length; i++) {
@@ -243,34 +239,29 @@ export function coalesceTeam(
       items.push({ kind: "single", m, isLast: absIdx === total - 1, idx: absIdx, tokenUsage });
       continue;
     }
-    if (isTeamPanelMember(m)) {
-      const batchKey = batchKeyOf(absIdx);
-      if ((teamCount.get(batchKey) ?? 0) >= 2) {
-        if (!emittedTeam.has(batchKey)) {
-          emittedTeam.add(batchKey);
-          items.push(
-            buildTeamLeafItem(
-              slice, start, batchKey, sending, batchKeyOf, costFor,
-              delegateCostByAnchor.get(anchorOf[absIdx] ?? -1),
-            ),
-          );
+    const kind = messageKind(m);
+    if (kind === "agent-group") {
+      // Most timelines have no group cards. Don't compute team-only anchors,
+      // stages or costs until a row actually needs them.
+      teams ??= prepareTeams(messages, slice, start);
+      const costs = teams.costsAt(absIdx);
+      if (isTeamPanelMember(m)) {
+        const batchKey = teams.batchKeyOf(absIdx);
+        const members = teams.batches.get(batchKey);
+        if (!members) continue; // Already emitted at the first member's position.
+        if (members.length >= 2) {
+          teams.batches.delete(batchKey);
+          items.push(buildTeamLeafItem(members, sending, costs));
+          continue;
         }
-        continue;
       }
       items.push({
         kind: "single", m, isLast: absIdx === total - 1, idx: absIdx,
-        delegateCost: costFor(absIdx, m), tokenUsage,
+        delegateCost: costs?.[m._delegateAgentId ?? ""], tokenUsage,
       });
       continue;
     }
-    if (messageKind(m) === "agent-group") {
-      items.push({
-        kind: "single", m, isLast: absIdx === total - 1, idx: absIdx,
-        delegateCost: costFor(absIdx, m), tokenUsage,
-      });
-      continue;
-    }
-    if (messageKind(m) === "thinking") {
+    if (kind === "thinking") {
       items.push(collectThinkingGroup(slice, i, start, total, sending, consumedThinking));
       continue;
     }

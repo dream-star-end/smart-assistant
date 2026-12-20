@@ -1,7 +1,91 @@
 import { renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { PublicModel } from "../lib/types";
-import { isDraftPreparationEnabled, useGlobalAppHotkeys } from "./useAppSessionEffects";
+import type { ChatMessage } from "../lib/chat/model";
+import type { PublicModel, Session } from "../lib/types";
+import {
+  isDraftPreparationEnabled,
+  useAppDerivedChatState,
+  useGlobalAppHotkeys,
+  useSessionNeedsYou,
+} from "./useAppSessionEffects";
+
+it("partitions the timeline and queued sends in one pass and respects in-place status revisions", () => {
+  type Input = Parameters<typeof useAppDerivedChatState>[0];
+  let reads = 0;
+  const history: ChatMessage[] = Array.from({ length: 120 }, (_, i) => ({
+    id: String(i), ts: i, text: "已答",
+    get role(): "assistant" {
+      reads++;
+      return "assistant";
+    },
+  }));
+  const queued: ChatMessage = { id: "q", ts: 122, role: "user", text: "待发", status: "queued" };
+  const input: Input = {
+    demo: true, gated: false, busy: false, wsSending: false, findOpen: false, setFindOpen: vi.fn(),
+    activeId: undefined, activeSess: undefined, messageReplyTarget: null, messages: [],
+    chat: { metaVersion: 1 } as Input["chat"], wsMessages: [...history, queued],
+  };
+  const { result, rerender } = renderHook(useAppDerivedChatState, { initialProps: input });
+  expect(reads).toBe(history.length);
+  expect(result.current.timelineMessages).toEqual(history);
+  expect(result.current.queuedOutgoing).toEqual([queued]);
+  expect(result.current.hasToolTimelineMessage).toBe(false);
+  queued.status = "replied";
+  rerender({ ...input, chat: { ...input.chat, metaVersion: 2 } });
+  expect(result.current.timelineMessages.at(-1)).toBe(queued);
+  expect(result.current.queuedOutgoing).toEqual([]);
+  input.wsMessages.push({ role: "tool", text: "查询", ts: 123, id: "t" });
+  rerender({ ...input, chat: { ...input.chat, metaVersion: 2 } });
+  expect(result.current.hasToolTimelineMessage).toBe(true);
+});
+
+describe("useSessionNeedsYou", () => {
+  type Input = Parameters<typeof useSessionNeedsYou>[0];
+  const options = '```options\n{"options":[{"label":"A"}]}\n```';
+  function preview(id: string, lastMessagePreview = ""): Session {
+    return { id, ownerUserId: "me", title: id, updatedAt: "", messageCount: 1, lastMessagePreview };
+  }
+
+  it("resolves unloaded sidebar previews without rescanning the session list per row", () => {
+    let reads = 0;
+    const ids = Array.from({ length: 400 }, (_, i) => `s${i}`);
+    const sessions = ids.map((id, i) => ({
+      ...preview(id, i % 2 ? options : ""),
+      get id() {
+        reads++;
+        return id;
+      },
+    }));
+    const chat: Input["chat"] = { version: 1, getSession: () => undefined };
+    const { result, rerender } = renderHook(useSessionNeedsYou, { initialProps: { demo: false, chat, sessions } });
+    const expected = ids.map((_, i) => (i % 2 ? "answer" : null));
+    expect(ids.map(result.current)).toEqual(expected);
+    rerender({ demo: false, chat: { ...chat, metaVersion: 2 }, sessions });
+    expect(ids.map(result.current)).toEqual(expected);
+    expect(reads).toBeLessThanOrEqual(2 * ids.length);
+  });
+
+  it("keeps live state authoritative, first duplicate, refreshed previews and demo isolation", () => {
+    const getSession = vi.fn();
+    const chat: Input["chat"] = { version: 1, getSession };
+    const sessions = [preview("s", options), preview("s")];
+    const { result, rerender } = renderHook(useSessionNeedsYou, { initialProps: { demo: false, chat, sessions } });
+    expect(result.current("s")).toBe("answer");
+    expect(result.current("other")).toBeNull();
+    getSession.mockReturnValue({ messages: [{ role: "user", text: "已选" }] });
+    expect(result.current("s")).toBeNull();
+    getSession.mockReturnValue({ messages: [] });
+    expect(result.current("s")).toBe("answer");
+    rerender({ demo: false, chat, sessions: [...sessions].reverse() });
+    expect(result.current("s")).toBeNull();
+    getSession.mockReturnValue({ messages: [], _turnStatus: "waiting_for_user" });
+    expect(result.current("s")).toBe("answer");
+    getSession.mockClear();
+    rerender({ demo: true, chat, sessions });
+    expect(result.current("s")).toBeNull();
+    expect(getSession).not.toHaveBeenCalled();
+  });
+});
 
 const CODEX_MODELS: PublicModel[] = [
   { id: "gpt-6.2-astra", display_name: "GPT-6.2-Astra", engine: "codex" },

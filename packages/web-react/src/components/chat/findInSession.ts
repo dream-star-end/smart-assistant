@@ -15,22 +15,34 @@ export type FindTarget = {
   memberKey: string;
 };
 
-/**
- * Resolve a find hit onto the coalesced render list by message key.
- * Mapping failure must cancel the jump — never fall back to the raw index.
- */
+// Build while marking matching rows. Repeated Enter/Shift+Enter and alignment
+// renders then resolve in constant time, even for a hit near the end.
+export function indexFindHits(items: readonly FindRenderLookupItem[], keys: ReadonlySet<string>) {
+  const targets = new Map<string, FindTarget>();
+  const rowKeys = new Set<string>();
+  if (keys.size === 0) return { targets, rowKeys };
+  for (let renderIndex = 0; renderIndex < items.length; renderIndex++) {
+    const { key: renderKey, memberKeys } = items[renderIndex]!;
+    if (keys.has(renderKey) && !targets.has(renderKey)) {
+      targets.set(renderKey, { renderIndex, renderKey, memberKey: renderKey });
+    }
+    for (const memberKey of memberKeys) {
+      if (!keys.has(memberKey)) continue;
+      // Highlight every containing row, but jump to the first one as before.
+      rowKeys.add(renderKey);
+      if (!targets.has(memberKey)) targets.set(memberKey, { renderIndex, renderKey, memberKey });
+    }
+  }
+  return { targets, rowKeys };
+}
+
+/** A missing mapping cancels the jump; never guess from a raw message index. */
 export function locateFindMatch(
-  items: readonly FindRenderLookupItem[],
+  targets: ReadonlyMap<string, FindTarget>,
   match: FindMatch | null | undefined,
 ): FindTarget | null {
   if (!match || typeof match.key !== "string" || match.key.length === 0) return null;
-  for (let renderIndex = 0; renderIndex < items.length; renderIndex += 1) {
-    const item = items[renderIndex];
-    if (item.key === match.key || item.memberKeys.includes(match.key)) {
-      return { renderIndex, renderKey: item.key, memberKey: match.key };
-    }
-  }
-  return null;
+  return targets.get(match.key) ?? null;
 }
 
 /**
@@ -42,15 +54,49 @@ export function timelineMessageKey(m: { _timelineUnitKey?: string; id?: string }
   return typeof key === "string" && key.length > 0 ? key : "single-missing";
 }
 
-export function findMatches(messages: readonly ChatMessage[], query: string, role: FindRole = "all"): FindMatch[] {
+type MatchText = (message: ChatMessage, needle: string, word: RegExp | null) => boolean;
+const matchLower: MatchText = (message, needle) => (message.text ?? "").toLowerCase().includes(needle);
+
+/** Scoped to one open search. Limit retained folded text, never search coverage. */
+export function createFindTextMatcher(): MatchText {
+  const cache = new WeakMap<ChatMessage, { text: string; folded: string }>();
+  let remaining = 1024 * 1024;
+  return (message, needle, word) => {
+    const text = message.text ?? "";
+    const cached = cache.get(message);
+    if (cached && cached.text === text) return cached.folded.includes(needle);
+    if (cached) {
+      remaining += cached.folded.length;
+      cache.delete(message);
+    }
+    // A simple ASCII hit needs no full-body conversion. On a miss still
+    // use Unicode lowercasing (e.g. İ or the Kelvin sign) and cache it.
+    if (word?.test(text)) return true;
+    const folded = text.toLowerCase();
+    if (folded.length >= 64 && folded.length <= remaining) {
+      cache.set(message, { text, folded });
+      remaining -= folded.length;
+    }
+    return folded.includes(needle);
+  };
+}
+
+export function findMatches(
+  messages: readonly ChatMessage[], query: string, role: FindRole = "all", matchesText = matchLower,
+): FindMatch[] {
   const needle = query.trim().toLowerCase();
   if (!needle) return [];
+  // Unicode lowercasing neither changes nor produces Han characters or ASCII
+  // digits. Common Chinese queries need no folded copy of the transcript.
+  const literal = /^[0-9\u3400-\u4dbf\u4e00-\u9fff]+$/.test(needle);
+  // Only bounded ASCII alphanumerics can use this positive shortcut.
+  const word = !literal && /^[a-z0-9]{1,64}$/.test(needle) ? new RegExp(needle, "i") : null;
   const out: FindMatch[] = [];
   for (let index = 0; index < messages.length; index += 1) {
     const m = messages[index];
     if (m.role !== "user" && m.role !== "assistant") continue;
     if (role !== "all" && m.role !== role) continue;
-    if ((m.text ?? "").toLowerCase().includes(needle)) {
+    if (literal ? (m.text ?? "").includes(needle) : matchesText(m, needle, word)) {
       out.push({ index, key: timelineMessageKey(m) });
     }
   }

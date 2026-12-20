@@ -179,12 +179,13 @@ export function CommandPalette(props: CommandPaletteProps) {
     ASSET_SEARCH_LIMIT,
   );
 
-  const currentProject = currentProjectId
+  const currentProject = open && currentProjectId
     ? (projects.find((p) => p.id === currentProjectId) ?? null)
     : null;
   const movable = activeSession && props.onMoveSession ? activeSession : null;
 
   const groups: PaletteGroup[] = useMemo(() => {
+    if (!open) return []; // Mounted after first use; don't rank every background stream update.
     if (mode === "move" && movable) return buildMoveTargets(projects, movable, query);
     return buildPaletteGroups({
       query,
@@ -235,7 +236,7 @@ export function CommandPalette(props: CommandPaletteProps) {
       }),
     });
   }, [
-    mode,
+    open, mode,
     movable,
     activeSession,
     projects,
@@ -586,13 +587,12 @@ export function CommandPalette(props: CommandPaletteProps) {
                 </div>
                 <div className="space-y-0.5">
                   {g.items.map((item) => {
-                    const idx = flat.indexOf(item);
                     return (
                       <PaletteRow
                         key={item.key}
                         id={paletteOptionId(listId, item.key)}
                         item={item}
-                        selected={idx === activeIndex}
+                        selected={item === flat[activeIndex]}
                         query={mode === "list" ? q : ""}
                         inCurrentGroup={g.id === "current"}
                         projectName={projectName}

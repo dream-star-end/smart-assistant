@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ChatMessage } from "../lib/chat/model";
 import type { CardCallbacks } from "./chat/cards";
+import { MessageBoundary } from "./MessageBoundary";
 import { MessageList } from "./MessageRenderer";
 import { preloadProcessStages } from "./chat/lazyProcessStages";
 import { loadBeforeAll } from "../test/moduleLoad";
@@ -62,6 +63,29 @@ function list(messages: ChatMessage[], sending: boolean) {
 }
 
 describe("MessageList 渲染预算 (#1240)", () => {
+  test("已结束的普通行不跟随尾部流式重渲，原地更新仍按新签名绘制", () => {
+    const old = row("old", "user", "原问题", { status: "replied" });
+    const messages = [old, ...liveTurn("准备")];
+    const view = render(list(messages, true));
+    const paints: string[] = [];
+    const original = MessageBoundary.prototype.render;
+    const paint = vi.spyOn(MessageBoundary.prototype, "render").mockImplementation(function (this: MessageBoundary) {
+      paints.push(this.props.messageId);
+      return original.call(this);
+    });
+    try {
+      for (let i = 1; i <= 5; i++) view.rerender(list([old, ...liveTurn(`执行${i}`)], true));
+      expect(screen.getByText("原问题")).toBeInTheDocument();
+      expect(paints).not.toContain("old");
+      old.text = "原地更新后的提问";
+      view.rerender(list([old, ...liveTurn("执行6")], true));
+      expect(screen.getByText("原地更新后的提问")).toBeInTheDocument();
+      expect(paints).toContain("old");
+    } finally {
+      paint.mockRestore();
+    }
+  });
+
   test("进行中的回合每帧更新时，已结束轮的工作过程不重渲；进行中的那一组照常更新", () => {
     let text = "第 1 步完成";
     const view = render(list([...settled, ...liveTurn(text)], true));
