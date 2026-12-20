@@ -17,8 +17,8 @@ import {
   isMasterEngineLocalTurnExempt,
   masterCodexFailover,
   masterFailoverKey,
-} from "../../masterCodexFailover.js";
-export { isMasterEngineLocalTurnExempt } from "../../masterCodexFailover.js";
+} from "./masterCodexFailover.js";
+export { isMasterEngineLocalTurnExempt } from "./masterCodexFailover.js";
 import {
   applyAdmittedServiceTierToFrame,
   extractInboundPromptText,

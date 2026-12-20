@@ -7,7 +7,7 @@ import { ModelSwitchCostError } from '../billing/modelSwitchCost.js'
 import { handleModelSwitchCost } from '../http/modelSwitchCost.js'
 import type { CommercialHttpDeps } from '../http/handlers.js'
 import { HttpError } from '../http/util.js'
-import { masterCodexFailover, masterFailoverKey } from '../masterCodexFailover.js'
+import { masterCodexFailover, masterFailoverKey } from '../ws/bridge/masterCodexFailover.js'
 
 test('cost API returns 503 for unavailable pricing and preserves user-action statuses', async () => {
   const jwtSecret = 'model-switch-http-test-secret-only-32-bytes'

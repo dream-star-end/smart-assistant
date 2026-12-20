@@ -25,7 +25,7 @@ export function masterFailoverKey(
 export function peekCodexContinuation(
   uid: string, input: ModelSwitchCostRequest, env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
-  if (input.text === undefined || input.persistent || !isMasterAntigravityFailoverEnabled(env)) return;
+  if (input.text === undefined || !isMasterAntigravityFailoverEnabled(env)) return;
   const pin = masterCodexFailover.peekSessionFailoverPin(
     masterFailoverKey(uid, input.agentId, input.sessionId), input.targetModel,
   );
