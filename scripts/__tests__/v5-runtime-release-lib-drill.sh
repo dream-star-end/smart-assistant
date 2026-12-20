@@ -73,6 +73,19 @@ chmod +x "$OC_DOCKER_BIN"
 # shellcheck source=/dev/null
 source "$LIB"
 
+# Legacy fixtures have no batch or finalized v2 tapes. Model the two real
+# storage probes locally; never connect to a DB inherited from the runner.
+DATABASE_URL=fixture-empty
+LOSSLESS_TURN_TAPE_RUNTIME_BATCHING=0
+psql() {
+  [[ "$1" == fixture-empty ]] || return 1
+  case "${!#}" in
+    'SELECT EXISTS (SELECT 1 FROM client_session_turn_tapes WHERE record_storage_format >= 3)::text'|\
+    'SELECT EXISTS (SELECT 1 FROM client_session_turn_tapes WHERE finalized_at IS NOT NULL)::text') printf 'false\n' ;;
+    *) return 1 ;;
+  esac
+}
+
 # Legacy saga fixtures must declare their lack of the lossless capability in a
 # readable immutable artifact. A missing metadata file is intentionally
 # tri-state "unknown" and therefore arms fail-closed compensation.
@@ -359,7 +372,27 @@ printf '{"name":"root","lockfileVersion":3}\n' > "$PREVREL/package-lock.json"
 STG="$OC_HOTCFG_RELEASES_ROOT/.staging-ccbrel"; mkdir -p "$STG/claude-code-best"
 cp "$PREVREL/package-lock.json" "$STG/package-lock.json"; echo 'src' > "$STG/claude-code-best/index.ts"
 CK="$(oc_hotcfg_deps_cache_key "$STG" "$IMGID")"
-printf '{"schemaVersion":1,"digest":"prevccb0000","depsCacheKey":"%s","files":[]}\n' "$CK" > "$PREVREL/MANIFEST.json"
+# Use a verified donor and the same staging build entrypoints as finalize_release.
+oc_hotcfg_build_manifest "$PREVREL" 1 deadbeef "" "$CK" >/dev/null
+mkdir -p "$STG/packages/cli/scripts" "$STG/packages/mcp-memory/scripts"
+cat > "$STG/packages/cli/scripts/build-container-gateway.sh" <<'FIXTURE'
+set -eu
+mkdir -p packages/cli/dist
+echo 'console.log("fixture")' > packages/cli/dist/index.js
+touch packages/cli/dist/.precompiled-ok
+FIXTURE
+for leaf in cli mcp; do
+  cat > "$STG/packages/mcp-memory/scripts/build-oc-memory-$leaf.sh" <<'FIXTURE'
+set -eu
+test -f packages/cli/dist/.precompiled-ok
+mkdir -p packages/mcp-memory/dist
+case "$0" in
+  *-cli.sh) echo 'module.exports = {}' > packages/mcp-memory/dist/oc-memory.cjs ;;
+  *-mcp.sh) echo 'module.exports = {}' > packages/mcp-memory/dist/oc-memory-mcp.cjs ;;
+  *) exit 1 ;;
+esac
+FIXTURE
+done
 prev_ccb_ino="$(stat -c %i "$PREVREL/claude-code-best/node_modules/ccbdep.js")"
 RELDIR="$(oc_hotcfg_finalize_release "$STG" "$IMGID" deadbeef "$PREVREL" 2>"$WORK/relfin.log")" || sed 's/^/    relfin> /' "$WORK/relfin.log"
 chk "finalize_release 产出 rel- 目录" "[ -n '$RELDIR' ] && [ -d '$RELDIR' ]"
@@ -446,6 +479,9 @@ chk "删的是最旧(...01 不在)" "[ ! -e '$ENVR.bak-20260101000001' ]"
 chk "删的是次旧(...02 不在)" "[ ! -e '$ENVR.bak-20260101000002' ]"
 chk "保留最新(...12 在)" "[ -e '$ENVR.bak-20260101000012' ]"
 
+# Legacy masters are only admissible with a confirmed empty batch floor.
+chk "batch opted in rejects legacy pair" "! LOSSLESS_TURN_TAPE_RUNTIME_BATCHING=1 oc_hotcfg_assert_master_runtime_batch_pair '$OC_HOTCFG_ENV_FILE' '$MASTER_NEW' '$MASTER_PREV' >/dev/null 2>&1"
+chk "unreadable batch floor rejects legacy pair" "! DATABASE_URL=fixture-error oc_hotcfg_assert_master_runtime_batch_pair '$OC_HOTCFG_ENV_FILE' '$MASTER_NEW' '$MASTER_PREV' >/dev/null 2>&1"
 echo "== T8 saga 成功路径(全钩子 true,带 masterRelease + R2-B2 首启 pre-state + env.bak 轮转)=="
 # 重置 env tuple 为已知旧值
 cat > "$OC_HOTCFG_ENV_FILE" <<EOF
@@ -480,7 +516,7 @@ oc_hotcfg_flip_current "$REV2"
 # 首次启用(release+bundle 双轴)
 DOCKER_STUB_IMAGE_ID=sha256:EN oc_hotcfg_activate_saga "$WORK/pre.env" "$OC_HOTCFG_PLATFORM_ROOT" "$REV1" "$HPRE" \
   img:EN sha256:EN /rel/EN "$OC_HOTCFG_PLATFORM_ROOT/bundles/$REV1" "true" "true" "" "" "$MASTER_EN" "$MASTER_PRE" \
-  >/dev/null 2>&1 || bad "TR2B2 首次启用 saga 应成功"
+  >/dev/null 2>&1 && ok "TR2B2 首次启用 saga 成功" || bad "TR2B2 首次启用 saga 应成功"
 # 模拟 --rollback=1:取倒数第 2 条 committed(= pre-state),按其逐字面值再走一次 saga
 RB="$(oc_hotcfg_history_nth_committed "$HPRE" 2)"
 chk "rollback 目标=pre-state 条目(preState=true)" "[ \"\$(jq -r .preState <<<'$RB')\" = true ]"
@@ -490,7 +526,7 @@ chk "pre-state 记录 release/bundle 均为空(启用前皆禁用)" "[ -z '$RB_R
 # R4-B1 配套:回滚路径同样过 tag↔ID 守卫 —— stub 模拟 img:PRE 此刻仍指向 pre-state 登记的 ID。
 DOCKER_STUB_IMAGE_ID=sha256:PRE oc_hotcfg_activate_saga "$WORK/pre.env" "$OC_HOTCFG_PLATFORM_ROOT" "" "$HPRE" \
   "$RB_IMG" "$RB_ID" "$RB_REL" "$RB_BUN" "true" "true" "" "" "$(jq -r '.masterRelease' <<<"$RB")" "" \
-  >/dev/null 2>&1 || bad "TR2B2 回滚 saga 应成功"
+  >/dev/null 2>&1 && ok "TR2B2 回滚 saga 成功" || bad "TR2B2 回滚 saga 应成功"
 chk "退回启用前:OC_RUNTIME_RELEASE 空值(三态写恢复空)" "grep -q '^OC_RUNTIME_RELEASE=$' '$WORK/pre.env'"
 chk "退回启用前:OC_PLATFORM_BUNDLE 空值" "grep -q '^OC_PLATFORM_BUNDLE=$' '$WORK/pre.env'"
 chk "退回启用前:image 复原 img:PRE" "[ \"\$(grep ^OC_RUNTIME_IMAGE= '$WORK/pre.env'|cut -d= -f2-)\" = 'img:PRE' ]"
