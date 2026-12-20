@@ -284,7 +284,11 @@ def probe_monitor_state(cfg, now_wall=None):
 
 
 def probe_no_mutation_lock(cfg):
-    """Inspect /proc/locks for production-mutation.lock holders; NEVER call flock()."""
+    """Inspect /proc/locks for production-mutation.lock exclusive/waiting holders; NEVER call flock().
+
+    Active non-waiting shared READ locks belong to the read-only 2-min v5-monitor probe;
+    any WRITE lock, queued waiter ('->'), or unrecognized mode is treated as a mutation.
+    """
     try:
         st = trusted_file(cfg.mutation_lock, required_uid=cfg.allowed_uid)
         key = (os.major(st.st_dev), os.minor(st.st_dev), st.st_ino)
@@ -293,7 +297,9 @@ def probe_no_mutation_lock(cfg):
             fields = line.split()
             if len(fields) < 6:
                 continue
-            dev_idx = 6 if fields[1] == '->' else 5
+            waiting = fields[1] == '->'
+            dev_idx = 6 if waiting else 5
+            mode_idx = 4 if waiting else 3
             if len(fields) <= dev_idx:
                 continue
             parts = fields[dev_idx].split(':')
@@ -301,7 +307,8 @@ def probe_no_mutation_lock(cfg):
                 continue
             major, minor, inode = parts
             if (int(major, 16), int(minor, 16), int(inode)) == key:
-                return False, 'production mutation lock held'
+                if waiting or fields[mode_idx] != 'READ':
+                    return False, 'production mutation lock held'
         return True, 'ok'
     except Exception as exc:
         return False, f'mutation lock error: {type(exc).__name__}'

@@ -492,6 +492,7 @@ class IngressServer:
             jobs_parent.mkdir(parents=True, exist_ok=True)
             os.chmod(jobs_parent, 0o755)
             os.mkdir(job_dir, 0o750)
+            os.chmod(job_dir, 0o750)
             had_job_dir = True
             if not self.cfg.skip_chown and self.vm_gid >= 0:
                 os.chown(job_dir, 0, self.vm_gid)

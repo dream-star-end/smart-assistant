@@ -55,8 +55,10 @@ class Guard(unittest.TestCase):
     def test_mutation_is_observed_not_locked(self):
         fake = SimpleNamespace(st_dev=os.makedev(8, 10), st_ino=72112)
         held = '6: FLOCK ADVISORY WRITE 1298 08:0a:72112 0 EOF'
+        shared_read = '6: FLOCK ADVISORY READ 1298 08:0a:72112 0 EOF'
         guard.no_mutation(fake, held.replace('72112', '13'))
-        for row in (held, held.replace('6:', '6: ->')):
+        guard.no_mutation(fake, shared_read)
+        for row in (held, held.replace('6:', '6: ->'), shared_read.replace('6:', '6: ->')):
             with self.assertRaises(guard.Denied):
                 guard.no_mutation(fake, row)
 

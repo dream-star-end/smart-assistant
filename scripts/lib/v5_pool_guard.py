@@ -71,12 +71,18 @@ def permission(doc, boot, now):
 def no_mutation(st, locks):
     # Inspect the kernel lock table; even a momentary shared flock could
     # reject a concurrent nonblocking production admission. Never do that.
+    # Active non-waiting shared READ locks belong to the read-only 2-min
+    # v5-monitor probe; any WRITE lock, queued waiter ('->'), or unknown mode
+    # immediately preempts the pool.
     key = (os.major(st.st_dev), os.minor(st.st_dev), st.st_ino)
     for line in locks.splitlines():
         fields = line.split()
-        device = fields[6 if fields[1] == '->' else 5]
+        waiting = len(fields) > 1 and fields[1] == '->'
+        mode = fields[4 if waiting else 3]
+        device = fields[6 if waiting else 5]
         major, minor, inode = device.split(':')
-        require((int(major, 16), int(minor, 16), int(inode)) != key, 'production mutation')
+        if (int(major, 16), int(minor, 16), int(inode)) == key:
+            require(not waiting and mode == 'READ', 'production mutation')
 
 
 def limits(group, device):
