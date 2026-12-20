@@ -668,7 +668,8 @@ build_runtime_release() {
   nonce="$(openssl rand -hex 8)"
   raw="$OC_HOTCFG_RELEASES_ROOT/.raw-$nonce"; staging="$OC_HOTCFG_RELEASES_ROOT/.staging-$nonce"
   # 源钉死:git archive full_sha → raw → rsync --exclude-from(与 build-image.sh 同 excludes 权威)→ staging
-  git -c tar.umask=0022 -C "$REPO_ROOT" archive --format=tar "$full_sha" | ssh "$KL_HOST" "set -Eeuo pipefail
+  # Negotiate compression on a dedicated connection, as for the master archive.
+  git -c tar.umask=0022 -C "$REPO_ROOT" archive --format=tar "$full_sha" | ssh -C -o ControlMaster=no -o ControlPath=none "$KL_HOST" "set -Eeuo pipefail
     mkdir -p '$OC_HOTCFG_RELEASES_ROOT'
     rm -rf '$raw' '$staging'; mkdir -p '$raw' '$staging'
     ( umask 022 && tar --no-same-permissions --no-same-owner -x -C '$raw' )

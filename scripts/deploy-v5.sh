@@ -627,7 +627,9 @@ build_release() {
   assert_clean_source_tree
   # 远端建到 staging;任一步失败 → 清 staging + return 1(半成品不落 rel-*)
   ssh "$KL_HOST" "mkdir -p '$staging'" || { echo "✗ mkdir staging 失败" >&2; return 1; }
-  if ! git -c tar.umask=0022 -C "$REPO_ROOT" archive --format=tar "$full_sha" | ssh "$KL_HOST" "( umask 022 && tar --no-same-permissions --no-same-owner -x -C '$staging' )"; then
+  # Compression is negotiated at connection setup: an existing multiplexed
+  # control connection cannot enable it for just this archive.
+  if ! git -c tar.umask=0022 -C "$REPO_ROOT" archive --format=tar "$full_sha" | ssh -C -o ControlMaster=no -o ControlPath=none "$KL_HOST" "( umask 022 && tar --no-same-permissions --no-same-owner -x -C '$staging' )"; then
     echo "✗ git archive/解包失败" >&2; ssh "$KL_HOST" "rm -rf '$staging'" 2>/dev/null; return 1; fi
   flavor_tmpd="$(mktemp -d)"
   if ! write_flavor_manifest "$flavor_tmpd" commercial "$full_sha"; then
@@ -1037,13 +1039,12 @@ REMOTE
 
   _run_box_prep() {
     [[ "$need_box_cand" == 1 ]] || return 0
-    if ! git -c tar.umask=0022 -C "$REPO_ROOT" archive --format=tar "$full_sha" | ( umask 022 && tar --no-same-permissions --no-same-owner -x -C "$box_cand" ); then
-      echo "✗ box success recovery: git archive $full_sha failed" >&2
-      : > "$build_tmp/failed/box-prep"
-      return 1
-    fi
-    if ! timeout 900 npm --prefix "$box_cand" ci --ignore-scripts --no-audit --no-fund; then
-      echo "✗ box success recovery: npm ci inside the frozen archive failed; refusing the checkout and donor node_modules" >&2
+    if [[ -n "${PRIVATE_BOX_WORK:-}" ]]; then
+      consume_private_box_preparation "$full_sha" "$box_cand" || {
+        : > "$build_tmp/failed/box-prep"
+        return 1
+      }
+    elif ! prepare_frozen_box_tree "$full_sha" "$box_cand"; then
       : > "$build_tmp/failed/box-prep"
       return 1
     fi

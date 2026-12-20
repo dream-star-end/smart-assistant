@@ -1300,6 +1300,10 @@ test("C8: media-generation result download never leaks activeMedia when client d
 test("refresh-platform-bundle enforces auth, capabilities, path validation, 409 activation guard, 501 unsupported, and preserves state on failure", async () => {
   assert.equal(REFRESH_PLATFORM_BUNDLE_PATH, "/internal/v5/refresh-platform-bundle");
 
+  const proof = {
+    runtimeRelease: "/var/lib/openclaude-v5/runtime-releases/rel-765432abcdef",
+    runtimeImageId: "sha256:" + "c".repeat(64),
+  };
   let secret: string | undefined = "bundle-refresh-secret";
   let bundleState: PlatformBundleSnapshot = {
     bundlePath: "/var/lib/openclaude-v5/platform/bundles/aaaaaaaaaaaa",
@@ -1322,7 +1326,7 @@ test("refresh-platform-bundle enforces auth, capabilities, path validation, 409 
       status: () => ({ privateBound: true, vipBound: false, vipDesired: false }),
       isVipOwner: () => false,
     }),
-    getPlatformBundleSnapshot: () => ({ ...bundleState }),
+    getPlatformBundleSnapshot: () => ({ ...bundleState, ...proof }),
     get refreshPlatformBundle() {
       if (!refreshSupported) return undefined;
       return (bundlePath: string) => {
@@ -1342,6 +1346,7 @@ test("refresh-platform-bundle enforces auth, capabilities, path validation, 409 
           bundleRev: rev,
           bootHash: "222222222222",
           previousBundleRev,
+          ...proof,
         };
       };
     },
@@ -1432,6 +1437,8 @@ test("refresh-platform-bundle enforces auth, capabilities, path validation, 409 
     });
     assert.equal(capSupported.status, 200);
     assert.equal(capSupported.json.platformBundleRefreshSupported, true);
+    assert.equal(capSupported.json.runtimeRelease, proof.runtimeRelease);
+    assert.equal(capSupported.json.runtimeImageId, proof.runtimeImageId);
     assert.equal(
       (capSupported.json.capabilities as Record<string, unknown>).platformBundleRefreshSupported,
       true,
@@ -1516,6 +1523,7 @@ test("refresh-platform-bundle enforces auth, capabilities, path validation, 409 
       bundleRev: "bbbbbbbbbbbb",
       bootHash: "222222222222",
       previousBundleRev: "aaaaaaaaaaaa",
+      ...proof,
     });
 
     const readyAfter = await httpJson(port, "GET", CUTOVER_READINESS_PATH, {
@@ -1524,6 +1532,8 @@ test("refresh-platform-bundle enforces auth, capabilities, path validation, 409 
     assert.equal(readyAfter.status, 200);
     assert.equal(readyAfter.json.platformBundleRev, "bbbbbbbbbbbb");
     assert.equal(readyAfter.json.platformBundleBootHash, "222222222222");
+    assert.equal("runtimeRelease" in readyAfter.json, false);
+    assert.equal("runtimeImageId" in readyAfter.json, false);
   } finally {
     await close(server);
   }

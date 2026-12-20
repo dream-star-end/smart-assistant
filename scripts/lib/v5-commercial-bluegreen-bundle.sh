@@ -20,6 +20,9 @@
 #      subsequent post-egress `( ROLLBACK_N=1 rollback )` atomically reverts master + bundle.
 #
 # Sourced by scripts/lib/v5-commercial-bluegreen-stage.sh (not executed directly).
+# v2 also pins an independent immutable runtime for the candidate before boot.
+# runtimeRelease is always the rollback path. newRuntimeRelease is committed
+# only with the candidate; older v1 bundle-only records retain their semantics.
 
 COMMERCIAL_BUNDLE_DUAL_SLOT_CHANGE=0
 COMMERCIAL_BUNDLE_DUAL_SLOT_OLD=""
@@ -200,10 +203,17 @@ register_dual_slot_pending_bundle_transition() { # <target_rel> <prev_rel> <gene
     return 1
   fi
 
-  local norm_target norm_prev trans_file req_b64
+  local norm_target norm_prev trans_file req_b64 old_rt="${BUILT_RUNTIME_RELEASE:-}" runtime_plan=null
   norm_target="$(_normalize_dual_slot_release_path "$target_rel")"
   norm_prev="$(_normalize_dual_slot_release_path "$prev_rel")"
   trans_file="$(_dual_slot_bundle_transition_file)"
+  if [[ "${COMMERCIAL_RUNTIME_DUAL_SLOT_CHANGE:-0}" == 1 ]]; then
+    old_rt="$COMMERCIAL_RUNTIME_DUAL_SLOT_OLD"
+    [[ "${BUILT_RUNTIME_RELEASE:-}" == "$COMMERCIAL_RUNTIME_DUAL_SLOT_NEW" && "$old_rt" != "$BUILT_RUNTIME_RELEASE" ]] || return 1
+    runtime_plan="$(jq -cn --arg next "$BUILT_RUNTIME_RELEASE" --arg id "$RUNTIME_IMAGE_ID" \
+      --arg source "$COMMERCIAL_RUNTIME_DUAL_SLOT_SOURCE" --arg digest "$COMMERCIAL_RUNTIME_DUAL_SLOT_DIGEST" \
+      '{schemaVersion:2, newRuntimeRelease:$next, imageId:$id, candidateSourceCommit:$source, runtimeInputDigest:$digest}')" || return 1
+  fi
 
   req_b64="$(jq -cn \
     --arg envFile "$V5_ENV" \
@@ -218,7 +228,8 @@ register_dual_slot_pending_bundle_transition() { # <target_rel> <prev_rel> <gene
     --arg newBundle "$COMMERCIAL_BUNDLE_DUAL_SLOT_NEW" \
     --arg newBundleRev "$COMMERCIAL_BUNDLE_DUAL_SLOT_NEW_REV" \
     --arg requireRtRel "$require_rt_rel" \
-    --arg expectedRtRel "${BUILT_RUNTIME_RELEASE:-}" \
+    --arg expectedRtRel "$old_rt" \
+    --argjson runtimePlan "$runtime_plan" \
     '{
       envFile: $envFile,
       transFile: $transFile,
@@ -232,7 +243,8 @@ register_dual_slot_pending_bundle_transition() { # <target_rel> <prev_rel> <gene
       newBundle: $newBundle,
       newBundleRev: $newBundleRev,
       requireRtRel: $requireRtRel,
-      expectedRtRel: $expectedRtRel
+      expectedRtRel: $expectedRtRel,
+      runtimePlan: $runtimePlan
     }' | base64 -w0)" || return 1
 
   if ! timeout --signal=KILL 10s ssh "$KL_HOST" "bash -s -- $req_b64" <<'REMOTE'
@@ -251,6 +263,7 @@ new_bundle="$(jq -r '.newBundle' <<<"$req")"
 new_rev="$(jq -r '.newBundleRev' <<<"$req")"
 require_rt_rel="$(jq -r '.requireRtRel' <<<"$req")"
 expected_rt_rel="$(jq -r '.expectedRtRel' <<<"$req")"
+[[ ! -e "$path" && ! -L "$path" ]] || { echo 'FATAL: outstanding bundle transition' >&2; exit 1; }
 
 [[ -r "$env_file" ]] || { echo "FATAL: unreadable env file: $env_file" >&2; exit 1; }
 env_get() {
@@ -294,7 +307,26 @@ if [[ -n "$expected_rt_rel" && "$runtime_release" != "$expected_rt_rel" ]]; then
   exit 1
 fi
 
+runtime_plan="$(jq -c '.runtimePlan' <<<"$req")"
+if [[ "$runtime_plan" != null ]]; then
+  next="$(jq -er '.newRuntimeRelease' <<<"$runtime_plan")"
+  [[ "$image_id" == "$(jq -er '.imageId' <<<"$runtime_plan")" &&
+     "$image_id" =~ ^sha256:[0-9a-f]{64}$ &&
+     "${next%/*}" == "${runtime_release%/*}" && "${next##*/}" =~ ^rel-[a-f0-9]{12}$ &&
+     "${runtime_release##*/}" =~ ^rel-[a-f0-9]{12}$ && "$runtime_release" != "$next" &&
+     "$(realpath -e "$next")" == "$next" && "$(realpath -e "$runtime_release")" == "$runtime_release" &&
+     ! -e "${next%/*}/runtime-current" && ! -L "${next%/*}/runtime-current" ]] || exit 1
+  mount="$(env_get OC_RUNTIME_SYMLINK_MOUNT)"
+  [[ -z "$mount" || "$mount" == 0 ]] || exit 1
+  jq -e --argjson plan "$runtime_plan" '.sourceCommit==$plan.candidateSourceCommit and
+    (.sourceCommit|test("^[a-f0-9]{40}$"))' "$cand_rel/.complete" >/dev/null
+  jq -e --argjson plan "$runtime_plan" --arg name "${next##*/}" '
+      .inputDigest==$plan.runtimeInputDigest and (.inputDigest|test("^[a-f0-9]{64}$")) and
+      .inputDigestProvenance.imageId==$plan.imageId and ("rel-"+.digest[0:12])==$name
+    ' "$next/MANIFEST.json" >/dev/null
+fi
 data="$(jq -cn \
+  --argjson runtimePlan "$runtime_plan" \
   --argjson generation "$generation" \
   --arg candidateSlot "$cand_slot" \
   --arg oldSlot "$old_slot" \
@@ -322,7 +354,7 @@ data="$(jq -cn \
     image: $image,
     imageId: $imageId,
     runtimeRelease: $runtimeRelease
-  }')"
+  } + ($runtimePlan // {})')"
 
 dir="$(dirname "$path")"
 tmp="${path}.tmp.$$"
@@ -356,16 +388,19 @@ apply_dual_slot_bundle_transition_if_pending() { # <cand_slot> <generation>
     echo "✗ 读取远端 dual-slot bundle transition 状态文件失败" >&2
     return 1
   }
-  [[ "$read_out" != "ABSENT" ]] || return 0
+  if [[ "$read_out" == ABSENT ]]; then
+    if _runtime_handoff_required; then return 1; fi
+    return 0
+  fi
   raw_json="${read_out#PRESENT:}"
-  if ! _jq_object_match "$raw_json" '.schemaVersion == 1'; then
+  if ! _dual_slot_valid_transition "$raw_json"; then
     echo "✗ 远端 dual-slot bundle transition 状态文件损坏或 schemaVersion 非法:$raw_json" >&2
     return 1
   fi
 
   local file_gen file_cand status old_rev new_rev
   file_gen="$(jq -r '(.generation // "") | tostring' <<<"$raw_json" 2>/dev/null || true)"
-  [[ "$file_gen" == "$generation" ]] || return 0
+  [[ "$file_gen" == "$generation" ]] || return 1
 
   file_cand="$(jq -r '.candidateSlot // ""' <<<"$raw_json" 2>/dev/null || true)"
   status="$(jq -r '.status // ""' <<<"$raw_json" 2>/dev/null || true)"
@@ -380,6 +415,10 @@ apply_dual_slot_bundle_transition_if_pending() { # <cand_slot> <generation>
   if ! assert_mutation_lease_alive "finalize-bundle-flip"; then
     echo "✗ production-mutation lease 失活(finalize-bundle-flip)；crash-stop 保留现场" >&2
     exit 86
+  fi
+  if jq -e '.schemaVersion==2' >/dev/null <<<"$raw_json"; then
+    _runtime_candidate_probe "$cand" "$(jq -r .newRuntimeRelease <<<"$raw_json")" \
+      "$(jq -r .imageId <<<"$raw_json")" || return 1
   fi
 
   local cand_priv trans_file remote_lib req_b64
@@ -397,6 +436,7 @@ apply_dual_slot_bundle_transition_if_pending() { # <cand_slot> <generation>
     --arg releasesRoot "${OC_HOTCFG_RELEASES_ROOT:-/var/lib/openclaude-v5/runtime-releases}" \
     --arg envFile "$V5_ENV" \
     --arg histFile "$OC_HOTCFG_HISTORY" \
+    --arg journalHash "$(printf %s "$raw_json" | sha256sum | cut -d' ' -f1)" \
     --arg candSlot "$cand" \
     --argjson candPriv "$cand_priv" \
     '{
@@ -407,6 +447,7 @@ apply_dual_slot_bundle_transition_if_pending() { # <cand_slot> <generation>
       releasesRoot: $releasesRoot,
       envFile: $envFile,
       histFile: $histFile,
+      journalHash: $journalHash,
       candSlot: $candSlot,
       candPriv: $candPriv
     }' | base64 -w0)" || return 1
@@ -426,6 +467,7 @@ cand_priv="$(jq -r '.candPriv' <<<"$req")"
 
 [[ -f "$trans_file" ]] || { echo "FATAL: missing transition file $trans_file" >&2; exit 1; }
 doc="$(cat "$trans_file")"
+[[ "$(printf %s "$doc" | sha256sum | cut -d' ' -f1)" == "$(jq -r '.journalHash' <<<"$req")" ]] || exit 1
 status="$(jq -r '.status' <<<"$doc")"
 old_bundle="$(jq -r '.oldBundle' <<<"$doc")"
 old_rev="$(jq -r '.oldBundleRev' <<<"$doc")"
@@ -435,6 +477,16 @@ prev_rel="$(jq -r '.previousRelease' <<<"$doc")"
 image="$(jq -r '.image' <<<"$doc")"
 image_id="$(jq -r '.imageId' <<<"$doc")"
 runtime_release="$(jq -r '.runtimeRelease' <<<"$doc")"
+next_runtime="$(jq -r '.newRuntimeRelease // .runtimeRelease' <<<"$doc")"
+if [[ "$runtime_release" != "$next_runtime" ]]; then
+  cand_rel="$(jq -er '.candidateRelease' <<<"$doc")"
+  [[ -d "$runtime_release" && -d "$next_runtime" && ! -L "$next_runtime" &&
+     ! -L "$next_runtime/MANIFEST.json" && ! -L "$releases_root/runtime-current" && ! -e "$releases_root/runtime-current" ]] || exit 1
+  jq -e --argjson doc "$doc" '.sourceCommit==$doc.candidateSourceCommit' "$cand_rel/.complete" >/dev/null
+  jq -e --argjson doc "$doc" --arg name "${next_runtime##*/}" '
+    .inputDigest==$doc.runtimeInputDigest and .inputDigestProvenance.imageId==$doc.imageId
+      and ("rel-"+.digest[0:12])==$name' "$next_runtime/MANIFEST.json" >/dev/null
+fi
 
 export OC_HOTCFG_PLATFORM_ROOT="$platform_root"
 export OC_HOTCFG_RELEASES_ROOT="$releases_root"
@@ -469,8 +521,10 @@ call_refresh() {
     echo "POST /internal/v5/refresh-platform-bundle failed: ${resp:-<empty>}" >&2
     return 1
   fi
-  if ! jq -e -s --arg rev "$new_rev" --arg slot "$cand_slot" \
-    'length == 1 and (.[0] | type == "object" and .ok == true and (.slot // $slot) == $slot and .bundleRev == $rev)' >/dev/null 2>&1 <<<"$resp"; then
+  if ! jq -e -s --arg rev "$new_rev" --arg slot "$cand_slot" --arg old "$runtime_release" \
+    --arg new "$next_runtime" --arg image "$image_id" \
+    'length == 1 and (.[0] | type == "object" and .ok == true and (.slot // $slot) == $slot and .bundleRev == $rev and
+      ($old==$new or (.slot==$slot and .runtimeRelease==$new and .runtimeImageId==$image)))' >/dev/null 2>&1 <<<"$resp"; then
     echo "POST /internal/v5/refresh-platform-bundle invalid payload: ${resp:-<empty>}" >&2
     return 1
   fi
@@ -495,7 +549,9 @@ cur_image="$(oc_hotcfg_env_get "$env_file" OC_RUNTIME_IMAGE)"
 cur_image_id="$(oc_hotcfg_env_get "$env_file" OC_RUNTIME_IMAGE_ID)"
 cur_rt_rel="$(oc_hotcfg_env_get "$env_file" OC_RUNTIME_RELEASE)"
 cur_bundle="$(oc_hotcfg_env_get "$env_file" OC_PLATFORM_BUNDLE)"
-if [[ "$cur_image" != "$image" || "$cur_image_id" != "$image_id" || "$cur_rt_rel" != "$runtime_release" ]]; then
+if [[ "$cur_image" != "$image" || "$cur_image_id" != "$image_id" ||
+      ! ( "$cur_rt_rel" == "$runtime_release" && "$cur_bundle" == "$old_bundle" ||
+         "$status" != pending && "$cur_rt_rel" == "$next_runtime" && "$cur_bundle" == "$new_bundle" ) ]]; then
   echo "FATAL: live tuple drift in $env_file before bundle flip (live=${cur_image}|${cur_image_id}|${cur_rt_rel} != snapshot=${image}|${image_id}|${runtime_release})" >&2
   exit 1
 fi
@@ -507,6 +563,7 @@ fi
 # Idempotent fast-path for --recover resuming at finalizing step 5/6 after bundle was already applied:
 if [[ "$status" == "applied" \
   && "$(readlink "$platform_root/current" 2>/dev/null || true)" == "bundles/${new_rev}" \
+  && "$cur_rt_rel" == "$next_runtime" \
   && "$cur_bundle" == "$new_bundle" ]]; then
   if call_refresh; then
     exit 0
@@ -524,13 +581,13 @@ fi
 
 # Tight <20ms window: write .env tuple -> atomic mv -T platform/current -> loopback HTTP refresh candidate!
 apply_failed=0
-if ! oc_hotcfg_env_write_tuple "$env_file" "$image" "$image_id" "$runtime_release" "$new_bundle"; then
+if ! oc_hotcfg_env_write_tuple "$env_file" "$image" "$image_id" "$next_runtime" "$new_bundle"; then
   echo "FATAL: oc_hotcfg_env_write_tuple($new_bundle) failed" >&2
   apply_failed=1
 elif ! oc_hotcfg_flip_current "$new_rev" "$platform_root"; then
   echo "FATAL: oc_hotcfg_flip_current($new_rev) failed" >&2
   apply_failed=1
-elif ! call_refresh; then
+elif [[ "$(oc_hotcfg_env_get "$env_file" OC_RUNTIME_RELEASE)" != "$next_runtime" ]] || ! call_refresh; then
   apply_failed=1
 fi
 
@@ -563,16 +620,19 @@ commit_dual_slot_bundle_transition_history() { # <target_rel> <prev_rel> <genera
 
   local read_out="" raw_json=""
   read_out="$(_read_remote_dual_slot_bundle_transition)" || return 1
-  [[ "$read_out" != "ABSENT" ]] || return 0
+  if [[ "$read_out" == ABSENT ]]; then
+    if _runtime_handoff_required; then return 1; fi
+    return 0
+  fi
   raw_json="${read_out#PRESENT:}"
-  _jq_object_match "$raw_json" '.schemaVersion == 1' || {
+  _dual_slot_valid_transition "$raw_json" || {
     echo "✗ commit_dual_slot_bundle_transition_history: 状态文件损坏:$raw_json" >&2
     return 1
   }
 
   local file_gen status
   file_gen="$(jq -r '(.generation // "") | tostring' <<<"$raw_json" 2>/dev/null || true)"
-  [[ "$file_gen" == "$generation" ]] || return 0
+  [[ "$file_gen" == "$generation" ]] || return 1
   status="$(jq -r '.status // ""' <<<"$raw_json" 2>/dev/null || true)"
   if [[ "$status" != "applied" ]]; then
     echo "✗ commit_dual_slot_bundle_transition_history 要求 status=applied(实得 status=${status:-<empty>} gen=$generation)" >&2
@@ -582,6 +642,12 @@ commit_dual_slot_bundle_transition_history() { # <target_rel> <prev_rel> <genera
   local norm_target norm_prev trans_file remote_lib req_b64
   norm_target="$(_normalize_dual_slot_release_path "$target_rel")"
   norm_prev="$(_normalize_dual_slot_release_path "$prev_rel")"
+  if jq -e '.schemaVersion==2' >/dev/null <<<"$raw_json"; then
+    jq -e --arg active "$norm_target" --arg prev "$norm_prev" \
+      '.candidateRelease==$active and .previousRelease==$prev' >/dev/null <<<"$raw_json" || return 1
+    _runtime_candidate_probe "$(jq -r .candidateSlot <<<"$raw_json")" "$(jq -r .newRuntimeRelease <<<"$raw_json")" \
+      "$(jq -r .imageId <<<"$raw_json")" || return 1
+  fi
   trans_file="$(_dual_slot_bundle_transition_file)"
   remote_lib="${OC_HOTCFG_REMOTE_LIB:-${HOTCFG_REMOTE_LIB:-/var/lib/openclaude-v5/.deploy-lib/v5-runtime-release-lib.sh}}"
   hotcfg_ship_lib || return 1
@@ -594,6 +660,7 @@ commit_dual_slot_bundle_transition_history() { # <target_rel> <prev_rel> <genera
     --arg releasesRoot "${OC_HOTCFG_RELEASES_ROOT:-/var/lib/openclaude-v5/runtime-releases}" \
     --arg envFile "$V5_ENV" \
     --arg histFile "$OC_HOTCFG_HISTORY" \
+    --arg journalHash "$(printf %s "$raw_json" | sha256sum | cut -d' ' -f1)" \
     --arg targetRel "$norm_target" \
     --arg prevRel "$norm_prev" \
     '{
@@ -604,6 +671,7 @@ commit_dual_slot_bundle_transition_history() { # <target_rel> <prev_rel> <genera
       releasesRoot: $releasesRoot,
       envFile: $envFile,
       histFile: $histFile,
+      journalHash: $journalHash,
       targetRel: $targetRel,
       prevRel: $prevRel
     }' | base64 -w0)" || return 1
@@ -621,13 +689,14 @@ hist_file="$(jq -r '.histFile' <<<"$req")"
 target_rel="$(jq -r '.targetRel' <<<"$req")"
 prev_rel="$(jq -r '.prevRel' <<<"$req")"
 
-[[ -f "$trans_file" ]] || exit 0
+[[ -f "$trans_file" && ! -L "$trans_file" ]] || exit 1
 doc="$(cat "$trans_file")"
+[[ "$(printf %s "$doc" | sha256sum | cut -d' ' -f1)" == "$(jq -r '.journalHash' <<<"$req")" ]] || exit 1
 [[ "$(jq -r '.status // ""' <<<"$doc")" == "applied" ]] || exit 1
 new_bundle="$(jq -r '.newBundle' <<<"$doc")"
 image="$(jq -r '.image' <<<"$doc")"
 image_id="$(jq -r '.imageId' <<<"$doc")"
-runtime_release="$(jq -r '.runtimeRelease' <<<"$doc")"
+runtime_release="$(jq -r '.newRuntimeRelease // .runtimeRelease' <<<"$doc")"
 [[ -n "$target_rel" ]] || target_rel="$(jq -r '.candidateRelease' <<<"$doc")"
 [[ -n "$prev_rel" ]] || prev_rel="$(jq -r '.previousRelease' <<<"$doc")"
 
@@ -646,8 +715,15 @@ else
   exit 1
 fi
 
+if [[ "$(jq -r .schemaVersion <<<"$doc")" == 2 ]]; then
+  [[ "$(oc_hotcfg_env_get "$env_file" OC_RUNTIME_RELEASE)" == "$runtime_release" &&
+     "$(oc_hotcfg_env_get "$env_file" OC_RUNTIME_IMAGE_ID)" == "$image_id" &&
+     "$(oc_hotcfg_env_get "$env_file" OC_PLATFORM_BUNDLE)" == "$new_bundle" &&
+     "$(readlink "$platform_root/current")" == "bundles/${new_bundle##*/}" ]] || exit 1
+fi
 last="$(oc_hotcfg_history_last_committed "$hist_file")"
-if [[ -z "$last" ]] || ! jq -e --arg m "$target_rel" --arg b "$new_bundle" '.masterRelease == $m and .bundle == $b' >/dev/null 2>&1 <<<"$last"; then
+if [[ -z "$last" ]] || ! jq -e --arg m "$target_rel" --arg b "$new_bundle" --arg r "$runtime_release" --arg i "$image_id" \
+  '.masterRelease == $m and .bundle == $b and .release == $r and .image_id == $i' >/dev/null 2>&1 <<<"$last"; then
   oc_hotcfg_history_append "$hist_file" "$image" "$image_id" "$runtime_release" "$new_bundle" "$target_rel" "" "joint" "$prev_rel"
 fi
 if [[ -f "$env_file" ]]; then
@@ -675,7 +751,7 @@ rollback_dual_slot_bundle_transition_if_present() { # <generation>
   }
   [[ "$read_out" != "ABSENT" ]] || return 0
   raw_json="${read_out#PRESENT:}"
-  if ! _jq_object_match "$raw_json" '.schemaVersion == 1'; then
+  if ! _dual_slot_valid_transition "$raw_json"; then
     mark_deploy_recovery_required "dual-slot bundle transition file corrupt during rollback ($trans_file)"
     return 1
   fi
@@ -683,6 +759,7 @@ rollback_dual_slot_bundle_transition_if_present() { # <generation>
   local file_gen status old_slot old_bundle old_rev image image_id runtime_release
   file_gen="$(jq -r '(.generation // "") | tostring' <<<"$raw_json" 2>/dev/null || true)"
   if [[ -n "$generation" && "$generation" != "0" && "$file_gen" != "$generation" ]]; then
+    if jq -e '.schemaVersion==2' >/dev/null <<<"$raw_json"; then return 1; fi
     return 0
   fi
 
@@ -719,6 +796,7 @@ rollback_dual_slot_bundle_transition_if_present() { # <generation>
         --arg image "$image" \
         --arg imageId "$image_id" \
         --arg runtimeRelease "$runtime_release" \
+        --argjson transition "$raw_json" \
         '{
           remoteLib: $remoteLib,
           fallbackLib: $fallbackLib,
@@ -730,6 +808,7 @@ rollback_dual_slot_bundle_transition_if_present() { # <generation>
           oldRev: $oldRev,
           image: $image,
           imageId: $imageId,
+          transition: $transition,
           runtimeRelease: $runtimeRelease
         }' | base64 -w0)" || return 1
 
@@ -763,8 +842,19 @@ else
   exit 1
 fi
 
+if jq -e '.transition.schemaVersion == 2' >/dev/null <<<"$req"; then
+  live_rt="$(oc_hotcfg_env_get "$env_file" OC_RUNTIME_RELEASE)"
+  live_bundle="$(oc_hotcfg_env_get "$env_file" OC_PLATFORM_BUNDLE)"
+  [[ "$(oc_hotcfg_env_get "$env_file" OC_RUNTIME_IMAGE_ID)" == "$image_id" &&
+     "$(oc_hotcfg_env_get "$env_file" OC_RUNTIME_IMAGE)" == "$image" &&
+     -d "$runtime_release" && ! -L "$runtime_release" &&
+     ( "$live_rt" == "$runtime_release" && "$live_bundle" == "$old_bundle" ||
+       "$live_rt" == "$(jq -r .transition.newRuntimeRelease <<<"$req")" &&
+       "$live_bundle" == "$(jq -r .transition.newBundle <<<"$req")" ) ]] || exit 1
+fi
 oc_hotcfg_flip_current "$old_rev" "$platform_root"
 oc_hotcfg_env_write_tuple "$env_file" "$image" "$image_id" "$runtime_release" "$old_bundle"
+[[ "$(oc_hotcfg_env_get "$env_file" OC_RUNTIME_RELEASE)" == "$runtime_release" ]] || exit 1
 cur_link="$(readlink "$platform_root/current" 2>/dev/null || true)"
 [[ "$cur_link" == "bundles/${old_rev}" ]] || { echo "FATAL: current link mismatch after rollback ($cur_link != bundles/${old_rev})" >&2; exit 1; }
 [[ "$(oc_hotcfg_env_get "$env_file" OC_PLATFORM_BUNDLE)" == "$old_bundle" ]] || { echo "FATAL: env OC_PLATFORM_BUNDLE mismatch after rollback" >&2; exit 1; }
@@ -864,7 +954,7 @@ reconcile_dual_slot_bundle_transition_on_stable() {
   }
   [[ "$read_out" != "ABSENT" ]] || return 0
   raw_json="${read_out#PRESENT:}"
-  if ! _jq_object_match "$raw_json" '.schemaVersion == 1'; then
+  if ! _dual_slot_valid_transition "$raw_json"; then
     echo "✗ stable 恢复检测到损坏的 dual-slot bundle transition 文件($trans_file):$raw_json" >&2
     return 1
   fi
@@ -878,6 +968,14 @@ reconcile_dual_slot_bundle_transition_on_stable() {
   file_gen="$(jq -r '(.generation // "") | tostring' <<<"$raw_json" 2>/dev/null || true)"
 
   if [[ "$status" == "applied" && "${DS_active_slot:-}" == "$cand_slot" && -n "$active_rel" && "$active_rel" == "$cand_rel" ]]; then
+    if jq -e '.schemaVersion==2' >/dev/null <<<"$raw_json"; then
+      [[ "$file_gen" == "${DS_generation:-}" ]] || return 1
+      if [[ -n "${DS_previous_active_release:-}" ]]; then
+        [[ "$prev_rel" == "$(_normalize_dual_slot_release_path "$DS_previous_active_release")" ]] || return 1
+      fi
+      commit_dual_slot_bundle_transition_history "$cand_rel" "$prev_rel" "$file_gen"
+      return $?
+    fi
     local remote_lib req_b64
     remote_lib="${OC_HOTCFG_REMOTE_LIB:-${HOTCFG_REMOTE_LIB:-/var/lib/openclaude-v5/.deploy-lib/v5-runtime-release-lib.sh}}"
     hotcfg_ship_lib || return 1

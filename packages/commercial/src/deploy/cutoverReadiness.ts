@@ -68,14 +68,19 @@ export interface RemoteRelayReadinessSnapshot {
   readonly activeCount: number
 }
 
-export interface PlatformBundleSnapshot {
+interface RuntimeMountProof {
+  runtimeRelease?: string
+  runtimeImageId?: string
+}
+
+export interface PlatformBundleSnapshot extends RuntimeMountProof {
   bundlePath: string | null
   bundleResolvedPath: string | null
   bundleRev: string | null
   bootHash: string | null
 }
 
-export interface PlatformBundleRefreshResult {
+export interface PlatformBundleRefreshResult extends RuntimeMountProof {
   bundlePath: string
   bundleResolvedPath: string
   bundleRev: string
@@ -282,6 +287,8 @@ function handleRefreshPlatformBundlePost(
           bundleRev: refreshed.bundleRev,
           bootHash: refreshed.bootHash,
           previousBundleRev: refreshed.previousBundleRev,
+          runtimeRelease: refreshed.runtimeRelease,
+          runtimeImageId: refreshed.runtimeImageId,
         })
       } catch (err) {
         const isActivationInProgress =
@@ -387,6 +394,10 @@ export function handleCutoverControlRequest(
         const bundleSnap = deps.getPlatformBundleSnapshot()
         body.platformBundleRev = bundleSnap.bundleRev ?? null
         body.platformBundleBootHash = bundleSnap.bootHash ?? null
+        if (includeCapabilities && bundleSnap.runtimeRelease && bundleSnap.runtimeImageId) {
+          body.runtimeRelease = bundleSnap.runtimeRelease
+          body.runtimeImageId = bundleSnap.runtimeImageId
+        }
       }
       if (includeCapabilities) {
         const platformBundleRefreshSupported = Boolean(deps.refreshPlatformBundle)

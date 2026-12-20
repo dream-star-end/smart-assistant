@@ -354,7 +354,14 @@ finalize() {
         exit 1
       fi
       verify_slot_running_release "$cand" "$kp_candidate_release" || exit 1
-      new_operation_id finalize
+      if _runtime_handoff_required; then
+        # A resumed READY canary must not lose the durable v2 operation
+        # discriminator when switching to the finalize journal.
+        verify_pending_runtime_candidate "$cand" "$DS_generation" "$kp_candidate_release" || exit 1
+        new_operation_id deploy-bg-rt-finalize
+      else
+        new_operation_id finalize
+      fi
       # egress 前置(pending==0 + 基线快照);未过不进 finalizing
       egress_gate_prelude || { echo "✗ egress 前置未过,拒绝 finalize(不改状态)" >&2; exit 1; }
       # 起手 CAS phase=finalizing step0。BLOCKER 3①:step0 journal action 内嵌 egress 基线(resume 从此恢复原基线)。
@@ -417,6 +424,10 @@ finalize_run_steps() {
       exit 1
     }
     echo "  · candidate release oc-build 权威:$DIST_BUILD_ID"
+    verify_pending_runtime_candidate "$cand" "$DS_generation" "$candidate_release" || {
+      mark_deploy_recovery_required "finalize cannot verify isolated runtime; preserve both slots"
+      exit 1
+    }
   fi
 
   # ① percent=100 观察窗(step1)
