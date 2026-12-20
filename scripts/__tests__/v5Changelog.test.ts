@@ -196,8 +196,11 @@ test('queue: preview, require disposition, record hotfix deferral, carry over in
   assert.match(request, /变化 one/)
   const id = f.rq(['submit', '--task', 'window', '--branch', 'main', '--sha', sha])
   f.rq(['acquire', '--id', id, '--owner', 'ops'])
-  const pin = ['pin', '--id', id, '--sha', sha, '--actor', 'ops', '--notes-base', f.base]
-  assert.match(f.rq(pin, false), /待确认/)
+  const pin = ['pin', '--id', id, '--sha', sha, '--actor', 'ops']
+  assert.match(f.rq(pin, false), /--notes-base/)
+  assert.match(f.rq([...pin, '--notes-base', f.base], false), /待确认/)
+  assert.match(f.rq([...pin, '--defer-notes', 'x'], false), /补记原因/)
+  assert.match(f.rq(['pinned-sha', '--id', id], false), /尚未 pin/)
   assert.equal(f.rq([...pin, '--defer-notes', '紧急修复，下批补记']), sha)
   f.rq(['finish', '--id', id, '--result', 'deployed', '--actor', 'ops', '--reason', 'smoke'])
   assert.match(f.rq(['notes']), /变化 one/)
@@ -206,7 +209,7 @@ test('queue: preview, require disposition, record hotfix deferral, carry over in
     [f.env.OC_V5_RELEASE_QUEUE_DB, "select detail from release_queue_events where event='pinned'"],
     { encoding: 'utf8' },
   )
-  assert.match(audit, /紧急修复/)
+  assert.equal(audit.trim(), `canonical_sha=${sha} notes-deferred=紧急修复，下批补记`)
   // Exercise the real task-host adapter with a hermetic transport, no live board.
   const cli = join(f.home, 'docker')
   writeFileSync(
