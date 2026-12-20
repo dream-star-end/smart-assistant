@@ -44,7 +44,7 @@ function mint(signer: AuthoritySigner) {
   }, { now: ORIGINAL })
 }
 interface DbOpts {
-  scope?: boolean; selfhost?: boolean;
+  scope?: boolean; unrelatedScope?: boolean; selfhost?: boolean; remote?: boolean;
   terminal?: boolean; waived?: boolean; dispatch?: boolean; turnKey?: string | null
   status?: string; containerId?: number | null; canonicalModel?: string; dispatchAttemptNo?: number
   fenced?: boolean; epoch?: bigint; conflicting?: boolean; matching?: boolean; bindable?: string[]
@@ -80,7 +80,9 @@ function fakePool(opts: DbOpts = {}) {
         boundContainerId = String(params[2])
         return { rowCount: 1, rows: [] }
       }
-      if (/FROM remote_lease_epoch_scope/.test(text)) return { rowCount: 1, rows: [{ bound: true, allowed: opts.scope }] }
+      if (/FROM remote_lease_epoch_scope/.test(text)) {
+        return { rowCount: 1, rows: [{ bound: true, allowed: opts.unrelatedScope ?? opts.scope }] }
+      }
       if (/FROM request_finalize_journal/.test(text))
         return { rowCount: 1, rows: [{ conflicting: opts.conflicting ?? false,
           matching: opts.matching ?? false, bindable: opts.bindable ?? [] }] }
@@ -102,7 +104,7 @@ async function run(signer: AuthoritySigner, lease: string, now: number, opts: Db
   const db = fakePool(opts)
   const handler = makeTurnLeaseRenewHandler({ identityRepo, pgPool: db.pool, selfhostRemoteScopes: opts.selfhost,
     getSigner: () => signer, now: () => now })
-  const req = new Req({ turnKey: key, lease }); const res = new Res()
+  const req = new Req({ turnKey: key, lease, remote: opts.remote ?? opts.scope !== undefined }); const res = new Res()
   await handler(req as unknown as IncomingMessage, res as unknown as ServerResponse,
     { hostUuid: 'host-1', boundIp: '172.30.0.7' })
   return { res, sql: db.sql }
@@ -286,4 +288,27 @@ test('OCV5-1390: scoped remote renewal preserves signed epoch, never rebinds an 
     assert.equal(result.res.json().error.code, code)
     assert.equal(result.sql.at(-1)?.text, 'ROLLBACK')
   }
+})
+
+test('OCV5-1388: a plain active turn survives an unrelated selfhost epoch bump', async () => {
+  const signer = AuthoritySigner.createEphemeral(); const initial = mint(signer)
+  const now = ORIGINAL + 30 * 60_000
+  const renewed = await run(signer, initial.bundle.lease, now, {
+    selfhost: true,
+    epoch: 10n,
+    unrelatedScope: true,
+  })
+  assert.equal(renewed.res.statusCode, 200)
+  const lease = verifyTurnLease(renewed.res.json().lease, signer.publicKeyring(), now)
+  assert.equal(lease.securityEpoch, initial.lease.securityEpoch)
+  assert.equal(lease.expiresAt, now + TURN_LEASE_TTL_MS)
+  assert.equal(renewed.sql.some((q) => /FROM remote_lease_epoch_scope/.test(q.text)), true)
+
+  const touched = await run(signer, initial.bundle.lease, now, {
+    selfhost: true,
+    epoch: 10n,
+    unrelatedScope: false,
+  })
+  assert.equal(touched.res.statusCode, 409)
+  assert.equal(touched.res.json().error.code, 'MODEL_CONFIG_CHANGED')
 })

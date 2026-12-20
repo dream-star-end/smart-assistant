@@ -3,6 +3,60 @@ import type { PoolClient } from 'pg'
 import { REMOTE_DRIVER_V4_BILLING_RECOVERY_VERSION } from '../billing/remoteNativeBillingIdentity.js'
 
 /**
+ * Prove that a live turn's model set was not touched by any epoch advance since
+ * its lease was issued.  This is deliberately independent of the remote-v4
+ * journal/binding proof below: normal CCB/Codex turns have an active dispatch
+ * but no remote-native billing journal.  The proof is only a lease-renewal
+ * grace path; it never admits a new turn or changes the model selected by the
+ * signed lease.
+ */
+export async function proveUnrelatedActiveTurnEpochs(
+  client: PoolClient,
+  lease: Pick<TurnLease, 'securityEpoch'>,
+  current: bigint,
+  models: readonly string[],
+  remoteContext?: {
+    readonly requestId: string
+    readonly dispatchId: string
+    readonly attempt: number
+    readonly turnKey: string
+  },
+): Promise<boolean | null> {
+  const from = BigInt(lease.securityEpoch)
+  if (current <= from || models.length === 0) return null
+  const { rows } = await client.query<{ allowed: boolean }>(
+    `SELECT (
+        SELECT count(*) = $2::bigint - $1::bigint
+           AND (SELECT epoch FROM model_security_epoch WHERE id) = $2::bigint
+          FROM remote_lease_epoch_scope
+         WHERE epoch > $1 AND epoch <= $2
+           AND cardinality(models) > 0 AND array_position(models, NULL) IS NULL
+           AND NOT (models && $3::text[])
+           AND (
+             $4::text IS NULL OR NOT EXISTS (
+               SELECT 1 FROM request_finalize_journal j
+                WHERE j.request_id = $4
+                  AND j.dispatch_id = $5
+                  AND j.attempt_no = $6
+                  AND j.ctx ? 'remoteDriverV4'
+                  AND j.ctx#>>'{remoteDriverV4,turnKey}' = $7
+             )
+           )
+      ) AS allowed`,
+    [
+      from.toString(),
+      current.toString(),
+      [...new Set(models)],
+      remoteContext?.requestId ?? null,
+      remoteContext?.dispatchId ?? null,
+      remoteContext?.attempt ?? null,
+      remoteContext?.turnKey ?? null,
+    ],
+  )
+  return rows[0]?.allowed === true
+}
+
+/**
  * Only for an already bound remote turn, never a new admission. Caller holds
  * the active dispatch lock; the epoch stays read-only. The original epoch stays in BOTH signed
  * objects; this proof cannot grant new model access or rebase an egress ticket.
