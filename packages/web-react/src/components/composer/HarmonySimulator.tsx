@@ -16,6 +16,12 @@ type Session = {
   stream?: AbortController; drawn?: number;
   awaitingGesture?: boolean; revision: number; gesture?: { id: number; seq: number; start: Point };
 };
+type HarmonySimulatorProps = {
+  /** Render inside the application-mode right rail instead of the manual tool modal. */
+  embedded?: boolean;
+  /** Let the application-mode rail request a device as soon as the node is available. */
+  autoStart?: boolean;
+};
 function point(e: PointerEvent<HTMLElement>): Point | undefined {
   const b = e.currentTarget.getBoundingClientRect();
   const x = Math.floor((e.clientX - b.left) * 720 / b.width);
@@ -32,10 +38,11 @@ function message(error: unknown) {
   }
 }
 
-export function HarmonySimulator() {
+export function HarmonySimulator({ embedded = false, autoStart = false }: HarmonySimulatorProps = {}) {
   const auth = useOptionalAuth();
   const generation = useAuthAccessGeneration(auth);
   const job = useRef<Session | null>(null);
+  const autoStartAttempted = useRef(false);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [video, setVideo] = useState(false);
   const [streaming, setStreaming] = useState(false);
@@ -53,6 +60,7 @@ export function HarmonySimulator() {
 
   useEffect(() => {
     let current = true;
+    autoStartAttempted.current = false;
     setAvailable(false); setVideo(false);
     if (!auth) { setNotice("请先登录已授权的个人版账号。"); return; }
     void fetchAuthenticatedJson<{ available: boolean; video?: boolean }>(auth, "/api/app-lab/harmony", {
@@ -161,8 +169,8 @@ export function HarmonySimulator() {
       s.timer = window.setTimeout(() => void refresh(s), s.seq ? 550 : 1450);
     } catch (e) { stop(s, message(e)); }
   }
-  async function start() {
-    if (!auth || !available || job.current || !confirmed || document.visibilityState === "hidden") return;
+  async function start(force = false) {
+    if (!auth || !available || job.current || (!confirmed && !force) || document.visibilityState === "hidden") return;
     const id = Array.from(crypto.getRandomValues(new Uint8Array(24)), n => n.toString(16).padStart(2, "0")).join("");
     const s: Session = { id, epoch: auth.snapshot().epoch, seq: 0, revision: 0, sent: false };
     job.current = s; setNotice(""); setActive(true);
@@ -173,6 +181,13 @@ export function HarmonySimulator() {
       if (s.stream) { void stream(s); } else await refresh(s);
     } catch (e) { stop(s, message(e)); }
   }
+  useEffect(() => {
+    if (!autoStart || !available || job.current || autoStartAttempted.current) return;
+    autoStartAttempted.current = true;
+    setConfirmed(true);
+    void start(true);
+  }, [autoStart, available]);
+
   async function command(op: "enable" | "disable" | "tap" | "swipe" | "back", points: number[] = [], seq?: number) {
     const s = job.current;
     if (!s || s.sent || document.visibilityState === "hidden" ||
@@ -216,8 +231,17 @@ export function HarmonySimulator() {
   const status = !active ? "未启动" : !state ? stages.allocating :
     state.stage !== "ready" ? stages[state.stage] : state.pending || busy ? "等待设备响应" :
       !fresh ? "等待实时画面" : state.enabled ? "可操作" : "只读预览";
+  const railNotice = !active
+    ? "Agent 会在需要验证前台画面时拉起独占模拟器。"
+    : state?.enabled
+      ? "已授权交互，可直接在设备画面上操作。"
+      : "实时画面已连接，默认只读以避免误触。";
   return (
-    <section className="grid min-w-0 gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]" aria-label="鸿蒙模拟器">
+    <section
+      className={"grid min-w-0 gap-4 " + (embedded ? "text-body" : "sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]")}
+      aria-label={embedded ? "应用开发鸿蒙预览" : "鸿蒙模拟器"}
+      data-testid={embedded ? "app-mode-harmony-preview" : undefined}
+    >
       <div className="oc-surface-recessed grid min-w-0 place-items-center rounded-2xl p-3">
         {streaming && <canvas ref={canvas} width={540} height={1170} hidden={!fresh} aria-label="鸿蒙设备实时视频"
           className={"max-h-[54dvh] max-w-full select-none rounded-xl " + (touch ? "touch-none cursor-pointer" : "")}
@@ -239,9 +263,10 @@ export function HarmonySimulator() {
           </div>}
       </div>
       <div className="flex min-w-0 flex-col gap-3 py-1">
-        <strong>从简 · 鸿蒙模拟器</strong>{video && <span className="text-meta text-muted">实时视频 · VP8 · 540×1170</span>}
+        <strong>{embedded ? "鸿蒙设备预览" : "从简 · 鸿蒙模拟器"}</strong>{video && <span className="text-meta text-muted">实时视频 · VP8 · 540×1170</span>}
         <p className="text-meta text-muted" role="status">{status}
           {state?.stage === "ready" && " · 剩余 " + Math.ceil(state.remaining / 60000) + " 分钟"}</p>
+        {embedded && <p className="text-meta text-muted">{railNotice}</p>}
         {notice && <p role="alert" className="text-meta text-warning-fg">{notice}</p>}
         {!active ? <>
           <p>冷启动通常需要 3–6 分钟。实例独占，结束后删除测试数据。</p>

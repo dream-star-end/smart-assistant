@@ -44,7 +44,7 @@ export default function AppWorkbench({ onDraft, onClose }: Props) {
   const canSubmit = chosen.length > 0 && (action !== "create" || !!brief.trim());
   return (
     <Modal open size="lg" mobile="fullscreen" title="开发者工具"
-      description="按需手动配置。也可以直接在对话里描述需求。"
+      description="高级配置与手动控制。应用开发模式的实时预览已固定在右侧工作台。"
       onOpenChange={(open) => { if (!open) onClose(); }}
       footer={<>
         <Button type="button" variant="secondary" onClick={onClose}>{page === "开发任务" ? "取消" : "关闭"}</Button>
