@@ -20,12 +20,12 @@ const head = [
   "```openui",
   "root = Col([title, slide, summary, graph])",
   "$qty = 3",
-  'title = Title("出行预算")',
   'slide = Slider($qty, "人数", 1, 10, 1, "人")',
   'summary = Metric("合计", $qty * 120, "元")',
   "",
 ].join("\n");
-const bars = 'graph = Bars("分项", ["车票", "住宿"], [$qty * 20, $qty * 100], "元")\n';
+// OCV5-1463: a late title is inserted *before* an already edited control.
+const bars = 'title = Title("出行预算")\ngraph = Bars("分项", ["车票", "住宿"], [$qty * 20, $qty * 100], "元")\n';
 const tail = '```\n\n```ui\n{"type":"callout","tone":"tip","body":"旧卡片仍可用"}\n```';
 
 async function session(dir, browser, theme) {
@@ -86,6 +86,9 @@ async function session(dir, browser, theme) {
     assert.equal(await chart.count(), 0, "the chart has not been sent yet");
     await slider.press("ArrowRight");
     await ui.getByText("480元", { exact: true }).waitFor();
+    assert.equal(await ui.getByText("出行预算", { exact: true }).count(), 0);
+    const original = await slider.elementHandle();
+    assert.ok(await original.evaluate((el) => el === document.activeElement));
 
     const checkFour = async () => {
       await chart.getByText("住宿", { exact: true }).waitFor();
@@ -95,6 +98,10 @@ async function session(dir, browser, theme) {
     };
     reveal();
     await checkFour();
+    await ui.getByText("出行预算", { exact: true }).waitFor();
+    assert.ok(await original.evaluate((el) => el.isConnected && el === document.activeElement),
+      "inserting a title must not replace or blur the slider");
+    await original.dispose();
     assert.equal(await stop.isVisible(), true, "the new chart reacts before the fence is closed");
     complete();
     await stop.waitFor({ state: "hidden" });
@@ -125,6 +132,11 @@ async function session(dir, browser, theme) {
     if (process.env.OC_OPENUI_SHOTS) {
       await answer.screenshot({ path: join(process.env.OC_OPENUI_SHOTS, `openui-${theme}.png`) });
     }
+    await ui.getByRole("button", { name: "恢复默认值" }).tap();
+    await ui.getByText("360元", { exact: true }).waitFor();
+    assert.equal(await slider.inputValue(), "3");
+    assert.deepEqual(await chart.locator(".oc-oui-v-num").allInnerTexts(), ["60元", "300元"]);
+    assert.equal(preview.stats.inboundMessages.length, 1, "restore does not send a second turn");
   } finally {
     await context?.close();
     for (const ws of preview.wss.clients) ws.terminate();
