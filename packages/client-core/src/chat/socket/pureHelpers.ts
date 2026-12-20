@@ -603,6 +603,9 @@ export function createTextReplayProbe(
   const before = captureReplaySessionFingerprint(sess, getOfflineQueueLength());
   return {
     unchanged: () => {
+      // Live appends normally replace the immutable slice. Its identity
+      // alone disproves a replay; keep the full check for in-place updates.
+      if (sess.messages !== before[0]) return false;
       const after = captureReplaySessionFingerprint(sess, getOfflineQueueLength());
       return before.every((value, index) => Object.is(value, after[index]));
     },

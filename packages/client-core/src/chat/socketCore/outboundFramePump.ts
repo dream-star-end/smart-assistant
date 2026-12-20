@@ -39,7 +39,6 @@ import {
   COST_CHARGED_LAST_FINAL_TTL_MS,
   RECONNECT_BACKOFF_RESET_MS,
   isCutoverFencingBridgeError,
-  isPlatedAssistantMessage,
 } from '../pure'
 import {
   type FrameEffects,
@@ -65,7 +64,7 @@ import {
   reportProblemCardInSocket,
   reportRecoveredProblemCardInSocket,
 } from '../socket/problemCardAndDeferredError'
-import { syncSessionTurnPhase } from '../turnLifecycle'
+import { hasPlatedReply, syncSessionTurnPhase } from '../turnLifecycle'
 import { applyControlReceiptFrame } from './controlAndOfflineQueue'
 import {
   adoptCronOriginTurnInSocket,
@@ -173,9 +172,10 @@ export function createSocketFrameEffects(ctx: SocketCoreCtx): FrameEffects {
       if (!sess._sendingInFlight) return
       const cmid = sess._activeClientMessageId
       if (cmid) {
-        const hasPlated = sess.messages.some(
-          (m) => !m.cronPush && isPlatedAssistantMessage(m) && m._clientMessageId === cmid,
-        )
+        // transitionTurnPhase keeps hasPlated sticky only within the same turn.
+        const phase = sess._turnPhase
+        const hasPlated = (phase?.kind === 'streaming' && phase.clientMessageId === cmid && phase.hasPlated) ||
+          hasPlatedReply(sess.messages, cmid)
         syncSessionTurnPhase(sess, {
           type: 'frame',
           clientMessageId: cmid,

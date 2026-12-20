@@ -128,9 +128,9 @@ export function dispatchInboundPayload(
     ...(opts?.localTabOrigin ? { localTabOrigin: true } : {}),
     ...(opts?.skipSwitchAuth ? { skipSwitchAuth: true } : {}),
   })
-  replaceMessageSlice(sess, userMsg, (prev) =>
-    prev.status === 'queued' ? prev : { ...prev, status: 'queued' },
-  )
+  if (userMsg.status !== 'queued') {
+    replaceMessageSlice(sess, userMsg, (prev) => ({ ...prev, status: 'queued' }))
+  }
   ctx.scheduleNotify()
   ctx.kickDispatchPump()
 }
@@ -283,9 +283,11 @@ export async function sendUserMessageFlow(
   const clientDeviceClass = ctx.host?.detectClientDeviceClass?.()
   const payload = buildSendInboundPayload(sess.id, p, routing, outboundMedia, clientDeviceClass)
   const hasDistinctDisplay = p.displayText !== undefined && p.displayText !== p.text
+  // A fresh local echo enters the queue. Only the pump can promote it to
+  // sending; avoid copying the entire history for a transient pre-queue status.
   const userMsg = addMessage(sess, 'user', p.displayText ?? p.text, {
     ...(authorization ? { id: authorization.requestId } : {}),
-    status: 'sending',
+    status: 'queued',
     ...(clientDeviceClass ? { _clientDeviceClass: clientDeviceClass } : {}),
     _media: media?.filter((m) => m.hidden !== true),
     _retryMedia: p.imageEdit ? outboundMedia : undefined,

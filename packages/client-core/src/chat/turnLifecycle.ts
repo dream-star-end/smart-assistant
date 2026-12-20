@@ -4,6 +4,16 @@ import { isPlatedAssistantMessage } from "./pure";
 import type { ProblemCardReport } from "./reducers/types";
 import { activeTurnStatus } from "./retryStatus";
 
+/** Newest body is usually at the tail. Check the owner before inspecting
+ * potentially large text or blocks, but allow interleaved and legacy rows. */
+export function hasPlatedReply(messages: readonly ChatMessage[], owner?: string): boolean {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const row = messages[i];
+    if (row && !row.cronPush && (!owner || row._clientMessageId === owner) && isPlatedAssistantMessage(row)) return true;
+  }
+  return false;
+}
+
 export type TurnLifecycleOutcome = "completed" | "error" | "interrupted";
 
 /**
@@ -284,9 +294,7 @@ export function deriveTurnLifecyclePhase(
   if (sess._sendingInFlight && cmid) {
     const startedAt = typeof sess._turnStartedAt === "number" ? sess._turnStartedAt : Date.now();
     if (typeof sess._lastFrameAt === "number") {
-      const hasPlated = sess.messages.some(
-        (m) => !m.cronPush && isPlatedAssistantMessage(m) && m._clientMessageId === cmid,
-      );
+      const hasPlated = hasPlatedReply(sess.messages, cmid);
       return {
         kind: "streaming",
         clientMessageId: cmid,
@@ -392,14 +400,7 @@ export function selectTurnActivitySnapshot(
   const activeClientId = sess._activeClientMessageId ?? turnPhaseClientMessageId(phase);
 
   const hasPlated =
-    phase.kind === "streaming" && phase.hasPlated
-      ? true
-      : messages.some(
-          (m) =>
-            !m.cronPush &&
-            isPlatedAssistantMessage(m) &&
-            (!activeClientId || m._clientMessageId === activeClientId),
-        );
+    (phase.kind === "streaming" && phase.hasPlated) || hasPlatedReply(messages, activeClientId);
 
   const hasVisibleProcess =
     sess._liveUnitsPackApplied === true ||

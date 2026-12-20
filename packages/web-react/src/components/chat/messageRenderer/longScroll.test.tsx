@@ -107,6 +107,32 @@ describe("long chat reading (OCV5-1383)", () => {
     }
   });
 
+  it("does not hold the first visible character behind a whitespace-only prefix", () => {
+    vi.useFakeTimers();
+    const rows = (text: string): ChatMessage[] => [{ id: "a", role: "assistant", text, ts: 2 }];
+    const session = { messages: rows(" \n"), _sendingInFlight: true };
+    const snap = { sessions: new Map([["s", session]]), metaVersion: 0 };
+    const reader = { id: "s", reading: () => true, onIdle: () => () => {} };
+    let emit = () => {};
+    const notify = vi.fn();
+    const unsubscribe = subscribeWhileReading({
+      getSnapshot: () => snap, subscribe(cb) { emit = cb; return () => {}; },
+    }, { current: reader }, notify);
+    session.messages = rows(" \n ");
+    emit();
+    expect(notify).not.toHaveBeenCalled();
+    session.messages = rows(" \n 你");
+    emit();
+    expect(notify).toHaveBeenCalledTimes(1);
+    session.messages = rows(" \n 你好");
+    emit();
+    vi.advanceTimersByTime(449);
+    expect(notify).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(notify).toHaveBeenCalledTimes(2);
+    unsubscribe();
+  });
+
   it("batches only body appends, flushes at idle or the time bound and never delays terminal/permission rows", () => {
     vi.useFakeTimers();
     const stick = createStickToBottomController();

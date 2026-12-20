@@ -231,6 +231,28 @@ export class ChatSocket extends ChatSocketCore {
     return true
   }
 
+  // The core paces deltas across the whole link. A background turn can keep
+  // that window open after a local send or the foreground final. Give these
+  // two boundaries one paint opportunity, never a synchronous render inside
+  // dispatch. A normal publication (including first text) wins the race.
+  private requestForegroundPaint(id: string) {
+    if (id !== this.activeSessionId) return
+    const { version } = this.getSnapshot()
+    const epoch = this.lifecycleEpoch
+    this.host?.scheduleFrame?.(() => {
+      if (epoch !== this.lifecycleEpoch || id !== this.activeSessionId ||
+          this.getSnapshot().version !== version || !this.sessions.has(id)) return
+      this.scheduleNotify({ immediate: true })
+    })
+  }
+
+  override async sendMessage(input: Parameters<ChatSocketCore['sendMessage']>[0]) {
+    const epoch = this.lifecycleEpoch
+    const accepted = await super.sendMessage(input)
+    if (accepted && epoch === this.lifecycleEpoch) this.requestForegroundPaint(input.sessId)
+    return accepted
+  }
+
   override dispatch(frame: Parameters<ChatSocketCore['dispatch']>[0]): void {
     // An old subscription can still deliver a late snapshot or cold-start
     // frame after the session moves. Never apply it to this link's first
@@ -239,7 +261,11 @@ export class ChatSocket extends ChatSocketCore {
     const wire = frame as { peer?: { id?: unknown }; sessionId?: unknown }
     const id = wire.peer?.id ?? wire.sessionId
     if (this.route.user && typeof id === 'string' && !this.sessions.has(id) && !this.matchesExecution(id)) return
+    const finishing = frame.type === 'outbound.message' && frame.isFinal &&
+      typeof id === 'string' && id === this.activeSessionId ? this.sessions.get(id) : undefined
+    const running = finishing?._sendingInFlight
     super.dispatch(frame)
+    if (finishing && running && !finishing._sendingInFlight) this.requestForegroundPaint(finishing.id)
   }
 
   override safeWsSend(data: string): boolean {

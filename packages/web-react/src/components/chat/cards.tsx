@@ -1125,18 +1125,14 @@ export function AssistantCard({
   if (errorCardHeld && !presentedError?.bodyText) return null;
   const isSyntheticEmptyNotice =
     !hasError && (msg.text ?? "").trim() === "本轮未能产出可见回复，已结束，可重试或继续";
-  const hasDisplayableBody = Boolean(
-    (msg.text && !hasError) || (hasError && presentedError?.bodyText),
-  );
+  const hasDisplayableBody = Boolean(hasError ? presentedError?.bodyText : msg.text);
   const shownDetail = frozenCard ? frozenCard.detail : presentedError?.detail;
-  // Editing may reuse the exact failed source. Execution is available only for
-  // the current unfinished turn, never a historical error from another task.
-  const sourceUser = msg._clientMessageId ? cb.resolveRetryTarget?.(msg._clientMessageId) : undefined;
+  // Only error actions need the exact failed source; avoid a history scan on every text delta.
+  const sourceUser = resolvedError.kind === "card" && msg._clientMessageId
+    ? cb.resolveRetryTarget?.(msg._clientMessageId) : undefined;
   const isLastTurn = ctx.inActiveTurn === true && !recoveredStep;
   const interruptedContinuationTarget =
-    isLastTurn && !ctx.sending
-      ? cb.resolveInterruptedContinuation?.(msg)
-      : undefined;
+    isLastTurn && !ctx.sending ? cb.resolveInterruptedContinuation?.(msg) : undefined;
   const showInterruptedContinuation =
     !!interruptedContinuationTarget &&
     !!cb.onContinueInterrupted &&

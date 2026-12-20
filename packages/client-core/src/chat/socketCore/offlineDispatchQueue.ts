@@ -1,6 +1,6 @@
 import { yieldingToRuntime } from './runtimeYield'
 import { parseDispatchAttempt } from '../dispatchClaimPolicy'
-import { clearTurnTiming, mintMsgId, replaceMessageSlice } from '../model'
+import { type ChatMessage, clearTurnTiming, mintMsgId, replaceMessageSlice } from '../model'
 import { DISPATCH_PERSIST_TIMEOUT_MS } from '../pure'
 import {
   armDispatchAdmissionWatchdog,
@@ -99,9 +99,14 @@ export function resetUnadmittedDispatchesForReplayInSocket(ctx: SocketCoreCtx): 
   ctx.scheduleNotify()
 }
 
-function setUserRowStatus(ctx: SocketCoreCtx, item: OfflineItem, status: 'queued' | 'sending'): void {
+function setUserRowStatus(
+  ctx: SocketCoreCtx,
+  item: OfflineItem,
+  status: 'queued' | 'sending',
+  currentRow?: ChatMessage,
+): void {
   const sess = ctx.sessions.get(item.sessId)
-  const user = sess?.messages.find(
+  const user = currentRow ?? sess?.messages.find(
     (message) => message.role === 'user' && message.id === item.msgId,
   )
   if (!sess || !user || user.status === status) return
@@ -407,7 +412,7 @@ export function pumpPendingDispatchesFlow(ctx: SocketCoreCtx): void {
     item._persistingSince = Date.now()
     item._persistAuthorized = false
     item.state = 'persisting'
-    setUserRowStatus(ctx, item, 'sending')
+    setUserRowStatus(ctx, item, 'sending', user)
     armDispatchPersistWatchdog(ctx, item, persistEpoch, (timedOut, ep) =>
       handlePersistWatchdogTimeout(ctx, timedOut, ep),
     )
