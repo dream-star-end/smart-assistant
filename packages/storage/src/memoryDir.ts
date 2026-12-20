@@ -20,6 +20,7 @@
 //     读侧扫描才是安全权威兜底。
 
 import { createHash, randomUUID } from 'node:crypto'
+import { readIndexEntriesInOrder } from './orderedIndexReads.js'
 import { lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import {
@@ -1536,28 +1537,26 @@ export class MemoryDir {
    * expires stay (fail-open) and emit a warn.
    */
   private async dropExpiredIndexLines(indexText: string, today: string): Promise<string> {
-    const out: string[] = []
-    for (const line of indexText.split('\n')) {
-      const match = line.match(/\]\(memory\/([^)]+)\)/)
-      if (!match) {
-        out.push(line)
-        continue
-      }
-      const file = match[1]
-      if (!MEMORY_FILE_RE.test(file)) {
-        out.push(line)
-        continue
-      }
+    const lines = indexText.split('\n')
+    const checks = await readIndexEntriesInOrder(lines, async (line) => {
+      const file = line.match(/\]\(memory\/([^)]+)\)/)?.[1]
+      if (!file || !MEMORY_FILE_RE.test(file)) return null
       try {
         const raw = await readFile(join(this.dirPath(), file), 'utf-8')
-        const { fm } = parseMemoryFrontmatter(raw)
-        if (isMemoryExpired(fm.expires, today, ttlWarn, file)) continue
+        return { file, expires: parseMemoryFrontmatter(raw).fm.expires }
       } catch {
-        // Keep dead links / unreadable files. Expiry only applies when we can read.
+        return null // Preserve dead links and unreadable files.
       }
-      out.push(line)
-    }
-    return out.join('\n')
+    })
+    // Check dates and emit warnings in index order, before the normal line/byte caps.
+    return lines.filter((_, i) => {
+      const check = checks[i]
+      try {
+        return !check || !isMemoryExpired(check.expires, today, ttlWarn, check.file)
+      } catch {
+        return true
+      }
+    }).join('\n')
   }
 
   /**
