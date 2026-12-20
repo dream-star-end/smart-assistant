@@ -134,19 +134,21 @@ export async function readSwitchContext(
   options: {
     targetModel: string
     targetAgent?: string
+    previewStickyModel?: string
     isSourceModelRoutable?: (model: string) => boolean
   },
 ): Promise<SwitchContext> {
   const owner = `c:${uid}`
   const row = (
     await pool.query<{
+      model_id: string | null
       history_revision: string
       timeline_generation: string
       has_content: boolean
       deleted_at: unknown
       archived: boolean
     }>(
-      `SELECT /* model-switch-session-meta */ history_revision::text,timeline_generation::text,messages <> '[]' AS has_content,deleted_at,
+      `SELECT /* model-switch-session-meta */ model_id,history_revision::text,timeline_generation::text,messages <> '[]' AS has_content,deleted_at,
        EXISTS(SELECT 1 FROM client_session_archive_chunks a WHERE a.session_id=cs.id AND a.user_id=cs.user_id) AS archived
        FROM client_sessions cs WHERE id=$1 AND user_id=$2`,
       [sessionId, owner],
@@ -345,6 +347,15 @@ export async function readSwitchContext(
       .filter((n): n is number => n !== null)
       .slice(0, 5),
   }
+  // HTTP continuation only. Never infer a pin from the saved preference alone.
+  if (
+    options.previewStickyModel &&
+    options.previewStickyModel === sourceModel &&
+    sourceTape?.usage.model === sourceModel &&
+    sourceAgent === options.targetAgent &&
+    row.model_id === options.targetModel
+  )
+    return { ...base, source: 'unchanged' }
   if (isUnchangedModelRoute(sourceModel, sourceRequestedModel, sourceAgent, options))
     return { ...base, source: 'unchanged' }
   if (

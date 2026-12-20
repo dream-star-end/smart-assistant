@@ -413,7 +413,8 @@ export class AntigravityFailoverController {
     return pin
   }
 
-  getSessionFailoverPin(
+  /** Quotes are not turns. Never refresh TTL/LRU or clear a pin on a different selection. */
+  peekSessionFailoverPin(
     sessionKey: string | undefined,
     requestedModel: string,
     now = Date.now(),
@@ -421,14 +422,20 @@ export class AntigravityFailoverController {
     const cleanKey = sessionKey?.trim()
     if (!cleanKey) return null
     const existing = this.sessionPins.get(cleanKey)
-    if (!existing) return null
-    if (now >= existing.expiresAtMs) {
-      this.sessionPins.delete(cleanKey)
-      return null
-    }
-    const reqNorm = this.normalizeModel(requestedModel)
-    if (existing.fromModel !== reqNorm) {
-      // User explicitly switched to another model — release old failover pin cleanly.
+    if (!existing || now >= existing.expiresAtMs) return null
+    return existing.fromModel === this.normalizeModel(requestedModel) ? existing : null
+  }
+
+  getSessionFailoverPin(
+    sessionKey: string | undefined,
+    requestedModel: string,
+    now = Date.now(),
+  ): SessionFailoverPin | null {
+    const cleanKey = sessionKey?.trim()
+    if (!cleanKey) return null
+    const existing = this.peekSessionFailoverPin(cleanKey, requestedModel, now)
+    if (!existing) {
+      // Expired or explicitly switched by a real turn.
       this.sessionPins.delete(cleanKey)
       return null
     }

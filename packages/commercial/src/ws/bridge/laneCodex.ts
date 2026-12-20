@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
 import {
-  AntigravityFailoverController,
   CODEX_CONTEXT_TIER_CAPABILITY,
   codexModelRequiresRuntimeContextTierCapability,
   codexTransportModelId,
@@ -13,6 +12,13 @@ import {
   type AntigravityFailoverReason,
 } from "@openclaude/protocol";
 import { executeAntigravityTurnLane } from "./laneAntigravity.js";
+import {
+  isMasterAntigravityFailoverEnabled,
+  isMasterEngineLocalTurnExempt,
+  masterCodexFailover,
+  masterFailoverKey,
+} from "../../masterCodexFailover.js";
+export { isMasterEngineLocalTurnExempt } from "../../masterCodexFailover.js";
 import {
   applyAdmittedServiceTierToFrame,
   extractInboundPromptText,
@@ -410,21 +416,6 @@ async function runBilledCodexTurn(args: {
   });
 }
 
-const masterCodexFailover = new AntigravityFailoverController();
-
-export function isMasterEngineLocalTurnExempt(
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  return env.OC_SELFHOST_ENGINE_LOCAL_TURNS === "1";
-}
-
-function isMasterAntigravityFailoverEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = (env.OC_ANTIGRAVITY_FAILOVER ?? "").trim().toLowerCase();
-  if (raw === "0" || raw === "off" || raw === "false") return false;
-  if (raw === "1" || raw === "on" || raw === "true") return true;
-  return isMasterEngineLocalTurnExempt(env);
-}
-
 async function resolveMasterCatalogRoutableSet(
   ctx: Pick<BridgeConnectionCtx, "authorityDeps">,
   rejectRemoteModels = false,
@@ -536,7 +527,11 @@ export async function executeCodexTurnLane(
     typeof args.effectiveModelCapture === "string" &&
     args.effectiveModelCapture.length > 0 &&
     Boolean(ctx.shared.deps.pgPool && ctx.shared.deps.admitAntigravityTurn);
-  const failoverSessionKey = turnIdentity.sessionKey || args.peerIdForAcquire || undefined;
+  const frame = args.inboundParsedCapture;
+  const failoverSessionKey = args.peerIdForAcquire
+    ? masterFailoverKey(ctx.uid.toString(), args.inboundAgentIdCapture, args.peerIdForAcquire,
+        frame?.channel, (frame?.peer as { kind?: string } | undefined)?.kind)
+    : undefined;
 
   // OCV5-1090 Pre-flight sticky/breaker check: 0ms Antigravity failover to preserve KV cache & avoid timeout waits
   if (canFailoverToAgy && args.effectiveModelCapture) {

@@ -15,6 +15,15 @@ import {
 } from '../antigravityFailover.js'
 
 describe('OCV5-1090 antigravityFailover', () => {
+  it('cost previews cannot extend, evict, or consume a sticky route', () => {
+    const ctrl = new AntigravityFailoverController({ sessionPinTtlMs: 1000 })
+    const pin = ctrl.pinSessionFailover('s', 'astra', 'neon', 'no_available_account', 1000)
+    assert.equal(ctrl.peekSessionFailoverPin('s', 'other', 1200), null)
+    assert.equal(ctrl.peekSessionFailoverPin('s', 'astra', 1999), pin)
+    assert.equal(ctrl.peekSessionFailoverPin('s', 'astra', 2000), null)
+    assert.equal(ctrl.getSessionFailoverPin('s', 'astra', 2000), null)
+  })
+
   it('maps flagship, balanced, fast, and local<->remote Antigravity models to capability-matched chains', () => {
     assert.equal(resolveAntigravityFailoverTier('gpt-6.3-astra'), 'flagship')
     assert.equal(resolveAntigravityFailoverTier('gpt-6.3-astra-1m'), 'flagship')
