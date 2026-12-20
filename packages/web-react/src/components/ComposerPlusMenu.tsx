@@ -1,6 +1,6 @@
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import { Plus } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Agent } from "../lib/agents";
 import type { ExpertTeamPreset } from "../lib/expertCatalog";
 import { goalNearBudget } from "../lib/goalPresentation";
@@ -115,19 +115,9 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
     if (open) setContentMounted(true);
   }, [open]);
 
-  const goalDot = visibleGoal ? (
-    <span
-      aria-hidden
-      data-testid="composer-goal-dot"
-      className={cn(
-        "absolute right-1 top-1 size-1.5 rounded-full",
-        goalNearBudget(visibleGoal) ? "bg-warning" : "bg-accent",
-      )}
-    />
-  ) : null;
-
-  return (
-    <DropdownMenu open={open} modal={false} onOpenChange={onOpenChange}>
+  const goalTone = visibleGoal ? (goalNearBudget(visibleGoal) ? "bg-warning" : "bg-accent") : null;
+  const trigger = useMemo(
+    () => (
       <DropdownMenuTrigger asChild>
         <button
           type="button"
@@ -151,14 +141,33 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
             strokeWidth={1.65}
             className={cn("transition-transform duration-200 ease-spring", open && "rotate-45")}
           />
-          {goalDot}
+          {goalTone && (
+            <span
+              aria-hidden
+              data-testid="composer-goal-dot"
+              className={cn("absolute right-1 top-1 size-1.5 rounded-full", goalTone)}
+            />
+          )}
         </button>
       </DropdownMenuTrigger>
-      {(open || contentMounted) && (
-        <LazyBoundary fallback={null}>
-          <LazyComposerPlusMenuContent {...props} />
-        </LazyBoundary>
-      )}
-    </DropdownMenu>
+    ),
+    [open, disabled, goalTone],
+  );
+
+  // Keystrokes and background frames need no Radix work before first open.
+  // Once mounted, keep the live content and all of its callbacks up to date.
+  const content = (open || contentMounted) && (
+    <LazyBoundary fallback={null}>
+      <LazyComposerPlusMenuContent {...props} />
+    </LazyBoundary>
+  );
+  return useMemo(
+    () => (
+      <DropdownMenu open={open} modal={false} onOpenChange={onOpenChange}>
+        {trigger}
+        {content}
+      </DropdownMenu>
+    ),
+    [open, onOpenChange, trigger, content],
   );
 }

@@ -53,51 +53,52 @@ function withActiveSwarm(
   return out;
 }
 
-function hasTrailingDifferentTurnOwner(
+// Missing user rows (paging or another tab) can leave several turn owners
+// in the active segment. Find the last explicit owner different from the
+// tail. Earlier rows have BOTH owners after them; the boundary itself has
+// the different tail after it. Later explicit rows all share one owner.
+function lastOwnerBeforeTail(
   messages: ChatMessage[],
-  index: number,
-  ownerRoot: string,
+  activeStart: number,
   rootOf: (id: string) => string,
-): boolean {
-  for (let j = index + 1; j < messages.length; j += 1) {
-    const otherRoot = explicitRowTurnRoot(messages[j], rootOf);
-    if (otherRoot && otherRoot !== ownerRoot) return true;
+): number {
+  let tail: string | undefined;
+  for (let i = messages.length - 1; i >= activeStart; i--) {
+    const owner = explicitRowTurnRoot(messages[i], rootOf);
+    if (!owner) continue;
+    if (tail && tail !== owner) return i;
+    tail = owner;
   }
-  return false;
+  return -1;
 }
 
-function isLiveTurnMessageAt(
+function liveTurnPredicate(
   messages: ChatMessage[],
-  index: number,
   activeStart: number,
   sending: boolean,
   rootOf: (id: string) => string,
-): boolean {
-  if (!sending || index < activeStart) return false;
-  const message = messages[index];
-  if (message?.cronPush) return false;
-  // OCV5-868: 跨 tab 尚缺新轮 user 行或分页截断场景，已完整落盘的前轮 tape 终答
-  // 若后方已出现另一轮的活跃行，绝不视为当前活跃轮的中间叙述。
-  if (message?._turnTapeComplete === true) {
-    const ownerRoot = explicitRowTurnRoot(message, rootOf);
-    if (ownerRoot && hasTrailingDifferentTurnOwner(messages, index, ownerRoot, rootOf)) {
-      return false;
-    }
-  }
-  return true;
+) {
+  let boundary: number | undefined;
+  return (index: number): boolean => {
+    if (!sending || index < activeStart) return false;
+    const message = messages[index];
+    if (message?.cronPush) return false;
+    // OCV5-868: only complete records with an explicit owner use this
+    // fence. Compute it at most once, and not at all for ordinary deltas.
+    if (message?._turnTapeComplete !== true || !explicitRowTurnRoot(message, rootOf)) return true;
+    boundary ??= lastOwnerBeforeTail(messages, activeStart, rootOf);
+    return index > boundary;
+  };
 }
 
 function disclosureAnswerIds(
   messages: ChatMessage[],
   finals: boolean[],
-  sending: boolean,
-  turnLineageParents?: ReadonlyMap<string, string>,
+  isLive: (index: number) => boolean,
 ): Set<string> {
   const ids = new Set<string>();
-  const activeStart = currentTurnStartIndex(messages);
-  const rootOf = turnLineageRoot(messages, turnLineageParents);
   for (let i = 0; i < messages.length; i++) {
-    if (!finals[i] || isLiveTurnMessageAt(messages, i, activeStart, sending, rootOf)) continue;
+    if (!finals[i] || isLive(i)) continue;
     const id = messages[i]?.id;
     if (id) ids.add(id);
   }
@@ -115,7 +116,7 @@ function disclosureAnswerIds(
     }
   }
   for (const index of lastAssistant.values()) {
-    if (isLiveTurnMessageAt(messages, index, activeStart, sending, rootOf)) continue;
+    if (isLive(index)) continue;
     const message = messages[index];
     if (message?._payloadDeferred && message.id) ids.add(message.id);
   }
@@ -226,13 +227,11 @@ function continuedErrorIds(messages: ChatMessage[]): Set<string> {
 function collectActiveDisclosureIds(
   messages: ChatMessage[],
   activeStart: number,
-  sending: boolean,
-  rootOf: (id: string) => string,
+  isLive: (index: number) => boolean,
 ): Set<string> {
-  if (!sending) return new Set();
   const ids = new Set<string>();
   for (let i = activeStart; i < messages.length; i += 1) {
-    if (isLiveTurnMessageAt(messages, i, activeStart, sending, rootOf)) {
+    if (isLive(i)) {
       const id = messages[i]?.id;
       if (id) ids.add(id);
     }
@@ -249,7 +248,7 @@ function collectAssistantArtifactKeys(items: LeafRenderItem[]): Map<string, Set<
     scanOwner = advanced.owner;
     for (const message of rows) {
       if (message.role !== "assistant" || message._hideUnpublishedFallback === true) continue;
-      const keys = artifactEvidenceKeys(message.text ?? "");
+      const keys = artifactEvidenceKeys(message);
       if (keys.length === 0) continue;
       let owned = assistantArtifactKeys.get(advanced.boundary);
       if (!owned) {
@@ -428,10 +427,11 @@ export function discloseProcess(
   turnLineageParents?: ReadonlyMap<string, string>,
 ): RenderItem[] {
   const rootOf = turnLineageRoot(messages, turnLineageParents);
-  const answerIds = disclosureAnswerIds(messages, finals, sending, turnLineageParents);
-  const continuedErrors = continuedErrorIds(messages);
   const activeStart = currentTurnStartIndex(messages);
-  const activeIds = collectActiveDisclosureIds(messages, activeStart, sending, rootOf);
+  const isLive = liveTurnPredicate(messages, activeStart, sending, rootOf);
+  const answerIds = disclosureAnswerIds(messages, finals, isLive);
+  const continuedErrors = continuedErrorIds(messages);
+  const activeIds = sending ? collectActiveDisclosureIds(messages, activeStart, isLive) : new Set<string>();
   const assistantArtifactKeys = collectAssistantArtifactKeys(items);
   const acc: DisclosureAcc = {
     out: [],

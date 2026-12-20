@@ -31,6 +31,7 @@ import {
 import { TapeBackedCard } from "./chat/messageRenderer/MessageListParts";
 import { MessageListView } from "./chat/messageRenderer/MessageListView";
 import {
+  areRendererPropsEqual,
   type MessageListArchive,
   type MessageListProps,
   type RendererProps,
@@ -138,23 +139,6 @@ function renderAuxiliaryMessageCard(props: RendererProps): ReactNode {
         ? <RuntimeEventCard message={message} />
         : null;
   }
-}
-
-function areRendererPropsEqual(a: RendererProps, b: RendererProps): boolean {
-  return (
-    a.sig === b.sig &&
-    a.inActiveTurn === b.inActiveTurn &&
-    a.tokenUsage?.totalTokens === b.tokenUsage?.totalTokens &&
-    a.delegateCost === b.delegateCost &&
-    a.activityInFooter === b.activityInFooter &&
-    a.historyGeneration === b.historyGeneration &&
-    a.processPaging === b.processPaging &&
-    a.readOnly === b.readOnly &&
-    a.failurePresentedBelow === b.failurePresentedBelow &&
-    a.eagerPayload === b.eagerPayload &&
-    a.cb === b.cb &&
-    a.onRespondPermission === b.onRespondPermission
-  );
 }
 
 const MessageRendererInner = memo(

@@ -66,6 +66,24 @@ export type RendererProps = {
 
 export type MessageRendererComponent = (props: RendererProps) => ReactNode;
 
+// The list row and stand-alone renderer share the same signature contract.
+export function areRendererPropsEqual(a: RendererProps, b: RendererProps): boolean {
+  return (
+    a.sig === b.sig &&
+    a.inActiveTurn === b.inActiveTurn &&
+    a.tokenUsage?.totalTokens === b.tokenUsage?.totalTokens &&
+    a.delegateCost === b.delegateCost &&
+    a.activityInFooter === b.activityInFooter &&
+    a.historyGeneration === b.historyGeneration &&
+    a.processPaging === b.processPaging &&
+    a.readOnly === b.readOnly &&
+    a.failurePresentedBelow === b.failurePresentedBelow &&
+    a.eagerPayload === b.eagerPayload &&
+    a.cb === b.cb &&
+    a.onRespondPermission === b.onRespondPermission
+  );
+}
+
 export type LeafRenderItem =
   | {
       kind: "single";

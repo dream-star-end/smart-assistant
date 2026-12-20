@@ -109,25 +109,28 @@ function evidenceKeyForLocator(raw: string): string | null {
   return cleaned ? `img:${cleaned}` : null;
 }
 
-/**
- * OCV5-422: the timeline asks for every assistant row's keys on each streamed notify (fold decisions,
- * deliverable rows). The result only depends on the text, so it is cached by text; finished rows hit.
- * A streaming row's text is new on every delta, so the cache is simply dropped when it grows past the cap.
- */
-const ARTIFACT_KEYS_CACHE_MAX = 2000;
-const artifactKeysCache = new Map<string, readonly string[]>();
+// Streamed deltas replace text in place. Cache just the latest revision per live
+// message, not thousands of increasingly long snapshots of the same answer.
+const artifactKeysCache = new WeakMap<object, { text: string; keys: readonly string[] }>();
+const textOnlySlot = {}; // Direct string callers share one slot, not a transcript.
+const NO_ARTIFACTS: readonly string[] = Object.freeze([]);
 
 /** Stable keys for a real preview, image, or generated file. Tool names are not keys. */
-export function artifactEvidenceKeys(text: string): readonly string[] {
-  const cached = artifactKeysCache.get(text);
-  if (cached) return cached;
+export function artifactEvidenceKeys(source: string | ChatMessage): readonly string[] {
+  const owner = typeof source === "string" ? textOnlySlot : source;
+  const text = typeof source === "string" ? source : source.text ?? "";
+  const cached = artifactKeysCache.get(owner);
+  if (cached && cached.text === text) return cached.keys;
   const keys = computeArtifactEvidenceKeys(text);
-  if (artifactKeysCache.size >= ARTIFACT_KEYS_CACHE_MAX) artifactKeysCache.clear();
-  artifactKeysCache.set(text, keys);
+  artifactKeysCache.set(owner, { text, keys });
   return keys;
 }
 
 function computeArtifactEvidenceKeys(text: string): readonly string[] {
+  // Required literal for each of the three parsers, not a substitute for parsing.
+  if (!text.includes("![") && !text.includes("/.openclaude/generated/") && !text.includes("```")) {
+    return NO_ARTIFACTS;
+  }
   MD_IMAGE_RE.lastIndex = 0;
   GENERATED_PATH_RE.lastIndex = 0;
   const keys = htmlEvidenceKeys(text);
@@ -158,5 +161,5 @@ export function assistantCarriesDeliverable(message: ChatMessage): boolean {
   if (message.role !== "assistant" || message._hideUnpublishedFallback === true) return false;
   const text = message.text ?? "";
   if (!text.trim()) return false;
-  return artifactEvidenceKeys(text).length > 0;
+  return artifactEvidenceKeys(message).length > 0;
 }

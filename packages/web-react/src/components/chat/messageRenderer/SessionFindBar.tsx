@@ -13,11 +13,14 @@ import {
 import { overscanPx, PAINT_MIN_ITEMS } from "../../../lib/chat/timelinePaint";
 import { IconButton, Input, SegmentedControl, Spinner } from "../../ui";
 import { captureVisibleVirtualRowAnchor, type VisibleVirtualRowAnchor } from "../../../lib/chat/archivePaging";
+import type { ChatMessage } from "../../../lib/chat/model";
 import {
+  createFindTextMatcher,
   type FindMatch,
   type FindRenderLookupItem,
   type FindRole,
   findMatches,
+  indexFindHits,
   locateFindMatch,
   stepMatch,
   timelineMessageKey,
@@ -34,11 +37,15 @@ import {
   renderItemKey,
 } from "./types";
 
-function findLookupItems(items: RenderItem[]): FindRenderLookupItem[] {
-  return items.map((item) => ({
-    key: renderItemKey(item),
-    memberKeys: itemRows(item).map(timelineMessageKey),
-  }));
+function collectFindRows(items: RenderItem[]) {
+  const messages: ChatMessage[] = [];
+  const rows: FindRenderLookupItem[] = [];
+  for (const item of items) {
+    const members = itemRows(item);
+    for (const message of members) messages.push(message);
+    rows.push({ key: renderItemKey(item), memberKeys: members.map(timelineMessageKey) });
+  }
+  return { messages, rows };
 }
 
 function findToolbarEl(scroller: HTMLElement): HTMLElement | null {
@@ -311,22 +318,16 @@ export type SessionFindResults = ReturnType<typeof useSessionFindResults>;
 export function useSessionFindResults(state: SessionFindState, renderItems: RenderItem[]) {
   const { findQuery, findRole, findPinRef, bumpFindGeneration } = state;
   // Search the full coalesced timeline, not just painted rows or suppressed input records.
-  const searching = !!findQuery.trim();
-  const { messages, findLookup } = useMemo(() => ({
-    messages: searching ? renderItems.flatMap(itemRows) : [],
-    findLookup: searching ? findLookupItems(renderItems) : [],
-  }), [searching, renderItems]);
-  const { findMatchesList, findHitKeys, findHitRowKeys } = useMemo(() => {
-    const matches = findMatches(messages, findQuery, findRole);
+  const searching = Boolean(findQuery.trim());
+  const matchesText = useMemo(() => searching ? createFindTextMatcher() : undefined, [searching]);
+  const activeItems = searching ? renderItems : null;
+  const search = useMemo(() => activeItems && collectFindRows(activeItems), [activeItems]);
+  const { findMatchesList, findHitKeys, findHitRowKeys, findLookup } = useMemo(() => {
+    const matches = search ? findMatches(search.messages, findQuery, findRole, matchesText) : [];
     const keys = new Set(matches.map((m) => m.key));
-    const rows = new Set<string>();
-    if (keys.size) {
-      for (const entry of findLookup) {
-        if (entry.memberKeys.some((key) => keys.has(key))) rows.add(entry.key);
-      }
-    }
-    return { findMatchesList: matches, findHitKeys: keys, findHitRowKeys: rows };
-  }, [messages, findLookup, findQuery, findRole]);
+    const { targets, rowKeys } = indexFindHits(search?.rows ?? [], keys);
+    return { findMatchesList: matches, findHitKeys: keys, findHitRowKeys: rowKeys, findLookup: targets };
+  }, [search, findQuery, findRole, matchesText]);
   useLayoutEffect(() => {
     const pin = findPinRef.current;
     if (pin && !findHitKeys.has(pin.memberKey ?? pin.renderKey)) bumpFindGeneration();

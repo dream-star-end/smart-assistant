@@ -30,6 +30,21 @@ function makeProject(id: string, name: string, extra: Partial<ChatProject> = {})
 }
 
 describe("paletteModel 模糊搜索与强模型显式标注", () => {
+  it("项目、文件检索不遍历无关会话，切回会话立即按当前活态命中", () => {
+    let checks = 0;
+    const input = {
+      query: "周报", currentProjectId: "p", projects: [makeProject("p", "周报")],
+      sessions: [makeSession({ id: "s", title: "周报", projectId: "p" })],
+      recents: [], actions: [],
+      sessionNeedsYou: () => { checks++; return null; },
+    };
+    expect(buildPaletteGroups({ ...input, filter: "project" })[0]?.items[0]?.key).toBe("project:p");
+    expect(buildPaletteGroups({ ...input, filter: "file" })).toEqual([]);
+    expect(checks).toBe(0);
+    expect(buildPaletteGroups({ ...input, filter: "session" })[0]?.items[0]?.key).toBe("session:s");
+    expect(checks).toBeGreaterThan(0);
+  });
+
   it("fuzzyMatchScore 区分前缀 > 子串 > 多词 > ASCII 顺序子序列，并拒绝无关串", () => {
     expect(fuzzyMatchScore("GPT-5.4", "gpt")).toBeGreaterThan(fuzzyMatchScore("My GPT-5.4", "gpt"));
     expect(fuzzyMatchScore("Claude Opus 4.6", "opus 4")).toBeGreaterThan(0);

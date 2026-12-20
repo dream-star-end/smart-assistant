@@ -214,8 +214,8 @@ export function fuzzyMatchScore(text: string | null | undefined, query: string):
     return /[\s\-_/.·›「]/.test(prev) ? 90 : 80;
   }
 
-  const tokens = needle.split(/\s+/).filter(Boolean);
-  if (tokens.length > 1) {
+  if (/\s/.test(needle)) {
+    const tokens = needle.split(/\s+/);
     let tokenScore = 0;
     for (const tok of tokens) {
       const s = fuzzyMatchScore(hay, tok);
@@ -594,11 +594,14 @@ export function buildPaletteGroups(input: BuildPaletteInput): PaletteGroup[] {
     return groups;
   }
 
+  // Empty-query recents intentionally mix types before filtering.
+  const includeSessions = !q || input.filter === "all" || input.filter === "session";
+  const sessions = includeSessions ? input.sessions : [];
   const projectById = new Map(input.projects.map((p) => [p.id, p]));
-  const sessionById = new Map(input.sessions.map((s) => [s.id, s]));
+  const sessionById = new Map((!q || input.messageHits?.length ? sessions : []).map((s) => [s.id, s]));
 
   const liveSummary = collectLiveActivity({
-    sessions: input.sessions,
+    sessions,
     projects: input.projects,
     isSending: input.isSending,
     liveTerminal: input.liveTerminal,
@@ -654,7 +657,6 @@ export function buildPaletteGroups(input: BuildPaletteInput): PaletteGroup[] {
         // First use: no recents yet → the latest chats are the best guess.
         const latest = input.sessions
           .filter((s) => !s.archived && !shownLiveIds.has(s.id))
-          .slice()
           .sort((a, b) => (sessionTime(b) ?? 0) - (sessionTime(a) ?? 0))
           .slice(0, PALETTE_RECENT_FALLBACK);
         recentItems.push(...latest.map((s) => sessionItem(s, liveBySessionId.get(s.id))));
@@ -665,7 +667,7 @@ export function buildPaletteGroups(input: BuildPaletteInput): PaletteGroup[] {
   } else {
     const items: PaletteItem[] = [];
     // Projects by name (+ template keywords), archived ones last.
-    const projects = input.projects
+    const projects = (input.filter === "all" || input.filter === "project" ? input.projects : [])
       .map((p) => {
         const extra = p.template ? (PROJECT_TEMPLATE_KEYWORDS[p.template] ?? "") : "";
         const score = fuzzyMatchScore(`${p.name} ${extra}`, q);
@@ -681,7 +683,7 @@ export function buildPaletteGroups(input: BuildPaletteInput): PaletteGroup[] {
     for (const { p } of projects) items.push({ kind: "project", key: `project:${p.id}`, project: p });
 
     // Chats by title or live status keywords (client side), live/newest first, archived last.
-    const titleHits = input.sessions
+    const titleHits = sessions
       .map((s) => {
         const live = liveBySessionId.get(s.id);
         const liveKw = live ? liveSearchKeywords(live.bucket, live.needsYouKind, live.isSwarm) : "";
@@ -705,7 +707,7 @@ export function buildPaletteGroups(input: BuildPaletteInput): PaletteGroup[] {
       items.push(sessionItem(s, live));
     }
     // Chats by message content (server), deduped against title hits.
-    for (const h of input.messageHits ?? []) {
+    for (const h of includeSessions ? input.messageHits ?? [] : []) {
       if (seen.has(h.sessionId)) continue;
       seen.add(h.sessionId);
       const local = sessionById.get(h.sessionId);
@@ -727,11 +729,7 @@ export function buildPaletteGroups(input: BuildPaletteInput): PaletteGroup[] {
     for (const a of input.assets ?? []) items.push({ kind: "asset", key: `asset:${a.id}`, asset: a });
 
     const visible = items.filter((it) => filterAllows(input.filter, it));
-    const byRank = (list: PaletteItem[]) =>
-      list
-        .map((it, i) => ({ it, i }))
-        .sort((x, y) => rank(x.it) - rank(y.it) || x.i - y.i)
-        .map((x) => x.it);
+    const byRank = (list: PaletteItem[]) => list.sort((a, b) => rank(a) - rank(b));
     const cur = input.currentProjectId;
     const curProject = cur ? projectById.get(cur) : undefined;
     if (curProject) {

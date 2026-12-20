@@ -30,11 +30,13 @@ import { delegateTokenUsage, tokenUsageSignature } from "../tokenUsage";
 import { TurnActivity, type TurnActivityInfo } from "../TurnActivity";
 import { processTimeBounds, turnHasVisibleWork } from "./processCoalesce";
 import {
+  areRendererPropsEqual,
   itemMessages,
   type LeafRenderItem,
   type MessageListArchive,
   type MessageRendererComponent,
   type ProcessRenderItem,
+  type RendererProps,
   type RenderItem,
   renderItemKey,
   type SingleRenderItem,
@@ -183,8 +185,22 @@ function renderProcessGroupItem(
   );
 }
 
+// Bail out before rebuilding both wrappers of an unchanged row. The actual
+// error and read-only boundaries stay mounted and receive context updates.
+const SingleMessageRow = memo(
+  function SingleMessageRow({
+    rowId, renderRecord: RenderRecord, ...props
+  }: RendererProps & { rowId: string; renderRecord: MessageRendererComponent }) {
+    return (
+      <MessageBoundary messageId={rowId} sig={props.sig}>
+        <RenderRecord {...props} />
+      </MessageBoundary>
+    );
+  },
+  (a, b) => a.rowId === b.rowId && a.renderRecord === b.renderRecord && areRendererPropsEqual(a, b),
+);
+
 function renderSingleMessageItem(it: SingleRenderItem, ctx: TimelineItemRenderContext): ReactNode {
-  const RenderRecord = ctx.renderRecord;
   const turnFinalAssistant = ctx.actionRowFinal[it.idx] ?? false;
   const failurePresentedBelow = ctx.failureIsPresentedBelow(it.m);
   const rowId = it.m._timelineUnitKey ?? it.m.id;
@@ -204,28 +220,28 @@ function renderSingleMessageItem(it: SingleRenderItem, ctx: TimelineItemRenderCo
     );
   }
   return (
-    <MessageBoundary messageId={rowId} sig={rowSig}>
-      <RenderRecord
-        message={it.m}
-        sig={rowSig}
-        isLast={it.isLast}
-        sending={ctx.sending}
-        inActiveTurn={it.idx >= ctx.turnStart}
-        turnActivity={ctx.turnActivity}
-        activityInFooter={ctx.sending}
-        historyGeneration={ctx.historyGeneration}
-        processPaging={ctx.processPaging}
-        tokenUsage={it.tokenUsage}
-        delegateCost={it.delegateCost}
-        turnFinalAssistant={turnFinalAssistant}
-        cb={ctx.cb}
-        onRespondPermission={ctx.onRespondPermission}
-        readOnly={ctx.readOnly}
-        failurePresentedBelow={failurePresentedBelow}
-        eagerPayload={ctx.eagerPayloadKeysRef.current?.has(rowId) === true}
-        hostedPermission
-      />
-    </MessageBoundary>
+    <SingleMessageRow
+      rowId={rowId}
+      renderRecord={ctx.renderRecord}
+      message={it.m}
+      sig={rowSig}
+      isLast={it.isLast}
+      sending={ctx.sending}
+      inActiveTurn={it.idx >= ctx.turnStart}
+      turnActivity={ctx.turnActivity}
+      activityInFooter={ctx.sending}
+      historyGeneration={ctx.historyGeneration}
+      processPaging={ctx.processPaging}
+      tokenUsage={it.tokenUsage}
+      delegateCost={it.delegateCost}
+      turnFinalAssistant={turnFinalAssistant}
+      cb={ctx.cb}
+      onRespondPermission={ctx.onRespondPermission}
+      readOnly={ctx.readOnly}
+      failurePresentedBelow={failurePresentedBelow}
+      eagerPayload={ctx.eagerPayloadKeysRef.current?.has(rowId) === true}
+      hostedPermission
+    />
   );
 }
 
