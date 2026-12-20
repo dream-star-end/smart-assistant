@@ -1,3 +1,5 @@
+import { crosses, type Obstacle } from "./diagramGeometry";
+
 type Label = { x: number; y: number; text: string };
 type PlacedLabel = Label & { width: number };
 
@@ -26,13 +28,9 @@ function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, value));
 }
 
-/**
- * Positions 12 px SVG text with text-anchor="middle" and dominant-baseline="central".
- * Each estimated collision box is centered at (x, y), width × 18, including clearance.
- * Keeps input order; if no nearby slot is available, leaves the label at its
- * clamped anchor so the caller can detect overlap. Text is never shortened.
- */
-export function placeLabels(input: { x: number; y: number; text: string }[]): PlacedLabel[] {
+// Try nearby anchors first. Only numbered keys may be displaced beyond
+// the local neighborhood. Their original text remains in the figure legend.
+export function placeLabels(input: Label[], obstacles: readonly Obstacle[] = [], compact = false): PlacedLabel[] {
   const placed: PlacedLabel[] = [];
   const minY = EDGE + BOX_HEIGHT / 2;
   const maxY = VIEW_HEIGHT - minY;
@@ -42,40 +40,65 @@ export function placeLabels(input: { x: number; y: number; text: string }[]): Pl
     const maxX = VIEW_WIDTH - minX;
     const x = clamp(label.x, minX, maxX);
     const y = clamp(label.y, minY, maxY);
-    const xs = [x];
-    const ys = [y];
-
-    // Free intervals begin/end at an obstacle edge; no pixel-by-pixel search.
-    for (const other of placed) {
-      const halfWidths = (width + other.width) / 2;
-      xs.push(other.x - halfWidths, other.x + halfWidths);
-      ys.push(other.y - BOX_HEIGHT, other.y + BOX_HEIGHT);
-    }
-    const free = (cx: number, cy: number) => placed.every((other) => {
-      const halfWidths = (width + other.width) / 2;
-      return cx <= other.x - halfWidths || cx >= other.x + halfWidths
-        || cy <= other.y - BOX_HEIGHT || cy >= other.y + BOX_HEIGHT;
-    });
-
-    let bestX = x;
-    let bestY = y;
-    let bestDistance = Infinity;
-    for (const cx of xs) {
+    const anchor = { ...label, x, y, width };
+    let best = anchor;
+    let score = Infinity;
+    const consider = (cx: number, cy: number) => {
+      if (cx < minX || cx > maxX || cy < minY || cy > maxY) return;
       const dx = Math.abs(cx - x);
-      if (cx < minX || cx > maxX || dx > MAX_DX) continue;
-      for (const cy of ys) {
-        const dy = Math.abs(cy - y);
-        if (cy < minY || cy > maxY || dy > MAX_DY) continue;
-        const distance = dx * dx + dy * dy;
-        if (distance >= bestDistance || !free(cx, cy)) continue;
-        bestX = cx;
-        bestY = cy;
-        bestDistance = distance;
+      const dy = Math.abs(cy - y);
+      if (!compact && (dx > MAX_DX || dy > MAX_DY)) return;
+      const distance = dx * dx + dy * dy;
+      if (distance >= score) return;
+      if (placed.some(p => Math.abs(p.y - cy) < BOX_HEIGHT && Math.abs(p.x - cx) < (p.width + width) / 2)) return;
+      const box = { ...anchor, x: cx, y: cy };
+      // In a fully painted scene choose a non-overlapping legend key
+      // over occluding another key. Never shorten a measurement.
+      const cost = crosses(box, obstacles) ? distance + VIEW_WIDTH ** 2 + VIEW_HEIGHT ** 2 : distance;
+      if (cost < score) {
+        score = cost;
+        best = box;
       }
-      // Prefer a free vertical slot even when a horizontal shift is shorter.
-      if (cx === x && bestDistance !== Infinity) break;
+    };
+    consider(x, y);
+    if (score > 0) {
+      const xs = new Set([x]);
+      const ys = new Set([y]);
+      for (const p of placed) {
+        const w = (width + p.width) / 2;
+        xs.add(p.x - w).add(p.x + w);
+        ys.add(p.y - BOX_HEIGHT).add(p.y + BOX_HEIGHT);
+      }
+      if (obstacles.length) {
+        for (const sign of [-1, 1]) {
+          for (const n of [12, 18, 24, 36]) ys.add(y + n * sign);
+          for (const n of [12, 18, 24]) xs.add(x + n * sign);
+        }
+      }
+      for (const cx of xs) {
+        for (const cy of ys) consider(cx, cy);
+        // Keep a vertical series aligned until both neighboring rows fill.
+        if (cx === x && score <= MAX_DY ** 2) break;
+      }
+      if (compact && score > MAX_DY ** 2) {
+        for (let cy = minY; cy <= maxY; cy += BOX_HEIGHT) {
+          for (let cx = minX; cx <= maxX; cx += width) consider(cx, cy);
+        }
+      }
     }
-    placed.push({ x: bestX, y: bestY, text: label.text, width });
+    placed.push(best);
   }
   return placed;
+}
+
+export function annotate(input: Label[], obstacles: readonly Obstacle[]) {
+  const short = input.every(l => Array.from(l.text).length <= 18);
+  if (short) {
+    const placed = placeLabels(input, obstacles);
+    const conflict = placed.some((a, i) => crosses(a, obstacles) || placed.slice(0, i).some(b =>
+      Math.abs(a.y - b.y) < BOX_HEIGHT && Math.abs(a.x - b.x) < (a.width + b.width) / 2));
+    if (!conflict) return { placed, legend: false };
+  }
+  const keys = input.map((l, i) => ({ ...l, text: String(i + 1) }));
+  return { placed: placeLabels(keys, obstacles, true), legend: true };
 }

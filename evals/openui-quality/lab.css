@@ -1,0 +1,21 @@
+html, body, #root { height:auto; overflow:auto; }
+body { background:var(--bg); color:var(--fg); }
+#root { display:block; }
+main { width:min(100%,824px); margin:auto; padding:clamp(12px,3vw,32px) clamp(12px,4vw,24px); }
+main>header, main>nav, main>section, .switch { display:flex; align-items:center; justify-content:space-between; }
+main>header, main>p, main>aside, main>footer { font-size:14px; line-height:1.65; color:var(--muted); }
+main>header span { color:var(--faint); margin-inline:5px; }
+main>header button, main>nav button, .switch button { min-height:44px; cursor:pointer; }
+main>nav { margin:8px 0 18px; border-bottom:1px solid var(--border); }
+main>nav button { flex:1; color:var(--muted); border-bottom:2px solid transparent; }
+main>nav button[aria-pressed=true] { border-color:var(--accent-strong); color:var(--accent-strong); font-weight:600; }
+main>section { flex-direction:row-reverse; }
+main>section small { font-variant-numeric:tabular-nums; letter-spacing:.12em; font-size:13px; color:var(--accent-strong); }
+.switch { padding:3px; border-radius:14px; background:var(--elevated); border:1px solid var(--border); }
+.switch button { font-size:14px; padding:0 20px; color:var(--muted); border-radius:11px; }
+.switch button[aria-pressed=true] { color:var(--accent-fg); background:var(--accent); font-weight:600; }
+main>h1 { line-height:1.35; font-size:clamp(21px,4vw,30px); font-weight:650; margin:14px 0 5px; }
+main>p { margin:0 0 20px; }
+main>aside { border-inline-start:2px solid var(--accent); padding-inline-start:12px; margin-top:24px; }
+main>aside b { display:block; color:var(--fg); font-size:14px; }
+main>footer { margin-top:20px; padding-top:16px; font-size:13px; border-top:1px solid var(--border); }
