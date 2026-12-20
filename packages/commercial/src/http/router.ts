@@ -292,6 +292,7 @@ export const COMMERCIAL_ROUTE_PREFIXES: readonly string[] = [
   '/api/subscription/',
   '/api/agent/',
   '/api/container-preview/',
+  '/api/app-lab/',
   '/api/admin/',
   '/api/org',
   '/api/connectors',

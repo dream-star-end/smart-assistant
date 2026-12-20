@@ -19,6 +19,10 @@ export EGL_PLATFORM=x11 DISPLAY=:78 QT_QPA_PLATFORM=xcb QT_X11_NO_MITSHM=1
 export MESA_SHADER_CACHE_DIR=/work/tmp/mesa
 Xvfb :78 -nolisten tcp -screen 0 900x1800x24 -noreset -dpi 96 </dev/null >/dev/null 2>&1 &
 xpid=$!
-sleep 2
-kill -0 "$xpid"
+for attempt in {1..40}; do
+    kill -0 "$xpid"
+    if test -S /tmp/.X11-unix/X78; then break; fi
+    sleep .08
+done
+test -S /tmp/.X11-unix/X78 && kill -0 "$xpid" || exit 1
 exec /usr/bin/python3.11 -IBu /appkit/worker.py

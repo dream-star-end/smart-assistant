@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { buildCommercialRoutes, COMMERCIAL_ROUTE_PREFIXES } from '../router.js'
 import { signAccess } from '../../auth/jwt.js'
 import { handleHarmonyLab, HarmonyLab } from '../harmonyLab.js'
 import type { CommercialHttpDeps, RequestContext } from '../handlers.js'
@@ -99,4 +100,16 @@ test('only consecutive byte-identical frames may cross an input in transit', asy
   assert.deepEqual(lab.request({ ...tap, seq: 3 }), { pending: true })
   assert.throws(() => lab.request({ ...tap, seq: 4 }), { code: 'FRAME_CHANGED' })
   lab.request({ op: 'stop', id })
+})
+
+test('the owner-only simulator route is claimed by the master and dispatches to its authenticated handler', async () => {
+  const deps = { jwtSecret: randomBytes(45).toString('hex') } as CommercialHttpDeps
+  const path = '/api/app-lab/harmony'
+  assert.ok(COMMERCIAL_ROUTE_PREFIXES.some(prefix => path.startsWith(prefix)))
+  const routes = buildCommercialRoutes(deps).filter(route => route.path === path)
+  assert.deepEqual(routes.map(route => route.method), ['POST'])
+  assert.equal(routes[0]!.handler, handleHarmonyLab)
+  const req = Object.assign(Readable.from([]), { headers: {}, method: 'POST', url: path })
+  await assert.rejects(routes[0]!.handler(req as unknown as IncomingMessage, {} as ServerResponse,
+    {} as RequestContext, deps), { code: 'UNAUTHORIZED' })
 })

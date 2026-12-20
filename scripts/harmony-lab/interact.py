@@ -3,6 +3,7 @@
 Everything except the bounded gesture stream belongs to the operator. This module
 never selects a device, accepts paths from stdin, or opens a listening socket.
 """
+from concurrent.futures import ThreadPoolExecutor
 import base64
 import hashlib
 import json
@@ -71,19 +72,30 @@ def receive(wait):
 
 
 def interact(phone, capture, verify):
+    # Overlap independent KVM/target and app-window checks. Both checks still
+    # bracket every capture; no screenshots or inputs run concurrently.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return _interactive(phone, capture, verify, pool)
+
+def _interactive(phone, capture, verify, pool):
+    def visible():
+        target = pool.submit(verify)
+        foreground = phone.foreground()
+        if not target.result():
+            raise RuntimeError("lost device")
+        return foreground
+
     deadline = time.monotonic() + 900
     seq, published = 0, 0
     recent, digest = {}, None
+    unchanged = 0
     while time.monotonic() < deadline:
-        if not verify():
-            raise RuntimeError("lost device")
-        if not phone.foreground():
-            return  # Back at the app root is an ordinary end of the lease.
+        cycle = time.monotonic()
+        if not visible():
+            return
         raw = capture()
-        if not verify():
-            raise RuntimeError("lost device")
-        if not phone.foreground():
-            return  # Never publish a frame captured during a transition.
+        if not visible():
+            return
         if (not 57 <= len(raw) <= 2_097_152 or raw[:8] != b"\x89PNG\r\n\x1a\n"
                 or raw[16:24] != b"\0\0\x02\xd0\0\0\x06\x18"):
             raise ValueError("invalid frame")
@@ -92,6 +104,9 @@ def interact(phone, capture, verify):
         current = hashlib.sha256(raw).hexdigest()
         if digest != current:
             recent.clear()
+            unchanged = 0
+        else:
+            unchanged += 1
         line = receive(0)
         if line is None:
             seq += 1
@@ -101,10 +116,10 @@ def interact(phone, capture, verify):
             digest = current
             print("PNG", seq, digest,
                   base64.b64encode(raw).decode("ascii"), flush=True)
-            # Allow the frame to traverse SSH and one browser poll before
-            # starting the next (synchronous) capture. Input wakes select
-            # immediately; no command waits for this whole interval.
-            line = receive(1.45)
+            # Capture at most twice a second. Poll stdin throughout the idle
+            # portion; on slower nodes do not add another fixed delay.
+            interval = .60 if unchanged < 4 else (1.40 if unchanged < 14 else 2.25)
+            line = receive(max(.62, interval - (time.monotonic() - cycle)))
         if line is not None:
             if digest != current or seq not in recent:
                 # A new image has not yet been published, or this one has
@@ -119,4 +134,5 @@ def interact(phone, capture, verify):
             if result is False:
                 return
             print("ACK" if result else "STALE", flush=True)
-            time.sleep(.35)
+            unchanged = 0
+            time.sleep(.30)

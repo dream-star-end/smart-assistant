@@ -1059,6 +1059,19 @@ function classifyCommercialRoute(route: RawCommercialRoute): RouteClassification
   }
 
   // ── 11. Auth & security-sensitive L3 manual-only routes ──
+  // This is an interactive device lease, not an operation exposed to agents.
+  // The active personal owner must confirm installation and opt into gestures.
+  if (method === 'POST' && pathValue === '/api/app-lab/harmony') {
+    return {
+      operationIds: [],
+      authoritativePolicyId: 'policy.app_lab.harmony.owner.manual_l3',
+      coverageStatus: 'manual_l3',
+      businessCapability: 'manual_only',
+      criticalDomain: true,
+      owner: 'app-workbench',
+      targetMilestone: 'P3',
+    }
+  }
   // A verified selfhost admin controls service identities, not an oc-system
   // operation. Giving agents access to generation does not grant pool control.
   if (method === 'PATCH' && pathValue === '/api/admin/pools/google-flow') {

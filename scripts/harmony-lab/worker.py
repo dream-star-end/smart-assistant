@@ -166,12 +166,16 @@ def main():
                     "-bootMode", "coldboot", "-hdcPort", PORT], cwd="/work",
                    stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
     try:
+        boot_started = time.monotonic()
         wait_boot(emu)
+        slow_boot = time.monotonic() - boot_started > 160
         install()
         stage("launch")
         # The boot flag can precede the first usable home window by seconds.
         # Confirm consecutive real WMS focus reports before dispatching AA.
-        if receive(14) is not None:
+        # System readiness can trail the reported boot flag on a slow host.
+        # Do not shorten the known good settle window or replay a rejected AA.
+        if receive(22 if slow_boot else 14) is not None:
             return
         stable = 0
         focus = None
@@ -194,7 +198,7 @@ def main():
             raise RuntimeError("no positive AA acknowledgement")
         phone = harmony.Harmony(hdc, TARGET, APP, ABILITY)
         for _ in range(40):
-            if receive(1) is not None:
+            if receive(.5) is not None:
                 return
             if phone.foreground():
                 break
