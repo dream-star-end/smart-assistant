@@ -8,15 +8,14 @@ runtime_caps_from_metadata() {
     | jq -er '.runtimeCapabilities | join(" ")'
 }
 
-# The selfhost archive excludes both the ops tests and their GitHub runner.
-# Prune their npm command in the private tree too: hashing it into the boot
-# ABI would require draining every active turn for a CI-only list change.
-# Do this *before* input hashing, npm ci and sealing, never on a donor.
+# The selfhost runtime never executes the CI-only ops suite. The archive filter
+# may retain traversal roots such as .github/scripts/__tests__, so do not make
+# pruning conditional on those directories disappearing. Removing only this
+# root npm command keeps the CI list out of the boot ABI and happens before
+# input hashing, npm ci and sealing, never on a donor.
 selfhost_prune_ops_script() {
-  local stage="$1" path="$1/package.json"
+  local path="$1/package.json"
   [[ -f "$path" && ! -L "$path" ]] || return 1
-  [[ ! -e "$stage/.github" && ! -L "$stage/.github" &&
-     ! -e "$stage/scripts/__tests__" && ! -L "$stage/scripts/__tests__" ]] || return 0
   node - "$path" <<'NODE'
 const fs = require('node:fs')
 const path = process.argv[2]

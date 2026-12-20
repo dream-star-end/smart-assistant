@@ -231,6 +231,11 @@ test('gateway test-only edits reuse the runtime, but nearby probes still invalid
 
 test('selfhost prunes the ops command before sealing, not its neighbors or dependency inputs', t => {
   const f = createFixture(t)
+  // Reproduce the real archive: rsync currently retains these traversal roots
+  // even though their contents are not runtime consumers. The prune must not
+  // depend on those directories having disappeared first.
+  f.put('.github/workflows/v5-ci.yml', 'name: fixture-ci\n')
+  f.put('scripts/__tests__/placeholder.test.ts', 'export const fixtureTest = true\n')
   const manifest = {
     name: 'fixture', workspaces: [],
     scripts: { gateway: 'start-v1', 'test:v5:ops': 'test A', 'test:v5:ops:probe': 'keep' },
