@@ -878,6 +878,45 @@ test("v5-ops: exact ordered argv, independent failures and three required receip
   }
 });
 
+test("v5-ops: run independent tail fixtures together, fail on either lane and drain both", t => {
+  const dir = mkdtempSync(join(tmpdir(), "ops-tail-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const runner = ".github/scripts/run-parallel.sh";
+  writeRel(dir, runner, readFileSync(join(ROOT, runner), "utf8"));
+  // Run the actual npm shell and parallel runner, replacing only the suites.
+  // No clock threshold: require both child exit reports, including after failure.
+  for (const exe of ["python3", "node"]) {
+    const path = join(dir, exe);
+    writeFileSync(path, `#!/bin/sh
+printf 'executed %s %s\\n' '${exe}' "$*"
+case "${exe} $*" in *"$POISON"*) exit 41;; esac
+`);
+    chmodSync(path, 0o755);
+  }
+  const body = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).scripts["test:v5:ops"];
+  const cache = "python3 scripts/__tests__/v5CommercialLocalGateCache.test.py";
+  const recovery = [
+    "python3 scripts/__tests__/v5CommercialEgressRecovery.test.py",
+    "node --import tsx --test scripts/__tests__/v5-selfhost-chat-ingress.test.mjs",
+    "node --test scripts/__tests__/v5ValidationJourney.test.mjs scripts/__tests__/v5ValidationScopeShell.test.mjs",
+  ];
+  for (const poison of ["__none__", cache, ...recovery]) {
+    const result = spawnSync("/bin/sh", ["-c", body], {
+      cwd: dir, encoding: "utf8", timeout: 10_000,
+      env: { PATH: dir + ":/usr/bin:/bin", V5_OPS_SHARD: "3/3", POISON: poison },
+    });
+    const failed = recovery.indexOf(poison);
+    assert.equal(result.status, poison === "__none__" ? 0 : 1, result.stdout + result.stderr);
+    const lines = result.stdout.split("\n");
+    const calls = (prefix: string) => lines.filter(line => line.startsWith(prefix)).map(line => line.slice(prefix.length));
+    assert.deepEqual(calls("[1] executed "), [cache]);
+    assert.deepEqual(calls("[2] executed "), failed < 0 ? recovery : recovery.slice(0, failed + 1));
+    for (const [lane, rc] of [[1, poison === cache ? 41 : 0], [2, failed < 0 ? 0 : 41]] as const) {
+      assert.match(result.stdout, new RegExp(`group=${lane} seconds=[0-9]+ rc=${rc}$`, "m"));
+    }
+  }
+});
+
 test("v5-ops: ordered TS files run in isolated children, fail closed and report TAP", t => {
   const cwd = mkdtempSync(join(tmpdir(), "ops-unit-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
