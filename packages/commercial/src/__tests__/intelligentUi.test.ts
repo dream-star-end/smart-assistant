@@ -215,6 +215,11 @@ describe("协议文案", () => {
     assert.match(INTELLIGENT_UI_PROMPT, /普通文字优先.*现有组件做不到.*`openui`.*技术问答、审批、只读分享/);
     assert.doesNotMatch(INTELLIGENT_UI_PROMPT, /```openui|root\s*=|Slider\(|@Round\(/);
     assert.match(CORE_UI_PROTOCOL, /OpenUI Lang 1\.0[^\n]*不能联网、调用工具或代替系统确认/);
+    assert.match(INTELLIGENT_UI_PROMPT, /自选最简表达/);
+    assert.doesNotMatch(INTELLIGENT_UI_PROMPT, /Diagram\(|Experiment\(|@Sqrt/);
+    assert.match(CORE_UI_PROTOCOL, /Diagram\(title,\[图元\],note\?\)/);
+    assert.match(CORE_UI_PROTOCOL, /Experiment\(\[输入和指标\],\[主图和说明\]\)/);
+    assert.match(CORE_UI_PROTOCOL, /@Sqrt.*@SinDeg.*@CosDeg/);
     const examples = [...CORE_UI_PROTOCOL.matchAll(/^```openui\n([\s\S]*?)\n```$/gm)].map((m) => m[1]!);
     assert.equal(examples.length, 2);
     for (const panel of examples) {

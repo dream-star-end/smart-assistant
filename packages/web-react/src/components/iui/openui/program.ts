@@ -1,6 +1,7 @@
 // The compiler has no React, DOM, session, or transport dependency. Use the same
 // statement grammar and component identities as the pinned OpenUI renderer.
 import { parseExpression, split, tokenize, walkAST, type ASTNode } from "@openuidev/lang-core";
+import { localMath } from "./localMath";
 
 // limit-registered: web.openui.max_program_bytes
 const MAX_BYTES = 16 * 1024;
@@ -9,7 +10,7 @@ const MAX_STATEMENTS = 80;
 // limit-registered: web.openui.max_expanded_tokens
 const MAX_EXPANDED_TOKENS = 12_000;
 const fields = new Set(["Slider", "NumberInput", "Toggle", "Checkbox", "Select", "Segments", "Walkthrough", "CompareTrend"]);
-const layouts = new Set(["Col", "Row", "Grid", "Card"]);
+const layouts = new Set(["Col", "Row", "Grid", "Card", "Experiment"]);
 const encoder = new TextEncoder();
 
 type Statement = { id: string; expression: ASTNode; reads: string[] };
@@ -57,7 +58,7 @@ function complete(source: string, tail: boolean) {
   }
   if (tail && closers.length) return false;
   check(!unfinishedQuote && !closers.length && /^\$?[A-Za-z_][A-Za-z_0-9]*\s*=\s*[^=]/.test(code));
-  check(!/[^\w\s"$()+*/%,?:!<>=.&|@\[\]-]|\/{2}|\/\*|@(?!Round\b)|(?<![=<>!])=(?!=)/.test(code.slice(code.indexOf("=") + 1)));
+  check(!/[^\w\s"$()+*/%,?:!<>=.&|@\[\]-]|\/{2}|\/\*|@(?!(?:Round|Abs|Sqrt|SinDeg|CosDeg)\b)|(?<![=<>!])=(?!=)/.test(code.slice(code.indexOf("=") + 1)));
   return true;
 }
 
@@ -75,9 +76,19 @@ function compileLine(source: string, components: object): Line {
   walkAST(expression, (node) => {
     switch (node.k) {
       case "Comp": {
-        check(!node.fn && !node.mappedProps && (node.name === "Round" || Object.hasOwn(components, node.name)));
+        check(!node.mappedProps);
         capabilities.push(node.name);
-        if (node.name === "Round") break;
+        // Host scalar functions must use @; neither those nor core built-ins
+        // allocate a component ID in the SDK's pre-order traversal.
+        if (node.fn) {
+          check(Object.hasOwn(localMath, node.name) && node.args.length === 1);
+          break;
+        }
+        if (node.name === "Round" || node.name === "Abs") {
+          check(node.args.length === 1 || (node.name === "Round" && node.args.length === 2));
+          break;
+        }
+        check(Object.hasOwn(components, node.name));
         if (fields.has(node.name)) check(node.args[0]?.k === "StateRef");
         // lang-core assigns ids in pre-order, excluding built-ins. An unresolved
         // earlier sibling may disappear from the SDK's items array altogether.

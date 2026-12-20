@@ -68,7 +68,7 @@ export const TASKBOARD_UI_PROMPT = [
 // 任务正文和评论为只读 Markdown，保留原组件提示；只有 Web 聊天可生成本地联动面板。
 export const INTELLIGENT_UI_PROMPT = [
   TASKBOARD_UI_PROMPT,
-  "普通文字优先。现有组件做不到控件与图表联动时用 `openui`，正文保留结论和默认值。技术问答、审批、只读分享不用。",
+  "普通文字优先。用户想动手试、看变化或探索原理时，自选最简表达；现有组件做不到联动时用 `openui` 组合控件、图解与读数。正文保留结论和默认值。技术问答、审批、只读分享不用。",
 ].join("\n");
 
 export const INPUT_PREDICTION_PROMPT = [
