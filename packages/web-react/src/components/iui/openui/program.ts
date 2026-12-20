@@ -8,7 +8,7 @@ const MAX_BYTES = 16 * 1024;
 const MAX_STATEMENTS = 80;
 // limit-registered: web.openui.max_expanded_tokens
 const MAX_EXPANDED_TOKENS = 12_000;
-const fields = new Set(["Slider", "NumberInput", "Toggle", "Checkbox", "Select", "Segments"]);
+const fields = new Set(["Slider", "NumberInput", "Toggle", "Checkbox", "Select", "Segments", "Walkthrough", "CompareTrend"]);
 const layouts = new Set(["Col", "Row", "Grid", "Card"]);
 const encoder = new TextEncoder();
 
