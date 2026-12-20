@@ -601,6 +601,29 @@ walk(root)
 PY
 }
 
+# 硬链复用 donor 的根 node_modules 以及所有工作区嵌套 node_modules(packages/*/node_modules、
+# packages/channels/*/node_modules)。仅复制真实目录(拒绝 symlink)，且要求目标父目录存在于 staging。
+copy_master_donor_node_modules() { # <donor> <staging>
+  local donor="$1" staging="$2" src_nm rel_nm dst_nm dst_parent nullglob_was=0
+  [[ -d "$donor/node_modules" && ! -L "$donor/node_modules" ]] || return 1
+  cp -al -- "$donor/node_modules" "$staging/node_modules" || return 1
+  shopt -q nullglob && nullglob_was=1
+  shopt -s nullglob
+  for src_nm in "$donor"/packages/*/node_modules "$donor"/packages/channels/*/node_modules; do
+    [[ -d "$src_nm" && ! -L "$src_nm" ]] || continue
+    rel_nm="${src_nm#"$donor"/}"
+    dst_nm="$staging/$rel_nm"
+    dst_parent="$(dirname "$dst_nm")"
+    [[ -d "$dst_parent" && ! -e "$dst_nm" && ! -L "$dst_nm" ]] || continue
+    if ! cp -al -- "$src_nm" "$dst_nm"; then
+      (( nullglob_was )) || shopt -u nullglob
+      return 1
+    fi
+  done
+  (( nullglob_was )) || shopt -u nullglob
+  return 0
+}
+
 # 从已 harden 的 donor 硬链过来后,tsc/vite 可能是 0444。不能 chmod 共享 inode。
 # 把不可执行的工具链文件拆成 staging 私有副本再 +x,donor 不变。
 break_hardlink_restore_exec() { # <staging>
@@ -614,12 +637,12 @@ import sys
 root = os.path.abspath(sys.argv[1])
 broken = 0
 scan_roots = [os.path.join(root, "node_modules")]
-pkg = os.path.join(root, "packages")
-if os.path.isdir(pkg):
-    for name in os.listdir(pkg):
-        cand = os.path.join(pkg, name, "node_modules")
-        if os.path.isdir(cand):
-            scan_roots.append(cand)
+for pkg_parent in (os.path.join(root, "packages"), os.path.join(root, "packages", "channels")):
+    if os.path.isdir(pkg_parent):
+        for name in os.listdir(pkg_parent):
+            cand = os.path.join(pkg_parent, name, "node_modules")
+            if os.path.isdir(cand) and not os.path.islink(cand):
+                scan_roots.append(cand)
 bin_dirs = []
 for start in scan_roots:
     for dirpath, dirnames, _filenames in os.walk(start, followlinks=False):

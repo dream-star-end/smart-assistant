@@ -132,7 +132,7 @@ build_master_release() {
   t0="$(date +%s)"
   donor="$(find_master_release_donor "$staging/package-lock.json" || true)"
   if [[ -n "$donor" && -d "$donor/node_modules" ]]; then
-    if ! cp -al -- "$donor/node_modules" "$staging/node_modules"; then
+    if ! copy_master_donor_node_modules "$donor" "$staging"; then
       cleanup_master_staging
       die "cp -al node_modules 失败(donor=$donor)"
     fi
