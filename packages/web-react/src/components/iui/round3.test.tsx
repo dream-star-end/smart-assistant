@@ -331,6 +331,17 @@ describe("render · round 3", () => {
     click.mockRestore();
   });
 
+  it.each(["source", "note"])("short table with %s uses the existing footer for CSV only after completion", (field) => {
+    const code = j({ type: "table", columns: ["品名", "库存"], rows: [["青茶", 24], ["红茶", 8]], [field]: "用户提供" });
+    const view = render(<IuiBlock live code={code.slice(0, -1)} />);
+    expect(screen.queryByRole("button", { name: /CSV/ })).toBeNull();
+    view.rerender(<IuiBlock code={code} />);
+    const button = screen.getByRole("button", { name: "下载为 CSV" });
+    expect(button.closest(".oc-iui-foot")).not.toBeNull();
+    expect(view.container.querySelector(".oc-iui-head")).toBeNull();
+    expect(screen.queryByRole("searchbox")).toBeNull();
+  });
+
   it("short untitled tables stay as they were: no filter, no download button", () => {
     const { container } = render(<IuiBlock code={j({ type: "table", columns: ["a", "b"], rows: [["1", "2"]] })} />);
     expect(screen.queryByRole("searchbox")).toBeNull();

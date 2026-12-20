@@ -204,6 +204,8 @@ export type FrameProps = {
   subtitle?: string;
   /** 标题行右侧的额外控件(如图表的「数据」切换)。 */
   actions?: ReactNode;
+  /** Compact actions in an existing source/note footer; never create an extra row. */
+  footerActions?: ReactNode;
   source?: string;
   note?: string;
   notes?: string[];
@@ -218,7 +220,7 @@ export type FrameProps = {
 };
 
 /** 组件外框:可选标题区(类型徽章 + 标题 + 副标题 + 操作)+ 内容 + 页脚(来源/说明/省略提示 + 复制)。 */
-export function Frame({ kind, title, subtitle, actions, source, note, notes, copyText, streaming, className, children, bare, nested }: FrameProps) {
+export function Frame({ kind, title, subtitle, actions, footerActions, source, note, notes, copyText, streaming, className, children, bare, nested }: FrameProps) {
   const footText = source || note || (notes && notes.length > 0);
   // 有来源/说明时复制放在页脚;否则放到标题行,不为一个图标单独占一条空页脚。
   // 没有标题也没有页脚时不单独放复制按钮(不为一个图标占一行;整条消息的复制仍会带上它的 Markdown)。
@@ -285,7 +287,7 @@ export function Frame({ kind, title, subtitle, actions, source, note, notes, cop
             )}
             {notes && notes.length > 0 && <p>部分内容已省略({notes.join(";")})</p>}
           </div>
-          {copy}
+          {footerActions ? <div className="oc-iui-actions">{footerActions}{copy}</div> : copy}
         </div>
       )}
     </figure>
