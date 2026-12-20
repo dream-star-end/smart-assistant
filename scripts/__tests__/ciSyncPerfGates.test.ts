@@ -962,6 +962,33 @@ case "${exe} $*" in *"$POISON"*) exit 41;; esac
   }
 });
 
+test("v5-ops: selfhost runtime prunes only the CI command from a canonical staged manifest", t => {
+  const stage = mkdtempSync(join(tmpdir(), "ops-runtime-"));
+  t.after(() => rmSync(stage, { recursive: true, force: true }));
+  const path = join(stage, "package.json");
+  const source = readFileSync(join(ROOT, "package.json"), "utf8");
+  const expected = JSON.parse(source);
+  assert.equal(typeof expected.scripts["test:v5:ops"], "string");
+  delete expected.scripts["test:v5:ops"];
+  const lib = join(ROOT, "scripts/lib/v5-selfhost-runtime-build.sh");
+  const prune = () => execFileSync("bash", ["-euc",
+    'source "$1"; selfhost_prune_ops_script "$2"', "--", lib, stage]);
+  writeFileSync(path, source);
+  prune();
+  assert.equal(readFileSync(path, "utf8"), JSON.stringify(expected, null, 2) + "\n");
+  assert.equal(readFileSync(join(ROOT, "package.json"), "utf8"), source);
+  // Never discard duplicate keys or rewrite unrelated bytes by normalizing JSON.
+  for (const raw of [source.trim(), source.replace('"test:v5:ops":', '"test:v5:ops":"dup","test:v5:ops":')]) {
+    writeFileSync(path, raw);
+    prune();
+    assert.equal(readFileSync(path, "utf8"), raw);
+  }
+  writeFileSync(path, source);
+  mkdirSync(join(stage, ".github"));
+  prune();
+  assert.equal(readFileSync(path, "utf8"), source);
+});
+
 test("v5-ops: ordered TS files run in isolated children, fail closed and report TAP", t => {
   const cwd = mkdtempSync(join(tmpdir(), "ops-unit-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
