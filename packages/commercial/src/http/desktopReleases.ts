@@ -5,6 +5,8 @@
 
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isIPv4 } from "node:net";
+import { readDesktopPublicHost } from "../desktop/publicHost.js";
 import type { RateLimitConfig } from "../middleware/rateLimit.js";
 import { enforceRateLimit, type CommercialHttpDeps, type RequestContext } from "./handlers.js";
 import { HttpError, sendJson } from "./util.js";
@@ -33,6 +35,7 @@ export interface DesktopPlatformRelease {
 export interface DesktopReleaseManifest {
   edition: "personal" | "commercial";
   installOrigin: string | null;
+  downloadOrigin?: string;
   version: string;
   configured: boolean;
   releasePageUrl: string;
@@ -139,7 +142,15 @@ export function buildDesktopReleaseManifest(
   const version = parseSafeVersion(env.OC_DESKTOP_RELEASE_VERSION);
   const repo = parseSafeRepo(env.OC_DESKTOP_GITHUB_REPO);
   const personal = personalHost !== undefined;
-  const origin = personal ? personalSite(personalHost) : "https://claudeai.chat";
+  const site = personal ? personalSite(personalHost) : "https://claudeai.chat";
+  // The personal website may be reached through a rotating Quick Tunnel.
+  // Only alias it when BOTH the canonical web origin and the device endpoint
+  // pin the same IP. The release tag still has to match that IP exactly.
+  const ip = readDesktopPublicHost(env);
+  const tunnel = personal && site && /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(site);
+  const origin = tunnel && ip && isIPv4(ip) && env.COMMERCIAL_BASE_URL === `https://${ip}`
+    ? env.COMMERCIAL_BASE_URL
+    : site;
   const siteId = personal && origin ? createHash("sha256").update(origin).digest("hex").slice(0, 16) : null;
   const tag = `desktop-v${encodeURIComponent(version)}${siteId ? `-personal-${siteId}` : ""}`;
   const base = `https://github.com/${repo}/releases`;
@@ -171,6 +182,7 @@ export function buildDesktopReleaseManifest(
   return {
     edition: personal ? "personal" : "commercial",
     installOrigin: available ? origin : null,
+    ...(available && site && site !== origin ? { downloadOrigin: site } : {}),
     version,
     configured: Boolean(winUrl),
     releasePageUrl,

@@ -120,6 +120,30 @@ describe("desktopReleases (OCV5-1274)", () => {
     assert.equal(mixed.releasePageUrl, "");
   });
 
+  test("personal Quick Tunnel and fixed IP serve the same pinned build without trusting arbitrary aliases", () => {
+    const host = "192.0.2.12";
+    const browser = "temporary-site.trycloudflare.com";
+    const base = "https://github.com/dream-star-end/smart-assistant/releases/download/desktop-v0.5.4-personal-d3556c72ba876a61";
+    const env = {
+      OC_DESKTOP_PUBLIC_HOST: host, COMMERCIAL_BASE_URL: `https://${host}`,
+      OC_DESKTOP_RELEASE_VERSION: "0.5.4",
+      OC_DESKTOP_WIN_DOWNLOAD_URL: `${base}/Clarvy-Setup-0.5.4-x64.exe`,
+      OC_DESKTOP_WIN_SHA256: "a".repeat(64),
+    };
+    const direct = buildDesktopReleaseManifest(env, host);
+    const alias = buildDesktopReleaseManifest(env, browser);
+    assert.equal(direct.configured, true);
+    assert.equal(alias.installOrigin, env.COMMERCIAL_BASE_URL);
+    assert.deepEqual(alias, { ...direct, downloadOrigin: `https://${browser}` });
+    assert.equal(buildDesktopReleaseManifest(env, "rotated.trycloudflare.com").configured, true);
+    for (const untrusted of ["example.org", "x.trycloudflare.com.invalid", "claudeai.chat", "192.0.2.13"]) {
+      assert.equal(buildDesktopReleaseManifest(env, untrusted).configured, false);
+    }
+    assert.equal(buildDesktopReleaseManifest({ ...env, COMMERCIAL_BASE_URL: "https://192.0.2.13" }, browser).configured, false);
+    assert.equal(buildDesktopReleaseManifest({ ...env, OC_DESKTOP_PUBLIC_HOST: "" }, browser).configured, false);
+    assert.equal(buildDesktopReleaseManifest(env).configured, false);
+  });
+
   test("unconfigured env returns configured=false with GitHub fallback page and latest.yml 404", async () => {
     const manifest = buildDesktopReleaseManifest({});
     assert.equal(manifest.version, "0.5.0");

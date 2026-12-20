@@ -39,6 +39,31 @@ afterEach(() => {
 });
 
 describe("desktopClientEnv", () => {
+  test("only the exact personal tunnel alias can offer an IP installer; no cached cross-site handoff", () => {
+    const downloadOrigin = "https://sample.trycloudflare.com";
+    const installOrigin = "https://192.0.2.12";
+    const release: DesktopReleaseLatest = {
+      edition: "personal", installOrigin, downloadOrigin, version: "0.5.4", configured: true,
+      releasePageUrl: "", publishedAt: null, notes: "",
+      platforms: { "win32-x64": {
+        url: "https://cdn.example.org/Clarvy-Setup-0.5.4-x64.exe",
+        fileName: "Clarvy-Setup-0.5.4-x64.exe", sha256: "a".repeat(64), signed: false, size: 123,
+      } },
+    };
+    try {
+      vi.stubGlobal("location", new URL(downloadOrigin));
+      expect(resolveWindowsDownload(release)?.isDirect).toBe(true);
+      expect(resolveVisitorDownloads(release).primary?.href).toBe(release.platforms["win32-x64"].url);
+      expect(resolvePlatformDownloads({ ...release, installOrigin: "https://claudeai.chat" })).toBeNull();
+      vi.stubGlobal("location", new URL("https://other.trycloudflare.com"));
+      expect(resolvePlatformDownloads(release)).toBeNull();
+      vi.stubGlobal("location", new URL(installOrigin));
+      expect(resolveWindowsDownload(release)?.isDirect).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   test("a generic Electron browser is not the Clarvy shell", () => {
     expect(getClientEnvironment("Mozilla/5.0 Electron/43.0.0").surface).toBe("web");
   });
