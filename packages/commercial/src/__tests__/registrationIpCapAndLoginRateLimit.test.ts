@@ -124,7 +124,12 @@ describe("ODF-02: dual-bucket login rate limit (per-ip 30/min + per-(ip, account
     assert.equal(DEFAULT_RATE_LIMITS.loginIpAccount.max, 5);
   });
 
-  test("NAT office IP: 10 different users login smoothly while 6th attempt on one account is blocked", async () => {
+  // The limiter uses wall-clock minute buckets, not a minute from the first request.
+  // Keep each burst in one bucket even if the test runner crosses a real minute.
+  const lastMsInMinute = Date.UTC(2026, 11, 20, 0, 47, 59, 999);
+
+  test("NAT office IP: 10 different users login smoothly while 6th attempt on one account is blocked", async (t) => {
+    t.mock.method(Date, "now", () => lastMsInMinute);
     const redis = makeMemoryRateLimitRedis();
     const deps = {
       jwtSecret: "s".repeat(64),
@@ -173,7 +178,9 @@ describe("ODF-02: dual-bucket login rate limit (per-ip 30/min + per-(ip, account
     assert.equal(colleague.code, "VALIDATION");
   });
 
-  test("pure per-ip bucket caps at 30/min across distinct accounts", async () => {
+  test("pure per-ip bucket caps at 30/min across distinct accounts", async (t) => {
+    let now = lastMsInMinute;
+    t.mock.method(Date, "now", () => now);
     const redis = makeMemoryRateLimitRedis();
     const deps = {
       jwtSecret: "s".repeat(64),
@@ -200,6 +207,14 @@ describe("ODF-02: dual-bucket login rate limit (per-ip 30/min + per-(ip, account
       handleLogin(makeLoginReq({ email: "u31@corp.example" }), makeDummyRes(), ctx, deps),
       (err: unknown) =>
         err instanceof HttpError && err.status === 429 && err.code === "RATE_LIMITED",
+    );
+
+    // At the next minute boundary the same request reaches normal input validation.
+    now += 1;
+    await assert.rejects(
+      handleLogin(makeLoginReq({ email: "u31@corp.example" }), makeDummyRes(), ctx, deps),
+      (err: unknown) =>
+        err instanceof HttpError && err.status === 400 && err.code === "VALIDATION",
     );
   });
 });
