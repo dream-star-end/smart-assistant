@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createHash, randomBytes } from 'node:crypto'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { Readable } from 'node:stream'
+import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { signAccess } from '../../auth/jwt.js'
+import { handleHarmonyLab, HarmonyLab } from '../harmonyLab.js'
+import type { CommercialHttpDeps, RequestContext } from '../handlers.js'
+
+const id = randomBytes(24).toString('hex')
+const other = randomBytes(24).toString('hex')
+const png = Buffer.alloc(70)
+png.writeBigUInt64BE(0x89504e470d0a1a0an)
+png.writeUInt32BE(720, 16)
+png.writeUInt32BE(1560, 20)
+const packet = createHash('sha256').update(png).digest('hex') + ' ' + png.toString('base64')
+const poll = { op: 'poll', id, seq: 0 }
+const tap = { op: 'tap', id, seq: 1, points: [150, 380] }
+
+test('single owner pipe: ordered frames, explicit consent, no input replay, stop and expiry', async t => {
+  let now = 20_000
+  const proc = spawn(process.execPath, ['-e', [
+    'const io=require("node:readline").createInterface({input:process.stdin});',
+    'console.log("STAGE boot"); console.log("PNG 1 ' + packet + '");',
+    'io.on("line", l=>{const m=JSON.parse(l); if(m.op==="stop")process.exit(0);',
+    'if(m.op==="tap"&&m.points.join()==="150,380"){console.log("ACK");console.log("PNG 2 ' + packet + '")}})',
+  ].join('')])
+  t.after(() => { proc.kill() })
+  const lab = new HarmonyLab(() => proc, () => now)
+  lab.request({ op: 'start', id })
+  assert.throws(() => lab.request({ op: 'start', id: other }))
+  assert.throws(() => lab.request({ ...poll, id: other }))
+  assert.throws(() => lab.request({ op: 'stop', id: other }))
+  async function frame(seq: number) {
+    for (let i = 0; i < 120; i++) {
+      const data = lab.request(poll)
+      if ('seq' in data && data.seq === seq && data.png) return data
+      await delay(15)
+    }
+    assert.fail('frame timeout')
+  }
+  assert.equal((await frame(1)).enabled, false)
+  assert.throws(() => lab.request(tap))
+  lab.request({ op: 'enable', seq: 1, id })
+  for (const cmd of [{ ...tap, seq: 0 }, { ...tap, points: [720, 1] }, { ...tap, cmd: 'command' },
+    { ...tap, op: 'type' }, { ...tap, points: ['1', 5] }, { ...tap, points: [0, -1] }])
+    assert.throws(() => lab.request(cmd))
+  lab.request(tap)
+  assert.throws(() => lab.request(tap))
+  assert.equal((await frame(2)).fresh, true)
+  now += 500
+  assert.throws(() => lab.request(tap), { code: 'FRAME_CHANGED' })
+  now += 8000
+  lab.sweep()
+  assert.throws(() => lab.request({ ...tap, seq: 2 }))
+  const expired = lab.request(poll)
+  assert.ok(!('png' in expired) && 'enabled' in expired && !expired.enabled)
+  now += 36_000
+  lab.sweep()
+  assert.throws(() => lab.request(poll))
+})
+
+test('the route requires a signed active personal owner and the selfhost capability', async () => {
+  const jwtSecret = randomBytes(45).toString('hex')
+  for (const [sub, personal, enabled] of [['7', true, true], ['3', false, true], ['3', true, false]] as const) {
+    const { token } = await signAccess({ sub, role: 'admin' }, jwtSecret)
+    const req = Object.assign(Readable.from([]), { headers: { authorization: 'Bearer ' + token } })
+    const deps = { jwtSecret, v3Supervisor: { imageHandoff: personal ? {} : null,
+      pool: { query: async () => ({ rowCount: enabled ? 1 : 0, rows: [] }) } } }
+    await assert.rejects(handleHarmonyLab(req as unknown as IncomingMessage, {} as ServerResponse,
+      {} as RequestContext, deps as unknown as CommercialHttpDeps), { code: 'LAB_FORBIDDEN' })
+  }
+})
+
+test('only consecutive byte-identical frames may cross an input in transit', async t => {
+  const otherImage = Buffer.from(png)
+  otherImage.writeUInt8(7, 39)
+  const different = createHash('sha256').update(otherImage).digest('hex') + ' ' + otherImage.toString('base64')
+  const proc = spawn(process.execPath, ['-e', [
+    'process.stdin.resume();',
+    'console.log("PNG 1 ' + packet + '");',
+    'console.log("PNG 2 ' + different + '");',
+    'console.log("PNG 3 ' + packet + '");',
+    'console.log("PNG 4 ' + packet + '");',
+  ].join('')])
+  t.after(() => { proc.kill() })
+  const lab = new HarmonyLab(() => proc)
+  lab.request({ op: 'start', id })
+  for (let i = 0; i < 120; i++) {
+    const data = lab.request(poll)
+    if ('seq' in data && data.seq === 4) break
+    await delay(15)
+  }
+  lab.request({ op: 'enable', seq: 4, id })
+  assert.throws(() => lab.request(tap), { code: 'FRAME_CHANGED' })
+  assert.throws(() => lab.request({ ...tap, seq: 2 }), { code: 'FRAME_CHANGED' })
+  assert.deepEqual(lab.request({ ...tap, seq: 3 }), { pending: true })
+  assert.throws(() => lab.request({ ...tap, seq: 4 }), { code: 'FRAME_CHANGED' })
+  lab.request({ op: 'stop', id })
+})
