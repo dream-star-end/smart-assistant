@@ -14,6 +14,7 @@ import {
   INPUT_PREDICTION_PROMPT,
   INTELLIGENT_UI_PROMPT,
   INTELLIGENT_UI_SLOT_NAME,
+  TASKBOARD_UI_PROMPT,
   inputPredictionFeatureView,
   inputPredictionPrefEnabled,
   intelligentUiFeatureView,
@@ -71,6 +72,20 @@ describe("resolveIntelligentUiSlot", () => {
   test("总开关开 + 偏好未设 → 组件协议 + 输入预测", async () => {
     const slot = await resolveIntelligentUiSlot(3, { env: {}, readPrefs: prefs({}) });
     assert.deepEqual(slot, { name: INTELLIGENT_UI_SLOT_NAME, content: both });
+  });
+  test("仅 Web 聊天的组件开关控制 openui，不能随输入预测单独打开", async () => {
+    for (const input_prediction of [true, false]) {
+      const active = await resolveIntelligentUiSlot(3, { surface: "webchat", env: {}, readPrefs: prefs({ input_prediction }) });
+      assert.match(active!.content, /`openui`/);
+      assert.equal(active!.content.includes(INPUT_PREDICTION_PROMPT), input_prediction);
+      for (const disabled of [
+        { env: {}, readPrefs: prefs({ intelligent_ui: false, input_prediction }) },
+        { env: { OC_INTELLIGENT_UI: "off" }, readPrefs: prefs({ input_prediction }) },
+      ]) {
+        const slot = await resolveIntelligentUiSlot(3, { surface: "webchat", ...disabled });
+        assert.equal(slot?.content ?? null, input_prediction ? INPUT_PREDICTION_PROMPT : null);
+      }
+    }
   });
   test("各自的偏好或总开关只去掉自己那段", async () => {
     const onlyPredict = { name: INTELLIGENT_UI_SLOT_NAME, content: INPUT_PREDICTION_PROMPT };
@@ -196,6 +211,20 @@ describe("协议文案", () => {
     }
   });
 
+  test("OpenUI 只常驻场景提示；白名单和两个能联动的示例仅放在按需协议", () => {
+    assert.match(INTELLIGENT_UI_PROMPT, /普通文字优先.*现有组件做不到.*`openui`.*技术问答、审批、只读分享/);
+    assert.doesNotMatch(INTELLIGENT_UI_PROMPT, /```openui|root\s*=|Slider\(|@Round\(/);
+    assert.match(CORE_UI_PROTOCOL, /OpenUI Lang 1\.0[^\n]*不能联网、调用工具或代替系统确认/);
+    const examples = [...CORE_UI_PROTOCOL.matchAll(/^```openui\n([\s\S]*?)\n```$/gm)].map((m) => m[1]!);
+    assert.equal(examples.length, 2);
+    for (const panel of examples) {
+      assert.match(panel, /^root = Col\(\[/);
+      assert.match(panel, /\n\$\w+ = [^\n]+\n[\s\S]*?(?:Slider|Segments)\(\$/);
+      assert.match(panel, /(?:Bars|Trend)\(/);
+      assert.ok(Buffer.byteLength(panel) <= 16 * 1024 && panel.split("\n").length <= 80);
+    }
+  });
+
   test("输入预测常驻极简内联格式（免首轮 Bash）且保留按需完整正文", () => {
     assert.match(INPUT_PREDICTION_PROMPT, /oc-system skill input-prediction/);
     assert.doesNotMatch(INPUT_PREDICTION_PROMPT, /"columns"|"formula"/);
@@ -226,7 +255,9 @@ describe("taskboard component-only projection", () => {
       const result = await resolveIntelligentUiSlot(765, { surface: "taskboard", env: {}, readPrefs: async (uid) => {
         seen.push(uid); return { prefs: { intelligent_ui: true, input_prediction } };
       } });
-      assert.deepEqual(result, { name: INTELLIGENT_UI_SLOT_NAME, content: INTELLIGENT_UI_PROMPT });
+      assert.deepEqual(result, { name: INTELLIGENT_UI_SLOT_NAME, content: TASKBOARD_UI_PROMPT });
+      assert.match(result!.content, /oc-system skill ui/);
+      assert.doesNotMatch(result!.content, /openui|输入预测/i);
     }
     assert.deepEqual(seen, ["765", "765"]);
     assert.equal(await resolveIntelligentUiSlot(765, { surface: "taskboard", env: {}, readPrefs: async () => ({ prefs: { intelligent_ui: false, input_prediction: true } }) }), null);
@@ -234,7 +265,7 @@ describe("taskboard component-only projection", () => {
   });
   test("preserves the exact existing webchat text and separators", () => {
     assert.equal(buildIntelligentUiPrompt({ componentsEnabled: true, predictionEnabled: true }), `${INTELLIGENT_UI_PROMPT}\n\n${INPUT_PREDICTION_PROMPT}`);
-    assert.equal(buildIntelligentUiPrompt({ componentsEnabled: true, predictionEnabled: true, surface: "taskboard" }), INTELLIGENT_UI_PROMPT);
+    assert.equal(buildIntelligentUiPrompt({ componentsEnabled: true, predictionEnabled: true, surface: "taskboard" }), TASKBOARD_UI_PROMPT);
     assert.equal(buildIntelligentUiPrompt({ componentsEnabled: false, predictionEnabled: true, surface: "taskboard" }), null);
   });
 });

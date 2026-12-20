@@ -6,7 +6,8 @@ import { ReadOnlySystemActionsBoundary } from "../lib/chat/ReadOnlySystemActions
  * 经 messageSignature 做 memo 防闪。
  * MessageList：会话消息流列表 + 虚拟画窗 + 向上分页 + 会话内查找（子模块位于 chat/messageRenderer/*）。
  */
-import { memo, type ReactNode } from "react";
+import { createOpenUiSession, OpenUiSession } from "../lib/chat/openUiSession";
+import { memo, useMemo, type ReactNode } from "react";
 import type { ChatMessage } from "../lib/chat/model";
 import { isRecoveryTurnClientMessageId } from "../lib/chat/pure";
 import { isRedundantRuntimeEnvelope, messageKind } from "../lib/chat/render";
@@ -56,9 +57,13 @@ export function MessageRenderer(props: RendererProps) {
 }
 
 export function MessageList(props: MessageListProps) {
+  const local = useMemo(() => props.sessionId && !props.readOnly ? createOpenUiSession() : null,
+    [props.sessionId, props.readOnly]);
   return (
     <ReadOnlySystemActionsBoundary readOnly={props.readOnly ?? false}>
-      <MessageListView props={props} renderRecord={MessageRenderer} />
+      <OpenUiSession.Provider value={local}>
+        <MessageListView props={props} renderRecord={MessageRenderer} />
+      </OpenUiSession.Provider>
     </ReadOnlySystemActionsBoundary>
   );
 }

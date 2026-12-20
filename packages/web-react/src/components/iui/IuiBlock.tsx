@@ -8,8 +8,9 @@
  */
 import { parseSystemActionReference } from "@openclaude/protocol/systemActions";
 import { SystemActionBlock } from "./SystemActionBlock";
-import { Component, type ReactNode, useMemo } from "react";
+import { type ReactNode, useMemo } from "react";
 import "./iui.css";
+import "./range.css";
 import { isNextBlockCode } from "../../lib/nextBlock";
 import { CalculatorBlock } from "./CalculatorBlock";
 import { ChartBlock } from "./ChartBlock";
@@ -39,6 +40,8 @@ import {
   TabsBlock,
   TimelineBlock,
 } from "./blocks";
+import { BlockBoundary } from "./BlockBoundary";
+export { BlockBoundary } from "./BlockBoundary";
 import { parseUiBlock } from "./parse";
 import { type IuiSpec, type V2Spec, resolveType, validateSpec } from "./schema";
 import { BodyMarkdown, CopyButton, Skeleton } from "./shell";
@@ -72,20 +75,6 @@ function hasV2Content(spec: V2Spec): boolean {
     case "flashcards": return spec.cards.length > 0;
     case "browser_handoff": return true;
     case "governance_approval": return spec.approvalId.length > 0;
-  }
-}
-
-export class BlockBoundary extends Component<{ fallback: ReactNode; children: ReactNode; resetKey: string }, { failed: boolean; key: string }> {
-  state = { failed: false, key: this.props.resetKey };
-  static getDerivedStateFromError() {
-    return { failed: true };
-  }
-  static getDerivedStateFromProps(props: { resetKey: string }, state: { failed: boolean; key: string }) {
-    // 内容变了(流式增长 / 重新生成)就给组件一次重新渲染的机会。
-    return props.resetKey !== state.key ? { failed: false, key: props.resetKey } : null;
-  }
-  render() {
-    return this.state.failed ? this.props.fallback : this.props.children;
   }
 }
 

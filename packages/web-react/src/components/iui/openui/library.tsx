@@ -1,0 +1,165 @@
+import { createContext, useContext, useState, type CSSProperties } from "react";
+import { createLibrary, defineComponent, reactive, useStateField } from "@openuidev/react-lang";
+import { z } from "zod";
+import { Switch } from "../../ui/Switch";
+import { Bars, Meter, Metric, Trend } from "./Visuals";
+
+// Only host-owned controls. No HTML, model-supplied attributes, URLs, scripts or tool bridge.
+export const ResetContext = createContext<() => void>(() => {});
+const label = z.string().max(240);
+const unit = z.string().max(32).optional();
+const value = z.union([z.number(), z.string()]);
+const items = z.array(z.unknown()).max(64);
+// OpenUI tags object schemas by identity. Each component needs its own clone, even
+// when two controls deliberately expose the same positional signature.
+const series = z.object({ title: label, labels: z.array(label), values: z.array(z.number()), unit });
+const range = z.object({
+  value: reactive(z.number()), label, min: z.number(), max: z.number(), step: z.number().optional(), unit,
+});
+const choice = z.object({ value: reactive(z.string()), label, options: z.array(label).min(1).max(32) });
+
+const line = "flex min-w-0 items-center justify-between gap-3";
+const input = "min-w-0 rounded-md border border-border bg-surface px-2.5 py-1.5 text-fg focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11 max-md:text-base";
+const column = "grid grid-cols-1 content-start gap-3.5";
+
+function layout(name: string, style: string) {
+  return defineComponent({
+    name, description: "Group of local components", props: z.object({ items }),
+    component: ({ props, renderNode }) => <div className={style}>{renderNode(props.items)}</div>,
+  });
+}
+
+function copy(name: string, style: string) {
+  return defineComponent({
+    name, description: "Plain text", props: z.object({ text: value }),
+    component: ({ props }) => typeof props.text === "string" || typeof props.text === "number" ?
+      <div className={style}>{props.text}</div> : null,
+  });
+}
+
+function NumericInput({ current, min, max, step, label, change }: {
+  current: number; min: number; max: number; step: number; label: string; change: (n: number) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <input type="number" className={input + " w-32 tabular-nums"} inputMode="decimal" aria-label={label} min={min} max={max} step={step}
+      value={draft ?? current} onBlur={() => setDraft(null)}
+      onChange={({ currentTarget: input }) => {
+        setDraft(input.value);
+        if (input.validity.valid && Number.isFinite(input.valueAsNumber)) change(input.valueAsNumber);
+      }} />
+  );
+}
+
+function numeric(name: "Slider" | "NumberInput") {
+  return defineComponent({
+    name, description: "Numeric binding", props: range.clone(),
+    component: function Numeric({ props, statementId }) {
+      const field = useStateField(statementId ?? name, props.value);
+      const { label, min, max, step = 1, unit } = props;
+      if (!field.isReactive || typeof label !== "string" || ![field.value, min, max, step].every(Number.isFinite)
+        || step <= 0 || max <= min || field.value < min || field.value > max) return null;
+      const suffix = typeof unit === "string" ? unit : "";
+      return name === "Slider" ? (
+        <label className="grid min-w-0 grid-cols-1 gap-1">
+          <span className={line}><span>{label}</span><output className="rounded-sm bg-accent-soft px-2 py-0.5 font-semibold text-accent-strong tabular-nums">{field.value}{suffix}</output></span>
+          <input type="range" className="oc-iui-range max-md:min-h-11" aria-label={label} min={min} max={max} step={step} value={field.value}
+            style={{ "--pct": String(((field.value - min) / (max - min)) * 100) + "%" } as CSSProperties}
+            aria-valuetext={field.value + suffix} onChange={(e) => field.setValue(e.currentTarget.valueAsNumber)} />
+        </label>
+      ) : (
+        <label className={line}>
+          <span>{label}</span>
+          <span className="flex max-w-[60%] items-center gap-1.5">
+            <NumericInput current={field.value} {...{ label, min, max, step }} change={field.setValue} />
+            {suffix}
+          </span>
+        </label>
+      );
+    },
+  });
+}
+
+function select(name: "Select" | "Segments") {
+  return defineComponent({
+    name, description: "Single option binding", props: choice.clone(),
+    component: function Pick({ props, statementId }) {
+      const field = useStateField(statementId ?? name, props.value);
+      const { label, options } = props;
+      if (!field.isReactive || typeof label !== "string" || !choice.shape.options.safeParse(options).success) return null;
+      return name === "Segments" && options.length <= 6 ? (
+        <div className="grid min-w-0 grid-cols-1 gap-1" role="group" aria-label={label}>
+          <span>{label}</span>
+          <div className="flex flex-wrap gap-1 rounded-lg bg-fg/5 p-1">{options.map((item, i) => (
+            <button key={i} type="button"
+              className="min-h-11 min-w-0 flex-1 basis-16 cursor-pointer rounded-md px-2 py-1.5 aria-pressed:bg-surface aria-pressed:font-semibold aria-pressed:text-accent-strong"
+              aria-pressed={field.value === item}
+              onClick={() => field.setValue(item)}>{item}</button>
+          ))}</div>
+        </div>
+      ) : (
+        <label className={line}>
+          <span>{label}</span>
+          <select className={input + " max-w-[65%] cursor-pointer"} value={field.value} onChange={(e) => field.setValue(e.target.value)}>
+            {options.map((item, i) => <option key={i} value={item}>{item}</option>)}
+          </select>
+        </label>
+      );
+    },
+  });
+}
+
+function check(name: "Toggle" | "Checkbox") {
+  return defineComponent({
+    name, description: "Boolean binding", props: z.object({ value: reactive(z.boolean()), label }),
+    component: function Check({ props, statementId }) {
+      const field = useStateField(statementId ?? name, props.value);
+      if (!field.isReactive || typeof props.label !== "string" || typeof field.value !== "boolean") return null;
+      return (
+        <label className={line + " min-h-11 cursor-pointer"}>
+          <span>{props.label}</span>
+          {name === "Toggle" ?
+            <Switch aria-label={props.label} checked={field.value} onCheckedChange={field.setValue} /> :
+            <input type="checkbox" className="size-5 shrink-0 cursor-pointer accent-accent" checked={field.value}
+              onChange={(e) => field.setValue(e.target.checked)} />}
+        </label>
+      );
+    },
+  });
+}
+
+export const library = createLibrary({
+  root: "Col",
+  components: [
+    layout("Col", column),
+    layout("Row", "flex flex-wrap items-center gap-3 [&>*]:min-w-0 [&>*]:flex-1 [&>*]:basis-28"),
+    layout("Card", column + " rounded-lg bg-fg/[0.03] p-3"),
+    defineComponent({
+      name: "Grid", description: "Responsive grid", props: z.object({ items, columns: z.number().optional() }),
+      component: ({ props, renderNode }) => (
+        <div className={column + (props.columns === 3 ? " @[430px]:grid-cols-3" : " @[430px]:grid-cols-2")}>{renderNode(props.items)}</div>
+      ),
+    }),
+    copy("Title", "text-title font-semibold"), copy("Text", "text-body"),
+    copy("Caption", "text-meta text-muted"),
+    copy("Badge", "justify-self-start rounded-full bg-accent-soft px-2 py-0.5 text-meta text-accent-strong"),
+    defineComponent({
+      name: "Metric", description: "Key figure", props: z.object({ label, value, unit, note: label.optional() }),
+      component: ({ props }) => <Metric {...props} />,
+    }),
+    defineComponent({
+      name: "Meter", description: "Progress", props: z.object({ label, value: z.number(), max: z.number(), unit }),
+      component: ({ props }) => <Meter {...props} />,
+    }),
+    defineComponent({ name: "Trend", description: "Line", props: series.clone(), component: ({ props }) => <Trend {...props} /> }),
+    defineComponent({ name: "Bars", description: "Bars", props: series.clone(), component: ({ props }) => <Bars {...props} /> }),
+    numeric("Slider"), numeric("NumberInput"), select("Select"), select("Segments"), check("Toggle"), check("Checkbox"),
+    defineComponent({
+      name: "ResetButton", description: "Restore this block", props: z.object({ label }),
+      component: function Reset({ props }) {
+        const reset = useContext(ResetContext);
+        return <button type="button" className="min-h-11 cursor-pointer justify-self-start rounded-md border border-border bg-surface px-3 text-meta hover:bg-accent-soft" onClick={reset}>{typeof props.label === "string" ? props.label : "重置"}</button>;
+      },
+    }),
+  ],
+});

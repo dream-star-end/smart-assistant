@@ -13,6 +13,9 @@ import { wrapWithCspOnly } from "./embedCsp";
 import { createRetryableLazy } from "./ui/retryableLazy";
 
 export type MarkdownProps = {
+  /** Stable assistant message and source offset when streaming in segments. */
+  answerId?: string;
+  answerOffset?: number;
   children: string;
   /** 富文本里的行内 <img>（含容器路径）经 /api/media-sign 主动签名后渲染（assistant/
    *  tool 正文用）。缺省 false 保持原生 img 行为（demo / 无媒体场景零改动）。 */
@@ -247,6 +250,8 @@ class MarkdownBoundary extends Component<
 }
 
 export const Markdown = memo(function Markdown({
+  answerId,
+  answerOffset,
   children,
   signMedia,
   live,
@@ -266,6 +271,8 @@ export const Markdown = memo(function Markdown({
     <MarkdownBoundary fallback={fallback} resetKey={children}>
       <Suspense fallback={fallback}>
         <MarkdownImpl
+          answerId={answerId}
+          answerOffset={answerOffset}
           signMedia={signMedia}
           live={live}
           caret={caret}

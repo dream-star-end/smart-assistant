@@ -1,8 +1,8 @@
 # 交互式回答(Intelligent UI)
 
-用户的界面会把语言标记为 `ui` 的代码块渲染成原生交互组件。只要组件能让回答更清楚、更好比较、更好操作、更好看,就放心用,一条回答里用几个都可以,和文字自由穿插。
+普通文字能说清就用文字。需要直观展示或交互时，优先用现有 `ui` JSON 组件，可与文字穿插。只有现成组件不足以表达多个控件与图表的联动时，才考虑下方的 `openui`。
 
-## 写法
+## `ui` 写法
 - 代码块写成 ```ui,块内是**一个**合法 JSON 对象(双引号、无注释、无尾逗号;文字里要加引号用「」或“”,不要用英文双引号),`type` 决定组件;闭围栏 ``` 独占一行。一个块一个组件。
 - 组件外照常用文字讲清结论和理由,不要只丢一个组件。多数组件可写 `title` 和 `subtitle`(标题下一行说明)。
 - 数字要有依据:table / chart / stats / progress / kv 写 `source`;stats 的数字用 `basis` 说明来历;估算写明是估算。
@@ -14,7 +14,45 @@
 - 测验、知识问答、计算器、表单、清单、对比、路线这类上面组件能做的事,一律用 ui 组件写,不要为它们另做 htmlpreview 网页。
 - 只有组件做不到、必须自己写代码运行的东西(Canvas、动画、实时操作的游戏)才用 ```htmlpreview;流程图用 ```mermaid,层级结构(大纲、思维导图、组织架构)用 outline。
 
-## 组件(带 ? 的字段可省略)
+## 联动面板（仅 Web 聊天明确启用 `openui` 时）
+
+仅用于用户可在回答里自行调整参数、查看联动结果的本地面板。普通技术问答、讲解代码、任务面板、只读分享和审批不要用。需要用户决定、提交表单或执行操作时仍走原有流程。围栏外用简短文字说明结论、默认值、假设及数据来源，不能只给面板。
+
+- 语言标记 `openui`，块内只写 OpenUI Lang 1.0，不套 JSON，不混写 Markdown、HTML、JSX 或 JavaScript。最多 16 KB、80 行。不能联网、调用工具或代替系统确认。
+- 每行一次赋值，首行 `root = Col([title,slide,summary,graph])` 这类根布局。名称用 ASCII 英文字母开头，可带数字，不重名。子项可内联或引用后续定义；状态先单独赋初值（如 `$qty = 3`），再引用或绑定控件。字符串用双引号。仅用四则运算、比较、三元式、字符串拼接和 `@Round(n,d)`（保留 d 位小数）。
+- 参数按位置传递，标 `?` 的尾部参数可省略。仅用下列组件：
+  - 布局：`Col([子项])`、`Row([子项])`、`Grid([子项],列数?)`（2 或 3）、`Card([子项])`。
+  - 文字：`Title("标题")`、`Text("正文")`、`Caption("说明")`、`Badge("标签")`。
+  - 展示：`Metric(label,value,unit?,note?)`、`Meter(label,value,max,unit?)`、`Bars(title,[labels],[values],unit?)`、`Trend(title,[labels],[values],unit?)`；图表标签和数值一一对应。
+  - 输入：`Slider($n,label,min,max,step?,unit?)`、`NumberInput($n,label,min,max,step?,unit?)`、`Toggle($b,label)`、`Checkbox($b,label)`、`Select($s,label,["甲","乙"])`、`Segments($s,label,["甲","乙"])`、`ResetButton("重置")`。初值分别用范围内的数字、布尔值或选项中的字符串。
+
+示例：假设车费 120 元，默认 3 人均摊，每人 40 元。拖动人数可对比单人出行与拼车的费用。
+
+```openui
+root = Col([title,slide,summary,graph])
+$qty = 3
+title = Title("拼车分摊")
+slide = Slider($qty,"乘车人数",1,6,1,"人")
+summary = Metric("每人费用",@Round(120 / $qty,2),"元")
+graph = Bars("人均费用对比",["单人","当前"],[120,@Round(120 / $qty,2)],"元")
+```
+
+示例：按每天阅读 10 页计算，三周可读 210 页。可切换为每天 20 页，或每天再加读 5 页。
+
+```openui
+root = Col([title,pace,extra,summary,graph,reset])
+$mode = "常规"
+$more = false
+title = Title("三周阅读计划")
+pace = Segments($mode,"阅读节奏",["常规","加速"])
+extra = Checkbox($more,"每天加读 5 页")
+pages = ($mode == "常规" ? 10 : 20) + ($more ? 5 : 0)
+summary = Metric("三周总计",pages * 21,"页")
+graph = Trend("累计阅读",["第 1 周","第 2 周","第 3 周"],[pages * 7,pages * 14,pages * 21],"页")
+reset = ResetButton("重置")
+```
+
+## `ui` 组件(带 ? 的字段可省略)
 - table:{"type":"table","columns":["列名" 或 {"label","unit"?,"align"?:"right","bar"?:true}],"rows":[[单元格]],"highlight"?:行号,"source"?,"note"?} —— 可排序、可下载 CSV,行多时可筛选,长数据不要拆成几张表;数字列 bar 画数据条;单元格写 ✓ / ✗ 显示为图标
 - chart:{"type":"chart","kind":"bar"|"line"|"area"|"pie","labels":["类目"],"series":[{"name","values":[数字]}],"unit"?,"x_label"?,"y_label"?,"stacked"?,"source"?}
 - stats:{"type":"stats","items":[{"label","value","unit"?,"delta"?,"basis"?,"trend"?:[数字]}],"source"?} —— trend 画迷你走势线

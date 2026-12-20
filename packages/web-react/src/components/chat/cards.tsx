@@ -1002,11 +1002,13 @@ const LIVE_MARKDOWN_TAIL = 64 * 1024;
 /** caret=流式光标内联在**正文最后一个文本块末尾**(Markdown 的 rehype 注入),不再作为块级容器之后
  *  的兄弟节点单独占一行。分段(hasLiveGap)时只有尾段带光标。 */
 export function ProgressiveMarkdown({
+  answerId,
   text,
   live = false,
   caret = false,
   readOnly = false,
 }: {
+  answerId?: string;
   text: string;
   live?: boolean;
   caret?: boolean;
@@ -1040,7 +1042,7 @@ export function ProgressiveMarkdown({
           return (
             // 流式中的尾段不做无语言代码块的语言探测(同步跑全部语法,随长度平方增长);块一写完
             // 就进前段,按原规则高亮。
-            <Markdown readOnly={readOnly} key={key} bare signMedia live={live} caret={tail && caret && !hasLiveGap}
+            <Markdown answerId={answerId} answerOffset={key} readOnly={readOnly} key={key} bare signMedia live={live} caret={tail && caret && !hasLiveGap}
               autoDetectCode={!(live && tail)}>
               {chunk}
             </Markdown>
@@ -1050,7 +1052,7 @@ export function ProgressiveMarkdown({
     );
   } else {
     primaryView = (
-      <Markdown readOnly={readOnly} signMedia live={live} caret={caret && !hasLiveGap}>
+      <Markdown answerId={answerId} readOnly={readOnly} signMedia live={live} caret={caret && !hasLiveGap}>
         {primary}
       </Markdown>
     );
@@ -1243,7 +1245,7 @@ export function AssistantCard({
         {canRenderPrimaryAssistantMarkdown(msg, hasError, isSyntheticEmptyNotice, Boolean(standaloneError)) ? (
           <OptionsGroupProvider live={live}>
             {/* 流式光标由 Markdown(caret)内联注入到最后一个文本块末尾,不再落在正文下一行。 */}
-            <ProgressiveMarkdown text={msg.text} live={live} caret={live} readOnly={readOnly} />
+            <ProgressiveMarkdown answerId={msg.id} text={msg.text} live={live} caret={live} readOnly={readOnly} />
             <OptionsGroupFooter />
           </OptionsGroupProvider>
         ) : hasError && presentedError?.bodyText ? (

@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net'
 import { once } from 'node:events'
 import { projectIdentityCompat, registeredIdentityCompatProfiles, type MarketplaceRuntimeSnapshot } from '../identity/identityCompat.js'
 import { makeMarketplaceSyncHandler } from '../http/internalMarketplaceSync.js'
+import { INTELLIGENT_UI_PROMPT, TASKBOARD_UI_PROMPT, isIntelligentUiServerEnabled } from '../intelligentUi/index.js'
 import { hashSecret, type ContainerIdentityRepo } from '../auth/containerIdentity.js'
 import type { FlavorIdentity } from '../flavor/assertFlavor.js'
 import { loadAgentModelResolverForUser } from '../ws/agentModelAuthority.js'
@@ -179,7 +180,9 @@ describe('authenticated marketplace sync projection', () => {
       enabled = false
       const next = await read(profile.sessionId)
       assert.equal(next.privacy, false)
-      assert.equal(next.intelligentUi, task.intelligentUi)
+      // 关闭预测后 Web 聊天仍有本地联动面板提示；任务正文只读，分别核对两种提示原文的指纹。
+      assert.equal(next.intelligentUi, isIntelligentUiServerEnabled() ? hash(INTELLIGENT_UI_PROMPT) : false)
+      assert.equal(task.intelligentUi, isIntelligentUiServerEnabled() ? hash(TASKBOARD_UI_PROMPT) : false)
       if (process.env.OC_INPUT_PREDICTION === undefined) assert.notEqual(first.intelligentUi, next.intelligentUi)
       const full = await (await r.get()).json()
       assert.ok(Array.isArray(full.skills))

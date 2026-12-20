@@ -393,7 +393,7 @@ export function PreferencesTab({
             <div className="min-w-0">
               <div className="text-body font-medium text-fg">交互式回答</div>
               <p className="mt-1 text-meta leading-relaxed text-muted">
-                回答里直接给出表格、图表、清单、对比卡和可调的计算器,可以点选、排序、改数。关闭后只用文字回答,已有的组件也按文字显示。
+                在回答里查看表格和对比卡，拖动滑块、切换方案时，数字和图表会一起更新。关闭后只显示文字。
               </p>
               {!iui.available && (
                 <p className="mt-1 text-meta text-warning">服务端已暂停此功能。</p>
