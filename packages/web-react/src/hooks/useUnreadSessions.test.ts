@@ -219,6 +219,44 @@ describe("useUnreadSessions", () => {
     expect(localStorage.getItem(unreadNotifyStorageKey("u1"))).toBe("0");
   });
 
+  test("同会话未读期间只弹一次成功；错误、恢复、已读后的新结果和其他会话独立", () => {
+    const events: string[] = [];
+    class FakeNotification {
+      static permission: NotificationPermission = "granted";
+      constructor(title: string, options?: NotificationOptions) { events.push(title + options?.body); }
+    }
+    vi.stubGlobal("Notification", FakeNotification);
+    localStorage.setItem(unreadNotifyStorageKey("u1"), "1");
+    const state = (runState: string, lastOutcome?: string, unread?: boolean): Args => ({
+      sessions: [{ id: "s1", title: "A", runState, lastOutcome, unread }],
+      activeId: "other", userId: "u1",
+    });
+    const { result, rerender } = hook(state("running"));
+    const finish = (outcome = "completed") => rerender(state("idle", outcome, true));
+    finish();
+    rerender(state("running", undefined, true));
+    finish();
+    expect(events).toEqual(["A已完成"]);
+    expect(result.current.unreadIds.has("s1")).toBe(true);
+    rerender(state("running", undefined, true));
+    finish("crashed");
+    rerender(state("running", undefined, true));
+    finish();
+    expect(events).toEqual(["A已完成", "A出错", "A已完成"]);
+    act(() => result.current.markRead("s1"));
+    rerender(state("running", undefined, false));
+    finish();
+    rerender(state("idle", "completed", false));
+    rerender(state("running", undefined, false));
+    finish();
+    const b = (runState: string): Args => ({
+      ...state(runState), sessions: [{id: "s2", title: "B", runState}],
+    });
+    rerender(b("running"));
+    rerender(b("idle"));
+    expect(events.slice(3)).toEqual(["A已完成", "A已完成", "B已完成"]);
+  });
+
   test("主动停止通知显示已停止，不显示出错", () => {
     const bodies: Array<string | undefined> = [];
     class FakeNotification {
@@ -428,6 +466,12 @@ describe("useUnreadSessions", () => {
     expect(created).toHaveLength(1);
     expect(created[0]!.options?.body).toBe("等待你批准");
     expect(created[0]!.options?.tag).toBe("oc-needs-you-s1");
+    needsMap = { s1: "answer" };
+    rerender({
+      sessions: [{ id: "s1", title: "部署脚本", runState: "running" }],
+      activeId: "other", userId: "u1", sessionNeedsYou, metaVersion: 3,
+    });
+    expect(created[1]?.options?.body).toBe("等待你回答");
 
     needsMap = { s1: null };
     rerender({

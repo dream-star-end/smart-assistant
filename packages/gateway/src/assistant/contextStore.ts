@@ -38,12 +38,6 @@ export class AssistantContextStore {
       .prepare('SELECT 1 FROM assistant_orchestrators WHERE session_key=? AND user_id=?')
       .get(parent, uid)
   }
-  unreadCount(uid: string, parent: string) {
-    return this.db.prepare<[string, string], { n: number }>(
-      `SELECT count(*) n FROM assistant_callback_inbox
-       WHERE user_id=? AND origin_session_key=? AND read_at IS NULL AND state IN ('pending','delivered')`,
-    ).get(uid, parent)!.n
-  }
   amended(uid: string, parent: string, job: string, message: string, now: number) {
     // Only an accepted native amendment. A replacement has its own durable
     // request with replacesJobId. Never treat a failed steer as user consent.

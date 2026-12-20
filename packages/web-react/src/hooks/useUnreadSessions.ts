@@ -49,6 +49,7 @@ type Snap = {
   running: boolean;
   sending: boolean;
   hasState: boolean;
+  unreadSuccess: boolean;
   lastOutcome: string | null;
   lastErrorCode: string | null;
 };
@@ -339,6 +340,11 @@ export function useUnreadSessions(args: {
         running,
         sending,
         hasState,
+        // Keep the prior successful result while another round is running.
+        // Server read receipts and the local read barrier both re-arm the alert.
+        unreadSuccess: !optimisticReadRef.current.has(s.id) &&
+          (s.unread ?? optimisticUnreadRef.current.has(s.id)) && !lastErrorCode &&
+          (lastOutcome === "completed" || (!lastOutcome && prev?.get(s.id)?.unreadSuccess === true)),
         lastOutcome,
         lastErrorCode,
       };
@@ -378,9 +384,12 @@ export function useUnreadSessions(args: {
           if (s.unread === false && !localFinish) continue;
           // 新终态盖掉旧的乐观已读屏障,否则 mark-read/mark-all 之后、
           // 首次 unread=false 刷新前的后台终态会被永久隐藏。
+          const success = !eff.lastErrorCode && (!eff.lastOutcome || eff.lastOutcome === "completed");
+          const repeated = success && prev.get(s.id)?.unreadSuccess && !optimisticReadRef.current.has(s.id);
+          eff.unreadSuccess = success;
           optimisticReadRef.current.delete(s.id);
           optimisticUnreadRef.current.add(s.id);
-          toNotify.push({ session: s, eff });
+          if (!repeated) toNotify.push({ session: s, eff });
         }
         for (const { session: s, eff } of toNotify) {
           const viewing =
@@ -458,7 +467,7 @@ export function useUnreadSessions(args: {
     if (prev) {
       for (const s of sessions) {
         const kind = nextNeedsYou.get(s.id);
-        if (!kind || prev.has(s.id)) continue;
+        if (!kind || prev.get(s.id) === kind) continue;
         const viewing =
           typeof document !== "undefined" && !document.hidden && s.id === activeIdRef.current;
         if (notifyEnabledRef.current && !viewing) {

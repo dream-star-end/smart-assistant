@@ -266,9 +266,10 @@ export class AssistantOffice {
     output: string,
     failed = false,
     createdAt?: number,
-    notifyPolicy: AssistantNotifyPolicy = 'quiet_pill',
+    options: { notifyPolicy?: AssistantNotifyPolicy; topic?: string } = {},
   ) {
     if (this.stopped) return
+    const { notifyPolicy = 'quiet_pill', topic } = options
     const { inbox, uid } = this.ports
     const primary = inbox.getPrimarySession(uid)
     if (!primary) return
@@ -280,7 +281,9 @@ export class AssistantOffice {
       terminalVersion: 1,
       notifyPolicy,
       createdAt,
-      payload: { goal, agentId: 'main', office: true, ...(failed ? { error: output } : { output }) },
+      payload: { goal, agentId: 'main', office: true,
+        ...(topic && !failed ? { officeTopic: hash(topic) } : {}),
+        ...(failed ? { error: output } : { output }) },
     })
     if (!reused) {
       this.ports.wake(id)
@@ -312,7 +315,7 @@ export class AssistantOffice {
       anomaly.topModel ? `主要消耗模型：${anomaly.topModel}。` : '',
       '任务仍在运行。若不是计划内用量，请检查后台任务是否重复执行。',
     ].filter(Boolean)
-    this.post(alertKey, '额度异常消耗提醒', parts.join(' '), false, now, 'immediate')
+    this.post(alertKey, '额度异常消耗提醒', parts.join(' '), false, now, { notifyPolicy: 'immediate' })
   }
 
   private observe(queue: OfficeQueue, now: number) {
@@ -340,7 +343,11 @@ export class AssistantOffice {
     if (prior.checkedAt && changes.length) {
       const lines = changes.map(t => `${t.identifier} · ${t.title}：${released.has(t.identifier) ? '前置已满足，仍按原授权推进。' : t.reason === 'soon' ? '一天内到期，' : t.reason === 'overdue' ? '已到期，' : ''}${t.next}`)
       this.post(`watch-${hash(prior.checkedAt + JSON.stringify(signals))}`, `事务巡查 · ${changes.length} 项变化`,
-        lines.join('\n'), false, now)
+        lines.join('\n'), false, now, {
+          // Deadlines and review requests are separate, actionable events.
+          topic: changes.every(t => released.has(t.identifier) && !signalFor(t))
+            ? 'watch:' + JSON.stringify([...lines].sort()) : undefined,
+        })
     }
     if (!this.stopped) inbox.recordOfficeCheck(uid, now, signals)
   }
@@ -364,7 +371,10 @@ export class AssistantOffice {
           try { text = (await (this.ports.output ?? readArchivedCronOutput)(run.outputFile)).trim() || text }
           catch (error) { this.ports.warn(error) }
         }
-        this.post(key, job.label || '托管复查', text, run.status === 'failed', run.finishedAt)
+        this.post(key, job.label || '托管复查', text, run.status === 'failed', run.finishedAt, {
+          topic: run.status === 'succeeded' && run.trigger === 'scheduled' && !run.error
+            ? 'report:' + JSON.stringify([job.id, text]) : undefined,
+        })
       }
       this.seen.set(job.id, stamp)
     }
@@ -411,7 +421,7 @@ export class AssistantOffice {
     }
     const follows = inbox.officeRecords.inspect(uid, queue.board === 'unavailable' ? null : (this.ports.db ?? personalBoard)(),
       queue, now, state.watching && !!inbox.getPrimarySession(uid),
-      (key, title, output) => this.post(`follow-${hash(key)}`, title, output, false, now))
+      (key, title, output, topic) => this.post(`follow-${hash(key)}`, title, output, false, now, { topic }))
     if (this.stopped) throw new AssistantError(503,'OFFICE_STOPPED')
     const proofs = inbox.receipts.snapshot(uid,now)
     const stale = queue.focus.filter(t => t.plan?.stale)
