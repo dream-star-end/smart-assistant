@@ -184,16 +184,45 @@ function installWeb(ts, data) {
   }
 }
 
-// Keep exactly one previous generation, so an A/B/A sequence does not
-// evict both sessions' usable inputs. No directory scanning or partial hits.
+// Two private generations. The cache inode's mtime is an eviction hint
+// only, never evidence; the checkout's timestamps are never adjusted.
 function snapshot(file) {
-  const stat = fs.lstatSync(file)
-  check(stat.isFile() && stat.uid === process.getuid() && !(stat.mode & 0o077) &&
-    stat.size <= 256 * 1024 * 1024, 'invalid snapshot file')
-  const bytes = fs.readFileSync(file)
-  const payload = bytes.subarray(64)
-  check(hash(payload) === bytes.subarray(0, 64).toString(), 'damaged snapshot')
-  return bytes
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+  try {
+    const stat = fs.fstatSync(fd)
+    check(stat.isFile() && stat.uid === process.getuid() && !(stat.mode & 0o077) &&
+      stat.size <= 256 * 1024 * 1024, 'invalid snapshot file')
+    const bytes = fs.readFileSync(fd)
+    check(hash(bytes.subarray(64)) === bytes.subarray(0, 64).toString(), 'damaged snapshot')
+    return { stat, bytes }
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+// Mark only a verified, installed hit. Do not rewrite a large snapshot or
+// race a sibling's rename by swapping the two files on every restore.
+function noteHit({ file, stat }) {
+  try {
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+    try {
+      const current = fs.fstatSync(fd)
+      if (current.dev === stat.dev && current.ino === stat.ino && current.nlink === 1 &&
+          current.isFile() && current.uid === process.getuid() && !(current.mode & 0o077)) {
+        fs.futimesSync(fd, current.atime, new Date())
+      }
+    } finally { fs.closeSync(fd) }
+  } catch { /* best effort: a read-only or replaced cache cannot fail an install */ }
+}
+
+function keepPrevious(slot, next) {
+  const previous = slot + '.previous'
+  try {
+    if (fs.lstatSync(previous).mtimeMs > fs.lstatSync(slot).mtimeMs) {
+      return !snapshot(previous).bytes.subarray(0, 64).equals(next.subarray(0, 64))
+    }
+  } catch { /* absent or corrupt history should not evict a valid primary */ }
+  return false
 }
 
 function replaceSnapshot(file, bytes) {
@@ -235,17 +264,22 @@ function main(mode, web, installHere = false) {
     const payload = gzipSync(JSON.stringify({ identity, ...data }), { level: 1 })
     const next = Buffer.concat([Buffer.from(hash(payload)), payload])
     try {
-      const previous = snapshot(slot)
-      if (!previous.subarray(0, 64).equals(next.subarray(0, 64))) replaceSnapshot(slot + '.previous', previous)
+      // A/B/A/C/A: keep hot A instead of blindly replacing it with B.
+      if (!keepPrevious(slot, next)) {
+        const { bytes } = snapshot(slot)
+        if (!bytes.subarray(0, 64).equals(next.subarray(0, 64))) replaceSnapshot(slot + '.previous', bytes)
+      }
     } catch { /* missing/damaged old slot: no promotion */ }
     replaceSnapshot(slot, next)
     if (web) return 'published web: ' + data.probes.length + ' probes'
     return 'published: ' + groups.size + ' packages, ' + data.files.length + ' files, ' + data.probes.length + ' probes'
   }
-  let groups, data, miss
+  let groups, data, miss, hit
   for (const file of [slot, slot + '.previous']) {
     try {
-      const payload = snapshot(file).subarray(64)
+      const { bytes, stat } = snapshot(file)
+      hit = { file, stat }
+      const payload = bytes.subarray(64)
       data = JSON.parse(gunzipSync(payload, { maxOutputLength: 256 * 1024 * 1024 }))
       check(data.identity === identity, 'compiler or helper changed')
       groups = web ? validateWeb(ts, data) : validate(ts, data)
@@ -260,9 +294,11 @@ function main(mode, web, installHere = false) {
   }
   if (web) {
     installWeb(ts, data)
+    noteHit(hit)
     return 'verified private web seed: ' + data.probes.length + ' probes'
   }
   install(ts, data, groups)
+  noteHit(hit)
   return 'verified private seed: ' + groups.size + ' packages, ' + data.files.length + ' files'
 }
 

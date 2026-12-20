@@ -23,6 +23,15 @@ import { promisify } from 'node:util'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const runner = path.join(root, 'scripts/v5-worktree-new.sh')
 
+test('isolated worktree prechecks: admission, coalescing, guest and preemption', t => {
+  if (process.platform !== 'linux') return t.skip('Linux host admission')
+  for (const part of ['client', 'peer', 'guard']) {
+    execFileSync('python3', ['-I', '-B', path.join(root, 'scripts/lib/v5_pool_' + part + '_checks.py')], {
+      cwd: root, timeout: 60000,
+    })
+  }
+})
+
 function sh(args: string[], env: NodeJS.ProcessEnv = {}, cwd?: string) {
   return spawnSync('bash', [runner, ...args], {
     cwd: cwd ?? root,
@@ -639,6 +648,48 @@ test('managed tsc CLI: one cold publisher, isolated delayed restores, A/B/A repl
     assert.equal(readFileSync(path.join(donor.dir, 'packages/protocol/dist-types/.tsbuildinfo'), 'utf8'), '{"version":"fake"}\n')
   } finally {
     rmSync(base, { recursive: true, force: true })
+    donor.cleanup()
+  }
+})
+
+test('cold A/B/A/C/A keeps the verified hot TS generation without copying it or trusting recency', () => {
+  const donor = fakeDonor()
+  const home = mkdtempSync(path.join(tmpdir(), 'v5-hot-seeds-'))
+  const run = (mode: string) => execFileSync(process.execPath, [seedScript, mode], {
+    cwd: donor.dir, encoding: 'utf8', env: { ...process.env, HOME: home },
+  })
+  const web = 'packages/web-react'
+  const info = path.join(donor.dir, web, 'tsconfig.tsbuildinfo')
+  try {
+    const put = project(donor.dir)
+    put(web + '/tsconfig.json', { compilerOptions: {
+      noEmit: true, incremental: true, tsBuildInfoFile: 'tsconfig.tsbuildinfo', types: [], lib: ['es5'],
+    }, include: ['src'] })
+    const source = (value: string) => put(web + '/src/index.ts', 'export const x: number = ' + value + '\n')
+    source('1')
+    run('publish-web')
+    source('2')
+    run('publish-web')
+    const vault = path.join(home, '.cache/oc-v5-worktree-tsc-v1')
+    const previous = path.join(vault, readdirSync(vault).find(f => f.endsWith('.previous'))!)
+    const inode = lstatSync(previous).ino
+    const bytes = readFileSync(previous)
+    source('1')
+    assert.match(run('restore-web'), /verified private web seed/)
+    rmSync(info)
+    source('3')
+    run('publish-web')
+    assert.equal(lstatSync(previous).ino, inode)
+    assert.deepEqual(readFileSync(previous), bytes)
+    source('1')
+    assert.match(run('restore-web'), /verified private web seed/)
+    rmSync(info)
+    source('"bad"')
+    assert.match(run('restore-web'), /cold: input changed/)
+    assert.equal(existsSync(info), false)
+    assert.equal(readdirSync(vault).length, 2)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
     donor.cleanup()
   }
 })

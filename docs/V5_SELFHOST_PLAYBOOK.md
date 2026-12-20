@@ -209,6 +209,10 @@
 
 ## 8. 常用本地验证与按需体检命令速查
 
+多会话只需编译或单测结论时，个人版容器内的共享工作树可优先走 [隔离预检池](V5_BUILD_POOL.md)：
+`python3 -I -B scripts/v5-build-pool.py web-ts` 等，合并同时到达的相同请求。未接通远端时自动回到本机准入。
+需要本树产物或正式门禁证据时仍执行原命令。
+
 ```bash
 # 1. 本地默认保命快门（8 项纯机械 core 门，0 LLM 调用，权威清单见 scripts/run-governance-fast.ts）
 npm run check:governance:fast
