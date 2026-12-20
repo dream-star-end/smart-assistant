@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, type CSSProperties } from "react";
+import { createContext, Fragment, useContext, useState, type CSSProperties, type ReactNode } from "react";
 import { createLibrary, defineComponent, reactive, useStateField } from "@openuidev/react-lang";
 import { z } from "zod";
 import { Switch } from "../../ui/Switch";
@@ -6,6 +6,7 @@ import { Bars, Meter, Metric, Trend } from "./Visuals";
 
 // Only host-owned controls. No HTML, model-supplied attributes, URLs, scripts or tool bridge.
 export const ResetContext = createContext<() => void>(() => {});
+export const DeferredContext = createContext<readonly string[]>([]);
 const label = z.string().max(240);
 const unit = z.string().max(32).optional();
 const value = z.union([z.number(), z.string()]);
@@ -22,10 +23,27 @@ const line = "flex min-w-0 items-center justify-between gap-3";
 const input = "min-w-0 rounded-md border border-border bg-surface px-2.5 py-1.5 text-fg focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11 max-md:text-base";
 const column = "grid grid-cols-1 content-start gap-3.5";
 
+// The SDK omits unresolved references, then keys arrays by current index. Key
+// each child before handing it to the SDK so insertions don't steal a draft,
+// focus or a chart's open details. A statement may appear more than once.
+function Children({ items, render }: { items: unknown[]; render: (item: unknown) => ReactNode }) {
+  const deferred = useContext(DeferredContext);
+  const occurrences = new Map<string, number>();
+  return items.map((item, i) => {
+    const { componentId, statementId } = (item ?? {}) as { componentId?: string; statementId?: string };
+    const id = componentId ?? statementId;
+    if (!id) return <Fragment key={i}>{render(item)}</Fragment>;
+    if (deferred.includes(id)) return null;
+    const n = occurrences.get(id) ?? 0;
+    occurrences.set(id, n + 1);
+    return <Fragment key={id + ":" + n}>{render(item)}</Fragment>;
+  });
+}
+
 function layout(name: string, style: string) {
   return defineComponent({
     name, description: "Group of local components", props: z.object({ items }),
-    component: ({ props, renderNode }) => <div className={style}>{renderNode(props.items)}</div>,
+    component: ({ props, renderNode }) => <div className={style}><Children items={props.items} render={renderNode} /></div>,
   });
 }
 
@@ -137,7 +155,9 @@ export const library = createLibrary({
     defineComponent({
       name: "Grid", description: "Responsive grid", props: z.object({ items, columns: z.number().optional() }),
       component: ({ props, renderNode }) => (
-        <div className={column + (props.columns === 3 ? " @[430px]:grid-cols-3" : " @[430px]:grid-cols-2")}>{renderNode(props.items)}</div>
+        <div className={column + (props.columns === 3 ? " @[430px]:grid-cols-3" : " @[430px]:grid-cols-2")}>
+          <Children items={props.items} render={renderNode} />
+        </div>
       ),
     }),
     copy("Title", "text-title font-semibold"), copy("Text", "text-body"),
