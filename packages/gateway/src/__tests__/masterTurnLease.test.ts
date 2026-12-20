@@ -98,3 +98,19 @@ test('renewal HTTP error retains typed status/code without exposing its raw resp
   }), (error) => error instanceof RenewTurnLeaseError && error.status === 409 &&
     error.code === 'TURN_FINALIZED' && !error.message.includes('secret details'))
 })
+
+test('remote-v4 renewal marks the request for the stronger epoch proof', async () => {
+  let body = ''
+  await renewTurnLease('turn', 'old', {
+    remote: true,
+    env: { OPENCLAUDE_V3_MASTER_BASE_URL: 'http://master', OPENCLAUDE_V3_CONTAINER_TOKEN: 'token' },
+    fetcher: (async (_url, opts) => {
+      body = String(opts?.body ?? '')
+      return {
+        statusCode: 200,
+        body: (async function* () { yield Buffer.from('{"lease":"fresh","expiresAt":123}') })(),
+      }
+    }) as never,
+  })
+  assert.deepEqual(JSON.parse(body), { turnKey: 'turn', lease: 'old', remote: true })
+})

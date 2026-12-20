@@ -18,6 +18,8 @@ export interface RenewTurnLeaseOpts {
   env?: NodeJS.ProcessEnv
   fetcher?: typeof undiciRequest
   signal?: AbortSignal
+  /** Remote-v4 callers must use the stronger journal/binding epoch proof. */
+  remote?: boolean
 }
 export async function renewTurnLease(
   turnKey: string,
@@ -31,7 +33,7 @@ export async function renewTurnLease(
   const response = await (opts.fetcher ?? undiciRequest)(`${baseUrl}${RENEW_PATH}`, {
     method: 'POST',
     headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json; charset=utf-8' },
-    body: JSON.stringify({ turnKey, lease }),
+    body: JSON.stringify({ turnKey, lease, ...(opts.remote ? { remote: true } : {}) }),
     headersTimeout: ATTEMPT_TIMEOUT_MS,
     bodyTimeout: ATTEMPT_TIMEOUT_MS,
     ...(opts.signal ? { signal: opts.signal } : {}),
