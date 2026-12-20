@@ -571,6 +571,7 @@ test('SSE /stream pushes frames instantaneously with zero /poll requests and lea
   const lane = new RemoteContainerLane(makeFakeLaneOpts(h, h.dir), {
     binding: h.binding,
     socketPath: h.socketPath,
+    executionRoot: join(h.dir, 'tools'),
     keyring: h.keys,
     platformPrompt: 'test-platform-prompt',
     standbyPool: false,
@@ -639,6 +640,7 @@ test('SSE tool_ready event wakes tool pump immediately without TOOL_IDLE_MS poll
   const lane = new RemoteContainerLane(makeFakeLaneOpts(h, h.dir), {
     binding: h.binding,
     socketPath: h.socketPath,
+    executionRoot: join(h.dir, 'tools'),
     keyring: h.keys,
     platformPrompt: 'test-platform-prompt',
     standbyPool: false,
@@ -744,6 +746,7 @@ test('SSE disconnect mid-turn reconnects from afterSeq with zero dropped or dupl
   const lane = new RemoteContainerLane(makeFakeLaneOpts(h, h.dir), {
     binding: h.binding,
     socketPath: h.socketPath,
+    executionRoot: join(h.dir, 'tools'),
     keyring: h.keys,
     platformPrompt: 'test-platform-prompt',
     standbyPool: false,
@@ -875,6 +878,7 @@ test('404 / non-SSE server triggers RemoteStreamUnsupportedError and gracefully 
   const lane = new RemoteContainerLane(makeFakeLaneOpts(h, h.dir), {
     binding: h.binding,
     socketPath: h.socketPath,
+    executionRoot: join(h.dir, 'tools'),
     keyring: h.keys,
     platformPrompt: 'test-platform-prompt',
     standbyPool: false,
@@ -938,6 +942,7 @@ test('Warm continuation reuses admitted session, ToolHost, catalog, and preheatT
   const lane = new RemoteContainerLane(makeFakeLaneOpts(h, h.dir, { agentToolsets: ['core'] }), {
     binding: h.binding,
     socketPath: h.socketPath,
+    executionRoot: join(h.dir, 'tools'),
     keyring: h.keys,
     platformPrompt: 'test-platform-prompt',
     standbyPool: false,
@@ -1162,6 +1167,7 @@ test('OCV5-1412: warm lane detects catalog drift locally before /admit, evicts s
     new RemoteContainerLane(makeFakeLaneOpts(h, h.dir, { agentToolsets: toolsets }), {
       binding: h.binding,
       socketPath: h.socketPath,
+      executionRoot: join(h.dir, 'tools'),
       keyring: h.keys,
       platformPrompt: 'test-platform-prompt',
       standbyPool: false,
