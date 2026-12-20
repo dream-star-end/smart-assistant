@@ -9,10 +9,7 @@ const stages = {
   allocating: "正在分配独占实例", image: "正在校验鸿蒙镜像", boot: "正在启动系统",
   install: "正在安装从简", launch: "正在打开应用", ready: "设备已启动",
 };
-type Snapshot = {
-  stage: keyof typeof stages; seq: number; remaining: number; fresh: boolean;
-  pending: boolean; enabled: boolean; png?: string;
-};
+type Snapshot = FrameStatus & { png?: string };
 type Point = [number, number];
 type Session = {
   id: string; epoch: number; seq: number; timer?: number; sent: boolean;
@@ -51,7 +48,7 @@ export function HarmonySimulator() {
   const [notice, setNotice] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [stale, setStale] = useState(false);
-  const fresh = !stale && state?.fresh && (streaming || !!picture) && displayed === state.seq;
+  const fresh = !stale && state?.fresh && (streaming || (!!picture && displayed === state.seq));
   const touch = !!(fresh && state?.enabled && !busy && !state.pending);
 
   useEffect(() => {
@@ -92,8 +89,19 @@ export function HarmonySimulator() {
   }, [generation, auth]);
   useEffect(() => {
     const close = () => { if (job.current) stop(job.current); };
+    const blur = () => {
+      if (job.current?.stream) stop(job.current, "已离开视频窗口，设备已请求释放。");
+    };
+    const hidden = () => { if (document.visibilityState === "hidden") blur(); };
     window.addEventListener("pagehide", close);
-    return () => { window.removeEventListener("pagehide", close); close(); };
+    window.addEventListener("blur", blur);
+    document.addEventListener("visibilitychange", hidden);
+    return () => {
+      window.removeEventListener("pagehide", close);
+      window.removeEventListener("blur", blur);
+      document.removeEventListener("visibilitychange", hidden);
+      close();
+    };
   }, [auth]);
   useEffect(() => {
     if (!picture) return;
@@ -105,13 +113,27 @@ export function HarmonySimulator() {
     if (job.current !== s) return;
     if (next.fresh) {
       s.seq = next.seq; s.drawn = performance.now();
-      setDisplayed(next.seq); setStale(false);
+      setStale(false);
+      if (!s.sent && s.awaitingGesture && !next.pending) {
+        s.awaitingGesture = false;
+        if (!next.enabled) setNotice("画面或操作范围已变，手势未执行。请确认新画面后重新启用操作。");
+      }
     }
     if (!s.sent) setState(old => old && old.stage === next.stage && old.pending === next.pending &&
-      old.enabled === next.enabled && old.fresh === next.fresh ? old : next);
+      old.enabled === next.enabled && old.fresh === next.fresh &&
+      Math.ceil(old.remaining / 60000) === Math.ceil(next.remaining / 60000) ? old : next);
   }
   async function stream(s: Session) {
     if (!s.stream || !auth) return;
+    // Periodic authenticated lease renewal; frames arrive exclusively on watch.
+    const renew = async () => {
+      if (job.current !== s) return;
+      try {
+        await send(s, "renew", { seq: s.seq });
+        if (job.current === s) s.timer = window.setTimeout(renew, 12000);
+      } catch (e) { stop(s, message(e)); }
+    };
+    s.timer = window.setTimeout(renew, 12000);
     try { await playVideo(auth, s.id, s.stream, () => canvas.current, status => decoded(s, status)); }
     catch { stop(s, "视频已断开或应用已离开前台，设备已请求释放。"); }
   }
@@ -140,7 +162,7 @@ export function HarmonySimulator() {
     } catch (e) { stop(s, message(e)); }
   }
   async function start() {
-    if (!auth || !available || job.current || !confirmed) return;
+    if (!auth || !available || job.current || !confirmed || document.visibilityState === "hidden") return;
     const id = Array.from(crypto.getRandomValues(new Uint8Array(24)), n => n.toString(16).padStart(2, "0")).join("");
     const s: Session = { id, epoch: auth.snapshot().epoch, seq: 0, revision: 0, sent: false };
     job.current = s; setNotice(""); setActive(true);
@@ -186,7 +208,8 @@ export function HarmonySimulator() {
     const { start, seq } = s.gesture;
     s.gesture = undefined;
     const end = point(e);
-    if (!end || !touch || seq !== s.seq) return;
+    // Keep the original down-frame id. Only the node can prove equality across frames.
+    if (!end || !touch || (!s.stream && seq !== s.seq)) return;
     if (Math.hypot(start[0] - end[0], start[1] - end[1]) < 12) void command("tap", start, seq);
     else void command("swipe", [...start, ...end], seq);
   }
@@ -196,7 +219,7 @@ export function HarmonySimulator() {
   return (
     <section className="grid min-w-0 gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]" aria-label="鸿蒙模拟器">
       <div className="oc-surface-recessed grid min-w-0 place-items-center rounded-2xl p-3">
-        {streaming && <canvas ref={canvas} width={540} height={1170} aria-label="鸿蒙设备实时视频"
+        {streaming && <canvas ref={canvas} width={540} height={1170} hidden={!fresh} aria-label="鸿蒙设备实时视频"
           className={"max-h-[54dvh] max-w-full select-none rounded-xl " + (touch ? "touch-none cursor-pointer" : "")}
           style={{ width: "auto", height: "auto", aspectRatio: "6/13" }}
           onPointerDown={down} onPointerUp={up}
@@ -209,7 +232,7 @@ export function HarmonySimulator() {
           onError={() => { if (job.current) stop(job.current, "画面校验失败，已断开。"); }}
           onPointerDown={down} onPointerUp={up}
           onLostPointerCapture={() => { if (job.current) job.current.gesture = undefined; }}
-          onPointerCancel={() => { if (job.current) job.current.gesture = undefined; }} /> :
+          onPointerCancel={() => { if (job.current) job.current.gesture = undefined; }} /> : streaming && fresh ? null :
           <div className="grid min-h-48 place-content-center gap-2 text-center">
             <strong>HarmonyOS 6.0</strong>
             <span className="text-meta text-muted">{active ? status : "手机 · 720 × 1560"}</span>
@@ -237,7 +260,7 @@ export function HarmonySimulator() {
           <p className="text-meta">{state?.enabled ? "在画面上点击或拖动滑动。每次操作后请等待新画面。" : "确认前台画面后可启用点击、滑动和返回。"}</p>
           <Button type="button" variant="secondary" onClick={() => job.current && stop(job.current, "已断开并请求释放设备。")}>结束并释放</Button>
         </>}
-        <p className="text-meta text-muted">仅供离线测试，请勿登录或输入隐私数据。离开应用即停控；关闭工具、断连或节点保护触发时释放。单次最长 15 分钟。</p>
+        <p className="text-meta text-muted">仅供离线测试，请勿登录或输入隐私数据。离开应用即停控；视频窗口失焦时释放设备；关闭工具、断连或节点保护触发时释放。单次最长 15 分钟。</p>
       </div>
     </section>
   );

@@ -55,20 +55,17 @@ export class HarmonyLab {
     const j = this.job
     if (!j) return
     const now = this.now()
-    if (j.feed) {
-      if (!j.feed.tick(j)) return this.stop(j)
-      // A connected stream is the liveness signal during the long cold boot;
-      // once a frame exists, frameAt still bounds a hung encoder.
-      if (!j.seq) j.seen = now
-    }
-    if (now >= j.expires || (!j.feed && now - j.seen >= 35_000) || (j.seq && now - j.frameAt > 18_000)) this.stop(j)
+    if (j.stopping) return
+    if (now >= j.expires || now - j.seen >= 35_000 || (j.seq && now - j.frameAt > (j.feed ? 4000 : 18_000))
+        || (j.feed && !j.feed.tick(j))) this.stop(j)
     else if (j.seq && now - j.frameAt > maxAge) { j.enabled = false; j.png = undefined }
   }
 
   private read(job: Job, line: string) {
     if (job.stopping || job !== this.job) return
-    const [tag, detail, hash, data] = line.split(' ')
-    if (tag === 'STAGE' && stages.slice(0, 5).some(s => s === detail) && !job.seq) {
+    if (this.now() >= job.expires || this.now() - job.seen >= 35_000) return this.stop(job)
+    const [tag, detail, hash, data, extra] = line.split(' ')
+    if (tag === 'STAGE' && hash === undefined && stages.slice(0, 5).some(s => s === detail) && !job.seq) {
       job.stage = detail as Stage
       job.feed?.send(job)
       return
@@ -83,7 +80,6 @@ export class HarmonyLab {
       const packet = videoPacket(line, job.seq + 1)
       if (!packet) return this.stop(job)
       job.frameAt = this.now()
-      job.seen = job.frameAt
       if (!job.seq) job.expires = job.frameAt + ttl
       job.seq++
       job.stage = 'ready'
@@ -98,7 +94,7 @@ export class HarmonyLab {
       if (!job.feed.send(job, packet)) this.stop(job)
       return
     }
-    if (tag !== 'PNG' || detail !== String(job.seq + 1) || !data || !/^[A-Za-z0-9+/]+=*$/.test(data))
+    if (tag !== 'PNG' || extra !== undefined || detail !== String(job.seq + 1) || !data || !/^[A-Za-z0-9+/]+=*$/.test(data))
       return this.stop(job)
     const raw = Buffer.from(data, 'base64')
     if (raw.length < 57 || raw.length > 2_097_152 ||
@@ -160,7 +156,6 @@ export class HarmonyLab {
     if (Object.keys(value).sort().join(',') !== 'id,op' || value.op !== 'watch') throw bad()
     const j = this.job
     if (!j?.feed || j.stopping || j.id !== value.id) throw error(410, 'LAB_ENDED')
-    j.seen = this.now()
     if (!j.feed.attach(res, j, () => this.stop(j))) throw error(409, 'LAB_BUSY')
   }
 
@@ -182,11 +177,17 @@ export class HarmonyLab {
     const j = this.job
     if (!j || id !== j.id || j.stopping) throw error(410, 'LAB_ENDED')
     if (op === 'stop') { shape('id,op'); this.stop(j); return { stage: 'ended' } }
-    if (op === 'poll') {
+    if (op === 'renew' && j.feed) {
+      shape('id,op,seq')
+      if (!validSeq(seq) || seq > j.seq || j.seq - seq > 36) throw bad()
+      j.seen = this.now()
+      return { stage: j.stage }
+    }
+    if (op === 'poll' && !j.feed) {
       shape('id,op,seq')
       if (!validSeq(seq) || seq > j.seq) throw bad()
       j.seen = this.now()
-      return { stage: j.stage, enabled: j.enabled, pending: j.pending, fresh: !!(j.png || j.identity),
+      return { stage: j.stage, enabled: j.enabled, pending: j.pending, fresh: !!j.png,
         seq: j.seq, remaining: Math.max(0, j.expires - this.now()),
         ...(j.png && seq !== j.seq ? { png: j.png } : {}) }
     }

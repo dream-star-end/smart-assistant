@@ -9,7 +9,7 @@ export type FrameStatus = {
 const settings: VideoDecoderConfig = { codec: "vp8", codedWidth: 540, codedHeight: 1170, optimizeForLatency: true };
 
 export async function supportsVideo() {
-  if (!globalThis.isSecureContext || typeof VideoDecoder === "undefined") return false;
+  if (!globalThis.isSecureContext || typeof VideoDecoder === "undefined" || typeof EncodedVideoChunk === "undefined") return false;
   try { return (await VideoDecoder.isConfigSupported(settings)).supported === true; }
   catch { return false; }
 }
@@ -43,9 +43,10 @@ export async function playVideo(auth: AuthSession, id: string, abort: AbortContr
   canvas: () => HTMLCanvasElement | null, frame: (s: FrameStatus) => void) {
   const epoch = auth.snapshot().epoch;
   const signal = abort.signal;
+  const opening = window.setTimeout(() => abort.abort(), 10000);
   const res = await fetchAuthenticated(auth, "/api/app-lab/harmony", {
     method: "POST", body: JSON.stringify({ id, op: "watch" }), signal, cache: "no-store",
-  });
+  }).finally(() => window.clearTimeout(opening));
   if (!res.ok) await throwApi(res);
   if (!res.body || !res.headers.get("content-type")?.startsWith("application/octet-stream")) throw new Error("not a stream");
   const reader = res.body.getReader();
@@ -67,16 +68,17 @@ export async function playVideo(auth: AuthSession, id: string, abort: AbortContr
         context.drawImage(video, 0, 0);
         last = performance.now();
         frame(meta);
-      } finally { video.close(); }
+      } catch { cancel(); } finally { video.close(); }
     },
   });
-  const timer = window.setInterval(() => { if (!live() || performance.now() - last > 11500) cancel(); }, 1000);
+  const timer = window.setInterval(() => { if (!live() || performance.now() - last > (lastTime >= 0 ? 3500 : 11500)) cancel(); }, 250);
   try {
     decoder.configure(settings);
     while (live()) {
       const { done, value } = await reader.read();
       if (done || !live()) break;
       parser.push(value, (state, time, key, raw) => {
+        if (!live()) throw new Error("ended");
         if (!raw.length) {
           if (!state.seq) { last = performance.now(); frame(state); }
           return;

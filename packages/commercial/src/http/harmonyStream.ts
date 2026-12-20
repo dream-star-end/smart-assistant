@@ -10,12 +10,12 @@ export type VideoPacket = { bytes: Buffer; key: boolean; identity: string }
 /** The peer is a fixed operator process. Do not forward arbitrary worker stdout. */
 export function videoPacket(line: string, next: number): VideoPacket | undefined {
   const [tag, serial, kind, identity, data, extra] = line.split(' ')
-  if (tag !== 'VP8' || extra !== undefined || serial !== String(next) ||
+  if (!kind || !identity || tag !== 'VP8' || extra !== undefined || serial !== String(next) ||
       !['K', 'D'].includes(kind) || !/^[0-9a-f]{64}$/.test(identity) ||
       !data || data.length > 700000 || data.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return
   const bytes = Buffer.from(data, 'base64')
   const key = kind === 'K'
-  if (bytes.length < 3 || bytes.length > maxPacket || (bytes[0]! & 1) !== (key ? 0 : 1)) return
+  if (bytes.toString('base64') !== data || bytes.length < 3 || bytes.length > maxPacket || (bytes[0]! & 1) !== (key ? 0 : 1)) return
   if (key) {
     if (bytes.length < 10 || bytes.readUIntBE(3, 3) !== 0x9d012a ||
         bytes.readUInt16LE(6) !== 540 || bytes.readUInt16LE(8) !== 1170) return
@@ -53,7 +53,7 @@ export class VideoFeed {
   send(state: View, packet?: VideoPacket) {
     const res = this.res
     if (!res || res.destroyed || res.writableEnded) return false
-    if (res.writableLength > maxPacket || (this.blockedAt && this.now() - this.blockedAt > 1800)) return false
+    if (res.writableLength + 20 + (packet?.bytes.length ?? 0) > maxPacket + 20 || (this.blockedAt && this.now() - this.blockedAt > 1800)) return false
     const phase = phases.indexOf(state.stage)
     if (phase < 0) return false
     const now = this.now()
