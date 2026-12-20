@@ -207,12 +207,6 @@ export function useWorkspaceSession({
     catalogLockedModels: catalog.catalogLockedModels,
   });
 
-  useEffect(() => {
-    if (!authed && !demo) return;
-    if (authed && !demo) preloadChatLiveTimeline();
-    return prefetchLazyCentersOnIdle();
-  }, [authed, demo]);
-
   const publicFlags = usePublicConfigFlags({ demo, authed, tutorialOpen: overlays.tutorialOpen });
   const effectivePublicCfg = publicFlags.publicCfg ?? shellPublicCfg;
   const sessionGoalsEnabled = !demo && effectivePublicCfg?.featureSessionGoals === true;
@@ -383,6 +377,22 @@ export function useWorkspaceSession({
 
   const chatOpen = !boardOpen && !sitesOpen && !libraryOpen && !expertsOpen && !pluginsSkillsOpen && !automationsOpen && !memoryOpen && !orgWorkspaceOpen && !projectHome;
   const chatViewActiveId = chatOpen ? activeId : undefined;
+
+  // Queue the list before the timeline's dependency fan-out, in the same commit.
+  useEffect(() => {
+    if (authed && !demo) preloadChatLiveTimeline();
+  }, [authed, demo]);
+
+  // Main-thread idle doesn't mean network idle. Let the selected history GET
+  // through before speculative imports. Explicit opens bypass this entirely.
+  const openingChat = !demo && chatOpen && (
+    sessionList.historyLoading || sessionList.autoSelectPending ||
+    (!activeId && !initialNewChat && (!sessionList.serverListSettled || pendingRouteSession !== null))
+  );
+  useEffect(() => {
+    if ((!authed && !demo) || openingChat) return;
+    return prefetchLazyCentersOnIdle();
+  }, [authed, demo, openingChat]);
   const palette = usePaletteRecentsAndSearch({
     demo, auth, authRef, userId: user?.id, homeProjectId: homeProject?.id ?? null,
     chatViewActiveId, searchSessionMessages: sessionList.searchSessionMessages,
