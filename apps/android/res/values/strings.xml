@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">从简</string>
+    <string name="brand_en">Clarvy</string>
+    <string name="brand_title">从简</string>
+    <string name="brand_slogan">让复杂，从简。</string>
+    <string name="brand_desc">能思考、会执行、帮你把事做成的智能助手。</string>
+
+    <string name="tab_chat">对话</string>
+    <string name="tab_tasks">任务</string>
+    <string name="tab_workbench">工作台</string>
+    <string name="tab_settings">设置</string>
+
+    <string name="login_tab_password">账号密码登录</string>
+    <string name="login_tab_token">使用访问令牌登录</string>
+    <string name="login_email_hint">邮箱或账号</string>
+    <string name="login_password_hint">输入密码</string>
+    <string name="login_token_hint">粘贴访问令牌</string>
+    <string name="login_btn_submit">登录</string>
+    <string name="login_btn_token">使用令牌登录</string>
+    <string name="login_server_hint">输入服务地址（如 https://example.com）</string>
+    <string name="login_token_note">使用已有访问令牌安全登录，仅保存于本机。</string>
+
+    <string name="chat_empty_title">你好，今天想推进什么？</string>
+    <string name="chat_input_hint">发消息给从简...</string>
+    <string name="chat_new_session">新对话</string>
+    <string name="chat_copy">复制</string>
+    <string name="chat_copied">已复制 ✓</string>
+    <string name="chat_thinking_live">正在深度思考...</string>
+    <string name="chat_thinking_done">已深度思考</string>
+
+    <string name="drawer_search_hint">搜索对话...</string>
+    <string name="drawer_ungrouped">近期对话</string>
+    <string name="drawer_pinned">已置顶</string>
+    <string name="drawer_empty">暂无历史对话</string>
+
+    <string name="action_approve">批准执行</string>
+    <string name="action_deny">拒绝</string>
+    <string name="action_submit">提交选择</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_confirm">确定</string>
+    <string name="action_delete">删除</string>
+    <string name="action_rename">重命名</string>
+    <string name="action_pin">置顶</string>
+    <string name="action_unpin">取消置顶</string>
+</resources>

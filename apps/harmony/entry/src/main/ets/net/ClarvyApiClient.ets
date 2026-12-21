@@ -1,0 +1,1878 @@
+import { http } from '@kit.NetworkKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { ClarvyStore } from '../storage/ClarvyStore';
+import {
+  AgentInfo,
+  AuthTokens,
+  BoardProject,
+  BoardTicket,
+  ChatMessage,
+  ChatProject,
+  CronJob,
+  HealthResult,
+  MediaAttachment,
+  ModelInfo,
+  OptionGroup,
+  OptionItem,
+  PendingDecision,
+  PermissionRequestItem,
+  PublicConfig,
+  SessionMeta,
+  ToolItem,
+  UserProfile,
+  WebSessionCookies
+} from '../model/Models';
+import { ParsedAssistant, parseAssistantMarkdown } from '../model/MarkdownParser';
+import { humanizeError } from '../utils/HumanCopy';
+
+const DOMAIN: number = 0x0000;
+const TAG: string = 'ClarvyApiClient';
+const DEFAULT_ORIGIN: string = 'https://38.55.252.217';
+
+export class ApiResult<T> {
+  ok: boolean = false;
+  statusCode: number = 0;
+  errorCode: string = '';
+  errorMessage: string = '';
+  data: T | null = null;
+}
+
+class RawHttpResult {
+  statusCode: number = 0;
+  body: string = '';
+  setCookies: string[] = [];
+  networkError: string = '';
+}
+
+interface ErrorDetailJson {
+  code?: string;
+  message?: string;
+}
+
+interface ErrorEnvelopeJson {
+  error?: ErrorDetailJson | string;
+  code?: string;
+  message?: string;
+}
+
+interface PublicConfigJson {
+  turnstile_bypass?: boolean;
+  allow_registration?: boolean;
+  feature_assistant_mode?: boolean;
+  feature_session_goals?: boolean;
+}
+
+interface UserJson {
+  id?: string | number;
+  email?: string;
+  email_verified?: boolean;
+  role?: string;
+  display_name?: string;
+  avatar_url?: string | null;
+  credits?: string | number;
+  wallet_credits?: string | number;
+  period_credits?: string | number;
+  studio_available?: boolean;
+}
+
+interface LoginResponseJson {
+  user?: UserJson;
+  access_token?: string;
+  access_exp?: number;
+  refresh_token?: string;
+  refresh_exp?: number;
+}
+
+interface RefreshResponseJson {
+  access_token?: string;
+  access_exp?: number;
+  refresh_token?: string;
+  refresh_exp?: number;
+}
+
+interface MeResponseJson {
+  user?: UserJson;
+}
+
+interface WebSessionResponseJson {
+  ok?: boolean;
+  webSessionReady?: boolean;
+}
+
+interface SessionMetaJson {
+  id?: string;
+  sessionId?: string;
+  agentId?: string;
+  title?: string;
+  modelId?: string;
+  projectId?: string | null;
+  runState?: string;
+  lastOutcome?: string | null;
+  lastErrorCode?: string | null;
+  lastMessagePreview?: string | null;
+  pinned?: boolean;
+  archived?: boolean;
+  unread?: boolean;
+  createdAt?: number;
+  lastAt?: number;
+  updatedAt?: number;
+  messageCount?: number;
+}
+
+interface SessionListResponseJson {
+  sessions?: SessionMetaJson[];
+  results?: SessionMetaJson[];
+  hits?: SessionMetaJson[];
+}
+
+interface MediaRefJson {
+  kind?: string;
+  url?: string;
+  mimeType?: string;
+  filename?: string;
+  size?: number;
+}
+
+interface UserErrorJson {
+  code?: string;
+  title?: string;
+  message?: string;
+}
+
+interface AskOptionJson {
+  label?: string;
+  description?: string;
+  desc?: string;
+}
+
+interface AskQuestionJson {
+  question?: string;
+  header?: string;
+  multiSelect?: boolean;
+  multi?: boolean;
+  options?: AskOptionJson[];
+}
+
+interface PermissionInputJson {
+  questions?: AskQuestionJson[];
+  command?: string;
+  path?: string;
+  file_path?: string;
+}
+
+interface RawHistoryMsgJson {
+  id?: string;
+  _clientMessageId?: string;
+  clientMessageId?: string;
+  role?: string;
+  text?: string;
+  ts?: number;
+  status?: string;
+  _media?: MediaRefJson[];
+  media?: MediaRefJson[];
+  _errorCode?: string;
+  _errorDetail?: string;
+  _userError?: UserErrorJson;
+  toolName?: string;
+  blockId?: string;
+  inputPreview?: string;
+  output?: string;
+  preview?: string;
+  isError?: boolean;
+  durationMs?: number;
+  requestId?: string;
+  behavior?: string;
+  inputJson?: PermissionInputJson;
+  answers?: Record<string, string>;
+}
+
+interface SessionDetailResponseJson {
+  id?: string;
+  messages?: RawHistoryMsgJson[];
+}
+
+interface LiveUnitJson {
+  id?: string;
+  kind?: string;
+  text?: string;
+  toolName?: string;
+  output?: string;
+  preview?: string;
+  isError?: boolean;
+  open?: boolean;
+}
+
+interface LiveUnitsResponseJson {
+  units?: LiveUnitJson[];
+  openDispatch?: boolean;
+}
+
+interface ChatProjectJson {
+  id?: string;
+  name?: string;
+  instructions?: string | null;
+  color?: string | null;
+  sessionCount?: number;
+  updatedAt?: number;
+  archivedAt?: number | string | null;
+  pinnedAt?: number | string | null;
+  archived?: boolean;
+  pinned?: boolean;
+}
+
+interface ProjectsResponseJson {
+  projects?: ChatProjectJson[];
+  project?: ChatProjectJson;
+}
+
+interface ModelJson {
+  id?: string;
+  display_name?: string;
+  displayName?: string;
+  engine?: string;
+  supported_efforts?: string[];
+  context_window?: number;
+  supports_vision?: boolean;
+  degraded?: boolean;
+  cost_x?: number;
+  promo_label?: string | null;
+  min_plan_name?: string | null;
+}
+
+interface ModelsResponseJson {
+  models?: ModelJson[];
+  locked_models?: ModelJson[];
+}
+
+interface AgentJson {
+  id?: string;
+  name?: string;
+  model?: string;
+  description?: string;
+}
+
+interface AgentsResponseJson {
+  agents?: AgentJson[];
+}
+
+interface BoardProjectJson {
+  id?: string;
+  key?: string;
+  name?: string;
+  description?: string | null;
+}
+
+interface BoardProjectsResponseJson {
+  items?: BoardProjectJson[];
+}
+
+interface BoardTicketJson {
+  id?: string;
+  identifier?: string;
+  projectId?: string;
+  type?: string;
+  title?: string;
+  body?: string | null;
+  priority?: string;
+  status?: string;
+  stageId?: string | null;
+  assignee?: string | null;
+  version?: number;
+  updatedAt?: number;
+}
+
+interface BoardTicketsResponseJson {
+  items?: BoardTicketJson[];
+  ticket?: BoardTicketJson;
+}
+
+interface PendingDecisionJson {
+  id?: string;
+  source?: string;
+  title?: string;
+  summary?: string | null;
+  detail?: string | null;
+  status?: string;
+  targetId?: string | null;
+  createdAt?: number;
+}
+
+interface PendingDecisionsResponseJson {
+  items?: PendingDecisionJson[];
+}
+
+interface CronJobJson {
+  id?: string;
+  label?: string;
+  schedule?: string;
+  prompt?: string;
+  agent?: string;
+  deliver?: string;
+  model?: string | null;
+  effort?: string | null;
+  enabled?: boolean;
+  oneshot?: boolean;
+  nextRunAt?: number | null;
+  lastRunAt?: number | null;
+  lastStatus?: string | null;
+}
+
+interface CronJobsResponseJson {
+  jobs?: CronJobJson[];
+  job?: CronJobJson;
+}
+
+interface UploadResponseJson {
+  url?: string;
+  size?: number;
+  mimeType?: string;
+}
+
+interface LoginPayload {
+  email: string;
+  password: string;
+  turnstile_token: string;
+  remember: boolean;
+}
+
+interface RefreshPayload {
+  refresh_token: string;
+  client_mode: string;
+}
+
+interface LogoutPayload {
+  refresh_token: string;
+}
+
+interface CreateSessionPayload {
+  agentId: string;
+  title: string;
+  modelId?: string;
+  projectId?: string;
+  createdAt: number;
+  lastAt: number;
+}
+
+interface PatchSessionPayload {
+  title?: string;
+  modelId?: string;
+  pinned?: boolean;
+  archived?: boolean;
+}
+
+interface BatchSessionPayload {
+  ids: string[];
+  pinned?: boolean;
+  archived?: boolean;
+}
+
+interface CreateProjectPayload {
+  name: string;
+  instructions: string;
+}
+
+interface CreateTicketPayload {
+  projectId: string;
+  type: string;
+  title: string;
+  body: string;
+  priority: string;
+}
+
+interface ApproveTicketPayload {
+  expectedVersion: number;
+}
+
+interface ResolveDecisionPayload {
+  decision: string;
+  reason: string;
+}
+
+interface CreateCronPayload {
+  label: string;
+  schedule: string;
+  prompt: string;
+  oneshot: boolean;
+  agent: string;
+  deliver: string;
+}
+
+interface ToggleCronPayload {
+  enabled: boolean;
+}
+
+function strVal(v: string | number | null | undefined): string {
+  if (v === undefined || v === null) {
+    return '';
+  }
+  return typeof v === 'string' ? v : v.toString();
+}
+
+function numVal(v: number | null | undefined): number {
+  if (v === undefined || v === null) {
+    return 0;
+  }
+  return v;
+}
+
+function mapUserJson(raw: UserJson | undefined): UserProfile {
+  const u: UserProfile = new UserProfile();
+  if (raw === undefined) {
+    return u;
+  }
+  u.id = strVal(raw.id);
+  u.email = strVal(raw.email);
+  u.role = strVal(raw.role);
+  u.displayName = strVal(raw.display_name);
+  if (u.displayName.length === 0) {
+    u.displayName = u.email;
+  }
+  u.avatarUrl = strVal(raw.avatar_url);
+  u.credits = strVal(raw.credits);
+  u.walletCredits = strVal(raw.wallet_credits);
+  u.periodCredits = strVal(raw.period_credits);
+  u.emailVerified = raw.email_verified === true;
+  u.studioAvailable = raw.studio_available === true;
+  return u;
+}
+
+function mapSessionJson(raw: SessionMetaJson): SessionMeta {
+  const s: SessionMeta = new SessionMeta();
+  s.id = strVal(raw.id).length > 0 ? strVal(raw.id) : strVal(raw.sessionId);
+  s.agentId = strVal(raw.agentId).length > 0 ? strVal(raw.agentId) : 'main';
+  s.title = strVal(raw.title);
+  s.modelId = strVal(raw.modelId);
+  s.projectId = strVal(raw.projectId);
+  s.runState = strVal(raw.runState).length > 0 ? strVal(raw.runState) : 'idle';
+  s.lastOutcome = strVal(raw.lastOutcome);
+  s.lastErrorCode = strVal(raw.lastErrorCode);
+  s.lastMessagePreview = strVal(raw.lastMessagePreview);
+  s.pinned = raw.pinned === true;
+  s.archived = raw.archived === true;
+  s.unread = raw.unread === true;
+  s.createdAt = numVal(raw.createdAt);
+  s.lastAt = numVal(raw.lastAt);
+  s.updatedAt = numVal(raw.updatedAt);
+  s.messageCount = numVal(raw.messageCount);
+  return s;
+}
+
+function mapProjectJson(raw: ChatProjectJson): ChatProject {
+  const p: ChatProject = new ChatProject();
+  p.id = strVal(raw.id);
+  p.name = strVal(raw.name);
+  p.instructions = strVal(raw.instructions);
+  p.color = strVal(raw.color);
+  p.sessionCount = numVal(raw.sessionCount);
+  p.updatedAt = numVal(raw.updatedAt);
+  p.archived = raw.archived === true || (raw.archivedAt !== undefined && raw.archivedAt !== null);
+  p.pinned = raw.pinned === true || (raw.pinnedAt !== undefined && raw.pinnedAt !== null);
+  return p;
+}
+
+function mapModelJson(raw: ModelJson, locked: boolean): ModelInfo {
+  const m: ModelInfo = new ModelInfo();
+  m.id = strVal(raw.id);
+  m.displayName = strVal(raw.display_name).length > 0 ? strVal(raw.display_name) : strVal(raw.displayName);
+  if (m.displayName.length === 0) {
+    m.displayName = m.id;
+  }
+  m.engine = strVal(raw.engine);
+  if (raw.supported_efforts !== undefined && Array.isArray(raw.supported_efforts)) {
+    m.supportedEfforts = raw.supported_efforts.slice();
+  }
+  m.contextWindow = numVal(raw.context_window);
+  m.supportsVision = raw.supports_vision === true;
+  m.degraded = raw.degraded === true;
+  m.locked = locked;
+  m.costX = raw.cost_x !== undefined ? raw.cost_x : 1.0;
+  m.promoLabel = strVal(raw.promo_label);
+  m.minPlanName = strVal(raw.min_plan_name);
+  return m;
+}
+
+function mapTicketJson(raw: BoardTicketJson): BoardTicket {
+  const t: BoardTicket = new BoardTicket();
+  t.id = strVal(raw.id);
+  t.identifier = strVal(raw.identifier);
+  t.projectId = strVal(raw.projectId);
+  t.type = strVal(raw.type);
+  t.title = strVal(raw.title);
+  t.body = strVal(raw.body);
+  t.priority = strVal(raw.priority);
+  t.status = strVal(raw.status);
+  t.stageId = strVal(raw.stageId);
+  t.assignee = strVal(raw.assignee);
+  t.version = numVal(raw.version);
+  t.updatedAt = numVal(raw.updatedAt);
+  return t;
+}
+
+function mapCronJson(raw: CronJobJson): CronJob {
+  const c: CronJob = new CronJob();
+  c.id = strVal(raw.id);
+  c.label = strVal(raw.label);
+  c.schedule = strVal(raw.schedule);
+  c.prompt = strVal(raw.prompt);
+  c.agent = strVal(raw.agent).length > 0 ? strVal(raw.agent) : 'main';
+  c.deliver = strVal(raw.deliver).length > 0 ? strVal(raw.deliver) : 'webchat';
+  c.model = strVal(raw.model);
+  c.effort = strVal(raw.effort);
+  c.enabled = raw.enabled !== false;
+  c.oneshot = raw.oneshot === true;
+  c.nextRunAt = numVal(raw.nextRunAt);
+  c.lastRunAt = numVal(raw.lastRunAt);
+  c.lastStatus = strVal(raw.lastStatus);
+  return c;
+}
+
+function parseErrorBody(statusCode: number, body: string, fallbackMsg: string): ErrorDetailJson {
+  const out: ErrorDetailJson = {
+    code: statusCode > 0 ? 'HTTP_' + statusCode.toString() : 'NETWORK_ERROR',
+    message: fallbackMsg
+  };
+  const trimmed: string = body.trim();
+  if (trimmed.length === 0 || !trimmed.startsWith('{')) {
+    return out;
+  }
+  try {
+    const env: ErrorEnvelopeJson = JSON.parse(trimmed) as ErrorEnvelopeJson;
+    if (env.error !== undefined) {
+      if (typeof env.error === 'string') {
+        if (env.error.length > 0) {
+          out.message = env.error;
+        }
+      } else {
+        if (env.error.code !== undefined && env.error.code.length > 0) {
+          out.code = env.error.code;
+        }
+        if (env.error.message !== undefined && env.error.message.length > 0) {
+          out.message = env.error.message;
+        }
+      }
+    } else {
+      if (env.code !== undefined && env.code.length > 0) {
+        out.code = env.code;
+      }
+      if (env.message !== undefined && env.message.length > 0) {
+        out.message = env.message;
+      }
+    }
+  } catch (err) {
+    // Keep fallback error info
+  }
+  return out;
+}
+
+function extractSetCookies(headerObj: Object | undefined, cookiesField: string | undefined): string[] {
+  const out: string[] = [];
+  if (headerObj !== undefined && headerObj !== null) {
+    try {
+      const hdr: Record<string, string | string[] | undefined> =
+        headerObj as Record<string, string | string[] | undefined>;
+      const candidates: Array<string | string[] | undefined> = [hdr['set-cookie'], hdr['Set-Cookie']];
+      for (let i: number = 0; i < candidates.length; i++) {
+        const val: string | string[] | undefined = candidates[i];
+        if (val === undefined) {
+          continue;
+        }
+        if (Array.isArray(val)) {
+          for (let j: number = 0; j < val.length; j++) {
+            const c: string = val[j].trim();
+            if (c.length > 0) {
+              out.push(c);
+            }
+          }
+        } else if (typeof val === 'string') {
+          const lines: string[] = val.split('\n');
+          for (let j: number = 0; j < lines.length; j++) {
+            const c: string = lines[j].trim();
+            if (c.length > 0) {
+              out.push(c);
+            }
+          }
+        }
+      }
+    } catch (err) {
+      // Fall through to cookiesField
+    }
+  }
+  if (out.length === 0 && cookiesField !== undefined && cookiesField.trim().length > 0) {
+    const lines: string[] = cookiesField.replace(/\r\n/g, '\n').split('\n');
+    for (let i: number = 0; i < lines.length; i++) {
+      const c: string = lines[i].trim();
+      if (c.length > 0) {
+        out.push(c);
+      }
+    }
+  }
+  return out;
+}
+
+function parseHistoryMessages(rawList: RawHistoryMsgJson[]): ChatMessage[] {
+  const result: ChatMessage[] = [];
+  let pendingThinking: string = '';
+  let pendingTools: ToolItem[] = [];
+
+  for (let i: number = 0; i < rawList.length; i++) {
+    const raw: RawHistoryMsgJson = rawList[i];
+    const role: string = strVal(raw.role);
+    const id: string = strVal(raw.id).length > 0 ? strVal(raw.id) : ('hist_' + i.toString());
+    const ts: number = numVal(raw.ts);
+
+    if (role === 'thinking') {
+      const t: string = strVal(raw.text);
+      if (t.length > 0) {
+        if (result.length > 0 && result[result.length - 1].role === 'assistant' && result[result.length - 1].text.length === 0) {
+          const prev: ChatMessage = result[result.length - 1];
+          prev.thinkingText = prev.thinkingText.length > 0 ? (prev.thinkingText + '\n' + t) : t;
+        } else {
+          pendingThinking = pendingThinking.length > 0 ? (pendingThinking + '\n' + t) : t;
+        }
+      }
+      continue;
+    }
+
+    if (role === 'tool') {
+      const tool: ToolItem = new ToolItem();
+      tool.blockId = strVal(raw.blockId).length > 0 ? strVal(raw.blockId) : id;
+      tool.toolName = strVal(raw.toolName).length > 0 ? strVal(raw.toolName) : strVal(raw.text);
+      tool.summary = strVal(raw.text).length > 0 ? strVal(raw.text) : tool.toolName;
+      tool.inputPreview = strVal(raw.inputPreview);
+      tool.output = strVal(raw.output);
+      tool.preview = strVal(raw.preview);
+      tool.isError = raw.isError === true;
+      tool.running = false;
+      tool.durationMs = numVal(raw.durationMs);
+
+      if (result.length > 0 && result[result.length - 1].role === 'assistant') {
+        result[result.length - 1].tools.push(tool);
+      } else {
+        pendingTools.push(tool);
+      }
+      continue;
+    }
+
+    if (role === 'user') {
+      if (pendingThinking.length > 0 || pendingTools.length > 0) {
+        const orphan: ChatMessage = new ChatMessage();
+        orphan.id = 'assist_pre_' + i.toString();
+        orphan.role = 'assistant';
+        orphan.thinkingText = pendingThinking;
+        orphan.tools = pendingTools;
+        orphan.ts = ts;
+        result.push(orphan);
+        pendingThinking = '';
+        pendingTools = [];
+      }
+      const msg: ChatMessage = new ChatMessage();
+      msg.id = id;
+      msg.clientMessageId = strVal(raw._clientMessageId).length > 0 ? strVal(raw._clientMessageId) : strVal(raw.clientMessageId);
+      msg.role = 'user';
+      msg.text = strVal(raw.text);
+      msg.status = strVal(raw.status);
+      msg.ts = ts;
+      const mediaArr: MediaRefJson[] | undefined = raw._media !== undefined ? raw._media : raw.media;
+      if (mediaArr !== undefined && Array.isArray(mediaArr)) {
+        for (let m: number = 0; m < mediaArr.length; m++) {
+          const mr: MediaRefJson = mediaArr[m];
+          const ma: MediaAttachment = new MediaAttachment();
+          ma.kind = strVal(mr.kind);
+          ma.url = strVal(mr.url);
+          ma.mimeType = strVal(mr.mimeType);
+          ma.filename = strVal(mr.filename);
+          ma.size = numVal(mr.size);
+          msg.media.push(ma);
+        }
+      }
+      result.push(msg);
+      continue;
+    }
+
+    if (role === 'permission') {
+      const msg: ChatMessage = new ChatMessage();
+      msg.id = id;
+      msg.role = 'permission';
+      msg.text = strVal(raw.text);
+      msg.ts = ts;
+      const perm: PermissionRequestItem = new PermissionRequestItem();
+      perm.requestId = strVal(raw.requestId).length > 0 ? strVal(raw.requestId) : id;
+      perm.toolName = strVal(raw.toolName);
+      perm.inputPreview = strVal(raw.inputPreview);
+      perm.behavior = strVal(raw.behavior);
+      perm.settled = perm.behavior.length > 0;
+      perm.isAskUserQuestion = perm.toolName === 'AskUserQuestion';
+      if (raw.inputJson !== undefined && raw.inputJson.questions !== undefined && Array.isArray(raw.inputJson.questions)) {
+        for (let q: number = 0; q < raw.inputJson.questions.length; q++) {
+          const rq: AskQuestionJson = raw.inputJson.questions[q];
+          const g: OptionGroup = new OptionGroup();
+          g.question = strVal(rq.question);
+          g.multi = rq.multiSelect === true || rq.multi === true;
+          if (rq.options !== undefined && Array.isArray(rq.options)) {
+            for (let o: number = 0; o < rq.options.length; o++) {
+              const ro: AskOptionJson = rq.options[o];
+              const oi: OptionItem = new OptionItem();
+              oi.label = strVal(ro.label);
+              oi.desc = strVal(ro.description).length > 0 ? strVal(ro.description) : strVal(ro.desc);
+              if (oi.label.length > 0) {
+                g.options.push(oi);
+              }
+            }
+          }
+          perm.questions.push(g);
+        }
+      }
+      msg.permission = perm;
+      result.push(msg);
+      continue;
+    }
+
+    if (role === 'assistant') {
+      const msg: ChatMessage = new ChatMessage();
+      msg.id = id;
+      msg.clientMessageId = strVal(raw._clientMessageId).length > 0 ? strVal(raw._clientMessageId) : strVal(raw.clientMessageId);
+      msg.role = 'assistant';
+      msg.ts = ts;
+      msg.thinkingText = pendingThinking;
+      msg.tools = pendingTools;
+      pendingThinking = '';
+      pendingTools = [];
+
+      const rawText: string = strVal(raw.text);
+      const parsed: ParsedAssistant = parseAssistantMarkdown(rawText);
+      msg.text = parsed.cleanedMarkdown.length > 0 ? parsed.cleanedMarkdown : rawText;
+      msg.optionGroups = parsed.optionGroups;
+      msg.nextSuggestion = parsed.nextSuggestion;
+
+      if (raw._userError !== undefined) {
+        msg.errorCode = strVal(raw._userError.code);
+        const rawTitle: string = strVal(raw._userError.title);
+        msg.errorTitle = rawTitle.length > 0 ? rawTitle : '本次回复未能完成';
+        msg.errorMessage = humanizeError(0, msg.errorCode, strVal(raw._userError.message));
+      } else if (raw._errorCode !== undefined && raw._errorCode.length > 0) {
+        msg.errorCode = raw._errorCode;
+        msg.errorTitle = '本次回复未能完成';
+        msg.errorMessage = humanizeError(0, raw._errorCode, strVal(raw._errorDetail));
+      }
+      result.push(msg);
+      continue;
+    }
+
+    // system / plan / goal / agent-group / delegate-progress / runtime-event
+    const sysMsg: ChatMessage = new ChatMessage();
+    sysMsg.id = id;
+    sysMsg.role = 'system';
+    sysMsg.text = strVal(raw.text);
+    sysMsg.ts = ts;
+    if (sysMsg.text.length > 0) {
+      result.push(sysMsg);
+    }
+  }
+
+  if (pendingThinking.length > 0 || pendingTools.length > 0) {
+    const tail: ChatMessage = new ChatMessage();
+    tail.id = 'assist_tail_' + result.length.toString();
+    tail.role = 'assistant';
+    tail.thinkingText = pendingThinking;
+    tail.tools = pendingTools;
+    tail.ts = Date.now();
+    result.push(tail);
+  }
+
+  return result;
+}
+
+export class ClarvyApiClient {
+  private store: ClarvyStore;
+  private authExpiredHandler: ((reason: string) => void) | null = null;
+  private refreshPromise: Promise<boolean> | null = null;
+
+  constructor(store: ClarvyStore) {
+    this.store = store;
+  }
+
+  setAuthExpiredHandler(handler: (reason: string) => void): void {
+    this.authExpiredHandler = handler;
+  }
+
+  getStore(): ClarvyStore {
+    return this.store;
+  }
+
+  getBaseUrl(): string {
+    return this.store.getBaseUrl();
+  }
+
+  normalizeOrigin(raw: string): string {
+    let trimmed: string = raw.trim();
+    if (trimmed.length === 0) {
+      return DEFAULT_ORIGIN;
+    }
+    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+      trimmed = 'https://' + trimmed;
+    }
+    while (trimmed.endsWith('/')) {
+      trimmed = trimmed.substring(0, trimmed.length - 1);
+    }
+    return trimmed.length > 0 ? trimmed : DEFAULT_ORIGIN;
+  }
+
+  private async executeRaw(
+    url: string,
+    method: http.RequestMethod,
+    headers: Record<string, string>,
+    body: string | ArrayBuffer | null,
+    timeoutMs: number
+  ): Promise<RawHttpResult> {
+    const out: RawHttpResult = new RawHttpResult();
+    const req: http.HttpRequest = http.createHttp();
+    try {
+      const options: http.HttpRequestOptions = {
+        method: method,
+        header: headers,
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs,
+        expectDataType: http.HttpDataType.STRING
+      };
+      if (body !== null) {
+        options.extraData = body;
+      }
+      const resp: http.HttpResponse = await req.request(url, options);
+      out.statusCode = resp.responseCode;
+      out.body = typeof resp.result === 'string' ? resp.result : '';
+      out.setCookies = extractSetCookies(resp.header, resp.cookies);
+    } catch (err) {
+      const e: BusinessError = err as BusinessError;
+      out.statusCode = 0;
+      out.networkError = e.message !== undefined && e.message.length > 0 ? e.message : '网络请求失败';
+      hilog.warn(DOMAIN, TAG, 'HTTP %{public}s failed: %{public}s', url, out.networkError);
+    } finally {
+      try {
+        req.destroy();
+      } catch (destroyErr) {
+        // Ignore destroy errors
+      }
+    }
+    return out;
+  }
+
+  private buildAuthHeaders(contentType: string, customToken: string): Record<string, string> {
+    const headers: Record<string, string> = {
+      'X-OpenClaude-Client-Mode': 'native',
+      'Accept': 'application/json'
+    };
+    if (contentType.length > 0) {
+      headers['Content-Type'] = contentType;
+    }
+    const token: string = customToken.length > 0 ? customToken : this.store.getAccessToken();
+    if (token.length > 0) {
+      headers['Authorization'] = 'Bearer ' + token;
+    }
+    return headers;
+  }
+
+  private async requestAuthenticated(
+    path: string,
+    method: http.RequestMethod,
+    jsonBody: string | null,
+    timeoutMs: number = 30000
+  ): Promise<RawHttpResult> {
+    const url: string = this.getBaseUrl() + path;
+    const contentType: string = jsonBody !== null ? 'application/json' : '';
+    const firstHeaders: Record<string, string> = this.buildAuthHeaders(contentType, '');
+    const firstResp: RawHttpResult = await this.executeRaw(url, method, firstHeaders, jsonBody, timeoutMs);
+
+    if (firstResp.statusCode === 401 && this.store.getRefreshToken().length > 0) {
+      const refreshed: boolean = await this.refreshTokenSingleFlight();
+      if (refreshed) {
+        const retryHeaders: Record<string, string> = this.buildAuthHeaders(contentType, '');
+        return await this.executeRaw(url, method, retryHeaders, jsonBody, timeoutMs);
+      }
+    }
+    return firstResp;
+  }
+
+  private failResult<T>(resp: RawHttpResult, defaultMsg: string): ApiResult<T> {
+    const res: ApiResult<T> = new ApiResult<T>();
+    res.ok = false;
+    res.statusCode = resp.statusCode;
+    if (resp.networkError.length > 0) {
+      res.errorCode = 'NETWORK_ERROR';
+      res.errorMessage = humanizeError(0, 'NETWORK_ERROR', resp.networkError);
+    } else {
+      const errInfo: ErrorDetailJson = parseErrorBody(resp.statusCode, resp.body, defaultMsg);
+      const rawCode: string = errInfo.code !== undefined ? errInfo.code : 'HTTP_ERROR';
+      const rawMsg: string = errInfo.message !== undefined ? errInfo.message : defaultMsg;
+      res.errorCode = rawCode;
+      res.errorMessage = humanizeError(resp.statusCode, rawCode, rawMsg);
+    }
+    return res;
+  }
+
+  async checkHealth(baseUrl: string): Promise<ApiResult<HealthResult>> {
+    const res: ApiResult<HealthResult> = new ApiResult<HealthResult>();
+    const origin: string = this.normalizeOrigin(baseUrl);
+    const startMs: number = Date.now();
+    const headers: Record<string, string> = {
+      'X-OpenClaude-Client-Mode': 'native',
+      'Accept': 'application/json'
+    };
+    let raw: RawHttpResult = await this.executeRaw(origin + '/healthz', http.RequestMethod.GET, headers, null, 8000);
+    if (raw.statusCode === 404) {
+      raw = await this.executeRaw(origin + '/api/healthz', http.RequestMethod.GET, headers, null, 8000);
+    }
+    const elapsed: number = Date.now() - startMs;
+    const health: HealthResult = new HealthResult();
+    health.latencyMs = elapsed >= 0 ? elapsed : 0;
+    if (raw.statusCode >= 200 && raw.statusCode < 300) {
+      health.ok = true;
+      health.detail = '已连通';
+      res.ok = true;
+      res.statusCode = raw.statusCode;
+      res.data = health;
+      return res;
+    }
+    health.ok = false;
+    const healthErrCode: string = raw.networkError.length > 0 ? 'NETWORK_ERROR' : ('HTTP_' + raw.statusCode.toString());
+    const friendlyHealthErr: string = humanizeError(raw.statusCode, healthErrCode, raw.networkError);
+    health.detail = friendlyHealthErr;
+    res.ok = false;
+    res.statusCode = raw.statusCode;
+    res.errorCode = healthErrCode;
+    res.errorMessage = friendlyHealthErr;
+    res.data = health;
+    return res;
+  }
+
+  async fetchPublicConfig(baseUrl: string): Promise<ApiResult<PublicConfig>> {
+    const origin: string = this.normalizeOrigin(baseUrl);
+    const headers: Record<string, string> = {
+      'X-OpenClaude-Client-Mode': 'native',
+      'Accept': 'application/json'
+    };
+    const raw: RawHttpResult = await this.executeRaw(origin + '/api/public/config', http.RequestMethod.GET, headers, null, 10000);
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<PublicConfig>(raw, '获取站点配置失败');
+    }
+    const res: ApiResult<PublicConfig> = new ApiResult<PublicConfig>();
+    const cfg: PublicConfig = new PublicConfig();
+    try {
+      const json: PublicConfigJson = JSON.parse(raw.body) as PublicConfigJson;
+      cfg.turnstileBypass = json.turnstile_bypass === true;
+      cfg.allowRegistration = json.allow_registration === true;
+      cfg.featureAssistantMode = json.feature_assistant_mode === true;
+      cfg.featureSessionGoals = json.feature_session_goals === true;
+    } catch (err) {
+      // Return defaults
+    }
+    res.ok = true;
+    res.statusCode = raw.statusCode;
+    res.data = cfg;
+    return res;
+  }
+
+  async loginWithPassword(baseUrl: string, email: string, password: string): Promise<ApiResult<UserProfile>> {
+    const origin: string = this.normalizeOrigin(baseUrl);
+    const payload: LoginPayload = {
+      email: email.trim(),
+      password: password,
+      turnstile_token: 'bypass-native',
+      remember: true
+    };
+    const headers: Record<string, string> = {
+      'X-OpenClaude-Client-Mode': 'native',
+      'Content-Type': 'application/json',
+      'Accept': 'application/json'
+    };
+    const raw: RawHttpResult = await this.executeRaw(
+      origin + '/api/auth/login',
+      http.RequestMethod.POST,
+      headers,
+      JSON.stringify(payload),
+      15000
+    );
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<UserProfile>(raw, '登录失败，请检查账号和密码');
+    }
+    try {
+      const json: LoginResponseJson = JSON.parse(raw.body) as LoginResponseJson;
+      const tokens: AuthTokens = new AuthTokens();
+      tokens.accessToken = strVal(json.access_token);
+      tokens.refreshToken = strVal(json.refresh_token);
+      tokens.accessExp = numVal(json.access_exp);
+      tokens.refreshExp = numVal(json.refresh_exp);
+      if (tokens.accessToken.length === 0) {
+        return this.failResult<UserProfile>(raw, '登录信息未能生效，请稍后重试');
+      }
+      await this.store.setBaseUrl(origin);
+      await this.store.saveTokens(tokens);
+      const user: UserProfile = mapUserJson(json.user);
+      await this.store.saveUser(user);
+
+      const res: ApiResult<UserProfile> = new ApiResult<UserProfile>();
+      res.ok = true;
+      res.statusCode = raw.statusCode;
+      res.data = user;
+      return res;
+    } catch (err) {
+      return this.failResult<UserProfile>(raw, '解析登录响应失败');
+    }
+  }
+
+  async loginWithToken(baseUrl: string, token: string): Promise<ApiResult<UserProfile>> {
+    const origin: string = this.normalizeOrigin(baseUrl);
+    const cleanToken: string = token.trim();
+    const headers: Record<string, string> = this.buildAuthHeaders('', cleanToken);
+    const raw: RawHttpResult = await this.executeRaw(origin + '/api/me', http.RequestMethod.GET, headers, null, 15000);
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<UserProfile>(raw, '访问令牌验证失败，请检查后重试');
+    }
+    try {
+      const json: MeResponseJson = JSON.parse(raw.body) as MeResponseJson;
+      const user: UserProfile = mapUserJson(json.user);
+      await this.store.setBaseUrl(origin);
+      await this.store.saveManualToken(cleanToken);
+      await this.store.saveUser(user);
+
+      const res: ApiResult<UserProfile> = new ApiResult<UserProfile>();
+      res.ok = true;
+      res.statusCode = raw.statusCode;
+      res.data = user;
+      return res;
+    } catch (err) {
+      return this.failResult<UserProfile>(raw, '解析用户信息失败');
+    }
+  }
+
+  async fetchMe(): Promise<ApiResult<UserProfile>> {
+    const raw: RawHttpResult = await this.requestAuthenticated('/api/me', http.RequestMethod.GET, null, 15000);
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<UserProfile>(raw, '获取当前用户失败');
+    }
+    try {
+      const json: MeResponseJson = JSON.parse(raw.body) as MeResponseJson;
+      const user: UserProfile = mapUserJson(json.user);
+      await this.store.saveUser(user);
+      const res: ApiResult<UserProfile> = new ApiResult<UserProfile>();
+      res.ok = true;
+      res.statusCode = raw.statusCode;
+      res.data = user;
+      return res;
+    } catch (err) {
+      return this.failResult<UserProfile>(raw, '解析用户信息失败');
+    }
+  }
+
+  async refreshTokenSingleFlight(): Promise<boolean> {
+    if (this.refreshPromise !== null) {
+      return await this.refreshPromise;
+    }
+    const task: Promise<boolean> = this.doRefreshToken();
+    this.refreshPromise = task;
+    try {
+      return await task;
+    } finally {
+      this.refreshPromise = null;
+    }
+  }
+
+  private async doRefreshToken(): Promise<boolean> {
+    const currentRefresh: string = this.store.getRefreshToken();
+    if (currentRefresh.length === 0) {
+      return false;
+    }
+    const url: string = this.getBaseUrl() + '/api/auth/refresh';
+    const headers: Record<string, string> = {
+      'X-OpenClaude-Client-Mode': 'native',
+      'X-OpenClaude-Refresh-Token': currentRefresh,
+      'Content-Type': 'application/json',
+      'Accept': 'application/json'
+    };
+    const payload: RefreshPayload = {
+      refresh_token: currentRefresh,
+      client_mode: 'native'
+    };
+    const raw: RawHttpResult = await this.executeRaw(
+      url,
+      http.RequestMethod.POST,
+      headers,
+      JSON.stringify(payload),
+      15000
+    );
+    if (raw.statusCode >= 200 && raw.statusCode < 300) {
+      try {
+        const json: RefreshResponseJson = JSON.parse(raw.body) as RefreshResponseJson;
+        const nextAccess: string = strVal(json.access_token);
+        const nextRefresh: string = strVal(json.refresh_token);
+        if (nextAccess.length > 0) {
+          const tokens: AuthTokens = new AuthTokens();
+          tokens.accessToken = nextAccess;
+          tokens.refreshToken = nextRefresh.length > 0 ? nextRefresh : currentRefresh;
+          tokens.accessExp = numVal(json.access_exp);
+          tokens.refreshExp = numVal(json.refresh_exp);
+          await this.store.saveTokens(tokens);
+          return true;
+        }
+      } catch (err) {
+        return false;
+      }
+    }
+    if (raw.statusCode === 401) {
+      const errInfo: ErrorDetailJson = parseErrorBody(raw.statusCode, raw.body, '登录已过期');
+      if (errInfo.code === 'REFRESH_RACE') {
+        // Do not clear auth on concurrent refresh grace race
+        return this.store.getAccessToken().length > 0;
+      }
+      await this.store.clearAuth();
+      if (this.authExpiredHandler !== null) {
+        const rawCode: string = errInfo.code !== undefined ? errInfo.code : 'UNAUTHORIZED';
+        const rawMsg: string = errInfo.message !== undefined ? errInfo.message : '登录状态已过期，请重新登录';
+        this.authExpiredHandler(humanizeError(401, rawCode, rawMsg));
+      }
+    }
+    return false;
+  }
+
+  async logout(): Promise<ApiResult<boolean>> {
+    const refreshToken: string = this.store.getRefreshToken();
+    const headers: Record<string, string> = {
+      'X-OpenClaude-Client-Mode': 'native',
+      'Content-Type': 'application/json',
+      'Accept': 'application/json'
+    };
+    if (refreshToken.length > 0) {
+      headers['X-OpenClaude-Refresh-Token'] = refreshToken;
+    }
+    const token: string = this.store.getAccessToken();
+    if (token.length > 0) {
+      headers['Authorization'] = 'Bearer ' + token;
+    }
+    const payload: LogoutPayload = { refresh_token: refreshToken };
+    const raw: RawHttpResult = await this.executeRaw(
+      this.getBaseUrl() + '/api/auth/logout',
+      http.RequestMethod.POST,
+      headers,
+      JSON.stringify(payload),
+      10000
+    );
+    await this.store.clearAuth();
+    const res: ApiResult<boolean> = new ApiResult<boolean>();
+    res.ok = true;
+    res.statusCode = raw.statusCode;
+    res.data = true;
+    return res;
+  }
+
+  async createWebSession(): Promise<ApiResult<WebSessionCookies>> {
+    const url: string = this.getBaseUrl() + '/api/auth/native/web-session';
+    const buildHeaders = (): Record<string, string> => {
+      const h: Record<string, string> = this.buildAuthHeaders('application/json', '');
+      const rt: string = this.store.getRefreshToken();
+      if (rt.length > 0) {
+        h['X-OpenClaude-Refresh-Token'] = rt;
+      }
+      return h;
+    };
+    let raw: RawHttpResult = await this.executeRaw(url, http.RequestMethod.POST, buildHeaders(), '{}', 15000);
+    if (raw.statusCode === 401 && this.store.getRefreshToken().length > 0) {
+      const refreshed: boolean = await this.refreshTokenSingleFlight();
+      if (refreshed) {
+        raw = await this.executeRaw(url, http.RequestMethod.POST, buildHeaders(), '{}', 15000);
+      }
+    }
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<WebSessionCookies>(raw, '工作台暂时无法打开，请稍后重试');
+    }
+    const wsCookies: WebSessionCookies = new WebSessionCookies();
+    wsCookies.ok = true;
+    wsCookies.setCookies = raw.setCookies.slice();
+    try {
+      const json: WebSessionResponseJson = JSON.parse(raw.body) as WebSessionResponseJson;
+      if (json.ok === false) {
+        wsCookies.ok = false;
+      }
+    } catch (err) {
+      // Keep ok=true for 2xx
+    }
+    const res: ApiResult<WebSessionCookies> = new ApiResult<WebSessionCookies>();
+    res.ok = wsCookies.ok;
+    res.statusCode = raw.statusCode;
+    res.data = wsCookies;
+    return res;
+  }
+
+  async listSessions(limit: number): Promise<ApiResult<SessionMeta[]>> {
+    const safeLimit: number = limit > 0 ? limit : 50;
+    const raw: RawHttpResult = await this.requestAuthenticated(
+      '/api/sessions/list?limit=' + safeLimit.toString(),
+      http.RequestMethod.GET,
+      null
+    );
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<SessionMeta[]>(raw, '获取会话列表失败');
+    }
+    try {
+      const json: SessionListResponseJson = JSON.parse(raw.body) as SessionListResponseJson;
+      const list: SessionMeta[] = [];
+      if (json.sessions !== undefined && Array.isArray(json.sessions)) {
+        for (let i: number = 0; i < json.sessions.length; i++) {
+          list.push(mapSessionJson(json.sessions[i]));
+        }
+      }
+      await this.store.saveCachedSessions(list);
+      const res: ApiResult<SessionMeta[]> = new ApiResult<SessionMeta[]>();
+      res.ok = true;
+      res.statusCode = raw.statusCode;
+      res.data = list;
+      return res;
+    } catch (err) {
+      return this.failResult<SessionMeta[]>(raw, '解析会话列表失败');
+    }
+  }
+
+  async searchSessions(query: string): Promise<ApiResult<SessionMeta[]>> {
+    const q: string = encodeURIComponent(query.trim());
+    const raw: RawHttpResult = await this.requestAuthenticated(
+      '/api/sessions/search?q=' + q + '&limit=30',
+      http.RequestMethod.GET,
+      null
+    );
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<SessionMeta[]>(raw, '搜索会话失败');
+    }
+    try {
+      const json: SessionListResponseJson = JSON.parse(raw.body) as SessionListResponseJson;
+      const arr: SessionMetaJson[] | undefined = json.sessions !== undefined
+        ? json.sessions
+        : (json.results !== undefined ? json.results : json.hits);
+      const list: SessionMeta[] = [];
+      if (arr !== undefined && Array.isArray(arr)) {
+        for (let i: number = 0; i < arr.length; i++) {
+          list.push(mapSessionJson(arr[i]));
+        }
+      }
+      const res: ApiResult<SessionMeta[]> = new ApiResult<SessionMeta[]>();
+      res.ok = true;
+      res.statusCode = raw.statusCode;
+      res.data = list;
+      return res;
+    } catch (err) {
+      return this.failResult<SessionMeta[]>(raw, '解析搜索结果失败');
+    }
+  }
+
+  async fetchSessionMessages(sessionId: string): Promise<ApiResult<ChatMessage[]>> {
+    const raw: RawHttpResult = await this.requestAuthenticated(
+      '/api/sessions/' + encodeURIComponent(sessionId),
+      http.RequestMethod.GET,
+      null
+    );
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<ChatMessage[]>(raw, '获取会话消息失败');
+    }
+    try {
+      const json: SessionDetailResponseJson = JSON.parse(raw.body) as SessionDetailResponseJson;
+      const list: ChatMessage[] = (json.messages !== undefined && Array.isArray(json.messages))
+        ? parseHistoryMessages(json.messages)
+        : [];
+      await this.store.saveCachedMessages(sessionId, list);
+      const res: ApiResult<ChatMessage[]> = new ApiResult<ChatMessage[]>();
+      res.ok = true;
+      res.statusCode = raw.statusCode;
+      res.data = list;
+      return res;
+    } catch (err) {
+      return this.failResult<ChatMessage[]>(raw, '解析会话消息失败');
+    }
+  }
+
+  async fetchLiveUnits(sessionId: string): Promise<ApiResult<ChatMessage[]>> {
+    const raw: RawHttpResult = await this.requestAuthenticated(
+      '/api/sessions/' + encodeURIComponent(sessionId) + '/live-frames?view=units&n=20',
+      http.RequestMethod.GET,
+      null
+    );
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<ChatMessage[]>(raw, '获取实时单元失败');
+    }
+    try {
+      const json: LiveUnitsResponseJson = JSON.parse(raw.body) as LiveUnitsResponseJson;
+      const list: ChatMessage[] = [];
+      if (json.units !== undefined && Array.isArray(json.units) && json.units.length > 0) {
+        const msg: ChatMessage = new ChatMessage();
+        msg.id = 'live_' + sessionId;
+        msg.role = 'assistant';
+        msg.streaming = json.openDispatch === true;
+        msg.ts = Date.now();
+        for (let i: number = 0; i < json.units.length; i++) {
+          const u: LiveUnitJson = json.units[i];
+          const kind: string = strVal(u.kind);
+          if (kind === 'thinking') {
+            const t: string = strVal(u.text);
+            msg.thinkingText = msg.thinkingText.length > 0 ? (msg.thinkingText + '\n' + t) : t;
+          } else if (kind === 'tool') {
+            const tool: ToolItem = new ToolItem();
+            tool.blockId = strVal(u.id).length > 0 ? strVal(u.id) : ('lu_' + i.toString());
+            tool.toolName = strVal(u.toolName);
+            tool.summary = tool.toolName;
+            tool.output = strVal(u.output);
+            tool.preview = strVal(u.preview);
+            tool.isError = u.isError === true;
+            tool.running = u.open === true;
+            msg.tools.push(tool);
+          } else if (kind === 'text') {
+            const t: string = strVal(u.text);
+            msg.text = msg.text.length > 0 ? (msg.text + '\n' + t) : t;
+          }
+        }
+        const parsed: ParsedAssistant = parseAssistantMarkdown(msg.text);
+        if (parsed.cleanedMarkdown.length > 0) {
+          msg.text = parsed.cleanedMarkdown;
+        }
+        msg.optionGroups = parsed.optionGroups;
+        msg.nextSuggestion = parsed.nextSuggestion;
+        list.push(msg);
+      }
+      const res: ApiResult<ChatMessage[]> = new ApiResult<ChatMessage[]>();
+      res.ok = true;
+      res.statusCode = raw.statusCode;
+      res.data = list;
+      return res;
+    } catch (err) {
+      return this.failResult<ChatMessage[]>(raw, '解析实时单元失败');
+    }
+  }
+
+  async createSession(sessionId: string, title: string, modelId: string, projectId: string): Promise<ApiResult<boolean>> {
+    const now: number = Date.now();
+    const payload: CreateSessionPayload = {
+      agentId: 'main',
+      title: title,
+      createdAt: now,
+      lastAt: now
+    };
+    if (modelId.length > 0) {
+      payload.modelId = modelId;
+    }
+    if (projectId.length > 0) {
+      payload.projectId = projectId;
+    }
+    const raw: RawHttpResult = await this.requestAuthenticated(
+      '/api/sessions/' + encodeURIComponent(sessionId),
+      http.RequestMethod.PUT,
+      JSON.stringify(payload)
+    );
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<boolean>(raw, '创建会话失败');
+    }
+    const res: ApiResult<boolean> = new ApiResult<boolean>();
+    res.ok = true;
+    res.statusCode = raw.statusCode;
+    res.data = true;
+    return res;
+  }
+
+  async patchSession(
+    sessionId: string,
+    title: string | null,
+    modelId: string | null,
+    pinned: boolean | null,
+    archived: boolean | null
+  ): Promise<ApiResult<boolean>> {
+    const payload: PatchSessionPayload = {};
+    if (title !== null) {
+      payload.title = title;
+    }
+    if (modelId !== null) {
+      payload.modelId = modelId;
+    }
+    if (pinned !== null) {
+      payload.pinned = pinned;
+    }
+    if (archived !== null) {
+      payload.archived = archived;
+    }
+    const patchMethodObj: Object = 'PATCH';
+    const patchMethod: http.RequestMethod = patchMethodObj as http.RequestMethod;
+    let raw: RawHttpResult = await this.requestAuthenticated(
+      '/api/sessions/' + encodeURIComponent(sessionId),
+      patchMethod,
+      JSON.stringify(payload)
+    );
+    if ((raw.statusCode < 200 || raw.statusCode >= 300) && (pinned !== null || archived !== null) && title === null && modelId === null) {
+      const batchPayload: BatchSessionPayload = { ids: [sessionId] };
+      if (pinned !== null) {
+        batchPayload.pinned = pinned;
+      }
+      if (archived !== null) {
+        batchPayload.archived = archived;
+      }
+      raw = await this.requestAuthenticated(
+        '/api/sessions/batch',
+        http.RequestMethod.POST,
+        JSON.stringify(batchPayload)
+      );
+    }
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<boolean>(raw, '更新会话失败');
+    }
+    const res: ApiResult<boolean> = new ApiResult<boolean>();
+    res.ok = true;
+    res.statusCode = raw.statusCode;
+    res.data = true;
+    return res;
+  }
+
+  async deleteSession(sessionId: string): Promise<ApiResult<boolean>> {
+    const raw: RawHttpResult = await this.requestAuthenticated(
+      '/api/sessions/' + encodeURIComponent(sessionId),
+      http.RequestMethod.DELETE,
+      null
+    );
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<boolean>(raw, '删除会话失败');
+    }
+    const res: ApiResult<boolean> = new ApiResult<boolean>();
+    res.ok = true;
+    res.statusCode = raw.statusCode;
+    res.data = true;
+    return res;
+  }
+
+  async markSessionRead(sessionId: string): Promise<ApiResult<boolean>> {
+    const raw: RawHttpResult = await this.requestAuthenticated(
+      '/api/sessions/' + encodeURIComponent(sessionId) + '/read',
+      http.RequestMethod.POST,
+      '{}'
+    );
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<boolean>(raw, '标记已读失败');
+    }
+    const res: ApiResult<boolean> = new ApiResult<boolean>();
+    res.ok = true;
+    res.statusCode = raw.statusCode;
+    res.data = true;
+    return res;
+  }
+
+  async listProjects(): Promise<ApiResult<ChatProject[]>> {
+    const raw: RawHttpResult = await this.requestAuthenticated('/api/chat-projects', http.RequestMethod.GET, null);
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<ChatProject[]>(raw, '获取项目列表失败');
+    }
+    try {
+      const json: ProjectsResponseJson = JSON.parse(raw.body) as ProjectsResponseJson;
+      const list: ChatProject[] = [];
+      if (json.projects !== undefined && Array.isArray(json.projects)) {
+        for (let i: number = 0; i < json.projects.length; i++) {
+          list.push(mapProjectJson(json.projects[i]));
+        }
+      }
+      const res: ApiResult<ChatProject[]> = new ApiResult<ChatProject[]>();
+      res.ok = true;
+      res.statusCode = raw.statusCode;
+      res.data = list;
+      return res;
+    } catch (err) {
+      return this.failResult<ChatProject[]>(raw, '解析项目列表失败');
+    }
+  }
+
+  async createProject(name: string, instructions: string): Promise<ApiResult<ChatProject>> {
+    const payload: CreateProjectPayload = { name: name.trim(), instructions: instructions };
+    const raw: RawHttpResult = await this.requestAuthenticated(
+      '/api/chat-projects',
+      http.RequestMethod.POST,
+      JSON.stringify(payload)
+    );
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<ChatProject>(raw, '创建项目失败');
+    }
+    try {
+      const json: ProjectsResponseJson = JSON.parse(raw.body) as ProjectsResponseJson;
+      const proj: ChatProject = json.project !== undefined ? mapProjectJson(json.project) : new ChatProject();
+      const res: ApiResult<ChatProject> = new ApiResult<ChatProject>();
+      res.ok = true;
+      res.statusCode = raw.statusCode;
+      res.data = proj;
+      return res;
+    } catch (err) {
+      return this.failResult<ChatProject>(raw, '解析项目信息失败');
+    }
+  }
+
+  async listModels(): Promise<ApiResult<ModelInfo[]>> {
+    const raw: RawHttpResult = await this.requestAuthenticated('/api/public/models', http.RequestMethod.GET, null);
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<ModelInfo[]>(raw, '获取模型列表失败');
+    }
+    try {
+      const json: ModelsResponseJson = JSON.parse(raw.body) as ModelsResponseJson;
+      const list: ModelInfo[] = [];
+      if (json.models !== undefined && Array.isArray(json.models)) {
+        for (let i: number = 0; i < json.models.length; i++) {
+          list.push(mapModelJson(json.models[i], false));
+        }
+      }
+      if (json.locked_models !== undefined && Array.isArray(json.locked_models)) {
+        for (let i: number = 0; i < json.locked_models.length; i++) {
+          list.push(mapModelJson(json.locked_models[i], true));
+        }
+      }
+      const res: ApiResult<ModelInfo[]> = new ApiResult<ModelInfo[]>();
+      res.ok = true;
+      res.statusCode = raw.statusCode;
+      res.data = list;
+      return res;
+    } catch (err) {
+      return this.failResult<ModelInfo[]>(raw, '解析模型列表失败');
+    }
+  }
+
+  async listAgents(): Promise<ApiResult<AgentInfo[]>> {
+    const raw: RawHttpResult = await this.requestAuthenticated('/api/agents', http.RequestMethod.GET, null);
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<AgentInfo[]>(raw, '获取专家列表失败');
+    }
+    try {
+      const json: AgentsResponseJson = JSON.parse(raw.body) as AgentsResponseJson;
+      const list: AgentInfo[] = [];
+      if (json.agents !== undefined && Array.isArray(json.agents)) {
+        for (let i: number = 0; i < json.agents.length; i++) {
+          const item: AgentJson = json.agents[i];
+          const a: AgentInfo = new AgentInfo();
+          a.id = strVal(item.id);
+          a.name = strVal(item.name);
+          a.model = strVal(item.model);
+          a.description = strVal(item.description);
+          list.push(a);
+        }
+      }
+      const res: ApiResult<AgentInfo[]> = new ApiResult<AgentInfo[]>();
+      res.ok = true;
+      res.statusCode = raw.statusCode;
+      res.data = list;
+      return res;
+    } catch (err) {
+      return this.failResult<AgentInfo[]>(raw, '解析专家列表失败');
+    }
+  }
+
+  async listBoardProjects(): Promise<ApiResult<BoardProject[]>> {
+    const raw: RawHttpResult = await this.requestAuthenticated('/api/board/projects', http.RequestMethod.GET, null);
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<BoardProject[]>(raw, '获取任务项目失败');
+    }
+    try {
+      const json: BoardProjectsResponseJson = JSON.parse(raw.body) as BoardProjectsResponseJson;
+      const list: BoardProject[] = [];
+      if (json.items !== undefined && Array.isArray(json.items)) {
+        for (let i: number = 0; i < json.items.length; i++) {
+          const item: BoardProjectJson = json.items[i];
+          const bp: BoardProject = new BoardProject();
+          bp.id = strVal(item.id);
+          bp.key = strVal(item.key);
+          bp.name = strVal(item.name);
+          bp.description = strVal(item.description);
+          list.push(bp);
+        }
+      }
+      const res: ApiResult<BoardProject[]> = new ApiResult<BoardProject[]>();
+      res.ok = true;
+      res.statusCode = raw.statusCode;
+      res.data = list;
+      return res;
+    } catch (err) {
+      return this.failResult<BoardProject[]>(raw, '解析任务项目失败');
+    }
+  }
+
+  async listBoardTickets(projectId: string, status: string): Promise<ApiResult<BoardTicket[]>> {
+    const parts: string[] = [];
+    if (projectId.length > 0) {
+      parts.push('projectId=' + encodeURIComponent(projectId));
+    }
+    if (status.length > 0) {
+      parts.push('status=' + encodeURIComponent(status));
+    }
+    const qs: string = parts.length > 0 ? ('?' + parts.join('&')) : '';
+    const raw: RawHttpResult = await this.requestAuthenticated('/api/board/tickets' + qs, http.RequestMethod.GET, null);
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<BoardTicket[]>(raw, '获取任务列表失败');
+    }
+    try {
+      const json: BoardTicketsResponseJson = JSON.parse(raw.body) as BoardTicketsResponseJson;
+      const list: BoardTicket[] = [];
+      if (json.items !== undefined && Array.isArray(json.items)) {
+        for (let i: number = 0; i < json.items.length; i++) {
+          list.push(mapTicketJson(json.items[i]));
+        }
+      }
+      const res: ApiResult<BoardTicket[]> = new ApiResult<BoardTicket[]>();
+      res.ok = true;
+      res.statusCode = raw.statusCode;
+      res.data = list;
+      return res;
+    } catch (err) {
+      return this.failResult<BoardTicket[]>(raw, '解析任务列表失败');
+    }
+  }
+
+  async createBoardTicket(
+    projectId: string,
+    type: string,
+    title: string,
+    body: string,
+    priority: string
+  ): Promise<ApiResult<BoardTicket>> {
+    const payload: CreateTicketPayload = {
+      projectId: projectId,
+      type: type.length > 0 ? type : 'task',
+      title: title.trim(),
+      body: body,
+      priority: priority.length > 0 ? priority : 'medium'
+    };
+    const raw: RawHttpResult = await this.requestAuthenticated(
+      '/api/board/tickets',
+      http.RequestMethod.POST,
+      JSON.stringify(payload)
+    );
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<BoardTicket>(raw, '创建任务失败');
+    }
+    try {
+      const json: BoardTicketsResponseJson = JSON.parse(raw.body) as BoardTicketsResponseJson;
+      const ticket: BoardTicket = json.ticket !== undefined ? mapTicketJson(json.ticket) : new BoardTicket();
+      const res: ApiResult<BoardTicket> = new ApiResult<BoardTicket>();
+      res.ok = true;
+      res.statusCode = raw.statusCode;
+      res.data = ticket;
+      return res;
+    } catch (err) {
+      return this.failResult<BoardTicket>(raw, '解析任务响应失败');
+    }
+  }
+
+  async approveBoardTicket(ticketId: string, expectedVersion: number): Promise<ApiResult<BoardTicket>> {
+    const payload: ApproveTicketPayload = { expectedVersion: expectedVersion };
+    const raw: RawHttpResult = await this.requestAuthenticated(
+      '/api/board/tickets/' + encodeURIComponent(ticketId) + '/approve',
+      http.RequestMethod.POST,
+      JSON.stringify(payload)
+    );
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<BoardTicket>(raw, '审批任务失败');
+    }
+    try {
+      const json: BoardTicketsResponseJson = JSON.parse(raw.body) as BoardTicketsResponseJson;
+      const ticket: BoardTicket = json.ticket !== undefined ? mapTicketJson(json.ticket) : new BoardTicket();
+      const res: ApiResult<BoardTicket> = new ApiResult<BoardTicket>();
+      res.ok = true;
+      res.statusCode = raw.statusCode;
+      res.data = ticket;
+      return res;
+    } catch (err) {
+      return this.failResult<BoardTicket>(raw, '解析审批响应失败');
+    }
+  }
+
+  async listPendingDecisions(): Promise<ApiResult<PendingDecision[]>> {
+    const raw: RawHttpResult = await this.requestAuthenticated('/api/me/pending-decisions', http.RequestMethod.GET, null);
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<PendingDecision[]>(raw, '获取待审批列表失败');
+    }
+    try {
+      const json: PendingDecisionsResponseJson = JSON.parse(raw.body) as PendingDecisionsResponseJson;
+      const list: PendingDecision[] = [];
+      if (json.items !== undefined && Array.isArray(json.items)) {
+        for (let i: number = 0; i < json.items.length; i++) {
+          const item: PendingDecisionJson = json.items[i];
+          const d: PendingDecision = new PendingDecision();
+          d.id = strVal(item.id);
+          d.source = strVal(item.source);
+          d.title = strVal(item.title);
+          d.summary = strVal(item.summary);
+          d.detail = strVal(item.detail);
+          d.status = strVal(item.status);
+          d.targetId = strVal(item.targetId);
+          d.createdAt = numVal(item.createdAt);
+          list.push(d);
+        }
+      }
+      const res: ApiResult<PendingDecision[]> = new ApiResult<PendingDecision[]>();
+      res.ok = true;
+      res.statusCode = raw.statusCode;
+      res.data = list;
+      return res;
+    } catch (err) {
+      return this.failResult<PendingDecision[]>(raw, '解析待审批列表失败');
+    }
+  }
+
+  async resolvePendingDecision(decisionId: string, approve: boolean, reason: string): Promise<ApiResult<boolean>> {
+    const payload: ResolveDecisionPayload = {
+      decision: approve ? 'approve' : 'deny',
+      reason: reason
+    };
+    const raw: RawHttpResult = await this.requestAuthenticated(
+      '/api/me/pending-decisions/' + encodeURIComponent(decisionId) + '/resolve',
+      http.RequestMethod.POST,
+      JSON.stringify(payload)
+    );
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<boolean>(raw, '提交审批决策失败');
+    }
+    const res: ApiResult<boolean> = new ApiResult<boolean>();
+    res.ok = true;
+    res.statusCode = raw.statusCode;
+    res.data = true;
+    return res;
+  }
+
+  async listCronJobs(): Promise<ApiResult<CronJob[]>> {
+    const raw: RawHttpResult = await this.requestAuthenticated('/api/cron', http.RequestMethod.GET, null);
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<CronJob[]>(raw, '获取定时提醒失败');
+    }
+    try {
+      const json: CronJobsResponseJson = JSON.parse(raw.body) as CronJobsResponseJson;
+      const list: CronJob[] = [];
+      if (json.jobs !== undefined && Array.isArray(json.jobs)) {
+        for (let i: number = 0; i < json.jobs.length; i++) {
+          list.push(mapCronJson(json.jobs[i]));
+        }
+      }
+      const res: ApiResult<CronJob[]> = new ApiResult<CronJob[]>();
+      res.ok = true;
+      res.statusCode = raw.statusCode;
+      res.data = list;
+      return res;
+    } catch (err) {
+      return this.failResult<CronJob[]>(raw, '解析定时提醒失败');
+    }
+  }
+
+  async createCronJob(label: string, schedule: string, prompt: string, oneshot: boolean): Promise<ApiResult<CronJob>> {
+    const payload: CreateCronPayload = {
+      label: label.trim(),
+      schedule: schedule.trim(),
+      prompt: prompt.trim(),
+      oneshot: oneshot,
+      agent: 'main',
+      deliver: 'webchat'
+    };
+    const raw: RawHttpResult = await this.requestAuthenticated(
+      '/api/cron',
+      http.RequestMethod.POST,
+      JSON.stringify(payload)
+    );
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<CronJob>(raw, '创建定时提醒失败');
+    }
+    try {
+      const json: CronJobsResponseJson = JSON.parse(raw.body) as CronJobsResponseJson;
+      const job: CronJob = json.job !== undefined ? mapCronJson(json.job) : new CronJob();
+      const res: ApiResult<CronJob> = new ApiResult<CronJob>();
+      res.ok = true;
+      res.statusCode = raw.statusCode;
+      res.data = job;
+      return res;
+    } catch (err) {
+      return this.failResult<CronJob>(raw, '解析定时提醒响应失败');
+    }
+  }
+
+  async toggleCronJob(jobId: string, enabled: boolean): Promise<ApiResult<CronJob>> {
+    const payload: ToggleCronPayload = { enabled: enabled };
+    const raw: RawHttpResult = await this.requestAuthenticated(
+      '/api/cron/' + encodeURIComponent(jobId),
+      http.RequestMethod.PUT,
+      JSON.stringify(payload)
+    );
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<CronJob>(raw, '更新定时提醒状态失败');
+    }
+    try {
+      const json: CronJobsResponseJson = JSON.parse(raw.body) as CronJobsResponseJson;
+      const job: CronJob = json.job !== undefined ? mapCronJson(json.job) : new CronJob();
+      const res: ApiResult<CronJob> = new ApiResult<CronJob>();
+      res.ok = true;
+      res.statusCode = raw.statusCode;
+      res.data = job;
+      return res;
+    } catch (err) {
+      return this.failResult<CronJob>(raw, '解析定时提醒响应失败');
+    }
+  }
+
+  async deleteCronJob(jobId: string): Promise<ApiResult<boolean>> {
+    const raw: RawHttpResult = await this.requestAuthenticated(
+      '/api/cron/' + encodeURIComponent(jobId),
+      http.RequestMethod.DELETE,
+      null
+    );
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<boolean>(raw, '删除定时提醒失败');
+    }
+    const res: ApiResult<boolean> = new ApiResult<boolean>();
+    res.ok = true;
+    res.statusCode = raw.statusCode;
+    res.data = true;
+    return res;
+  }
+
+  async runCronJobNow(jobId: string): Promise<ApiResult<boolean>> {
+    const raw: RawHttpResult = await this.requestAuthenticated(
+      '/api/cron/' + encodeURIComponent(jobId) + '/run',
+      http.RequestMethod.POST,
+      '{}'
+    );
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<boolean>(raw, '立即触发定时提醒失败');
+    }
+    const res: ApiResult<boolean> = new ApiResult<boolean>();
+    res.ok = true;
+    res.statusCode = raw.statusCode;
+    res.data = true;
+    return res;
+  }
+
+  async uploadFile(filename: string, mimeType: string, data: ArrayBuffer): Promise<ApiResult<MediaAttachment>> {
+    const safeMime: string = mimeType.length > 0 ? mimeType : 'application/octet-stream';
+    const url: string = this.getBaseUrl() + '/api/uploads';
+    const buildHeaders = (): Record<string, string> => {
+      const h: Record<string, string> = this.buildAuthHeaders(safeMime, '');
+      if (filename.length > 0) {
+        h['X-Filename'] = encodeURIComponent(filename);
+      }
+      return h;
+    };
+    let raw: RawHttpResult = await this.executeRaw(url, http.RequestMethod.POST, buildHeaders(), data, 60000);
+    if (raw.statusCode === 401 && this.store.getRefreshToken().length > 0) {
+      const refreshed: boolean = await this.refreshTokenSingleFlight();
+      if (refreshed) {
+        raw = await this.executeRaw(url, http.RequestMethod.POST, buildHeaders(), data, 60000);
+      }
+    }
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<MediaAttachment>(raw, '上传文件失败');
+    }
+    try {
+      const json: UploadResponseJson = JSON.parse(raw.body) as UploadResponseJson;
+      const att: MediaAttachment = new MediaAttachment();
+      att.url = strVal(json.url);
+      att.mimeType = strVal(json.mimeType).length > 0 ? strVal(json.mimeType) : safeMime;
+      att.size = numVal(json.size) > 0 ? numVal(json.size) : data.byteLength;
+      att.filename = filename;
+      att.kind = att.mimeType.startsWith('image/') ? 'image' : 'file';
+      const res: ApiResult<MediaAttachment> = new ApiResult<MediaAttachment>();
+      res.ok = true;
+      res.statusCode = raw.statusCode;
+      res.data = att;
+      return res;
+    } catch (err) {
+      return this.failResult<MediaAttachment>(raw, '解析上传响应失败');
+    }
+  }
+}

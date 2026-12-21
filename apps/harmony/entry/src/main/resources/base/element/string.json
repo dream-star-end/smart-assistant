@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "从简主模块"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "从简主入口"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "从简"
+    }
+  ]
+}
