@@ -30,11 +30,8 @@ import {
   stampAutoMemoryFrontmatter,
 } from './autoMemoryWrite.js'
 import { acquireKernelFileLock, type KernelFileLock } from './kernelFileLock.js'
-import {
-  MEMORY_FILE_RE,
-  normalizeMemoryEol,
-  parseMemoryFrontmatter,
-} from './memoryFrontmatter.js'
+import { MEMORY_FILE_RE, type MemoryAceDeltaInput, type MemoryAceMeta, type MemoryAceStatus, applyAceDeltaToContent, computeMemoryAceRankDelta, extractAceMetaFields, normalizeMemoryEol, orderIndexLinesByAce, parseMemoryAceMeta, parseMemoryFrontmatter } from './memoryFrontmatter.js'
+export type { MemoryAceDeltaInput }
 import { acquireFileLock, scanMemoryContent } from './memoryShared.js'
 import { isMemoryExpired, memoryCalendarDate } from './memoryTtl.js'
 import { paths } from './paths.js'
@@ -55,6 +52,7 @@ export interface MemoryFileMeta {
   type: string // frontmatter.type,缺失兜底为 'project'
   expires?: string // frontmatter.expires,缺省表示永不过期
   source?: string // frontmatter.source,auto 写入会盖 source: auto
+  helpfulCount?: number; harmfulCount?: number; lastUsedAt?: string; status?: MemoryAceStatus; supersededBy?: string
   mtimeMs: number
   size: number
 }
@@ -725,16 +723,7 @@ export class MemoryDir {
         continue
       }
       const { fm, body } = parseMemoryFrontmatter(raw)
-      out.push({
-        file: name,
-        name: fm.name || name.replace(/\.md$/i, ''),
-        description: fm.description || firstNonEmptyLine(body),
-        type: fm.type || 'project',
-        ...(fm.expires ? { expires: fm.expires } : {}),
-        ...(fm.source ? { source: fm.source } : {}),
-        mtimeMs: st.mtimeMs,
-        size: st.size,
-      })
+      out.push({ file: name, name: fm.name || name.replace(/\.md$/i, ''), description: fm.description || firstNonEmptyLine(body), type: fm.type || 'project', ...(fm.expires ? { expires: fm.expires } : {}), ...(fm.source ? { source: fm.source } : {}), ...extractAceMetaFields(fm), mtimeMs: st.mtimeMs, size: st.size })
     }
     out.sort((a, b) => b.mtimeMs - a.mtimeMs)
     return out
@@ -825,6 +814,25 @@ export class MemoryDir {
       return warning
         ? { ok: true as const, version: sha16(content), warning }
         : { ok: true as const, version: sha16(content) }
+    })
+  }
+
+  async applyAceDelta(file: string, input: MemoryAceDeltaInput): Promise<WriteResult & { ace?: MemoryAceMeta }> {
+    if (!MEMORY_FILE_RE.test(file) || basename(file) !== file) return { ok: false, error: `invalid memory file name: ${file}` }
+    if (isForbiddenAutoMemoryTarget(file, this.agentId)) return { ok: false, error: `forbidden ace target: ${file}` }
+    return this.withSharedBarrier(async () => {
+      await this.ensureMigratedLocked()
+      const full = join(this.dirPath(), file)
+      const current = await readFile(full, 'utf-8').catch(() => null)
+      if (current === null) return { ok: false as const, error: `memory file not found: ${file}` }
+      const currentVersion = sha16(current)
+      const mismatch = (input.expectedVersion !== undefined && input.expectedVersion !== currentVersion) || (input.expectedSha256 !== undefined && input.expectedSha256.trim().toLowerCase() !== sha256Hex(current))
+      if (mismatch) return { ok: false as const, conflict: { current, version: currentVersion } }
+      const next = applyAceDeltaToContent(current, input)
+      const scan = scanMemoryContent(next.content)
+      if (!scan.ok) return { ok: false as const, error: `rejected: ${scan.reason}` }
+      await this.atomicWrite(full, next.content)
+      return { ok: true as const, version: sha16(next.content), ace: next.ace }
     })
   }
 
@@ -1531,32 +1539,21 @@ export class MemoryDir {
     return acc.join('\n')
   }
 
-  /**
-   * Drop index rows whose target file has a valid `expires` before `today`.
-   * Unreadable / missing files stay (readonly drift tolerance). Invalid
-   * expires stay (fail-open) and emit a warn.
-   */
   private async dropExpiredIndexLines(indexText: string, today: string): Promise<string> {
     const lines = indexText.split('\n')
     const checks = await readIndexEntriesInOrder(lines, async (line) => {
       const file = line.match(/\]\(memory\/([^)]+)\)/)?.[1]
       if (!file || !MEMORY_FILE_RE.test(file)) return null
       try {
-        const raw = await readFile(join(this.dirPath(), file), 'utf-8')
-        return { file, expires: parseMemoryFrontmatter(raw).fm.expires }
-      } catch {
-        return null // Preserve dead links and unreadable files.
-      }
+        const { fm } = parseMemoryFrontmatter(await readFile(join(this.dirPath(), file), 'utf-8'))
+        return { file, expires: fm.expires, aceDelta: computeMemoryAceRankDelta(parseMemoryAceMeta(fm)) }
+      } catch { return null }
     })
-    // Check dates and emit warnings in index order, before the normal line/byte caps.
-    return lines.filter((_, i) => {
-      const check = checks[i]
-      try {
-        return !check || !isMemoryExpired(check.expires, today, ttlWarn, check.file)
-      } catch {
-        return true
-      }
-    }).join('\n')
+    return orderIndexLinesByAce(lines.flatMap((line, idx) => {
+      const check = checks[idx]
+      try { if (check && isMemoryExpired(check.expires, today, ttlWarn, check.file)) return [] } catch { /* best-effort: keep entry if expiry check throws */ }
+      return [{ line, aceDelta: check?.aceDelta ?? 0, idx }]
+    }), MEMDIR_INDEX_MARKER)
   }
 
   /**

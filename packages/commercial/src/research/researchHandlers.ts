@@ -10,6 +10,7 @@
 
 import type {
   CitationVerdict,
+  ClaimEntailmentVerdict,
   DocumentOutline,
   EvidenceManifest,
   LitragQueryMode,
@@ -17,7 +18,17 @@ import type {
   LitragTreeTraceEntry,
   NormalizedDocument,
   QuoteHandle,
+  VerifyClaimResponse,
 } from "@openclaude/protocol/research";
+import { resolveEvidenceGrade } from "@openclaude/protocol/research";
+import { getResearchConfigPublic, type ResearchConfigPublic } from "../admin/researchConfig.js";
+import {
+  CLAIM_MAX_CHARS,
+  type EntailDetailedFn,
+  type ResolveMinicheckDeps,
+  resolveMinicheckEntailDetailed,
+} from "./minicheck.js";
+import { locateDocumentSpan } from "./spanLocator.js";
 import {
   type ExtractDeps,
   type ExtractResult,
@@ -496,5 +507,188 @@ export async function fetchRecordIntoLibrary(
     bytes: bytes.length,
     projectAdded,
     attempts: dl.attempts,
+  };
+}
+
+// ── verify-claim (MiniCheck 单条论断交互式核验传感器) ───────────────────
+
+export interface VerifySingleClaimInput {
+  userId: bigint | number | string;
+  claim: string;
+  docId?: string;
+  spanId?: string;
+  quotes?: string[];
+}
+
+export interface VerifySingleClaimDeps {
+  getDocument?: (userId: bigint | number | string, docId: string) => Promise<NormalizedDocument | null>;
+  readConfig?: () => Promise<ResearchConfigPublic>;
+  minicheckDeps?: ResolveMinicheckDeps;
+  entailDetailed?: EntailDetailedFn;
+}
+
+export type VerifySingleClaimOutcome =
+  | { ok: true; result: VerifyClaimResponse }
+  | { ok: false; code: "SPAN_NOT_FOUND" | "INVALID_CLAIM_INPUT"; message: string };
+
+/**
+ * 将 MiniCheck 蕴含分映射为三段语义结论 + 人类可读中文解释。
+ */
+export function classifyEntailmentScore(
+  score: number,
+  threshold: number,
+  llmReason?: string,
+): { verdict: Exclude<ClaimEntailmentVerdict, "unavailable">; explanation: string } {
+  const high = Math.max(threshold, 0.7);
+  const weakFloor = Math.max(0.3, threshold - 0.2);
+  const pct = Math.round(score * 100);
+  const suffix = llmReason ? `：${llmReason}` : "";
+  if (score >= high) {
+    return {
+      verdict: "supported",
+      explanation: `原文证据直接支持该论断（MiniCheck ${pct}%）${suffix}`,
+    };
+  }
+  if (score >= weakFloor) {
+    return {
+      verdict: "weak",
+      explanation: `原文仅部分或弱支持该论断，建议核对限定条件与数值（MiniCheck ${pct}%）${suffix}`,
+    };
+  }
+  return {
+    verdict: "unsupported",
+    explanation: `原文证据不足以支持该论断或存在出入（MiniCheck ${pct}%）${suffix}`,
+  };
+}
+
+/**
+ * 面向用户的单条声明 MiniCheck 蕴含核验。
+ * 传入 `docId + spanId` 时严格回查 master 权威文档（A 级证据，忽略外部篡改文本）；
+ * 仅传 `quotes` 时记为 B 级证据。MiniCheck 未开启或上游不可用时诚实返回 `unavailable`。
+ */
+export async function verifySingleClaim(
+  input: VerifySingleClaimInput,
+  deps: VerifySingleClaimDeps = {},
+): Promise<VerifySingleClaimOutcome> {
+  const claim = input.claim.trim();
+  if (!claim || claim.length > CLAIM_MAX_CHARS) {
+    return {
+      ok: false,
+      code: "INVALID_CLAIM_INPUT",
+      message: `claim must be a non-empty string within ${CLAIM_MAX_CHARS} chars`,
+    };
+  }
+
+  let quoteTexts: string[] = [];
+  let evidenceGrade: "A" | "B" = "B";
+  let page: number | undefined;
+  let retracted: boolean | null | undefined;
+  let boundDocId: string | undefined;
+  let boundSpanId: string | undefined;
+
+  if (input.docId && input.spanId) {
+    const getDoc = deps.getDocument;
+    if (!getDoc) {
+      return { ok: false, code: "SPAN_NOT_FOUND", message: "document store unavailable" };
+    }
+    const doc = await getDoc(input.userId, input.docId);
+    if (!doc) {
+      return { ok: false, code: "SPAN_NOT_FOUND", message: "document or span not found" };
+    }
+    const located = locateDocumentSpan(doc, input.spanId, { contextWindow: 0 });
+    if (!located) {
+      return { ok: false, code: "SPAN_NOT_FOUND", message: "document or span not found" };
+    }
+    quoteTexts = [located.quote];
+    evidenceGrade = resolveEvidenceGrade({
+      docId: located.docId,
+      spanId: located.spanId,
+      localEvidenceVerified: true,
+    });
+    page = located.page;
+    retracted = doc.verifiedSource?.retracted ?? null;
+    boundDocId = located.docId;
+    boundSpanId = located.spanId;
+  } else if (Array.isArray(input.quotes)) {
+    quoteTexts = input.quotes
+      .filter((q): q is string => typeof q === "string")
+      .map((q) => q.trim())
+      .filter(Boolean)
+      .slice(0, 5);
+  }
+
+  if (quoteTexts.length === 0) {
+    return {
+      ok: false,
+      code: "INVALID_CLAIM_INPUT",
+      message: "either (docId + spanId) or non-empty quotes[] is required",
+    };
+  }
+
+  const cfg = await (deps.readConfig ? deps.readConfig() : getResearchConfigPublic());
+  const mc = cfg.config.minicheck;
+  const threshold = typeof mc?.threshold === "number" ? mc.threshold : 0.5;
+  const backend: "http" | "llm" | "off" =
+    deps.entailDetailed
+      ? mc?.backend === "http"
+        ? "http"
+        : "llm"
+      : (mc?.backend ?? "off");
+
+  const entailFn =
+    deps.entailDetailed ?? resolveMinicheckEntailDetailed(mc, deps.minicheckDeps);
+
+  if (!entailFn) {
+    return {
+      ok: true,
+      result: {
+        verdict: "unavailable",
+        score: null,
+        threshold,
+        explanation: "MiniCheck 语义蕴含核验未启用，当前仅完成原文坐标与逐字摘录锚定。",
+        evidenceGrade,
+        backend: "off",
+        ...(boundDocId ? { docId: boundDocId } : {}),
+        ...(boundSpanId ? { spanId: boundSpanId } : {}),
+        ...(page !== undefined ? { page } : {}),
+        ...(retracted !== undefined ? { retracted } : {}),
+      },
+    };
+  }
+
+  const detail = await entailFn(claim, quoteTexts);
+  if (!detail) {
+    return {
+      ok: true,
+      result: {
+        verdict: "unavailable",
+        score: null,
+        threshold,
+        explanation: "MiniCheck 核验服务暂时不可用，请稍后重试。",
+        evidenceGrade,
+        backend,
+        ...(boundDocId ? { docId: boundDocId } : {}),
+        ...(boundSpanId ? { spanId: boundSpanId } : {}),
+        ...(page !== undefined ? { page } : {}),
+        ...(retracted !== undefined ? { retracted } : {}),
+      },
+    };
+  }
+
+  const { verdict, explanation } = classifyEntailmentScore(detail.score, threshold, detail.reason);
+  return {
+    ok: true,
+    result: {
+      verdict,
+      score: Math.round(detail.score * 1000) / 1000,
+      threshold,
+      explanation,
+      evidenceGrade,
+      backend,
+      ...(boundDocId ? { docId: boundDocId } : {}),
+      ...(boundSpanId ? { spanId: boundSpanId } : {}),
+      ...(page !== undefined ? { page } : {}),
+      ...(retracted !== undefined ? { retracted } : {}),
+    },
   };
 }

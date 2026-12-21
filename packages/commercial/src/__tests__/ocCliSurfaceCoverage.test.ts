@@ -509,6 +509,30 @@ const OC_SURFACES: Record<string, Record<string, Probe>> = {
   'oc-memory': {
     'core-search': memoryProbe(['core-search'], /core-search requires/),
     'project-search': memoryProbe(['project-search'], /project-search requires/),
+    'world-set': memoryProbe(['world-set'], /world-set requires/),
+    'world-get': memoryProbe(['world-get'], /world-get requires/),
+    'world-list': async () => {
+      const iso = isolatedEnv()
+      try {
+        const result = await runTs('packages/mcp-memory/src/ocMemoryCli.ts', ['world-list'], iso.env)
+        assert.equal(result.code, 0, result.stderr)
+        assert.match(result.stdout, /"entries"\s*:\s*\[/)
+      } finally {
+        iso.cleanup()
+      }
+    },
+    'fact-assert': memoryProbe(['fact-assert'], /fact-assert requires/),
+    'fact-query': async () => {
+      const iso = isolatedEnv()
+      try {
+        const result = await runTs('packages/mcp-memory/src/ocMemoryCli.ts', ['fact-query'], iso.env)
+        assert.equal(result.code, 0, result.stderr)
+        assert.match(result.stdout, /"facts"\s*:\s*\[/)
+      } finally {
+        iso.cleanup()
+      }
+    },
+    'fact-history': memoryProbe(['fact-history'], /fact-history requires/),
     'media-index': memoryProbe(['media-index'], /media-index requires/),
     'media-search': memoryProbe(['media-search'], /media-search requires/),
     'session-search': memoryProbe(['session-search'], /session-search requires/),

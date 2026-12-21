@@ -233,6 +233,9 @@ describe("协议文案", () => {
     assert.match(CORE_UI_PROTOCOL, /Diagram\(title,\[图元\],note\?\)/);
     assert.match(CORE_UI_PROTOCOL, /Experiment\(\[输入和指标\],\[主图和说明\]\)/);
     assert.match(CORE_UI_PROTOCOL, /@Sqrt.*@SinDeg.*@CosDeg/);
+    assert.match(CORE_UI_PROTOCOL, /Science\(标题,模式,数值行\?,轴名\?,模型参数\?,来源\?,数据路径\?,脚本路径\?,数据SHA256\?\)/);
+    assert.match(CORE_UI_PROTOCOL, /generated\/\.\.\.[^\n]*自动签名拉取渲染/);
+    assert.doesNotMatch(CORE_UI_PROTOCOL, /请用户从「导入数据」选择，勿冒称自动加载/);
     const examples = [...CORE_UI_PROTOCOL.matchAll(/^```openui\n([\s\S]*?)\n```$/gm)].map((m) => m[1]!);
     assert.equal(examples.length, 2);
     for (const panel of examples) {

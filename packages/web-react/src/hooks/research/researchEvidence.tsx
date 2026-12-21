@@ -9,7 +9,7 @@
  * 历史:曾按 role="research-report" 消息驱动(ResearchReportCard),但 WS 引擎从不产出
  * 该角色帧,死代码已删;现改为工具产物驱动,这才是真实会话里走得到的路径。
  */
-import { BookOpen, Check, Copy, Download, FileSearch, TriangleAlert } from 'lucide-react'
+import { BookOpen, Check, Copy, Download, FileSearch, MapPin, ShieldCheck, TriangleAlert } from 'lucide-react'
 import { Component, type ReactNode, Suspense, useState } from 'react'
 import type {
   Claim,
@@ -21,6 +21,9 @@ import { exportLibrary } from '../../lib/research/cite'
 import { cn } from '../../lib/utils'
 import { Badge, Button } from '../../components/ui'
 import { createRetryableLazy } from '../../components/ui/retryableLazy'
+import type { CitationTraceItem } from './CitationSpanDrawer'
+
+export type { CitationTraceItem }
 
 const LazyCitationSpanDrawer = createRetryableLazy(
   () => import('./CitationSpanDrawer'),
@@ -34,6 +37,50 @@ class CitationDrawerBoundary extends Component<{ children: ReactNode }, { failed
   render() {
     return this.state.failed ? null : this.props.children
   }
+}
+
+export function CitationTraceDrawerHost({
+  citations,
+  activeIndex,
+  onClose,
+  onSelectIndex,
+}: {
+  citations: CitationTraceItem[]
+  activeIndex: number | null
+  onClose: () => void
+  onSelectIndex: (nextIndex: number) => void
+}) {
+  if (activeIndex === null || activeIndex < 0 || activeIndex >= citations.length) return null
+  const current = citations[activeIndex]!
+  return (
+    <CitationDrawerBoundary>
+      <Suspense fallback={null}>
+        <LazyCitationSpanDrawer
+          open
+          onOpenChange={(open) => !open && onClose()}
+          docId={current.docId}
+          spanId={current.spanId}
+          fallbackTitle={current.title}
+          fallbackQuote={current.quote}
+          fallbackPage={current.page}
+          fallbackBbox={current.bbox}
+          claimText={current.claimText}
+          evidenceGrade={current.evidenceGrade}
+          entailmentScore={current.entailmentScore}
+          citations={citations}
+          activeCitationIndex={activeIndex}
+          onSelectCitation={onSelectIndex}
+        />
+      </Suspense>
+    </CitationDrawerBoundary>
+  )
+}
+
+function entailmentBadge(score: number): { tone: 'success' | 'warning' | 'danger'; label: string } {
+  const pct = Math.round(Math.min(1, Math.max(0, score)) * 100)
+  if (score >= 0.7) return { tone: 'success', label: `MiniCheck ${pct}%` }
+  if (score >= 0.3) return { tone: 'warning', label: `MiniCheck 弱 ${pct}%` }
+  return { tone: 'danger', label: `MiniCheck 未支持 ${pct}%` }
 }
 
 export function CoverageBadge({ coverage }: { coverage: EvidenceManifest['coverage'] }) {
@@ -72,24 +119,41 @@ export function GatesRow({ manifest }: { manifest: EvidenceManifest }) {
 // ── claim 列表 + EvidencePopover(内联展开) ─────────────────────────
 
 export function ClaimList({ manifest }: { manifest: EvidenceManifest }) {
-  const [traceTarget, setTraceTarget] = useState<{
-    docId: string
-    spanId: string
-    title?: string
-    quote?: string
-    page?: number
-    bbox?: [number, number, number, number]
-  } | null>(null)
+  const [activeCitationIdx, setActiveCitationIdx] = useState<number | null>(null)
   // 每渲染重算(不 useMemo):调用方可能就地 mutate,useMemo 会 stale。
   // 引用顺序编号:sourceId → [N](仅 verified claim 的支撑来源参与)。
   const sourceById = new Map(manifest.sources.map((s) => [s.id, s]))
   const quoteById = new Map(manifest.quotes.map((q) => [q.id, q]))
   const refNum = new Map<string, number>()
+  const citations: CitationTraceItem[] = []
+  const citationIndexByKey = new Map<string, number>()
+
   for (const c of manifest.claims) {
-    if (c.status !== 'verified') continue
+    if (c.status === 'verified') {
+      for (const ref of c.supports) {
+        const sid = quoteById.get(ref.quoteId)?.sourceId
+        if (sid && sourceById.has(sid) && !refNum.has(sid)) refNum.set(sid, refNum.size + 1)
+      }
+    }
     for (const ref of c.supports) {
-      const sid = quoteById.get(ref.quoteId)?.sourceId
-      if (sid && sourceById.has(sid) && !refNum.has(sid)) refNum.set(sid, refNum.size + 1)
+      const q = quoteById.get(ref.quoteId)
+      if (!q?.docId || !q.spanId) continue
+      const key = `${c.id}:${q.id}`
+      if (citationIndexByKey.has(key)) continue
+      const src = sourceById.get(q.sourceId)
+      citationIndexByKey.set(key, citations.length)
+      citations.push({
+        docId: q.docId,
+        spanId: q.spanId,
+        title: src?.title,
+        quote: q.text,
+        page: q.page,
+        bbox: q.bbox,
+        claimText: c.text,
+        evidenceGrade: q.evidenceGrade ?? c.evidenceGrade ?? 'A',
+        entailmentScore: c.verdict?.entailmentScore ?? null,
+        retracted: src?.retracted ?? c.verdict?.retracted ?? null,
+      })
     }
   }
 
@@ -103,38 +167,19 @@ export function ClaimList({ manifest }: { manifest: EvidenceManifest }) {
             refNum={refNum}
             sourceById={sourceById}
             quoteById={quoteById}
-            onTraceSpan={(quote, source) =>
-              setTraceTarget({
-                docId: quote.docId,
-                spanId: quote.spanId,
-                title: source?.title,
-                quote: quote.text,
-                page: quote.page,
-                bbox: quote.bbox,
-              })
-            }
+            onTraceSpan={(quote) => {
+              const idx = citationIndexByKey.get(`${c.id}:${quote.id}`)
+              if (idx !== undefined) setActiveCitationIdx(idx)
+            }}
           />
         ))}
       </ul>
-      {traceTarget && (
-        <CitationDrawerBoundary>
-          <Suspense fallback={null}>
-            <LazyCitationSpanDrawer
-              open
-              onOpenChange={(open) => !open && setTraceTarget(null)}
-              docId={traceTarget.docId}
-              spanId={traceTarget.spanId}
-              fallbackTitle={traceTarget.title}
-              fallbackQuote={traceTarget.quote}
-              fallbackPage={traceTarget.page}
-              fallbackBbox={traceTarget.bbox}
-              onNavigateSpan={(nextSpanId) =>
-                setTraceTarget((prev) => (prev ? { ...prev, spanId: nextSpanId } : null))
-              }
-            />
-          </Suspense>
-        </CitationDrawerBoundary>
-      )}
+      <CitationTraceDrawerHost
+        citations={citations}
+        activeIndex={activeCitationIdx}
+        onClose={() => setActiveCitationIdx(null)}
+        onSelectIndex={(idx) => setActiveCitationIdx(idx)}
+      />
     </>
   )
 }
@@ -165,6 +210,10 @@ function ClaimRow({
     .map((sid) => refNum.get(sid))
     .filter((n): n is number => !!n)
     .sort((a, b) => a - b)
+  const mcMeta =
+    typeof claim.verdict?.entailmentScore === 'number'
+      ? entailmentBadge(claim.verdict.entailmentScore)
+      : null
 
   return (
     <li className="text-section leading-relaxed text-fg">
@@ -186,6 +235,17 @@ function ClaimRow({
             >
               [{nums.join(',')}]
             </button>
+          )}
+          {verified && mcMeta && (
+            <Badge tone={mcMeta.tone} size="sm" className="ml-1 align-baseline" data-testid={`claim-minicheck-${claim.id}`}>
+              <ShieldCheck size={10} aria-hidden />
+              {mcMeta.label}
+            </Badge>
+          )}
+          {claim.verdict?.retracted === true && (
+            <Badge tone="danger" size="sm" className="ml-1 align-baseline">
+              含撤稿文献
+            </Badge>
           )}
           {!verified && (
             <Badge tone="danger" className="ml-1 align-baseline">
@@ -269,6 +329,16 @@ function EvidenceItem({
         {quote.bbox && (
           <Badge tone="neutral" size="sm" data-testid={`evidence-quote-bbox-${quote.spanId}`}>
             坐标定位
+          </Badge>
+        )}
+        {quote.docId && quote.spanId && (
+          <Badge
+            tone={quote.evidenceGrade === 'B' ? 'neutral' : 'success'}
+            size="sm"
+            data-testid={`evidence-grade-${quote.spanId}`}
+          >
+            <MapPin size={10} aria-hidden />
+            {quote.evidenceGrade === 'B' ? 'B 级摘要' : 'A 级原文锚定'}
           </Badge>
         )}
         {onTraceSpan && quote.docId && quote.spanId && (

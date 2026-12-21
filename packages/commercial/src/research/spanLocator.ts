@@ -9,7 +9,7 @@
  */
 
 import type { DocLang, NormalizedBbox, NormalizedDocument, SourceRecord, Span } from "@openclaude/protocol/research";
-import { getDocument as storeGetDocument } from "./store.js";
+import { getBlob as storeGetBlob, getDocument as storeGetDocument } from "./store.js";
 
 const DEFAULT_CONTEXT_WINDOW = 2;
 const MAX_CONTEXT_WINDOW = 5;
@@ -47,6 +47,8 @@ export interface LocatedSpan {
   beforeSpans: ContextSpanSnippet[];
   afterSpans: ContextSpanSnippet[];
   verifiedSource?: SourceRecord;
+  /** 当文档存在可预览的原始 PDF blob 时为 true（供 CitationSpanDrawer 按需渲染真实 PDF 页）。 */
+  pdfAvailable?: boolean;
 }
 
 export interface LocateSpanOptions {
@@ -58,6 +60,10 @@ export interface LocateSpanOptions {
 
 export interface SpanLocatorDeps {
   getDocument?: (userId: bigint | number | string, docId: string) => Promise<NormalizedDocument | null>;
+  getBlob?: (
+    userId: bigint | number | string,
+    blobId: string,
+  ) => Promise<{ storagePath: string; mime: string | null } | null>;
 }
 
 const SAFE_DOC_ID_RE = /^[A-Za-z0-9:_-]{1,128}$/;
@@ -186,5 +192,19 @@ export async function getResearchSpanForUser(
   const getDoc = deps.getDocument ?? storeGetDocument;
   const doc = await getDoc(userId, docId);
   if (!doc) return null;
-  return locateDocumentSpan(doc, spanId, opts);
+  const located = locateDocumentSpan(doc, spanId, opts);
+  if (!located) return null;
+
+  const getBlobFn = deps.getBlob ?? (deps.getDocument ? undefined : storeGetBlob);
+  if (doc.sourceBlobId && getBlobFn) {
+    try {
+      const blob = await getBlobFn(userId, doc.sourceBlobId);
+      if (blob?.mime?.toLowerCase().includes("pdf")) {
+        located.pdfAvailable = true;
+      }
+    } catch {
+      // fail-soft: blob 查询失败不影响原文 span 定位
+    }
+  }
+  return located;
 }

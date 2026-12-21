@@ -14,5 +14,15 @@ EOF
   exit 0
 fi
 
+NODE_BIN="/usr/local/bin/node"
+[ -x "$NODE_BIN" ] || NODE_BIN="node"
+LOCAL_BUNDLE="$SELF_ROOT/../../../../packages/gateway/dist/oc-ingest.cjs"
+if [ -f "$LOCAL_BUNDLE" ]; then
+  exec "$NODE_BIN" "$LOCAL_BUNDLE" "$@"
+fi
 cd /opt/openclaude
+BUNDLE="/opt/openclaude/packages/gateway/dist/oc-ingest.cjs"
+if [ -f "$BUNDLE" ]; then
+  exec /usr/local/bin/node "$BUNDLE" "$@"
+fi
 exec npx --no-install tsx packages/gateway/src/ocIngestCli.ts "$@"

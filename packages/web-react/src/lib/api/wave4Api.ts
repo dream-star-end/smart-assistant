@@ -207,6 +207,30 @@ export interface LocatedSpan {
   beforeSpans: ContextSpanSnippet[];
   afterSpans: ContextSpanSnippet[];
   verifiedSource?: ResearchSourceRecord;
+  /** 当文档存在可预览的原始 PDF 时为 true（CitationSpanDrawer 按需渲染真实 PDF 页）。 */
+  pdfAvailable?: boolean;
+}
+
+export type ClaimEntailmentVerdict = "supported" | "weak" | "unsupported" | "unavailable";
+
+export interface VerifyClaimInput {
+  claim: string;
+  docId?: string;
+  spanId?: string;
+  quotes?: string[];
+}
+
+export interface VerifyClaimResult {
+  verdict: ClaimEntailmentVerdict;
+  score: number | null;
+  threshold: number;
+  explanation: string;
+  evidenceGrade: "A" | "B";
+  backend: "http" | "llm" | "off";
+  docId?: string;
+  spanId?: string;
+  page?: number;
+  retracted?: boolean | null;
 }
 
 export async function fetchResearchSpan(
@@ -226,6 +250,56 @@ export async function fetchResearchSpan(
         method: "GET",
         credentials: "include",
         headers: bearerHeaders(t),
+        signal: opts.signal,
+      }),
+    ),
+  );
+}
+
+export async function fetchResearchDocumentPdf(
+  auth: AuthSession,
+  docId: string,
+  opts: { signal?: AbortSignal } = {},
+): Promise<ArrayBuffer> {
+  const path = `/api/me/research/library/${encodeURIComponent(docId)}/pdf`;
+  const res = await callWithRefresh(auth, (t) =>
+    fetch(path, {
+      method: "GET",
+      credentials: "include",
+      headers: bearerHeaders(t),
+      signal: opts.signal,
+    }),
+  );
+  if (!res.ok) {
+    throw new ApiError({
+      status: res.status,
+      code: "PDF_FETCH_FAILED",
+      message: `research PDF fetch failed (${res.status})`,
+    });
+  }
+  return res.arrayBuffer();
+}
+
+export async function verifyResearchClaim(
+  auth: AuthSession,
+  input: VerifyClaimInput,
+  opts: { signal?: AbortSignal } = {},
+): Promise<VerifyClaimResult> {
+  return jsonOrThrow<VerifyClaimResult>(
+    callWithRefresh(auth, (t) =>
+      fetch("/api/me/research/verify-claim", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          ...bearerHeaders(t),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          claim: input.claim,
+          ...(input.docId ? { docId: input.docId } : {}),
+          ...(input.spanId ? { spanId: input.spanId } : {}),
+          ...(input.quotes ? { quotes: input.quotes } : {}),
+        }),
         signal: opts.signal,
       }),
     ),

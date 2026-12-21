@@ -19,6 +19,7 @@ import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from
 import { join, sep } from 'node:path'
 import {
   MEMORY_FILE_RE,
+  type MemoryAceMeta,
   type MemoryType,
   type SkillUsageDbLike,
   appendContextHygieneRun,
@@ -30,11 +31,24 @@ import {
   isSkillScopeSuperset,
   normalizeSkillPriority,
   parseFrontmatter,
+  parseMemoryAceMeta,
+  parseMemoryFrontmatter,
   resolveEffectiveSkillAgentScope,
   scanMemoryContent,
   type SemanticArchiveSuperseded,
   type SemanticMemoryMergeGroup,
 } from '@openclaude/storage'
+import {
+  type AcePlaybookDelta,
+  L2_ACE_UPDATES_SCHEMA,
+  aceResultFields,
+  applyAcePlaybookUpdates,
+  buildAceClusterPromptText,
+  extractClusterSupersededAndAceUpdates,
+  propagateMergedGroupAceCounters,
+  runPhaseAAcePlaybookUpdates,
+} from './autoDreamAcePlaybook.js'
+export { applyAcePlaybookUpdates, type AcePlaybookDelta }
 
 export const MAX_CLUSTER_BYTES = 12_288
 export const MAX_CLUSTER_CHARS = MAX_CLUSTER_BYTES
@@ -103,10 +117,12 @@ export const L2_MEMORY_MERGE_SCHEMA: Record<string, unknown> = {
         required: ['slug', 'reason'],
         properties: {
           slug: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$' },
+          supersededBy: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$' },
           reason: { type: 'string', minLength: 1, maxLength: 200 },
         },
       },
     },
+    ace_updates: L2_ACE_UPDATES_SCHEMA,
   },
 }
 
@@ -193,6 +209,7 @@ export interface CoreMemoryFileEntry {
   sha256: string
   bytes: number
   chars: number
+  ace: MemoryAceMeta
 }
 
 export interface CoreMemoryCluster {
@@ -254,6 +271,8 @@ export interface SemanticConsolidationResult {
   mergedMemoryGroups: number
   mergedMemorySources: number
   supersededMemoriesArchived: number
+  supersededMemoriesMarked?: number
+  aceMemoriesUpdated?: number
   distilledOversizedMemories: number
   duplicateSkillsArchived: number
   semanticSummary: string
@@ -385,24 +404,10 @@ export async function loadCoreMemoryFiles(agentDir: string): Promise<CoreMemoryF
       // B10: Scan FULL file content before allowing it into L2 LLM prompt!
       if (!scanMemoryContent(rawContent).ok) continue
       const parsed = parseSimpleFrontmatter(rawContent)
-      if (
-        (parsed.name && !scanMemoryContent(parsed.name).ok) ||
-        (parsed.description && !scanMemoryContent(parsed.description).ok)
-      ) {
-        continue
-      }
+      if ((parsed.name && !scanMemoryContent(parsed.name).ok) || (parsed.description && !scanMemoryContent(parsed.description).ok)) continue
       const slug = file.slice(0, -3)
       const rawBytes = Buffer.byteLength(rawContent, 'utf8')
-      const docJsonBytes = Buffer.byteLength(
-        JSON.stringify({
-          slug,
-          type: parsed.type,
-          name: parsed.name || slug,
-          description: parsed.description,
-          body: parsed.body,
-        }),
-        'utf8',
-      )
+      const docJsonBytes = Buffer.byteLength(JSON.stringify({ slug, type: parsed.type, name: parsed.name || slug, description: parsed.description, body: parsed.body }), 'utf8')
       results.push({
         file,
         slug,
@@ -415,6 +420,7 @@ export async function loadCoreMemoryFiles(agentDir: string): Promise<CoreMemoryF
         sha256: sha256Hex(rawContent),
         bytes: docJsonBytes,
         chars: rawContent.length,
+        ace: parseMemoryAceMeta(parseMemoryFrontmatter(rawContent).fm),
       })
     } catch {
       /* skip unreadable file */
@@ -433,6 +439,8 @@ export function clusterMemoryFiles(
 ): CoreMemoryCluster[] {
   const byType = new Map<MemoryType, CoreMemoryFileEntry[]>()
   for (const f of files) {
+    // Already marked superseded: keep auditable on disk, do not re-cluster or collapse.
+    if (f.ace.status === 'superseded') continue
     const list = byType.get(f.type) ?? []
     list.push(f)
     byType.set(f.type, list)
@@ -738,26 +746,7 @@ async function callModelWithAbortableTimeout(
 }
 
 function buildMemoryClusterPrompt(cluster: CoreMemoryCluster): string {
-  const docs = cluster.files.map((f) => ({
-    slug: f.slug,
-    type: f.type,
-    name: f.name,
-    description: f.description,
-    body: f.body,
-  }))
-  return [
-    'You are a careful, high-precision long-term memory consolidator.',
-    'Analyze the cluster of Core memory notes below (all same category).',
-    'ONLY output high-confidence consolidations:',
-    '1. `merge_groups`: Merge >=2 genuinely duplicate or heavily overlapping notes into 1 clean evergreen note, preserving ALL non-contradictory facts, dates, paths, and hard constraints. Never lose distinct details.',
-    '2. `archive_superseded`: Archive a note ONLY if another note in this cluster explicitly supersedes/replaces it with newer state.',
-    'If notes are distinct and non-redundant, return empty arrays `{"merge_groups":[],"archive_superseded":[]}`.',
-    'Return STRICT JSON ONLY with schema:',
-    '{"merge_groups":[{"targetSlug":"kebab-or-snake-slug","sourceSlugs":["slug1","slug2"],"mergedTitle":"...","mergedDescription":"...","mergedType":"user|feedback|project|reference","mergedContent":"markdown body <= 8000 chars","reason":"..."}],"archive_superseded":[{"slug":"...","reason":"..."}]}',
-    '',
-    'Cluster notes JSON:',
-    JSON.stringify(docs),
-  ].join('\n')
+  return buildAceClusterPromptText(cluster.files)
 }
 
 export function buildSkillDedupPrompt(skills: readonly EligibleUserSkillMeta[]): string {
@@ -798,15 +787,15 @@ function validateMemoryClusterProposal(
   schemaValid: boolean
   mergeGroups: SemanticMemoryMergeGroup[]
   archiveSuperseded: SemanticArchiveSuperseded[]
+  aceUpdates: AcePlaybookDelta[]
 } {
   // B6: Reject wrong-schema responses (e.g. legacy v1 { upserts, deletes, summary }) explicitly!
   if (!Array.isArray(parsed.merge_groups) || !Array.isArray(parsed.archive_superseded)) {
-    return { schemaValid: false, mergeGroups: [], archiveSuperseded: [] }
+    return { schemaValid: false, mergeGroups: [], archiveSuperseded: [], aceUpdates: [] }
   }
   const clusterBySlug = new Map(cluster.files.map((f) => [f.slug, f]))
   const claimed = new Set<string>()
   const mergeGroups: SemanticMemoryMergeGroup[] = []
-  const archiveSuperseded: SemanticArchiveSuperseded[] = []
 
   for (const raw of parsed.merge_groups) {
     if (!raw || typeof raw !== 'object') continue
@@ -859,20 +848,12 @@ function validateMemoryClusterProposal(
     })
   }
 
-  for (const raw of parsed.archive_superseded) {
-    if (!raw || typeof raw !== 'object') continue
-    const item = raw as Record<string, unknown>
-    const slug = typeof item.slug === 'string' ? item.slug.trim().replace(/\.md$/i, '') : ''
-    const reason =
-      typeof item.reason === 'string' && item.reason.trim()
-        ? item.reason.trim().slice(0, 200)
-        : 'superseded_memory'
-    if (!slug || !clusterBySlug.has(slug) || claimed.has(slug)) continue
-    claimed.add(slug)
-    archiveSuperseded.push({ slug, reason, expectedSha: clusterBySlug.get(slug)!.sha256 })
-  }
-
-  return { schemaValid: true, mergeGroups, archiveSuperseded }
+  const { archiveSuperseded, aceUpdates } = extractClusterSupersededAndAceUpdates(
+    parsed,
+    clusterBySlug,
+    claimed,
+  )
+  return { schemaValid: true, mergeGroups, archiveSuperseded, aceUpdates }
 }
 
 function sliceUtf8Head(text: string, maxBytes: number): string {
@@ -1260,6 +1241,7 @@ export async function runSemanticConsolidation(
   const phaseAMaxCalls = Math.max(0, maxCalls - reservedForDistill)
   const allMergeGroups: SemanticMemoryMergeGroup[] = []
   const allSuperseded: SemanticArchiveSuperseded[] = []
+  const allAceUpdates: AcePlaybookDelta[] = []
   for (const cluster of clusters) {
     if (stoppedEarly || callsUsed >= phaseAMaxCalls) break
     if (!(await checkAuthorized())) {
@@ -1301,8 +1283,10 @@ export async function runSemanticConsolidation(
     }
     allMergeGroups.push(...validated.mergeGroups)
     allSuperseded.push(...validated.archiveSuperseded)
+    allAceUpdates.push(...validated.aceUpdates)
   }
 
+  const runIsoNow = new Date(nowMs).toISOString()
   if (allMergeGroups.length > 0 || allSuperseded.length > 0) {
     try {
       const mergeResult = await applySemanticMemoryMerge({
@@ -1328,14 +1312,14 @@ export async function runSemanticConsolidation(
       }
       for (const group of mergeResult.mergedGroups) {
         phaseAConsumedSlugs.add(group.targetFile.replace(/\.md$/i, ''))
-        for (const src of group.sourceFiles) {
-          phaseAConsumedSlugs.add(src.replace(/\.md$/i, ''))
-        }
+        for (const src of group.sourceFiles) phaseAConsumedSlugs.add(src.replace(/\.md$/i, ''))
       }
+      await propagateMergedGroupAceCounters(opts.agentDir, opts.agentId, mergeResult.mergedGroups, new Map(memoryFiles.map((f) => [f.slug, f])), runIsoNow)
     } catch (err) {
       errors.push(`apply_merge_${err instanceof Error ? err.message : String(err)}`)
     }
   }
+  const aceRes = await runPhaseAAcePlaybookUpdates(opts.agentDir, opts.agentId, allAceUpdates, phaseAConsumedSlugs, runIsoNow, errors)
 
   // Phase A2: Oversized single-file memory distillation (>=12 KiB UTF-8, B6 + B7 + B8 + B10)
   const applyDistill = opts.applyDistill ?? applyOversizedMemoryDistill
@@ -1506,7 +1490,7 @@ export async function runSemanticConsolidation(
     distilledOversizedMemories,
     duplicateSkillsArchived,
   })
-  const hasChanges = Boolean(semanticSummary)
+  const hasChanges = Boolean(semanticSummary || aceRes.updated)
 
   const postMemoryFiles = await loadCoreMemoryFiles(opts.agentDir).catch(() => memoryFiles)
   await writeConsolidationState(opts.agentDir, {
@@ -1563,6 +1547,7 @@ export async function runSemanticConsolidation(
     mergedMemoryGroups,
     mergedMemorySources,
     supersededMemoriesArchived,
+    ...aceResultFields(aceRes),
     distilledOversizedMemories,
     duplicateSkillsArchived,
     semanticSummary,

@@ -79,6 +79,7 @@ import {
   handleSkillViewRead,
 } from './skillReadTools.js'
 import { handleMediaIndex, handleMediaSearch } from './mediaTools.js'
+import { runWorldFactCliCommand } from './worldFactTools.js'
 
 const TOOL = 'oc-memory'
 
@@ -125,6 +126,12 @@ const USAGE = [
   'usage:',
   '  oc-memory core-search "<query>" [--limit N] [--offset N]',
   '  oc-memory project-search "<query>" [--project UUID] [--limit N] [--offset N]',
+  '  oc-memory world-set <key> <value-or-json> [--project UUID] [--namespace NS] [--expected-version N] [--updated-by ACTOR]',
+  '  oc-memory world-get <key> [--project UUID] [--namespace NS]',
+  '  oc-memory world-list [--prefix PREFIX] [--project UUID] [--namespace NS] [--limit N]',
+  '  oc-memory fact-assert --entity <key> --predicate <name> --value <json-or-text> [--project UUID] [--namespace NS] [--source-ref REF] [--valid-from MS|ISO] [--confidence 0..1] [--supersede true|false]',
+  '  oc-memory fact-query [--entity KEY] [--predicate NAME] [--as-of MS|ISO] [--recorded-at MS|ISO] [--include-retracted] [--project UUID] [--namespace NS] [--limit N]',
+  '  oc-memory fact-history --entity <key> [--predicate NAME] [--project UUID] [--namespace NS] [--limit N]',
   '  oc-memory media-index <path> [--mime TYPE]',
   '  oc-memory media-search "<query>" [--top-k N | --limit N] [--mime-prefix PREFIX]',
   '  oc-memory skill-list [--source platform|user]',
@@ -212,6 +219,26 @@ async function observeAndEmit(input: {
 }): Promise<never> {
   await observeMemoryResult(input)
   return await emit(input.result)
+}
+
+function maybeRunWorldFactCommand(
+  cmd: string,
+  positional: readonly string[],
+  flags: Record<string, string>,
+  agentId: string,
+  cliEnv: NodeJS.ProcessEnv,
+): MemoryToolResult | null {
+  switch (cmd) {
+    case 'world-set':
+    case 'world-get':
+    case 'world-list':
+    case 'fact-assert':
+    case 'fact-query':
+    case 'fact-history':
+      return runWorldFactCliCommand(cmd, positional, flags, agentId, cliEnv)
+    default:
+      return null
+  }
 }
 
 async function main(): Promise<void> {
@@ -429,6 +456,8 @@ async function main(): Promise<void> {
       result,
     })
   }
+  const worldFactRes = maybeRunWorldFactCommand(cmd, positional, flags, agentId, cliEnv)
+  if (worldFactRes) await emit(worldFactRes)
   if (cmd === 'media-index') {
     const targetPath = positional[0] || (flags.path && flags.path !== 'true' ? flags.path : '')
     if (!targetPath) fail('media-index requires a <path> positional argument')

@@ -43,6 +43,8 @@ import {
   isManagedAgentRuntime,
   isMemoryExpired,
   memoryCalendarDate,
+  computeMemoryAceScoreMultiplier,
+  parseMemoryAceMeta,
   parseMemoryFrontmatter,
   tokenizeCoreMemory,
   coverageAtLeastHalf,
@@ -76,6 +78,9 @@ export interface MemoryToolResult {
     retrievalMode?: 'lexical' | 'semantic' | 'hybrid' | 'bm25' | 'none'
     resultCount?: number
     topMatchKey?: string
+    semanticBackend?: 'local-onnx' | 'fts-only'
+    resolvedModelDir?: string | null
+    fallbackReason?: string | null
   }
 }
 
@@ -271,6 +276,7 @@ async function loadAndScoreCoreLexical(args: {
     size: number
     normalized: string
     tokens: string[]
+    aceMultiplier: number
   }
   const lexicalHits: CoreHit[] = []
   const strongLexicalHits: CoreHit[] = []
@@ -281,6 +287,7 @@ async function loadAndScoreCoreLexical(args: {
     if (!content.trim() || !scanMemoryContent(content).ok) return
     const { fm } = parseMemoryFrontmatter(content)
     if (isMemoryExpired(fm.expires, today, ttlWarn, path)) return
+    const aceMultiplier = computeMemoryAceScoreMultiplier(parseMemoryAceMeta(fm))
     documents.push({ path, label, content, size })
     const normalized = content.normalize('NFKC').toLocaleLowerCase()
     indexed.push({
@@ -290,6 +297,7 @@ async function loadAndScoreCoreLexical(args: {
       size,
       normalized,
       tokens: tokenizeCoreMemory(normalized, segmenter),
+      aceMultiplier,
     })
   }
 
@@ -353,6 +361,7 @@ async function loadAndScoreCoreLexical(args: {
       )
     }
     if (matchedTerms === 0 && !phraseHit) continue
+    score *= doc.aceMultiplier
     const from = Math.max(0, at - 180)
     const excerpt = doc.content.slice(from, from + 600).replace(/\s+/g, ' ').trim()
     const hit = {
@@ -431,6 +440,18 @@ function applyHybridHeadingExcerpts(hits: CoreHit[], hybridResult: MarkdownSearc
       hit.snippet = matched.excerpt
     }
   }
+}
+
+function hybridDiagOf(
+  hybridResult: MarkdownSearchResult | null,
+): Pick<NonNullable<MemoryToolResult['telemetry']>, 'semanticBackend' | 'resolvedModelDir' | 'fallbackReason'> {
+  return hybridResult
+    ? {
+        semanticBackend: hybridResult.semanticBackend,
+        resolvedModelDir: hybridResult.resolvedModelDir,
+        fallbackReason: hybridResult.fallbackReason,
+      }
+    : {}
 }
 
 export async function handleCoreSearch(args: {
@@ -555,6 +576,7 @@ export async function handleCoreSearch(args: {
     })
   }
   const page = hits.slice(offset, offset + limit)
+  const hybridDiag = hybridDiagOf(hybridResult)
   const retrievalMode: 'lexical' | 'semantic' | 'hybrid' = usedLocalQmdVector
     ? hybridResult && hybridResult.bm25Count > 0
       ? 'hybrid'
@@ -581,12 +603,14 @@ export async function handleCoreSearch(args: {
         retrievalMode,
         resultCount: archivedHits.length,
         topMatchKey: archivedHits[0]?.target,
+        ...hybridDiag,
       })
     }
     return toolOk(`No safe Core memories match "${query}".`, {
       outcome: 'no_match',
       retrievalMode,
       resultCount: 0,
+      ...hybridDiag,
     })
   }
   // Eliminate weak-match shadowing: when only weak lexical fallback hits exist,
@@ -605,6 +629,7 @@ export async function handleCoreSearch(args: {
         retrievalMode,
         resultCount: hits.length,
         topMatchKey: hits[0]?.path,
+        ...hybridDiag,
       },
     )
   const lines = [`Found ${hits.length} safe Core matches for "${query}". Showing ${offset + 1}-${offset + page.length}:`]
@@ -631,6 +656,7 @@ export async function handleCoreSearch(args: {
     retrievalMode,
     resultCount: hits.length,
     topMatchKey: hits[0]?.path,
+    ...hybridDiag,
   })
 }
 
@@ -733,12 +759,15 @@ export async function handleProjectSearch(args: {
             : 'bm25'
         : 'lexical'
 
+      const hybridDiag = hybridDiagOf(hybridResult)
+
       const page = hits.slice(offset, offset + limit)
       if (hits.length === 0) {
         return toolOk(`No safe project memories match "${query}".`, {
           outcome: 'no_match',
           retrievalMode,
           resultCount: 0,
+          ...hybridDiag,
         })
       }
       if (!page.length) {
@@ -749,6 +778,7 @@ export async function handleProjectSearch(args: {
             retrievalMode,
             resultCount: hits.length,
             topMatchKey: hits[0]?.path,
+            ...hybridDiag,
           },
         )
       }
@@ -767,6 +797,7 @@ export async function handleProjectSearch(args: {
         retrievalMode,
         resultCount: hits.length,
         topMatchKey: hits[0]?.path,
+        ...hybridDiag,
       })
     } finally {
       db.close()

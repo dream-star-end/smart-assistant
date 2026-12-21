@@ -1075,6 +1075,13 @@ oc_hotcfg_assert_runtime_mcp_cjs() {
     || { oc_hotcfg__die "runtime 缺 packages/mcp-memory/dist/oc-memory-mcp.cjs @ $root"; return 1; }
   [ -s "$root/packages/mcp-memory/dist/oc-memory.cjs" ] \
     || { oc_hotcfg__die "runtime 缺 packages/mcp-memory/dist/oc-memory.cjs @ $root"; return 1; }
+  if [ -f "$root/packages/gateway/scripts/build-oc-clis.sh" ]; then
+    local cli
+    for cli in oc-lit oc-cite oc-ingest oc-litrag oc-task; do
+      [ -s "$root/packages/gateway/dist/${cli}.cjs" ] \
+        || { oc_hotcfg__die "runtime 缺 packages/gateway/dist/${cli}.cjs @ $root"; return 1; }
+    done
+  fi
   return 0
 }
 
@@ -1171,6 +1178,11 @@ oc_hotcfg_finalize_release() {
   oc_hotcfg__log "build oc-memory MCP bundle"
   ( cd "$staging" && bash packages/mcp-memory/scripts/build-oc-memory-mcp.sh >&2 ) \
     || { oc_hotcfg__die "oc-memory MCP bundle failed"; return 1; }
+  if [ -f "$staging/packages/gateway/scripts/build-oc-clis.sh" ]; then
+    oc_hotcfg__log "build gateway oc-* CLI bundles"
+    ( cd "$staging" && bash packages/gateway/scripts/build-oc-clis.sh >&2 ) \
+      || { oc_hotcfg__die "gateway oc-* CLI bundles failed"; return 1; }
+  fi
   oc_hotcfg_assert_runtime_mcp_cjs "$staging" || return 1
   # 产物阶段敏感扫描(node_modules 可能夹带 .pem 测试夹具 → 只扫源码顶层,node_modules 排除以免误杀依赖自带证书夹具)
   # 说明:敏感扫描针对**源码树被误纳入凭据**,node_modules 里第三方包自带的 *.pem 测试夹具非本仓凭据,

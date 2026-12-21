@@ -1,6 +1,14 @@
+import { join } from 'node:path'
 import { createDefaultKernelLimitRegistry, type LimitRegistry } from '@openclaude/kernel'
 import { LeaseEpoch } from '@openclaude/protocol/ocp'
 import type Database from 'better-sqlite3'
+import { paths } from './paths.js'
+
+export const OCP07_MEMORY_DB_FILENAME = 'ocp07-memory.db'
+
+export function defaultOcp07MemoryDbPath(homeDir = paths.home): string {
+  return join(homeDir, OCP07_MEMORY_DB_FILENAME)
+}
 
 export interface WorldStateEntry {
   key: string

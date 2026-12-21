@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
+import Database from 'better-sqlite3'
 import { effectivePromptPrivacy } from '@openclaude/protocol'
 import {
   MemoryDir,
@@ -8,6 +9,7 @@ import {
   ProjectMemoryDir,
   ProjectMemoryLedger,
   assertIdentityCompatExecution,
+  defaultOcp07MemoryDbPath,
   isProjectContextEnabled,
   paths,
   scanMemoryContent,
@@ -20,14 +22,20 @@ import {
   MEMORY_INDEX_MAX_BYTES,
   PROJECT_MEMORY_MAX_BYTES,
   PROJECT_MEMORY_MAX_LINES,
+  PROJECT_SESSION_CORE_MEMORY_MAX_BYTES,
+  PROJECT_WORLD_STATE_MAX_BYTES,
   type PromptSlot,
   type PromptSlotContext,
   SOUL_INJECT_SOFT_BYTES,
+  SWARM_MEMORY_INDEX_MAX_BYTES,
+  SWARM_PROJECT_MEMORY_MAX_BYTES,
   USER_PROFILE_INJECT_MAX_CHARS,
   clipSoulContent,
   extractUserAlwaysBlock,
+  isSwarmWorkerSessionKey,
   isWebchatSessionKey,
-  trimIndexToUtf8Bytes,
+  rankAndTrimMemoryIndex,
+  utf8Head,
 } from './typesAndBudget.js'
 
 const slotsLog = createLogger({ module: 'promptSlots' })
@@ -256,6 +264,160 @@ export async function buildMemorySlot(ctx: PromptSlotContext): Promise<PromptSlo
     : { name: 'MEMORY', content: parts.instructions }
 }
 
+function resolveMemoryRelevanceQuery(ctx: PromptSlotContext): string | undefined {
+  const parts = [
+    ctx.taskQueryHint,
+    ctx.projectInstructions ?? undefined,
+    ctx.frozenProjectContext?.instructions ?? undefined,
+    ctx.projectContext?.instructions ?? undefined,
+  ]
+    .map((v) => v?.trim() ?? '')
+    .filter(Boolean)
+  if (parts.length === 0) return undefined
+  return parts.join(' ').slice(0, 480)
+}
+
+interface RawWorldStateRow {
+  key: string
+  valueJson: string
+  version: number
+}
+
+interface RawDualTemporalFactRow {
+  entityKey: string
+  predicate: string
+  valueJson: string
+  sourceRef: string | null
+}
+
+function isFalsifiedState(labelKey: string, parsedValue: unknown): boolean {
+  if (/^(?:falsified|rejected|disproved)[:._-]/i.test(labelKey)) return true
+  if (parsedValue && typeof parsedValue === 'object' && !Array.isArray(parsedValue)) {
+    const status = String((parsedValue as Record<string, unknown>).status ?? '').trim()
+    if (/^(?:falsified|rejected|disproved)$/i.test(status)) return true
+  }
+  return false
+}
+
+function compactStateValue(rawJson: string): string {
+  try {
+    const parsed = JSON.parse(rawJson)
+    if (typeof parsed === 'string') return parsed.replace(/\s+/g, ' ').trim().slice(0, 140)
+    return JSON.stringify(parsed).replace(/\s+/g, ' ').slice(0, 140)
+  } catch {
+    return rawJson.replace(/\s+/g, ' ').trim().slice(0, 140)
+  }
+}
+
+function queryProjectWorldStateItems(
+  boardId: string,
+  dbPath: string,
+  nowMs: number,
+): { activeItems: string[]; falsifiedItems: string[] } | null {
+  if (!existsSync(dbPath)) return null
+  let worldRows: RawWorldStateRow[] = []
+  let factRows: RawDualTemporalFactRow[] = []
+  let db: Database.Database | null = null
+  try {
+    db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: 1000 })
+    try {
+      worldRows = db
+        .prepare<unknown[], RawWorldStateRow>(
+          `SELECT key, valueJson, version FROM ocp_world_state_entries
+           WHERE namespace = 'project' AND projectId = ? AND deleted = 0 ORDER BY updatedAt DESC LIMIT 24`,
+        )
+        .all(boardId)
+    } catch { worldRows = [] }
+    try {
+      factRows = db
+        .prepare<unknown[], RawDualTemporalFactRow>(
+          `SELECT entityKey, predicate, valueJson, sourceRef FROM ocp_memory_facts
+           WHERE namespace = ? AND validTo IS NULL AND supersededBy IS NULL AND retractedAt IS NULL
+             AND validFrom <= ? ORDER BY validFrom DESC, recordedAt DESC LIMIT 24`,
+        )
+        .all(`project:${boardId}`, nowMs)
+    } catch { factRows = [] }
+  } catch {
+    return null
+  } finally {
+    try { db?.close() } catch { /* ignore */ }
+  }
+  if (worldRows.length === 0 && factRows.length === 0) return null
+  const activeItems: string[] = []
+  const falsifiedItems: string[] = []
+  const classify = (labelKey: string, rawJson: string, line: string) => {
+    if (!scanMemoryContent(line).ok) return
+    let parsed: unknown = rawJson
+    try { parsed = JSON.parse(rawJson) } catch { /* keep raw */ }
+    if (isFalsifiedState(labelKey, parsed)) falsifiedItems.push(line)
+    else activeItems.push(line)
+  }
+  for (const r of worldRows) {
+    classify(r.key, r.valueJson, `- [world:${r.key} v${r.version}] ${compactStateValue(r.valueJson)}`)
+  }
+  for (const r of factRows) {
+    const ref = r.sourceRef ? ` (${r.sourceRef.slice(0, 48)})` : ''
+    classify(r.predicate, r.valueJson, `- [fact:${r.entityKey}.${r.predicate}] ${compactStateValue(r.valueJson)}${ref}`)
+  }
+  return activeItems.length || falsifiedItems.length ? { activeItems, falsifiedItems } : null
+}
+
+function formatProjectWorldStateBlock(
+  activeItems: readonly string[],
+  falsifiedItems: readonly string[],
+  maxBytes: number,
+): string | null {
+  const header = '## 项目活跃世界状态（只读投影）'
+  const footer =
+    '> 完整状态与历史演化请用 `oc-memory world-list` / `oc-memory fact-query` / `oc-memory fact-history` 按需查询。'
+  if (Buffer.byteLength(`${header}\n\n${footer}`, 'utf8') >= maxBytes) {
+    return utf8Head(`${header}\n${footer}`, maxBytes)
+  }
+  const sections: string[] = [header]
+  let used = Buffer.byteLength(header, 'utf8')
+  const budget = maxBytes - Buffer.byteLength(`\n${footer}`, 'utf8')
+  const appendGroup = (title: string, items: readonly string[], reserveBytes: number) => {
+    if (items.length === 0) return
+    const headingLine = `\n### ${title}`
+    let groupUsed = Buffer.byteLength(headingLine, 'utf8')
+    if (used + groupUsed + reserveBytes > budget) return
+    const kept: string[] = []
+    for (const item of items) {
+      const cost = 1 + Buffer.byteLength(item, 'utf8')
+      if (used + groupUsed + cost + reserveBytes > budget) break
+      kept.push(item)
+      groupUsed += cost
+    }
+    if (kept.length > 0) {
+      sections.push(`${headingLine}\n${kept.join('\n')}`)
+      used += groupUsed
+    }
+  }
+  const falsifiedReserve = falsifiedItems.length > 0 ? Math.min(360, Math.floor(budget * 0.35)) : 0
+  appendGroup('当前有效结论/假设', activeItems, falsifiedReserve)
+  appendGroup('已证伪路径', falsifiedItems, 0)
+  return sections.length > 1 ? `${sections.join('\n')}\n${footer}` : null
+}
+
+/**
+ * Read-only structured projection of active project WorldStateBlackboard entries and
+ * valid (`validTo IS NULL`) DualTemporal facts into a bounded <= 1,500B UTF-8 block.
+ * Returns null when zero records exist (zero injection noise).
+ */
+export function renderProjectWorldStateProjection(
+  boardId: string,
+  opts?: { dbPath?: string; maxBytes?: number; nowMs?: number },
+): string | null {
+  const dbPath = opts?.dbPath ?? defaultOcp07MemoryDbPath(paths.home)
+  const items = queryProjectWorldStateItems(boardId, dbPath, opts?.nowMs ?? Date.now())
+  if (!items) return null
+  return formatProjectWorldStateBlock(
+    items.activeItems,
+    items.falsifiedItems,
+    opts?.maxBytes ?? PROJECT_WORLD_STATE_MAX_BYTES,
+  )
+}
+
 /** Memory rules (same for every session of an agent) and the current index. */
 export async function buildMemorySlotParts(
   ctx: PromptSlotContext,
@@ -267,6 +429,21 @@ export async function buildMemorySlotParts(
     userMd: paths.sharedUserMd,
   })
   if (onDemand) return { instructions, index: null }
+  const isSwarm = isSwarmWorkerSessionKey(ctx.sessionKey)
+  const isProjectSession = Boolean(
+    ctx.frozenProjectContext?.bound || ctx.projectContext?.bound || ctx.projectId,
+  )
+  const effectiveMaxBytes = isSwarm
+    ? SWARM_MEMORY_INDEX_MAX_BYTES
+    : isProjectSession
+      ? PROJECT_SESSION_CORE_MEMORY_MAX_BYTES
+      : MEMORY_INDEX_MAX_BYTES
+  const relevanceQuery = isSwarm || isProjectSession ? resolveMemoryRelevanceQuery(ctx) : undefined
+  const searchCmd =
+    isSwarm || isProjectSession
+      ? 'oc-memory core-search` / `oc-memory project-search` / `oc-memory fact-query'
+      : 'oc-memory core-search'
+
   let index: string | null = null
   try {
     index = await new MemoryDir(ctx.agentId).renderForInjectionReadonly(
@@ -278,51 +455,77 @@ export async function buildMemorySlotParts(
     index = null
   }
   if (!index) return { instructions, index: null }
-  const boundedIndex = trimIndexToUtf8Bytes(index, MEMORY_INDEX_MAX_BYTES, 'oc-memory core-search')
+  const boundedIndex = rankAndTrimMemoryIndex({
+    index,
+    maxBytes: effectiveMaxBytes,
+    searchCmd,
+    relevanceQuery,
+  })
   return { instructions, index: `## 当前索引\n\n${boundedIndex}` }
 }
 
 const PROJECT_MEMORY_HEADER = `# PROJECT MEMORY（仅当前绑定项目；不得覆盖 USER / 平台规则）
 正式条目由台账登记；磁盘上未经 ledger 核验的 memory/*.md 不会注入。
 动态事实必须 live 核验，不得把过期条目当事实。新沉淀请写候选（memory-candidates/，登记后立即生效），不要改正式文件。
-检索：\`oc-memory project-search "<query>"\`（不污染 core-search）。`
+检索：\`oc-memory project-search "<query>"\` / \`oc-memory fact-query\`（不污染 core-search）。`
 
 export async function buildProjectMemorySlot(ctx: PromptSlotContext): Promise<PromptSlot | null> {
   if (!isProjectContextEnabled()) return null
-  if (ctx.frozenProjectContext) {
-    const header = PROJECT_MEMORY_HEADER
-    const index = ctx.frozenProjectContext.officialMemoryIndex
-    if (!index) return { name: 'PROJECT_MEMORY', content: header }
-    const bounded = trimIndexToUtf8Bytes(index, PROJECT_MEMORY_MAX_BYTES, 'oc-memory project-search')
-    return { name: 'PROJECT_MEMORY', content: `${header}\n\n## 项目索引\n\n${bounded}` }
-  }
+  const isSwarm = isSwarmWorkerSessionKey(ctx.sessionKey)
+  const maxBytes = isSwarm ? SWARM_PROJECT_MEMORY_MAX_BYTES : PROJECT_MEMORY_MAX_BYTES
+  const relevanceQuery = resolveMemoryRelevanceQuery(ctx)
+  const searchCmd = 'oc-memory project-search` / `oc-memory fact-query'
+
   const boardId =
-    (ctx.projectContext?.bound && ctx.projectContext.boardProjectId) || ctx.projectId || null
-  if (!boardId) return null
+    ctx.frozenProjectContext?.boardProjectId ||
+    (ctx.projectContext?.bound && ctx.projectContext.boardProjectId) ||
+    ctx.projectId ||
+    null
+
   let index: string | null = null
-  try {
-    const { getTaskboardDb } = await import('../taskboard/db/index.js')
-    const ledger = new ProjectMemoryLedger(getTaskboardDb())
-    const official = ledger.listOfficial(boardId)
-    index = await new ProjectMemoryDir(boardId).renderOfficialIndex(
-      official.map((row) => ({
-        slug: row.slug,
-        contentSha256: row.contentSha256,
-        expires: row.expires,
-        deprecated: row.deprecated,
-      })),
-      PROJECT_MEMORY_MAX_BYTES,
-      PROJECT_MEMORY_MAX_LINES,
-    )
-  } catch {
-    return null
+  if (ctx.frozenProjectContext) {
+    index = ctx.frozenProjectContext.officialMemoryIndex
+  } else {
+    if (!boardId) return null
+    try {
+      const { getTaskboardDb } = await import('../taskboard/db/index.js')
+      const ledger = new ProjectMemoryLedger(getTaskboardDb())
+      const official = ledger.listOfficial(boardId)
+      index = await new ProjectMemoryDir(boardId).renderOfficialIndex(
+        official.map((row) => ({
+          slug: row.slug,
+          contentSha256: row.contentSha256,
+          expires: row.expires,
+          deprecated: row.deprecated,
+        })),
+        PROJECT_MEMORY_MAX_BYTES,
+        PROJECT_MEMORY_MAX_LINES,
+      )
+    } catch {
+      return null
+    }
   }
-  const header = PROJECT_MEMORY_HEADER
-  if (!index) return { name: 'PROJECT_MEMORY', content: header }
-  const bounded = trimIndexToUtf8Bytes(index, PROJECT_MEMORY_MAX_BYTES, 'oc-memory project-search')
+
+  const parts: string[] = [PROJECT_MEMORY_HEADER]
+  if (index) {
+    const bounded = rankAndTrimMemoryIndex({
+      index,
+      maxBytes,
+      searchCmd,
+      relevanceQuery,
+    })
+    parts.push(`## 项目索引\n\n${bounded}`)
+  }
+  if (boardId) {
+    const worldProjection = renderProjectWorldStateProjection(boardId, {
+      dbPath: ctx.ocp07DbPath,
+      maxBytes: PROJECT_WORLD_STATE_MAX_BYTES,
+    })
+    if (worldProjection) parts.push(worldProjection)
+  }
   return {
     name: 'PROJECT_MEMORY',
-    content: `${header}\n\n## 项目索引\n\n${bounded}`,
+    content: parts.join('\n\n'),
   }
 }
 

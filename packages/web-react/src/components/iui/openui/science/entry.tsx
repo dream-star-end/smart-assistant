@@ -13,6 +13,8 @@ export const science = defineComponent({
     rows: z.array(z.array(z.number()).min(2).max(6)).max(48).optional(),
     labels: z.array(z.string().max(24)).max(3).optional(),
     params: z.array(z.number()).max(3).optional(), source: z.string().max(160).optional(),
+    dataPath: z.string().max(512).optional(), scriptPath: z.string().max(512).optional(),
+    dataSha256: z.string().max(64).optional(),
   }),
   component: function ScienceNode({ props }) {
     if (useIsStreaming()) return loading;

@@ -45,7 +45,16 @@ const QUOTES_END = "<<<QUOTES-UNTRUSTED-END>>>";
 const STRIP_CONTROL_RE =
   /[\u0000-\u0008\u000B-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
+export interface MinicheckDetail {
+  score: number;
+  reason?: string;
+}
+
 export type EntailFn = (claimText: string, quoteTexts: string[]) => Promise<number | null>;
+export type EntailDetailedFn = (
+  claimText: string,
+  quoteTexts: string[],
+) => Promise<MinicheckDetail | null>;
 export type MinicheckConfig = ResearchConfigJson["minicheck"];
 
 export interface LlmEntailDeps {
@@ -247,13 +256,26 @@ function scoreFromParsedObject(parsed: unknown): number | null {
   return null;
 }
 
+function detailFromParsedObject(parsed: unknown): MinicheckDetail | null {
+  const score = scoreFromParsedObject(parsed);
+  if (score === null) return null;
+  const o = parsed as Record<string, unknown>;
+  const rawReason =
+    typeof o.reason === "string"
+      ? o.reason.trim()
+      : typeof o.explanation === "string"
+        ? o.explanation.trim()
+        : "";
+  return rawReason ? { score, reason: rawReason.slice(0, 400) } : { score };
+}
+
 /**
- * 解析 MiniCheck LLM 输出分值：
+ * 解析 MiniCheck LLM 输出分值与核查依据：
  *   - 兼容 Anthropic `content[].text`、OpenAI `choices[0].message.content`、纯文本；
  *   - 提取裸 JSON 或 ```json 代码块；
  *   - 校验 `score` 为 `[0,1]` 有限数值；缺失时回落 `supported` 布尔 `1`/`0`；无法解析返 `null`。
  */
-export function parseMinicheckScore(raw: unknown): number | null {
+export function parseMinicheckDetail(raw: unknown): MinicheckDetail | null {
   const text = extractTextFromPayload(raw);
   if (text === null) return null;
 
@@ -268,8 +290,8 @@ export function parseMinicheckScore(raw: unknown): number | null {
       continue;
     }
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      const score = scoreFromParsedObject(parsed);
-      if (score !== null) return score;
+      const detail = detailFromParsedObject(parsed);
+      if (detail !== null) return detail;
       // 合法 JSON 对象但 score 非法/越界 → 视为确定性非法响应，不继续误匹配其他片段
       const o = parsed as Record<string, unknown>;
       if ("score" in o) return null;
@@ -278,12 +300,14 @@ export function parseMinicheckScore(raw: unknown): number | null {
   return null;
 }
 
+export function parseMinicheckScore(raw: unknown): number | null {
+  return parseMinicheckDetail(raw)?.score ?? null;
+}
+
 /**
- * 闸⑤ HTTP MiniCheck 蕴含 adapter：POST endpoint {claim, quotes} → {score: 0~1}。
- * 失败/超时/解析不出 → 返 null（checkManifest 据此跳过该 claim 蕴含判定，不降级）。
- * endpoint 是 admin 配置的可信内网地址（非用户输入）。
+ * 闸⑤ HTTP MiniCheck 蕴含 adapter（含可选 reason）：POST endpoint {claim, quotes} → {score: 0~1, reason?}。
  */
-export function makeHttpEntail(endpoint: string, fetchImpl?: FetchLike): EntailFn {
+export function makeHttpEntailDetailed(endpoint: string, fetchImpl?: FetchLike): EntailDetailedFn {
   const fetchFn = fetchImpl ?? fetch;
   return async (claimText, quoteTexts) => {
     const ctrl = new AbortController();
@@ -296,9 +320,16 @@ export function makeHttpEntail(endpoint: string, fetchImpl?: FetchLike): EntailF
         signal: ctrl.signal,
       });
       if (!res.ok) return null;
-      const j = (await res.json()) as { score?: unknown };
+      const j = (await res.json()) as { score?: unknown; reason?: unknown; explanation?: unknown };
       const s = typeof j.score === "number" ? j.score : null;
-      return s != null && Number.isFinite(s) && s >= 0 && s <= 1 ? s : null;
+      if (s == null || !Number.isFinite(s) || s < 0 || s > 1) return null;
+      const rawReason =
+        typeof j.reason === "string"
+          ? j.reason.trim()
+          : typeof j.explanation === "string"
+            ? j.explanation.trim()
+            : "";
+      return rawReason ? { score: s, reason: rawReason.slice(0, 400) } : { score: s };
     } catch {
       return null;
     } finally {
@@ -307,8 +338,18 @@ export function makeHttpEntail(endpoint: string, fetchImpl?: FetchLike): EntailF
   };
 }
 
+/**
+ * 闸⑤ HTTP MiniCheck 蕴含 adapter：POST endpoint {claim, quotes} → {score: 0~1}。
+ * 失败/超时/解析不出 → 返 null（checkManifest 据此跳过该 claim 蕴含判定，不降级）。
+ * endpoint 是 admin 配置的可信内网地址（非用户输入）。
+ */
+export function makeHttpEntail(endpoint: string, fetchImpl?: FetchLike): EntailFn {
+  const detailed = makeHttpEntailDetailed(endpoint, fetchImpl);
+  return async (claimText, quoteTexts) => (await detailed(claimText, quoteTexts))?.score ?? null;
+}
+
 type AttemptOutcome =
-  | { kind: "done"; score: number | null }
+  | { kind: "done"; detail: MinicheckDetail | null }
   | { kind: "retry"; reason: string };
 
 async function callMinicheckLlmOnce(
@@ -320,7 +361,7 @@ async function callMinicheckLlmOnce(
     deps.log?.("warn", "minicheck_llm_aborted_or_unconfigured", {
       reason: "platformFlashFetch not injected",
     });
-    return { kind: "done", score: null };
+    return { kind: "done", detail: null };
   }
   const fetchFn = deps.fetchImpl ?? fetch;
   const fetchAdapter = (input: string, init: RequestInit): Promise<Response> => fetchFn(input, init);
@@ -351,23 +392,23 @@ async function callMinicheckLlmOnce(
         return { kind: "retry", reason: `HTTP ${res.status}` };
       }
       deps.log?.("warn", "minicheck_llm_non_retryable_http", { status: res.status });
-      return { kind: "done", score: null };
+      return { kind: "done", detail: null };
     }
     const rawText = await res.text();
     let payload: unknown = rawText;
     try {
       payload = JSON.parse(rawText);
     } catch {
-      // 允许纯文本响应直接进 parseMinicheckScore
+      // 允许纯文本响应直接进 parseMinicheckDetail
     }
-    return { kind: "done", score: parseMinicheckScore(payload) };
+    return { kind: "done", detail: parseMinicheckDetail(payload) };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     const isAbort = ctrl.signal.aborted || (err instanceof Error && err.name === "AbortError");
     const isMissingKey = msg.includes("no usable upstream key");
     if (isAbort || isMissingKey) {
       deps.log?.("warn", "minicheck_llm_aborted_or_unconfigured", { reason: msg });
-      return { kind: "done", score: null };
+      return { kind: "done", detail: null };
     }
     return { kind: "retry", reason: msg };
   } finally {
@@ -376,20 +417,20 @@ async function callMinicheckLlmOnce(
 }
 
 /**
- * 闸⑤ LLM MiniCheck 蕴含 adapter：复用平台 flash（OpenCode Go 优先 + DeepSeek 回落）。
+ * 闸⑤ LLM MiniCheck 蕴含 adapter（含可选 reason）：复用平台 flash（OpenCode Go 优先 + DeepSeek 回落）。
  * 15s 超时，遇网络错或 HTTP 429/5xx 最多重试 1 次；4xx 认证错/abort 不重试；
  * 失败或解析不出合法 [0,1] score 时返 null（fail-open，绝不抛未捕获异常）。
  */
-export function makeLlmEntail(deps: LlmEntailDeps): EntailFn {
+export function makeLlmEntailDetailed(deps: LlmEntailDeps): EntailDetailedFn {
   const model = deps.model?.trim() || DEFAULT_MINICHECK_MODEL;
   return async (claimText, quoteTexts) => {
     try {
       if (!claimText.trim() || quoteTexts.length === 0) return null;
       const prompt = buildMinicheckPrompt(claimText, quoteTexts);
       const first = await callMinicheckLlmOnce(prompt, model, deps);
-      if (first.kind === "done") return first.score;
+      if (first.kind === "done") return first.detail;
       const second = await callMinicheckLlmOnce(prompt, model, deps);
-      if (second.kind === "done") return second.score;
+      if (second.kind === "done") return second.detail;
       deps.log?.("warn", "minicheck_llm_failed_after_retry", {
         first: first.reason,
         second: second.reason,
@@ -404,18 +445,23 @@ export function makeLlmEntail(deps: LlmEntailDeps): EntailFn {
   };
 }
 
-/** 按 research_config.minicheck 路由构造闸⑤ entail 函数；off/未配齐返 undefined。 */
-export function resolveMinicheckEntail(
+export function makeLlmEntail(deps: LlmEntailDeps): EntailFn {
+  const detailed = makeLlmEntailDetailed(deps);
+  return async (claimText, quoteTexts) => (await detailed(claimText, quoteTexts))?.score ?? null;
+}
+
+/** 按 research_config.minicheck 路由构造闸⑤ entailDetailed 函数；off/未配齐返 undefined。 */
+export function resolveMinicheckEntailDetailed(
   mc: MinicheckConfig | undefined,
   deps: ResolveMinicheckDeps = {},
-): EntailFn | undefined {
+): EntailDetailedFn | undefined {
   if (!mc || mc.backend === "off") return undefined;
   if (mc.backend === "http") {
     const endpoint = mc.endpoint?.trim();
-    return endpoint ? makeHttpEntail(endpoint, deps.fetchImpl) : undefined;
+    return endpoint ? makeHttpEntailDetailed(endpoint, deps.fetchImpl) : undefined;
   }
   if (mc.backend === "llm") {
-    return makeLlmEntail({
+    return makeLlmEntailDetailed({
       apiKey: deps.platformFlashApiKey,
       flashFetch: deps.platformFlashFetch,
       model: mc.model,
@@ -426,4 +472,14 @@ export function resolveMinicheckEntail(
     });
   }
   return undefined;
+}
+
+/** 按 research_config.minicheck 路由构造闸⑤ entail 函数；off/未配齐返 undefined。 */
+export function resolveMinicheckEntail(
+  mc: MinicheckConfig | undefined,
+  deps: ResolveMinicheckDeps = {},
+): EntailFn | undefined {
+  const detailed = resolveMinicheckEntailDetailed(mc, deps);
+  if (!detailed) return undefined;
+  return async (claimText, quoteTexts) => (await detailed(claimText, quoteTexts))?.score ?? null;
 }
