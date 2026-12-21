@@ -7,6 +7,11 @@ async function studioBrowser(page, j) {
   const chat = () => /^https:\/\/flow\.google\.com\/project\/([a-zA-Z0-9_-]{8,128})\/chat\/new\/?(?:[?#].*)?$/.exec(page.url())?.[1]
   // A new editor route, timeout or unavailable control is not a sign-out.
   const missingEditor = () => error(page.url().startsWith('https://flow.google.com/') ? 'SETUP' : 'LOGIN')
+  // Exclude Flow's Agent session-switcher cover thumbnail inside flow-prompt-box;
+  // only real composer media/attachments should count as an occupied draft or input.
+  const notSessionThumb = ':not(flow-agent-session-picker *, flow-agent-session-thumbnail *)'
+  const promptMedia = ':is(img,video)' + notSessionThumb
+  const promptImages = 'img' + notSessionThumb
   if (j.step === 'resume') {
     // Resume only the dedicated workspace. Never navigate away from an editor,
     // account/verification page or unrelated tab. Credentials remain in Chrome.
@@ -20,7 +25,7 @@ async function studioBrowser(page, j) {
       await input.waitFor({ state: 'visible', timeout: remaining() })
       return chat() === id && await page.locator('flow-chat-empty-state').isVisible() &&
         !await page.getByRole('dialog').count() && !(await input.innerText({timeout:2000})).trim() &&
-        !await page.locator('flow-creative-agent-prompt-box :is(img,video),flow-grid-tile-container').count() &&
+        !await page.locator('flow-creative-agent-prompt-box ' + promptMedia + ',flow-grid-tile-container').count() &&
         chat() === id
     }
     try {
@@ -31,7 +36,7 @@ async function studioBrowser(page, j) {
           if (!await emptyChat(original)) return error('BUSY')
         } else if (await page.getByRole('dialog').count() ||
             (await editor.innerText({ timeout: 4000 })).trim() ||
-            await page.locator('flow-prompt-box img,flow-prompt-box video').count() ||
+            await page.locator('flow-prompt-box ' + promptMedia).count() ||
             project() !== original) return error('BUSY')
         await page.goto('https://flow.google.com/', { waitUntil: 'domcontentloaded', timeout: remaining() })
       }
@@ -100,7 +105,8 @@ async function studioBrowser(page, j) {
   // Pin the document and previous tile nodes, not mutable/non-unique translated
   // labels. A navigation, virtualization or concurrent output must fail closed.
   const sameDocument = () => page.evaluate(key => document.documentElement.dataset.studioJob === key, j.marker)
-  const attachments = box.locator('img')
+  const attachments = box.locator(promptImages)
+  const mediaAttachments = box.locator(promptMedia)
   const sameInputs = () => attachments.evaluateAll((items, expected) =>
     items.length === expected.count && items.every((item, i) =>
       item.dataset.studioInput === expected.marker + i), { marker: j.marker, count: j.inputs.length })
@@ -151,7 +157,7 @@ async function studioBrowser(page, j) {
     if (await settings.isVisible()) return
     guard()
     check(await agentSettings.isVisible() && !await chip.count() && !await prompt() &&
-      !await box.locator('img,video').count() && !await page.getByRole('dialog').count() &&
+      !await mediaAttachments.count() && !await page.getByRole('dialog').count() &&
       !await page.locator('flow-grid-tile-container').count())
     await input.press('/', {timeout:2500})
     // Icons, the slash token and help text may be adjacent text nodes.
@@ -283,7 +289,7 @@ async function studioBrowser(page, j) {
     for (let k = 0; k < 60; k++) {
       guard()
       if (await page.getByRole('dialog').filter({ hasText: /版权|上传声明|consent|copyright|have the rights/i }).count()) return false
-      if (await box.locator('img').count() >= ix + 1) return true
+      if (await attachments.count() >= ix + 1) return true
       if (!picked && name) {
         const list = page.getByRole('listbox')
         if (await list.count() === 1 && await list.isVisible()) {
@@ -295,7 +301,7 @@ async function studioBrowser(page, j) {
                 await click(match)
                 await page.waitForTimeout(250)
               }
-              if (await box.locator('img').count() < ix + 1) {
+              if (await attachments.count() < ix + 1) {
                 const addBtn = button(/^(添加到提示|Add to prompt)$/i)
                 if (await addBtn.count() === 1 && await addBtn.isVisible()) {
                   if (await addBtn.isEnabled()) {
@@ -362,7 +368,7 @@ async function studioBrowser(page, j) {
       if (!j.project || j.project !== id || !model || await page.locator('flow-grid-tile-container').count())
         return error('SETUP')
       await input.waitFor({ state: 'visible', timeout: 6000 })
-      if (await prompt() || await box.locator('img,video').count() || await page.getByRole('dialog').count())
+      if (await prompt() || await mediaAttachments.count() || await page.getByRole('dialog').count())
         return error('BUSY')
       await selectDirect()
       await settings.waitFor({ state: 'visible', timeout: 6000 })
@@ -371,7 +377,7 @@ async function studioBrowser(page, j) {
     if (j.step === 'prepare' || j.step === 'prepare_begin') {
       if (j.project && j.project !== id) return error('BUSY')
       if (j.slot != null && (!j.project || await page.locator('flow-grid-tile-container').count())) return error('SETUP')
-      if (await prompt() || await box.locator('img').count()) return error('BUSY')
+      if (await prompt() || await attachments.count()) return error('BUSY')
       check(model)
       await preflight(false)
       if (j.step === 'prepare_begin') {
@@ -384,7 +390,7 @@ async function studioBrowser(page, j) {
       check(id === j.project && await sameDocument() && await sameMode() &&
         Number.isInteger(j.index) && j.index >= 0 && j.index < j.inputs.length)
       if (await prompt() || await page.getByRole('dialog').count()) return error('BUSY')
-      check((await box.locator('img').count()) === j.index)
+      check((await attachments.count()) === j.index)
       await openPicker(j.index)
       return { code: 'PICKER' }
     }
@@ -393,7 +399,7 @@ async function studioBrowser(page, j) {
       const quote = await preflight(true)
       guard()
       if (await prompt()) return error('BUSY')
-      check((await box.locator('img').count()) === j.inputs.length)
+      check((await attachments.count()) === j.inputs.length)
       await attachments.evaluateAll((items, key) => {
         items.forEach((item, i) => { item.dataset.studioInput = key + i })
       }, j.marker)

@@ -447,3 +447,79 @@ test('split CLI upload attaches exact uploaded file from Flow asset picker and a
   assert.equal(await page.evaluate(() => clicks), 1)
 })
 
+const servicePoolSource = readFileSync(new URL('../../src/flow/servicePool.ts', import.meta.url), 'utf8')
+const workspaceCheck = runInNewContext(
+  '(' + servicePoolSource.split('export const FLOW_WORKSPACE_CHECK = String.raw`')[1].split('`')[0] + ')',
+)
+
+test('session-switcher header thumbnail does not trigger BUSY or miscount attachments; real composer media still blocks', async t => {
+  const browser = await chromium.launch({ executablePath: resolveBrowserExecutable() })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const prevUrl = 'https://flow.google.com/project/prev_project_1500'
+  const sessionHeader =
+    '<div class="card-session-header"><flow-agent-session-picker>' +
+    '<button class="session-header" aria-label="Switch chat, current: Coastal Train">' +
+    '<flow-agent-session-thumbnail class="session-header-thumbnail"><span class="thumbnail-box">' +
+    '<img class="thumbnail-image is-loaded" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">' +
+    '</span></flow-agent-session-thumbnail></button></flow-agent-session-picker></div>'
+  let prevBody = `<!doctype html><meta charset="utf-8"><flow-prompt-box><flow-creative-agent-prompt-box>
+    ${sessionHeader}
+    <div contenteditable="true" role="textbox"></div>
+  </flow-creative-agent-prompt-box></flow-prompt-box>
+  <flow-grid-tile-container><flow-image-tile></flow-image-tile></flow-grid-tile-container>`
+  const nextBody = mediaPage('image').replace(
+    '<div contenteditable=true role=textbox></div>',
+    '<div contenteditable=true role=textbox></div>' + sessionHeader,
+  )
+  await page.route('**/*', r => {
+    const u = r.request().url()
+    const body =
+      u === prevUrl ? prevBody
+      : u === agentHome ? '<button onclick="location.href=\'/project/qa_studio_1255/chat/new\'">新建项目</button>'
+      : u === agentChat ? chatPage
+      : u === url ? nextBody
+      : ''
+    return r.fulfill({ contentType: 'text/html; charset=utf-8', body })
+  })
+
+  // 1. Previous project with only a session-header thumbnail is clean for both FLOW_WORKSPACE_CHECK and pooled resume.
+  await page.goto(prevUrl)
+  assert.equal(await workspaceCheck(page), true)
+  const resumed = await run(page, resumePool())
+  assert.equal(resumed.code, 'PROJECT')
+  assert.equal(resumed.project, 'qa_studio_1255')
+  assert.equal(page.url(), url)
+
+  // 2. Fresh project that also renders the session-header thumbnail still prepares and submits with 0 real attachments.
+  const job = {
+    ...resumePool(), step: 'prepare', model: 'nano3', kind: 'image', mode: 't2i',
+    project: resumed.project, inputs: [], marker: 'thumb1500', aspect: '16:9', cap: 0,
+  }
+  const ready = await run(page, job)
+  assert.equal(ready.code, 'READY')
+  const sent = await run(page, { ...job, ...ready, step: 'submit', prompt: 'golden cliffside train' })
+  assert.equal(sent.code, 'SENT')
+  assert.equal(
+    await page.locator('flow-agent-session-thumbnail img').getAttribute('data-studio-input'),
+    null,
+  )
+
+  // 3. Real composer image or video outside the session picker must still fail closed with BUSY and false workspace check.
+  for (const media of [
+    '<img class="chip-image" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">',
+    '<video></video>',
+  ]) {
+    prevBody = `<!doctype html><meta charset="utf-8"><flow-prompt-box><flow-creative-agent-prompt-box>
+      ${sessionHeader}
+      ${media}
+      <div contenteditable="true" role="textbox"></div>
+    </flow-creative-agent-prompt-box></flow-prompt-box>`
+    await page.goto(prevUrl)
+    assert.equal(await workspaceCheck(page), false)
+    assert.equal((await run(page, resumePool())).code, 'BUSY')
+    assert.equal(page.url(), prevUrl)
+  }
+})
+
+
