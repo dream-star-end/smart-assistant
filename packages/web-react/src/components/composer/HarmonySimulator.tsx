@@ -64,15 +64,15 @@ export function DeviceSimulator({ embedded = false, platform = "harmony", reques
   const [displayed, setDisplayed] = useState(0);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
-  const [confirmed, setConfirmed] = useState(false);
   const [stale, setStale] = useState(false);
+  const [visible, setVisible] = useState(() => document.visibilityState !== "hidden");
   const fresh = !stale && state?.fresh && (streaming || (!!picture && displayed === state.seq));
   const touch = !!(fresh && state?.enabled && !busy && !state.pending);
 
   useEffect(() => {
     let current = true;
     if (job.current && job.current.epoch === auth?.snapshot().epoch) return;
-    setConfirmed(false); setTarget(undefined); setNotice("");
+    setTarget(undefined); setNotice("");
     setAvailable(false); setVideo(false);
     if (!auth) { setNotice("请先登录已授权的个人版账号。"); return; }
     void fetchAuthenticatedJson<Capability>(auth, path, {
@@ -107,7 +107,7 @@ export function DeviceSimulator({ embedded = false, platform = "harmony", reques
     window.clearTimeout(s.timer);
     void send(s, "stop").catch(() => undefined);
     setPicture(undefined); setDisplayed(0); setState(undefined); setActive(false);
-    setConfirmed(false); setBusy(false); setStale(false); setNotice(reason);
+    setBusy(false); setStale(false); setNotice(reason);
   }
   useEffect(() => {
     const s = job.current;
@@ -116,10 +116,13 @@ export function DeviceSimulator({ embedded = false, platform = "harmony", reques
   useEffect(() => {
     const close = () => { if (job.current) stop(job.current); };
     const blur = () => {
-      setConfirmed(false);
       if (job.current) stop(job.current, "窗口失焦，已请求释放设备。");
     };
-    const hidden = () => { if (document.visibilityState === "hidden") blur(); };
+    const hidden = () => {
+      const next = document.visibilityState !== "hidden";
+      setVisible(next);
+      if (!next) blur();
+    };
     window.addEventListener("pagehide", close);
     window.addEventListener("blur", blur);
     document.addEventListener("visibilitychange", hidden);
@@ -189,7 +192,7 @@ export function DeviceSimulator({ embedded = false, platform = "harmony", reques
     } catch (e) { stop(s, message(e)); }
   }
   async function start() {
-    if (!auth || !available || job.current || !confirmed || document.visibilityState === "hidden") return;
+    if (!auth || !available || job.current || document.visibilityState === "hidden") return;
     if (projectDigest !== undefined && (platform !== "android" || target?.digest !== projectDigest)) return;
     const id = Array.from(crypto.getRandomValues(new Uint8Array(24)), n => n.toString(16).padStart(2, "0")).join("");
     const s: Session = { id, epoch: auth.snapshot().epoch, seq: 0, revision: 0, sent: false };
@@ -202,10 +205,10 @@ export function DeviceSimulator({ embedded = false, platform = "harmony", reques
     } catch (e) { stop(s, message(e)); }
   }
   useEffect(() => {
-    if (!requestId || handled.current === requestId || !available || !confirmed || job.current) return;
+    if (!requestId || handled.current === requestId || !available || !visible || job.current) return;
     handled.current = requestId;
     void start();
-  }, [requestId, available, confirmed]);
+  }, [requestId, available, visible]);
   useEffect(() => { if (state?.stage) record(stages[state.stage]); }, [state?.stage]);
 
   async function command(op: "enable" | "disable" | "tap" | "swipe" | "back", points: number[] = [], seq?: number) {
@@ -278,22 +281,20 @@ export function DeviceSimulator({ embedded = false, platform = "harmony", reques
             <span className="text-meta text-muted">{active ? status : width + " × " + height}</span>
           </div>}
       </div>
-      <div className="flex min-w-0 flex-col gap-3 py-1">
-        <strong>{embedded ? name + " 设备预览" : "从简 · 鸿蒙模拟器"}</strong>{video && <span className="text-meta text-muted">实时视频 · VP8 · {settings.codedWidth}×{settings.codedHeight}</span>}
+      <div className="flex min-w-0 flex-col gap-2.5 py-0.5">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+          <strong className="text-meta">{embedded ? name + " 设备预览" : "从简 · 鸿蒙模拟器"}</strong>
+          {video && <span className="text-caption text-muted">实时视频 · VP8 · {settings.codedWidth}×{settings.codedHeight}</span>}
+        </div>
         <p className="text-meta text-muted" role="status">{status}
           {state?.stage === "ready" && " · 剩余 " + Math.ceil(state.remaining / 60000) + " 分钟"}</p>
         {embedded && fresh && <p className="text-meta text-muted">{railNotice}</p>}
         {notice && <p role="alert" className="text-meta text-warning-fg">{notice}</p>}
         {!active ? <>
-          {native && available && <p className="break-all text-meta">{target?.app} · SHA-256 <code>{target?.digest}</code></p>}
-          {!native && <p>冷启动通常需要 3–6 分钟。实例独占，结束后删除测试数据。</p>}
+          {native && available && <p className="break-all text-caption text-muted">{target?.app} · SHA-256 <code>{target?.digest}</code></p>}
+          {!native && <p className="text-meta text-muted">冷启动通常需要 3–6 分钟。实例独占，结束后删除测试数据。</p>}
           {auth && notice && <Button type="button" variant="secondary" onClick={() => setRetry(n => n + 1)}>重新检测</Button>}
-          <label className="flex items-start gap-2 text-meta">
-            <input type="checkbox" disabled={!available} checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
-            {native ? "允许在空白模拟器安装上述测试包并查看画面" : "允许在空白模拟器安装指定的从简测试包并查看画面"}
-            {embedded && (requestId ? "（确认后立即启动）" : "（允许 Agent 按需启动一次）")}
-          </label>
-          <Button type="button" disabled={!auth || !available || !confirmed} onClick={() => void start()}>启动模拟器</Button>
+          <Button type="button" disabled={!auth || !available} onClick={() => void start()}>启动模拟器</Button>
         </> : <>
           <div className="flex flex-wrap gap-2">
             <Button type="button" disabled={busy || (!state?.enabled && !fresh) || state?.pending}
@@ -304,7 +305,7 @@ export function DeviceSimulator({ embedded = false, platform = "harmony", reques
           <p className="text-meta">{state?.enabled ? "在画面上点击或拖动滑动。每次操作后请等待新画面。" : "确认前台画面后可启用点击、滑动和返回。"}</p>
           <Button type="button" variant="secondary" onClick={() => job.current && stop(job.current, "已断开并请求释放设备。")}>结束并释放</Button>
         </>}
-        <p className="text-meta text-muted">仅供离线测试，请勿登录或输入隐私数据。离开应用即停控；窗口失焦时释放设备；关闭工具、断连或节点保护触发时释放。单次最长 {native ? 10 : 15} 分钟。</p>
+        <p className="text-caption text-muted">仅供离线测试，请勿登录或输入隐私数据。离开应用即停控；窗口失焦时释放设备；关闭工具、断连或节点保护触发时释放。单次最长 {native ? 10 : 15} 分钟。</p>
         {embedded && log.length > 0 && <details className="text-caption text-muted">
           <summary>调试日志</summary>
           <ol>{log.map((event, index) => <li key={index}>{event}</li>)}</ol>

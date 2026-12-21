@@ -83,7 +83,6 @@ import {
 import { IconButton, useToast } from "./ui";
 import { useComposerBuildMode } from "./composer/useComposerBuildMode";
 import { createRetryableLazy } from "./ui/retryableLazy";
-import { AppModePreviewRail } from "./composer/AppModePreviewRail";
 
 export {
   moveComposerAttachments,
@@ -834,26 +833,15 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   );
 
   return (
-    <div className={cn(
-      "mx-auto w-full px-3 sm:px-4",
-      build.app ? "max-w-[112rem]" : "max-w-3xl",
-    )}>
+    <div className="mx-auto w-full max-w-3xl px-3 sm:px-4">
       {banner}
-      <div className={build.app ? "grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(22rem,34rem)]" : undefined}>
-        <div className="min-w-0">
-          <div className="relative">
-            {slashOpen && renderSlashMenu(slash, skillNames)}
-            {renderTrayShell(
-              disabled, swarmMode, onSetGoal, onGoalAction, att, visibleGoal, goalCardMode,
-              setGoalCardMode, goalEditFocusNonce, resolvedTrayItems, trayExpanded, setTrayExpanded,
-              hasTray, hasGuaranteedTray, hasGuaranteedTrayItems, trayStackDepth, dockBody,
-            )}
-          </div>
-        </div>
-        {build.app && <AppModePreviewRail onDraft={disabled ? undefined : brief => {
-          setValue(old => old.endsWith(brief) ? old : old.trim() ? `${old}\n\n${brief}` : brief);
-          requestAnimationFrame(() => ref.current?.focus());
-        }} />}
+      <div className="relative">
+        {slashOpen && renderSlashMenu(slash, skillNames)}
+        {renderTrayShell(
+          disabled, swarmMode, onSetGoal, onGoalAction, att, visibleGoal, goalCardMode,
+          setGoalCardMode, goalEditFocusNonce, resolvedTrayItems, trayExpanded, setTrayExpanded,
+          hasTray, hasGuaranteedTray, hasGuaranteedTrayItems, trayStackDepth, dockBody,
+        )}
       </div>
       {renderVoiceAndLightbox(
         voiceEnabled, voiceMsg, voiceState, setVoiceState, voiceToggleNonce,

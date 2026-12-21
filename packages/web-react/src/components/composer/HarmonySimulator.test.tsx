@@ -8,7 +8,7 @@ vi.mock("../../hooks/useProjectScope", () => ({ useOptionalAuth: () => auth }));
 vi.mock("../../lib/api/http", () => ({ fetchAuthenticatedJson: post, fetchAuthenticated: videoFetch }));
 afterEach(() => { cleanup(); post.mockReset(); videoFetch.mockReset(); vi.unstubAllGlobals(); });
 
-test("工作台先确认安装，再单独授权点击；坐标按设备分辨率换算，离开释放", async () => {
+test("工作台默认允许安装测试包，手动启动后单独授权点击；坐标按设备分辨率换算，离开释放", async () => {
   const events: Array<{id: string; op: string; points?: number[]}> = [];
   post.mockImplementation(async (_auth, path, init) => {
     expect(path).toBe("/api/app-lab/harmony");
@@ -22,10 +22,9 @@ test("工作台先确认安装，再单独授权点击；坐标按设备分辨�
   render(<AppWorkbench onDraft={vi.fn()} onClose={vi.fn()} />);
   fireEvent.click(screen.getByRole("button", {name:"鸿蒙模拟器"}));
   const button = screen.getByRole("button", {name:"启动模拟器"});
-  expect(button).toBeDisabled();
-  fireEvent.click(screen.getByRole("checkbox"));
-  expect(events).toHaveLength(0);
+  expect(screen.queryByRole("checkbox")).toBeNull();
   await waitFor(() => expect(button).toBeEnabled());
+  expect(events).toHaveLength(0);
   fireEvent.click(button);
   const image = await screen.findByAltText("鸿蒙设备实时画面");
   fireEvent.load(image);
@@ -48,7 +47,7 @@ test("未配置节点时不把预览冒充运行中的模拟器", async () => {
   render(<AppWorkbench onDraft={vi.fn()} onClose={vi.fn()} />);
   fireEvent.click(screen.getByRole("button", {name:"鸿蒙模拟器"}));
   expect(await screen.findByText("尚未配置鸿蒙模拟器节点。")).toBeVisible();
-  fireEvent.click(screen.getByRole("checkbox"));
+  expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.getByRole("button", {name:"启动模拟器"})).toBeDisabled();
   expect(post).toHaveBeenCalledTimes(1);
 });
@@ -94,7 +93,6 @@ test("视频只在解码绘制后启控，跨帧手势沿用按下序号，失�
     render(<AppWorkbench onDraft={vi.fn()} onClose={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "鸿蒙模拟器" }));
     await screen.findByText(/实时视频 · VP8/);
-    fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(screen.getByRole("button", { name: "启动模拟器" }));
     await waitFor(() => expect(videoFetch).toHaveBeenCalledTimes(1));
     const enable = screen.getByRole("button", { name: "启用操作" });

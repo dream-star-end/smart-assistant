@@ -26,6 +26,7 @@ test("应用开发直接在对话中开始，保留原文，不弹表单，不�
   await select("app-kit");
   const field=screen.getByLabelText("消息输入框");
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("composer-app-preview-rail")).not.toBeInTheDocument();
   expect(screen.queryByText("加入对话草稿")).not.toBeInTheDocument();
   expect(screen.queryByText("测试签名")).not.toBeInTheDocument();
   expect(await screen.findByTestId("composer-app-mode-tray", {}, {timeout:6000})).toHaveTextContent("应用开发");
