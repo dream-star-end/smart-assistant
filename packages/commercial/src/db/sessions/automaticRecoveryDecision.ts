@@ -44,6 +44,18 @@ export type RecoveryAssessmentResult =
   | { ok: true; eligibility: RecoveryEligibility }
   | { ok: false; reason: DeclineReason };
 
+export function resolveConfirmedRebuildRecoveryMode(params: {
+  assessmentMode: "checkpoint" | "replay";
+  hasSuccessfulUpstreamUsage: boolean;
+  combinedRecords: readonly unknown[];
+}): "checkpoint" | "replay" {
+  return params.assessmentMode === "checkpoint" ||
+    params.hasSuccessfulUpstreamUsage ||
+    hasMeaningfulAutomaticRecoveryProgress(params.combinedRecords)
+    ? "checkpoint"
+    : "replay";
+}
+
 export function decideRecoveryEligibility(facts: {
   status: "completed" | "crashed" | "interrupted";
   errorCode: string;
@@ -106,11 +118,11 @@ export function decideRecoveryEligibility(facts: {
   if (replayUnproven) return { ok: false, reason: "replay_not_proven" };
 
   const resolvedMode: "checkpoint" | "replay" = confirmedContainerRebuildServiceRestart
-    ? assessment.mode === "checkpoint" ||
-      hasSuccessfulUpstreamUsage ||
-      hasMeaningfulAutomaticRecoveryProgress(combinedRecords)
-      ? "checkpoint"
-      : "replay"
+    ? resolveConfirmedRebuildRecoveryMode({
+        assessmentMode: assessment.mode,
+        hasSuccessfulUpstreamUsage,
+        combinedRecords,
+      })
     : replayOverSyntheticCheckpoint
       ? "replay"
       : assessment.mode;

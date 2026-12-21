@@ -223,6 +223,31 @@ async function hasConfirmedDockerContainerRebuildEvidence(
   return row.has_replacement_docker_container === true;
 }
 
+export async function isConfirmedContainerRebuildServiceRestart(
+  client: PoolClient,
+  params: {
+    uid: bigint;
+    sessionId: string;
+    clientMessageId: string;
+    status: string;
+    assessmentMode: "checkpoint" | "replay";
+    errorCode: string;
+    allowConfirmedContainerRebuildAutoResume: boolean;
+  },
+): Promise<boolean> {
+  return (
+    (params.status !== "completed" || params.assessmentMode === "checkpoint") &&
+    params.allowConfirmedContainerRebuildAutoResume === true &&
+    normalizeTurnErrorCode(params.errorCode) === "service_restart" &&
+    (await hasConfirmedDockerContainerRebuildEvidence(
+      client,
+      params.uid,
+      params.sessionId,
+      params.clientMessageId,
+    ))
+  );
+}
+
 function makeDeclinedDecision(
   sourceClientMessageId: string,
   reason: DeclineReason,
@@ -285,15 +310,16 @@ async function evaluateRecoveryEligibility(
     input.turn.payload.turnKey,
   );
   const confirmedContainerRebuildServiceRestart =
-    (status !== "completed" || assessment.mode === "checkpoint") &&
-    input.allowConfirmedContainerRebuildAutoResume === true &&
-    normalizeTurnErrorCode(errorCode) === "service_restart" &&
-    (await hasConfirmedDockerContainerRebuildEvidence(
-      client,
-      input.uid,
-      input.sessionId,
+    await isConfirmedContainerRebuildServiceRestart(client, {
+      uid: input.uid,
+      sessionId: input.sessionId,
       clientMessageId,
-    ));
+      status,
+      assessmentMode: assessment.mode,
+      errorCode,
+      allowConfirmedContainerRebuildAutoResume:
+        input.allowConfirmedContainerRebuildAutoResume === true,
+    });
   return decideRecoveryEligibility({
     status, errorCode, recoveryRecords, leftoverRecords, assessment,
     sourceIsAutomaticRecovery: source._automaticRecovery === true,
