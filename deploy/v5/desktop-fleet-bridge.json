@@ -1,9 +1,9 @@
 {
   "ticket": "OCV5-1453",
-  "base": "0a469e60b5856282dac594d68bccdb83f46f7a36",
+  "base": "3eef9bfaaa0da9c75afa1c398a2e3f7fc3c34f0d",
   "previous": "0652508cb096eeea317772e0eba8df1127a7af39",
-  "sourceTreeSha256": "0514e8062c3cea1d1eb9e328b214a15e61b9cb9718740cb0d6506306daaa102d",
-  "ledgerSha256": "e62406604aaf54c5cfbad05b8562eab1c8b5f7ef8ac06b31a5e3987f81992c8f",
+  "sourceTreeSha256": "e103f5f9ebc30d7f302e3c4a44355e8266a646fa3e18748f6b28182ba1be008e",
+  "ledgerSha256": "73e89fdbfb22b1e5f91c81f740542636387e413b0313aa8508df15f9a8d1f470",
   "requiredAfterPrevious": [
     "20261213033000_p0_authz_revocation_and_system_action_proposals",
     "20261213112500_personal_chat_apps",
@@ -21,7 +21,10 @@
     "20261219020800_selfhost_remote_lease_scope",
     "20261219063100_flow_media_layers_svg_modes",
     "20261220185800_desktop_device_project_roots",
-    "20261220190000_client_session_execution_device"
+    "20261220190000_client_session_execution_device",
+    "20261221071201_verification_matrix_gpt6_luna_expand",
+    "20261221071202_verification_matrix_gpt6_luna_validate",
+    "20261221071203_verification_matrix_gpt6_luna_switch"
   ],
   "requiresAbsent": "20261215095530_desktop_fleet_contract"
 }
