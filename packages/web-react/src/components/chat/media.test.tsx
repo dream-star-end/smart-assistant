@@ -640,6 +640,68 @@ describe("ImageViewer 开启/下载时刷新签名(点击时签名不回归)", (
     }
   });
 
+  test("OCV5-1518: SignedFileCard inline 胶囊形态支持工作台预览、下载错误就地恢复与不可达路径回退 code", async () => {
+    const sign = vi.fn(async (paths: string[]) =>
+      Object.fromEntries(
+        paths
+          .filter((p) => !p.includes("unresolvable"))
+          .map((p) => [p, `/api/media-signed?p=${encodeURIComponent(p)}`]),
+      ),
+    );
+    const fetchMock = vi.fn(async () => mockResponse(410));
+    vi.stubGlobal("fetch", fetchMock);
+    const received: unknown[] = [];
+    const onOpen = (ev: Event) => received.push((ev as CustomEvent).detail);
+    window.addEventListener("oc:open-workbench", onOpen);
+    try {
+      const { container } = render(
+        <MediaSignProvider sign={sign}>
+          <SignedFileCard
+            src="/home/agent/.openclaude/generated/季度复盘.docx"
+            filename="季度复盘.docx"
+            variant="inline"
+            fallbackCode="/home/agent/.openclaude/generated/季度复盘.docx"
+          />
+          <SignedFileCard
+            src="/home/agent/.openclaude/workspace/unresolvable.conf"
+            filename="unresolvable.conf"
+            variant="inline"
+            fallbackCode="/home/agent/.openclaude/workspace/unresolvable.conf"
+          />
+        </MediaSignProvider>,
+      );
+
+      const link = await screen.findByRole("link", { name: "季度复盘.docx" });
+      expect(link.closest("[data-filecard-variant]")).toHaveAttribute("data-filecard-variant", "inline");
+
+      const previewBtn = await screen.findByTestId("signed-file-workbench-preview");
+      fireEvent.click(previewBtn);
+      expect(received).toEqual([
+        {
+          path: "/home/agent/.openclaude/generated/季度复盘.docx",
+          title: "季度复盘.docx",
+          tab: "outputs",
+        },
+      ]);
+
+      // 不可达路径结算后退回 <code>
+      await waitFor(() => {
+        expect(container.querySelector("code")).toHaveTextContent(
+          "/home/agent/.openclaude/workspace/unresolvable.conf",
+        );
+      });
+
+      // 行内态下载失败就地显示失败与恢复入口，不离开 inline 形态
+      fireEvent.click(link);
+      const errLabel = await screen.findByText("下载失败");
+      expect(errLabel.closest("[data-filecard-variant]")).toHaveAttribute("data-filecard-variant", "inline");
+      expect(screen.getByRole("button", { name: /继续/ })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "直接下载" })).toBeInTheDocument();
+    } finally {
+      window.removeEventListener("oc:open-workbench", onOpen);
+    }
+  });
+
   test("MediaSignProvider 同轮超过 32 条路径自动拆批签名（不触发 /api/media-sign 400 上限）", async () => {
     const batchSizes: number[] = [];
     const sign = vi.fn(async (paths: string[]) => {

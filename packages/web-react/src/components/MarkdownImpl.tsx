@@ -92,6 +92,8 @@ const AUDIO_EXT = new Set(["mp3", "wav", "ogg", "m4a", "flac", "aac"]);
 type EmbedTag = "img" | "video" | "audio" | "filecard";
 
 const ARTIFACT_CONTAINER_PATH_RE = /^\/(?:home\/agent|root)\/\.openclaude\/(?:generated|uploads)\//;
+/** 可签名的容器用户/临时目录前缀：避免把 `/etc/nginx/.../oc-v5-pool.disabled`、`/var/...`、`/opt/...` 等系统或远端路径误转成可下载文件卡。 */
+const DOWNLOADABLE_CONTAINER_PATH_RE = /^\/(?:home\/agent|root|tmp)\//;
 const SHELL_METACHAR_RE = /[\r\n;&|<>`$]/;
 const SCRIPT_INVOCATION_RE = /\.(?:sh|bash|py|js|mjs|cjs|ts|rb|pl)\s+\S/i;
 
@@ -108,7 +110,7 @@ function normalizeEmbedCandidate(raw: string): string {
   return s;
 }
 
-/** 候选引用归类。媒体扩展名(容器路径/http/URL)→ 媒体标签;非媒体的容器文件路径 → 文件下载卡;否则 null。 */
+/** 候选引用归类。媒体扩展名(容器路径/http/URL)→ 媒体标签;非媒体的容器可下载路径 → 文件下载卡;否则 null。 */
 function classifyEmbed(raw: string): { tag: EmbedTag; src: string } | null {
   const s = normalizeEmbedCandidate(raw);
   if (!s || SHELL_METACHAR_RE.test(s)) return null;
@@ -134,8 +136,8 @@ function classifyEmbed(raw: string): { tag: EmbedTag; src: string } | null {
   const e = m[1].toLowerCase();
   const media = IMG_EXT.has(e) ? "img" : VIDEO_EXT.has(e) ? "video" : AUDIO_EXT.has(e) ? "audio" : null;
   if (media) return isContainerPath || isApiMedia || isUrl ? { tag: media, src: s } : null;
-  // 非媒体:仅容器文件路径(生成/上传)→ 可下载文件卡(http 普通链接不碰,保持普通超链接)。
-  return isContainerPath ? { tag: "filecard", src: s } : null;
+  // 非媒体:仅容器用户/临时目录路径 → 可下载文件卡(排除 /etc、/var、/opt 等系统或远端路径，http 保持普通超链接)。
+  return isContainerPath && DOWNLOADABLE_CONTAINER_PATH_RE.test(s) ? { tag: "filecard", src: s } : null;
 }
 
 type HastNode = {
@@ -157,15 +159,53 @@ function isInlineCode(node: HastNode): boolean {
   return !arr.some((c) => typeof c === "string" && c.startsWith("language-"));
 }
 
-function embedEl(tag: EmbedTag, src: string): HastNode {
+function embedEl(tag: EmbedTag, src: string, rawCode?: string): HastNode {
   if (tag === "filecard")
-    return { type: "element", tagName: "filecard", properties: { src, filename: src.split("/").pop() || "" }, children: [] };
+    return {
+      type: "element",
+      tagName: "filecard",
+      properties: {
+        src,
+        filename: src.split("/").pop() || "",
+        variant: "inline",
+        ...(rawCode ? { rawcode: rawCode } : {}),
+      },
+      children: [],
+    };
   return {
     type: "element",
     tagName: tag,
     properties: tag === "img" ? { src, alt: "" } : { src, controls: true },
     children: [],
   };
+}
+
+/** 段落内独占一视觉行（独立段落或 <br> 分隔行）的 filecard 升格为 38px 紧凑交付条；与文字混排的保持 24px 行内胶囊。 */
+function promoteStandaloneFilecards(kids: HastNode[]): void {
+  const flush = (line: HastNode[]) => {
+    const cards: HastNode[] = [];
+    for (const item of line) {
+      if (item.type === "element" && item.tagName === "filecard") {
+        cards.push(item);
+        continue;
+      }
+      if (item.type === "text" && !(item.value ?? "").trim()) continue;
+      return;
+    }
+    for (const card of cards) {
+      card.properties = { ...(card.properties ?? {}), variant: "card" };
+    }
+  };
+  let line: HastNode[] = [];
+  for (const child of kids) {
+    if (child.type === "element" && child.tagName === "br") {
+      flush(line);
+      line = [];
+    } else {
+      line.push(child);
+    }
+  }
+  flush(line);
 }
 
 // 纯文本只认 openclaude 生成/上传目录 + /api/media(收口,避免误判普通 "/path")。
@@ -182,8 +222,9 @@ function rehypeEmbedMedia() {
       // ① 行内 code(块级 ``` 在 <pre> 里、带 language- class 的不碰)。
       if (child.type === "element" && child.tagName === "code") {
         if (node.tagName !== "pre" && isInlineCode(child)) {
-          const classified = classifyEmbed(hastText(child));
-          if (classified) kids[i] = embedEl(classified.tag, classified.src);
+          const rawText = hastText(child);
+          const classified = classifyEmbed(rawText);
+          if (classified) kids[i] = embedEl(classified.tag, classified.src, rawText);
         }
         continue;
       }
@@ -200,6 +241,7 @@ function rehypeEmbedMedia() {
       }
       if (child.type === "element") visit(child);
     }
+    if (node.tagName === "p") promoteStandaloneFilecards(kids);
   }
   function splitText(value: string): HastNode[] | null {
     TEXT_PATH_RE.lastIndex = 0;
@@ -425,11 +467,26 @@ function buildMediaComponents({
     },
     video: ({ node: _node, ...props }) => <SignedVideo {...props} />,
     audio: ({ node: _node, ...props }) => <SignedAudio {...props} />,
-    filecard: ({ src, filename }: { src?: string; filename?: string }) =>
+    filecard: ({
+      src,
+      filename,
+      variant,
+      rawcode,
+    }: {
+      src?: string;
+      filename?: string;
+      variant?: "inline" | "card";
+      rawcode?: string;
+    }) =>
       !readOnly && typeof src === "string" && /\/\.openclaude\/generated\/[^?#]+\.html?$/i.test(src) ? (
         <HtmlFileEmbed src={src} filename={filename} />
       ) : (
-        <SignedFileCard src={src} filename={filename} />
+        <SignedFileCard
+          src={src}
+          filename={filename}
+          variant={variant === "card" ? "card" : "inline"}
+          fallbackCode={rawcode}
+        />
       ),
   } as Partial<Components>;
 }
@@ -520,7 +577,7 @@ function createAnchorComponent({ signMedia, readOnly }: Pick<MarkdownProps, "sig
       if (hasMarkdownImage(children)) {
         return <span className="inline-flex max-w-full flex-col items-start gap-1">{children}<SignedFileCard src={artifactPath} filename={filename} label={`下载 ${filename}`} /></span>;
       }
-      return <SignedFileCard src={artifactPath} filename={filename} label={children} />;
+      return <SignedFileCard src={artifactPath} filename={filename} label={children} variant="inline" />;
     }
     if (readOnly && hasMarkdownImage(children)) {
       return (

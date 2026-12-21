@@ -319,6 +319,56 @@ describe('MarkdownImpl signMedia 路径卡片', () => {
     expect(container.querySelector('pre code')).toHaveTextContent('not-a-card.docx')
     expect(screen.queryByRole('link', { name: 'not-a-card.docx' })).toBeNull()
   })
+
+  test('OCV5-1518: 系统/远端路径保持行内 code 不签名，句内文件用 inline 胶囊，独行交付物用 card 紧凑条，不可达路径结算后回退 code', async () => {
+    const { MediaSignProvider } = await import('./chat/media')
+    const sign = vi.fn(async (paths: string[]) =>
+      Object.fromEntries(
+        paths
+          .filter((p) => !p.includes('missing.conf'))
+          .map((p) => [p, `/api/media?signed=${encodeURIComponent(p)}`]),
+      ),
+    )
+    const md = [
+      '- 商业生产 `kl-mirror` 稳态运行（`/etc/nginx/conf.d/oc-v5-pool.disabled` 与 `/var/log/app.log` 已就位）。',
+      '- 详细数据见 `/home/agent/.openclaude/generated/季度复盘.docx`，缺失文件 `/home/agent/.openclaude/workspace/missing.conf` 仅作引用。',
+      '',
+      '完整报告如下：  ',
+      '/home/agent/.openclaude/generated/2026_Q4_营收分析终稿.pdf',
+      '',
+      '/home/agent/.openclaude/generated/standalone.xlsx',
+    ].join('\n')
+
+    const { container } = render(
+      <MediaSignProvider sign={sign} authKey="ocv5-1518">
+        <MarkdownImpl signMedia>{md}</MarkdownImpl>
+      </MediaSignProvider>,
+    )
+
+    const inlineLink = await screen.findByRole('link', { name: '季度复盘.docx' })
+    expect(inlineLink.closest('[data-filecard-variant]')).toHaveAttribute('data-filecard-variant', 'inline')
+
+    const brLineCard = await screen.findByRole('link', { name: '2026_Q4_营收分析终稿.pdf' })
+    expect(brLineCard.closest('[data-filecard-variant]')).toHaveAttribute('data-filecard-variant', 'card')
+
+    const paraCard = await screen.findByRole('link', { name: 'standalone.xlsx' })
+    expect(paraCard.closest('[data-filecard-variant]')).toHaveAttribute('data-filecard-variant', 'card')
+
+    // 系统路径从未进入签名请求，原样保留为行内 <code>
+    const signedPaths = sign.mock.calls.flatMap((c) => c[0])
+    expect(signedPaths).not.toContain('/etc/nginx/conf.d/oc-v5-pool.disabled')
+    expect(signedPaths).not.toContain('/var/log/app.log')
+    const inlineCodes = Array.from(container.querySelectorAll('code')).map((n) => n.textContent)
+    expect(inlineCodes).toContain('/etc/nginx/conf.d/oc-v5-pool.disabled')
+    expect(inlineCodes).toContain('/var/log/app.log')
+
+    // 签名返回 null 的行内容器路径在结算后自动回退为 <code>，不留不可点死卡
+    await waitFor(() => {
+      const codes = Array.from(container.querySelectorAll('code')).map((n) => n.textContent)
+      expect(codes).toContain('/home/agent/.openclaude/workspace/missing.conf')
+    })
+    expect(screen.queryByRole('link', { name: 'missing.conf' })).toBeNull()
+  })
 })
 
 test('容器 loopback 链接显示预览标识且不交给浏览器新标签页', () => {
