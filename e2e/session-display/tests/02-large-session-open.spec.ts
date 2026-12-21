@@ -78,9 +78,10 @@ test('@smoke 大会话打开 < 3s 可交互 + 真实答复直出 + 工具记录�
     const tool = page.getByRole('button', { name: /^终端\s+e2e-long-output\s+完成$/ });
     await expect(tool, '真实 Bash 工具记录应在 payload 水合后可见').toBeVisible({ timeout: 15_000 });
     await tool.click();
-    const expandAll = page.getByRole('button', { name: /^展开全部/ }).first();
-    if (await expandAll.isVisible().catch(() => false)) {
-      await expandAll.click();
+    for (let step = 0; step < 48; step += 1) {
+      const more = page.getByRole('button', { name: /^(?:展开全部|继续显示)/ }).first();
+      if (!(await more.isVisible().catch(() => false))) break;
+      await more.click();
     }
     await expect(
       page.locator('pre').filter({ hasText: 'E2E_TOOL_FINAL_MARKER' }),
