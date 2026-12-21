@@ -648,6 +648,7 @@ export const Sidebar = memo(function Sidebar({
       <nav aria-label="会话列表" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden">
         {showViewBar && (
           <SidebarViewBar
+            isMobileNav={isMobileNav}
             effectiveViewMode={effectiveViewMode}
             onSelectViewMode={selectViewMode}
             canBatch={Boolean(sessionActions.onBatch)}
