@@ -143,6 +143,16 @@ function handleTurn(line) {
 
   appendLog({ event: 'turn_received', turnCount, oauthToken, contentSnippet: content.slice(-80) })
 
+  let previousReply
+  if (content.includes('READ_RESUMED_HISTORY')) {
+    const Database = require(${JSON.stringify(require.resolve('better-sqlite3'))})
+    const file = path.join(process.env.HOME, '.gemini/antigravity-cli/conversations', convId + '.db')
+    if (!fs.existsSync(file)) throw new Error('conversation ' + convId + ' not found')
+    const db = new Database(file, { readonly: true })
+    previousReply = db.prepare('SELECT reply FROM history').pluck().get()
+    db.close()
+  }
+
   if (content.includes('CRASH_ON_SECOND_TURN') && turnCount === 2) {
     process.exit(2)
     return
@@ -225,7 +235,7 @@ function handleTurn(line) {
     }
 
     const ansStep = stepIdx++
-    const reply = 'reply-' + turnCount + '-pid-' + process.pid
+    const reply = previousReply ?? ('reply-' + turnCount + '-pid-' + process.pid)
     process.stdout.write(JSON.stringify({
       event: 'step_update',
       step_update: {
@@ -614,6 +624,40 @@ describe('OCV5-1133 Wave 3: Persistent CLI Warm Pool & Preheat', () => {
       assert.match(t2.summary?.assistantText ?? '', /^reply-1-pid-/, 'fallback child runs as fresh single-turn spawn')
       assert.notEqual(t2.summary?.assistantText, `reply-1-pid-${pid1}`)
       assert.equal(h.adapter.persistentProcessPid, null, 'crashed persistent process must be detached')
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  test('OCV5-1494: failed projection refresh rebuilds HOME and resumes the same history exactly once', async () => {
+    const h = await createPersistentHarness()
+    try {
+      h.adapter.setAntigravityRoute(makeRoute(18789, 'a', 'ya29.first'))
+      const first = await runAdapterTurn(h.adapter, 'first')
+      const pid = h.adapter.persistentProcessPid
+      const id = h.adapter.nativeSessionId
+      assert.ok(pid && id && first.summary?.assistantText)
+      const cliDir = path.join(String((await h.readLogs())[0]!.home), '.gemini', 'antigravity-cli')
+      const db = new Database(path.join(cliDir, 'conversations', `${id}.db`))
+      db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB, step_format INTEGER); CREATE TABLE history (reply TEXT)')
+      db.prepare('INSERT INTO history VALUES (?)').run(first.summary.assistantText)
+      db.close()
+      // Remove the warm projection, not the durable DB behind its conversations symlink.
+      await rm(cliDir, { recursive: true })
+      h.adapter.setAntigravityRoute(makeRoute(18789, 'b', 'ya29.refreshed'))
+      const resumed = await runAdapterTurn(h.adapter, 'READ_RESUMED_HISTORY')
+      assert.equal(resumed.summary?.isError, false, resumed.summary?.errorDetail)
+      assert.equal(resumed.summary?.assistantText, first.summary.assistantText)
+      assert.equal(h.adapter.nativeSessionId, id)
+      const logs = await h.readLogs()
+      const turns = logs.filter((e) => e.event === 'turn_received')
+      assert.equal(turns.length, 2)
+      assert.notEqual(turns[1]!.pid, pid)
+      assert.equal(turns[1]!.oauthToken, 'ya29.refreshed')
+      const argv = logs.find((e) => e.event === 'process_start' && e.pid === turns[1]!.pid)!.argv as string[]
+      assert.deepEqual(argv.slice(-2), ['--conversation', id])
+      assert.equal(h.adapter.persistentProcessPid, null)
+      assert.deepEqual(await readdir(path.join(h.dir, 'oc-home', 'antigravity-cli', 'launch')), [])
     } finally {
       await h.cleanup()
     }

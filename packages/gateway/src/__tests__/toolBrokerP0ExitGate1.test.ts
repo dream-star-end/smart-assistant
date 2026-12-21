@@ -671,6 +671,11 @@ test('Exit Gate #1 [B3]: renew never mints new business authority, renew failure
   assert.equal(caseB.proj.renewBrokerTokens, null)
   assert.equal(existsSync(caseB.launchHome), false, 'real teardown must unlink launchHome and credentials on disk')
   assert.equal(existsSync(caseB.delegateFile), false, 'real teardown must remove delegate credential file')
+  assert.deepEqual(
+    tracker.events.filter((event) => event.kind === 'refresh_failed').map((event) => event.reason),
+    ['broker_renew_returned_false', 'broker_renew_threw'],
+    'distinguish renewal refusal from exceptions without emitting the thrown message',
+  )
 
   // Verify tracker counts closed cleanly (active === 0, calls/refreshes/destroys accounted for)
   const snap = tracker.snapshot()
