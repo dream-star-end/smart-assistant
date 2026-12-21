@@ -173,8 +173,10 @@ describe("OCV5-1484 streaming render isolation (P0)", () => {
     }) {
       headerBodyRenders += 1;
       return (
-        <header data-testid="mock-header" onClick={onOpenFind}>
-          {title}
+        <header data-testid="mock-header">
+          <button type="button" onClick={onOpenFind}>
+            {title}
+          </button>
         </header>
       );
     });

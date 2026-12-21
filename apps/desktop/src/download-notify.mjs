@@ -4,9 +4,18 @@ export const LIVE_NOTIFICATION_LIMIT = 20
 const OPAQUE_DOWNLOAD_ID = /^[A-Za-z0-9_-]{1,128}$/
 const MAX_NOTIFICATION_FILENAME_LENGTH = 64 // limit-registered: desktop.download_notify.max_filename_length
 
+function stripControlChars(text) {
+  let out = ''
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code > 0x1f && code !== 0x7f) out += text[i]
+  }
+  return out
+}
+
 export function formatDownloadNotificationBody(fileName) {
   if (typeof fileName !== 'string') return DOWNLOAD_NOTIFICATION_BODY
-  const clean = fileName.replace(/[\u0000-\u001f\u007f]/g, '').trim()
+  const clean = stripControlChars(fileName).trim()
   if (!clean) return DOWNLOAD_NOTIFICATION_BODY
   const truncated =
     clean.length > MAX_NOTIFICATION_FILENAME_LENGTH

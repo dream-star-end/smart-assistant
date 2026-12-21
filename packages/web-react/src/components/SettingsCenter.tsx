@@ -62,7 +62,7 @@ export function SettingsCenter(props: SettingsCenterProps) {
   } = useSettingsCenter(props, SECTIONS);
   const tabpanelRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!desktop || !open || hasPendingAnchor) return;
+    if (!desktop || !open || hasPendingAnchor || !section) return;
     const el = tabpanelRef.current;
     if (!el) return;
     if (typeof el.scrollTo === "function") el.scrollTo(0, 0);

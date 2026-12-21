@@ -641,7 +641,6 @@ export function useAppSidebarProps(
 
   const hasOpenExperts = Boolean(openExperts);
   const hasOpenLibrary = Boolean(openLibrary);
-  const hasOpenPluginsSkills = Boolean(openPluginsSkills);
 
   const workspaceNav = useMemo<SidebarProps["workspaceNav"]>(() => {
     const closeMobileAnd = (fn: (cur: AppSidebarPropsInput) => void) => () => {
@@ -700,7 +699,6 @@ export function useAppSidebarProps(
     demo,
     hasOpenExperts,
     hasOpenLibrary,
-    hasOpenPluginsSkills,
     expertsOpen,
     pluginsSkillsOpen,
     pluginsSkillsTab,
