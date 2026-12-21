@@ -42,3 +42,36 @@ Cache GC selects only old unshared host TSX files and stale unpinned legacy
 declarations, never the current private compiler seed, live releases, volumes,
 session directories, SDKs, user output or databases. Check df before and
 after; estimated file blocks are not measured net filesystem savings.
+
+
+## Capacity and recovery (personal host only)
+
+* The existing scheduled worktree job emits a numeric ocv5-space-v1 sample even if its
+  admission check then defers. No additional timer. Use
+  `python3 -IB scripts/lib/v5_space_budget.py` to review the 8 GiB headroom,
+  the 70% gap and the last seven days. Projection needs three complete UTC days
+  (at least twelve hourly buckets each, including yesterday, on the current capacity).
+  A null estimate is not zero growth. Before creating an explicit --fresh checkout
+  require 2.5 GiB for checkout, dependencies and temporary files above the release reserve.
+  Never silently change a cold-install request into a shared dependency check.
+* For missing root + nested OpenUI scopes on the personal symlink path, a sealed
+  matching release supplies the bytes. A root-owned cache at
+  /var/cache/openclaude-v5/worktree/web-scopes-v1 holds up to four generations.
+  Keys cover the lock and all staged contents. Root, package name, peer version,
+  peer real path and read-only layout must match before sharing. The developer
+  workspaces and build products remain private. Otherwise keep verified private
+  copies; never retarget or remove an old entry while a worktree may use it.
+  If a tree is already linked, recreate the disposable checkout rather than
+  editing a sealed package in place.
+* Read-only storage diagnostics: `python3 -IB scripts/v5-selfhost-image-space.py`
+  compares the runtime layers with available space; --check-rebuild returns 75
+  on insufficient staging, not permission to prune. The separate
+  `python3 -IB scripts/lib/v5_tape_storage_report.py` reports PostgreSQL catalog
+  sizes, not session payloads. TOAST and indexes are included. Cold copies on
+  the same disk, ordinary vacuum and duplicated files are not reclaimed bytes.
+  A data move requires independent verified restoration and its own authorization.
+
+During a scheduled run at 88% or higher the existing cold-cache sweep precedes
+expensive ticket, GitHub and checkout discovery. It still requires the release,
+build and open-inode fences and runs only once. This does not move any worktree
+deletion before acceptance, authorize a manual sweep, or retry after mutation.

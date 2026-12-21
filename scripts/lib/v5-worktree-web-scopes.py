@@ -41,7 +41,7 @@ def missing(root, packages):
     return sorted(groups)
 
 
-def supplement(root, live=LIVE, releases=RELEASES):
+def supplement(root, live=LIVE, releases=RELEASES, cache_hook=None):
     root = root.resolve(strict=True)
     lock = root / "package-lock.json"
     require((root / ".git").is_file() and not lock.is_symlink(), "expected a private worktree")
@@ -86,6 +86,8 @@ def supplement(root, live=LIVE, releases=RELEASES):
                 meta = json.loads((staged / rel / "package.json").read_bytes())
                 require(not dep.get("link") and meta["version"] == dep["version"]
                         and meta["name"] == key.split("node_modules/")[-1], f"invalid package: {key}")
+        if cache_hook is not None and cache_hook(root, raw, groups, tmp):
+            return
         for idx, group in enumerate(groups):
             dest = root / group
             require(dest.parent.resolve() == dest.parent and not os.path.lexists(dest), "unsafe destination")
@@ -101,6 +103,8 @@ if __name__ == "__main__":
         require(modules.resolve(strict=True) == modules, "shared node_modules")
         fd = os.open(modules, os.O_DIRECTORY | os.O_NOFOLLOW)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        supplement(tree)
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from v5_web_scopes_cache import try_share
+        supplement(tree, cache_hook=try_share)
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError) as exc:
         sys.exit(f"  ✗ worktree Web: {exc}")

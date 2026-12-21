@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
+import { on, once } from 'node:events'
 import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
@@ -192,7 +192,20 @@ test('ChatSocketCore + real FD: one refresh after 16 minutes, same socket, updat
   const session = core.ensureSession('p', 'main')
   core.setGateReady(true)
   const direct = sockets[0]
-  assert.equal((await receive(direct)).type, 'sys.chat_offer')
+  // onopen sends hello immediately. startBridge echoes buffered input before
+  // the offer, but a later hello follows it. Capture both, even in one read.
+  const initial = []
+  for await (const [data] of on(direct, 'message', { close: ['close'] })) {
+    initial.push(JSON.parse(data.toString()))
+    if (initial.length === 2) break
+  }
+  assert.equal(initial.length, 2)
+  const offer = initial.find(m => m.type === 'sys.chat_offer')
+  assert.deepEqual(offer, { type: 'sys.chat_offer', version: 1 })
+  const echo = initial.find(m => m !== offer)
+  assert.equal(echo.slot, 'A')
+  assert.equal(echo.uid, '3')
+  assert.equal(echo.frame.type, 'inbound.hello')
   const closed = once(direct, 'close')
   A.ws.close(4509, 'server_restart')
   await closed
