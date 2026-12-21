@@ -431,6 +431,9 @@ describe("QuickAskWindow 并行问答与隔离行为", () => {
     await waitFor(() => {
       const sent = ws.sent.map((x) => JSON.parse(x) as { type?: string }).filter((x) => x.type === "inbound.message");
       expect(sent).toHaveLength(1);
+      // Socket writes can precede the React snapshot. Check the bubble, not the input.
+      const pane = within(screen.getByTestId("quick-ask-window"));
+      expect(pane.getByTestId("message-text")).toHaveTextContent(/^这里会竞态吗？$/);
     });
 
     const firstFrame = ws.sent
@@ -440,7 +443,6 @@ describe("QuickAskWindow 并行问答与隔离行为", () => {
     expect(firstFrame.content?.text).toContain("检查 token 过期边界");
     expect(firstFrame.content?.text).toContain("这里会竞态吗？");
     expect(firstFrame.content?.displayText).toBe("这里会竞态吗？");
-    expect(screen.getByText("这里会竞态吗？")).toBeInTheDocument();
 
     // 首条真实发送后，本地会话标题仍保留 [快问] 前缀，不向侧栏/刷新泄漏
     const qaId = firstFrame.peer!.id!;
