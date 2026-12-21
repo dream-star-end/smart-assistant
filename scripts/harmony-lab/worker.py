@@ -82,6 +82,7 @@ def bound():
 def wait_boot(proc):
     end = time.monotonic() + 450
     vm_limit = time.monotonic() + 60
+    next_timeout = 0.0
     while time.monotonic() < end:
         if receive(2) is not None:
             raise SystemExit(0)
@@ -102,6 +103,13 @@ def wait_boot(proc):
             if command("shell", "param", "get", "bootevent.boot.completed").strip() in (b"true", b"1"):
                 require(command("shell", "param", "get", "const.ohos.apiversion").strip() == b"20")
                 return
+            # The display's idle timer can run well before boot.completed on a
+            # throttled cold boot. Only the new, uniquely bound private HVD is
+            # eligible. No unlock, key event, privilege grant or AA retry.
+            if PROJECT_DIGEST and time.monotonic() >= next_timeout:
+                next_timeout = time.monotonic() + 10
+                if command("shell", "param", "get", "const.ohos.apiversion").strip() == b"20":
+                    command("shell", "power-shell", "timeout", "-o", "900000")
         except sp.TimeoutExpired:
             continue
     raise TimeoutError

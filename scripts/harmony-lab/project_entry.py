@@ -13,4 +13,6 @@ if __name__ == '__main__':
     if mode == 'project-video':
         worker.main(stream, wake)
     else:
-        worker.main()
+        # Like VP8, keep only the freshly booted private HVD awake during
+        # installation. Slow cold boots can put it to sleep before AA starts.
+        worker.main(prepare=wake)
