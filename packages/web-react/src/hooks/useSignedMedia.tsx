@@ -172,6 +172,7 @@ export function useMediaSigner(): Pick<MediaSignCtx, "resolve" | "invalidate"> {
 
 export function useSignedSrc(src: string | null | undefined): {
   url: string | null;
+  settled: boolean;
   onError: () => void;
 } {
   const signer = useContext(Ctx);
@@ -179,26 +180,36 @@ export function useSignedSrc(src: string | null | undefined): {
   const [url, setUrl] = useState<string | null>(() =>
     !src ? null : needsSignedSrc(src) ? peek(src) : src,
   );
+  const [settled, setSettled] = useState<boolean>(() =>
+    !src || !needsSignedSrc(src) || Boolean(peek(src)),
+  );
   const [attempt, setAttempt] = useState(0);
   const retriedRef = useRef<string | null>(null);
   useEffect(() => {
     let alive = true;
     if (!src) {
       setUrl(null);
+      setSettled(true);
       return;
     }
     if (!needsSignedSrc(src)) {
       setUrl(src);
+      setSettled(true);
       return;
     }
     const cached = attempt && retriedRef.current === src ? null : signer.peek(src);
     if (cached) {
       setUrl(cached);
+      setSettled(true);
       return;
     }
     setUrl(null);
+    setSettled(false);
     void resolve(src).then((u) => {
-      if (alive) setUrl(u);
+      if (alive) {
+        setUrl(u);
+        setSettled(true);
+      }
     });
     return () => {
       alive = false;
@@ -214,7 +225,7 @@ export function useSignedSrc(src: string | null | undefined): {
     invalidate(src);
     setAttempt((n) => n + 1); // 触发重签 effect
   };
-  return { url, onError };
+  return { url, settled, onError };
 }
 
 /**

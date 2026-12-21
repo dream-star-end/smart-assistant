@@ -2,7 +2,7 @@ import { domainViews } from "../../hooks/domainViews";
 import { useState } from "react";
 import { useFreshSignedUrl, useMediaAuthKey, useSignedDownload, useSignedSrc } from "../../hooks/useSignedMedia";
 export { MediaSignProvider, useMediaSigner, useFreshSignedUrl, useSignedDownload, useSignedSrc } from "../../hooks/useSignedMedia";
-import { AlertCircle, Download, FileText, PanelRightOpen, Pencil, RotateCcw, X } from "lucide-react";
+import { AlertCircle, Download, FileArchive, FileSpreadsheet, FileText, PanelRightOpen, Pencil, RotateCcw, X } from "lucide-react";
 import type { MediaRef } from "../../lib/chat/frames";
 import { classifyMediaRef, needsSignedSrc, type ResolvedMedia } from "../../lib/chat/media";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
@@ -345,61 +345,191 @@ function downloadLinkProps(download: () => Promise<void>) {
   return { href: "#", rel: "noreferrer", onClick: begin, onContextMenu: begin, onAuxClick: begin };
 }
 
-/** markdown 行内/正文里的容器文件路径 → 可下载文件卡(doc-card)。非媒体文件(txt/docx/pdf/zip…)。
+type FileVisual = {
+  Icon: typeof FileText;
+  iconColor: string;
+  badgeClass: string;
+  extLabel: string | null;
+};
+
+const DOC_EXT = new Set(["doc", "docx", "rtf", "odt"]);
+const SHEET_EXT = new Set(["xls", "xlsx", "csv", "tsv", "ods"]);
+const ARCHIVE_EXT = new Set(["zip", "tar", "gz", "tgz", "rar", "7z", "bz2", "xz"]);
+const SLIDE_EXT = new Set(["ppt", "pptx", "key", "odp"]);
+
+function getFileVisual(name: string): FileVisual {
+  const clean = name.split("?")[0] ?? name;
+  const ext = /^.+?\.([a-z0-9]{1,8})$/i.exec(clean)?.[1]?.toLowerCase() ?? "";
+  if (ext === "pdf") {
+    return { Icon: FileText, iconColor: "text-danger", badgeClass: "oc-icon-badge oc-icon-badge-danger", extLabel: "PDF" };
+  }
+  if (DOC_EXT.has(ext)) {
+    return { Icon: FileText, iconColor: "text-accent", badgeClass: "bg-accent-soft text-accent", extLabel: ext.toUpperCase() };
+  }
+  if (SHEET_EXT.has(ext)) {
+    return { Icon: FileSpreadsheet, iconColor: "text-success", badgeClass: "bg-success-soft text-success", extLabel: ext.toUpperCase() };
+  }
+  if (ARCHIVE_EXT.has(ext)) {
+    return { Icon: FileArchive, iconColor: "text-warning", badgeClass: "bg-warning-soft text-warning", extLabel: ext.toUpperCase() };
+  }
+  if (SLIDE_EXT.has(ext)) {
+    return { Icon: FileText, iconColor: "text-warning", badgeClass: "bg-warning-soft text-warning", extLabel: ext.toUpperCase() };
+  }
+  return {
+    Icon: FileText,
+    iconColor: "text-muted",
+    badgeClass: "bg-hover text-muted",
+    extLabel: ext && ext.length <= 6 ? ext.toUpperCase() : null,
+  };
+}
+
+/** markdown 行内/正文里的容器文件路径 → 可下载文件胶囊或紧凑交付条。非媒体文件(txt/docx/pdf/zip…)。
  * 经 /api/media-sign 把容器路径换成同源签名 URL；小文件原生 <a download>，大文件 fetch 流式带进度。 */
-export function SignedFileCard({ src, filename, label }: { src?: string; filename?: string; label?: React.ReactNode }) {
+export function SignedFileCard({
+  src,
+  filename,
+  label,
+  variant = "card",
+  fallbackCode,
+}: {
+  src?: string;
+  filename?: string;
+  label?: React.ReactNode;
+  /** "inline"：24px 行内轻胶囊（嵌在正文句中零行高撕裂）；"card"：38px 独行紧凑交付条（默认）。 */
+  variant?: "inline" | "card";
+  /** 仅行内反引号路径传入：签名确认不可达（settled && !resolved）时回退普通行内 <code>。 */
+  fallbackCode?: string;
+}) {
   // resolved 只做占位门(容器冷启签不出→不可点)与锚点 href 装饰;真正的下载 URL 由
   // useSignedDownload 在**点击时**解析(挂载时 URL 5min 即过期,冻结它=410 死循环)。
-  const { url: resolved } = useSignedSrc(typeof src === "string" ? src : null);
+  const { url: resolved, settled } = useSignedSrc(typeof src === "string" ? src : null);
   const name = (filename || (typeof src === "string" ? src.split("/").pop() : "") || "文件").trim();
   const { state, start, cancel, direct } = useSignedDownload(typeof src === "string" ? src : null, name);
+  const ft = getFileVisual(name);
+  const FileIcon = ft.Icon;
+  const titleText = typeof label === "string" ? label : name;
+  const isInline = variant === "inline";
+  const canOpenInWorkbench = typeof src === "string" && src.startsWith("/");
 
-  const fileIcon = (
-    <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-accent-soft text-accent">
-      <FileText size={16} />
-    </span>
-  );
-  const nameLabel = (
-    <span className="min-w-0 flex-1 truncate text-body text-fg" title={typeof label === "string" ? label : name}>
-      {label ?? name}
-    </span>
-  );
+  const openWorkbench = () => {
+    if (!canOpenInWorkbench) return;
+    dispatchOpenInWorkbench({
+      path: src,
+      title: name,
+      tab: "outputs",
+    });
+  };
 
-  // 未签名(容器冷启)：占位，不可点。
+  // 未签名：行内路径若签名已结算仍不可达（远端/无权限/不存在），退回普通行内 <code> 避免死卡。
   if (!resolved) {
+    if (isInline && settled) {
+      return <code>{fallbackCode || titleText}</code>;
+    }
+    if (isInline) {
+      return (
+        <span
+          data-filecard-variant="inline"
+          className="mx-0.5 inline-flex h-6 min-w-0 max-w-full items-center gap-1.5 rounded-sm border border-border bg-surface/80 px-1.5 align-[-0.18em] text-meta leading-none text-muted"
+          title="文件准备中…(容器冷启时稍候)"
+        >
+          <FileIcon size={13} aria-hidden className={cn("shrink-0 opacity-70", ft.iconColor)} />
+          <span className="min-w-0 max-w-[18rem] truncate font-medium" title={titleText}>
+            {label ?? name}
+          </span>
+          <Download size={11.5} aria-hidden className="shrink-0 text-faint opacity-70" />
+        </span>
+      );
+    }
     return (
       <span
-        className="my-1.5 inline-flex min-w-0 max-w-full items-center gap-2.5 rounded-lg border border-border bg-surface px-3 py-2"
+        data-filecard-variant="card"
+        className="my-1 inline-flex min-h-[38px] min-w-0 max-w-full items-center gap-2 rounded-lg border border-border bg-surface px-2.5 py-1.5"
         title="文件准备中…(容器冷启时稍候)"
       >
-        {fileIcon}
-        {nameLabel}
-        <Download size={15} className="shrink-0 text-faint" />
+        <span className={cn("flex size-6 shrink-0 items-center justify-center rounded-sm opacity-75", ft.badgeClass)}>
+          <FileIcon size={14} aria-hidden />
+        </span>
+        <span className="min-w-0 flex-1 truncate text-body font-medium text-muted" title={titleText}>
+          {label ?? name}
+        </span>
+        {ft.extLabel && (
+          <span aria-hidden className="hidden shrink-0 font-mono text-caption text-faint sm:inline">
+            {ft.extLabel}
+          </span>
+        )}
+        <Download size={14} aria-hidden className="shrink-0 text-faint" />
       </span>
     );
   }
 
-  // 下载中：细进度条 + 百分比 + 取消（移动端 h-1.5 条 + ≥h-7 取消目标，进度可见）。
+  // 下载中：行内态保持 24px 高度 + 胶囊底边 2px 进度线；独行态单行内联进度条 + 百分比 + 取消。
   if (state.phase === "downloading") {
     const pct = downloadPercent(state.loaded, state.total);
-    return (
-      <span className="my-1.5 inline-flex w-full min-w-0 max-w-[min(320px,100%)] flex-col gap-1.5 rounded-lg border border-border bg-surface px-3 py-2">
-        <span className="flex min-w-0 items-center gap-2.5">
-          {fileIcon}
-          {nameLabel}
+    if (isInline) {
+      return (
+        <span
+          data-filecard-variant="inline"
+          className="relative mx-0.5 inline-flex h-6 min-w-0 max-w-full items-center overflow-hidden rounded-sm border border-accent/40 bg-surface align-[-0.18em] text-meta leading-none shadow-2xs"
+        >
+          <span className="inline-flex min-w-0 items-center gap-1.5 px-1.5 text-fg">
+            <FileIcon size={13} aria-hidden className={cn("shrink-0", ft.iconColor)} />
+            <span className="min-w-0 max-w-[14rem] truncate font-medium" title={titleText}>
+              {label ?? name}
+            </span>
+            <span className="shrink-0 font-mono text-caption font-semibold tabular-nums text-accent">
+              {pct != null ? `${pct}%` : formatBytes(state.loaded)}
+            </span>
+          </span>
+          <span aria-hidden className="h-3 w-px shrink-0 bg-border" />
           <button
             type="button"
             onClick={cancel}
             aria-label="取消下载"
-            className="flex size-7 shrink-0 items-center justify-center rounded-md text-faint hover:text-danger"
+            className="inline-flex h-full w-6 shrink-0 items-center justify-center text-faint transition-colors hover:bg-hover hover:text-danger"
           >
-            <X size={15} />
+            <X size={12} aria-hidden />
           </button>
+          <span
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-hover"
+            role="progressbar"
+            aria-label={`下载 ${name}`}
+            tabIndex={0}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={pct ?? undefined}
+          >
+            <span
+              className={cn(
+                "block h-full bg-accent transition-[width] duration-150",
+                pct == null && "oc-indeterminate-bar w-1/3",
+              )}
+              style={pct != null ? { width: `${pct}%` } : undefined}
+            />
+          </span>
         </span>
-        <span className="flex items-center gap-2">
-          <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-hover"
-            role="progressbar" aria-label={`下载 ${name}`} tabIndex={0}
-            aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? undefined}>
+      );
+    }
+    return (
+      <span
+        data-filecard-variant="card"
+        className="my-1 inline-flex min-h-[38px] w-full min-w-0 max-w-[min(380px,100%)] items-center gap-2 rounded-lg border border-accent/35 bg-surface px-2.5 py-1.5 shadow-2xs"
+      >
+        <span className={cn("flex size-6 shrink-0 items-center justify-center rounded-sm", ft.badgeClass)}>
+          <FileIcon size={14} aria-hidden />
+        </span>
+        <span className="min-w-0 max-w-[10rem] truncate text-body font-medium text-fg" title={titleText}>
+          {label ?? name}
+        </span>
+        <span className="flex min-w-0 flex-1 items-center gap-2">
+          <span
+            className="h-1 flex-1 overflow-hidden rounded-full bg-hover"
+            role="progressbar"
+            aria-label={`下载 ${name}`}
+            tabIndex={0}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={pct ?? undefined}
+          >
             {/* total 未知时不确定态(1/3 宽脉冲)；已知则按百分比推进 */}
             <span
               className={cn(
@@ -409,36 +539,82 @@ export function SignedFileCard({ src, filename, label }: { src?: string; filenam
               style={pct != null ? { width: `${pct}%` } : undefined}
             />
           </span>
-          <span className="shrink-0 text-caption tabular-nums text-muted">
+          <span className="shrink-0 font-mono text-caption font-medium tabular-nums text-accent">
             {pct != null ? `${pct}%` : formatBytes(state.loaded)}
           </span>
         </span>
+        <button
+          type="button"
+          onClick={cancel}
+          aria-label="取消下载"
+          className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-faint transition-colors hover:bg-hover hover:text-danger [@media(hover:none)]:size-8"
+        >
+          <X size={13} aria-hidden />
+        </button>
       </span>
     );
   }
 
   // 失败：下载失败 + 重试 + 直接下载（原生兜底：iOS blob 异常等不可检测场景的逃生门）。
   if (state.phase === "error") {
-    return (
-      <span className="oc-callout oc-callout-danger my-1.5 inline-flex min-w-0 max-w-full flex-col gap-1.5 rounded-lg px-3 py-2">
-        <span className="flex min-w-0 items-center gap-2.5">
-          <span className="oc-icon-badge oc-icon-badge-danger size-8 shrink-0 rounded-md">
-            <AlertCircle size={16} />
+    if (isInline) {
+      return (
+        <span
+          data-filecard-variant="inline"
+          className="oc-callout oc-callout-danger mx-0.5 inline-flex h-6 min-w-0 max-w-full items-center overflow-hidden rounded-sm align-[-0.18em] text-meta leading-none"
+        >
+          <span className="inline-flex min-w-0 items-center gap-1 px-1.5 text-danger">
+            <AlertCircle size={12.5} aria-hidden className="shrink-0" />
+            <span className="min-w-0 max-w-[11rem] truncate font-medium" title={titleText}>
+              {label ?? name}
+            </span>
+            <span className="shrink-0 text-caption">下载失败</span>
           </span>
-          {nameLabel}
-        </span>
-        <span className="flex items-center gap-3 pl-[42px] text-meta">
-          <span className="text-danger">下载失败</span>
+          <span aria-hidden className="h-3 w-px shrink-0 bg-border" />
           <button
             type="button"
             onClick={() => void start()}
-            className="flex h-6 items-center gap-1 font-medium text-accent hover:underline"
+            className="inline-flex h-full shrink-0 items-center gap-1 px-1.5 text-caption font-medium text-accent transition-colors hover:bg-surface/60"
           >
-            <RotateCcw size={12} /> 继续
+            <RotateCcw size={11} aria-hidden /> 继续
+          </button>
+          <span aria-hidden className="h-3 w-px shrink-0 bg-border" />
+          <a
+            data-filecard-link="true"
+            {...downloadLinkProps(direct)}
+            className="inline-flex h-full shrink-0 items-center px-1.5 text-caption font-medium text-muted no-underline transition-colors hover:bg-surface/60 hover:text-fg"
+          >
+            直接下载
+          </a>
+        </span>
+      );
+    }
+    return (
+      <span
+        data-filecard-variant="card"
+        className="oc-callout oc-callout-danger my-1 inline-flex min-h-[38px] min-w-0 max-w-full flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg px-2.5 py-1.5"
+      >
+        <span className="inline-flex min-w-0 items-center gap-2">
+          <span className="oc-icon-badge oc-icon-badge-danger size-6 shrink-0 rounded-sm">
+            <AlertCircle size={14} aria-hidden />
+          </span>
+          <span className="min-w-0 max-w-[14rem] truncate text-body font-medium text-fg" title={titleText}>
+            {label ?? name}
+          </span>
+          <span className="shrink-0 text-caption font-medium text-danger">下载失败</span>
+        </span>
+        <span className="inline-flex items-center gap-2.5 text-caption">
+          <button
+            type="button"
+            onClick={() => void start()}
+            className="inline-flex h-6 items-center gap-1 font-medium text-accent hover:underline"
+          >
+            <RotateCcw size={12} aria-hidden /> 继续
           </button>
           <a
+            data-filecard-link="true"
             {...downloadLinkProps(direct)}
-            className="flex h-6 items-center font-medium text-muted no-underline hover:text-fg hover:underline"
+            className="inline-flex h-6 items-center font-medium text-muted no-underline hover:text-fg hover:underline"
           >
             直接下载
           </a>
@@ -448,48 +624,84 @@ export function SignedFileCard({ src, filename, label }: { src?: string; filenam
   }
 
   // idle：href 不暴露挂载态 signed URL（右键/长按另存会拿到 5min 后的 410 JSON）。
-  // 左键/右键/辅助键一律走 start()（点击时重签）；容器路径同步提供「工作台预览」直达右侧 Workbench。
-  const canOpenInWorkbench = typeof src === "string" && src.startsWith("/");
+  // 左键/右键/辅助键一律走 start()（点击时重签）；容器路径同步提供「工作台预览」图标入口直达右侧 Workbench。
+  const linkInner = isInline ? (
+    <>
+      <FileIcon size={13} aria-hidden className={cn("shrink-0", ft.iconColor)} />
+      <span className="min-w-0 max-w-[18rem] truncate font-medium" title={titleText}>
+        {label ?? name}
+      </span>
+      <Download size={11.5} aria-hidden className="shrink-0 text-faint transition-colors group-hover/fc:text-accent" />
+    </>
+  ) : (
+    <>
+      <span className={cn("flex size-6 shrink-0 items-center justify-center rounded-sm", ft.badgeClass)}>
+        <FileIcon size={14} aria-hidden />
+      </span>
+      <span className="min-w-0 flex-1 truncate text-body font-medium text-fg" title={titleText}>
+        {label ?? name}
+      </span>
+      {ft.extLabel && (
+        <span aria-hidden className="hidden shrink-0 font-mono text-caption text-faint sm:inline">
+          {ft.extLabel}
+        </span>
+      )}
+      <Download size={14} aria-hidden className="shrink-0 text-faint transition-colors group-hover/fc:text-accent" />
+    </>
+  );
+
   if (!canOpenInWorkbench) {
     return (
       <a
+        data-filecard-variant={variant}
+        data-filecard-link="true"
         data-product-feature={PRODUCT_CAPABILITIES.artifacts.id}
         {...downloadLinkProps(start)}
-        className="my-1.5 inline-flex min-w-0 max-w-full items-center gap-2.5 rounded-lg border border-border bg-surface px-3 py-2 no-underline transition-colors hover:border-border-strong hover:bg-hover"
+        className={
+          isInline
+            ? "group/fc mx-0.5 inline-flex h-6 min-w-0 max-w-full items-center gap-1.5 rounded-sm border border-border-strong/75 bg-surface px-1.5 align-[-0.18em] text-meta leading-none text-fg no-underline shadow-2xs transition-colors hover:border-accent/45 hover:bg-hover [@media(hover:none)]:h-8"
+            : "group/fc my-1 inline-flex min-h-[38px] min-w-0 max-w-full items-center gap-2 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-fg no-underline shadow-2xs transition-colors hover:border-border-strong hover:bg-hover [@media(hover:none)]:min-h-11"
+        }
       >
-        {fileIcon}
-        {nameLabel}
-        <Download size={15} className="shrink-0 text-muted" />
+        {linkInner}
       </a>
     );
   }
   return (
-    <span className="my-1.5 inline-flex min-w-0 max-w-full items-center gap-1 rounded-lg border border-border bg-surface pr-1.5 transition-colors hover:border-border-strong">
+    <span
+      data-filecard-variant={variant}
+      className={
+        isInline
+          ? "group/fc mx-0.5 inline-flex h-6 min-w-0 max-w-full items-center overflow-hidden rounded-sm border border-border-strong/75 bg-surface align-[-0.18em] text-meta leading-none shadow-2xs transition-colors hover:border-accent/45 [@media(hover:none)]:h-8"
+          : "group/fc my-1 inline-flex min-h-[38px] min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-lg border border-border bg-surface pr-1.5 shadow-2xs transition-colors hover:border-border-strong [@media(hover:none)]:min-h-11"
+      }
+    >
       <a
+        data-filecard-link="true"
         data-product-feature={PRODUCT_CAPABILITIES.artifacts.id}
         {...downloadLinkProps(start)}
-        className="inline-flex min-w-0 flex-1 items-center gap-2.5 rounded-l-lg px-3 py-2 no-underline transition-colors hover:bg-hover [@media(hover:none)]:min-h-11"
+        className={
+          isInline
+            ? "inline-flex h-full min-w-0 items-center gap-1.5 px-1.5 text-fg no-underline transition-colors hover:bg-hover"
+            : "inline-flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-fg no-underline transition-colors hover:bg-hover [@media(hover:none)]:min-h-11"
+        }
       >
-        {fileIcon}
-        {nameLabel}
-        <Download size={15} className="shrink-0 text-muted" />
+        {linkInner}
       </a>
+      {isInline && <span aria-hidden className="h-3 w-px shrink-0 bg-border" />}
       <button
         type="button"
         data-testid="signed-file-workbench-preview"
         aria-label={`在右侧工作台预览 ${name}`}
         title="在右侧工作台预览"
-        onClick={() =>
-          dispatchOpenInWorkbench({
-            path: src,
-            title: name,
-            tab: "outputs",
-          })
+        onClick={openWorkbench}
+        className={
+          isInline
+            ? "inline-flex h-full w-6 shrink-0 items-center justify-center text-faint outline-none transition-colors hover:bg-accent-soft hover:text-accent focus-visible:ring-1 focus-visible:ring-ring group-hover/fc:text-muted [@media(hover:none)]:w-8"
+            : "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-faint outline-none transition-colors hover:bg-accent-soft hover:text-accent focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-9"
         }
-        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-accent-soft px-2 text-caption font-medium text-accent outline-none transition-colors hover:bg-accent/20 focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3"
       >
-        <PanelRightOpen size={13} aria-hidden />
-        工作台预览
+        <PanelRightOpen size={isInline ? 12 : 14} aria-hidden />
       </button>
     </span>
   );
@@ -513,10 +725,10 @@ function MediaItem({ item }: { item: ResolvedMedia }) {
     // 不可下载(无 URL 也无可签路径):纯展示,用 span 而非无 href 的 <a>(a11y:假链接)。
     return (
       <span
-        className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-2 text-sm text-muted"
+        className="flex min-h-[38px] min-w-0 max-w-full items-center gap-2 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-body text-muted"
         title={item.filename || "附件"}
       >
-        <FileText size={15} className="shrink-0" />
+        <FileText size={14} aria-hidden className="shrink-0" />
         <span className="min-w-0 flex-1 truncate">{item.filename || "附件"}</span>
       </span>
     );
@@ -565,9 +777,9 @@ function MediaItem({ item }: { item: ResolvedMedia }) {
       target="_blank"
       rel="noreferrer"
       title={item.filename || "下载附件"}
-      className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-2 text-sm text-fg hover:bg-hover"
+      className="flex min-h-[38px] min-w-0 max-w-full items-center gap-2 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-body text-fg no-underline transition-colors hover:border-border-strong hover:bg-hover"
     >
-      <FileText size={15} className="shrink-0" />
+      <FileText size={14} aria-hidden className="shrink-0 text-muted" />
       <span className="min-w-0 flex-1 truncate">{item.filename || "下载附件"}</span>
     </a>
   );
