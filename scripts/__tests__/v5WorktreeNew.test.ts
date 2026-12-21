@@ -770,3 +770,71 @@ test('cold A/B/A/C/A keeps the verified hot TS generation without copying it or 
     donor.cleanup()
   }
 })
+
+test('Web delta: recheck changed TS in memory, invalidate consumers, prefer exact, keep config and resolution cold', () => {
+  const donor = fakeDonor()
+  const home = mkdtempSync(path.join(tmpdir(), 'v5-delta-home-'))
+  const web = 'packages/web-react'
+  const env = { ...process.env, HOME: home, CI: '', GITHUB_ACTIONS: '', OC_V5_WORKTREE_AUTO_WEB: '1',
+    OC_V5_CANONICAL: donor.dir, OC_V5_WORKTREE_BASE_DIR: home, npm_lifecycle_event: 'pretypecheck' }
+  const info = web + '/tsconfig.tsbuildinfo'
+  try {
+    const put = project(donor.dir)
+    put(web + '/package.json', { name: '@openclaude/web-react' })
+    const opts = { noEmit: true, incremental: true, tsBuildInfoFile: 'tsconfig.tsbuildinfo',
+      strict: true, types: [], lib: ['es5'] }
+    put(web + '/tsconfig.json', {compilerOptions: opts, include: ['src']})
+    put(web + '/src/values.ts', 'export const value: number = 1\n')
+    put(web + '/src/index.ts', 'import {value} from "./values"; export const ok: number = value\n')
+    execFileSync('git', ['add', web], {cwd: donor.dir})
+    execFileSync('git', ['commit', '-m', 'web-delta'], {cwd: donor.dir})
+    const [a, b] = ['deltaA', 'deltaB'].map(name => {
+      const r = sh([name, 'HEAD'], env)
+      assert.equal(r.status, 0, r.stdout + r.stderr)
+      return path.join(home, 'openclaude-v5-' + name)
+    }) as [string, string]
+    const run = (cwd: string, cmd = 'warm-web') =>
+      spawnSync(process.execPath, [seedScript, cmd], { cwd, env, encoding: 'utf8' })
+    const warm = (cwd: string) => {
+      const r = run(cwd)
+      assert.equal(r.status, 0, r.stdout + r.stderr)
+      assert.ok(existsSync(path.join(cwd, info)))
+      return r.stdout
+    }
+    const file = path.join(b, web + '/src/values.ts')
+    const dest = path.join(b, info)
+    assert.match(warm(a), /published web:/)
+    const vault = path.join(home, '.cache/oc-v5-worktree-tsc-v1')
+    const slot = path.join(vault, readdirSync(vault).find(n => n.endsWith('.web.gz'))!)
+    const original = readFileSync(slot)
+    writeFileSync(file, 'export const value = "not a number"\n')
+    assert.match(run(b, 'restore-web').stdout, /cold: input changed/)
+    assert.equal(existsSync(dest), false)
+    const fail = run(b)
+    assert.notEqual(fail.status, 0)
+    assert.match(fail.stdout + fail.stderr, /index\.ts.*TS2322/)
+    assert.equal(existsSync(dest), false)
+    assert.deepEqual(readFileSync(slot), original)
+    writeFileSync(file, 'export const value: number = 2\n')
+    assert.match(warm(b), /rechecked delta: 1 source/)
+    const cli = spawnSync(process.execPath, [tsc, '-b', web, '--verbose'], { cwd: b, env, encoding: 'utf8' })
+    assert.equal(cli.status, 0, cli.stdout + cli.stderr)
+    assert.match(cli.stdout, /is up to date/)
+    rmSync(dest)
+    assert.match(warm(b), /verified private web seed/)
+    rmSync(dest)
+    writeFileSync(file, 'export const value: number = 1\n')
+    assert.match(warm(b), /verified private web seed/)
+    rmSync(dest)
+    writeFileSync(file, 'export const value: number = 3\n')
+    writeFileSync(path.join(b, web, 'src/new.ts'), 'export const another = true\n')
+    assert.doesNotMatch(warm(b), /delta:|verified private/)
+    rmSync(dest)
+    writeFileSync(file, 'export const value: number = 4\n')
+    writeFileSync(path.join(b, web, 'tsconfig.json'), JSON.stringify({compilerOptions: {...opts, strict: false}, include: ['src']}))
+    assert.doesNotMatch(warm(b), /delta:|verified private/)
+  } finally {
+    rmSync(home, {recursive: true, force: true})
+    donor.cleanup()
+  }
+})

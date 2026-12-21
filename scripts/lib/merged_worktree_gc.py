@@ -366,6 +366,20 @@ def dependency_fence(roots):
     return fence
 
 
+def direct_donors(fence):
+    # Cheap veto only: dependency_fence already read these links. Missing
+    # aliases, link chains and deeper links still go through full incoming().
+    donors = set()
+    for node, (_, _, _, links) in fence.items():
+        for _, _, raw in links:
+            path = Path(os.path.normpath(os.path.join(node, unalias(raw))))
+            if path.is_relative_to(WORK) and path != WORK:
+                target = WORK / path.relative_to(WORK).parts[0]
+                if not node.is_relative_to(target):
+                    donors.add(target)
+    return donors
+
+
 def digest_tree(wt, open_inodes, cutoff):
     """Fingerprint without following any link. Recent nested writes veto GC."""
     fingerprint, size = hashlib.sha256(), 0
@@ -495,17 +509,21 @@ def note_pressure(state, pct, reclaimed):
     return streak
 
 
-def eligible_details(wt, head, cutoff, personal, refs, links):
-    paths, inodes = refs
-    check(not any(inside(path, str(wt)) for path in paths), 'busy')
-    check(not any(inside(path, str(wt)) for path in links), 'referenced')
-    stamps = verify(wt, head, cutoff, personal)
+def check_ignored_and_submodules(wt):
     # Unknown ignored roots have already been rejected. Also guard credentials
     # and nested repositories hidden inside otherwise disposable build outputs.
     for name in git(wt, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z').split(b'\0'):
         if name:
             check(not any(SECRET.fullmatch(part) for part in os.fsdecode(name).split('/')), 'sensitive')
     check(not any(x.startswith(b'160000 ') for x in git(wt, 'ls-files', '--stage', '-z').split(b'\0')), 'submodule')
+
+
+def eligible_details(wt, head, cutoff, personal, refs, links):
+    paths, inodes = refs
+    check(not any(inside(path, str(wt)) for path in paths), 'busy')
+    check(not any(inside(path, str(wt)) for path in links), 'referenced')
+    stamps = verify(wt, head, cutoff, personal)
+    check_ignored_and_submodules(wt)
     return (*digest_tree(wt, inodes, cutoff if personal else float('inf')), stamps)
 
 
@@ -537,6 +555,7 @@ def collect(args, repo, personal):
         raise ValueError('selfhost GC requires the remote trunk')
     print(f'[gc-worktrees] mode={"apply" if args.apply else "dry-run"} repo={repo} target={ref} minAgeHours={hours} rootDiskPct={pct}')
     early = early_cache(args, repo, personal, pct, now)
+    started = time.monotonic()
     trees = dict(worktrees(repo))
     skipped = collections.Counter()
     pending = []
@@ -563,17 +582,31 @@ def collect(args, repo, personal):
                   (gd/'gitdir').read_text().strip() == str(wt/'.git'), 'alias')
             lease(wt)
             if personal:
-                check(activity(wt, gd, head) <= cutoff, 'recent')
+                active = activity(wt, gd, head)
+                check(active <= cutoff, 'recent')
                 required[wt] = ticket_ids(repo, wt, meta)
                 check(required[wt], 'not-accepted')
             else:
                 clean(wt)
             reason = proof(repo, tip, head, merged)
-            check(activity(wt, gd, head) <= cutoff, 'recent')
+            active = activity(wt, gd, head)
+            check(active <= cutoff, 'recent')
             pending.append((wt, head, reason))
         except Skip as e:
             skipped[str(e)] += 1
-            print(f'[SKIP:{e}] {wt}')
+            extra = ''
+            if personal and not args.apply:
+                if str(e) == 'not-accepted':
+                    extra = ' ticket=unidentified'
+                elif str(e) == 'recent':
+                    try:
+                        after = datetime.datetime.fromtimestamp(int(active) + hours * HOUR + 1,
+                                                                 datetime.timezone.utc)
+                        extra = ' recheckUTC=' + after.strftime('%Y-%m-%dT%H:%M:%SZ')
+                    except (ValueError, OSError, OverflowError):
+                        extra = ' recheckUTC=unknown'
+            print(f'[SKIP:{e}] {wt}{extra}')
+    proven = len(pending)
     if personal and pending:
         done = accepted_tickets(set().union(*(required[wt] for wt, _, _ in pending)))
         eligible = []
@@ -582,8 +615,25 @@ def collect(args, repo, personal):
                 eligible.append(item)
             else:
                 skipped['not-accepted'] += 1
-                print(f'[SKIP:not-accepted] {item[0]}')
+                extra = '' if args.apply else ' missingDone=' + ','.join(sorted(required[item[0]] - done))
+                print(f'[SKIP:not-accepted] {item[0]}{extra}')
         pending = eligible
+    admitted = len(pending)
+    discovered = time.monotonic()
+    if personal:
+        # Reject obvious non-candidates before any sibling walks. No positive
+        # result is cached: eligible_details and the locked checks run afresh.
+        screened = []
+        for candidate in pending:
+            wt = candidate[0]
+            try:
+                clean(wt)
+                check_ignored_and_submodules(wt)
+                screened.append(candidate)
+            except Skip as e:
+                skipped[str(e)] += 1
+                print(f'[SKIP:{e}] {wt}')
+        pending = screened
     # Snapshot before admission; never hold a release lock across GitHub or
     # repository-wide discovery. Skip all sessions, even registered ones.
     roots = [w for w in trees if 'sessions' not in w.parts]
@@ -598,7 +648,21 @@ def collect(args, repo, personal):
                 elif deps.is_dir() and deps.resolve() == deps:
                     roots.append(deps)
     fence = dependency_fence(roots) if pending and personal else {}
+    if personal and pending:
+        donors = direct_donors(fence)
+        for wt, _, _ in pending:
+            if wt in donors:
+                skipped['referenced'] += 1
+                print(f'[SKIP:referenced] {wt}')
+        pending = [item for item in pending if item[0] not in donors]
+    scanned = time.monotonic()
+    # Never narrow roots: even an ineligible or dirty sibling can pin a donor.
     links = incoming(roots) if pending else set()
+    if personal:
+        print(f'[gc-worktrees] stages: merged={proven} accepted={admitted} candidates={len(pending)} '
+              f'reverseRoots={len(roots) if pending else 0} discoveryMs={int((discovered-started)*1000)} '
+              f'screenMs={int((scanned-discovered)*1000)} reverseMs={int((time.monotonic()-scanned)*1000)}',
+              flush=True)
     refs = references(personal, args.apply)
     plans = []
     for wt, head, reason in pending:

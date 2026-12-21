@@ -711,6 +711,17 @@ cmd_create() {
     die "重名冲突: 工作树目录已存在 ($wt_path)"
   fi
 
+  # The container and foreign bare repositories retain their own policy.
+  if [[ "$wt_root" -ef "$HOST_WT_ROOT" && -d /opt/openclaude/openclaude-v5-selfhost ]]; then
+    source "$(dirname "${BASH_SOURCE[0]}")/lib/v5-worktree-admission.sh"
+    v5_worktree_admit --shared create_checkout "$bare_dir" "$wt_path" "$branch" "$base_ref" "$no_link_nm" "$link_nm" "$seed_donor"
+  else
+    create_checkout "$bare_dir" "$wt_path" "$branch" "$base_ref" "$no_link_nm" "$link_nm" "$seed_donor"
+  fi
+}
+
+create_checkout() {
+  local bare_dir="$1" wt_path="$2" branch="$3" base_ref="$4" no_link_nm="$5" link_nm="$6" seed_donor="$7"
   # 清理已删除目录遗留的断裂 worktree 登记，再检查分支占用
   git "${GIT_SAFE[@]}" -C "$bare_dir" worktree prune 2>/dev/null || true
 

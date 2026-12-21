@@ -1,5 +1,5 @@
 // OCV5-1326. This is a seed, not type-check evidence. Never import dist-types
-// from the donor. Only a successful, cold SolutionBuilder can publish.
+// from the donor. A web delta still must pass a fresh SolutionBuilder run.
 // The last good snapshot is private to this UID, sibling directory and compiler.
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
@@ -40,19 +40,32 @@ function stamp(method, result) {
   if (typeof result === 'boolean') return result
   return digest(relativeNames(result))
 }
-function replay(ts, probes) {
+function replay(ts, probes, delta) {
   for (const [method, args, expected] of probes) {
     check(methods.includes(method), 'unknown probe')
     // JSON arrays encode omitted positional arguments as null. TS readDirectory
     // distinguishes an absent exclude list from null (which has no .length).
     const actual = ts.sys[method](...absoluteNames(args).map(v => v === null ? undefined : v))
-    check(stamp(method, actual) === expected, 'input changed: ' + method + ' ' + args[0])
+    if (stamp(method, actual) === expected) continue
+    // Only an already present regular Web source may differ. Declarations,
+    // directory listings, resolution (including negative lookups), lockfiles
+    // and compiler config must still match. Never use this for direct restore.
+    const file = args[0]
+    if (delta && method === 'readFile' && typeof actual === 'string' &&
+        typeof expected === 'string' && /^\.\/packages\/web-react\/src\/.+\.tsx?$/.test(file) &&
+        !file.endsWith('.d.ts') && !file.includes('/node_modules/') &&
+        delta.sources.has(file) && fs.realpathSync(file) === path.resolve(file) &&
+        fs.statSync(file).isFile()) {
+      delta.changed.add(file)
+      if (delta.changed.size <= 32) continue
+    }
+    throw new Error('input changed: ' + method + ' ' + file)
   }
 }
 
 // Compile into a virtual output tree. This also masks old or half-written
 // declarations in the publisher's checkout. No write is delegated to ts.sys.
-function build(ts, web) {
+function build(ts, web, baseline) {
   const output = key => web ? key === webInfo : dist.test(key)
   const files = new Map(), dirs = new Set(), probes = new Map()
   const sys = { ...ts.sys }
@@ -91,9 +104,25 @@ function build(ts, web) {
     }
   }
   for (const f of ['package.json', 'package-lock.json', 'node_modules/.package-lock.json']) sys.readFile(f)
+  // force:true forbids skipping the solution on timestamps. Feed the prior
+  // noEmit state to TypeScript *in memory* for dependency-aware invalidation;
+  // never write old buildinfo into the checkout, even transiently.
   const host = ts.createSolutionBuilderHost(sys)
+  if (baseline) {
+    const create = host.createProgram
+    host.createProgram = (names, options, compilerHost, old, diagnostics, refs) => {
+      check(web && !old && options.noEmit && options.incremental && !options.noCheck &&
+        !options.assumeChangesOnlyAffectDirectDependencies && !refs?.length &&
+        rel(options.tsBuildInfoFile) === webInfo, 'unexpected incremental project')
+      const prior = ts.readBuilderProgram(options, {
+        ...compilerHost, getBuildInfo: () => JSON.parse(baseline.text),
+      })
+      check(prior, 'incompatible incremental state')
+      return create(names, options, compilerHost, prior, diagnostics, refs)
+    }
+  }
   const builder = ts.createSolutionBuilder(host, [web ? webProject : 'tsconfig.json'], { force: true })
-  check(builder.build() === ts.ExitStatus.Success, 'cold solution build failed')
+  check(builder.build() === ts.ExitStatus.Success, 'solution build failed')
   return { probes: [...probes.values()], files: [...files] }
 }
 
@@ -235,7 +264,7 @@ function replaceSnapshot(file, bytes) {
   }
 }
 
-function main(mode, web, installHere = false) {
+function main(mode, web, installHere = false, plan) {
   check(mode === 'publish' || mode === 'restore', 'expected publish, publish-web, restore or restore-web')
   if (mode === 'publish') fs.mkdirSync(cache, { recursive: true, mode: 0o700 })
   const stat = fs.lstatSync(cache, { throwIfNoEntry: false })
@@ -253,7 +282,9 @@ function main(mode, web, installHere = false) {
   const identity = digest([hash(fs.readFileSync(new URL(import.meta.url))), hash(fs.readFileSync(compiler))])
   const ts = local('typescript')
   if (mode === 'publish') {
-    const data = build(ts, web)
+    const baseline = plan?.baseline
+    if (baseline) check(baseline.identity === identity && web && installHere, 'stale incremental plan')
+    const data = build(ts, web, baseline)
     const groups = web ? validateWeb(ts, data) : validate(ts, data)
     if (installHere) {
       if (web) installWeb(ts, data)
@@ -271,7 +302,8 @@ function main(mode, web, installHere = false) {
       }
     } catch { /* missing/damaged old slot: no promotion */ }
     replaceSnapshot(slot, next)
-    if (web) return 'published web: ' + data.probes.length + ' probes'
+    if (web) return 'published web: ' + data.probes.length + ' probes' +
+      (baseline ? ', rechecked delta: ' + baseline.count + ' source(s)' : '')
     return 'published: ' + groups.size + ' packages, ' + data.files.length + ' files, ' + data.probes.length + ' probes'
   }
   let groups, data, miss, hit
@@ -283,7 +315,19 @@ function main(mode, web, installHere = false) {
       data = JSON.parse(gunzipSync(payload, { maxOutputLength: 256 * 1024 * 1024 }))
       check(data.identity === identity, 'compiler or helper changed')
       groups = web ? validateWeb(ts, data) : validate(ts, data)
-      replay(ts, data.probes)
+      const delta = plan && web && typeof ts.readBuilderProgram === 'function'
+        ? { changed: new Set(), sources: new Set(JSON.parse(data.files[0][1]).fileNames
+          .map(f => relativeNames(path.resolve(path.dirname(webInfo), f)))) }
+        : undefined
+      replay(ts, data.probes, delta)
+      if (delta?.changed.size) {
+        const count = delta.changed.size
+        if (!plan.baseline || plan.baseline.count > count) {
+          plan.baseline = { text: data.files[0][1], count, identity }
+        }
+        // Still prefer an exact previous generation over incremental work.
+        throw new Error('input changed: Web source text')
+      }
       break
     } catch (e) {
       // A corrupt or incompatible primary is a hard miss. Only different
@@ -344,6 +388,7 @@ function privateTree(flag) {
 // npm scripts still run tsc -b (and, on build, Vite) after this hook.
 function warmWeb() {
   const opt = process.env.OC_V5_WORKTREE_AUTO_WEB
+  let plan
   if (process.platform !== 'linux' || process.env.CI || process.env.GITHUB_ACTIONS || opt === '0' ||
       !['prebuild', 'pretypecheck'].includes(process.env.npm_lifecycle_event) ||
       fs.lstatSync(webInfo, { throwIfNoEntry: false })) return
@@ -354,17 +399,18 @@ function warmWeb() {
         fs.realpathSync(path.dirname(webInfo)) !== path.resolve(path.dirname(webInfo))) return
     const cfg = local('typescript').readConfigFile(webProject, local('typescript').sys.readFile).config
     if (!independentWeb(cfg) || cfg.compilerOptions.tsBuildInfoFile !== 'tsconfig.tsbuildinfo') return
+    if (!cfg.compilerOptions.assumeChangesOnlyAffectDirectDependencies) plan = {}
   } catch {
     return // no eligible private worktree: use the normal CLI
   }
-  const result = main('restore', true)
+  const result = main('restore', true, false, plan)
   if (!result.startsWith('cold:')) {
     console.log('  · web tsc ' + result)
     return
   }
-  // A successful cold solution is installed in this tree from memory, not
-  // by reopening a shared slot that a concurrent publisher might replace.
-  console.log('  · web tsc ' + main('publish', true, true))
+  // No cache lock or wait inside a host slot. Only this successful compile's
+  // own outputs can be installed, after replaying the new probe set.
+  console.log('  · web tsc ' + main('publish', true, true, plan))
 }
 
 try {

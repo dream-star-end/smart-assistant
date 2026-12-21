@@ -9,6 +9,7 @@ import time
 
 GIB = 1024**3
 FLOOR = 8 * GIB
+SHARED = GIB // 2  # checkout + staged Web scopes + private compiler snapshots
 FRESH = 5 * GIB // 2  # checkout + an independent install + transient unpack
 TAG = 'ocv5-space-v1'
 
@@ -29,6 +30,7 @@ def summarize(now, history):
     timestamp, total, free = now
     out = dict(available_bytes=free, reserve_bytes=FLOOR,
                margin_bytes=free-FLOOR, fresh_headroom_ok=free >= FLOOR+FRESH,
+               shared_headroom_ok=free >= FLOOR+SHARED,
                minimum_release_to_below_70pct=max(0, total-free-(7*total-1)//10),
                bytes_growth_per_day=None, hours_to_release_floor=None)
     # Aggregate complete UTC days; no projection from a deployment spike
@@ -56,12 +58,20 @@ def summarize(now, history):
 
 
 def main(args):
-    if socket.gethostname() != 'v3-dev-sg' or args not in ([], ['--fresh']):
+    if socket.gethostname() != 'v3-dev-sg' or args not in ([], ['--fresh'], ['--shared'], ['--hardlink']):
         return 2
     if args:
-        if snapshot()[2] < FLOOR + FRESH:
-            print('Insufficient headroom for --fresh: 8 GiB reserve + 2.5 GiB staging; '
-                  'use the verified shared path for an identical lock or defer.', file=sys.stderr)
+        # Only verified symlink sharing gets the smaller allowance. A clean
+        # install or a materialized dependency tree must fit the full budget.
+        shared = args == ['--shared']
+        need = FLOOR + (SHARED if shared else FRESH)
+        free = snapshot()[2]
+        if free < need:
+            staging = '512 MiB' if shared else '2.5 GiB'
+            short = (need - free + (1 << 20) - 1) >> 20
+            print(f'Insufficient headroom for {args[0]}: 8 GiB reserve + {staging} staging; '
+                  f'缺 {short} MiB。用 git worktree list 查找本任务已有树，确认空闲且干净并经 '
+                  '--self-check 后再复用，或稍后重试。', file=sys.stderr)
             return 75
         return 0
     try:

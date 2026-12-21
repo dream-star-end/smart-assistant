@@ -1,4 +1,4 @@
-"""Personal-only missing OpenUI scopes. No live links, workspace bindings or writes to donors."""
+"""Personal-only sealed Web dependency groups. No live links, workspace bindings or writes to donors."""
 import fcntl
 import hashlib
 import json
@@ -12,6 +12,7 @@ GROUPS = ["node_modules/@openuidev", "packages/web-react/node_modules/@openuidev
 PEERS = ("react", "react-dom", "@types/react", "@types/react-dom", "@modelcontextprotocol/sdk", "zod")
 DONOR = Path("/opt/openclaude/openclaude-v5-selfhost")
 CACHE = Path("/var/cache/openclaude-v5/worktree/web-scopes-v1")
+ISLAND = CACHE.with_name('web-flat-v1')
 WORK = Path("/var/lib/docker/volumes/oc-v5-data-u3/_data/workspace")
 
 
@@ -71,6 +72,27 @@ def share(tree, raw, groups, staged, donor=DONOR, cache=CACHE):
                 candidates += [d/name for d in Path(key).parents if d.name == 'node_modules']
                 check(any(str(c) in packages and any(str(c).startswith(g + '/') for g in groups)
                           for c in candidates))
+    target = seal(raw, groups, staged, peers, cache)
+    for group in groups:
+        check((tree/group).parent.resolve() == (tree/group).parent and not os.path.lexists(tree/group))
+    links = []
+    try:
+        for group in groups:
+            dest = tree/group
+            dest.parent.mkdir(exist_ok=True)
+            dest.symlink_to(target/group)
+            links.append(dest)
+    except OSError:
+        for dest in links:
+            if dest.is_symlink() and Path(os.readlink(dest)) == target/dest.relative_to(tree):
+                dest.unlink()
+        raise
+    return target.name
+
+
+def seal(raw, groups, staged, peers, cache):
+    """Publish or verify a bounded generation. Called only with fixed internal groups."""
+    check(len(groups) == len(staged) and groups)
     check(cache.resolve() == cache)
     cache.mkdir(mode=0o755, exist_ok=True)
     for p in (cache, cache.parent):
@@ -116,20 +138,32 @@ def share(tree, raw, groups, staged, donor=DONOR, cache=CACHE):
             check((target/key).is_symlink() and os.readlink(target/key) == str(peer))
         for group, expected_hash in zip(groups, hashes):
             check(digest(target/group, sealed=True) == expected_hash)
-            check((tree/group).parent.resolve() == (tree/group).parent and not os.path.lexists(tree/group))
-    links = []
+    return target
+
+
+def flat_existing(dst, raw, names):
+    # Revalidate private links during --heal without ever depending on a live release.
+    first = Path(os.readlink(dst/names[0]))
+    base = first.parent
+    check(base.name == 'node_modules' and base.parent.parent == ISLAND and
+          base.resolve(strict=True) == base)
+    for d in (ISLAND.parent, ISLAND, base.parent, base):
+        s = d.lstat()
+        check(stat.S_ISDIR(s.st_mode) and s.st_uid == os.geteuid() and not s.st_mode & 0o022)
+    check(set(base.parent.iterdir()) == {base} and {x.name for x in base.iterdir()} == set(names))
+    for n in names:
+        check(os.readlink(dst/n) == str(base/n))
+    hashes = [digest(base/n, sealed=True) for n in names]
+    check(base.parent.name == hashlib.sha256(raw + ''.join(hashes).encode()).hexdigest())
+    return base
+
+
+def flat_publish(staged, raw, names):
     try:
-        for group in groups:
-            dest = tree/group
-            dest.parent.mkdir(exist_ok=True)
-            dest.symlink_to(target/group)
-            links.append(dest)
-    except OSError:
-        for dest in links:
-            if dest.is_symlink() and Path(os.readlink(dest)) == target/dest.relative_to(tree):
-                dest.unlink()
-        raise
-    return name
+        target = seal(raw, ['node_modules/'+n for n in names], [staged/n for n in names], {}, ISLAND)
+    except (OSError, ValueError, RuntimeError):
+        return None  # capacity, permission or cache drift: use the validated private copies
+    return target/'node_modules'
 
 
 def try_share(tree, raw, groups, tmp):
