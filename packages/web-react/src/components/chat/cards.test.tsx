@@ -20,6 +20,7 @@ import {
   parseUserContextChips,
 } from "./cards";
 import { prefetchMarkdownImpl } from "../Markdown";
+import { subscribeAppDevicePreviewOpen } from "../composer/appDeviceRequests";
 import { loadBeforeAll } from "../../test/moduleLoad";
 import { preloadToolBody } from "../tool/lazyToolBody";
 
@@ -2002,5 +2003,68 @@ describe("OCV5-1101 运行中活跃轮的中间正文不提前显示主动作条
     );
     expect(screen.queryByTestId("assistant-actions")).toBeNull();
     expect(screen.queryByTestId("assistant-meta")).toBeNull();
+  });
+});
+
+describe("OCV5-1515 设备预览聊天回执一键重开入口", () => {
+  test("把【设备预览：鸿蒙#<sha>】渲染为可点击重开按钮并隐藏原始回执文本", async () => {
+    const digest = "a".repeat(64);
+    const opened: Array<{ platform: string; projectDigest?: string }> = [];
+    const unsub = subscribeAppDevicePreviewOpen((req) => {
+      opened.push({ platform: req.platform, projectDigest: req.projectDigest });
+    });
+    try {
+      const msg = {
+        id: "a-preview-1",
+        role: "assistant",
+        ts: 100,
+        text: `构建完成，可立即体验。\n\n【设备预览：鸿蒙#${digest}】`,
+      } as ChatMessage;
+      render(
+        <ToastProvider>
+          <AssistantCard
+            msg={msg}
+            ctx={{ isLast: true, sending: false, inActiveTurn: true }}
+            cb={{}}
+          />
+        </ToastProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText("构建完成，可立即体验。")).toBeInTheDocument();
+      });
+      expect(screen.queryByText(new RegExp(`设备预览：鸿蒙#${digest.slice(0, 8)}`))).toBeNull();
+
+      const reopenBtn = screen.getByRole("button", { name: /打开鸿蒙预览/ });
+      expect(reopenBtn).toHaveTextContent(digest.slice(0, 8));
+      fireEvent.click(reopenBtn);
+      expect(opened).toEqual([{ platform: "harmony", projectDigest: digest }]);
+    } finally {
+      unsub();
+    }
+  });
+
+  test("只读模式下不渲染可交互设备预览重开按钮，代码块内回执不误触发", async () => {
+    const digest = "b".repeat(64);
+    const msg = {
+      id: "a-preview-2",
+      role: "assistant",
+      ts: 101,
+      text: `说明示例：\n\`\`\`text\n【设备预览：鸿蒙#${digest}】\n\`\`\``,
+    } as ChatMessage;
+    render(
+      <ToastProvider>
+        <AssistantCard
+          msg={msg}
+          ctx={{ isLast: true, sending: false, inActiveTurn: true }}
+          cb={{}}
+          readOnly
+        />
+      </ToastProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByText("说明示例：")).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: /打开鸿蒙预览/ })).toBeNull();
   });
 });
