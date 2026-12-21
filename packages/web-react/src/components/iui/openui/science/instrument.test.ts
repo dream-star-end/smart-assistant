@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
 import { csvText, parseCsv, checkData, fileLimit } from "./csv";
-import { evaluate, initial, readFile, restore, snapshot } from "./experiment";
+import { evaluate, fromRemoteBytes, initial, readFile, restore, snapshot } from "./experiment";
 import { pagePdf } from "./export";
+import { readResponseBytes, resolveSciencePath, sha256Hex } from "./provenance";
 import { modes } from "./schema";
 import { localProgram } from "../program";
 import { library } from "../library";
@@ -70,4 +71,60 @@ it("records actual model settings and raw samples, never runs supplied code or r
   }
   const blob = pagePdf(new Blob([new Uint8Array([1,2,3])]));
   expect(blob.type).toBe("application/pdf");
+});
+
+it("compiles static Science dataPath/scriptPath/dataSha256 bindings and rejects dynamic or conflicting forms", () => {
+  const hash = "a".repeat(64);
+  expect(compile('Science("拟合","line",[],[],[],"","generated/fit.csv")')).toBe("ready");
+  expect(compile(`Science("拟合","line",[],["t","y"],[],"Python 实算","generated/fit.csv","generated/fit.py","${hash}")`)).toBe("ready");
+  for (const bad of [
+    'Science("拟合","vlbi",[],[],[],"","generated/fit.csv")',
+    'Science("拟合","line",[[1,2]],[],[],"","generated/fit.csv")',
+    `Science("拟合","line",[],[],[],"","generated/fit.csv","generated/fit.py","${hash}","extra")`,
+  ]) expect(compile(bad)).toBe("invalid");
+  expect(localProgram('root = Col([v])\n$p = "generated/fit.csv"\nv = Science("图","line",[],[],[],"",$p)',
+    false, library.components).kind).toBe("invalid");
+});
+
+it("canonicalizes workspace paths strictly, enforces byte caps, and round-trips provenance snapshots", async () => {
+  expect(resolveSciencePath("generated/sub/exp.csv", "data")?.path).toBe("/home/agent/.openclaude/generated/sub/exp.csv");
+  expect(resolveSciencePath("/home/agent/.openclaude/uploads/sample (1).tsv", "data")?.relative).toBe("uploads/sample (1).tsv");
+  expect(resolveSciencePath("generated/run.py", "script")?.basename).toBe("run.py");
+  expect(resolveSciencePath("uploads/analysis.ipynb", "script")?.path).toBe("/home/agent/.openclaude/uploads/analysis.ipynb");
+  for (const bad of [
+    "https://example.invalid/a.csv", "http://localhost/a.csv", "//other.org/a.csv", "/api/raw/a.csv",
+    "/etc/passwd", "generated/../x.csv", "generated/%2e%2e/x.csv", "generated/a..b.csv",
+    "generated/.hidden.csv", "generated/a.csv?k=1", "generated/a.exe", "generated/run.py",
+  ]) expect(resolveSciencePath(bad, "data")).toBeNull();
+  for (const badScript of ["generated/a.csv", "https://example.invalid/a.py", "uploads/../a.py", "generated/a.exe"]) {
+    expect(resolveSciencePath(badScript, "script")).toBeNull();
+  }
+
+  const csvBytes = new TextEncoder().encode("t,y\n0,1\n1,2.5\n");
+  const digest = await sha256Hex(csvBytes);
+  expect(digest).toMatch(/^[0-9a-f]{64}$/);
+  const dataAsset = resolveSciencePath("generated/fit.csv", "data")!;
+  const scriptAsset = resolveSciencePath("generated/fit.py", "script")!;
+  const session = fromRemoteBytes(csvBytes, { title: "实算拟合", mode: "line", source: "批次 1" }, dataAsset, scriptAsset, digest);
+  const exported = snapshot(session);
+  const restored = restore(exported);
+  expect(restored).toEqual(session);
+  expect(restored.provenance).toEqual({
+    dataPath: "/home/agent/.openclaude/generated/fit.csv",
+    scriptPath: "/home/agent/.openclaude/generated/fit.py",
+    dataSha256: digest,
+  });
+
+  const parsed = JSON.parse(exported);
+  for (const badProv of [
+    { provenance: { dataPath: "https://evil.invalid/x.csv" } },
+    { provenance: { scriptPath: "generated/../x.py" } },
+    { provenance: { dataSha256: "not-hex" } },
+    { provenance: { extra: "nope" } },
+  ]) expect(() => restore(JSON.stringify({ ...parsed, ...badProv }))).toThrow();
+
+  const tooBigHeader = new Response("a,b\n1,2\n", { headers: { "content-length": String(fileLimit + 1) } });
+  await expect(readResponseBytes(tooBigHeader, fileLimit)).rejects.toThrow(/1 MiB/);
+  const tooBigStream = new Response(new Uint8Array(fileLimit + 5));
+  await expect(readResponseBytes(tooBigStream, fileLimit)).rejects.toThrow(/1 MiB/);
 });

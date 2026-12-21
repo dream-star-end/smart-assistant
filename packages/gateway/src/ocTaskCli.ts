@@ -899,7 +899,12 @@ async function main(): Promise<void> {
   finish(code)
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+const isMainModule =
+  typeof require !== 'undefined' && typeof module !== 'undefined'
+    ? require.main === module
+    : Boolean(process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+
+if (isMainModule) {
   main().catch(async (e) => {
     if (isEpipe(e)) {
       finish(TASK_CLI_EXIT.ok) // 读端不要了,不是错误

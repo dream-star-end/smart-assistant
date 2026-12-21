@@ -696,6 +696,34 @@ export async function bindCodexAccountAndResolveMount(
   return { boundCodexAccountId: null, codexMountSource: null };
 }
 
+export const V5_QMD_MODEL_CONTAINER_MOUNT = "/opt/openclaude/models/qmd-e5";
+const DEFAULT_HOST_QMD_MODEL_DIR = "/opt/openclaude/models/qmd-e5";
+
+/**
+ * Resolve an optional host read-only local ONNX `qmd-e5` directory for bind-mounting
+ * into containers at `/opt/openclaude/models/qmd-e5:ro`. Returns `null` when absent.
+ */
+export function resolveOptionalQmdModelHostDir(
+  fs: SyncHostFsPort,
+  configuredHostDir?: string,
+): string | null {
+  const candidates = [configuredHostDir?.trim(), DEFAULT_HOST_QMD_MODEL_DIR].filter(
+    (v): v is string => Boolean(v && pathIsAbsolute(v)),
+  );
+  for (const raw of candidates) {
+    const normalized = pathNormalize(raw);
+    try {
+      const dirStat = fs.lstat(normalized);
+      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) continue;
+      if (fs.realpath(normalized) !== normalized) continue;
+      return normalized;
+    } catch {
+      // Directory absent or unreadable; try next candidate.
+    }
+  }
+  return null;
+}
+
 export interface AssembleContainerBindsInput {
   volumeNames: V3VolumeBundle;
   cc5Prepared: Cc5PreparedContainer | null;
@@ -704,6 +732,7 @@ export interface AssembleContainerBindsInput {
   sshUserRunDir: string | null;
   baselineMounts: ResolvedCcbBaselineMounts | null;
   platformBinds: string[];
+  qmdModelHostDir?: string | null;
   syntheticEvalOverlay: ReturnType<SyntheticEvalOverlayRuntime["resolvePrepared"]>;
   syntheticEvalOverlayRuntime: SyntheticEvalOverlayRuntime | undefined;
   runtimeLabels: Record<string, string>;
@@ -738,6 +767,9 @@ export function assembleProvisionContainerBinds(input: AssembleContainerBindsInp
   }
   if (input.platformBinds.length > 0) {
     binds.push(...input.platformBinds);
+  }
+  if (input.qmdModelHostDir) {
+    binds.push(`${input.qmdModelHostDir}:${V5_QMD_MODEL_CONTAINER_MOUNT}:ro`);
   }
   if (input.syntheticEvalOverlay) {
     binds.push(

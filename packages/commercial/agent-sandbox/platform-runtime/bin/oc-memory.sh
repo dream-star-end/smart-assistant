@@ -20,6 +20,12 @@ if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] || [ "${1:-}" = "help" ]; then
 usage:
   oc-memory core-search "<query>" [--limit N] [--offset N]
   oc-memory project-search "<query>" [--project UUID] [--limit N] [--offset N]
+  oc-memory world-set <key> <value-or-json> [--project UUID] [--namespace NS] [--expected-version N] [--updated-by ACTOR]
+  oc-memory world-get <key> [--project UUID] [--namespace NS]
+  oc-memory world-list [--prefix PREFIX] [--project UUID] [--namespace NS] [--limit N]
+  oc-memory fact-assert --entity <key> --predicate <name> --value <json-or-text> [--project UUID] [--namespace NS] [--source-ref REF] [--valid-from MS|ISO] [--confidence 0..1] [--supersede true|false]
+  oc-memory fact-query [--entity KEY] [--predicate NAME] [--as-of MS|ISO] [--recorded-at MS|ISO] [--include-retracted] [--project UUID] [--namespace NS] [--limit N]
+  oc-memory fact-history --entity <key> [--predicate NAME] [--project UUID] [--namespace NS] [--limit N]
   oc-memory media-index <path> [--mime TYPE]
   oc-memory media-search "<query>" [--top-k N | --limit N] [--mime-prefix PREFIX]
   oc-memory skill-list [--source platform|user]

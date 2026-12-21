@@ -259,8 +259,10 @@ test('offline degradation without local ONNX model runs FTS5 BM25 cleanly withou
   mkdirSync(join(fakeDirA, 'onnx'), { recursive: true })
   mkdirSync(join(fakeDirB, 'onnx'), { recursive: true })
   writeFileSync(join(fakeDirA, 'config.json'), '{}')
+  writeFileSync(join(fakeDirA, 'tokenizer.json'), '{}')
   writeFileSync(join(fakeDirA, 'onnx', 'model_quantized.onnx'), 'not-real-onnx')
   writeFileSync(join(fakeDirB, 'config.json'), '{}')
+  writeFileSync(join(fakeDirB, 'tokenizer.json'), '{}')
   writeFileSync(join(fakeDirB, 'onnx', 'model_quantized.onnx'), 'not-real-onnx')
 
   assert.equal(

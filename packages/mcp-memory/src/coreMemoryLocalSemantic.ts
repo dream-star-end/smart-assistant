@@ -28,6 +28,7 @@ import {
 import {
   chunkMarkdownDocument,
   loadLocalOnnxEmbedder,
+  resolveLocalQmdModelDir,
 } from './markdownHybridIndex.js'
 
 export const LOCAL_SEMANTIC_ENV = 'OPENCLAUDE_CORE_MEMORY_LOCAL_SEMANTIC'
@@ -391,7 +392,7 @@ async function rankByLlm(
 function embeddingPathEnabled(options: CoreMemorySemanticOptions): boolean {
   if (options.localEmbed) return true
   if (!envFlag(LOCAL_SEMANTIC_ENV)) return false
-  return isEmbeddingAvailable()
+  return Boolean(resolveLocalQmdModelDir()) || isEmbeddingAvailable()
 }
 
 function llmPathEnabled(options: CoreMemorySemanticOptions): boolean {

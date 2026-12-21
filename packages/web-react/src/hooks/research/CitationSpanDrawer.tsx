@@ -16,19 +16,42 @@ import {
   ChevronRight,
   Copy,
   ExternalLink,
+  FileCheck2,
   FileText,
+  MapPin,
   Quote,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useNarrowViewport } from "../useMdViewport";
 import { useOptionalAuth } from "../useProjectScope";
-import { type LocatedSpan, type SpanPageSource, fetchResearchSpan } from "../../lib/api/wave4Api";
+import {
+  type LocatedSpan,
+  type SpanPageSource,
+  type VerifyClaimResult,
+  fetchResearchSpan,
+  verifyResearchClaim,
+} from "../../lib/api/wave4Api";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { Alert, Badge, Button, IconButton, Skeleton, useToast } from "../../components/ui";
+import { PdfPageBboxPreview } from "./PdfPageBboxPreview";
+
+export interface CitationTraceItem {
+  docId: string;
+  spanId: string;
+  title?: string | null;
+  quote?: string | null;
+  page?: number | null;
+  bbox?: [number, number, number, number] | null;
+  claimText?: string | null;
+  evidenceGrade?: "A" | "B";
+  entailmentScore?: number | null;
+  retracted?: boolean | null;
+}
 
 export type CitationSpanDrawerProps = {
   open: boolean;
@@ -39,9 +62,54 @@ export type CitationSpanDrawerProps = {
   fallbackQuote?: string | null;
   fallbackPage?: number | null;
   fallbackBbox?: [number, number, number, number] | null;
+  /** 可选当前被核查的论断正文（传入时展示 MiniCheck 一键「核验此论断」）。 */
+  claimText?: string | null;
+  /** 可选证据分级（本地权威 span 默认 A 级）。 */
+  evidenceGrade?: "A" | "B";
+  /** 可选已有 MiniCheck 蕴含分（来自 manifest verdict）。 */
+  entailmentScore?: number | null;
+  /** 可选本轮/当前上下文引用列表（支持上一条/下一条连续审阅）。 */
+  citations?: CitationTraceItem[];
+  activeCitationIndex?: number;
+  onSelectCitation?: (nextIndex: number) => void;
   auth?: AuthSession | null;
   onNavigateSpan?: (nextSpanId: string) => void;
 };
+
+export function minicheckScoreBadgeMeta(score: number): {
+  tone: "success" | "warning" | "danger";
+  label: string;
+} {
+  const pct = Math.round(Math.min(1, Math.max(0, score)) * 100);
+  if (score >= 0.7) return { tone: "success", label: `MiniCheck 支持 ${pct}%` };
+  if (score >= 0.3) return { tone: "warning", label: `MiniCheck 弱支持 ${pct}%` };
+  return { tone: "danger", label: `MiniCheck 未支持 ${pct}%` };
+}
+
+export function formatCanonicalCitation(
+  located: LocatedSpan,
+  fallbackTitle?: string | null,
+): string {
+  const src = located.verifiedSource;
+  const title = src?.title || located.title || fallbackTitle || located.docId;
+  const authors =
+    src && src.authors.length > 0
+      ? `${src.authors
+          .slice(0, 3)
+          .map((a) => a.name)
+          .join(", ")}${src.authors.length > 3 ? " et al." : ""}`
+      : "";
+  const year = src?.year ? `(${src.year})` : "";
+  const venue = src?.venue ? `${src.venue}` : "";
+  const pageText = `p. ${located.page}`;
+  const idPart = src?.doi
+    ? `DOI: ${src.doi}`
+    : src?.arxivId
+      ? `arXiv:${src.arxivId}`
+      : `doc:${located.docId}#${located.spanId}`;
+  const header = [authors, year, title, venue, pageText, idPart].filter(Boolean).join(". ");
+  return `${header}\n“${located.quote}”`;
+}
 
 function clampUnit(v: number): number {
   if (!Number.isFinite(v)) return 0;
@@ -159,6 +227,12 @@ export function CitationSpanDrawer({
   fallbackQuote,
   fallbackPage,
   fallbackBbox,
+  claimText,
+  evidenceGrade,
+  entailmentScore,
+  citations,
+  activeCitationIndex,
+  onSelectCitation,
   auth: authProp,
   onNavigateSpan,
 }: CitationSpanDrawerProps) {
@@ -167,9 +241,43 @@ export function CitationSpanDrawer({
   const toast = useToast();
   const narrow = useNarrowViewport();
 
-  const [activeSpanId, setActiveSpanId] = useState<string | null>(spanId);
+  const [internalCitationIdx, setInternalCitationIdx] = useState<number>(activeCitationIndex ?? 0);
+  useEffect(() => {
+    if (typeof activeCitationIndex === "number") {
+      setInternalCitationIdx(activeCitationIndex);
+    }
+  }, [activeCitationIndex]);
+
+  const hasCitationList = Array.isArray(citations) && citations.length > 0;
+  const boundedCitationIdx = hasCitationList
+    ? Math.min(Math.max(0, activeCitationIndex ?? internalCitationIdx), citations.length - 1)
+    : -1;
+  const currentCitation = hasCitationList ? citations[boundedCitationIdx] : null;
+
+  const effectiveDocId = currentCitation?.docId ?? docId;
+  const baseSpanId = currentCitation?.spanId ?? spanId;
+  const effectiveFallbackTitle = currentCitation?.title ?? fallbackTitle;
+  const effectiveFallbackQuote = currentCitation?.quote ?? fallbackQuote;
+  const effectiveFallbackPage = currentCitation?.page ?? fallbackPage;
+  const effectiveFallbackBbox = currentCitation?.bbox ?? fallbackBbox;
+  const effectiveClaimText = currentCitation?.claimText ?? claimText ?? null;
+  const effectiveGrade: "A" | "B" = currentCitation?.evidenceGrade ?? evidenceGrade ?? "A";
+  const initialEntailmentScore =
+    typeof currentCitation?.entailmentScore === "number"
+      ? currentCitation.entailmentScore
+      : typeof entailmentScore === "number"
+        ? entailmentScore
+        : null;
+
+  const [activeSpanId, setActiveSpanId] = useState<string | null>(baseSpanId);
   const [attempt, setAttempt] = useState(0);
-  const [copied, setCopied] = useState(false);
+  const [copiedMode, setCopiedMode] = useState<null | "quote" | "citation">(null);
+  const [verifyState, setVerifyState] = useState<
+    | { phase: "idle" }
+    | { phase: "loading" }
+    | { phase: "done"; result: VerifyClaimResult }
+    | { phase: "error"; message: string }
+  >({ phase: "idle" });
   const [state, setState] = useState<
     | { phase: "idle" }
     | { phase: "loading" }
@@ -178,11 +286,12 @@ export function CitationSpanDrawer({
   >({ phase: "idle" });
 
   useEffect(() => {
-    setActiveSpanId(docId ? spanId : null);
-  }, [spanId, docId]);
+    setActiveSpanId(effectiveDocId ? baseSpanId : null);
+    setVerifyState({ phase: "idle" });
+  }, [baseSpanId, effectiveDocId]);
 
   useEffect(() => {
-    if (!open || !docId || !activeSpanId) return;
+    if (!open || !effectiveDocId || !activeSpanId) return;
     if (!auth) {
       setState({ phase: "error", message: "当前为离线或演示模式，无法连接原文溯源服务。" });
       return;
@@ -191,7 +300,7 @@ export function CitationSpanDrawer({
     const controller = new AbortController();
     setState({ phase: "loading" });
 
-    fetchResearchSpan(auth, docId, activeSpanId, { signal: controller.signal })
+    fetchResearchSpan(auth, effectiveDocId, activeSpanId, { signal: controller.signal })
       .then((data) => {
         if (controller.signal.aborted) return;
         setState({ phase: "ready", data });
@@ -205,21 +314,47 @@ export function CitationSpanDrawer({
       });
 
     return () => controller.abort();
-  }, [open, auth, docId, activeSpanId, attempt]);
+  }, [open, auth, effectiveDocId, activeSpanId, attempt]);
 
   const navigateTo = (nextSpanId: string) => {
     setActiveSpanId(nextSpanId);
+    setVerifyState({ phase: "idle" });
     onNavigateSpan?.(nextSpanId);
   };
 
-  const copyQuote = async (text: string) => {
+  const selectCitationAt = (nextIndex: number) => {
+    if (!hasCitationList || nextIndex < 0 || nextIndex >= citations.length) return;
+    setInternalCitationIdx(nextIndex);
+    setVerifyState({ phase: "idle" });
+    onSelectCitation?.(nextIndex);
+  };
+
+  const copyText = async (text: string, mode: "quote" | "citation", okMsg: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      setCopied(true);
-      toast("已复制原文逐字引文", "success");
-      window.setTimeout(() => setCopied(false), 1600);
+      setCopiedMode(mode);
+      toast(okMsg, "success");
+      window.setTimeout(() => setCopiedMode((prev) => (prev === mode ? null : prev)), 1600);
     } catch {
       toast("复制失败，请手动选中复制", "error");
+    }
+  };
+
+  const runClaimVerify = async () => {
+    if (!auth || !effectiveClaimText?.trim() || !effectiveDocId || !activeSpanId) return;
+    setVerifyState({ phase: "loading" });
+    try {
+      const result = await verifyResearchClaim(auth, {
+        claim: effectiveClaimText.trim(),
+        docId: effectiveDocId,
+        spanId: activeSpanId,
+      });
+      setVerifyState({ phase: "done", result });
+    } catch (err: unknown) {
+      setVerifyState({
+        phase: "error",
+        message: err instanceof Error ? err.message : "论断核验请求失败，请稍后重试。",
+      });
     }
   };
 
@@ -237,7 +372,14 @@ export function CitationSpanDrawer({
         ? `s${located.spanIndex + 1}`
         : null;
 
-  const headingTitle = located?.title || fallbackTitle || docId || "原文引用溯源";
+  const headingTitle = located?.title || effectiveFallbackTitle || effectiveDocId || "原文引用溯源";
+  const resolvedBbox = located?.bbox ?? effectiveFallbackBbox ?? null;
+  const resolvedPage = located?.page ?? effectiveFallbackPage ?? 1;
+  const activeScore =
+    verifyState.phase === "done" && verifyState.result.score !== null
+      ? verifyState.result.score
+      : initialEntailmentScore;
+  const minicheckMeta = activeScore !== null ? minicheckScoreBadgeMeta(activeScore) : null;
 
   return (
     <RD.Root open={open} onOpenChange={onOpenChange}>
@@ -271,7 +413,7 @@ export function CitationSpanDrawer({
                 {headingTitle}
               </RD.Title>
               <div className="mt-1 flex flex-wrap items-center gap-1.5 text-caption text-faint">
-                {docId && <span className="font-mono">{docId}</span>}
+                {effectiveDocId && <span className="font-mono">{effectiveDocId}</span>}
                 {activeSpanId && (
                   <>
                     <span aria-hidden>·</span>
@@ -290,6 +432,45 @@ export function CitationSpanDrawer({
               <X size={16} />
             </IconButton>
           </div>
+
+          {/* 本轮引用连续审阅导航条 */}
+          {hasCitationList && citations.length > 1 && (
+            <div
+              data-testid="citation-review-nav"
+              className="flex items-center justify-between gap-2 border-b border-border bg-bg px-4 py-2"
+            >
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={boundedCitationIdx <= 0}
+                data-testid="citation-item-prev"
+                onClick={() => selectCitationAt(boundedCitationIdx - 1)}
+                className="h-7 px-2 text-caption"
+              >
+                <ChevronLeft size={13} aria-hidden />
+                上一条引用
+              </Button>
+              <span
+                data-testid="citation-item-counter"
+                className="font-mono text-caption text-muted tabular-nums"
+              >
+                引用 {boundedCitationIdx + 1} / {citations.length}
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={boundedCitationIdx >= citations.length - 1}
+                data-testid="citation-item-next"
+                onClick={() => selectCitationAt(boundedCitationIdx + 1)}
+                className="h-7 px-2 text-caption"
+              >
+                下一条引用
+                <ChevronRight size={13} aria-hidden />
+              </Button>
+            </div>
+          )}
 
           {/* Body */}
           <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4">
@@ -320,11 +501,11 @@ export function CitationSpanDrawer({
                 >
                   {state.message}
                 </Alert>
-                {fallbackQuote && (
+                {effectiveFallbackQuote && (
                   <div className="rounded-xl border border-border bg-bg p-3.5">
                     <div className="mb-1.5 text-caption font-medium text-muted">报告内已记录的引用片段</div>
                     <blockquote className="border-l-2 border-accent pl-3 text-body leading-relaxed text-fg">
-                      “{fallbackQuote}”
+                      “{effectiveFallbackQuote}”
                     </blockquote>
                   </div>
                 )}
@@ -333,9 +514,17 @@ export function CitationSpanDrawer({
 
             {located && (
               <div className="space-y-4" data-testid="citation-span-content">
-                {/* 出版身份 / 背书状态 */}
+                {/* 出版身份 / 证据分级 / MiniCheck 核验状态 */}
                 <div className="rounded-xl border border-border bg-bg p-3">
                   <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge
+                      tone={effectiveGrade === "A" ? "success" : "neutral"}
+                      size="sm"
+                      data-testid="citation-grade-badge"
+                    >
+                      <MapPin size={11} aria-hidden />
+                      {effectiveGrade === "A" ? "A 级原文坐标锚定" : "B 级题录摘要"}
+                    </Badge>
                     {located.verifiedSource ? (
                       <Badge tone="success" size="sm" data-testid="citation-verified-badge">
                         <ShieldCheck size={11} aria-hidden />
@@ -353,6 +542,17 @@ export function CitationSpanDrawer({
                     <Badge tone="neutral" size="sm" className="font-mono tabular-nums">
                       片段 {located.spanIndex + 1} / {located.totalSpans}
                     </Badge>
+                    {minicheckMeta && (
+                      <Badge tone={minicheckMeta.tone} size="sm" data-testid="citation-minicheck-badge">
+                        <FileCheck2 size={11} aria-hidden />
+                        {minicheckMeta.label}
+                      </Badge>
+                    )}
+                    {verifyState.phase === "done" && verifyState.result.verdict === "unavailable" && (
+                      <Badge tone="neutral" size="sm" data-testid="citation-minicheck-badge">
+                        MiniCheck 未启用
+                      </Badge>
+                    )}
                   </div>
 
                   {located.verifiedSource && (
@@ -424,11 +624,61 @@ export function CitationSpanDrawer({
                   )}
                 </div>
 
-                {/* 页内归一化 SVG 坐标高亮定位预览 */}
-                {(located.bbox ?? fallbackBbox) && (
-                  <PageBboxPreview
-                    page={located.page ?? fallbackPage ?? 1}
-                    bbox={(located.bbox ?? fallbackBbox)!}
+                {/* 论断语境 + MiniCheck 一键蕴含核验传感器 */}
+                {effectiveClaimText && (
+                  <section
+                    aria-label="论断语义核验"
+                    data-testid="citation-claim-verify-panel"
+                    className="rounded-xl border border-border bg-bg p-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-caption font-medium text-faint">关联论断</div>
+                        <p className="mt-1 text-meta leading-relaxed text-fg">{effectiveClaimText}</p>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        disabled={!auth || verifyState.phase === "loading"}
+                        data-testid="citation-verify-claim-btn"
+                        onClick={() => void runClaimVerify()}
+                        className="shrink-0 text-caption"
+                      >
+                        <Sparkles size={12} aria-hidden />
+                        {verifyState.phase === "loading" ? "核验中…" : "核验此论断"}
+                      </Button>
+                    </div>
+                    {verifyState.phase === "done" && (
+                      <div
+                        data-testid="citation-minicheck-result"
+                        className="mt-2.5 rounded-lg border border-border bg-surface px-3 py-2 text-caption text-muted"
+                      >
+                        {verifyState.result.explanation}
+                      </div>
+                    )}
+                    {verifyState.phase === "error" && (
+                      <div
+                        data-testid="citation-minicheck-error"
+                        className="mt-2.5 text-caption text-danger"
+                      >
+                        {verifyState.message}
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {/* 真实 PDF 原文页 + 归一化 bbox 高亮联动（无 PDF 或失败时无缝降级 PageBboxPreview） */}
+                {(located.pdfAvailable || resolvedBbox) && effectiveDocId && (
+                  <PdfPageBboxPreview
+                    auth={auth}
+                    docId={effectiveDocId}
+                    page={resolvedPage}
+                    bbox={resolvedBbox}
+                    pdfAvailable={located.pdfAvailable}
+                    fallback={
+                      resolvedBbox ? <PageBboxPreview page={resolvedPage} bbox={resolvedBbox} /> : null
+                    }
                   />
                 )}
 
@@ -448,21 +698,48 @@ export function CitationSpanDrawer({
                   data-testid="citation-verbatim-quote"
                   className="oc-surface-card rounded-2xl border border-accent bg-accent-soft p-4 shadow-soft"
                 >
-                  <div className="mb-2 flex items-center justify-between gap-2">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-caption font-semibold text-accent">
                       <Quote size={13} aria-hidden />
                       原文权威逐字片段
                     </span>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => void copyQuote(located.quote)}
-                      className="h-7 px-2 text-caption"
-                    >
-                      {copied ? <Check size={12} className="oc-check-pop text-success" /> : <Copy size={12} />}
-                      {copied ? "已复制" : "复制原文"}
-                    </Button>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        data-testid="citation-copy-formatted"
+                        onClick={() =>
+                          void copyText(
+                            formatCanonicalCitation(located, effectiveFallbackTitle),
+                            "citation",
+                            "已复制规范引文（含页码与逐字摘录）",
+                          )
+                        }
+                        className="h-7 px-2 text-caption"
+                      >
+                        {copiedMode === "citation" ? (
+                          <Check size={12} className="oc-check-pop text-success" />
+                        ) : (
+                          <Copy size={12} />
+                        )}
+                        {copiedMode === "citation" ? "已复制引文" : "复制规范引文"}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => void copyText(located.quote, "quote", "已复制原文逐字引文")}
+                        className="h-7 px-2 text-caption"
+                      >
+                        {copiedMode === "quote" ? (
+                          <Check size={12} className="oc-check-pop text-success" />
+                        ) : (
+                          <Copy size={12} />
+                        )}
+                        {copiedMode === "quote" ? "已复制" : "复制原文"}
+                      </Button>
+                    </div>
                   </div>
                   <blockquote className="whitespace-pre-wrap border-l-2 border-accent pl-3 text-body leading-relaxed text-fg">
                     {located.quote}

@@ -105,6 +105,11 @@ async function main(): Promise<void> {
   out(await callResearch(TOOL, planned.plan.endpoint, planned.plan.body));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+const isMainModule =
+  typeof require !== "undefined" && typeof module !== "undefined"
+    ? require.main === module
+    : Boolean(process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href);
+
+if (isMainModule) {
   main().catch((e) => fail(TOOL, e instanceof Error ? e.message : String(e)));
 }

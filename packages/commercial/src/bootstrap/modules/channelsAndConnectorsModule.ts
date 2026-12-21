@@ -3,8 +3,10 @@
  * members, preview bridge, Codex/WeChat turns, Auto-Dream optimizer, QQ/WeChat
  * channels, UserChatBridge WS, and voice transcribe handler.
  */
+import { directEgressDispatcher } from "../../account-pool/egressDispatcher.js";
 import { createPgIdentityRepo } from "../../auth/containerIdentity.js";
 import { getPool } from "../../db/index.js";
+import { fetchPlatformFlash } from "../../http/proxy/shared.js";
 import { makeQqProactiveReceiver } from "../../qqbot/receiver.js";
 import { personalChatApps } from "../personalChatApps.js";
 import { peekModelCatalogCache } from "../../billing/modelCatalogRuntime.js";
@@ -71,6 +73,15 @@ export function createChannelsAndConnectorsModule(args: {
         studio: mediaAndGoal.studioHttp,
         goalStateService: mediaAndGoal.goalStateService,
         pendingDecisionsService: pendingDecisionsRuntime.service,
+        researchLibraryRouteDeps: {
+          verifyClaimDeps: {
+            minicheckDeps: {
+              platformFlashApiKey: cfg.OPENCODE_GO_API_KEY,
+              platformFlashFetch: fetchPlatformFlash,
+              makeDispatcher: directEgressDispatcher,
+            },
+          },
+        },
         containerPreviewTickets: previewTickets.containerPreviewTickets,
         containerPreviewAvailable: () => ctx.containerPreviewBridge !== undefined,
         liveBrowserTickets: previewTickets.liveBrowserTickets,

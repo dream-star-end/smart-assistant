@@ -390,6 +390,43 @@ export const ClaimVerdict = Type.Object({
 })
 export type ClaimVerdict = Static<typeof ClaimVerdict>
 
+/** 单条论断 MiniCheck 交互式核验分级。 */
+export const ClaimEntailmentVerdict = Type.Union([
+  Type.Literal('supported'),
+  Type.Literal('weak'),
+  Type.Literal('unsupported'),
+  Type.Literal('unavailable'),
+])
+export type ClaimEntailmentVerdict = Static<typeof ClaimEntailmentVerdict>
+
+/** POST /api/me/research/verify-claim 请求体。 */
+export const VerifyClaimRequest = Type.Object({
+  claim: Type.String(),
+  docId: Type.Optional(Type.String()),
+  spanId: Type.Optional(Type.String()),
+  quotes: Type.Optional(Type.Array(Type.String())),
+})
+export type VerifyClaimRequest = Static<typeof VerifyClaimRequest>
+
+/** POST /api/me/research/verify-claim 响应体。 */
+export const VerifyClaimResponse = Type.Object({
+  verdict: ClaimEntailmentVerdict,
+  score: Type.Union([Type.Number(), Type.Null()]),
+  threshold: Type.Number(),
+  explanation: Type.String(),
+  evidenceGrade: EvidenceGrade,
+  backend: Type.Union([
+    Type.Literal('http'),
+    Type.Literal('llm'),
+    Type.Literal('off'),
+  ]),
+  docId: Type.Optional(Type.String()),
+  spanId: Type.Optional(Type.String()),
+  page: Type.Optional(Type.Integer({ minimum: 1 })),
+  retracted: Type.Optional(Type.Union([Type.Boolean(), Type.Null()])),
+})
+export type VerifyClaimResponse = Static<typeof VerifyClaimResponse>
+
 /** 正文论断。claim 文本由 LLM 自由产出,但 support 必须指向真实 QuoteHandle。 */
 export const Claim = Type.Object({
   id: Type.String(),

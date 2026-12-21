@@ -64,12 +64,14 @@ import {
   runProvisionAdmissionTx1,
 } from "./v3supervisor/provisionContainerSaga.js";
 import {
+  V5_QMD_MODEL_CONTAINER_MOUNT,
   assembleProvisionContainerBinds,
   bindCodexAccountAndResolveMount,
   ensureProvisionVolumes,
   ensureSshUserRunDir,
   removeV3Volume,
   resolveCcbBaselineMountsWithFs,
+  resolveOptionalQmdModelHostDir,
   resolveProvisionBaselineMounts,
   resolveV5CursorAuthMountWithFs,
   resolveV5RuntimeTupleMountsAndLabels,
@@ -539,6 +541,13 @@ async function resolveAndApplyRuntimeTupleForProvision(
   return tupleState;
 }
 
+function resolveOptionalQmdMountAndEnv(useRemote: boolean, procEnv: NodeJS.ProcessEnv, env: string[]): string | null {
+  if (useRemote) return null;
+  const hostDir = resolveOptionalQmdModelHostDir(HOST_SYNC_FS, procEnv.OPENCLAUDE_QMD_MODEL_DIR);
+  if (hostDir) env.push(`OPENCLAUDE_QMD_MODEL_DIR=${V5_QMD_MODEL_CONTAINER_MOUNT}`);
+  return hostDir;
+}
+
 export async function provisionV3Container(
   deps: V3SupervisorDeps,
   uid: number,
@@ -656,6 +665,7 @@ export async function provisionV3Container(
       sshUserRunDir,
       baselineMounts,
       platformBinds: tupleState.platformBinds,
+      qmdModelHostDir: resolveOptionalQmdMountAndEnv(useRemote, procEnv, env),
       syntheticEvalOverlay,
       syntheticEvalOverlayRuntime: deps.syntheticEvalOverlay,
       runtimeLabels: tupleState.runtimeLabels,

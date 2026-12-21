@@ -87,7 +87,7 @@ export function createDualTemporalMemoryStore(
 ): DualTemporalMemoryStore {
   ensureFactSchema(db)
   const supersede = db.prepare(`
-    UPDATE ocp_memory_facts SET validTo = @validFrom, supersededBy = @factId
+    UPDATE ocp_memory_facts SET validTo = max(validFrom, @validFrom), supersededBy = @factId
     WHERE namespace = @namespace AND entityKey = @entityKey AND predicate = @predicate
       AND validTo IS NULL AND supersededBy IS NULL AND retractedAt IS NULL
   `)

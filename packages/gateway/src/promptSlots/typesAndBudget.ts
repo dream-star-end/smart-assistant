@@ -7,6 +7,7 @@ import {
   type ProjectAsset,
 } from '@openclaude/storage'
 import type { request as undiciRequest } from 'undici'
+import { matchTopic } from '../assistant/contextPolicy.js'
 import type { DelegateModelSectionInput } from '../delegateModelCatalogPrompt.js'
 import {
   type EngineCapabilities,
@@ -145,6 +146,10 @@ export interface PromptSlotContext {
   > | null
   /** OCV5-840: Optional override for global assembled UTF-8 byte budget (default PROMPT_TOTAL_MAX_BYTES). */
   maxTotalBytes?: number
+  /** Optional current task/topic hint used to relevance-rank budgeted memory index lines. */
+  taskQueryHint?: string
+  /** Test seam: override OCP-07 world-state/dual-temporal SQLite DB path for read-only projection. */
+  ocp07DbPath?: string
 }
 
 export interface PromptSlot {
@@ -160,6 +165,11 @@ export const MEMORY_INDEX_INJECT_MAX_CHARS = MEMORY_INDEX_MAX_BYTES
 export const MEMORY_INDEX_INJECT_MAX_LINES = 150
 export const PROJECT_MEMORY_MAX_BYTES = 8 * 1024
 export const PROJECT_MEMORY_MAX_LINES = PROJECT_MEMORY_INDEX_MAX_LINES
+/** Tighter memory index budgets for swarm workers & project-bound sessions (expand on demand). */
+export const SWARM_MEMORY_INDEX_MAX_BYTES = 2 * 1024
+export const SWARM_PROJECT_MEMORY_MAX_BYTES = 2 * 1024
+export const PROJECT_SESSION_CORE_MEMORY_MAX_BYTES = 4 * 1024
+export const PROJECT_WORLD_STATE_MAX_BYTES = 1_500
 export const SKILLS_DESCRIPTION_MAX_CHARS = 160
 export const SKILLS_SLOT_MAX_BYTES = 3_600
 export const PROMPT_TOTAL_MAX_BYTES = 44_000
@@ -342,6 +352,49 @@ export function trimIndexToUtf8Bytes(
   }
   if (kept.length === 0) return utf8Head(index, maxBytes)
   return `${kept.join('\n')}${suffix}`
+}
+
+/**
+ * Unified budgeted memory index selector:
+ * - Optionally ranks lines by deterministic local relevance (`matchTopic`) against
+ *   the current task/project context while preserving relative order on ties.
+ * - Strictly enforces `maxBytes` UTF-8 budget with an explicit on-demand search hint.
+ */
+export function rankAndTrimMemoryIndex(input: {
+  index: string
+  maxBytes: number
+  searchCmd: string
+  relevanceQuery?: string
+}): string {
+  const query = input.relevanceQuery?.trim()
+  if (!query) {
+    return trimIndexToUtf8Bytes(input.index, input.maxBytes, input.searchCmd)
+  }
+  const scorer = matchTopic(query)
+  const rawLines = input.index
+    .split('\n')
+    .filter((line) => line.trim() !== '' && !line.startsWith('> 索引已截断') && !line.startsWith('…（索引已截断'))
+  if (rawLines.length <= 1) {
+    return trimIndexToUtf8Bytes(input.index, input.maxBytes, input.searchCmd)
+  }
+  const scored = rawLines.map((line, idx) => ({ line, idx, score: scorer(line) }))
+  const hasMatch = scored.some((item) => item.score > 0)
+  if (!hasMatch) {
+    return trimIndexToUtf8Bytes(input.index, input.maxBytes, input.searchCmd)
+  }
+  scored.sort((a, b) => b.score - a.score || a.idx - b.idx)
+  return trimIndexToUtf8Bytes(
+    scored.map((item) => item.line).join('\n'),
+    input.maxBytes,
+    input.searchCmd,
+  )
+}
+
+/** True for remote/local swarm worker sessions (`agent:<id>:swarm:...`). */
+export function isSwarmWorkerSessionKey(sessionKey: string | undefined): boolean {
+  if (!sessionKey) return false
+  const parts = sessionKey.split(':')
+  return parts[0] === 'agent' && parts[2] === 'swarm'
 }
 
 /** Bounded head+tail clip for SOUL persona when exceeding SOUL_INJECT_MAX_BYTES. */

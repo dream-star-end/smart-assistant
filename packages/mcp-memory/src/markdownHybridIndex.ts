@@ -13,16 +13,33 @@
  *     degradation when no local ONNX model directory is present.
  */
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, statSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { mkdirSync, statSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import Database from 'better-sqlite3'
 import * as sqliteVec from 'sqlite-vec'
 import { createLimitRegistry } from '@openclaude/kernel'
 import { paths, reciprocalRankFusion, tokenizeCoreMemory } from '@openclaude/storage'
+import {
+  CORE_MEMORY_MODEL_DIR_ENV,
+  type LocalQmdModelProbe,
+  QMD_MODEL_DIR_ENV,
+  type QmdSemanticBackend,
+  hasLocalOnnxModelFiles,
+  inspectLocalOnnxModelDir,
+  resolveLocalQmdModelDir,
+  resolveLocalQmdModelProbe,
+} from './qmdModelProbe.js'
 
-export const QMD_MODEL_DIR_ENV = 'OPENCLAUDE_QMD_MODEL_DIR'
-export const CORE_MEMORY_MODEL_DIR_ENV = 'OPENCLAUDE_CORE_MEMORY_MODEL_DIR'
+export {
+  CORE_MEMORY_MODEL_DIR_ENV,
+  QMD_MODEL_DIR_ENV,
+  hasLocalOnnxModelFiles,
+  inspectLocalOnnxModelDir,
+  resolveLocalQmdModelDir,
+  resolveLocalQmdModelProbe,
+  type LocalQmdModelProbe,
+  type QmdSemanticBackend,
+}
 export const DEFAULT_QMD_EMBEDDING_DIMENSIONS = 384
 export const DEFAULT_MARKDOWN_INDEX_FILENAME = 'markdown-memory-index.db'
 
@@ -91,13 +108,6 @@ const CJK_RUN_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Scri
 const WORD_TOKEN_RE = /[\p{L}\p{N}_]+/gu
 const ATX_HEADING_RE = /^(#{1,6})\s+(.+?)\s*#*\s*$/
 const FENCE_RE = /^(\s*)(`{3,}|~{3,})/
-const LOCAL_ONNX_CANDIDATE_FILES = [
-  'onnx/model_quantized.onnx',
-  'model_quantized.onnx',
-  'onnx/model_int8.onnx',
-  'onnx/model.onnx',
-  'model.onnx',
-] as const
 
 export interface MarkdownSourceDocument {
   path: string
@@ -151,6 +161,9 @@ export interface MarkdownSyncStats {
   embeddedChunks: number
   vectorEnabled: boolean
   modelId: string | null
+  semanticBackend: QmdSemanticBackend
+  resolvedModelDir: string | null
+  fallbackReason: string | null
 }
 
 export interface MarkdownSearchHit {
@@ -176,6 +189,9 @@ export interface MarkdownSearchResult {
   vecCount: number
   vectorEnabled: boolean
   modelId: string | null
+  semanticBackend: QmdSemanticBackend
+  resolvedModelDir: string | null
+  fallbackReason: string | null
 }
 
 export interface MarkdownSearchOptions {
@@ -472,66 +488,10 @@ interface FeatureExtractionTensor {
   tolist(): number[][]
 }
 
-interface FeatureExtractionPipeline {
-  (
-    texts: string[],
-    options: { pooling: 'mean'; normalize: true; truncation: true },
-  ): Promise<FeatureExtractionTensor>
-}
-
-export function hasLocalOnnxModelFiles(dir: string): boolean {
-  if (!dir) return false
-  try {
-    if (!statSync(dir).isDirectory()) return false
-  } catch {
-    return false
-  }
-  if (!existsSync(join(dir, 'config.json'))) return false
-  return LOCAL_ONNX_CANDIDATE_FILES.some((rel) => existsSync(join(dir, rel)))
-}
-
-function defaultLocalModelCandidates(): string[] {
-  const candidates: string[] = []
-  try {
-    const here = dirname(fileURLToPath(import.meta.url))
-    candidates.push(resolve(here, '../../../.models/core-memory/multilingual-e5-small'))
-  } catch {
-    // Ignore when bundled into CJS where import.meta.url may be empty.
-  }
-  candidates.push('/opt/openclaude/.models/core-memory/multilingual-e5-small')
-  candidates.push(join(paths.home, '.models', 'core-memory', 'multilingual-e5-small'))
-  return [...new Set(candidates)]
-}
-
-/**
- * Resolve a local read-only ONNX `multilingual-e5-small` model directory.
- * Never triggers any network call. Returns `null` if disabled or not present on disk.
- */
-export function resolveLocalQmdModelDir(
-  options?: { modelDir?: string | null; disableLocalModel?: boolean },
-  env: NodeJS.ProcessEnv = process.env,
-): string | null {
-  if (options?.disableLocalModel || options?.modelDir === null) return null
-
-  if (typeof options?.modelDir === 'string') {
-    const explicit = options.modelDir.trim()
-    return explicit && hasLocalOnnxModelFiles(explicit) ? explicit : null
-  }
-
-  const qmdOverride = env.OPENCLAUDE_QMD_MODEL_DIR?.trim()
-  const coreOverride = env.OPENCLAUDE_CORE_MEMORY_MODEL_DIR?.trim()
-  if (qmdOverride !== undefined || coreOverride !== undefined) {
-    for (const candidate of [qmdOverride, coreOverride]) {
-      if (candidate && hasLocalOnnxModelFiles(candidate)) return candidate
-    }
-    return null
-  }
-
-  for (const candidate of defaultLocalModelCandidates()) {
-    if (hasLocalOnnxModelFiles(candidate)) return candidate
-  }
-  return null
-}
+type FeatureExtractionPipeline = (
+  texts: string[],
+  options: { pooling: 'mean'; normalize: true; truncation: true },
+) => Promise<FeatureExtractionTensor>
 
 function normalizeUnitVector(raw: ArrayLike<number>, expectedDims: number): Float32Array | null {
   if (raw.length !== expectedDims) return null
@@ -741,6 +701,31 @@ export class MarkdownHybridIndex {
     return this.vecExtensionLoaded && this.vecTableDims > 0
   }
 
+  getDiagnostics(): LocalQmdModelProbe & { vecExtensionLoaded: boolean } {
+    if (this.options.embedder) {
+      return {
+        semanticBackend: this.vecExtensionLoaded ? 'local-onnx' : 'fts-only',
+        modelDir: null,
+        fallbackReason: this.vecExtensionLoaded ? null : 'sqlite_vec_unavailable',
+        checkedDirs: [],
+        vecExtensionLoaded: this.vecExtensionLoaded,
+      }
+    }
+    const probe = resolveLocalQmdModelProbe(
+      { modelDir: this.options.modelDir, disableLocalModel: this.options.disableLocalModel },
+      this.options.env,
+    )
+    if (!this.vecExtensionLoaded) {
+      return {
+        ...probe,
+        semanticBackend: 'fts-only',
+        fallbackReason: 'sqlite_vec_unavailable',
+        vecExtensionLoaded: false,
+      }
+    }
+    return { ...probe, vecExtensionLoaded: true }
+  }
+
   private initBaseSchema(): void {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS md_meta (
@@ -861,16 +846,76 @@ export class MarkdownHybridIndex {
     return true
   }
 
-  private async resolveEmbedder(enableVectors: boolean): Promise<MarkdownHybridEmbedder | null> {
-    if (!enableVectors || !this.vecExtensionLoaded) return null
-    if (this.options.embedder !== undefined) return this.options.embedder
-    return loadLocalOnnxEmbedder(
+  private async resolveEmbedderWithDiagnostics(enableVectors: boolean): Promise<{
+    embedder: MarkdownHybridEmbedder | null
+    semanticBackend: QmdSemanticBackend
+    resolvedModelDir: string | null
+    fallbackReason: string | null
+  }> {
+    if (!enableVectors) {
+      return {
+        embedder: null,
+        semanticBackend: 'fts-only',
+        resolvedModelDir: null,
+        fallbackReason: 'vectors_disabled',
+      }
+    }
+    if (!this.vecExtensionLoaded) {
+      return {
+        embedder: null,
+        semanticBackend: 'fts-only',
+        resolvedModelDir: null,
+        fallbackReason: 'sqlite_vec_unavailable',
+      }
+    }
+    if (this.options.embedder !== undefined) {
+      return this.options.embedder
+        ? {
+            embedder: this.options.embedder,
+            semanticBackend: 'local-onnx',
+            resolvedModelDir: null,
+            fallbackReason: null,
+          }
+        : {
+            embedder: null,
+            semanticBackend: 'fts-only',
+            resolvedModelDir: null,
+            fallbackReason: 'embedder_disabled',
+          }
+    }
+    const probe = resolveLocalQmdModelProbe(
       {
         modelDir: this.options.modelDir,
         disableLocalModel: this.options.disableLocalModel,
       },
       this.options.env,
     )
+    if (!probe.modelDir) {
+      return {
+        embedder: null,
+        semanticBackend: 'fts-only',
+        resolvedModelDir: null,
+        fallbackReason: probe.fallbackReason,
+      }
+    }
+    const embedder = await loadLocalOnnxEmbedder(
+      { modelDir: probe.modelDir },
+      this.options.env,
+    )
+    if (!embedder) {
+      return {
+        embedder: null,
+        semanticBackend: 'fts-only',
+        resolvedModelDir: probe.modelDir,
+        fallbackReason: 'onnx_runtime_load_failed',
+      }
+    }
+    return {
+      embedder,
+      semanticBackend: 'local-onnx',
+      resolvedModelDir: probe.modelDir,
+      fallbackReason: null,
+    }
   }
 
   private readMtimeMs(doc: MarkdownSourceDocument): number {
@@ -919,11 +964,16 @@ export class MarkdownHybridIndex {
     opts?: { enableVectors?: boolean },
   ): Promise<MarkdownSyncStats> {
     const enableVectors = opts?.enableVectors ?? true
-    const embedder = await this.resolveEmbedder(enableVectors)
+    const resolved = await this.resolveEmbedderWithDiagnostics(enableVectors)
+    const embedder = resolved.embedder
     const vectorEnabled = Boolean(
       embedder && this.ensureVecTable(embedder.dimensions, embedder.modelId),
     )
     const activeEmbedder = vectorEnabled ? embedder : null
+    const semanticBackend: QmdSemanticBackend = activeEmbedder ? resolved.semanticBackend : 'fts-only'
+    const fallbackReason = activeEmbedder
+      ? null
+      : (resolved.fallbackReason ?? 'vec_table_init_failed')
 
     const existingRows = this.db
       .prepare('SELECT path, label, mtime_ms, size, content_sha256 FROM md_files WHERE scope = ?')
@@ -1117,6 +1167,9 @@ export class MarkdownHybridIndex {
       embeddedChunks,
       vectorEnabled,
       modelId: activeEmbedder?.modelId ?? null,
+      semanticBackend,
+      resolvedModelDir: resolved.resolvedModelDir,
+      fallbackReason,
     }
   }
 
@@ -1225,11 +1278,16 @@ export class MarkdownHybridIndex {
   ): Promise<MarkdownSearchResult> {
     const trimmed = query.trim()
     const enableVectors = opts.enableVectors ?? true
-    const embedder = await this.resolveEmbedder(enableVectors)
+    const resolved = await this.resolveEmbedderWithDiagnostics(enableVectors)
+    const embedder = resolved.embedder
     const vectorEnabled = Boolean(
       embedder && this.ensureVecTable(embedder.dimensions, embedder.modelId),
     )
     const activeEmbedder = vectorEnabled ? embedder : null
+    const semanticBackend: QmdSemanticBackend = activeEmbedder ? resolved.semanticBackend : 'fts-only'
+    const fallbackReason = activeEmbedder
+      ? null
+      : (resolved.fallbackReason ?? 'vec_table_init_failed')
 
     if (!trimmed) {
       return {
@@ -1239,6 +1297,9 @@ export class MarkdownHybridIndex {
         vecCount: 0,
         vectorEnabled,
         modelId: activeEmbedder?.modelId ?? null,
+        semanticBackend,
+        resolvedModelDir: resolved.resolvedModelDir,
+        fallbackReason,
       }
     }
 
@@ -1314,6 +1375,9 @@ export class MarkdownHybridIndex {
       vecCount: vecRows.length,
       vectorEnabled,
       modelId: activeEmbedder?.modelId ?? null,
+      semanticBackend,
+      resolvedModelDir: resolved.resolvedModelDir,
+      fallbackReason,
     }
   }
 

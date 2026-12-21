@@ -128,6 +128,20 @@ export function buildChatRoutes(deps: CommercialHttpDeps, core: ChatAccountCoreH
         }),
     },
     {
+      method: 'POST',
+      path: '/api/me/research/verify-claim',
+      handler: (req, res, _ctx, d) =>
+        dispatchResearchLibraryRoute(req, res, {
+          jwtSecret: d.jwtSecret,
+          authenticate: (r) =>
+            authenticateActiveCommercialUser(r, d.jwtSecret, {
+              pool: d.v3Supervisor?.pool,
+              verifyActiveAccount: d.verifyActiveAccount,
+            }),
+          ...d.researchLibraryRouteDeps,
+        }),
+    },
+    {
       method: 'GET',
       pathPrefix: '/api/me/research/library/',
       handler: (req, res, _ctx, d) =>

@@ -123,6 +123,11 @@ export async function checkManifest(
       text: span.text.slice(relStart, relEnd),
       score: typeof q.score === "number" ? q.score : undefined,
       evidenceGrade: resolveEvidenceGrade({ docId: q.docId, spanId: q.spanId }),
+      ...(typeof span.page === "number" && Number.isInteger(span.page) && span.page >= 1
+        ? { page: span.page }
+        : {}),
+      ...(span.bbox ? { bbox: [...span.bbox] as typeof span.bbox } : {}),
+      ...(span.sectionPath.length > 0 ? { sectionPath: [...span.sectionPath] } : {}),
     };
     canonicalQuotes.push(cq);
     validQuoteIds.add(cq.id);

@@ -8,6 +8,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { describe, it } from "node:test";
 import type { EvidenceManifest, NormalizedDocument, SourceRecord } from "@openclaude/protocol/research";
+import type { ResearchConfigPublic } from "../admin/researchConfig.js";
 import { signAccess } from "../auth/jwt.js";
 import { HttpError } from "../http/util.js";
 import {
@@ -51,6 +52,7 @@ function makeRes(): {
   res: ServerResponse;
   statusCode: () => number;
   bodyText: () => string;
+  bodyBuf: () => Buffer;
   bodyJson: () => unknown;
   headers: Record<string, string>;
 } {
@@ -67,6 +69,13 @@ function makeRes(): {
     setHeader(k: string, v: string | number) {
       headers[k.toLowerCase()] = String(v);
     },
+    writeHead(status: number, hdrs?: Record<string, string | number>) {
+      code = status;
+      if (hdrs) {
+        for (const [k, v] of Object.entries(hdrs)) headers[k.toLowerCase()] = String(v);
+      }
+      return this;
+    },
     end(chunk?: string | Buffer) {
       if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     },
@@ -75,6 +84,7 @@ function makeRes(): {
     res,
     statusCode: () => code,
     bodyText: () => Buffer.concat(chunks).toString("utf8"),
+    bodyBuf: () => Buffer.concat(chunks),
     bodyJson: () => JSON.parse(Buffer.concat(chunks).toString("utf8")),
     headers,
   };
@@ -479,5 +489,307 @@ describe("HTTP routes (B5 exact URL contract): POST /api/me/research/library/imp
         ),
       (err: unknown) => err instanceof HttpError && err.status === 404,
     );
+  });
+});
+
+describe("PDF preview endpoint, pdfAvailable sensor, checkManifest bbox passthrough & POST /api/me/research/verify-claim", () => {
+  it("GET /api/me/research/library/:docId/pdf enforces auth, tenant isolation & %PDF- magic, and spanLocator marks pdfAvailable", async () => {
+    const { token: userToken } = await signAccess({ sub: "100", role: "user" }, TEST_JWT_SECRET);
+    const { token: otherToken } = await signAccess({ sub: "200", role: "user" }, TEST_JWT_SECRET);
+
+    const pdfBytes = Buffer.from("%PDF-1.4\n1 0 obj <<>> endobj\n%%EOF\n", "utf8");
+    const doc = mintDocument({
+      text: "The Transformer relies entirely on self-attention.",
+      title: "Attention Paper",
+      sourceBlobId: "blob-pdf-1",
+      layoutBlocks: [
+        {
+          text: "The Transformer relies entirely on self-attention.",
+          page: 3,
+          bbox: [0.1, 0.2, 0.9, 0.35],
+          sectionPath: ["1", "Introduction"],
+        },
+      ],
+    });
+    const nonPdfDoc = mintDocument({
+      text: "Plain text note.",
+      title: "Note",
+      sourceBlobId: "blob-txt-1",
+    });
+
+    const getDocument = async (uid: bigint | number | string, docId: string) => {
+      if (String(uid) !== "100") return null;
+      if (docId === doc.docId) return doc;
+      if (docId === nonPdfDoc.docId) return nonPdfDoc;
+      return null;
+    };
+    const getBlob = async (uid: bigint | number | string, blobId: string) => {
+      if (String(uid) !== "100") return null;
+      if (blobId === "blob-pdf-1") return { storagePath: "/mem/a.pdf", mime: "application/pdf" };
+      if (blobId === "blob-txt-1") return { storagePath: "/mem/b.txt", mime: "text/plain" };
+      return null;
+    };
+    const readBlobBytes = async (p: string) =>
+      p === "/mem/a.pdf" ? pdfBytes : Buffer.from("not a pdf", "utf8");
+
+    // spanLocator marks pdfAvailable=true for PDF doc and undefined for plain text
+    const locatedPdf = await getResearchSpanForUser("100", doc.docId, doc.spans[0]!.spanId, {}, { getDocument, getBlob });
+    assert.equal(locatedPdf?.pdfAvailable, true);
+    assert.equal(locatedPdf?.page, 3);
+    assert.deepEqual(locatedPdf?.bbox, [0.1, 0.2, 0.9, 0.35]);
+
+    const locatedTxt = await getResearchSpanForUser("100", nonPdfDoc.docId, nonPdfDoc.spans[0]!.spanId, {}, { getDocument, getBlob });
+    assert.equal(locatedTxt?.pdfAvailable, undefined);
+
+    // 401 unauthenticated
+    await assert.rejects(
+      () =>
+        dispatchResearchLibraryRoute(
+          makeReq({ method: "GET", url: `/api/me/research/library/${encodeURIComponent(doc.docId)}/pdf` }),
+          makeRes().res,
+          { jwtSecret: TEST_JWT_SECRET, pdfDeps: { getDocument, getBlob, readBlobBytes } },
+        ),
+      (err: unknown) => err instanceof HttpError && err.status === 401,
+    );
+
+    // 200 valid PDF
+    const okRes = makeRes();
+    await dispatchResearchLibraryRoute(
+      makeReq({
+        method: "GET",
+        url: `/api/me/research/library/${encodeURIComponent(doc.docId)}/pdf`,
+        token: userToken,
+      }),
+      okRes.res,
+      { jwtSecret: TEST_JWT_SECRET, pdfDeps: { getDocument, getBlob, readBlobBytes } },
+    );
+    assert.equal(okRes.statusCode(), 200);
+    assert.equal(okRes.headers["content-type"], "application/pdf");
+    assert.equal(okRes.headers["x-content-type-options"], "nosniff");
+    assert.deepEqual(okRes.bodyBuf(), pdfBytes);
+
+    // 404 cross-tenant isolation
+    await assert.rejects(
+      () =>
+        dispatchResearchLibraryRoute(
+          makeReq({
+            method: "GET",
+            url: `/api/me/research/library/${encodeURIComponent(doc.docId)}/pdf`,
+            token: otherToken,
+          }),
+          makeRes().res,
+          { jwtSecret: TEST_JWT_SECRET, pdfDeps: { getDocument, getBlob, readBlobBytes } },
+        ),
+      (err: unknown) => err instanceof HttpError && err.status === 404,
+    );
+
+    // 404 non-PDF magic bytes rejected
+    await assert.rejects(
+      () =>
+        dispatchResearchLibraryRoute(
+          makeReq({
+            method: "GET",
+            url: `/api/me/research/library/${encodeURIComponent(nonPdfDoc.docId)}/pdf`,
+            token: userToken,
+          }),
+          makeRes().res,
+          { jwtSecret: TEST_JWT_SECRET, pdfDeps: { getDocument, getBlob, readBlobBytes } },
+        ),
+      (err: unknown) => err instanceof HttpError && err.status === 404,
+    );
+
+    // checkManifest preserves authoritative page/bbox/sectionPath on canonical quotes
+    const checked = await checkManifest(
+      {
+        sources: [],
+        quotes: [
+          {
+            id: "q1",
+            sourceId: "fake",
+            docId: doc.docId,
+            spanId: doc.spans[0]!.spanId,
+            charStart: doc.spans[0]!.charStart,
+            charEnd: doc.spans[0]!.charEnd,
+            text: "tampered",
+          },
+        ],
+        claims: [{ id: "c1", text: "Transformer uses self-attention.", supports: [{ quoteId: "q1" }], status: "unchecked" }],
+        coverage: { verifiedClaims: 0, totalClaims: 1 },
+        gates: {
+          quoteFirst: { passed: false, checked: 0, failed: 0 },
+          claimBound: { passed: false, checked: 0, failed: 0 },
+          identifier: { passed: false, checked: 0, failed: 0 },
+          retraction: { passed: false, checked: 0, failed: 0 },
+        },
+      },
+      {
+        getDocument: async (id) => (id === doc.docId ? doc : null),
+        verifyIdentifier: async () => ({ identifier: "", resolved: false, retracted: null }),
+      },
+    );
+    assert.equal(checked.manifest.quotes[0]?.page, 3);
+    assert.deepEqual(checked.manifest.quotes[0]?.bbox, [0.1, 0.2, 0.9, 0.35]);
+    assert.deepEqual(checked.manifest.quotes[0]?.sectionPath, ["1", "Introduction"]);
+  });
+
+  it("POST /api/me/research/verify-claim verifies authoritative span (A-grade), quotes (B-grade), off backend & cross-tenant 404", async () => {
+    const { token: userToken } = await signAccess({ sub: "100", role: "user" }, TEST_JWT_SECRET);
+    const { token: otherToken } = await signAccess({ sub: "200", role: "user" }, TEST_JWT_SECRET);
+
+    const doc = mintDocument({
+      text: "Our ablation achieved 94.2% F1 on SQuAD 2.0.",
+      title: "Ablation Study",
+      layoutBlocks: [{ text: "Our ablation achieved 94.2% F1 on SQuAD 2.0.", page: 4, bbox: [0.1, 0.4, 0.8, 0.5] }],
+    });
+    const getDocument = async (uid: bigint | number | string, docId: string) =>
+      String(uid) === "100" && docId === doc.docId ? doc : null;
+
+    // 401 unauthenticated
+    await assert.rejects(
+      () =>
+        dispatchResearchLibraryRoute(
+          makeReq({ method: "POST", url: "/api/me/research/verify-claim", body: { claim: "x", quotes: ["y"] } }),
+          makeRes().res,
+          { jwtSecret: TEST_JWT_SECRET },
+        ),
+      (err: unknown) => err instanceof HttpError && err.status === 401,
+    );
+
+    // 400 invalid: docId without spanId
+    await assert.rejects(
+      () =>
+        dispatchResearchLibraryRoute(
+          makeReq({
+            method: "POST",
+            url: "/api/me/research/verify-claim",
+            token: userToken,
+            body: { claim: "94.2% F1", docId: doc.docId },
+          }),
+          makeRes().res,
+          { jwtSecret: TEST_JWT_SECRET, verifyClaimDeps: { getDocument } },
+        ),
+      (err: unknown) => err instanceof HttpError && err.status === 400,
+    );
+
+    // 404 cross-tenant docId
+    await assert.rejects(
+      () =>
+        dispatchResearchLibraryRoute(
+          makeReq({
+            method: "POST",
+            url: "/api/me/research/verify-claim",
+            token: otherToken,
+            body: { claim: "94.2% F1", docId: doc.docId, spanId: doc.spans[0]!.spanId },
+          }),
+          makeRes().res,
+          {
+            jwtSecret: TEST_JWT_SECRET,
+            verifyClaimDeps: {
+              getDocument,
+              readConfig: async () => ENABLED_CFG,
+              entailDetailed: async () => ({ score: 0.95, reason: "数字一致" }),
+            },
+          },
+        ),
+      (err: unknown) => err instanceof HttpError && err.status === 404,
+    );
+
+    const makeMcCfg = (minicheck: ResearchConfigPublic["config"]["minicheck"]): ResearchConfigPublic => ({
+      enabled: true,
+      config: {
+        litSources: { ncpssdEnabled: false, s2Enabled: false, pubmedEnabled: true },
+        ingest: { engine: "local" },
+        litrag: { embedBackend: "local", vectorBackend: "inproc" },
+        cite: { retraction: "crossref", strictDomains: [] },
+        minicheck,
+        limits: {},
+        fetch: { enabled: false },
+      },
+    });
+
+    // 200 supported (A-grade authoritative span)
+    const supportedRes = makeRes();
+    let seenQuotes: string[] = [];
+    await dispatchResearchLibraryRoute(
+      makeReq({
+        method: "POST",
+        url: "/api/me/research/verify-claim",
+        token: userToken,
+        body: { claim: "该消融实验在 SQuAD 2.0 达到 94.2% F1。", docId: doc.docId, spanId: doc.spans[0]!.spanId },
+      }),
+      supportedRes.res,
+      {
+        jwtSecret: TEST_JWT_SECRET,
+        verifyClaimDeps: {
+          getDocument,
+          readConfig: async () => makeMcCfg({ backend: "llm", threshold: 0.5 }),
+          entailDetailed: async (_claim, quotes) => {
+            seenQuotes = quotes;
+            return { score: 0.92, reason: "原文明确给出 94.2% F1" };
+          },
+        },
+      },
+    );
+    assert.equal(supportedRes.statusCode(), 200);
+    assert.deepEqual(seenQuotes, ["Our ablation achieved 94.2% F1 on SQuAD 2.0."]);
+    const supportedBody = supportedRes.bodyJson() as {
+      verdict: string;
+      score: number;
+      evidenceGrade: string;
+      explanation: string;
+      page: number;
+    };
+    assert.equal(supportedBody.verdict, "supported");
+    assert.equal(supportedBody.score, 0.92);
+    assert.equal(supportedBody.evidenceGrade, "A");
+    assert.equal(supportedBody.page, 4);
+    assert.ok(supportedBody.explanation.includes("94.2% F1"));
+
+    // 200 unsupported (quotes[] B-grade)
+    const unsupportedRes = makeRes();
+    await dispatchResearchLibraryRoute(
+      makeReq({
+        method: "POST",
+        url: "/api/me/research/verify-claim",
+        token: userToken,
+        body: { claim: "模型在 SQuAD 达到 99.9% F1。", quotes: ["Our ablation achieved 94.2% F1."] },
+      }),
+      unsupportedRes.res,
+      {
+        jwtSecret: TEST_JWT_SECRET,
+        verifyClaimDeps: {
+          readConfig: async () => makeMcCfg({ backend: "llm", threshold: 0.5 }),
+          entailDetailed: async () => ({ score: 0.12, reason: "数值与原文 94.2% 不符" }),
+        },
+      },
+    );
+    assert.equal(unsupportedRes.statusCode(), 200);
+    const unsupportedBody = unsupportedRes.bodyJson() as { verdict: string; evidenceGrade: string };
+    assert.equal(unsupportedBody.verdict, "unsupported");
+    assert.equal(unsupportedBody.evidenceGrade, "B");
+
+    // 200 honest unavailable when minicheck backend is off
+    const offRes = makeRes();
+    await dispatchResearchLibraryRoute(
+      makeReq({
+        method: "POST",
+        url: "/api/me/research/verify-claim",
+        token: userToken,
+        body: { claim: "94.2% F1", docId: doc.docId, spanId: doc.spans[0]!.spanId },
+      }),
+      offRes.res,
+      {
+        jwtSecret: TEST_JWT_SECRET,
+        verifyClaimDeps: {
+          getDocument,
+          readConfig: async () => makeMcCfg({ backend: "off" }),
+        },
+      },
+    );
+    assert.equal(offRes.statusCode(), 200);
+    const offBody = offRes.bodyJson() as { verdict: string; score: number | null; backend: string };
+    assert.equal(offBody.verdict, "unavailable");
+    assert.equal(offBody.score, null);
+    assert.equal(offBody.backend, "off");
   });
 });

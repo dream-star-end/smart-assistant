@@ -9,11 +9,12 @@ function scalar(n: ASTNode) {
 // Static only. The SDK must never replay a local file or run an expensive
 // transform on every tick of a sibling control. Parameters live in the view.
 export function checkScience(args: ASTNode[]) {
-  const [title, kind, rows, labels, values, source] = args;
-  if (args.length > 6 || title?.k !== "Str" || !title.v.trim() || title.v.length > 48 ||
+  const [title, kind, rows, labels, values, source, dataPath, scriptPath, dataSha256] = args;
+  if (args.length > 9 || title?.k !== "Str" || !title.v.trim() || title.v.length > 48 ||
     kind?.k !== "Str" || !isMode(kind.v)) return false;
+  const hasDataPath = dataPath?.k === "Str" && dataPath.v.trim().length > 0;
   if (rows) {
-    if (rows.k !== "Arr" || rows.els.length > 48 || (isModel(kind.v) && rows.els.length)) return false;
+    if (rows.k !== "Arr" || rows.els.length > 48 || ((isModel(kind.v) || hasDataPath) && rows.els.length)) return false;
     const first = rows.els[0];
     if (first && (first.k !== "Arr" || first.els.length < 2 || first.els.length > 6 ||
       !rows.els.every(row => row.k === "Arr" && row.els.length === first.els.length && row.els.every(scalar)))) return false;
@@ -22,5 +23,8 @@ export function checkScience(args: ASTNode[]) {
     !labels.els.every(n => n.k === "Str" && n.v.length <= 24))) return false;
   if (values && (values.k !== "Arr" || values.els.length > 3 || !values.els.every(scalar) ||
     (!isModel(kind.v) && values.els.length))) return false;
-  return !source || (source.k === "Str" && source.v.length <= 160);
+  if (source && (source.k !== "Str" || source.v.length > 160)) return false;
+  if (dataPath && (dataPath.k !== "Str" || dataPath.v.length > 512 || (isModel(kind.v) && hasDataPath))) return false;
+  if (scriptPath && (scriptPath.k !== "Str" || scriptPath.v.length > 512)) return false;
+  return !dataSha256 || (dataSha256.k === "Str" && dataSha256.v.length <= 64);
 }

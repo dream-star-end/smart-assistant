@@ -46,7 +46,14 @@ import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import { dispatchOpenInWorkbench } from "../../lib/workbenchOpen";
 import { cn } from "../../lib/utils";
 import { SignedAudio, SignedFileCard, SignedImg, SignedVideo, useSignedSrc } from "../chat/media";
-import { ClaimList, CoverageBadge, GatesRow, LiteratureLibraryPanel } from "../chat/researchEvidence";
+import {
+  CitationTraceDrawerHost,
+  type CitationTraceItem,
+  ClaimList,
+  CoverageBadge,
+  GatesRow,
+  LiteratureLibraryPanel,
+} from "../chat/researchEvidence";
 import { Badge } from "../ui";
 import { connectorToolCard } from "./connectorCards";
 import { useToolCardActions, useToolHeaderLabel } from "./context";
@@ -346,12 +353,199 @@ interface QuoteRow {
   id?: string;
   text?: string;
   sourceId?: string;
+  docId?: string;
+  spanId?: string;
+  page?: number;
+  bbox?: [number, number, number, number];
+  evidenceGrade?: "A" | "B";
 }
 interface Claim {
   id?: string;
   text?: string;
   status?: string;
+  evidenceGrade?: "A" | "B";
+  verdict?: {
+    entailmentScore?: number;
+    retracted?: boolean;
+    evidenceGrade?: "A" | "B";
+  };
   supports?: { quoteId?: string }[];
+}
+
+function asBbox(v: unknown): [number, number, number, number] | undefined {
+  if (!Array.isArray(v) || v.length !== 4) return undefined;
+  const nums = v.map((n) => Number(n));
+  return nums.every((n) => Number.isFinite(n))
+    ? (nums as [number, number, number, number])
+    : undefined;
+}
+
+function CitationClaimsView({
+  claims,
+  quotes,
+  subtitle,
+  partial,
+}: {
+  claims: Claim[];
+  quotes: QuoteRow[];
+  subtitle: string;
+  partial?: boolean;
+}) {
+  const [activeIdx, setActiveIdx] = useState<number | null>(null);
+  const quoteById = new Map(quotes.map((q) => [asStr(q.id), q] as const));
+  const citations: CitationTraceItem[] = [];
+  const idxByClaim = new Map<number, number>();
+
+  claims.slice(0, 50).forEach((c, i) => {
+    const q = quoteById.get(asStr(c.supports?.[0]?.quoteId));
+    const docId = asStr(q?.docId);
+    const spanId = asStr(q?.spanId);
+    if (q && docId && spanId) {
+      idxByClaim.set(i, citations.length);
+      citations.push({
+        docId,
+        spanId,
+        quote: asStr(q.text),
+        page: typeof q.page === "number" ? q.page : undefined,
+        bbox: asBbox(q.bbox),
+        claimText: asStr(c.text),
+        evidenceGrade: q.evidenceGrade ?? c.evidenceGrade ?? c.verdict?.evidenceGrade ?? "A",
+        entailmentScore:
+          typeof c.verdict?.entailmentScore === "number" ? c.verdict.entailmentScore : null,
+        retracted: c.verdict?.retracted ?? null,
+      });
+    }
+  });
+
+  return (
+    <CardShell icon={<Quote className="size-4" />} title="引用接地校验" subtitle={subtitle}>
+      <ul className="flex flex-col divide-y divide-border/70">
+        {claims.slice(0, 50).map((c, i) => {
+          const q = quoteById.get(asStr(c.supports?.[0]?.quoteId));
+          const tone = c.status === "verified" ? "ok" : c.status === "unsupported" ? "danger" : "muted";
+          const label = c.status === "verified" ? "已接地" : c.status === "unsupported" ? "未支撑" : "未校验";
+          const traceIdx = idxByClaim.get(i);
+          const score = typeof c.verdict?.entailmentScore === "number" ? c.verdict.entailmentScore : null;
+          const grade = q?.evidenceGrade ?? c.evidenceGrade ?? c.verdict?.evidenceGrade;
+          return (
+            <li key={c.id || `${i}`} className="py-2.5 first:pt-0 last:pb-0">
+              <div className="flex flex-wrap items-start gap-1.5">
+                <Chip tone={tone}>{label}</Chip>
+                {grade === "A" && <Chip tone="ok">A 级原文锚定</Chip>}
+                {score !== null && (
+                  <Chip tone={score >= 0.7 ? "ok" : score >= 0.3 ? "muted" : "danger"}>
+                    MiniCheck {Math.round(score * 100)}%
+                  </Chip>
+                )}
+                {c.verdict?.retracted === true && <Chip tone="danger">已撤稿</Chip>}
+                <div className="min-w-0 flex-1 text-body leading-snug text-fg">{asStr(c.text)}</div>
+              </div>
+              {q?.text && (
+                <div className="mt-1.5 flex items-start justify-between gap-2 border-l-2 border-border-strong pl-2.5">
+                  <div className="min-w-0 text-caption text-faint italic">
+                    “{asStr(q.text).slice(0, 240)}”
+                  </div>
+                  {traceIdx !== undefined && (
+                    <button
+                      type="button"
+                      data-testid={`cite-card-trace-${i}`}
+                      onClick={() => setActiveIdx(traceIdx)}
+                      className="shrink-0 rounded-md bg-accent-soft px-1.5 py-0.5 text-caption font-medium text-accent transition-colors hover:bg-accent/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      原文溯源
+                    </button>
+                  )}
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {partial && <PartialNote shown={claims.length} />}
+      <CitationTraceDrawerHost
+        citations={citations}
+        activeIndex={activeIdx}
+        onClose={() => setActiveIdx(null)}
+        onSelectIndex={setActiveIdx}
+      />
+    </CardShell>
+  );
+}
+
+function LitragQuotesView({
+  quotes,
+  missing,
+  partial,
+}: {
+  quotes: QuoteRow[];
+  missing: string[];
+  partial?: boolean;
+}) {
+  const [activeIdx, setActiveIdx] = useState<number | null>(null);
+  const citations: CitationTraceItem[] = [];
+  const idxByRow = new Map<number, number>();
+
+  quotes.slice(0, 30).forEach((q, i) => {
+    const docId = asStr(q.docId) || asStr(q.sourceId);
+    const spanId = asStr(q.spanId);
+    if (docId && spanId) {
+      idxByRow.set(i, citations.length);
+      citations.push({
+        docId,
+        spanId,
+        quote: asStr(q.text),
+        page: typeof q.page === "number" ? q.page : undefined,
+        bbox: asBbox(q.bbox),
+        evidenceGrade: q.evidenceGrade ?? "A",
+      });
+    }
+  });
+
+  return (
+    <CardShell
+      icon={<Search className="size-4" />}
+      title="原文片段定位"
+      subtitle={partial ? `已加载 ${quotes.length} 处` : `${quotes.length} 处`}
+    >
+      {quotes.length > 0 && (
+        <ul className="flex flex-col gap-2">
+          {quotes.slice(0, 30).map((q, i) => {
+            const traceIdx = idxByRow.get(i);
+            return (
+              <li key={q.id || `${i}`} className="oc-surface-recessed rounded-md border-l-2 border-l-accent/50 px-3 py-2">
+                <div className="text-body leading-snug text-fg">“{asStr(q.text).slice(0, 300)}”</div>
+                <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                  {q.sourceId && <span className="font-mono text-caption text-faint">{asStr(q.sourceId)}</span>}
+                  {typeof q.page === "number" && q.page >= 1 && <Chip tone="muted">第 {q.page} 页</Chip>}
+                  {asBbox(q.bbox) && <Chip tone="ok">A 级坐标</Chip>}
+                  {traceIdx !== undefined && (
+                    <button
+                      type="button"
+                      data-testid={`litrag-card-trace-${i}`}
+                      onClick={() => setActiveIdx(traceIdx)}
+                      className="ml-auto rounded-md bg-accent-soft px-1.5 py-0.5 text-caption font-medium text-accent transition-colors hover:bg-accent/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      原文溯源
+                    </button>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {missing.length > 0 && (
+        <div className="mt-2 text-xs text-faint">未在已入库文档中找到:{missing.join(", ")}</div>
+      )}
+      {partial && <PartialNote shown={quotes.length} />}
+      <CitationTraceDrawerHost
+        citations={citations}
+        activeIndex={activeIdx}
+        onClose={() => setActiveIdx(null)}
+        onSelectIndex={setActiveIdx}
+      />
+    </CardShell>
+  );
 }
 
 function CitationCard({ data, partial }: { data: Record<string, unknown>; partial?: boolean }) {
@@ -422,7 +616,6 @@ function CitationCard({ data, partial }: { data: Record<string, unknown>; partia
   // check / fix:已检 manifest——claim 接地状态(verified 绿 / unsupported 红)+ 其引用原文。
   if (claims.length > 0) {
     const quotes = recArr<QuoteRow>(manifest.quotes);
-    const quoteById = new Map(quotes.map((q) => [asStr(q.id), q] as const));
     const cov = isRecord(manifest.coverage) ? manifest.coverage : null;
     const verified =
       cov && typeof cov.verifiedClaims === "number"
@@ -431,31 +624,7 @@ function CitationCard({ data, partial }: { data: Record<string, unknown>; partia
     const unsupported = claims.filter((c) => c.status === "unsupported").length;
     const subtitle =
       unsupported > 0 ? `${claims.length} 条 · ${verified} 已接地 · ${unsupported} 未支撑` : `${claims.length} 条 · ${verified} 已接地`;
-    return (
-      <CardShell icon={<Quote className="size-4" />} title="引用接地校验" subtitle={subtitle}>
-        <ul className="flex flex-col divide-y divide-border/70">
-          {claims.slice(0, 50).map((c, i) => {
-            const q = quoteById.get(asStr(c.supports?.[0]?.quoteId));
-            const tone = c.status === "verified" ? "ok" : c.status === "unsupported" ? "danger" : "muted";
-            const label = c.status === "verified" ? "已接地" : c.status === "unsupported" ? "未支撑" : "未校验";
-            return (
-              <li key={c.id || `${i}`} className="py-2.5 first:pt-0 last:pb-0">
-                <div className="flex items-start gap-2">
-                  <Chip tone={tone}>{label}</Chip>
-                  <div className="min-w-0 text-body leading-snug text-fg">{asStr(c.text)}</div>
-                </div>
-                {q?.text && (
-                  <div className="mt-1.5 border-l-2 border-border-strong pl-2.5 text-caption text-faint italic">
-                    “{asStr(q.text).slice(0, 240)}”
-                  </div>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-        {partial && <PartialNote shown={claims.length} />}
-      </CardShell>
-    );
+    return <CitationClaimsView claims={claims} quotes={quotes} subtitle={subtitle} partial={partial} />;
   }
   return null;
 }
@@ -492,28 +661,7 @@ function LitragCard({ data, partial }: { data: Record<string, unknown>; partial?
   const quotes = recArr<QuoteRow>(data.quotes);
   const missing = asArr(data.missing).map((m) => asStr(m)).filter(Boolean);
   if (quotes.length === 0 && missing.length === 0) return null;
-  return (
-    <CardShell
-      icon={<Search className="size-4" />}
-      title="原文片段定位"
-      subtitle={partial ? `已加载 ${quotes.length} 处` : `${quotes.length} 处`}
-    >
-      {quotes.length > 0 && (
-        <ul className="flex flex-col gap-2">
-          {quotes.slice(0, 30).map((q, i) => (
-            <li key={q.id || `${i}`} className="oc-surface-recessed rounded-md border-l-2 border-l-accent/50 px-3 py-2">
-              <div className="text-body leading-snug text-fg">“{asStr(q.text).slice(0, 300)}”</div>
-              {q.sourceId && <div className="mt-0.5 font-mono text-caption text-faint">{asStr(q.sourceId)}</div>}
-            </li>
-          ))}
-        </ul>
-      )}
-      {missing.length > 0 && (
-        <div className="mt-2 text-xs text-faint">未在已入库文档中找到:{missing.join(", ")}</div>
-      )}
-      {partial && <PartialNote shown={quotes.length} />}
-    </CardShell>
-  );
+  return <LitragQuotesView quotes={quotes} missing={missing} partial={partial} />;
 }
 
 // ── 产物卡(oc-report 报告 / oc-slides 幻灯 / oc-poster 海报) ──────────────────
