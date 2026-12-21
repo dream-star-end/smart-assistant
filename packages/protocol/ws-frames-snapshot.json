@@ -3161,6 +3161,10 @@
                 "type": "string"
               },
               {
+                "const": "antigravity_unavailable",
+                "type": "string"
+              },
+              {
                 "const": "model_not_available",
                 "type": "string"
               },

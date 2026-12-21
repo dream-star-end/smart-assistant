@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 586,
+    "totalEntries": 588,
     "bySurface": {
-      "http_commercial": 381,
+      "http_commercial": 383,
       "http_org": 40,
       "system_operation": 55,
       "gateway_bridge": 110
@@ -11,7 +11,7 @@
     "byCoverageStatus": {
       "full": 88,
       "partial": 79,
-      "manual_l3": 72,
+      "manual_l3": 74,
       "exempt_internal": 12,
       "unresolved": 335
     },
@@ -19,11 +19,11 @@
       "readable": 84,
       "direct_writable": 13,
       "confirm_required": 37,
-      "manual_only": 105,
+      "manual_only": 107,
       "exempt": 12,
       "unverified": 335
     },
-    "criticalDomainCount": 125,
+    "criticalDomainCount": 127,
     "linkedOperationCount": 90
   },
   "entries": [
@@ -6357,6 +6357,21 @@
       "targetMilestone": "P3"
     },
     {
+      "actionKey": "http_commercial:POST:/api/app-lab/android",
+      "sourceSurface": "http_commercial",
+      "method": "POST",
+      "canonicalPath": "/api/app-lab/android",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleAndroidLab",
+      "authoritativePolicyId": "policy.app_lab.harmony.owner.manual_l3",
+      "coverageStatus": "manual_l3",
+      "businessCapability": "manual_only",
+      "criticalDomain": true,
+      "owner": "app-workbench",
+      "targetMilestone": "P3"
+    },
+    {
       "actionKey": "http_commercial:POST:/api/app-lab/harmony",
       "sourceSurface": "http_commercial",
       "method": "POST",
@@ -6364,6 +6379,21 @@
       "operationIds": [],
       "subAction": null,
       "businessHandler": "handleHarmonyLab",
+      "authoritativePolicyId": "policy.app_lab.harmony.owner.manual_l3",
+      "coverageStatus": "manual_l3",
+      "businessCapability": "manual_only",
+      "criticalDomain": true,
+      "owner": "app-workbench",
+      "targetMilestone": "P3"
+    },
+    {
+      "actionKey": "http_commercial:POST:/api/app-lab/ios",
+      "sourceSurface": "http_commercial",
+      "method": "POST",
+      "canonicalPath": "/api/app-lab/ios",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleIosLab",
       "authoritativePolicyId": "policy.app_lab.harmony.owner.manual_l3",
       "coverageStatus": "manual_l3",
       "businessCapability": "manual_only",

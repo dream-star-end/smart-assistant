@@ -56,10 +56,59 @@ gateway（容器网关打包）、protocol / kernel（各自完整包单测）�
    监控断更、发布意向、执行中撤销、断链、已失败不重跑、销毁与个人机回退。未验收禁止开通或扩容。
    回退：先撤销许可并确认专用组清空，再下线专用通道；个人机 --local 无需远端。
 
+## 运行时架构与组件清单（OCV5-1470）
+
+完整隔离构建池采用“个人机代理 + 商业机双层零 sudo 入站 + 每秒真实探活许可守护 + 一次性无网 KVM 客体”四段式闭环；**任何组件未部署、探针异常、被抢占或断连一律返回 `UNAVAILABLE\n` 并透明回退到个人机本地执行**。
+
+| 组件脚本 | 宿主机角色 | 安装目标 / 单元 | 职责与安全边界 |
+|---|---|---|---|
+| `scripts/v5-build-pool.py` | 个人机（容器+host） | 工作树内置 | 入口 CLI、256 桶同输入重叠单飞、`--relay` 单行元数据转发、失败/不可用回退 |
+| `scripts/lib/v5_pool_broker.py` | 个人机（root） | `oc-v5-pool-broker.service` (`/run/oc-v5-pool/guest.sock`, `0600`) | 接收 `--relay` 请求、核验本机 `base`/`tree`/`package-lock.json` sha256 与发布队列空窗、按需构建/缓存并经专用受限 SSH 密钥同步 `deps-<lock>.sqfs`、打包最小 git packfile 发给 `RUN` 并严格核对回传 |
+| `scripts/lib/v5_pool_ingress.py` | 商业机（双层零 sudo） | `oc-v5-pool-ingress.service` (`/run/oc-v5-pool/ingress.sock`, `0660 root:oc-pool-ingress`) + `/usr/local/libexec/oc-v5-pool-ingress-ssh` (`--ssh-client`) | 强制命令客户端忽略 `SSH_ORIGINAL_COMMAND` 仅透传 stdin/stdout；守护进程仅允许 `STATUS`/`SYNC_DEPS`/`RUN` 三条有界指令，构建只读 `job.ext4`、申领单作业许可、启停 `oc-v5-pool.service`、经 `peer.sock` 透传 1 行 JSON 并在 `finally` 释放许可、删临时目录与 `fstrim` |
+| `scripts/lib/v5_pool_permit.py` | 商业机（root） | `oc-v5-pool-permit.service` (`/run/oc-v5-pool/permit-ctl.sock` `0600` + 原子写 `/run/oc-v5-pool/permit.json`) | 每秒真实探活（禁缓存绿灯）：PG `deploy_state`（`phase='stable'` 且 `candidate_slot` 空）、活跃槽 `/healthz` 与 egress `/internal/v5/egress-health` 200 且 ≤1000ms、`monitor-state.json` 新鲜（≤300s）且主机项零 `bad`（仅放行 `ci_base_red`/`gate_waivers`/`friction_pipeline` 非主机提示项）、`/proc/locks` 确认 `production-mutation.lock` 无持有者（禁 `flock`）、部署 marker 与 `development-release-queue.db` 无活跃项、`/` `/var` `/var/lib/oc-v5-pool` 全 <85%、`MemAvailable`（准入 ≥20G / 运行 ≥12G）与 PSI（cpu<10/mem<1/io<3）达标、无急停文件；任意探针转红立刻撤销许可 |
+| `scripts/lib/v5_pool_guard.py` | 商业机（root） | `oc-v5-pool.service` (`Type=notify`, `WatchdogSec=5`) | 单作业监督器（内核 6.8.0-155 原生兼容 `/dev/loopN` `io.max`，零改动），每秒复核 `permit.json`、cgroup 限额、`/proc/locks` 与内存/PSI，违约 ≤1s SIGKILL 整组 |
+| `scripts/lib/v5_pool_vm_once.py` | 商业机（`oc-pool-vm` + `kvm`） | `/usr/local/libexec/oc-v5-pool-vm-once` (`0755 root:root`) | 只读 `OC_POOL_JOB`（32 位 hex），校验只读镜像与 `peer.sock` 后直接 `os.execv` 前台启动无网 `qemu-system-x86_64 -enable-kvm -nic none`（`-machine q35,accel=kvm,usb=off,vmport=off -cpu host,-vmx,-pmu -smp 4 -m 6144 -no-reboot`） |
+| `scripts/lib/v5_pool_image_builder.sh` | 镜像构建 | `all\|kernel\|initrd\|rootfs\|deps` | 构建 `guest-vmlinuz`（`0444` 复制自宿主内核）、`guest-initrd.img`、`guest-rootfs.sqfs`（含 `oc-pool-guest-init` 与原版 `v5_pool_peer.py`）和按 `package-lock.json` sha256 锁定的 `deps-<lock>.sqfs` |
+
+## 部署清单（开通前须单独审批并走维护互斥）
+
+1. **商业机独立卷与账户**：
+   - 独立稀疏 ext4 镜像经 `losetup --direct-io=on` 挂载到 `/var/lib/oc-v5-pool`（`root:root 0755`），下建 `images/`、`deps/`、`jobs/`。
+   - 创建无登录 shell 的专用低权账户 `oc-pool-vm`（加入 `kvm` 组）与 `oc-pool-ingress`（SSH `authorized_keys` 强制绑定 `command="/usr/local/libexec/oc-v5-pool-ingress-ssh",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty,restrict`）。
+2. **商业机镜像与可执行件安装**：
+   - `bash scripts/lib/v5_pool_image_builder.sh all --out /var/lib/oc-v5-pool/images` 生成 `guest-vmlinuz`、`guest-initrd.img`、`guest-rootfs.sqfs`（均为 `0444 root:root`）。
+   - 安装 `/usr/local/libexec/v5_pool_guard.py`、`/usr/local/libexec/v5_pool_permit.py`、`/usr/local/libexec/v5_pool_ingress.py`、`/usr/local/libexec/oc-v5-pool-vm-once`（源自 `v5_pool_vm_once.py`）和 `/usr/local/libexec/oc-v5-pool-ingress-ssh`（`exec python3 -I -B /usr/local/libexec/v5_pool_ingress.py --ssh-client`），全部 `0755 root:root`。
+3. **商业机 systemd 单元**：
+   - `oc-v5-pool.service`：`Type=notify`、`WatchdogSec=5`、`RuntimeMaxSec=930`、`KillMode=control-group`、`TimeoutStopSec=3`、`SendSIGKILL=yes`、`Restart=no`、`SuccessExitStatus=75`、`NoNewPrivileges=yes`、`CPUQuota=400%`、`CPUWeight=10`、`MemoryMax=8G`、`MemorySwapMax=0`、`TasksMax≤256`、`IOReadBandwidthMax=/var/lib/oc-v5-pool 32M`、`IOWriteBandwidthMax=/var/lib/oc-v5-pool 32M`、`IOReadIOPSMax=/var/lib/oc-v5-pool 500`、`IOWriteIOPSMax=/var/lib/oc-v5-pool 500`（使用环回盘时另叠加 `/dev/vda` 同等 I/O 限流）。
+   - `oc-v5-pool-permit.service`（root 常驻，写 `/run/oc-v5-pool/permit.json` 与 `/run/oc-v5-pool/permit-ctl.sock`）与 `oc-v5-pool-ingress.service`（root 常驻，监听 `/run/oc-v5-pool/ingress.sock` `0660 root:oc-pool-ingress`）。
+4. **个人机代理**：
+   - 在 `/etc/openclaude/oc-v5-pool-broker.env` 配置 `OC_POOL_REMOTE_HOST`、`OC_POOL_REMOTE_USER=oc-pool-ingress`、`OC_POOL_SSH_KEY`（专用无口令 ed25519 密钥 `0600`）与 `OC_POOL_KNOWN_HOSTS`（固定商业机 host key）。
+   - 启动 `oc-v5-pool-broker.service`（root，监听 `/run/oc-v5-pool/guest.sock` `0600`）。
+
+## 急停与回退命令
+
+- **商业机 1 秒急停**（立刻撤销许可并在 ≤1 秒内杀停在跑 VM，零影响商业服务）：
+
+      touch /etc/openclaude/oc-v5-pool.disabled
+      systemctl stop oc-v5-pool.service
+
+- **商业机恢复开通**：
+
+      rm -f /etc/openclaude/oc-v5-pool.disabled
+
+- **个人机侧急停 / 彻底回退本机执行**：
+
+      touch /etc/openclaude/oc-v5-pool-broker.disabled
+      # 或停代理服务（v5-build-pool.py 自动回退本机 host 准入）
+      systemctl stop oc-v5-pool-broker.service
+      # 单次强制本机执行（跳过远端代理）
+      python3 -I -B scripts/v5-build-pool.py --local protocol
+
 ## 离线检查
 
     python3 -I -B scripts/lib/v5_pool_client_checks.py
     python3 -I -B scripts/lib/v5_pool_peer_checks.py
     python3 -I -B scripts/lib/v5_pool_guard_checks.py
+    python3 -I -B scripts/lib/v5_pool_runtime_checks.py
 
-上述用例已接入 v5WorktreeNew.test.ts。它们验证协议与状态变化，不是生产 VM 验收。
+上述用例已接入 `scripts/__tests__/v5WorktreeNew.test.ts`。它们验证协议、探针矩阵、入站/代理编排、镜像构建脚本与状态变化，不是生产机开通验收。

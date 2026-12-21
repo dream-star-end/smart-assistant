@@ -250,6 +250,7 @@ async function main() {
           deviceCaPem: config.deviceCaPem,
           localProofHash: config.localProofHash,
           keyringFp: config.keyringFp || '',
+          authorityKeyring: config.authorityKeyring || '',
           gatewayCommand: config.gatewayCommand,
           gatewayArgs: config.gatewayArgs || [],
           gatewayEntry: config.gatewayEntry,

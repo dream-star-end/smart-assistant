@@ -99,8 +99,7 @@ function startFixture(bundle, { defaultMode = "solo", holdFinals = false } = {})
       isPartial: !row.messages,
       totalMessageCount: row.messageCount,
       maxSeq: row.messages?.length ?? 0,
-      timelineGeneration: 1,
-      timelineSnapshotMaxSeq: row.messages?.length ?? 0,
+      ...(row.messages ? { timelineGeneration: 1, timelineSnapshotMaxSeq: row.messages.length } : {}),
       updatedAt: row.updatedAt,
       historyRevision: 0,
       modelId: row.modelId,
@@ -241,6 +240,12 @@ function startFixture(bundle, { defaultMode = "solo", holdFinals = false } = {})
       const id = path.split("/").at(-1);
       const now = Date.now();
       const prev = sessions.get(id);
+      const isEnsureProbe =
+        (!data._baseSyncedAt || data._baseSyncedAt === 0) &&
+        (data.messages === undefined || (Array.isArray(data.messages) && data.messages.length === 0));
+      if (prev && isEnsureProbe) {
+        return json(200, { ok: true, applied: false, existed: true });
+      }
       const row = {
         id,
         title: data.title || prev?.title || "新对话",
@@ -253,7 +258,7 @@ function startFixture(bundle, { defaultMode = "solo", holdFinals = false } = {})
         agentId: data.agentId || prev?.agentId || "main",
       };
       sessions.set(id, row);
-      return json(200, { ok: true, session: row });
+      return json(200, { ok: true, applied: true, updatedAt: now, session: row });
     }
     if (path.startsWith("/api/sessions") && method === "PATCH") {
       const id = path.split("/").at(3);

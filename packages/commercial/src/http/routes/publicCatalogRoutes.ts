@@ -9,6 +9,7 @@ import {
 import type { PublicModel } from "../../billing/pricing.js";
 import { getDegradedProviders } from "../../admin/providerHealthGate.js";
 import { verifyCommercialJwtSync, type CommercialJwtClaims } from "../../auth/jwtSync.js";
+import { configRegistry } from "../../configRegistry/index.js";
 import { rootLogger } from "../../logging/logger.js";
 import { getSessionCookieToken } from "../authHelpers.js";
 import { HttpError, sendJson } from "../util.js";
@@ -77,6 +78,28 @@ function annotateDegraded(models: PublicModel[], degraded: ReadonlySet<string>):
   });
 }
 
+/**
+ * Local Antigravity turns require the Google OAuth client secret before the
+ * master can mint a relay route. The catalog is intentionally independent of
+ * process configuration, so without this projection a model remains selectable
+ * and fails only after the user presses Send with ANTIGRAVITY_UNAVAILABLE.
+ * Remote-pool Antigravity entries are kept usable because they use the remote
+ * pool admission path instead of this local OAuth route.
+ */
+export function annotateUnconfiguredAntigravity<T extends PublicModel>(
+  models: T[],
+  oauthClientSecret = configRegistry.get<string | undefined>("OC_ANTIGRAVITY_OAUTH_CLIENT_SECRET"),
+): T[] {
+  if (oauthClientSecret?.trim()) return models;
+  return models.map((model) =>
+    model.engine === "antigravity" &&
+      (model as PublicModel & { placement?: string }).placement !== "remote_pool" &&
+      !model.id.endsWith("-remote")
+      ? { ...model, degraded: true }
+      : model,
+  );
+}
+
 async function loadFreshCatalogSnapshot(deps: CommercialHttpDeps): Promise<ModelCatalogSnapshot> {
   try {
     return deps.modelCatalog!.assertFreshCached
@@ -123,7 +146,7 @@ export async function serveListPublicModels(
     const effective = claims
       ? await loadPublicModelScope(deps, claims, snapshot.securityEpoch)
       : anonymousModelScope();
-    const projectedModels = projectPublicModels(snapshot, effective, degraded);
+    const projectedModels = annotateUnconfiguredAntigravity(projectPublicModels(snapshot, effective, degraded));
     const projectedLocked = projectLockedModels(snapshot, effective);
     const models = desktopOnly
       ? projectedModels.filter((m) => m.placement === "remote_pool")
@@ -151,13 +174,15 @@ export async function serveListPublicModels(
   const pricing = deps.pricing!;
   const scope = claims ? await loadPublicModelScope(deps, claims) : null;
   const rawModels = scope ? pricing.listForUser(scope) : pricing.listPublic();
-  const models = desktopOnly
-    ? rawModels.filter(
-        (m) =>
-          (m as PublicModel & { placement?: string }).placement === "remote_pool" ||
-          m.id.endsWith("-remote"),
-      )
-    : rawModels;
+  const models = annotateUnconfiguredAntigravity(
+    desktopOnly
+      ? rawModels.filter(
+          (m) =>
+            (m as PublicModel & { placement?: string }).placement === "remote_pool" ||
+            m.id.endsWith("-remote"),
+        )
+      : rawModels,
+  );
   const visibleIds = new Set(models.map((m) => m.id));
   const teamLeaderModel = resolveAuthorizedTeamLeaderModel((m) => visibleIds.has(m));
   sendJson(res, 200, {

@@ -5,6 +5,7 @@
 import {
   ARTIFACT_BLOB_INTERNAL_PREFIX,
   AUTHORITY_STATE_INTERNAL_PREFIX,
+  RELEASE_BRIDGE_PREFIX,
   SITES_AGENT_INTERNAL_PREFIX,
   STUDIO_AGENT_INTERNAL_PREFIX,
 } from "@openclaude/protocol";
@@ -90,6 +91,7 @@ import {
   makeInternalProjectSearchHandler,
   type InternalProjectSearchHandler,
 } from "../../http/internalProjectSearch.js";
+import { makeInternalReleaseBridgeHandler } from "../../http/internalReleaseBridge.js";
 import {
   SERVER_AUTHORED_PATH,
   TURN_TAPE_STATE_PATH,
@@ -280,6 +282,10 @@ export function assembleAuxAndInboxHandlers(
   const remoteMcpInternalHandler = makeRemoteMcpInternalHandler({
     identityRepo,
   });
+  const releaseBridgeHandler = makeInternalReleaseBridgeHandler({
+    identityRepo,
+    env: deps.env,
+  });
   const containerRequestVerifier = makeContainerRequestVerifier(identityRepo);
   const authorityStateHandler = makeInternalAuthorityStateHandler({
     verify: containerRequestVerifier,
@@ -389,6 +395,9 @@ export function assembleAuxAndInboxHandlers(
     }
     if (path.startsWith(REMOTE_MCP_INTERNAL_PREFIX)) {
       return remoteMcpInternalHandler(req, res, ctx);
+    }
+    if (path === RELEASE_BRIDGE_PREFIX || path.startsWith(`${RELEASE_BRIDGE_PREFIX}/`)) {
+      return releaseBridgeHandler(req, res, ctx);
     }
     if (path.startsWith(RESEARCH_PREFIX)) return researchProxyHandler(req, res, ctx);
     if (path.startsWith(OCR_PREFIX)) return ocrProxyHandler(req, res, ctx);

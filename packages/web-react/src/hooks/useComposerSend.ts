@@ -231,6 +231,14 @@ export function useComposerSend({
             models.some((m) => m.id === id && m.degraded !== true),
           ) ?? modelId)
         : modelId;
+      // A persisted session can still point at a model that the latest catalog
+      // marked unavailable. Do not let that stale selection reach the bridge:
+      // the user gets an immediate, actionable model-switch hint instead of a
+      // billable-looking ANTIGRAVITY_UNAVAILABLE red card after Send.
+      if (models.some((model) => model.id === effectiveModelId && model.degraded === true)) {
+        toast("当前模型暂不可用，请切换其他模型后再发送。", "info");
+        return false;
+      }
       // Capture the environment shown when Send was pressed. A session can
       // move while collaboration/model authorization is still awaiting HTTP.
       // Focus changes are fine; a different destination needs a new send.

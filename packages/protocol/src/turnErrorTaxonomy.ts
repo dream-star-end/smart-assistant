@@ -165,6 +165,8 @@ export const TURN_ERROR_TAXONOMY = {
 
   // ── 模型权威 gate 拒帧(bridge/egress)─────────────────────
   model_config_changed_retry_turn: { retryable: false, cta: 'retry', expected: true, reportable: false },
+  /** Antigravity admission is fail-closed when its OAuth client or account pool is unavailable. */
+  antigravity_unavailable: { retryable: false, cta: 'switch_model', expected: true, reportable: false },
   model_not_available: { retryable: false, cta: 'switch_model', expected: true, reportable: false },
   unresolved_agent_model: { retryable: false, cta: 'switch_model' },
   admission_restart_unexecuted: { retryable: true, automaticRecovery: true, cta: 'retry', expected: true, reportable: false },

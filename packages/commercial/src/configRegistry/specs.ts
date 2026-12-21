@@ -96,4 +96,9 @@ export const KNOWN_ENV_KEYS: ReadonlySet<string> = new Set([
   // deadlines, not hot settings; the CLI uses them only to shorten a wait.
   'OC_CC5_TOOL_CALL_TIMEOUT_MS',
   'BASH_DEFAULT_TIMEOUT_MS',
+  // Isolated Agent → host release bridge is an explicit operator gate; the
+  // UID allowlist is intentionally registered so config-registry audits do not
+  // treat the bridge's fail-closed control as an accidental process knob.
+  'OC_V5_RELEASE_BRIDGE_ENABLED',
+  'OC_V5_RELEASE_BRIDGE_ALLOWED_UIDS',
 ])

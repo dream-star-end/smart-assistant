@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -6,6 +7,52 @@ export const MANIFEST_VERSION = 1
 const SHA256_RE = /^[0-9a-f]{64}$/i
 const SUPPORTED_OS = new Set(['windows', 'linux', 'darwin'])
 const SUPPORTED_ARCH = new Set(['x64', 'arm64'])
+const AUTHORITY_KEY_ID_RE = /^[A-Za-z0-9._-]{1,128}$/
+
+/**
+ * Validate and canonicalize the public model-authority keyring received from
+ * the authenticated desktop control plane.  The keyring contains public
+ * Ed25519 keys only; nevertheless, malformed or mismatched values must fail
+ * closed before they reach the gateway child environment.
+ */
+export function normalizeAuthorityKeyring(raw) {
+  if (raw == null || raw === '') return ''
+  if (typeof raw !== 'string' || raw.length > 32 * 1024) {
+    throw new ManifestError('INVALID_AUTHORITY_KEYRING', 'authority keyring must be a short string')
+  }
+  const entries = []
+  for (const item of raw.split(',')) {
+    const trimmed = item.trim()
+    if (!trimmed) continue
+    const sep = trimmed.indexOf(':')
+    if (sep <= 0) throw new ManifestError('INVALID_AUTHORITY_KEYRING', 'authority keyring entry malformed')
+    const keyId = trimmed.slice(0, sep)
+    const encoded = trimmed.slice(sep + 1)
+    if (!AUTHORITY_KEY_ID_RE.test(keyId) || !/^[A-Za-z0-9_-]+$/.test(encoded)) {
+      throw new ManifestError('INVALID_AUTHORITY_KEYRING', 'authority keyring entry malformed')
+    }
+    const key = Buffer.from(encoded, 'base64url')
+    if (key.length !== 32) throw new ManifestError('INVALID_AUTHORITY_KEYRING', 'authority keyring key length invalid')
+    entries.push(`${keyId}:${encoded}`)
+  }
+  if (entries.length === 0) return ''
+  return entries.sort().join(',')
+}
+
+export function authorityKeyringFingerprint(raw) {
+  const canonical = normalizeAuthorityKeyring(raw)
+  if (!canonical) return ''
+  return createHash('sha256').update(canonical).digest('hex').slice(0, 16)
+}
+
+export function assertAuthorityKeyringFingerprint(raw, fingerprint) {
+  const canonical = normalizeAuthorityKeyring(raw)
+  const expected = typeof fingerprint === 'string' ? fingerprint.trim() : ''
+  if (canonical && expected && authorityKeyringFingerprint(canonical) !== expected) {
+    throw new ManifestError('AUTHORITY_KEYRING_MISMATCH', 'authority keyring fingerprint mismatch')
+  }
+  return canonical
+}
 
 export class ManifestError extends Error {
   constructor(code, message) {
@@ -96,11 +143,13 @@ export function parseRuntimeManifest(raw, { expectedOs, expectedArch } = {}) {
     throw new ManifestError('OS_ARCH_MISMATCH', `no ccb artifact for ${mappedOs}/${arch}`)
   }
   assertArtifactsSharePublicOrigin(artifacts, artifacts[0].url)
+  const authority_keyring = assertAuthorityKeyringFingerprint(doc.authority_keyring, doc.keyring_fp)
   return {
     v: doc.v,
     engine: doc.engine,
     min_version: typeof doc.min_version === 'string' ? doc.min_version : '',
     keyring_fp: typeof doc.keyring_fp === 'string' ? doc.keyring_fp : '',
+    ...(authority_keyring ? { authority_keyring } : {}),
     artifacts,
     selected,
   }

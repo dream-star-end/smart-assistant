@@ -22,6 +22,7 @@ export * from './metrics.js'
 export * from './outboundRing.js'
 export * from './promptQueueClient.js'
 export * from './promptQueueCoordinator.js'
+export * from './ocReleaseBridgeClient.js'
 export * from './engine/codexAdapter.js'
 // P3-19 — grok/zcode adapter 的对称导出(与 ccb/codex 对齐)。模块各自导出
 // 测试用 `_internals`,star re-export 会互相歧义,故具名导出。

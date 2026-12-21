@@ -5,6 +5,7 @@ import path from 'node:path'
 
 import { pinsMatch } from './tunnel/bootstrap.mjs'
 import { PINNED_APP_ORIGIN } from './security-policy.mjs'
+import { assertAuthorityKeyringFingerprint } from './host/runtime/manifest.mjs'
 
 export function readDesktopHostConfigFromEnv(env = process.env) {
   const registerOrigin = env.OPENCLAUDE_DESKTOP_REGISTER_ORIGIN || ''
@@ -12,6 +13,7 @@ export function readDesktopHostConfigFromEnv(env = process.env) {
   const spkiPin = env.OPENCLAUDE_DESKTOP_SPKI_PIN || ''
   const deviceCaPem = env.OPENCLAUDE_DESKTOP_DEVICE_CA || ''
   const keyringFp = env.OPENCLAUDE_DESKTOP_KEYRING_FP || ''
+  const authorityKeyring = env.OPENCLAUDE_DESKTOP_AUTHORITY_KEYRING || ''
   const gatewayCommand = env.OPENCLAUDE_GATEWAY_ENTRY || ''
   const gatewayPort = env.OPENCLAUDE_GATEWAY_PORT ? Number(env.OPENCLAUDE_GATEWAY_PORT) : undefined
   return {
@@ -20,6 +22,7 @@ export function readDesktopHostConfigFromEnv(env = process.env) {
     spkiPin,
     deviceCaPem,
     keyringFp,
+    authorityKeyring,
     gatewayCommand: gatewayCommand || undefined,
     gatewayArgs: gatewayCommand ? [] : undefined,
     gatewayPort,
@@ -139,6 +142,12 @@ export function validateBootstrapDocument(doc, { allowLoopback = false } = {}) {
   if (!pin.ok) return pin
   const ca = validateDeviceCaPem(doc.device_ca_pem)
   if (!ca.ok) return ca
+  let authorityKeyring = ''
+  try {
+    authorityKeyring = assertAuthorityKeyringFingerprint(doc.authority_keyring, doc.keyring_fp)
+  } catch (error) {
+    return { ok: false, error: error?.code || 'INVALID_AUTHORITY_KEYRING' }
+  }
   let runtimeManifestUrl = ''
   if (doc.runtime_manifest_url != null && doc.runtime_manifest_url !== '') {
     const manifest = parseRequiredUrl(doc.runtime_manifest_url, {
@@ -160,6 +169,10 @@ export function validateBootstrapDocument(doc, { allowLoopback = false } = {}) {
       origin_spki_pin: doc.origin_spki_pin,
       runtime_manifest_url: runtimeManifestUrl,
       min_app_version: typeof doc.min_app_version === 'string' ? doc.min_app_version : '',
+      ...(authorityKeyring ? { authority_keyring: authorityKeyring } : {}),
+      ...(typeof doc.keyring_fp === 'string' && doc.keyring_fp.trim()
+        ? { keyring_fp: doc.keyring_fp.trim() }
+        : {}),
     },
   }
 }
@@ -173,7 +186,8 @@ export function mapBootstrapToHostConfig(doc, envConfig = {}) {
     deviceCaPem: doc.device_ca_pem,
     runtimeManifestUrl: doc.runtime_manifest_url || '',
     minAppVersion: doc.min_app_version || '',
-    keyringFp: envConfig.keyringFp || '',
+    keyringFp: envConfig.keyringFp || doc.keyring_fp || '',
+    authorityKeyring: envConfig.authorityKeyring || doc.authority_keyring || '',
     gatewayCommand: envConfig.gatewayCommand,
     gatewayArgs: envConfig.gatewayArgs,
     gatewayPort: envConfig.gatewayPort,
@@ -190,6 +204,7 @@ export function applyDesktopEnvOverlay(config, env = process.env) {
   if (overlay.spkiPin) next.spkiPin = overlay.spkiPin
   if (overlay.deviceCaPem) next.deviceCaPem = overlay.deviceCaPem
   if (overlay.keyringFp) next.keyringFp = overlay.keyringFp
+  if (overlay.authorityKeyring) next.authorityKeyring = overlay.authorityKeyring
   if (overlay.gatewayCommand) {
     next.gatewayCommand = overlay.gatewayCommand
     next.gatewayArgs = overlay.gatewayArgs

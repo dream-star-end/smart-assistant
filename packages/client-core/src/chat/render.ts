@@ -17,7 +17,7 @@ import { REVIEW_VERDICT_NEEDS_FIX, REVIEW_VERDICT_PASS } from "@openclaude/proto
 import { isServerAuthoredRow } from "./model";
 import { nativeGroup, nativeOutcome } from "./nativeDelegation";
 import type { BashTail, ChatMessage, ChildBlock } from "./model";
-import { friendlyBridgeErrorMessage, insufficientCreditsCopy, isSilentTurnErrorCode, problemCardPresentation } from "./pure";
+import { BRIDGE_ERROR_FALLBACK, friendlyBridgeErrorMessage, insufficientCreditsCopy, isSilentTurnErrorCode, problemCardPresentation } from "./pure";
 import { isRemoteCapacityExhaustedCode, REMOTE_CAPACITY_EXHAUSTED_TITLE } from "./remoteCapacityErrors";
 import { isModelSwitchConfirmationReason, modelSwitchConfirmationErrorPresentation } from "./recoveryNotices";
 import { readUserError } from "../userErrorView";
@@ -666,6 +666,7 @@ const ERROR_LABELS: Record<string, string> = {
   turn_limit: "本轮已自动免单",
   // ── 模型权威 gate 拒帧(方案 §4 R3-m12)──
   model_config_changed_retry_turn: "模型配置已更新，请重发",
+  antigravity_unavailable: "Antigravity 模型暂不可用",
   model_not_available: "模型暂不可用",
   unresolved_agent_model: "未能确定模型",
   model_authority_unavailable: "模型服务暂时不可用",
@@ -1164,7 +1165,8 @@ export function errorPresentation(
   // 仅为可读;serverMsgOk = 该码白名单且 message 过展示守卫(必非 [ 开头,故与 raw 互斥)。
   // 无正文的失败轮,tape 把 errorDetail 原样写进 text:正文 == detail 时它是诊断,不是部分回答。
   const echoesDetail = !!t && t === detail?.trim();
-  const isRaw = !t || echoesDetail || looksLikeInternalError(t) || /^\[(?:turn failed|error)\b/i.test(t);
+  const isLegacyFallback = t === BRIDGE_ERROR_FALLBACK;
+  const isRaw = !t || echoesDetail || isLegacyFallback || looksLikeInternalError(t) || /^\[(?:turn failed|error)\b/i.test(t);
   const sem = turnErrorSemantics(normalized);
   const serverMsgOk = sem.allowPublicServerMessage === true && isDisplayableServerMessage(t);
   const keepText = !isRaw && (t === byCode || serverMsgOk);
@@ -1181,7 +1183,7 @@ export function errorPresentation(
   }
   // R6:切出尾部终止器,前半段若是合法部分回答(非空、非内部串) → 作 bodyText 正常渲染,红卡在其下方。
   const { terminator } = splitTrailingTerminator(t);
-  const partialAnswer = echoesDetail ? "" : partialAnswerBody(t);
+  const partialAnswer = echoesDetail || isLegacyFallback ? "" : partialAnswerBody(t);
   // detail 优先级:已脱敏的原 _errorDetail > 终止器排查线索 > 无。真正的 JSON 信封/堆栈已被 R7 隐去。
   const detailOut = normalized === "request_too_large"
     ? safeDetail : safeDetail ?? sanitizeErrorDetail(terminator);

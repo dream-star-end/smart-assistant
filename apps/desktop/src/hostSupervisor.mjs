@@ -39,7 +39,6 @@ export function createUtilityProcessGatewayBroker(utilityProcess) {
       const childEnv = { ...env }
       Reflect.deleteProperty(childEnv, 'ELECTRON_RUN_AS_NODE')
       Reflect.deleteProperty(childEnv, 'OPENCLAUDE_TRUST_BRIDGE_IP')
-      Reflect.deleteProperty(childEnv, 'OC_CONTAINER_ID')
       Reflect.deleteProperty(childEnv, 'OC_BRIDGE_NONCE')
       const proc = utilityProcess.fork(entryPath, [], {
         env: childEnv,

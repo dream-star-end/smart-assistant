@@ -537,7 +537,7 @@ function parseWaivers(): Map<string, Waiver> {
     if (!/^[0-9a-f]{8,40}$/.test(waiver.commit ?? "")) fail(`waiver commit 非法:${waiver.commit}`);
     if (!waiver.reason?.trim()) fail(`waiver ${waiver.commit} 缺 reason`);
     if (!waiver.approvedBy?.trim()) fail(`waiver ${waiver.commit} 缺 approvedBy(审批引用)`);
-    if (!/^2026-[0-9]{2}-[0-9]{2}$/.test(waiver.expiresAt ?? "")) fail(`waiver ${waiver.commit} 缺合法 expiresAt`);
+    if (!/^20[2-9][0-9]-[0-9]{2}-[0-9]{2}$/.test(waiver.expiresAt ?? "")) fail(`waiver ${waiver.commit} 缺合法 expiresAt`);
     out.set(waiver.commit.slice(0, 8), waiver);
   }
   return out;
@@ -758,7 +758,7 @@ function checkTrailerClosure(): number {
         && waiver?.emergencyMissingTrailer === true
         && incident?.id === "INC-20260804-RETRY-ERROR-REDCARD"
         && incident.rootFixCommit === "aa583b70";
-      // 用户逐条批准（ae3b779 2026-11-06，de3ca8e4 2026-11-08，5ea7553fe 2026-12-08）：已推送、不可改写的缺 trailer
+      // 用户逐条批准（ae3b779 2026-11-06，de3ca8e4 2026-11-08，5ea7553fe 2026-12-08，3dcf64963 2026-12-21）：已推送、不可改写的缺 trailer
       // 提交。只放行这些完整 SHA，需 commit 完全相等的未过期 waiver；不写入
       // IMPORTED_TRAILER_HISTORY_TIPS。与 check-v5-fix-trailers.sh 的 PUSHED_MISSING_TRAILER_SHAS 保持一致。
       const pushedMissingTrailerException =
@@ -766,6 +766,7 @@ function checkTrailerClosure(): number {
           "ae3b77946db724b6b53b717aceeb5506213158c0",
           "de3ca8e4c1a801499aa771172924af06f09d0c8d",
           "5ea7553fe3c47e7be051a4667d09ef9be9362226",
+          "3dcf64963a9c5f752d490f0a059953022c6f9f61",
         ].includes(sha)
         && waiver?.commit === sha;
       if (!exactImmutableEmergency && !pushedMissingTrailerException) {

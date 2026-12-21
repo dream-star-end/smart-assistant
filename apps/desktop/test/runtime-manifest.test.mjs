@@ -12,6 +12,7 @@ import {
   isPlaceholderManifest,
   loadRuntimeManifest,
   parseRuntimeManifest,
+  authorityKeyringFingerprint,
   resolveRuntimeManifest,
   shouldDownloadRuntimeArtifact,
 } from '../src/host/runtime/manifest.mjs'
@@ -57,6 +58,19 @@ test('parseRuntimeManifest accepts a matching ccb artifact', () => {
   assert.equal(parsed.engine, 'ccb')
   assert.equal(parsed.selected.os, 'linux')
   assert.equal(parsed.selected.sha256, 'ab'.repeat(32))
+})
+
+test('parseRuntimeManifest validates and canonicalizes the public authority keyring', () => {
+  const ring = `k2:${Buffer.alloc(32, 2).toString('base64url')},k1:${Buffer.alloc(32, 1).toString('base64url')}`
+  const parsed = parseRuntimeManifest(validDoc({
+    authority_keyring: ring,
+    keyring_fp: authorityKeyringFingerprint(ring),
+  }), { expectedOs: 'linux', expectedArch: 'x64' })
+  assert.equal(parsed.authority_keyring, ring.split(',').sort().join(','))
+  assert.throws(
+    () => parseRuntimeManifest(validDoc({ authority_keyring: ring, keyring_fp: 'deadbeefdeadbeef' }), { expectedOs: 'linux', expectedArch: 'x64' }),
+    (err) => err instanceof ManifestError && err.code === 'AUTHORITY_KEYRING_MISMATCH',
+  )
 })
 
 test('parseRuntimeManifest rejects engine!==ccb', () => {

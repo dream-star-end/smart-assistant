@@ -83,6 +83,38 @@ test("persisted assistant model is used before switch authorization", async () =
   }
 });
 
+test("a stale degraded model is blocked before it reaches the bridge", async () => {
+  const id = "web-antigravity-degraded";
+  const model = "antigravity-gemini-4-neon";
+  const noop = () => {};
+  const auth = createMemoryAuthSession(noop, "fixture");
+  const toast = vi.fn();
+  const send = vi.fn(async () => true);
+  const fixture = {
+    activeId: id, draftSessionId: id, user: { id: "u" }, auth, authRef: { current: auth },
+    agent: { id: "main" }, demo: false, modelId: model,
+    models: [{ id: model, engine: "antigravity", degraded: true, supported_efforts: [] }],
+    sessions: [{ id, ownerUserId: "u", messageCount: 1, modelId: model }],
+    collabUi: { ...EMPTY_COLLAB_UI }, collabEpochRef: { current: 0 }, selectedSessionIdRef: { current: id },
+    draftProjectRef: { current: null }, stopRef: { current: false }, sendImplicitRatingRef: { current: null },
+    sockRef: {
+      current: {
+        execution: { sessionId: id, deviceId: null, executionEnv: "cloud" },
+        getMessages: () => [], getSession: () => ({ id }), ensureSession: noop, send,
+      },
+    },
+    setChatError: noop, setCollabUi: noop, setCollabSaveError: noop, toast,
+  } as unknown as ComposerSendInput;
+  const hook = renderHook(() => useComposerSend(fixture));
+  try {
+    await act(async () => { expect(await hook.result.current.send("继续上线")).toBe(false); });
+    expect(send).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith("当前模型暂不可用，请切换其他模型后再发送。", "info");
+  } finally {
+    hook.unmount();
+  }
+});
+
 for (const [model, mode] of [
   ["gpt-6.3-astra", "team"], ["gpt-6.2-sol", "team"],
   ["gpt-6.3-astra-400k", "solo"], ["gpt-6.3-astra-1m", "swarm"],

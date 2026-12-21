@@ -73,6 +73,7 @@ const TURN_COPY: Record<TurnErrorCode, readonly [UserErrorCategory, string]> = {
   phantom_turn: ['model', '模型未能产生有效回复，请继续或切换模型。'],
   turn_limit: ['execution', '任务暂时中断，已有进度已保留，可以从断点继续。'],
   model_config_changed_retry_turn: ['model', '模型配置刚刚更新，本轮已停止。请在当前会话继续。'],
+  antigravity_unavailable: ['model', 'Antigravity 模型暂时不可用，请切换其他模型后继续；如果其他模型也无法使用，请联系管理员。'],
   model_not_available: ['model', '当前模型暂时无法接收请求，请切换模型后继续。'],
   unresolved_agent_model: ['model', '没能确定本轮使用的模型，请重新选择模型后发送。'],
   model_authority_unavailable: ['model', '模型配置暂时无法读取，请稍后重试。'],
