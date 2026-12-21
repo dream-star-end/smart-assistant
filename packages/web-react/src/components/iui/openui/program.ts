@@ -103,6 +103,17 @@ function compileLine(source: string, components: object): Line {
             manifest.els.length && manifest.els.length <= 8);
           walkAST(manifest, item => check(item.k === "Arr" || item.k === "Num" || item.k === "Str"));
         }
+        if (node.name === "Cinema") {
+          const [title, layers, palette, note] = node.args;
+          check(node.args.length <= 4 && title?.k === "Str" && title.v.trim() && title.v.length <= 180);
+          check(layers?.k === "Arr" && layers.els.length && layers.els.length <= 24);
+          for (const layer of layers.els) {
+            check(layer.k === "Arr" && layer.els[0]?.k === "Str" && layer.els.length <= 7);
+            walkAST(layer, part => check(part.k !== "Comp" || part.fn || part.name === "Round" || part.name === "Abs"));
+          }
+          if (palette) check(palette.k === "Str" && ["ember", "ice", "violet"].includes(palette.v));
+          if (note) check(note.k === "Str" && note.v.length <= 240);
+        }
         if (fields.has(node.name)) check(node.args[0]?.k === "StateRef");
         if (node.name === "VisualSheet" || node.name === "Lab") {
           // The guest program and sheet are literal, never constructed by
@@ -114,7 +125,7 @@ function compileLine(source: string, components: object): Line {
             check(node.args.length <= 4 && kind.v.trim() && kind.v.length + source.v.length <= 12288);
             if (arg) check(arg.k === "Num" && Number.isInteger(arg.v) && arg.v >= 128 && arg.v <= 720);
           } else {
-            check((kind.v === "canvas" || kind.v === "three") && safeProgram(source.v));
+            check((kind.v === "canvas" || kind.v === "three" || kind.v === "cinema") && safeProgram(source.v));
             check(node.args.length <= 5 && arg?.k === "Arr" && arg.els.length <= 12);
             if (ms) check(ms.k === "Num" && Number.isInteger(ms.v) && ms.v >= 1000 && ms.v <= 20000);
           }
@@ -180,8 +191,8 @@ function assemble(lines: Line[]): LocalFrame {
       for (const name of line.capabilities) {
         if (name === "MediaCanvas") check(++media <= 1);
         if (name === "Playback") check(++clocks <= 4);
-        if (name === "Timeline" || name === "Lab") check(++timelines <= 1);
-        if (name === "Lab" || name === "VisualSheet") check(++studios <= 1);
+        if (name === "Timeline" || name === "Lab" || name === "Cinema") check(++timelines <= 1);
+        if (name === "Lab" || name === "VisualSheet" || name === "Cinema") check(++studios <= 1);
         if (name === "DragDiagram" || name === "Scene3D") check(++surfaces <= 3);
       }
     }

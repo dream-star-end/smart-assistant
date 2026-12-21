@@ -21,13 +21,13 @@ export const visualSheet = defineComponent({
 export const lab = defineComponent({
   name: "Lab", description: "User activated, isolated drawing function",
   props: z.object({
-    title, mode: z.enum(["canvas", "three"]), script: z.string(), inputs: z.array(z.number()).max(12),
+    title, mode: z.enum(["canvas", "three", "cinema"]), script: z.string(), inputs: z.array(z.number()).max(12),
     duration: z.number().optional(),
   }),
   component: function LabNode({ props }) {
     if (useIsStreaming()) return loading;
     const { mode, script, inputs, duration = 6000 } = props;
-    if (!safeProgram(script) || !safeTick(0, inputs) || !["canvas", "three"].includes(mode) ||
+    if (!safeProgram(script) || !safeTick(0, inputs) || !["canvas", "three", "cinema"].includes(mode) ||
       !Number.isInteger(duration) || duration < 1000 || duration > 20000) {
       return <span className="text-meta text-muted">请检查实验参数、画布类型与时长。</span>;
     }

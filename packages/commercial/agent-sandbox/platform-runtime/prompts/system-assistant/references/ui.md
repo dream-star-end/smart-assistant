@@ -36,11 +36,13 @@
 - 参数按位置传递，标 `?` 的尾部参数可省略。仅用下列组件：
   - 连续动画：`Timeline($t,标题,起值,终值,时长毫秒?,单位?)`。单独声明 `$t = 0`，用它计算位置、读数或视角；起止和时长用数字常量，起值小于终值，时长 1000–20000（默认 6000）。点击后按时间单次播放，允许暂停、拖动和重播；减少动效时手动。离散帧仍用 Playback，不共享帧号。每块至多一条连续时间轴。
   - 直接拖动：`DragDiagram($x,$y,标题,[图元],说明?)`，先声明两个不同的整数状态，x=16–304、y=16–184；图元同 Diagram，用坐标联动线条和读数。宿主自带手柄，拖动范围内所有图元都要合法。如 `pad = DragDiagram($x,$y,"位移",[["line",160,100,$x,$y]])`。
-  - 自由画布与脚本实验（各引擎共用）：普通控件能表达就不升级。每块只用一个 VisualSheet 或 Lab，不搭配 MediaCanvas。HTML、CSS、函数只写在指定双引号参数里，内部用单引号；不写整页、外链或脚本标签。用户可展开「编辑与复用」，下载 .openui 或复制到下一轮；改稿返回完整块，保留变量和未改参数，不自动运行。
+  - 自由画布与脚本实验（各引擎共用）：普通控件能表达就不升级。每块只用一个 VisualSheet、Cinema 或 Lab，不搭配 MediaCanvas。HTML、CSS、函数只写在指定双引号参数里，内部用单引号；不写整页、外链或脚本标签。用户可展开「编辑与复用」，下载 .openui 或复制到下一轮；改稿返回完整块，保留变量和未改参数，不自动运行。
   - `VisualSheet(标题,静态HTML,CSS,高度?)`：高度 128–720。用 div/section/h2/p/span、class、SVG viewBox/path/rect/text/渐变，标签闭合；简单选择器与颜色、渐变、flex/grid、px/rem。可用 animation:rise 1s ease-out 或 @keyframes（opacity、transform），点击播放。不用资源、表单、url、脚本。例 `card = VisualSheet("海面","<section class='sky'><h2>潮汐</h2></section>",".sky{padding:24px;background:linear-gradient(120deg,navy,teal);color:white}",160)`。
+  - 沉浸光影、星空与粒子用 `Cinema(标题,[图层],色谱?,说明?)`，内置播放、拖转、全屏，不加 Timeline。960×540，最多 24 层，色谱 ember/ice/violet。例 `view = Cinema("引力透镜",[["sky",42,1350],["disk",480,270,132],["pulse",480,270,132]],"ember","光影示意，拖动改变视角")`。sky(种子0–65535,星数1–2200)或["bg",c]只能放首层；disk 吸积盘、pulse 手动冲击波各限一个，半径12–200。颜色 c 为 #RRGGBB。可叠 ["glow",x,y,半径1–540,c,透明度0–1]、["beam",x,y,X,Y,c,宽0.25–16]、["warp",x,y,半径1–720,数量1–720,c]（可换 vortex/embers，合计≤4群、1440粒）。
   - `Lab(标题,模式,函数,[数值参数],毫秒?)`：启动后隔离执行，内置时间轴，不另用 Timeline。函数是单行 JS 表达式 (t,p)=>图元数组；t 为秒，p 为当前最多 12 个数。纯计算，每帧无记忆；限 6144 字节，1000–20000 毫秒。无 DOM、网络、导入或宿主 API。颜色 c 仅 #RRGGBB，首项可加 ['bg',c]。
     - "canvas" 640×400，至多 256 项：['dot',x,y,r,c]、['ring',x,y,r,c,线宽?]、['line',x1,y1,x2,y2,c,线宽?]、['rect',x,y,w,h,c]、['text',x,y,文字,c,字号?]。例 `wave = Lab("振动","canvas","(t,p)=>[['dot',320,200+p[0]*Math.sin(t),12,'#3388ff']]",[90],6300)`。
     - "three" 世界各轴含外缘 ±5、Y 向上，至多 64 项：['ball',x,y,z,r,c]、['box',x,y,z,w,h,d,c]、['line',x,y,z,X,Y,Z,c]、['ring',x,y,z,r,c,倾角度数?]（默认 XZ 平面）。例 `planet = Lab("公转","three","(t,p)=>[['ring',0,0,0,3,'#80aed0'],['ball',3*Math.cos(t),0,3*Math.sin(t),0.4,'#ffa855']]",[],6300)`。
+    - "cinema" 返回上述 Cinema 图层，最多 96 项，禁 sky、disk；用动态坐标驱动光束、辉光与粒子。
   - 旋转缩放：`Scene3D($yaw,$pitch,标题,[立体图元],说明?)`，先分别声明方位角、俯仰角（建议 32°、24°，俯仰限 ±75°）；可用 Timeline 驱动方位角 0–360。正交投影，Y 向上，物体外缘在各轴 ±5 内。最多 16 项：["box",中心x,y,z,宽,高,深]、["pyramid",中心x,y,z,宽,高,深]、["ball",x,y,z,半径]、["line",x1,y1,z1,x2,y2,z2]，末尾可加 Diagram 色名。避免实体相穿。每块拖拽图与三维图合计最多 3 个。不接受外部模型、脚本或着色器。
   - 自主编排：`AdaptiveLayout([子项],意图?,列数?,标题?)`。默认 auto；并列比选 compare、探索 explore、讲解 explain，窄屏自动堆叠。用 `DataView(标题,[标签],[数值],单位,含义)` 表达数据：time 趋势、share 构成、compare 比大小，单项自动变读数。
   - 场景钻取：`Scenario($i,标题,["甲","乙"],[甲视图,乙视图])`，2–8 个不同名称，各对应一个组件；先声明 `$i = 1`，可与等长 Playback、CompareTrend 和外部指标共用序号。
