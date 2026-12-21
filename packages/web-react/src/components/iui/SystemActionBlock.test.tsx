@@ -350,4 +350,58 @@ describe("risk tier visual presentation and direct-applied receipt cards", () =>
     expect(screen.getAllByText(/重复执行/)).toHaveLength(1);
     expect(screen.getByRole("button", { name: "刷新状态" })).toBeVisible();
   });
+
+  it("keeps the error alert visible after background refresh when opening confirmation fails (e.g. 403 first-party origin)", async () => {
+    const a = actions();
+    a.getConfirmation = vi.fn(async () => {
+      throw Object.assign(new Error("forbidden"), { code: "BROWSER_CONFIRMATION_REQUIRED" });
+    });
+
+    render(view(a));
+    await screen.findByText("更改通知");
+    fireEvent.click(screen.getByRole("button", { name: "查看并确认" }));
+
+    await waitFor(() => expect(a.getConfirmation).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(a.getDetail).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "请在本人登录的第一方页面重新打开确认（当前访问域名或登录态未通过第一方校验）。",
+    );
+    expect(screen.getByRole("button", { name: "刷新状态" })).toBeVisible();
+
+    // Explicit user refresh clears the stale error alert.
+    fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
+    await waitFor(() => expect(a.getDetail).toHaveBeenCalledTimes(3));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keeps confirm failure alert while still prepared, but clears it when refreshed state transitions to succeeded", async () => {
+    const a = actions();
+    let refreshedState: SystemActionDetail = detail();
+    a.getDetail = vi.fn(async () => refreshedState);
+    a.confirm = vi.fn(async () => {
+      throw new Error("network error");
+    });
+
+    render(view(a));
+    await screen.findByText("更改通知");
+    fireEvent.click(screen.getByRole("button", { name: "查看并确认" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认执行" }));
+
+    await waitFor(() => expect(a.getDetail).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("alert")).toHaveTextContent("结果尚未核实，请刷新状态，勿重复执行。");
+
+    // If a subsequent background refresh observes terminal succeeded state, clear the error and render receipt.
+    refreshedState = {
+      ...detail(),
+      state: "succeeded",
+      preview: null,
+      result: { summary: "已关闭邮件通知", completion: "done" },
+    };
+    fireEvent.click(screen.getByRole("button", { name: "查看并确认" }));
+    const dialog2 = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog2).getByRole("button", { name: "确认执行" }));
+    await screen.findByText("已关闭邮件通知");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
 });

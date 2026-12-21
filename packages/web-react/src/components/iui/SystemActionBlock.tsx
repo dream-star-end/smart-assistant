@@ -19,6 +19,23 @@ const LABELS: Record<SystemActionSummary["state"], string> = {
   unknown: "结果待核对",
 };
 
+function actionErrorMessage(err: unknown, fallback: string): string {
+  const code =
+    err && typeof err === "object" && typeof (err as { code?: unknown }).code === "string"
+      ? (err as { code: string }).code
+      : undefined;
+  switch (code) {
+    case "BROWSER_CONFIRMATION_REQUIRED":
+      return "请在本人登录的第一方页面重新打开确认（当前访问域名或登录态未通过第一方校验）。";
+    case "REAUTH_PROOF_REQUIRED":
+      return "请在本机重新验证身份后再确认。";
+    case "UNAVAILABLE":
+      return "该确认服务暂时不可用，请稍后重试。";
+    default:
+      return fallback;
+  }
+}
+
 function ReceiptChanges({ changes }: { changes?: SystemActionChange[] }) {
   if (!changes?.length) return null;
   return (
@@ -205,7 +222,7 @@ export function SystemActionBlock({
     },
     [proposalId],
   );
-  async function refresh() {
+  async function refresh(options?: { preserveError?: boolean }) {
     if (!allowed || !actions) return;
     const key = scopeKey;
     try {
@@ -213,9 +230,13 @@ export function SystemActionBlock({
       if (scope.current !== key) return;
       if (d.id !== proposalId) throw new Error("mismatched action");
       accept(d, key);
-      setError("");
+      if (!options?.preserveError || d.state !== "prepared") {
+        setError("");
+      }
     } catch {
-      if (scope.current === key) setError("暂时无法核验这项操作，请刷新状态后再试。");
+      if (scope.current === key && !options?.preserveError) {
+        setError("暂时无法核验这项操作，请刷新状态后再试。");
+      }
     }
   }
   useEffect(() => {
@@ -290,10 +311,10 @@ export function SystemActionBlock({
         throw new Error("not confirmable");
       accept(c.detail, key);
       setChallenge({ ...c, scope: key });
-    } catch {
+    } catch (err) {
       if (scope.current === key) {
-        setError("操作或价格可能已变化，请刷新并重新查看。");
-        void refresh();
+        setError(actionErrorMessage(err, "操作或价格可能已变化，请刷新并重新查看。"));
+        void refresh({ preserveError: true });
       }
     } finally {
       if (scope.current === key) setBusy(false);
@@ -315,10 +336,10 @@ export function SystemActionBlock({
       if (scope.current !== key) return;
       if (result.id !== proposalId) throw new Error("mismatched action");
       setRecord({ scope: key, detail: { ...c.detail, ...result, preview: null } });
-    } catch {
+    } catch (err) {
       if (scope.current === key) {
-        setError("结果尚未核实，请刷新状态，勿重复执行。");
-        void refresh();
+        setError(actionErrorMessage(err, "结果尚未核实，请刷新状态，勿重复执行。"));
+        void refresh({ preserveError: true });
       }
     } finally {
       if (scope.current === key) setBusy(false);
@@ -347,8 +368,10 @@ export function SystemActionBlock({
       const result = await actions.deny(proposalId);
       if (scope.current === key && result.id === proposalId)
         setRecord({ scope: key, detail: { ...detail, ...result, preview: null } });
-    } catch {
-      if (scope.current === key) setError("尚未确认是否已忽略，请刷新状态。");
+    } catch (err) {
+      if (scope.current === key) {
+        setError(actionErrorMessage(err, "尚未确认是否已忽略，请刷新状态。"));
+      }
     } finally {
       if (scope.current === key) setBusy(false);
     }
