@@ -1700,7 +1700,7 @@ UPDATE verification_runs SET status='closed',closed_at=NOW()
 INSERT INTO release_verification_evidence(
   release_id,generation,run_id,model_matrix,incident_manifest_sha256,result_sha256
 ) SELECT '$(ds_lit "$release")',$generation,'$VERIFICATION_RUN_ID',
-         ARRAY['deepseek-v4-flash','gpt-5.6-luna']::text[],'$incident_sha','$result_sha'
+         ARRAY['deepseek-v4-flash','gpt-6-luna']::text[],'$incident_sha','$result_sha'
  WHERE EXISTS (SELECT 1 FROM verification_runs WHERE id='$VERIFICATION_RUN_ID' AND status='closed');
 SQL
   local evidence

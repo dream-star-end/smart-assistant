@@ -93,7 +93,7 @@ test('@release-gate fixed model route + durable terminal + sponsored billing evi
   expect(evidence.model).toBe(cfg.model);
   expect(evidence.request_id).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
   expect(evidence.dispatch_session_id).toBe(sid);
-  if (cfg.model === 'gpt-5.6-luna') {
+  if (cfg.model === 'gpt-6-luna') {
     expect(evidence.usage_session_id).toMatch(/^oceng-[0-9a-f]{48}$/);
   } else {
     expect(evidence.usage_session_id).toBe(sid);

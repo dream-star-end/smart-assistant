@@ -34,19 +34,19 @@ export interface E2EConfig {
   sessionPrefix: string;
 }
 
-const FIXED_MODELS = new Set(['gpt-5.6-luna', 'deepseek-v4-flash']);
+const FIXED_MODELS = new Set(['gpt-6-luna', 'deepseek-v4-flash']);
 
 let cached: E2EConfig | null = null;
 
 export function config(): E2EConfig {
   if (cached) return cached;
   if (process.env.OC_E2E_MODEL) {
-    throw new Error('[e2e/env] OC_E2E_MODEL 已废止；验证矩阵固定为 gpt-5.6-luna + deepseek-v4-flash');
+    throw new Error('[e2e/env] OC_E2E_MODEL 已废止；验证矩阵固定为 gpt-6-luna + deepseek-v4-flash');
   }
   const baseUrl = required('OC_E2E_BASE_URL').replace(/\/+$/, '');
   const model = required('OC_E2E_MATRIX_MODEL');
   if (!FIXED_MODELS.has(model)) {
-    throw new Error(`[e2e/env] 非法矩阵模型 ${model}；只允许 gpt-5.6-luna / deepseek-v4-flash`);
+    throw new Error(`[e2e/env] 非法矩阵模型 ${model}；只允许 gpt-6-luna / deepseek-v4-flash`);
   }
   cached = {
     baseUrl,

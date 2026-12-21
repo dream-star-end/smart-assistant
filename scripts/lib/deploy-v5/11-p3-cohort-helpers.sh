@@ -391,12 +391,12 @@ WITH eval_user AS (
   SELECT id FROM users WHERE email='v5-evals@claudeai.chat' AND credits > 0
 ), ready AS (
   SELECT (SELECT count(*) FROM eval_user)=1
-     AND EXISTS (SELECT 1 FROM model_catalog WHERE model_id='gpt-5.6-luna' AND state='active'
+     AND EXISTS (SELECT 1 FROM model_catalog WHERE model_id='gpt-6-luna' AND state='active'
                   AND engine='codex' AND provider_id='codex')
-     AND EXISTS (SELECT 1 FROM model_pricing WHERE model_id='gpt-5.6-luna'
+     AND EXISTS (SELECT 1 FROM model_pricing WHERE model_id='gpt-6-luna'
                   AND enabled IS TRUE AND visibility IN ('hidden','public'))
      AND (SELECT count(*) FROM model_pricing p,eval_user u
-           WHERE p.model_id IN ('gpt-5.6-luna','deepseek-v4-flash') AND p.enabled IS TRUE
+           WHERE p.model_id IN ('gpt-6-luna','deepseek-v4-flash') AND p.enabled IS TRUE
              AND (p.visibility='public' OR EXISTS (
                SELECT 1 FROM model_visibility_grants g
                 WHERE g.user_id=u.id AND g.model_id=p.model_id
@@ -407,7 +407,7 @@ WITH eval_user AS (
     expected_generation,approval_ref,expires_at
   )
   SELECT encode(public.digest(convert_to('$prefix','UTF8'),'sha256'),'hex'),u.id,'$prefix',
-         ARRAY['deepseek-v4-flash','gpt-5.6-luna']::text[],
+         ARRAY['deepseek-v4-flash','gpt-6-luna']::text[],
          '$(ds_lit "$release")',$generation,'deploy:$(ds_lit "$OP")',NOW()+INTERVAL '90 minutes'
     FROM eval_user u,ready r WHERE r.ok
   RETURNING id::text,session_prefix
@@ -724,7 +724,7 @@ assert_release_verification_evidence() {
 SELECT count(*) FROM release_verification_evidence e
 JOIN verification_runs r ON r.id=e.run_id
  WHERE e.release_id='$(ds_lit "$DS_candidate_release")' AND e.generation=$DS_generation
-   AND e.model_matrix=ARRAY['deepseek-v4-flash','gpt-5.6-luna']::text[]
+   AND e.model_matrix=ARRAY['deepseek-v4-flash','gpt-6-luna']::text[]
    AND r.status='closed';
 SQL
 )" || return 1
@@ -794,18 +794,18 @@ WITH admin AS (
   SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1
 ), before_row AS (
   SELECT jsonb_build_object('visibility',visibility,'enabled',enabled) AS value
-    FROM model_pricing WHERE model_id='gpt-5.6-luna'
+    FROM model_pricing WHERE model_id='gpt-6-luna'
 ), updated AS (
   UPDATE model_pricing SET visibility='$visibility',enabled=TRUE,lock_version=lock_version+1,updated_at=NOW()
-   WHERE model_id='gpt-5.6-luna'
+   WHERE model_id='gpt-6-luna'
      AND EXISTS (SELECT 1 FROM admin)
      AND EXISTS (SELECT 1 FROM before_row)
-     AND EXISTS (SELECT 1 FROM model_catalog WHERE model_id='gpt-5.6-luna' AND state='active'
+     AND EXISTS (SELECT 1 FROM model_catalog WHERE model_id='gpt-6-luna' AND state='active'
                   AND engine='codex' AND provider_id='codex')
    RETURNING jsonb_build_object('visibility',visibility,'enabled',enabled) AS value
 ), audited AS (
   INSERT INTO admin_audit(admin_id,action,target,before,after)
-  SELECT admin.id,'pricing.patch','model:gpt-5.6-luna',before_row.value,updated.value
+  SELECT admin.id,'pricing.patch','model:gpt-6-luna',before_row.value,updated.value
     FROM admin,before_row,updated RETURNING 1
 )
 SELECT count(*) FROM audited;
