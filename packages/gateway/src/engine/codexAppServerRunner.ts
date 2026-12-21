@@ -879,8 +879,24 @@ export class CodexAppServerRunner extends EventEmitter {
   async compactForHandoff(): Promise<NativeModelHandoffArtifact> {
     // A remote thread's rollout lives on the node; there is no local artifact to export.
     if (this.opts.remote) throw new Error('CODEX_REMOTE_COMPACTION_UNSUPPORTED')
-    if (!this.proc || !this.attached || !this.threadId) throw new Error('CODEX_NATIVE_COMPACTION_SESSION_NOT_READY')
     if (this.processing || this.currentTurnCompleter || this.pendingNativeCompaction || this.compactPrivacyPreparing) throw new Error('CODEX_NATIVE_COMPACTION_BUSY')
+    if (this._preheatPromise) {
+      await this._preheatPromise.catch(() => {})
+      if (this.processing || this.currentTurnCompleter || this.pendingNativeCompaction || this.compactPrivacyPreparing) throw new Error('CODEX_NATIVE_COMPACTION_BUSY')
+    }
+    // No established local thread with turns yet (unstarted, cleared, or volatile empty preheat thread):
+    // nothing to compact natively — skip safely instead of throwing CODEX_NATIVE_COMPACTION_SESSION_NOT_READY
+    // into failures.0.jsonl. When `this.threadId` IS set but `!this.proc || !this.attached` (e.g. after idle
+    // proc retirement or resumed preheat), fall through to spawn + thread/resume below.
+    if (!this.threadId || this._unannouncedPreheatThread) {
+      log.info('codex native compact skipped: session thread not established', {
+        sessionKey: this.opts.sessionKey,
+        hasProc: Boolean(this.proc),
+        attached: this.attached,
+        unannouncedPreheat: this._unannouncedPreheatThread,
+      })
+      return { source: 'codex', compactStartedAt: Date.now(), summaryText: '' }
+    }
     const sourceThread = this.threadId
     let expectedGeneration = this._preheatGeneration
     const assertCurrent = () => {

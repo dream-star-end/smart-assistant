@@ -132,6 +132,7 @@ function makeFakeChild(): {
 
 function createRelayTestHarness(opts: {
   readonly settlement?: "deferred" | "unverified" | "conflict"
+  readonly pendingDiag?: { readonly failureStage?: string; readonly reason?: string }
   readonly toolAckTimeoutMs?: number
   readonly authorizeTimeoutMs?: number
 } = {}) {
@@ -362,7 +363,12 @@ function createRelayTestHarness(opts: {
         async beforeDispatch() {},
         async terminal(receipt) {
           financeTerminalCalls += 1
-          if (opts.settlement === 'unverified') return { state: 'pending' as const }
+          if (opts.settlement === 'unverified') {
+            return {
+              state: 'pending' as const,
+              ...(opts.pendingDiag ?? {}),
+            }
+          }
           if (opts.settlement) return {
             state: 'pending' as const,
             execution: { requestId, receiptDigest: opts.settlement === 'deferred' ? receipt.receiptDigest : '0'.repeat(64) },
@@ -977,3 +983,38 @@ for (const settlement of ['deferred', 'unverified', 'conflict'] as const) {
     }
   })
 }
+
+test('OCV5-1389: relay preserves REMOTE_BILLING_PENDING fence code while recording sanitized failureStage & reason', async () => {
+  const h = createRelayTestHarness({
+    settlement: 'unverified',
+    pendingDiag: { failureStage: 'persist_receipt_proof', reason: 'PROOF_COST_OR_LEDGER_MISMATCH' },
+  })
+  try {
+    await h.admitAndDispatch('record billing diagnostic')
+    h.emitStdout([
+      {
+        kind: 'usage',
+        semanticsId: 'agy-per-turn-v1',
+        sampleId: 'u-1389',
+        scopeId: 'turn-1389',
+        rawCounters: { input_tokens: 50, output_tokens: 10, cache_read_tokens: 0 },
+      },
+      { kind: 'turnTerminal', terminalId: 'term-1389', status: 'success' },
+    ])
+    assert.equal(await h.waitForFence(), 'REMOTE_BILLING_PENDING')
+    const files = readdirSync(h.journalDir)
+    const pendingFile = files.find((f) => f.endsWith('-terminal-billing-pending.json'))
+    const fenceFile = files.find((f) => f.endsWith('-fence.json'))
+    assert.ok(pendingFile, 'must record terminal-billing-pending journal entry')
+    assert.ok(fenceFile, 'must record fence journal entry')
+    const pendingJson = JSON.parse(readFileSync(join(h.journalDir, pendingFile), 'utf8')) as Record<string, unknown>
+    assert.equal(pendingJson.failureStage, 'persist_receipt_proof')
+    assert.equal(pendingJson.reason, 'PROOF_COST_OR_LEDGER_MISMATCH')
+    const fenceJson = JSON.parse(readFileSync(join(h.journalDir, fenceFile), 'utf8')) as Record<string, unknown>
+    assert.equal(fenceJson.code, 'REMOTE_BILLING_PENDING')
+    assert.equal(fenceJson.subReason, 'persist_receipt_proof:PROOF_COST_OR_LEDGER_MISMATCH')
+    assert.equal(fenceJson.detail, 'REMOTE_BILLING_PENDING:persist_receipt_proof:PROOF_COST_OR_LEDGER_MISMATCH')
+  } finally {
+    await h.cleanup()
+  }
+})

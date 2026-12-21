@@ -317,4 +317,60 @@ test('OCV5-1388: a plain active turn survives an unrelated selfhost epoch bump',
   })
   assert.equal(touched.res.statusCode, 409)
   assert.equal(touched.res.json().error.code, 'MODEL_CONFIG_CHANGED')
+  assert.equal(touched.res.json().error.reason, 'turn_model_scope_touched_or_global_bump')
+  assert.equal(touched.res.json().error.fromEpoch, 9)
+  assert.equal(touched.res.json().error.currentEpoch, 10)
+})
+
+test('OCV5-1388: admitted remote turn survives consecutive unrelated epoch bumps, returns current securityEpoch, and surfaces structured 409 reason', async () => {
+  const signer = AuthoritySigner.createEphemeral()
+  const initial = mint(signer)
+  const t1 = ORIGINAL + 25 * 60_000
+  const r1 = await run(signer, initial.bundle.lease, t1, {
+    selfhost: true,
+    status: 'admitted',
+    epoch: 10n,
+    scope: true,
+  })
+  assert.equal(r1.res.statusCode, 200)
+  assert.equal(r1.res.json().securityEpoch, 10)
+  const lease1 = verifyTurnLease(r1.res.json().lease, signer.publicKeyring(), t1)
+  assert.equal(lease1.securityEpoch, 9, 'signed envelope preserves admitted epoch for authority binding')
+
+  const t2 = t1 + 25 * 60_000
+  const r2 = await run(signer, r1.res.json().lease, t2, {
+    selfhost: true,
+    status: 'accepted',
+    epoch: 11n,
+    scope: true,
+  })
+  assert.equal(r2.res.statusCode, 200)
+  assert.equal(r2.res.json().securityEpoch, 11)
+  assert.equal(verifyTurnLease(r2.res.json().lease, signer.publicKeyring(), t2).expiresAt, t2 + TURN_LEASE_TTL_MS)
+
+  const revoked = await run(signer, r2.res.json().lease, t2 + 60_000, {
+    selfhost: true,
+    status: 'accepted',
+    epoch: 12n,
+    scope: false,
+  })
+  assert.equal(revoked.res.statusCode, 409)
+  assert.deepEqual(revoked.res.json().error, {
+    code: 'REMOTE_LEASE_REVOKED',
+    message: 'model security epoch changed',
+    reason: 'remote_scope_touched_or_global_bump',
+    fromEpoch: 9,
+    currentEpoch: 12,
+  })
+
+  const disabled = await run(signer, initial.bundle.lease, t1, {
+    selfhost: false,
+    epoch: 10n,
+    scope: true,
+  })
+  assert.equal(disabled.res.statusCode, 409)
+  assert.equal(disabled.res.json().error.code, 'MODEL_CONFIG_CHANGED')
+  assert.equal(disabled.res.json().error.reason, 'scoped_revalidation_disabled')
+  assert.equal(disabled.res.json().error.fromEpoch, 9)
+  assert.equal(disabled.res.json().error.currentEpoch, 10)
 })

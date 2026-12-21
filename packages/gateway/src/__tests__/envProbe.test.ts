@@ -295,14 +295,39 @@ describe('envProbe', () => {
     assert.equal(second.uid, '3')
   })
 
-  it('injects ENV as the first prompt slot from the process cache', async () => {
+  it('injects ENV at the tail after the stable static prefix so deploys do not bust KV cache', async () => {
     probeEnvFacts(fakeDeps({ env: selfhostEnv, files: selfhostFiles }))
     const result = await buildPromptContext({ agentId: 'wired-agent' })
-    assert.equal(result.applied[0]?.name, 'ENV')
+    assert.equal(result.applied.at(-1)?.name, 'ENV')
+    assert.notEqual(result.applied[0]?.name, 'ENV')
     assert.match(result.content, /uid=3 agent=wired-agent/)
     assert.match(result.content, /inst=新个人版V5自用/)
     // OCV5-166:容器引擎子进程(网页/cron 会话都走这里)拿到用户面时区,而非出口 TZ。
     assert.match(result.content, /^user_tz=Asia\/Shanghai UTC\+08:00 /m)
+
+    // Changing release sourceCommit must keep the entire prompt prefix before ENV 100% byte-identical
+    // in both legacy and static-first layouts.
+    const nextCommit = 'deadbeefcafebabe11223344556677889900aabb'
+    const nextFiles = {
+      ...selfhostFiles,
+      [MANIFEST]: { content: JSON.stringify({ sourceCommit: nextCommit }) },
+    }
+    for (const cacheLayout of ['legacy', 'static-first'] as const) {
+      resetEnvFactsCache()
+      probeEnvFacts(fakeDeps({ env: selfhostEnv, files: selfhostFiles }))
+      const before = await buildPromptContext({ agentId: 'wired-agent', cacheLayout })
+      resetEnvFactsCache()
+      probeEnvFacts(fakeDeps({ env: selfhostEnv, files: nextFiles }))
+      const after = await buildPromptContext({ agentId: 'wired-agent', cacheLayout })
+
+      assert.equal(before.applied.at(-1)?.name, 'ENV', cacheLayout)
+      assert.equal(after.applied.at(-1)?.name, 'ENV', cacheLayout)
+      const [beforePrefix] = before.content.split('# Env · 勿重探')
+      const [afterPrefix] = after.content.split('# Env · 勿重探')
+      assert.ok(beforePrefix && beforePrefix.length > 0, cacheLayout)
+      assert.equal(beforePrefix, afterPrefix, `${cacheLayout} prefix before ENV must be byte-stable across deploys`)
+      assert.notEqual(before.content, after.content, `${cacheLayout} live ENV tail still reflects the new release stamp`)
+    }
   })
 
   // ─── OCV5-166 用户面时区(与出口对齐的 OPENCLAUDE_CCB_TZ/TZ 正交) ───

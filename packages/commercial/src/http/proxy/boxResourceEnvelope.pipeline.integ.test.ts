@@ -584,7 +584,7 @@ test("checkout candidate admits 64x128KiB; ready-off and lease-only stay legacy"
         turn_key text, parent_turn_key text, dispatch_id text, attempt_no integer,
         verification_run_id text, would_have_cost_credits bigint,
         board_project_id text, board_project_source text, board_project_captured_at timestamptz,
-        api_key_id bigint, ledger_id bigint, workload text CHECK (workload = 'auto_dream'), UNIQUE (user_id, request_id));
+        api_key_id bigint, ledger_id bigint, workload text CHECK (workload = 'auto_dream'), error_msg text, UNIQUE (user_id, request_id));
       CREATE TABLE ${SCHEMA}.request_finalize_journal (
         request_id text PRIMARY KEY, user_id bigint NOT NULL, container_id bigint, state text NOT NULL,
         ctx jsonb, precheck_credits bigint, dispatch_id text, attempt_no integer,

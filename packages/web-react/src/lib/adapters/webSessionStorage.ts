@@ -52,6 +52,66 @@ export type {
   StoredSession,
 };
 
+export interface IdbTransactionDiagnostics {
+  readonly stage: string;
+  readonly storeNames: readonly string[];
+  readonly timedOut: boolean;
+  readonly aborted: boolean;
+  readonly settled: boolean;
+  readonly lateCallback: boolean;
+  readonly errorName: string;
+  readonly errorStack?: string;
+}
+
+export class IdbTransactionError extends Error {
+  readonly diagnostics: IdbTransactionDiagnostics;
+  readonly originalError?: unknown;
+
+  constructor(message: string, diagnostics: IdbTransactionDiagnostics, originalError?: unknown) {
+    super(message);
+    this.name = diagnostics.errorName || "IdbTransactionError";
+    this.diagnostics = diagnostics;
+    this.originalError = originalError;
+    if (originalError instanceof Error && typeof originalError.stack === "string" && !this.stack) {
+      this.stack = originalError.stack;
+    }
+  }
+}
+
+function extractErrorName(error: unknown): string {
+  const name = (error as { name?: unknown } | null)?.name;
+  return typeof name === "string" && name.length > 0 ? name : "";
+}
+
+function extractErrorMessage(error: unknown): string {
+  const msg = (error as { message?: unknown } | null)?.message;
+  return typeof msg === "string" && msg.length > 0 ? msg : "";
+}
+
+function extractErrorStack(error: unknown): string | undefined {
+  const stack = (error as { stack?: unknown } | null)?.stack;
+  return typeof stack === "string" && stack.length > 0 ? stack : undefined;
+}
+
+function isInactiveTransactionError(error: unknown): boolean {
+  const name = extractErrorName(error);
+  return (
+    name === "TransactionInactiveError" ||
+    name === "InvalidStateError" ||
+    name === "AbortError"
+  );
+}
+
+interface DurableTxContext {
+  readonly isActive: () => boolean;
+  readonly fail: (reason: unknown, stepName?: string) => void;
+  readonly guardRequest: <R>(
+    req: IDBRequest<R>,
+    stepName: string,
+    onSuccess: (result: R) => void,
+  ) => IDBRequest<R>;
+}
+
 export interface SessionStoreOptions {
   /** 多实例 profile 隔离（§2.3）；缺省 = 历史单实例命名，保证既有 IndexedDB 数据连续。 */
   readonly profileId?: string;
@@ -63,6 +123,8 @@ export interface SessionStoreOptions {
   readonly txTimeoutMs?: number;
   /** OCV5-1150: IDB `writeEpoch` 守卫拦截到旧写时回调最新远端快照，供当前标签页拉取合并。 */
   readonly onRemoteNewerSession?: (newer: StoredSession) => void;
+  /** OCV5-1365: L1 结构化事务诊断回调（事务阶段、timeout/abort/迟到回调态与错误栈）。 */
+  readonly onTransactionDiagnostic?: (diagnostics: IdbTransactionDiagnostics) => void;
 }
 
 const DISPATCH_DB_VERSION = 1;
@@ -116,6 +178,7 @@ class IdbKV {
   private readonly storesToCreate: readonly string[];
   private readonly openTimeoutMs: number;
   private readonly txTimeoutMs: number;
+  private readonly onTransactionDiagnostic?: (diagnostics: IdbTransactionDiagnostics) => void;
   private dbp: Promise<IDBDatabase | null> | null = null;
   private currentDb: IDBDatabase | null = null;
 
@@ -124,7 +187,11 @@ class IdbKV {
     storesToCreate: readonly string[],
     factory?: IDBFactory,
     version?: number,
-    opts?: { openTimeoutMs?: number; txTimeoutMs?: number },
+    opts?: {
+      openTimeoutMs?: number;
+      txTimeoutMs?: number;
+      onTransactionDiagnostic?: (diagnostics: IdbTransactionDiagnostics) => void;
+    },
   ) {
     this.dbName = dbName;
     this.factory = resolveFactory(factory);
@@ -132,6 +199,16 @@ class IdbKV {
     this.storesToCreate = storesToCreate;
     this.openTimeoutMs = Math.max(20, opts?.openTimeoutMs ?? DEFAULT_IDB_OPEN_TIMEOUT_MS);
     this.txTimeoutMs = Math.max(20, opts?.txTimeoutMs ?? DEFAULT_IDB_TX_TIMEOUT_MS);
+    this.onTransactionDiagnostic = opts?.onTransactionDiagnostic;
+  }
+
+  private emitDiagnostic(diagnostics: IdbTransactionDiagnostics): void {
+    if (!this.onTransactionDiagnostic) return;
+    try {
+      this.onTransactionDiagnostic(diagnostics);
+    } catch {
+      /* never let diagnostic observer break storage lifecycle */
+    }
   }
 
   private invalidateDb(db: IDBDatabase | null): void {
@@ -218,6 +295,7 @@ class IdbKV {
   }
 
   private run<T>(
+    stage: string,
     storeName: string,
     mode: IDBTransactionMode,
     make: (store: IDBObjectStore) => IDBRequest<T>,
@@ -230,6 +308,8 @@ class IdbKV {
             return;
           }
           let settled = false;
+          let timedOut = false;
+          let aborted = false;
           let tx: IDBTransaction | null = null;
           let timer: ReturnType<typeof setTimeout> | null = null;
           const finish = (value: T | undefined) => {
@@ -242,12 +322,22 @@ class IdbKV {
             resolve(value);
           };
           timer = setTimeout(() => {
+            timedOut = true;
             try {
               tx?.abort();
             } catch {
               /* ignore */
             }
             this.invalidateDb(db);
+            this.emitDiagnostic({
+              stage: `${stage}:timeout`,
+              storeNames: [storeName],
+              timedOut: true,
+              aborted,
+              settled,
+              lateCallback: false,
+              errorName: "TimeoutError",
+            });
             finish(undefined);
           }, this.txTimeoutMs);
           let req: IDBRequest<T>;
@@ -255,28 +345,85 @@ class IdbKV {
             tx = db.transaction(storeName, mode);
             req = make(tx.objectStore(storeName));
           } catch (error) {
-            if ((error as { name?: unknown } | null)?.name === "InvalidStateError") {
+            const errName = extractErrorName(error);
+            if (errName === "InvalidStateError") {
               this.invalidateDb(db);
             }
+            this.emitDiagnostic({
+              stage: `${stage}:init`,
+              storeNames: [storeName],
+              timedOut,
+              aborted,
+              settled,
+              lateCallback: false,
+              errorName: errName || "Error",
+              errorStack: extractErrorStack(error),
+            });
             finish(undefined);
             return;
           }
-          req.onsuccess = () => finish(req.result);
-          req.onerror = () => finish(undefined);
-          tx.onerror = () => finish(undefined);
-          tx.onabort = () => finish(undefined);
+          req.onsuccess = () => {
+            if (settled || timedOut || aborted) {
+              this.emitDiagnostic({
+                stage: `${stage}:onsuccess`,
+                storeNames: [storeName],
+                timedOut,
+                aborted,
+                settled,
+                lateCallback: true,
+                errorName: timedOut ? "TimeoutError" : aborted ? "AbortError" : "TransactionInactiveError",
+              });
+              return;
+            }
+            try {
+              finish(req.result);
+            } catch (error) {
+              const errName = extractErrorName(error);
+              if (errName === "InvalidStateError") {
+                this.invalidateDb(db);
+              }
+              this.emitDiagnostic({
+                stage: `${stage}:onsuccess`,
+                storeNames: [storeName],
+                timedOut,
+                aborted,
+                settled,
+                lateCallback: false,
+                errorName: errName || "Error",
+                errorStack: extractErrorStack(error),
+              });
+              finish(undefined);
+            }
+          };
+          req.onerror = () => {
+            if (settled || timedOut || aborted) return;
+            finish(undefined);
+          };
+          tx.onerror = () => {
+            if (settled || timedOut || aborted) return;
+            finish(undefined);
+          };
+          tx.onabort = () => {
+            aborted = true;
+            if (settled) return;
+            finish(undefined);
+          };
         }),
     );
   }
 
   private executeDurableTransaction<T = void>(
+    stage: string,
     storeNames: string | readonly string[],
-    work: (tx: IDBTransaction) => IDBRequest<T> | undefined,
+    work: (tx: IDBTransaction, ctx: DurableTxContext) => IDBRequest<T> | undefined,
   ): Promise<void> {
+    const stores: readonly string[] = typeof storeNames === "string" ? [storeNames] : [...storeNames];
     return this.openDb().then((db) => {
       if (!db) throw new Error("indexeddb unavailable");
       return new Promise<void>((resolve, reject) => {
         let settled = false;
+        let timedOut = false;
+        let aborted = false;
         let tx: IDBTransaction | null = null;
         let timer: ReturnType<typeof setTimeout> | null = null;
         const clearTimer = () => {
@@ -285,55 +432,147 @@ class IdbKV {
             timer = null;
           }
         };
-        const fail = (reason: unknown) => {
+        const isActive = () => !settled && !timedOut && !aborted;
+        const fail = (reason: unknown, stepName?: string) => {
+          const fullStage = stepName ? `${stage}:${stepName}` : stage;
+          const errName =
+            extractErrorName(reason) ||
+            (timedOut ? "TimeoutError" : aborted ? "AbortError" : "IdbTransactionError");
+          const message =
+            extractErrorMessage(reason) ||
+            (timedOut
+              ? "indexeddb transaction timeout"
+              : aborted
+                ? "indexeddb transaction aborted"
+                : "indexeddb transaction failed");
+          const fallbackStack = extractErrorStack(reason) ?? new Error(message).stack;
+          const diagnostics: IdbTransactionDiagnostics = {
+            stage: fullStage,
+            storeNames: stores,
+            timedOut,
+            aborted,
+            settled,
+            lateCallback: false,
+            errorName: errName,
+            errorStack: fallbackStack,
+          };
+          this.emitDiagnostic(diagnostics);
           if (settled) return;
           settled = true;
           clearTimer();
-          reject(reason instanceof Error ? reason : new Error("indexeddb transaction failed"));
+          if (reason instanceof IdbTransactionError) {
+            reject(reason);
+            return;
+          }
+          reject(new IdbTransactionError(message, diagnostics, reason));
+        };
+        const ctx: DurableTxContext = {
+          isActive,
+          fail,
+          guardRequest: <R>(
+            req: IDBRequest<R>,
+            stepName: string,
+            onSuccess: (result: R) => void,
+          ) => {
+            req.onerror = () => {
+              if (!isActive()) return;
+              fail(req.error, stepName);
+            };
+            req.onsuccess = () => {
+              if (!isActive()) {
+                this.emitDiagnostic({
+                  stage: `${stage}:${stepName}`,
+                  storeNames: stores,
+                  timedOut,
+                  aborted,
+                  settled,
+                  lateCallback: true,
+                  errorName: timedOut
+                    ? "TimeoutError"
+                    : aborted
+                      ? "AbortError"
+                      : "TransactionInactiveError",
+                });
+                return;
+              }
+              try {
+                const value = req.result;
+                if (!isActive()) return;
+                onSuccess(value);
+              } catch (error) {
+                const errName = extractErrorName(error);
+                if (errName === "InvalidStateError") {
+                  this.invalidateDb(db);
+                }
+                if (!isInactiveTransactionError(error) && isActive()) {
+                  try {
+                    tx?.abort();
+                  } catch {
+                    /* ignore */
+                  }
+                }
+                fail(error, stepName);
+              }
+            };
+            return req;
+          },
         };
         timer = setTimeout(() => {
+          timedOut = true;
           try {
             tx?.abort();
           } catch {
             /* ignore */
           }
           this.invalidateDb(db);
-          fail(new Error("indexeddb transaction timeout"));
+          fail(new Error("indexeddb transaction timeout"), "timeout");
         }, this.txTimeoutMs);
         try {
           const activeTx = db.transaction(storeNames as string | string[], "readwrite");
           tx = activeTx;
-          const req = work(activeTx);
-          if (req) req.onerror = () => fail(req.error);
-          activeTx.onerror = () => fail(activeTx.error);
-          activeTx.onabort = () => fail(activeTx.error);
-          activeTx.oncomplete = () => {
+          const req = work(activeTx, ctx);
+          if (req && !req.onerror) {
+            req.onerror = () => {
+              if (!isActive()) return;
+              fail(req.error, "request_error");
+            };
+          }
+          activeTx.onerror = () => {
+            if (!isActive()) return;
+            fail(activeTx.error, "tx_error");
+          };
+          activeTx.onabort = () => {
+            aborted = true;
             if (settled) return;
+            fail(activeTx.error ?? new DOMException("indexeddb transaction aborted", "AbortError"), "abort");
+          };
+          activeTx.oncomplete = () => {
+            if (!isActive()) return;
             settled = true;
             clearTimer();
             resolve();
           };
         } catch (error) {
-          if ((error as { name?: unknown } | null)?.name === "InvalidStateError") {
+          if (extractErrorName(error) === "InvalidStateError") {
             this.invalidateDb(db);
           }
-          fail(error);
+          fail(error, "init");
         }
       });
     });
   }
 
   get<T>(storeName: string, key: string): Promise<T | undefined> {
-    return this.run<T>(storeName, "readonly", (s) => s.get(key) as IDBRequest<T>);
+    return this.run<T>("get", storeName, "readonly", (s) => s.get(key) as IDBRequest<T>);
   }
   getAll<T>(storeName: string): Promise<T[]> {
-    return this.run<T[]>(storeName, "readonly", (s) => s.getAll() as IDBRequest<T[]>).then((r) => r ?? []);
+    return this.run<T[]>("getAll", storeName, "readonly", (s) => s.getAll() as IDBRequest<T[]>).then((r) => r ?? []);
   }
   put(storeName: string, key: string, value: unknown): Promise<unknown> {
-    return this.run(storeName, "readwrite", (s) => s.put(value, key));
+    return this.run("put", storeName, "readwrite", (s) => s.put(value, key));
   }
   putDurably(storeName: string, key: string, value: unknown): Promise<void> {
-    return this.executeDurableTransaction(storeName, (tx) => tx.objectStore(storeName).put(value, key));
+    return this.executeDurableTransaction("putDurably", storeName, (tx) => tx.objectStore(storeName).put(value, key));
   }
   putSessionGuarded(
     storeName: string,
@@ -343,50 +582,68 @@ class IdbKV {
   ): Promise<SessionPutResult> {
     const incomingEpoch = normalizeWriteEpoch(value._writeEpoch);
     let result: SessionPutResult = { written: false, writeEpoch: incomingEpoch };
-    const work = (tx: IDBTransaction) => {
+    const work = (tx: IDBTransaction, ctx: DurableTxContext) => {
       const store = tx.objectStore(storeName);
       const getReq = store.get(key);
-      getReq.onsuccess = () => {
-        const existing = getReq.result as StoredSession | undefined;
+      ctx.guardRequest(getReq, "read_existing", (rawExisting) => {
+        const existing = rawExisting as StoredSession | undefined;
         // OCV5-1150/1167: `_writeEpoch` 单调守卫的唯一裁决点在 client-core 策略里，这里只在同一事务内执行。
         const decision = decideSessionPut<StoredSession>(existing, value, stripSessionJournalFields);
         result = decision;
-        if (decision.written) store.put(value, key);
-      };
+        if (decision.written && ctx.isActive()) {
+          const putReq = store.put(value, key);
+          if (putReq) {
+            putReq.onerror = () => {
+              if (ctx.isActive()) ctx.fail(putReq.error, "put_session");
+            };
+          }
+        }
+      });
       return getReq;
     };
     if (durable) {
-      return this.executeDurableTransaction(storeName, work).then(() => result);
+      return this.executeDurableTransaction("putSessionGuarded", storeName, work).then(() => result);
     }
     return this.openDb().then((db) => {
       if (!db || !db.objectStoreNames.contains(storeName)) {
         return { written: false, writeEpoch: incomingEpoch };
       }
-      return this.executeDurableTransaction(storeName, work)
+      return this.executeDurableTransaction("putSessionGuarded", storeName, work)
         .then(() => result)
         .catch(() => ({ written: false, writeEpoch: incomingEpoch }));
     });
   }
   delete(storeName: string, key: string): Promise<unknown> {
-    return this.run(storeName, "readwrite", (s) => s.delete(key));
+    return this.run("delete", storeName, "readwrite", (s) => s.delete(key));
   }
   deleteDurably(storeName: string, key: string): Promise<void> {
-    return this.executeDurableTransaction(storeName, (tx) => tx.objectStore(storeName).delete(key));
+    return this.executeDurableTransaction("deleteDurably", storeName, (tx) => tx.objectStore(storeName).delete(key));
   }
   /** A delayed enqueue must never replace a chat/steer claim or resurrect an edited/deleted prompt. */
   stageWaitingDispatch(key: string, item: StoredPendingDispatchRecord): Promise<void> {
-    return this.executeDurableTransaction([PENDING_DISPATCH_STORE, SETTLED_DISPATCH_STORE], (tx) => {
-      const pending = tx.objectStore(PENDING_DISPATCH_STORE);
-      const settled = tx.objectStore(SETTLED_DISPATCH_STORE).get(key);
-      settled.onsuccess = () => {
-        if (isDispatchItemAlreadySettled(settled.result, item)) return;
-        const prior = pending.get(key);
-        prior.onsuccess = () => {
-          if (!prior.result) pending.put(item, key);
-        };
-      };
-      return settled;
-    });
+    return this.executeDurableTransaction(
+      "stageWaitingDispatch",
+      [PENDING_DISPATCH_STORE, SETTLED_DISPATCH_STORE],
+      (tx, ctx) => {
+        const pending = tx.objectStore(PENDING_DISPATCH_STORE);
+        const settled = tx.objectStore(SETTLED_DISPATCH_STORE).get(key);
+        ctx.guardRequest(settled, "read_settled", (settledRecord) => {
+          if (isDispatchItemAlreadySettled(settledRecord as SettledDispatchRecord | undefined, item)) return;
+          const prior = pending.get(key);
+          ctx.guardRequest(prior, "read_pending", (priorRecord) => {
+            if (!priorRecord && ctx.isActive()) {
+              const putReq = pending.put(item, key);
+              if (putReq) {
+                putReq.onerror = () => {
+                  if (ctx.isActive()) ctx.fail(putReq.error, "put_pending");
+                };
+              }
+            }
+          });
+        });
+        return settled;
+      },
+    );
   }
   settleDispatchDurably(
     key: string,
@@ -395,16 +652,17 @@ class IdbKV {
   ): Promise<boolean> {
     let deletedPending = true;
     return this.executeDurableTransaction(
+      "settleDispatchDurably",
       [PENDING_DISPATCH_STORE, SETTLED_DISPATCH_STORE],
-      (tx) => {
+      (tx, ctx) => {
         const settledStore = tx.objectStore(SETTLED_DISPATCH_STORE);
         const pendingStore = tx.objectStore(PENDING_DISPATCH_STORE);
         const prevReq = settledStore.get(key);
-        prevReq.onsuccess = () => {
-          const prevSettled = prevReq.result as SettledDispatchRecord | undefined;
+        ctx.guardRequest(prevReq, "read_settled", (rawPrev) => {
+          const prevSettled = rawPrev as SettledDispatchRecord | undefined;
           const pendingReq = pendingStore.get(key);
-          pendingReq.onsuccess = () => {
-            const existingPending = pendingReq.result as StoredPendingDispatchRecord | undefined;
+          ctx.guardRequest(pendingReq, "read_pending", (rawPending) => {
+            const existingPending = rawPending as StoredPendingDispatchRecord | undefined;
             const decision = decideDispatchSettlement(
               key,
               settledAt,
@@ -413,12 +671,23 @@ class IdbKV {
               opts,
             );
             deletedPending = decision.shouldDeletePending;
-            settledStore.put(decision.nextSettled, key);
-            if (decision.shouldDeletePending) {
-              pendingStore.delete(key);
+            if (!ctx.isActive()) return;
+            const putReq = settledStore.put(decision.nextSettled, key);
+            if (putReq) {
+              putReq.onerror = () => {
+                if (ctx.isActive()) ctx.fail(putReq.error, "put_settled");
+              };
             }
-          };
-        };
+            if (decision.shouldDeletePending && ctx.isActive()) {
+              const delReq = pendingStore.delete(key);
+              if (delReq) {
+                delReq.onerror = () => {
+                  if (ctx.isActive()) ctx.fail(delReq.error, "delete_pending");
+                };
+              }
+            }
+          });
+        });
         return prevReq;
       },
     ).then(() => deletedPending);
@@ -435,33 +704,46 @@ class IdbKV {
   ): Promise<DispatchClaimResult> {
     let outcome: DispatchClaimResult = { status: "conflict_other_channel" };
     return this.executeDurableTransaction(
+      "claimDispatchExclusively",
       [PENDING_DISPATCH_STORE, SETTLED_DISPATCH_STORE],
-      (tx) => {
+      (tx, ctx) => {
         const settledReq = tx.objectStore(SETTLED_DISPATCH_STORE).get(key);
-        settledReq.onsuccess = () => {
+        ctx.guardRequest(settledReq, "read_settled", (rawSettled) => {
           const pendingStore = tx.objectStore(PENDING_DISPATCH_STORE);
           const pendingReq = pendingStore.get(key);
-          pendingReq.onsuccess = () => {
-            const existing = pendingReq.result as StoredPendingDispatchRecord | undefined;
-            const settled = settledReq.result as SettledDispatchRecord | undefined;
+          ctx.guardRequest(pendingReq, "read_pending", (rawExisting) => {
+            const existing = rawExisting as StoredPendingDispatchRecord | undefined;
+            const settled = rawSettled as SettledDispatchRecord | undefined;
             const applyStep = (otherLease: DispatchOwnerLeaseRecord | undefined) => {
+              if (!ctx.isActive()) return;
               const step = decide(settled, existing, otherLease);
               outcome = step.result;
-              if (step.nextRecord) {
-                pendingStore.put(callerLeaseValue, callerLeaseKey);
-                pendingStore.put(step.nextRecord, key);
+              if (step.nextRecord && ctx.isActive()) {
+                const leasePutReq = pendingStore.put(callerLeaseValue, callerLeaseKey);
+                if (leasePutReq) {
+                  leasePutReq.onerror = () => {
+                    if (ctx.isActive()) ctx.fail(leasePutReq.error, "put_lease");
+                  };
+                }
+                const recPutReq = pendingStore.put(step.nextRecord, key);
+                if (recPutReq) {
+                  recPutReq.onerror = () => {
+                    if (ctx.isActive()) ctx.fail(recPutReq.error, "put_claim");
+                  };
+                }
               }
             };
             const otherOwnerId = existing?._dispatchOwnerId;
             if (otherOwnerId && otherOwnerId !== callerLeaseValue.ownerId) {
               const leaseReq = pendingStore.get(tabLeaseStorageKey(otherOwnerId));
-              leaseReq.onsuccess = () =>
-                applyStep(leaseReq.result as DispatchOwnerLeaseRecord | undefined);
+              ctx.guardRequest(leaseReq, "read_other_lease", (rawLease) =>
+                applyStep(rawLease as DispatchOwnerLeaseRecord | undefined),
+              );
               return;
             }
             applyStep(undefined);
-          };
-        };
+          });
+        });
         return settledReq;
       },
     ).then(() => outcome);
@@ -518,6 +800,7 @@ export class SessionStore implements SessionStorageAdapter {
     const kvOpts = {
       openTimeoutMs: opts?.openTimeoutMs,
       txTimeoutMs: opts?.txTimeoutMs,
+      onTransactionDiagnostic: opts?.onTransactionDiagnostic,
     };
     const profileId = opts?.profileId;
     const sessionsDbName = profileId

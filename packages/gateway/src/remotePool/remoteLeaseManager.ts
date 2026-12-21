@@ -271,15 +271,27 @@ export function assertSameBackendReplacementDetachScope(
   )
 }
 
+export interface RemoteLeaseRejectionDetail {
+  readonly code: string
+  readonly status: number
+  readonly reason?: string
+  readonly fromEpoch?: number
+  readonly currentEpoch?: number
+}
+
 export interface StartTurnLeaseRenewalOptions {
   readonly sessionKey: string
   readonly turnKey: string
-  readonly leaseHolder: { leaseEnvelope: string }
+  readonly leaseHolder: {
+    leaseEnvelope: string
+    securityEpoch?: number
+    lastRejection?: RemoteLeaseRejectionDetail
+  }
   readonly renewLease?: typeof renewTurnLease
   readonly leaseRenewAfterMs?: number
   readonly isActive: () => boolean
   readonly renewOnRelay: (lease: string) => Promise<void>
-  readonly onRenewed: (nextLease: string) => void
+  readonly onRenewed: (nextLease: string, securityEpoch?: number) => void
   readonly onRenewalFailure?: (error: unknown) => void
   readonly onFence: (code: string) => void
 }
@@ -332,14 +344,24 @@ export function startTurnLeaseRenewal(opts: StartTurnLeaseRenewalOptions): () =>
       if (stopped || !opts.isActive()) return
       await opts.renewOnRelay(renewed.lease)
       if (stopped || !opts.isActive()) return
-      opts.onRenewed(renewed.lease)
+      if (renewed.securityEpoch !== undefined) opts.leaseHolder.securityEpoch = renewed.securityEpoch
+      opts.leaseHolder.lastRejection = undefined
+      opts.onRenewed(renewed.lease, renewed.securityEpoch)
       schedule(opts.leaseRenewAfterMs ?? TURN_LEASE_RENEW_AFTER_MS)
     } catch (err) {
       if (stopped || !opts.isActive()) return
       // Retain the rejection now: a valid old lease may expire much later,
       // by which time the relay only knows REMOTE_LEASE_EXPIRED.
-      opts.onRenewalFailure?.(err)
       if (err instanceof RenewTurnLeaseError && !err.retryable) {
+        const rejection: RemoteLeaseRejectionDetail = {
+          code: err.code,
+          status: err.status,
+          ...(err.reason ? { reason: err.reason } : {}),
+          ...(err.fromEpoch !== undefined ? { fromEpoch: err.fromEpoch } : {}),
+          ...(err.currentEpoch !== undefined ? { currentEpoch: err.currentEpoch } : {}),
+        }
+        opts.leaseHolder.lastRejection = rejection
+        opts.onRenewalFailure?.(err)
         if (err.code === 'REMOTE_LEASE_REVOKED' || FENCED_TURN_LEASE_CODES.has(err.code)) {
           opts.onFence(err.code)
           return
@@ -347,11 +369,11 @@ export function startTurnLeaseRenewal(opts: StartTurnLeaseRenewalOptions): () =>
         log.warn('remote-driver-v4 lease renewal stopped without fencing active turn', {
           sessionKey: opts.sessionKey,
           turnKey: opts.turnKey,
-          code: err.code,
-          status: err.status,
+          ...rejection,
         })
         return
       }
+      opts.onRenewalFailure?.(err)
       schedule(LEASE_RENEW_RETRY_MS)
     }
   }

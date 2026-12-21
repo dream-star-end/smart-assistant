@@ -4729,3 +4729,59 @@ it('shutdown during a delayed privacy read cancels native compact before any new
     await h.cleanup()
   }
 })
+
+it('compactForHandoff skips safely without throwing when no local thread is established', async (t) => {
+  const h = await makeHarness({ withFakeProc: false })
+  const r = h.runner as any
+  let spawnCalls = 0
+  let rpcCalls = 0
+  t.mock.method(r, 'ensureSpawned', async () => { spawnCalls++ })
+  t.mock.method(r, 'sendRequest', async () => { rpcCalls++; return {} })
+  try {
+    // Unstarted runner (no proc, no threadId)
+    const empty = await h.runner.compactForHandoff()
+    assert.equal(empty.source, 'codex')
+    assert.equal(empty.summaryText, '')
+    assert.equal(spawnCalls, 0)
+    assert.equal(rpcCalls, 0)
+
+    // Volatile empty preheat thread (_unannouncedPreheatThread = true) also skips safely
+    r.threadId = 'preheat-volatile-thread'
+    r._unannouncedPreheatThread = true
+    const preheatEmpty = await h.runner.compactForHandoff()
+    assert.equal(preheatEmpty.source, 'codex')
+    assert.equal(preheatEmpty.summaryText, '')
+    assert.equal(spawnCalls, 0)
+    assert.equal(rpcCalls, 0)
+  } finally { await h.cleanup() }
+})
+
+it('compactForHandoff lazily spawns and resumes an established detached thread instead of throwing SESSION_NOT_READY', async (t) => {
+  const h = await makeHarness({ withFakeProc: false, resumeSessionId: 'detached-resumed-thread' })
+  const r = h.runner as any
+  assert.equal(r.proc, null)
+  assert.equal(r.attached, false)
+  const calls: string[] = []
+  t.mock.method(r, 'ensureSpawned', async () => {
+    calls.push('spawn')
+    r.proc = {}
+    r.cachedOverrides = { instructionsContent: 'DETACHED_RESUME_INSTRUCTIONS' }
+  })
+  t.mock.method(r, 'sendRequest', async (method: string, params: Record<string, unknown>) => {
+    calls.push(method)
+    assert.equal(method, 'thread/resume')
+    assert.equal(params.threadId, 'detached-resumed-thread')
+    assert.equal(params.excludeTurns, true)
+    return {}
+  })
+  t.mock.method(r, 'compactCurrentThreadForHandoff', async () => {
+    calls.push('compact')
+    assert.equal(r.attached, true)
+    return { source: 'codex' as const, compactStartedAt: Date.now(), summaryText: 'resumed-and-compacted' }
+  })
+  try {
+    const artifact = await h.runner.compactForHandoff()
+    assert.deepEqual(calls, ['spawn', 'thread/resume', 'compact'])
+    assert.equal(artifact.summaryText, 'resumed-and-compacted')
+  } finally { await h.cleanup() }
+})

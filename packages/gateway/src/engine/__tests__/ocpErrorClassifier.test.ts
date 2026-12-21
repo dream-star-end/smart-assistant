@@ -319,6 +319,32 @@ describe('Antigravity types.ts OCP-03 helpers and backward compatibility', () =>
       normalizeAntigravityErrorDetail('oauth2: token expired'),
       'ANTIGRAVITY_CREDENTIAL_EXPIRED: oauth2: token expired',
     )
+    assert.equal(
+      normalizeAntigravityErrorDetail('conversation "b079c506-b7f2-4585-8e7f-860d32edcb07" not found'),
+      'STALE_RESUME_ID: conversation "b079c506-b7f2-4585-8e7f-860d32edcb07" not found',
+    )
+  })
+
+  test('OCV5-1486: Antigravity conversation not found classifies as RESYNC_STALE_CONVERSATION instead of UNCLASSIFIED', () => {
+    const raw = 'conversation "b079c506-b7f2-4585-8e7f-860d32edcb07" not found'
+    const direct = classifyAntigravityError(raw)
+    assert.equal(direct.errorClass, 'RESYNC')
+    assert.equal(direct.reasonCode, 'RESYNC_STALE_CONVERSATION')
+    assert.equal(direct.recommendedAction, 'resync_and_relaunch')
+
+    const fromTurn = classifyAntigravityTurnError({
+      errorDetail: null,
+      stderr: `error: ${raw}\n`,
+      exitCode: 1,
+      interrupted: false,
+      interruptReason: null,
+      initConversationId: null,
+      resultConversationId: null,
+      requestedConversationId: 'b079c506-b7f2-4585-8e7f-860d32edcb07',
+    })
+    assert.ok(fromTurn)
+    assert.equal(fromTurn.errorClass, 'RESYNC')
+    assert.equal(fromTurn.reasonCode, 'RESYNC_STALE_CONVERSATION')
   })
 
   test('P2 #15: user cancellation and missing resultConversationId never misclassify as RESYNC', () => {

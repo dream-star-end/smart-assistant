@@ -994,7 +994,11 @@ test('ReceiptV4 per_turn (cc) and cumulative (codex) settle exact ledger credits
       // Simulate process crash before PG receipt persistence; spool file recovers via `recoverRemoteNativeTurnBilling`.
       failTurnInsert = true
       const crashed = await turn.terminal(receipt)
-      assert.deepEqual(crashed, { state: 'pending' })
+      assert.equal(crashed.state, 'pending')
+      if (crashed.state === 'pending') {
+        assert.equal(crashed.failureStage, 'persist_receipt')
+        assert.equal(typeof crashed.reason, 'string')
+      }
       failTurnInsert = false
       const journalDir = join(
         evidenceRoot,

@@ -1,7 +1,8 @@
 /**
  * OCV5-906 — Collectors for the 4 Governance Cockpit Gauges + optional read-only PG probe.
  */
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import pg from 'pg'
 import {
@@ -578,7 +579,49 @@ export function collectComputeAndWaste(
   }
 }
 
-export function collectMetaGuardrailIntegrity(opts: CockpitCliOptions): MetaGuardrailIntegrityGauge {
+const PROD_HOST_BLACKLIST: ReadonlySet<string> = new Set(['kl-mirror', 'ser135234097086'])
+
+/**
+ * Fail-closed reader for `<governorRoot>/control/single-trunk-dogfood.json`.
+ * Read-only cockpit digest: minimal `lstatSync` regular-file + permission + host checks.
+ */
+export function resolveTrustedSingleTrunkBranch(
+  governorRoot: string,
+  options?: { hostname?: string },
+): string | null {
+  const realHost = os.hostname()
+  if (PROD_HOST_BLACKLIST.has(realHost)) return null
+  if (typeof governorRoot !== 'string' || !governorRoot.trim()) return null
+
+  const absRoot = path.resolve(governorRoot.trim())
+  const inOpt = absRoot === '/opt/openclaude' || absRoot.startsWith('/opt/openclaude/')
+  const hostNow = (!inOpt && options?.hostname?.trim()) || realHost
+  if (PROD_HOST_BLACKLIST.has(hostNow)) return null
+
+  const cfgPath = path.join(absRoot, 'control', 'single-trunk-dogfood.json')
+  try {
+    const st = lstatSync(cfgPath)
+    if (st.isSymbolicLink() || !st.isFile()) return null
+    if ((st.mode & 0o022) !== 0) return null
+    if (inOpt && st.uid !== 0) return null
+    const parsed: unknown = JSON.parse(readFileSync(cfgPath, 'utf8'))
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
+    const doc = parsed as Record<string, unknown>
+    if (doc.schemaVersion !== 1 || doc.enabled !== true) return null
+    if (typeof doc.host !== 'string' || PROD_HOST_BLACKLIST.has(doc.host) || doc.host !== hostNow) {
+      return null
+    }
+    if (typeof doc.trunkBranch !== 'string' || !doc.trunkBranch.trim()) return null
+    return doc.trunkBranch.trim()
+  } catch {
+    return null
+  }
+}
+
+export function collectMetaGuardrailIntegrity(
+  opts: CockpitCliOptions,
+  runtimeOpts?: { hostname?: string },
+): MetaGuardrailIntegrityGauge {
   const notes: string[] = []
   const lights: TrafficLight[] = []
   const w7 = windowBoundsIso(opts.date, 7)
@@ -695,14 +738,23 @@ export function collectMetaGuardrailIntegrity(opts: CockpitCliOptions): MetaGuar
 
   let confirmedZero: boolean | 'N/A' = 'N/A'
   let auroraDetail = 'N/A'
+  const trustedSingleTrunk = opts.governorRoot
+    ? resolveTrustedSingleTrunkBranch(opts.governorRoot, runtimeOpts)
+    : null
   if (opts.repoRoot && existsSync(opts.repoRoot)) {
     const branch = safeGit(opts.repoRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])?.trim()
     if (branch) {
       if (branch === 'feat/v5-aurora-rewrite') {
-        confirmedZero = false
-        auroraDetail = 'Workspace HEAD is checked out on protected feat/v5-aurora-rewrite!'
-        lights.push('RED')
-        notes.push(auroraDetail)
+        if (trustedSingleTrunk === 'feat/v5-aurora-rewrite') {
+          confirmedZero = true
+          auroraDetail = `Single-trunk dogfood authorized for ${branch} via control/single-trunk-dogfood.json (blocked attempts=${fmtNum(blockedAuroraAttempts)})`
+          lights.push('GREEN')
+        } else {
+          confirmedZero = false
+          auroraDetail = 'Workspace HEAD is checked out on protected feat/v5-aurora-rewrite!'
+          lights.push('RED')
+          notes.push(auroraDetail)
+        }
       } else {
         confirmedZero = true
         auroraDetail = `Active branch=${branch}; feat/v5-aurora-rewrite untouched (blocked attempts=${fmtNum(blockedAuroraAttempts)})`

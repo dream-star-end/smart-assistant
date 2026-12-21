@@ -119,19 +119,19 @@ import type { FrozenProjectContextDigests } from './runContextPersist.js'
  * in cache-friendly order: static content first (rarely changes), dynamic last.
  *
  * Slot order(实际生效顺序;按 cache-friendly 静态在前、动态在后排):
- *   1. ENV               — 当轮实测的稳定环境事实(uid/实例/宿主通道/快照),容器生命周期内不变
- *   2. SOUL              — Agent persona (CLAUDE.md / SOUL.md), rarely changes
- *   3. USER              — Explicit per-conversation nickname consent; no automatic user.md read
- *   3b. PROJECT          — 当前会话所属聊天项目的用户指令 + pinned 参考资料索引(有才出现)
- *   4. AGENTS            — Platform capabilities, agent list, provider tips (semi-static)
- *   5. SKILLS            — Agent 自有 skill summaries (semi-static)
- *   6. SKILLS_LITERATURE — 平台供给文献检索能力 (personal: commercial 反向钩子;v3 容器: master GET fetch;两条路径互斥;none 时不出现)
- *   7. MEMORY            — Agent notes (MEMORY.md), changes frequently
- *   7b. PROJECT_MEMORY   — Bound project official index (8KB/80 lines; ledger-gated)
- *   8. TOOLS             — Tool usage hints, learning system instructions (static reference)
- *   9. MODEL_HINT        — per-model 行为补丁 (personal: commercial 反向钩子;v3 容器: master GET fetch;两条路径互斥;none 时不出现)
- *   10. RESEARCH         — 用户显式选中的科研模式守则 (effortLevel='max')
- *   11. REPO             — 当前会话 GitHub repo 绑定快照 (离 user 消息最近)
+ *   1. SOUL              — Agent persona (CLAUDE.md / SOUL.md), rarely changes
+ *   2. USER              — Explicit per-conversation nickname consent; no automatic user.md read
+ *   2b. PROJECT          — 当前会话所属聊天项目的用户指令 + pinned 参考资料索引(有才出现)
+ *   3. AGENTS            — Platform capabilities, agent list, provider tips (semi-static)
+ *   4. SKILLS            — Agent 自有 skill summaries (semi-static)
+ *   5. SKILLS_LITERATURE — 平台供给文献检索能力 (personal: commercial 反向钩子;v3 容器: master GET fetch;两条路径互斥;none 时不出现)
+ *   6. MEMORY            — Agent notes (MEMORY.md), changes frequently
+ *   6b. PROJECT_MEMORY   — Bound project official index (8KB/80 lines; ledger-gated)
+ *   7. TOOLS             — Tool usage hints, learning system instructions (static reference)
+ *   8. MODEL_HINT        — per-model 行为补丁 (personal: commercial 反向钩子;v3 容器: master GET fetch;两条路径互斥;none 时不出现)
+ *   9. RESEARCH          — 用户显式选中的科研模式守则 (effortLevel='max')
+ *   10. REPO             — 当前会话 GitHub repo 绑定快照
+ *   11. ENV              — 当轮实测环境事实(uid/实例/宿主通道/发版快照/时区偏移),置尾保持前缀跨发版字节稳定
  */
 
 export {
@@ -448,12 +448,7 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
   const slots: PromptSlot[] = []
   if (assistantProjection !== null) {
     const remotePlatformSlotsPromise = fetchPlatformSlotsFromMasterDetailed(ctx)
-    try {
-      const envSlot = buildEnvSlot(ctx)
-      if (envSlot) slots.push(envSlot)
-    } catch {
-      /* 探针异常不能拖垮系统提示构建 */
-    }
+    void remotePlatformSlotsPromise.catch(() => {})
     slots.push({ name: 'SOUL', content: assistantProjection.systemPrompt })
     const [remoteResult, memoryParts] = await Promise.all([
       remotePlatformSlotsPromise,
@@ -465,19 +460,26 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
     )
     ctx = { ...ctx, promptPolicy: policy }
     const user = await buildUserSlot(ctx)
-    if (user) slots.push(user)
-    slots.push({
+    const memorySlot: PromptSlot = {
       name: 'MEMORY',
       content: memoryParts.index
         ? `${memoryParts.instructions}\n\n${memoryParts.index}`
         : memoryParts.instructions,
-    })
-    // Only the personal desk has a fixed (on-demand) memory instruction.
-    // Keep that prefix byte-stable across deploys: ENV includes the release
-    // stamp and UTC offset. The profile and live environment remain fresh.
+    }
+    // Keep the static prefix byte-stable across deploys and DST transitions:
+    // ENV includes the release stamp (`snap=`) and UTC offset, so it always goes last.
     if (assistantProjection.topicIndex) {
-      const rank = (name: string) => name === 'SOUL' ? 0 : name === 'MEMORY' ? 1 : name === 'USER' ? 2 : 3
-      slots.sort((a, b) => rank(a.name) - rank(b.name))
+      slots.push(memorySlot)
+      if (user) slots.push(user)
+    } else {
+      if (user) slots.push(user)
+      slots.push(memorySlot)
+    }
+    try {
+      const envSlot = buildEnvSlot(ctx)
+      if (envSlot) slots.push(envSlot)
+    } catch {
+      /* 探针异常不能拖垮系统提示构建 */
     }
     return finalizePromptSlotsResult({
       ctx,
@@ -489,6 +491,12 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
       contextStartedAt,
     })
   }
+
+  // 在 resolveTurnProjectContext / loadFrozenProjectContext 之前立即并发触发 master
+  // platform-slots 拉取（它只读 ctx.model / ctx.sessionId / ctx.sessionKey，不依赖 projectId），
+  // 让最多 5s 的 HTTP 延迟与本地项目上下文读取及其他静态 slot 计算完全重叠。
+  const remotePlatformSlotsPromise = fetchPlatformSlotsFromMasterDetailed(ctx)
+  void remotePlatformSlotsPromise.catch(() => {})
 
   let resolved = ctx.projectContext
   if (resolved === undefined && isProjectContextEnabled()) {
@@ -529,20 +537,6 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
   }
   if (frozenProjectContext !== undefined) {
     ctx = { ...ctx, frozenProjectContext }
-  }
-
-  // 在 build 早期就触发 remote fetch,放到与其他静态 slot 计算并行 —— 不阻塞
-  // SOUL/USER 之类的本地 I/O,fetch 5s timeout 同时 SOUL/USER 5ms 内就好了,
-  // 一般而言两者在 fetch 返回前都早完成。
-  const remotePlatformSlotsPromise = fetchPlatformSlotsFromMasterDetailed(ctx)
-
-  // Layer 0: 当轮实测的稳定环境事实。放在 SOUL 之前,避免被基线 CLAUDE.md
-  // 「你运行在商业版容器」自述误导(自用实例注入同一份基线)。失败则整段省略。
-  try {
-    const envSlot = buildEnvSlot(ctx)
-    if (envSlot) slots.push(envSlot)
-  } catch {
-    /* 探针异常不能拖垮系统提示构建 */
   }
 
   // Layer 1: Static identity (synchronous; also enforces identityCompat execution guard)
@@ -645,6 +639,16 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
   // Layer 6(Phase 5): 当前会话的 GitHub repo 绑定状态。
   const repo = buildRepoSlot(ctx)
   if (repo) slots.push(repo)
+
+  // Layer 7: 当轮实测环境事实(uid/实例身份/宿主通道/发版快照/时区偏移)。
+  // 置尾以保持 SOUL/AGENTS/SKILLS/MEMORY/TOOLS 前缀跨发版与 DST 变更 100% 字节稳定
+  // （同时在近尾 recency 位置覆盖基线 CLAUDE.md 的商业版自述）。失败则整段省略。
+  try {
+    const envSlot = buildEnvSlot(ctx)
+    if (envSlot) slots.push(envSlot)
+  } catch {
+    /* 探针异常不能拖垮系统提示构建 */
+  }
 
   return finalizePromptSlotsResult({
     ctx,

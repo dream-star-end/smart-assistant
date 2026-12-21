@@ -1,19 +1,24 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
 import {
   buildGovernanceCockpitDigest,
+  collectMetaGuardrailIntegrity,
   parseCockpitArgs,
   renderCockpitMarkdown,
   runCockpitCli,
 } from '../v5-governance-cockpit-digest.js'
 
-function initGitFixture(dir: string, commits: Array<{ dateIso: string; subject: string; file: string; content: string }>): void {
-  execFileSync('git', ['init', '-b', 'feat/v5-selfhost', dir], { stdio: 'ignore' })
+function initGitFixture(
+  dir: string,
+  commits: Array<{ dateIso: string; subject: string; file: string; content: string }>,
+  branch = 'feat/v5-selfhost',
+): void {
+  execFileSync('git', ['init', '-b', branch, dir], { stdio: 'ignore' })
   execFileSync('git', ['-C', dir, 'config', 'user.name', 'Test Bot'], { stdio: 'ignore' })
   execFileSync('git', ['-C', dir, 'config', 'user.email', 'bot@example.com'], { stdio: 'ignore' })
   for (const c of commits) {
@@ -439,6 +444,120 @@ describe('v5-governance-cockpit-digest', () => {
       ])
       const digestMissing = await buildGovernanceCockpitDigest(optsMissing)
       assert.equal(digestMissing.gauges.structureAndRework.deadCodeWeekly.orphanFileCount, 'N/A')
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  test('Gauge 4 honors valid control/single-trunk-dogfood.json on feat/v5-aurora-rewrite and fails closed otherwise', async () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'cockpit-single-trunk-'))
+    try {
+      const repoDir = path.join(tmp, 'repo')
+      const govRoot = path.join(tmp, 'gov')
+      const ctrlDir = path.join(govRoot, 'control')
+      mkdirSync(ctrlDir, { recursive: true })
+      chmodSync(govRoot, 0o755)
+      chmodSync(ctrlDir, 0o755)
+
+      initGitFixture(
+        repoDir,
+        [
+          {
+            dateIso: '2026-12-20T10:00:00Z',
+            subject: 'feat(v5): single trunk commit',
+            file: 'packages/a/src/f1.ts',
+            content: 'export const ok = true\n',
+          },
+        ],
+        'feat/v5-aurora-rewrite',
+      )
+
+      const opts = parseCockpitArgs([
+        '--offline',
+        '--date',
+        '2026-12-21',
+        '--repo-root',
+        repoDir,
+        '--governor-root',
+        govRoot,
+      ])
+
+      // 1. Without single-trunk-dogfood.json -> fail-closed RED
+      const absentDigest = await buildGovernanceCockpitDigest(opts)
+      assert.equal(absentDigest.gauges.metaGuardrailIntegrity.status, 'RED')
+      assert.equal(absentDigest.gauges.metaGuardrailIntegrity.commercialBranchZeroTouch.confirmedZeroUnauthorized, false)
+
+      // 2. With valid single-trunk-dogfood.json matching current host -> GREEN
+      const cfgPath = path.join(ctrlDir, 'single-trunk-dogfood.json')
+      writeFileSync(
+        cfgPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          enabled: true,
+          host: os.hostname(),
+          trunkBranch: 'feat/v5-aurora-rewrite',
+          lockedProdHosts: ['kl-mirror', 'ser135234097086'],
+        }),
+        { mode: 0o644 },
+      )
+      chmodSync(cfgPath, 0o644)
+
+      const authorizedDigest = await buildGovernanceCockpitDigest(opts)
+      assert.equal(authorizedDigest.gauges.metaGuardrailIntegrity.status, 'GREEN')
+      assert.equal(
+        authorizedDigest.gauges.metaGuardrailIntegrity.commercialBranchZeroTouch.confirmedZeroUnauthorized,
+        true,
+      )
+      assert.ok(
+        authorizedDigest.gauges.metaGuardrailIntegrity.commercialBranchZeroTouch.detail.includes(
+          'single-trunk-dogfood.json',
+        ),
+      )
+
+      // 3. Prod host blacklist always fails closed RED even if config matches hostname
+      const prodGauge = collectMetaGuardrailIntegrity(opts, { hostname: 'kl-mirror' })
+      assert.equal(prodGauge.status, 'RED')
+      assert.equal(prodGauge.commercialBranchZeroTouch.confirmedZeroUnauthorized, false)
+
+      // 4. Disabled or wrong host or group-writable file -> fail-closed RED
+      writeFileSync(
+        cfgPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          enabled: false,
+          host: os.hostname(),
+          trunkBranch: 'feat/v5-aurora-rewrite',
+        }),
+        { mode: 0o644 },
+      )
+      chmodSync(cfgPath, 0o644)
+      assert.equal(collectMetaGuardrailIntegrity(opts).status, 'RED')
+
+      writeFileSync(
+        cfgPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          enabled: true,
+          host: 'other-host',
+          trunkBranch: 'feat/v5-aurora-rewrite',
+        }),
+        { mode: 0o644 },
+      )
+      chmodSync(cfgPath, 0o644)
+      assert.equal(collectMetaGuardrailIntegrity(opts).status, 'RED')
+
+      writeFileSync(
+        cfgPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          enabled: true,
+          host: os.hostname(),
+          trunkBranch: 'feat/v5-aurora-rewrite',
+        }),
+        { mode: 0o664 },
+      )
+      chmodSync(cfgPath, 0o664)
+      assert.equal(collectMetaGuardrailIntegrity(opts).status, 'RED')
     } finally {
       rmSync(tmp, { recursive: true, force: true })
     }

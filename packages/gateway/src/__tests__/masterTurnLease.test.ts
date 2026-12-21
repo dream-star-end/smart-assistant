@@ -114,3 +114,41 @@ test('remote-v4 renewal marks the request for the stronger epoch proof', async (
   })
   assert.deepEqual(JSON.parse(body), { turnKey: 'turn', lease: 'old', remote: true })
 })
+
+test('OCV5-1388: renewal parses authoritative securityEpoch on 200 and structured rejection details on 409 without leaking message', async () => {
+  const authority: { leaseEnvelope: string; securityEpoch?: number } = { leaseEnvelope: 'old', securityEpoch: 575 }
+  const renewed = await refreshTurnModelAuthorityLease('turn', authority, {
+    remote: true,
+    env: { OPENCLAUDE_V3_MASTER_BASE_URL: 'http://master', OPENCLAUDE_V3_CONTAINER_TOKEN: 'token' },
+    fetcher: (async () => ({
+      statusCode: 200,
+      body: (async function* () { yield Buffer.from('{"lease":"fresh","expiresAt":456,"securityEpoch":577}') })(),
+    })) as never,
+  })
+  assert.equal(renewed.securityEpoch, 577)
+  assert.equal(authority.securityEpoch, 577)
+  assert.equal(authority.leaseEnvelope, 'fresh')
+
+  await assert.rejects(
+    renewTurnLease('turn', 'old', {
+      remote: true,
+      env: { OPENCLAUDE_V3_MASTER_BASE_URL: 'http://master', OPENCLAUDE_V3_CONTAINER_TOKEN: 'token' },
+      fetcher: (async () => ({
+        statusCode: 409,
+        body: (async function* () {
+          yield Buffer.from(
+            '{"error":{"code":"MODEL_CONFIG_CHANGED","message":"internal secret","reason":"scoped_revalidation_disabled","fromEpoch":575,"currentEpoch":577}}',
+          )
+        })(),
+      })) as never,
+    }),
+    (err) =>
+      err instanceof RenewTurnLeaseError &&
+      err.status === 409 &&
+      err.code === 'MODEL_CONFIG_CHANGED' &&
+      err.reason === 'scoped_revalidation_disabled' &&
+      err.fromEpoch === 575 &&
+      err.currentEpoch === 577 &&
+      !err.message.includes('internal secret'),
+  )
+})
