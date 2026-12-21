@@ -128,8 +128,16 @@ class Guest(unittest.TestCase):
     def test_real_child_isolated_and_bounded(self):
         with project() as root, patch.object(peer, 'SOURCE', root), patch.dict(os.environ, PRIVATE_FLAG='yes'):
             cmd = [sys.executable, '-I', '-B', '-c']
-            self.assertEqual(peer.execute(cmd + ['import os; exit(1 if "PRIVATE_FLAG" in os.environ else 75)'],
-                                          str(root)), 75)
+            self.assertEqual(
+                peer.execute(
+                    cmd + [
+                        'import os; exit(1 if ("PRIVATE_FLAG" in os.environ '
+                        'or os.environ.get("NODE_OPTIONS") != "--max-old-space-size=4096") else 75)'
+                    ],
+                    str(root),
+                ),
+                75,
+            )
             with patch.object(peer, 'TTL', 0.1):
                 self.assertEqual(peer.execute(cmd + ['import time; time.sleep(10)'], str(root)), 124)
 
