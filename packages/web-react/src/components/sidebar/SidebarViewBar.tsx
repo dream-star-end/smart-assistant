@@ -1,5 +1,4 @@
-import { Archive, Check, ChevronDown, ChevronsDownUp, ListChecks, Plus } from "lucide-react";
-import type { ChatProject } from "../../lib/types";
+import { Archive, Check, ChevronDown, ListChecks, Plus } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, IconButton } from "../ui";
 import type { SidebarViewMode } from "./flattenItems";
@@ -37,23 +36,7 @@ function SidebarEnvFilterMenu({ value, onChange }: { value: SidebarEnvFilter; on
   );
 }
 
-function SidebarViewBarActions({
-  effectiveViewMode,
-  displayProjects,
-  collapsedProjectIds,
-  onToggleProjectCollapsed,
-  canBatch,
-  multiSelect,
-  onEnterMultiSelect,
-  onCreateProject,
-  onOpenProjectArchive,
-  envFilter,
-  onEnvFilterChange,
-}: {
-  effectiveViewMode: SidebarViewMode;
-  displayProjects: ChatProject[];
-  collapsedProjectIds?: Set<string>;
-  onToggleProjectCollapsed?: (id: string) => void;
+type SidebarViewBarActionProps = {
   canBatch: boolean;
   multiSelect: boolean;
   onEnterMultiSelect: () => void;
@@ -61,29 +44,20 @@ function SidebarViewBarActions({
   onOpenProjectArchive?: () => void;
   envFilter?: SidebarEnvFilter;
   onEnvFilterChange?: (next: SidebarEnvFilter) => void;
-}) {
-  const expandedReal = displayProjects.filter((p) => !collapsedProjectIds?.has(p.id));
-  const allCollapsed = expandedReal.length === 0;
+};
+
+function SidebarViewBarActions({
+  canBatch,
+  multiSelect,
+  onEnterMultiSelect,
+  onCreateProject,
+  onOpenProjectArchive,
+  envFilter,
+  onEnvFilterChange,
+}: SidebarViewBarActionProps) {
   return (
     <div className="flex shrink-0 items-center gap-0.5 [@media(hover:none)]:gap-0">
       {envFilter && onEnvFilterChange && <SidebarEnvFilterMenu value={envFilter} onChange={onEnvFilterChange} />}
-      {effectiveViewMode === "projects" && onToggleProjectCollapsed && displayProjects.length > 0 && (
-        <IconButton
-          aria-label={allCollapsed ? "展开全部项目" : "折叠全部项目"}
-          title={allCollapsed ? "展开全部项目" : "折叠全部项目"}
-          data-testid="sidebar-toggle-all-projects"
-          variant="muted"
-          size="xs"
-          shape="square"
-          className="oc-btn-tactile rounded-md [@media(hover:none)]:h-11 [@media(hover:none)]:w-8"
-          onClick={() => {
-            const targets = allCollapsed ? displayProjects : expandedReal;
-            for (const p of targets) onToggleProjectCollapsed(p.id);
-          }}
-        >
-          <ChevronsDownUp size={13.5} strokeWidth={1.75} />
-        </IconButton>
-      )}
       {canBatch && !multiSelect && (
         <IconButton
           data-product-control
@@ -130,19 +104,9 @@ function SidebarViewBarActions({
   );
 }
 
-export function SidebarViewBar(props: {
+export function SidebarViewBar(props: SidebarViewBarActionProps & {
   effectiveViewMode: SidebarViewMode;
   onSelectViewMode: (next: SidebarViewMode) => void;
-  displayProjects: ChatProject[];
-  collapsedProjectIds?: Set<string>;
-  onToggleProjectCollapsed?: (id: string) => void;
-  canBatch: boolean;
-  multiSelect: boolean;
-  onEnterMultiSelect: () => void;
-  onCreateProject?: () => void;
-  onOpenProjectArchive?: () => void;
-  envFilter?: SidebarEnvFilter;
-  onEnvFilterChange?: (next: SidebarEnvFilter) => void;
 }) {
   const { effectiveViewMode, onSelectViewMode } = props;
   return (
