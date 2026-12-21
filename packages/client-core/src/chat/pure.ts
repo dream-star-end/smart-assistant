@@ -992,6 +992,8 @@ export const BRIDGE_ERROR_MESSAGES: Record<TurnErrorCode, string> = {
   // 「不计费」)。接续保留原内容，不把原任务从头重发。
   model_config_changed_retry_turn:
     "平台的模型配置刚刚更新，本轮在这里停止。停止前已完成的调用照常计费，被拒的这一次不计费。你的消息和已有进度已保留，可以在当前会话继续。",
+  antigravity_unavailable:
+    "Antigravity 模型暂时不可用，请在上方切换其他模型后继续；如果其他模型也无法使用，请联系管理员。",
   // 同一码覆盖：上游满载且明说换模型、grok 路由过期、provider 未配置、catalog 下架（errorClassify OCV5-252）。
   // 文案不能只说「已下架/未开通」——满载是最常见来源，那样写会误导用户以为模型被撤了。
   model_not_available: "这个模型暂时接不了这条请求（可能是上游满载，也可能已下架或未对你的账号开通），请在上方切换一个模型后重发。",

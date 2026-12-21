@@ -35,6 +35,7 @@ import {
   type LockedPublicModelProjection,
   type PublicModelProjection,
 } from "../http/handlers.js";
+import { annotateUnconfiguredAntigravity } from "../http/routes/publicCatalogRoutes.js";
 import { HttpError } from "../http/util.js";
 
 // ─── fixtures ────────────────────────────────────────────────────────────
@@ -228,6 +229,23 @@ describe("/api/public/models — catalog 投影行集", () => {
     for (const forbidden of ["glm-6.0-preview", "glm-4.9", "glm-5.1", "glm-free", "claude-haiku-4-5"]) {
       assert.doesNotMatch(raw, new RegExp(forbidden), `${forbidden} 不得出现在公共投影`);
     }
+  });
+
+  test("未配置 Antigravity OAuth 时只标记本地模型不可用，远程池模型不误伤", () => {
+    const models = annotateUnconfiguredAntigravity([
+      { id: "antigravity-gemini-4-neon", engine: "antigravity" } as PublicModelProjection,
+      { id: "antigravity-gemini-4-neon-remote", engine: "antigravity", placement: "remote_pool" } as PublicModelProjection,
+      { id: "glm-5.2", engine: "ccb" } as PublicModelProjection,
+    ], "");
+    assert.equal(models.find((m) => m.id === "antigravity-gemini-4-neon")?.degraded, true);
+    assert.equal(models.find((m) => m.id === "antigravity-gemini-4-neon-remote")?.degraded, undefined);
+    assert.equal(models.find((m) => m.id === "glm-5.2")?.degraded, undefined);
+
+    const configured = annotateUnconfiguredAntigravity(
+      [{ id: "antigravity-gemini-4-neon", engine: "antigravity" } as PublicModelProjection],
+      "GOCSPX-configured",
+    );
+    assert.equal(configured[0]?.degraded, undefined);
   });
 
   test("alias 不是独立条目(指向 active 的 alias 不多出一行;指向 staged 的 alias 更不会)", async () => {
