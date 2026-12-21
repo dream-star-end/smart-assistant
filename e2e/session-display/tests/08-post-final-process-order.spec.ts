@@ -71,6 +71,18 @@ async function getStored(page: Page, userId: string, sessionId: string): Promise
   );
 }
 
+async function expandCompletedProcess(page: Page): Promise<void> {
+  for (const toggles of [SEL.processToggle(page), SEL.processDetailToggle(page), SEL.processStepRow(page)]) {
+    const count = await toggles.count();
+    for (let i = 0; i < count; i += 1) {
+      const toggle = toggles.nth(i);
+      if ((await toggle.isVisible().catch(() => false)) && (await toggle.getAttribute('aria-expanded')) === 'false') {
+        await toggle.click();
+      }
+    }
+  }
+}
+
 async function visibleProcessOrder(page: Page): Promise<string[]> {
   return page
     .locator('[data-testid="team-panel"], [data-testid="permission-card"], [data-testid="assistant-row"]')
@@ -207,9 +219,10 @@ test('poisoned IDB + empty incremental：过程卡在最终答复前且修复可
 
   await page.goto(`${cfg.baseUrl}/s/${sid}`, { waitUntil: 'domcontentloaded' });
   await waitForHistoryLoaded(page);
+  await expect(SEL.assistantRows(page).filter({ hasText: finalText })).toHaveCount(1);
+  await expandCompletedProcess(page);
   await expect(SEL.teamPanel(page)).toBeVisible();
   await expect(SEL.permissionCard(page)).toContainText('用户问答');
-  await expect(SEL.assistantRows(page).filter({ hasText: finalText })).toHaveCount(1);
   expect(await visibleProcessOrder(page)).toEqual(['team', 'permission', 'assistant']);
 
   await expect
@@ -247,9 +260,10 @@ test('poisoned IDB + empty incremental：过程卡在最终答复前且修复可
   // 才能证明已迁移快照稳定，而不是误刷新到最近打开的其它会话。
   await page.goto(`${cfg.baseUrl}/s/${sid}`, { waitUntil: 'domcontentloaded' });
   await waitForHistoryLoaded(page);
+  await expect(SEL.assistantRows(page).filter({ hasText: finalText })).toHaveCount(1);
+  await expandCompletedProcess(page);
   await expect(SEL.teamPanel(page)).toBeVisible();
   await expect(SEL.permissionCard(page)).toBeVisible();
-  await expect(SEL.assistantRows(page).filter({ hasText: finalText })).toHaveCount(1);
   expect(await visibleProcessOrder(page)).toEqual(['team', 'permission', 'assistant']);
   const secondBootStored = await getStored(page, userId, sid);
   expect(secondBootStored?.messages.map((message) => message.id)).toEqual(expectedIds);

@@ -27,12 +27,13 @@ test('verified turn status:未计费状态展示 + late-tape 状态不显示', a
 
   try {
     // 预置两条 user 行，供 durable 状态按 clientMessageId 归属。
+    // 将已被 late tape 推翻的历史轮放在前面、当前未受理轮放在末尾，使当前轮恢复入口（继续/重试）可见。
     const put = await api.putSession(token, sid, {
       title: 'e2e-turn-status',
       model: cfg.model,
       messages: [
-        { id: visibleCmid, role: 'user', text: 'e2e-status 可见:这条应出未计费状态卡' },
         { id: resolvedCmid, role: 'user', text: 'e2e-status 已被 late tape 推翻:不应出现状态卡' },
+        { id: visibleCmid, role: 'user', text: 'e2e-status 可见:这条应出未计费状态卡' },
       ],
     });
     expect(put.ok, `putSession: ${put.status} ${put.text.slice(0, 160)}`).toBeTruthy();
@@ -44,18 +45,18 @@ test('verified turn status:未计费状态展示 + late-tape 状态不显示', a
     };
     seedTurnStatuses(userId, sid, {
       visibleCmid,
-      visibleSeq: seqOf(visibleCmid) || 1,
+      visibleSeq: seqOf(visibleCmid) || 2,
       resolvedCmid,
-      resolvedSeq: seqOf(resolvedCmid) || 2,
+      resolvedSeq: seqOf(resolvedCmid) || 1,
     });
 
     await loginViaUi(page);
     await openSession(page, sid);
 
-    // 可见:未计费错误卡文案 + 重试。
+    // 可见:未计费错误卡文案 + 当前轮恢复动作（继续 / 重试）。
     await expect(page.getByText(TEXT.dispatchLostTitle).first()).toBeVisible({ timeout: 15_000 });
     await expect(page.getByText(TEXT.notCharged).first()).toBeVisible();
-    await expect(SEL.retryExactBtn(page), 'not_accepted 用户行必须给出明确“重试”动作').toHaveCount(1);
+    await expect(SEL.retryExactBtn(page), 'not_accepted 当前轮必须给出明确恢复动作（继续/重试）').toHaveCount(1);
 
     // 直接状态读只返回 terminal + client_notified；manual_reconcile 不冒充丢失。
     await expect(

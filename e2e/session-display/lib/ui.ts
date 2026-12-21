@@ -27,20 +27,23 @@ export const SEL = {
   // testid 与 class → union 去重为一个,绝不祖先/后代双计)。这样套件对"含 testid 的本
   // 分支构建"与"尚未部署 testid 的现网构建"都能跑。
   userRows: (p: Page): Locator =>
-    p.locator('[data-testid="user-row"], .flex.flex-col.items-end:has(.bg-bubble)'),
+    p.locator('[data-testid="user-row"], .flex.flex-col.items-end:has(.bg-bubble):not([data-testid="user-row"] *):not(.flex.flex-col.items-end *)'),
   assistantRows: (p: Page): Locator =>
     p.locator('[data-testid="assistant-row"], .group.flex.gap-4:has(.prose)'),
   messageText: (p: Page): Locator => p.locator('[data-testid="message-text"], .bg-bubble'),
   // 已有稳定锚点
   typing: (p: Page): Locator => p.locator('[aria-label="生成中"]'),
   historySkeleton: (p: Page): Locator => p.locator('[aria-label="正在加载会话历史"]'),
+  processToggle: (p: Page): Locator => p.getByTestId('process-toggle'),
+  processDetailToggle: (p: Page): Locator => p.getByTestId('process-detail-toggle'),
+  processStepRow: (p: Page): Locator => p.getByTestId('process-step-row'),
   teamPanel: (p: Page): Locator => p.getByTestId('team-panel'),
   permissionCard: (p: Page): Locator => p.getByTestId('permission-card'),
   // 侧栏会话项
   selectedSession: (p: Page): Locator => p.locator('[aria-current="true"]'),
   // 错误卡
   errorBanner: (p: Page): Locator => p.getByRole('alert'),
-  retryExactBtn: (p: Page): Locator => p.getByRole('button', { name: '重试', exact: true }),
+  retryExactBtn: (p: Page): Locator => p.getByRole('button', { name: /^(?:继续|重试)$/ }),
   retryActionBtn: (p: Page): Locator =>
     p.getByRole('button', { name: /^(?:重试|重新尝试|重试发送)$/ }),
   // 历史分页(真实控件,MessageRenderer 的 history-page-loader)。
@@ -265,7 +268,7 @@ export async function userTexts(page: Page): Promise<string[]> {
 /** 按 DOM 顺序返回消息行类型序列('user' | 'assistant'),用于断言顺序正确。 */
 export async function rowSequence(page: Page): Promise<Array<'user' | 'assistant'>> {
   const rows = page.locator(
-    '[data-testid="user-row"], [data-testid="assistant-row"], .flex.flex-col.items-end:has(.bg-bubble), .group.flex.gap-4:has(.prose)',
+    '[data-testid="user-row"], [data-testid="assistant-row"], .flex.flex-col.items-end:has(.bg-bubble):not([data-testid="user-row"] *):not(.flex.flex-col.items-end *), .group.flex.gap-4:has(.prose)',
   );
   const n = await rows.count();
   const seq: Array<'user' | 'assistant'> = [];

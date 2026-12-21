@@ -70,8 +70,8 @@ test('@smoke login → 会话 → 发送 → 重登后展示完整且顺序正�
   const list = await api.listSessions(token);
   expect(list.some((s) => s.id === sid), '重登后 API 会话列表应含该会话').toBeTruthy();
 
-  const sidebarBtn = page.getByRole('button', { name: title });
-  await expect(sidebarBtn, '侧栏应出现该会话(按唯一标题)').toBeVisible({ timeout: 15_000 });
+  const sidebarBtn = page.getByRole('button', { name: new RegExp(`${title}|e2e-marker-${uniq}`) }).first();
+  await expect(sidebarBtn, '侧栏应出现该会话(按唯一标题或首条消息自动标题)').toBeVisible({ timeout: 15_000 });
 
   // 从列表点击打开(走真实 list→open 路径),断言消息完整 + 顺序。
   await sidebarBtn.click();

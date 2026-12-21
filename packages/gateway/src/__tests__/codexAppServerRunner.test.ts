@@ -2465,6 +2465,54 @@ describe('interrupt fence', () => {
     await h.cleanup()
   })
 
+  it('interrupted turn emits USER_CANCELLED before slow SIGTERM recycle completes while fencing follow-up spawn', async () => {
+    const h = await makeHarness({ withFakeProc: true })
+    let releaseRecycle!: () => void
+    const recycleGate = new Promise<void>((r) => {
+      releaseRecycle = r
+    })
+    let recycleStarted = false
+    let recycleFinished = false
+    const origShutdown = h.runner.shutdown.bind(h.runner)
+    ;(h.runner as any).shutdown = async (opts?: { keepQueuedTurns?: boolean }) => {
+      recycleStarted = true
+      await recycleGate
+      await origShutdown(opts)
+      recycleFinished = true
+    }
+
+    ;(h.runner as any).threadId = 'thr-fast-stop'
+    ;(h.runner as any).attached = true
+    const turnPromise = h.runner.submit('count to 2000')
+    await waitFor(() => h.written.some((line) => JSON.parse(line).method === 'turn/start'))
+    const startReq = h.written.map((line) => JSON.parse(line)).find((r) => r.method === 'turn/start')
+    assert.ok(startReq, 'expected turn/start')
+    feed(h.runner, { id: startReq.id, result: { turn: { id: 'turn-fast-stop' } } })
+    await waitFor(() => (h.runner as any).activeTurnId === 'turn-fast-stop')
+
+    assert.equal(h.runner.interrupt(), true)
+    feed(h.runner, {
+      method: 'turn/completed',
+      params: {
+        threadId: 'thr-fast-stop',
+        turn: { id: 'turn-fast-stop', status: 'interrupted' },
+      },
+    })
+
+    await turnPromise
+    const results = h.messages.filter((m) => m?.type === 'result')
+    assert.equal(results.length, 1, 'USER_CANCELLED result must emit without waiting for SIGTERM recycle')
+    assert.equal(results[0]!.billing_terminal_code, 'USER_CANCELLED')
+    assert.equal(recycleStarted, true, 'async recycle must already be started')
+    assert.equal(recycleFinished, false, 'turn must settle while slow recycle is still pending')
+    assert.ok((h.runner as any).recycleInflight, 'recycleInflight must remain armed to fence next spawn')
+
+    releaseRecycle()
+    await (h.runner as any).recycleInflight
+    assert.equal(recycleFinished, true)
+    await h.cleanup()
+  })
+
   it('two chatgpt.com WS stderr lines recycle the proc only once', async () => {
     const h = await makeHarness({ withFakeProc: true })
     let shutdownCalls = 0

@@ -9901,7 +9901,7 @@ wait $!
     assert.match(api, /minimumRemainingMs = cfg\.turnTimeoutMs \* 2 \+ 90_000/)
     assert.match(api, /this\.cachedLogin\.accessExp \* 1000 - Date\.now\(\) > minimumRemainingMs/)
     assert.match(ui, /name: \/\^\(\?:重试\|重新尝试\|重试发送\)\$\//)
-    assert.match(ui, /name: '重试', exact: true/)
+    assert.match(ui, /name: \/\^\(\?:继续\|重试\)\$\//)
     assert.match(ui, /cookie\.name === 'oc_rt'/)
     assert.match(ui, /expect\.poll\([\s\S]*timeout: 70_000[\s\S]*\.not\.toBe\('pending'\)/)
     assert.match(statusTest, /SEL\.retryExactBtn\(page\)[\s\S]*\.toHaveCount\(1\)/)

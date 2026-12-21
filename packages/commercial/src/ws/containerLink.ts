@@ -761,6 +761,15 @@ export class ContainerLinkRegistry {
     const transport = this.links.get(`${uid}:${containerId}`)?.transport;
     return transport?.readyState === WebSocket.OPEN ? transport : null;
   }
+  hasOpenControlTransport(uid: bigint): boolean {
+    const prefix = `${uid}:`;
+    for (const [key, link] of this.links) {
+      if (key.startsWith(prefix) && link.transport?.readyState === WebSocket.OPEN) {
+        return true;
+      }
+    }
+    return false;
+  }
   getActiveBrokerLink(uid: bigint, containerId: number): ContainerLinkBrokerLinkLike | null {
     if (!this.toolBrokerEnabled) return null;
     const link = this.links.get(`${uid}:${containerId}`);
