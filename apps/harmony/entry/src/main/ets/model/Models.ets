@@ -220,6 +220,8 @@ export class PermissionRequestItem {
 export class ChatMessage {
   id: string = '';
   clientMessageId: string = '';
+  localKey: string = '';
+  revision: number = 0;
   role: string = '';
   text: string = '';
   thinkingText: string = '';
@@ -241,6 +243,8 @@ export class ChatMessage {
     const copy: ChatMessage = new ChatMessage();
     copy.id = this.id;
     copy.clientMessageId = this.clientMessageId;
+    copy.localKey = this.localKey;
+    copy.revision = this.revision;
     copy.role = this.role;
     copy.text = this.text;
     copy.thinkingText = this.thinkingText;
@@ -351,4 +355,31 @@ export class MarkdownBlock {
   language: string = '';
   text: string = '';
   items: string[] = [];
+  ordered: boolean = false;
+  startNumber: number = 1;
+  tableHeaders: string[] = [];
+  tableRows: string[][] = [];
+  uiType: string = '';
+  uiPayloadJson: string = '';
+}
+
+export class InlineSpan {
+  text: string = '';
+  bold: boolean = false;
+  italic: boolean = false;
+  strike: boolean = false;
+  code: boolean = false;
+  linkUrl: string = '';
+}
+
+export class SessionPage {
+  sessions: SessionMeta[] = [];
+  nextCursor: number = 0;
+  hasMore: boolean = false;
+}
+
+export class LiveUnitsResult {
+  messages: ChatMessage[] = [];
+  openDispatch: boolean = false;
+  resumeFrameSeq: number = 0;
 }

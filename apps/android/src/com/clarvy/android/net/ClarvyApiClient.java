@@ -42,6 +42,7 @@ public final class ClarvyApiClient {
     private static final int CONNECT_TIMEOUT_MS = 15000;
     private static final int READ_TIMEOUT_MS = 30000;
     private static final int UPLOAD_TIMEOUT_MS = 120000;
+    private static final int MAX_MEDIA_DOWNLOAD_BYTES = 20 * 1024 * 1024;
 
     private final ClarvyStore store;
     private final ExecutorService executor;
@@ -366,6 +367,51 @@ public final class ClarvyApiClient {
         });
     }
 
+    public void listSessionsPage(final int limit, final long beforeCursor, final Callback<Models.SessionPage> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    int safeLimit = limit > 0 ? limit : 50;
+                    StringBuilder path = new StringBuilder("/api/sessions/list?limit=").append(safeLimit);
+                    if (beforeCursor > 0L) {
+                        path.append("&before=").append(beforeCursor);
+                    }
+                    HttpResp resp = executeAuthed("GET", path.toString(), null, null, READ_TIMEOUT_MS);
+                    if (resp.is2xx()) {
+                        JSONObject o = new JSONObject(resp.body);
+                        Models.SessionPage page = new Models.SessionPage();
+                        page.sessions = parseSessionList(o.optJSONArray("sessions"));
+                        long nextCursor = o.optLong("nextCursor", 0L);
+                        if (nextCursor <= 0L) {
+                            nextCursor = o.optLong("next_cursor", 0L);
+                        }
+                        boolean hasMore = nextCursor > 0L || o.optBoolean("hasMore", o.optBoolean("has_more", false));
+                        if (hasMore && nextCursor <= 0L && !page.sessions.isEmpty()) {
+                            Models.SessionMeta last = page.sessions.get(page.sessions.size() - 1);
+                            long fallback = last.lastAt > 0L ? last.lastAt : (last.updatedAt > 0L ? last.updatedAt : last.createdAt);
+                            if (fallback > 0L) {
+                                nextCursor = fallback;
+                            } else {
+                                hasMore = false;
+                            }
+                        }
+                        page.nextCursor = nextCursor;
+                        page.hasMore = hasMore;
+                        if (beforeCursor <= 0L) {
+                            store.saveCachedSessions(page.sessions);
+                        }
+                        postSuccess(cb, page);
+                    } else {
+                        dispatchHttpError(resp, cb);
+                    }
+                } catch (Exception e) {
+                    postError(cb, 0, "NETWORK_ERROR", safeExceptionMessage(e));
+                }
+            }
+        });
+    }
+
     public void searchSessions(final String query, final Callback<List<Models.SessionMeta>> cb) {
         executor.execute(new Runnable() {
             @Override
@@ -405,7 +451,6 @@ public final class ClarvyApiClient {
                     if (resp.is2xx()) {
                         JSONObject o = new JSONObject(resp.body);
                         List<Models.ChatMessage> list = parseAndMergeHistoryMessages(o.optJSONArray("messages"), sessionId);
-                        store.saveCachedMessages(sessionId, list);
                         postSuccess(cb, list);
                     } else {
                         dispatchHttpError(resp, cb);
@@ -436,6 +481,131 @@ public final class ClarvyApiClient {
                 }
             }
         });
+    }
+
+    public void fetchLiveUnitsDetail(final String sessionId, final Callback<Models.LiveUnitsResult> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String path = "/api/sessions/" + urlEncodePathSegment(sessionId) + "/live-frames?view=units&n=20";
+                    HttpResp resp = executeAuthed("GET", path, null, null, READ_TIMEOUT_MS);
+                    if (resp.is2xx()) {
+                        JSONObject o = new JSONObject(resp.body);
+                        Models.LiveUnitsResult result = new Models.LiveUnitsResult();
+                        result.messages = parseLiveUnits(o);
+                        result.openDispatch = o.optBoolean("openDispatch", false);
+                        JSONObject resume = o.optJSONObject("resume");
+                        if (resume != null) {
+                            long seq = resume.optLong("frameSeq", 0L);
+                            if (seq <= 0L) {
+                                seq = resume.optLong("lastFrameSeq", 0L);
+                            }
+                            result.resumeFrameSeq = seq;
+                        }
+                        if (result.resumeFrameSeq <= 0L) {
+                            long topSeq = o.optLong("resumeFrameSeq", 0L);
+                            if (topSeq <= 0L) {
+                                topSeq = o.optLong("frameSeq", 0L);
+                            }
+                            result.resumeFrameSeq = topSeq;
+                        }
+                        postSuccess(cb, result);
+                    } else {
+                        dispatchHttpError(resp, cb);
+                    }
+                } catch (Exception e) {
+                    postError(cb, 0, "NETWORK_ERROR", safeExceptionMessage(e));
+                }
+            }
+        });
+    }
+
+    public void signMediaUrl(final String path, final Callback<String> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                if (path == null || path.trim().length() == 0) {
+                    postError(cb, 400, "EMPTY_PATH", HumanCopy.friendlyError(400, "EMPTY_PATH", ""));
+                    return;
+                }
+                String trimmed = path.trim();
+                try {
+                    JSONObject body = new JSONObject();
+                    JSONArray paths = new JSONArray();
+                    paths.put(trimmed);
+                    body.put("paths", paths);
+
+                    HttpResp resp = executeAuthed("POST", "/api/media-sign", null, body.toString().getBytes(UTF8), READ_TIMEOUT_MS);
+                    if (resp.is2xx()) {
+                        JSONObject o = new JSONObject(resp.body);
+                        String signed = "";
+                        JSONObject urlsObj = o.optJSONObject("urls");
+                        if (urlsObj != null) {
+                            signed = optStr(urlsObj, trimmed);
+                            if (signed.length() == 0) {
+                                Iterator<String> keys = urlsObj.keys();
+                                while (keys.hasNext()) {
+                                    String k = keys.next();
+                                    String v = optStr(urlsObj, k);
+                                    if (v.length() > 0) {
+                                        signed = v;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if (signed.length() == 0) {
+                            signed = optStr(o, "url");
+                        }
+                        if (signed.length() == 0) {
+                            postError(cb, resp.statusCode, "MEDIA_SIGN_FAILED", HumanCopy.friendlyError(resp.statusCode, "MEDIA_SIGN_FAILED", ""));
+                            return;
+                        }
+                        String absoluteUrl = resolveAbsoluteUrl(signed);
+                        postSuccess(cb, absoluteUrl);
+                    } else {
+                        dispatchHttpError(resp, cb);
+                    }
+                } catch (Exception e) {
+                    postError(cb, 0, "NETWORK_ERROR", safeExceptionMessage(e));
+                }
+            }
+        });
+    }
+
+    public byte[] fetchBytesAuthenticated(String urlOrPath) {
+        if (urlOrPath == null || urlOrPath.trim().length() == 0) {
+            return null;
+        }
+        String trimmed = urlOrPath.trim();
+        String fullUrl;
+        boolean attachAuth;
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            fullUrl = trimmed;
+            attachAuth = isSameOriginAsBase(trimmed);
+        } else {
+            String rel = trimmed.startsWith("/") ? trimmed : ("/" + trimmed);
+            fullUrl = getBaseUrl() + rel;
+            attachAuth = true;
+        }
+
+        try {
+            String usedToken = attachAuth ? store.getAccessToken() : "";
+            BytesResp resp = executeRawBytes(fullUrl, attachAuth, READ_TIMEOUT_MS);
+            if (resp.statusCode == 401 && attachAuth && store.getRefreshToken().length() > 0) {
+                boolean refreshed = refreshTokenBlockingInternal(usedToken);
+                if (refreshed) {
+                    resp = executeRawBytes(fullUrl, true, READ_TIMEOUT_MS);
+                }
+            }
+            if (resp.statusCode >= 200 && resp.statusCode < 300) {
+                return resp.bytes;
+            }
+            return null;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     public void createSession(final String sessionId, final String title, final String modelId, final String projectId, final Callback<Boolean> cb) {
@@ -1144,6 +1314,103 @@ public final class ClarvyApiClient {
         }
     }
 
+    private BytesResp executeRawBytes(String fullUrl, boolean attachAuth, int readTimeoutMs) throws IOException {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(fullUrl);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(readTimeoutMs);
+            conn.setUseCaches(false);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestMethod("GET");
+
+            conn.setRequestProperty("X-OpenClaude-Client-Mode", "native");
+            conn.setRequestProperty("Accept", "*/*");
+
+            if (attachAuth) {
+                String token = store.getAccessToken();
+                if (token.length() > 0) {
+                    conn.setRequestProperty("Authorization", "Bearer " + token);
+                }
+            }
+
+            int status = conn.getResponseCode();
+            if (status < 200 || status >= 300) {
+                InputStream errIs = conn.getErrorStream();
+                if (errIs != null) {
+                    try {
+                        errIs.close();
+                    } catch (Exception ignored) {
+                    }
+                }
+                return new BytesResp(status, null);
+            }
+            InputStream is = conn.getInputStream();
+            byte[] data = readStreamToBytesBounded(is, MAX_MEDIA_DOWNLOAD_BYTES);
+            return new BytesResp(status, data);
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+    }
+
+    private static byte[] readStreamToBytesBounded(InputStream is, int maxBytes) throws IOException {
+        if (is == null) {
+            return null;
+        }
+        try {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int total = 0;
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                total += n;
+                if (total > maxBytes) {
+                    return null;
+                }
+                baos.write(buf, 0, n);
+            }
+            return baos.toByteArray();
+        } finally {
+            try {
+                is.close();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private String resolveAbsoluteUrl(String urlOrPath) {
+        if (urlOrPath == null) {
+            return "";
+        }
+        String trimmed = urlOrPath.trim();
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            return trimmed;
+        }
+        String rel = trimmed.startsWith("/") ? trimmed : ("/" + trimmed);
+        return getBaseUrl() + rel;
+    }
+
+    private boolean isSameOriginAsBase(String targetUrl) {
+        try {
+            URL base = new URL(getBaseUrl());
+            URL target = new URL(targetUrl);
+            if (!base.getProtocol().equalsIgnoreCase(target.getProtocol())) {
+                return false;
+            }
+            if (!base.getHost().equalsIgnoreCase(target.getHost())) {
+                return false;
+            }
+            int basePort = base.getPort() > 0 ? base.getPort() : base.getDefaultPort();
+            int targetPort = target.getPort() > 0 ? target.getPort() : target.getDefaultPort();
+            return basePort == targetPort;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private static String readStreamToString(InputStream is) throws IOException {
         if (is == null) {
             return "";
@@ -1266,6 +1533,7 @@ public final class ClarvyApiClient {
                 if (pendingAssistant == null) {
                     pendingAssistant = new Models.ChatMessage();
                     pendingAssistant.id = id;
+                    pendingAssistant.localKey = id;
                     pendingAssistant.role = "assistant";
                     pendingAssistant.ts = ts;
                 }
@@ -1282,6 +1550,7 @@ public final class ClarvyApiClient {
                 if (pendingAssistant == null) {
                     pendingAssistant = new Models.ChatMessage();
                     pendingAssistant.id = id;
+                    pendingAssistant.localKey = id;
                     pendingAssistant.role = "assistant";
                     pendingAssistant.ts = ts;
                 }
@@ -1291,6 +1560,7 @@ public final class ClarvyApiClient {
                 Models.ChatMessage msg = pendingAssistant != null ? pendingAssistant : new Models.ChatMessage();
                 pendingAssistant = null;
                 msg.id = id;
+                msg.localKey = id;
                 msg.role = "assistant";
                 msg.clientMessageId = optStr(o, "_clientMessageId");
                 if (msg.clientMessageId.length() == 0) {
@@ -1344,6 +1614,13 @@ public final class ClarvyApiClient {
                             : inlineThinking;
                 }
 
+                // Assistant multimodal media attachments (_media / media)
+                JSONArray asstMediaArr = o.optJSONArray("_media");
+                if (asstMediaArr == null) {
+                    asstMediaArr = o.optJSONArray("media");
+                }
+                parseMediaArrayInto(asstMediaArr, msg.media);
+
                 result.add(msg);
             } else if ("user".equals(role)) {
                 if (pendingAssistant != null) {
@@ -1352,6 +1629,7 @@ public final class ClarvyApiClient {
                 }
                 Models.ChatMessage msg = new Models.ChatMessage();
                 msg.id = id;
+                msg.localKey = id;
                 msg.role = "user";
                 msg.text = optStr(o, "text");
                 msg.ts = ts;
@@ -1364,21 +1642,7 @@ public final class ClarvyApiClient {
                 if (mediaArr == null) {
                     mediaArr = o.optJSONArray("media");
                 }
-                if (mediaArr != null) {
-                    for (int m = 0; m < mediaArr.length(); m++) {
-                        JSONObject mo = mediaArr.optJSONObject(m);
-                        if (mo == null) {
-                            continue;
-                        }
-                        Models.MediaAttachment att = new Models.MediaAttachment();
-                        att.kind = optStr(mo, "kind");
-                        att.url = optStr(mo, "url");
-                        att.mimeType = optStr(mo, "mimeType");
-                        att.filename = optStr(mo, "filename");
-                        att.size = mo.optLong("size", 0L);
-                        msg.media.add(att);
-                    }
-                }
+                parseMediaArrayInto(mediaArr, msg.media);
                 result.add(msg);
             } else if ("permission".equals(role)) {
                 if (pendingAssistant != null) {
@@ -1387,6 +1651,7 @@ public final class ClarvyApiClient {
                 }
                 Models.ChatMessage msg = new Models.ChatMessage();
                 msg.id = id;
+                msg.localKey = id;
                 msg.role = "permission";
                 msg.ts = ts;
                 msg.text = optStr(o, "text");
@@ -1408,6 +1673,7 @@ public final class ClarvyApiClient {
                     }
                     Models.ChatMessage msg = new Models.ChatMessage();
                     msg.id = id;
+                    msg.localKey = id;
                     msg.role = "system";
                     msg.text = sysText;
                     msg.ts = ts;
@@ -1435,6 +1701,7 @@ public final class ClarvyApiClient {
         boolean openDispatch = o.optBoolean("openDispatch", false);
         Models.ChatMessage assistant = new Models.ChatMessage();
         assistant.id = "live_" + System.currentTimeMillis();
+        assistant.localKey = assistant.id;
         assistant.role = "assistant";
         assistant.ts = System.currentTimeMillis();
         assistant.streaming = openDispatch;
@@ -1480,6 +1747,23 @@ public final class ClarvyApiClient {
                 }
                 tool.running = u.optBoolean("open", false);
                 assistant.tools.add(tool);
+            } else if ("media".equals(kind) || "image".equals(kind)) {
+                JSONArray nested = u.optJSONArray("media");
+                if (nested != null) {
+                    parseMediaArrayInto(nested, assistant.media);
+                } else {
+                    Models.MediaAttachment att = parseSingleMediaObject(u, kind);
+                    if (att != null) {
+                        appendMediaDedup(assistant.media, att);
+                    }
+                }
+            }
+            JSONArray unitMedia = u.optJSONArray("_media");
+            if (unitMedia == null && !"media".equals(kind)) {
+                unitMedia = u.optJSONArray("media");
+            }
+            if (unitMedia != null) {
+                parseMediaArrayInto(unitMedia, assistant.media);
             }
         }
 
@@ -1488,10 +1772,94 @@ public final class ClarvyApiClient {
         assistant.optionGroups = parsed.optionGroups;
         assistant.nextSuggestion = parsed.nextSuggestion;
 
-        if (assistant.text.length() > 0 || assistant.thinkingText.length() > 0 || !assistant.tools.isEmpty()) {
+        if (assistant.text.length() > 0
+                || assistant.thinkingText.length() > 0
+                || !assistant.tools.isEmpty()
+                || !assistant.media.isEmpty()) {
             result.add(assistant);
         }
         return result;
+    }
+
+    private static void parseMediaArrayInto(JSONArray mediaArr, List<Models.MediaAttachment> dst) {
+        if (mediaArr == null || dst == null) {
+            return;
+        }
+        for (int m = 0; m < mediaArr.length(); m++) {
+            JSONObject mo = mediaArr.optJSONObject(m);
+            Models.MediaAttachment att = parseSingleMediaObject(mo, "");
+            if (att != null) {
+                appendMediaDedup(dst, att);
+            }
+        }
+    }
+
+    private static Models.MediaAttachment parseSingleMediaObject(JSONObject mo, String fallbackKind) {
+        if (mo == null) {
+            return null;
+        }
+        if (mo.optBoolean("hidden", false)) {
+            return null;
+        }
+        String url = optStr(mo, "url");
+        if (url.length() == 0) {
+            url = optStr(mo, "src");
+        }
+        if (url.length() == 0) {
+            url = optStr(mo, "path");
+        }
+        String filename = optStr(mo, "filename");
+        if (filename.length() == 0) {
+            filename = optStr(mo, "name");
+        }
+        if (url.length() == 0 && filename.length() == 0) {
+            return null;
+        }
+        Models.MediaAttachment att = new Models.MediaAttachment();
+        att.url = url;
+        att.mimeType = optStr(mo, "mimeType");
+        if (att.mimeType.length() == 0) {
+            att.mimeType = optStr(mo, "mime_type");
+        }
+        att.filename = filename;
+        att.size = mo.optLong("size", 0L);
+        String kind = optStr(mo, "kind");
+        if (kind.length() == 0 || "media".equalsIgnoreCase(kind)) {
+            kind = optStr(mo, "mediaKind");
+        }
+        if (kind.length() == 0 && fallbackKind != null && !"media".equalsIgnoreCase(fallbackKind)) {
+            kind = fallbackKind;
+        }
+        if (kind.length() == 0) {
+            String lowerMime = att.mimeType.toLowerCase(Locale.US);
+            String lowerUrl = att.url.toLowerCase(Locale.US);
+            if (lowerMime.startsWith("image/")
+                    || lowerUrl.endsWith(".png")
+                    || lowerUrl.endsWith(".jpg")
+                    || lowerUrl.endsWith(".jpeg")
+                    || lowerUrl.endsWith(".webp")
+                    || lowerUrl.endsWith(".gif")) {
+                kind = "image";
+            } else {
+                kind = "file";
+            }
+        }
+        att.kind = kind;
+        return att;
+    }
+
+    private static void appendMediaDedup(List<Models.MediaAttachment> dst, Models.MediaAttachment att) {
+        if (att == null) {
+            return;
+        }
+        if (att.url.length() > 0) {
+            for (int i = 0; i < dst.size(); i++) {
+                if (att.url.equals(dst.get(i).url)) {
+                    return;
+                }
+            }
+        }
+        dst.add(att);
     }
 
     private static Models.ToolItem parseHistoryToolItem(JSONObject o) {
@@ -1881,6 +2249,16 @@ public final class ClarvyApiClient {
 
         boolean is2xx() {
             return statusCode >= 200 && statusCode < 300;
+        }
+    }
+
+    private static final class BytesResp {
+        final int statusCode;
+        final byte[] bytes;
+
+        BytesResp(int statusCode, byte[] bytes) {
+            this.statusCode = statusCode;
+            this.bytes = bytes;
         }
     }
 

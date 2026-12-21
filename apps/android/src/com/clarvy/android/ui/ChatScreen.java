@@ -5,6 +5,8 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Outline;
 import android.graphics.PorterDuff;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -12,15 +14,18 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
+import android.text.Layout;
+import android.text.Spannable;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.text.TextWatcher;
-import android.text.method.LinkMovementMethod;
+import android.text.method.ArrowKeyMovementMethod;
 import android.text.style.BackgroundColorSpan;
 import android.text.style.ClickableSpan;
 import android.text.style.RelativeSizeSpan;
+import android.text.style.StrikethroughSpan;
 import android.text.style.StyleSpan;
 import android.text.style.TypefaceSpan;
 import android.util.DisplayMetrics;
@@ -31,6 +36,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -42,17 +48,24 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.TableLayout;
+import android.widget.TableRow;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import com.clarvy.android.R;
 import com.clarvy.android.model.HumanCopy;
 import com.clarvy.android.model.Models;
+import com.clarvy.android.net.AuthImageLoader;
 import com.clarvy.android.net.MarkdownParser;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -76,6 +89,9 @@ public final class ChatScreen extends FrameLayout {
         void onModelEffortChanged(String modelId, String effort);
         void onRespondPermission(String requestId, boolean allow, String message, Map<String, String> answers);
         void onOpenUrl(String url);
+        void onRegenerateMessage(Models.ChatMessage assistantMsg);
+        void onRetryUserMessage(Models.ChatMessage failedUserMsg);
+        void onOpenInWorkbench(String path);
     }
 
     private static final class InlineParseResult {
@@ -85,6 +101,88 @@ public final class ChatScreen extends FrameLayout {
         InlineParseResult(CharSequence text, boolean hasLinks) {
             this.text = text;
             this.hasLinks = hasLinks;
+        }
+    }
+
+    private static final class StreamingSanitizeResult {
+        final String text;
+        final boolean generatingInteractive;
+
+        StreamingSanitizeResult(String text, boolean generatingInteractive) {
+            this.text = text;
+            this.generatingInteractive = generatingInteractive;
+        }
+    }
+
+    /**
+     * Custom MovementMethod extending ArrowKeyMovementMethod so paragraphs containing links
+     * support BOTH single-tap link navigation AND long-press text selection/copying.
+     */
+    private static final class LinkTouchMovementMethod extends ArrowKeyMovementMethod {
+        private static LinkTouchMovementMethod instance;
+        private ClickableSpan pendingSpan;
+        private float downX;
+        private float downY;
+
+        static LinkTouchMovementMethod shared() {
+            if (instance == null) {
+                instance = new LinkTouchMovementMethod();
+            }
+            return instance;
+        }
+
+        private ClickableSpan findHitSpan(TextView widget, Spannable buffer, MotionEvent event) {
+            Layout layout = widget.getLayout();
+            if (layout == null) {
+                return null;
+            }
+            int x = (int) event.getX() - widget.getTotalPaddingLeft() + widget.getScrollX();
+            int y = (int) event.getY() - widget.getTotalPaddingTop() + widget.getScrollY();
+            if (y < 0 || y > layout.getHeight()) {
+                return null;
+            }
+            int line = layout.getLineForVertical(y);
+            if (x < layout.getLineLeft(line) || x > layout.getLineRight(line)) {
+                return null;
+            }
+            int off = layout.getOffsetForHorizontal(line, x);
+            ClickableSpan[] links = buffer.getSpans(off, off, ClickableSpan.class);
+            if (links != null && links.length > 0) {
+                return links[0];
+            }
+            return null;
+        }
+
+        @Override
+        public boolean onTouchEvent(TextView widget, Spannable buffer, MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                downX = event.getX();
+                downY = event.getY();
+                pendingSpan = findHitSpan(widget, buffer, event);
+                return super.onTouchEvent(widget, buffer, event);
+            }
+            if (action == MotionEvent.ACTION_UP) {
+                ClickableSpan hit = pendingSpan;
+                pendingSpan = null;
+                if (hit != null && !widget.hasSelection()) {
+                    int slop = ViewConfiguration.get(widget.getContext()).getScaledTouchSlop();
+                    float dx = Math.abs(event.getX() - downX);
+                    float dy = Math.abs(event.getY() - downY);
+                    if (dx <= slop && dy <= slop) {
+                        ClickableSpan upHit = findHitSpan(widget, buffer, event);
+                        if (upHit == hit) {
+                            hit.onClick(widget);
+                            return true;
+                        }
+                    }
+                }
+                return super.onTouchEvent(widget, buffer, event);
+            }
+            if (action == MotionEvent.ACTION_CANCEL) {
+                pendingSpan = null;
+            }
+            return super.onTouchEvent(widget, buffer, event);
         }
     }
 
@@ -108,6 +206,7 @@ public final class ChatScreen extends FrameLayout {
         LinearLayout proseContainer;
         TextView streamingPlaceholderTv;
         TextView streamingTailTv;
+        TextView streamingInteractiveHintTv;
 
         MessageHolder(String key, LinearLayout container) {
             this.key = key;
@@ -128,6 +227,7 @@ public final class ChatScreen extends FrameLayout {
             proseContainer = null;
             streamingPlaceholderTv = null;
             streamingTailTv = null;
+            streamingInteractiveHintTv = null;
         }
     }
 
@@ -136,6 +236,7 @@ public final class ChatScreen extends FrameLayout {
     private final LruCache<String, MarkdownParser.ParsedAssistant> parsedCache =
             new LruCache<String, MarkdownParser.ParsedAssistant>(120);
     private ThemePalette palette;
+    private AuthImageLoader imageLoader;
 
     // Layout structure
     private LinearLayout rootColumn;
@@ -205,6 +306,25 @@ public final class ChatScreen extends FrameLayout {
         this.bottomNavInset = Math.max(0, navBottom);
     }
 
+    public void setImageLoader(AuthImageLoader loader) {
+        this.imageLoader = loader;
+        if (loader != null && !currentMessages.isEmpty()) {
+            boolean hasMedia = false;
+            for (MessageHolder h : holdersByKey.values()) {
+                if (h.boundMsg != null && h.boundMsg.media != null && !h.boundMsg.media.isEmpty()) {
+                    h.fingerprint = "";
+                    hasMedia = true;
+                }
+            }
+            if (hasMedia) {
+                renderMessages(false);
+            }
+        }
+        if (loader != null && !pendingAttachments.isEmpty()) {
+            renderAttachmentsPreview();
+        }
+    }
+
     public void hideKeyboard() {
         if (composerInput == null) {
             return;
@@ -222,6 +342,7 @@ public final class ChatScreen extends FrameLayout {
             Models.ChatMessage src = currentMessages.get(i);
             Models.ChatMessage copy = new Models.ChatMessage();
             copy.id = src.id;
+            copy.localKey = src.localKey;
             copy.clientMessageId = src.clientMessageId;
             copy.role = src.role;
             copy.text = src.text;
@@ -798,6 +919,39 @@ public final class ChatScreen extends FrameLayout {
         renderMessages(shouldAutoScroll);
     }
 
+    private static String stableMessageKey(Models.ChatMessage m, int index) {
+        if (m != null && m.localKey != null && !m.localKey.isEmpty()) {
+            return m.localKey;
+        }
+        if (m != null && m.id != null && !m.id.isEmpty()) {
+            return m.id;
+        }
+        return "pos_" + index;
+    }
+
+    private int findLastAssistantIndex() {
+        for (int i = currentMessages.size() - 1; i >= 0; i--) {
+            if ("assistant".equals(currentMessages.get(i).role)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private boolean isMessageLastAssistant(Models.ChatMessage msg) {
+        int idx = findLastAssistantIndex();
+        if (idx < 0 || msg == null) {
+            return false;
+        }
+        Models.ChatMessage last = currentMessages.get(idx);
+        if (last == msg) {
+            return true;
+        }
+        String k1 = stableMessageKey(last, idx);
+        String k2 = stableMessageKey(msg, idx);
+        return k1.equals(k2);
+    }
+
     /**
      * High-frequency 60fps streaming delta entry point.
      * Updates thinkingBodyTv and streamingTailTv strictly in-place with ZERO removeAllViews()
@@ -809,15 +963,21 @@ public final class ChatScreen extends FrameLayout {
         }
         MessageHolder holder = null;
         Models.ChatMessage targetMsg = null;
+        int matchedIdx = -1;
 
         if (msgId != null && !msgId.isEmpty()) {
-            holder = holdersByKey.get(msgId);
             for (int i = currentMessages.size() - 1; i >= 0; i--) {
                 Models.ChatMessage m = currentMessages.get(i);
-                if (msgId.equals(m.id)) {
+                if (msgId.equals(m.id) || msgId.equals(m.localKey)) {
                     targetMsg = m;
+                    matchedIdx = i;
+                    String k = i < renderedKeys.size() ? renderedKeys.get(i) : stableMessageKey(m, i);
+                    holder = holdersByKey.get(k);
                     break;
                 }
+            }
+            if (holder == null) {
+                holder = holdersByKey.get(msgId);
             }
         }
         if (holder == null || targetMsg == null) {
@@ -825,7 +985,8 @@ public final class ChatScreen extends FrameLayout {
             Models.ChatMessage last = currentMessages.get(lastIdx);
             if ("assistant".equals(last.role) && last.streaming) {
                 targetMsg = last;
-                String k = lastIdx < renderedKeys.size() ? renderedKeys.get(lastIdx) : last.id;
+                matchedIdx = lastIdx;
+                String k = lastIdx < renderedKeys.size() ? renderedKeys.get(lastIdx) : stableMessageKey(last, lastIdx);
                 holder = holdersByKey.get(k);
             }
         }
@@ -849,7 +1010,8 @@ public final class ChatScreen extends FrameLayout {
             applyStreamingTextInPlace(holder, targetMsg, targetMsg.thinkingText, targetMsg.text);
         }
 
-        holder.fingerprint = computeFingerprint(holder.key, targetMsg);
+        boolean isLastAssistant = matchedIdx >= 0 && matchedIdx == findLastAssistantIndex();
+        holder.fingerprint = computeFingerprint(holder.key, targetMsg, isLastAssistant);
 
         if (userNearBottom) {
             scrollToBottom(false);
@@ -887,7 +1049,7 @@ public final class ChatScreen extends FrameLayout {
         Set<String> newKeySet = new HashSet<String>();
         for (int i = 0; i < currentMessages.size(); i++) {
             Models.ChatMessage m = currentMessages.get(i);
-            String k = (m.id != null && !m.id.isEmpty()) ? m.id : ("pos_" + i);
+            String k = stableMessageKey(m, i);
             if (newKeySet.contains(k)) {
                 k = k + "_" + i;
             }
@@ -938,6 +1100,7 @@ public final class ChatScreen extends FrameLayout {
         renderedKeys.clear();
         renderedKeys.addAll(newKeys);
 
+        int lastAssistantIdx = findLastAssistantIndex();
         for (int i = 0; i < currentMessages.size(); i++) {
             Models.ChatMessage msg = currentMessages.get(i);
             String k = newKeys.get(i);
@@ -946,7 +1109,8 @@ public final class ChatScreen extends FrameLayout {
                 continue;
             }
             holder.boundMsg = msg;
-            String fp = computeFingerprint(k, msg);
+            boolean isLastAssistant = (i == lastAssistantIdx);
+            String fp = computeFingerprint(k, msg, isLastAssistant);
             if (!fp.equals(holder.fingerprint)) {
                 holder.fingerprint = fp;
                 if ("assistant".equals(msg.role) && msg.streaming) {
@@ -957,7 +1121,7 @@ public final class ChatScreen extends FrameLayout {
                         renderStreamingAssistantSkeleton(holder, msg, structFp);
                     }
                 } else {
-                    bindMessageHolder(holder, msg);
+                    bindMessageHolder(holder, msg, isLastAssistant);
                 }
             }
         }
@@ -1005,10 +1169,16 @@ public final class ChatScreen extends FrameLayout {
         sb.append(palette.dark ? 'D' : 'L').append('|');
         sb.append(m.role).append('|');
         sb.append(m.streaming ? '1' : '0').append('|');
+        sb.append(m.status == null ? "" : m.status).append('|');
         sb.append(m.errorTitle == null ? "" : m.errorTitle).append(':');
         sb.append(m.errorMessage == null ? "" : m.errorMessage).append('|');
         if (m.media != null) {
-            sb.append('M').append(m.media.size()).append('|');
+            sb.append('M').append(m.media.size());
+            for (int i = 0; i < m.media.size(); i++) {
+                Models.MediaAttachment att = m.media.get(i);
+                sb.append(',').append(att.url == null ? 0 : att.url.hashCode());
+            }
+            sb.append('|');
         }
         if (m.tools != null) {
             sb.append('T').append(m.tools.size());
@@ -1035,9 +1205,10 @@ public final class ChatScreen extends FrameLayout {
         return sb.toString();
     }
 
-    private String computeFingerprint(String key, Models.ChatMessage m) {
+    private String computeFingerprint(String key, Models.ChatMessage m, boolean isLastAssistant) {
         StringBuilder sb = new StringBuilder(160);
         sb.append(computeStructuralFingerprint(key, m)).append('|');
+        sb.append(isLastAssistant ? 'L' : 'N').append(isStreaming ? 'S' : 'I').append('|');
         sb.append(m.text == null ? 0 : m.text.length()).append(':');
         sb.append(m.text == null ? 0 : m.text.hashCode()).append('|');
         sb.append(m.thinkingText == null ? 0 : m.thinkingText.length()).append(':');
@@ -1048,6 +1219,10 @@ public final class ChatScreen extends FrameLayout {
     }
 
     private void bindMessageHolder(MessageHolder holder, Models.ChatMessage msg) {
+        bindMessageHolder(holder, msg, isMessageLastAssistant(msg));
+    }
+
+    private void bindMessageHolder(MessageHolder holder, Models.ChatMessage msg, boolean isLastAssistant) {
         holder.clearStreamingRefs();
         holder.container.removeAllViews();
         if ("user".equals(msg.role)) {
@@ -1057,7 +1232,7 @@ public final class ChatScreen extends FrameLayout {
         } else if (msg.streaming) {
             renderStreamingAssistantSkeleton(holder, msg, computeStructuralFingerprint(holder.key, msg));
         } else {
-            renderAssistantMessage(holder, msg);
+            renderAssistantMessage(holder, msg, isLastAssistant);
         }
     }
 
@@ -1105,7 +1280,7 @@ public final class ChatScreen extends FrameLayout {
                 boolean wasExpanded = ov != null ? ov.booleanValue() : stillThinking;
                 thinkingExpandedOverrides.put(holder.key, !wasExpanded);
                 applyStreamingTextInPlace(holder, cur, cur.thinkingText, cur.text);
-                holder.fingerprint = computeFingerprint(holder.key, cur);
+                holder.fingerprint = computeFingerprint(holder.key, cur, isMessageLastAssistant(cur));
             }
         });
         thinkingCard.addView(header, new LinearLayout.LayoutParams(
@@ -1210,6 +1385,27 @@ public final class ChatScreen extends FrameLayout {
         proseContainer.addView(tailTv, tailLp);
         holder.streamingTailTv = tailTv;
 
+        TextView interactiveHintTv = new TextView(ctx);
+        interactiveHintTv.setText("正在生成交互视图…");
+        interactiveHintTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        interactiveHintTv.setTextColor(palette.muted);
+        interactiveHintTv.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 8),
+                ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 8));
+        interactiveHintTv.setBackground(ThemePalette.rounded(palette.surface, palette.border, stroke1, ThemePalette.dp(ctx, 10)));
+        interactiveHintTv.setVisibility(GONE);
+        LinearLayout.LayoutParams ihLp = new LinearLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        ihLp.bottomMargin = ThemePalette.dp(ctx, 8);
+        proseContainer.addView(interactiveHintTv, ihLp);
+        holder.streamingInteractiveHintTv = interactiveHintTv;
+
+        // 3.5 Media attachments (if arrived during stream)
+        if (msg.media != null && !msg.media.isEmpty()) {
+            DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+            int maxW = Math.round(dm.widthPixels * 0.86f);
+            holder.container.addView(buildMediaListView(msg.media, false, maxW));
+        }
+
         // 4. Permission Card (if any during stream)
         if (msg.permission != null) {
             holder.container.addView(buildPermissionCard(holder, msg, msg.permission));
@@ -1217,7 +1413,7 @@ public final class ChatScreen extends FrameLayout {
 
         // 5. Error Banner (if any)
         if (msg.errorMessage != null && !msg.errorMessage.trim().isEmpty()) {
-            holder.container.addView(buildErrorBannerCard(msg.errorTitle, msg.errorMessage));
+            holder.container.addView(buildErrorBannerCard(msg, msg.errorTitle, msg.errorMessage));
         }
 
         applyStreamingTextInPlace(holder, msg, msg.thinkingText, msg.text);
@@ -1228,11 +1424,13 @@ public final class ChatScreen extends FrameLayout {
                                            String thinkingText,
                                            String rawText) {
         String cleanThinking = thinkingText == null ? "" : thinkingText.trim();
-        String displayProse = sanitizeStreamingDisplayText(rawText);
+        StreamingSanitizeResult sanitized = sanitizeStreamingDisplayText(rawText);
+        String displayProse = sanitized.text;
         boolean hasThinking = !cleanThinking.isEmpty();
         boolean hasProse = !displayProse.isEmpty();
+        boolean hasInteractiveHint = sanitized.generatingInteractive;
         boolean hasTools = msg.tools != null && !msg.tools.isEmpty();
-        boolean stillThinking = msg.streaming && !hasProse;
+        boolean stillThinking = msg.streaming && !hasProse && !hasInteractiveHint;
 
         if (holder.thinkingCard != null) {
             if (hasThinking) {
@@ -1274,64 +1472,237 @@ public final class ChatScreen extends FrameLayout {
                 holder.streamingTailTv.setText(displayProse);
             } else {
                 holder.streamingTailTv.setVisibility(GONE);
-                boolean showPlaceholder = msg.streaming && !hasThinking && !hasTools && msg.permission == null;
+                boolean showPlaceholder = msg.streaming && !hasInteractiveHint && !hasThinking && !hasTools && msg.permission == null;
                 holder.streamingPlaceholderTv.setVisibility(showPlaceholder ? VISIBLE : GONE);
             }
+        }
+        if (holder.streamingInteractiveHintTv != null) {
+            holder.streamingInteractiveHintTv.setVisibility(hasInteractiveHint ? VISIBLE : GONE);
         }
     }
 
     /**
-     * Lightweight O(N) guard so raw ```clarvy-options / ```clarvy-next fences
-     * don't flash as raw JSON during streaming before final Markdown parsing.
+     * Line-based O(N) streaming fence guard matching line-start ```(options|next|ui|openui)\b
+     * and ~~~(options|next|ui|openui)\b so raw JSON/DSL never flashes during streaming.
      */
-    private static String sanitizeStreamingDisplayText(String raw) {
+    private static StreamingSanitizeResult sanitizeStreamingDisplayText(String raw) {
         if (raw == null || raw.isEmpty()) {
-            return "";
+            return new StreamingSanitizeResult("", false);
         }
-        int idx = raw.indexOf("```clarvy-");
-        if (idx < 0) {
-            idx = raw.indexOf("~~~clarvy-");
+        String normalized = raw.replace("\r\n", "\n").replace("\r", "\n");
+        String[] lines = normalized.split("\n", -1);
+        StringBuilder out = new StringBuilder(normalized.length());
+        boolean inFence = false;
+        char fenceChar = '`';
+        int fenceLen = 3;
+        boolean inSpecialFence = false;
+        boolean suppressedInteractive = false;
+
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            if (!inFence) {
+                int p = 0;
+                int len = line.length();
+                while (p < len && p < 3 && line.charAt(p) == ' ') {
+                    p++;
+                }
+                if (p + 3 <= len && (line.charAt(p) == '`' || line.charAt(p) == '~')) {
+                    char ch = line.charAt(p);
+                    int run = 0;
+                    while (p + run < len && line.charAt(p + run) == ch) {
+                        run++;
+                    }
+                    if (run >= 3) {
+                        String rest = line.substring(p + run).trim();
+                        if (isSpecialStreamingFenceInfo(rest)) {
+                            inFence = true;
+                            fenceChar = ch;
+                            fenceLen = run;
+                            inSpecialFence = true;
+                            String lower = rest.toLowerCase(Locale.US);
+                            if (lower.startsWith("ui") || lower.startsWith("openui")) {
+                                suppressedInteractive = true;
+                            }
+                            continue;
+                        } else {
+                            // Check if it's an incomplete prefix like "```u", "```op", "```n" on the very last streaming line
+                            boolean isLastLine = (i == lines.length - 1);
+                            String lowerRest = rest.toLowerCase(Locale.US);
+                            if (isLastLine && !lowerRest.isEmpty()
+                                    && ("ui".startsWith(lowerRest) || "openui".startsWith(lowerRest)
+                                    || "options".startsWith(lowerRest) || "next".startsWith(lowerRest))) {
+                                suppressedInteractive = true;
+                                break;
+                            }
+                            inFence = true;
+                            fenceChar = ch;
+                            fenceLen = run;
+                            inSpecialFence = false;
+                        }
+                    }
+                }
+                if (out.length() > 0) {
+                    out.append('\n');
+                }
+                out.append(line);
+            } else {
+                if (isFenceCloseLine(line, fenceChar, fenceLen)) {
+                    boolean wasSpecial = inSpecialFence;
+                    inFence = false;
+                    inSpecialFence = false;
+                    if (!wasSpecial) {
+                        if (out.length() > 0) {
+                            out.append('\n');
+                        }
+                        out.append(line);
+                    }
+                } else if (!inSpecialFence) {
+                    if (out.length() > 0) {
+                        out.append('\n');
+                    }
+                    out.append(line);
+                }
+            }
         }
-        if (idx >= 0) {
-            return raw.substring(0, idx).trim();
-        }
-        return raw;
+
+        boolean generatingInteractive = (inFence && inSpecialFence) || suppressedInteractive;
+        return new StreamingSanitizeResult(out.toString().trim(), generatingInteractive);
     }
 
-    private void renderUserMessage(LinearLayout container, Models.ChatMessage msg) {
+    private static boolean isSpecialStreamingFenceInfo(String trimmedInfo) {
+        if (trimmedInfo == null || trimmedInfo.isEmpty()) {
+            return false;
+        }
+        String lower = trimmedInfo.toLowerCase(Locale.US);
+        String[] keywords = new String[] { "options", "next", "openui", "ui" };
+        for (int i = 0; i < keywords.length; i++) {
+            String kw = keywords[i];
+            if (lower.startsWith(kw)) {
+                if (lower.length() == kw.length()) {
+                    return true;
+                }
+                char next = lower.charAt(kw.length());
+                if (!Character.isLetterOrDigit(next) && next != '_') {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isFenceCloseLine(String line, char fenceChar, int minLen) {
+        if (line == null) {
+            return false;
+        }
+        int p = 0;
+        int len = line.length();
+        while (p < len && p < 3 && line.charAt(p) == ' ') {
+            p++;
+        }
+        int run = 0;
+        while (p + run < len && line.charAt(p + run) == fenceChar) {
+            run++;
+        }
+        if (run < minLen) {
+            return false;
+        }
+        for (int i = p + run; i < len; i++) {
+            char c = line.charAt(i);
+            if (c != ' ' && c != '\t') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void renderUserMessage(LinearLayout container, final Models.ChatMessage msg) {
         Context ctx = getContext();
         container.setGravity(Gravity.END);
         int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
         DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
-        int maxW = Math.round(dm.widthPixels * 0.82f);
+        int maxW = Math.round(dm.widthPixels * 0.78f);
+
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.END | Gravity.BOTTOM);
+        container.addView(row, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        // Left status indicator (sending spinner or error red exclamation tap-to-retry)
+        String st = msg.status == null ? "" : msg.status.trim().toLowerCase(Locale.US);
+        if ("queued".equals(st) || "sending".equals(st)) {
+            LinearLayout sendingWrap = new LinearLayout(ctx);
+            sendingWrap.setOrientation(LinearLayout.HORIZONTAL);
+            sendingWrap.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(
+                    LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+            swLp.rightMargin = ThemePalette.dp(ctx, 8);
+            swLp.bottomMargin = ThemePalette.dp(ctx, 8);
+            row.addView(sendingWrap, swLp);
+
+            ProgressBar pb = new ProgressBar(ctx, null, android.R.attr.progressBarStyleSmall);
+            LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
+                    ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 14));
+            pbLp.rightMargin = ThemePalette.dp(ctx, 4);
+            sendingWrap.addView(pb, pbLp);
+
+            TextView sendingTv = new TextView(ctx);
+            sendingTv.setText("发送中");
+            sendingTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            sendingTv.setTextColor(palette.faint);
+            sendingWrap.addView(sendingTv);
+        } else if ("error".equals(st) || "failed".equals(st)) {
+            LinearLayout retryWrap = new LinearLayout(ctx);
+            retryWrap.setOrientation(LinearLayout.HORIZONTAL);
+            retryWrap.setGravity(Gravity.CENTER_VERTICAL);
+            retryWrap.setClickable(true);
+            retryWrap.setPadding(ThemePalette.dp(ctx, 6), ThemePalette.dp(ctx, 4),
+                    ThemePalette.dp(ctx, 6), ThemePalette.dp(ctx, 4));
+            retryWrap.setBackground(ThemePalette.rippleRounded(
+                    0x00000000, 0, 0, ThemePalette.dp(ctx, 8), palette.dangerSoft));
+            retryWrap.setOnClickListener(new OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    ThemePalette.hapticConfirm(v);
+                    if (host != null) {
+                        host.onRetryUserMessage(msg);
+                    }
+                }
+            });
+            LinearLayout.LayoutParams rwLp = new LinearLayout.LayoutParams(
+                    LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+            rwLp.rightMargin = ThemePalette.dp(ctx, 6);
+            rwLp.bottomMargin = ThemePalette.dp(ctx, 4);
+            row.addView(retryWrap, rwLp);
+
+            TextView excl = new TextView(ctx);
+            excl.setText("!");
+            excl.setGravity(Gravity.CENTER);
+            excl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            excl.setTypeface(Typeface.DEFAULT_BOLD);
+            excl.setTextColor(0xFFFFFFFF);
+            excl.setBackground(ThemePalette.circle(palette.danger, 0, 0));
+            LinearLayout.LayoutParams exLp = new LinearLayout.LayoutParams(
+                    ThemePalette.dp(ctx, 18), ThemePalette.dp(ctx, 18));
+            exLp.rightMargin = ThemePalette.dp(ctx, 4);
+            retryWrap.addView(excl, exLp);
+
+            TextView retryLbl = new TextView(ctx);
+            retryLbl.setText("点按重发");
+            retryLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            retryLbl.setTextColor(palette.danger);
+            retryWrap.addView(retryLbl);
+        }
+
+        // Right column: media attachments + text bubble
+        LinearLayout contentCol = new LinearLayout(ctx);
+        contentCol.setOrientation(LinearLayout.VERTICAL);
+        contentCol.setGravity(Gravity.END);
+        row.addView(contentCol, new LinearLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
 
         if (msg.media != null && !msg.media.isEmpty()) {
-            LinearLayout mediaWrap = new LinearLayout(ctx);
-            mediaWrap.setOrientation(LinearLayout.VERTICAL);
-            mediaWrap.setGravity(Gravity.END);
-            LinearLayout.LayoutParams mwLp = new LinearLayout.LayoutParams(
-                    LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-            mwLp.bottomMargin = ThemePalette.dp(ctx, 6);
-            container.addView(mediaWrap, mwLp);
-
-            for (int i = 0; i < msg.media.size(); i++) {
-                Models.MediaAttachment att = msg.media.get(i);
-                TextView chip = new TextView(ctx);
-                String fname = (att.filename != null && !att.filename.isEmpty()) ? att.filename : "附件";
-                chip.setText("📎 " + fname);
-                chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                chip.setTextColor(palette.muted);
-                chip.setSingleLine(true);
-                chip.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-                chip.setMaxWidth(maxW);
-                chip.setPadding(ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 6),
-                        ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 6));
-                chip.setBackground(ThemePalette.rounded(palette.surface, palette.border, stroke1, ThemePalette.dp(ctx, 10)));
-                LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
-                        LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-                cLp.bottomMargin = ThemePalette.dp(ctx, 4);
-                mediaWrap.addView(chip, cLp);
-            }
+            contentCol.addView(buildMediaListView(msg.media, true, maxW));
         }
 
         if (msg.text != null && !msg.text.isEmpty()) {
@@ -1352,7 +1723,7 @@ public final class ChatScreen extends FrameLayout {
             if (Build.VERSION.SDK_INT >= 21 && !palette.dark) {
                 bubble.setElevation(ThemePalette.dp(ctx, 1));
             }
-            container.addView(bubble, new LinearLayout.LayoutParams(
+            contentCol.addView(bubble, new LinearLayout.LayoutParams(
                     LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
         }
     }
@@ -1372,7 +1743,8 @@ public final class ChatScreen extends FrameLayout {
                 LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
     }
 
-    private void renderAssistantMessage(final MessageHolder holder, final Models.ChatMessage msg) {
+    private void renderAssistantMessage(final MessageHolder holder, final Models.ChatMessage msg, boolean isLastAssistant) {
+        Context ctx = getContext();
         holder.container.setGravity(Gravity.START);
 
         // 1. Thinking Disclosure Card
@@ -1389,14 +1761,15 @@ public final class ChatScreen extends FrameLayout {
             }
         }
 
-        // 3. Full Markdown Prose & Code Blocks (via LRU cache)
+        // 3. Full Markdown Prose, Tables, UI Cards & Code Blocks (via LRU cache)
         List<Models.OptionGroup> collectedOptions = new ArrayList<Models.OptionGroup>();
         if (msg.optionGroups != null && !msg.optionGroups.isEmpty()) {
             collectedOptions.addAll(msg.optionGroups);
         }
 
+        MarkdownParser.ParsedAssistant parsed = null;
         if (msg.text != null && !msg.text.trim().isEmpty()) {
-            MarkdownParser.ParsedAssistant parsed = getParsedAssistant(holder.key, msg.text);
+            parsed = getParsedAssistant(holder.key, msg.text);
             if (parsed != null && parsed.blocks != null && !parsed.blocks.isEmpty()) {
                 for (int i = 0; i < parsed.blocks.size(); i++) {
                     View blockView = buildMarkdownBlockView(parsed.blocks.get(i));
@@ -1412,6 +1785,13 @@ public final class ChatScreen extends FrameLayout {
             }
         }
 
+        // 3.5 Assistant Multimodal Media Attachments (images + files)
+        if (msg.media != null && !msg.media.isEmpty()) {
+            DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+            int maxW = Math.round(dm.widthPixels * 0.86f);
+            holder.container.addView(buildMediaListView(msg.media, false, maxW));
+        }
+
         // 4. Interactive Options Cards
         if (!collectedOptions.isEmpty()) {
             for (int i = 0; i < collectedOptions.size(); i++) {
@@ -1425,9 +1805,446 @@ public final class ChatScreen extends FrameLayout {
             holder.container.addView(buildPermissionCard(holder, msg, msg.permission));
         }
 
-        // 6. Fatal Turn / Auth Error Notice (never used for normal tool failures)
+        // 6. Fatal Turn / Auth Error Notice with Retry button
         if (msg.errorMessage != null && !msg.errorMessage.trim().isEmpty()) {
-            holder.container.addView(buildErrorBannerCard(msg.errorTitle, msg.errorMessage));
+            holder.container.addView(buildErrorBannerCard(msg, msg.errorTitle, msg.errorMessage));
+        }
+
+        // 7. Minimalist Bottom Action Bar (Copy Full + Regenerate on last assistant message)
+        boolean hasCopyableText = msg.text != null && !msg.text.trim().isEmpty();
+        boolean showRegen = isLastAssistant && !isStreaming && host != null;
+        if (!msg.streaming && (hasCopyableText || showRegen)) {
+            final String fullCopyText = (parsed != null && parsed.cleanedMarkdown != null && !parsed.cleanedMarkdown.trim().isEmpty())
+                    ? parsed.cleanedMarkdown.trim()
+                    : (msg.text == null ? "" : msg.text.trim());
+            holder.container.addView(buildAssistantActionBar(msg, fullCopyText, hasCopyableText, showRegen));
+        }
+    }
+
+    private View buildAssistantActionBar(final Models.ChatMessage msg,
+                                         final String copyContent,
+                                         boolean showCopy,
+                                         boolean showRegenerate) {
+        Context ctx = getContext();
+        float rMd = ThemePalette.dp(ctx, 8);
+
+        LinearLayout bar = new LinearLayout(ctx);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        barLp.topMargin = ThemePalette.dp(ctx, 2);
+        bar.setLayoutParams(barLp);
+
+        if (showCopy) {
+            LinearLayout copyBtn = new LinearLayout(ctx);
+            copyBtn.setOrientation(LinearLayout.HORIZONTAL);
+            copyBtn.setGravity(Gravity.CENTER_VERTICAL);
+            copyBtn.setClickable(true);
+            copyBtn.setPadding(ThemePalette.dp(ctx, 8), ThemePalette.dp(ctx, 5),
+                    ThemePalette.dp(ctx, 8), ThemePalette.dp(ctx, 5));
+            copyBtn.setBackground(ThemePalette.rippleRounded(0x00000000, 0, 0, rMd, palette.active));
+
+            final ImageView copyIv = new ImageView(ctx);
+            copyIv.setImageResource(R.drawable.ic_copy);
+            copyIv.setColorFilter(palette.faint, PorterDuff.Mode.SRC_IN);
+            LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(
+                    ThemePalette.dp(ctx, 13), ThemePalette.dp(ctx, 13));
+            ivLp.rightMargin = ThemePalette.dp(ctx, 4);
+            copyBtn.addView(copyIv, ivLp);
+
+            final TextView copyTv = new TextView(ctx);
+            copyTv.setText("复制全文");
+            copyTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            copyTv.setTextColor(palette.faint);
+            copyBtn.addView(copyTv);
+
+            copyBtn.setOnClickListener(new OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    ThemePalette.hapticConfirm(v);
+                    copyTextToClipboard(copyContent);
+                    copyIv.setImageResource(R.drawable.ic_check);
+                    copyIv.setColorFilter(palette.success, PorterDuff.Mode.SRC_IN);
+                    copyTv.setText(R.string.chat_copied);
+                    copyTv.setTextColor(palette.success);
+                    mainHandler.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            copyIv.setImageResource(R.drawable.ic_copy);
+                            copyIv.setColorFilter(palette.faint, PorterDuff.Mode.SRC_IN);
+                            copyTv.setText("复制全文");
+                            copyTv.setTextColor(palette.faint);
+                        }
+                    }, 1500L);
+                }
+            });
+            LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(
+                    LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+            cbLp.rightMargin = ThemePalette.dp(ctx, 6);
+            bar.addView(copyBtn, cbLp);
+        }
+
+        if (showRegenerate) {
+            TextView regenBtn = new TextView(ctx);
+            regenBtn.setText("↻ 重新生成");
+            regenBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            regenBtn.setTextColor(palette.faint);
+            regenBtn.setClickable(true);
+            regenBtn.setPadding(ThemePalette.dp(ctx, 8), ThemePalette.dp(ctx, 5),
+                    ThemePalette.dp(ctx, 8), ThemePalette.dp(ctx, 5));
+            regenBtn.setBackground(ThemePalette.rippleRounded(0x00000000, 0, 0, rMd, palette.active));
+            regenBtn.setOnClickListener(new OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    ThemePalette.hapticLight(v);
+                    if (host != null) {
+                        host.onRegenerateMessage(msg);
+                    }
+                }
+            });
+            bar.addView(regenBtn, new LinearLayout.LayoutParams(
+                    LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        }
+
+        return bar;
+    }
+
+    private static boolean isImageAttachment(Models.MediaAttachment att) {
+        if (att == null) {
+            return false;
+        }
+        if ("image".equalsIgnoreCase(att.kind)) {
+            return true;
+        }
+        if (att.mimeType != null && att.mimeType.toLowerCase(Locale.US).startsWith("image/")) {
+            return true;
+        }
+        if (att.filename != null) {
+            String lower = att.filename.toLowerCase(Locale.US);
+            if (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+                    || lower.endsWith(".webp") || lower.endsWith(".gif")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private View buildMediaListView(List<Models.MediaAttachment> mediaList, boolean alignEnd, int maxW) {
+        Context ctx = getContext();
+        LinearLayout mediaWrap = new LinearLayout(ctx);
+        mediaWrap.setOrientation(LinearLayout.VERTICAL);
+        mediaWrap.setGravity(alignEnd ? Gravity.END : Gravity.START);
+        LinearLayout.LayoutParams mwLp = new LinearLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        mwLp.bottomMargin = ThemePalette.dp(ctx, 8);
+        mediaWrap.setLayoutParams(mwLp);
+
+        for (int i = 0; i < mediaList.size(); i++) {
+            Models.MediaAttachment att = mediaList.get(i);
+            if (att == null) {
+                continue;
+            }
+            if (isImageAttachment(att) && att.url != null && !att.url.trim().isEmpty()) {
+                mediaWrap.addView(buildImageThumbnailCard(att, maxW));
+            } else {
+                mediaWrap.addView(buildFileAttachmentCard(att, maxW));
+            }
+        }
+        return mediaWrap;
+    }
+
+    private View buildImageThumbnailCard(final Models.MediaAttachment att, int maxW) {
+        final Context ctx = getContext();
+        int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
+        final float r12 = ThemePalette.dp(ctx, 12);
+        final int thumbW = Math.min(ThemePalette.dp(ctx, 224), maxW);
+        final int initH = ThemePalette.dp(ctx, 156);
+
+        final FrameLayout frame = new FrameLayout(ctx);
+        frame.setBackground(ThemePalette.rounded(palette.code, palette.border, stroke1, r12));
+        if (Build.VERSION.SDK_INT >= 21) {
+            frame.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), r12);
+                }
+            });
+            frame.setClipToOutline(true);
+        }
+        LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(thumbW, initH);
+        fLp.bottomMargin = ThemePalette.dp(ctx, 6);
+        frame.setLayoutParams(fLp);
+
+        final ImageView iv = new ImageView(ctx);
+        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        frame.addView(iv, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        final ProgressBar spinner = new ProgressBar(ctx, null, android.R.attr.progressBarStyleSmall);
+        FrameLayout.LayoutParams spLp = new FrameLayout.LayoutParams(
+                ThemePalette.dp(ctx, 22), ThemePalette.dp(ctx, 22));
+        spLp.gravity = Gravity.CENTER;
+        frame.addView(spinner, spLp);
+
+        final TextView fallbackTv = new TextView(ctx);
+        String fname = (att.filename != null && !att.filename.isEmpty()) ? att.filename : "图片附件";
+        fallbackTv.setText(fname);
+        fallbackTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        fallbackTv.setTextColor(palette.faint);
+        fallbackTv.setGravity(Gravity.CENTER);
+        fallbackTv.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 8),
+                ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 8));
+        fallbackTv.setVisibility(GONE);
+        FrameLayout.LayoutParams fbLp = new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        fbLp.gravity = Gravity.CENTER;
+        frame.addView(fallbackTv, fbLp);
+
+        final Bitmap[] loadedRef = new Bitmap[1];
+        if (imageLoader != null) {
+            int maxDimPx = Math.max(thumbW * 2, ThemePalette.dp(ctx, 420));
+            imageLoader.load(att.url.trim(), maxDimPx, new AuthImageLoader.ImageCallback() {
+                @Override
+                public void onLoaded(Bitmap bitmap) {
+                    spinner.setVisibility(GONE);
+                    if (bitmap != null) {
+                        loadedRef[0] = bitmap;
+                        fallbackTv.setVisibility(GONE);
+                        iv.setImageBitmap(bitmap);
+                        int bw = bitmap.getWidth();
+                        int bh = bitmap.getHeight();
+                        if (bw > 0 && bh > 0) {
+                            int computedH = Math.round((float) thumbW * ((float) bh / (float) bw));
+                            int clampedH = Math.max(ThemePalette.dp(ctx, 100),
+                                    Math.min(ThemePalette.dp(ctx, 240), computedH));
+                            ViewGroup.LayoutParams lp = frame.getLayoutParams();
+                            if (lp != null && lp.height != clampedH) {
+                                lp.height = clampedH;
+                                frame.setLayoutParams(lp);
+                            }
+                        }
+                    } else {
+                        fallbackTv.setVisibility(VISIBLE);
+                    }
+                }
+
+                @Override
+                public void onFailed() {
+                    spinner.setVisibility(GONE);
+                    fallbackTv.setText("图片加载失败 · " + ((att.filename != null && !att.filename.isEmpty()) ? att.filename : "点击重试"));
+                    fallbackTv.setVisibility(VISIBLE);
+                }
+            });
+        } else {
+            spinner.setVisibility(GONE);
+            fallbackTv.setVisibility(VISIBLE);
+        }
+
+        frame.setClickable(true);
+        frame.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                showFullscreenImageDialog(att, loadedRef[0]);
+            }
+        });
+        return frame;
+    }
+
+    private View buildFileAttachmentCard(final Models.MediaAttachment att, int maxW) {
+        Context ctx = getContext();
+        int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
+        float r10 = ThemePalette.dp(ctx, 10);
+
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 8),
+                ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 8));
+        card.setBackground(ThemePalette.rippleRounded(palette.surface, palette.border, stroke1, r10, palette.active));
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        cLp.bottomMargin = ThemePalette.dp(ctx, 5);
+        card.setLayoutParams(cLp);
+
+        FrameLayout iconBox = new FrameLayout(ctx);
+        iconBox.setBackground(ThemePalette.rounded(palette.accentSoft, 0, 0, ThemePalette.dp(ctx, 8)));
+        LinearLayout.LayoutParams ibLp = new LinearLayout.LayoutParams(
+                ThemePalette.dp(ctx, 32), ThemePalette.dp(ctx, 32));
+        ibLp.rightMargin = ThemePalette.dp(ctx, 9);
+        card.addView(iconBox, ibLp);
+
+        ImageView iconIv = new ImageView(ctx);
+        iconIv.setImageResource(R.drawable.ic_attach);
+        iconIv.setColorFilter(palette.accent, PorterDuff.Mode.SRC_IN);
+        FrameLayout.LayoutParams iiLp = new FrameLayout.LayoutParams(
+                ThemePalette.dp(ctx, 16), ThemePalette.dp(ctx, 16));
+        iiLp.gravity = Gravity.CENTER;
+        iconBox.addView(iconIv, iiLp);
+
+        LinearLayout textCol = new LinearLayout(ctx);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        card.addView(textCol, new LinearLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+
+        TextView nameTv = new TextView(ctx);
+        String fname = (att.filename != null && !att.filename.isEmpty()) ? att.filename : "附件文件";
+        nameTv.setText(fname);
+        nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        nameTv.setTextColor(palette.fg);
+        nameTv.setSingleLine(true);
+        nameTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        nameTv.setMaxWidth(Math.max(ThemePalette.dp(ctx, 120), maxW - ThemePalette.dp(ctx, 72)));
+        textCol.addView(nameTv);
+
+        String sub = formatAttachmentMeta(att);
+        if (!sub.isEmpty()) {
+            TextView subTv = new TextView(ctx);
+            subTv.setText(sub);
+            subTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            subTv.setTextColor(palette.faint);
+            subTv.setSingleLine(true);
+            textCol.addView(subTv);
+        }
+
+        if (att.url != null && !att.url.trim().isEmpty()) {
+            card.setOnClickListener(new OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    ThemePalette.hapticLight(v);
+                    openExternalOrWorkbenchUrl(att.url.trim());
+                }
+            });
+        }
+        return card;
+    }
+
+    private static String formatAttachmentMeta(Models.MediaAttachment att) {
+        StringBuilder sb = new StringBuilder();
+        if (att.size > 0) {
+            if (att.size < 1024L) {
+                sb.append(att.size).append(" B");
+            } else if (att.size < 1024L * 1024L) {
+                sb.append(String.format(Locale.US, "%.1f KB", att.size / 1024.0));
+            } else {
+                sb.append(String.format(Locale.US, "%.1f MB", att.size / (1024.0 * 1024.0)));
+            }
+        }
+        if (att.mimeType != null && !att.mimeType.trim().isEmpty()) {
+            String mt = att.mimeType.trim();
+            int slash = mt.indexOf('/');
+            String shortType = slash >= 0 && slash + 1 < mt.length()
+                    ? mt.substring(slash + 1).toUpperCase(Locale.US)
+                    : mt.toUpperCase(Locale.US);
+            if (shortType.length() > 16) {
+                shortType = shortType.substring(0, 16);
+            }
+            if (sb.length() > 0) {
+                sb.append(" · ");
+            }
+            sb.append(shortType);
+        }
+        return sb.toString();
+    }
+
+    private void showFullscreenImageDialog(final Models.MediaAttachment att, final Bitmap initialBitmap) {
+        final Context ctx = getContext();
+        final Dialog dialog = new Dialog(ctx, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+
+        FrameLayout root = new FrameLayout(ctx);
+        root.setBackgroundColor(0xF2000000);
+        root.setClickable(true);
+        root.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dialog.dismiss();
+            }
+        });
+
+        final ImageView fullIv = new ImageView(ctx);
+        fullIv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        if (initialBitmap != null) {
+            fullIv.setImageBitmap(initialBitmap);
+        }
+        root.addView(fullIv, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        final ProgressBar pb = new ProgressBar(ctx);
+        pb.setVisibility(initialBitmap != null ? GONE : VISIBLE);
+        FrameLayout.LayoutParams pbLp = new FrameLayout.LayoutParams(
+                ThemePalette.dp(ctx, 36), ThemePalette.dp(ctx, 36));
+        pbLp.gravity = Gravity.CENTER;
+        root.addView(pb, pbLp);
+
+        // Top bar with filename & close button
+        LinearLayout topBar = new LinearLayout(ctx);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(ThemePalette.dp(ctx, 16), ThemePalette.dp(ctx, 20),
+                ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 12));
+        topBar.setBackgroundColor(0x88000000);
+        FrameLayout.LayoutParams tbLp = new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        tbLp.gravity = Gravity.TOP;
+        root.addView(topBar, tbLp);
+
+        TextView titleTv = new TextView(ctx);
+        titleTv.setText((att != null && att.filename != null && !att.filename.isEmpty()) ? att.filename : "图片预览");
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        titleTv.setTextColor(0xFFFFFFFF);
+        titleTv.setSingleLine(true);
+        titleTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        topBar.addView(titleTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+
+        FrameLayout closeBtn = new FrameLayout(ctx);
+        closeBtn.setClickable(true);
+        closeBtn.setBackground(ThemePalette.rippleRounded(0x33FFFFFF, 0, 0, ThemePalette.dp(ctx, 999), 0x55FFFFFF));
+        closeBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dialog.dismiss();
+            }
+        });
+        topBar.addView(closeBtn, new LinearLayout.LayoutParams(
+                ThemePalette.dp(ctx, 36), ThemePalette.dp(ctx, 36)));
+
+        ImageView closeIv = new ImageView(ctx);
+        closeIv.setImageResource(R.drawable.ic_close);
+        closeIv.setColorFilter(0xFFFFFFFF, PorterDuff.Mode.SRC_IN);
+        FrameLayout.LayoutParams ciLp = new FrameLayout.LayoutParams(
+                ThemePalette.dp(ctx, 18), ThemePalette.dp(ctx, 18));
+        ciLp.gravity = Gravity.CENTER;
+        closeBtn.addView(closeIv, ciLp);
+
+        dialog.setContentView(root);
+        Window w = dialog.getWindow();
+        if (w != null) {
+            w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
+        }
+        dialog.show();
+
+        // Load higher-resolution image for fullscreen viewing
+        if (imageLoader != null && att != null && att.url != null && !att.url.trim().isEmpty()) {
+            DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+            int hiRes = Math.max(dm.widthPixels, dm.heightPixels);
+            imageLoader.load(att.url.trim(), Math.max(hiRes, 1280), new AuthImageLoader.ImageCallback() {
+                @Override
+                public void onLoaded(Bitmap bitmap) {
+                    pb.setVisibility(GONE);
+                    if (bitmap != null && dialog.isShowing()) {
+                        fullIv.setImageBitmap(bitmap);
+                    }
+                }
+
+                @Override
+                public void onFailed() {
+                    pb.setVisibility(GONE);
+                    if (initialBitmap == null && dialog.isShowing()) {
+                        Toast.makeText(ctx, "图片加载失败", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
         }
     }
 
@@ -1668,7 +2485,7 @@ public final class ChatScreen extends FrameLayout {
         tv.setText(res.text);
         tv.setTextIsSelectable(true);
         if (res.hasLinks) {
-            tv.setMovementMethod(LinkMovementMethod.getInstance());
+            tv.setMovementMethod(LinkTouchMovementMethod.shared());
         }
     }
 
@@ -1755,18 +2572,32 @@ public final class ChatScreen extends FrameLayout {
                 }
             }
             if (items != null) {
+                int startNum = block.startNumber > 0 ? block.startNumber : 1;
                 for (int i = 0; i < items.size(); i++) {
                     LinearLayout itemRow = new LinearLayout(ctx);
                     itemRow.setOrientation(LinearLayout.HORIZONTAL);
-                    itemRow.setPadding(ThemePalette.dp(ctx, 6), 0, 0, ThemePalette.dp(ctx, 5));
+                    itemRow.setPadding(ThemePalette.dp(ctx, 4), 0, 0, ThemePalette.dp(ctx, 5));
 
                     TextView bullet = new TextView(ctx);
-                    bullet.setText("•");
-                    bullet.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-                    bullet.setTextColor(palette.faint);
-                    LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
-                            ThemePalette.dp(ctx, 16), LayoutParams.WRAP_CONTENT);
-                    itemRow.addView(bullet, bLp);
+                    if (block.ordered) {
+                        bullet.setText((startNum + i) + ".");
+                        bullet.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                        bullet.setTypeface(Typeface.MONOSPACE);
+                        ThemePalette.applyTnum(bullet);
+                        bullet.setGravity(Gravity.END);
+                        bullet.setTextColor(palette.faint);
+                        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                                ThemePalette.dp(ctx, 28), LayoutParams.WRAP_CONTENT);
+                        bLp.rightMargin = ThemePalette.dp(ctx, 6);
+                        itemRow.addView(bullet, bLp);
+                    } else {
+                        bullet.setText("•");
+                        bullet.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                        bullet.setTextColor(palette.faint);
+                        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                                ThemePalette.dp(ctx, 16), LayoutParams.WRAP_CONTENT);
+                        itemRow.addView(bullet, bLp);
+                    }
 
                     TextView itemTv = new TextView(ctx);
                     applyInlineText(itemTv, items.get(i));
@@ -1782,11 +2613,1073 @@ public final class ChatScreen extends FrameLayout {
             return listWrap;
         }
 
+        if ("hr".equals(block.type)) {
+            View hr = new View(ctx);
+            hr.setBackgroundColor(palette.border);
+            LinearLayout.LayoutParams hrLp = new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, stroke1);
+            hrLp.topMargin = ThemePalette.dp(ctx, 10);
+            hrLp.bottomMargin = ThemePalette.dp(ctx, 12);
+            hr.setLayoutParams(hrLp);
+            return hr;
+        }
+
+        if ("table".equals(block.type)) {
+            return buildTableView(null, block.tableHeaders, block.tableRows, null, null);
+        }
+
+        if ("ui_card".equals(block.type)) {
+            return buildUiCardView(block.uiType, block.uiPayloadJson, block.text);
+        }
+
+        if ("openui".equals(block.type)) {
+            String raw = (block.uiPayloadJson != null && !block.uiPayloadJson.trim().isEmpty())
+                    ? block.uiPayloadJson
+                    : block.text;
+            return buildWorkbenchSummaryCard(extractOpenUiTitle(raw), extractOpenUiSummary(raw), "/");
+        }
+
         if ("code".equals(block.type)) {
+            String langLower = block.language == null ? "" : block.language.trim().toLowerCase(Locale.US);
+            if ("ui".equals(langLower)) {
+                return buildUiCardView("", block.text, block.text);
+            }
+            if ("openui".equals(langLower)) {
+                return buildWorkbenchSummaryCard(extractOpenUiTitle(block.text), extractOpenUiSummary(block.text), "/");
+            }
             return buildCodeCardView(block.language, block.text);
         }
 
         return buildParagraphView(block.text);
+    }
+
+    private View buildTableView(String title,
+                                List<String> headers,
+                                List<List<String>> rows,
+                                String source,
+                                String note) {
+        Context ctx = getContext();
+        int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
+        float rLg = ThemePalette.dp(ctx, 12);
+
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(ThemePalette.rounded(palette.surface, palette.border, stroke1, rLg));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        cardLp.topMargin = ThemePalette.dp(ctx, 2);
+        cardLp.bottomMargin = ThemePalette.dp(ctx, 12);
+        card.setLayoutParams(cardLp);
+
+        if (title != null && !title.trim().isEmpty()) {
+            TextView titleTv = new TextView(ctx);
+            titleTv.setText(title.trim());
+            titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            titleTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            titleTv.setTextColor(palette.fg);
+            titleTv.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10),
+                    ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 8));
+            card.addView(titleTv);
+
+            View div = new View(ctx);
+            div.setBackgroundColor(palette.border);
+            card.addView(div, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, stroke1));
+        }
+
+        HorizontalScrollView hScroll = new HorizontalScrollView(ctx);
+        hScroll.setHorizontalScrollBarEnabled(true);
+        card.addView(hScroll, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        TableLayout table = new TableLayout(ctx);
+        table.setStretchAllColumns(false);
+        table.setShrinkAllColumns(false);
+        hScroll.addView(table, new HorizontalScrollView.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+
+        int padH = ThemePalette.dp(ctx, 12);
+        int padV = ThemePalette.dp(ctx, 8);
+        int maxCellW = ThemePalette.dp(ctx, 220);
+
+        int colCount = headers != null ? headers.size() : 0;
+        if (rows != null) {
+            for (int r = 0; r < rows.size(); r++) {
+                List<String> row = rows.get(r);
+                if (row != null && row.size() > colCount) {
+                    colCount = row.size();
+                }
+            }
+        }
+
+        if (headers != null && !headers.isEmpty()) {
+            TableRow hdrRow = new TableRow(ctx);
+            hdrRow.setBackgroundColor(palette.hover);
+            for (int c = 0; c < colCount; c++) {
+                String val = c < headers.size() && headers.get(c) != null ? headers.get(c) : "";
+                TextView cell = new TextView(ctx);
+                applyInlineText(cell, val);
+                cell.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                cell.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                cell.setTextColor(palette.fg);
+                cell.setMaxWidth(maxCellW);
+                cell.setPadding(padH, padV, padH, padV);
+                hdrRow.addView(cell);
+            }
+            table.addView(hdrRow);
+
+            View hDiv = new View(ctx);
+            hDiv.setBackgroundColor(palette.borderStrong);
+            table.addView(hDiv, new TableLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, stroke1));
+        }
+
+        if (rows != null) {
+            for (int r = 0; r < rows.size(); r++) {
+                List<String> rowData = rows.get(r);
+                TableRow tr = new TableRow(ctx);
+                if (r % 2 == 1) {
+                    tr.setBackgroundColor(palette.hover);
+                }
+                for (int c = 0; c < colCount; c++) {
+                    String val = (rowData != null && c < rowData.size() && rowData.get(c) != null)
+                            ? rowData.get(c) : "";
+                    TextView cell = new TextView(ctx);
+                    applyInlineText(cell, val);
+                    cell.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+                    cell.setTextColor(palette.fg);
+                    cell.setLineSpacing(0f, 1.4f);
+                    cell.setMaxWidth(maxCellW);
+                    ThemePalette.applyTnum(cell);
+                    cell.setPadding(padH, padV, padH, padV);
+                    tr.addView(cell);
+                }
+                table.addView(tr);
+
+                if (r < rows.size() - 1) {
+                    View rDiv = new View(ctx);
+                    rDiv.setBackgroundColor(palette.border);
+                    table.addView(rDiv, new TableLayout.LayoutParams(
+                            LayoutParams.MATCH_PARENT, stroke1));
+                }
+            }
+        }
+
+        String footer = combineSourceAndNote(source, note);
+        if (!footer.isEmpty()) {
+            View fDiv = new View(ctx);
+            fDiv.setBackgroundColor(palette.border);
+            card.addView(fDiv, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, stroke1));
+
+            TextView fTv = new TextView(ctx);
+            fTv.setText(footer);
+            fTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            fTv.setTextColor(palette.faint);
+            fTv.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 6),
+                    ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 8));
+            card.addView(fTv);
+        }
+
+        return card;
+    }
+
+    private View buildUiCardView(String uiType, String payloadJson, String fallbackText) {
+        String raw = (payloadJson != null && !payloadJson.trim().isEmpty())
+                ? payloadJson.trim()
+                : (fallbackText == null ? "" : fallbackText.trim());
+        JSONObject obj = null;
+        try {
+            if (raw.startsWith("{")) {
+                obj = new JSONObject(raw);
+            }
+        } catch (Exception ignored) {
+        }
+
+        String type = (uiType != null && !uiType.trim().isEmpty())
+                ? uiType.trim().toLowerCase(Locale.US)
+                : (obj != null ? obj.optString("type", "").trim().toLowerCase(Locale.US) : "");
+
+        if (obj == null) {
+            return buildWorkbenchSummaryCard("交互视图", "此内容包含结构化交互视图，可在工作台完整查看。", "/");
+        }
+
+        if ("callout".equals(type)) {
+            return buildUiCalloutCard(obj);
+        }
+        if ("kv".equals(type) || "key_value".equals(type) || "keyvalue".equals(type)) {
+            return buildUiKvCard(obj);
+        }
+        if ("stats".equals(type) || "metrics".equals(type) || "kpi".equals(type)) {
+            return buildUiStatsCard(obj);
+        }
+        if ("steps".equals(type) || "timeline".equals(type)) {
+            return buildUiStepsCard(obj);
+        }
+        if ("cards".equals(type) || "compare".equals(type)) {
+            return buildUiCardsGroup(obj);
+        }
+        if ("table".equals(type)) {
+            return buildUiTableCard(obj);
+        }
+
+        // Complex interactive cards (chart, calculator, tabs, unknown) -> summary card + Open in Workbench
+        String title = firstNonEmpty(obj.optString("title", ""), obj.optString("name", ""));
+        if (title.isEmpty()) {
+            if ("chart".equals(type)) {
+                title = "数据图表";
+            } else if ("calculator".equals(type)) {
+                title = "交互计算器";
+            } else if ("tabs".equals(type)) {
+                title = "多标签视图";
+            } else {
+                title = "交互视图";
+            }
+        }
+        String summary = buildComplexUiCardSummary(type, obj);
+        return buildWorkbenchSummaryCard(title, summary, "/");
+    }
+
+    private View buildUiCalloutCard(JSONObject obj) {
+        Context ctx = getContext();
+        int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
+        float rLg = ThemePalette.dp(ctx, 12);
+        String tone = obj.optString("tone", obj.optString("variant", "info")).trim().toLowerCase(Locale.US);
+        String title = firstNonEmpty(obj.optString("title", ""), obj.optString("heading", ""));
+        String body = firstNonEmpty(obj.optString("body", ""), obj.optString("text", ""),
+                obj.optString("content", ""), obj.optString("message", ""));
+
+        int barColor;
+        int bgColor;
+        int titleColor;
+        if ("warning".equals(tone) || "warn".equals(tone)) {
+            barColor = palette.warning;
+            bgColor = palette.warningSoft;
+            titleColor = palette.warning;
+        } else if ("danger".equals(tone) || "error".equals(tone)) {
+            barColor = palette.danger;
+            bgColor = palette.dangerSoft;
+            titleColor = palette.danger;
+        } else if ("success".equals(tone) || "tip".equals(tone)) {
+            barColor = palette.success;
+            bgColor = palette.successSoft;
+            titleColor = palette.success;
+        } else {
+            barColor = palette.accent;
+            bgColor = palette.accentSoft;
+            titleColor = palette.accent;
+        }
+
+        LinearLayout outer = new LinearLayout(ctx);
+        outer.setOrientation(LinearLayout.HORIZONTAL);
+        outer.setBackground(ThemePalette.rounded(bgColor, ThemePalette.withAlpha(barColor, 60), stroke1, rLg));
+        LinearLayout.LayoutParams outerLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        outerLp.topMargin = ThemePalette.dp(ctx, 2);
+        outerLp.bottomMargin = ThemePalette.dp(ctx, 12);
+        outer.setLayoutParams(outerLp);
+
+        View bar = new View(ctx);
+        bar.setBackground(ThemePalette.roundedRadii(
+                barColor, 0, 0, new float[] { rLg, rLg, 0, 0, 0, 0, rLg, rLg }));
+        outer.addView(bar, new LinearLayout.LayoutParams(
+                ThemePalette.dp(ctx, 3.5f), LayoutParams.MATCH_PARENT));
+
+        LinearLayout inner = new LinearLayout(ctx);
+        inner.setOrientation(LinearLayout.VERTICAL);
+        inner.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10),
+                ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10));
+        outer.addView(inner, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+
+        if (!title.isEmpty()) {
+            TextView tTv = new TextView(ctx);
+            applyInlineText(tTv, title);
+            tTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            tTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            tTv.setTextColor(titleColor);
+            inner.addView(tTv);
+        }
+        if (!body.isEmpty()) {
+            TextView bTv = new TextView(ctx);
+            applyInlineText(bTv, body);
+            bTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            bTv.setTextColor(palette.fg);
+            bTv.setLineSpacing(0f, 1.55f);
+            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            if (!title.isEmpty()) {
+                bLp.topMargin = ThemePalette.dp(ctx, 4);
+            }
+            inner.addView(bTv, bLp);
+        }
+        return outer;
+    }
+
+    private View buildUiKvCard(JSONObject obj) {
+        Context ctx = getContext();
+        int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
+        float rLg = ThemePalette.dp(ctx, 12);
+        String title = firstNonEmpty(obj.optString("title", ""), obj.optString("heading", ""));
+
+        List<String[]> pairs = new ArrayList<String[]>();
+        JSONArray arr = obj.optJSONArray("items");
+        if (arr == null) arr = obj.optJSONArray("pairs");
+        if (arr == null) arr = obj.optJSONArray("entries");
+        if (arr == null) arr = obj.optJSONArray("rows");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                Object elem = arr.opt(i);
+                if (elem instanceof JSONObject) {
+                    JSONObject it = (JSONObject) elem;
+                    String k = firstNonEmpty(it.optString("key", ""), it.optString("label", ""), it.optString("name", ""));
+                    String v = jsonValueToDisplay(it.opt("value"));
+                    if (!k.isEmpty() || !v.isEmpty()) {
+                        pairs.add(new String[] { k, v });
+                    }
+                } else if (elem instanceof JSONArray) {
+                    JSONArray row = (JSONArray) elem;
+                    if (row.length() >= 2) {
+                        pairs.add(new String[] { jsonValueToDisplay(row.opt(0)), jsonValueToDisplay(row.opt(1)) });
+                    }
+                }
+            }
+        } else {
+            JSONObject mapObj = obj.optJSONObject("data");
+            if (mapObj == null) mapObj = obj.optJSONObject("pairs");
+            if (mapObj == null) mapObj = obj.optJSONObject("fields");
+            if (mapObj != null) {
+                Iterator<String> keys = mapObj.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    pairs.add(new String[] { k, jsonValueToDisplay(mapObj.opt(k)) });
+                }
+            }
+        }
+
+        if (pairs.isEmpty()) {
+            return buildWorkbenchSummaryCard(title.isEmpty() ? "参数详情" : title, "点击前往工作台查看完整信息。", "/");
+        }
+
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(ThemePalette.rounded(palette.surface, palette.border, stroke1, rLg));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        cardLp.topMargin = ThemePalette.dp(ctx, 2);
+        cardLp.bottomMargin = ThemePalette.dp(ctx, 12);
+        card.setLayoutParams(cardLp);
+
+        if (!title.isEmpty()) {
+            TextView tTv = new TextView(ctx);
+            tTv.setText(title);
+            tTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            tTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            tTv.setTextColor(palette.fg);
+            tTv.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10),
+                    ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 8));
+            card.addView(tTv);
+
+            View div = new View(ctx);
+            div.setBackgroundColor(palette.border);
+            card.addView(div, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, stroke1));
+        }
+
+        for (int i = 0; i < pairs.size(); i++) {
+            String[] pair = pairs.get(i);
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 9),
+                    ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 9));
+            if (i % 2 == 1) {
+                row.setBackgroundColor(palette.hover);
+            }
+            card.addView(row, new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+            TextView kTv = new TextView(ctx);
+            kTv.setText(pair[0]);
+            kTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            kTv.setTextColor(palette.faint);
+            LinearLayout.LayoutParams kLp = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 0.38f);
+            kLp.rightMargin = ThemePalette.dp(ctx, 10);
+            row.addView(kTv, kLp);
+
+            TextView vTv = new TextView(ctx);
+            applyInlineText(vTv, pair[1]);
+            vTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            vTv.setTextColor(palette.fg);
+            ThemePalette.applyTnum(vTv);
+            row.addView(vTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 0.62f));
+
+            if (i < pairs.size() - 1) {
+                View div = new View(ctx);
+                div.setBackgroundColor(palette.border);
+                card.addView(div, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, stroke1));
+            }
+        }
+        return card;
+    }
+
+    private View buildUiStatsCard(JSONObject obj) {
+        Context ctx = getContext();
+        int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
+        float rLg = ThemePalette.dp(ctx, 12);
+        String title = firstNonEmpty(obj.optString("title", ""), obj.optString("heading", ""));
+        String source = obj.optString("source", "").trim();
+
+        JSONArray items = obj.optJSONArray("items");
+        if (items == null) items = obj.optJSONArray("stats");
+        if (items == null) items = obj.optJSONArray("metrics");
+        if (items == null || items.length() == 0) {
+            return buildWorkbenchSummaryCard(title.isEmpty() ? "指标概览" : title, "点击前往工作台查看完整数据。", "/");
+        }
+
+        LinearLayout wrap = new LinearLayout(ctx);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams wrapLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        wrapLp.topMargin = ThemePalette.dp(ctx, 2);
+        wrapLp.bottomMargin = ThemePalette.dp(ctx, 12);
+        wrap.setLayoutParams(wrapLp);
+
+        if (!title.isEmpty()) {
+            TextView tTv = new TextView(ctx);
+            tTv.setText(title);
+            tTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            tTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            tTv.setTextColor(palette.fg);
+            LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            tLp.bottomMargin = ThemePalette.dp(ctx, 8);
+            wrap.addView(tTv, tLp);
+        }
+
+        int count = items.length();
+        int cols = count == 1 ? 1 : 2;
+        for (int i = 0; i < count; i += cols) {
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            if (i + cols < count) {
+                rLp.bottomMargin = ThemePalette.dp(ctx, 8);
+            }
+            wrap.addView(row, rLp);
+
+            for (int c = 0; c < cols; c++) {
+                int idx = i + c;
+                if (idx >= count) {
+                    View spacer = new View(ctx);
+                    LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(0, 1, 1f);
+                    spLp.leftMargin = ThemePalette.dp(ctx, 4);
+                    row.addView(spacer, spLp);
+                    continue;
+                }
+                JSONObject it = items.optJSONObject(idx);
+                LinearLayout tile = new LinearLayout(ctx);
+                tile.setOrientation(LinearLayout.VERTICAL);
+                tile.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10),
+                        ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10));
+                tile.setBackground(ThemePalette.rounded(palette.surface, palette.border, stroke1, rLg));
+                LinearLayout.LayoutParams tileLp = new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f);
+                if (cols > 1) {
+                    if (c == 0) tileLp.rightMargin = ThemePalette.dp(ctx, 4);
+                    else tileLp.leftMargin = ThemePalette.dp(ctx, 4);
+                }
+                row.addView(tile, tileLp);
+
+                if (it == null) {
+                    continue;
+                }
+                String label = firstNonEmpty(it.optString("label", ""), it.optString("title", ""), it.optString("name", ""));
+                String valStr = jsonValueToDisplay(it.opt("value"));
+                String unit = it.optString("unit", "").trim();
+                String delta = it.optString("delta", "").trim();
+                String tone = it.optString("tone", "").trim().toLowerCase(Locale.US);
+                String basis = it.optString("basis", "").trim();
+
+                if (!label.isEmpty()) {
+                    TextView lTv = new TextView(ctx);
+                    lTv.setText(label);
+                    lTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                    lTv.setTextColor(palette.faint);
+                    tile.addView(lTv);
+                }
+
+                TextView vTv = new TextView(ctx);
+                vTv.setText(unit.isEmpty() ? valStr : (valStr + " " + unit));
+                vTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
+                vTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                vTv.setTextColor(palette.fg);
+                ThemePalette.applyTnum(vTv);
+                LinearLayout.LayoutParams vLp = new LinearLayout.LayoutParams(
+                        LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+                vLp.topMargin = ThemePalette.dp(ctx, 4);
+                tile.addView(vTv, vLp);
+
+                if (!delta.isEmpty()) {
+                    TextView dTv = new TextView(ctx);
+                    dTv.setText(delta);
+                    dTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                    ThemePalette.applyTnum(dTv);
+                    if ("up".equals(tone) || "positive".equals(tone) || "success".equals(tone)) {
+                        dTv.setTextColor(palette.success);
+                    } else if ("down".equals(tone) || "negative".equals(tone) || "danger".equals(tone)) {
+                        dTv.setTextColor(palette.danger);
+                    } else {
+                        dTv.setTextColor(palette.muted);
+                    }
+                    LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
+                            LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+                    dLp.topMargin = ThemePalette.dp(ctx, 3);
+                    tile.addView(dTv, dLp);
+                }
+
+                if (!basis.isEmpty()) {
+                    TextView bTv = new TextView(ctx);
+                    bTv.setText(basis);
+                    bTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                    bTv.setTextColor(palette.faint);
+                    LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                            LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+                    bLp.topMargin = ThemePalette.dp(ctx, 3);
+                    tile.addView(bTv, bLp);
+                }
+            }
+        }
+
+        if (!source.isEmpty()) {
+            TextView sTv = new TextView(ctx);
+            sTv.setText("来源：" + source);
+            sTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            sTv.setTextColor(palette.faint);
+            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            sLp.topMargin = ThemePalette.dp(ctx, 6);
+            wrap.addView(sTv, sLp);
+        }
+
+        return wrap;
+    }
+
+    private View buildUiStepsCard(JSONObject obj) {
+        Context ctx = getContext();
+        int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
+        float rLg = ThemePalette.dp(ctx, 12);
+        String title = firstNonEmpty(obj.optString("title", ""), obj.optString("heading", ""));
+
+        JSONArray items = obj.optJSONArray("items");
+        if (items == null) items = obj.optJSONArray("steps");
+        if (items == null || items.length() == 0) {
+            return buildWorkbenchSummaryCard(title.isEmpty() ? "步骤清单" : title, "点击前往工作台查看完整流程。", "/");
+        }
+
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 12),
+                ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 10));
+        card.setBackground(ThemePalette.rounded(palette.surface, palette.border, stroke1, rLg));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        cardLp.topMargin = ThemePalette.dp(ctx, 2);
+        cardLp.bottomMargin = ThemePalette.dp(ctx, 12);
+        card.setLayoutParams(cardLp);
+
+        if (!title.isEmpty()) {
+            TextView tTv = new TextView(ctx);
+            tTv.setText(title);
+            tTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+            tTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            tTv.setTextColor(palette.fg);
+            LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            tLp.bottomMargin = ThemePalette.dp(ctx, 12);
+            card.addView(tTv, tLp);
+        }
+
+        int n = items.length();
+        for (int i = 0; i < n; i++) {
+            Object rawItem = items.opt(i);
+            String stepTitle;
+            String stepDetail = "";
+            String stepTime = "";
+            boolean done = false;
+            if (rawItem instanceof JSONObject) {
+                JSONObject it = (JSONObject) rawItem;
+                stepTitle = firstNonEmpty(it.optString("title", ""), it.optString("label", ""), it.optString("name", ""));
+                stepDetail = firstNonEmpty(it.optString("detail", ""), it.optString("desc", ""),
+                        it.optString("description", ""), it.optString("body", ""));
+                stepTime = it.optString("time", "").trim();
+                done = it.optBoolean("done", false);
+            } else {
+                stepTitle = jsonValueToDisplay(rawItem);
+            }
+
+            LinearLayout stepRow = new LinearLayout(ctx);
+            stepRow.setOrientation(LinearLayout.HORIZONTAL);
+            card.addView(stepRow, new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+            // Left timeline indicator column
+            LinearLayout leftCol = new LinearLayout(ctx);
+            leftCol.setOrientation(LinearLayout.VERTICAL);
+            leftCol.setGravity(Gravity.CENTER_HORIZONTAL);
+            LinearLayout.LayoutParams lcLp = new LinearLayout.LayoutParams(
+                    ThemePalette.dp(ctx, 24), LayoutParams.MATCH_PARENT);
+            lcLp.rightMargin = ThemePalette.dp(ctx, 10);
+            stepRow.addView(leftCol, lcLp);
+
+            TextView badge = new TextView(ctx);
+            badge.setText(done ? "✓" : String.valueOf(i + 1));
+            badge.setGravity(Gravity.CENTER);
+            badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            badge.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            ThemePalette.applyTnum(badge);
+            badge.setTextColor(done ? 0xFFFFFFFF : palette.accent);
+            badge.setBackground(ThemePalette.circle(
+                    done ? palette.success : palette.accentSoft,
+                    done ? 0 : ThemePalette.withAlpha(palette.accent, 80),
+                    done ? 0 : stroke1));
+            leftCol.addView(badge, new LinearLayout.LayoutParams(
+                    ThemePalette.dp(ctx, 22), ThemePalette.dp(ctx, 22)));
+
+            if (i < n - 1) {
+                View line = new View(ctx);
+                line.setBackgroundColor(palette.borderStrong);
+                LinearLayout.LayoutParams lnLp = new LinearLayout.LayoutParams(
+                        ThemePalette.dp(ctx, 1.5f), 0, 1f);
+                lnLp.topMargin = ThemePalette.dp(ctx, 4);
+                lnLp.bottomMargin = ThemePalette.dp(ctx, 4);
+                leftCol.addView(line, lnLp);
+            }
+
+            // Right step content
+            LinearLayout rightCol = new LinearLayout(ctx);
+            rightCol.setOrientation(LinearLayout.VERTICAL);
+            rightCol.setPadding(0, 0, 0, i < n - 1 ? ThemePalette.dp(ctx, 12) : ThemePalette.dp(ctx, 2));
+            stepRow.addView(rightCol, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+
+            if (!stepTime.isEmpty()) {
+                TextView timeTv = new TextView(ctx);
+                timeTv.setText(stepTime);
+                timeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                timeTv.setTextColor(palette.accent);
+                ThemePalette.applyTnum(timeTv);
+                rightCol.addView(timeTv);
+            }
+
+            if (!stepTitle.isEmpty()) {
+                TextView stTv = new TextView(ctx);
+                applyInlineText(stTv, stepTitle);
+                stTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                stTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                stTv.setTextColor(palette.fg);
+                rightCol.addView(stTv);
+            }
+
+            if (!stepDetail.isEmpty()) {
+                TextView sdTv = new TextView(ctx);
+                applyInlineText(sdTv, stepDetail);
+                sdTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                sdTv.setTextColor(palette.muted);
+                sdTv.setLineSpacing(0f, 1.48f);
+                LinearLayout.LayoutParams sdLp = new LinearLayout.LayoutParams(
+                        LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+                sdLp.topMargin = ThemePalette.dp(ctx, 3);
+                rightCol.addView(sdTv, sdLp);
+            }
+        }
+
+        return card;
+    }
+
+    private View buildUiCardsGroup(JSONObject obj) {
+        Context ctx = getContext();
+        int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
+        float rLg = ThemePalette.dp(ctx, 12);
+        String title = firstNonEmpty(obj.optString("title", ""), obj.optString("heading", ""));
+        String verdict = obj.optString("verdict", "").trim();
+
+        JSONArray items = obj.optJSONArray("items");
+        if (items == null) items = obj.optJSONArray("cards");
+        if (items == null || items.length() == 0) {
+            return buildWorkbenchSummaryCard(title.isEmpty() ? "卡片视图" : title, "点击前往工作台查看详情。", "/");
+        }
+
+        LinearLayout wrap = new LinearLayout(ctx);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams wrapLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        wrapLp.topMargin = ThemePalette.dp(ctx, 2);
+        wrapLp.bottomMargin = ThemePalette.dp(ctx, 12);
+        wrap.setLayoutParams(wrapLp);
+
+        if (!title.isEmpty()) {
+            TextView tTv = new TextView(ctx);
+            tTv.setText(title);
+            tTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+            tTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            tTv.setTextColor(palette.fg);
+            LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            tLp.bottomMargin = ThemePalette.dp(ctx, 8);
+            wrap.addView(tTv, tLp);
+        }
+
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject it = items.optJSONObject(i);
+            if (it == null) {
+                continue;
+            }
+            boolean recommended = it.optBoolean("recommended", false);
+            String cTitle = firstNonEmpty(it.optString("title", ""), it.optString("name", ""), it.optString("label", ""));
+            String tag = firstNonEmpty(it.optString("tag", ""), it.optString("badge", ""), recommended ? "推荐" : "");
+            String summary = firstNonEmpty(it.optString("summary", ""), it.optString("desc", ""),
+                    it.optString("description", ""), it.optString("body", ""));
+
+            LinearLayout card = new LinearLayout(ctx);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(ThemePalette.dp(ctx, 13), ThemePalette.dp(ctx, 11),
+                    ThemePalette.dp(ctx, 13), ThemePalette.dp(ctx, 11));
+            card.setBackground(ThemePalette.rounded(
+                    palette.surface,
+                    recommended ? palette.accent : palette.border,
+                    stroke1, rLg));
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            cLp.bottomMargin = ThemePalette.dp(ctx, 8);
+            wrap.addView(card, cLp);
+
+            LinearLayout headRow = new LinearLayout(ctx);
+            headRow.setOrientation(LinearLayout.HORIZONTAL);
+            headRow.setGravity(Gravity.CENTER_VERTICAL);
+            card.addView(headRow, new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+            TextView ctTv = new TextView(ctx);
+            applyInlineText(ctTv, cTitle);
+            ctTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+            ctTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            ctTv.setTextColor(palette.fg);
+            headRow.addView(ctTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+
+            if (!tag.isEmpty()) {
+                TextView tagTv = new TextView(ctx);
+                tagTv.setText(tag);
+                tagTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                tagTv.setTextColor(recommended ? palette.accent : palette.muted);
+                tagTv.setPadding(ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 2),
+                        ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 2));
+                tagTv.setBackground(ThemePalette.rounded(
+                        recommended ? palette.accentSoft : palette.hover, 0, 0, ThemePalette.dp(ctx, 6)));
+                headRow.addView(tagTv);
+            }
+
+            if (!summary.isEmpty()) {
+                TextView sTv = new TextView(ctx);
+                applyInlineText(sTv, summary);
+                sTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+                sTv.setTextColor(palette.muted);
+                sTv.setLineSpacing(0f, 1.5f);
+                LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                        LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+                sLp.topMargin = ThemePalette.dp(ctx, 5);
+                card.addView(sTv, sLp);
+            }
+
+            appendCardBulletList(card, it.optJSONArray("points"), "• ", palette.fg);
+            appendCardBulletList(card, it.optJSONArray("pros"), "+ ", palette.success);
+            appendCardBulletList(card, it.optJSONArray("cons"), "- ", palette.warning);
+        }
+
+        if (!verdict.isEmpty()) {
+            TextView vTv = new TextView(ctx);
+            applyInlineText(vTv, "结论：" + verdict);
+            vTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            vTv.setTextColor(palette.fg);
+            vTv.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 8),
+                    ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 8));
+            vTv.setBackground(ThemePalette.rounded(palette.accentSoft, 0, 0, ThemePalette.dp(ctx, 8)));
+            wrap.addView(vTv, new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        }
+
+        return wrap;
+    }
+
+    private void appendCardBulletList(LinearLayout parent, JSONArray arr, String prefix, int color) {
+        if (arr == null || arr.length() == 0) {
+            return;
+        }
+        Context ctx = getContext();
+        for (int i = 0; i < arr.length(); i++) {
+            String txt = jsonValueToDisplay(arr.opt(i));
+            if (txt.isEmpty()) {
+                continue;
+            }
+            TextView tv = new TextView(ctx);
+            applyInlineText(tv, prefix + txt);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            tv.setTextColor(color);
+            tv.setLineSpacing(0f, 1.45f);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            lp.topMargin = ThemePalette.dp(ctx, 3);
+            parent.addView(tv, lp);
+        }
+    }
+
+    private View buildUiTableCard(JSONObject obj) {
+        String title = firstNonEmpty(obj.optString("title", ""), obj.optString("heading", ""));
+        String source = obj.optString("source", "").trim();
+        String note = obj.optString("note", "").trim();
+
+        List<String> headers = new ArrayList<String>();
+        List<String> rawColKeys = new ArrayList<String>();
+        JSONArray cols = obj.optJSONArray("columns");
+        if (cols == null) cols = obj.optJSONArray("headers");
+        if (cols != null) {
+            for (int i = 0; i < cols.length(); i++) {
+                Object c = cols.opt(i);
+                if (c instanceof JSONObject) {
+                    JSONObject co = (JSONObject) c;
+                    String lbl = firstNonEmpty(co.optString("label", ""), co.optString("title", ""), co.optString("key", ""));
+                    String unit = co.optString("unit", "").trim();
+                    headers.add(unit.isEmpty() ? lbl : (lbl + " (" + unit + ")"));
+                    rawColKeys.add(firstNonEmpty(co.optString("key", ""), lbl));
+                } else {
+                    String s = jsonValueToDisplay(c);
+                    headers.add(s);
+                    rawColKeys.add(s);
+                }
+            }
+        }
+
+        List<List<String>> rows = new ArrayList<List<String>>();
+        JSONArray rowsArr = obj.optJSONArray("rows");
+        if (rowsArr != null) {
+            for (int r = 0; r < rowsArr.length(); r++) {
+                Object rowObj = rowsArr.opt(r);
+                List<String> rowCells = new ArrayList<String>();
+                if (rowObj instanceof JSONArray) {
+                    JSONArray ra = (JSONArray) rowObj;
+                    for (int c = 0; c < ra.length(); c++) {
+                        rowCells.add(jsonValueToDisplay(ra.opt(c)));
+                    }
+                } else if (rowObj instanceof JSONObject) {
+                    JSONObject ro = (JSONObject) rowObj;
+                    for (int c = 0; c < rawColKeys.size(); c++) {
+                        rowCells.add(jsonValueToDisplay(ro.opt(rawColKeys.get(c))));
+                    }
+                }
+                if (!rowCells.isEmpty()) {
+                    rows.add(rowCells);
+                }
+            }
+        }
+
+        if (headers.isEmpty() && rows.isEmpty()) {
+            return buildWorkbenchSummaryCard(title.isEmpty() ? "结构化表格" : title, "点击前往工作台查看完整表格。", "/");
+        }
+        return buildTableView(title, headers, rows, source, note);
+    }
+
+    private View buildWorkbenchSummaryCard(String title, String summary, final String routePath) {
+        Context ctx = getContext();
+        int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
+        float rLg = ThemePalette.dp(ctx, 12);
+        float rMd = ThemePalette.dp(ctx, 8);
+
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 12),
+                ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 12));
+        card.setBackground(ThemePalette.rounded(palette.surface, palette.border, stroke1, rLg));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        cardLp.topMargin = ThemePalette.dp(ctx, 2);
+        cardLp.bottomMargin = ThemePalette.dp(ctx, 12);
+        card.setLayoutParams(cardLp);
+
+        LinearLayout topRow = new LinearLayout(ctx);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+        card.addView(topRow, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        FrameLayout iconBox = new FrameLayout(ctx);
+        iconBox.setBackground(ThemePalette.rounded(palette.accentSoft, 0, 0, ThemePalette.dp(ctx, 8)));
+        LinearLayout.LayoutParams ibLp = new LinearLayout.LayoutParams(
+                ThemePalette.dp(ctx, 32), ThemePalette.dp(ctx, 32));
+        ibLp.rightMargin = ThemePalette.dp(ctx, 10);
+        topRow.addView(iconBox, ibLp);
+
+        ImageView iv = new ImageView(ctx);
+        iv.setImageResource(R.drawable.ic_tab_workbench);
+        iv.setColorFilter(palette.accent, PorterDuff.Mode.SRC_IN);
+        FrameLayout.LayoutParams ivLp = new FrameLayout.LayoutParams(
+                ThemePalette.dp(ctx, 17), ThemePalette.dp(ctx, 17));
+        ivLp.gravity = Gravity.CENTER;
+        iconBox.addView(iv, ivLp);
+
+        LinearLayout textCol = new LinearLayout(ctx);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        topRow.addView(textCol, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView titleTv = new TextView(ctx);
+        titleTv.setText((title != null && !title.trim().isEmpty()) ? title.trim() : "交互视图");
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        titleTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        titleTv.setTextColor(palette.fg);
+        textCol.addView(titleTv);
+
+        if (summary != null && !summary.trim().isEmpty()) {
+            TextView sumTv = new TextView(ctx);
+            sumTv.setText(summary.trim());
+            sumTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            sumTv.setTextColor(palette.faint);
+            sumTv.setMaxLines(3);
+            sumTv.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            sLp.topMargin = ThemePalette.dp(ctx, 2);
+            textCol.addView(sumTv, sLp);
+        }
+
+        TextView openBtn = new TextView(ctx);
+        openBtn.setText("在工作台交互查看");
+        openBtn.setGravity(Gravity.CENTER);
+        openBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        openBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        openBtn.setTextColor(palette.accent);
+        openBtn.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 9),
+                ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 9));
+        openBtn.setBackground(ThemePalette.rippleRounded(
+                palette.accentSoft, ThemePalette.withAlpha(palette.accent, 80), stroke1, rMd, palette.active));
+        openBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                if (host != null) {
+                    host.onOpenInWorkbench(routePath);
+                } else {
+                    openExternalOrWorkbenchUrl(routePath);
+                }
+            }
+        });
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        btnLp.topMargin = ThemePalette.dp(ctx, 10);
+        card.addView(openBtn, btnLp);
+
+        return card;
+    }
+
+    private static String buildComplexUiCardSummary(String type, JSONObject obj) {
+        if ("chart".equals(type)) {
+            String kind = obj.optString("kind", "").trim().toLowerCase(Locale.US);
+            String kindLabel = "bar".equals(kind) ? "柱状图"
+                    : ("line".equals(kind) ? "折线图"
+                    : ("area".equals(kind) ? "面积图"
+                    : ("pie".equals(kind) ? "饼图" : "数据图表")));
+            JSONArray series = obj.optJSONArray("series");
+            JSONArray labels = obj.optJSONArray("labels");
+            StringBuilder sb = new StringBuilder(kindLabel);
+            if (series != null && series.length() > 0) {
+                sb.append(" · ").append(series.length()).append(" 组数据");
+            }
+            if (labels != null && labels.length() > 0) {
+                sb.append(" · ").append(labels.length()).append(" 个维度");
+            }
+            return sb.toString();
+        }
+        if ("calculator".equals(type)) {
+            JSONArray inputs = obj.optJSONArray("inputs");
+            JSONArray outputs = obj.optJSONArray("outputs");
+            return "交互计算器 · " + (inputs != null ? inputs.length() : 0) + " 项参数 / "
+                    + (outputs != null ? outputs.length() : 0) + " 项结果";
+        }
+        if ("tabs".equals(type)) {
+            JSONArray tabs = obj.optJSONArray("tabs");
+            if (tabs != null && tabs.length() > 0) {
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < tabs.length() && i < 4; i++) {
+                    JSONObject t = tabs.optJSONObject(i);
+                    if (t != null) {
+                        String l = t.optString("label", "").trim();
+                        if (!l.isEmpty()) {
+                            if (sb.length() > 0) sb.append(" · ");
+                            sb.append(l);
+                        }
+                    }
+                }
+                if (sb.length() > 0) {
+                    return sb.toString();
+                }
+            }
+        }
+        String desc = firstNonEmpty(obj.optString("subtitle", ""), obj.optString("summary", ""), obj.optString("note", ""));
+        return desc.isEmpty() ? "包含交互式内容，可在工作台完整浏览与操作。" : desc;
+    }
+
+    private static String extractOpenUiTitle(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return "OpenUI 交互视图";
+        }
+        String trimmed = raw.trim();
+        try {
+            if (trimmed.startsWith("{")) {
+                JSONObject obj = new JSONObject(trimmed);
+                String t = firstNonEmpty(obj.optString("title", ""), obj.optString("name", ""));
+                if (!t.isEmpty()) {
+                    return t;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        int titleIdx = trimmed.indexOf("title:");
+        if (titleIdx >= 0) {
+            int start = titleIdx + 6;
+            int end = trimmed.indexOf('\n', start);
+            String line = (end > start ? trimmed.substring(start, end) : trimmed.substring(start)).trim();
+            line = line.replace("\"", "").replace("'", "").replace(",", "").trim();
+            if (!line.isEmpty() && line.length() <= 40) {
+                return line;
+            }
+        }
+        return "OpenUI 交互视图";
+    }
+
+    private static String extractOpenUiSummary(String raw) {
+        return "该消息包含自定义交互视图组件，可在从简工作台体验完整交互。";
+    }
+
+    private static String combineSourceAndNote(String source, String note) {
+        String s = source == null ? "" : source.trim();
+        String n = note == null ? "" : note.trim();
+        if (!s.isEmpty() && !n.isEmpty()) {
+            return "来源：" + s + " · " + n;
+        }
+        if (!s.isEmpty()) {
+            return "来源：" + s;
+        }
+        return n;
+    }
+
+    private static String firstNonEmpty(String... vals) {
+        if (vals == null) return "";
+        for (int i = 0; i < vals.length; i++) {
+            if (vals[i] != null && !vals[i].trim().isEmpty()) {
+                return vals[i].trim();
+            }
+        }
+        return "";
+    }
+
+    private static String jsonValueToDisplay(Object val) {
+        if (val == null || val == JSONObject.NULL) {
+            return "—";
+        }
+        String s = String.valueOf(val).trim();
+        return s.isEmpty() ? "—" : s;
     }
 
     private View buildParagraphView(String text) {
@@ -2310,7 +4203,7 @@ public final class ChatScreen extends FrameLayout {
         return btn;
     }
 
-    private View buildErrorBannerCard(String title, String message) {
+    private View buildErrorBannerCard(final Models.ChatMessage msg, String title, String message) {
         Context ctx = getContext();
         int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
         LinearLayout card = new LinearLayout(ctx);
@@ -2339,12 +4232,37 @@ public final class ChatScreen extends FrameLayout {
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         mLp.topMargin = ThemePalette.dp(ctx, 3);
         card.addView(m, mLp);
+
+        if (msg != null && !msg.streaming && host != null) {
+            TextView retryBtn = new TextView(ctx);
+            retryBtn.setText("重试");
+            retryBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            retryBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            retryBtn.setTextColor(palette.danger);
+            retryBtn.setGravity(Gravity.CENTER);
+            retryBtn.setPadding(ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 6),
+                    ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 6));
+            retryBtn.setBackground(ThemePalette.rippleRounded(
+                    palette.surface, palette.danger, stroke1, ThemePalette.dp(ctx, 8), palette.dangerSoft));
+            retryBtn.setOnClickListener(new OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    ThemePalette.hapticConfirm(v);
+                    host.onRegenerateMessage(msg);
+                }
+            });
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                    LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+            rLp.topMargin = ThemePalette.dp(ctx, 8);
+            card.addView(retryBtn, rLp);
+        }
         return card;
     }
 
     /**
-     * Inline Markdown parser supporting **bold**, `inline code`, and [label](url) links.
-     * Reports whether any clickable links were parsed so non-link paragraphs skip LinkMovementMethod.
+     * Inline Markdown parser supporting **bold**, *italic*, ***bold italic***, ~~strikethrough~~,
+     * `inline code`, [label](url) links, and bare http(s):// URLs.
+     * Reports whether any clickable links were parsed so non-link paragraphs skip LinkTouchMovementMethod.
      */
     private InlineParseResult parseInlineMarkdown(String src) {
         if (src == null || src.isEmpty()) {
@@ -2370,6 +4288,17 @@ public final class ChatScreen extends FrameLayout {
                     continue;
                 }
             }
+            // Bold Italic: ***...***
+            if (c == '*' && i + 2 < n && src.charAt(i + 1) == '*' && src.charAt(i + 2) == '*') {
+                int end = src.indexOf("***", i + 3);
+                if (end > i + 3) {
+                    int startSpan = sb.length();
+                    sb.append(src.substring(i + 3, end));
+                    sb.setSpan(new StyleSpan(Typeface.BOLD_ITALIC), startSpan, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    i = end + 3;
+                    continue;
+                }
+            }
             // Bold: **...**
             if (c == '*' && i + 1 < n && src.charAt(i + 1) == '*') {
                 int end = src.indexOf("**", i + 2);
@@ -2378,6 +4307,28 @@ public final class ChatScreen extends FrameLayout {
                     sb.append(src.substring(i + 2, end));
                     sb.setSpan(new StyleSpan(Typeface.BOLD), startSpan, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     i = end + 2;
+                    continue;
+                }
+            }
+            // Strikethrough: ~~...~~
+            if (c == '~' && i + 1 < n && src.charAt(i + 1) == '~') {
+                int end = src.indexOf("~~", i + 2);
+                if (end > i + 2) {
+                    int startSpan = sb.length();
+                    sb.append(src.substring(i + 2, end));
+                    sb.setSpan(new StrikethroughSpan(), startSpan, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    i = end + 2;
+                    continue;
+                }
+            }
+            // Italic: *...* (avoid matching "* " bullet or empty)
+            if (c == '*' && i + 1 < n && src.charAt(i + 1) != '*' && !Character.isWhitespace(src.charAt(i + 1))) {
+                int end = findClosingSingleStar(src, i + 1);
+                if (end > i + 1) {
+                    int startSpan = sb.length();
+                    sb.append(src.substring(i + 1, end));
+                    sb.setSpan(new StyleSpan(Typeface.ITALIC), startSpan, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    i = end + 1;
                     continue;
                 }
             }
@@ -2391,28 +4342,116 @@ public final class ChatScreen extends FrameLayout {
                         final String url = src.substring(closeBracket + 2, closeParen).trim();
                         int startSpan = sb.length();
                         sb.append(label);
-                        sb.setSpan(new ClickableSpan() {
-                            @Override
-                            public void onClick(View widget) {
-                                openExternalOrWorkbenchUrl(url);
-                            }
-
-                            @Override
-                            public void updateDrawState(TextPaint ds) {
-                                ds.setColor(palette.accent);
-                                ds.setUnderlineText(true);
-                            }
-                        }, startSpan, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        sb.setSpan(createLinkSpan(url), startSpan, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                         hasLinks = true;
                         i = closeParen + 1;
                         continue;
                     }
                 }
             }
+            // Bare URL: http://... or https://...
+            if ((c == 'h' || c == 'H') && isUrlStartBoundary(src, i)) {
+                int urlEnd = scanBareUrlEnd(src, i);
+                if (urlEnd > i) {
+                    final String bareUrl = src.substring(i, urlEnd);
+                    int startSpan = sb.length();
+                    sb.append(bareUrl);
+                    sb.setSpan(createLinkSpan(bareUrl), startSpan, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    hasLinks = true;
+                    i = urlEnd;
+                    continue;
+                }
+            }
             sb.append(c);
             i++;
         }
         return new InlineParseResult(sb, hasLinks);
+    }
+
+    private ClickableSpan createLinkSpan(final String url) {
+        return new ClickableSpan() {
+            @Override
+            public void onClick(View widget) {
+                openExternalOrWorkbenchUrl(url);
+            }
+
+            @Override
+            public void updateDrawState(TextPaint ds) {
+                ds.setColor(palette.accent);
+                ds.setUnderlineText(true);
+            }
+        };
+    }
+
+    private static int findClosingSingleStar(String src, int from) {
+        int n = src.length();
+        for (int j = from; j < n; j++) {
+            char ch = src.charAt(j);
+            if (ch == '\n') {
+                return -1;
+            }
+            if (ch == '*') {
+                // Skip ** pairs inside
+                if (j + 1 < n && src.charAt(j + 1) == '*') {
+                    j++;
+                    continue;
+                }
+                if (j > from && !Character.isWhitespace(src.charAt(j - 1))) {
+                    return j;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isUrlStartBoundary(String src, int idx) {
+        if (idx > 0) {
+            char prev = src.charAt(idx - 1);
+            if (Character.isLetterOrDigit(prev) || prev == '_' || prev == '/') {
+                return false;
+            }
+        }
+        return src.regionMatches(true, idx, "https://", 0, 8)
+                || src.regionMatches(true, idx, "http://", 0, 7);
+    }
+
+    private static int scanBareUrlEnd(String src, int start) {
+        int n = src.length();
+        int prefixLen = src.regionMatches(true, start, "https://", 0, 8) ? 8 : 7;
+        int i = start + prefixLen;
+        while (i < n) {
+            char ch = src.charAt(i);
+            if (Character.isWhitespace(ch) || ch == '<' || ch == '>' || ch == '"' || ch == '\''
+                    || ch == '`' || ch == '（' || ch == '）' || ch == '【' || ch == '】'
+                    || ch == '，' || ch == '。' || ch == '；' || ch == '！' || ch == '？'
+                    || ch == '、' || ch == '《' || ch == '》' || ch == '」' || ch == '』') {
+                break;
+            }
+            i++;
+        }
+        while (i > start + prefixLen) {
+            char last = src.charAt(i - 1);
+            if (last == '.' || last == ',' || last == ';' || last == ':' || last == '!' || last == '?') {
+                i--;
+            } else if (last == ')' && countChar(src, start, i, '(') < countChar(src, start, i, ')')) {
+                i--;
+            } else if (last == ']' && countChar(src, start, i, '[') < countChar(src, start, i, ']')) {
+                i--;
+            } else {
+                break;
+            }
+        }
+        return i > start + prefixLen ? i : -1;
+    }
+
+    private static int countChar(String s, int start, int end, char target) {
+        int c = 0;
+        for (int i = start; i < end; i++) {
+            if (s.charAt(i) == target) {
+                c++;
+            }
+        }
+        return c;
     }
 
     private void openExternalOrWorkbenchUrl(String url) {
@@ -2499,6 +4538,37 @@ public final class ChatScreen extends FrameLayout {
                     LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
             cLp.rightMargin = ThemePalette.dp(ctx, 8);
             attachPreviewRow.addView(chip, cLp);
+
+            if (isImageAttachment(att) && imageLoader != null && att.url != null && !att.url.trim().isEmpty()) {
+                final ImageView thumbIv = new ImageView(ctx);
+                thumbIv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                thumbIv.setBackground(ThemePalette.rounded(palette.code, 0, 0, ThemePalette.dp(ctx, 5)));
+                if (Build.VERSION.SDK_INT >= 21) {
+                    final float r5 = ThemePalette.dp(ctx, 5);
+                    thumbIv.setOutlineProvider(new ViewOutlineProvider() {
+                        @Override
+                        public void getOutline(View view, Outline outline) {
+                            outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), r5);
+                        }
+                    });
+                    thumbIv.setClipToOutline(true);
+                }
+                LinearLayout.LayoutParams thLp = new LinearLayout.LayoutParams(
+                        ThemePalette.dp(ctx, 26), ThemePalette.dp(ctx, 26));
+                thLp.rightMargin = ThemePalette.dp(ctx, 6);
+                chip.addView(thumbIv, thLp);
+                imageLoader.load(att.url.trim(), ThemePalette.dp(ctx, 96), new AuthImageLoader.ImageCallback() {
+                    @Override
+                    public void onLoaded(Bitmap bitmap) {
+                        if (bitmap != null) {
+                            thumbIv.setImageBitmap(bitmap);
+                        }
+                    }
+
+                    @Override
+                    public void onFailed() {}
+                });
+            }
 
             TextView nameTv = new TextView(ctx);
             String fname = (att.filename != null && !att.filename.isEmpty()) ? att.filename : "附件";

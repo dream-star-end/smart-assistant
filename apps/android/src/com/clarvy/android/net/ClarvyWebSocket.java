@@ -18,10 +18,18 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
+import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SNIServerName;
 import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 
@@ -39,6 +47,31 @@ public final class ClarvyWebSocket {
     private static final Charset UTF8 = Charset.forName("UTF-8");
     private static final int CONNECT_TIMEOUT_MS = 15000;
     private static final int MAX_FRAME_BYTES = 16 * 1024 * 1024;
+    private static final int MAX_HTTP_LINE_BYTES = 8192;
+    private static final int MAX_HTTP_HEADER_BYTES = 65536;
+    private static final int MAX_HTTP_HEADER_LINES = 128;
+
+    private static final ExecutorService PONG_EXECUTOR = createPongExecutor();
+
+    private static ExecutorService createPongExecutor() {
+        ThreadPoolExecutor exec = new ThreadPoolExecutor(
+                0,
+                4,
+                30L,
+                TimeUnit.SECONDS,
+                new LinkedBlockingQueue<Runnable>(32),
+                new ThreadFactory() {
+                    @Override
+                    public Thread newThread(Runnable r) {
+                        Thread t = new Thread(r, "clarvy-ws-pong");
+                        t.setDaemon(true);
+                        return t;
+                    }
+                },
+                new ThreadPoolExecutor.DiscardOldestPolicy()
+        );
+        return exec;
+    }
 
     private static final int OPCODE_CONTINUATION = 0x0;
     private static final int OPCODE_TEXT = 0x1;
@@ -52,6 +85,7 @@ public final class ClarvyWebSocket {
     private final Listener listener;
     private final SecureRandom random = new SecureRandom();
     private final Object writeLock = new Object();
+    private final AtomicBoolean terminalNotified = new AtomicBoolean(false);
 
     private volatile Socket socket;
     private volatile OutputStream out;
@@ -136,21 +170,28 @@ public final class ClarvyWebSocket {
             Socket rawSocket = new Socket();
             rawSocket.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
             rawSocket.setTcpNoDelay(true);
-            rawSocket.setSoTimeout(0);
+            rawSocket.setSoTimeout(CONNECT_TIMEOUT_MS);
+            this.socket = rawSocket;
 
             Socket activeSocket;
             if (secure) {
                 SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
                 SSLSocket sslSocket = (SSLSocket) factory.createSocket(rawSocket, host, port, true);
+                this.socket = sslSocket;
+                sslSocket.setSoTimeout(CONNECT_TIMEOUT_MS);
+                SSLParameters sslParams = sslSocket.getSSLParameters();
+                sslParams.setEndpointIdentificationAlgorithm("HTTPS");
                 if (isDomainName(host)) {
                     try {
-                        SSLParameters sslParams = sslSocket.getSSLParameters();
                         sslParams.setServerNames(Collections.<SNIServerName>singletonList(new SNIHostName(host)));
-                        sslSocket.setSSLParameters(sslParams);
                     } catch (Exception ignored) {
                     }
                 }
+                sslSocket.setSSLParameters(sslParams);
                 sslSocket.startHandshake();
+                if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, sslSocket.getSession())) {
+                    throw new SSLPeerUnverifiedException("TLS hostname verification failed for " + host);
+                }
                 activeSocket = sslSocket;
             } else {
                 activeSocket = rawSocket;
@@ -189,38 +230,68 @@ public final class ClarvyWebSocket {
                 out.flush();
             }
 
-            // Read HTTP Upgrade response headers
-            String statusLine = readHttpLine(in);
-            if (statusLine == null) {
-                notifyFailure(new EOFException("Empty HTTP Upgrade response"), 0, "Empty response");
+            // Read HTTP Upgrade response headers (bounded & protected by CONNECT_TIMEOUT_MS)
+            String statusLine = readHttpLine(in, MAX_HTTP_LINE_BYTES);
+            if (statusLine == null || statusLine.length() == 0) {
+                failHandshake(new EOFException("Empty HTTP Upgrade response"), 0, "Empty response");
                 return;
             }
             int httpStatus = parseHttpStatusCode(statusLine);
             Map<String, String> respHeaders = new HashMap<String, String>();
+            int totalHeaderBytes = statusLine.length();
+            int headerLineCount = 0;
             while (true) {
-                String hLine = readHttpLine(in);
-                if (hLine == null || hLine.length() == 0) {
+                String hLine = readHttpLine(in, MAX_HTTP_LINE_BYTES);
+                if (hLine == null) {
+                    failHandshake(new EOFException("Truncated HTTP Upgrade headers"), httpStatus, "Truncated headers");
+                    return;
+                }
+                if (hLine.length() == 0) {
                     break;
+                }
+                headerLineCount++;
+                totalHeaderBytes += hLine.length();
+                if (headerLineCount > MAX_HTTP_HEADER_LINES || totalHeaderBytes > MAX_HTTP_HEADER_BYTES) {
+                    failHandshake(new IOException("HTTP Upgrade headers too large"), httpStatus, "Headers too large");
+                    return;
                 }
                 int colon = hLine.indexOf(':');
                 if (colon > 0) {
                     String k = hLine.substring(0, colon).trim().toLowerCase(Locale.US);
                     String v = hLine.substring(colon + 1).trim();
-                    respHeaders.put(k, v);
+                    String existing = respHeaders.get(k);
+                    if (existing != null && existing.length() > 0) {
+                        respHeaders.put(k, existing + ", " + v);
+                    } else {
+                        respHeaders.put(k, v);
+                    }
                 }
             }
 
             if (httpStatus != 101) {
-                notifyFailure(new IOException("HTTP Upgrade failed: " + statusLine), httpStatus, statusLine);
+                failHandshake(new IOException("HTTP Upgrade failed: " + statusLine), httpStatus, statusLine);
+                return;
+            }
+
+            if (!headerContainsToken(respHeaders.get("upgrade"), "websocket")) {
+                failHandshake(new IOException("Missing or invalid Upgrade header"), httpStatus, "Invalid Upgrade header");
+                return;
+            }
+
+            if (!headerContainsToken(respHeaders.get("connection"), "upgrade")) {
+                failHandshake(new IOException("Missing or invalid Connection header"), httpStatus, "Invalid Connection header");
                 return;
             }
 
             String accept = respHeaders.get("sec-websocket-accept");
             String expectedAccept = computeAcceptKey(secKey);
             if (accept == null || !expectedAccept.equals(accept.trim())) {
-                notifyFailure(new IOException("Invalid Sec-WebSocket-Accept header"), httpStatus, "Handshake verification failed");
+                failHandshake(new IOException("Invalid Sec-WebSocket-Accept header"), httpStatus, "Handshake verification failed");
                 return;
             }
+
+            // Handshake complete: remove read timeout for long-lived frame reading loop
+            activeSocket.setSoTimeout(0);
 
             opened = true;
             if (listener != null) {
@@ -242,9 +313,33 @@ public final class ClarvyWebSocket {
                 }
 
                 boolean fin = (b0 & 0x80) != 0;
+                int rsv = b0 & 0x70;
                 int opcode = b0 & 0x0F;
                 boolean masked = (b1 & 0x80) != 0;
                 long payloadLen = b1 & 0x7F;
+
+                if (rsv != 0) {
+                    closeWithErrorFrame(1002, "Unsupported RSV bits");
+                    return;
+                }
+
+                boolean isControl = (opcode & 0x8) != 0;
+                if (isControl) {
+                    if (!fin || payloadLen > 125) {
+                        closeWithErrorFrame(1002, "Invalid control frame");
+                        return;
+                    }
+                }
+
+                if (opcode != OPCODE_CONTINUATION
+                        && opcode != OPCODE_TEXT
+                        && opcode != OPCODE_BINARY
+                        && opcode != OPCODE_CLOSE
+                        && opcode != OPCODE_PING
+                        && opcode != OPCODE_PONG) {
+                    closeWithErrorFrame(1002, "Unsupported opcode");
+                    return;
+                }
 
                 if (payloadLen == 126) {
                     int hi = readByteOrThrow(in);
@@ -256,16 +351,14 @@ public final class ClarvyWebSocket {
                         len64 = (len64 << 8) | (readByteOrThrow(in) & 0xFFL);
                     }
                     if (len64 < 0L || len64 > MAX_FRAME_BYTES) {
-                        sendCloseFrame(1009, "Frame too large");
-                        notifyClosed(1009, "Frame too large");
+                        closeWithErrorFrame(1009, "Frame too large");
                         return;
                     }
                     payloadLen = len64;
                 }
 
                 if (payloadLen > MAX_FRAME_BYTES) {
-                    sendCloseFrame(1009, "Frame too large");
-                    notifyClosed(1009, "Frame too large");
+                    closeWithErrorFrame(1009, "Frame too large");
                     return;
                 }
 
@@ -305,7 +398,15 @@ public final class ClarvyWebSocket {
                     notifyClosed(closeCode, closeReason);
                     return;
                 } else if (opcode == OPCODE_PING) {
-                    writeFrame(OPCODE_PONG, payload, 0, payload.length);
+                    final byte[] pongPayload = payload;
+                    PONG_EXECUTOR.execute(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!closed && opened) {
+                                writeFrame(OPCODE_PONG, pongPayload, 0, pongPayload.length);
+                            }
+                        }
+                    });
                 } else if (opcode == OPCODE_PONG) {
                     // Control pong received; nothing further needed
                 } else if (opcode == OPCODE_TEXT || opcode == OPCODE_BINARY) {
@@ -321,8 +422,7 @@ public final class ClarvyWebSocket {
                 } else if (opcode == OPCODE_CONTINUATION) {
                     if (fragmentOpcode != -1) {
                         if (fragmentBuffer.size() + payload.length > MAX_FRAME_BYTES) {
-                            sendCloseFrame(1009, "Message too large");
-                            notifyClosed(1009, "Message too large");
+                            closeWithErrorFrame(1009, "Message too large");
                             return;
                         }
                         fragmentBuffer.write(payload);
@@ -377,12 +477,31 @@ public final class ClarvyWebSocket {
         }
     }
 
+    private void failHandshake(Throwable error, int httpStatus, String detail) {
+        closed = true;
+        closeSocketQuietly();
+        notifyFailure(error, httpStatus, detail);
+    }
+
+    private void closeWithErrorFrame(int code, String reason) {
+        sendCloseFrame(code, reason);
+        closed = true;
+        closeSocketQuietly();
+        notifyClosed(code, reason);
+    }
+
     private boolean writeFrame(int opcode, byte[] payload, int offset, int length) {
         OutputStream os = this.out;
         if (os == null) {
             return false;
         }
+        IOException writeError = null;
+        boolean wasClosedBeforeError = false;
         synchronized (writeLock) {
+            OutputStream currentOut = this.out;
+            if (currentOut == null) {
+                return false;
+            }
             try {
                 ByteArrayOutputStream header = new ByteArrayOutputStream(14);
                 header.write(0x80 | (opcode & 0x0F)); // FIN=1
@@ -405,21 +524,28 @@ public final class ClarvyWebSocket {
                 random.nextBytes(maskKey);
                 header.write(maskKey);
 
-                os.write(header.toByteArray());
+                currentOut.write(header.toByteArray());
 
                 if (length > 0) {
                     byte[] masked = new byte[length];
                     for (int i = 0; i < length; i++) {
                         masked[i] = (byte) (payload[offset + i] ^ maskKey[i & 3]);
                     }
-                    os.write(masked);
+                    currentOut.write(masked);
                 }
-                os.flush();
+                currentOut.flush();
                 return true;
             } catch (IOException e) {
-                return false;
+                writeError = e;
+                wasClosedBeforeError = closed;
+                closed = true;
+                closeSocketQuietly();
             }
         }
+        if (writeError != null && !wasClosedBeforeError && opcode != OPCODE_CLOSE) {
+            notifyFailure(writeError, 0, writeError.getMessage() != null ? writeError.getMessage() : "Write failed");
+        }
+        return false;
     }
 
     private void closeSocketQuietly() {
@@ -435,30 +561,35 @@ public final class ClarvyWebSocket {
     }
 
     private void notifyClosed(int code, String reason) {
-        if (listener != null) {
+        if (listener != null && terminalNotified.compareAndSet(false, true)) {
             listener.onClosed(code, reason != null ? reason : "");
         }
     }
 
     private void notifyFailure(Throwable error, int httpStatus, String detail) {
-        if (listener != null) {
+        if (listener != null && terminalNotified.compareAndSet(false, true)) {
             listener.onFailure(error, httpStatus, detail != null ? detail : "");
         }
     }
 
-    private static String readHttpLine(InputStream in) throws IOException {
+    private static String readHttpLine(InputStream in, int maxBytes) throws IOException {
         ByteArrayOutputStream buf = new ByteArrayOutputStream(128);
         int prev = -1;
+        int totalRead = 0;
         while (true) {
             int b = in.read();
             if (b < 0) {
-                if (buf.size() == 0) {
+                if (totalRead == 0) {
                     return null;
                 }
-                break;
+                throw new EOFException("Unexpected EOF in HTTP Upgrade header");
             }
+            totalRead++;
             if (b == '\n') {
                 break;
+            }
+            if (buf.size() >= maxBytes) {
+                throw new IOException("HTTP Upgrade header line exceeds limit");
             }
             if (prev == '\r') {
                 buf.write('\r');
@@ -475,14 +606,27 @@ public final class ClarvyWebSocket {
         if (statusLine == null) {
             return 0;
         }
-        String[] parts = statusLine.trim().split(" ");
-        if (parts.length >= 2) {
+        String[] parts = statusLine.trim().split("\\s+");
+        if (parts.length >= 2 && parts[0].toUpperCase(Locale.US).startsWith("HTTP/")) {
             try {
                 return Integer.parseInt(parts[1]);
             } catch (NumberFormatException ignored) {
             }
         }
         return 0;
+    }
+
+    private static boolean headerContainsToken(String headerVal, String expectedTokenLower) {
+        if (headerVal == null || headerVal.length() == 0) {
+            return false;
+        }
+        String[] parts = headerVal.split(",");
+        for (int i = 0; i < parts.length; i++) {
+            if (expectedTokenLower.equals(parts[i].trim().toLowerCase(Locale.US))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String computeAcceptKey(String secKey) throws Exception {

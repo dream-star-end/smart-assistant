@@ -32,6 +32,7 @@ import com.clarvy.android.net.ChatStreamController;
 import com.clarvy.android.net.ClarvyApiClient;
 import com.clarvy.android.storage.ClarvyStore;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -484,7 +485,7 @@ public final class SettingsScreen extends FrameLayout {
         textCol.addView(clearCacheTitleTv);
 
         clearCacheSubtitleTv = new TextView(ctx);
-        clearCacheSubtitleTv.setText("清理离线记录，不影响云端对话与登录状态");
+        clearCacheSubtitleTv.setText("清理离线记录与图片缓存，不影响云端对话与登录状态");
         clearCacheSubtitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
@@ -972,15 +973,13 @@ public final class SettingsScreen extends FrameLayout {
     }
 
     private void refreshCacheSizeAsync() {
-        if (store == null) {
-            lastCacheSizeText = "暂无缓存";
-            cacheSizeTv.setText(lastCacheSizeText);
-            return;
-        }
+        final Context appCtx = getContext().getApplicationContext();
         SETTINGS_IO_EXECUTOR.execute(new Runnable() {
             @Override
             public void run() {
-                final String formatted = store.formatCacheSize();
+                long totalBytes = (store != null ? store.getCacheSizeBytes() : 0L)
+                        + getImageCacheSizeBytes(appCtx);
+                final String formatted = formatCacheBytes(totalBytes);
                 runOnUi(new Runnable() {
                     @Override
                     public void run() {
@@ -1344,22 +1343,135 @@ public final class SettingsScreen extends FrameLayout {
     private void confirmClearCache() {
         new AlertDialog.Builder(getContext(), dialogThemeRes())
                 .setTitle("清除本地缓存")
-                .setMessage("清除后将释放本地离线缓存，不影响云端历史对话与当前登录状态，确定要清除吗？")
+                .setMessage("清除后将释放本地离线与图片缓存，不影响云端历史对话与当前登录状态，确定要清除吗？")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("清除", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         ThemePalette.hapticConfirm(SettingsScreen.this);
-                        if (store != null) {
-                            store.clearCaches();
-                        }
-                        lastCacheSizeText = "暂无缓存";
-                        cacheSizeTv.setText(lastCacheSizeText);
-                        refreshCacheSizeAsync();
-                        showToast("已清除本地缓存");
+                        final Context appCtx = getContext().getApplicationContext();
+                        SETTINGS_IO_EXECUTOR.execute(new Runnable() {
+                            @Override
+                            public void run() {
+                                long storeBytes = store != null ? store.getCacheSizeBytes() : 0L;
+                                if (store != null) {
+                                    store.clearCaches();
+                                }
+                                long imgFreedBytes = clearImageCacheDir(appCtx);
+                                final long totalFreed = storeBytes + imgFreedBytes;
+                                long remainingBytes = (store != null ? store.getCacheSizeBytes() : 0L)
+                                        + getImageCacheSizeBytes(appCtx);
+                                final String remainingText = formatCacheBytes(remainingBytes);
+                                runOnUi(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        lastCacheSizeText = remainingText;
+                                        cacheSizeTv.setText(lastCacheSizeText);
+                                        if (totalFreed > 0L) {
+                                            showToast("已清除本地缓存（释放 " + formatCacheBytes(totalFreed) + "）");
+                                        } else {
+                                            showToast("已清除本地缓存");
+                                        }
+                                    }
+                                });
+                            }
+                        });
                     }
                 })
                 .show();
+    }
+
+    private static File getImageCacheDir(Context ctx) {
+        if (ctx == null) {
+            return null;
+        }
+        File filesDir = ctx.getFilesDir();
+        if (filesDir == null) {
+            return null;
+        }
+        return new File(filesDir, "img_cache");
+    }
+
+    private static long getImageCacheSizeBytes(Context ctx) {
+        File dir = getImageCacheDir(ctx);
+        if (dir == null || !dir.isDirectory()) {
+            return 0L;
+        }
+        return computeDirSizeBytes(dir);
+    }
+
+    private static long computeDirSizeBytes(File dir) {
+        long total = 0L;
+        try {
+            File[] files = dir.listFiles();
+            if (files != null) {
+                for (int i = 0; i < files.length; i++) {
+                    File f = files[i];
+                    if (f == null) {
+                        continue;
+                    }
+                    if (f.isDirectory()) {
+                        total += computeDirSizeBytes(f);
+                    } else if (f.isFile()) {
+                        total += f.length();
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return total;
+    }
+
+    private static long clearImageCacheDir(Context ctx) {
+        File dir = getImageCacheDir(ctx);
+        if (dir == null || !dir.isDirectory()) {
+            return 0L;
+        }
+        return deleteChildrenRecursively(dir);
+    }
+
+    private static long deleteChildrenRecursively(File dir) {
+        long freed = 0L;
+        try {
+            File[] files = dir.listFiles();
+            if (files != null) {
+                for (int i = 0; i < files.length; i++) {
+                    File f = files[i];
+                    if (f == null) {
+                        continue;
+                    }
+                    if (f.isDirectory()) {
+                        freed += deleteChildrenRecursively(f);
+                        f.delete();
+                    } else if (f.isFile()) {
+                        long len = f.length();
+                        if (f.delete()) {
+                            freed += len;
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return freed;
+    }
+
+    private static String formatCacheBytes(long bytes) {
+        if (bytes <= 0L) {
+            return "暂无缓存";
+        }
+        if (bytes < 1024L) {
+            return "1 KB";
+        }
+        if (bytes < 1024L * 1024L) {
+            long kb = (bytes + 512L) / 1024L;
+            if (kb < 1L) {
+                kb = 1L;
+            }
+            return kb + " KB";
+        }
+        double mb = bytes / (1024.0 * 1024.0);
+        return String.format(Locale.US, "%.1f MB", mb);
     }
 
     private void copyDiagnostics() {

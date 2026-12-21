@@ -197,6 +197,7 @@ public final class Models {
 
     public static class ChatMessage {
         public String id = "";
+        public String localKey = "";
         public String clientMessageId = "";
         public String role = "";
         public String text = "";
@@ -316,13 +317,38 @@ public final class Models {
     }
 
     public static class MarkdownBlock {
+        // "heading"|"paragraph"|"quote"|"list"|"code"|"hr"|"table"|"ui_card"|"openui"
         public String type = "paragraph";
         public int level = 0;
         public String language = "";
         public String text = "";
         public List<String> items = new ArrayList<String>();
+        public boolean ordered = false;
+        public int startNumber = 1;
+        public List<String> tableHeaders = new ArrayList<String>();
+        public List<List<String>> tableRows = new ArrayList<List<String>>();
+        public String uiType = "";
+        public String uiPayloadJson = "";
 
         public MarkdownBlock() {
+        }
+    }
+
+    public static class SessionPage {
+        public List<SessionMeta> sessions = new ArrayList<SessionMeta>();
+        public long nextCursor = 0L;
+        public boolean hasMore = false;
+
+        public SessionPage() {
+        }
+    }
+
+    public static class LiveUnitsResult {
+        public List<ChatMessage> messages = new ArrayList<ChatMessage>();
+        public boolean openDispatch = false;
+        public long resumeFrameSeq = 0L;
+
+        public LiveUnitsResult() {
         }
     }
 }

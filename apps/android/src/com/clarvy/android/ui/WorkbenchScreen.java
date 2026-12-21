@@ -1,5 +1,6 @@
 package com.clarvy.android.ui;
 
+import android.app.DownloadManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -9,6 +10,7 @@ import android.graphics.Bitmap;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
@@ -16,6 +18,9 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.DownloadListener;
+import android.webkit.URLUtil;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -35,6 +40,7 @@ import com.clarvy.android.net.ClarvyApiClient;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
@@ -44,6 +50,12 @@ import java.util.concurrent.ThreadFactory;
  * friendly error mapping, off-main-thread cookie flush, and seamless theme sync.
  */
 public final class WorkbenchScreen extends FrameLayout {
+
+    public interface FileChooserHandler {
+        boolean onShowFileChooser(
+                ValueCallback<Uri[]> callback,
+                WebChromeClient.FileChooserParams params);
+    }
 
     private static final String[] ROUTE_LABELS = new String[] {
             "媒体工坊", "站点托管", "完整看板", "专家技能", "自动化", "完整工作台"
@@ -64,6 +76,7 @@ public final class WorkbenchScreen extends FrameLayout {
     private final ClarvyApiClient api;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private ThemePalette palette;
+    private FileChooserHandler fileChooserHandler;
 
     private String currentRoute = "/studio";
     private String currentLoadedUrl = "";
@@ -108,6 +121,10 @@ public final class WorkbenchScreen extends FrameLayout {
         buildLayout();
         configureWebView();
         applyTheme(palette);
+    }
+
+    public void setFileChooserHandler(FileChooserHandler handler) {
+        this.fileChooserHandler = handler;
     }
 
     private void buildLayout() {
@@ -330,7 +347,9 @@ public final class WorkbenchScreen extends FrameLayout {
         settings.setSupportZoom(true);
         settings.setBuiltInZoomControls(true);
         settings.setDisplayZoomControls(false);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        updateMixedContentPolicy();
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         if (Build.VERSION.SDK_INT >= 33) {
             settings.setAlgorithmicDarkeningAllowed(palette != null && palette.dark);
@@ -338,7 +357,19 @@ public final class WorkbenchScreen extends FrameLayout {
 
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
-        cm.setAcceptThirdPartyCookies(webView, true);
+        cm.setAcceptThirdPartyCookies(webView, false);
+
+        webView.setDownloadListener(new DownloadListener() {
+            @Override
+            public void onDownloadStart(
+                    String url,
+                    String userAgent,
+                    String contentDisposition,
+                    String mimetype,
+                    long contentLength) {
+                handleDownload(url, userAgent, contentDisposition, mimetype);
+            }
+        });
 
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -356,26 +387,59 @@ public final class WorkbenchScreen extends FrameLayout {
                     progressBar.setProgress(Math.max(newProgress, 8));
                 }
             }
+
+            @Override
+            public boolean onShowFileChooser(
+                    WebView view,
+                    ValueCallback<Uri[]> filePathCallback,
+                    FileChooserParams fileChooserParams) {
+                if (filePathCallback == null) {
+                    return false;
+                }
+                if (destroyed) {
+                    cancelFileChooserCallback(filePathCallback);
+                    return true;
+                }
+                FileChooserHandler handler = fileChooserHandler;
+                if (handler != null) {
+                    try {
+                        if (handler.onShowFileChooser(filePathCallback, fileChooserParams)) {
+                            return true;
+                        }
+                    } catch (Exception ignored) {
+                        // Fall through to cancel callback to prevent WebView deadlock
+                    }
+                }
+                cancelFileChooserCallback(filePathCallback);
+                return true;
+            }
         });
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 if (request == null || request.getUrl() == null) {
-                    return false;
+                    return true;
                 }
                 Uri uri = request.getUrl();
                 String scheme = uri.getScheme();
+                if (scheme == null || scheme.trim().isEmpty()) {
+                    return true;
+                }
                 if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
-                    return false;
+                    if (isSameHostWithBaseUrl(uri)) {
+                        return false;
+                    }
+                    if (request.isForMainFrame() || request.hasGesture()) {
+                        openExternalUri(uri, "无法打开外部链接");
+                    }
+                    return true;
                 }
-                try {
-                    Intent intent = new Intent(Intent.ACTION_VIEW, uri);
-                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    getContext().startActivity(intent);
-                } catch (Exception ignored) {
-                    // Ignore unhandled custom scheme
+                if ("mailto".equalsIgnoreCase(scheme) || "tel".equalsIgnoreCase(scheme)) {
+                    openExternalUri(uri, "未找到可处理该操作的应用");
+                    return true;
                 }
+                // Block file://, javascript:, content://, data:, intent:// and other schemes
                 return true;
             }
 
@@ -573,6 +637,7 @@ public final class WorkbenchScreen extends FrameLayout {
     public void destroyWebView() {
         destroyed = true;
         pageLoaded = false;
+        fileChooserHandler = null;
         loadToken++;
         if (webView != null) {
             try {
@@ -596,8 +661,17 @@ public final class WorkbenchScreen extends FrameLayout {
             return;
         }
         hasLoadedOnce = true;
+        updateMixedContentPolicy();
         final String baseUrl = api.getBaseUrl();
         final String targetUrl = buildTargetUrl(baseUrl, route);
+        Uri targetUri = Uri.parse(targetUrl);
+        if (!isHttpOrHttpsUri(targetUri)) {
+            return;
+        }
+        if (!isSameHostWithBaseUrl(targetUri)) {
+            openExternalUri(targetUri, "无法打开外部浏览器");
+            return;
+        }
         currentLoadedUrl = targetUrl;
         errorOverlay.setVisibility(View.GONE);
 
@@ -655,7 +729,7 @@ public final class WorkbenchScreen extends FrameLayout {
             final CookieManager cm = CookieManager.getInstance();
             cm.setAcceptCookie(true);
             if (webView != null) {
-                cm.setAcceptThirdPartyCookies(webView, true);
+                cm.setAcceptThirdPartyCookies(webView, false);
             }
             for (int i = 0; i < data.setCookies.size(); i++) {
                 String cookie = data.setCookies.get(i);
@@ -742,13 +816,252 @@ public final class WorkbenchScreen extends FrameLayout {
         String url = (currentLoadedUrl != null && !currentLoadedUrl.isEmpty())
                 ? currentLoadedUrl
                 : buildTargetUrl(api.getBaseUrl(), currentRoute);
+        if (url == null || url.trim().isEmpty()) {
+            Toast.makeText(getContext(), "无法打开外部浏览器", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Uri uri = Uri.parse(url.trim());
+        if (!isHttpOrHttpsUri(uri)) {
+            Toast.makeText(getContext(), "无法打开外部浏览器", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        openExternalUri(uri, "无法打开外部浏览器");
+    }
+
+    private void openExternalUri(Uri uri, String errorToast) {
+        if (uri == null) {
+            return;
+        }
         try {
-            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            Intent intent = new Intent(Intent.ACTION_VIEW, uri);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             getContext().startActivity(intent);
         } catch (Exception e) {
-            Toast.makeText(getContext(), "无法打开外部浏览器", Toast.LENGTH_SHORT).show();
+            if (errorToast != null && !errorToast.isEmpty()) {
+                Toast.makeText(getContext(), errorToast, Toast.LENGTH_SHORT).show();
+            }
         }
+    }
+
+    private void updateMixedContentPolicy() {
+        if (webView == null) {
+            return;
+        }
+        String baseUrl = api != null ? api.getBaseUrl() : "";
+        String lower = baseUrl != null ? baseUrl.trim().toLowerCase(Locale.US) : "";
+        boolean isPlainHttp = lower.startsWith("http://");
+        webView.getSettings().setMixedContentMode(
+                isPlainHttp
+                        ? WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        : WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+    }
+
+    private void cancelFileChooserCallback(ValueCallback<Uri[]> callback) {
+        if (callback == null) {
+            return;
+        }
+        try {
+            callback.onReceiveValue(null);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void handleDownload(String url, String userAgent, String contentDisposition, String mimetype) {
+        if (destroyed) {
+            return;
+        }
+        if (url == null || url.trim().isEmpty()) {
+            Toast.makeText(getContext(), "无效的下载链接", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String cleanUrl = url.trim();
+        Uri uri;
+        try {
+            uri = Uri.parse(cleanUrl);
+        } catch (Exception e) {
+            Toast.makeText(getContext(), "无效的下载链接", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!isHttpOrHttpsUri(uri)) {
+            Toast.makeText(getContext(), "仅支持下载 HTTP/HTTPS 文件", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        DownloadManager dm;
+        try {
+            dm = (DownloadManager) getContext().getSystemService(Context.DOWNLOAD_SERVICE);
+        } catch (Exception e) {
+            dm = null;
+        }
+        if (dm == null) {
+            Toast.makeText(getContext(), "当前设备不支持系统下载", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        String fileName = sanitizeDownloadFileName(
+                URLUtil.guessFileName(cleanUrl, contentDisposition, mimetype));
+        String cookie = null;
+        if (isSameOriginWithBaseUrl(uri)) {
+            try {
+                cookie = CookieManager.getInstance().getCookie(cleanUrl);
+            } catch (Exception ignored) {
+            }
+        }
+
+        boolean enqueued = false;
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                DownloadManager.Request req = buildDownloadRequest(uri, fileName, userAgent, mimetype, cookie);
+                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
+                dm.enqueue(req);
+                enqueued = true;
+            } catch (Exception ignored) {
+                // Fallback to app-specific external files directory below
+            }
+        }
+        if (!enqueued) {
+            try {
+                DownloadManager.Request req = buildDownloadRequest(uri, fileName, userAgent, mimetype, cookie);
+                req.setDestinationInExternalFilesDir(getContext(), Environment.DIRECTORY_DOWNLOADS, fileName);
+                dm.enqueue(req);
+                enqueued = true;
+            } catch (Exception ignored) {
+                // Fallback to default DownloadManager cache below
+            }
+        }
+        if (!enqueued) {
+            try {
+                DownloadManager.Request req = buildDownloadRequest(uri, fileName, userAgent, mimetype, cookie);
+                dm.enqueue(req);
+                enqueued = true;
+            } catch (Exception ignored) {
+            }
+        }
+
+        if (enqueued) {
+            Toast.makeText(getContext(), "已开始下载：" + fileName, Toast.LENGTH_SHORT).show();
+        } else {
+            Toast.makeText(getContext(), "下载启动失败，请稍后重试", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private DownloadManager.Request buildDownloadRequest(
+            Uri uri,
+            String fileName,
+            String userAgent,
+            String mimetype,
+            String cookie) {
+        DownloadManager.Request req = new DownloadManager.Request(uri);
+        if (mimetype != null && !mimetype.trim().isEmpty()) {
+            req.setMimeType(mimetype.trim());
+        }
+        if (userAgent != null && !userAgent.trim().isEmpty()) {
+            req.addRequestHeader("User-Agent", userAgent.trim());
+        }
+        if (cookie != null && !cookie.trim().isEmpty()) {
+            req.addRequestHeader("Cookie", cookie.trim());
+        }
+        req.setTitle(fileName);
+        req.setDescription("正在下载文件");
+        req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+        return req;
+    }
+
+    private boolean isHttpOrHttpsUri(Uri uri) {
+        if (uri == null) {
+            return false;
+        }
+        String scheme = uri.getScheme();
+        if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
+            return false;
+        }
+        String host = uri.getHost();
+        return host != null && !host.trim().isEmpty();
+    }
+
+    private boolean isSameHostWithBaseUrl(Uri uri) {
+        if (!isHttpOrHttpsUri(uri) || api == null) {
+            return false;
+        }
+        String baseUrl = api.getBaseUrl();
+        if (baseUrl == null || baseUrl.trim().isEmpty()) {
+            return false;
+        }
+        Uri baseUri = Uri.parse(baseUrl.trim());
+        String baseHost = baseUri.getHost();
+        String targetHost = uri.getHost();
+        if (baseHost == null || baseHost.trim().isEmpty()
+                || targetHost == null || targetHost.trim().isEmpty()) {
+            return false;
+        }
+        return baseHost.trim().equalsIgnoreCase(targetHost.trim());
+    }
+
+    private boolean isSameOriginWithBaseUrl(Uri uri) {
+        if (!isSameHostWithBaseUrl(uri) || api == null) {
+            return false;
+        }
+        String baseUrl = api.getBaseUrl();
+        Uri baseUri = Uri.parse(baseUrl.trim());
+        String baseScheme = baseUri.getScheme();
+        String targetScheme = uri.getScheme();
+        if (baseScheme == null || targetScheme == null
+                || !baseScheme.equalsIgnoreCase(targetScheme)) {
+            return false;
+        }
+        return effectivePort(baseUri) == effectivePort(uri);
+    }
+
+    private static int effectivePort(Uri uri) {
+        int port = uri.getPort();
+        if (port > 0) {
+            return port;
+        }
+        String scheme = uri.getScheme();
+        if ("https".equalsIgnoreCase(scheme)) {
+            return 443;
+        }
+        if ("http".equalsIgnoreCase(scheme)) {
+            return 80;
+        }
+        return -1;
+    }
+
+    private static String sanitizeDownloadFileName(String raw) {
+        if (raw == null) {
+            return "download";
+        }
+        String s = raw.trim();
+        if (s.isEmpty()) {
+            return "download";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?'
+                    || c == '"' || c == '<' || c == '>' || c == '|' || c < 32) {
+                sb.append('_');
+            } else {
+                sb.append(c);
+            }
+        }
+        String cleaned = sb.toString().trim();
+        while (cleaned.startsWith(".")) {
+            cleaned = cleaned.substring(1).trim();
+        }
+        if (cleaned.isEmpty()) {
+            return "download";
+        }
+        if (cleaned.length() > 120) {
+            int dot = cleaned.lastIndexOf('.');
+            if (dot > 0 && cleaned.length() - dot <= 16) {
+                String ext = cleaned.substring(dot);
+                cleaned = cleaned.substring(0, 120 - ext.length()) + ext;
+            } else {
+                cleaned = cleaned.substring(0, 120);
+            }
+        }
+        return cleaned;
     }
 
     private void syncRouteFromUrl(String url) {

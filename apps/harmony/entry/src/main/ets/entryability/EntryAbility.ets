@@ -16,6 +16,16 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<number>('clarvy_top_inset_vp', 0);
     AppStorage.setOrCreate<number>('clarvy_bottom_inset_vp', 0);
     AppStorage.setOrCreate<number>('clarvy_keyboard_height_vp', 0);
+    AppStorage.setOrCreate<number>('clarvy_foreground_tick', 0);
+  }
+
+  onForeground(): void {
+    hilog.info(DOMAIN, TAG, 'EntryAbility onForeground');
+    AppStorage.setOrCreate<number>('clarvy_foreground_tick', Date.now());
+  }
+
+  onBackground(): void {
+    hilog.info(DOMAIN, TAG, 'EntryAbility onBackground');
   }
 
   onConfigurationUpdate(newConfig: Configuration): void {

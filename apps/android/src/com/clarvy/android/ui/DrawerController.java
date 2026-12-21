@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.graphics.PorterDuff;
 import android.graphics.Typeface;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
@@ -25,6 +26,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -36,6 +38,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -54,6 +57,7 @@ public final class DrawerController {
         void onSelectSession(Models.SessionMeta session);
         void onNewChat();
         void onSearchQueryChanged(String query);
+        void onLoadMoreSessions();
         void onRenameSession(Models.SessionMeta session, String newTitle);
         void onTogglePinSession(Models.SessionMeta session, boolean pinned);
         void onDeleteSession(Models.SessionMeta session);
@@ -83,6 +87,7 @@ public final class DrawerController {
     // Session list container
     private ScrollView listScroll;
     private LinearLayout listColumn;
+    private LinearLayout paginationFooter;
 
     // Bottom user anchor
     private View bottomDivider;
@@ -107,6 +112,10 @@ public final class DrawerController {
 
     private String activeSessionId = "";
     private String searchQuery = "";
+    private String remoteSearchQuery = "";
+    private List<Models.SessionMeta> remoteSearchResults = null;
+    private boolean hasMoreSessions = false;
+    private boolean loadingMoreSessions = false;
     private Models.UserProfile userProfile;
     private ChatStreamController.ConnectionState connState = ChatStreamController.ConnectionState.DISCONNECTED;
 
@@ -479,6 +488,10 @@ public final class DrawerController {
             public void afterTextChanged(Editable s) {
                 final String q = s == null ? "" : s.toString().trim();
                 searchQuery = q;
+                if (q.isEmpty() || !q.equals(remoteSearchQuery)) {
+                    remoteSearchResults = null;
+                    remoteSearchQuery = "";
+                }
                 clearSearchBtn.setVisibility(q.isEmpty() ? View.GONE : View.VISIBLE);
                 scheduleDebouncedSearch(q);
             }
@@ -526,6 +539,14 @@ public final class DrawerController {
         // 2. Scrollable Session Groups
         listScroll = new ScrollView(ctx);
         listScroll.setVerticalScrollBarEnabled(false);
+        if (Build.VERSION.SDK_INT >= 23) {
+            listScroll.setOnScrollChangeListener(new View.OnScrollChangeListener() {
+                @Override
+                public void onScrollChange(View v, int scrollX, int scrollY, int oldScrollX, int oldScrollY) {
+                    maybeTriggerLoadMoreOnScroll();
+                }
+            });
+        }
         drawerPanel.addView(listScroll, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -758,6 +779,55 @@ public final class DrawerController {
         }
     }
 
+    public void setPaginationState(boolean hasMore, boolean loadingMore) {
+        this.hasMoreSessions = hasMore;
+        this.loadingMoreSessions = loadingMore;
+        if (isVisible()) {
+            if (paginationFooter != null) {
+                updatePaginationFooter();
+            } else {
+                listDirty = false;
+                renderSessionList();
+            }
+        } else {
+            listDirty = true;
+        }
+    }
+
+    public void setSearchResults(String query, List<Models.SessionMeta> results) {
+        String q = query == null ? "" : query.trim();
+        if (!q.equals(searchQuery)) {
+            return;
+        }
+        remoteSearchQuery = q;
+        remoteSearchResults = results == null
+                ? new ArrayList<Models.SessionMeta>()
+                : new ArrayList<Models.SessionMeta>(results);
+        if (isVisible()) {
+            listDirty = false;
+            renderSessionList();
+        } else {
+            listDirty = true;
+            stopPulseAnimators();
+        }
+    }
+
+    private void maybeTriggerLoadMoreOnScroll() {
+        if (!searchQuery.isEmpty() || !hasMoreSessions || loadingMoreSessions || host == null) {
+            return;
+        }
+        View child = listScroll != null ? listScroll.getChildAt(0) : null;
+        if (child == null) {
+            return;
+        }
+        int diff = child.getBottom() - (listScroll.getHeight() + listScroll.getScrollY());
+        if (diff <= ThemePalette.dp(ctx, 48)) {
+            loadingMoreSessions = true;
+            updatePaginationFooter();
+            host.onLoadMoreSessions();
+        }
+    }
+
     public void setUser(Models.UserProfile user) {
         this.userProfile = user;
         if (user == null) {
@@ -813,22 +883,37 @@ public final class DrawerController {
     private void renderSessionList() {
         stopPulseAnimators();
         listColumn.removeAllViews();
+        paginationFooter = null;
 
-        String qLower = searchQuery.toLowerCase();
+        String qLower = searchQuery.toLowerCase(Locale.US);
+        boolean useRemoteSearch = !qLower.isEmpty()
+                && remoteSearchResults != null
+                && qLower.equals(remoteSearchQuery.toLowerCase(Locale.US));
+
         List<Models.SessionMeta> filtered = new ArrayList<Models.SessionMeta>();
-        for (int i = 0; i < allSessions.size(); i++) {
-            Models.SessionMeta s = allSessions.get(i);
-            if (s.archived) {
-                continue;
-            }
-            if (!qLower.isEmpty()) {
-                String t = s.title == null ? "" : s.title.toLowerCase();
-                String prev = s.lastMessagePreview == null ? "" : s.lastMessagePreview.toLowerCase();
-                if (!t.contains(qLower) && !prev.contains(qLower)) {
+        if (useRemoteSearch) {
+            for (int i = 0; i < remoteSearchResults.size(); i++) {
+                Models.SessionMeta s = remoteSearchResults.get(i);
+                if (s == null || s.archived) {
                     continue;
                 }
+                filtered.add(s);
             }
-            filtered.add(s);
+        } else {
+            for (int i = 0; i < allSessions.size(); i++) {
+                Models.SessionMeta s = allSessions.get(i);
+                if (s == null || s.archived) {
+                    continue;
+                }
+                if (!qLower.isEmpty()) {
+                    String t = s.title == null ? "" : s.title.toLowerCase(Locale.US);
+                    String prev = s.lastMessagePreview == null ? "" : s.lastMessagePreview.toLowerCase(Locale.US);
+                    if (!t.contains(qLower) && !prev.contains(qLower)) {
+                        continue;
+                    }
+                }
+                filtered.add(s);
+            }
         }
 
         if (filtered.isEmpty()) {
@@ -891,6 +976,80 @@ public final class DrawerController {
         if (!ungrouped.isEmpty()) {
             addGroupSection("__recent__", ctx.getString(R.string.drawer_ungrouped), ungrouped);
         }
+
+        if (qLower.isEmpty()) {
+            paginationFooter = new LinearLayout(ctx);
+            paginationFooter.setOrientation(LinearLayout.HORIZONTAL);
+            paginationFooter.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            fLp.topMargin = ThemePalette.dp(ctx, 8);
+            fLp.bottomMargin = ThemePalette.dp(ctx, 6);
+            listColumn.addView(paginationFooter, fLp);
+            updatePaginationFooter();
+        }
+    }
+
+    private void updatePaginationFooter() {
+        if (paginationFooter == null) {
+            return;
+        }
+        paginationFooter.removeAllViews();
+        if (!searchQuery.isEmpty() || (!hasMoreSessions && !loadingMoreSessions)) {
+            paginationFooter.setVisibility(View.GONE);
+            return;
+        }
+        paginationFooter.setVisibility(View.VISIBLE);
+        int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
+        float rMd = ThemePalette.dp(ctx, 8);
+
+        if (loadingMoreSessions) {
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER);
+            row.setPadding(ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 10),
+                    ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 10));
+
+            ProgressBar pb = new ProgressBar(ctx, null, android.R.attr.progressBarStyleSmall);
+            LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
+                    ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 14));
+            pbLp.rightMargin = ThemePalette.dp(ctx, 6);
+            row.addView(pb, pbLp);
+
+            TextView tv = new TextView(ctx);
+            tv.setText("正在加载更多历史对话…");
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            tv.setTextColor(palette.faint);
+            row.addView(tv);
+
+            paginationFooter.addView(row, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            return;
+        }
+
+        TextView loadBtn = new TextView(ctx);
+        loadBtn.setText("加载更多历史对话");
+        loadBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        loadBtn.setTextColor(palette.muted);
+        loadBtn.setGravity(Gravity.CENTER);
+        loadBtn.setMinimumHeight(ThemePalette.dp(ctx, 38));
+        loadBtn.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 8),
+                ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 8));
+        loadBtn.setBackground(ThemePalette.rippleRounded(
+                palette.surface, palette.border, stroke1, rMd, palette.active));
+        loadBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                if (!loadingMoreSessions && host != null) {
+                    loadingMoreSessions = true;
+                    updatePaginationFooter();
+                    host.onLoadMoreSessions();
+                }
+            }
+        });
+        paginationFooter.addView(loadBtn, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
     }
 
     private void addGroupSection(final String groupKey, String title, List<Models.SessionMeta> sessions) {

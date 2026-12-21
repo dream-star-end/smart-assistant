@@ -1,9 +1,10 @@
-import { webSocket } from '@kit.NetworkKit';
+import { connection, webSocket } from '@kit.NetworkKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { ClarvyApiClient } from './ClarvyApiClient';
 import {
   ChatMessage,
+  LiveUnitsResult,
   MediaAttachment,
   OptionGroup,
   OptionItem,
@@ -19,11 +20,15 @@ const TAG: string = 'ChatStreamController';
 const HEARTBEAT_INTERVAL_MS: number = 30000;
 const SILENT_TIMEOUT_MS: number = 60000;
 const EMIT_THROTTLE_MS: number = 50;
+const FG_PROBE_STALE_MS: number = 10000;
+const FG_PROBE_TIMEOUT_MS: number = 4000;
+const ACK_TIMEOUT_MS: number = 15000;
 
 export interface StreamListener {
   onConnectionStateChanged: (state: string, detail: string) => void;
   onTurnStatusChanged: (sessionId: string, status: string, detail: string) => void;
   onMessagesUpdated: (sessionId: string, messages: ChatMessage[], streaming: boolean) => void;
+  onMessageRevisionUpdated?: (sessionId: string, changedMsgId: string, messages: ChatMessage[], streaming: boolean) => void;
   onPermissionRequest: (sessionId: string, request: PermissionRequestItem) => void;
   onPermissionSettled: (sessionId: string, requestId: string, behavior: string) => void;
   onErrorNotice: (sessionId: string, title: string, message: string) => void;
@@ -62,6 +67,14 @@ interface MediaPayload {
   url: string;
   mimeType: string;
   filename: string;
+}
+
+interface OutboundMediaJson {
+  kind?: string;
+  url?: string;
+  mimeType?: string;
+  filename?: string;
+  size?: number;
 }
 
 interface MessageContentPayload {
@@ -140,6 +153,12 @@ interface OutboundBlockJson {
   agentId?: string;
   phase?: string;
   goal?: string;
+  url?: string;
+  mimeType?: string;
+  filename?: string;
+  size?: number;
+  mediaKind?: string;
+  media?: OutboundMediaJson[];
 }
 
 interface OutboundMetaJson {
@@ -244,6 +263,19 @@ function extractRetrySeconds(reason: string): number {
   return parsed;
 }
 
+function appendUniqueMedia(target: MediaAttachment[], item: MediaAttachment): boolean {
+  if (item.url.length === 0) {
+    return false;
+  }
+  for (let i: number = 0; i < target.length; i++) {
+    if (target[i].url === item.url) {
+      return false;
+    }
+  }
+  target.push(item);
+  return true;
+}
+
 export class ChatStreamController {
   private apiClient: ClarvyApiClient;
   private listener: StreamListener | null = null;
@@ -256,20 +288,27 @@ export class ChatStreamController {
   private reconnectAttempt: number = 0;
   private reconnectTimer: number = -1;
   private heartbeatTimer: number = -1;
+  private fgProbeTimer: number = -1;
   private pingCounter: number = 0;
   private lastPingId: number = 0;
   private lastPingSentAt: number = 0;
   private lastPongAt: number = 0;
   private msgCounter: number = 0;
 
+  private netCon: connection.NetConnection | null = null;
+  private netListenerRegistered: boolean = false;
+  private hadNetAvailable: boolean = false;
+
   private activeSessionId: string = '';
   private sessionMessages: Map<string, ChatMessage[]> = new Map<string, ChatMessage[]>();
   private streamingSessions: Map<string, boolean> = new Map<string, boolean>();
   private inFlightClientMsgIds: Map<string, string> = new Map<string, string>();
   private sessionLastFrameSeq: Map<string, number> = new Map<string, number>();
+  private sessionFrameClientMsgId: Map<string, string> = new Map<string, string>();
   private rawAssistantTextMap: Map<string, string> = new Map<string, string>();
   private thinkingStartMap: Map<string, number> = new Map<string, number>();
   private toolStartMap: Map<string, number> = new Map<string, number>();
+  private ackTimers: Map<string, number> = new Map<string, number>();
   private pendingQueue: string[] = [];
   private emitTimerId: number = -1;
   private dirtySessions: Map<string, boolean> = new Map<string, boolean>();
@@ -304,9 +343,151 @@ export class ChatStreamController {
     }
   }
 
+  private registerNetMonitor(): void {
+    if (this.netListenerRegistered) {
+      return;
+    }
+    try {
+      const netCon: connection.NetConnection = connection.createNetConnection();
+      this.netCon = netCon;
+      this.netListenerRegistered = true;
+      netCon.on('netAvailable', (_data: connection.NetHandle): void => {
+        this.handleNetAvailable();
+      });
+      netCon.on('netLost', (_data: connection.NetHandle): void => {
+        this.hadNetAvailable = true;
+      });
+      netCon.on('netUnavailable', (): void => {
+        this.hadNetAvailable = true;
+      });
+      netCon.register((err: BusinessError): void => {
+        if (err && err.code !== 0) {
+          hilog.warn(DOMAIN, TAG, 'netCon.register error: %{public}s', err.message);
+        }
+      });
+    } catch (err) {
+      const e: BusinessError = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'registerNetMonitor fallback: %{public}s', e.message);
+      this.netCon = null;
+      this.netListenerRegistered = false;
+    }
+  }
+
+  private unregisterNetMonitor(): void {
+    if (this.netCon === null) {
+      this.netListenerRegistered = false;
+      this.hadNetAvailable = false;
+      return;
+    }
+    const old: connection.NetConnection = this.netCon;
+    this.netCon = null;
+    this.netListenerRegistered = false;
+    this.hadNetAvailable = false;
+    try {
+      old.unregister((_err: BusinessError): void => {});
+    } catch (err) {
+      const e: BusinessError = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'unregisterNetMonitor failed: %{public}s', e.message);
+    }
+  }
+
+  private handleNetAvailable(): void {
+    if (this.manualDisconnect || this.apiClient.getStore().getAccessToken().length === 0) {
+      return;
+    }
+    if (!this.hadNetAvailable) {
+      this.hadNetAvailable = true;
+      if (this.state !== 'READY' && this.state !== 'CONNECTING' && this.state !== 'COLD_START') {
+        this.reconnectAttempt = 0;
+        this.clearReconnectTimer();
+        this.destroySocketQuietly();
+        this.connect();
+      }
+      return;
+    }
+    if (this.state !== 'READY' || this.ws === null) {
+      hilog.info(DOMAIN, TAG, 'Network available, immediate reconnect');
+      this.reconnectAttempt = 0;
+      this.clearReconnectTimer();
+      this.clearFgProbeTimer();
+      this.destroySocketQuietly();
+      this.connect();
+      return;
+    }
+    this.sendProbePingWithTimeout();
+  }
+
+  private clearFgProbeTimer(): void {
+    if (this.fgProbeTimer !== -1) {
+      clearTimeout(this.fgProbeTimer);
+      this.fgProbeTimer = -1;
+    }
+  }
+
+  private sendProbePingWithTimeout(): void {
+    this.clearFgProbeTimer();
+    if (this.ws === null) {
+      this.reconnectAttempt = 0;
+      this.clearReconnectTimer();
+      this.connect();
+      return;
+    }
+    const now: number = Date.now();
+    this.pingCounter++;
+    this.lastPingId = this.pingCounter;
+    this.lastPingSentAt = now;
+    const pingFrame: PingPayload = { type: 'ping', id: this.lastPingId };
+    const sent: boolean = this.sendRaw(JSON.stringify(pingFrame));
+    if (!sent) {
+      this.stopHeartbeat();
+      this.destroySocketQuietly();
+      if (!this.manualDisconnect) {
+        this.reconnectAttempt = 0;
+        this.setState('RECONNECTING', '恢复连接中...');
+        this.connect();
+      }
+      return;
+    }
+    this.fgProbeTimer = setTimeout((): void => {
+      this.fgProbeTimer = -1;
+      if (this.manualDisconnect) {
+        return;
+      }
+      hilog.warn(DOMAIN, TAG, 'WS probe timeout after %{public}d ms, forcing reconnect', FG_PROBE_TIMEOUT_MS);
+      this.stopHeartbeat();
+      this.destroySocketQuietly();
+      this.reconnectAttempt = 0;
+      this.setState('RECONNECTING', '恢复连接中...');
+      this.connect();
+    }, FG_PROBE_TIMEOUT_MS);
+  }
+
+  onAppForeground(): void {
+    if (this.manualDisconnect) {
+      return;
+    }
+    const token: string = this.apiClient.getStore().getAccessToken();
+    if (token.length === 0) {
+      return;
+    }
+    if (this.state !== 'READY' || this.ws === null) {
+      this.reconnectAttempt = 0;
+      this.clearReconnectTimer();
+      this.clearFgProbeTimer();
+      this.destroySocketQuietly();
+      this.connect();
+      return;
+    }
+    const now: number = Date.now();
+    if (this.lastPongAt === 0 || now - this.lastPongAt > FG_PROBE_STALE_MS) {
+      this.sendProbePingWithTimeout();
+    }
+  }
+
   connect(): void {
     this.manualDisconnect = false;
     this.clearReconnectTimer();
+    this.registerNetMonitor();
 
     const token: string = this.apiClient.getStore().getAccessToken();
     if (token.length === 0) {
@@ -334,6 +515,7 @@ export class ChatStreamController {
       }
       this.reconnectAttempt = 0;
       this.lastPongAt = Date.now();
+      this.clearFgProbeTimer();
       this.startHeartbeat();
       this.sendHello();
     });
@@ -347,6 +529,7 @@ export class ChatStreamController {
         return;
       }
       this.lastPongAt = Date.now();
+      this.clearFgProbeTimer();
       if (typeof value === 'string') {
         this.handleRawFrame(value);
       }
@@ -357,6 +540,7 @@ export class ChatStreamController {
         return;
       }
       this.stopHeartbeat();
+      this.clearFgProbeTimer();
       this.ws = null;
       const code: number = value !== undefined && value !== null ? value.code : 1006;
       const reason: string = value !== undefined && value !== null ? safeStr(value.reason) : '';
@@ -374,6 +558,7 @@ export class ChatStreamController {
       hilog.warn(DOMAIN, TAG, 'WS error: %{public}s', msg);
       if (!this.manualDisconnect && this.state === 'CONNECTING') {
         this.stopHeartbeat();
+        this.clearFgProbeTimer();
         this.destroySocketQuietly();
         this.setState('RECONNECTING', '网络短暂波动，正在重连...');
         this.scheduleBackoffReconnect(1500, 30000);
@@ -395,6 +580,7 @@ export class ChatStreamController {
         if (err && err.code !== 0) {
           hilog.warn(DOMAIN, TAG, 'WS connect failed: %{public}s', err.message);
           this.stopHeartbeat();
+          this.clearFgProbeTimer();
           this.destroySocketQuietly();
           if (!this.manualDisconnect) {
             this.setState('RECONNECTING', '网络短暂波动，正在重连...');
@@ -416,7 +602,10 @@ export class ChatStreamController {
   disconnect(): void {
     this.manualDisconnect = true;
     this.clearReconnectTimer();
+    this.clearFgProbeTimer();
+    this.clearAllAckTimers();
     this.clearEmitTimer();
+    this.unregisterNetMonitor();
     this.dirtySessions.clear();
     this.dirtyMessageIds.clear();
     this.stopHeartbeat();
@@ -426,6 +615,7 @@ export class ChatStreamController {
   }
 
   private destroySocketQuietly(): void {
+    this.clearFgProbeTimer();
     if (this.ws === null) {
       return;
     }
@@ -679,6 +869,76 @@ export class ChatStreamController {
     }
   }
 
+  getSessionMessagesSnapshot(sessionId: string): ChatMessage[] {
+    if (sessionId.length === 0) {
+      return [];
+    }
+    const existing: ChatMessage[] | undefined = this.sessionMessages.get(sessionId);
+    if (existing === undefined) {
+      return [];
+    }
+    const out: ChatMessage[] = [];
+    for (let i: number = 0; i < existing.length; i++) {
+      out.push(existing[i].clone());
+    }
+    return out;
+  }
+
+  hydrateLiveUnits(sessionId: string, live: LiveUnitsResult): void {
+    if (sessionId.length === 0) {
+      return;
+    }
+    if (live.resumeFrameSeq > 0) {
+      this.sessionLastFrameSeq.set(sessionId, live.resumeFrameSeq);
+    }
+    this.streamingSessions.set(sessionId, live.openDispatch);
+
+    const list: ChatMessage[] = this.getSessionList(sessionId);
+    for (let i: number = 0; i < live.messages.length; i++) {
+      const incoming: ChatMessage = live.messages[i].clone();
+      incoming.streaming = live.openDispatch;
+      if (incoming.localKey.length === 0) {
+        incoming.localKey = incoming.id;
+      }
+
+      let replacedIdx: number = -1;
+      for (let j: number = list.length - 1; j >= 0; j--) {
+        if (list[j].id === incoming.id) {
+          replacedIdx = j;
+          break;
+        }
+      }
+      if (replacedIdx < 0 && incoming.role === 'assistant' && list.length > 0) {
+        const tail: ChatMessage = list[list.length - 1];
+        if (tail.role === 'assistant' && tail.streaming) {
+          replacedIdx = list.length - 1;
+        }
+      }
+
+      if (replacedIdx >= 0) {
+        incoming.revision = list[replacedIdx].revision + 1;
+        list[replacedIdx] = incoming;
+      } else {
+        incoming.revision = (incoming.revision > 0 ? incoming.revision : 0) + 1;
+        list.push(incoming);
+      }
+
+      if (incoming.role === 'assistant') {
+        this.rawAssistantTextMap.set(incoming.id, incoming.text);
+      }
+    }
+
+    this.emitImmediately(sessionId, '');
+
+    if (live.openDispatch) {
+      if (this.state === 'READY' && this.ws !== null) {
+        this.sendHello();
+      } else if (this.state === 'DISCONNECTED' && !this.manualDisconnect) {
+        this.connect();
+      }
+    }
+  }
+
   isStreaming(sessionId: string): boolean {
     return this.streamingSessions.get(sessionId) === true;
   }
@@ -699,6 +959,58 @@ export class ChatStreamController {
     }
   }
 
+  private startAckTimer(sessionId: string, clientMessageId: string): void {
+    if (clientMessageId.length === 0) {
+      return;
+    }
+    this.clearAckTimer(clientMessageId);
+    const timerId: number = setTimeout((): void => {
+      this.ackTimers.delete(clientMessageId);
+      const list: ChatMessage[] = this.getSessionList(sessionId);
+      let timedOutMsgId: string = '';
+      for (let i: number = list.length - 1; i >= 0; i--) {
+        if (list[i].role === 'user' && list[i].clientMessageId === clientMessageId) {
+          if (list[i].status === 'sending') {
+            list[i].status = 'error';
+            list[i].revision += 1;
+            timedOutMsgId = list[i].id;
+          }
+          break;
+        }
+      }
+      if (timedOutMsgId.length > 0) {
+        if (this.inFlightClientMsgIds.get(sessionId) === clientMessageId) {
+          this.streamingSessions.set(sessionId, false);
+          this.inFlightClientMsgIds.delete(sessionId);
+        }
+        this.apiClient.getStore().scheduleSaveMessages(sessionId, list);
+        this.emitImmediately(sessionId, timedOutMsgId);
+        if (this.listener !== null) {
+          this.listener.onErrorNotice(sessionId, '发送超时', '消息暂未送达，可点击重试');
+        }
+      }
+    }, ACK_TIMEOUT_MS);
+    this.ackTimers.set(clientMessageId, timerId);
+  }
+
+  private clearAckTimer(clientMessageId: string): void {
+    if (clientMessageId.length === 0) {
+      return;
+    }
+    const timerId: number | undefined = this.ackTimers.get(clientMessageId);
+    if (timerId !== undefined) {
+      clearTimeout(timerId);
+      this.ackTimers.delete(clientMessageId);
+    }
+  }
+
+  private clearAllAckTimers(): void {
+    this.ackTimers.forEach((timerId: number, _key: string) => {
+      clearTimeout(timerId);
+    });
+    this.ackTimers.clear();
+  }
+
   private applyPendingParseAndReplace(sessionId: string, changedMsgId: string): void {
     if (changedMsgId.length === 0) {
       return;
@@ -712,11 +1024,16 @@ export class ChatStreamController {
           const raw: string | undefined = this.rawAssistantTextMap.get(changedMsgId);
           if (raw !== undefined) {
             const parsed: ParsedAssistant = parseAssistantMarkdown(raw);
-            target.text = parsed.cleanedMarkdown.length > 0 ? parsed.cleanedMarkdown : raw;
+            const hasStructuredExtract: boolean =
+              parsed.cleanedMarkdown.length > 0 ||
+              parsed.optionGroups.length > 0 ||
+              parsed.nextSuggestion.length > 0;
+            target.text = hasStructuredExtract ? parsed.cleanedMarkdown : raw;
             target.optionGroups = parsed.optionGroups;
             target.nextSuggestion = parsed.nextSuggestion;
           }
         }
+        target.revision += 1;
         list[i] = target.clone();
         break;
       }
@@ -730,14 +1047,24 @@ export class ChatStreamController {
     if (this.listener !== null) {
       const streaming: boolean = this.streamingSessions.get(sessionId) === true;
       const list: ChatMessage[] = this.getSessionList(sessionId);
-      this.listener.onMessagesUpdated(sessionId, list.slice(), streaming);
+      const snapshot: ChatMessage[] = list.slice();
+      this.listener.onMessagesUpdated(sessionId, snapshot, streaming);
+      if (this.listener.onMessageRevisionUpdated !== undefined) {
+        this.listener.onMessageRevisionUpdated(sessionId, changedMsgId, snapshot, streaming);
+      }
     }
   }
 
   private scheduleThrottledEmit(sessionId: string, changedMsgId: string): void {
+    const alreadyDirty: boolean = this.dirtySessions.get(sessionId) === true;
     this.dirtySessions.set(sessionId, true);
-    if (changedMsgId.length > 0) {
+    if (!alreadyDirty) {
       this.dirtyMessageIds.set(sessionId, changedMsgId);
+    } else {
+      const prevId: string | undefined = this.dirtyMessageIds.get(sessionId);
+      if (prevId !== undefined && prevId !== changedMsgId) {
+        this.dirtyMessageIds.set(sessionId, '');
+      }
     }
     if (this.emitTimerId === -1) {
       this.emitTimerId = setTimeout((): void => {
@@ -771,10 +1098,12 @@ export class ChatStreamController {
     if (this.dirtySessions.size > 0) {
       this.flushDirtySessions();
     }
+    let effectiveChangedId: string = changedMsgId;
     if (prevDirtyId !== undefined && prevDirtyId.length > 0 && prevDirtyId !== changedMsgId) {
       this.applyPendingParseAndReplace(sessionId, prevDirtyId);
+      effectiveChangedId = '';
     }
-    this.emitSessionNow(sessionId, changedMsgId);
+    this.emitSessionNow(sessionId, effectiveChangedId);
   }
 
   sendMessage(
@@ -793,6 +1122,8 @@ export class ChatStreamController {
     const userMsg: ChatMessage = new ChatMessage();
     userMsg.id = clientMessageId;
     userMsg.clientMessageId = clientMessageId;
+    userMsg.localKey = clientMessageId;
+    userMsg.revision = 1;
     userMsg.role = 'user';
     userMsg.text = text;
     userMsg.status = 'sending';
@@ -805,8 +1136,11 @@ export class ChatStreamController {
     list.push(userMsg);
     this.streamingSessions.set(sessionId, true);
     this.inFlightClientMsgIds.set(sessionId, clientMessageId);
+    this.sessionLastFrameSeq.delete(sessionId);
+    this.sessionFrameClientMsgId.set(sessionId, clientMessageId);
     this.apiClient.getStore().scheduleSaveMessages(sessionId, list);
     this.emitImmediately(sessionId, '');
+    this.startAckTimer(sessionId, clientMessageId);
 
     const peer: WsPeerRef = { id: sessionId, kind: 'dm' };
     const content: MessageContentPayload = { text: text };
@@ -843,6 +1177,36 @@ export class ChatStreamController {
 
     this.sendOrQueue(JSON.stringify(payload));
     return clientMessageId;
+  }
+
+  retryUserMessage(sessionId: string, failedMsg: ChatMessage, modelId: string, effortLevel: string): string {
+    if (sessionId.length > 0) {
+      const oldCmId: string = failedMsg.clientMessageId;
+      if (oldCmId.length > 0) {
+        this.clearAckTimer(oldCmId);
+      }
+      const list: ChatMessage[] = this.getSessionList(sessionId);
+      const filtered: ChatMessage[] = [];
+      for (let i: number = 0; i < list.length; i++) {
+        const cur: ChatMessage = list[i];
+        const isSameUser: boolean = cur.role === 'user' && (
+          (failedMsg.id.length > 0 && cur.id === failedMsg.id) ||
+          (oldCmId.length > 0 && cur.clientMessageId === oldCmId) ||
+          (failedMsg.localKey.length > 0 && cur.localKey === failedMsg.localKey)
+        );
+        const isPairedFailedAssistant: boolean =
+          oldCmId.length > 0 &&
+          cur.role === 'assistant' &&
+          cur.clientMessageId === oldCmId &&
+          cur.errorMessage.length > 0 &&
+          cur.text.length === 0;
+        if (!isSameUser && !isPairedFailedAssistant) {
+          filtered.push(cur);
+        }
+      }
+      this.sessionMessages.set(sessionId, filtered);
+    }
+    return this.sendMessage(sessionId, failedMsg.text, modelId, effortLevel, failedMsg.media);
   }
 
   stopGeneration(sessionId: string): void {
@@ -900,6 +1264,7 @@ export class ChatStreamController {
         answers.forEach((v: string, k: string) => {
           perm.selectedAnswers.set(k, v);
         });
+        list[i].revision += 1;
         changedPermMsgId = list[i].id;
         break;
       }
@@ -941,6 +1306,7 @@ export class ChatStreamController {
 
     if (type === 'pong') {
       this.lastPongAt = Date.now();
+      this.clearFgProbeTimer();
       if (frame.id !== undefined && frame.id === this.lastPingId && this.lastPingSentAt > 0) {
         const rtt: number = this.lastPongAt - this.lastPingSentAt;
         this.lastPingRttMs = rtt >= 0 ? rtt : 0;
@@ -1013,10 +1379,12 @@ export class ChatStreamController {
     if (sessionId.length === 0 || clientMessageId.length === 0) {
       return;
     }
+    this.clearAckTimer(clientMessageId);
     const list: ChatMessage[] = this.getSessionList(sessionId);
     for (let i: number = list.length - 1; i >= 0; i--) {
       if (list[i].role === 'user' && list[i].clientMessageId === clientMessageId) {
         list[i].status = 'sent';
+        list[i].revision += 1;
         this.emitImmediately(sessionId, list[i].id);
         break;
       }
@@ -1057,6 +1425,8 @@ export class ChatStreamController {
     const msg: ChatMessage = new ChatMessage();
     msg.id = 'ast_' + Date.now().toString(36) + '_' + (++this.msgCounter).toString();
     msg.clientMessageId = clientMessageId;
+    msg.localKey = msg.id;
+    msg.revision = 1;
     msg.role = 'assistant';
     msg.streaming = true;
     msg.ts = Date.now();
@@ -1088,6 +1458,10 @@ export class ChatStreamController {
 
     // Reconcile check: completed server-side with empty blocks
     if (isFinal && frame.meta !== undefined && frame.meta.reconcile === 'turn_completed' && blocks.length === 0) {
+      const oldCm: string | undefined = this.inFlightClientMsgIds.get(sessionId);
+      if (oldCm !== undefined) {
+        this.clearAckTimer(oldCm);
+      }
       this.dirtySessions.delete(sessionId);
       this.dirtyMessageIds.delete(sessionId);
       this.streamingSessions.set(sessionId, false);
@@ -1097,6 +1471,16 @@ export class ChatStreamController {
         this.listener.onNeedFullHistoryReload(sessionId);
       }
       return;
+    }
+
+    // Reset sessionLastFrameSeq when a new clientMessageId begins
+    const frameCmId: string = safeStr(frame.clientMessageId);
+    if (frameCmId.length > 0) {
+      const prevFrameCmId: string | undefined = this.sessionFrameClientMsgId.get(sessionId);
+      if (prevFrameCmId !== undefined && prevFrameCmId !== frameCmId) {
+        this.sessionLastFrameSeq.delete(sessionId);
+      }
+      this.sessionFrameClientMsgId.set(sessionId, frameCmId);
     }
 
     // frameSeq deduplication
@@ -1110,9 +1494,27 @@ export class ChatStreamController {
       }
     }
 
-    const cmId: string = safeStr(frame.clientMessageId).length > 0
-      ? safeStr(frame.clientMessageId)
+    const cmId: string = frameCmId.length > 0
+      ? frameCmId
       : (this.inFlightClientMsgIds.get(sessionId) !== undefined ? (this.inFlightClientMsgIds.get(sessionId) as string) : '');
+
+    // If outbound.message arrives for a sending user message, implicitly ack it
+    let userStatusChanged: boolean = false;
+    if (cmId.length > 0) {
+      this.clearAckTimer(cmId);
+      const curList: ChatMessage[] = this.getSessionList(sessionId);
+      for (let u: number = curList.length - 1; u >= 0; u--) {
+        if (curList[u].role === 'user' && curList[u].clientMessageId === cmId) {
+          if (curList[u].status === 'sending') {
+            curList[u].status = 'sent';
+            curList[u].revision += 1;
+            curList[u] = curList[u].clone();
+            userStatusChanged = true;
+          }
+          break;
+        }
+      }
+    }
 
     let assistantMsg: ChatMessage | null = null;
     let hasStructuralChange: boolean = false;
@@ -1154,6 +1556,41 @@ export class ChatStreamController {
             const nextRaw: string = (prevRaw !== undefined ? prevRaw : assistantMsg.text) + delta;
             this.rawAssistantTextMap.set(assistantMsg.id, nextRaw);
             this.pendingParseMsgIds.set(assistantMsg.id, true);
+          }
+        } else if (kind === 'media' || kind === 'image' || kind === 'file' || kind === 'audio' || kind === 'video') {
+          if (blk.media !== undefined && Array.isArray(blk.media)) {
+            for (let mIdx: number = 0; mIdx < blk.media.length; mIdx++) {
+              const rawMed: OutboundMediaJson = blk.media[mIdx];
+              const att: MediaAttachment = new MediaAttachment();
+              att.url = safeStr(rawMed.url);
+              att.mimeType = safeStr(rawMed.mimeType);
+              att.filename = safeStr(rawMed.filename);
+              att.size = rawMed.size !== undefined ? rawMed.size : 0;
+              const rawKind: string = safeStr(rawMed.kind);
+              att.kind = rawKind.length > 0
+                ? rawKind
+                : (att.mimeType.startsWith('image/') ? 'image' : 'file');
+              if (appendUniqueMedia(assistantMsg.media, att)) {
+                hasStructuralChange = true;
+              }
+            }
+          } else if (safeStr(blk.url).length > 0) {
+            const att: MediaAttachment = new MediaAttachment();
+            att.url = safeStr(blk.url);
+            att.mimeType = safeStr(blk.mimeType);
+            att.filename = safeStr(blk.filename);
+            att.size = blk.size !== undefined ? blk.size : 0;
+            const rawKind: string = safeStr(blk.mediaKind);
+            if (rawKind.length > 0) {
+              att.kind = rawKind;
+            } else if (kind === 'image' || kind === 'file' || kind === 'audio' || kind === 'video') {
+              att.kind = kind;
+            } else {
+              att.kind = att.mimeType.startsWith('image/') ? 'image' : 'file';
+            }
+            if (appendUniqueMedia(assistantMsg.media, att)) {
+              hasStructuralChange = true;
+            }
           }
         } else if (kind === 'tool_use') {
           const bId: string = safeStr(blk.blockId).length > 0 ? safeStr(blk.blockId) : ('tu_' + i.toString());
@@ -1234,6 +1671,7 @@ export class ChatStreamController {
           tool.running = phase !== 'completed' && phase !== 'failed' && phase !== 'done';
         }
       }
+      assistantMsg.revision += 1;
     }
 
     if (isFinal) {
@@ -1252,7 +1690,11 @@ export class ChatStreamController {
           const finalRaw: string | undefined = this.rawAssistantTextMap.get(m.id);
           if (finalRaw !== undefined && this.pendingParseMsgIds.get(m.id) === true) {
             const parsed: ParsedAssistant = parseAssistantMarkdown(finalRaw);
-            m.text = parsed.cleanedMarkdown.length > 0 ? parsed.cleanedMarkdown : finalRaw;
+            const hasStructuredExtract: boolean =
+              parsed.cleanedMarkdown.length > 0 ||
+              parsed.optionGroups.length > 0 ||
+              parsed.nextSuggestion.length > 0;
+            m.text = hasStructuredExtract ? parsed.cleanedMarkdown : finalRaw;
             m.optionGroups = parsed.optionGroups;
             m.nextSuggestion = parsed.nextSuggestion;
           }
@@ -1262,6 +1704,7 @@ export class ChatStreamController {
           for (let t: number = 0; t < m.tools.length; t++) {
             m.tools[t].running = false;
           }
+          m.revision += 1;
           list[i] = m.clone();
         }
       }
@@ -1274,11 +1717,16 @@ export class ChatStreamController {
     }
 
     if (!duplicateFrame && assistantMsg !== null) {
-      if (hasStructuralChange) {
+      if (userStatusChanged) {
+        this.applyPendingParseAndReplace(sessionId, assistantMsg.id);
+        this.emitImmediately(sessionId, '');
+      } else if (hasStructuralChange) {
         this.emitImmediately(sessionId, assistantMsg.id);
       } else {
         this.scheduleThrottledEmit(sessionId, assistantMsg.id);
       }
+    } else if (userStatusChanged) {
+      this.emitImmediately(sessionId, '');
     }
   }
 
@@ -1323,6 +1771,7 @@ export class ChatStreamController {
       const existingPerm: PermissionRequestItem | null = list[i].permission;
       if (existingPerm !== null && existingPerm.requestId === reqId) {
         list[i].permission = perm;
+        list[i].revision += 1;
         updatedMsgId = list[i].id;
         exists = true;
         break;
@@ -1331,6 +1780,8 @@ export class ChatStreamController {
     if (!exists) {
       const msg: ChatMessage = new ChatMessage();
       msg.id = 'perm_' + reqId;
+      msg.localKey = msg.id;
+      msg.revision = 1;
       msg.role = 'permission';
       msg.text = perm.inputPreview;
       msg.ts = Date.now();
@@ -1359,6 +1810,7 @@ export class ChatStreamController {
         perm.settled = true;
         perm.behavior = behavior;
         perm.settledReason = reason;
+        list[i].revision += 1;
         settledMsgId = list[i].id;
         break;
       }
@@ -1381,11 +1833,30 @@ export class ChatStreamController {
     const message: string = humanizeError(0, code, rawMessage);
 
     if (sessionId.length > 0) {
-      const cmId: string = safeStr(frame.clientMessageId);
+      const rawCmId: string = safeStr(frame.clientMessageId);
+      const inFlightCm: string | undefined = this.inFlightClientMsgIds.get(sessionId);
+      const cmId: string = rawCmId.length > 0 ? rawCmId : (inFlightCm !== undefined ? inFlightCm : '');
+
+      let userMarkedError: boolean = false;
+      if (cmId.length > 0) {
+        this.clearAckTimer(cmId);
+        const list: ChatMessage[] = this.getSessionList(sessionId);
+        for (let i: number = list.length - 1; i >= 0; i--) {
+          if (list[i].role === 'user' && list[i].clientMessageId === cmId) {
+            list[i].status = 'error';
+            list[i].revision += 1;
+            list[i] = list[i].clone();
+            userMarkedError = true;
+            break;
+          }
+        }
+      }
+
       const msg: ChatMessage = this.findOrCreateAssistantMessage(sessionId, cmId);
       msg.errorCode = code;
       msg.errorTitle = title;
       msg.errorMessage = message;
+      msg.revision += 1;
       // Legacy top-level 'error' frame does not have a trailing isFinal outbound.message
       if (safeStr(frame.type) === 'error') {
         msg.streaming = false;
@@ -1393,7 +1864,12 @@ export class ChatStreamController {
         this.inFlightClientMsgIds.delete(sessionId);
         this.apiClient.getStore().scheduleSaveMessages(sessionId, this.getSessionList(sessionId));
       }
-      this.emitImmediately(sessionId, msg.id);
+      if (userMarkedError) {
+        this.applyPendingParseAndReplace(sessionId, msg.id);
+        this.emitImmediately(sessionId, '');
+      } else {
+        this.emitImmediately(sessionId, msg.id);
+      }
     }
 
     if (this.listener !== null) {

@@ -11,6 +11,7 @@ import {
   ChatProject,
   CronJob,
   HealthResult,
+  LiveUnitsResult,
   MediaAttachment,
   ModelInfo,
   OptionGroup,
@@ -19,6 +20,7 @@ import {
   PermissionRequestItem,
   PublicConfig,
   SessionMeta,
+  SessionPage,
   ToolItem,
   UserProfile,
   WebSessionCookies
@@ -124,6 +126,8 @@ interface SessionListResponseJson {
   sessions?: SessionMetaJson[];
   results?: SessionMetaJson[];
   hits?: SessionMetaJson[];
+  nextCursor?: number | null;
+  hasMore?: boolean;
 }
 
 interface MediaRefJson {
@@ -197,15 +201,41 @@ interface LiveUnitJson {
   kind?: string;
   text?: string;
   toolName?: string;
+  summary?: string;
+  inputPreview?: string;
   output?: string;
   preview?: string;
   isError?: boolean;
   open?: boolean;
+  seqLast?: number;
+}
+
+interface LiveResumeJson {
+  sessionKey?: string;
+  frameSeq?: number;
+  recordId?: string;
+  streamKey?: string;
 }
 
 interface LiveUnitsResponseJson {
   units?: LiveUnitJson[];
   openDispatch?: boolean;
+  resume?: LiveResumeJson;
+  frameSeq?: number;
+}
+
+interface MediaSignPayload {
+  paths: string[];
+}
+
+interface MediaSignResponseJson {
+  urls?: Record<string, string>;
+  expMs?: number;
+}
+
+class SignedUrlCacheEntry {
+  url: string = '';
+  expiresAt: number = 0;
 }
 
 interface ChatProjectJson {
@@ -610,6 +640,35 @@ function extractSetCookies(headerObj: Object | undefined, cookiesField: string |
   return out;
 }
 
+function parseMediaRefs(mediaArr: MediaRefJson[] | undefined): MediaAttachment[] {
+  const out: MediaAttachment[] = [];
+  if (mediaArr === undefined || !Array.isArray(mediaArr)) {
+    return out;
+  }
+  for (let m: number = 0; m < mediaArr.length; m++) {
+    const mr: MediaRefJson = mediaArr[m];
+    const url: string = strVal(mr.url);
+    if (url.length === 0) {
+      continue;
+    }
+    const ma: MediaAttachment = new MediaAttachment();
+    ma.url = url;
+    ma.mimeType = strVal(mr.mimeType);
+    ma.filename = strVal(mr.filename);
+    ma.size = numVal(mr.size);
+    const rawKind: string = strVal(mr.kind);
+    if (rawKind.length > 0) {
+      ma.kind = rawKind;
+    } else if (ma.mimeType.startsWith('image/')) {
+      ma.kind = 'image';
+    } else {
+      ma.kind = 'file';
+    }
+    out.push(ma);
+  }
+  return out;
+}
+
 function parseHistoryMessages(rawList: RawHistoryMsgJson[]): ChatMessage[] {
   const result: ChatMessage[] = [];
   let pendingThinking: string = '';
@@ -669,23 +728,13 @@ function parseHistoryMessages(rawList: RawHistoryMsgJson[]): ChatMessage[] {
       const msg: ChatMessage = new ChatMessage();
       msg.id = id;
       msg.clientMessageId = strVal(raw._clientMessageId).length > 0 ? strVal(raw._clientMessageId) : strVal(raw.clientMessageId);
+      msg.localKey = msg.clientMessageId.length > 0 ? msg.clientMessageId : id;
       msg.role = 'user';
       msg.text = strVal(raw.text);
       msg.status = strVal(raw.status);
       msg.ts = ts;
       const mediaArr: MediaRefJson[] | undefined = raw._media !== undefined ? raw._media : raw.media;
-      if (mediaArr !== undefined && Array.isArray(mediaArr)) {
-        for (let m: number = 0; m < mediaArr.length; m++) {
-          const mr: MediaRefJson = mediaArr[m];
-          const ma: MediaAttachment = new MediaAttachment();
-          ma.kind = strVal(mr.kind);
-          ma.url = strVal(mr.url);
-          ma.mimeType = strVal(mr.mimeType);
-          ma.filename = strVal(mr.filename);
-          ma.size = numVal(mr.size);
-          msg.media.push(ma);
-        }
-      }
+      msg.media = parseMediaRefs(mediaArr);
       result.push(msg);
       continue;
     }
@@ -732,6 +781,7 @@ function parseHistoryMessages(rawList: RawHistoryMsgJson[]): ChatMessage[] {
       const msg: ChatMessage = new ChatMessage();
       msg.id = id;
       msg.clientMessageId = strVal(raw._clientMessageId).length > 0 ? strVal(raw._clientMessageId) : strVal(raw.clientMessageId);
+      msg.localKey = msg.clientMessageId.length > 0 ? msg.clientMessageId : id;
       msg.role = 'assistant';
       msg.ts = ts;
       msg.thinkingText = pendingThinking;
@@ -741,9 +791,16 @@ function parseHistoryMessages(rawList: RawHistoryMsgJson[]): ChatMessage[] {
 
       const rawText: string = strVal(raw.text);
       const parsed: ParsedAssistant = parseAssistantMarkdown(rawText);
-      msg.text = parsed.cleanedMarkdown.length > 0 ? parsed.cleanedMarkdown : rawText;
+      const hasStructuredExtract: boolean =
+        parsed.cleanedMarkdown.length > 0 ||
+        parsed.optionGroups.length > 0 ||
+        parsed.nextSuggestion.length > 0;
+      msg.text = hasStructuredExtract ? parsed.cleanedMarkdown : rawText;
       msg.optionGroups = parsed.optionGroups;
       msg.nextSuggestion = parsed.nextSuggestion;
+
+      const assistMediaArr: MediaRefJson[] | undefined = raw._media !== undefined ? raw._media : raw.media;
+      msg.media = parseMediaRefs(assistMediaArr);
 
       if (raw._userError !== undefined) {
         msg.errorCode = strVal(raw._userError.code);
@@ -787,6 +844,7 @@ export class ClarvyApiClient {
   private store: ClarvyStore;
   private authExpiredHandler: ((reason: string) => void) | null = null;
   private refreshPromise: Promise<boolean> | null = null;
+  private signedUrlCache: Map<string, SignedUrlCacheEntry> = new Map<string, SignedUrlCacheEntry>();
 
   constructor(store: ClarvyStore) {
     this.store = store;
@@ -1157,6 +1215,7 @@ export class ClarvyApiClient {
       10000
     );
     await this.store.clearAuth();
+    this.signedUrlCache.clear();
     const res: ApiResult<boolean> = new ApiResult<boolean>();
     res.ok = true;
     res.statusCode = raw.statusCode;
@@ -1202,15 +1261,19 @@ export class ClarvyApiClient {
     return res;
   }
 
-  async listSessions(limit: number): Promise<ApiResult<SessionMeta[]>> {
+  async listSessionsPage(limit: number, beforeCursor: number): Promise<ApiResult<SessionPage>> {
     const safeLimit: number = limit > 0 ? limit : 50;
+    let path: string = '/api/sessions/list?limit=' + safeLimit.toString();
+    if (beforeCursor > 0) {
+      path = path + '&before=' + beforeCursor.toString();
+    }
     const raw: RawHttpResult = await this.requestAuthenticated(
-      '/api/sessions/list?limit=' + safeLimit.toString(),
+      path,
       http.RequestMethod.GET,
       null
     );
     if (raw.statusCode < 200 || raw.statusCode >= 300) {
-      return this.failResult<SessionMeta[]>(raw, '获取会话列表失败');
+      return this.failResult<SessionPage>(raw, '获取会话列表失败');
     }
     try {
       const json: SessionListResponseJson = JSON.parse(raw.body) as SessionListResponseJson;
@@ -1220,15 +1283,33 @@ export class ClarvyApiClient {
           list.push(mapSessionJson(json.sessions[i]));
         }
       }
-      await this.store.saveCachedSessions(list);
-      const res: ApiResult<SessionMeta[]> = new ApiResult<SessionMeta[]>();
+      if (beforeCursor <= 0) {
+        await this.store.saveCachedSessions(list);
+      }
+      const nextCursor: number = numVal(json.nextCursor);
+      const page: SessionPage = new SessionPage();
+      page.sessions = list;
+      page.nextCursor = nextCursor;
+      page.hasMore = json.hasMore === true || nextCursor > 0;
+      const res: ApiResult<SessionPage> = new ApiResult<SessionPage>();
       res.ok = true;
       res.statusCode = raw.statusCode;
-      res.data = list;
+      res.data = page;
       return res;
     } catch (err) {
-      return this.failResult<SessionMeta[]>(raw, '解析会话列表失败');
+      return this.failResult<SessionPage>(raw, '解析会话列表失败');
     }
+  }
+
+  async listSessions(limit: number): Promise<ApiResult<SessionMeta[]>> {
+    const pageRes: ApiResult<SessionPage> = await this.listSessionsPage(limit, 0);
+    const res: ApiResult<SessionMeta[]> = new ApiResult<SessionMeta[]>();
+    res.ok = pageRes.ok;
+    res.statusCode = pageRes.statusCode;
+    res.errorCode = pageRes.errorCode;
+    res.errorMessage = pageRes.errorMessage;
+    res.data = pageRes.data !== null ? pageRes.data.sessions : null;
+    return res;
   }
 
   async searchSessions(query: string): Promise<ApiResult<SessionMeta[]>> {
@@ -1287,26 +1368,39 @@ export class ClarvyApiClient {
     }
   }
 
-  async fetchLiveUnits(sessionId: string): Promise<ApiResult<ChatMessage[]>> {
+  async fetchLiveUnitsDetail(sessionId: string): Promise<ApiResult<LiveUnitsResult>> {
     const raw: RawHttpResult = await this.requestAuthenticated(
       '/api/sessions/' + encodeURIComponent(sessionId) + '/live-frames?view=units&n=20',
       http.RequestMethod.GET,
       null
     );
     if (raw.statusCode < 200 || raw.statusCode >= 300) {
-      return this.failResult<ChatMessage[]>(raw, '获取实时单元失败');
+      return this.failResult<LiveUnitsResult>(raw, '获取实时单元失败');
     }
     try {
       const json: LiveUnitsResponseJson = JSON.parse(raw.body) as LiveUnitsResponseJson;
-      const list: ChatMessage[] = [];
+      const detail: LiveUnitsResult = new LiveUnitsResult();
+      detail.openDispatch = json.openDispatch === true;
+      let resumeSeq: number = 0;
+      if (json.resume !== undefined && json.resume.frameSeq !== undefined) {
+        resumeSeq = numVal(json.resume.frameSeq);
+      } else if (json.frameSeq !== undefined) {
+        resumeSeq = numVal(json.frameSeq);
+      }
+      let maxUnitSeq: number = 0;
       if (json.units !== undefined && Array.isArray(json.units) && json.units.length > 0) {
         const msg: ChatMessage = new ChatMessage();
         msg.id = 'live_' + sessionId;
+        msg.localKey = msg.id;
         msg.role = 'assistant';
-        msg.streaming = json.openDispatch === true;
+        msg.streaming = detail.openDispatch;
         msg.ts = Date.now();
         for (let i: number = 0; i < json.units.length; i++) {
           const u: LiveUnitJson = json.units[i];
+          const unitSeq: number = numVal(u.seqLast);
+          if (unitSeq > maxUnitSeq) {
+            maxUnitSeq = unitSeq;
+          }
           const kind: string = strVal(u.kind);
           if (kind === 'thinking') {
             const t: string = strVal(u.text);
@@ -1315,7 +1409,8 @@ export class ClarvyApiClient {
             const tool: ToolItem = new ToolItem();
             tool.blockId = strVal(u.id).length > 0 ? strVal(u.id) : ('lu_' + i.toString());
             tool.toolName = strVal(u.toolName);
-            tool.summary = tool.toolName;
+            tool.summary = strVal(u.summary).length > 0 ? strVal(u.summary) : tool.toolName;
+            tool.inputPreview = strVal(u.inputPreview);
             tool.output = strVal(u.output);
             tool.preview = strVal(u.preview);
             tool.isError = u.isError === true;
@@ -1327,20 +1422,130 @@ export class ClarvyApiClient {
           }
         }
         const parsed: ParsedAssistant = parseAssistantMarkdown(msg.text);
-        if (parsed.cleanedMarkdown.length > 0) {
+        if (parsed.cleanedMarkdown.length > 0 || parsed.optionGroups.length > 0 || parsed.nextSuggestion.length > 0) {
           msg.text = parsed.cleanedMarkdown;
         }
         msg.optionGroups = parsed.optionGroups;
         msg.nextSuggestion = parsed.nextSuggestion;
-        list.push(msg);
+        detail.messages.push(msg);
       }
-      const res: ApiResult<ChatMessage[]> = new ApiResult<ChatMessage[]>();
+      detail.resumeFrameSeq = resumeSeq > 0 ? resumeSeq : maxUnitSeq;
+      const res: ApiResult<LiveUnitsResult> = new ApiResult<LiveUnitsResult>();
       res.ok = true;
       res.statusCode = raw.statusCode;
-      res.data = list;
+      res.data = detail;
       return res;
     } catch (err) {
-      return this.failResult<ChatMessage[]>(raw, '解析实时单元失败');
+      return this.failResult<LiveUnitsResult>(raw, '解析实时单元失败');
+    }
+  }
+
+  async fetchLiveUnits(sessionId: string): Promise<ApiResult<ChatMessage[]>> {
+    const detailRes: ApiResult<LiveUnitsResult> = await this.fetchLiveUnitsDetail(sessionId);
+    const res: ApiResult<ChatMessage[]> = new ApiResult<ChatMessage[]>();
+    res.ok = detailRes.ok;
+    res.statusCode = detailRes.statusCode;
+    res.errorCode = detailRes.errorCode;
+    res.errorMessage = detailRes.errorMessage;
+    res.data = detailRes.data !== null ? detailRes.data.messages : null;
+    return res;
+  }
+
+  async signMediaUrl(path: string): Promise<ApiResult<string>> {
+    const trimmed: string = path.trim();
+    if (trimmed.length === 0) {
+      const emptyRes: ApiResult<string> = new ApiResult<string>();
+      emptyRes.ok = false;
+      emptyRes.errorCode = 'INVALID_PATH';
+      emptyRes.errorMessage = '媒体路径为空';
+      return emptyRes;
+    }
+
+    const base: string = this.getBaseUrl();
+    if (trimmed.startsWith('/api/media-signed')) {
+      const directRes: ApiResult<string> = new ApiResult<string>();
+      directRes.ok = true;
+      directRes.statusCode = 200;
+      directRes.data = base + trimmed;
+      return directRes;
+    }
+    if (trimmed.startsWith(base + '/api/media-signed')) {
+      const directRes: ApiResult<string> = new ApiResult<string>();
+      directRes.ok = true;
+      directRes.statusCode = 200;
+      directRes.data = trimmed;
+      return directRes;
+    }
+
+    let signPath: string = trimmed;
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      if (trimmed.startsWith(base + '/')) {
+        signPath = trimmed.substring(base.length);
+      } else {
+        const extRes: ApiResult<string> = new ApiResult<string>();
+        extRes.ok = true;
+        extRes.statusCode = 200;
+        extRes.data = trimmed;
+        return extRes;
+      }
+    }
+
+    const now: number = Date.now();
+    const cacheKey: string = base + '|' + signPath;
+    const cached: SignedUrlCacheEntry | undefined = this.signedUrlCache.get(cacheKey);
+    if (cached !== undefined && cached.expiresAt > now + 15000 && cached.url.length > 0) {
+      const hitRes: ApiResult<string> = new ApiResult<string>();
+      hitRes.ok = true;
+      hitRes.statusCode = 200;
+      hitRes.data = cached.url;
+      return hitRes;
+    }
+
+    const payload: MediaSignPayload = { paths: [signPath] };
+    const raw: RawHttpResult = await this.requestAuthenticated(
+      '/api/media-sign',
+      http.RequestMethod.POST,
+      JSON.stringify(payload),
+      15000
+    );
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<string>(raw, '获取媒体签名地址失败');
+    }
+
+    try {
+      const json: MediaSignResponseJson = JSON.parse(raw.body) as MediaSignResponseJson;
+      let signedRel: string = '';
+      if (json.urls !== undefined) {
+        const mapped: string | undefined = json.urls[signPath];
+        if (mapped !== undefined && mapped.trim().length > 0) {
+          signedRel = mapped.trim();
+        }
+      }
+      if (signedRel.length === 0) {
+        return this.failResult<string>(raw, '媒体签名结果为空');
+      }
+      let fullUrl: string = signedRel;
+      if (!signedRel.startsWith('http://') && !signedRel.startsWith('https://')) {
+        fullUrl = base + (signedRel.startsWith('/') ? signedRel : ('/' + signedRel));
+      }
+
+      if (this.signedUrlCache.size > 200) {
+        this.signedUrlCache.clear();
+      }
+      const entry: SignedUrlCacheEntry = new SignedUrlCacheEntry();
+      entry.url = fullUrl;
+      const respExpMs: number = numVal(json.expMs);
+      const maxLocalTtl: number = now + 240000;
+      entry.expiresAt = (respExpMs > now) ? (respExpMs < maxLocalTtl ? respExpMs : maxLocalTtl) : (now + 180000);
+      this.signedUrlCache.set(cacheKey, entry);
+
+      const res: ApiResult<string> = new ApiResult<string>();
+      res.ok = true;
+      res.statusCode = raw.statusCode;
+      res.data = fullUrl;
+      return res;
+    } catch (err) {
+      return this.failResult<string>(raw, '解析媒体签名响应失败');
     }
   }
 
