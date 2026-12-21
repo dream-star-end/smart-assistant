@@ -25,6 +25,7 @@ NAME = "ClarvyPrivate"
 ABILITY = "EntryAbility"
 BIN = "/clt/emulator/Emulator"
 HAP = Path("/app/clarvy.hap")
+PROJECT_DIGEST = None
 SDK = "/dev/shm/slot/SDK"
 HVD = "/work/hvd"
 PORT = "14433"
@@ -106,8 +107,28 @@ def wait_boot(proc):
     raise TimeoutError
 
 
+def project(digest, source):
+    # Called only by the separate project entrypoint in a fresh tmpfs.
+    global APP, ABILITY, HAP, PROJECT_DIGEST
+    from project_hap import inspect_hap
+    from project_input import receive as receive_project
+    require(os.geteuid() != 0 and re.fullmatch("[0-9a-f]{64}", digest) and PROJECT_DIGEST is None)
+    home = Path("/work/preview")
+    home.mkdir(mode=0o700)
+    dest = home/"entry.hap"
+    claimed = receive_project(source, dest, digest)
+    bundle, ability = inspect_hap(dest.read_bytes())
+    require(claimed == bundle)
+    APP, ABILITY, HAP, PROJECT_DIGEST = bundle, ability, dest, digest
+
+
 def approved():
-    digest = Path("/app/approved.sha256").read_text().strip()
+    if PROJECT_DIGEST is not None:
+        digest = PROJECT_DIGEST
+        require(HAP == Path("/work/preview/entry.hap") and HAP.stat().st_nlink == 1
+                and HAP.stat().st_uid == os.getuid() and not HAP.parent.stat().st_mode & 0o077)
+    else:
+        digest = Path("/app/approved.sha256").read_text().strip()
     require(re.fullmatch("[0-9a-f]{64}", digest) and HAP.resolve() == HAP and
             HAP.is_file() and not os.access(HAP, os.W_OK) and not os.access("/app", os.W_OK))
     with HAP.open("rb") as f:

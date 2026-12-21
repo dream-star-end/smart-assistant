@@ -494,7 +494,7 @@ export async function prepareSubmitRunnerPayload(args: {
       catch { /* A repo transition must not redirect discovery to the wrong workspace. */ }
     }
     userTextOrBlocks = await withBuildModeWorkflow(userTextOrBlocks, {
-      mode, local, workspaceCwd, owner: session.repoSessionId ?? session.peerId,
+      mode, local, workspaceCwd, owner: session.repoSessionId ?? session.peerId, userId: session.userId,
       readOnly: Boolean(opts?.readOnly || session._turnReadOnly),
     })
   }

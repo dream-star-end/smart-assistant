@@ -22,11 +22,13 @@ priority: 5
 
 ## 应用开发
 
-用户要求云端模拟器、设备池或批量云测时，读 `references/app-development.md` §08 和 `scripts/appkit/device_pool/README.md`。仅在自有受控节点按租约运行，不擅自安装、购买资源、公开调试服务或替用户操作设备。
+个人版应用开发模式中，新建、修改或预览 Android / 鸿蒙应用时，不等用户点名设备，主 Agent 按 `references/app-development.md` §01 主动查托管项目预览，构建本次工程并把成功回执送入右栏。缺本机 SDK 不代表平台无法构建。不得改用内置演示、网页或旧版本代交；每个新包由本人核对后确认安装，操作另行启用。
+
+用户要求自建设备池或批量云测时，读 `references/app-development.md` §08 和 `scripts/appkit/device_pool/README.md`。仅在自有受控节点按租约运行，不擅自安装、购买资源、公开调试服务或替用户操作设备。
 
 用户要求自动测试与错误修复、回归或传入「应用开发 · 测试修复」草稿时，按 `references/app-development.md` §07 执行。由本会话完成复现、生成候选、调用 checkloop 重建并全量回归，不仅给出建议或转交后台；未授权修复时只测试。
 
-收到「应用开发」或移动、桌面 App 的创建、接手、构建、验证需求时，先读本技能的 `references/app-development.md`。使用本技能随附 `scripts/appkit` 检查当前工作区并交付按目标拆分的实测记录。不要把网页预览当作真机证据。用户明确要求测试签名或实时预览时按手册 §05，在开发者独占节点用 sign 或 preview；不索要私钥、代签正式版本或自动选择设备。
+收到「应用开发」或移动、桌面 App 的创建、接手、构建、验证需求时，先读本技能的 `references/app-development.md`。使用本技能随附 `scripts/appkit` 检查当前工作区并交付按目标拆分的实测记录。不要把网页预览当作真机证据。用户明确要求测试签名或开发者本机实时预览时按手册 §05，在开发者独占节点用 sign 或 preview；不索要私钥、代签正式版本或自动选择设备。
 
 ## 完成边界
 

@@ -1,6 +1,6 @@
 # 个人版鸿蒙模拟器 · 节点契约
 
-仅供已授权的个人版自有节点，固定单应用，从简 0.1.0。不是通用远程设备控制接口。SDK、系统镜像、可执行工具链、应用包、账号和私钥均不随代码分发。未配置时只显示未就绪，不应在普通用户容器或平台主进程直接启动 Emulator。
+仅供已授权的个人版自有节点，每个实例严格限定一个应用，内置从简演示与下述项目入口分离。不是通用远程设备控制接口。SDK、系统镜像、可执行工具链、应用包、账号和私钥均不随代码分发。未配置时只显示未就绪，不应在普通用户容器或平台主进程直接启动 Emulator。
 
 ## 运行边界
 
@@ -27,3 +27,34 @@
 - 在临时根中以只读方式提供 /appkit/video_worker.py、/appkit/video/{worker.py,window.py,capture.so} 及所需库；worker.py 是与截图共用的启动代码。复制一份 sandbox.sh，仅对视频入口增加私有运行库目录并将末尾改为执行 /appkit/video_worker.py。新增文件全部写入视频清单。仅当 HAP、SDK、WMS 前台、KVM/HDC、X11 窗口的宿主进程和 SDK 校准图都符合要求时才发送 VP8；校准图不外发。前台校验在独立线程运行，未通过后验检查的帧禁止离开隔离区。输入只接受连续相同的近期原始画面，操作后清空队列并从新关键帧开始。
 - 仅安全上下文且支持 WebCodecs VP8 的浏览器选择 video。watch 是同源、不可缓存、无 URL 参数的单读者 POST，20 字节大端帧头后是单帧原始 VP8。启动中零长度状态包不是画面；只有绘制到 Canvas 的帧才可操作。每 12 秒发送一次不含图像的 renew，重新校验活跃账号。浏览器失焦、解码失败、积压、前台切换或断开后必须结束当前会话，不自动创建另一台设备。
 - 验收应统计 VideoFrame 实际绘制而非网络包数，至少 30 帧连续、尺寸 540×1170、关键帧和增量帧并存。验只读与第二窗口互斥、点击进入指定页面、拖动、返回和失焦回收。使用隔离测试账号状态，不记录任何帧、账号或会话 ID；核对服务启动时间、重启数、锁和临时目录。
+
+
+## 当前项目预览（可选，个人版）
+
+1. 应用开发模式主 Agent 在可信 AppKit 版本目录执行
+   `python3 -I -B "$K/native_preview.py" --capabilities` 和
+   `python3 -I -B "$K/native_preview.py" --platform harmony --root "$PROJECT"`；
+   Android 用 `--platform android`。入口存在不代表节点空闲，只有当前产物通过探测才能申请安装。
+   鸿蒙只接收完整自包含、无凭据的 Stage 单 entry 工程（≤32 MiB、4096 个文件），不导入二进制 HAP。
+   工程显式设置 targetSdkVersion 为 6.0.0(20)，兼容 API 12–20，phone、exported 启动入口、
+   entity.system.home 与 ohos.want.action.home。无第三方运行时或 .so，仅允许无权限或
+   INTERNET、GET_NETWORK_INFO、VIBRATE 子集。模拟器无外网，未签名 HAP 不能用于真机或上架。
+2. 独立的个人版构建入口 `/usr/local/libexec/clarvy-harmony-build` 对应本目录 build_host.py。
+   操作员预置 root:0700 的 /var/lib/clarvy-harmony-build，包含 native-lab/build_host.py 的只读副本
+   isolated_build.py、授权官方 CLT 离线只读 sdk.sqfs（/clt/command-line-tools，无密钥）及干净的 root。
+   根内准备只读 /runner.py（build_sandbox.py）、/project_hap.py、Python 3.11+、基础工具与依赖。
+   编译和检查使用两个不可联网的独立 DynamicUser 临时单元；校验阶段不挂载 CLT。
+   工程脚本只在构建单元运行。失败时最多透出相对源位置，不向会话转发原始日志。
+   主机以包 SHA-256 缓存最多六个 HAP，六小时过期。此检查验证结构、资源、权限和可启动目标，**不是验签**。
+3. 项目入口 `/usr/local/libexec/clarvy-harmony-project` 是 native-lab/project_relay.py
+   的受保护副本，由固定入口路径决定平台。上游仅允许 probe / project-start / project-video 加完整摘要。
+   私有固定下游 `/usr/local/libexec/clarvy-harmony-node` 对接受控执行节点，不接受用户命令。下游 probe
+   无参数，在同一独占锁上检查节点可用性，返回 protocol=1、platform=harmony 和 video 布尔值。
+   后两种命令携带摘要与固定二进制前缀（包长 4 字节大端、ASCII 包名长 1 字节、包名、原包、控制流）。
+4. 节点保留原视频单元的独占锁、PG 保护、网络/资源限制和全量只读清单，增加独立的项目清单与启动脚本，
+   绑定 PREVIEW_MODE 与 PREVIEW_DIGEST，在 /appkit/project 放置 project_entry.py、worker.py、
+   project_hap.py 及 native-lab/project_input.py。准备屏幕后只执行项目入口，不调用预装包入口。
+   暂存于本次 /work 私有内存盘，接收、解包检查和安装前校验摘要。安装后从同一 HAP 派生的 bundle、
+   entry 和 ability 校验前台，失焦、退出或过期即停止。禁止失败时转入固定演示包。
+5. 前端只将当轮构建回执作为预览建议。本人核对应用 ID 和 SHA-256 后确认安装；手势授权独立。
+   两端各自保存候选，活跃实例不热换包。验收应覆盖改版、新旧包错配、拒绝/过期、实帧、交互及联停。

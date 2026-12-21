@@ -24,8 +24,7 @@ import {
   handleAdminTutorialControlGet,
   handleAdminTutorialControlPost,
 } from '../../../tutorials/tutorialEvalRoutes.js'
-import { handleHarmonyLab } from '../../harmonyLab.js'
-import { handleAndroidLab, handleIosLab } from '../../appDeviceLab.js'
+import { handleAndroidLab, handleHarmonyLab, handleIosLab } from '../../appDeviceLab.js'
 import { handleClientErrorReport } from '../../clientErrors.js'
 import {
   SELFHEAL_REPAIRS_PREFIX,

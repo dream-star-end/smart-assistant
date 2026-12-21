@@ -1,16 +1,21 @@
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
-import { HarmonyLab, provisioned, type LabScreen } from './harmonyLab.js'
+import { HarmonyLab, harmonyScreen, launchHarmonyDemo, provisioned, type LabScreen } from './harmonyLab.js'
+import { videoWorker } from './harmonyStream.js'
 import type { RouteHandler } from './routes/shared.js'
 import { requireAuth } from './auth.js'
 import { requireActiveAccountVerifyDb } from './requireUser.js'
 import { HttpError, readJsonBody, sendJson } from './util.js'
 
-type Platform = 'android' | 'ios'
+type Platform = 'android' | 'harmony' | 'ios'
 type Adapter = {
   worker: string; reason: string; setup: string; screen: LabScreen
 }
 const adapters: Record<Platform, Adapter> = {
+  harmony: {
+    worker: '/usr/local/libexec/clarvy-harmony-project', reason: 'HARMONY_PROJECT_UNAVAILABLE',
+    setup: '鸿蒙项目包已过期或节点未就绪，请重新检测或构建。', screen: harmonyScreen,
+  },
   android: {
     worker: '/usr/local/libexec/clarvy-android-lab', reason: 'ANDROID_NODE_UNAVAILABLE',
     setup: '需要已登记的 Linux KVM 模拟器和获准的测试 APK。',
@@ -45,9 +50,10 @@ async function inspect(platform: Platform, projectDigest?: string): Promise<Targ
 }
 
 function launch(platform: Platform, video: boolean, digest?: string, project = false) {
+  if (platform === 'harmony' && !project) return launchHarmonyDemo(video, digest)
   const { worker } = adapters[platform]
   if (!digest || !provisioned(worker)) throw new HttpError(503, 'LAB_UNAVAILABLE', '节点未就绪')
-  if (project && platform !== 'android') throw bad()
+  if (project && platform === 'ios') throw bad()
   const mode = video ? 'video' : 'start'
   return spawn(worker, [project ? 'project-' + mode : mode, digest], { ...environment, shell: false })
 }
@@ -69,10 +75,17 @@ export function nativeRoute(platform: Platform, probe = inspect, start = launch)
     // Only an exact build receipt may select a project. No paths, package
     // names or commands cross this boundary; never fall back to the demo.
     const receipt = body.projectDigest
-    if (receipt !== undefined && (platform !== 'android' || typeof receipt !== 'string' ||
+    if (receipt !== undefined && (platform === 'ios' || typeof receipt !== 'string' ||
         !/^[a-f0-9]{64}$/.test(receipt) || typeof body.op !== 'string' || !['availability', 'start', 'video'].includes(body.op))) throw bad()
+    // Preserve the fixed Harmony demo's original wire format, but share its
+    // one lease with projects. Partial project approvals must not launch it.
+    const demo = platform === 'harmony' && receipt === undefined
     if (body.op === 'availability') {
       if (keys !== (receipt ? 'op,projectDigest' : 'op')) throw bad()
+      if (demo) {
+        sendJson(res, 200, { available: provisioned(), video: provisioned(videoWorker) })
+        return
+      }
       const target = await probe(platform, receipt)
       if (receipt && target && target.digest !== receipt)
         throw new HttpError(409, 'LAB_ARTIFACT_CHANGED', '项目包已变更，请重新构建')
@@ -81,6 +94,11 @@ export function nativeRoute(platform: Platform, probe = inspect, start = launch)
       return
     }
     if (body.op === 'start' || body.op === 'video') {
+      if (demo) {
+        if (keys !== 'id,op') throw bad()
+        sendJson(res, 200, lab.request(body))
+        return
+      }
       if (keys !== (receipt ? 'approvedDigest,id,op,projectDigest' : 'approvedDigest,id,op') ||
           typeof body.approvedDigest !== 'string' || (receipt && receipt !== body.approvedDigest) ||
           !/^[a-f0-9]{64}$/.test(body.approvedDigest)) throw bad()
@@ -100,4 +118,5 @@ export function nativeRoute(platform: Platform, probe = inspect, start = launch)
   }
 }
 export const handleAndroidLab = nativeRoute('android')
+export const handleHarmonyLab = nativeRoute('harmony')
 export const handleIosLab = nativeRoute('ios')
