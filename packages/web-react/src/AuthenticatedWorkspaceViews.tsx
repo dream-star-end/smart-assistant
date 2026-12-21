@@ -1,3 +1,4 @@
+import { useCallback, useMemo } from "react";
 import {
   AccountSwitchNotice, AgentGate, AppDialogs, AuthGate, AutomationsWorkspaceView,
   ContainerWebPreview, DesktopEnrollPage, ErrorBanner, ExpertsWorkspaceView, IdentityRecoveryNotice,
@@ -29,7 +30,8 @@ import {
 import { Sheet, TooltipProvider } from "./components/ui";
 import { LazyBoundary } from "./components/ChunkErrorBoundary";
 import { createRetryableLazy } from "./components/ui/retryableLazy";
-import { buildAppSidebarProps } from "./hooks/useAppSidebarProps";
+import { ChatLiveContext, type ChatLiveContextValue } from "./hooks/chatLiveContext";
+import { useAppSidebarProps } from "./hooks/useAppSidebarProps";
 import type { AuthenticatedWorkspaceProps } from "./AppShellGate";
 import { ProjectScopeProvider } from "./hooks/useProjectScope";
 import { SwarmFamilyContext } from "./hooks/useSwarmUi";
@@ -146,6 +148,112 @@ export function renderAuthenticatedWorkspace(
     tutorialActionContext: navActions.tutorialActionContext, runTutorialAction: navActions.runTutorialAction,
   };
 
+  const openChatApps = useMemo(
+    () =>
+      effectivePublicCfg?.featureChatApps && user
+        ? () => setChatAppsOwner(String(user.id))
+        : undefined,
+    [effectivePublicCfg?.featureChatApps, user, setChatAppsOwner],
+  );
+  const handleCollapseDesktopSidebar = useCallback(
+    () => overlays.setCollapsed(true),
+    [overlays.setCollapsed],
+  );
+  const handleCollapseMobileSidebar = useCallback(
+    () => overlays.setMobileNavOpen(false),
+    [overlays.setMobileNavOpen],
+  );
+  const sidebarProps = useAppSidebarProps({
+    openChatApps,
+    demo, user, activeId, homeProject, sitesOpen, boardOpen, libraryOpen, expertsOpen,
+    pluginsSkillsOpen, pluginsSkillsTab, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen,
+    theme, setTheme, cycle, chat, inbox, pluginsAlertCount,
+    mediaTasksAvailable: featureProbes.mediaTasksAvailable, studioAvailable: featureProbes.studioAvailable,
+    serverFeatures: featureProbes.serverFeatures,
+    changelog, liveTerminal, sessionNeedsYou, unreadSessions, swarmSessionIds, sidebarWidth,
+    overlays, projectOverlays, navActions, sessionList, chatProjects,
+    openProject, setDraftProject, setBoardOpen, setBoardTicketId, setBoardView,
+    openSites, openLibrary, openExperts, openPluginsSkills,
+    selectSession, handleNew, newSessionInProject, logout, openPane: pane.openPane,
+    mediumViewport: viewportClass === "medium",
+    onCollapseDesktop: handleCollapseDesktopSidebar,
+    onCollapseMobile: handleCollapseMobileSidebar,
+  });
+
+  const chatLiveSource = useMemo(
+    () => ({
+      subscribeLive: chat.subscribeLive,
+      getLiveVersion: chat.getLiveVersion,
+      getMessages: chat.getMessages,
+      getSession: chat.getSession,
+      getTransientNotice: chat.getTransientNotice,
+    }),
+    [chat.subscribeLive, chat.getLiveVersion, chat.getMessages, chat.getSession, chat.getTransientNotice],
+  );
+  const chatLiveValue = useMemo<ChatLiveContextValue>(
+    () => ({
+      source: chatLiveSource,
+      activeId,
+      demo,
+      onLiveTimelineCommit: archiveScroll.scrollToChatBottom,
+    }),
+    [chatLiveSource, activeId, demo, archiveScroll.scrollToChatBottom],
+  );
+
+  const onClearExpertTeam = useCallback(() => setActiveExpertTeam(null), [setActiveExpertTeam]);
+  const onToggleSwarmModeSimple = useCallback(() => toggleSwarmMode(), [toggleSwarmMode]);
+  const onFindInSession = useMemo(
+    () =>
+      demo || wsMessages.length === 0
+        ? undefined
+        : () => {
+            setBoardOpen(false);
+            overlays.setFindOpen(true);
+          },
+    [demo, wsMessages.length, setBoardOpen, overlays.setFindOpen],
+  );
+
+  const appDialogsAccount = useMemo(
+    () => ({ demo, authed, auth, authRef, user, refreshMe: refreshMeWithSub, setAuthMode, setView }),
+    [demo, authed, auth, authRef, user, refreshMeWithSub, setAuthMode, setView],
+  );
+  const appDialogsUi = useMemo(
+    () => ({ theme, setTheme, onToggleTheme: cycle, toast, preferencesRevision }),
+    [theme, setTheme, cycle, toast, preferencesRevision],
+  );
+  const appDialogsSession = useMemo(
+    () => ({
+      activeId, activeSess, chatViewActiveId, chat, sessions, wsMessages, sending, agent, myAgents,
+      setAgent, setChatError, modelId: catalog.modelId, models, selectSession, handleNew, newSession,
+      newSessionInProject, liveTerminal, sessionNeedsYou, unreadIds: unreadSessions.unreadIds, swarmSessionIds,
+      onMarkRead: unreadSessions.markRead, onClearExpertTeam,
+      contextHealthOpen, onContextHealthOpenChange: setContextHealthOpen,
+    }),
+    [
+      activeId, activeSess, chatViewActiveId, chat, sessions, wsMessages, sending, agent, myAgents,
+      setAgent, setChatError, catalog.modelId, models, selectSession, handleNew, newSession,
+      newSessionInProject, liveTerminal, sessionNeedsYou, unreadSessions.unreadIds, swarmSessionIds,
+      unreadSessions.markRead, onClearExpertTeam, contextHealthOpen, setContextHealthOpen,
+    ],
+  );
+  const appDialogsProjects = useMemo(
+    () => ({ projects, homeProject, draftProjectId, setDraftProject, setProjectHome, setPendingRouteProject, prepareProjectBoard }),
+    [projects, homeProject, draftProjectId, setDraftProject, setProjectHome, setPendingRouteProject, prepareProjectBoard],
+  );
+  const appDialogsWorkspace = useMemo(
+    () => ({
+      boardOpen, setBoardOpen, setBoardOpenState, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen,
+      openLibrary: demo ? undefined : openLibrary, openSettings: navActions.openSettings,
+      onTogglePane: paneSync.paneAvailable && !demo ? paneSync.togglePane : undefined,
+      onFindInSession,
+    }),
+    [
+      boardOpen, setBoardOpen, setBoardOpenState, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgWorkspaceOpen,
+      demo, openLibrary, navActions.openSettings, paneSync.paneAvailable, paneSync.togglePane, onFindInSession,
+    ],
+  );
+  const appDialogsInbox = useMemo(() => ({ ...inbox, revision: inboxRevision }), [inbox, inboxRevision]);
+
   const preWorkspace = renderPreWorkspaceView({
     views: ROUTER_VIEWS, demo, booting, pendingAccount, accountSwitchReady, acceptAccountSwitch,
     retryBoot, view, authRecoveryAvailable, dismissAuthRecovery, desktopEnroll, studio, auth, user,
@@ -160,20 +268,6 @@ export function renderAuthenticatedWorkspace(
     resetToken, tutorialProps,
   });
   if (preWorkspace) return preWorkspace;
-
-  const sidebarProps = buildAppSidebarProps({
-    openChatApps: effectivePublicCfg?.featureChatApps && user ? () => setChatAppsOwner(String(user.id)) : undefined,
-    demo, user, activeId, homeProject, sitesOpen, boardOpen, libraryOpen, expertsOpen,
-    pluginsSkillsOpen, pluginsSkillsTab, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen,
-    theme, setTheme, cycle, chat, inbox, pluginsAlertCount,
-    mediaTasksAvailable: featureProbes.mediaTasksAvailable, studioAvailable: featureProbes.studioAvailable,
-    serverFeatures: featureProbes.serverFeatures,
-    changelog, liveTerminal, sessionNeedsYou, unreadSessions, swarmSessionIds, sidebarWidth,
-    overlays, projectOverlays, navActions, sessionList, chatProjects,
-    openProject, setDraftProject, setBoardOpen, setBoardTicketId, setBoardView,
-    openSites, openLibrary, openExperts, openPluginsSkills,
-    selectSession, handleNew, newSessionInProject, logout, openPane: pane.openPane,
-  });
 
   const chatMain = (
     <AppChatViewport assistant={assistant} assistantEnabled={assistantModeEnabled} assistantRefreshTrigger={delegateRefreshTrigger}
@@ -256,6 +350,7 @@ export function renderAuthenticatedWorkspace(
   );
 
   return (
+    <ChatLiveContext.Provider value={chatLiveValue}>
     <SwarmFamilyContext.Provider value={swarmFamily}>
     <TooltipProvider>
     <MediaSignProvider sign={demo ? null : cardActions.signMedia} authKey={user?.id ?? "anon"}>
@@ -279,20 +374,28 @@ export function renderAuthenticatedWorkspace(
           userId={user?.id}
         >
           <Sidebar
-            {...sidebarProps}
-            layout={{
-              ...sidebarProps.layout,
-              width:
-                viewportClass === "medium"
-                  ? Math.min(sidebarProps.layout?.width ?? 232, 232)
-                  : sidebarProps.layout?.width,
-              onCollapse: () => overlays.setCollapsed(true),
-            }}
+            sessionData={sidebarProps.sessionData}
+            sessionActions={sidebarProps.sessionActions}
+            liveStatus={sidebarProps.liveStatus}
+            projectData={sidebarProps.projectData}
+            projectActions={sidebarProps.projectActions}
+            workspaceNav={sidebarProps.workspaceNav}
+            account={sidebarProps.account}
+            layout={sidebarProps.desktopLayout}
           />
         </DesktopSidebar>
       )}
       <Sheet open={!assistantMode && overlays.mobileNavOpen && !isMdViewport} onOpenChange={overlays.setMobileNavOpen} side="left" srTitle="会话导航" className="w-[268px] max-w-[82vw] md:hidden" overlayClassName="md:hidden">
-        <Sidebar {...sidebarProps} layout={{ mobile: true, onCollapse: () => overlays.setMobileNavOpen(false), collapseLabel: "关闭导航" }} />
+        <Sidebar
+          sessionData={sidebarProps.sessionData}
+          sessionActions={sidebarProps.sessionActions}
+          liveStatus={sidebarProps.liveStatus}
+          projectData={sidebarProps.projectData}
+          projectActions={sidebarProps.projectActions}
+          workspaceNav={sidebarProps.workspaceNav}
+          account={sidebarProps.account}
+          layout={sidebarProps.mobileLayout}
+        />
       </Sheet>
       <main className="@container flex min-h-0 min-w-0 flex-1 flex-col">
         <AppWorkspaceMainBranch
@@ -370,23 +473,12 @@ export function renderAuthenticatedWorkspace(
       />}
       <AppDialogs
         sessionGoalsEnabled={sessionGoalsEnabled}
-        account={{ demo, authed, auth, authRef, user, refreshMe: refreshMeWithSub, setAuthMode, setView }}
-        ui={{ theme, setTheme, onToggleTheme: cycle, toast, preferencesRevision }}
-        session={{
-          activeId, activeSess, chatViewActiveId, chat, sessions, wsMessages, sending, agent, myAgents,
-          setAgent, setChatError, modelId: catalog.modelId, models, selectSession, handleNew, newSession,
-          newSessionInProject, liveTerminal, sessionNeedsYou, unreadIds: unreadSessions.unreadIds, swarmSessionIds,
-          onMarkRead: unreadSessions.markRead, onClearExpertTeam: () => setActiveExpertTeam(null),
-          contextHealthOpen, onContextHealthOpenChange: setContextHealthOpen,
-        }}
-        projects={{ projects, homeProject, draftProjectId, setDraftProject, setProjectHome, setPendingRouteProject, prepareProjectBoard }}
-        workspace={{
-          boardOpen, setBoardOpen, setBoardOpenState, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgOpen: orgWorkspaceOpen,
-          openLibrary: demo ? undefined : openLibrary, openSettings: navActions.openSettings,
-          onTogglePane: paneSync.paneAvailable && !demo ? paneSync.togglePane : undefined,
-          onFindInSession: demo || wsMessages.length === 0 ? undefined : () => { setBoardOpen(false); overlays.setFindOpen(true); },
-        }}
-        inbox={{ ...inbox, revision: inboxRevision }}
+        account={appDialogsAccount}
+        ui={appDialogsUi}
+        session={appDialogsSession}
+        projects={appDialogsProjects}
+        workspace={appDialogsWorkspace}
+        inbox={appDialogsInbox}
         repo={repo}
         liveMediaJob={liveMediaJob}
         overlays={overlays}
@@ -403,7 +495,7 @@ export function renderAuthenticatedWorkspace(
         swarmUi={swarmUi}
         swarmSupported={swarmSupported}
         swarmMode={swarmMode}
-        toggleSwarmMode={() => toggleSwarmMode()}
+        toggleSwarmMode={onToggleSwarmModeSimple}
         handleCompactSession={handleCompactSession}
       />
       <AppWorkspaceOverlays
@@ -437,5 +529,6 @@ export function renderAuthenticatedWorkspace(
     </MediaSignProvider>
     </TooltipProvider>
     </SwarmFamilyContext.Provider>
+    </ChatLiveContext.Provider>
   );
 }

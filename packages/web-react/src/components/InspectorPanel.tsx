@@ -20,7 +20,8 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
-  lazy,
+  memo,
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -76,14 +77,92 @@ import { collectPaneSteps } from "./chat/workPane";
 import { type ToolLike, normalizeToolForDisplay } from "../lib/chat/tool/format";
 import { resolveToolStatus } from "../lib/chat/tool/status";
 import { IconButton, Spinner, StatusPill, Tabs } from "./ui";
+import { createRetryableLazy } from "./ui/retryableLazy";
 import { LazyBoundary } from "./ChunkErrorBoundary";
 import { SolarIcon } from "./ui/SolarIcons";
 import { AtelierLazyIcon } from "./ui/AtelierLazyIcons";
 import { WorkbenchSheetContext } from "./chat/WorkbenchBottomBar";
 
 // 产出页(含主产物渲染)只在面板打开且停在产出时才需要:懒加载,不进首屏(first-screen-budget)。
-const OutputsView = lazy(() => import("./chat/OutputsView").then((m) => ({ default: m.OutputsView })));
-const BrowserView = lazy(() => import("./chat/BrowserView").then((m) => ({ default: m.BrowserView })));
+const OutputsView = createRetryableLazy(() => import("./chat/OutputsView").then((m) => ({ default: m.OutputsView })));
+const BrowserView = createRetryableLazy(() => import("./chat/BrowserView").then((m) => ({ default: m.BrowserView })));
+
+function countMarker(text: string, needle: string): number {
+  let count = 0;
+  let pos = text.indexOf(needle);
+  while (pos !== -1) {
+    count += 1;
+    pos = text.indexOf(needle, pos + needle.length);
+  }
+  return count;
+}
+
+/**
+ * Lightweight structural fingerprint for InspectorPanel memos.
+ * Plain streaming assistant prose deltas leave steps/todos/userLink/turns fingerprints
+ * unchanged so open InspectorPanel avoids O(N) full scans on every streamed token.
+ */
+export function computeInspectorFingerprints(messages: readonly ChatMessage[], running: boolean) {
+  let stepsKey = "";
+  let todosKey = "";
+  let userLinkKey = "";
+  let turnsExtra = "";
+  const len = messages.length;
+  for (let i = 0; i < len; i += 1) {
+    const m = messages[i];
+    if (!m) continue;
+    if (m.role === "user") {
+      if (m.status === "queued") continue;
+      const u = `${m.id}:${m.text?.length ?? 0}`;
+      stepsKey += `u(${u})`;
+      userLinkKey = u;
+    } else if (m.role === "tool") {
+      const inputLen =
+        typeof m.inputJson === "string"
+          ? m.inputJson.length
+          : m.inputJson && typeof m.inputJson === "object"
+            ? Object.keys(m.inputJson as Record<string, unknown>).length
+            : 0;
+      const t = `${m.id}:${m.toolName ?? ""}:${m._completed ? 1 : 0}:${m.error ? 1 : 0}:${m._payloadDeferred ? 1 : 0}:${m.output?.length ?? 0}:${m.partialJson?.length ?? 0}:${inputLen}:${m.status ?? ""}`;
+      stepsKey += `t(${t})`;
+      if (m.toolName === "TodoWrite") {
+        todosKey += `tw(${t})`;
+      }
+    } else if (m.role === "plan") {
+      const planSteps = Array.isArray(m.steps) ? m.steps : null;
+      const stepsLen = planSteps ? planSteps.length : 0;
+      let statusHash = "";
+      if (planSteps) {
+        for (let j = 0; j < stepsLen; j += 1) {
+          const s = planSteps[j] as { status?: string; step?: string; text?: string } | undefined;
+          statusHash += `${s?.status ?? ""}:${(s?.step ?? s?.text ?? "").length},`;
+        }
+      }
+      todosKey += `p(${m.id}:${stepsLen}:${statusHash})`;
+      turnsExtra += `p(${m.id}:${stepsLen})`;
+    } else if (m.role === "assistant") {
+      const isLiveTail = running && i === len - 1 && !m._completed && !m._errorCode;
+      if (isLiveTail) {
+        const text = m.text ?? "";
+        const mediaLen = m._media?.length ?? 0;
+        const markers =
+          countMarker(text, "http://") +
+          countMarker(text, "https://") +
+          countMarker(text, "![") +
+          countMarker(text, "/workspace/");
+        turnsExtra += `al(${m.id}:${mediaLen}:${markers})`;
+      } else {
+        turnsExtra += `a(${m.id}:${m._completed ? 1 : 0}:${m._errorCode ?? ""}:${m._media?.length ?? 0}:${m.text?.length ?? 0})`;
+      }
+    }
+  }
+  return {
+    stepsKey,
+    todosKey,
+    userLinkKey,
+    turnsKey: `${stepsKey}|${turnsExtra}`,
+  };
+}
 
 type Hydrated = { message: ToolLike; state: "ready" | "loading" | "failed"; retry: () => void };
 
@@ -275,7 +354,7 @@ function StepDetail({
 }
 
 /** 面板内容(分区 + 当前视图)。桌面 aside 与窄屏 Sheet 共用。`titleId` 供外层容器 aria-labelledby。 */
-export function InspectorPanelContent({
+export const InspectorPanelContent = memo(function InspectorPanelContent({
   messages,
   session,
   version: _version,
@@ -362,15 +441,24 @@ export function InspectorPanelContent({
   };
 
   void _version;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   const turnSnapshot = useMemo(
     () => (session ? selectTurnActivitySnapshot(session, { messages }) : null),
     [session, messages],
   );
   const running = turnSnapshot ? turnSnapshot.running : runningProp;
 
-  const { steps } = collectPaneSteps(messages);
-  const workTurns = useMemo(() => collectWorkTurns(messages), [messages]);
-  const todos = extractLatestTodos(messages, 0);
+  const { stepsKey, todosKey, userLinkKey, turnsKey } = computeInspectorFingerprints(messages, running);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: stepsKey / turnsKey / todosKey 精确捕获影响面板数据的消息变化，流式纯文本 delta 跳过全量扫描
+  const steps = useMemo(() => collectPaneSteps(messagesRef.current).steps, [stepsKey]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: turnsKey 覆盖所有轮次/工具/产出相关变化
+  const { workTurns, turnsMessages } = useMemo(
+    () => ({ workTurns: collectWorkTurns(messagesRef.current), turnsMessages: messagesRef.current }),
+    [turnsKey],
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: todosKey 仅随 plan / TodoWrite 变化
+  const todos = useMemo(() => extractLatestTodos(messagesRef.current, 0), [todosKey]);
   const lastTurn = workTurns.length - 1;
   // 产出页看的那一轮:null = 最新一轮(新一轮开始时自动跟过去);翻到旧轮时记它的 key。
   const turnKeyFor = (message: ToolLike | null | undefined, targetPath?: string): string | null => {
@@ -536,7 +624,11 @@ export function InspectorPanelContent({
     }
   }, [liveBrowserAvailable, browserVisible, browserSessionKey, browserMountedFor]);
   // Only suggest an explicit link from the latest user message, never a tool result or a truncated title.
-  const browserLink = useMemo(() => liveBrowserAvailable ? latestBrowserLink(messages) : undefined, [liveBrowserAvailable, messages]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: userLinkKey 仅随最新用户消息变化
+  const browserLink = useMemo(
+    () => (liveBrowserAvailable ? latestBrowserLink(messagesRef.current) : undefined),
+    [liveBrowserAvailable, userLinkKey],
+  );
   const renderBrowserView = browserVisible || (liveBrowserAvailable && browserMountedFor === browserSessionKey);
 
   const handledNonce = useRef(request?.nonce);
@@ -776,7 +868,7 @@ export function InspectorPanelContent({
         ) : view === "outputs" ? (
           <LazyBoundary fallback={<OutputsFallback />}>
             <OutputsView
-              messages={messages}
+              messages={turnsMessages}
               turns={workTurns}
               index={outputsIndex}
               running={running && outputsIndex === lastTurn}
@@ -798,7 +890,7 @@ export function InspectorPanelContent({
     </InspectorStopTurnContext.Provider>
     </WorkbenchSheetContext.Provider>
   );
-}
+});
 
 /**
  * 宽屏第三列:内联 aside(与 Sidebar/main 并列),左缘拖宽把手(键盘 ← → / Home / End,双击复位)。
@@ -806,7 +898,7 @@ export function InspectorPanelContent({
  * 页面加载时按记忆直接展开的面板不抢焦点。Escape 只在焦点在面板里时关闭面板 —— 面板现在可以常开,
  * 在别处按 Esc(取消输入法、关弹层、停止生成)不该顺手把它关掉。
  */
-export function InspectorPanel({
+export const InspectorPanel = memo(function InspectorPanel({
   width,
   resizing = false,
   widthMin,
@@ -984,6 +1076,14 @@ export function InspectorPanel({
     [],
   );
 
+  const handleCloseContent = useCallback(() => {
+    setFullscreen(false);
+    onClose();
+  }, [onClose]);
+  const handleToggleFullscreen = useCallback(() => {
+    setFullscreen((prev) => !prev);
+  }, []);
+
   // B-P0-1: 始终保持单一 <InspectorPanelContent> 挂载实例；切全屏时仅将外层容器切换为
   // fixed 全屏影院浮层并在原位保留轻占位卡片，避免卸载重建子树导致轮次/文件/页码/批注草稿/StepDetail 丢失。
   return (
@@ -1069,15 +1169,12 @@ export function InspectorPanel({
         )}
         <InspectorPanelContent
           {...content}
-          onClose={() => {
-            if (fullscreen) setFullscreen(false);
-            onClose();
-          }}
+          onClose={handleCloseContent}
           fullscreen={fullscreen}
-          onToggleFullscreen={() => setFullscreen((prev) => !prev)}
+          onToggleFullscreen={handleToggleFullscreen}
           titleId={titleId}
         />
       </div>
     </aside>
   );
-}
+});

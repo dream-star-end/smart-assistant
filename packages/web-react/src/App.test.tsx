@@ -2554,7 +2554,7 @@ describe('极简个人助理模式入口跟随 feature_assistant_mode', () => {
     window.localStorage.removeItem('oc_v5_assistant_mode')
   })
 
-  test('个人版精简聊天：顶部按钮样式一致、云端只在加号、没有会话目标入口及写请求', async () => {
+  test('个人版精简聊天：顶部按钮样式一致、无绑定电脑不露运行位置入口、没有会话目标入口及写请求', async () => {
     window.localStorage.removeItem('oc_v5_assistant_mode')
     bootWithAssistantFlag(true)
     const assistant = await screen.findByTestId('assistant-mode-toggle')
@@ -2569,7 +2569,8 @@ describe('极简个人助理模式入口跟随 feature_assistant_mode', () => {
     const more = await screen.findByRole('button', { name: '更多选项' })
     fireEvent.pointerDown(more, { button: 0, pointerType: 'mouse' })
     fireEvent.click(more)
-    expect(await screen.findByTestId('composer-menu-execution')).toHaveTextContent('云端环境')
+    expect(await screen.findByTestId('composer-plus-menu-content')).toBeInTheDocument()
+    expect(screen.queryByTestId('composer-menu-execution')).toBeNull()
     expect(screen.queryByTestId('composer-menu-goal')).toBeNull()
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByTestId('composer-plus-menu-content')).toBeNull())

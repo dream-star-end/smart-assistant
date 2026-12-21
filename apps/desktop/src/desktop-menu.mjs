@@ -86,7 +86,7 @@ export function resolveUpdateMenuPresentation({ update = null, updateDownload = 
     const suffix = ver ? ` (${ver})` : ''
     const label =
       updateDownload.platformAction === 'install-and-relaunch'
-        ? `立即安装更新${suffix}`
+        ? `重启以更新${suffix}`
         : `打开更新安装包${suffix}`
     return { label, mode: 'install' }
   }
@@ -219,6 +219,27 @@ function commandsInGroup(group) {
   return DESKTOP_COMMANDS.filter((command) => command.group === group)
 }
 
+function buildRecentWorkspacesSubmenu(recentWorkspaces, openRecentProject) {
+  if (!Array.isArray(recentWorkspaces) || recentWorkspaces.length === 0 || typeof openRecentProject !== 'function') {
+    return null
+  }
+  const items = recentWorkspaces
+    .filter((item) => item && typeof item.path === 'string' && item.path.trim())
+    .slice(0, 10)
+    .map((item) => ({
+      label: item.name || item.path,
+      sublabel: item.path,
+      toolTip: item.path,
+      click: () => openRecentProject(item.path),
+    }))
+  if (items.length === 0) return null
+  return {
+    id: 'recent-projects',
+    label: '最近打开的文件夹',
+    submenu: items,
+  }
+}
+
 function buildFileMenuItems(options) {
   const items = commandsInGroup('file').map((command) => buildCommandMenuItem(command, options))
   if (typeof options.actions?.openPilot === 'function') {
@@ -237,6 +258,13 @@ function buildFileMenuItems(options) {
       registerAccelerator: false,
       click: openProject,
     })
+  }
+  const recentMenu = buildRecentWorkspacesSubmenu(
+    options.recentWorkspaces,
+    options.actions?.openRecentProject,
+  )
+  if (recentMenu) {
+    items.push(recentMenu)
   }
   return items
 }
@@ -306,6 +334,21 @@ function buildMacEditMenu() {
   }
 }
 
+function buildMacWindowMenu() {
+  return {
+    label: '窗口',
+    role: 'windowMenu',
+    submenu: [
+      { id: 'window-minimize', label: '最小化', role: 'minimize' },
+      { id: 'window-zoom', label: '缩放', role: 'zoom' },
+      { type: 'separator' },
+      { id: 'window-front', label: '前置全部窗口', role: 'front' },
+      { type: 'separator' },
+      { id: 'window-close', label: '关闭窗口', role: 'close' },
+    ],
+  }
+}
+
 export function buildApplicationMenuTemplate(options = {}) {
   const platform =
     typeof options.platform === 'string'
@@ -328,10 +371,12 @@ export function buildApplicationMenuTemplate(options = {}) {
     },
   ]
   const macPrefix = platform === 'darwin' ? [buildMacAppMenu(options), buildMacEditMenu()] : []
-  if (!hasDesktopExtraActions(options)) return [...macPrefix, ...base]
+  const macWindowSuffix = platform === 'darwin' ? [buildMacWindowMenu()] : []
+  if (!hasDesktopExtraActions(options)) return [...macPrefix, ...base, ...macWindowSuffix]
   return [
     ...macPrefix,
     ...base,
+    ...macWindowSuffix,
     {
       label: '设置',
       submenu: buildDesktopExtraMenuItems({

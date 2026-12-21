@@ -47,6 +47,7 @@ describe("desktopApi", () => {
     expect(res.active_routing_mode).toBe("desktop");
     expect(res.devices).toHaveLength(1);
     expect(res.devices[0]?.public_name).toBe("WORKSTATION-01");
+    expect(res.devices[0]?.project_roots).toEqual([]);
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/desktop/devices",
       expect.objectContaining({
@@ -54,6 +55,36 @@ describe("desktopApi", () => {
         headers: expect.objectContaining({ Authorization: "Bearer tok-desktop" }),
       }),
     );
+  });
+
+  test("getDesktopDevices keeps well-formed project folder bindings and drops malformed ones", async () => {
+    const device = { id: "dev-1", public_name: "MacBook", platform: "macos", online: true, routing_mode: "desktop" };
+    vi.stubGlobal("fetch", vi.fn(async () =>
+      ok({
+        local_mode_available: true,
+        kill_switch: false,
+        active_routing_mode: "desktop",
+        devices: [
+          {
+            ...device,
+            project_roots: [
+              { project_id: "proj-a", folder_name: "site", path: "/Users/me/site", extra: "ignored" },
+              { project_id: "proj-b", folder_name: "notes" },
+              { project_id: 7, folder_name: "x", path: "/x" },
+              null,
+              "proj-c",
+            ],
+          },
+          { ...device, id: "dev-2", project_roots: { "proj-a": "/Users/me/site" } },
+        ],
+      }),
+    ) as unknown as typeof fetch);
+
+    const res = await api.getDesktopDevices(createMemoryAuthSession(() => {}, "tok-desktop"));
+    expect(res.devices.map((d) => d.project_roots)).toEqual([
+      [{ project_id: "proj-a", folder_name: "site", path: "/Users/me/site" }],
+      [],
+    ]);
   });
 
   test("renameDesktopDevice sends only the selected UUID and public name with authentication", async () => {

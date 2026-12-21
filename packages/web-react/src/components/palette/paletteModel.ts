@@ -1,4 +1,5 @@
 import { isModelDegraded, modelCostLabel } from "../../lib/cursorModelPicker";
+import { isRunningInDesktopApp } from "../../lib/desktopClientEnv";
 import type { PaletteRecent } from "../../lib/paletteRecents";
 import type { SessionNeedsYouKind } from "../../lib/sessionStatus";
 import type {
@@ -950,6 +951,14 @@ export function paletteActions(opts: {
   if (opts.canOpenSettings) {
     out.push({ id: "open-settings", label: "打开设置", keywords: "settings preferences 设置 偏好 账号 快捷键 模型", hint: "偏好设置" });
   }
-  out.push({ id: "new-project", label: q ? `新建项目「${q}」` : "新建项目…", keywords: "new project" });
+  out.push({
+    id: "new-project",
+    label: q ? `新建项目「${q}」` : "新建项目…",
+    // 桌面版新建项目可直接选择本机文件夹：搜「文件夹」也能找到。
+    keywords: isRunningInDesktopApp()
+      ? "new project 新建项目 打开文件夹 本机文件夹 open folder"
+      : "new project 新建项目",
+    ...(isRunningInDesktopApp() ? { hint: "可关联本机文件夹" } : {}),
+  });
   return out;
 }

@@ -63,6 +63,7 @@ import {
 } from "../ui";
 import { OutputRow, OutputViewer } from "./OutputViewer";
 import { ProjectFolderBrowser } from "./ProjectFolderBrowser";
+import { ProjectLocalFolderChip, ProjectLocalFolderNotice, useProjectLocalFolders } from "./ProjectLocalFolder";
 import {
   OUTPUT_KIND_LABELS,
   type OutputKind,
@@ -213,6 +214,7 @@ export function ProjectHome(props: ProjectHomeProps) {
   }, [needsArchived]);
 
   const lastSession = projectSessions[0];
+  const localFolders = useProjectLocalFolders(project.id, auth, demo);
   const swatch = PROJECT_COLORS.find((c) => c.key === project.color);
   const instructions = project.instructions?.trim() ?? "";
 
@@ -337,6 +339,7 @@ export function ProjectHome(props: ProjectHomeProps) {
               <p data-testid="project-home-summary" className="text-caption text-muted">
                 {summary}
               </p>
+              <ProjectLocalFolderChip folders={localFolders.folders} />
               <span className="text-caption text-faint">新对话自动带入本项目指令与文件</span>
             </div>
 
@@ -540,7 +543,30 @@ export function ProjectHome(props: ProjectHomeProps) {
                     sessions={sessions}
                     onOpenSession={onOpenSession}
                   />
-                  {!demo && project.boardProjectId && (
+                  {localFolders.folders.length > 0 ? (
+                    <>
+                      <ProjectLocalFolderNotice
+                        projectId={project.id}
+                        folders={localFolders.folders}
+                        isDesktop={localFolders.isDesktop}
+                      />
+                      {!demo && project.boardProjectId && (
+                        <details className="group">
+                          <summary className="cursor-pointer select-none text-caption text-muted hover:text-fg">
+                            查看云端工作区（在云端运行的会话使用）
+                          </summary>
+                          <div className="mt-2.5">
+                            <ProjectFolderBrowser
+                              chatProjectId={project.id}
+                              boardProjectId={project.boardProjectId}
+                              authSession={authSession}
+                              onPinned={() => setFilesPanelKey((k) => k + 1)}
+                            />
+                          </div>
+                        </details>
+                      )}
+                    </>
+                  ) : !demo && project.boardProjectId && (
                     <ProjectFolderBrowser
                       chatProjectId={project.id}
                       boardProjectId={project.boardProjectId}

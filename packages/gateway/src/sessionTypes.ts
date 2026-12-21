@@ -76,6 +76,8 @@ export interface AgentSession {
    * overlay is applied later in adapters via decideEngineCwd (allowed).
    */
   workspaceCwd: string
+  /** Desktop local project folder this runner was started in (also workspaceCwd). */
+  desktopProjectRoot?: string
   /** tb_project.id when this session is bound to a work project. null = unbound. */
   projectId?: string | null
   /** projectId + contextVersion + assetsRevision + manifest hashes. */

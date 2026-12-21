@@ -10,6 +10,7 @@ import { isPermanentJournalError } from "../lib/chat/pure";
 import { type ReadingProbe, subscribeWhileReading } from "../lib/chat/readingSubscription";
 import { ExecutionPool } from "../lib/chat/executionPool";
 import { type ChatSnapshot, type DispatchStatus, type QueuedSteerClaimHandle } from "../lib/chat/socket";
+import { latestSwarmCard } from "../lib/chat/swarmDetect";
 import { DeferredPayloadQueue } from "../lib/chat/deferredPayloadQueue";
 import type { TapePayloadExpectation } from "../lib/chat/tapePayload";
 import type { InboundMessage, MediaJobWire, RepoBindErrorWire, RepoStatusWire } from "../lib/chat/frames";
@@ -78,6 +79,10 @@ export type UseChatSocket = {
   version: number;
   /** 低频壳层元数据版本号：仅在运行态/待拍板/终态/标题/模型/连接态变化时递增，普通文本流式 delta 不递增。 */
   metaVersion?: number;
+  /** 订阅高频流式帧（含 readingRef 节流），供消息流子树 / 打开态 Inspector / 蜂群抽屉就近订阅，避免触发工作区根重渲。 */
+  subscribeLive?: (listener: () => void) => () => void;
+  /** 读取最新实时快照版本号（随每个流式帧递增）。 */
+  getLiveVersion?: () => number;
   /** 取某会话当前不可变消息快照（切片浅拷贝，未变消息引用恒等；DEV/测试冻结防就地 mutate）。*/
   getMessages: (sessId: string | undefined) => ChatMessage[];
   getSession: (sessId: string | undefined) => ChatSession | undefined;
@@ -258,6 +263,65 @@ export type UseChatSocket = {
 
 const EMPTY_MESSAGES: ChatMessage[] = [];
 
+/**
+ * Low-frequency shell signature for AuthenticatedWorkspace root subscription.
+ * Excludes plain streaming text/thinking/tool-output deltas, token usage ticks,
+ * and in-progress swarm board posts so the root shell (Sidebar / ChatHeader /
+ * Composer / AppDialogs) stays quiescent during streaming while still reacting
+ * immediately to structural, queue, banner, goal, pressure, or metaVersion changes.
+ */
+export function computeShellSnapshotSignature(
+  socket: Pick<ExecutionPool, "read">,
+  snap: ChatSnapshot,
+  activeId: string | undefined,
+): string {
+  const restoreSig = snap.restoreBannerSessionIds?.size
+    ? [...snap.restoreBannerSessionIds].sort().join(",")
+    : "";
+  const pendingSig = snap.transportPendingSessionIds.size
+    ? [...snap.transportPendingSessionIds].sort().join(",")
+    : "";
+  const base = `${snap.metaVersion}|${snap.status.cls}|${snap.status.label}|${restoreSig}|${pendingSig}|${activeId ?? ""}`;
+  if (!activeId) return base;
+  const link = socket.read(activeId);
+  const s = snap.sessions.get(activeId) ?? link.sessions.get(activeId);
+  const notice = link.getTransientNotice(activeId);
+  const dispatch = link.getDispatchStatus(activeId);
+  const noticeSig = notice ? `${notice.reason ?? ""}:${notice.text}:${notice.ts}` : "";
+  const dispatchSig = dispatch ? dispatch.phase : "";
+  if (!s) return `${base}|0|${noticeSig}|${dispatchSig}`;
+
+  const msgs = s.messages;
+  let queuedSig = "";
+  let hasTool = 0;
+  let delegateCount = 0;
+  for (let i = 0; i < msgs.length; i += 1) {
+    const m = msgs[i]!;
+    if (m.role === "user" && m.status === "queued") {
+      queuedSig += `${m.id},`;
+    } else if (m.role === "tool") {
+      hasTool = 1;
+    } else if (m.role === "agent-group" || m.role === "delegate-progress") {
+      delegateCount += 1;
+    }
+  }
+  const last = msgs.length > 0 ? msgs[msgs.length - 1] : undefined;
+  const lastSig = last
+    ? `${last.id}:${last.role}:${typeof last._orderSeq === "number" ? last._orderSeq : ""}:${last._errorCode ?? ""}:${last.status ?? ""}`
+    : "";
+  const swarm = latestSwarmCard(msgs);
+  const swarmSig = swarm
+    ? `${swarm.messageId}:${swarm.blockId ?? ""}:${swarm.snapshot.swarmId}:${swarm.snapshot.phase}`
+    : "";
+  const goalSig = s.goalState
+    ? `${s.goalState.status}:${s.goalState.stateRevision ?? ""}:${s.goalState.objective ?? ""}`
+    : "";
+  const pressureSig = s._contextPressure
+    ? `${s._contextPressure.level}:${s._contextPressure.usedTokens ?? ""}`
+    : "";
+  return `${base}|1|${msgs.length}|${queuedSig}|${hasTool}|${delegateCount}|${lastSig}|${swarmSig}|${s._dispatchPaused ? 1 : 0}|${s._compactingManual ? 1 : 0}|${s._turnCostReminderCredits ?? ""}|${pressureSig}|${goalSig}|${s._timelineHasMore ? 1 : 0}|${s._timelineGeneration ?? ""}|${s._liveUnitsHasMoreBefore ? 1 : 0}|${s._liveUnitsBeforeCursor ?? ""}|${s._swarmSyncStale ? 1 : 0}|${s._activeClientMessageId ?? ""}|${noticeSig}|${dispatchSig}`;
+}
+
 function tapePayloadCacheKey(
   userId: string | null | undefined,
   sessId: string,
@@ -317,6 +381,8 @@ export function useChatSocket(opts: {
   userId?: string | null;
   /** The locally minted, unsent draft. A restored empty session is not a draft. */
   draftSessionId?: string;
+  /** Currently viewed session id so shell snapshot filtering tracks structural changes on it without waiting for effects. */
+  activeSessionId?: string;
   /** boot/登录从 IndexedDB 读回会话后回调（供侧栏装载本地会话）。*/
   onHydrated?: (stored: StoredSession[]) => void;
   /** GitHub 仓库绑定状态帧回调（容器→bridge→client）。交 useRepoBinding 消费。*/
@@ -357,6 +423,8 @@ export function useChatSocket(opts: {
   queueModelPatchRef.current = opts.queueModelPatch;
   const draftIdRef = useRef(opts.draftSessionId);
   draftIdRef.current = opts.draftSessionId;
+  const activeSessionIdRef = useRef(opts.activeSessionId);
+  activeSessionIdRef.current = opts.activeSessionId;
   const permissionLookupAtRef = useRef(new Map<string, number>());
   const permissionLookupFailRef = useRef(new Map<string, number>());
   const permissionLookupInflightRef = useRef(new Map<string, Promise<void>>());
@@ -647,18 +715,58 @@ export function useChatSocket(opts: {
   }
   const socket = socketRef.current;
 
-  // 订阅 service 快照。
+  // 订阅 service 快照：壳层只响应低频 shellSignature 变更，普通流式文本/思考/工具输出 delta
+  // 由消息流子树经 subscribeLive 直接消费，避免每帧击穿 AuthenticatedWorkspace 整棵树。
   const readingRef = useRef<ReadingProbe | null>(null);
-  const subscribe = useCallback((notify: () => void) => subscribeWhileReading(socket, readingRef, notify), [socket]);
-  const snap = useSyncExternalStore(subscribe, socket.getSnapshot);
+  const subscribeLive = useCallback((notify: () => void) => subscribeWhileReading(socket, readingRef, notify), [socket]);
+  const getLiveVersion = useCallback(() => socket.getSnapshot().version, [socket]);
+  const shellCacheRef = useRef<{
+    rawSnap: ChatSnapshot;
+    activeId: string | undefined;
+    sig: string;
+    published: ChatSnapshot;
+  } | null>(null);
+  const getShellSnapshot = useCallback((): ChatSnapshot => {
+    const raw = socket.getSnapshot();
+    const activeId = activeSessionIdRef.current ?? socket.getActiveSessionId();
+    const prev = shellCacheRef.current;
+    if (prev && prev.rawSnap === raw && prev.activeId === activeId) {
+      return prev.published;
+    }
+    const sig = computeShellSnapshotSignature(socket, raw, activeId);
+    if (prev && prev.sig === sig && prev.activeId === activeId) {
+      prev.rawSnap = raw;
+      return prev.published;
+    }
+    shellCacheRef.current = { rawSnap: raw, activeId, sig, published: raw };
+    return raw;
+  }, [socket]);
+  const subscribeShell = useCallback(
+    (notify: () => void) =>
+      socket.subscribe(() => {
+        const raw = socket.getSnapshot();
+        const activeId = activeSessionIdRef.current ?? socket.getActiveSessionId();
+        const prev = shellCacheRef.current;
+        if (prev && prev.rawSnap === raw && prev.activeId === activeId) return;
+        const sig = computeShellSnapshotSignature(socket, raw, activeId);
+        if (prev && prev.sig === sig && prev.activeId === activeId) {
+          prev.rawSnap = raw;
+          return;
+        }
+        shellCacheRef.current = { rawSnap: raw, activeId, sig, published: raw };
+        notify();
+      }),
+    [socket],
+  );
+  const snap = useSyncExternalStore(subscribeShell, getShellSnapshot);
   const focusId = opts.execution?.sessionId;
   const device = enabled ? opts.execution?.deviceId ?? null : null;
   useLayoutEffect(() => {
     // Let the persistence effect flush the previous account before resetting
     // its sessions. Retry an external, busy-session change after settlement.
-    void snap.version;
+    void snap.metaVersion;
     if (enabled && userId) socket.select(userId, focusId, device);
-  }, [socket, enabled, userId, focusId, device, snap.version]);
+  }, [socket, enabled, userId, focusId, device, snap.metaVersion]);
 
   // 立即落盘句柄（isFinal / resume_failed / syncSession 触发）：推进单调 _writeEpoch、写盘并广播其他标签页。
   const persistSessionSnapshot = useCallback(
@@ -846,35 +954,46 @@ export function useChatSocket(opts: {
     };
   }, [enabled, userId, socket, persistSessionSnapshot]);
 
-  // 流式期尾沿 debounce 增量落盘：仅对本窗口内变更过的 dirtyPersistIds 执行 toStored + putSession，
-  // 不再全量遍历所有缓存会话；签名二次去重 + writeEpoch 守卫避免无谓或过期 IDB 写。
+  // 流式期尾沿 debounce 增量落盘：直接挂在 socket.subscribe 上，不再因每个流式帧触发 React 重渲。
   useEffect(() => {
-    const store = storeRef.current;
-    if (!store) return;
-    const t = setTimeout(() => {
-      const dirtyIds = socket.consumeDirtyPersistIds();
-      for (const id of dirtyIds) {
-        const stored = socket.read(id).toStored(id);
-        if (!stored) continue;
-        const sig = persistSignature(stored);
-        if (sigRef.current.get(id) === sig) continue;
-        void persistSessionSnapshot(store, id, stored);
-      }
-    }, PERSIST_DEBOUNCE_MS);
-    return () => clearTimeout(t);
-  }, [snap.version, socket, persistSessionSnapshot]);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const schedulePersist = () => {
+      const store = storeRef.current;
+      if (!store) return;
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        const activeStore = storeRef.current;
+        if (!activeStore) return;
+        const dirtyIds = socket.consumeDirtyPersistIds();
+        for (const id of dirtyIds) {
+          const stored = socket.read(id).toStored(id);
+          if (!stored) continue;
+          const sig = persistSignature(stored);
+          if (sigRef.current.get(id) === sig) continue;
+          void persistSessionSnapshot(activeStore, id, stored);
+        }
+      }, PERSIST_DEBOUNCE_MS);
+    };
+    schedulePersist();
+    const unsub = socket.subscribe(schedulePersist);
+    return () => {
+      unsub();
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [socket, persistSessionSnapshot, enabled, userId]);
 
   const getMessages = useCallback(
     (sessId: string | undefined) => {
       if (!sessId) return EMPTY_MESSAGES;
-      return (snap.sessions.get(sessId) ?? socket.read(sessId).sessions.get(sessId))?.messages ?? EMPTY_MESSAGES;
+      return (socket.getSnapshot().sessions.get(sessId) ?? socket.read(sessId).sessions.get(sessId))?.messages ?? EMPTY_MESSAGES;
     },
-    [snap, socket],
+    [socket],
   );
   const getSession = useCallback(
     (sessId: string | undefined) =>
-      sessId ? (snap.sessions.get(sessId) ?? socket.read(sessId).sessions.get(sessId)) : undefined,
-    [snap, socket],
+      sessId ? (socket.getSnapshot().sessions.get(sessId) ?? socket.read(sessId).sessions.get(sessId)) : undefined,
+    [socket],
   );
   const isSending = useCallback(
     (sessId: string | undefined) => !!(sessId && socket.read(sessId).isSessionBusy(sessId)),
@@ -951,11 +1070,8 @@ export function useChatSocket(opts: {
     [socket],
   );
   const getTransientNotice = useCallback(
-    (sessId: string | undefined) => {
-      void snap.version; // 随快照版本触发重算（transient 提示 set/clear 都 scheduleNotify）
-      return sessId ? socket.read(sessId).getTransientNotice(sessId) : null;
-    },
-    [snap, socket],
+    (sessId: string | undefined) => (sessId ? socket.read(sessId).getTransientNotice(sessId) : null),
+    [socket],
   );
   const respondPermission = useCallback<UseChatSocket["respondPermission"]>(
     (p) => socket.read(p.sessId).respondPermission(p),
@@ -1146,52 +1262,56 @@ export function useChatSocket(opts: {
     auxiliaryScanMarkRef.current.clear();
   }, [userId]);
   useEffect(() => {
-    const marks = auxiliaryScanMarkRef.current;
-    if (marks.size > socket.size) {
-      for (const id of marks.keys()) {
-        if (!socket.read(id).sessions.has(id)) marks.delete(id);
+    const scanAuxiliary = () => {
+      const marks = auxiliaryScanMarkRef.current;
+      if (marks.size > socket.size) {
+        for (const id of marks.keys()) {
+          if (!socket.read(id).sessions.has(id)) marks.delete(id);
+        }
       }
-    }
-    for (const [sessId, session] of socket.entries()) {
-      const prev = marks.get(sessId);
-      if (prev && prev.ref === session.messages && prev.len === session.messages.length) {
-        continue;
+      for (const [sessId, session] of socket.entries()) {
+        const prev = marks.get(sessId);
+        if (prev && prev.ref === session.messages && prev.len === session.messages.length) {
+          continue;
+        }
+        marks.set(sessId, { ref: session.messages, len: session.messages.length });
+        for (const message of session.messages) {
+          if (
+            message._timelineAuxiliary !== "bash-tail" ||
+            message._payloadDeferred !== true ||
+            typeof message._timelineUnitKey !== "string" ||
+            typeof message._turnTapeId !== "string" ||
+            typeof message._recordOrdinal !== "number" ||
+            !Number.isSafeInteger(message._recordOrdinal)
+          ) continue;
+          const requestKey = `${userId ?? ""}\0${sessId}\0${message._timelineUnitKey}`;
+          if (auxiliaryHydrationRef.current.has(requestKey)) continue;
+          auxiliaryHydrationRef.current.add(requestKey);
+          void fetchTapeRecordPayload(
+            sessId,
+            message._turnTapeId,
+            message._recordOrdinal,
+            {
+              recordId: message.id,
+              role: message.role,
+              ...(typeof message._payloadSha256 === "string"
+                ? { contentSha256: message._payloadSha256 }
+                : {}),
+            },
+          ).then((records) => {
+            if (records) socket.read(sessId).resolveTimelineAuxiliary(sessId, message._timelineUnitKey!, records);
+          }).catch(() => {
+            // Clear scan mark so next history/sync can retry this deferred locator.
+            marks.delete(sessId);
+          }).finally(() => {
+            auxiliaryHydrationRef.current.delete(requestKey);
+          });
+        }
       }
-      marks.set(sessId, { ref: session.messages, len: session.messages.length });
-      for (const message of session.messages) {
-        if (
-          message._timelineAuxiliary !== "bash-tail" ||
-          message._payloadDeferred !== true ||
-          typeof message._timelineUnitKey !== "string" ||
-          typeof message._turnTapeId !== "string" ||
-          typeof message._recordOrdinal !== "number" ||
-          !Number.isSafeInteger(message._recordOrdinal)
-        ) continue;
-        const requestKey = `${userId ?? ""}\0${sessId}\0${message._timelineUnitKey}`;
-        if (auxiliaryHydrationRef.current.has(requestKey)) continue;
-        auxiliaryHydrationRef.current.add(requestKey);
-        void fetchTapeRecordPayload(
-          sessId,
-          message._turnTapeId,
-          message._recordOrdinal,
-          {
-            recordId: message.id,
-            role: message.role,
-            ...(typeof message._payloadSha256 === "string"
-              ? { contentSha256: message._payloadSha256 }
-              : {}),
-          },
-        ).then((records) => {
-          if (records) socket.read(sessId).resolveTimelineAuxiliary(sessId, message._timelineUnitKey!, records);
-        }).catch(() => {
-          // Clear scan mark so next history/sync can retry this deferred locator.
-          marks.delete(sessId);
-        }).finally(() => {
-          auxiliaryHydrationRef.current.delete(requestKey);
-        });
-      }
-    }
-  }, [fetchTapeRecordPayload, snap.version, socket, userId]);
+    };
+    scanAuxiliary();
+    return socket.subscribe(scanAuxiliary);
+  }, [fetchTapeRecordPayload, socket, userId]);
   const peekTapeRecordPayload = useCallback<UseChatSocket["peekTapeRecordPayload"]>(
     (sessId, tapeId, recordOrdinal, expected) => {
       if (
@@ -1291,6 +1411,8 @@ export function useChatSocket(opts: {
       browserOnline: snap.browserOnline,
       version: snap.version,
       metaVersion: snap.metaVersion,
+      subscribeLive,
+      getLiveVersion,
       readingRef,
       getMessages,
       getSession,
@@ -1334,6 +1456,8 @@ export function useChatSocket(opts: {
     }),
     [
       snap, opts.execution,
+      subscribeLive,
+      getLiveVersion,
       getMessages,
       getSession,
       isSending,

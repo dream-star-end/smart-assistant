@@ -35,6 +35,8 @@ export function metaToSession(m: SessionMeta, ownerUserId: string): Session {
     lastAt: m.lastAt,
     // 服务端无值(该会话从未显式选过/PATCH 尚未落地)= 键缺席,server-wins 合并不清掉本地意图。
     ...(m.modelId ? { modelId: m.modelId } : {}),
+    // 本机对话才有值；缺席 = 云端（或尚未上报），合并时不清掉本地已知的设备。
+    ...(m.executionDeviceId ? { executionDeviceId: m.executionDeviceId } : {}),
     ...(m.agentId ? { agentId: m.agentId } : {}),
     ...(m.lastMessagePreview ? { lastMessagePreview: m.lastMessagePreview } : {}),
   };

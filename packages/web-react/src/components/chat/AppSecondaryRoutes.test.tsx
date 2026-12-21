@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMemoryAuthSession } from "../../lib/authSession";
 import type { Session } from "../../lib/types";
@@ -266,6 +266,30 @@ describe("AppSecondaryRoutes 跨切片契约与 B-P1-4", () => {
       />,
     );
     expect(screen.getByTestId("skills-auth-state")).toHaveTextContent("guest-guide");
+  });
+
+  it("OCV5-1484: 连接器关闭时访问插件页不白屏，给出明确说明与前往技能/返回对话入口", () => {
+    const onOpenPluginsSkills = vi.fn();
+    const setBoardOpen = vi.fn();
+    render(
+      <AppNonChatWorkspaceBranch
+        {...makeMainBranchProps({
+          pluginsSkillsOpen: true,
+          pluginsSkillsTab: "plugins",
+          serverFeatures: { connectors: false },
+          onOpenPluginsSkills,
+          setBoardOpen,
+        })}
+      />,
+    );
+    expect(screen.getByTestId("plugins-connectors-disabled")).toBeInTheDocument();
+    expect(screen.getByText("插件连接器功能暂未开启")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "前往技能中心" }));
+    expect(onOpenPluginsSkills).toHaveBeenCalledWith("skills");
+    fireEvent.click(
+      within(screen.getByTestId("plugins-connectors-disabled")).getByRole("button", { name: "返回对话" }),
+    );
+    expect(setBoardOpen).toHaveBeenCalledWith(false);
   });
 
   it("Library / Taskboard 的 onOpenSession 支持回拉未在首屏缓存的历史会话，不存在时弹出中文 Toast", async () => {

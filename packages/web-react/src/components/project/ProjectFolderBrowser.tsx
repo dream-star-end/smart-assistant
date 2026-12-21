@@ -1,4 +1,4 @@
-import { ChevronRight, Download, File as FileIcon, Folder, FolderOpen, Link2, Pin } from "lucide-react";
+import { ChevronRight, Copy, Download, File as FileIcon, Folder, FolderOpen, Link2, Pin } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { AuthEpochStaleError, api } from "../../lib/api";
 import { formatBytes, saveBlob } from "../../lib/chat/download";
@@ -18,12 +18,15 @@ export function ProjectFolderBrowser({
   boardProjectId,
   authSession,
   onPinned,
+  onExportLargeFile,
 }: {
   chatProjectId: string;
   boardProjectId: string;
   authSession: AuthSession;
   /** 加入常用成功后（让文件列表重拉）。 */
   onPinned?: () => void;
+  /** 可选：>2 MB 文件受限于网关代理响应上限（2 MB），由宿主发起一条会话指令让专家导出到「产出」签名直链下载。 */
+  onExportLargeFile?: (relPath: string, name: string) => void;
 }) {
   const toast = useToast();
   const [path, setPath] = useState("");
@@ -106,6 +109,16 @@ export function ProjectFolderBrowser({
     }
   };
 
+  const copyExportPrompt = async (rel: string, name: string) => {
+    const prompt = `请把项目工作区里的文件「${rel}」导出为可下载文件。`;
+    try {
+      await navigator.clipboard.writeText(prompt);
+      toast(`已复制「${name}」的导出指令，发给本项目会话中的助手即可在「产出」页签下载`, "success");
+    } catch {
+      toast(`请在项目会话中让助手导出「${rel}」，完成后可在「产出」页签下载`, "info");
+    }
+  };
+
   const crumbs = path ? path.split("/") : [];
 
   return (
@@ -130,7 +143,7 @@ export function ProjectFolderBrowser({
       ) : error === "load" ? (
         <Alert tone="danger" title="项目文件夹没有加载出来">
           <Button size="sm" variant="secondary" onClick={() => void load(path)}>
-            继续
+            重试
           </Button>
         </Alert>
       ) : !listing ? (
@@ -200,9 +213,32 @@ export function ProjectFolderBrowser({
                       </span>
                     )}
                     {e.type === "file" && (e.size ?? 0) > FOLDER_DOWNLOAD_MAX_BYTES && (
-                      <span className="shrink-0 text-caption tabular-nums text-faint">
-                        {formatBytes(e.size)}，超过 2 MB 不能在这里下载
-                      </span>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span
+                          className="text-caption tabular-nums text-faint"
+                          title="当前不支持直接下载超过 2 MB 的工作区文件，可在会话中让助手导出后从「产出」页签下载"
+                        >
+                          {formatBytes(e.size)} · 超过 2 MB，需经会话导出
+                        </span>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          aria-label={`导出大文件 ${e.name}`}
+                          onClick={() => {
+                            if (onExportLargeFile) onExportLargeFile(rel, e.name);
+                            else void copyExportPrompt(rel, e.name);
+                          }}
+                        >
+                          {onExportLargeFile ? (
+                            "对话中导出"
+                          ) : (
+                            <>
+                              <Copy size={12} aria-hidden />
+                              复制导出指令
+                            </>
+                          )}
+                        </Button>
+                      </div>
                     )}
                     {e.type === "file" && (e.size ?? 0) <= FOLDER_DOWNLOAD_MAX_BYTES && (
                       <>

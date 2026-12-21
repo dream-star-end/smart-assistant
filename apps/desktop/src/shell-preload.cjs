@@ -149,6 +149,12 @@ const settingsApi = Object.freeze({
       Object.freeze({ action: 'set-close-to-tray', enabled: enabled === true }),
     )
   },
+  setRemoteAccess(enabled) {
+    return ipcRenderer.invoke(
+      SETTINGS_CHANNEL,
+      Object.freeze({ action: 'set-remote-access', enabled: enabled === true }),
+    )
+  },
 })
 
 function invokeUpdateAction(action) {

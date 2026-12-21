@@ -188,6 +188,26 @@ async function resolveSessionWorkspaceMode(
   return mode;
 }
 
+/**
+ * Desktop turns carry the session's chat project so the device can run it in
+ * the local folder bound to that project. A failed read only costs the folder
+ * (the device falls back to its default directory), never the turn.
+ */
+async function loadDesktopChatProjectId(
+  ctx: BridgeConnectionCtx,
+  peerId: string,
+  turnLog: Logger | null,
+): Promise<string | null> {
+  const load = ctx.shared.deps.loadSessionChatProjectId;
+  if (!ctx.endpoint?.desktop || !load) return null;
+  try {
+    return await load(ctx.uid, peerId);
+  } catch (err) {
+    turnLog?.warn("user-chat-bridge: load session chat project failed", { sessionId: peerId, err });
+    return null;
+  }
+}
+
 function attachSanitizedHistory(
   enriched: Record<string, unknown>,
   rawHistory: unknown[] | null,
@@ -295,6 +315,8 @@ async function enrichWorkspaceHistoryAndGoal(args: {
       return null;
     }
     let enriched: Record<string, unknown> = { ...frameObj, _workspaceMode: wsMode };
+    const chatProjectId = await loadDesktopChatProjectId(ctx, peerId, turnLog);
+    if (chatProjectId) enriched._chatProjectId = chatProjectId;
     Reflect.deleteProperty(enriched, "_masterHistoricalMessages");
     Reflect.deleteProperty(enriched, CROSS_POOL_CHECKPOINT_FIELD);
     enriched = attachSanitizedHistory(enriched, hist.rawHistory, peerId, clientMessageId, turnLog);

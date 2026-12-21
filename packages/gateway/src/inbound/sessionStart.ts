@@ -123,6 +123,9 @@ function buildGetOrCreateSessionArgs(opts: {
     userId: turnOpts.activeUserId,
     workspaceMode: turnOpts.safeWorkspaceMode ?? undefined,
     ...(chatWorkspace.workspaceCwd ? { workspaceCwd: chatWorkspace.workspaceCwd } : {}),
+    ...(chatWorkspace.desktopProjectRoot !== undefined
+      ? { desktopProjectRoot: chatWorkspace.desktopProjectRoot }
+      : {}),
     projectId: chatWorkspace.projectId,
     contextFingerprint: chatWorkspace.contextFingerprint,
     assetsRevision: chatWorkspace.assetsRevision,
@@ -170,6 +173,7 @@ export async function startInboundSession(opts: {
   const chatWorkspace = await deps.resolveChatRunWorkspace({
     sessionId: frame.peer.id,
     ...(cronBoardOverride ? { boardProjectId: cronBoardOverride } : {}),
+    ...(typeof frame._chatProjectId === 'string' ? { chatProjectId: frame._chatProjectId } : {}),
   })
   if (chatWorkspace.unavailable) {
     host.log.warn('project context unavailable; turn held', {

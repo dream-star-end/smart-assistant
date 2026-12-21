@@ -39,8 +39,8 @@ test('no fallback POST on old server, wrong effort, lack of permission or unavai
   for(const [response,why] of [
     [Response.json(caps(pilotModel)),/未发送窗口信息/],
     [Response.json({...caps(pilotHelium),effort:'high'}),/未发送窗口信息/],
-    [new Response('',{status:403}),/Helium Low 使用权限/],
-    [new Response('',{status:503}),/Helium Low 暂不可用/],
+    [new Response('',{status:403}),/视觉增强 使用权限/],
+    [new Response('',{status:503}),/视觉增强 暂不可用/],
   ]) {
     const requests=[]
     const client=createDecisionClient({getAuth, model:pilotHelium, fetchImpl:async(url,init)=>{

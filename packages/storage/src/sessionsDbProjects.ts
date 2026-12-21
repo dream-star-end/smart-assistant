@@ -333,6 +333,8 @@ export type ClientSessionMetaPatch = {
   projectId?: string | null
   pinned?: boolean
   archived?: boolean
+  /** 执行环境：null = 云端；字符串 = 桌面设备 id（格式由路由层校验）。 */
+  executionDeviceId?: string | null
 }
 
 export type PatchClientSessionMetaResult =
@@ -850,6 +852,10 @@ export async function _sqlitePatchClientSessionMeta(
     if (patch.archived !== undefined) {
       sets.push('archived_at = ?')
       params.push(patch.archived ? now : null)
+    }
+    if (patch.executionDeviceId !== undefined) {
+      sets.push('execution_device_id = ?')
+      params.push(patch.executionDeviceId)
     }
     const row = db
       .prepare(

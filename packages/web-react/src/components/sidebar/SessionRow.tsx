@@ -1,6 +1,7 @@
 import {
   Archive,
   FolderInput,
+  Monitor,
   MoreHorizontal,
   Pencil,
   Pin,
@@ -34,6 +35,8 @@ import { formatDate } from "../ui/TimeAgo";
 import { formatCompactDuration, sessionDurationWindow } from "./compactDuration";
 import { SESSION_DRAG_TYPE } from "./constants";
 import { HighlightedText } from "./highlight";
+
+export type SessionRowDeviceStatus = "online" | "offline" | "local_only";
 
 /** 触屏长按呼出行菜单的阈值（与 iOS 系统长按手感接近）。 */
 const LONG_PRESS_MS = 450;
@@ -71,6 +74,8 @@ export const SessionRow = memo(function SessionRow({
   noHover,
   highlightQuery,
   projectHint,
+  deviceName,
+  deviceStatus,
 }: {
   session: Session;
   active: boolean;
@@ -105,6 +110,10 @@ export const SessionRow = memo(function SessionRow({
   highlightQuery?: string;
   /** 「最近」视图与搜索结果中显示会话所在项目微胶囊。 */
   projectHint?: string;
+  /** 本机对话所在电脑的名称（session.executionDeviceId 有值时显示电脑小图标）。 */
+  deviceName?: string;
+  /** 所在电脑的可用性；离线 / 仅限该电脑时图标置灰。undefined = 状态未知。 */
+  deviceStatus?: SessionRowDeviceStatus;
 }) {
   const title = s.title || "新对话";
   // 「更多」菜单关闭后的焦点归还：鼠标关闭不把焦点拉回 hover 才可见的触发钮（原行为），
@@ -243,6 +252,20 @@ export const SessionRow = memo(function SessionRow({
               title
             )}
           </span>
+          {s.executionDeviceId && (
+            <span
+              data-testid="session-row-local"
+              data-device-status={deviceStatus}
+              title={deviceStatus === "offline" ? `「${deviceName ?? "这台电脑"}」离线`
+                : deviceStatus === "local_only" ? `仅限在「${deviceName ?? "那台电脑"}」上使用`
+                : `在「${deviceName ?? "本机"}」上运行`}
+              className={cn("ml-1.5 inline-flex shrink-0",
+                deviceStatus === "offline" || deviceStatus === "local_only" ? "text-faint/50" : "text-faint")}
+            >
+              <Monitor size={12} strokeWidth={1.8} aria-hidden />
+              <span className="sr-only">{deviceStatus === "offline" ? "本机对话，电脑离线" : "本机对话"}</span>
+            </span>
+          )}
           {projectHint && (
             <span
               data-testid="session-row-project"

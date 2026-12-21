@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -6,6 +7,8 @@ export const LOG_PRODUCT_DIR = 'Clarvy'
 export const LOG_DIR_NAME = 'logs'
 export const LOG_MAX_BYTES = 20 * 1024 * 1024
 export const LOG_MAX_FILES = 5
+const FLUSH_INTERVAL_MS = 50
+const MAX_PENDING_LINES = 512 // limit-registered: desktop.host_log.max_pending_lines
 
 const SECRET_KEY = /verifier|token|secret|password|private[_-]?key|credential|pem|cert/i
 
@@ -89,12 +92,37 @@ function rotate(filePath, maxFiles, fsImpl) {
   }
 }
 
+async function rotateAsync(filePath, maxFiles, fspImpl) {
+  const last = `${filePath}.${maxFiles - 1}`
+  try {
+    await fspImpl.rm(last, { force: true })
+  } catch {
+    /* */
+  }
+  for (let index = maxFiles - 2; index >= 1; index -= 1) {
+    const from = `${filePath}.${index}`
+    const to = `${filePath}.${index + 1}`
+    try {
+      await fspImpl.rename(from, to)
+    } catch {
+      /* */
+    }
+  }
+  try {
+    await fspImpl.rename(filePath, `${filePath}.1`)
+  } catch {
+    /* */
+  }
+}
+
 export function createHostLogger({
   directory,
   now = () => new Date(),
   maxBytes = LOG_MAX_BYTES,
   maxFiles = LOG_MAX_FILES,
   fsImpl = fs,
+  fspImpl = fsp,
+  flushIntervalMs = FLUSH_INTERVAL_MS,
   containerId = null,
   generation = null,
 } = {}) {
@@ -102,14 +130,139 @@ export function createHostLogger({
     throw new TypeError('log directory required')
   }
 
+  let dirReady = false
+  const pending = []
+  let flushTimer = null
+  let flushChain = Promise.resolve()
+
   function currentFile(date) {
     return path.join(directory, `lah-${yyyymmdd(date)}.jsonl`)
   }
 
+  function ensureDirSync() {
+    if (dirReady) return
+    fsImpl.mkdirSync(directory, { recursive: true, mode: 0o700 })
+    dirReady = true
+  }
+
+  async function ensureDirAsync() {
+    if (dirReady) return
+    await fspImpl.mkdir(directory, { recursive: true, mode: 0o700 })
+    dirReady = true
+  }
+
+  function drainPendingSync() {
+    if (flushTimer) {
+      clearTimeout(flushTimer)
+      flushTimer = null
+    }
+    if (pending.length === 0) return
+    const items = pending.splice(0, pending.length)
+    try {
+      ensureDirSync()
+      const knownSizes = new Map()
+      for (const { filePath, line } of items) {
+        let size = knownSizes.get(filePath)
+        if (size === undefined) {
+          try {
+            size = fsImpl.statSync(filePath).size
+          } catch {
+            size = 0
+          }
+        }
+        const bytes = Buffer.byteLength(line)
+        if (size > 0 && size + bytes > maxBytes) {
+          rotate(filePath, maxFiles, fsImpl)
+          size = 0
+        }
+        fsImpl.appendFileSync(filePath, line, { mode: 0o600 })
+        knownSizes.set(filePath, size + bytes)
+      }
+    } catch {
+      /* logging must never throw into Host */
+    }
+  }
+
+  async function drainPendingAsync() {
+    if (flushTimer) {
+      clearTimeout(flushTimer)
+      flushTimer = null
+    }
+    if (pending.length === 0) return
+    const items = pending.splice(0, pending.length)
+    try {
+      await ensureDirAsync()
+      const knownSizes = new Map()
+      let batchFile = null
+      let batchChunks = []
+      let batchBytes = 0
+
+      const commitBatch = async () => {
+        if (!batchFile || batchChunks.length === 0) return
+        const payload = batchChunks.join('')
+        await fspImpl.appendFile(batchFile, payload, { mode: 0o600 })
+        knownSizes.set(batchFile, (knownSizes.get(batchFile) ?? 0) + batchBytes)
+        batchChunks = []
+        batchBytes = 0
+      }
+
+      for (const { filePath, line } of items) {
+        if (batchFile && batchFile !== filePath) {
+          await commitBatch()
+        }
+        batchFile = filePath
+        let size = knownSizes.get(filePath)
+        if (size === undefined) {
+          try {
+            size = (await fspImpl.stat(filePath)).size
+          } catch {
+            size = 0
+          }
+          knownSizes.set(filePath, size)
+        }
+        const bytes = Buffer.byteLength(line)
+        if (size + batchBytes > 0 && size + batchBytes + bytes > maxBytes) {
+          await commitBatch()
+          await rotateAsync(filePath, maxFiles, fspImpl)
+          knownSizes.set(filePath, 0)
+        }
+        batchChunks.push(line)
+        batchBytes += bytes
+      }
+      await commitBatch()
+    } catch {
+      /* logging must never throw into Host */
+    }
+  }
+
+  function scheduleFlush() {
+    if (flushTimer) return
+    flushTimer = setTimeout(() => {
+      flushTimer = null
+      flushChain = flushChain.then(() => drainPendingAsync())
+    }, Math.max(1, flushIntervalMs))
+    flushTimer.unref?.()
+  }
+
+  function flush() {
+    if (flushTimer) {
+      clearTimeout(flushTimer)
+      flushTimer = null
+    }
+    flushChain = flushChain.then(() => drainPendingAsync())
+    return flushChain
+  }
+
+  const onProcessExit = () => {
+    drainPendingSync()
+  }
+  process.once('exit', onProcessExit)
+
   function write(level, event, fields = {}) {
     const tsDate = typeof now === 'function' ? now() : now
+    const resolvedDate = tsDate instanceof Date ? tsDate : new Date(tsDate)
     const record = redactLogValue({
-      ts: tsDate instanceof Date ? tsDate.toISOString() : new Date(tsDate).toISOString(),
+      ts: resolvedDate.toISOString(),
       level,
       event,
       containerId: fields.containerId ?? containerId,
@@ -125,28 +278,24 @@ export function createHostLogger({
     if (record.muxStreamId === undefined) Reflect.deleteProperty(record, 'muxStreamId')
     if (record.errCode === undefined) Reflect.deleteProperty(record, 'errCode')
     const line = `${JSON.stringify(record)}\n`
-    try {
-      fsImpl.mkdirSync(directory, { recursive: true, mode: 0o700 })
-      const filePath = currentFile(tsDate instanceof Date ? tsDate : new Date(tsDate))
-      let size = 0
-      try {
-        size = fsImpl.statSync(filePath).size
-      } catch {
-        size = 0
-      }
-      if (size > 0 && size + Buffer.byteLength(line) > maxBytes) {
-        rotate(filePath, maxFiles, fsImpl)
-      }
-      fsImpl.appendFileSync(filePath, line, { mode: 0o600 })
-    } catch {
-      /* logging must never throw into Host */
+    const filePath = currentFile(resolvedDate)
+    if (pending.length >= MAX_PENDING_LINES) {
+      pending.shift()
     }
+    pending.push({ filePath, line })
+    scheduleFlush()
     return record
   }
 
   return {
     directory,
     redact: redactLogValue,
+    flush,
+    flushSync: drainPendingSync,
+    dispose() {
+      process.off('exit', onProcessExit)
+      drainPendingSync()
+    },
     info(event, fields) {
       return write('info', event, fields)
     },

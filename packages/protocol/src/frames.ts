@@ -338,6 +338,10 @@ export const InboundMessage = Type.Object({
   /** Master-only, database-authoritative default workspace policy. Browser
    * input is always stripped before the master injects this field. */
   _workspaceMode: Type.Optional(SessionWorkspaceMode),
+  /** Master-only chat project of this session, injected on frames routed to a
+   * desktop device (selects the bound local project folder). Browser input is
+   * always stripped first. */
+  _chatProjectId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
   /** Device class the browser/desktop client authored this turn on (OCV5-1154). Optional and
    * strictly enumerated; old clients omit it and the commercial bridge falls back to UA
    * inference. Wire name MUST stay `clientDeviceClass`. */

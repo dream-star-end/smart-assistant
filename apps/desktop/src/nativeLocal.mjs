@@ -1,6 +1,6 @@
 /** Main process only. Product pages have no preload and never receive credentials. */
 import path from 'node:path'
-import { realpath, stat } from 'node:fs/promises'
+import { access, constants as fsConstants, realpath, stat } from 'node:fs/promises'
 import { createHash, randomBytes } from 'node:crypto'
 import { DESKTOP_APP_ID, generatePkceVerifier, pkceChallengeS256, enrollPlatformName } from './enroll.mjs'
 import { normalizeIdentityRecord } from './identity.mjs'
@@ -15,22 +15,66 @@ const PENDING_ROUTING_MAX = 64
 const ROUTING_BODY_MAX = 4096
 const err = (code) => Object.assign(new Error(code), { code })
 
+export const PROJECT_ROOT_ERROR_MESSAGES = Object.freeze({
+  INVALID_PATH: '路径格式无效，请选择电脑上的具体文件夹。',
+  NOT_FOUND: '找不到这个文件夹，可能已被移动、删除或所在磁盘未连接。',
+  NOT_DIRECTORY: '所选位置不是文件夹，请选择具体的项目文件夹。',
+  NO_PERMISSION: '没有访问这个文件夹的权限，请检查系统目录权限后重试。',
+  HOME_OR_DRIVE_ROOT: '不能直接授权整个磁盘或用户主目录，请选择具体的子文件夹。',
+  PROTECTED_ROOT: '不能选择系统或应用数据目录，请选择具体的项目文件夹。',
+})
+
 // Resolve links before the native grant. Never treat a drive, the entire
 // home directory or the desktop's protected credentials as a project.
-export async function projectRoot(input, { home, protectedRoots }) {
-  if (!input || !path.isAbsolute(input)) return null
-  const root = await realpath(input).catch(() => null)
-  if (!root || path.parse(root).root === root || !(await stat(root).catch(() => null))?.isDirectory()) return null
+export async function validateProjectRoot(input, { home, protectedRoots = [] } = {}) {
+  if (!input || typeof input !== 'string' || !path.isAbsolute(input)) {
+    return { ok: false, code: 'INVALID_PATH', message: PROJECT_ROOT_ERROR_MESSAGES.INVALID_PATH }
+  }
+  let root
+  try {
+    root = await realpath(input)
+  } catch (error) {
+    const code = error?.code === 'EACCES' || error?.code === 'EPERM' ? 'NO_PERMISSION' : 'NOT_FOUND'
+    return { ok: false, code, message: PROJECT_ROOT_ERROR_MESSAGES[code] }
+  }
+  if (!root || path.parse(root).root === root) {
+    return { ok: false, code: 'HOME_OR_DRIVE_ROOT', message: PROJECT_ROOT_ERROR_MESSAGES.HOME_OR_DRIVE_ROOT }
+  }
+  let info
+  try {
+    info = await stat(root)
+  } catch (error) {
+    const code = error?.code === 'EACCES' || error?.code === 'EPERM' ? 'NO_PERMISSION' : 'NOT_FOUND'
+    return { ok: false, code, message: PROJECT_ROOT_ERROR_MESSAGES[code] }
+  }
+  if (!info?.isDirectory()) {
+    return { ok: false, code: 'NOT_DIRECTORY', message: PROJECT_ROOT_ERROR_MESSAGES.NOT_DIRECTORY }
+  }
+  try {
+    await access(root, fsConstants.R_OK)
+  } catch {
+    return { ok: false, code: 'NO_PERMISSION', message: PROJECT_ROOT_ERROR_MESSAGES.NO_PERMISSION }
+  }
   const within = (base, target) => {
     const delta = path.relative(base, target)
     return delta !== '..' && !delta.startsWith('..' + path.sep) && !path.isAbsolute(delta)
   }
-  if (within(root, await realpath(home).catch(() => home))) return null
-  for (const dir of protectedRoots) {
-    const secure = await realpath(dir).catch(() => dir)
-    if (within(secure, root) || within(root, secure)) return null
+  if (home && within(root, await realpath(home).catch(() => home))) {
+    return { ok: false, code: 'HOME_OR_DRIVE_ROOT', message: PROJECT_ROOT_ERROR_MESSAGES.HOME_OR_DRIVE_ROOT }
   }
-  return root
+  for (const dir of protectedRoots) {
+    if (!dir) continue
+    const secure = await realpath(dir).catch(() => dir)
+    if (within(secure, root) || within(root, secure)) {
+      return { ok: false, code: 'PROTECTED_ROOT', message: PROJECT_ROOT_ERROR_MESSAGES.PROTECTED_ROOT }
+    }
+  }
+  return { ok: true, root }
+}
+
+export async function projectRoot(input, { home, protectedRoots }) {
+  const checked = await validateProjectRoot(input, { home, protectedRoots })
+  return checked.ok ? checked.root : null
 }
 
 export function newLocalScope() {

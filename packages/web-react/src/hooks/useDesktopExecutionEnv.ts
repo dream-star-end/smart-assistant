@@ -50,7 +50,11 @@ export interface DesktopExecutionEnvSnapshot {
 export interface UseDesktopExecutionEnvResult extends DesktopExecutionEnvSnapshot {
   awaitingConfirmation: boolean;
   refresh: (opts?: { force?: boolean; silent?: boolean }) => Promise<DesktopDevicesResponse | null>;
-  switchExecutionEnv: (next: ExecutionEnv, deviceId?: string) => Promise<DesktopRoutingModeResponse | null>;
+  /**
+   * 设备级：暂停 / 恢复某台电脑的本机服务（仅桌面端）。与单个对话的运行位置无关，
+   * 后者见 useSessionExecution().switchExecutionEnv。
+   */
+  setDeviceRoutingMode: (next: ExecutionEnv, deviceId?: string) => Promise<DesktopRoutingModeResponse | null>;
 }
 
 const EMPTY_DEVICES: DesktopDeviceSummary[] = [];
@@ -315,9 +319,14 @@ async function performSwitchExecutionEnv(
   }
 }
 
+/** 只读当前账号已加载的电脑列表（侧栏等展示用），不发起请求。 */
+export function useKnownDesktopDevices(): Pick<DesktopExecutionEnvSnapshot, "devices" | "loaded" | "localModeAvailable"> {
+  return useSyncExternalStore(subscribe, () => storeSnapshot, () => IDLE_SNAPSHOT);
+}
+
 /**
- * 共享执行环境状态 Hook（本机桌面 vs 云端容器）：
- * 统一同步输入区切换器、模型选择器、设置页 DesktopDevicesSection 与断线横幅 ConnectionStatusBanner。
+ * 共享电脑列表与设备级状态 Hook：同步输入区环境胶囊、模型选择器、侧栏与设置页 DesktopDevicesSection。
+ * 单个对话的运行位置由 useSessionExecution 管理。
  */
 export function useDesktopExecutionEnv(
   auth: AuthSession | null,
@@ -364,7 +373,7 @@ export function useDesktopExecutionEnv(
     };
   }, [enabled, options?.watchFocus, refresh]);
 
-  const switchExecutionEnv = useCallback(
+  const setDeviceRoutingMode = useCallback(
     (next: ExecutionEnv, deviceId?: string) => {
       if (!auth || !desktop || !enabled || scopeKeyFor(auth) !== scopeKey) return Promise.resolve(null);
       return performSwitchExecutionEnv(auth, next, deviceId);
@@ -377,8 +386,8 @@ export function useDesktopExecutionEnv(
     executionEnv: desktop ? snapshot.executionEnv : "cloud",
     awaitingConfirmation: desktop && enabled && (!snapshot.loaded || snapshot.loadFailed),
     refresh,
-    switchExecutionEnv,
-  }), [snapshot, desktop, enabled, refresh, switchExecutionEnv]);
+    setDeviceRoutingMode,
+  }), [snapshot, desktop, enabled, refresh, setDeviceRoutingMode]);
 }
 
 export interface DesktopModelAutoAdaptInput {
@@ -410,7 +419,7 @@ export function useDesktopModelAutoAdapt({
         typeof fallback.display_name === "string" && fallback.display_name.trim()
           ? fallback.display_name.trim()
           : fallback.id;
-      toast(`已切换至本机执行环境，模型已自动适配为「${displayName}」`, "info");
+      toast(`在本机运行，已换用同系列的「${displayName}」`, "info");
     },
     [
       setModelId,
@@ -429,22 +438,17 @@ export function useDesktopModelAutoAdapt({
         return false;
       }
       const fallback = pickRemotePoolFallbackModel(candidateId, models);
-      if (fallback) {
-        applyFallback(fallback, sid);
-      } else {
-        // Never leave a cloud-only model selected in desktop mode. Sending it
-        // would route into a local container that cannot attest the model
-        // authority capability and shows as an unexplained offline device.
-        const adaptKey = `${sid ?? "__draft__"}:__no_remote_pool__`;
-        setModelId(undefined);
-        if (lastAdaptTargetRef.current !== adaptKey) {
-          lastAdaptTargetRef.current = adaptKey;
-          toast("本机没有可用的远程服务池模型，请切回云端执行后再发送", "info");
-        }
+      if (!fallback) {
+        // No same-family model runs locally. Keep the user's choice visible:
+        // the composer marks it "该模型仅在云端可用" next to the model button
+        // and the send guard holds the message, so nothing reaches the computer.
+        setModelId(candidateId);
+        return false;
       }
+      applyFallback(fallback, sid);
       return true;
     },
-    [applyFallback, executionEnv, models, setModelId, toast],
+    [applyFallback, executionEnv, models, setModelId],
   );
 
   useEffect(() => {

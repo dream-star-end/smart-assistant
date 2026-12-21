@@ -1055,6 +1055,7 @@ async function buildInitialOrRefreshedSession(args: {
     _identityCompat: opts.hermeticNoTools ? undefined : identity.context,
     sessionKey: opts.sessionKey, agentId: opts.agent.id, channel: opts.channel ?? 'webchat', peerId: opts.peerId ?? 'unknown',
     userId: opts.userId, workspaceMode, workspaceCwd: cwd, projectId: opts.projectId,
+    ...(opts.desktopProjectRoot ? { desktopProjectRoot: opts.desktopProjectRoot } : {}),
     contextFingerprint: opts.contextFingerprint ?? (await computeSessionContextFingerprint(opts.projectId, opts.assetsRevision)),
     runContext: opts.runContext, frozenProjectContext: opts.frozenProjectContext,
     repoSessionId,

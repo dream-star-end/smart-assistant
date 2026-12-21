@@ -2631,7 +2631,7 @@ describe('ModelSelector 执行环境联动（本机桌面仅远程服务池模�
     { id: 'gpt-6-luna-remote', display_name: 'GPT-6 Luna 远程池', min_plan_code: 'pro' },
   ]
 
-  it('desktop 环境严格仅展示远程服务池模型与远程锁定行，并支持顶部一键「切到云端容器」', async () => {
+  it('desktop 环境严格仅展示远程服务池模型与远程锁定行，并支持顶部一键「在云端继续」', async () => {
     const onSwitchEnv = vi.fn()
     const { rerender } = render(
       <ModelSelector
@@ -2648,7 +2648,7 @@ describe('ModelSelector 执行环境联动（本机桌面仅远程服务池模�
     openMenu(trigger)
 
     const banner = await screen.findByTestId('model-picker-desktop-env-banner')
-    expect(banner).toHaveTextContent('本机执行环境仅支持远程服务池模型')
+    expect(banner).toHaveTextContent('部分模型仅在云端可用')
 
     expect(document.querySelector('[data-model-id="gpt-6.2-sol-remote"]')).toBeInTheDocument()
     expect(document.querySelector('[data-model-id="antigravity-gemini-4-neon-remote"]')).toBeInTheDocument()
@@ -2677,7 +2677,7 @@ describe('ModelSelector 执行环境联动（本机桌面仅远程服务池模�
     expect(document.querySelector('[data-model-id="gpt-6.3-astra"]')).toBeInTheDocument()
   })
 
-  it('desktop 环境无任何远程服务池模型时仍可打开并展示空态与「切到云端容器」按钮', async () => {
+  it('desktop 环境无任何远程服务池模型时仍可打开并展示空态与「在云端继续」按钮', async () => {
     const onSwitchEnv = vi.fn()
     const localOnly: PublicModel[] = [
       { id: 'deepseek-v4-flash', display_name: 'DeepSeek V4 Flash', placement: 'local' },
@@ -2697,7 +2697,7 @@ describe('ModelSelector 执行环境联动（本机桌面仅远程服务池模�
     openMenu(trigger)
 
     const empty = await screen.findByTestId('model-picker-desktop-empty')
-    expect(empty).toHaveTextContent('暂无可用的远程服务池模型')
+    expect(empty).toHaveTextContent('本机暂无可用模型')
     fireEvent.click(screen.getByTestId('model-picker-empty-switch-cloud-btn'))
     expect(onSwitchEnv).toHaveBeenCalledWith('cloud')
   })

@@ -264,6 +264,8 @@ export interface UserChatBridgeDeps {
     uid: bigint,
     sessionId: string,
   ) => Promise<SessionWorkspaceMode | null>;
+  /** Chat project of a session owned by `uid` (null = none); attached to desktop-routed turns. */
+  loadSessionChatProjectId?: (uid: bigint, sessionId: string) => Promise<string | null>;
   codexBinding?: CodexBindingHandle;
   createCodexRoute?: (args: {
     containerId: number;

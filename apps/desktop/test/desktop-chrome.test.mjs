@@ -12,7 +12,7 @@ for (const platform of ['win32', 'darwin', 'linux']) {
     const options = nativeWindowOptions({ platform, minWidth: 680, minHeight: 420, bounds })
     assert.deepEqual(options, {
       x: -1250, y: 0, width: 1200, height: 680, minWidth: 680, minHeight: 420,
-      frame: true, title: '从简', show: false, autoHideMenuBar: platform !== 'darwin',
+      frame: true, title: '从简', show: false, autoHideMenuBar: false,
       backgroundColor: '#faf9f6',
     })
   })

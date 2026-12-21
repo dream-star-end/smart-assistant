@@ -30,13 +30,13 @@ test('modal shell modes hide and own focus over the product view', () => {
   assert.equal(normalizeShellMode('attacker-mode'), 'toolbar')
 })
 
-test('downloads cannot replace network or non-network recovery surfaces', () => {
+test('downloads stay accessible in offline/recovery state and restore offline view on close', () => {
   const offline = { network: 'offline', error: { kind: 'offline' } }
   const loadFailed = { network: 'unknown', error: { kind: 'load-failed' } }
 
   for (const state of [offline, loadFailed]) {
     assert.equal(hasProductRecoveryState(state), true)
-    assert.equal(canOpenDownloads(state), false)
+    assert.equal(canOpenDownloads(state), true)
     assert.equal(shellModeAfterDownloadsClose(state), 'offline')
   }
 })

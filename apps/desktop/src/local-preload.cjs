@@ -1,6 +1,6 @@
 'use strict'
 
-const { contextBridge, ipcRenderer } = require('electron')
+const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
 const LOCAL_HOST_CHANNEL = 'clarvy:local-host'
 const LOCAL_STATUS_CHANNEL = 'clarvy:local-status'
@@ -8,10 +8,14 @@ const COMMAND_TYPES = new Set([
   'approve-op',
   'choose-workspace',
   'connect-local',
+  'copy-diagnostics',
   'deny-op',
   'fallback-cloud',
   'get-status',
+  'rebind-device',
+  'relocate-workspace',
   'remove-workspace',
+  'set-remote-access',
   'set-workspace',
   'start-enroll',
 ])
@@ -28,7 +32,7 @@ function normalizeCommand(value) {
   if (!isPlainRecord(value) || !COMMAND_TYPES.has(value.type)) return null
   const keys = Object.keys(value)
 
-  if (value.type === 'set-workspace' || value.type === 'remove-workspace') {
+  if (value.type === 'set-workspace' || value.type === 'remove-workspace' || value.type === 'relocate-workspace') {
     if (
       keys.length !== 2 ||
       typeof value.path !== 'string' ||
@@ -38,6 +42,11 @@ function normalizeCommand(value) {
       return null
     }
     return Object.freeze({ type: value.type, path: value.path })
+  }
+
+  if (value.type === 'set-remote-access') {
+    if (keys.length !== 2 || typeof value.enabled !== 'boolean') return null
+    return Object.freeze({ type: 'set-remote-access', enabled: value.enabled })
   }
 
   if (value.type === 'approve-op' || value.type === 'deny-op') {
@@ -71,6 +80,17 @@ const api = Object.freeze({
     const normalized = normalizeCommand(payload)
     if (!normalized) throw new TypeError('Unsupported Clarvy local-host command')
     return ipcRenderer.invoke(LOCAL_HOST_CHANNEL, normalized)
+  },
+  getPathForFile(file) {
+    try {
+      if (webUtils && typeof webUtils.getPathForFile === 'function') {
+        const resolved = webUtils.getPathForFile(file)
+        return typeof resolved === 'string' ? resolved : ''
+      }
+    } catch {
+      /* ignore invalid file object */
+    }
+    return typeof file?.path === 'string' ? file.path : ''
   },
   onApprovalPending(listener) {
     if (typeof listener !== 'function') return () => {}

@@ -27,6 +27,7 @@ import { reportClientFriction } from "../lib/clientFriction";
 import { normalizeMessageReplyQuote } from "@openclaude/protocol/messageReplyTypes";
 import type { Agent } from "../lib/agents";
 import type { AuthSession } from "../lib/types";
+import type { ComposerPrefillState } from "./useCentersOverlayState";
 import type { UseChatSocket } from "./useChatSocket";
 import type { ManageTab } from "../lib/manageTabs";
 import type { SettingsDestinationSection } from "../lib/productCapabilities";
@@ -94,7 +95,7 @@ export type ChatCardActionsInput = {
   setBusy: React.Dispatch<React.SetStateAction<boolean>>;
   setChatError: React.Dispatch<React.SetStateAction<ChatError | null>>;
   setCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
-  setComposerPrefill: React.Dispatch<React.SetStateAction<{ text: string; nonce: number; appMode?: boolean; } | null>>;
+  setComposerPrefill: React.Dispatch<React.SetStateAction<ComposerPrefillState | null>>;
   setMessageFeedback: React.Dispatch<React.SetStateAction<FeedbackContext | null>>;
   setMessageReplyTarget: React.Dispatch<React.SetStateAction<{ sessionId: string; quote: { text: string; messageId: string; role: "user" | "assistant"; }; } | null>>;
   setModelPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -447,12 +448,28 @@ export function useChatCardActions({
       if (exact._replyTo && activeId) {
         setMessageReplyTarget?.({ sessionId: activeId, quote: exact._replyTo });
       }
-      setComposerPrefill({ ...next, nonce: Date.now() });
-      if (exact._media && exact._media.length > 0) {
-        toast("原消息包含附件，文字已填入输入框，如需带附件发送请重新添加", "info");
+      const msgs = activeId ? (sockRef?.current?.getMessages?.(activeId) ?? []) : [];
+      let userIndex = 0;
+      let messageNumber = 0;
+      for (const item of msgs) {
+        if (item.role === "user" && item.status !== "queued") {
+          userIndex += 1;
+          if (item.id === exact.id) {
+            messageNumber = userIndex;
+            break;
+          }
+        }
       }
+      if (messageNumber <= 0) messageNumber = Math.max(1, userIndex + 1);
+      const preservedMedia = exact._media?.filter((m) => !m.hidden);
+      setComposerPrefill({
+        ...next,
+        nonce: Date.now(),
+        ...(preservedMedia && preservedMedia.length > 0 ? { media: preservedMedia } : {}),
+        editingInfo: { messageId: exact.id, messageNumber },
+      });
     },
-    [activeId, confirmDialog, identity?.userId, loadExactOrToast, setComposerPrefill, setMessageReplyTarget, toast],
+    [activeId, confirmDialog, identity?.userId, loadExactOrToast, setComposerPrefill, setMessageReplyTarget, sockRef],
   );
 
   // Editing resolves the exact failed user row. Error-card execution uses

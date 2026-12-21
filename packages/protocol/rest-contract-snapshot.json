@@ -2710,6 +2710,16 @@
                 "createdAt": {
                   "type": "number"
                 },
+                "executionDeviceId": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "id": {
                   "minLength": 1,
                   "type": "string"
@@ -4054,6 +4064,16 @@
         "properties": {
           "archived": {
             "type": "boolean"
+          },
+          "executionDeviceId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "modelId": {
             "type": "string"

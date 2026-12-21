@@ -35,7 +35,7 @@ export function AttachChip({
         isImage ? "pl-1.5" : "pl-2",
         a.status === "error" && "ring-1 ring-inset ring-danger/35",
       )}
-      title={a.status === "error" ? a.error || "上传失败" : `${a.name} · ${fmtSize(a.size)}`}
+      title={a.status === "error" ? a.error || "上传失败" : a.size > 0 ? `${a.name} · ${fmtSize(a.size)}` : a.name}
     >
       {isImage ? (
         <button

@@ -1,24 +1,22 @@
 import { canRunPersistent } from "../../lib/persistentTurn";
-import { triggerDesktopShellAction } from "../../lib/desktopClientEnv";
 import { AlertCircle } from "lucide-react";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
-import { apiErrorMessage } from "../../lib/api";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import { Composer } from "../Composer";
-import { ExecutionEnvSwitch, ExecutionMenuContext } from "../ExecutionEnvSwitch";
+import { ExecutionEnvSwitch, ExecutionMenuContext, ExecutionStatusBar } from "../ExecutionEnvSwitch";
 import { ModelSelector } from "../ModelSelector";
 import type { ActivePluginSummary } from "../../hooks/useActivePluginsList";
 import type { AssistantInflightState } from "../../hooks/useAssistantInflight";
 import type { AssistantPendingDecisionsState } from "../../hooks/useAssistantPendingDecisions";
-import { useDesktopExecutionEnv } from "../../hooks/useDesktopExecutionEnv";
 import { useModelSwitchQuoting } from "../../hooks/sessionModelSwitchHelpers";
-import type { ExecutionEnv } from "../../lib/modelExecutionEnv";
+import { type ExecutionEnv, isModelIdRemotePool } from "../../lib/modelExecutionEnv";
+import { desktopDeviceName, queueExecutionHandoff } from "../../lib/sessionExecution";
 import { Button, useToast } from "../ui";
 import { createRetryableLazy } from "../ui/retryableLazy";
 const ActivePluginsBridge = createRetryableLazy(() => import("./ActivePluginsBridge"));
 import type { AssistantBrowserTakeoverTarget } from "./AssistantBrowserTakeoverModal";
 import { AssistantConfirmationBanner } from "./AssistantConfirmationBanner";
-import { ConnectionStatusBanner } from "./ConnectionStatusBanner";
+import { ConnectionStatusBanner, isDesktopOfflineBanner } from "./ConnectionStatusBanner";
 import { QueuedSendListLazy } from "./lazyTimelineCards";
 import { buildAppChatTrayItems, resolveAdvisorModelLabel } from "./composerTrayProviders";
 import type { AppChatViewportProps } from "./AppChatViewport";
@@ -164,8 +162,6 @@ function AppChatSecondaryBanners(props: {
 function AppChatBannerStack(
   props: AppChatViewportProps & {
     onOpenTopUp: () => void;
-    onSwitchToCloud?: () => void;
-    switchingToCloud?: boolean;
   },
 ) {
   const { views, demo, gated, chatError, connBanner, bannersExpanded, setBannersExpanded, user } = props;
@@ -196,11 +192,8 @@ function AppChatBannerStack(
         <div className="mx-auto mb-2 max-w-3xl px-4">
           <ConnectionStatusBanner
             banner={connBanner}
-            auth={demo ? null : props.auth}
             canRetryConnect={props.canRetryConnect}
             onRetryConnect={() => props.chat.retryConnectNow()}
-            onSwitchToCloud={props.onSwitchToCloud}
-            switchingToCloud={props.switchingToCloud}
           />
         </div>
       )}
@@ -288,7 +281,19 @@ function AppChatModelSelectorSlot(
   const { demo } = props;
   const storeQuoting = useModelSwitchQuoting(props.activeId);
   const quoting = !demo && (props.modelSwitchQuoting ?? storeQuoting);
+  // Tell the user as soon as the computer cannot run the selected model,
+  // not when Send is pressed.
+  const cloudOnly = !demo && props.executionEnv === "desktop" && Boolean(props.modelId) &&
+    props.models.length > 0 && !isModelIdRemotePool(props.modelId, props.models);
   return (
+    <>
+    {cloudOnly && (
+      <span data-testid="composer-model-cloud-only" role="status" title="该模型仅在云端可用"
+        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-caption text-warning-fg">
+        <AlertCircle size={13} aria-hidden />
+        <span className="max-sm:sr-only">该模型仅在云端可用</span>
+      </span>
+    )}
     <ModelSelector
       placement="composer"
       executionEnv={demo ? "cloud" : (props.executionEnv ?? "cloud")}
@@ -339,23 +344,18 @@ function AppChatModelSelectorSlot(
       open={props.modelPickerOpen}
       onOpenChange={props.setModelPickerOpen}
     />
+    </>
   );
 }
 
-function buildMobileConnBanner(
-  props: AppChatViewportProps,
-  cloudFallback?: { onSwitchToCloud?: () => void; switchingToCloud?: boolean },
-): ReactNode {
+function buildMobileConnBanner(props: AppChatViewportProps): ReactNode {
   if (props.gated || !props.connBanner || props.isMdViewport) return undefined;
   return (
     <div className="mb-2">
       <ConnectionStatusBanner
         banner={props.connBanner}
-        auth={props.demo ? null : props.auth}
         canRetryConnect={props.canRetryConnect}
         onRetryConnect={() => props.chat.retryConnectNow()}
-        onSwitchToCloud={cloudFallback?.onSwitchToCloud}
-        switchingToCloud={cloudFallback?.switchingToCloud}
       />
     </div>
   );
@@ -476,39 +476,45 @@ export function AppChatComposerSection(
   }, [props.activeExpertTeam, props.agent]);
 
   const toast = useToast();
-  const fallbackEnv = useDesktopExecutionEnv(demo || chat.execution ? null : props.auth);
-  const desktopExecEnv = chat.execution ?? fallbackEnv;
-  const effectiveExecutionEnv: ExecutionEnv = demo ? "cloud" : desktopExecEnv.executionEnv;
-  const switchingToCloud = desktopExecEnv.switching;
-  const handleSwitchExecutionEnv = useCallback(
-    async (next: ExecutionEnv, opts?: { offlineBanner?: boolean }) => {
-      if (demo || !props.auth || desktopExecEnv.switching) return;
-      try {
-        const switched = await desktopExecEnv.switchExecutionEnv(next);
-        if (!switched) return;
-        if (switched.mode === desktopExecEnv.executionEnv) props.chat.retryConnectNow();
-        if (next === "cloud") {
-          toast(
-            opts?.offlineBanner
-              ? "已切回云端容器，正在重连，稍候即可继续对话"
-              : "已切回云端容器，全部模型已解锁",
-            "success",
-          );
+  const execution = !assistantMode && !demo ? chat.execution : undefined;
+  const effectiveExecutionEnv: ExecutionEnv = execution?.executionEnv ?? "cloud";
+  const userId = props.user?.id;
+  const { handleNew, setComposerPrefill, sessions } = props;
+  // An existing conversation keeps its environment. Continue in a new one,
+  // started in the requested place, with a link back to the original.
+  const handoff = useCallback((deviceId: string | null) => {
+    if (!userId || !execution) return;
+    const from = execution.sessionId;
+    const title = sessions.find((s) => s.id === from)?.title?.trim() || "上一个对话";
+    queueExecutionHandoff(userId, deviceId);
+    handleNew();
+    setComposerPrefill({
+      text: `接着「${title}」继续：${window.location.origin}/s/${from}\n\n`,
+      nonce: Date.now(),
+      mode: "append",
+    });
+    toast(deviceId ? "已在本机新建对话，原对话已保留" : "已在云端新建对话，原对话已保留", "success");
+  }, [userId, execution, sessions, handleNew, setComposerPrefill, toast]);
+  const onSwitchExecutionEnv = execution
+    ? (next: ExecutionEnv) => {
+        if (!execution.draft) {
+          if (next === "cloud") handoff(null);
+          return;
         }
-      } catch (err) {
-        toast(apiErrorMessage(err, "切换执行环境失败，请稍后重试"), "error");
+        void execution.switchExecutionEnv(next).then((switched) => {
+          if (switched && next === "cloud") toast("已改用云端，全部模型可用", "success");
+        }).catch(() => toast("无法保存运行位置，未切换。", "error"));
       }
-    },
-    [demo, props.auth, desktopExecEnv, props.chat, toast],
-  );
-  const onSwitchToCloud =
-    !demo && props.auth
-      ? () => void handleSwitchExecutionEnv("cloud", { offlineBanner: true })
-      : undefined;
-  const onSwitchExecutionEnv =
-    !demo && props.auth
-      ? (next: ExecutionEnv) => void handleSwitchExecutionEnv(next)
-      : undefined;
+    : undefined;
+  // One authoritative notice for a computer that cannot take this conversation:
+  // the bridge's "桌面端未在线" connection banner folds into it.
+  const desktopOffline = Boolean(execution?.deviceId && isDesktopOfflineBanner(props.connBanner));
+  const offlineDevice = execution?.devices.find((d) => d.id === execution.deviceId);
+  const executionMessage = execution?.localMessage ?? (!desktopOffline ? undefined
+    : execution?.deviceId === execution?.nativeLocal?.device_id || !offlineDevice
+      ? "本机暂未连接，消息不会自动发往云端。"
+      : `「${desktopDeviceName(offlineDevice)}」当前离线，消息不会自动发往云端。`);
+  const bannerProps = desktopOffline ? { ...props, connBanner: null } : props;
   const activeModel = demo ? null : (props.models.find((m) => m.id === props.modelId) ?? null);
 
   return (
@@ -519,11 +525,7 @@ export function AppChatComposerSection(
         </LazyBoundary>
       )}
       {!assistantMode && <AppChatPinnedHud {...props} />}
-      <AppChatBannerStack
-        {...props}
-        onSwitchToCloud={onSwitchToCloud}
-        switchingToCloud={switchingToCloud}
-      />
+      <AppChatBannerStack {...bannerProps} />
       {assistantMode && props.assistant.failed && (
         <div className="mx-auto flex max-w-3xl items-center justify-center gap-2 px-4 text-meta text-muted">
           <output>暂时连不上助理</output>
@@ -541,24 +543,27 @@ export function AppChatComposerSection(
           onOpenBrowserTakeover={props.onOpenBrowserTakeover}
         />
       )}
-      <ExecutionMenuContext.Provider value={!assistantMode && !demo && chat.execution ? {
-        route: chat.execution,
+      <ExecutionMenuContext.Provider value={execution ? {
+        route: execution,
         disabled: gated || !props.assistant.ready || props.sending,
         manage: () => props.openSettings("devices"),
+        handoff,
       } : null}>
-      {!assistantMode && !demo && chat.execution && chat.matchesExecution?.(chat.execution.sessionId) === false && (
+      {execution && chat.matchesExecution?.(execution.sessionId) === false && (
         <output className="mx-auto block mb-1 max-w-3xl px-4 text-caption text-muted">
-          此会话的运行环境已在其他窗口更改，当前任务结束后才能切换。
+          此对话的运行位置已在其他窗口更改，当前任务结束后生效。
         </output>
       )}
-      {!assistantMode && !demo && chat.execution?.awaitingConfirmation && (
-        <output className="mx-auto block mb-1 max-w-3xl px-4 text-caption text-warning-fg">
-          {chat.execution?.localMessage ?? "本机连接尚未确认，消息不会转到云端。请检查连接或手动切换环境。"}
-          {chat.execution?.localMessage && <button type="button" className="ml-2 font-medium text-accent hover:underline"
-            onClick={() => triggerDesktopShellAction(chat.execution?.nativeLocal?.state === "folder" ? "open-project" : "local-host")}>
-            {chat.execution?.nativeLocal?.state === "folder" ? "打开项目" : "查看本机"}
-          </button>}
-        </output>
+      {execution && executionMessage && (
+        <div className="mx-auto mb-2 max-w-3xl px-4">
+          <ExecutionStatusBar
+            message={executionMessage}
+            onRetry={() => {
+              void execution.refresh({ silent: true });
+              props.chat.retryConnectNow();
+            }}
+          />
+        </div>
       )}
       <Composer
         assistantMode={assistantMode}
@@ -586,7 +591,7 @@ export function AppChatComposerSection(
         onStop={props.stopTurn}
         disabled={gated || !props.assistant.ready}
         environmentPreparing={!assistantMode && environmentPreparing}
-        banner={buildMobileConnBanner(props, { onSwitchToCloud, switchingToCloud })}
+        banner={buildMobileConnBanner(bannerProps)}
         placeholder={
           assistantMode ? (props.assistant.ready || props.assistant.failed ? "告诉我需要处理的事…" : "正在连接助理…") : props.activeExpertTeam
             ? props.activeExpertTeam.collabMode === "swarm" && props.swarmSupported
@@ -625,15 +630,14 @@ export function AppChatComposerSection(
         activeModelId={demo ? null : (props.modelId ?? null)}
         onOpenModelPicker={demo || assistantMode ? undefined : () => props.setModelPickerOpen(true)}
         {...handlers}
-        executionEnvSlot={!assistantMode && !demo && chat.execution
-          ? <ExecutionEnvSwitch key={chat.execution.sessionId} /> : undefined}
+        executionEnvSlot={execution ? <ExecutionEnvSwitch key={execution.sessionId} /> : undefined}
         modelSlot={
           assistantMode ? undefined : (
             <AppChatModelSelectorSlot
               {...props}
               executionEnv={effectiveExecutionEnv}
               onSwitchExecutionEnv={onSwitchExecutionEnv}
-              switchingExecutionEnv={desktopExecEnv.switching}
+              switchingExecutionEnv={execution?.switching}
             />
           )
         }

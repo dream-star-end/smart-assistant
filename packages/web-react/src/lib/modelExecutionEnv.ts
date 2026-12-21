@@ -5,7 +5,7 @@ export type ExecutionEnv = "desktop" | "cloud";
 export const DESKTOP_REQUIRES_REMOTE_POOL_MODEL_CODE = "DESKTOP_REQUIRES_REMOTE_POOL_MODEL";
 
 export const DESKTOP_REQUIRES_REMOTE_POOL_MODEL_MESSAGE =
-  "本机执行环境仅支持远程服务池模型，请切换至远程服务池模型或切回云端容器";
+  "该模型仅在云端可用。请换用本机可用的模型，或在云端继续。";
 
 export type ModelExecutionPlacementInput = Pick<PublicModel, "id"> & {
   placement?: PublicModel["placement"] | string;

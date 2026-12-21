@@ -75,6 +75,23 @@ export function requestedDevice(body: Record<string, unknown>): string | null {
   return body.device_id.toLowerCase();
 }
 
+export interface DesktopProjectRoot {
+  project_id: string;
+  folder_name: string;
+  path: string;
+}
+
+export function storedProjectRoots(raw: unknown): DesktopProjectRoot[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((item: unknown) => {
+    if (!item || typeof item !== "object") return [];
+    const { project_id, folder_name, path } = item as Record<string, unknown>;
+    return typeof project_id === "string" && typeof folder_name === "string" && typeof path === "string"
+      ? [{ project_id, folder_name, path }]
+      : [];
+  });
+}
+
 function toIsoOrNull(val: Date | string | null | undefined): string | null {
   if (val == null) return null;
   if (val instanceof Date) return Number.isNaN(val.getTime()) ? null : val.toISOString();
@@ -221,10 +238,11 @@ export async function handleDesktopDevicesListImpl(
     last_enrolled_at: Date | string | null;
     last_seen_at: Date | string | null;
     generation: number | null;
+    project_roots: unknown;
   }>(
     `SELECT d.id::text AS id, d.container_id::text AS container_id,
             d.public_name, d.platform, COALESCE(d.routing_mode, 'desktop') AS routing_mode,
-            d.cert_expires_at, d.last_enrolled_at, d.last_seen_at,
+            d.cert_expires_at, d.last_enrolled_at, d.last_seen_at, d.project_roots,
             ac.session_secret_generation::int AS generation
        FROM desktop_devices d
        LEFT JOIN agent_containers ac ON ac.id = d.container_id AND ac.user_id = d.user_id
@@ -275,6 +293,7 @@ export async function handleDesktopDevicesListImpl(
         cert_expires_at: toIsoOrNull(row.cert_expires_at),
         last_enrolled_at: toIsoOrNull(row.last_enrolled_at),
         last_seen_at: toIsoOrNull(row.last_seen_at),
+        project_roots: storedProjectRoots(row.project_roots),
       };
     }),
   );

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { isAssistantPrimarySessionId, type MessageReplyQuote, type RoundtableHandoffPayload } from "@openclaude/protocol/browser";
+import type { MediaRef } from "../lib/chat/frames";
 import type { ComposerLibraryFileRef } from "../components/ComposerPlusMenu";
 import type { ImageAnnotationSource } from "../components/ImageAnnotationEditor";
 import type { OrgSection } from "../components/org/orgShared";
@@ -62,6 +63,11 @@ export type QuickAskState = {
   seed: { text: string; nonce: number } | null;
 };
 
+export type ComposerEditingInfo = {
+  messageId: string;
+  messageNumber: number;
+};
+
 export type ComposerPrefillState = {
   text: string;
   nonce: number;
@@ -70,6 +76,8 @@ export type ComposerPrefillState = {
   appMode?: boolean;
   websiteMode?: boolean;
   libraryFiles?: ComposerLibraryFileRef[];
+  media?: MediaRef[];
+  editingInfo?: ComposerEditingInfo;
   roundtableHandoff?: RoundtableHandoffPayload;
 };
 

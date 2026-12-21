@@ -47,7 +47,64 @@ export type DesktopShellAction =
   | "local-host"
   | "open-project"
   | "check-update"
-  | { type: "open-in-browser"; path: string };
+  | { type: "open-in-browser"; path: string }
+  /** 为项目选择 / 更换本机文件夹（桌面弹原生选择框）。projectId = ChatProject.id。 */
+  | { type: "bind-project-folder"; projectId: string }
+  | { type: "unbind-project-folder"; projectId: string }
+  /** 在访达 / 资源管理器中打开项目已关联的本机文件夹。 */
+  | { type: "reveal-project-folder"; projectId: string };
+
+/** 桌面壳完成项目文件夹关联 / 取消 / 失败后在产品页派发的事件。 */
+export const PROJECT_FOLDER_BOUND_EVENT = "clarvy:project-folder-bound";
+/** 桌面设备状态（含项目文件夹绑定）变化。 */
+export const DESKTOP_DEVICES_CHANGED_EVENT = "clarvy:devices-changed";
+
+export interface ProjectFolderBoundDetail {
+  projectId: string;
+  ok: boolean;
+  cancelled: boolean;
+  action: "bind" | "unbind" | "reveal";
+  folderName: string | null;
+  deviceId: string | null;
+  /** 桌面侧短错误码（login-required / workspace-failed / no-permission …）。 */
+  error: string | null;
+}
+
+export function parseProjectFolderBoundDetail(raw: unknown): ProjectFolderBoundDetail | null {
+  if (!raw || typeof raw !== "object") return null;
+  const d = raw as Record<string, unknown>;
+  if (typeof d.projectId !== "string" || !d.projectId) return null;
+  const action = d.action === "unbind" || d.action === "reveal" ? d.action : "bind";
+  return {
+    projectId: d.projectId,
+    ok: d.ok === true,
+    cancelled: d.cancelled === true,
+    action,
+    folderName: typeof d.folderName === "string" && d.folderName.trim() ? d.folderName.trim() : null,
+    deviceId: typeof d.deviceId === "string" && d.deviceId ? d.deviceId : null,
+    error: typeof d.error === "string" && d.error ? d.error : null,
+  };
+}
+
+/** 桌面侧错误码 → 中文提示。路径校验类错误桌面已弹原生提示，返回 null 避免重复。 */
+export function projectFolderErrorMessage(code: string | null): string | null {
+  switch (code) {
+    case null:
+      return null;
+    case "invalid-path":
+    case "home-or-drive-root":
+    case "not-directory":
+    case "no-permission":
+    case "protected-root":
+      return null;
+    case "login-required":
+      return "请先在桌面版登录并连接这台电脑，再关联本机文件夹";
+    case "profile-changed":
+      return "账号已切换，请重新操作";
+    default:
+      return "没能关联本机文件夹，请稍后重试";
+  }
+}
 
 const SURFACE_ROOT_CLASSES = [
   "oc-surface-desktop",
@@ -187,6 +244,12 @@ export function resolveDesktopShellActionPath(action: DesktopShellAction): strin
   if (action === "open-project") return "/__desktop/open-project";
   if (action === "local-host") return "/__desktop/local-host";
   if (action === "check-update") return "/__desktop/check-update";
+  if (action.type !== "open-in-browser") {
+    const base = `/__desktop/open-project?projectId=${encodeURIComponent(action.projectId)}`;
+    if (action.type === "unbind-project-folder") return `${base}&action=unbind`;
+    if (action.type === "reveal-project-folder") return `${base}&action=reveal`;
+    return base;
+  }
   const safePath = normalizeSafeRelativePath(action.path) ?? "/";
   return `/__desktop/open-in-browser?path=${encodeURIComponent(safePath)}`;
 }

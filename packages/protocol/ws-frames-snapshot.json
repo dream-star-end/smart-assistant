@@ -361,6 +361,11 @@
       "source": "frames.ts",
       "schema": {
         "properties": {
+          "_chatProjectId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
           "_goalState": {
             "anyOf": [
               {

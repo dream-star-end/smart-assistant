@@ -7,6 +7,7 @@ import type { ChatMessage } from "../lib/chat/model";
 import type { StoredSession } from "../lib/persist";
 import { isHiddenQuickAskSession } from "../lib/quickAskSession";
 import { clearSessionServiceTier } from "../lib/sessionServiceTier";
+import { reconcileSessionExecution } from "../lib/sessionExecution";
 import { clearSessionSwarmMode } from "../lib/sessionSwarmMode";
 import type {
   AuthSession,
@@ -215,6 +216,7 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
   const confirmedMetadata = useRef(new Map<string, SessionMetadataSnapshot>());
   /** 重命名 PATCH 未落地期间的本地标题：此前已发出的列表请求带回旧标题，不能盖掉它(#1240)。 */
   const pendingTitles = useRef(new Map<string, string>());
+  const executionUploadsRef = useRef(new Set<string>());
   const cbRef = useRef(opts);
   cbRef.current = opts;
   const toast = useToast();
@@ -604,6 +606,15 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
   const mapListMetas = useCallback(
     (metas: SessionMeta[]): Session[] => {
       if (!userId) return [];
+      // Server-recorded environments overwrite the routing cache; local-only
+      // pins (older clients, a lost first-send PATCH) are uploaded once.
+      const uploads = new Map(reconcileSessionExecution(userId, metas).map((u) => [u.id, u.deviceId]));
+      for (const [id, deviceId] of uploads) {
+        if (executionUploadsRef.current.has(id)) continue;
+        executionUploadsRef.current.add(id);
+        void api.patchSessionMeta(cbRef.current.authSession, id, { executionDeviceId: deviceId })
+          .catch(() => executionUploadsRef.current.delete(id));
+      }
       return metas.map((m) => {
         const payloadUpdatedAt = m.updatedAt;
         const confirmed = confirmedMetadata.current.get(m.id);
@@ -612,6 +623,8 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
         const pendingTitle = pendingTitles.current.get(m.id);
         if (pendingTitle !== undefined) m = { ...m, title: pendingTitle };
         const s = metaToSession(m, userId);
+        const pinned = uploads.get(m.id);
+        if (pinned) s.executionDeviceId = pinned;
         if (s.modelId !== undefined && !modelPayloadFresh(m.id, payloadUpdatedAt)) {
           const { modelId: _stale, ...rest } = s;
           return rest;

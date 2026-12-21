@@ -1,7 +1,19 @@
-export const DOWNLOAD_NOTIFICATION_TITLE = 'Clarvy'
+export const DOWNLOAD_NOTIFICATION_TITLE = '从简'
 export const DOWNLOAD_NOTIFICATION_BODY = '下载已完成'
 export const LIVE_NOTIFICATION_LIMIT = 20
 const OPAQUE_DOWNLOAD_ID = /^[A-Za-z0-9_-]{1,128}$/
+const MAX_NOTIFICATION_FILENAME_LENGTH = 64 // limit-registered: desktop.download_notify.max_filename_length
+
+export function formatDownloadNotificationBody(fileName) {
+  if (typeof fileName !== 'string') return DOWNLOAD_NOTIFICATION_BODY
+  const clean = fileName.replace(/[\u0000-\u001f\u007f]/g, '').trim()
+  if (!clean) return DOWNLOAD_NOTIFICATION_BODY
+  const truncated =
+    clean.length > MAX_NOTIFICATION_FILENAME_LENGTH
+      ? `${clean.slice(0, MAX_NOTIFICATION_FILENAME_LENGTH - 1)}…`
+      : clean
+  return `已下载「${truncated}」`
+}
 
 export function canNotifyDownloadComplete({ completed, windowAlive, smokeTest } = {}) {
   return completed != null && windowAlive === true && smokeTest !== true
@@ -31,6 +43,7 @@ export function createDownloadCompletedNotification({
   NotificationImpl,
   onShowDownload,
   id,
+  fileName,
   registry,
   releaseOnClose = false,
 } = {}) {
@@ -41,7 +54,7 @@ export function createDownloadCompletedNotification({
   try {
     notification = new NotificationImpl({
       title: DOWNLOAD_NOTIFICATION_TITLE,
-      body: DOWNLOAD_NOTIFICATION_BODY,
+      body: formatDownloadNotificationBody(fileName),
     })
     if (notification && typeof notification.on === 'function') {
       notification.on('click', () => {

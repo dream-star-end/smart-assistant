@@ -1,5 +1,5 @@
 import { X509Certificate } from 'node:crypto'
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -31,8 +31,8 @@ export function readDesktopHostConfigFromEnv(env = process.env) {
 }
 
 export const BOOTSTRAP_TIMEOUT_MS = 10_000
-export const BOOTSTRAP_PIN_CHANGED_MESSAGE = '服务端证书已更换,需要重新绑定'
-export const BOOTSTRAP_UNAVAILABLE_MESSAGE = '服务端未开放本地模式'
+export const BOOTSTRAP_PIN_CHANGED_MESSAGE = '服务器安全设置已更新，需要重新绑定这台电脑才能继续使用本机工作区。'
+export const BOOTSTRAP_UNAVAILABLE_MESSAGE = '当前服务器暂未开放本机工作区，你可以继续使用云端。'
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 
@@ -217,9 +217,9 @@ export function applyDesktopEnvOverlay(config, env = process.env) {
   return next
 }
 
-function readCacheFile(cachePath) {
+async function readCacheFile(cachePath) {
   try {
-    const raw = readFileSync(cachePath, 'utf8')
+    const raw = await readFile(cachePath, 'utf8')
     const parsed = JSON.parse(raw)
     if (!parsed || typeof parsed !== 'object') return null
     return parsed
@@ -228,13 +228,23 @@ function readCacheFile(cachePath) {
   }
 }
 
-function writeCacheFile(cachePath, doc, now) {
-  mkdirSync(path.dirname(cachePath), { recursive: true })
-  writeFileSync(
+async function writeCacheFile(cachePath, doc, now) {
+  await mkdir(path.dirname(cachePath), { recursive: true })
+  await writeFile(
     cachePath,
     JSON.stringify({ ...doc, fetchedAt: new Date(now()).toISOString() }),
     { encoding: 'utf8', mode: 0o600 },
   )
+}
+
+export async function clearBootstrapCache(cachePath) {
+  if (!cachePath || typeof cachePath !== 'string') return false
+  try {
+    await rm(cachePath, { force: true })
+    return true
+  } catch {
+    return false
+  }
 }
 
 function bootstrapErrorCode(json, status) {
@@ -284,7 +294,7 @@ export async function loadDesktopHostConfig({
 } = {}) {
   const allowLoopback = env.OPENCLAUDE_DESKTOP_ALLOW_LOOPBACK === '1'
   const envConfig = readDesktopHostConfigFromEnv(env)
-  const cachedRaw = cachePath ? readCacheFile(cachePath) : null
+  const cachedRaw = cachePath ? await readCacheFile(cachePath) : null
   const cached = cachedRaw ? validateBootstrapDocument(cachedRaw, { allowLoopback }) : { ok: false }
 
   let remote
@@ -366,7 +376,7 @@ export async function loadDesktopHostConfig({
 
   if (cachePath) {
     try {
-      writeCacheFile(cachePath, validated.doc, now)
+      await writeCacheFile(cachePath, validated.doc, now)
     } catch {
       /* cache is best-effort */
     }

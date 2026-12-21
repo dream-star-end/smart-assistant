@@ -554,7 +554,8 @@ export function useSettingsCenter({
     onOpenProjectSettings: onOpenProjectSettings ? () => leaveTo(onOpenProjectSettings) : undefined,
   };
   return {
-    desktop, isMobileDetail, isMobileHome, section, handleSelectSection, filteredGroups, extraGroups,
+    desktop, isMobileDetail, isMobileHome, section, hasPendingAnchor: Boolean(pendingAnchor),
+    handleSelectSection, filteredGroups, extraGroups,
     accountHeaderSlot, currentSection, panelProps, sections, mobileDir, handleMobileDrillIn,
     handleMobileBack, subOpen, setSubOpen, onPaid,
   };

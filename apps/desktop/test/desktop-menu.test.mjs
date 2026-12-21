@@ -131,7 +131,7 @@ test('macOS application menu includes App and standard Edit role groups without 
   })
   assert.deepEqual(
     application.map((group) => group.label),
-    ['从简', '编辑', '转到', '查看', '文件'],
+    ['从简', '编辑', '转到', '查看', '文件', '窗口'],
   )
   const editGroup = application.find((group) => group.label === '编辑')
   const editRoles = editGroup.submenu.filter((item) => item.role).map((item) => item.role)

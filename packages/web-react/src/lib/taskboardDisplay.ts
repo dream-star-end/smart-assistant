@@ -82,12 +82,15 @@ export function boardErrorWhy(err: unknown): string | undefined {
 }
 
 const VALIDATION_ZH: Array<{ test: (msg: string) => boolean; zh: string }> = [
-  { test: (m) => /project key already exists/i.test(m), zh: '项目前缀已被占用' },
+  {
+    test: (m) => /project key already exists|duplicate.*project.*key|tb_project\.key/i.test(m),
+    zh: '该项目标识已被占用，请在「高级设置」中更换标识后重试',
+  },
   {
     test: (m) => /invalid project key/i.test(m),
-    zh: '项目前缀须为 2–12 位大写字母或数字，且以字母开头',
+    zh: '项目标识须为 2–12 位大写英文字母或数字，且以字母开头',
   },
-  { test: (m) => /key and name are required/i.test(m), zh: '请填写项目前缀和名称' },
+  { test: (m) => /key and name are required/i.test(m), zh: '请填写项目名称和标识' },
   { test: (m) => /projectId and name are required/i.test(m), zh: '请填写流水线名称' },
   { test: (m) => /projectId is required/i.test(m), zh: '请先选择项目' },
   { test: (m) => /name and kind are required/i.test(m), zh: '请填写阶段名称和类型' },

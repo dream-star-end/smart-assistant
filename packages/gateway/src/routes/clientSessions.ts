@@ -331,7 +331,7 @@ function dispatchClientSessionItemRoute(
     return true
   }
   if (req.method === 'PATCH') {
-    // 元数据专用更新(title / modelId / projectId / pinned / archived)
+    // 元数据专用更新(title / modelId / projectId / pinned / archived / executionDeviceId)
     ;(async () => {
       const data = await crudRoutes.readPatchSessionPayload(io, req, res)
       if (!data) return

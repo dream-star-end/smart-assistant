@@ -15,7 +15,7 @@ import {
   ChevronRight,
   Lock,
 } from "lucide-react";
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { Theme } from "../hooks/useTheme";
 import { getCachedPublicConfig } from "../lib/api";
 import { type ProductFeatureId, PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
@@ -56,10 +56,18 @@ export { fetchServerBuild } from "./settings/SettingsAbout";
 export function SettingsCenter(props: SettingsCenterProps) {
   const { open, onClose, user, theme, auth } = props;
   const {
-    desktop, isMobileDetail, isMobileHome, section, handleSelectSection, filteredGroups, extraGroups,
+    desktop, isMobileDetail, isMobileHome, section, hasPendingAnchor, handleSelectSection, filteredGroups, extraGroups,
     accountHeaderSlot, currentSection, panelProps, sections, mobileDir, handleMobileDrillIn,
     handleMobileBack, subOpen, setSubOpen, onPaid,
   } = useSettingsCenter(props, SECTIONS);
+  const tabpanelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!desktop || !open || hasPendingAnchor) return;
+    const el = tabpanelRef.current;
+    if (!el) return;
+    if (typeof el.scrollTo === "function") el.scrollTo(0, 0);
+    else el.scrollTop = 0;
+  }, [desktop, open, section, hasPendingAnchor]);
   const modalTitle = (
     <span className="inline-flex items-center gap-2.5">
       <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-md" aria-hidden="true">
@@ -102,6 +110,7 @@ export function SettingsCenter(props: SettingsCenterProps) {
               className="w-[184px] bg-sidebar lg:w-[228px]"
             />
             <div
+              ref={tabpanelRef}
               role="tabpanel"
               id={`settings-panel-${section}`}
               aria-labelledby={`settings-nav-${section}`}
@@ -163,6 +172,7 @@ export function SettingsCenter(props: SettingsCenterProps) {
               </div>
             </header>
             <div
+              ref={tabpanelRef}
               role="tabpanel"
               id={`settings-panel-${section}`}
               aria-labelledby="settings-mobile-detail-title"

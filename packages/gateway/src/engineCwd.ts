@@ -9,7 +9,16 @@
  * Desktop Host may inject OPENCLAUDE_ENGINE_CWD / OPENCLAUDE_ADD_DIRS; when
  * set and there is no ready session-repo overlay, those win over agentBaseDir.
  * Unset → existing container/personal behavior.
+ *
+ * Desktop project folders: OPENCLAUDE_PROJECT_ROOTS_FILE points at
+ * `{"version":1,"projects":{"<chatProjectId>":"<absPath>"}}`, rewritten by the
+ * desktop shell whenever the user binds/unbinds a folder. The inbound path
+ * re-reads it on every turn (no restart) and passes the bound folder as
+ * agentBaseDir; spawn-time checks use that turn's read. A bound folder as
+ * agentBaseDir wins over the device-wide OPENCLAUDE_ENGINE_CWD.
  */
+import { readFile } from 'node:fs/promises'
+import { isAbsolute } from 'node:path'
 
 export type EngineCwdSource = 'project_workspace' | 'session_repo' | 'default'
 
@@ -20,10 +29,74 @@ export interface EngineCwdDecision {
   sessionRepoOverlay: boolean
 }
 
+/** Latest read of the roots file, so spawn-time checks stay synchronous. */
+let lastProjectRoots: { file: string; roots: Record<string, string> } = { file: '', roots: {} }
+
+function parseDesktopProjectRoots(text: string): Record<string, string> {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return {}
+  }
+  if (!parsed || typeof parsed !== 'object') return {}
+  const { version, projects } = parsed as { version?: unknown; projects?: unknown }
+  if (version !== 1 || !projects || typeof projects !== 'object' || Array.isArray(projects)) return {}
+  const out: Record<string, string> = {}
+  for (const [id, dir] of Object.entries(projects as Record<string, unknown>)) {
+    if (typeof dir !== 'string') continue
+    const trimmed = dir.trim()
+    if (id && trimmed && isAbsolute(trimmed)) out[id] = trimmed
+  }
+  return out
+}
+
+/** Bound desktop project folders keyed by chat project id; {} when unset or unreadable. */
+export async function loadDesktopProjectRoots(env: NodeJS.ProcessEnv = process.env): Promise<Record<string, string>> {
+  const file = env.OPENCLAUDE_PROJECT_ROOTS_FILE?.trim() || ''
+  let roots: Record<string, string> = {}
+  if (file) {
+    try {
+      roots = parseDesktopProjectRoots(await readFile(file, 'utf8'))
+    } catch {
+      roots = {}
+    }
+  }
+  lastProjectRoots = { file, roots }
+  return roots
+}
+
+/** Folder bound to the first of `projectIds` that has one; '' when none. Re-reads the file. */
+export async function resolveDesktopProjectRoot(
+  projectIds: ReadonlyArray<string | null | undefined>,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string> {
+  if (!env.OPENCLAUDE_PROJECT_ROOTS_FILE?.trim()) return ''
+  const roots = await loadDesktopProjectRoots(env)
+  for (const id of projectIds) {
+    if (id && roots[id]) return roots[id]
+  }
+  return ''
+}
+
+/** Whether `dir` is a bound project folder in the latest read of the roots file. */
+export function isDesktopProjectRoot(dir: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  const target = dir?.trim()
+  const file = env.OPENCLAUDE_PROJECT_ROOTS_FILE?.trim()
+  if (!target || !file || lastProjectRoots.file !== file) return false
+  return Object.values(lastProjectRoots.roots).includes(target)
+}
+
+/**
+ * Desktop engine cwd. `agentBaseDir` that is a bound project folder wins over
+ * the device-wide OPENCLAUDE_ENGINE_CWD / OPENCLAUDE_ADD_DIRS default.
+ */
 export function resolveDesktopWorkspaceDir(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
+  agentBaseDir?: string,
 ): string {
+  if (agentBaseDir && isDesktopProjectRoot(agentBaseDir, env)) return agentBaseDir.trim()
   const cwd = env.OPENCLAUDE_ENGINE_CWD?.trim() || ''
   if (cwd) return cwd
   const delim = platform === 'win32' ? ';' : ':'

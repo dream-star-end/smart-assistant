@@ -165,7 +165,7 @@ export function readSessionRepoSnapshot(input: {
       repoSnapshot = null
     }
   }
-  const desktopWorkspaceDir = resolveDesktopWorkspaceDir()
+  const desktopWorkspaceDir = resolveDesktopWorkspaceDir(process.env, process.platform, input.opts.agentBaseDir)
   const isReady = repoSnapshot?.status === 'ready' && Boolean(repoSnapshot.workspaceDir)
   const effectiveAddDir =
     isReady && repoSnapshot?.workspaceDir
@@ -349,7 +349,7 @@ export async function finalizeExtraPromptArtifact(input: {
     agentBaseDir: opts.agentBaseDir,
     repoSnapshot: input.repoSnapshot,
     projectBound: Boolean(opts.projectId),
-    desktopWorkspaceDir: resolveDesktopWorkspaceDir(),
+    desktopWorkspaceDir: resolveDesktopWorkspaceDir(process.env, process.platform, opts.agentBaseDir),
   })
   const freshPrompt: FrozenPromptBuild = {
     content: promptResult.content,

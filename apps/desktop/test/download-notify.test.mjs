@@ -31,20 +31,26 @@ class FakeNotification {
   }
 }
 
-test('download toast uses a fixed title and body with no filename or path', () => {
+test('download toast includes sanitized filename when provided and falls back when omitted', () => {
   const shown = []
-  const notification = createDownloadCompletedNotification({
+  const withName = createDownloadCompletedNotification({
     NotificationImpl: FakeNotification,
     id: 'abc-123',
+    fileName: '季度总结报告.pdf',
     onShowDownload: (id) => shown.push(id),
   })
-  assert.equal(notification.payload.title, DOWNLOAD_NOTIFICATION_TITLE)
-  assert.equal(notification.payload.body, DOWNLOAD_NOTIFICATION_BODY)
-  assert.equal(notification.payload.body.includes('\\'), false)
-  assert.equal(notification.payload.body.includes('/'), false)
-  assert.equal(notification.shown, true)
-  notification.click()
+  assert.equal(withName.payload.title, '从简')
+  assert.equal(withName.payload.body, '已下载「季度总结报告.pdf」')
+  assert.equal(withName.shown, true)
+  withName.click()
   assert.deepEqual(shown, ['abc-123'])
+
+  const withoutName = createDownloadCompletedNotification({
+    NotificationImpl: FakeNotification,
+    id: 'abc-456',
+  })
+  assert.equal(withoutName.payload.title, DOWNLOAD_NOTIFICATION_TITLE)
+  assert.equal(withoutName.payload.body, DOWNLOAD_NOTIFICATION_BODY)
 })
 
 test('download toast rejects unsafe ids and missing Notification implementations', () => {

@@ -1,18 +1,35 @@
 import { FileText, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
+import { isRunningInDesktopApp } from "../lib/desktopClientEnv";
 import { PROJECT_COLORS } from "../lib/projectColors";
 import { cn } from "../lib/utils";
-import { Button, Field, IconButton, Input, Modal, Textarea } from "./ui";
+import { Button, Field, IconButton, Input, Modal, SegmentedControl, Textarea, useToast } from "./ui";
 
 const NAME_MAX = 60;
 const INSTRUCTIONS_MAX = 4000;
 const FILES_MAX = 20;
+/** 本机文件夹项目名称留空时的占位名；选好文件夹后改成文件夹名。 */
+export const LOCAL_FOLDER_PLACEHOLDER_NAME = "本机项目";
 
 export interface CreateProjectSubmit {
   name: string;
   instructions: string;
   color: string | null;
   files: File[];
+  /** 桌面版：创建后弹出系统选择框关联本机文件夹；nameFromFolder = 名称留空，用文件夹名回填。 */
+  localFolder?: { nameFromFolder: boolean };
+}
+
+type WorkLocation = "cloud" | "local";
+
+/** 拖入条目里的文件夹名（浏览器把文件夹也当成「文件」交出来，上传时才失败）。 */
+function droppedFolderNames(items: DataTransferItemList | undefined): Set<string> {
+  const names = new Set<string>();
+  for (const item of Array.from(items ?? [])) {
+    const entry = item.kind === "file" ? item.webkitGetAsEntry?.() : null;
+    if (entry?.isDirectory) names.add(entry.name);
+  }
+  return names;
 }
 
 /**
@@ -40,8 +57,13 @@ export function CreateProjectDialog({
   const [files, setFiles] = useState<File[]>([]);
   const [saving, setSaving] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [location, setLocation] = useState<WorkLocation>("cloud");
   const nameRef = useRef<HTMLInputElement>(null);
   const fileInputId = useId();
+  const toast = useToast();
+  // 本机文件夹只在桌面版提供；「从此会话创建」沿用云端项目。
+  const canUseLocalFolder = isRunningInDesktopApp() && fromSessionTitle == null;
+  const local = canUseLocalFolder && location === "local";
 
   useEffect(() => {
     if (!open) return;
@@ -50,34 +72,44 @@ export function CreateProjectDialog({
     setColor(null);
     setFiles([]);
     setSaving(false);
+    setLocation("cloud");
   }, [open, fromSessionTitle, initialName]);
 
   const nameTrim = name.trim();
-  const nameInvalid = nameTrim.length < 1 || nameTrim.length > NAME_MAX;
+  // 本机文件夹项目名称可留空：选好文件夹后用文件夹名。
+  const nameInvalid = local ? nameTrim.length > NAME_MAX : nameTrim.length < 1 || nameTrim.length > NAME_MAX;
   const instructionsOver = instructions.length > INSTRUCTIONS_MAX;
   const canSave = !nameInvalid && !instructionsOver && !saving;
 
   const addFiles = (incoming: File[]) => {
-    setFiles((cur) => {
-      const seen = new Set(cur.map((f) => `${f.name}:${f.size}`));
-      const next = [...cur];
-      for (const f of incoming) {
-        if (next.length >= FILES_MAX) break;
-        const key = `${f.name}:${f.size}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          next.push(f);
-        }
+    const seen = new Set(files.map((f) => `${f.name}:${f.size}`));
+    const next = [...files];
+    let dropped = 0;
+    for (const f of incoming) {
+      const key = `${f.name}:${f.size}`;
+      if (seen.has(key)) continue;
+      if (next.length >= FILES_MAX) {
+        dropped += 1;
+        continue;
       }
-      return next;
-    });
+      seen.add(key);
+      next.push(f);
+    }
+    setFiles(next);
+    if (dropped > 0) toast(`最多添加 ${FILES_MAX} 个文件，已忽略多出的 ${dropped} 个`, "info");
   };
 
   const submit = async () => {
     if (!canSave) return;
     setSaving(true);
     try {
-      const ok = await onSubmit({ name: nameTrim, instructions: instructions.trim(), color, files });
+      const ok = await onSubmit({
+        name: nameTrim || (local ? LOCAL_FOLDER_PLACEHOLDER_NAME : nameTrim),
+        instructions: instructions.trim(),
+        color,
+        files,
+        ...(local ? { localFolder: { nameFromFolder: nameTrim.length === 0 } } : {}),
+      });
       if (ok) onOpenChange(false);
     } finally {
       setSaving(false);
@@ -107,7 +139,7 @@ export function CreateProjectDialog({
             取消
           </Button>
           <Button variant="primary" onClick={() => void submit()} disabled={!canSave} loading={saving}>
-            {fromSessionTitle != null ? "创建并移入" : "创建并开始"}
+            {fromSessionTitle != null ? "创建并移入" : local ? "创建并选择文件夹" : "创建并开始"}
           </Button>
         </>
       }
@@ -119,16 +151,38 @@ export function CreateProjectDialog({
           void submit();
         }}
       >
+        {canUseLocalFolder ? (
+          <Field
+            label="工作位置"
+            hint={
+              local
+                ? "创建后会弹出选择框，项目里在本机运行的会话直接读写这个文件夹。"
+                : "在云端独立空间里工作，换电脑、用网页版都能继续。"
+            }
+          >
+            <SegmentedControl<WorkLocation>
+              size="sm"
+              aria-label="工作位置"
+              value={location}
+              onValueChange={setLocation}
+              options={[
+                { value: "cloud", label: "云端项目" },
+                { value: "local", label: "选择本机文件夹" },
+              ]}
+            />
+          </Field>
+        ) : null}
+
         <Field
           label="名称"
-          required
+          required={!local}
           error={name.length > 0 && nameInvalid ? `名称需为 1–${NAME_MAX} 个字` : undefined}
         >
           <Input
             ref={nameRef}
             value={name}
             maxLength={NAME_MAX + 8}
-            placeholder="例如：博士论文第三章"
+            placeholder={local ? "留空则使用文件夹名" : "例如：博士论文第三章"}
             onChange={(e) => setName(e.target.value)}
             autoComplete="off"
           />
@@ -172,7 +226,17 @@ export function CreateProjectDialog({
               onDrop={(e) => {
                 e.preventDefault();
                 setDragOver(false);
-                addFiles(Array.from(e.dataTransfer.files));
+                const folders = droppedFolderNames(e.dataTransfer.items);
+                if (folders.size > 0) {
+                  toast(
+                    canUseLocalFolder
+                      ? "这里只能添加文件。想让项目直接使用这个文件夹，请在「工作位置」选择本机文件夹"
+                      : "这里只能添加文件，请打开文件夹选择具体文件",
+                    "info",
+                  );
+                  if (canUseLocalFolder) setLocation("local");
+                }
+                addFiles(Array.from(e.dataTransfer.files).filter((f) => !folders.has(f.name)));
               }}
               className={cn(
                 "oc-surface-recessed flex min-h-16 cursor-pointer items-center justify-center rounded-xl border border-dashed px-4 py-4 text-center text-meta text-muted transition-colors hover:border-border-strong hover:text-fg",

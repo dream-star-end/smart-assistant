@@ -6,10 +6,11 @@
  * 数据全部来自 browserSteps.collectBrowserSteps;不新增请求,截图走现有的签名媒体通道。
  */
 import { ArrowDownToLine, ChevronRight, Globe, ImageOff } from "lucide-react";
-import { lazy, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { LazyBoundary } from "../ChunkErrorBoundary";
+import { createRetryableLazy } from "../ui/retryableLazy";
 import { ActionTrail, AddressBar, PlainSignedImg, ShotThumb } from "../../hooks/browser/BrowserStepCard";
 import { type BrowserTurnStep, collectBrowserSteps, displayAddress } from "../../lib/chat/tool/browserSteps";
 import type { ToolLike } from "../../lib/chat/tool/format";
@@ -20,7 +21,7 @@ import { TurnBar } from "./OutputsView";
 import type { WorkTurn } from "./workTurns";
 import "../ui/liveBrowser.css";
 
-const LiveBrowserStage = lazy(() =>
+const LiveBrowserStage = createRetryableLazy(() =>
   import("./LiveBrowserStage").then((m) => ({ default: m.LiveBrowserStage })),
 );
 

@@ -203,7 +203,7 @@ test('buildTrayMenuTemplate exposes show/hide, tray toggle, local mode, dedicate
   assert.equal(hidden[3].label, '本地模式:关')
   hidden[3].click({ checked: true })
 
-  const openLocal = hidden.find((item) => item.label === '本地模式与工作区设置…')
+  const openLocal = hidden.find((item) => item.label === '本机工作区设置…')
   const openSettings = hidden.find((item) => item.label === '服务器与设置…')
   const autoLaunch = hidden.find((item) => item.label === '开机自启')
   const checkUpdates = hidden.find((item) => item.label === '检查更新')
@@ -310,7 +310,7 @@ test('buildTrayMenuTemplate dynamically adapts update label and click action to 
     onOpenSettings: () => calls.push('settings'),
     onCheckUpdates: () => calls.push('check'),
   })
-  const installItem = readyWin.find((item) => item.label === '立即安装更新 (v0.6.0)')
+  const installItem = readyWin.find((item) => item.label === '重启以更新 (v0.6.0)')
   assert.ok(installItem)
   installItem.click()
 

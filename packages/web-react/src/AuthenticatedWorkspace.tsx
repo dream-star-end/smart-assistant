@@ -90,7 +90,7 @@ function useWorkspaceInteractions(props: AuthenticatedWorkspaceProps, session: W
 
   const gate = useAgentGate(auth, navActions.inWorkspace && !demo);
   const chat = useChatSocket({
-    draftSessionId, sessionGoalsEnabled,
+    draftSessionId, activeSessionId: activeId, sessionGoalsEnabled,
     execution: desktopExecEnv,
     auth, authorizeSwitch, ready: gate.ready, laneReady, enabled: navActions.inWorkspace && !demo,
     defaultAgentId: "main", refreshBalance: refreshMe, refreshInbox: inbox.refreshUnread,
@@ -420,7 +420,7 @@ function useWorkspaceInteractions(props: AuthenticatedWorkspaceProps, session: W
   }, [navActions.openSettings]);
 
   useGlobalAppHotkeys({
-    inWorkspace: navActions.inWorkspace && !assistantMode, demo, gateAccess: gate.access, wsMessageCount: wsMessages.length,
+    inWorkspace: navActions.inWorkspace && !assistantMode, chatOpen, demo, gateAccess: gate.access, wsMessageCount: wsMessages.length,
     paneToggleRef: pane.paneToggleRef, handleNew, setBoardOpen, setPaletteOpen: overlays.setPaletteOpen,
     setFindOpen: overlays.setFindOpen, setQuickAsk: overlays.setQuickAsk,
     hotkeyOverrides: catalog.modelPrefs.hotkeys,

@@ -37,7 +37,7 @@ export function nativeWindowOptions({ bounds, minWidth, minHeight, dark, platfor
     frame: true,
     title: '从简',
     show: false,
-    autoHideMenuBar: platform !== 'darwin',
+    autoHideMenuBar: false,
     backgroundColor: dark ? '#141416' : '#faf9f6',
     ...(Number.isFinite(bounds.x) ? { x: bounds.x } : {}),
     ...(Number.isFinite(bounds.y) ? { y: bounds.y } : {}),

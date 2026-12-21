@@ -25,7 +25,7 @@ export function productWebPreferences({ partition = PRODUCT_PARTITION, devTools 
     plugins: false,
     experimentalFeatures: false,
     enableWebSQL: false,
-    navigateOnDragDrop: false,
+    navigateOnDragDrop: true,
     safeDialogs: true,
     safeDialogsMessage: '此页面正在尝试创建更多对话框。',
     devTools,

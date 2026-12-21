@@ -1,6 +1,8 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { useKnownDesktopDevices } from "../hooks/useDesktopExecutionEnv";
 import { useViewportClass } from "../hooks/useMdViewport";
 import { SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN } from "../hooks/useSidebarWidth";
+import { desktopDeviceName } from "../lib/sessionExecution";
 import { isSidebarSessionRunning, resolveSidebarDot } from "../lib/sessionStatus";
 import type { ChatProject, Session, SessionSearchHit } from "../lib/types";
 import { cn } from "../lib/utils";
@@ -8,7 +10,7 @@ import { LazyBoundary } from "./ChunkErrorBoundary";
 import { SidebarAccountFooter } from "./sidebar/SidebarAccountFooter";
 import { type SidebarRowActions, renderSidebarFlatItem } from "./sidebar/SidebarFlatItem";
 import { SidebarSearchHeader } from "./sidebar/SidebarSearchHeader";
-import { SidebarLoadMoreFooter, SidebarViewBar } from "./sidebar/SidebarViewBar";
+import { type SidebarEnvFilter, SidebarLoadMoreFooter, SidebarViewBar } from "./sidebar/SidebarViewBar";
 import { VirtualList } from "./sidebar/VirtualList";
 import {
   PROJECT_SESSION_LIMIT,
@@ -149,9 +151,26 @@ export const Sidebar = memo(function Sidebar({
   const noHover = useCoarsePointer();
   const coarse = noHover || viewportClass === "compact";
   const userId = account.user?.id;
-  const sessions = useMemo(
+  const { devices: knownDevices, loaded: devicesLoaded } = useKnownDesktopDevices();
+  const ownedSessions = useMemo(
     () => (userId ? incomingSessions.filter((s) => s.ownerUserId === userId) : []),
     [incomingSessions, userId],
+  );
+  // 「全部 / 云端 / 本机」只对绑定过电脑或有本机对话的账号出现。
+  const showEnvFilter = knownDevices.length > 0 || ownedSessions.some((s) => s.executionDeviceId);
+  const [envFilter, setEnvFilter] = useState<SidebarEnvFilter>("all");
+  const effectiveEnvFilter: SidebarEnvFilter = showEnvFilter ? envFilter : "all";
+  const sessions = useMemo(
+    () => effectiveEnvFilter === "all" ? ownedSessions
+      : ownedSessions.filter((s) => Boolean(s.executionDeviceId) === (effectiveEnvFilter === "local")),
+    [ownedSessions, effectiveEnvFilter],
+  );
+  const deviceById = useMemo(
+    () => !devicesLoaded ? undefined : new Map(knownDevices.map((d) => [d.id, {
+      name: desktopDeviceName(d),
+      status: d.local_only ? "local_only" as const : d.online && d.routing_mode === "desktop" ? "online" as const : "offline" as const,
+    }])),
+    [knownDevices, devicesLoaded],
   );
   useEffect(() => {
     setArchivedExpanded(readArchivedExpanded(userId));
@@ -193,10 +212,21 @@ export const Sidebar = memo(function Sidebar({
     return ids;
   }, [sessions, isSending, liveTerminal, socketVersion]);
 
+  // Durations only show in the recent view and on running rows. Hidden tabs
+  // skip ticks and catch up once when they become visible again.
+  const ticking = effectiveViewMode === "recent" || runningIds.size > 0;
   useEffect(() => {
-    const t = window.setInterval(() => setNow(Date.now()), SIDEBAR_DURATION_TICK_MS);
-    return () => window.clearInterval(t);
-  }, []);
+    if (!ticking) return;
+    const tick = () => {
+      if (document.visibilityState === "visible") setNow(Date.now());
+    };
+    const t = window.setInterval(tick, SIDEBAR_DURATION_TICK_MS);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(t);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [ticking]);
 
   const orderedProjects = useMemo(
     () => computeOrderedProjects(projects, orderOverride),
@@ -505,6 +535,7 @@ export const Sidebar = memo(function Sidebar({
       projects,
       orderedProjects,
       projectNameById,
+      deviceById,
       multiSelect,
       selectedIds,
       dragOverProjectId,
@@ -527,7 +558,8 @@ export const Sidebar = memo(function Sidebar({
     });
 
   const showViewBar =
-    showProjects && !searching && !(activeSessions.length === 0 && displayProjects.length === 0);
+    showProjects && !searching &&
+    !(activeSessions.length === 0 && displayProjects.length === 0 && effectiveEnvFilter === "all");
   const width = layout?.width;
   const resizing = layout?.resizing;
 
@@ -626,6 +658,8 @@ export const Sidebar = memo(function Sidebar({
             onEnterMultiSelect={() => setMultiSelect(true)}
             onCreateProject={projectActions?.onCreateProject}
             onOpenProjectArchive={projectActions?.onOpenProjectArchive}
+            envFilter={showEnvFilter ? envFilter : undefined}
+            onEnvFilterChange={setEnvFilter}
           />
         )}
         <VirtualList

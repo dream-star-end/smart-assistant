@@ -275,7 +275,7 @@ test('model switch cancels continuous voice and new screenshot consent names the
   assert.equal(bar.msgs.at(-1)[1].phase,'idle')
   send(bar,'send','看下图标在哪')
   await waitFor(()=>prompts.length)
-  assert.match(prompts[0].message,/Gemini Helium Low/)
+  assert.match(prompts[0].message,/视觉增强/)
   assert.doesNotMatch(prompts[0].message,/Astra/)
 })
 

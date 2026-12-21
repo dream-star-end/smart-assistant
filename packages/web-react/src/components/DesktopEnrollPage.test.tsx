@@ -141,10 +141,10 @@ describe("DesktopEnrollPage", () => {
   });
 
   test.each([
-    [403, "DESKTOP_NOT_ENTITLED", "本地模式尚未对你的账号开放"],
+    [403, "DESKTOP_NOT_ENTITLED", "本机工作区尚未对你的账号开放"],
     [409, "DEVICE_LIMIT", "已达到设备上限。请到「设置 → 设备管理」选择不再使用的电脑解绑。"],
     [409, "ENROLL_INVALID", `链接已过期，请在 ${BRAND.nameEn} 里重新发起`],
-    [404, "NOT_FOUND", "本地模式未启用"],
+    [404, "NOT_FOUND", "当前服务暂未开放本机工作区"],
     [429, "RATE_LIMITED", "操作过于频繁，请稍后再试"],
   ] as const)("错误码 %s %s 展示指定文案", async (status, code, copy) => {
     confirmMock.mockRejectedValue(

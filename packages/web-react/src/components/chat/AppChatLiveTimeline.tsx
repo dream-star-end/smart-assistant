@@ -1,4 +1,4 @@
-import { useMemo, type ComponentProps } from "react";
+import { useLayoutEffect, useMemo, type ComponentProps } from "react";
 import { isAssistantPrimarySessionId } from "@openclaude/protocol/browser";
 import { MessageList, type MessageListArchive } from "../MessageRenderer";
 import { SessionTimelineBoundary } from "../SessionTimelineBoundary";
@@ -7,6 +7,7 @@ import type { CardCallbacks } from "./cards";
 import { ResponseRatingProvider } from "./ResponseRating";
 import { extractLatestTodos } from "./todoExtract";
 import { deriveActivePlanStep, type TurnActivityInfo } from "./TurnActivity";
+import { useChatLiveActiveMessages, useChatLiveContext } from "../../hooks/chatLiveContext";
 import type { UseChatSocket } from "../../hooks/useChatSocket";
 import type { ChatMessage, ChatSession } from "../../lib/chat/model";
 import { selectTurnActivitySnapshot } from "../../lib/chat/turnLifecycle";
@@ -79,9 +80,29 @@ function deriveTurnActivity(input: {
 
 export function AppChatLiveTimeline(props: AppChatLiveTimelineProps) {
   const {
-    demo, activeId, activeSess, teamLeaderActive, agentName, wsMessages,
-    chatVersion, dispatchStatus, transport, retryHistory, historyError,
+    demo, activeId, teamLeaderActive, agentName,
+    dispatchStatus, transport, retryHistory, historyError,
   } = props;
+  const liveCtx = useChatLiveContext();
+  const live = useChatLiveActiveMessages(
+    props.wsMessages,
+    props.activeSess,
+    props.chatVersion,
+    props.transientNotice,
+    !demo,
+  );
+  const wsMessages = live.messages;
+  const activeSess = live.session;
+  const chatVersion = live.version;
+  const transientNotice = live.transientNotice;
+
+  useLayoutEffect(() => {
+    if (demo || !liveCtx?.onLiveTimelineCommit) return;
+    if (props.stickToBottomRef?.current) {
+      liveCtx.onLiveTimelineCommit();
+    }
+  }, [chatVersion, demo, liveCtx, props.stickToBottomRef]);
+
   const turnActivity = useMemo(
     () =>
       deriveTurnActivity({
@@ -124,7 +145,7 @@ export function AppChatLiveTimeline(props: AppChatLiveTimelineProps) {
           sending={props.wsSending}
           liveTurnUsage={activeSess?._liveTurnUsage}
           turnActivity={turnActivity}
-          transientNotice={props.transientNotice}
+          transientNotice={transientNotice}
           historyLoading={props.historyLoading}
           archive={props.messageListArchive}
           cb={props.cardCallbacks}

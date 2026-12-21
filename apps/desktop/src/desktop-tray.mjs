@@ -67,9 +67,17 @@ function resizeTrayPng(image, platform) {
   const target = platform === 'darwin' ? { width: 18, height: 18 } : { width: 16, height: 16 }
   try {
     const resized = image.resize(target)
-    if (resized && resized.isEmpty?.() !== true) return resized
+    if (resized && resized.isEmpty?.() !== true) {
+      if (platform === 'darwin' && typeof resized.setTemplateImage === 'function') {
+        resized.setTemplateImage(true)
+      }
+      return resized
+    }
   } catch {
     // Keep the loaded image if resizing is unsupported by a platform or test double.
+  }
+  if (platform === 'darwin' && typeof image.setTemplateImage === 'function') {
+    image.setTemplateImage(true)
   }
   return image
 }
@@ -123,13 +131,13 @@ export async function loadTrayIcon(
 export function tunnelStateLabel(state) {
   switch (state) {
     case 'connecting':
-      return '本地模式：连接中'
+      return '本机工作区：连接中'
     case 'registered':
-      return '本地模式：已连接'
+      return '本机工作区：已连接'
     case 'degraded':
-      return '本地模式：降级'
+      return '本机工作区：连接不稳定'
     case 'offline':
-      return '本地模式：离线'
+      return '本机工作区：未连接'
     default:
       return null
   }
@@ -142,6 +150,7 @@ export function buildTrayMenuTemplate({
   tunnelState,
   localModeEnabled,
   localMode,
+  recentWorkspaces,
   update,
   updateDownload,
   onShow,
@@ -150,6 +159,7 @@ export function buildTrayMenuTemplate({
   onToggleAutoLaunch,
   onToggleLocalMode,
   onOpenLocalSettings,
+  onOpenRecentProject,
   onOpenDownloads,
   onOpenPilot,
   onOpenSettings,
@@ -202,8 +212,28 @@ export function buildTrayMenuTemplate({
   }
   if (onOpenPilot) items.push({ label: '从简 Pilot · 桌面助手', click: onOpenPilot })
   if (onOpenDownloads) items.push({ label: '下载记录', click: onOpenDownloads })
+  if (
+    Array.isArray(recentWorkspaces) &&
+    recentWorkspaces.length > 0 &&
+    typeof onOpenRecentProject === 'function'
+  ) {
+    const recentItems = recentWorkspaces
+      .filter((entry) => entry && typeof entry.path === 'string' && entry.path.trim())
+      .slice(0, 10)
+      .map((entry) => ({
+        label: entry.name || entry.path,
+        toolTip: entry.path,
+        click: () => onOpenRecentProject(entry.path),
+      }))
+    if (recentItems.length > 0) {
+      items.push({
+        label: '最近打开的文件夹',
+        submenu: recentItems,
+      })
+    }
+  }
   items.push({
-    label: '本地模式与工作区设置…',
+    label: '本机工作区设置…',
     click: onOpenLocalSettings,
   })
   items.push(
@@ -251,6 +281,7 @@ export function createDesktopTray({
   onToggleAutoLaunch,
   onToggleLocalMode,
   onOpenLocalSettings,
+  onOpenRecentProject,
   onOpenDownloads,
   onOpenPilot,
   onOpenSettings,
@@ -274,6 +305,7 @@ export function createDesktopTray({
           tunnelState: state.tunnelState,
           localModeEnabled: state.localModeEnabled === true,
           localMode: state.localMode,
+          recentWorkspaces: state.recentWorkspaces,
           update: state.update,
           updateDownload: state.updateDownload,
           onShow,
@@ -291,6 +323,7 @@ export function createDesktopTray({
             rebuild()
           },
           onOpenLocalSettings,
+          onOpenRecentProject,
           onOpenDownloads,
           onOpenPilot,
           onOpenSettings,

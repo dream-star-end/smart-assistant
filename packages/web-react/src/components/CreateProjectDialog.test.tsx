@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
-import { CreateProjectDialog } from "./CreateProjectDialog";
+import { CreateProjectDialog, LOCAL_FOLDER_PLACEHOLDER_NAME } from "./CreateProjectDialog";
 
 afterEach(cleanup);
 
@@ -54,5 +54,61 @@ describe("CreateProjectDialog", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "创建并开始" })).toBeEnabled());
     expect(onOpenChange).not.toHaveBeenCalled();
     expect(screen.getByLabelText(/名称/)).toHaveValue("坏项目");
+  });
+
+  describe("local folder (desktop)", () => {
+    const desktopUa = "Mozilla/5.0 (Macintosh) ClarvyDesktop/1.2.3 (darwin; arm64)";
+    afterEach(() => vi.restoreAllMocks());
+    const asDesktop = () => vi.spyOn(navigator, "userAgent", "get").mockReturnValue(desktopUa);
+
+    it("the web app offers no local folder option", () => {
+      render(<CreateProjectDialog open onOpenChange={() => {}} onSubmit={vi.fn()} />);
+      expect(screen.queryByRole("radiogroup", { name: "工作位置" })).toBeNull();
+    });
+
+    it("desktop: choosing a local folder allows an empty name and asks to name it after the folder", async () => {
+      asDesktop();
+      const onSubmit = vi.fn().mockResolvedValue(true);
+      render(<CreateProjectDialog open onOpenChange={() => {}} onSubmit={onSubmit} />);
+      fireEvent.click(screen.getByRole("radio", { name: "选择本机文件夹" }));
+      expect(screen.getByLabelText(/名称/)).toHaveAttribute("placeholder", "留空则使用文件夹名");
+      fireEvent.click(screen.getByRole("button", { name: "创建并选择文件夹" }));
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+      expect(onSubmit.mock.calls[0][0]).toMatchObject({
+        name: LOCAL_FOLDER_PLACEHOLDER_NAME,
+        localFolder: { nameFromFolder: true },
+      });
+    });
+
+    it("desktop: a typed name is kept and the folder does not rename it", async () => {
+      asDesktop();
+      const onSubmit = vi.fn().mockResolvedValue(true);
+      render(<CreateProjectDialog open onOpenChange={() => {}} onSubmit={onSubmit} />);
+      fireEvent.click(screen.getByRole("radio", { name: "选择本机文件夹" }));
+      fireEvent.change(screen.getByLabelText(/名称/), { target: { value: "官网改版" } });
+      fireEvent.click(screen.getByRole("button", { name: "创建并选择文件夹" }));
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+      expect(onSubmit.mock.calls[0][0]).toMatchObject({ name: "官网改版", localFolder: { nameFromFolder: false } });
+    });
+
+    it("desktop cloud project and “from a chat” stay plain cloud projects", async () => {
+      asDesktop();
+      const onSubmit = vi.fn().mockResolvedValue(true);
+      const { unmount } = render(<CreateProjectDialog open onOpenChange={() => {}} onSubmit={onSubmit} />);
+      fireEvent.change(screen.getByLabelText(/名称/), { target: { value: "云端" } });
+      fireEvent.click(screen.getByRole("button", { name: "创建并开始" }));
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+      expect(onSubmit.mock.calls[0][0].localFolder).toBeUndefined();
+      unmount();
+      render(<CreateProjectDialog open onOpenChange={() => {}} fromSessionTitle="会话" onSubmit={vi.fn()} />);
+      expect(screen.queryByRole("radiogroup", { name: "工作位置" })).toBeNull();
+    });
+  });
+
+  it("more than 20 files: keeps the first 20", () => {
+    render(<CreateProjectDialog open onOpenChange={() => {}} onSubmit={vi.fn()} />);
+    const files = Array.from({ length: 22 }, (_, i) => new File(["x"], `f${i}.txt`));
+    fireEvent.change(screen.getByLabelText("选择项目文件"), { target: { files } });
+    expect(screen.getAllByRole("button", { name: /^移除 f/ })).toHaveLength(20);
   });
 });

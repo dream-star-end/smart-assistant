@@ -1,16 +1,16 @@
-import { AlertOctagon, Archive, Brain, FolderCog, FolderPlus, Layers, Pencil } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { Archive, Brain, FolderCog, FolderPlus, Layers, Pencil } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AuthEpochStaleError } from '../../lib/api'
 import {
   type BoardAgent,
   BUILTIN_TEMPLATE_OPTIONS,
-  PROJECT_KEY_RE,
   type Project,
   type ProjectCreateInput,
   type ProjectPatchInput,
   taskboardApi,
   taskboardErrorMessage,
 } from '../../lib/taskboard'
+import { PROJECT_KEY_MAX, projectKeyProblem, suggestProjectKey } from '../../lib/taskboardProjectKey'
 import type { AuthSession } from '../../lib/types'
 import { domainViews, viewSlot } from "../../hooks/domainViews";
 const ProjectMemorySection = viewSlot(async () => (await domainViews().projectMemory()).ProjectMemorySection);
@@ -21,24 +21,34 @@ import { StageAgentSelect } from './StageAgentSelect'
 type Mode = 'create' | 'edit'
 type WorkspaceKind = 'default' | 'isolated' | 'container_path'
 
-/** 工作区选项:面向用户的说法,环境变量 / 目录约定收进 hint(审计 T-14)。 */
+const WORKSPACE_KIND_LABEL: Record<WorkspaceKind, string> = {
+  isolated: '项目独立空间',
+  default: '与其他会话共用的工作区',
+  container_path: '自定义目录',
+}
+
+/**
+ * 工作区选项:只给用户能选的两种(审计 T-14 / P0-4)。手填容器绝对路径的入口已移除;
+ * 早先设成「自定义目录」的项目在编辑时只读保留这一项,可改成下面两种之一。
+ */
 const WORKSPACE_OPTIONS: Array<{ kind: WorkspaceKind; label: string; hint: string }> = [
   {
-    kind: 'default',
-    label: '默认工作区',
-    hint: '跟随全局设置，与不属于任何项目的会话共用同一个目录。',
-  },
-  {
     kind: 'isolated',
-    label: '每个项目独立目录',
-    hint: '为这个项目单独开一个目录，agent 的产出不会和其他项目混在一起。',
+    label: WORKSPACE_KIND_LABEL.isolated,
+    hint: '推荐。为这个项目单独准备一个空间，专家的产出不会和其他项目混在一起。',
   },
   {
-    kind: 'container_path',
-    label: '指定容器内目录',
-    hint: '填写容器里的绝对路径，须位于 workspace/ 或 repos/ 之下。',
+    kind: 'default',
+    label: WORKSPACE_KIND_LABEL.default,
+    hint: '和不属于任何项目的会话用同一个空间，文件彼此可见。',
   },
 ]
+
+const LEGACY_WORKSPACE_OPTION = {
+  kind: 'container_path' as const,
+  label: WORKSPACE_KIND_LABEL.container_path,
+  hint: '这个项目沿用之前设置的自定义目录，保持不变即可；也可以改成下面任一种。',
+}
 
 export function ProjectSettings({
   auth,
@@ -75,54 +85,60 @@ export function ProjectSettings({
     setModeState(next)
     onModeChange?.(next)
   }
-  const [key, setKey] = useState('')
+  /** 新建时用户手填的项目标识;空串 = 按项目名自动生成。 */
+  const [keyDraft, setKeyDraft] = useState('')
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [saving, setSaving] = useState(false)
-  const [archived, setArchived] = useState<Project[]>([])
+  const [projects, setProjects] = useState<Project[]>([])
   const [templateIds, setTemplateIds] = useState<string[]>(() =>
     BUILTIN_TEMPLATE_OPTIONS.map((t) => t.id),
   );
   const [templatesCustomized, setTemplatesCustomized] = useState(false);
   const [executionAgentId, setExecutionAgentId] = useState('');
-  const [workspaceKind, setWorkspaceKind] = useState<WorkspaceKind>('default')
-  const [workspacePath, setWorkspacePath] = useState('')
-  const [workspaceError, setWorkspaceError] = useState('')
+  const [workspaceKind, setWorkspaceKind] = useState<WorkspaceKind>('isolated')
+  const advancedRef = useRef<HTMLDetailsElement>(null)
+  const keyInputRef = useRef<HTMLInputElement>(null)
 
   const open = mode !== null
+  const archived = useMemo(() => projects.filter((p) => p.archivedAt != null), [projects])
+  // 含已归档项目:标识全局唯一,归档的也占着。
+  const takenKeys = useMemo(() => new Set(projects.map((p) => p.key)), [projects])
+  const keyTyped = keyDraft.trim()
+  const projectKey = mode === 'create' ? keyTyped || suggestProjectKey(name, takenKeys) : (current?.key ?? '')
+  // 只有用户手填了不合法的值才拦;自动生成的一定合法。
+  const keyError = mode === 'create' && keyTyped ? projectKeyProblem(keyTyped, takenKeys) : null
+  const legacyWorkspace = mode === 'edit' && current?.workspaceSpec?.kind === 'container_path'
+  const workspaceOptions = legacyWorkspace ? [LEGACY_WORKSPACE_OPTION, ...WORKSPACE_OPTIONS] : WORKSPACE_OPTIONS
 
   useEffect(() => {
     if (mode === 'edit' && current) {
-      setKey(current.key)
       setName(current.name)
       setDescription(current.description ?? '')
       setWorkspaceKind(current.workspaceSpec?.kind ?? 'default')
-      setWorkspacePath(current.workspaceSpec?.path ?? current.workspace ?? '')
-      setWorkspaceError('')
     }
     if (mode === 'create') {
-      setKey('')
+      setKeyDraft('')
       setName('')
       setDescription('')
       setTemplateIds(BUILTIN_TEMPLATE_OPTIONS.map((t) => t.id))
       setTemplatesCustomized(false)
       setExecutionAgentId('')
-      setWorkspaceKind('default')
-      setWorkspacePath('')
-      setWorkspaceError('')
+      setWorkspaceKind('isolated')
     }
   }, [mode, current])
 
   useEffect(() => {
-    if (mode !== 'edit') return
+    if (mode === null) return
     let cancelled = false
     void taskboardApi
       .listProjects(auth, true)
       .then((items) => {
-        if (!cancelled) setArchived(items.filter((p) => p.archivedAt != null))
+        if (!cancelled) setProjects(items)
       })
       .catch((e) => {
-        if (e instanceof AuthEpochStaleError || cancelled) return
+        // 新建时这份列表只用来避开重复标识,拿不到就由服务端兜底查重。
+        if (e instanceof AuthEpochStaleError || cancelled || mode !== 'edit') return
         toast(taskboardErrorMessage(e, '加载已归档项目失败'), 'error')
       })
     return () => {
@@ -132,49 +148,35 @@ export function ProjectSettings({
 
   const close = () => setMode(null)
 
-  const workspaceSpecPayload = () => {
-    if (workspaceKind === 'container_path') {
-      const path = workspacePath.trim()
-      if (!path.startsWith('/')) {
-        setWorkspaceError('请填写容器内的绝对路径（以 / 开头），且位于 workspace/ 或 repos/ 下。')
-        return null
-      }
-      if (path.includes('/projects/') && !path.includes('/workspace/projects/')) {
-        setWorkspaceError('这个目录是项目数据目录，不能当工作区；请选 workspace/ 或 repos/ 下的路径。')
-        return null
-      }
-      return { kind: 'container_path' as const, path }
-    }
-    setWorkspaceError('')
-    return { kind: workspaceKind }
+  // 「自定义目录」原样保留:不回传 workspaceSpec,服务端继续沿用原来的设置。
+  const workspaceSpecPayload = () =>
+    workspaceKind === 'container_path' ? undefined : { kind: workspaceKind }
+
+  const editProjectKey = () => {
+    if (advancedRef.current) advancedRef.current.open = true
+    keyInputRef.current?.focus()
   }
 
   const submitCreate = async () => {
-    const normalized = key.trim().toUpperCase();
     const title = name.trim();
-    if (!PROJECT_KEY_RE.test(normalized)) {
-      toast("项目前缀须为 2–12 位大写字母或数字，且以字母开头", "error");
-      return;
-    }
     if (!title) {
       toast("请填写项目名称", "error");
       return;
     }
+    if (keyError) return;
     if (templatesCustomized && templateIds.length > 0 && !executionAgentId) {
       toast("已勾选内置流水线模板，请选择默认执行助手，或取消勾选模板", "error");
       return;
     }
-    const spec = workspaceSpecPayload();
-    if (!spec) return;
     setSaving(true);
     try {
       const seedBuiltin = Boolean(executionAgentId) && templateIds.length > 0;
       const allBuiltin = BUILTIN_TEMPLATE_OPTIONS.every((t) => templateIds.includes(t.id));
       const created = await onCreate({
-        key: normalized,
+        key: projectKey,
         name: title,
         description: description.trim() || null,
-        workspaceSpec: spec,
+        workspaceSpec: { kind: workspaceKind },
         templateIds: seedBuiltin ? (allBuiltin ? undefined : templateIds) : [],
         ...(seedBuiltin ? { executionAgentId } : {}),
       });
@@ -192,13 +194,12 @@ export function ProjectSettings({
       return
     }
     const spec = workspaceSpecPayload()
-    if (!spec) return
     setSaving(true)
     try {
       const updated = await onPatch(current.id, {
         name: title,
         description: description.trim() || null,
-        workspaceSpec: spec,
+        ...(spec ? { workspaceSpec: spec } : {}),
       })
       if (updated) close()
     } finally {
@@ -208,12 +209,12 @@ export function ProjectSettings({
 
   const archiveCurrent = async () => {
     if (!current) return
+    // 归档可随时撤销,按普通操作确认,不走红色危险样式(P2-4)。
     const ok = await confirm({
-      title: `归档 ${current.key}？`,
-      body: '归档后项目不再出现在下拉里，任务仍保留。可以稍后取消归档。',
+      title: `归档「${current.name}」？`,
+      body: '归档后项目不再出现在项目切换里，任务都会保留，随时可以取消归档。',
       confirmText: '归档',
       cancelText: '返回',
-      danger: true,
     })
     if (!ok) return
     setSaving(true)
@@ -270,8 +271,8 @@ export function ProjectSettings({
         title={mode === 'edit' ? '管理项目' : '新建项目'}
         hint={
           mode === 'edit'
-            ? '前缀创建后不可改。归档项目默认不出现在下拉里。'
-            : '创建后会自动切到该项目。填写项目名称即可快速创建，工作区与流程模板收在「高级设置」中。'
+            ? '项目标识创建后不可改；归档的项目默认隐藏，随时可以恢复。'
+            : '创建后会自动切到该项目。填写项目名称即可快速创建，标识、工作区与流程模板收在「高级设置」中。'
         }
         testId={mode === 'edit' ? 'project-edit' : 'project-create'}
         headerExtra={
@@ -290,35 +291,55 @@ export function ProjectSettings({
         }
       >
         <div className="oc-surface-card flex flex-col gap-3 rounded-xl p-3.5">
-          <Field
-            label="项目前缀"
-            required={mode === 'create'}
-            hint={mode === 'edit' ? '创建后不可改' : '2–12 位大写字母或数字，以字母开头，例如 OCV5'}
-          >
-            <Input
-              aria-label="项目前缀"
-              data-testid="project-key"
-              inputSize="sm"
-              value={key}
-              maxLength={12}
-              disabled={mode === 'edit'}
-              placeholder="OCV5"
-              onChange={(e) => setKey(e.target.value.toUpperCase())}
-            />
-          </Field>
           <Field label="项目名称" required>
             <Input
               aria-label="项目名称"
               data-testid="project-name"
               inputSize="sm"
               value={name}
-              placeholder="V5 自用"
+              placeholder="例如：季度复盘、官网改版"
               onChange={(e) => setName(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') void (mode === 'edit' ? submitEdit() : submitCreate())
               }}
             />
           </Field>
+          {mode === 'create' ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-caption text-muted">
+              <span>
+                {projectKey ? (
+                  <>
+                    标识{' '}
+                    <span
+                      className={keyError ? 'font-mono font-medium text-danger' : 'font-mono font-medium text-fg'}
+                      data-testid="project-key-preview"
+                    >
+                      {projectKey}
+                    </span>
+                    {keyError ? <span className="ml-1.5 text-danger">（{keyError}）</span> : null}
+                  </>
+                ) : (
+                  '项目标识将根据名称自动生成'
+                )}
+              </span>
+              <button
+                type="button"
+                data-testid="project-key-edit"
+                className="text-accent hover:underline"
+                onClick={editProjectKey}
+              >
+                修改
+              </button>
+            </div>
+          ) : (
+            <div className="text-caption text-muted">
+              项目标识{' '}
+              <span className="font-mono font-medium text-fg" data-testid="project-key-readonly">
+                {projectKey}
+              </span>
+              {' · '}创建后不可改
+            </div>
+          )}
           <Field label="说明" hint="可选">
             <Textarea
               aria-label="项目说明"
@@ -328,22 +349,21 @@ export function ProjectSettings({
               onChange={(e) => setDescription(e.target.value)}
             />
           </Field>
-          {mode === "edit" && (
+          {mode === 'edit' && (
             <Field
               label="工作区"
-              hint="绑定到本项目的会话默认在这个目录里干活；若会话绑定了 GitHub 仓库且仓库已就绪，会改用仓库目录。"
-              error={workspaceError || undefined}
+              hint="绑定到本项目的会话默认在这里存放文件；若会话绑定了 GitHub 仓库且仓库已就绪，会优先使用仓库目录。"
             >
               <div className="flex flex-col gap-2" data-testid="project-workspace-spec">
-                {WORKSPACE_OPTIONS.map((opt) => {
-                  const selected = workspaceKind === opt.kind;
+                {workspaceOptions.map((opt) => {
+                  const selected = workspaceKind === opt.kind
                   return (
                     <label
                       key={opt.kind}
                       className={`flex cursor-pointer items-start gap-2.5 rounded-xl px-3 py-2.5 text-body text-fg transition-all ${
                         selected
-                          ? "oc-surface-card ring-1 ring-accent/55"
-                          : "oc-surface-recessed hover:border-border-strong"
+                          ? 'oc-surface-card ring-1 ring-accent/55'
+                          : 'oc-surface-recessed hover:border-border-strong'
                       }`}
                     >
                       <input
@@ -352,28 +372,15 @@ export function ProjectSettings({
                         className="mt-1 accent-accent"
                         data-testid={`project-workspace-${opt.kind}`}
                         checked={selected}
-                        onChange={() => {
-                          setWorkspaceKind(opt.kind);
-                          setWorkspaceError("");
-                        }}
+                        onChange={() => setWorkspaceKind(opt.kind)}
                       />
                       <span className="flex min-w-0 flex-col gap-0.5">
                         <span className="font-medium">{opt.label}</span>
                         <span className="text-caption leading-snug text-muted">{opt.hint}</span>
                       </span>
                     </label>
-                  );
+                  )
                 })}
-                {workspaceKind === "container_path" && (
-                  <Input
-                    aria-label="容器工作区路径"
-                    data-testid="project-workspace-path"
-                    inputSize="sm"
-                    placeholder="/home/agent/.openclaude/workspace/..."
-                    value={workspacePath}
-                    onChange={(e) => setWorkspacePath(e.target.value)}
-                  />
-                )}
               </div>
             </Field>
           )}
@@ -392,17 +399,33 @@ export function ProjectSettings({
         )}
         {mode === "create" && (
           <details
+            ref={advancedRef}
             data-testid="project-create-advanced"
             className="oc-surface-card rounded-xl p-3.5"
           >
             <summary className="cursor-pointer select-none text-body font-medium text-fg">
-              高级设置（工作区与流水线模板）
+              高级设置（项目标识、工作区与流水线模板）
             </summary>
             <div className="mt-3 flex flex-col gap-3 border-t border-border/60 pt-3">
               <Field
+                label="项目标识"
+                hint="可选，留空按名称自动生成。用于任务编号前缀（如 OCV5-1），2–12 位英文字母或数字，以字母开头，创建后不可改。"
+                error={keyError ?? undefined}
+              >
+                <Input
+                  ref={keyInputRef}
+                  aria-label="项目标识"
+                  data-testid="project-key"
+                  inputSize="sm"
+                  value={keyDraft}
+                  maxLength={PROJECT_KEY_MAX}
+                  placeholder={projectKey || '根据项目名称自动生成'}
+                  onChange={(e) => setKeyDraft(e.target.value.toUpperCase())}
+                />
+              </Field>
+              <Field
                 label="工作区"
-                hint="绑定到本项目的会话默认在这个目录里干活；若会话绑定了 GitHub 仓库且仓库已就绪，会改用仓库目录。"
-                error={workspaceError || undefined}
+                hint="绑定到本项目的会话默认在这里存放文件；若会话绑定了 GitHub 仓库且仓库已就绪，会优先使用仓库目录。"
               >
                 <div className="flex flex-col gap-2" data-testid="project-workspace-spec">
                   {WORKSPACE_OPTIONS.map((opt) => {
@@ -422,10 +445,7 @@ export function ProjectSettings({
                           className="mt-1 accent-accent"
                           data-testid={`project-workspace-${opt.kind}`}
                           checked={selected}
-                          onChange={() => {
-                            setWorkspaceKind(opt.kind);
-                            setWorkspaceError("");
-                          }}
+                          onChange={() => setWorkspaceKind(opt.kind)}
                         />
                         <span className="flex min-w-0 flex-col gap-0.5">
                           <span className="font-medium">{opt.label}</span>
@@ -434,16 +454,6 @@ export function ProjectSettings({
                       </label>
                     );
                   })}
-                  {workspaceKind === "container_path" && (
-                    <Input
-                      aria-label="容器工作区路径"
-                      data-testid="project-workspace-path"
-                      inputSize="sm"
-                      placeholder="/home/agent/.openclaude/workspace/..."
-                      value={workspacePath}
-                      onChange={(e) => setWorkspacePath(e.target.value)}
-                    />
-                  )}
                 </div>
               </Field>
               <Field
@@ -494,7 +504,7 @@ export function ProjectSettings({
               variant="primary"
               loading={saving}
               data-testid="project-create-submit"
-              disabled={templatesCustomized && templateIds.length > 0 && !executionAgentId}
+              disabled={Boolean(keyError) || (templatesCustomized && templateIds.length > 0 && !executionAgentId)}
               onClick={() => void submitCreate()}
             >
               创建项目
@@ -558,7 +568,9 @@ export function ProjectSettings({
                   data-testid={`project-unarchive-${p.id}`}
                   onClick={() => {
                     void onUnarchive(p.id).then((ok) => {
-                      if (ok) setArchived((cur) => cur.filter((x) => x.id !== p.id))
+                      if (ok) {
+                        setProjects((cur) => cur.map((x) => (x.id === p.id ? { ...x, archivedAt: null } : x)))
+                      }
                     })
                   }}
                 >
@@ -569,25 +581,25 @@ export function ProjectSettings({
           </div>
         )}
         {mode === 'edit' && current && !current.archivedAt && (
-          // 危险操作单独放在最底部,不再和「保存」并排(审计 T-23)。
+          // 归档可随时撤销，单独放在底部次要操作区，不作为红色危险操作（P2-4）。
           <section
-            className="oc-callout oc-callout-danger flex flex-col gap-2.5 rounded-xl p-3.5"
-            data-testid="project-danger-zone"
+            className="oc-surface-card flex flex-col gap-2.5 rounded-xl p-3.5"
+            data-testid="project-archive-section"
           >
             <div className="flex items-center gap-2">
-              <span className="oc-icon-badge oc-icon-badge-danger size-7 rounded-lg" aria-hidden>
-                <AlertOctagon size={14} />
+              <span className="oc-icon-badge size-7 rounded-lg" aria-hidden>
+                <Archive size={14} />
               </span>
-              <h3 className="text-section font-semibold tracking-tight text-danger">危险操作</h3>
+              <h3 className="text-section font-semibold tracking-tight text-fg">归档项目</h3>
             </div>
             <p className="text-caption leading-relaxed text-muted">
-              归档后项目从下拉里消失，任务仍保留，随时可以取消归档。
+              归档后项目不再出现在切换列表里，任务都会保留，随时可以取消归档。
             </p>
             <div>
               <Button
                 type="button"
                 size="sm"
-                variant="danger"
+                variant="secondary"
                 loading={saving}
                 data-testid="project-archive"
                 onClick={() => void archiveCurrent()}
@@ -601,12 +613,6 @@ export function ProjectSettings({
       {confirmEl}
     </>
   )
-}
-
-const WORKSPACE_KIND_LABEL: Record<string, string> = {
-  default: '默认工作区',
-  isolated: '每个项目独立目录',
-  container_path: '指定容器内目录',
 }
 
 /** 注入槽的技术名 → 用户能读懂的说法;未知的原样显示。 */
@@ -625,10 +631,8 @@ function formatBytes(bytes: number): string {
 
 function describeWorkspace(spec: unknown): string {
   if (!spec || typeof spec !== 'object') return WORKSPACE_KIND_LABEL.default
-  const kind = String((spec as { kind?: unknown }).kind ?? 'default')
-  const path = (spec as { path?: unknown }).path
-  const label = WORKSPACE_KIND_LABEL[kind] ?? kind
-  return typeof path === 'string' && path ? `${label} · ${path}` : label
+  const kind = String((spec as { kind?: unknown }).kind ?? 'default') as WorkspaceKind
+  return WORKSPACE_KIND_LABEL[kind] ?? WORKSPACE_KIND_LABEL.default
 }
 
 function ProjectContextPanel({ auth, project }: { auth: AuthSession; project: Project }) {
@@ -659,7 +663,7 @@ function ProjectContextPanel({ auth, project }: { auth: AuthSession; project: Pr
         <h3 className="text-section font-semibold tracking-tight text-fg">项目上下文</h3>
       </div>
       <p className="text-caption leading-relaxed text-muted">
-        agent 开工时会带上这些项目信息；其中的实时信息（如 git 状态）每次执行时重新读取。
+        专家开工时会带上这些项目信息；其中的实时信息（如 git 状态）每次执行时重新读取。
       </p>
       {summary && (
         <p className="oc-surface-recessed rounded-lg px-2.5 py-1.5 text-caption text-muted" title={`上下文版本 v${String(version)}`}>
@@ -679,7 +683,7 @@ function ProjectContextPanel({ auth, project }: { auth: AuthSession; project: Pr
               .catch((e) => toast(taskboardErrorMessage(e, '预览失败'), 'error'))
           }}
         >
-          预览 agent 将看到的项目信息
+          预览专家将看到的项目信息
         </Button>
       </div>
       {preview && Array.isArray(preview.slots) && (

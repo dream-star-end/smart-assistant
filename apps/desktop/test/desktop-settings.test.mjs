@@ -15,6 +15,9 @@ const BASE_DEFAULTS = {
   activeProfileId: 'prod',
   customProfiles: [],
   profileBindings: [],
+  localModeByProfile: {},
+  remoteAccessByProfile: {},
+  recentWorkspaces: [],
 }
 
 test('normalizeDesktopSettings defaults fields safely and preserves backward compatibility', () => {

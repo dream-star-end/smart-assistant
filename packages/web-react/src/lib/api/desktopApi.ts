@@ -3,6 +3,13 @@ import { bearerHeaders, callWithRefresh, fetchWithExecutionGuard, jsonOrThrow } 
 
 export type DesktopRoutingMode = "desktop" | "cloud";
 
+/** A project bound to a local folder on one desktop device (reported by the desktop app). */
+export interface DesktopProjectRoot {
+  project_id: string;
+  folder_name: string;
+  path: string;
+}
+
 export interface DesktopDeviceSummary {
   id: string;
   public_name: string;
@@ -13,6 +20,7 @@ export interface DesktopDeviceSummary {
   cert_expires_at: string | null;
   last_enrolled_at: string | null;
   last_seen_at: string | null;
+  project_roots: DesktopProjectRoot[];
 }
 
 export interface NativeLocalView {
@@ -111,6 +119,17 @@ function normalizeRoutingMode(mode: unknown): DesktopRoutingMode {
   return mode === "desktop" ? "desktop" : "cloud";
 }
 
+function normalizeProjectRoots(raw: unknown): DesktopProjectRoot[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((item: unknown) => {
+    if (!item || typeof item !== "object") return [];
+    const { project_id, folder_name, path } = item as Record<string, unknown>;
+    return typeof project_id === "string" && typeof folder_name === "string" && typeof path === "string"
+      ? [{ project_id, folder_name, path }]
+      : [];
+  });
+}
+
 function normalizeDeviceSummary(raw: Partial<DesktopDeviceSummary>): DesktopDeviceSummary {
   return {
     id: typeof raw.id === "string" ? raw.id : "",
@@ -122,6 +141,7 @@ function normalizeDeviceSummary(raw: Partial<DesktopDeviceSummary>): DesktopDevi
     cert_expires_at: typeof raw.cert_expires_at === "string" ? raw.cert_expires_at : null,
     last_enrolled_at: typeof raw.last_enrolled_at === "string" ? raw.last_enrolled_at : null,
     last_seen_at: typeof raw.last_seen_at === "string" ? raw.last_seen_at : null,
+    project_roots: normalizeProjectRoots(raw.project_roots),
   };
 }
 

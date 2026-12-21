@@ -81,6 +81,20 @@ describe('httpContracts: 5 core REST domain schemas', () => {
     // Missing required `id`
     const { id: _omitted, ...missingId } = validList.sessions[0]!
     assert.equal(Value.Check(SessionListResponseSchema, { sessions: [missingId] }), false)
+    // executionDeviceId：省略 = 云端（validList 已覆盖）；null / 桌面设备 id 都合法，非字符串拒绝
+    const deviceId = '0b3f6a52-9d1e-4c7a-8f21-5e6d7c8b9a01'
+    assert.equal(
+      Value.Check(SessionListResponseSchema, { sessions: [{ ...validList.sessions[0], executionDeviceId: deviceId }] }),
+      true,
+    )
+    assert.equal(
+      Value.Check(SessionListResponseSchema, { sessions: [{ ...validList.sessions[0], executionDeviceId: null }] }),
+      true,
+    )
+    assert.equal(
+      Value.Check(SessionListResponseSchema, { sessions: [{ ...validList.sessions[0], executionDeviceId: 42 }] }),
+      false,
+    )
 
     // PUT /api/sessions/:id request & both real 200 response variants (clientSessions.ts:1085-1117)
     assert.equal(
@@ -529,6 +543,12 @@ describe('httpContracts: 5 core REST domain schemas', () => {
     )
     assert.equal(Value.Check(SessionDetailResponseSchema, { messages: 'nope' }), false)
     assert.equal(Value.Check(PatchSessionRequestSchema, { projectId: null, archived: true }), true)
+    assert.equal(
+      Value.Check(PatchSessionRequestSchema, { executionDeviceId: '0b3f6a52-9d1e-4c7a-8f21-5e6d7c8b9a01' }),
+      true,
+    )
+    assert.equal(Value.Check(PatchSessionRequestSchema, { executionDeviceId: null }), true)
+    assert.equal(Value.Check(PatchSessionRequestSchema, { executionDeviceId: false }), false)
     assert.equal(Value.Check(PatchSessionResponseSchema, { ok: true, updatedAt: 1 }), true)
     assert.equal(Value.Check(DeleteSessionResponseSchema, { ok: true }), true)
     assert.equal(

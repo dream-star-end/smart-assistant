@@ -5,7 +5,7 @@
  * stores so App.tsx no longer flattens 135 discrete overlay/dialog props across every render.
  */
 import type { MediaGenerationJob } from "@openclaude/protocol/mediaGeneration";
-import { useSyncExternalStore } from "react";
+import { memo, useSyncExternalStore } from "react";
 import type { AppDialogsPropsInput } from "../hooks/useAppDialogsProps";
 import { buildAppDialogsProps } from "../hooks/useAppDialogsProps";
 import type { ProjectRoute } from "../hooks/useAppRoute";
@@ -286,7 +286,7 @@ function resolvePaletteCurrentProjectId(
 }
 
 async function submitCreateProjectDialog(
-  input: { name: string; instructions: string; color?: string | null; files: File[] },
+  input: { name: string; instructions: string; color?: string | null; files: File[]; localFolder?: CreateProjectInput["localFolder"] },
   from: ProjectOverlayState["createProjectFrom"],
   props: AppDialogsProps,
 ): Promise<boolean> {
@@ -300,6 +300,7 @@ async function submitCreateProjectDialog(
     name: input.name,
     instructions: input.instructions,
     ...(input.color ? { color: input.color } : {}),
+    ...(input.localFolder ? { localFolder: input.localFolder } : {}),
   });
   if (!created) return false;
   if (identityChanged()) return true;
@@ -760,7 +761,7 @@ function AppSessionDialogsHost(props: DialogHostProps) {
   );
 }
 
-export function AppDialogs(props: AppDialogsProps) {
+export const AppDialogs = memo(function AppDialogs(props: AppDialogsProps) {
   const ov = useSyncExternalStore(
     props.overlays.store.subscribe,
     props.overlays.store.getSnapshot,
@@ -791,9 +792,9 @@ export function AppDialogs(props: AppDialogsProps) {
       )}
     </>
   );
-}
+});
 
 /** Lazy-chunk entry adapter so `useAppDialogsProps` stays out of the first-screen entry bundle. */
-export function AppDialogsAdapter(input: AppDialogsPropsInput) {
+export const AppDialogsAdapter = memo(function AppDialogsAdapter(input: AppDialogsPropsInput) {
   return <AppDialogs {...buildAppDialogsProps(input)} />;
-}
+});

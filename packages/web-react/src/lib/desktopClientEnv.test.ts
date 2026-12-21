@@ -12,6 +12,8 @@ import {
   isRunningInDesktopApp,
   isSafeHttpUrl,
   resolveDesktopShellActionPath,
+  parseProjectFolderBoundDetail,
+  projectFolderErrorMessage,
   resolveDesktopUpdateCapability,
   resolvePlatformDownloads,
   resolveVisitorDownloads,
@@ -178,6 +180,32 @@ describe("desktopClientEnv", () => {
     expect(resolveDesktopShellActionPath({ type: "open-in-browser", path: "//evil.com/x" })).toBe(
       "/__desktop/open-in-browser?path=%2F",
     );
+  });
+
+  test("project folder actions carry the project id (contract 2)", () => {
+    expect(resolveDesktopShellActionPath({ type: "bind-project-folder", projectId: "p 1" })).toBe(
+      "/__desktop/open-project?projectId=p%201",
+    );
+    expect(resolveDesktopShellActionPath({ type: "unbind-project-folder", projectId: "p1" })).toBe(
+      "/__desktop/open-project?projectId=p1&action=unbind",
+    );
+    expect(resolveDesktopShellActionPath({ type: "reveal-project-folder", projectId: "p1" })).toBe(
+      "/__desktop/open-project?projectId=p1&action=reveal",
+    );
+    expect(resolveDesktopShellActionPath("open-project")).toBe("/__desktop/open-project");
+  });
+
+  test("project-folder-bound detail parsing and error copy", () => {
+    expect(parseProjectFolderBoundDetail(null)).toBeNull();
+    expect(parseProjectFolderBoundDetail({ ok: true })).toBeNull();
+    expect(
+      parseProjectFolderBoundDetail({ projectId: "p1", ok: true, action: "bind", folderName: " my-app ", deviceId: "d1" }),
+    ).toEqual({ projectId: "p1", ok: true, cancelled: false, action: "bind", folderName: "my-app", deviceId: "d1", error: null });
+    expect(projectFolderErrorMessage("login-required")).toContain("登录");
+    // 路径校验类错误桌面已弹原生提示，网页不重复。
+    expect(projectFolderErrorMessage("home-or-drive-root")).toBeNull();
+    expect(projectFolderErrorMessage("workspace-failed")).toBe("没能关联本机文件夹，请稍后重试");
+    expect(projectFolderErrorMessage("workspace-failed")).not.toMatch(/[a-z]-[a-z]/);
   });
 
   test("buildOpenInDesktopUrl builds safe openclaude:// chat/settings/open URLs", () => {

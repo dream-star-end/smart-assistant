@@ -5,6 +5,7 @@ import { dispatchSystemActionsBrowserRoute } from '../../../system-assistant/bro
 import { handlePilotDecision } from '../pilotDecision.js'
 import { handleClientBootstrap } from '../../clientBootstrap.js'
 import { handleDesktopBootstrap, handleDesktopRuntimeManifest } from '../../desktopBootstrap.js'
+import { handleDesktopProjectRoots } from '../../desktopProjectRoots.js'
 import {
   handleDesktopDevicesList,
   handleDesktopRename,
@@ -79,6 +80,7 @@ export function buildAuthRoutes(): Route[] {
     { method: 'GET', path: '/api/desktop/devices', handler: handleDesktopDevicesList },
     { method: 'POST', path: '/api/desktop/rename', handler: handleDesktopRename },
     { method: 'POST', path: '/api/desktop/routing-mode', handler: handleDesktopRoutingMode },
+    { method: 'POST', path: '/api/desktop/project-roots', handler: handleDesktopProjectRoots },
     { method: 'GET', path: '/api/desktop/releases/latest', handler: handleDesktopReleasesLatest },
     { method: 'GET', path: '/api/desktop/releases/latest.yml', handler: handleDesktopReleasesLatestYml },
     { method: 'POST', path: '/api/desktop/enroll/start', handler: handleDesktopEnrollStart },

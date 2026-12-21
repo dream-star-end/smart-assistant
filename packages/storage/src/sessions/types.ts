@@ -273,6 +273,8 @@ export interface ClientSessionMeta {
   archived: boolean
   unread: boolean
   lastMessagePreview?: string
+  /** 执行环境：缺省 = 云端；字符串 = 执行该会话的桌面设备 id。列内值为 NULL 时省略。 */
+  executionDeviceId?: string
 }
 
 export function parseChatProjectCronJobIds(value: unknown): string[] | null {

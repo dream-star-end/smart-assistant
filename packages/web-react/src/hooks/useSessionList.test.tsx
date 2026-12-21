@@ -1383,3 +1383,42 @@ describe("useSessionList 重命名与在飞的列表请求", () => {
     expect(hits.map((h) => h.sessionId)).toEqual(["webqa_prom0002"]);
   });
 });
+
+describe("useSessionList 会话运行位置", () => {
+  test("服务端记录的电脑覆盖本地缓存；只在本地记过本机的老对话补传一次，侧栏立即显示为本机", async () => {
+    const { selectSessionDevice, sessionDevice } = await import("../lib/sessionExecution");
+    localStorage.clear();
+    selectSessionDevice("u1", "webserver0001", "stale-device");
+    selectSessionDevice("u1", "weblegacy0001", "dev-legacy");
+    vi.spyOn(api, "listSessions").mockResolvedValue([
+      { ...meta("webserver0001", "服务端记录"), executionDeviceId: "dev-server" },
+      meta("weblegacy0001", "本地记录"),
+      meta("webcloud00001", "云端对话"),
+    ] as never);
+    vi.spyOn(api, "getSession").mockResolvedValue(detail("webserver0001"));
+    const patch = vi.spyOn(api, "patchSessionMeta").mockResolvedValue({ ok: true, updatedAt: 3_000 });
+    const auth = createMemoryAuthSession(() => {}, "token");
+    const user: User = { id: "u1", displayName: "User", roles: ["user"] };
+    const socket = {
+      storedMaxSeq: () => 0, storedHistoryRevision: () => 1, mergeServerHistory: vi.fn(),
+    } as unknown as UseChatSocket;
+    try {
+      const { result } = renderHook(() => useSessionList({
+        demo: false, auth, authSession: auth, user, agentId: "main", sockRef: { current: socket },
+        confirmDialog: async () => false, promptText: async () => null, clearChatError: () => {},
+        onNewSessionReset: () => {}, onDeleteSession: () => {}, onActiveSessionDeleted: () => {},
+      }));
+      await waitFor(() => expect(result.current.sessions.length).toBe(3));
+      const byId = new Map(result.current.sessions.map((s) => [s.id, s]));
+      expect(byId.get("webserver0001")?.executionDeviceId).toBe("dev-server");
+      expect(byId.get("weblegacy0001")?.executionDeviceId).toBe("dev-legacy");
+      expect(byId.get("webcloud00001")?.executionDeviceId).toBeUndefined();
+      expect(sessionDevice("u1", "webserver0001")).toBe("dev-server");
+      expect(sessionDevice("u1", "webcloud00001")).toBeNull();
+      expect(patch).toHaveBeenCalledTimes(1);
+      expect(patch).toHaveBeenCalledWith(auth, "weblegacy0001", { executionDeviceId: "dev-legacy" });
+    } finally {
+      localStorage.clear();
+    }
+  });
+});

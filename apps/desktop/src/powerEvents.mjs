@@ -63,15 +63,26 @@ export function createPowerEventBridge({
   const attached = []
   let netPollTimer = null
   let trackedNet = null
+  let pollIntervalEffective = Math.max(50, Number(pollIntervalMs) || DEFAULT_NET_POLL_INTERVAL_MS)
+  let pollingActive = false
+  let suspended = false
   let hasBaseline = false
   let lastOnline = null
   let lastFingerprint = null
 
   function handle(event) {
     const normalized = normalizePowerEvent(event)
-    if (normalized === 'suspend') onSuspend?.()
-    else if (normalized === 'resume') onResume?.()
-    else if (normalized === 'network_change') onNetworkChange?.()
+    if (normalized === 'suspend') {
+      suspended = true
+      clearPollTimerOnly()
+      onSuspend?.()
+    } else if (normalized === 'resume') {
+      suspended = false
+      if (pollingActive && trackedNet !== null) startPollTimer()
+      onResume?.()
+    } else if (normalized === 'network_change') {
+      onNetworkChange?.()
+    }
     return normalized
   }
 
@@ -82,12 +93,25 @@ export function createPowerEventBridge({
     attached.push({ emitter, event, handler })
   }
 
-  function stopNetPoll() {
+  function clearPollTimerOnly() {
     if (netPollTimer) {
       clearInterval(netPollTimer)
       netPollTimer = null
     }
-    trackedNet = null
+  }
+
+  function startPollTimer() {
+    if (netPollTimer || !pollingActive || suspended) return
+    checkNetworkNow(trackedNet)
+    netPollTimer = setInterval(() => {
+      checkNetworkNow()
+    }, pollIntervalEffective)
+    netPollTimer.unref?.()
+  }
+
+  function stopNetPoll() {
+    clearPollTimerOnly()
+    pollingActive = false
     hasBaseline = false
     lastOnline = null
     lastFingerprint = null
@@ -120,6 +144,19 @@ export function createPowerEventBridge({
   return {
     handle,
     checkNetworkNow,
+    get isPolling() {
+      return netPollTimer !== null
+    },
+    setPollingActive(active) {
+      const next = active === true
+      if (next === pollingActive) return
+      if (!next) {
+        stopNetPoll()
+        return
+      }
+      pollingActive = true
+      if (!suspended) startPollTimer()
+    },
     notifyNetworkStatus(isOnline) {
       const next = Boolean(isOnline)
       if (hasBaseline && lastOnline === next) return null
@@ -127,7 +164,7 @@ export function createPowerEventBridge({
       lastOnline = next
       return handle(next ? 'online' : 'offline')
     },
-    attachElectron({ powerMonitor, net, pollIntervalMs: overridePollMs } = {}) {
+    attachElectron({ powerMonitor, net, pollIntervalMs: overridePollMs, startPolling = true } = {}) {
       listen(powerMonitor, 'suspend', 'suspend')
       listen(powerMonitor, 'resume', 'resume')
       if (net && typeof net.on === 'function') {
@@ -137,12 +174,14 @@ export function createPowerEventBridge({
       }
       stopNetPoll()
       trackedNet = net ?? null
-      checkNetworkNow(trackedNet)
-      const interval = Math.max(50, Number(overridePollMs ?? pollIntervalMs) || DEFAULT_NET_POLL_INTERVAL_MS)
-      netPollTimer = setInterval(() => {
-        checkNetworkNow()
-      }, interval)
-      netPollTimer.unref?.()
+      pollIntervalEffective = Math.max(
+        50,
+        Number(overridePollMs ?? pollIntervalMs) || DEFAULT_NET_POLL_INTERVAL_MS,
+      )
+      if (startPolling) {
+        pollingActive = true
+        if (!suspended) startPollTimer()
+      }
     },
     attachSource(source) {
       if (!source || typeof source.on !== 'function') return
@@ -150,6 +189,7 @@ export function createPowerEventBridge({
     },
     detach() {
       stopNetPoll()
+      trackedNet = null
       for (const item of attached) {
         try {
           item.emitter.off?.(item.event, item.handler)

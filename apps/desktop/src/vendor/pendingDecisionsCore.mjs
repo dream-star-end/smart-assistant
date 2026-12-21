@@ -1,6 +1,6 @@
 // AUTO-GENERATED from packages/client-core/src/pendingDecisions/index.ts via apps/desktop/scripts/build-client-core.mjs — do not edit by hand.
 
-// packages/protocol/src/pendingDecisions.ts
+// ../../packages/protocol/src/pendingDecisions.ts
 var PENDING_DECISION_SOURCES = [
   "turn_permission",
   "connector_write",
@@ -28,7 +28,7 @@ function emptyPendingDecisionCounts() {
   };
 }
 
-// packages/client-core/src/pendingDecisions/controller.ts
+// ../../packages/client-core/src/pendingDecisions/controller.ts
 var DEFAULT_PENDING_DECISIONS_POLL_MS = 15e3;
 var DEFAULT_PENDING_DECISIONS_WS_POLL_MS = 6e4;
 var DEFAULT_PENDING_DECISIONS_THROTTLE_MS = 2e3;
@@ -346,7 +346,7 @@ function createPendingDecisionsController(deps) {
           settledResult = { status: "skipped", staleAuth: true };
           return settledResult;
         }
-        if (classified.status === 404 || classified.status === 503) {
+        if (classified.status === 404) {
           authoritativeItems = [];
           settledHiddenIds.clear();
           warnings = [];

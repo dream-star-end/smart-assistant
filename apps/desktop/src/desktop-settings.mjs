@@ -12,6 +12,7 @@ export const DEFAULT_PROFILE_ID = 'prod'
 export const MAX_CUSTOM_PROFILES = 24
 export const MAX_PROFILE_NAME_LENGTH = 64
 export const MAX_DEPLOY_ENV_LENGTH = 32
+export const MAX_RECENT_WORKSPACES = 10 // limit-registered: desktop.settings.max_recent_workspaces
 
 export const DEFAULT_DESKTOP_SETTINGS = Object.freeze({
   closeToTray: false,
@@ -20,6 +21,9 @@ export const DEFAULT_DESKTOP_SETTINGS = Object.freeze({
   activeProfileId: DEFAULT_PROFILE_ID,
   customProfiles: Object.freeze([]),
   profileBindings: Object.freeze([]),
+  localModeByProfile: Object.freeze({}),
+  remoteAccessByProfile: Object.freeze({}),
+  recentWorkspaces: Object.freeze([]),
 })
 
 function normalizeProfileName(value, fallback) {
@@ -81,6 +85,43 @@ export function normalizeProfileBindings(value) {
   return bindings
 }
 
+function normalizeProfileBoolMap(value, validProfileIds) {
+  const out = {}
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return out
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof key !== 'string' || (validProfileIds && !validProfileIds.has(key))) continue
+    if (typeof entry === 'boolean') out[key] = entry
+  }
+  return out
+}
+
+export function normalizeRecentWorkspaces(value) {
+  if (!Array.isArray(value)) return []
+  const seen = new Set()
+  const out = []
+  for (const entry of value) {
+    if (out.length >= MAX_RECENT_WORKSPACES) break
+    const rawPath = typeof entry === 'string' ? entry : entry?.path
+    if (typeof rawPath !== 'string') continue
+    const trimmed = rawPath.trim()
+    if (!trimmed || trimmed.length > 4096) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    const fallbackName = path.basename(trimmed.replace(/[\\/]+$/, '')) || trimmed
+    const name =
+      typeof entry === 'object' && entry && typeof entry.name === 'string' && entry.name.trim()
+        ? entry.name.trim().slice(0, 128)
+        : fallbackName.slice(0, 128)
+    const lastOpenedAt =
+      typeof entry === 'object' && entry && typeof entry.lastOpenedAt === 'number' && Number.isFinite(entry.lastOpenedAt)
+        ? entry.lastOpenedAt
+        : 0
+    out.push({ path: trimmed, name, lastOpenedAt })
+  }
+  return out
+}
+
 export function normalizeDesktopSettings(value) {
   const src = value != null && typeof value === 'object' ? value : {}
   const installOrigin = validateProfileOrigin(src.installOrigin)
@@ -89,6 +130,9 @@ export function normalizeDesktopSettings(value) {
   const rawActiveId = typeof src.activeProfileId === 'string' ? src.activeProfileId.trim() : ''
   const validProfileIds = new Set([DEFAULT_PROFILE_ID, ...customProfiles.map((p) => p.id)])
   const activeProfileId = validProfileIds.has(rawActiveId) ? rawActiveId : DEFAULT_PROFILE_ID
+  const localModeByProfile = normalizeProfileBoolMap(src.localModeByProfile, validProfileIds)
+  const remoteAccessByProfile = normalizeProfileBoolMap(src.remoteAccessByProfile, validProfileIds)
+  const recentWorkspaces = normalizeRecentWorkspaces(src.recentWorkspaces)
 
   return {
     ...(installOrigin ? { installOrigin } : {}),
@@ -98,6 +142,9 @@ export function normalizeDesktopSettings(value) {
     activeProfileId,
     customProfiles,
     profileBindings,
+    localModeByProfile,
+    remoteAccessByProfile,
+    recentWorkspaces,
   }
 }
 
@@ -110,6 +157,9 @@ function cloneSettings(settings) {
     activeProfileId: settings.activeProfileId,
     customProfiles: settings.customProfiles.map((profile) => ({ ...profile })),
     profileBindings: settings.profileBindings.map((binding) => ({ ...binding })),
+    localModeByProfile: { ...(settings.localModeByProfile || {}) },
+    remoteAccessByProfile: { ...(settings.remoteAccessByProfile || {}) },
+    recentWorkspaces: (settings.recentWorkspaces || []).map((item) => ({ ...item })),
   }
 }
 
@@ -207,6 +257,21 @@ export class DesktopSettingsStore {
     return this.settings.profileBindings.map((binding) => ({ ...binding }))
   }
 
+  get recentWorkspaces() {
+    return (this.settings.recentWorkspaces || []).map((item) => ({ ...item }))
+  }
+
+  getLocalModeForProfile(profileId = this.settings.activeProfileId) {
+    if (Object.hasOwn(this.settings.localModeByProfile || {}, profileId)) {
+      return this.settings.localModeByProfile[profileId] === true
+    }
+    return profileId === this.settings.activeProfileId ? this.settings.localModeEnabled === true : false
+  }
+
+  getRemoteAccessForProfile(profileId = this.settings.activeProfileId) {
+    return this.settings.remoteAccessByProfile?.[profileId] === true
+  }
+
   async update(patch = {}) {
     this.settings = normalizeDesktopSettings({ ...this.settings, ...patch })
     await this.#persist()
@@ -217,8 +282,41 @@ export class DesktopSettingsStore {
     return this.update({ closeToTray: value === true })
   }
 
-  async setLocalModeEnabled(value) {
-    return this.update({ localModeEnabled: value === true })
+  async setLocalModeEnabled(value, profileId = this.settings.activeProfileId) {
+    const enabled = value === true
+    const nextMap = { ...(this.settings.localModeByProfile || {}), [profileId]: enabled }
+    return this.update({
+      localModeEnabled: profileId === this.settings.activeProfileId ? enabled : this.settings.localModeEnabled,
+      localModeByProfile: nextMap,
+    })
+  }
+
+  async setRemoteAccessEnabled(value, profileId = this.settings.activeProfileId) {
+    const enabled = value === true
+    const nextMap = { ...(this.settings.remoteAccessByProfile || {}), [profileId]: enabled }
+    return this.update({ remoteAccessByProfile: nextMap })
+  }
+
+  async recordRecentWorkspace(rootPath, now = Date.now()) {
+    if (typeof rootPath !== 'string' || !rootPath.trim()) return cloneSettings(this.settings)
+    const trimmed = rootPath.trim()
+    const name = path.basename(trimmed.replace(/[\\/]+$/, '')) || trimmed
+    const next = [
+      { path: trimmed, name, lastOpenedAt: now },
+      ...(this.settings.recentWorkspaces || []).filter(
+        (entry) => entry.path.toLowerCase() !== trimmed.toLowerCase(),
+      ),
+    ].slice(0, MAX_RECENT_WORKSPACES)
+    return this.update({ recentWorkspaces: next })
+  }
+
+  async removeRecentWorkspace(rootPath) {
+    if (typeof rootPath !== 'string' || !rootPath.trim()) return cloneSettings(this.settings)
+    const needle = rootPath.trim().toLowerCase()
+    const next = (this.settings.recentWorkspaces || []).filter(
+      (entry) => entry.path.toLowerCase() !== needle,
+    )
+    return this.update({ recentWorkspaces: next })
   }
 
   async setAutoLaunch(value) {

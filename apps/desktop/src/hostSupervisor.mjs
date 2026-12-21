@@ -430,13 +430,14 @@ export function createHostSupervisor({
     })
   }
 
-  function setWorkspace(roots) {
+  function setWorkspace(roots, { hotOnly = false } = {}) {
     const normalized = normalizeWorkspaceRoots(roots)
     currentWorkspaceRoots = normalized
     pendingConfig = { ...(pendingConfig || {}), workspaceRoots: normalized }
     return send({
       type: ElectronToHost.SET_WORKSPACE,
       roots: normalized,
+      ...(hotOnly ? { hotOnly: true } : {}),
     })
   }
 

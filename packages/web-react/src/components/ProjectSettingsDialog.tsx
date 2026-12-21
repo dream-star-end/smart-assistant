@@ -5,9 +5,10 @@ import { isVersionConflict, taskboardApi, type Project as BoardProject } from ".
 import type { AuthSession, ChatProject, Session } from "../lib/types";
 import { cn } from "../lib/utils";
 import { ProjectAssetsPanel } from "./ProjectAssetsPanel";
+import { ProjectLocalFolderSection } from "./project/ProjectLocalFolder";
 import { domainViews, viewSlot } from "../hooks/domainViews";
 const ProjectSkillOverlay = viewSlot(async () => (await domainViews().projectSkills()).ProjectSkillOverlay);
-import { Alert, Button, Field, Input, Modal, Select, Tabs, Textarea, useConfirm } from "./ui";
+import { Alert, Button, Field, Input, Modal, SegmentedControl, Select, Tabs, Textarea, useConfirm } from "./ui";
 
 // 色板定义已下沉到 lib/projectColors(侧栏首屏同步渲染要用,不能反向把本对话框拖进入口闭包);
 // 此处 re-export 供既有引用(测试等)继续使用。
@@ -22,6 +23,14 @@ const SETTINGS_TABS = [
 ] as const;
 
 type DialogTab = (typeof SETTINGS_TABS)[number]["value"];
+
+type CloudWorkspaceKind = "isolated" | "default" | "container_path";
+
+const CLOUD_WORKSPACE_HINT: Record<CloudWorkspaceKind, string> = {
+  isolated: "这个项目有自己的云端文件夹，产出不会和其他项目混在一起。",
+  default: "和不属于任何项目的会话共用同一个云端文件夹。",
+  container_path: "使用先前指定的自定义文件夹；可以改为项目独立空间或共用空间。",
+};
 
 export function ProjectSettingsDialog(props: {
   open: boolean;
@@ -65,6 +74,9 @@ export function ProjectSettingsDialog(props: {
   const [contextVersion, setContextVersion] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  /** 云端工作区（看板项目 workspaceSpec）；null = 看板尚未在云端创建（首次使用时自动建独立空间）。 */
+  const [cloudWorkspace, setCloudWorkspace] = useState<CloudWorkspaceKind | null>(null);
+  const cloudWorkspaceBaseRef = useRef<CloudWorkspaceKind | null>(null);
   /**
    * 看板项目自带的指令与文本域里用户已写的内容不同：不再直接覆盖（PS-01 数据丢失），
    * 先挂起等用户选「覆盖 / 保留」。null = 无待决。
@@ -89,6 +101,8 @@ export function ProjectSettingsDialog(props: {
     setSaving(false);
     setPendingBoardInstructions(null);
     boardTouchedRef.current = false;
+    setCloudWorkspace(null);
+    cloudWorkspaceBaseRef.current = null;
     if (project) {
       setName(project.name);
       setColor(project.color ?? null);
@@ -142,6 +156,14 @@ export function ProjectSettingsDialog(props: {
     };
   }, [open, assetsOnly, authSession]);
 
+  // 云端工作区状态来自已拉到的看板项目列表；看板尚未创建时保持 null。
+  useEffect(() => {
+    const board = project?.boardProjectId ? boardProjects.find((p) => p.id === project.boardProjectId) : undefined;
+    const kind: CloudWorkspaceKind | null = board ? (board.workspaceSpec?.kind ?? "default") : null;
+    cloudWorkspaceBaseRef.current = kind;
+    setCloudWorkspace(kind);
+  }, [boardProjects, project?.boardProjectId]);
+
   useEffect(() => {
     setPendingBoardInstructions(null);
     if (!open || assetsOnly || !authSession || !boardProjectId.trim()) return;
@@ -192,7 +214,8 @@ export function ProjectSettingsDialog(props: {
     (name !== base.name ||
       color !== base.color ||
       instructions !== base.instructions ||
-      boardProjectId !== base.boardProjectId);
+      boardProjectId !== base.boardProjectId ||
+      cloudWorkspace !== cloudWorkspaceBaseRef.current);
 
   /** 关闭（Esc / 遮罩 / 取消）此前没有脏检查，编辑中的名称 / 指令误触即丢（PS-03）。 */
   const requestClose = () => {
@@ -203,7 +226,7 @@ export function ProjectSettingsDialog(props: {
     }
     void confirmDiscard({
       title: "放弃未保存的修改？",
-      body: "名称、颜色、指令或看板绑定有改动尚未保存，关闭后这些改动会丢失。",
+      body: "名称、颜色、指令、工作区或看板绑定有改动尚未保存，关闭后这些改动会丢失。",
       confirmText: "放弃修改",
       cancelText: "继续编辑",
       danger: true,
@@ -222,6 +245,17 @@ export function ProjectSettingsDialog(props: {
     setError("");
     try {
       const boundId = boardProjectId.trim() === "" ? null : boardProjectId.trim();
+      const workspaceBoardId = project?.boardProjectId ?? null;
+      if (
+        workspaceBoardId &&
+        authSession &&
+        cloudWorkspace &&
+        cloudWorkspace !== "container_path" &&
+        cloudWorkspace !== cloudWorkspaceBaseRef.current
+      ) {
+        await taskboardApi.patchProject(authSession, workspaceBoardId, { workspaceSpec: { kind: cloudWorkspace } });
+        cloudWorkspaceBaseRef.current = cloudWorkspace;
+      }
       if (boundId && authSession) {
         const expected = contextVersion ?? 0;
         await taskboardApi.putProjectContext(authSession, boundId, {
@@ -361,6 +395,32 @@ export function ProjectSettingsDialog(props: {
           </Field>
 
           {/* 有看板的项目(开启项目层后所有新项目)绑定是自动且永久的,不再让用户选。 */}
+          {project?.boardProjectId ? (
+            <Field label="云端工作区" hint={cloudWorkspace ? CLOUD_WORKSPACE_HINT[cloudWorkspace] : "首次在云端使用时自动创建项目独立空间。"}>
+              {cloudWorkspace ? (
+                <SegmentedControl<CloudWorkspaceKind>
+                  size="sm"
+                  aria-label="云端工作区"
+                  value={cloudWorkspace}
+                  onValueChange={setCloudWorkspace}
+                  options={[
+                    { value: "isolated", label: "项目独立空间" },
+                    { value: "default", label: "与其他会话共用" },
+                    ...(cloudWorkspaceBaseRef.current === "container_path"
+                      ? [{ value: "container_path" as const, label: "自定义文件夹" }]
+                      : []),
+                  ]}
+                />
+              ) : (
+                <p className="text-caption text-muted">项目独立空间</p>
+              )}
+            </Field>
+          ) : null}
+
+          {project ? (
+            <ProjectLocalFolderSection projectId={project.id} authSession={demo ? null : auth} demo={demo} />
+          ) : null}
+
           {!project?.boardProjectId && (
             <>
           <Field

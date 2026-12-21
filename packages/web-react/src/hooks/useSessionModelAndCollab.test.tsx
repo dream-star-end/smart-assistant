@@ -1778,7 +1778,7 @@ test('executionEnv 切为 desktop 时自动同族回落至 remote_pool 模型并
   await waitFor(() => expect(hook.result.current.modelId).toBe('antigravity-gemini-4-neon'))
   expect(toast).toHaveBeenCalledTimes(1)
   expect(toast).toHaveBeenCalledWith(
-    '已切换至本机执行环境，模型已自动适配为「Gemini 4 Neon 远程池」',
+    '在本机运行，已换用同系列的「Gemini 4 Neon 远程池」',
     'info',
   )
 })

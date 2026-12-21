@@ -429,7 +429,10 @@ export function useWorkspaceSession({
   const canChangeExecution = useCallback(
     () => sockRef.current?.execution?.sessionId === executionId &&
       Boolean(sockRef.current.canChangeExecution?.(executionId)), [executionId]);
-  const desktopExecEnv = useSessionExecution(demo ? null : auth, user?.id, executionId, canChangeExecution);
+  const desktopExecEnv = useSessionExecution(demo ? null : auth, user?.id, executionId, canChangeExecution, {
+    draft: !activeId,
+    projectId: activeId ? null : draftProjectId,
+  });
   const effectiveExecutionEnv = demo ? "cloud" : desktopExecEnv.executionEnv;
   const swarmStateRef = useRef<{ swarmMode: boolean; swarmRunning: boolean; disableSwarm?: () => void }>({
     swarmMode: false, swarmRunning: false,

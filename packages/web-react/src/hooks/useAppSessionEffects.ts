@@ -256,6 +256,8 @@ export function useActiveSessionAgentSync(input: {
 
 export function useGlobalAppHotkeys(input: {
   inWorkspace: boolean;
+  /** 仅在对话视图激活时拦截会话内查找（Mod+F）与复制当前会话链接（Mod+Shift+L），其它工作区放行浏览器原生行为。缺省为 true 以兼容旧调用。 */
+  chatOpen?: boolean;
   demo: boolean;
   gateAccess: boolean;
   wsMessageCount: number;
@@ -272,6 +274,7 @@ export function useGlobalAppHotkeys(input: {
 }) {
   const {
     inWorkspace,
+    chatOpen = true,
     demo,
     gateAccess,
     wsMessageCount,
@@ -319,7 +322,7 @@ export function useGlobalAppHotkeys(input: {
         handleNew();
       }
       if (action === "find") {
-        if (demo || wsMessageCount <= 0) return;
+        if (!chatOpen || demo || wsMessageCount <= 0) return;
         e.preventDefault();
         setFindOpen(true);
       }
@@ -338,6 +341,7 @@ export function useGlobalAppHotkeys(input: {
         onToggleSidebar?.();
       }
       if (action === "copyLink") {
+        if (!chatOpen) return;
         e.preventDefault();
         onCopyLink?.();
       }
@@ -351,6 +355,7 @@ export function useGlobalAppHotkeys(input: {
   }, [
     handleNew,
     inWorkspace,
+    chatOpen,
     demo,
     gateAccess,
     wsMessageCount,
