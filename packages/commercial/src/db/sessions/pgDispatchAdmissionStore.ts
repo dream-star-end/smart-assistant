@@ -310,6 +310,7 @@ async function admitUserTurnInTx(
   client: PoolClient,
   input: AdmitUserTurnInput,
   deps: PgSessionsDeps,
+  allowConfirmedContainerRebuildAutoResume: boolean,
 ): Promise<AdmitUserTurnResult> {
   if (input.recoveryJob) {
     if (!input.recovery?.automatic) {
@@ -327,7 +328,9 @@ async function admitUserTurnInTx(
     if (busyOrGone) return busyOrGone;
   }
   if (input.recovery) {
-    const prepared = await validateAndPrepareRecoveryMessage(client, input, input.recovery);
+    const prepared = await validateAndPrepareRecoveryMessage(client, input, input.recovery, {
+      allowConfirmedContainerRebuildAutoResume,
+    });
     if (!prepared.ok) return prepared.result;
     message = prepared.message;
   } else {
@@ -373,7 +376,14 @@ async function admitUserTurnImpl(
   input: AdmitUserTurnInput,
 ): Promise<AdmitUserTurnResult> {
   try {
-    return await withTx(ctx.pool, (client) => admitUserTurnInTx(client, input, ctx.deps));
+    return await withTx(ctx.pool, (client) =>
+      admitUserTurnInTx(
+        client,
+        input,
+        ctx.deps,
+        ctx.options.allowConfirmedContainerRebuildAutoResume === true,
+      ),
+    );
   } catch (error) {
     if (error instanceof RecoveryJobAdmissionConflict) {
       return { kind: "recovery_conflict", reason: error.reason };

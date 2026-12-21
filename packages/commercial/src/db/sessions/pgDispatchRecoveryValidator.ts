@@ -19,7 +19,11 @@ import {
   sessionTurnHasSuccessfulUsage,
   terminalTurnRecordErrorCode,
 } from "../sessionRecoveryEvidence.js";
-import { recoveryWithoutCheckpointIsProven } from "./pgAutoRecoveryPolicy.js";
+import {
+  isConfirmedContainerRebuildServiceRestart,
+  recoveryWithoutCheckpointIsProven,
+} from "./pgAutoRecoveryPolicy.js";
+import { resolveConfirmedRebuildRecoveryMode } from "./automaticRecoveryDecision.js";
 import { decodeTapePayloadAsync } from "../tapePayloadCodec.js";
 import type { AdmitUserTurnInput, AdmitUserTurnResult } from "./types.js";
 
@@ -129,6 +133,7 @@ function checkFinalizedRecoveryPolicy(params: {
   assessment: ReturnType<typeof mergeTapeAndLeftoverRecoveryAssessment>;
   finalizedErrorCode: string;
   hasSuccessfulUpstreamUsage: boolean;
+  confirmedContainerRebuildServiceRestart: boolean;
 }): AdmitUserTurnResult | null {
   const {
     recovery,
@@ -139,6 +144,7 @@ function checkFinalizedRecoveryPolicy(params: {
     assessment,
     finalizedErrorCode,
     hasSuccessfulUpstreamUsage,
+    confirmedContainerRebuildServiceRestart,
   } = params;
   const combinedRecords = [...records, ...leftoverRecords];
   if (recovery.automatic && unsafeRemoteLeaseCheckpoint(finalizedErrorCode, combinedRecords)) {
@@ -157,11 +163,21 @@ function checkFinalizedRecoveryPolicy(params: {
   if (finalized.status === "completed" && assessment.mode !== "checkpoint") {
     return { kind: "recovery_conflict", reason: "completed_replay_forbidden" };
   }
-  if (assessment.mode !== recovery.mode && !replayOverSyntheticCheckpoint) {
+  if (confirmedContainerRebuildServiceRestart) {
+    const expectedMode = resolveConfirmedRebuildRecoveryMode({
+      assessmentMode: assessment.mode,
+      hasSuccessfulUpstreamUsage,
+      combinedRecords,
+    });
+    if (expectedMode !== recovery.mode) {
+      return { kind: "recovery_conflict", reason: "recovery_mode_mismatch" };
+    }
+  } else if (assessment.mode !== recovery.mode && !replayOverSyntheticCheckpoint) {
     return { kind: "recovery_conflict", reason: "recovery_mode_mismatch" };
   }
   if (
     recovery.automatic &&
+    !confirmedContainerRebuildServiceRestart &&
     shouldDeclineLiveServiceRestartRecovery({
       errorCode: finalizedErrorCode,
       records,
@@ -173,6 +189,7 @@ function checkFinalizedRecoveryPolicy(params: {
   }
   const unsafeCheckpoint =
     recovery.automatic &&
+    !confirmedContainerRebuildServiceRestart &&
     assessment.mode === "checkpoint" &&
     !assessment.checkpointSafe &&
     !replayOverSyntheticCheckpoint &&
@@ -187,6 +204,7 @@ function checkFinalizedRecoveryPolicy(params: {
     return { kind: "recovery_conflict", reason: "automatic_checkpoint_unsafe" };
   }
   const unprovenReplay =
+    !confirmedContainerRebuildServiceRestart &&
     assessment.mode === "replay" &&
     !emptyOriginalReplay &&
     (!assessment.checkpointSafe || !recoveryWithoutCheckpointIsProven(finalizedErrorCode));
@@ -204,6 +222,7 @@ async function validateFinalizedTapeRecovery(
   finalized: FinalizedTapeRow,
   automaticRoot: string,
   automaticSourceAttempt: number,
+  allowConfirmedContainerRebuildAutoResume: boolean,
 ): Promise<{ ok: true; authoritativeRetryAttempt: number } | { ok: false; result: AdmitUserTurnResult }> {
   const recordRows = (
     await client.query<{ payload: Buffer; payload_encoding?: string | null; cold_blob_ref?: string | null }>(
@@ -253,6 +272,17 @@ async function validateFinalizedTapeRecovery(
     input.uid,
     typeof finalized.turn_key === "string" ? finalized.turn_key : undefined,
   );
+  const confirmedContainerRebuildServiceRestart =
+    recovery.automatic === true &&
+    (await isConfirmedContainerRebuildServiceRestart(client, {
+      uid: input.uid,
+      sessionId: input.sessionId,
+      clientMessageId: recovery.sourceClientMessageId,
+      status: finalized.status,
+      assessmentMode: assessment.mode,
+      errorCode: finalizedErrorCode,
+      allowConfirmedContainerRebuildAutoResume,
+    }));
   const policyConflict = checkFinalizedRecoveryPolicy({
     recovery,
     latestUser,
@@ -262,6 +292,7 @@ async function validateFinalizedTapeRecovery(
     assessment,
     finalizedErrorCode,
     hasSuccessfulUpstreamUsage,
+    confirmedContainerRebuildServiceRestart,
   });
   if (policyConflict) return { ok: false, result: policyConflict };
 
@@ -286,6 +317,7 @@ async function validateNewRecoverySource(
   input: AdmitUserTurnInput,
   recovery: RecoveryConfig,
   current: MessageLike[],
+  allowConfirmedContainerRebuildAutoResume: boolean,
 ): Promise<AdmitUserTurnResult | null> {
   const latestUser = [...current].reverse().find((item) => item?.role === "user");
   if (!latestUser || latestUser.id !== recovery.sourceClientMessageId) {
@@ -336,6 +368,7 @@ async function validateNewRecoverySource(
       finalized,
       lineage.automaticRoot,
       lineage.automaticSourceAttempt,
+      allowConfirmedContainerRebuildAutoResume,
     );
     if (!validated.ok) return validated.result;
     authoritativeRetryAttempt = validated.authoritativeRetryAttempt;
@@ -372,6 +405,7 @@ export async function validateAndPrepareRecoveryMessage(
   client: PoolClient,
   input: AdmitUserTurnInput,
   recovery: RecoveryConfig,
+  options?: { allowConfirmedContainerRebuildAutoResume?: boolean },
 ): Promise<{ ok: true; message: MessageLike & { id: string } } | { ok: false; result: AdmitUserTurnResult }> {
   const expected = recovery.automatic
     ? turnRecoveryAttemptIdentity(input.sessionId, recovery.rootClientMessageId, recovery.attempt)
@@ -405,7 +439,13 @@ export async function validateAndPrepareRecoveryMessage(
   );
   const conflict = existingRecovery
     ? validateExistingRecoveryMessage(existingRecovery, recovery)
-    : await validateNewRecoverySource(client, input, recovery, current);
+    : await validateNewRecoverySource(
+        client,
+        input,
+        recovery,
+        current,
+        options?.allowConfirmedContainerRebuildAutoResume === true,
+      );
   if (conflict) return { ok: false, result: conflict };
   return { ok: true, message: withRecoveryMetadata(input.message, recovery) };
 }
