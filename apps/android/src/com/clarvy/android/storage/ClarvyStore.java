@@ -2,6 +2,9 @@ package com.clarvy.android.storage;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.Base64;
 
 import com.clarvy.android.model.Models;
 
@@ -13,6 +16,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.nio.charset.Charset;
+import java.security.KeyStore;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -24,6 +28,11 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 
 public final class ClarvyStore {
 
@@ -48,6 +57,12 @@ public final class ClarvyStore {
     private static final String KEY_CACHED_SESSIONS = "cached_sessions_json";
     private static final String KEY_CACHED_SESSION_COUNT = "cached_session_count";
 
+    private static final String ANDROID_KEYSTORE = "AndroidKeyStore";
+    private static final String KEYSTORE_ALIAS = "clarvy_auth_aes_v1";
+    private static final String CIPHER_TRANSFORMATION = "AES/GCM/NoPadding";
+    private static final String ENC_PREFIX_V1 = "enc_v1:";
+    private static final int GCM_TAG_BITS = 128;
+
     private static final int MAX_CACHED_MESSAGES = 200;
     private static final long MSG_SAVE_DEBOUNCE_MS = 1500L;
 
@@ -55,6 +70,12 @@ public final class ClarvyStore {
     private final SharedPreferences msgPrefs;
     private final File msgCacheDir;
     private final ScheduledExecutorService ioExecutor;
+
+    private final Object cryptoLock = new Object();
+    private boolean accessTokenLoaded = false;
+    private boolean refreshTokenLoaded = false;
+    private String cachedAccessToken = "";
+    private String cachedRefreshToken = "";
 
     private final Object saveLock = new Object();
     private final Map<String, ScheduledFuture<?>> pendingMessageFutures = new HashMap<String, ScheduledFuture<?>>();
@@ -115,13 +136,23 @@ public final class ClarvyStore {
     }
 
     public String getAccessToken() {
-        String s = prefs.getString(KEY_ACCESS_TOKEN, "");
-        return s != null ? s : "";
+        synchronized (cryptoLock) {
+            if (!accessTokenLoaded) {
+                cachedAccessToken = readAndMigrateTokenLocked(KEY_ACCESS_TOKEN);
+                accessTokenLoaded = true;
+            }
+            return cachedAccessToken;
+        }
     }
 
     public String getRefreshToken() {
-        String s = prefs.getString(KEY_REFRESH_TOKEN, "");
-        return s != null ? s : "";
+        synchronized (cryptoLock) {
+            if (!refreshTokenLoaded) {
+                cachedRefreshToken = readAndMigrateTokenLocked(KEY_REFRESH_TOKEN);
+                refreshTokenLoaded = true;
+            }
+            return cachedRefreshToken;
+        }
     }
 
     public long getAccessExp() {
@@ -140,32 +171,138 @@ public final class ClarvyStore {
         if (tokens == null) {
             return;
         }
-        SharedPreferences.Editor ed = prefs.edit();
-        ed.putString(KEY_ACCESS_TOKEN, safeStr(tokens.accessToken));
-        ed.putString(KEY_REFRESH_TOKEN, safeStr(tokens.refreshToken));
-        ed.putLong(KEY_ACCESS_EXP, tokens.accessExp);
-        ed.putLong(KEY_REFRESH_EXP, tokens.refreshExp);
-        ed.apply();
+        String accessPlain = safeStr(tokens.accessToken);
+        String refreshPlain = safeStr(tokens.refreshToken);
+        synchronized (cryptoLock) {
+            cachedAccessToken = accessPlain;
+            cachedRefreshToken = refreshPlain;
+            accessTokenLoaded = true;
+            refreshTokenLoaded = true;
+
+            SharedPreferences.Editor ed = prefs.edit();
+            ed.putString(KEY_ACCESS_TOKEN, encryptTokenOrFallbackLocked(accessPlain));
+            ed.putString(KEY_REFRESH_TOKEN, encryptTokenOrFallbackLocked(refreshPlain));
+            ed.putLong(KEY_ACCESS_EXP, tokens.accessExp);
+            ed.putLong(KEY_REFRESH_EXP, tokens.refreshExp);
+            ed.apply();
+        }
     }
 
     public void saveManualToken(String accessToken) {
-        SharedPreferences.Editor ed = prefs.edit();
-        ed.putString(KEY_ACCESS_TOKEN, safeStr(accessToken).trim());
-        ed.putString(KEY_REFRESH_TOKEN, "");
-        ed.putLong(KEY_ACCESS_EXP, 0L);
-        ed.putLong(KEY_REFRESH_EXP, 0L);
-        ed.apply();
+        String accessPlain = safeStr(accessToken).trim();
+        synchronized (cryptoLock) {
+            cachedAccessToken = accessPlain;
+            cachedRefreshToken = "";
+            accessTokenLoaded = true;
+            refreshTokenLoaded = true;
+
+            SharedPreferences.Editor ed = prefs.edit();
+            ed.putString(KEY_ACCESS_TOKEN, encryptTokenOrFallbackLocked(accessPlain));
+            ed.putString(KEY_REFRESH_TOKEN, "");
+            ed.putLong(KEY_ACCESS_EXP, 0L);
+            ed.putLong(KEY_REFRESH_EXP, 0L);
+            ed.apply();
+        }
     }
 
     public void clearAuth() {
-        SharedPreferences.Editor ed = prefs.edit();
-        ed.remove(KEY_ACCESS_TOKEN);
-        ed.remove(KEY_REFRESH_TOKEN);
-        ed.remove(KEY_ACCESS_EXP);
-        ed.remove(KEY_REFRESH_EXP);
-        ed.remove(KEY_USER_JSON);
-        ed.remove(KEY_ACTIVE_SESSION);
-        ed.apply();
+        synchronized (cryptoLock) {
+            cachedAccessToken = "";
+            cachedRefreshToken = "";
+            accessTokenLoaded = true;
+            refreshTokenLoaded = true;
+
+            SharedPreferences.Editor ed = prefs.edit();
+            ed.remove(KEY_ACCESS_TOKEN);
+            ed.remove(KEY_REFRESH_TOKEN);
+            ed.remove(KEY_ACCESS_EXP);
+            ed.remove(KEY_REFRESH_EXP);
+            ed.remove(KEY_USER_JSON);
+            ed.remove(KEY_ACTIVE_SESSION);
+            ed.apply();
+        }
+    }
+
+    private SecretKey getOrCreateAuthKeyLocked() throws Exception {
+        KeyStore ks = KeyStore.getInstance(ANDROID_KEYSTORE);
+        ks.load(null);
+        if (ks.containsAlias(KEYSTORE_ALIAS)) {
+            KeyStore.Entry entry = ks.getEntry(KEYSTORE_ALIAS, null);
+            if (entry instanceof KeyStore.SecretKeyEntry) {
+                SecretKey existing = ((KeyStore.SecretKeyEntry) entry).getSecretKey();
+                if (existing != null) {
+                    return existing;
+                }
+            }
+            ks.deleteEntry(KEYSTORE_ALIAS);
+        }
+        KeyGenerator keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE);
+        KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
+                KEYSTORE_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build();
+        keyGenerator.init(spec);
+        return keyGenerator.generateKey();
+    }
+
+    private String encryptTokenOrFallbackLocked(String plain) {
+        if (plain == null || plain.length() == 0) {
+            return "";
+        }
+        try {
+            SecretKey key = getOrCreateAuthKeyLocked();
+            Cipher cipher = Cipher.getInstance(CIPHER_TRANSFORMATION);
+            cipher.init(Cipher.ENCRYPT_MODE, key);
+            byte[] iv = cipher.getIV();
+            byte[] cipherBytes = cipher.doFinal(plain.getBytes(UTF8));
+            if (iv == null || iv.length == 0 || cipherBytes == null || cipherBytes.length == 0) {
+                return plain;
+            }
+            return ENC_PREFIX_V1
+                    + Base64.encodeToString(iv, Base64.NO_WRAP)
+                    + ":"
+                    + Base64.encodeToString(cipherBytes, Base64.NO_WRAP);
+        } catch (Throwable ignored) {
+            // Safe degradation when AndroidKeyStore is unavailable on a device/emulator
+            return plain;
+        }
+    }
+
+    private String readAndMigrateTokenLocked(String prefKey) {
+        String stored = prefs.getString(prefKey, "");
+        if (stored == null || stored.length() == 0) {
+            return "";
+        }
+        if (stored.startsWith(ENC_PREFIX_V1)) {
+            String rest = stored.substring(ENC_PREFIX_V1.length());
+            int sep = rest.indexOf(':');
+            if (sep <= 0 || sep >= rest.length() - 1) {
+                prefs.edit().remove(prefKey).apply();
+                return "";
+            }
+            try {
+                byte[] iv = Base64.decode(rest.substring(0, sep), Base64.NO_WRAP);
+                byte[] ct = Base64.decode(rest.substring(sep + 1), Base64.NO_WRAP);
+                SecretKey key = getOrCreateAuthKeyLocked();
+                Cipher cipher = Cipher.getInstance(CIPHER_TRANSFORMATION);
+                cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, iv));
+                byte[] plainBytes = cipher.doFinal(ct);
+                return new String(plainBytes, UTF8);
+            } catch (Throwable ignored) {
+                // Corrupted ciphertext or invalidated keystore entry: clean up safely without crashing
+                prefs.edit().remove(prefKey).apply();
+                return "";
+            }
+        }
+        // Legacy plaintext token: return immediately and silently re-encrypt on disk
+        String migrated = encryptTokenOrFallbackLocked(stored);
+        if (migrated.startsWith(ENC_PREFIX_V1)) {
+            prefs.edit().putString(prefKey, migrated).apply();
+        }
+        return stored;
     }
 
     public Models.UserProfile getUser() {
@@ -715,6 +852,7 @@ public final class ClarvyStore {
             }
             Models.ChatMessage c = new Models.ChatMessage();
             c.id = s.id;
+            c.localKey = s.localKey;
             c.clientMessageId = s.clientMessageId;
             c.role = s.role;
             c.text = s.text;
@@ -819,6 +957,7 @@ public final class ClarvyStore {
     private static JSONObject serializeMessage(Models.ChatMessage m) throws Exception {
         JSONObject o = new JSONObject();
         o.put("id", safeStr(m.id));
+        o.put("localKey", safeStr(m.localKey));
         o.put("clientMessageId", safeStr(m.clientMessageId));
         o.put("role", safeStr(m.role));
         o.put("text", safeStr(m.text));
@@ -935,6 +1074,7 @@ public final class ClarvyStore {
     private static Models.ChatMessage deserializeMessage(JSONObject o) {
         Models.ChatMessage m = new Models.ChatMessage();
         m.id = o.optString("id", "");
+        m.localKey = o.optString("localKey", "");
         m.clientMessageId = o.optString("clientMessageId", "");
         m.role = o.optString("role", "");
         m.text = o.optString("text", "");

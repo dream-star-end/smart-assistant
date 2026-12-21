@@ -1,4 +1,4 @@
-import { MarkdownBlock, OptionGroup, OptionItem } from './Models';
+import { InlineSpan, MarkdownBlock, OptionGroup, OptionItem } from './Models';
 
 export class ParsedAssistant {
   cleanedMarkdown: string = '';
@@ -35,6 +35,364 @@ interface RawUiJson {
   multiSelect?: boolean;
   options?: Array<RawOptionEntry | string>;
   questions?: RawOptionGroupJson[];
+}
+
+function startsWithAt(s: string, pos: number, needle: string): boolean {
+  if (pos + needle.length > s.length) {
+    return false;
+  }
+  for (let k: number = 0; k < needle.length; k++) {
+    if (s.charAt(pos + k) !== needle.charAt(k)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isUrlStopChar(ch: string): boolean {
+  if (
+    ch === ' ' ||
+    ch === '\t' ||
+    ch === '\n' ||
+    ch === '\r' ||
+    ch === '<' ||
+    ch === '>' ||
+    ch === '"' ||
+    ch === "'" ||
+    ch === '`'
+  ) {
+    return true;
+  }
+  const code: number = ch.charCodeAt(0);
+  if (code >= 0x4E00 || (code >= 0x3000 && code <= 0x303F) || (code >= 0xFF00 && code <= 0xFFEF)) {
+    return true;
+  }
+  return false;
+}
+
+function countCharInStr(s: string, target: string): number {
+  let count: number = 0;
+  for (let i: number = 0; i < s.length; i++) {
+    if (s.charAt(i) === target) {
+      count++;
+    }
+  }
+  return count;
+}
+
+function trimTrailingUrlPunct(rawUrl: string): string {
+  let url: string = rawUrl;
+  while (url.length > 0) {
+    const last: string = url.charAt(url.length - 1);
+    if (last === '.' || last === ',' || last === ';' || last === ':' || last === '!' || last === '?') {
+      url = url.substring(0, url.length - 1);
+      continue;
+    }
+    if (last === ')' && countCharInStr(url, ')') > countCharInStr(url, '(')) {
+      url = url.substring(0, url.length - 1);
+      continue;
+    }
+    if (last === ']' && countCharInStr(url, ']') > countCharInStr(url, '[')) {
+      url = url.substring(0, url.length - 1);
+      continue;
+    }
+    if (last === '}' && countCharInStr(url, '}') > countCharInStr(url, '{')) {
+      url = url.substring(0, url.length - 1);
+      continue;
+    }
+    break;
+  }
+  return url;
+}
+
+function findClosingBracket(text: string, openIdx: number): number {
+  let depth: number = 1;
+  for (let i: number = openIdx + 1; i < text.length; i++) {
+    const ch: string = text.charAt(i);
+    if (ch === '\n') {
+      return -1;
+    }
+    if (ch === '\\' && i + 1 < text.length) {
+      i++;
+      continue;
+    }
+    if (ch === '[') {
+      depth++;
+    } else if (ch === ']') {
+      depth--;
+      if (depth === 0) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
+function findClosingParen(text: string, openIdx: number): number {
+  let depth: number = 1;
+  for (let i: number = openIdx + 1; i < text.length; i++) {
+    const ch: string = text.charAt(i);
+    if (ch === '\n') {
+      return -1;
+    }
+    if (ch === '\\' && i + 1 < text.length) {
+      i++;
+      continue;
+    }
+    if (ch === '(') {
+      depth++;
+    } else if (ch === ')') {
+      depth--;
+      if (depth === 0) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
+function findSingleStarClose(text: string, start: number): number {
+  for (let i: number = start; i < text.length; i++) {
+    const ch: string = text.charAt(i);
+    if (ch === '\n') {
+      return -1;
+    }
+    if (ch === '\\' && i + 1 < text.length) {
+      i++;
+      continue;
+    }
+    if (ch === '*') {
+      if (i + 1 < text.length && text.charAt(i + 1) === '*') {
+        i++;
+        continue;
+      }
+      if (i > start && text.charAt(i - 1) !== ' ' && text.charAt(i - 1) !== '\t') {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
+function isEscapableMarkdownChar(ch: string): boolean {
+  return (
+    ch === '*' ||
+    ch === '_' ||
+    ch === '`' ||
+    ch === '~' ||
+    ch === '[' ||
+    ch === ']' ||
+    ch === '(' ||
+    ch === ')' ||
+    ch === '\\'
+  );
+}
+
+function pushInlineSpan(
+  out: InlineSpan[],
+  text: string,
+  bold: boolean,
+  italic: boolean,
+  strike: boolean,
+  code: boolean,
+  linkUrl: string
+): void {
+  if (text.length === 0) {
+    return;
+  }
+  if (out.length > 0) {
+    const prev: InlineSpan = out[out.length - 1];
+    if (
+      prev.bold === bold &&
+      prev.italic === italic &&
+      prev.strike === strike &&
+      prev.code === code &&
+      prev.linkUrl === linkUrl
+    ) {
+      prev.text = prev.text + text;
+      return;
+    }
+  }
+  const span: InlineSpan = new InlineSpan();
+  span.text = text;
+  span.bold = bold;
+  span.italic = italic;
+  span.strike = strike;
+  span.code = code;
+  span.linkUrl = linkUrl;
+  out.push(span);
+}
+
+function scanInlineSpans(
+  text: string,
+  bold: boolean,
+  italic: boolean,
+  strike: boolean,
+  linkUrl: string,
+  depth: number,
+  out: InlineSpan[]
+): void {
+  const len: number = text.length;
+  let i: number = 0;
+
+  while (i < len) {
+    const ch: string = text.charAt(i);
+
+    // Backslash escape for markdown punctuation
+    if (ch === '\\' && i + 1 < len && isEscapableMarkdownChar(text.charAt(i + 1))) {
+      pushInlineSpan(out, text.charAt(i + 1), bold, italic, strike, false, linkUrl);
+      i += 2;
+      continue;
+    }
+
+    // Inline code `code`
+    if (ch === '`') {
+      const closeTick: number = text.indexOf('`', i + 1);
+      if (closeTick > i + 1) {
+        const codeText: string = text.substring(i + 1, closeTick);
+        pushInlineSpan(out, codeText, bold, italic, strike, true, linkUrl);
+        i = closeTick + 1;
+        continue;
+      }
+    }
+
+    // Markdown link [label](url)
+    if (ch === '[' && linkUrl.length === 0) {
+      const closeBracket: number = findClosingBracket(text, i);
+      if (closeBracket > i + 1 && closeBracket + 1 < len && text.charAt(closeBracket + 1) === '(') {
+        const closeParen: number = findClosingParen(text, closeBracket + 1);
+        if (closeParen > closeBracket + 2) {
+          const label: string = text.substring(i + 1, closeBracket);
+          const targetUrl: string = text.substring(closeBracket + 2, closeParen).trim();
+          if (targetUrl.length > 0) {
+            if (depth < 3) {
+              scanInlineSpans(label, bold, italic, strike, targetUrl, depth + 1, out);
+            } else {
+              pushInlineSpan(out, label, bold, italic, strike, false, targetUrl);
+            }
+            i = closeParen + 1;
+            continue;
+          }
+        }
+      }
+    }
+
+    // Bare https:// or http:// link
+    if (
+      linkUrl.length === 0 &&
+      ch === 'h' &&
+      (startsWithAt(text, i, 'https://') || startsWithAt(text, i, 'http://'))
+    ) {
+      let end: number = i;
+      while (end < len && !isUrlStopChar(text.charAt(end))) {
+        end++;
+      }
+      const cleanUrl: string = trimTrailingUrlPunct(text.substring(i, end));
+      if (cleanUrl.length > 8) {
+        pushInlineSpan(out, cleanUrl, bold, italic, strike, false, cleanUrl);
+        i += cleanUrl.length;
+        continue;
+      }
+    }
+
+    // Bold + italic ***text***
+    if (
+      ch === '*' &&
+      startsWithAt(text, i, '***') &&
+      i + 3 < len &&
+      text.charAt(i + 3) !== ' ' &&
+      text.charAt(i + 3) !== '\n'
+    ) {
+      const closeTriple: number = text.indexOf('***', i + 3);
+      if (closeTriple > i + 3) {
+        const inner: string = text.substring(i + 3, closeTriple);
+        if (depth < 3) {
+          scanInlineSpans(inner, true, true, strike, linkUrl, depth + 1, out);
+        } else {
+          pushInlineSpan(out, inner, true, true, strike, false, linkUrl);
+        }
+        i = closeTriple + 3;
+        continue;
+      }
+    }
+
+    // Bold **text**
+    if (
+      ch === '*' &&
+      startsWithAt(text, i, '**') &&
+      i + 2 < len &&
+      text.charAt(i + 2) !== ' ' &&
+      text.charAt(i + 2) !== '\n' &&
+      text.charAt(i + 2) !== '*'
+    ) {
+      const closeBold: number = text.indexOf('**', i + 2);
+      if (closeBold > i + 2) {
+        const inner: string = text.substring(i + 2, closeBold);
+        if (depth < 3) {
+          scanInlineSpans(inner, true, italic, strike, linkUrl, depth + 1, out);
+        } else {
+          pushInlineSpan(out, inner, true, italic, strike, false, linkUrl);
+        }
+        i = closeBold + 2;
+        continue;
+      }
+    }
+
+    // Strikethrough ~~text~~
+    if (
+      ch === '~' &&
+      startsWithAt(text, i, '~~') &&
+      i + 2 < len &&
+      text.charAt(i + 2) !== ' ' &&
+      text.charAt(i + 2) !== '\n'
+    ) {
+      const closeStrike: number = text.indexOf('~~', i + 2);
+      if (closeStrike > i + 2) {
+        const inner: string = text.substring(i + 2, closeStrike);
+        if (depth < 3) {
+          scanInlineSpans(inner, bold, italic, true, linkUrl, depth + 1, out);
+        } else {
+          pushInlineSpan(out, inner, bold, italic, true, false, linkUrl);
+        }
+        i = closeStrike + 2;
+        continue;
+      }
+    }
+
+    // Italic *text*
+    if (
+      ch === '*' &&
+      i + 1 < len &&
+      text.charAt(i + 1) !== '*' &&
+      text.charAt(i + 1) !== ' ' &&
+      text.charAt(i + 1) !== '\t' &&
+      text.charAt(i + 1) !== '\n'
+    ) {
+      const closeStar: number = findSingleStarClose(text, i + 1);
+      if (closeStar > i + 1) {
+        const inner: string = text.substring(i + 1, closeStar);
+        if (depth < 3) {
+          scanInlineSpans(inner, bold, true, strike, linkUrl, depth + 1, out);
+        } else {
+          pushInlineSpan(out, inner, bold, true, strike, false, linkUrl);
+        }
+        i = closeStar + 1;
+        continue;
+      }
+    }
+
+    pushInlineSpan(out, ch, bold, italic, strike, false, linkUrl);
+    i += 1;
+  }
+}
+
+export function parseInlineSpans(text: string): InlineSpan[] {
+  const out: InlineSpan[] = [];
+  if (text.length === 0) {
+    return out;
+  }
+  scanInlineSpans(text, false, false, false, '', 0, out);
+  return out;
 }
 
 function parseOptionItem(entry: RawOptionEntry | string): OptionItem | null {
@@ -191,6 +549,26 @@ function isOrderedListLine(trimmed: string): boolean {
   return (sep === '.' || sep === ')') && next === ' ';
 }
 
+function extractOrderedListNumber(trimmed: string): number {
+  let numStr: string = '';
+  for (let i: number = 0; i < trimmed.length; i++) {
+    const ch: string = trimmed.charAt(i);
+    if (ch >= '0' && ch <= '9') {
+      numStr = numStr + ch;
+    } else {
+      break;
+    }
+  }
+  if (numStr.length === 0) {
+    return 1;
+  }
+  const parsed: number = parseInt(numStr, 10);
+  if (isNaN(parsed) || parsed < 0) {
+    return 1;
+  }
+  return parsed;
+}
+
 function stripListPrefix(trimmed: string): string {
   if (trimmed.startsWith('- ') || trimmed.startsWith('* ') || trimmed.startsWith('+ ')) {
     return trimmed.substring(2).trim();
@@ -245,6 +623,68 @@ function countHeadingLevel(trimmed: string): number {
   return 0;
 }
 
+function splitTableRow(line: string): string[] {
+  const trimmed: string = line.trim();
+  if (!trimmed.includes('|')) {
+    return [];
+  }
+  let work: string = trimmed;
+  if (work.startsWith('|')) {
+    work = work.substring(1);
+  }
+  if (work.endsWith('|') && (work.length < 2 || work.charAt(work.length - 2) !== '\\')) {
+    work = work.substring(0, work.length - 1);
+  }
+  const cells: string[] = [];
+  let cur: string = '';
+  for (let i: number = 0; i < work.length; i++) {
+    const ch: string = work.charAt(i);
+    if (ch === '\\' && i + 1 < work.length && work.charAt(i + 1) === '|') {
+      cur = cur + '|';
+      i++;
+      continue;
+    }
+    if (ch === '|') {
+      cells.push(cur.trim());
+      cur = '';
+    } else {
+      cur = cur + ch;
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function isTableSeparatorLine(line: string): boolean {
+  const trimmed: string = line.trim();
+  if (trimmed.length < 3 || !trimmed.includes('|') || !trimmed.includes('-')) {
+    return false;
+  }
+  const cells: string[] = splitTableRow(trimmed);
+  if (cells.length === 0) {
+    return false;
+  }
+  for (let i: number = 0; i < cells.length; i++) {
+    const c: string = cells[i].trim();
+    if (c.length === 0) {
+      return false;
+    }
+    let dashCount: number = 0;
+    for (let j: number = 0; j < c.length; j++) {
+      const ch: string = c.charAt(j);
+      if (ch === '-') {
+        dashCount++;
+      } else if (ch !== ':' && ch !== ' ') {
+        return false;
+      }
+    }
+    if (dashCount < 1) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function flushParagraph(buf: string[], blocks: MarkdownBlock[]): void {
   if (buf.length === 0) {
     return;
@@ -273,16 +713,35 @@ function flushQuote(buf: string[], blocks: MarkdownBlock[]): void {
   }
 }
 
-function flushList(items: string[], blocks: MarkdownBlock[]): void {
+function flushList(items: string[], ordered: boolean, startNumber: number, blocks: MarkdownBlock[]): void {
   if (items.length === 0) {
     return;
   }
   const block: MarkdownBlock = new MarkdownBlock();
   block.type = 'list';
+  block.ordered = ordered;
+  block.startNumber = startNumber;
   block.items = items.slice();
   block.text = items.join('\n');
   items.length = 0;
   blocks.push(block);
+}
+
+function buildStreamingPlaceholder(langLower: string): MarkdownBlock {
+  const placeholder: MarkdownBlock = new MarkdownBlock();
+  placeholder.type = 'ui_card';
+  placeholder.uiType = 'streaming_placeholder';
+  placeholder.language = langLower;
+  if (langLower === 'options') {
+    placeholder.text = '正在整理选项…';
+  } else if (langLower === 'next') {
+    placeholder.text = '正在生成建议…';
+  } else if (langLower === 'openui') {
+    placeholder.text = '正在生成交互视图…';
+  } else {
+    placeholder.text = '正在生成视图…';
+  }
+  return placeholder;
 }
 
 export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
@@ -298,15 +757,25 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
   const paragraphBuf: string[] = [];
   const quoteBuf: string[] = [];
   const listBuf: string[] = [];
+  let listOrdered: boolean = false;
+  let listStartNumber: number = 1;
 
   let inFence: boolean = false;
   let fenceChar: string = '';
   let fenceLang: string = '';
   let fenceLines: string[] = [];
 
+  const resetFenceState = (): void => {
+    fenceLines = [];
+    inFence = false;
+    fenceChar = '';
+    fenceLang = '';
+  };
+
   const finalizeFence = (closed: boolean): void => {
     const langLower: string = fenceLang.trim().toLowerCase();
     const content: string = fenceLines.join('\n');
+    const trimmedContent: string = content.trim();
 
     if (langLower === 'options') {
       if (closed) {
@@ -314,11 +783,11 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
         for (let g: number = 0; g < parsedGroups.length; g++) {
           result.optionGroups.push(parsedGroups[g]);
         }
+      } else {
+        result.blocks.push(buildStreamingPlaceholder('options'));
+        cleanedLines.push('```options');
       }
-      fenceLines = [];
-      inFence = false;
-      fenceChar = '';
-      fenceLang = '';
+      resetFenceState();
       return;
     }
 
@@ -328,54 +797,100 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
         if (nextVal.length > 0) {
           result.nextSuggestion = nextVal;
         }
+      } else {
+        result.blocks.push(buildStreamingPlaceholder('next'));
+        cleanedLines.push('```next');
       }
-      fenceLines = [];
-      inFence = false;
-      fenceChar = '';
-      fenceLang = '';
+      resetFenceState();
       return;
     }
 
     if (langLower === 'ui') {
-      if (closed) {
-        try {
-          const uiObj: RawUiJson = JSON.parse(content.trim()) as RawUiJson;
-          if (uiObj.type === 'next') {
-            const nextVal: string = parseNextBlock(content);
-            if (nextVal.length > 0) {
-              result.nextSuggestion = nextVal;
-            }
-            fenceLines = [];
-            inFence = false;
-            fenceChar = '';
-            fenceLang = '';
-            return;
+      if (!closed) {
+        result.blocks.push(buildStreamingPlaceholder('ui'));
+        cleanedLines.push('```ui');
+        resetFenceState();
+        return;
+      }
+      let resolvedUiType: string = 'card';
+      let resolvedTitle: string = '';
+      try {
+        const uiObj: RawUiJson = JSON.parse(trimmedContent) as RawUiJson;
+        if (uiObj.type === 'next') {
+          const nextVal: string = parseNextBlock(content);
+          if (nextVal.length > 0) {
+            result.nextSuggestion = nextVal;
           }
-          if (uiObj.type === 'options') {
-            const parsedGroups: OptionGroup[] = parseOptionsJson(content);
-            for (let g: number = 0; g < parsedGroups.length; g++) {
-              result.optionGroups.push(parsedGroups[g]);
-            }
-            fenceLines = [];
-            inFence = false;
-            fenceChar = '';
-            fenceLang = '';
-            return;
-          }
-        } catch (err) {
-          // Fall through and render as code block if not valid special UI JSON
-        }
-      } else {
-        // Streaming partial ui block: hold off displaying raw JSON if it looks like next/options
-        const trimContent: string = content.trim();
-        if (trimContent.includes('"type"') && (trimContent.includes('"next"') || trimContent.includes('"options"'))) {
-          fenceLines = [];
-          inFence = false;
-          fenceChar = '';
-          fenceLang = '';
+          resetFenceState();
           return;
         }
+        if (uiObj.type === 'options') {
+          const parsedGroups: OptionGroup[] = parseOptionsJson(content);
+          for (let g: number = 0; g < parsedGroups.length; g++) {
+            result.optionGroups.push(parsedGroups[g]);
+          }
+          resetFenceState();
+          return;
+        }
+        if (uiObj.type !== undefined && uiObj.type.trim().length > 0) {
+          resolvedUiType = uiObj.type.trim().toLowerCase();
+        }
+        if (uiObj.title !== undefined && uiObj.title.trim().length > 0) {
+          resolvedTitle = uiObj.title.trim();
+        }
+      } catch (err) {
+        // Never degrade ```ui into a raw JSON code block
       }
+      const uiBlock: MarkdownBlock = new MarkdownBlock();
+      uiBlock.type = 'ui_card';
+      uiBlock.language = 'ui';
+      uiBlock.uiType = resolvedUiType;
+      uiBlock.uiPayloadJson = trimmedContent;
+      uiBlock.text = resolvedTitle;
+      result.blocks.push(uiBlock);
+
+      cleanedLines.push('```ui');
+      for (let k: number = 0; k < fenceLines.length; k++) {
+        cleanedLines.push(fenceLines[k]);
+      }
+      cleanedLines.push('```');
+      resetFenceState();
+      return;
+    }
+
+    if (langLower === 'openui') {
+      if (!closed) {
+        result.blocks.push(buildStreamingPlaceholder('openui'));
+        cleanedLines.push('```openui');
+        resetFenceState();
+        return;
+      }
+      let openTitle: string = '';
+      if (trimmedContent.startsWith('{')) {
+        try {
+          const openObj: RawUiJson = JSON.parse(trimmedContent) as RawUiJson;
+          if (openObj.title !== undefined && openObj.title.trim().length > 0) {
+            openTitle = openObj.title.trim();
+          }
+        } catch (err) {
+          // Ignore non-JSON openui payload title extraction
+        }
+      }
+      const openBlock: MarkdownBlock = new MarkdownBlock();
+      openBlock.type = 'openui';
+      openBlock.language = 'openui';
+      openBlock.uiType = 'openui';
+      openBlock.uiPayloadJson = trimmedContent;
+      openBlock.text = openTitle;
+      result.blocks.push(openBlock);
+
+      cleanedLines.push('```openui');
+      for (let k: number = 0; k < fenceLines.length; k++) {
+        cleanedLines.push(fenceLines[k]);
+      }
+      cleanedLines.push('```');
+      resetFenceState();
+      return;
     }
 
     const codeBlock: MarkdownBlock = new MarkdownBlock();
@@ -392,10 +907,7 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
       cleanedLines.push('```');
     }
 
-    fenceLines = [];
-    inFence = false;
-    fenceChar = '';
-    fenceLang = '';
+    resetFenceState();
   };
 
   for (let i: number = 0; i < lines.length; i++) {
@@ -417,7 +929,7 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
     if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
       flushParagraph(paragraphBuf, result.blocks);
       flushQuote(quoteBuf, result.blocks);
-      flushList(listBuf, result.blocks);
+      flushList(listBuf, listOrdered, listStartNumber, result.blocks);
       inFence = true;
       fenceChar = trimmed.charAt(0);
       fenceLang = trimmed.substring(3).trim();
@@ -428,7 +940,7 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
     if (trimmed.length === 0) {
       flushParagraph(paragraphBuf, result.blocks);
       flushQuote(quoteBuf, result.blocks);
-      flushList(listBuf, result.blocks);
+      flushList(listBuf, listOrdered, listStartNumber, result.blocks);
       cleanedLines.push('');
       continue;
     }
@@ -436,7 +948,11 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
     if (isHorizontalRule(trimmed)) {
       flushParagraph(paragraphBuf, result.blocks);
       flushQuote(quoteBuf, result.blocks);
-      flushList(listBuf, result.blocks);
+      flushList(listBuf, listOrdered, listStartNumber, result.blocks);
+      const hrBlock: MarkdownBlock = new MarkdownBlock();
+      hrBlock.type = 'hr';
+      result.blocks.push(hrBlock);
+      cleanedLines.push(line);
       continue;
     }
 
@@ -444,7 +960,7 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
     if (headingLevel > 0) {
       flushParagraph(paragraphBuf, result.blocks);
       flushQuote(quoteBuf, result.blocks);
-      flushList(listBuf, result.blocks);
+      flushList(listBuf, listOrdered, listStartNumber, result.blocks);
       const hBlock: MarkdownBlock = new MarkdownBlock();
       hBlock.type = 'heading';
       hBlock.level = headingLevel > 3 ? 3 : headingLevel;
@@ -454,9 +970,54 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
       continue;
     }
 
+    // GFM table detection: header line with '|' followed by separator line |---|---|
+    if (i + 1 < lines.length && trimmed.includes('|') && isTableSeparatorLine(lines[i + 1])) {
+      const headers: string[] = splitTableRow(line);
+      if (headers.length > 0) {
+        flushParagraph(paragraphBuf, result.blocks);
+        flushQuote(quoteBuf, result.blocks);
+        flushList(listBuf, listOrdered, listStartNumber, result.blocks);
+        cleanedLines.push(line);
+        i += 1;
+        cleanedLines.push(lines[i]);
+
+        const rows: string[][] = [];
+        while (i + 1 < lines.length) {
+          const nextLine: string = lines[i + 1];
+          const nextTrimmed: string = nextLine.trim();
+          if (
+            nextTrimmed.length === 0 ||
+            !nextTrimmed.includes('|') ||
+            nextTrimmed.startsWith('```') ||
+            nextTrimmed.startsWith('~~~') ||
+            countHeadingLevel(nextTrimmed) > 0 ||
+            isHorizontalRule(nextTrimmed)
+          ) {
+            break;
+          }
+          i += 1;
+          cleanedLines.push(nextLine);
+          const rawCells: string[] = splitTableRow(nextLine);
+          const normalizedRow: string[] = [];
+          for (let c: number = 0; c < headers.length; c++) {
+            normalizedRow.push(c < rawCells.length ? rawCells[c] : '');
+          }
+          rows.push(normalizedRow);
+        }
+
+        const tableBlock: MarkdownBlock = new MarkdownBlock();
+        tableBlock.type = 'table';
+        tableBlock.tableHeaders = headers;
+        tableBlock.tableRows = rows;
+        tableBlock.text = headers.join(' | ');
+        result.blocks.push(tableBlock);
+        continue;
+      }
+    }
+
     if (trimmed.startsWith('>')) {
       flushParagraph(paragraphBuf, result.blocks);
-      flushList(listBuf, result.blocks);
+      flushList(listBuf, listOrdered, listStartNumber, result.blocks);
       let qText: string = trimmed.substring(1);
       if (qText.startsWith(' ')) {
         qText = qText.substring(1);
@@ -466,16 +1027,36 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
       continue;
     }
 
-    if (isUnorderedListLine(trimmed) || isOrderedListLine(trimmed)) {
+    if (isUnorderedListLine(trimmed)) {
       flushParagraph(paragraphBuf, result.blocks);
       flushQuote(quoteBuf, result.blocks);
+      if (listBuf.length > 0 && listOrdered) {
+        flushList(listBuf, listOrdered, listStartNumber, result.blocks);
+      }
+      listOrdered = false;
+      listStartNumber = 1;
+      listBuf.push(stripListPrefix(trimmed));
+      cleanedLines.push(line);
+      continue;
+    }
+
+    if (isOrderedListLine(trimmed)) {
+      flushParagraph(paragraphBuf, result.blocks);
+      flushQuote(quoteBuf, result.blocks);
+      if (listBuf.length > 0 && !listOrdered) {
+        flushList(listBuf, listOrdered, listStartNumber, result.blocks);
+      }
+      if (listBuf.length === 0) {
+        listOrdered = true;
+        listStartNumber = extractOrderedListNumber(trimmed);
+      }
       listBuf.push(stripListPrefix(trimmed));
       cleanedLines.push(line);
       continue;
     }
 
     flushQuote(quoteBuf, result.blocks);
-    flushList(listBuf, result.blocks);
+    flushList(listBuf, listOrdered, listStartNumber, result.blocks);
     paragraphBuf.push(line);
     cleanedLines.push(line);
   }
@@ -485,7 +1066,7 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
   }
   flushParagraph(paragraphBuf, result.blocks);
   flushQuote(quoteBuf, result.blocks);
-  flushList(listBuf, result.blocks);
+  flushList(listBuf, listOrdered, listStartNumber, result.blocks);
 
   result.cleanedMarkdown = cleanedLines.join('\n').trim();
   return result;

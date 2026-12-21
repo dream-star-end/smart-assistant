@@ -23,6 +23,9 @@ export struct SidebarDrawer {
   @Prop userEmail: string = '';
   @Prop userCredits: string = '0.00';
   @Prop connectionState: string = 'DISCONNECTED';
+  @Prop hasMoreSessions: boolean = false;
+  @Prop loadingMoreSessions: boolean = false;
+  @Prop @Watch('rebuildGroups') isRemoteSearchResult: boolean = false;
 
   onClose: () => void = () => {};
   onNewSession: () => void = () => {};
@@ -31,6 +34,7 @@ export struct SidebarDrawer {
   onRenameSession: (session: SessionMeta, newTitle: string) => void = () => {};
   onTogglePinSession: (session: SessionMeta) => void = () => {};
   onDeleteSession: (session: SessionMeta) => void = () => {};
+  onLoadMoreSessions: () => void = () => {};
   onOpenWorkbench: () => void = () => {};
   onOpenSettings: () => void = () => {};
 
@@ -123,13 +127,14 @@ export struct SidebarDrawer {
 
   private buildSessionGroups(): DrawerSessionGroup[] {
     const query: string = this.searchText.trim().toLowerCase();
+    const skipLocalFilter: boolean = query.length > 0 && this.isRemoteSearchResult;
     const filtered: SessionMeta[] = [];
     for (let i: number = 0; i < this.sessions.length; i++) {
       const s: SessionMeta = this.sessions[i];
       if (s.archived) {
         continue;
       }
-      if (query.length > 0) {
+      if (query.length > 0 && !skipLocalFilter) {
         const titleLower: string = s.title.toLowerCase();
         const previewLower: string = s.lastMessagePreview.toLowerCase();
         if (titleLower.indexOf(query) < 0 && previewLower.indexOf(query) < 0) {
@@ -140,6 +145,18 @@ export struct SidebarDrawer {
     }
 
     const groups: DrawerSessionGroup[] = [];
+    if (query.length > 0) {
+      if (filtered.length > 0) {
+        const searchGroup: DrawerSessionGroup = new DrawerSessionGroup();
+        searchGroup.key = '__search__';
+        searchGroup.title = this.isRemoteSearchResult ? '搜索结果' : '本地匹配';
+        searchGroup.dotColor = this.colors.accent;
+        searchGroup.sessions = filtered;
+        groups.push(searchGroup);
+      }
+      return groups;
+    }
+
     const pinnedList: SessionMeta[] = [];
     const projectMap: Map<string, SessionMeta[]> = new Map<string, SessionMeta[]>();
     const unfiledList: SessionMeta[] = [];
@@ -200,7 +217,7 @@ export struct SidebarDrawer {
     if (unfiledList.length > 0) {
       const recentGroup: DrawerSessionGroup = new DrawerSessionGroup();
       recentGroup.key = '__recent__';
-      recentGroup.title = query.length > 0 ? '搜索结果' : '最近对话';
+      recentGroup.title = '最近对话';
       recentGroup.dotColor = '';
       recentGroup.sessions = unfiledList;
       groups.push(recentGroup);
@@ -760,7 +777,40 @@ export struct SidebarDrawer {
                     }
                   }
                   .width('100%')
-                }, (group: DrawerSessionGroup) => group.key + '_' + group.sessions.length.toString())
+                }, (group: DrawerSessionGroup) => group.key + '_' + group.sessions.length.toString() + '_' + (group.sessions.length > 0 ? group.sessions[0].id : ''))
+              }
+
+              if (this.searchText.trim().length === 0 && (this.hasMoreSessions || this.loadingMoreSessions)) {
+                Row({ space: 6 }) {
+                  if (this.loadingMoreSessions) {
+                    LoadingProgress()
+                      .width(14)
+                      .height(14)
+                      .color(this.colors.accent)
+                    Text('正在加载更多对话...')
+                      .fontSize(12.5)
+                      .fontColor(this.colors.faint)
+                  } else {
+                    Text('加载更多历史对话')
+                      .fontSize(12.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.colors.accent)
+                  }
+                }
+                .width('100%')
+                .height(38)
+                .justifyContent(FlexAlign.Center)
+                .alignItems(VerticalAlign.Center)
+                .borderRadius(8)
+                .backgroundColor(this.colors.surface)
+                .border({ width: 1, color: this.colors.border })
+                .margin({ top: 4 })
+                .onClick(() => {
+                  if (this.hasMoreSessions && !this.loadingMoreSessions) {
+                    triggerLightTap();
+                    this.onLoadMoreSessions();
+                  }
+                })
               }
             }
             .width('100%')
@@ -770,6 +820,16 @@ export struct SidebarDrawer {
           .width('100%')
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
+          .onScrollEdge((side: Edge) => {
+            if (
+              side === Edge.Bottom &&
+              this.searchText.trim().length === 0 &&
+              this.hasMoreSessions &&
+              !this.loadingMoreSessions
+            ) {
+              this.onLoadMoreSessions();
+            }
+          })
 
           // 3. Fixed Bottom User Card + Friendly Status + Quick Shortcuts
           Column({ space: 10 }) {

@@ -2,6 +2,7 @@ package com.clarvy.android;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.DialogInterface;
@@ -11,6 +12,8 @@ import android.database.Cursor;
 import android.graphics.Insets;
 import android.graphics.PorterDuff;
 import android.graphics.Typeface;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -27,6 +30,9 @@ import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsAnimation;
+import android.webkit.CookieManager;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -35,6 +41,7 @@ import android.widget.Toast;
 
 import com.clarvy.android.model.HumanCopy;
 import com.clarvy.android.model.Models;
+import com.clarvy.android.net.AuthImageLoader;
 import com.clarvy.android.net.ChatStreamController;
 import com.clarvy.android.net.ClarvyApiClient;
 import com.clarvy.android.storage.ClarvyStore;
@@ -63,7 +70,9 @@ import java.util.UUID;
 public class MainActivity extends Activity {
 
     private static final int REQ_PICK_FILE = 1001;
+    private static final int REQ_WEBVIEW_FILE_CHOOSER = 1002;
     private static final int MAX_UPLOAD_BYTES = 20 * 1024 * 1024; // 20 MiB mobile safety cap
+    private static final int SESSION_PAGE_SIZE = 60;
 
     private static final int TAB_CHAT = 0;
     private static final int TAB_TASKS = 1;
@@ -74,8 +83,14 @@ public class MainActivity extends Activity {
 
     private ClarvyStore store;
     private ClarvyApiClient api;
+    private AuthImageLoader authImageLoader;
     private ChatStreamController stream;
     private ThemePalette palette;
+    private ConnectivityManager connectivityManager;
+    private ConnectivityManager.NetworkCallback networkCallback;
+    private volatile Network lastDefaultNetwork;
+    private volatile boolean networkCallbackPrimed = false;
+    private ValueCallback<Uri[]> pendingWebFileCallback;
 
     private FrameLayout rootContainer;
     private LoginView loginView;
@@ -131,6 +146,11 @@ public class MainActivity extends Activity {
     private int activeTab = TAB_CHAT;
     private int pendingApprovalCount = 0;
     private String activeSessionId = "";
+    private long sessionLoadSeq = 0L;
+    private long sessionSearchSeq = 0L;
+    private long sessionsNextCursor = 0L;
+    private boolean sessionsHasMore = false;
+    private boolean sessionsLoadingMore = false;
     private final List<Models.SessionMeta> sessions = new ArrayList<Models.SessionMeta>();
     private final List<Models.ChatProject> projects = new ArrayList<Models.ChatProject>();
     private final List<Models.ModelInfo> models = new ArrayList<Models.ModelInfo>();
@@ -144,9 +164,12 @@ public class MainActivity extends Activity {
         store = new ClarvyStore(this);
         ThemePalette.setHapticEnabled(store.isHapticEnabled());
         api = new ClarvyApiClient(store);
+        authImageLoader = new AuthImageLoader(this, api);
         stream = new ChatStreamController(api);
         palette = ThemePalette.resolve(this, store.getThemeMode());
         ThemePalette.applySystemBars(this, palette);
+
+        registerNetworkCallbackSafe();
 
         api.setAuthExpiredListener(new ClarvyApiClient.AuthExpiredListener() {
             @Override
@@ -175,6 +198,69 @@ public class MainActivity extends Activity {
             showMainWorkspace();
         } else {
             showLoginView();
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (stream != null && store != null && store.hasSession()) {
+            stream.onAppForeground();
+        }
+    }
+
+    private void registerNetworkCallbackSafe() {
+        if (Build.VERSION.SDK_INT < 24) {
+            return;
+        }
+        try {
+            connectivityManager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (connectivityManager == null) {
+                return;
+            }
+            networkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(final Network network) {
+                    Network prev = lastDefaultNetwork;
+                    lastDefaultNetwork = network;
+                    if (!networkCallbackPrimed) {
+                        networkCallbackPrimed = true;
+                        return;
+                    }
+                    if (prev != null && prev.equals(network)) {
+                        return;
+                    }
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!isFinishing() && !isDestroyed() && stream != null && store != null && store.hasSession()) {
+                                stream.onNetworkAvailable();
+                            }
+                        }
+                    });
+                }
+
+                @Override
+                public void onLost(Network network) {
+                    networkCallbackPrimed = true;
+                    if (network != null && network.equals(lastDefaultNetwork)) {
+                        lastDefaultNetwork = null;
+                    }
+                }
+            };
+            connectivityManager.registerDefaultNetworkCallback(networkCallback);
+        } catch (Exception ignored) {
+            networkCallback = null;
+        }
+    }
+
+    private void unregisterNetworkCallbackSafe() {
+        if (connectivityManager != null && networkCallback != null) {
+            try {
+                connectivityManager.unregisterNetworkCallback(networkCallback);
+            } catch (Exception ignored) {
+            }
+            networkCallback = null;
         }
     }
 
@@ -501,19 +587,25 @@ public class MainActivity extends Activity {
 
             @Override
             public void onOpenUrl(String url) {
-                if (url == null || url.isEmpty()) {
-                    return;
-                }
-                if (url.startsWith("/")) {
-                    openWorkbenchRoute(url);
-                } else {
-                    try {
-                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
-                    } catch (Exception ignored) {
-                    }
-                }
+                openValidatedUrl(url);
+            }
+
+            @Override
+            public void onRegenerateMessage(Models.ChatMessage assistantMsg) {
+                handleRegenerateMessage(assistantMsg);
+            }
+
+            @Override
+            public void onRetryUserMessage(Models.ChatMessage failedUserMsg) {
+                handleRetryUserMessage(failedUserMsg);
+            }
+
+            @Override
+            public void onOpenInWorkbench(String path) {
+                openWorkbenchRoute(path != null && !path.isEmpty() ? path : "/");
             }
         });
+        chatScreen.setImageLoader(authImageLoader);
         chatScreen.setModelAndEffort(store.getSelectedModelId(), store.getSelectedEffort());
         contentContainer.addView(chatScreen, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -535,6 +627,13 @@ public class MainActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         workbenchScreen = new WorkbenchScreen(this, api, palette);
+        workbenchScreen.setFileChooserHandler(new WorkbenchScreen.FileChooserHandler() {
+            @Override
+            public boolean onShowFileChooser(ValueCallback<Uri[]> callback,
+                                             WebChromeClient.FileChooserParams params) {
+                return handleWebViewFileChooser(callback, params);
+            }
+        });
         workbenchScreen.setVisibility(View.GONE);
         contentContainer.addView(workbenchScreen, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -584,20 +683,36 @@ public class MainActivity extends Activity {
             }
 
             @Override
-            public void onSearchQueryChanged(String query) {
+            public void onSearchQueryChanged(final String query) {
+                final long qSeq = ++sessionSearchSeq;
                 if (query != null && query.length() >= 2) {
                     api.searchSessions(query, new ClarvyApiClient.Callback<List<Models.SessionMeta>>() {
                         @Override
                         public void onSuccess(List<Models.SessionMeta> data) {
-                            if (data != null && !data.isEmpty() && drawer != null) {
-                                mergeRemoteSearchResults(data);
+                            if (qSeq != sessionSearchSeq || drawer == null) {
+                                return;
                             }
+                            List<Models.SessionMeta> results = data == null
+                                    ? new ArrayList<Models.SessionMeta>()
+                                    : data;
+                            for (int i = 0; i < results.size(); i++) {
+                                Models.SessionMeta s = results.get(i);
+                                if (s != null && s.id != null && !s.id.isEmpty()) {
+                                    knownServerSessionIds.add(s.id);
+                                }
+                            }
+                            drawer.setSearchResults(query, results);
                         }
 
                         @Override
                         public void onError(int statusCode, String code, String message) {}
                     });
                 }
+            }
+
+            @Override
+            public void onLoadMoreSessions() {
+                loadMoreSessions();
             }
 
             @Override
@@ -1213,23 +1328,34 @@ public class MainActivity extends Activity {
     }
 
     private void refreshSessionListSilently() {
-        api.listSessions(60, new ClarvyApiClient.Callback<List<Models.SessionMeta>>() {
+        api.listSessionsPage(SESSION_PAGE_SIZE, 0L, new ClarvyApiClient.Callback<Models.SessionPage>() {
             @Override
-            public void onSuccess(List<Models.SessionMeta> data) {
-                if (data == null) return;
+            public void onSuccess(Models.SessionPage page) {
+                if (page == null || page.sessions == null) return;
+                List<Models.SessionMeta> fresh = page.sessions;
                 sessions.clear();
-                sessions.addAll(data);
+                sessions.addAll(fresh);
                 knownServerSessionIds.clear();
-                for (int i = 0; i < data.size(); i++) {
-                    if (data.get(i).id != null) {
-                        knownServerSessionIds.add(data.get(i).id);
+                for (int i = 0; i < fresh.size(); i++) {
+                    if (fresh.get(i).id != null) {
+                        knownServerSessionIds.add(fresh.get(i).id);
                     }
                 }
+                sessionsNextCursor = page.nextCursor;
+                sessionsHasMore = page.hasMore && page.nextCursor > 0L;
+                sessionsLoadingMore = false;
                 store.saveCachedSessions(sessions);
                 if (drawer != null) {
                     drawer.setData(sessions, projects, activeSessionId);
+                    drawer.setPaginationState(sessionsHasMore, false);
                 }
                 updateTopBarForCurrentState();
+                // Cold-start running session hydration if metadata arrived after initial selection
+                if (activeSessionId != null && !activeSessionId.isEmpty()
+                        && isSessionRunning(activeSessionId)
+                        && !stream.isStreaming(activeSessionId)) {
+                    hydrateRunningSessionFromServer(activeSessionId, sessionLoadSeq);
+                }
             }
 
             @Override
@@ -1237,26 +1363,82 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void mergeRemoteSearchResults(List<Models.SessionMeta> remote) {
-        Set<String> existingIds = new HashSet<String>();
-        for (int i = 0; i < sessions.size(); i++) {
-            existingIds.add(sessions.get(i).id);
+    private void loadMoreSessions() {
+        if (sessionsLoadingMore || !sessionsHasMore || sessionsNextCursor <= 0L) {
+            if (drawer != null) {
+                drawer.setPaginationState(sessionsHasMore, false);
+            }
+            return;
         }
-        boolean changed = false;
-        for (int i = 0; i < remote.size(); i++) {
-            Models.SessionMeta s = remote.get(i);
-            if (s.id != null && !existingIds.contains(s.id)) {
-                sessions.add(s);
-                knownServerSessionIds.add(s.id);
-                changed = true;
+        sessionsLoadingMore = true;
+        final long requestedCursor = sessionsNextCursor;
+        if (drawer != null) {
+            drawer.setPaginationState(sessionsHasMore, true);
+        }
+        api.listSessionsPage(SESSION_PAGE_SIZE, requestedCursor, new ClarvyApiClient.Callback<Models.SessionPage>() {
+            @Override
+            public void onSuccess(Models.SessionPage page) {
+                sessionsLoadingMore = false;
+                if (page == null) {
+                    if (drawer != null) {
+                        drawer.setPaginationState(sessionsHasMore, false);
+                    }
+                    return;
+                }
+                Set<String> existingIds = new HashSet<String>();
+                for (int i = 0; i < sessions.size(); i++) {
+                    if (sessions.get(i).id != null) {
+                        existingIds.add(sessions.get(i).id);
+                    }
+                }
+                int added = 0;
+                if (page.sessions != null) {
+                    for (int i = 0; i < page.sessions.size(); i++) {
+                        Models.SessionMeta s = page.sessions.get(i);
+                        if (s != null && s.id != null && !existingIds.contains(s.id)) {
+                            sessions.add(s);
+                            existingIds.add(s.id);
+                            knownServerSessionIds.add(s.id);
+                            added++;
+                        }
+                    }
+                }
+                long next = page.nextCursor;
+                boolean cursorAdvanced = next > 0L && next != requestedCursor;
+                sessionsNextCursor = next;
+                sessionsHasMore = page.hasMore && cursorAdvanced && added > 0;
+                store.saveCachedSessions(sessions);
+                if (drawer != null) {
+                    drawer.setData(sessions, projects, activeSessionId);
+                    drawer.setPaginationState(sessionsHasMore, false);
+                }
+            }
+
+            @Override
+            public void onError(int statusCode, String code, String message) {
+                sessionsLoadingMore = false;
+                if (drawer != null) {
+                    drawer.setPaginationState(sessionsHasMore, false);
+                }
+            }
+        });
+    }
+
+    private boolean isSessionRunning(String sessionId) {
+        if (sessionId == null || sessionId.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < sessions.size(); i++) {
+            Models.SessionMeta s = sessions.get(i);
+            if (s != null && sessionId.equals(s.id)) {
+                return "running".equalsIgnoreCase(s.runState);
             }
         }
-        if (changed && drawer != null) {
-            drawer.setData(sessions, projects, activeSessionId);
-        }
+        return false;
     }
 
     private void startFreshLocalSession() {
+        sessionLoadSeq++;
         activeSessionId = "s_" + UUID.randomUUID().toString();
         store.setActiveSessionId(activeSessionId);
         List<Models.ChatMessage> empty = new ArrayList<Models.ChatMessage>();
@@ -1288,6 +1470,7 @@ public class MainActivity extends Activity {
     }
 
     private void selectSessionById(String sessionId, boolean fetchRemote) {
+        final long seq = ++sessionLoadSeq;
         activeSessionId = sessionId;
         store.setActiveSessionId(sessionId);
         if (drawer != null) {
@@ -1296,40 +1479,192 @@ public class MainActivity extends Activity {
         if (chatScreen != null) {
             chatScreen.resetSessionUi();
         }
-        List<Models.ChatMessage> cached = store.getCachedMessages(sessionId);
-        if (cached == null) {
-            cached = new ArrayList<Models.ChatMessage>();
+
+        // P0-2: Always inspect in-memory live stream snapshot first before disk cache
+        boolean currentlyStreaming = stream.isStreaming(sessionId);
+        List<Models.ChatMessage> memSnapshot = stream.getSessionMessagesSnapshot(sessionId);
+        if (currentlyStreaming && memSnapshot != null && !memSnapshot.isEmpty()) {
+            stream.setActiveSession(sessionId, memSnapshot);
+            if (chatScreen != null) {
+                chatScreen.setMessages(memSnapshot, true);
+            }
+            updateTopBarForCurrentState();
+            updatePendingBadges();
+            // Do NOT let stale REST history overwrite an active live stream!
+            return;
         }
-        stream.setActiveSession(sessionId, cached);
+
+        List<Models.ChatMessage> initial;
+        if (memSnapshot != null && !memSnapshot.isEmpty()) {
+            initial = memSnapshot;
+        } else {
+            List<Models.ChatMessage> cached = store.getCachedMessages(sessionId);
+            initial = cached != null ? cached : new ArrayList<Models.ChatMessage>();
+        }
+        stream.setActiveSession(sessionId, initial);
         if (chatScreen != null) {
-            chatScreen.setMessages(cached, stream.isStreaming(sessionId));
+            chatScreen.setMessages(initial, stream.isStreaming(sessionId));
         }
         updateTopBarForCurrentState();
+        updatePendingBadges();
+
         if (fetchRemote || knownServerSessionIds.contains(sessionId)) {
-            loadSessionHistoryFromServer(sessionId);
+            loadSessionHistoryFromServer(sessionId, seq);
+        } else if (isSessionRunning(sessionId)) {
+            hydrateRunningSessionFromServer(sessionId, seq);
         }
     }
 
     private void loadSessionHistoryFromServer(final String sessionId) {
+        final long seq = ++sessionLoadSeq;
+        loadSessionHistoryFromServer(sessionId, seq);
+    }
+
+    private void loadSessionHistoryFromServer(final String sessionId, final long seq) {
+        if (stream.isStreaming(sessionId)) {
+            return;
+        }
         api.fetchSessionMessages(sessionId, new ClarvyApiClient.Callback<List<Models.ChatMessage>>() {
             @Override
             public void onSuccess(List<Models.ChatMessage> data) {
                 if (data == null) return;
-                store.saveCachedMessagesAsync(sessionId, data, true);
-                if (!activeSessionId.equals(sessionId)) {
+                // P1-6 & P0-2: Strict ABA sequence check and active-stream protection
+                if (seq != sessionLoadSeq || !activeSessionId.equals(sessionId)) {
                     return;
                 }
-                if (!stream.isStreaming(sessionId)) {
-                    stream.setActiveSession(sessionId, data);
-                    if (chatScreen != null) {
-                        chatScreen.setMessages(data, false);
+                if (stream.isStreaming(sessionId)) {
+                    return;
+                }
+                store.saveCachedMessagesAsync(sessionId, data, true);
+                stream.setActiveSession(sessionId, data);
+                if (chatScreen != null) {
+                    chatScreen.setMessages(data, false);
+                }
+                // P0-3: Auto-hydrate live units for in-flight running sessions
+                if (isSessionRunning(sessionId)) {
+                    hydrateRunningSessionFromServer(sessionId, seq);
+                }
+            }
+
+            @Override
+            public void onError(int statusCode, String code, String message) {
+                if (seq == sessionLoadSeq && activeSessionId.equals(sessionId)
+                        && isSessionRunning(sessionId) && !stream.isStreaming(sessionId)) {
+                    hydrateRunningSessionFromServer(sessionId, seq);
+                }
+            }
+        });
+    }
+
+    private void hydrateRunningSessionFromServer(final String sessionId, final long seq) {
+        api.fetchLiveUnitsDetail(sessionId, new ClarvyApiClient.Callback<Models.LiveUnitsResult>() {
+            @Override
+            public void onSuccess(Models.LiveUnitsResult live) {
+                if (live == null) {
+                    return;
+                }
+                if (seq != sessionLoadSeq || !activeSessionId.equals(sessionId)) {
+                    return;
+                }
+                if ((live.messages != null && !live.messages.isEmpty()) || live.openDispatch) {
+                    stream.hydrateLiveUnits(sessionId, live);
+                    List<Models.ChatMessage> hydrated = stream.getSessionMessagesSnapshot(sessionId);
+                    if (hydrated != null && !hydrated.isEmpty() && chatScreen != null) {
+                        chatScreen.setMessages(hydrated, stream.isStreaming(sessionId));
                     }
+                    updatePendingBadges();
                 }
             }
 
             @Override
             public void onError(int statusCode, String code, String message) {}
         });
+    }
+
+    private void openValidatedUrl(String rawUrl) {
+        if (rawUrl == null) {
+            return;
+        }
+        String url = rawUrl.trim();
+        if (url.isEmpty()) {
+            return;
+        }
+        if (url.startsWith("/")) {
+            openWorkbenchRoute(url);
+            return;
+        }
+        Uri uri;
+        try {
+            uri = Uri.parse(url);
+        } catch (Exception e) {
+            return;
+        }
+        String scheme = uri != null ? uri.getScheme() : null;
+        if ("http".equalsIgnoreCase(scheme)
+                || "https".equalsIgnoreCase(scheme)
+                || "mailto".equalsIgnoreCase(scheme)) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, uri));
+            } catch (Exception ignored) {
+                Toast.makeText(this, "无法打开此链接", Toast.LENGTH_SHORT).show();
+            }
+        } else {
+            Toast.makeText(this, "已拦截不安全的链接协议", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void handleRegenerateMessage(Models.ChatMessage assistantMsg) {
+        if (activeSessionId == null || activeSessionId.isEmpty() || stream.isStreaming(activeSessionId)) {
+            return;
+        }
+        if (chatScreen == null) {
+            return;
+        }
+        List<Models.ChatMessage> snap = chatScreen.getMessagesSnapshot();
+        if (snap.isEmpty()) {
+            return;
+        }
+        int targetIdx = snap.size() - 1;
+        if (assistantMsg != null) {
+            for (int i = snap.size() - 1; i >= 0; i--) {
+                Models.ChatMessage m = snap.get(i);
+                if ((assistantMsg.localKey != null && !assistantMsg.localKey.isEmpty() && assistantMsg.localKey.equals(m.localKey))
+                        || (assistantMsg.id != null && !assistantMsg.id.isEmpty() && assistantMsg.id.equals(m.id))) {
+                    targetIdx = i;
+                    break;
+                }
+            }
+        }
+        Models.ChatMessage prevUser = null;
+        for (int i = targetIdx; i >= 0; i--) {
+            Models.ChatMessage m = snap.get(i);
+            if ("user".equals(m.role)) {
+                prevUser = m;
+                break;
+            }
+        }
+        if (prevUser == null) {
+            return;
+        }
+        String text = prevUser.text == null ? "" : prevUser.text;
+        List<Models.MediaAttachment> media = prevUser.media != null
+                ? new ArrayList<Models.MediaAttachment>(prevUser.media)
+                : new ArrayList<Models.MediaAttachment>();
+        if (text.trim().isEmpty() && media.isEmpty()) {
+            return;
+        }
+        handleSendMessage(text, media);
+    }
+
+    private void handleRetryUserMessage(Models.ChatMessage failedUserMsg) {
+        if (failedUserMsg == null || activeSessionId == null || activeSessionId.isEmpty()) {
+            return;
+        }
+        if (stream.isStreaming(activeSessionId)) {
+            return;
+        }
+        stream.retryUserMessage(activeSessionId, failedUserMsg,
+                store.getSelectedModelId(), store.getSelectedEffort());
     }
 
     private void handleSendMessage(final String text, final List<Models.MediaAttachment> attachments) {
@@ -1414,9 +1749,103 @@ public class MainActivity extends Activity {
         }
     }
 
+    private boolean handleWebViewFileChooser(ValueCallback<Uri[]> callback,
+                                             WebChromeClient.FileChooserParams params) {
+        if (pendingWebFileCallback != null) {
+            try {
+                pendingWebFileCallback.onReceiveValue(null);
+            } catch (Exception ignored) {
+            }
+            pendingWebFileCallback = null;
+        }
+        if (callback == null) {
+            return false;
+        }
+        pendingWebFileCallback = callback;
+        Intent intent = null;
+        if (params != null && Build.VERSION.SDK_INT >= 21) {
+            try {
+                intent = params.createIntent();
+            } catch (Exception ignored) {
+                intent = null;
+            }
+        }
+        if (intent == null) {
+            intent = new Intent(Intent.ACTION_GET_CONTENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+        }
+        if (params != null && Build.VERSION.SDK_INT >= 21
+                && params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        }
+        try {
+            startActivityForResult(intent, REQ_WEBVIEW_FILE_CHOOSER);
+            return true;
+        } catch (Exception firstErr) {
+            try {
+                Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
+                fallback.addCategory(Intent.CATEGORY_OPENABLE);
+                fallback.setType("*/*");
+                if (params != null && Build.VERSION.SDK_INT >= 21
+                        && params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+                    fallback.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                }
+                startActivityForResult(Intent.createChooser(fallback, "选择文件"), REQ_WEBVIEW_FILE_CHOOSER);
+                return true;
+            } catch (Exception secondErr) {
+                cancelPendingWebFileChooser();
+                Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show();
+                return false;
+            }
+        }
+    }
+
+    private void cancelPendingWebFileChooser() {
+        if (pendingWebFileCallback != null) {
+            ValueCallback<Uri[]> cb = pendingWebFileCallback;
+            pendingWebFileCallback = null;
+            try {
+                cb.onReceiveValue(null);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_WEBVIEW_FILE_CHOOSER) {
+            ValueCallback<Uri[]> cb = pendingWebFileCallback;
+            pendingWebFileCallback = null;
+            if (cb != null) {
+                Uri[] results = null;
+                if (resultCode == RESULT_OK && data != null) {
+                    ClipData clip = data.getClipData();
+                    if (clip != null && clip.getItemCount() > 0) {
+                        List<Uri> uris = new ArrayList<Uri>(clip.getItemCount());
+                        for (int i = 0; i < clip.getItemCount(); i++) {
+                            Uri u = clip.getItemAt(i).getUri();
+                            if (u != null) {
+                                uris.add(u);
+                            }
+                        }
+                        if (!uris.isEmpty()) {
+                            results = uris.toArray(new Uri[uris.size()]);
+                        }
+                    } else if (data.getData() != null) {
+                        results = new Uri[] { data.getData() };
+                    } else if (Build.VERSION.SDK_INT >= 21) {
+                        results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+                    }
+                }
+                try {
+                    cb.onReceiveValue(results);
+                } catch (Exception ignored) {
+                }
+            }
+            return;
+        }
         if (requestCode == REQ_PICK_FILE && resultCode == RESULT_OK && data != null) {
             final Uri uri = data.getData();
             if (uri != null) {
@@ -1532,17 +1961,33 @@ public class MainActivity extends Activity {
     }
 
     private void handleLoggedOut() {
+        sessionLoadSeq++;
+        sessionSearchSeq++;
+        cancelPendingWebFileChooser();
         stream.disconnect();
         store.clearAuth();
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            cm.removeAllCookies(null);
+            cm.flush();
+        } catch (Exception ignored) {
+        }
+        if (authImageLoader != null) {
+            authImageLoader.clearCache();
+        }
         sessions.clear();
         projects.clear();
         knownServerSessionIds.clear();
+        sessionsNextCursor = 0L;
+        sessionsHasMore = false;
+        sessionsLoadingMore = false;
         activeSessionId = "";
         pendingApprovalCount = 0;
         showLoginView();
     }
 
     private void teardownWorkspaceViews() {
+        cancelPendingWebFileChooser();
         if (drawer != null) {
             drawer.destroy();
             drawer = null;
@@ -1599,6 +2044,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        unregisterNetworkCallbackSafe();
+        cancelPendingWebFileChooser();
         if (stream != null) {
             stream.disconnect();
         }

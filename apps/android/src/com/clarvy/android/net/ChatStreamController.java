@@ -16,6 +16,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.Executors;
@@ -49,6 +50,8 @@ public final class ChatStreamController {
     private static final long PING_INTERVAL_MS = 30000L;
     private static final long SILENCE_TIMEOUT_MS = 60000L;
     private static final long WATCHDOG_INTERVAL_MS = 10000L;
+    private static final long FOREGROUND_PROBE_TIMEOUT_MS = 5000L;
+    private static final long ACK_TIMEOUT_MS = 15000L;
     private static final long STREAM_THROTTLE_MS = 50L;
     private static final String ID_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz";
 
@@ -58,6 +61,7 @@ public final class ChatStreamController {
     private final Random random = new Random();
 
     private final Map<String, SessionStreamState> sessions = new HashMap<String, SessionStreamState>();
+    private final Map<String, ScheduledFuture<?>> pendingAckTimers = new HashMap<String, ScheduledFuture<?>>();
     private final Deque<String> pendingFrames = new ArrayDeque<String>();
 
     private volatile Listener listener;
@@ -71,11 +75,13 @@ public final class ChatStreamController {
     private int reconnectAttempt = 0;
     private int pingCounter = 0;
     private long pingSentAtMs = 0L;
+    private long lastPongAtMs = 0L;
     private int lastPingId = 0;
     private long lastInboundAtMs = 0L;
 
     private ScheduledFuture<?> pingTask;
     private ScheduledFuture<?> watchdogTask;
+    private ScheduledFuture<?> probeTimeoutTask;
     private ScheduledFuture<?> reconnectTask;
     private ScheduledFuture<?> pendingDeltaTask;
     private String dirtyDeltaSessionId = "";
@@ -123,6 +129,7 @@ public final class ChatStreamController {
             public void run() {
                 userDisconnected = true;
                 cancelTimers();
+                cancelAllAckTimers();
                 cancelReconnectTask();
                 cancelPendingDeltaFlush();
                 ClarvyWebSocket ws = activeSocket;
@@ -131,6 +138,186 @@ public final class ChatStreamController {
                     ws.close(1000, "client_disconnect");
                 }
                 updateConnectionState(ConnectionState.DISCONNECTED, "未连接");
+            }
+        });
+    }
+
+    public void onAppForeground() {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                if (userDisconnected) {
+                    return;
+                }
+                ClarvyWebSocket ws = activeSocket;
+                if (state != ConnectionState.READY || ws == null || !ws.isOpen()) {
+                    reconnectAttempt = 0;
+                    cancelReconnectTask();
+                    openSocketInternal(true);
+                    return;
+                }
+                probeConnectionAlive("foreground_probe");
+            }
+        });
+    }
+
+    public void onNetworkAvailable() {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                if (userDisconnected) {
+                    return;
+                }
+                ClarvyWebSocket ws = activeSocket;
+                if (state != ConnectionState.READY || ws == null || !ws.isOpen()) {
+                    reconnectAttempt = 0;
+                    cancelReconnectTask();
+                    openSocketInternal(true);
+                    return;
+                }
+                probeConnectionAlive("network_probe");
+            }
+        });
+    }
+
+    public List<Models.ChatMessage> getSessionMessagesSnapshot(String sessionId) {
+        if (sessionId == null || sessionId.length() == 0) {
+            return new ArrayList<Models.ChatMessage>();
+        }
+        SessionStreamState st;
+        synchronized (sessions) {
+            st = sessions.get(sessionId);
+        }
+        if (st == null) {
+            return new ArrayList<Models.ChatMessage>();
+        }
+        synchronized (st) {
+            List<Models.ChatMessage> snapshot = copyMessages(st.messages);
+            if (st.currentAssistant != null) {
+                String liveThinking = st.rawThinkingText.length() > 0 ? st.rawThinkingText.toString() : st.currentAssistant.thinkingText;
+                String liveText = st.rawAssistantText.length() > 0 ? st.rawAssistantText.toString() : st.currentAssistant.text;
+                String targetId = st.currentAssistant.id;
+                String targetLocalKey = st.currentAssistant.localKey;
+                for (int i = snapshot.size() - 1; i >= 0; i--) {
+                    Models.ChatMessage m = snapshot.get(i);
+                    if ((targetLocalKey.length() > 0 && targetLocalKey.equals(m.localKey))
+                            || (targetId.length() > 0 && targetId.equals(m.id))) {
+                        m.thinkingText = liveThinking;
+                        m.text = liveText;
+                        m.streaming = st.streaming;
+                        break;
+                    }
+                }
+            }
+            return snapshot;
+        }
+    }
+
+    public void hydrateLiveUnits(final String sessionId, final Models.LiveUnitsResult live) {
+        if (sessionId == null || sessionId.length() == 0 || live == null) {
+            return;
+        }
+        final List<Models.ChatMessage> liveMessagesCopy = copyMessages(live.messages);
+        final boolean openDispatch = live.openDispatch;
+        final long resumeFrameSeq = live.resumeFrameSeq;
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                SessionStreamState st = getOrCreateSessionState(sessionId);
+                synchronized (st) {
+                    if (resumeFrameSeq > 0L) {
+                        st.lastFrameSeq = resumeFrameSeq;
+                    }
+                    Models.ChatMessage hydratedAssistant = null;
+                    for (int i = 0; i < liveMessagesCopy.size(); i++) {
+                        Models.ChatMessage lm = liveMessagesCopy.get(i);
+                        if (lm == null) {
+                            continue;
+                        }
+                        if (lm.localKey.length() == 0) {
+                            lm.localKey = lm.id.length() > 0 ? lm.id : ("live_" + System.currentTimeMillis() + "_" + i);
+                        }
+                        Models.ChatMessage existing = null;
+                        if ("assistant".equals(lm.role) && st.currentAssistant != null) {
+                            existing = st.currentAssistant;
+                        } else if (lm.id.length() > 0) {
+                            for (int j = st.messages.size() - 1; j >= 0; j--) {
+                                Models.ChatMessage candidate = st.messages.get(j);
+                                if (lm.id.equals(candidate.id)
+                                        || (lm.localKey.length() > 0 && lm.localKey.equals(candidate.localKey))) {
+                                    existing = candidate;
+                                    break;
+                                }
+                            }
+                        }
+                        if (existing == null && "assistant".equals(lm.role) && !st.messages.isEmpty()) {
+                            Models.ChatMessage tail = st.messages.get(st.messages.size() - 1);
+                            if ("assistant".equals(tail.role)
+                                    && (tail.streaming || tail.id.startsWith("live_") || tail.id.startsWith("asst_"))) {
+                                existing = tail;
+                            }
+                        }
+
+                        if (existing != null) {
+                            if (lm.text.length() >= existing.text.length()) {
+                                existing.text = lm.text;
+                            }
+                            if (lm.thinkingText.length() >= existing.thinkingText.length()) {
+                                existing.thinkingText = lm.thinkingText;
+                            }
+                            if (!lm.tools.isEmpty()) {
+                                for (int t = 0; t < lm.tools.size(); t++) {
+                                    mergeToolItemInto(existing.tools, lm.tools.get(t));
+                                }
+                            }
+                            if (!lm.media.isEmpty()) {
+                                for (int m = 0; m < lm.media.size(); m++) {
+                                    appendMediaDedup(existing.media, lm.media.get(m));
+                                }
+                            }
+                            if (!lm.optionGroups.isEmpty()) {
+                                existing.optionGroups = copyOptionGroups(lm.optionGroups);
+                            }
+                            if (lm.nextSuggestion.length() > 0) {
+                                existing.nextSuggestion = lm.nextSuggestion;
+                            }
+                            existing.streaming = openDispatch;
+                            if ("assistant".equals(existing.role)) {
+                                hydratedAssistant = existing;
+                            }
+                        } else {
+                            lm.streaming = openDispatch && "assistant".equals(lm.role);
+                            st.messages.add(lm);
+                            if ("assistant".equals(lm.role)) {
+                                hydratedAssistant = lm;
+                            }
+                        }
+                    }
+
+                    if (openDispatch) {
+                        st.streaming = true;
+                        if (hydratedAssistant != null) {
+                            st.currentAssistant = hydratedAssistant;
+                            st.currentAssistant.streaming = true;
+                            st.rawAssistantText.setLength(0);
+                            st.rawAssistantText.append(hydratedAssistant.text != null ? hydratedAssistant.text : "");
+                            st.rawThinkingText.setLength(0);
+                            st.rawThinkingText.append(hydratedAssistant.thinkingText != null ? hydratedAssistant.thinkingText : "");
+                        }
+                    }
+                }
+
+                if (openDispatch || !liveMessagesCopy.isEmpty()) {
+                    cancelPendingDeltaFlush();
+                    notifyMessagesUpdated(sessionId, st);
+                }
+                if (openDispatch) {
+                    if (state == ConnectionState.READY && activeSocket != null && activeSocket.isOpen()) {
+                        sendHelloFrame();
+                    } else if (!userDisconnected && state == ConnectionState.DISCONNECTED) {
+                        openSocketInternal(false);
+                    }
+                }
             }
         });
     }
@@ -146,11 +333,19 @@ public final class ChatStreamController {
                     return;
                 }
                 SessionStreamState st = getOrCreateSessionState(sid);
-                if (!st.streaming && copiedInitial != null) {
-                    st.messages.clear();
-                    st.messages.addAll(copiedInitial);
-                } else if (st.messages.isEmpty() && copiedInitial != null) {
-                    st.messages.addAll(copiedInitial);
+                boolean shouldPushLiveSnapshot = false;
+                synchronized (st) {
+                    if (st.streaming) {
+                        // P0-2: Preserve live in-memory streaming state and push immediately to UI
+                        syncAssistantRawBuffers(st);
+                        shouldPushLiveSnapshot = true;
+                    } else if (copiedInitial != null) {
+                        st.messages.clear();
+                        st.messages.addAll(copiedInitial);
+                    }
+                }
+                if (shouldPushLiveSnapshot) {
+                    notifyMessagesUpdated(sid, st);
                 }
                 if (state == ConnectionState.READY && activeSocket != null && activeSocket.isOpen()) {
                     sendHelloFrame();
@@ -178,84 +373,152 @@ public final class ChatStreamController {
         executor.execute(new Runnable() {
             @Override
             public void run() {
-                if (safeSessionId.length() == 0) {
-                    return;
-                }
-                activeSessionId = safeSessionId;
-                SessionStreamState st = getOrCreateSessionState(safeSessionId);
-
-                Models.ChatMessage userMsg = new Models.ChatMessage();
-                userMsg.id = clientMessageId;
-                userMsg.clientMessageId = clientMessageId;
-                userMsg.role = "user";
-                userMsg.text = safeText;
-                userMsg.ts = System.currentTimeMillis();
-                userMsg.status = (state == ConnectionState.READY) ? "sending" : "queued";
-                userMsg.media = mediaCopy;
-                st.messages.add(userMsg);
-
-                st.streaming = true;
-                st.inFlightClientMessageId = clientMessageId;
-                st.currentAssistant = null;
-                st.rawAssistantText.setLength(0);
-                st.rawThinkingText.setLength(0);
-                st.thinkingStartAtMs = 0L;
-                st.partialToolJson.clear();
-
-                cancelPendingDeltaFlush();
-                notifyMessagesUpdated(safeSessionId, st);
-
-                try {
-                    JSONObject frame = new JSONObject();
-                    frame.put("type", "inbound.message");
-                    frame.put("idempotencyKey", "idem-" + clientMessageId);
-                    frame.put("clientMessageId", clientMessageId);
-                    frame.put("channel", "webchat");
-
-                    JSONObject peer = new JSONObject();
-                    peer.put("id", safeSessionId);
-                    peer.put("kind", "dm");
-                    frame.put("peer", peer);
-
-                    frame.put("agentId", "main");
-                    if (modelId != null && modelId.trim().length() > 0) {
-                        frame.put("model", modelId.trim());
-                    }
-                    if (effortLevel != null && effortLevel.trim().length() > 0) {
-                        frame.put("effortLevel", effortLevel.trim());
-                    }
-                    frame.put("clientDeviceClass", "mobile");
-
-                    JSONObject content = new JSONObject();
-                    content.put("text", safeText);
-                    if (!mediaCopy.isEmpty()) {
-                        JSONArray ma = new JSONArray();
-                        for (int i = 0; i < mediaCopy.size(); i++) {
-                            Models.MediaAttachment att = mediaCopy.get(i);
-                            JSONObject mo = new JSONObject();
-                            mo.put("kind", att.kind.length() > 0 ? att.kind : "file");
-                            mo.put("url", att.url);
-                            if (att.mimeType.length() > 0) {
-                                mo.put("mimeType", att.mimeType);
-                            }
-                            if (att.filename.length() > 0) {
-                                mo.put("filename", att.filename);
-                            }
-                            ma.put(mo);
-                        }
-                        content.put("media", ma);
-                    }
-                    frame.put("content", content);
-                    frame.put("ts", System.currentTimeMillis());
-
-                    sendOrQueueFrame(frame.toString());
-                } catch (Exception e) {
-                    notifyErrorNotice(safeSessionId, "发送失败", HumanCopy.friendlyError(0, "SEND_FAILED", e.getMessage()));
-                }
+                sendMessageOnExecutor(safeSessionId, clientMessageId, safeText, modelId, effortLevel, mediaCopy);
             }
         });
 
         return clientMessageId;
+    }
+
+    public void retryUserMessage(final String sessionId, final Models.ChatMessage failedMsg, final String modelId, final String effortLevel) {
+        if (sessionId == null || sessionId.length() == 0 || failedMsg == null) {
+            return;
+        }
+        final String safeSessionId = sessionId;
+        final String text = failedMsg.text != null ? failedMsg.text : "";
+        final List<Models.MediaAttachment> mediaCopy = copyMediaList(failedMsg.media);
+        final String oldId = failedMsg.id != null ? failedMsg.id : "";
+        final String oldClientId = failedMsg.clientMessageId != null ? failedMsg.clientMessageId : "";
+        final String oldLocalKey = failedMsg.localKey != null ? failedMsg.localKey : "";
+        final String newClientMessageId = generateClientMessageId();
+
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                SessionStreamState st = getOrCreateSessionState(safeSessionId);
+                if (oldClientId.length() > 0) {
+                    cancelAckTimer(oldClientId);
+                }
+                synchronized (st) {
+                    int matchIdx = -1;
+                    for (int i = st.messages.size() - 1; i >= 0; i--) {
+                        Models.ChatMessage m = st.messages.get(i);
+                        if (!"user".equals(m.role)) {
+                            continue;
+                        }
+                        if ((oldClientId.length() > 0 && oldClientId.equals(m.clientMessageId))
+                                || (oldLocalKey.length() > 0 && oldLocalKey.equals(m.localKey))
+                                || (oldId.length() > 0 && oldId.equals(m.id))) {
+                            matchIdx = i;
+                            break;
+                        }
+                    }
+                    if (matchIdx >= 0) {
+                        st.messages.remove(matchIdx);
+                        if (matchIdx < st.messages.size()) {
+                            Models.ChatMessage next = st.messages.get(matchIdx);
+                            boolean isCompanionErrorAssistant = "assistant".equals(next.role)
+                                    && (next.text == null || next.text.trim().length() == 0)
+                                    && (next.errorMessage.length() > 0 || next.errorCode.length() > 0)
+                                    && (oldClientId.length() == 0 || oldClientId.equals(next.clientMessageId));
+                            if (isCompanionErrorAssistant) {
+                                st.messages.remove(matchIdx);
+                            }
+                        }
+                    }
+                }
+                sendMessageOnExecutor(safeSessionId, newClientMessageId, text, modelId, effortLevel, mediaCopy);
+            }
+        });
+    }
+
+    private void sendMessageOnExecutor(
+            final String safeSessionId,
+            final String clientMessageId,
+            final String safeText,
+            final String modelId,
+            final String effortLevel,
+            final List<Models.MediaAttachment> mediaCopy) {
+        if (safeSessionId.length() == 0) {
+            return;
+        }
+        activeSessionId = safeSessionId;
+        SessionStreamState st = getOrCreateSessionState(safeSessionId);
+
+        synchronized (st) {
+            Models.ChatMessage userMsg = new Models.ChatMessage();
+            userMsg.id = clientMessageId;
+            userMsg.localKey = clientMessageId;
+            userMsg.clientMessageId = clientMessageId;
+            userMsg.role = "user";
+            userMsg.text = safeText;
+            userMsg.ts = System.currentTimeMillis();
+            userMsg.status = (state == ConnectionState.READY) ? "sending" : "queued";
+            userMsg.media = mediaCopy;
+            st.messages.add(userMsg);
+
+            st.streaming = true;
+            st.inFlightClientMessageId = clientMessageId;
+            st.currentAssistant = null;
+            st.rawAssistantText.setLength(0);
+            st.rawThinkingText.setLength(0);
+            st.thinkingStartAtMs = 0L;
+            st.partialToolJson.clear();
+        }
+
+        cancelPendingDeltaFlush();
+        notifyMessagesUpdated(safeSessionId, st);
+        scheduleAckTimeout(safeSessionId, clientMessageId);
+
+        try {
+            JSONObject frame = new JSONObject();
+            frame.put("type", "inbound.message");
+            frame.put("idempotencyKey", "idem-" + clientMessageId);
+            frame.put("clientMessageId", clientMessageId);
+            frame.put("channel", "webchat");
+
+            JSONObject peer = new JSONObject();
+            peer.put("id", safeSessionId);
+            peer.put("kind", "dm");
+            frame.put("peer", peer);
+
+            frame.put("agentId", "main");
+            if (modelId != null && modelId.trim().length() > 0) {
+                frame.put("model", modelId.trim());
+            }
+            if (effortLevel != null && effortLevel.trim().length() > 0) {
+                frame.put("effortLevel", effortLevel.trim());
+            }
+            frame.put("clientDeviceClass", "mobile");
+
+            JSONObject content = new JSONObject();
+            content.put("text", safeText);
+            if (!mediaCopy.isEmpty()) {
+                JSONArray ma = new JSONArray();
+                for (int i = 0; i < mediaCopy.size(); i++) {
+                    Models.MediaAttachment att = mediaCopy.get(i);
+                    JSONObject mo = new JSONObject();
+                    mo.put("kind", att.kind.length() > 0 ? att.kind : "file");
+                    mo.put("url", att.url);
+                    if (att.mimeType.length() > 0) {
+                        mo.put("mimeType", att.mimeType);
+                    }
+                    if (att.filename.length() > 0) {
+                        mo.put("filename", att.filename);
+                    }
+                    ma.put(mo);
+                }
+                content.put("media", ma);
+            }
+            frame.put("content", content);
+            frame.put("ts", System.currentTimeMillis());
+
+            sendOrQueueFrame(frame.toString());
+        } catch (Exception e) {
+            cancelAckTimer(clientMessageId);
+            markUserMessageError(safeSessionId, clientMessageId);
+            notifyErrorNotice(safeSessionId, "发送失败", HumanCopy.friendlyError(0, "SEND_FAILED", e.getMessage()));
+        }
     }
 
     public void stopGeneration(final String sessionId) {
@@ -297,19 +560,21 @@ public final class ChatStreamController {
                 String behavior = allow ? "allow" : "deny";
                 SessionStreamState st = getOrCreateSessionState(sessionId);
                 // Optimistically update local permission card state
-                for (int i = st.messages.size() - 1; i >= 0; i--) {
-                    Models.ChatMessage m = st.messages.get(i);
-                    if (m.permission != null && requestId.equals(m.permission.requestId)) {
-                        m.permission.settled = true;
-                        m.permission.behavior = behavior;
-                        if (answersCopy != null && !answersCopy.isEmpty()) {
-                            m.permission.selectedAnswers.clear();
-                            m.permission.selectedAnswers.putAll(answersCopy);
+                synchronized (st) {
+                    for (int i = st.messages.size() - 1; i >= 0; i--) {
+                        Models.ChatMessage m = st.messages.get(i);
+                        if (m.permission != null && requestId.equals(m.permission.requestId)) {
+                            m.permission.settled = true;
+                            m.permission.behavior = behavior;
+                            if (answersCopy != null && !answersCopy.isEmpty()) {
+                                m.permission.selectedAnswers.clear();
+                                m.permission.selectedAnswers.putAll(answersCopy);
+                            }
+                            break;
                         }
-                        break;
                     }
+                    syncAssistantRawBuffers(st);
                 }
-                syncAssistantRawBuffers(st);
                 cancelPendingDeltaFlush();
                 notifyMessagesUpdated(sessionId, st);
 
@@ -424,6 +689,7 @@ public final class ChatStreamController {
                             return;
                         }
                         lastInboundAtMs = System.currentTimeMillis();
+                        cancelProbeTimeoutTask();
                         handleInboundFrame(text);
                     }
                 });
@@ -618,15 +884,8 @@ public final class ChatStreamController {
             public void run() {
                 ClarvyWebSocket ws = activeSocket;
                 if (ws != null && ws.isOpen()) {
-                    try {
-                        pingCounter++;
-                        lastPingId = pingCounter;
-                        pingSentAtMs = System.currentTimeMillis();
-                        JSONObject ping = new JSONObject();
-                        ping.put("type", "ping");
-                        ping.put("id", lastPingId);
-                        ws.sendText(ping.toString());
-                    } catch (Exception ignored) {
+                    if (!sendPingFrameNow()) {
+                        forceReconnectNow("ping_write_failed");
                     }
                 }
             }
@@ -639,12 +898,80 @@ public final class ChatStreamController {
                 if (ws != null && ws.isOpen() && lastInboundAtMs > 0L) {
                     long silence = System.currentTimeMillis() - lastInboundAtMs;
                     if (silence > SILENCE_TIMEOUT_MS) {
-                        ws.cancel();
-                        handleSocketFailure(0, "timeout");
+                        forceReconnectNow("timeout");
                     }
                 }
             }
         }, WATCHDOG_INTERVAL_MS, WATCHDOG_INTERVAL_MS, TimeUnit.MILLISECONDS);
+    }
+
+    private boolean sendPingFrameNow() {
+        ClarvyWebSocket ws = activeSocket;
+        if (ws == null || !ws.isOpen()) {
+            return false;
+        }
+        try {
+            pingCounter++;
+            lastPingId = pingCounter;
+            pingSentAtMs = System.currentTimeMillis();
+            JSONObject ping = new JSONObject();
+            ping.put("type", "ping");
+            ping.put("id", lastPingId);
+            return ws.sendText(ping.toString());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void probeConnectionAlive(final String reasonTag) {
+        final ClarvyWebSocket probedWs = activeSocket;
+        if (probedWs == null || !probedWs.isOpen()) {
+            forceReconnectNow(reasonTag + "_closed");
+            return;
+        }
+        boolean sent = sendPingFrameNow();
+        if (!sent) {
+            forceReconnectNow(reasonTag + "_send_failed");
+            return;
+        }
+        final long probeSentAt = pingSentAtMs;
+        cancelProbeTimeoutTask();
+        probeTimeoutTask = executor.schedule(new Runnable() {
+            @Override
+            public void run() {
+                if (userDisconnected) {
+                    return;
+                }
+                if (activeSocket == probedWs
+                        && lastPongAtMs < probeSentAt
+                        && lastInboundAtMs < probeSentAt) {
+                    forceReconnectNow(reasonTag + "_timeout");
+                }
+            }
+        }, FOREGROUND_PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+    }
+
+    private void forceReconnectNow(String reason) {
+        cancelTimers();
+        cancelReconnectTask();
+        ClarvyWebSocket ws = activeSocket;
+        activeSocket = null;
+        if (ws != null) {
+            ws.cancel();
+        }
+        if (userDisconnected) {
+            updateConnectionState(ConnectionState.DISCONNECTED, "未连接");
+            return;
+        }
+        reconnectAttempt = 0;
+        openSocketInternal(true);
+    }
+
+    private void cancelProbeTimeoutTask() {
+        if (probeTimeoutTask != null) {
+            probeTimeoutTask.cancel(false);
+            probeTimeoutTask = null;
+        }
     }
 
     private void cancelTimers() {
@@ -655,6 +982,98 @@ public final class ChatStreamController {
         if (watchdogTask != null) {
             watchdogTask.cancel(false);
             watchdogTask = null;
+        }
+        cancelProbeTimeoutTask();
+    }
+
+    private void scheduleAckTimeout(final String sessionId, final String clientMessageId) {
+        if (clientMessageId == null || clientMessageId.length() == 0) {
+            return;
+        }
+        cancelAckTimer(clientMessageId);
+        ScheduledFuture<?> future = executor.schedule(new Runnable() {
+            @Override
+            public void run() {
+                pendingAckTimers.remove(clientMessageId);
+                SessionStreamState st = getOrCreateSessionState(sessionId);
+                boolean timedOut = false;
+                synchronized (st) {
+                    for (int i = st.messages.size() - 1; i >= 0; i--) {
+                        Models.ChatMessage m = st.messages.get(i);
+                        if (clientMessageId.equals(m.clientMessageId) && "user".equals(m.role)) {
+                            if ("sending".equals(m.status) || "queued".equals(m.status)) {
+                                m.status = "error";
+                                timedOut = true;
+                            }
+                            break;
+                        }
+                    }
+                    if (timedOut && clientMessageId.equals(st.inFlightClientMessageId) && st.currentAssistant == null) {
+                        st.streaming = false;
+                        st.inFlightClientMessageId = "";
+                    }
+                }
+                if (timedOut) {
+                    notifyMessagesUpdated(sessionId, st);
+                    notifyErrorNotice(sessionId, "发送超时", "消息发送超时，请点击重试");
+                }
+            }
+        }, ACK_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        pendingAckTimers.put(clientMessageId, future);
+    }
+
+    private void cancelAckTimer(String clientMessageId) {
+        if (clientMessageId == null || clientMessageId.length() == 0) {
+            return;
+        }
+        ScheduledFuture<?> f = pendingAckTimers.remove(clientMessageId);
+        if (f != null) {
+            f.cancel(false);
+        }
+    }
+
+    private void cancelAllAckTimers() {
+        for (ScheduledFuture<?> f : pendingAckTimers.values()) {
+            if (f != null) {
+                f.cancel(false);
+            }
+        }
+        pendingAckTimers.clear();
+    }
+
+    private void markUserMessageError(String sessionId, String clientMessageId) {
+        if (sessionId == null || sessionId.length() == 0) {
+            return;
+        }
+        SessionStreamState st = getOrCreateSessionState(sessionId);
+        boolean changed = false;
+        synchronized (st) {
+            for (int i = st.messages.size() - 1; i >= 0; i--) {
+                Models.ChatMessage m = st.messages.get(i);
+                if (!"user".equals(m.role)) {
+                    continue;
+                }
+                if (clientMessageId != null && clientMessageId.length() > 0) {
+                    if (clientMessageId.equals(m.clientMessageId)) {
+                        if (!"replied".equals(m.status)) {
+                            m.status = "error";
+                            changed = true;
+                        }
+                        break;
+                    }
+                } else if ("sending".equals(m.status) || "queued".equals(m.status) || "sent".equals(m.status)) {
+                    m.status = "error";
+                    changed = true;
+                    break;
+                }
+            }
+            if (clientMessageId != null && clientMessageId.equals(st.inFlightClientMessageId) && st.currentAssistant == null) {
+                st.streaming = false;
+                st.inFlightClientMessageId = "";
+            }
+        }
+        if (changed) {
+            notifyMessagesUpdated(sessionId, st);
         }
     }
 
@@ -752,9 +1171,11 @@ public final class ChatStreamController {
             String type = optStr(obj, "type");
 
             if ("pong".equals(type)) {
+                lastPongAtMs = System.currentTimeMillis();
+                cancelProbeTimeoutTask();
                 int id = obj.optInt("id", -1);
                 if (pingSentAtMs > 0L && (id == lastPingId || id < 0)) {
-                    lastPingRttMs = Math.max(1L, System.currentTimeMillis() - pingSentAtMs);
+                    lastPingRttMs = Math.max(1L, lastPongAtMs - pingSentAtMs);
                 }
                 return;
             }
@@ -816,9 +1237,11 @@ public final class ChatStreamController {
             if ("outbound.resume_failed".equals(type)) {
                 if (sessionId.length() > 0) {
                     SessionStreamState st = getOrCreateSessionState(sessionId);
-                    st.streaming = false;
-                    st.inFlightClientMessageId = "";
-                    syncAssistantRawBuffers(st);
+                    synchronized (st) {
+                        st.streaming = false;
+                        st.inFlightClientMessageId = "";
+                        syncAssistantRawBuffers(st);
+                    }
                     cancelPendingDeltaFlush();
                     notifyMessagesUpdated(sessionId, st);
                     notifyNeedFullHistoryReload(sessionId);
@@ -838,14 +1261,19 @@ public final class ChatStreamController {
         String cmId = optStr(obj, "clientMessageId");
         SessionStreamState st = getOrCreateSessionState(sessionId);
         if (cmId.length() > 0) {
-            for (int i = st.messages.size() - 1; i >= 0; i--) {
-                Models.ChatMessage m = st.messages.get(i);
-                if (cmId.equals(m.clientMessageId)) {
-                    m.status = "sent";
-                    break;
+            cancelAckTimer(cmId);
+            synchronized (st) {
+                for (int i = st.messages.size() - 1; i >= 0; i--) {
+                    Models.ChatMessage m = st.messages.get(i);
+                    if (cmId.equals(m.clientMessageId)) {
+                        if (!"replied".equals(m.status)) {
+                            m.status = "sent";
+                        }
+                        break;
+                    }
                 }
+                syncAssistantRawBuffers(st);
             }
-            syncAssistantRawBuffers(st);
             cancelPendingDeltaFlush();
             notifyMessagesUpdated(sessionId, st);
         }
@@ -859,6 +1287,17 @@ public final class ChatStreamController {
 
         long frameSeq = obj.optLong("frameSeq", 0L);
         boolean isFinal = obj.optBoolean("isFinal", false);
+        String clientMessageId = optStr(obj, "clientMessageId");
+
+        // P2-2: Reset frameSeq deduplication when a new turn clientMessageId arrives
+        if (clientMessageId.length() > 0) {
+            cancelAckTimer(clientMessageId);
+            if (st.lastTurnClientMessageId.length() > 0
+                    && !clientMessageId.equals(st.lastTurnClientMessageId)) {
+                st.lastFrameSeq = 0L;
+            }
+            st.lastTurnClientMessageId = clientMessageId;
+        }
 
         if (frameSeq > 0L) {
             if (frameSeq <= st.lastFrameSeq) {
@@ -877,12 +1316,14 @@ public final class ChatStreamController {
         // Reconcile shortcut: turn completed while disconnected -> reload full history, do not create empty bubble
         if (isFinal && "turn_completed".equals(reconcile) && (blocks == null || blocks.length() == 0)) {
             cancelPendingDeltaFlush();
-            st.streaming = false;
-            st.inFlightClientMessageId = "";
-            st.currentAssistant = null;
-            st.rawAssistantText.setLength(0);
-            st.rawThinkingText.setLength(0);
-            st.thinkingStartAtMs = 0L;
+            synchronized (st) {
+                st.streaming = false;
+                st.inFlightClientMessageId = "";
+                st.currentAssistant = null;
+                st.rawAssistantText.setLength(0);
+                st.rawThinkingText.setLength(0);
+                st.thinkingStartAtMs = 0L;
+            }
             notifyTurnStatusChanged(sessionId, "", "");
             notifyMessagesUpdated(sessionId, st);
             notifyNeedFullHistoryReload(sessionId);
@@ -890,70 +1331,111 @@ public final class ChatStreamController {
         }
 
         long frameTs = obj.optLong("ts", System.currentTimeMillis());
-        String clientMessageId = optStr(obj, "clientMessageId");
 
         boolean structuralChange = false;
         boolean hasTextOrThinkingDelta = false;
         boolean hasToolTailDelta = false;
 
-        if (blocks != null && blocks.length() > 0) {
-            boolean createdNewAssistant = (st.currentAssistant == null);
-            Models.ChatMessage assistant = ensureCurrentAssistant(st, frameTs, clientMessageId);
-            assistant.streaming = !isFinal;
-            st.streaming = !isFinal;
-            if (createdNewAssistant) {
-                structuralChange = true;
+        JSONArray topMedia = obj.optJSONArray("_media");
+        if (topMedia == null) {
+            topMedia = obj.optJSONArray("media");
+        }
+
+        boolean hasBlocks = blocks != null && blocks.length() > 0;
+        boolean hasTopMedia = topMedia != null && topMedia.length() > 0;
+
+        synchronized (st) {
+            if (clientMessageId.length() > 0) {
+                for (int i = st.messages.size() - 1; i >= 0; i--) {
+                    Models.ChatMessage um = st.messages.get(i);
+                    if (clientMessageId.equals(um.clientMessageId) && "user".equals(um.role)) {
+                        if ("sending".equals(um.status) || "queued".equals(um.status)) {
+                            um.status = "sent";
+                        }
+                        break;
+                    }
+                }
             }
 
-            for (int i = 0; i < blocks.length(); i++) {
-                JSONObject b = blocks.optJSONObject(i);
-                if (b == null) {
-                    continue;
-                }
-                String kind = optStr(b, "kind");
-                String msgId = optStr(b, "messageId");
-                if (msgId.length() > 0 && assistant.id.startsWith("asst_")) {
-                    assistant.id = msgId;
+            if (hasBlocks || hasTopMedia) {
+                boolean createdNewAssistant = (st.currentAssistant == null);
+                Models.ChatMessage assistant = ensureCurrentAssistant(st, frameTs, clientMessageId);
+                assistant.streaming = !isFinal;
+                st.streaming = !isFinal;
+                if (createdNewAssistant) {
                     structuralChange = true;
                 }
 
-                if ("thinking".equals(kind)) {
-                    String delta = optStr(b, "text");
-                    if (delta.length() > 0) {
-                        if (st.thinkingStartAtMs == 0L) {
-                            st.thinkingStartAtMs = System.currentTimeMillis();
-                        }
-                        st.rawThinkingText.append(delta);
-                        assistant.thinkingDurationMs = Math.max(100L, System.currentTimeMillis() - st.thinkingStartAtMs);
-                        if (st.rawAssistantText.length() == 0) {
-                            assistant.thinkingExpanded = true;
-                        }
-                        hasTextOrThinkingDelta = true;
+                if (hasTopMedia) {
+                    if (parseMediaArrayInto(topMedia, assistant.media)) {
+                        structuralChange = true;
                     }
-                } else if ("text".equals(kind)) {
-                    String delta = optStr(b, "text");
-                    if (delta.length() > 0) {
-                        if (assistant.thinkingExpanded && st.thinkingStartAtMs > 0L) {
-                            assistant.thinkingExpanded = false;
+                }
+
+                if (hasBlocks) {
+                    for (int i = 0; i < blocks.length(); i++) {
+                        JSONObject b = blocks.optJSONObject(i);
+                        if (b == null) {
+                            continue;
                         }
-                        st.rawAssistantText.append(delta);
-                        hasTextOrThinkingDelta = true;
+                        String kind = optStr(b, "kind");
+                        String msgId = optStr(b, "messageId");
+                        if (msgId.length() > 0 && assistant.id.startsWith("asst_")) {
+                            // P2-2: Keep assistant.localKey immutable when server messageId arrives
+                            if (assistant.localKey.length() == 0) {
+                                assistant.localKey = assistant.id;
+                            }
+                            assistant.id = msgId;
+                            structuralChange = true;
+                        }
+
+                        if ("thinking".equals(kind)) {
+                            String delta = optStr(b, "text");
+                            if (delta.length() > 0) {
+                                if (st.thinkingStartAtMs == 0L) {
+                                    st.thinkingStartAtMs = System.currentTimeMillis();
+                                }
+                                st.rawThinkingText.append(delta);
+                                assistant.thinkingDurationMs = Math.max(100L, System.currentTimeMillis() - st.thinkingStartAtMs);
+                                if (st.rawAssistantText.length() == 0) {
+                                    assistant.thinkingExpanded = true;
+                                }
+                                hasTextOrThinkingDelta = true;
+                            }
+                        } else if ("text".equals(kind)) {
+                            String delta = optStr(b, "text");
+                            if (delta.length() > 0) {
+                                if (assistant.thinkingExpanded && st.thinkingStartAtMs > 0L) {
+                                    assistant.thinkingExpanded = false;
+                                }
+                                st.rawAssistantText.append(delta);
+                                hasTextOrThinkingDelta = true;
+                            }
+                        } else if ("tool_use".equals(kind)) {
+                            handleToolUseBlock(st, assistant, b);
+                            structuralChange = true;
+                        } else if ("tool_result".equals(kind)) {
+                            handleToolResultBlock(assistant, b);
+                            structuralChange = true;
+                        } else if ("tool_output_tail".equals(kind)) {
+                            handleToolOutputTailBlock(assistant, b);
+                            hasToolTailDelta = true;
+                        } else if ("plan".equals(kind)) {
+                            handlePlanBlock(assistant, b);
+                            structuralChange = true;
+                        } else if ("delegate_progress".equals(kind)) {
+                            handleDelegateProgressBlock(assistant, b);
+                            structuralChange = true;
+                        } else if ("media".equals(kind)
+                                || "image".equals(kind)
+                                || "file".equals(kind)
+                                || "audio".equals(kind)
+                                || "video".equals(kind)) {
+                            if (handleMediaBlock(assistant, b, kind)) {
+                                structuralChange = true;
+                            }
+                        }
                     }
-                } else if ("tool_use".equals(kind)) {
-                    handleToolUseBlock(st, assistant, b);
-                    structuralChange = true;
-                } else if ("tool_result".equals(kind)) {
-                    handleToolResultBlock(assistant, b);
-                    structuralChange = true;
-                } else if ("tool_output_tail".equals(kind)) {
-                    handleToolOutputTailBlock(assistant, b);
-                    hasToolTailDelta = true;
-                } else if ("plan".equals(kind)) {
-                    handlePlanBlock(assistant, b);
-                    structuralChange = true;
-                } else if ("delegate_progress".equals(kind)) {
-                    handleDelegateProgressBlock(assistant, b);
-                    structuralChange = true;
                 }
             }
         }
@@ -961,7 +1443,9 @@ public final class ChatStreamController {
         if (isFinal) {
             finalizeTurn(sessionId, st, clientMessageId);
         } else if (structuralChange) {
-            syncAssistantRawBuffers(st);
+            synchronized (st) {
+                syncAssistantRawBuffers(st);
+            }
             cancelPendingDeltaFlush();
             notifyMessagesUpdated(sessionId, st);
         } else if (hasToolTailDelta) {
@@ -969,6 +1453,149 @@ public final class ChatStreamController {
         } else if (hasTextOrThinkingDelta) {
             scheduleDeltaFlush(sessionId, false);
         }
+    }
+
+    private boolean handleMediaBlock(Models.ChatMessage assistant, JSONObject b, String blockKind) {
+        if (assistant == null || b == null) {
+            return false;
+        }
+        boolean added = false;
+        JSONArray nested = b.optJSONArray("media");
+        if (nested == null) {
+            nested = b.optJSONArray("items");
+        }
+        if (nested != null) {
+            if (parseMediaArrayInto(nested, assistant.media)) {
+                added = true;
+            }
+        }
+        Models.MediaAttachment single = parseSingleMediaObject(b, blockKind);
+        if (single != null && appendMediaDedup(assistant.media, single)) {
+            added = true;
+        }
+        return added;
+    }
+
+    private static boolean parseMediaArrayInto(JSONArray arr, List<Models.MediaAttachment> dst) {
+        if (arr == null || dst == null) {
+            return false;
+        }
+        boolean added = false;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject mo = arr.optJSONObject(i);
+            Models.MediaAttachment att = parseSingleMediaObject(mo, "");
+            if (att != null && appendMediaDedup(dst, att)) {
+                added = true;
+            }
+        }
+        return added;
+    }
+
+    private static Models.MediaAttachment parseSingleMediaObject(JSONObject mo, String fallbackKind) {
+        if (mo == null || mo.optBoolean("hidden", false)) {
+            return null;
+        }
+        String url = optStr(mo, "url");
+        if (url.length() == 0) {
+            url = optStr(mo, "src");
+        }
+        if (url.length() == 0) {
+            url = optStr(mo, "path");
+        }
+        String filename = optStr(mo, "filename");
+        if (filename.length() == 0) {
+            filename = optStr(mo, "name");
+        }
+        if (url.length() == 0 && filename.length() == 0) {
+            return null;
+        }
+        Models.MediaAttachment att = new Models.MediaAttachment();
+        att.url = url;
+        att.mimeType = optStr(mo, "mimeType");
+        if (att.mimeType.length() == 0) {
+            att.mimeType = optStr(mo, "mime_type");
+        }
+        att.filename = filename;
+        att.size = mo.optLong("size", 0L);
+
+        String kind = optStr(mo, "mediaKind");
+        if (kind.length() == 0) {
+            String rawKind = optStr(mo, "kind");
+            if (rawKind.length() > 0 && !"media".equalsIgnoreCase(rawKind)) {
+                kind = rawKind;
+            }
+        }
+        if (kind.length() == 0 && fallbackKind != null && !"media".equalsIgnoreCase(fallbackKind)) {
+            kind = fallbackKind;
+        }
+        if (kind.length() == 0) {
+            String lowerMime = att.mimeType.toLowerCase(Locale.US);
+            String lowerUrl = att.url.toLowerCase(Locale.US);
+            if (lowerMime.startsWith("image/")
+                    || lowerUrl.endsWith(".png")
+                    || lowerUrl.endsWith(".jpg")
+                    || lowerUrl.endsWith(".jpeg")
+                    || lowerUrl.endsWith(".webp")
+                    || lowerUrl.endsWith(".gif")) {
+                kind = "image";
+            } else {
+                kind = "file";
+            }
+        }
+        att.kind = kind;
+        return att;
+    }
+
+    private static boolean appendMediaDedup(List<Models.MediaAttachment> dst, Models.MediaAttachment att) {
+        if (dst == null || att == null) {
+            return false;
+        }
+        if (att.url.length() > 0) {
+            for (int i = 0; i < dst.size(); i++) {
+                if (att.url.equals(dst.get(i).url)) {
+                    return false;
+                }
+            }
+        }
+        dst.add(att);
+        return true;
+    }
+
+    private static void mergeToolItemInto(List<Models.ToolItem> list, Models.ToolItem incoming) {
+        if (list == null || incoming == null) {
+            return;
+        }
+        if (incoming.blockId.length() > 0) {
+            for (int i = 0; i < list.size(); i++) {
+                Models.ToolItem existing = list.get(i);
+                if (incoming.blockId.equals(existing.blockId)) {
+                    if (incoming.toolName.length() > 0) {
+                        existing.toolName = incoming.toolName;
+                    }
+                    if (incoming.summary.length() > 0) {
+                        existing.summary = incoming.summary;
+                    }
+                    if (incoming.inputPreview.length() > 0) {
+                        existing.inputPreview = incoming.inputPreview;
+                    }
+                    if (incoming.output.length() > 0) {
+                        existing.output = incoming.output;
+                    }
+                    if (incoming.preview.length() > 0) {
+                        existing.preview = incoming.preview;
+                    }
+                    if (incoming.isError) {
+                        existing.isError = true;
+                    }
+                    if (incoming.durationMs > 0L) {
+                        existing.durationMs = incoming.durationMs;
+                    }
+                    existing.running = incoming.running;
+                    return;
+                }
+            }
+        }
+        list.add(incoming);
     }
 
     private void handleToolUseBlock(SessionStreamState st, Models.ChatMessage assistant, JSONObject b) {
@@ -1167,22 +1794,29 @@ public final class ChatStreamController {
             return;
         }
         SessionStreamState st = getOrCreateSessionState(sessionId);
-        boolean exists = false;
-        for (int i = st.messages.size() - 1; i >= 0; i--) {
-            Models.ChatMessage m = st.messages.get(i);
-            if (m.permission != null && req.requestId.equals(m.permission.requestId)) {
-                exists = true;
-                break;
+        boolean added = false;
+        synchronized (st) {
+            boolean exists = false;
+            for (int i = st.messages.size() - 1; i >= 0; i--) {
+                Models.ChatMessage m = st.messages.get(i);
+                if (m.permission != null && req.requestId.equals(m.permission.requestId)) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                Models.ChatMessage permMsg = new Models.ChatMessage();
+                permMsg.id = "perm_" + req.requestId;
+                permMsg.localKey = permMsg.id;
+                permMsg.role = "permission";
+                permMsg.ts = System.currentTimeMillis();
+                permMsg.permission = req;
+                st.messages.add(permMsg);
+                syncAssistantRawBuffers(st);
+                added = true;
             }
         }
-        if (!exists) {
-            Models.ChatMessage permMsg = new Models.ChatMessage();
-            permMsg.id = "perm_" + req.requestId;
-            permMsg.role = "permission";
-            permMsg.ts = System.currentTimeMillis();
-            permMsg.permission = req;
-            st.messages.add(permMsg);
-            syncAssistantRawBuffers(st);
+        if (added) {
             cancelPendingDeltaFlush();
             notifyMessagesUpdated(sessionId, st);
         }
@@ -1198,24 +1832,26 @@ public final class ChatStreamController {
         }
         if (sessionId.length() > 0) {
             SessionStreamState st = getOrCreateSessionState(sessionId);
-            for (int i = st.messages.size() - 1; i >= 0; i--) {
-                Models.ChatMessage m = st.messages.get(i);
-                if (m.permission != null && requestId.equals(m.permission.requestId)) {
-                    m.permission.settled = true;
-                    m.permission.behavior = behavior;
-                    m.permission.settledReason = reason;
-                    JSONObject ansObj = obj.optJSONObject("answers");
-                    if (ansObj != null) {
-                        Iterator<String> keys = ansObj.keys();
-                        while (keys.hasNext()) {
-                            String k = keys.next();
-                            m.permission.selectedAnswers.put(k, optStr(ansObj, k));
+            synchronized (st) {
+                for (int i = st.messages.size() - 1; i >= 0; i--) {
+                    Models.ChatMessage m = st.messages.get(i);
+                    if (m.permission != null && requestId.equals(m.permission.requestId)) {
+                        m.permission.settled = true;
+                        m.permission.behavior = behavior;
+                        m.permission.settledReason = reason;
+                        JSONObject ansObj = obj.optJSONObject("answers");
+                        if (ansObj != null) {
+                            Iterator<String> keys = ansObj.keys();
+                            while (keys.hasNext()) {
+                                String k = keys.next();
+                                m.permission.selectedAnswers.put(k, optStr(ansObj, k));
+                            }
                         }
+                        break;
                     }
-                    break;
                 }
+                syncAssistantRawBuffers(st);
             }
-            syncAssistantRawBuffers(st);
             cancelPendingDeltaFlush();
             notifyMessagesUpdated(sessionId, st);
         }
@@ -1250,16 +1886,42 @@ public final class ChatStreamController {
         if (sessionId.length() > 0) {
             SessionStreamState st = getOrCreateSessionState(sessionId);
             String cmId = optStr(obj, "clientMessageId");
-            Models.ChatMessage assistant = ensureCurrentAssistant(st, System.currentTimeMillis(), cmId);
-            assistant.errorCode = code;
-            assistant.errorTitle = title;
-            assistant.errorMessage = friendlyMsg;
+            String targetCmId = cmId.length() > 0 ? cmId : st.inFlightClientMessageId;
+            if (targetCmId.length() > 0) {
+                cancelAckTimer(targetCmId);
+            }
+            synchronized (st) {
+                // P1-5: Mark unfinished user message as error so user can retry
+                for (int i = st.messages.size() - 1; i >= 0; i--) {
+                    Models.ChatMessage um = st.messages.get(i);
+                    if (!"user".equals(um.role)) {
+                        continue;
+                    }
+                    if (targetCmId.length() > 0) {
+                        if (targetCmId.equals(um.clientMessageId)) {
+                            if (!"replied".equals(um.status)) {
+                                um.status = "error";
+                            }
+                            break;
+                        }
+                    } else if ("sending".equals(um.status) || "queued".equals(um.status) || "sent".equals(um.status)) {
+                        um.status = "error";
+                        break;
+                    }
+                }
+                Models.ChatMessage assistant = ensureCurrentAssistant(st, System.currentTimeMillis(), targetCmId);
+                assistant.errorCode = code;
+                assistant.errorTitle = title;
+                assistant.errorMessage = friendlyMsg;
+            }
             if (legacyFrame) {
                 // Legacy bridge error may not be followed by outbound.message isFinal:true
-                finalizeTurn(sessionId, st, cmId);
+                finalizeTurn(sessionId, st, targetCmId);
             } else {
                 // Standard outbound.error has isFinal:false and will be followed by outbound.message isFinal:true
-                syncAssistantRawBuffers(st);
+                synchronized (st) {
+                    syncAssistantRawBuffers(st);
+                }
                 cancelPendingDeltaFlush();
                 notifyMessagesUpdated(sessionId, st);
             }
@@ -1269,43 +1931,59 @@ public final class ChatStreamController {
 
     private void finalizeTurn(String sessionId, SessionStreamState st, String clientMessageId) {
         cancelPendingDeltaFlush();
-        st.streaming = false;
-        String targetCmId = clientMessageId.length() > 0 ? clientMessageId : st.inFlightClientMessageId;
-        st.inFlightClientMessageId = "";
-        st.thinkingStartAtMs = 0L;
-        st.partialToolJson.clear();
+        String targetCmId;
+        List<Models.ChatMessage> cacheSnapshot;
+        synchronized (st) {
+            st.streaming = false;
+            targetCmId = (clientMessageId != null && clientMessageId.length() > 0) ? clientMessageId : st.inFlightClientMessageId;
+            st.inFlightClientMessageId = "";
+            st.thinkingStartAtMs = 0L;
+            st.partialToolJson.clear();
 
-        if (st.currentAssistant != null) {
-            if (st.rawThinkingText.length() > 0) {
-                st.currentAssistant.thinkingText = st.rawThinkingText.toString();
+            boolean hadError = false;
+            if (st.currentAssistant != null) {
+                if (st.rawThinkingText.length() > 0) {
+                    st.currentAssistant.thinkingText = st.rawThinkingText.toString();
+                }
+                if (st.rawAssistantText.length() > 0) {
+                    MarkdownParser.ParsedAssistant parsed = MarkdownParser.parse(st.rawAssistantText.toString());
+                    st.currentAssistant.text = parsed.cleanedMarkdown;
+                    st.currentAssistant.optionGroups = parsed.optionGroups;
+                    st.currentAssistant.nextSuggestion = parsed.nextSuggestion;
+                }
+                hadError = (st.currentAssistant.errorCode != null && st.currentAssistant.errorCode.length() > 0)
+                        || (st.currentAssistant.errorMessage != null && st.currentAssistant.errorMessage.length() > 0);
+                st.currentAssistant.streaming = false;
+                st.currentAssistant.thinkingExpanded = false;
+                for (int i = 0; i < st.currentAssistant.tools.size(); i++) {
+                    st.currentAssistant.tools.get(i).running = false;
+                }
+                st.currentAssistant = null;
             }
-            if (st.rawAssistantText.length() > 0) {
-                MarkdownParser.ParsedAssistant parsed = MarkdownParser.parse(st.rawAssistantText.toString());
-                st.currentAssistant.text = parsed.cleanedMarkdown;
-                st.currentAssistant.optionGroups = parsed.optionGroups;
-                st.currentAssistant.nextSuggestion = parsed.nextSuggestion;
-            }
-            st.currentAssistant.streaming = false;
-            st.currentAssistant.thinkingExpanded = false;
-            for (int i = 0; i < st.currentAssistant.tools.size(); i++) {
-                st.currentAssistant.tools.get(i).running = false;
-            }
-            st.currentAssistant = null;
-        }
-        st.rawAssistantText.setLength(0);
-        st.rawThinkingText.setLength(0);
+            st.rawAssistantText.setLength(0);
+            st.rawThinkingText.setLength(0);
 
-        if (targetCmId.length() > 0) {
-            for (int i = st.messages.size() - 1; i >= 0; i--) {
-                Models.ChatMessage m = st.messages.get(i);
-                if (targetCmId.equals(m.clientMessageId) && "user".equals(m.role)) {
-                    m.status = "replied";
-                    break;
+            if (targetCmId.length() > 0) {
+                for (int i = st.messages.size() - 1; i >= 0; i--) {
+                    Models.ChatMessage m = st.messages.get(i);
+                    if (targetCmId.equals(m.clientMessageId) && "user".equals(m.role)) {
+                        if (hadError || "error".equals(m.status)) {
+                            m.status = "error";
+                        } else {
+                            m.status = "replied";
+                        }
+                        break;
+                    }
                 }
             }
+            cacheSnapshot = copyMessages(st.messages);
         }
 
-        apiClient.getStore().saveCachedMessagesAsync(sessionId, st.messages, true);
+        if (targetCmId.length() > 0) {
+            cancelAckTimer(targetCmId);
+        }
+
+        apiClient.getStore().saveCachedMessagesAsync(sessionId, cacheSnapshot, true);
         notifyTurnStatusChanged(sessionId, "", "");
         notifyMessagesUpdated(sessionId, st);
     }
@@ -1315,7 +1993,9 @@ public final class ChatStreamController {
             return st.currentAssistant;
         }
         Models.ChatMessage msg = new Models.ChatMessage();
-        msg.id = "asst_" + System.currentTimeMillis();
+        String localId = "asst_" + System.currentTimeMillis() + "_" + random.nextInt(1000);
+        msg.id = localId;
+        msg.localKey = localId;
         msg.clientMessageId = clientMessageId != null ? clientMessageId : "";
         msg.role = "assistant";
         msg.ts = ts > 0L ? ts : System.currentTimeMillis();
@@ -1383,14 +2063,22 @@ public final class ChatStreamController {
             return;
         }
         SessionStreamState st = getOrCreateSessionState(sid);
-        if (st.currentAssistant == null) {
-            return;
+        String msgId;
+        String thinking;
+        String text;
+        synchronized (st) {
+            if (st.currentAssistant == null) {
+                return;
+            }
+            syncAssistantRawBuffers(st);
+            msgId = st.currentAssistant.id;
+            thinking = st.currentAssistant.thinkingText;
+            text = st.currentAssistant.text;
         }
-        syncAssistantRawBuffers(st);
         if (fullUpdate) {
             notifyMessagesUpdated(sid, st);
         } else {
-            notifyStreamingTextDelta(sid, st.currentAssistant.id, st.currentAssistant.thinkingText, st.currentAssistant.text);
+            notifyStreamingTextDelta(sid, msgId, thinking, text);
         }
     }
 
@@ -1498,8 +2186,12 @@ public final class ChatStreamController {
         if (l == null) {
             return;
         }
-        final List<Models.ChatMessage> snapshot = copyMessages(st.messages);
-        final boolean streamingNow = st.streaming;
+        final List<Models.ChatMessage> snapshot;
+        final boolean streamingNow;
+        synchronized (st) {
+            snapshot = copyMessages(st.messages);
+            streamingNow = st.streaming;
+        }
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
@@ -1599,6 +2291,7 @@ public final class ChatStreamController {
             }
             Models.ChatMessage c = new Models.ChatMessage();
             c.id = s.id;
+            c.localKey = (s.localKey != null && s.localKey.length() > 0) ? s.localKey : s.id;
             c.clientMessageId = s.clientMessageId;
             c.role = s.role;
             c.text = s.text;
@@ -1741,6 +2434,7 @@ public final class ChatStreamController {
         final Map<String, StringBuilder> partialToolJson = new HashMap<String, StringBuilder>();
         boolean streaming = false;
         String inFlightClientMessageId = "";
+        String lastTurnClientMessageId = "";
         long lastFrameSeq = 0L;
         long thinkingStartAtMs = 0L;
         Models.ChatMessage currentAssistant = null;

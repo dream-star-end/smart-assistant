@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
+import { asset } from '@kit.AssetStoreKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
@@ -34,6 +35,78 @@ const KEY_CACHED_SESSIONS: string = 'cached_sessions_json';
 const KEY_CACHED_MSG_INDEX: string = 'cached_msg_index_json';
 const PREFIX_CACHED_MSG: string = 'cached_msg_';
 const MESSAGE_SAVE_DEBOUNCE_MS: number = 500;
+const ASSET_ALIAS_ACCESS: string = 'clarvy_access_token_v1';
+const ASSET_ALIAS_REFRESH: string = 'clarvy_refresh_token_v1';
+const ASSET_MAX_SECRET_BYTES: number = 1024;
+
+function stringToUtf8Bytes(input: string): Uint8Array {
+  const bytes: number[] = [];
+  for (let i: number = 0; i < input.length; i++) {
+    let code: number = input.charCodeAt(i);
+    if (code < 0x80) {
+      bytes.push(code);
+    } else if (code < 0x800) {
+      bytes.push(0xC0 | (code >> 6));
+      bytes.push(0x80 | (code & 0x3F));
+    } else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < input.length) {
+      const next: number = input.charCodeAt(i + 1);
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        const cp: number = ((code - 0xD800) << 10) + (next - 0xDC00) + 0x10000;
+        bytes.push(0xF0 | (cp >> 18));
+        bytes.push(0x80 | ((cp >> 12) & 0x3F));
+        bytes.push(0x80 | ((cp >> 6) & 0x3F));
+        bytes.push(0x80 | (cp & 0x3F));
+        i += 1;
+      } else {
+        bytes.push(0xEF, 0xBF, 0xBD);
+      }
+    } else {
+      bytes.push(0xE0 | (code >> 12));
+      bytes.push(0x80 | ((code >> 6) & 0x3F));
+      bytes.push(0x80 | (code & 0x3F));
+    }
+  }
+  const out: Uint8Array = new Uint8Array(bytes.length);
+  for (let i: number = 0; i < bytes.length; i++) {
+    out[i] = bytes[i];
+  }
+  return out;
+}
+
+function utf8BytesToString(bytes: Uint8Array): string {
+  const chars: string[] = [];
+  let i: number = 0;
+  while (i < bytes.length) {
+    const b0: number = bytes[i];
+    if (b0 < 0x80) {
+      chars.push(String.fromCharCode(b0));
+      i += 1;
+    } else if ((b0 & 0xE0) === 0xC0 && i + 1 < bytes.length) {
+      const b1: number = bytes[i + 1];
+      const cp: number = ((b0 & 0x1F) << 6) | (b1 & 0x3F);
+      chars.push(String.fromCharCode(cp));
+      i += 2;
+    } else if ((b0 & 0xF0) === 0xE0 && i + 2 < bytes.length) {
+      const b1: number = bytes[i + 1];
+      const b2: number = bytes[i + 2];
+      const cp: number = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F);
+      chars.push(String.fromCharCode(cp));
+      i += 3;
+    } else if ((b0 & 0xF8) === 0xF0 && i + 3 < bytes.length) {
+      const b1: number = bytes[i + 1];
+      const b2: number = bytes[i + 2];
+      const b3: number = bytes[i + 3];
+      const cp: number = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F);
+      const offset: number = cp - 0x10000;
+      chars.push(String.fromCharCode(0xD800 + (offset >> 10)));
+      chars.push(String.fromCharCode(0xDC00 + (offset & 0x3FF)));
+      i += 4;
+    } else {
+      i += 1;
+    }
+  }
+  return chars.join('');
+}
 
 interface UserProfileDto {
   id?: string;
@@ -119,6 +192,7 @@ interface PermissionDto {
 interface ChatMessageDto {
   id?: string;
   clientMessageId?: string;
+  localKey?: string;
   role?: string;
   text?: string;
   thinkingText?: string;
@@ -322,6 +396,7 @@ function messageToDto(m: ChatMessage): ChatMessageDto {
   const dto: ChatMessageDto = {
     id: m.id,
     clientMessageId: m.clientMessageId,
+    localKey: m.localKey,
     role: m.role,
     text: m.text,
     thinkingText: m.thinkingText,
@@ -346,6 +421,7 @@ function dtoToMessage(dto: ChatMessageDto): ChatMessage {
   const m: ChatMessage = new ChatMessage();
   m.id = dto.id !== undefined ? dto.id : '';
   m.clientMessageId = dto.clientMessageId !== undefined ? dto.clientMessageId : '';
+  m.localKey = dto.localKey !== undefined ? dto.localKey : '';
   m.role = dto.role !== undefined ? dto.role : '';
   m.text = dto.text !== undefined ? dto.text : '';
   m.thinkingText = dto.thinkingText !== undefined ? dto.thinkingText : '';
@@ -434,8 +510,46 @@ export class ClarvyStore {
       const opts: preferences.Options = { name: PREF_NAME };
       this.prefs = await preferences.getPreferences(context, opts);
       this.baseUrl = normalizeUrl(this.readString(KEY_BASE_URL, DEFAULT_BASE_URL));
-      this.accessToken = this.readString(KEY_ACCESS_TOKEN, '');
-      this.refreshToken = this.readString(KEY_REFRESH_TOKEN, '');
+
+      const prefAccess: string = this.readString(KEY_ACCESS_TOKEN, '');
+      const prefRefresh: string = this.readString(KEY_REFRESH_TOKEN, '');
+      const assetAccess: string = await this.readAssetSecret(ASSET_ALIAS_ACCESS);
+      const assetRefresh: string = await this.readAssetSecret(ASSET_ALIAS_REFRESH);
+
+      if (assetAccess.length > 0) {
+        this.accessToken = assetAccess;
+      } else {
+        this.accessToken = prefAccess;
+        if (prefAccess.length > 0) {
+          const migrated: boolean = await this.writeAssetSecret(ASSET_ALIAS_ACCESS, prefAccess);
+          if (migrated && this.prefs !== null) {
+            try {
+              await this.prefs.delete(KEY_ACCESS_TOKEN);
+              await this.prefs.flush();
+            } catch (migErr) {
+              // Ignore cleanup error
+            }
+          }
+        }
+      }
+
+      if (assetRefresh.length > 0) {
+        this.refreshToken = assetRefresh;
+      } else {
+        this.refreshToken = prefRefresh;
+        if (prefRefresh.length > 0) {
+          const migrated: boolean = await this.writeAssetSecret(ASSET_ALIAS_REFRESH, prefRefresh);
+          if (migrated && this.prefs !== null) {
+            try {
+              await this.prefs.delete(KEY_REFRESH_TOKEN);
+              await this.prefs.flush();
+            } catch (migErr) {
+              // Ignore cleanup error
+            }
+          }
+        }
+      }
+
       this.accessExp = this.readNumber(KEY_ACCESS_EXP, 0);
       this.refreshExp = this.readNumber(KEY_REFRESH_EXP, 0);
       this.themeMode = this.readString(KEY_THEME_MODE, 'system');
@@ -591,17 +705,88 @@ export class ClarvyStore {
     return this.accessToken.length > 0 || this.refreshToken.length > 0;
   }
 
+  private async writeAssetSecret(alias: string, secret: string): Promise<boolean> {
+    if (secret.length === 0) {
+      await this.removeAssetSecret(alias);
+      return true;
+    }
+    const secretBytes: Uint8Array = stringToUtf8Bytes(secret);
+    if (secretBytes.length === 0 || secretBytes.length > ASSET_MAX_SECRET_BYTES) {
+      return false;
+    }
+    try {
+      const attr: asset.AssetMap = new Map();
+      attr.set(asset.Tag.ALIAS, stringToUtf8Bytes(alias));
+      attr.set(asset.Tag.SECRET, secretBytes);
+      attr.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_FIRST_UNLOCKED);
+      attr.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE);
+      await asset.add(attr);
+      return true;
+    } catch (err) {
+      const e: BusinessError = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'AssetStore write fallback for %{public}s: %{public}s', alias, e.message);
+      return false;
+    }
+  }
+
+  private async readAssetSecret(alias: string): Promise<string> {
+    try {
+      const query: asset.AssetMap = new Map();
+      query.set(asset.Tag.ALIAS, stringToUtf8Bytes(alias));
+      query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
+      const list: Array<asset.AssetMap> = await asset.query(query);
+      if (list !== undefined && list.length > 0) {
+        const val: asset.Value | undefined = list[0].get(asset.Tag.SECRET);
+        if (val !== undefined && val instanceof Uint8Array) {
+          return utf8BytesToString(val);
+        }
+      }
+      return '';
+    } catch (err) {
+      const e: BusinessError = err as BusinessError;
+      if (e.code !== undefined) {
+        // Silent fallback when asset does not exist or emulator lacks TEE
+      }
+      return '';
+    }
+  }
+
+  private async removeAssetSecret(alias: string): Promise<void> {
+    try {
+      const query: asset.AssetMap = new Map();
+      query.set(asset.Tag.ALIAS, stringToUtf8Bytes(alias));
+      await asset.remove(query);
+    } catch (err) {
+      const e: BusinessError = err as BusinessError;
+      if (e.code !== undefined) {
+        // Ignore missing alias or unsupported environment
+      }
+    }
+  }
+
   async saveTokens(tokens: AuthTokens): Promise<void> {
     this.accessToken = tokens.accessToken;
     this.refreshToken = tokens.refreshToken;
     this.accessExp = tokens.accessExp;
     this.refreshExp = tokens.refreshExp;
+
+    const accessInAsset: boolean = await this.writeAssetSecret(ASSET_ALIAS_ACCESS, this.accessToken);
+    const refreshInAsset: boolean = await this.writeAssetSecret(ASSET_ALIAS_REFRESH, this.refreshToken);
+
     if (this.prefs === null) {
       return;
     }
     try {
-      await this.prefs.put(KEY_ACCESS_TOKEN, this.accessToken);
-      await this.prefs.put(KEY_REFRESH_TOKEN, this.refreshToken);
+      if (accessInAsset) {
+        await this.prefs.delete(KEY_ACCESS_TOKEN);
+      } else {
+        await this.prefs.put(KEY_ACCESS_TOKEN, this.accessToken);
+      }
+      if (refreshInAsset) {
+        await this.prefs.delete(KEY_REFRESH_TOKEN);
+      } else {
+        await this.prefs.put(KEY_REFRESH_TOKEN, this.refreshToken);
+      }
       await this.prefs.put(KEY_ACCESS_EXP, this.accessExp);
       await this.prefs.put(KEY_REFRESH_EXP, this.refreshExp);
       await this.prefs.flush();
@@ -616,12 +801,20 @@ export class ClarvyStore {
     this.refreshToken = '';
     this.accessExp = 0;
     this.refreshExp = 0;
+
+    const accessInAsset: boolean = await this.writeAssetSecret(ASSET_ALIAS_ACCESS, this.accessToken);
+    await this.removeAssetSecret(ASSET_ALIAS_REFRESH);
+
     if (this.prefs === null) {
       return;
     }
     try {
-      await this.prefs.put(KEY_ACCESS_TOKEN, this.accessToken);
-      await this.prefs.put(KEY_REFRESH_TOKEN, '');
+      if (accessInAsset) {
+        await this.prefs.delete(KEY_ACCESS_TOKEN);
+      } else {
+        await this.prefs.put(KEY_ACCESS_TOKEN, this.accessToken);
+      }
+      await this.prefs.delete(KEY_REFRESH_TOKEN);
       await this.prefs.put(KEY_ACCESS_EXP, 0);
       await this.prefs.put(KEY_REFRESH_EXP, 0);
       await this.prefs.flush();
@@ -637,6 +830,10 @@ export class ClarvyStore {
     this.accessExp = 0;
     this.refreshExp = 0;
     this.user = null;
+
+    await this.removeAssetSecret(ASSET_ALIAS_ACCESS);
+    await this.removeAssetSecret(ASSET_ALIAS_REFRESH);
+
     if (this.prefs === null) {
       return;
     }
