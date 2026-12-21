@@ -4,7 +4,7 @@
  * - 一旦模块就绪，lazy 工厂返回同步 thenable，React 当场解析不挂起、不闪白；
  * - 供 appLazyViews.tsx 与单测按需调用 preloadModelSelectorPanel() 预热。
  */
-import { type ComponentProps } from 'react'
+import type { ComponentProps } from 'react'
 import { LazyBoundary } from './ChunkErrorBoundary'
 import { createRetryableLazy } from './ui/retryableLazy'
 import { readNetworkInformation, shouldPrefetchCenters } from '../lib/prefetchPolicy'

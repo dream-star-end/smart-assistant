@@ -177,7 +177,7 @@ describe("GET /api/desktop/devices (OCV5-1274)", () => {
     });
     for (const sameMachine of [true, false]) {
       const request = makeReq("GET", "/api/desktop/devices");
-      if (sameMachine) request.headers["x-clarvy-local-view"] = "ready." + here;
+      if (sameMachine) request.headers["x-clarvy-local-view"] = `ready.${here}`;
       const result = makeRes();
       await handleDesktopDevicesList(request, result.res, makeCtx(), makeDeps(registry), {
         loadUser: async () => ({ uid: 7, role: "user" }), runner,
@@ -437,7 +437,7 @@ describe("POST /api/desktop/project-roots (OCV5-1484)", () => {
       { device_id: here, project_roots: [{ ...ok, folder_name: "f".repeat(256) }] },
       { device_id: here, project_roots: [{ ...ok, folder_name: "evil\u202egnp.exe" }] },
       { device_id: here, project_roots: [{ ...ok, path: "" }] },
-      { device_id: here, project_roots: [{ ...ok, path: "/" + "a".repeat(4096) }] },
+      { device_id: here, project_roots: [{ ...ok, path: `/${"a".repeat(4096)}` }] },
       { device_id: here, project_roots: [{ ...ok, path: "/srv/site\n/etc" }] },
       { device_id: here, project_roots: [{ ...ok, path: 42 }] },
     ];
@@ -446,7 +446,7 @@ describe("POST /api/desktop/project-roots (OCV5-1484)", () => {
     }
     assert.deepEqual(stored.get(here), kept);
 
-    const atLimit = Array.from({ length: 200 }, (_, i) => ({ project_id: `p${i}`, folder_name: "f".repeat(255), path: "/" + "a".repeat(4095) }));
+    const atLimit = Array.from({ length: 200 }, (_, i) => ({ project_id: `p${i}`, folder_name: "f".repeat(255), path: `/${"a".repeat(4095)}` }));
     assert.equal((await report(runner, { device_id: here, project_roots: atLimit })).json().count, 200);
   });
 

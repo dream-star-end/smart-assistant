@@ -97,7 +97,7 @@ export function AppChatLiveTimeline(props: AppChatLiveTimelineProps) {
   const transientNotice = live.transientNotice;
 
   useLayoutEffect(() => {
-    if (demo || !liveCtx?.onLiveTimelineCommit) return;
+    if (chatVersion < 0 || demo || !liveCtx?.onLiveTimelineCommit) return;
     if (props.stickToBottomRef?.current) {
       liveCtx.onLiveTimelineCommit();
     }

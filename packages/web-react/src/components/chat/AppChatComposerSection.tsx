@@ -288,11 +288,11 @@ function AppChatModelSelectorSlot(
   return (
     <>
     {cloudOnly && (
-      <span data-testid="composer-model-cloud-only" role="status" title="该模型仅在云端可用"
+      <output data-testid="composer-model-cloud-only" title="该模型仅在云端可用"
         className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-caption text-warning-fg">
         <AlertCircle size={13} aria-hidden />
         <span className="max-sm:sr-only">该模型仅在云端可用</span>
-      </span>
+      </output>
     )}
     <ModelSelector
       placement="composer"

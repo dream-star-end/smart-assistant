@@ -161,7 +161,7 @@ export function ExecutionChoices({ close }: { close: () => void }) {
           );
         })}
       </div>
-      <div className="px-2.5 py-2 text-caption text-muted" role="status">
+      <output className="block px-2.5 py-2 text-caption text-muted">
         {busy ? "任务进行中，结束后可切换。" :
           loadFailed ? "暂时无法获取电脑状态" : !loaded ? "正在检查电脑…" :
           killSwitch ? "本机执行临时维护中，可以先在云端对话。" :
@@ -169,7 +169,7 @@ export function ExecutionChoices({ close }: { close: () => void }) {
           !devices.length ? "还没有绑定电脑，可在桌面端启用本机工作区。" :
           route.localMessage ?? "发出第一条消息后，这个对话会一直在所选位置运行。"}
         {loadFailed && <Button size="sm" variant="ghost" onClick={() => void refresh?.()}>重新检查</Button>}
-      </div>
+      </output>
       {footer}
     </div>
   );
@@ -238,7 +238,7 @@ export function ExecutionStatusBar({ message, onRetry, className }: {
     if (!ok) toast("暂时无法切换，请稍后再试。", "info");
   };
   return (
-    <div role="status" aria-live="polite" data-testid="execution-status-bar"
+    <output aria-live="polite" data-testid="execution-status-bar"
       className={cn("oc-status-banner oc-status-banner-warning flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2 animate-in", className)}>
       <span className="flex min-w-0 items-center gap-2 text-meta font-medium text-fg">
         <Monitor size={14} aria-hidden className="shrink-0 text-warning" />
@@ -259,6 +259,6 @@ export function ExecutionStatusBar({ message, onRetry, className }: {
           </Button>
         )}
       </span>
-    </div>
+    </output>
   );
 }

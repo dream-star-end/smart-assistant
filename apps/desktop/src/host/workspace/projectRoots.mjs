@@ -5,7 +5,22 @@ export const PROJECT_ROOTS_FILE_NAME = 'project-roots.json'
 export const PROJECT_ROOTS_VERSION = 1
 export const MAX_PROJECT_ROOTS = 200 // limit-registered: desktop.project_roots.max_bindings
 const PROJECT_ID_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/
-const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/
+function hasControlChar(text) {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) return true
+  }
+  return false
+}
+
+function stripControlChars(text) {
+  let out = ''
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code > 0x1f && code !== 0x7f) out += text[i]
+  }
+  return out
+}
 
 function isPlainRecord(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
@@ -18,7 +33,7 @@ export function isValidProjectId(value) {
 }
 
 function isAbsoluteForPlatform(value, platform) {
-  if (typeof value !== 'string' || value.length === 0 || value.length > 4096 || CONTROL_CHAR_PATTERN.test(value)) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 4096 || hasControlChar(value)) {
     return false
   }
   return platform === 'win32' ? path.win32.isAbsolute(value) : path.posix.isAbsolute(value) || path.isAbsolute(value)
@@ -27,7 +42,7 @@ function isAbsoluteForPlatform(value, platform) {
 export function folderNameForPath(rootPath, platform = process.platform) {
   const p = platform === 'win32' ? path.win32 : path.posix
   const trimmed = String(rootPath || '').trim().replace(/[\\/]+$/, '')
-  const base = (trimmed ? p.basename(trimmed) : '').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 255)
+  const base = stripControlChars(trimmed ? p.basename(trimmed) : '').slice(0, 255)
   return base || trimmed.slice(0, 255) || 'project'
 }
 
