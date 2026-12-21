@@ -1,0 +1,262 @@
+import * as assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, describe, it } from 'node:test'
+import {
+  QMD_EMBED_LOCAL_DIMENSIONS,
+  QMD_EMBED_LOCAL_MAX_BODY_BYTES,
+  type WarmFeatureExtractionPipeline,
+  type WarmQmdPipelineEntry,
+  disposeWarmQmdEmbedders,
+  handleQmdEmbedLocal,
+} from '../qmdEmbedLocal.js'
+
+const tempRoot = mkdtempSync(join(tmpdir(), 'oc-qmd-gateway-test-'))
+
+function createFakeModelDir(name: string): string {
+  const dir = join(tempRoot, name)
+  mkdirSync(join(dir, 'onnx'), { recursive: true })
+  writeFileSync(join(dir, 'config.json'), '{}')
+  writeFileSync(join(dir, 'tokenizer.json'), '{}')
+  writeFileSync(join(dir, 'onnx', 'model_quantized.onnx'), 'stub')
+  return dir
+}
+
+function makeFakePipeline(
+  log: string[][],
+  onDispose?: () => void,
+): WarmFeatureExtractionPipeline {
+  const fn: WarmFeatureExtractionPipeline = async (texts) => {
+    log.push([...texts])
+    return {
+      tolist: () =>
+        texts.map((_, idx) => {
+          const vec = new Array<number>(QMD_EMBED_LOCAL_DIMENSIONS).fill(0)
+          vec[idx % QMD_EMBED_LOCAL_DIMENSIONS] = 3
+          vec[(idx + 1) % QMD_EMBED_LOCAL_DIMENSIONS] = 4
+          return vec
+        }),
+    }
+  }
+  fn.dispose = () => {
+    onDispose?.()
+  }
+  return fn
+}
+
+after(() => {
+  try {
+    rmSync(tempRoot, { recursive: true, force: true })
+  } catch {
+    /* best-effort: temp directory cleanup */
+  }
+})
+
+describe('handleQmdEmbedLocal', () => {
+  it('enforces loopback-only, gateway bearer auth, and POST method', async () => {
+    const nonLoopback = await handleQmdEmbedLocal({
+      method: 'POST',
+      remoteAddress: '10.0.0.5',
+      authorized: true,
+      rawBody: '{}',
+    })
+    assert.equal(nonLoopback.status, 403)
+
+    const unauthorized = await handleQmdEmbedLocal({
+      method: 'POST',
+      remoteAddress: '127.0.0.1',
+      authorized: false,
+      rawBody: '{}',
+    })
+    assert.equal(unauthorized.status, 401)
+
+    const wrongMethod = await handleQmdEmbedLocal({
+      method: 'GET',
+      remoteAddress: '127.0.0.1',
+      authorized: true,
+      rawBody: '{}',
+    })
+    assert.equal(wrongMethod.status, 405)
+  })
+
+  it('validates JSON payload, bounds, and allowed modelDir paths', async () => {
+    const validDir = createFakeModelDir('valid-model')
+    const emptyDir = join(tempRoot, 'missing-model')
+
+    const badJson = await handleQmdEmbedLocal({
+      method: 'POST',
+      remoteAddress: '127.0.0.1',
+      authorized: true,
+      rawBody: '{not-json',
+    })
+    assert.equal(badJson.status, 400)
+
+    const badKind = await handleQmdEmbedLocal({
+      method: 'POST',
+      remoteAddress: '127.0.0.1',
+      authorized: true,
+      rawBody: JSON.stringify({ kind: 'invalid', texts: ['hello'] }),
+    })
+    assert.equal(badKind.status, 400)
+
+    const emptyTexts = await handleQmdEmbedLocal({
+      method: 'POST',
+      remoteAddress: '127.0.0.1',
+      authorized: true,
+      rawBody: JSON.stringify({ kind: 'query', texts: [] }),
+    })
+    assert.equal(emptyTexts.status, 400)
+
+    const oversizedBody = await handleQmdEmbedLocal({
+      method: 'POST',
+      remoteAddress: '127.0.0.1',
+      authorized: true,
+      rawBody: 'x'.repeat(QMD_EMBED_LOCAL_MAX_BODY_BYTES + 1),
+    })
+    assert.equal(oversizedBody.status, 413)
+
+    const disallowedDir = await handleQmdEmbedLocal(
+      {
+        method: 'POST',
+        remoteAddress: '127.0.0.1',
+        authorized: true,
+        rawBody: JSON.stringify({
+          modelDir: '/tmp/untrusted-model-dir',
+          kind: 'query',
+          texts: ['hello'],
+        }),
+      },
+      { allowedModelDirs: [validDir] },
+    )
+    assert.equal(disallowedDir.status, 400)
+
+    const missingWeights = await handleQmdEmbedLocal(
+      {
+        method: 'POST',
+        remoteAddress: '127.0.0.1',
+        authorized: true,
+        rawBody: JSON.stringify({ kind: 'query', texts: ['hello'] }),
+      },
+      { allowedModelDirs: [emptyDir] },
+    )
+    assert.equal(missingWeights.status, 503)
+  })
+
+  it('reuses one warm ONNX pipeline across requests and auto-disposes after idle TTL', async () => {
+    const modelDir = createFakeModelDir('warm-reuse')
+    const cache = new Map<string, WarmQmdPipelineEntry>()
+    const batches: string[][] = []
+    let factoryCalls = 0
+    let disposeCalls = 0
+
+    const deps = {
+      allowedModelDirs: [modelDir],
+      cache,
+      idleDisposeMs: 35,
+      pipelineFactory: async () => {
+        factoryCalls++
+        return makeFakePipeline(batches, () => {
+          disposeCalls++
+        })
+      },
+    }
+
+    const r1 = await handleQmdEmbedLocal(
+      {
+        method: 'POST',
+        remoteAddress: '::ffff:127.0.0.1',
+        authorized: true,
+        rawBody: JSON.stringify({ modelDir, kind: 'query', texts: ['first query'] }),
+      },
+      deps,
+    )
+    assert.equal(r1.status, 200)
+    const body1 = r1.body as { modelId: string; dimensions: number; vectors: number[][] }
+    assert.equal(body1.dimensions, QMD_EMBED_LOCAL_DIMENSIONS)
+    assert.equal(body1.modelId, `local-onnx:multilingual-e5-small-q8:${modelDir}`)
+    assert.equal(body1.vectors.length, 1)
+    assert.equal(body1.vectors[0]!.length, QMD_EMBED_LOCAL_DIMENSIONS)
+    // (3, 4) normalized -> (0.6, 0.8)
+    assert.ok(Math.abs(body1.vectors[0]![0]! - 0.6) < 1e-5)
+    assert.ok(Math.abs(body1.vectors[0]![1]! - 0.8) < 1e-5)
+
+    // Second call immediately hits the same warm pipeline (factoryCalls stays 1).
+    const r2 = await handleQmdEmbedLocal(
+      {
+        method: 'POST',
+        remoteAddress: '127.0.0.1',
+        authorized: true,
+        rawBody: JSON.stringify({ kind: 'document', texts: ['doc a', 'doc b'] }),
+      },
+      deps,
+    )
+    assert.equal(r2.status, 200)
+    assert.equal(factoryCalls, 1)
+    assert.deepEqual(batches, [['query: first query'], ['passage: doc a', 'passage: doc b']])
+
+    // Wait past idleDisposeMs -> pipeline auto-disposes and evicts cache entry.
+    await new Promise((r) => setTimeout(r, 80))
+    assert.equal(disposeCalls, 1)
+    assert.equal(cache.size, 0)
+
+    // Next call cleanly loads a fresh pipeline.
+    const r3 = await handleQmdEmbedLocal(
+      {
+        method: 'POST',
+        remoteAddress: '127.0.0.1',
+        authorized: true,
+        rawBody: JSON.stringify({ kind: 'query', texts: ['after idle'] }),
+      },
+      deps,
+    )
+    assert.equal(r3.status, 200)
+    assert.equal(factoryCalls, 2)
+
+    await disposeWarmQmdEmbedders(cache)
+    assert.equal(disposeCalls, 2)
+  })
+
+  it('evicts failed pipeline initialization so subsequent calls can recover', async () => {
+    const modelDir = createFakeModelDir('recover-after-fail')
+    const cache = new Map<string, WarmQmdPipelineEntry>()
+    const batches: string[][] = []
+    let attempts = 0
+
+    const deps = {
+      allowedModelDirs: [modelDir],
+      cache,
+      idleDisposeMs: 5_000,
+      pipelineFactory: async () => {
+        attempts++
+        if (attempts === 1) throw new Error('simulated transient load error')
+        return makeFakePipeline(batches)
+      },
+    }
+
+    const failed = await handleQmdEmbedLocal(
+      {
+        method: 'POST',
+        remoteAddress: '127.0.0.1',
+        authorized: true,
+        rawBody: JSON.stringify({ kind: 'query', texts: ['try 1'] }),
+      },
+      deps,
+    )
+    assert.equal(failed.status, 503)
+    assert.equal(cache.size, 0)
+
+    const recovered = await handleQmdEmbedLocal(
+      {
+        method: 'POST',
+        remoteAddress: '127.0.0.1',
+        authorized: true,
+        rawBody: JSON.stringify({ kind: 'query', texts: ['try 2'] }),
+      },
+      deps,
+    )
+    assert.equal(recovered.status, 200)
+    assert.equal(attempts, 2)
+    await disposeWarmQmdEmbedders(cache)
+  })
+})

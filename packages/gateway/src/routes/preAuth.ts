@@ -41,6 +41,11 @@ import {
 } from '../v3MarketplaceRelay.js'
 import { decideSkillLocalRelay, SKILL_LOCAL_RELAY_PREFIX } from '../ocSkillLocalRelay.js'
 import { handleProjectSearchLocal, PROJECT_SEARCH_LOCAL_PATH } from '../projectSearchLocal.js'
+import {
+  handleQmdEmbedLocal,
+  QMD_EMBED_LOCAL_MAX_BODY_BYTES,
+  QMD_EMBED_LOCAL_PATH,
+} from '../qmdEmbedLocal.js'
 import type { DelegateCancelHost } from '../delegateCancel.js'
 import type { DelegateInflightSurfaceStore } from '../delegateInflightSurface.js'
 import type { DelegateJobStore } from '../delegateJobs.js'
@@ -301,6 +306,24 @@ export const PRE_AUTH_ROUTES: readonly HttpRoute<PreAuthRoutesIo>[] = [
         url: req.url ?? '/',
         remoteAddress: req.socket.remoteAddress,
         authorized,
+      })
+        .then((r) => io.sendJson(res, r.status, r.body))
+        .catch((err) => io.sendInternalError(res, err))
+      return true
+    },
+  ),
+  // Local qmd-lite warm ONNX embedder (OCV5-1527): loopback-only + raw gateway token.
+  // Shares one warm multilingual-e5-small pipeline across one-shot oc-memory CLI calls.
+  predicateRoute(
+    'QMD_EMBED_LOCAL_PATH',
+    (_req, url) => url.pathname === QMD_EMBED_LOCAL_PATH,
+    (io, req, res) => {
+      const authorized = checkToken(io.extractToken(req), io.deps.config.gateway.accessToken)
+      handleQmdEmbedLocal({
+        method: req.method ?? 'GET',
+        remoteAddress: req.socket.remoteAddress,
+        authorized,
+        readBody: () => io.readBody(req, QMD_EMBED_LOCAL_MAX_BODY_BYTES),
       })
         .then((r) => io.sendJson(res, r.status, r.body))
         .catch((err) => io.sendInternalError(res, err))

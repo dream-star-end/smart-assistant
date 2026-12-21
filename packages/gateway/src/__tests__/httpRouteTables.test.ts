@@ -36,6 +36,13 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
   PRE_AUTH_ROUTES: (() => {
     const base = LEGACY_HTTP_DISPATCH.PRE_AUTH_ROUTES
     const afterProjectSearch = base.routes.findIndex((r) => r.id === 'PROJECT_SEARCH_LOCAL_PATH') + 1
+    const qmdEmbedLocalRoute = {
+      id: 'QMD_EMBED_LOCAL_PATH',
+      line: 0,
+      calls: ['handleQmdEmbedLocal', 'sendJson', 'sendInternalError'],
+      match: (_req: { method?: string }, url: URL) =>
+        url.pathname === '/internal/v3/qmd-embed-local',
+    }
     const remoteSwarmRoute = {
       id: 'REMOTE_SWARM_LOCAL_PREFIX',
       line: 0,
@@ -94,6 +101,7 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
           match: (_req: { method?: string }, url: URL) => url.pathname === '/api/internal/system-help',
         },
         ...base.routes.slice(0, afterProjectSearch),
+        qmdEmbedLocalRoute,
         remoteSwarmRoute,
         ...sessionBgInternalRoutes,
         toolBrokerLocalRoute,
@@ -101,6 +109,7 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
       ],
       samples: [
         '/api/internal/system-help',
+        '/internal/v3/qmd-embed-local',
         '/internal/v3/remote-swarm/swarm',
         '/internal/v3/remote-swarm/post_message',
         '/internal/sessions/web-sess-1/codex-ultra',
