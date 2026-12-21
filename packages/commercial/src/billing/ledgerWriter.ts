@@ -300,9 +300,153 @@ export async function shouldRetainBoxPrecheck(
  *   - 重入(同 requestId 二次调用)由 (user_id, request_id) UNIQUE 守门,
  *     返回的 debitedCredits=null,balanceAfter=null,clamped=false
  */
+export interface UsageErrorAttributionFields {
+  /** Optional explicit error message / code persisted to `usage_records.error_msg`. */
+  errorMsg?: string | null;
+  errorCode?: string | null;
+  failureReason?: string | null;
+}
+
+const USAGE_ERROR_MSG_CHAR_BOUND = 240;
+
+function sanitizeUsageErrorText(raw: string): string | null {
+  const withoutControls = Array.from(raw, (ch) => {
+    const code = ch.charCodeAt(0);
+    return code <= 0x1f || code === 0x7f ? " " : ch;
+  }).join("");
+  const redacted = withoutControls
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [REDACTED]")
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|oc-[a-z0-9]+\.[A-Za-z0-9._-]{12,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g, "[REDACTED]")
+    .replace(/\b(api[_-]?key|token|secret|password)=([^&\s]+)/gi, "$1=[REDACTED]")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (redacted.length === 0) return null;
+  const chars = Array.from(redacted);
+  return chars.length > USAGE_ERROR_MSG_CHAR_BOUND
+    ? chars.slice(0, USAGE_ERROR_MSG_CHAR_BOUND).join("")
+    : redacted;
+}
+
+function pickNonEmptyString(
+  obj: Record<string, unknown>,
+  keys: readonly string[],
+): string | null {
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === "string") {
+      const clean = sanitizeUsageErrorText(val);
+      if (clean !== null) return clean;
+    }
+  }
+  return null;
+}
+
+const SNAPSHOT_ERROR_KEYS = [
+  "error_msg",
+  "errorMsg",
+  "codex_terminal_code",
+  "antigravity_terminal_code",
+  "cursor_terminal_code",
+  "zcode_terminal_code",
+  "terminal_code",
+  "terminalCode",
+  "error_code",
+  "errorCode",
+  "failure_code",
+  "failureCode",
+  "failure_reason",
+  "failureReason",
+] as const;
+
+const RECEIPT_V5_ERROR_KEYS = [
+  "terminalCode",
+  "terminal_code",
+  "errorCode",
+  "error_code",
+  "failureReason",
+  "failure_reason",
+  "reason",
+] as const;
+
+const ENGINE_STATUS_PREFIXES = [
+  ["codex_status", "codex"],
+  ["antigravity_status", "antigravity"],
+  ["cursor_status", "cursor"],
+  ["zcode_status", "zcode"],
+] as const;
+
+function extractRemoteNativeErrorMsg(parsed: Record<string, unknown>): string | null {
+  const receiptV5 = parsed.turn_receipt_v5;
+  if (isRecord(receiptV5)) {
+    const fromV5 = pickNonEmptyString(receiptV5, RECEIPT_V5_ERROR_KEYS);
+    if (fromV5 !== null) return fromV5;
+  }
+  const remoteNative = parsed.remote_native;
+  if (!isRecord(remoteNative)) return null;
+  const fromNative = pickNonEmptyString(remoteNative, ["errorCode", "terminalCode", "reason"]);
+  if (fromNative !== null) return fromNative;
+  const engineTag = pickNonEmptyString(remoteNative, ["engineId", "backendKind", "driverId"]);
+  return engineTag !== null ? sanitizeUsageErrorText(`remote_native_error:${engineTag}`) : null;
+}
+
+function extractSnapshotErrorMsg(snapshotJson: string): string | null {
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    const raw = JSON.parse(snapshotJson) as unknown;
+    if (isRecord(raw)) parsed = raw;
+  } catch {
+    return null;
+  }
+  if (parsed === null) return null;
+
+  const direct = pickNonEmptyString(parsed, SNAPSHOT_ERROR_KEYS);
+  if (direct !== null) return direct;
+
+  const remote = extractRemoteNativeErrorMsg(parsed);
+  if (remote !== null) return remote;
+
+  for (const [key, prefix] of ENGINE_STATUS_PREFIXES) {
+    const val = parsed[key];
+    if (typeof val === "string" && val.trim().length > 0 && val !== "success") {
+      const clean = sanitizeUsageErrorText(`${prefix}_${val}`);
+      if (clean !== null) return clean;
+    }
+  }
+
+  const waived = pickNonEmptyString(parsed, ["waived"]);
+  if (waived !== null) return waived;
+
+  const extProto = pickNonEmptyString(parsed, ["external_protocol"]);
+  return extProto !== null ? sanitizeUsageErrorText(`external_${extProto}_error`) : null;
+}
+
+/**
+ * Derive a sanitized, bounded `usage_records.error_msg` without touching billing math.
+ * Returns `null` for normal `status='success'` rows unless an explicit error field was passed;
+ * guarantees a non-null attribution string for `status='error'` (and `'billing_failed'`).
+ */
+export function resolveUsageErrorMsg(
+  args: Pick<SettleUsageAndLedgerArgs, "status" | "snapshotJson" | "mode"> &
+    UsageErrorAttributionFields,
+): string | null {
+  for (const explicit of [args.errorMsg, args.errorCode, args.failureReason]) {
+    if (typeof explicit === "string") {
+      const clean = sanitizeUsageErrorText(explicit);
+      if (clean !== null) return clean;
+    }
+  }
+  if (args.status === "success") return null;
+
+  const fromSnapshot = extractSnapshotErrorMsg(args.snapshotJson);
+  if (fromSnapshot !== null) return fromSnapshot;
+
+  if (args.status === "billing_failed") return "billing_partial";
+  return args.mode === "delegate" ? "delegate_usage_error" : "usage_error";
+}
+
 export async function settleUsageAndLedger(
   pool: Pool,
-  args: SettleUsageAndLedgerArgs,
+  args: SettleUsageAndLedgerArgs & UsageErrorAttributionFields,
 ): Promise<SettleResult> {
   const client = await pool.connect();
   let commitAttempted = false;
@@ -379,6 +523,7 @@ export async function settleUsageAndLedger(
         mode: args.mode,
         explicit: args.boardProject ?? null,
       });
+      const resolvedErrorMsg = resolveUsageErrorMsg(args);
       const ins = await client.query<{ id: string }>(
         `INSERT INTO usage_records
           (user_id, mode, account_id, model,
@@ -389,9 +534,9 @@ export async function settleUsageAndLedger(
            turn_key, parent_turn_key, dispatch_id, attempt_no,
            verification_run_id, would_have_cost_credits,
            board_project_id, board_project_source, board_project_captured_at,
-           api_key_id, workload)
+           api_key_id, workload, error_msg)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14, $15, $16,
-                 $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31)
+                 $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
          RETURNING id::text AS id`,
         [
           args.userId.toString(),
@@ -431,6 +576,7 @@ export async function settleUsageAndLedger(
           // 0277 外接 API key 归因(非 API key 路径 NULL)。
           args.apiKeyId === null || args.apiKeyId === undefined ? null : args.apiKeyId.toString(),
           args.mode === "auto_dream" ? "auto_dream" : null,
+          resolvedErrorMsg,
         ],
       );
       usageId = BigInt(ins.rows[0]!.id);

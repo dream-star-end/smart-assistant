@@ -434,7 +434,9 @@ export class RemotePoolRelay {
 
   private fence(reason: string, detail?: RemoteObservationFenceDetail): void {
     if (this.revoked) return
-    const normalized = /^[A-Z][A-Z0-9_]+$/.test(reason) ? reason : 'REMOTE_RELAY_FENCED'
+    const codeMatch = /^([A-Z][A-Z0-9_]+)(?::([A-Za-z0-9_:-]{1,128}))?$/.exec(reason)
+    const normalized = codeMatch ? codeMatch[1]! : 'REMOTE_RELAY_FENCED'
+    const subReason = codeMatch?.[2]
     const effectiveDetail =
       detail ?? (this.observation?.fenceCode === normalized ? this.observation.fenceDetail : undefined)
     this.firstCause = normalized
@@ -442,6 +444,7 @@ export class RemotePoolRelay {
       this.record('fence', {
         code: normalized,
         detail: reason,
+        ...(subReason ? { subReason } : {}),
         ...(effectiveDetail?.itemType ? { disallowedItemType: effectiveDetail.itemType } : {}),
         ...(effectiveDetail?.itemReason ? { disallowedItemReason: effectiveDetail.itemReason } : {}),
       })
@@ -1143,7 +1146,24 @@ export class RemotePoolRelay {
     // Never publish a bare pending result. Only the finance port can attest
     // that the exact native receipt and its recovery journal committed together.
     const proof = outcome.state === 'proven' ? outcome : outcome.execution
-    remotePoolNeed(proof !== undefined, 'REMOTE_BILLING_PENDING')
+    if (proof === undefined) {
+      const failureStage =
+        outcome.state === 'pending' && typeof outcome.failureStage === 'string' && /^[a-z0-9_]{1,64}$/.test(outcome.failureStage)
+          ? outcome.failureStage
+          : undefined
+      const failureReason =
+        outcome.state === 'pending' && typeof outcome.reason === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(outcome.reason)
+          ? outcome.reason
+          : undefined
+      this.record('terminal-billing-pending', {
+        requestId: this.financeTurn.requestId,
+        receiptDigest: receipt.receiptDigest,
+        ...(failureStage ? { failureStage } : {}),
+        ...(failureReason ? { reason: failureReason } : {}),
+      })
+      const subReason = [failureStage, failureReason].filter(Boolean).join(':')
+      throw new Error(subReason ? `REMOTE_BILLING_PENDING:${subReason}` : 'REMOTE_BILLING_PENDING')
+    }
     remotePoolNeed(
       proof.requestId === this.financeTurn.requestId &&
         (!this.admitted.payload.billingRequestId || proof.requestId === this.admitted.payload.billingRequestId) &&

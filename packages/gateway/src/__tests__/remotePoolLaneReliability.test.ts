@@ -55,6 +55,10 @@ import {
   type RemotePoolHostPort,
   type RemoteRelayedFrame,
 } from '../remotePool/index.js'
+import {
+  startTurnLeaseRenewal,
+  type RemoteLeaseRejectionDetail,
+} from '../remotePool/remoteLeaseManager.js'
 import { SessionManager } from '../sessionManager.js'
 
 const SESSION_KEY = 'agent:main:webchat:dm:ocv5_1002_lane_rel'
@@ -515,6 +519,75 @@ describe('OCV5-1002 P0-1: remote lease renewal MODEL_CONFIG_CHANGED handling', (
       await adapter.shutdown().catch(() => {})
       await relay.close()
       rmSync(sandbox, { recursive: true, force: true })
+    }
+  })
+
+  it('OCV5-1388: startTurnLeaseRenewal updates local securityEpoch on renewal and retains structured 409 rejection details', async () => {
+    const leaseHolder: {
+      leaseEnvelope: string
+      securityEpoch?: number
+      lastRejection?: RemoteLeaseRejectionDetail
+    } = { leaseEnvelope: 'lease-v1', securityEpoch: 575 }
+    const renewedSeen: Array<{ lease: string; epoch?: number }> = []
+    const failureSeen: unknown[] = []
+    let call = 0
+    let done!: () => void
+    const doneP = new Promise<void>((r) => {
+      done = r
+    })
+
+    const stop = startTurnLeaseRenewal({
+      sessionKey: SESSION_KEY,
+      turnKey: 'a'.repeat(64),
+      leaseHolder,
+      leaseRenewAfterMs: 10,
+      isActive: () => true,
+      renewLease: async () => {
+        call += 1
+        if (call === 1) {
+          return { lease: 'lease-v2', expiresAt: Date.now() + 60_000, securityEpoch: 577 }
+        }
+        throw new RenewTurnLeaseError(409, 'MODEL_CONFIG_CHANGED', {
+          reason: 'scoped_revalidation_disabled',
+          fromEpoch: 575,
+          currentEpoch: 578,
+        })
+      },
+      renewOnRelay: async () => {},
+      onRenewed: (nextLease, epoch) => {
+        renewedSeen.push({ lease: nextLease, epoch })
+      },
+      onRenewalFailure: (err) => {
+        failureSeen.push(err)
+        done()
+      },
+      onFence: () => {
+        assert.fail('MODEL_CONFIG_CHANGED must not fence active turn')
+      },
+    })
+
+    const keepAlive = setTimeout(() => {}, 5_000)
+    try {
+      await doneP
+      assert.deepEqual(renewedSeen, [{ lease: 'lease-v2', epoch: 577 }])
+      assert.equal(leaseHolder.securityEpoch, 577)
+      assert.equal(leaseHolder.leaseEnvelope, 'lease-v2')
+      assert.deepEqual(leaseHolder.lastRejection, {
+        code: 'MODEL_CONFIG_CHANGED',
+        status: 409,
+        reason: 'scoped_revalidation_disabled',
+        fromEpoch: 575,
+        currentEpoch: 578,
+      })
+      assert.equal(failureSeen.length, 1)
+      const err = failureSeen[0]
+      assert.ok(err instanceof RenewTurnLeaseError)
+      assert.equal(err.reason, 'scoped_revalidation_disabled')
+      assert.equal(err.fromEpoch, 575)
+      assert.equal(err.currentEpoch, 578)
+    } finally {
+      clearTimeout(keepAlive)
+      stop()
     }
   })
 

@@ -74,10 +74,12 @@ import {
   UUID_RE,
   asObject,
   durableServiceTierOf,
+  matchesCommittedContextV4,
   need,
   parseContextV4,
   releaseSoftReservation,
   reservationHandle,
+  sanitizeBillingDiagnostic,
   usageOf,
   type JournalRow,
   type ProofRow,
@@ -109,9 +111,9 @@ async function readProofV4(pool: Pool, c: RemoteDriverJournalContextV4): Promise
     )
   ).rows[0]
   if (!row) return null
+  need(c.receipt, 'PROOF_RECEIPT_MISSING')
   need(
-    c.receipt &&
-      row.account_id === null &&
+    row.account_id === null &&
       row.model === c.scope.canonicalModel &&
       row.container_id === c.scope.containerDbId &&
       row.session_id === c.sessionId &&
@@ -122,17 +124,29 @@ async function readProofV4(pool: Pool, c: RemoteDriverJournalContextV4): Promise
       row.execution_revision === c.authority.executionRevision &&
       row.security_epoch === c.authority.securityEpoch &&
       row.authority_kind === 'bridge_signed',
+    'PROOF_ROW_IDENTITY_MISMATCH',
   )
   const stored = parseContextV4(row.ctx.remoteDriverV4)
-  need(isDeepStrictEqual(stored, c))
+  need(matchesCommittedContextV4(stored, c), 'PROOF_CONTEXT_MISMATCH')
   const u = c.receipt.usage
   need(
     row.input_tokens === String(u.inputTokens) &&
       row.output_tokens === String(u.outputTokens) &&
       row.cache_read_tokens === String(u.cacheReadTokens) &&
-      row.cache_write_tokens === String(u.cacheWriteTokens) &&
-      matchesDriverSnapshotStamps(row.price_snapshot, c.receipt, c.turnReceiptV5),
+      row.cache_write_tokens === String(u.cacheWriteTokens),
+    'PROOF_USAGE_TOKENS_MISMATCH',
   )
+  const snapshotV5 = row.price_snapshot.turn_receipt_v5
+  const stampsMatch =
+    stored.turnReceiptV5 !== undefined
+      ? matchesDriverSnapshotStamps(row.price_snapshot, c.receipt, stored.turnReceiptV5)
+      : snapshotV5 === undefined
+        ? matchesDriverSnapshotStamps(row.price_snapshot, c.receipt)
+        : matchesDriverSnapshotStamps(row.price_snapshot, c.receipt) &&
+          (c.turnReceiptV5 === undefined ||
+            asObject(snapshotV5, 'PROOF_SNAPSHOT_STAMPS_MISMATCH').semanticDigest ===
+              c.turnReceiptV5.semanticDigest)
+  need(stampsMatch, 'PROOF_SNAPSHOT_STAMPS_MISMATCH')
   const p = c.pricing
   for (const [key, value] of Object.entries({
     model_id: p.modelId,
@@ -142,7 +156,7 @@ async function readProofV4(pool: Pool, c: RemoteDriverJournalContextV4): Promise
     cache_write_per_mtok: p.cacheWritePerMtok,
     multiplier: p.multiplier,
   })) {
-    need(row.price_snapshot[key] === value)
+    need(row.price_snapshot[key] === value, 'PROOF_PRICING_SNAPSHOT_MISMATCH')
   }
   const attribution = await loadSettledUsageAttribution(pool, BigInt(c.scope.uid), c.requestId)
   need(
@@ -151,9 +165,10 @@ async function readProofV4(pool: Pool, c: RemoteDriverJournalContextV4): Promise
       (attribution.ledgerId?.toString() ?? null) === row.ledger_id &&
       attribution.costCredits.toString() === row.cost_credits &&
       attribution.attributionCredits !== null,
+    'PROOF_ATTRIBUTION_MISMATCH',
   )
   const pricing = parseBillingPricing(c.pricing, c.scope.canonicalModel)
-  need(pricing)
+  need(pricing, 'PROOF_PRICING_PARSE_FAILED')
   const nominal = computeCost(usageOf(c), pricing).cost_credits
   const expected = c.receipt.status === 'error' || c.receipt.usage.outputTokens === 0 ? 0n : nominal
   const autoWaived =
@@ -164,6 +179,7 @@ async function readProofV4(pool: Pool, c: RemoteDriverJournalContextV4): Promise
       attribution.attributionCredits >= 0n &&
       attribution.attributionCredits <= attribution.costCredits &&
       (attribution.attributionCredits === 0n || row.ledger_id !== null),
+    'PROOF_COST_OR_LEDGER_MISMATCH',
   )
   return row
 }
@@ -200,7 +216,7 @@ async function proveAndRepairV4(pool: Pool, c: RemoteDriverJournalContextV4): Pr
     await releaseNativeBoundaryV4(pool, c)
     return true
   }
-  need(proof.state === 'inflight' || proof.state === 'finalizing')
+  need(proof.state === 'inflight' || proof.state === 'finalizing', 'PROOF_UNEXPECTED_JOURNAL_STATE')
   const repaired = await pool.query(
     `/* remote-driver-v4:repair */
      UPDATE request_finalize_journal
@@ -223,7 +239,7 @@ async function proveAndRepairV4(pool: Pool, c: RemoteDriverJournalContextV4): Pr
       proof.usage_id,
       proof.ledger_id,
       proof.cost_credits,
-      JSON.stringify(c),
+      JSON.stringify(proof.ctx.remoteDriverV4),
     ],
   )
   const proven = repaired.rowCount === 1 || (await readProofV4(pool, c))?.state === 'committed'
@@ -575,30 +591,75 @@ async function runTerminalReceiptSettlement(params: {
   } catch (err) {
     const persisted = await readConcurrentReceipt(deps.pool, c).catch(() => null)
     if (!persisted) {
+      let proofDiag: { stage: string; reason: string } | undefined
+      try {
+        if (await proveAndRepairV4(deps.pool, c)) {
+          await releaseSoftReservation(deps.preCheckRedis, c, deps.log, release)
+          releaseActive()
+          return { state: 'proven', requestId: c.requestId }
+        }
+      } catch (proofErr) {
+        proofDiag = { stage: 'persist_receipt_proof', reason: sanitizeBillingDiagnostic(proofErr) }
+      }
       if (err instanceof Error && err.message === 'REMOTE_RECEIPT_CONFLICT') throw err
-      deps.log.warn('remote_driver_v4_receipt_unconfirmed', { requestId: c.requestId })
-      return { state: 'pending' }
+      const failureStage = proofDiag?.stage ?? 'persist_receipt'
+      const reason = proofDiag?.reason ?? sanitizeBillingDiagnostic(err)
+      deps.log.warn('remote_driver_v4_receipt_unconfirmed', {
+        requestId: c.requestId,
+        failureStage,
+        reason,
+      })
+      return { state: 'pending', failureStage, reason }
     }
     c.turnReceiptV5 = persisted
   }
   // COMMIT includes remote_native_turns, the thread boundary AND the exact
   // journal receipt. Recovery can finish without re-running a tool.
+  let settleDiag: { stage: string; reason: string } | undefined
   const confirm = async (): Promise<boolean> => {
     let committed = false
     try {
       committed = await settleDriverReceiptV4(deps.pool, c, settle)
-    } catch {
-      deps.log.warn('remote_driver_v4_settlement_failed', { requestId: c.requestId })
+    } catch (err) {
+      const reason = sanitizeBillingDiagnostic(err)
+      settleDiag = { stage: 'settle_receipt', reason }
+      deps.log.warn('remote_driver_v4_settlement_failed', {
+        requestId: c.requestId,
+        failureStage: 'settle_receipt',
+        reason,
+      })
     }
     // Missing CAS claim may mean recovery won. Re-read on false as well
     // as exceptions; never issue a second debit.
-    if (!committed && !await proveAndRepairV4(deps.pool, c)) return false
+    if (!committed) {
+      try {
+        if (!(await proveAndRepairV4(deps.pool, c))) {
+          settleDiag ??= { stage: 'prove_and_repair', reason: 'PROOF_NOT_READY' }
+          return false
+        }
+      } catch (err) {
+        const reason = sanitizeBillingDiagnostic(err)
+        settleDiag = { stage: 'prove_and_repair', reason }
+        deps.log.warn('remote_driver_v4_proof_unavailable', {
+          requestId: c.requestId,
+          failureStage: 'prove_and_repair',
+          reason,
+        })
+        return false
+      }
+    }
     await releaseSoftReservation(deps.preCheckRedis, c, deps.log, release)
     releaseActive()
     return true
   }
-  const ack = confirm().catch(() => {
-    deps.log.warn('remote_driver_v4_proof_unavailable', { requestId: c.requestId })
+  const ack = confirm().catch((err) => {
+    const reason = sanitizeBillingDiagnostic(err)
+    settleDiag ??= { stage: 'confirm_unexpected', reason }
+    deps.log.warn('remote_driver_v4_proof_unavailable', {
+      requestId: c.requestId,
+      failureStage: 'confirm_unexpected',
+      reason,
+    })
     return false
   })
   if (await withinForegroundAck(ack)) return { state: 'proven', requestId: c.requestId }
@@ -606,7 +667,11 @@ async function runTerminalReceiptSettlement(params: {
   // and operation admission barrier remain until the existing reconciler
   // proves settlement. No waiver or synthetic success in the ledger.
   releaseActive()
-  deps.log.warn('remote_driver_v4_settlement_deferred', { requestId: c.requestId })
+  deps.log.warn('remote_driver_v4_settlement_deferred', {
+    requestId: c.requestId,
+    failureStage: settleDiag?.stage ?? 'foreground_ack_timeout',
+    reason: settleDiag?.reason ?? 'FOREGROUND_ACK_TIMEOUT',
+  })
   return { state: 'pending', execution: { requestId: c.requestId, receiptDigest: receipt.receiptDigest } }
 }
 
@@ -1651,9 +1716,12 @@ export async function recoverRemoteDriverTurnBilling(
       } else {
         pending++
       }
-    } catch {
+    } catch (err) {
       pending++
-      deps.log.warn('remote_driver_v4_billing_recovery_pending', {})
+      deps.log.warn('remote_driver_v4_billing_recovery_pending', {
+        requestId: row.request_id,
+        reason: sanitizeBillingDiagnostic(err),
+      })
     }
   }
   if (touchTargets.length > 0) {

@@ -230,6 +230,72 @@ export function usageOf(c: RemoteDriverJournalContextV4): TokenUsage {
   }
 }
 
+export function sanitizeBillingDiagnostic(err: unknown): string {
+  if (err instanceof Error) {
+    if (/^[A-Z][A-Z0-9_]{1,63}$/.test(err.message)) return err.message
+    const pgCode = (err as { code?: unknown }).code
+    if (typeof pgCode === 'string' && /^[A-Z0-9_]{1,32}$/i.test(pgCode)) return `PG_${pgCode.toUpperCase()}`
+    if (err.name && /^[A-Za-z0-9_]{1,40}$/.test(err.name)) return `ERR_${err.name.toUpperCase()}`
+  }
+  return 'UNKNOWN_ERROR'
+}
+
+export function matchesCommittedContextV4(
+  stored: RemoteDriverJournalContextV4,
+  c: RemoteDriverJournalContextV4,
+): boolean {
+  if (
+    stored.v !== c.v ||
+    stored.requestId !== c.requestId ||
+    stored.turnKey !== c.turnKey ||
+    stored.authorityTurnId !== c.authorityTurnId ||
+    stored.dispatchId !== c.dispatchId ||
+    stored.attemptNo !== c.attemptNo ||
+    stored.sessionId !== c.sessionId ||
+    (stored.mode ?? 'chat') !== (c.mode ?? 'chat') ||
+    (stored.parentTurnKey ?? null) !== (c.parentTurnKey ?? null) ||
+    (stored.parentSessionId ?? null) !== (c.parentSessionId ?? null) ||
+    (stored.delegateAgentId ?? null) !== (c.delegateAgentId ?? null) ||
+    stored.billingRevision !== c.billingRevision ||
+    stored.hostStartAttempted !== c.hostStartAttempted
+  ) {
+    return false
+  }
+  if (
+    stored.pricing.v !== c.pricing.v ||
+    stored.pricing.modelId !== c.pricing.modelId ||
+    stored.pricing.inputPerMtok !== c.pricing.inputPerMtok ||
+    stored.pricing.outputPerMtok !== c.pricing.outputPerMtok ||
+    stored.pricing.cacheReadPerMtok !== c.pricing.cacheReadPerMtok ||
+    stored.pricing.cacheWritePerMtok !== c.pricing.cacheWritePerMtok ||
+    stored.pricing.multiplier !== c.pricing.multiplier
+  ) {
+    return false
+  }
+  if (
+    !isDeepStrictEqual(stored.authority, c.authority) ||
+    !isDeepStrictEqual(stored.usagePolicy, c.usagePolicy) ||
+    !isDeepStrictEqual({ ...stored.scope, expiresAt: 0 }, { ...c.scope, expiresAt: 0 }) ||
+    !isDeepStrictEqual(stored.native, c.native) ||
+    !isDeepStrictEqual(stored.receipt, c.receipt)
+  ) {
+    return false
+  }
+  if (stored.input === null || c.input === null) {
+    if (stored.input !== c.input) return false
+  } else if (
+    stored.input.sequence !== c.input.sequence ||
+    stored.input.inputSha256 !== c.input.inputSha256 ||
+    (stored.input.serviceTier ?? undefined) !== (c.input.serviceTier ?? undefined)
+  ) {
+    return false
+  }
+  if (stored.turnReceiptV5 && c.turnReceiptV5) {
+    return stored.turnReceiptV5.semanticDigest === c.turnReceiptV5.semanticDigest
+  }
+  return true
+}
+
 export interface JournalRow {
   state: string
   ctx: Record<string, unknown>

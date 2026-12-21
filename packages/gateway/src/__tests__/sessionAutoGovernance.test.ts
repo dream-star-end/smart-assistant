@@ -28,9 +28,11 @@ import {
 import {
   AUTO_COMPACT_COOLDOWN_MS,
   AUTO_COMPACT_WINDOW_MS,
+  PRE_TURN_HARD_AUTO_COMPACT_RATIO,
   SafeUniversalOverflowRetryError,
   beginTurnOverflowContext,
   canRunAutoCompact,
+  cancelScheduledPostTurnAutoCompact,
   clearSessionAutoCompactState,
   clearTurnOverflowContext,
   getSessionContextWatermark,
@@ -39,8 +41,10 @@ import {
   isSafeUniversalOverflowSummary,
   isUniversalOverflowError,
   markSelfClientTurnForAutoCompact,
+  maybeAutoCompactAfterTurn,
   maybeAutoCompactBeforeTurn,
   recordSessionContextWatermark,
+  schedulePostTurnAutoCompact,
   tryUniversalOverflowAutoCompact,
 } from '../sessionAutoCompact.js'
 import {
@@ -182,35 +186,45 @@ describe('OCV5-841 Wave 2: Universal Seamless Auto-Compact & Anti-Loop Guards', 
     ]
     const baseNow = 1_700_000_000_000
 
-    // 1. Antigravity: byte-delta fallback pushes watermark >= 0.78 -> checkpoint_reset + quiet compacted event
+    // 1. Antigravity: byte-delta fallback pushes watermark into 78%–89% soft band ->
+    //    pre-turn defers (never blocks TTFT), post-turn compacts + enforces 3m cooldown & 3/15m cap.
     const agSession = makeFakeSession({ providerTag: 'antigravity' })
     const agEvents: any[] = []
-    // ~560KB bytes / 3.5 = 160,000 tokens / 200,000 window = 0.80 >= 0.78
+    // ~560KB bytes / 3.5 = 160,000 tokens / 200,000 window = 0.80 (>= 0.78, < 0.90)
     const wm = recordSessionContextWatermark(agSession.sessionKey, {
       engine: 'antigravity',
       windowTokens: 200_000,
       turnBytesDelta: 560_000,
       nowMs: baseNow,
     })
-    assert.ok(wm.usedRatio >= 0.78)
+    assert.ok(wm.usedRatio >= 0.78 && wm.usedRatio < PRE_TURN_HARD_AUTO_COMPACT_RATIO)
 
     const host = makeFakeLifecycleHost()
-    const run1 = await maybeAutoCompactBeforeTurn(
+    host.sessions.set(agSession.sessionKey, agSession)
+    const deferredPre = await maybeAutoCompactBeforeTurn(
       host,
       agSession,
       'continue seamlessly',
       (e) => agEvents.push(e),
       { nowMs: baseNow, loadHistoryMessages: async () => history, checkpointDir: ckptDir },
     )
+    assert.equal(deferredPre.compacted, false)
+    assert.equal(deferredPre.reason, 'deferred_post_turn')
+    assert.equal(agEvents.length, 0)
+
+    const run1 = await maybeAutoCompactAfterTurn(host, agSession, {
+      nowMs: baseNow,
+      loadHistoryMessages: async () => history,
+      checkpointDir: ckptDir,
+    })
     assert.equal(run1.compacted, true)
     assert.equal(run1.strategy, 'checkpoint_reset')
-    assert.equal(agEvents.filter((e) => e.kind === 'context_compacted').length, 1)
     assert.ok((getSessionContextWatermark(agSession.sessionKey)?.usedRatio ?? 1) < 0.2)
 
-    // Re-heat watermark immediately -> blocked by 3-minute cooldown
+    // Hard overflow (>= 0.90) still synchronously protects pre-turn when not throttled
     recordSessionContextWatermark(agSession.sessionKey, {
       engine: 'antigravity',
-      usedTokens: 170_000,
+      usedTokens: 185_000,
       windowTokens: 200_000,
       nowMs: baseNow + 60_000,
     })
@@ -224,11 +238,11 @@ describe('OCV5-841 Wave 2: Universal Seamless Auto-Compact & Anti-Loop Guards', 
     assert.equal(throttled1.compacted, false)
     assert.equal(throttled1.reason, 'throttled')
 
-    // Run 2 at +3m1s & Run 3 at +6m2s succeed; Run 4 at +9m3s blocked by max 3 per 15m window!
+    // Run 2 at +3m1s (hard pre-turn >= 0.90) & Run 3 at +6m2s succeed; Run 4 at +9m3s blocked by max 3 per 15m window!
     for (const offset of [AUTO_COMPACT_COOLDOWN_MS + 1_000, 2 * AUTO_COMPACT_COOLDOWN_MS + 2_000]) {
       recordSessionContextWatermark(agSession.sessionKey, {
         engine: 'antigravity',
-        usedTokens: 170_000,
+        usedTokens: 185_000,
         windowTokens: 200_000,
         nowMs: baseNow + offset,
       })
@@ -236,14 +250,15 @@ describe('OCV5-841 Wave 2: Universal Seamless Auto-Compact & Anti-Loop Guards', 
         host,
         agSession,
         'continue',
-        () => {},
+        (e) => agEvents.push(e),
         { nowMs: baseNow + offset, loadHistoryMessages: async () => history, checkpointDir: ckptDir },
       )
       assert.equal(r.compacted, true)
     }
+    assert.ok(agEvents.filter((e) => e.kind === 'context_compacted').length >= 1)
     recordSessionContextWatermark(agSession.sessionKey, {
       engine: 'antigravity',
-      usedTokens: 170_000,
+      usedTokens: 185_000,
       windowTokens: 200_000,
       nowMs: baseNow + 3 * AUTO_COMPACT_COOLDOWN_MS + 3_000,
     })
@@ -251,7 +266,7 @@ describe('OCV5-841 Wave 2: Universal Seamless Auto-Compact & Anti-Loop Guards', 
     // After 15m window rolls over -> allowed again
     assert.equal(canRunAutoCompact(agSession.sessionKey, baseNow + AUTO_COMPACT_WINDOW_MS + 5_000), true)
 
-    // 2. Codex Local -> native compactForHandoff()
+    // 2. Codex Local -> native compactForHandoff() (routine 81% post-turn, hard 92% pre-turn)
     let codexCompactCalls = 0
     const codexSession = makeFakeSession({
       providerTag: 'codex',
@@ -277,13 +292,18 @@ describe('OCV5-841 Wave 2: Universal Seamless Auto-Compact & Anti-Loop Guards', 
         shutdown: async () => {},
       }) as unknown as AgentSession['runner'],
     })
+    host.sessions.set(codexSession.sessionKey, codexSession)
     recordSessionContextWatermark(codexSession.sessionKey, {
       engine: 'codex',
       usedTokens: 210_000,
       windowTokens: 258_400,
       nowMs: baseNow,
     })
-    const codexRun = await maybeAutoCompactBeforeTurn(host, codexSession, 'keep going', () => {}, { nowMs: baseNow })
+    const codexDeferred = await maybeAutoCompactBeforeTurn(host, codexSession, 'keep going', () => {}, { nowMs: baseNow })
+    assert.equal(codexDeferred.compacted, false)
+    assert.equal(codexDeferred.reason, 'deferred_post_turn')
+    assert.equal(codexCompactCalls, 0)
+    const codexRun = await maybeAutoCompactAfterTurn(host, codexSession, { nowMs: baseNow })
     assert.equal(codexRun.compacted, true)
     assert.equal(codexRun.strategy, 'native_summary')
     assert.equal(codexCompactCalls, 1)
@@ -574,7 +594,7 @@ describe('OCV5-841 Wave 2 T2 Blocker Counter-Examples (B2/B3/B4/B5/B6/B7/B8/B10/
     })
     recordSessionContextWatermark(session.sessionKey, {
       engine: 'antigravity',
-      usedTokens: 160_000,
+      usedTokens: 185_000,
       windowTokens: 200_000,
       nowMs: baseNow,
     })
@@ -595,7 +615,7 @@ describe('OCV5-841 Wave 2 T2 Blocker Counter-Examples (B2/B3/B4/B5/B6/B7/B8/B10/
     })
     recordSessionContextWatermark(busySession.sessionKey, {
       engine: 'antigravity',
-      usedTokens: 165_000,
+      usedTokens: 185_000,
       windowTokens: 200_000,
       nowMs: baseNow,
     })
@@ -616,7 +636,7 @@ describe('OCV5-841 Wave 2 T2 Blocker Counter-Examples (B2/B3/B4/B5/B6/B7/B8/B10/
     })
     recordSessionContextWatermark(activeEngineSession.sessionKey, {
       engine: 'antigravity',
-      usedTokens: 170_000,
+      usedTokens: 185_000,
       windowTokens: 200_000,
       nowMs: baseNow,
     })
@@ -1176,13 +1196,13 @@ describe('OCV5-841 Wave 2 T2 Blocker Counter-Examples (B2/B3/B4/B5/B6/B7/B8/B10/
       }
     }
 
-    // Real inbound queued turn setup: beginPromptQueueExecutionFence + beginClientTurn + watermark 160k/200k
+    // Real inbound queued turn setup: beginPromptQueueExecutionFence + beginClientTurn + hard-overflow watermark 185k/200k
     const fence = sm.beginPromptQueueExecutionFence(key)
     sm.beginClientTurn(session)
     markSelfClientTurnForAutoCompact(session, fence)
     recordSessionContextWatermark(key, {
       engine: 'ccb',
-      usedTokens: 160_000,
+      usedTokens: 185_000,
       windowTokens: 200_000,
       nowMs: Date.now(),
     })
@@ -1456,33 +1476,39 @@ describe('OCV5-841 Wave 2 T2 Blocker Counter-Examples (B2/B3/B4/B5/B6/B7/B8/B10/
     ]
 
     try {
-      // 1. 78% pre-turn auto-compact works across webchat + wechat + telegram + feishu with empty SQLite!
+      // 1. 78%–89% auto-compact defers pre-turn and succeeds post-turn across webchat + wechat + telegram + feishu with empty SQLite!
       const baseNow = 1_720_000_000_000
       for (const ch of ['webchat', 'wechat', 'telegram', 'feishu'] as const) {
         const sess = makeFakeSession({
           sessionKey: `agent:main:${ch}:dm:pg-78-${ch}-${Date.now()}`,
           channel: ch,
           providerTag: 'antigravity',
-          _activeClientTurnCount: 1,
+          _activeClientTurnCount: 0,
         })
+        const pgHost = makeFakeLifecycleHost()
+        pgHost.sessions.set(sess.sessionKey, sess)
         recordSessionContextWatermark(sess.sessionKey, {
           engine: 'antigravity',
           usedTokens: 165_000,
           windowTokens: 200_000,
           nowMs: baseNow,
         })
-        markSelfClientTurnForAutoCompact(sess)
-        const events: any[] = []
-        const res = await maybeAutoCompactBeforeTurn(
-          makeFakeLifecycleHost(),
+        const preDeferred = await maybeAutoCompactBeforeTurn(
+          pgHost,
           sess,
           'continue work',
-          (e) => events.push(e),
+          () => {},
           { nowMs: baseNow, historicalMessages: masterHistoricalMessages, checkpointDir: ckptDir },
         )
-        assert.equal(res.compacted, true, `channel=${ch} must auto-compact from historicalMessages with empty SQLite`)
+        assert.equal(preDeferred.compacted, false)
+        assert.equal(preDeferred.reason, 'deferred_post_turn')
+        const res = await maybeAutoCompactAfterTurn(pgHost, sess, {
+          nowMs: baseNow,
+          historicalMessages: masterHistoricalMessages,
+          checkpointDir: ckptDir,
+        })
+        assert.equal(res.compacted, true, `channel=${ch} must auto-compact post-turn from historicalMessages with empty SQLite`)
         assert.equal(res.strategy, 'checkpoint_reset')
-        assert.equal(events.filter((e) => e.kind === 'context_compacted').length, 1)
         assert.ok((getSessionContextWatermark(sess.sessionKey)?.usedRatio ?? 1) < 0.2)
         assert.ok(peekPendingCheckpoint(sess.sessionKey, ckptDir))
       }
@@ -1660,7 +1686,7 @@ describe('OCV5-841 Wave 2 T2 Blocker Counter-Examples (B2/B3/B4/B5/B6/B7/B8/B10/
       })
       recordSessionContextWatermark(pendingExtSession.sessionKey, {
         engine: 'antigravity',
-        usedTokens: 165_000,
+        usedTokens: 185_000,
         windowTokens: 200_000,
       })
       const pendingCkptDir = mkdtempSync(join(tmpdir(), 'oc-w3-pending-ext-'))
@@ -1788,5 +1814,82 @@ describe('OCV5-841 Wave 2 T2 Blocker Counter-Examples (B2/B3/B4/B5/B6/B7/B8/B10/
     } finally {
       clearTimeout(timer)
     }
+  })
+
+  it('post-turn async auto-compact runs off the TTFT path, obeys queue fence & active turns, and cancels on next turn', async () => {
+    const ckptDir = makeTempDir('oc-post-turn-async-')
+    const history = [
+      { role: 'user', text: 'Analyze TTFT long tail' },
+      { role: 'assistant', text: 'Moving routine 78% compaction post-turn.' },
+    ]
+    const host = makeFakeLifecycleHost()
+    let queueHeld = false
+    ;(host as any)._promptQueueHolds = () => queueHeld
+
+    // 1. Prompt queue hold blocks post-turn compaction so queued user turns win immediately
+    const qSess = makeFakeSession({ providerTag: 'antigravity' })
+    host.sessions.set(qSess.sessionKey, qSess)
+    recordSessionContextWatermark(qSess.sessionKey, {
+      engine: 'antigravity',
+      usedTokens: 164_000,
+      windowTokens: 200_000,
+    })
+    queueHeld = true
+    assert.equal(
+      schedulePostTurnAutoCompact(host, qSess, { loadHistoryMessages: async () => history, checkpointDir: ckptDir }),
+      false,
+    )
+    const heldRes = await maybeAutoCompactAfterTurn(host, qSess, {
+      loadHistoryMessages: async () => history,
+      checkpointDir: ckptDir,
+    })
+    assert.deepEqual(heldRes, { compacted: false, reason: 'queue_held' })
+    queueHeld = false
+
+    // 2. Active client turn blocks post-turn compaction cleanly without consuming cooldown
+    qSess._activeClientTurnCount = 1
+    const busyRes = await maybeAutoCompactAfterTurn(host, qSess, {
+      loadHistoryMessages: async () => history,
+      checkpointDir: ckptDir,
+    })
+    assert.deepEqual(busyRes, { compacted: false, reason: 'SESSION_BUSY' })
+    assert.equal(canRunAutoCompact(qSess.sessionKey), true)
+    qSess._activeClientTurnCount = 0
+
+    // 3. Scheduled post-turn timer is cancelled immediately if next user turn calls maybeAutoCompactBeforeTurn
+    let loaderCalls = 0
+    const scheduled = schedulePostTurnAutoCompact(host, qSess, {
+      loadHistoryMessages: async () => {
+        loaderCalls += 1
+        return history
+      },
+      checkpointDir: ckptDir,
+    })
+    assert.equal(scheduled, true)
+    const preNext = await maybeAutoCompactBeforeTurn(host, qSess, 'fast follow-up', () => {}, {
+      loadHistoryMessages: async () => {
+        loaderCalls += 1
+        return history
+      },
+      checkpointDir: ckptDir,
+    })
+    assert.deepEqual(preNext, { compacted: false, reason: 'deferred_post_turn' })
+    await new Promise((r) => setTimeout(r, 25))
+    assert.equal(loaderCalls, 0, 'pending post-turn timer must be cancelled when the next turn arrives')
+
+    // 4. When session stays idle after turn completion, scheduled post-turn compaction runs asynchronously and resets watermark
+    const scheduledIdle = schedulePostTurnAutoCompact(host, qSess, {
+      loadHistoryMessages: async () => {
+        loaderCalls += 1
+        return history
+      },
+      checkpointDir: ckptDir,
+    })
+    assert.equal(scheduledIdle, true)
+    await new Promise((r) => setTimeout(r, 40))
+    assert.equal(loaderCalls, 1)
+    assert.ok((getSessionContextWatermark(qSess.sessionKey)?.usedRatio ?? 1) < 0.2)
+    assert.ok(peekPendingCheckpoint(qSess.sessionKey, ckptDir))
+    cancelScheduledPostTurnAutoCompact(qSess.sessionKey)
   })
 })

@@ -17,8 +17,14 @@ import {
   parseRetryAfterMs,
   type PoolOutcome,
 } from '../account-pool/policy/outcome.js'
+import { DEFAULT_POLICY } from '../account-pool/policy/decide.js'
+import { accountPoolChannelFor } from '../account-pool/poolCandidates.js'
 import type { AccountHealthTracker } from '../account-pool/health.js'
-import { maybeUpdateAccountQuotaCodex } from '../account-pool/quota.js'
+import {
+  isQuotaHardExhausted,
+  maybeUpdateAccountQuotaCodex,
+  type AccountQuotaSnapshot,
+} from '../account-pool/quota.js'
 import { extractChatGptAccountId } from '../codex-auth/extractAccountId.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createHash, randomBytes } from 'node:crypto'
@@ -135,10 +141,24 @@ export interface CodexRelayBindingRow {
   accountStatus: string | null
   /** Bound account's account_groups id. Null when unbound or the join missed. */
   accountGroupId?: bigint | null
+  /** Cooldown expiry timestamp when accountStatus === 'cooldown'. */
+  cooldownUntil?: Date | null
+  /** Cooldown reason (e.g. 'rate_limited', 'quota_exhausted', 'auth', 'credential'). */
+  cooldownReason?: string | null
+}
+
+export interface CodexGroupCooldownProbe {
+  hasActiveAccount: boolean
+  shortestCooldownUntil: Date | null
+  shortestCooldownAccountId: bigint | null
 }
 
 export interface CodexRelayDb {
   readContainerBinding(containerId: number): Promise<CodexRelayBindingRow | null>
+  /** Pre-flight probe (OCV5-1485): inspect same-group Codex accounts for active sibling or short cooldown. */
+  probeGroupCodexAvailability?(groupId: bigint | null): Promise<CodexGroupCooldownProbe>
+  /** Pre-flight recovery (OCV5-1485): half-open expired non-auth/non-credential Codex cooldowns. */
+  halfOpenExpiredCodexCooldowns?(): Promise<number>
 }
 
 export interface CodexRelayDispatcherInfo {
@@ -167,12 +187,22 @@ export interface CodexRelayDeps {
   logger?: Logger
   pgPool?: Pool
   preCheckRedis?: PreCheckRedis
-  healthTracker?: Pick<AccountHealthTracker, 'onSuccess' | 'applyOutcome'>
+  healthTracker?: Pick<AccountHealthTracker, 'onSuccess' | 'applyOutcome'> & {
+    halfOpen?: () => Promise<unknown>
+  }
   triggerCodexDisableFanout?: (accountId: bigint) => void
   onImageCharge?: (userId: bigint, payload: { costCredits: string; balanceAfter: string | null }) => void
   image2Enabled?: boolean
   /** GPT image model allowlist (OCV5-587); parsed from env when omitted. */
   imageModelPolicy?: ImageModelPolicy
+  /** OCV5-1485: bounded pre-flight wait window for short all-pool cooldowns (default 35s). */
+  preflightCooldownWaitMs?: number
+  /** OCV5-1485: optional jitter generator (ms) added after cooldown expiry. */
+  preflightCooldownJitterMs?: () => number
+  /** Test seam: clock override (ms). */
+  nowMs?: () => number
+  /** Test seam: abortable sleep override. */
+  sleepMs?: (ms: number, signal: AbortSignal) => Promise<void>
 }
 
 function sendJsonError(
@@ -181,10 +211,11 @@ function sendJsonError(
   code: string,
   message: string,
   requestId: string,
+  details?: Record<string, unknown>,
 ): void {
   res.statusCode = status
   res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  res.end(JSON.stringify({ error: { code, message }, requestId }))
+  res.end(JSON.stringify({ error: { code, message, ...(details ?? {}) }, requestId }))
 }
 
 const CODEX_OFFICIAL_RELAY_BASE_PATH = codexRelayBasePathForUpstream(CODEX_OFFICIAL_UPSTREAM_BASE_URL)
@@ -1124,6 +1155,440 @@ export function parseAnnotatedImageRequest(body: Buffer): AnnotatedImageRequest 
   return value as AnnotatedImageRequest
 }
 
+const PREFLIGHT_COOLDOWN_POLL_DELAYS_MS = [0, 40, 100, 200, 400, 700, 900] as const
+
+function parseOptionalDate(raw: Date | string | null | undefined): Date | null {
+  if (raw == null) return null
+  const d = raw instanceof Date ? raw : new Date(raw)
+  return Number.isFinite(d.getTime()) ? d : null
+}
+
+function isAutoRecoverableCooldownReason(reason: string | null | undefined): boolean {
+  return reason !== 'auth' && reason !== 'credential'
+}
+
+type PreflightCooldownRecoveryResult =
+  | { kind: 'active'; binding: CodexRelayBindingRow; switched: boolean; waitedMs: number; halfOpened: boolean }
+  | { kind: 'aborted'; waitedMs: number }
+  | { kind: 'binding_changed'; status: 401 | 409 | 503; code: string; message: string }
+  | { kind: 'unavailable'; binding: CodexRelayBindingRow; cooldownRemainingMs: number | null; waitedMs: number; outcome: string }
+
+type PreflightBindingPollResult =
+  | { kind: 'active'; binding: CodexRelayBindingRow }
+  | { kind: 'aborted' }
+  | { kind: 'binding_changed'; status: 401 | 409 | 503; code: string; message: string }
+  | { kind: 'pending'; binding: CodexRelayBindingRow }
+
+type PreflightRecoveryDeps = Pick<
+  CodexRelayDeps,
+  | 'db'
+  | 'healthTracker'
+  | 'triggerCodexDisableFanout'
+  | 'preflightCooldownWaitMs'
+  | 'preflightCooldownJitterMs'
+  | 'nowMs'
+  | 'sleepMs'
+>
+
+function validateRefreshedBinding(
+  row: CodexRelayBindingRow | null,
+  expectedUserId: bigint,
+): { ok: true; binding: CodexRelayBindingRow } | { ok: false; status: 401 | 409 | 503; code: string; message: string } {
+  if (!row) return { ok: false, status: 409, code: 'CONTAINER_BINDING_CHANGED', message: 'container row vanished' }
+  if (row.userId !== expectedUserId) return { ok: false, status: 401, code: 'UNAUTHORIZED', message: 'container identity verification failed' }
+  if (row.state !== 'active') return { ok: false, status: 409, code: 'CONTAINER_BINDING_CHANGED', message: 'container is not active' }
+  if (row.codexAccountId === null) return { ok: false, status: 503, code: 'NO_BOUND_CODEX_ACCOUNT', message: 'container has no codex account bound' }
+  return { ok: true, binding: row }
+}
+
+function isUsableActiveCodexBinding(row: CodexRelayBindingRow, originalGroupId: bigint | null): boolean {
+  if (row.provider !== 'codex' || row.accountStatus !== 'active' || row.codexAccountId === null) return false
+  if (originalGroupId !== null && row.accountGroupId != null && row.accountGroupId !== originalGroupId) return false
+  return true
+}
+
+function computeRemainingMs(until: Date | null | undefined, nowMs: () => number): number | null {
+  return until != null ? Math.max(0, until.getTime() - nowMs()) : null
+}
+
+async function tryHalfOpenExpiredCodex(deps: PreflightRecoveryDeps): Promise<void> {
+  if (deps.healthTracker?.halfOpen) {
+    await deps.healthTracker.halfOpen().catch(() => {})
+  }
+  if (deps.db.halfOpenExpiredCodexCooldowns) {
+    await deps.db.halfOpenExpiredCodexCooldowns().catch(() => 0)
+  }
+}
+
+async function pollForActiveCodexBinding(args: {
+  containerId: number
+  expectedUserId: bigint
+  originalGroupId: bigint | null
+  initialBinding: CodexRelayBindingRow
+  delays: readonly number[]
+  signal: AbortSignal
+  deps: PreflightRecoveryDeps
+  sleep: (ms: number, signal: AbortSignal) => Promise<void>
+}): Promise<PreflightBindingPollResult> {
+  let latest = args.initialBinding
+  for (const ms of args.delays) {
+    if (args.signal.aborted) return { kind: 'aborted' }
+    if (ms > 0) {
+      try {
+        await args.sleep(ms, args.signal)
+      } catch {
+        if (args.signal.aborted) return { kind: 'aborted' }
+        throw new Error('preflight cooldown poll sleep failed')
+      }
+    }
+    if (args.signal.aborted) return { kind: 'aborted' }
+    const checked = validateRefreshedBinding(await args.deps.db.readContainerBinding(args.containerId), args.expectedUserId)
+    if (!checked.ok) return { kind: 'binding_changed', status: checked.status, code: checked.code, message: checked.message }
+    latest = checked.binding
+    if (isUsableActiveCodexBinding(latest, args.originalGroupId)) {
+      return { kind: 'active', binding: latest }
+    }
+  }
+  return { kind: 'pending', binding: latest }
+}
+
+async function waitAndRecoverShortCooldown(args: {
+  containerId: number
+  expectedUserId: bigint
+  originalAccountId: bigint
+  originalGroupId: bigint | null
+  current: CodexRelayBindingRow
+  targetUntil: Date
+  targetAccountId: bigint | null
+  targetRemainingMs: number
+  startedAt: number
+  signal: AbortSignal
+  deps: PreflightRecoveryDeps
+  nowMs: () => number
+  sleep: (ms: number, signal: AbortSignal) => Promise<void>
+  jitterMs: () => number
+  userLog: Logger
+}): Promise<PreflightCooldownRecoveryResult> {
+  const { containerId, expectedUserId, originalAccountId, originalGroupId, targetUntil, startedAt, signal, deps, nowMs, sleep } = args
+  const sleepDurationMs = args.targetRemainingMs + Math.max(0, args.jitterMs())
+  args.userLog.info('codex_preflight_cooldown_waiting', {
+    codexAccountId: String(args.current.codexAccountId),
+    targetAccountId: args.targetAccountId !== null ? String(args.targetAccountId) : null,
+    cooldownRemainingMs: args.targetRemainingMs,
+    waitMs: sleepDurationMs,
+  })
+  try {
+    if (sleepDurationMs > 0) await sleep(sleepDurationMs, signal)
+  } catch {
+    if (signal.aborted) return { kind: 'aborted', waitedMs: Math.max(0, nowMs() - startedAt) }
+    throw new Error('preflight cooldown wait sleep failed')
+  }
+  if (signal.aborted) return { kind: 'aborted', waitedMs: Math.max(0, nowMs() - startedAt) }
+
+  await tryHalfOpenExpiredCodex(deps)
+  const checked = validateRefreshedBinding(await deps.db.readContainerBinding(containerId), expectedUserId)
+  if (!checked.ok) return { kind: 'binding_changed', status: checked.status, code: checked.code, message: checked.message }
+  let current = checked.binding
+  if (isUsableActiveCodexBinding(current, originalGroupId)) {
+    return {
+      kind: 'active',
+      binding: current,
+      switched: current.codexAccountId !== originalAccountId,
+      waitedMs: Math.max(0, nowMs() - startedAt),
+      halfOpened: true,
+    }
+  }
+  if (deps.triggerCodexDisableFanout && current.codexAccountId !== null) {
+    deps.triggerCodexDisableFanout(current.codexAccountId)
+    const polled = await pollForActiveCodexBinding({
+      containerId, expectedUserId, originalGroupId, initialBinding: current,
+      delays: PREFLIGHT_COOLDOWN_POLL_DELAYS_MS, signal, deps, sleep,
+    })
+    if (polled.kind === 'aborted') return { kind: 'aborted', waitedMs: Math.max(0, nowMs() - startedAt) }
+    if (polled.kind === 'binding_changed') return polled
+    if (polled.kind === 'active') {
+      return {
+        kind: 'active',
+        binding: polled.binding,
+        switched: polled.binding.codexAccountId !== originalAccountId,
+        waitedMs: Math.max(0, nowMs() - startedAt),
+        halfOpened: true,
+      }
+    }
+    current = polled.binding
+  }
+  return {
+    kind: 'unavailable',
+    binding: current,
+    cooldownRemainingMs: computeRemainingMs(current.cooldownUntil, nowMs) ?? computeRemainingMs(targetUntil, nowMs),
+    waitedMs: Math.max(0, nowMs() - startedAt),
+    outcome: 'still_unavailable_after_wait',
+  }
+}
+
+function selectShortCooldownTarget(
+  current: CodexRelayBindingRow,
+  probe: CodexGroupCooldownProbe | null,
+): { until: Date | null; accountId: bigint | null } {
+  if (probe?.shortestCooldownUntil) {
+    return { until: probe.shortestCooldownUntil, accountId: probe.shortestCooldownAccountId }
+  }
+  if (current.accountStatus === 'cooldown' && current.cooldownUntil != null && isAutoRecoverableCooldownReason(current.cooldownReason)) {
+    return { until: current.cooldownUntil, accountId: current.codexAccountId }
+  }
+  return { until: null, accountId: null }
+}
+
+/**
+ * OCV5-1485: Pre-flight recovery when the bound Codex account is in `cooldown`.
+ */
+async function recoverPreflightCooldownBinding(args: {
+  req: IncomingMessage
+  res: ServerResponse
+  containerId: number
+  expectedUserId: bigint
+  initialBinding: CodexRelayBindingRow
+  deps: PreflightRecoveryDeps
+  userLog: Logger
+}): Promise<PreflightCooldownRecoveryResult> {
+  const { req, res, containerId, expectedUserId, deps, userLog } = args
+  const nowMs = deps.nowMs ?? (() => Date.now())
+  const sleep = deps.sleepMs ?? waitForImageRetry
+  const waitWindowMs = deps.preflightCooldownWaitMs ?? (DEFAULT_POLICY.rateLimitBaseMs + 5_000)
+  const jitterMs = deps.preflightCooldownJitterMs ?? (() => 100 + Math.floor(Math.random() * 150))
+  const startedAt = nowMs()
+  let current = args.initialBinding
+  const originalAccountId = current.codexAccountId!
+  const originalGroupId = current.accountGroupId ?? null
+
+  const preflightAbort = new AbortController()
+  const onAbort = () => preflightAbort.abort()
+  req.once('aborted', onAbort)
+  res.once('close', onAbort)
+  if (req.aborted || res.closed || res.destroyed || res.writableEnded || Boolean(req.socket?.destroyed)) {
+    preflightAbort.abort()
+  }
+
+  try {
+    if (preflightAbort.signal.aborted) return { kind: 'aborted', waitedMs: 0 }
+
+    if (
+      current.cooldownUntil != null &&
+      isAutoRecoverableCooldownReason(current.cooldownReason) &&
+      current.cooldownUntil.getTime() <= nowMs()
+    ) {
+      await tryHalfOpenExpiredCodex(deps)
+      const checked = validateRefreshedBinding(await deps.db.readContainerBinding(containerId), expectedUserId)
+      if (!checked.ok) return { kind: 'binding_changed', status: checked.status, code: checked.code, message: checked.message }
+      current = checked.binding
+      if (isUsableActiveCodexBinding(current, originalGroupId)) {
+        return { kind: 'active', binding: current, switched: current.codexAccountId !== originalAccountId, waitedMs: Math.max(0, nowMs() - startedAt), halfOpened: true }
+      }
+    }
+
+    let probe = deps.db.probeGroupCodexAvailability
+      ? await deps.db.probeGroupCodexAvailability(originalGroupId).catch(() => null)
+      : null
+    if (deps.triggerCodexDisableFanout && current.codexAccountId !== null && (probe === null || probe.hasActiveAccount)) {
+      deps.triggerCodexDisableFanout(current.codexAccountId)
+      const polled = await pollForActiveCodexBinding({
+        containerId, expectedUserId, originalGroupId, initialBinding: current,
+        delays: PREFLIGHT_COOLDOWN_POLL_DELAYS_MS, signal: preflightAbort.signal, deps, sleep,
+      })
+      if (polled.kind === 'aborted') return { kind: 'aborted', waitedMs: Math.max(0, nowMs() - startedAt) }
+      if (polled.kind === 'binding_changed') return polled
+      if (polled.kind === 'active') {
+        return { kind: 'active', binding: polled.binding, switched: polled.binding.codexAccountId !== originalAccountId, waitedMs: Math.max(0, nowMs() - startedAt), halfOpened: false }
+      }
+      current = polled.binding
+      if (deps.db.probeGroupCodexAvailability) {
+        probe = await deps.db.probeGroupCodexAvailability(originalGroupId).catch(() => probe)
+      }
+    }
+
+    const target = selectShortCooldownTarget(current, probe)
+    const targetRemainingMs = computeRemainingMs(target.until, nowMs)
+    if (target.until !== null && targetRemainingMs !== null && targetRemainingMs <= waitWindowMs) {
+      return await waitAndRecoverShortCooldown({
+        containerId, expectedUserId, originalAccountId, originalGroupId, current,
+        targetUntil: target.until, targetAccountId: target.accountId, targetRemainingMs,
+        startedAt, signal: preflightAbort.signal, deps, nowMs, sleep, jitterMs, userLog,
+      })
+    }
+
+    const cooldownRemainingMs = computeRemainingMs(current.cooldownUntil, nowMs) ?? targetRemainingMs
+    const outcome = !isAutoRecoverableCooldownReason(current.cooldownReason)
+      ? 'auth_cooldown_not_waitable'
+      : targetRemainingMs !== null && targetRemainingMs > waitWindowMs
+        ? 'cooldown_exceeds_wait_window'
+        : 'no_recoverable_account'
+    return { kind: 'unavailable', binding: current, cooldownRemainingMs, waitedMs: Math.max(0, nowMs() - startedAt), outcome }
+  } finally {
+    req.off('aborted', onAbort)
+    res.off('close', onAbort)
+  }
+}
+
+async function ensureActiveBoundCodexAccount(args: {
+  req: IncomingMessage
+  res: ServerResponse
+  requestId: string
+  containerId: number
+  expectedUserId: bigint
+  binding: CodexRelayBindingRow
+  deps: PreflightRecoveryDeps
+  userLog: Logger
+  cancelReservedImage: (code: string) => Promise<void>
+}): Promise<{ ok: true; binding: CodexRelayBindingRow; switched: boolean } | { ok: false }> {
+  const { req, res, requestId, containerId, expectedUserId, deps, userLog, cancelReservedImage } = args
+  let binding = args.binding
+  if (binding.codexAccountId === null) {
+    await cancelReservedImage('account_unavailable')
+    userLog.warn('no_bound_account')
+    sendJsonError(res, 503, 'NO_BOUND_CODEX_ACCOUNT', 'container has no codex account bound', requestId)
+    return { ok: false }
+  }
+  if (binding.provider === 'codex' && binding.accountStatus === 'cooldown') {
+    const previousAccountId = binding.codexAccountId
+    const recovery = await recoverPreflightCooldownBinding({
+      req, res, containerId, expectedUserId, initialBinding: binding, deps, userLog,
+    })
+    if (recovery.kind === 'aborted') {
+      await cancelReservedImage('client_aborted')
+      userLog.info('bound_account_cooldown_wait_aborted', {
+        codexAccountId: String(previousAccountId),
+        waitedMs: recovery.waitedMs,
+      })
+      return { ok: false }
+    }
+    if (recovery.kind === 'binding_changed') {
+      await cancelReservedImage('account_unavailable')
+      sendJsonError(res, recovery.status, recovery.code, recovery.message, requestId)
+      return { ok: false }
+    }
+    if (recovery.kind === 'active') {
+      userLog.info(recovery.switched ? 'codex_preflight_cooldown_switched' : 'codex_preflight_cooldown_recovered', {
+        fromAccountId: String(previousAccountId),
+        codexAccountId: String(recovery.binding.codexAccountId),
+        waitedMs: recovery.waitedMs,
+        halfOpened: recovery.halfOpened,
+      })
+      return { ok: true, binding: recovery.binding, switched: recovery.switched }
+    }
+    binding = recovery.binding
+    await cancelReservedImage('account_unavailable')
+    userLog.warn('bound_account_not_active', {
+      code: 'CODEX_ACCOUNT_NOT_ACTIVE',
+      codexAccountId: String(binding.codexAccountId),
+      provider: binding.provider,
+      accountStatus: binding.accountStatus,
+      cooldownReason: binding.cooldownReason ?? null,
+      cooldownRemainingMs: recovery.cooldownRemainingMs,
+      waitedMs: recovery.waitedMs,
+      recoveryOutcome: recovery.outcome,
+    })
+    sendJsonError(res, 503, 'CODEX_ACCOUNT_NOT_ACTIVE', 'bound codex account is not active', requestId, {
+      codexAccountId: String(binding.codexAccountId),
+      accountStatus: binding.accountStatus,
+      cooldownRemainingMs: recovery.cooldownRemainingMs,
+    })
+    return { ok: false }
+  }
+  if (binding.provider !== 'codex' || binding.accountStatus !== 'active') {
+    const cooldownRemainingMs = computeRemainingMs(binding.cooldownUntil, deps.nowMs ?? (() => Date.now()))
+    await cancelReservedImage('account_unavailable')
+    userLog.warn('bound_account_not_active', {
+      code: 'CODEX_ACCOUNT_NOT_ACTIVE',
+      codexAccountId: String(binding.codexAccountId),
+      provider: binding.provider,
+      accountStatus: binding.accountStatus,
+      cooldownReason: binding.cooldownReason ?? null,
+      cooldownRemainingMs,
+    })
+    sendJsonError(res, 503, 'CODEX_ACCOUNT_NOT_ACTIVE', 'bound codex account is not active', requestId, {
+      codexAccountId: String(binding.codexAccountId),
+      accountStatus: binding.accountStatus,
+      cooldownRemainingMs,
+    })
+    return { ok: false }
+  }
+  return { ok: true, binding, switched: false }
+}
+
+async function queryGroupCodexAvailability(groupId: bigint | null): Promise<CodexGroupCooldownProbe> {
+  const channel = accountPoolChannelFor('codex')
+  const params: unknown[] = []
+  const where = [`provider = 'codex'`, `status IN ('active', 'cooldown')`]
+  if (channel !== null) {
+    params.push(channel)
+    where.push(`runtime_channel = $${params.length}`)
+  }
+  if (groupId !== null) {
+    params.push(String(groupId))
+    where.push(`group_id = $${params.length}`)
+  }
+  const r = await query<
+    {
+      id: string
+      status: string
+      cooldown_until: Date | string | null
+      cooldown_reason: string | null
+    } & AccountQuotaSnapshot
+  >(
+    `SELECT id::text AS id, status, cooldown_until, cooldown_reason,
+            quota_5h_pct, quota_5h_resets_at, quota_7d_pct, quota_7d_resets_at, quota_updated_at
+       FROM claude_accounts
+      WHERE ${where.join(' AND ')}`,
+    params,
+  )
+  const now = new Date()
+  let hasActiveAccount = false
+  let shortestCooldownUntil: Date | null = null
+  let shortestCooldownAccountId: bigint | null = null
+  for (const row of r.rows) {
+    if (row.status === 'active') {
+      if (!isQuotaHardExhausted(row, now)) hasActiveAccount = true
+      continue
+    }
+    if (row.status === 'cooldown' && isAutoRecoverableCooldownReason(row.cooldown_reason)) {
+      const until = parseOptionalDate(row.cooldown_until)
+      if (until !== null && (shortestCooldownUntil === null || until.getTime() < shortestCooldownUntil.getTime())) {
+        shortestCooldownUntil = until
+        shortestCooldownAccountId = BigInt(row.id)
+      }
+    }
+  }
+  return { hasActiveAccount, shortestCooldownUntil, shortestCooldownAccountId }
+}
+
+async function halfOpenExpiredCodexRows(): Promise<number> {
+  const channel = accountPoolChannelFor('codex')
+  const params: unknown[] = []
+  const where = [
+    "provider = 'codex'",
+    "status = 'cooldown'",
+    'cooldown_until IS NOT NULL',
+    'cooldown_until <= NOW()',
+    "(cooldown_reason IS NULL OR cooldown_reason NOT IN ('auth', 'credential'))",
+  ]
+  if (channel !== null) {
+    params.push(channel)
+    where.push(`runtime_channel = $${params.length}`)
+  }
+  const r = await query(
+    `UPDATE claude_accounts
+        SET status = 'active',
+            health_score = 50,
+            cooldown_until = NULL,
+            cooldown_reason = NULL,
+            next_probe_at = NULL,
+            updated_at = NOW()
+      WHERE ${where.join(' AND ')}`,
+    params,
+  )
+  return r.rowCount ?? 0
+}
+
 export function makeDefaultCodexRelayDb(): CodexRelayDb {
   return {
     async readContainerBinding(containerId) {
@@ -1134,13 +1599,17 @@ export function makeDefaultCodexRelayDb(): CodexRelayDb {
         provider: string | null
         account_status: string | null
         account_group_id: string | null
+        cooldown_until: Date | string | null
+        cooldown_reason: string | null
       }>(
         `SELECT ac.codex_account_id::text AS codex_account_id,
                 ac.user_id::text AS user_id,
                 ac.state,
                 ca.provider,
                 ca.status AS account_status,
-                ca.group_id::text AS account_group_id
+                ca.group_id::text AS account_group_id,
+                ca.cooldown_until,
+                ca.cooldown_reason
            FROM agent_containers ac -- state selected above; handler rejects non-active
            LEFT JOIN claude_accounts ca ON ca.id = ac.codex_account_id
           WHERE ac.id = $1 AND ac.runtime_channel = $2 AND ac.runtime_kind = 'docker'`,
@@ -1155,8 +1624,12 @@ export function makeDefaultCodexRelayDb(): CodexRelayDb {
         provider: row.provider,
         accountStatus: row.account_status,
         accountGroupId: row.account_group_id == null ? null : BigInt(row.account_group_id),
+        cooldownUntil: parseOptionalDate(row.cooldown_until),
+        cooldownReason: row.cooldown_reason ?? null,
       }
     },
+    probeGroupCodexAvailability: queryGroupCodexAvailability,
+    halfOpenExpiredCodexCooldowns: halfOpenExpiredCodexRows,
   }
 }
 
@@ -1454,25 +1927,23 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
       }
       mappedUrl = mapRouteContextUrl(routeContext, routeReq.suffix, routeReq.search)
     } else {
-      if (binding.codexAccountId === null) {
-        await cancelReservedImage('account_unavailable')
-        userLog.warn('no_bound_account')
-        sendJsonError(res, 503, 'NO_BOUND_CODEX_ACCOUNT', 'container has no codex account bound', requestId)
-        return
-      }
-      if (binding.provider !== 'codex' || binding.accountStatus !== 'active') {
-        await cancelReservedImage('account_unavailable')
-        userLog.warn('bound_account_not_active', {
-          codexAccountId: String(binding.codexAccountId),
-          provider: binding.provider,
-          accountStatus: binding.accountStatus,
-        })
-        sendJsonError(res, 503, 'CODEX_ACCOUNT_NOT_ACTIVE', 'bound codex account is not active', requestId)
-        return
-      }
+      const ensured = await ensureActiveBoundCodexAccount({
+        req,
+        res,
+        requestId,
+        containerId: identity.containerId,
+        expectedUserId: BigInt(identity.userId),
+        binding,
+        deps,
+        userLog,
+        cancelReservedImage,
+      })
+      if (!ensured.ok) return
+      binding = ensured.binding
+      const preflightSwitched = ensured.switched
 
       try {
-        egress = await resolveDispatcher(binding.codexAccountId)
+        egress = await resolveDispatcher(binding.codexAccountId!)
       } catch (err) {
         await cancelReservedImage('egress_unavailable')
         const fields = err instanceof CodexEgressError
@@ -1491,7 +1962,14 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
           mappedUrl.upstreamHost === officialUpstreamUrl.host &&
           mappedUrl.upstreamPath === officialUpstreamUrl.pathname + '/responses' && hasCodexTurnId(req)) {
         handoffKey = handoffs.key(req, identity, binding.accountGroupId)
-        staleAuth = handoffs.matches(handoffKey, binding.codexAccountId)
+        staleAuth = handoffs.matches(handoffKey, binding.codexAccountId!)
+      }
+      if (preflightSwitched) {
+        if (handoffKey) handoffs.remember(handoffKey, binding.codexAccountId!)
+        const rawAuth = req.headers[CODEX_UPSTREAM_AUTH_HEADER]
+        if (typeof rawAuth === 'string' && rawAuth.trim().length > 0) {
+          staleAuth = true
+        }
       }
       const upstreamAuthRaw = staleAuth ? undefined : req.headers[CODEX_UPSTREAM_AUTH_HEADER]
       hadContainerUpstreamAuth =
@@ -1499,7 +1977,7 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
       containerUpstreamAuth = hadContainerUpstreamAuth ? (upstreamAuthRaw as string) : null
       if (!hadContainerUpstreamAuth) {
         try {
-          fallbackAccessToken = await readBoundAccountAccessToken(binding.codexAccountId)
+          fallbackAccessToken = await readBoundAccountAccessToken(binding.codexAccountId!)
         } catch (err) {
           await cancelReservedImage('token_unavailable')
           userLog.warn('auth_fallback_token_read_failed', {

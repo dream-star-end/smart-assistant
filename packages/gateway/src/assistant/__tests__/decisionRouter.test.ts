@@ -758,3 +758,55 @@ test('personal decision → Neon routine workers, explicit pins and heavy policy
   assert.equal(fallback.resolveModelForTier('light'),neon)
   assert.equal((await fallback.route(input)).source,'heuristic_rules')
 })
+
+test('loadDecisionRouter stays quiet on absent optional gcli.json (ENOENT) while warning on malformed or unsafe config', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'router-loader-log-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  const stderrChunks: string[] = []
+  const origWrite = process.stderr.write.bind(process.stderr)
+  process.stderr.write = ((chunk: string | Uint8Array, ...args: unknown[]) => {
+    stderrChunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'))
+    return (origWrite as (...a: unknown[]) => boolean)(chunk, ...args)
+  }) as typeof process.stderr.write
+  t.after(() => {
+    process.stderr.write = origWrite
+  })
+
+  // 1. Optional gcli.json absent (ENOENT) -> zero decision_router_configuration_failed warnings
+  const missingRouter = await loadDecisionRouter(join(dir, 'gcli.json'), ASSISTANT_DEFAULT_MODEL_MAP, {
+    env: {},
+    homeDir: dir,
+  })
+  assert.equal((await missingRouter.route(input)).source, 'heuristic_rules')
+  assert.equal(
+    stderrChunks.some((line) => line.includes('decision_router_configuration_failed')),
+    false,
+  )
+
+  // 2. Malformed gcli.json -> emits decision_router_configuration_failed warning
+  stderrChunks.length = 0
+  const malformedPath = join(dir, 'bad-gcli.json')
+  writeFileSync(malformedPath, '{not-valid-json')
+  const malformedRouter = await loadDecisionRouter(malformedPath, ASSISTANT_DEFAULT_MODEL_MAP, {
+    env: {},
+    homeDir: dir,
+  })
+  assert.equal((await malformedRouter.route(input)).source, 'heuristic_rules')
+  assert.ok(
+    stderrChunks.some(
+      (line) => line.includes('decision_router_configuration_failed') && line.includes('SyntaxError'),
+    ),
+  )
+
+  // 3. Unsafe non-HTTPS base_url -> emits decision_router_configuration_failed warning
+  stderrChunks.length = 0
+  const unsafePath = join(dir, 'unsafe-gcli.json')
+  writeFileSync(unsafePath, JSON.stringify({ api_key: apiKey, base_url: 'http://example.com/v1' }))
+  const unsafeRouter = await loadDecisionRouter(unsafePath, ASSISTANT_DEFAULT_MODEL_MAP, {
+    env: {},
+    homeDir: dir,
+  })
+  assert.equal((await unsafeRouter.route(input)).source, 'heuristic_rules')
+  assert.ok(stderrChunks.some((line) => line.includes('decision_router_configuration_failed')))
+})

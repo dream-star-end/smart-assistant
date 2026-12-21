@@ -115,6 +115,7 @@ import {
   clearTurnOverflowContext,
   getTurnActiveCheckpointGeneration,
   maybeAutoCompactBeforeTurn,
+  schedulePostTurnAutoCompact,
 } from './sessionAutoCompact.js'
 import type { SessionHostPort as SessionManager } from './contracts/sessionHostPort.js'
 import type { AgentSession } from './sessionTypes.js'
@@ -629,7 +630,7 @@ export async function submit(
     model && model !== session.model ? { ...opts, submittedModel: model } : opts,
   )
   pipeline.once(compact.compacted ? 'precompact_completed' :
-    compact.reason === 'native_headroom' ? 'precompact_deferred' : 'precompact_exit')
+    compact.reason === 'native_headroom' || compact.reason === 'deferred_post_turn' ? 'precompact_deferred' : 'precompact_exit')
   pipeline.once('submit_lock_wait')
   const prev = session.lock
   let release: () => void = () => {}
@@ -647,6 +648,7 @@ export async function submit(
   let logicalTurnRun: Promise<void> | null = null; let historyGuard: PreInjectHistoryGuard | undefined
   let pendingCheckpoint: PersistedCheckpointRecord | null = null
   let checkpointAcked = false
+  let postTurnHistoricalMessages: readonly unknown[] | undefined = opts?.historicalMessages
   if (queueTurn) { this._promptQueueExecutions.add(session); this._promptQueueExecutionKeys.add(session.sessionKey) }
   session.lock = new Promise<void>((r) => (release = r))
   cancelIdlePreExpiry(session)
@@ -750,6 +752,9 @@ export async function submit(
       )
     }
     const prep = await prepareSubmitRunnerPayload({ session, userTextOrBlocks, opts, consumingModelSwitch, transition, deps: contextPrepDeps, onHistoryGuard: (g) => { historyGuard = g } })
+    if (prep.effectiveMasterHistoricalMessages) {
+      postTurnHistoricalMessages = prep.effectiveMasterHistoricalMessages
+    }
     const assistantTail = skipEfficiencyNote || consumingModelSwitch
       ? undefined
       : await readAssistantTail(this, session, turnUserText, memoryTurnPolicy.allowed)
@@ -794,6 +799,22 @@ export async function submit(
     const idleFollowUp = finalizeSubmitReplayAndState({ session, opts, replayLifecycleStarted, unhandledTurnError, logicalTurnAbort, queueTurn, deps: cleanupDeps })
     release()
     if (idleFollowUp) this.scheduleIdleDrain(session)
+    else if (
+      !unhandledTurnError &&
+      !logicalTurnAbort.signal.aborted &&
+      !opts?._internalCompact &&
+      opts?.modelSwitchInternal === undefined
+    ) {
+      schedulePostTurnAutoCompact(
+        this as unknown as import('./sessionLifecycle.js').SessionLifecycleHost,
+        session,
+        {
+          model,
+          modelAuthority: opts?.modelAuthority,
+          historicalMessages: postTurnHistoricalMessages,
+        },
+      )
+    }
   }
 }
 

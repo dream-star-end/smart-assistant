@@ -277,18 +277,30 @@ test('short local follow-ups preserve the latest native context in the soft band
     assert.equal(getSessionContextWatermark(sessionKey)?.usedTokens, input)
     assert.equal(canRunAutoCompact(sessionKey), true)
   }
+  // Soft-band (78%–89%) scenarios without native headroom defer to post-turn background
+  // compaction instead of blocking user TTFT synchronously.
   for (const scenario of [
-    () => run(235669, 165, 'next'),
     () => run(202519, 3300, 'next'),
     () => run(202519, 145, '字'.repeat(700)),
     () => run(202519, 145, [{ type: 'image' }]),
     () => run(202519, 145, 'next', {}, null),
     () => run(202519, 145, 'next', {}, 230000),
     () => run(202519, 145, 'next', { historicalMessages: [{ role: 'assistant', id: 'other-provider' }] }),
-    () => run(202519, 145, 'next', { modelAuthority: { executionDescriptor: { canonicalModel: model, contextWindow: 200000 } } }),
     () => run(202519, 145, 'next', { modelAuthority: { executionDescriptor: { canonicalModel: 'switched', contextWindow: null } } }),
     () => run(202519, 145, 'next', { submittedModel: 'switched' }),
     () => run(202519, 145, 'next', { modelAuthority: undefined }),
+  ]) {
+    const r = await scenario()
+    assert.equal(r.calls, 0)
+    assert.equal(r.outcome.compacted, false)
+    assert.equal(r.outcome.reason, 'deferred_post_turn')
+    assert.deepEqual(r.events, [])
+  }
+  // Hard overflow pressure (>= 90%, either on default window or tighter descriptor contextWindow)
+  // still compacts synchronously pre-turn to prevent guaranteed overflow rejection.
+  for (const scenario of [
+    () => run(235669, 165, 'next'),
+    () => run(202519, 145, 'next', { modelAuthority: { executionDescriptor: { canonicalModel: model, contextWindow: 200000 } } }),
   ]) {
     const r = await scenario()
     assert.equal(r.calls, 1)

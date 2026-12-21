@@ -303,9 +303,20 @@ export function makeTurnLeaseRenewHandler(deps: TurnLeaseRenewHandlerDeps): Turn
       if (current === null || current !== BigInt(lease.securityEpoch)) {
         let allowed: boolean | null = null
         let remoteScopeRevoked = false
-        if (deps.selfhostRemoteScopes && current !== null &&
-          active?.status === 'accepted' && active.turn_key === raw.turnKey &&
-          active.agent_container_id === String(identity.containerId)) {
+        let rejectReason = 'epoch_mismatch'
+        if (current === null) {
+          rejectReason = 'epoch_missing'
+        } else if (!deps.selfhostRemoteScopes) {
+          rejectReason = 'scoped_revalidation_disabled'
+        } else if (!active) {
+          rejectReason = 'dispatch_missing'
+        } else if (active.status !== 'accepted' && active.status !== 'admitted') {
+          rejectReason = 'dispatch_status_ineligible'
+        } else if (active.turn_key !== raw.turnKey) {
+          rejectReason = 'turn_key_unbound'
+        } else if (active.agent_container_id !== String(identity.containerId)) {
+          rejectReason = 'container_unbound'
+        } else {
           // Remote-v4 uses the stronger journal + binding proof.  During the
           // rolling upgrade, old containers omit `remote`; try that proof
           // first, then use the model-scoped proof only when no remote journal
@@ -315,6 +326,10 @@ export function makeTurnLeaseRenewHandler(deps: TurnLeaseRenewHandlerDeps): Turn
               allowed = await proveUnrelatedRemoteEpochs(client, lease, current, raw.turnKey,
                 active.billing_request_id, active.dispatch_id, active.attempt_no)
               remoteScopeRevoked = allowed === false
+              if (allowed === false) rejectReason = 'remote_scope_touched_or_global_bump'
+              else if (allowed === null && remoteTurn) rejectReason = 'remote_binding_or_journal_unproven'
+            } else if (remoteTurn) {
+              rejectReason = 'remote_dispatch_billing_unbound'
             }
             if (!remoteTurn && allowed === null) {
               allowed = await proveUnrelatedActiveTurnEpochs(
@@ -331,6 +346,7 @@ export function makeTurnLeaseRenewHandler(deps: TurnLeaseRenewHandlerDeps): Turn
                     }
                   : undefined,
               )
+              if (allowed === false) rejectReason = 'turn_model_scope_touched_or_global_bump'
             }
           } catch (err) {
             // Older selfhost databases may not have the additive scope table
@@ -341,12 +357,33 @@ export function makeTurnLeaseRenewHandler(deps: TurnLeaseRenewHandlerDeps): Turn
               error: err instanceof Error ? err.message : String(err),
             })
             allowed = null
+            rejectReason = 'scope_proof_unavailable'
           }
         }
         if (allowed !== true || current === null) {
           await client.query('ROLLBACK')
           const code = remoteScopeRevoked ? 'REMOTE_LEASE_REVOKED' : 'MODEL_CONFIG_CHANGED'
-          sendJson(res, 409, { error: { code, message: 'model security epoch changed' } })
+          const currentEpochNum =
+            current !== null && current <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(current) : undefined
+          log.warn('turn_lease_renew_rejected', {
+            requestId,
+            dispatchId: active?.dispatch_id ?? null,
+            code,
+            reason: rejectReason,
+            fromEpoch: lease.securityEpoch,
+            currentEpoch: current?.toString() ?? null,
+            canonicalModel: lease.canonicalModel,
+            remote: remoteTurn,
+          })
+          sendJson(res, 409, {
+            error: {
+              code,
+              message: 'model security epoch changed',
+              reason: rejectReason,
+              fromEpoch: lease.securityEpoch,
+              ...(currentEpochNum !== undefined ? { currentEpoch: currentEpochNum } : {}),
+            },
+          })
           return
         }
         log.info('remote_turn_scope_revalidated', {
@@ -363,6 +400,10 @@ export function makeTurnLeaseRenewHandler(deps: TurnLeaseRenewHandlerDeps): Turn
         expiresAt,
       }
       const envelope = signer.signTurnLease(renewed)
+      const responseSecurityEpoch =
+        current !== null && current <= BigInt(Number.MAX_SAFE_INTEGER)
+          ? Number(current)
+          : lease.securityEpoch
       await client.query('COMMIT')
       log.info('turn_lease_renewed', {
         requestId,
@@ -372,8 +413,9 @@ export function makeTurnLeaseRenewHandler(deps: TurnLeaseRenewHandlerDeps): Turn
         authorityTurnId: lease.authorityTurnId,
         evidence: evidenceSource,
         expiresAt,
+        securityEpoch: responseSecurityEpoch,
       })
-      sendJson(res, 200, { ok: true, lease: envelope, expiresAt })
+      sendJson(res, 200, { ok: true, lease: envelope, expiresAt, securityEpoch: responseSecurityEpoch })
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {})
       log.error('turn_lease_renew_failed', {

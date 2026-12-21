@@ -4,14 +4,34 @@ import { request as undiciRequest } from 'undici'
 const ATTEMPT_TIMEOUT_MS = 10_000
 const MAX_RESPONSE_BYTES = 32 * 1024
 
-export interface RenewedTurnLease { lease: string; expiresAt: number }
+export interface RenewedTurnLease {
+  lease: string
+  expiresAt: number
+  securityEpoch?: number
+}
+
+export interface RenewTurnLeaseErrorDetails {
+  readonly reason?: string
+  readonly fromEpoch?: number
+  readonly currentEpoch?: number
+}
 
 export class RenewTurnLeaseError extends Error {
   readonly retryable: boolean
-  constructor(readonly status: number, readonly code: string) {
+  readonly reason?: string
+  readonly fromEpoch?: number
+  readonly currentEpoch?: number
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    details?: RenewTurnLeaseErrorDetails,
+  ) {
     super(`turn lease renewal rejected: ${code}`)
     this.name = 'RenewTurnLeaseError'
     this.retryable = status === 429 || status >= 500
+    if (details?.reason) this.reason = details.reason
+    if (details?.fromEpoch !== undefined) this.fromEpoch = details.fromEpoch
+    if (details?.currentEpoch !== undefined) this.currentEpoch = details.currentEpoch
   }
 }
 export interface RenewTurnLeaseOpts {
@@ -49,19 +69,36 @@ export async function renewTurnLease(
   const text = Buffer.concat(chunks, total).toString('utf8')
   if (response.statusCode !== 200) {
     let code = 'RENEWAL_REJECTED'
+    let reason: string | undefined
+    let fromEpoch: number | undefined
+    let currentEpoch: number | undefined
     try {
       const body = JSON.parse(text)
       if (typeof body?.error?.code === 'string' && /^[A-Z_]{1,64}$/.test(body.error.code))
         code = body.error.code
+      if (typeof body?.error?.reason === 'string' && /^[a-z0-9_]{1,64}$/.test(body.error.reason))
+        reason = body.error.reason
+      if (typeof body?.error?.fromEpoch === 'number' && Number.isSafeInteger(body.error.fromEpoch) && body.error.fromEpoch >= 0)
+        fromEpoch = body.error.fromEpoch
+      if (typeof body?.error?.currentEpoch === 'number' && Number.isSafeInteger(body.error.currentEpoch) && body.error.currentEpoch >= 0)
+        currentEpoch = body.error.currentEpoch
     } catch {}
-    throw new RenewTurnLeaseError(response.statusCode, code)
+    throw new RenewTurnLeaseError(response.statusCode, code, { reason, fromEpoch, currentEpoch })
   }
-  const body = JSON.parse(text) as { lease?: unknown; expiresAt?: unknown }
+  const body = JSON.parse(text) as { lease?: unknown; expiresAt?: unknown; securityEpoch?: unknown }
   if (typeof body.lease !== 'string' || body.lease.length === 0 ||
     typeof body.expiresAt !== 'number' || !Number.isSafeInteger(body.expiresAt)) {
     throw new Error('turn lease renewal response malformed')
   }
-  return { lease: body.lease, expiresAt: body.expiresAt }
+  const securityEpoch =
+    typeof body.securityEpoch === 'number' && Number.isSafeInteger(body.securityEpoch) && body.securityEpoch >= 0
+      ? body.securityEpoch
+      : undefined
+  return {
+    lease: body.lease,
+    expiresAt: body.expiresAt,
+    ...(securityEpoch !== undefined ? { securityEpoch } : {}),
+  }
 }
 
 export interface RefreshTurnModelAuthorityLeaseOpts extends RenewTurnLeaseOpts {
@@ -90,7 +127,7 @@ function waitForRetry(ms: number, signal?: AbortSignal): Promise<void> {
  * the logical-turn watchdog own cancellation; signed policy rejects fail closed. */
 export async function refreshTurnModelAuthorityLease(
   turnKey: string,
-  authority: { leaseEnvelope: string },
+  authority: { leaseEnvelope: string; securityEpoch?: number },
   opts: RefreshTurnModelAuthorityLeaseOpts = {},
 ): Promise<RenewedTurnLease> {
   let failures = 0
@@ -100,6 +137,7 @@ export async function refreshTurnModelAuthorityLease(
       const renewed = await (opts.renew ?? renewTurnLease)(turnKey, authority.leaseEnvelope, opts)
       assertActive(opts.signal)
       authority.leaseEnvelope = renewed.lease
+      if (renewed.securityEpoch !== undefined) authority.securityEpoch = renewed.securityEpoch
       return renewed
     } catch (error) {
       assertActive(opts.signal)

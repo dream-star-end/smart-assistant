@@ -41,6 +41,9 @@ export type Cc5FinanceTerminalOutcome =
       /** V4 only: durable execution is independent from proof of ledger settlement.
        * A bare pending outcome is NOT a terminal acknowledgement. */
       readonly execution?: { readonly requestId: string; readonly receiptDigest: string }
+      /** Sanitized diagnostic stage/reason when bare pending cannot attest durable execution. */
+      readonly failureStage?: string
+      readonly reason?: string
     }
 
 export interface Cc5FinanceTurn {

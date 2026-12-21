@@ -28,6 +28,7 @@ import {
   promoteBailianCodexVisionToolOutputs,
   relayErrorShape,
   resolveCodexRelayUpstreamBases,
+  type CodexRelayBindingRow,
   type CodexRelayDb,
 } from '../http/internalCodexRelay.js'
 import { _resetQuotaState } from '../account-pool/quota.js'
@@ -1720,6 +1721,431 @@ describe('OCV5-1371 internalCodexRelay health tracking, 429 classification & ant
     } finally {
       await close(server)
       await resetPool()
+    }
+  })
+})
+
+describe('OCV5-1485 pre-flight cooldown handoff, bounded wait & L1 diagnostics', () => {
+  test('(a) bound account in cooldown switches to healthy active sibling in same group and projects replacement token', async () => {
+    const jwt28 = makeSyntheticChatGptJwt('ws-28')
+    const jwt29 = makeSyntheticChatGptJwt('ws-29')
+    let currentBinding: CodexRelayBindingRow = {
+      codexAccountId: 28n,
+      accountGroupId: 9n,
+      userId: 42n,
+      state: 'active',
+      provider: 'codex',
+      accountStatus: 'cooldown',
+      cooldownUntil: new Date(Date.now() + 20_000),
+      cooldownReason: 'rate_limited',
+    }
+    const fanouts: bigint[] = []
+    const dispatchedAccounts: bigint[] = []
+    const capturedHeaders: Array<{ auth: string | null; ws: string | null; turnState: string | null }> = []
+    const handler = makeCodexRelayHandler({
+      identityRepo: makeRepo(),
+      db: {
+        async readContainerBinding() { return { ...currentBinding } },
+        async probeGroupCodexAvailability() {
+          return {
+            hasActiveAccount: true,
+            shortestCooldownUntil: currentBinding.cooldownUntil ?? null,
+            shortestCooldownAccountId: 28n,
+          }
+        },
+      },
+      triggerCodexDisableFanout(id) {
+        fanouts.push(id)
+        setTimeout(() => {
+          currentBinding = {
+            ...currentBinding,
+            codexAccountId: 29n,
+            accountStatus: 'active',
+            cooldownUntil: null,
+            cooldownReason: null,
+          }
+        }, 15)
+      },
+      resolveDispatcher: async (accountId) => {
+        dispatchedAccounts.push(accountId)
+        return { accountId, proxyId: accountId + 100n, dispatcher: DISPATCHER }
+      },
+      readBoundAccountAccessToken: async (accountId) => Buffer.from(accountId === 29n ? jwt29 : jwt28, 'utf8'),
+      fetchImpl: (async (_url, init) => {
+        const h = new Headers(init?.headers as HeadersInit)
+        capturedHeaders.push({
+          auth: h.get('authorization'),
+          ws: h.get('chatgpt-account-id'),
+          turnState: h.get('x-codex-turn-state'),
+        })
+        return new Response('ok-from-29', { status: 200, headers: { 'content-type': 'text/plain' } })
+      }) as typeof fetch,
+    })
+    const server = createServer((req, res) => { void handler(req, res, CTX) })
+    const port = await listen(server)
+    try {
+      // Request 1: bound to #28 (cooldown) → pre-flight rebinds to #29 and projects #29 JWT.
+      const res1 = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/responses`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${TOKEN}`,
+          [CODEX_UPSTREAM_AUTH_HEADER]: `Bearer ${jwt28}`,
+          'chatgpt-account-id': 'ws-28',
+          'x-codex-turn-state': 'stale-state-28',
+          'x-codex-turn-metadata': JSON.stringify({ turn_id: 'turn-preflight-1' }),
+          'content-type': 'application/json',
+        },
+        body: '{}',
+      })
+      assert.equal(res1.status, 200)
+      assert.equal(await res1.text(), 'ok-from-29')
+      assert.equal(res1.headers.get('x-openclaude-codex-replayed'), '1')
+      assert.deepEqual(fanouts, [28n])
+      assert.deepEqual(dispatchedAccounts, [29n])
+      assert.deepEqual(capturedHeaders[0], {
+        auth: `Bearer ${jwt29}`,
+        ws: 'ws-29',
+        turnState: null,
+      })
+
+      // Request 2: warm CLI still sends #28 JWT while PG is on #29 → remembered handoff still projects #29.
+      const res2 = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/responses`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${TOKEN}`,
+          [CODEX_UPSTREAM_AUTH_HEADER]: `Bearer ${jwt28}`,
+          'chatgpt-account-id': 'ws-28',
+          'x-codex-turn-metadata': JSON.stringify({ turn_id: 'turn-preflight-2' }),
+          'content-type': 'application/json',
+        },
+        body: '{}',
+      })
+      assert.equal(res2.status, 200)
+      assert.equal(await res2.text(), 'ok-from-29')
+      assert.deepEqual(dispatchedAccounts, [29n, 29n])
+      assert.equal(capturedHeaders[1].auth, `Bearer ${jwt29}`)
+    } finally {
+      await close(server)
+    }
+  })
+
+  test('(b1) all-pool short cooldown waits until expiry, half-opens bound account, and succeeds', async () => {
+    const cooldownUntil = new Date(Date.now() + 50)
+    let currentBinding: CodexRelayBindingRow = {
+      codexAccountId: 28n,
+      accountGroupId: 9n,
+      userId: 42n,
+      state: 'active',
+      provider: 'codex',
+      accountStatus: 'cooldown',
+      cooldownUntil,
+      cooldownReason: 'rate_limited',
+    }
+    let halfOpenCalls = 0
+    const fanouts: bigint[] = []
+    const dispatchedAccounts: bigint[] = []
+    const handler = makeCodexRelayHandler({
+      identityRepo: makeRepo(),
+      preflightCooldownWaitMs: 5_000,
+      preflightCooldownJitterMs: () => 5,
+      db: {
+        async readContainerBinding() { return { ...currentBinding } },
+        async probeGroupCodexAvailability() {
+          return {
+            hasActiveAccount: false,
+            shortestCooldownUntil: cooldownUntil,
+            shortestCooldownAccountId: 28n,
+          }
+        },
+      },
+      healthTracker: {
+        onSuccess: async () => null,
+        applyOutcome: async () => null,
+        halfOpen: async () => {
+          halfOpenCalls++
+          currentBinding = {
+            ...currentBinding,
+            accountStatus: 'active',
+            cooldownUntil: null,
+            cooldownReason: null,
+          }
+          return []
+        },
+      },
+      triggerCodexDisableFanout: (id) => { fanouts.push(id) },
+      resolveDispatcher: async (accountId) => {
+        dispatchedAccounts.push(accountId)
+        return { accountId, proxyId: 4n, dispatcher: DISPATCHER }
+      },
+      fetchImpl: (async () => new Response('recovered-28', { status: 200 })) as typeof fetch,
+    })
+    const server = createServer((req, res) => { void handler(req, res, CTX) })
+    const port = await listen(server)
+    try {
+      const started = Date.now()
+      const res = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/responses`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${TOKEN}`,
+          [CODEX_UPSTREAM_AUTH_HEADER]: `Bearer ${makeSyntheticChatGptJwt('ws-28')}`,
+          'content-type': 'application/json',
+        },
+        body: '{}',
+      })
+      const elapsed = Date.now() - started
+      assert.equal(res.status, 200)
+      assert.equal(await res.text(), 'recovered-28')
+      assert.equal(halfOpenCalls, 1)
+      assert.deepEqual(fanouts, [], 'should not trigger futile fanout while no active sibling exists')
+      assert.deepEqual(dispatchedAccounts, [28n])
+      assert.ok(elapsed >= 35, `expected bounded wait for 50ms cooldown, got ${elapsed}ms`)
+    } finally {
+      await close(server)
+    }
+  })
+
+  test('(b2) all-pool short cooldown waits for sooner sibling expiry, half-opens sibling, and rebinds container', async () => {
+    const jwt28 = makeSyntheticChatGptJwt('ws-28')
+    const jwt29 = makeSyntheticChatGptJwt('ws-29')
+    const siblingExpiresAt = new Date(Date.now() + 40)
+    let siblingActive = false
+    let currentBinding: CodexRelayBindingRow = {
+      codexAccountId: 28n,
+      accountGroupId: 9n,
+      userId: 42n,
+      state: 'active',
+      provider: 'codex',
+      accountStatus: 'cooldown',
+      cooldownUntil: new Date(Date.now() + 25_000),
+      cooldownReason: 'rate_limited',
+    }
+    const fanouts: bigint[] = []
+    const dispatchedAccounts: bigint[] = []
+    const handler = makeCodexRelayHandler({
+      identityRepo: makeRepo(),
+      preflightCooldownWaitMs: 5_000,
+      preflightCooldownJitterMs: () => 5,
+      db: {
+        async readContainerBinding() { return { ...currentBinding } },
+        async probeGroupCodexAvailability() {
+          return {
+            hasActiveAccount: siblingActive,
+            shortestCooldownUntil: siblingExpiresAt,
+            shortestCooldownAccountId: 29n,
+          }
+        },
+        async halfOpenExpiredCodexCooldowns() {
+          siblingActive = true
+          return 1
+        },
+      },
+      triggerCodexDisableFanout(id) {
+        fanouts.push(id)
+        if (siblingActive) {
+          currentBinding = {
+            ...currentBinding,
+            codexAccountId: 29n,
+            accountStatus: 'active',
+            cooldownUntil: null,
+            cooldownReason: null,
+          }
+        }
+      },
+      resolveDispatcher: async (accountId) => {
+        dispatchedAccounts.push(accountId)
+        return { accountId, proxyId: 9n, dispatcher: DISPATCHER }
+      },
+      readBoundAccountAccessToken: async () => Buffer.from(jwt29, 'utf8'),
+      fetchImpl: (async (_url, init) => {
+        const h = new Headers(init?.headers as HeadersInit)
+        assert.equal(h.get('authorization'), `Bearer ${jwt29}`)
+        return new Response('rebound-after-wait-29', { status: 200 })
+      }) as typeof fetch,
+    })
+    const server = createServer((req, res) => { void handler(req, res, CTX) })
+    const port = await listen(server)
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/responses`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${TOKEN}`,
+          [CODEX_UPSTREAM_AUTH_HEADER]: `Bearer ${jwt28}`,
+          'content-type': 'application/json',
+        },
+        body: '{}',
+      })
+      assert.equal(res.status, 200)
+      assert.equal(await res.text(), 'rebound-after-wait-29')
+      assert.deepEqual(fanouts, [28n])
+      assert.deepEqual(dispatchedAccounts, [29n])
+    } finally {
+      await close(server)
+    }
+  })
+
+  test('(c1) cooldown exceeding wait window returns 503 CODEX_ACCOUNT_NOT_ACTIVE immediately with L1 structured fields', async () => {
+    const nowFixed = 1_700_000_000_000
+    const cooldownUntil = new Date(nowFixed + 120_000)
+    const warnings: Array<{ msg: string; fields?: Record<string, unknown> }> = []
+    const fakeLogger = {
+      child: () => fakeLogger,
+      debug: () => {},
+      info: () => {},
+      warn: (msg: string, fields?: Record<string, unknown>) => { warnings.push({ msg, fields }) },
+      error: () => {},
+    }
+    let sleepCalled = false
+    const handler = makeCodexRelayHandler({
+      identityRepo: makeRepo(),
+      logger: fakeLogger as never,
+      nowMs: () => nowFixed,
+      preflightCooldownWaitMs: 35_000,
+      sleepMs: async () => { sleepCalled = true },
+      db: {
+        async readContainerBinding() {
+          return {
+            codexAccountId: 28n,
+            accountGroupId: 9n,
+            userId: 42n,
+            state: 'active',
+            provider: 'codex',
+            accountStatus: 'cooldown',
+            cooldownUntil,
+            cooldownReason: 'quota_exhausted',
+          }
+        },
+        async probeGroupCodexAvailability() {
+          return {
+            hasActiveAccount: false,
+            shortestCooldownUntil: cooldownUntil,
+            shortestCooldownAccountId: 28n,
+          }
+        },
+      },
+      resolveDispatcher: async () => { throw new Error('must not resolve dispatcher') },
+      fetchImpl: (async () => { throw new Error('must not call upstream') }) as typeof fetch,
+    })
+    const server = createServer((req, res) => { void handler(req, res, CTX) })
+    const port = await listen(server)
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/responses`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${TOKEN}`,
+          [CODEX_UPSTREAM_AUTH_HEADER]: `Bearer ${makeSyntheticChatGptJwt('ws-28')}`,
+          'content-type': 'application/json',
+        },
+        body: '{}',
+      })
+      assert.equal(res.status, 503)
+      assert.equal(sleepCalled, false, 'must not sleep when cooldown exceeds wait window')
+      const body = await res.json() as {
+        error: {
+          code: string
+          codexAccountId: string
+          accountStatus: string
+          cooldownRemainingMs: number
+        }
+      }
+      assert.equal(body.error.code, 'CODEX_ACCOUNT_NOT_ACTIVE')
+      assert.equal(body.error.codexAccountId, '28')
+      assert.equal(body.error.accountStatus, 'cooldown')
+      assert.equal(body.error.cooldownRemainingMs, 120_000)
+
+      const warnEntry = warnings.find((w) => w.msg === 'bound_account_not_active')
+      assert.ok(warnEntry, 'expected bound_account_not_active structured warning')
+      assert.equal(warnEntry.fields?.code, 'CODEX_ACCOUNT_NOT_ACTIVE')
+      assert.equal(warnEntry.fields?.codexAccountId, '28')
+      assert.equal(warnEntry.fields?.accountStatus, 'cooldown')
+      assert.equal(warnEntry.fields?.cooldownRemainingMs, 120_000)
+      assert.equal(warnEntry.fields?.recoveryOutcome, 'cooldown_exceeds_wait_window')
+    } finally {
+      await close(server)
+    }
+  })
+
+  test('(c2) client disconnect during pre-flight cooldown wait aborts immediately without calling upstream', async () => {
+    const cooldownUntil = new Date(Date.now() + 10_000)
+    const infos: string[] = []
+    let halfOpenCalled = false
+    let fetchCalled = false
+    let resolveAborted!: () => void
+    const abortedDone = new Promise<void>((r) => { resolveAborted = r })
+    const ac = new AbortController()
+    const fakeLogger = {
+      child: () => fakeLogger,
+      debug: () => {},
+      info: (msg: string) => {
+        infos.push(msg)
+        if (msg === 'codex_preflight_cooldown_waiting') setTimeout(() => ac.abort(), 20)
+        if (msg === 'bound_account_cooldown_wait_aborted') resolveAborted()
+      },
+      warn: () => {},
+      error: () => {},
+    }
+    const handler = makeCodexRelayHandler({
+      identityRepo: makeRepo(),
+      logger: fakeLogger as never,
+      preflightCooldownWaitMs: 35_000,
+      preflightCooldownJitterMs: () => 0,
+      db: {
+        async readContainerBinding() {
+          return {
+            codexAccountId: 28n,
+            accountGroupId: 9n,
+            userId: 42n,
+            state: 'active',
+            provider: 'codex',
+            accountStatus: 'cooldown',
+            cooldownUntil,
+            cooldownReason: 'rate_limited',
+          }
+        },
+        async probeGroupCodexAvailability() {
+          return {
+            hasActiveAccount: false,
+            shortestCooldownUntil: cooldownUntil,
+            shortestCooldownAccountId: 28n,
+          }
+        },
+        async halfOpenExpiredCodexCooldowns() {
+          halfOpenCalled = true
+          return 0
+        },
+      },
+      resolveDispatcher: async () => { throw new Error('must not resolve dispatcher') },
+      fetchImpl: (async () => {
+        fetchCalled = true
+        return new Response('should not happen', { status: 200 })
+      }) as typeof fetch,
+    })
+    const server = createServer((req, res) => { void handler(req, res, CTX) })
+    const port = await listen(server)
+    try {
+      const started = Date.now()
+      await assert.rejects(
+        fetch(`http://127.0.0.1:${port}${CODEX_RELAY_PREFIX}/backend-api/codex/responses`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${TOKEN}`,
+            [CODEX_UPSTREAM_AUTH_HEADER]: `Bearer ${makeSyntheticChatGptJwt('ws-28')}`,
+            'content-type': 'application/json',
+          },
+          body: '{}',
+          signal: ac.signal,
+        }),
+      )
+      await Promise.race([
+        abortedDone,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('abort log not emitted promptly')), 2000)),
+      ])
+      const elapsed = Date.now() - started
+      assert.ok(elapsed < 2000, `expected immediate abort exit, took ${elapsed}ms`)
+      assert.equal(halfOpenCalled, false)
+      assert.equal(fetchCalled, false)
+      assert.ok(infos.includes('bound_account_cooldown_wait_aborted'))
+    } finally {
+      await close(server)
     }
   })
 })

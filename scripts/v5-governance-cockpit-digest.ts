@@ -17,6 +17,7 @@ import {
   collectMetaGuardrailIntegrity,
   collectStructureAndRework,
   probePgReadOnly,
+  resolveTrustedSingleTrunkBranch,
 } from './lib/cockpitDigestCollectors.js'
 import {
   type CockpitCliOptions,
@@ -38,6 +39,7 @@ export {
   collectDeliveryAndExperience,
   collectMetaGuardrailIntegrity,
   collectStructureAndRework,
+  resolveTrustedSingleTrunkBranch,
   worstLight,
   type CockpitCliOptions,
   type ComputeAndWasteGauge,

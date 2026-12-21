@@ -142,7 +142,15 @@ export async function loadDecisionRouter(
       return new DecisionRouter({ apiKey: api_key, baseUrl, modelMap, fetchImpl: opts.fetchImpl })
     }
   } catch (err) {
-    failureLog.warn('decision_router_configuration_failed', { errorType: err instanceof Error ? err.name : typeof err })
+    const code = (err as NodeJS.ErrnoException | null)?.code
+    if (code === 'ENOENT') {
+      failureLog.debug('decision_router_optional_config_absent', { path })
+    } else {
+      failureLog.warn('decision_router_configuration_failed', {
+        errorType: err instanceof Error ? err.name : typeof err,
+        ...(code ? { code } : {}),
+      })
+    }
   }
   const platformLlm = await resolvePlatformLlmConfig(opts)
   if (platformLlm) {

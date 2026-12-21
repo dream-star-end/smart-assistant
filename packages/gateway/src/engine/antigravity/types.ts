@@ -237,6 +237,8 @@ export const EMPTY_RUN_RE = /run ended with no output/i
 export const CLI_STDERR_ERROR_RE = /^(?:error:|AGY_ERROR:)/m
 export const ANTIGRAVITY_ERROR_STEP = 'ANTIGRAVITY_ERROR_STEP'
 export const CLI_CREDENTIAL_EXPIRED_RE = /oauth2: token expired|refresh token is not set/i
+export const CLI_CONVERSATION_NOT_FOUND_RE =
+  /\bconversation\s+"?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"?\s+not found\b/i
 export const REQUEST_ID_RE = /^[0-9a-f]{32}$/
 export const BUDGET_EXHAUSTED_RE = /ANTIGRAVITY_BUDGET_EXHAUSTED|\b402\b/
 export const QUOTA_RE = /RESOURCE_EXHAUSTED|\b429\b|quota/i
@@ -260,6 +262,10 @@ export function normalizeAntigravityErrorDetail(detail: string): string {
   if (detail.startsWith('ANTIGRAVITY_START_OBSERVATION_FAILED:')) return detail
   if (/\btimeout waiting for cascade to start running\b/i.test(detail)) {
     return `ANTIGRAVITY_START_OBSERVATION_FAILED: ${detail}`
+  }
+  if (detail.startsWith('STALE_RESUME_ID:')) return detail
+  if (CLI_CONVERSATION_NOT_FOUND_RE.test(detail)) {
+    return `STALE_RESUME_ID: ${detail}`
   }
   if (/\bVALIDATION_REQUIRED\b/i.test(detail) ||
       (/\b403\b/.test(detail) && /\beligibility check\b|\bverify your account\b/i.test(detail))) {

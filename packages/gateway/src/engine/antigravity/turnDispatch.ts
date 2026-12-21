@@ -378,6 +378,7 @@ export async function dispatchAntigravityTurnProcess(params: {
         sessionKey: host.opts.sessionKey,
         traceId: ctx.params.traceId,
         reason: fallbackReason,
+        conversationId: ctx.requestedConversationId,
       })
     }
     if (!ctx.projection) {
