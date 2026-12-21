@@ -35,6 +35,12 @@ SECRET = re.compile(r'^(?:\.git|\.env(?:\..*)?|\.npmrc|\.netrc|.*\.(?:pem|key|p1
 OID = re.compile(r'[0-9a-f]{40}')
 HOUR = 3600
 CACHE_OWNER = 0
+TICKET_PAGE = 200
+MAX_PAGES = 8
+
+
+class ReleaseBusy(SystemExit):
+    """Only positive evidence of a competing deployment or build is retryable."""
 
 
 class Skip(Exception):
@@ -96,21 +102,44 @@ def merged_oids(repo, target, filename):
     return {x.lower() for x in ids if isinstance(x, str) and OID.fullmatch(x.lower())}
 
 
-def accepted_tickets():
-    # Same read-only taskboard transport as v5-lease-lib.sh. No fallback to
-    # assuming completion on CLI failure or pagination. Never log ticket bodies.
+def accepted_tickets(wanted=None):
+    # --project-id selects the actual project. Only explicit done rows count.
+    # Keep both snapshots bounded and outside deployment locks.
+    done = set()
+    total = None
+    deadline = time.monotonic() + 45
     try:
-        raw = subprocess.check_output([
-            'docker', 'exec', '-u', 'agent', '-e', 'HOME=/home/agent', 'oc-v5-u3',
-            '/home/agent/.local/bin/oc-task', 'ticket', 'list', '--project', 'OCV5',
-            '--status', 'done', '--limit', '150'], timeout=25, stderr=subprocess.DEVNULL)
-        return {row['identifier'] for row in json.loads(raw)['items'] if row['status'] == 'done'}
+        for _ in range(MAX_PAGES):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise ValueError('ticket deadline')
+            raw = subprocess.check_output([
+                'docker', 'exec', '-u', 'agent', '-e', 'HOME=/home/agent', 'oc-v5-u3',
+                '/home/agent/.local/bin/oc-task', 'ticket', 'list', '--project-id', 'OCV5',
+                '--status', 'done', '--limit', str(TICKET_PAGE), '--offset', str(len(done))],
+                timeout=min(25, left), stderr=subprocess.DEVNULL)
+            page = json.loads(raw)
+            if total is None:
+                total = page['total']
+            rows = page['items']
+            if (type(total) is not int or total < 0 or page['total'] != total
+                    or not isinstance(rows, list) or len(rows) != min(TICKET_PAGE, total - len(done))):
+                raise ValueError('inconsistent ticket page')
+            for row in rows:
+                key = row['identifier']
+                if (row['status'] != 'done' or not re.fullmatch(r'OCV5-[1-9][0-9]*', key)
+                        or key in done):
+                    raise ValueError('invalid or repeated ticket')
+                done.add(key)
+            if len(done) == total or wanted is None or wanted <= done:
+                break
+        return done  # Tickets beyond the cap remain unverified.
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         print('[SAFE-SKIP] taskboard unavailable')
         return set()
 
 
-def accepted(repo, wt, meta, done):
+def ticket_ids(repo, wt, meta):
     # Require an unambiguous task number from the tree/branch AND account
     # for other tickets on a shared commit. Keep anonymous scratch trees.
     names = wt.name + ' ' + meta['branch']
@@ -119,10 +148,15 @@ def accepted(repo, wt, meta, done):
     if match:
         ids.add(match[1])
     if not ids:
-        return False
+        return set()
     subject = git(repo, 'log', '-1', '--format=%s', meta['HEAD']).decode()
     ids.update(re.findall(r'(?i)ocv5-(\d+)\b', subject))
-    return all('OCV5-' + i in done for i in ids)
+    return {'OCV5-' + i for i in ids}
+
+
+def accepted(repo, wt, meta, done):
+    ids = ticket_ids(repo, wt, meta)
+    return bool(ids) and ids <= done
 
 
 def proof(repo, tip, head, merged):
@@ -251,7 +285,7 @@ def references(personal, mutating=False):
                         or any(a.endswith(b'/tsc') and (b'--build' in cmd or b'-b' in cmd) for a in cmd)
                         or any(a.startswith((b'npm run build', b'npm ci')) for a in cmd)):
                     print('[SAFE-SKIP] build or release active')
-                    raise SystemExit(75)
+                    raise ReleaseBusy(75)
                 for arg in cmd:
                     if arg.startswith(b'/'):
                         paths.add(unalias(os.fsdecode(arg)))
@@ -375,7 +409,7 @@ def release_guard(personal):
                     fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     print('[SAFE-SKIP] busy:', name)
-                    raise SystemExit(75)
+                    raise ReleaseBusy(75)
             state = RUN/'cutover-survivor.state'
             if state.exists() and [x for x in state.read_text().splitlines()
                                    if x.startswith('phase=')] != ['phase=committed']:
@@ -490,7 +524,7 @@ def collect(args, repo, personal):
     trees = dict(worktrees(repo))
     skipped = collections.Counter()
     pending = []
-    done = accepted_tickets() if personal else set()
+    required = {}
     merged = merged_oids(repo, ref, args.merged_oids_file)
     common = Path(lines(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')[0])
     for wt, meta in trees.items():
@@ -514,7 +548,8 @@ def collect(args, repo, personal):
             lease(wt)
             if personal:
                 check(activity(wt, gd, head) <= cutoff, 'recent')
-                check(accepted(repo, wt, meta, done), 'not-accepted')
+                required[wt] = ticket_ids(repo, wt, meta)
+                check(required[wt], 'not-accepted')
             else:
                 clean(wt)
             reason = proof(repo, tip, head, merged)
@@ -523,6 +558,16 @@ def collect(args, repo, personal):
         except Skip as e:
             skipped[str(e)] += 1
             print(f'[SKIP:{e}] {wt}')
+    if personal and pending:
+        done = accepted_tickets(set().union(*(required[wt] for wt, _, _ in pending)))
+        eligible = []
+        for item in pending:
+            if required[item[0]] <= done:
+                eligible.append(item)
+            else:
+                skipped['not-accepted'] += 1
+                print(f'[SKIP:not-accepted] {item[0]}')
+        pending = eligible
     # Snapshot before admission; never hold a release lock across GitHub or
     # repository-wide discovery. Skip all sessions, even registered ones.
     roots = [w for w in trees if 'sessions' not in w.parts]
@@ -548,7 +593,7 @@ def collect(args, repo, personal):
             skipped[str(e)] += 1
             print(f'[SKIP:{e}] {wt}')
     if personal and args.apply and plans:
-        done = accepted_tickets()
+        done = accepted_tickets(set().union(*(required[wt] for _, wt, *_ in plans)))
     removed = total = cache = 0
     before = free()
     if personal and not args.reviewed:
@@ -609,6 +654,32 @@ def collect(args, repo, personal):
         note_pressure(RUN/'worktree-gc.streak', disk(), net if removed else 0)
 
 
+def apply_personal(args, repo):
+    retry = args.scheduled and not args.reviewed and disk() >= 88
+    for attempt in range(2):
+        with (RUN/'worktree-gc.lock').open('a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return 75
+            try:
+                with release_guard(True):
+                    pass
+                if retry:
+                    references(True, True)
+            except ReleaseBusy:
+                if attempt or not retry:
+                    return 75
+            else:
+                # Never retry discovery, a cache sweep or a partial batch.
+                return collect(args, repo, True)
+        # No plan or snapshot exists yet; release even the GC lock before waiting.
+        print('[gc-worktrees] pressure: retry admission once in 90s', flush=True)
+        time.sleep(90)
+        if disk() < 88:
+            return 75
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     modes = parser.add_mutually_exclusive_group()
@@ -633,14 +704,7 @@ def main():
                 args.min_age_hours is not None and args.min_age_hours < 6):
             parser.error('unsafe selfhost overrides')
         if args.apply:
-            with (RUN/'worktree-gc.lock').open('a') as lock:
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    return 75
-                with release_guard(True):
-                    pass
-                return collect(args, repo, True)
+            return apply_personal(args, repo)
     collect(args, repo, personal)
 
 

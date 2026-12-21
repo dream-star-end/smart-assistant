@@ -294,6 +294,10 @@ create_worktree() {
     install_tsc_cache "$path"
   fi
   write_stamp "$path" "$donor" "$method" "$head" "$base_branch" "$fresh"
+  if [[ "$donor" == /opt/openclaude/openclaude-v5-selfhost &&
+        -f "$path/scripts/v5-build-pool.py" ]]; then
+    echo "  · 个人版无产物预检：在容器的独立树根运行 python3 -I -B scripts/v5-build-pool.py <profile>（见 docs/V5_BUILD_POOL.md）；需要产物仍用原命令"
+  fi
   echo "✓ worktree 就绪:$path"
   printf '%s\n' "$path"
 }

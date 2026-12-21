@@ -3,6 +3,7 @@ import contextlib
 import fcntl
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -39,6 +40,94 @@ class GuardTest(unittest.TestCase):
                                         {'OCV5-1234', 'OCV5-9876'}))
         with patch.object(gc.subprocess, 'check_output', side_effect=OSError):
             self.assertEqual(gc.accepted_tickets(), set())
+
+    def test_pages_are_bounded_and_fresh(self):
+        def page(*ids):
+            return json.dumps({'total': 5, 'items': [
+                {'identifier': 'OCV5-' + str(i), 'status': 'done'} for i in ids]})
+
+        want = {'OCV5-5', 'OCV5-2'}
+        # A second independent snapshot omits a previously accepted shared task.
+        sequence = [page(5, 4), page(3, 2), page(5, 4), page(3, 6), page(1)]
+        with patch.object(gc, 'TICKET_PAGE', 2), patch.object(
+                gc.subprocess, 'check_output', side_effect=sequence) as cmd:
+            self.assertTrue(want <= gc.accepted_tickets(want))
+            self.assertFalse(want <= gc.accepted_tickets(want))
+            self.assertEqual([c.args[0][-1] for c in cmd.call_args_list], ['0', '2', '0', '2', '4'])
+            self.assertIn('--project-id', cmd.call_args.args[0])
+        with patch.multiple(gc, TICKET_PAGE=2, MAX_PAGES=1), patch.object(
+                gc.subprocess, 'check_output', return_value=page(5, 4)) as cmd:
+            self.assertNotIn('OCV5-2', gc.accepted_tickets(want))
+            cmd.assert_called_once()
+        for bad in (page(5, 4), page(3), page(3, 2).replace('done', 'running'),
+                    page(3, 2).replace('OCV5-', 'FOREIGN-'), b'{', OSError()):
+            with patch.object(gc, 'TICKET_PAGE', 2), patch.object(
+                    gc.subprocess, 'check_output', side_effect=[page(5, 4), bad]):
+                self.assertEqual(gc.accepted_tickets(want), set())
+        with patch.object(gc.time, 'monotonic', side_effect=[0, 46]), patch.object(
+                gc.subprocess, 'check_output') as cmd:
+            self.assertEqual(gc.accepted_tickets(want), set())
+            cmd.assert_not_called()
+
+    def test_pressure_retry_releases_all_locks_before_sleep(self):
+        args = gc.argparse.Namespace(scheduled=True, reviewed=None)
+        files = [self.root/name for name in ('deploy.lock', 'deploy.lock.prewarm',
+                                              'prepare.lock', 'worktree-gc.lock')]
+        for f in files:
+            f.touch()
+        with files[1].open() as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+
+            def wait(_):
+                fcntl.flock(held, fcntl.LOCK_UN)
+                for file in files:
+                    with file.open() as probe:
+                        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            with patch.object(gc, 'RUN', self.root), patch.object(gc, 'disk', return_value=88), \
+                    patch.object(gc, 'references') as refs, patch.object(gc, 'collect') as collect, \
+                    patch.object(gc.time, 'sleep', side_effect=wait) as sleep:
+                gc.apply_personal(args, self.root)
+                sleep.assert_called_once_with(90)
+                refs.assert_called_once_with(True, True)
+                collect.assert_called_once_with(args, self.root, True)
+
+    def test_only_busy_preflight_retries_and_only_once(self):
+        args = gc.argparse.Namespace(scheduled=True, reviewed=None)
+        for name in ('deploy.lock', 'prepare.lock', 'deploy.lock.prewarm'):
+            (self.root/name).touch()
+        with patch.object(gc, 'RUN', self.root), patch.object(gc, 'disk', return_value=93) as pct, \
+                patch.object(gc, 'references', side_effect=gc.ReleaseBusy(75)) as refs, \
+                patch.object(gc, 'collect') as collect, patch.object(gc.time, 'sleep') as sleep:
+            self.assertEqual(gc.apply_personal(args, self.root), 75)
+            self.assertEqual(refs.call_count, 2)
+            sleep.assert_called_once_with(90)
+            pct.side_effect = [90, 87]
+            self.assertEqual(gc.apply_personal(args, self.root), 75)
+            self.assertEqual(refs.call_count, 3)
+            pct.side_effect = None
+            sleep.reset_mock()
+            with (self.root/'worktree-gc.lock').open() as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                self.assertEqual(gc.apply_personal(args, self.root), 75)
+            with (self.root/'deploy.lock').open() as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                for args.scheduled, args.reviewed, pct.return_value in (
+                        (False, None, 95), (True, ['token'], 95), (True, None, 87)):
+                    self.assertEqual(gc.apply_personal(args, self.root), 75)
+            pct.return_value = 93
+            phase = self.root/'cutover-survivor.state'
+            phase.write_text('phase=mutated\n')
+            with self.assertRaises(SystemExit):
+                gc.apply_personal(args, self.root)
+            collect.assert_not_called()
+            phase.write_text('phase=committed\n')
+            refs.side_effect = None
+            collect.side_effect = gc.ReleaseBusy(75)
+            with self.assertRaises(gc.ReleaseBusy):
+                gc.apply_personal(args, self.root)
+            collect.assert_called_once()
+            sleep.assert_not_called()
 
     def test_watch_alert_spools_without_network_flush(self):
         with patch.object(gc.syslog, 'syslog'), patch.object(gc.subprocess, 'run') as cmd:

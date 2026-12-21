@@ -4,6 +4,8 @@
 
 ## 1. 30 秒极速执行路由卡（单主干 `feat/v5-aurora-rewrite`）
 
+**个人版独立树不取产物的开发预检**：按 [隔离池入口与回退边界](docs/V5_BUILD_POOL.md) 优先在容器的工作树根运行 `python3 -I -B scripts/v5-build-pool.py <profile>`；正式构建、合并门仍走下面的原命令。
+
 | 改动范围 | 分级 & 提交前缀 | 动工前必读 | 本地秒级快门 | PR CI 与合并策略 |
 |---|---|---|---|---|
 | 换 env / 文案 / Logo / 文档 | **T0**<br>`chore/docs(v5):` | 本文 | 相关单测 + `npm run check:docs-links`（`<15s`）；**不上审** | 增量 Biome + 文档死链；阻断绿灯即可合入 |

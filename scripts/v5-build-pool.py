@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Personal worktree prechecks only. Never returns deployable files or gate receipts."""
 import argparse
+from collections import Counter
 import fcntl
 import hashlib
 import json
@@ -28,6 +29,12 @@ REMOTE = Path('/var/lib/docker/volumes/oc-v5-data-u3/_data/workspace')
 SOCK = Path('/run/oc-v5-pool/guest.sock')
 LIMIT = 2048
 BROKER_UID = 0
+# Cold path: status (10), deps build (300), sync (300), source packing
+# (60+30) and RUN (890). A client timeout must not race a healthy guest.
+RELAY_SEC = 1800
+LOCAL_SEC = 3600
+PAIR = ('root-ts', 'web-ts')
+
 
 
 def require(ok, message):
@@ -76,10 +83,14 @@ def relay():
         require(uid == BROKER_UID, 'untrusted broker')
         conn.sendall(encode(request).encode() + b'\n')
         conn.shutdown(socket.SHUT_WR)
-        conn.settimeout(840)
+        conn.settimeout(RELAY_SEC)
         with conn.makefile('rb') as stream:
             line = stream.readline(LIMIT + 1)
         if not line or line == b'UNAVAILABLE\n':
+            try:
+                log('broker unavailable; current personal fence=' + local_fence())
+            except Exception:
+                pass  # Diagnostics must not suppress the normal fallback.
             return 75
         require(line.endswith(b'\n'), 'incomplete result')
         print(encode(decode(line)))
@@ -88,6 +99,53 @@ def relay():
 
 def log(message):
     print('[build-pool] ' + message, file=sys.stderr, flush=True)
+
+
+def local_fence():
+    # Diagnostics only, not authorization. Never contact the remote machine
+    # or release a lease to service a build.
+    from v5_pool_broker import BrokerConfig, release_queue_idle
+    cfg = BrokerConfig()
+    if os.path.lexists(cfg.disabled_flag):
+        return 'disabled'
+    if not release_queue_idle(cfg.release_queue_db):
+        return 'release-queue-active-or-unverified'
+    return 'clear-local-only'
+
+
+def pool_stats(lines):
+    counts = Counter()
+    for row in lines:
+        match = re.fullmatch(
+            r'pool_dispatch_v1 profile=([a-z-]+) route=(guest|unavailable) '
+            r'stage=([a-z_]+) reason=([a-z_]+) elapsed_ms=[0-9]+ rc=(-|[0-9]+)', row)
+        if match and match[1] in (*PROFILES, 'unknown'):
+            if match[2] == 'guest':
+                counts['guest-ok' if match[5] == '0' else 'guest-failed'] += 1
+            else:
+                category = match[3] if match[3] in ('request', 'admission', 'snapshot', 'status', 'deps', 'run') else 'unknown'
+                counts['declined-' + category] += 1
+    return dict(counts)
+
+
+def host_status():
+    try:
+        trusted = all(kind(s.st_mode) and s.st_uid == BROKER_UID and not s.st_mode & 0o022
+                      for s, kind in [(SOCK.parent.lstat(), stat.S_ISDIR),
+                                      (SOCK.lstat(), stat.S_ISSOCK)])
+    except OSError:
+        trusted = False
+    stats = None
+    try:
+        r = subprocess.run(['journalctl', '-u', 'oc-v5-pool-broker.service', '-o', 'cat',
+                            '--no-pager', '--since', '24 hours ago', '-n', '1000'],
+                           capture_output=True, timeout=5, check=True)
+        stats = pool_stats(r.stdout.decode('utf-8', 'replace').splitlines())
+    except (OSError, subprocess.SubprocessError):
+        pass
+    print(encode(dict(socket_trusted=trusted, fence=local_fence(),
+                      broker_decisions_24h_last_1000_lines=stats, remote='not-probed')))
+    return 0
 
 
 class Worktree:
@@ -118,7 +176,7 @@ class Worktree:
     def dispatch(self, job):
         try:
             r = self.host(['python3', '-I', '-B', 'scripts/v5-build-pool.py', '--relay'],
-                          855, data=encode(job).encode() + b'\n')
+                          RELAY_SEC + 15, data=encode(job).encode() + b'\n')
         except (OSError, subprocess.TimeoutExpired):
             return None
         if r.returncode in (75, 255) and not r.stdout:
@@ -128,7 +186,7 @@ class Worktree:
 
     def local(self, profile):
         log(f'local {profile} via host admission')
-        return self.host(PROFILES[profile], 3600, capture=False).returncode
+        return self.host(PROFILES[profile], LOCAL_SEC, capture=False).returncode
 
 
 def run_once(wt, profile, pin, local_only):
@@ -181,8 +239,8 @@ def singleflight(directory, key, execute):
         return rc
 
 
-def precheck(wt, profile, cache, local_only=False):
-    pin = wt.snapshot()
+def precheck(wt, profile, cache, local_only=False, expected=None):
+    pin = wt.snapshot() if expected is None else expected
     if not pin:
         log('unverified or dirty checkout; no sharing or offload')
         return wt.local(profile)
@@ -200,23 +258,53 @@ def precheck(wt, profile, cache, local_only=False):
     return rc
 
 
+def run_profiles(wt, selection, cache, local_only):
+    # Composite typecheck is a client-side plan, never a new guest opcode.
+    # Bind both halves to the same snapshot. For dirty trees keep the
+    # original local, unshared command instead of checking a stale index.
+    pin = None
+    if selection == 'typecheck':
+        pin = wt.snapshot()
+        if not pin:
+            log('unverified or dirty checkout; local npm run typecheck via host admission')
+            return wt.host(['npm', 'run', 'typecheck'], LOCAL_SEC, capture=False).returncode
+    for profile in (PAIR if pin else (selection,)):
+        # precheck revalidates the pinned tree before dispatch and after
+        # each success (including a shared result). Do not snapshot twice.
+        started = time.monotonic()
+        rc = precheck(wt, profile, cache, local_only, pin)
+        log(f'profile={profile} rc={rc} seconds={time.monotonic() - started:.1f}')
+        if rc:
+            return rc
+    return 0
+
+
 def main():
+    if sys.argv[1:] == ['--host-status']:
+        return host_status()
     if sys.argv[1:] == ['--relay']:
         try:
             return relay()
         except OSError:
             return 75
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('profile', choices=sorted(PROFILES))
+    parser.add_argument('profile', nargs='?', choices=sorted([*PROFILES, 'typecheck']))
+    parser.add_argument('--status', action='store_true', help='personal broker only; no remote probe')
     parser.add_argument('--local', action='store_true', help='never contact the pool')
     args = parser.parse_args()
+    if args.status == bool(args.profile) or (args.status and args.local):
+        parser.error('choose a precheck profile or --status')
     require(not os.getenv('CI') and not os.getenv('GITHUB_ACTIONS'), 'not for CI')
     require(Path.cwd() == Path(__file__).resolve().parents[1], 'run at the worktree root')
     def expired(*_):
         raise TimeoutError('pool deadline')
     signal.signal(signal.SIGALRM, expired)
-    signal.alarm(4800)
-    return precheck(Worktree(Path.cwd()), args.profile, WORK.parent / '.build-pool-v1', args.local)
+    wt = Worktree(Path.cwd())
+    if args.status:
+        return wt.host(['python3', '-I', '-B', 'scripts/v5-build-pool.py', '--host-status'],
+                       15, capture=False).returncode
+    signal.alarm((RELAY_SEC + LOCAL_SEC + 240) * (2 if args.profile == 'typecheck' else 1))
+    return run_profiles(wt, args.profile, WORK.parent / '.build-pool-v1', args.local)
 
 
 if __name__ == '__main__':
