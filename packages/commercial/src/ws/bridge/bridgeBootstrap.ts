@@ -232,7 +232,7 @@ function buildSharedStateMethods(
     unregisterUserWsSessions: (ws) => unregisterUserWsSessions(getShared(), ws),
     openUserWsForSession: (userId, sessionId) => openUserWsForSession(getShared(), userId, sessionId),
     drainDurableRecoveryForUser: (uid) => drainDurableRecoveryForUser(getShared(), uid),
-    drainDurableControlsForUser: (uid) => getShared().controls?.drain(uid) ?? Promise.resolve(),
+    drainDurableControlsForUser: (uid) => getShared().controls?.drainLocalAttached(uid) ?? Promise.resolve(),
     isBackgroundCurrent: (epoch) => {
       const s = getShared();
       return !s.shuttingDown && s.backgroundActive && s.backgroundEpoch === epoch;

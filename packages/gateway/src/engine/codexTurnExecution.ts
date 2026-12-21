@@ -982,7 +982,6 @@ export async function runTurn(
       } else if (status === 'interrupted') {
         this.activeTurnId = null
         this.currentTurnCompleter = null
-        await this.recycleAfterUserCancelled()
         this.emitResult({
           durationMs,
           ok: false,
@@ -993,6 +992,16 @@ export async function runTurn(
           ...authRotatedEmitField(this),
           stopReason: 'interrupted',
           terminalCode: 'USER_CANCELLED',
+        })
+        // Recycle the interrupted app-server asynchronously after settling the
+        // turn so user Stop finishes in ~100ms instead of blocking on SIGTERM.
+        // recycleProcKeepQueue synchronously arms recycleInflight + shuttingDown
+        // so any immediate follow-up turn waits for the clean recycle before spawning.
+        void this.recycleAfterUserCancelled().catch((err: unknown) => {
+          log.warn('codex app-server async recycle after user-cancelled failed', {
+            sessionKey: this.opts.sessionKey,
+            err: err instanceof Error ? err.message : String(err),
+          })
         })
       } else {
         this.emitResult({

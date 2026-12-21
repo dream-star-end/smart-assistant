@@ -26,10 +26,10 @@
   `toHaveCount(0)` 负例断言恒真(2026-07-26 审计)。**新增 testid 必须先落到产品组件**,
   `npm run check:v5:e2e-selectors` 会在 CI 静态校验 e2e 用到的每个 testid/aria-label 真实存在。
 - **选择器双模(lib/ui.ts SEL)**:testid 优先 + 既有 class 回退,**同元素同时命中两者→union 去重**
-  (绝不祖先/后代双计)。user=`[data-testid=user-row], .flex.flex-col.items-end:has(.bg-bubble)`;
+  (排除嵌套子容器，绝不祖先/后代双计)。user=`[data-testid=user-row], .flex.flex-col.items-end:has(.bg-bubble):not([data-testid="user-row"] *):not(.flex.flex-col.items-end *)`;
   assistant=`[data-testid=assistant-row], .group.flex.gap-4:has(.prose)`。故套件对"含 testid 的
   本分支构建"与"尚未部署 testid 的现网构建"都能跑(现网自验即靠回退)。
-- 过程卡顺序回归锚点:`team-panel` / `permission-card`；与 `assistant-row` 组成 DOM 全序断言。
+- 过程卡顺序回归锚点:`process-toggle`（折叠态展开入口）/ `team-panel` / `permission-card`；与 `assistant-row` 组成 DOM 全序断言。
 - user 状态标签 发送中/排队中/已送达/已读/已回复/发送失败(+重试按钮文案"重试")。
 - 加载完成判据:aria-label="正在加载会话历史" 消失 ∧ 出现 .prose/.bg-bubble。
 
@@ -45,7 +45,7 @@
 - 全局横幅 role=alert,标题"发送失败",按钮 aria-label="重试发送"。
 - 内联终态错误卡 Alert:dispatch_lost/dispatch_not_accepted → title"消息未开始处理",message 含"已确认未计费";
   service_restart → "服务重启,本轮已中断";按钮"重新尝试"(insufficient_credits→"去充值")。
-- not_accepted 用户消息行的重发按钮可访问名固定为精确"重试"。
+- not_accepted 当前轮状态卡的恢复按钮可访问名固定为精确「继续」（兼容旧版「重试」）。
 - verified turn status 只来自 `turn_dispatches`；late tape 进入 `manual_reconcile` 后状态卡不显示。
 
 ## 真实 Agent 过程游标

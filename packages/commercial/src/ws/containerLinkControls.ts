@@ -22,6 +22,8 @@ interface Options {
 export class ContainerLinkControls {
   private readonly owner = `master:${randomUUID()}`
   private readonly running = new Map<string, Promise<void>>()
+  private readonly localRunning = new Map<string, Promise<void>>()
+  private readonly localRerun = new Set<string>()
   private scanning: Promise<void> | null = null
   private stopped = false
   private active: boolean
@@ -103,6 +105,86 @@ export class ContainerLinkControls {
     return work
   }
 
+  /** Deliver due durable controls for `uid` when this process already owns an
+   * open transport to the user's container (e.g. a dual-master standby/canary
+   * slot serving a directly routed canary user). Never scans other users and
+   * never calls `wake()`; when active, delegates to leader `drain(uid)`. */
+  drainLocalAttached(uid: bigint): Promise<void> {
+    if (this.stopped) return Promise.resolve()
+    if (this.active) return this.drain(uid)
+    if (!this.hasOpenLocalTransport(uid)) return Promise.resolve()
+    const key = String(uid)
+    const prior = this.localRunning.get(key)
+    if (prior) {
+      this.localRerun.add(key)
+      return prior
+    }
+    const work = this.deliverLocalLoop(uid, key).catch(error => {
+      if (!this.stopped) {
+        this.options.log?.warn('container-link: local durable control drain failed', { uid: key, error })
+      }
+    }).finally(() => { this.localRunning.delete(key) })
+    this.localRunning.set(key, work)
+    return work
+  }
+
+  private hasOpenLocalTransport(uid: bigint): boolean {
+    if (!this.options.links) return this.legacyTransport(uid) !== null
+    if (typeof this.options.links.hasOpenControlTransport === 'function') {
+      return this.options.links.hasOpenControlTransport(uid)
+    }
+    return true
+  }
+
+  private async deliverLocalLoop(uid: bigint, key: string): Promise<void> {
+    do {
+      this.localRerun.delete(key)
+      await this.deliverLocalOnce(uid)
+    } while (!this.stopped && !this.active && this.localRerun.has(key) && this.hasOpenLocalTransport(uid))
+  }
+
+  private async deliverLocalOnce(uid: bigint): Promise<void> {
+    let after: string | null = null
+    do {
+      if (this.stopped || this.active) return
+      if (!this.hasOpenLocalTransport(uid)) return
+      const targets: Target[] = this.options.links ? await this.targets(uid, after) : []
+      if (this.stopped || this.active) return
+      const carriers = new Map(targets.map(target => [target.control_id, target.container_id]))
+      const ready = targets.filter(target => this.options.links!.controlTransport(uid, target.container_id))
+      if (this.options.links ? ready.length > 0 : this.legacyTransport(uid) !== null) {
+        const controls = await claimDueTurnControls(this.options.pool, {
+          userId: uid, ownerId: this.owner, leaseMs: 15_000,
+          ...(this.options.links ? { controlIds: ready.map(target => target.control_id), limit: 100 } : {}),
+        })
+        if (this.stopped) {
+          for (const control of controls) {
+            await releaseTurnControlForRetry(this.options.pool, control).catch(() => {})
+          }
+          return
+        }
+        for (const control of controls) {
+          if (this.stopped) {
+            await releaseTurnControlForRetry(this.options.pool, control).catch(() => {})
+            continue
+          }
+          const live = this.options.links
+            ? this.options.links.controlTransport(uid, carriers.get(control.controlId)!) : this.legacyTransport(uid)
+          if (!live) { await releaseTurnControlForRetry(this.options.pool, control); continue }
+          try {
+            await new Promise<void>((resolve, reject) => live.send(
+              JSON.stringify({ ...control.payload, controlId: control.controlId }), { binary: false },
+              error => error ? reject(error) : resolve(),
+            ))
+            containerLinkControlDelivered.inc({ via: this.options.links ? 'link' : 'legacy' })
+          } catch { await releaseTurnControlForRetry(this.options.pool, control) }
+        }
+      }
+      if (!this.options.links || targets.length < 100) return
+      after = targets.at(-1)!.control_id
+    } while (!this.stopped && !this.active)
+  }
+
   /** Prefer the exact turn's carrier. A prompt without a dispatch can use
    * the sole active carrier, but never guess between desktop and docker. */
   private async targets(uid: bigint, after: string | null): Promise<Target[]> {
@@ -168,6 +250,6 @@ export class ContainerLinkControls {
     this.active = false
     this.activationEpoch += 1
     clearInterval(this.timer)
-    await Promise.allSettled([this.scanning, ...this.running.values()])
+    await Promise.allSettled([this.scanning, ...this.running.values(), ...this.localRunning.values()])
   }
 }

@@ -1217,6 +1217,9 @@ export class CodexAppServerRunner extends EventEmitter {
   }
 
   private async ensureSpawned(repoSnap: RepoSnapshot | null, effectiveCwd: string): Promise<void> {
+    if (this.recycleInflight) {
+      await this.recycleInflight
+    }
     if (this.staleProcGeneration && this.proc) {
       await this.recycleProcKeepQueue('interrupt-fence')
     }
