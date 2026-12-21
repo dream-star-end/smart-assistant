@@ -509,6 +509,21 @@ def eligible_details(wt, head, cutoff, personal, refs, links):
     return (*digest_tree(wt, inodes, cutoff if personal else float('inf')), stamps)
 
 
+def early_cache(args, repo, personal, pct, now):
+    # The GitHub + worktree discovery phase may take longer than the free
+    # window. Only the existing scheduled, high-pressure cache policy is
+    # independent of task acceptance. Do not hold release locks over GitHub.
+    if not (personal and args.scheduled and args.apply and not args.reviewed and pct >= 88):
+        return None
+    with release_guard(True):
+        current = references(True, True)
+        before = free()
+        allocated = sweep_cache(repo, True, now, current)
+        delta = free() - before
+        print(f'[gc-worktrees] guarded-cache allocated={allocated} delta={delta}', flush=True)
+        return allocated, delta
+
+
 def collect(args, repo, personal):
     now = time.time()
     pct = disk() if personal else int(os.getenv('OC_GC_ROOT_DISK_USE_PCT') or disk())
@@ -521,6 +536,7 @@ def collect(args, repo, personal):
     if personal and ref != 'origin/' + TRUNK:
         raise ValueError('selfhost GC requires the remote trunk')
     print(f'[gc-worktrees] mode={"apply" if args.apply else "dry-run"} repo={repo} target={ref} minAgeHours={hours} rootDiskPct={pct}')
+    early = early_cache(args, repo, personal, pct, now)
     trees = dict(worktrees(repo))
     skipped = collections.Counter()
     pending = []
@@ -594,9 +610,10 @@ def collect(args, repo, personal):
             print(f'[SKIP:{e}] {wt}')
     if personal and args.apply and plans:
         done = accepted_tickets(set().union(*(required[wt] for _, wt, *_ in plans)))
-    removed = total = cache = 0
+    removed = total = 0
+    cache, cache_delta = early if early is not None else (0, 0)
     before = free()
-    if personal and not args.reviewed:
+    if personal and not args.reviewed and early is None:
         with release_guard(args.apply):
             cache = sweep_cache(repo, args.apply, now, references(True, True) if args.apply else refs)
     for size, wt, head, reason, digest in sorted(plans, reverse=True):
@@ -645,7 +662,7 @@ def collect(args, repo, personal):
         except Skip as e:
             skipped[str(e)] += 1
             print(f'[SKIP:{e}] {wt}')
-    net = free() - before
+    net = free() - before + cache_delta
     print(f'[gc-worktrees] summary: total={len(trees)} eligible={len(plans)} removed={removed} '
           f'reclaimable={sum(p[0] for p in plans)//1048576}MB removedBytes={total} '
           f'cacheBytes={cache} netAvailableDelta={net} skipped={dict(skipped)}')
@@ -704,6 +721,10 @@ def main():
                 args.min_age_hours is not None and args.min_age_hours < 6):
             parser.error('unsafe selfhost overrides')
         if args.apply:
+            if args.scheduled:
+                sys.path.insert(0, str(Path(__file__).resolve().parent))
+                from v5_space_budget import sample
+                sample()
             return apply_personal(args, repo)
     collect(args, repo, personal)
 

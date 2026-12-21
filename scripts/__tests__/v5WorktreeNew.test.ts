@@ -88,6 +88,14 @@ function fakeDonor(): { dir: string; cleanup: () => void } {
   return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) }
 }
 
+test('personal disk budget, verified Web scopes and read-only inventory guards', () => {
+  for (const suite of ['web_scopes_cache', 'v5_space_budget', 'selfhost_image_space', 'v5_tape_storage_report']) {
+    execFileSync('python3', ['-I', '-B', path.join(root, 'scripts/__tests__/test_' + suite + '.py')], {
+      cwd: root, timeout: 30000,
+    })
+  }
+})
+
 test('private Web scopes: exact lock and nested manifests, no links to live, no partial fallback', () => {
   const source = path.join(root, 'scripts/lib/v5-worktree-web-scopes.py')
   assert.match(readFileSync(runner, 'utf8'), /lib\/v5-worktree-web-scopes\.py" "\$wt"/)

@@ -274,6 +274,11 @@ create_worktree() {
     || true)"
   [[ -n "$start" ]] || die "无法解析 base-branch:$base_branch"
 
+  if [[ "$donor" == /opt/openclaude/openclaude-v5-selfhost && "$fresh" == 1 ]]; then
+    # Do not strand a half-created checkout under disk pressure. Never silently
+    # substitute a shared installation for a requested clean dependency check.
+    python3 -I -B "$(dirname "${BASH_SOURCE[0]}")/lib/v5_space_budget.py" --fresh || return "$?"
+  fi
   git -C "$donor" worktree add -b "$branch" "$path" "$start"
   local head
   head="$(git -C "$path" rev-parse HEAD)"

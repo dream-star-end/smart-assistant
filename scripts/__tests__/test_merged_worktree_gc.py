@@ -69,6 +69,32 @@ class GuardTest(unittest.TestCase):
             self.assertEqual(gc.accepted_tickets(want), set())
             cmd.assert_not_called()
 
+    def test_early_cache_is_scheduled_pressure_only_and_keeps_fences(self):
+        args = gc.argparse.Namespace(scheduled=True, reviewed=None, apply=True)
+        for name in ('deploy.lock', 'prepare.lock', 'deploy.lock.prewarm'):
+            (self.root/name).touch()
+        with patch.object(gc, 'RUN', self.root), patch.object(gc, 'references') as refs, \
+                patch.object(gc, 'sweep_cache', return_value=15) as sweep, \
+                patch.object(gc, 'free', side_effect=[60, 70]):
+            for flag, value in [('reviewed',['only-this']), ('scheduled',False), ('apply',False)]:
+                with patch.object(args,flag,value):
+                    self.assertIsNone(gc.early_cache(args,self.root,True,95,42))
+            self.assertIsNone(gc.early_cache(args,self.root,True,87,42))
+            self.assertIsNone(gc.early_cache(args,self.root,False,95,42))
+            with (self.root/'deploy.lock').open() as held:
+                fcntl.flock(held,fcntl.LOCK_EX)
+                with self.assertRaises(gc.ReleaseBusy):
+                    gc.early_cache(args,self.root,True,95,42)
+            refs.side_effect = gc.ReleaseBusy(75)
+            with self.assertRaises(gc.ReleaseBusy):
+                gc.early_cache(args,self.root,True,95,42)
+            sweep.assert_not_called()
+            refs.side_effect = None
+            refs.return_value = (set(),set())
+            self.assertEqual(gc.early_cache(args,self.root,True,95,42),(15,10))
+            refs.assert_called_with(True,True)
+            sweep.assert_called_once_with(self.root,True,42,refs.return_value)
+
     def test_pressure_retry_releases_all_locks_before_sleep(self):
         args = gc.argparse.Namespace(scheduled=True, reviewed=None)
         files = [self.root/name for name in ('deploy.lock', 'deploy.lock.prewarm',
