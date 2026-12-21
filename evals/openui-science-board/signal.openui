@@ -1,0 +1,2 @@
+root = Col([v])
+v = ScienceBoard("双频信号 · 频域诊断","signal")

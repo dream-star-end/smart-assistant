@@ -3,7 +3,7 @@ import type { Data } from "./types";
 const tau = 2 * Math.PI;
 
 // In-place radix-2 FFT. Only called with bounded, power-of-two work buffers.
-function transform(re: Float64Array, im: Float64Array, inverse = false) {
+export function transform(re: Float64Array, im: Float64Array, inverse = false) {
   const n = re.length;
   for (let i = 1, j = 0; i < n; i++) {
     let bit = n >> 1;

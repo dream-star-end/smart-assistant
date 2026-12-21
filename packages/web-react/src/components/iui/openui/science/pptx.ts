@@ -9,11 +9,11 @@ function transform(x: number, y: number, w: number, h: number) {
 const none = "<a:noFill/>", noLine = "<a:ln>" + none + "</a:ln>";
 const rectangular = '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>';
 
-function line(color?: string, width = 1) {
+function line(color?: string, width = 1, dash = false) {
   if (color === undefined || width === 0) return noLine;
   if (!(width > 0 && width <= 256)) throw new Error("无效的科研图线宽");
   return '<a:ln w="' + emu(width) + '" cap="rnd">' + solid(color) +
-    '<a:prstDash val="solid"/><a:round/></a:ln>';
+    '<a:prstDash val="' + (dash ? "dash" : "solid") + '"/><a:round/></a:ln>';
 }
 
 // Native editable freeforms; store coordinates relative to the selection
@@ -53,7 +53,7 @@ function drawing(mark: Exclude<Mark, { kind: "text" }>) {
       (mark.kind === "rect" ? rectangular : '<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom>');
   }
   return "<p:spPr>" + geometry + (mark.fill === undefined ? none : solid(mark.fill)) +
-    line(mark.stroke, mark.kind === "path" ? mark.width : 1) + "</p:spPr>";
+    line(mark.stroke, mark.kind === "path" ? mark.width : 1, mark.kind === "path" && mark.dash) + "</p:spPr>";
 }
 
 function label(mark: Extract<Mark, { kind: "text" }>) {
@@ -65,11 +65,12 @@ function label(mark: Extract<Mark, { kind: "text" }>) {
   // A centered text box has its visual midpoint above the SVG text baseline.
   const box = transform(emu(left), emu(y - size * 1.12), emu(width), emu(size * 1.54));
   const sz = Math.round(size * 100);
+  const latin = mark.font === "Times New Roman" || mark.font === "Courier New" ? mark.font : "Arial";
   return "<p:spPr>" + box + rectangular + none + noLine + "</p:spPr>" +
     '<p:txBody><a:bodyPr wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="ctr">' +
     '<a:noAutofit/></a:bodyPr><a:lstStyle/><a:p><a:pPr algn="' + align + '"><a:buNone/></a:pPr>' +
     '<a:r><a:rPr lang="zh-CN" altLang="en-US" sz="' + sz + '">' + solid(color) +
-    '<a:latin typeface="Arial"/><a:ea typeface="Microsoft YaHei"/></a:rPr><a:t>' +
+    '<a:latin typeface="' + latin + '"/><a:ea typeface="Microsoft YaHei"/></a:rPr><a:t>' +
     escapeText(text) + '</a:t></a:r><a:endParaRPr lang="zh-CN" sz="' + sz + '"/></a:p></p:txBody>';
 }
 

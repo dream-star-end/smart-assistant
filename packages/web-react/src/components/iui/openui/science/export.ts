@@ -18,7 +18,7 @@ function raster(marks: Mark[]) {
   c.lineJoin = c.lineCap = "round";
   for (const m of marks) {
     if (m.kind === "text") {
-      c.font = m.size + "px Arial, sans-serif";
+      c.font = m.size + "px " + (m.font ?? "Arial") + ", sans-serif";
       c.fillStyle = m.color;
       c.textAlign = m.anchor === "middle" ? "center" : m.anchor ?? "start";
       c.fillText(m.text, m.x, m.y);
@@ -33,6 +33,7 @@ function raster(marks: Mark[]) {
     }
     if (m.fill) { c.fillStyle = m.fill; c.fill(); }
     if (m.stroke) {
+      c.setLineDash(m.kind === "path" && m.dash ? [7, 4] : []);
       c.lineWidth = m.kind === "path" ? m.width ?? 1 : 1;
       c.strokeStyle = m.stroke;
       c.stroke();
@@ -72,9 +73,10 @@ export function pagePdf(jpeg: Blob) {
   return new Blob(parts, { type: "application/pdf" });
 }
 
-export async function artifact(format: Format, session: Session, marks: Mark[], data: Data, svg: SVGSVGElement) {
+export async function artifact(format: Format, session: Session, marks: Mark[], data: Data, svg?: SVGSVGElement) {
   switch (format) {
     case "svg": {
+      if (!svg) throw new Error("没有可导出的图表");
       const copy = svg.cloneNode(true) as SVGSVGElement;
       for (const name of ["style", "tabindex", "data-science-plot"]) copy.removeAttribute(name);
       return new Blob([new XMLSerializer().serializeToString(copy)], { type: "image/svg+xml" });
@@ -99,7 +101,7 @@ export async function artifact(format: Format, session: Session, marks: Mark[], 
   }
 }
 
-export function save(blob: Blob, format: Format) {
+export function save(blob: Blob, format: Format | "tiff" | "zip") {
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
   link.download = "science." + format;

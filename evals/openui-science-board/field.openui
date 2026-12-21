@@ -1,0 +1,2 @@
+root = Col([v])
+v = ScienceBoard("空间分布 · 截面测量","field")

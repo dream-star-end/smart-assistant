@@ -1,0 +1,2 @@
+root = Col([v])
+v = ScienceBoard("长时序 · 尖峰定位","large")

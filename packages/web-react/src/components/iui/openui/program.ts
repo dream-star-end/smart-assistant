@@ -104,7 +104,7 @@ function compileLine(source: string, components: object): Line {
             manifest.els.length && manifest.els.length <= 8);
           walkAST(manifest, item => check(item.k === "Arr" || item.k === "Num" || item.k === "Str"));
         }
-        if (node.name === "Science") check(checkScience(node.args));
+        if (node.name === "Science" || node.name === "ScienceBoard") check(checkScience(node.args, node.name === "ScienceBoard"));
         if (node.name === "Cinema") {
           const [title, layers, palette, note] = node.args;
           check(node.args.length <= 4 && title?.k === "Str" && title.v.trim() && title.v.length <= 180);
@@ -193,8 +193,8 @@ function assemble(lines: Line[]): LocalFrame {
       for (const name of line.capabilities) {
         if (name === "MediaCanvas") check(++media <= 1);
         if (name === "Playback") check(++clocks <= 4);
-        if (name === "Timeline" || name === "Lab" || name === "Cinema" || name === "Science") check(++timelines <= 1);
-        if (name === "Lab" || name === "VisualSheet" || name === "Cinema" || name === "Science") check(++studios <= 1);
+        if (name === "Timeline" || name === "Lab" || name === "Cinema" || name === "Science" || name === "ScienceBoard") check(++timelines <= 1);
+        if (name === "Lab" || name === "VisualSheet" || name === "Cinema" || name === "Science" || name === "ScienceBoard") check(++studios <= 1);
         if (name === "DragDiagram" || name === "Scene3D") check(++surfaces <= 3);
       }
     }

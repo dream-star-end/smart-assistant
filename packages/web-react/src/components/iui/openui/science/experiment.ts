@@ -109,7 +109,14 @@ export function initial(spec: Specification): Session {
   }
   if (!rows?.length) {
     if (note || labels.length) throw new Error("缺少数据，请提供数值行或使用默认示例");
-    return { mode, values, title, labels, input: demo(mode), source: "合成示例 · 非观测数据", view: camera, ...(provenance ? { provenance } : {}) };
+    const fit = ["fit","linear","quadratic","exponential"].includes(spec.board ?? "");
+    const input = fit ? { columns:["x", "y"], rows:Array.from({ length:24 }, (_,i) => {
+      const x = i / 4;
+      const y = spec.board === "exponential" ? 2 * Math.exp(0.45*x) :
+        spec.board === "quadratic" ? 3 + (x-2.4)**2 : 1.3 + 2.2*x;
+      return [x, y + .45 * Math.sin(8.1*x)];
+    }) } : demo(mode);
+    return { mode, values, title, labels, input, source: "合成示例 · 非观测数据", view: camera, ...(provenance ? { provenance } : {}) };
   }
   const columns = ["x", "y", "z", "u", "v", "w"].slice(0, rows[0].length);
   return {
