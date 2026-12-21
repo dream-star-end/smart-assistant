@@ -172,10 +172,18 @@ class PermitDaemonTests(unittest.TestCase):
         self.assertFalse(self._run_probes_isolated(cfg, now_wall=stale_now).healthy)
 
         # 6. /proc/locks shows production-mutation.lock held (never flock!)
+        # Active shared READ lock (2-min v5-monitor probe) is allowed; WRITE or queued waiter ('->') denies.
         st = self.mut.lstat()
-        lock_line = f'1: FLOCK ADVISORY WRITE 999 {os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino} 0 EOF\n'
-        (self.proc / 'locks').write_text(lock_line, encoding='ascii')
-        self.assertTrue(self._run_probes_isolated(cfg).deploy_pending)
+        dev_str = f'{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}'
+        (self.proc / 'locks').write_text(f'1: FLOCK ADVISORY READ 998 {dev_str} 0 EOF\n', encoding='ascii')
+        self.assertFalse(self._run_probes_isolated(cfg).deploy_pending)
+        for lock_line in (
+            f'1: FLOCK ADVISORY WRITE 999 {dev_str} 0 EOF\n',
+            f'1: -> FLOCK ADVISORY WRITE 999 {dev_str} 0 EOF\n',
+            f'1: -> FLOCK ADVISORY READ 999 {dev_str} 0 EOF\n',
+        ):
+            (self.proc / 'locks').write_text(lock_line, encoding='ascii')
+            self.assertTrue(self._run_probes_isolated(cfg).deploy_pending)
         (self.proc / 'locks').write_text('', encoding='ascii')
 
         # 7. Release queue has active or queued item
