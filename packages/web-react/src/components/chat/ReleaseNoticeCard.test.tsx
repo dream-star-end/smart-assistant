@@ -16,10 +16,10 @@ test("busy session receives a separate card; ordered reconnect cannot roll it ba
   const load = vi.mocked(readReleaseNotices);
   load.mockResolvedValueOnce([row]).mockResolvedValueOnce([{ ...row, revision: 21, phase: "busy" }, row]);
   await act(async () => { render(<ReleaseNoticeCard {...props} />); });
-  expect(screen.getByText("已上线，待业务验证", { selector: "summary span" })).toBeVisible();
+  expect(screen.getByText("主服务已切换，待确认运行版本和业务效果", { selector: "summary span" })).toBeVisible();
   await act(async () => { await vi.advanceTimersByTimeAsync(600); });
   expect(load.mock.calls[1]?.[2]).toBe(19);
-  expect(screen.getByText("已上线，探针通过 · 等待本会话空闲", { selector: "summary span" })).toBeVisible();
+  expect(screen.getByText("主服务已切换 · 等待新版本生效或会话空闲", { selector: "summary span" })).toBeVisible();
   expect(document.querySelectorAll("li")).toHaveLength(2);
 });
 
@@ -32,4 +32,44 @@ test("late response after account, project or session change never paints", asyn
   expect(load.mock.calls[0]?.[3].aborted).toBe(true);
   await act(async () => late());
   expect(ui.container).toBeEmptyDOMElement();
+});
+
+test("queue reasons and build never announce successful activation", async () => {
+  vi.useFakeTimers();
+  const load = vi.mocked(readReleaseNotices);
+  load.mockResolvedValueOnce([{ ...row, phase: "blocked:host-budget" }])
+    .mockResolvedValueOnce([{ ...row, revision: 20, phase: "train-started" }])
+    .mockResolvedValueOnce([{ ...row, revision: 21 }, { ...row, revision: 22, phase: "accepted" }]);
+  await act(async () => { render(<ReleaseNoticeCard {...props} />); });
+  expect(screen.getByText("等待宿主释放构建资源", { selector: "summary span" })).toBeVisible();
+  await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+  expect(screen.getByText("正在构建和检查，尚未切换", { selector: "summary span" })).toBeVisible();
+  await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+  expect(screen.getByText("主服务已切换 · 验收回调已送达", { selector: "summary span" })).toBeVisible();
+  expect(document.body.textContent).not.toMatch(/验收完成|业务验证通过/);
+});
+
+test("older verification receipts cannot replace a newer blocked or deferred release", async () => {
+  vi.useFakeTimers();
+  const current = { ...row, id: "ls-2", ticket: "OCV5-1493" };
+  vi.mocked(readReleaseNotices)
+    .mockResolvedValueOnce([row, { ...current, revision: 20, phase: "train-deferred" },
+      { ...row, revision: 21, phase: "accepted" }])
+    .mockResolvedValueOnce([{ ...current, revision: 22, phase: "blocked:strict-journal" },
+      { ...row, revision: 23, phase: "fallback" }]);
+  await act(async () => { render(<ReleaseNoticeCard {...props} />); });
+  expect(screen.getByText("切换条件暂未满足，仍在队列中", { selector: "summary span" })).toBeVisible();
+  await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+  expect(screen.getByText("等待账务记录核对完成", { selector: "summary span" })).toBeVisible();
+  expect(document.querySelector("summary")?.textContent).toContain("OCV5-1493");
+  expect(document.querySelectorAll("li")).toHaveLength(5);
+});
+
+test("a CI alert callback after relock is not an acceptance receipt", async () => {
+  vi.mocked(readReleaseNotices).mockResolvedValueOnce([
+    { ...row, phase: "ci-failed" }, { ...row, revision: 20, phase: "pr-automerge-relocked" },
+    { ...row, revision: 21, phase: "accepted" },
+  ]);
+  await act(async () => { render(<ReleaseNoticeCard {...props} />); });
+  expect(screen.getByText("已更新待合并版本", { selector: "summary span" })).toBeVisible();
 });

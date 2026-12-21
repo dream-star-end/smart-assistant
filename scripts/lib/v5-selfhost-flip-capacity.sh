@@ -203,6 +203,8 @@ SQL
 )" || return 86
   [[ "$written" == 1 ]] || return 86
   LEASE_TRAIN_ACTIVE=0
+  lease_notice_train_progress "$LEASE_TRAIN_ID" "$sha" train-deferred ||
+    echo "capacity: deferred notice unavailable; rides retained" >&2
   echo "capacity: $LEASE_TRAIN_ID deferred; registered rides retained" >&2
 }
 

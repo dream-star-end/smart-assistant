@@ -182,6 +182,12 @@ share_all_node_modules() {
     [[ "$(realpath "$wt/${rel%/*}")" == "$(realpath "$wt")/${rel%/*}" ]] || die "包级依赖父目录越出本树:$rel"
     share_package_node_modules "$src" "$wt/$rel" "$method"
   done < <(find "$donor/packages" -mindepth 2 -maxdepth 4 -type d -name node_modules 2>/dev/null || true)
+  # A matching canonical lock says nothing about the installed layout.
+  # Never write to the shared donor or leave links to a GC-able release.
+  if [[ "$donor" == /opt/openclaude/openclaude-v5-selfhost && "$method" == symlink ]]; then
+    python3 -I -B "$(dirname "${BASH_SOURCE[0]}")/lib/v5-worktree-web-scopes.py" "$wt" ||
+      die "Web 依赖复用不完整；请在独立工作树使用 --fresh"
+  fi
 }
 
 # Each workspace must resolve to its declared package, not merely somewhere in this tree.

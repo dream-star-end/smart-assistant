@@ -6,16 +6,49 @@ import type { AuthSession } from "../../lib/types";
 const phases: Record<string, string> = {
   "pr-registered": "等待合并", "pr-auto-merged": "已合并", "pr-promoted": "已进入发布队列",
   "pr-automerge-relocked": "已更新待合并版本", "pr-coalesced": "已合并重复登记",
-  registered: "等待发布", satisfied: "已上线，探针通过", failed: "发布未完成",
+  registered: "等待发布", satisfied: "主服务已切换，探针通过", failed: "发布未完成",
+  "train-started": "正在构建和检查，尚未切换",
+  "train-deferred": "切换条件暂未满足，仍在队列中",
+  "blocked:host-budget": "等待宿主释放构建资源",
+  "blocked:test-batch": "等待开发测试批次结束",
+  "blocked:test-mutex": "等待测试释放互斥锁",
+  "blocked:build-disk": "构建磁盘空间不足",
+  "blocked:strict-journal": "等待账务记录核对完成",
+  "blocked:draining": "等待在途请求完成",
+  "blocked:unverified": "正在核实发布条件",
   "ci-failed": "代码检查未通过", blocked: "发布暂缓", cancelled: "已取消", "pr-cancelled": "已取消",
   "recovery-opened": "发布服务正在排查", "recovery-started": "发布服务正在恢复",
   "escalation-receipt": "已交由负责人处理", "recovery-closed": "发布服务已恢复",
-  busy: "等待本会话空闲", accepted: "会话已接单", fallback: "会话未接单，转交工单中", expired: "原指令已失效",
+  busy: "等待回调条件就绪", accepted: "会话已收到回调", fallback: "会话未接单，转交工单中", expired: "原指令已失效",
 };
 
 function describe(n: ReleaseNotice) {
-  if (n.phase === "satisfied" && n.policy === "verify") return "已上线，待业务验证";
-  return phases[n.phase] ?? "状态已更新";
+  if (n.phase === "satisfied" && n.policy === "verify") return "主服务已切换，待确认运行版本和业务效果";
+  return Object.hasOwn(phases, n.phase) ? phases[n.phase]! : "状态已更新";
+}
+
+const receiptPhases = new Set(["busy", "accepted", "fallback", "expired"]);
+
+// A late callback for an older delivery belongs in history, not in the
+// headline of the latest release. A new registration or relock resets it.
+function headline(newest: ReleaseNotice[]) {
+  const progress = newest.find(row => !receiptPhases.has(row.phase));
+  const latest = progress ? newest.find(row => row.id === progress.id) : newest[0];
+  if (!latest) return null;
+  let summary = describe(latest);
+  if (progress && receiptPhases.has(latest.phase)) {
+    if (progress.phase === "satisfied" && latest.policy === "verify" && latest.phase === "busy") {
+      summary = "主服务已切换 · 等待新版本生效或会话空闲";
+    } else if (progress.phase === "satisfied" && latest.policy === "verify" && latest.phase === "accepted") {
+      summary = "主服务已切换 · 验收回调已送达";
+    } else if (["satisfied", "failed", "ci-failed"].includes(progress.phase)) {
+      summary = [phases[progress.phase], summary].join(" · ");
+    } else {
+      // A queued check may have been superseded by a relock on this ride.
+      return { latest: progress, summary: describe(progress) };
+    }
+  }
+  return { latest, summary };
 }
 
 function Feed({ auth, scope }: { auth: AuthSession; scope: string }) {
@@ -70,19 +103,21 @@ function Feed({ auth, scope }: { auth: AuthSession; scope: string }) {
     };
   }, [auth, scope]);
 
-  const latest = rows.at(-1);
-  if (!latest) return null;
-  const milestone = rows.slice().reverse().find((row) => row.id === latest.id && ["satisfied", "failed", "ci-failed"].includes(row.phase));
-  const summary = milestone && ["busy", "accepted", "fallback"].includes(latest.phase)
-    ? `${phases[milestone.phase]} · ${describe(latest)}` : describe(latest);
+  const newest = rows.slice().reverse();
+  const view = headline(newest);
+  if (!view) return null;
+  const { latest, summary } = view;
   return (
     <details className="oc-surface-card mx-3 mb-1 shrink-0 text-meta">
       <summary className="min-h-11 cursor-pointer px-3 py-3">
         <span className="font-medium">发布 · {latest.ticket ?? (latest.pr ? "PR #" + latest.pr : latest.sha)}</span>
         <span className="ml-2" aria-live="polite">{summary}{offline && " · 更新中断"}</span>
+        <time className="ml-2 text-faint" dateTime={latest.recorded}>
+          {new Date(latest.recorded).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+        </time>
       </summary>
       <ol className="max-h-48 space-y-2 overflow-y-auto px-3 pb-3">
-        {rows.slice().reverse().map((row) => (
+        {newest.map((row) => (
           <li key={row.revision} className="flex flex-wrap items-baseline gap-x-2">
             <time className="text-faint" dateTime={row.recorded}>{new Date(row.recorded).toLocaleString()}</time>
             <span>{row.ticket} {row.pr && "#" + row.pr} {row.sha?.slice(0, 7)}</span>

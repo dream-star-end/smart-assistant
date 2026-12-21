@@ -526,6 +526,35 @@ lease_sha_contained() { # <want> <base>
   git -C "$LEASE_REPO_ROOT" merge-base --is-ancestor "$1" "$2" 2>/dev/null
 }
 
+# Progress only; no effect on dispatch, acceptance, recovery or callback policy.
+# Check ancestry outside the write transaction. A later registration (even
+# for the same commit) is not a passenger in this train's frozen manifest.
+lease_notice_train_progress() {
+  local train="$1" sha="$2" phase="$3" guard eligible rows want allowed="NULL"
+  lease_valid_train_id "$train" && lease_valid_sha "$sha" || return 1
+  case "$phase" in
+    train-started) guard="t.status='building'" ;;
+    train-deferred) guard="t.status='failed' AND json_extract(t.evidence_json,'$.capacityDeferred')=1" ;;
+    *) return 1 ;;
+  esac
+  eligible="FROM train t JOIN lease l ON l.resource=t.resource
+    JOIN release_subscription_v1 s ON s.lease_id=l.id AND s.uid=l.owner_uid
+    WHERE t.id='$train' AND t.target_sha='$sha' AND t.resource='deploy:selfhost'
+      AND t.executor_pid=$$ AND $guard AND l.mode='ride' AND l.status='registered'
+      AND l.id IN (SELECT value FROM json_each(t.evidence_json,'$.failureRidesV1'))"
+  rows="$(lease_sql "SELECT DISTINCT l.want_sha $eligible;")" || return 1
+  while IFS= read -r want; do
+    lease_valid_sha "$want" || continue
+    [[ "$want" == "$sha" ]] || lease_sha_contained "$want" "$sha" || continue
+    allowed+=",'$want'"
+  done <<<"$rows"
+  [[ "$allowed" != NULL ]] || return 0
+  lease_sql "INSERT INTO release_notice_v1(lease_id,phase)
+    SELECT l.id,'$phase' $eligible AND l.want_sha IN ($allowed)
+      AND COALESCE((SELECT phase FROM release_notice_v1 WHERE lease_id=l.id
+                    ORDER BY revision DESC LIMIT 1),'')<>'$phase';"
+}
+
 lease_remote_tip() {
   git -C "$LEASE_REPO_ROOT" rev-parse --verify -q "refs/remotes/origin/${LEASE_BRANCH}" 2>/dev/null
 }
