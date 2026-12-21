@@ -855,6 +855,18 @@ async function runPool<T>(
   if (firstErr !== null) throw firstErr
 }
 
+export function selectPrimaryError(settled: readonly PromiseSettledResult<unknown>[]): unknown {
+  const reasons = settled
+    .filter((o): o is PromiseRejectedResult => o.status === 'rejected')
+    .map((o) => o.reason)
+  if (reasons.length === 0) return null
+  const isCollateralSigterm = (reason: unknown): boolean => {
+    const msg = reason instanceof Error ? reason.message : String(reason)
+    return /: killed by signal SIGTERM\b/.test(msg)
+  }
+  return reasons.find((r) => !isCollateralSigterm(r)) ?? reasons[0]
+}
+
 async function main(): Promise<void> {
   const dsn = assertTestDsn(process.env.TEST_DATABASE_URL)
   // Isolate tsx compile cache per invocation so bloated /tmp/tsx-0 (tens of thousands of stale
@@ -944,14 +956,8 @@ async function main(): Promise<void> {
     await terminateAllActive()
     if (settled[0].status === 'fulfilled') {
       profileLine = settled[0].value
-    } else {
-      primaryError = settled[0].reason
     }
-    for (const outcome of settled.slice(1)) {
-      if (outcome.status === 'rejected' && primaryError === null) {
-        primaryError = outcome.reason
-      }
-    }
+    primaryError = selectPrimaryError(settled)
   } finally {
     await terminateAllActive()
     process.off('SIGINT', onSig)

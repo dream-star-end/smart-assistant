@@ -650,21 +650,123 @@ build_release() {
   # 必须在硬链前通过真实无缓存 release_marker_probe (strong .complete 全树 artifactSha256 验真)，
   # 全部未通过则回退空目录 npm ci(不碰旧 release 硬链)。
   local nm_ready=0 nm_cands="" nm_cand="" nm_probe="" nm_kind=""
-  if ssh "$KL_HOST" bash -s -- "$staging" "$cur" <<'REMOTE'
+  local nm_trust_uid="${OC_V5_NM_DONOR_TRUST_UID:-0}" nm_trust_gid="${OC_V5_NM_DONOR_TRUST_GID:-0}"
+  _commercial_reuse_donor_node_modules() {
+    local donor="$1" target_staging="$2" t_uid="$3" t_gid="$4" label="$5"
+    [[ -n "$donor" && -n "$target_staging" ]] || return 1
+    ssh "$KL_HOST" bash -s -- "$donor" "$target_staging" "$t_uid" "$t_gid" "$label" <<'REMOTE'
 set -Eeuo pipefail
-staging="$1"; cur="$2"
-if [[ -n "$cur" && -d "$cur/node_modules" && ! -L "$cur/node_modules" ]] \
-    && cmp -s "$staging/package-lock.json" "$cur/package-lock.json" 2>/dev/null; then
-  cp -al -- "$cur/node_modules" "$staging/node_modules"
-  echo '  lock 未变 → 硬链复用 node_modules' >&2
-  exit 0
+donor="$1"; staging="$2"; trust_uid="$3"; trust_gid="$4"; label="$5"
+[[ -d "$donor/node_modules" && ! -L "$donor/node_modules" ]] || exit 10
+cmp -s "$staging/package-lock.json" "$donor/package-lock.json" 2>/dev/null || exit 10
+
+  _verify_nested_nm() {
+    local lock="$1" target="$2" check_trust="$3"
+    python3 -I -B - "$lock" "$target" "$check_trust" "$trust_uid" "$trust_gid" <<'PY'
+import json, os, re, stat, sys
+from pathlib import Path
+
+lock = Path(sys.argv[1])
+target = Path(sys.argv[2]).resolve()
+check_trust = sys.argv[3] == "1"
+trust_uid, trust_gid = int(sys.argv[4]), int(sys.argv[5])
+nested_re = re.compile(r"^(packages/(?:channels/)?[^/]+/node_modules)/((?:@[\w.-]+/)?[\w-][\w.-]*)$")
+try:
+    raw = json.loads(lock.read_bytes())
+    packages = raw.get("packages") if isinstance(raw, dict) else None
+    if packages is None:
+        sys.exit(0)
+    if not isinstance(packages, dict):
+        sys.exit(1)
+    checked_roots = set()
+    for key in sorted(packages):
+        m = nested_re.fullmatch(key)
+        if not m:
+            continue
+        dep = packages[key]
+        if not isinstance(dep, dict) or dep.get("optional") or dep.get("link"):
+            continue
+        version = dep.get("version")
+        if not isinstance(version, str) or not version:
+            continue
+        nm_root = target / m.group(1)
+        if m.group(1) not in checked_roots:
+            try:
+                st = os.lstat(nm_root)
+            except FileNotFoundError:
+                print(f"  donor 缺少可信嵌套依赖目录 {m.group(1)}，拒绝复用 {target}", file=sys.stderr)
+                sys.exit(1)
+            if not stat.S_ISDIR(st.st_mode):
+                print(f"  donor 缺少可信嵌套依赖目录 {m.group(1)}，拒绝复用 {target}", file=sys.stderr)
+                sys.exit(1)
+            if check_trust and (st.st_uid != trust_uid or st.st_gid != trust_gid or (st.st_mode & 0o022) != 0):
+                print(f"  donor 嵌套依赖目录权限/归属不可信 {m.group(1)}，拒绝复用 {target}", file=sys.stderr)
+                sys.exit(1)
+            checked_roots.add(m.group(1))
+        manifest = target / key / "package.json"
+        if (manifest.resolve() != manifest or not manifest.is_file() or
+                json.loads(manifest.read_bytes()).get("version") != version):
+            print(f"  donor 缺少可信嵌套依赖 {key}，拒绝复用 {target}", file=sys.stderr)
+            sys.exit(1)
+except (KeyError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
+    sys.exit(1)
+PY
+  }
+
+  _cleanup_staging_nm() {
+    rm -rf -- "$staging/node_modules" "$staging"/.node_modules.donor.*
+    local d
+    shopt -s nullglob
+    for d in "$staging"/packages/*/node_modules "$staging"/packages/*/.node_modules.donor.* \
+             "$staging"/packages/channels/*/node_modules "$staging"/packages/channels/*/.node_modules.donor.*; do
+      rm -rf -- "$d"
+    done
+    shopt -u nullglob
+  }
+
+_verify_nested_nm "$staging/package-lock.json" "$donor" 1 || exit 10
+
+_cleanup_staging_nm
+tmp_nm="$staging/.node_modules.donor.$$"
+if ! cp -al -- "$donor/node_modules" "$tmp_nm" || ! mv -T -- "$tmp_nm" "$staging/node_modules"; then
+  _cleanup_staging_nm
+  exit 1
 fi
-exit 10
+
+shopt -s nullglob
+for src_nm in "$donor"/packages/*/node_modules "$donor"/packages/channels/*/node_modules; do
+  [[ -d "$src_nm" && ! -L "$src_nm" ]] || continue
+  read -r suid sgid smode < <(stat -Lc '%u %g %a' -- "$src_nm" 2>/dev/null || echo "-1 -1 777")
+  if [[ "$suid" != "$trust_uid" || "$sgid" != "$trust_gid" || $((8#$smode & 8#22)) -ne 0 ]]; then
+    shopt -u nullglob
+    _cleanup_staging_nm
+    exit 10
+  fi
+  rel_nm="${src_nm#"$donor"/}"
+  dst_nm="$staging/$rel_nm"
+  dst_parent="$(dirname -- "$dst_nm")"
+  [[ -d "$dst_parent" && ! -L "$dst_parent" ]] || continue
+  tmp_nested="$dst_parent/.node_modules.donor.$$"
+  rm -rf -- "$tmp_nested" "$dst_nm"
+  if ! cp -al -- "$src_nm" "$tmp_nested" || ! mv -T -- "$tmp_nested" "$dst_nm"; then
+    shopt -u nullglob
+    _cleanup_staging_nm
+    exit 1
+  fi
+done
+shopt -u nullglob
+
+if ! _verify_nested_nm "$staging/package-lock.json" "$staging" 0; then
+  _cleanup_staging_nm
+  exit 1
+fi
+echo "  $label" >&2
 REMOTE
-  then
+  }
+  if [[ -n "$cur" ]] && _commercial_reuse_donor_node_modules "$cur" "$staging" "$nm_trust_uid" "$nm_trust_gid" "lock 未变 → 硬链复用 node_modules"; then
     nm_ready=1
   else
-    nm_cands="$(ssh "$KL_HOST" bash -s -- "$staging" "$cur" "$RELEASES_ROOT" "${RELEASE_COMPLETE_SCHEMA_VERSION:-2}" "${OC_V5_NM_DONOR_SCAN_LIMIT:-6}" "${OC_V5_NM_DONOR_TRUST_UID:-0}" "${OC_V5_NM_DONOR_TRUST_GID:-0}" <<'REMOTE' || true
+    nm_cands="$(ssh "$KL_HOST" bash -s -- "$staging" "$cur" "$RELEASES_ROOT" "${RELEASE_COMPLETE_SCHEMA_VERSION:-2}" "${OC_V5_NM_DONOR_SCAN_LIMIT:-6}" "$nm_trust_uid" "$nm_trust_gid" <<'REMOTE' || true
 set -Eeuo pipefail
 staging="$1"; cur="$2"; releases_root="$3"; schema="$4"; scan_limit="$5"; trust_uid="$6"; trust_gid="$7"
 [[ "$scan_limit" =~ ^[1-9][0-9]*$ ]] || scan_limit=6
@@ -707,23 +809,7 @@ REMOTE
       if nm_probe="$(release_marker_probe "$nm_cand" 2>/dev/null)"; then
         IFS=$'\t' read -r nm_kind _ <<<"$nm_probe"
         if [[ "$nm_kind" == "strong" ]]; then
-          if ssh "$KL_HOST" bash -s -- "$nm_cand" "$staging" <<'REMOTE'
-set -Eeuo pipefail
-donor="$1"; staging="$2"
-cmp -s "$staging/package-lock.json" "$donor/package-lock.json"
-tmp_nm="$staging/.node_modules.donor.$$"
-rm -rf -- "$tmp_nm" "$staging/node_modules"
-if ! cp -al -- "$donor/node_modules" "$tmp_nm"; then
-  rm -rf -- "$tmp_nm"
-  exit 1
-fi
-if ! mv -T -- "$tmp_nm" "$staging/node_modules"; then
-  rm -rf -- "$tmp_nm" "$staging/node_modules"
-  exit 1
-fi
-echo "  lock 命中已全树验签的历史强封签 release (${donor##*/}) → 硬链复用 node_modules" >&2
-REMOTE
-          then
+          if _commercial_reuse_donor_node_modules "$nm_cand" "$staging" "$nm_trust_uid" "$nm_trust_gid" "lock 命中已全树验签的历史强封签 release (${nm_cand##*/}) → 硬链复用 node_modules"; then
             nm_ready=1
             break
           fi
@@ -738,6 +824,12 @@ REMOTE
 set -Eeuo pipefail
 staging="$1"
 rm -rf -- "$staging/node_modules" "$staging"/.node_modules.donor.*
+shopt -s nullglob
+for d in "$staging"/packages/*/node_modules "$staging"/packages/*/.node_modules.donor.* \
+         "$staging"/packages/channels/*/node_modules "$staging"/packages/channels/*/.node_modules.donor.*; do
+  rm -rf -- "$d"
+done
+shopt -u nullglob
 echo '  lock 变化/无已验签基线 → npm ci' >&2
 cd "$staging" && npm ci --no-audit --no-fund >/dev/null 2>&1
 REMOTE
@@ -902,8 +994,13 @@ REMOTE
 
   _run_lane_web_build() {
     if [[ "$web_needs_build" == 1 ]]; then
-      if ! ssh "$KL_HOST" "set -e; cd '$staging' && VITE_TASKBOARD_ENABLED=1 npm run build --workspace packages/web-react >/dev/null 2>&1"; then
-        echo "✗ staging web official build 失败" >&2; : > "$build_tmp/failed/web-build"; return 1
+      local web_out=""
+      if ! web_out="$(ssh "$KL_HOST" "set -e; cd '$staging' && VITE_TASKBOARD_ENABLED=1 npm run build --workspace packages/web-react" 2>&1)"; then
+        echo "✗ staging web official build 失败" >&2
+        if [[ -n "$web_out" ]]; then
+          printf '%s\n' "$web_out" | tail -n 40 >&2
+        fi
+        : > "$build_tmp/failed/web-build"; return 1
       fi
       commercial_record_web_dist_provenance "$staging" "$full_sha" built || { echo "✗ staging web dist provenance 记录失败" >&2; : > "$build_tmp/failed/web-build"; return 1; }
       commercial_save_remote_frontend_buildinfo "$staging"

@@ -625,3 +625,4 @@ read -r uid gid mode < <(stat -Lc '%u %g %a' -- "$marker")
 REMOTE
 }
 
+

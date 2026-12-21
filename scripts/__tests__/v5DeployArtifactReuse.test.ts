@@ -801,3 +801,86 @@ printf 'REL1=%s\\nREL2=%s\\n' "$rel1" "$rel2"
   runScenario('chmod-loss')
   runScenario('dep-byte-corrupt')
 })
+
+test('commercial_reuse_donor_node_modules rejects missing nested workspace deps and hardlinks complete donors', (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), 'oc-v5-commercial-nm-reuse-'))
+  t.after(() => rmSync(tmp, { recursive: true, force: true }))
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 0
+  const gid = typeof process.getgid === 'function' ? process.getgid() : 0
+
+  const lockJson = JSON.stringify({
+    lockfileVersion: 3,
+    packages: {
+      '': { name: 'openclaude' },
+      'packages/web-react': { name: '@openclaude/web-react', dependencies: { '@openuidev/react-lang': '1.3.1' } },
+      'packages/web-react/node_modules/@openuidev/react-lang': { version: '1.3.1' },
+      'packages/gateway': { name: '@openclaude/gateway', dependencies: { protobufjs: '8.8.0' } },
+      'packages/gateway/node_modules/protobufjs': { version: '8.8.0' },
+    },
+  })
+
+  const incompleteDonor = join(tmp, 'donor-incomplete')
+  writeRel(incompleteDonor, 'package-lock.json', lockJson)
+  writeRel(incompleteDonor, 'node_modules/root-pkg/package.json', '{"name":"root-pkg","version":"1.0.0"}\n')
+
+  const completeDonor = join(tmp, 'donor-complete')
+  writeRel(completeDonor, 'package-lock.json', lockJson)
+  writeRel(completeDonor, 'node_modules/root-pkg/package.json', '{"name":"root-pkg","version":"1.0.0"}\n')
+  writeRel(
+    completeDonor,
+    'packages/web-react/node_modules/@openuidev/react-lang/package.json',
+    '{"name":"@openuidev/react-lang","version":"1.3.1"}\n',
+  )
+  writeRel(
+    completeDonor,
+    'packages/gateway/node_modules/protobufjs/package.json',
+    '{"name":"protobufjs","version":"8.8.0"}\n',
+  )
+
+  const staging = join(tmp, 'staging')
+  writeRel(staging, 'package-lock.json', lockJson)
+  mkdirSync(join(staging, 'packages/web-react'), { recursive: true })
+  mkdirSync(join(staging, 'packages/gateway'), { recursive: true })
+
+  const deploySrc = readFileSync(DEPLOY_SH, 'utf8')
+  const fnStart = deploySrc.indexOf('  _commercial_reuse_donor_node_modules() {')
+  const fnEnd = deploySrc.indexOf('\n  if [[ -n "$cur" ]] && _commercial_reuse_donor_node_modules', fnStart)
+  assert.ok(fnStart > 0 && fnEnd > fnStart, 'must extract _commercial_reuse_donor_node_modules from deploy-v5.sh')
+  const helperSrc = deploySrc.slice(fnStart, fnEnd)
+  const script = `
+set -Eeuo pipefail
+KL_HOST=local-mock
+ssh() {
+  shift
+  "$@"
+}
+${helperSrc}
+
+if _commercial_reuse_donor_node_modules '${incompleteDonor}' '${staging}' '${uid}' '${gid}' 'bad-donor'; then
+  echo 'UNEXPECTED_INCOMPLETE_ACCEPT' >&2
+  exit 99
+fi
+[[ ! -e '${staging}/node_modules' ]] || { echo 'LEFTOVER_ROOT_NM' >&2; exit 98; }
+
+_commercial_reuse_donor_node_modules '${completeDonor}' '${staging}' '${uid}' '${gid}' 'ok-donor'
+`
+
+  const res = spawnSync('bash', ['-c', script], { encoding: 'utf8' })
+  assert.equal(res.status, 0, `STDOUT:\n${res.stdout}\nSTDERR:\n${res.stderr}`)
+  assert.match(res.stderr, /donor 缺少可信嵌套依赖目录 packages\/gateway\/node_modules|donor 缺少可信嵌套依赖目录 packages\/web-react\/node_modules/)
+  assert.match(res.stderr, /ok-donor/)
+  assert.equal(existsSync(join(staging, 'node_modules/root-pkg/package.json')), true)
+  assert.equal(
+    existsSync(join(staging, 'packages/web-react/node_modules/@openuidev/react-lang/package.json')),
+    true,
+  )
+  assert.equal(
+    existsSync(join(staging, 'packages/gateway/node_modules/protobufjs/package.json')),
+    true,
+  )
+  // Verify real hardlink (same inode) for nested workspace file
+  assert.equal(
+    statSync(join(staging, 'packages/web-react/node_modules/@openuidev/react-lang/package.json')).ino,
+    statSync(join(completeDonor, 'packages/web-react/node_modules/@openuidev/react-lang/package.json')).ino,
+  )
+})
