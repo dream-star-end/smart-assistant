@@ -3002,10 +3002,13 @@ describe("Sidebar 改版重构（OCV5-1047 / OCV5-1051：去中间进度条 / �
     expect(activeProjRow.querySelector("[data-project-running='1']")).not.toBeNull();
     expect(activeProjRow.querySelector("[data-project-unread-done='1']")).not.toBeNull();
 
-    // 4) 支持一键展开全部项目
-    fireEvent.click(screen.getByTestId("sidebar-toggle-all-projects"));
+    // 4) 工具栏不再批量切换项目；单个项目仍可独立展开，不影响其他项目。
+    const bar = within(screen.getByTestId("sidebar-view-bar"));
+    expect(bar.queryByRole("button", { name: /(?:展开|折叠|收起)全部项目/ })).toBeNull();
+    expect(bar.queryByTestId("sidebar-toggle-all-projects")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /核心研发/, expanded: false }));
+    expect(onToggleProjectCollapsed).toHaveBeenCalledTimes(1);
     expect(onToggleProjectCollapsed).toHaveBeenCalledWith("p-done");
-    expect(onToggleProjectCollapsed).toHaveBeenCalledWith("p-idle");
   });
 
   it("项目视图锁定横向滚动并防止长项目名双角标与视图工具栏在窄抽屉溢出", () => {

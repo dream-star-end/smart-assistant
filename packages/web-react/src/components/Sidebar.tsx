@@ -650,9 +650,6 @@ export const Sidebar = memo(function Sidebar({
           <SidebarViewBar
             effectiveViewMode={effectiveViewMode}
             onSelectViewMode={selectViewMode}
-            displayProjects={displayProjects}
-            collapsedProjectIds={collapsedProjectIds}
-            onToggleProjectCollapsed={projectActions?.onToggleProjectCollapsed}
             canBatch={Boolean(sessionActions.onBatch)}
             multiSelect={multiSelect}
             onEnterMultiSelect={() => setMultiSelect(true)}
