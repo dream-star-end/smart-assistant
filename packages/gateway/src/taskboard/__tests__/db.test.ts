@@ -935,3 +935,75 @@ describe('pipeline isDefault 互斥', () => {
     db.close()
   })
 })
+
+describe('taskboard.db multi-connection concurrency & readonly boundary', () => {
+  it('readonly handle enforces query_only=1, busy_timeout=10000 and reads concurrently without SQLITE_BUSY', () => {
+    const { db, path } = freshDb()
+    const proj = createProject(db, { key: 'RO', name: 'Readonly Boundary' })
+    const ro = openTaskboardDb(path, { readonly: true })
+    try {
+      assert.equal(ro.pragma('busy_timeout', { simple: true }), 10000)
+      assert.equal(ro.pragma('query_only', { simple: true }), 1)
+      assert.throws(
+        () => ro.exec("INSERT INTO tb_project (id, key, name, created_at, updated_at, next_ticket_seq) VALUES ('bad','BAD','bad',1,1,1)"),
+        /readonly/i,
+      )
+      // Hold an active write transaction on writer while readonly handle reads under WAL.
+      db.exec('BEGIN IMMEDIATE')
+      db.prepare("UPDATE tb_project SET name = 'Updated' WHERE id = ?").run(proj.id)
+      const seen = getProject(ro, proj.id)
+      assert.equal(seen?.name, 'Readonly Boundary')
+      db.exec('COMMIT')
+      assert.equal(getProject(ro, proj.id)?.name, 'Updated')
+    } finally {
+      ro.close()
+      db.close()
+    }
+  })
+
+  it('concurrent cross-process writer waits via busy_timeout instead of throwing SQLITE_BUSY', async () => {
+    const { db, path, dir } = freshDb()
+    const proj = createProject(db, { key: 'CONC', name: 'Concurrent' })
+    const dbModUrl = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '../db/index.js')).href
+    const workerScript = join(dir, 'concurrent-writer.mjs')
+    writeFileSync(
+      workerScript,
+      [
+        `import { openTaskboardDb, createTicket } from ${JSON.stringify(dbModUrl)}`,
+        `const db = openTaskboardDb(${JSON.stringify(path)})`,
+        'try {',
+        `  const t = createTicket(db, { projectId: ${JSON.stringify(proj.id)}, type: 'chore', title: 'from-child', reporter: 'test' })`,
+        '  process.stdout.write(t.identifier)',
+        '} finally {',
+        '  db.close()',
+        '}',
+      ].join('\n'),
+      'utf8',
+    )
+
+    // Hold a short write lock (~300ms) while a separate process opens taskboard.db and writes.
+    db.exec('BEGIN IMMEDIATE')
+    db.prepare("UPDATE tb_project SET name = 'Locked' WHERE id = ?").run(proj.id)
+    const childDone = new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+      const child = spawn(process.execPath, ['--import', 'tsx', workerScript], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (c) => {
+        stdout += String(c)
+      })
+      child.stderr.on('data', (c) => {
+        stderr += String(c)
+      })
+      child.on('close', (code) => resolve({ code, stdout, stderr }))
+    })
+    await new Promise((r) => setTimeout(r, 300))
+    db.exec('COMMIT')
+
+    const res = await childDone
+    db.close()
+    assert.equal(res.code, 0, `child failed: ${res.stderr}`)
+    assert.equal(res.stdout, 'CONC-1')
+  })
+})

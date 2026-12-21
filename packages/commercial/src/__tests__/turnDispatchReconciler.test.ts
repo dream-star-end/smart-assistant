@@ -22,6 +22,7 @@ import {
   _resetVisibleOrphanScanOffset,
   assessDispatchBilling,
   buildTurnDispatchReconcileFrame,
+  classifyNotAcceptedReason,
   expireAdmittedLeasesOnShutdown,
   isHeadlessAnchorlessDispatch,
   loadGatewayExitDispatchIds,
@@ -3506,5 +3507,69 @@ describe('OCV5-1182: headless anchorless dispatch terminal-unnotified reconcilia
       assert.ok(transition)
       assert.equal(transition.conflictReason, 'missing_anchor_seq')
     }
+  })
+
+  test('OCV5-194: DISPATCH_NOT_ACCEPTED transitions log structured rejectReason, tombstoneInserted and containerUserFailureCode', async () => {
+    assert.equal(
+      classifyNotAcceptedReason(
+        { ownerId: 'bridge-admission-handoff', shutdownCtx: null },
+        { kind: 'ok', state: 'rejected', outcome: 'not_accepted', inserted: true },
+        { from: 'rejecting' },
+      ),
+      'ws_closed_never_queued',
+    )
+    assert.equal(
+      classifyNotAcceptedReason(
+        { ownerId: 'turn-dispatch-reconciler', shutdownCtx: null },
+        {
+          kind: 'ok',
+          state: 'rejected',
+          outcome: 'not_accepted',
+          inserted: false,
+          userFailureCode: 'DURABLE_DISPATCH_UNAVAILABLE',
+        },
+        { from: 'rejecting' },
+      ),
+      'container_durable_dispatch_unavailable',
+    )
+    assert.equal(
+      classifyNotAcceptedReason(
+        { ownerId: 'turn-dispatch-reconciler', shutdownCtx: { gatewayExitedAt: '2026-08-20T00:00:00Z' } },
+        { kind: 'ok', state: 'rejected', outcome: 'not_accepted', inserted: true },
+        { from: 'rejecting' },
+      ),
+      'carrier_shutdown_reject',
+    )
+
+    const cap = captureLog()
+    const pool = makeFakePool({
+      rejecting: [
+        rawRow({
+          dispatch_id: 'd-reject-attr',
+          status: 'rejecting',
+          owner_id: 'bridge-admission-handoff',
+        }),
+      ],
+    })
+    const counts = await runReconcileTick({
+      log: cap.log,
+      pool: pool as unknown as Pool,
+      container: {
+        ...noContainer,
+        rejectIfAbsent: async (): Promise<ContainerCallResult> => ({
+          kind: 'ok',
+          state: 'rejected',
+          outcome: 'not_accepted',
+          inserted: true,
+        }),
+      },
+    })
+    assert.equal(counts.rejectedTerminal, 1)
+    const transition = cap.lines.find((l) => l.msg === 'dispatch transition by reconciler')
+    assert.ok(transition)
+    assert.equal(transition.failureCode, 'DISPATCH_NOT_ACCEPTED')
+    assert.equal(transition.rejectReason, 'ws_closed_never_queued')
+    assert.equal(transition.tombstoneInserted, true)
+    assert.equal(transition.ownerId, 'bridge-admission-handoff')
   })
 })

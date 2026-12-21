@@ -1,4 +1,3 @@
-import { WebSocket } from "ws";
 import type { ServiceTier } from "@openclaude/protocol";
 import { getAgentCostMultiplier } from "../../billing/agentMultiplier.js";
 import {
@@ -36,7 +35,6 @@ import { casToManualReconcile } from "../../dispatch/turnDispatchStore.js";
 import type { ClaimedRecoveryJob } from "../../dispatch/turnRecoveryStore.js";
 import { rootLogger, type Logger } from "../../logging/logger.js";
 import type { PromptQueueDispatchRequest } from "../promptQueueDispatchTypes.js";
-import { sealAuthorityFieldsOrReject } from "./connectionAuthority.js";
 import {
   isCurrentCodexTurnState,
   releaseCodexTurnState,
@@ -46,11 +44,15 @@ import {
   dispatchAuthorityField,
   dropAdmittedDispatch,
   failDispatchPreForward,
-  trackSealedMigration,
 } from "./connectionDispatch.js";
 import { CLOSE_BRIDGE, CODEX_PRECHECK_TOKEN_ESTIMATE } from "./constants.js";
 import { isGrokEngineKind } from "./enginePolicy.js";
-import type { ForwardPreparedFrameFn } from "./laneAnnotatedCcb.js";
+import {
+  encodeFrameOrFailTooBig,
+  sealLaneAuthorityFields,
+  sendTurnErrorIfOpen,
+  type ForwardPreparedFrameFn,
+} from "./laneCommon.js";
 import type {
   ActiveCodexTurnState,
   AdmittedDispatch,
@@ -61,11 +63,7 @@ import type {
   InboundTurnIdentity,
   ResolvedTurnExecution,
 } from "./types.js";
-import {
-  closeWsSafely,
-  codexAbandonFailureCode,
-  ensureRequestIdServerSide,
-} from "./wireHelpers.js";
+import { codexAbandonFailureCode, ensureRequestIdServerSide } from "./wireHelpers.js";
 
 export interface CodexLaneArgs {
   ctx: BridgeConnectionCtx;
@@ -114,26 +112,115 @@ function resolveBillingLog(ctx: BridgeConnectionCtx, turnLog?: Logger | null): L
   return turnLog ?? ctx.bridgeLog ?? fallbackLog;
 }
 
-function billingTurnId(
+function billingLogContext(
   codexTurnState: ActiveCodexTurnState,
   authorityTurnId: string | null | undefined,
   requestId: string,
-): string {
-  return authorityTurnId ?? codexTurnState.clientMessageId ?? requestId;
+) {
+  return {
+    sessionId: codexTurnState.peerId,
+    turnId: authorityTurnId ?? codexTurnState.clientMessageId ?? requestId,
+    requestId,
+  };
 }
 
-function failCodexBillingClose(
+function failCodexBillingInternal(
   ctx: BridgeConnectionCtx,
   sendTurnErrorFrame: (code: string, message: string) => void,
-  code: string,
+  releaseOnFailure: () => void,
   message: string,
-  closeCode: number,
   closeReason: string,
-): void {
-  if (!ctx.cleaned && ctx.userWs.readyState === WebSocket.OPEN) {
-    sendTurnErrorFrame(code, message);
-    closeWsSafely(ctx.userWs, closeCode, closeReason);
+): null {
+  sendTurnErrorIfOpen(ctx, sendTurnErrorFrame, "CODEX_BILLING", message, {
+    code: CLOSE_BRIDGE.INTERNAL,
+    reason: closeReason,
+  });
+  releaseOnFailure();
+  return null;
+}
+
+async function releasePreCheckWithWarn(
+  ctx: BridgeConnectionCtx,
+  turnLog: Logger | null | undefined,
+  reservation: ReservationHandle,
+  warnMsg: string,
+  fields: Record<string, unknown>,
+): Promise<void> {
+  await releasePreCheck(ctx.shared.deps.preCheckRedis!, reservation).catch((err) => {
+    resolveBillingLog(ctx, turnLog).warn(warnMsg, { ...fields, err });
+  });
+}
+
+export async function sealEncodeAndForwardCodexTurn(args: {
+  lane: CodexLaneArgs;
+  preparedInbound: Record<string, unknown>;
+  authorityExec: ResolvedTurnExecution | null;
+  dispatchRecordB: AdmittedDispatch | undefined;
+  routeRes: ResolvedCodexRouteResult;
+  resolveServiceTier: () => ServiceTier | null;
+  requestId?: string;
+  authorityTurnId?: string;
+  creditBudget?: string;
+  tooBigLogMsg: string;
+  sendTurnErrorFrame: (code: string, message: string) => void;
+  compensate: (reason: string) => void;
+  onStaleBeforeForward: () => void;
+  onTooBig: () => void;
+  cancelOnPromptQueue: (reasonCode: string) => Promise<void>;
+}): Promise<boolean> {
+  const { lane, preparedInbound, authorityExec, dispatchRecordB, routeRes } = args;
+  const { ctx, codexTurnState, turnLogCapture, turnIdentity } = lane;
+  const authorityFields = await sealLaneAuthorityFields({
+    ctx, authorityExec, billingRequestId: args.requestId, authorityTurnId: args.authorityTurnId,
+    inboundFrame: preparedInbound, log: turnLogCapture, onReject: lane.rejectPromptQueueDispatch,
+    turn: turnIdentity, dispatchRecord: dispatchRecordB,
+    crossPool: {
+      sessionId: turnIdentity.peerId,
+      excludeClientMessageId: turnIdentity.clientMessageId,
+      migrationSessionKey: turnIdentity.sessionKey,
+    },
+    compensate: args.compensate,
+  });
+  if (authorityFields === null) return false;
+  if (!isCurrentCodexTurnState(ctx, codexTurnState)) {
+    args.onStaleBeforeForward();
+    return false;
   }
+  const frame = applyAdmittedServiceTierToFrame(
+    {
+      ...preparedInbound,
+      ...(args.requestId !== undefined ? { requestId: args.requestId } : {}),
+      traceId: lane.turnTraceIdCapture!,
+      ...(args.creditBudget !== undefined ? { _creditBudget: args.creditBudget } : {}),
+      ...(routeRes.codexRouteFrame !== null ? { __oc_codex_route: routeRes.codexRouteFrame } : {}),
+      ...(routeRes.grokRouteFrame !== null ? { __oc_grok_route: routeRes.grokRouteFrame } : {}),
+      ...authorityFields,
+      ...dispatchAuthorityField(ctx, dispatchRecordB),
+    },
+    args.resolveServiceTier(),
+  );
+  const encoded = encodeFrameOrFailTooBig({
+    ctx, frame, log: turnLogCapture, tooBigLogMsg: args.tooBigLogMsg,
+    onTooBig: (len, max) => {
+      sendTurnErrorIfOpen(
+        ctx, args.sendTurnErrorFrame, "ERR_FRAME_TOO_BIG", `rewritten frame ${len} > max ${max}`,
+        { code: CLOSE_BRIDGE.TOO_BIG, reason: "frame too big" },
+      );
+    },
+  });
+  if (encoded === null) {
+    args.onTooBig();
+    return false;
+  }
+  const forwarded = await lane.forwardPreparedFrame(encoded.buf, false, encoded.len, dispatchRecordB);
+  codexTurnState.turnForwarded = forwarded;
+  if (forwarded && lane.dispatchRequest) {
+    ctx.promptQueueDispatchCancellations.set(lane.dispatchRequest.grantId, {
+      request: lane.dispatchRequest,
+      cancel: args.cancelOnPromptQueue,
+    });
+  }
+  return forwarded;
 }
 
 export function createCodexTurnSnapshot(args: {
@@ -201,9 +288,7 @@ export function createCodexTurnSnapshot(args: {
     async abandon(reason: string, failureCode = codexAbandonFailureCode(reason)): Promise<void> {
       const log = resolveBillingLog(ctx);
       const logFields = {
-        sessionId: codexTurnState.peerId,
-        turnId: billingTurnId(codexTurnState, args.authorityTurnId, requestId),
-        requestId,
+        ...billingLogContext(codexTurnState, args.authorityTurnId, requestId),
         reason,
         failureCode,
       };
@@ -221,17 +306,11 @@ export function createCodexTurnSnapshot(args: {
         try {
           await abortInflightJournal(pgPool, requestId, permanentCodexWaiverReason(reason), failureCode);
         } catch (err) {
-          log.warn("user-chat-bridge: abortInflightJournal failed during abandon", {
-            ...logFields,
-            err,
-          });
+          log.warn("user-chat-bridge: abortInflightJournal failed during abandon", { ...logFields, err });
         } finally {
-          await releasePreCheck(preCheckRedis, reservation).catch((err) => {
-            log.warn("user-chat-bridge: releasePreCheck failed during abandon", {
-              ...logFields,
-              err,
-            });
-          });
+          await releasePreCheckWithWarn(
+            ctx, undefined, reservation, "user-chat-bridge: releasePreCheck failed during abandon", logFields,
+          );
         }
       })();
       snapState = { kind: "abandoned", promise };
@@ -260,17 +339,13 @@ async function resolveCodexTurnPricing(
   const pricingCache = ctx.shared.deps.pricing!;
   if (args.effectiveModelCapture === null) {
     turnLogCapture?.error("user-chat-bridge: codex billing without effective model");
-    failCodexBillingClose(ctx, sendTurnErrorFrame, "CODEX_BILLING", "codex billing internal", CLOSE_BRIDGE.INTERNAL, "codex billing");
-    releaseOnFailure();
-    return null;
+    return failCodexBillingInternal(ctx, sendTurnErrorFrame, releaseOnFailure, "codex billing internal", "codex billing");
   }
   const effectiveModel = authorityExec !== null ? authorityExec.canonicalModel : args.effectiveModelCapture;
   const modelPricing = authorityExec !== null ? authorityExec.pricing : pricingCache.get(effectiveModel);
   if (!modelPricing) {
     turnLogCapture?.error("user-chat-bridge: codex pricing missing", { model: effectiveModel });
-    failCodexBillingClose(ctx, sendTurnErrorFrame, "CODEX_BILLING", `pricing missing for ${effectiveModel}`, CLOSE_BRIDGE.INTERNAL, "pricing missing");
-    releaseOnFailure();
-    return null;
+    return failCodexBillingInternal(ctx, sendTurnErrorFrame, releaseOnFailure, `pricing missing for ${effectiveModel}`, "pricing missing");
   }
   const agentForCharge = args.inboundAgentIdCapture ?? "codex";
   let agentMul: string;
@@ -278,9 +353,7 @@ async function resolveCodexTurnPricing(
     agentMul = await getAgentCostMultiplier(pgPool, agentForCharge);
   } catch (err) {
     turnLogCapture?.error("user-chat-bridge: getAgentCostMultiplier failed", { agentId: agentForCharge, err });
-    failCodexBillingClose(ctx, sendTurnErrorFrame, "CODEX_BILLING", "billing config unavailable", CLOSE_BRIDGE.INTERNAL, "billing config");
-    releaseOnFailure();
-    return null;
+    return failCodexBillingInternal(ctx, sendTurnErrorFrame, releaseOnFailure, "billing config unavailable", "billing config");
   }
   if (!isCurrentCodexTurnState(ctx, codexTurnState)) {
     releaseOnFailure();
@@ -321,9 +394,7 @@ export async function prepareCodexBillingAndPreCheck(
     });
   } catch (err) {
     turnLogCapture?.error("user-chat-bridge: verification sponsorship admission failed", { err });
-    if (!ctx.cleaned && ctx.userWs.readyState === WebSocket.OPEN) {
-      sendTurnErrorFrame("CODEX_BILLING", "billing verification unavailable");
-    }
+    sendTurnErrorIfOpen(ctx, sendTurnErrorFrame, "CODEX_BILLING", "billing verification unavailable");
     releaseOnFailure();
     return null;
   }
@@ -337,9 +408,7 @@ export async function prepareCodexBillingAndPreCheck(
     maxCost = estimateMaxCost(CODEX_PRECHECK_TOKEN_ESTIMATE, priced.derivedPricing);
   } catch (err) {
     turnLogCapture?.error("user-chat-bridge: estimateMaxCost failed", { err });
-    failCodexBillingClose(ctx, sendTurnErrorFrame, "CODEX_BILLING", "billing internal", CLOSE_BRIDGE.INTERNAL, "billing internal");
-    releaseOnFailure();
-    return null;
+    return failCodexBillingInternal(ctx, sendTurnErrorFrame, releaseOnFailure, "billing internal", "billing internal");
   }
   let preCheckResult: Awaited<ReturnType<typeof preCheckWithCost>>;
   try {
@@ -349,27 +418,23 @@ export async function prepareCodexBillingAndPreCheck(
       turnLogCapture?.info("user-chat-bridge: codex preCheck insufficient credits", {
         balance: err.balance.toString(), required: err.required.toString(),
       });
-      failCodexBillingClose(
+      sendTurnErrorIfOpen(
         ctx, sendTurnErrorFrame, "ERR_INSUFFICIENT_CREDITS",
         `insufficient credits: balance=${err.balance} required=${err.required}`,
-        CLOSE_BRIDGE.BILLING_POLICY, "insufficient_credits",
+        { code: CLOSE_BRIDGE.BILLING_POLICY, reason: "insufficient_credits" },
       );
-    } else {
-      turnLogCapture?.error("user-chat-bridge: preCheckWithCost failed", { err });
-      failCodexBillingClose(ctx, sendTurnErrorFrame, "CODEX_BILLING", "preCheck unavailable", CLOSE_BRIDGE.INTERNAL, "preCheck unavailable");
+      releaseOnFailure();
+      return null;
     }
-    releaseOnFailure();
-    return null;
+    turnLogCapture?.error("user-chat-bridge: preCheckWithCost failed", { err });
+    return failCodexBillingInternal(ctx, sendTurnErrorFrame, releaseOnFailure, "preCheck unavailable", "preCheck unavailable");
   }
   if (!isCurrentCodexTurnState(ctx, codexTurnState)) {
-    await releasePreCheck(preCheckRedis, preCheckResult.reservation).catch((err) => {
-      resolveBillingLog(ctx, turnLogCapture).warn("user-chat-bridge: releasePreCheck failed after stale turn check", {
-        sessionId: codexTurnState.peerId,
-        turnId: billingTurnId(codexTurnState, authorityTurnId, requestId),
-        requestId,
-        err,
-      });
-    });
+    await releasePreCheckWithWarn(
+      ctx, turnLogCapture, preCheckResult.reservation,
+      "user-chat-bridge: releasePreCheck failed after stale turn check",
+      billingLogContext(codexTurnState, authorityTurnId, requestId),
+    );
     releaseOnFailure();
     return null;
   }
@@ -416,9 +481,7 @@ async function attemptCodexJournalTakeover(
       dispatchId: dispatchRecordB.dispatchId, conflictReason: "journal_takeover_mismatch",
     }).catch((err) => {
       resolveBillingLog(ctx, turnLogCapture).warn("user-chat-bridge: casToManualReconcile failed", {
-        sessionId: args.codexTurnState.peerId,
-        turnId: billingTurnId(args.codexTurnState, billing.authorityTurnId, billing.requestId),
-        requestId: billing.requestId,
+        ...billingLogContext(args.codexTurnState, billing.authorityTurnId, billing.requestId),
         dispatchId: dispatchRecordB.dispatchId,
         err,
       });
@@ -439,8 +502,16 @@ export async function startOrReuseCodexInflightJournal(
 ): Promise<{ derivedPricing: ModelPricing; turnServiceTier: ServiceTier | null; accountIdForQuota: bigint } | null> {
   const { ctx, codexTurnState, turnLogCapture } = args;
   const pgPool = ctx.shared.deps.pgPool!;
-  const preCheckRedis = ctx.shared.deps.preCheckRedis!;
   const accountIdForQuota = routeRes.acquired !== null ? routeRes.acquired.account_id : 0n;
+  const logFields = billingLogContext(codexTurnState, billing.authorityTurnId, billing.requestId);
+  const failJournal = async (releaseWarnMsg: string): Promise<null> => {
+    sendTurnErrorIfOpen(ctx, sendTurnErrorFrame, "CODEX_BILLING", "journal unavailable", {
+      code: CLOSE_BRIDGE.INTERNAL, reason: "journal unavailable",
+    });
+    await releasePreCheckWithWarn(ctx, turnLogCapture, billing.preCheckResult.reservation, releaseWarnMsg, logFields);
+    releaseOnFailure();
+    return null;
+  };
   let { derivedPricing, turnServiceTier } = billing;
   try {
     const admitted = await startInflightJournal(pgPool, {
@@ -474,93 +545,30 @@ export async function startOrReuseCodexInflightJournal(
       const takeover = await attemptCodexJournalTakeover(args, billing, dispatchRecordB);
       if (!takeover.reused) {
         turnLogCapture?.error("user-chat-bridge: request journal conflict", { requestId: billing.requestId });
-        failCodexBillingClose(ctx, sendTurnErrorFrame, "CODEX_BILLING", "journal unavailable", CLOSE_BRIDGE.INTERNAL, "journal unavailable");
-        await releasePreCheck(preCheckRedis, billing.preCheckResult.reservation).catch((err) => {
-          resolveBillingLog(ctx, turnLogCapture).warn("user-chat-bridge: releasePreCheck failed after journal conflict", {
-            sessionId: codexTurnState.peerId,
-            turnId: billingTurnId(codexTurnState, billing.authorityTurnId, billing.requestId),
-            requestId: billing.requestId,
-            err,
-          });
-        });
-        releaseOnFailure();
-        return null;
+        return failJournal("user-chat-bridge: releasePreCheck failed after journal conflict");
       }
       derivedPricing = takeover.derivedPricing;
       turnServiceTier = takeover.turnServiceTier;
     }
   } catch (err) {
     turnLogCapture?.error("user-chat-bridge: startInflightJournal failed", { requestId: billing.requestId, err });
-    failCodexBillingClose(ctx, sendTurnErrorFrame, "CODEX_BILLING", "journal unavailable", CLOSE_BRIDGE.INTERNAL, "journal unavailable");
-    await releasePreCheck(preCheckRedis, billing.preCheckResult.reservation).catch((releaseErr) => {
-      resolveBillingLog(ctx, turnLogCapture).warn("user-chat-bridge: releasePreCheck failed after startInflightJournal error", {
-        sessionId: codexTurnState.peerId,
-        turnId: billingTurnId(codexTurnState, billing.authorityTurnId, billing.requestId),
-        requestId: billing.requestId,
-        err: releaseErr,
-      });
-    });
-    releaseOnFailure();
-    return null;
+    return failJournal("user-chat-bridge: releasePreCheck failed after startInflightJournal error");
   }
   if (!isCurrentCodexTurnState(ctx, codexTurnState)) {
     const log = resolveBillingLog(ctx, turnLogCapture);
-    const cleanupFields = {
-      sessionId: codexTurnState.peerId,
-      turnId: billingTurnId(codexTurnState, billing.authorityTurnId, billing.requestId),
-      requestId: billing.requestId,
-    };
     await abortInflightJournal(
       pgPool, billing.requestId, permanentCodexWaiverReason("bridge_disconnect_before_finalize"), "CLIENT_ABORT",
     ).catch((err) => {
-      log.warn("user-chat-bridge: abortInflightJournal failed after disconnect", { ...cleanupFields, err });
+      log.warn("user-chat-bridge: abortInflightJournal failed after disconnect", { ...logFields, err });
     });
-    await releasePreCheck(preCheckRedis, billing.preCheckResult.reservation).catch((err) => {
-      log.warn("user-chat-bridge: releasePreCheck failed after disconnect", { ...cleanupFields, err });
-    });
+    await releasePreCheckWithWarn(
+      ctx, turnLogCapture, billing.preCheckResult.reservation,
+      "user-chat-bridge: releasePreCheck failed after disconnect", logFields,
+    );
     releaseOnFailure();
     return null;
   }
   return { derivedPricing, turnServiceTier, accountIdForQuota };
-}
-
-function encodeBilledCodexFrameOrReject(args: {
-  lane: CodexLaneArgs;
-  preparedInbound: Record<string, unknown>;
-  authorityFields: Record<string, unknown>;
-  dispatchRecordB: AdmittedDispatch | undefined;
-  routeRes: ResolvedCodexRouteResult;
-  billing: PreparedCodexBillingContext;
-  turnServiceTier: ServiceTier | null;
-  sendTurnErrorFrame: (code: string, message: string) => void;
-}): { str: string; len: number } | null {
-  const { lane, preparedInbound, authorityFields, dispatchRecordB, routeRes, billing } = args;
-  const { ctx, turnLogCapture } = lane;
-  const rewrittenObj = applyAdmittedServiceTierToFrame(
-    {
-      ...preparedInbound,
-      requestId: billing.requestId,
-      traceId: lane.turnTraceIdCapture!,
-      _creditBudget: billing.preCheckResult.balance.toString(),
-      ...(routeRes.codexRouteFrame !== null ? { __oc_codex_route: routeRes.codexRouteFrame } : {}),
-      ...(routeRes.grokRouteFrame !== null ? { __oc_grok_route: routeRes.grokRouteFrame } : {}),
-      ...authorityFields,
-      ...dispatchAuthorityField(ctx, dispatchRecordB),
-    },
-    args.turnServiceTier,
-  );
-  const str = JSON.stringify(rewrittenObj);
-  const len = Buffer.byteLength(str);
-  const maxFrameBytes = ctx.shared.config.maxFrameBytes;
-  if (len > maxFrameBytes) {
-    turnLogCapture?.error("user-chat-bridge: rewritten codex frame too big", { rewrittenLen: len, max: maxFrameBytes });
-    failCodexBillingClose(
-      ctx, args.sendTurnErrorFrame, "ERR_FRAME_TOO_BIG",
-      `rewritten frame ${len} > max ${maxFrameBytes}`, CLOSE_BRIDGE.TOO_BIG, "frame too big",
-    );
-    return null;
-  }
-  return { str, len };
 }
 
 export async function sealAndForwardBilledCodexTurn(args: {
@@ -576,59 +584,30 @@ export async function sealAndForwardBilledCodexTurn(args: {
   releaseOnFailure: () => void;
 }): Promise<boolean> {
   const { lane, preparedInbound, authorityExec, dispatchRecordB, routeRes, billing, snap } = args;
-  const { ctx, codexTurnState, turnLogCapture, turnIdentity } = lane;
+  const { ctx, codexTurnState, turnLogCapture } = lane;
   ctx.inflightCodexTurns.set(billing.requestId, snap);
   let forwardCommitted = false;
   let abandonReason = "codex_forward_not_committed";
   try {
-    let authorityFields: Record<string, unknown> = {};
-    if (authorityExec !== null) {
-      const sealed = await sealAuthorityFieldsOrReject(ctx, {
-        exec: authorityExec,
-        billingRequestId: billing.requestId,
-        ...(billing.authorityTurnId === null ? {} : { authorityTurnId: billing.authorityTurnId }),
-        inboundFrame: preparedInbound,
-        log: turnLogCapture,
-        onReject: lane.rejectPromptQueueDispatch,
-        turn: turnIdentity,
-        ...(turnIdentity.peerId ? { sessionId: turnIdentity.peerId } : {}),
-        historicalMessages: Array.isArray(preparedInbound._masterHistoricalMessages)
-          ? (preparedInbound._masterHistoricalMessages as readonly unknown[])
-          : undefined,
-        ...(turnIdentity.clientMessageId ? { excludeClientMessageId: turnIdentity.clientMessageId } : {}),
-        enableCrossPoolCheckpoint: true,
-        compensate: (reason) => { abandonReason = reason; },
-      });
-      if (sealed === null) return false;
-      authorityFields = sealed;
-      trackSealedMigration(ctx, dispatchRecordB, turnIdentity.sessionKey, sealed);
-    }
-    if (!isCurrentCodexTurnState(ctx, codexTurnState)) {
-      abandonReason = "bridge_disconnect_before_forward";
-      return false;
-    }
-    const encoded = encodeBilledCodexFrameOrReject({
-      lane, preparedInbound, authorityFields, dispatchRecordB, routeRes, billing,
-      turnServiceTier: args.turnServiceTier, sendTurnErrorFrame: args.sendTurnErrorFrame,
+    forwardCommitted = await sealEncodeAndForwardCodexTurn({
+      lane, preparedInbound, authorityExec, dispatchRecordB, routeRes,
+      resolveServiceTier: () => args.turnServiceTier,
+      requestId: billing.requestId,
+      authorityTurnId: billing.authorityTurnId ?? undefined,
+      creditBudget: billing.preCheckResult.balance.toString(),
+      tooBigLogMsg: "user-chat-bridge: rewritten codex frame too big",
+      sendTurnErrorFrame: args.sendTurnErrorFrame,
+      compensate: (reason) => { abandonReason = reason; },
+      onStaleBeforeForward: () => { abandonReason = "bridge_disconnect_before_forward"; },
+      onTooBig: () => { abandonReason = "rewritten_frame_too_big"; },
+      cancelOnPromptQueue: async (reasonCode) => {
+        ctx.inflightCodexTurns.delete(billing.requestId);
+        releaseCodexTurnState(ctx, codexTurnState, `prompt_queue_${reasonCode}`);
+        await snap.abandon(`prompt_queue_${reasonCode}`, "CLIENT_ABORT");
+      },
     });
-    if (encoded === null) {
-      abandonReason = "rewritten_frame_too_big";
-      return false;
-    }
-    forwardCommitted = await lane.forwardPreparedFrame(
-      Buffer.from(encoded.str, "utf8"), false, encoded.len, dispatchRecordB,
-    );
-    codexTurnState.turnForwarded = forwardCommitted;
-    if (!forwardCommitted) abandonReason = "container_forward_rejected";
-    if (forwardCommitted && lane.dispatchRequest) {
-      ctx.promptQueueDispatchCancellations.set(lane.dispatchRequest.grantId, {
-        request: lane.dispatchRequest,
-        cancel: async (reasonCode) => {
-          ctx.inflightCodexTurns.delete(billing.requestId);
-          releaseCodexTurnState(ctx, codexTurnState, `prompt_queue_${reasonCode}`);
-          await snap.abandon(`prompt_queue_${reasonCode}`, "CLIENT_ABORT");
-        },
-      });
+    if (!forwardCommitted && abandonReason === "codex_forward_not_committed") {
+      abandonReason = "container_forward_rejected";
     }
     return forwardCommitted;
   } finally {

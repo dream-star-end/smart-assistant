@@ -48,3 +48,23 @@ test('project-search hits official ledger rows and core-search stays agent-only'
   assert.match(project.content[0].text, /scope: project/)
   assert.match(project.content[0].text, /board\.md/)
 })
+
+test('project-search reads taskboard.db readonly with busy_timeout=5000 concurrently under active WAL write lock', async () => {
+  const writer = new Database(join(home, 'taskboard.db'), { timeout: 5000 })
+  writer.pragma('busy_timeout = 5000')
+  writer.pragma('journal_mode = WAL')
+  writer.pragma('synchronous = NORMAL')
+  writer.exec('BEGIN IMMEDIATE')
+  try {
+    writer.prepare('UPDATE tb_project SET updated_at = ? WHERE id = ?').run(Date.now(), ID)
+    const project = await handleProjectSearch({ projectId: ID, query: '看板表格' })
+    assert.equal(project.isError, undefined)
+    assert.match(project.content[0].text, /board\.md/)
+  } finally {
+    writer.exec('COMMIT')
+    // Readonly handle in handleProjectSearch must already be closed so checkpoint is not blocked.
+    const ckpt = writer.pragma('wal_checkpoint(TRUNCATE)') as Array<{ busy: number }>
+    assert.equal(ckpt[0]?.busy, 0)
+    writer.close()
+  }
+})

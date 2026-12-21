@@ -6,12 +6,14 @@ import { afterEach, describe, test } from "node:test";
 import { resetPool, setPoolOverride } from "../db/index.js";
 import {
   classifyClientFrictionPersistError,
+  classifyTurnFailureFrictionReason,
   handleClientErrorReport,
   isBrowserFirstTextPaintNamespace,
   isBrowserFirstTextPaintReport,
   normalizeClientFrictionReport,
   resolveOwnedFirstTextPaintAttribution,
   resolveProblemCardDecisionReason,
+  resolveTurnFailureFrictionReason,
 } from "../http/clientErrors.js";
 import { productFrictionEventKey } from "../productFriction/events.js";
 
@@ -549,5 +551,111 @@ describe("client friction normalization", () => {
     const upsertCall = persistedCalls.find((c) => c.sql.includes("INSERT INTO product_friction_events"));
     assert.ok(upsertCall, "expected UPSERT into product_friction_events");
     assert.equal(upsertCall.params?.[23], "checkpoint_unsafe");
+  });
+
+  test("OCV5-1275 / OCV5-194: RUNNER_CRASHED and DISPATCH_NOT_ACCEPTED backfill bounded dispatch-derived reason when reason is null", async () => {
+    assert.equal(
+      classifyTurnFailureFrictionReason("DISPATCH_NOT_ACCEPTED", {
+        outcome: "not_accepted",
+        failure_code: "DISPATCH_NOT_ACCEPTED",
+        owner_id: "bridge-admission-handoff",
+        conflict_reason: null,
+        was_accepted: false,
+        was_visible: false,
+        has_shutdown_ctx: false,
+        runtime_kind: "docker",
+      }),
+      "ws_closed_during_admission",
+    );
+    assert.equal(
+      classifyTurnFailureFrictionReason("DISPATCH_NOT_ACCEPTED", {
+        outcome: "not_accepted",
+        failure_code: "DISPATCH_NOT_ACCEPTED",
+        owner_id: "turn-dispatch-reconciler",
+        conflict_reason: null,
+        was_accepted: false,
+        was_visible: false,
+        has_shutdown_ctx: false,
+        runtime_kind: "docker",
+      }),
+      "admitted_lease_expired",
+    );
+    assert.equal(
+      classifyTurnFailureFrictionReason("RUNNER_CRASHED", {
+        outcome: "crashed",
+        failure_code: "RUNNER_CRASHED",
+        owner_id: "bridge-1",
+        conflict_reason: null,
+        was_accepted: true,
+        was_visible: false,
+        has_shutdown_ctx: false,
+        runtime_kind: "docker",
+      }),
+      "crashed_before_first_visible",
+    );
+    assert.equal(
+      classifyTurnFailureFrictionReason("RUNNER_CRASHED", {
+        outcome: "crashed",
+        failure_code: "RUNNER_CRASHED",
+        owner_id: "bridge-1",
+        conflict_reason: null,
+        was_accepted: true,
+        was_visible: true,
+        has_shutdown_ctx: false,
+        runtime_kind: "docker",
+      }),
+      "crashed_after_first_visible",
+    );
+    assert.equal(
+      classifyTurnFailureFrictionReason("RUNNER_CRASHED", {
+        outcome: "crashed",
+        failure_code: "RUNNER_CRASHED",
+        owner_id: "bridge-1",
+        conflict_reason: null,
+        was_accepted: true,
+        was_visible: false,
+        has_shutdown_ctx: true,
+        runtime_kind: "docker",
+      }),
+      "carrier_shutdown",
+    );
+
+    const runner = {
+      async query(sql: string) {
+        if (sql.includes("FROM turn_traces t") && sql.includes("JOIN turn_dispatches d")) {
+          return {
+            rows: [{
+              outcome: "crashed",
+              failure_code: "RUNNER_CRASHED",
+              owner_id: "bridge-1",
+              conflict_reason: null,
+              was_accepted: true,
+              was_visible: false,
+              has_shutdown_ctx: false,
+              runtime_kind: "docker",
+            }],
+            rowCount: 1,
+          };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+    };
+    const report = normalizeClientFrictionReport({
+      event_id: "evt_rc_1",
+      surface: "chat",
+      stage: "turn_error",
+      code: "RUNNER_CRASHED",
+      outcome: "failed",
+      trace_id: "ab540a8612345678",
+      session_id: "sess_rc",
+    }, "fb");
+    assert.equal(
+      await resolveTurnFailureFrictionReason(report, 3n, runner as never),
+      "crashed_before_first_visible",
+    );
+    assert.equal(
+      await resolveTurnFailureFrictionReason({ ...report, reason: "checkpoint_unsafe" }, 3n, runner as never),
+      null,
+    );
   });
 });

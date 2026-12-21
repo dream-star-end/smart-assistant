@@ -279,6 +279,21 @@ async function hostApply(
   return JSON.parse(raw)
 }
 
+async function openTaskboardWriteDb() {
+  const { default: Database } = await import('better-sqlite3')
+  const db = new Database(paths.taskboardDb, { timeout: 5000 })
+  try {
+    db.pragma('busy_timeout = 5000')
+    db.pragma('journal_mode = WAL')
+    db.pragma('synchronous = NORMAL')
+    db.pragma('foreign_keys = ON')
+    return db
+  } catch (err) {
+    db.close()
+    throw err
+  }
+}
+
 async function sha256HostFile(containerPath: string): Promise<string> {
   const hostPath = containerToHostPath(containerPath)
   try {
@@ -371,8 +386,7 @@ export function makeApplyPorts(opts: {
     async createMemoryCandidate(input) {
       if (!applyArmed()) throw new Error('apply_disabled')
       const slug = input.slug.endsWith('.md') ? input.slug : `${input.slug}.md`
-      const { default: Database } = await import('better-sqlite3')
-      const db = new Database(paths.taskboardDb, { timeout: 5000 })
+      const db = await openTaskboardWriteDb()
       try {
         const ledger = new ProjectMemoryLedger(db)
         const created = await ledger.createCandidate({
@@ -396,8 +410,7 @@ export function makeApplyPorts(opts: {
     },
     async rejectMemoryCandidate(input) {
       if (!applyArmed()) throw new Error('apply_disabled')
-      const { default: Database } = await import('better-sqlite3')
-      const db = new Database(paths.taskboardDb, { timeout: 5000 })
+      const db = await openTaskboardWriteDb()
       try {
         const ledger = new ProjectMemoryLedger(db)
         const rejected = ledger.reject({

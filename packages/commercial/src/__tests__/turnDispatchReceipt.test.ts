@@ -252,3 +252,28 @@ test('OCV5-898 initial running receipt with turnKey commits accepted CAS and bin
   await setImmediate()
   assert.equal(rejQueries.some((sql) => sql.includes('open-turn:bind-active-dispatch-turn-key')), false)
 })
+
+test('OCV5-194: rejected container receipt logs structured diagnostic attribution', async () => {
+  const h = harness(async () => ({ rows: [acceptedRow], rowCount: 1 }))
+  assert.equal(
+    handleTurnDispatchReceipt(
+      receipt({
+        state: 'rejected',
+        outcome: 'not_accepted',
+        userFailureCode: 'DURABLE_DISPATCH_UNAVAILABLE',
+      }),
+      h.context,
+    ),
+    true,
+  )
+  await setImmediate()
+  const rejWarn = h.warnings.find(
+    (w) => (w as { message?: string }).message === 'user-chat-bridge: dispatch rejected by container receipt',
+  ) as { message: string; fields: Record<string, unknown> } | undefined
+  assert.ok(rejWarn, 'expected structured warn log on rejected container receipt')
+  assert.equal(rejWarn.fields.dispatchId, record.dispatchId)
+  assert.equal(rejWarn.fields.failureCode, 'DISPATCH_NOT_ACCEPTED')
+  assert.equal(rejWarn.fields.containerUserFailureCode, 'DURABLE_DISPATCH_UNAVAILABLE')
+  assert.equal(rejWarn.fields.receiptState, 'rejected')
+  assert.equal(rejWarn.fields.persisted, true)
+})

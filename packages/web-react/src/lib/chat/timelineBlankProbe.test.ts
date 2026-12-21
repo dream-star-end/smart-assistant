@@ -1,7 +1,12 @@
 import { act, renderHook } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useTimelineBlankProbeEffect } from "../../components/chat/messageRenderer/viewportScrollEffects";
+import {
+  useScrollPaintRangeEffect,
+  useTimelineBlankProbeEffect,
+} from "../../components/chat/messageRenderer/viewportScrollEffects";
+import { createPaintGeometry } from "../../components/chat/messageRenderer/paintGeometry";
+import { createStickToBottomController } from "./stickToBottom";
 import type { CardCallbacks } from "../../components/chat/cards";
 import {
   BLANK_CONFIRM_SAMPLES,
@@ -13,6 +18,7 @@ import {
   collectProbeInput,
   computeBlankHealBackoffMs,
   createBlankDetector,
+  describeBlankFrictionContext,
   isHealableSpacerBlank,
   type BlankClassification,
   type BlankProbeInput,
@@ -119,6 +125,58 @@ describe("classifyBlank", () => {
       paintEnd: 1,
       messagesLength: 1,
     }))).toBe("ok");
+  });
+
+  it("exempts short sessions with 1-2px subpixel/DPR rounding or iOS overscroll, while flagging real overflow (OCV5-137)", () => {
+    const baseShort = {
+      rows: [row({ top: 32, height: 48 })],
+      windowCount: 1,
+      paintCount: 1,
+      paintEnd: 1,
+      messagesLength: 1,
+    };
+    // Subpixel DPR / MessageListStickyChrome rounding: scrollHeight = vh + 1 and scrollTop = 1
+    expect(classifyBlank(input({
+      ...baseShort,
+      scroller: { scrollTop: 1, scrollHeight: 901, clientHeight: 900 },
+    }))).toBe("ok");
+    // 2px boundary tolerance + 2px top edge rounding
+    expect(classifyBlank(input({
+      ...baseShort,
+      scroller: { scrollTop: 2, scrollHeight: 902, clientHeight: 900 },
+      rows: [row({ top: -2, height: 48 })],
+    }))).toBe("ok");
+    // iOS rubber-band overscroll (negative scrollTop)
+    expect(classifyBlank(input({
+      ...baseShort,
+      scroller: { scrollTop: -2, scrollHeight: 900, clientHeight: 900 },
+      rows: [row({ top: 34, height: 48 })],
+    }))).toBe("ok");
+    // Counter-examples: overflow > 2px or scrollTop > 2px must NOT be exempted
+    expect(classifyBlank(input({
+      ...baseShort,
+      scroller: { scrollTop: 0, scrollHeight: 903, clientHeight: 900 },
+    }))).toBe("viewport_gap_unknown");
+    expect(classifyBlank(input({
+      ...baseShort,
+      scroller: { scrollTop: 3, scrollHeight: 900, clientHeight: 900 },
+    }))).toBe("viewport_gap_unknown");
+  });
+
+  it("classifies viewport positioned above all mounted rows as viewport_above_content (OCV5-137)", () => {
+    expect(classifyBlank(input({
+      scroller: { scrollTop: 0, scrollHeight: 2000, clientHeight: 700 },
+      rows: [row({ top: 700, height: 300 }), row({ top: 1016, height: 300 })],
+    }))).toBe("viewport_above_content");
+    expect(classifyBlank(input({
+      scroller: { scrollTop: 120, scrollHeight: 2000, clientHeight: 700 },
+      rows: [row({ top: 960, height: 200 })],
+    }))).toBe("viewport_above_content");
+    // Top spacer covering viewport takes precedence over viewport_above_content
+    expect(classifyBlank(input({
+      rows: [row({ top: 1200, height: 300 })],
+      spacerTop: { cssHeight: 1500, top: -300 },
+    }))).toBe("viewport_in_top_spacer");
   });
 
   it("exempts tiny soft-keyboard viewport (<160px) pinned at true bottom, while still flagging real blanks", () => {
@@ -508,6 +566,66 @@ describe("buildSnapshot", () => {
     expect(snap.nearbyRows.length).toBeLessThanOrEqual(10);
     expect(JSON.stringify(snap)).not.toContain("innerText");
   });
+
+  it("derives bounded snake_case L1 telemetry path and reason across blank sub-classifications", () => {
+    const pathRe = /^[a-z0-9_]{1,32}$/;
+    const reasonRe = /^[a-z0-9_]{1,48}$/;
+    const cases: Array<[Partial<BlankProbeInput>, BlankClassification, { path: string; reason: string }]> = [
+      [
+        {
+          scroller: { scrollTop: 200, scrollHeight: 15400, clientHeight: 800 },
+          rows: [row({ top: 32, height: 80, key: "secret-row-key" })],
+          windowCount: 80, paintCount: 1, paintEnd: 1, sending: true, followBottom: false,
+        },
+        "viewport_gap_unknown",
+        { path: "send_nf_vh_std_r1", reason: "partial_mount_gap" },
+      ],
+      [
+        {
+          scroller: { scrollTop: 3200, scrollHeight: 4000, clientHeight: 800 },
+          rows: [row({ top: 32, height: 80 })],
+          windowCount: 1, paintCount: 1, paintEnd: 1, sending: false, followBottom: true,
+        },
+        "viewport_gap_unknown",
+        { path: "idle_fb_vh_std_r1", reason: "scrollable_sparse_bottom" },
+      ],
+      [
+        {
+          scroller: { scrollTop: 0, scrollHeight: 800, clientHeight: 800 },
+          rows: [row({ top: 790, height: 80 })],
+          windowCount: 1, paintCount: 1, paintEnd: 1, sending: false, followBottom: null,
+        },
+        "viewport_gap_unknown",
+        { path: "idle_na_vh_std_r1", reason: "short_row_clipped" },
+      ],
+      [
+        {
+          scroller: { scrollTop: 500, scrollHeight: 2000, clientHeight: 280 },
+          rows: [row({ top: -400, height: 80 }), row({ top: 500, height: 80 })],
+          windowCount: 2, paintCount: 2, paintEnd: 2, sending: true, followBottom: false,
+        },
+        "viewport_gap_unknown",
+        { path: "send_nf_vh_sm_r2_9", reason: "scrollable_no_inview_gap" },
+      ],
+      [
+        {
+          scroller: { scrollTop: 0, scrollHeight: 2000, clientHeight: 120 },
+          rows: [row({ top: 300, height: 80 })],
+          windowCount: 1, paintCount: 1, paintEnd: 1, sending: true, followBottom: true,
+        },
+        "viewport_above_content",
+        { path: "send_fb_vh_tiny_r1", reason: "above_content_at_top" },
+      ],
+    ];
+    for (const [over, classification, expected] of cases) {
+      const snap = buildSnapshot(input(over), classification, 100);
+      const ctx = describeBlankFrictionContext(snap, classification);
+      expect(ctx).toEqual(expected);
+      expect(ctx.path).toMatch(pathRe);
+      expect(ctx.reason).toMatch(reasonRe);
+      expect(JSON.stringify(ctx)).not.toContain("secret-row-key");
+    }
+  });
 });
 
 describe("collectProbeInput", () => {
@@ -753,5 +871,262 @@ describe("useTimelineBlankProbeEffect production onBlankHeal wiring", () => {
 
     unmount();
     vi.unstubAllGlobals();
+  });
+
+  it("self-heals tablet/small-viewport (<360px) and <80-row blanks by settling stuck marginBlockStart and syncing paintRange (OCV5-1451)", () => {
+    vi.useFakeTimers();
+    const stick = createStickToBottomController();
+    stick.following.current = false;
+
+    const scroller = document.createElement("div");
+    document.body.appendChild(scroller);
+    scroller.getBoundingClientRect = () => makeRect(0, 280);
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 280 });
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 4000 });
+    scroller.scrollTop = 1000;
+
+    const root = document.createElement("div");
+    root.setAttribute("data-testid", "timeline-short-list");
+    root.setAttribute("data-timeline-window-count", "40");
+    root.setAttribute("data-timeline-paint-count", "40");
+    const rowEl = document.createElement("div");
+    rowEl.setAttribute("data-chat-virtual-key", "tape:row-0");
+    Object.defineProperty(rowEl, "offsetHeight", { configurable: true, value: 180 });
+    const inner = document.createElement("div");
+    rowEl.append(inner);
+    root.append(rowEl);
+    scroller.append(root);
+
+    const cache = new Map<string, number>();
+    const paintGeometry = createPaintGeometry(cache);
+    const offsetPx = () => Number.parseFloat(root.style.marginBlockStart) || 0;
+    // Live row rect reflects any stuck marginBlockStart offset pushing content below viewport
+    const liveRowRect = () => makeRect(40 + offsetPx(), 180);
+    rowEl.getBoundingClientRect = liveRowRect;
+    inner.getBoundingClientRect = liveRowRect;
+
+    // Simulate an interrupted gesture leaving a large positive marginBlockStart (+1200px),
+    // which shoves all mounted rows below the 280px tablet viewport -> viewport_above_content!
+    stick.beginWheelFence();
+    paintGeometry.preserve(
+      scroller,
+      { key: "tape:row-0", top: 1240, scrollTop: 1000, scrollHeight: 4000, dataIndex: null },
+      stick.canRestick,
+    );
+    expect(offsetPx()).toBe(1200);
+    expect(rowEl.getBoundingClientRect().top).toBe(1240);
+
+    const reports: BlankProbeReport[] = [];
+    const paintRanges: Array<{ start: number; end: number }> = [];
+    const setPaintRange = vi.fn((updater: ((prev: { start: number; end: number }) => { start: number; end: number }) | { start: number; end: number }) => {
+      const prev = paintRanges.at(-1) ?? { start: 10, end: 25 };
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      paintRanges.push(next);
+    });
+    const cb = {
+      onTimelineBlank: ({ report }: { sessionId?: string; report: BlankProbeReport }) => {
+        reports.push(report);
+      },
+    } as unknown as CardCallbacks;
+
+    const { unmount } = renderHook(() => {
+      const listRootRef = useRef<HTMLDivElement | null>(root);
+      const visibleCountRef = useRef(40);
+      const visibleKeysRef = useRef(Array.from({ length: 40 }, (_, i) => `tape:row-${i}`));
+      const followBottomRefBox = useRef(stick.canRestick);
+      const rowHeightCacheRef = useRef(cache);
+      const pinStartRef = useRef<number | undefined>(undefined);
+      const lastViewportAnchorRef = useRef(null);
+      const forcedPaintRangeRef = useRef<{ start: number; end: number; scrollTop: number; count: number } | null>({
+        start: 10, end: 25, scrollTop: 1000, count: 40,
+      });
+      const syncPaintRangeRef = useRef<((opts?: { force?: boolean }) => void) | null>(null);
+      const blankDetectorRef = useRef(createBlankDetector());
+      const blankProbeStateRef = useRef({
+        paintStart: 0,
+        paintEnd: 40,
+        sending: false,
+        messagesLength: 40,
+      });
+      useScrollPaintRangeEffect({
+        paintGeometry,
+        scrollParent: scroller,
+        windowVersion: 0,
+        sessionId: "sess-tablet-heal",
+        messagesLength: 40,
+        listRootRef,
+        visibleCountRef,
+        visibleKeysRef,
+        followBottomRefBox,
+        rowHeightCacheRef,
+        pinStartRef,
+        lastViewportAnchorRef,
+        forcedPaintRangeRef,
+        syncPaintRangeRef,
+        setPaintRange,
+      });
+      useTimelineBlankProbeEffect({
+        scrollParent: scroller,
+        sessionId: "sess-tablet-heal",
+        cb,
+        listRootRef,
+        blankDetectorRef,
+        blankProbeStateRef,
+        followBottomRefBox,
+        syncPaintRangeRef,
+      });
+    });
+
+    // Normal mount update skipped setPaintRange because clientHeight=280<360 and count=40<80
+    expect(setPaintRange).not.toHaveBeenCalled();
+
+    // Sample 1 debounces; Sample 2 triggers onBlankHeal -> syncPaintRange({ force: true })
+    act(() => {
+      vi.advanceTimersByTime(BLANK_SAMPLE_INTERVAL_MS * 2);
+    });
+    expect(offsetPx()).toBe(0);
+    expect(root.style.marginBlockStart).toBe("");
+    expect(cache.get("tape:row-0")).toBe(180);
+    expect(setPaintRange).toHaveBeenCalledTimes(1);
+    expect(paintRanges.at(-1)).toEqual({ start: 0, end: 40 });
+
+    // Sample 3 observes the settled row back inside [0, 280) -> emits recovered report
+    act(() => {
+      vi.advanceTimersByTime(BLANK_SAMPLE_INTERVAL_MS);
+    });
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({
+      code: "TIMELINE_BLANK_VIEWPORT",
+      classification: "viewport_above_content",
+      outcome: "recovered",
+    });
+
+    unmount();
+    scroller.remove();
+  });
+
+  it("self-heals long-session (>=80 rows) tablet split-screen (<360px) viewport_past_content with stuck negative marginBlockStart", () => {
+    vi.useFakeTimers();
+    const stick = createStickToBottomController();
+    stick.following.current = false;
+
+    const scroller = document.createElement("div");
+    document.body.appendChild(scroller);
+    scroller.getBoundingClientRect = () => makeRect(0, 260);
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 260 });
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 24000 });
+    scroller.scrollTop = 12000;
+
+    const root = document.createElement("div");
+    root.setAttribute("data-testid", "timeline-short-list");
+    root.setAttribute("data-timeline-window-count", "120");
+    root.setAttribute("data-timeline-paint-count", "120");
+    const rowEl = document.createElement("div");
+    rowEl.setAttribute("data-chat-virtual-key", "tape:row-80");
+    Object.defineProperty(rowEl, "offsetHeight", { configurable: true, value: 160 });
+    const inner = document.createElement("div");
+    rowEl.append(inner);
+    root.append(rowEl);
+    scroller.append(root);
+
+    const cache = new Map<string, number>();
+    const paintGeometry = createPaintGeometry(cache);
+    const offsetPx = () => Number.parseFloat(root.style.marginBlockStart) || 0;
+    const liveRowRect = () => makeRect(30 + offsetPx(), 160);
+    rowEl.getBoundingClientRect = liveRowRect;
+    inner.getBoundingClientRect = liveRowRect;
+
+    // Stuck negative marginBlockStart (-1000px) pushes all rows above viewport -> viewport_past_content
+    stick.beginWheelFence();
+    paintGeometry.preserve(
+      scroller,
+      { key: "tape:row-80", top: -970, scrollTop: 12000, scrollHeight: 24000, dataIndex: null },
+      stick.canRestick,
+    );
+    expect(offsetPx()).toBe(-1000);
+
+    const reports: BlankProbeReport[] = [];
+    const paintRanges: Array<{ start: number; end: number }> = [];
+    const setPaintRange = vi.fn((updater: ((prev: { start: number; end: number }) => { start: number; end: number }) | { start: number; end: number }) => {
+      const prev = paintRanges.at(-1) ?? { start: 80, end: 100 };
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      paintRanges.push(next);
+    });
+    const cb = {
+      onTimelineBlank: ({ report }: { sessionId?: string; report: BlankProbeReport }) => {
+        reports.push(report);
+      },
+    } as unknown as CardCallbacks;
+
+    const { unmount } = renderHook(() => {
+      const listRootRef = useRef<HTMLDivElement | null>(root);
+      const visibleCountRef = useRef(120);
+      const visibleKeysRef = useRef(Array.from({ length: 120 }, (_, i) => `tape:row-${i}`));
+      const followBottomRefBox = useRef(stick.canRestick);
+      const rowHeightCacheRef = useRef(cache);
+      const pinStartRef = useRef<number | undefined>(undefined);
+      const lastViewportAnchorRef = useRef(null);
+      const forcedPaintRangeRef = useRef<{ start: number; end: number; scrollTop: number; count: number } | null>(null);
+      const syncPaintRangeRef = useRef<((opts?: { force?: boolean }) => void) | null>(null);
+      const blankDetectorRef = useRef(createBlankDetector());
+      const blankProbeStateRef = useRef({
+        paintStart: 80,
+        paintEnd: 100,
+        sending: true,
+        messagesLength: 120,
+      });
+      useScrollPaintRangeEffect({
+        paintGeometry,
+        scrollParent: scroller,
+        windowVersion: 0,
+        sessionId: "sess-tablet-long",
+        messagesLength: 120,
+        listRootRef,
+        visibleCountRef,
+        visibleKeysRef,
+        followBottomRefBox,
+        rowHeightCacheRef,
+        pinStartRef,
+        lastViewportAnchorRef,
+        forcedPaintRangeRef,
+        syncPaintRangeRef,
+        setPaintRange,
+      });
+      useTimelineBlankProbeEffect({
+        scrollParent: scroller,
+        sessionId: "sess-tablet-long",
+        cb,
+        listRootRef,
+        blankDetectorRef,
+        blankProbeStateRef,
+        followBottomRefBox,
+        syncPaintRangeRef,
+      });
+    });
+
+    // Normal mount skips setPaintRange because clientHeight=260<360
+    expect(setPaintRange).not.toHaveBeenCalled();
+
+    // Sample 1 debounces; Sample 2 triggers onBlankHeal -> settles marginBlockStart & resets paintRange to [0, 120)
+    act(() => {
+      vi.advanceTimersByTime(BLANK_SAMPLE_INTERVAL_MS * 2);
+    });
+    expect(offsetPx()).toBe(0);
+    expect(setPaintRange).toHaveBeenCalledTimes(1);
+    expect(paintRanges.at(-1)).toEqual({ start: 0, end: 120 });
+
+    // Sample 3 observes settled row -> emits recovered report
+    act(() => {
+      vi.advanceTimersByTime(BLANK_SAMPLE_INTERVAL_MS);
+    });
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({
+      code: "TIMELINE_BLANK_VIEWPORT",
+      classification: "viewport_past_content",
+      outcome: "recovered",
+    });
+
+    unmount();
+    scroller.remove();
   });
 });

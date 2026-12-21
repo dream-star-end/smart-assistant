@@ -981,6 +981,11 @@ describe('B3 — running CAS fail-closed helper', () => {
     const row = await getTurnDispatchByLogicalKey('u1', 'web-b3', 'cm-b3')
     assert.equal(row?.state, 'rejected', '行 CAS 为 rejected(negative proof)')
     assert.equal(row?.outcome, 'not_accepted')
+    assert.equal(
+      row?.userFailureCode,
+      'DURABLE_DISPATCH_UNAVAILABLE',
+      'OCV5-194: running CAS miss must persist structured rejection attribution',
+    )
   })
 
   test('行已非 queued(已终态)时仍必抛,不回退终态', async () => {

@@ -30,7 +30,7 @@ import {
 } from "./desktopInternalDispatch.js";
 import { getDesktopTunnelRegistry, sweepDesktopOwnersBeforeListen } from "../ws/desktopTunnelRegistry.js";
 import { HttpError, sendJson } from "./util.js";
-import { rootLogger } from "../logging/logger.js";
+import { type Logger, rootLogger } from "../logging/logger.js";
 import type { V3SupervisorDeps } from "../agent-sandbox/v3supervisor.js";
 
 export interface DesktopTlsHandlers {
@@ -68,7 +68,8 @@ export type DesktopTlsRole = "master" | "egress";
 
 const DEFAULT_BUSY_RETRY_MS = 250;
 const DEFAULT_BUSY_MAX_RETRY_MS = 5_000;
-const DEFAULT_BUSY_WARN_INTERVAL_MS = 60_000;
+const DEFAULT_BUSY_WARN_INTERVAL_MS = 5 * 60_000;
+const DEFAULT_BUSY_WARN_BACKOFF_CEILING_MS = 60 * 60_000;
 
 export interface DesktopTlsListenerOpts {
   bind?: string;
@@ -86,6 +87,8 @@ export interface DesktopTlsListenerOpts {
   retryMs?: number;
   maxRetryMs?: number;
   warnIntervalMs?: number;
+  maxWarnIntervalMs?: number;
+  logger?: Logger;
   /** Finite positive deadline in ms; omit, 0, or Infinity to keep retrying until bound or aborted. */
   maxWaitMs?: number;
   signal?: AbortSignal;
@@ -237,17 +240,23 @@ export async function startDesktopTlsListener(opts: DesktopTlsListenerOpts): Pro
     }
   });
 
+  const log = opts.logger ?? rootLogger;
   const retryEnabled = opts.retryOnBusy === true && port > 0;
   const now = opts.now ?? Date.now;
   const initialRetryMs = Math.max(1, opts.retryMs ?? DEFAULT_BUSY_RETRY_MS);
   const maxRetryMs = Math.max(initialRetryMs, opts.maxRetryMs ?? DEFAULT_BUSY_MAX_RETRY_MS);
-  const warnIntervalMs = Math.max(0, opts.warnIntervalMs ?? DEFAULT_BUSY_WARN_INTERVAL_MS);
+  const initialWarnIntervalMs = Math.max(0, opts.warnIntervalMs ?? DEFAULT_BUSY_WARN_INTERVAL_MS);
+  const warnCeilingMs = Math.max(
+    initialWarnIntervalMs,
+    opts.maxWarnIntervalMs ?? DEFAULT_BUSY_WARN_BACKOFF_CEILING_MS,
+  );
   const hasFiniteMaxWait =
     opts.maxWaitMs !== undefined && Number.isFinite(opts.maxWaitMs) && opts.maxWaitMs > 0;
   const startedAt = now();
   const deadline = hasFiniteMaxWait ? startedAt + opts.maxWaitMs! : Number.POSITIVE_INFINITY;
   let attempts = 0;
   let nextRetryMs = initialRetryMs;
+  let nextWarnIntervalMs = initialWarnIntervalMs;
   let lastWarnAt: number | null = null;
 
   const listenResult = await new Promise<"listening" | "aborted">((resolve, reject) => {
@@ -309,16 +318,23 @@ export async function startDesktopTlsListener(opts: DesktopTlsListenerOpts): Pro
             : nextRetryMs;
           nextRetryMs = Math.min(nextRetryMs * 2, maxRetryMs);
           const elapsedMs = Math.max(0, t - startedAt);
-          if (lastWarnAt === null || t - lastWarnAt >= warnIntervalMs) {
+          const retryMeta = {
+            role,
+            bind,
+            port,
+            retryMs: delay,
+            attempts,
+            elapsedMs,
+          };
+          if (lastWarnAt === null) {
             lastWarnAt = t;
-            rootLogger.warn("desktop_tls_port_busy_retry", {
-              role,
-              bind,
-              port,
-              retryMs: delay,
-              attempts,
-              elapsedMs,
-            });
+            log.warn("desktop_tls_port_busy_retry", retryMeta);
+          } else if (t - lastWarnAt >= nextWarnIntervalMs) {
+            lastWarnAt = t;
+            nextWarnIntervalMs = Math.min(nextWarnIntervalMs * 2, warnCeilingMs);
+            log.warn("desktop_tls_port_busy_retry", retryMeta);
+          } else {
+            log.debug("desktop_tls_port_busy_retry", retryMeta);
           }
           retryTimer = setTimeout(attempt, delay);
           retryTimer.unref?.();

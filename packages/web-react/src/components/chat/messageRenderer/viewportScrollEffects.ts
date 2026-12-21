@@ -310,11 +310,27 @@ export function useScrollPaintRangeEffect(params: ScrollPaintRangeParams): void 
     let raf = 0;
     const update = (force = false) => {
       raf = 0;
+      if (force) {
+        const follow = followBottomRefBox.current;
+        if (follow) paintGeometry.settle(el, follow);
+        else paintGeometry.clear();
+      }
       const count = visibleCountRef.current;
-      if (!paintWindowEnabled(el, count)) return;
+      const paintEnabled = paintWindowEnabled(el, count);
+      if (!force && !paintEnabled) return;
+      const root = listRootRef.current;
+      if (count <= 0) {
+        forcedPaintRangeRef.current = null;
+        return;
+      }
+      if (!paintEnabled) {
+        syncMountedRowHeights(root, rowHeightCacheRef.current);
+        forcedPaintRangeRef.current = null;
+        setPaintRange(() => ({ start: 0, end: count }));
+        return;
+      }
       const keys = visibleKeysRef.current;
       const followBottom = followBottomRefBox.current?.current === true;
-      const root = listRootRef.current;
       const domCoverage = checkDomPaintCoverage(el, root);
       if (force || domCoverage.desynced) {
         syncMountedRowHeights(root, rowHeightCacheRef.current);
@@ -364,7 +380,9 @@ export function useScrollPaintRangeEffect(params: ScrollPaintRangeParams): void 
             pinStart: pinStartRef.current, estimatePx, gapPx: ROW_GAP_PX,
           });
         }
-        return chosen.start === prev.start && chosen.end === prev.end ? prev : chosen;
+        return !force && chosen.start === prev.start && chosen.end === prev.end
+          ? prev
+          : { start: chosen.start, end: chosen.end };
       });
     };
     const scheduleUpdate = (opts?: { force?: boolean }) => {
@@ -438,6 +456,8 @@ const HEALABLE_NON_SPACER_BLANK_CLASSIFICATIONS: readonly BlankIncidentClassific
   "no_rows_mounted",
   "rows_skipped_in_viewport",
   "rows_zero_height_in_viewport",
+  "viewport_above_content",
+  "viewport_past_content",
   "viewport_gap_unknown",
 ];
 

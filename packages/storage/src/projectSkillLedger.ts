@@ -240,7 +240,8 @@ export class ProjectSkillLedger {
           )
       }
     })
-    apply()
+    if (typeof apply.immediate === 'function') apply.immediate()
+    else apply()
   }
 }
 
@@ -249,7 +250,8 @@ export function loadProjectSkillFileMap(
   db?: SqlDb | null,
 ): Map<string, ReadonlyMap<string, string>> {
   const out = new Map<string, ReadonlyMap<string, string>>()
-  const handle = db ?? tryOpenTaskboardReadonly()
+  const owned = db ? null : tryOpenTaskboardReadonly()
+  const handle = db ?? (owned as unknown as SqlDb | null)
   if (!handle) return out
   try {
     const rows = new ProjectSkillLedger(handle).listActive(projectId)
@@ -258,15 +260,26 @@ export function loadProjectSkillFileMap(
     }
   } catch {
     /* missing table in old dbs */
+  } finally {
+    owned?.close()
   }
   return out
 }
 
-function tryOpenTaskboardReadonly(): SqlDb | null {
+function tryOpenTaskboardReadonly(): Database.Database | null {
+  if (!existsSync(paths.taskboardDb)) return null
+  let raw: Database.Database | null = null
   try {
-    if (!existsSync(paths.taskboardDb)) return null
-    return new Database(paths.taskboardDb, { readonly: true, fileMustExist: true, timeout: 5000 }) as unknown as SqlDb
+    raw = new Database(paths.taskboardDb, { readonly: true, fileMustExist: true, timeout: 5000 })
+    raw.pragma('busy_timeout = 5000')
+    raw.pragma('query_only = ON')
+    return raw
   } catch {
+    try {
+      raw?.close()
+    } catch {
+      /* best-effort cleanup when readonly open/pragma fails */
+    }
     return null
   }
 }
@@ -274,9 +287,16 @@ function tryOpenTaskboardReadonly(): SqlDb | null {
 export function openProjectSkillLedgerDb(): SqlDb {
   mkdirSync(dirname(paths.taskboardDb), { recursive: true })
   const raw = new Database(paths.taskboardDb, { timeout: 5000 })
-  raw.pragma('journal_mode = WAL')
-  raw.pragma('synchronous = NORMAL')
-  const db = raw as unknown as SqlDb
-  ensureProjectSkillLedger(db)
-  return db
+  try {
+    raw.pragma('busy_timeout = 5000')
+    raw.pragma('journal_mode = WAL')
+    raw.pragma('synchronous = NORMAL')
+    raw.pragma('foreign_keys = ON')
+    const db = raw as unknown as SqlDb
+    ensureProjectSkillLedger(db)
+    return db
+  } catch (err) {
+    raw.close()
+    throw err
+  }
 }

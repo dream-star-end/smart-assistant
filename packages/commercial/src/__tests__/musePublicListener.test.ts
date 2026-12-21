@@ -380,6 +380,62 @@ describe('Muse public listener', () => {
     }
   })
 
+  it('backs off repeated muse_public_port_busy_retry WARN exponentially and downgrades suppressed retries to debug', async () => {
+    const blocker: Server = createNetServer()
+    await new Promise<void>((r) => blocker.listen(0, '127.0.0.1', () => r()))
+    const port = (blocker.address() as { port: number }).port
+    const warns: Array<{ msg: string; meta: Record<string, unknown> }> = []
+    const debugs: Array<{ msg: string; meta: Record<string, unknown> }> = []
+    const capturing = {
+      child: () => capturing,
+      info: () => {},
+      warn: (msg: string, meta: Record<string, unknown> = {}) => warns.push({ msg, meta }),
+      error: () => {},
+      debug: (msg: string, meta: Record<string, unknown> = {}) => debugs.push({ msg, meta }),
+    } as never
+
+    // Advance virtual clock 60s per attempt across 8 simulated hours (480 retries) to mirror standby coexistence.
+    let virtualNow = 1_000_000
+    let clockCalls = 0
+    const l = startMusePublicListener({
+      port,
+      bind: '127.0.0.1',
+      certPath: tls.cert,
+      keyPath: tls.key,
+      handler,
+      logger: capturing,
+      retryMs: 1,
+      maxRetryMs: 1,
+      now: () => {
+        clockCalls += 1
+        if (clockCalls === 1) return virtualNow
+        virtualNow += 60_000
+        return virtualNow
+      },
+    })
+    try {
+      const deadline = Date.now() + 5_000
+      while (Date.now() < deadline && warns.length + debugs.length < 480) {
+        await new Promise((r) => setTimeout(r, 5))
+      }
+      await l.close()
+      const busyWarns = warns.filter((w) => w.msg === 'muse_public_port_busy_retry')
+      const busyDebugs = debugs.filter((d) => d.msg === 'muse_public_port_busy_retry')
+      assert.equal(busyWarns[0]?.meta?.attempts, 1, 'first busy retry must warn immediately')
+      assert.ok(
+        busyWarns.length >= 6 && busyWarns.length <= 15,
+        `8h standby should back off to ~11 warns instead of 480, got ${busyWarns.length}`,
+      )
+      assert.ok(
+        busyDebugs.length >= 400,
+        `suppressed busy retries should downgrade to debug, got ${busyDebugs.length}`,
+      )
+    } finally {
+      await l.close()
+      await new Promise<void>((r) => blocker.close(() => r()))
+    }
+  })
+
   it('close() while retrying aborts cleanly and resolves ready to null', async () => {
     const blocker: Server = createNetServer()
     await new Promise<void>((r) => blocker.listen(0, '127.0.0.1', () => r()))

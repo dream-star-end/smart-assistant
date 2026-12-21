@@ -114,6 +114,85 @@ export async function resolveProblemCardDecisionReason(
   return safeToken(result.rows[0]?.reason, 48, FRICTION_REASON_RE);
 }
 
+export interface TurnFailureDispatchDiagRow {
+  outcome: string | null;
+  failure_code: string | null;
+  owner_id: string | null;
+  conflict_reason: string | null;
+  was_accepted: boolean | null;
+  was_visible: boolean | null;
+  has_shutdown_ctx: boolean | null;
+  runtime_kind: string | null;
+}
+
+/**
+ * OCV5-1275 / OCV5-194: Derive a bounded, privacy-safe snake_case friction `reason`
+ * from existing `turn_dispatches` attribution columns when `RUNNER_CRASHED` or
+ * `DISPATCH_NOT_ACCEPTED` arrives with `reason = null`.
+ */
+export function classifyTurnFailureFrictionReason(
+  code: string,
+  row: TurnFailureDispatchDiagRow | null | undefined,
+): string | null {
+  if (!row) return null;
+  const normalized = code.trim().toLowerCase();
+  if (normalized === "dispatch_not_accepted") {
+    if (row.owner_id === "bridge-admission-handoff") return "ws_closed_during_admission";
+    if (row.has_shutdown_ctx) return "carrier_shutdown";
+    if (row.was_accepted === true) return "container_rejected_after_accept";
+    if (row.owner_id === "turn-dispatch-reconciler") return "admitted_lease_expired";
+    const conflict = safeToken(row.conflict_reason, 48, FRICTION_REASON_RE);
+    if (conflict) return conflict;
+    if (row.outcome === "not_accepted") return "container_rejected";
+    return null;
+  }
+  if (normalized === "runner_crashed") {
+    if (row.has_shutdown_ctx) return "carrier_shutdown";
+    if (row.was_accepted === false) return "crashed_before_accept";
+    if (row.was_visible === true) return "crashed_after_first_visible";
+    if (row.was_accepted === true && row.was_visible === false) return "crashed_before_first_visible";
+    if (row.runtime_kind === "desktop") return "desktop_runner_crashed";
+    return null;
+  }
+  return null;
+}
+
+export async function resolveTurnFailureFrictionReason(
+  report: NormalizedClientFrictionReport,
+  userId: bigint,
+  runner?: QueryRunner,
+): Promise<string | null> {
+  if (
+    report.reason !== null ||
+    !report.traceId ||
+    (report.stage !== "problem_card" && report.stage !== "turn_error")
+  ) {
+    return null;
+  }
+  const normalizedCode = report.code.trim().toLowerCase();
+  if (normalizedCode !== "runner_crashed" && normalizedCode !== "dispatch_not_accepted") {
+    return null;
+  }
+  const result = await query<TurnFailureDispatchDiagRow>(
+    `SELECT d.outcome, d.failure_code, d.owner_id, d.conflict_reason,
+            d.accepted_at IS NOT NULL AS was_accepted,
+            d.visible_at IS NOT NULL AS was_visible,
+            d.shutdown_ctx IS NOT NULL AND d.shutdown_ctx <> '{}'::jsonb AS has_shutdown_ctx,
+            d.runtime_kind
+       FROM turn_traces t
+       JOIN turn_dispatches d ON d.dispatch_id = t.dispatch_id
+      WHERE t.trace_id = $1 AND t.user_id = $2::bigint
+      LIMIT 1`,
+    [report.traceId, userId.toString()],
+    runner,
+  ).catch(() => ({ rows: [], rowCount: 0 }));
+  return safeToken(
+    classifyTurnFailureFrictionReason(normalizedCode, result.rows[0]),
+    48,
+    FRICTION_REASON_RE,
+  );
+}
+
 export function classifyClientFrictionPersistError(err: unknown): {
   errorClass: string;
   errorCode: string | null;
@@ -277,6 +356,17 @@ async function enrichReportForPersist(
     const decisionReason = await resolveProblemCardDecisionReason(enriched, userId);
     if (decisionReason) {
       enriched = { ...enriched, reason: decisionReason };
+    }
+  }
+  if (
+    userId !== null &&
+    enriched.reason === null &&
+    enriched.traceId &&
+    (enriched.stage === "problem_card" || enriched.stage === "turn_error")
+  ) {
+    const dispatchReason = await resolveTurnFailureFrictionReason(enriched, userId);
+    if (dispatchReason) {
+      enriched = { ...enriched, reason: dispatchReason };
     }
   }
   return enriched;

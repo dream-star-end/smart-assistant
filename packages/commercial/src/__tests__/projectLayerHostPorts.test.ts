@@ -198,4 +198,77 @@ describe('makeApplyPorts', () => {
     await assert.rejects(() => ports.createChatProject('OCV5'), /apply_disabled/)
     await assert.rejects(() => ports.ensureProjectContext(OCV5), /apply_disabled/)
   })
+
+  test('taskboard.db write helper configures WAL + synchronous=NORMAL + busy_timeout=5000 and waits cleanly under write contention', async () => {
+    const src = readFileSync(join(here, '../projectLayerHostPorts.ts'), 'utf8')
+    assert.match(src, /busy_timeout = 5000/)
+    assert.match(src, /journal_mode = WAL/)
+    assert.match(src, /synchronous = NORMAL/)
+
+    const { spawn } = await import('node:child_process')
+    const { pathToFileURL } = await import('node:url')
+    const { default: Database } = await import('better-sqlite3')
+    const { ensureProjectMemoryLedger } = await import('@openclaude/storage')
+
+    const tmpHome = mkdtempSync(join(tmpdir(), 'ocv5-hostports-conc-'))
+    const dbPath = join(tmpHome, 'taskboard.db')
+    const writer = new Database(dbPath, { timeout: 5000 })
+    writer.pragma('busy_timeout = 5000')
+    writer.pragma('journal_mode = WAL')
+    writer.pragma('synchronous = NORMAL')
+    ensureProjectMemoryLedger(writer)
+
+    const override = join(tmpHome, 'ocv5-project-layer-live-read.py')
+    writeFileSync(override, 'print(1)\n')
+    const portsModUrl = pathToFileURL(join(here, '../projectLayerHostPorts.ts')).href
+    const workerPath = join(tmpHome, 'worker.mjs')
+    writeFileSync(
+      workerPath,
+      [
+        `import { makeApplyPorts, openLiveReadHandle } from ${JSON.stringify(portsModUrl)}`,
+        'const ports = makeApplyPorts({',
+        `  boardProjectId: ${JSON.stringify(OCV5)},`,
+        '  snapshot: {',
+        "    generatedAt: '2026-08-24T00:00:00Z', readonly: true, usageBoardColumn: false,",
+        '    sessions: [], chatProjects: [], usage: [], assets: [], cron: [],',
+        `    board: { id: ${JSON.stringify(OCV5)}, key: 'OCV5', archivedAt: null, contextVersion: 0 },`,
+        "    projectContext: { path: '/x', exists: false, contextVersion: 0, skillNames: [], uid: null, gid: null, mode: null, candidateFiles: [] },",
+        '  },',
+        `  script: openLiveReadHandle({ explicit: ${JSON.stringify(override)} }),`,
+        '})',
+        'const res = await ports.createMemoryCandidate({',
+        "  slug: 'conc-check',",
+        "  content: '---\\nname: conc\\ndescription: test\\ntype: project\\n---\\nconcurrent write ok\\n',",
+        '})',
+        'process.stdout.write(JSON.stringify({ id: res.id, version: res.version }))',
+      ].join('\n'),
+      'utf8',
+    )
+
+    // Hold a short write lock (~300ms) while a child process writes via projectLayerHostPorts.
+    writer.exec('BEGIN IMMEDIATE')
+    const childDone = new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+      const child = spawn(process.execPath, ['--import', 'tsx', workerPath], {
+        env: { ...process.env, OPENCLAUDE_HOME: tmpHome, OPENCLAUDE_PROJECT_LAYER_APPLY: '1' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (c) => {
+        stdout += String(c)
+      })
+      child.stderr.on('data', (c) => {
+        stderr += String(c)
+      })
+      child.on('close', (code) => resolve({ code, stdout, stderr }))
+    })
+    await new Promise((r) => setTimeout(r, 300))
+    writer.exec('COMMIT')
+
+    const res = await childDone
+    writer.close()
+    assert.equal(res.code, 0, `child failed: ${res.stderr}`)
+    const parsed = JSON.parse(res.stdout) as { id: string; version: number }
+    assert.ok(parsed.id)
+  })
 })

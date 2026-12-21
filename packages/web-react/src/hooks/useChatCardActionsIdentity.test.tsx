@@ -145,10 +145,38 @@ it('reports observed blank time, keeps geometry local and never borrows another 
     return JSON.parse(String(fetcher.mock.calls[0]![1]!.body))
   }
   const body = send()
-  expect(body).toMatchObject({ stage: 'timeline_paint', code: 'TIMELINE_BLANK_VIEWPORT_GAP_UNKNOWN', session_id: 's1', latency_ms: 2900 })
+  expect(body).toMatchObject({
+    stage: 'timeline_paint',
+    code: 'TIMELINE_BLANK_VIEWPORT_GAP_UNKNOWN',
+    session_id: 's1',
+    latency_ms: 2900,
+    path: 'send_nf_vh_std_r1',
+    reason: 'partial_mount_gap',
+  })
   expect(body).not.toHaveProperty('attempts')
   expect(JSON.stringify(body)).not.toContain('local-only')
   expect(body.trace_id).toBe(probe.traceId)
+  // Above-content geometry reports its dedicated classification and bounded sub-reason
+  const aboveDetector = createBlankDetector()
+  const aboveBlank = {
+    ...blank,
+    scroller: { scrollTop: 0, scrollHeight: 15400, clientHeight: 280 },
+    rows: [{ key: 'local-only', top: 640, height: 80, skipped: false, innerHeight: 80, live: true, kind: 'tape' }],
+  }
+  aboveDetector.sample(aboveBlank, 1000)
+  aboveDetector.sample(aboveBlank, 2000)
+  const aboveReport = aboveDetector.sample(aboveBlank, 3000)!
+  fetcher.mockClear()
+  result.current.cardCallbacks.onTimelineBlank!({ sessionId: 's1', report: aboveReport })
+  const aboveBody = JSON.parse(String(fetcher.mock.calls[0]![1]!.body))
+  expect(aboveBody).toMatchObject({
+    stage: 'timeline_paint',
+    code: 'TIMELINE_BLANK_VIEWPORT_ABOVE_CONTENT',
+    session_id: 's1',
+    path: 'send_nf_vh_sm_r1',
+    reason: 'above_content_at_top',
+  })
+  expect(JSON.stringify(aboveBody)).not.toContain('local-only')
   session._activeClientMessageId = 'turn-b'
   expect(send()).not.toHaveProperty('trace_id')
   probe.clientMessageId = 'turn-b'

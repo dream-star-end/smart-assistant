@@ -157,3 +157,105 @@ test('private JSONL remains readable after reopening, rotates at four generation
   await journal.drain()
   assert.equal(await readFile(victim, 'utf8'), 'unchanged')
 })
+
+test('string errors extract deterministic structured codes/signatures without leaking secrets or collapsing to string/other', () => {
+  const out: string[] = []
+  const store = { append: (line: string) => out.push(line) }
+  const ctx = { engineId: 'codex', remote: false }
+  const cases: Array<{
+    error: string
+    code?: string
+    secondaryCode?: string
+    expectCode: string
+    expectHttpStatus?: number
+    expectExitCode?: number
+    expectSignal?: string
+  }> = [
+    {
+      error: 'unexpected status 503 Service Unavailable: bound codex account is not active',
+      secondaryCode: 'other',
+      expectCode: 'CODEX_ACCOUNT_NOT_ACTIVE',
+      expectHttpStatus: 503,
+    },
+    {
+      error: 'codex app-server exited (exit=1)',
+      secondaryCode: 'other',
+      expectCode: 'EXIT_1',
+      expectExitCode: 1,
+    },
+    {
+      error: 'REMOTE_LEASE_EXPIRED: lease expired on worker',
+      secondaryCode: 'other',
+      expectCode: 'REMOTE_LEASE_EXPIRED',
+    },
+    {
+      error: 'ANTIGRAVITY_NO_ACCOUNT: no active account available',
+      secondaryCode: 'other',
+      expectCode: 'ANTIGRAVITY_NO_ACCOUNT',
+    },
+    {
+      error: 'HTTP 429 Too Many Requests',
+      secondaryCode: 'other',
+      expectCode: 'HTTP_429',
+      expectHttpStatus: 429,
+    },
+    {
+      error: 'connect ETIMEDOUT 10.20.30.40:443',
+      secondaryCode: 'other',
+      expectCode: 'ETIMEDOUT',
+    },
+    {
+      error: 'conversation 12345678-1234-1234-1234-123456789abc not found',
+      secondaryCode: 'other',
+      expectCode: 'STALE_RESUME_ID',
+    },
+    {
+      error: '子进程被信号 SIGKILL 终止',
+      code: 'RUNNER_CRASHED',
+      expectCode: 'RUNNER_CRASHED',
+      expectSignal: 'SIGKILL',
+    },
+  ]
+
+  for (const [idx, c] of cases.entries()) {
+    const save = createFailureRecorder({ ...ctx, engineAttempt: idx + 1 }, store)
+    save({ stage: 'summary', code: c.code, secondaryCode: c.secondaryCode, error: c.error })
+  }
+
+  // Privacy: Bearer token, filesystem path, and secret-like token must never leak while HTTP 503 is still captured.
+  const secretSave = createFailureRecorder({ ...ctx, engineAttempt: 99 }, store)
+  secretSave({
+    stage: 'summary',
+    secondaryCode: 'other',
+    error: `unexpected status 503 Authorization: Bearer ${secret} /home/${secret}/key.pem REMOTE_API_KEY_SECRET`,
+  })
+
+  const rows = out.map((s) => JSON.parse(s) as Record<string, any>)
+  assert.equal(rows.length, cases.length + 1)
+
+  for (const [idx, c] of cases.entries()) {
+    const row = rows[idx]!
+    assert.equal(row.code, c.expectCode, `case ${idx}: top-level code`)
+    assert.notEqual(row.secondaryCode, 'other', `case ${idx}: secondaryCode must not stay 'other'`)
+    assert.equal(row.causes[0].name, 'StringError', `case ${idx}: cause name`)
+    assert.ok(row.causes[0].code, `case ${idx}: cause code present`)
+    assert.ok(row.causes[0].signature, `case ${idx}: cause signature present`)
+    if (c.expectHttpStatus !== undefined) {
+      assert.equal(row.causes[0].httpStatus, c.expectHttpStatus, `case ${idx}: httpStatus`)
+    }
+    if (c.expectExitCode !== undefined) {
+      assert.equal(row.exitCode, c.expectExitCode, `case ${idx}: exitCode`)
+      assert.equal(row.causes[0].exitCode, c.expectExitCode, `case ${idx}: cause exitCode`)
+    }
+    if (c.expectSignal !== undefined) {
+      assert.equal(row.signal, c.expectSignal, `case ${idx}: signal`)
+      assert.equal(row.causes[0].signal, c.expectSignal, `case ${idx}: cause signal`)
+    }
+  }
+
+  const secretRow = rows.at(-1)!
+  assert.equal(secretRow.code, 'HTTP_503')
+  assert.equal(secretRow.causes[0].httpStatus, 503)
+  assert.ok(!out.join('').includes(secret))
+  assert.doesNotMatch(out.join(''), /Authorization|Bearer|\/home\/|REMOTE_API_KEY_SECRET/)
+})
