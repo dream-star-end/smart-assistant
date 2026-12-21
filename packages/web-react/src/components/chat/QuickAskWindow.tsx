@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { UseChatSocket } from "../../hooks/useChatSocket";
+import { useChatLiveVersion } from "../../hooks/chatLiveContext";
 import { useViewportClass } from "../../hooks/useMdViewport";
 import type { AuthorizeSwitch } from "../../hooks/useModelSwitchCost";
 import type { Agent } from "../../lib/agents";
@@ -379,6 +380,8 @@ export function QuickAskWindow({
     [laneKey],
   );
 
+  const liveChatVersion = useChatLiveVersion(chat, !demo && open);
+
   // Settle delayed deletes once an in-flight cleared lane receives its stop terminal state.
   useEffect(() => {
     if (demo || pendingDeleteIdsRef.current.size === 0) return;
@@ -392,7 +395,7 @@ export function QuickAskWindow({
         }
       }
     }
-  }, [demo, chat, chat.version, authRef]);
+  }, [demo, chat, liveChatVersion, chat.version, authRef]);
 
   const activeModelId = useMemo(
     () => pickDefaultQuickAskModel(models, mainlineModelId, selectedModel),
@@ -416,7 +419,7 @@ export function QuickAskWindow({
       demo
         ? anyDemoBusy
         : Object.values(lanes).some((l) => chat.isSending(l.qaSessId)),
-    [demo, anyDemoBusy, lanes, chat, chat.version],
+    [demo, anyDemoBusy, lanes, chat, liveChatVersion, chat.version],
   );
 
   useEffect(() => {
@@ -758,13 +761,14 @@ export function QuickAskWindow({
   const followingMainline = !selectedModel && Boolean(mainlineModelId && activeModelId === mainlineModelId);
 
   const latestAssistantReply = useMemo(() => {
+    void liveChatVersion;
     void chat.version;
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       const m = messages[i];
       if (m && m.role === "assistant" && m.text?.trim() && !m._errorCode) return m;
     }
     return null;
-  }, [messages, chat.version]);
+  }, [messages, liveChatVersion, chat.version]);
 
   const quoteTextToMainline = useCallback(
     (rawText: string) => {

@@ -708,3 +708,18 @@ test("subscribeOpenSignal 是一次性信号：消费后回调归零，不重置
   expect(screen.queryByTestId("mock-sub-dialog")).toBeNull();
   expect(screen.getByRole("tab", { name: "快捷键" })).toHaveAttribute("aria-selected", "true");
 });
+
+test("OCV5-1484: 桌面双栏模式切换左侧设置分区时，右侧内容面板重置滚动位置至顶部", () => {
+  stubMd(true);
+  render(<SettingsCenter {...base} />);
+  const tabpanel = screen.getByRole("tabpanel");
+  tabpanel.scrollTop = 420;
+  const scrollToSpy = vi.fn((_x?: number | ScrollToOptions, y?: number) => {
+    tabpanel.scrollTop = typeof y === "number" ? y : 0;
+  });
+  tabpanel.scrollTo = scrollToSpy as unknown as typeof tabpanel.scrollTo;
+
+  fireEvent.click(screen.getByRole("tab", { name: "快捷键" }));
+  expect(scrollToSpy).toHaveBeenCalledWith(0, 0);
+  expect(tabpanel.scrollTop).toBe(0);
+});

@@ -85,6 +85,7 @@ const CLIENT_STRIP_INBOUND_KEYS = [
   "__oc_antigravity_route",
   "_antigravitySwarmAllowedModels",
   "_workspaceMode",
+  "_chatProjectId",
 ] as const;
 
 function sanitizeInboundMessageObject(

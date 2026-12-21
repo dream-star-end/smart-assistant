@@ -1,16 +1,16 @@
-import { AlertOctagon, Archive, Brain, FolderCog, FolderPlus, Layers, Pencil } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { Archive, Brain, FolderCog, FolderPlus, Layers, Pencil } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AuthEpochStaleError } from '../../lib/api'
 import {
   type BoardAgent,
   BUILTIN_TEMPLATE_OPTIONS,
-  PROJECT_KEY_RE,
   type Project,
   type ProjectCreateInput,
   type ProjectPatchInput,
   taskboardApi,
   taskboardErrorMessage,
 } from '../../lib/taskboard'
+import { PROJECT_KEY_MAX, projectKeyProblem, suggestProjectKey } from '../../lib/taskboardProjectKey'
 import type { AuthSession } from '../../lib/types'
 import { domainViews, viewSlot } from "../../hooks/domainViews";
 const ProjectMemorySection = viewSlot(async () => (await domainViews().projectMemory()).ProjectMemorySection);
@@ -21,24 +21,34 @@ import { StageAgentSelect } from './StageAgentSelect'
 type Mode = 'create' | 'edit'
 type WorkspaceKind = 'default' | 'isolated' | 'container_path'
 
-/** 工作区选项:面向用户的说法,环境变量 / 目录约定收进 hint(审计 T-14)。 */
+const WORKSPACE_KIND_LABEL: Record<WorkspaceKind, string> = {
+  isolated: '项目独立空间',
+  default: '与其他会话共用的工作区',
+  container_path: '自定义目录',
+}
+
+/**
+ * 工作区选项:只给用户能选的两种(审计 T-14 / P0-4)。手填容器绝对路径的入口已移除;
+ * 早先设成「自定义目录」的项目在编辑时只读保留这一项,可改成下面两种之一。
+ */
 const WORKSPACE_OPTIONS: Array<{ kind: WorkspaceKind; label: string; hint: string }> = [
   {
-    kind: 'default',
-    label: '默认工作区',
-    hint: '跟随全局设置，与不属于任何项目的会话共用同一个目录。',
-  },
-  {
     kind: 'isolated',
-    label: '每个项目独立目录',
-    hint: '为这个项目单独开一个目录，agent 的产出不会和其他项目混在一起。',
+    label: WORKSPACE_KIND_LABEL.isolated,
+    hint: '推荐。为这个项目单独准备一个空间，专家的产出不会和其他项目混在一起。',
   },
   {
-    kind: 'container_path',
-    label: '指定容器内目录',
-    hint: '填写容器里的绝对路径，须位于 workspace/ 或 repos/ 之下。',
+    kind: 'default',
+    label: WORKSPACE_KIND_LABEL.default,
+    hint: '和不属于任何项目的会话用同一个空间，文件彼此可见。',
   },
 ]
+
+const LEGACY_WORKSPACE_OPTION = {
+  kind: 'container_path' as const,
+  label: WORKSPACE_KIND_LABEL.container_path,
+  hint: '这个项目沿用之前设置的自定义目录，保持不变即可；也可以改成下面任一种。',
+}
 
 export function ProjectSettings({
   auth,
@@ -75,54 +85,60 @@ export function ProjectSettings({
     setModeState(next)
     onModeChange?.(next)
   }
-  const [key, setKey] = useState('')
+  /** 新建时用户手填的项目标识;空串 = 按项目名自动生成。 */
+  const [keyDraft, setKeyDraft] = useState('')
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [saving, setSaving] = useState(false)
-  const [archived, setArchived] = useState<Project[]>([])
+  const [projects, setProjects] = useState<Project[]>([])
   const [templateIds, setTemplateIds] = useState<string[]>(() =>
     BUILTIN_TEMPLATE_OPTIONS.map((t) => t.id),
   );
   const [templatesCustomized, setTemplatesCustomized] = useState(false);
   const [executionAgentId, setExecutionAgentId] = useState('');
-  const [workspaceKind, setWorkspaceKind] = useState<WorkspaceKind>('default')
-  const [workspacePath, setWorkspacePath] = useState('')
-  const [workspaceError, setWorkspaceError] = useState('')
+  const [workspaceKind, setWorkspaceKind] = useState<WorkspaceKind>('isolated')
+  const advancedRef = useRef<HTMLDetailsElement>(null)
+  const keyInputRef = useRef<HTMLInputElement>(null)
 
   const open = mode !== null
+  const archived = useMemo(() => projects.filter((p) => p.archivedAt != null), [projects])
+  // 含已归档项目:标识全局唯一,归档的也占着。
+  const takenKeys = useMemo(() => new Set(projects.map((p) => p.key)), [projects])
+  const keyTyped = keyDraft.trim()
+  const projectKey = mode === 'create' ? keyTyped || suggestProjectKey(name, takenKeys) : (current?.key ?? '')
+  // 只有用户手填了不合法的值才拦;自动生成的一定合法。
+  const keyError = mode === 'create' && keyTyped ? projectKeyProblem(keyTyped, takenKeys) : null
+  const legacyWorkspace = mode === 'edit' && current?.workspaceSpec?.kind === 'container_path'
+  const workspaceOptions = legacyWorkspace ? [LEGACY_WORKSPACE_OPTION, ...WORKSPACE_OPTIONS] : WORKSPACE_OPTIONS
 
   useEffect(() => {
     if (mode === 'edit' && current) {
-      setKey(current.key)
       setName(current.name)
       setDescription(current.description ?? '')
       setWorkspaceKind(current.workspaceSpec?.kind ?? 'default')
-      setWorkspacePath(current.workspaceSpec?.path ?? current.workspace ?? '')
-      setWorkspaceError('')
     }
     if (mode === 'create') {
-      setKey('')
+      setKeyDraft('')
       setName('')
       setDescription('')
       setTemplateIds(BUILTIN_TEMPLATE_OPTIONS.map((t) => t.id))
       setTemplatesCustomized(false)
       setExecutionAgentId('')
-      setWorkspaceKind('default')
-      setWorkspacePath('')
-      setWorkspaceError('')
+      setWorkspaceKind('isolated')
     }
   }, [mode, current])
 
   useEffect(() => {
-    if (mode !== 'edit') return
+    if (mode === null) return
     let cancelled = false
     void taskboardApi
       .listProjects(auth, true)
       .then((items) => {
-        if (!cancelled) setArchived(items.filter((p) => p.archivedAt != null))
+        if (!cancelled) setProjects(items)
       })
       .catch((e) => {
-        if (e instanceof AuthEpochStaleError || cancelled) return
+        // 新建时这份列表只用来避开重复标识,拿不到就由服务端兜底查重。
+        if (e instanceof AuthEpochStaleError || cancelled || mode !== 'edit') return
         toast(taskboardErrorMessage(e, '加载已归档项目失败'), 'error')
       })
     return () => {
@@ -132,49 +148,35 @@ export function ProjectSettings({
 
   const close = () => setMode(null)
 
-  const workspaceSpecPayload = () => {
-    if (workspaceKind === 'container_path') {
-      const path = workspacePath.trim()
-      if (!path.startsWith('/')) {
-        setWorkspaceError('请填写容器内的绝对路径（以 / 开头），且位于 workspace/ 或 repos/ 下。')
-        return null
-      }
-      if (path.includes('/projects/') && !path.includes('/workspace/projects/')) {
-        setWorkspaceError('这个目录是项目数据目录，不能当工作区；请选 workspace/ 或 repos/ 下的路径。')
-        return null
-      }
-      return { kind: 'container_path' as const, path }
-    }
-    setWorkspaceError('')
-    return { kind: workspaceKind }
+  // 「自定义目录」原样保留:不回传 workspaceSpec,服务端继续沿用原来的设置。
+  const workspaceSpecPayload = () =>
+    workspaceKind === 'container_path' ? undefined : { kind: workspaceKind }
+
+  const editProjectKey = () => {
+    if (advancedRef.current) advancedRef.current.open = true
+    keyInputRef.current?.focus()
   }
 
   const submitCreate = async () => {
-    const normalized = key.trim().toUpperCase();
     const title = name.trim();
-    if (!PROJECT_KEY_RE.test(normalized)) {
-      toast("项目前缀须为 2–12 位大写字母或数字，且以字母开头", "error");
-      return;
-    }
     if (!title) {
       toast("请填写项目名称", "error");
       return;
     }
+    if (keyError) return;
     if (templatesCustomized && templateIds.length > 0 && !executionAgentId) {
       toast("已勾选内置流水线模板，请选择默认执行助手，或取消勾选模板", "error");
       return;
     }
-    const spec = workspaceSpecPayload();
-    if (!spec) return;
     setSaving(true);
     try {
       const seedBuiltin = Boolean(executionAgentId) && templateIds.length > 0;
       const allBuiltin = BUILTIN_TEMPLATE_OPTIONS.every((t) => templateIds.includes(t.id));
       const created = await onCreate({
-        key: normalized,
+        key: projectKey,
         name: title,
         description: description.trim() || null,
-        workspaceSpec: spec,
+        workspaceSpec: { kind: workspaceKind },
         templateIds: seedBuiltin ? (allBuiltin ? undefined : templateIds) : [],
         ...(seedBuiltin ? { executionAgentId } : {}),
       });
@@ -192,13 +194,12 @@ export function ProjectSettings({
       return
     }
     const spec = workspaceSpecPayload()
-    if (!spec) return
     setSaving(true)
     try {
       const updated = await onPatch(current.id, {
         name: title,
         description: description.trim() || null,
-        workspaceSpec: spec,
+        ...(spec ? { workspaceSpec: spec } : {}),
       })
       if (updated) close()
     } finally {
@@ -208,12 +209,12 @@ export function ProjectSettings({
 
   const archiveCurrent = async () => {
     if (!current) return
+    // 归档可随时撤销,按普通操作确认,不走红色危险样式(P2-4)。
     const ok = await confirm({
-      title: `归档 ${current.key}？`,
-      body: '归档后项目不再出现在下拉里，任务仍保留。可以稍后取消归档。',
+      title: `归档「${current.name}」？`,
+      body: '归档后项目不再出现在项目切换里，任务都会保留，随时可以取消归档。',
       confirmText: '归档',
       cancelText: '返回',
-      danger: true,
     })
     if (!ok) return
     setSaving(true)

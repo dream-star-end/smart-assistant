@@ -67,10 +67,20 @@ export function createHostRuntime(opts = {}) {
   let lastError = null
   let approval = null
   let approvalBridge = null
+  let deferredRestartTimer = null
+  let pendingWorkspaceRestart = false
   let currentWorkspaceRoots = Array.isArray(workspaceRoots)
     ? workspaceRoots.filter((r) => typeof r === 'string' && r.trim().length > 0).map((r) => r.trim())
     : []
   const audit = []
+
+  function clearDeferredRestart() {
+    pendingWorkspaceRestart = false
+    if (deferredRestartTimer) {
+      clearInterval(deferredRestartTimer)
+      deferredRestartTimer = null
+    }
+  }
 
   function emit(event, extra = {}) {
     if (audit.length >= MAX_AUDIT_ENTRIES) audit.shift()
@@ -326,6 +336,7 @@ export function createHostRuntime(opts = {}) {
 
   async function stop(reason = 'stop') {
     started = false
+    clearDeferredRestart()
     try { minter?.stop() } catch { /* */ }
     try { tunnel?.stop(reason) } catch { /* */ }
     try { await gateway?.stop() } catch { /* */ }
@@ -335,10 +346,32 @@ export function createHostRuntime(opts = {}) {
     emit('stopped', { reason })
   }
 
-  async function setWorkspace(nextRoots) {
+  function scheduleDeferredGatewayRestart() {
+    pendingWorkspaceRestart = true
+    if (deferredRestartTimer) return
+    deferredRestartTimer = setInterval(() => {
+      if (!started || !gateway || !pendingWorkspaceRestart) {
+        clearDeferredRestart()
+        return
+      }
+      if (tunnel && tunnel.muxSize > 0) return
+      clearDeferredRestart()
+      void gateway.restart().then(() => {
+        emit('workspace_restart_applied', { roots: currentWorkspaceRoots.slice() })
+      }).catch((err) => {
+        emit('workspace_restart_error', { message: err?.message || String(err) })
+      })
+    }, 1000)
+    deferredRestartTimer.unref?.()
+  }
+
+  async function setWorkspace(nextRoots, { hotOnly = false } = {}) {
     const normalized = Array.isArray(nextRoots)
       ? nextRoots.filter((r) => typeof r === 'string' && r.trim().length > 0).map((r) => r.trim())
       : []
+    const prev = currentWorkspaceRoots
+    const rootsChanged =
+      prev.length !== normalized.length || prev.some((entry, idx) => entry !== normalized[idx])
     currentWorkspaceRoots = normalized
     approvalBridge?.setWorkspaceRoots?.(normalized)
     if (!approvalBridge?.setWorkspaceRoots) {
@@ -346,15 +379,27 @@ export function createHostRuntime(opts = {}) {
     }
     const workspaceEnv = buildWorkspaceEnv({ roots: normalized, platform: process.platform })
     const spawnOpts = applyWorkspaceToGatewaySpawn(workspaceEnv, { extraEnv: gatewayExtraEnv })
-    emit('workspace_updated', { roots: normalized })
+    emit('workspace_updated', { roots: normalized, hotOnly: hotOnly === true })
     if (gateway) {
       gateway.updateSpawnOptions?.({ cwd: spawnOpts.cwd, extraEnv: spawnOpts.extraEnv })
-      if (started) {
+      if (started && !hotOnly && rootsChanged) {
+        if (tunnel && tunnel.muxSize > 0) {
+          scheduleDeferredGatewayRestart()
+          emit('workspace_restart_deferred', { roots: normalized })
+          void snapshotRoots(normalized).catch(() => {})
+          return { roots: normalized, hotApplied: true, restartDeferred: true }
+        }
+        clearDeferredRestart()
         await gateway.restart()
         await snapshotRoots(normalized)
+        return { roots: normalized, hotApplied: false, restartDeferred: false }
       }
     }
-    return { roots: normalized }
+    if (started && normalized.length > 0) {
+      const added = normalized.filter((entry) => !prev.includes(entry))
+      if (added.length > 0) void snapshotRoots(added).catch(() => {})
+    }
+    return { roots: normalized, hotApplied: true, restartDeferred: false }
   }
 
   function handlePower(event) {

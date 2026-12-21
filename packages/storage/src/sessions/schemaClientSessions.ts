@@ -102,6 +102,11 @@ function migrateClientSessionsExtraColumns(db: Database.Database): void {
       db.exec('UPDATE client_sessions SET last_read_at = last_at WHERE last_read_at IS NULL')
     })
   }
+  if (!cols.has('execution_device_id')) {
+    runOptionalMigration('client_sessions add execution_device_id', () => {
+      db.exec('ALTER TABLE client_sessions ADD COLUMN execution_device_id TEXT DEFAULT NULL')
+    })
+  }
 }
 
 function ensureChatProjectsAndAssets(db: Database.Database): void {

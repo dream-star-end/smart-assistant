@@ -11,6 +11,7 @@ import {
   type RefObject,
   type SetStateAction,
 } from "react";
+import type { MediaRef } from "../../lib/chat/frames";
 import { completionFor, type InputPrediction } from "../../lib/inputCompletion";
 import { findStarterPlaceholderRange } from "../../lib/starterPlaceholder";
 import type { SkillSummary } from "../../lib/types";
@@ -22,6 +23,11 @@ import type {
 import { availableSlashCommands, isImeComposing } from "../chat/composerSteeringHelper";
 import type { filterComposerSkills as FilterComposerSkillsFn } from "../../lib/composerSkillsHelper";
 
+export type ComposerEditingInfo = {
+  messageId: string;
+  messageNumber: number;
+};
+
 // 已经盖进输入框的预填(按对象认,跨卸载重挂保留;见预填 effect)。
 export type ComposerPrefill = {
   text: string;
@@ -31,6 +37,8 @@ export type ComposerPrefill = {
   appMode?: boolean;
   websiteMode?: boolean;
   libraryFiles?: ComposerLibraryFileRef[];
+  media?: MediaRef[];
+  editingInfo?: ComposerEditingInfo;
   roundtableHandoff?: RoundtableHandoffPayload;
 };
 
@@ -48,18 +56,24 @@ export function useComposerPrefill(
   onMergeLibraryFiles: (files: ComposerLibraryFileRef[]) => void,
   onRoundtableHandoff?: (handoff: RoundtableHandoffPayload) => void,
   onRestoreBuildMode?: (mode: BuildMode) => void,
+  onRestoreMedia?: (media: MediaRef[]) => void,
+  onStartEditing?: (info: ComposerEditingInfo) => void,
 ) {
   useLayoutEffect(() => {
     if (!prefill || appliedPrefills.has(prefill)) return;
     appliedPrefills.add(prefill);
+    if (prefill.editingInfo) {
+      onStartEditing?.(prefill.editingInfo);
+    }
     if (prefill.mode !== "append" && (prefill.appMode || prefill.websiteMode)) {
       onRestoreBuildMode?.(prefill.appMode ? "app" : "website");
     }
     if (prefill.roundtableHandoff) onRoundtableHandoff?.(prefill.roundtableHandoff);
     if (prefill.libraryFiles?.length) onMergeLibraryFiles(prefill.libraryFiles);
+    if (prefill.media?.length) onRestoreMedia?.(prefill.media);
     if (prefill.mode === "append") {
       if (prefill.text) setValue((cur) => (cur.trim() ? `${cur}\n\n${prefill.text}` : prefill.text));
-    } else if (prefill.text || !prefill.libraryFiles?.length) {
+    } else if (prefill.text || (!prefill.libraryFiles?.length && !prefill.media?.length)) {
       setValue(prefill.text);
     }
     requestAnimationFrame(() => {
@@ -72,7 +86,16 @@ export function useComposerPrefill(
         else el.setSelectionRange(el.value.length, el.value.length);
       }
     });
-  }, [prefill, setValue, onMergeLibraryFiles, onRoundtableHandoff, onRestoreBuildMode, textareaRef]);
+  }, [
+    prefill,
+    setValue,
+    onMergeLibraryFiles,
+    onRoundtableHandoff,
+    onRestoreBuildMode,
+    onRestoreMedia,
+    onStartEditing,
+    textareaRef,
+  ]);
 
   useEffect(() => {
     if (!replyTo) return;

@@ -117,8 +117,6 @@ test('shell handler serves only normalized allowlisted paths and rejects travers
     [`${SHELL_ORIGIN}/shell.css`, 'text/css; charset=utf-8'],
     [`${SHELL_ORIGIN}/shell.mjs`, 'text/javascript; charset=utf-8'],
     ...iconPaths.map((iconPath) => [`${SHELL_ORIGIN}${iconPath}`, 'image/svg+xml']),
-    [SMOKE_PRODUCT_URL, 'text/html; charset=utf-8'],
-    [SMOKE_PRODUCT_ROUTE_URL, 'text/html; charset=utf-8'],
   ]
   for (const [requestUrl, mime] of allowed) {
     const response = await createShellResponse(
@@ -128,6 +126,21 @@ test('shell handler serves only normalized allowlisted paths and rejects travers
     assert.equal(response.status, 200, requestUrl)
     assert.equal(response.headers.get('content-type'), mime)
     assert.ok((await response.arrayBuffer()).byteLength > 0)
+  }
+
+  // Smoke pages are disabled by default (production) and enabled only when allowSmoke is true.
+  for (const smokeUrl of [SMOKE_PRODUCT_URL, SMOKE_PRODUCT_ROUTE_URL]) {
+    assert.equal(resolveShellAsset(smokeUrl), null, smokeUrl)
+    const prodRes = await createShellResponse({ method: 'GET', url: smokeUrl }, { rootDirectory })
+    assert.equal(prodRes.status, 404, smokeUrl)
+
+    assert.ok(resolveShellAsset(smokeUrl, { allowSmoke: true }), smokeUrl)
+    const smokeRes = await createShellResponse(
+      { method: 'GET', url: smokeUrl },
+      { rootDirectory, allowSmoke: true },
+    )
+    assert.equal(smokeRes.status, 200, smokeUrl)
+    assert.equal(smokeRes.headers.get('content-type'), 'text/html; charset=utf-8')
   }
 
   for (const requestUrl of [

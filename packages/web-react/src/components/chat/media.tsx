@@ -1,5 +1,5 @@
 import { domainViews } from "../../hooks/domainViews";
-import { lazy, useState } from "react";
+import { useState } from "react";
 import { useFreshSignedUrl, useMediaAuthKey, useSignedDownload, useSignedSrc } from "../../hooks/useSignedMedia";
 export { MediaSignProvider, useMediaSigner, useFreshSignedUrl, useSignedDownload, useSignedSrc } from "../../hooks/useSignedMedia";
 import { AlertCircle, Download, FileText, PanelRightOpen, Pencil, RotateCcw, X } from "lucide-react";
@@ -13,25 +13,19 @@ import { cn } from "../../lib/utils";
 import { authScopedImageIdentity, findReusableCachedImage, pickThumbnailWidth } from "../../lib/chat/imageBytes";
 import { useProgressiveImage } from "../../lib/chat/useProgressiveImage";
 import { LazyBoundary } from "../ChunkErrorBoundary";
+import { createRetryableLazy } from "../ui/retryableLazy";
 import { useTimelineEagerMedia } from "../../lib/chat/timelineEager";
 
 // 首屏瘦身(2026-09-17 first-screen-budget 471.4KB > 460KB):全屏查看器及其三模式
 // (ImageAnnotationEditor 圈选编辑 / ImageCommentMode / ImageResizeMode,合计 ≈11.5KB gzip)
-// 只在用户点开大图时才需要,改 React.lazy 移出入口静态闭包。本模块(缩略图/签名/下载)仍是
-// 时间线首屏同步渲染的一部分,不动。空闲期由 App.prefetchLazyCentersOnIdle 预取同一 chunk。
-const ImageViewer = lazy(() => domainViews().imageViewer().then((m) => ({ default: m.ImageViewer })));
+// 只在用户点开大图时才需要,改 createRetryableLazy 移出入口静态闭包并在 chunk 404 时可重试恢复。
+const ImageViewer = createRetryableLazy(() =>
+  domainViews().imageViewer().then((m) => ({ default: m.ImageViewer })),
+);
 
 // 首屏瘦身(OCV5-765):活跃 <video> 播放层及其 ArkWeb 防遮挡 observer 只在点击播放时挂载，
-// 懒加载移出入口静态闭包；若动态 import 失败则重建 lazy 包装，避免重试点击命中已失败缓存。
-function createLazyInlineVideoActive() {
-  return lazy(() =>
-    import("../../lib/chat/InlineVideoActive").catch((err) => {
-      InlineVideoActive = createLazyInlineVideoActive();
-      throw err;
-    }),
-  );
-}
-let InlineVideoActive = createLazyInlineVideoActive();
+// 改 createRetryableLazy 移出入口静态闭包，chunk 加载失败后重试自动重建。
+const InlineVideoActive = createRetryableLazy(() => import("../../lib/chat/InlineVideoActive"));
 
 /** 气泡缩略默认按 dpr 选档:标屏 640,retina 1280(与服务端白名单一致)。 */
 function defaultThumbWidth(): 640 | 1280 {

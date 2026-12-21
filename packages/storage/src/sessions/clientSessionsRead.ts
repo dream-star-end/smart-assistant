@@ -60,6 +60,7 @@ interface ClientSessionMetaRow {
   archived_at: number | null
   last_preview_raw: string | null
   unread: number
+  execution_device_id: string | null
 }
 
 function mapClientSessionMetaRow(r: ClientSessionMetaRow): ClientSessionMeta {
@@ -81,6 +82,7 @@ function mapClientSessionMetaRow(r: ClientSessionMetaRow): ClientSessionMeta {
     unread: r.unread === 1,
     ...(preview ? { lastMessagePreview: preview } : {}),
     ...(r.model_id ? { modelId: r.model_id } : {}),
+    ...(r.execution_device_id ? { executionDeviceId: r.execution_device_id } : {}),
   }
 }
 
@@ -111,6 +113,7 @@ export async function _sqliteListClientSessions(
     .prepare(`
       SELECT cs.id, cs.agent_id, cs.title, cs.pinned, cs.created_at, cs.last_at, cs.updated_at,
              cs.message_count as msg_count, cs.model_id, cs.project_id, cs.archived_at,
+             cs.execution_device_id,
              ${SQLITE_LAST_PREVIEW_SQL} AS last_preview_raw,
              CASE WHEN open_d.session_id IS NOT NULL THEN 'running' ELSE 'idle' END AS run_state,
              last_d.outcome AS last_outcome,

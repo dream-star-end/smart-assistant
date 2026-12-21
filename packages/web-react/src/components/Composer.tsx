@@ -2,7 +2,7 @@ import type { MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/pr
 import { usePersistentTurn } from "./composer/persistentTurn";
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import { Paperclip } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useComposerDraft } from "../hooks/useComposerDraft";
 import { useOptionalAuth } from "../hooks/useProjectScope";
 import type { VoiceState } from "../hooks/useVoiceInput";
@@ -11,6 +11,11 @@ import { appUpdate } from "../lib/appUpdate";
 import { BRAND } from "../lib/brand";
 import type { MediaRef } from "../lib/chat/frames";
 import type { SessionContextPressureState } from "../lib/chat/model";
+import {
+  getComposerAttachEpoch,
+  nextComposerAttachId,
+  type OwnedAttach,
+} from "../lib/composerAttachments";
 import { draftExceedsStorage } from "../lib/composerDraft";
 import type { ExpertTeamPreset } from "../lib/expertCatalog";
 import { visibleGoalOf, type GoalSetInput } from "../lib/goalPresentation";
@@ -42,6 +47,7 @@ import {
   EnvironmentPrepBar,
   renderAttachList,
   renderContextChips,
+  renderEditingBanner,
   renderExpertGoalRow,
   renderReplyQuote,
   renderSlashMenu,
@@ -71,6 +77,7 @@ import {
   useComposerPrediction,
   useComposerPrefill,
   useComposerSlashMenu,
+  type ComposerEditingInfo,
   type ComposerPrefill,
 } from "./composer/useComposerSlashAndPrefill";
 import { useToast } from "./ui";
@@ -181,7 +188,7 @@ export type ComposerProps = {
   onOpenModelPicker?: () => void;
 };
 
-export function Composer(props: ComposerProps) {
+export const Composer = memo(function Composer(props: ComposerProps) {
   const {
     onSend, busy, stopping, onStop, disabled, banner, placeholder, onUpload, getVoiceToken,
     prefill, repoSelection, onOpenRepo, goal, onSetGoal, onGoalAction, replyTo, onCancelReply,
@@ -204,6 +211,8 @@ export function Composer(props: ComposerProps) {
   const [mountedTasks, setMountedTasks] = useState<ComposerRecentSession[]>([]);
   const [mountedLibraryFiles, setMountedLibraryFiles] = useState<ComposerLibraryFileRef[]>([]);
   const [handoffDraft, setRoundtableHandoff] = useState<RoundtableHandoffPayload | null>(null);
+  const [editingInfo, setEditingInfo] = useState<ComposerEditingInfo | null>(null);
+  const editingRestoreRef = useRef<{ value: string; attachments: OwnedAttach[] } | null>(null);
   const roundtableHandoff = assistantMode ? null : handoffDraft;
   const skillNames = useMemo(() => new Set(mountedSkills.map((s) => s.name)), [mountedSkills]);
   const pluginIds = useMemo(() => new Set(mountedPlugins.map((p) => p.id)), [mountedPlugins]);
@@ -239,6 +248,8 @@ export function Composer(props: ComposerProps) {
     setMountedTasks([]);
     setMountedLibraryFiles([]);
     setRoundtableHandoff(null);
+    setEditingInfo(null);
+    editingRestoreRef.current = null;
   }, []);
 
   const [value, setValue] = useComposerDraft(draftKey);
@@ -352,7 +363,71 @@ export function Composer(props: ComposerProps) {
     ref, setValue, addSkill, triggerGoalIntent, Boolean(modelSlot), !!props.persistentAvailable,
   );
   const [slashMenuId, , slashOpen, slashActiveIndex, setSlashIndex, setSlashDismissedFor] = slash;
-  useComposerPrefill(prefill, replyTo, ref, setValue, mergeLibraryFiles, setRoundtableHandoff, build.restoreMode);
+  const valueRef = useRef(value);
+  valueRef.current = value;
+  const attachmentsRef = useRef(attachments);
+  attachmentsRef.current = attachments;
+  const handleStartEditing = useCallback((info: ComposerEditingInfo) => {
+    if (!editingRestoreRef.current) {
+      editingRestoreRef.current = { value: valueRef.current, attachments: attachmentsRef.current };
+    }
+    setEditingInfo(info);
+  }, []);
+  const handleRestorePrefillMedia = useCallback(
+    (mediaList: MediaRef[]) => {
+      const owner = { key: draftKey, epoch: getComposerAttachEpoch() };
+      const restored: OwnedAttach[] = mediaList.map((m, idx) => {
+        const fallbackName =
+          m.kind === "image"
+            ? `图片 ${idx + 1}`
+            : m.kind === "audio"
+              ? `音频 ${idx + 1}`
+              : m.kind === "video"
+                ? `视频 ${idx + 1}`
+                : `附件 ${idx + 1}`;
+        const directPreview =
+          m.kind === "image"
+            ? (m.localSrc || (m.url && /^(https?:|data:|blob:)/.test(m.url) ? m.url : undefined))
+            : undefined;
+        return {
+          id: nextComposerAttachId(),
+          owner,
+          name: m.filename?.trim() || fallbackName,
+          size: 0,
+          kind: m.kind,
+          status: "done",
+          media: m,
+          previewUrl: directPreview,
+        };
+      });
+      setAttachments(restored);
+    },
+    [draftKey, setAttachments],
+  );
+  const cancelEditing = useCallback(() => {
+    const prev = editingRestoreRef.current;
+    editingRestoreRef.current = null;
+    setEditingInfo(null);
+    if (prev) {
+      setValue(prev.value);
+      setAttachments(prev.attachments);
+    } else {
+      setValue("");
+      setAttachments([]);
+    }
+    requestAnimationFrame(() => ref.current?.focus());
+  }, [setValue, setAttachments]);
+  useComposerPrefill(
+    prefill,
+    replyTo,
+    ref,
+    setValue,
+    mergeLibraryFiles,
+    setRoundtableHandoff,
+    build.restoreMode,
+    handleRestorePrefillMedia,
+    handleStartEditing,
+  );
 
   const prevDraftKeyRef = useRef(draftKey);
   useEffect(() => {
@@ -621,6 +696,7 @@ export function Composer(props: ComposerProps) {
           {limitMsg}
         </output>
       )}
+      {editingInfo && renderEditingBanner(editingInfo, cancelEditing)}
       {replyTo && renderReplyQuote(replyTo, onCancelReply)}
       {attachments.length > 0 && renderAttachList(att, annotate, annotateUnavailableReason)}
       <ImageCapabilityNotice attachments={attachments} model={props.activeModel} modelId={props.activeModelId} onSwitchModel={props.onOpenModelPicker} />
@@ -689,12 +765,18 @@ export function Composer(props: ComposerProps) {
             onCompositionStart={() => setPredComposing(true)}
             onCompositionEnd={() => setPredComposing(false)}
             onPaste={paste.onPaste}
-            onKeyDown={(e) =>
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && editingInfo && !slashOpen && !replyTo) {
+                e.preventDefault();
+                e.stopPropagation();
+                cancelEditing();
+                return;
+              }
               handleComposerKeyDown(
                 e, props, slash, pred, goalDraftActive, setGoalDraftArmed, value, setValue, ref,
                 coarsePointer, hasRunningDraft, submitRunningQueue, submit,
-              )
-            }
+              );
+            }}
             enterKeyHint={coarsePointer ? "enter" : "send"}
             placeholder={value === "" && predGhostRest ? "" : effectivePlaceholder}
             className={cn(
@@ -764,4 +846,4 @@ export function Composer(props: ComposerProps) {
       )}
     </div>
   );
-}
+});

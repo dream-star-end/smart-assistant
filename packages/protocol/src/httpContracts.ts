@@ -61,6 +61,7 @@ export const SessionMetaContractSchema = Type.Object({
   runState: Type.Optional(SessionRunStateSchema),
   lastOutcome: Type.Optional(Type.Union([SessionLastOutcomeSchema, Type.Null()])),
   lastErrorCode: OptNullStr, archived: OptBool, unread: OptBool, lastMessagePreview: OptStr,
+  executionDeviceId: OptNullStr,
 })
 export type SessionMetaContract = Static<typeof SessionMetaContractSchema>
 export const SessionListQuerySchema = Type.Object({ limit: Type.Optional(PosInt), before: OptNum, includeArchived: OptBool })
@@ -87,7 +88,7 @@ export const SessionDetailResponseSchema = Type.Object({
   archivedThroughSeq: OptNum, timelineCursor: OptNullStr,
 })
 export type SessionDetailResponseContract = Static<typeof SessionDetailResponseSchema>
-export const PatchSessionRequestSchema = Type.Object({ title: OptStr, modelId: OptStr, projectId: OptNullStr, pinned: OptBool, archived: OptBool })
+export const PatchSessionRequestSchema = Type.Object({ title: OptStr, modelId: OptStr, projectId: OptNullStr, pinned: OptBool, archived: OptBool, executionDeviceId: OptNullStr })
 export type PatchSessionRequestContract = Static<typeof PatchSessionRequestSchema>
 export const PatchSessionResponseSchema = Type.Object({ ok: Type.Literal(true), updatedAt: Num })
 export type PatchSessionResponseContract = Static<typeof PatchSessionResponseSchema>

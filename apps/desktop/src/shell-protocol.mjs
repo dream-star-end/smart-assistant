@@ -64,6 +64,9 @@ const ASSETS = new Map([
     '/icons/document_20_regular.svg',
     Object.freeze({ filename: 'icons/document_20_regular.svg', mime: 'image/svg+xml' }),
   ],
+])
+
+const SMOKE_ASSETS = new Map([
   [
     '/smoke-product.html',
     Object.freeze({ filename: 'smoke-product.html', mime: 'text/html; charset=utf-8' }),
@@ -102,7 +105,7 @@ function plainResponse(status, body, extraHeaders = {}) {
  * Parse the original serialization before URL normalization. This prevents inputs such as
  * `/folder/../index.html` from being normalized into an allowlisted asset.
  */
-export function resolveShellAsset(requestUrl) {
+export function resolveShellAsset(requestUrl, { allowSmoke = false } = {}) {
   if (
     typeof requestUrl !== 'string' ||
     requestUrl.length === 0 ||
@@ -151,18 +154,18 @@ export function resolveShellAsset(requestUrl) {
     return null
   }
 
-  return ASSETS.get(rawPath) ?? null
+  return ASSETS.get(rawPath) ?? (allowSmoke ? SMOKE_ASSETS.get(rawPath) ?? null : null)
 }
 
 export async function createShellResponse(
   request,
-  { rootDirectory = DEFAULT_ROOT_DIRECTORY } = {},
+  { rootDirectory = DEFAULT_ROOT_DIRECTORY, allowSmoke = false } = {},
 ) {
   if (!request || request.method !== 'GET') {
     return plainResponse(405, 'Method Not Allowed', { Allow: 'GET' })
   }
 
-  const asset = resolveShellAsset(request.url)
+  const asset = resolveShellAsset(request.url, { allowSmoke })
   if (!asset) return plainResponse(404, 'Not Found')
 
   try {
@@ -204,13 +207,13 @@ export function registerShellScheme(protocolModule) {
 /** Register the handler on the non-persistent shell session's protocol object after app ready. */
 export function registerShellProtocol(
   protocolModule,
-  { rootDirectory = DEFAULT_ROOT_DIRECTORY } = {},
+  { rootDirectory = DEFAULT_ROOT_DIRECTORY, allowSmoke = false } = {},
 ) {
   if (!protocolModule || typeof protocolModule.handle !== 'function') {
     throw new TypeError('Electron protocol.handle is required')
   }
 
-  const handler = (request) => createShellResponse(request, { rootDirectory })
+  const handler = (request) => createShellResponse(request, { rootDirectory, allowSmoke })
   protocolModule.handle(SHELL_SCHEME, handler)
   return handler
 }

@@ -23,7 +23,7 @@ function watchParent(shutdown) {
   const startPpid = process.ppid
   const timer = setInterval(() => {
     if (process.ppid === 1 || process.ppid !== startPpid) shutdown('parent_gone')
-  }, 1000)
+  }, 5000)
   timer.unref?.()
   return () => clearInterval(timer)
 }
@@ -175,6 +175,7 @@ async function main() {
     if (shuttingDown) return
     shuttingDown = true
     try { await runtime?.stop(reason) } catch { /* */ }
+    try { hostLog.flushSync?.() } catch { /* */ }
     send({ type: HostToElectron.STOPPED, reason })
     process.exit(0)
   }
@@ -210,11 +211,18 @@ async function main() {
         const roots = Array.isArray(raw.roots)
           ? raw.roots.filter((r) => typeof r === 'string' && r.trim().length > 0).map((r) => r.trim())
           : []
+        const hotOnly = raw.hotOnly === true
         pendingWorkspaceRoots = roots
+        let result = { roots, hotApplied: true, restartDeferred: false }
         if (runtime) {
-          await runtime.setWorkspace(roots)
+          result = (await runtime.setWorkspace(roots, { hotOnly })) || result
         }
-        send({ type: HostToElectron.WORKSPACE_UPDATED, roots })
+        send({
+          type: HostToElectron.WORKSPACE_UPDATED,
+          roots,
+          hotApplied: result.hotApplied === true,
+          restartDeferred: result.restartDeferred === true,
+        })
         return
       }
       if (raw.type === ElectronToHost.APPROVAL_RESULT) {

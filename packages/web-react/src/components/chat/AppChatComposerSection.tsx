@@ -1,24 +1,22 @@
 import { canRunPersistent } from "../../lib/persistentTurn";
-import { triggerDesktopShellAction } from "../../lib/desktopClientEnv";
 import { AlertCircle } from "lucide-react";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
-import { apiErrorMessage } from "../../lib/api";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import { Composer } from "../Composer";
-import { ExecutionEnvSwitch, ExecutionMenuContext } from "../ExecutionEnvSwitch";
+import { ExecutionEnvSwitch, ExecutionMenuContext, ExecutionStatusBar } from "../ExecutionEnvSwitch";
 import { ModelSelector } from "../ModelSelector";
 import type { ActivePluginSummary } from "../../hooks/useActivePluginsList";
 import type { AssistantInflightState } from "../../hooks/useAssistantInflight";
 import type { AssistantPendingDecisionsState } from "../../hooks/useAssistantPendingDecisions";
-import { useDesktopExecutionEnv } from "../../hooks/useDesktopExecutionEnv";
 import { useModelSwitchQuoting } from "../../hooks/sessionModelSwitchHelpers";
-import type { ExecutionEnv } from "../../lib/modelExecutionEnv";
+import { type ExecutionEnv, isModelIdRemotePool } from "../../lib/modelExecutionEnv";
+import { desktopDeviceName, queueExecutionHandoff } from "../../lib/sessionExecution";
 import { Button, useToast } from "../ui";
 import { createRetryableLazy } from "../ui/retryableLazy";
 const ActivePluginsBridge = createRetryableLazy(() => import("./ActivePluginsBridge"));
 import type { AssistantBrowserTakeoverTarget } from "./AssistantBrowserTakeoverModal";
 import { AssistantConfirmationBanner } from "./AssistantConfirmationBanner";
-import { ConnectionStatusBanner } from "./ConnectionStatusBanner";
+import { ConnectionStatusBanner, isDesktopOfflineBanner } from "./ConnectionStatusBanner";
 import { QueuedSendListLazy } from "./lazyTimelineCards";
 import { buildAppChatTrayItems, resolveAdvisorModelLabel } from "./composerTrayProviders";
 import type { AppChatViewportProps } from "./AppChatViewport";
@@ -164,8 +162,6 @@ function AppChatSecondaryBanners(props: {
 function AppChatBannerStack(
   props: AppChatViewportProps & {
     onOpenTopUp: () => void;
-    onSwitchToCloud?: () => void;
-    switchingToCloud?: boolean;
   },
 ) {
   const { views, demo, gated, chatError, connBanner, bannersExpanded, setBannersExpanded, user } = props;
@@ -196,11 +192,8 @@ function AppChatBannerStack(
         <div className="mx-auto mb-2 max-w-3xl px-4">
           <ConnectionStatusBanner
             banner={connBanner}
-            auth={demo ? null : props.auth}
             canRetryConnect={props.canRetryConnect}
             onRetryConnect={() => props.chat.retryConnectNow()}
-            onSwitchToCloud={props.onSwitchToCloud}
-            switchingToCloud={props.switchingToCloud}
           />
         </div>
       )}
@@ -342,20 +335,14 @@ function AppChatModelSelectorSlot(
   );
 }
 
-function buildMobileConnBanner(
-  props: AppChatViewportProps,
-  cloudFallback?: { onSwitchToCloud?: () => void; switchingToCloud?: boolean },
-): ReactNode {
+function buildMobileConnBanner(props: AppChatViewportProps): ReactNode {
   if (props.gated || !props.connBanner || props.isMdViewport) return undefined;
   return (
     <div className="mb-2">
       <ConnectionStatusBanner
         banner={props.connBanner}
-        auth={props.demo ? null : props.auth}
         canRetryConnect={props.canRetryConnect}
         onRetryConnect={() => props.chat.retryConnectNow()}
-        onSwitchToCloud={cloudFallback?.onSwitchToCloud}
-        switchingToCloud={cloudFallback?.switchingToCloud}
       />
     </div>
   );

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentProps, type ComponentType } from "react";
+import { useCallback, useEffect, useMemo, useState, type ComponentProps, type ComponentType } from "react";
 import {
   isAssistantPrimarySessionId,
   type AssistantArtifactRef,
@@ -390,40 +390,69 @@ function AppChatHeaderBar(
     onPreviewArtifact: (artifact: AssistantArtifactRef) => void;
   },
 ) {
-  const { demo, activeSess } = props;
+  const {
+    demo,
+    activeSess,
+    assistantEnabled,
+    assistant,
+    auth,
+    assistantRefreshTrigger,
+    assistantInflight,
+    onPreviewArtifact,
+    setTeamMode,
+    setCollabMode,
+    setCollapsed,
+    setMobileNavOpen,
+    setFindOpen,
+    setShareOpen,
+    setQuickAsk,
+    gated,
+  } = props;
+
+  const assistantHeaderProps = useMemo(
+    () =>
+      demo || !assistantEnabled
+        ? undefined
+        : {
+            session: assistant,
+            auth,
+            refreshTrigger: assistantRefreshTrigger,
+            inflight: assistantInflight,
+            onPreviewArtifact,
+          },
+    [demo, assistantEnabled, assistant, auth, assistantRefreshTrigger, assistantInflight, onPreviewArtifact],
+  );
+
+  const onDisableTeamMode = useCallback(() => setTeamMode(false), [setTeamMode]);
+  const onDisableAdvisorMode = useCallback(() => setCollabMode("solo"), [setCollabMode]);
+  const onExpandSidebar = useCallback(() => setCollapsed(false), [setCollapsed]);
+  const onOpenMobileNav = useCallback(() => setMobileNavOpen(true), [setMobileNavOpen]);
+  const onOpenFindRaw = useCallback(() => setFindOpen(true), [setFindOpen]);
+  const onShareRaw = useCallback(() => setShareOpen(true), [setShareOpen]);
+  const onToggleQuickAskRaw = useCallback(
+    () => setQuickAsk((s) => ({ ...s, open: !s.open, mounted: true })),
+    [setQuickAsk],
+  );
+
   return (
     <>
-      <h1 className="sr-only">{props.assistant.enabled ? "个人助理" : (activeSess?.title || "新对话")}</h1>
+      <h1 className="sr-only">{assistant.enabled ? "个人助理" : (activeSess?.title || "新对话")}</h1>
       <ChatHeader
-        assistant={
-          demo || !props.assistantEnabled
-            ? undefined
-            : {
-                session: props.assistant,
-                auth: props.auth,
-                refreshTrigger: props.assistantRefreshTrigger,
-                inflight: props.assistantInflight,
-                onPreviewArtifact: props.onPreviewArtifact,
-              }
-        }
+        assistant={assistantHeaderProps}
+        execution={demo ? undefined : props.chat.execution}
         sessionId={demo ? undefined : (props.activeId ?? null)}
         sessionTitle={activeSess?.title}
-        projectBreadcrumb={null}
-        models={props.models}
-        lockedModels={props.lockedModels}
         teamModeActive={!demo && props.teamMode}
-        teamLeaderModelId={props.teamLeaderModelId}
-        onDisableTeamMode={() => props.setTeamMode(false)}
+        onDisableTeamMode={onDisableTeamMode}
         advisorModeActive={!demo && props.collabMode === "advisor"}
         advisorModelLabel={props.collabMode === "advisor" ? props.collabUi.advisorModel : undefined}
-        onDisableAdvisorMode={() => props.setCollabMode("solo")}
+        onDisableAdvisorMode={onDisableAdvisorMode}
         sidebarCollapsed={props.collapsed}
-        onExpandSidebar={() => props.setCollapsed(false)}
-        onNew={props.handleNew}
-        onOpenMobileNav={() => props.setMobileNavOpen(true)}
-        onOpenFind={demo ? undefined : () => props.setFindOpen(true)}
-        onShare={demo ? undefined : () => props.setShareOpen(true)}
-        onToggleQuickAsk={props.gated ? undefined : () => props.setQuickAsk((s) => ({ ...s, open: !s.open, mounted: true }))}
+        onExpandSidebar={onExpandSidebar}
+        onOpenMobileNav={onOpenMobileNav}
+        onOpenFind={demo ? undefined : onOpenFindRaw}
+        onShare={demo ? undefined : onShareRaw}
+        onToggleQuickAsk={gated ? undefined : onToggleQuickAskRaw}
         quickAskOpen={props.quickAsk.open}
         quickAskSending={props.quickAsk.sending}
         onTogglePane={props.paneAvailable && !demo ? props.togglePane : undefined}
@@ -483,19 +512,27 @@ export function AppChatViewport(props: AppChatViewportProps) {
       undefined;
     setActiveBrowserTakeover(resolvedAgent ? { ...target, agentId: resolvedAgent } : target);
   };
-  const onOpenTopUp = () => {
+  const onOpenTopUp = useCallback(() => {
     props.openSettings("account");
     props.setSubscribeOpenSignal((n) => n + 1);
-  };
+  }, [props.openSettings, props.setSubscribeOpenSignal]);
+  const onPreviewArtifact = useCallback(
+    (artifact: AssistantArtifactRef) =>
+      setActiveArtifact({ path: artifact.path, name: artifact.name, kind: artifact.kind }),
+    [setActiveArtifact],
+  );
   const isCenteredEmpty =
     !props.gated &&
     !props.loadingHistory &&
     props.historySurface !== "skeleton" &&
     props.historySurface !== "error" &&
     (props.showEmpty || props.historySurface === "empty");
-  const onPrefillStarter = (text: string) => {
-    props.setComposerPrefill({ text, nonce: Date.now(), selectPlaceholder: true });
-  };
+  const onPrefillStarter = useCallback(
+    (text: string) => {
+      props.setComposerPrefill({ text, nonce: Date.now(), selectPlaceholder: true });
+    },
+    [props.setComposerPrefill],
+  );
   const onOpenGoal = props.sessionGoalsEnabled ? props.requestGoalIntent : undefined;
   return (
     <>
@@ -503,9 +540,7 @@ export function AppChatViewport(props: AppChatViewportProps) {
         {...props}
         onOpenTopUp={onOpenTopUp}
         assistantInflight={assistantInflight}
-        onPreviewArtifact={(artifact) =>
-          setActiveArtifact({ path: artifact.path, name: artifact.name, kind: artifact.kind })
-        }
+        onPreviewArtifact={onPreviewArtifact}
       />
       {!props.assistant.enabled && !demo && auth && props.user?.role === "admin" && props.activeId && props.activeSess?.agentId && (
         <LazyBoundary fallback={null}>

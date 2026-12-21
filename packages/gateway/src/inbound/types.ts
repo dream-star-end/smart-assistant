@@ -85,6 +85,8 @@ export interface InboundFrameInternals {
   _lastActiveChannel?: unknown
   _lastActivePeerId?: unknown
   _workspaceMode?: unknown
+  /** Master-only: chat project of this session, injected on frames routed to a desktop. */
+  _chatProjectId?: unknown
   _cronBoardProjectId?: unknown
   _wechatDispatchStarted?: unknown
   _onSyntheticQueued?: unknown

@@ -16,6 +16,7 @@ export const SessionMetaEndpointResponseSchema = Type.Object({
   updatedAt: Type.Optional(Type.Number()),
   modelId: Type.Optional(Type.String()),
   projectId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  executionDeviceId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
 })
 export type SessionMetaEndpointResponseContract = Static<typeof SessionMetaEndpointResponseSchema>
 

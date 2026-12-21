@@ -95,7 +95,7 @@ it.each(["s2", undefined])("加载原文时切到 %s:丢弃迟到回填,保留�
   expect(input.setComposerPrefill).not.toHaveBeenCalled();
 });
 
-it("P1 Interact-3: 输入框已有未发送草稿时先确认是否覆盖，恢复原引用并对原附件给出明确提示", async () => {
+it("OCV5-1484: 编辑重发时保留原消息附件、携带编辑轮次信息，已有草稿先确认覆盖", async () => {
   writeDraft(accountDraftKey("s1", "alice"), "正在编写的新草稿");
   const confirmDialog = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
   const msgWithMediaAndReply = {
@@ -103,31 +103,42 @@ it("P1 Interact-3: 输入框已有未发送草稿时先确认是否覆盖，恢�
     role: "user",
     text: "带图与引用的原消息",
     ts: 2,
-    _media: [{ kind: "image", url: "/api/media/shot.png" }],
+    _media: [{ kind: "image", url: "/api/media/shot.png", filename: "shot.png" }],
     _replyTo: { messageId: "a0", role: "assistant", text: "被引用的回复" },
   } as ChatMessage;
+  const sessionMsgs: ChatMessage[] = [
+    { id: "u-first", role: "user", text: "第一条", ts: 1 },
+    { id: "a0", role: "assistant", text: "回复", ts: 1 },
+    msgWithMediaAndReply,
+  ];
 
-  const { input, edit } = setup(async (m) => m, { confirmDialog });
+  const { input, edit } = setup(async (m) => m, {
+    confirmDialog,
+    sockRef: {
+      current: { getMessages: () => sessionMsgs },
+    } as unknown as ChatCardActionsInput["sockRef"],
+  });
 
   // 第一次取消覆盖 → 保留现有草稿
   await edit(msgWithMediaAndReply);
   expect(confirmDialog).toHaveBeenCalledTimes(1);
   expect(input.setComposerPrefill).not.toHaveBeenCalled();
 
-  // 第二次确认覆盖 → 回填文字 + 恢复引用 + 提示重新添加附件
+  // 第二次确认覆盖 → 回填文字 + 恢复引用 + 保留附件 + 标记正在编辑第 2 条，不再提示“请重新添加”
   await edit(msgWithMediaAndReply);
   expect(confirmDialog).toHaveBeenCalledTimes(2);
   expect(input.setComposerPrefill).toHaveBeenCalledWith(
-    expect.objectContaining({ text: "带图与引用的原消息" }),
+    expect.objectContaining({
+      text: "带图与引用的原消息",
+      media: [{ kind: "image", url: "/api/media/shot.png", filename: "shot.png" }],
+      editingInfo: { messageId: "u-media", messageNumber: 2 },
+    }),
   );
   expect(input.setMessageReplyTarget).toHaveBeenCalledWith({
     sessionId: "s1",
     quote: { messageId: "a0", role: "assistant", text: "被引用的回复" },
   });
-  expect(input.toast).toHaveBeenCalledWith(
-    "原消息包含附件，文字已填入输入框，如需带附件发送请重新添加",
-    "info",
-  );
+  expect(input.toast).not.toHaveBeenCalled();
 });
 
 it("编辑应用消息先取完整原文，模式单独恢复，不重复把标记写入输入框", async () => {
@@ -136,7 +147,10 @@ it("编辑应用消息先取完整原文，模式单独恢复，不重复把标�
   }));
   await edit(placeholder);
   expect(input.setComposerPrefill).toHaveBeenCalledWith({
-    text: "做一个记账本\r\n可离线", appMode: true, nonce: expect.any(Number),
+    text: "做一个记账本\r\n可离线",
+    appMode: true,
+    nonce: expect.any(Number),
+    editingInfo: { messageId: "u-long", messageNumber: 1 },
   });
 });
 

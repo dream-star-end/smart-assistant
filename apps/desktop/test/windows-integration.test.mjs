@@ -29,7 +29,7 @@ test('buildJumpList contains one fixed home task and no user content', () => {
           iconPath: 'C:\\Clarvy\\Clarvy.exe',
           iconIndex: 0,
           title: '打开主页',
-          description: '打开 Clarvy 主页',
+          description: '打开从简主页',
         },
       ],
     },

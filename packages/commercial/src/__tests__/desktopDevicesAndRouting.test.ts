@@ -11,6 +11,7 @@ import {
   handleDesktopEnrollStart,
   handleDesktopRoutingMode,
 } from "../http/desktopEnroll.js";
+import { handleDesktopProjectRoots } from "../http/desktopProjectRoots.js";
 import type { CommercialHttpDeps, RequestContext } from "../http/handlers.js";
 import { HttpError } from "../http/util.js";
 import { rootLogger } from "../logging/logger.js";
@@ -139,6 +140,10 @@ describe("GET /api/desktop/devices (OCV5-1274)", () => {
               cert_expires_at: "2027-12-13T00:00:00.000Z",
               last_enrolled_at: "2026-12-13T18:00:00.000Z",
               last_seen_at: "2026-12-13T19:00:00.000Z",
+              project_roots: [
+                { project_id: "proj-a", folder_name: "site", path: "D:\\work\\site" },
+                { project_id: 9, folder_name: "bad", path: "/bad" },
+              ],
             },
           ],
           rowCount: 1,
@@ -162,6 +167,9 @@ describe("GET /api/desktop/devices (OCV5-1274)", () => {
     assert.equal(devices[0]!.online, true);
     assert.equal(devices[0]!.public_name, "DESKTOP-WIN11");
     assert.equal(devices[0]!.routing_mode, "desktop");
+    assert.deepEqual(devices[0]!.project_roots, [
+      { project_id: "proj-a", folder_name: "site", path: "D:\\work\\site" },
+    ]);
     const here = "11111111-1111-4111-8111-111111111111";
     await registry.attach(42, { close() {} }, {
       deviceId: here, uid: 7, generation: 1, expiresAt: new Date(Date.now() + 60_000),
@@ -326,6 +334,135 @@ describe("POST /api/desktop/routing-mode (OCV5-1274)", () => {
         ),
       (err: unknown) => err instanceof HttpError && err.status === 400 && err.code === "VALIDATION",
     );
+  });
+});
+
+describe("POST /api/desktop/project-roots (OCV5-1484)", () => {
+  const here = "11111111-1111-4111-8111-111111111111";
+  const loadUser = async () => ({ uid: 7, role: "user" });
+
+  // Minimal desktop_devices table: user 7 owns one live device.
+  function makeTable(initial: unknown = []) {
+    const stored = new Map<string, unknown>([[here, initial]]);
+    const runner: QueryRunner = {
+      async query(sql: string, params?: unknown[]) {
+        if (sql.includes("UPDATE desktop_devices SET project_roots")) {
+          assert.match(sql, /user_id = \$2 AND id = \$3::uuid AND revoked_at IS NULL/);
+          const [roots, uid, id] = params as [string, number, string];
+          if (uid !== 7 || !stored.has(id)) return { rows: [], rowCount: 0 } as never;
+          stored.set(id, JSON.parse(roots));
+          return { rows: [{ id }], rowCount: 1 } as never;
+        }
+        if (sql.includes("FROM desktop_devices d")) {
+          assert.match(sql, /d\.project_roots/);
+          const rows = [...stored].map(([id, projectRoots]) => ({
+            id, container_id: "42", generation: null, public_name: "MacBook", platform: "macos",
+            routing_mode: "desktop", cert_expires_at: null, last_enrolled_at: null, last_seen_at: null,
+            project_roots: projectRoots,
+          }));
+          return { rows, rowCount: rows.length } as never;
+        }
+        return { rows: [], rowCount: 0 } as never;
+      },
+    };
+    return { runner, stored };
+  }
+
+  function enable() {
+    process.env.OC_DESKTOP_VIRTUAL_CONTAINER = "1";
+    resetDesktopFlagCache();
+    setDesktopSettingsLoader(async () => ({ settingsOn: true, killSwitch: false, allowlist: [7] }));
+  }
+
+  async function report(runner: QueryRunner, body: unknown) {
+    const r = makeRes();
+    await handleDesktopProjectRoots(makeReq("POST", "/api/desktop/project-roots", body), r.res, makeCtx(), makeDeps(),
+      { loadUser, runner });
+    return r;
+  }
+
+  async function listedRoots(runner: QueryRunner) {
+    const r = makeRes();
+    await handleDesktopDevicesList(makeReq("GET", "/api/desktop/devices"), r.res, makeCtx(), makeDeps(), { loadUser, runner });
+    return (r.json().devices as Array<{ project_roots: unknown }>)[0]!.project_roots;
+  }
+
+  test("reports bindings, replaces the whole list on every report and lists them back", async () => {
+    enable();
+    const { runner } = makeTable();
+    assert.deepEqual(await listedRoots(runner), []);
+
+    const first = await report(runner, {
+      device_id: here.toUpperCase(),
+      project_roots: [
+        { project_id: "proj-a", folder_name: "site", path: "/Users/me/site" },
+        { project_id: "proj-b", folder_name: "笔记", path: "/Users/me/笔记" },
+        { project_id: "proj-a", folder_name: "site-v2", path: "/Users/me/site-v2" },
+      ],
+    });
+    assert.equal(first.getStatus(), 200);
+    assert.deepEqual(first.json(), { ok: true, device_id: here, count: 2 });
+    assert.deepEqual(await listedRoots(runner), [
+      { project_id: "proj-a", folder_name: "site-v2", path: "/Users/me/site-v2" },
+      { project_id: "proj-b", folder_name: "笔记", path: "/Users/me/笔记" },
+    ]);
+
+    const unbind = await report(runner, {
+      device_id: here,
+      project_roots: [{ project_id: "proj-b", folder_name: "笔记", path: "/Users/me/笔记" }],
+    });
+    assert.deepEqual(unbind.json(), { ok: true, device_id: here, count: 1 });
+    assert.deepEqual(await listedRoots(runner), [{ project_id: "proj-b", folder_name: "笔记", path: "/Users/me/笔记" }]);
+
+    const cleared = await report(runner, { device_id: here, project_roots: [] });
+    assert.deepEqual(cleared.json(), { ok: true, device_id: here, count: 0 });
+    assert.deepEqual(await listedRoots(runner), []);
+  });
+
+  test("rejects invalid payloads with 400 VALIDATION without touching stored bindings", async () => {
+    enable();
+    const kept = [{ project_id: "proj-a", folder_name: "site", path: "/srv/site" }];
+    const { runner, stored } = makeTable(kept);
+    const ok = { project_id: "proj-a", folder_name: "site", path: "/srv/site" };
+    const invalid: unknown[] = [
+      { project_roots: [ok] },
+      { device_id: "not-a-uuid", project_roots: [ok] },
+      { device_id: here },
+      { device_id: here, project_roots: { "proj-a": "/srv/site" } },
+      { device_id: here, project_roots: Array.from({ length: 201 }, (_, i) => ({ ...ok, project_id: `p${i}` })) },
+      { device_id: here, project_roots: [null] },
+      { device_id: here, project_roots: [{ ...ok, project_id: "" }] },
+      { device_id: here, project_roots: [{ ...ok, project_id: "p".repeat(65) }] },
+      { device_id: here, project_roots: [{ ...ok, folder_name: "" }] },
+      { device_id: here, project_roots: [{ ...ok, folder_name: "f".repeat(256) }] },
+      { device_id: here, project_roots: [{ ...ok, folder_name: "evil\u202egnp.exe" }] },
+      { device_id: here, project_roots: [{ ...ok, path: "" }] },
+      { device_id: here, project_roots: [{ ...ok, path: "/" + "a".repeat(4096) }] },
+      { device_id: here, project_roots: [{ ...ok, path: "/srv/site\n/etc" }] },
+      { device_id: here, project_roots: [{ ...ok, path: 42 }] },
+    ];
+    for (const body of invalid) {
+      await assert.rejects(report(runner, body), { status: 400, code: "VALIDATION" }, JSON.stringify(body).slice(0, 80));
+    }
+    assert.deepEqual(stored.get(here), kept);
+
+    const atLimit = Array.from({ length: 200 }, (_, i) => ({ project_id: `p${i}`, folder_name: "f".repeat(255), path: "/" + "a".repeat(4095) }));
+    assert.equal((await report(runner, { device_id: here, project_roots: atLimit })).json().count, 200);
+  });
+
+  test("a device that is not live for this user returns 404 NO_LIVE_DEVICE", async () => {
+    enable();
+    const { runner } = makeTable();
+    await assert.rejects(
+      report(runner, { device_id: "33333333-3333-4333-8333-333333333333", project_roots: [] }),
+      { status: 404, code: "NO_LIVE_DEVICE" },
+    );
+  });
+
+  test("devices list falls back to [] when the stored value is not an array", async () => {
+    enable();
+    assert.deepEqual(await listedRoots(makeTable({ "proj-a": "/srv/site" }).runner), []);
+    assert.deepEqual(await listedRoots(makeTable(null).runner), []);
   });
 });
 

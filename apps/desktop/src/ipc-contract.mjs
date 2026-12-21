@@ -53,6 +53,8 @@ const SIMPLE_LOCAL_HOST_COMMANDS = new Set([
   'choose-workspace',
   'fallback-cloud',
   'start-enroll',
+  'rebind-device',
+  'copy-diagnostics',
 ])
 const OPAQUE_ID_PATTERN = /^[A-Za-z0-9_-]+$/
 
@@ -98,12 +100,19 @@ export function parseLocalHostCommand(payload) {
     return keys.length === 1 && keys[0] === 'type' ? { type: payload.type } : null
   }
 
-  if (payload.type === 'set-workspace' || payload.type === 'remove-workspace') {
+  if (payload.type === 'set-workspace' || payload.type === 'remove-workspace' || payload.type === 'relocate-workspace') {
     if (keys.length !== 2 || !Object.hasOwn(payload, 'path') || typeof payload.path !== 'string') {
       return null
     }
     if (payload.path.length < 1 || payload.path.length > MAX_LOCAL_HOST_PATH_LENGTH) return null
     return { type: payload.type, path: payload.path }
+  }
+
+  if (payload.type === 'set-remote-access') {
+    if (keys.length !== 2 || !Object.hasOwn(payload, 'enabled') || typeof payload.enabled !== 'boolean') {
+      return null
+    }
+    return { type: 'set-remote-access', enabled: payload.enabled }
   }
 
   if (payload.type === 'approve-op' || payload.type === 'deny-op') {
@@ -165,6 +174,9 @@ export function createLocalHostIpcHandler({
   localMode,
   onFallbackCloud,
   onConnectLocal,
+  onRebindDevice,
+  onSetRemoteAccess,
+  onCopyDiagnostics,
   getProductStatus,
 } = {}) {
   return async function handleLocalHostIpc(event, payload) {
@@ -249,6 +261,50 @@ export function createLocalHostIpcHandler({
       }
       try {
         return await workspace.setWorkspace(command.path)
+      } catch {
+        return { ok: false, error: 'workspace-failed' }
+      }
+    }
+
+    if (command.type === 'rebind-device') {
+      if (typeof onRebindDevice !== 'function') {
+        return { ok: false, error: 'not-implemented' }
+      }
+      try {
+        return await onRebindDevice()
+      } catch {
+        return { ok: false, error: 'rebind-failed' }
+      }
+    }
+
+    if (command.type === 'copy-diagnostics') {
+      if (typeof onCopyDiagnostics !== 'function') {
+        return { ok: false, error: 'not-implemented' }
+      }
+      try {
+        return await onCopyDiagnostics()
+      } catch {
+        return { ok: false, error: 'diagnostics-failed' }
+      }
+    }
+
+    if (command.type === 'set-remote-access') {
+      if (typeof onSetRemoteAccess !== 'function') {
+        return { ok: false, error: 'not-implemented' }
+      }
+      try {
+        return await onSetRemoteAccess(command.enabled)
+      } catch {
+        return { ok: false, error: 'remote-access-failed' }
+      }
+    }
+
+    if (command.type === 'relocate-workspace') {
+      if (typeof workspace?.relocateWorkspace !== 'function') {
+        return { ok: false, error: 'not-implemented' }
+      }
+      try {
+        return await workspace.relocateWorkspace(command.path)
       } catch {
         return { ok: false, error: 'workspace-failed' }
       }

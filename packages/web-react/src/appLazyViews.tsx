@@ -191,62 +191,115 @@ export function _resetLazyCentersPrefetchForTest(): void {
   lazyCentersPrefetchScheduled = false;
 }
 
+export const PREFETCH_MAX_CONCURRENCY = 2;
+
 // UX 体验对冲（红线:优化不得降低体验）:懒加载省首屏,但慢网下首开中心会多一个
-// loading 瞬间。确认登录后（或 demo 工作区）在浏览器空闲期预取这些懒块——Vite 对同一
-// specifier 的动态 import 去重,预取后 React.lazy 解析即命中,首开零延迟;匿名访问首页
-// （Landing / AuthGate）不调用本函数,避免额外拉取 8+ 个登录后中心大块;弱网下预取失败静默。
+// loading 瞬间。确认登录后（或 demo 工作区）在浏览器空闲且非省流模式下，按优先级限并发（≤2）
+// 渐进预取懒块——避免十余个大 chunk 同时并发下载/解析争抢带宽与主线程。
 export function prefetchLazyCentersOnIdle(): () => void {
   if (lazyCentersPrefetchScheduled) return () => {};
   lazyCentersPrefetchScheduled = true;
   let fired = false;
   let cancelled = false;
+  let pendingIdleId: number | null = null;
+  let pendingTimerId: ReturnType<typeof setTimeout> | null = null;
+
+  const scheduleIdleStep = (fn: () => void, initial = false) => {
+    if (cancelled || pendingIdleId !== null || pendingTimerId !== null) return;
+    if (typeof requestIdleCallback === "function") {
+      pendingIdleId = requestIdleCallback(
+        () => {
+          pendingIdleId = null;
+          fn();
+        },
+        { timeout: initial ? 8000 : 1200 },
+      );
+      return;
+    }
+    pendingTimerId = setTimeout(
+      () => {
+        pendingTimerId = null;
+        fn();
+      },
+      initial ? 3000 : 16,
+    );
+  };
+
   const prefetch = () => {
     if (cancelled || fired) return;
     fired = true;
-    // 省流量模式 / 2G 下不在后台下完全部中心(shell 审计 S-16);API 缺席的浏览器照常预取。
+    // 省流量模式 / 2G 下不在后台预取中心(shell 审计 S-16);API 缺席的浏览器照常预取。
     if (!shouldPrefetchCenters(readNetworkInformation())) return;
-    void import("./components/SettingsCenter").catch(() => {});
-    if (isOrgFeatureEnabled()) {
-      void import("./components/org/OrgWorkspaceView").catch(() => {});
-    }
-    void import("./components/TutorialCenter").catch(() => {});
-    void import("./components/MediaTaskCenter").catch(() => {});
-    // 全屏图片查看器(含圈选编辑/评论/调整大小)也是懒块:时间线里点图即开,预热后首开零延迟。
-    void import("./components/ImageViewer").catch(() => {});
-    void import("./components/chat/PinnedHudStack").catch(() => {});
-    void import("./components/AppDialogs").catch(() => {});
-    void import("./components/lazyModelSelectorPanel")
-      .then((m) => m.preloadModelSelectorPanel())
-      .catch(() => {});
-    if (isSitesFeatureEnabled()) {
-      void import("./components/sites/SitesWorkspaceView").catch(() => {});
-    }
-    void import("./components/library/LibraryWorkspaceView").catch(() => {});
-    void import("./components/manage/ExpertsWorkspaceView").catch(() => {});
-    void import("./components/manage/SkillsWorkspaceView").catch(() => {});
-    if (isConnectorsFeatureEnabled()) {
-      void import("./components/manage/PluginsWorkspaceView").catch(() => {});
-    }
-    if (isTaskboardEnabled()) {
-      void import("./components/taskboard/TaskboardView").catch(() => {});
-    }
-  };
-  if (typeof requestIdleCallback === "function") {
-    const id = requestIdleCallback(prefetch, { timeout: 8000 });
-    return () => {
-      cancelled = true;
-      if (!fired) {
-        lazyCentersPrefetchScheduled = false;
-        if (typeof cancelIdleCallback === "function") cancelIdleCallback(id);
+
+    const tasks: Array<() => Promise<unknown>> = [
+      // Tier 1: 高频弹层与对话伴随浮层
+      () =>
+        import("./components/lazyModelSelectorPanel").then((m) =>
+          m.preloadModelSelectorPanel(),
+        ),
+      () => import("./components/AppDialogs"),
+      () => import("./components/ImageViewer"),
+      () => import("./components/chat/PinnedHudStack"),
+      // Tier 2: 高频中心弹窗
+      () => import("./components/SettingsCenter"),
+      () => import("./components/TutorialCenter"),
+      () => import("./components/MediaTaskCenter"),
+      // Tier 3: 独立全屏工作区（按运行时特性门控）
+      () => import("./components/manage/ExpertsWorkspaceView"),
+      () => import("./components/manage/SkillsWorkspaceView"),
+      () => import("./components/library/LibraryWorkspaceView"),
+      ...(isConnectorsFeatureEnabled()
+        ? [() => import("./components/manage/PluginsWorkspaceView")]
+        : []),
+      ...(isSitesFeatureEnabled()
+        ? [() => import("./components/sites/SitesWorkspaceView")]
+        : []),
+      ...(isTaskboardEnabled()
+        ? [() => import("./components/taskboard/TaskboardView")]
+        : []),
+      ...(isOrgFeatureEnabled()
+        ? [() => import("./components/org/OrgWorkspaceView")]
+        : []),
+    ];
+
+    let cursor = 0;
+    let inFlight = 0;
+
+    const pump = () => {
+      if (cancelled) return;
+      if (!shouldPrefetchCenters(readNetworkInformation())) return;
+      while (inFlight < PREFETCH_MAX_CONCURRENCY && cursor < tasks.length) {
+        const task = tasks[cursor++]!;
+        inFlight += 1;
+        void Promise.resolve()
+          .then(task)
+          .catch(() => {})
+          .finally(() => {
+            inFlight -= 1;
+            if (!cancelled && cursor < tasks.length && inFlight < PREFETCH_MAX_CONCURRENCY) {
+              scheduleIdleStep(pump, false);
+            }
+          });
       }
     };
-  }
-  const timer = setTimeout(prefetch, 3000);
+
+    pump();
+  };
+
+  scheduleIdleStep(prefetch, true);
+
   return () => {
     cancelled = true;
+    if (pendingIdleId !== null && typeof cancelIdleCallback === "function") {
+      cancelIdleCallback(pendingIdleId);
+      pendingIdleId = null;
+    }
+    if (pendingTimerId !== null) {
+      clearTimeout(pendingTimerId);
+      pendingTimerId = null;
+    }
     if (!fired) {
       lazyCentersPrefetchScheduled = false;
-      clearTimeout(timer);
     }
   };
 }

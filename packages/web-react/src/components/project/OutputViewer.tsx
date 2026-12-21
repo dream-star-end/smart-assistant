@@ -1,11 +1,12 @@
 import { domainViews } from "../../hooks/domainViews";
 import { ArrowRight, Check, ChevronRight, Copy, Download, ExternalLink, History, RotateCcw } from "lucide-react";
-import { lazy, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatBytes, openInNewTab } from "../../lib/chat/download";
 import { useProgressiveImage } from "../../lib/chat/useProgressiveImage";
 import type { ProjectAsset } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { LazyBoundary } from "../ChunkErrorBoundary";
+import { createRetryableLazy } from "../ui/retryableLazy";
 import { Markdown } from "../../hooks/sharedRenderers";
 import { useFreshSignedUrl, useSignedDownload, useSignedSrc } from "../../hooks/useSignedMedia";
 import { Button, DescriptionList, DescriptionRow, MetaLine, Modal, Spinner, TimeAgo, useToast } from "../ui";
@@ -33,9 +34,11 @@ import {
 import { OUTPUT_KIND_LABELS, outputKind } from "./projectHomeModel";
 
 // 全屏图片查看器（缩放 / 下载）只在点开大图时才需要，和聊天里的缩略图同一个懒块。
-const ImageViewer = lazy(() => domainViews().imageViewer().then((m) => ({ default: m.ImageViewer })));
+const ImageViewer = createRetryableLazy(() =>
+  domainViews().imageViewer().then((m) => ({ default: m.ImageViewer })),
+);
 // 统一复用右侧 Workbench 的全格式富预览器（按需懒加载，不进首屏入口包）。
-const DeliverableRichPreview = lazy(() =>
+const DeliverableRichPreview = createRetryableLazy(() =>
   domainViews().deliverable().then((m) => ({ default: m.DeliverableRichPreview })),
 );
 

@@ -81,6 +81,7 @@ export interface PatchSessionPayload {
   projectId?: unknown
   pinned?: unknown
   archived?: unknown
+  executionDeviceId?: unknown
 }
 
 export interface SessionBackgroundRuntimeDeps {
@@ -298,6 +299,23 @@ export interface ValidatedPatchSession {
   projectId?: string | null
   pinned?: boolean
   archived?: boolean
+  /** null = 云端；字符串 = 桌面设备 id（小写 UUID，与桌面桥 ?device= 同格式）。 */
+  executionDeviceId?: string | null
+}
+
+const EXECUTION_DEVICE_ID_RE = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
+
+function validatePatchExecutionDeviceId(
+  raw: unknown,
+  io: ClientSessionsHttpIo,
+  res: ServerResponse,
+): { ok: true; value: string | null } | { ok: false } {
+  if (raw === null) return { ok: true, value: null }
+  if (typeof raw !== 'string' || !EXECUTION_DEVICE_ID_RE.test(raw)) {
+    io.sendJson(res, 400, { error: 'executionDeviceId must be a device id or null' })
+    return { ok: false }
+  }
+  return { ok: true, value: raw }
 }
 
 function validatePatchProjectId(
@@ -321,8 +339,8 @@ function validatePatchStringFields(
   data: PatchSessionPayload,
   io: ClientSessionsHttpIo,
   res: ServerResponse,
-): Pick<ValidatedPatchSession, 'title' | 'modelId' | 'projectId'> | null {
-  const out: Pick<ValidatedPatchSession, 'title' | 'modelId' | 'projectId'> = {}
+): Pick<ValidatedPatchSession, 'title' | 'modelId' | 'projectId' | 'executionDeviceId'> | null {
+  const out: Pick<ValidatedPatchSession, 'title' | 'modelId' | 'projectId' | 'executionDeviceId'> = {}
   if (data.title !== undefined) {
     const title = typeof data.title === 'string' ? data.title.trim() : ''
     if (!title || title.length > 120) {
@@ -343,6 +361,11 @@ function validatePatchStringFields(
     const proj = validatePatchProjectId(data.projectId, io, res)
     if (!proj.ok) return null
     out.projectId = proj.value
+  }
+  if (data.executionDeviceId !== undefined) {
+    const device = validatePatchExecutionDeviceId(data.executionDeviceId, io, res)
+    if (!device.ok) return null
+    out.executionDeviceId = device.value
   }
   return out
 }
@@ -380,9 +403,12 @@ export function validatePatchSessionFields(
     data.modelId !== undefined ||
     data.projectId !== undefined ||
     data.pinned !== undefined ||
-    data.archived !== undefined
+    data.archived !== undefined ||
+    data.executionDeviceId !== undefined
   if (!hasAny) {
-    io.sendJson(res, 400, { error: 'title, modelId, projectId, pinned or archived required' })
+    io.sendJson(res, 400, {
+      error: 'title, modelId, projectId, pinned, archived or executionDeviceId required',
+    })
     return null
   }
   const strFields = validatePatchStringFields(data, io, res)

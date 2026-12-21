@@ -50,6 +50,7 @@ test('host jsonl logger writes required fields, redacts secrets, and rotates 20M
       token: `oc-v3.${hex}`,
       detail: `PEM -----BEGIN RSA PRIVATE KEY-----\nABC\n-----END RSA PRIVATE KEY----- verifier=${hex}`,
     })
+    await logger.flush()
     const filePath = path.join(directory, 'lah-20260906.jsonl')
     const line = await readFile(filePath, 'utf8')
     const record = JSON.parse(line)
@@ -67,12 +68,20 @@ test('host jsonl logger writes required fields, redacts secrets, and rotates 20M
     for (let index = 0; index < 12; index += 1) {
       logger.info('noise', { n: index, pad: 'x'.repeat(40) })
     }
+    await logger.flush()
     const names = (await readdir(directory)).sort()
     assert.equal(names.includes('lah-20260906.jsonl'), true)
     assert.equal(names.includes('lah-20260906.jsonl.1'), true)
     assert.ok(names.filter((name) => name.startsWith('lah-20260906')).length <= 5)
     const current = await stat(filePath)
     assert.ok(current.size <= 200 + 80)
+
+    // flushSync guarantees crash/exit durability without awaiting event loop
+    logger.error('crash_marker', { reason: 'fatal' })
+    logger.flushSync()
+    const afterCrash = await readFile(filePath, 'utf8')
+    assert.match(afterCrash, /crash_marker/)
+    logger.dispose()
   } finally {
     await rm(directory, { recursive: true, force: true })
   }

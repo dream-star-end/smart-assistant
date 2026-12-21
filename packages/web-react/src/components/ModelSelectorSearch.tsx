@@ -425,7 +425,7 @@ export function ModelSelectorDesktopEnvBanner({
     >
       <span className="flex min-w-0 items-center gap-1.5 leading-snug">
         <Monitor size={12.5} strokeWidth={1.85} className="shrink-0 text-fg/75" aria-hidden />
-        <span className="truncate">本机执行环境仅支持远程服务池模型</span>
+        <span className="truncate">部分模型仅在云端可用</span>
       </span>
       {onSwitchExecutionEnv && (
         <button
@@ -435,7 +435,7 @@ export function ModelSelectorDesktopEnvBanner({
           onClick={() => onSwitchExecutionEnv('cloud')}
           className="oc-btn-tactile shrink-0 rounded-full px-2 py-0.5 text-caption font-medium text-accent transition-colors hover:bg-accent-soft/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
         >
-          {switchingExecutionEnv ? '切换中…' : '切到云端容器'}
+          {switchingExecutionEnv ? '切换中…' : '在云端继续'}
         </button>
       )}
     </div>
@@ -457,9 +457,9 @@ export function ModelSelectorDesktopEmpty({
       <span aria-hidden className="oc-icon-badge size-9 rounded-xl text-muted">
         <Cloud size={17} strokeWidth={1.75} />
       </span>
-      <p className="text-body font-medium text-fg">暂无可用的远程服务池模型</p>
+      <p className="text-body font-medium text-fg">本机暂无可用模型</p>
       <p className="max-w-[240px] text-caption leading-relaxed text-muted">
-        本机执行环境仅支持远程服务池模型，可切回云端容器使用全部模型。
+        部分模型仅在云端可用，可在云端继续使用全部模型。
       </p>
       {onSwitchExecutionEnv && (
         <Button
@@ -474,7 +474,7 @@ export function ModelSelectorDesktopEmpty({
           className="mt-1 gap-1.5"
         >
           <Cloud size={13} strokeWidth={1.85} aria-hidden />
-          切到云端容器
+          在云端继续
         </Button>
       )}
     </div>

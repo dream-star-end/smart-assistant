@@ -695,10 +695,11 @@ export function classifyTopLevelNavigation({
 const DESKTOP_TRIGGER_SIMPLE_ACTIONS = Object.freeze({
   '/__desktop/auth/browser-login': 'browser-login',
   '/__desktop/settings': 'open-settings',
-  '/__desktop/open-project': 'open-project',
   '/__desktop/local-host': 'open-local-host',
   '/__desktop/check-update': 'check-update',
 })
+const DESKTOP_OPEN_PROJECT_PATH = '/__desktop/open-project'
+const DESKTOP_PROJECT_ID_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/
 const DESKTOP_OPEN_IN_BROWSER_PATH = '/__desktop/open-in-browser'
 const MAX_DESKTOP_OPEN_PATH_LENGTH = 4096
 
@@ -722,6 +723,23 @@ export function classifyDesktopShellTrigger({
 
   if (Object.hasOwn(DESKTOP_TRIGGER_SIMPLE_ACTIONS, target.pathname)) {
     return { action: DESKTOP_TRIGGER_SIMPLE_ACTIONS[target.pathname] }
+  }
+
+  if (target.pathname === DESKTOP_OPEN_PROJECT_PATH) {
+    const projectIds = target.searchParams.getAll('projectId')
+    const actions = target.searchParams.getAll('action')
+    if (projectIds.length === 0) {
+      if (actions.length > 0) return null
+      return { action: 'open-project' }
+    }
+    if (projectIds.length !== 1 || actions.length > 1) return null
+    const projectId = projectIds[0]
+    if (!DESKTOP_PROJECT_ID_PATTERN.test(projectId)) return null
+    const subAction = actions[0] || ''
+    if (!subAction) return { action: 'bind-project-folder', projectId }
+    if (subAction === 'unbind') return { action: 'unbind-project-folder', projectId }
+    if (subAction === 'reveal') return { action: 'reveal-project-folder', projectId }
+    return null
   }
 
   if (target.pathname === DESKTOP_OPEN_IN_BROWSER_PATH) {

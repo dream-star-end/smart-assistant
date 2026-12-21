@@ -14,7 +14,7 @@ import {
   skillOverlayManifestSha256,
   type ProjectWorkspace,
 } from '@openclaude/storage'
-import type { EngineCwdSource } from './engineCwd.js'
+import { type EngineCwdSource, resolveDesktopProjectRoot } from './engineCwd.js'
 import { type ProjectContextUnavailableReason, resolveTurnProjectContext } from './projectContextRuntime.js'
 
 export interface ChatRunWorkspace {
@@ -33,6 +33,11 @@ export interface ChatRunWorkspace {
   /** The project context could not be read; the caller must not run the turn as unbound. */
   unavailable?: ProjectContextUnavailableReason
   unavailableCode?: string
+  /**
+   * Desktop only (OPENCLAUDE_PROJECT_ROOTS_FILE set): the local folder bound to
+   * this chat's project, or null when none. Also set as workspaceCwd.
+   */
+  desktopProjectRoot?: string | null
 }
 
 export interface BoardProjectWorkspaceView {
@@ -64,6 +69,33 @@ async function defaultGetBoardProject(id: string): Promise<BoardProjectWorkspace
 }
 
 export async function resolveChatRunWorkspace(opts: {
+  sessionId?: string
+  boardProjectId?: string
+  /** Master-attested chat project of this turn (desktop frames carry `_chatProjectId`). */
+  chatProjectId?: string
+  env?: NodeJS.ProcessEnv
+  getBoardProject?: (id: string) => BoardProjectWorkspaceView | null | Promise<BoardProjectWorkspaceView | null>
+}): Promise<ChatRunWorkspace> {
+  const ws = await resolveCloudChatRunWorkspace(opts)
+  return applyDesktopProjectRoot(ws, opts.chatProjectId, opts.env ?? process.env)
+}
+
+/**
+ * Desktop: a chat in a project the user bound to a local folder runs in that
+ * folder. The roots file is re-read every turn so bind/unbind needs no restart.
+ */
+async function applyDesktopProjectRoot(
+  ws: ChatRunWorkspace,
+  chatProjectId: string | undefined,
+  env: NodeJS.ProcessEnv,
+): Promise<ChatRunWorkspace> {
+  if (ws.unavailable || !env.OPENCLAUDE_PROJECT_ROOTS_FILE?.trim()) return ws
+  const root = await resolveDesktopProjectRoot([chatProjectId, ws.chatProjectId], env)
+  if (!root) return { ...ws, desktopProjectRoot: null }
+  return { ...ws, workspaceCwd: root, cwdSource: 'project_workspace', desktopProjectRoot: root }
+}
+
+async function resolveCloudChatRunWorkspace(opts: {
   sessionId?: string
   boardProjectId?: string
   env?: NodeJS.ProcessEnv

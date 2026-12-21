@@ -280,6 +280,7 @@ export async function dispatchInbound(
     const prefetchedChatWorkspace = resolveChatRunWorkspace({
       sessionId: frame.peer.id,
       ...(cronBoardOverride ? { boardProjectId: cronBoardOverride } : {}),
+      ...(typeof extFrame._chatProjectId === 'string' ? { chatProjectId: extFrame._chatProjectId } : {}),
     })
     prefetchedChatWorkspace.catch(() => {})
     const localExecRes = await resolveLocalExecutionForTurn({

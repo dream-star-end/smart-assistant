@@ -9,9 +9,9 @@ const UPDATE_DOWNLOAD_STATUSES = new Set([
 ])
 
 const UPDATE_ERROR_MESSAGES = {
-  SHA256_MISMATCH: '安装包 SHA-256 安全校验失败，文件可能已损坏，请重试下载或使用浏览器下载。',
-  INSECURE_URL: '下载链接安全校验未通过（仅允许 HTTPS），请重试或使用浏览器下载。',
-  INSECURE_REDIRECT: '下载重定向链接安全校验未通过（仅允许 HTTPS），请重试或使用浏览器下载。',
+  SHA256_MISMATCH: '安装包完整性校验未通过，文件可能已损坏，请重试下载或使用浏览器下载。',
+  INSECURE_URL: '下载链接安全校验未通过，请重试或使用浏览器下载。',
+  INSECURE_REDIRECT: '下载跳转链接安全校验未通过，请重试或使用浏览器下载。',
   TOO_MANY_REDIRECTS: '下载重定向次数过多，请重试或使用浏览器下载。',
   STALL_TIMEOUT: '下载网络连接超时，请检查网络后重试。',
   TIMEOUT: '下载网络连接超时，请检查网络后重试。',
@@ -25,6 +25,30 @@ const UPDATE_ERROR_MESSAGES = {
   EACCES: '无法写入更新目录，请检查文件访问权限。',
   CANCELLED: '已取消更新下载。',
   DOWNLOAD_ABORTED: '已取消更新下载。',
+}
+
+export function formatOAuthError(codeOrMessage, fallback = '登录未能完成，请稍后重试。') {
+  const raw = String(codeOrMessage || '').trim()
+  if (!raw) return fallback
+  const map = {
+    'unknown-profile': '未找到当前服务器配置，请刷新后重试。',
+    'unsupported-provider': '当前服务器不支持该登录方式。',
+    'missing-authorize-location': '服务器未返回有效的授权地址，请稍后重试。',
+    'invalid-authorize-url': '授权地址无效，请联系服务器管理员或稍后重试。',
+    'invalid-authorize-location': '授权地址格式异常，请稍后重试。',
+    'invalid-start-response': '服务器返回数据异常，请稍后重试。',
+    'access-token-required': '请先登录当前服务器后再关联 GitHub 账号。',
+    'exchange-failed': '登录凭证校验失败，请重新在浏览器中授权。',
+    'web-session-failed': '建立登录会话失败，请稍后重试。',
+    'browser-login-failed': '无法启动浏览器登录，请检查默认浏览器设置后重试。',
+    access_denied: '已取消授权登录。',
+    'auth-failed': '登录未能完成，请重试。',
+    forbidden: '当前操作未获授权，请重试。',
+  }
+  if (map[raw]) return map[raw]
+  if (/^http-\d+$/i.test(raw)) return '服务器响应异常，请稍后重试。'
+  if (/[\u4e00-\u9fa5]/.test(raw)) return raw
+  return fallback
 }
 
 export function formatVersionTag(version) {
@@ -137,7 +161,7 @@ export function computeUpdateUiModel({
       visible: true,
       state: 'ready',
       severity,
-      label: !dl.verified ? '安装包未校验' : verTag ? `${verTag} 已就绪 · 点击安装` : '更新已就绪 · 点击安装',
+      label: !dl.verified ? '安装包未校验' : verTag ? `${verTag} 已就绪 · 重启以更新` : '更新已就绪 · 重启以更新',
     }
   } else if (dl.status === 'installing') {
     pill = { visible: true, state: 'installing', severity, label: '正在安装更新…' }
@@ -189,7 +213,7 @@ export function computeUpdateUiModel({
         dl.totalBytes != null
           ? `${formatBytesToMb(dl.downloadedBytes)} / ${formatBytesToMb(dl.totalBytes)}`
           : `已下载 ${formatBytesToMb(dl.downloadedBytes)}`,
-      speedText: '正在校验 SHA-256…',
+      speedText: '正在校验安装包…',
     }
   } else if (dl.status === 'ready') {
     progress = {
@@ -208,15 +232,11 @@ export function computeUpdateUiModel({
   const verifyBadge =
     dl.status === 'ready'
       ? dl.verified
-        ? { visible: true, tone: 'verified', text: 'SHA-256 已校验' }
-        : { visible: true, tone: 'unverified', text: '已下载（未提供 SHA-256）' }
+        ? { visible: true, tone: 'verified', text: '安装包已校验' }
+        : { visible: true, tone: 'unverified', text: '等待重新校验' }
       : { visible: false, tone: '', text: '' }
 
-  const sha =
-    dl.expectedSha256 ||
-    dl.actualSha256 ||
-    (typeof upd?.sha256 === 'string' && upd.sha256 ? upd.sha256 : '')
-  const shaText = sha ? `SHA-256: ${sha}` : ''
+  const shaText = ''
 
   let statusText = '点击「检查更新」获取最新桌面端版本。'
   let statusTone = ''
@@ -243,17 +263,17 @@ export function computeUpdateUiModel({
     cancel = { visible: true, disabled: false, text: '取消下载' }
   } else if (dl.status === 'ready') {
     statusText = dl.verified
-      ? `${verTag || '更新'} 已就绪。安装前请保存文件，等待本机任务完成。`
-      : '安装包缺少校验信息，无法安装。请重新检查更新。'
+      ? `${verTag || '更新'} 已下载完成，重启应用即可完成更新。`
+      : '安装包校验未完成，请重新检查更新。'
     primary = {
       visible: dl.verified,
       disabled: !dl.verified,
-      text: dl.platformAction === 'install-and-relaunch' ? '立即安装并重启' : '打开安装包',
+      text: dl.platformAction === 'install-and-relaunch' ? '重启以更新' : '打开安装包',
       action: 'install',
     }
     reveal = { visible: dl.verified, disabled: false, text: '打开所在文件夹' }
     if (dl.platformAction === 'open-installer') {
-      installHint = '打开后将 Clarvy 拖入「应用程序」并重启即可完成升级'
+      installHint = '打开后将 从简 拖入「应用程序」并重启即可完成升级'
     }
   } else if (dl.status === 'installing') {
     statusText = '正在启动安装程序…'
@@ -384,6 +404,7 @@ export function initializeShell() {
     offlineMessage: document.getElementById('offline-message'),
     offlineNetwork: document.getElementById('offline-network'),
     offlineRetry: document.getElementById('offline-retry'),
+    offlineDownloads: document.getElementById('offline-downloads'),
     offlineSettings: document.getElementById('offline-settings'),
     offlineTitle: document.getElementById('offline-title'),
     offlineWorkspace: document.getElementById('offline-workspace'),
@@ -407,6 +428,7 @@ export function initializeShell() {
     oauthFeedback: document.getElementById('oauth-feedback'),
     settingAutoLaunch: document.getElementById('setting-auto-launch'),
     settingCloseToTray: document.getElementById('setting-close-to-tray'),
+    settingRemoteAccess: document.getElementById('setting-remote-access'),
     openLocalSettingsBtn: document.getElementById('open-local-settings-btn'),
     updateSection: document.getElementById('update-section'),
     appVersionLabel: document.getElementById('app-version-label'),
@@ -609,8 +631,8 @@ export function initializeShell() {
       const notes = release?.newerRelease ? release.notes?.trim() : ''
       elements.updateNotes.textContent = notes || ''
       elements.updateNotes.hidden = !notes
-      elements.updateDetails.hidden = !notes && !model.shaText
-      elements.updateSignature.hidden = !release?.canDownloadInApp || release.signed === true
+      elements.updateDetails.hidden = !notes
+      elements.updateSignature.hidden = true
     }
     if (elements.updateStatusText) {
       elements.updateStatusText.textContent = pendingUpdateActionError || model.statusText
@@ -701,6 +723,17 @@ export function initializeShell() {
     }
     if (elements.settingCloseToTray) {
       elements.settingCloseToTray.checked = state.settings.closeToTray === true
+    }
+    if (elements.settingRemoteAccess) {
+      elements.settingRemoteAccess.checked = state.settings.remoteAccess === true
+    }
+    if (state.oauthFeedback && typeof state.oauthFeedback === 'object' && state.oauthFeedback.serial !== lastOAuthFeedbackSerial) {
+      lastOAuthFeedbackSerial = state.oauthFeedback.serial
+      setFeedback(
+        elements.oauthFeedback,
+        formatOAuthError(state.oauthFeedback.message || state.oauthFeedback.code, ''),
+        state.oauthFeedback.tone || '',
+      )
     }
 
     if (!elements.profilesList) return
@@ -1012,6 +1045,7 @@ export function initializeShell() {
     if (!send('reload')) elements.offlineRetry.disabled = false
   }
   elements.offlineRetry.addEventListener('click', reconnect)
+  elements.offlineDownloads?.addEventListener('click', () => send('downloads-open'))
   elements.offlineSettings?.addEventListener('click', () => send('settings-open'))
 
   elements.addProfileForm?.addEventListener('submit', async (event) => {
@@ -1045,60 +1079,63 @@ export function initializeShell() {
     }
   })
 
-  elements.nativeOAuthBrowser?.addEventListener('click', async () => {
-    if (!bridge?.beginNativeOAuth) return
-    elements.nativeOAuthBrowser.disabled = true
-    setFeedback(elements.oauthFeedback, '正在拉起系统浏览器…')
+  let oauthBusy = false
+  let lastOAuthFeedbackSerial = 0
+  function setOAuthButtonsDisabled(disabled) {
+    if (elements.nativeOAuthBrowser) elements.nativeOAuthBrowser.disabled = disabled
+    if (elements.nativeOAuthLinuxdo) elements.nativeOAuthLinuxdo.disabled = disabled
+    if (elements.nativeOAuthGithub) elements.nativeOAuthGithub.disabled = disabled
+  }
+
+  async function runOAuthFlow(provider, pendingMessage, successMessage, failFallback) {
+    if (!bridge?.beginNativeOAuth || oauthBusy) return
+    oauthBusy = true
+    setOAuthButtonsDisabled(true)
+    setFeedback(elements.oauthFeedback, pendingMessage)
     try {
-      const res = await bridge.beginNativeOAuth('browser')
+      const res = await bridge.beginNativeOAuth(provider)
       if (res?.ok) {
-        const msg =
-          res.callbackMode === 'loopback'
-            ? '已在系统浏览器打开授权页，确认后将自动返回桌面端'
-            : '已在系统浏览器打开授权页，完成后请点击返回桌面端'
+        const msg = typeof successMessage === 'function' ? successMessage(res) : successMessage
         setFeedback(elements.oauthFeedback, msg, 'ok')
       } else {
-        setFeedback(elements.oauthFeedback, res?.error || '拉起浏览器登录失败', 'error')
+        setFeedback(elements.oauthFeedback, formatOAuthError(res?.error || (res?.status ? `http-${res.status}` : ''), failFallback), 'error')
       }
     } catch {
-      setFeedback(elements.oauthFeedback, '拉起浏览器登录失败', 'error')
+      setFeedback(elements.oauthFeedback, failFallback, 'error')
     } finally {
-      elements.nativeOAuthBrowser.disabled = false
+      oauthBusy = false
+      setOAuthButtonsDisabled(false)
     }
+  }
+
+  elements.nativeOAuthBrowser?.addEventListener('click', () => {
+    void runOAuthFlow(
+      'browser',
+      '正在拉起系统浏览器…',
+      (res) =>
+        res.callbackMode === 'loopback'
+          ? '已在系统浏览器打开授权页，确认后将自动返回桌面端'
+          : '已在系统浏览器打开授权页，完成后请点击返回桌面端',
+      '拉起浏览器登录失败，请稍后重试。',
+    )
   })
 
-  elements.nativeOAuthLinuxdo?.addEventListener('click', async () => {
-    if (!bridge?.beginNativeOAuth) return
-    setFeedback(elements.oauthFeedback, '正在拉起系统浏览器…')
-    try {
-      const res = await bridge.beginNativeOAuth('linuxdo')
-      setFeedback(
-        elements.oauthFeedback,
-        res?.ok ? '已在浏览器打开 Linux.do 授权，完成后自动返回桌面端' : res?.error || '拉起登录失败',
-        res?.ok ? 'ok' : 'error',
-      )
-    } catch {
-      setFeedback(elements.oauthFeedback, '拉起登录失败', 'error')
-    }
+  elements.nativeOAuthLinuxdo?.addEventListener('click', () => {
+    void runOAuthFlow(
+      'linuxdo',
+      '正在拉起系统浏览器…',
+      '已在浏览器打开 Linux.do 授权，完成后自动返回桌面端',
+      '拉起 Linux.do 登录失败，请稍后重试。',
+    )
   })
 
-  elements.nativeOAuthGithub?.addEventListener('click', async () => {
-    if (!bridge?.beginNativeOAuth) return
-    setFeedback(elements.oauthFeedback, '正在拉起 GitHub 关联…')
-    try {
-      const res = await bridge.beginNativeOAuth('github')
-      setFeedback(
-        elements.oauthFeedback,
-        res?.ok
-          ? '已在浏览器打开 GitHub 关联授权'
-          : res?.error === 'access-token-required'
-            ? '请先登录当前实例后再关联 GitHub'
-            : res?.error || '拉起 GitHub 关联失败',
-        res?.ok ? 'ok' : 'error',
-      )
-    } catch {
-      setFeedback(elements.oauthFeedback, '拉起 GitHub 关联失败', 'error')
-    }
+  elements.nativeOAuthGithub?.addEventListener('click', () => {
+    void runOAuthFlow(
+      'github',
+      '正在拉起 GitHub 关联…',
+      '已在浏览器打开 GitHub 关联授权',
+      '拉起 GitHub 关联失败，请稍后重试。',
+    )
   })
 
   function bindPreference(input, method) {
@@ -1120,6 +1157,7 @@ export function initializeShell() {
   }
   bindPreference(elements.settingAutoLaunch, 'setAutoLaunch')
   bindPreference(elements.settingCloseToTray, 'setCloseToTray')
+  bindPreference(elements.settingRemoteAccess, 'setRemoteAccess')
 
   elements.openLocalSettingsBtn?.addEventListener('click', async () => {
     if (bridge?.localSettings?.open) {
@@ -1165,8 +1203,10 @@ export function initializeShell() {
   function trapFocus(event, dialogEl) {
     if (!dialogEl) return
     const focusable = [
-      ...dialogEl.querySelectorAll('button:not(:disabled), input:not(:disabled), [tabindex="0"]'),
-    ]
+      ...dialogEl.querySelectorAll(
+        'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], summary, [tabindex="0"]',
+      ),
+    ].filter((el) => !el.hidden && el.offsetParent !== null)
     if (focusable.length === 0) return
     const first = focusable[0]
     const last = focusable[focusable.length - 1]
@@ -1199,7 +1239,10 @@ export function initializeShell() {
     render({ ...state, network: 'offline' })
   })
   window.addEventListener('online', () => {
-    const shouldReconnect = wasOffline && state.shellMode === 'offline' && state.error?.kind === 'offline'
+    const shouldReconnect =
+      wasOffline &&
+      state.shellMode === 'offline' &&
+      (state.error?.kind === 'offline' || state.error?.kind === 'load-failed')
     wasOffline = false
     render({ ...state, network: 'online' })
     if (shouldReconnect) reconnect()

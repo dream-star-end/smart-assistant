@@ -1,5 +1,5 @@
 import { Archive, Lock, MessageSquarePlus, Plus, SearchX, Sparkles, Store, Upload } from "lucide-react";
-import { type ChangeEvent, type FormEvent, lazy, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, type FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useHorizontalScrollFade } from "../../hooks/useHorizontalScrollFade";
 import { api, apiErrorMessage } from "../../lib/api";
 import { CHAT_CREATE_TEMPLATES } from "../../lib/chatCreateTemplates";
@@ -13,6 +13,7 @@ import type { AuthSession, MarketplaceMyAgent, SkillSummary } from "../../lib/ty
 import { cn } from "../../lib/utils";
 import { agentScopeLabels, normalizeAgentScope } from "../AgentScopePicker";
 import { LazyBoundary } from "../ChunkErrorBoundary";
+import { createRetryableLazy } from "../ui/retryableLazy";
 import { notifySkillsCatalogChanged } from "../../lib/composerSkillsHelper";
 import {
   Alert,
@@ -47,7 +48,7 @@ import {
   validateSkillDescription,
 } from "../../lib/skillDisplay";
 
-const ContextArchiveDrawer = lazy(() =>
+const ContextArchiveDrawer = createRetryableLazy(() =>
   import("./ContextArchiveDrawer").then((m) => ({ default: m.ContextArchiveDrawer })),
 );
 

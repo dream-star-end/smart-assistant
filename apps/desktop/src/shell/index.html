@@ -149,6 +149,13 @@
               </span>
               <input id="setting-close-to-tray" type="checkbox" />
             </label>
+            <label class="toggle-row">
+              <span>
+                <strong>允许同账号跨设备访问</strong>
+                <small>开启后，在网页端或其他设备登录同一账号时也可调用这台电脑</small>
+              </span>
+              <input id="setting-remote-access" type="checkbox" />
+            </label>
             <p id="preferences-feedback" role="status" class="field-feedback"></p>
           </section>
 
@@ -179,11 +186,11 @@
               </div>
             </div>
             <details id="update-details" class="settings-disclosure" hidden>
-              <summary>版本说明与校验信息</summary>
+              <summary>版本更新说明</summary>
               <p id="update-notes" hidden></p>
               <p id="update-sha-text" class="mono-meta" hidden></p>
             </details>
-            <p id="update-signature" class="section-hint" hidden>未声明代码签名。SHA-256 只能校验文件是否一致，不能确认发布者身份。</p>
+            <p id="update-signature" class="section-hint" hidden></p>
             <div class="button-row">
               <button id="download-update-btn" class="primary-small-button" type="button" hidden>应用内下载更新</button>
               <button id="check-update-btn" class="secondary-button" type="button">检查更新</button>
@@ -211,6 +218,7 @@
             <span class="fluent-icon icon-reload" aria-hidden="true"></span>
             <span id="retry-label">重新连接</span>
           </button>
+          <button id="offline-downloads" class="secondary-button" type="button">查看下载记录</button>
           <button id="offline-settings" class="secondary-button" type="button">切换服务器</button>
         </div>
         <p id="offline-network" class="offline-network" role="status" aria-live="polite">正在检查网络状态</p>

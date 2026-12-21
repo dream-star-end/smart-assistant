@@ -1,82 +1,134 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import type { DesktopDeviceSummary } from "../lib/api";
 import { isRunningInDesktopApp } from "../lib/desktopClientEnv";
 import type { AuthSession } from "../lib/types";
-import { selectSessionDevice, sessionPreference, subscribeExecution } from "../lib/sessionExecution";
+import {
+  clearExecutionHandoff,
+  lastDraftChoice,
+  peekExecutionHandoff,
+  rememberDraftChoice,
+  selectSessionDevice,
+  sessionPreference,
+  subscribeExecution,
+} from "../lib/sessionExecution";
 import { useDesktopExecutionEnv, type UseDesktopExecutionEnvResult } from "./useDesktopExecutionEnv";
 
 export type SessionExecution = UseDesktopExecutionEnvResult & {
   sessionId: string;
   deviceId: string | null;
+  /** 尚未发出首条消息的新对话：可自由切换。已有对话锁定运行位置，只能新建对话继续。 */
+  draft: boolean;
   canChange: () => boolean;
-  startingLocal?: boolean;
+  /** 设备当前可以接收本账号的对话（在线、本机服务开启、无维护）。 */
+  deviceUsable: (device: DesktopDeviceSummary | undefined) => boolean;
+  /** 选中设备不可用时的说明；undefined = 无需提示。 */
   localMessage?: string;
+};
+
+export type SessionExecutionOptions = {
+  /** 新草稿才应用默认运行位置；已有对话保持服务端记录的环境。 */
+  draft?: boolean;
+  /** 草稿所属项目：项目已绑定某台电脑上的文件夹时默认在那台电脑运行。 */
+  projectId?: string | null;
 };
 
 export function useSessionExecution(
   auth: AuthSession | null, userId: string | undefined, sessionId: string, canChange: () => boolean,
+  opts: SessionExecutionOptions = {},
 ): SessionExecution {
+  const draft = opts.draft === true;
+  const projectId = opts.projectId ?? null;
   const pref = useSyncExternalStore(subscribeExecution,
     () => sessionPreference(userId, sessionId), () => null);
   const deviceId = pref === "cloud" ? null : pref;
-  // UA enables the startup gate, never the destination. Only an authenticated
+  // UA enables the native default, never the destination. Only an authenticated
   // native hint matched against this account's online devices may set the pin.
   const native = !!auth && !!userId && isRunningInDesktopApp() && /\bClarvyLocal\/1\b/.test(navigator.userAgent);
-  const devices = useDesktopExecutionEnv(auth, {
-    manageDevices: true, watchFocus: native || !!deviceId, lazy: !native && !deviceId,
-  });
+  const devices = useDesktopExecutionEnv(auth, { manageDevices: true, watchFocus: native || !!deviceId });
   const epoch = auth?.snapshot().epoch;
   const view = native && devices.nativeLocal?.account === userId ? devices.nativeLocal : undefined;
-  const startingLocal = native && !pref && view?.state !== "paused";
-  const waiting = startingLocal || Boolean(view?.device_id && view.device_id === deviceId);
+  const current = devices.devices.find(d => d.id === view?.device_id);
+  const usable = (d: DesktopDeviceSummary | undefined) => Boolean(d?.online && d.routing_mode === "desktop" &&
+    devices.localModeAvailable && !devices.killSwitch && !devices.loadFailed &&
+    (d.id !== view?.device_id || view?.state === "ready"));
+  const handoff = draft && !pref ? peekExecutionHandoff(userId) : null;
+  // A draft without an explicit choice starts where it can run right now:
+  // the project's computer, then this computer (unless the user last chose
+  // cloud), otherwise cloud. Never wait for, or block on, a local service.
+  const defaultTarget = !draft || pref ? undefined
+    : handoff ? handoff.deviceId
+    : (projectId ? pickProjectDevice(devices.devices, projectId, view?.device_id, usable)?.id : undefined)
+      ?? (native && usable(current) && lastDraftChoice(userId) !== "cloud" ? current!.id : undefined);
+  const paired = devices.devices.find(d => d.id === deviceId);
+  const pairedUsable = usable(paired);
+  const here = Boolean(deviceId && deviceId === view?.device_id);
   const [slow, setSlow] = useState(false);
   const [storageError, setStorageError] = useState(false);
-  const current = devices.devices.find(d => d.id === view?.device_id);
-  const localReady = view?.state === "ready" && current?.online && current.routing_mode === "desktop" &&
-    devices.localModeAvailable && !devices.killSwitch && !devices.loadFailed;
   useEffect(() => {
     setSlow(false);
-    if (!waiting || localReady || view?.state === "folder") return;
+    if (!here || pairedUsable || view?.state !== "starting") return;
     const timer = window.setTimeout(() => setSlow(true), 30_000);
     return () => window.clearTimeout(timer);
-  }, [waiting, sessionId, userId, localReady, view?.state]);
+  }, [here, pairedUsable, sessionId, userId, view?.state]);
   useEffect(() => {
-    if (!startingLocal || !localReady || !auth || !userId || !sessionId || !current?.id ||
+    if (defaultTarget === undefined || !auth || !userId || !sessionId ||
         epoch !== auth.snapshot().epoch || !canChange() || sessionPreference(userId, sessionId)) return;
     try {
-      selectSessionDevice(userId, sessionId, current.id);
+      selectSessionDevice(userId, sessionId, defaultTarget);
+      if (handoff) clearExecutionHandoff();
       setStorageError(false);
     } catch { setStorageError(true); }
     // canChange reads the socket ref. Its function identity is stable while
     // a turn finishes, so re-check on commits until this draft is pinned.
   });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: usable only closes over devices and view, both listed
   return useMemo<SessionExecution>(() => {
-    const paired = devices.devices.find(d => d.id === deviceId);
-    const usable = (d: typeof paired) => d?.online && d.routing_mode === "desktop" &&
-      devices.localModeAvailable && !devices.killSwitch && !devices.loadFailed &&
-      (d.id !== view?.device_id || view?.state === "ready");
-    const localMessage = !waiting ? undefined
-      : storageError ? "无法保存运行位置，请检查本地存储。"
-      : startingLocal && localReady && !canChange() ? "当前任务结束后可使用本机。"
-      : view?.state === "folder" ? "打开项目文件夹后，即可在这台电脑上工作。"
-      : view?.state === "revoked" ? "这台电脑的授权已撤销，需在本机确认后恢复。"
-      : view?.state === "limit" ? "设备数量已达上限，请先管理设备。"
-      : view?.state === "paused" ? "已暂停本机服务。"
-      : view?.state === "unavailable" || devices.killSwitch || (devices.loaded && !view) ? "当前服务器暂不支持自动本机连接。"
-      : slow || devices.loadFailed || view?.state === "failed" ? "本机暂未连接，未切到云端。"
-      : "正在准备本机工作区…";
+    const name = paired ? (paired.id === view?.device_id ? "这台电脑" : paired.public_name.trim() || "该电脑") : "";
+    const unavailable = devices.killSwitch || (devices.loaded && !devices.loadFailed && !devices.localModeAvailable);
+    const localMessage = storageError ? "无法保存运行位置，请检查浏览器存储设置。"
+      : !deviceId || pairedUsable ? undefined
+      : unavailable ? "本机执行临时维护中，消息不会自动发往云端。"
+      : here ? (
+        view?.state === "folder" ? "选择项目文件夹后，即可在这台电脑上工作。"
+        : view?.state === "revoked" ? "这台电脑的授权已撤销，请在桌面端重新确认。"
+        : view?.state === "limit" ? "电脑数量已达上限，请先在「我的电脑」中移除不用的设备。"
+        : view?.state === "paused" ? "本机服务已暂停。"
+        : view?.state === "unavailable" ? "本机执行临时维护中，消息不会自动发往云端。"
+        : slow || devices.loadFailed || view?.state === "failed" ? "本机暂未连接，消息不会自动发往云端。"
+        : "正在连接本机…")
+      : !devices.loaded ? "正在确认电脑状态…"
+      : devices.loadFailed ? "暂时无法获取电脑状态。"
+      : !paired ? "原来的电脑已解绑，这个对话无法继续在那台电脑上运行。"
+      : paired.local_only ? `「${name}」仅限该电脑使用。`
+      : !paired.online ? `「${name}」当前离线，消息不会自动发往云端。`
+      : paired.routing_mode === "cloud" ? `「${name}」已暂停本机服务。`
+      : "正在连接本机…";
     return {
-      ...devices, nativeLocal: view, sessionId, deviceId, canChange, startingLocal, localMessage,
-      executionEnv: deviceId || startingLocal ? "desktop" : "cloud",
-      awaitingConfirmation: startingLocal || Boolean(deviceId && !usable(paired)),
+      ...devices, nativeLocal: view, sessionId, deviceId, draft, canChange, localMessage,
+      deviceUsable: usable,
+      executionEnv: deviceId ? "desktop" : "cloud",
+      awaitingConfirmation: Boolean(deviceId && !pairedUsable),
       async switchExecutionEnv(next, requestedId) {
-        if (!auth || !userId || auth.snapshot().epoch !== epoch || !canChange()) return null;
-        const target = requestedId ? devices.devices.find(d => d.id === requestedId)
-          : native ? current : devices.devices.length === 1 ? devices.onlineDevice : null;
-        if (next === "desktop" && (!target?.id || !usable(target))) return null;
-        const id = next === "desktop" ? target!.id : null;
+        // Existing conversations keep their environment; the UI offers a new
+        // conversation in the other place instead of moving this one.
+        if (!auth || !userId || auth.snapshot().epoch !== epoch || !draft || !canChange()) return null;
+        const target = next === "cloud" ? undefined : requestedId ? devices.devices.find(d => d.id === requestedId)
+          : native ? current : devices.devices.length === 1 ? devices.onlineDevice ?? undefined : undefined;
+        if (next === "desktop" && !usable(target)) return null;
+        const id = target?.id ?? null;
         selectSessionDevice(userId, sessionId, id);
+        if (native && (!id || id === view?.device_id)) rememberDraftChoice(userId, id ? "local" : "cloud");
         return { ok: true, mode: next, device_id: id, has_device: devices.devices.length > 0 };
       },
     };
-  }, [auth, userId, sessionId, canChange, epoch, deviceId, devices, native, view, startingLocal, waiting, slow, storageError, current]);
+  }, [auth, userId, sessionId, canChange, epoch, deviceId, draft, devices, native, view, current, paired,
+    pairedUsable, here, slow, storageError]);
+}
+
+function pickProjectDevice(
+  devices: readonly DesktopDeviceSummary[], projectId: string, hereId: string | null | undefined,
+  usable: (d: DesktopDeviceSummary | undefined) => boolean,
+) {
+  const bound = devices.filter(d => d.project_roots?.some(r => r.project_id === projectId) && usable(d));
+  return bound.find(d => d.id === hereId) ?? bound[0];
 }

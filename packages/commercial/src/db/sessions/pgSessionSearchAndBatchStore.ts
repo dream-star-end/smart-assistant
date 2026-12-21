@@ -80,6 +80,7 @@ type ListedSessionRow = {
   last_outcome: string | null;
   last_error_code: string | null;
   unread: boolean;
+  execution_device_id: string | null;
 };
 
 type SearchTitleRow = {
@@ -133,6 +134,7 @@ function buildListClientSessionsSql(
   const lastReadAtMsSql = buildLastReadAtMsSql(deps);
   return `SELECT cs.id, cs.agent_id, cs.title, cs.pinned, cs.created_at, cs.last_at, cs.updated_at,
           cs.message_count AS msg_count, cs.model_id, cs.project_id, cs.archived_at,
+          cs.execution_device_id,
           CASE WHEN cs.last_preview IS NOT NULL THEN cs.last_preview
                WHEN octet_length(cs.messages) > ${expandMaxBytes}
                     OR left(COALESCE(cs.messages, ''), 1) <> '['
@@ -196,6 +198,7 @@ function mapListedSessionRow(r: ListedSessionRow, deps: PgSessionsDeps): ClientS
     archived: r.archived_at != null,
     ...(preview ? { lastMessagePreview: preview } : {}),
     ...(r.model_id ? { modelId: r.model_id } : {}),
+    ...(r.execution_device_id ? { executionDeviceId: r.execution_device_id } : {}),
   };
 }
 

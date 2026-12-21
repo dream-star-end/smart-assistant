@@ -11,6 +11,8 @@ import type {
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import { createRetryableLazy } from "../ui/retryableLazy";
 import type { SwarmOpenRequest } from "../../lib/chat/swarmDetect";
+import { latestSwarmCard } from "../../lib/chat/swarmDetect";
+import { useChatLiveContext, useChatLiveVersion } from "../../hooks/chatLiveContext";
 import { extractLatestTodos } from "./todoExtract";
 import { currentTurnSettled } from "../../lib/chat/turnSegment";
 
@@ -158,12 +160,15 @@ function useInlineSwarmVisible(opts: {
  */
 export function PinnedHudStack(props: PinnedHudStackProps) {
   const {
-    timelineMessages,
-    chatVersion,
+    timelineMessages: propTimelineMessages,
+    chatVersion: propChatVersion,
     wsSending,
     delegateItems,
-    latestSwarm,
-    latestSwarmKey,
+    latestSwarm: propLatestSwarm,
+    latestSwarmCardId: propLatestSwarmCardId,
+    latestSwarmBlockId: propLatestSwarmBlockId,
+    latestSwarmKey: propLatestSwarmKey,
+    tokenUsage: propTokenUsage,
     chatScrollParent,
     inlineSwarmVisible: inlineSwarmVisibleProp,
     museJobs = [],
@@ -171,6 +176,38 @@ export function PinnedHudStack(props: PinnedHudStackProps) {
     bgCommands = [],
     sessionCrons = [],
   } = props;
+
+  const liveCtx = useChatLiveContext();
+  const propSwarmActive = Boolean(
+    propLatestSwarm && (propLatestSwarm.phase === "starting" || propLatestSwarm.phase === "running"),
+  );
+  const canLive = Boolean(
+    liveCtx && !liveCtx.demo && liveCtx.activeId && liveCtx.source.subscribeLive && (wsSending || propSwarmActive),
+  );
+  const liveVersion = useChatLiveVersion(liveCtx?.source, canLive);
+  const chatVersion = canLive ? liveVersion : propChatVersion;
+
+  const liveRawMessages = canLive && liveCtx?.activeId
+    ? liveCtx.source.getMessages(liveCtx.activeId)
+    : null;
+  const timelineMessages = useMemo(() => {
+    void chatVersion;
+    if (!liveRawMessages) return propTimelineMessages;
+    return liveRawMessages.filter((m) => !(m.role === "user" && m.status === "queued"));
+  }, [liveRawMessages, propTimelineMessages, chatVersion]);
+  const liveSwarmCard = useMemo(() => {
+    void chatVersion;
+    return liveRawMessages ? latestSwarmCard(liveRawMessages) : null;
+  }, [liveRawMessages, chatVersion]);
+  const latestSwarm = liveSwarmCard?.snapshot ?? propLatestSwarm;
+  const latestSwarmCardId = liveSwarmCard?.messageId ?? propLatestSwarmCardId;
+  const latestSwarmBlockId = liveSwarmCard?.blockId ?? propLatestSwarmBlockId;
+  const latestSwarmKey = liveSwarmCard
+    ? `${liveSwarmCard.blockId ?? liveSwarmCard.messageId}:${liveSwarmCard.snapshot.swarmId}`
+    : propLatestSwarmKey;
+  const tokenUsage =
+    (canLive && liveCtx?.activeId ? liveCtx.source.getSession(liveCtx.activeId)?._liveTurnUsage?.usage : undefined) ??
+    propTokenUsage;
 
   const { todos, settled } = useMemo(() => {
     void chatVersion;
@@ -208,6 +245,12 @@ export function PinnedHudStack(props: PinnedHudStackProps) {
     <LazyBoundary fallback={null}>
       <LiveAgentCapsuleLazy
         {...props}
+        timelineMessages={timelineMessages}
+        tokenUsage={tokenUsage}
+        latestSwarm={latestSwarm}
+        latestSwarmCardId={latestSwarmCardId}
+        latestSwarmBlockId={latestSwarmBlockId}
+        latestSwarmKey={latestSwarmKey}
         inlineSwarmVisible={inlineSwarmVisible}
         museJobs={museJobs}
         mediaJobs={mediaJobs}

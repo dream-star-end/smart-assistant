@@ -173,7 +173,7 @@ export function useComposerAttachments(
   const objectUrlsRef = useRef<Set<string>>(new Set());
   const revoke = useCallback((u?: string) => {
     if (u) {
-      URL.revokeObjectURL(u);
+      if (u.startsWith("blob:")) URL.revokeObjectURL(u);
       objectUrlsRef.current.delete(u);
     }
   }, []);

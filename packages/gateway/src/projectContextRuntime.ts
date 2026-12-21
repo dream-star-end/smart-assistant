@@ -103,8 +103,13 @@ interface MasterBody {
   assetsRevision?: number
 }
 
-/** New boards of these templates get their own folder; blank and pre-template projects use the default workspace. */
-const ISOLATED_TEMPLATES = new Set(['repo', 'research', 'writing'])
+/**
+ * Every new board gets its own folder: a new project's files no longer land in
+ * the workspace shared with unfiled chats and other projects. Existing boards
+ * keep their workspace; the user can switch a project back to the shared one
+ * in its settings.
+ */
+const NEW_BOARD_WORKSPACE = { kind: 'isolated' } as const
 
 /**
  * The chat project reserved this work-project id in the master database; the
@@ -119,7 +124,7 @@ async function ensureBoardForProject(boardProjectId: string, remote: MasterBody 
     ensureProjectById(getTaskboardDb(), {
       id: boardProjectId,
       name: remote.name,
-      workspaceSpec: remote.template && ISOLATED_TEMPLATES.has(remote.template) ? { kind: 'isolated' } : null,
+      workspaceSpec: NEW_BOARD_WORKSPACE,
     })
     return true
   } catch {

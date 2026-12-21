@@ -11,6 +11,7 @@ import {
 import { memo, useState } from "react";
 import { useClientEnv } from "../hooks/useClientEnv";
 import type { SubscriptionSummary } from "../hooks/useSubscriptionSummary";
+import type { SessionExecution } from "../hooks/useSessionExecution";
 import type { Agent } from "../lib/agents";
 import {
   buildOpenInDesktopUrl,
@@ -18,6 +19,7 @@ import {
 } from "../lib/desktopClientEnv";
 import type { PreferenceEffort } from "../lib/modelPreferences";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
+import { desktopDeviceName } from "../lib/sessionExecution";
 import type { LockedPublicModel, PublicModel } from "../lib/types";
 import { cn } from "../lib/utils";
 import { type LockedSelectInfo, compactMobileModelLabel } from "./ModelSelector";
@@ -51,6 +53,28 @@ import { WorkspaceShellHeader } from "./ui/WorkspaceShellHeader";
 
 import { modKeyLabel, altKeyLabel } from "../lib/ui/modifierKeys";
 export { modKeyLabel, altKeyLabel };
+
+function ExecutionChip({ execution }: { execution: SessionExecution }) {
+  const device = execution.devices.find((d) => d.id === execution.deviceId);
+  const name = device ? desktopDeviceName(device) : "本机";
+  const offline = execution.awaitingConfirmation;
+  const label = `本机 · ${name}`;
+  return (
+    <span
+      data-testid="chat-header-execution"
+      data-offline={offline || undefined}
+      title={offline ? `${label}（当前不可用）` : `此对话在「${name}」上运行`}
+      className={cn(
+        "inline-flex min-w-0 max-w-[12rem] shrink items-center gap-1 rounded-full bg-fg/[0.055] px-2 py-0.5 text-caption text-muted",
+        offline && "text-faint",
+      )}
+    >
+      <Monitor size={12} strokeWidth={1.8} aria-hidden className="shrink-0" />
+      <span className="truncate">{label}</span>
+      {offline && <span className="shrink-0">· 离线</span>}
+    </span>
+  );
+}
 
 function formatSubscriptionExpiryDate(raw?: string | null): string | null {
   if (!raw) return null;
@@ -179,6 +203,8 @@ export type ChatHeaderProps = {
   onOpenProjectScope?: () => void;
   /** 当前活跃会话 ID（用于 Web → 桌面端深链切流）。 */
   sessionId?: string | null;
+  /** 当前会话运行位置：本机会话在标题旁显示「本机 · 设备名」，云端会话不占位。 */
+  execution?: SessionExecution | null;
   /** 可选当前会话标题（桌面宽屏在模型区旁以安静层次展示，省略则不占空间）。 */
   sessionTitle?: string | null;
   /** @deprecated 顶栏不再展示纯展示型运行中胶囊，保留可选类型兼容旧调用方。 */
@@ -233,6 +259,7 @@ export const ChatHeader = memo(function ChatHeader({
   projectSuggestion,
   onOpenProjectScope,
   sessionId,
+  execution,
   sessionTitle,
   running = false,
   updateAvailable = false,
@@ -320,6 +347,7 @@ export const ChatHeader = memo(function ChatHeader({
             {trimmedSessionTitle}
           </span>
         )}
+        {execution?.deviceId && <ExecutionChip execution={execution} />}
         {advisorModeActive && (
             <Popover open={advisorPopoverOpen} onOpenChange={setAdvisorPopoverOpen}>
               <PopoverTrigger asChild>
@@ -610,7 +638,7 @@ export const ChatHeader = memo(function ChatHeader({
                     }}
                   >
                     <FolderOpen size={15} strokeWidth={1.65} className="shrink-0 text-muted" />
-                    <span className="flex-1">本地工作区</span>
+                    <span className="flex-1">本机工作区</span>
                   </DropdownMenuItem>
                 </>
               )}

@@ -416,6 +416,7 @@ export function useChatScroll({
     onChatScroll,
     onLoadOlderHistory,
     scrollToBottomOnSend,
+    scrollToChatBottom,
     stickToBottomRef,
   };
 }

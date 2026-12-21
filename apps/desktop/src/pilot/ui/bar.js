@@ -195,7 +195,7 @@ function render({ agent, guide, model = 'gpt-6.3-astra', goal, progress, canCont
   byId('brand').textContent = !agent ? '从简 Pilot' : guide ? '只指引' : '通用代理'
   const selected = byId('models').querySelector('[aria-pressed=true]')
   byId('selected-model').hidden = !agent
-  byId('selected-model').textContent = selected?.textContent.replace('Gemini ', '') || ''
+  byId('selected-model').textContent = selected?.textContent || ''
   byId('selected-model').title = selected?.textContent || ''
   byId('mission').hidden = !agent || !goal
   byId('goal').textContent = goal || ''

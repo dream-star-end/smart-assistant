@@ -1,5 +1,5 @@
-import { renderHook } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage } from "../lib/chat/model";
 import type { PublicModel, Session } from "../lib/types";
 import {
@@ -130,6 +130,10 @@ describe("isDraftPreparationEnabled (OCV5-998)", () => {
 });
 
 describe("useGlobalAppHotkeys（导航 A-P0-3）", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
   it("⌘⇧, 仅在工作区内触发 onOpenSettings", () => {
     const onOpenSettings = vi.fn();
     const { rerender } = renderHook(
@@ -249,5 +253,64 @@ describe("useGlobalAppHotkeys（导航 A-P0-3）", () => {
     // 弹层关闭后正常响应
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", code: "KeyF", metaKey: true }));
     expect(setFindOpen).toHaveBeenCalledWith(true);
+  });
+
+  it("OCV5-1484: Mod+F 与 Mod+Shift+L 仅在对话视图（chatOpen=true）生效，其它工作区放行浏览器原生行为", () => {
+    const setFindOpen = vi.fn();
+    const onCopyLink = vi.fn();
+    const handleNew = vi.fn();
+
+    const { rerender } = renderHook(
+      ({ chatOpen }: { chatOpen: boolean }) =>
+        useGlobalAppHotkeys({
+          inWorkspace: true,
+          chatOpen,
+          demo: false,
+          gateAccess: true,
+          wsMessageCount: 5,
+          paneToggleRef: { current: null },
+          handleNew,
+          setBoardOpen: vi.fn(),
+          setPaletteOpen: vi.fn(),
+          setFindOpen,
+          setQuickAsk: vi.fn(),
+          onCopyLink,
+        }),
+      { initialProps: { chatOpen: false } },
+    );
+
+    const findEv = new KeyboardEvent("keydown", { key: "f", code: "KeyF", metaKey: true, cancelable: true });
+    window.dispatchEvent(findEv);
+    expect(findEv.defaultPrevented).toBe(false);
+    expect(setFindOpen).not.toHaveBeenCalled();
+
+    const copyEv = new KeyboardEvent("keydown", {
+      key: "L",
+      code: "KeyL",
+      metaKey: true,
+      shiftKey: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(copyEv);
+    expect(copyEv.defaultPrevented).toBe(false);
+    expect(onCopyLink).not.toHaveBeenCalled();
+
+    // 切回对话视图后恢复拦截
+    rerender({ chatOpen: true });
+    const findChatEv = new KeyboardEvent("keydown", { key: "f", code: "KeyF", metaKey: true, cancelable: true });
+    window.dispatchEvent(findChatEv);
+    expect(findChatEv.defaultPrevented).toBe(true);
+    expect(setFindOpen).toHaveBeenCalledWith(true);
+
+    const copyChatEv = new KeyboardEvent("keydown", {
+      key: "L",
+      code: "KeyL",
+      metaKey: true,
+      shiftKey: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(copyChatEv);
+    expect(copyChatEv.defaultPrevented).toBe(true);
+    expect(onCopyLink).toHaveBeenCalledTimes(1);
   });
 });

@@ -7,7 +7,7 @@ export const isPilotModel = model => model === pilotModel || model === pilotHeli
 export const problem = message => Object.assign(new Error('PILOT_ACTION'), { userMessage: message })
 export function pilotModelLabel(model) {
   if (!isPilotModel(model)) throw problem('不支持该桌面模型')
-  return model === pilotHelium ? 'Gemini Helium Low' : 'Astra Low'
+  return model === pilotHelium ? '视觉增强' : '标准模式'
 }
 const errors = {
   401: '请重新登录从简', 402: '当前额度不足，已暂停',

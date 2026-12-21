@@ -10,11 +10,8 @@ export function resolveUserError(userError: unknown, code: unknown): UserError {
   const resolved = baseResolveUserError(userError, code);
   const rawCode = typeof code === "string" ? code.trim().toUpperCase() : "";
   const resolvedCode = typeof resolved.code === "string" ? resolved.code.trim().toUpperCase() : "";
-  if (
-    (rawCode === DESKTOP_REQUIRES_REMOTE_POOL_MODEL_CODE ||
-      resolvedCode === DESKTOP_REQUIRES_REMOTE_POOL_MODEL_CODE) &&
-    (resolved.code === "unexpected_error" || !resolved.message.includes("远程服务池"))
-  ) {
+  // Always use the product copy: the server text names internal model pools.
+  if (rawCode === DESKTOP_REQUIRES_REMOTE_POOL_MODEL_CODE || resolvedCode === DESKTOP_REQUIRES_REMOTE_POOL_MODEL_CODE) {
     return {
       code: DESKTOP_REQUIRES_REMOTE_POOL_MODEL_CODE,
       category: "model",

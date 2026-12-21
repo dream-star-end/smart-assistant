@@ -167,6 +167,8 @@ export interface GetOrCreateOpts {
   repoSessionId?: string
   workspaceMode?: SessionWorkspaceMode
   workspaceCwd?: string
+  /** Desktop: bound local project folder for this turn (null = none); undefined = not on desktop. */
+  desktopProjectRoot?: string | null
   projectId?: string | null
   contextFingerprint?: string
   assetsRevision?: number

@@ -382,10 +382,7 @@ function hasSecondaryWorkspaceView(props: AppWorkspaceMainBranchProps): boolean 
   if (homeProject && projectHome) return true;
   if (demo) return false;
   if (props.expertsOpen) return true;
-  if (
-    props.pluginsSkillsOpen &&
-    (props.pluginsSkillsTab === "skills" || isConnectorsFeatureEnabled(serverFeatures))
-  ) {
+  if (props.pluginsSkillsOpen) {
     return true;
   }
   if (props.orgOpen && isOrgFeatureEnabled(serverFeatures)) return true;

@@ -25,17 +25,18 @@ export async function patchSessionMetadataInTx(runner: QueryRunner, id: string, 
     const project = await query('SELECT 1 FROM chat_projects WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL', [patch.projectId, owner], runner)
     if (!project.rows[0]) return { ok: false, error: 'project_not_found' }
   }
-  if (expectedXmin !== undefined && patch.modelId === undefined && patch.projectId === undefined && patch.archived === undefined && (patch.title === undefined || patch.title === row.title) && (patch.pinned === undefined || patch.pinned === (Number(row.pinned) === 1))) {
+  if (expectedXmin !== undefined && patch.modelId === undefined && patch.projectId === undefined && patch.archived === undefined && patch.executionDeviceId === undefined && (patch.title === undefined || patch.title === row.title) && (patch.pinned === undefined || patch.pinned === (Number(row.pinned) === 1))) {
     return { ok: true, updatedAt: snapshot(row).updatedAt, version: row.version }
   }
   const sets = ['updated_at=GREATEST(updated_at+1,(floor(EXTRACT(EPOCH FROM clock_timestamp())*1000))::BIGINT)']
   const params: unknown[] = []
-  const add = (column: 'title' | 'model_id' | 'project_id' | 'pinned' | 'archived_at', value: unknown) => { params.push(value); sets.push(`${column}=$${params.length}`) }
+  const add = (column: 'title' | 'model_id' | 'project_id' | 'pinned' | 'archived_at' | 'execution_device_id', value: unknown) => { params.push(value); sets.push(`${column}=$${params.length}`) }
   if (patch.title !== undefined) add('title', patch.title)
   if (patch.modelId !== undefined) add('model_id', patch.modelId)
   if (patch.projectId !== undefined) add('project_id', patch.projectId)
   if (patch.pinned !== undefined) add('pinned', patch.pinned ? 1 : 0)
   if (patch.archived !== undefined) add('archived_at', patch.archived ? Date.now() : null)
+  if (patch.executionDeviceId !== undefined) add('execution_device_id', patch.executionDeviceId)
   params.push(id, owner)
   const idParam = params.length - 1
   let cas = ''

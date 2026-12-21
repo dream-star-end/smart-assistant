@@ -1,5 +1,8 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
+import { Plug } from "lucide-react";
 import { resolveSiteEditTarget } from "../../hooks/useAppWorkspaceState";
+import { useChatLiveActiveMessages, useChatLiveContext, useChatLiveVersion } from "../../hooks/chatLiveContext";
+import { findSwarmCardByIdentity, latestSwarmCard } from "../../lib/chat/swarmDetect";
 import { DEFAULT_AGENT } from "../../lib/agents";
 import {
   isConnectorsFeatureEnabled,
@@ -14,7 +17,7 @@ import { LazyBoundary } from "../ChunkErrorBoundary";
 import { DialogFallback } from "../DialogFallback";
 import { ActiveCronOriginSessionContext } from "../../hooks/useCronOriginSessionContext";
 import { Button, Sheet, Spinner } from "../ui";
-import { WorkspaceBackToChatContext } from "../ui/WorkspacePageShell";
+import { WorkspaceBackToChatContext, WorkspacePageShell } from "../ui/WorkspacePageShell";
 import { SwarmBoardDrawer } from "./lazyTimelineCards";
 import type {
   AppDetailInspectorPaneProps,
@@ -388,7 +391,53 @@ function renderCatalogWorkspacesBranch(
         </LazyBoundary>,
       );
     }
-    if (!isConnectorsFeatureEnabled(props.serverFeatures)) return null;
+    if (!isConnectorsFeatureEnabled(props.serverFeatures)) {
+      return withBackToChat(
+        <WorkspacePageShell
+          title="插件"
+          onOpenMobileNav={() => props.setMobileNavOpen(true)}
+          sidebarCollapsed={props.collapsed}
+          onExpandSidebar={() => props.setCollapsed(false)}
+          sessionUnreadCount={props.unreadCount}
+        >
+          <div
+            data-testid="plugins-connectors-disabled"
+            className="mx-auto flex max-w-md flex-col items-center justify-center px-6 py-20 text-center"
+          >
+            <div
+              aria-hidden
+              className="oc-icon-badge mb-4 flex size-12 items-center justify-center rounded-2xl text-muted"
+            >
+              <Plug size={22} strokeWidth={1.65} />
+            </div>
+            <h2 className="text-section font-semibold text-fg">插件连接器功能暂未开启</h2>
+            <p className="mt-2 text-body leading-relaxed text-muted">
+              当前工作区未启用外部插件连接器。你仍可前往「技能」中心管理内置技能，或返回对话继续使用。
+            </p>
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+              {props.onOpenPluginsSkills && (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={() => props.onOpenPluginsSkills?.("skills")}
+                >
+                  前往技能中心
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => props.setBoardOpen(false)}
+              >
+                返回对话
+              </Button>
+            </div>
+          </div>
+        </WorkspacePageShell>,
+      );
+    }
     return withBackToChat(
       <LazyBoundary fallback={<views.SplashFallback />}>
         <views.PluginsWorkspaceView
@@ -537,13 +586,20 @@ function DockedContainerPreviewPane(props: AppDetailInspectorPaneProps) {
 
 export function AppDetailInspectorPaneContent(props: AppDetailInspectorPaneProps) {
   const { views, activeId, wsSending, paneWidth } = props;
+  const live = useChatLiveActiveMessages(
+    props.wsMessages,
+    props.activeSess,
+    props.chatVersion,
+    null,
+    !props.demo,
+  );
   const dockedPreviewOpen = Boolean(
     props.isWideViewport && props.containerPreviewUrl && props.setContainerPreviewUrl,
   );
   const sharedPaneProps = {
-    messages: props.wsMessages,
-    session: props.activeSess,
-    version: props.chatVersion,
+    messages: live.messages,
+    session: live.session,
+    version: live.version,
     running: wsSending,
     request: props.paneRequestHere,
     deferredLoader: props.paneDeferredLoader,
@@ -628,6 +684,50 @@ export function AppDetailInspectorPaneContent(props: AppDetailInspectorPaneProps
   );
 }
 
+function LiveSwarmBoardDrawerOverlay(props: AppWorkspaceOverlaysProps) {
+  const { activeId, activeSess, swarmUi } = props;
+  const liveCtx = useChatLiveContext();
+  const canLive = Boolean(liveCtx && !liveCtx.demo && liveCtx.activeId && liveCtx.source.subscribeLive);
+  const liveVersion = useChatLiveVersion(liveCtx?.source, canLive);
+  const snapshot = useMemo(() => {
+    void liveVersion;
+    if (!canLive || !liveCtx?.activeId) return swarmUi.activeDrawerSwarm;
+    const msgs = liveCtx.source.getMessages(liveCtx.activeId);
+    const { cardId, blockId, followLatest } = swarmUi.boardFocus;
+    if (cardId || blockId) {
+      const matched = findSwarmCardByIdentity(msgs, cardId, blockId);
+      if (matched) return matched.snapshot;
+    }
+    const latest = latestSwarmCard(msgs)?.snapshot ?? null;
+    if (followLatest && latest) return latest;
+    return swarmUi.activeDrawerSwarm ?? latest;
+  }, [canLive, liveCtx, liveVersion, swarmUi.activeDrawerSwarm, swarmUi.boardFocus]);
+
+  if (!snapshot) return null;
+  const liveSess = canLive && liveCtx?.activeId ? liveCtx.source.getSession(liveCtx.activeId) : activeSess;
+  return (
+    <SwarmBoardDrawer
+      open={swarmUi.boardOpen}
+      onOpenChange={swarmUi.setBoardOpen}
+      snapshot={snapshot}
+      sessionId={activeId}
+      auth={props.auth}
+      initialFocusMember={swarmUi.boardFocus.member}
+      initialFocusChannel={swarmUi.boardFocus.channel}
+      initialFocusSeq={swarmUi.boardFocus.seq}
+      syncStale={Boolean(liveSess?._swarmSyncStale)}
+      swarmMode={props.swarmMode}
+      onExitSwarmMode={props.onExitSwarmMode}
+      onStopSwarm={props.wsSending ? props.stopTurn : undefined}
+      onQuoteToComposer={props.appendToComposer}
+      myAgents={props.myAgents}
+      models={props.models}
+      onRoundtableHandoff={props.onRoundtableHandoff}
+      onSaveRoundtableTicket={props.onSaveRoundtableTicket}
+    />
+  );
+}
+
 export function AppDynamicOverlaysContent(props: AppWorkspaceOverlaysProps) {
   const { views, demo, activeId, activeSess, sessions, swarmUi } = props;
   const mainlineTitle = activeSess?.title ?? sessions.find((s) => s.id === activeId)?.title;
@@ -688,25 +788,7 @@ export function AppDynamicOverlaysContent(props: AppWorkspaceOverlaysProps) {
         </LazyBoundary>
       )}
       {swarmUi.boardOpen && swarmUi.activeDrawerSwarm && (
-        <SwarmBoardDrawer
-          open={swarmUi.boardOpen}
-          onOpenChange={swarmUi.setBoardOpen}
-          snapshot={swarmUi.activeDrawerSwarm}
-          sessionId={activeId}
-          auth={props.auth}
-          initialFocusMember={swarmUi.boardFocus.member}
-          initialFocusChannel={swarmUi.boardFocus.channel}
-          initialFocusSeq={swarmUi.boardFocus.seq}
-          syncStale={Boolean(activeSess?._swarmSyncStale)}
-          swarmMode={props.swarmMode}
-          onExitSwarmMode={props.onExitSwarmMode}
-          onStopSwarm={props.wsSending ? props.stopTurn : undefined}
-          onQuoteToComposer={props.appendToComposer}
-          myAgents={props.myAgents}
-          models={props.models}
-          onRoundtableHandoff={props.onRoundtableHandoff}
-          onSaveRoundtableTicket={props.onSaveRoundtableTicket}
-        />
+        <LiveSwarmBoardDrawerOverlay {...props} />
       )}
       {!props.isWideViewport && props.containerPreviewUrl && (
         <LazyBoundary fallback={<DialogFallback />}>

@@ -1,5 +1,5 @@
 import { Archive, Brain, RotateCcw, Sparkles } from "lucide-react";
-import { lazy, useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, apiErrorMessage } from "../../lib/api";
 import type {
   ArchivedMemoryEntry,
@@ -8,6 +8,7 @@ import type {
   ContextHealthReport,
 } from "../../lib/types";
 import { LazyBoundary } from "../ChunkErrorBoundary";
+import { createRetryableLazy } from "../ui/retryableLazy";
 import {
   Alert,
   Badge,
@@ -33,7 +34,7 @@ import {
   loadWithColdStartRetry,
 } from "./MemoryShared";
 
-const ContextSlimModal = lazy(() =>
+const ContextSlimModal = createRetryableLazy(() =>
   import("./ContextSlimModal").then((m) => ({ default: m.ContextSlimModal })),
 );
 

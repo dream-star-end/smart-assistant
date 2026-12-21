@@ -46,14 +46,19 @@ export type Session = {
   lastMessagePreview?: string;
   /** 服务端 lastAt（epoch ms）。分页游标 `before=` 用它；缺省则回落 Date.parse(updatedAt)。 */
   lastAt?: number;
+  /** 会话执行环境：null/缺省 = 云端；字符串 = 执行该会话的桌面设备 id（本机）。
+   *  服务端持久化，listSessions 返回；本地缓存只作乐观值，以服务端为准。 */
+  executionDeviceId?: string | null;
 };
 
-/** PATCH /api/sessions/:id 元数据（title / 归属 / 置顶 / 归档）。后端若换成 /meta，只改 api.patchSessionMeta。 */
+/** PATCH /api/sessions/:id 元数据（title / 归属 / 置顶 / 归档 / 执行环境）。后端若换成 /meta，只改 api.patchSessionMeta。 */
 export type PatchSessionMetaInput = {
   title?: string;
   projectId?: string | null;
   pinned?: boolean;
   archived?: boolean;
+  /** 执行环境：null = 切回云端；字符串 = 桌面设备 id（小写 UUID，否则服务端 400）。 */
+  executionDeviceId?: string | null;
 };
 
 /** GET /api/sessions/list 可选分页。不传时后端行为与全量列表一致。 */

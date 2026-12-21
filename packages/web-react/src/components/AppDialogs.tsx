@@ -5,7 +5,7 @@
  * stores so App.tsx no longer flattens 135 discrete overlay/dialog props across every render.
  */
 import type { MediaGenerationJob } from "@openclaude/protocol/mediaGeneration";
-import { useSyncExternalStore } from "react";
+import { memo, useSyncExternalStore } from "react";
 import type { AppDialogsPropsInput } from "../hooks/useAppDialogsProps";
 import { buildAppDialogsProps } from "../hooks/useAppDialogsProps";
 import type { ProjectRoute } from "../hooks/useAppRoute";
@@ -760,7 +760,7 @@ function AppSessionDialogsHost(props: DialogHostProps) {
   );
 }
 
-export function AppDialogs(props: AppDialogsProps) {
+export const AppDialogs = memo(function AppDialogs(props: AppDialogsProps) {
   const ov = useSyncExternalStore(
     props.overlays.store.subscribe,
     props.overlays.store.getSnapshot,
@@ -791,9 +791,9 @@ export function AppDialogs(props: AppDialogsProps) {
       )}
     </>
   );
-}
+});
 
 /** Lazy-chunk entry adapter so `useAppDialogsProps` stays out of the first-screen entry bundle. */
-export function AppDialogsAdapter(input: AppDialogsPropsInput) {
+export const AppDialogsAdapter = memo(function AppDialogsAdapter(input: AppDialogsPropsInput) {
   return <AppDialogs {...buildAppDialogsProps(input)} />;
-}
+});

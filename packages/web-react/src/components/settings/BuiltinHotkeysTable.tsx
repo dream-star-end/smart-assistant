@@ -19,6 +19,11 @@ export function modifierKeyLabel(): string {
   return isMacPlatform() ? '⌘' : 'Ctrl'
 }
 
+const NON_MAC_BROWSER_CONFLICT_HINTS: Readonly<Record<string, string>> = {
+  'mod+shift+o': 'Windows/Linux 浏览器中可能与书签管理器冲突，建议点击右侧自定义',
+  'mod+shift+l': '部分密码管理器插件可能占用此快捷键，建议点击右侧自定义',
+}
+
 function sanitizeHotkeyOverrides(raw?: Record<string, string>): Record<string, string> {
   if (!raw || typeof raw !== 'object') return {}
   const out: Record<string, string> = {}
@@ -225,6 +230,7 @@ export function BuiltinHotkeysTable({
             const isRecording = recordingAction === meta.action
             const isCustomized = Object.prototype.hasOwnProperty.call(overrides, meta.action)
             const hasConflict = isRecording && Boolean(conflictMsg)
+            const browserConflictHint = !isMac && combo ? NON_MAC_BROWSER_CONFLICT_HINTS[combo] : undefined
 
             return (
               <li
@@ -236,6 +242,14 @@ export function BuiltinHotkeysTable({
                   <div className="text-body font-medium text-fg">{meta.label}</div>
                   {meta.description && (
                     <div className="mt-0.5 text-caption text-faint">{meta.description}</div>
+                  )}
+                  {browserConflictHint && (
+                    <div
+                      data-testid={`hotkey-browser-hint-${meta.action}`}
+                      className="mt-0.5 text-caption text-warning-fg"
+                    >
+                      {browserConflictHint}
+                    </div>
                   )}
                 </div>
 

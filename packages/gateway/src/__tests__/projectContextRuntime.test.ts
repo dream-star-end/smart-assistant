@@ -172,6 +172,16 @@ describe('project context read failure', () => {
     assert.equal(getProject(getTaskboardDb(), boardId)?.name, '论文 写作')
   })
 
+  it('a new project without a template also gets its own folder, not the shared workspace', async () => {
+    const boardId = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+    const body = { ...PROJECT_BODY, boardProjectId: boardId, name: '新项目', template: null }
+    const { fetcher } = fetcherFrom([{ status: 200, body }])
+    const got = await resolveTurnProjectContext({ sessionId: 's-blank', env: ENV, fetcher })
+    assert.equal(got?.bound, true)
+    const { getProject, getTaskboardDb } = await import('../taskboard/db/index.js')
+    assert.deepEqual(getProject(getTaskboardDb(), boardId)?.workspaceSpec, { kind: 'isolated' })
+  })
+
   it('flag off never consults the master', async () => {
     const { fetcher, calls } = fetcherFrom([])
     const got = await resolveTurnProjectContext({

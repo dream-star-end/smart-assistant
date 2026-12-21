@@ -479,7 +479,11 @@ export function needsSessionReplacement(args: {
   const workspaceModeChanged =
     opts.workspaceMode !== undefined && session.workspaceMode !== workspaceMode
   const workspaceCwdChanged =
-    opts.workspaceCwd !== undefined && session.workspaceCwd !== opts.workspaceCwd
+    (opts.workspaceCwd !== undefined && session.workspaceCwd !== opts.workspaceCwd) ||
+    // Desktop project folder bound/unbound since this runner started (unbind
+    // has no workspaceCwd to compare, so the folder itself is tracked).
+    (opts.desktopProjectRoot !== undefined &&
+      (session.desktopProjectRoot ?? null) !== opts.desktopProjectRoot)
   const projectIdChanged =
     opts.projectId !== undefined && (session.projectId ?? null) !== (opts.projectId ?? null)
   const needsReplace =

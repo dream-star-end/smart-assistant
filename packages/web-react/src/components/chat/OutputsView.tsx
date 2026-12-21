@@ -8,11 +8,12 @@ export { TurnBar } from "./OutputsCompactBar";
  *   - 文件读取失败时展示优雅的人话提示（「重试读取」+「返回文件列表」），并自动隐藏底部「批注修改」。
  */
 import { FileText, Inbox, MessageSquarePlus } from "lucide-react";
-import { lazy, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useViewportClass } from "../../hooks/useMdViewport";
 import type { ChatMessage } from "../../lib/chat/model";
 import { cn } from "../../lib/utils";
 import { LazyBoundary } from "../ChunkErrorBoundary";
+import { createRetryableLazy } from "../ui/retryableLazy";
 import type { ToolLike } from "../../lib/chat/tool/format";
 import { SegmentedControl, Skeleton, Spinner } from "../ui";
 import type { TargetOutputRequest } from "../../lib/chat/inspectorState";
@@ -41,8 +42,8 @@ import {
 import type { WorkTurn } from "./workTurns";
 import "../ui/workbenchPreview.css";
 
-const FilePreview = lazy(() => import("./OutputPreview").then((m) => ({ default: m.FilePreview })));
-const MediaPreview = lazy(() => import("./OutputPreview").then((m) => ({ default: m.MediaPreview })));
+const FilePreview = createRetryableLazy(() => import("./OutputPreview").then((m) => ({ default: m.FilePreview })));
+const MediaPreview = createRetryableLazy(() => import("./OutputPreview").then((m) => ({ default: m.MediaPreview })));
 
 type HeroView = "preview" | "source" | "changes";
 

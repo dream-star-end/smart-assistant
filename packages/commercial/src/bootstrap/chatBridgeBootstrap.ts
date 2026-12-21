@@ -7,6 +7,7 @@ import { normalizeTurnErrorCode } from "@openclaude/protocol";
 import {
   appendServerAuthoredMessage,
   createProjectAsset,
+  getChatProjectBindBySessionId,
   getEngineContextMessages,
   hasCompletedClientTurn,
 } from "@openclaude/storage";
@@ -677,6 +678,10 @@ export function createCommercialUserChatBridge(deps: {
             MASTER_USER_PREFIX + uid.toString(),
           )
       : undefined,
+    loadSessionChatProjectId: async (uid, sessionId) => {
+      const bind = await getChatProjectBindBySessionId(sessionId);
+      return bind && bind.userId === MASTER_USER_PREFIX + uid.toString() ? bind.chatProjectId : null;
+    },
     codexBinding: deps.codexBinding,
     createCodexRoute: deps.createCommercialCodexRoute,
     renewCodexRoute: async (token) => { await renewCodexRouteContext(token); },
