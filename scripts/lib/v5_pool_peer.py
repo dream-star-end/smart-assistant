@@ -141,6 +141,7 @@ def authorize(req):
 
 def execute(argv, home):
     env = {'PATH': PATH, 'HOME': home, 'TMPDIR': home, 'CI': 'true',
+           'NODE_OPTIONS': '--max-old-space-size=4096',
            'GIT_TERMINAL_PROMPT': '0', 'GIT_NO_LAZY_FETCH': '1',
            'npm_config_offline': 'true', 'npm_config_yes': 'false', 'npm_config_audit': 'false'}
     p = subprocess.Popen(argv, cwd=SOURCE, stdin=NULL, stdout=NULL, stderr=NULL,
