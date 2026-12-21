@@ -1403,7 +1403,7 @@ describe("Sidebar 归档与批量", () => {
     expect(onBatch).toHaveBeenCalledWith(["s-beta"], "archive", undefined);
   });
 
-  it("顶区提供常驻「多选」与按需搜索入口，不依赖行 hover，移动端也能进多选", async () => {
+  it("桌面顶区提供常驻「多选」与按需搜索入口，不依赖行 hover", async () => {
     const onBatch = vi.fn();
     renderSidebar({ sessions: listSessions, onBatch });
     const chrome = document.querySelector("[data-product-entry-scope='sidebar-primary']");
@@ -3050,8 +3050,9 @@ describe("Sidebar 改版重构（OCV5-1047 / OCV5-1051：去中间进度条 / �
     expect(trailingArea.className).not.toContain("flex-1");
 
     const viewBar = screen.getByTestId("sidebar-view-bar");
-    const archiveBtn = within(viewBar).getByRole("button", { name: "已归档和最近删除的项目" });
-    expect(archiveBtn.className).toContain("[@media(hover:none)]:w-8");
+    expect(viewBar.className).not.toContain("flex-wrap");
+    expect(within(viewBar).getByRole("button", { name: /更多会话操作/ })).toBeVisible();
+    expect(within(viewBar).queryByRole("button", { name: "已归档和最近删除的项目" })).toBeNull();
   });
 
   it("OCV5-1083: 侧栏「新建会话」与工作区入口均渲染 Solar 柔彩双色图标", () => {
@@ -3127,6 +3128,56 @@ describe("Sidebar 改版重构（OCV5-1047 / OCV5-1051：去中间进度条 / �
 
 describe("Sidebar 运行位置", () => {
   const projectsOn = { projects: [] as ChatProject[], onCreateProject: () => {} };
+
+  it("手机完整项目栏只常驻两个视图、＋与更多，筛选、归档和多选从更多进入", async () => {
+    const onCreateProject = vi.fn();
+    const onOpenProjectArchive = vi.fn();
+    renderSidebar({
+      mobile: true,
+      projects: [project({ id: "p1", name: "开发" })],
+      sessions: [
+        session({ id: "s-cloud", title: "云端周报" }),
+        session({ id: "s-local", title: "本机脚本", projectId: "p1", executionDeviceId: "dev-1" }),
+      ],
+      onCreateProject,
+      onOpenProjectArchive,
+      onBatch: vi.fn(),
+    });
+    const bar = within(screen.getByTestId("sidebar-view-bar"));
+    fireEvent.click(bar.getByRole("tab", { name: "项目" }));
+    expect(bar.getByRole("tab", { name: "项目", selected: true })).toBeInTheDocument();
+    fireEvent.click(bar.getByRole("tab", { name: "最近" }));
+    const create = bar.getByRole("button", { name: "新建项目" });
+    expect(create.textContent).toBe("");
+    expect(bar.getAllByRole("button")).toHaveLength(2);
+    fireEvent.click(create);
+    expect(onCreateProject).toHaveBeenCalledOnce();
+
+    const openMore = () => fireEvent.pointerDown(bar.getByRole("button", { name: /^更多会话操作/ }), {
+      button: 0, ctrlKey: false, pointerType: "mouse",
+    });
+    openMore();
+    fireEvent.click(await screen.findByTestId("sidebar-env-filter-local"));
+    await waitFor(() => expect(bar.getByTestId("sidebar-view-more")).toHaveAccessibleName(/本机/));
+    expect(screen.queryByRole("button", { name: "云端周报" })).toBeNull();
+    expect(screen.getByRole("button", { name: "本机脚本" })).toBeVisible();
+    openMore();
+    fireEvent.click(await screen.findByTestId("sidebar-env-filter-all"));
+    expect(await screen.findByRole("button", { name: "云端周报" })).toBeVisible();
+    openMore();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "已归档和最近删除的项目" }));
+    expect(onOpenProjectArchive).toHaveBeenCalledOnce();
+    openMore();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "多选" }));
+    expect(await screen.findByTestId("sidebar-batch-bar")).toHaveTextContent("已选 0 条");
+  });
+
+  it("手机没有筛选、多选和归档操作时不展示空菜单", () => {
+    renderSidebar({ ...projectsOn, mobile: true, sessions: listSessions });
+    const bar = within(screen.getByTestId("sidebar-view-bar"));
+    expect(bar.getByRole("button", { name: "新建项目" })).toBeVisible();
+    expect(bar.queryByRole("button", { name: /更多会话操作/ })).toBeNull();
+  });
 
   it("只给本机对话加电脑小图标，有本机对话时出现「全部 / 云端 / 本机」筛选", async () => {
     renderSidebar({

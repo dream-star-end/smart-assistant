@@ -1,13 +1,38 @@
-import { Archive, Check, ChevronDown, ListChecks, Plus } from "lucide-react";
+import { Archive, Check, ChevronDown, ListChecks, MoreHorizontal, Plus } from "lucide-react";
 import { cn } from "../../lib/utils";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, IconButton } from "../ui";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  IconButton,
+} from "../ui";
 import type { SidebarViewMode } from "./flattenItems";
 
 /** 侧栏按运行位置筛选会话；只对用过本机的账号显示。 */
 export type SidebarEnvFilter = "all" | "cloud" | "local";
 const ENV_FILTER_LABEL: Record<SidebarEnvFilter, string> = { all: "全部", cloud: "云端", local: "本机" };
 
-function SidebarEnvFilterMenu({ value, onChange }: { value: SidebarEnvFilter; onChange: (next: SidebarEnvFilter) => void }) {
+type EnvFilterProps = { value: SidebarEnvFilter; onChange: (next: SidebarEnvFilter) => void };
+
+function EnvFilterOptions({ value, onChange }: EnvFilterProps) {
+  return (Object.keys(ENV_FILTER_LABEL) as SidebarEnvFilter[]).map((key) => (
+    <DropdownMenuItem
+      key={key}
+      role="menuitemradio"
+      aria-checked={value === key}
+      data-testid={`sidebar-env-filter-${key}`}
+      onSelect={() => onChange(key)}
+    >
+      <span className="flex-1">{ENV_FILTER_LABEL[key]}</span>
+      {value === key && <Check size={13} aria-hidden className="text-accent" />}
+    </DropdownMenuItem>
+  ));
+}
+
+function SidebarEnvFilterMenu({ value, onChange }: EnvFilterProps) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -25,12 +50,7 @@ function SidebarEnvFilterMenu({ value, onChange }: { value: SidebarEnvFilter; on
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-28">
-        {(Object.keys(ENV_FILTER_LABEL) as SidebarEnvFilter[]).map((key) => (
-          <DropdownMenuItem key={key} data-testid={`sidebar-env-filter-${key}`} onSelect={() => onChange(key)}>
-            <span className="flex-1">{ENV_FILTER_LABEL[key]}</span>
-            {value === key && <Check size={13} aria-hidden className="text-accent" />}
-          </DropdownMenuItem>
-        ))}
+        <EnvFilterOptions value={value} onChange={onChange} />
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -45,6 +65,72 @@ type SidebarViewBarActionProps = {
   envFilter?: SidebarEnvFilter;
   onEnvFilterChange?: (next: SidebarEnvFilter) => void;
 };
+
+function CreateProjectButton({ mobile, onCreate }: { mobile?: boolean; onCreate: () => void }) {
+  return (
+    <IconButton
+      data-testid="sidebar-create-project"
+      aria-label="新建项目"
+      title="新建项目"
+      variant={mobile ? "ghost" : "muted"}
+      size={mobile ? "md" : "xs"}
+      shape={mobile ? "round" : "square"}
+      className={mobile ? "size-11" : "oc-btn-tactile rounded-md"}
+      onClick={onCreate}
+    >
+      <Plus size={mobile ? 18 : 14} strokeWidth={mobile ? 1.75 : 1.65} aria-hidden />
+    </IconButton>
+  );
+}
+
+/** 抽屉宽度通常只有 268px。把次要操作收进同一层菜单，不缩小触控区域。 */
+function MobileViewActions({
+  canBatch, multiSelect, onEnterMultiSelect, onCreateProject, onOpenProjectArchive, envFilter, onEnvFilterChange,
+}: SidebarViewBarActionProps) {
+  const showBatch = canBatch && !multiSelect;
+  const showFilter = Boolean(envFilter && onEnvFilterChange);
+  const activeFilter = envFilter && envFilter !== "all" ? ENV_FILTER_LABEL[envFilter] : null;
+  return (
+    <div className="flex shrink-0 items-center text-muted">
+      {onCreateProject && <CreateProjectButton mobile onCreate={onCreateProject} />}
+      {(showBatch || onOpenProjectArchive || showFilter) && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <IconButton
+              data-testid="sidebar-view-more"
+              aria-label={activeFilter ? `更多会话操作，当前筛选：${activeFilter}` : "更多会话操作"}
+              className={cn("size-11", activeFilter && "w-auto gap-1 rounded-lg px-2 text-accent [@media(hover:none)]:w-auto")}
+            >
+              {activeFilter && <span className="text-meta font-medium">{activeFilter}</span>}
+              <MoreHorizontal size={18} strokeWidth={1.8} aria-hidden />
+            </IconButton>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-56 [&_[role^=menuitem]]:min-h-11">
+            {showBatch && (
+              <DropdownMenuItem data-sidebar-multiselect onSelect={onEnterMultiSelect}>
+                <ListChecks size={16} aria-hidden />
+                多选
+              </DropdownMenuItem>
+            )}
+            {onOpenProjectArchive && (
+              <DropdownMenuItem onSelect={onOpenProjectArchive}>
+                <Archive size={16} aria-hidden />
+                已归档和最近删除的项目
+              </DropdownMenuItem>
+            )}
+            {envFilter && onEnvFilterChange && (
+              <>
+                {(showBatch || onOpenProjectArchive) && <DropdownMenuSeparator />}
+                <DropdownMenuLabel>按运行位置筛选</DropdownMenuLabel>
+                <EnvFilterOptions value={envFilter} onChange={onEnvFilterChange} />
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </div>
+  );
+}
 
 function SidebarViewBarActions({
   canBatch,
@@ -73,20 +159,7 @@ function SidebarViewBarActions({
           <ListChecks size={14} strokeWidth={1.65} />
         </IconButton>
       )}
-      {onCreateProject && (
-        <IconButton
-          data-testid="sidebar-create-project"
-          aria-label="新建项目"
-          title="新建项目"
-          variant="muted"
-          size="xs"
-          shape="square"
-          className="oc-btn-tactile rounded-md"
-          onClick={onCreateProject}
-        >
-          <Plus size={14} strokeWidth={1.65} aria-hidden />
-        </IconButton>
-      )}
+      {onCreateProject && <CreateProjectButton onCreate={onCreateProject} />}
       {onOpenProjectArchive && (
         <IconButton
           aria-label="已归档和最近删除的项目"
@@ -105,19 +178,34 @@ function SidebarViewBarActions({
 }
 
 export function SidebarViewBar(props: SidebarViewBarActionProps & {
+  isMobileNav: boolean;
   effectiveViewMode: SidebarViewMode;
   onSelectViewMode: (next: SidebarViewMode) => void;
 }) {
-  const { effectiveViewMode, onSelectViewMode } = props;
+  const { isMobileNav, effectiveViewMode, onSelectViewMode } = props;
+  const tabClass = (active: boolean) => cn(
+    "inline-flex items-center justify-center whitespace-nowrap rounded-md leading-none outline-none transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring",
+    isMobileNav
+      ? "relative h-11 min-w-11 text-section font-medium text-muted"
+      : "oc-sb-seg-btn h-6 px-2.5 text-caption font-semibold text-faint [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-12 [@media(hover:none)]:px-3",
+    active && (isMobileNav
+      ? "font-semibold text-fg after:absolute after:bottom-1 after:h-0.5 after:w-5 after:rounded-full after:bg-current"
+      : "is-active"),
+  );
   return (
     <div
-      className="flex min-w-0 shrink-0 items-center justify-between gap-1.5 px-2.5 pb-1 pt-2 max-sm:flex-wrap [@media(hover:none)]:gap-1 [@media(hover:none)]:px-2"
+      className={cn(
+        "flex min-w-0 shrink-0 items-center justify-between",
+        isMobileNav
+          ? "flex-nowrap gap-1 py-1 pl-3 pr-2"
+          : "gap-1.5 px-2.5 pb-1 pt-2 [@media(hover:none)]:gap-1 [@media(hover:none)]:px-2",
+      )}
       data-testid="sidebar-view-bar"
     >
       <div
         role="tablist"
         aria-label="会话视图切换"
-        className="oc-sb-seg-ctrl inline-flex shrink-0 items-center gap-0.5 rounded-lg p-[2.5px]"
+        className={cn("inline-flex shrink-0 items-center", isMobileNav ? "gap-2" : "oc-sb-seg-ctrl gap-0.5 rounded-lg p-[2.5px]")}
       >
         <button
           type="button"
@@ -125,10 +213,7 @@ export function SidebarViewBar(props: SidebarViewBarActionProps & {
           data-testid="sidebar-view-recent"
           aria-selected={effectiveViewMode === "recent"}
           onClick={() => onSelectViewMode("recent")}
-          className={cn(
-            "oc-sb-seg-btn inline-flex h-6 items-center justify-center rounded-md px-2.5 text-caption font-semibold leading-none whitespace-nowrap text-faint outline-none transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-12 [@media(hover:none)]:px-3",
-            effectiveViewMode === "recent" && "is-active",
-          )}
+          className={tabClass(effectiveViewMode === "recent")}
         >
           最近
         </button>
@@ -138,15 +223,12 @@ export function SidebarViewBar(props: SidebarViewBarActionProps & {
           data-testid="sidebar-view-projects"
           aria-selected={effectiveViewMode === "projects"}
           onClick={() => onSelectViewMode("projects")}
-          className={cn(
-            "oc-sb-seg-btn inline-flex h-6 items-center justify-center rounded-md px-2.5 text-caption font-semibold leading-none whitespace-nowrap text-faint outline-none transition-colors hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-12 [@media(hover:none)]:px-3",
-            effectiveViewMode === "projects" && "is-active",
-          )}
+          className={tabClass(effectiveViewMode === "projects")}
         >
           项目
         </button>
       </div>
-      <SidebarViewBarActions {...props} />
+      {isMobileNav ? <MobileViewActions {...props} /> : <SidebarViewBarActions {...props} />}
     </div>
   );
 }
