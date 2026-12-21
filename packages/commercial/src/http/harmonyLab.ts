@@ -3,10 +3,7 @@ import { VideoFeed, videoPacket, videoWorker } from './harmonyStream.js'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { lstatSync } from 'node:fs'
-import type { RouteHandler } from './routes/shared.js'
-import { requireAuth } from './auth.js'
-import { requireActiveAccountVerifyDb } from './requireUser.js'
-import { HttpError, readJsonBody, sendJson } from './util.js'
+import { HttpError } from './util.js'
 
 // Installed by the node operator, never resolved from a project, request, or user PATH.
 const worker = '/usr/local/libexec/clarvy-harmony-lab'
@@ -14,7 +11,9 @@ export function provisioned(path = worker) {
   const s = lstatSync(path, { throwIfNoEntry: false })
   return !!s?.isFile() && s.uid === 0 && !(s.mode & 0o022) && !!(s.mode & 0o111)
 }
-function launch(video = false) {
+export function launchHarmonyDemo(video = false, digest?: string, project = false) {
+  if (project || digest !== undefined) throw bad()
+  if (!provisioned() || (video && !provisioned(videoWorker))) throw error(503, 'LAB_UNAVAILABLE')
   return spawn(video ? videoWorker : worker, [], { cwd: '/', env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' }, shell: false })
 }
 
@@ -23,7 +22,7 @@ type Stage = typeof stages[number]
 export type LabScreen = {
   width: number; height: number; videoWidth: number; videoHeight: number; ttl?: number
 }
-const harmonyScreen: LabScreen = { width: 720, height: 1560, videoWidth: 540, videoHeight: 1170 }
+export const harmonyScreen: LabScreen = { width: 720, height: 1560, videoWidth: 540, videoHeight: 1170 }
 type Job = {
   id: string; digest?: string; project: boolean; child: ChildProcessWithoutNullStreams; stage: Stage; expires: number
   seen: number; frameAt: number; seq: number; png?: string; enabled: boolean
@@ -40,7 +39,7 @@ const maxAge = 7_000
 export class HarmonyLab {
   private job?: Job
   constructor(
-    private readonly start: (video: boolean, digest?: string, project?: boolean) => ChildProcessWithoutNullStreams = launch,
+    private readonly start: (video: boolean, digest?: string, project?: boolean) => ChildProcessWithoutNullStreams = launchHarmonyDemo,
     private readonly now = Date.now,
     private readonly screen: LabScreen = harmonyScreen,
   ) {}
@@ -218,26 +217,4 @@ export class HarmonyLab {
     j.child.stdin.write(JSON.stringify({ op, seq, points }) + '\n')
     return { pending: true }
   }
-}
-const lab = new HarmonyLab()
-
-export const handleHarmonyLab: RouteHandler = async (req, res, _ctx, deps) => {
-  const user = await requireAuth(req, deps.jwtSecret)
-  const supervisor = deps.v3Supervisor
-  if (!supervisor?.imageHandoff || user.id !== '3' ||
-      !(await requireActiveAccountVerifyDb(user.id, ['user', 'admin'], supervisor.pool)))
-    throw error(403, 'LAB_FORBIDDEN')
-  res.setHeader('Cache-Control', 'no-store, private')
-  const body = await readJsonBody(req, 1024)
-  if (body && typeof body === 'object' && Object.keys(body).length === 1 &&
-      'op' in body && body.op === 'availability') {
-    sendJson(res, 200, { available: provisioned(), video: provisioned(videoWorker) })
-    return
-  }
-  if (!provisioned()) throw error(503, 'LAB_UNAVAILABLE')
-  if (body && typeof body === 'object' && 'op' in body) {
-    if (body.op === 'video' && !provisioned(videoWorker)) throw error(503, 'LAB_UNAVAILABLE')
-    if (body.op === 'watch') return lab.subscribe(body as Record<string, unknown>, res)
-  }
-  sendJson(res, 200, lab.request(body))
 }

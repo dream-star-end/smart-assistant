@@ -35,13 +35,13 @@ const calls = () => post.mock.calls.map(([, path, init]) => ({ path, ...JSON.par
 const digest = "a".repeat(64);
 const project = "b".repeat(64);
 
-function androidFixture(video = false) {
+function androidFixture(video = false, platform = "android") {
   post.mockImplementation(async (_, path, init) => {
     const { op, projectDigest } = JSON.parse(init.body);
     if (op === "availability") {
       return {
-        available: path.endsWith("/android"),
-        platform: "android",
+        available: path.endsWith("/" + platform),
+        platform,
         app: "org.test.app",
         digest: projectDigest ?? digest,
         video,
@@ -98,13 +98,15 @@ test("默认不拉起模拟器面板也不探测路由；仅在 Agent 新回复�
 test.each(["android", "ios"])(
   "%s Agent 新回复按需拉起并默认授权直接按核准摘要启动，读帧后启控，失焦释放",
   async (platform) => {
+    let enabled = false;
     post.mockImplementation(async (_, path, init) => {
-      const { op } = JSON.parse(init.body);
+      const { op, seq } = JSON.parse(init.body);
       if (op === "availability") {
         return { available: path.endsWith(platform), platform, app: "org.test.app", digest };
       }
+      if (op === "enable" || op === "disable") enabled = op === "enable";
       if (op === "poll") {
-        return { stage: "ready", seq: 1, enabled: false, fresh: true, remaining: 600000, png: "aQ==" };
+        return { stage: "ready", seq: 1, enabled, fresh: true, remaining: 600000, png: seq ? undefined : "aQ==" };
       }
       return {};
     });
@@ -151,8 +153,8 @@ test.each(["android", "ios"])(
   },
 );
 
-test.each(["ios", "android"])(
-  "%s 视频只向所选平台订阅；切换释放且新平台不自动启动，无需勾选即可手动启动",
+test.each(["ios", "android", "harmony"])(
+  "%s 视频只向所选平台订阅；项目需先确认，切换即释放且新平台不自动启动",
   async (platform) => {
     vi.stubGlobal("isSecureContext", true);
     vi.stubGlobal("EncodedVideoChunk", class {});
@@ -162,7 +164,7 @@ test.each(["ios", "android"])(
         static isConfigSupported = async () => ({ supported: true });
       },
     );
-    if (platform === "android") androidFixture(true);
+    if (platform !== "ios") androidFixture(true, platform);
     else {
       post.mockImplementation(async (_, path) => ({
         available: true,
@@ -179,19 +181,24 @@ test.each(["ios", "android"])(
         }),
     );
     const ui = render(view());
-    if (platform === "android") {
-      ui.rerender(view([suggestion()]));
+    if (platform !== "ios") {
+      const row = suggestion();
+      ui.rerender(view([{ ...row, text: platform === "android" ? row.text : row.text.replace("Android", "鸿蒙") }]));
+      await screen.findByText(project);
+      expect(videoFetch).not.toHaveBeenCalled();
+      expect(calls()).toEqual([{ op: "availability", path: "/api/app-lab/" + platform, projectDigest: project }]);
+      fireEvent.click(button("确认安装并启动"));
     } else {
       ui.rerender(view([{ id: "m-ios", role: "assistant", text: "【设备预览：iOS】", ts: Date.now() + 10 }]));
     }
     await waitFor(() => expect(videoFetch).toHaveBeenCalledTimes(1));
     const [, path, init] = videoFetch.mock.calls[0];
     expect(path).toBe("/api/app-lab/" + platform);
-    if (platform === "android") {
+    if (platform !== "ios") {
       expect(calls().at(-1)).toMatchObject({ op: "video", approvedDigest: project, projectDigest: project });
     }
     expect(JSON.parse(init.body)).toEqual({ op: "watch", id: calls().at(-1).id });
-    fireEvent.click(button(platform === "android" ? "iOS" : "安卓"));
+    fireEvent.click(button(platform !== "ios" ? "iOS" : "安卓"));
     expect(init.signal.aborted).toBe(true);
     expect(calls().filter((c) => c.op === "stop").map((c) => c.path)).toEqual(["/api/app-lab/" + platform]);
     expect(screen.queryByRole("checkbox")).toBeNull();
@@ -234,6 +241,9 @@ test("构建只填写指令；挂载已有回复、用户文本、未完成的�
 
   // 首行换行完成后按需拉起并绑定当前项目测试包
   ui.rerender(view([existing, { ...row, text: row.text + "\r\n构建完成。" }], "session", draft, row));
+  await screen.findByText(project);
+  expect(calls().some((c) => c.op === "start")).toBe(false);
+  fireEvent.click(button("确认安装并启动"));
   await screen.findByAltText("Android设备实时画面");
   expect(calls().find((c) => c.op === "availability")).toEqual({
     op: "availability",
@@ -245,10 +255,13 @@ test("构建只填写指令；挂载已有回复、用户文本、未完成的�
   expect(draft).toHaveBeenCalledWith(expect.stringContaining("Android"));
 });
 
-test("项目启动绑定双摘要；运行时不抢占，新包等释放后点击直接预览", async () => {
+test("项目启动绑定双摘要；运行时不抢占，新包等释放后重新确认", async () => {
   androidFixture();
   const ui = render(view());
   ui.rerender(view([suggestion()]));
+  await screen.findByText(project);
+  expect(calls().some((c) => c.op === "start")).toBe(false);
+  fireEvent.click(button("确认安装并启动"));
   await screen.findByAltText("Android设备实时画面");
   expect(calls().find((c) => c.op === "start")).toMatchObject({
     approvedDigest: project,
@@ -260,8 +273,13 @@ test("项目启动绑定双摘要；运行时不抢占，新包等释放后点�
   await screen.findByText(/有新构建/);
   expect(calls().some((c) => c.op === "stop" || c.projectDigest === next)).toBe(false);
   fireEvent.click(button("结束并释放"));
-  expect(calls().at(-1)).toEqual({ op: "stop", path: "/api/app-lab/android", id: expect.any(String) });
-  fireEvent.click(button("查看新的 Android 构建"));
+  await screen.findByText(next);
+  expect(calls().slice(-2)).toEqual([
+    { op: "stop", path: "/api/app-lab/android", id: calls().find((c) => c.op === "start").id },
+    { op: "availability", path: "/api/app-lab/android", projectDigest: next },
+  ]);
+  expect(calls().filter((c) => c.op === "start")).toHaveLength(1);
+  fireEvent.click(button("确认安装并启动"));
   await waitFor(() =>
     expect(calls().filter((c) => c.op === "start").at(-1)).toMatchObject({
       approvedDigest: next,
@@ -316,5 +334,53 @@ test("伴随工具消息的新预览触发可拉起；关闭运行中面板会�
       { id: "a-next", role: "assistant", text: "已调整配色。", ts: base + 3 },
     ]),
   );
+  expect(screen.queryByTestId("composer-app-preview-rail")).toBeNull();
+});
+
+test("同条回复双平台，各自保留构建版本；换会话释放并丢弃审批", async () => {
+  post.mockImplementation(async (_, path, init) => {
+    const { op, projectDigest } = JSON.parse(init.body);
+    const platform = path.split("/").at(-1);
+    if (op === "availability") return { available: true, platform, app: "org.demo." + platform, digest: projectDigest };
+    if (op === "poll") return { stage: "ready", seq: 1, fresh: true, remaining: 600000, png: "aQ==" };
+    return {};
+  });
+  const draft = vi.fn();
+  const ui = render(view());
+  const row = { ...suggestion(), text: "两端已构建。\n【设备预览：鸿蒙#" + digest + "】\n" + suggestion().text };
+  ui.rerender(view([row], "session", draft));
+  await screen.findByText(digest);
+  expect(screen.getByText(/org.demo.harmony/)).toBeVisible();
+  fireEvent.click(button("构建当前项目"));
+  expect(draft).toHaveBeenCalledWith(expect.stringContaining("鸿蒙"));
+  fireEvent.click(button("安卓"));
+  await screen.findByText(project);
+  fireEvent.click(button("鸿蒙"));
+  await screen.findByText(digest);
+  expect(calls().map((c) => c.projectDigest)).toEqual([digest, project, digest]);
+  fireEvent.click(button("确认安装并启动"));
+  await screen.findByAltText("鸿蒙设备实时画面");
+  expect(calls().find((c) => c.op === "start")).toMatchObject({
+    path: "/api/app-lab/harmony", projectDigest: digest, approvedDigest: digest,
+  });
+  expect(button("启用操作")).toBeDisabled();
+  ui.rerender(view([row], "other"));
+  expect(calls().at(-1)).toMatchObject({ op: "stop", path: "/api/app-lab/harmony" });
+  expect(screen.queryByTestId("composer-app-preview-rail")).toBeNull();
+});
+
+test("CLI 成功回执即时打开右栏；随后的相同回复不重开已关闭面板", async () => {
+  androidFixture(false, "harmony");
+  const ui = render(view());
+  const row = {
+    ...suggestion(), role: "tool", text: "Bash", toolName: "Bash", _completed: true, error: false,
+    inputJson: { command: 'python3 -I -B "$K/native_preview.py" --platform harmony --root "$PROJECT"' },
+    output: "CLARVY_PREVIEW_V1 harmony " + project,
+  };
+  ui.rerender(view([row]));
+  await screen.findByText(project);
+  expect(calls()).toEqual([{ path: "/api/app-lab/harmony", op: "availability", projectDigest: project }]);
+  fireEvent.click(button("关闭应用开发预览"));
+  ui.rerender(view([row, { ...suggestion(), id: "answer", text: suggestion().text.replace("Android", "鸿蒙") }]));
   expect(screen.queryByTestId("composer-app-preview-rail")).toBeNull();
 });

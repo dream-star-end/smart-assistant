@@ -7,7 +7,8 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { buildCommercialRoutes, COMMERCIAL_ROUTE_PREFIXES } from '../router.js'
 import { signAccess } from '../../auth/jwt.js'
-import { handleHarmonyLab, HarmonyLab } from '../harmonyLab.js'
+import { handleHarmonyLab } from '../appDeviceLab.js'
+import { HarmonyLab } from '../harmonyLab.js'
 import type { CommercialHttpDeps, RequestContext } from '../handlers.js'
 
 const id = randomBytes(24).toString('hex')

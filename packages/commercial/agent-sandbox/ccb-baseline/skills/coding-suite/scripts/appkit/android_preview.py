@@ -108,6 +108,13 @@ def main():
         require(not args.sha256)
         mode, data = package(args.root.absolute(), args.plain_java)
     wire = mode.encode() + b'\n' + data
+    info = submit(wire, args.sha256 if args.apk else None)
+    print('【设备预览：Android#'+info['digest']+'】')
+    label = '已验签：' if args.apk else '已构建并验签：'
+    print(label+info['app']+'。在右栏确认本次测试包后才会安装。本次预览包有效期最长 6 小时。')
+
+
+def submit(wire, pin=None):
     proc = subprocess.run([HOST, ENTRY], input=wire, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=420)
     require(len(proc.stdout) < 2048 and proc.stdout.startswith(b'{'), '隔离构建入口未就绪或资源繁忙')
     info = json.loads(proc.stdout)
@@ -120,10 +127,8 @@ def main():
     require(re.fullmatch(r'[0-9a-f]{64}', info['digest']) and
             re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+', info['app'])
             and info['source'] == hashlib.sha256(wire).hexdigest()
-            and (not args.apk or info['digest'] == args.sha256))
-    print('【设备预览：Android#'+info['digest']+'】')
-    label = '已验签：' if args.apk else '已构建并验签：'
-    print(label+info['app']+'。在右栏确认本次测试包后才会安装。本次预览包有效期最长 6 小时。')
+            and (pin is None or info['digest'] == pin))
+    return info
 
 
 if __name__ == '__main__':

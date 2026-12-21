@@ -46,6 +46,7 @@ function message(error: unknown) {
 export function DeviceSimulator({ embedded = false, platform = "harmony", requestId, projectDigest, onActive }: Props) {
   const { settings, path, name, width, height } = profile(platform);
   const native = platform !== "harmony";
+  const identified = native || projectDigest !== undefined;
   const [target, setTarget] = useState<Capability>();
   const [retry, setRetry] = useState(0);
   const [log, setLog] = useState<string[]>([]);
@@ -81,12 +82,13 @@ export function DeviceSimulator({ embedded = false, platform = "harmony", reques
     }).then(async data => {
       const canPlay = !!data.video && await supportsVideo(platform);
       if (!current || job.current) return;
-      if (projectDigest !== undefined && (platform !== "android" || data.digest !== projectDigest)) {
+      if (projectDigest !== undefined && (platform === "ios" || data.digest !== projectDigest)) {
         setNotice("当前项目测试包未就绪或已变化，请重新检测或构建。");
         return;
       }
-      const ok = data.available === true && (!native || (data.platform === platform &&
-        !!data.app && !!data.digest && /^[a-f0-9]{64}$/.test(data.digest)));
+      const ok = data.available === true && (!identified || (data.platform === platform &&
+        typeof data.app === "string" && data.app.length <= 200 && /^[a-zA-Z][\w-]*(?:\.[\w-]+)+$/.test(data.app) &&
+        typeof data.digest === "string" && /^[a-f0-9]{64}$/.test(data.digest)));
       setVideo(ok && canPlay); setAvailable(ok); setTarget(data);
       setNotice(ok ? "" : data.setup || "尚未配置" + name + "模拟器节点。");
     }).catch(e => { if (current && !job.current) setNotice(message(e)); });
@@ -193,22 +195,23 @@ export function DeviceSimulator({ embedded = false, platform = "harmony", reques
   }
   async function start() {
     if (!auth || !available || job.current || document.visibilityState === "hidden") return;
-    if (projectDigest !== undefined && (platform !== "android" || target?.digest !== projectDigest)) return;
+    if (projectDigest !== undefined && (platform === "ios" || target?.platform !== platform ||
+        target.digest !== projectDigest)) return;
     const id = Array.from(crypto.getRandomValues(new Uint8Array(24)), n => n.toString(16).padStart(2, "0")).join("");
     const s: Session = { id, epoch: auth.snapshot().epoch, seq: 0, revision: 0, sent: false };
     job.current = s; setNotice(""); setActive(true); onActive?.(true); record("已申请独占设备");
     try {
       if (video) { s.stream = new AbortController(); setStreaming(true); }
-      await send(s, video ? "video" : "start", native ? { approvedDigest: target?.digest, projectDigest } : {});
+      await send(s, video ? "video" : "start", identified ? { approvedDigest: target?.digest, projectDigest } : {});
       if (job.current !== s) { void send(s, "stop").catch(() => undefined); return; }
       if (s.stream) { void stream(s); } else await refresh(s);
     } catch (e) { stop(s, message(e)); }
   }
   useEffect(() => {
-    if (!requestId || handled.current === requestId || !available || !visible || job.current) return;
+    if (projectDigest !== undefined || !requestId || handled.current === requestId || !available || !visible || job.current) return;
     handled.current = requestId;
     void start();
-  }, [requestId, available, visible]);
+  }, [requestId, available, visible, projectDigest]);
   useEffect(() => { if (state?.stage) record(stages[state.stage]); }, [state?.stage]);
 
   async function command(op: "enable" | "disable" | "tap" | "swipe" | "back", points: number[] = [], seq?: number) {
@@ -290,11 +293,15 @@ export function DeviceSimulator({ embedded = false, platform = "harmony", reques
           {state?.stage === "ready" && " · 剩余 " + Math.ceil(state.remaining / 60000) + " 分钟"}</p>
         {embedded && fresh && <p className="text-meta text-muted">{railNotice}</p>}
         {notice && <p role="alert" className="text-meta text-warning-fg">{notice}</p>}
+        {identified && available && <p className="break-all text-caption text-muted">{target?.app} · SHA-256 <code>{target?.digest}</code></p>}
         {!active ? <>
-          {native && available && <p className="break-all text-caption text-muted">{target?.app} · SHA-256 <code>{target?.digest}</code></p>}
+          {projectDigest && available && <p className="text-meta text-muted">
+            {platform === "harmony" ? "模拟器专用未签名 HAP" : "已验签 APK"}，仅安装到本次空白模拟器。请核对包名和摘要，操作权限需另行启用。
+          </p>}
           {!native && <p className="text-meta text-muted">冷启动通常需要 3–6 分钟。实例独占，结束后删除测试数据。</p>}
           {auth && notice && <Button type="button" variant="secondary" onClick={() => setRetry(n => n + 1)}>重新检测</Button>}
-          <Button type="button" disabled={!auth || !available} onClick={() => void start()}>启动模拟器</Button>
+          <Button type="button" disabled={!auth || !available} onClick={() => void start()}>
+            {projectDigest && available ? "确认安装并启动" : "启动模拟器"}</Button>
         </> : <>
           <div className="flex flex-wrap gap-2">
             <Button type="button" disabled={busy || (!state?.enabled && !fresh) || state?.pending}

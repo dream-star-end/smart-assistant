@@ -5,6 +5,7 @@ import { useViewportClass } from "../../hooks/useMdViewport";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import { Button, IconButton, Sheet, Spinner } from "../ui";
 import { createRetryableLazy } from "../ui/retryableLazy";
+import { deviceRequests, type DeviceRequest } from "./appDeviceRequests";
 import type { Platform } from "./harmonyVideo";
 
 const DeviceSimulator = createRetryableLazy(() =>
@@ -12,91 +13,65 @@ const DeviceSimulator = createRetryableLazy(() =>
 );
 
 const platforms = { harmony: "鸿蒙", android: "安卓", ios: "iOS" } as const;
-const buildBrief =
-  "请先识别本会话的 Android 项目，目标不明确时先询问我。使用平台 Android 预览工具隔离构建测试 APK，验签后在右侧提供本次构建的安装预览；不要用内置演示包替代。";
+function buildBrief(platform: "harmony" | "android") {
+  const name = platform === "harmony" ? "鸿蒙" : "Android";
+  return `请识别本会话的 ${name} 项目，目标不明确时先询问我。用平台原生预览工具隔离构建，校验后在右侧提供本次构建的安装预览；不要用演示包或网页替代。`;
+}
 type Props = { onDraft?: (brief: string) => void; paneShown?: boolean };
-type Request = { platform: Platform; id: string; projectDigest?: string };
+type Projects = Partial<Record<Platform, DeviceRequest>>;
 
-// A new assistant row opens the preview rail on demand and can identify a build;
-// it never conveys touch control or supplies a local path.
-function useDeviceRequest(): Request | undefined {
+function useDeviceRequests() {
   const live = useChatLiveContext();
   const sid = live?.activeId;
   useChatLiveVersion(live?.source, !!sid && !live?.demo);
   const rows = sid && live && !live.demo ? live.source.getMessages(sid) : undefined;
   const [initial] = useState(() => ({ since: Date.now(), id: rows?.at(-1)?.id }));
-  if (!sid || !live || live.demo || !rows) return;
-  for (let i = rows.length - 1; i >= 0; i -= 1) {
-    const row = rows[i];
-    if (!row || row.ts < initial.since || row.id === initial.id) break;
-    if (row.role !== "assistant") continue;
-    const match = /^【设备预览：(鸿蒙|Android|iOS)(?:#([a-f0-9]{64}))?】(?:\r?\n|$)/.exec(
-      (row.text ?? "").slice(0, 96),
-    );
-    if (!match || (match[2] && match[1] !== "Android")) return;
-    if (!match[0].endsWith("\n") && live.source.getSession?.(sid)?._streamingAssistant?.id === row.id) return;
-    return {
-      platform: match[1] === "鸿蒙" ? "harmony" : (match[1].toLowerCase() as Platform),
-      id: row.id,
-      projectDigest: match[2],
-    };
-  }
+  if (!sid || !live || !rows) return [];
+  return deviceRequests(rows, initial, live.source.getSession?.(sid)?._streamingAssistant?.id);
 }
 
 function Preview({ onDraft, paneShown = false }: Props) {
   const [open, setOpen] = useState(false);
   const [platform, select] = useState<Platform>("harmony");
-  const [active, setActive] = useState(false);
-  const [request, setRequest] = useState<Request>();
-  // Keep the artifact mounted after the one-shot request is consumed.
-  const [project, setProject] = useState<Request>();
-  const [pending, setPending] = useState<Request>();
-  const hint = useDeviceRequest();
-  const hintId = hint?.id;
-  const hintPlatform = hint?.platform;
-  const hintDigest = hint?.projectDigest;
+  const [projects, setProjects] = useState<Projects>({});
+  const [active, setActive] = useState<DeviceRequest>();
+  const [demoRequest, setDemoRequest] = useState<string>();
+  const hints = useDeviceRequests();
   const seen = useRef(new Set<string>());
   const viewportClass = useViewportClass();
 
-  function show(h: Request) {
-    if (h.projectDigest) {
-      setProject(h);
-      setPending(undefined);
-    }
-    select(h.platform);
-    setRequest(h);
-    setOpen(true);
-  }
-
   useEffect(() => {
-    if (!hintId || !hintPlatform || seen.current.has(hintId)) return;
-    seen.current.add(hintId);
-    const next: Request = { id: hintId, platform: hintPlatform, projectDigest: hintDigest };
-    if (active) {
-      if (hintDigest) setPending(next);
-      return;
+    const next = hints.filter((hint) => {
+      const key = hint.id + ":" + hint.platform + ":" + (hint.projectDigest ?? "");
+      if (seen.current.has(key)) return false;
+      seen.current.add(key);
+      // A CLI receipt and the assistant's final message can describe the same build.
+      return !hint.projectDigest || projects[hint.platform]?.projectDigest !== hint.projectDigest;
+    });
+    const first = next[0];
+    if (!first) return;
+    if (first.projectDigest) {
+      const updates = { ...projects };
+      for (const hint of next) updates[hint.platform] = hint;
+      setProjects(updates);
     }
-    // A generic Android hint must not silently replace a selected project with the demo.
-    if (hintPlatform === "android" && project && !hintDigest) {
-      setOpen(true);
-      return;
-    }
-    if (hintDigest) {
-      setProject(next);
-      setPending(undefined);
-    }
-    select(hintPlatform);
-    setRequest(next);
+    if (active) return;
+    // A generic hint must never substitute a demo for an outstanding project.
+    setDemoRequest(first.projectDigest || projects[first.platform] ? undefined : first.id);
+    select(first.platform);
     setOpen(true);
-  }, [hintId, hintPlatform, hintDigest, active, project]);
+  }, [hints, active, projects]);
 
   if (!open) return null;
 
-  const selected = platform === "android" ? project : undefined;
+  // Freeze both the digest and component identity for the life of the lease.
+  // A rebuild can update either tab, but cannot interrupt the running device.
+  const selected = active ?? projects[platform];
+  const pending = active && projects[platform]?.projectDigest !== active.projectDigest;
   const close = () => {
     setOpen(false);
-    setRequest(undefined);
-    setActive(false);
+    setDemoRequest(undefined);
+    setActive(undefined);
   };
 
   const inline = (viewportClass === "wide" || viewportClass === "expanded") && !paneShown;
@@ -115,12 +90,13 @@ function Preview({ onDraft, paneShown = false }: Props) {
                 variant={platform === id ? "primary" : "secondary"}
                 onClick={() => {
                   if (platform === id) return;
-                  setRequest(undefined);
-                  setActive(false);
+                  setDemoRequest(undefined);
+                  setActive(undefined);
                   select(id);
                 }}
               >
                 {platforms[id]}
+                {projects[id] && <span aria-hidden className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-current" />}
               </Button>
             ))}
           </fieldset>
@@ -136,32 +112,27 @@ function Preview({ onDraft, paneShown = false }: Props) {
         </div>
       </header>
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3.5">
-        {pending &&
-          (active ? (
-            <p className="text-meta text-muted" role="status">
-              Android 有新构建，释放当前实例后可查看。
-            </p>
-          ) : (
-            <Button type="button" variant="secondary" onClick={() => show(pending)}>
-              查看新的 Android 构建
-            </Button>
-          ))}
-        {platform === "android" && (
+        {pending && (
+          <p className="text-meta text-muted" role="status">
+            {platforms[platform]} 有新构建，释放当前实例后可确认安装。
+          </p>
+        )}
+        {platform !== "ios" && (
           <div className="flex flex-wrap items-center gap-2 text-meta">
-            <span>{selected ? "当前项目测试包" : "内置演示包"}</span>
+            <span>{selected?.projectDigest ? "当前项目测试包" : "内置演示包"}</span>
             {!active && onDraft && (
-              <Button type="button" size="sm" variant="secondary" onClick={() => onDraft(buildBrief)}>
+              <Button type="button" size="sm" variant="secondary" onClick={() => onDraft(buildBrief(platform))}>
                 构建当前项目
               </Button>
             )}
-            {!active && selected && (
+            {!active && selected?.projectDigest && (
               <Button
                 type="button"
                 size="sm"
                 variant="secondary"
                 onClick={() => {
-                  setProject(undefined);
-                  setRequest(undefined);
+                  setProjects({ ...projects, [platform]: undefined });
+                  setDemoRequest(undefined);
                 }}
               >
                 返回演示包
@@ -179,14 +150,14 @@ function Preview({ onDraft, paneShown = false }: Props) {
             }
           >
             <DeviceSimulator
-              key={platform + ":" + (selected?.id ?? "")}
+              key={platform + ":" + (selected?.projectDigest ?? "")}
               platform={platform}
               embedded
               projectDigest={selected?.projectDigest}
-              requestId={request?.id}
+              requestId={selected?.projectDigest ? undefined : demoRequest}
               onActive={(value) => {
-                setActive(value);
-                if (value) setRequest(undefined);
+                setActive(value ? selected ?? { platform, id: "" } : undefined);
+                if (value) setDemoRequest(undefined);
               }}
             />
           </LazyBoundary>

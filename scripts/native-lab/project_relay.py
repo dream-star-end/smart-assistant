@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Owner-only broker: relay one verified, digest-addressed APK, then controls."""
+"""Owner-only broker: relay one checked, digest-addressed app, then controls."""
 import fcntl
 import hashlib
 import json
@@ -12,8 +12,12 @@ import subprocess
 import sys
 import time
 
-CACHE = Path('/var/lib/clarvy-android-build/artifacts')
-NODE = '/usr/local/libexec/clarvy-android-node'
+# Select only by an operator-installed entrypoint, never a caller argument.
+HARMONY = Path(__file__) == Path('/usr/local/libexec/clarvy-harmony-project')
+PLATFORM = 'harmony' if HARMONY else 'android'
+PART = 'hap' if HARMONY else 'apk'
+CACHE = Path('/var/lib/clarvy-'+PLATFORM+'-build/artifacts')
+NODE = '/usr/local/libexec/clarvy-'+PLATFORM+'-node'
 MAX = 32 * 1024**2
 APP = re.compile(rb'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+')
 
@@ -37,9 +41,9 @@ def artifact(digest):
         fcntl.flock(lock, fcntl.LOCK_SH)
         directory = CACHE/digest
         require(0 <= time.time()-trusted(directory, True).st_mtime < 21600)
-        require(0 < trusted(directory/'apk').st_size <= MAX and trusted(directory/'app').st_size <= 180)
+        require(0 < trusted(directory/PART).st_size <= MAX and trusted(directory/'app').st_size <= 180)
         app = (directory/'app').read_bytes()
-        data = (directory/'apk').read_bytes()
+        data = (directory/PART).read_bytes()
         require(APP.fullmatch(app) and hashlib.sha256(data).hexdigest() == digest)
         return app, data
 
@@ -66,6 +70,8 @@ def forward(header, apk, source, output):
 
 def main(mode, *pins):
     require(os.geteuid() == 0 and trusted(Path(NODE)).st_mode & 0o100)
+    if HARMONY:
+        require(mode in ('probe', 'project-video', 'project-start') and len(pins) == 1)
     if mode == 'probe' and not pins:
         os.execv(NODE, [NODE, 'probe'])
     require(len(pins) == 1 and re.fullmatch('[a-f0-9]{64}', pins[0]))
@@ -78,8 +84,8 @@ def main(mode, *pins):
         # A receipt alone is not evidence that the slot is safe or available.
         reply = subprocess.check_output([NODE, 'probe'], timeout=4.65, stdin=subprocess.DEVNULL)
         node = json.loads(reply)
-        require(node['protocol'] == 1 and node['platform'] == 'android' and type(node['video']) is bool)
-        print(json.dumps(dict(protocol=1, platform='android', app=app.decode('ascii'),
+        require(node['protocol'] == 1 and node['platform'] == PLATFORM and type(node['video']) is bool)
+        print(json.dumps(dict(protocol=1, platform=PLATFORM, app=app.decode('ascii'),
                               digest=digest, video=node['video'])))
         return
     # No re-parsing of command lines or mixing bytes with control records.

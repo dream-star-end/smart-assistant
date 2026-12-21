@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable, Writable } from 'node:stream'
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import { signAccess } from '../../auth/jwt.js'
 import { handleAndroidLab, handleIosLab, nativeRoute } from '../appDeviceLab.js'
 import { buildCommercialRoutes, COMMERCIAL_ROUTE_PREFIXES } from '../router.js'
@@ -109,13 +109,20 @@ for (const platform of ['android', 'ios'] as const) {
   })
 }
 
-test('project receipts bind Android discovery and approval; no demo substitution or arbitrary input', async t => {
+for (const platform of ['android', 'harmony'] as const) {
+  test(platform + ' project discovery and approval reject demo substitution or arbitrary input',
+    t => checkProject(t, platform))
+}
+
+async function checkProject(t: TestContext, platform: 'android' | 'harmony') {
   const another = 'f'.repeat(64)
   let calls = 0
-  const h = nativeRoute('android', async (_, receipt) => {
+  const h = nativeRoute(platform, async (os, receipt) => {
+    assert.equal(os, platform)
     calls++
     return receipt === digest ? target : { ...target, digest: another }
-  }, (_, video, pin, project) => {
+  }, (os, video, pin, project) => {
+    assert.equal(os, platform)
     assert.equal(project, true)
     assert.equal(video, false)
     assert.equal(pin, digest)
@@ -129,15 +136,77 @@ test('project receipts bind Android discovery and approval; no demo substitution
   for (const projectDigest of [null, false, {}, '', 'a'.repeat(63), '../a', digest.toUpperCase()])
     await assert.rejects(invoke(h, { ...req, projectDigest }), { code: 'INVALID_DEVICE_REQUEST' })
   await assert.rejects(invoke(h, { ...start, approvedDigest: another }), { code: 'INVALID_DEVICE_REQUEST' })
+  await assert.rejects(invoke(h, { ...start, approvedDigest: undefined }), { code: 'INVALID_DEVICE_REQUEST' })
+  await assert.rejects(invoke(h, { ...start, op: 'watch' }), { code: 'INVALID_DEVICE_REQUEST' })
   await assert.rejects(invoke(h, { ...req, path: '/test' }), { code: 'INVALID_DEVICE_REQUEST' })
   await assert.rejects(invoke(nativeRoute('ios', async () => target), req), { code: 'INVALID_DEVICE_REQUEST' })
   assert.equal(calls, 0)
-  assert.equal((await invoke(h, req)).digest, digest)
-  const mismatch = nativeRoute('android', async () => ({ ...target, digest: another }))
+  const info = await invoke(h, req)
+  assert.equal(info.platform, platform)
+  assert.equal(info.digest, digest)
+  assert.equal(info.app, target.app)
+  const mismatch = nativeRoute(platform, async () => ({ ...target, digest: another }))
   await assert.rejects(invoke(mismatch, req), { code: 'LAB_ARTIFACT_CHANGED' })
   await assert.rejects(invoke(mismatch, start), { code: 'LAB_ARTIFACT_CHANGED' })
   assert.equal((await invoke(h, start)).stage, 'allocating')
+  assert.equal(calls, 2)
   await assert.rejects(invoke(h, { ...start, approvedDigest: another, projectDigest: another }), { code: 'LAB_BUSY' })
-  await assert.rejects(invoke(h, { op: 'start', id, approvedDigest: another }), { code: 'LAB_BUSY' })
+  if (platform === 'harmony') {
+    await assert.rejects(invoke(h, { op: 'start', id, approvedDigest: digest }), { code: 'INVALID_DEVICE_REQUEST' })
+    await assert.rejects(invoke(h, { op: 'start', id }), { code: 'LAB_BUSY' })
+  } else {
+    await assert.rejects(invoke(h, { op: 'start', id, approvedDigest: another }), { code: 'LAB_BUSY' })
+  }
   await invoke(h, { id, op: 'stop' })
+}
+
+test('Harmony rechecks the HAP on video launch; a missed probe never selects the legacy demo', async t => {
+  let available: typeof target | undefined = target
+  let starts = 0
+  const h = nativeRoute('harmony', async (_, receipt) => {
+    assert.equal(receipt, digest)
+    return available
+  }, (os, video, pin, project) => {
+    starts++
+    assert.equal(os, 'harmony')
+    assert.equal(video, true)
+    assert.equal(project, true)
+    assert.equal(pin, digest)
+    const peer = spawn(process.execPath, ['-e', 'process.stdin.on("data",()=>process.exit(0))'])
+    t.after(() => { peer.kill() })
+    return peer
+  })
+  const probe = { op: 'availability', projectDigest: digest }
+  const start = { op: 'video', id, approvedDigest: digest, projectDigest: digest }
+  assert.equal((await invoke(h, probe)).video, true)
+  available = undefined
+  await assert.rejects(invoke(h, start), { code: 'LAB_UNAVAILABLE' })
+  assert.equal((await invoke(h, probe)).available, false)
+  available = { ...target, video: false }
+  await assert.rejects(invoke(h, start), { code: 'LAB_UNAVAILABLE' })
+  available = { ...target, digest: 'f'.repeat(64) }
+  await assert.rejects(invoke(h, start), { code: 'LAB_ARTIFACT_CHANGED' })
+  assert.equal(starts, 0)
+  available = target
+  assert.equal((await invoke(h, start)).stage, 'allocating')
+  assert.equal(starts, 1)
+  available = undefined
+  await invoke(h, { op: 'watch', id })
+  await invoke(h, { op: 'stop', id })
+})
+
+test('Harmony demo retains the fixed worker ABI, and pins the same single instance as projects', async t => {
+  const h = nativeRoute('harmony', async () => target, (_, video, pin, project) => {
+    assert.equal(video, false)
+    assert.equal(project, false)
+    assert.equal(pin, undefined)
+    const peer = spawn(process.execPath, ['-e', 'process.stdin.on("data",()=>process.exit(0))'])
+    t.after(() => { peer.kill() })
+    return peer
+  })
+  const info = await invoke(h, { op: 'availability' })
+  assert.deepEqual(Object.keys(info).sort(), ['available', 'video'])
+  assert.equal((await invoke(h, { op: 'start', id })).stage, 'allocating')
+  await assert.rejects(invoke(h, { op: 'start', id, approvedDigest: digest, projectDigest: digest }), { code: 'LAB_BUSY' })
+  await invoke(h, { op: 'stop', id })
 })

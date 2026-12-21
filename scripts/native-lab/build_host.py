@@ -22,18 +22,22 @@ def require(ok):
         raise ValueError('not ready')
 
 
-def sandbox(mode, data):
-    require(mode in ('java', 'gradle', 'verify', 'sign') and 0 < len(data) <= MAX)
+def sandbox(mode, data, *, base=None):
+    if base is None:
+        base = BASE
+    harmony = base == Path('/var/lib/clarvy-harmony-build')
+    modes = ('harmony', 'hap-check') if harmony else ('java', 'gradle', 'verify', 'sign')
+    require((harmony or base == BASE) and mode in modes and 0 < len(data) <= MAX)
     # Separate process namespace, no host sockets, no workspace or user home.
     props = [
         'Type=exec', 'DynamicUser=yes', 'NoNewPrivileges=yes', 'CapabilityBoundingSet=',
-        'RootDirectory='+str(BASE/'root'), 'WorkingDirectory=/work', 'MountAPIVFS=yes',
+        'RootDirectory='+str(base/'root'), 'WorkingDirectory=/work', 'MountAPIVFS=yes',
         'ProtectSystem=strict', 'ProtectHome=yes', 'PrivateNetwork=yes', 'PrivateDevices=yes',
         'ProtectKernelTunables=yes', 'ProtectControlGroups=yes', 'ProtectKernelModules=yes',
         'ProtectKernelLogs=yes', 'ProtectClock=yes', 'ProtectProc=invisible', 'PrivateIPC=yes',
         'RestrictNamespaces=yes', 'RestrictSUIDSGID=yes', 'LockPersonality=yes',
         'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK', 'IPAddressDeny=any',
-        'IPAddressAllow=localhost', 'InaccessiblePaths=-/run/dbus -/dev/log -/dev/mqueue -/tmp -/var/tmp',
+        'IPAddressAllow=localhost', 'InaccessiblePaths=-/run/dbus -/dev/log -/dev/mqueue -/var/tmp'+('' if mode=='harmony' else ' -/tmp'),
         'TemporaryFileSystem=/work:rw,nosuid,nodev,size=1200M,mode=1777',
         'MemoryMax=2400M','MemoryHigh=1900M','MemorySwapMax=0','TasksMax=180','LimitCORE=0',
         'LimitFSIZE=100M','RuntimeMaxSec=176','TimeoutStopSec=5','CPUQuota=175%','CPUWeight=5',
@@ -44,11 +48,17 @@ def sandbox(mode, data):
            'JAVA_TOOL_OPTIONS=-Djava.io.tmpdir=/work/tmp -Duser.home=/work/home -XX:ActiveProcessorCount=2']
     cmd = ['/usr/bin/systemd-run','--quiet','--wait','--pipe','--collect',
            '--unit=clarvy-android-build-'+mode]
+    if harmony:
+        cmd[-1] = '--unit=clarvy-harmony-build-'+mode
+        env = ['LANG=C.UTF-8', 'PATH=/usr/bin:/bin']
+        if mode == 'harmony':
+            props.extend(['MountImages='+str(base/'sdk.sqfs')+':/clt:ro',
+                          'TemporaryFileSystem=/tmp:rw,nosuid,nodev,size=256M,mode=1777'])
     for prop in props:
         cmd.extend(['-p',prop])
     cmd.extend('--setenv='+item for item in env)
     cmd.extend(['/usr/bin/python3','-I','-B','/runner.py',mode])
-    with tempfile.TemporaryFile(dir=BASE) as out:
+    with tempfile.TemporaryFile(dir=base) as out:
         result = sp.run(cmd,input=data,stdout=out,stderr=sp.DEVNULL,cwd='/',
                         env={'LANG':'C.UTF-8','PATH':'/usr/bin:/bin'},timeout=193)
         require(result.returncode == 0 and 0 < os.fstat(out.fileno()).st_size <= MAX+182)
@@ -56,7 +66,8 @@ def sandbox(mode, data):
         return out.read(MAX+182)
 
 
-def publish(cache, source, result):
+def publish(cache, source, result, part='apk'):
+    require(part in ('apk','hap'))
     app, sep, apk = result.partition(b'\n')
     require(sep and APP.fullmatch(app) and len(app) <= 180 and apk.startswith(b'PK\x03\x04') and len(apk) <= MAX)
     digest = hashlib.sha256(apk).hexdigest()
@@ -65,7 +76,7 @@ def publish(cache, source, result):
     require(cache.resolve() == cache and cache.stat().st_uid == os.getuid() and not cache.stat().st_mode & 0o077)
     with tempfile.TemporaryDirectory(dir=cache) as job:
         path = Path(job)
-        (path/'apk').write_bytes(apk)
+        (path/part).write_bytes(apk)
         (path/'app').write_bytes(app)
         with (cache/'.lock').open('a') as lock:
             fcntl.flock(lock,fcntl.LOCK_EX)
@@ -76,15 +87,15 @@ def publish(cache, source, result):
                     present.append(old)
             dest = cache/digest
             if dest.exists():
-                require((dest/'app').read_bytes()==app and (dest/'apk').read_bytes()==apk)
+                require((dest/'app').read_bytes()==app and (dest/part).read_bytes()==apk)
                 os.utime(dest,None)
             else:
                 path.rename(dest)
             for i,old in enumerate(sorted((d for d in present if d!=dest),
                                           key=lambda d:d.stat().st_mtime,reverse=True)):
                 if i>=5 or old.stat().st_mtime < now-21600:
-                    for part in ['app','apk']:
-                        (old/part).unlink()
+                    for item in ['app',part]:
+                        (old/item).unlink()
                     old.rmdir()
     return dict(ok=True,source=source,app=app.decode('ascii'),digest=digest)
 

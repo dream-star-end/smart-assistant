@@ -76,6 +76,41 @@ test('app mode reaches the runner without rewriting the admitted message or auth
   assert.equal(JSON.stringify(f), before)
 })
 
+test('only writable personal app leaders request current builds, including swarm and reduced retries', async t => {
+  for (const [key, value] of Object.entries({ OC_USER_ID: '3', OC_SELFHOST_ENGINE_LOCAL_TURNS: '1' })) {
+    const before = process.env[key]
+    t.after(() => {
+      if (before === undefined) Reflect.deleteProperty(process.env, key)
+      else process.env[key] = before
+    })
+    process.env[key] = value
+  }
+  const opts = { ...admission(frame()), readOnly: false }
+  for (const [providerTag, userId] of [['antigravity', 'c:3'], ['codex', '3'], ['ccb', 'default']]) {
+    const result = await prepare({
+      ...opts, historicalMessages: [{ role: 'user', text: '旧版' }, { role: 'assistant', text: '已收到' }],
+    }, `蜂群模式\n${request}`, request, { providerTag, userId, _collabModeTurn: 'swarm' })
+    for (const text of [result.runnerPayload, ...result.contextOverflowRetryInputs]) {
+      assert.equal(String(text).split('蜂群队长').length, 2)
+      assert.match(String(text), /每次修改.*本次工程.*右栏/)
+      assert.match(String(text), /核对包名及摘要后确认安装，操作另行启用/)
+      assert.doesNotMatch(String(text), /打开预览|可给明确标注的原型|【设备预览：鸿蒙】/)
+    }
+  }
+  for (const override of [
+    { userId: 'c:33' }, { userId: undefined }, { _turnReadOnly: true }, { _advisorTurn: {} },
+    { parentSessionKey: 'parent' }, { executionTarget: { kind: 'remote' } },
+  ]) {
+    const result = await prepare(opts, request, request, { userId: '3', ...override })
+    assert.doesNotMatch(String(result.runnerPayload), /蜂群队长|native_preview\.py/)
+  }
+  const readonly = await prepare(admission(frame()), request, request, { userId: '3' })
+  assert.doesNotMatch(String(readonly.runnerPayload), /蜂群队长|native_preview\.py/)
+  process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = '0'
+  const commercial = await prepare(opts, request, request, { userId: '3' })
+  assert.doesNotMatch(String(commercial.runnerPayload), /蜂群队长|native_preview\.py/)
+})
+
 test('only an explicit first line of an interactive client turn activates the workflow', async () => {
   for (const raw of ['做个 App', '引用\n' + request, '[应用开发模式] 是什么意思', ' [应用开发模式]\n\n正文']) {
     assert.equal(admission(frame(raw)).buildMode, undefined)

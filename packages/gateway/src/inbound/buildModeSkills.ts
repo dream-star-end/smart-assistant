@@ -80,30 +80,45 @@ async function website(local: boolean) {
   ].filter(Boolean).join('\n')
 }
 
-async function app(local: boolean) {
+// Keep the project path out of the excerpt budget. Guide edits or a lengthy
+// inspect line must not hide this command or substitute a fixed demo receipt.
+const projectCommands = [
+  '托管项目预览：先用 python3 -I -B "$K/native_preview.py" --capabilities 查看对应平台的 builder、relay 配置，不代表已分配设备。',
+  '两项就绪后，对本次选定的干净源码（不含密钥、签名材料）执行 python3 -I -B "$K/native_preview.py" --platform android --root "$PROJECT"；鸿蒙改为 --platform harmony。双端分别执行。不在会话跑项目脚本。',
+  '新建时优先兼容离线构建：Android 用无 Gradle 依赖的原生 Java（AndroidManifest.xml、src/、res/，API 29 x86）；鸿蒙用完整 ArkTS/ArkUI 手机工程（显式 targetSdkVersion="6.0.0(20)"、compatibleSdkVersion="5.0.0(12)"、entry/EntryAbility、ohos.want.action.home、无外部依赖，未签名 HAP 仅供隔离模拟器）。已有工程不换栈。',
+  '只对成功端把本次工具首行原样放在最终回复开头，每端独占一行，不加格式：【设备预览：Android#<摘要>】或【设备预览：鸿蒙#<摘要>】。摘要须是工具返回的 64 位小写十六进制包摘要；禁止手写、复用或省略摘要。',
+].join('\n')
+
+async function app(local: boolean, projectPreview: boolean) {
   const dir = await suiteRoot()
   const kit = dir && join(dir, 'scripts/appkit')
-  const [guide, main, checks] = await Promise.all([
+  const [guide, main, checks, native] = await Promise.all([
     dir ? text(join(dir, 'references/app-development.md')) : '',
     local && kit && managedFile(join(kit, '__main__.py')).catch(() => false),
     local && kit && managedFile(join(kit, 'checkloop/__main__.py')).catch(() => false),
+    projectPreview && kit && managedFile(join(kit, 'native_preview.py')).catch(() => false),
   ])
+  const excerpt = projectPreview ? /^- (?!.*【设备预览：)(?:用 python3 .* inspect |--isolated )/
+    : /^- (?:用 python3 .* inspect |新建 iOS|鸿蒙：|python3 .* build |--isolated )/
+  const build = projectPreview ? '' : '按需在隔离节点调用 inspect → prepare（仅需要时）→ build；--isolated 不会提供隔离。'
+  const devices = projectPreview ? '' : '原生预览按手册 §05，仅授权设备。'
   return [
-    skill('coding-suite / references/app-development.md', skillLines(guide,
-      /^- (?:用 python3 .* inspect |新建 iOS|鸿蒙：|python3 .* build |--isolated )/, 1320)),
-    main ? '固定本轮工具 K="' + kit + '"，目标与路径据实设置，每个输出为工程外新路径。按需在隔离节点调用 inspect → prepare（仅需要时）→ build；--isolated 不会提供隔离。' : local ? '未探测到受信 AppKit，禁止用同名项目文件替代。' : '',
-    main && checks ? '自动测试修复：先读 "$K/checkloop/README.md"，用 python3 -B "$K/checkloop" start 建基线，超时或环境异常先查基础设施，不改业务；只有稳定复现且获准修改时才用 retry 验证最小补丁。原生预览按手册 §05，仅授权设备。' : '',
+    skill('coding-suite / references/app-development.md', skillLines(guide, excerpt, 1320)),
+    main ? `固定本轮工具 K="${kit}"，目标与路径据实设置，每个输出为工程外新路径。${build}`
+      : local ? '未探测到受信 AppKit，禁止用同名项目文件替代。' : '',
+    projectPreview && (main && native ? projectCommands : '当前受信快照缺少托管项目预览入口；报告阻塞，禁止使用同名项目文件或其他版本。'),
+    main && checks ? `自动测试修复：先读 "$K/checkloop/README.md"，用 python3 -B "$K/checkloop" start 建基线，超时或环境异常先查基础设施，不改业务；只有稳定复现且获准修改时才用 retry 验证最小补丁。${devices}` : '',
   ].filter(Boolean).join('\n')
 }
 
-export async function loadBuildModeSkills(mode: BuildMode, local: boolean): Promise<string> {
+export async function loadBuildModeSkills(mode: BuildMode, local: boolean, projectPreview = false): Promise<string> {
   const fallback = mode === 'app' ? 'coding-suite / references/app-development.md' : 'site-design-craft、site-publishing'
   let timer: ReturnType<typeof setTimeout> | undefined
-  const missing = skill(fallback + '、testing', '')
+  const missing = [skill(`${fallback}、testing`, ''), projectPreview && '受信快照未就绪，不得从项目加载预览入口。'].filter(Boolean).join('\n')
   try {
     return await Promise.race([
       Promise.all([
-        mode === 'app' ? app(local) : website(local),
+        mode === 'app' ? app(local, local && projectPreview) : website(local),
         text(join(baseline, 'testing/SKILL.md')),
         local ? cli('oc-browser') : '',
       ]).then(([pack, tests, browser]) => [
