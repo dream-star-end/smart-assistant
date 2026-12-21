@@ -1,10 +1,11 @@
 import * as assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import Database from 'better-sqlite3'
-import type { MarkdownHybridEmbedder } from '../markdownHybridIndex.js'
+import type { MarkdownHybridEmbedder, MarkdownSearchHit } from '../markdownHybridIndex.js'
 
 const home = mkdtempSync(join(tmpdir(), 'oc-qmd-lite-'))
 process.env.OPENCLAUDE_HOME = home
@@ -13,10 +14,14 @@ const {
   CORE_MEMORY_MODEL_DIR_ENV,
   DEFAULT_QMD_EMBEDDING_DIMENSIONS,
   MarkdownHybridIndex,
+  QMD_EMBED_LOCAL_PATH,
   QMD_MODEL_DIR_ENV,
+  QMD_WARM_EMBED_ENV,
   chunkMarkdownDocument,
+  createGatewayWarmOnnxEmbedder,
   loadLocalOnnxEmbedder,
   resolveLocalQmdModelDir,
+  selectHybridSemanticFiles,
 } = await import('../markdownHybridIndex.js')
 const { handleCoreSearch, handleProjectSearch } = await import('../memoryTools.js')
 const { ensureProjectMemoryLedger, ProjectMemoryLedger } = await import('@openclaude/storage')
@@ -454,3 +459,214 @@ test('handleProjectSearch preserves SHA-256 ledger security and ranks via Markdo
   })
   assert.match(noMatch.content[0].text, /^No safe project memories match/)
 })
+
+function makeSemanticHit(path: string, vecScore: number): MarkdownSearchHit {
+  return {
+    chunkId: `${path}#0`,
+    path,
+    label: path,
+    size: 100,
+    headingPath: 'h1',
+    startOffset: 0,
+    endOffset: 100,
+    excerpt: 'sample',
+    score: vecScore,
+    bm25Rank: null,
+    bm25Score: null,
+    vecRank: 1,
+    vecScore,
+  }
+}
+
+test('selectHybridSemanticFiles admits clustered cross-lingual E5 hits while rejecting unrelated noise', () => {
+  const e5ModelId = 'local-onnx:multilingual-e5-small-q8:/opt/openclaude/models/qmd-e5'
+
+  // Clustered English->Chinese true positives (0.8215 / 0.8188): both admitted, 0.799 excluded.
+  const clustered = selectHybridSemanticFiles(
+    'avoid excessive defensive code overengineering',
+    [
+      makeSemanticHit('/mem/no-overdefense.md', 0.8215),
+      makeSemanticHit('/mem/durability-lessons.md', 0.8188),
+      makeSemanticHit('/mem/unrelated.md', 0.799),
+    ],
+    e5ModelId,
+  )
+  assert.deepEqual(
+    clustered.map((h) => h.path),
+    ['/mem/no-overdefense.md', '/mem/durability-lessons.md'],
+  )
+
+  // Clear isolated high-confidence English->Chinese hit: admits only top1 because top2 < top1 - 0.02.
+  const isolated = selectHybridSemanticFiles(
+    'never show red error card on normal redeploy',
+    [
+      makeSemanticHit('/mem/red-card.md', 0.8452),
+      makeSemanticHit('/mem/second.md', 0.8174),
+    ],
+    e5ModelId,
+  )
+  assert.deepEqual(
+    isolated.map((h) => h.path),
+    ['/mem/red-card.md'],
+  )
+
+  // Medium-confidence outlier (0.808 vs 0.785, margin 0.023 >= 0.015): admits top1.
+  const mediumOutlier = selectHybridSemanticFiles(
+    'cross lingual outlier query',
+    [
+      makeSemanticHit('/mem/target.md', 0.808),
+      makeSemanticHit('/mem/bg.md', 0.785),
+    ],
+    e5ModelId,
+  )
+  assert.deepEqual(
+    mediumOutlier.map((h) => h.path),
+    ['/mem/target.md'],
+  )
+
+  // Medium-confidence flat noise (margin < 0.015) and unrelated English noise (<= 0.792): rejected.
+  assert.deepEqual(
+    selectHybridSemanticFiles(
+      'flat medium noise',
+      [makeSemanticHit('/mem/a.md', 0.805), makeSemanticHit('/mem/b.md', 0.798)],
+      e5ModelId,
+    ),
+    [],
+  )
+  assert.deepEqual(
+    selectHybridSemanticFiles(
+      'quantum chromodynamics lattice gauge theory quarks',
+      [makeSemanticHit('/mem/a.md', 0.7916), makeSemanticHit('/mem/b.md', 0.7832)],
+      e5ModelId,
+    ),
+    [],
+  )
+
+  // CJK thresholds remain unchanged.
+  assert.deepEqual(
+    selectHybridSemanticFiles(
+      '蓝绿发布回退',
+      [makeSemanticHit('/mem/a.md', 0.896), makeSemanticHit('/mem/b.md', 0.892)],
+      e5ModelId,
+    ).map((h) => h.path),
+    ['/mem/a.md', '/mem/b.md'],
+  )
+  assert.deepEqual(
+    selectHybridSemanticFiles(
+      '不相关中文噪音',
+      [makeSemanticHit('/mem/a.md', 0.87), makeSemanticHit('/mem/b.md', 0.865)],
+      e5ModelId,
+    ),
+    [],
+  )
+})
+
+test('createGatewayWarmOnnxEmbedder uses loopback gateway endpoint and falls back on 503', async () => {
+  const modelDir = join(home, 'warm-client-model')
+  mkdirSync(join(modelDir, 'onnx'), { recursive: true })
+  writeFileSync(join(modelDir, 'config.json'), '{}')
+  writeFileSync(join(modelDir, 'tokenizer.json'), '{}')
+  writeFileSync(join(modelDir, 'onnx', 'model_quantized.onnx'), 'stub')
+
+  let serverStatus = 200
+  const receivedRequests: Array<{
+    url: string | undefined
+    auth: string | undefined
+    body: { modelDir?: string; kind?: string; texts?: string[] }
+  }> = []
+
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', (chunk) => chunks.push(chunk as Buffer))
+    req.on('end', () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        modelDir?: string
+        kind?: string
+        texts?: string[]
+      }
+      receivedRequests.push({ url: req.url, auth: req.headers.authorization, body })
+      if (serverStatus !== 200) {
+        res.writeHead(serverStatus, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: { code: 'UNAVAILABLE' } }))
+        return
+      }
+      const vectors = (body.texts ?? []).map((_, idx) => {
+        const vec = new Array<number>(DEFAULT_QMD_EMBEDDING_DIMENSIONS).fill(0)
+        vec[idx % DEFAULT_QMD_EMBEDDING_DIMENSIONS] = 1
+        return vec
+      })
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          modelId: `local-onnx:multilingual-e5-small-q8:${modelDir}`,
+          dimensions: DEFAULT_QMD_EMBEDDING_DIMENSIONS,
+          vectors,
+        }),
+      )
+    })
+  })
+
+  await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', () => resolveListen()))
+  const addr = server.address()
+  assert.ok(addr && typeof addr === 'object')
+  const env = {
+    OPENCLAUDE_GATEWAY_PORT: String(addr.port),
+    OPENCLAUDE_GATEWAY_TOKEN: 'test-gw-token',
+    [QMD_MODEL_DIR_ENV]: modelDir,
+  } as NodeJS.ProcessEnv
+
+  try {
+    let fallbackLoads = 0
+    const fallbackMock = createTopicEmbedder384(() => [[7, 1]])
+    const warm = createGatewayWarmOnnxEmbedder(modelDir, env, async () => {
+      fallbackLoads++
+      return fallbackMock.embedder
+    })
+
+    // 1. Happy path: gateway responds 200 -> fallback is never loaded.
+    const vecs = await warm.embed(['hello warm'], 'query')
+    assert.equal(vecs.length, 1)
+    assert.equal(vecs[0]![0], 1)
+    assert.equal(fallbackLoads, 0)
+    assert.equal(receivedRequests.length, 1)
+    assert.equal(receivedRequests[0]?.url, QMD_EMBED_LOCAL_PATH)
+    assert.equal(receivedRequests[0]?.auth, 'Bearer test-gw-token')
+    assert.deepEqual(receivedRequests[0]?.body, {
+      modelDir,
+      kind: 'query',
+      texts: ['hello warm'],
+    })
+
+    // 2. loadLocalOnnxEmbedder selects warm gateway wrapper when token is set and not opted out.
+    const loaded = await loadLocalOnnxEmbedder({ modelDir }, env)
+    assert.ok(loaded)
+    assert.equal(loaded.modelId, `local-onnx:multilingual-e5-small-q8:${modelDir}`)
+    const viaLoaded = await loaded.embed(['via loader'], 'document')
+    assert.equal(viaLoaded.length, 1)
+    assert.equal(receivedRequests.length, 2)
+
+    // 3. Gateway returns 503 -> falls back seamlessly to local embedder and enters cooldown.
+    serverStatus = 503
+    const fallbackVecs1 = await warm.embed(['fallback 1'], 'query')
+    assert.equal(fallbackVecs1.length, 1)
+    assert.equal(fallbackVecs1[0]![7], 1)
+    assert.equal(fallbackLoads, 1)
+    assert.equal(receivedRequests.length, 3)
+
+    // Immediate second call during cooldown skips gateway HTTP and uses fallback directly.
+    const fallbackVecs2 = await warm.embed(['fallback 2'], 'query')
+    assert.equal(fallbackVecs2.length, 1)
+    assert.equal(fallbackVecs2[0]![7], 1)
+    assert.equal(receivedRequests.length, 3)
+
+    // Opt-out env disables warm client path (falls through to in-process loader which fails on stub ONNX).
+    const optedOut = await loadLocalOnnxEmbedder(
+      { modelDir },
+      { ...env, [QMD_WARM_EMBED_ENV]: '0' },
+    )
+    assert.equal(optedOut, null)
+  } finally {
+    await new Promise<void>((resolveClose) => server.close(() => resolveClose()))
+  }
+})
+

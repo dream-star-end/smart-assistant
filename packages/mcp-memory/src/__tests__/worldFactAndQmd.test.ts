@@ -159,8 +159,8 @@ describe('qmd-lite local ONNX auto-discovery probe & ACE retrieval weighting', (
       writeFileSync(join(modelDir, 'config.json'), '{}')
       writeFileSync(join(modelDir, 'onnx', 'model_quantized.onnx'), 'stub')
 
-      // Missing tokenizer -> fts-only with explicit fallbackReason
-      const incomplete = resolveLocalQmdModelProbe(undefined, { OPENCLAUDE_HOME: probeHome })
+      // Missing tokenizer -> fts-only with explicit fallbackReason (isolated from host /opt models)
+      const incomplete = resolveLocalQmdModelProbe({ modelDir })
       assert.equal(incomplete.semanticBackend, 'fts-only')
       assert.equal(incomplete.modelDir, null)
       assert.equal(incomplete.fallbackReason, 'missing_tokenizer_file')

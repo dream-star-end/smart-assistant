@@ -20,6 +20,12 @@ import * as sqliteVec from 'sqlite-vec'
 import { createLimitRegistry } from '@openclaude/kernel'
 import { paths, reciprocalRankFusion, tokenizeCoreMemory } from '@openclaude/storage'
 import {
+  gatewayAuthHeaders,
+  gatewayBaseUrl,
+  postJsonToGateway,
+  readGatewayToken,
+} from './gatewayClient.js'
+import {
   CORE_MEMORY_MODEL_DIR_ENV,
   type LocalQmdModelProbe,
   QMD_MODEL_DIR_ENV,
@@ -42,6 +48,8 @@ export {
 }
 export const DEFAULT_QMD_EMBEDDING_DIMENSIONS = 384
 export const DEFAULT_MARKDOWN_INDEX_FILENAME = 'markdown-memory-index.db'
+export const QMD_WARM_EMBED_ENV = 'OPENCLAUDE_QMD_WARM_EMBED'
+export const QMD_EMBED_LOCAL_PATH = '/internal/v3/qmd-embed-local'
 
 const _qmdLim = createLimitRegistry()
 _qmdLim.register({
@@ -94,12 +102,38 @@ _qmdLim.register({
   owner: 'mcp-memory',
   value: 32,
 })
+_qmdLim.register({
+  id: 'mcp_memory.markdown_hybrid_index.gateway_warm_embed_timeout_ms',
+  domain: 'mcp_memory.markdown_hybrid_index',
+  tier: 'L2_budget',
+  unit: 'ms',
+  rationale: 'Timeout for loopback warm ONNX embedding RPC to container gateway (covers first cold load under cgroup CPU contention)',
+  onHit: 'fail_loud',
+  owner: 'mcp-memory',
+  value: 25_000,
+})
+_qmdLim.register({
+  id: 'mcp_memory.markdown_hybrid_index.gateway_warm_embed_cooldown_ms',
+  domain: 'mcp_memory.markdown_hybrid_index',
+  tier: 'L2_budget',
+  unit: 'ms',
+  rationale: 'Cooldown before retrying gateway warm embedder after a transport/HTTP failure',
+  onHit: 'backpressure',
+  owner: 'mcp-memory',
+  value: 30_000,
+})
 
 const CHUNK_CHAR_BUDGET = _qmdLim.resolve('mcp_memory.markdown_hybrid_index.chunk_char_budget')
 const CHUNK_OVERLAP_CHARS = _qmdLim.resolve('mcp_memory.markdown_hybrid_index.chunk_overlap_chars')
 const EMBED_BATCH_SIZE = _qmdLim.resolve('mcp_memory.markdown_hybrid_index.embed_batch_size')
 const SQLITE_BUSY_TIMEOUT_MS = _qmdLim.resolve('mcp_memory.markdown_hybrid_index.sqlite_busy_timeout_ms')
 const SEARCH_OVERFETCH_FLOOR = _qmdLim.resolve('mcp_memory.markdown_hybrid_index.search_overfetch_floor')
+const GATEWAY_WARM_EMBED_TIMEOUT_MS = _qmdLim.resolve(
+  'mcp_memory.markdown_hybrid_index.gateway_warm_embed_timeout_ms',
+)
+const GATEWAY_WARM_EMBED_COOLDOWN_MS = _qmdLim.resolve(
+  'mcp_memory.markdown_hybrid_index.gateway_warm_embed_cooldown_ms',
+)
 const DEFAULT_RRF_K = 60
 const DEFAULT_EXCERPT_CHARS = 560
 
@@ -510,6 +544,7 @@ function normalizeUnitVector(raw: ArrayLike<number>, expectedDims: number): Floa
 }
 
 const localOnnxCache = new Map<string, Promise<MarkdownHybridEmbedder | null>>()
+const warmGatewayEmbedderCache = new Map<string, MarkdownHybridEmbedder>()
 
 async function createLocalOnnxEmbedder(modelDir: string): Promise<MarkdownHybridEmbedder | null> {
   try {
@@ -553,7 +588,81 @@ async function createLocalOnnxEmbedder(modelDir: string): Promise<MarkdownHybrid
       },
     }
   } catch {
+    /* best-effort: return null when local ONNX runtime or weights fail to initialize */
     return null
+  }
+}
+
+function getInProcessLocalOnnxEmbedder(modelDir: string): Promise<MarkdownHybridEmbedder | null> {
+  let pending = localOnnxCache.get(modelDir)
+  if (!pending) {
+    pending = createLocalOnnxEmbedder(modelDir)
+    localOnnxCache.set(modelDir, pending)
+  }
+  return pending
+}
+
+/**
+ * Gateway-first warm ONNX embedder client (`POST /internal/v3/qmd-embed-local`).
+ * Reuses the container gateway's single warm ONNX pipeline across one-shot CLI calls
+ * and transparently falls back to in-process ONNX if the gateway is unreachable.
+ */
+export function createGatewayWarmOnnxEmbedder(
+  modelDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+  fallbackLoader: (dir: string) => Promise<MarkdownHybridEmbedder | null> = getInProcessLocalOnnxEmbedder,
+): MarkdownHybridEmbedder {
+  const modelId = `local-onnx:multilingual-e5-small-q8:${modelDir}`
+  const endpointUrl = `${gatewayBaseUrl(env)}${QMD_EMBED_LOCAL_PATH}`
+  const headers = gatewayAuthHeaders(env)
+  let warmBackoffUntil = 0
+
+  return {
+    modelId,
+    dimensions: DEFAULT_QMD_EMBEDDING_DIMENSIONS,
+    async embed(texts: string[], kind: 'query' | 'document'): Promise<Float32Array[]> {
+      if (texts.length === 0) return []
+      if (Date.now() >= warmBackoffUntil) {
+        try {
+          const vectors: Float32Array[] = []
+          for (let at = 0; at < texts.length; at += EMBED_BATCH_SIZE) {
+            const batch = texts.slice(at, at + EMBED_BATCH_SIZE)
+            const res = await postJsonToGateway(endpointUrl, {
+              headers,
+              body: JSON.stringify({ modelDir, kind, texts: batch }),
+              timeoutMs: GATEWAY_WARM_EMBED_TIMEOUT_MS,
+            })
+            if (res.statusCode !== 200) {
+              throw new Error(`gateway warm embed returned HTTP ${res.statusCode}`)
+            }
+            const parsed = JSON.parse(res.body) as { vectors?: unknown }
+            if (!Array.isArray(parsed.vectors) || parsed.vectors.length !== batch.length) {
+              throw new Error('gateway warm embed returned malformed vector payload')
+            }
+            for (const row of parsed.vectors) {
+              if (!Array.isArray(row)) {
+                throw new Error('gateway warm embed vector row is not an array')
+              }
+              const norm = normalizeUnitVector(row, DEFAULT_QMD_EMBEDDING_DIMENSIONS)
+              if (!norm) {
+                throw new Error('gateway warm embed produced invalid or mismatched vector')
+              }
+              vectors.push(norm)
+            }
+          }
+          return vectors
+        } catch {
+          /* best-effort: gateway unreachable or disabled; back off and fall back to in-process ONNX */
+          warmBackoffUntil = Date.now() + GATEWAY_WARM_EMBED_COOLDOWN_MS
+        }
+      }
+
+      const fallback = await fallbackLoader(modelDir)
+      if (!fallback) {
+        throw new Error('local ONNX embedder unavailable after gateway warm fallback')
+      }
+      return fallback.embed(texts, kind)
+    },
   }
 }
 
@@ -563,12 +672,20 @@ export async function loadLocalOnnxEmbedder(
 ): Promise<MarkdownHybridEmbedder | null> {
   const modelDir = resolveLocalQmdModelDir(options, env)
   if (!modelDir) return null
-  let pending = localOnnxCache.get(modelDir)
-  if (!pending) {
-    pending = createLocalOnnxEmbedder(modelDir)
-    localOnnxCache.set(modelDir, pending)
+
+  const warmDisabled = env[QMD_WARM_EMBED_ENV] === '0'
+  const token = warmDisabled ? '' : readGatewayToken(env)
+  if (token) {
+    const cacheKey = `${modelDir}\0${gatewayBaseUrl(env)}\0${token}`
+    let cached = warmGatewayEmbedderCache.get(cacheKey)
+    if (!cached) {
+      cached = createGatewayWarmOnnxEmbedder(modelDir, env)
+      warmGatewayEmbedderCache.set(cacheKey, cached)
+    }
+    return cached
   }
-  return pending
+
+  return getInProcessLocalOnnxEmbedder(modelDir)
 }
 
 // ── Excerpt & semantic gate helpers ────────────────────────────────────────
@@ -626,13 +743,23 @@ export function selectHybridSemanticFiles(
   const second = vecHits[1]
 
   if (isE5Onnx) {
-    const floor = cjk ? 0.865 : 0.82
-    if (!second) return top.vecScore >= (cjk ? 0.87 : 0.82) ? [top] : []
-    const margin = top.vecScore - (second.vecScore ?? 0)
-    if (cjk && top.vecScore >= 0.89) {
-      return vecHits.filter((h) => (h.vecScore ?? 0) >= 0.89)
+    if (cjk) {
+      if (!second) return top.vecScore >= 0.87 ? [top] : []
+      if (top.vecScore >= 0.89) {
+        return vecHits.filter((h) => (h.vecScore ?? 0) >= 0.89)
+      }
+      const margin = top.vecScore - (second.vecScore ?? 0)
+      return top.vecScore >= 0.865 && margin >= 0.015 ? [top] : []
     }
-    return top.vecScore >= floor && margin >= 0.015 ? [top] : []
+    // Cross-lingual / Latin queries against multilingual-e5-small q8:
+    // Empirical unrelated noise ceiling <= 0.792; clustered true positives land in 0.815–0.85+.
+    if (!second) return top.vecScore >= 0.815 ? [top] : []
+    if (top.vecScore >= 0.815) {
+      const clusterFloor = Math.max(0.815, top.vecScore - 0.02)
+      return vecHits.filter((h) => (h.vecScore ?? 0) >= clusterFloor).slice(0, 5)
+    }
+    const margin = top.vecScore - (second.vecScore ?? 0)
+    return top.vecScore >= 0.80 && margin >= 0.015 ? [top] : []
   }
 
   // General / injected 384d embedders
