@@ -1,11 +1,13 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { parseFilm } from "../cinema/layers";
+import { CinemaView } from "../cinema/entry";
 import { Timeline } from "../Timeline";
 import { openLab, type Reason } from "./labRunner";
 import { parseFrame } from "./paintFrame";
 import { LabSurface } from "./LabSurface";
 
 type Props = {
-  title: string; mode: "canvas" | "three"; script: string; inputs: number[]; duration: number;
+  title: string; mode: "canvas" | "three" | "cinema"; script: string; inputs: number[]; duration: number;
 };
 const messages: Record<Reason, string> = {
   unsupported: "无法加载隔离引擎，请检查浏览器支持与页面版本。",
@@ -36,7 +38,7 @@ export function RuntimeLab({ title, mode, script, inputs, duration }: Props) {
     if (document.hidden) { close("idle"); return; }
     const owner = openLab(script, data => {
       // A malformed frame must not repeatedly create/destroy a GPU context.
-      if (!parseFrame(mode, data)) { close("invalid"); return; }
+      if (!(mode === "cinema" ? parseFilm(data, true) : parseFrame(mode, data))) { close("invalid"); return; }
       paint(data);
     }, close);
     if (!owner) return;
@@ -65,14 +67,16 @@ export function RuntimeLab({ title, mode, script, inputs, duration }: Props) {
   return (
     <div ref={panel} data-oui-lab={mode} className="grid min-w-0 grid-cols-1 gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <strong className="text-section font-semibold">{title}</strong>
+        <strong className="text-section font-semibold">{active && frame !== undefined && mode === "cinema" ? "隔离实验" : title}</strong>
         <button type="button" className={button} onClick={() => {
           setFailure(undefined); paint(undefined); setActive(!active);
         }}>{active ? "停止实验" : "启动实验"}</button>
       </div>
       {failure && <div role="status" data-lab-failure={failure} className="text-meta text-muted">{messages[failure]}</div>}
-      {!active && !failure && <span className="text-meta text-muted">{mode === "three" ? "三维" : "二维"} · 点击后在本机隔离计算，不发送数据</span>}
-      {active && (frame === undefined ? <span role="status" className="text-meta text-muted">正在准备画布…</span> : (
+      {!active && !failure && <span className="text-meta text-muted">{mode === "cinema" ? "沉浸光影" : mode === "three" ? "三维" : "二维"} · 点击后在本机隔离计算，不发送数据</span>}
+      {active && (frame === undefined ? <span role="status" className="text-meta text-muted">正在准备画布…</span> : mode === "cinema" ? (
+        <CinemaView title={title} layers={frame} duration={duration / 1000} initialTime={time} onTime={change} />
+      ) : (
         <>
           <LabSurface {...{ mode, frame, title }} />
           <Timeline title="实验时间" current={time} change={change} from={0} to={duration / 1000}

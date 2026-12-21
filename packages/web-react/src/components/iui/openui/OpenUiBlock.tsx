@@ -119,7 +119,7 @@ export default memo(function OpenUiBlock({ code, live = false, blockId }: { code
   if (program.kind === "pending") return <div aria-busy="true" className="text-meta text-muted">正在生成交互视图…</div>;
   if (program.kind !== "ready") return <Unavailable />;
   if (!live && !program.frame.capabilities.includes("MediaCanvas") &&
-      program.frame.capabilities.some(c => ["Lab", "VisualSheet", "Scene3D", "DragDiagram", "Timeline"].includes(c))) {
+      program.frame.capabilities.some(c => ["Cinema", "Lab", "VisualSheet", "Scene3D", "DragDiagram", "Timeline"].includes(c))) {
     return <StudioView key={JSON.stringify([blockId, program.source])} blockId={blockId}
       elapsed={elapsed} source={program.source} frame={program.frame} live={false} />;
   }

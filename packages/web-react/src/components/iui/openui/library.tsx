@@ -11,6 +11,7 @@ import { compareTrend, playback, walkthrough } from "./Explorers";
 import { scenario } from "./Scenario";
 import { dragDiagram, scene3D, timeline } from "./MotionControls";
 import { AdaptiveLayout, layoutMode } from "./AdaptiveLayout";
+import { cinema } from "./cinema/entry";
 import { lab, visualSheet } from "./studio/components";
 import { mediaCanvas } from "./MediaCanvas";
 import { MAX_COMPONENTS } from "./designPlan";
@@ -255,7 +256,7 @@ export const library = createLibrary({
     defineComponent({ name: "Bars", description: "Bars", props: series.clone(), component: ({ props }) => <Bars {...props} /> }),
     defineComponent({ name: "Breakdown", description: "Selectable parts of a whole", props: series.clone(), component: ({ props }) => <Breakdown {...props} /> }),
     walkthrough, compareTrend, playback, scenario, mediaCanvas,
-    timeline, dragDiagram, scene3D, visualSheet, lab,
+    timeline, dragDiagram, scene3D, visualSheet, lab, cinema,
     numeric("Slider"), numeric("NumberInput"), select("Select"), select("Segments"), check("Toggle"), check("Checkbox"),
     defineComponent({
       name: "ResetButton", description: "Restore this block", props: z.object({ label }),
