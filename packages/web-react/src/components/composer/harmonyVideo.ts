@@ -6,9 +6,19 @@ export type FrameStatus = {
   seq: number; stage: typeof stages[number]; pending: boolean; enabled: boolean;
   fresh: boolean; remaining: number;
 };
-const settings: VideoDecoderConfig = { codec: "vp8", codedWidth: 540, codedHeight: 1170, optimizeForLatency: true };
+export type Platform = "harmony" | "android" | "ios";
+export function profile(platform: Platform) {
+  const ios = platform === "ios";
+  const settings: VideoDecoderConfig = { codec: "vp8", codedWidth: ios ? 390 : 540,
+    codedHeight: ios ? 844 : 1170, optimizeForLatency: true };
+  return {
+    settings, path: "/api/app-lab/" + platform, width: ios ? 390 : 720, height: ios ? 844 : 1560,
+    name: ios ? "iOS" : platform === "harmony" ? "鸿蒙" : "Android",
+  };
+}
 
-export async function supportsVideo() {
+export async function supportsVideo(platform: Platform = "harmony") {
+  const { settings } = profile(platform);
   if (!globalThis.isSecureContext || typeof VideoDecoder === "undefined" || typeof EncodedVideoChunk === "undefined") return false;
   try { return (await VideoDecoder.isConfigSupported(settings)).supported === true; }
   catch { return false; }
@@ -40,11 +50,12 @@ export class PacketReader {
 
 /** One same-origin authenticated response per lease; media never enters a URL or browser cache. */
 export async function playVideo(auth: AuthSession, id: string, abort: AbortController,
-  canvas: () => HTMLCanvasElement | null, frame: (s: FrameStatus) => void) {
+  canvas: () => HTMLCanvasElement | null, frame: (s: FrameStatus) => void, platform: Platform = "harmony") {
+  const { settings, path } = profile(platform);
   const epoch = auth.snapshot().epoch;
   const signal = abort.signal;
   const opening = window.setTimeout(() => abort.abort(), 10000);
-  const res = await fetchAuthenticated(auth, "/api/app-lab/harmony", {
+  const res = await fetchAuthenticated(auth, path, {
     method: "POST", body: JSON.stringify({ id, op: "watch" }), signal, cache: "no-store",
   }).finally(() => window.clearTimeout(opening));
   if (!res.ok) await throwApi(res);
@@ -62,7 +73,7 @@ export async function playVideo(auth: AuthSession, id: string, abort: AbortContr
         const meta = pending.get(video.timestamp);
         pending.delete(video.timestamp);
         const el = canvas();
-        if (!live() || !el || !meta || video.displayWidth !== 540 || video.displayHeight !== 1170) return cancel();
+        if (!live() || !el || !meta || video.displayWidth !== settings.codedWidth || video.displayHeight !== settings.codedHeight) return cancel();
         const context = el.getContext("2d", { alpha: false });
         if (!context) return cancel();
         context.drawImage(video, 0, 0);

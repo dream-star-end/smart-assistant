@@ -1,4 +1,4 @@
-import { playVideo, supportsVideo, type FrameStatus } from "./harmonyVideo";
+import { profile, type Platform, playVideo, supportsVideo, type FrameStatus } from "./harmonyVideo";
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { useAuthAccessGeneration } from "../../hooks/useAuthAccessGeneration";
 import { useOptionalAuth } from "../../hooks/useProjectScope";
@@ -6,8 +6,8 @@ import { fetchAuthenticatedJson } from "../../lib/api/http";
 import { Button } from "../ui";
 
 const stages = {
-  allocating: "正在分配独占实例", image: "正在校验鸿蒙镜像", boot: "正在启动系统",
-  install: "正在安装从简", launch: "正在打开应用", ready: "设备已启动",
+  allocating: "正在分配独占实例", image: "正在校验镜像与测试包", boot: "正在启动系统",
+  install: "正在安装测试包", launch: "正在打开应用", ready: "设备已启动",
 };
 type Snapshot = FrameStatus & { png?: string };
 type Point = [number, number];
@@ -16,33 +16,43 @@ type Session = {
   stream?: AbortController; drawn?: number;
   awaitingGesture?: boolean; revision: number; gesture?: { id: number; seq: number; start: Point };
 };
-type HarmonySimulatorProps = {
-  /** Render inside the application-mode right rail instead of the manual tool modal. */
+type Props = {
+  platform?: Platform;
   embedded?: boolean;
-  /** Let the application-mode rail request a device as soon as the node is available. */
-  autoStart?: boolean;
+  requestId?: string;
+  onActive?: (active: boolean) => void;
 };
-function point(e: PointerEvent<HTMLElement>): Point | undefined {
+type Capability = { available: boolean; video?: boolean; platform?: string; setup?: string; app?: string; digest?: string };
+function point(e: PointerEvent<HTMLElement>, platform: Platform): Point | undefined {
+  const { width, height } = profile(platform);
   const b = e.currentTarget.getBoundingClientRect();
-  const x = Math.floor((e.clientX - b.left) * 720 / b.width);
-  const y = Math.floor((e.clientY - b.top) * 1560 / b.height);
-  if (x >= 0 && x < 720 && y >= 0 && y < 1560) return [x, y];
+  const x = Math.floor((e.clientX - b.left) * width / b.width);
+  const y = Math.floor((e.clientY - b.top) * height / b.height);
+  if (x >= 0 && x < width && y >= 0 && y < height) return [x, y];
 }
 function message(error: unknown) {
   switch ((error as { code?: string })?.code) {
     case "LAB_BUSY": return "设备正在使用或释放中，请稍后再试。";
     case "LAB_ENDED": return "设备已释放。节点保护、断开连接或超时都会结束会话。";
     case "LAB_FORBIDDEN": return "仅已授权的个人版机主可用。";
-    case "LAB_UNAVAILABLE": return "尚未配置鸿蒙模拟器节点。";
+    case "LAB_ARTIFACT_CHANGED": return "测试包已更换，请重新检测并确认。";
+    case "LAB_UNAVAILABLE": return "模拟器节点未就绪，请重新检测。";
     default: return "无法连接模拟器，已停止本窗口的操作。";
   }
 }
 
-export function HarmonySimulator({ embedded = false, autoStart = false }: HarmonySimulatorProps = {}) {
+/** A keyed mount owns one platform. Never reuse a token or consent on a tab change. */
+export function DeviceSimulator({ embedded = false, platform = "harmony", requestId, onActive }: Props) {
+  const { settings, path, name, width, height } = profile(platform);
+  const native = platform !== "harmony";
+  const [target, setTarget] = useState<Capability>();
+  const [retry, setRetry] = useState(0);
+  const [log, setLog] = useState<string[]>([]);
+  const record = (event: string) => setLog(old => [...old.slice(-5), event]);
   const auth = useOptionalAuth();
   const generation = useAuthAccessGeneration(auth);
   const job = useRef<Session | null>(null);
-  const autoStartAttempted = useRef(false);
+  const handled = useRef<string | undefined>(undefined);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [video, setVideo] = useState(false);
   const [streaming, setStreaming] = useState(false);
@@ -60,31 +70,34 @@ export function HarmonySimulator({ embedded = false, autoStart = false }: Harmon
 
   useEffect(() => {
     let current = true;
-    autoStartAttempted.current = false;
+    if (job.current && job.current.epoch === auth?.snapshot().epoch) return;
+    setConfirmed(false); setTarget(undefined); setNotice("");
     setAvailable(false); setVideo(false);
     if (!auth) { setNotice("请先登录已授权的个人版账号。"); return; }
-    void fetchAuthenticatedJson<{ available: boolean; video?: boolean }>(auth, "/api/app-lab/harmony", {
+    void fetchAuthenticatedJson<Capability>(auth, path, {
       method: "POST", cache: "no-store", signal: AbortSignal.timeout(8000),
       body: JSON.stringify({ op: "availability" }),
     }).then(async data => {
-      const canPlay = !!data.video && await supportsVideo();
-      if (!current) return;
-      setVideo(canPlay); setAvailable(data.available === true);
-      setNotice(data.available === true ? "" : "尚未配置鸿蒙模拟器节点。");
-    }).catch(e => { if (current) setNotice(message(e)); });
+      const canPlay = !!data.video && await supportsVideo(platform);
+      if (!current || job.current) return;
+      const ok = data.available === true && (!native || (data.platform === platform &&
+        !!data.app && !!data.digest && /^[a-f0-9]{64}$/.test(data.digest)));
+      setVideo(ok && canPlay); setAvailable(ok); setTarget(data);
+      setNotice(ok ? "" : data.setup || "尚未配置" + name + "模拟器节点。");
+    }).catch(e => { if (current && !job.current) setNotice(message(e)); });
     return () => { current = false; };
-  }, [auth, generation]);
+  }, [auth, generation, retry, platform]);
 
   function send<T>(s: Session, op: string, extra = {}) {
     if (!auth || s.epoch !== auth.snapshot().epoch) return Promise.reject(new Error("expired"));
-    return fetchAuthenticatedJson<T>(auth, "/api/app-lab/harmony", {
+    return fetchAuthenticatedJson<T>(auth, path, {
       method: "POST", cache: "no-store", body: JSON.stringify({ id: s.id, op, ...extra }),
       signal: AbortSignal.timeout(9000), keepalive: op === "stop",
     });
   }
   function stop(s: Session, reason = "") {
     if (job.current !== s) return;
-    job.current = null;
+    job.current = null; onActive?.(false); record("已请求释放");
     s.stream?.abort(); setStreaming(false);
     window.clearTimeout(s.timer);
     void send(s, "stop").catch(() => undefined);
@@ -98,7 +111,8 @@ export function HarmonySimulator({ embedded = false, autoStart = false }: Harmon
   useEffect(() => {
     const close = () => { if (job.current) stop(job.current); };
     const blur = () => {
-      if (job.current?.stream) stop(job.current, "已离开视频窗口，设备已请求释放。");
+      setConfirmed(false);
+      if (job.current) stop(job.current, "窗口失焦，已请求释放设备。");
     };
     const hidden = () => { if (document.visibilityState === "hidden") blur(); };
     window.addEventListener("pagehide", close);
@@ -123,7 +137,7 @@ export function HarmonySimulator({ embedded = false, autoStart = false }: Harmon
       s.seq = next.seq; s.drawn = performance.now();
       setStale(false);
       if (!s.sent && s.awaitingGesture && !next.pending) {
-        s.awaitingGesture = false;
+        s.awaitingGesture = false; record(next.enabled ? "设备已响应，画面已更新" : "设备拒绝了过期手势");
         if (!next.enabled) setNotice("画面或操作范围已变，手势未执行。请确认新画面后重新启用操作。");
       }
     }
@@ -142,7 +156,7 @@ export function HarmonySimulator({ embedded = false, autoStart = false }: Harmon
       } catch (e) { stop(s, message(e)); }
     };
     s.timer = window.setTimeout(renew, 12000);
-    try { await playVideo(auth, s.id, s.stream, () => canvas.current, status => decoded(s, status)); }
+    try { await playVideo(auth, s.id, s.stream, () => canvas.current, status => decoded(s, status), platform); }
     catch { stop(s, "视频已断开或应用已离开前台，设备已请求释放。"); }
   }
   async function refresh(s: Session) {
@@ -154,7 +168,7 @@ export function HarmonySimulator({ embedded = false, autoStart = false }: Harmon
         if (job.current !== s) return;
         if (s.revision === revision && !s.sent && !s.gesture) {
           if (s.awaitingGesture && !next.pending && next.fresh) {
-            s.awaitingGesture = false;
+            s.awaitingGesture = false; record(next.enabled ? "设备已响应，画面已更新" : "设备拒绝了过期手势");
             if (!next.enabled) setNotice("画面或操作范围已变，手势未执行。请确认新画面后重新启用操作。");
           }
           setState(next);
@@ -169,24 +183,24 @@ export function HarmonySimulator({ embedded = false, autoStart = false }: Harmon
       s.timer = window.setTimeout(() => void refresh(s), s.seq ? 550 : 1450);
     } catch (e) { stop(s, message(e)); }
   }
-  async function start(force = false) {
-    if (!auth || !available || job.current || (!confirmed && !force) || document.visibilityState === "hidden") return;
+  async function start() {
+    if (!auth || !available || job.current || !confirmed || document.visibilityState === "hidden") return;
     const id = Array.from(crypto.getRandomValues(new Uint8Array(24)), n => n.toString(16).padStart(2, "0")).join("");
     const s: Session = { id, epoch: auth.snapshot().epoch, seq: 0, revision: 0, sent: false };
-    job.current = s; setNotice(""); setActive(true);
+    job.current = s; setNotice(""); setActive(true); onActive?.(true); record("已申请独占设备");
     try {
       if (video) { s.stream = new AbortController(); setStreaming(true); }
-      await send(s, video ? "video" : "start");
+      await send(s, video ? "video" : "start", native ? { approvedDigest: target?.digest } : {});
       if (job.current !== s) { void send(s, "stop").catch(() => undefined); return; }
       if (s.stream) { void stream(s); } else await refresh(s);
     } catch (e) { stop(s, message(e)); }
   }
   useEffect(() => {
-    if (!autoStart || !available || job.current || autoStartAttempted.current) return;
-    autoStartAttempted.current = true;
-    setConfirmed(true);
-    void start(true);
-  }, [autoStart, available]);
+    if (!requestId || handled.current === requestId || !available || !confirmed || job.current) return;
+    handled.current = requestId;
+    void start();
+  }, [requestId, available, confirmed]);
+  useEffect(() => { if (state?.stage) record(stages[state.stage]); }, [state?.stage]);
 
   async function command(op: "enable" | "disable" | "tap" | "swipe" | "back", points: number[] = [], seq?: number) {
     const s = job.current;
@@ -212,7 +226,7 @@ export function HarmonySimulator({ embedded = false, autoStart = false }: Harmon
   function down(e: PointerEvent<HTMLElement>) {
     const s = job.current;
     if (!s || !touch || !e.isPrimary || e.button !== 0) return;
-    const start = point(e);
+    const start = point(e, platform);
     if (!start) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     s.gesture = { id: e.pointerId, start, seq: s.seq };
@@ -222,7 +236,7 @@ export function HarmonySimulator({ embedded = false, autoStart = false }: Harmon
     if (!s?.gesture || s.gesture.id !== e.pointerId) return;
     const { start, seq } = s.gesture;
     s.gesture = undefined;
-    const end = point(e);
+    const end = point(e, platform);
     // Keep the original down-frame id. Only the node can prove equality across frames.
     if (!end || !touch || (!s.stream && seq !== s.seq)) return;
     if (Math.hypot(start[0] - end[0], start[1] - end[1]) < 12) void command("tap", start, seq);
@@ -231,48 +245,47 @@ export function HarmonySimulator({ embedded = false, autoStart = false }: Harmon
   const status = !active ? "未启动" : !state ? stages.allocating :
     state.stage !== "ready" ? stages[state.stage] : state.pending || busy ? "等待设备响应" :
       !fresh ? "等待实时画面" : state.enabled ? "可操作" : "只读预览";
-  const railNotice = !active
-    ? "Agent 会在需要验证前台画面时拉起独占模拟器。"
-    : state?.enabled
-      ? "已授权交互，可直接在设备画面上操作。"
-      : "实时画面已连接，默认只读以避免误触。";
+  const railNotice = state?.enabled ? "可在画面上操作" : "已连接 · 默认只读";
   return (
     <section
       className={"grid min-w-0 gap-4 " + (embedded ? "text-body" : "sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]")}
-      aria-label={embedded ? "应用开发鸿蒙预览" : "鸿蒙模拟器"}
-      data-testid={embedded ? "app-mode-harmony-preview" : undefined}
+      aria-label={embedded ? "应用开发" + name + "预览" : "鸿蒙模拟器"}
+      data-testid={embedded ? "app-mode-" + platform + "-preview" : undefined}
     >
       <div className="oc-surface-recessed grid min-w-0 place-items-center rounded-2xl p-3">
-        {streaming && <canvas ref={canvas} width={540} height={1170} hidden={!fresh} aria-label="鸿蒙设备实时视频"
+        {streaming && <canvas ref={canvas} width={settings.codedWidth} height={settings.codedHeight} hidden={!fresh} aria-label={name + "设备实时视频"}
           className={"max-h-[54dvh] max-w-full select-none rounded-xl " + (touch ? "touch-none cursor-pointer" : "")}
-          style={{ width: "auto", height: "auto", aspectRatio: "6/13" }}
+          style={{ width: "auto", height: "auto", aspectRatio: width + "/" + height }}
           onPointerDown={down} onPointerUp={up}
            onLostPointerCapture={() => { if (job.current) job.current.gesture = undefined; }}
            onPointerCancel={() => { if (job.current) job.current.gesture = undefined; }} />}
-        {!streaming && picture && !stale ? <img key={picture.seq} alt="鸿蒙设备实时画面" draggable={false}
+        {!streaming && picture && !stale ? <img key={picture.seq} alt={name + "设备实时画面"} draggable={false}
           className={"max-h-[54dvh] max-w-full select-none rounded-xl " + (touch ? "touch-none cursor-pointer" : "")}
-          width={720} height={1560} style={{ width: "auto", height: "auto" }}
+          width={width} height={height} style={{ width: "auto", height: "auto" }}
           src={picture.src} onLoad={() => setDisplayed(picture.seq)}
           onError={() => { if (job.current) stop(job.current, "画面校验失败，已断开。"); }}
           onPointerDown={down} onPointerUp={up}
           onLostPointerCapture={() => { if (job.current) job.current.gesture = undefined; }}
           onPointerCancel={() => { if (job.current) job.current.gesture = undefined; }} /> : streaming && fresh ? null :
           <div className="grid min-h-48 place-content-center gap-2 text-center">
-            <strong>HarmonyOS 6.0</strong>
-            <span className="text-meta text-muted">{active ? status : "手机 · 720 × 1560"}</span>
+            <strong>{native ? name : "HarmonyOS 6.0"}</strong>
+            <span className="text-meta text-muted">{active ? status : width + " × " + height}</span>
           </div>}
       </div>
       <div className="flex min-w-0 flex-col gap-3 py-1">
-        <strong>{embedded ? "鸿蒙设备预览" : "从简 · 鸿蒙模拟器"}</strong>{video && <span className="text-meta text-muted">实时视频 · VP8 · 540×1170</span>}
+        <strong>{embedded ? name + " 设备预览" : "从简 · 鸿蒙模拟器"}</strong>{video && <span className="text-meta text-muted">实时视频 · VP8 · {settings.codedWidth}×{settings.codedHeight}</span>}
         <p className="text-meta text-muted" role="status">{status}
           {state?.stage === "ready" && " · 剩余 " + Math.ceil(state.remaining / 60000) + " 分钟"}</p>
-        {embedded && <p className="text-meta text-muted">{railNotice}</p>}
+        {embedded && fresh && <p className="text-meta text-muted">{railNotice}</p>}
         {notice && <p role="alert" className="text-meta text-warning-fg">{notice}</p>}
         {!active ? <>
-          <p>冷启动通常需要 3–6 分钟。实例独占，结束后删除测试数据。</p>
+          {native && available && <p className="break-all text-meta">{target?.app} · SHA-256 <code>{target?.digest}</code></p>}
+          {!native && <p>冷启动通常需要 3–6 分钟。实例独占，结束后删除测试数据。</p>}
+          {auth && notice && <Button type="button" variant="secondary" onClick={() => setRetry(n => n + 1)}>重新检测</Button>}
           <label className="flex items-start gap-2 text-meta">
-            <input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
-            允许在空白模拟器安装指定的从简测试包并查看画面
+            <input type="checkbox" disabled={!available} checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
+            {native ? "允许在空白模拟器安装上述测试包并查看画面" : "允许在空白模拟器安装指定的从简测试包并查看画面"}
+            {embedded && (requestId ? "（确认后立即启动）" : "（允许 Agent 按需启动一次）")}
           </label>
           <Button type="button" disabled={!auth || !available || !confirmed} onClick={() => void start()}>启动模拟器</Button>
         </> : <>
@@ -280,13 +293,21 @@ export function HarmonySimulator({ embedded = false, autoStart = false }: Harmon
             <Button type="button" disabled={busy || (!state?.enabled && !fresh) || state?.pending}
               onClick={() => void command(state?.enabled ? "disable" : "enable")}>
               {state?.enabled ? "切回只读" : "启用操作"}</Button>
-            <Button type="button" variant="secondary" disabled={!touch} onClick={() => void command("back")}>返回</Button>
+            <Button type="button" variant="secondary" disabled={!touch} onClick={() => void command("back")}>{platform === "ios" ? "左缘返回" : "返回"}</Button>
           </div>
           <p className="text-meta">{state?.enabled ? "在画面上点击或拖动滑动。每次操作后请等待新画面。" : "确认前台画面后可启用点击、滑动和返回。"}</p>
           <Button type="button" variant="secondary" onClick={() => job.current && stop(job.current, "已断开并请求释放设备。")}>结束并释放</Button>
         </>}
-        <p className="text-meta text-muted">仅供离线测试，请勿登录或输入隐私数据。离开应用即停控；视频窗口失焦时释放设备；关闭工具、断连或节点保护触发时释放。单次最长 15 分钟。</p>
+        <p className="text-meta text-muted">仅供离线测试，请勿登录或输入隐私数据。离开应用即停控；窗口失焦时释放设备；关闭工具、断连或节点保护触发时释放。单次最长 {native ? 10 : 15} 分钟。</p>
+        {embedded && log.length > 0 && <details className="text-caption text-muted">
+          <summary>调试日志</summary>
+          <ol>{log.map((event, index) => <li key={index}>{event}</li>)}</ol>
+        </details>}
       </div>
     </section>
   );
+}
+
+export function HarmonySimulator() {
+  return <DeviceSimulator />;
 }

@@ -8,7 +8,8 @@ type View = { stage: string; enabled: boolean; pending: boolean; seq: number; ex
 export type VideoPacket = { bytes: Buffer; key: boolean; identity: string }
 
 /** The peer is a fixed operator process. Do not forward arbitrary worker stdout. */
-export function videoPacket(line: string, next: number): VideoPacket | undefined {
+export function videoPacket(line: string, next: number,
+  screen = { videoWidth: 540, videoHeight: 1170 }): VideoPacket | undefined {
   const [tag, serial, kind, identity, data, extra] = line.split(' ')
   if (!kind || !identity || tag !== 'VP8' || extra !== undefined || serial !== String(next) ||
       !['K', 'D'].includes(kind) || !/^[0-9a-f]{64}$/.test(identity) ||
@@ -18,7 +19,7 @@ export function videoPacket(line: string, next: number): VideoPacket | undefined
   if (bytes.toString('base64') !== data || bytes.length < 3 || bytes.length > maxPacket || (bytes[0]! & 1) !== (key ? 0 : 1)) return
   if (key) {
     if (bytes.length < 10 || bytes.readUIntBE(3, 3) !== 0x9d012a ||
-        bytes.readUInt16LE(6) !== 540 || bytes.readUInt16LE(8) !== 1170) return
+        bytes.readUInt16LE(6) !== screen.videoWidth || bytes.readUInt16LE(8) !== screen.videoHeight) return
   } else if (next === 1) return
   return { bytes, key, identity }
 }

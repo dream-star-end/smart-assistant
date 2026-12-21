@@ -1,61 +1,110 @@
-import assert from "node:assert/strict"
-import type { IncomingMessage, ServerResponse } from "node:http"
-import { randomBytes } from "node:crypto"
-import { Readable } from "node:stream"
-import { test } from "node:test"
-import { signAccess } from "../../auth/jwt.js"
-import { appDeviceAdapters, handleAppDeviceLab } from "../appDeviceLab.js"
-import type { CommercialHttpDeps, RequestContext } from "../handlers.js"
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { once } from 'node:events'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { Readable, Writable } from 'node:stream'
+import { test } from 'node:test'
+import { signAccess } from '../../auth/jwt.js'
+import { handleAndroidLab, handleIosLab, nativeRoute } from '../appDeviceLab.js'
+import { buildCommercialRoutes, COMMERCIAL_ROUTE_PREFIXES } from '../router.js'
+import type { CommercialHttpDeps, RequestContext } from '../handlers.js'
+import type { RouteHandler } from '../routes/shared.js'
 
-function request(token: string, body: unknown): IncomingMessage {
-  return Object.assign(Readable.from([JSON.stringify(body)]), {
-    headers: { authorization: "Bearer " + token },
+const jwtSecret = randomBytes(40).toString('hex')
+const id = randomBytes(24).toString('hex')
+const digest = 'a'.repeat(64)
+const target = { app: 'org.test.app', digest, video: true }
+class Response extends Writable {
+  statusCode = 0
+  packets: Buffer[] = []
+  setHeader() {}
+  flushHeaders() {}
+  _write(chunk: Buffer, _encoding: string, done: () => void) { this.packets.push(chunk); done() }
+}
+
+async function invoke(handler: RouteHandler, body: object, sub = '3', personal = true, active = true) {
+  const token = sub ? (await signAccess({ sub, role: 'admin' }, jwtSecret)).token : ''
+  const req = Object.assign(Readable.from([JSON.stringify(body)]), {
+    headers: { authorization: 'Bearer ' + token },
   }) as unknown as IncomingMessage
-}
-function response() {
-  let status = 0
-  let body = ""
-  const res = {
-    setHeader() {},
-    get statusCode() { return status },
-    set statusCode(value: number) { status = value },
-    end(value?: string) { body = value ?? "" },
-  } as unknown as ServerResponse
-  return { res, status: () => status, body: () => JSON.parse(body) as Record<string, unknown> }
-}
-function deps(jwtSecret: string): CommercialHttpDeps {
-  return {
-    jwtSecret,
-    v3Supervisor: { imageHandoff: {}, pool: { query: async () => ({ rowCount: 1, rows: [{ id: "3", role: "admin" }] }) } },
-  } as unknown as CommercialHttpDeps
+  const res = new Response()
+  const deps = { jwtSecret, v3Supervisor: { imageHandoff: personal ? {} : undefined,
+    pool: { query: async () => ({ rowCount: active ? 1 : 0, rows: [{ id: sub, role: 'admin' }] }) } } }
+  await handler(req, res as unknown as ServerResponse, {} as RequestContext, deps as unknown as CommercialHttpDeps)
+  assert.equal(res.statusCode, 200)
+  return 'op' in body && body.op === 'watch' ? res : JSON.parse(Buffer.concat(res.packets).toString())
 }
 
-test("non-Harmony capability routes report truthful native-device shape", async () => {
-  const jwtSecret = randomBytes(40).toString("hex")
-  const { token } = await signAccess({ sub: "3", role: "admin" }, jwtSecret)
-  for (const platform of ["android", "ios"] as const) {
-    const out = response()
-    await handleAppDeviceLab(request(token, { op: "availability" }), out.res, {} as RequestContext, deps(jwtSecret), platform)
-    assert.equal(out.status(), 200)
-    const value = out.body()
-    assert.equal(value.platform, platform)
-    assert.equal(typeof value.available, "boolean")
-    assert.equal(typeof value.video, "boolean")
-    assert.equal(typeof value.interactive, "boolean")
-    assert.deepEqual(value.display, { width: appDeviceAdapters[platform].display[0], height: appDeviceAdapters[platform].display[1] })
-    if (!value.available) {
-      assert.equal(value.video, false)
-      assert.equal(value.interactive, false)
-      assert.equal(typeof value.reason, "string")
-      assert.equal(typeof value.setup, "string")
-    }
-  }
-})
+for (const platform of ['android', 'ios'] as const) {
+  test(platform + ' is an exact, authenticated owner-only route, no phone or web fallback', async () => {
+    const path = '/api/app-lab/' + platform
+    const routes = buildCommercialRoutes({ jwtSecret } as CommercialHttpDeps).filter(r => r.path === path)
+    assert.ok(COMMERCIAL_ROUTE_PREFIXES.some(p => path.startsWith(p)))
+    assert.deepEqual(routes.map(r => r.method), ['POST'])
+    assert.equal(routes[0]?.handler, platform === 'android' ? handleAndroidLab : handleIosLab)
+    const handler = nativeRoute(platform, async () => undefined)
+    const body = { op: 'availability' }
+    await assert.rejects(invoke(routes[0]!.handler, body, ''), { code: 'UNAUTHORIZED' })
+    for (const args of [['7', true, true], ['3', false, true], ['3', true, false]] as const)
+      await assert.rejects(invoke(handler, body, args[0], args[1], args[2]), { code: 'LAB_FORBIDDEN' })
+    const data = await invoke(handler, body)
+    assert.equal(data.platform, platform)
+    assert.equal(data.available, false)
+    assert.equal(data.video, false)
+    assert.equal(data.interactive, false)
+    assert.match(data.setup, platform === 'ios' ? /Xcode/ : /KVM/)
+    await assert.rejects(invoke(handler, { ...body, platform: 'windows' }), { code: 'INVALID_DEVICE_REQUEST' })
+    await assert.rejects(invoke(handler, { op: 'start', id, approvedDigest: digest }), { code: 'LAB_UNAVAILABLE' })
+  })
 
-test("generic capability route rejects unknown platform and unauthenticated requests", async () => {
-  const jwtSecret = randomBytes(40).toString("hex")
-  const out = response()
-  const { token } = await signAccess({ sub: "3", role: "admin" }, jwtSecret)
-  await assert.rejects(handleAppDeviceLab(request(token, { op: "availability", platform: "windows" }), out.res, {} as RequestContext, deps(jwtSecret)), { code: "INVALID_DEVICE_REQUEST" })
-  await assert.rejects(handleAppDeviceLab(request("", { op: "availability", platform: "android" }), out.res, {} as RequestContext, deps(jwtSecret)), { code: "UNAUTHORIZED" })
-})
+  test(platform + ' pinned package → watch → fresh input → ACK → release', { timeout: 12000 }, async t => {
+    let ready = true
+    const width = platform === 'ios' ? 390 : 540
+    const frame = Buffer.from('1000009d012a0000000000', 'hex')
+    frame.writeUInt16LE(width, 6)
+    frame.writeUInt16LE(platform === 'ios' ? 844 : 1170, 8)
+    const packet = ' K ' + digest + ' ' + frame.toString('base64')
+    const peer = spawn(process.execPath, ['-e', [
+      'const rl = require("node:readline").createInterface({input:process.stdin});',
+      'rl.on("line",line=>{const m=JSON.parse(line);if(m.op==="stop")process.exit(0);',
+      'if(m.op==="tap" && m.points.join()==="24,30")console.log("ACK");else process.exit(1)})',
+    ].join('')])
+    t.after(() => { peer.kill() })
+    const exited = once(peer, 'close')
+    let calls = 0
+    const h = nativeRoute(platform, async () => ready ? target : undefined, (os, video, pin) => {
+      assert.equal(os, platform)
+      assert.equal(pin, digest)
+      assert.equal(video, true)
+      calls++
+      return peer
+    })
+    const start = { op: 'video', id, approvedDigest: digest }
+    await assert.rejects(invoke(h, { ...start, approvedDigest: 'b'.repeat(64) }), { code: 'LAB_ARTIFACT_CHANGED' })
+    await assert.rejects(invoke(h, { ...start, cmd: 'external' }), { code: 'INVALID_DEVICE_REQUEST' })
+    await assert.rejects(invoke(h, { op: 'start', id }), { code: 'INVALID_DEVICE_REQUEST' })
+    assert.equal(calls, 0)
+    assert.equal((await invoke(h, start)).stage, 'allocating')
+    await assert.rejects(invoke(h, { ...start, id: 'c'.repeat(48) }), { code: 'LAB_BUSY' })
+    assert.equal(calls, 1)
+    ready = false
+    const stream: Response = await invoke(h, { op: 'watch', id })
+    await assert.rejects(invoke(h, { op: 'watch', id }), { code: 'LAB_BUSY' })
+    peer.stdout.emit('data', 'VP8 1' + packet + '\n')
+    assert.deepEqual(stream.packets.at(-1)?.subarray(20), frame)
+    const tap = { id, seq: 1, op: 'tap', points: [24, 30] }
+    await assert.rejects(invoke(h, tap), { code: 'LAB_LOCKED' })
+    await invoke(h, { id, seq: 1, op: 'enable' })
+    await assert.rejects(invoke(h, { ...tap, points: [platform === 'ios' ? 390 : 720, 0] }), { code: 'INVALID_LAB_REQUEST' })
+    const ack = once(peer.stdout, 'data')
+    assert.deepEqual(await invoke(h, tap), { pending: true })
+    assert.equal(String((await ack)[0]).trim(), 'ACK')
+    peer.stdout.emit('data', 'VP8 2' + packet + '\n')
+    await assert.rejects(invoke(h, tap), { code: 'FRAME_CHANGED' })
+    await invoke(h, { id, seq: 2, op: 'renew' })
+    await invoke(h, { id, op: 'stop' })
+    assert.equal((await exited)[0], 0)
+    await assert.rejects(invoke(h, { id, seq: 2, op: 'renew' }), { code: 'LAB_ENDED' })
+  })
+}

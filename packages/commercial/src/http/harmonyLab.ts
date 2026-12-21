@@ -10,7 +10,7 @@ import { HttpError, readJsonBody, sendJson } from './util.js'
 
 // Installed by the node operator, never resolved from a project, request, or user PATH.
 const worker = '/usr/local/libexec/clarvy-harmony-lab'
-function provisioned(path = worker) {
+export function provisioned(path = worker) {
   const s = lstatSync(path, { throwIfNoEntry: false })
   return !!s?.isFile() && s.uid === 0 && !(s.mode & 0o022) && !!(s.mode & 0o111)
 }
@@ -20,13 +20,17 @@ function launch(video = false) {
 
 const stages = ['allocating', 'image', 'boot', 'install', 'launch', 'ready'] as const
 type Stage = typeof stages[number]
+export type LabScreen = {
+  width: number; height: number; videoWidth: number; videoHeight: number; ttl?: number
+}
+const harmonyScreen: LabScreen = { width: 720, height: 1560, videoWidth: 540, videoHeight: 1170 }
 type Job = {
   id: string; child: ChildProcessWithoutNullStreams; stage: Stage; expires: number
   seen: number; frameAt: number; seq: number; png?: string; enabled: boolean
   feed?: VideoFeed; identity?: string
   recent: Map<number, number>; pending: boolean; lastCommand: number; stopping: boolean
 }
-const error = (status: number, code: string) => new HttpError(status, code, '鸿蒙模拟器请求未完成')
+const error = (status: number, code: string) => new HttpError(status, code, '模拟器请求未完成')
 const bad = () => error(400, 'INVALID_LAB_REQUEST')
 const validSeq = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) >= 0
 const ttl = 15 * 60_000
@@ -35,7 +39,11 @@ const maxAge = 7_000
 /** One owner, one private view. The node also takes an exclusive lock across process restarts. */
 export class HarmonyLab {
   private job?: Job
-  constructor(private readonly start = launch, private readonly now = Date.now) {}
+  constructor(
+    private readonly start: (video: boolean, digest?: string) => ChildProcessWithoutNullStreams = launch,
+    private readonly now = Date.now,
+    private readonly screen: LabScreen = harmonyScreen,
+  ) {}
 
   private stop(job: Job) {
     if (this.job !== job || job.stopping) return
@@ -77,10 +85,10 @@ export class HarmonyLab {
       return
     }
     if (job.feed) {
-      const packet = videoPacket(line, job.seq + 1)
+      const packet = videoPacket(line, job.seq + 1, this.screen)
       if (!packet) return this.stop(job)
       job.frameAt = this.now()
-      if (!job.seq) job.expires = job.frameAt + ttl
+      if (!job.seq) job.expires = job.frameAt + (this.screen.ttl ?? ttl)
       job.seq++
       job.stage = 'ready'
       if (job.identity !== packet.identity) job.recent.clear()
@@ -98,10 +106,10 @@ export class HarmonyLab {
       return this.stop(job)
     const raw = Buffer.from(data, 'base64')
     if (raw.length < 57 || raw.length > 2_097_152 ||
-      raw.readBigUInt64BE(0) !== 0x89504e470d0a1a0an || raw.readUInt32BE(16) !== 720 ||
-      raw.readUInt32BE(20) !== 1560 || createHash('sha256').update(raw).digest('hex') !== hash)
+      raw.readBigUInt64BE(0) !== 0x89504e470d0a1a0an || raw.readUInt32BE(16) !== this.screen.width ||
+      raw.readUInt32BE(20) !== this.screen.height || createHash('sha256').update(raw).digest('hex') !== hash)
       return this.stop(job)
-    if (job.seq === 0) job.expires = this.now() + ttl
+    if (job.seq === 0) job.expires = this.now() + (this.screen.ttl ?? ttl)
     job.seq++
     job.frameAt = this.now()
     if (!job.pending) {
@@ -117,8 +125,8 @@ export class HarmonyLab {
     job.stage = 'ready'
   }
 
-  private open(id: string, video: boolean) {
-    const child = this.start(video)
+  private open(id: string, video: boolean, digest?: string) {
+    const child = this.start(video, digest)
     const job: Job = { id, child, feed: video ? new VideoFeed(this.now) : undefined, stage: 'allocating', expires: this.now() + 600_000,
       seen: this.now(), recent: new Map(), seq: 0, frameAt: 0, enabled: false, pending: false, lastCommand: 0, stopping: false }
     this.job = job
@@ -159,7 +167,7 @@ export class HarmonyLab {
     if (!j.feed.attach(res, j, () => this.stop(j))) throw error(409, 'LAB_BUSY')
   }
 
-  request(value: unknown) {
+  request(value: unknown, approvedDigest?: string) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw bad()
     const body = value as Record<string, unknown>
     const { id, op, seq, points } = body
@@ -171,7 +179,7 @@ export class HarmonyLab {
     if (op === 'start' || op === 'video') {
       shape('id,op')
       if (this.job && (this.job.id !== id || this.job.stopping || !!this.job.feed !== (op === 'video'))) throw error(409, 'LAB_BUSY')
-      if (!this.job) this.open(id, op === 'video')
+      if (!this.job) this.open(id, op === 'video', approvedDigest)
       return { stage: this.job?.stage }
     }
     const j = this.job
@@ -199,7 +207,7 @@ export class HarmonyLab {
     shape('id,op,points,seq')
     const count = op === 'tap' ? 2 : op === 'swipe' ? 4 : op === 'back' ? 0 : -1
     if (!Array.isArray(points) || points.length !== count ||
-        !points.every((n, i) => Number.isInteger(n) && n >= 0 && n < (i % 2 ? 1560 : 720))) throw bad()
+        !points.every((n, i) => Number.isInteger(n) && n >= 0 && n < (i % 2 ? this.screen.height : this.screen.width))) throw bad()
     if (!j.enabled || this.now() - j.lastCommand < 350) throw error(409, 'LAB_LOCKED')
     j.lastCommand = this.now()
     j.pending = true
