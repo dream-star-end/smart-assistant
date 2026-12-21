@@ -119,6 +119,11 @@ function asLastOutcome(value: string): SessionLastOutcome | null {
 }
 
 type TerminalCandidateMessage = {
+  role?: string;
+  status?: string;
+  error?: boolean;
+  _isError?: boolean;
+  _userError?: unknown;
   ts?: number;
   completedAt?: number;
   _dispatchOutcome?: string;
@@ -142,7 +147,11 @@ function findLiveTerminalEntry(
     const m = messages[i];
     if (m._turnStatusRecord) continue;
     const code = typeof m._errorCode === "string" && m._errorCode ? m._errorCode : null;
-    const outcome = asLastOutcome(m._dispatchOutcome ?? "");
+    // 折叠锚点用 _dispatchOutcome；展开后的服务端回复可能只带 status。
+    // 只信 assistant 的终态枚举，工具成功或用户已读都不能覆盖上次失败。
+    const status = m.role === "assistant" && typeof m.status === "string" ? asLastOutcome(m.status) : null;
+    const outcome = asLastOutcome(m._dispatchOutcome ?? "") ??
+      (status === "completed" && (code || m.error || m._isError || m._userError) ? "executed_error" : status);
     const normalized = normalizeTurnErrorCode(code);
     const bestTs = Math.max(finitePositiveMs(m.completedAt) ?? 0, finitePositiveMs(m.ts) ?? 0);
     const messageTimestamp = bestTs > 0 ? bestTs : null;
@@ -318,9 +327,7 @@ type NeedsYouCandidateMessage = TerminalCandidateMessage & {
   toolInput?: unknown;
   input?: unknown;
   output?: unknown;
-  error?: boolean;
   cancelled?: boolean;
-  role?: string;
   text?: string;
   _resolved?: boolean;
   _controlPending?: boolean;

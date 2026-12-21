@@ -40,23 +40,23 @@ export async function sessionTurnHasSuccessfulUsage(
   return (row.rowCount ?? 0) > 0;
 }
 
-function isCompatErrorFinalFrame(
-  frame: Record<string, unknown>,
-  pendingCompatError: boolean,
-  pendingCompatErrorSeq: number | null,
-): boolean {
-  if (!pendingCompatError || frame.isFinal !== true) return false;
-  if (!Array.isArray(frame.blocks) || frame.blocks.length !== 1) return false;
-  const first = frame.blocks[0];
-  if (!first || typeof first !== "object" || Array.isArray(first)) return false;
-  const block = first as Record<string, unknown>;
-  if (block.kind !== "text") return false;
-  if (typeof block.messageId === "string" && block.messageId.length > 0) return false;
-  if (typeof block.text !== "string" || !block.text.startsWith("[error]")) return false;
-  if (pendingCompatErrorSeq !== null && typeof frame.frameSeq === "number") {
-    return frame.frameSeq > pendingCompatErrorSeq;
-  }
-  return true;
+/** A model answer with a message ID or any mixed/tool frame is never a notice. */
+function anonymousFinalText(frame: Record<string, unknown>): string | undefined {
+  if (frame.isFinal !== true || !Array.isArray(frame.blocks) || frame.blocks.length !== 1) return;
+  const block: unknown = frame.blocks[0];
+  if (!block || typeof block !== "object" || Array.isArray(block)) return;
+  const item = block as Record<string, unknown>;
+  if (item.kind !== "text" || typeof item.text !== "string" || item.messageId) return;
+  return item.text;
+}
+
+function isSessionCrashNotice(frame: Record<string, unknown>, text: string): boolean {
+  if (frame.systemNotice === "session_crashed") return true;
+  // Already-running gateways and persisted frames predate systemNotice. Only
+  // their exact out-of-band envelope is exempt, never a quoted model reply.
+  return frame.systemNotice === undefined && frame.channel === "webchat" &&
+    typeof frame.agentId === "string" && frame.agentId.length > 0 && frame.traceId === undefined &&
+    text === "⚠️ AI 进程异常退出，下一条消息将自动恢复上下文。";
 }
 
 export function leftoverFramesToRecoveryRecords(payloads: readonly unknown[]): unknown[] {
@@ -87,7 +87,14 @@ export function leftoverFramesToRecoveryRecords(payloads: readonly unknown[]): u
       continue;
     }
     if (frame.type !== "outbound.message" || !Array.isArray(frame.blocks)) continue;
-    if (isCompatErrorFinalFrame(frame, pendingCompatError, pendingCompatErrorSeq)) {
+    const finalText = anonymousFinalText(frame);
+    // This is independent of the legacy [error] terminator and can arrive on
+    // either side of it. Do not consume the pending error or drop real progress.
+    if (finalText !== undefined && isSessionCrashNotice(frame, finalText)) continue;
+    if (
+      pendingCompatError && finalText?.startsWith("[error]") &&
+      (pendingCompatErrorSeq === null || typeof frame.frameSeq !== "number" || frame.frameSeq > pendingCompatErrorSeq)
+    ) {
       pendingCompatError = false;
       pendingCompatErrorSeq = null;
       continue;

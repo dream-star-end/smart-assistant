@@ -4851,6 +4851,10 @@
           "sessionKey": {
             "type": "string"
           },
+          "systemNotice": {
+            "const": "session_crashed",
+            "type": "string"
+          },
           "traceId": {
             "pattern": "^[A-Za-z0-9_-]{16,64}$",
             "type": "string"

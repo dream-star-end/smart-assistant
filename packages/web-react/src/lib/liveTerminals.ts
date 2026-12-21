@@ -35,7 +35,7 @@ function sameTerminal(a: LiveTerminalEntry | undefined, b: LiveTerminalEntry): b
 export function useLiveTerminals(opts: {
   demo: boolean;
   chat: LiveTerminalChatSource;
-  sessions: ReadonlyArray<Pick<Session, "id">>;
+  sessions: ReadonlyArray<Pick<Session, "id" | "runState" | "lastOutcome" | "lastAt">>;
   applySessionTerminal: (
     sessId: string,
     terminal: LiveTerminalEntry | null,
@@ -50,34 +50,43 @@ export function useLiveTerminals(opts: {
   const snapshotRef = useRef(new Map<string, LiveTerminalEntry>());
   const pendingDeltasRef = useRef<Array<[string, LiveTerminalEntry]>>([]);
   const metaTick = chat.metaVersion ?? chat.version;
+  const lastMetaTick = useRef<number | undefined>(undefined);
 
   const liveTerminals = useMemo(() => {
-    void metaTick;
     if (demo) return snapshotRef.current;
+    const metaChanged = lastMetaTick.current !== metaTick;
+    lastMetaTick.current = metaTick;
     const now = new Set<string>();
-    for (const s of sessions) {
-      if (chat.isSending(s.id)) now.add(s.id);
-    }
     let mutated = false;
-    for (const id of now) {
-      if (terminalsRef.current.delete(id)) mutated = true;
-    }
-    for (const id of sendingIdsRef.current) {
-      if (!now.has(id)) {
+    for (const s of sessions) {
+      const id = s.id;
+      if (chat.isSending(id)) {
+        now.add(id);
+        if (terminalsRef.current.delete(id)) mutated = true;
+        continue;
+      }
+      const prev = terminalsRef.current.get(id);
+      if (!prev && !sendingIdsRef.current.has(id)) continue;
+      // 重连补齐的终态可能晚于 sending → idle；只复核本页跟踪过的会话，不逐 token 扫历史。
+      let entry = prev;
+      if (!prev || metaChanged) {
         const msgs = chat.getSession(id)?.messages;
         const t = deriveLiveTerminalFromMessages(msgs);
         if (t) {
-          const entry: LiveTerminalEntry = {
-            ...t,
-            endedAt: deriveLiveTerminalEndedAt(msgs),
-          };
-          if (!sameTerminal(terminalsRef.current.get(id), entry)) {
-            terminalsRef.current.set(id, entry);
-            pendingDeltasRef.current.push([id, entry]);
-            mutated = true;
-          }
+          const endedAt = deriveLiveTerminalEndedAt(msgs, prev?.endedAt);
+          if (!prev || endedAt >= prev.endedAt) entry = { ...t, endedAt };
         }
       }
+      if (!entry) continue;
+      // 列表带回了更新的终态（如跨设备续跑），本页缓存不再有权遮挡。
+      if (s.runState === "idle" && s.lastOutcome && (s.lastAt ?? 0) > entry.endedAt) {
+        if (terminalsRef.current.delete(id)) mutated = true;
+        continue;
+      }
+      if (sameTerminal(prev, entry)) continue;
+      terminalsRef.current.set(id, entry);
+      pendingDeltasRef.current.push([id, entry]);
+      mutated = true;
     }
     sendingIdsRef.current = now;
     if (mutated) {

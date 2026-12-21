@@ -910,6 +910,8 @@ export const OutboundMessage = Type.Object({
   clientMessageId: Type.Optional(ClientMessageId),
   blocks: Type.Array(OutboundContentBlock),
   isFinal: Type.Boolean(),
+  /** Display-only gateway notification, not model output or recovery progress. */
+  systemNotice: Type.Optional(Type.Literal('session_crashed')),
   // v5 图片体验 — gateway「免模型直投」的图片编辑 / outpaint 交付终帧回带触发它的
   // clientJobId,让前端把结果图原位替换掉对应的「生成中」粒子占位卡
   // (_genPlaceholder.jobId === 此值)。仅 image-edit 直投终帧携带,普通 turn 不带。

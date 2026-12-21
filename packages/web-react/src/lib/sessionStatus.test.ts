@@ -118,6 +118,51 @@ describe("resolveSidebarDot", () => {
 });
 
 describe("deriveLiveTerminalFromMessages", () => {
+  it("展开的恢复 tape 只在 assistant.status 留终态：成功回复取代源错误，结束时刻也跟随回复", () => {
+    const messages = [
+      { role: "user", id: "m-test-original-1", ts: 1797821185000 },
+      {
+        role: "assistant", id: "srv-s-main-t10", ts: 1797821185300, status: "crashed",
+        _isError: true, _errorCode: "ENGINE_ERROR", _clientMessageId: "m-test-original-1",
+        _source: "server", _turnTapeId: "a".repeat(64), _turnTapeExpanded: true, _turnTapeComplete: true,
+      },
+      {
+        role: "user", id: "m-recover-test1234", ts: 1797821186000, _automaticRecovery: true,
+        _recoveryMode: "checkpoint", _recoveryOfClientMessageId: "m-test-original-1",
+      },
+      {
+        role: "assistant", id: "srv-s-main-t11-s0", ts: 1797821253828, status: "completed",
+        _source: "server", _clientMessageId: "m-recover-test1234", _turnTapeExpanded: true,
+        _turnTapeComplete: true, text: "已恢复",
+      },
+    ];
+    expect(resolveSidebarDot(deriveLiveTerminalFromMessages(messages.slice(0, 2))!)).toBe("error");
+    const terminal = deriveLiveTerminalFromMessages(messages);
+    expect(terminal).toEqual({ lastOutcome: "completed", lastErrorCode: null });
+    expect(deriveLiveTerminalEndedAt(messages)).toBe(1797821253828);
+    expect(resolveSidebarDot(terminal!, false)).toBe("none");
+    expect(resolveSidebarDot(terminal!, true)).toBe("unread");
+    expect(deriveSessionNeedsYou({ messages: [
+      ...messages, { role: "permission", toolName: "AskUserQuestion" },
+    ] })).toBe("answer");
+  });
+
+  it("非回复状态不能洗掉失败；新的失败、停止及显式 dispatch 终态优先", () => {
+    const done = { role: "assistant", status: "completed" };
+    const failed = { role: "assistant", status: "crashed" };
+    const dotAfter = (row: typeof done & { _errorCode?: string; _dispatchOutcome?: string; _isError?: boolean }) =>
+      resolveSidebarDot(deriveLiveTerminalFromMessages([done, row])!);
+    expect(dotAfter(failed)).toBe("error");
+    expect(dotAfter({ ...done, _errorCode: "USER_CANCELLED" })).toBe("stopped");
+    expect(dotAfter({ ...done, _errorCode: "ENGINE_ERROR" })).toBe("error");
+    expect(dotAfter({ ...done, _isError: true })).toBe("error");
+    expect(dotAfter({ ...done, _dispatchOutcome: "not_accepted" })).toBe("error");
+    expect(resolveSidebarDot(deriveLiveTerminalFromMessages([
+      failed, { role: "tool", status: "completed" }, { role: "user", status: "replied" },
+      { ...done, _turnStatusRecord: true },
+    ])!)).toBe("error");
+  });
+
   it("倒序取最近终态，跳过 turn_status 阶段提示", () => {
     expect(
       deriveLiveTerminalFromMessages([

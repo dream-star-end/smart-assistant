@@ -8,6 +8,7 @@ import {
   shouldReplayOriginalAfterEmptyExecution,
 } from "@openclaude/protocol";
 import { makeDelegateProgressBlock, toNestedDelegateProgressLine } from "../../../gateway/src/delegateProgress.js";
+import { buildSessionCrashNotice } from "../../../gateway/src/turnFrames.js";
 import {
   leftoverFramesToRecoveryRecords,
   mergeTapeAndLeftoverRecoveryAssessment,
@@ -325,6 +326,86 @@ test("OCV5-1202: real assistant text before outbound.error keeps checkpoint mode
     },
   ]);
   assert.deepEqual(leftoverFramesToRecoveryRecords(interleavedFrames), []);
+});
+
+const crashNotice = buildSessionCrashNotice({
+  sessionKey: "agent:main:webchat:dm:webcrash1491", peerId: "webcrash1491", agentId: "main",
+});
+const legacyCrashNotice = {
+  type: "outbound.message", channel: "webchat", agentId: "main", isFinal: true,
+  blocks: [{ kind: "text", text: "⚠️ AI 进程异常退出，下一条消息将自动恢复上下文。" }],
+};
+
+test("OCV5-1491: empty engine crash replays the question, not a continuation of the preceding task", async () => {
+  const clientMessageId = "m-ocv5-1491-question";
+  assert.equal(crashNotice.systemNotice, "session_crashed");
+  for (const notice of [legacyCrashNotice, crashNotice]) {
+    const frames = [
+      { type: "outbound.turn_status", status: null, frameSeq: 3112 },
+      { type: "outbound.error", code: "engine_error", isFinal: false, frameSeq: 3114 },
+      { ...frame({ kind: "text", text: "[error] 任务执行遇到内部错误，请直接重试本条消息" }, 3115), isFinal: true },
+      { ...notice, frameSeq: 3116 },
+    ].map((item) => ({ payload: Buffer.from(JSON.stringify({ ...item, clientMessageId })) }));
+    const client = {
+      async query(sql: string) {
+        const rows = sql.includes("FROM client_session_live_streams") ? frames : [];
+        return { rows, rowCount: rows.length };
+      },
+    } as unknown as PoolClient;
+    const jobs: Array<{ recoveryMode: string; request: { content: { text: string } } }> = [];
+    const deps = { dispatch: {
+      async cancelPendingPermissionPromptsForTurn() { return 0; },
+      async settleStopControlsForTurn() { return 0; },
+      async settleRecoveryJobForTape() { return []; },
+      async enqueueAutomaticRecoveryJob(_client: PoolClient, job: (typeof jobs)[number]) {
+        jobs.push(job);
+        return true;
+      },
+    } } as unknown as PgSessionsDeps;
+    const question = "都上线了吗";
+    await scheduleAutomaticRecoveryForFinalizedTurn(client, {
+      uid: 3n, sessionUserId: "c:3", sessionId: "webcrash1491", clientMessageId, tapeSha256: "a".repeat(64),
+      currentMessages: [
+        { role: "user", id: "m-ocv5-1491-prev", text: "补上构建上限", ts: 1 },
+        { role: "user", id: clientMessageId, text: question, ts: 2, _routing: { model: "antigravity-gemini-4-neon" } },
+      ],
+      turn: {
+        payload: { clientMessageId, status: "crashed", errorCode: "ENGINE_ERROR", agentId: "main", turnKey: "b".repeat(64) },
+        records: [{ payload: { role: "assistant", status: "crashed", text: "conversation not found",
+          _isError: true, _errorCode: "ENGINE_ERROR" } as MessageLike }],
+      },
+    }, deps);
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0]?.recoveryMode, "replay");
+    assert.equal(jobs[0]?.request.content.text, question);
+  }
+});
+
+test("OCV5-1491: ignore only gateway notices, never an answer, tool or ambiguous final", () => {
+  const projectFrames = leftoverFramesToRecoveryRecords;
+  const text = legacyCrashNotice.blocks[0]!.text;
+  const error = { type: "outbound.error", code: "engine_error" };
+  const renamed = { ...crashNotice, blocks: [{ kind: "text", text: "localized notification" }] };
+  const compat = { ...frame({ kind: "text", text: "[error] internal error" }), isFinal: true };
+  assert.deepEqual(projectFrames([error, renamed, compat]), []);
+  for (const answer of [
+    { ...frame({ kind: "text", text }), isFinal: true },
+    { ...legacyCrashNotice, traceId: "c".repeat(32) },
+    { ...legacyCrashNotice, blocks: [{ kind: "text", text: `${text} 引用` }] },
+    { ...renamed, blocks: [{ kind: "text", text, messageId: "srv-answer" }] },
+    { ...renamed, isFinal: false },
+  ]) {
+    const rows = projectFrames([error, compat, answer, crashNotice]);
+    assert.equal(rows.length, 1);
+    assert.equal(assessTurnRecoveryTape(rows).mode, "checkpoint");
+    assert.equal(shouldReplayOriginalAfterEmptyExecution({ errorCode: "engine_error", records: rows }), false);
+  }
+  const tool = { kind: "tool_use", blockId: "write-1" };
+  for (const frames of [[frame(tool), error, crashNotice], [{ ...crashNotice, blocks: [...crashNotice.blocks, tool] }]]) {
+    const rows = projectFrames(frames);
+    assert.equal(assessTurnRecoveryTape(rows).checkpointSafe, false);
+    assert.equal(shouldReplayOriginalAfterEmptyExecution({ errorCode: "engine_error", records: rows }), false);
+  }
 });
 
 test("OCV5-1267: empty RUNNER_CRASHED with gateway terminal_error never fabricates checkpoint; proven REMOTE_CATALOG_DRIFT_ON_LANE replays original user message", async () => {

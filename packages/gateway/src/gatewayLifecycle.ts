@@ -54,6 +54,7 @@ import { formatJobTerminalMarkdown, injectPayloadFromJobTerminal } from './jobTe
 const ORIGIN_MESSAGE_PREVIOUSLY_FAILED_CODE = 'ORIGIN_MESSAGE_PREVIOUSLY_FAILED'
 import { delegateCallbackMessageId, restoreDelegateJobSnapshots } from './delegateCompleter.js'
 import { eventBus } from './eventBus.js'
+import { buildSessionCrashNotice } from './turnFrames.js'
 import { startEventPersistence } from './eventPersist.js'
 import { startMemoryTurnObserver } from './memoryTurnObserver.js'
 import { startMemoryUsageReporter } from './memoryUsageReporter.js'
@@ -966,23 +967,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
     // Route through deliver() so the ts-stamp path is the single source of truth
     // for stale-final ordering. Preserves original semantics (no-op if no
     // clients are connected — deliver() bails early on empty peer set).
-    // Cast keeps the legacy `agentId` field the crash notification has always
-    // carried; OutboundMessage schema doesn't define it but the client reads
-    // it, and the wire format tolerates extra keys.
-    this.deliver({
-      type: 'outbound.message',
-      sessionKey: ev.sessionKey,
-      channel: 'webchat',
-      peer: { id: ev.peerId, kind: 'dm' },
-      agentId: ev.agentId,
-      blocks: [
-        {
-          kind: 'text',
-          text: '⚠️ AI 进程异常退出，下一条消息将自动恢复上下文。',
-        },
-      ],
-      isFinal: true,
-    } as OutboundMessage)
+    this.deliver(buildSessionCrashNotice(ev))
     this.log.info('pushed crash notification', { peerId: ev.peerId })
 
     // Ordinary pending permissions die with the subprocess. Detached
