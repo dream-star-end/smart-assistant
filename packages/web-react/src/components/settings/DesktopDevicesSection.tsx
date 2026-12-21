@@ -25,6 +25,7 @@ import {
   type DesktopReleaseLatest,
 } from "../../lib/api";
 import { BRAND } from "../../lib/brand";
+import { lastActiveLabel } from "../../lib/sessionExecution";
 import {
   DESKTOP_UPDATE_STATE_EVENT,
   detectMacArchSync,
@@ -49,16 +50,27 @@ import {
   Spinner,
   StatusDot,
   TimeAgo,
-  formatDate,
   useConfirm,
 } from "../ui";
+
+/** 排查用，只在用户主动复制时给出设备 ID 与证书有效期。 */
+function deviceDiagnostics(device: DesktopDeviceSummary): string {
+  return [
+    `设备 ID：${device.id}`,
+    `平台：${device.platform}`,
+    `本机服务：${device.routing_mode === "desktop" ? "开启" : "暂停"}`,
+    `在线：${device.online ? "是" : device.local_only ? "仅限本机" : "否"}`,
+    device.last_seen_at ? `最近活跃：${device.last_seen_at}` : null,
+    device.cert_expires_at ? `凭证有效期至：${device.cert_expires_at}` : null,
+  ].filter(Boolean).join("\n");
+}
 
 function formatPlatformLabel(platform: string): string {
   const normalized = platform.trim().toLowerCase();
   if (normalized === "windows" || normalized === "win32") return "Windows";
   if (normalized === "darwin" || normalized === "macos") return "macOS";
   if (normalized === "linux") return "Linux";
-  if (normalized === "sim") return "模拟设备";
+  if (normalized === "sim") return "Linux";
   return platform || "桌面端";
 }
 
@@ -126,7 +138,7 @@ function DesktopCurrentClientCard({
               </Badge>
             </div>
             <p className="mt-0.5 text-caption text-muted">
-              可直接调起桌面端原生配置、本地工作目录代理与版本更新检查
+              打开桌面端设置、本机工作区与版本更新
             </p>
           </div>
         </div>
@@ -236,7 +248,7 @@ function DesktopCurrentClientCard({
           className="oc-btn-tactile oc-btn-secondary-craft gap-1.5 [@media(hover:none)]:min-h-11"
         >
           <FolderOpen size={14} strokeWidth={1.8} aria-hidden="true" />
-          本地工作目录与代理
+          本机工作区
         </Button>
         <Button
           type="button"
@@ -438,7 +450,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
 
   const {
     nativeLocal, devices, deviceLimit, localModeAvailable, killSwitch, loading, switching, loaded, loadFailed,
-    refresh, switchExecutionEnv,
+    refresh, setDeviceRoutingMode,
   } = useDesktopExecutionEnv(auth, { manageDevices: true, watchFocus: true });
   const [adding, setAdding] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
@@ -456,7 +468,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
     if (!auth || busy || loadFailed) return;
     const epoch = auth.snapshot().epoch;
     const name = device.public_name || "未命名电脑";
-    const identity = formatPlatformLabel(device.platform) + " · " + device.id.slice(0, 8);
+    const identity = [formatPlatformLabel(device.platform), lastActiveLabel(device.last_seen_at)].filter(Boolean).join(" · ");
     const pause = device.routing_mode === "desktop";
     const revoke = action === "revoke";
     setPending(device.id);
@@ -495,7 +507,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
           setNotice(name + "已启用，正在重新连接本机服务。");
           return;
         }
-        const result = await switchExecutionEnv(pause ? "cloud" : "desktop", device.id);
+        const result = await setDeviceRoutingMode(pause ? "cloud" : "desktop", device.id);
         if (!result) {
           setError("设备状态已改变，请刷新后重试。");
           return;
@@ -550,7 +562,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
           </div>
           {killSwitch && (
             <Alert tone="warning" data-testid="desktop-killswitch-alert">
-              本机模式临时维护中。已选择本机的会话不会自动切换至云端。
+              本机执行临时维护中。在电脑上运行的对话不会自动转到云端。
             </Alert>
           )}
           {full && <Alert tone="warning">已绑定 {deviceLimit} 台电脑。要添加新电脑，请先解绑不再使用的设备。</Alert>}
@@ -604,27 +616,21 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
                           {isThisMachine && <Badge tone="accent" size="sm">本机</Badge>}
                           <Badge tone={ready ? "success" : "neutral"} size="sm" data-testid={"desktop-device-status-" + device.id}>
                             <StatusDot tone={ready ? "success" : "neutral"} />
-                            {paused ? "已暂停" : device.online ? "在线" : "离线"}
+                            {paused ? "已暂停" : device.local_only ? "仅限该电脑" : device.online ? "在线" : "离线"}
                           </Badge>
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-muted">
                           <span>{formatPlatformLabel(device.platform)}</span>
                           <span>最后活跃：{device.last_seen_at ? <TimeAgo value={device.last_seen_at} /> : "暂无记录"}</span>
-                          <details className="group open:basis-full">
-                            <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded hover:text-fg focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
-                              <ChevronRight size={13} className="group-open:rotate-90" aria-hidden="true" />设备详情
-                            </summary>
-                            <div className="mt-1 space-y-1 break-all">
-                              <p>设备 ID：<code className="select-all">{device.id}</code></p>
-                              {device.cert_expires_at && <p>证书到期：{formatDate(device.cert_expires_at, "date")}</p>}
-                            </div>
-                          </details>
+                          <CopyChip value={deviceDiagnostics(device)} label="复制诊断信息" mono={false} />
                         </div>
                         {!device.online && (
                           <p className="mt-1 text-caption text-muted">
-                            {isThisMachine && paused
-                              ? "点击「启用此电脑」重新连接。"
-                              : "在这台电脑上打开「本机工作区」重新连接。"}
+                            {device.local_only
+                              ? "这台电脑只允许在本机使用。可在该电脑的「本机工作区」中开启「允许其他设备访问」。"
+                              : isThisMachine && paused
+                                ? "点击「启用此电脑」重新连接。"
+                                : "在这台电脑上打开「本机工作区」重新连接。"}
                           </p>
                         )}
                       </div>
@@ -655,7 +661,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
             </ul>
           )}
           <p className="border-t border-border pt-3 text-caption leading-relaxed text-muted">
-            在会话输入框的「＋ → 运行环境」选择云端或已授权的在线电脑。离线时不会自动转到云端。
+            新对话可在输入框下方的运行位置中选择云端或在线的电脑。电脑离线时，消息不会自动转到云端。
           </p>
         </div>
       )}

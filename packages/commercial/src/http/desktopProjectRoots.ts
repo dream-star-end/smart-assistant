@@ -19,11 +19,11 @@ import {
 } from "./desktopEnrollHelpers.js";
 import { HttpError, readJsonBody, sendJson } from "./util.js";
 
-const MAX_PROJECT_ROOTS = 200;
+const MAX_PROJECT_ROOTS = 200; // limit-registered: commercial.desktop_project_roots.max_bindings
 const FIELD_LIMITS = { project_id: 64, folder_name: 255, path: 4096 } as const;
 const UNSAFE_TEXT = /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u;
 // 200 bindings with deep paths outgrow the 64 KiB auth-body default.
-const MAX_BODY_BYTES = 1024 * 1024;
+const MAX_BODY_BYTES = 1024 * 1024; // limit-registered: commercial.desktop_project_roots.max_body_bytes
 
 function validText(value: unknown, max: number): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= max && !UNSAFE_TEXT.test(value);

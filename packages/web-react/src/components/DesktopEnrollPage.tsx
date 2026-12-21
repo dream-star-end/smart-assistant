@@ -38,7 +38,7 @@ export function openEnrollDeepLink(url: string): void {
 function enrollErrorCopy(err: unknown): { message: string; deviceLimit: boolean } {
   if (err instanceof ApiError) {
     if (err.status === 403 || err.code === "DESKTOP_NOT_ENTITLED") {
-      return { message: "本地模式尚未对你的账号开放", deviceLimit: false };
+      return { message: "本机工作区尚未对你的账号开放", deviceLimit: false };
     }
     if (err.status === 409 && err.code === "DEVICE_LIMIT") {
       return { message: "已达到设备上限。请到「设置 → 设备管理」选择不再使用的电脑解绑。", deviceLimit: true };
@@ -47,7 +47,7 @@ function enrollErrorCopy(err: unknown): { message: string; deviceLimit: boolean 
       return { message: `链接已过期，请在 ${BRAND.nameEn} 里重新发起`, deviceLimit: false };
     }
     if (err.status === 404) {
-      return { message: "本地模式未启用", deviceLimit: false };
+      return { message: "当前服务暂未开放本机工作区", deviceLimit: false };
     }
     if (err.status === 429 || err.code === "RATE_LIMITED") {
       return { message: "操作过于频繁，请稍后再试", deviceLimit: false };
@@ -136,7 +136,7 @@ export function DesktopEnrollPage({ auth }: { auth: AuthSession }) {
                   </Button>
                 }
               >
-                链接无效，请回到 {BRAND.nameEn} 里重新发起「本地模式」登记。
+                链接无效，请回到 {BRAND.nameEn} 里重新发起「本机工作区」连接。
               </Alert>
             ) : phase === "returning" ? (
               <div className="flex flex-col gap-4">
@@ -158,8 +158,7 @@ export function DesktopEnrollPage({ auth }: { auth: AuthSession }) {
                 >
                   <p className="font-medium text-fg">浏览器没有自动唤起桌面端？</p>
                   <p>
-                    1. 请检查浏览器顶部或地址栏弹窗，允许打开{" "}
-                    <span className="font-mono text-fg">openclaude://</span> 链接。
+                    1. 请检查浏览器顶部或地址栏弹窗，允许打开从简桌面端链接（openclaude://）。
                   </p>
                   <p>2. 点击上方「打开 {BRAND.nameEn}」重试唤起，或手动切回已打开的桌面端窗口。</p>
                 </div>

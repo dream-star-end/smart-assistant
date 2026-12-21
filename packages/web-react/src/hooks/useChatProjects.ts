@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useToast } from "../components/ui";
 import { api, apiErrorMessage } from "../lib/api";
+import {
+  PROJECT_FOLDER_BOUND_EVENT,
+  parseProjectFolderBoundDetail,
+  projectFolderErrorMessage,
+  triggerDesktopShellAction,
+} from "../lib/desktopClientEnv";
 import { DEFAULT_PROJECT_ID } from "../lib/projectConstants";
 import {
   fenceAndDeleteProject,
@@ -63,7 +69,13 @@ export type UseChatProjectsOptions = {
   onRestoreProjectSessions?: (projectId: string, sessionIds: string[]) => void;
 };
 
-export type CreateProjectInput = { name: string; instructions?: string; color?: string };
+export type CreateProjectInput = {
+  name: string;
+  instructions?: string;
+  color?: string;
+  /** 桌面版：创建后弹系统选择框关联本机文件夹；nameFromFolder = 用文件夹名作项目名。 */
+  localFolder?: { nameFromFolder: boolean };
+};
 
 /** 项目列表拉取失败后的自动重试间隔（仅在失败态且标签可见时计时）。 */
 export const PROJECTS_RETRY_MS = 30_000;
@@ -126,6 +138,8 @@ export function useChatProjects(opts: UseChatProjectsOptions): UseChatProjects {
   const listFailedRef = useRef(false);
   const projectsRef = useRef(projects);
   projectsRef.current = projects;
+  /** 刚建的「名称留空」本机文件夹项目：桌面回传文件夹名后用它重命名。 */
+  const nameFromFolderRef = useRef(new Set<string>());
 
   const captureOwner = useCallback(() => {
     const gen = listGenRef.current;
@@ -254,6 +268,10 @@ export function useChatProjects(opts: UseChatProjectsOptions): UseChatProjects {
         });
         if (!owner.isCurrent()) return null;
         setProjects((c) => c.map((p) => (p.id === tempId ? created : p)));
+        if (input.localFolder) {
+          if (input.localFolder.nameFromFolder) nameFromFolderRef.current.add(created.id);
+          triggerDesktopShellAction({ type: "bind-project-folder", projectId: created.id });
+        }
         return created;
       } catch (e) {
         if (!owner.isCurrent()) return null;
@@ -469,6 +487,32 @@ export function useChatProjects(opts: UseChatProjectsOptions): UseChatProjects {
     },
     [demo, captureOwner, toast],
   );
+
+  // 桌面版关联 / 取消本机文件夹的结果：名称留空的新项目用文件夹名回填，失败给出中文提示。
+  useEffect(() => {
+    const onBound = (e: Event) => {
+      const detail = parseProjectFolderBoundDetail((e as CustomEvent).detail);
+      if (!detail || !projectsRef.current.some((p) => p.id === detail.projectId)) return;
+      const pendingName = nameFromFolderRef.current.has(detail.projectId);
+      if (detail.action === "bind" && (detail.ok || detail.cancelled)) nameFromFolderRef.current.delete(detail.projectId);
+      if (detail.ok) {
+        if (detail.action === "bind" && pendingName && detail.folderName) {
+          void updateProject(detail.projectId, { name: detail.folderName.slice(0, 60) }).catch(() => {});
+        }
+        if (detail.action === "bind") toast(`已关联本机文件夹${detail.folderName ? `「${detail.folderName}」` : ""}`, "success");
+        if (detail.action === "unbind") toast("已取消关联本机文件夹", "success");
+        return;
+      }
+      if (detail.cancelled) {
+        if (pendingName) toast("未选择文件夹，可稍后在项目设置里关联本机文件夹", "info");
+        return;
+      }
+      const message = projectFolderErrorMessage(detail.error);
+      if (message) toast(message, "error");
+    };
+    window.addEventListener(PROJECT_FOLDER_BOUND_EVENT, onBound);
+    return () => window.removeEventListener(PROJECT_FOLDER_BOUND_EVENT, onBound);
+  }, [toast, updateProject]);
 
   const reorderProjects = useCallback(
     async (orderedIds: string[]) => {

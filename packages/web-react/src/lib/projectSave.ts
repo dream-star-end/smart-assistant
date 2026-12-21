@@ -44,16 +44,39 @@ function ymd(now: Date): string {
   return `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}`;
 }
 
+/** 4 位稳定 base36 哈希，用于给中文标题生成稳定且不易冲突的 ASCII 后缀。 */
+function stableTag(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return ((h >>> 0) % 36 ** 4).toString(36).padStart(4, "0");
+}
+
 /**
- * 记忆文件名（不含 .md）：第一行的英文部分 + 日期 + 4 位随机后缀。同名不同内容的记忆
- * 会和已有那条冲突，所以默认名带随机后缀，基本不会撞上。
+ * 记忆文件名（不含 .md）：第一行/标题的英文部分 + 日期 + 4 位后缀。
+ * 传入 rand 时按 rand 生成随机后缀；未传 rand 时对标题做稳定哈希，中文标题得到稳定的 note-YYYYMMDD-xxxx。
  */
-export function memorySlugFor(text: string, now = new Date(), rand = Math.random): string {
-  const base = asciiSlug(firstLine(text, 200), 40) || "note";
-  const suffix = Math.floor(rand() * 36 ** 4)
-    .toString(36)
-    .padStart(4, "0");
+export function memorySlugFor(text: string, now = new Date(), rand?: () => number): string {
+  const line = firstLine(text, 200);
+  const base = asciiSlug(line, 40) || "note";
+  const suffix = rand
+    ? Math.floor(rand() * 36 ** 4)
+        .toString(36)
+        .padStart(4, "0")
+    : stableTag(line || text.trim() || "note");
   return `${base}-${ymd(now)}-${suffix}`;
+}
+
+/** 若用户修改了记忆标题且正文首行不是该标题，把标题作为一级标题写进正文顶部（不超过上限）。 */
+export function composeMemoryContent(title: string, content: string): string {
+  const body = content.trim();
+  const heading = title.trim();
+  if (!heading || !body) return body;
+  if (firstLine(body, 60) === heading) return body;
+  const combined = `# ${heading}\n\n${body}`;
+  return combined.length <= MEMORY_CONTENT_MAX ? combined : body;
 }
 
 export function trimForMemory(text: string): string {
@@ -63,20 +86,36 @@ export function trimForMemory(text: string): string {
 
 export function validateMemorySlug(slug: string): string | null {
   const s = slug.trim();
-  if (!s) return "请填写名称";
-  if (!MEMORY_SLUG_RE.test(s)) return "名称只能用英文字母、数字、- 和 _，最长 61 个字符";
-  if (s.toLowerCase() === "project" || s.toLowerCase() === "user") return "这个名称是保留的，换一个";
+  if (!s) return "请填写文件名";
+  if (!MEMORY_SLUG_RE.test(s)) return "文件名只能用英文字母、数字、- 和 _，最长 61 个字符";
+  if (s.toLowerCase() === "project" || s.toLowerCase() === "user") return "这个文件名是保留的，换一个";
   return null;
 }
 
+/**
+ * 技能 ID：优先取标题里的英文词；纯中文标题生成稳定的 skill-YYYYMMDD-xxxx，避免同日多个中文技能撞名。
+ */
 export function skillNameFor(text: string, now = new Date()): string {
-  return asciiSlug(firstLine(text, 200), 48) || `project-skill-${ymd(now)}`;
+  const line = firstLine(text, 200);
+  const ascii = asciiSlug(line, 48);
+  if (ascii) return ascii;
+  if (!line) return `project-skill-${ymd(now)}`;
+  return `skill-${ymd(now)}-${stableTag(line)}`;
+}
+
+/** 若用户填写了不同于正文首行的技能名称，且正文尚未以一级标题开头，则补为一级标题以便展示人话标题。 */
+export function composeSkillBody(title: string, body: string): string {
+  const trimmed = body.trim();
+  const heading = title.trim();
+  if (!heading || !trimmed) return trimmed;
+  if (firstLine(trimmed, 60) === heading || /^#\s+/.test(trimmed)) return trimmed;
+  return `# ${heading}\n\n${trimmed}`;
 }
 
 export function validateSkillName(name: string): string | null {
-  if (!name) return "请填写技能名";
-  if (name.length > SKILL_NAME_MAX) return `技能名最长 ${SKILL_NAME_MAX} 个字符`;
-  if (!SKILL_NAME_RE.test(name)) return "技能名只能用小写英文字母、数字和 -，且不能以 - 开头";
+  if (!name) return "请填写技能 ID";
+  if (name.length > SKILL_NAME_MAX) return `技能 ID 最长 ${SKILL_NAME_MAX} 个字符`;
+  if (!SKILL_NAME_RE.test(name)) return "技能 ID 只能用小写英文字母、数字和 -，且不能以 - 开头";
   return null;
 }
 

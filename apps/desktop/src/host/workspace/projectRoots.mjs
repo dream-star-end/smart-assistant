@@ -3,7 +3,7 @@ import path from 'node:path'
 
 export const PROJECT_ROOTS_FILE_NAME = 'project-roots.json'
 export const PROJECT_ROOTS_VERSION = 1
-export const MAX_PROJECT_ROOTS = 200
+export const MAX_PROJECT_ROOTS = 200 // limit-registered: desktop.project_roots.max_bindings
 const PROJECT_ID_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/
 

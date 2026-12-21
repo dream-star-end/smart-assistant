@@ -260,6 +260,75 @@ describe("useChatProjects createProject", () => {
     expect(createSpy).not.toHaveBeenCalled();
     expect((got as ChatProject | null)?.name).toBe("演示项目");
   });
+
+  test("桌面版本机文件夹项目：创建后唤起绑定，桌面回传文件夹名后把占位名改成文件夹名", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 ClarvyDesktop/1.2.3 (darwin; arm64)");
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const created: ChatProject = { ...proj("p-local"), name: "本机项目" };
+    vi.spyOn(api, "listChatProjects").mockResolvedValue([]);
+    vi.spyOn(api, "createChatProject").mockResolvedValue(created);
+    const patchSpy = vi
+      .spyOn(api, "patchChatProject")
+      .mockImplementation(async (_a, id, patch) => ({ ...created, id, ...(patch as { name: string }) }));
+    const auth = createMemoryAuthSession(() => {}, "tok");
+    const { result } = renderHook(
+      () =>
+        useChatProjects({
+          demo: false,
+          auth,
+          authSession: auth,
+          userId: "u1",
+          promptText: async () => null,
+          confirmDialog: async () => true,
+        }),
+      { wrapper: ToastProvider },
+    );
+    await waitFor(() => expect(api.listChatProjects).toHaveBeenCalled());
+    await act(async () => {
+      await result.current.createProject({ name: "本机项目", localFolder: { nameFromFolder: true } });
+    });
+    expect(openSpy).toHaveBeenCalledWith("/__desktop/open-project?projectId=p-local", "_blank");
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent("clarvy:project-folder-bound", {
+          detail: { projectId: "p-local", ok: true, cancelled: false, action: "bind", folderName: "my-app", deviceId: "d1", error: null },
+        }),
+      );
+    });
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith(auth, "p-local", { name: "my-app" }));
+    expect(result.current.projects.find((p) => p.id === "p-local")?.name).toBe("my-app");
+    // 之后的「更换文件夹」不再改名。
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent("clarvy:project-folder-bound", {
+          detail: { projectId: "p-local", ok: true, cancelled: false, action: "bind", folderName: "other", deviceId: "d1", error: null },
+        }),
+      );
+    });
+    expect(patchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("网页版普通项目不唤起桌面动作", async () => {
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    vi.spyOn(api, "listChatProjects").mockResolvedValue([]);
+    vi.spyOn(api, "createChatProject").mockResolvedValue(proj("p-cloud"));
+    const auth = createMemoryAuthSession(() => {}, "tok");
+    const { result } = renderHook(() =>
+      useChatProjects({
+        demo: false,
+        auth,
+        authSession: auth,
+        userId: "u1",
+        promptText: async () => null,
+        confirmDialog: async () => true,
+      }),
+    );
+    await waitFor(() => expect(api.listChatProjects).toHaveBeenCalled());
+    await act(async () => {
+      await result.current.createProject({ name: "云端" });
+    });
+    expect(openSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe("useChatProjects archive / pin / fenced delete / restore", () => {

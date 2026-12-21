@@ -4,6 +4,8 @@ import { createMemoryAuthSession } from "./authSession";
 import {
   MEMORY_CONTENT_MAX,
   asciiSlug,
+  composeMemoryContent,
+  composeSkillBody,
   firstLine,
   memorySlugFor,
   saveMessageAsProjectMemory,
@@ -48,17 +50,33 @@ describe("drafts", () => {
     expect(firstLine("   \n")).toBe("");
   });
 
-  test("memory slug: ascii words of the first line + date + suffix; Chinese falls back to note", () => {
+  test("memory slug: ascii words of the first line + date + suffix; Chinese falls back to stable note slug", () => {
     const now = new Date(2026, 9, 9, 12);
     expect(memorySlugFor("# Release checklist v2\n…", now, () => 0)).toBe("release-checklist-v2-20261009-0000");
     const zh = memorySlugFor("项目约定：周五发版", now, () => 0.5);
     expect(zh).toMatch(/^note-20261009-[0-9a-z]{4}$/);
+    // 不传 rand 时对中文标题生成稳定 slug
+    const stable1 = memorySlugFor("项目约定：周五发版", now);
+    const stable2 = memorySlugFor("项目约定：周五发版", now);
+    const other = memorySlugFor("测试环境账号说明", now);
+    expect(stable1).toBe(stable2);
+    expect(stable1).toMatch(/^note-20261009-[0-9a-z]{4}$/);
+    expect(stable1).not.toBe(other);
     expect(validateMemorySlug(zh)).toBeNull();
     expect(validateMemorySlug(memorySlugFor("A".repeat(300), now))).toBeNull();
     expect(validateMemorySlug("")).not.toBeNull();
     expect(validateMemorySlug("中文")).not.toBeNull();
     expect(validateMemorySlug("-x")).not.toBeNull();
     expect(validateMemorySlug("project")).not.toBeNull();
+  });
+
+  test("composeMemoryContent & composeSkillBody preserve custom Chinese titles without duplicating existing headings", () => {
+    expect(composeMemoryContent("Release rules", "## Release rules\n每周五发版")).toBe("## Release rules\n每周五发版");
+    expect(composeMemoryContent("周五发版规范", "每周五发版，发版前跑冒烟。")).toBe(
+      "# 周五发版规范\n\n每周五发版，发版前跑冒烟。",
+    );
+    expect(composeSkillBody("周报整理", "按项目汇总进展")).toBe("# 周报整理\n\n按项目汇总进展");
+    expect(composeSkillBody("周报整理", "# 已有标题\n按项目汇总进展")).toBe("# 已有标题\n按项目汇总进展");
   });
 
   test("memory content is trimmed to the cap", () => {
@@ -68,10 +86,15 @@ describe("drafts", () => {
     expect(long.endsWith("…")).toBe(true);
   });
 
-  test("skill name follows the skills API rule", () => {
+  test("skill name follows the skills API rule and generates stable ASCII IDs for Chinese titles", () => {
     expect(asciiSlug("Hello, World!!", 64)).toBe("hello-world");
     expect(skillNameFor("Deploy Checklist (prod)")).toBe("deploy-checklist-prod");
-    expect(skillNameFor("发版检查", new Date(2026, 0, 2))).toBe("project-skill-20260102");
+    const zhSkill1 = skillNameFor("发版检查", new Date(2026, 0, 2));
+    const zhSkill2 = skillNameFor("发版检查", new Date(2026, 0, 2));
+    expect(zhSkill1).toBe(zhSkill2);
+    expect(zhSkill1).toMatch(/^skill-20260102-[0-9a-z]{4}$/);
+    expect(validateSkillName(zhSkill1)).toBeNull();
+    expect(skillNameFor("", new Date(2026, 0, 2))).toBe("project-skill-20260102");
     expect(validateSkillName("weekly-report")).toBeNull();
     expect(validateSkillName("Weekly")).not.toBeNull();
     expect(validateSkillName("-x")).not.toBeNull();

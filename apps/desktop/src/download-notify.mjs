@@ -2,7 +2,7 @@ export const DOWNLOAD_NOTIFICATION_TITLE = '从简'
 export const DOWNLOAD_NOTIFICATION_BODY = '下载已完成'
 export const LIVE_NOTIFICATION_LIMIT = 20
 const OPAQUE_DOWNLOAD_ID = /^[A-Za-z0-9_-]{1,128}$/
-const MAX_NOTIFICATION_FILENAME_LENGTH = 64
+const MAX_NOTIFICATION_FILENAME_LENGTH = 64 // limit-registered: desktop.download_notify.max_filename_length
 
 export function formatDownloadNotificationBody(fileName) {
   if (typeof fileName !== 'string') return DOWNLOAD_NOTIFICATION_BODY

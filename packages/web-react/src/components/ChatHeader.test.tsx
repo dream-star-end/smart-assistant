@@ -607,7 +607,7 @@ describe("ChatHeader Web ↔ Desktop 跨端协同入口", () => {
     expect(screen.queryByTestId("overflow-open-in-desktop-item")).toBeNull();
   });
 
-  it("桌面端内在更多菜单提供「在浏览器中打开」与「本地工作区」，触发零 preload /__desktop/* 动作", async () => {
+  it("桌面端内在更多菜单提供「在浏览器中打开」与「本机工作区」，触发零 preload /__desktop/* 动作", async () => {
     Object.defineProperty(navigator, "userAgent", {
       value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.5.0 (win32; x64)",
       configurable: true,
@@ -629,8 +629,34 @@ describe("ChatHeader Web ↔ Desktop 跨端协同入口", () => {
 
     openOverflowMenu();
     const localItem = await screen.findByTestId("overflow-local-workspace-item");
-    expect(localItem).toHaveTextContent("本地工作区");
+    expect(localItem).toHaveTextContent("本机工作区");
     fireEvent.click(localItem);
     expect(openSpy).toHaveBeenLastCalledWith("/__desktop/local-host", "_blank");
+  });
+});
+
+describe("ChatHeader 运行位置", () => {
+  const device = {
+    id: "dev-1", public_name: "MacBook-Pro", platform: "macos", online: true, routing_mode: "desktop" as const,
+    cert_expires_at: null, last_enrolled_at: null, last_seen_at: null, project_roots: [],
+  };
+  const execution = (over: Record<string, unknown>) =>
+    ({ deviceId: null, devices: [device], awaitingConfirmation: false, ...over }) as unknown as ChatHeaderProps["execution"];
+
+  it("云端对话不占位", () => {
+    renderHeader({ sessionTitle: "周报", execution: execution({}) });
+    expect(screen.queryByTestId("chat-header-execution")).toBeNull();
+  });
+
+  it("本机对话在标题旁显示「本机 · 设备名」，电脑不可用时标出离线", () => {
+    const view = renderHeader({ sessionTitle: "周报", execution: execution({ deviceId: "dev-1" }) });
+    const chip = screen.getByTestId("chat-header-execution");
+    expect(chip).toHaveTextContent("本机 · MacBook-Pro");
+    expect(chip).not.toHaveTextContent("离线");
+    view.rerender(
+      <ChatHeader agent={MAIN_AGENT} onAgentClick={() => {}} models={MODELS} selectedModelId="glm-5.2" onSelectModel={() => {}}
+        sessionTitle="周报" execution={execution({ deviceId: "dev-1", awaitingConfirmation: true })} />,
+    );
+    expect(screen.getByTestId("chat-header-execution")).toHaveTextContent("离线");
   });
 });

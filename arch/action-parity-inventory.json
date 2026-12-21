@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 588,
+    "totalEntries": 589,
     "bySurface": {
-      "http_commercial": 383,
+      "http_commercial": 384,
       "http_org": 40,
       "system_operation": 55,
       "gateway_bridge": 110
@@ -11,7 +11,7 @@
     "byCoverageStatus": {
       "full": 88,
       "partial": 79,
-      "manual_l3": 74,
+      "manual_l3": 75,
       "exempt_internal": 12,
       "unresolved": 335
     },
@@ -19,7 +19,7 @@
       "readable": 84,
       "direct_writable": 13,
       "confirm_required": 37,
-      "manual_only": 107,
+      "manual_only": 108,
       "exempt": 12,
       "unverified": 335
     },
@@ -6758,6 +6758,21 @@
       "operationIds": [],
       "subAction": null,
       "businessHandler": "handlePilotDecision",
+      "authoritativePolicyId": "policy.auth.session.manual_l3",
+      "coverageStatus": "manual_l3",
+      "businessCapability": "manual_only",
+      "criticalDomain": false,
+      "owner": "auth-security",
+      "targetMilestone": "P3"
+    },
+    {
+      "actionKey": "http_commercial:POST:/api/desktop/project-roots",
+      "sourceSurface": "http_commercial",
+      "method": "POST",
+      "canonicalPath": "/api/desktop/project-roots",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "handleDesktopProjectRoots",
       "authoritativePolicyId": "policy.auth.session.manual_l3",
       "coverageStatus": "manual_l3",
       "businessCapability": "manual_only",

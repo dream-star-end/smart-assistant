@@ -8,7 +8,7 @@ export const LOG_DIR_NAME = 'logs'
 export const LOG_MAX_BYTES = 20 * 1024 * 1024
 export const LOG_MAX_FILES = 5
 const FLUSH_INTERVAL_MS = 50
-const MAX_PENDING_LINES = 512
+const MAX_PENDING_LINES = 512 // limit-registered: desktop.host_log.max_pending_lines
 
 const SECRET_KEY = /verifier|token|secret|password|private[_-]?key|credential|pem|cert/i
 

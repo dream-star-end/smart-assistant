@@ -3121,3 +3121,70 @@ describe("Sidebar 改版重构（OCV5-1047 / OCV5-1051：去中间进度条 / �
     expect(onRetryInitialList).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("Sidebar 运行位置", () => {
+  const projectsOn = { projects: [] as ChatProject[], onCreateProject: () => {} };
+
+  it("只给本机对话加电脑小图标，有本机对话时出现「全部 / 云端 / 本机」筛选", async () => {
+    renderSidebar({
+      ...projectsOn,
+      sessions: [
+        session({ id: "s-cloud", title: "云端周报" }),
+        session({ id: "s-local", title: "本机脚本", executionDeviceId: "dev-1" }),
+      ],
+    });
+    const localRow = screen.getByRole("button", { name: "本机脚本" });
+    expect(within(localRow).getByTestId("session-row-local")).toBeInTheDocument();
+    const cloudRow = screen.getByRole("button", { name: "云端周报" });
+    expect(within(cloudRow).queryByTestId("session-row-local")).toBeNull();
+
+    fireEvent.pointerDown(screen.getByTestId("sidebar-env-filter"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.click(await screen.findByTestId("sidebar-env-filter-local"));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "云端周报" })).toBeNull());
+    expect(screen.getByRole("button", { name: "本机脚本" })).toBeInTheDocument();
+    expect(screen.getByTestId("sidebar-env-filter")).toHaveTextContent("本机");
+
+    fireEvent.pointerDown(screen.getByTestId("sidebar-env-filter"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.click(await screen.findByTestId("sidebar-env-filter-cloud"));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "本机脚本" })).toBeNull());
+    expect(screen.getByRole("button", { name: "云端周报" })).toBeInTheDocument();
+  });
+
+  it("纯云端账号不显示运行位置筛选", () => {
+    renderSidebar({ ...projectsOn, sessions: listSessions });
+    expect(screen.queryByTestId("sidebar-env-filter")).toBeNull();
+  });
+
+  it("「新建项目」是带文字的按钮，沿用 onCreateProject", () => {
+    const onCreateProject = vi.fn();
+    renderSidebar({ projects: [], onCreateProject, sessions: listSessions });
+    const btn = within(screen.getByTestId("sidebar-view-bar")).getByTestId("sidebar-create-project");
+    expect(btn).toHaveTextContent("新建项目");
+    fireEvent.click(btn);
+    expect(onCreateProject).toHaveBeenCalledOnce();
+  });
+
+  it("用时时钟只在页面可见时走：后台不重渲，回到前台立刻补一次", () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    try {
+      const startedAt = Date.now();
+      renderSidebar({
+        ...projectsOn,
+        sessions: [session({ id: "s-run", title: "运行中", runState: "running", createdAt: startedAt })],
+      });
+      const duration = () => screen.getByRole("button", { name: "运行中" }).closest("div")!
+        .querySelector("[data-session-duration]")?.textContent;
+      const before = duration();
+      visibility.mockReturnValue("hidden");
+      act(() => { vi.advanceTimersByTime(5 * 60_000); });
+      expect(duration()).toBe(before);
+      visibility.mockReturnValue("visible");
+      act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+      expect(duration()).not.toBe(before);
+    } finally {
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});

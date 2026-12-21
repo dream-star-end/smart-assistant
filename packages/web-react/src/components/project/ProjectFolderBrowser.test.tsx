@@ -97,14 +97,52 @@ describe("ProjectFolderBrowser", () => {
     expect(upload).not.toHaveBeenCalled();
   });
 
-  it("超过 2 MB 的文件不给下载和加入常用", async () => {
+  it("加载失败时按钮标为「重试」且点击后重新加载", async () => {
+    listProjectWorkspace.mockRejectedValueOnce(Object.assign(new Error("boom"), { status: 500 }));
+    listProjectWorkspace.mockResolvedValueOnce(ROOT);
+    renderBrowser();
+    const retry = await screen.findByRole("button", { name: "重试" });
+    expect(screen.queryByRole("button", { name: "继续" })).toBeNull();
+    fireEvent.click(retry);
+    expect(await screen.findByText("README.md")).toBeInTheDocument();
+    expect(listProjectWorkspace).toHaveBeenCalledTimes(2);
+  });
+
+  it("超过 2 MB 的文件给出导出说明与操作入口，不再只是静态提示", async () => {
     listProjectWorkspace.mockResolvedValue({
       ...ROOT,
       entries: [{ name: "big.zip", type: "file", size: 3 * 1024 * 1024, mtime: 1 }],
     });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
     renderBrowser();
     expect(await screen.findByText(/超过 2 MB/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "下载 big.zip" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "导出大文件 big.zip" }));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("请把项目工作区里的文件「big.zip」导出为可下载文件。"),
+    );
+
+    cleanup();
+    const onExportLargeFile = vi.fn();
+    const auth = createMemoryAuthSession(() => {}, "tok");
+    render(
+      <ToastProvider>
+        <TooltipProvider>
+          <ProjectFolderBrowser
+            chatProjectId="p1"
+            boardProjectId={BOARD}
+            authSession={auth}
+            onExportLargeFile={onExportLargeFile}
+          />
+        </TooltipProvider>
+      </ToastProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "导出大文件 big.zip" }));
+    expect(onExportLargeFile).toHaveBeenCalledWith("big.zip", "big.zip");
   });
 
   it("没有自己的文件夹（404）时给出说明而不是报错", async () => {

@@ -1,8 +1,41 @@
-import { Archive, ChevronsDownUp, ListChecks, Plus } from "lucide-react";
+import { Archive, Check, ChevronDown, ChevronsDownUp, ListChecks, Plus } from "lucide-react";
 import type { ChatProject } from "../../lib/types";
 import { cn } from "../../lib/utils";
-import { IconButton } from "../ui";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, IconButton } from "../ui";
 import type { SidebarViewMode } from "./flattenItems";
+
+/** 侧栏按运行位置筛选会话；只对用过本机的账号显示。 */
+export type SidebarEnvFilter = "all" | "cloud" | "local";
+const ENV_FILTER_LABEL: Record<SidebarEnvFilter, string> = { all: "全部", cloud: "云端", local: "本机" };
+
+function SidebarEnvFilterMenu({ value, onChange }: { value: SidebarEnvFilter; onChange: (next: SidebarEnvFilter) => void }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          data-testid="sidebar-env-filter"
+          aria-label={`按运行位置筛选：${ENV_FILTER_LABEL[value]}`}
+          className={cn(
+            "oc-btn-tactile inline-flex h-6 items-center gap-0.5 rounded-md px-1.5 text-caption font-medium text-faint outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
+            value !== "all" && "text-fg",
+          )}
+        >
+          {ENV_FILTER_LABEL[value]}
+          <ChevronDown size={11} strokeWidth={1.8} aria-hidden />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-28">
+        {(Object.keys(ENV_FILTER_LABEL) as SidebarEnvFilter[]).map((key) => (
+          <DropdownMenuItem key={key} data-testid={`sidebar-env-filter-${key}`} onSelect={() => onChange(key)}>
+            <span className="flex-1">{ENV_FILTER_LABEL[key]}</span>
+            {value === key && <Check size={13} aria-hidden className="text-accent" />}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
 
 function SidebarViewBarActions({
   effectiveViewMode,
@@ -14,6 +47,8 @@ function SidebarViewBarActions({
   onEnterMultiSelect,
   onCreateProject,
   onOpenProjectArchive,
+  envFilter,
+  onEnvFilterChange,
 }: {
   effectiveViewMode: SidebarViewMode;
   displayProjects: ChatProject[];
@@ -24,11 +59,14 @@ function SidebarViewBarActions({
   onEnterMultiSelect: () => void;
   onCreateProject?: () => void;
   onOpenProjectArchive?: () => void;
+  envFilter?: SidebarEnvFilter;
+  onEnvFilterChange?: (next: SidebarEnvFilter) => void;
 }) {
   const expandedReal = displayProjects.filter((p) => !collapsedProjectIds?.has(p.id));
   const allCollapsed = expandedReal.length === 0;
   return (
     <div className="flex shrink-0 items-center gap-0.5 [@media(hover:none)]:gap-0">
+      {envFilter && onEnvFilterChange && <SidebarEnvFilterMenu value={envFilter} onChange={onEnvFilterChange} />}
       {effectiveViewMode === "projects" && onToggleProjectCollapsed && displayProjects.length > 0 && (
         <IconButton
           aria-label={allCollapsed ? "展开全部项目" : "折叠全部项目"}
@@ -62,17 +100,16 @@ function SidebarViewBarActions({
         </IconButton>
       )}
       {onCreateProject && (
-        <IconButton
-          aria-label="新建项目"
+        <button
+          type="button"
+          data-testid="sidebar-create-project"
           title="新建项目"
-          variant="muted"
-          size="xs"
-          shape="square"
-          className="oc-btn-tactile rounded-md"
+          className="oc-btn-tactile inline-flex h-6 items-center gap-0.5 whitespace-nowrap rounded-md px-1.5 text-caption font-medium text-faint outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
           onClick={onCreateProject}
         >
-          <Plus size={14} strokeWidth={1.65} />
-        </IconButton>
+          <Plus size={13} strokeWidth={1.75} aria-hidden />
+          新建项目
+        </button>
       )}
       {onOpenProjectArchive && (
         <IconButton
@@ -102,6 +139,8 @@ export function SidebarViewBar(props: {
   onEnterMultiSelect: () => void;
   onCreateProject?: () => void;
   onOpenProjectArchive?: () => void;
+  envFilter?: SidebarEnvFilter;
+  onEnvFilterChange?: (next: SidebarEnvFilter) => void;
 }) {
   const { effectiveViewMode, onSelectViewMode } = props;
   return (

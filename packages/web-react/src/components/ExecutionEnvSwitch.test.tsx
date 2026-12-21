@@ -1,46 +1,57 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetDesktopExecutionEnvStoreForTest } from "../hooks/useDesktopExecutionEnv";
 import { api, type DesktopDevicesResponse } from "../lib/api";
 import { createMemoryAuthSession } from "../lib/authSession";
 import { useState } from "react";
 import { useSessionExecution } from "../hooks/useSessionExecution";
-import { sessionDevice, selectSessionDevice } from "../lib/sessionExecution";
+import { clearExecutionHandoff, queueExecutionHandoff, sessionDevice, selectSessionDevice } from "../lib/sessionExecution";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
-import { ExecutionEnvSwitch, ExecutionMenuContext } from "./ExecutionEnvSwitch";
+import { ExecutionEnvSwitch, ExecutionMenuContext, ExecutionStatusBar } from "./ExecutionEnvSwitch";
 import { ToastProvider } from "./ui";
 
 const auth = createMemoryAuthSession(() => {}, "tok-exec-switch");
 const originalUserAgent = navigator.userAgent;
+const NATIVE_UA = "ClarvyDesktop/0.5.3 (win32; x64) ClarvyLocal/1";
 
+const MAC = {
+  id: "dev-1",
+  public_name: "MacBook-Pro",
+  platform: "macos",
+  online: true,
+  routing_mode: "desktop" as const,
+  cert_expires_at: "2027-12-13T00:00:00.000Z",
+  last_enrolled_at: "2026-12-10T08:00:00.000Z",
+  last_seen_at: "2026-12-14T06:00:00.000Z",
+  project_roots: [],
+};
 const PAIRED_DESKTOP_DEVICES: DesktopDevicesResponse = {
   local_mode_available: true,
   kill_switch: false,
   active_routing_mode: "desktop",
-  devices: [
-    {
-      id: "dev-1",
-      public_name: "MacBook-Pro",
-      platform: "darwin",
-      online: true,
-      routing_mode: "desktop",
-      cert_expires_at: "2027-12-13T00:00:00.000Z",
-      last_enrolled_at: "2026-12-10T08:00:00.000Z",
-      last_seen_at: "2026-12-14T06:00:00.000Z",
-    },
-  ],
+  devices: [MAC],
+};
+const PC = { ...MAC, id: "pc", public_name: "my-pc", platform: "windows" };
+const NATIVE_READY: DesktopDevicesResponse = {
+  ...PAIRED_DESKTOP_DEVICES, devices: [MAC, PC],
+  native_local: { account: "42", version: 1, state: "ready", device_id: "pc" },
 };
 
 const manage = vi.fn();
-function SessionComposer({ sid = "draft", busy = false, uid = "42", canChange = () => !busy }) {
-  const route = useSessionExecution(auth, uid, sid, canChange);
+const handoff = vi.fn();
+function SessionComposer({
+  sid = "draft", busy = false, uid = "42", canChange = () => !busy, draft = true, projectId = null as string | null,
+  status = false,
+}) {
+  const route = useSessionExecution(auth, uid, sid, canChange, { draft, projectId });
   const [open, setOpen] = useState(false);
   return (
     <ToastProvider>
-      <ExecutionMenuContext.Provider value={{ route, disabled: false, manage }}>
+      <ExecutionMenuContext.Provider value={{ route, disabled: false, manage, handoff }}>
         <ComposerPlusMenu open={open} onOpenChange={setOpen} canGoal={false} visibleGoal={null} onOpenGoal={() => {}} />
         <ExecutionEnvSwitch key={sid} />
+        {status && route.localMessage && <ExecutionStatusBar message={route.localMessage} />}
       </ExecutionMenuContext.Provider>
     </ToastProvider>
   );
@@ -54,142 +65,230 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   localStorage.clear();
+  clearExecutionHandoff();
   resetDesktopExecutionEnvStoreForTest();
   Object.defineProperty(navigator, "userAgent", { value: originalUserAgent, configurable: true });
 });
 
+const ua = (value: string) => Object.defineProperty(navigator, "userAgent", { value, configurable: true });
 const trigger = () => screen.getByTestId("execution-env-trigger");
-const expectCloud = () => expect(screen.queryByTestId("execution-env-trigger")).toBeNull();
-async function openFromPlus() {
-  fireEvent.pointerDown(screen.getByLabelText("更多选项"), { button: 0, ctrlKey: false });
-  const entry = await screen.findByTestId("composer-menu-execution");
-  expect(entry).toHaveTextContent("云端环境");
-  fireEvent.click(entry);
-  expect(await screen.findByTestId("execution-env-option-cloud")).toHaveAttribute("aria-checked", "true");
-}
+const findTrigger = () => screen.findByTestId("execution-env-trigger");
 const local = () => screen.findByTestId("execution-env-option-desktop");
-describe("会话运行环境", () => {
-  it("native default pins only this computer, then remembers an explicit cloud choice across reloads", async () => {
-    Object.defineProperty(navigator, "userAgent", { value: "ClarvyDesktop/0.5.3 (win32; x64) ClarvyLocal/1", configurable: true });
-    const pc = { ...PAIRED_DESKTOP_DEVICES.devices[0]!, id: "pc", public_name: "my-pc" };
-    vi.mocked(api.getDesktopDevices).mockResolvedValue({
-      ...PAIRED_DESKTOP_DEVICES, devices: [...PAIRED_DESKTOP_DEVICES.devices, pc],
-      native_local: { account: "42", version: 1, state: "ready", device_id: "pc" },
-    });
+const choose = async (testId: string) => {
+  fireEvent.click(trigger());
+  fireEvent.click(await screen.findByTestId(testId));
+};
+
+describe("会话运行位置", () => {
+  it("桌面端新对话在本机就绪时默认本机；显式选云端后，之后的新对话也从云端开始", async () => {
+    ua(NATIVE_UA);
+    vi.mocked(api.getDesktopDevices).mockResolvedValue({ ...NATIVE_READY, devices: [PC] });
     const app = render(<SessionComposer />);
     await waitFor(() => expect(sessionDevice("42", "draft")).toBe("pc"));
     expect(trigger()).toHaveTextContent("本机");
-    fireEvent.click(trigger());
-    fireEvent.click(await screen.findByTestId("execution-env-option-cloud"));
-    await waitFor(expectCloud);
-    app.unmount();
-    const next = render(<SessionComposer />);
-    expectCloud();
-    next.rerender(<SessionComposer sid="new" />);
-    await waitFor(() => expect(sessionDevice("42", "new")).toBe("pc"));
+    await choose("execution-env-option-cloud");
+    await waitFor(() => expect(trigger()).toHaveAttribute("data-execution-env", "cloud"));
+    expect(trigger()).toHaveTextContent("云端");
+    app.rerender(<SessionComposer sid="next" />);
+    await findTrigger();
+    expect(sessionDevice("42", "next")).toBeNull();
+    // Choosing this computer again restores the local default.
+    await choose("execution-env-option-desktop");
+    await waitFor(() => expect(sessionDevice("42", "next")).toBe("pc"));
+    app.rerender(<SessionComposer sid="third" />);
+    await waitFor(() => expect(sessionDevice("42", "third")).toBe("pc"));
   });
 
-  it("native startup blocks cloud until explicit choice; never guesses a sibling PC or steals a busy session", async () => {
-    Object.defineProperty(navigator, "userAgent", { value: "ClarvyDesktop/0.5.3 (win32; x64) ClarvyLocal/1", configurable: true });
+  it("本机还没选文件夹 / 服务端未开放时新对话直接在云端，可以发送，不被拦截", async () => {
+    ua(NATIVE_UA);
     vi.mocked(api.getDesktopDevices).mockResolvedValue({
-      ...PAIRED_DESKTOP_DEVICES, native_local: { account: "42", version: 1, state: "folder", device_id: null },
+      ...PAIRED_DESKTOP_DEVICES, devices: [PC], native_local: { account: "42", version: 1, state: "folder", device_id: "pc" },
     });
     const app = render(<SessionComposer />);
-    expect(trigger()).toHaveAttribute("data-execution-env", "desktop");
-    await waitFor(() => expect(trigger()).toHaveTextContent("打开项目"));
+    await waitFor(() => expect(trigger()).toHaveTextContent("云端"));
+    expect(trigger()).toHaveAttribute("data-execution-env", "cloud");
     expect(sessionDevice("42", "draft")).toBeNull();
     fireEvent.click(trigger());
-    fireEvent.click(await screen.findByTestId("execution-env-option-cloud"));
-    await waitFor(expectCloud);
-    vi.mocked(api.getDesktopDevices).mockResolvedValue({
-      ...PAIRED_DESKTOP_DEVICES, native_local: { account: "42", version: 1, state: "ready", device_id: "dev-1" },
-    });
-    let busy = true;
-    const canChange = () => !busy;
-    app.rerender(<SessionComposer sid="next" canChange={canChange} />);
+    const option = await local();
+    expect(option).toBeDisabled();
+    expect(option).toHaveTextContent("选择项目文件夹后即可使用");
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+
+    // Folder chosen later: only a draft nobody touched picks the computer up.
+    vi.mocked(api.getDesktopDevices).mockResolvedValue({ ...NATIVE_READY, devices: [PC] });
     window.dispatchEvent(new Event("clarvy:devices-changed"));
-    await waitFor(() => expect(api.getDesktopDevices).toHaveBeenCalledTimes(3));
-    expect(sessionDevice("42", "next")).toBeNull();
-    busy = false;
-    app.rerender(<SessionComposer sid="next" canChange={canChange} />);
-    await waitFor(() => expect(sessionDevice("42", "next")).toBe("dev-1"));
+    await waitFor(() => expect(sessionDevice("42", "draft")).toBe("pc"));
+
+    app.unmount();
+    resetDesktopExecutionEnvStoreForTest();
+    vi.mocked(api.getDesktopDevices).mockResolvedValue({ ...PAIRED_DESKTOP_DEVICES, local_mode_available: false, devices: [] });
+    const reads = vi.mocked(api.getDesktopDevices).mock.calls.length;
+    render(<SessionComposer sid="maint" />);
+    await waitFor(() => expect(api.getDesktopDevices).toHaveBeenCalledTimes(reads + 1));
+    await act(async () => {});
+    expect(screen.queryByTestId("execution-env-trigger")).toBeNull();
+    expect(sessionDevice("42", "maint")).toBeNull();
   });
 
-  it.each(["Chrome/136", "Electron/43 ClarvyDesktop/0.5.3 (darwin; arm64)"])("%s: 云端仅在＋菜单选择，选中本机才显示状态按钮，不改变账号级设备连接", async ua => {
-    Object.defineProperty(navigator, "userAgent", { value: ua, configurable: true });
+  it("已有对话保持原来的运行位置：不会被钉到本机，也不能原地切换，只能新建对话继续", async () => {
+    ua(NATIVE_UA);
+    vi.mocked(api.getDesktopDevices).mockResolvedValue(NATIVE_READY);
+    render(<SessionComposer sid="old-cloud" draft={false} />);
+    await waitFor(() => expect(trigger()).toHaveTextContent("云端"));
+    expect(sessionDevice("42", "old-cloud")).toBeNull();
+    fireEvent.click(trigger());
+    expect(await screen.findByTestId("execution-env-locked")).toHaveTextContent("此对话在「云端」运行");
+    expect(screen.queryByTestId("execution-env-option-cloud")).toBeNull();
+    const toLocal = screen.getAllByTestId("execution-env-handoff-desktop");
+    expect(toLocal.map((b) => b.textContent)).toEqual(["在「MacBook-Pro」新建对话继续", "在本机新建对话继续"]);
+    fireEvent.click(toLocal[1]!);
+    expect(handoff).toHaveBeenCalledWith("pc");
+    expect(sessionDevice("42", "old-cloud")).toBeNull();
+  });
+
+  it("新建续接会话按交接目标起步，不受默认值影响", async () => {
+    ua(NATIVE_UA);
+    vi.mocked(api.getDesktopDevices).mockResolvedValue(NATIVE_READY);
+    queueExecutionHandoff("42", null);
+    const app = render(<SessionComposer sid="continued" />);
+    await waitFor(() => expect(localStorage.getItem(JSON.stringify(["clarvy.execution.v1", "42", "continued"]))).toBe("cloud"));
+    expect(trigger()).toHaveTextContent("云端");
+    app.rerender(<SessionComposer sid="later" />);
+    await waitFor(() => expect(sessionDevice("42", "later")).toBe("pc"));
+  });
+
+  it("项目绑定了某台电脑上的文件夹时，项目内新对话默认在那台电脑运行", async () => {
+    ua("Chrome/136");
+    vi.mocked(api.getDesktopDevices).mockResolvedValue({
+      ...PAIRED_DESKTOP_DEVICES,
+      devices: [MAC, { ...PC, project_roots: [{ project_id: "proj-1", folder_name: "site", path: "C:\\site" }] }],
+    });
+    const app = render(<SessionComposer sid="p1" projectId="proj-1" />);
+    await waitFor(() => expect(sessionDevice("42", "p1")).toBe("pc"));
+    app.rerender(<SessionComposer sid="p2" projectId="other" />);
+    await findTrigger();
+    expect(sessionDevice("42", "p2")).toBeNull();
+  });
+
+  it.each(["Chrome/136", "Electron/43 ClarvyDesktop/0.5.3 (darwin; arm64)"])("%s: 环境胶囊常驻工具栏，＋菜单不再有运行环境入口，不改账号级设备连接", async agent => {
+    ua(agent);
     const globalWrite = vi.spyOn(api, "setDesktopRoutingMode");
     const view = render(<SessionComposer />);
-    expectCloud();
-    await openFromPlus();
-    const option = await local();
-    expect(option).toHaveTextContent("MacBook-Pro");
-    expect(option).toHaveTextContent("仅限远程模型");
-    fireEvent.click(option);
+    expect(await findTrigger()).toHaveTextContent("云端");
+    fireEvent.pointerDown(screen.getByLabelText("更多选项"), { button: 0, ctrlKey: false });
+    await screen.findByTestId("composer-plus-menu-content");
+    expect(screen.queryByTestId("composer-menu-execution")).toBeNull();
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await choose("execution-env-option-desktop");
     await waitFor(() => expect(trigger()).toHaveTextContent("MacBook-Pro"));
     expect(sessionDevice("42", "draft")).toBe("dev-1");
     view.rerender(<SessionComposer sid="second" />);
-    expectCloud();
-    view.rerender(<SessionComposer uid="43" />);
-    expectCloud();
+    expect(trigger()).toHaveTextContent("云端");
     view.rerender(<SessionComposer />);
     expect(trigger()).toHaveTextContent("MacBook-Pro");
     fireEvent.click(trigger());
     expect(await local()).toHaveAttribute("aria-checked", "true");
     fireEvent.click(screen.getByTestId("execution-env-option-cloud"));
-    await waitFor(expectCloud);
+    await waitFor(() => expect(trigger()).toHaveTextContent("云端"));
     expect(globalWrite).not.toHaveBeenCalled();
   });
 
-  it.each(["offline", "maintenance", "revoked", "unconfirmed"])("%s: 保留原设备，显式切云才释放", async reason => {
+  it("网页端没有绑定电脑时不显示运行位置胶囊", async () => {
+    ua("Chrome/136");
+    vi.mocked(api.getDesktopDevices).mockResolvedValue({ ...PAIRED_DESKTOP_DEVICES, devices: [] });
+    render(<SessionComposer />);
+    await waitFor(() => expect(api.getDesktopDevices).toHaveBeenCalled());
+    await Promise.resolve();
+    expect(screen.queryByTestId("execution-env-trigger")).toBeNull();
+  });
+
+  it("「仅限该电脑」显示为中性状态，不报离线", async () => {
+    ua("Chrome/136");
+    vi.mocked(api.getDesktopDevices).mockResolvedValue({
+      ...PAIRED_DESKTOP_DEVICES, devices: [{ ...MAC, online: false, local_only: true }],
+    });
+    render(<SessionComposer />);
+    fireEvent.click(await findTrigger());
+    const option = await local();
+    expect(option).toBeDisabled();
+    expect(option).toHaveTextContent("仅限该电脑");
+    expect(option).not.toHaveTextContent("离线");
+  });
+
+  it.each(["offline", "maintenance", "revoked", "unconfirmed"])("%s: 草稿保留原电脑并说明原因，显式改用云端才释放", async reason => {
+    ua("Chrome/136");
     selectSessionDevice("42", "draft", "dev-1");
     const read = vi.mocked(api.getDesktopDevices);
     if (reason === "unconfirmed") read.mockRejectedValue(new Error("offline"));
     else read.mockResolvedValue({ ...PAIRED_DESKTOP_DEVICES, kill_switch: reason === "maintenance",
-      devices: reason === "revoked" ? [] : [{ ...PAIRED_DESKTOP_DEVICES.devices[0]!, online: reason !== "offline" }] });
-    render(<SessionComposer />);
-    fireEvent.click(trigger());
-    if (reason === "unconfirmed") await screen.findByText("暂时无法获取设备状态");
-    else if (reason === "revoked") await screen.findByText(/原设备已不可用/);
-    else expect(await local()).toBeDisabled();
+      devices: reason === "revoked" ? [] : [{ ...MAC, online: reason !== "offline" }] });
+    render(<SessionComposer status />);
+    const message = {
+      offline: "「MacBook-Pro」当前离线，消息不会自动发往云端。",
+      maintenance: "本机执行临时维护中，消息不会自动发往云端。",
+      revoked: "原来的电脑已解绑，这个对话无法继续在那台电脑上运行。",
+      unconfirmed: "暂时无法获取电脑状态。",
+    }[reason]!;
+    expect(await screen.findByTestId("execution-status-bar")).toHaveTextContent(message);
     expect(trigger()).toHaveAttribute("data-execution-env", "desktop");
     expect(screen.getByTestId("execution-env-status-dot")).toHaveAttribute("data-online", "false");
-    fireEvent.click(screen.getByTestId("execution-env-option-cloud"));
-    await waitFor(expectCloud);
+    fireEvent.click(screen.getByTestId("execution-status-to-cloud"));
+    await waitFor(() => expect(sessionDevice("42", "draft")).toBeNull());
+    expect(screen.queryByTestId("execution-status-bar")).toBeNull();
   });
 
-  it("运行中锁定，Esc 关闭，管理设备可用", async () => {
+  it("已有本机对话离线时，状态条给出「在云端新建对话继续」而不是原地切换", async () => {
+    ua("Chrome/136");
+    selectSessionDevice("42", "busy-local", "dev-1");
+    vi.mocked(api.getDesktopDevices).mockResolvedValue({ ...PAIRED_DESKTOP_DEVICES, devices: [{ ...MAC, online: false }] });
+    render(<SessionComposer sid="busy-local" draft={false} status />);
+    const action = await screen.findByTestId("execution-status-to-cloud");
+    expect(action).toHaveTextContent("在云端新建对话继续");
+    fireEvent.click(action);
+    expect(handoff).toHaveBeenCalledWith(null);
+    expect(sessionDevice("42", "busy-local")).toBe("dev-1");
+  });
+
+  it("运行中锁定，Esc 关闭，管理电脑可用", async () => {
+    ua("Chrome/136");
     selectSessionDevice("42", "draft", "dev-1");
     render(<SessionComposer busy />);
-    fireEvent.click(trigger());
+    fireEvent.click(await findTrigger());
     expect(await local()).toBeDisabled();
     expect(screen.getByTestId("execution-env-option-cloud")).toBeDisabled();
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     await waitFor(() => expect(screen.queryByTestId("execution-env-popover")).toBeNull());
     fireEvent.click(trigger());
-    fireEvent.click(await screen.findByText("管理设备"));
+    fireEvent.click(await screen.findByText("管理电脑"));
     expect(manage).toHaveBeenCalledOnce();
   });
 
-  it("同名设备按平台和短 ID 区分，切换后记住精确目标", async () => {
-    const first = PAIRED_DESKTOP_DEVICES.devices[0]!;
-    vi.mocked(api.getDesktopDevices).mockResolvedValue({ ...PAIRED_DESKTOP_DEVICES,
-      devices: [first, { ...first, id: "76543210-second", platform: "macos" }] });
-    render(<SessionComposer />);
-    await openFromPlus();
-    fireEvent.click(await screen.findByText("macOS · 76543210"));
-    await waitFor(() => expect(screen.queryByTestId("composer-plus-menu-content")).toBeNull());
-    fireEvent.click(trigger());
-    const choices = await screen.findAllByTestId("execution-env-option-desktop");
-    expect(choices[0]).toHaveAttribute("aria-checked", "false");
-    expect(choices[1]).toHaveAttribute("aria-checked", "true");
+  it("同名电脑用「系统 · 最近活跃」区分，不展示设备 ID", async () => {
+    ua("Chrome/136");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-14T06:03:00.000Z"));
+    try {
+      vi.mocked(api.getDesktopDevices).mockResolvedValue({ ...PAIRED_DESKTOP_DEVICES,
+        devices: [MAC, { ...MAC, id: "76543210-second", platform: "windows", last_seen_at: "2026-12-12T06:00:00.000Z" }] });
+      render(<SessionComposer />);
+      fireEvent.click(await findTrigger());
+      const choices = await screen.findAllByTestId("execution-env-option-desktop");
+      expect(choices[0]).toHaveTextContent("macOS · 3 分钟前活跃");
+      expect(choices[1]).toHaveTextContent("Windows · 2 天前活跃");
+      expect(choices[1]).not.toHaveTextContent("76543210");
+      fireEvent.click(choices[1]!);
+      await waitFor(() => expect(sessionDevice("42", "draft")).toBe("76543210-second"));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("只有桌面壳可以打开本机工作区", async () => {
-    Object.defineProperty(navigator, "userAgent", { value: "ClarvyDesktop/0.5.3", configurable: true });
+    ua("ClarvyDesktop/0.5.3");
     vi.mocked(api.getDesktopDevices).mockResolvedValue({ ...PAIRED_DESKTOP_DEVICES, devices: [] });
     const open = vi.spyOn(window, "open").mockReturnValue(null);
     render(<SessionComposer />);
-    await openFromPlus();
+    fireEvent.click(await findTrigger());
     fireEvent.click(await screen.findByTestId("execution-env-enable-local-host"));
     expect(open).toHaveBeenCalledWith("/__desktop/local-host", "_blank");
   });

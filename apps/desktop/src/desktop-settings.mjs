@@ -12,7 +12,7 @@ export const DEFAULT_PROFILE_ID = 'prod'
 export const MAX_CUSTOM_PROFILES = 24
 export const MAX_PROFILE_NAME_LENGTH = 64
 export const MAX_DEPLOY_ENV_LENGTH = 32
-export const MAX_RECENT_WORKSPACES = 10
+export const MAX_RECENT_WORKSPACES = 10 // limit-registered: desktop.settings.max_recent_workspaces
 
 export const DEFAULT_DESKTOP_SETTINGS = Object.freeze({
   closeToTray: false,

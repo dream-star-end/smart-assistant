@@ -286,7 +286,7 @@ function resolvePaletteCurrentProjectId(
 }
 
 async function submitCreateProjectDialog(
-  input: { name: string; instructions: string; color?: string | null; files: File[] },
+  input: { name: string; instructions: string; color?: string | null; files: File[]; localFolder?: CreateProjectInput["localFolder"] },
   from: ProjectOverlayState["createProjectFrom"],
   props: AppDialogsProps,
 ): Promise<boolean> {
@@ -300,6 +300,7 @@ async function submitCreateProjectDialog(
     name: input.name,
     instructions: input.instructions,
     ...(input.color ? { color: input.color } : {}),
+    ...(input.localFolder ? { localFolder: input.localFolder } : {}),
   });
   if (!created) return false;
   if (identityChanged()) return true;

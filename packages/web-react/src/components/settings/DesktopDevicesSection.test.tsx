@@ -51,6 +51,7 @@ const ACTIVE_DEVICES: DesktopDevicesResponse = {
       cert_expires_at: "2027-12-13T00:00:00.000Z",
       last_enrolled_at: "2026-12-10T08:00:00.000Z",
       last_seen_at: "2026-12-13T18:55:00.000Z",
+      project_roots: [],
     },
   ],
 };
@@ -82,7 +83,8 @@ describe("DesktopDevicesSection", () => {
     const view = render(<DesktopDevicesSection auth={auth} />);
     expect(await screen.findByText(/默认连接个人版/)).toBeVisible();
     expect(screen.getByTestId("desktop-download-cta")).toHaveAttribute("href", personal.platforms["win32-x64"].url);
-    expect(screen.getByText("设备详情").closest("details")?.open).toBe(false);
+    expect(screen.getByRole("button", { name: /复制诊断信息/ })).toBeInTheDocument();
+    expect(screen.queryByText(/dev-win-1/)).toBeNull();
     view.unmount();
     resetDesktopReleaseCacheForTest();
     render(<DesktopDevicesSection auth={auth} />);
@@ -188,7 +190,7 @@ describe("DesktopDevicesSection", () => {
     expect(screen.getByText("DESKTOP-STUDIO")).toBeInTheDocument();
     expect(screen.getByTestId("desktop-device-status-dev-win-1")).toHaveTextContent("在线");
 
-    expect(screen.getByText(/选择云端或已授权的在线电脑/)).toBeInTheDocument();
+    expect(screen.getByText(/选择云端或在线的电脑/)).toBeInTheDocument();
     expect(screen.queryByRole("radio")).toBeNull();
     expect(setModeSpy).not.toHaveBeenCalled();
 
@@ -395,7 +397,7 @@ describe("DesktopDevicesSection", () => {
     // 原有按钮文案与动作仍保持可用
     expect(screen.getByTestId("desktop-action-check-update")).toHaveTextContent("检查桌面端更新");
     expect(screen.getByTestId("desktop-action-settings")).toHaveTextContent("桌面端设置与实例切换");
-    expect(screen.getByTestId("desktop-action-local-host")).toHaveTextContent("本地工作目录与代理");
+    expect(screen.getByTestId("desktop-action-local-host")).toHaveTextContent("本机工作区");
   });
 
   test("macOS 访客在设置下载卡同时可见 Apple Silicon 与 Intel (darwin-x64) 架构选项", async () => {
@@ -553,5 +555,26 @@ describe("DesktopDevicesSection", () => {
     expect(await screen.findByText(/无法更新设备状态/)).toBeInTheDocument();
     expect(screen.queryByText("解绑设备")).toBeNull();
     expect(screen.queryByTestId("desktop-devices-empty")).toBeNull();
+  });
+
+  test("仅限本机的电脑显示「仅限该电脑」并说明如何开放，不报离线；设备 ID 只在复制诊断信息里", async () => {
+    Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 Chrome/136.0.0.0", configurable: true });
+    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(CONFIGURED_RELEASE);
+    const device = { ...ACTIVE_DEVICES.devices[0]!, id: "dev-linux-1", platform: "sim", online: false, local_only: true };
+    vi.spyOn(api, "getDesktopDevices").mockResolvedValue({ ...ACTIVE_DEVICES, devices: [device] });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+
+    render(<DesktopDevicesSection auth={auth} />);
+
+    const row = within(await screen.findByTestId("desktop-device-dev-linux-1"));
+    expect(screen.getByTestId("desktop-device-status-dev-linux-1")).toHaveTextContent("仅限该电脑");
+    expect(row.queryByText("离线")).toBeNull();
+    expect(row.getByText(/开启「允许其他设备访问」/)).toBeInTheDocument();
+    expect(row.getByText("Linux")).toBeInTheDocument();
+    expect(row.queryByText(/dev-linux-1/)).toBeNull();
+    expect(row.queryByText(/证书/)).toBeNull();
+    fireEvent.click(row.getByRole("button", { name: /复制诊断信息/ }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("设备 ID：dev-linux-1")));
   });
 });

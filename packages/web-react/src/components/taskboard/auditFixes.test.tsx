@@ -822,8 +822,8 @@ describe('T-22 护栏设置', () => {
   })
 })
 
-describe('T-23 危险操作', () => {
-  test('废弃项目记忆需二次确认；归档移到底部「危险操作」区', async () => {
+describe('T-23 二次确认与归档区', () => {
+  test('废弃项目记忆需二次确认；归档独立放在底部次要操作区（不再红色危险区）', async () => {
     const p = project({ workspaceSpec: { kind: 'isolated' } })
     vi.spyOn(taskboardApi, 'listProjects').mockResolvedValue([])
     vi.spyOn(taskboardApi, 'getProjectContext').mockResolvedValue({ version: 1, workspaceSpec: { kind: 'isolated' } })
@@ -856,8 +856,9 @@ describe('T-23 危险操作', () => {
       fireEvent.click(screen.getByRole('button', { name: '返回' }))
     })
     expect(deprecate).not.toHaveBeenCalled()
-    const danger = screen.getByTestId('project-danger-zone')
-    expect(within(danger).getByTestId('project-archive')).toHaveTextContent('归档项目')
+    expect(screen.queryByTestId('project-danger-zone')).toBeNull()
+    const archiveSection = screen.getByTestId('project-archive-section')
+    expect(within(archiveSection).getByTestId('project-archive')).toHaveTextContent('归档项目')
     // 「保存」不再和归档并排。
     expect(screen.getByTestId('project-edit-save').parentElement).not.toContainElement(
       screen.getByTestId('project-archive'),

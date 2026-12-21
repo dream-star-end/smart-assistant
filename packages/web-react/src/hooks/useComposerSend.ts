@@ -244,19 +244,19 @@ export function useComposerSend({
       // Focus changes are fine; a different destination needs a new send.
       const sameDestination = () => !route || sessionDevice(userRef.current?.id, sid) === route.deviceId;
       if (!demo && (!sameDestination() || sockRef.current?.matchesExecution?.(sid) === false)) {
-        toast("此会话的运行环境已改变，请等待当前任务结束。", "info");
+        toast("此对话的运行位置已在其他窗口更改，请等当前任务结束。", "info");
         return false;
       }
       if (route?.switching) {
-        toast("正在切换执行环境，请稍后再发送。", "info");
+        toast("正在切换运行位置，请稍后再发送。", "info");
         return false;
       }
       if (route?.awaitingConfirmation || (route?.deviceId && !sockRef.current?.localReady?.(sid))) {
-        toast("执行环境尚未确认。请在「＋」的运行环境中重新检查，或切换到云端。", "info");
+        toast(route?.localMessage ?? "这台电脑暂时连不上，消息未发送。可以点输入框下方的运行位置改用云端。", "info");
         return false;
       }
       if (route?.executionEnv === "desktop" && !isModelIdRemotePool(effectiveModelId, models)) {
-        toast("当前模型不能在本机使用。请选择远程服务池模型，或切回云端容器。", "info");
+        toast("该模型仅在云端可用。请换用本机可用的模型，或在云端继续。", "info");
         return false;
       }
       if (persistentTurn === true && (
@@ -642,6 +642,7 @@ export function useComposerSend({
         ensureSession: (recoverySession) => sockRef.current?.ensureServerSession(recoverySession, agent.id, sessionTitle),
       });
       // 侧栏：提到顶 + 更新标题/时间/计数/模型（专属助理主会话始终隐藏于工程侧栏）。
+      const execDevice = sessionDevice(userRef.current?.id, sessionId!);
       if (!isAssistantPrimary) {
         const sentAtMs = Date.now();
         setSessions((c) => {
@@ -656,6 +657,7 @@ export function useComposerSend({
             updatedAt: new Date(sentAtMs).toISOString(),
             messageCount: (found?.messageCount ?? 0) + 1,
             ...(effectiveModelId ? { modelId: effectiveModelId } : {}),
+            ...(execDevice ? { executionDeviceId: execDevice } : {}),
           };
           return [updated, ...c.filter((s) => s.id !== sid)];
         });
@@ -680,6 +682,17 @@ export function useComposerSend({
           };
           applyProject(1);
         }
+      }
+      // 首发收尾：本机对话的运行位置落到服务端，其它设备与浏览器据此在同一台电脑上继续。
+      // 建行前到达（404）补一次延迟重试；仍失败由下次 listSessions 对账时补传。
+      if (!isAssistantPrimary && execDevice && sessionId && (createdSession || materializedDraft)) {
+        const applyDevice = (retries: number) => {
+          if (!recoveryIdentityIsCurrent()) return;
+          api.patchSessionMeta(authAtStart, sessionId!, { executionDeviceId: execDevice }).catch(() => {
+            if (retries > 0 && recoveryIdentityIsCurrent()) window.setTimeout(() => applyDevice(retries - 1), 1500);
+          });
+        };
+        applyDevice(1);
       }
       return true;
     },

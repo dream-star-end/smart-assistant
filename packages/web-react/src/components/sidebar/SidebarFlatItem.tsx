@@ -6,7 +6,7 @@ import { cn } from "../../lib/utils";
 import { Button, Skeleton, StatusPill } from "../ui";
 import { SolarIcon } from "../ui/SolarIcons";
 import { ProjectRow } from "./ProjectRow";
-import { SessionRow } from "./SessionRow";
+import { SessionRow, type SessionRowDeviceStatus } from "./SessionRow";
 import { DEFAULT_PROJECT_ID, PROJECT_DRAG_TYPE } from "./constants";
 import type { FlatItem } from "./flattenItems";
 import { HighlightedText } from "./highlight";
@@ -37,6 +37,8 @@ export type SidebarFlatRenderContext = {
   projects?: ChatProject[];
   orderedProjects: ChatProject[];
   projectNameById: Map<string, string>;
+  /** 已绑定电脑：本机对话行据此显示电脑名与离线态。 */
+  deviceById?: Map<string, { name: string; status: SessionRowDeviceStatus }>;
   multiSelect: boolean;
   selectedIds: Set<string>;
   dragOverProjectId: string | null;
@@ -195,9 +197,12 @@ function renderSessionItem(
     isSending: liveStatus?.isSending,
     liveTerminal: liveStatus?.liveTerminal,
   });
+  const device = s.executionDeviceId ? ctx.deviceById?.get(s.executionDeviceId) : undefined;
   return (
     <SessionRow
       session={s}
+      deviceName={device?.name}
+      deviceStatus={device?.status ?? (s.executionDeviceId && ctx.deviceById ? "offline" : undefined)}
       active={s.id === ctx.activeId}
       projects={ctx.orderedProjects}
       indent={item.indent}

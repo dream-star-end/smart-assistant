@@ -4,7 +4,7 @@ import { PROJECT_KEY_RE } from './taskboardModel'
  * 看板项目标识（任务编号前缀，如 OCV5-12）：新建时按项目名自动生成，用户可选改。
  * 规则与 gateway `PROJECT_KEY_RE` 锁步：2–12 位大写字母或数字，以字母开头。
  */
-export const PROJECT_KEY_MAX = 12
+export const PROJECT_KEY_MAX = 12 // limit-registered: web.taskboard.project_key_max_len
 
 /** 32 位 FNV-1a，只用来给中文名生成稳定的短后缀。 */
 function fnv1a(text: string): number {

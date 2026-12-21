@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useProjectScope } from "../../hooks/useProjectScope";
 import { ApiError, apiErrorMessage } from "../../lib/api";
 import {
   MEMORY_CONTENT_MAX,
   type SaveGuard,
   type SaveOutcome,
+  composeMemoryContent,
+  composeSkillBody,
   firstLine,
   memorySlugFor,
   saveMessageAsProjectMemory,
@@ -123,13 +125,18 @@ type FormProps = {
 };
 
 function MemoryForm({ request, guard, onClose, onOutcome }: FormProps) {
-  const [slug, setSlug] = useState(() => memorySlugFor(request.text));
+  const [openedAt] = useState(() => new Date());
+  const [title, setTitle] = useState(() => firstLine(request.text, 60));
+  const [slugDraft, setSlugDraft] = useState("");
   const [content, setContent] = useState(() => trimForMemory(request.text));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const slugError = validateMemorySlug(slug);
+  const autoSlug = memorySlugFor(title.trim() || request.text, openedAt);
+  const effectiveSlug = slugDraft.trim() || autoSlug;
+  const titleError = title.trim() ? null : "请填写标题";
+  const slugError = slugDraft.trim() ? validateMemorySlug(slugDraft) : null;
   const over = content.length > MEMORY_CONTENT_MAX;
-  const canSave = !slugError && content.trim().length > 0 && !over && !saving;
+  const canSave = !titleError && !slugError && content.trim().length > 0 && !over && !saving;
 
   const submit = async () => {
     if (!canSave) return;
@@ -137,8 +144,8 @@ function MemoryForm({ request, guard, onClose, onOutcome }: FormProps) {
     setError(null);
     try {
       const outcome = await saveMessageAsProjectMemory(guard, {
-        slug: slug.trim(),
-        content: content.trim(),
+        slug: effectiveSlug,
+        content: composeMemoryContent(title, content),
         sessionId: request.sessionId,
       });
       const msg = onOutcome(request, outcome);
@@ -178,8 +185,13 @@ function MemoryForm({ request, guard, onClose, onOutcome }: FormProps) {
         }}
       >
         <div className="oc-surface-recessed rounded-xl p-3.5">
-          <Field label="名称" required hint={`保存为 ${slug.trim() || "…"}.md；只能用英文字母、数字、- 和 _。`} error={slugError ?? undefined}>
-            <Input value={slug} onChange={(e) => setSlug(e.target.value)} autoComplete="off" spellCheck={false} className="font-mono" />
+          <Field label="标题" required error={titleError ?? undefined}>
+            <Input
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="给这条记忆起个容易认的名字"
+              autoComplete="off"
+            />
           </Field>
         </div>
         <Field
@@ -196,6 +208,28 @@ function MemoryForm({ request, guard, onClose, onOutcome }: FormProps) {
         >
           <Textarea value={content} rows={10} onChange={(e) => setContent(e.target.value)} aria-label="记忆内容" />
         </Field>
+        <details data-testid="save-memory-advanced" className="oc-surface-recessed rounded-xl p-3.5">
+          <summary className="cursor-pointer select-none text-meta font-medium text-muted">
+            高级（文件名：{effectiveSlug}.md）
+          </summary>
+          <div className="mt-3 border-t border-border/60 pt-3">
+            <Field
+              label="文件名"
+              hint={`可选，留空自动生成。保存为 ${effectiveSlug}.md；只能用英文字母、数字、- 和 _。`}
+              error={slugError ?? undefined}
+            >
+              <Input
+                data-testid="save-memory-slug"
+                value={slugDraft}
+                placeholder={autoSlug}
+                onChange={(e) => setSlugDraft(e.target.value)}
+                autoComplete="off"
+                spellCheck={false}
+                className="font-mono"
+              />
+            </Field>
+          </div>
+        </details>
         {error && <Alert tone="danger">{error}</Alert>}
       </form>
     </Modal>
@@ -203,28 +237,46 @@ function MemoryForm({ request, guard, onClose, onOutcome }: FormProps) {
 }
 
 function SkillForm({ request, guard, onClose, onOutcome }: FormProps) {
-  const [name, setName] = useState(() => skillNameFor(request.text));
+  const [openedAt] = useState(() => new Date());
+  const [title, setTitle] = useState(() => firstLine(request.text, 60));
+  const [idDraft, setIdDraft] = useState("");
   const [description, setDescription] = useState(() => firstLine(request.text, 200));
   const [body, setBody] = useState(() => request.text.trim());
-  const [nameTaken, setNameTaken] = useState<string | null>(null);
+  const [idTaken, setIdTaken] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const nameError = validateSkillName(name) ?? (nameTaken === name ? "已有同名技能，换一个名字" : null);
+  const advancedRef = useRef<HTMLDetailsElement>(null);
+  const autoId = skillNameFor(title.trim() || request.text, openedAt);
+  const effectiveId = idDraft.trim() || autoId;
+  const titleError = title.trim() ? null : "请填写名称";
+  const idError =
+    (idDraft.trim() ? validateSkillName(idDraft.trim()) : null) ??
+    (idTaken === effectiveId ? "已有同名技能，请在「高级」里换一个技能 ID" : null);
   const descriptionError = validateSkillDescription(description);
-  const canSave = !nameError && !descriptionError && body.trim().length > 0 && !saving;
+  const canSave = !titleError && !idError && !descriptionError && body.trim().length > 0 && !saving;
 
   const submit = async () => {
     if (!canSave) return;
     setSaving(true);
     setError(null);
     try {
-      const outcome = await saveMessageAsProjectSkill(guard, { name, description, body: body.trim() });
+      const outcome = await saveMessageAsProjectSkill(guard, {
+        name: effectiveId,
+        description,
+        body: composeSkillBody(title, body),
+      });
       const msg = onOutcome(request, outcome);
-      if (msg === "name_taken") setNameTaken(name);
-      else if (msg) setError(msg);
+      if (msg === "name_taken") {
+        setIdTaken(effectiveId);
+        if (!idDraft.trim()) setIdDraft(effectiveId);
+        if (advancedRef.current) advancedRef.current.open = true;
+      } else if (msg) {
+        setError(msg);
+      }
     } catch (e) {
       if (e instanceof ApiError && e.status === 400 && /reserved/i.test(e.message)) {
-        setError("这个技能名是平台保留的，换一个名字");
+        if (advancedRef.current) advancedRef.current.open = true;
+        setError("这个技能 ID 是平台保留的，请在「高级」里换一个");
       } else {
         setError(apiErrorMessage(e, "没有保存成功，请稍后再试"));
       }
@@ -261,14 +313,12 @@ function SkillForm({ request, guard, onClose, onOutcome }: FormProps) {
         }}
       >
         <div className="oc-surface-recessed flex flex-col gap-3 rounded-xl p-3.5">
-          <Field label="技能名" required hint="小写英文字母、数字和 -，例如 weekly-report。" error={nameError ?? undefined}>
+          <Field label="名称" required error={titleError ?? undefined}>
             <Input
-              value={name}
-              onChange={(e) => setName(e.target.value.toLowerCase())}
-              maxLength={80}
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="例如：周报整理、发版检查"
               autoComplete="off"
-              spellCheck={false}
-              className="font-mono"
             />
           </Field>
           <Field label="什么时候用" required hint="一句话说明，专家靠它判断要不要用这个技能。" error={descriptionError ?? undefined}>
@@ -278,6 +328,29 @@ function SkillForm({ request, guard, onClose, onOutcome }: FormProps) {
         <Field label="技能内容" error={body.trim() ? undefined : "请填写技能内容"}>
           <Textarea value={body} rows={10} onChange={(e) => setBody(e.target.value)} aria-label="技能内容" />
         </Field>
+        <details ref={advancedRef} data-testid="save-skill-advanced" className="oc-surface-recessed rounded-xl p-3.5">
+          <summary className="cursor-pointer select-none text-meta font-medium text-muted">
+            高级（技能 ID：{effectiveId}）
+          </summary>
+          <div className="mt-3 border-t border-border/60 pt-3">
+            <Field
+              label="技能 ID"
+              hint="可选，留空自动生成。只能用小写英文字母、数字和 -，例如 weekly-report。"
+              error={idError ?? undefined}
+            >
+              <Input
+                data-testid="save-skill-id"
+                value={idDraft}
+                placeholder={autoId}
+                onChange={(e) => setIdDraft(e.target.value.toLowerCase())}
+                maxLength={80}
+                autoComplete="off"
+                spellCheck={false}
+                className="font-mono"
+              />
+            </Field>
+          </div>
+        </details>
         {error && <Alert tone="danger">{error}</Alert>}
       </form>
     </Modal>

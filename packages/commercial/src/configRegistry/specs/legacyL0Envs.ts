@@ -113,6 +113,7 @@ export const LEGACY_L0_ANCHOR_SPECS: readonly ConfigKeySpec<string | undefined>[
   l0AnchorSpec('OPENCLAUDE_OFFICIAL_CLAUDE_PATH', 'Container/Sandbox/RemotePool', 'gateway-runtime', 'Explicit official Claude CLI path for learning context builder', 'T1'),
   l0AnchorSpec('OPENCLAUDE_PLAYWRIGHT_MCP_PACKAGE_JSON', 'Container/Sandbox/RemotePool', 'gateway-runtime', 'Explicit Playwright MCP package.json path for container preview', 'T1'),
   l0AnchorSpec('OPENCLAUDE_PROJECT_ID', 'Container/Sandbox/RemotePool', 'mcp-memory', 'Active bound project ID injected into MCP tool subprocesses', 'T0'),
+  l0AnchorSpec('OPENCLAUDE_PROJECT_ROOTS_FILE', 'Container/Sandbox/RemotePool', 'gateway-engines', 'JSON file path mapping bound chat project IDs to desktop local workspace directories', 'T1'),
   l0AnchorSpec('OPENCLAUDE_REMOTE_SWARM_ENABLED', 'Container/Sandbox/RemotePool', 'mcp-memory', 'Enable remote swarm MCP tools in worker context', 'T1'),
   l0AnchorSpec('OPENCLAUDE_REMOTE_SWARM_MEMBER', 'Container/Sandbox/RemotePool', 'mcp-memory', 'Current remote swarm member roster identifier', 'T0'),
   l0AnchorSpec('OPENCLAUDE_REMOTE_SWARM_SESSION_KEY', 'Container/Sandbox/RemotePool', 'mcp-memory', 'Parent session key for remote swarm MCP calls', 'T0'),

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import type { DesktopDeviceSummary } from "../lib/api";
+import type { DesktopDeviceSummary, DesktopRoutingModeResponse } from "../lib/api";
+import type { ExecutionEnv } from "../lib/modelExecutionEnv";
 import { isRunningInDesktopApp } from "../lib/desktopClientEnv";
 import type { AuthSession } from "../lib/types";
 import {
@@ -23,6 +24,8 @@ export type SessionExecution = UseDesktopExecutionEnvResult & {
   deviceUsable: (device: DesktopDeviceSummary | undefined) => boolean;
   /** 选中设备不可用时的说明；undefined = 无需提示。 */
   localMessage?: string;
+  /** 本对话的运行位置（仅新对话可改；已有对话返回 null）。 */
+  switchExecutionEnv: (next: ExecutionEnv, deviceId?: string) => Promise<DesktopRoutingModeResponse | null>;
 };
 
 export type SessionExecutionOptions = {
@@ -96,8 +99,8 @@ export function useSessionExecution(
         : view?.state === "unavailable" ? "本机执行临时维护中，消息不会自动发往云端。"
         : slow || devices.loadFailed || view?.state === "failed" ? "本机暂未连接，消息不会自动发往云端。"
         : "正在连接本机…")
-      : !devices.loaded ? "正在确认电脑状态…"
       : devices.loadFailed ? "暂时无法获取电脑状态。"
+      : !devices.loaded ? "正在确认电脑状态…"
       : !paired ? "原来的电脑已解绑，这个对话无法继续在那台电脑上运行。"
       : paired.local_only ? `「${name}」仅限该电脑使用。`
       : !paired.online ? `「${name}」当前离线，消息不会自动发往云端。`
@@ -129,6 +132,6 @@ function pickProjectDevice(
   devices: readonly DesktopDeviceSummary[], projectId: string, hereId: string | null | undefined,
   usable: (d: DesktopDeviceSummary | undefined) => boolean,
 ) {
-  const bound = devices.filter(d => d.project_roots?.some(r => r.project_id === projectId) && usable(d));
+  const bound = devices.filter(d => d.project_roots.some(r => r.project_id === projectId) && usable(d));
   return bound.find(d => d.id === hereId) ?? bound[0];
 }
