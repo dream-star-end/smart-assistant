@@ -338,6 +338,35 @@ class VmLauncherTests(unittest.TestCase):
                 with patch.object(sys, 'argv', ['oc-v5-pool-vm-once', '--extra']):
                     self.assertEqual(vm_once.main(cfg), 75)
 
+                # Main disables host THP before execv to avoid synchronous host compaction stalls
+                deps_file.unlink()
+                deps_file.write_bytes(_fake_sqfs('d1'))
+                deps_file.chmod(0o444)
+                call_order = []
+                with patch.object(sys, 'argv', ['oc-v5-pool-vm-once']), \
+                        patch.dict(os.environ, {'OC_POOL_JOB': JOB_A}, clear=False), \
+                        patch.object(vm_once, 'disable_host_thp', side_effect=lambda: (call_order.append('thp'), True)[1]), \
+                        patch.object(vm_once.os, 'execv', side_effect=lambda *_a: call_order.append('execv')):
+                    vm_once.main(cfg)
+                self.assertEqual(call_order, ['thp', 'execv'])
+
+                # Verify real Linux PR_SET_THP_DISABLE preserves THP_enabled=0 across execv
+                if sys.platform.startswith('linux') and Path('/proc/self/status').is_file():
+                    probe = subprocess.check_output(
+                        [
+                            sys.executable, '-I', '-B', '-c',
+                            (
+                                'import importlib.util, os, pathlib; '
+                                f'spec = importlib.util.spec_from_file_location("m", {str(Path(__file__).with_name("v5_pool_vm_once.py"))!r}); '
+                                'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); '
+                                'assert m.disable_host_thp() is True; '
+                                'os.execv("/bin/grep", ["/bin/grep", "THP_enabled", "/proc/self/status"])'
+                            ),
+                        ],
+                        text=True,
+                    )
+                    self.assertIn('THP_enabled:\t0', probe)
+
 
 class EndToEndBrokerIngressTests(unittest.TestCase):
     def setUp(self):
