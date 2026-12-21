@@ -850,7 +850,10 @@ export const Composer = memo(function Composer(props: ComposerProps) {
             )}
           </div>
         </div>
-        {build.app && <AppModePreviewRail />}
+        {build.app && <AppModePreviewRail onDraft={disabled ? undefined : brief => {
+          setValue(old => old.endsWith(brief) ? old : old.trim() ? `${old}\n\n${brief}` : brief);
+          requestAnimationFrame(() => ref.current?.focus());
+        }} />}
       </div>
       {renderVoiceAndLightbox(
         voiceEnabled, voiceMsg, voiceState, setVoiceState, voiceToggleNonce,

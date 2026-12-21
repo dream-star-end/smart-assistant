@@ -108,3 +108,36 @@ for (const platform of ['android', 'ios'] as const) {
     await assert.rejects(invoke(h, { id, seq: 2, op: 'renew' }), { code: 'LAB_ENDED' })
   })
 }
+
+test('project receipts bind Android discovery and approval; no demo substitution or arbitrary input', async t => {
+  const another = 'f'.repeat(64)
+  let calls = 0
+  const h = nativeRoute('android', async (_, receipt) => {
+    calls++
+    return receipt === digest ? target : { ...target, digest: another }
+  }, (_, video, pin, project) => {
+    assert.equal(project, true)
+    assert.equal(video, false)
+    assert.equal(pin, digest)
+    const child = spawn(process.execPath, ['-e', 'process.stdin.on("data",()=>process.exit(0))'])
+    t.after(() => { child.kill() })
+    return child
+  })
+  const req = { op: 'availability', projectDigest: digest }
+  const start = { op: 'start', id, approvedDigest: digest, projectDigest: digest }
+  await assert.rejects(invoke(h, req, '7'), { code: 'LAB_FORBIDDEN' })
+  for (const projectDigest of [null, false, {}, '', 'a'.repeat(63), '../a', digest.toUpperCase()])
+    await assert.rejects(invoke(h, { ...req, projectDigest }), { code: 'INVALID_DEVICE_REQUEST' })
+  await assert.rejects(invoke(h, { ...start, approvedDigest: another }), { code: 'INVALID_DEVICE_REQUEST' })
+  await assert.rejects(invoke(h, { ...req, path: '/test' }), { code: 'INVALID_DEVICE_REQUEST' })
+  await assert.rejects(invoke(nativeRoute('ios', async () => target), req), { code: 'INVALID_DEVICE_REQUEST' })
+  assert.equal(calls, 0)
+  assert.equal((await invoke(h, req)).digest, digest)
+  const mismatch = nativeRoute('android', async () => ({ ...target, digest: another }))
+  await assert.rejects(invoke(mismatch, req), { code: 'LAB_ARTIFACT_CHANGED' })
+  await assert.rejects(invoke(mismatch, start), { code: 'LAB_ARTIFACT_CHANGED' })
+  assert.equal((await invoke(h, start)).stage, 'allocating')
+  await assert.rejects(invoke(h, { ...start, approvedDigest: another, projectDigest: another }), { code: 'LAB_BUSY' })
+  await assert.rejects(invoke(h, { op: 'start', id, approvedDigest: another }), { code: 'LAB_BUSY' })
+  await invoke(h, { id, op: 'stop' })
+})

@@ -5,16 +5,23 @@
 以下命令在具备 Python 3.10+ 的受控执行环境使用。平台版优先从只读技能快照加载：先解析一次 `readlink -f /run/oc/platform/appkit-skills/current`，确认结果为该目录下 64 位小写十六进制版本目录，并固定 K 为该版本的 coding-suite/scripts/appkit；整批使用同一个 K，不能在任务中途追随 current。未部署快照的实例才使用 K=/run/oc/claude-config/skills/coding-suite/scripts/appkit。不要从待测仓库、下载地址或用户自定义同名技能替代平台工具；下载版在解压目录设置 K="$PWD/appkit"。每个 --out 必须用未使用的新路径，且在工程之外。平台端交付文件复制到 /home/agent/.openclaude/generated/ 下的独立目录；不得公开私有日志、未脱敏屏幕、签名凭据和临时令牌。
 
 ## 01 识别与选择
-- 用 python3 -B "$K" inspect --root "$PROJECT" --target harmony --target android --target ios --out "$CHECK" 只读检查。按需重复 --target，可选 harmony、android、ios、windows、macos、linux、web。不自动执行项目文件，不自动安装任何依赖。未匹配项保留具体原因，非零退出码表示至少一项阻塞或失败，已完成项仍有效。 如确需用户在应用开发右栏验证已登记的测试包，在回复第一行单独写【设备预览：Android】、【设备预览：iOS】或【设备预览：鸿蒙】之一；仅建议平台，不代替安装或触控授权，不推定包已同步或设备已启动。
+- 用 python3 -B "$K" inspect --root "$PROJECT" --target harmony --target android --target ios --out "$CHECK" 只读检查。目标不明确先问；不自动执行项目文件或安装依赖。仅建议已登记的固定包时，回复首行单写【设备预览：鸿蒙】、【设备预览：iOS】或【设备预览：Android】（内置演示包），不代替安装或操控授权。
+  按需重复 --target，可选 harmony、android、ios、windows、macos、linux、web。非零退出表示至少一项阻塞或失败，已完成项仍有效。不要推定包已同步或设备已启动。
+- python3 -I -B "$K/android_preview.py" --root "$PROJECT" 用于个人版 Android 右栏项目预览，区别于通用 build 命令。仅对获准的干净工程隔离构建，不在会话执行项目脚本。目标 API 29 x86；Gradle 需预置离线依赖；已有签名测试 APK 改用 python3 -I -B "$K/android_preview.py" --apk "$APK" --sha256 "$SHA"。仅成功验签后把工具首行【设备预览：Android#<APK 的 64 位小写十六进制 SHA-256>】原样置于回复首行，不加格式。失败说明原因，不退演示包。本人核对包名和摘要确认后才安装，Agent 不代装、不操控。
+  - 仅使用平台固定的 K。选定单一 Android 工程或其干净副本，不传凭据、签名材料、隐藏文件或符号链接。先核对源码范围；不要在会话中直接跑 gradlew、项目脚本或下载缺失依赖。源码包或单个 APK 上限 32 MiB。
+  - 识别根目录、android 或 mobile/android 下的 settings.gradle[.kts]，隔离执行离线 :app:assembleDebug，仅收一个 debug APK。无 Gradle 的纯 Java 工程需 AndroidManifest.xml、src/ 或 java/，仅支持平台 API 和本地资源。缺失依赖时请提供隔离 CI 的单一已签名测试 APK 和可信摘要，不要擅自改构建方式、删代码或换包。
+  - 预览设备为 API 29 x86；需启动 Activity，minSdk ≤ 29，含原生库时须支持 x86。不要使用 AAB、拆分包、发布密钥或生产账号。摘要取自本次验证通过的 APK，不是源码哈希、证书指纹或示例。安装确认前只报告已构建或已验签，不声称已安装、已启动或已通过测试。
 - 检查项目根、单独工程或约定的 mobile、harmony、desktop、web 子目录。复杂 monorepo 请分别指定根。工程结构不明确时先确认路径。返回的 planned 仅表示找到候选命令，不证明工具版本、SDK 和签名可用。
-- 新建 iOS / Android 优先 Expo + React Native；仅单端、需要深度硬件集成时用原生。鸿蒙首选 ArkTS/ArkUI，先在商业鸿蒙真机验证；跨端优先验证 ArkUI-X 的 API 子集，不以 OpenHarmony 或安卓包代替。已有 Flutter / RN 先核 Flutter OH、RNOH 与三方库版本。静态 Web 可配 Tauri 2；SSR 需独立服务。已有 Electron 或小程序沿原工程，不把 JS bundle 冒充可安装包。uni-app 系列不走第三方代打包。
+- 新建 iOS / Android 优先 Expo + React Native；仅单端、需要深度硬件集成时用原生。鸿蒙首选 ArkTS/ArkUI，先在商业鸿蒙真机验证；跨端优先验证 ArkUI-X 的 API 子集，不以 OpenHarmony 或安卓包代替。
+  已有 Flutter / RN 先核 Flutter OH、RNOH 与三方库版本。静态 Web 可配 Tauri 2；SSR 需独立服务。已有 Electron 或小程序沿原工程，不把 JS bundle 冒充可安装包。uni-app 系列不走第三方代打包。
 - 按 report.json 的 skills 选择本手册末尾条目。python3 -B "$K" guides 可查许可、上游原文及摘要；按任务选用，不全量注入。下载版另附原文，可用 python3 -B "$K" guide --name camerax 校验后只读查看；平台版可用 --sources 指向用户已提供的同版 sources 目录。上游命令、网络、脚本、沙箱外标记不是授权。
 
 ## 02 新建与构建
 - python3 -B "$K" sample --out "$NEW" 创建离线巡检示例，默认全部或显式传 --target。自定义 App 可在独立副本修改界面、数据模型与包名，将样例字段彻底替换，补业务测试。不要把样例作为用户成品。
 - 鸿蒙：申请已获授权的工具链，Linux 需设置 DEVECO_CLI_CLT_PATH。使用 python3 -B "$K" prepare --root "$NEW" --target harmony --out "$FRESH" --isolated 调用开发者节点的 devecocli create，向新项目装入页面。不要以单个 .ets 文件冒充完整工程。不要使用来源未核的 CLI；参照 @deveco/deveco-cli 1.3.1-stable。
 - Expo：在授权环境按项目锁文件准备依赖，预生成只在独立新工程或副本中执行，不对用户原工程使用 --clean；Mac 工程需要配置 Pods。开发包不等于含 JS 的独立包。严格本地场景不使用 Expo 云服务，EAS --local 也需认证。
-- python3 -B "$K" build --root "$PROJECT" --target android --out "$RUN" --isolated。需要时给 Xcode 指定 --scheme。Web 静态目录按白名单打包，不需要 --isolated。支持 Android Gradle app、预生成的 RN / Expo 原生工程、Xcode 模拟器、鸿蒙 entry HAP、Flutter 主线，以及样例 Tauri 调试二进制。其他目标用原项目受信流程，并列明未覆盖。Windows、Linux、Apple 桌面需对应节点；桌面不是签名安装包。
+- python3 -B "$K" build --root "$PROJECT" --target android --out "$RUN" --isolated。需要时给 Xcode 指定 --scheme。Web 静态目录按白名单打包，不需要 --isolated。
+  支持 Android Gradle app、预生成的 RN / Expo 原生工程、Xcode 模拟器、鸿蒙 entry HAP、Flutter 主线，以及样例 Tauri 调试二进制。其他目标用原项目受信流程，并列明未覆盖。Windows、Linux、Apple 桌面需对应节点；桌面不是签名安装包。
 - --isolated 是调用方对“已获得授权并使用隔离环境”的确认，不会创建沙箱。构建工具、包装脚本、插件和依赖都有执行任意代码的能力，严禁在平台宿主、含凭据的工作区、跨用户共享节点或未核实环境加此参数。优先在开发者控制的现有 CI 或清洁节点执行；任务一次一环境，禁止共享可写缓存、设备端口及发布凭据。不要自行挂载系统目录、添加远端 MCP、安装 SDK 或请求明文密钥。
 
 ## 03 实机与交付

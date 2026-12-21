@@ -24,6 +24,14 @@ class Options:
     digest: str
     sdk: bool=False
     fps: int=0
+    low_latency: bool=False
+    sdk_gesture: bool=False
+
+    @property
+    def fast_manual(self):
+        # Explicit node setting, not a browser/plan controlled switch.
+        return (self.low_latency is True and self.sdk and self.control
+                and not self.plan and self.fps==0)
 
 
 def configure(opt,slots):
@@ -331,7 +339,10 @@ class Live:
 
     def guard(self):
         self.check()
-        self.job.verify_foreground()
+        if self.opt.fast_manual:
+            self.job.verify_live_foreground()
+        else:
+            self.job.verify_foreground()
         _check_kvm_active(self.job.emu)
         self.check()
 
@@ -363,7 +374,19 @@ class Live:
                      'plan_invalid')
             command=['text',args[0]]
         self.check()
-        self.job.adb(['shell','input',*command])
+        if self.opt.sdk_gesture:
+            from cast_sdk import manual_gesture
+            _require(self.opt.fast_manual and self.size==(720,1560) and seq is not None,
+                     'sdk_control')
+
+            def authorize():
+                self.check()
+                with self.lock:
+                    return self.valid(seq)
+            if not manual_gesture(self.job,op,args,authorize):
+                return False
+        else:
+            self.job.adb(['shell','input',*command])
         self.guard()
         self.actions+=1
         return True

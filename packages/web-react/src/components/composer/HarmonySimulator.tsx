@@ -20,6 +20,7 @@ type Props = {
   platform?: Platform;
   embedded?: boolean;
   requestId?: string;
+  projectDigest?: string;
   onActive?: (active: boolean) => void;
 };
 type Capability = { available: boolean; video?: boolean; platform?: string; setup?: string; app?: string; digest?: string };
@@ -42,7 +43,7 @@ function message(error: unknown) {
 }
 
 /** A keyed mount owns one platform. Never reuse a token or consent on a tab change. */
-export function DeviceSimulator({ embedded = false, platform = "harmony", requestId, onActive }: Props) {
+export function DeviceSimulator({ embedded = false, platform = "harmony", requestId, projectDigest, onActive }: Props) {
   const { settings, path, name, width, height } = profile(platform);
   const native = platform !== "harmony";
   const [target, setTarget] = useState<Capability>();
@@ -76,17 +77,21 @@ export function DeviceSimulator({ embedded = false, platform = "harmony", reques
     if (!auth) { setNotice("请先登录已授权的个人版账号。"); return; }
     void fetchAuthenticatedJson<Capability>(auth, path, {
       method: "POST", cache: "no-store", signal: AbortSignal.timeout(8000),
-      body: JSON.stringify({ op: "availability" }),
+      body: JSON.stringify({ op: "availability", projectDigest }),
     }).then(async data => {
       const canPlay = !!data.video && await supportsVideo(platform);
       if (!current || job.current) return;
+      if (projectDigest !== undefined && (platform !== "android" || data.digest !== projectDigest)) {
+        setNotice("当前项目测试包未就绪或已变化，请重新检测或构建。");
+        return;
+      }
       const ok = data.available === true && (!native || (data.platform === platform &&
         !!data.app && !!data.digest && /^[a-f0-9]{64}$/.test(data.digest)));
       setVideo(ok && canPlay); setAvailable(ok); setTarget(data);
       setNotice(ok ? "" : data.setup || "尚未配置" + name + "模拟器节点。");
     }).catch(e => { if (current && !job.current) setNotice(message(e)); });
     return () => { current = false; };
-  }, [auth, generation, retry, platform]);
+  }, [auth, generation, retry, platform, projectDigest]);
 
   function send<T>(s: Session, op: string, extra = {}) {
     if (!auth || s.epoch !== auth.snapshot().epoch) return Promise.reject(new Error("expired"));
@@ -185,12 +190,13 @@ export function DeviceSimulator({ embedded = false, platform = "harmony", reques
   }
   async function start() {
     if (!auth || !available || job.current || !confirmed || document.visibilityState === "hidden") return;
+    if (projectDigest !== undefined && (platform !== "android" || target?.digest !== projectDigest)) return;
     const id = Array.from(crypto.getRandomValues(new Uint8Array(24)), n => n.toString(16).padStart(2, "0")).join("");
     const s: Session = { id, epoch: auth.snapshot().epoch, seq: 0, revision: 0, sent: false };
     job.current = s; setNotice(""); setActive(true); onActive?.(true); record("已申请独占设备");
     try {
       if (video) { s.stream = new AbortController(); setStreaming(true); }
-      await send(s, video ? "video" : "start", native ? { approvedDigest: target?.digest } : {});
+      await send(s, video ? "video" : "start", native ? { approvedDigest: target?.digest, projectDigest } : {});
       if (job.current !== s) { void send(s, "stop").catch(() => undefined); return; }
       if (s.stream) { void stream(s); } else await refresh(s);
     } catch (e) { stop(s, message(e)); }

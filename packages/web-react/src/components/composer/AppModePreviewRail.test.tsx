@@ -12,9 +12,9 @@ vi.mock("../../lib/api/http", () => ({ fetchAuthenticatedJson: post, fetchAuthen
 afterEach(() => { cleanup(); post.mockReset(); videoFetch.mockReset(); vi.unstubAllGlobals(); });
 
 type Row = { id: string; role: string; text: string; ts: number };
-function view(rows: Row[] = [], activeId = "session") {
-  const source = { getMessages: () => rows } as unknown as ChatLiveSource;
-  return <ChatLiveContext.Provider value={{ source, activeId, demo: false }}><AppModePreviewRail /></ChatLiveContext.Provider>;
+function view(rows: Row[] = [], activeId = "session", onDraft?: (brief: string) => void, streaming?: Row) {
+  const source = { getMessages: () => rows, getSession: () => ({ _streamingAssistant: streaming }) } as unknown as ChatLiveSource;
+  return <ChatLiveContext.Provider value={{ source, activeId, demo: false }}><AppModePreviewRail onDraft={onDraft} /></ChatLiveContext.Provider>;
 }
 const button = (name: string) => screen.getByRole("button", { name });
 const calls = () => post.mock.calls.map(([, path, init]) => ({ path, ...JSON.parse(init.body) }));
@@ -66,29 +66,112 @@ test.each(["android", "ios"])("%s 新回复建议平台，只用核准摘要启�
   expect(screen.queryByAltText(label + "设备实时画面")).toBeNull();
 });
 
-test("视频只向所选平台订阅；切换释放并清空授权", async () => {
+test.each(["ios", "android"])("%s 视频只向所选平台订阅；切换释放并清空授权", async platform => {
   vi.stubGlobal("isSecureContext", true);
   vi.stubGlobal("EncodedVideoChunk", class {});
   vi.stubGlobal("VideoDecoder", class {
     static isConfigSupported = async () => ({ supported: true });
   });
-  post.mockImplementation(async (_, path) => ({ available: true, video: true, platform: path.split("/").at(-1), app: "org.test.app", digest }));
+  if (platform === "android") androidFixture(true);
+  else post.mockImplementation(async (_, path) => ({ available: true, video: true, platform: path.split("/").at(-1), app: "org.test.app", digest }));
   videoFetch.mockImplementation(async (_auth, _path, init) => new Promise((_resolve, reject) => {
     init.signal.addEventListener("abort", () => reject(new Error("closed")), { once: true });
   }));
-  render(view());
-  fireEvent.click(button("iOS"));
-  await screen.findByText(digest);
+  const ui = render(view());
+  if (platform === "android") ui.rerender(view([suggestion()]));
+  else fireEvent.click(button("iOS"));
+  await screen.findByText(platform === "android" ? project : digest);
   fireEvent.click(screen.getByRole("checkbox"));
-  expect(calls().every(c => c.op === "availability")).toBe(true);
-  fireEvent.click(button("启动模拟器"));
+  if (platform === "ios") expect(calls().every(c => c.op === "availability")).toBe(true);
+  if (platform === "ios") fireEvent.click(button("启动模拟器"));
   await waitFor(() => expect(videoFetch).toHaveBeenCalledTimes(1));
   const [, path, init] = videoFetch.mock.calls[0];
-  expect(path).toBe("/api/app-lab/ios");
+  expect(path).toBe("/api/app-lab/" + platform);
+  if (platform === "android") expect(calls().at(-1)).toMatchObject({ op: "video", approvedDigest: project, projectDigest: project });
   expect(JSON.parse(init.body)).toEqual({ op: "watch", id: calls().at(-1).id });
-  fireEvent.click(button("安卓"));
+  fireEvent.click(button(platform === "android" ? "iOS" : "安卓"));
   expect(init.signal.aborted).toBe(true);
-  expect(calls().filter(c => c.op === "stop").map(c => c.path)).toEqual(["/api/app-lab/ios"]);
+  expect(calls().filter(c => c.op === "stop").map(c => c.path)).toEqual(["/api/app-lab/" + platform]);
   expect(screen.getByRole("checkbox")).not.toBeChecked();
+  if (platform === "ios") await screen.findByText(digest);
+  else await screen.findByText("尚未配置iOS模拟器节点。");
+});
+
+const project = "b".repeat(64);
+function androidFixture(video = false) {
+  post.mockImplementation(async (_, path, init) => {
+    const { op, projectDigest } = JSON.parse(init.body);
+    if (op === "availability") return {
+      available: path.endsWith("/android"), platform: "android", app: "org.test.app", digest: projectDigest ?? digest, video,
+    };
+    if (op === "poll") return { stage: "ready", seq: 1, enabled: false, fresh: true, remaining: 600000, png: "aQ==" };
+    return {};
+  });
+}
+const suggestion = (sha = project) => ({ id: sha, role: "assistant", text: "【设备预览：Android#" + sha + "】", ts: Date.now() });
+
+test("构建只填写指令；旧回复、用户文本、未完成的首行及错误摘要均不能选包", async () => {
+  androidFixture();
+  const draft = vi.fn();
+  const ui = render(view([suggestion()], "session", draft));
+  expect(button("鸿蒙")).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(button("安卓"));
   await screen.findByText(digest);
+  fireEvent.click(button("构建当前项目"));
+  expect(draft).toHaveBeenCalledWith(expect.stringContaining("Android"));
+  const row = { ...suggestion(), id: "new" };
+  ui.rerender(view([{ ...row, role: "user" }]));
+  for (const text of [row.text.slice(0, -2), row.text + "x", row.text.replace("Android", "iOS"),
+    row.text.toUpperCase(), row.text.replace(project, project.slice(1)), " " + row.text]) {
+    ui.rerender(view([{ ...row, text }]));
+  }
+  ui.rerender(view([row], "session", draft, row));
+  expect(screen.getByText("内置演示包")).toBeVisible();
+  expect(calls()).toHaveLength(2);
+  ui.rerender(view([{ ...row, text: row.text + "\r\n构建完成。" }], "session", draft, row));
+  await screen.findByText(project);
+  expect(calls().at(-1)).toEqual({ op: "availability", path: "/api/app-lab/android", projectDigest: project });
+});
+
+test("从演示包切到项目须重新授权，启动绑定双摘要；运行时不抢占，新包等释放后再看", async () => {
+  androidFixture();
+  const ui = render(view());
+  fireEvent.click(button("安卓"));
+  await screen.findByText(digest);
+  fireEvent.click(screen.getByRole("checkbox"));
+  ui.rerender(view([suggestion()]));
+  await screen.findByText(project);
+  expect(screen.getByRole("checkbox")).not.toBeChecked();
+  expect(calls().every(c => c.op === "availability")).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox"));
+  await screen.findByAltText("Android设备实时画面");
+  expect(calls().find(c => c.op === "start")).toMatchObject({ approvedDigest: project, projectDigest: project });
+  expect(calls().at(-1).op).toBe("poll");
+  const next = "c".repeat(64);
+  ui.rerender(view([suggestion(next)]));
+  await screen.findByText(/有新构建/);
+  expect(calls().some(c => c.op === "stop" || c.projectDigest === next)).toBe(false);
+  fireEvent.click(button("结束并释放"));
+  expect(calls().at(-1)).toEqual({ op: "stop", path: "/api/app-lab/android", id: expect.any(String) });
+  fireEvent.click(button("查看新的 Android 构建"));
+  await screen.findByText(next);
+  expect(screen.getByRole("checkbox")).not.toBeChecked();
+  expect(calls().filter(c => c.op === "start")).toHaveLength(1);
+});
+
+test("项目探测返回其他包时拒绝启动，不自动回落到演示包", async () => {
+  post.mockResolvedValue({ available: true, platform: "android", app: "org.demo", digest });
+  const ui = render(view());
+  ui.rerender(view([suggestion()]));
+  await screen.findByText(/当前项目测试包未就绪/);
+  expect(screen.queryByText(digest)).toBeNull();
+  expect(screen.getByRole("checkbox")).toBeDisabled();
+  expect(button("启动模拟器")).toBeDisabled();
+  fireEvent.click(button("重新检测"));
+  await screen.findByText(/当前项目测试包未就绪/);
+  expect(calls().at(-1).projectDigest).toBe(project);
+  fireEvent.click(button("返回演示包"));
+  await screen.findByText(digest);
+  expect(calls().at(-1)).toEqual({ op: "availability", path: "/api/app-lab/android" });
+  expect(screen.getByRole("checkbox")).not.toBeChecked();
 });

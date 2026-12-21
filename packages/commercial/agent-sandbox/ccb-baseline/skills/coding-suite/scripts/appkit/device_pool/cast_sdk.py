@@ -100,6 +100,38 @@ class Buffer:
         return ready
 
 
+def manual_gesture(job,op,points,authorize):
+    """One operation in the established KVM viewer. Never retry on an ambiguous result."""
+    _require(job.live.fast_manual and job.live.sdk_gesture is True and job.accel=='kvm',
+             'sdk_control')
+    _require(op in ('tap','swipe','back') and len(points)=={'tap':2,'swipe':4,'back':0}[op]
+             and all(type(n) is int and 0<=n<(720,1560)[i%2] for i,n in enumerate(points)),
+             'stream_bounds')
+    port,token=connect_info(job)
+    binary=shutil.which('node',path='/usr/local/bin:/usr/bin:/bin')
+    helper=Path(__file__).resolve().with_name('sdk_gesture.cjs')
+    _require(binary and helper.is_file() and helper.resolve()==helper,'sdk_control')
+    packet=json.dumps(dict(port=port,token=token,op=op,points=points)).encode()+b'\n'
+
+    def owner():
+        job.check_time()
+        _require(_owns_all((job.emu,(*job.ports,port)),(job.server,(job.private,))),'sdk_owner')
+    owner()
+    if not authorize():
+        return False
+    try:
+        proc=subprocess.run([binary,helper],cwd=job.home,env=job.env,input=packet,
+                            stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                            start_new_session=True,timeout=4,umask=0o077)
+    except (OSError,subprocess.TimeoutExpired):
+        raise _Stop('sdk_input_unconfirmed') from None
+    owner()
+    _require(proc.returncode==0 and proc.stdout==b'ok\n','sdk_input_unconfirmed')
+    # RPC admission is NOT a device ACK. Live still checks foreground, drops
+    # all outstanding frames and waits for a new post-action delivery.
+    return True
+
+
 def motion_session(job):
     live=job.live
     return (live is not None and live.sdk is True and type(live.fps) is int
@@ -142,10 +174,13 @@ def pump(job,stop,publish,*,on_error=None):
     guard=None
     try:
         fps=job.live.fps
+        # The focus clock and the SDK transport are independent. A manual
+        # pull session still sends fps=0 and requests exactly one real PNG.
+        clocked=bool(fps) or job.live.fast_manual
         batch=Buffer(fps or 1)
         config=json.dumps(dict(port=port,token=token,fps=fps)).encode()+b'\n'
         target=[job.adb_bin,'-H','127.0.0.1','-P',str(job.private),'-s',job.serial]
-        if fps:
+        if clocked:
             job.check_time()
             probe=guarded(job.app,True)
             guard=subprocess.Popen([*target,'shell','-T',probe],bufsize=0,
@@ -178,9 +213,9 @@ def pump(job,stop,publish,*,on_error=None):
                     if key.fileobj is guard.stdout:
                         # Only an independent, subsequent focus check releases a frame.
                         pulse=os.read(guard.stdout.fileno(),1024)
-                        ok=(not ack and pulse==b'Y') if fps else pulse and not pulse.strip(b'Y')
+                        ok=(not ack and pulse==b'Y') if clocked else pulse and not pulse.strip(b'Y')
                         _require(ok,'stream_focus_lost')
-                        ack=bool(fps)
+                        ack=clocked
                         _require(_owns_all((job.emu,(*job.ports,port)),
                                            (job.server,(job.private,))),'sdk_owner')
                         if not batch.armed:
