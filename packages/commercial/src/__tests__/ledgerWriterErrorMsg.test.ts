@@ -115,7 +115,18 @@ describe("ledgerWriter usage_records.error_msg attribution", () => {
     assert.match(written, /api_key=\[REDACTED\]/);
   });
 
-  test("writes null error_msg for normal status='success' and preserves billing_failed fallback", () => {
+  test("omits error_msg column on normal status='success' and preserves billing_failed fallback", async () => {
+    const { inserts, pool } = makeStubPool();
+    await settleUsageAndLedger(pool, {
+      ...baseArgs,
+      requestId: "req-ok-chat",
+      status: "success",
+      mode: "chat",
+      snapshotJson: "{}",
+    });
+    assert.equal(inserts.length, 1);
+    assert.doesNotMatch(inserts[0]!.sql, /\berror_msg\b/);
+    assert.equal(inserts[0]!.params.length, 31);
     assert.equal(
       resolveUsageErrorMsg({ status: "success", snapshotJson: "{}", mode: "chat" }),
       null,

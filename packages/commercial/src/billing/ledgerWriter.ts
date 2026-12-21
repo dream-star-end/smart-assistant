@@ -524,60 +524,76 @@ export async function settleUsageAndLedger(
         explicit: args.boardProject ?? null,
       });
       const resolvedErrorMsg = resolveUsageErrorMsg(args);
+      const baseUsageParams: unknown[] = [
+        args.userId.toString(),
+        // OCV5-392: Auto-Dream is a chat call by mode; the workload column (0304) tells it apart.
+        args.mode === "auto_dream" ? "chat" : (args.mode ?? "chat"),
+        // accountId === null → SQL NULL(deepseek 路径)
+        args.accountId === null ? null : args.accountId.toString(),
+        args.model,
+        BigInt(args.usage.input_tokens).toString(),
+        BigInt(args.usage.output_tokens).toString(),
+        BigInt(args.usage.cache_read_tokens).toString(),
+        BigInt(args.usage.cache_write_tokens).toString(),
+        settledSnapshotJson,
+        settledCostCredits.toString(),
+        args.sessionId,
+        args.parentSessionId ?? null,
+        args.delegateAgentId ?? null,
+        args.requestId,
+        args.status,
+        // org 语境即打戳(orgCtx 非空),不受 billing_enabled 影响。
+        orgCtx?.orgId ?? null,
+        // 0143 模型权威留证(不适用置 NULL)。BIGINT 列用十进制字符串绑,避免 JS number 丢精度。
+        args.authority?.executionRevision ?? null,
+        args.authority?.projectionRevision ?? null,
+        args.authority ? args.authority.securityEpoch.toString() : null,
+        args.authority?.kind ?? null,
+        args.turnKey ?? null,
+        args.parentTurnKey ?? null,
+        // 0170 durable-turn dispatch 身份(双引擎收敛的唯一 usage_records 写入点)。
+        args.dispatchId ?? null,
+        args.attemptNo ?? null,
+        verificationSponsored ? args.verificationSponsorship!.runId : null,
+        verificationSponsored ? args.costCredits.toString() : null,
+        attribution.boardProjectId,
+        attribution.source,
+        attribution.capturedAt,
+        // 0277 外接 API key 归因(非 API key 路径 NULL)。
+        args.apiKeyId === null || args.apiKeyId === undefined ? null : args.apiKeyId.toString(),
+        args.mode === "auto_dream" ? "auto_dream" : null,
+      ];
+      // Omit `error_msg` when null (normal status='success') so column defaults to NULL
+      // and minimal temp-table schemas without `error_msg` remain 100% compatible.
       const ins = await client.query<{ id: string }>(
-        `INSERT INTO usage_records
-          (user_id, mode, account_id, model,
-           input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-           price_snapshot, cost_credits, session_id, parent_session_id,
-           delegate_agent_id, request_id, status, org_id,
-           execution_revision, projection_revision, security_epoch, authority_kind,
-           turn_key, parent_turn_key, dispatch_id, attempt_no,
-           verification_run_id, would_have_cost_credits,
-           board_project_id, board_project_source, board_project_captured_at,
-           api_key_id, workload, error_msg)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14, $15, $16,
-                 $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
-         RETURNING id::text AS id`,
-        [
-          args.userId.toString(),
-          // OCV5-392: Auto-Dream is a chat call by mode; the workload column (0304) tells it apart.
-          args.mode === "auto_dream" ? "chat" : (args.mode ?? "chat"),
-          // accountId === null → SQL NULL(deepseek 路径)
-          args.accountId === null ? null : args.accountId.toString(),
-          args.model,
-          BigInt(args.usage.input_tokens).toString(),
-          BigInt(args.usage.output_tokens).toString(),
-          BigInt(args.usage.cache_read_tokens).toString(),
-          BigInt(args.usage.cache_write_tokens).toString(),
-          settledSnapshotJson,
-          settledCostCredits.toString(),
-          args.sessionId,
-          args.parentSessionId ?? null,
-          args.delegateAgentId ?? null,
-          args.requestId,
-          args.status,
-          // org 语境即打戳(orgCtx 非空),不受 billing_enabled 影响。
-          orgCtx?.orgId ?? null,
-          // 0143 模型权威留证(不适用置 NULL)。BIGINT 列用十进制字符串绑,避免 JS number 丢精度。
-          args.authority?.executionRevision ?? null,
-          args.authority?.projectionRevision ?? null,
-          args.authority ? args.authority.securityEpoch.toString() : null,
-          args.authority?.kind ?? null,
-          args.turnKey ?? null,
-          args.parentTurnKey ?? null,
-          // 0170 durable-turn dispatch 身份(双引擎收敛的唯一 usage_records 写入点)。
-          args.dispatchId ?? null,
-          args.attemptNo ?? null,
-          verificationSponsored ? args.verificationSponsorship!.runId : null,
-          verificationSponsored ? args.costCredits.toString() : null,
-          attribution.boardProjectId,
-          attribution.source,
-          attribution.capturedAt,
-          // 0277 外接 API key 归因(非 API key 路径 NULL)。
-          args.apiKeyId === null || args.apiKeyId === undefined ? null : args.apiKeyId.toString(),
-          args.mode === "auto_dream" ? "auto_dream" : null,
-          resolvedErrorMsg,
-        ],
+        resolvedErrorMsg !== null
+          ? `INSERT INTO usage_records
+              (user_id, mode, account_id, model,
+               input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+               price_snapshot, cost_credits, session_id, parent_session_id,
+               delegate_agent_id, request_id, status, org_id,
+               execution_revision, projection_revision, security_epoch, authority_kind,
+               turn_key, parent_turn_key, dispatch_id, attempt_no,
+               verification_run_id, would_have_cost_credits,
+               board_project_id, board_project_source, board_project_captured_at,
+               api_key_id, workload, error_msg)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14, $15, $16,
+                     $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
+             RETURNING id::text AS id`
+          : `INSERT INTO usage_records
+              (user_id, mode, account_id, model,
+               input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+               price_snapshot, cost_credits, session_id, parent_session_id,
+               delegate_agent_id, request_id, status, org_id,
+               execution_revision, projection_revision, security_epoch, authority_kind,
+               turn_key, parent_turn_key, dispatch_id, attempt_no,
+               verification_run_id, would_have_cost_credits,
+               board_project_id, board_project_source, board_project_captured_at,
+               api_key_id, workload)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14, $15, $16,
+                     $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31)
+             RETURNING id::text AS id`,
+        resolvedErrorMsg !== null ? [...baseUsageParams, resolvedErrorMsg] : baseUsageParams,
       );
       usageId = BigInt(ins.rows[0]!.id);
     } catch (err) {
