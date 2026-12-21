@@ -254,7 +254,7 @@ class _Job:
                                 stdout=output,stderr=subprocess.DEVNULL,start_new_session=True,umask=0o077)
 
     def adb(self, args, timeout=20, optional=False, binary=False):
-        _require(_owns(self.server,(self.private,)) and _owns(self.emu,self.ports),'avd_owner_lost')
+        _require(_owns_all((self.server,(self.private,)),(self.emu,self.ports)),'avd_owner_lost')
         cmd = [self.adb_bin,'-H','127.0.0.1','-P',str(self.private),'-s',self.serial,*args]
         proc = self.spawn(cmd,subprocess.PIPE)
         data = bytearray()
@@ -468,6 +468,19 @@ class _Job:
         if not re.fullmatch(r'[1-9]\d*',processes):
             raise _Stop('foreground_unconfirmed','failed')
         return processes,token,state
+
+    def verify_live_foreground(self):
+        # One fixed shell request, still checking the exit status of both
+        # commands. A missing / repeated separator or multiple PIDs is unsafe.
+        from first_frame import focused
+        if len(self.app)>200 or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+',self.app):
+            raise _Stop('foreground_unconfirmed','failed')
+        command="dumpsys window && printf '\\nCLARVY_PID\\n' && pidof "+self.app
+        fields=self.adb(['shell','-T',command],timeout=20).split('\nCLARVY_PID\n')
+        if len(fields)!=2 or not re.fullmatch(r'[1-9][0-9]*',fields[1]):
+            raise _Stop('foreground_unconfirmed','failed')
+        token,state=focused(fields[0],self.app)
+        return fields[1],token,state
 
     def close(self):
         for process in reversed(self.children):

@@ -29,11 +29,11 @@ type Target = { app: string; digest: string; video: boolean }
 
 // The operator owns both the executable and the artifact. Neither client data
 // nor agent output can select a host, a path, a package name or SDK arguments.
-async function inspect(platform: Platform): Promise<Target | undefined> {
+async function inspect(platform: Platform, projectDigest?: string): Promise<Target | undefined> {
   const { worker } = adapters[platform]
   try {
     if (!provisioned(worker)) return
-    const { stdout } = await run(worker, ['probe'], {
+    const { stdout } = await run(worker, projectDigest ? ['probe', projectDigest] : ['probe'], {
       ...environment, timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 1024, encoding: 'utf8',
     })
     const info = JSON.parse(stdout)
@@ -44,15 +44,17 @@ async function inspect(platform: Platform): Promise<Target | undefined> {
   } catch { return }
 }
 
-function launch(platform: Platform, video: boolean, digest?: string) {
+function launch(platform: Platform, video: boolean, digest?: string, project = false) {
   const { worker } = adapters[platform]
   if (!digest || !provisioned(worker)) throw new HttpError(503, 'LAB_UNAVAILABLE', '节点未就绪')
-  return spawn(worker, [video ? 'video' : 'start', digest], { ...environment, shell: false })
+  if (project && platform !== 'android') throw bad()
+  const mode = video ? 'video' : 'start'
+  return spawn(worker, [project ? 'project-' + mode : mode, digest], { ...environment, shell: false })
 }
 
 export function nativeRoute(platform: Platform, probe = inspect, start = launch): RouteHandler {
   const { reason, setup, screen } = adapters[platform]
-  const lab = new HarmonyLab((video, digest) => start(platform, video, digest), Date.now, screen)
+  const lab = new HarmonyLab((video, digest, project) => start(platform, video, digest, project), Date.now, screen)
   return async (req, res, _ctx, deps) => {
     const user = await requireAuth(req, deps.jwtSecret)
     const supervisor = deps.v3Supervisor
@@ -64,23 +66,31 @@ export function nativeRoute(platform: Platform, probe = inspect, start = launch)
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw bad()
     const body = raw as Record<string, unknown>
     const keys = Object.keys(body).sort().join(',')
+    // Only an exact build receipt may select a project. No paths, package
+    // names or commands cross this boundary; never fall back to the demo.
+    const receipt = body.projectDigest
+    if (receipt !== undefined && (platform !== 'android' || typeof receipt !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(receipt) || typeof body.op !== 'string' || !['availability', 'start', 'video'].includes(body.op))) throw bad()
     if (body.op === 'availability') {
-      if (keys !== 'op') throw bad()
-      const target = await probe(platform)
+      if (keys !== (receipt ? 'op,projectDigest' : 'op')) throw bad()
+      const target = await probe(platform, receipt)
+      if (receipt && target && target.digest !== receipt)
+        throw new HttpError(409, 'LAB_ARTIFACT_CHANGED', '项目包已变更，请重新构建')
       sendJson(res, 200, { platform, available: !!target, interactive: !!target, display: screen,
-        ...(target ?? { video: false, reason, setup }) })
+        ...(target ?? { video: false, reason, setup: receipt ? '项目包已过期或节点忙碌，请重新检测或构建。' : setup }) })
       return
     }
     if (body.op === 'start' || body.op === 'video') {
-      if (keys !== 'approvedDigest,id,op' || typeof body.approvedDigest !== 'string' ||
+      if (keys !== (receipt ? 'approvedDigest,id,op,projectDigest' : 'approvedDigest,id,op') ||
+          typeof body.approvedDigest !== 'string' || (receipt && receipt !== body.approvedDigest) ||
           !/^[a-f0-9]{64}$/.test(body.approvedDigest)) throw bad()
-      const target = await probe(platform)
+      const target = await probe(platform, receipt)
       if (!target || (body.op === 'video' && !target.video))
         throw new HttpError(503, 'LAB_UNAVAILABLE', setup)
       if (target.digest !== body.approvedDigest)
         throw new HttpError(409, 'LAB_ARTIFACT_CHANGED', '测试包已变更，请重新确认')
       if (req.aborted || res.destroyed) return
-      sendJson(res, 200, lab.request({ id: body.id, op: body.op }, target.digest))
+      sendJson(res, 200, lab.request({ id: body.id, op: body.op }, target.digest, receipt !== undefined))
       return
     }
     // A node may become busy/offline immediately after allocation. Stop,

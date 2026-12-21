@@ -25,7 +25,7 @@ export type LabScreen = {
 }
 const harmonyScreen: LabScreen = { width: 720, height: 1560, videoWidth: 540, videoHeight: 1170 }
 type Job = {
-  id: string; child: ChildProcessWithoutNullStreams; stage: Stage; expires: number
+  id: string; digest?: string; project: boolean; child: ChildProcessWithoutNullStreams; stage: Stage; expires: number
   seen: number; frameAt: number; seq: number; png?: string; enabled: boolean
   feed?: VideoFeed; identity?: string
   recent: Map<number, number>; pending: boolean; lastCommand: number; stopping: boolean
@@ -40,7 +40,7 @@ const maxAge = 7_000
 export class HarmonyLab {
   private job?: Job
   constructor(
-    private readonly start: (video: boolean, digest?: string) => ChildProcessWithoutNullStreams = launch,
+    private readonly start: (video: boolean, digest?: string, project?: boolean) => ChildProcessWithoutNullStreams = launch,
     private readonly now = Date.now,
     private readonly screen: LabScreen = harmonyScreen,
   ) {}
@@ -125,9 +125,9 @@ export class HarmonyLab {
     job.stage = 'ready'
   }
 
-  private open(id: string, video: boolean, digest?: string) {
-    const child = this.start(video, digest)
-    const job: Job = { id, child, feed: video ? new VideoFeed(this.now) : undefined, stage: 'allocating', expires: this.now() + 600_000,
+  private open(id: string, video: boolean, digest?: string, project = false) {
+    const child = this.start(video, digest, project)
+    const job: Job = { id, digest, project, child, feed: video ? new VideoFeed(this.now) : undefined, stage: 'allocating', expires: this.now() + 600_000,
       seen: this.now(), recent: new Map(), seq: 0, frameAt: 0, enabled: false, pending: false, lastCommand: 0, stopping: false }
     this.job = job
     const timer = setInterval(() => this.sweep(), 1000)
@@ -167,7 +167,7 @@ export class HarmonyLab {
     if (!j.feed.attach(res, j, () => this.stop(j))) throw error(409, 'LAB_BUSY')
   }
 
-  request(value: unknown, approvedDigest?: string) {
+  request(value: unknown, approvedDigest?: string, project = false) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw bad()
     const body = value as Record<string, unknown>
     const { id, op, seq, points } = body
@@ -178,8 +178,9 @@ export class HarmonyLab {
     this.sweep()
     if (op === 'start' || op === 'video') {
       shape('id,op')
-      if (this.job && (this.job.id !== id || this.job.stopping || !!this.job.feed !== (op === 'video'))) throw error(409, 'LAB_BUSY')
-      if (!this.job) this.open(id, op === 'video', approvedDigest)
+      if (this.job && (this.job.id !== id || this.job.stopping || this.job.digest !== approvedDigest ||
+          this.job.project !== project || !!this.job.feed !== (op === 'video'))) throw error(409, 'LAB_BUSY')
+      if (!this.job) this.open(id, op === 'video', approvedDigest, project)
       return { stage: this.job?.stage }
     }
     const j = this.job
