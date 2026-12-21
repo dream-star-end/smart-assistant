@@ -4306,7 +4306,7 @@ test("silent error rejection uses only the existing warning feedback surface", (
       _recoverySkippedNotice: notice, _errorCardSnapshot: { disposition: "silent" } }),
   ]} sending={false} cb={{ onContinueInterrupted: () => {}, resolveInterruptedContinuation: () => mk("user") }} onRespondPermission={() => {}} />);
   expect(screen.getAllByText(notice)).toHaveLength(1);
-  expect(screen.getAllByText("这句没有发出去")).toHaveLength(1);
+  expect(screen.getAllByText("未能自动继续")).toHaveLength(1);
   expect(screen.queryByTestId("recovery-skipped-notice")).toBeNull();
 });
 

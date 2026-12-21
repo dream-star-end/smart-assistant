@@ -42,4 +42,14 @@ describe("recoverySkippedNotice (OCV5-970)", () => {
       expect(recoverySkippedNotice(reason)).toContain("当前模型不可用或无权限");
     }
   });
+
+  test("explains preserved progress without misleading '这句没有发出去' copy on skipped continuation (OCV5-1506)", () => {
+    for (const reason of ["automatic_checkpoint_unsafe", "recovery_mode_mismatch"]) {
+      const msg = recoverySkippedNotice(reason);
+      expect(msg).toContain("原有进度已保留");
+      expect(msg).not.toContain("这句没有发出去");
+    }
+    expect(recoverySkippedNotice("automatic_checkpoint_unsafe")).toContain("手动从进度继续");
+    expect(recoverySkippedNotice("recovery_mode_mismatch")).toContain("从断点继续");
+  });
 });

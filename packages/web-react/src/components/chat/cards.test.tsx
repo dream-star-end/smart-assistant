@@ -1015,7 +1015,7 @@ describe("AssistantCard 红卡重试 CTA 硬门(任务④)", () => {
     expect(screen.queryByRole("button", { name: "重新尝试" })).toBeNull();
   });
 
-  test("计划内重启本身不出错误卡；自动续跑被拒时要说明这句没发出去", () => {
+  test("计划内重启本身不出错误卡；自动续跑被拒时提示未能自动继续", () => {
     renderErr(errMsg({
       _errorCode: "SERVICE_RESTART",
       _clientMessageId: "u1",
@@ -1038,7 +1038,7 @@ describe("AssistantCard 红卡重试 CTA 硬门(任务④)", () => {
       resolveInterruptedContinuation: () => retryableUser,
     });
     expect(screen.getByRole("alert")).toBeInTheDocument();
-    expect(screen.getByText("这句没有发出去")).toBeInTheDocument();
+    expect(screen.getByText("未能自动继续")).toBeInTheDocument();
     expect(screen.getByText("没法从保存的进度继续。任务内容还在，请刷新后再试。")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "继续" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "从断点继续" })).toBeNull();
