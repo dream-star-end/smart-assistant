@@ -3,7 +3,7 @@ import { AlertCircle } from "lucide-react";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import { Composer } from "../Composer";
-import { ExecutionEnvSwitch, ExecutionMenuContext, ExecutionStatusBar } from "../ExecutionEnvSwitch";
+import { ExecutionMenuContext, ExecutionStatusBar } from "../ExecutionEnvSwitch";
 import { ModelSelector } from "../ModelSelector";
 import type { ActivePluginSummary } from "../../hooks/useActivePluginsList";
 import type { AssistantInflightState } from "../../hooks/useAssistantInflight";
@@ -630,7 +630,6 @@ export function AppChatComposerSection(
         activeModelId={demo ? null : (props.modelId ?? null)}
         onOpenModelPicker={demo || assistantMode ? undefined : () => props.setModelPickerOpen(true)}
         {...handlers}
-        executionEnvSlot={execution ? <ExecutionEnvSwitch key={execution.sessionId} /> : undefined}
         modelSlot={
           assistantMode ? undefined : (
             <AppChatModelSelectorSlot

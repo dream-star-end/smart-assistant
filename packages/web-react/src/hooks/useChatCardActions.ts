@@ -448,28 +448,15 @@ export function useChatCardActions({
       if (exact._replyTo && activeId) {
         setMessageReplyTarget?.({ sessionId: activeId, quote: exact._replyTo });
       }
-      const msgs = activeId ? (sockRef?.current?.getMessages?.(activeId) ?? []) : [];
-      let userIndex = 0;
-      let messageNumber = 0;
-      for (const item of msgs) {
-        if (item.role === "user" && item.status !== "queued") {
-          userIndex += 1;
-          if (item.id === exact.id) {
-            messageNumber = userIndex;
-            break;
-          }
-        }
-      }
-      if (messageNumber <= 0) messageNumber = Math.max(1, userIndex + 1);
       const preservedMedia = exact._media?.filter((m) => !m.hidden);
       setComposerPrefill({
         ...next,
         nonce: Date.now(),
         ...(preservedMedia && preservedMedia.length > 0 ? { media: preservedMedia } : {}),
-        editingInfo: { messageId: exact.id, messageNumber },
+        editingInfo: { messageId: exact.id },
       });
     },
-    [activeId, confirmDialog, identity?.userId, loadExactOrToast, setComposerPrefill, setMessageReplyTarget, sockRef],
+    [activeId, confirmDialog, identity?.userId, loadExactOrToast, setComposerPrefill, setMessageReplyTarget],
   );
 
   // Editing resolves the exact failed user row. Error-card execution uses

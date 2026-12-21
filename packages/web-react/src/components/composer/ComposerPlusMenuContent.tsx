@@ -29,6 +29,7 @@ import type {
   ComposerRecentSession,
   ComposerSkillRef,
 } from "../ComposerPlusMenu";
+import { ExecutionChoices, ExecutionMenuItem } from "../ExecutionEnvSwitch";
 import { formatPluginKindLabel } from "./pluginLabel";
 import { GithubMark } from "../github/GithubMark";
 import {
@@ -43,7 +44,7 @@ import { createRetryableLazy } from "../ui/retryableLazy";
 
 const ComposerPlusAsyncPanelsLazy = createRetryableLazy(() => import("./ComposerPlusAsyncPanels"));
 
-type PlusMenuPanel = "root" | "skills" | "plugins" | "experts" | "tasks" | "library";
+type PlusMenuPanel = "root" | "execution" | "skills" | "plugins" | "experts" | "tasks" | "library";
 
 function formatShortTime(updatedAt?: number | string): string {
   if (updatedAt == null) return "";
@@ -311,6 +312,7 @@ export function ComposerPlusMenuContent({
       >
         {panel === "root" && (
           <>
+            <ExecutionMenuItem onOpen={() => openSubPanel("execution")} />
             <DropdownMenuLabel className="px-2.5 pb-1 pt-1 text-micro font-medium tracking-wide text-faint">
               能力与资源
             </DropdownMenuLabel>
@@ -510,6 +512,23 @@ export function ComposerPlusMenuContent({
                 ) : null}
               </DropdownMenuItem>
             )}
+          </>
+        )}
+
+        {panel === "execution" && (
+          <>
+            <div className="mb-1 flex items-center gap-1 border-b border-border/60 pb-1">
+              <button
+                type="button"
+                aria-label="返回上一级"
+                onClick={() => setPanel("root")}
+                className="inline-flex size-8 items-center justify-center rounded-lg text-muted hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring max-sm:size-11"
+              >
+                <ArrowLeft size={14} aria-hidden />
+              </button>
+              <span className="text-body font-semibold">运行环境</span>
+            </div>
+            <ExecutionChoices close={closeMenu} />
           </>
         )}
 

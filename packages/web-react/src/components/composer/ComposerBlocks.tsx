@@ -1,6 +1,6 @@
 import type { MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
-import { Check, Pencil, X } from "lucide-react";
+import { Check, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import type { VoiceState } from "../../hooks/useVoiceInput";
 import { BRAND } from "../../lib/brand";
@@ -22,7 +22,7 @@ import { SolarIcon, type SolarIconName } from "../ui/SolarIcons";
 import { createRetryableLazy } from "../ui/retryableLazy";
 import type { ComposerGoalCardMode } from "./ComposerGoalCard";
 import type { ComposerAttachmentsState } from "./useComposerAttachments";
-import type { ComposerEditingInfo, ComposerSlashMenuState } from "./useComposerSlashAndPrefill";
+import type { ComposerSlashMenuState } from "./useComposerSlashAndPrefill";
 
 export function renderSlashMenu(
   slash: ComposerSlashMenuState,
@@ -181,28 +181,6 @@ export function EnvironmentPrepBar() {
         />
       </div>
     </output>
-  );
-}
-
-export function renderEditingBanner(editingInfo: ComposerEditingInfo, onCancel: () => void) {
-  return (
-    <div
-      data-testid="composer-editing-banner"
-      className="oc-surface-recessed mx-3 mt-3 flex items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-left sm:mx-4"
-    >
-      <div className="flex min-w-0 items-center gap-2 text-caption font-medium text-fg">
-        <Pencil size={13} strokeWidth={1.75} aria-hidden className="shrink-0 text-accent" />
-        <span className="truncate">正在编辑第 {editingInfo.messageNumber} 条消息</span>
-      </div>
-      <button
-        type="button"
-        onClick={onCancel}
-        aria-label="取消编辑"
-        className="shrink-0 rounded-md px-2 py-0.5 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        取消
-      </button>
-    </div>
   );
 }
 

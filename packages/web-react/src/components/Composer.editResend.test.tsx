@@ -12,8 +12,8 @@ afterEach(() => {
   teardownComposerDrafts();
 });
 
-describe("OCV5-1484 Composer 编辑重发保留附件与横幅提示", () => {
-  it("展示「正在编辑第 N 条消息」并保留原消息附件，支持取消还原与带附件重新发送", async () => {
+describe("Composer 编辑重发", () => {
+  it("编辑不显示序号或横幅，输入框可取消还原，重新发送保留原附件", async () => {
     const onSend = vi.fn().mockReturnValue(true);
     const media = [
       { kind: "image" as const, url: "https://example.com/a.png", filename: "design.png" },
@@ -23,7 +23,7 @@ describe("OCV5-1484 Composer 编辑重发保留附件与横幅提示", () => {
       text: "请按附件重新生成方案",
       nonce: 1001,
       media,
-      editingInfo: { messageId: "u-3", messageNumber: 3 },
+      editingInfo: { messageId: "u-3" },
     };
 
     const { rerender } = render(
@@ -36,44 +36,71 @@ describe("OCV5-1484 Composer 编辑重发保留附件与横幅提示", () => {
     fireEvent.change(textarea, { target: { value: "原草稿内容" } });
     expect(textarea.value).toBe("原草稿内容");
 
-    // 触发编辑第 3 条消息
+    expect(screen.queryByRole("button", { name: "取消编辑" })).not.toBeInTheDocument();
     rerender(
       <ToastProvider>
         <Composer draftKey="test:s1" onSend={onSend} prefill={prefill} />
       </ToastProvider>,
     );
 
-    expect(screen.getByTestId("composer-editing-banner")).toHaveTextContent("正在编辑第 3 条消息");
+    expect(screen.queryByText(/正在编辑第/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("composer-editing-banner")).not.toBeInTheDocument();
+    const cancel = screen.getByRole("button", { name: "取消编辑" });
+    expect(screen.getByTestId("composer-input-row")).toContainElement(cancel);
+    expect(screen.getByTestId("composer-tool-row")).not.toContainElement(cancel);
+    expect(cancel).toHaveTextContent(/^$/);
+    expect(cancel).toHaveClass("oc-mobile-target");
     expect(textarea.value).toBe("请按附件重新生成方案");
     await waitFor(() => {
       expect(screen.getByText("design.png")).toBeInTheDocument();
       expect(screen.getByText("spec.pdf")).toBeInTheDocument();
     });
 
-    // 点取消 → 关闭横幅并恢复原草稿
-    fireEvent.click(screen.getByRole("button", { name: "取消编辑" }));
-    expect(screen.queryByTestId("composer-editing-banner")).not.toBeInTheDocument();
+    fireEvent.click(cancel);
+    expect(screen.queryByRole("button", { name: "取消编辑" })).not.toBeInTheDocument();
     expect(textarea.value).toBe("原草稿内容");
     expect(screen.queryByText("design.png")).not.toBeInTheDocument();
 
-    // 再次编辑并发送 → 携带原附件 media 一并发送，发送后横幅消失
+    // 再次编辑并发送 → 携带原附件 media 一并发送，发送后退出编辑
     const prefill2: ComposerPrefill = {
       text: "修改后的文案",
       nonce: 1002,
       media,
-      editingInfo: { messageId: "u-3", messageNumber: 3 },
+      editingInfo: { messageId: "u-3" },
     };
     rerender(
       <ToastProvider>
         <Composer draftKey="test:s1" onSend={onSend} prefill={prefill2} />
       </ToastProvider>,
     );
-    expect(screen.getByTestId("composer-editing-banner")).toHaveTextContent("正在编辑第 3 条消息");
+    expect(screen.getByRole("button", { name: "取消编辑" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
 
     expect(onSend).toHaveBeenCalledTimes(1);
     expect(onSend.mock.calls[0]?.[0]).toBe("修改后的文案");
     expect(onSend.mock.calls[0]?.[1]).toEqual(media);
-    expect(screen.queryByTestId("composer-editing-banner")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "取消编辑" })).not.toBeInTheDocument();
+  });
+
+  it("Esc 可退出编辑并恢复草稿，中文输入法组字时不误取消", () => {
+    const onSend = vi.fn();
+    const { rerender } = render(<Composer draftKey="test:esc" onSend={onSend} />);
+    const textarea = screen.getByRole("textbox", { name: "消息输入框" });
+    fireEvent.change(textarea, { target: { value: "保留草稿" } });
+    rerender(
+      <Composer
+        draftKey="test:esc"
+        onSend={onSend}
+        prefill={{ text: "原文", nonce: 1, editingInfo: { messageId: "u-1" } }}
+      />,
+    );
+    fireEvent.compositionStart(textarea);
+    fireEvent.keyDown(textarea, { key: "Escape" });
+    expect(textarea).toHaveValue("原文");
+    fireEvent.compositionEnd(textarea);
+    fireEvent.keyDown(textarea, { key: "Escape" });
+    expect(textarea).toHaveValue("保留草稿");
+    expect(screen.queryByRole("button", { name: "取消编辑" })).not.toBeInTheDocument();
+    expect(onSend).not.toHaveBeenCalled();
   });
 });

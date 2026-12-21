@@ -252,7 +252,7 @@ export function useComposerSend({
         return false;
       }
       if (route?.awaitingConfirmation || (route?.deviceId && !sockRef.current?.localReady?.(sid))) {
-        toast(route?.localMessage ?? "这台电脑暂时连不上，消息未发送。可以点输入框下方的运行位置改用云端。", "info");
+        toast(route?.localMessage ?? "这台电脑暂时连不上，消息未发送。可在「＋ → 运行环境」中选择在云端继续。", "info");
         return false;
       }
       if (route?.executionEnv === "desktop" && !isModelIdRemotePool(effectiveModelId, models)) {

@@ -325,7 +325,7 @@ export function useKnownDesktopDevices(): Pick<DesktopExecutionEnvSnapshot, "dev
 }
 
 /**
- * 共享电脑列表与设备级状态 Hook：同步输入区环境胶囊、模型选择器、侧栏与设置页 DesktopDevicesSection。
+ * 共享电脑列表与设备级状态 Hook：同步输入区「＋ → 运行环境」、模型选择器、侧栏与设置页 DesktopDevicesSection。
  * 单个对话的运行位置由 useSessionExecution 管理。
  */
 export function useDesktopExecutionEnv(
