@@ -154,7 +154,10 @@ test('停止:3s 内进终态 + 不再有增量帧 + 不额外计费不复活', a
   // 提示词刻意长到两个底座都不可能秒完(数到 2000),让停止窗口足够宽;
   // 断言的却不是"它有多慢",而是"执行中一定存在中断入口"。
   track(sid, { expectTurn: true });
-  await sendMessage(page, `${marker} 请从 1 数到 2000，每行一个数字，不要省略、不要总结。`);
+  await sendMessage(
+    page,
+    `${marker} 不要调用任何工具，也不要使用代码块。请直接用中文逐条写出 1 到 3000 的详细编号列表，每条一行写「第 N 条：这是用于中断验证的完整测试句子」并换行，不要省略、不要总结。`,
+  );
   await waitForTurnBusy(page);
 
   // 只在确有 assistant 正文/流式光标后再停。排队中的乐观 UI 也会显示「停止」和
@@ -165,7 +168,7 @@ test('停止:3s 内进终态 + 不再有增量帧 + 不额外计费不复活', a
       const snap = await streamSnapshot(page);
       return snap.assistantChars > 0 || snap.carets > 0;
     },
-    { timeoutMs: 60_000, intervalMs: 500, label: '长 turn 开始真实产出(正文/流式光标)' },
+    { timeoutMs: 60_000, intervalMs: 150, label: '长 turn 开始真实产出(正文/流式光标)' },
   );
 
   // ── ② 受信点击「停止」→ 3s 内终态 ────────────────────────────────────────

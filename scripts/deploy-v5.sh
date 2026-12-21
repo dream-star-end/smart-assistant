@@ -654,9 +654,9 @@ build_release() {
   _commercial_reuse_donor_node_modules() {
     local donor="$1" target_staging="$2" t_uid="$3" t_gid="$4" label="$5"
     [[ -n "$donor" && -n "$target_staging" ]] || return 1
-    ssh "$KL_HOST" bash -s -- "$donor" "$target_staging" "$t_uid" "$t_gid" "$label" <<'REMOTE'
+    if ! ssh "$KL_HOST" bash -s -- "$donor" "$target_staging" "$t_uid" "$t_gid" <<'REMOTE'
 set -Eeuo pipefail
-donor="$1"; staging="$2"; trust_uid="$3"; trust_gid="$4"; label="$5"
+donor="$1"; staging="$2"; trust_uid="$3"; trust_gid="$4"
 [[ -d "$donor/node_modules" && ! -L "$donor/node_modules" ]] || exit 10
 cmp -s "$staging/package-lock.json" "$donor/package-lock.json" 2>/dev/null || exit 10
 
@@ -760,8 +760,11 @@ if ! _verify_nested_nm "$staging/package-lock.json" "$staging" 0; then
   _cleanup_staging_nm
   exit 1
 fi
-echo "  $label" >&2
 REMOTE
+    then
+      return 1
+    fi
+    echo "  $label" >&2
   }
   if [[ -n "$cur" ]] && _commercial_reuse_donor_node_modules "$cur" "$staging" "$nm_trust_uid" "$nm_trust_gid" "lock 未变 → 硬链复用 node_modules"; then
     nm_ready=1
