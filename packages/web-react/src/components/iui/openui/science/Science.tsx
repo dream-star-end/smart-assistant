@@ -305,9 +305,9 @@ function RemoteScience({ spec, rawDataPath }: { spec: Specification; rawDataPath
         <span role="alert" className="text-muted">数据路径不受支持，仅允许工作区 generated/ 或 uploads/ 下的 CSV、TSV 或 JSON 文件</span>
       ) : remote.phase === "loading" ? (
         <span role="status" aria-busy="true" className="text-muted">正在加载实算数据（{resolvedData.basename}）…</span>
-      ) : (
+      ) : remote.phase === "error" ? (
         <span role="alert" className="text-danger-fg">{remote.message}</span>
-      )}
+      ) : null}
       {manualError && <span role="alert" className="text-danger-fg">{manualError}</span>}
     </section>
   );
