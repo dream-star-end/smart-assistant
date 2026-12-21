@@ -59,6 +59,21 @@ test("DSN vetting matches the gate database tool and never echoes the DSN", () =
   }
 });
 
+test("proof targets reject main/implicit ports and ambiguous overrides without echoing credentials", () => {
+  for (const endpoint of [
+    "127.0.0.1:5432/x_test", "localhost:05432/x_test", "[::1]/x_test", "127.0.0.1:0/x_test",
+    "127.0.0.1:55432/x_test?port=5432", "127.0.0.1:55432/x_test#frag",
+    "127.0.0.1:55432/%ff_test", "127.0.0.1:55432/%2Fx_test", "127.0.0.1:55432/x_test?",
+  ]) {
+    const result = vetDsn("postgres://u:secret@" + endpoint);
+    assert.ok(result.error, endpoint);
+    assert.doesNotMatch(JSON.stringify(result), /secret/);
+  }
+  assert.ok(vetDsn("postgres://u@127.0.0.1:55432/x_test").error);
+  assert.ok(vetDsn("postgres://u:%ff@127.0.0.1:55432/x_test").error);
+  assert.equal(vetDsn("postgresql://u:p@[::1]:55432/ocv5_gate_31_012345abcdef_test").port, 55432);
+});
+
 test("the probe only reads: one read-only transaction around a single SELECT", () => {
   const src = readFileSync(new URL("./proofDbPreflight.mjs", import.meta.url), "utf8");
   const queries = [...src.matchAll(/client\.query\(([^)]*)\)/g)].map((m) => m[1].trim());
@@ -70,7 +85,7 @@ test("the probe only reads: one read-only transaction around a single SELECT", (
 });
 
 test("gate-db reads the server through postgres like gateTestDb.mjs; shared-db reads the proof database", () => {
-  const conn = vetDsn("postgres://u:p@127.0.0.1/missing_test");
+  const conn = vetDsn("postgres://u:p@127.0.0.1:55432/missing_test");
   assert.equal(connectionFor("gate-db", conn).database, "postgres");
   assert.equal(connectionFor("shared-db", conn).database, "missing_test");
   const tool = readFileSync(new URL("./gateTestDb.mjs", import.meta.url), "utf8");

@@ -183,6 +183,11 @@ npm run lint:integ-tiers                            # 新增 integ 文件必须�
   正是这一层此前长期零执行的成因。
 - 本机 fixture:PG `127.0.0.1:55432`(test/test/openclaude_test)、
   Redis `127.0.0.1:56379`。缺任一个,门会红而不是绿。
+  控制机的 `OC_V5_PROOF_TEST_DATABASE_URL`、`TEST_DATABASE_URL` 必须使用独立 PG；
+  禁止用 5432 或省略端口，换库名仍共用集群锁表，会打断业务全备。误配请整条改用
+  上述本机 fixture，勿复用业务凭据。CI 映射看客户端端口，不看容器内端口。
+  个人宿主 16/main 还应拒绝本机连接 `ocv5_gate_<pid>_<12hex>_test`（旧树防线）；
+  55432 固定库不做磁盘清理，私有门禁库只由登记与库注释双重核验的 helper 回收。
 - 加了新的 `*.integ.test.ts` → 必须登记进 `.github/integ-tiers/` 某个清单,
   否则 `lint:integ-tiers` 红。选梯队的判据只有一条:**它绿了能证明哪一条
   用户可见事实?**

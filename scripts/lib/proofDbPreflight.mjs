@@ -16,26 +16,8 @@
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 
-const LOOPBACK = ["127.0.0.1", "localhost", "[::1]"];
-
-/** Parse and vet the DSN the same way scripts/lib/gateTestDb.mjs vets its base DSN. */
-export function vetDsn(raw) {
-  if (!raw) return { error: "proof DSN missing" };
-  let url;
-  try { url = new URL(raw); } catch { return { error: "proof DSN unparsable" }; }
-  if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") return { error: "proof DSN scheme" };
-  if (!LOOPBACK.includes(url.hostname)) return { error: "proof DSN not loopback" };
-  const database = decodeURIComponent(url.pathname.replace(/^\//, ""));
-  if (!/^[A-Za-z0-9_]+_test$/.test(database)) return { error: "proof DSN is not a *_test database" };
-  if (!url.username) return { error: "proof DSN has no user" };
-  return {
-    host: url.hostname === "[::1]" ? "::1" : "127.0.0.1",
-    port: Number(url.port || 5432),
-    user: decodeURIComponent(url.username),
-    password: decodeURIComponent(url.password),
-    database,
-  };
-}
+import { vetDsn } from "./proofDbTarget.mjs";
+export { vetDsn };
 
 /** Which database to read. gate-db reaches the server the way scripts/lib/gateTestDb.mjs does
  * (through `postgres`): the per-train database is new and the base *_test database need not exist

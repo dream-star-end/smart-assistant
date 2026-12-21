@@ -491,6 +491,12 @@ fi
 
 # ── Tier 5b: Idle *_test databases on local test PG cluster (:55432 ONLY) ────
 declare -a delete_octest_dbs=()
+# Idle does not mean abandoned: stable fixtures can be between runs and
+# gate slots between workers. Only gateTestDb can verify the ownership token.
+octest_gc_candidate() {
+  [[ "$1" =~ ^[a-zA-Z0-9_]+_test$ && "$1" != openclaude_test &&
+     "$1" != openclaude_commercial_test && "$1" != ocv5_gate_* ]]
+}
 run_octest_psql() {
   if [[ -n "${OC_DISK_GC_PSQL_BIN:-}" ]]; then
     "$OC_DISK_GC_PSQL_BIN" -p "$OCTEST_PG_PORT" -d postgres "$@"
@@ -513,18 +519,19 @@ is_octest_pg_reachable() {
 }
 
 if [[ "$OCTEST_PG_ENABLED" == "1" ]]; then
-  if [[ ! "$OCTEST_PG_PORT" =~ ^[0-9]+$ ]] || (( OCTEST_PG_PORT == 5432 )); then
+  if [[ "$OCTEST_PG_PORT" != 55432 ]]; then
     printf '[WARN] v5-host-disk-gc: refusing octest PG GC on forbidden/invalid port=%s\n' "$OCTEST_PG_PORT" >&2
   elif is_octest_pg_reachable; then
     octest_query="SELECT d.datname || E'\t' || pg_database_size(d.oid)
 FROM pg_database d
 WHERE current_setting('port')::int = ${OCTEST_PG_PORT}
-  AND current_setting('port')::int <> 5432
+  AND current_setting('port')::int = 55432
   AND d.datistemplate = false
   AND d.datallowconn = true
   AND d.datname LIKE '%\\_test' ESCAPE '\\'
   AND d.datname ~ '^[a-zA-Z0-9_]+_test$'
-  AND d.datname NOT IN ('postgres', 'template0', 'template1', 'openclaude_v5_selfhost', 'openclaude_personal_sessions')
+  AND d.datname !~ '^ocv5_gate_'
+  AND d.datname NOT IN ('openclaude_test', 'openclaude_commercial_test', 'postgres', 'template0', 'template1', 'openclaude_v5_selfhost', 'openclaude_personal_sessions')
   AND NOT EXISTS (
     SELECT 1 FROM pg_stat_activity a
     WHERE a.datid = d.oid
@@ -534,7 +541,7 @@ ORDER BY d.datname;"
     if octest_rows="$(run_octest_psql -X -A -t -q -c "$octest_query" 2>/dev/null)"; then
       while IFS=$'\t' read -r db_name db_bytes; do
         [[ -n "$db_name" ]] || continue
-        [[ "$db_name" =~ ^[a-zA-Z0-9_]+_test$ ]] || continue
+        octest_gc_candidate "$db_name" || continue
         [[ "$db_bytes" =~ ^[0-9]+$ ]] || db_bytes=0
         (( reclaim_bytes += db_bytes ))
         delete_octest_dbs+=("$db_name")
@@ -585,8 +592,8 @@ if [[ "$MODE" == "apply" ]]; then
     rm -rf -- "$p"
   done
   for db_name in "${delete_octest_dbs[@]}"; do
-    [[ "$db_name" =~ ^[a-zA-Z0-9_]+_test$ ]] || continue
-    (( OCTEST_PG_PORT != 5432 )) || continue
+    octest_gc_candidate "$db_name" || continue
+    [[ "$OCTEST_PG_PORT" == 55432 ]] || continue
     if ! run_octest_psql -X -q -c "DROP DATABASE \"${db_name}\";" >/dev/null 2>&1; then
       printf '[WARN] v5-host-disk-gc: skipped dropping octest_db=%s (became busy or unreachable)\n' "$db_name" >&2
     fi
