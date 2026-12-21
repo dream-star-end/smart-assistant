@@ -131,6 +131,10 @@ const MIGRATION_PR2A = path.resolve(
   here,
   "../db/migrations/20261213033000_p0_authz_revocation_and_system_action_proposals.sql",
 );
+const MIGRATION_EXECUTION_DEVICE = path.resolve(
+  here,
+  "../db/migrations/20261220190000_client_session_execution_device.sql",
+);
 
 let pool: Pool;
 let backend: PgSessionsBackend;
@@ -341,6 +345,7 @@ before(async () => {
   // production PR-2a migration applies verbatim in this isolated schema.
   await pool.query("CREATE TABLE IF NOT EXISTS system_action_receipts (id BIGSERIAL PRIMARY KEY)");
   await pool.query(await readFile(MIGRATION_PR2A, { encoding: "utf8" }));
+  await pool.query(await readFile(MIGRATION_EXECUTION_DEVICE, { encoding: "utf8" }));
   migration0176EscapedNulBackfill = (
     await pool.query<NonNullable<typeof migration0176EscapedNulBackfill>>(
       `SELECT physical_record_count, logical_record_count, record_payload_bytes::text
