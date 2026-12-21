@@ -211,7 +211,7 @@ export function resolveTurnErrorCard(
         card: {
           role: "alert",
           tone: "attention",
-          title: "这句没有发出去",
+          title: "未能自动继续",
           message: recoverySkippedNotice,
           fixedBody: recoverySkippedNotice,
           detail: presented?.detail,
