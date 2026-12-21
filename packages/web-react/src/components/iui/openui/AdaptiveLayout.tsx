@@ -29,7 +29,7 @@ export function compose(items: unknown[], layout: Mode, count?: number, heading?
   const proposed = planLayout(plan);
   const ideal = readings && names.length === 3 ? 3 : proposed.columns;
   const wanted = count === 1 || count === 2 || count === 3 ? count : ideal;
-  const wide = names.some(n => ["MediaCanvas", "Scenario", "Experiment", "Walkthrough", "Scene3D", "DragDiagram", "Timeline", "VisualSheet", "Lab", "Cinema", "Science"].includes(n));
+  const wide = names.some(n => ["MediaCanvas", "Scenario", "Experiment", "Walkthrough", "Scene3D", "DragDiagram", "Timeline", "VisualSheet", "Lab", "Cinema", "Science", "ScienceBoard"].includes(n));
   const size = !report.ok || report.score < 100 || wide || layout === "stack" ? 1 : Math.min(names.length, wanted);
   return { plan, report, size: size === 3 ? 3 as const : size === 2 ? 2 as const : 1 as const };
 }

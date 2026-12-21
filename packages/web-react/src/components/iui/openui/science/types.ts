@@ -1,11 +1,11 @@
 // All internal marks use an opaque sRGB palette and a 900 × 540 artboard.
 // The same marks feed the browser and downloads. Never accept marks as input.
 export type Point = [number, number];
-export type Mark =
-  | { kind: "path"; points: Point[]; closed?: boolean; stroke?: string; fill?: string; width?: number }
+export type Mark = { cursorOnly?: true } & (
+  | { kind: "path"; points: Point[]; closed?: boolean; dash?: boolean; stroke?: string; fill?: string; width?: number }
   | { kind: "circle"; x: number; y: number; r: number; fill: string; stroke?: string }
   | { kind: "rect"; x: number; y: number; w: number; h: number; fill: string; stroke?: string }
-  | { kind: "text"; x: number; y: number; text: string; size: number; color: string; anchor?: "start" | "middle" | "end" };
+  | { kind: "text"; x: number; y: number; text: string; font?: "Arial" | "Times New Roman" | "Courier New"; size: number; color: string; anchor?: "start" | "middle" | "end" });
 
 export const color = (r: number, g: number, b: number) => "#" +
   [r, g, b].map(v => Math.min(255, Math.max(0, Math.round(v))).toString(16).padStart(2, "0")).join("");

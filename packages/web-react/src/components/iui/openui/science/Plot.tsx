@@ -1,10 +1,10 @@
 import { useLayoutEffect, useRef, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import type { Mark, View } from "./types";
 
-function glyph(m: Mark, i: number) {
+export function glyph(m: Mark, i: number) {
   if (m.kind === "path") return <path key={i} d={"M" + m.points.join("L") + (m.closed ? "Z" : "")}
-    fill={m.fill ?? "none"} stroke={m.stroke} strokeWidth={m.width ?? 1} />;
-  if (m.kind === "text") return <text key={i} x={m.x} y={m.y} fontSize={m.size}
+    strokeDasharray={m.dash ? "7 4" : undefined} fill={m.fill ?? "none"} stroke={m.stroke} strokeWidth={m.width ?? 1} />;
+  if (m.kind === "text") return <text key={i} x={m.x} y={m.y} fontFamily={m.font} fontSize={m.size}
     fill={m.color} textAnchor={m.anchor ?? "start"}>{m.text}</text>;
   if (m.kind === "circle") return <circle key={i} cx={m.x} cy={m.y} r={m.r} fill={m.fill} stroke={m.stroke} />;
   return <rect key={i} x={m.x} y={m.y} width={m.w} height={m.h} fill={m.fill} stroke={m.stroke} />;

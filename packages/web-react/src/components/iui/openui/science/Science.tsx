@@ -1,6 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useFreshSignedUrl, useSignedSrc } from "../../../../hooks/useSignedMedia";
 import { fetchSignedResource } from "../../../../lib/api/resourceFetch";
+import { LazyBoundary } from "../../../ChunkErrorBoundary";
+import { createRetryableLazy } from "../../../ui/retryableLazy";
+import type { Ledger } from "./board/state";
 import { button, Controls, DataPreview, row } from "./Controls";
 import { fileLimit } from "./csv";
 import {
@@ -17,7 +20,9 @@ import {
 import { artifact, type Format, formats, save } from "./export";
 import { Plot } from "./Plot";
 import { normalizeSha256, readResponseBytes, resolveSciencePath, sha256Hex } from "./provenance";
-import { isMode, type Sha256Status, type Specification } from "./schema";
+import { isMode, type BoardKind, type Sha256Status, type Specification } from "./schema";
+
+const Board = createRetryableLazy(() => import("./board/Board").then(m => ({ default: m.Board })));
 
 function renderFigure(state: Session) {
   const result = evaluate(state);
@@ -48,7 +53,9 @@ function computeVerifyStatus(rawExpected: string | undefined, actual: string | n
 
 // Imported tables and controls exist only inside this answer, never inside
 // the SDK's shared state, model context, draft source or transcript storage.
-function Bench({ original, verify = "none" }: { original: Picture; verify?: Sha256Status }) {
+function Bench({ original, verify = "none", preset }: { original: Picture; verify?: Sha256Status; preset?: BoardKind }) {
+  const [board, open] = useState(!!preset);
+  const retained = useRef<{ origin:Session; book:Ledger } | undefined>(undefined);
   const [picture, present] = useState(original);
   const [baseline, remember] = useState(original);
   const [feedback, inform] = useState("");
@@ -102,6 +109,11 @@ function Bench({ original, verify = "none" }: { original: Picture; verify?: Sha2
       if (id === op.current) warn(item ? problem(e) : "导出失败，请重试或改用 SVG");
     } finally { if (id === op.current) busy(false); }
   }
+  if (board) return <LazyBoundary fallback={<span role="status">准备科研工作台…</span>}>
+    <Board session={state} preset={preset ?? mode} verify={activeVerify} scriptUrl={scriptUrl ?? undefined}
+      scriptName={activeScript?.basename} retained={retained.current?.origin === state ? retained.current.book : undefined}
+      close={book => { retained.current = { origin:state, book }; open(false); }} />
+  </LazyBoundary>;
   return <section className="grid min-w-0 grid-cols-1 gap-3 text-meta" data-oui-science="" data-mode={mode}
     data-yaw={view.yaw} data-pitch={view.pitch} aria-label={state.title}>
     <div className={row}>
@@ -153,6 +165,7 @@ function Bench({ original, verify = "none" }: { original: Picture; verify?: Sha2
       <div className="flex flex-wrap items-center gap-2">
         <button className={button} type="button" aria-expanded={expanded}
           onClick={() => expand(!expanded)}>{expanded ? "收起详情" : "数据与说明"}</button>
+        <button type="button" className={button} disabled={pending} onClick={() => open(true)}>科研工作台</button>
         {activeScript && scriptUrl && (
           <a href={scriptUrl} download={activeScript.basename} referrerPolicy="no-referrer"
             className={`${button} inline-flex items-center no-underline`} data-script-download="">
@@ -277,9 +290,9 @@ function RemoteScience({ spec, rawDataPath }: { spec: Specification; rawDataPath
     }
   }
 
-  if (manual) return <Bench key="manual" original={manual} />;
+  if (manual) return <Bench preset={spec.board} key="manual" original={manual} />;
   if (resolvedData && remote.phase === "ready") {
-    return <Bench key={`${resolvedData.path}:${remote.loadId}`} original={remote.picture} verify={remote.verify} />;
+    return <Bench preset={spec.board} key={`${resolvedData.path}:${remote.loadId}`} original={remote.picture} verify={remote.verify} />;
   }
 
   const safeTitle = title?.trim() || "科学图表";
@@ -315,7 +328,7 @@ function RemoteScience({ spec, rawDataPath }: { spec: Specification; rawDataPath
 
 function InlineScience({ spec }: { spec: Specification }) {
   const [seed] = useState(() => start(spec));
-  return seed.picture ? <Bench original={seed.picture} /> :
+  return seed.picture ? <Bench preset={spec.board} original={seed.picture} /> :
     <div role="alert" className="text-meta text-muted">{seed.message}</div>;
 }
 
