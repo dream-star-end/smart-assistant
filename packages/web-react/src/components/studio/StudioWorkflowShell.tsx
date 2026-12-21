@@ -11,18 +11,35 @@ import {
   LayoutGrid,
   MessageSquare,
   Moon,
+  MoreHorizontal,
   PanelRightOpen,
   Play,
+  RefreshCw,
   Settings2,
   Sparkles,
   Sun,
+  WifiOff,
   Workflow,
   X,
 } from "lucide-react";
-import { type CSSProperties, type PointerEvent, useCallback, useMemo, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type PointerEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useViewportClass } from "../../hooks/useMdViewport";
 import { useStudioWorkflow } from "../../hooks/useStudioWorkflow";
-import { studioApi, studioErrorText, UPLOAD_AUDIO_TYPES, UPLOAD_IMAGE_TYPES } from "../../lib/studio/api";
+import {
+  StudioApiError,
+  studioApi,
+  studioErrorText,
+  UPLOAD_AUDIO_TYPES,
+  UPLOAD_IMAGE_TYPES,
+} from "../../lib/studio/api";
 import { buildStoryboardWorkflowPatch, materializeWorkflowPatch } from "../../lib/studio/storyboardExpand";
 import type {
   StudioAssetBindPayload,
@@ -31,7 +48,8 @@ import type {
   StudioWorkflowPatchPayload,
 } from "../../lib/studio/iuiContext";
 import type { StudioPage, StudioRoute } from "../../lib/studio/path";
-import type { ProvidersView, StudioProject, StudioProjectView } from "../../lib/studio/types";
+import type { ProviderInfo, ProvidersView, StudioProject, StudioProjectView } from "../../lib/studio/types";
+import type { WorkflowGraphView } from "../../lib/studio/workflowTypes";
 import type { AuthSession } from "../../lib/types";
 import { StudioTakeCompareBlock } from "../iui/StudioWorkflowBlocks";
 import { StudioIuiContext } from "../../lib/studio/iuiContext";
@@ -64,6 +82,10 @@ export interface StudioWorkflowShellProps {
   navigate: (route: StudioRoute, replace?: boolean) => void;
   onEdit: () => void;
   onProject: (project: StudioProject) => void;
+  onWorkflowSync?: (patch: Partial<WorkflowGraphView>) => void;
+  pollDegraded?: boolean;
+  pollError?: unknown;
+  onRetryPoll?: () => void;
   reload: () => Promise<void>;
   refresh: () => void;
   onSwitchLegacy: () => void;
@@ -86,86 +108,270 @@ const KIND_LABELS: Record<string, string> = {
   music: "配乐",
 };
 
+function providerStatusLabel(p: ProviderInfo): string {
+  if (p.state === "ready") return "在线";
+  if (p.reason === "NOT_ALLOWED_FOR_USER" || p.reason === "FLOW_NOT_ENABLED") return "未开通/无权限";
+  if (p.reason === "BRIDGE_OFFLINE" || p.reason === "FLOW_BRIDGE_OFFLINE" || p.reason === "FLOW_BRIDGE_LOST") {
+    return "桥接离线";
+  }
+  if (p.state === "offline") return "离线";
+  if (p.state === "disabled") return "已停用";
+  return "未配置";
+}
+
 function ProviderHealthPopover({
   providers,
   open,
   onToggle,
+  onClose,
 }: {
   providers: ProvidersView;
   open: boolean;
   onToggle: () => void;
+  onClose: () => void;
 }) {
-  const readyCount = providers.kinds.filter((k) => k.state === "ready").length;
-  const offlineCount = providers.kinds.filter((k) => k.state === "offline").length;
-  const tone = offlineCount > 0 ? "warn" : readyCount > 0 ? "ok" : "muted";
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        onClose();
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, onClose]);
+
+  const readyKindsCount = providers.kinds.filter((k) => k.state === "ready").length;
+  const allProviders = providers.kinds.flatMap((k) => k.providers);
+  const readyProvidersCount = allProviders.filter((p) => p.state === "ready").length;
+  const offlineCount =
+    providers.kinds.filter((k) => k.state === "offline").length +
+    allProviders.filter((p) => p.state === "offline").length;
+  const hasLimited =
+    allProviders.some((p) => p.state !== "ready") ||
+    providers.creative?.upscale === false ||
+    providers.creative?.sfx === false;
+  const tone = offlineCount > 0 ? "warn" : readyKindsCount > 0 ? "ok" : "muted";
+  const creativeItems = providers.creative
+    ? [
+        { label: "画质超分", ready: Boolean(providers.creative.upscale) },
+        { label: "AI 音效", ready: Boolean(providers.creative.sfx) },
+        {
+          label: "原创配乐",
+          ready: Boolean(providers.creative.apiMusicReady || providers.creative.subscriptionMusic),
+        },
+      ]
+    : [];
+
   return (
-    <div className="relative">
+    <div className="relative" ref={wrapRef}>
       <button
         type="button"
         className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-md border border-border bg-surface text-fg text-meta cursor-pointer whitespace-nowrap hover:bg-hover"
         data-tone={tone}
         aria-expanded={open}
         onClick={onToggle}
-        title="查看各模型服务池实时状态"
+        title={
+          allProviders.length > 0
+            ? `通道在线 ${readyProvidersCount}/${allProviders.length}${hasLimited ? "（含未开通/受限项）" : ""}`
+            : "查看各模型服务池实时状态"
+        }
       >
         <Activity size={14} />
         <span className={`size-[7px] rounded-full shrink-0 ${SWS_DOT_TONE[tone] ?? "bg-muted"}`} data-tone={tone} />
         <span>
-          模型池 {readyCount}/{providers.kinds.length}
+          模型池 {readyKindsCount}/{providers.kinds.length}
         </span>
       </button>
       {open && (
         <div
-          className="absolute top-[calc(100%+6px)] right-0 w-80 px-3 py-2.5 rounded-lg border border-border bg-surface shadow-float z-[var(--z-popover-portal)]"
+          className="absolute top-[calc(100%+6px)] right-0 w-[min(420px,calc(100vw-24px))] px-3.5 py-3 rounded-lg border border-border bg-surface shadow-float z-[var(--z-popover-portal)]"
           role="dialog"
           aria-label="模型通道状态"
         >
-          <div className="flex items-center justify-between mb-2 text-body">
-            <strong>底层模型服务池</strong>
+          <div className="flex items-center justify-between gap-2 mb-2.5 text-body">
+            <div className="flex items-center gap-2 min-w-0">
+              <strong>底层模型服务池</strong>
+              {allProviders.length > 0 && (
+                <span className="text-caption text-muted whitespace-nowrap tabular-nums">
+                  {readyProvidersCount}/{allProviders.length} 通道在线
+                </span>
+              )}
+            </div>
             <button
               type="button"
-              className="border-0 bg-transparent text-muted cursor-pointer hover:text-fg"
-              onClick={onToggle}
+              className="border-0 bg-transparent text-muted cursor-pointer hover:text-fg shrink-0"
+              onClick={onClose}
               aria-label="关闭模型状态"
             >
               <X size={14} />
             </button>
           </div>
-          <ul className="list-none m-0 p-0 flex flex-col gap-[7px] text-meta">
+          <ul className="list-none m-0 p-0 flex flex-col gap-2 text-meta">
             {providers.kinds.map((k) => {
               const rowTone = k.state === "ready" ? "ok" : k.state === "offline" ? "warn" : "muted";
               return (
-                <li key={k.kind} className="flex items-center gap-[7px]">
-                  <span className={`size-[7px] rounded-full shrink-0 ${SWS_DOT_TONE[rowTone]}`} data-tone={rowTone} />
-                  <b>{KIND_LABELS[k.kind] ?? k.kind}</b>
-                  <span className="text-muted text-meta truncate">
+                <li key={k.kind} className="flex items-start gap-2">
+                  <span
+                    className={`size-[7px] rounded-full shrink-0 mt-[6px] ${SWS_DOT_TONE[rowTone]}`}
+                    data-tone={rowTone}
+                  />
+                  <b className="whitespace-nowrap shrink-0 min-w-[44px]">
+                    {KIND_LABELS[k.kind] ?? k.kind}
+                  </b>
+                  <span className="text-muted text-meta leading-[1.45] break-words min-w-0 flex-1">
                     {k.providers.length
-                      ? k.providers.map((p) => `${p.label}(${p.state === "ready" ? "在线" : p.state === "offline" ? "离线" : "未配"})`).join(" · ")
+                      ? k.providers
+                          .map((p) => `${p.label}(${providerStatusLabel(p)})`)
+                          .join(" · ")
                       : "未配置"}
                   </span>
                 </li>
               );
             })}
           </ul>
+          {creativeItems.length > 0 && (
+            <div className="mt-2.5 pt-2 border-t border-border flex flex-wrap items-center gap-1.5 text-caption text-muted">
+              <span className="whitespace-nowrap font-medium text-fg">扩展能力：</span>
+              {creativeItems.map((item) => (
+                <span
+                  key={item.label}
+                  className={`px-1.5 py-0.5 rounded-sm whitespace-nowrap ${
+                    item.ready ? "bg-success-soft text-success" : "bg-hover text-muted"
+                  }`}
+                >
+                  {item.label}({item.ready ? "可用" : "未开通"})
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>
   );
 }
 
+function ProjectTitleRenameRow({
+  auth,
+  project,
+  onProject,
+  onReload,
+  onToast,
+}: {
+  auth: AuthSession;
+  project: StudioProject;
+  onProject: (p: StudioProject) => void;
+  onReload: () => Promise<void>;
+  onToast: (msg: string) => void;
+}) {
+  const [titleDraft, setTitleDraft] = useState(project.title);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setTitleDraft(project.title);
+  }, [project.title]);
+
+  const trimmed = titleDraft.trim();
+  const dirty = trimmed !== (project.title || "").trim();
+
+  const submit = async () => {
+    if (!dirty || saving) return;
+    setSaving(true);
+    try {
+      const updated = await studioApi.updateProject(auth, project.id, project.rev, {
+        title: trimmed,
+      });
+      onProject(updated);
+      onToast("项目名称已更新");
+    } catch (err) {
+      onToast(studioErrorText(err));
+      if (err instanceof StudioApiError && err.code === "STUDIO_REV_CONFLICT") {
+        await onReload();
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form
+      className="flex items-center gap-2 mb-4 pb-3 border-b border-border"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
+    >
+      <label htmlFor="sws-project-title" className="text-meta font-medium text-muted whitespace-nowrap">
+        项目名称
+      </label>
+      <input
+        id="sws-project-title"
+        type="text"
+        maxLength={120}
+        className="flex-1 min-w-0 h-8 px-2.5 rounded-md border border-border-strong bg-bg text-fg text-body outline-none focus:border-accent"
+        placeholder="未命名工作流"
+        value={titleDraft}
+        onChange={(e) => setTitleDraft(e.target.value)}
+      />
+      <button
+        type="submit"
+        className={SWS_OUTLINE_BTN}
+        disabled={!dirty || saving}
+      >
+        {saving ? "保存中…" : "重命名"}
+      </button>
+    </form>
+  );
+}
+
 export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
-  const { auth, projectId, view, providers, navigate, refresh, reload, onProject, onEdit, dark, onCycleTheme, onSwitchLegacy } = props;
+  const {
+    auth,
+    projectId,
+    view,
+    page,
+    providers,
+    navigate,
+    refresh,
+    reload,
+    onProject,
+    onWorkflowSync,
+    pollDegraded,
+    pollError,
+    onRetryPoll,
+    onEdit,
+    dark,
+    onCycleTheme,
+    onSwitchLegacy,
+  } = props;
   const { project } = view;
   const size = useViewportClass();
   const compact = size === "compact" || size === "medium";
 
-  const wf = useStudioWorkflow(auth, projectId, view, refresh);
+  const wf = useStudioWorkflow(auth, projectId, view, refresh, onWorkflowSync);
 
-  const [mode, setMode] = useState<"workflow" | "timeline">("workflow");
-  const [overlay, setOverlay] = useState<"settings" | "export" | null>(null);
+  const [mode, setMode] = useState<"workflow" | "timeline">(() =>
+    page === "timeline" ? "timeline" : "workflow",
+  );
+  const [overlay, setOverlay] = useState<"settings" | "export" | null>(() =>
+    page === "brief" ? "settings" : page === "final" ? "export" : null,
+  );
   const [healthOpen, setHealthOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [directorOpen, setDirectorOpen] = useState(!compact);
-  const [directorWidth, setDirectorWidth] = useState<number>(390);
+  const [directorWidth, setDirectorWidth] = useState<number>(() =>
+    typeof window !== "undefined" && window.innerWidth <= 1360 ? 330 : 390,
+  );
+  const [timelineDirty, setTimelineDirty] = useState(false);
   const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
   const [focusReq, setFocusReq] = useState<WorkflowFocusRequest | null>(null);
   const [directorFocusSeq, setDirectorFocusSeq] = useState(0);
@@ -173,6 +379,113 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
   const [compareNodeId, setCompareNodeId] = useState<string | null>(null);
   const [toast, setToast] = useState<string>("");
   const directorRef = useRef<HTMLDivElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+  const prevCompactRef = useRef(compact);
+
+  // Sync mode/overlay whenever route `page` changes (deep-links, back/forward navigation).
+  useEffect(() => {
+    if (page === "timeline") {
+      setMode("timeline");
+      setOverlay(null);
+    } else if (page === "brief") {
+      setOverlay("settings");
+    } else if (page === "final") {
+      setOverlay("export");
+    } else if (page === "board") {
+      setMode("workflow");
+      setOverlay(null);
+    }
+  }, [page]);
+
+  // Collapse director drawer automatically when entering compact/mobile viewport.
+  useEffect(() => {
+    if (compact && !prevCompactRef.current) {
+      setDirectorOpen(false);
+    }
+    prevCompactRef.current = compact;
+  }, [compact]);
+
+  // Escape closes any open modal, popover, or narrow-screen menu.
+  useEffect(() => {
+    if (!overlay && !compareNodeId && !moreMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (compareNodeId) {
+        setCompareNodeId(null);
+      } else if (overlay) {
+        setOverlay(null);
+        navigate(
+          { kind: "project", id: projectId, page: mode === "timeline" ? "timeline" : "board" },
+          true,
+        );
+      } else if (moreMenuOpen) {
+        setMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [overlay, compareNodeId, moreMenuOpen, mode, navigate, projectId]);
+
+  // Outside click closes narrow-screen "更多" dropdown.
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [moreMenuOpen]);
+
+  const switchMode = useCallback(
+    (nextMode: "workflow" | "timeline") => {
+      if (nextMode === mode) return;
+      if (
+        mode === "timeline" &&
+        timelineDirty &&
+        typeof window !== "undefined" &&
+        !window.confirm("时间轴有未保存的剪辑修改，确定返回工作流画布吗？")
+      ) {
+        return;
+      }
+      setMode(nextMode);
+      if (nextMode === "workflow") setTimelineDirty(false);
+      navigate(
+        { kind: "project", id: projectId, page: nextMode === "timeline" ? "timeline" : "board" },
+        true,
+      );
+    },
+    [mode, timelineDirty, navigate, projectId],
+  );
+
+  const toggleOverlay = useCallback(
+    (next: "settings" | "export" | null) => {
+      setOverlay(next);
+      const targetPage: StudioPage =
+        next === "settings"
+          ? "brief"
+          : next === "export"
+            ? "final"
+            : mode === "timeline"
+              ? "timeline"
+              : "board";
+      navigate({ kind: "project", id: projectId, page: targetPage }, true);
+    },
+    [mode, navigate, projectId],
+  );
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 3200);
+  }, []);
+
+  const handleActionError = useCallback(
+    (err: unknown) => {
+      showToast(studioErrorText(err));
+    },
+    [showToast],
+  );
 
   const allTemplates = useMemo(
     () => [...wf.templates.builtins, ...wf.templates.mine],
@@ -188,16 +501,17 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
     [wf.nodes],
   );
 
-  const focusNode = useCallback((nodeId: string) => {
-    setMode("workflow");
-    setSelectedNodeIds([nodeId]);
-    setFocusReq((prev) => ({ nodeId, seq: (prev?.seq ?? 0) + 1 }));
-  }, []);
-
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    window.setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 3200);
-  }, []);
+  const focusNode = useCallback(
+    (nodeId: string) => {
+      if (mode !== "workflow") {
+        setMode("workflow");
+        navigate({ kind: "project", id: projectId, page: "board" }, true);
+      }
+      setSelectedNodeIds([nodeId]);
+      setFocusReq((prev) => ({ nodeId, seq: (prev?.seq ?? 0) + 1 }));
+    },
+    [mode, navigate, projectId],
+  );
 
   const handleUploadAsset = useCallback(
     async (file: File) => {
@@ -414,11 +728,11 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
       data-mode={mode}
       style={{ "--sws-director-w": `${directorWidth}px` } as CSSProperties}
     >
-      <header className="h-12 px-3 border-b border-border bg-surface flex items-center justify-between gap-3 shrink-0 z-20">
-        <div className="flex items-center gap-2 min-w-0">
+      <header className="h-12 px-3 max-[900px]:px-2 border-b border-border bg-surface flex items-center justify-between gap-2 max-[900px]:gap-1.5 shrink-0 z-20 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0 shrink">
           <a
             href="/studio"
-            className="inline-flex items-center gap-1.5 text-fg no-underline font-semibold text-section whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 text-fg no-underline font-semibold text-section whitespace-nowrap shrink-0"
             aria-label="返回媒体工坊项目列表"
             onClick={(e) => {
               e.preventDefault();
@@ -426,83 +740,109 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
             }}
           >
             <Clapperboard size={19} />
-            <span>媒体工坊</span>
+            <span className="max-[640px]:hidden">媒体工坊</span>
           </a>
-          <span className="text-muted">/</span>
+          <span className="text-muted max-[640px]:hidden">/</span>
           <button
             type="button"
-            className="inline-flex items-center gap-[5px] border-0 bg-transparent text-fg text-body cursor-pointer px-2 py-1 rounded-md max-w-[220px] hover:bg-hover"
-            onClick={() => setOverlay(overlay === "settings" ? null : "settings")}
-            title="项目需求与默认模型设置"
+            className="inline-flex items-center gap-[5px] border-0 bg-transparent text-fg text-body cursor-pointer px-1.5 py-1 rounded-md min-w-0 max-w-[220px] max-[900px]:max-w-[120px] max-[480px]:max-w-[84px] hover:bg-hover"
+            onClick={() => toggleOverlay(overlay === "settings" ? null : "settings")}
+            title="项目名称、需求与默认模型设置"
           >
             <strong className="truncate">{project.title || "未命名工作流"}</strong>
-            <Settings2 size={14} className="shrink-0" />
+            <Settings2 size={14} className="shrink-0 max-[480px]:hidden" />
           </button>
         </div>
 
-        <nav className="inline-flex items-center gap-0.5 p-[3px] rounded-lg bg-hover" aria-label="工作台视图模式">
+        <nav className="inline-flex items-center gap-0.5 p-[3px] rounded-lg bg-hover shrink-0" aria-label="工作台视图模式">
           <button
             type="button"
-            className={SWS_MODE_BTN}
+            className={`${SWS_MODE_BTN} max-[640px]:px-2 max-[640px]:text-meta`}
             aria-pressed={mode === "workflow"}
-            onClick={() => setMode("workflow")}
+            onClick={() => switchMode("workflow")}
           >
-            <Workflow size={15} />
-            <span>工作流画布</span>
+            <Workflow size={15} className="shrink-0" />
+            <span className="max-[520px]:hidden">工作流画布</span>
+            <span className="hidden max-[520px]:inline">画布</span>
           </button>
           <button
             type="button"
-            className={SWS_MODE_BTN}
+            className={`${SWS_MODE_BTN} max-[640px]:px-2 max-[640px]:text-meta`}
             aria-pressed={mode === "timeline"}
-            onClick={() => setMode("timeline")}
+            onClick={() => switchMode("timeline")}
           >
-            <Film size={15} />
-            <span>时间轴精剪</span>
+            <Film size={15} className="shrink-0" />
+            <span className="max-[520px]:hidden">时间轴精剪</span>
+            <span className="hidden max-[520px]:inline">时间轴</span>
           </button>
-          <button
-            type="button"
-            className={`${SWS_MODE_BTN} opacity-80 hover:opacity-100 hover:text-fg max-[900px]:hidden`}
-            onClick={onSwitchLegacy}
-            title="切换到旧版分镜看板视图"
-          >
-            <LayoutGrid size={14} />
-            <span>分镜看板</span>
-          </button>
+          {view.shots.length > 0 && (
+            <button
+              type="button"
+              className={`${SWS_MODE_BTN} opacity-80 hover:opacity-100 hover:text-fg max-[900px]:hidden`}
+              onClick={onSwitchLegacy}
+              title="切换到旧版分镜看板视图"
+            >
+              <LayoutGrid size={14} />
+              <span>分镜看板</span>
+            </button>
+          )}
         </nav>
 
-        <div className="flex items-center gap-2 min-w-0">
-          <ProviderHealthPopover
-            providers={providers}
-            open={healthOpen}
-            onToggle={() => setHealthOpen((v) => !v)}
-          />
+        <div className="flex items-center gap-1.5 min-w-0 shrink-0">
+          <div className="max-[900px]:hidden flex items-center gap-2">
+            <ProviderHealthPopover
+              providers={providers}
+              open={healthOpen}
+              onToggle={() => setHealthOpen((v) => !v)}
+              onClose={() => setHealthOpen(false)}
+            />
+          </div>
           <button
             type="button"
-            className="inline-flex items-center gap-[5px] h-[30px] px-3 rounded-md border-0 bg-accent text-accent-fg text-meta font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-default"
+            className="inline-flex items-center gap-[5px] h-[30px] px-3 max-[640px]:px-2 rounded-md border-0 bg-accent text-accent-fg text-meta font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-default shrink-0"
             disabled={wf.nodes.length === 0 || runningCount > 0}
-            onClick={() => void wf.runNodes("dirty")}
+            onClick={() => {
+              void wf.runNodes("dirty").catch(handleActionError);
+            }}
             title="按依赖顺序运行全部待更新或未生成的节点"
           >
-            <Play size={14} />
-            <span>{runningCount > 0 ? `运行中 (${runningCount})` : dirtyCount > 0 ? `运行待更新 (${dirtyCount})` : "全部就绪"}</span>
+            <Play size={14} className="shrink-0" />
+            <span className="max-[520px]:hidden">
+              {wf.nodes.length === 0
+                ? "暂无可运行节点"
+                : runningCount > 0
+                  ? `运行中 (${runningCount})`
+                  : dirtyCount > 0
+                    ? `运行待更新 (${dirtyCount})`
+                    : "全部就绪"}
+            </span>
+            <span className="hidden max-[520px]:inline">
+              {wf.nodes.length === 0
+                ? "空"
+                : runningCount > 0
+                  ? `${runningCount}`
+                  : dirtyCount > 0
+                    ? `运行(${dirtyCount})`
+                    : "就绪"}
+            </span>
           </button>
           <button
             type="button"
-            className={SWS_OUTLINE_BTN}
-            onClick={() => setOverlay(overlay === "export" ? null : "export")}
+            className={`${SWS_OUTLINE_BTN} max-[900px]:hidden`}
+            onClick={() => toggleOverlay(overlay === "export" ? null : "export")}
             title="查看与导出最终成片"
           >
             <Download size={14} />
             <span>导出</span>
           </button>
-          <a href="/" className={SWS_ICON_BTN} title="回到对话" aria-label="回到对话">
+          <a href="/" className={`${SWS_ICON_BTN} max-[900px]:hidden`} title="回到对话" aria-label="回到对话">
             <MessageSquare size={16} />
           </a>
           <button
             type="button"
-            className={SWS_ICON_BTN}
+            className={`${SWS_ICON_BTN} max-[900px]:hidden`}
             onClick={onCycleTheme}
-            title="切换深浅主题"
+            title={dark ? "切换至浅色主题" : "切换至深色主题"}
             aria-label="切换主题"
           >
             {dark ? <Sun size={16} /> : <Moon size={16} />}
@@ -510,17 +850,100 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
           {!directorOpen && (
             <button
               type="button"
-              className={SWS_OUTLINE_BTN}
+              className={`${SWS_OUTLINE_BTN} max-[640px]:px-2`}
               onClick={() => setDirectorOpen(true)}
               aria-label="展开导演副驾驶"
             >
-              <Sparkles size={14} />
-              <span>导演</span>
-              <PanelRightOpen size={14} />
+              <Sparkles size={14} className="shrink-0" />
+              <span className="max-[420px]:hidden">导演</span>
+              <PanelRightOpen size={14} className="max-[640px]:hidden" />
+            </button>
+          )}
+          <div className="relative hidden max-[900px]:block" ref={moreMenuRef}>
+            <button
+              type="button"
+              className={SWS_ICON_BTN}
+              aria-label="更多操作"
+              aria-expanded={moreMenuOpen}
+              onClick={() => setMoreMenuOpen((v) => !v)}
+            >
+              <MoreHorizontal size={16} />
+            </button>
+            {moreMenuOpen && (
+              <div
+                className="absolute right-0 top-[calc(100%+6px)] w-44 py-1.5 rounded-lg border border-border bg-surface shadow-float z-[var(--z-popover-portal)] flex flex-col"
+                role="menu"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex items-center gap-2 px-3 py-2 text-left text-meta text-fg bg-transparent border-0 cursor-pointer hover:bg-hover"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    toggleOverlay("settings");
+                  }}
+                >
+                  <Settings2 size={14} /> 项目设置与重命名
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex items-center gap-2 px-3 py-2 text-left text-meta text-fg bg-transparent border-0 cursor-pointer hover:bg-hover"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    toggleOverlay("export");
+                  }}
+                >
+                  <Download size={14} /> 导出成片与费用
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex items-center gap-2 px-3 py-2 text-left text-meta text-fg bg-transparent border-0 cursor-pointer hover:bg-hover"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onCycleTheme();
+                  }}
+                >
+                  {dark ? <Sun size={14} /> : <Moon size={14} />}
+                  {dark ? "切换浅色主题" : "切换深色主题"}
+                </button>
+                <a
+                  href="/"
+                  role="menuitem"
+                  className="flex items-center gap-2 px-3 py-2 text-left text-meta text-fg no-underline hover:bg-hover"
+                >
+                  <MessageSquare size={14} /> 回到对话
+                </a>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {pollDegraded && (
+        <div
+          className="px-3 py-1.5 border-b border-warning/30 bg-warning-soft text-warning text-meta flex items-center justify-between gap-2 shrink-0"
+          role="alert"
+          data-testid="studio-poll-degraded"
+        >
+          <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+            <WifiOff size={14} className="shrink-0" />
+            <span className="truncate">
+              状态同步连续失败（{studioErrorText(pollError)}），已降低轮询频率等待恢复
+            </span>
+          </span>
+          {onRetryPoll && (
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 h-6 px-2.5 rounded-md border border-warning/40 bg-surface text-fg text-caption font-medium cursor-pointer whitespace-nowrap hover:bg-hover shrink-0"
+              onClick={onRetryPoll}
+            >
+              <RefreshCw size={12} /> 立即重连
             </button>
           )}
         </div>
-      </header>
+      )}
 
       <div className="flex-1 min-h-0 flex relative">
         <main className="flex-1 min-w-0 min-h-0 relative flex">
@@ -550,8 +973,9 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
                   setDirectorFocusSeq((s) => s + 1);
                   if (prompt) setDraftSeed((prev) => ({ seq: (prev?.seq ?? 0) + 1, text: prompt }));
                 }}
-                onOpenTimeline={() => setMode("timeline")}
+                onOpenTimeline={() => switchMode("timeline")}
                 onOpenCompare={(nid) => setCompareNodeId(nid)}
+                onError={handleActionError}
               />
             </div>
           ) : (
@@ -563,37 +987,50 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
                 edges={wf.edges}
                 timeline={wf.timeline}
                 onSaveTimeline={async (nextTimeline) => {
-                  await wf.patchGraph({ timeline: nextTimeline, autoStale: false });
-                  showToast("时间轴剪辑已保存");
+                  try {
+                    await wf.patchGraph({ timeline: nextTimeline, autoStale: false });
+                    setTimelineDirty(false);
+                    showToast("时间轴剪辑已保存");
+                  } catch (err) {
+                    handleActionError(err);
+                    throw err;
+                  }
                 }}
                 onExportCompose={async (composeNodeId, nextTimeline) => {
-                  if (nextTimeline) await wf.patchGraph({ timeline: nextTimeline, autoStale: false });
-                  if (composeNodeId) {
-                    await wf.runNodes("single", [composeNodeId]);
-                    showToast("已启动多轨成片合成任务");
-                  } else {
-                    setOverlay("export");
+                  try {
+                    if (nextTimeline) {
+                      await wf.patchGraph({ timeline: nextTimeline, autoStale: false });
+                      setTimelineDirty(false);
+                    }
+                    if (composeNodeId) {
+                      await wf.runNodes("single", [composeNodeId]);
+                      showToast("已启动多轨成片合成任务");
+                    } else {
+                      toggleOverlay("export");
+                    }
+                  } catch (err) {
+                    handleActionError(err);
+                    throw err;
                   }
                 }}
                 onFocusNode={focusNode}
-                onBackToCanvas={() => setMode("workflow")}
+                onBackToCanvas={() => switchMode("workflow")}
+                onError={handleActionError}
+                onDirtyChange={setTimelineDirty}
               />
             </div>
           )}
 
           {toast && (
-            <output
-              className="absolute bottom-4 left-1/2 -translate-x-1/2 px-3.5 py-2 rounded-full bg-fg text-bg text-body font-medium shadow-float z-[var(--z-toast)]"
-              role="status"
-            >
+            <output className="absolute bottom-4 left-1/2 -translate-x-1/2 px-3.5 py-2 rounded-full bg-fg text-bg text-body font-medium shadow-float z-[var(--z-toast)]">
               {toast}
             </output>
           )}
 
           {overlay && (
             <div
-              className="fixed inset-0 bg-black/45 flex items-center justify-center z-[var(--z-modal)] p-5"
-              onClick={() => setOverlay(null)}
+              className="fixed inset-0 bg-black/45 flex items-center justify-center z-[var(--z-modal)] p-5 max-[640px]:p-2.5"
+              onClick={() => toggleOverlay(null)}
             >
               <section
                 className="w-[min(860px,100%)] max-h-[86vh] rounded-2xl border border-border bg-surface flex flex-col overflow-hidden shadow-float"
@@ -601,33 +1038,42 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
                 aria-label={overlay === "settings" ? "项目设置" : "成片与导出"}
                 onClick={(e) => e.stopPropagation()}
               >
-                <div className="flex items-center justify-between px-4 py-3 border-b border-border text-section">
+                <div className="flex items-center justify-between px-4 py-3 border-b border-border text-section shrink-0">
                   <strong>{overlay === "settings" ? "项目需求与默认模型设置" : "成片与导出"}</strong>
                   <button
                     type="button"
                     className="border-0 bg-transparent text-muted cursor-pointer hover:text-fg"
-                    onClick={() => setOverlay(null)}
+                    onClick={() => toggleOverlay(null)}
                     aria-label="关闭弹窗"
                   >
                     <X size={16} />
                   </button>
                 </div>
-                <div className="p-4 overflow-y-auto min-h-0">
+                <div className="sw-main p-4 overflow-y-auto min-h-0 flex-1 [&_.st-brief-main]:p-4 [&_.st-brief-side]:border-l-0 [&_.st-brief-side]:border-t [&_.st-brief-side]:border-border [&_.st-final]:flex-col [&_.st-final]:overflow-y-auto [&_.st-final-main]:flex-none [&_.st-final-main]:overflow-visible [&_.st-final-main]:p-3.5 [&_.st-final-side]:w-auto [&_.st-final-side]:flex-none [&_.st-final-side]:border-l-0 [&_.st-final-side]:border-t [&_.st-final-side]:border-border [&_.st-final-side-body]:overflow-visible [&_.st-final-side-body]:p-3.5">
                   {overlay === "settings" ? (
-                    <BriefPage
-                      auth={auth}
-                      view={view}
-                      providers={providers}
-                      onProject={onProject}
-                      onReload={reload}
-                      onDeleted={() => navigate({ kind: "home" }, true)}
-                      onEdit={onEdit}
-                    />
+                    <>
+                      <ProjectTitleRenameRow
+                        auth={auth}
+                        project={project}
+                        onProject={onProject}
+                        onReload={reload}
+                        onToast={showToast}
+                      />
+                      <BriefPage
+                        auth={auth}
+                        view={view}
+                        providers={providers}
+                        onProject={onProject}
+                        onReload={reload}
+                        onDeleted={() => navigate({ kind: "home" }, true)}
+                        onEdit={onEdit}
+                      />
+                    </>
                   ) : (
                     <FinalPage
                       auth={auth}
                       view={view}
-                      onOpenBoard={() => setOverlay(null)}
+                      onOpenBoard={() => toggleOverlay(null)}
                       onReload={refresh}
                     />
                   )}
@@ -679,39 +1125,46 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
         </main>
 
         {directorOpen && (
-          <div
-            className="w-[var(--sws-director-w,390px)] shrink-0 min-h-0 relative flex [&>aside]:flex-1 [&>aside]:min-w-0 max-[900px]:absolute max-[900px]:inset-0 max-[900px]:w-full max-[900px]:z-40"
-            ref={directorRef}
-          >
-            {!compact && (
-              <div
-                className="absolute -left-[3px] top-0 bottom-0 w-1.5 cursor-col-resize z-10"
-                role="separator"
-                aria-orientation="vertical"
-                aria-label="调整导演面板宽度"
-                onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
-                onPointerMove={handleResizePointerMove}
-              />
-            )}
-            <StudioDirectorLive
-              view={view}
-              providers={providers}
-              nodes={wf.nodes}
-              selectedNodeIds={selectedNodeIds}
-              turns={wf.directorTurns}
-              streaming={wf.streaming}
-              streamError={wf.streamError}
-              studioIui={studioIui}
-              onSelectNodes={setSelectedNodeIds}
-              onFocusNode={focusNode}
-              onSend={wf.sendDirectorStream}
-              onStop={wf.stopDirectorStream}
-              onClose={() => setDirectorOpen(false)}
-              onOpenSettings={() => setOverlay("settings")}
-              focusSeq={directorFocusSeq}
-              draftSeed={draftSeed}
+          <>
+            <div
+              className="hidden max-[900px]:block fixed inset-0 bg-black/40 z-30"
+              aria-hidden="true"
+              onClick={() => setDirectorOpen(false)}
             />
-          </div>
+            <div
+              className="w-[var(--sws-director-w,390px)] min-[901px]:max-w-[30vw] shrink-0 min-h-0 relative flex [&>aside]:flex-1 [&>aside]:min-w-0 max-[900px]:fixed max-[900px]:inset-y-0 max-[900px]:right-0 max-[900px]:w-[min(360px,88vw)] max-[900px]:z-40 max-[900px]:shadow-float"
+              ref={directorRef}
+            >
+              {!compact && (
+                <div
+                  className="absolute -left-[3px] top-0 bottom-0 w-1.5 cursor-col-resize z-10"
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="调整导演面板宽度"
+                  onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+                  onPointerMove={handleResizePointerMove}
+                />
+              )}
+              <StudioDirectorLive
+                view={view}
+                providers={providers}
+                nodes={wf.nodes}
+                selectedNodeIds={selectedNodeIds}
+                turns={wf.directorTurns}
+                streaming={wf.streaming}
+                streamError={wf.streamError}
+                studioIui={studioIui}
+                onSelectNodes={setSelectedNodeIds}
+                onFocusNode={focusNode}
+                onSend={wf.sendDirectorStream}
+                onStop={wf.stopDirectorStream}
+                onClose={() => setDirectorOpen(false)}
+                onOpenSettings={() => toggleOverlay("settings")}
+                focusSeq={directorFocusSeq}
+                draftSeed={draftSeed}
+              />
+            </div>
+          </>
         )}
       </div>
     </div>

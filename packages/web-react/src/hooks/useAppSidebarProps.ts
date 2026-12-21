@@ -217,6 +217,10 @@ function buildSidebarWorkspaceNav(
     onOpenSites:
       demo || !sitesEnabled ? undefined : closeMobileThen(() => input.openSites(null)),
     sitesActive: sitesEnabled && input.sitesOpen,
+    onOpenStudio:
+      !demo && input.studioAvailable
+        ? closeMobileThen(() => window.location.assign("/studio"))
+        : undefined,
     onOpenPalette: closeMobileThen(() => overlays.setPaletteOpen(true)),
   };
 }
@@ -693,6 +697,10 @@ export function useAppSidebarProps(
       onOpenSites:
         demo || !sitesEnabled ? undefined : closeMobileAnd((cur) => cur.openSites(null)),
       sitesActive: sitesEnabled && sitesOpen,
+      onOpenStudio:
+        !demo && studioAvailable
+          ? closeMobileAnd(() => window.location.assign("/studio"))
+          : undefined,
       onOpenPalette: closeMobileAnd((cur) => cur.overlays.setPaletteOpen(true)),
     };
   }, [
@@ -710,6 +718,7 @@ export function useAppSidebarProps(
     pluginsAlertCount,
     sitesEnabled,
     sitesOpen,
+    studioAvailable,
   ]);
 
   const hasChatApps = Boolean(!demo && user && openChatApps);

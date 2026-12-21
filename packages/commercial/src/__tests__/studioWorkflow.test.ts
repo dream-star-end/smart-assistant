@@ -120,13 +120,21 @@ interface MemEventRow {
   payload: Record<string, unknown>
 }
 
-function createMemoryWorkflowDb(initial?: { nodes?: MemNodeRow[]; edges?: MemEdgeRow[] }) {
+function createMemoryWorkflowDb(initial?: {
+  nodes?: MemNodeRow[]
+  edges?: MemEdgeRow[]
+  projectStatus?: string
+  audioUsage?: { mine: number; total: number; pending: number }
+  grokDebited?: bigint
+  legacyShots?: Array<{ id: string; ordinal: number; spec: Record<string, unknown>; status: string; active_take_id: string | null }>
+}) {
   const project = {
     id: PROJECT_ID,
     user_id: USER_ID,
     title: '测试短片项目',
     brief: '雨夜霓虹短片',
     aspect: '16:9' as const,
+    status: initial?.projectStatus ?? 'draft',
     target_sec: 15,
     autonomy: 'max' as const,
     budget_credits: 5000n,
@@ -141,13 +149,33 @@ function createMemoryWorkflowDb(initial?: { nodes?: MemNodeRow[]; edges?: MemEdg
   const blobs = new Map<string, { sha: string; mime: string; bytes: Buffer }>()
   const turns = new Map<string, MemTurnRow>()
   const events: MemEventRow[] = []
+  const sqlLog: string[] = []
+  const audioUsage = {
+    mine: initial?.audioUsage?.mine ?? 0,
+    total: initial?.audioUsage?.total ?? 0,
+    pending: initial?.audioUsage?.pending ?? 0,
+  }
+  const grokDebited = initial?.grokDebited ?? 0n
   let eventSeq = 1
 
   const query = async (sqlRaw: string, params: unknown[] = []) => {
     const sql = sqlRaw.replace(/\s+/g, ' ').trim()
+    sqlLog.push(sql)
 
     if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') {
       return { rows: [], rowCount: 0 }
+    }
+    if (sql.startsWith('SELECT pg_advisory_xact_lock')) {
+      return { rows: [], rowCount: 0 }
+    }
+    if (sql.includes('FROM rate_limit_events')) {
+      return { rows: [{ ...audioUsage }], rowCount: 1 }
+    }
+    if (sql.startsWith('INSERT INTO rate_limit_events')) {
+      const count = Number(params[1] ?? 1)
+      audioUsage.mine += count
+      audioUsage.total += count
+      return { rows: [], rowCount: count }
     }
 
     // studio_projects
@@ -188,10 +216,35 @@ function createMemoryWorkflowDb(initial?: { nodes?: MemNodeRow[]; edges?: MemEdg
       }
       return { rows: [], rowCount: 1 }
     }
+    if (sql.startsWith("UPDATE studio_projects SET status = 'done'")) {
+      if (['draft', 'running', 'composing'].includes(project.status)) {
+        project.status = 'done'
+      }
+      return { rows: [], rowCount: 1 }
+    }
+    if (sql.startsWith("SELECT settings->>'directorModel' AS model FROM studio_projects")) {
+      return { rows: [{ model: (project.settings.directorModel as string | null) ?? null }], rowCount: 1 }
+    }
 
     // studio_workflow_nodes
     if (sql.startsWith('SELECT COUNT(*)::int AS n FROM studio_workflow_nodes')) {
       return { rows: [{ n: nodes.size }], rowCount: 1 }
+    }
+    if (sql.startsWith('SELECT * FROM studio_workflow_nodes WHERE id = $1 AND project_id = $2')) {
+      const n = nodes.get(String(params[0]))
+      return n ? { rows: [n], rowCount: 1 } : { rows: [], rowCount: 0 }
+    }
+    if (sql.startsWith('UPDATE studio_workflow_nodes SET active_take_id = $3, output_data = $4::jsonb')) {
+      const n = nodes.get(String(params[0]))
+      if (n) {
+        n.active_take_id = String(params[2])
+        n.output_data = JSON.parse(String(params[3]))
+        n.status = 'succeeded'
+        n.stale = false
+        n.last_error = null
+        n.progress = 100
+      }
+      return n ? { rows: [n], rowCount: 1 } : { rows: [], rowCount: 0 }
     }
     if (sql.startsWith('SELECT * FROM studio_workflow_nodes WHERE project_id = $1')) {
       const list = [...nodes.values()].sort(
@@ -347,6 +400,12 @@ function createMemoryWorkflowDb(initial?: { nodes?: MemNodeRow[]; edges?: MemEdg
     }
 
     // studio_tasks
+    if (sql.startsWith("SELECT id::text AS id, payload->>'nodeId' AS node_id FROM studio_tasks WHERE project_id = $1 AND kind = 'workflow_node'")) {
+      const rows = [...tasks.values()]
+        .filter((t) => t.project_id === String(params[0]) && t.kind === 'workflow_node' && (t.status === 'queued' || t.status === 'leased'))
+        .map((t) => ({ id: t.id, node_id: typeof t.payload.nodeId === 'string' ? t.payload.nodeId : null }))
+      return { rows, rowCount: rows.length }
+    }
     if (sql.startsWith('INSERT INTO studio_tasks(')) {
       const id = String(params[0])
       const key = String(params[4])
@@ -466,6 +525,25 @@ function createMemoryWorkflowDb(initial?: { nodes?: MemNodeRow[]; edges?: MemEdg
       }
       return { rows: [], rowCount: t ? 1 : 0 }
     }
+    if (sql.startsWith('SELECT t.id::text AS id, t.status, t.owner_id::text AS owner_id')) {
+      const t = takes.get(String(params[0]))
+      if (!t || t.project_id !== String(params[1])) return { rows: [], rowCount: 0 }
+      return {
+        rows: [
+          {
+            id: t.id,
+            status: t.status,
+            owner_id: t.owner_id,
+            blob_sha: t.blob_sha,
+            mime: t.blob_sha ? (blobs.get(t.blob_sha)?.mime ?? null) : null,
+            provider: t.provider,
+            model: t.model,
+            meta: t.meta,
+          },
+        ],
+        rowCount: 1,
+      }
+    }
     if (sql.startsWith('SELECT t.id::text AS id, t.blob_sha, t.provider')) {
       const ids = new Set(params[1] as string[])
       const rows = [...takes.values()]
@@ -550,11 +628,14 @@ function createMemoryWorkflowDb(initial?: { nodes?: MemNodeRow[]; edges?: MemEdg
 
     // grokCharged / legacy materialization fallbacks
     if (sql.includes('FROM usage_records')) {
-      return { rows: [{ debited: '0' }], rowCount: 1 }
+      return { rows: [{ debited: grokDebited.toString() }], rowCount: 1 }
+    }
+    if (sql.includes('FROM studio_shots')) {
+      const rows = initial?.legacyShots ?? []
+      return { rows, rowCount: rows.length }
     }
     if (
       sql.includes('FROM studio_assets') ||
-      sql.includes('FROM studio_shots') ||
       sql.includes('FROM studio_lines') ||
       sql.includes('FROM studio_takes')
     ) {
@@ -609,7 +690,7 @@ function createMemoryWorkflowDb(initial?: { nodes?: MemNodeRow[]; edges?: MemEdg
     openCatalog: async () => null,
   } as unknown as StudioBlobStore
 
-  return { pool, project, nodes, edges, tasks, takes, blobs, turns, events, leaseTask, blobStore }
+  return { pool, project, nodes, edges, tasks, takes, blobs, turns, events, sqlLog, audioUsage, leaseTask, blobStore }
 }
 
 function makeFakeImageProvider(id: string, costCredits = 10n): MediaProvider {
@@ -1135,5 +1216,381 @@ describe('Media Studio live director SSE stream & tool loop', () => {
     assert.ok(frames.some((f) => f.event === 'text_delta' && String(f.data.delta).includes('尚未配置')))
     assert.equal(frames.at(-1)?.event, 'turn_done')
     assert.equal(frames.at(-1)?.data.status, 'done')
+  })
+})
+
+describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless reads', () => {
+  it('P0-2: createNodeTakeAndReserve reuses existing takeId & reservation idempotently on re-claim without leaking reserved_credits', async () => {
+    const db = createMemoryWorkflowDb()
+    const store = new StudioWorkflowStore(db.pool)
+    await store.patchGraph(USER_ID, PROJECT_ID, {
+      upsertNodes: [
+        { id: IMGA_ID, kind: 'gen_image', label: '生图', position: { x: 0, y: 0 }, config: { prompt: '雪山' } },
+      ],
+    })
+    let attemptCalls = 0
+    const fakeProvider = {
+      id: 'fake-image',
+      adapter: 'fake-image',
+      kind: 'image',
+      label: 'Fake Image',
+      priority: 10,
+      models: () => [{ id: 'm1', label: 'M1', ops: ['image.generate'], isDefault: true }],
+      status: () => ({ state: 'ready' as const }),
+      estimateMaxCost: () => 50n,
+      affinity: () => null,
+      chargedFor: async () => 50n,
+      run: async () => {
+        attemptCalls++
+        if (attemptCalls === 1) throw new Error('simulated crash after reserve')
+        return {
+          outputs: [{ bytes: Buffer.from('img-bytes'), mime: 'image/png' }],
+          model: 'm1',
+          costCredits: 50n,
+          charged: true,
+          overReservation: false,
+          providerRef: null,
+        }
+      },
+    } as unknown as MediaProvider
+    const providers = makeFakeRegistry([fakeProvider])
+
+    const run = await enqueueWorkflowRun({
+      pool: db.pool,
+      store,
+      providers,
+      userId: USER_ID,
+      projectId: PROJECT_ID,
+      mode: 'single',
+      nodeId: IMGA_ID,
+    })
+    const task = db.leaseTask(run.taskIds[0]!)
+    const deps: ExecuteDeps = {
+      pool: db.pool,
+      providers,
+      blobs: db.blobStore,
+      systemVoices: async () => [],
+    }
+
+    // Attempt 1 reserves 50 credits, creates take, then crashes before settlement.
+    await assert.rejects(executeWorkflowNodeTask(deps, task, new AbortController().signal))
+    assert.equal(db.project.reserved_credits, 50n)
+    assert.equal(db.takes.size, 1)
+    const firstTakeId = String(task.payload.takeId)
+
+    // Attempt 2 (re-claimed with existing payload.takeId & reservedCredits=50n) MUST reuse take & NOT reserve another 50n!
+    await executeWorkflowNodeTask(deps, task, new AbortController().signal)
+    assert.equal(db.takes.size, 1, 'must not insert a duplicate take on retry')
+    assert.equal(db.nodes.get(IMGA_ID)?.active_take_id, firstTakeId)
+    assert.equal(db.project.reserved_credits, 0n, 'reserved_credits must cleanly return to 0 without leaking')
+    assert.equal(db.project.spent_credits, 50n)
+  })
+
+  it('P0-3: DAG sharedAudio creative node enforces reserveAudio quota and qa_inspect enforces budget & books grokCharged', async () => {
+    const db = createMemoryWorkflowDb({
+      audioUsage: { mine: 10, total: 10, pending: 0 },
+      grokDebited: 18n,
+    })
+    const store = new StudioWorkflowStore(db.pool)
+    const ttsId = 'aaaaaaaa-0006-4000-8000-000000000006'
+    const qaId = 'aaaaaaaa-0007-4000-8000-000000000007'
+    const imgSha = 'b'.repeat(64)
+    db.blobs.set(imgSha, { sha: imgSha, mime: 'image/png', bytes: Buffer.from('png') })
+    await store.patchGraph(USER_ID, PROJECT_ID, {
+      upsertNodes: [
+        { id: ttsId, kind: 'gen_tts', label: 'Gemini配音', position: { x: 0, y: 0 }, config: { text: '你好世界', channel: 'gemini' } },
+        { id: IMGA_ID, kind: 'source_asset', label: '素材', position: { x: 0, y: 200 }, config: { blobSha: imgSha, mediaKind: 'image' } },
+        { id: qaId, kind: 'qa_inspect', label: '质检', position: { x: 300, y: 200 }, config: {} },
+      ],
+      upsertEdges: [{ sourceNodeId: IMGA_ID, sourcePort: 'image', targetNodeId: qaId, targetPort: 'image' }],
+    })
+    const emptyProviders = makeFakeRegistry([])
+    const creative = {
+      allowed: () => true,
+      capabilities: () => ({ sharedAudio: true, audioReady: true, engine: true, edge: false, sfx: false, upscale: false }),
+      run: async () => ({ bytes: Buffer.from('wav'), mime: 'audio/wav', durationMs: 1200 }),
+    }
+    const ttsRun = await enqueueWorkflowRun({
+      pool: db.pool,
+      store,
+      providers: emptyProviders,
+      userId: USER_ID,
+      projectId: PROJECT_ID,
+      mode: 'single',
+      nodeId: ttsId,
+    })
+    const ttsTask = db.leaseTask(ttsRun.taskIds[0]!)
+    const deps: ExecuteDeps = {
+      pool: db.pool,
+      providers: emptyProviders,
+      creative,
+      qa: { enabled: true, maxCost: async () => 25n } as never,
+      grok: async () => ({
+        text: '{"passed":true,"score":0.95,"issues":[],"summary":"清晰"}',
+        model: 'grok-v',
+        requestId: 'r1',
+        usage: {
+          input_tokens: 10,
+          output_tokens: 10,
+          cache_read_input_tokens: 0,
+          cache_creation_input_tokens: 0,
+          reasoning_output_tokens: 0,
+        },
+      }),
+      blobs: {
+        ...db.blobStore,
+        open: async (_u: bigint, sha: string) =>
+          db.blobs.has(sha) ? { path: '/dev/null', bytes: 3, mime: 'image/png', sha } : null,
+      } as unknown as StudioBlobStore,
+      systemVoices: async () => [],
+    }
+    // 1. User already at 10/10 sharedAudio limit -> STUDIO_AUDIO_QUOTA
+    await assert.rejects(executeWorkflowNodeTask(deps, ttsTask, new AbortController().signal), {
+      code: 'STUDIO_AUDIO_QUOTA',
+      retryable: false,
+    })
+
+    // 2. qa_inspect enforces project budget & books actual grokCharged (18n)
+    const qaRun = await enqueueWorkflowRun({
+      pool: db.pool,
+      store,
+      providers: emptyProviders,
+      userId: USER_ID,
+      projectId: PROJECT_ID,
+      mode: 'downstream',
+      nodeId: IMGA_ID,
+    })
+    const qaTask = db.leaseTask(qaRun.taskIds[0]!)
+    await executeWorkflowNodeTask(deps, qaTask, new AbortController().signal)
+    assert.equal(db.project.spent_credits, 18n, 'qa_inspect must book actual Grok charge')
+    assert.equal(db.project.reserved_credits, 0n, 'qa_inspect must release its reservation')
+    assert.equal(db.nodes.get(qaId)?.output_data?.costCredits, '18')
+  })
+
+  it('P0-4: proc_stt uses sharedAudio:false, gen_tts edge never silently falls back to minimax, gen_video rejects out-of-range durationSec, canceled project & unknown patch keys are rejected, and active nodes dedupe', async () => {
+    const db = createMemoryWorkflowDb()
+    const store = new StudioWorkflowStore(db.pool)
+    const audioSha = 'c'.repeat(64)
+    db.blobs.set(audioSha, { sha: audioSha, mime: 'audio/mpeg', bytes: Buffer.from('ID3audio') })
+    const sttId = 'aaaaaaaa-0008-4000-8000-000000000008'
+    const edgeTtsId = 'aaaaaaaa-0009-4000-8000-000000000009'
+
+    // 1. Unknown top-level patch key -> 400 INVALID_PATCH
+    await assert.rejects(
+      store.patchGraph(USER_ID, PROJECT_ID, { updateNodes: [] } as never),
+      { code: 'INVALID_PATCH', status: 400 },
+    )
+
+    await store.patchGraph(USER_ID, PROJECT_ID, {
+      upsertNodes: [
+        { id: IMGA_ID, kind: 'source_asset', label: '音频', position: { x: 0, y: 0 }, config: { blobSha: audioSha, mediaKind: 'audio' } },
+        { id: sttId, kind: 'proc_stt', label: '字幕提取', position: { x: 300, y: 0 }, config: {} },
+        { id: edgeTtsId, kind: 'gen_tts', label: 'Edge配音', position: { x: 0, y: 200 }, config: { text: '测试', channel: 'edge' } },
+        { id: VID1_ID, kind: 'gen_video', label: '超长视频', position: { x: 0, y: 400 }, config: { prompt: '海浪', durationSec: 999 } },
+      ],
+      upsertEdges: [{ sourceNodeId: IMGA_ID, sourcePort: 'audio', targetNodeId: sttId, targetPort: 'audio' }],
+    })
+
+    const videoProvider = {
+      id: 'flow-video',
+      adapter: 'flow-video',
+      kind: 'video',
+      label: 'Flow Video',
+      priority: 10,
+      models: () => [
+        {
+          id: 'omni-1.2-flash',
+          label: 'Omni',
+          ops: ['video.from_text', 'video.from_image'],
+          isDefault: true,
+          pricing: { mode: 'per_second' as const, creditsPerSec: 30, minSec: 3, maxSec: 15 },
+        },
+      ],
+      status: () => ({ state: 'ready' as const }),
+      estimateMaxCost: () => 90n,
+      affinity: () => null,
+      chargedFor: async () => 0n,
+      run: async () => { throw new Error('unused') },
+    } as unknown as MediaProvider
+    const minimaxProvider = {
+      id: 'minimax-speech',
+      adapter: 'minimax-speech',
+      kind: 'voice',
+      label: 'MiniMax',
+      priority: 10,
+      models: () => [{ id: 'speech-2.8-turbo', label: 'Turbo', ops: ['voice.tts'], isDefault: true }],
+      status: () => ({ state: 'ready' as const }),
+      estimateMaxCost: () => 1n,
+      affinity: () => null,
+      chargedFor: async () => 1n,
+      run: async () => { throw new Error('MUST NEVER FALLBACK TO PAID MINIMAX') },
+    } as unknown as MediaProvider
+    const providers = makeFakeRegistry([videoProvider, minimaxProvider])
+
+    // 2. gen_video durationSec=999 rejected synchronously
+    await assert.rejects(
+      enqueueWorkflowRun({
+        pool: db.pool,
+        store,
+        providers,
+        userId: USER_ID,
+        projectId: PROJECT_ID,
+        mode: 'single',
+        nodeId: VID1_ID,
+      }),
+      { code: 'INVALID_INPUT', status: 400 },
+    )
+
+    // 3. proc_stt runs with sharedAudio:false when cap.engine=true
+    let sttSharedArg: boolean | undefined
+    const creativeWithEngine = {
+      allowed: () => true,
+      capabilities: () => ({ sharedAudio: true, audioReady: true, engine: true, edge: false, sfx: false, upscale: false }),
+      run: async (_uid: string, _job: unknown, _src: unknown, _sig: AbortSignal, shared?: boolean) => {
+        sttSharedArg = shared
+        return { mime: 'text/plain', cues: [{ startSec: 0, endSec: 2, text: '你好' }], durationMs: 2000 }
+      },
+    }
+    const sttRun = await enqueueWorkflowRun({
+      pool: db.pool,
+      store,
+      providers,
+      creative: creativeWithEngine,
+      userId: USER_ID,
+      projectId: PROJECT_ID,
+      mode: 'downstream',
+      nodeId: IMGA_ID,
+    })
+    // Calling enqueueWorkflowRun again while sttId is queued MUST dedupe and reuse the existing task!
+    const sttRunDup = await enqueueWorkflowRun({
+      pool: db.pool,
+      store,
+      providers,
+      creative: creativeWithEngine,
+      userId: USER_ID,
+      projectId: PROJECT_ID,
+      mode: 'single',
+      nodeId: sttId,
+    })
+    assert.deepEqual(sttRunDup.taskIds, sttRun.taskIds, 'duplicate run on active node must reuse existing task')
+
+    const sttTask = db.leaseTask(sttRun.taskIds[0]!)
+    const execDeps: ExecuteDeps = {
+      pool: db.pool,
+      providers,
+      creative: creativeWithEngine,
+      blobs: {
+        ...db.blobStore,
+        open: async (_u: bigint, sha: string) =>
+          db.blobs.has(sha) ? { path: '/dev/null', bytes: 8, mime: 'audio/mpeg', sha } : null,
+      } as unknown as StudioBlobStore,
+      systemVoices: async () => [],
+    }
+    await executeWorkflowNodeTask(execDeps, sttTask, new AbortController().signal)
+    assert.equal(sttSharedArg, false, 'proc_stt must pass sharedAudio:false to creative.run')
+    assert.equal(db.nodes.get(sttId)?.status, 'succeeded')
+
+    // 4. gen_tts with channel:'edge' when edge:false throws STUDIO_PROVIDER_UNCONFIGURED (never falls back to minimax!)
+    await assert.rejects(
+      enqueueWorkflowRun({
+        pool: db.pool,
+        store,
+        providers,
+        creative: creativeWithEngine,
+        userId: USER_ID,
+        projectId: PROJECT_ID,
+        mode: 'single',
+        nodeId: edgeTtsId,
+      }),
+      { code: 'STUDIO_PROVIDER_UNCONFIGURED', status: 409 },
+    )
+    const edgeRun = await enqueueWorkflowRun({
+      pool: db.pool,
+      store,
+      providers,
+      userId: USER_ID,
+      projectId: PROJECT_ID,
+      mode: 'single',
+      nodeId: edgeTtsId,
+    })
+    const edgeTask = db.leaseTask(edgeRun.taskIds[0]!)
+    await assert.rejects(executeWorkflowNodeTask(execDeps, edgeTask, new AbortController().signal), {
+      code: 'STUDIO_PROVIDER_UNCONFIGURED',
+      retryable: false,
+    })
+
+    // 5. Canceled project cannot enqueue workflow runs
+    db.project.status = 'canceled'
+    await assert.rejects(
+      enqueueWorkflowRun({
+        pool: db.pool,
+        store,
+        providers,
+        userId: USER_ID,
+        projectId: PROJECT_ID,
+        mode: 'single',
+        nodeId: sttId,
+      }),
+      { code: 'STUDIO_BAD_TRANSITION', status: 409 },
+    )
+  })
+
+  it('P0-5/P1/P2: materializeLegacy sets unfinished shots to idle, getGraph is lockless when nodes exist, and selectNodeTake validates owner & refreshes output_data', async () => {
+    const shotId = 'bbbbbbbb-0001-4000-8000-000000000001'
+    const db = createMemoryWorkflowDb({
+      legacyShots: [{ id: shotId, ordinal: 0, spec: { title: '镜1', action: '奔跑', durationSec: 5 }, status: 'generating', active_take_id: null }],
+    })
+    const store = new StudioWorkflowStore(db.pool)
+    const first = await store.getGraph(USER_ID, PROJECT_ID)
+    const vidNode = first.nodes.find((n) => n.kind === 'gen_video')
+    assert.ok(vidNode)
+    assert.equal(vidNode.status, 'idle', 'unfinished legacy generating shot must materialize as idle, not running')
+
+    // Second getGraph MUST NOT take a FOR UPDATE lock!
+    db.sqlLog.length = 0
+    await store.getGraph(USER_ID, PROJECT_ID)
+    assert.equal(
+      db.sqlLog.some((s) => s.includes('FOR UPDATE')),
+      false,
+      'getGraph must be lockless once workflow nodes exist',
+    )
+
+    // selectNodeTake rejects take belonging to another node and refreshes output_data for matching owner
+    const goodTakeId = 'cccccccc-0001-4000-8000-000000000001'
+    const foreignTakeId = 'cccccccc-0002-4000-8000-000000000002'
+    const sha = 'd'.repeat(64)
+    db.blobs.set(sha, { sha, mime: 'video/mp4', bytes: Buffer.from('mp4') })
+    db.takes.set(goodTakeId, {
+      id: goodTakeId,
+      project_id: PROJECT_ID,
+      owner_kind: 'bible',
+      owner_id: vidNode.id,
+      version: 2,
+      provider: 'flow-video',
+      model: 'omni-1.2-flash',
+      op: 'video.from_image',
+      status: 'succeeded',
+      blob_sha: sha,
+      cost_credits: '90',
+      provider_ref: null,
+      qa: null,
+      meta: { durationMs: 4000 },
+      error_code: null,
+      created_at: new Date(),
+    })
+    db.takes.set(foreignTakeId, {
+      ...db.takes.get(goodTakeId)!,
+      id: foreignTakeId,
+      owner_id: 'dddddddd-0001-4000-8000-000000000001',
+    })
+    await assert.rejects(store.selectNodeTake(USER_ID, PROJECT_ID, vidNode.id, foreignTakeId), {
+      code: 'STUDIO_WORKFLOW_INVALID',
+    })
+    const selected = await store.selectNodeTake(USER_ID, PROJECT_ID, vidNode.id, goodTakeId)
+    assert.equal(selected.node.activeTakeId, goodTakeId)
+    assert.equal(selected.node.outputData?.blobSha, sha)
+    assert.equal(selected.node.outputData?.mime, 'video/mp4')
+    assert.equal(selected.node.outputData?.durationMs, 4000)
+    assert.equal(selected.node.outputData?.takeId, goodTakeId)
   })
 })

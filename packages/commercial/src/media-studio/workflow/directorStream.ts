@@ -865,6 +865,11 @@ export async function streamStudioDirector(input: StreamStudioDirectorInput): Pr
     if (clientClosed || res.writableEnded) return
     res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
   }
+  const heartbeat = setInterval(() => {
+    if (clientClosed || res.writableEnded) return
+    res.write(': ping\n\n')
+  }, 15_000)
+  heartbeat.unref?.()
 
   writeSse('turn_start', {
     userTurnId: userTurn.id,
@@ -892,6 +897,7 @@ export async function streamStudioDirector(input: StreamStudioDirectorInput): Pr
       model: directorModel,
       costCredits: '0',
     })
+    clearInterval(heartbeat)
     req?.off('close', onAbort)
     if (!res.writableEnded) res.end()
     return
@@ -1135,6 +1141,7 @@ export async function streamStudioDirector(input: StreamStudioDirectorInput): Pr
       }
     }
   } finally {
+    clearInterval(heartbeat)
     req?.off('close', onAbort)
     if (input.signal) input.signal.removeEventListener('abort', onAbort)
   }

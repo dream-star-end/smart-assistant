@@ -178,11 +178,15 @@ export async function createStudioFromConfig(
         },
       )
     : undefined
+  const workflowStore = new StudioWorkflowStore(pool)
+  void workflowStore
+    .recoverStaleDirectorTurns(0)
+    .catch((err) => log.warn('studio_director_turn_recovery_failed', { err: err as Error }))
   return {
     access,
     pool,
     store: new StudioStore(pool),
-    workflowStore: new StudioWorkflowStore(pool),
+    workflowStore,
     blobs,
     providers,
     creative,

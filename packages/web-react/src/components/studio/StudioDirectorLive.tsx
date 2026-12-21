@@ -263,6 +263,7 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
   const [draft, setDraft] = useState("");
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const feedRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
 
   const nodesById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const selectedNodes = useMemo(
@@ -290,9 +291,16 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
 
   useEffect(() => {
     const el = feedRef.current;
-    if (!el) return;
+    if (!el || !stickToBottomRef.current) return;
     el.scrollTop = el.scrollHeight;
   }, [turns.length, streaming, turns.at(-1)?.text.length, turns.at(-1)?.steps.length]);
+
+  const handleFeedScroll = () => {
+    const el = feedRef.current;
+    if (!el) return;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stickToBottomRef.current = distFromBottom <= 48;
+  };
 
   const modelId =
     typeof project.settings?.directorModel === "string" && project.settings.directorModel
@@ -314,13 +322,21 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
       label: n.label,
       nodeId: n.id,
     }));
+    stickToBottomRef.current = true;
     setDraft("");
-    await onSend({
-      text: trimmed,
-      selectedNodeIds: selectedNodes.map((n) => n.id),
-      references,
-      autoExecute: project.autonomy === "max",
-    });
+    try {
+      await onSend({
+        text: trimmed,
+        selectedNodeIds: selectedNodes.map((n) => n.id),
+        references,
+        autoExecute: project.autonomy === "max",
+      });
+    } catch (err) {
+      const aborted = err instanceof DOMException && err.name === "AbortError";
+      if (!aborted) {
+        setDraft((cur) => (cur ? cur : trimmed));
+      }
+    }
   };
 
   const chatInteraction = useMemo(
@@ -370,7 +386,11 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
         </button>
       </header>
 
-      <div ref={feedRef} className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-3.5">
+      <div
+        ref={feedRef}
+        onScroll={handleFeedScroll}
+        className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-3.5"
+      >
         {turns.length === 0 && (
           <section className="flex flex-col gap-2.5 p-3.5 rounded-xl border border-border bg-bg/65">
             <div className="inline-flex items-center gap-[5px] text-caption font-semibold text-accent">

@@ -278,11 +278,20 @@ const EVENT_TEXT: Record<string, string> = {
   'brief.moderation': '需求未通过内容审核',
   'brief.moderation_deferred': '需求审核待画面复核',
   'director.message': '已向导演发送指令',
+  'workflow.node_status': '工作流节点状态更新',
+  'workflow.run_started': '工作流已开始运行',
+  'workflow.graph_updated': '工作流画布已更新',
+  'workflow.timeline_updated': '时间轴已更新',
+  'workflow.node_succeeded': '工作流节点已完成',
+  'workflow.node_failed': '工作流节点执行失败',
 }
 
 export function eventText(e: StudioEvent): string {
   const msg = e.payload && typeof e.payload.message === 'string' ? e.payload.message : ''
-  return msg || EVENT_TEXT[e.type] || e.type
+  if (msg) return msg
+  if (EVENT_TEXT[e.type]) return EVENT_TEXT[e.type]!
+  if (e.type.startsWith('workflow.')) return '工作流进度更新'
+  return e.type
 }
 
 export function eventTone(e: StudioEvent): 'ok' | 'retry' | 'bad' | 'info' {

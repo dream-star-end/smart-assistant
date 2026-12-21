@@ -579,7 +579,7 @@ export function StudioProjectCardBlock({
 
             {canNavigateStudio && effectiveProjectId && allowAction("open_timeline") && (
               <a
-                href={studioHref({ kind: "project", id: effectiveProjectId, page: "final" })}
+                href={studioHref({ kind: "project", id: effectiveProjectId, page: "timeline" })}
                 target="_blank"
                 rel="noreferrer"
                 className="oc-iui-btn no-underline"

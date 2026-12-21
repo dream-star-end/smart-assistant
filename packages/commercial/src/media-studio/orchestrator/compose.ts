@@ -38,7 +38,7 @@ type Db = Pool | PoolClient
 export interface ComposeRunnerLike {
   configured(): boolean
   prepare(jobId: string): Promise<{ inDir: string; outDir: string }>
-  run(jobId: string, op: ComposeOp): Promise<ComposeResult>
+  run(jobId: string, op: ComposeOp, signal?: AbortSignal): Promise<ComposeResult>
   cleanup(jobId: string): Promise<void>
 }
 
@@ -208,7 +208,12 @@ function asTaskError(err: unknown): unknown {
   return err
 }
 
-export async function runCompose(deps: ExecuteDeps, task: StudioTask): Promise<void> {
+export async function runCompose(
+  deps: ExecuteDeps,
+  task: StudioTask,
+  signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted()
   const runner = deps.compose
   if (!runner?.configured())
     throw new MediaProviderError(
@@ -361,7 +366,7 @@ export async function runCompose(deps: ExecuteDeps, task: StudioTask): Promise<v
     }
     if (job.score) await writeFile(join(inDir, 'score.wav'), await makeScore(job.score))
     for (const [name, text] of Object.entries(job.texts)) await writeFile(join(inDir, name), text)
-    const out = await runner.run(jobId, { op: 'compose', spec: job.spec }).catch((e) => {
+    const out = await runner.run(jobId, { op: 'compose', spec: job.spec }, signal).catch((e) => {
       throw asTaskError(e)
     })
     const film = out.outputs.find((o) => o.name === 'final.mp4')
@@ -370,7 +375,7 @@ export async function runCompose(deps: ExecuteDeps, task: StudioTask): Promise<v
     // Final QA (plan §3.6) on a copy, so the probe sees exactly the file that is stored.
     const q = await runner.prepare(qaJob)
     await copyFile(film.path, join(q.inDir, 'final.mp4'))
-    const probe = await runner.run(qaJob, { op: 'probe', file: 'final.mp4' }).catch((e) => {
+    const probe = await runner.run(qaJob, { op: 'probe', file: 'final.mp4' }, signal).catch((e) => {
       throw asTaskError(e)
     })
     qa = finalQa(probe.stdoutJson, job.expectedSec)

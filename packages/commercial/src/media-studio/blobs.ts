@@ -263,6 +263,12 @@ export class StudioBlobStore {
           if (!fits(userScope(args.userId), held.rows[0]!.mine, first))
             throw new StudioQuotaError('user')
           if (!fits('site', held.rows[0]!.site, physicalNew)) throw new StudioQuotaError('site')
+          if (
+            physicalNew &&
+            (await this.freeBytes(this.opts.root)) - BigInt(held.rows[0]!.site) - BigInt(bytes) <
+              this.diskFloor
+          )
+            throw new StudioQuotaError('disk')
           await client.query('DELETE FROM studio_quota_holds WHERE id=$1', [holdId])
         }
         if (!(await exists(finalPath))) {

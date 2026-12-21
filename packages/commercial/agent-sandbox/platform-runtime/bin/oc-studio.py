@@ -40,6 +40,13 @@ SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._@+=,-]+")
 
 INFLIGHT_STATES = {"queued", "running", "pending"}
 INFLIGHT_PROJECT_STATES = {"planning", "running", "composing"}
+NON_RETRYABLE_503_CODES = {
+    "STUDIO_TOOL_OFF",
+    "STUDIO_COMPOSE_OFF",
+    "STUDIO_WORKFLOW_OFF",
+    "STUDIO_ORCHESTRATOR_OFF",
+    "STUDIO_PROVIDER_UNCONFIGURED",
+}
 
 MIME_EXT = {
     "image/png": "png",
@@ -153,7 +160,10 @@ def call(
             "STUDIO_MASTER_UNAVAILABLE" if exc.code in (502, 503) else f"HTTP_{exc.code}"
         )
         msg = detail.get("message") or body or f"HTTP {exc.code}"
-        retryable = exc.code in (502, 503, 504) or bool(detail.get("retryable"))
+        if "retryable" in detail and detail["retryable"] is not None:
+            retryable = bool(detail["retryable"])
+        else:
+            retryable = exc.code in (502, 503, 504) and str(code) not in NON_RETRYABLE_503_CODES
         raise StudioFailure(str(code), str(msg), retryable) from None
     except (error.URLError, TimeoutError, ConnectionError) as exc:
         reason = getattr(exc, "reason", exc)
@@ -359,6 +369,7 @@ def collect_download_shas(
     view: dict,
     *,
     node_id: str | None = None,
+    node_ids: list[str] | None = None,
     asset_id: str | None = None,
     export_only: bool = False,
 ) -> list[str]:
@@ -374,6 +385,29 @@ def collect_download_shas(
                 for t in view.get("takes") or []:
                     if isinstance(t, dict) and t.get("id") == node.get("activeTakeId") and t.get("blobSha"):
                         shas.append(str(t["blobSha"]))
+    elif node_ids is not None:
+        wf = view.get("workflow") if isinstance(view, dict) else None
+        nodes_by_id = {
+            n.get("id"): n
+            for n in ((wf.get("nodes") or []) if isinstance(wf, dict) else [])
+            if isinstance(n, dict) and n.get("id")
+        }
+        takes_by_id = {
+            t.get("id"): t
+            for t in (view.get("takes") or [])
+            if isinstance(t, dict) and t.get("id")
+        }
+        for nid in node_ids:
+            node = nodes_by_id.get(nid)
+            if not node or node.get("status") != "succeeded":
+                continue
+            out = node.get("outputData") if isinstance(node.get("outputData"), dict) else {}
+            sha = out.get("blobSha")
+            if not (isinstance(sha, str) and SHA_RE.match(sha)) and node.get("activeTakeId"):
+                t = takes_by_id.get(node.get("activeTakeId"))
+                sha = t.get("blobSha") if isinstance(t, dict) else None
+            if isinstance(sha, str) and SHA_RE.match(sha) and sha not in shas:
+                shas.append(sha)
     elif asset_id:
         asset = find_asset(view, asset_id)
         if asset and isinstance(asset.get("blobSha"), str) and SHA_RE.match(asset["blobSha"]):
@@ -743,10 +777,43 @@ def cmd_workflow(ns: argparse.Namespace) -> None:
         if ns.wait or ns.download:
             view = wait_project(ns.project_id, node_id=ns.node, timeout_sec=ns.timeout)
             out["workflow"] = view.get("workflow")
+            ordered_ids = [
+                str(x)
+                for x in (run_res.get("orderedNodeIds") or [])
+                if isinstance(x, str) and x
+            ]
+            target_ids = ordered_ids or ([ns.node] if ns.node else [])
+            wf_nodes = ((view.get("workflow") or {}).get("nodes")) or []
+            target_set = set(target_ids)
+            failed_nodes = [
+                {
+                    "id": n.get("id"),
+                    "kind": n.get("kind"),
+                    "status": n.get("status"),
+                    "error": n.get("lastError"),
+                }
+                for n in wf_nodes
+                if isinstance(n, dict)
+                and (not target_set or n.get("id") in target_set)
+                and n.get("status") in ("failed", "canceled")
+            ]
             if ns.download:
-                shas = collect_download_shas(view, node_id=ns.node)
+                shas = collect_download_shas(
+                    view,
+                    node_id=ns.node if not ordered_ids else None,
+                    node_ids=ordered_ids if ordered_ids else None,
+                )
                 target_dir = resolve_out_dir(ns.out_dir)
                 out["downloads"] = [download_blob(s, target_dir) for s in shas]
+            if failed_nodes:
+                first_err = next((f.get("error") for f in failed_nodes if f.get("error")), None)
+                raise StudioFailure(
+                    "STUDIO_WORKFLOW_RUN_FAILED",
+                    str(first_err or f"{len(failed_nodes)} workflow node(s) failed or canceled"),
+                    projectId=ns.project_id,
+                    runId=run_res.get("runId"),
+                    failedNodes=failed_nodes,
+                )
         lines = [f"runId={run_res.get('runId')} queued={len(run_res.get('queuedNodeIds') or [])}"]
         for d in out.get("downloads") or []:
             lines.append(d["path"])
@@ -847,11 +914,20 @@ def cmd_dialogue(ns: argparse.Namespace) -> None:
         job["style"] = ns.style
     if ns.shot:
         job["shotId"] = ns.shot
+    use_shared_audio = bool(ns.shared_audio)
+    if not use_shared_audio:
+        try:
+            st = call("GET", "/status")
+            creative = st.get("creative") if isinstance(st, dict) else None
+            if isinstance(creative, dict) and creative.get("sharedAudio") is True:
+                use_shared_audio = True
+        except StudioFailure:
+            pass
     res = _run_creative_shortcut(
         project_id=ns.project,
         auto_title=f"对话 · {ns.script[:28]}",
         job=job,
-        shared_audio=ns.shared_audio,
+        shared_audio=use_shared_audio,
         wait=ns.wait,
         download=ns.download,
         timeout_sec=ns.timeout,

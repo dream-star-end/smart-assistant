@@ -331,6 +331,8 @@ export function SidebarSearchHeader(props: SidebarSearchHeaderProps) {
           onOpenBoard={workspaceNav?.onOpenBoard ? () => workspaceNav.onOpenBoard?.() : undefined}
           boardActive={workspaceNav?.boardActive}
           tasksBadgeCount={workspaceNav?.tasksBadgeCount}
+          onOpenStudio={workspaceNav?.onOpenStudio}
+          isStudioActive={workspaceNav?.isStudioActive}
           onOpenSites={workspaceNav?.onOpenSites}
           sitesActive={workspaceNav?.sitesActive}
           onOpenExperts={workspaceNav?.onOpenExperts}

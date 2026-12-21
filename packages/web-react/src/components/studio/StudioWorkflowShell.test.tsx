@@ -353,4 +353,94 @@ describe("StudioWorkflowShell + StudioDirectorLive (OCV5-1378)", () => {
     expect(screen.getByText("保存剪辑")).toBeInTheDocument();
     expect(screen.getByText("合成导出成片")).toBeInTheDocument();
   });
+
+  test("OCV5-1520: deep-link page routing, Escape modal close, degraded banner, empty run label, and provider status labels", () => {
+    const navigate = vi.fn();
+    const onRetryPoll = vi.fn();
+    const emptyView = makeWorkflowView();
+    emptyView.workflow!.nodes = [];
+    emptyView.workflow!.edges = [];
+
+    const detailedProviders: ProvidersView = {
+      creative: { sfx: false, engine: true, edge: false, upscale: false },
+      kinds: [
+        {
+          kind: "image",
+          state: "ready",
+          providers: [
+            { id: "gpt-image", label: "GPT Image", state: "ready", models: [] },
+            { id: "muse", label: "Muse", state: "disabled", reason: "NOT_ALLOWED_FOR_USER", models: [] },
+          ],
+        },
+        {
+          kind: "video",
+          state: "offline",
+          providers: [
+            { id: "flow-video", label: "Google Flow", state: "offline", reason: "BRIDGE_OFFLINE", models: [] },
+          ],
+        },
+      ],
+    };
+
+    const { rerender } = render(
+      <StudioWorkspace
+        auth={auth}
+        projectId={PROJ_ID}
+        view={emptyView}
+        page="timeline"
+        providers={detailedProviders}
+        navigate={navigate}
+        onEdit={() => {}}
+        onProject={() => {}}
+        pollDegraded
+        pollError={new Error("502")}
+        onRetryPoll={onRetryPoll}
+        onCycleTheme={() => {}}
+        dark={false}
+        reload={async () => {}}
+        refresh={() => {}}
+      />,
+    );
+
+    // Deep link to timeline opens timeline editor directly
+    expect(screen.getByTestId("studio-workspace")).toHaveAttribute("data-mode", "timeline");
+    expect(screen.getByText("保存剪辑")).toBeInTheDocument();
+    // Empty canvas shows accurate label
+    expect(screen.getByText("暂无可运行节点")).toBeInTheDocument();
+    // Degraded polling banner + retry
+    expect(screen.getByTestId("studio-poll-degraded")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /立即重连/ }));
+    expect(onRetryPoll).toHaveBeenCalledTimes(1);
+
+    // Provider health popover translates NOT_ALLOWED_FOR_USER & BRIDGE_OFFLINE
+    fireEvent.click(screen.getByRole("button", { name: /模型池/ }));
+    const healthDialog = screen.getByRole("dialog", { name: "模型通道状态" });
+    expect(healthDialog).toHaveTextContent("Muse(未开通/无权限)");
+    expect(healthDialog).toHaveTextContent("Google Flow(桥接离线)");
+    expect(healthDialog).toHaveTextContent("画质超分(未开通)");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "模型通道状态" })).toBeNull();
+
+    // Deep link to brief opens settings modal with title rename & closes on Escape
+    rerender(
+      <StudioWorkspace
+        auth={auth}
+        projectId={PROJ_ID}
+        view={emptyView}
+        page="brief"
+        providers={detailedProviders}
+        navigate={navigate}
+        onEdit={() => {}}
+        onProject={() => {}}
+        onCycleTheme={() => {}}
+        dark={false}
+        reload={async () => {}}
+        refresh={() => {}}
+      />,
+    );
+    expect(screen.getByRole("dialog", { name: "项目设置" })).toBeInTheDocument();
+    expect(screen.getByLabelText("项目名称")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "项目设置" })).toBeNull();
+  });
 });

@@ -9,6 +9,7 @@ import { copyFile, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Pool, PoolClient } from 'pg'
 
+import { MAX_REFERENCE_IMAGES } from '../../billing/image2Run.js'
 import { HttpError } from '../../http/util.js'
 import { type SubtitleCue, toAss, toSrt } from '../compose/ass.js'
 import type { ComposeSpec } from '../compose/spec.js'
@@ -19,17 +20,24 @@ import {
   type ExportSubtitles,
   canvasFor,
   finalQa,
+  variantKey,
 } from '../orchestrator/composeJob.js'
 import {
   type CreativeJob,
   type Cue,
   voices as GEMINI_VOICES,
 } from '../orchestrator/creativeContract.js'
+import type { CreativeRunner } from '../orchestrator/creativeRunner.js'
+import { reserveDirectorStep } from '../orchestrator/directorBudget.js'
 import { directorModelOf } from '../orchestrator/directorModel.js'
 import { type ExecuteDeps, projectOf } from '../orchestrator/executeHelpers.js'
+import { reserveAudio } from '../orchestrator/googleAudio.js'
 import { LeaseLostError, withLease } from '../orchestrator/lease.js'
 import { selectProjectMedia } from '../orchestrator/mediaSelection.js'
 import { CLIP_POINTS, contactSheet } from '../orchestrator/qa.js'
+import { speechParts } from '../orchestrator/speech.js'
+import { gptImageAdapter } from '../providers/adapters/gptImage.js'
+import { grokCharged } from '../providers/charges.js'
 import type { ProviderRegistry } from '../providers/registry.js'
 import {
   type MediaInput,
@@ -84,12 +92,16 @@ export interface WorkflowNodeTaskPayload {
   takeId?: string
   providerId?: string
   booked?: string
+  audioReserved?: boolean
+  qaReserved?: boolean
+  sharedAudio?: boolean
 }
 
 export interface EnqueueWorkflowRunInput {
   pool: Pool
   store: StudioWorkflowStore
   providers?: ProviderRegistry
+  creative?: CreativeRunner
   userId: string
   projectId: string
   mode: WorkflowRunMode
@@ -312,6 +324,148 @@ function resolveNodeAffinity(
   if (!op) return undefined
   const picked = selectWorkflowProvider(providers, { id: userId }, op, settings, node.config)
   return picked?.provider.affinity() === 'muse' ? 'muse' : undefined
+}
+
+function videoDurationBounds(
+  provider: MediaProvider | undefined,
+  modelId: string | undefined,
+): { minSec: number; maxSec: number } {
+  const model = provider?.models().find((m) => (modelId ? m.id === modelId : m.isDefault))
+  const p = model?.pricing
+  const minSec = p && 'minSec' in p && typeof p.minSec === 'number' ? p.minSec : 1
+  const maxSec = p && 'maxSec' in p && typeof p.maxSec === 'number' ? p.maxSec : 15
+  return { minSec, maxSec }
+}
+
+function parseValidatedVideoDuration(
+  rawDuration: unknown,
+  provider: MediaProvider | undefined,
+  modelId: string | undefined,
+  asHttp: boolean,
+): number {
+  const { minSec, maxSec } = videoDurationBounds(provider, modelId)
+  if (rawDuration === undefined || rawDuration === null || rawDuration === '') {
+    return Math.max(minSec, Math.min(maxSec, 5))
+  }
+  const n = Number(rawDuration)
+  if (!Number.isFinite(n) || n < minSec || n > maxSec) {
+    const msg = `视频时长 ${String(rawDuration)}s 超出所选模型允许范围 [${minSec}s, ${maxSec}s]`
+    if (asHttp) throw new HttpError(400, 'INVALID_INPUT', msg)
+    throw new MediaProviderError('INVALID_INPUT', false, msg)
+  }
+  return Math.round(n)
+}
+
+function validateNodeBeforeEnqueue(
+  node: WorkflowNode,
+  edges: readonly WorkflowEdge[],
+  providers: ProviderRegistry | undefined,
+  creative: CreativeRunner | undefined,
+  userId: string,
+  settings: Record<string, unknown>,
+): void {
+  const hasTextEdge = edges.some(
+    (e) => e.targetNodeId === node.id && (e.targetPort === 'text' || e.sourcePort === 'text'),
+  )
+  if (node.kind === 'gen_image') {
+    if (!str(node.config.prompt) && !hasTextEdge) {
+      throw new HttpError(400, 'INVALID_INPUT', '请填写生图提示词或连接上游提示词节点')
+    }
+    return
+  }
+  if (node.kind === 'gen_video') {
+    const hasImageEdge = edges.some(
+      (e) => e.targetNodeId === node.id && (e.targetPort === 'image' || e.sourcePort === 'image'),
+    )
+    const op: MediaOp =
+      node.config.mode === 'extend'
+        ? 'video.extend'
+        : hasImageEdge || node.config.mode === 'i2v'
+          ? 'video.from_image'
+          : 'video.from_text'
+    const picked = selectWorkflowProvider(providers, { id: userId }, op, settings, node.config)
+    parseValidatedVideoDuration(node.config.durationSec, picked?.provider, picked?.model, true)
+    return
+  }
+  if (node.kind === 'gen_tts') {
+    if (!str(node.config.text) && !hasTextEdge) {
+      throw new HttpError(400, 'INVALID_INPUT', '请填写配音台词或连接上游文本节点')
+    }
+    const channel = (str(node.config.channel) || 'minimax').toLowerCase()
+    if (creative && (channel === 'edge' || channel === 'openai' || channel === 'gemini')) {
+      const cap = creative.allowed(userId) ? creative.capabilities(userId) : null
+      const ok =
+        channel === 'edge'
+          ? Boolean(cap?.edge)
+          : channel === 'openai'
+            ? Boolean(cap?.sharedAudio && cap.openaiReady)
+            : Boolean((cap?.sharedAudio && cap.audioReady) || cap?.engine)
+      if (!ok) {
+        throw new HttpError(
+          409,
+          'STUDIO_PROVIDER_UNCONFIGURED',
+          `当前实例未开通 ${channel.toUpperCase()} TTS 配音通道`,
+        )
+      }
+    }
+    return
+  }
+  if (node.kind === 'gen_music') {
+    const trackId = str(node.config.trackId)
+    if (trackId) return
+    if (!str(node.config.prompt) && !str(node.config.style) && !hasTextEdge) {
+      throw new HttpError(400, 'INVALID_INPUT', '请填写配乐风格描述或连接上游提示词节点')
+    }
+    if (creative) {
+      const cap = creative.allowed(userId) ? creative.capabilities(userId) : null
+      const rawChannel = str(node.config.channel)
+      const channel =
+        rawChannel === 'flow-music' || rawChannel === 'api'
+          ? rawChannel
+          : cap?.subscriptionMusic && cap.sharedAudio
+            ? 'flow-music'
+            : cap?.sharedAudio && (cap.apiMusicReady ?? cap.audioReady)
+              ? 'api'
+              : undefined
+      const ready =
+        cap &&
+        ((channel === 'flow-music' && cap.subscriptionMusic && cap.sharedAudio) ||
+          (channel === 'api' && cap.sharedAudio && (cap.apiMusicReady ?? cap.audioReady)) ||
+          (!channel && cap.engine))
+      if (!ready) {
+        throw new HttpError(
+          409,
+          'STUDIO_PROVIDER_UNCONFIGURED',
+          'AI 原创配乐通道未配置，可改用「曲库 / 原曲素材」节点选取背景音乐',
+        )
+      }
+    }
+    return
+  }
+  if (node.kind === 'gen_sfx') {
+    const mode = str(node.config.mode)
+    if (mode === 'ambient') return
+    if (!str(node.config.prompt) && !hasTextEdge) {
+      throw new HttpError(400, 'INVALID_INPUT', '请填写音效描述或连接上游提示词节点')
+    }
+    if (creative) {
+      const cap = creative.allowed(userId) ? creative.capabilities(userId) : null
+      if (!cap?.sfx) {
+        throw new HttpError(
+          409,
+          'STUDIO_PROVIDER_UNCONFIGURED',
+          'AI 音效服务未配置（需要开通 ElevenLabs SFX 或改用环境音模式）',
+        )
+      }
+    }
+    return
+  }
+  if (node.kind === 'proc_stt' && creative) {
+    const cap = creative.allowed(userId) ? creative.capabilities(userId) : null
+    if (!cap?.engine || cap.audioOnly) {
+      throw new HttpError(409, 'STUDIO_PROVIDER_UNCONFIGURED', '字幕识别服务（STT）未配置')
+    }
+  }
 }
 
 async function resolveImmediatePayload(
@@ -563,12 +717,45 @@ export async function enqueueWorkflowRun(
   const taskIds: string[] = []
 
   await inTx(pool, async (c) => {
-    const projRes = await c.query<{ id: string; settings: Record<string, unknown> }>(
-      'SELECT id::text AS id, settings FROM studio_projects WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE',
+    const projRes = await c.query<{ id: string; status?: string; settings: Record<string, unknown> }>(
+      'SELECT id::text AS id, status, settings FROM studio_projects WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE',
       [projectId, userId],
     )
     const project = projRes.rows[0]
     if (!project) throw new HttpError(404, 'NOT_FOUND', 'studio project not found')
+    if (project.status === 'canceled' || project.status === 'paused') {
+      throw new HttpError(
+        409,
+        'STUDIO_BAD_TRANSITION',
+        `项目当前状态（${project.status}）不允许执行工作流`,
+      )
+    }
+
+    for (const id of orderedNodeIds) {
+      const node = nodeById.get(id)
+      if (!node || IMMEDIATE_KINDS.has(node.kind)) continue
+      validateNodeBeforeEnqueue(
+        node,
+        graph.edges,
+        providers,
+        input.creative,
+        userId,
+        project.settings ?? {},
+      )
+    }
+
+    const activeTasksRes = await c.query<{ id: string; node_id: string | null }>(
+      `SELECT id::text AS id, payload->>'nodeId' AS node_id
+         FROM studio_tasks
+        WHERE project_id = $1 AND kind = 'workflow_node' AND status IN ('queued', 'leased')`,
+      [projectId],
+    )
+    const activeTaskByNode = new Map<string, string>()
+    for (const row of activeTasksRes.rows) {
+      if (row.node_id && !activeTaskByNode.has(row.node_id)) {
+        activeTaskByNode.set(row.node_id, row.id)
+      }
+    }
 
     const stateById = new Map<string, WorkflowNode>(graph.nodes.map((n) => [n.id, { ...n }]))
     const pendingAsyncSet = new Set<string>()
@@ -577,6 +764,13 @@ export async function enqueueWorkflowRun(
     for (const id of orderedNodeIds) {
       const node = stateById.get(id)
       if (!node) continue
+      const existingTaskId = activeTaskByNode.get(id)
+      if (existingTaskId) {
+        pendingAsyncSet.add(id)
+        queuedNodeIds.push(id)
+        taskIds.push(existingTaskId)
+        continue
+      }
       const blockedByAsync = graph.edges.some(
         (e) => e.targetNodeId === id && pendingAsyncSet.has(e.sourceNodeId),
       )
@@ -855,6 +1049,14 @@ async function createNodeTakeAndReserve(
     estCredits: bigint
   },
 ): Promise<string> {
+  // P0-2: idempotently reuse the original take and reservation on re-claim/retry.
+  const existingTakeId =
+    typeof task.payload.takeId === 'string' && UUID_RE.test(task.payload.takeId)
+      ? task.payload.takeId
+      : null
+  if (existingTakeId && (input.estCredits === 0n || task.reservedCredits > 0n)) {
+    return existingTakeId
+  }
   const takeId = await withLease(deps.pool, task, async (c) => {
     if (input.estCredits > 0n) {
       const ok = await reserveBudget(c, task.projectId, input.estCredits)
@@ -942,7 +1144,7 @@ async function runProviderMediaNode(
       {
         userId: input.userId,
         execRequestId: task.execRequestId,
-        maxCostCredits: est,
+        maxCostCredits: task.reservedCredits > 0n ? task.reservedCredits : est,
         signal,
         readInput: async (sha) => {
           const f = await openBlobWithCatalogFallback(deps, input.userId, sha)
@@ -1022,6 +1224,25 @@ async function runCreativeNode(
       false,
       '当前实例未开通 Creative 媒体生成服务',
     )
+  }
+  // P0-3: enforce shared audio quota/concurrency limits for DAG creative nodes (aligned with creativeStudio.ts).
+  if (input.sharedAudio === true && task.payload.audioReserved !== true) {
+    const audioCount = input.job.kind === 'voice' ? speechParts(input.job.prompt).length : 1
+    try {
+      await withLease(deps.pool, task, async (c) => {
+        await reserveAudio(c, input.uid, audioCount)
+        await c.query('UPDATE studio_tasks SET payload = payload || $2::jsonb WHERE id = $1', [
+          task.id,
+          JSON.stringify({ audioReserved: true, sharedAudio: true }),
+        ])
+      })
+      task.payload = { ...task.payload, audioReserved: true, sharedAudio: true }
+    } catch (err) {
+      if (err instanceof HttpError) {
+        throw new MediaProviderError(err.code, err.code === 'STUDIO_AUDIO_BUSY', err.message)
+      }
+      throw err
+    }
   }
   await reportNodeProgress(deps.pool, task.projectId, input.node.id, input.runId, 45, input.progressLabel)
   const out = await creative.run(
@@ -1126,6 +1347,36 @@ async function runQaInspectNode(
     throw new MediaProviderError('INVALID_INPUT', false, '请先连接待质检的图片或视频节点')
   }
 
+  // P0-3: reserve director budget before user-billed visual QA call (idempotent on retry).
+  if (task.payload.qaReserved !== true) {
+    const reserved = await withLease(deps.pool, task, async (c) => {
+      const r = await reserveDirectorStep(c, deps.qa, task.projectId)
+      if (r === 'budget') {
+        throw new MediaProviderError(
+          'BUDGET_EXCEEDED',
+          false,
+          '项目剩余积分预算不足，请调高预算后再执行视觉质检',
+        )
+      }
+      if (r === 'unpriced') {
+        throw new MediaProviderError('QA_UNPRICED', false, '无法估算视觉质检费用，已拦截执行')
+      }
+      if (r.est > 0n) {
+        await c.query('UPDATE studio_tasks SET reserved_credits = $2, updated_at = NOW() WHERE id = $1', [
+          task.id,
+          r.est.toString(),
+        ])
+      }
+      await c.query('UPDATE studio_tasks SET payload = payload || $2::jsonb WHERE id = $1', [
+        task.id,
+        JSON.stringify({ providerId: 'grok', qaReserved: true }),
+      ])
+      return r.est
+    })
+    task.payload = { ...task.payload, providerId: 'grok', qaReserved: true }
+    if (reserved > 0n) task.reservedCredits = reserved
+  }
+
   await reportNodeProgress(deps.pool, task.projectId, input.node.id, input.runId, 40, '正在提取画面执行视觉质检...')
 
   let imageBuf: Buffer
@@ -1152,7 +1403,7 @@ async function runQaInspectNode(
       const f = await openBlobWithCatalogFallback(deps, input.userId, video!.blobSha)
       await copyFile(f.path, join(inDir, 'clip.mp4'))
       const times = CLIP_POINTS.map((p) => round2(p * sec))
-      const out = await runner.run(jobId, { op: 'frames', file: 'clip.mp4', times })
+      const out = await runner.run(jobId, { op: 'frames', file: 'clip.mp4', times }, signal)
       const frames = await Promise.all(
         times.map(async (_t, i) => {
           const item = out.outputs.find((o) => o.name === `frame-${i}.png`)
@@ -1191,10 +1442,11 @@ async function runQaInspectNode(
     billTo: 'user',
     signal,
   })
+  const charged = await grokCharged(deps.pool, input.userId, task.execRequestId).catch(() => 0n)
   const parsed = parseQaInspectJson(res.text)
   return {
     activeTakeId: media.takeId,
-    costCredits: 0n,
+    costCredits: charged,
     outputData: {
       passed: parsed.passed,
       score: parsed.score,
@@ -1205,6 +1457,7 @@ async function runQaInspectNode(
       mime: media.mime,
       takeId: media.takeId,
       model: res.model,
+      costCredits: charged.toString(),
     },
   }
 }
@@ -1259,6 +1512,7 @@ function gainToDb(gain: number): number {
 async function runComposeCutNode(
   deps: ExecuteDeps,
   task: StudioTask,
+  signal: AbortSignal,
   input: {
     node: WorkflowNode
     runId: string
@@ -1464,14 +1718,14 @@ async function runComposeCutNode(
     for (const [name, content] of Object.entries(texts)) {
       await writeFile(join(inDir, name), content)
     }
-    const out = await runner.run(jobId, { op: 'compose', spec })
+    const out = await runner.run(jobId, { op: 'compose', spec }, signal)
     const film = out.outputs.find((o) => o.name === 'final.mp4')
     if (!film) {
       throw new MediaProviderError('COMPOSE_OUTPUT', false, '合成沙箱未输出 final.mp4')
     }
     const probeDir = await runner.prepare(qaJob)
     await copyFile(film.path, join(probeDir.inDir, 'final.mp4'))
-    const probe = await runner.run(qaJob, { op: 'probe', file: 'final.mp4' })
+    const probe = await runner.run(qaJob, { op: 'probe', file: 'final.mp4' }, signal)
     const qa = finalQa(probe.stdoutJson, expectedSec)
     const size = (await stat(film.path)).size
     const finalStored = await deps.blobs.put({
@@ -1503,6 +1757,8 @@ async function runComposeCutNode(
       takeMeta: {
         workflowNodeId: input.node.id,
         runId: input.runId,
+        variant: { resolution, subtitles: subtitlesMode },
+        variantKey: variantKey({ resolution, subtitles: subtitlesMode }),
         resolution,
         subtitles: subtitlesMode,
         srtSha,
@@ -1587,7 +1843,12 @@ async function dispatchWorkflowNode(
       )
     }
     const aspect = toAspect(node.config.aspect, projectAspect)
-    const mediaInputs: MediaInput[] = inputs.images.slice(0, 6).map((img) => ({
+    const maxRefs =
+      picked.provider.id === gptImageAdapter.adapter ||
+      picked.provider.adapter === gptImageAdapter.adapter
+        ? MAX_REFERENCE_IMAGES
+        : 6
+    const mediaInputs: MediaInput[] = inputs.images.slice(0, maxRefs).map((img) => ({
       role: 'reference',
       blobSha: img.blobSha,
     }))
@@ -1613,7 +1874,6 @@ async function dispatchWorkflowNode(
   if (node.kind === 'gen_video') {
     const rawPrompt = [inputs.text, str(node.config.prompt)].filter(Boolean).join('\n').trim()
     const aspect = toAspect(node.config.aspect, projectAspect)
-    const durationSec = Math.max(2, Math.min(15, Math.round(Number(node.config.durationSec) || 5)))
     const wantExtend =
       inputs.videos.length > 0 &&
       (node.config.mode === 'extend' || Boolean(inputs.videos[0]?.resumeSnapshotId))
@@ -1653,6 +1913,12 @@ async function dispatchWorkflowNode(
         `当前没有可用的视频生成模型通道（${op}），请检查配置或切换模型`,
       )
     }
+    const durationSec = parseValidatedVideoDuration(
+      node.config.durationSec,
+      picked.provider,
+      picked.model,
+      false,
+    )
 
     const req: MediaRequest = {
       op,
@@ -1683,11 +1949,18 @@ async function dispatchWorkflowNode(
     const channel = (str(node.config.channel) || 'minimax').toLowerCase()
     const preferCreative = channel === 'gemini' || channel === 'openai' || channel === 'edge'
 
-    if (preferCreative && deps.creative?.allowed(uid)) {
-      const cap = deps.creative.capabilities(uid)
+    if (preferCreative) {
+      const cap = deps.creative?.allowed(uid) ? deps.creative.capabilities(uid) : null
       const voiceRaw = str(node.config.voice) || str(node.config.voiceId)
       const style = str(node.config.emotion) || str(node.config.style) || undefined
-      if (channel === 'edge' && cap.edge) {
+      if (channel === 'edge') {
+        if (!cap?.edge) {
+          throw new MediaProviderError(
+            'STUDIO_PROVIDER_UNCONFIGURED',
+            false,
+            '当前实例未开通 Edge TTS 配音通道（未自动降级到付费通道）',
+          )
+        }
         const voice = (EDGE_VOICES as readonly string[]).includes(voiceRaw)
           ? (voiceRaw as (typeof EDGE_VOICES)[number])
           : 'zh-CN-XiaoxiaoNeural'
@@ -1697,13 +1970,20 @@ async function dispatchWorkflowNode(
           userId,
           uid,
           job: { kind: 'edge', prompt: text.slice(0, 2000), voice },
-          sharedAudio: cap.sharedEdge,
+          sharedAudio: Boolean(cap.sharedEdge),
           op: 'voice.tts',
           mediaKind: 'audio',
           progressLabel: '正在调用 Edge TTS 生成配音...',
         })
       }
-      if (channel === 'openai' && cap.sharedAudio && cap.openaiReady) {
+      if (channel === 'openai') {
+        if (!(cap?.sharedAudio && cap.openaiReady)) {
+          throw new MediaProviderError(
+            'STUDIO_PROVIDER_UNCONFIGURED',
+            false,
+            '当前实例未开通 OpenAI TTS 配音通道（未自动降级到付费通道）',
+          )
+        }
         const voice = (OPENAI_VOICES as readonly string[]).includes(voiceRaw)
           ? (voiceRaw as (typeof OPENAI_VOICES)[number])
           : 'nova'
@@ -1725,27 +2005,32 @@ async function dispatchWorkflowNode(
           progressLabel: '正在调用 OpenAI TTS 生成配音...',
         })
       }
-      if (channel === 'gemini' && ((cap.sharedAudio && cap.audioReady) || cap.engine)) {
-        const voice = (GEMINI_VOICES as readonly string[]).includes(voiceRaw)
-          ? (voiceRaw as (typeof GEMINI_VOICES)[number])
-          : 'Kore'
-        return runCreativeNode(deps, task, signal, {
-          node,
-          runId,
-          userId,
-          uid,
-          job: {
-            kind: 'voice',
-            prompt: text.slice(0, 3200),
-            voice,
-            ...(style ? { style } : {}),
-          },
-          sharedAudio: Boolean(cap.sharedAudio),
-          op: 'voice.tts',
-          mediaKind: 'audio',
-          progressLabel: '正在调用 Gemini TTS 生成配音...',
-        })
+      if (!cap || !((cap.sharedAudio && cap.audioReady) || cap.engine)) {
+        throw new MediaProviderError(
+          'STUDIO_PROVIDER_UNCONFIGURED',
+          false,
+          '当前实例未开通 Gemini TTS 配音通道（未自动降级到付费通道）',
+        )
       }
+      const voice = (GEMINI_VOICES as readonly string[]).includes(voiceRaw)
+        ? (voiceRaw as (typeof GEMINI_VOICES)[number])
+        : 'Kore'
+      return runCreativeNode(deps, task, signal, {
+        node,
+        runId,
+        userId,
+        uid,
+        job: {
+          kind: 'voice',
+          prompt: text.slice(0, 3200),
+          voice,
+          ...(style ? { style } : {}),
+        },
+        sharedAudio: Boolean(cap.sharedAudio),
+        op: 'voice.tts',
+        mediaKind: 'audio',
+        progressLabel: '正在调用 Gemini TTS 生成配音...',
+      })
     }
 
     const picked = selectWorkflowProvider(
@@ -1936,11 +2221,12 @@ async function dispatchWorkflowNode(
       throw new MediaProviderError('INVALID_INPUT', false, '请先连接上游音频或视频节点再提取字幕')
     }
     const cap = deps.creative?.allowed(uid) ? deps.creative.capabilities(uid) : null
-    if (!cap || (!cap.engine && !(cap.sharedAudio && cap.audioReady))) {
+    // P0-4: captions runs on privateRunner (requires cap.engine and !cap.audioOnly, sharedAudio: false).
+    if (!cap || !cap.engine || cap.audioOnly) {
       throw new MediaProviderError(
         'STUDIO_PROVIDER_UNCONFIGURED',
         false,
-        '字幕识别服务（STT）未配置',
+        '字幕识别服务（STT）未配置或当前账号未开通私有识别引擎',
       )
     }
     const f = await openBlobWithCatalogFallback(deps, userId, media.blobSha)
@@ -1953,7 +2239,7 @@ async function dispatchWorkflowNode(
       uid,
       job: { kind: 'captions', sourceId: media.takeId ?? media.nodeId },
       source: { bytes, mime: f.mime, durationMs },
-      sharedAudio: Boolean(cap.sharedAudio),
+      sharedAudio: false,
       op: 'audio.stt',
       mediaKind: 'cues',
       progressLabel: '正在识别口播时间轴与字幕...',
@@ -1971,7 +2257,7 @@ async function dispatchWorkflowNode(
     })
   }
 
-  return runComposeCutNode(deps, task, {
+  return runComposeCutNode(deps, task, signal, {
     node,
     runId,
     userId,
@@ -2133,6 +2419,15 @@ export async function executeWorkflowNodeTask(
       [nodeId, task.projectId, doneLabel, outcome.activeTakeId, JSON.stringify(outcome.outputData)],
     )
 
+    if (node.kind === 'compose_cut' && outcome.blobSha) {
+      await c.query(
+        `UPDATE studio_projects
+            SET status = 'done', settings = settings - 'awaitingReason', rev = rev + 1, updated_at = NOW()
+          WHERE id = $1 AND status IN ('draft', 'running', 'composing')`,
+        [task.projectId],
+      )
+    }
+
     await appendStudioEvent(c, task.projectId, 'workflow.node_status', {
       nodeId,
       status: 'succeeded',
@@ -2192,12 +2487,22 @@ export async function failWorkflowNodeTask(
 
   let charged = BigInt(String(pl.booked ?? '0'))
   if (typeof pl.providerId === 'string' && pl.providerId) {
-    const provider = deps.providers.get(pl.providerId)
-    if (provider) {
+    if (pl.providerId === 'grok') {
       const p = await projectOf(deps.pool, task.projectId)
       if (p) {
-        const read = await provider.chargedFor(BigInt(p.user_id), task.execRequestId).catch(() => null)
+        const read = await grokCharged(deps.pool, BigInt(p.user_id), task.execRequestId).catch(
+          () => null,
+        )
         if (read !== null) charged = read
+      }
+    } else {
+      const provider = deps.providers.get(pl.providerId)
+      if (provider) {
+        const p = await projectOf(deps.pool, task.projectId)
+        if (p) {
+          const read = await provider.chargedFor(BigInt(p.user_id), task.execRequestId).catch(() => null)
+          if (read !== null) charged = read
+        }
       }
     }
   }

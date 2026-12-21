@@ -34,6 +34,8 @@ function pricing(rule: FlowModelPricingRule, deps: BuiltinAdapterDeps): ModelPri
   return {
     mode: 'quote',
     maxCredits: rule.estimatedClipFlowCredits! * multiplier,
+    ...(rule.minDurationSec !== undefined ? { minSec: rule.minDurationSec } : {}),
+    ...(rule.maxDurationSec !== undefined ? { maxSec: rule.maxDurationSec } : {}),
     note: `${rule.minDurationSec}–${rule.maxDurationSec} 秒，按实际报价结算`,
   }
 }
@@ -54,6 +56,14 @@ function clipSeconds(model: string, requested?: number): number {
 function pending(status: FlowJobStatus) {
   return status === 'queued' || status === 'dispatched' || status === 'running'
 }
+
+const RETRYABLE_FLOW_ERRORS = new Set([
+  'FLOW_POOL_BUSY',
+  'FLOW_POOL_PREFLIGHT',
+  'FLOW_POOL_UNAVAILABLE',
+  'FLOW_TIMEOUT',
+  'FLOW_STUDIO_BROWSER_BUSY',
+])
 
 function flowFactory(kind: FlowKind): AdapterFactory<BuiltinAdapterDeps> {
   return {
@@ -152,7 +162,11 @@ function flowFactory(kind: FlowKind): AdapterFactory<BuiltinAdapterDeps> {
               await hub.submit(uid, null, spec, { jobId })
             } catch (err) {
               if (err instanceof FlowError)
-                throw new MediaProviderError(err.code, err.retryable, err.message)
+                throw new MediaProviderError(
+                  err.code,
+                  err.retryable || RETRYABLE_FLOW_ERRORS.has(err.code),
+                  err.message,
+                )
               throw err
             }
           }
@@ -167,12 +181,14 @@ function flowFactory(kind: FlowKind): AdapterFactory<BuiltinAdapterDeps> {
               if (wait > 0) await delay(wait, undefined, { signal: ctx.signal })
             }
           }
-          if (view.status !== 'succeeded')
+          if (view.status !== 'succeeded') {
+            const code = view.error_code ?? 'FLOW_FAILED'
             throw new MediaProviderError(
-              view.error_code ?? 'FLOW_FAILED',
-              false,
+              code,
+              RETRYABLE_FLOW_ERRORS.has(code),
               `Flow job ${view.status}`,
             )
+          }
           const debit = view.debited_credits ?? view.cost_credits
           if (debit === null)
             throw new MediaProviderError(

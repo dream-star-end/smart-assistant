@@ -257,6 +257,17 @@ describe('costBreakdown', () => {
       { label: '配音 · minimax-speech', count: 1, credits: 1 },
     ])
   })
+
+  test('OCV5-1520: maps DAG minimax-speech bible takes to 配音 rather than 设定图', () => {
+    const rows = costBreakdown([
+      take({ ownerKind: 'bible', provider: 'minimax-speech', op: 'tts', costCredits: '1' }),
+      take({ ownerKind: 'bible', provider: 'flow-image', op: 'image.generate', costCredits: '10' }),
+    ])
+    expect(rows).toEqual([
+      { label: '设定图 · flow-image', count: 1, credits: 10 },
+      { label: '配音 · minimax-speech', count: 1, credits: 1 },
+    ])
+  })
 })
 
 describe('FE-3 code r1 fixes', () => {

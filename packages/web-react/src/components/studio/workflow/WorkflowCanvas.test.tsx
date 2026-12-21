@@ -22,6 +22,7 @@ import {
   estimateNodeHeight,
   getPortAnchor,
   recommendedNodesForPort,
+  resolveVerticalOverlaps,
 } from "./graphLayout";
 import { StudioTimelineEditor } from "./StudioTimelineEditor";
 import { WorkflowCanvas } from "./WorkflowCanvas";
@@ -226,8 +227,33 @@ describe("graphLayout", () => {
     expect(layout.p.x).toBeLessThan(layout.imgA.x);
     expect(layout.imgA.x).toBe(layout.imgB.x);
     expect(layout.imgA.x).toBeLessThan(layout.cmp.x);
-    // No vertical overlap between imgA and imgB
-    expect(layout.imgA.y + estimateNodeHeight(imgA)).toBeLessThan(layout.imgB.y);
+    // No vertical overlap between imgA and imgB (gap >= 48px)
+    expect(layout.imgB.y - (layout.imgA.y + estimateNodeHeight(imgA))).toBeGreaterThanOrEqual(48);
+  });
+
+  test("autoLayoutNodes places isolated nodes in a multi-column grid and resolveVerticalOverlaps separates colliding cards", () => {
+    const isolated = [
+      makeNode("i1", "source_prompt", { position: { x: 0, y: 0 } }),
+      makeNode("i2", "gen_image", { position: { x: 0, y: 100 } }),
+      makeNode("i3", "gen_tts", { position: { x: 0, y: 200 } }),
+      makeNode("i4", "compose_cut", { position: { x: 0, y: 300 } }),
+    ];
+    const grid = autoLayoutNodes(isolated, []);
+    const uniqueXs = new Set(Object.values(grid).map((p) => p.x));
+    expect(uniqueXs.size).toBeGreaterThanOrEqual(2);
+
+    // Compact official A/B template coordinates (380,40) & (380,320) overlap vertically
+    const imgA = makeNode("imgA", "gen_image", {
+      position: { x: 380, y: 40 },
+      status: "failed",
+      lastError: "缺少生图提示词",
+    });
+    const imgB = makeNode("imgB", "gen_image", { position: { x: 380, y: 320 } });
+    const offsets = resolveVerticalOverlaps([imgA, imgB], 48);
+    expect(offsets.imgA).toBeUndefined();
+    expect(offsets.imgB?.y).toBeGreaterThan(0);
+    const resolvedImgBY = imgB.position.y + (offsets.imgB?.y ?? 0);
+    expect(resolvedImgBY - (imgA.position.y + estimateNodeHeight(imgA))).toBeGreaterThanOrEqual(48);
   });
 
   test("bezierEdgePath, bezierEdgeMidpoint, getPortAnchor, and recommendedNodesForPort", () => {
@@ -454,6 +480,276 @@ describe("WorkflowCanvas", () => {
       }),
     );
   });
+
+  test("disables offline/disallowed models with pricing, guards non-succeeded takes, validates empty prompt, and flushes draft before run", async () => {
+    const callOrder: string[] = [];
+    const onPatchGraph = vi.fn(async () => {
+      callOrder.push("patch");
+    });
+    const onRunNodes = vi.fn(() => {
+      callOrder.push("run");
+    });
+    const onSelectTake = vi.fn();
+
+    const providersWithCaps: ProvidersView = {
+      creative: {
+        audioReady: false,
+        openaiReady: false,
+        apiMusicReady: false,
+        subscriptionMusic: false,
+        sfx: false,
+        engine: false,
+        edge: false,
+        upscale: false,
+      },
+      kinds: [
+        {
+          kind: "image",
+          state: "ready",
+          providers: [
+            {
+              id: "flow-image",
+              label: "Flow",
+              state: "ready",
+              models: [
+                {
+                  id: "nano-banana-3",
+                  label: "Nano Banana 3",
+                  ops: ["image.generate"],
+                  isDefault: true,
+                  pricing: { mode: "fixed", credits: 10 },
+                },
+              ],
+            },
+            {
+              id: "muse-image",
+              label: "Muse",
+              state: "disabled",
+              reason: "NOT_ALLOWED_FOR_USER",
+              models: [{ id: "muse-v1", label: "Muse v1", ops: ["image.generate"] }],
+            },
+          ],
+        },
+        {
+          kind: "voice",
+          state: "ready",
+          providers: [
+            {
+              id: "minimax-speech",
+              label: "MiniMax",
+              state: "ready",
+              models: [{ id: "speech-2.8", label: "Speech 2.8", ops: ["voice.tts"] }],
+            },
+          ],
+        },
+      ],
+    };
+
+    const img = makeNode("n-img", "gen_image", {
+      label: "生图",
+      position: { x: 40, y: 40 },
+      config: { provider: "legacy-offline", model: "old-model", aspect: "16:9", prompt: "" },
+      activeTakeId: "t1",
+    });
+    const tts = makeNode("n-tts", "gen_tts", {
+      label: "配音",
+      position: { x: 420, y: 40 },
+      config: { channel: "minimax", voiceId: "", text: "" },
+    });
+    const music = makeNode("n-bgm", "gen_music", {
+      label: "配乐",
+      position: { x: 800, y: 40 },
+      config: { channel: "flow-music", bpm: 110, prompt: "" },
+    });
+
+    const view = makeView({
+      takes: [
+        {
+          id: "t1",
+          ownerKind: "shot_frame",
+          ownerId: "n-img",
+          version: 1,
+          provider: "flow-image",
+          model: "nano-banana-3",
+          op: "image.generate",
+          status: "succeeded",
+          errorCode: null,
+          costCredits: "10",
+          qa: null,
+          blobSha: "sha-t1",
+          createdAt: "2026-12-18T00:00:00Z",
+          finishedAt: "2026-12-18T00:00:10Z",
+        },
+        {
+          id: "t2",
+          ownerKind: "shot_frame",
+          ownerId: "n-img",
+          version: 2,
+          provider: "flow-image",
+          model: "nano-banana-3",
+          op: "image.generate",
+          status: "running",
+          errorCode: null,
+          costCredits: "0",
+          qa: null,
+          blobSha: null,
+          createdAt: "2026-12-18T00:01:00Z",
+          finishedAt: null,
+        },
+      ],
+    });
+
+    render(
+      <WorkflowCanvas
+        auth={makeAuth()}
+        view={view}
+        providers={providersWithCaps}
+        nodes={[img, tts, music]}
+        edges={[]}
+        selectedNodeIds={[]}
+        onSelectNodes={vi.fn()}
+        onPatchGraph={onPatchGraph}
+        onRunNodes={onRunNodes}
+        onSelectTake={onSelectTake}
+      />,
+    );
+
+    // 1. Model select shows pricing, disables Muse, and keeps missing saved model as disabled placeholder
+    const imgSelect = screen.getByLabelText("生图模型") as HTMLSelectElement;
+    expect(imgSelect.value).toBe("legacy-offline::old-model");
+    const opts = Array.from(imgSelect.options);
+    expect(opts.find((o) => o.value === "flow-image::nano-banana-3")?.textContent).toContain("10 积分/张");
+    expect(opts.find((o) => o.value === "muse-image::muse-v1")?.disabled).toBe(true);
+    expect(opts.find((o) => o.value === "legacy-offline::old-model")?.disabled).toBe(true);
+
+    // 2. TTS Edge option is disabled when creative.edge === false; voiceId commits on blur only
+    const ttsSelect = screen.getByLabelText("配音通道") as HTMLSelectElement;
+    expect(Array.from(ttsSelect.options).find((o) => o.value === "edge")?.disabled).toBe(true);
+    const voiceInput = screen.getByLabelText("音色");
+    fireEvent.change(voiceInput, { target: { value: "female-shaonv" } });
+    expect(onPatchGraph).not.toHaveBeenCalled();
+    fireEvent.blur(voiceInput);
+    expect(onPatchGraph).toHaveBeenCalledTimes(1);
+
+    // 3. Clearing BPM input does not snap back until blur
+    onPatchGraph.mockClear();
+    const bpmInput = screen.getByLabelText("BPM") as HTMLInputElement;
+    fireEvent.change(bpmInput, { target: { value: "" } });
+    expect(bpmInput.value).toBe("");
+    expect(onPatchGraph).not.toHaveBeenCalled();
+    fireEvent.change(bpmInput, { target: { value: "96" } });
+    fireEvent.blur(bpmInput);
+    expect(onPatchGraph).toHaveBeenCalledWith(
+      expect.objectContaining({
+        upsertNodes: [expect.objectContaining({ id: "n-bgm", config: expect.objectContaining({ bpm: 96 }) })],
+      }),
+    );
+
+    // 4. Non-succeeded take v2 is disabled; succeeded v1 is clickable
+    const v2Btn = screen.getByRole("button", { name: /^v2/ });
+    expect(v2Btn).toBeDisabled();
+    fireEvent.click(v2Btn);
+    expect(onSelectTake).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "v1" }));
+    expect(onSelectTake).toHaveBeenCalledWith("n-img", "t1");
+
+    // 5. Empty prompt without upstream text wire is blocked locally
+    const imgCard = document.querySelector('[data-node-id="n-img"]')!;
+    const imgRunBtn = imgCard.querySelector<HTMLButtonElement>('button[title="仅运行此节点"]')!;
+    fireEvent.click(imgRunBtn);
+    expect(onRunNodes).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent("请先填写生图提示词");
+
+    // 6. Typing prompt WITHOUT blurring then clicking Run flushes PATCH first, then runs
+    callOrder.length = 0;
+    const promptInput = imgCard.querySelector<HTMLTextAreaElement>('textarea[aria-label="节点提示词"]')!;
+    fireEvent.change(promptInput, { target: { value: "赛博霓虹夜景" } });
+    fireEvent.click(imgRunBtn);
+    await waitFor(() => expect(callOrder).toEqual(["patch", "run"]));
+
+    // 7. Palette marks disabled upscale/sfx as 未开通
+    expect(screen.getAllByText("未开通").length).toBeGreaterThanOrEqual(2);
+  });
+
+  test("supports Cmd+A select-all, undoable node edits, template apply confirmation, error reporting, and upload accept/drop", async () => {
+    const onSelectNodes = vi.fn();
+    const onApplyTemplate = vi.fn();
+    const onUploadAsset = vi.fn();
+    const onError = vi.fn();
+    const onPatchGraph = vi.fn().mockRejectedValueOnce(new Error("boom")).mockResolvedValue(undefined);
+
+    const p = makeNode("n-p", "source_prompt", { label: "剧本", position: { x: 40, y: 40 }, config: { text: "旧词" } });
+    const img = makeNode("n-i", "gen_image", { label: "生图", position: { x: 400, y: 40 } });
+
+    render(
+      <WorkflowCanvas
+        auth={makeAuth()}
+        view={makeView()}
+        nodes={[p, img]}
+        edges={[]}
+        templates={SAMPLE_TEMPLATES}
+        selectedNodeIds={[]}
+        onSelectNodes={onSelectNodes}
+        onPatchGraph={onPatchGraph}
+        onRunNodes={vi.fn()}
+        onApplyTemplate={onApplyTemplate}
+        onUploadAsset={onUploadAsset}
+        onError={onError}
+      />,
+    );
+
+    // Cmd/Ctrl+A selects all nodes
+    fireEvent.keyDown(window, { key: "a", ctrlKey: true });
+    expect(onSelectNodes).toHaveBeenCalledWith(["n-p", "n-i"]);
+
+    // Edit prompt -> fails once -> reported to onError without unhandled rejection
+    const textarea = screen.getByLabelText("提示词内容");
+    fireEvent.change(textarea, { target: { value: "新词" } });
+    fireEvent.blur(textarea);
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+
+    // Ctrl+Z undoes the node config edit
+    onPatchGraph.mockClear();
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    expect(onPatchGraph).toHaveBeenCalledWith(
+      expect.objectContaining({
+        upsertNodes: [expect.objectContaining({ id: "n-p", config: expect.objectContaining({ text: "旧词" }) })],
+      }),
+    );
+
+    // Optimistic node drag holds dropped coordinates before server nodes prop updates
+    const pCard = document.querySelector<HTMLDivElement>('[data-node-id="n-p"]')!;
+    fireEvent.pointerDown(pCard, { clientX: 100, clientY: 100, button: 0 });
+    fireEvent.pointerMove(window, { clientX: 192, clientY: 146 });
+    fireEvent.pointerUp(window, { clientX: 192, clientY: 146 });
+    expect(pCard.style.transform).not.toBe("translate3d(40px, 40px, 0)");
+
+    // Assets tab upload input restricts to image/png,jpeg,webp + audio/mpeg,wav (no video/*)
+    fireEvent.click(screen.getByRole("tab", { name: "资产" }));
+    const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    expect(fileInput.accept).not.toContain("video");
+    expect(fileInput.accept).toContain("image/png");
+    expect(fileInput.accept).toContain("audio/mpeg");
+
+    // Templates tab requires confirmation when canvas already has nodes
+    fireEvent.click(screen.getByRole("tab", { name: "模板" }));
+    fireEvent.click(screen.getByRole("button", { name: "一键套用" }));
+    expect(onApplyTemplate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "追加到画布" }));
+    expect(onApplyTemplate).toHaveBeenCalledWith("builtin-short-film", false);
+
+    // OS file drag-and-drop onto canvas uploads supported image
+    const canvasViewport = screen.getByTestId("workflow-canvas").children[1]!;
+    const pngFile = new File(["png"], "ref.png", { type: "image/png" });
+    fireEvent.drop(canvasViewport, {
+      dataTransfer: {
+        getData: () => "",
+        files: [pngFile],
+        types: ["Files"],
+      },
+    });
+    expect(onUploadAsset).toHaveBeenCalledWith(pngFile);
+  });
 });
 
 describe("StudioTimelineEditor", () => {
@@ -552,5 +848,101 @@ describe("StudioTimelineEditor", () => {
     expect(screen.getAllByRole("listitem")).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "镜头 02" }));
     expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  });
+
+  test("avoids double PATCH on export, confirms dirty leave, supports scrubbing, audio startSec, hides voice ducking, and handles empty/image candidates", async () => {
+    const onSaveTimeline = vi.fn();
+    const onExportCompose = vi.fn().mockResolvedValue(undefined);
+    const onBackToCanvas = vi.fn();
+    const onDirtyChange = vi.fn();
+
+    const img1 = makeNode("img1", "gen_image", { label: "海报成图", activeTakeId: "t-img" });
+    const tts1 = makeNode("tts1", "gen_tts", { label: "主讲配音" });
+    const cut = makeNode("cut1", "compose_cut", { label: "成片合成" });
+
+    const view = makeView({
+      takes: [
+        {
+          id: "t-img",
+          ownerKind: "shot_frame",
+          ownerId: "img1",
+          version: 1,
+          provider: "flow-image",
+          model: "nano-banana-3",
+          op: "image.generate",
+          status: "succeeded",
+          errorCode: null,
+          costCredits: "10",
+          qa: null,
+          blobSha: "sha-img1",
+          createdAt: "2026-12-18T00:00:00Z",
+          finishedAt: "2026-12-18T00:00:05Z",
+        },
+      ],
+    });
+
+    const emptyTimeline: WorkflowTimeline = {
+      clips: [],
+      audioTracks: [
+        {
+          id: "a-voice",
+          kind: "voice",
+          nodeId: "tts1",
+          label: "主讲配音",
+          startSec: 0,
+          durationSec: 4,
+          gain: 1,
+          ducking: false,
+          muted: false,
+        },
+      ],
+      resolution: "1080p",
+      subtitles: "burn",
+    };
+
+    render(
+      <StudioTimelineEditor
+        auth={makeAuth()}
+        view={view}
+        nodes={[img1, tts1, cut]}
+        edges={[]}
+        timeline={emptyTimeline}
+        onSaveTimeline={onSaveTimeline}
+        onExportCompose={onExportCompose}
+        onBackToCanvas={onBackToCanvas}
+        onDirtyChange={onDirtyChange}
+      />,
+    );
+
+    // Voice track hides meaningless ducking toggle and supports startSec editing
+    expect(screen.queryByRole("button", { name: /人声自动闪避/ })).not.toBeInTheDocument();
+    const startInput = screen.getByLabelText("主讲配音 起始时间");
+    fireEvent.change(startInput, { target: { value: "1.5" } });
+    expect(onDirtyChange).toHaveBeenCalledWith(true);
+
+    // Ready image node appears as one-click addable visual candidate
+    fireEvent.click(screen.getByRole("button", { name: "海报成图" }));
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+
+    // Scrubber slider seeks playhead via keyboard
+    const slider = screen.getByRole("slider", { name: "时间轴播放进度" });
+    fireEvent.keyDown(slider, { key: "ArrowRight" });
+    expect(slider).toHaveAttribute("aria-valuenow", "0.5");
+
+    // Clicking Back while dirty prompts confirmation instead of leaving immediately
+    fireEvent.click(screen.getByRole("button", { name: "返回画布" }));
+    expect(onBackToCanvas).not.toHaveBeenCalled();
+    expect(screen.getByRole("alertdialog", { name: "未保存剪辑确认" })).toBeInTheDocument();
+
+    // Export calls onExportCompose directly without duplicating onSaveTimeline
+    fireEvent.click(screen.getByRole("button", { name: "合成导出成片" }));
+    await waitFor(() => expect(onExportCompose).toHaveBeenCalledTimes(1));
+    expect(onSaveTimeline).not.toHaveBeenCalled();
+    expect(onExportCompose).toHaveBeenCalledWith(
+      "cut1",
+      expect.objectContaining({
+        audioTracks: [expect.objectContaining({ startSec: 1.5 })],
+      }),
+    );
   });
 });

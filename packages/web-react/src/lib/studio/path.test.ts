@@ -35,7 +35,7 @@ describe('studio paths (OCV5-593)', () => {
   })
 
   test('href round-trips', () => {
-    for (const page of ['brief', 'board', 'music'] as const) {
+    for (const page of ['brief', 'board', 'timeline', 'music', 'final'] as const) {
       const r = { kind: 'project' as const, id: ID, page }
       expect(parseStudioPath(studioHref(r))).toEqual(r)
     }

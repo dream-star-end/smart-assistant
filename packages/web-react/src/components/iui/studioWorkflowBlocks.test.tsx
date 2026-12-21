@@ -944,7 +944,7 @@ describe("OCV5-1392 studio_project_card, storyboardExpand, chat bridge & oc-stud
     expect(screen.getByText("已用 88 积分")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /下载成品/ })).toHaveAttribute("href", "https://cdn.example.test/sha_final_video_01");
     expect(screen.getByRole("link", { name: /在媒体工坊打开/ })).toHaveAttribute("href", `/studio/p/${pid}`);
-    expect(screen.getByRole("link", { name: /时间轴精剪/ })).toHaveAttribute("href", `/studio/p/${pid}/final`);
+    expect(screen.getByRole("link", { name: /时间轴精剪/ })).toHaveAttribute("href", `/studio/p/${pid}/timeline`);
 
     // Switch to image output & open lightbox
     fireEvent.click(screen.getByRole("tab", { name: "关键帧" }));
@@ -1017,5 +1017,79 @@ describe("OCV5-1392 studio_project_card, storyboardExpand, chat bridge & oc-stud
     expect(extractShellStepIntent("oc-studio workflow run --project p1 --wait")).toBe("运行媒体工作流");
     expect(extractShellStepIntent("oc-studio export -p p1 --download")).toBe("导出合成成片");
     expect(extractShellStepIntent("oc-studio upscale --take t1")).toBe("超分增强视频");
+  });
+
+  it("OCV5-1520: deduplicates project fetches and push reloads across multiple Studio cards in the same chat", async () => {
+    const auth = createMemoryAuthSession(vi.fn(), "chat-shared-token");
+    const pid = "55555555-2222-4333-8444-555555555555";
+    let projectFetchCount = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === `/api/studio/projects/${pid}`) {
+          projectFetchCount += 1;
+          return new Response(
+            JSON.stringify({
+              project: {
+                id: pid,
+                title: "多卡共享测试",
+                brief: "",
+                status: "done",
+                autonomy: "confirm",
+                aspect: "16:9",
+                fps: 24,
+                targetSec: 15,
+                budgetCredits: "500",
+                spentCredits: "10",
+                reservedCredits: "0",
+                settings: {},
+                rev: projectFetchCount,
+                createdAt: "",
+                updatedAt: "",
+              },
+              shots: [],
+              lines: [],
+              assets: [],
+              takes: [],
+              events: [],
+              workflow: {
+                nodes: [makeNode({ id: "n-shared", kind: "gen_image", label: "共享镜头", status: "succeeded" })],
+                edges: [],
+                timeline: { clips: [], audioTracks: [], subtitles: "burn", resolution: "1080p" },
+                directorTurns: [],
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ kinds: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+
+    render(
+      <ToolCardActionsContext.Provider value={{ studio: { getAuth: () => auth } }}>
+        <div>
+          <StudioRunConsoleBlock spec={{ type: "studio_run_console", projectId: pid, nodeIds: [] }} notes={[]} streaming={false} />
+          <StudioProjectCardBlock spec={{ type: "studio_project_card", projectId: pid, title: "多卡共享测试", outputs: [] }} notes={[]} streaming={false} />
+        </div>
+      </ToolCardActionsContext.Provider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("共享镜头")).toBeInTheDocument();
+    });
+    expect(projectFetchCount).toBe(1);
+
+    act(() => {
+      emitStudioPush(pid);
+    });
+    await waitFor(() => {
+      expect(projectFetchCount).toBe(2);
+    });
   });
 });

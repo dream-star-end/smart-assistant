@@ -45,6 +45,8 @@ import { executeWorkflowNodeTask, failWorkflowNodeTask } from '../workflow/runne
 export const MAX_PROVIDER_ATTEMPTS = 3
 export const MAX_TASK_CLAIMS = 6
 export const MAX_SHOT_SEC = 10
+const PLAN_DELTA_FLUSH_MS = 500
+const PLAN_DELTA_MIN_CHARS = 48
 
 export { LeaseLostError, estimatePlan, type ExecuteDeps }
 
@@ -171,6 +173,31 @@ async function runPlan(deps: ExecuteDeps, task: StudioTask, signal: AbortSignal)
     if (!deps.grok)
       throw new MediaProviderError('PLANNER_UNAVAILABLE', false, 'planner is not configured')
     let seq = 0
+    let deltaBuf = ''
+    let lastFlushAt = Date.now()
+    const flushPlanDelta = async () => {
+      if (!deltaBuf) return
+      const chunk = deltaBuf
+      deltaBuf = ''
+      lastFlushAt = Date.now()
+      signal.throwIfAborted()
+      await withLease(deps.pool, task, async (c) => {
+        const status = await c.query<{ status: string }>(
+          'SELECT status FROM studio_projects WHERE id = $1 FOR UPDATE',
+          [task.projectId],
+        )
+        signal.throwIfAborted()
+        if (status.rows[0]?.status !== 'planning') throw new LeaseLostError()
+        await appendStudioEvent(c, task.projectId, 'plan.delta', {
+          taskId: task.id,
+          requestId: task.execRequestId,
+          attempt: task.attempts,
+          leaseEpoch: task.epoch,
+          seq: ++seq,
+          delta: chunk,
+        })
+      })
+    }
     const res = await deps.grok({
       userId: BigInt(p.user_id),
       containerId: null,
@@ -183,24 +210,13 @@ async function runPlan(deps: ExecuteDeps, task: StudioTask, signal: AbortSignal)
       signal,
       onDelta: async (delta) => {
         signal.throwIfAborted()
-        await withLease(deps.pool, task, async (c) => {
-          const status = await c.query<{ status: string }>(
-            'SELECT status FROM studio_projects WHERE id = $1 FOR UPDATE',
-            [task.projectId],
-          )
-          signal.throwIfAborted()
-          if (status.rows[0]?.status !== 'planning') throw new LeaseLostError()
-          await appendStudioEvent(c, task.projectId, 'plan.delta', {
-            taskId: task.id,
-            requestId: task.execRequestId,
-            attempt: task.attempts,
-            leaseEpoch: task.epoch,
-            seq: ++seq,
-            delta,
-          })
-        })
+        deltaBuf += delta
+        if (deltaBuf.length >= PLAN_DELTA_MIN_CHARS || Date.now() - lastFlushAt >= PLAN_DELTA_FLUSH_MS) {
+          await flushPlanDelta()
+        }
       },
       onResult: async (r) => {
+        await flushPlanDelta()
         signal.throwIfAborted()
         await deps.pool.query(
           `INSERT INTO studio_step_results(request_id, user_id, task_id, output)
@@ -219,6 +235,7 @@ async function runPlan(deps: ExecuteDeps, task: StudioTask, signal: AbortSignal)
         )
       },
     })
+    await flushPlanDelta()
     answer = res.text
   }
 
@@ -757,6 +774,26 @@ async function gate(deps: ExecuteDeps, task: StudioTask): Promise<boolean> {
         const booked = BigInt(String((task.payload as { booked?: unknown }).booked ?? '0'))
         await bookTaskCharge(c, task, booked, { release: true })
       }
+      if (task.kind === 'workflow_node') {
+        const pl = task.payload as { takeId?: unknown; nodeId?: unknown; booked?: unknown }
+        if (typeof pl.takeId === 'string') {
+          await c.query(
+            `UPDATE studio_takes SET status = 'canceled', finished_at = NOW() WHERE id = $1 AND status IN ('queued','running')`,
+            [pl.takeId],
+          )
+        }
+        if (typeof pl.nodeId === 'string') {
+          await c.query(
+            `UPDATE studio_workflow_nodes SET status = 'canceled', progress = 0, progress_label = '项目已取消', updated_at = NOW()
+              WHERE id = $1 AND project_id = $2 AND status IN ('queued','running')`,
+            [pl.nodeId, task.projectId],
+          )
+        }
+        if (task.reservedCredits > 0n) {
+          const booked = BigInt(String(pl.booked ?? '0'))
+          await bookTaskCharge(c, task, booked, { release: true })
+        }
+      }
       if (task.kind === 'plan' || task.kind === 'interpret') {
         const owner = await c.query<{ user_id: string }>(
           'SELECT user_id::text AS user_id FROM studio_projects WHERE id = $1',
@@ -808,18 +845,44 @@ async function recover(deps: ExecuteDeps, task: StudioTask, err: unknown): Promi
   const e =
     err instanceof MediaProviderError
       ? err
-      : new MediaProviderError('EXECUTOR_ERROR', true, (err as Error)?.message ?? 'error')
+      : task.kind === 'workflow_node'
+        ? new MediaProviderError(
+            typeof (err as { code?: unknown })?.code === 'string'
+              ? String((err as { code: string }).code)
+              : 'WORKFLOW_NODE_FAILED',
+            false,
+            (err as Error)?.message ?? 'error',
+          )
+        : new MediaProviderError('EXECUTOR_ERROR', true, (err as Error)?.message ?? 'error')
   if (task.kind === 'gen' && waitsForProvider(e.code)) {
     await waitForOriginal(deps, task)
     return
   }
-  if (!pausesProvider(e.code) && e.retryable && task.attempts < MAX_PROVIDER_ATTEMPTS) {
-    await withLease(deps.pool, task, (c) =>
-      retryStudioTask(c, task, {
+  const canRetry =
+    task.kind === 'workflow_node'
+      ? e.retryable && task.attempts < MAX_PROVIDER_ATTEMPTS
+      : !pausesProvider(e.code) && e.retryable && task.attempts < MAX_PROVIDER_ATTEMPTS
+  if (canRetry) {
+    await withLease(deps.pool, task, async (c) => {
+      await retryStudioTask(c, task, {
         delaySeconds: 30 * 2 ** (task.attempts - 1),
         error: `${e.code}: ${e.message}`,
-      }),
-    )
+      })
+      if (task.kind === 'workflow_node') {
+        const nodeId = (task.payload as { nodeId?: unknown }).nodeId
+        if (typeof nodeId === 'string') {
+          await c.query(
+            `UPDATE studio_workflow_nodes SET status = 'queued', progress_label = '服务繁忙，自动重试中...', updated_at = NOW()
+              WHERE id = $1 AND project_id = $2 AND status IN ('queued','running')`,
+            [nodeId, task.projectId],
+          )
+        }
+      }
+    })
+    return
+  }
+  if (task.kind === 'workflow_node') {
+    await failWorkflowNodeTask(deps, task, e)
     return
   }
   if (task.kind === 'compose') {
@@ -891,7 +954,7 @@ export async function executeTask(
     if (task.kind === 'creative') return await runCreative(deps, task, signal)
     if (task.kind === 'plan') return await runPlan(deps, task, signal)
     if (task.kind === 'gen') return await runGen(deps, task, signal)
-    if (task.kind === 'compose') return await runCompose(deps, task)
+    if (task.kind === 'compose') return await runCompose(deps, task, signal)
     if (task.kind === 'qa') return await runQa(deps, task)
     if (task.kind === 'interpret') return await runInterpret(deps, task, signal)
     if (task.kind === 'workflow_node') return await executeWorkflowNodeTask(deps, task, signal)
@@ -900,7 +963,6 @@ export async function executeTask(
     // A lost lease (or a timeout abort) belongs to the next holder; it must not write anything.
     if (err instanceof LeaseLostError || signal.aborted) throw err
     if (task.kind === 'creative') return await failCreative(deps, task)
-    if (task.kind === 'workflow_node') return await failWorkflowNodeTask(deps, task, err)
     await recover(deps, task, err)
   }
 }

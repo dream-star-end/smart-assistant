@@ -26,6 +26,25 @@ import {
 
 const WORKFLOW_BOUNDS = { nodes: 80, edges: 200, templates: 50 } as const
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const ALLOWED_PATCH_KEYS = new Set([
+  'upsertNodes',
+  'deleteNodeIds',
+  'upsertEdges',
+  'deleteEdgeIds',
+  'timeline',
+  'autoStale',
+])
+
+export function validateWorkflowPatchKeys(raw: unknown): WorkflowGraphPatch {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new HttpError(400, 'INVALID_PATCH', 'workflow patch 必须是 JSON 对象')
+  }
+  const unknown = Object.keys(raw as Record<string, unknown>).filter((k) => !ALLOWED_PATCH_KEYS.has(k))
+  if (unknown.length > 0) {
+    throw new HttpError(400, 'INVALID_PATCH', `包含未知的 workflow patch 字段: ${unknown.join(', ')}`)
+  }
+  return raw as WorkflowGraphPatch
+}
 
 const notFound = () => new HttpError(404, 'NOT_FOUND', 'not found')
 const badReq = (msg: string) => new HttpError(400, 'STUDIO_WORKFLOW_INVALID', msg)
@@ -420,7 +439,7 @@ export class StudioWorkflowStore {
         x: 760,
         y,
         config: { prompt: action || title, aspect, durationSec, mode: 'i2v', shotId: s.id },
-        status: videoTake ? 'succeeded' : s.status === 'generating' ? 'running' : 'idle',
+        status: videoTake ? 'succeeded' : 'idle',
         activeTakeId: videoTake?.id ?? null,
       })
       await insertEdge(pId, 'text', imgId, 'text')
@@ -461,12 +480,17 @@ export class StudioWorkflowStore {
   }
 
   async getGraph(userId: string, projectId: string): Promise<WorkflowGraphView> {
+    const project = await this.ensureOwned(this.pool, userId, projectId)
+    const fast = await this.loadGraphTx(this.pool, projectId, project.settings)
+    if (fast.nodes.length > 0 || project.settings?.workflowMaterialized === true) {
+      return fast
+    }
     return inTx(this.pool, async (c) => {
-      const project = await this.ensureOwned(c, userId, projectId)
+      const locked = await this.ensureOwned(c, userId, projectId)
       // Serialize first-time materialization per project
       await c.query('SELECT id FROM studio_projects WHERE id = $1 FOR UPDATE', [projectId])
-      await this.materializeLegacyIfNeeded(c, projectId, project)
-      return this.loadGraphTx(c, projectId, project.settings)
+      await this.materializeLegacyIfNeeded(c, projectId, locked)
+      return this.loadGraphTx(c, projectId, locked.settings)
     })
   }
 
@@ -509,6 +533,7 @@ export class StudioWorkflowStore {
     projectId: string,
     patch: WorkflowGraphPatch,
   ): Promise<{ nodes: WorkflowNode[]; edges: WorkflowEdge[]; timeline: WorkflowTimeline; staleNodeIds: string[] }> {
+    validateWorkflowPatchKeys(patch)
     return inTx(this.pool, async (c) => {
       const project = await this.ensureOwned(c, userId, projectId)
       await c.query('SELECT id FROM studio_projects WHERE id = $1 FOR UPDATE', [projectId])
@@ -780,20 +805,60 @@ export class StudioWorkflowStore {
     if (!UUID_RE.test(nodeId) || !UUID_RE.test(takeId)) throw badReq('无效的节点或版本 ID')
     return inTx(this.pool, async (c) => {
       await this.ensureOwned(c, userId, projectId)
-      const takeRes = await c.query<{ id: string; status: string }>(
-        `SELECT id::text AS id, status FROM studio_takes
-         WHERE id = $1 AND project_id = $2`,
+      const nodeRes = await c.query<NodeDbRow>(
+        'SELECT * FROM studio_workflow_nodes WHERE id = $1 AND project_id = $2 FOR UPDATE',
+        [nodeId, projectId],
+      )
+      const existingNode = nodeRes.rows[0]
+      if (!existingNode) throw notFound()
+      const takeRes = await c.query<{
+        id: string
+        status: string
+        owner_id: string
+        blob_sha: string | null
+        mime: string | null
+        provider: string
+        model: string
+        meta: Record<string, unknown> | null
+      }>(
+        `SELECT t.id::text AS id, t.status, t.owner_id::text AS owner_id, t.blob_sha, b.mime,
+                t.provider, t.model, t.meta
+           FROM studio_takes t LEFT JOIN studio_blobs b ON b.sha256 = t.blob_sha
+          WHERE t.id = $1 AND t.project_id = $2`,
         [takeId, projectId],
       )
-      if (!takeRes.rows[0] || takeRes.rows[0].status !== 'succeeded') {
+      const take = takeRes.rows[0]
+      if (!take || take.status !== 'succeeded') {
         throw badReq('目标候选版本不存在或尚未成功生成')
+      }
+      const legacyShotId =
+        existingNode.config && typeof existingNode.config.shotId === 'string'
+          ? existingNode.config.shotId
+          : null
+      if (take.owner_id !== nodeId && (!legacyShotId || take.owner_id !== legacyShotId)) {
+        throw badReq('目标候选版本不属于当前节点')
+      }
+      const durationMs =
+        typeof take.meta?.durationMs === 'number' && Number.isFinite(take.meta.durationMs)
+          ? take.meta.durationMs
+          : undefined
+      const nextOutputData: Record<string, unknown> = {
+        ...(existingNode.output_data && typeof existingNode.output_data === 'object'
+          ? existingNode.output_data
+          : {}),
+        takeId: take.id,
+        ...(take.blob_sha ? { blobSha: take.blob_sha } : {}),
+        ...(take.mime ? { mime: take.mime } : {}),
+        ...(durationMs !== undefined ? { durationMs } : {}),
+        provider: take.provider,
+        model: take.model,
       }
       const updated = await c.query<NodeDbRow>(
         `UPDATE studio_workflow_nodes
-         SET active_take_id = $3, status = 'succeeded', stale = FALSE, last_error = NULL, progress = 100, updated_at = NOW()
+         SET active_take_id = $3, output_data = $4::jsonb, status = 'succeeded', stale = FALSE, last_error = NULL, progress = 100, updated_at = NOW()
          WHERE id = $1 AND project_id = $2
          RETURNING *`,
-        [nodeId, projectId, takeId],
+        [nodeId, projectId, takeId, JSON.stringify(nextOutputData)],
       )
       if (!updated.rows[0]) throw notFound()
       const edgesRes = await c.query<EdgeDbRow>(
@@ -1035,5 +1100,18 @@ export class StudioWorkflowStore {
         patch.model !== undefined ? patch.model.slice(0, 80) : null,
       ],
     )
+  }
+
+  async recoverStaleDirectorTurns(staleMinutes = 0): Promise<number> {
+    const mins = Math.max(0, Math.trunc(staleMinutes))
+    const r = await this.pool.query(
+      mins > 0
+        ? `UPDATE studio_director_turns SET status = 'failed', updated_at = NOW()
+            WHERE status = 'streaming' AND updated_at < NOW() - make_interval(mins => $1)`
+        : `UPDATE studio_director_turns SET status = 'failed', updated_at = NOW()
+            WHERE status = 'streaming'`,
+      mins > 0 ? [mins] : [],
+    )
+    return r.rowCount ?? 0
   }
 }

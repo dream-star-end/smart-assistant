@@ -24,6 +24,7 @@ import {
 } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 
+import { useBlobUrl } from '../../hooks/useBlobUrl'
 import { studioApi, studioErrorText } from '../../lib/studio/api'
 import { formatAgo, formatCredits } from '../../lib/studio/format'
 import type { StudioRoute } from '../../lib/studio/path'
@@ -99,7 +100,7 @@ type Filter = 'all' | 'active' | 'needs' | 'done'
 const FILTERS: Array<[Filter, string]> = [
   ['all', '全部'],
   ['active', '进行中'],
-  ['needs', '需要我'],
+  ['needs', '需要你'],
   ['done', '已完成'],
 ]
 
@@ -141,8 +142,9 @@ export function StudioHome(props: {
   auth: AuthSession
   providers: ProvidersView
   navigate: (r: StudioRoute) => void
+  userCredits?: string | null
 }) {
-  const { auth, navigate } = props
+  const { auth, navigate, userCredits } = props
   const toast = useToast()
   const [brief, setBrief] = useState('')
   const [aspect, setAspect] = useState<StudioAspect>('16:9')
@@ -155,22 +157,31 @@ export function StudioHome(props: {
   const [creating, setCreating] = useState(false)
   const [projects, setProjects] = useState<StudioProject[] | null>(null)
   const [next, setNext] = useState<string | null>(null)
+  const [hasPaginated, setHasPaginated] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [filter, setFilter] = useState<Filter>('all')
 
-  const load = useCallback(async () => {
-    try {
-      const page = await studioApi.listProjects(auth)
-      setProjects(page.projects)
-      setNext(page.next)
-      setLoadError(null)
-    } catch (err) {
-      setLoadError(studioErrorText(err))
-    }
-  }, [auth])
+  const load = useCallback(
+    async (merge = false) => {
+      try {
+        const page = await studioApi.listProjects(auth)
+        setProjects((cur) => {
+          if (!merge || !cur || cur.length === 0) return page.projects
+          const freshIds = new Set(page.projects.map((p) => p.id))
+          const older = cur.filter((p) => !freshIds.has(p.id))
+          return [...page.projects, ...older]
+        })
+        if (!merge || !hasPaginated) setNext(page.next)
+        setLoadError(null)
+      } catch (err) {
+        if (!merge) setLoadError(studioErrorText(err))
+      }
+    },
+    [auth, hasPaginated],
+  )
 
   useEffect(() => {
-    void load()
+    void load(false)
   }, [load])
 
   // Poll only while something is in flight, and never in a hidden tab.
@@ -178,7 +189,7 @@ export function StudioHome(props: {
   useEffect(() => {
     if (!anyActive) return
     const id = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void load()
+      if (document.visibilityState === 'visible') void load(true)
     }, POLL_MS)
     return () => window.clearInterval(id)
   }, [anyActive, load])
@@ -187,7 +198,12 @@ export function StudioHome(props: {
     if (!next) return
     try {
       const page = await studioApi.listProjects(auth, next)
-      setProjects((cur) => [...(cur ?? []), ...page.projects])
+      setHasPaginated(true)
+      setProjects((cur) => {
+        const existing = cur ?? []
+        const seen = new Set(existing.map((p) => p.id))
+        return [...existing, ...page.projects.filter((p) => !seen.has(p.id))]
+      })
       setNext(page.next)
     } catch (err) {
       toast(studioErrorText(err), 'error')
@@ -260,6 +276,12 @@ export function StudioHome(props: {
             </span>
             <span style={{ fontWeight: 650, fontSize: 15 }}>媒体工作台</span>
             <span style={{ flex: 1 }} />
+            {userCredits != null && (
+              <span className="st-chip st-chip-dark tnum" data-testid="studio-home-credits-mobile">
+                <Coins size={12} />
+                {formatCredits(userCredits)}
+              </span>
+            )}
             <a
               className="st-iconbtn"
               href="/"
@@ -274,6 +296,17 @@ export function StudioHome(props: {
             <span style={{ fontSize: 12.5, fontWeight: 650, letterSpacing: '.02em' }}>
               导演助手 · 生图 · 视频 · 配音 · 音乐 · 成片
             </span>
+            <span style={{ flex: 1 }} />
+            {userCredits != null && (
+              <span
+                className="st-chip st-chip-dark tnum"
+                data-testid="studio-home-credits"
+                title="当前可用账户积分余额"
+              >
+                <Coins size={13} />
+                余额 {formatCredits(userCredits)} 积分
+              </span>
+            )}
           </div>
           <h1 className="st-display st-home-title">
             一句话，
@@ -373,24 +406,37 @@ export function StudioHome(props: {
               </button>
             </div>
           </form>
-          <p className="st-cap" style={{ marginTop: 10, color: 'var(--st-stage-muted)' }}>
+          <div
+            className="st-cap flex flex-wrap items-center gap-x-3 gap-y-1.5"
+            style={{ marginTop: 10, color: 'var(--st-stage-muted)' }}
+          >
             {choices && (
-              <label className="inline-flex max-w-full items-center gap-2">
-                导演
-                <select className="min-w-0 max-w-full rounded-lg bg-surface px-2 py-1 text-fg"
-                  value={chosen} onChange={(e) => setChosen(e.target.value)} disabled={creating || !choices.length}>
+              <label className="inline-flex max-w-full items-center gap-2 shrink-0">
+                <span>导演</span>
+                <select
+                  className="min-w-0 max-w-full rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[var(--st-stage-fg)] outline-none focus:border-[var(--st-agent)] [&>option]:bg-[var(--st-stage)] [&>option]:text-[var(--st-stage-fg)]"
+                  value={chosen}
+                  onChange={(e) => setChosen(e.target.value)}
+                  disabled={creating || !choices.length}
+                >
                   {!director && <option disabled value={chosen}>请选择可用模型</option>}
-                  {choices.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                  {choices.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
                 </select>
               </label>
-            )}{' '}
-            {unavailable && '默认导演暂不可用，可切换模型或先建空白画布。'}
-            {finishMode === 'auto'
-              ? '片头与分句字幕，按导演方案搭配本地轻音乐。精剪本身不消耗 Google 额度。'
-              : finishMode === 'titles'
-                ? '片头与分句字幕，不自动配乐。'
-                : '保留原画与常规字幕，不自动配乐。'}
-          </p>
+            )}
+            <span className="min-w-0">
+              {unavailable && '默认导演暂不可用，可切换模型或先建空白画布。 '}
+              {finishMode === 'auto'
+                ? '片头与分句字幕，按导演方案搭配本地轻音乐；精剪合成不额外消耗模型额度。'
+                : finishMode === 'titles'
+                  ? '片头与分句字幕，不自动配乐。'
+                  : '保留原画与常规字幕，不自动配乐。'}
+            </span>
+          </div>
           <div
             className="st-row st-cap st-hide-sm"
             style={{ marginTop: 14, color: 'var(--st-stage-faint)', gap: 6 }}
@@ -481,6 +527,7 @@ export function StudioHome(props: {
             {shown.map((p) => (
               <ProjectCard
                 key={p.id}
+                auth={auth}
                 project={p}
                 onOpen={() =>
                   navigate({
@@ -548,8 +595,28 @@ export function StudioHome(props: {
   )
 }
 
-function ProjectCard({ project: p, onOpen }: { project: StudioProject; onOpen: () => void }) {
+function projectCoverSha(p: StudioProject): string | null {
+  const s = p.settings as Record<string, unknown> | undefined
+  for (const key of ['coverSha', 'thumbnailSha', 'previewSha', 'posterSha']) {
+    const val = s?.[key]
+    if (typeof val === 'string' && val.length >= 8) return val
+  }
+  const direct = (p as unknown as Record<string, unknown>).coverSha
+  return typeof direct === 'string' && direct.length >= 8 ? direct : null
+}
+
+function ProjectCard({
+  auth,
+  project: p,
+  onOpen,
+}: {
+  auth: AuthSession
+  project: StudioProject
+  onOpen: () => void
+}) {
   const active = ACTIVE_STATUSES.has(p.status)
+  const coverSha = projectCoverSha(p)
+  const coverUrl = useBlobUrl(auth, coverSha)
   const pct =
     Number(p.budgetCredits) > 0
       ? Math.min(100, (Number(p.spentCredits) / Number(p.budgetCredits)) * 100)
@@ -566,6 +633,15 @@ function ProjectCard({ project: p, onOpen }: { project: StudioProject; onOpen: (
         className="st-media st-placeholder shade"
         style={{ aspectRatio: '16 / 9', borderRadius: 0 }}
       >
+        {coverUrl ? (
+          <img
+            src={coverUrl}
+            alt=""
+            className="st-media-fill"
+            loading="lazy"
+            decoding="async"
+          />
+        ) : null}
         <div style={{ position: 'absolute', left: 10, top: 10 }}>
           <StatusChip status={p.status} />
         </div>

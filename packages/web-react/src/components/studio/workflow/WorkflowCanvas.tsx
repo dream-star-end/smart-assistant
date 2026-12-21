@@ -2,16 +2,22 @@
 // wheel zoom, pan, multi-node drag, typed port drag-to-connect, blank-drop quick add,
 // undo/redo stack, auto-layout, empty onboarding, and live director focus tracking.
 
-import { LayoutTemplate, Plus, Sparkles } from "lucide-react";
+import { LayoutTemplate, Plus, Sparkles, Upload } from "lucide-react";
 import {
   type DragEvent as ReactDragEvent,
   type PointerEvent as ReactPointerEvent,
+  memo,
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import {
+  UPLOAD_AUDIO_TYPES,
+  UPLOAD_IMAGE_TYPES,
+  studioErrorText,
+} from "../../../lib/studio/api";
 import type { ProvidersView, StudioProjectView } from "../../../lib/studio/types";
 import {
   WORKFLOW_NODE_SPECS,
@@ -29,15 +35,25 @@ import {
   canConnectPorts,
   fitWorkflowCamera,
   getPortAnchor,
+  resolveVerticalOverlaps,
   zoomWorkflowCamera,
   type Point2D,
   type WorkflowCamera,
 } from "./graphLayout";
 import { WorkflowEdges, type DraftEdgePreview } from "./WorkflowEdges";
 import { WorkflowMiniMap } from "./WorkflowMiniMap";
-import { WorkflowNode, type ConnectingWireState } from "./WorkflowNode";
+import { WorkflowNode, type ConnectingWireState, type WorkflowNodeProps } from "./WorkflowNode";
 import { WorkflowPaletteSidebar, WorkflowPortDropMenu } from "./WorkflowQuickAdd";
 import "./WorkflowCanvas.css";
+
+const EMPTY_OFFSETS: Readonly<Record<string, Point2D>> = {};
+const SUPPORTED_UPLOAD_MIME_SET = new Set<string>([...UPLOAD_IMAGE_TYPES, ...UPLOAD_AUDIO_TYPES]);
+const SUPPORTED_UPLOAD_EXT_RE = /\.(png|jpe?g|webp|mp3|wav)$/i;
+
+function isSupportedUploadFile(file: File): boolean {
+  if (file.type && SUPPORTED_UPLOAD_MIME_SET.has(file.type.toLowerCase())) return true;
+  return !file.type && SUPPORTED_UPLOAD_EXT_RE.test(file.name);
+}
 
 export interface WorkflowFocusRequest {
   nodeIds?: string[];
@@ -69,6 +85,7 @@ export interface WorkflowCanvasProps {
   onAskDirector?: (input: { nodeId?: string; label?: string; prompt?: string }) => void;
   onOpenTimeline?: () => void;
   onOpenCompare?: (nodeId: string) => void;
+  onError?: (err: unknown) => void;
 }
 
 interface HistoryEntry {
@@ -76,11 +93,43 @@ interface HistoryEntry {
   redo: WorkflowGraphPatch;
 }
 
-interface WireDragState extends ConnectingWireState {
+interface WireGestureStart extends ConnectingWireState {
   startClient: Point2D;
   fromWorld: Point2D;
-  currentWorld: Point2D;
 }
+
+interface WorkflowNodeLayerProps
+  extends Omit<
+    WorkflowNodeProps,
+    "node" | "allNodes" | "allEdges" | "dragOffset" | "selected" | "directorActive"
+  > {
+  nodes: readonly WorkflowNodeModel[];
+  edges: readonly WorkflowEdge[];
+  dragOffsets: Readonly<Record<string, Point2D>>;
+  selectedSet: ReadonlySet<string>;
+  directorSet: ReadonlySet<string>;
+}
+
+/** Memoized node layer isolates camera pan/zoom and wire pointer moves from re-rendering all node cards. */
+const WorkflowNodeLayer = memo(function WorkflowNodeLayer(props: WorkflowNodeLayerProps) {
+  const { nodes, edges, dragOffsets, selectedSet, directorSet, ...shared } = props;
+  return (
+    <>
+      {nodes.map((node) => (
+        <WorkflowNode
+          key={node.id}
+          {...shared}
+          node={node}
+          allNodes={nodes}
+          allEdges={edges}
+          dragOffset={dragOffsets[node.id]}
+          selected={selectedSet.has(node.id)}
+          directorActive={directorSet.has(node.id)}
+        />
+      ))}
+    </>
+  );
+});
 
 interface PortDropState {
   sourceNodeId: string;
@@ -129,6 +178,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
     onAskDirector,
     onOpenTimeline,
     onOpenCompare,
+    onError,
   } = props;
 
   const rootRef = useRef<HTMLDivElement>(null);
@@ -141,10 +191,13 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
   const [handMode, setHandMode] = useState(false);
   const [spacePanning, setSpacePanning] = useState(false);
   const [grabbing, setGrabbing] = useState(false);
+  const [fileDragOver, setFileDragOver] = useState(false);
 
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [dragOffsets, setDragOffsets] = useState<Record<string, Point2D>>({});
-  const [wireDrag, setWireDrag] = useState<WireDragState | null>(null);
+  const [optimisticPositions, setOptimisticPositions] = useState<Record<string, Point2D>>({});
+  const [connectingSource, setConnectingSource] = useState<ConnectingWireState | null>(null);
+  const [wireCurrentWorld, setWireCurrentWorld] = useState<Point2D | null>(null);
   const [hoveredTargetPort, setHoveredTargetPort] = useState<{
     nodeId: string;
     portId: string;
@@ -157,15 +210,19 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
     future: [],
   });
 
-  // Live refs for smooth pointer handlers without stale closures
+  // Live refs for smooth pointer handlers & stable callbacks without stale closures
   const cameraRef = useRef(camera);
   cameraRef.current = camera;
   const nodesRef = useRef(nodes);
   nodesRef.current = nodes;
   const edgesRef = useRef(edges);
   edgesRef.current = edges;
-  const wireDragRef = useRef(wireDrag);
-  wireDragRef.current = wireDrag;
+  const selectedNodeIdsRef = useRef(selectedNodeIds);
+  selectedNodeIdsRef.current = selectedNodeIds;
+  const historyRef = useRef(history);
+  historyRef.current = history;
+  const wireStartRef = useRef<WireGestureStart | null>(null);
+  const wireCurrentRef = useRef<Point2D | null>(null);
   const hoveredTargetRef = useRef(hoveredTargetPort);
   hoveredTargetRef.current = hoveredTargetPort;
   const initialFitDoneRef = useRef(false);
@@ -173,10 +230,12 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
   const panGestureRef = useRef<{
     startClient: Point2D;
     startCam: WorkflowCamera;
+    latestCam: WorkflowCamera;
   } | null>(null);
 
   const nodeDragRef = useRef<{
     movingIds: string[];
+    startVisualPos: Record<string, Point2D>;
     startClient: Point2D;
     moved: boolean;
     delta: Point2D;
@@ -185,6 +244,142 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
   const showToast = useCallback((msg: string) => {
     setToast(msg);
   }, []);
+
+  const reportError = useCallback(
+    (err: unknown) => {
+      if (onError) {
+        onError(err);
+      } else {
+        showToast(studioErrorText(err));
+      }
+    },
+    [onError, showToast],
+  );
+
+  const runSafe = useCallback(
+    (fn: () => unknown) => {
+      try {
+        const res = fn();
+        if (res && typeof (res as Promise<unknown>).catch === "function") {
+          void (res as Promise<unknown>).catch(reportError);
+        }
+      } catch (err) {
+        reportError(err);
+      }
+    },
+    [reportError],
+  );
+
+  const safePatchGraph = useCallback(
+    async (patch: WorkflowGraphPatch): Promise<boolean> => {
+      try {
+        await onPatchGraph(patch);
+        return true;
+      } catch (err) {
+        reportError(err);
+        return false;
+      }
+    },
+    [onPatchGraph, reportError],
+  );
+
+  const safeRunNodes = useCallback(
+    (mode: "single" | "downstream" | "dirty", nodeIds?: string[]) =>
+      runSafe(() => onRunNodes(mode, nodeIds)),
+    [onRunNodes, runSafe],
+  );
+
+  const safeSelectTake = useCallback(
+    (nodeId: string, takeId: string) => {
+      if (onSelectTake) runSafe(() => onSelectTake(nodeId, takeId));
+    },
+    [onSelectTake, runSafe],
+  );
+
+  const safeApplyTemplate = useCallback(
+    (templateId: string, replace?: boolean) => {
+      if (!onApplyTemplate) return;
+      setOptimisticPositions({});
+      runSafe(() => onApplyTemplate(templateId, replace));
+    },
+    [onApplyTemplate, runSafe],
+  );
+
+  const safeSaveTemplate = useCallback(
+    async (name: string, description?: string) => {
+      if (!onSaveTemplate) return;
+      try {
+        await onSaveTemplate(name, description);
+      } catch (err) {
+        reportError(err);
+        throw err;
+      }
+    },
+    [onSaveTemplate, reportError],
+  );
+
+  const safeDeleteTemplate = useCallback(
+    (templateId: string) => {
+      if (onDeleteTemplate) runSafe(() => onDeleteTemplate(templateId));
+    },
+    [onDeleteTemplate, runSafe],
+  );
+
+  const safeUploadAsset = useCallback(
+    (file: File) => {
+      if (onUploadAsset) runSafe(() => onUploadAsset(file));
+    },
+    [onUploadAsset, runSafe],
+  );
+
+  // Prune optimistic node positions once server nodes catch up (or node removed)
+  useEffect(() => {
+    setOptimisticPositions((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.length === 0) return prev;
+      const byId = new Map(nodes.map((n) => [n.id, n]));
+      let changed = false;
+      const next: Record<string, Point2D> = {};
+      for (const id of keys) {
+        const node = byId.get(id);
+        const opt = prev[id]!;
+        if (!node || (Math.round(node.position.x) === opt.x && Math.round(node.position.y) === opt.y)) {
+          changed = true;
+        } else {
+          next[id] = opt;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [nodes]);
+
+  // Compute overlap-avoidance + optimistic + live drag offsets relative to server node.position
+  const effectiveOffsets = useMemo<Readonly<Record<string, Point2D>>>(() => {
+    const hasOpt = Object.keys(optimisticPositions).length > 0;
+    const baseNodes = hasOpt
+      ? nodes.map((n) => (optimisticPositions[n.id] ? { ...n, position: optimisticPositions[n.id]! } : n))
+      : nodes;
+    const overlap = resolveVerticalOverlaps(baseNodes, 48);
+    const hasOverlap = Object.keys(overlap).length > 0;
+    const hasDrag = Object.keys(dragOffsets).length > 0;
+    if (!hasOpt && !hasOverlap && !hasDrag) return EMPTY_OFFSETS;
+
+    const merged: Record<string, Point2D> = {};
+    for (const n of nodes) {
+      const opt = optimisticPositions[n.id];
+      const ov = overlap[n.id];
+      const dr = dragOffsets[n.id];
+      const dx = (opt ? opt.x - n.position.x : 0) + (ov?.x ?? 0) + (dr?.x ?? 0);
+      const dy = (opt ? opt.y - n.position.y : 0) + (ov?.y ?? 0) + (dr?.y ?? 0);
+      if (dx !== 0 || dy !== 0) {
+        merged[n.id] = { x: dx, y: dy };
+      }
+    }
+    return Object.keys(merged).length > 0 ? merged : EMPTY_OFFSETS;
+  }, [nodes, optimisticPositions, dragOffsets]);
+
+  const effectiveOffsetsRef = useRef(effectiveOffsets);
+  effectiveOffsetsRef.current = effectiveOffsets;
 
   useEffect(() => {
     if (!toast) return;
@@ -226,7 +421,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
   useEffect(() => {
     if (initialFitDoneRef.current || nodes.length === 0) return;
     initialFitDoneRef.current = true;
-    const fitted = fitWorkflowCamera(nodes, viewport);
+    const fitted = fitWorkflowCamera(nodes, viewport, undefined, effectiveOffsetsRef.current);
     setCamera(fitted);
   }, [nodes, viewport]);
 
@@ -239,7 +434,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
     const focusSet = new Set(directorFocusNodeIds);
     const targets = nodesRef.current.filter((n) => focusSet.has(n.id));
     if (targets.length === 0) return;
-    const fitted = fitWorkflowCamera(targets, viewport);
+    const fitted = fitWorkflowCamera(targets, viewport, undefined, effectiveOffsetsRef.current);
     triggerAnimatedCamera({ ...fitted, k: Math.min(1.05, fitted.k) });
   }, [directorFocusKey, directorFocusNodeIds, viewport, triggerAnimatedCamera]);
 
@@ -257,7 +452,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
     const idSet = new Set(ids);
     const targets = nodesRef.current.filter((n) => idSet.has(n.id));
     if (targets.length === 0) return;
-    const fitted = fitWorkflowCamera(targets, viewport);
+    const fitted = fitWorkflowCamera(targets, viewport, undefined, effectiveOffsetsRef.current);
     triggerAnimatedCamera({ ...fitted, k: Math.min(1.08, fitted.k) });
   }, [focusRequest, viewport, triggerAnimatedCamera]);
 
@@ -269,28 +464,40 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
   }, []);
 
   const handleUndo = useCallback(() => {
-    setHistory((prev) => {
-      if (prev.past.length === 0) return prev;
-      const entry = prev.past[prev.past.length - 1]!;
-      void onPatchGraph(entry.undo);
+    const prev = historyRef.current;
+    if (prev.past.length === 0) return;
+    const entry = prev.past[prev.past.length - 1]!;
+    setHistory((cur) => {
+      if (cur.past.length === 0) return cur;
+      const top = cur.past[cur.past.length - 1]!;
       return {
-        past: prev.past.slice(0, -1),
-        future: [...prev.future, entry],
+        past: cur.past.slice(0, -1),
+        future: [...cur.future, top],
       };
     });
-  }, [onPatchGraph]);
+    if (entry.undo.upsertNodes?.some((n) => n.position)) {
+      setOptimisticPositions({});
+    }
+    void safePatchGraph(entry.undo);
+  }, [safePatchGraph]);
 
   const handleRedo = useCallback(() => {
-    setHistory((prev) => {
-      if (prev.future.length === 0) return prev;
-      const entry = prev.future[prev.future.length - 1]!;
-      void onPatchGraph(entry.redo);
+    const prev = historyRef.current;
+    if (prev.future.length === 0) return;
+    const entry = prev.future[prev.future.length - 1]!;
+    setHistory((cur) => {
+      if (cur.future.length === 0) return cur;
+      const top = cur.future[cur.future.length - 1]!;
       return {
-        past: [...prev.past, entry],
-        future: prev.future.slice(0, -1),
+        past: [...cur.past, top],
+        future: cur.future.slice(0, -1),
       };
     });
-  }, [onPatchGraph]);
+    if (entry.redo.upsertNodes?.some((n) => n.position)) {
+      setOptimisticPositions({});
+    }
+    void safePatchGraph(entry.redo);
+  }, [safePatchGraph]);
 
   const clientToScreen = useCallback((clientX: number, clientY: number): Point2D => {
     const rect = viewportRef.current?.getBoundingClientRect();
@@ -310,24 +517,48 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
     [clientToScreen],
   );
 
-  // Wheel zoom centered at cursor
+  // Wheel zoom centered at cursor (rAF-coalesced; allows scrolling inside textarea, palette, and menus)
   useEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
+    let rafId = 0;
+    let pendingDeltaY = 0;
+    let pendingScreenPt: Point2D = { x: 0, y: 0 };
+
+    const flushWheel = () => {
+      rafId = 0;
+      const dy = pendingDeltaY;
+      const pt = pendingScreenPt;
+      pendingDeltaY = 0;
+      if (dy === 0) return;
+      const factor = Math.exp(-dy * 0.0014);
+      setAnimateCamera(false);
+      setCamera((prev) => zoomWorkflowCamera(prev, pt, prev.k * factor));
+    };
+
     const onWheel = (e: WheelEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.closest("textarea") || target.closest(".wf-palette-body"))) {
+      if (
+        target &&
+        (target.closest("textarea") ||
+          target.closest(".wf-palette-body") ||
+          target.closest('[role="menu"]'))
+      ) {
         return;
       }
       e.preventDefault();
       const rect = el.getBoundingClientRect();
-      const screenPt = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-      const factor = Math.exp(-e.deltaY * 0.0014);
-      setAnimateCamera(false);
-      setCamera((prev) => zoomWorkflowCamera(prev, screenPt, prev.k * factor));
+      pendingScreenPt = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      pendingDeltaY += e.deltaY;
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(flushWheel);
+      }
     };
     el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
   }, []);
 
   const handleDeleteNodes = useCallback(
@@ -359,10 +590,17 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
         })),
       };
       pushHistory({ undo, redo });
-      onSelectNodes(selectedNodeIds.filter((id) => !idSet.has(id)));
-      void onPatchGraph(redo);
+      onSelectNodes(selectedNodeIdsRef.current.filter((id) => !idSet.has(id)));
+      void safePatchGraph(redo);
     },
-    [onPatchGraph, onSelectNodes, pushHistory, selectedNodeIds],
+    [onSelectNodes, pushHistory, safePatchGraph],
+  );
+
+  const handleDeleteNode = useCallback(
+    (id: string) => {
+      handleDeleteNodes([id]);
+    },
+    [handleDeleteNodes],
   );
 
   const handleDeleteEdge = useCallback(
@@ -382,24 +620,32 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
         ],
       };
       pushHistory({ undo, redo });
-      if (selectedEdgeId === edgeId) setSelectedEdgeId(null);
-      void onPatchGraph(redo);
+      setSelectedEdgeId((cur) => (cur === edgeId ? null : cur));
+      void safePatchGraph(redo);
     },
-    [onPatchGraph, pushHistory, selectedEdgeId],
+    [pushHistory, safePatchGraph],
   );
 
-  // Global keyboard shortcuts (Delete, Cmd/Ctrl+Z, Shift+Z, Space hand mode, Escape)
+  // Global keyboard shortcuts (Delete, Cmd/Ctrl+A, Cmd/Ctrl+Z, Shift+Z, Space hand mode, Escape)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isEditableTarget(e.target)) return;
       const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key.toLowerCase() === "z") {
+      const lower = e.key.toLowerCase();
+      if (mod && lower === "a") {
+        e.preventDefault();
+        if (nodesRef.current.length > 0) {
+          onSelectNodes(nodesRef.current.map((n) => n.id));
+        }
+        return;
+      }
+      if (mod && lower === "z") {
         e.preventDefault();
         if (e.shiftKey) handleRedo();
         else handleUndo();
         return;
       }
-      if (mod && e.key.toLowerCase() === "y") {
+      if (mod && lower === "y") {
         e.preventDefault();
         handleRedo();
         return;
@@ -408,18 +654,22 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
         if (selectedEdgeId) {
           e.preventDefault();
           handleDeleteEdge(selectedEdgeId);
-        } else if (selectedNodeIds.length > 0) {
+        } else if (selectedNodeIdsRef.current.length > 0) {
           e.preventDefault();
-          handleDeleteNodes(selectedNodeIds);
+          handleDeleteNodes(selectedNodeIdsRef.current);
         }
         return;
       }
-      if (e.key === " " && !e.repeat) {
-        setSpacePanning(true);
+      if (e.key === " ") {
+        e.preventDefault();
+        if (!e.repeat) setSpacePanning(true);
         return;
       }
       if (e.key === "Escape") {
-        setWireDrag(null);
+        wireStartRef.current = null;
+        wireCurrentRef.current = null;
+        setConnectingSource(null);
+        setWireCurrentWorld(null);
         setPortDropMenu(null);
         setSelectedEdgeId(null);
       }
@@ -427,13 +677,18 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.key === " ") setSpacePanning(false);
     };
+    const onWindowBlur = () => {
+      setSpacePanning(false);
+    };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onWindowBlur);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onWindowBlur);
     };
-  }, [handleDeleteEdge, handleDeleteNodes, handleRedo, handleUndo, selectedEdgeId, selectedNodeIds]);
+  }, [handleDeleteEdge, handleDeleteNodes, handleRedo, handleUndo, onSelectNodes, selectedEdgeId]);
 
   const handleAddNode = useCallback(
     (
@@ -461,19 +716,32 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
       const undo: WorkflowGraphPatch = { deleteNodeIds: [id] };
       pushHistory({ undo, redo });
       onSelectNodes([id]);
-      void onPatchGraph(redo);
+      void safePatchGraph(redo);
     },
-    [onPatchGraph, onSelectNodes, pushHistory, viewport.height, viewport.width],
+    [onSelectNodes, pushHistory, safePatchGraph, viewport.height, viewport.width],
   );
 
   const handleUpdateNode = useCallback(
     (nodeId: string, patch: { label?: string; config?: Record<string, unknown> }) => {
-      void onPatchGraph({
+      const cur = nodesRef.current.find((n) => n.id === nodeId);
+      const redo: WorkflowGraphPatch = {
         upsertNodes: [{ id: nodeId, ...patch }],
         autoStale: Boolean(patch.config),
-      });
+      };
+      if (cur) {
+        const undoNode: { id: string; label?: string; config?: Record<string, unknown> } = {
+          id: nodeId,
+        };
+        if (patch.label !== undefined) undoNode.label = cur.label;
+        if (patch.config !== undefined) undoNode.config = { ...cur.config };
+        pushHistory({
+          undo: { upsertNodes: [undoNode], autoStale: Boolean(patch.config) },
+          redo,
+        });
+      }
+      return safePatchGraph(redo);
     },
-    [onPatchGraph],
+    [pushHistory, safePatchGraph],
   );
 
   const handleDuplicateNode = useCallback(
@@ -492,9 +760,12 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
 
   const completeConnect = useCallback(
     (targetNodeId: string, targetPortId: string) => {
-      const active = wireDragRef.current;
+      const active = wireStartRef.current;
       if (!active) return;
-      setWireDrag(null);
+      wireStartRef.current = null;
+      wireCurrentRef.current = null;
+      setConnectingSource(null);
+      setWireCurrentWorld(null);
       setHoveredTargetPort(null);
 
       const check = canConnectPorts(
@@ -543,9 +814,9 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
           : {}),
       };
       pushHistory({ undo, redo });
-      void onPatchGraph(redo);
+      void safePatchGraph(redo);
     },
-    [onPatchGraph, pushHistory, showToast],
+    [pushHistory, safePatchGraph, showToast],
   );
 
   const handleStartConnect = useCallback(
@@ -557,28 +828,59 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
     ) => {
       const src = nodesRef.current.find((n) => n.id === sourceNodeId);
       if (!src) return;
-      const fromWorld = getPortAnchor(src, "out", sourcePort);
+      const fromWorld = getPortAnchor(src, "out", sourcePort, effectiveOffsetsRef.current[src.id]);
       if (!fromWorld) return;
       setPortDropMenu(null);
       setSelectedEdgeId(null);
-      setWireDrag({
+      wireStartRef.current = {
         sourceNodeId,
         sourcePort,
         portType,
         startClient: { x: e.clientX, y: e.clientY },
         fromWorld,
-        currentWorld: fromWorld,
-      });
+      };
+      wireCurrentRef.current = fromWorld;
+      setConnectingSource({ sourceNodeId, sourcePort, portType });
+      setWireCurrentWorld(fromWorld);
     },
     [],
   );
 
-  // Global pointer tracking for wire drag, node drag, and background pan
+  // Global pointer tracking for wire drag, node drag, and background pan (rAF-coalesced)
   useEffect(() => {
+    let moveRaf = 0;
+
+    const flushPointerMove = () => {
+      moveRaf = 0;
+      if (wireStartRef.current && wireCurrentRef.current) {
+        setWireCurrentWorld(wireCurrentRef.current);
+        return;
+      }
+      if (nodeDragRef.current?.moved) {
+        const drag = nodeDragRef.current;
+        const offsets: Record<string, Point2D> = {};
+        for (const id of drag.movingIds) {
+          offsets[id] = { x: drag.delta.x, y: drag.delta.y };
+        }
+        setDragOffsets(offsets);
+        return;
+      }
+      if (panGestureRef.current) {
+        setAnimateCamera(false);
+        setCamera(panGestureRef.current.latestCam);
+      }
+    };
+
+    const scheduleMoveFlush = () => {
+      if (!moveRaf) {
+        moveRaf = window.requestAnimationFrame(flushPointerMove);
+      }
+    };
+
     const onPointerMove = (e: PointerEvent) => {
-      if (wireDragRef.current) {
-        const currentWorld = clientToWorld(e.clientX, e.clientY);
-        setWireDrag((prev) => (prev ? { ...prev, currentWorld } : null));
+      if (wireStartRef.current) {
+        wireCurrentRef.current = clientToWorld(e.clientX, e.clientY);
+        scheduleMoveFlush();
         return;
       }
       if (nodeDragRef.current) {
@@ -589,28 +891,42 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
         if (!drag.moved && Math.hypot(dx * k, dy * k) < 3) return;
         drag.moved = true;
         drag.delta = { x: dx, y: dy };
-        const offsets: Record<string, Point2D> = {};
-        for (const id of drag.movingIds) {
-          offsets[id] = { x: dx, y: dy };
-        }
-        setDragOffsets(offsets);
+        scheduleMoveFlush();
         return;
       }
       if (panGestureRef.current) {
         const pan = panGestureRef.current;
-        setAnimateCamera(false);
-        setCamera({
+        pan.latestCam = {
           x: pan.startCam.x + (e.clientX - pan.startClient.x),
           y: pan.startCam.y + (e.clientY - pan.startClient.y),
           k: pan.startCam.k,
-        });
+        };
+        scheduleMoveFlush();
       }
     };
 
     const onPointerUp = (e: PointerEvent) => {
-      if (wireDragRef.current) {
-        const active = wireDragRef.current;
-        const hovered = hoveredTargetRef.current;
+      if (moveRaf) {
+        window.cancelAnimationFrame(moveRaf);
+        moveRaf = 0;
+      }
+
+      if (wireStartRef.current) {
+        const active = wireStartRef.current;
+        let hovered = hoveredTargetRef.current;
+        if (!hovered) {
+          const hitEl =
+            (e.target instanceof Element ? e.target.closest('[data-port-dir="in"]') : null) ??
+            (typeof document.elementFromPoint === "function"
+              ? document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-port-dir="in"]')
+              : null);
+          const hitNodeEl = hitEl?.closest("[data-node-id]");
+          const hitNodeId = hitNodeEl?.getAttribute("data-node-id");
+          const hitPortId = hitEl?.getAttribute("data-port-id");
+          if (hitNodeId && hitPortId) {
+            hovered = { nodeId: hitNodeId, portId: hitPortId };
+          }
+        }
         if (hovered) {
           completeConnect(hovered.nodeId, hovered.portId);
           return;
@@ -619,7 +935,10 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
           e.clientX - active.startClient.x,
           e.clientY - active.startClient.y,
         );
-        setWireDrag(null);
+        wireStartRef.current = null;
+        wireCurrentRef.current = null;
+        setConnectingSource(null);
+        setWireCurrentWorld(null);
         setHoveredTargetPort(null);
         if (dist >= 16) {
           setPortDropMenu({
@@ -636,18 +955,17 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
       if (nodeDragRef.current) {
         const drag = nodeDragRef.current;
         nodeDragRef.current = null;
-        setDragOffsets({});
         if (drag.moved && (Math.abs(drag.delta.x) >= 1 || Math.abs(drag.delta.y) >= 1)) {
           const prevMap = new Map(nodesRef.current.map((n) => [n.id, n.position]));
           const redoNodes = drag.movingIds
             .map((id) => {
-              const p = prevMap.get(id);
-              if (!p) return null;
+              const base = drag.startVisualPos[id] ?? prevMap.get(id);
+              if (!base) return null;
               return {
                 id,
                 position: {
-                  x: Math.round(p.x + drag.delta.x),
-                  y: Math.round(p.y + drag.delta.y),
+                  x: Math.round(base.x + drag.delta.x),
+                  y: Math.round(base.y + drag.delta.y),
                 },
               };
             })
@@ -660,18 +978,38 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
             })
             .filter((x): x is { id: string; position: Point2D } => x !== null);
           if (redoNodes.length > 0) {
+            // Keep optimistic target positions so nodes never snap back before PATCH resolves
+            setOptimisticPositions((prev) => {
+              const next = { ...prev };
+              for (const item of redoNodes) next[item.id] = item.position;
+              return next;
+            });
+            setDragOffsets({});
             pushHistory({
               undo: { upsertNodes: undoNodes },
               redo: { upsertNodes: redoNodes },
             });
-            void onPatchGraph({ upsertNodes: redoNodes });
+            const committedIds = redoNodes.map((item) => item.id);
+            void safePatchGraph({ upsertNodes: redoNodes }).then((ok) => {
+              if (!ok) {
+                setOptimisticPositions((prev) => {
+                  const next = { ...prev };
+                  for (const id of committedIds) delete next[id];
+                  return next;
+                });
+              }
+            });
+            return;
           }
         }
+        setDragOffsets({});
         return;
       }
 
       if (panGestureRef.current) {
+        const finalCam = panGestureRef.current.latestCam;
         panGestureRef.current = null;
+        setCamera(finalCam);
         setGrabbing(false);
       }
     };
@@ -679,21 +1017,23 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
     return () => {
+      if (moveRaf) window.cancelAnimationFrame(moveRaf);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
     };
-  }, [clientToScreen, clientToWorld, completeConnect, onPatchGraph, pushHistory]);
+  }, [clientToScreen, clientToWorld, completeConnect, pushHistory, safePatchGraph]);
 
   const handleViewportPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.button !== 1) return;
     setPortDropMenu(null);
     setSelectedEdgeId(null);
     if (!e.shiftKey && !handMode && !spacePanning && e.button === 0) {
-      if (selectedNodeIds.length > 0) onSelectNodes([]);
+      if (selectedNodeIdsRef.current.length > 0) onSelectNodes([]);
     }
     panGestureRef.current = {
       startClient: { x: e.clientX, y: e.clientY },
       startCam: cameraRef.current,
+      latestCam: cameraRef.current,
     };
     setGrabbing(true);
   };
@@ -708,27 +1048,41 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
       setPortDropMenu(null);
       setSelectedEdgeId(null);
 
+      const curSelected = selectedNodeIdsRef.current;
       let nextSelected: string[];
       if (e.shiftKey) {
-        nextSelected = selectedNodeIds.includes(nodeId)
-          ? selectedNodeIds.filter((id) => id !== nodeId)
-          : [...selectedNodeIds, nodeId];
-      } else if (selectedNodeIds.includes(nodeId)) {
-        nextSelected = [...selectedNodeIds];
+        nextSelected = curSelected.includes(nodeId)
+          ? curSelected.filter((id) => id !== nodeId)
+          : [...curSelected, nodeId];
+      } else if (curSelected.includes(nodeId)) {
+        nextSelected = [...curSelected];
       } else {
         nextSelected = [nodeId];
       }
       onSelectNodes(nextSelected);
 
       const movingIds = nextSelected.includes(nodeId) ? nextSelected : [nodeId];
+      const byId = new Map(nodesRef.current.map((n) => [n.id, n.position]));
+      const curOffsets = effectiveOffsetsRef.current;
+      const startVisualPos: Record<string, Point2D> = {};
+      for (const id of movingIds) {
+        const p = byId.get(id);
+        if (p) {
+          startVisualPos[id] = {
+            x: p.x + (curOffsets[id]?.x ?? 0),
+            y: p.y + (curOffsets[id]?.y ?? 0),
+          };
+        }
+      }
       nodeDragRef.current = {
         movingIds,
+        startVisualPos,
         startClient: { x: e.clientX, y: e.clientY },
         moved: false,
         delta: { x: 0, y: 0 },
       };
     },
-    [handMode, onSelectNodes, selectedNodeIds, spacePanning],
+    [handMode, onSelectNodes, spacePanning],
   );
 
   const handlePortDropPick = useCallback(
@@ -769,9 +1123,9 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
       setPortDropMenu(null);
       pushHistory({ undo, redo });
       onSelectNodes([newNodeId]);
-      void onPatchGraph(redo);
+      void safePatchGraph(redo);
     },
-    [onPatchGraph, onSelectNodes, portDropMenu, pushHistory],
+    [onSelectNodes, portDropMenu, pushHistory, safePatchGraph],
   );
 
   const handleAutoLayout = useCallback(() => {
@@ -785,21 +1139,26 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
       id: n.id,
       position: n.position,
     }));
+    setOptimisticPositions(nextPositions);
     pushHistory({
       undo: { upsertNodes: undoNodes },
       redo: { upsertNodes: redoNodes },
     });
-    void onPatchGraph({ upsertNodes: redoNodes });
+    void safePatchGraph({ upsertNodes: redoNodes }).then((ok) => {
+      if (!ok) setOptimisticPositions({});
+    });
     const laidOutNodes = nodesRef.current.map((n) => ({
       ...n,
       position: nextPositions[n.id] ?? n.position,
     }));
     triggerAnimatedCamera(fitWorkflowCamera(laidOutNodes, viewport));
     showToast("已按拓扑层级自动排布节点");
-  }, [onPatchGraph, pushHistory, showToast, triggerAnimatedCamera, viewport]);
+  }, [pushHistory, safePatchGraph, showToast, triggerAnimatedCamera, viewport]);
 
   const handleFitView = useCallback(() => {
-    triggerAnimatedCamera(fitWorkflowCamera(nodesRef.current, viewport));
+    triggerAnimatedCamera(
+      fitWorkflowCamera(nodesRef.current, viewport, undefined, effectiveOffsetsRef.current),
+    );
   }, [triggerAnimatedCamera, viewport]);
 
   const handleZoomBy = useCallback(
@@ -830,46 +1189,80 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
   );
 
   const handleCanvasDragOver = (e: ReactDragEvent<HTMLDivElement>) => {
-    if (e.dataTransfer.types.includes("application/x-studio-node-kind")) {
+    const types = Array.from(e.dataTransfer.types);
+    if (types.includes("application/x-studio-node-kind")) {
       e.preventDefault();
       e.dataTransfer.dropEffect = "copy";
+      return;
+    }
+    if (onUploadAsset && types.includes("Files")) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      if (!fileDragOver) setFileDragOver(true);
+    }
+  };
+
+  const handleCanvasDragLeave = (e: ReactDragEvent<HTMLDivElement>) => {
+    if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setFileDragOver(false);
     }
   };
 
   const handleCanvasDrop = (e: ReactDragEvent<HTMLDivElement>) => {
+    setFileDragOver(false);
     const kind = e.dataTransfer.getData("application/x-studio-node-kind") as WorkflowNodeKind;
-    if (!kind || !WORKFLOW_NODE_SPECS[kind]) return;
-    e.preventDefault();
-    const worldPos = clientToWorld(e.clientX, e.clientY);
-    handleAddNode(kind, undefined, undefined, {
-      x: Math.round(worldPos.x - NODE_WIDTH / 2),
-      y: Math.round(worldPos.y - 40),
-    });
+    if (kind && WORKFLOW_NODE_SPECS[kind]) {
+      e.preventDefault();
+      const worldPos = clientToWorld(e.clientX, e.clientY);
+      handleAddNode(kind, undefined, undefined, {
+        x: Math.round(worldPos.x - NODE_WIDTH / 2),
+        y: Math.round(worldPos.y - 40),
+      });
+      return;
+    }
+
+    const files = Array.from(e.dataTransfer.files ?? []);
+    if (files.length > 0 && onUploadAsset) {
+      e.preventDefault();
+      const supported = files.filter(isSupportedUploadFile);
+      if (supported.length < files.length) {
+        showToast("仅支持拖入 PNG/JPEG/WebP 图片或 MP3/WAV 音频");
+      }
+      for (const file of supported) {
+        void safeUploadAsset(file);
+      }
+    }
   };
 
   const isPortCompatible = useCallback(
     (targetNodeId: string, targetPortId: string): boolean => {
-      if (!wireDrag) return false;
+      if (!connectingSource) return false;
       return canConnectPorts(
         nodesRef.current,
         edgesRef.current,
-        wireDrag.sourceNodeId,
-        wireDrag.sourcePort,
+        connectingSource.sourceNodeId,
+        connectingSource.sourcePort,
         targetNodeId,
         targetPortId,
       ).ok;
     },
-    [wireDrag],
+    [connectingSource],
   );
 
   const draftEdge: DraftEdgePreview | null = useMemo(() => {
-    if (!wireDrag) return null;
-    let to = wireDrag.currentWorld;
+    const start = wireStartRef.current;
+    if (!connectingSource || !start || !wireCurrentWorld) return null;
+    let to = wireCurrentWorld;
     let snapped = false;
     if (hoveredTargetPort) {
       const targetNode = nodes.find((n) => n.id === hoveredTargetPort.nodeId);
       if (targetNode && isPortCompatible(hoveredTargetPort.nodeId, hoveredTargetPort.portId)) {
-        const anchor = getPortAnchor(targetNode, "in", hoveredTargetPort.portId);
+        const anchor = getPortAnchor(
+          targetNode,
+          "in",
+          hoveredTargetPort.portId,
+          effectiveOffsets[targetNode.id],
+        );
         if (anchor) {
           to = anchor;
           snapped = true;
@@ -877,23 +1270,23 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
       }
     }
     return {
-      sourceNodeId: wireDrag.sourceNodeId,
-      sourcePort: wireDrag.sourcePort,
-      portType: wireDrag.portType,
-      from: wireDrag.fromWorld,
+      sourceNodeId: connectingSource.sourceNodeId,
+      sourcePort: connectingSource.sourcePort,
+      portType: connectingSource.portType,
+      from: start.fromWorld,
       to,
       snapped,
     };
-  }, [wireDrag, hoveredTargetPort, nodes, isPortCompatible]);
+  }, [connectingSource, wireCurrentWorld, hoveredTargetPort, nodes, effectiveOffsets, isPortCompatible]);
 
   const selectedSet = useMemo(() => new Set(selectedNodeIds), [selectedNodeIds]);
   const directorSet = useMemo(() => new Set(directorFocusNodeIds), [directorFocusNodeIds]);
 
   const handleRunNode = useCallback(
     (nodeId: string, mode: "single" | "downstream") => {
-      void onRunNodes(mode, [nodeId]);
+      safeRunNodes(mode, [nodeId]);
     },
-    [onRunNodes],
+    [safeRunNodes],
   );
 
   const handleAskDirectorNode = useCallback(
@@ -912,21 +1305,22 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
       data-testid="workflow-canvas"
       data-hand={handMode || spacePanning ? "true" : "false"}
       data-grabbing={grabbing ? "true" : "false"}
-      data-connecting={wireDrag ? "true" : "false"}
+      data-connecting={connectingSource ? "true" : "false"}
     >
       {/* Left Collapsible Palette Drawer (Nodes / Assets / Templates) */}
       <WorkflowPaletteSidebar
         auth={auth}
         assets={view.assets}
         templates={templates}
+        providers={providers}
         collapsed={paletteCollapsed}
         hasNodes={nodes.length > 0}
         onToggleCollapsed={() => setPaletteCollapsed((v) => !v)}
         onAddNode={(kind, cfg, lbl) => handleAddNode(kind, cfg, lbl)}
-        onApplyTemplate={onApplyTemplate}
-        onSaveTemplate={onSaveTemplate}
-        onDeleteTemplate={onDeleteTemplate}
-        onUploadAsset={onUploadAsset}
+        onApplyTemplate={onApplyTemplate ? safeApplyTemplate : undefined}
+        onSaveTemplate={onSaveTemplate ? safeSaveTemplate : undefined}
+        onDeleteTemplate={onDeleteTemplate ? safeDeleteTemplate : undefined}
+        onUploadAsset={onUploadAsset ? safeUploadAsset : undefined}
       />
 
       {/* Interactive Infinite Viewport */}
@@ -939,6 +1333,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
         }}
         onPointerDown={handleViewportPointerDown}
         onDragOver={handleCanvasDragOver}
+        onDragLeave={handleCanvasDragLeave}
         onDrop={handleCanvasDrop}
       >
         <div
@@ -951,44 +1346,50 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
           <WorkflowEdges
             nodes={nodes}
             edges={edges}
-            dragOffsets={dragOffsets}
+            dragOffsets={effectiveOffsets}
             selectedEdgeId={selectedEdgeId}
             draftEdge={draftEdge}
             onSelectEdge={setSelectedEdgeId}
             onDeleteEdge={handleDeleteEdge}
           />
 
-          {/* Workflow Node Cards */}
-          {nodes.map((node) => (
-            <WorkflowNode
-              key={node.id}
-              auth={auth}
-              node={node}
-              allNodes={nodes}
-              allEdges={edges}
-              takes={view.takes}
-              providers={providers}
-              dragOffset={dragOffsets[node.id]}
-              selected={selectedSet.has(node.id)}
-              directorActive={directorSet.has(node.id)}
-              connectingFrom={wireDrag}
-              hoveredTargetPort={hoveredTargetPort}
-              isPortCompatible={isPortCompatible}
-              onPointerDownNode={handlePointerDownNode}
-              onStartConnect={handleStartConnect}
-              onHoverTargetPort={setHoveredTargetPort}
-              onCompleteConnect={completeConnect}
-              onUpdateNode={handleUpdateNode}
-              onRunNode={handleRunNode}
-              onSelectTake={onSelectTake}
-              onDuplicateNode={handleDuplicateNode}
-              onDeleteNode={(id) => handleDeleteNodes([id])}
-              onAskDirector={onAskDirector ? handleAskDirectorNode : undefined}
-              onOpenTimeline={onOpenTimeline}
-              onOpenCompare={onOpenCompare}
-            />
-          ))}
+          {/* Memoized Workflow Node Cards Layer */}
+          <WorkflowNodeLayer
+            auth={auth}
+            nodes={nodes}
+            edges={edges}
+            takes={view.takes}
+            assets={view.assets}
+            providers={providers}
+            dragOffsets={effectiveOffsets}
+            selectedSet={selectedSet}
+            directorSet={directorSet}
+            connectingFrom={connectingSource}
+            hoveredTargetPort={hoveredTargetPort}
+            isPortCompatible={isPortCompatible}
+            onPointerDownNode={handlePointerDownNode}
+            onStartConnect={handleStartConnect}
+            onHoverTargetPort={setHoveredTargetPort}
+            onCompleteConnect={completeConnect}
+            onUpdateNode={handleUpdateNode}
+            onRunNode={handleRunNode}
+            onSelectTake={onSelectTake ? safeSelectTake : undefined}
+            onDuplicateNode={handleDuplicateNode}
+            onDeleteNode={handleDeleteNode}
+            onAskDirector={onAskDirector ? handleAskDirectorNode : undefined}
+            onOpenTimeline={onOpenTimeline}
+            onOpenCompare={onOpenCompare}
+          />
         </div>
+
+        {/* Desktop File Drag-and-Drop Overlay */}
+        {fileDragOver && (
+          <div className="pointer-events-none absolute inset-3 z-20 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-accent bg-accent-soft/25 backdrop-blur-[2px] text-accent">
+            <Upload size={26} />
+            <span className="text-body font-semibold">松手上传图片或音频素材到画布</span>
+            <span className="text-caption text-muted">支持 PNG / JPEG / WebP / MP3 / WAV</span>
+          </div>
+        )}
 
         {/* Empty Canvas Onboarding Guide Card */}
         {nodes.length === 0 && (
@@ -1011,7 +1412,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
                     <button
                       key={tpl.id}
                       type="button"
-                      onClick={() => void onApplyTemplate(tpl.id, true)}
+                      onClick={() => void safeApplyTemplate(tpl.id, true)}
                       className="group rounded-xl border border-border bg-bg/70 p-2.5 text-left transition-all hover:border-accent hover:bg-accent-soft/30"
                     >
                       <div className="flex items-center justify-between gap-1">
@@ -1070,19 +1471,19 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
 
         {/* Validation / Status Toast */}
         {toast && (
-          <div
+          <output
             className="absolute top-3.5 left-1/2 -translate-x-1/2 z-[35] px-3.5 py-1.5 rounded-full border border-border-strong bg-elevated text-fg text-meta font-medium shadow-pop"
-            role="status"
             aria-live="polite"
           >
             {toast}
-          </div>
+          </output>
         )}
 
         {/* MiniMap & Bottom-center Floating Controls */}
         <WorkflowMiniMap
           nodes={nodes}
           edges={edges}
+          dragOffsets={effectiveOffsets}
           selectedNodeIds={selectedNodeIds}
           directorFocusNodeIds={directorFocusNodeIds}
           camera={camera}

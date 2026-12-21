@@ -16,7 +16,8 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { StudioAsset, StudioTake } from "../../../lib/studio/types";
+import { UPLOAD_AUDIO_TYPES, UPLOAD_IMAGE_TYPES } from "../../../lib/studio/api";
+import type { ProvidersView, StudioAsset, StudioTake } from "../../../lib/studio/types";
 import {
   PORT_COLORS,
   PORT_LABELS,
@@ -29,7 +30,9 @@ import {
 import type { AuthSession } from "../../../lib/types";
 import { MediaThumb } from "../MediaThumb";
 import { recommendedNodesForPort } from "./graphLayout";
-import { nodeKindIcon } from "./WorkflowNode";
+import { getNodeKindAvailability, nodeKindIcon } from "./WorkflowNode";
+
+const UPLOAD_ACCEPT = [...UPLOAD_IMAGE_TYPES, ...UPLOAD_AUDIO_TYPES].join(",");
 
 export interface WorkflowPortDropMenuProps {
   sourcePortType: WorkflowPortType;
@@ -132,6 +135,7 @@ export interface WorkflowPaletteSidebarProps {
   auth: AuthSession;
   assets: readonly StudioAsset[];
   templates: readonly WorkflowTemplate[];
+  providers?: ProvidersView;
   collapsed: boolean;
   hasNodes: boolean;
   onToggleCollapsed: () => void;
@@ -193,6 +197,7 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
     auth,
     assets,
     templates,
+    providers,
     collapsed,
     hasNodes,
     onToggleCollapsed,
@@ -207,6 +212,7 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
   const [tplName, setTplName] = useState("");
   const [savingTpl, setSavingTpl] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [confirmTplId, setConfirmTplId] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const groupedNodes = useMemo(
@@ -241,6 +247,8 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
     try {
       await onSaveTemplate(clean);
       setTplName("");
+    } catch {
+      // Error is surfaced by parent callback wrapper
     } finally {
       setSavingTpl(false);
     }
@@ -251,10 +259,18 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
     setUploading(true);
     try {
       await onUploadAsset(file);
+    } catch {
+      // Error is surfaced by parent callback wrapper
     } finally {
       setUploading(false);
       if (fileRef.current) fileRef.current.value = "";
     }
+  };
+
+  const handleApplyTemplateClick = (templateId: string, replace: boolean) => {
+    setConfirmTplId(null);
+    if (!onApplyTemplate) return;
+    void Promise.resolve(onApplyTemplate(templateId, replace)).catch(() => {});
   };
 
   return (
@@ -304,7 +320,7 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
       </div>
 
       {/* Tab Body */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-2.5">
+      <div className="wf-palette-body flex-1 min-h-0 overflow-y-auto p-2.5">
         {tab === "nodes" && (
           <div className="space-y-3">
             {groupedNodes.map((group) => (
@@ -315,6 +331,7 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
                 <div className="space-y-1">
                   {group.items.map((spec) => {
                     const Icon = nodeKindIcon(spec.kind);
+                    const avail = getNodeKindAvailability(spec.kind, providers);
                     return (
                       <button
                         key={spec.kind}
@@ -325,15 +342,26 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
                           e.dataTransfer.effectAllowed = "copy";
                         }}
                         onClick={() => onAddNode(spec.kind)}
-                        className="flex w-full items-center gap-2 px-[7px] py-1.5 rounded-md border border-border bg-bg cursor-pointer transition-colors duration-150 hover:border-accent hover:bg-elevated"
-                        title={`${spec.description}（点击或拖入画布）`}
+                        className={`flex w-full items-center gap-2 px-[7px] py-1.5 rounded-md border border-border bg-bg cursor-pointer transition-colors duration-150 hover:border-accent hover:bg-elevated ${avail.available ? "" : "opacity-65"}`}
+                        title={
+                          avail.available
+                            ? `${spec.description}（点击或拖入画布）`
+                            : `${spec.description}（当前能力${avail.reason ?? "未开通"}）`
+                        }
                       >
                         <span className="inline-flex h-6 w-6 flex-none items-center justify-center rounded-md bg-hover text-accent">
                           <Icon size={13} />
                         </span>
                         <div className="min-w-0 flex-1 text-left">
-                          <div className="truncate text-meta font-medium text-fg">
-                            {spec.label}
+                          <div className="flex items-center gap-1">
+                            <span className="truncate text-meta font-medium text-fg">
+                              {spec.label}
+                            </span>
+                            {!avail.available && (
+                              <span className="flex-none rounded bg-warning-soft px-1 py-px text-micro font-medium text-warning">
+                                {avail.reason ?? "未开通"}
+                              </span>
+                            )}
                           </div>
                           <div className="truncate text-micro text-faint">{spec.description}</div>
                         </div>
@@ -354,7 +382,7 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
                 <input
                   ref={fileRef}
                   type="file"
-                  accept="image/*,audio/*,video/*"
+                  accept={UPLOAD_ACCEPT}
                   className="hidden"
                   onChange={(e) => void handleFileChange(e.target.files?.[0])}
                 />
@@ -476,7 +504,9 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
                       {!tpl.builtin && onDeleteTemplate && (
                         <button
                           type="button"
-                          onClick={() => void onDeleteTemplate(tpl.id)}
+                          onClick={() =>
+                            void Promise.resolve(onDeleteTemplate(tpl.id)).catch(() => {})
+                          }
                           aria-label={`删除模板 ${tpl.name}`}
                           className="rounded p-1 text-faint hover:bg-hover hover:text-danger"
                         >
@@ -486,16 +516,54 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
                     </div>
                     <div className="flex items-center justify-between text-micro text-faint">
                       <span>{tpl.graph.nodes.length} 个节点</span>
-                      {onApplyTemplate && (
+                      {onApplyTemplate && confirmTplId !== tpl.id && (
                         <button
                           type="button"
-                          onClick={() => void onApplyTemplate(tpl.id, true)}
+                          onClick={() => {
+                            if (hasNodes) {
+                              setConfirmTplId(tpl.id);
+                            } else {
+                              handleApplyTemplateClick(tpl.id, true);
+                            }
+                          }}
                           className="rounded-md bg-accent-soft px-2 py-0.5 text-caption font-medium text-accent hover:bg-accent hover:text-accent-fg"
                         >
                           一键套用
                         </button>
                       )}
                     </div>
+                    {onApplyTemplate && confirmTplId === tpl.id && (
+                      <div
+                        className="rounded-md border border-warning/40 bg-warning-soft/50 p-1.5 space-y-1.5"
+                        role="alertdialog"
+                        aria-label={`确认套用模板 ${tpl.name}`}
+                      >
+                        <p className="text-micro text-fg">当前画布已有节点，替换将清空现有工作流：</p>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleApplyTemplateClick(tpl.id, true)}
+                            className="rounded bg-danger px-2 py-0.5 text-micro font-medium text-danger-fg hover:opacity-90"
+                          >
+                            替换画布
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleApplyTemplateClick(tpl.id, false)}
+                            className="rounded bg-accent px-2 py-0.5 text-micro font-medium text-accent-fg hover:opacity-90"
+                          >
+                            追加到画布
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmTplId(null)}
+                            className="rounded bg-hover px-2 py-0.5 text-micro text-muted hover:text-fg"
+                          >
+                            取消
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

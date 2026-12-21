@@ -17,7 +17,11 @@ import { STUDIO_UPLOAD_MAX_BYTES, type StudioHttpDeps } from './http.js'
 import { audioDurationMs } from './music/audioLength.js'
 import { MEDIA_KINDS, MEDIA_SELECTION_KEYS, type MusicQuery } from './providers/types.js'
 import { enqueueWorkflowRun } from './workflow/runner.js'
-import type { StudioWorkflowStore, WorkflowGraphPatch } from './workflow/store.js'
+import {
+  type StudioWorkflowStore,
+  type WorkflowGraphPatch,
+  validateWorkflowPatchKeys,
+} from './workflow/store.js'
 import { WORKFLOW_NODE_SPECS } from './workflow/types.js'
 
 export { STUDIO_AGENT_INTERNAL_PREFIX }
@@ -63,6 +67,13 @@ const UPLOAD_SNIFFERS: Record<string, (b: Buffer) => boolean> = {
 const MUSIC_AUDIO_MIMES = new Set(['audio/mpeg', 'audio/wav'])
 const INFLIGHT_PROJECT_STATES = new Set(['planning', 'running', 'composing'])
 const INFLIGHT_ITEM_STATES = new Set(['queued', 'running', 'pending'])
+const NON_RETRYABLE_ERROR_CODES = new Set([
+  'STUDIO_TOOL_OFF',
+  'STUDIO_COMPOSE_OFF',
+  'STUDIO_WORKFLOW_OFF',
+  'STUDIO_ORCHESTRATOR_OFF',
+  'STUDIO_PROVIDER_UNCONFIGURED',
+])
 
 const notFound = () => new HttpError(404, 'NOT_FOUND', 'not found')
 const noWorkflow = () => new HttpError(503, 'STUDIO_WORKFLOW_OFF', 'workflow store is not available')
@@ -77,6 +88,7 @@ interface RouteCtx {
   uid: string
   user: { id: string; role?: string }
   studio: StudioHttpDeps
+  pool?: Pool
   tracker: CutoverInFlightTracker
   pollStep: number
 }
@@ -195,6 +207,41 @@ function viewFingerprint(view: Record<string, unknown>): string {
   return JSON.stringify([p?.status, p?.rev, p?.updatedAt, takes, nodes, assets])
 }
 
+async function queryLightFingerprint(
+  pool: Pool,
+  uid: string,
+  projectId: string,
+): Promise<{ key: string; inFlight: boolean } | null> {
+  const r = await pool.query<{
+    status: string
+    rev: number
+    updated_at: string
+    last_event_id: string
+    active_tasks: number
+    active_nodes: number
+    active_takes: number
+  }>(
+    `SELECT p.status, p.rev, p.updated_at::text AS updated_at,
+            (SELECT COALESCE(MAX(e.id), 0)::text FROM studio_events e WHERE e.project_id = p.id) AS last_event_id,
+            (SELECT COUNT(*)::int FROM studio_tasks t WHERE t.project_id = p.id AND t.status IN ('queued', 'leased')) AS active_tasks,
+            (SELECT COUNT(*)::int FROM studio_workflow_nodes n WHERE n.project_id = p.id AND n.status IN ('queued', 'running')) AS active_nodes,
+            (SELECT COUNT(*)::int FROM studio_takes tk WHERE tk.project_id = p.id AND tk.status IN ('queued', 'running')) AS active_takes
+       FROM studio_projects p
+      WHERE p.id = $1 AND p.user_id = $2 AND p.deleted_at IS NULL`,
+    [projectId, uid],
+  )
+  const row = r.rows[0]
+  if (!row) return null
+  return {
+    key: `${row.status}:${row.rev}:${row.updated_at}:${row.last_event_id}:${row.active_tasks}:${row.active_nodes}:${row.active_takes}`,
+    inFlight:
+      INFLIGHT_PROJECT_STATES.has(row.status) ||
+      row.active_tasks > 0 ||
+      row.active_nodes > 0 ||
+      row.active_takes > 0,
+  }
+}
+
 function waitAbortable(ms: number, req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (ms <= 0 || isHttpDisconnected(req, res)) return Promise.resolve()
   return new Promise((resolve) => {
@@ -219,15 +266,31 @@ async function resolveUserRole(deps: StudioInternalDeps, uid: string): Promise<s
 }
 
 async function handleStatusAndBlob(c: RouteCtx): Promise<boolean> {
-  const { req, res, sub, method, uid, user, studio, tracker } = c
+  const { req, res, sub, method, uid, user, studio, pool, tracker } = c
   if (method === 'GET' && sub === '/status') {
     const providers = studio.providers?.describe(user) ?? {
       kinds: MEDIA_KINDS.map((kind) => ({ kind, state: 'unconfigured', reason: 'NO_PROVIDER', providers: [] })),
     }
-    const [directorModels, templates] = await Promise.all([
+    const [directorModels, templates, catalogCount] = await Promise.all([
       studio.directorModels ? studio.directorModels(user).catch(() => []) : Promise.resolve([]),
       studio.workflowStore ? studio.workflowStore.listTemplates(uid).catch(() => ({ builtins: [], mine: [] })) : Promise.resolve({ builtins: [], mine: [] }),
+      pool
+        ? pool
+            .query<{ n: number }>('SELECT COUNT(*)::int AS n FROM studio_music_catalog WHERE active')
+            .then((r) => r.rows[0]?.n ?? null)
+            .catch(() => null)
+        : Promise.resolve(null),
     ])
+    if (catalogCount !== null) {
+      const musicKind = providers.kinds.find((k) => k.kind === 'music')
+      const catalog = musicKind?.providers.find((p) => p.id === 'music-catalog') as
+        | (Record<string, unknown> & { id: string })
+        | undefined
+      if (catalog) {
+        catalog.trackCount = catalogCount
+        catalog.empty = catalogCount === 0
+      }
+    }
     const creative = studio.creative?.allowed(uid) ? studio.creative.capabilities(uid) : null
     sendJson(res, 200, { enabled: true, providers, directorModels, creative, templates, nodeKinds: Object.values(WORKFLOW_NODE_SPECS) })
     return true
@@ -289,7 +352,7 @@ async function handleTemplatesAndWorkflow(c: RouteCtx): Promise<boolean> {
   const [, pid, act] = wf
   if (!act && method === 'GET') sendJson(res, 200, await studio.workflowStore.getGraph(uid, pid!))
   else if (!act && method === 'PATCH')
-    sendJson(res, 200, await studio.workflowStore.patchGraph(uid, pid!, bodyRecord(await readJsonBody(req)) as unknown as WorkflowGraphPatch))
+    sendJson(res, 200, await studio.workflowStore.patchGraph(uid, pid!, validateWorkflowPatchKeys(bodyRecord(await readJsonBody(req))) as WorkflowGraphPatch))
   else if (act === 'apply-template' && method === 'POST') {
     const body = bodyRecord(await readJsonBody(req))
     sendJson(res, 200, await studio.workflowStore.applyTemplate(uid, pid!, typeof body.templateId === 'string' ? body.templateId : '', body.replace !== false))
@@ -299,7 +362,7 @@ async function handleTemplatesAndWorkflow(c: RouteCtx): Promise<boolean> {
     const mode = body.mode === 'single' || body.mode === 'downstream' || body.mode === 'dirty' ? body.mode : 'dirty'
     const nodeIds = Array.isArray(body.nodeIds) ? body.nodeIds.filter((x): x is string => typeof x === 'string') : undefined
     const result = await enqueueWorkflowRun({
-      pool: studio.pool, store: studio.workflowStore, providers: studio.providers, userId: uid, projectId: pid!, mode,
+      pool: studio.pool, store: studio.workflowStore, providers: studio.providers, creative: studio.creative, userId: uid, projectId: pid!, mode,
       nodeId: typeof body.nodeId === 'string' ? body.nodeId : undefined, nodeIds,
     })
     studio.orchestrator?.kick(pid!)
@@ -415,15 +478,37 @@ async function handleProjectRoutes(c: RouteCtx): Promise<void> {
     if (waitSec > 0 && hasInFlightWork(view) && !isHttpDisconnected(req, res)) {
       const release = tracker.begin('studio', res)
       try {
-        const baseline = viewFingerprint(view)
         const deadline = Date.now() + waitSec * 1000
-        while (Date.now() < deadline && !isHttpDisconnected(req, res)) {
-          await waitAbortable(Math.min(pollStep, deadline - Date.now()), req, res)
-          if (isHttpDisconnected(req, res)) return
-          const next = await loadProjectView(studio, uid, projectId!)
-          if (!next) throw notFound()
-          view = next
-          if (viewFingerprint(view) !== baseline || !hasInFlightWork(view)) break
+        if (c.pool) {
+          const baseFp = await queryLightFingerprint(c.pool, uid, projectId!)
+          if (baseFp) {
+            let changed = false
+            while (Date.now() < deadline && !isHttpDisconnected(req, res)) {
+              await waitAbortable(Math.min(pollStep, deadline - Date.now()), req, res)
+              if (isHttpDisconnected(req, res)) return
+              const nextFp = await queryLightFingerprint(c.pool, uid, projectId!)
+              if (!nextFp) throw notFound()
+              if (nextFp.key !== baseFp.key || !nextFp.inFlight) {
+                changed = true
+                break
+              }
+            }
+            if (changed) {
+              const next = await loadProjectView(studio, uid, projectId!)
+              if (!next) throw notFound()
+              view = next
+            }
+          }
+        } else {
+          const baseline = viewFingerprint(view)
+          while (Date.now() < deadline && !isHttpDisconnected(req, res)) {
+            await waitAbortable(Math.min(pollStep, deadline - Date.now()), req, res)
+            if (isHttpDisconnected(req, res)) return
+            const next = await loadProjectView(studio, uid, projectId!)
+            if (!next) throw notFound()
+            view = next
+            if (viewFingerprint(view) !== baseline || !hasInFlightWork(view)) break
+          }
         }
       } finally { release() }
     }
@@ -512,7 +597,7 @@ export function makeStudioInternalHandler(deps: StudioInternalDeps): StudioInter
         if (method === 'GET' && sub === '/status') { sendJson(res, 200, { enabled: false, reason: 'STUDIO_NOT_ENABLED' }); return }
         throw new HttpError(403, 'STUDIO_NOT_ENABLED', 'Media Studio is not enabled for this account')
       }
-      const rctx: RouteCtx = { req, res, url, sub, method, uid, user, studio, tracker, pollStep }
+      const rctx: RouteCtx = { req, res, url, sub, method, uid, user, studio, pool: deps.pool ?? studio.pool, tracker, pollStep }
       if (await handleStatusAndBlob(rctx)) return
       if (await handleTemplatesAndWorkflow(rctx)) return
       if (await handleMusicAndAux(rctx)) return
@@ -520,7 +605,14 @@ export function makeStudioInternalHandler(deps: StudioInternalDeps): StudioInter
     } catch (err) {
       if (res.headersSent || res.destroyed || res.writableEnded) return
       if (err instanceof HttpError) {
-        sendJson(res, err.status, { error: { code: err.code, message: err.message, request_id: requestId } })
+        sendJson(res, err.status, {
+          error: {
+            code: err.code,
+            message: err.message,
+            ...(NON_RETRYABLE_ERROR_CODES.has(err.code) ? { retryable: false } : {}),
+            request_id: requestId,
+          },
+        })
         return
       }
       log.error('studio_internal_error', { err: err as Error, sub, method, requestId })

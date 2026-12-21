@@ -243,4 +243,17 @@ describe("buildAppSidebarProps（A-P1-2 / A-P1-3）", () => {
     // All gated secondary workspaces are treated as inactive so activeId remains highlighted in chat
     expect(gated.sessionData.activeId).toBe("s1");
   });
+
+  it("OCV5-1520: studioAvailable 时将媒体工坊同时暴露到 workspaceNav（更多工具）与 account", () => {
+    const off = buildAppSidebarProps(makeInput({ studioAvailable: false }));
+    expect(off.workspaceNav?.onOpenStudio).toBeUndefined();
+    expect(off.account.onOpenStudio).toBeUndefined();
+
+    const on = buildAppSidebarProps(makeInput({ studioAvailable: true }));
+    expect(on.workspaceNav?.onOpenStudio).toBeTypeOf("function");
+    expect(on.account.onOpenStudio).toBeTypeOf("function");
+
+    const demoOn = buildAppSidebarProps(makeInput({ demo: true, studioAvailable: true }));
+    expect(demoOn.workspaceNav?.onOpenStudio).toBeUndefined();
+  });
 });

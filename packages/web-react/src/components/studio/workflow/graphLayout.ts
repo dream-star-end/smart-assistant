@@ -20,8 +20,10 @@ export const PORT_ROW_HEIGHT = 24;
 export const PORT_ROW_GAP = 4;
 export const PORT_ROW_PITCH = PORT_ROW_HEIGHT + PORT_ROW_GAP;
 
-const LAYER_GAP_X = 96;
-const NODE_GAP_Y = 36;
+const LAYER_GAP_X = 104;
+const NODE_GAP_Y = 56;
+const ISOLATED_GAP_X = 56;
+const ISOLATED_GAP_Y = 56;
 const LAYOUT_ORIGIN_X = 48;
 const LAYOUT_ORIGIN_Y = 48;
 
@@ -44,36 +46,41 @@ export interface WorkflowCamera {
 }
 
 const BODY_HEIGHT_BY_KIND: Record<WorkflowNodeKind, number> = {
-  source_prompt: 128,
-  source_asset: 148,
-  source_music: 136,
-  gen_image: 268,
-  gen_video: 288,
-  gen_tts: 204,
-  gen_music: 204,
-  gen_sfx: 176,
-  proc_upscale: 164,
-  proc_stt: 140,
-  qa_inspect: 160,
-  compare_select: 212,
-  compose_cut: 224,
+  source_prompt: 136,
+  source_asset: 180,
+  source_music: 128,
+  gen_image: 304,
+  gen_video: 320,
+  gen_tts: 236,
+  gen_music: 212,
+  gen_sfx: 188,
+  proc_upscale: 176,
+  proc_stt: 144,
+  qa_inspect: 172,
+  compare_select: 224,
+  compose_cut: 236,
 };
 
-/** Estimate visual card height for auto-layout, minimap, and viewport fitting. */
+/** Estimate visual card height for auto-layout, minimap, overlap avoidance, and viewport fitting. */
 export function estimateNodeHeight(
-  node: Pick<WorkflowNode, "kind"> & Partial<Pick<WorkflowNode, "lastError" | "status">>,
+  node: Pick<WorkflowNode, "kind"> &
+    Partial<Pick<WorkflowNode, "lastError" | "status" | "activeTakeId" | "outputData">>,
 ): number {
   const spec = WORKFLOW_NODE_SPECS[node.kind];
   const portRows = Math.max(spec.inputs.length, spec.outputs.length);
   const portsHeight = portRows > 0 ? portRows * PORT_ROW_PITCH + 8 : 0;
   const bodyHeight = BODY_HEIGHT_BY_KIND[node.kind] ?? 180;
-  const footerHeight = 34;
-  const errorHeight = node.lastError || node.status === "failed" ? 44 : 0;
-  return NODE_HEADER_HEIGHT + portsHeight + bodyHeight + footerHeight + errorHeight;
+  const footerHeight = 36;
+  const hasOutput = Boolean(node.activeTakeId || node.outputData);
+  const takesHeight =
+    hasOutput && (node.kind === "gen_image" || node.kind === "gen_video") ? 28 : 0;
+  const errorHeight = node.lastError || node.status === "failed" ? 76 : 0;
+  return NODE_HEADER_HEIGHT + portsHeight + bodyHeight + takesHeight + footerHeight + errorHeight;
 }
 
 export function getNodeBounds(
-  node: Pick<WorkflowNode, "kind" | "position"> & Partial<Pick<WorkflowNode, "lastError" | "status">>,
+  node: Pick<WorkflowNode, "kind" | "position"> &
+    Partial<Pick<WorkflowNode, "lastError" | "status" | "activeTakeId" | "outputData">>,
   offset?: Point2D,
 ): NodeBounds {
   return {
@@ -82,6 +89,42 @@ export function getNodeBounds(
     width: NODE_WIDTH,
     height: estimateNodeHeight(node),
   };
+}
+
+/**
+ * Push vertically colliding cards apart (same horizontal band) so compact templates
+ * or expanded error banners never obscure nodes below them.
+ * Returns only non-zero { x: 0, y: dy } visual offsets keyed by node ID.
+ */
+export function resolveVerticalOverlaps(
+  nodes: readonly (Pick<WorkflowNode, "id" | "kind" | "position"> &
+    Partial<Pick<WorkflowNode, "lastError" | "status" | "activeTakeId" | "outputData">>)[],
+  minGapY = 48,
+): Record<string, Point2D> {
+  if (nodes.length < 2) return {};
+  const sorted = [...nodes].sort(
+    (a, b) => a.position.y - b.position.y || a.position.x - b.position.x || a.id.localeCompare(b.id),
+  );
+  const placed: Array<{ x: number; y: number; height: number }> = [];
+  const offsets: Record<string, Point2D> = {};
+
+  for (const n of sorted) {
+    const h = estimateNodeHeight(n);
+    let y = n.position.y;
+    for (const p of placed) {
+      const horizOverlap = p.x < n.position.x + NODE_WIDTH - 8 && p.x + NODE_WIDTH > n.position.x + 8;
+      if (horizOverlap && y < p.y + p.height + minGapY) {
+        y = p.y + p.height + minGapY;
+      }
+    }
+    const dy = Math.round(y - n.position.y);
+    if (dy > 0) {
+      offsets[n.id] = { x: 0, y: dy };
+    }
+    placed.push({ x: n.position.x, y: n.position.y + dy, height: h });
+  }
+
+  return offsets;
 }
 
 export function getPortSpec(
@@ -235,9 +278,11 @@ export function canConnectPorts(
 
 /**
  * Topological layered layout (Kahn's longest-path rank + parent barycenter Y-ordering to reduce crossings).
+ * Unconnected isolated nodes are arranged in a balanced multi-column grid instead of a single tall stack.
  */
 export function autoLayoutNodes(
-  nodes: readonly Pick<WorkflowNode, "id" | "kind" | "position" | "lastError" | "status">[],
+  nodes: readonly (Pick<WorkflowNode, "id" | "kind" | "position" | "lastError" | "status"> &
+    Partial<Pick<WorkflowNode, "activeTakeId" | "outputData">>)[],
   edges: readonly Pick<WorkflowEdge, "sourceNodeId" | "targetNodeId">[],
 ): Record<string, Point2D> {
   if (nodes.length === 0) return {};
@@ -267,89 +312,118 @@ export function autoLayoutNodes(
     inDegree.set(e.targetNodeId, (inDegree.get(e.targetNodeId) ?? 0) + 1);
   }
 
-  const queue = nodes
-    .filter((n) => (inDegree.get(n.id) ?? 0) === 0)
-    .sort((a, b) => a.position.y - b.position.y || a.position.x - b.position.x)
-    .map((n) => n.id);
+  const isolatedNodes = nodes
+    .filter((n) => (incoming.get(n.id)?.length ?? 0) === 0 && (outgoing.get(n.id)?.length ?? 0) === 0)
+    .sort((a, b) => a.position.y - b.position.y || a.position.x - b.position.x);
+  const isolatedSet = new Set(isolatedNodes.map((n) => n.id));
+  const connectedNodes = nodes.filter((n) => !isolatedSet.has(n.id));
 
-  const visited = new Set<string>();
-  let head = 0;
-  while (head < queue.length) {
-    const cur = queue[head++]!;
-    visited.add(cur);
-    const curRank = rank.get(cur) ?? 0;
-    for (const next of outgoing.get(cur) ?? []) {
-      const nextRank = Math.max(rank.get(next) ?? 0, curRank + 1);
-      rank.set(next, nextRank);
-      const deg = (inDegree.get(next) ?? 1) - 1;
-      inDegree.set(next, deg);
-      if (deg === 0) {
-        queue.push(next);
+  const result: Record<string, Point2D> = {};
+  let connectedMaxY = LAYOUT_ORIGIN_Y;
+
+  if (connectedNodes.length > 0) {
+    const queue = connectedNodes
+      .filter((n) => (inDegree.get(n.id) ?? 0) === 0)
+      .sort((a, b) => a.position.y - b.position.y || a.position.x - b.position.x)
+      .map((n) => n.id);
+
+    const visited = new Set<string>();
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++]!;
+      visited.add(cur);
+      const curRank = rank.get(cur) ?? 0;
+      for (const next of outgoing.get(cur) ?? []) {
+        const nextRank = Math.max(rank.get(next) ?? 0, curRank + 1);
+        rank.set(next, nextRank);
+        const deg = (inDegree.get(next) ?? 1) - 1;
+        inDegree.set(next, deg);
+        if (deg === 0) {
+          queue.push(next);
+        }
+      }
+    }
+
+    // Fallback for any disconnected cycle remnants so no node is dropped.
+    let maxRank = 0;
+    for (const n of connectedNodes) maxRank = Math.max(maxRank, rank.get(n.id) ?? 0);
+    for (const n of connectedNodes) {
+      if (!visited.has(n.id)) {
+        rank.set(n.id, maxRank + 1);
+      }
+    }
+
+    const layers = new Map<number, typeof nodes[number][]>();
+    for (const n of connectedNodes) {
+      const r = rank.get(n.id) ?? 0;
+      const list = layers.get(r);
+      if (list) list.push(n);
+      else layers.set(r, [n]);
+    }
+
+    const sortedRanks = [...layers.keys()].sort((a, b) => a - b);
+    const placedCenterY = new Map<string, number>();
+    const columnHeights = new Map<number, number>();
+    const columnOrdered = new Map<number, typeof nodes[number][]>();
+
+    for (const r of sortedRanks) {
+      const group = [...(layers.get(r) ?? [])];
+      group.sort((a, b) => {
+        const bary = (node: typeof a): number => {
+          const parents = incoming.get(node.id) ?? [];
+          const ys = parents
+            .map((pid) => placedCenterY.get(pid))
+            .filter((v): v is number => typeof v === "number");
+          if (ys.length > 0) {
+            return ys.reduce((sum, v) => sum + v, 0) / ys.length;
+          }
+          return node.position.y;
+        };
+        return bary(a) - bary(b) || a.position.y - b.position.y || a.position.x - b.position.x;
+      });
+      columnOrdered.set(r, group);
+
+      let y = LAYOUT_ORIGIN_Y;
+      for (const n of group) {
+        const h = estimateNodeHeight(n);
+        placedCenterY.set(n.id, y + h / 2);
+        y += h + NODE_GAP_Y;
+      }
+      columnHeights.set(r, Math.max(0, y - LAYOUT_ORIGIN_Y - NODE_GAP_Y));
+    }
+
+    let maxColHeight = 0;
+    for (const h of columnHeights.values()) maxColHeight = Math.max(maxColHeight, h);
+
+    for (let colIdx = 0; colIdx < sortedRanks.length; colIdx++) {
+      const r = sortedRanks[colIdx]!;
+      const group = columnOrdered.get(r) ?? [];
+      const colH = columnHeights.get(r) ?? 0;
+      const x = LAYOUT_ORIGIN_X + colIdx * (NODE_WIDTH + LAYER_GAP_X);
+      let y = LAYOUT_ORIGIN_Y + Math.round((maxColHeight - colH) / 2);
+      for (const n of group) {
+        const h = estimateNodeHeight(n);
+        result[n.id] = { x: Math.round(x), y: Math.round(y) };
+        connectedMaxY = Math.max(connectedMaxY, Math.round(y) + h);
+        y += h + NODE_GAP_Y;
       }
     }
   }
 
-  // Fallback for any disconnected cycle remnants so no node is dropped.
-  let maxRank = 0;
-  for (const r of rank.values()) maxRank = Math.max(maxRank, r);
-  for (const n of nodes) {
-    if (!visited.has(n.id)) {
-      rank.set(n.id, maxRank + 1);
-    }
-  }
-
-  const layers = new Map<number, typeof nodes[number][]>();
-  for (const n of nodes) {
-    const r = rank.get(n.id) ?? 0;
-    const list = layers.get(r);
-    if (list) list.push(n);
-    else layers.set(r, [n]);
-  }
-
-  const sortedRanks = [...layers.keys()].sort((a, b) => a - b);
-  const placedCenterY = new Map<string, number>();
-  const columnHeights = new Map<number, number>();
-  const columnOrdered = new Map<number, typeof nodes[number][]>();
-
-  for (const r of sortedRanks) {
-    const group = [...(layers.get(r) ?? [])];
-    group.sort((a, b) => {
-      const bary = (node: typeof a): number => {
-        const parents = incoming.get(node.id) ?? [];
-        const ys = parents
-          .map((pid) => placedCenterY.get(pid))
-          .filter((v): v is number => typeof v === "number");
-        if (ys.length > 0) {
-          return ys.reduce((sum, v) => sum + v, 0) / ys.length;
-        }
-        return node.position.y;
-      };
-      return bary(a) - bary(b) || a.position.y - b.position.y || a.position.x - b.position.x;
-    });
-    columnOrdered.set(r, group);
-
-    let y = LAYOUT_ORIGIN_Y;
-    for (const n of group) {
-      const h = estimateNodeHeight(n);
-      placedCenterY.set(n.id, y + h / 2);
-      y += h + NODE_GAP_Y;
-    }
-    columnHeights.set(r, Math.max(0, y - LAYOUT_ORIGIN_Y - NODE_GAP_Y));
-  }
-
-  let maxColHeight = 0;
-  for (const h of columnHeights.values()) maxColHeight = Math.max(maxColHeight, h);
-
-  const result: Record<string, Point2D> = {};
-  for (let colIdx = 0; colIdx < sortedRanks.length; colIdx++) {
-    const r = sortedRanks[colIdx]!;
-    const group = columnOrdered.get(r) ?? [];
-    const colH = columnHeights.get(r) ?? 0;
-    const x = LAYOUT_ORIGIN_X + colIdx * (NODE_WIDTH + LAYER_GAP_X);
-    let y = LAYOUT_ORIGIN_Y + Math.round((maxColHeight - colH) / 2);
-    for (const n of group) {
-      result[n.id] = { x: Math.round(x), y: Math.round(y) };
-      y += estimateNodeHeight(n) + NODE_GAP_Y;
+  // Place isolated / unconnected nodes in a compact grid (max 3 columns) to avoid extreme zoom-out.
+  if (isolatedNodes.length > 0) {
+    const cols = Math.min(3, Math.max(1, Math.ceil(Math.sqrt(isolatedNodes.length))));
+    let cursorY = connectedNodes.length > 0 ? connectedMaxY + Math.round(NODE_GAP_Y * 1.4) : LAYOUT_ORIGIN_Y;
+    for (let i = 0; i < isolatedNodes.length; i += cols) {
+      const row = isolatedNodes.slice(i, i + cols);
+      let rowMaxH = 0;
+      for (let c = 0; c < row.length; c++) {
+        const n = row[c]!;
+        const x = LAYOUT_ORIGIN_X + c * (NODE_WIDTH + ISOLATED_GAP_X);
+        result[n.id] = { x: Math.round(x), y: Math.round(cursorY) };
+        rowMaxH = Math.max(rowMaxH, estimateNodeHeight(n));
+      }
+      cursorY += rowMaxH + ISOLATED_GAP_Y;
     }
   }
 
@@ -404,9 +478,11 @@ export function recommendedNodesForPort(portType: WorkflowPortType): Recommended
 
 /** Fit camera to show all target nodes cleanly inside the viewport. */
 export function fitWorkflowCamera(
-  nodes: readonly Pick<WorkflowNode, "kind" | "position" | "lastError" | "status">[],
+  nodes: readonly (Pick<WorkflowNode, "kind" | "position" | "lastError" | "status"> &
+    Partial<Pick<WorkflowNode, "activeTakeId" | "outputData">>)[],
   viewport: { width: number; height: number },
   padding = { top: 56, right: 56, bottom: 96, left: 56 },
+  offsets?: Readonly<Record<string, Point2D>>,
 ): WorkflowCamera {
   if (nodes.length === 0 || viewport.width <= 0 || viewport.height <= 0) {
     return { x: 40, y: 40, k: 1 };
@@ -416,7 +492,7 @@ export function fitWorkflowCamera(
   let maxX = Number.NEGATIVE_INFINITY;
   let maxY = Number.NEGATIVE_INFINITY;
   for (const n of nodes) {
-    const b = getNodeBounds(n);
+    const b = getNodeBounds(n, offsets && "id" in n ? offsets[(n as { id: string }).id] : undefined);
     minX = Math.min(minX, b.x);
     minY = Math.min(minY, b.y);
     maxX = Math.max(maxX, b.x + b.width);

@@ -894,3 +894,26 @@ it('removes shared account tags and rejects empty or non-audio browser downloads
   assert.throws(() => stripMusicTags(Buffer.from('<html>')))
   assert.throws(() => stripMusicTags(tagged.subarray(0,15)))
 })
+
+it('OCV5-1520 P1: marks transient Flow pool/timeout errors as retryable while keeping permanent CLI exits non-retryable', async () => {
+  for (const code of [
+    'FLOW_POOL_BUSY',
+    'FLOW_POOL_PREFLIGHT',
+    'FLOW_POOL_UNAVAILABLE',
+    'FLOW_TIMEOUT',
+    'FLOW_STUDIO_BROWSER_BUSY',
+  ]) {
+    const { hub, online } = bridge()
+    const { session_id } = await online()
+    const image = registry(hub).get('flow-image')!
+    const runP = assert.rejects(
+      image.run(context, { op: 'image.generate', model: 'nano3', prompt: 'Blue sky' }),
+      { code, retryable: true },
+    )
+    const job = await hub.poll(session_id, 1000)
+    assert.ok(job)
+    await hub.result(job.job_id, session_id, { ok: false, job_nonce: job.job_nonce, error_code: code })
+    await runP
+    await hub.stop()
+  }
+})

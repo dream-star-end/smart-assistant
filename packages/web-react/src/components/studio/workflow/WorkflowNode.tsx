@@ -36,10 +36,12 @@ import {
   useState,
 } from "react";
 import { useBlobUrl } from "../../../hooks/useBlobUrl";
+import { formatModelPricing } from "../../../lib/studio/format";
 import type {
   ProviderInfo,
   ProviderState,
   ProvidersView,
+  StudioAsset,
   StudioTake,
 } from "../../../lib/studio/types";
 import {
@@ -66,11 +68,11 @@ const WF_THUMB_STAGE =
   "relative h-[132px] w-full rounded-md overflow-hidden bg-sidebar border border-border [&_.st-media-fill]:size-full [&_.st-media-fill]:object-cover";
 const WF_THUMB_EMPTY =
   "flex flex-col items-center justify-center gap-1 size-full text-faint text-caption";
-const WF_FIELD_BASE =
-  "w-full rounded-sm border border-border-strong bg-bg text-fg text-meta outline-none transition-colors duration-150 focus:border-accent";
-const WF_SELECT = `${WF_FIELD_BASE} h-7 px-[7px]`;
-const WF_INPUT = `${WF_FIELD_BASE} h-7 px-[7px]`;
-const WF_TEXTAREA = `${WF_FIELD_BASE} px-[7px] py-[5px] resize-none leading-[1.45]`;
+const WF_FIELD_COMMON =
+  "rounded-sm border border-border-strong bg-bg text-fg text-meta outline-none transition-colors duration-150 focus:border-accent";
+const WF_SELECT = `${WF_FIELD_COMMON} h-7 px-[7px]`;
+const WF_INPUT = `${WF_FIELD_COMMON} h-7 px-[7px]`;
+const WF_TEXTAREA = `${WF_FIELD_COMMON} w-full px-[7px] py-[5px] resize-none leading-[1.45]`;
 const WF_ACT_BTN =
   "inline-flex items-center gap-[3px] h-6 px-[7px] rounded-sm text-caption font-medium text-muted cursor-pointer hover:enabled:bg-hover hover:enabled:text-fg disabled:opacity-40 disabled:cursor-default";
 const WF_ACT_ICON =
@@ -106,6 +108,7 @@ export interface WorkflowNodeProps {
   allNodes: readonly WorkflowNodeModel[];
   allEdges: readonly WorkflowEdge[];
   takes: readonly StudioTake[];
+  assets?: readonly StudioAsset[];
   providers?: ProvidersView;
   dragOffset?: Point2D;
   selected: boolean;
@@ -125,7 +128,7 @@ export interface WorkflowNodeProps {
   onUpdateNode: (
     nodeId: string,
     patch: { label?: string; config?: Record<string, unknown> },
-  ) => void;
+  ) => unknown;
   onRunNode: (nodeId: string, mode: "single" | "downstream") => void;
   onSelectTake?: (nodeId: string, takeId: string) => void;
   onDuplicateNode: (nodeId: string) => void;
@@ -149,6 +152,183 @@ const STATE_LABEL: Record<ProviderState, string> = {
   unconfigured: "未配置",
   disabled: "已停用",
 };
+
+const TTS_VOICE_PRESETS: Record<string, ReadonlyArray<{ id: string; label: string }>> = {
+  minimax: [
+    { id: "male-qn-qingse", label: "青涩男声" },
+    { id: "female-shaonv", label: "甜美少女" },
+    { id: "female-yujie", label: "成熟御姐" },
+    { id: "presenter_male", label: "磁性男主播" },
+    { id: "presenter_female", label: "温婉女主播" },
+  ],
+  gemini: [
+    { id: "Kore", label: "Kore" },
+    { id: "Puck", label: "Puck" },
+    { id: "Charon", label: "Charon" },
+    { id: "Aoede", label: "Aoede" },
+    { id: "Fenrir", label: "Fenrir" },
+    { id: "Leda", label: "Leda" },
+    { id: "Orus", label: "Orus" },
+    { id: "Zephyr", label: "Zephyr" },
+  ],
+  openai: [
+    { id: "nova", label: "nova" },
+    { id: "coral", label: "coral" },
+    { id: "alloy", label: "alloy" },
+    { id: "onyx", label: "onyx" },
+    { id: "sage", label: "sage" },
+    { id: "marin", label: "marin" },
+    { id: "cedar", label: "cedar" },
+  ],
+  edge: [
+    { id: "zh-CN-XiaoxiaoNeural", label: "晓晓 (中文女)" },
+    { id: "zh-CN-YunxiNeural", label: "云希 (中文男)" },
+    { id: "en-US-JennyNeural", label: "Jenny (英文女)" },
+  ],
+};
+
+function providerUnavailableText(state: ProviderState, reason?: string): string {
+  if (reason === "NOT_ALLOWED_FOR_USER") return "无权限";
+  return STATE_LABEL[state];
+}
+
+export interface ChannelOption {
+  value: string;
+  label: string;
+  state: ProviderState;
+  disabled: boolean;
+}
+
+export function buildTtsChannelOptions(providers: ProvidersView | undefined): {
+  options: ChannelOption[];
+  stateByValue: Map<string, ProviderState>;
+} {
+  if (!providers) {
+    const options: ChannelOption[] = [
+      { value: "minimax", label: "MiniMax Speech", state: "ready", disabled: false },
+      { value: "gemini", label: "Gemini TTS", state: "ready", disabled: false },
+      { value: "openai", label: "OpenAI TTS", state: "ready", disabled: false },
+      { value: "edge", label: "Edge TTS", state: "ready", disabled: false },
+    ];
+    return { options, stateByValue: new Map(options.map((o) => [o.value, o.state])) };
+  }
+
+  const voiceKind = providers.kinds.find((k) => k.kind === "voice");
+  const voiceProviders = voiceKind?.providers ?? [];
+  const minimaxProvider =
+    voiceProviders.find((p) => p.id.includes("minimax")) ?? voiceProviders[0];
+  const minimaxReady = minimaxProvider
+    ? minimaxProvider.state === "ready"
+    : voiceKind?.state === "ready";
+  const minimaxState: ProviderState = minimaxReady
+    ? "ready"
+    : (minimaxProvider?.state ?? (voiceKind?.state === "offline" ? "offline" : "unconfigured"));
+  const minimaxPricing = minimaxProvider?.models.find((m) => m.pricing)?.pricing;
+  const minimaxPriceText = minimaxPricing ? ` · ${formatModelPricing(minimaxPricing, "image").replace("/张", "/次")}` : "";
+
+  const c = providers.creative;
+  const geminiReady = Boolean(c && ((c.sharedAudio && c.audioReady) || c.engine));
+  const openaiReady = Boolean(c?.sharedAudio && c.openaiReady);
+  const edgeReady = Boolean(c?.edge);
+
+  const mk = (
+    value: string,
+    name: string,
+    ready: boolean,
+    fallbackState: ProviderState,
+    reason?: string,
+    priceSuffix = "",
+  ): ChannelOption => {
+    const state: ProviderState = ready ? "ready" : fallbackState;
+    const suffix = ready ? priceSuffix : ` (${reason === "NOT_ALLOWED_FOR_USER" ? "无权限" : fallbackState === "offline" ? "离线" : "未开通"})`;
+    return {
+      value,
+      label: `${ready ? "●" : "○"} ${name}${suffix}`,
+      state,
+      disabled: !ready,
+    };
+  };
+
+  const options: ChannelOption[] = [
+    mk("minimax", "MiniMax Speech", minimaxReady, minimaxState, minimaxProvider?.reason, minimaxPriceText),
+    mk("gemini", "Gemini TTS", geminiReady, "disabled"),
+    mk("openai", "OpenAI TTS", openaiReady, "disabled"),
+    mk("edge", "Edge TTS", edgeReady, "disabled"),
+  ];
+  return { options, stateByValue: new Map(options.map((o) => [o.value, o.state])) };
+}
+
+export function buildMusicChannelOptions(providers: ProvidersView | undefined): {
+  options: ChannelOption[];
+  stateByValue: Map<string, ProviderState>;
+} {
+  if (!providers) {
+    const options: ChannelOption[] = [
+      { value: "flow-music", label: "Flow Music", state: "ready", disabled: false },
+      { value: "lyria", label: "Lyria", state: "ready", disabled: false },
+    ];
+    return { options, stateByValue: new Map(options.map((o) => [o.value, o.state])) };
+  }
+  const c = providers.creative;
+  const flowReady = Boolean(c?.subscriptionMusic && c?.sharedAudio);
+  const lyriaReady = Boolean(c && ((c.sharedAudio && (c.apiMusicReady ?? c.audioReady)) || c.engine));
+  const options: ChannelOption[] = [
+    {
+      value: "flow-music",
+      label: flowReady ? "● Flow Music" : "○ Flow Music (未开通)",
+      state: flowReady ? "ready" : "disabled",
+      disabled: !flowReady,
+    },
+    {
+      value: "lyria",
+      label: lyriaReady ? "● Lyria" : "○ Lyria (未开通)",
+      state: lyriaReady ? "ready" : "disabled",
+      disabled: !lyriaReady,
+    },
+  ];
+  return { options, stateByValue: new Map(options.map((o) => [o.value, o.state])) };
+}
+
+/** Check whether a workflow node kind has at least one enabled backend capability. */
+export function getNodeKindAvailability(
+  kind: WorkflowNodeKind,
+  providers?: ProvidersView,
+): { available: boolean; reason?: string } {
+  if (!providers) return { available: true };
+  if (kind === "proc_upscale") {
+    return providers.creative && !providers.creative.upscale
+      ? { available: false, reason: "未开通" }
+      : { available: true };
+  }
+  if (kind === "gen_sfx") {
+    return providers.creative && !providers.creative.sfx
+      ? { available: false, reason: "未开通" }
+      : { available: true };
+  }
+  if (kind === "gen_music") {
+    if (!providers.creative) return { available: true };
+    const { options } = buildMusicChannelOptions(providers);
+    return options.some((o) => !o.disabled)
+      ? { available: true }
+      : { available: false, reason: "未开通" };
+  }
+  if (kind === "gen_tts") {
+    const { options } = buildTtsChannelOptions(providers);
+    return options.some((o) => !o.disabled)
+      ? { available: true }
+      : { available: false, reason: "未开通" };
+  }
+  if (kind === "gen_image" || kind === "gen_video") {
+    const mediaKind = kind === "gen_image" ? "image" : "video";
+    const kv = providers.kinds.find((k) => k.kind === mediaKind);
+    if (!kv) return { available: true };
+    const hasReady = kv.providers.some((p) => p.state === "ready") || (kv.providers.length === 0 && kv.state === "ready");
+    return hasReady
+      ? { available: true }
+      : { available: false, reason: kv.state === "offline" ? "离线" : "未开通" };
+  }
+  return { available: true };
+}
 
 const ASPECT_OPTIONS = ["16:9", "9:16", "1:1"] as const;
 const DURATION_OPTIONS = [5, 8, 10] as const;
@@ -327,20 +507,35 @@ function buildModelOptions(
   providers: ProvidersView | undefined,
   mediaKind: "image" | "video",
 ): {
-  options: Array<{ value: string; provider: string; model: string; label: string; state: ProviderState }>;
+  options: Array<{
+    value: string;
+    provider: string;
+    model: string;
+    label: string;
+    state: ProviderState;
+    disabled: boolean;
+  }>;
   stateByKey: Map<string, ProviderState>;
   defaultState: ProviderState;
 } {
   const kindView = providers?.kinds.find((k) => k.kind === mediaKind);
   const list: ProviderInfo[] = kindView?.providers ?? [];
-  const options: Array<{ value: string; provider: string; model: string; label: string; state: ProviderState }> = [];
+  const options: Array<{
+    value: string;
+    provider: string;
+    model: string;
+    label: string;
+    state: ProviderState;
+    disabled: boolean;
+  }> = [];
   const stateByKey = new Map<string, ProviderState>();
   let anyReady = false;
 
   for (const p of list) {
-    if (p.state === "ready") anyReady = true;
-    const dot = p.state === "ready" ? "●" : "○";
-    const suffix = p.state === "ready" ? "" : ` (${STATE_LABEL[p.state]})`;
+    const ready = p.state === "ready";
+    if (ready) anyReady = true;
+    const dot = ready ? "●" : "○";
+    const suffix = ready ? "" : ` (${providerUnavailableText(p.state, p.reason)})`;
     if (p.models.length === 0) {
       const value = `${p.id}::`;
       stateByKey.set(value, p.state);
@@ -350,18 +545,21 @@ function buildModelOptions(
         model: "",
         label: `${dot} ${p.label}${suffix}`,
         state: p.state,
+        disabled: !ready,
       });
       continue;
     }
     for (const m of p.models) {
       const value = `${p.id}::${m.id}`;
       stateByKey.set(value, p.state);
+      const priceText = m.pricing ? ` · ${formatModelPricing(m.pricing, mediaKind)}` : "";
       options.push({
         value,
         provider: p.id,
         model: m.id,
-        label: `${dot} ${p.label} · ${m.label}${suffix}`,
+        label: `${dot} ${p.label} · ${m.label}${priceText}${suffix}`,
         state: p.state,
+        disabled: !ready,
       });
     }
   }
@@ -382,6 +580,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
     allNodes,
     allEdges,
     takes,
+    assets,
     providers,
     dragOffset,
     selected,
@@ -428,6 +627,59 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
     setTextDraft(serverText);
   }, [serverText]);
 
+  // Local voiceId & BPM drafts so typing doesn't fire PATCH per keystroke or snap back on clear
+  const serverVoice = asString(node.config.voiceId) || asString(node.config.voice);
+  const [voiceDraft, setVoiceDraft] = useState(serverVoice);
+  useEffect(() => {
+    setVoiceDraft(serverVoice);
+  }, [serverVoice]);
+
+  const serverBpm = asNumber(node.config.bpm, 110);
+  const [bpmDraft, setBpmDraft] = useState(String(serverBpm));
+  useEffect(() => {
+    setBpmDraft(String(serverBpm));
+  }, [serverBpm]);
+
+  // Inline local validation error (missing required prompt with no upstream text edge)
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const promptInputRef = useRef<HTMLTextAreaElement>(null);
+
+  const hasUpstreamTextEdge = useMemo(
+    () => allEdges.some((e) => e.targetNodeId === node.id && e.targetPort === "text"),
+    [allEdges, node.id],
+  );
+  const hasUpstreamMediaEdge = useMemo(
+    () =>
+      allEdges.some(
+        (e) => e.targetNodeId === node.id && (e.targetPort === "image" || e.targetPort === "video"),
+      ),
+    [allEdges, node.id],
+  );
+
+  useEffect(() => {
+    if (validationError && (textDraft.trim() || hasUpstreamTextEdge)) {
+      setValidationError(null);
+    }
+  }, [validationError, textDraft, hasUpstreamTextEdge]);
+
+  // Elapsed wait timer while node is queued or running
+  const isBusy = node.status === "running" || node.status === "queued";
+  const [elapsedSec, setElapsedSec] = useState(0);
+  useEffect(() => {
+    if (!isBusy) {
+      setElapsedSec(0);
+      return;
+    }
+    const parsed = Date.parse(node.updatedAt);
+    const now = Date.now();
+    const startMs =
+      Number.isFinite(parsed) && parsed <= now && now - parsed < 30 * 60_000 ? parsed : now;
+    const update = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [isBusy, node.updatedAt]);
+
   const commitTitle = () => {
     setEditingTitle(false);
     const trimmed = titleDraft.trim();
@@ -439,13 +691,109 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
   };
 
   const patchConfig = (partial: Record<string, unknown>) => {
-    onUpdateNode(node.id, { config: { ...node.config, ...partial } });
+    return onUpdateNode(node.id, { config: { ...node.config, ...partial } });
   };
 
   const commitText = () => {
     if (textDraft !== serverText) {
-      patchConfig({ [textFieldKey]: textDraft });
+      void patchConfig({ [textFieldKey]: textDraft });
     }
+  };
+
+  const commitVoice = () => {
+    const clean = voiceDraft.trim();
+    if (clean !== serverVoice) {
+      void patchConfig({ voiceId: clean, voice: clean });
+    }
+  };
+
+  const commitBpm = () => {
+    const trimmed = bpmDraft.trim();
+    if (!trimmed) {
+      setBpmDraft(String(serverBpm));
+      return;
+    }
+    const parsed = Number(trimmed);
+    const clamped = Number.isFinite(parsed) ? Math.max(40, Math.min(220, Math.round(parsed))) : 110;
+    setBpmDraft(String(clamped));
+    if (clamped !== serverBpm) {
+      void patchConfig({ bpm: clamped });
+    }
+  };
+
+  const handleRunAction = (mode: "single" | "downstream") => {
+    // Local pre-run check: prevent empty-prompt 202 round trips when no upstream text wire exists
+    const trimmedText = textDraft.trim();
+    if (!trimmedText && !hasUpstreamTextEdge) {
+      if (node.kind === "gen_image") {
+        setValidationError("请先填写生图提示词或连接上游文本节点");
+        promptInputRef.current?.focus();
+        return;
+      }
+      if (node.kind === "gen_tts") {
+        setValidationError("请先填写配音台词或连接上游文本节点");
+        promptInputRef.current?.focus();
+        return;
+      }
+      if (node.kind === "gen_music" && !asString(node.config.trackId)) {
+        setValidationError("请先填写配乐风格描述或连接上游文本节点");
+        promptInputRef.current?.focus();
+        return;
+      }
+      if (node.kind === "gen_sfx") {
+        setValidationError("请先填写音效描述或连接上游文本节点");
+        promptInputRef.current?.focus();
+        return;
+      }
+      if (node.kind === "gen_video" && !hasUpstreamMediaEdge) {
+        setValidationError("请先填写视频提示词或连接上游画面/文本节点");
+        promptInputRef.current?.focus();
+        return;
+      }
+    }
+
+    // Flush any uncommitted inline draft synchronously before triggering node execution
+    const pendingConfig: Record<string, unknown> = {};
+    let hasConfigChanges = false;
+    if (textDraft !== serverText) {
+      pendingConfig[textFieldKey] = textDraft;
+      hasConfigChanges = true;
+    }
+    if (node.kind === "gen_tts") {
+      const cleanVoice = voiceDraft.trim();
+      if (cleanVoice !== serverVoice) {
+        pendingConfig.voiceId = cleanVoice;
+        pendingConfig.voice = cleanVoice;
+        hasConfigChanges = true;
+      }
+    }
+    if (node.kind === "gen_music") {
+      const trimmedBpm = bpmDraft.trim();
+      const parsed = trimmedBpm ? Number(trimmedBpm) : serverBpm;
+      const clamped = Number.isFinite(parsed) ? Math.max(40, Math.min(220, Math.round(parsed))) : serverBpm;
+      if (clamped !== serverBpm) {
+        pendingConfig.bpm = clamped;
+        hasConfigChanges = true;
+        setBpmDraft(String(clamped));
+      }
+    }
+    const trimmedTitle = titleDraft.trim();
+    const hasTitleChange = Boolean(trimmedTitle && trimmedTitle !== node.label);
+
+    if (hasConfigChanges || hasTitleChange) {
+      setEditingTitle(false);
+      const res = onUpdateNode(node.id, {
+        ...(hasTitleChange ? { label: trimmedTitle } : {}),
+        ...(hasConfigChanges ? { config: { ...node.config, ...pendingConfig } } : {}),
+      });
+      if (res && typeof (res as Promise<unknown>).then === "function") {
+        void (res as Promise<unknown>).then((ok) => {
+          if (ok !== false) onRunNode(node.id, mode);
+        });
+        return;
+      }
+    }
+    onRunNode(node.id, mode);
   };
 
   const nodeTakes = useMemo(() => resolveNodeTakes(node, takes), [node, takes]);
@@ -476,18 +824,51 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
     return null;
   }, [node.kind, providers]);
 
+  const ttsCatalog = useMemo(
+    () => (node.kind === "gen_tts" ? buildTtsChannelOptions(providers) : null),
+    [node.kind, providers],
+  );
+  const musicCatalog = useMemo(
+    () => (node.kind === "gen_music" ? buildMusicChannelOptions(providers) : null),
+    [node.kind, providers],
+  );
+
   const selectedModelVal =
     asString(node.config.provider) || asString(node.config.model)
       ? `${asString(node.config.provider)}::${asString(node.config.model)}`
       : "auto";
+  const selectedModelInCatalog =
+    selectedModelVal === "auto" ||
+    Boolean(modelCatalog?.options.some((opt) => opt.value === selectedModelVal));
   const selectedModelState: ProviderState =
     selectedModelVal === "auto"
       ? (modelCatalog?.defaultState ?? "unconfigured")
       : (modelCatalog?.stateByKey.get(selectedModelVal) ?? "offline");
 
+  const ttsChannel = asString(node.config.channel, "minimax");
+  const ttsChannelState: ProviderState = ttsCatalog?.stateByValue.get(ttsChannel) ?? "ready";
+  const musicChannel = asString(node.config.channel, "flow-music");
+  const musicChannelState: ProviderState = musicCatalog?.stateByValue.get(musicChannel) ?? "ready";
+
+  const voicePresetOptions = useMemo(() => {
+    const base = [...(TTS_VOICE_PRESETS[ttsChannel] ?? TTS_VOICE_PRESETS.minimax!)];
+    if (ttsChannel === "minimax" && assets?.length) {
+      const seen = new Set(base.map((v) => v.id));
+      const projectVoices = assets
+        .filter((a) => a.kind === "voice" && a.voiceId && !seen.has(a.voiceId))
+        .map((a) => ({ id: a.voiceId!, label: `${a.name} (项目)` }));
+      return [...projectVoices, ...base];
+    }
+    return base;
+  }, [ttsChannel, assets]);
+
+  const succeededTakesCount = useMemo(
+    () => nodeTakes.filter((t) => t.status === "succeeded").length,
+    [nodeTakes],
+  );
+
   const x = node.position.x + (dragOffset?.x ?? 0);
   const y = node.position.y + (dragOffset?.y ?? 0);
-  const isBusy = node.status === "running" || node.status === "queued";
   const hasError = node.status === "failed" || Boolean(node.lastError);
 
   const stopProp = (e: ReactPointerEvent) => e.stopPropagation();
@@ -564,7 +945,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
           title={node.progressLabel || pill.label}
         >
           {node.status === "running" && <Loader2 size={10} className="animate-spin" />}
-          {pill.label}
+          {isBusy && elapsedSec > 0 ? `${pill.label} · ${elapsedSec}s` : pill.label}
         </span>
       </div>
 
@@ -593,12 +974,31 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
               return (
                 <div
                   key={port.id}
-                  className="relative flex items-center pl-3 justify-start"
+                  className="relative flex items-center pl-3.5 justify-start"
                   style={{ height: PORT_ROW_HEIGHT }}
+                  onPointerEnter={() => {
+                    if (connectingFrom) {
+                      onHoverTargetPort({ nodeId: node.id, portId: port.id });
+                    }
+                  }}
+                  onPointerLeave={() => {
+                    if (
+                      hoveredTargetPort?.nodeId === node.id &&
+                      hoveredTargetPort?.portId === port.id
+                    ) {
+                      onHoverTargetPort(null);
+                    }
+                  }}
+                  onPointerUp={(e) => {
+                    if (connectingFrom) {
+                      e.stopPropagation();
+                      onCompleteConnect(node.id, port.id);
+                    }
+                  }}
                 >
                   <button
                     type="button"
-                    className="wf-port-dot absolute top-1/2 -left-1.5 size-3 rounded-full border-2 border-surface bg-[var(--wf-port-color,var(--accent))] -translate-y-1/2 cursor-crosshair transition-[transform,opacity,box-shadow] duration-150 z-[4] hover:scale-[1.32] data-[hovered=true]:scale-[1.32] data-[port-state=compatible]:shadow-[0_0_0_4px_color-mix(in_oklch,var(--wf-port-color,var(--accent))_30%,transparent)] data-[port-state=incompatible]:opacity-25 data-[port-state=incompatible]:grayscale data-[port-state=incompatible]:cursor-not-allowed"
+                    className="wf-port-dot group/port absolute top-1/2 -left-2.5 size-5 inline-flex items-center justify-center rounded-full border-0 bg-transparent p-0 -translate-y-1/2 cursor-crosshair z-[4] data-[port-state=incompatible]:cursor-not-allowed"
                     data-port-dir="in"
                     data-port-id={port.id}
                     data-port-type={port.type}
@@ -627,7 +1027,9 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                         onCompleteConnect(node.id, port.id);
                       }
                     }}
-                  />
+                  >
+                    <span className="wf-port-visual block size-3 rounded-full border-2 border-surface bg-[var(--wf-port-color,var(--accent))] transition-[transform,opacity,box-shadow] duration-150 group-hover/port:scale-[1.32] group-data-[hovered=true]/port:scale-[1.32] group-data-[port-state=compatible]/port:shadow-[0_0_0_4px_color-mix(in_oklch,var(--wf-port-color,var(--accent))_30%,transparent)] group-data-[port-state=incompatible]/port:opacity-25 group-data-[port-state=incompatible]/port:grayscale" />
+                  </button>
                   <span className="text-caption text-muted truncate" title={`${port.label} (${PORT_LABELS[port.type]})`}>
                     {port.label}
                   </span>
@@ -643,7 +1045,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
               return (
                 <div
                   key={port.id}
-                  className="relative flex items-center pr-3 justify-end"
+                  className="relative flex items-center pr-3.5 justify-end"
                   style={{ height: PORT_ROW_HEIGHT }}
                 >
                   <span className="text-caption text-muted truncate" title={`${port.label} (${PORT_LABELS[port.type]})`}>
@@ -651,7 +1053,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                   </span>
                   <button
                     type="button"
-                    className="wf-port-dot absolute top-1/2 -right-1.5 size-3 rounded-full border-2 border-surface bg-[var(--wf-port-color,var(--accent))] -translate-y-1/2 cursor-crosshair transition-[transform,opacity,box-shadow] duration-150 z-[4] hover:scale-[1.32]"
+                    className="wf-port-dot group/port absolute top-1/2 -right-2.5 size-5 inline-flex items-center justify-center rounded-full border-0 bg-transparent p-0 -translate-y-1/2 cursor-crosshair z-[4]"
                     data-port-dir="out"
                     data-port-id={port.id}
                     data-port-type={port.type}
@@ -663,7 +1065,9 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                       e.stopPropagation();
                       onStartConnect(node.id, port.id, port.type, e);
                     }}
-                  />
+                  >
+                    <span className="wf-port-visual block size-3 rounded-full border-2 border-surface bg-[var(--wf-port-color,var(--accent))] transition-[transform,opacity,box-shadow] duration-150 group-hover/port:scale-[1.32]" />
+                  </button>
                 </div>
               );
             })}
@@ -773,13 +1177,21 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                   <span>{node.kind === "gen_image" ? "等待生成画面" : "等待生成视频"}</span>
                 </div>
               )}
-              {node.status === "running" && (
-                <div className="absolute left-0 right-0 bottom-0 h-1 bg-bg/70">
-                  <div
-                    className="h-full bg-accent transition-[width] duration-250 ease-out"
-                    style={{ width: `${Math.max(8, Math.min(100, node.progress))}%` }}
-                  />
-                </div>
+              {isBusy && (
+                <>
+                  <div className="absolute left-1.5 bottom-2 px-1.5 py-0.5 rounded bg-surface/88 border border-border text-micro font-mono text-fg backdrop-blur-sm">
+                    {node.progressLabel || (node.status === "queued" ? "排队中" : "生成中")}
+                    {elapsedSec > 0 ? ` · 已等待 ${elapsedSec}s` : ""}
+                  </div>
+                  {node.status === "running" && (
+                    <div className="absolute left-0 right-0 bottom-0 h-1 bg-bg/70">
+                      <div
+                        className="h-full bg-accent transition-[width] duration-250 ease-out"
+                        style={{ width: `${Math.max(8, Math.min(100, node.progress))}%` }}
+                      />
+                    </div>
+                  )}
+                </>
               )}
             </div>
 
@@ -808,8 +1220,13 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                 <option value="auto">
                   自动选择推荐模型 ({STATE_LABEL[modelCatalog?.defaultState ?? "unconfigured"]})
                 </option>
+                {!selectedModelInCatalog && (
+                  <option value={selectedModelVal} disabled>
+                    ○ {[asString(node.config.provider), asString(node.config.model)].filter(Boolean).join(" · ")} (已离线/不可用)
+                  </option>
+                )}
                 {modelCatalog?.options.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
+                  <option key={opt.value} value={opt.value} disabled={opt.disabled}>
                     {opt.label}
                   </option>
                 ))}
@@ -855,18 +1272,25 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
 
             {/* Compact prompt box */}
             <textarea
+              ref={promptInputRef}
               rows={2}
-              className={WF_TEXTAREA}
+              className={`${WF_TEXTAREA} ${validationError ? "ring-1 ring-danger border-[var(--danger)]" : ""}`}
               placeholder={
                 node.kind === "gen_image"
                   ? "画面提示词（也可由上游文本节点输入）"
                   : "运镜 / 动作提示词（可配合首尾帧连线）"
               }
               aria-label="节点提示词"
+              aria-invalid={Boolean(validationError)}
               value={textDraft}
               onChange={(e) => setTextDraft(e.target.value)}
               onBlur={commitText}
             />
+            {validationError && (
+              <p role="alert" className="text-micro text-danger leading-snug">
+                {validationError}
+              </p>
+            )}
 
             {/* Version takes switcher + Compare button */}
             {nodeTakes.length > 0 && (
@@ -874,24 +1298,36 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                 <div className="flex flex-wrap items-center gap-1">
                   {nodeTakes.slice(-4).map((t) => {
                     const isCurrent = t.id === (node.activeTakeId ?? previewTake?.id);
+                    const selectable = t.status === "succeeded";
+                    const titleText =
+                      t.status === "succeeded"
+                        ? `切换到版本 v${t.version}`
+                        : t.status === "failed"
+                          ? `v${t.version} 生成失败，无法切换`
+                          : `v${t.version} 正在生成中，完成后可切换`;
                     return (
                       <button
                         key={t.id}
                         type="button"
-                        onClick={() => onSelectTake?.(node.id, t.id)}
-                        className={`rounded px-1.5 py-0.5 text-caption font-mono font-medium transition-colors ${
+                        disabled={!selectable}
+                        title={titleText}
+                        onClick={() => {
+                          if (selectable) onSelectTake?.(node.id, t.id);
+                        }}
+                        className={`rounded px-1.5 py-0.5 text-caption font-mono font-medium transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
                           isCurrent
                             ? "bg-accent text-accent-fg"
-                            : "bg-hover text-muted hover:text-fg"
+                            : "bg-hover text-muted hover:enabled:text-fg"
                         }`}
                         aria-pressed={isCurrent}
                       >
                         v{t.version}
+                        {t.status === "running" || t.status === "queued" ? "…" : t.status === "failed" ? "!" : ""}
                       </button>
                     );
                   })}
                 </div>
-                {nodeTakes.length > 1 && onOpenCompare && (
+                {succeededTakesCount > 1 && onOpenCompare && (
                   <button
                     type="button"
                     onClick={() => onOpenCompare(node.id)}
@@ -922,49 +1358,97 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
             />
 
             {node.kind === "gen_tts" && (
-              <div className="flex items-center gap-1.5">
-                <select
-                  aria-label="配音通道"
-                  className={`${WF_SELECT} flex-1`}
-                  value={asString(node.config.channel, "minimax")}
-                  onChange={(e) => patchConfig({ channel: e.target.value })}
-                >
-                  <option value="minimax">MiniMax Speech</option>
-                  <option value="gemini">Gemini TTS</option>
-                  <option value="openai">OpenAI TTS</option>
-                  <option value="edge">Edge TTS</option>
-                </select>
-                <input
-                  type="text"
-                  aria-label="音色"
-                  className={`${WF_INPUT} w-[92px]`}
-                  placeholder="音色 ID"
-                  value={asString(node.config.voiceId) || asString(node.config.voice)}
-                  onChange={(e) => patchConfig({ voiceId: e.target.value, voice: e.target.value })}
-                />
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`size-2 rounded-full flex-none ${WF_PROVIDER_DOT[ttsChannelState] ?? "bg-faint"}`}
+                    data-state={ttsChannelState}
+                    title={`通道状态：${STATE_LABEL[ttsChannelState]}`}
+                  />
+                  <select
+                    aria-label="配音通道"
+                    className={`${WF_SELECT} min-w-[120px] flex-1`}
+                    value={ttsChannel}
+                    onChange={(e) => patchConfig({ channel: e.target.value })}
+                  >
+                    {(ttsCatalog?.options ?? []).map((opt) => (
+                      <option key={opt.value} value={opt.value} disabled={opt.disabled}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    aria-label="常用音色"
+                    className={`${WF_SELECT} w-[112px] shrink-0`}
+                    value={voicePresetOptions.some((v) => v.id === voiceDraft) ? voiceDraft : ""}
+                    onChange={(e) => {
+                      const nextVoice = e.target.value;
+                      setVoiceDraft(nextVoice);
+                      void patchConfig({ voiceId: nextVoice, voice: nextVoice });
+                    }}
+                  >
+                    <option value="">默认音色</option>
+                    {voicePresetOptions.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    aria-label="音色"
+                    className={`${WF_INPUT} min-w-0 flex-1`}
+                    placeholder="自定义音色 ID"
+                    value={voiceDraft}
+                    onChange={(e) => setVoiceDraft(e.target.value)}
+                    onBlur={commitVoice}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.currentTarget.blur();
+                      }
+                    }}
+                  />
+                </div>
               </div>
             )}
 
             {node.kind === "gen_music" && (
               <div className="flex items-center gap-1.5">
+                <span
+                  className={`size-2 rounded-full flex-none ${WF_PROVIDER_DOT[musicChannelState] ?? "bg-faint"}`}
+                  data-state={musicChannelState}
+                  title={`通道状态：${STATE_LABEL[musicChannelState]}`}
+                />
                 <select
                   aria-label="音乐通道"
-                  className={`${WF_SELECT} flex-1`}
-                  value={asString(node.config.channel, "flow-music")}
+                  className={`${WF_SELECT} min-w-[116px] flex-1`}
+                  value={musicChannel}
                   onChange={(e) => patchConfig({ channel: e.target.value })}
                 >
-                  <option value="flow-music">Flow Music</option>
-                  <option value="lyria">Lyria</option>
+                  {(musicCatalog?.options ?? []).map((opt) => (
+                    <option key={opt.value} value={opt.value} disabled={opt.disabled}>
+                      {opt.label}
+                    </option>
+                  ))}
                 </select>
-                <label className="flex items-center gap-1 text-caption text-muted">
+                <label className="flex shrink-0 items-center gap-1 text-caption text-muted">
                   <span>BPM</span>
                   <input
                     type="number"
-                    min={50}
-                    max={200}
+                    aria-label="BPM"
+                    min={40}
+                    max={220}
                     className={`${WF_INPUT} w-[54px] text-center font-mono`}
-                    value={asNumber(node.config.bpm, 110)}
-                    onChange={(e) => patchConfig({ bpm: Number(e.target.value) || 110 })}
+                    value={bpmDraft}
+                    onChange={(e) => setBpmDraft(e.target.value)}
+                    onBlur={commitBpm}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.currentTarget.blur();
+                      }
+                    }}
                   />
                 </label>
               </div>
@@ -990,8 +1474,9 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
             )}
 
             <textarea
+              ref={promptInputRef}
               rows={2}
-              className={WF_TEXTAREA}
+              className={`${WF_TEXTAREA} ${validationError ? "ring-1 ring-danger border-[var(--danger)]" : ""}`}
               placeholder={
                 node.kind === "gen_tts"
                   ? "口播台词（也可连入上游文本节点）"
@@ -1000,10 +1485,16 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                     : "环境音 / 转场音效描述…"
               }
               aria-label="音频文案"
+              aria-invalid={Boolean(validationError)}
               value={textDraft}
               onChange={(e) => setTextDraft(e.target.value)}
               onBlur={commitText}
             />
+            {validationError && (
+              <p role="alert" className="text-micro text-danger leading-snug">
+                {validationError}
+              </p>
+            )}
           </div>
         )}
 
@@ -1235,7 +1726,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
           </span>
           <button
             type="button"
-            onClick={() => onRunNode(node.id, "single")}
+            onClick={() => handleRunAction("single")}
             className="inline-flex flex-none items-center gap-1 rounded-md bg-danger px-2 py-1 text-caption font-semibold text-danger-fg hover:opacity-90"
           >
             <RotateCcw size={11} />
@@ -1252,7 +1743,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
         <button
           type="button"
           disabled={isBusy}
-          onClick={() => onRunNode(node.id, "single")}
+          onClick={() => handleRunAction("single")}
           title="仅运行此节点"
           className={`${WF_ACT_BTN} bg-accent-soft text-accent hover:enabled:bg-accent hover:enabled:text-accent-fg`}
         >
@@ -1262,7 +1753,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
         <button
           type="button"
           disabled={isBusy}
-          onClick={() => onRunNode(node.id, "downstream")}
+          onClick={() => handleRunAction("downstream")}
           title="运行此节点及其全部下游"
           className={WF_ACT_BTN}
         >

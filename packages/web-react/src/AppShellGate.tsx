@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { StudioApp } from "./appLazyViews";
 import type { AuthMode } from "./components/AuthGate";
 import { BootSplash } from "./components/BootSplash";
 import { LazyBoundary } from "./components/ChunkErrorBoundary";
@@ -53,9 +54,6 @@ const DesktopEnrollPage = createRetryableLazy(() =>
 );
 const NativeAuthorizePage = createRetryableLazy(() =>
   import("./components/NativeAuthorizePage").then((m) => ({ default: m.NativeAuthorizePage })),
-);
-const StudioApp = createRetryableLazy(() =>
-  import("./components/studio/StudioApp").then((m) => ({ default: m.StudioApp })),
 );
 const LandingTutorialOverlay = createRetryableLazy(() =>
   import("./components/LandingTutorialOverlay").then((m) => ({ default: m.LandingTutorialOverlay })),
@@ -390,7 +388,13 @@ export function AppShellGate() {
   if (studio && auth) {
     return (
       <LazyBoundary fallback={<SplashFallback />}>
-        <StudioApp auth={auth} theme={theme} onCycleTheme={cycle} />
+        <StudioApp
+          auth={auth}
+          theme={theme}
+          onCycleTheme={cycle}
+          onSetTheme={themeState.setTheme}
+          userCredits={user?.credits ?? null}
+        />
       </LazyBoundary>
     );
   }

@@ -1,7 +1,7 @@
 // GPT Image through the A0 server-side runner (billing/image2Run.ts): same journey, daily cap,
 // completed-request replay and flat per-image price as container traffic.
 
-import { Image2RunError } from '../../../billing/image2Run.js'
+import { Image2RunError, MAX_REFERENCE_IMAGES } from '../../../billing/image2Run.js'
 import { IMAGE2_UNIT_COST } from '../../../billing/imageBilling.js'
 import { ledgerDebited } from '../charges.js'
 import type { AdapterFactory } from '../registry.js'
@@ -35,6 +35,7 @@ export const gptImageAdapter: AdapterFactory<BuiltinAdapterDeps> = {
         label: id,
         ops: ['image.generate', 'image.edit'],
         isDefault: id === policy.editDefault,
+        pricing: { mode: 'fixed', credits: Number(IMAGE2_UNIT_COST) },
       }),
     )
   },
@@ -61,7 +62,9 @@ export const gptImageAdapter: AdapterFactory<BuiltinAdapterDeps> = {
         if (!image2?.enabled) {
           throw new MediaProviderError('PROVIDER_UNAVAILABLE', false, 'Image 2 is not enabled')
         }
-        const refs = (req.inputs ?? []).filter((i) => i.role === 'reference' || i.role === 'source')
+        const refs = (req.inputs ?? [])
+          .filter((i) => i.role === 'reference' || i.role === 'source')
+          .slice(0, MAX_REFERENCE_IMAGES)
         if (req.op === 'image.edit' && refs.length === 0) {
           throw new MediaProviderError('INVALID_REQUEST', false, 'image.edit needs a source image')
         }
