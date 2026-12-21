@@ -15,6 +15,7 @@
 //      绑定它的 usage 行不超过 1 条且在观察窗内不再增长;刷新后不自动重启本轮。
 // 另加"可重来":用户原文必须保留、composer 可再次发送(停止不等于把输入吞掉)。
 
+import { gunzipSync } from 'node:zlib';
 import { test, expect } from '../fixtures';
 import { config, mintSessionId } from '../lib/env';
 import { queryScalar } from '../lib/pg';
@@ -73,14 +74,12 @@ function dispatchEvidence(userId: string, sid: string): {
                         JOIN turn_dispatches d ON d.dispatch_id=t.dispatch_id
                        WHERE d.user_id=${userId} AND d.session_id=${sqlText(sid)}
                          AND t.finalized_at IS NOT NULL),
-      'tapeErrorCodes',(SELECT COALESCE(string_agg(DISTINCT
-                           convert_from(COALESCE(r.visible_payload,r.payload),'UTF8')::jsonb->>'_errorCode',','),'')
-                          FROM client_session_turn_tape_records r
-                          JOIN client_session_turn_tapes t
-                            ON t.session_id=r.session_id AND t.user_id=r.user_id AND t.tape_id=r.tape_id
-                          JOIN turn_dispatches d ON d.dispatch_id=t.dispatch_id
-                         WHERE d.user_id=${userId} AND d.session_id=${sqlText(sid)}
-                           AND convert_from(COALESCE(r.visible_payload,r.payload),'UTF8')::jsonb ? '_errorCode'),
+      'tapePayloads',(SELECT COALESCE(json_agg(encode(COALESCE(r.visible_payload,r.payload),'base64')),'[]'::json)
+                        FROM client_session_turn_tape_records r
+                        JOIN client_session_turn_tapes t
+                          ON t.session_id=r.session_id AND t.user_id=r.user_id AND t.tape_id=r.tape_id
+                        JOIN turn_dispatches d ON d.dispatch_id=t.dispatch_id
+                       WHERE d.user_id=${userId} AND d.session_id=${sqlText(sid)}),
       'usageRows',(SELECT count(*) FROM usage_records ur
                      JOIN turn_dispatches d ON d.dispatch_id=ur.dispatch_id
                     WHERE d.user_id=${userId} AND d.session_id=${sqlText(sid)}),
@@ -101,12 +100,39 @@ function dispatchEvidence(userId: string, sid: string): {
     outcomes: string;
     tapes: number;
     tapeStatuses: string;
-    tapeErrorCodes: string;
+    tapePayloads: string[];
     usageRows: number;
     usageTerminalCodes: string;
     turnErrorFriction: number;
   };
-  return parsed;
+  const errorCodes = new Set<string>();
+  for (const b64 of parsed.tapePayloads ?? []) {
+    try {
+      const bytes = Buffer.from(b64, 'base64');
+      const jsonText = (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b
+        ? gunzipSync(bytes)
+        : bytes
+      ).toString('utf8');
+      const obj = JSON.parse(jsonText) as Record<string, unknown>;
+      if (typeof obj._errorCode === 'string' && obj._errorCode.length > 0) {
+        errorCodes.add(obj._errorCode);
+      }
+    } catch {
+      // Ignore non-JSON transport records.
+    }
+  }
+  return {
+    dispatches: parsed.dispatches,
+    openDispatches: parsed.openDispatches,
+    statuses: parsed.statuses,
+    outcomes: parsed.outcomes,
+    tapes: parsed.tapes,
+    tapeStatuses: parsed.tapeStatuses,
+    tapeErrorCodes: [...errorCodes].sort().join(','),
+    usageRows: parsed.usageRows,
+    usageTerminalCodes: parsed.usageTerminalCodes,
+    turnErrorFriction: parsed.turnErrorFriction,
+  };
 }
 
 test('停止:3s 内进终态 + 不再有增量帧 + 不额外计费不复活', async ({ page, api, token, track }) => {
@@ -161,8 +187,18 @@ test('停止:3s 内进终态 + 不再有增量帧 + 不额外计费不复活', a
   const settleMs = Date.now() - clickedAt;
   test.info().annotations.push({ type: 'stop-settle-ms', description: String(settleMs) });
 
-  // ── ③ 终态后不再有增量帧 ────────────────────────────────────────────────
-  // 这里的固定观察窗是**必要的**:要证明的是"某件事不再发生",没有可轮询的正向条件。
+  // ── ③ 终态收敛 + 静默观察窗（不再有增量帧、不额外计费） ─────────────────
+  // 先等服务端 durable dispatch 与 finalized tape 收敛（避免把终态落盘后的一次权威补齐误判为流式续写），
+  // 再进入完整 3s 静默观察窗，证明停止真正切断本轮且不再有增量帧与计费增长。
+  const settled = await pollUntil(
+    async () => {
+      const evidence = dispatchEvidence(userId, sid);
+      return evidence.dispatches > 0 && evidence.openDispatches === 0 ? evidence : null;
+    },
+    { timeoutMs: 60_000, intervalMs: 1_000, label: '停止后 durable dispatch 收敛到终态' },
+  );
+  // 允许前端消费完终态落盘后的那一次历史对齐（至多 1s），再取静默基线。
+  await sleep(500);
   const baseline = await streamSnapshot(page);
   expect(baseline.carets, '停止后不得残留流式光标(视觉上仍在打字 = 用户以为没停)').toBe(0);
   const samples = Math.ceil(QUIET_WINDOW_MS / QUIET_SAMPLE_MS);
@@ -176,14 +212,6 @@ test('停止:3s 内进终态 + 不再有增量帧 + 不额外计费不复活', a
   }
 
   // ── ④ 计费面 + 不复活 ───────────────────────────────────────────────────
-  // durable dispatch 必须收敛到终态(不留 open 行),否则 reconciler 侧会把它当悬挂轮次。
-  const settled = await pollUntil(
-    async () => {
-      const evidence = dispatchEvidence(userId, sid);
-      return evidence.dispatches > 0 && evidence.openDispatches === 0 ? evidence : null;
-    },
-    { timeoutMs: 60_000, intervalMs: 1_000, label: '停止后 durable dispatch 收敛到终态' },
-  );
   expect(settled.dispatches, '一次发送 + 一次停止只应留一条 dispatch(多出来 = 被重试复活)').toBe(1);
   expect(
     settled.statuses.split(',').every((status) => status === 'terminal' || status === 'manual_reconcile'),

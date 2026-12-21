@@ -72,7 +72,11 @@ async function getStored(page: Page, userId: string, sessionId: string): Promise
 }
 
 async function expandCompletedProcess(page: Page): Promise<void> {
-  for (const toggles of [SEL.processToggle(page), SEL.processDetailToggle(page), SEL.processStepRow(page)]) {
+  for (const toggles of [
+    SEL.processToggle(page),
+    SEL.processDetailToggle(page),
+    SEL.processStepRow(page).getByRole('button'),
+  ]) {
     const count = await toggles.count();
     for (let i = 0; i < count; i += 1) {
       const toggle = toggles.nth(i);
