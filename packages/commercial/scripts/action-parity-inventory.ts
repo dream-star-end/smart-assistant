@@ -1058,6 +1058,20 @@ function classifyCommercialRoute(route: RawCommercialRoute): RouteClassification
     }
   }
 
+  // Interactive read-only MiniCheck verification in CitationSpanDrawer (tenant-isolated, no writes;
+  // agents use `oc-cite check` over the research proxy rather than an oc-system operation).
+  if (method === 'POST' && pathValue === '/api/me/research/verify-claim') {
+    return {
+      operationIds: [],
+      authoritativePolicyId: 'policy.research.verify_claim.owner.read',
+      coverageStatus: 'partial',
+      businessCapability: 'readable',
+      criticalDomain: false,
+      owner: 'workspace-core',
+      targetMilestone: 'P1',
+    }
+  }
+
   // ── 11. Auth & security-sensitive L3 manual-only routes ──
   // These are interactive device leases, not operations exposed to agents.
   // The active personal owner must confirm installation and opt into gestures.

@@ -1,22 +1,22 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 589,
+    "totalEntries": 590,
     "bySurface": {
-      "http_commercial": 384,
+      "http_commercial": 385,
       "http_org": 40,
       "system_operation": 55,
       "gateway_bridge": 110
     },
     "byCoverageStatus": {
       "full": 88,
-      "partial": 79,
+      "partial": 80,
       "manual_l3": 75,
       "exempt_internal": 12,
       "unresolved": 335
     },
     "byBusinessCapability": {
-      "readable": 84,
+      "readable": 85,
       "direct_writable": 13,
       "confirm_required": 37,
       "manual_only": 108,
@@ -7112,6 +7112,21 @@
       "authoritativePolicyId": "",
       "coverageStatus": "unresolved",
       "businessCapability": "unverified",
+      "criticalDomain": false,
+      "owner": "workspace-core",
+      "targetMilestone": "P1"
+    },
+    {
+      "actionKey": "http_commercial:POST:/api/me/research/verify-claim",
+      "sourceSurface": "http_commercial",
+      "method": "POST",
+      "canonicalPath": "/api/me/research/verify-claim",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "dispatchResearchLibraryRoute",
+      "authoritativePolicyId": "policy.research.verify_claim.owner.read",
+      "coverageStatus": "partial",
+      "businessCapability": "readable",
       "criticalDomain": false,
       "owner": "workspace-core",
       "targetMilestone": "P1"
