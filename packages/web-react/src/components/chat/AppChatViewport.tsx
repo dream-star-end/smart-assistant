@@ -29,6 +29,7 @@ import type { RepoStatusBanner } from "../github/RepoStatusBanner";
 import { Alert } from "../ui";
 import { createRetryableLazy } from "../ui/retryableLazy";
 import { AppChatComposerSection } from "./AppChatComposerSection";
+import { AppModePreviewRail } from "../composer/AppModePreviewRail";
 import type { CardCallbacks } from "./cards";
 import { MessageListSkeleton } from "./HistorySkeleton";
 import type { PinnedHudStack } from "./PinnedHudStack";
@@ -564,79 +565,92 @@ export function AppChatViewport(props: AppChatViewportProps) {
           }}
         />
       )}
-      <div
-        className={cn(
-          "flex min-h-0 flex-1 flex-col",
-          isCenteredEmpty && "sm:overflow-y-auto sm:overscroll-y-contain",
-        )}
-      >
+      <div className="flex min-h-0 min-w-0 flex-1">
         <div
-          aria-hidden="true"
-          className={
-            isCenteredEmpty
-              ? "hidden sm:block sm:min-h-6 sm:flex-1 [@media(max-height:740px)]:sm:min-h-3 [@media(max-height:740px)]:sm:flex-[0.85]"
-              : "hidden"
-          }
-        />
-        <div
-          ref={props.bindChatScroll}
-          onScroll={props.onChatScroll}
-          onWheel={props.markUserChatScroll}
-          onTouchStart={props.beginDirectUserChatScroll}
-          onTouchMove={props.beginDirectUserChatScroll}
-          onTouchEnd={props.endDirectUserChatScroll}
-          onTouchCancel={props.endDirectUserChatScroll}
-          onPointerDown={props.beginDirectUserChatScroll}
-          onPointerUp={props.endDirectUserChatScroll}
-          onPointerCancel={(event) => {
-            if (event.pointerType !== "touch") props.endDirectUserChatScroll();
-          }}
-          onLostPointerCapture={(event) => {
-            if (event.pointerType !== "touch") props.endDirectUserChatScroll();
-          }}
-          onKeyDown={props.markUserChatScroll}
           className={cn(
-            "chat-scroll-area min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain",
-            isCenteredEmpty && "sm:flex-none sm:overflow-visible",
+            "flex min-h-0 min-w-0 flex-1 flex-col",
+            isCenteredEmpty && "sm:overflow-y-auto sm:overscroll-y-contain",
           )}
-          data-font-size={props.composerPrefs.fontSize}
         >
-          <AppChatTimeline
+          <div
+            aria-hidden="true"
+            className={
+              isCenteredEmpty
+                ? "hidden sm:block sm:min-h-6 sm:flex-1 [@media(max-height:740px)]:sm:min-h-3 [@media(max-height:740px)]:sm:flex-[0.85]"
+                : "hidden"
+            }
+          />
+          <div
+            ref={props.bindChatScroll}
+            onScroll={props.onChatScroll}
+            onWheel={props.markUserChatScroll}
+            onTouchStart={props.beginDirectUserChatScroll}
+            onTouchMove={props.beginDirectUserChatScroll}
+            onTouchEnd={props.endDirectUserChatScroll}
+            onTouchCancel={props.endDirectUserChatScroll}
+            onPointerDown={props.beginDirectUserChatScroll}
+            onPointerUp={props.endDirectUserChatScroll}
+            onPointerCancel={(event) => {
+              if (event.pointerType !== "touch") props.endDirectUserChatScroll();
+            }}
+            onLostPointerCapture={(event) => {
+              if (event.pointerType !== "touch") props.endDirectUserChatScroll();
+            }}
+            onKeyDown={props.markUserChatScroll}
+            className={cn(
+              "chat-scroll-area min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain",
+              isCenteredEmpty && "sm:flex-none sm:overflow-visible",
+            )}
+            data-font-size={props.composerPrefs.fontSize}
+          >
+            <AppChatTimeline
+              {...props}
+              onOpenTopUp={onOpenTopUp}
+              isCenteredEmpty={isCenteredEmpty}
+              onPrefillStarter={onPrefillStarter}
+              assistantUnreadCompletedCount={assistantInflight.unreadCompletedCount}
+            />
+          </div>
+          <AppChatComposerSection
             {...props}
             onOpenTopUp={onOpenTopUp}
-            isCenteredEmpty={isCenteredEmpty}
-            onPrefillStarter={onPrefillStarter}
-            assistantUnreadCompletedCount={assistantInflight.unreadCompletedCount}
+            assistantInflight={assistantInflight}
+            assistantPendingDecisions={assistantPendingDecisions}
+            onOpenBrowserTakeover={handleOpenBrowserTakeover}
+          />
+          {isCenteredEmpty && !props.assistant.enabled && (
+            <div className="hidden shrink-0 sm:block">
+              <LazyBoundary fallback={<div className="h-9 pt-1" />}>
+                <NewSessionStartersLazy
+                  layout="desktop"
+                  agent={props.agent}
+                  onPrefill={onPrefillStarter}
+                  onOpenGoal={onOpenGoal}
+                  className="pt-1"
+                />
+              </LazyBoundary>
+            </div>
+          )}
+          <div
+            aria-hidden="true"
+            className={
+              isCenteredEmpty
+                ? "hidden sm:block sm:min-h-8 sm:flex-[1.05] lg:flex-[1.35] [@media(max-height:740px)]:sm:min-h-4 [@media(max-height:740px)]:sm:flex-[0.95] [@media(max-height:740px)]:lg:flex-[1.1]"
+                : "hidden"
+            }
           />
         </div>
-        <AppChatComposerSection
-          {...props}
-          onOpenTopUp={onOpenTopUp}
-          assistantInflight={assistantInflight}
-          assistantPendingDecisions={assistantPendingDecisions}
-          onOpenBrowserTakeover={handleOpenBrowserTakeover}
-        />
-        {isCenteredEmpty && !props.assistant.enabled && (
-          <div className="hidden shrink-0 sm:block">
-            <LazyBoundary fallback={<div className="h-9 pt-1" />}>
-              <NewSessionStartersLazy
-                layout="desktop"
-                agent={props.agent}
-                onPrefill={onPrefillStarter}
-                onOpenGoal={onOpenGoal}
-                className="pt-1"
-              />
-            </LazyBoundary>
-          </div>
+        {!props.assistant.enabled && !demo && (
+          <AppModePreviewRail
+            paneShown={props.paneShown}
+            onDraft={
+              props.gated
+                ? undefined
+                : (brief) =>
+                    props.setComposerPrefill({ text: brief, nonce: Date.now(), mode: "append" })
+            }
+          />
         )}
-        <div
-          aria-hidden="true"
-          className={
-            isCenteredEmpty
-              ? "hidden sm:block sm:min-h-8 sm:flex-[1.05] lg:flex-[1.35] [@media(max-height:740px)]:sm:min-h-4 [@media(max-height:740px)]:sm:flex-[0.95] [@media(max-height:740px)]:lg:flex-[1.1]"
-              : "hidden"
-          }
-        />
       </div>
       <AssistantArtifactModal
         artifact={props.assistant.enabled && !demo ? activeArtifact : null}
