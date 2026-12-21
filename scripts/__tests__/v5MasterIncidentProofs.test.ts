@@ -10,6 +10,7 @@ import {
   groupProofsByFile,
   MASTER_INCIDENT_PROOFS,
   resolvePersistentGateDbRegistry,
+  selectPrimaryError,
   terminateProcessTree,
 } from '../check-v5-master-incident-proofs.js'
 
@@ -277,4 +278,23 @@ process.exit(1);
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
+})
+
+test('selectPrimaryError prefers root failure over collateral SIGTERM from aborted sibling lane', () => {
+  const collateral = new Error('packages/commercial/src/__tests__/museDurable.test.ts: killed by signal SIGTERM')
+  const rootCause = new Error('[master-incident-proofs] INC-20261026-REFRESH-GRACE: case failed')
+  const picked = selectPrimaryError([
+    { status: 'fulfilled', value: 'ok' },
+    { status: 'rejected', reason: collateral },
+    { status: 'rejected', reason: rootCause },
+  ])
+  assert.equal(picked, rootCause)
+
+  const onlySigterm = selectPrimaryError([
+    { status: 'fulfilled', value: 'ok' },
+    { status: 'rejected', reason: collateral },
+  ])
+  assert.equal(onlySigterm, collateral)
+
+  assert.equal(selectPrimaryError([{ status: 'fulfilled', value: 'ok' }]), null)
 })
