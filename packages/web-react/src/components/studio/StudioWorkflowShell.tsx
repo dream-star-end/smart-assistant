@@ -1049,7 +1049,7 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
                     <X size={16} />
                   </button>
                 </div>
-                <div className="sw-main p-4 overflow-y-auto min-h-0 flex-1">
+                <div className="sw-main p-4 overflow-y-auto min-h-0 flex-1 [&_.st-brief-main]:p-4 [&_.st-brief-side]:border-l-0 [&_.st-brief-side]:border-t [&_.st-brief-side]:border-border [&_.st-final]:flex-col [&_.st-final]:overflow-y-auto [&_.st-final-main]:flex-none [&_.st-final-main]:overflow-visible [&_.st-final-main]:p-3.5 [&_.st-final-side]:w-auto [&_.st-final-side]:flex-none [&_.st-final-side]:border-l-0 [&_.st-final-side]:border-t [&_.st-final-side]:border-border [&_.st-final-side-body]:overflow-visible [&_.st-final-side-body]:p-3.5">
                   {overlay === "settings" ? (
                     <>
                       <ProjectTitleRenameRow

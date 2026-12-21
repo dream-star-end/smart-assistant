@@ -42,7 +42,7 @@ import {
   useCanvasNotes,
 } from './StudioCanvasMedia'
 import { layoutKey } from './StudioCanvasLayout'
-import { type StudioPage, type StudioRoute } from '../../lib/studio/path'
+import type { StudioPage, StudioRoute } from '../../lib/studio/path'
 import { workStage } from '../../lib/studio/stage'
 import type { ProvidersView, StudioProject, StudioProjectView } from '../../lib/studio/types'
 import type { AuthSession } from '../../lib/types'
@@ -103,12 +103,13 @@ export function LegacyStudioWorkspace(props: StudioWorkspaceProps & { onSwitchWo
   const fileInput = useRef<HTMLInputElement>(null)
   const [upload, setUpload] = useState('')
   const uploading = useRef<symbol | null>(null)
-  useLayoutEffect(
-    () => () => {
+  useLayoutEffect(() => {
+    void auth
+    void projectId
+    return () => {
       uploading.current = null
-    },
-    [auth, projectId],
-  )
+    }
+  }, [auth, projectId])
   const [note, setNote] = useState<{ key: string; text: string } | null>(null)
   const [detail, setDetail] = useState('')
   const { notes, save } = useCanvasNotes(layoutKey(auth.snapshot().token, projectId))
@@ -222,7 +223,7 @@ export function LegacyStudioWorkspace(props: StudioWorkspaceProps & { onSwitchWo
     try {
       for (const file of files) {
         if (!current()) return
-        setUpload('正在上传 · ' + file.name)
+        setUpload(`正在上传 · ${file.name}`)
         try {
           const a = await studioApi.uploadAsset(auth, projectId, file, [
             ...UPLOAD_IMAGE_TYPES,
@@ -230,7 +231,7 @@ export function LegacyStudioWorkspace(props: StudioWorkspaceProps & { onSwitchWo
           ])
           ids.push(assetKey(a.id))
         } catch (e) {
-          errors.push(file.name + '：' + studioErrorText(e))
+          errors.push(`${file.name}：${studioErrorText(e)}`)
         }
       }
       if (!current()) return
@@ -393,7 +394,7 @@ export function LegacyStudioWorkspace(props: StudioWorkspaceProps & { onSwitchWo
             type="button"
             className="sw-project"
             aria-label="项目设置"
-            title={project.title + ' · 项目设置'}
+            title={`${project.title} · 项目设置`}
             onClick={() => setPage('brief')}
           >
             <b>{project.title || '未命名影片'}</b>
@@ -513,7 +514,7 @@ export function LegacyStudioWorkspace(props: StudioWorkspaceProps & { onSwitchWo
                   upload: () => fileInput.current?.click(),
                   note: () => {
                     setPage('board')
-                    setNote({ key: 'note:' + crypto.randomUUID(), text: '' })
+                    setNote({ key: `note:${crypto.randomUUID()}`, text: '' })
                   },
                 }}
               />
@@ -556,6 +557,7 @@ export function LegacyStudioWorkspace(props: StudioWorkspaceProps & { onSwitchWo
             {(!board || note || inspected) && (
               <section
                 className="sw-inspector"
+                // biome-ignore lint/a11y/useSemanticElements: inspector hosts nested dialogs and checks closest('dialog')
                 role="dialog"
                 aria-label={note ? '文字便签' : (inspected?.label ?? labels[page])}
                 onKeyDown={(e) => {

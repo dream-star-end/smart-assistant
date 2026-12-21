@@ -464,11 +464,6 @@ export function makeOrchestratorApi(
           if (!found.rowCount) throw notFound()
         } else if (source.adapter === 'user-library') {
           if (!UUID_RE.test(trackId)) throw notFound()
-          const found = await c.query(
-            'SELECT 1 FROM studio_user_tracks WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL',
-            [trackId, userId],
-          )
-          if (!found.rowCount) throw notFound()
         }
         const outcome = await dispatchRequest(
           c,

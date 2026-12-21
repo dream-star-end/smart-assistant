@@ -1274,7 +1274,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
             <textarea
               ref={promptInputRef}
               rows={2}
-              className={`${WF_TEXTAREA} ${validationError ? "border-danger ring-1 ring-danger" : ""}`}
+              className={`${WF_TEXTAREA} ${validationError ? "ring-1 ring-danger border-[var(--danger)]" : ""}`}
               placeholder={
                 node.kind === "gen_image"
                   ? "画面提示词（也可由上游文本节点输入）"
@@ -1476,7 +1476,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
             <textarea
               ref={promptInputRef}
               rows={2}
-              className={`${WF_TEXTAREA} ${validationError ? "border-danger ring-1 ring-danger" : ""}`}
+              className={`${WF_TEXTAREA} ${validationError ? "ring-1 ring-danger border-[var(--danger)]" : ""}`}
               placeholder={
                 node.kind === "gen_tts"
                   ? "口播台词（也可连入上游文本节点）"

@@ -100,7 +100,7 @@ export function SidebarSolarIcon({
       className={cn(
         "oc-sb-solar-icon shrink-0",
         `oc-sb-solar-${name}`,
-        name === "studio" && "text-[#d6336c] dark:text-[#f783ac]",
+        name === "studio" && "text-accent",
         className,
       )}
     />
