@@ -522,4 +522,56 @@ test('session-switcher header thumbnail does not trigger BUSY or miscount attach
   }
 })
 
+test('English Omni Length slider and pre-filechooser Rights to use consent dialog work cleanly', async t => {
+  const browser = await chromium.launch({ executablePath: resolveBrowserExecutable() })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const englishOmni = `<!doctype html><meta charset="utf-8">
+  <flow-prompt-box><flow-creative-agent-prompt-box>
+    <div contenteditable="true" role="textbox"></div>
+    <button id="start">Start</button>
+    <flow-direct-command-chip>motion_blur Animate close</flow-direct-command-chip>
+    <button aria-label="Settings trigger">Omni 1.2 Flash 4s x1</button>
+    <button id="make">Start generation</button>
+  </flow-creative-agent-prompt-box></flow-prompt-box>
+  <button aria-label="Select model family">Omni 1.2 Flash</button>
+  <flow-duration-slider>Length<br><span id="dur">4 Sec</span><input id="sl" type="range" min="0" max="12" step="1" value="1" aria-label="Length"></flow-duration-slider>
+  <button role="radio" aria-checked="true">16:9</button>
+  <button role="radio" aria-checked="true">x1</button>
+  <a id="price" href="#price">12 credits</a>
+  <div id="overlay"></div>
+  <script>
+   let agreed = 0
+   const sl = document.getElementById('sl')
+   sl.oninput = () => {
+     const sec = Number(sl.value) + 3
+     document.getElementById('dur').textContent = sec + ' Sec'
+     document.getElementById('price').textContent = (sec * 3) + ' credits'
+   }
+   document.getElementById('start').onclick = () => {
+     document.getElementById('overlay').innerHTML = '<button id="up">Upload media</button>'
+     document.getElementById('up').onclick = () => {
+       document.getElementById('overlay').innerHTML =
+         '<div role="dialog">Rights to use this image<p>Make sure you have the necessary rights to any content or files that you upload. When using Flow, you must comply with Google’s Prohibited Use Policy.</p><button>Cancel</button><button id="agree">I agree</button></div>'
+       document.getElementById('agree').onclick = () => { agreed++ }
+     }
+   }
+  </script>`
+  await page.route('**/*', r => r.fulfill({ contentType: 'text/html; charset=utf-8', body: englishOmni }))
+  await page.goto(url)
+  const base = {
+    slot: 2, project: 'qa_studio_1255', model: 'omni-1.2-flash', kind: 'video', mode: 'i2v',
+    seconds: 3, aspect: '16:9', cap: 9, marker: 'ocv51510len', deadline: Date.now() + 60000,
+    inputs: [{ role: 'initial_frame', file: '/tmp/source-0.jpg', name: 'source-0.jpg' }],
+  }
+  const pre = await run(page, { ...base, step: 'prepare_begin' })
+  assert.equal(pre.code, 'PREFLIGHT')
+  assert.equal(await page.locator('#dur').innerText(), '3 Sec')
+  assert.equal(await page.locator('#price').innerText(), '9 credits')
+  const opened = await run(page, { ...base, step: 'prepare_open_picker', index: 0 })
+  assert.equal(opened.code, 'CONSENT')
+  assert.equal(await page.evaluate(() => agreed), 0)
+})
+
+
 

@@ -196,7 +196,7 @@ async function studioBrowser(page, j) {
       if (j.model === 'omni-1.2-flash' && await duration.count()) {
         // Flow encodes 3–15 seconds as indices 0–12. Never treat a matching
         // index alone as proof of duration or adjust controls during submit.
-        const slider = duration.getByRole('slider', { name: /^(时长|视频时长|Duration|Video duration)$/i })
+        const slider = duration.getByRole('slider', { name: /^(时长|视频时长|Duration|Video duration|Length|Video length)$/i })
         check(Number.isInteger(j.seconds) && j.seconds >= 3 && j.seconds <= 15)
         check(await slider.evaluate(el => el.type === 'range' && el.min === '0' &&
           el.max === '12' && el.step === '1', undefined, { timeout: 2000 }))
@@ -205,11 +205,11 @@ async function studioBrowser(page, j) {
           guard()
           await slider.fill(value, { timeout: 2500 })
         }
-        const label = new RegExp('^(?:时长|视频时长|Duration|Video duration)\\s*' + j.seconds + '\\s*(?:秒|s|sec|seconds?)$', 'i')
+        const label = new RegExp('^(?:时长|视频时长|Duration|Video duration|Length|Video length)\\s*' + j.seconds + '\\s*(?:秒|s|sec|seconds?)$', 'i')
         check(label.test((await duration.innerText({ timeout: 2000 })).trim()))
         check(await slider.inputValue({ timeout: 2000 }) === value)
       } else if (!(await length.count())) {
-        const toggle = page.getByRole('button', { name: /^(视频时长|Duration|Video duration|\d+\s*(?:秒|s|seconds?))$/i })
+        const toggle = page.getByRole('button', { name: /^(时长|视频时长|Duration|Video duration|Length|Video length|\d+\s*(?:秒|s|sec|seconds?))$/i })
         const target = new RegExp('^' + j.seconds + '\\s*(秒|s|sec|seconds?)$', 'i')
         if (!verify && !target.test((await toggle.innerText({ timeout: 2000 })).trim())) {
           await click(toggle)
@@ -269,17 +269,26 @@ async function studioBrowser(page, j) {
       return configure(verify)
     }
   }
+  const consentDialog = page.getByRole('dialog').filter({
+    hasText: /版权|上传声明|consent|copyright|have the rights|rights to use|necessary rights|prohibited use policy/i,
+  })
   const openPicker = async ix => {
     const src = j.inputs[ix]
     const control = j.mode === 'i2v'
       ? button(src.role === 'end_frame' ? /^(结束|End|Last frame)$/i : /^(开始|Start|First frame)$/i)
       : button(/^(在提示框中添加素材|Add (?:assets|media|ingredients) to prompt(?: box)?)$/i)
     await click(control)
-    const [picker] = await Promise.all([
-      page.waitForEvent('filechooser', { timeout: 4500 }),
-      click(button(/上传媒体|Upload media/i)),
+    let gotPicker = null
+    const pickerWait = page.waitForEvent('filechooser', { timeout: 4500 }).then(p => { gotPicker = p; return 'picker' }).catch(() => null)
+    const consentWait = consentDialog.first().waitFor({ state: 'visible', timeout: 4500 }).then(() => 'consent').catch(() => null)
+    await click(button(/上传媒体|Upload media/i))
+    const winner = await Promise.race([
+      pickerWait.then(v => v || consentWait),
+      consentWait.then(v => v || pickerWait),
     ])
-    return picker
+    if (winner === 'picker' && gotPicker) return gotPicker
+    if (winner === 'consent' || await consentDialog.count()) return null
+    throw Error('picker timeout')
   }
   const waitUploaded = async ix => {
     const src = j.inputs[ix]
@@ -288,7 +297,7 @@ async function studioBrowser(page, j) {
     // Never accept a legal declaration, dismiss a policy gate or choose a different asset.
     for (let k = 0; k < 60; k++) {
       guard()
-      if (await page.getByRole('dialog').filter({ hasText: /版权|上传声明|consent|copyright|have the rights/i }).count()) return false
+      if (await consentDialog.count()) return false
       if (await attachments.count() >= ix + 1) return true
       if (!picked && name) {
         const list = page.getByRole('listbox')
@@ -325,6 +334,7 @@ async function studioBrowser(page, j) {
   }
   const release = async ix => {
     const picker = await openPicker(ix)
+    if (!picker) return false
     guard()
     await picker.setFiles(j.inputs[ix].file, { timeout: 5000 })
     return waitUploaded(ix)
@@ -391,7 +401,7 @@ async function studioBrowser(page, j) {
         Number.isInteger(j.index) && j.index >= 0 && j.index < j.inputs.length)
       if (await prompt() || await page.getByRole('dialog').count()) return error('BUSY')
       check((await attachments.count()) === j.index)
-      await openPicker(j.index)
+      if (!(await openPicker(j.index))) return error('CONSENT')
       return { code: 'PICKER' }
     }
     if (j.step === 'prepare' || j.step === 'prepare_finish') {
