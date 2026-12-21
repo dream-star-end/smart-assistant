@@ -9,6 +9,7 @@ import { Bars, Meter, Metric, Outcome, Trend, UnitGrid } from "./Visuals";
 import { Breakdown } from "./Breakdown";
 import { compareTrend, playback, walkthrough } from "./Explorers";
 import { scenario } from "./Scenario";
+import { dragDiagram, scene3D, timeline } from "./MotionControls";
 import { AdaptiveLayout, layoutMode } from "./AdaptiveLayout";
 import { mediaCanvas } from "./MediaCanvas";
 import { MAX_COMPONENTS } from "./designPlan";
@@ -253,6 +254,7 @@ export const library = createLibrary({
     defineComponent({ name: "Bars", description: "Bars", props: series.clone(), component: ({ props }) => <Bars {...props} /> }),
     defineComponent({ name: "Breakdown", description: "Selectable parts of a whole", props: series.clone(), component: ({ props }) => <Breakdown {...props} /> }),
     walkthrough, compareTrend, playback, scenario, mediaCanvas,
+    timeline, dragDiagram, scene3D,
     numeric("Slider"), numeric("NumberInput"), select("Select"), select("Segments"), check("Toggle"), check("Checkbox"),
     defineComponent({
       name: "ResetButton", description: "Restore this block", props: z.object({ label }),

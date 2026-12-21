@@ -12,7 +12,11 @@ const arity = { line: 4, dash: 4, arrow: 4, tri: 6, box: 4, dot: 3, ring: 3, lab
 type Mark = keyof typeof arity;
 type Label = { x: number; y: number; text: string; color: string };
 type Scene = { glyphs: ReactNode[]; labels: Label[]; obstacles: Obstacle[] };
-type Props = { title: string; marks: unknown[]; note?: string };
+type Props = {
+  title: string; marks: unknown[]; note?: string;
+  // Host-only sibling controls; SVG role=img keeps its original semantics.
+  control?: { x: number; y: number; handle: ReactNode; tools: ReactNode };
+};
 
 function inside(x: number, y: number) {
   return Number.isFinite(x) && Number.isFinite(y) && x >= 0 && x <= 320 && y >= 0 && y <= 200;
@@ -99,7 +103,7 @@ function shape(scene: Scene, input: unknown, key: number): boolean {
   return true;
 }
 
-export function Diagram({ title, marks, note }: Props) {
+export function Diagram({ title, marks, note, control }: Props) {
   const id = useId();
   const scene: Scene = { glyphs: [], labels: [], obstacles: [] };
   const heading = typeof title === "string" ? title.slice(0, 240) : "";
@@ -110,28 +114,33 @@ export function Diagram({ title, marks, note }: Props) {
     return <div className="text-meta text-muted" data-diagram-fallback="">{heading} · 图形数据不完整或超出画布，请参考正文。</div>;
   }
   const { labels, glyphs } = scene;
+  if (control) scene.obstacles.push({ x: control.x, y: control.y, r: 15, filled: true });
   const { placed, legend } = annotate(labels, scene.obstacles);
+  const graphic = (
+    <svg className="mx-auto block w-full max-w-md" viewBox="0 0 320 200" role="img"
+      aria-label={heading || "图解"} aria-describedby={id + "-labels"}>
+      {placed.map((p, i) => {
+        const from = labels[i];
+        if (Math.hypot(from.x - p.x, from.y - p.y) <= 24) return null;
+        return <path key={i} d={["M", from.x, from.y, "L", p.x, p.y].join(" ")}
+          stroke="var(--muted)" strokeWidth="1" strokeDasharray="2 3" fill="none" />;
+      })}
+      {glyphs}
+      {placed.map(({ x, y, text }, i) => (
+        <text key={i} x={x} y={y} fill={labels[i].color === colors.muted ? "var(--muted)" : labels[i].color} fontSize={12} fontWeight={550} textAnchor="middle"
+          dominantBaseline="central" paintOrder="stroke" stroke="var(--surface)" strokeLinejoin="round" strokeWidth="3">
+          {text}
+        </text>
+      ))}
+    </svg>
+  );
   return (
     <figure className="m-0 grid min-w-0 grid-cols-1 content-start gap-2 wrap-anywhere" aria-labelledby={id} data-oui-diagram="" data-label-mode={legend ? "legend" : "direct"}>
       <figcaption id={id} className="text-section font-semibold">{heading}</figcaption>
       <div className="rounded-xl border border-border bg-fg/[0.018]">
-        <svg className="mx-auto block w-full max-w-md" viewBox="0 0 320 200" role="img"
-          aria-label={heading || "图解"} aria-describedby={id + "-labels"}>
-          {placed.map((p, i) => {
-            const from = labels[i];
-            if (Math.hypot(from.x - p.x, from.y - p.y) <= 24) return null;
-            return <path key={i} d={["M", from.x, from.y, "L", p.x, p.y].join(" ")}
-              stroke="var(--muted)" strokeWidth="1" strokeDasharray="2 3" fill="none" />;
-          })}
-          {glyphs}
-          {placed.map(({ x, y, text }, i) => (
-            <text key={i} x={x} y={y} fill={labels[i].color === colors.muted ? "var(--muted)" : labels[i].color} fontSize={12} fontWeight={550} textAnchor="middle"
-              dominantBaseline="central" paintOrder="stroke" stroke="var(--surface)" strokeLinejoin="round" strokeWidth="3">
-              {text}
-            </text>
-          ))}
-        </svg>
+        {control ? <div className="relative mx-auto w-full max-w-md">{graphic}{control.handle}</div> : graphic}
       </div>
+      {control?.tools}
       <div id={id + "-labels"} className={legend ? "flex flex-wrap gap-x-3 gap-y-1 text-meta" : "sr-only"}>
         {labels.map((l, i) => <span key={i}>{legend ? i + 1 + ". " : ""}{l.text} </span>)}
       </div>

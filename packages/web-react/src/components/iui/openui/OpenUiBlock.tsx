@@ -1,5 +1,6 @@
 import { Renderer } from "@openuidev/react-lang";
-import { memo, useCallback, useContext, useState } from "react";
+import { memo, useCallback, useContext, useState, useSyncExternalStore } from "react";
+import { appUpdate } from "../../../lib/appUpdate";
 import { continuesProgram, OpenUiSession } from "../../../lib/chat/openUiSession";
 import { BlockBoundary } from "../BlockBoundary";
 import { DeferredContext, library, ResetContext } from "./library";
@@ -8,7 +9,12 @@ import { stateDiff } from "./designPlan";
 import "../range.css";
 
 function Unavailable() {
-  return <div className="text-meta text-muted" data-openui-fallback="">交互视图暂不可用，请参考正文。</div>;
+  const outdated = useSyncExternalStore(appUpdate.subscribe, () => appUpdate.getPillVisible() || appUpdate.getBannerVisible(), () => false);
+  return (
+    <div className="text-meta text-muted" data-openui-fallback="">
+      {outdated ? "当前页面有新版。请先保存输入，再刷新页面查看交互，无需重发消息。" : "交互视图暂不可用，请参考正文。"}
+    </div>
+  );
 }
 
 type ViewProps = { elapsed: number; source: string; frame: LocalFrame; live: boolean; blockId?: string };

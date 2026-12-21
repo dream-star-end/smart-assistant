@@ -10,7 +10,7 @@ const MAX_BYTES = 16 * 1024;
 const MAX_STATEMENTS = 80;
 // limit-registered: web.openui.max_expanded_tokens
 const MAX_EXPANDED_TOKENS = 12_000;
-const fields = new Set(["Slider", "NumberInput", "Toggle", "Checkbox", "Select", "Segments", "Walkthrough", "CompareTrend", "Playback", "Scenario"]);
+const fields = new Set(["Slider", "NumberInput", "Toggle", "Checkbox", "Select", "Segments", "Walkthrough", "CompareTrend", "Playback", "Scenario", "Timeline", "DragDiagram", "Scene3D"]);
 const layouts = new Set(["Col", "Row", "Grid", "Card", "Experiment", "AdaptiveLayout"]);
 const encoder = new TextEncoder();
 
@@ -103,6 +103,19 @@ function compileLine(source: string, components: object): Line {
           walkAST(manifest, item => check(item.k === "Arr" || item.k === "Num" || item.k === "Str"));
         }
         if (fields.has(node.name)) check(node.args[0]?.k === "StateRef");
+        if (node.name === "Timeline") {
+          const [, , start, end, duration] = node.args;
+          check(node.args.length >= 4 && node.args.length <= 6);
+          const a = initial(start), b = initial(end), ms = duration ? initial(duration) : 6000;
+          check(typeof a === "number" && typeof b === "number" && a >= -1e6 && b <= 1e6 && b - a >= 0.001);
+          check(typeof ms === "number" && Number.isInteger(ms) && ms >= 1000 && ms <= 20000);
+        }
+        if (node.name === "Scene3D" || node.name === "DragDiagram") {
+          const [x, y, , list] = node.args;
+          check(x?.k === "StateRef" && y?.k === "StateRef" && x.n !== y.n);
+          check(node.args.length <= 5 && list?.k === "Arr" && list.els.length > 0 &&
+            list.els.length <= (node.name === "Scene3D" ? 16 : 24));
+        }
         // lang-core assigns ids in pre-order, excluding built-ins. An unresolved
         // earlier sibling may disappear from the SDK's items array altogether.
         node.componentId = node === expression ? id : id + "." + inline++;
@@ -138,6 +151,8 @@ function assemble(lines: Line[]): LocalFrame {
   let budget = MAX_EXPANDED_TOKENS;
   let media = 0;
   let clocks = 0;
+  let timelines = 0;
+  let surfaces = 0;
   // Recheck the whole graph at statement boundaries: a newly resolved reference
   // can close a cycle or push the *expanded* program over budget. Count repeats.
   function visit(id: string): boolean {
@@ -148,6 +163,8 @@ function assemble(lines: Line[]): LocalFrame {
       for (const name of line.capabilities) {
         if (name === "MediaCanvas") check(++media <= 1);
         if (name === "Playback") check(++clocks <= 4);
+        if (name === "Timeline") check(++timelines <= 1);
+        if (name === "DragDiagram" || name === "Scene3D") check(++surfaces <= 3);
       }
     }
     budget -= line.tokens - 3; // identifier, equals, EOF
