@@ -109,7 +109,11 @@ function appendLog(entry) {
 }
 
 // Simulate one-time MCP handshake on process startup.
-appendLog({ event: 'process_start', argv: process.argv.slice(2), cloudCodeUrl: process.env.CLOUD_CODE_URL })
+const reapTag = process.env.OPENCLAUDE_TURN_REAP_TAG
+appendLog({
+  event: 'process_start', argv: process.argv.slice(2), cloudCodeUrl: process.env.CLOUD_CODE_URL,
+  treeId: reapTag && require('node:crypto').createHash('sha256').update(reapTag).digest('hex'),
+})
 
 let buf = ''
 let turnCount = 0
@@ -624,6 +628,12 @@ describe('OCV5-1133 Wave 3: Persistent CLI Warm Pool & Preheat', () => {
       assert.match(t2.summary?.assistantText ?? '', /^reply-1-pid-/, 'fallback child runs as fresh single-turn spawn')
       assert.notEqual(t2.summary?.assistantText, `reply-1-pid-${pid1}`)
       assert.equal(h.adapter.persistentProcessPid, null, 'crashed persistent process must be detached')
+      const starts = (await h.readLogs()).filter((entry) => entry.event === 'process_start')
+      assert.equal(starts.length, 2, 'only one fallback child may start')
+      assert.ok(starts[0]!.treeId && starts[1]!.treeId, 'both children must remain reapable')
+      assert.notEqual(starts[0]!.treeId, starts[1]!.treeId, 'old reaper must not target the fallback')
+      assert.deepEqual((starts[1]!.argv as string[]).slice(-2), ['--conversation', convId])
+      assert.equal(h.adapter.nativeSessionId, convId)
     } finally {
       await h.cleanup()
     }

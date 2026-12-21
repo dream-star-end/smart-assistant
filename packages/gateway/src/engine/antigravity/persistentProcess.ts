@@ -19,6 +19,7 @@
  *   transparent fallback to reliable single-turn spawn.
  */
 import { spawn, type ChildProcessByStdio } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import type { Readable, Writable } from 'node:stream'
 import { createLogger } from '../../logger.js'
 import {
@@ -336,7 +337,7 @@ export class AntigravityPersistentProcess {
         this.detachFromPool('auth_prompt')
         void killProcessTreeAsync(proc, 'SIGKILL', { snapshot: ctx.processTreeSnapshot ?? this.processTreeSnapshot, turnReapTag: this.turnReapTag })
           .then((s) => {
-            ctx.processTreeSnapshot = s
+            if (ctx.proc === proc) ctx.processTreeSnapshot = s
             this.processTreeSnapshot = s
           })
       }
@@ -372,10 +373,10 @@ export class AntigravityPersistentProcess {
       const hooks = host.getTimingHooks()
       scheduleAbnormalExitProcessTreeReap({
         proc,
-        isClosed: () => ctx.procClosed,
-        getSnapshot: () => ctx.processTreeSnapshot ?? this.processTreeSnapshot,
+        isClosed: () => this.closed,
+        getSnapshot: () => (ctx.proc === proc ? ctx.processTreeSnapshot : null) ?? this.processTreeSnapshot,
         setSnapshot: (s) => {
-          ctx.processTreeSnapshot = s
+          if (ctx.proc === proc) ctx.processTreeSnapshot = s
           this.processTreeSnapshot = s
         },
         getReapPromise: () => ctx.deadlockReapDone,
@@ -434,7 +435,12 @@ export class AntigravityPersistentProcess {
     ctx.persistentRelease = null
     ctx.persistentRetire = null
     ctx.projection = null
+    // The old child's exit handler may still be scanning for tagged descendants.
+    // The fallback owns a separate process tree, even though it resumes the same
+    // conversation. Its own abnormal exit must also be able to schedule a reap.
+    ctx.turnReapTag = randomUUID()
     ctx.processTreeSnapshot = null
+    ctx.deadlockReapDone = null
     // Tear down dead child asynchronously without touching the fallback turn's context.
     this.cleanupIdleResources()
     log.warn('antigravity_persistent_fallback_single_turn', {
