@@ -1,0 +1,824 @@
+package com.clarvy.android.ui;
+
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.Typeface;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.CookieManager;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import com.clarvy.android.model.HumanCopy;
+import com.clarvy.android.model.Models;
+import com.clarvy.android.net.ClarvyApiClient;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
+
+/**
+ * Embedded WebView Workbench screen with native web-session cookie bridging,
+ * friendly error mapping, off-main-thread cookie flush, and seamless theme sync.
+ */
+public final class WorkbenchScreen extends FrameLayout {
+
+    private static final String[] ROUTE_LABELS = new String[] {
+            "媒体工坊", "站点托管", "完整看板", "专家技能", "自动化", "完整工作台"
+    };
+    private static final String[] ROUTE_PATHS = new String[] {
+            "/studio", "/sites", "/board", "/experts", "/automations", "/"
+    };
+
+    private static final ExecutorService COOKIE_IO_EXECUTOR = Executors.newSingleThreadExecutor(new ThreadFactory() {
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "clarvy-cookie-io");
+            t.setDaemon(true);
+            return t;
+        }
+    });
+
+    private final ClarvyApiClient api;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private ThemePalette palette;
+
+    private String currentRoute = "/studio";
+    private String currentLoadedUrl = "";
+    private String lastErrorDiag = "";
+    private boolean sessionBridged = false;
+    private String bridgedBaseUrl = "";
+    private boolean hasLoadedOnce = false;
+    private boolean pageLoaded = false;
+    private boolean destroyed = false;
+    private int loadToken = 0;
+
+    private LinearLayout rootColumn;
+    private LinearLayout toolbarRow;
+    private View toolbarDivider;
+    private HorizontalScrollView routesScroll;
+    private LinearLayout routesContainer;
+    private final List<TextView> routeButtons = new ArrayList<TextView>();
+    private TextView backBtn;
+    private TextView refreshBtn;
+    private TextView externalBtn;
+    private ProgressBar progressBar;
+
+    private FrameLayout webContainer;
+    private WebView webView;
+
+    private LinearLayout authOverlay;
+    private ProgressBar authSpinner;
+    private TextView authOverlayText;
+
+    private LinearLayout errorOverlay;
+    private LinearLayout errorCard;
+    private TextView errorTitleTv;
+    private TextView errorDetailTv;
+    private TextView retryBtn;
+    private TextView errorExternalBtn;
+
+    public WorkbenchScreen(Context ctx, ClarvyApiClient api, ThemePalette palette) {
+        super(ctx);
+        this.api = api;
+        this.palette = palette;
+
+        buildLayout();
+        configureWebView();
+        applyTheme(palette);
+    }
+
+    private void buildLayout() {
+        Context ctx = getContext();
+        rootColumn = new LinearLayout(ctx);
+        rootColumn.setOrientation(LinearLayout.VERTICAL);
+        addView(rootColumn, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        // Top compact toolbar
+        toolbarRow = new LinearLayout(ctx);
+        toolbarRow.setOrientation(LinearLayout.HORIZONTAL);
+        toolbarRow.setGravity(Gravity.CENTER_VERTICAL);
+        toolbarRow.setPadding(dp(10), dp(8), dp(8), dp(8));
+        rootColumn.addView(toolbarRow, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        routesScroll = new HorizontalScrollView(ctx);
+        routesScroll.setHorizontalScrollBarEnabled(false);
+        routesContainer = new LinearLayout(ctx);
+        routesContainer.setOrientation(LinearLayout.HORIZONTAL);
+        routesContainer.setGravity(Gravity.CENTER_VERTICAL);
+        routesScroll.addView(routesContainer);
+        toolbarRow.addView(routesScroll, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+
+        for (int i = 0; i < ROUTE_LABELS.length; i++) {
+            final String path = ROUTE_PATHS[i];
+            TextView pill = new TextView(ctx);
+            pill.setText(ROUTE_LABELS[i]);
+            pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            pill.setGravity(Gravity.CENTER);
+            pill.setSingleLine(true);
+            pill.setPadding(dp(11), dp(7), dp(11), dp(7));
+            pill.setMinHeight(dp(34));
+            pill.setOnClickListener(new OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    ThemePalette.hapticLight(v);
+                    openRoute(path);
+                }
+            });
+            LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(
+                    LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+            pillLp.rightMargin = dp(6);
+            routesContainer.addView(pill, pillLp);
+            routeButtons.add(pill);
+        }
+
+        // Toolbar right icon actions
+        backBtn = createToolbarActionButton("\u2190", "后退");
+        backBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                handleBack();
+            }
+        });
+        LinearLayout.LayoutParams btnLp1 = new LinearLayout.LayoutParams(dp(34), dp(34));
+        btnLp1.leftMargin = dp(4);
+        toolbarRow.addView(backBtn, btnLp1);
+
+        refreshBtn = createToolbarActionButton("\u21BB", "刷新");
+        refreshBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                reloadWithAuth();
+            }
+        });
+        LinearLayout.LayoutParams btnLp2 = new LinearLayout.LayoutParams(dp(34), dp(34));
+        btnLp2.leftMargin = dp(4);
+        toolbarRow.addView(refreshBtn, btnLp2);
+
+        externalBtn = createToolbarActionButton("\u2197", "外部浏览器打开");
+        externalBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                openInExternalBrowser();
+            }
+        });
+        LinearLayout.LayoutParams btnLp3 = new LinearLayout.LayoutParams(dp(34), dp(34));
+        btnLp3.leftMargin = dp(4);
+        toolbarRow.addView(externalBtn, btnLp3);
+
+        toolbarDivider = new View(ctx);
+        rootColumn.addView(toolbarDivider, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 1));
+
+        // Slim loading progress bar
+        progressBar = new ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal);
+        progressBar.setMax(100);
+        progressBar.setProgress(0);
+        progressBar.setVisibility(View.GONE);
+        rootColumn.addView(progressBar, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(2.5f)));
+
+        // WebView + overlays container
+        webContainer = new FrameLayout(ctx);
+        rootColumn.addView(webContainer, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
+
+        webView = new WebView(ctx);
+        webContainer.addView(webView, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        // Loading overlay
+        authOverlay = new LinearLayout(ctx);
+        authOverlay.setOrientation(LinearLayout.VERTICAL);
+        authOverlay.setGravity(Gravity.CENTER);
+        authOverlay.setVisibility(View.GONE);
+        authOverlay.setClickable(true);
+        webContainer.addView(authOverlay, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        authSpinner = new ProgressBar(ctx);
+        authOverlay.addView(authSpinner, new LinearLayout.LayoutParams(dp(32), dp(32)));
+
+        authOverlayText = new TextView(ctx);
+        authOverlayText.setText("正在打开工作台\u2026");
+        authOverlayText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        LinearLayout.LayoutParams aoLp = new LinearLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        aoLp.topMargin = dp(12);
+        authOverlay.addView(authOverlayText, aoLp);
+
+        // Friendly error overlay (no raw URL or Chromium error code exposed)
+        errorOverlay = new LinearLayout(ctx);
+        errorOverlay.setOrientation(LinearLayout.VERTICAL);
+        errorOverlay.setGravity(Gravity.CENTER);
+        errorOverlay.setPadding(dp(24), dp(24), dp(24), dp(24));
+        errorOverlay.setVisibility(View.GONE);
+        errorOverlay.setClickable(true);
+        webContainer.addView(errorOverlay, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        errorCard = new LinearLayout(ctx);
+        errorCard.setOrientation(LinearLayout.VERTICAL);
+        errorCard.setGravity(Gravity.CENTER_HORIZONTAL);
+        errorCard.setPadding(dp(22), dp(24), dp(22), dp(22));
+        errorOverlay.addView(errorCard, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        errorTitleTv = new TextView(ctx);
+        errorTitleTv.setText("工作台页面暂时无法打开");
+        errorTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        errorTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        errorTitleTv.setLongClickable(true);
+        errorTitleTv.setOnLongClickListener(new OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                ThemePalette.hapticConfirm(v);
+                copyDiagnosticsToClipboard();
+                return true;
+            }
+        });
+        errorCard.addView(errorTitleTv);
+
+        errorDetailTv = new TextView(ctx);
+        errorDetailTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        errorDetailTv.setGravity(Gravity.CENTER);
+        errorDetailTv.setLineSpacing(0f, 1.45f);
+        LinearLayout.LayoutParams edLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        edLp.topMargin = dp(8);
+        errorCard.addView(errorDetailTv, edLp);
+
+        LinearLayout errActions = new LinearLayout(ctx);
+        errActions.setOrientation(LinearLayout.HORIZONTAL);
+        errActions.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams eaLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        eaLp.topMargin = dp(18);
+        errorCard.addView(errActions, eaLp);
+
+        retryBtn = new TextView(ctx);
+        retryBtn.setText("重新加载");
+        retryBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        retryBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        retryBtn.setGravity(Gravity.CENTER);
+        retryBtn.setPadding(dp(20), dp(10), dp(20), dp(10));
+        retryBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticConfirm(v);
+                reloadWithAuth();
+            }
+        });
+        errActions.addView(retryBtn, new LinearLayout.LayoutParams(0, dp(42), 1f));
+
+        errorExternalBtn = new TextView(ctx);
+        errorExternalBtn.setText("在浏览器打开");
+        errorExternalBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        errorExternalBtn.setGravity(Gravity.CENTER);
+        errorExternalBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
+        errorExternalBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                openInExternalBrowser();
+            }
+        });
+        LinearLayout.LayoutParams eeLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        eeLp.leftMargin = dp(10);
+        errActions.addView(errorExternalBtn, eeLp);
+    }
+
+    private TextView createToolbarActionButton(String glyph, String desc) {
+        TextView tv = new TextView(getContext());
+        tv.setText(glyph);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        tv.setGravity(Gravity.CENTER);
+        tv.setContentDescription(desc);
+        return tv;
+    }
+
+    private void configureWebView() {
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(true);
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(true);
+        settings.setSupportZoom(true);
+        settings.setBuiltInZoomControls(true);
+        settings.setDisplayZoomControls(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        if (Build.VERSION.SDK_INT >= 33) {
+            settings.setAlgorithmicDarkeningAllowed(palette != null && palette.dark);
+        }
+
+        CookieManager cm = CookieManager.getInstance();
+        cm.setAcceptCookie(true);
+        cm.setAcceptThirdPartyCookies(webView, true);
+
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onProgressChanged(WebView view, int newProgress) {
+                if (destroyed) {
+                    return;
+                }
+                if (newProgress >= 100) {
+                    progressBar.setProgress(100);
+                    progressBar.setVisibility(View.GONE);
+                } else {
+                    if (progressBar.getVisibility() != View.VISIBLE) {
+                        progressBar.setVisibility(View.VISIBLE);
+                    }
+                    progressBar.setProgress(Math.max(newProgress, 8));
+                }
+            }
+        });
+
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                if (request == null || request.getUrl() == null) {
+                    return false;
+                }
+                Uri uri = request.getUrl();
+                String scheme = uri.getScheme();
+                if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
+                    return false;
+                }
+                try {
+                    Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    getContext().startActivity(intent);
+                } catch (Exception ignored) {
+                    // Ignore unhandled custom scheme
+                }
+                return true;
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                if (destroyed) {
+                    return;
+                }
+                pageLoaded = false;
+                if (url != null && !url.isEmpty() && !"about:blank".equals(url)) {
+                    currentLoadedUrl = url;
+                    syncRouteFromUrl(url);
+                }
+                errorOverlay.setVisibility(View.GONE);
+                progressBar.setVisibility(View.VISIBLE);
+                updateBackButtonState();
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (destroyed) {
+                    return;
+                }
+                if (url != null && !url.isEmpty() && !"about:blank".equals(url)) {
+                    currentLoadedUrl = url;
+                    syncRouteFromUrl(url);
+                    pageLoaded = true;
+                    syncThemeToWebPage(palette != null && palette.dark);
+                }
+                progressBar.setVisibility(View.GONE);
+                updateBackButtonState();
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (destroyed) {
+                    return;
+                }
+                if (request != null && request.isForMainFrame()) {
+                    int code = error != null ? error.getErrorCode() : 0;
+                    String rawDesc = (error != null && error.getDescription() != null)
+                            ? error.getDescription().toString()
+                            : "";
+                    String failedUrl = request.getUrl() != null ? request.getUrl().toString() : currentLoadedUrl;
+                    String friendly = mapWebErrorToChinese(code, rawDesc);
+                    lastErrorDiag = "服务：" + HumanCopy.serverDisplayName(api != null ? api.getBaseUrl() : "")
+                            + "\n路径：" + currentRoute
+                            + "\n地址：" + (failedUrl != null ? failedUrl : "")
+                            + "\n错误码：" + code
+                            + (rawDesc.isEmpty() ? "" : ("\n详情：" + rawDesc));
+                    showErrorState(friendly);
+                }
+            }
+        });
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (getVisibility() == View.VISIBLE && !hasLoadedOnce && !destroyed) {
+            reloadWithAuth();
+        }
+    }
+
+    @Override
+    protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (visibility == View.VISIBLE && !hasLoadedOnce && !destroyed) {
+            reloadWithAuth();
+        }
+    }
+
+    public void applyTheme(ThemePalette palette) {
+        if (palette == null) {
+            return;
+        }
+        this.palette = palette;
+        setBackgroundColor(palette.bg);
+        toolbarRow.setBackgroundColor(palette.surface);
+        toolbarDivider.setBackgroundColor(palette.border);
+        webContainer.setBackgroundColor(palette.bg);
+        if (webView != null) {
+            webView.setBackgroundColor(palette.bg);
+            if (Build.VERSION.SDK_INT >= 33) {
+                try {
+                    webView.getSettings().setAlgorithmicDarkeningAllowed(palette.dark);
+                } catch (Exception ignored) {
+                }
+            }
+            if (pageLoaded && !destroyed) {
+                syncThemeToWebPage(palette.dark);
+            }
+        }
+
+        progressBar.setProgressTintList(ColorStateList.valueOf(palette.accent));
+        progressBar.setProgressBackgroundTintList(ColorStateList.valueOf(palette.border));
+
+        updateRoutePillStyles();
+        styleToolbarButton(backBtn);
+        styleToolbarButton(refreshBtn);
+        styleToolbarButton(externalBtn);
+        updateBackButtonState();
+
+        authOverlay.setBackgroundColor(palette.bg);
+        authSpinner.setIndeterminateTintList(ColorStateList.valueOf(palette.accent));
+        authOverlayText.setTextColor(palette.muted);
+
+        errorOverlay.setBackgroundColor(palette.bg);
+        errorCard.setBackground(ThemePalette.rounded(palette.surface, palette.border, 1, dp(16)));
+        errorCard.setElevation(palette.dark ? 0f : dp(2));
+        errorTitleTv.setTextColor(palette.fg);
+        errorDetailTv.setTextColor(palette.muted);
+        retryBtn.setTextColor(palette.primaryFg);
+        retryBtn.setBackground(ThemePalette.rippleRounded(
+                palette.primary, 0, 0, dp(10), palette.accentSoft));
+        errorExternalBtn.setTextColor(palette.fg);
+        errorExternalBtn.setBackground(ThemePalette.rippleRounded(
+                palette.surface, palette.borderStrong, 1, dp(10), palette.accentSoft));
+    }
+
+    private void syncThemeToWebPage(boolean dark) {
+        if (destroyed || webView == null) {
+            return;
+        }
+        final String mode = dark ? "dark" : "light";
+        final String js = "(function(){try{"
+                + "var d=document.documentElement;"
+                + "if(d){"
+                + "d.classList.toggle('dark'," + dark + ");"
+                + "d.setAttribute('data-theme','" + mode + "');"
+                + "d.style.colorScheme='" + mode + "';"
+                + "}"
+                + "window.dispatchEvent(new CustomEvent('clarvy-theme-change',{detail:{theme:'" + mode + "'}}));"
+                + "}catch(e){}})();";
+        try {
+            webView.evaluateJavascript(js, null);
+        } catch (Exception ignored) {
+            // Safe fallback if WebView is transitioning
+        }
+    }
+
+    private void styleToolbarButton(TextView btn) {
+        btn.setTextColor(palette.fg);
+        btn.setBackground(ThemePalette.rippleRounded(
+                palette.bg, palette.border, 1, dp(8), palette.accentSoft));
+    }
+
+    private void updateRoutePillStyles() {
+        for (int i = 0; i < routeButtons.size(); i++) {
+            TextView pill = routeButtons.get(i);
+            boolean active = ROUTE_PATHS[i].equals(currentRoute);
+            pill.setTextColor(active ? palette.accent : palette.muted);
+            pill.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            pill.setBackground(ThemePalette.rippleRounded(
+                    active ? palette.accentSoft : palette.bg,
+                    active ? palette.accent : palette.border,
+                    1,
+                    dp(999),
+                    palette.accentSoft));
+        }
+    }
+
+    private void updateBackButtonState() {
+        boolean canBack = !destroyed && webView != null && webView.canGoBack();
+        backBtn.setEnabled(canBack);
+        backBtn.setAlpha(canBack ? 1f : 0.35f);
+    }
+
+    public void openRoute(String relativePath) {
+        if (destroyed || webView == null) {
+            return;
+        }
+        String normalized = normalizeRoute(relativePath);
+        currentRoute = normalized;
+        updateRoutePillStyles();
+        bridgeAndLoad(normalized, false);
+    }
+
+    public boolean handleBack() {
+        if (!destroyed && webView != null && webView.canGoBack()) {
+            webView.goBack();
+            updateBackButtonState();
+            return true;
+        }
+        return false;
+    }
+
+    public void reloadWithAuth() {
+        if (destroyed || webView == null) {
+            return;
+        }
+        bridgeAndLoad(currentRoute, true);
+    }
+
+    public void destroyWebView() {
+        destroyed = true;
+        pageLoaded = false;
+        loadToken++;
+        if (webView != null) {
+            try {
+                webView.stopLoading();
+                webView.loadUrl("about:blank");
+                ViewGroup parent = (ViewGroup) webView.getParent();
+                if (parent != null) {
+                    parent.removeView(webView);
+                }
+                webView.removeAllViews();
+                webView.destroy();
+            } catch (Exception ignored) {
+                // Safe teardown
+            }
+            webView = null;
+        }
+    }
+
+    private void bridgeAndLoad(String route, boolean forceBridge) {
+        if (destroyed || webView == null) {
+            return;
+        }
+        hasLoadedOnce = true;
+        final String baseUrl = api.getBaseUrl();
+        final String targetUrl = buildTargetUrl(baseUrl, route);
+        currentLoadedUrl = targetUrl;
+        errorOverlay.setVisibility(View.GONE);
+
+        boolean needBridge = forceBridge || !sessionBridged || !baseUrl.equals(bridgedBaseUrl);
+        if (!needBridge) {
+            webView.loadUrl(targetUrl);
+            return;
+        }
+
+        final int token = ++loadToken;
+        authOverlay.setVisibility(View.VISIBLE);
+        progressBar.setVisibility(View.VISIBLE);
+        progressBar.setProgress(15);
+
+        api.createWebSession(new ClarvyApiClient.Callback<Models.WebSessionCookies>() {
+            @Override
+            public void onSuccess(final Models.WebSessionCookies data) {
+                runOnUi(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (destroyed || webView == null || token != loadToken) {
+                            return;
+                        }
+                        injectCookies(baseUrl, data);
+                        sessionBridged = true;
+                        bridgedBaseUrl = baseUrl;
+                        authOverlay.setVisibility(View.GONE);
+                        webView.loadUrl(targetUrl);
+                    }
+                });
+            }
+
+            @Override
+            public void onError(int statusCode, String code, String message) {
+                runOnUi(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (destroyed || webView == null || token != loadToken) {
+                            return;
+                        }
+                        // Graceful degradation: load target page even if web-session bridge failed
+                        authOverlay.setVisibility(View.GONE);
+                        webView.loadUrl(targetUrl);
+                    }
+                });
+            }
+        });
+    }
+
+    private void injectCookies(String baseUrl, Models.WebSessionCookies data) {
+        if (data == null || data.setCookies == null || data.setCookies.isEmpty()) {
+            return;
+        }
+        try {
+            final CookieManager cm = CookieManager.getInstance();
+            cm.setAcceptCookie(true);
+            if (webView != null) {
+                cm.setAcceptThirdPartyCookies(webView, true);
+            }
+            for (int i = 0; i < data.setCookies.size(); i++) {
+                String cookie = data.setCookies.get(i);
+                if (cookie != null && !cookie.trim().isEmpty()) {
+                    cm.setCookie(baseUrl, cookie);
+                }
+            }
+            // Offload synchronous disk IO flush to background thread
+            COOKIE_IO_EXECUTOR.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        cm.flush();
+                    } catch (Exception ignored) {
+                    }
+                }
+            });
+        } catch (Exception ignored) {
+            // Do not crash on CookieManager platform quirks
+        }
+    }
+
+    private String mapWebErrorToChinese(int errorCode, String rawDesc) {
+        if (errorCode == WebViewClient.ERROR_HOST_LOOKUP
+                || errorCode == WebViewClient.ERROR_CONNECT
+                || errorCode == WebViewClient.ERROR_IO
+                || errorCode == WebViewClient.ERROR_PROXY_AUTHENTICATION) {
+            return "当前网络不可用，请检查网络连接后重试。";
+        }
+        if (errorCode == WebViewClient.ERROR_TIMEOUT) {
+            return "页面加载超时，请稍后重试。";
+        }
+        if (errorCode == WebViewClient.ERROR_FAILED_SSL_HANDSHAKE
+                || errorCode == WebViewClient.ERROR_AUTHENTICATION) {
+            return "安全连接校验失败，请检查系统时间或网络环境。";
+        }
+        if (errorCode == WebViewClient.ERROR_REDIRECT_LOOP) {
+            return "页面跳转异常，请稍后重试。";
+        }
+        if (errorCode == WebViewClient.ERROR_FILE_NOT_FOUND
+                || errorCode == WebViewClient.ERROR_BAD_URL) {
+            return "页面暂时无法访问，请稍后重试。";
+        }
+        if (rawDesc != null) {
+            String lower = rawDesc.toLowerCase();
+            if (lower.contains("timeout") || lower.contains("timed_out")) {
+                return "页面加载超时，请稍后重试。";
+            }
+            if (lower.contains("disconnected") || lower.contains("name_not_resolved")
+                    || lower.contains("refused") || lower.contains("network")) {
+                return "当前网络不可用，请检查网络连接后重试。";
+            }
+            if (lower.contains("ssl") || lower.contains("cert")) {
+                return "安全连接校验失败，请检查系统时间或网络环境。";
+            }
+        }
+        return "工作台暂时无法加载，请检查网络后重试。";
+    }
+
+    private void showErrorState(String friendlyDetail) {
+        authOverlay.setVisibility(View.GONE);
+        progressBar.setVisibility(View.GONE);
+        errorDetailTv.setText(friendlyDetail != null && !friendlyDetail.trim().isEmpty()
+                ? friendlyDetail
+                : "当前网络不可用，请检查网络连接后重试。");
+        errorOverlay.setVisibility(View.VISIBLE);
+    }
+
+    private void copyDiagnosticsToClipboard() {
+        String text = (lastErrorDiag != null && !lastErrorDiag.isEmpty())
+                ? lastErrorDiag
+                : ("路径：" + currentRoute + "\n服务：" + HumanCopy.serverDisplayName(api != null ? api.getBaseUrl() : ""));
+        try {
+            ClipboardManager clipboard = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(ClipData.newPlainText("工作台排障信息", text));
+                Toast.makeText(getContext(), "已复制排障信息", Toast.LENGTH_SHORT).show();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void openInExternalBrowser() {
+        String url = (currentLoadedUrl != null && !currentLoadedUrl.isEmpty())
+                ? currentLoadedUrl
+                : buildTargetUrl(api.getBaseUrl(), currentRoute);
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+        } catch (Exception e) {
+            Toast.makeText(getContext(), "无法打开外部浏览器", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void syncRouteFromUrl(String url) {
+        String baseUrl = api.getBaseUrl();
+        if (url == null || baseUrl == null || !url.startsWith(baseUrl)) {
+            return;
+        }
+        String rel = url.substring(baseUrl.length());
+        int qIdx = rel.indexOf('?');
+        if (qIdx >= 0) {
+            rel = rel.substring(0, qIdx);
+        }
+        int hIdx = rel.indexOf('#');
+        if (hIdx >= 0) {
+            rel = rel.substring(0, hIdx);
+        }
+        if (rel.isEmpty()) {
+            rel = "/";
+        }
+        String matched = null;
+        for (int i = 0; i < ROUTE_PATHS.length; i++) {
+            String candidate = ROUTE_PATHS[i];
+            if ("/".equals(candidate)) {
+                if ("/".equals(rel)) {
+                    matched = "/";
+                    break;
+                }
+            } else if (rel.equals(candidate) || rel.startsWith(candidate + "/")) {
+                matched = candidate;
+                break;
+            }
+        }
+        if (matched != null && !matched.equals(currentRoute)) {
+            currentRoute = matched;
+            updateRoutePillStyles();
+        }
+    }
+
+    private String normalizeRoute(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return "/";
+        }
+        String s = raw.trim();
+        if (s.startsWith("http://") || s.startsWith("https://")) {
+            return s;
+        }
+        return s.startsWith("/") ? s : ("/" + s);
+    }
+
+    private String buildTargetUrl(String baseUrl, String route) {
+        if (route != null && (route.startsWith("http://") || route.startsWith("https://"))) {
+            return route;
+        }
+        String cleanBase = baseUrl != null ? baseUrl.trim() : "";
+        while (cleanBase.endsWith("/")) {
+            cleanBase = cleanBase.substring(0, cleanBase.length() - 1);
+        }
+        String rel = normalizeRoute(route);
+        return cleanBase + rel;
+    }
+
+    private void runOnUi(Runnable r) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            r.run();
+        } else {
+            mainHandler.post(r);
+        }
+    }
+
+    private int dp(float v) {
+        return ThemePalette.dp(getContext(), v);
+    }
+}

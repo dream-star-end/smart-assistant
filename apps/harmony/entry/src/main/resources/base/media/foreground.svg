@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 192 192">
+  <defs>
+    <linearGradient id="clarvyAccent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7EC2FF" />
+      <stop offset="100%" stop-color="#2C84EC" />
+    </linearGradient>
+  </defs>
+  <circle cx="96" cy="96" r="48" fill="none" stroke="#F7F8FA" stroke-width="12" stroke-linecap="round" stroke-dasharray="220 90" transform="rotate(-38 96 96)" />
+  <path d="M96 64 L103 88 L128 96 L103 104 L96 128 L89 104 L64 96 L89 88 Z" fill="url(#clarvyAccent)" />
+</svg>

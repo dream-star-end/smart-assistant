@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Light theme core tokens aligned with design-system.md -->
+    <color name="clarvy_bg">#F8F8F7</color>
+    <color name="clarvy_surface">#FFFFFF</color>
+    <color name="clarvy_elevated">#FFFFFF</color>
+    <color name="clarvy_sidebar">#F0F0F0</color>
+    <color name="clarvy_sidebar_active">#E6E6E4</color>
+    <color name="clarvy_bubble">#FFFFFF</color>
+    <color name="clarvy_code">#F4F4F2</color>
+    <color name="clarvy_skeleton">#E6E6E4</color>
+
+    <color name="clarvy_border">#12000000</color>
+    <color name="clarvy_border_strong">#20000000</color>
+    <color name="clarvy_border_control">#82827F</color>
+
+    <color name="clarvy_fg">#1A1A1A</color>
+    <color name="clarvy_muted">#3D3D3C</color>
+    <color name="clarvy_faint">#595957</color>
+
+    <color name="clarvy_primary">#1A1A1A</color>
+    <color name="clarvy_primary_fg">#FFFFFF</color>
+    <color name="clarvy_accent">#0B66C3</color>
+    <color name="clarvy_accent_strong">#0853A1</color>
+    <color name="clarvy_accent_soft">#120B66C3</color>
+    <color name="clarvy_brand">#2C84EC</color>
+
+    <color name="clarvy_success">#146F43</color>
+    <color name="clarvy_success_soft">#14146F43</color>
+    <color name="clarvy_warning">#8A520C</color>
+    <color name="clarvy_warning_soft">#148A520C</color>
+    <color name="clarvy_danger">#C22933</color>
+    <color name="clarvy_danger_soft">#12C22933</color>
+
+    <!-- Dark theme reference tokens -->
+    <color name="clarvy_dark_bg">#161618</color>
+    <color name="clarvy_dark_surface">#1E1E21</color>
+    <color name="clarvy_dark_elevated">#28282C</color>
+    <color name="clarvy_dark_sidebar">#111112</color>
+    <color name="clarvy_dark_fg">#F5F5F4</color>
+    <color name="clarvy_dark_accent">#66B0FF</color>
+</resources>
