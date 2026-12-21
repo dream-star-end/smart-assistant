@@ -90,6 +90,9 @@ let storeSnapshot: DesktopExecutionEnvSnapshot = IDLE_SNAPSHOT;
 let inflightLoad: { scopeKey: string; promise: Promise<DesktopDevicesResponse | null> } | null = null;
 let lastFetchedAt = 0;
 let revision = 0;
+// A shell notification may land before the routing POST resolves. Coalesce
+// such reads behind that write, without replaying them into another account.
+let refreshAfterWrite: number | null = null;
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -179,7 +182,10 @@ function fetchDesktopDevices(
 
   const force = opts?.force === true;
   const silent = opts?.silent === true;
-  if (storeSnapshot.switching) return Promise.resolve(null);
+  if (storeSnapshot.switching) {
+    if (force) refreshAfterWrite = revision;
+    return Promise.resolve(null);
+  }
   if (!force && inflightLoad && inflightLoad.scopeKey === scopeKey) {
     return inflightLoad.promise;
   }
@@ -316,6 +322,13 @@ async function performSwitchExecutionEnv(
     if (revision !== request || storeScopeKey !== scopeKey || auth.snapshot().epoch !== startEpoch) return null;
     updateStore(buildSnapshot({ ...storeSnapshot, switching: false }));
     throw err;
+  } finally {
+    if (refreshAfterWrite === request) {
+      refreshAfterWrite = null;
+      if (revision === request && storeScopeKey === scopeKey && auth.snapshot().epoch === startEpoch) {
+        void fetchDesktopDevices(auth, { force: true, silent: true });
+      }
+    }
   }
 }
 

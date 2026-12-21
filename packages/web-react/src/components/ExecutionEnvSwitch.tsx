@@ -36,12 +36,23 @@ function deviceState(route: SessionExecution, d: DesktopDeviceSummary): DeviceSt
   if (d.local_only) {
     return { tone: "neutral", badge: "仅限该电脑", detail: "仅限该电脑使用，可在该电脑的本机工作区开启跨设备访问" };
   }
-  if (here && route.nativeLocal?.state === "folder") {
-    return { tone: "neutral", badge: "未就绪", detail: "选择项目文件夹后即可使用" };
+  const phase = here ? route.nativeLocal?.state : undefined;
+  if (route.killSwitch || !route.localModeAvailable || phase === "unavailable") {
+    return { tone: "neutral", badge: "暂不可用", detail: "本机执行临时维护中" };
   }
-  if (d.routing_mode === "cloud") return { tone: "neutral", badge: "已暂停", detail: "本机服务已暂停" };
-  if (!d.online) return { tone: "warning", badge: "离线", detail: here ? "本机服务未连接" : "这台电脑当前离线" };
-  return { tone: "neutral", badge: "连接中", detail: "正在连接本机服务" };
+  if (phase === "folder") return { tone: "neutral", badge: "未就绪", detail: "选择项目文件夹后即可使用" };
+  if (phase === "revoked") return { tone: "warning", badge: "授权已撤销", detail: "请在本机工作区重新授权" };
+  if (phase === "limit") return { tone: "warning", badge: "已达上限", detail: "请先移除不用的电脑" };
+  if (phase === "paused" || d.routing_mode === "cloud") {
+    return { tone: "neutral", badge: "已暂停", detail: "本机服务已暂停" };
+  }
+  if (phase === "failed") return { tone: "warning", badge: "启动失败", detail: "请在本机工作区检查连接" };
+  if (phase === "starting") {
+    return route.localStartupTimedOut
+      ? { tone: "warning", badge: "启动超时", detail: "请在本机工作区检查连接" }
+      : { tone: "neutral", badge: "连接中", detail: "正在连接本机服务" };
+  }
+  return { tone: "warning", badge: "离线", detail: here ? "本机服务未连接" : "这台电脑当前离线" };
 }
 
 /** 运行位置选择：新对话可自由切换；已有对话只能在另一位置新建对话继续。 */
@@ -73,6 +84,8 @@ export function ExecutionChoices({ close }: { close: () => void }) {
     }
   };
   const row = "oc-spring-press flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 py-2.5 text-left text-body hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60 aria-checked:bg-accent-soft/50";
+  const localDevice = devices.find(d => isHere(route, d.id));
+  const needsCheck = localDevice ? !route.deviceUsable(localDevice) : !devices.some(route.deviceUsable);
   const footer = (
     <div className="flex flex-wrap items-center justify-between border-t border-border/60 pt-1">
       <Button type="button" variant="ghost" size="sm" className="gap-2 max-sm:min-h-11"
@@ -80,7 +93,7 @@ export function ExecutionChoices({ close }: { close: () => void }) {
       {route.nativeLocal && <Button type="button" variant="ghost" size="sm" onClick={() => {
         close(); triggerDesktopShellAction("open-project");
       }}>打开项目文件夹</Button>}
-      {isDesktopApp && localModeAvailable && !killSwitch && !loadFailed && !devices.some(d => d.online && d.routing_mode === "desktop") && (
+      {isDesktopApp && localModeAvailable && !killSwitch && !loadFailed && needsCheck && (
         <Button type="button" variant="ghost" size="sm" data-testid="execution-env-enable-local-host"
           onClick={() => { close(); triggerDesktopShellAction("local-host"); }}>
           {devices.length ? "检查连接" : "启用本机工作区"}
