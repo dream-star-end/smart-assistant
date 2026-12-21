@@ -398,13 +398,13 @@ function makeSeverityFixture(): SeverityFixture {
     write("scripts/p2-proof-fixture.ts", "// P2_PROOF_ASSERTION\n");
     write(".github/workflows/v5-ci.yml", "# test:v5:ops\n");
     write("scripts/deploy-v5.sh", "# p2-proof-fixture.ts\n");
-    write("e2e/session-display/run.sh", 'MATRIX=(gpt-5.6-luna deepseek-v4-flash)\nOC_E2E_REQUIRE_DIRECT_TIMELINE=1\nOC_E2E_EMAIL="v5-evals@claudeai.chat"\nexport CI=1\n');
+    write("e2e/session-display/run.sh", 'MATRIX=(gpt-6-luna deepseek-v4-flash)\nOC_E2E_REQUIRE_DIRECT_TIMELINE=1\nOC_E2E_EMAIL="v5-evals@claudeai.chat"\nexport CI=1\n');
     mkdirSync(path.join(dir, "e2e/session-display/tests"), { recursive: true });
     git("add", "."); git("commit", "-qm", "test: fixture proof metadata");
     const rootFixCommit = git("rev-parse", "HEAD").slice(0, 8);
     const manifest = {
       schema: 2, scope: "metadata fixture; not a live deployment proof",
-      fixedLiveMatrix: [{ engine: "codex", model: "gpt-5.6-luna" }, { engine: "ccb", model: "deepseek-v4-flash" }],
+      fixedLiveMatrix: [{ engine: "codex", model: "gpt-6-luna" }, { engine: "ccb", model: "deepseek-v4-flash" }],
       incidents: [{ id: "INC-20260909-P2-GATE-SCHEMA", occurredAt: "2026-09-09", severity: "P2",
         symptom: "synthetic metadata admission", rootFixCommit,
         regressions: [

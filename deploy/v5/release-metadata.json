@@ -266,7 +266,10 @@
     "20261219020800_selfhost_remote_lease_scope",
     "20261219063100_flow_media_layers_svg_modes",
     "20261220185800_desktop_device_project_roots",
-    "20261220190000_client_session_execution_device"
+    "20261220190000_client_session_execution_device",
+    "20261221071201_verification_matrix_gpt6_luna_expand",
+    "20261221071202_verification_matrix_gpt6_luna_validate",
+    "20261221071203_verification_matrix_gpt6_luna_switch"
   ],
   "capabilities": [
     "sessions-store-pg-v1",

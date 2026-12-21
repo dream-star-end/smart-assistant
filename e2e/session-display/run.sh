@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # V5 candidate regression gate. The live matrix and identity are intentionally immutable:
-#   Codex = gpt-5.6-luna; CCB = deepseek-v4-flash; account = v5-evals.
+#   Codex = gpt-6-luna; CCB = deepseek-v4-flash; account = v5-evals.
 # The ordinary billable v5-canary smoke remains scripts/v5-smoke-turn-canary.mjs.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -96,7 +96,7 @@ if [ -z "${OC_E2E_SESSION_PREFIX:-}" ]; then
 fi
 [[ "$OC_E2E_SESSION_PREFIX" =~ ^e2e-[a-z0-9]+-$ ]] || die "OC_E2E_SESSION_PREFIX 非法"
 
-MATRIX=(gpt-5.6-luna deepseek-v4-flash)
+MATRIX=(gpt-6-luna deepseek-v4-flash)
 for model in "${MATRIX[@]}"; do
   export OC_E2E_MATRIX_MODEL="$model"
   key="${model//[^a-zA-Z0-9_-]/_}"

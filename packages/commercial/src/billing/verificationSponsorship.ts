@@ -4,7 +4,7 @@ import { DISPATCH_LEASE_TTL_MS } from "../dispatch/turnDispatchStore.js";
 /** Placeholder owner written by cron-origin-inject before a real bridge conn exists. */
 export const CRON_ORIGIN_OWNER_PREFIX = "cron-origin:";
 
-export const VERIFICATION_MODELS = ["deepseek-v4-flash", "gpt-5.6-luna"] as const;
+export const VERIFICATION_MODELS = ["deepseek-v4-flash", "gpt-6-luna"] as const;
 export type VerificationModel = (typeof VERIFICATION_MODELS)[number];
 
 export interface VerificationSponsorshipSnapshot {

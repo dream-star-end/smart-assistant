@@ -6,7 +6,7 @@ import { defineConfig, devices } from '@playwright/test';
 
 const TURN_TIMEOUT = Number(process.env.OC_E2E_TURN_TIMEOUT ?? 120_000);
 const MATRIX_MODEL = process.env.OC_E2E_MATRIX_MODEL;
-if (MATRIX_MODEL !== 'gpt-5.6-luna' && MATRIX_MODEL !== 'deepseek-v4-flash') {
+if (MATRIX_MODEL !== 'gpt-6-luna' && MATRIX_MODEL !== 'deepseek-v4-flash') {
   throw new Error('OC_E2E_MATRIX_MODEL must be the fixed Luna/DeepSeek matrix member');
 }
 const REPORT_KEY = MATRIX_MODEL.replace(/[^a-zA-Z0-9_-]/g, '_');

@@ -217,7 +217,7 @@ test('停止:3s 内进终态 + 不再有增量帧 + 不额外计费不复活', a
     settled.turnErrorFriction,
     '用户主动停止是预期终态，不得上报 turn_error 产品故障信号',
   ).toBe(0);
-  if (cfg.model === 'gpt-5.6-luna') {
+  if (cfg.model === 'gpt-6-luna') {
     if (settled.outcomes === 'interrupted') {
       expect(
         settled.usageRows,

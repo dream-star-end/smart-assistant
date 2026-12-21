@@ -20,7 +20,7 @@ const ROOT = resolve(import.meta.dirname, "..");
 const MANIFEST = join(ROOT, "e2e/session-display/incidents.json");
 const WAIVERS = join(ROOT, "e2e/session-display/incident-waivers.json");
 const FIXED_MATRIX = [
-  { engine: "codex", model: "gpt-5.6-luna" },
+  { engine: "codex", model: "gpt-6-luna" },
   { engine: "ccb", model: "deepseek-v4-flash" },
 ];
 const PROOF_LAYERS = new Set(["browser", "live-e2e", "deploy-gate"]);
@@ -364,7 +364,7 @@ function resolveRunner(layer: string, path: string): RunnerVerdict {
 const manifest = JSON.parse(readFileSync(MANIFEST, "utf8")) as Manifest;
 if (manifest.schema !== 2) fail(`schema must be 2, got ${manifest.schema}`);
 if (JSON.stringify(manifest.fixedLiveMatrix) !== JSON.stringify(FIXED_MATRIX)) {
-  fail("fixedLiveMatrix must be exactly Codex/gpt-5.6-luna + CCB/deepseek-v4-flash");
+  fail("fixedLiveMatrix must be exactly Codex/gpt-6-luna + CCB/deepseek-v4-flash");
 }
 if (!Array.isArray(manifest.incidents) || manifest.incidents.length === 0) fail("incidents must not be empty");
 
@@ -518,7 +518,7 @@ for (const name of readdirSync(specsDir).filter((name) => name.endsWith(".spec.t
 }
 
 const runner = readFileSync(join(ROOT, "e2e/session-display/run.sh"), "utf8");
-if (!/MATRIX=\(gpt-5\.6-luna deepseek-v4-flash\)/.test(runner)) fail("run.sh fixed matrix drifted");
+if (!/MATRIX=\(gpt-6-luna deepseek-v4-flash\)/.test(runner)) fail("run.sh fixed matrix drifted");
 if (!runner.includes("OC_E2E_REQUIRE_DIRECT_TIMELINE=1")) fail("run.sh must fail closed on direct-timeline skips");
 if (!runner.includes('OC_E2E_EMAIL="v5-evals@claudeai.chat"')) fail("run.sh must use v5-evals");
 if (!runner.includes("export CI=1")) fail("run.sh must forbid focused test subsets");

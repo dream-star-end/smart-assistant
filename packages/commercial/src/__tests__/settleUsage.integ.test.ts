@@ -181,7 +181,7 @@ async function createVerificationCcbTurn(input: {
        (token_hash,user_id,session_prefix,allowed_models,expected_release,
         expected_generation,approval_ref,expires_at)
      VALUES (encode(public.digest(convert_to($1,'UTF8'),'sha256'),'hex'),$2,$1,
-             ARRAY['deepseek-v4-flash','gpt-5.6-luna']::text[],$3,$4,
+             ARRAY['deepseek-v4-flash','gpt-6-luna']::text[],$3,$4,
              'test:lease-sponsorship',NOW()+INTERVAL '10 minutes')
      RETURNING id::text`,
     [input.prefix, uid.toString(), release, input.generation],
@@ -835,7 +835,7 @@ describe("settleUsageAndLedger (integ)", () => {
          (token_hash,user_id,session_prefix,allowed_models,expected_release,
           expected_generation,approval_ref,expires_at)
        VALUES (encode(public.digest(convert_to($1,'UTF8'),'sha256'),'hex'),$2,$1,
-               ARRAY['deepseek-v4-flash','gpt-5.6-luna']::text[],
+               ARRAY['deepseek-v4-flash','gpt-6-luna']::text[],
                '/srv/rel-sponsored-test',7,'test:verification',NOW()+INTERVAL '10 minutes')`,
       [sessionPrefix, uid.toString()],
     );
@@ -902,14 +902,14 @@ describe("settleUsageAndLedger (integ)", () => {
          (token_hash,user_id,session_prefix,allowed_models,expected_release,
           expected_generation,approval_ref,expires_at)
        VALUES (encode(public.digest(convert_to($1,'UTF8'),'sha256'),'hex'),$2,$1,
-               ARRAY['deepseek-v4-flash','gpt-5.6-luna']::text[],
+               ARRAY['deepseek-v4-flash','gpt-6-luna']::text[],
                '/srv/rel-tamper-test',8,'test:tamper',NOW()+INTERVAL '10 minutes')`,
       [prefix, uid.toString()],
     );
     const sponsorship = await admitVerificationSponsorship(getPool(), {
       requestId: "req-sponsored-tamper",
       userId: uid,
-      model: "gpt-5.6-luna",
+      model: "gpt-6-luna",
       sessionId,
     });
     assert.ok(sponsorship);
@@ -918,7 +918,7 @@ describe("settleUsageAndLedger (integ)", () => {
       userId: uid,
       accountId: null,
       requestId: "req-sponsored-tamper",
-      model: "gpt-5.6-luna",
+      model: "gpt-6-luna",
       usage: makeUsage(),
       snapshotJson: SNAPSHOT_JSON,
       costCredits: 300n,
@@ -1292,7 +1292,7 @@ describe("settleUsageAndLedger (integ)", () => {
     const aux = await resolveAuthorityTurnDispatchSponsorship(getPool(), {
       requestId: "lease-aux",
       userId: turn.uid,
-      model: "gpt-5.6-luna",
+      model: "gpt-6-luna",
       canonicalModel: "deepseek-v4-flash",
       authorityTurnId: turn.binding.authorityTurnId,
     });
@@ -1305,8 +1305,8 @@ describe("settleUsageAndLedger (integ)", () => {
     const auxAsCanonical = await resolveAuthorityTurnDispatchSponsorship(getPool(), {
       requestId: "lease-aux-wrong-canonical",
       userId: turn.uid,
-      model: "gpt-5.6-luna",
-      canonicalModel: "gpt-5.6-luna",
+      model: "gpt-6-luna",
+      canonicalModel: "gpt-6-luna",
       authorityTurnId: turn.binding.authorityTurnId,
     });
     assert.equal(auxAsCanonical.kind, "conflict");
@@ -1334,5 +1334,59 @@ describe("settleUsageAndLedger (integ)", () => {
       "SELECT count(*)::text FROM verification_sponsored_requests WHERE request_id='lease-expired'",
     );
     assert.equal(sponsored.rows[0].count, "0");
+  });
+
+  test("OCV5-1502: widened checks retain historical gpt-5.6-luna rows while runtime sponsorship admits only gpt-6-luna", async (t) => {
+    if (skipIfNoPg(t)) return;
+    const uid = await createUser("v5-evals-ocv5-1502@example.com", 1000n);
+    const legacyPrefix = "e2e-cccccccccccccccccccc-";
+    const activePrefix = "e2e-dddddddddddddddddddd-";
+    await query(
+      `UPDATE deploy_state
+          SET generation=1502, phase='stable', active_slot='A', active_release='/srv/rel-1502',
+              candidate_slot=NULL, candidate_release=NULL
+        WHERE singleton=true`,
+    );
+    const legacyRun = await query<{ id: string }>(
+      `INSERT INTO verification_runs
+         (token_hash,user_id,session_prefix,allowed_models,expected_release,
+          expected_generation,approval_ref,expires_at)
+       VALUES (encode(public.digest(convert_to($1,'UTF8'),'sha256'),'hex'),$2,$1,
+               ARRAY['deepseek-v4-flash','gpt-5.6-luna']::text[],
+               '/srv/rel-1502',1502,'test:legacy-row',NOW()+INTERVAL '10 minutes')
+       RETURNING id::text`,
+      [legacyPrefix, uid.toString()],
+    );
+    await query(
+      `INSERT INTO verification_sponsored_requests
+         (request_id,run_id,user_id,model,session_id,release_id,generation)
+       VALUES ('req-legacy-1502',$1,$2,'gpt-5.6-luna',$3,'/srv/rel-1502',1502)`,
+      [legacyRun.rows[0].id, uid.toString(), `${legacyPrefix}codex`],
+    );
+    const retiredAdmitted = await admitVerificationSponsorship(getPool(), {
+      requestId: "req-retired-1502",
+      userId: uid,
+      model: "gpt-5.6-luna",
+      sessionId: `${legacyPrefix}codex`,
+    });
+    assert.equal(retiredAdmitted, null);
+
+    await query(
+      `INSERT INTO verification_runs
+         (token_hash,user_id,session_prefix,allowed_models,expected_release,
+          expected_generation,approval_ref,expires_at)
+       VALUES (encode(public.digest(convert_to($1,'UTF8'),'sha256'),'hex'),$2,$1,
+               ARRAY['deepseek-v4-flash','gpt-6-luna']::text[],
+               '/srv/rel-1502',1502,'test:active-1502',NOW()+INTERVAL '10 minutes')`,
+      [activePrefix, uid.toString()],
+    );
+    const activeAdmitted = await admitVerificationSponsorship(getPool(), {
+      requestId: "req-active-1502",
+      userId: uid,
+      model: "gpt-6-luna",
+      sessionId: `${activePrefix}codex`,
+    });
+    assert.ok(activeAdmitted);
+    assert.equal(activeAdmitted.model, "gpt-6-luna");
   });
 });

@@ -9784,9 +9784,9 @@ wait $!
       INSERT INTO ${schema}.users(id,email,credits)
       VALUES (626,'v5-evals@claudeai.chat',100);
       INSERT INTO ${schema}.model_catalog(model_id,state,engine,provider_id)
-      VALUES ('gpt-5.6-luna','active','codex','codex');
+      VALUES ('gpt-6-luna','active','codex','codex');
       INSERT INTO ${schema}.model_pricing(model_id,enabled,visibility)
-      VALUES ('gpt-5.6-luna',TRUE,'public'),('deepseek-v4-flash',TRUE,'public');
+      VALUES ('gpt-6-luna',TRUE,'public'),('deepseek-v4-flash',TRUE,'public');
     `)
     assert.equal(setup.status, 0, setup.stderr || setup.stdout)
 
@@ -9826,8 +9826,8 @@ wait $!
 
     const hideAndGrant = psql(
       `
-      UPDATE model_pricing SET visibility='hidden' WHERE model_id='gpt-5.6-luna';
-      INSERT INTO model_visibility_grants(user_id,model_id) VALUES (626,'gpt-5.6-luna');
+      UPDATE model_pricing SET visibility='hidden' WHERE model_id='gpt-6-luna';
+      INSERT INTO model_visibility_grants(user_id,model_id) VALUES (626,'gpt-6-luna');
     `,
       true,
     )
@@ -9836,7 +9836,7 @@ wait $!
     assert.equal(hiddenGrantedLuna.status, 0, hiddenGrantedLuna.stderr || hiddenGrantedLuna.stdout)
 
     const removeGrant = psql(
-      "DELETE FROM model_visibility_grants WHERE user_id=626 AND model_id='gpt-5.6-luna'",
+      "DELETE FROM model_visibility_grants WHERE user_id=626 AND model_id='gpt-6-luna'",
       true,
     )
     assert.equal(removeGrant.status, 0, removeGrant.stderr || removeGrant.stdout)
@@ -9859,10 +9859,10 @@ wait $!
       ])
     const manifest = JSON.parse(manifestRaw)
     assert.deepEqual(manifest.fixedLiveMatrix, [
-      { engine: 'codex', model: 'gpt-5.6-luna' },
+      { engine: 'codex', model: 'gpt-6-luna' },
       { engine: 'ccb', model: 'deepseek-v4-flash' },
     ])
-    assert.match(runner, /MATRIX=\(gpt-5\.6-luna deepseek-v4-flash\)/)
+    assert.match(runner, /MATRIX=\(gpt-6-luna deepseek-v4-flash\)/)
     assert.match(runner, /OC_E2E_EMAIL="v5-evals@claudeai\.chat"/)
     assert.match(runner, /OC_E2E_REQUIRE_DIRECT_TIMELINE=1/)
     assert.match(runner, /export CI=1/)

@@ -5,7 +5,7 @@
 
 | 底座 | 固定模型 | 身份 |
 |---|---|---|
-| Codex | `gpt-5.6-luna` | `v5-evals@claudeai.chat` |
+| Codex | `gpt-6-luna` | `v5-evals@claudeai.chat` |
 | CC/CCB | `deepseek-v4-flash` | `v5-evals@claudeai.chat` |
 
 模型和身份不可由调用者覆盖。旧变量 `OC_E2E_MODEL` 会直接报错；`run.sh` 内部固定
@@ -88,7 +88,7 @@ egress，成功后恢复 predecessor；master finalize 成为 stable 后再从 d
 同一份已测试 egress，失败则回退两面。
 
 ```text
-reports/gpt-5_6-luna/{results.json,junit.xml,html/}
+reports/gpt-6-luna/{results.json,junit.xml,html/}
 reports/deepseek-v4-flash/{results.json,junit.xml,html/}
 ```
 
