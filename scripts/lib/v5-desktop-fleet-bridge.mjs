@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 
-const BASE = 'c850e6ac093d3f41674870a8719793aa1c6239ee'
+const BASE = 'c2073c476a2398170e9b0823c9a8be513b129ead'
 const PREVIOUS = '0652508cb096eeea317772e0eba8df1127a7af39'
 const CONTRACT = '20261215095530_desktop_fleet_contract'
 const PROFILE = 'deploy/v5/desktop-fleet-bridge.json'

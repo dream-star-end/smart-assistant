@@ -422,9 +422,9 @@ function isBoxNativeOwnedForAutoCompact(
       session._idlePreExpiryActive ||
       session._idleRunning ||
       opts?.executionDescriptor?.contextOwner === BOX_NATIVE_CONTEXT_OWNER ||
-      opts?.modelAuthority?.executionDescriptor?.contextOwner === BOX_NATIVE_CONTEXT_OWNER ||
       session._boxContextOwner === BOX_NATIVE_CONTEXT_OWNER ||
-      isBoxApiModel(effectiveModel),
+      isBoxApiModel(effectiveModel) ||
+      opts?.modelAuthority?.executionDescriptor?.contextOwner === BOX_NATIVE_CONTEXT_OWNER,
   )
 }
 
