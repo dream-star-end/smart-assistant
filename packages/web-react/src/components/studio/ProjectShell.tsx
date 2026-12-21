@@ -20,12 +20,21 @@ export function ProjectShell(props: {
   navigate: (r: StudioRoute, replace?: boolean) => void
 }) {
   const { auth, projectId, page, navigate } = props
-  const { state, reload, refresh, applyProject } = useStudioProject(auth, projectId)
+  const {
+    state,
+    reload,
+    refresh,
+    retryNow,
+    applyProject,
+    applyWorkflow,
+    consecutiveErrors,
+    pollError,
+  } = useStudioProject(auth, projectId)
   const stage = state.state === 'ready' ? workStage(state.view) : null
 
   // Editing or choosing a page takes control for this project's open shell lifetime.
   // Progress indicators still advance, while local form drafts stay mounted.
-  const followEnabled = useRef(page !== 'board' && page !== 'review')
+  const followEnabled = useRef(page !== 'board' && page !== 'review' && page !== 'timeline')
   const disableFollow = () => {
     followEnabled.current = false
   }
@@ -38,7 +47,7 @@ export function ProjectShell(props: {
   }, [])
   const followed = useRef<{ id: string; stage: StudioStage } | null>(null)
   useEffect(() => {
-    if (!stage || page === 'board' || page === 'review') return
+    if (!stage || page === 'board' || page === 'review' || page === 'timeline') return
     const prev = followed.current?.id === projectId ? followed.current.stage : null
     followed.current = { id: projectId, stage }
     if (!followEnabled.current) return
@@ -73,6 +82,10 @@ export function ProjectShell(props: {
       view={state.view}
       onEdit={disableFollow}
       onProject={applyProject}
+      onWorkflowSync={applyWorkflow}
+      pollDegraded={consecutiveErrors >= 3}
+      pollError={pollError}
+      onRetryPoll={retryNow}
       reload={reload}
       refresh={refresh}
     />

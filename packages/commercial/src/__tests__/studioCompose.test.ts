@@ -953,4 +953,31 @@ describe('ComposeRunner (OCV5-588)', () => {
     assert.equal(hang.created.length, 1, 'the queued job never started a container')
     assert.equal(((await first) as ComposeRunnerError).code, 'COMPOSE_TIMEOUT')
   })
+
+  test('OCV5-1520 P2: ComposeRunner.run kills container immediately when AbortSignal fires and compose includes -shortest for audio', async () => {
+    const cmdWithAudio = buildCommand({
+      op: 'compose',
+      spec: { ...MUSIC_BASE, music: { file: 'm.mp3' } },
+    })
+    assert.ok(cmdWithAudio.argv.includes('-shortest'), 'audio compose should include -shortest for A/V tail alignment')
+
+    const root = await setup()
+    const hang = fakeDocker({ hang: true })
+    const r = new ComposeRunner({
+      hostLock: TEST_LOCK,
+      docker: hang,
+      imageId: IMAGE,
+      root,
+      chownOutput: false,
+      timeoutMsOverride: 30_000,
+    })
+    const { inDir } = await r.prepare('job-00000019')
+    await writeFile(join(inDir, 'a.mp4'), 'x')
+    const ac = new AbortController()
+    const runP = r.run('job-00000019', { op: 'probe', file: 'a.mp4' }, ac.signal)
+    await new Promise((res) => setTimeout(res, 20))
+    ac.abort(new Error('lease lost'))
+    await assert.rejects(runP, (e: unknown) => e instanceof ComposeRunnerError && e.code === 'COMPOSE_TIMEOUT')
+    assert.equal(hang.created[0]?.killed, true, 'aborted compose container must be killed immediately')
+  })
 })

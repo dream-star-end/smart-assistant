@@ -25,7 +25,7 @@ export async function reserveAudio(c: PoolClient, uid: string, count = 1) {
     rows: [usage],
   } = await c.query<{ mine: number; total: number; pending: number }>(
     `SELECT count(*)::int AS total, count(*) FILTER (WHERE key=$1)::int AS mine,
-      (SELECT count(*)::int FROM studio_tasks WHERE kind='creative' AND status IN ('queued','leased')
+      (SELECT count(*)::int FROM studio_tasks WHERE kind IN ('creative','workflow_node') AND status IN ('queued','leased')
        AND payload->>'sharedAudio'='true') AS pending
      FROM rate_limit_events WHERE scope='studio.google-audio' AND created_at>=now()-interval '24 hours'`,
     [uid],

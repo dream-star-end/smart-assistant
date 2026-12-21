@@ -10,6 +10,7 @@ export type SidebarSolarIconName =
   | "newChat"
   | "library"
   | "tasks"
+  | "studio"
   | "plugins"
   | "skills"
   | "sites"
@@ -32,6 +33,10 @@ const SIDEBAR_SOLAR_PATHS: Record<SidebarSolarIconName, SolarDuotoneSpec> = {
   tasks: [
     "M10.5 7.5a.7.7 0 0 0-1-1L7.1 8.9l-.6-.6a.7.7 0 0 0-1 1l1.1 1.2a.8.8 0 0 0 1.1 0l2.8-3ZM13 8.2a.8.8 0 1 0 0 1.6h5a.8.8 0 1 0 0-1.6h-5Zm-2.5 6.3a.7.7 0 0 0-1-1l-2.4 2.4-.6-.6a.7.7 0 0 0-1 1l1.1 1.2a.8.8 0 0 0 1.1 0l2.8-3ZM13 15.2a.8.8 0 1 0 0 1.6h5a.8.8 0 1 0 0-1.6h-5Z",
     SQ,
+  ],
+  studio: [
+    "M3.2 8.5h17.6V7a4 4 0 0 0-4-4h-.7l-2.3 4h-3l2.3-4H9.6L7.3 7h-3l2.1-3.6A4 4 0 0 0 3.2 7v1.5Zm7.3 3.2a.8.8 0 0 0-1.2.7v5.2a.8.8 0 0 0 1.2.7l4.6-2.6a.8.8 0 0 0 0-1.4l-4.6-2.6Z",
+    "M3.2 8.5h17.6V17a4 4 0 0 1-4 4H7.2a4 4 0 0 1-4-4V8.5Z",
   ],
   plugins: [
     "M13 16a3 3 0 0 1 3-3h3a3 3 0 0 1 3 3v3a3 3 0 0 1-3 3h-3a3 3 0 0 1-3-3v-3ZM2 5a3 3 0 0 1 3-3h3a3 3 0 0 1 3 3v3a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V5Zm15.5-2.2a.7.7 0 0 1 .7.7v2.3h2.3a.7.7 0 1 1 0 1.4h-2.3v2.3a.7.7 0 1 1-1.4 0V7.2h-2.3a.7.7 0 1 1 0-1.4h2.3V3.5a.7.7 0 0 1 .7-.7Z",
@@ -92,7 +97,12 @@ export function SidebarSolarIcon({
       spec={SIDEBAR_SOLAR_PATHS[name]}
       size={size}
       iconName={name}
-      className={cn("oc-sb-solar-icon shrink-0", `oc-sb-solar-${name}`, className)}
+      className={cn(
+        "oc-sb-solar-icon shrink-0",
+        `oc-sb-solar-${name}`,
+        name === "studio" && "text-[#d6336c] dark:text-[#f783ac]",
+        className,
+      )}
     />
   );
 }

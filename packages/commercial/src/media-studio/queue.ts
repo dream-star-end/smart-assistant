@@ -237,6 +237,11 @@ export async function cancelQueuedStudioTasks(db: Db, projectId: string): Promis
         WHERE project_id=$1 AND status IN ('queued','running')
           AND id::text IN (SELECT take_id FROM c WHERE take_id IS NOT NULL)
        RETURNING id
+     ), wn AS (
+       UPDATE studio_workflow_nodes
+          SET status='canceled', progress=0, progress_label='已取消', updated_at=NOW()
+        WHERE project_id=$1 AND status='queued'
+       RETURNING id
      ), p AS (
        UPDATE studio_projects
           SET reserved_credits = GREATEST(0, reserved_credits - (SELECT COALESCE(SUM(held), 0) FROM c))

@@ -28,6 +28,7 @@ import type {
   StudioProjectView,
   StudioTake,
 } from '../../../lib/studio/types'
+import type { WorkflowNode } from '../../../lib/studio/workflowTypes'
 import type { AuthSession } from '../../../lib/types'
 import { useToast } from '../../ui'
 import { MediaThumb } from '../MediaThumb'
@@ -41,10 +42,20 @@ const KIND_LABEL: Record<StudioTake['ownerKind'], string> = {
   final: '合成',
 }
 
-/** Credits per take kind (and provider), in the order the pipeline spends them. */
-export function costBreakdown(
-  takes: StudioTake[],
-): Array<{ label: string; count: number; credits: number }> {
+const WORKFLOW_KIND_LABEL: Partial<Record<WorkflowNode['kind'], string>> = {
+  gen_image: '图像',
+  gen_video: '视频',
+  gen_tts: '配音',
+  gen_music: '音乐',
+  gen_sfx: '音效',
+  proc_upscale: '超分',
+  compose_cut: '合成',
+}
+
+function takeCostKind(
+  t: StudioTake,
+  workflowNodesById?: ReadonlyMap<string, WorkflowNode>,
+): { kind: string; rank: number } {
   const order: StudioTake['ownerKind'][] = [
     'bible',
     'shot_frame',
@@ -53,14 +64,63 @@ export function costBreakdown(
     'music',
     'final',
   ]
+  const wfNode = workflowNodesById?.get(t.ownerId)
+  if (wfNode) {
+    const label = WORKFLOW_KIND_LABEL[wfNode.kind]
+    if (label) {
+      const rank =
+        wfNode.kind === 'gen_image' || wfNode.kind === 'proc_upscale'
+          ? 1
+          : wfNode.kind === 'gen_video'
+            ? 2
+            : wfNode.kind === 'gen_tts'
+              ? 3
+              : wfNode.kind === 'gen_music' || wfNode.kind === 'gen_sfx'
+                ? 4
+                : 5
+      return { kind: label, rank }
+    }
+  }
+  if (t.ownerKind === 'bible') {
+    const prov = t.provider || ''
+    const op = t.op || ''
+    if (/speech|tts|voice|eleven/i.test(prov)) {
+      return { kind: '配音', rank: 3 }
+    }
+    if (/music|lyria|suno/i.test(prov)) {
+      return { kind: '音乐', rank: 4 }
+    }
+    if (/sfx/i.test(prov)) {
+      return { kind: '音效', rank: 4 }
+    }
+    if (prov === 'flow-video' || /video/i.test(prov)) {
+      return { kind: '视频', rank: 2 }
+    }
+    if (!prov) {
+      if (/tts|voice|speech|dialogue/i.test(op)) return { kind: '配音', rank: 3 }
+      if (/music/i.test(op)) return { kind: '音乐', rank: 4 }
+      if (/sfx/i.test(op)) return { kind: '音效', rank: 4 }
+      if (/video/i.test(op)) return { kind: '视频', rank: 2 }
+    }
+  }
+  return { kind: KIND_LABEL[t.ownerKind], rank: order.indexOf(t.ownerKind) }
+}
+
+/** Credits per take kind (and provider), in the order the pipeline spends them. */
+export function costBreakdown(
+  takes: StudioTake[],
+  workflowNodes?: readonly WorkflowNode[],
+): Array<{ label: string; count: number; credits: number }> {
+  const nodesById = workflowNodes?.length
+    ? new Map(workflowNodes.map((n) => [n.id, n]))
+    : undefined
   const rows = new Map<string, { label: string; count: number; credits: number; rank: number }>()
   for (const t of takes) {
     const credits = Number(t.costCredits) || 0
     if (t.status === 'queued' || t.status === 'running') continue
-    const kind =
-      t.ownerKind === 'bible' && t.provider === 'flow-video' ? '视频' : KIND_LABEL[t.ownerKind]
+    const { kind, rank } = takeCostKind(t, nodesById)
     const label = `${kind}${t.provider ? ` · ${t.provider}` : ''}`
-    const row = rows.get(label) ?? { label, count: 0, credits: 0, rank: order.indexOf(t.ownerKind) }
+    const row = rows.get(label) ?? { label, count: 0, credits: 0, rank }
     row.count += 1
     row.credits += credits
     rows.set(label, row)
@@ -108,13 +168,36 @@ export function FinalPage(props: {
   onReload?: () => void
 }) {
   const { auth, view } = props
-  const films = useMemo(() => finalFilms(view), [view])
+  const isWorkflowProject = Boolean(view.workflow && view.shots.length === 0)
+  const films = useMemo(() => {
+    const base = finalFilms(view)
+    if (base.length > 0 || !view.workflow) return base
+    const composeNodes = view.workflow.nodes.filter((n) => n.kind === 'compose_cut')
+    const out: StudioTake[] = []
+    for (const node of composeNodes) {
+      const byActive = node.activeTakeId
+        ? view.takes.find((t) => t.id === node.activeTakeId && t.status === 'succeeded' && t.blobSha)
+        : undefined
+      if (byActive) {
+        out.push(byActive)
+        continue
+      }
+      const latestNodeTake = view.takes
+        .filter((t) => t.ownerId === node.id && t.status === 'succeeded' && t.blobSha)
+        .sort((a, b) => b.version - a.version)[0]
+      if (latestNodeTake) out.push(latestNodeTake)
+    }
+    return out.sort((a, b) => b.version - a.version)
+  }, [view])
   const latest = films[0] ?? null
   const cards = useMemo(
     () => [...view.shots].sort((a, b) => a.ordinal - b.ordinal).map((s) => shotCard(view, s)),
     [view],
   )
-  const costs = useMemo(() => costBreakdown(view.takes), [view.takes])
+  const costs = useMemo(
+    () => costBreakdown(view.takes, view.workflow?.nodes),
+    [view.takes, view.workflow?.nodes],
+  )
   // The picker starts on the newest film's own format (FE-6).
   const [res, setRes] = useState<ExportResolution>(() => variantOf(latest).resolution)
   const [subs, setSubs] = useState<ExportSubtitles>(() => variantOf(latest).subtitles)
@@ -173,7 +256,32 @@ export function FinalPage(props: {
   const url = useBlobUrl(auth, shown?.blobSha)
   const srtUrl = useBlobUrl(auth, film && subs === 'srt' ? film.final?.srtSha : null)
   const qa = (shown?.qa ?? null) as Record<string, unknown> | null
-  const totalSec = cards.reduce((s, c) => s + c.seconds, 0)
+  const totalSec = useMemo(() => {
+    if (cards.length > 0) return cards.reduce((s, c) => s + c.seconds, 0)
+    if (shown?.durationMs && shown.durationMs > 0) return shown.durationMs / 1000
+    const tlClips = view.workflow?.timeline?.clips ?? []
+    if (tlClips.length > 0) {
+      return tlClips.reduce((sum, c) => {
+        const span = c.outSec > c.inSec ? c.outSec - c.inSec : c.durationSec
+        return sum + Math.max(0, Number(span) || 0)
+      }, 0)
+    }
+    const wfNodes = view.workflow?.nodes ?? []
+    if (wfNodes.length > 0) {
+      let mediaSec = 0
+      for (const n of wfNodes) {
+        if (n.kind !== 'gen_video' && n.kind !== 'compose_cut') continue
+        const take = n.activeTakeId ? view.takes.find((t) => t.id === n.activeTakeId) : undefined
+        if (take?.durationMs && take.durationMs > 0) {
+          mediaSec += take.durationMs / 1000
+        } else if (typeof n.config?.durationSec === 'number' && n.config.durationSec > 0) {
+          mediaSec += n.config.durationSec
+        }
+      }
+      if (mediaSec > 0) return mediaSec
+    }
+    return 0
+  }, [cards, shown, view.workflow, view.takes])
   const credits = shown?.final?.credits ?? []
   const creditsUrl = useMemo(() => {
     if (!credits.length || typeof URL.createObjectURL !== 'function') return null
@@ -275,14 +383,16 @@ export function FinalPage(props: {
                 className="st-cap"
                 style={{ color: 'var(--st-stage-muted)', maxWidth: 420, textAlign: 'center' }}
               >
-                所有镜头通过、配音和配乐就绪后，导演助手会在合成沙箱里剪成成片，并做一次成片质量评估。
+                {isWorkflowProject
+                  ? '在工作流画布中完成画面与音频节点后，运行「多轨合成导出」节点或在「时间轴精剪」里合成最终成片。'
+                  : '所有镜头通过、配音和配乐就绪后，导演助手会在合成沙箱里剪成成片，并做一次成片质量评估。'}
               </div>
               <button
                 type="button"
                 className="st-btn st-btn-sm st-glass"
                 onClick={props.onOpenBoard}
               >
-                看镜头进度
+                {isWorkflowProject ? '返回工作流画布' : '看镜头进度'}
               </button>
             </div>
           )}
@@ -489,11 +599,44 @@ export function FinalPage(props: {
               <div className="st-cap">还没有产生费用。</div>
             ) : (
               <>
-                <div className="st-cost-bar" aria-hidden="true">
-                  {costs.map((r, i) => (
-                    <i key={r.label} style={{ flex: r.credits, opacity: 1 - i * 0.12 }} />
-                  ))}
-                </div>
+                {(() => {
+                  const spent = Number(view.project.spentCredits) || 0
+                  const budget = Number(view.project.budgetCredits) || 0
+                  const denom = Math.max(budget, spent, 1)
+                  return (
+                    <div
+                      className="st-cost-bar"
+                      aria-hidden="true"
+                      style={{ background: 'var(--hover)' }}
+                    >
+                      {costs.map((r, i) => {
+                        const pct = Math.min(100, (r.credits / denom) * 100)
+                        return (
+                          <i
+                            key={r.label}
+                            style={{
+                              width: `${pct}%`,
+                              minWidth: r.credits > 0 ? 3 : 0,
+                              flex: 'none',
+                              opacity: Math.max(0.4, 1 - i * 0.12),
+                            }}
+                          />
+                        )
+                      })}
+                      {otherCost > 0 && (
+                        <i
+                          key="__other"
+                          style={{
+                            width: `${Math.min(100, (otherCost / denom) * 100)}%`,
+                            minWidth: 3,
+                            flex: 'none',
+                            opacity: 0.45,
+                          }}
+                        />
+                      )}
+                    </div>
+                  )
+                })()}
                 <dl className="st-cost">
                   {costs.map((r) => (
                     <div key={r.label} className="st-row">

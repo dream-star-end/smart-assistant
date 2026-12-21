@@ -377,6 +377,10 @@ export function studioErrorText(err: unknown): string {
       case 'FLOW_BRIDGE_OFFLINE':
       case 'FLOW_BRIDGE_LOST':
         return 'Google Flow 连接已断开，请稍后重试'
+      case 'BRIDGE_OFFLINE':
+        return '模型桥接服务暂时离线，请稍后重试'
+      case 'STUDIO_PROVIDER_UNCONFIGURED':
+        return '所选模型通道未开通或未配置，请换用其他可用模型'
       case 'FLOW_INSUFFICIENT_CREDITS':
         return '积分不足，无法使用 Google Flow 生成，请补充积分或换用其他模型'
       case 'FLOW_BUSY':

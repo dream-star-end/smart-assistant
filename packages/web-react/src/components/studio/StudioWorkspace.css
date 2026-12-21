@@ -41,8 +41,12 @@
 .sw-main .st-review-side{width:280px}
 .sw-main .st-review-main{padding:12px}
 .sw-main .st-brief{flex-direction:column;overflow-y:auto}
-.sw-main .st-brief-main{flex:none;overflow:visible}
-.sw-main .st-brief-side{width:auto;flex:none;overflow:visible}
+.sw-main .st-brief-main{flex:none;overflow:visible;padding:16px}
+.sw-main .st-brief-side{width:auto;flex:none;overflow:visible;border-left:0;border-top:1px solid var(--border)}
+.sw-main .st-final{flex-direction:column;overflow-y:auto}
+.sw-main .st-final-main{flex:none;overflow:visible;padding:14px}
+.sw-main .st-final-side{width:auto;flex:none;border-left:0;border-top:1px solid var(--border)}
+.sw-main .st-final-side-body{overflow:visible;padding:14px}
 .sw-main .st-image{flex-direction:column;overflow-y:auto}
 .sw-main .st-image-lib,.sw-main .st-image-side{width:auto;flex:none}
 .sw-main .st-image-stage{flex:none;min-height:340px}

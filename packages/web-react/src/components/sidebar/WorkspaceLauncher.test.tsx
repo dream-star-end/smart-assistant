@@ -23,6 +23,7 @@ function makeCallbacks() {
   return {
     onOpenLibrary: vi.fn(),
     onOpenBoard: vi.fn(),
+    onOpenStudio: vi.fn(),
     onOpenSites: vi.fn(),
     onOpenExperts: vi.fn(),
     onOpenSkills: vi.fn(),
@@ -101,11 +102,14 @@ describe("WorkspaceLauncher（Manus 极简单列 + 低频入口默认折叠）",
     expect(onCollapsedChange).toHaveBeenCalledTimes(1);
     expect(onCollapsedChange).toHaveBeenLastCalledWith(false);
 
+    const studio = screen.getByTestId("studio-nav");
     const plugins = screen.getByTestId("plugins-nav");
     const skills = screen.getByTestId("skills-nav");
     const sites = screen.getByTestId("sites-nav");
     const experts = screen.getByTestId("experts-nav");
     expect(screen.queryByTestId("plugins-skills-nav")).toBeNull();
+    expect(studio).toHaveTextContent("媒体工坊");
+    expect(studio).toHaveAttribute("data-product-control");
     expect(plugins).toHaveTextContent("插件");
     expect(plugins).toHaveAttribute("data-product-feature", PRODUCT_CAPABILITIES.connectors.id);
     expect(skills).toHaveTextContent("技能");
@@ -214,6 +218,7 @@ describe("WorkspaceLauncher（Manus 极简单列 + 低频入口默认折叠）",
 
     fireEvent.click(screen.getByTestId("library-nav"));
     fireEvent.click(screen.getByTestId("taskboard-nav"));
+    fireEvent.click(screen.getByTestId("studio-nav"));
     fireEvent.click(screen.getByTestId("plugins-nav"));
     fireEvent.click(screen.getByTestId("skills-nav"));
     fireEvent.click(screen.getByTestId("sites-nav"));
@@ -221,6 +226,7 @@ describe("WorkspaceLauncher（Manus 极简单列 + 低频入口默认折叠）",
 
     expect(cbs.onOpenLibrary).toHaveBeenCalledTimes(1);
     expect(cbs.onOpenBoard).toHaveBeenCalledTimes(1);
+    expect(cbs.onOpenStudio).toHaveBeenCalledTimes(1);
     expect(cbs.onOpenPlugins).toHaveBeenCalledTimes(1);
     expect(cbs.onOpenSkills).toHaveBeenCalledTimes(1);
     expect(cbs.onOpenSites).toHaveBeenCalledTimes(1);
@@ -300,6 +306,7 @@ describe("WorkspaceLauncher（Manus 极简单列 + 低频入口默认折叠）",
         {...cbs}
         isLibraryActive
         boardActive
+        isStudioActive
         isPluginsActive
         isSkillsActive
         sitesActive
@@ -310,6 +317,7 @@ describe("WorkspaceLauncher（Manus 极简单列 + 低频入口默认折叠）",
     const activeTestIds = [
       "library-nav",
       "taskboard-nav",
+      "studio-nav",
       "plugins-nav",
       "skills-nav",
       "sites-nav",
@@ -333,6 +341,7 @@ describe("WorkspaceLauncher（Manus 极简单列 + 低频入口默认折叠）",
     const expected: ReadonlyArray<readonly [string, string]> = [
       ["library-nav", "library"],
       ["taskboard-nav", "tasks"],
+      ["studio-nav", "studio"],
       ["plugins-nav", "plugins"],
       ["skills-nav", "skills"],
       ["sites-nav", "sites"],

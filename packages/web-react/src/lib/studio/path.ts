@@ -5,6 +5,7 @@ export const STUDIO_PAGES = [
   'brief',
   'image',
   'board',
+  'timeline',
   'review',
   'voice',
   'music',

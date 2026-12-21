@@ -8,6 +8,7 @@ import type { Pool } from 'pg'
 import type { Logger } from '../../logging/logger.js'
 import { STUDIO_TASK_HARD_TIMEOUT_MS } from '../providers/charges.js'
 import { type StudioTask, claimStudioTasks, renewStudioTask } from '../queue.js'
+import { appendStudioEvent } from '../store.js'
 import { type AdvanceDeps, advanceProject } from './advance.js'
 import type { ComposeRunnerLike } from './compose.js'
 import { type ExecuteDeps, LeaseLostError, executeTask } from './execute.js'
@@ -32,6 +33,7 @@ export class StudioWorker {
   readonly owner: string
   private running = new Set<Promise<void>>()
   private stopped = false
+  private loopTimer: NodeJS.Timeout | undefined
   private timers: NodeJS.Timeout[] = []
 
   constructor(private readonly deps: WorkerDeps) {
@@ -58,7 +60,7 @@ export class StudioWorker {
       } catch (err) {
         this.deps.log.warn('studio_claim_failed', { err: err as Error })
       }
-      if (!this.stopped) this.timers.push(setTimeout(() => void loop(), next).unref())
+      if (!this.stopped) this.loopTimer = setTimeout(() => void loop(), next).unref()
     }
     void loop()
     const sweep = setInterval(() => void this.sweep(), SWEEP_EVERY_MS)
@@ -75,7 +77,12 @@ export class StudioWorker {
   /** Stop claiming; give in-flight tasks a moment, the rest expire to the other slot. */
   async stop(graceMs = 30_000): Promise<void> {
     this.stopped = true
+    if (this.loopTimer) {
+      clearTimeout(this.loopTimer)
+      this.loopTimer = undefined
+    }
     for (const t of this.timers) clearTimeout(t)
+    this.timers = []
     await Promise.race([
       Promise.allSettled([...this.running]),
       new Promise((r) => setTimeout(r, graceMs).unref()),
@@ -138,6 +145,45 @@ export class StudioWorker {
           LIMIT 20`,
       )
       for (const row of r.rows) await this.advance(row.id)
+      // Reclaim orphaned DAG nodes stuck in queued/running for >5 minutes with no active task.
+      const orphans = await this.deps.pool.query<{ project_id: string; id: string }>(
+        `UPDATE studio_workflow_nodes n
+            SET status = 'failed',
+                progress = 0,
+                progress_label = '任务已失效',
+                last_error = 'ORPHAN_NODE_TIMEOUT: 节点超过 5 分钟无活跃后台任务，已自动回收',
+                updated_at = NOW()
+          WHERE n.status IN ('queued', 'running')
+            AND n.updated_at < NOW() - INTERVAL '5 minutes'
+            AND NOT EXISTS (
+              SELECT 1 FROM studio_tasks t
+               WHERE t.project_id = n.project_id
+                 AND t.kind = 'workflow_node'
+                 AND t.status IN ('queued', 'leased')
+                 AND (
+                   t.payload->>'nodeId' = n.id::text
+                   OR (jsonb_typeof(t.payload->'cascadeIds') = 'array' AND t.payload->'cascadeIds' ? n.id::text)
+                 )
+            )
+         RETURNING n.project_id::text AS project_id, n.id::text AS id`,
+      )
+      for (const row of orphans.rows) {
+        await appendStudioEvent(this.deps.pool, row.project_id, 'workflow.node_status', {
+          nodeId: row.id,
+          status: 'failed',
+          progress: 0,
+          progressLabel: '任务已失效',
+          error: 'ORPHAN_NODE_TIMEOUT: 节点超过 5 分钟无活跃后台任务，已自动回收',
+        }).catch(() => {})
+      }
+      // Reclaim stale streaming director turns left behind by rolling restarts or lost SSE connections.
+      await this.deps.pool
+        .query(
+          `UPDATE studio_director_turns
+              SET status = 'failed', updated_at = NOW()
+            WHERE status = 'streaming' AND updated_at < NOW() - INTERVAL '15 minutes'`,
+        )
+        .catch(() => {})
     } catch (err) {
       this.deps.log.warn('studio_sweep_failed', { err: err as Error })
     }

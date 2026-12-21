@@ -151,7 +151,7 @@ const defaultBilling = {
 }
 export type Image2Billing = typeof defaultBilling
 
-const MAX_REFERENCE_IMAGES = 4
+export const MAX_REFERENCE_IMAGES = 4
 const MAX_PROMPT_CHARS = 8_000
 const SIZE_RE = /^(?:auto|[1-9][0-9]{2,4}x[1-9][0-9]{2,4})$/
 

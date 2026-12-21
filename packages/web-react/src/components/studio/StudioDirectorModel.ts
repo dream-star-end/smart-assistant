@@ -113,6 +113,8 @@ export function directorFeed(view: StudioProjectView) {
   for (const e of events) {
     // Plan deltas are partial JSON for the live board, not chat messages.
     if (e.type === 'plan.delta') continue
+    // Low-level DAG node status pulses belong to the workflow canvas, not the legacy director log.
+    if (e.type.startsWith('workflow.') && !field(e, 'message')) continue
     const annotationId = field(e, 'annotationId')
     const linked = annotations.has(annotationId)
     const ts = Date.parse(e.ts) || 0

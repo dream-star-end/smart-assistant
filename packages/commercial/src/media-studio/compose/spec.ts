@@ -598,7 +598,7 @@ function buildCompose(spec: ComposeSpec): BuiltCommand {
   }
 
   argv.push('-filter_complex', graph.join(';'), '-map', `[${video}]`)
-  if (audio) argv.push('-map', `[${audio}]`, '-c:a', 'aac', '-b:a', '192k', '-ar', '48000')
+  if (audio) argv.push('-map', `[${audio}]`, '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-shortest')
   else argv.push('-an')
   argv.push(
     '-c:v',

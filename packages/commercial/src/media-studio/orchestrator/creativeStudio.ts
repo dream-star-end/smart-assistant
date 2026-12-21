@@ -489,7 +489,7 @@ export async function placeCreative(
   if (!input.success) throw invalid()
   const { assetId, shotId, offsetSec, gainDb, remove } = input.data
   const p = await lock(c, uid, project, shotId)
-  if (!['running', 'awaiting_user', 'done', 'paused'].includes(p.status)) throw conflict()
+  if (!['draft', 'running', 'awaiting_user', 'done', 'paused'].includes(p.status)) throw conflict()
   const result = await c.query<{
     job: CreativeJob
     sha: string | null

@@ -28,6 +28,9 @@ import { __resetStudioProbeCache } from '../../hooks/useStudioProviders'
 import { STUDIO_PUSH_EVENT } from '../../lib/studio/push'
 import type { ProvidersView, StudioProject, StudioProjectView } from '../../lib/studio/types'
 import { StudioApp } from './StudioApp'
+import { loadBeforeAll } from '../../test/moduleLoad'
+
+loadBeforeAll(() => import('./LegacyStudioWorkspace'))
 
 const ID = '11111111-2222-4333-8444-555555555555'
 

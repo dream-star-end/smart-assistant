@@ -394,4 +394,118 @@ describe('media-studio internalHttp (/internal/v3/studio/*)', () => {
       await srv.close()
     }
   })
+
+  test('OCV5-1520: rejects unknown workflow patch keys, uses light fingerprint SQL for ?wait=, sets retryable:false on STUDIO_TOOL_OFF, and reports music-catalog empty count', async () => {
+    let viewLoads = 0
+    let fpPolls = 0
+    const fakePool = {
+      query: async (sql: string) => {
+        if (sql.includes('FROM studio_music_catalog')) {
+          return { rows: [{ n: 0 }], rowCount: 1 }
+        }
+        if (sql.includes('AS last_event_id')) {
+          fpPolls += 1
+          return {
+            rows: [
+              {
+                status: fpPolls >= 3 ? 'done' : 'running',
+                rev: fpPolls >= 3 ? 2 : 1,
+                updated_at: '2026-12-21T00:00:00Z',
+                last_event_id: String(fpPolls >= 3 ? 2 : 1),
+                active_tasks: fpPolls >= 3 ? 0 : 1,
+                active_nodes: 0,
+                active_takes: 0,
+              },
+            ],
+            rowCount: 1,
+          }
+        }
+        return { rows: [], rowCount: 0 }
+      },
+    }
+    const studio = {
+      access: studioAccess({ OC_STUDIO_ENABLED: true, OC_STUDIO_ALLOWED_UIDS: [] }),
+      pool: fakePool,
+      providers: {
+        describe: () => ({
+          kinds: [
+            {
+              kind: 'music',
+              state: 'ready',
+              providers: [{ id: 'music-catalog', label: '免版权曲库', state: 'ready', models: [] }],
+            },
+          ],
+        }),
+      },
+      store: {
+        projectView: async () => {
+          viewLoads += 1
+          return {
+            project: { id: PROJECT_ID, status: fpPolls >= 3 ? 'done' : 'running', rev: fpPolls >= 3 ? 2 : 1 },
+            takes: [],
+            assets: [],
+          }
+        },
+      },
+      workflowStore: {
+        listTemplates: async () => ({ builtins: [], mine: [] }),
+        getGraph: async () => ({ nodes: [], edges: [] }),
+        patchGraph: async () => ({ ok: true }),
+      },
+    } as unknown as StudioHttpDeps
+
+    const handler = makeStudioInternalHandler({
+      identityRepo: makeIdentityRepo(7),
+      studio,
+      pool: fakePool as never,
+      lookupUserRole: async () => 'admin',
+      pollStepMs: 50,
+    })
+    const srv = await startServer(handler)
+    const authHdr = { Authorization: `Bearer ${VALID_TOKEN}` }
+    const jsonHdr = { ...authHdr, 'Content-Type': 'application/json' }
+
+    try {
+      // 1. Unknown top-level key in PATCH /workflow returns 400 INVALID_PATCH
+      const badPatch = await fetch(`${srv.baseUrl}/projects/${PROJECT_ID}/workflow`, {
+        method: 'PATCH',
+        headers: jsonHdr,
+        body: JSON.stringify({ updateNodes: [] }),
+      })
+      assert.equal(badPatch.status, 400)
+      const badPatchJson = (await badPatch.json()) as { error: { code: string } }
+      assert.equal(badPatchJson.error.code, 'INVALID_PATCH')
+
+      // 2. STUDIO_TOOL_OFF emits retryable: false
+      const toolOff = await fetch(`${srv.baseUrl}/projects/${PROJECT_ID}/creative`, {
+        method: 'POST',
+        headers: jsonHdr,
+        body: JSON.stringify({ job: { kind: 'ambient', sound: 'rain', seconds: 3 } }),
+      })
+      assert.equal(toolOff.status, 503)
+      const toolOffJson = (await toolOff.json()) as { error: { code: string; retryable?: boolean } }
+      assert.equal(toolOffJson.error.code, 'STUDIO_TOOL_OFF')
+      assert.equal(toolOffJson.error.retryable, false)
+
+      // 3. GET /status annotates music-catalog trackCount & empty
+      const statusRes = await fetch(`${srv.baseUrl}/status`, { headers: authHdr })
+      assert.equal(statusRes.status, 200)
+      const statusJson = (await statusRes.json()) as {
+        providers: { kinds: Array<{ kind: string; providers: Array<{ id: string; trackCount?: number; empty?: boolean }> }> }
+      }
+      const catalog = statusJson.providers.kinds[0]!.providers[0]!
+      assert.equal(catalog.trackCount, 0)
+      assert.equal(catalog.empty, true)
+
+      // 4. GET /projects/:id?wait=2 uses lightweight fingerprint SQL and only reloads full view once changed
+      const waitRes = await fetch(`${srv.baseUrl}/projects/${PROJECT_ID}?wait=2`, { headers: authHdr })
+      assert.equal(waitRes.status, 200)
+      const waitJson = (await waitRes.json()) as { project: { status: string } }
+      assert.equal(waitJson.project.status, 'done')
+      assert.equal(fpPolls, 3, 'lightweight fingerprint polled across ticks')
+      assert.equal(viewLoads, 2, 'full projectView loaded only at start and once on change')
+    } finally {
+      await srv.close()
+    }
+  })
 })

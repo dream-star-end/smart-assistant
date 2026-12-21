@@ -25,7 +25,9 @@ import {
   Workflow,
 } from "lucide-react";
 import { type CSSProperties, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useBlobUrl } from "../../hooks/useBlobUrl";
 import { studioHref } from "../../lib/studio/path";
+import "./iui.css";
 import type { MediaKind, StudioTake } from "../../lib/studio/types";
 import { WORKFLOW_NODE_SPECS, type WorkflowNode, type WorkflowNodeKind } from "../../lib/studio/workflowTypes";
 import type { AuthSession } from "../../lib/types";
@@ -876,6 +878,22 @@ function qaTone(score: number): "ok" | "warn" | "bad" {
   return "bad";
 }
 
+function TakeAudioPreview({ auth, blobSha, version }: { auth: AuthSession; blobSha: string; version: number }) {
+  const url = useBlobUrl(auth, blobSha);
+  return (
+    <div className="aspect-video rounded-lg bg-hover flex flex-col items-center justify-center gap-2 px-3 text-muted">
+      <AudioLines size={20} aria-hidden />
+      {url ? (
+        <audio controls preload="metadata" src={url} className="w-full h-8" aria-label={`音频候选 v${version}`}>
+          <track kind="captions" />
+        </audio>
+      ) : (
+        <span className="text-caption">音频候选 · v{version}</span>
+      )}
+    </div>
+  );
+}
+
 function TakeMediaPreview({
   take,
   nodeId,
@@ -887,6 +905,9 @@ function TakeMediaPreview({
   auth: AuthSession | null;
   takes?: readonly StudioTake[];
 }) {
+  if (auth && take.blobSha && take.mediaKind === "audio") {
+    return <TakeAudioPreview auth={auth} blobSha={take.blobSha} version={take.version} />;
+  }
   if (auth && take.blobSha && take.mediaKind !== "audio") {
     const t = syntheticTake(takes, {
       takeId: take.takeId,
@@ -1032,16 +1053,19 @@ export function StudioTakeCompareBlock({
                 {canAct && (
                   <button
                     type="button"
-                    className={cn("oc-iui-btn mt-auto w-full", (take.recommended || !currentAdopted) && !isAdopted && "is-primary")}
+                    className={cn(
+                      "oc-iui-btn mt-auto w-full inline-flex items-center justify-center gap-1.5",
+                      (take.recommended || !currentAdopted) && !isAdopted && "is-primary",
+                    )}
                     disabled={selectingId !== null}
                     onClick={() => void handleSelect(take.takeId)}
                   >
                     {selectingId === take.takeId ? (
-                      <Loader2 size={14} className="animate-spin" aria-hidden />
+                      <Loader2 size={14} className="animate-spin shrink-0" aria-hidden />
                     ) : isAdopted ? (
-                      <Check size={14} aria-hidden />
+                      <Check size={14} className="shrink-0" aria-hidden />
                     ) : null}
-                    {selectingId === take.takeId ? "采纳中…" : isAdopted ? "已采纳" : "采纳并通往下游"}
+                    <span>{selectingId === take.takeId ? "采纳中…" : isAdopted ? "已采纳" : "采纳并通往下游"}</span>
                   </button>
                 )}
               </div>

@@ -51,7 +51,7 @@ async function reconcileBatch(
               t.exec_request_id AS exec, t.payload->>'providerId' AS provider, t.payload->>'takeId' AS take_id,
               COALESCE(t.payload->>'booked', '0') AS booked, t.kind
          FROM studio_tasks t JOIN studio_projects p ON p.id = t.project_id
-        WHERE t.kind IN ('gen', 'qa', 'plan', 'interpret') AND t.status IN ('done', 'failed', 'canceled')
+        WHERE t.kind IN ('gen', 'qa', 'plan', 'interpret', 'workflow_node') AND t.status IN ('done', 'failed', 'canceled')
           AND t.updated_at > NOW() - make_interval(days => $1) AND p.deleted_at IS NULL
           AND t.id > $2::uuid
         ORDER BY t.id
@@ -64,8 +64,14 @@ async function reconcileBatch(
     const overBudgetProjects = new Set<string>()
     for (const r of rows.rows) {
       // A2-1b-1: a QA task's charge is its Grok call; a generation's is its provider's ledger.
-      const provider = r.kind === 'gen' ? deps.providers.get(r.provider) : undefined
-      if (r.kind === 'gen' && !provider) continue
+      // OCV5-1520: workflow_node bills via its provider ledger or Grok (qa_inspect).
+      if (r.kind === 'workflow_node' && !r.provider) continue
+      const isGrokNode = r.kind === 'workflow_node' && r.provider === 'grok'
+      const provider =
+        r.kind === 'gen' || (r.kind === 'workflow_node' && !isGrokNode)
+          ? deps.providers.get(r.provider)
+          : undefined
+      if ((r.kind === 'gen' || (r.kind === 'workflow_node' && !isGrokNode)) && !provider) continue
       // A ledger that cannot be read now is retried on a later pass, never booked as 0.
       const charged = provider
         ? await provider.chargedFor(BigInt(r.user_id), r.exec).catch(() => null)
@@ -75,13 +81,15 @@ async function reconcileBatch(
         release: false,
       })
       const costStr = charged.toString()
-      if (r.kind === 'gen') {
+      if ((r.kind === 'gen' || r.kind === 'workflow_node') && r.take_id) {
         genUpdates.push({ id: r.take_id, cost: costStr })
       } else if (r.kind === 'qa') {
         qaUpdates.push({ id: r.take_id, cost: costStr })
       }
       await appendStudioEvent(client, r.project_id, 'charge.reconciled', {
-        ...(r.kind === 'gen' || r.kind === 'qa' ? { takeId: r.take_id } : { taskId: r.id }),
+        ...((r.kind === 'gen' || r.kind === 'qa' || r.kind === 'workflow_node') && r.take_id
+          ? { takeId: r.take_id }
+          : { taskId: r.id }),
         costCredits: costStr,
         message: '按服务账单更新了一笔费用。',
       })

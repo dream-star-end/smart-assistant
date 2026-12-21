@@ -16,11 +16,12 @@ import {
   type WorkflowEdge,
   type WorkflowNode,
 } from "../../../lib/studio/workflowTypes";
-import { getNodeBounds, type WorkflowCamera } from "./graphLayout";
+import { getNodeBounds, type Point2D, type WorkflowCamera } from "./graphLayout";
 
 export interface WorkflowMiniMapProps {
   nodes: readonly WorkflowNode[];
   edges: readonly WorkflowEdge[];
+  dragOffsets?: Readonly<Record<string, Point2D>>;
   selectedNodeIds: readonly string[];
   directorFocusNodeIds?: readonly string[];
   camera: WorkflowCamera;
@@ -58,6 +59,7 @@ export const WorkflowMiniMap = memo(function WorkflowMiniMap(props: WorkflowMini
   const {
     nodes,
     edges,
+    dragOffsets,
     selectedNodeIds,
     directorFocusNodeIds,
     camera,
@@ -100,7 +102,7 @@ export const WorkflowMiniMap = memo(function WorkflowMiniMap(props: WorkflowMini
 
     const boundsList = nodes.map((n) => ({
       node: n,
-      bounds: getNodeBounds(n),
+      bounds: getNodeBounds(n, dragOffsets?.[n.id]),
     }));
 
     for (const item of boundsList) {
@@ -132,7 +134,7 @@ export const WorkflowMiniMap = memo(function WorkflowMiniMap(props: WorkflowMini
 
     const boundsById = new Map(boundsList.map((b) => [b.node.id, b.bounds]));
     return { boundsList, boundsById, scale, toMap, toWorld };
-  }, [nodes, viewWorld]);
+  }, [nodes, dragOffsets, viewWorld]);
 
   const panFromClient = (clientX: number, clientY: number) => {
     const svg = svgRef.current;

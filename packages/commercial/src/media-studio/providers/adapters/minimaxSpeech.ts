@@ -38,10 +38,33 @@ export function speechCharBound(text: string): number {
 }
 
 const MODELS: ModelInfo[] = [
-  { id: 'speech-2.8-turbo', label: 'Speech 2.8 Turbo', ops: ['voice.tts'], isDefault: true },
-  { id: 'speech-2.8-hd', label: 'Speech 2.8 HD', ops: ['voice.tts'] },
-  { id: 'voice-design', label: '声音设计', ops: ['voice.design'], isDefault: true },
-  { id: 'voice-clone', label: '快速复刻', ops: ['voice.clone'], isDefault: true },
+  {
+    id: 'speech-2.8-turbo',
+    label: 'Speech 2.8 Turbo',
+    ops: ['voice.tts'],
+    isDefault: true,
+    pricing: { mode: 'quote', maxCredits: 200, note: '200 积分/万字符（按字结算，最低 1 积分）' },
+  },
+  {
+    id: 'speech-2.8-hd',
+    label: 'Speech 2.8 HD',
+    ops: ['voice.tts'],
+    pricing: { mode: 'quote', maxCredits: 350, note: '350 积分/万字符（按字结算，最低 1 积分）' },
+  },
+  {
+    id: 'voice-design',
+    label: '声音设计',
+    ops: ['voice.design'],
+    isDefault: true,
+    pricing: { mode: 'fixed', credits: 990 },
+  },
+  {
+    id: 'voice-clone',
+    label: '快速复刻',
+    ops: ['voice.clone'],
+    isDefault: true,
+    pricing: { mode: 'fixed', credits: 990 },
+  },
 ]
 
 /**

@@ -7,16 +7,18 @@ import { AuthEpochStaleError } from "../lib/api";
 import { onStudioPush } from "../lib/studio/push";
 import { studioWorkflowApi } from "../lib/studio/workflowApi";
 import type { StudioProjectView } from "../lib/studio/types";
-import type {
-  DirectorReference,
-  DirectorSseEvent,
-  DirectorStep,
-  DirectorTurnRecord,
-  WorkflowEdge,
-  WorkflowGraphPatch,
-  WorkflowNode,
-  WorkflowTemplate,
-  WorkflowTimeline,
+import {
+  WORKFLOW_NODE_SPECS,
+  type DirectorReference,
+  type DirectorSseEvent,
+  type DirectorStep,
+  type DirectorTurnRecord,
+  type WorkflowEdge,
+  type WorkflowGraphPatch,
+  type WorkflowGraphView,
+  type WorkflowNode,
+  type WorkflowTemplate,
+  type WorkflowTimeline,
 } from "../lib/studio/workflowTypes";
 import type { AuthSession } from "../lib/types";
 
@@ -29,14 +31,107 @@ const EMPTY_TIMELINE: WorkflowTimeline = {
 
 export const WORKFLOW_POLL_MS = 2500;
 
+function applyOptimisticGraphPatch(
+  projectId: string,
+  curNodes: WorkflowNode[],
+  curEdges: WorkflowEdge[],
+  curTimeline: WorkflowTimeline,
+  patch: WorkflowGraphPatch,
+): { nodes: WorkflowNode[]; edges: WorkflowEdge[]; timeline: WorkflowTimeline } {
+  const deleteNodeSet = new Set(patch.deleteNodeIds ?? []);
+  const deleteEdgeSet = new Set(patch.deleteEdgeIds ?? []);
+  const nextNodes = deleteNodeSet.size
+    ? curNodes.filter((n) => !deleteNodeSet.has(n.id))
+    : [...curNodes];
+  const nextEdges =
+    deleteNodeSet.size || deleteEdgeSet.size
+      ? curEdges.filter(
+          (e) =>
+            !deleteEdgeSet.has(e.id) &&
+            !deleteNodeSet.has(e.sourceNodeId) &&
+            !deleteNodeSet.has(e.targetNodeId),
+        )
+      : [...curEdges];
+
+  if (patch.upsertNodes?.length) {
+    const byId = new Map(nextNodes.map((n, idx) => [n.id, idx]));
+    const nowIso = new Date().toISOString();
+    for (const u of patch.upsertNodes) {
+      if (u.id && byId.has(u.id)) {
+        const idx = byId.get(u.id)!;
+        const prev = nextNodes[idx]!;
+        nextNodes[idx] = {
+          ...prev,
+          ...(u.kind !== undefined ? { kind: u.kind } : {}),
+          ...(u.label !== undefined ? { label: u.label } : {}),
+          ...(u.position !== undefined ? { position: u.position } : {}),
+          ...(u.config !== undefined ? { config: { ...prev.config, ...u.config } } : {}),
+          ...(u.groupId !== undefined ? { groupId: u.groupId } : {}),
+          ...(u.activeTakeId !== undefined ? { activeTakeId: u.activeTakeId } : {}),
+          updatedAt: nowIso,
+        };
+      } else if (u.id && u.kind) {
+        const spec = WORKFLOW_NODE_SPECS[u.kind];
+        byId.set(u.id, nextNodes.length);
+        nextNodes.push({
+          id: u.id,
+          projectId,
+          kind: u.kind,
+          label: u.label ?? spec?.label ?? u.kind,
+          position: u.position ?? { x: 80, y: 80 },
+          config: { ...(spec?.defaultConfig ?? {}), ...(u.config ?? {}) },
+          status: "idle",
+          stale: false,
+          activeTakeId: u.activeTakeId ?? null,
+          outputData: null,
+          lastError: null,
+          progress: 0,
+          progressLabel: "",
+          groupId: u.groupId ?? null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
+    }
+  }
+
+  if (patch.upsertEdges?.length) {
+    for (const ue of patch.upsertEdges) {
+      const exists = nextEdges.some(
+        (e) =>
+          (ue.id && e.id === ue.id) ||
+          (e.sourceNodeId === ue.sourceNodeId &&
+            e.sourcePort === ue.sourcePort &&
+            e.targetNodeId === ue.targetNodeId &&
+            e.targetPort === ue.targetPort),
+      );
+      if (!exists) {
+        nextEdges.push({
+          id: ue.id ?? `opt-${ue.sourceNodeId}-${ue.sourcePort}-${ue.targetNodeId}-${ue.targetPort}`,
+          projectId,
+          sourceNodeId: ue.sourceNodeId,
+          sourcePort: ue.sourcePort,
+          targetNodeId: ue.targetNodeId,
+          targetPort: ue.targetPort,
+        });
+      }
+    }
+  }
+
+  const nextTimeline = patch.timeline ?? curTimeline;
+  return { nodes: nextNodes, edges: nextEdges, timeline: nextTimeline };
+}
+
 export function useStudioWorkflow(
   auth: AuthSession,
   projectId: string,
   initialView?: StudioProjectView,
   onProjectRefresh?: () => void,
+  onWorkflowSync?: (patch: Partial<WorkflowGraphView>) => void,
 ) {
   const initialWorkflow = initialView?.workflow;
   const initialTemplates = initialView?.workflowTemplates;
+  const managedByProject = initialView !== undefined;
 
   const [loading, setLoading] = useState(!initialWorkflow);
   const [error, setError] = useState<string>("");
@@ -62,10 +157,20 @@ export function useStudioWorkflow(
   const abortRef = useRef<AbortController | null>(null);
   const streamingRef = useRef(false);
   streamingRef.current = streaming;
+  const mutationSeqRef = useRef(0);
+  const inFlightMutationsRef = useRef(0);
+  const nodesRef = useRef(nodes);
+  nodesRef.current = nodes;
+  const edgesRef = useRef(edges);
+  edgesRef.current = edges;
+  const timelineRef = useRef(timeline);
+  timelineRef.current = timeline;
 
-  // Keep synchronized when the aggregate project view refreshes from the server.
+  // Keep synchronized when the aggregate project view refreshes from the server,
+  // unless a local graph mutation is currently in flight (prevents stale poll snapshots overwriting edits).
   useEffect(() => {
     if (!initialWorkflow) return;
+    if (inFlightMutationsRef.current > 0) return;
     setNodes(initialWorkflow.nodes);
     setEdges(initialWorkflow.edges);
     setTimeline(initialWorkflow.timeline);
@@ -130,13 +235,13 @@ export function useStudioWorkflow(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auth, projectId]);
 
-  useEffect(
-    () =>
-      onStudioPush((d) => {
-        if (d.projectId === null || d.projectId === projectId) refresh();
-      }),
-    [projectId, refresh],
-  );
+  // Only subscribe to studio pushes and independent polling when used standalone (without useStudioProject).
+  useEffect(() => {
+    if (managedByProject) return;
+    return onStudioPush((d) => {
+      if (d.projectId === null || d.projectId === projectId) refresh();
+    });
+  }, [managedByProject, projectId, refresh]);
 
   const hasRunningNode = useMemo(
     () => nodes.some((n) => n.status === "queued" || n.status === "running"),
@@ -144,23 +249,59 @@ export function useStudioWorkflow(
   );
 
   useEffect(() => {
-    if (!hasRunningNode) return;
+    if (managedByProject || !hasRunningNode) return;
     const id = window.setInterval(() => {
       if (document.visibilityState === "visible") refresh();
     }, WORKFLOW_POLL_MS);
     return () => window.clearInterval(id);
-  }, [hasRunningNode, refresh]);
+  }, [managedByProject, hasRunningNode, refresh]);
 
   const patchGraph = useCallback(
     async (patch: WorkflowGraphPatch) => {
-      const res = await studioWorkflowApi.patchWorkflow(auth, projectId, patch);
-      setNodes(res.nodes);
-      setEdges(res.edges);
-      setTimeline(res.timeline);
-      onProjectRefresh?.();
-      return res;
+      const mine = ++mutationSeqRef.current;
+      inFlightMutationsRef.current += 1;
+      const prevNodes = nodesRef.current;
+      const prevEdges = edgesRef.current;
+      const prevTimeline = timelineRef.current;
+      const optimistic = applyOptimisticGraphPatch(projectId, prevNodes, prevEdges, prevTimeline, patch);
+      setNodes(optimistic.nodes);
+      setEdges(optimistic.edges);
+      setTimeline(optimistic.timeline);
+      onWorkflowSync?.({
+        nodes: optimistic.nodes,
+        edges: optimistic.edges,
+        timeline: optimistic.timeline,
+      });
+      try {
+        const res = await studioWorkflowApi.patchWorkflow(auth, projectId, patch);
+        if (mine === mutationSeqRef.current) {
+          setNodes(res.nodes);
+          setEdges(res.edges);
+          setTimeline(res.timeline);
+          onWorkflowSync?.({
+            nodes: res.nodes,
+            edges: res.edges,
+            timeline: res.timeline,
+          });
+        }
+        return res;
+      } catch (err) {
+        if (mine === mutationSeqRef.current) {
+          setNodes(prevNodes);
+          setEdges(prevEdges);
+          setTimeline(prevTimeline);
+          onWorkflowSync?.({
+            nodes: prevNodes,
+            edges: prevEdges,
+            timeline: prevTimeline,
+          });
+        }
+        throw err;
+      } finally {
+        inFlightMutationsRef.current -= 1;
+      }
     },
-    [auth, projectId, onProjectRefresh],
+    [auth, projectId, onWorkflowSync],
   );
 
   const runNodes = useCallback(
@@ -170,29 +311,37 @@ export function useStudioWorkflow(
         ...(nodeIds && nodeIds.length === 1 ? { nodeId: nodeIds[0] } : {}),
         ...(nodeIds && nodeIds.length > 0 ? { nodeIds } : {}),
       });
-      refresh();
-      onProjectRefresh?.();
+      if (res.queuedNodeIds?.length) {
+        const queued = new Set(res.queuedNodeIds);
+        const nextNodes = nodesRef.current.map((n) =>
+          queued.has(n.id) ? { ...n, status: "queued" as const, lastError: null } : n,
+        );
+        setNodes(nextNodes);
+        onWorkflowSync?.({ nodes: nextNodes });
+      }
+      if (managedByProject) onProjectRefresh?.();
+      else refresh();
       return res;
     },
-    [auth, projectId, refresh, onProjectRefresh],
+    [auth, projectId, managedByProject, refresh, onProjectRefresh, onWorkflowSync],
   );
 
   const selectTake = useCallback(
     async (nodeId: string, takeId: string) => {
       const res = await studioWorkflowApi.selectNodeTake(auth, projectId, nodeId, takeId);
-      setNodes((prev) =>
-        prev.map((n) =>
-          n.id === nodeId
-            ? res.node
-            : res.staleNodeIds.includes(n.id) && n.status === "succeeded"
-              ? { ...n, stale: true }
-              : n,
-        ),
+      const nextNodes = nodesRef.current.map((n) =>
+        n.id === nodeId
+          ? res.node
+          : res.staleNodeIds.includes(n.id) && n.status === "succeeded"
+            ? { ...n, stale: true }
+            : n,
       );
+      setNodes(nextNodes);
+      onWorkflowSync?.({ nodes: nextNodes });
       onProjectRefresh?.();
       return res;
     },
-    [auth, projectId, onProjectRefresh],
+    [auth, projectId, onProjectRefresh, onWorkflowSync],
   );
 
   const applyTemplate = useCallback(
@@ -200,10 +349,10 @@ export function useStudioWorkflow(
       const res = await studioWorkflowApi.applyTemplate(auth, projectId, templateId, replace);
       setNodes(res.nodes);
       setEdges(res.edges);
-      onProjectRefresh?.();
+      onWorkflowSync?.({ nodes: res.nodes, edges: res.edges });
       return res;
     },
-    [auth, projectId, onProjectRefresh],
+    [auth, projectId, onWorkflowSync],
   );
 
   const saveTemplate = useCallback(
@@ -370,7 +519,7 @@ export function useStudioWorkflow(
         if (ev.type === "graph_updated") {
           setNodes(ev.nodes);
           setEdges(ev.edges);
-          onProjectRefresh?.();
+          onWorkflowSync?.({ nodes: ev.nodes, edges: ev.edges });
           return;
         }
         if (ev.type === "text_delta") {
@@ -399,8 +548,18 @@ export function useStudioWorkflow(
         }
       };
 
+      let receivedTurnDone = false;
       try {
-        await studioWorkflowApi.streamDirector(auth, projectId, input, handleEvent, ac.signal);
+        await studioWorkflowApi.streamDirector(
+          auth,
+          projectId,
+          input,
+          (ev) => {
+            if (ev.type === "turn_done") receivedTurnDone = true;
+            handleEvent(ev);
+          },
+          ac.signal,
+        );
       } catch (err) {
         if (!ac.signal.aborted) {
           const msg = err instanceof Error ? err.message : "导演连接中断";
@@ -413,14 +572,19 @@ export function useStudioWorkflow(
         } else {
           updateAssistant((cur) => ({ ...cur, status: "canceled" }));
         }
+        throw err;
       } finally {
         setStreaming(false);
         setDirectorFocusNodeIds([]);
         if (abortRef.current === ac) abortRef.current = null;
-        void loadGraph();
+        if (managedByProject) {
+          if (!receivedTurnDone) onProjectRefresh?.();
+        } else {
+          void loadGraph();
+        }
       }
     },
-    [auth, projectId, loadGraph, onProjectRefresh],
+    [auth, projectId, managedByProject, loadGraph, onProjectRefresh, onWorkflowSync],
   );
 
   const stopDirectorStream = useCallback(() => {

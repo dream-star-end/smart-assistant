@@ -115,6 +115,8 @@ export type SidebarWorkspaceNav = {
   pluginsBadgeCount?: number;
   onOpenSites?: () => void;
   sitesActive?: boolean;
+  onOpenStudio?: () => void;
+  isStudioActive?: boolean;
   /** Ctrl/⌘K palette (projects, chats, files, actions). Omit to hide the hint button. */
   onOpenPalette?: () => void;
 };

@@ -83,6 +83,7 @@ export interface OrchestratorApi {
 }
 
 const notFound = () => new HttpError(404, 'NOT_FOUND', 'not found')
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 async function inTx<T>(pool: Pool, fn: (c: PoolClient) => Promise<T>): Promise<T> {
   const c = await pool.connect()
@@ -345,16 +346,74 @@ export function makeOrchestratorApi(
         )
         const p = r.rows[0]
         if (!p) throw notFound()
-        if (p.status !== 'done')
-          throw new HttpError(409, 'STUDIO_NOT_DONE', 'the film is not composed yet')
         const inputs = await loadComposeInputs(c, projectId, variant)
         if (!inputs) throw notFound()
+        const vKey = variantKey(variant)
+        // P0-4: support DAG compose_cut projects (0 legacy shots) as well as legacy storyboard films.
+        if (inputs.shots.length === 0) {
+          const dagFinal = await c.query<{
+            id: string
+            res: string | null
+            subs: string | null
+            vk: string | null
+          }>(
+            `SELECT id::text AS id, meta->>'resolution' AS res, meta->>'subtitles' AS subs, meta->>'variantKey' AS vk
+               FROM studio_takes
+              WHERE project_id = $1 AND owner_kind = 'final' AND status = 'succeeded'
+              ORDER BY created_at DESC LIMIT 1`,
+            [projectId],
+          )
+          const latest = dagFinal.rows[0]
+          if (!latest && p.status !== 'done') {
+            throw new HttpError(409, 'STUDIO_NOT_DONE', 'the film is not composed yet')
+          }
+          if (
+            latest &&
+            (latest.vk === vKey ||
+              (latest.res === variant.resolution && latest.subs === variant.subtitles))
+          ) {
+            return { reused: true as const, takeId: latest.id }
+          }
+          const cutNode = await c.query<{ id: string }>(
+            `SELECT id::text AS id FROM studio_workflow_nodes
+              WHERE project_id = $1 AND kind = 'compose_cut'
+              ORDER BY updated_at DESC LIMIT 1`,
+            [projectId],
+          )
+          if (!cutNode.rows[0]) {
+            throw new HttpError(409, 'STUDIO_NOT_DONE', 'the film is not composed yet')
+          }
+          const nodeId = cutNode.rows[0].id
+          const runId = randomUUID()
+          await c.query(
+            `UPDATE studio_workflow_nodes
+                SET config = config || $3::jsonb, status = 'queued', stale = FALSE,
+                    progress = 0, progress_label = '已入队等待导出', last_error = NULL, updated_at = NOW()
+              WHERE id = $1 AND project_id = $2`,
+            [nodeId, projectId, JSON.stringify({ resolution: variant.resolution, subtitles: variant.subtitles })],
+          )
+          await enqueueStudioTask(c, {
+            projectId,
+            kind: 'workflow_node',
+            idempotencyKey: `wf:${runId}:${nodeId}`,
+            payload: { nodeId, runId, cascadeIds: [nodeId] },
+          })
+          await appendStudioEvent(c, projectId, 'compose.export_requested', {
+            variantKey: vKey,
+            nodeId,
+            message: '正在按新规格重新合成，免费。',
+          })
+          kick(projectId)
+          return { queued: true as const }
+        }
+        if (p.status !== 'done')
+          throw new HttpError(409, 'STUDIO_NOT_DONE', 'the film is not composed yet')
         const same = await c.query<{ id: string }>(
           `SELECT id::text AS id FROM studio_takes
             WHERE project_id = $1 AND owner_kind = 'final' AND status = 'succeeded'
               AND meta->>'variantKey' = $2 AND meta->>'inputsKey' = $3
             ORDER BY version DESC LIMIT 1`,
-          [projectId, variantKey(variant), inputs.inputsKey],
+          [projectId, vKey, inputs.inputsKey],
         )
         if (same.rows[0]) return { reused: true as const, takeId: same.rows[0].id }
         // A failed attempt for these inputs does not block another request for them.
@@ -369,7 +428,7 @@ export function makeOrchestratorApi(
           payload: { reason: 'export', variant },
         })
         await appendStudioEvent(c, projectId, 'compose.export_requested', {
-          variantKey: variantKey(variant),
+          variantKey: vKey,
           message: '正在按新规格重新合成，免费。',
         })
         return { queued: true as const }
@@ -395,6 +454,22 @@ export function makeOrchestratorApi(
         // A finished film may change its music: it then goes back to the director (A2-1c).
         if (['canceled', 'failed'].includes(p.status))
           throw new HttpError(409, 'STUDIO_BAD_TRANSITION', `cannot change a ${p.status} project`)
+        // P0-4: synchronously validate trackId existence for catalog / user-library music sources.
+        if (source.adapter === 'curated-catalog') {
+          if (!UUID_RE.test(trackId)) throw notFound()
+          const found = await c.query(
+            'SELECT 1 FROM studio_music_catalog WHERE id = $1 AND active',
+            [trackId],
+          )
+          if (!found.rowCount) throw notFound()
+        } else if (source.adapter === 'user-library') {
+          if (!UUID_RE.test(trackId)) throw notFound()
+          const found = await c.query(
+            'SELECT 1 FROM studio_user_tracks WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL',
+            [trackId, userId],
+          )
+          if (!found.rowCount) throw notFound()
+        }
         const outcome = await dispatchRequest(
           c,
           deps,

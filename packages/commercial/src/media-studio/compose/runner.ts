@@ -377,22 +377,35 @@ export class ComposeRunner {
     }
   }
 
-  private async acquire(): Promise<void> {
+  private async acquire(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) throw new ComposeRunnerError('COMPOSE_TIMEOUT', 'compose step aborted')
     if (this.active < this.max) {
       this.active += 1
       return
     }
     const waitMs = this.opts.queueWaitMs ?? 10 * 60_000
     await new Promise<void>((resolve, reject) => {
-      const grant = () => {
+      const cleanup = () => {
         clearTimeout(timer)
+        signal?.removeEventListener('abort', onAbort)
+      }
+      const grant = () => {
+        cleanup()
         resolve()
+      }
+      const onAbort = () => {
+        const i = this.waiters.indexOf(grant)
+        if (i >= 0) this.waiters.splice(i, 1)
+        cleanup()
+        reject(new ComposeRunnerError('COMPOSE_TIMEOUT', 'compose step aborted'))
       }
       const timer = setTimeout(() => {
         const i = this.waiters.indexOf(grant)
         if (i >= 0) this.waiters.splice(i, 1)
+        cleanup()
         reject(new ComposeRunnerError('COMPOSE_BUSY', 'compose sandbox queue wait exceeded'))
       }, waitMs)
+      signal?.addEventListener('abort', onAbort, { once: true })
       this.waiters.push(grant)
     })
   }
@@ -403,18 +416,19 @@ export class ComposeRunner {
     else this.active = Math.max(0, this.active - 1)
   }
 
-  async run(jobId: string, op: ComposeOp): Promise<ComposeResult> {
+  async run(jobId: string, op: ComposeOp, signal?: AbortSignal): Promise<ComposeResult> {
     if (!this.configured())
       throw new ComposeRunnerError(
         'COMPOSE_NOT_CONFIGURED',
         'compose sandbox image is not configured',
       )
+    if (signal?.aborted) throw new ComposeRunnerError('COMPOSE_TIMEOUT', 'compose step aborted')
     const cmd = buildCommand(op)
     const { inDir, outDir } = this.jobDir(jobId)
     await this.assertInputs(inDir)
     const releaseDisk = await this.reserveDisk(jobId, cmd.maxOutputBytes)
     try {
-      await this.acquire()
+      await this.acquire(signal)
     } catch (err) {
       await releaseDisk()
       throw err
@@ -526,14 +540,28 @@ export class ComposeRunner {
       )
       // The timeout must end the wait even if kill() fails or wait() never settles (code r1 P1-6).
       let timer: NodeJS.Timeout | undefined
+      let onAbort: (() => void) | undefined
       const outcome = await Promise.race([
         waited,
         new Promise<'timeout'>((res) => {
           timer = setTimeout(() => res('timeout'), timeoutMs)
         }),
+        ...(signal
+          ? [
+              new Promise<'aborted'>((res) => {
+                if (signal.aborted) {
+                  res('aborted')
+                  return
+                }
+                onAbort = () => res('aborted')
+                signal.addEventListener('abort', onAbort, { once: true })
+              }),
+            ]
+          : []),
       ])
       clearTimeout(timer)
-      if (outcome === 'timeout') {
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+      if (outcome === 'timeout' || outcome === 'aborted') {
         // kill() itself may hang: bound it by the grace period too (code r2 P1-1).
         const grace = this.opts.killGraceMs ?? KILL_GRACE_MS
         await withTimeout(
@@ -544,7 +572,10 @@ export class ComposeRunner {
           waited,
           new Promise((res) => setTimeout(res, this.opts.killGraceMs ?? KILL_GRACE_MS)),
         ])
-        throw new ComposeRunnerError('COMPOSE_TIMEOUT', `compose step exceeded ${timeoutMs} ms`)
+        throw new ComposeRunnerError(
+          'COMPOSE_TIMEOUT',
+          outcome === 'aborted' ? 'compose step aborted' : `compose step exceeded ${timeoutMs} ms`,
+        )
       }
       const status = outcome.status
       // stdout may arrive after wait() resolves on its own connection (code r1 P1-8).

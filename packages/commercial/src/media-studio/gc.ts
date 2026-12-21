@@ -5,7 +5,8 @@
  *   1. projects soft-deleted more than 7 days ago: drop every blob ref their takes, assets and
  *      annotations hold (giving back the owner's quota), then delete the project (FK cascade)
  *   2. takes that finished more than 30 days ago and were never adopted (not the active take of
- *      their shot/line and not referenced by an asset): drop their blob ref
+ *      their shot/line/workflow node, not the project's active music take, and not referenced by an
+ *      asset): drop their blob ref
  *   3. StudioBlobStore.gc(): unreferenced blobs (row + file) and expired quota holds
  */
 import type { Pool } from 'pg'
@@ -68,6 +69,8 @@ export async function runStudioGc(deps: {
         AND (t.owner_kind <> 'final' OR t.status <> 'succeeded')
         AND NOT EXISTS (SELECT 1 FROM studio_shots s WHERE s.active_take_id=t.id)
         AND NOT EXISTS (SELECT 1 FROM studio_lines l WHERE l.active_take_id=t.id)
+        AND NOT EXISTS (SELECT 1 FROM studio_workflow_nodes n WHERE n.active_take_id=t.id)
+        AND NOT (t.owner_kind = 'music' AND p.settings->>'musicTakeId' = t.id::text)
         AND NOT EXISTS (SELECT 1 FROM studio_assets a
                          WHERE a.project_id=t.project_id AND a.blob_sha=t.blob_sha)
         -- A final take's blobs are held under ref kind 'final' (A2-1c), every other take's under 'take'.

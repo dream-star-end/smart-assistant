@@ -8,9 +8,12 @@ import { AuthEpochStaleError } from '../lib/api'
 import { StudioApiError, studioApi } from '../lib/studio/api'
 import { onStudioPush } from '../lib/studio/push'
 import { ACTIVE_STATUSES, type StudioProject, type StudioProjectView } from '../lib/studio/types'
+import type { WorkflowGraphView } from '../lib/studio/workflowTypes'
 import type { AuthSession } from '../lib/types'
 
 export const STUDIO_POLL_MS = 3000
+export const STUDIO_POLL_MAX_BACKOFF_MS = 30000
+export const STUDIO_POLL_DEGRADED_THRESHOLD = 3
 
 export type ProjectState =
   | { state: 'loading' }
@@ -20,6 +23,8 @@ export type ProjectState =
 
 export function useStudioProject(auth: AuthSession, id: string) {
   const [state, setState] = useState<ProjectState>({ state: 'loading' })
+  const [consecutiveErrors, setConsecutiveErrors] = useState(0)
+  const [pollError, setPollError] = useState<unknown>(null)
   const seq = useRef(0)
   const inFlight = useRef(0)
   /** A push arrived while a request was out: its answer may predate the change, so go again. */
@@ -31,12 +36,28 @@ export function useStudioProject(auth: AuthSession, id: string) {
     inFlight.current += 1
     try {
       const view = await studioApi.project(auth, id)
-      if (mine === seq.current) setState({ state: 'ready', view })
+      if (mine === seq.current) {
+        setState({ state: 'ready', view })
+        setConsecutiveErrors(0)
+        setPollError(null)
+      }
     } catch (err) {
       if (mine !== seq.current || err instanceof AuthEpochStaleError) return
-      if (err instanceof StudioApiError && err.status === 404) setState({ state: 'missing' })
-      // Keep showing the last good view on a transient poll failure.
-      else setState((cur) => (cur.state === 'ready' ? cur : { state: 'error', error: err }))
+      if (err instanceof StudioApiError && err.status === 404) {
+        setState({ state: 'missing' })
+        setConsecutiveErrors(0)
+        setPollError(null)
+      } else {
+        // Keep showing the last good view on a transient poll failure, but track consecutive errors.
+        setState((cur) => {
+          if (cur.state === 'ready') {
+            setConsecutiveErrors((n) => n + 1)
+            setPollError(err)
+            return cur
+          }
+          return { state: 'error', error: err }
+        })
+      }
     } finally {
       inFlight.current -= 1
       if (inFlight.current === 0 && pushedDuring.current) {
@@ -54,6 +75,8 @@ export function useStudioProject(auth: AuthSession, id: string) {
   }, [reload])
 
   useEffect(() => {
+    setConsecutiveErrors(0)
+    setPollError(null)
     void reload()
     return () => {
       ++seq.current
@@ -70,6 +93,12 @@ export function useStudioProject(auth: AuthSession, id: string) {
     else void reload()
   }, [reload])
 
+  const retryNow = useCallback(() => {
+    setConsecutiveErrors(0)
+    setPollError(null)
+    void reload()
+  }, [reload])
+
   useEffect(
     () =>
       onStudioPush((d) => {
@@ -78,25 +107,52 @@ export function useStudioProject(auth: AuthSession, id: string) {
     [id, refresh],
   )
 
-  // Also while any take is in flight (e.g. a voice being designed in a draft project, FE-4).
+  // Refresh when coming back online or returning to a previously hidden tab (for standalone /studio).
+  useEffect(() => {
+    let hiddenAt: number | null = null
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAt = Date.now()
+      } else if (hiddenAt !== null && Date.now() - hiddenAt >= 2000) {
+        hiddenAt = null
+        refresh()
+      } else {
+        hiddenAt = null
+      }
+    }
+    const onOnline = () => retryNow()
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('online', onOnline)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('online', onOnline)
+    }
+  }, [refresh, retryNow])
+
+  // Single polling source for both legacy projects and DAG workflow nodes.
   const active =
     state.state === 'ready' &&
     (ACTIVE_STATUSES.has(state.view.project.status) ||
       state.view.takes.some((t) => t.status === 'queued' || t.status === 'running') ||
+      state.view.workflow?.nodes.some((n) => n.status === 'queued' || n.status === 'running') ||
       // A paused project can have an in-flight director interpretation but no active take.
       state.view.annotations?.some(
         (a) => a.status === 'sent' && (!a.interpretation || a.interpretation.state === 'running'),
       ))
+  const pollDelayMs =
+    consecutiveErrors > 0
+      ? Math.min(STUDIO_POLL_MAX_BACKOFF_MS, STUDIO_POLL_MS * 2 ** Math.min(3, consecutiveErrors))
+      : STUDIO_POLL_MS
   useEffect(() => {
     if (!active) return
-    const tick = window.setInterval(poll, STUDIO_POLL_MS)
+    const tick = window.setInterval(poll, pollDelayMs)
     const onVisible = () => poll()
     document.addEventListener('visibilitychange', onVisible)
     return () => {
       window.clearInterval(tick)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [active, poll])
+  }, [active, poll, pollDelayMs])
 
   /** Apply a server-returned project row (after PATCH / pause …) without a refetch. */
   const applyProject = useCallback((project: StudioProject) => {
@@ -105,5 +161,32 @@ export function useStudioProject(auth: AuthSession, id: string) {
     )
   }, [])
 
-  return { state, reload, refresh, applyProject }
+  /**
+   * Apply a local/server workflow graph update directly into the aggregate view and bump `seq`
+   * so any older in-flight GET /projects/:id snapshot cannot overwrite newer graph mutations.
+   */
+  const applyWorkflow = useCallback((patch: Partial<WorkflowGraphView>) => {
+    ++seq.current
+    setState((cur) => {
+      if (cur.state !== 'ready' || !cur.view.workflow) return cur
+      return {
+        state: 'ready',
+        view: {
+          ...cur.view,
+          workflow: { ...cur.view.workflow, ...patch },
+        },
+      }
+    })
+  }, [])
+
+  return {
+    state,
+    reload,
+    refresh,
+    retryNow,
+    applyProject,
+    applyWorkflow,
+    consecutiveErrors,
+    pollError,
+  }
 }

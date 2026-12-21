@@ -892,4 +892,39 @@ describe('MiniMax voice design / clone (user decision 2026-10-23 13:03)', () => 
       { code: 'MINIMAX_CLONE_NOT_ENABLED', retryable: false },
     )
   })
+
+  it('OCV5-1520 P1: gpt-image declares fixed 50-credit pricing and caps reference images to 4; minimax-speech declares pricing', async () => {
+    let seenRefs = 0
+    const deps = fakeDeps({
+      image2: {
+        enabled: true,
+        policy: { allowed: new Set(['gpt-image-2']), editDefault: 'gpt-image-2' } as never,
+        run: async (input) => {
+          seenRefs = input.referenceImages?.length ?? 0
+          return {
+            images: [PNG],
+            model: input.model ?? 'gpt-image-2',
+            costCredits: 50n,
+            charged: true,
+            requestId: 'req-1',
+          }
+        },
+      },
+    })
+    const { registry } = build(undefined, deps)
+    const gpt = registry.get('gpt-image')!
+    assert.deepEqual(gpt.models()[0]?.pricing, { mode: 'fixed', credits: 50 })
+    await gpt.run(ctx({ maxCostCredits: 50n }), {
+      op: 'image.edit',
+      prompt: 'combine refs',
+      inputs: Array.from({ length: 6 }, (_, i) => ({
+        role: 'reference' as const,
+        blobSha: String(i).repeat(64),
+      })),
+    })
+    assert.equal(seenRefs, 4, 'gpt-image must truncate reference images to at most 4')
+
+    const mm = registry.get('minimax-speech')!
+    assert.ok(mm.models().every((m) => m.pricing !== undefined), 'minimax-speech models must declare pricing')
+  })
 })

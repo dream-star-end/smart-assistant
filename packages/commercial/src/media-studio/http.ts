@@ -49,7 +49,11 @@ import { MEDIA_KINDS, MEDIA_SELECTION_KEYS, type MusicQuery } from './providers/
 import type { StudioStore } from './store.js'
 import { streamStudioDirector } from './workflow/directorStream.js'
 import { enqueueWorkflowRun } from './workflow/runner.js'
-import type { StudioWorkflowStore, WorkflowGraphPatch } from './workflow/store.js'
+import {
+  type StudioWorkflowStore,
+  type WorkflowGraphPatch,
+  validateWorkflowPatchKeys,
+} from './workflow/store.js'
 import type { DirectorReference } from './workflow/types.js'
 
 export const STUDIO_BROWSER_PREFIX = '/api/studio'
@@ -76,6 +80,24 @@ export interface StudioHttpDeps {
   tracker?: CutoverInFlightTracker
 }
 
+async function enrichMusicCatalogAvailability(
+  base: { kinds: Array<{ kind: string; providers: Array<Record<string, unknown>> }> },
+  pool: Pool | undefined,
+): Promise<void> {
+  if (!pool) return
+  const musicKind = base.kinds.find((k) => k.kind === 'music')
+  const catalog = musicKind?.providers.find((p) => p.id === 'music-catalog')
+  if (!catalog) return
+  const count = await pool
+    .query<{ n: number }>('SELECT COUNT(*)::int AS n FROM studio_music_catalog WHERE active')
+    .then((r) => r.rows[0]?.n ?? null)
+    .catch(() => null)
+  if (count !== null) {
+    catalog.trackCount = count
+    catalog.empty = count === 0
+  }
+}
+
 async function describeProvidersResponse(
   studio: StudioHttpDeps,
   user: { id: string; role?: string },
@@ -88,9 +110,13 @@ async function describeProvidersResponse(
       providers: [],
     })),
   }
-  const directorModels = studio.directorModels
-    ? await studio.directorModels(user).catch(() => undefined)
-    : undefined
+  const [directorModels] = await Promise.all([
+    studio.directorModels ? studio.directorModels(user).catch(() => undefined) : Promise.resolve(undefined),
+    enrichMusicCatalogAvailability(
+      base as unknown as { kinds: Array<{ kind: string; providers: Array<Record<string, unknown>> }> },
+      studio.pool,
+    ),
+  ])
   const creative = studio.creative?.allowed(user.id)
     ? studio.creative.capabilities(user.id)
     : undefined
@@ -347,7 +373,7 @@ export async function dispatchStudioRoute(
       return
     }
     if (!wfAction && method === 'PATCH') {
-      const body = bodyRecord(await readJsonBody(req)) as unknown as WorkflowGraphPatch
+      const body = validateWorkflowPatchKeys(bodyRecord(await readJsonBody(req))) as WorkflowGraphPatch
       sendJson(res, 200, await studio.workflowStore.patchGraph(uid, wfProjectId!, body))
       return
     }
@@ -378,6 +404,7 @@ export async function dispatchStudioRoute(
         pool: studio.pool,
         store: studio.workflowStore,
         providers: studio.providers,
+        creative: studio.creative,
         userId: uid,
         projectId: wfProjectId!,
         mode,
@@ -431,6 +458,7 @@ export async function dispatchStudioRoute(
           userRole: user.role,
           projectId: dirProjectId!,
           text,
+          model: typeof body.model === 'string' && body.model.trim() ? body.model.trim() : undefined,
           references,
           signal: ac.signal,
           kick: (pid) => studio.orchestrator?.kick(pid),

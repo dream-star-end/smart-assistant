@@ -1,7 +1,7 @@
 .wf-edge-flow{animation:wf-dash .9s linear infinite}
 .wf-node[data-director-active="true"]{animation:wf-dir-glow 1.8s ease-in-out infinite}
-.wf-port-dot[data-port-state="compatible"]{animation:wf-port-pulse 1s ease-in-out infinite}
+.wf-port-dot[data-port-state="compatible"] .wf-port-visual{animation:wf-port-pulse 1s ease-in-out infinite}
 @keyframes wf-dash{from{stroke-dashoffset:32}to{stroke-dashoffset:0}}
 @keyframes wf-dir-glow{0%,100%{box-shadow:0 0 0 2px var(--accent),0 0 0 5px var(--accent-soft),var(--shadow-float-val)}50%{box-shadow:0 0 0 2.5px var(--accent),0 0 0 10px color-mix(in oklch,var(--accent) 18%,transparent),var(--shadow-float-val)}}
-@keyframes wf-port-pulse{0%,100%{transform:translateY(-50%) scale(1.2)}50%{transform:translateY(-50%) scale(1.45)}}
-@media (prefers-reduced-motion:reduce){.wf-edge-flow,.wf-node[data-director-active="true"],.wf-port-dot[data-port-state="compatible"]{animation:none}}
+@keyframes wf-port-pulse{0%,100%{transform:scale(1.18)}50%{transform:scale(1.42)}}
+@media (prefers-reduced-motion:reduce){.wf-edge-flow,.wf-node[data-director-active="true"],.wf-port-dot[data-port-state="compatible"] .wf-port-visual{animation:none}}

@@ -9,7 +9,7 @@ export const SIDEBAR_WORKSPACE_COLLAPSED_STORAGE_KEY = "oc_v5_sidebar_more_tools
 export const SIDEBAR_MOBILE_WORKSPACE_COLLAPSED_STORAGE_KEY =
   "oc_v5_sidebar_more_tools_collapsed_mobile_v2";
 
-type WorkspaceItemId = "library" | "tasks" | "plugins" | "skills" | "sites" | "experts";
+type WorkspaceItemId = "library" | "tasks" | "studio" | "plugins" | "skills" | "sites" | "experts";
 
 export type WorkspaceBadgeTone = "accent" | "warning" | "danger";
 
@@ -34,6 +34,8 @@ export type WorkspaceLauncherProps = {
   boardActive?: boolean;
   tasksBadgeCount?: number;
   tasksBadgeTone?: WorkspaceBadgeTone;
+  onOpenStudio?: () => void;
+  isStudioActive?: boolean;
   onOpenSites?: () => void;
   sitesActive?: boolean;
   onOpenExperts?: () => void;
@@ -156,6 +158,8 @@ export function WorkspaceLauncher({
   boardActive,
   tasksBadgeCount,
   tasksBadgeTone = "warning",
+  onOpenStudio,
+  isStudioActive,
   onOpenSites,
   sitesActive,
   onOpenExperts,
@@ -215,6 +219,17 @@ export function WorkspaceLauncher({
   }
 
   const secondaryItems: WorkspaceLauncherItem[] = [];
+  if (onOpenStudio) {
+    secondaryItems.push({
+      id: "studio",
+      testId: "studio-nav",
+      fullName: "媒体工坊",
+      productControl: true,
+      activeAria: "page",
+      onClick: onOpenStudio,
+      active: Boolean(isStudioActive),
+    });
+  }
   if (onOpenPlugins) {
     secondaryItems.push({
       id: "plugins",

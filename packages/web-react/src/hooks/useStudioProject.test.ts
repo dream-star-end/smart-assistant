@@ -138,3 +138,80 @@ describe('useStudioProject refresh (OCV5-593 FE-6 r2 P1)', () => {
     expect(project).toHaveBeenCalledTimes(3)
   })
 })
+
+describe('useStudioProject backoff, degraded state and applyWorkflow fence (OCV5-1520)', () => {
+  test('tracks consecutive poll failures, backs off, and recovers on retryNow', async () => {
+    project.mockResolvedValueOnce(view('running'))
+    const auth = {} as never
+    const { result } = renderHook(() => useStudioProject(auth, 'p'))
+    await act(async () => {})
+    expect(result.current.consecutiveErrors).toBe(0)
+
+    project.mockRejectedValue(new Error('502 Bad Gateway'))
+    // 1st failure at 3s -> backoff 6s
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(STUDIO_POLL_MS)
+    })
+    expect(result.current.consecutiveErrors).toBe(1)
+
+    // 2nd failure at +6s -> backoff 12s
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(STUDIO_POLL_MS * 2)
+    })
+    expect(result.current.consecutiveErrors).toBe(2)
+
+    // 3rd failure at +12s -> degraded threshold reached
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(STUDIO_POLL_MS * 4)
+    })
+    expect(result.current.consecutiveErrors).toBe(3)
+
+    // retryNow recovers cleanly
+    project.mockResolvedValueOnce(view('done'))
+    await act(async () => {
+      result.current.retryNow()
+    })
+    expect(result.current.consecutiveErrors).toBe(0)
+    expect(result.current.pollError).toBeNull()
+    expect(result.current.state).toMatchObject({ view: { project: { status: 'done' } } })
+  })
+
+  test('applyWorkflow discards older in-flight GET responses so stale polls cannot overwrite local edits', async () => {
+    const initial = {
+      ...view('running'),
+      workflow: {
+        nodes: [{ id: 'n1', label: '旧节点', status: 'idle' }],
+        edges: [],
+        timeline: { clips: [], audioTracks: [], subtitles: 'burn', resolution: '1080p' },
+        directorTurns: [],
+      },
+    }
+    project.mockResolvedValueOnce(initial)
+    const auth = {} as never
+    const { result } = renderHook(() => useStudioProject(auth, 'p'))
+    await act(async () => {})
+
+    let releaseStalePoll: (v: unknown) => void = () => {}
+    project.mockImplementationOnce(() => new Promise((r) => (releaseStalePoll = r)))
+    await act(async () => {
+      result.current.refresh()
+    })
+
+    // Local workflow edit lands while stale poll is still in flight
+    act(() => {
+      result.current.applyWorkflow({
+        nodes: [{ id: 'n1', label: '新节点', status: 'idle' } as never],
+      })
+    })
+
+    // Older poll returns stale snapshot -> must be ignored
+    await act(async () => {
+      releaseStalePoll(initial)
+    })
+    expect(
+      result.current.state.state === 'ready'
+        ? result.current.state.view.workflow?.nodes[0]?.label
+        : null,
+    ).toBe('新节点')
+  })
+})

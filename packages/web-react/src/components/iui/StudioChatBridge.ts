@@ -38,9 +38,161 @@ const DEFAULT_EXPORT_VARIANT: ExportVariant = { resolution: "1080p", subtitles: 
 
 let cachedProviders: { epoch: number; promise: Promise<ProvidersView>; value?: ProvidersView } | null = null;
 
-/** Test seam to clear module-level provider cache between runs. */
+interface SharedProjectEntry {
+  key: string;
+  auth: AuthSession;
+  projectId: string;
+  view: StudioProjectView | null;
+  loading: boolean;
+  unavailableNote: string | null;
+  listeners: Set<() => void>;
+  seq: number;
+  inFlight: number;
+  queued: boolean;
+  pollTimer: number | null;
+  unsubPush: (() => void) | null;
+  onVisibility: (() => void) | null;
+}
+
+const sharedProjects = new Map<string, SharedProjectEntry>();
+
+function notifyEntry(entry: SharedProjectEntry): void {
+  for (const fn of entry.listeners) fn();
+}
+
+function stopEntryPoll(entry: SharedProjectEntry): void {
+  if (entry.pollTimer !== null) {
+    window.clearInterval(entry.pollTimer);
+    entry.pollTimer = null;
+  }
+  if (entry.onVisibility) {
+    document.removeEventListener("visibilitychange", entry.onVisibility);
+    entry.onVisibility = null;
+  }
+}
+
+function syncEntryPolling(entry: SharedProjectEntry): void {
+  const shouldPoll =
+    entry.listeners.size > 0 && !entry.unavailableNote && isViewActive(entry.view);
+  if (!shouldPoll) {
+    stopEntryPoll(entry);
+    return;
+  }
+  if (entry.pollTimer !== null) return;
+  const tick = () => {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    requestSharedRefresh(entry);
+  };
+  entry.pollTimer = window.setInterval(tick, CHAT_STUDIO_POLL_MS);
+  entry.onVisibility = () => {
+    if (document.visibilityState === "visible") requestSharedRefresh(entry);
+  };
+  document.addEventListener("visibilitychange", entry.onVisibility);
+}
+
+function loadSharedEntry(entry: SharedProjectEntry, initial: boolean): void {
+  const mine = ++entry.seq;
+  entry.inFlight += 1;
+  if (initial && !entry.view) {
+    entry.loading = true;
+    notifyEntry(entry);
+  }
+  void studioApi
+    .project(entry.auth, entry.projectId)
+    .then(
+      (nextView) => {
+        if (mine !== entry.seq || sharedProjects.get(entry.key) !== entry) return;
+        entry.view = nextView;
+        entry.unavailableNote = null;
+        entry.loading = false;
+        syncEntryPolling(entry);
+        notifyEntry(entry);
+      },
+      (err) => {
+        if (mine !== entry.seq || err instanceof AuthEpochStaleError || sharedProjects.get(entry.key) !== entry) {
+          return;
+        }
+        entry.loading = false;
+        if (err instanceof StudioApiError && (err.status === 404 || err.status === 403)) {
+          entry.view = null;
+          entry.unavailableNote =
+            err.code === "STUDIO_NOT_ENABLED" || err.status === 403
+              ? "当前账号暂未开通媒体工坊，卡片已转为只读预览。"
+              : "对应的媒体工坊项目不存在或已删除，卡片已转为只读预览。";
+          stopEntryPoll(entry);
+          notifyEntry(entry);
+          return;
+        }
+        if (!entry.view) {
+          entry.unavailableNote = studioErrorText(err);
+          notifyEntry(entry);
+        }
+      },
+    )
+    .finally(() => {
+      entry.inFlight -= 1;
+      if (entry.inFlight === 0 && entry.queued && sharedProjects.get(entry.key) === entry) {
+        entry.queued = false;
+        loadSharedEntry(entry, false);
+      }
+    });
+}
+
+function requestSharedRefresh(entry: SharedProjectEntry): void {
+  if (entry.inFlight > 0) {
+    entry.queued = true;
+    return;
+  }
+  loadSharedEntry(entry, false);
+}
+
+function getOrCreateSharedEntry(auth: AuthSession, projectId: string): SharedProjectEntry {
+  const key = `${auth.snapshot().epoch}:${projectId}`;
+  let entry = sharedProjects.get(key);
+  if (!entry) {
+    entry = {
+      key,
+      auth,
+      projectId,
+      view: null,
+      loading: false,
+      unavailableNote: null,
+      listeners: new Set(),
+      seq: 0,
+      inFlight: 0,
+      queued: false,
+      pollTimer: null,
+      unsubPush: null,
+      onVisibility: null,
+    };
+    entry.unsubPush = onStudioPush((detail) => {
+      if (!entry || entry.unavailableNote) return;
+      if (detail.projectId === null || detail.projectId === projectId) {
+        requestSharedRefresh(entry);
+      }
+    });
+    sharedProjects.set(key, entry);
+  } else {
+    entry.auth = auth;
+  }
+  return entry;
+}
+
+function disposeSharedEntry(entry: SharedProjectEntry): void {
+  stopEntryPoll(entry);
+  entry.unsubPush?.();
+  entry.unsubPush = null;
+  entry.seq += 1;
+  sharedProjects.delete(entry.key);
+}
+
+/** Test seam to clear module-level provider & shared project caches between runs. */
 export function __resetStudioChatBridgeCache(): void {
   cachedProviders = null;
+  for (const entry of [...sharedProjects.values()]) {
+    disposeSharedEntry(entry);
+  }
+  sharedProjects.clear();
 }
 
 function fetchProvidersForEpoch(auth: AuthSession): Promise<ProvidersView> {
@@ -142,13 +294,9 @@ export function useEffectiveStudioIui(
   createdIdRef.current = createdProjectId;
   const viewRef = useRef<StudioProjectView | null>(view);
   viewRef.current = view;
-  const seqRef = useRef(0);
-  const inFlightRef = useRef(0);
-  const queuedRef = useRef(false);
 
   // Reset transient state whenever identity epoch or bound spec project changes.
   useEffect(() => {
-    seqRef.current += 1;
     setCreatedProjectId(null);
     createdIdRef.current = null;
     setView(null);
@@ -157,57 +305,32 @@ export function useEffectiveStudioIui(
     setLoading(false);
   }, [authEpoch, specProjectId]);
 
-  const loadProject = useCallback(
-    async (auth: AuthSession, pid: string, initial: boolean) => {
-      const mine = ++seqRef.current;
-      inFlightRef.current += 1;
-      if (initial) setLoading(true);
-      try {
-        const nextView = await studioApi.project(auth, pid);
-        if (mine !== seqRef.current) return;
-        setView(nextView);
-        setUnavailableNote(null);
-        setLoading(false);
-      } catch (err) {
-        if (mine !== seqRef.current || err instanceof AuthEpochStaleError) return;
-        setLoading(false);
-        if (err instanceof StudioApiError && (err.status === 404 || err.status === 403)) {
-          setView(null);
-          setUnavailableNote(
-            err.code === "STUDIO_NOT_ENABLED" || err.status === 403
-              ? "当前账号暂未开通媒体工坊，卡片已转为只读预览。"
-              : "对应的媒体工坊项目不存在或已删除，卡片已转为只读预览。",
-          );
-          return;
-        }
-        if (!viewRef.current) {
-          setUnavailableNote(studioErrorText(err));
-        }
-      } finally {
-        inFlightRef.current -= 1;
-        if (inFlightRef.current === 0 && queuedRef.current) {
-          queuedRef.current = false;
-          void loadProject(auth, pid, false);
-        }
-      }
-    },
-    [],
-  );
-
   const refreshChat = useCallback(() => {
     if (!chatAuth || !effectiveProjectId || studioCtx) return;
-    if (inFlightRef.current > 0) {
-      queuedRef.current = true;
-      return;
-    }
-    void loadProject(chatAuth, effectiveProjectId, false);
-  }, [chatAuth, effectiveProjectId, studioCtx, loadProject]);
+    const key = `${chatAuth.snapshot().epoch}:${effectiveProjectId}`;
+    const entry = sharedProjects.get(key) ?? getOrCreateSharedEntry(chatAuth, effectiveProjectId);
+    requestSharedRefresh(entry);
+  }, [chatAuth, effectiveProjectId, studioCtx]);
 
-  // Hydrate project + providers when in normal chat with auth & projectId.
+  // Subscribe to the shared per-(epoch:projectId) store so multiple cards in one chat share
+  // a single GET, push listener, and active polling timer.
   useEffect(() => {
     if (studioCtx || !chatAuth || !effectiveProjectId) return;
     let alive = true;
-    void loadProject(chatAuth, effectiveProjectId, !viewRef.current);
+    const entry = getOrCreateSharedEntry(chatAuth, effectiveProjectId);
+    const syncFromEntry = () => {
+      if (!alive) return;
+      setView(entry.view);
+      setLoading(entry.loading);
+      setUnavailableNote(entry.unavailableNote);
+    };
+    entry.listeners.add(syncFromEntry);
+    syncFromEntry();
+    if (!entry.view && !entry.unavailableNote && entry.inFlight === 0) {
+      loadSharedEntry(entry, true);
+    } else {
+      syncEntryPolling(entry);
+    }
     void fetchProvidersForEpoch(chatAuth).then(
       (pv) => {
         if (alive) setProviders(pv);
@@ -218,53 +341,49 @@ export function useEffectiveStudioIui(
     );
     return () => {
       alive = false;
-    };
-  }, [studioCtx, chatAuth, effectiveProjectId, loadProject]);
-
-  // Subscribe to sys.studio_event push notifications in normal chat.
-  useEffect(() => {
-    if (studioCtx || !chatAuth || !effectiveProjectId || unavailableNote) return;
-    return onStudioPush((detail) => {
-      if (detail.projectId === null || detail.projectId === effectiveProjectId) {
-        refreshChat();
+      entry.listeners.delete(syncFromEntry);
+      if (entry.listeners.size === 0) {
+        disposeSharedEntry(entry);
       }
-    });
-  }, [studioCtx, chatAuth, effectiveProjectId, unavailableNote, refreshChat]);
-
-  const active = !studioCtx && Boolean(chatAuth && effectiveProjectId && !unavailableNote && isViewActive(view));
-
-  // Visible-tab polling fallback while project or workflow nodes are actively running.
-  useEffect(() => {
-    if (!active) return;
-    const tick = () => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      refreshChat();
     };
-    const timer = window.setInterval(tick, CHAT_STUDIO_POLL_MS);
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") refreshChat();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [active, refreshChat]);
+  }, [studioCtx, chatAuth, effectiveProjectId]);
 
-  const applyLocalGraph = useCallback((nodes: WorkflowNode[], edges: WorkflowEdge[]) => {
-    setView((prev) =>
-      prev
-        ? {
-            ...prev,
-            workflow: {
-              nodes,
-              edges,
-              timeline: prev.workflow?.timeline ?? { clips: [], audioTracks: [], subtitles: "burn", resolution: "1080p" },
-              directorTurns: prev.workflow?.directorTurns ?? [],
-            },
-          }
-        : prev,
-    );
+  const applyLocalGraph = useCallback(
+    (pid: string, nodes: WorkflowNode[], edges: WorkflowEdge[]) => {
+      const updateView = (prev: StudioProjectView | null): StudioProjectView | null =>
+        prev
+          ? {
+              ...prev,
+              workflow: {
+                nodes,
+                edges,
+                timeline: prev.workflow?.timeline ?? {
+                  clips: [],
+                  audioTracks: [],
+                  subtitles: "burn",
+                  resolution: "1080p",
+                },
+                directorTurns: prev.workflow?.directorTurns ?? [],
+              },
+            }
+          : prev;
+      if (chatAuth) {
+        const entry = sharedProjects.get(`${chatAuth.snapshot().epoch}:${pid}`);
+        if (entry?.view) {
+          entry.view = updateView(entry.view);
+          notifyEntry(entry);
+          return;
+        }
+      }
+      setView(updateView);
+    },
+    [chatAuth],
+  );
+
+  const triggerSharedReload = useCallback((auth: AuthSession, pid: string) => {
+    const key = `${auth.snapshot().epoch}:${pid}`;
+    const entry = sharedProjects.get(key);
+    if (entry) requestSharedRefresh(entry);
   }, []);
 
   const bridgedActions = useMemo<StudioIuiActions | null>(() => {
@@ -303,11 +422,11 @@ export function useEffectiveStudioIui(
         upsertNodes,
         upsertEdges,
       });
-      applyLocalGraph(res.nodes, res.edges);
+      applyLocalGraph(pid, res.nodes, res.edges);
       if (patch.autoRun && nodeIds.length > 0) {
         await studioWorkflowApi.runWorkflow(chatAuth, pid, { mode: "dirty", nodeIds });
       }
-      void loadProject(chatAuth, pid, false);
+      triggerSharedReload(chatAuth, pid);
       return { nodeIds };
     };
 
@@ -332,11 +451,11 @@ export function useEffectiveStudioIui(
         const res = await studioWorkflowApi.patchWorkflow(chatAuth, pid, {
           upsertNodes: [{ id: nodeId, config: configPatch }],
         });
-        applyLocalGraph(res.nodes, res.edges);
+        applyLocalGraph(pid, res.nodes, res.edges);
         if (runAfter) {
           await studioWorkflowApi.runWorkflow(chatAuth, pid, { mode: "single", nodeId, nodeIds: [nodeId] });
         }
-        void loadProject(chatAuth, pid, false);
+        triggerSharedReload(chatAuth, pid);
       },
       runNodes: async (mode, nodeIds) => {
         const pid = currentPid();
@@ -346,13 +465,13 @@ export function useEffectiveStudioIui(
           ...(nodeIds?.length === 1 ? { nodeId: nodeIds[0] } : {}),
           ...(nodeIds?.length ? { nodeIds } : {}),
         });
-        void loadProject(chatAuth, pid, false);
+        triggerSharedReload(chatAuth, pid);
       },
       selectTake: async (nodeId, takeId) => {
         const pid = currentPid();
         if (!pid) throw new Error("缺少项目 ID，无法采纳候选版本");
         await studioWorkflowApi.selectNodeTake(chatAuth, pid, nodeId, takeId);
-        void loadProject(chatAuth, pid, false);
+        triggerSharedReload(chatAuth, pid);
       },
       expandStoryboardToWorkflow: async (input: {
         title?: string;
@@ -378,8 +497,8 @@ export function useEffectiveStudioIui(
               { id: payload.targetNodeId, config: { voiceId: payload.voiceId ?? payload.id, voice: payload.name } },
             ],
           });
-          applyLocalGraph(res.nodes, res.edges);
-          void loadProject(chatAuth, pid, false);
+          applyLocalGraph(pid, res.nodes, res.edges);
+          triggerSharedReload(chatAuth, pid);
           return;
         }
         const nodes = currentNodes();
@@ -425,11 +544,11 @@ export function useEffectiveStudioIui(
               }
             : {}),
         });
-        applyLocalGraph(res.nodes, res.edges);
-        void loadProject(chatAuth, pid, false);
+        applyLocalGraph(pid, res.nodes, res.edges);
+        triggerSharedReload(chatAuth, pid);
       },
     };
-  }, [studioCtx, chatAuth, unavailableNote, effectiveProjectId, allowAutoCreate, specProjectId, view, providers, applyLocalGraph, loadProject]);
+  }, [studioCtx, chatAuth, unavailableNote, effectiveProjectId, allowAutoCreate, specProjectId, view, providers, applyLocalGraph, triggerSharedReload]);
 
   const requestExport = useMemo(() => {
     if (readOnly || streaming) return undefined;
@@ -438,10 +557,10 @@ export function useEffectiveStudioIui(
     if (!auth || !pid || unavailableNote) return undefined;
     return async (variant: ExportVariant = DEFAULT_EXPORT_VARIANT) => {
       const res = await studioApi.requestExport(auth, pid, variant);
-      if (!studioCtx) void loadProject(auth, pid, false);
+      if (!studioCtx) triggerSharedReload(auth, pid);
       return res;
     };
-  }, [readOnly, streaming, studioCtx, chatAuth, effectiveProjectId, unavailableNote, loadProject]);
+  }, [readOnly, streaming, studioCtx, chatAuth, effectiveProjectId, unavailableNote, triggerSharedReload]);
 
   if (studioCtx) {
     return {
