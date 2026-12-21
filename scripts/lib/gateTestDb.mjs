@@ -16,6 +16,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { vetDsn } from "./proofDbTarget.mjs";
 
 const require = createRequire(`${process.cwd()}/package.json`);
 const GATE_DB = /^ocv5_gate_([0-9]+)_[0-9a-f]{12}_test$/;
@@ -26,26 +27,17 @@ function fail(message) {
   process.exit(2);
 }
 
-function base() {
-  const raw = process.env.OC_V5_GATE_BASE_DSN;
-  if (!raw) fail("OC_V5_GATE_BASE_DSN missing");
-  let url;
-  try { url = new URL(raw); } catch { fail("base DSN unparsable"); }
-  if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") fail("base DSN scheme");
-  if (!["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) fail("base DSN not loopback");
-  if (url.search || url.hash) fail("base DSN has options");
-  const database = decodeURIComponent(url.pathname.replace(/^\//, ""));
-  if (!/^[A-Za-z0-9_]+_test$/.test(database)) fail("base DSN is not a *_test database");
-  if (!url.username || !url.password) fail("base DSN incomplete");
-  const host = url.hostname === "[::1]" ? "::1" : "127.0.0.1";
-  return { url, database, host, port: Number(url.port || 5432) };
-}
+// Validate even an empty sweep. No admin connection, record, or serialized
+// fallback may ever target the main server.
+const raw = process.env.OC_V5_GATE_BASE_DSN;
+const target = vetDsn(raw);
+if (target.error) fail(target.error);
+const { host, port, database } = target;
 
 async function withAdmin(run) {
-  const { url, host, port } = base();
   const pg = require("pg");
   const client = new (pg.default ?? pg).Client({
-    host, port, user: decodeURIComponent(url.username), password: decodeURIComponent(url.password),
+    ...target,
     database: "postgres", ssl: false, connectionTimeoutMillis: 10_000, statement_timeout: 60_000,
   });
   await client.connect();
@@ -60,7 +52,6 @@ function readRecord(name) {
 
 /** The record says this tool created `name` on this very server; the database comment carries its token. */
 async function owned(client, name) {
-  const { host, port, database } = base();
   if (!GATE_DB.test(name) || name === database) return false;
   const record = readRecord(name);
   if (!record || record.name !== name || record.host !== host || record.port !== port
@@ -74,7 +65,11 @@ async function dropOwned(client, name) {
   if (!await owned(client, name)) {
     // a record whose database is already gone (dropped, or CREATE never ran) is just removed
     const gone = (await client.query("SELECT 1 FROM pg_database WHERE datname = $1", [name])).rows.length === 0;
-    if (gone && GATE_DB.test(name) && readRecord(name)) { rmSync(recordPath(name), { force: true }); return false; }
+    const record = readRecord(name);
+    if (gone && GATE_DB.test(name) && record?.name === name && record.host === host && record.port === port) {
+      rmSync(recordPath(name), { force: true });
+      return false;
+    }
     fail(`refusing to drop ${JSON.stringify(name)}: not a database this tool created on this server`);
   }
   await client.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
@@ -84,7 +79,7 @@ async function dropOwned(client, name) {
 
 async function create(owner) {
   if (!/^[0-9]+$/.test(owner ?? "")) fail("create needs the owner pid");
-  const { url, host, port, database } = base();
+  const url = new URL(raw);
   const name = `ocv5_gate_${owner}_${randomBytes(6).toString("hex")}_test`;
   if (!GATE_DB.test(name) || name === database) fail("generated name invalid");
   const token = randomBytes(16).toString("hex");
@@ -119,6 +114,8 @@ async function sweep() {
       const match = GATE_DB.exec(name);
       const record = readRecord(name);
       if (!match || !record || existsSync(`/proc/${record.ownerPid}`) || String(record.ownerPid) !== match[1]) continue;
+      // A shared registry can also contain records for a different (e.g. legacy) cluster.
+      if (record.host !== host || record.port !== port) continue;
       if (await dropOwned(client, name)) process.stderr.write(`gate-test-db: dropped leftover ${name} (pid ${match[1]} gone)\n`);
     }
   });

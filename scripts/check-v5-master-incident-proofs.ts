@@ -14,6 +14,7 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { cpus, tmpdir } from 'node:os'
+import { vetDsn } from './lib/proofDbTarget.mjs'
 import { join, resolve } from 'node:path'
 import { scopeBoxExecToProfile } from '../packages/commercial/src/http/proxy/boxProfileExec.js'
 import { BoxProfileHealth } from '../packages/commercial/src/http/proxy/boxProfileHealth.js'
@@ -370,13 +371,9 @@ function fail(message: string): never {
 
 /** A loopback *_test database, as the other proof gates require. */
 export function assertTestDsn(raw: string | undefined): string {
-  if (!raw) fail('TEST_DATABASE_URL is required (a loopback *_test database)')
-  let url: URL
-  try { url = new URL(raw) } catch { fail('TEST_DATABASE_URL is not a URL') }
-  if (!/^postgres(ql)?:$/.test(url.protocol)) fail('TEST_DATABASE_URL is not postgres')
-  if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) fail('TEST_DATABASE_URL is not loopback')
-  if (!/_test$/.test(url.pathname.slice(1))) fail('TEST_DATABASE_URL does not name a *_test database')
-  if (url.search) fail('TEST_DATABASE_URL must not carry query overrides')
+  if (!raw) fail('TEST_DATABASE_URL is required (a loopback *_test database on a dedicated port)')
+  const target = vetDsn(raw)
+  if ('error' in target) fail(`TEST_DATABASE_URL: ${target.error}`)
   return raw
 }
 
@@ -509,6 +506,8 @@ const STRIPPED_WORKER_ENV_KEYS = [
   'NATIVE_FINANCE_TEST_DATABASE_URL',
   'OCV5_289_JOURNAL_TEST_DATABASE_URL',
   'OC_V5_PROOF_TEST_DATABASE_URL',
+  'OC_V5_GATE_BASE_DSN',
+  'OC_V5_PREFLIGHT_PROOF_DSN',
   'PGHOST',
   'PGPORT',
   'PGUSER',
@@ -532,7 +531,7 @@ export function buildWorkerEnv(
   clean.TMPDIR = opts.tmpdir
   if (opts.db) {
     if (!opts.dsn) fail('internal error: DB worker missing slot DSN')
-    clean.TEST_DATABASE_URL = opts.dsn
+    clean.TEST_DATABASE_URL = assertTestDsn(opts.dsn)
   }
   return clean
 }

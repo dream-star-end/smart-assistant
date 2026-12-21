@@ -266,6 +266,8 @@ echo "$*" >> "${pgLog}"
 if [[ "$*" == *"FROM pg_database"* ]]; then
   printf 'oc_remote_conf_1_test\\t26214400\\n'
   printf 'openclaude_test\\t46137344\\n'
+  printf 'openclaude_commercial_test\\t46137344\\n'
+  printf 'ocv5_gate_123_abcdef012345_test\\t123456\\n'
   printf 'openclaude_v5_selfhost\\t999999999\\n'
 fi
 `,
@@ -327,7 +329,7 @@ fi
     assert.match(dryRes.stdout, /\[KEEP_BUSY\] sys_tmp=.*queued-send-app-busy/)
     assert.match(
       dryRes.stdout,
-      /delete_sys_tmp_entries=2 delete_octest_dbs=2 delete_session_brains=1/,
+      /delete_sys_tmp_entries=2 delete_octest_dbs=1 delete_session_brains=1/,
     )
     assert.match(dryRes.stdout, /\[oc-auto-gc\] mode=dry-run scanned=2 planned=1 deleted=0/)
     assert.equal(existsSync(staleQueued), true)
@@ -348,7 +350,10 @@ fi
 
     const psqlCalls = readFileSync(pgLog, 'utf8')
     assert.match(psqlCalls, /-p 55432 .*DROP DATABASE "oc_remote_conf_1_test";/)
-    assert.match(psqlCalls, /-p 55432 .*DROP DATABASE "openclaude_test";/)
+    assert.doesNotMatch(psqlCalls, /DROP DATABASE "(openclaude(_commercial)?_test|ocv5_gate_)/)
+    assert.doesNotMatch(dryRes.stdout, /CANDIDATE.*octest_db=(openclaude(_commercial)?_test|ocv5_gate_)/)
+    assert.match(psqlCalls, /d\.datname !~ '\^ocv5_gate_'/)
+    assert.match(psqlCalls, /NOT IN \('openclaude_test', 'openclaude_commercial_test'/)
     assert.doesNotMatch(
       psqlCalls,
       /DROP DATABASE "openclaude_v5_selfhost"/,

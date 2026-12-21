@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import {
+  assertTestDsn,
   buildWorkerEnv,
   groupProofsByFile,
   MASTER_INCIDENT_PROOFS,
@@ -33,6 +34,14 @@ test('MASTER_INCIDENT_PROOFS grouping preserves every proof entry without loss',
   assert.deepEqual(seen, MASTER_INCIDENT_PROOFS.map((_, i) => i))
 })
 
+test('default cluster is refused both before shared-DB fallback and at DB worker handoff', () => {
+  for (const host of ['localhost', '127.0.0.1:5432', '[::1]:5432']) {
+    const dsn = 'postgres://u:p@' + host + '/openclaude_commercial_test'
+    assert.throws(() => assertTestDsn(dsn), /55432/)
+    assert.throws(() => buildWorkerEnv({}, { db: true, dsn, tmpdir: tmpdir() }), /55432/)
+  }
+})
+
 test('buildWorkerEnv strips all PG/DSN/loader overrides and isolates DB vs no-DB workers', () => {
   const baseEnv: NodeJS.ProcessEnv = {
     PATH: '/usr/bin:/bin',
@@ -42,6 +51,8 @@ test('buildWorkerEnv strips all PG/DSN/loader overrides and isolates DB vs no-DB
     NATIVE_FINANCE_TEST_DATABASE_URL: 'postgres://test:test@127.0.0.1:55432/other_test',
     OCV5_289_JOURNAL_TEST_DATABASE_URL: 'postgres://test:test@127.0.0.1:55432/journal_test',
     OC_V5_PROOF_TEST_DATABASE_URL: 'postgres://test:test@127.0.0.1:55432/proof_test',
+    OC_V5_GATE_BASE_DSN: 'legacy',
+    OC_V5_PREFLIGHT_PROOF_DSN: 'other',
     PGHOST: '127.0.0.1',
     PGPORT: '55432',
     PGUSER: 'postgres',
@@ -64,6 +75,8 @@ test('buildWorkerEnv strips all PG/DSN/loader overrides and isolates DB vs no-DB
     'NATIVE_FINANCE_TEST_DATABASE_URL',
     'OCV5_289_JOURNAL_TEST_DATABASE_URL',
     'OC_V5_PROOF_TEST_DATABASE_URL',
+    'OC_V5_GATE_BASE_DSN',
+    'OC_V5_PREFLIGHT_PROOF_DSN',
     'PGHOST',
     'PGPORT',
     'PGUSER',

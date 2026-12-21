@@ -326,6 +326,19 @@ describe("one throwaway test database per train (OCV5-557 item 1)", () => {
     assert.equal(db(["create", "abc"], { ...reg, OC_V5_GATE_BASE_DSN: "postgres://u:p@127.0.0.1:1/x_test" }).status, 2);
   });
 
+  test("refuses the main cluster before registry access or an admin connection", (t) => {
+    const fx = fixture(t);
+    const reg = path.join(fx.dir, "isolated-reg");
+    const env = { OC_V5_GATE_DB_REGISTRY: reg, OC_V5_GATE_BASE_DSN: "postgres://u:p@127.0.0.1:5432/x_test" };
+    for (const args of [["create", "123"], ["drop", "ocv5_gate_123_abcdef012345_test"], ["sweep"]]) {
+      const result = db(args, env);
+      assert.equal(result.status, 2);
+      assert.match(result.stderr, /55432/);
+      assert.doesNotMatch(result.stdout + result.stderr, /u:p@/);
+    }
+    assert.equal(existsSync(reg), false);
+  });
+
   // CI's v5-ops job has a throwaway Postgres service; locally this runs when TEST_DATABASE_URL is set.
   const base = process.env.TEST_DATABASE_URL;
   test("create → a new empty *_test database; only its registered owner can drop it; the base is never touched",
@@ -361,7 +374,12 @@ describe("one throwaway test database per train (OCV5-557 item 1)", () => {
       const left = db(["create", String(dead)], env);
       assert.equal(left.status, 0, left.stderr);
       const leftover = new URL(left.stdout.trim()).pathname.slice(1);
+      // Legacy records from another cluster must not lose their only ownership evidence.
+      const foreign = path.join(env.OC_V5_GATE_DB_REGISTRY, "ocv5_gate_" + dead + "_000000000000_test.json");
+      const old = { name: path.basename(foreign, ".json"), host: "127.0.0.1", port: 5432, ownerPid: dead, token: "a".repeat(32) };
+      writeFileSync(foreign, JSON.stringify(old));
       const swept = db(["sweep"], env);
+      assert.equal(readFileSync(foreign, "utf8"), JSON.stringify(old));
       assert.equal(swept.status, 0, swept.stderr);
       assert.match(swept.stderr, new RegExp(`dropped leftover ${leftover}`));
       assert.equal(existsSync(path.join(env.OC_V5_GATE_DB_REGISTRY, `${leftover}.json`)), false);

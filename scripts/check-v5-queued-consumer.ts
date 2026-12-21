@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Pool, type PoolConfig } from 'pg'
+import { vetDsn } from './lib/proofDbTarget.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const DEFAULT_TEST_URL = 'postgres://test:test@127.0.0.1:55432/openclaude_test'
@@ -24,18 +25,10 @@ const TITLE = 'OCV5-121 hermetic deploy proof: queued waiting, exact cancellatio
 function testDatabase(): { url: string; config: PoolConfig } {
   // Never consult DATABASE_URL, PGHOST, PGSERVICE, or URL query overrides.
   const raw = process.env.TEST_DATABASE_URL ?? DEFAULT_TEST_URL
-  const u = new URL(raw)
-  assert.ok(u.protocol === 'postgres:' || u.protocol === 'postgresql:', 'test PostgreSQL scheme required')
-  assert.ok(['127.0.0.1', '[::1]', 'localhost'].includes(u.hostname), 'loopback test PG only')
-  assert.equal(u.search + u.hash, '', 'PG URL options/overrides forbidden')
-  const database = decodeURIComponent(u.pathname.slice(1))
-  assert.match(database, /^[a-zA-Z0-9_]+_test$/, 'database name must end in _test')
-  const user = decodeURIComponent(u.username)
-  assert.ok(user, 'explicit test PG user required')
-  assert.ok(u.password, 'explicit test PG password required; no PGPASSWORD fallback')
+  const target = vetDsn(raw)
+  if ('error' in target) throw new Error(`queued-consumer: ${target.error}`)
   return { url: raw, config: {
-    host: u.hostname === '[::1]' ? '::1' : '127.0.0.1',
-    port: Number(u.port || 5432), database, user, password: decodeURIComponent(u.password),
+    ...target,
     ssl: false, connectionTimeoutMillis: 3_000, query_timeout: 10_000,
     statement_timeout: 5_000, idle_in_transaction_session_timeout: 5_000,
   } }

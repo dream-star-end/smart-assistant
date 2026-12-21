@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { vetDsn } from "./lib/proofDbTarget.mjs";
 import { GATE_LOAD_SCALE_KEY, scaledMs } from "./lib/gateLoadScale.js";
 
 const SCRIPT = fileURLToPath(import.meta.url);
@@ -130,25 +131,12 @@ export function parseTestDatabase(raw: string | undefined): { raw: string; confi
   if (process.env.DATABASE_URL && process.env.DATABASE_URL === raw) {
     throw new Error("BOX_SUCCESS_GATE_PRODUCTION_DSN");
   }
-  const url = new URL(raw);
-  if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") {
-    throw new Error("BOX_SUCCESS_GATE_DSN_SCHEME");
-  }
-  if (!["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) {
-    throw new Error("BOX_SUCCESS_GATE_DSN_NOT_LOOPBACK");
-  }
-  if (url.search || url.hash) throw new Error("BOX_SUCCESS_GATE_DSN_OPTIONS");
-  const database = decodeURIComponent(url.pathname.replace(/^\//, ""));
-  if (!/^[A-Za-z0-9_]+_test$/.test(database)) throw new Error("BOX_SUCCESS_GATE_DSN_NOT_TEST");
-  if (!url.username || !url.password) throw new Error("BOX_SUCCESS_GATE_DSN_INCOMPLETE");
+  const target = vetDsn(raw);
+  if ("error" in target) throw new Error(`BOX_SUCCESS_GATE_DSN: ${target.error}`);
   return {
     raw,
     config: {
-      host: url.hostname === "[::1]" ? "::1" : "127.0.0.1",
-      port: Number(url.port || 5432),
-      database,
-      user: decodeURIComponent(url.username),
-      password: decodeURIComponent(url.password),
+      ...target,
       ssl: false,
       // OCV5-557: waits only; the release scales them with host load (at most 3x)
       connectionTimeoutMillis: scaledMs(3_000),
