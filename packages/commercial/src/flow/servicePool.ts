@@ -33,7 +33,7 @@ export const FLOW_WORKSPACE_CHECK = String.raw`async page => {
     const box = chat ? 'flow-creative-agent-prompt-box' : 'flow-prompt-box'
     const editor = page.locator(box+' [contenteditable=true][role=textbox]')
     return await editor.isVisible() && !(await editor.innerText({ timeout: 4000 })).trim() &&
-      !await page.locator(box+' :is(img,video)').count() && page.url() === url && !await page.getByRole('dialog').count()
+      !await page.locator(box+' :is(img,video):not(flow-agent-session-picker *, flow-agent-session-thumbnail *)').count() && page.url() === url && !await page.getByRole('dialog').count()
   }
   const create = page.getByRole('button', {name:/^(?:\+\s*)?(?:新建项目|创建项目|New project|Create project)$/i})
   await create.waitFor({state:'visible', timeout:9000})

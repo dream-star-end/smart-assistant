@@ -55,6 +55,12 @@ test('committed service project: exact card, exact fingerprint; reject extra med
   await fixture.goto(url)
   const target = { kind: 'project', project, count: 1, seal: await fixture.evaluate(sign, 1) }
   assert.match(target.seal, /^[a-f0-9]{64}$/)
+  const sessionThumb =
+    '<flow-agent-session-picker><flow-agent-session-thumbnail><span class="thumbnail-box"><img class="thumbnail-image" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></span></flow-agent-session-thumbnail></flow-agent-session-picker>'
+  await fixture.setContent(editor.replace('<div', `${sessionThumb}<div`) + item)
+  assert.equal(await fixture.evaluate(sign, 1), target.seal)
+  await fixture.setContent(editor.replace('<div', '<img class="chip-image"><div') + item)
+  assert.equal(await fixture.evaluate(sign, 1), null)
   await fixture.setContent(editor + item.replace('data-media-id="m1"', ''))
   assert.equal(await fixture.evaluate(sign, 1), null)
   await fixture.setContent(editor + item.replaceAll('flow-image-tile', 'flow-video-tile'))

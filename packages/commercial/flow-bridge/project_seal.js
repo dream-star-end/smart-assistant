@@ -5,7 +5,7 @@ async function flowProjectSeal(expected) {
   if (
     tiles.length !== expected ||
     document.querySelector(
-      '[role=dialog], flow-prompt-box img, flow-prompt-box video, [aria-busy=true], flow-collection-tile, flow-folder-tile',
+      '[role=dialog], flow-prompt-box :is(img,video):not(flow-agent-session-picker *, flow-agent-session-thumbnail *), [aria-busy=true], flow-collection-tile, flow-folder-tile',
     )
   )
     return null
