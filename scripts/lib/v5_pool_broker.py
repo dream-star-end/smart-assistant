@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 PROFILES = frozenset({'root-ts', 'web-ts', 'web-build', 'gateway', 'protocol', 'kernel'})
 HEX32_RE = re.compile(r'^[a-f0-9]{32}$')
@@ -425,6 +426,29 @@ class SshIngressTransport:
             raise
 
 
+class _DispatchLog:
+    """One broker decision, not proof of client delivery or local execution."""
+    def __init__(self):
+        self.start = time.monotonic_ns()
+        self.profile = 'unknown'
+        self.code = 'request.invalid'
+
+    def emit(self, result=None):
+        # Never serialize a request, remote status, exception or path. The only
+        # external values are the validated profile and validated guest rc.
+        try:
+            ms = (time.monotonic_ns() - self.start) // 1_000_000
+            profile = self.profile if self.profile in PROFILES else 'unknown'
+            rc = result['rc'] if result is not None else None
+            guest = type(rc) is int and 0 <= rc <= 255
+            stage, reason = ('run.completed' if guest else self.code).split('.')
+            print(f'pool_dispatch_v1 profile={profile} route={"guest" if guest else "unavailable"} '
+                  f'stage={stage} reason={reason} elapsed_ms={ms} rc={rc if guest else "-"}',
+                  file=sys.stderr, flush=True)
+        except Exception:
+            pass  # A closed journal must not change dispatch or fallback.
+
+
 class BrokerServer:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -505,8 +529,10 @@ class BrokerServer:
             return None
         return doc
 
-    def _remote_sync_deps(self, lock_sha):
+    def _remote_sync_deps(self, lock_sha, event):
+        event.code = 'deps.build'
         path, sha, size = self._ensure_local_deps_image(lock_sha)
+        event.code = 'deps.sync'
         header = (encode({'cmd': 'SYNC_DEPS', 'lock': lock_sha, 'sha256': sha, 'size': size}) + '\n').encode('ascii')
         raw = self.transport.call(header, body_path=path, timeout=self.cfg.sync_timeout_sec, max_reply=LINE_LIMIT)
         if not raw or not raw.endswith(b'\n'):
@@ -517,35 +543,59 @@ class BrokerServer:
             raise RuntimeError('SYNC_DEPS rejected')
 
     def dispatch_request(self, req):
+        event = _DispatchLog()
+        result = None
+        try:
+            result = self._dispatch(req, event)
+            return result
+        finally:
+            event.emit(result)  # after releasing the dispatch lock
+
+    def _dispatch(self, req, event):
         validate_request(req)
+        event.profile = req['profile']
         if os.path.lexists(self.cfg.disabled_flag):
+            event.code = 'admission.disabled'
             return None
         if not release_queue_idle(self.cfg.release_queue_db):
+            event.code = 'admission.release_queue'
             return None
 
+        event.code = 'admission.lock'
         self.cfg.dispatch_lock_path.parent.mkdir(parents=True, exist_ok=True)
         lock_fd = os.open(self.cfg.dispatch_lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
             try:
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
+                event.code = 'admission.busy'
                 return None
 
+            event.code = 'snapshot.unverified'
             pin = req['snapshot']
             repo = locate_repo_for_snapshot(self.cfg, pin)
             if repo is None:
                 return None
 
+            event.code = 'status.transport'
             status = self._remote_status()
-            if not status or status.get('admissible') is not True or status.get('busy') is True:
+            if not status:
+                return None
+            if status.get('busy') is True:
+                event.code = 'status.busy'
+                return None
+            if status.get('admissible') is not True:
+                event.code = 'status.permit'
                 return None
 
+            event.code = 'status.deps'
             remote_deps = status.get('deps')
             if not isinstance(remote_deps, list):
                 return None
             if pin['lock'] not in remote_deps:
-                self._remote_sync_deps(pin['lock'])
+                self._remote_sync_deps(pin['lock'], event)
 
+            event.code = 'snapshot.pack'
             with tempfile.TemporaryDirectory(prefix='oc-pool-pack-') as tmpdir:
                 pack_path = Path(tmpdir) / 'source.pack'
                 pack_size, pack_sha = build_minimal_packfile(
@@ -557,12 +607,15 @@ class BrokerServer:
                     'pack_size': pack_size,
                     'pack_sha256': pack_sha,
                 }) + '\n').encode('ascii')
+                event.code = 'run.transport'
                 raw = self.transport.call(
                     header,
                     body_path=pack_path,
                     timeout=self.cfg.run_timeout_sec,
                     max_reply=LINE_LIMIT,
                 )
+                if raw:
+                    event.code = 'run.unavailable' if raw == UNAVAILABLE else 'run.invalid_reply'
                 return validate_response(raw, req)
         except Exception:
             return None
@@ -633,6 +686,9 @@ class BrokerServer:
                     except OSError:
                         pass
                     conn.close()
+                    event = _DispatchLog()
+                    event.code = 'admission.listener_busy'
+                    event.emit()
                     continue
                 t = threading.Thread(target=worker, args=(conn,), daemon=True)
                 t.start()

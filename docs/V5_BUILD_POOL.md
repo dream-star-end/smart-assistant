@@ -2,13 +2,27 @@
 
 ## 入口与边界
 
-在个人版 admin 容器、共享卷独立工作树根目录使用。示例：
+在个人版 admin 容器的共享卷独立工作树根目录，**不需要产物的开发预检优先走此入口**。
+同一任务不要再并行启动一份原始命令。先审阅并暂存需要验证的变更；命令不替你暂存。
+日常使用（按需选一条，非整组运行）：
+
+    python3 -I -B scripts/v5-build-pool.py --status
+    python3 -I -B scripts/v5-build-pool.py typecheck
 
     python3 -I -B scripts/v5-build-pool.py protocol
     python3 -I -B scripts/v5-build-pool.py web-ts
     python3 -I -B scripts/v5-build-pool.py --local kernel
 
-profile 只有 root-ts（根 tsc -b）、web-ts（前端类型检查）、web-build（含类型检查的前端构建）、
+typecheck 是个人端串行组合 root-ts + web-ts，绑定同一份输入；任一失败即停止，输入漂移作废。
+未取得可信快照时直接在本机走原 npm run typecheck，不上传、不共享。独立前端检查只选 web-ts。
+--status 只看个人机 socket、商业发布队列阻挡和最近 24h 最多 1000 行代理日志中的决策计数；
+空计数不证明从未使用。clear-local-only 不代表远端已批准。代理日志中 route=guest 且 rc=0
+才是客机成功，预检最终退出为 0 也可能只是本机成功。拒绝阶段可在个人机
+journalctl -u oc-v5-pool-broker.service 中看 pool_dispatch_v1 的 stage/reason，禁止采集源码、密钥或会话。
+商业发布排队、发布在途或监控不明时不绕过停单保护。客户端等待覆盖冷依赖构建、同步和执行，
+不延长客机租期。布局、浏览器、preview 类型检查、指定文件的单测、要落盘的构建不属于此池。
+
+实际客机 profile 只有 root-ts（根 tsc -b）、web-ts（前端类型检查）、web-build（含类型检查的前端构建）、
 gateway（容器网关打包）、protocol / kernel（各自完整包单测）。不接受任务脚本、任意参数、路径、
 远程地址、令牌或数据集。**只预检，不保证在请求树留下构建产物**。需要 dist、声明文件或正式证据仍用原命令；
 既有合并门、正式发布、签名、数据库、切流和验收不读取这里的结果。原始 npm 命令不被劫持。
@@ -23,7 +37,7 @@ gateway（容器网关打包）、protocol / kernel（各自完整包单测）�
 - 多树冷编译另外自动保留近来确实命中过的 TS 快照；仍做完整探针重放与真实 tsc，
   缓存时间只参与淘汰选择。此优化不依赖预检入口。
 
-## 远端默认不启用
+## 隔离端安装与生产优先约束
 
 本 PR **不安装服务、不改宿主访问权限、不发生产命令**。没有隔离端时，默认就是个人版。
 不要用生产 SSH、Docker socket、真实数据库、共享目录或应用凭据替代独立虚拟机。

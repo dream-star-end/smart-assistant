@@ -374,6 +374,76 @@ class EndToEndBrokerIngressTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
+    def test_personal_dispatch_journal_is_redacted_and_observational(self):
+        secret = '/private/NOT_FOR_JOURNAL'
+        cfg = broker_mod.BrokerConfig(
+            dispatch_lock_path=self.root / 'lock', release_queue_db=self.root / 'queue',
+            disabled_flag=self.root / 'off', canonical_repo=self.root / 'canonical',
+            worktrees_dir=self.root / 'empty', allowed_uid=os.getuid(),
+            transport=SimpleNamespace(call=lambda *a, **kw: broker_mod.UNAVAILABLE),
+        )
+        server = broker_mod.BrokerServer(cfg)
+        req = dict(v=1, profile='web-ts', nonce=JOB_A, snapshot=dict(
+            base='b'*40, tree='c'*40, lock=LOCK_1, node='v20.20.2', npm='10.8.2', ts='5.9.3'))
+
+        def check(stage, reason, request=req, rc=None):
+            # Use the actual local framing; a completed nonzero exit is NOT a fallback.
+            client, broker = socket.socketpair()
+            with client, broker, patch.object(broker_mod.sys, 'stderr', io.StringIO()) as journal:
+                client.settimeout(2)
+                client.sendall((broker_mod.encode(request) + '\n').encode())
+                client.shutdown(socket.SHUT_WR)
+                server.handle_connection(broker)
+                raw = client.recv(2049)
+                if rc is None:
+                    self.assertEqual(raw, broker_mod.UNAVAILABLE)
+                else:
+                    self.assertEqual(json.loads(raw), dict(request, rc=rc))
+            profile = 'unknown' if stage == 'request' else 'web-ts'
+            route = 'guest' if rc is not None else 'unavailable'
+            self.assertRegex(journal.getvalue(),
+                             rf'\Apool_dispatch_v1 profile={profile} route={route} stage={stage} '
+                             rf'reason={reason} elapsed_ms=[0-9]+ rc={rc if rc is not None else "-"}\n\Z')
+
+        check('request', 'invalid', dict(req, profile=secret))
+        cfg.disabled_flag.touch()
+        check('admission', 'disabled')
+        cfg.disabled_flag.unlink()
+        _make_release_queue_db(cfg.release_queue_db, statuses=('queued',))
+        check('admission', 'release_queue')
+        cfg.release_queue_db = self.root / 'empty-queue'
+        with cfg.dispatch_lock_path.open('w') as held:
+            broker_mod.fcntl.flock(held, broker_mod.fcntl.LOCK_EX)
+            check('admission', 'busy')
+        check('snapshot', 'unverified')
+        with patch.object(broker_mod, 'locate_repo_for_snapshot', return_value=cfg.canonical_repo), \
+                patch.object(server, '_remote_status') as status, \
+                patch.object(broker_mod, 'build_minimal_packfile', return_value=(1, LOCK_2)), \
+                patch.object(cfg.transport, 'call') as call:
+            status.return_value = None
+            check('status', 'transport')
+            status.return_value = dict(busy=True, admissible=False, detail=secret)
+            check('status', 'busy')
+            status.return_value = dict(admissible=False, detail=secret)
+            check('status', 'permit')
+            status.return_value = dict(admissible=True, deps=[])
+            with patch.object(server, '_ensure_local_deps_image', side_effect=RuntimeError(secret)):
+                check('deps', 'build')
+            status.return_value = dict(admissible=True, deps=[LOCK_1])
+            call.side_effect = TimeoutError(secret)
+            check('run', 'transport')
+            call.side_effect = None
+            call.return_value = broker_mod.UNAVAILABLE
+            check('run', 'unavailable')
+            call.return_value = (secret + '\n').encode()
+            check('run', 'invalid_reply')
+            for code in (0, 75, 124):
+                call.return_value = (broker_mod.encode(dict(req, rc=code)) + '\n').encode()
+                check('run', 'completed', rc=code)
+            with patch.object(broker_mod.sys, 'stderr', io.StringIO()) as closed:
+                closed.close()
+                self.assertEqual(server.dispatch_request(req), dict(req, rc=124))
+
     def _init_git_repo(self, repo_dir):
         repo_dir.mkdir(parents=True)
         env = {'PATH': '/usr/local/bin:/usr/bin:/bin', 'HOME': str(repo_dir),
@@ -489,6 +559,9 @@ class EndToEndBrokerIngressTests(unittest.TestCase):
         icfg = ingress_mod.IngressConfig(
             ingress_sock=run_dir / 'ingress.sock',
             permit_ctl_sock=pcfg.ctl_sock,
+            # This offline daemon is launched by the current test user,
+            # not by systemd. Still require a real Unix peer credential.
+            permit_ctl_uid=os.getuid(),
             run_lock_path=run_dir / 'ingress-run.lock',
             deps_lock_path=run_dir / 'ingress-deps.lock',
             pool_root=pool_root,
@@ -502,6 +575,10 @@ class EndToEndBrokerIngressTests(unittest.TestCase):
             vm_connect_timeout_sec=5.0,
             vm_result_timeout_sec=5.0,
         )
+        self.assertEqual(ingress_mod.IngressConfig().permit_ctl_uid, 0)
+        with patch.object(icfg, 'permit_ctl_uid', os.getuid() + 1):
+            with self.assertRaises(PermissionError):
+                ingress_mod.permit_ctl_call(icfg, {'op': 'status'})
         iserver = ingress_mod.IngressServer(icfg)
         it = threading.Thread(target=iserver.serve_forever, daemon=True)
         it.start()

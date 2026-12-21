@@ -90,6 +90,44 @@ class Client(unittest.TestCase):
         with self.assertRaises(ValueError):
             pool.decode(b'{"rc":1,"rc":0}')
 
+    def test_typecheck_pins_both_supported_profiles(self):
+        def complete(req):
+            return {**req, 'rc': 0}
+        self.wt.dispatch.side_effect = complete
+        self.assertEqual(pool.run_profiles(self.wt, 'typecheck', self.cache, False), 0)
+        self.assertEqual([call.args[0]['profile'] for call in self.wt.dispatch.call_args_list],
+                         ['root-ts', 'web-ts'])
+        self.wt.local.assert_not_called()
+        self.wt.dispatch.reset_mock()
+        self.wt.snapshot.side_effect = [PIN, PIN, PIN, dict(PIN, tree='e' * 40)]
+        self.assertEqual(pool.run_profiles(self.wt, 'typecheck', self.cache, False), 75)
+        self.wt.dispatch.assert_called_once()
+        self.wt.local.assert_not_called()
+
+    def test_composite_local_dirty_and_nonzero(self):
+        self.wt.dispatch.side_effect = lambda req: {**req, 'rc': 75}
+        self.assertEqual(pool.run_profiles(self.wt, 'typecheck', self.cache, False), 75)
+        self.wt.dispatch.assert_called_once()
+        self.wt.local.assert_not_called()
+        self.wt.snapshot.return_value = None
+        self.wt.host.return_value.returncode = 23
+        self.assertEqual(pool.run_profiles(self.wt, 'typecheck', self.cache, False), 23)
+        self.wt.host.assert_called_once_with(['npm', 'run', 'typecheck'], pool.LOCAL_SEC, capture=False)
+        self.wt.dispatch.assert_called_once()
+
+    def test_local_diagnostics_and_cold_deadline(self):
+        self.assertGreater(pool.RELAY_SEC, 10 + 300 + 300 + 90 + 890)
+        with patch('v5_pool_broker.release_queue_idle', return_value=False), \
+                patch('os.path.lexists', return_value=False), \
+                patch.object(pool.socket, 'socket', side_effect=AssertionError('no remote probe')):
+            self.assertEqual(pool.local_fence(), 'release-queue-active-or-unverified')
+        self.assertEqual(pool.pool_stats([
+            'pool_dispatch_v1 profile=web-ts route=guest stage=run reason=completed elapsed_ms=49 rc=0',
+            'pool_dispatch_v1 profile=kernel route=guest stage=run reason=completed elapsed_ms=1 rc=75',
+            'pool_dispatch_v1 profile=root-ts route=unavailable stage=admission reason=release_queue elapsed_ms=1 rc=-',
+            'untrusted log text', 'pool_dispatch_v1 profile=raw route=guest stage=x reason=x elapsed_ms=1 rc=0',
+        ]), {'guest-ok': 1, 'guest-failed': 1, 'declined-admission': 1})
+
     def test_host_fallback_visible_to_gate(self):
         tree = object.__new__(pool.Worktree)
         tree.path = pool.REMOTE / 'sample'
