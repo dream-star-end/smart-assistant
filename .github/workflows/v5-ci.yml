@@ -132,6 +132,7 @@ jobs:
       commercial_integ: ${{ steps.filter.outputs.commercial_integ }}
       node_agent_go: ${{ steps.filter.outputs.node_agent_go }}
       browser: ${{ steps.filter.outputs.browser }}
+      wave_s: ${{ steps.dispatch.outputs.wave_s }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -148,12 +149,22 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: bash .github/scripts/ci-commercial-paths-filter.sh
 
+      - name: Timestamp first-wave dispatch
+        id: dispatch
+        run: echo "wave_s=$(date +%s)" >> "$GITHUB_OUTPUT"
+
   # A full first wave already has 20 test jobs. Only integ-budget joins
   # that burst; this timer and tested-tree are queued behind the metadata job.
   ci-queue-sentinel:
     name: ci-queue-sentinel
     needs: [same-tree, changes, integ-budget]
-    if: ${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') }}
+    # No runner (or 20s sleep) when every second-wave consumer is explicitly off.
+    if: >-
+      ${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true')
+       && (needs.changes.result != 'success' || needs.changes.outputs.protocol != 'false'
+        || needs.changes.outputs.client_core != 'false' || needs.changes.outputs.channels != 'false'
+        || needs.changes.outputs.browser != 'false' || needs.changes.outputs.node_agent_go != 'false'
+        || needs.changes.outputs.commercial_integ != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -259,6 +270,20 @@ jobs:
         run: |
           ${{ matrix.run }}
 
+      # Optional dogfood receipt only. No API call or artifact upload. An old
+      # runner, unsupported toolchain or missing step name means a local tsc.
+      - name: Fingerprint web compiler and tested tree
+        id: web_fingerprint
+        if: ${{ success() && matrix.name == 'typecheck' }}
+        run: |
+          if digest=$(bash scripts/lib/v5-selfhost-web-typecheck.sh --fingerprint "$GITHUB_SHA") && [[ "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Web compiler v1=${{ steps.web_fingerprint.outputs.digest }}
+        if: ${{ success() && matrix.name == 'typecheck' && steps.web_fingerprint.outputs.digest != '' }}
+        run: echo "Recorded typecheck input fingerprint"
+
       # Only the typecheck leg can emit this output, after both tsc builds and parity.
       - name: Bind web typecheck to this run and checkout
         id: types
@@ -276,17 +301,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - part: 1
-            run: bash .github/scripts/run-parallel.sh 'npm run check:v5:incidents && npm run check:v5:e2e-selectors && npm run check:tutorials' 'npm run bundle:web-react'
-          - part: 2
-            run: npm run test:web-react -- --shard=1/4
-          - part: 3
-            run: npm run test:web-react -- --shard=2/4
-          - part: 4
-            run: npm run test:web-react -- --shard=3/4
-          - part: 5
-            run: npm run test:web-react -- --shard=4/4
+        # Keep the cross-package incident check but do not queue four no-op
+        # runners. Failed filters or missing web scope still expand all five.
+        part: ${{ fromJSON(needs.changes.result == 'success' && needs.changes.outputs.web_react == 'false' && '[1]' || '[1,2,3,4,5]') }}
 
     steps:
       - name: Skip notice (web-react unaffected)
@@ -326,10 +343,15 @@ jobs:
       - name: Run web-react part
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.web_react != 'false' }}
         env:
+          PART: ${{ matrix.part }}
           TUTORIAL_HISTORY_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
           OC_CI_SKIP_RECEIPTED_INCIDENTS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/feat/v5-aurora-rewrite' && '1' || '' }}
         run: |
-          ${{ matrix.run }}
+          case "$PART" in
+            1) bash .github/scripts/run-parallel.sh 'npm run check:v5:incidents && npm run check:v5:e2e-selectors && npm run check:tutorials' 'npm run bundle:web-react' ;;
+            2|3|4|5) npm run test:web-react -- --shard="$((PART - 1))/4" ;;
+            *) echo "Unexpected web shard: $PART" >&2; exit 1 ;;
+          esac
 
   web-react:
     name: web-react
@@ -997,10 +1019,23 @@ jobs:
     outputs:
       include: ${{ steps.budget.outputs.include }}
       started_s: ${{ steps.wave.outputs.started_s }}
+      parallel: ${{ steps.wave.outputs.parallel }}
     steps:
       - name: Mark first-wave head start
         id: wave
-        run: echo "started_s=$(date +%s)" >> "$GITHUB_OUTPUT"
+        env:
+          EVENT: ${{ github.event_name }}
+          DISPATCH_S: ${{ needs.changes.outputs.wave_s }}
+        run: |
+          # The budget job competes with first-wave jobs. Long startup is a
+          # pressure signal only, never an input to coverage or test results.
+          now=$(date +%s) || now=''
+          parallel=7
+          if [[ "$EVENT" == pull_request && "$DISPATCH_S" =~ ^[1-9][0-9]{9}$ && "$now" =~ ^[1-9][0-9]{9}$ ]]; then
+            lag=$((now - DISPATCH_S))
+            if (( lag >= 60 && lag <= 3600 )); then parallel=4; fi
+          fi
+          printf 'started_s=%s\nparallel=%s\n' "$now" "$parallel" >> "$GITHUB_OUTPUT"
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -1028,6 +1063,9 @@ jobs:
     strategy:
       # 一片红不取消其余:要一次看到全部分片的结果,否则每轮只能修一个。
       fail-fast: false
+      # Under PR contention let required fan-ins and other PRs claim slots.
+      # Keep all seven shards; push, manual and missing signals run unrestricted.
+      max-parallel: ${{ fromJSON(needs.integ-budget.outputs.parallel == '4' && '4' || '7') }}
       matrix:
         include:
           # timeout 与 .github/integ-tiers/<shard>.txt 的 max-minutes 对齐。

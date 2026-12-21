@@ -1,18 +1,55 @@
 #!/usr/bin/env bash
-# OCV5-1411. Optional, read-only proof for one full-lane web compile.
+# OCV5-1411/1493. Optional read-only proof for one worker web compile.
 # Never sourced by the deploy process, never sets a train-wide CI flag.
 # The caller bounds the whole check and runs the local compiler on ANY miss.
 set -euo pipefail
 umask 077
+# The digest is produced *after* CI typecheck and compared with the
+# archived staging tree, not with the mutable checkout's node_modules.
+# Hash files at their relative paths on both sides. A different nested
+# workspace compiler may shadow the root compiler in an npm script.
+fingerprint() (
+  set -euo pipefail
+  local tree node_version npm_version
+  tree="$(git rev-parse "${1}^{tree}")"
+  [[ "$tree" =~ ^[a-f0-9]{40}$ ]]
+  cd "$2"
+  node_version="$(node -v)"
+  npm_version="$(npm --version)"
+  [[ -n "$node_version" && -n "$npm_version" && -x node_modules/.bin/tsc ]]
+  if [[ -e packages/web-react/node_modules/.bin/tsc ]]; then
+    [[ packages/web-react/node_modules/.bin/tsc -ef node_modules/.bin/tsc ]]
+  fi
+  {
+    printf '%s\n' "$tree" "$node_version" "$npm_version"
+    sha256sum package-lock.json node_modules/.bin/tsc node_modules/typescript/{package.json,lib/{tsc,_tsc}.js}
+  } | sha256sum | cut -d' ' -f1
+)
+if [[ "${1:-}" == --fingerprint ]]; then
+  [[ "${2:-}" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$2" ]] || exit 1
+  fingerprint "$2" "$PWD"
+  exit 0
+fi
+
 REPO_ROOT="${1:?repository}"
 sha="${2:?source commit}"
+staging="${3:?staging directory}"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
+phase=origin
+trap 'rc=$?; if (( rc != 0 )); then printf "web-typecheck: miss stage=%s rc=%s\n" "$phase" "$rc" >&2; fi' EXIT
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$REPO_ROOT"
 export GH_HOST=github.com GH_REPO=dream-star-end/smart-assistant GH_PROMPT_DISABLED=1
 CI_WORKFLOW_FILE=v5-ci.yml
 [[ "$(git remote get-url origin)" == "https://github.com/$GH_REPO.git" ]] || exit 1
 
+phase=compiler-fingerprint
+digest="$(fingerprint "$sha" "$staging")"
+[[ "$digest" =~ ^[0-9a-f]{64}$ ]] || exit 1
+# A missing, duplicate, skipped or stale stamp is not a proof.
+stamp="Web compiler v1=$digest"
+
+phase=merged-pr
 # Only the merged PR on the protected branch can supply the head. A squash
 # commit need not equal the head, so the tested tree must be checked below.
 head="$(gh api "repos/$GH_REPO/commits/$sha/pulls" |
@@ -21,6 +58,7 @@ head="$(gh api "repos/$GH_REPO/commits/$sha/pulls" |
       .base.ref == "feat/v5-aurora-rewrite" and .base.repo.full_name == $repo and
       .head.repo.full_name == $repo)] | select(length == 1) | .[0].head.sha')"
 [[ "$head" =~ ^[0-9a-f]{40}$ ]] || exit 1
+phase=protected-contexts
 required="$(gh api "repos/$GH_REPO/branches/feat%2Fv5-aurora-rewrite/protection/required_status_checks" |
   jq -er '.contexts | select(type=="array" and index("typecheck") and index("web-react"))
     | select(all(.[]; type=="string" and length>0 and (test("[\\r\\n]")|not))) | .[]')"
@@ -40,7 +78,7 @@ verified_push() {
   [[ "$run" =~ ^[1-9][0-9]*$ ]] || return 1
   # One complete page or a miss. tested-tree is the only PR-only job.
   gh api "repos/$GH_REPO/actions/runs/$run/attempts/1/jobs?per_page=100" |
-    jq -e --argjson run "$run" --arg sha "$sha" --arg branch "$branch" --arg required "$required" '
+    jq -e --argjson run "$run" --arg sha "$sha" --arg branch "$branch" --arg required "$required" --arg stamp "$stamp" '
       def passed($name): [.[] | select(.name == $name)] |
         length == 1 and .[0].status == "completed" and .[0].conclusion == "success";
       .total_count as $n | .jobs as $jobs |
@@ -52,8 +90,9 @@ verified_push() {
         (if .name == "tested-tree" then .conclusion == "skipped" else .conclusion == "success" end)) and
       all(($required | split("\n") + ["same-tree-evidence", "changes", "ci-classify"])[]; . as $ctx | $jobs | passed($ctx)) and
       ([$jobs[] | select(.name == "typecheck") | .steps[]] |
-        passed("Checkout") and passed("Install dependencies") and passed("Run typecheck")
-        and passed("Bind web typecheck to this run and checkout")) and
+        passed("Checkout") and passed("Setup Node") and passed("Install dependencies") and passed("Run typecheck")
+        and passed("Bind web typecheck to this run and checkout")
+        and ([.[] | select(.name | startswith("Web compiler v1="))] | length == 1 and passed($stamp))) and
       all(range(1;6); "web-react (\(.)/5)" as $part |
         [$jobs[] | select(.name == $part) | .steps[]] | passed("Run web-react part"))' >/dev/null || return 1
   printf 'web-typecheck: verified full push run=%s target=%.12s\n' "$run" "$sha"
@@ -73,15 +112,18 @@ _ci_gh_api_retry() {
   local path="$2" run
   [[ "$path" =~ /actions/runs/([1-9][0-9]*)/attempts/1/jobs$ ]] || return 1
   run="${BASH_REMATCH[1]}"
-  gh api --paginate "$path?per_page=100" | jq -se --arg head "$head" --argjson run "$run" '
+  gh api --paginate "$path?per_page=100" | jq -se --arg head "$head" --argjson run "$run" --arg required "$required" --arg stamp "$stamp" '
     def passed($name): [.[] | select(.name == $name)] |
       length == 1 and .[0].status == "completed" and .[0].conclusion == "success";
     [.[].jobs[]] as $jobs |
     select(($jobs | all(.[]; .run_id == $run and .head_sha == $head and .run_attempt == 1))
-      and ($jobs | passed("tested-tree") and passed("typecheck") and passed("web-react"))
+      and ($jobs | passed("tested-tree"))
+      and all(($required | split("\n"))[]; . as $ctx | $jobs | passed($ctx))
       and ([$jobs[] | select(.name == "typecheck") | .steps[]] |
-        passed("Checkout") and passed("Install dependencies") and passed("Run typecheck")
-        and passed("Bind web typecheck to this run and checkout"))) | .[]'
+        passed("Checkout") and passed("Setup Node") and passed("Install dependencies") and passed("Run typecheck")
+        and passed("Bind web typecheck to this run and checkout")
+        and ([.[] | select(.name | startswith("Web compiler v1="))] | length == 1 and passed($stamp)))) | .[]'
 }
+phase=push-or-same-tree-proof
 commercial_verify_same_tree_ci_evidence "$sha" "$head" "$required" || exit 1
 printf 'web-typecheck: verified full same-tree PR head=%.12s target=%.12s\n' "$head" "$sha"

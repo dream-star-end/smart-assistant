@@ -6,6 +6,7 @@ MASTER_BUILD_JOB_IDS=()
 MASTER_BUILD_JOB_LOGS=()
 MASTER_BUILD_JOB_STARTS=()
 MASTER_BUILD_JOB_FAILED=0
+MASTER_FRONTEND_START_TICKS=""
 
 # The runtime build is already admitted by P2. C and D share this extra budget:
 # up to three jobs below load1=4, two below 8, none at/above 8 (or unreadable).
@@ -29,11 +30,63 @@ master_build_job_group_running() { # <owned pgid>
   [[ "$rc" != 1 ]]
 }
 
+# Slim train only: once host packaging has definitively failed, no D output
+# can be sealed. Pin this invocation's still-running D subtree *before* TERM;
+# never signal a numeric PID/PGID that might have been recycled. An unsupported
+# kernel, uncertain identity or TERM-ignoring child leaves the drain intact.
+master_build_stop_frontend() {
+  local i
+  [[ "$MASTER_FRONTEND_START_TICKS" =~ ^[0-9]+$ ]] || return 1
+  for i in "${!MASTER_BUILD_JOB_PIDS[@]}"; do
+    [[ "${MASTER_BUILD_JOB_IDS[i]}" == D ]] || continue
+    python3 -I -B - "$BASHPID" "${MASTER_BUILD_JOB_PIDS[i]}" "$MASTER_FRONTEND_START_TICKS" <<'PY'
+import os, signal, sys
+from pathlib import Path
+
+owner, leader, started = map(int, sys.argv[1:])
+if os.getppid() != owner or not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
+    sys.exit(1)
+
+def pin(pid, parent):
+    fd = os.pidfd_open(pid)
+    proc = Path(f"/proc/{pid}")
+    stat = (proc / "stat").read_bytes().rsplit(b")", 1)[1].split()
+    if int(stat[1]) != parent or int(stat[2]) != leader or (pid == leader and int(stat[19]) != started):
+        sys.exit(1)
+    members.append(fd)
+    for child in (proc / "task" / str(pid) / "children").read_bytes().split():
+        try:
+            pin(int(child), pid)
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    signal.pidfd_send_signal(fd, 0)
+
+members = []
+try:
+    pin(leader, owner)
+    for fd in reversed(members):
+        try:
+            signal.pidfd_send_signal(fd, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+except OSError:
+    sys.exit(1)
+PY
+    return $?
+  done
+  return 1
+}
+
 master_build_job_collect() { # <array index>, called only after the child has exited
   local i="$1" rc=0 id elapsed drain_start draining=0
   id="${MASTER_BUILD_JOB_IDS[i]}"
   wait "${MASTER_BUILD_JOB_PIDS[i]}" || rc=$?
   tsum_note "job.$id.workerRc" "$rc" 2>/dev/null || :
+  if [[ "$id" == P.bundles && "${2:-}" == poll && "$rc" -gt 0 && "$rc" -lt 128 ]] &&
+     master_build_stop_frontend; then
+    tsum_note job.D.cancelRequestedBy P.bundles 2>/dev/null || :
+    mlog "  [P.bundles] rc=$rc; 请求停止同班 D，仍等待其进程组退出"
+  fi
   drain_start="$SECONDS"
   while master_build_job_group_running "${MASTER_BUILD_JOB_PIDS[i]}"; do
     if [[ "$draining" == 0 ]]; then
@@ -72,7 +125,7 @@ master_build_job_collect() { # <array index>, called only after the child has ex
 master_build_jobs_poll() {
   local i
   for i in "${!MASTER_BUILD_JOB_PIDS[@]}"; do
-    kill -0 "${MASTER_BUILD_JOB_PIDS[i]}" 2>/dev/null || master_build_job_collect "$i"
+    kill -0 "${MASTER_BUILD_JOB_PIDS[i]}" 2>/dev/null || master_build_job_collect "$i" poll
   done
   [[ "$MASTER_BUILD_JOB_FAILED" == 0 ]]
 }
@@ -128,6 +181,15 @@ master_build_job_start() { # <phase id> <function>, function has explicit failur
   ) >"$log" 2>&1 &
   MASTER_BUILD_JOB_PIDS[i]=$!
   [[ "$monitor" == 1 ]] || set +m
+  if [[ "$id" == D ]]; then
+    local stat
+    local -a fields
+    MASTER_FRONTEND_START_TICKS=""
+    if read -r stat 2>/dev/null <"/proc/${MASTER_BUILD_JOB_PIDS[i]}/stat"; then
+      read -ra fields <<<"${stat##*) }"
+      MASTER_FRONTEND_START_TICKS="${fields[19]:-}"
+    fi
+  fi
   tsum_note "job.$id.pgid" "${MASTER_BUILD_JOB_PIDS[i]}" 2>/dev/null || :
   tsum_note "job.$id.tmpdir" "$job_tmp" 2>/dev/null || :
   return 0

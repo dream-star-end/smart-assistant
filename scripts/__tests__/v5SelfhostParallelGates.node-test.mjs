@@ -183,6 +183,97 @@ wait "$unrelated"
   assert.equal(notes(f)['job.slow.rc'], '0');
 });
 
+test('slim bundle failure stops only its pinned D tree, preserves the cause and drains before cleanup', (t) => {
+  const f = fixture(t);
+  const r = run(f, `
+web() {
+  /bin/bash -c 'child_exit() { sleep .1; test -d "$TMPDIR" && echo child-stopped >>"$EVENTS"; exit 143; }; trap child_exit TERM
+    touch "$EVENTS.ready"; while (( SECONDS < 10 )); do sleep .05; done; echo child-finished >>"$EVENTS"'
+}
+bundles() {
+  await_file "$EVENTS.ready" || return 90
+  echo packages/demo/src/bad.ts:9 >"$TMPDIR/host-import"
+  echo "[gate-failure] unsafe unbundled import" >&2
+  return 23
+}
+(await_file "$EVENTS.release" && event unrelated-done) & unrelated=$!
+master_build_job_start D web
+master_build_job_start P.bundles bundles
+if master_build_jobs_wait; then exit 99; fi
+reap_master_build_jobs
+[[ "$SELFHOST_HOST_IMPORT" == packages/demo/src/bad.ts:9 ]]
+event cleanup
+touch "$EVENTS.release"
+wait "$unrelated"
+`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(events(f), ['child-stopped', 'cleanup', 'unrelated-done']);
+  assert.match(r.stderr, /unsafe unbundled import/);
+  const evidence = notes(f);
+  assert.equal(evidence['job.P.bundles.rc'], '23');
+  assert.equal(evidence['job.D.cancelRequestedBy'], 'P.bundles');
+  assert.equal(evidence['job.D.workerRc'], '143');
+});
+
+test('stale D identity leaves the sibling to drain normally after packaging failure', (t) => {
+  const f = fixture(t);
+  const r = run(f, `
+web() { await_file "$EVENTS.release"; event drained; }
+bundles() { return 1; }
+master_build_job_start D web
+MASTER_FRONTEND_START_TICKS=0
+master_build_job_start P.bundles bundles
+if master_build_jobs_wait; then exit 99; fi
+touch "$EVENTS.release"
+reap_master_build_jobs
+`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(events(f), ['drained']);
+  assert.equal(notes(f)['job.D.cancelRequestedBy'], undefined);
+  assert.equal(notes(f)['job.D.rc'], '0');
+});
+
+test('donor selection rejects incomplete nested web deps and finds an older complete release or falls back to npm ci', (t) => {
+  const f = fixture(t);
+  const r = run(f, `
+source "$SCRIPT_DIR/lib/master-release/01-staging-and-artifact.sh"
+MASTER_RELEASES_ROOT="$HOME/releases"
+MASTER_LIVE_LINK="$HOME/live"
+d="$MASTER_RELEASES_ROOT/rel-current"
+older="$MASTER_RELEASES_ROOT/rel-older"
+key="packages/web-react/node_modules/@openuidev/react-lang"
+mkdir -p "$d/node_modules" "$older/node_modules" "$older/$key"
+touch "$d/.complete" "$older/.complete"
+ln -s "$d" "$MASTER_LIVE_LINK"
+echo '{"packages":{"packages/web-react":{"dependencies":{"@openuidev/react-lang":"1.3.1","hoisted":"1"}},"packages/web-react/node_modules/@openuidev/react-lang":{"version":"1.3.1"}}}' > lock
+for root in "$d" "$older"; do cp lock "$root/package-lock.json"; done
+echo '{"version":"1.3.1"}' >"$older/$key/package.json"
+[[ "$(find_master_release_donor lock)" == "$older" ]]
+echo '{"version":"1.3.0"}' >"$older/$key/package.json"
+if find_master_release_donor lock; then exit 98; fi
+mkdir -p "$d/packages/web-react"
+ln -s "$older/packages/web-react/node_modules" "$d/packages/web-react/node_modules"
+echo '{"version":"1.3.1"}' >"$older/$key/package.json"
+[[ "$(find_master_release_donor lock)" == "$older" ]]
+unlink "$d/packages/web-react/node_modules"
+mkdir -p "$d/$key"; cp "$older/$key/package.json" "$d/$key"
+[[ "$(find_master_release_donor lock)" == "$d" ]]
+mkdir -p stage/packages/web-react/node_modules
+cp lock stage/package-lock.json
+touch stage/packages/web-react/package.json
+# The parent directory already exists: the copy loop skips it. This is not a
+# successful staging receipt even though the selected donor is complete.
+if copy_master_donor_node_modules "$d" stage; then exit 97; fi
+mkdir -p fresh/packages/web-react
+cp lock fresh/package-lock.json
+touch fresh/packages/web-react/package.json
+copy_master_donor_node_modules "$d" fresh
+test -f "fresh/$key/package.json"
+`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /嵌套依赖.*@openuidev\/react-lang/);
+});
+
 test('signal exit is a gate failure and inherited deploy EXIT trap stays parent-only', (t) => {
   const f = fixture(t);
   const r = run(f, `

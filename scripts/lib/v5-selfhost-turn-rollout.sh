@@ -2,7 +2,7 @@
 # Post-commit only. SOURCE from the selfhost deployer with the deploy lock held.
 # No user home, network, credentials, shared state, or gateway listener in the probe.
 selfhost_turn_probe() {
-  local image="$1" release="$2"
+  local image="$1" release="$2" receipt="${3:-}"
   timeout -k 2s 15s "${OC_DOCKER_BIN:-docker}" run --rm --pull=never --network none --read-only \
     --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
     --memory 768m --pids-limit 96 --cpus 1 --tmpfs /tmp:rw,nosuid,nodev,size=32m \
@@ -20,10 +20,33 @@ selfhost_turn_probe() {
       if (db.prepare("select 42 as n").get().n !== 42) process.exit(4)
       db.close()
       const m = await import("./packages/gateway/dist/turn-core.mjs")
-      const {isTurnCore} = await import("./packages/gateway/dist/session/turnGeneration.js")
+      const {isTurnCore, TurnGenerations} = await import("./packages/gateway/dist/session/turnGeneration.js")
+      if (!isTurnCore(m)) process.exit(2)
+      const raw = process.argv[1]
+      if (raw) {
+        // A ready image is NOT hot-load permission. Exercise the shipped
+        // loader on this very receipt before making it visible to writers.
+        const {readFile} = await import("node:fs/promises")
+        const {createHash} = await import("node:crypto")
+        const code = await readFile("./packages/gateway/dist/turn-core.mjs")
+        const abi = (await readFile("./packages/gateway/dist/turn-core.abi", "utf8")).trim()
+        const next = JSON.parse(raw)
+        if (next.abi !== abi || next.sha256 !== createHash("sha256").update(code).digest("hex")) process.exit(5)
+        const base = next.release === "rel-000000000000" ? "rel-111111111111" : "rel-000000000000"
+        const other = (abi[0] === "0" ? "1" : "0") + abi.slice(1)
+        let imports = 0
+        const source = { pointer: async () => raw, load: async () => { imports++; return m } }
+        const lane = a => new TurnGenerations({ ...next, release: base, abi: a }, source)
+        const cold = lane(other)
+        await cold.refresh()
+        if (imports !== 0 || cold.health().active !== base || cold.health().state !== "incompatible") process.exit(6)
+        const hot = lane(abi)
+        await hot.refresh()
+        if (imports !== 1 || !hot.serves(next.release)) process.exit(7)
+      }
       clearTimeout(timeout)
-      process.exit(isTurnCore(m) ? 0 : 2)
-    '
+      process.exit(0)
+    ' "$receipt"
 }
 
 selfhost_turn_pointer() {
@@ -38,21 +61,28 @@ selfhost_turn_pointer() {
 
 selfhost_turn_stage() {
   local dir="$1" release="$2" bundle="$3" image="$4"
-  local name="${release##*/}" dist="$release/packages/gateway/dist" abi boot sha tmp json base_abi_file base_abi
+  local name="${release##*/}" dist="$release/packages/gateway/dist" abi boot sha tmp json base_abi_file base_abi file
   [[ "$name" =~ ^rel-[0-9a-f]{12}$ && "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
   [[ "$release" == "$OC_HOTCFG_RELEASES_ROOT/$name" && "$(realpath -e "$release")" == "$release" ]] || return 1
   [[ "$bundle" == "$OC_HOTCFG_PLATFORM_ROOT"/bundles/* && "$(realpath -e "$bundle")" == "$bundle" ]] || return 1
   [[ "$(realpath -e "$OC_HOTCFG_PLATFORM_ROOT/current" 2>/dev/null)" == "$bundle" ]] || return 1
-  [[ -f "$dist/turn-core.mjs" && ! -L "$dist/turn-core.mjs" && -f "$dist/turn-core.abi" ]] || return 1
+  for file in "$dist/turn-core.mjs" "$dist/turn-core.abi"; do
+    [[ -f "$file" && ! -L "$file" && "$(realpath -e "$file")" == "$file" ]] || return 1
+  done
+  [[ "$(stat -c %s "$dist/turn-core.abi")" -le 128 &&
+     "$(stat -c %s "$dist/turn-core.mjs")" -le 2097152 ]] || return 1
   abi="$(cat "$dist/turn-core.abi")" || return 1
-  # Hot generation loading is only safe when the running gateway and the
-  # candidate share the exact same host ABI. Publishing a mismatched pointer
-  # leaves the live daemon in `incompatible` while old sessions keep routing
-  # through a half-updated tuple. A full gateway restart must land first.
-  base_abi_file="${OC_HOTCFG_TURN_BASE_ABI:-/opt/openclaude/packages/gateway/dist/turn-core.abi}"
-  [[ -f "$base_abi_file" && ! -L "$base_abi_file" ]] || return 1
-  base_abi="$(cat "$base_abi_file")" || return 1
-  [[ "$abi" == "$base_abi" ]] || return 1
+  # One host publishes a candidate for many different boot generations.
+  # /opt/openclaude/... is a per-container bind, NOT the deployer's ABI.
+  # TurnGenerations compares its own sealed boot ABI before import; a
+  # mismatched writer still needs this receipt for the fenced cold handoff.
+  # Preserve an explicit operator pin as an additional restriction only.
+  base_abi_file="${OC_HOTCFG_TURN_BASE_ABI:-}"
+  if [[ -n "$base_abi_file" ]]; then
+    [[ -f "$base_abi_file" && ! -L "$base_abi_file" ]] || return 1
+    base_abi="$(cat "$base_abi_file")" || return 1
+    [[ "$abi" == "$base_abi" ]] || return 1
+  fi
   boot="$(jq -er .bootHash "$bundle/MANIFEST.json")" || return 1
   [[ "$abi" =~ ^[0-9a-f]{64}$ && "$boot" =~ ^[0-9a-f]{12}$ ]] || return 1
   sha="$(sha256sum "$dist/turn-core.mjs")" || return 1
@@ -63,7 +93,10 @@ selfhost_turn_stage() {
     "$name" "$image" "$boot" "$abi" "$sha" "${bundle##*/}")"
   if [[ -f "$dir/current.json" && "$(cat "$dir/current.json")" == "$json" && -f "$dir/$sha.mjs" ]] &&
     [[ "$(sha256sum "$dir/$sha.mjs" | cut -d' ' -f1)" == "$sha" ]]; then return 0; fi
-  selfhost_turn_probe "$image" "$release" || return 1
+  selfhost_turn_probe "$image" "$release" "$json" || {
+    printf '[turn-rollout] candidate probe failed for %s; no receipt published\n' "$name" >&2
+    return 1
+  }
   tmp="$(mktemp "$dir/.code.XXXXXXXX")" || return 1
   if ! install -m 0444 "$dist/turn-core.mjs" "$tmp" ||
      [[ "$(sha256sum "$tmp" | cut -d' ' -f1)" != "$sha" ]] ||
@@ -73,7 +106,7 @@ selfhost_turn_stage() {
   selfhost_turn_pointer "$dir" "$json" || return 1
   # Imports are fully linked before activation; no late relative reads from here.
   find "$dir" -maxdepth 1 -type f -name '*.mjs' ! -name "$sha.mjs" -mtime +2 -delete || :
-  printf '[turn-rollout] active=%s core=%s\n' "$name" "${sha:0:12}"
+  printf '[turn-rollout] candidate=%s core=%s imageReady=true (activation per writer)\n' "$name" "${sha:0:12}"
 }
 
 selfhost_turn_publish() {

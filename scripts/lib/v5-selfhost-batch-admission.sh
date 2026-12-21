@@ -8,25 +8,46 @@ selfhost_turn_clock() {
   printf '%s\n' "${up%.*}"
 }
 
+# Keep the v1 first line for rolling upgrades. A heavy holder IS development
+# in progress. Near minute 15 do not refill its free siblings while it drains.
+# Each real observation buys only one heartbeat (including the gap between
+# its exit and the next planner tick), never a new 15-minute reservation.
 selfhost_offer_turn() {
-  local file="$1/plan.turn" seq="$2" now started beat prior
+  local file="$1/plan.turn" seq="$2" heavy="${3:-0}" now started beat prior
+  local tail="" end suffix=""
   [[ "$seq" =~ ^[1-9][0-9]{0,17}$ ]] || return 0
   now="$(selfhost_turn_clock)" || return 1
   if [[ -e "$file" || -L "$file" ]]; then
     [[ -f "$file" && ! -L "$file" ]] || return 1
-    if read -r prior started beat <"$file" &&
+    if { read -r prior started beat && { read -r tail || tail=""; }; } <"$file" &&
        [[ "$started:$beat" =~ ^[0-9]{1,12}:[0-9]{1,12}$ ]] &&
-       (( 10#$started <= 10#$beat && 10#$beat <= now && now - 10#$started < 990 )); then
-      # Even tip churn cannot slide the 15 min cap. Yield at least 90s
-      # to ordinary work before a new episode if the old one ran out.
-      (( now - 10#$started < 900 )) || return 0
+       (( 10#$started <= 10#$beat && 10#$beat <= now )); then
+      end=$((10#$started + 900))
+      if [[ "$tail" == heavy-drain-v1 ]] && (( 10#$beat + 75 > end )); then
+        end=$((10#$beat + 75))
+        # OCV5-1493: even a stuck holder or changes of tip/ride cannot
+        # slide the 35-minute stop. Leave a full 90s for development after
+        # *either* the last heartbeat expiring or the hard stop.
+        (( end <= 10#$started + 2100 )) || end=$((10#$started + 2100))
+      fi
+      if (( now >= end + 90 )); then
+        started="$now"
+      elif (( now >= end )); then
+        return 0
+      elif (( now >= 10#$started + 900 )) && [[ "$heavy" != 1 ]]; then
+        # A residual medium/batch cannot extend the last heavy's heartbeat.
+        return 0
+      fi
     else
       started="$now"
     fi
   else
     started="$now"
   fi
-  (umask 077; printf '%s %s %s\n' "$seq" "$started" "$now" >"$file")
+  if [[ "$heavy" == 1 ]] && (( now + 75 > 10#$started + 900 )); then
+    suffix=$'\nheavy-drain-v1'
+  fi
+  (umask 077; printf '%s %s %s%s\n' "$seq" "$started" "$now" "$suffix" >"$file")
 }
 
 # A detached command can outlive its gate flock. Never source slot metadata
@@ -80,7 +101,7 @@ selfhost_residual_medium() {
 # 1 = deploy busy, 76 = active batch, 80 = budget, 79 = ambiguous; close 8 on any error.
 selfhost_try_planning_lock() (
   local slots="${OC_HOST_GATE_SLOTS_DIR:-/run/oc-host-cmd/slots}"
-  local busy=0 medium=0 batch=0 pid ticks group scope
+  local busy=0 heavy=0 medium=0 batch=0 pid ticks group scope
   local joint="$slots/joint.admission" file meta rc kind key value
   if [[ ! -e "$joint" && ! -L "$joint" ]]; then
     # Before the first SSH job there may be no selector yet. If it
@@ -123,15 +144,15 @@ selfhost_try_planning_lock() (
       esac
     done <"$meta" || return 79
     if (( rc == 0 )) && ! selfhost_detached_busy "$pid" "$ticks" "$group" "$scope"; then continue; fi
-    if [[ "$file" == "$slots"/heavy-* ]]; then busy=1; else medium=$((medium+1)); fi
+    if [[ "$file" == "$slots"/heavy-* ]]; then heavy=1; else medium=$((medium+1)); fi
     case "$kind" in
       '') return 79 ;;
       npm:test|npm:run:test*|npm:run-script:test*|npm:run:check:v5*|npm:run-script:check:v5*) batch=1 ;;
     esac
   done
   if (( medium > 1 )) || { (( medium == 1 )) && ! selfhost_residual_medium; }; then busy=1; fi
-  if (( batch || busy )); then
-    selfhost_offer_turn "$slots" "${1:-}" || return 79
+  if (( batch || heavy || busy )); then
+    selfhost_offer_turn "$slots" "${1:-}" "$heavy" || return 79
     (( batch == 0 )) || return 76
     return 80
   fi

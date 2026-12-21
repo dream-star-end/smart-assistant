@@ -621,6 +621,11 @@ copy_master_donor_node_modules() { # <donor> <staging>
     fi
   done
   (( nullglob_was )) || shopt -u nullglob
+  # Check the actual copied layout too: a matching source cannot prove that
+  # the staging loop copied every workspace dependency.
+  if [[ -f "$staging/packages/web-react/package.json" ]]; then
+    master_web_donor_matches "$staging/package-lock.json" "$staging" || return 1
+  fi
   return 0
 }
 
@@ -748,6 +753,36 @@ release_dir_is_poisoned() { # <dir>
   [[ -e "$cand/.poisoned" || -e "${cand}.poisoned" ]]
 }
 
+# A matching lock alone does not mean a prior release copied its nested
+# dependencies. Reject incomplete Web donors before building, allowing the
+# existing donor search / clean npm ci path to recover without a failed train.
+master_web_donor_matches() { # <staging lock> <candidate>
+  cmp -s "$1" "$2/package-lock.json" || return 1
+  python3 -I -B - "$1" "$2" <<'PY'
+import json, re, sys
+from pathlib import Path
+
+lock, candidate = map(Path, sys.argv[1:])
+try:
+    packages = json.loads(lock.read_bytes())["packages"]
+    web = packages["packages/web-react"]
+    for name in sorted(set(web.get("dependencies", {})) | set(web.get("devDependencies", {}))):
+        key = f"packages/web-react/node_modules/{name}"
+        dep = packages.get(key)
+        if not dep or dep.get("optional") or dep.get("link"):
+            continue
+        if not re.fullmatch(r"(?:@[\w.-]+/)?[\w-][\w.-]*", name):
+            sys.exit(1)
+        manifest = candidate / key / "package.json"
+        if (manifest.resolve() != manifest.absolute() or not manifest.is_file() or
+                json.loads(manifest.read_bytes()).get("version") != dep["version"]):
+            print(f"  donor 缺少可信嵌套依赖 {key}，拒绝复用 {candidate}", file=sys.stderr)
+            sys.exit(1)
+except (KeyError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
+    sys.exit(1)
+PY
+}
+
 # stdout 只打印 donor 绝对路径;找不到则 rc=1。日志走 stderr。
 # 禁止用工作树当默认 donor(阶段 1 有毒 rel 就是这样来的);禁止 *.poisoned。
 find_master_release_donor() { # <staging-lock>
@@ -766,12 +801,12 @@ find_master_release_donor() { # <staging-lock>
     [[ -f "$pinned/.complete" && ! -L "$pinned/.complete" ]] || return 1
     [[ -d "$pinned/node_modules" && ! -L "$pinned/node_modules" ]] || return 1
     [[ -f "$pinned/package-lock.json" ]] || return 1
-    if cmp -s "$staging_lock" "$pinned/package-lock.json"; then
+    if master_web_donor_matches "$staging_lock" "$pinned"; then
       mlog "  donor=OC_V5_MASTER_DONOR $pinned"
       printf '%s\n' "$pinned"
       return 0
     fi
-    mlog "  OC_V5_MASTER_DONOR lock 不匹配,忽略 $pinned"
+    mlog "  OC_V5_MASTER_DONOR lock 或嵌套依赖不匹配,忽略 $pinned"
   fi
   # 优先上一份合法 live(绝不用工作树、绝不用 .poisoned)。
   if [[ -L "$MASTER_LIVE_LINK" ]]; then
@@ -780,7 +815,7 @@ find_master_release_donor() { # <staging-lock>
       && [[ -f "$cand/.complete" && ! -L "$cand/.complete" ]] \
       && [[ -d "$cand/node_modules" && ! -L "$cand/node_modules" ]] \
       && [[ -f "$cand/package-lock.json" ]] \
-      && cmp -s "$staging_lock" "$cand/package-lock.json"; then
+      && master_web_donor_matches "$staging_lock" "$cand"; then
       mlog "  donor=live $cand"
       printf '%s\n' "$cand"
       return 0
@@ -798,7 +833,7 @@ find_master_release_donor() { # <staging-lock>
       [[ -f "$cand/.complete" && ! -L "$cand/.complete" ]] || continue
       [[ -d "$cand/node_modules" && ! -L "$cand/node_modules" ]] || continue
       [[ -f "$cand/package-lock.json" ]] || continue
-      if cmp -s "$staging_lock" "$cand/package-lock.json"; then
+      if master_web_donor_matches "$staging_lock" "$cand"; then
         mlog "  donor=已有 release $cand"
         printf '%s\n' "$cand"
         return 0
@@ -809,7 +844,7 @@ find_master_release_donor() { # <staging-lock>
   fi
   if [[ "${OC_V5_ALLOW_WORKTREE_DONOR:-0}" == 1 ]] \
     && [[ -d "${REPO_ROOT:-}/node_modules" && -f "${REPO_ROOT:-}/package-lock.json" ]] \
-    && cmp -s "$staging_lock" "$REPO_ROOT/package-lock.json"; then
+    && master_web_donor_matches "$staging_lock" "$REPO_ROOT"; then
     mlog "  donor=工作树 $REPO_ROOT (OC_V5_ALLOW_WORKTREE_DONOR=1;绝不 chmod 其共享 inode)"
     printf '%s\n' "$REPO_ROOT"
     return 0

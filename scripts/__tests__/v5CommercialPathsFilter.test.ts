@@ -554,6 +554,24 @@ test('v5-ci.yml workflow-level resilience: changes failure, missing outputs, and
   )
 })
 
+test('second-wave timer takes a slot only if at least one consumer might run', () => {
+  const { jobs } = parseYaml(readFileSync(WORKFLOW_PATH, 'utf8'))
+  const areas = ['protocol', 'client_core', 'channels', 'browser', 'node_agent_go', 'commercial_integ']
+  const off = Object.fromEntries(areas.map(k => [k, 'false']))
+  const queued = (outputs: Record<string, string>, result = 'success', skip = 'false', cancelled = false) =>
+    evalGhaExpr(jobs['ci-queue-sentinel'].if, {
+      scope: 'job', eventName: 'pull_request', cancelled,
+      needs: { 'same-tree': { result: 'success', outputs: { skip } }, changes: { result, outputs } },
+    })
+  assert.equal(queued(off), false)
+  assert.equal(queued(off, 'failure'), true)
+  assert.equal(queued({}, 'success', 'true'), false)
+  assert.equal(queued({}, 'success', 'false', true), false)
+  for (const area of areas) {
+    for (const value of ['', 'true']) assert.equal(queued({ ...off, [area]: value }), true, area)
+  }
+})
+
 test('empty matrices do not enqueue; only a proven no-op may satisfy the original check with skipped', () => {
   const jobs = parseYaml(readFileSync(WORKFLOW_PATH, 'utf8')).jobs
   const sha = 'a'.repeat(40)
@@ -585,6 +603,13 @@ test('empty matrices do not enqueue; only a proven no-op may satisfy the origina
       const needs = { 'same-tree': { result: 'skipped' },
         changes: { result: changes, outputs: { [area]: affected, incidents } } }
       assert.equal(evalGhaExpr(parts.if, { scope: 'job', eventName: 'pull_request', needs }), !empty)
+      if (web && !empty) {
+        const expr = /^\$\{\{ fromJSON\((.+) && '(\[[0-9,]+\])' \|\| '(\[[0-9,]+\])'\) \}\}$/.exec(parts.strategy.matrix.part)
+        assert.ok(expr)
+        const single = evalGhaExpr(expr[1], { scope: 'job', eventName: 'pull_request', needs })
+        assert.deepEqual(JSON.parse(expr[single ? 2 : 3]!),
+          changes === 'success' && affected === 'false' ? [1] : [1, 2, 3, 4, 5])
+      }
       const accepts = (result: string, types = '123:' + sha) =>
         spawnSync('bash', ['-ec', check.run], { env: {
           CHANGES: changes, AFFECTED: affected, INCIDENTS: incidents, RESULT: result,
@@ -720,8 +745,8 @@ test('required shard jobs: exact cover, preserved runtime contracts and fail-clo
     const shards = jobs[source]!
     const result = jobs[gate]!
     assert.equal(shards.strategy['fail-fast'], false)
-    const matrix = shards.strategy.matrix.include
-    assert.deepEqual(matrix.map(row => row.part), Array.from({ length: count }, (_, i) => i + 1))
+    if (pkg !== 'web') assert.deepEqual(shards.strategy.matrix.include.map(row => row.part),
+      Array.from({ length: count }, (_, i) => i + 1))
     const label = pkg === 'commercial' ? 'commercial-unit' : gate
     assert.equal(shards.name, label + ' (${{ matrix.part }}/' + count + ')')
     assert.deepEqual(result.needs, ['same-tree', source,
@@ -742,9 +767,24 @@ test('required shard jobs: exact cover, preserved runtime contracts and fail-clo
       assert.equal(r.status, status === 'success' ? 0 : 1)
     }
     if (pkg === 'web') {
-      assert.equal(matrix[0]!.run, "bash .github/scripts/run-parallel.sh 'npm run check:v5:incidents && npm run check:v5:e2e-selectors && npm run check:tutorials' 'npm run bundle:web-react'")
-      assert.deepEqual(matrix.slice(1).map(row => row.run), [1, 2, 3, 4].map(k => 'npm run test:web-react -- --shard=' + k + '/4'))
-      assert.equal(shards.steps.find(st => st.name === 'Run web-react part')!.run?.trim(), '${{ matrix.run }}')
+      const step = shards.steps.find(st => st.name === 'Run web-react part')!
+      assert.equal(step.env?.PART, '${{ matrix.part }}')
+      const runPart = (part: number, code = 0) => spawnSync('bash', ['-ec', [
+        'bash() { printf "%s\\n" "$@"; return "$CODE"; }',
+        'npm() { echo "npm $*"; return "$CODE"; }',
+        step.run,
+      ].join('\n')], { encoding: 'utf8', env: { PART: String(part), CODE: String(code) } })
+      for (const part of [1, 2, 3, 4, 5]) {
+        const r = runPart(part)
+        assert.equal(r.status, 0, r.stderr)
+        assert.equal(r.stdout.trim(), part === 1 ? [
+          '.github/scripts/run-parallel.sh',
+          'npm run check:v5:incidents && npm run check:v5:e2e-selectors && npm run check:tutorials',
+          'npm run bundle:web-react',
+        ].join('\n') : 'npm run test:web-react -- --shard=' + (part - 1) + '/4')
+        assert.equal(runPart(part, 17).status, 17)
+      }
+      for (const part of [0, 6]) assert.equal(runPart(part).status, 1)
       continue
     }
     const expected = execFileSync('find', ['packages/' + pkg + '/src', '-type', 'f', '-name', '*.test.ts',
@@ -779,6 +819,21 @@ test('selfhost: reuse a verified full web typecheck only for the matching worker
   exe('vite', `test "$1" = build; echo local-vite; mkdir -p dist
 echo '<meta name="oc-build" content="12345678">' >dist/index.html
 exit "$VITE_RC"`)
+  writeRel(repo, 'package-lock.json', '{}')
+  writeRel(repo, 'node_modules/typescript/package.json', '{"version":"5.9.3"}')
+  writeRel(repo, 'node_modules/typescript/lib/tsc.js', 'entry')
+  writeRel(repo, 'node_modules/typescript/lib/_tsc.js', 'compiler')
+  const suiteSteps = parseYaml(readFileSync(WORKFLOW_PATH, 'utf8')).jobs.suite.steps
+  const fingerprint = suiteSteps.find((step: { id?: string }) => step.id === 'web_fingerprint')
+  const recorder = suiteSteps.find((step: { name: string }) => step.name.startsWith('Web compiler v1='))
+  assert.match(fingerprint.run, /v5-selfhost-web-typecheck.sh --fingerprint/)
+  assert.equal(recorder.name, 'Web compiler v1=${{ steps.web_fingerprint.outputs.digest }}')
+  const digest = execFileSync('bash', [join(ROOT, 'scripts/lib/v5-selfhost-web-typecheck.sh'),
+    '--fingerprint', baseSha], { cwd: repo, encoding: 'utf8' }).trim()
+  assert.match(digest, /^[0-9a-f]{64}$/)
+  const stamp = 'Web compiler v1=' + digest
+  const train = 'tr-20261218T123456Z-123456789abc'
+  const fast = { SELFHOST_EFFECTIVE_LANE: 'fast', LEASE_TRAIN_ID: train, OC_V5_LEASE_TRAIN_ID: train }
   // Only the HTTP transport and compilers are substituted. Use the real
   // git tree, shared artifact verifier, required contexts and launch path.
   exe('gh', `
@@ -800,7 +855,7 @@ esac`)
     const done = (name: string) => ({ name, status: 'completed', conclusion: name === badStep ? 'skipped' : 'success' })
     const jobs = ['typecheck', 'tested-tree', 'web-react', 'lint'].map((name, id) => ({
       ...done(name), id: id + 1, run_id: 405, run_attempt: 1, head_sha: 'a'.repeat(40),
-      steps: name === 'typecheck' ? ['Checkout', 'Install dependencies', 'Run typecheck',
+      steps: name === 'typecheck' ? ['Checkout', 'Setup Node', 'Install dependencies', 'Run typecheck', stamp,
         'Bind web typecheck to this run and checkout'].map(done) : [],
     }))
     return spawnSync('bash', ['-euo', 'pipefail', '-c', `
@@ -824,7 +879,18 @@ esac`)
   assert.match(hit.stdout, /verified full same-tree/)
   assert.match(hit.stdout, /local-vite/)
   assert.doesNotMatch(hit.stdout, /local-tsc/)
+  const fastHit = run({ ...fast, TSC_RC: '44' })
+  assert.equal(fastHit.status, 0, fastHit.stderr)
+  assert.match(fastHit.stdout, /verified full same-tree/)
+  assert.match(fastHit.stdout, /local-vite/)
+  assert.doesNotMatch(fastHit.stdout, /local-tsc/)
+  assert.equal(run({ ...fast, VITE_RC: '51' }).status, 1)
   for (const miss of [
+    run(fast, stamp), run(fast, 'Setup Node'), run(fast, 'Run typecheck'), run(fast, 'lint'),
+    run({ ...fast, SCOPE: 'filtered' }), run({ ...fast, TREE: 'f'.repeat(40) }),
+    run({ ...fast, OC_V5_LEASE_TRAIN_ID: train + '0' }), run({ ...fast, OC_V5_FORCE_LOCAL_WEB_TSC: '1' }),
+    run({ ...fast, OC_V5_FORCE_WEB_BUILD: '1' }), run({ ...fast, OC_V5_ALLOW_WORKTREE_DONOR: '1' }),
+    run({ ...fast, OC_V5_CI_GREEN_SHA: baseSha }), run({ ...fast, LEASE_CAPACITY_OWNER: 'manual:12' }),
     run({ TREE: 'f'.repeat(40) }), run({ SCOPE: 'filtered' }), run({}, 'Run typecheck'),
     run({}, 'lint'), run({ LEASE_TARGET_SHA: 'e'.repeat(40) }), run({ LEASE_CAPACITY_OWNER: 'manual:12' }),
     run({ SELFHOST_EFFECTIVE_LANE: 'fast' }), run({ OC_V5_FORCE_LOCAL_WEB_TSC: '1' }),
@@ -847,7 +913,7 @@ esac`)
   const pushJobs = ['typecheck', 'web-react', 'lint', 'tested-tree', 'changes', 'same-tree-evidence',
     'ci-classify', ...parts].map((name, i) => ({
     ...binding, ...success, name, id: i + 1, run_id: 607, conclusion: name === 'tested-tree' ? 'skipped' : 'success',
-    steps: (name === 'typecheck' ? ['Checkout', 'Install dependencies', 'Run typecheck',
+    steps: (name === 'typecheck' ? ['Checkout', 'Setup Node', 'Install dependencies', 'Run typecheck', stamp,
       'Bind web typecheck to this run and checkout'] : parts.includes(name) ? ['Run web-react part'] : [])
       .map(step => ({ name: step, ...success })),
   }))
@@ -861,9 +927,22 @@ esac`)
   assert.match(green.stdout, /local-vite/)
   assert.doesNotMatch(green.stdout, /local-tsc/)
   assert.equal(run({ ...payload(), VITE_RC: '51' }).status, 1)
+  const fastPush = run({ ...fast, ...payload(), TSC_RC: '42' })
+  assert.equal(fastPush.status, 0, fastPush.stderr)
+  assert.match(fastPush.stdout, /verified full push run=607/)
+  assert.doesNotMatch(fastPush.stdout, /local-tsc/)
+  writeRel(repo, 'node_modules/typescript/lib/_tsc.js', 'different compiler')
+  assert.match(run(fast).stdout, /local-tsc/)
+  assert.match(run({ ...fast, ...payload() }).stdout, /local-tsc/)
+  writeRel(repo, 'node_modules/typescript/lib/_tsc.js', 'compiler')
+  writeRel(repo, 'package-lock.json', '{"drift":true}')
+  assert.match(run(fast).stdout, /local-tsc/)
+  writeRel(repo, 'package-lock.json', '{}')
   const altered = (key: string, patch: Partial<typeof pushJobs[number]>) =>
     payload({}, pushJobs.map(job => job.name === key ? { ...job, ...patch } : job))
   for (const options of [
+    { ...fast, ...altered('typecheck', { steps: pushJobs[0]!.steps.filter(step => step.name !== stamp) }) },
+    { ...fast, ...altered('typecheck', { steps: [...pushJobs[0]!.steps, { name: stamp, ...success }] }) },
     payload({ event: 'workflow_dispatch' }), payload({ head_branch: 'other' }),
     payload({ head_repository: { full_name: 'fork/repo' } }), payload({ head_sha: 'b'.repeat(40) }),
     payload({ run_attempt: 2 }), payload({ conclusion: 'failure' }), payload({ status: 'in_progress' }),
