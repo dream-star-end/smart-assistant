@@ -502,8 +502,11 @@ test('worktree npm hooks: one cold pass, late sibling reuse, real CLI and change
   try {
     const put = project(donor.dir)
     const scripts = JSON.parse(readFileSync(path.join(root, web, 'package.json'), 'utf8')).scripts
-    assert.equal(scripts.typecheck, 'tsc -b')
-    assert.equal(scripts.build, 'tsc -b && vite build')
+    assert.equal(scripts.typecheck, 'NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}" tsc -b')
+    assert.equal(
+      scripts.build,
+      'NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}" tsc -b && NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}" vite build',
+    )
     put(web + '/package.json', { name: '@openclaude/web-react', scripts })
     put(web + '/tsconfig.json', { compilerOptions: { noEmit: true, incremental: true,
       tsBuildInfoFile: 'tsconfig.tsbuildinfo', strict: true, types: [], lib: ['es5'] }, include: ['src'] })

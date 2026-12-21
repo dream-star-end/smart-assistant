@@ -348,7 +348,10 @@ describe("check:v5:fast 不得削弱 CI", () => {
     assert.ok(runs.indexOf("npm run build:gateway-test-artifacts") < runs.indexOf("npm run test:gateway"));
     // The shared noEmit pass and production build must still equal standalone build:web-react.
     const web = JSON.parse(readFileSync(join(REPO_ROOT, "packages/web-react/package.json"), "utf8")).scripts;
-    assert.equal(web.build, "tsc -b && vite build");
+    assert.equal(
+      web.build,
+      'NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}" tsc -b && NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}" vite build',
+    );
     assert.equal(web.typecheck + " && " + web.bundle, web.build);
     assert.equal(pkg.scripts["build:web-react"], "npm run build --workspace packages/web-react");
     assert.equal(pkg.scripts["bundle:web-react"], "npm run bundle --workspace packages/web-react");

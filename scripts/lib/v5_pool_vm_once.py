@@ -9,6 +9,7 @@ Validates all fixed read-only image paths and the single job directory under
 (no daemonize, no network, no host shared filesystem, stays inside oc-v5-pool.service cgroup).
 """
 from dataclasses import dataclass
+import ctypes
 import os
 from pathlib import Path
 import re
@@ -18,6 +19,7 @@ import sys
 HEX32_RE = re.compile(r'^[a-f0-9]{32}$')
 HEX64_RE = re.compile(r'^[a-f0-9]{64}$')
 DEFAULT_APPEND = 'quiet panic=-1 ro root=/dev/vda transparent_hugepage=always nopti'
+PR_SET_THP_DISABLE = 41
 
 
 @dataclass
@@ -166,6 +168,25 @@ def build_qemu_argv(inputs, cfg):
     ]
 
 
+def disable_host_thp():
+    """Disable host Transparent Huge Pages across execv() for this VM process.
+
+    Prevents QEMU's MADV_HUGEPAGE guest RAM faults from triggering synchronous host
+    direct memory compaction (compact_stall -> memory PSI >= 1%) when the host has
+    ample reclaimable page cache (>20 GiB MemAvailable) but fragmented free order-9 blocks.
+    """
+    if not sys.platform.startswith('linux'):
+        return False
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        prctl = libc.prctl
+        prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+        prctl.restype = ctypes.c_int
+        return prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0) == 0
+    except (AttributeError, OSError):
+        return False
+
+
 def main(cfg=None):
     cfg = cfg or LauncherConfig()
     try:
@@ -175,6 +196,7 @@ def main(cfg=None):
         job = validate_job_id(os.environ.get('OC_POOL_JOB'))
         inputs = resolve_job_inputs(job, cfg)
         argv = build_qemu_argv(inputs, cfg)
+        disable_host_thp()
         os.execv(argv[0], argv)
     except Exception as exc:
         msg = str(exc) if isinstance(exc, LaunchError) else type(exc).__name__
