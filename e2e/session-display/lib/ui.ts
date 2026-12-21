@@ -8,13 +8,13 @@ import { config } from './env';
 
 export const SEL = {
   // 登录(营销页 → AuthGate)
-  loginOpenBtn: (p: Page): Locator => p.getByRole('button', { name: '登录' }).first(),
-  emailInput: (p: Page): Locator => p.getByPlaceholder('邮箱'),
-  passwordInput: (p: Page): Locator => p.getByLabel('密码'),
+  loginOpenBtn: (p: Page): Locator => p.getByRole('button', { name: '登录', exact: true }).first(),
+  emailInput: (p: Page): Locator => p.getByLabel('邮箱', { exact: true }),
+  passwordInput: (p: Page): Locator => p.getByLabel('密码', { exact: true }),
   // 工作区就绪判据(视图态切换,非 URL):composer 或"新建会话"出现。
   // composer 占位符随 agent 变化(如"和「全能助手」对话…"/"给 OpenClaude 发消息…"),
   // 用 role+正则匹配对话/发消息,排除"搜索会话"框(含"会话"而非"对话")。
-  composer: (p: Page): Locator => p.getByRole('textbox', { name: /对话|发消息/ }).first(),
+  composer: (p: Page): Locator => p.getByRole('textbox', { name: /消息输入框|对话|发消息/ }).first(),
   newSessionBtn: (p: Page): Locator => p.getByRole('button', { name: '新建会话' }).first(),
   // 发送/停止是**同一个按钮**(Composer 按 busy 翻 aria-label)。必须 exact:非 exact 的
   // getByRole name 是子串匹配,「停止」会同时命中「停止录音」「停止朗读」,「发送」会命中
@@ -146,11 +146,21 @@ export async function selectExactModel(page: Page, modelId: string): Promise<voi
   await expect(trigger).toBeVisible();
   await trigger.click();
   const item = page.locator(`[data-model-id="${modelId}"]`);
+  if ((await item.count()) === 0) {
+    const collapsed = page.locator('[data-collapsed-group="closed"]');
+    if (await collapsed.isVisible().catch(() => false)) {
+      await collapsed.click();
+    }
+  }
   await expect(item, `模型菜单缺少 exact id ${modelId}`).toHaveCount(1);
   await expect(item).toBeVisible();
-  const label = ((await item.locator('span').first().innerText()) || '').trim();
+  const label = ((await item.getAttribute('title')) || (await item.locator('span').first().innerText()) || '').trim();
   if (!label) throw new Error(`[ui] 模型 ${modelId} 缺少可见标签`);
   await item.click();
+  if (await item.isVisible().catch(() => false)) {
+    await page.keyboard.press('Escape');
+  }
+  await expect(trigger).toBeVisible();
   await expect(trigger).toContainText(label);
 }
 

@@ -11,7 +11,7 @@
 
 ## 登录
 - / → 营销页按钮 role=button name=登录|免费开始 → AuthGate。
-- email: getByPlaceholder('邮箱');password: getByLabel('密码');提交: getByRole('button',{name:'登录'})。
+- email: getByLabel('邮箱',{exact:true});password: getByLabel('密码',{exact:true});提交: getByRole('button',{name:'登录',exact:true})。
 - turnstileBypass 来自 GET /api/public/config。
 
 ## 会话列表(Sidebar)
@@ -35,7 +35,7 @@
 
 ## 发送
 - composer 占位符**随 agent 变**(如"和「全能助手」对话…"/"给 OpenClaude 发消息…"),用
-  `getByRole('textbox',{name:/对话|发消息/})` 定位(排除"搜索会话"框);发送按钮 aria-label=发送(busy 时=停止)。
+  `getByRole('textbox',{name:/消息输入框|对话|发消息/})` 定位(排除"搜索会话"框);发送按钮 aria-label=发送(busy 时=停止)。
 - clientMessageId=本地行 id(mintMsgId,前缀 m-);WS 帧 inbound.message @ socket.ts:2233。
 
 ## typing/终态
