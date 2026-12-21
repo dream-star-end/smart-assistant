@@ -2516,7 +2516,7 @@ describe('OCV5-845: 订阅弹窗关闭不级联关设置，再次点设置不误
 })
 
 describe('极简个人助理模式入口跟随 feature_assistant_mode', () => {
-  function bootWithAssistantFlag(featureAssistantMode: boolean) {
+  function bootWithAssistantFlag(featureAssistantMode: boolean, paired = false) {
     fetchMock = vi.fn(async (url: string) => {
       const u = String(url)
       if (u.includes('/api/auth/refresh')) return REFRESH_OK
@@ -2530,6 +2530,14 @@ describe('极简个人助理模式入口跟随 feature_assistant_mode', () => {
           allow_registration: true,
           feature_assistant_mode: featureAssistantMode,
           feature_session_goals: false,
+        })
+      }
+      if (u.includes('/api/desktop/devices')) {
+        return okJson({
+          local_mode_available: true,
+          active_routing_mode: 'cloud',
+          kill_switch: false,
+          devices: paired ? [{ id: 'pc-1', public_name: '书房电脑', online: true, routing_mode: 'desktop' }] : [],
         })
       }
       if (u.includes('/api/public/models')) return okJson(MODELS)
@@ -2580,6 +2588,21 @@ describe('极简个人助理模式入口跟随 feature_assistant_mode', () => {
     expect(input).toHaveValue('/goal 旧快捷指令')
     expect(screen.queryByTestId('composer-goal-draft-chip')).toBeNull()
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/session-goals/'))).toBe(false)
+  })
+
+  test('已绑定电脑时，云端和本机选择只在＋菜单内，工具栏不再单列', async () => {
+    bootWithAssistantFlag(true, true)
+    const toolbar = await screen.findByTestId('composer-tool-row')
+    const more = within(toolbar).getByRole('button', { name: '更多选项' })
+    fireEvent.pointerDown(more, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(more)
+    const menu = await screen.findByTestId('composer-plus-menu-content')
+    const entry = await within(menu).findByRole('menuitem', { name: /运行环境.*云端/ })
+    expect(within(toolbar).queryByRole('button', { name: /运行位置|运行环境|云端/ })).toBeNull()
+    expect(toolbar).not.toHaveTextContent('云端')
+    fireEvent.click(entry)
+    expect(await within(menu).findByRole('radio', { name: /云端/, checked: true })).toBeInTheDocument()
+    expect(within(menu).getByRole('radio', { name: /书房电脑/ })).toBeInTheDocument()
   })
 
   test('feature_assistant_mode=true 时正常展示顶栏个人助理切换按钮', async () => {

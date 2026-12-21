@@ -1,7 +1,7 @@
 import type { MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
 import { usePersistentTurn } from "./composer/persistentTurn";
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
-import { Paperclip } from "lucide-react";
+import { Paperclip, X } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useComposerDraft } from "../hooks/useComposerDraft";
 import { useOptionalAuth } from "../hooks/useProjectScope";
@@ -34,6 +34,7 @@ import {
 } from "./ComposerPlusMenu";
 import { ComposerStatusStrip } from "./chat/ComposerSteeringBars";
 import {
+  isImeComposing,
   isVoiceRecordingSupported,
   tryRunLocalComposerSlashCommand,
 } from "./chat/composerSteeringHelper";
@@ -47,7 +48,6 @@ import {
   EnvironmentPrepBar,
   renderAttachList,
   renderContextChips,
-  renderEditingBanner,
   renderExpertGoalRow,
   renderReplyQuote,
   renderSlashMenu,
@@ -80,7 +80,7 @@ import {
   type ComposerEditingInfo,
   type ComposerPrefill,
 } from "./composer/useComposerSlashAndPrefill";
-import { useToast } from "./ui";
+import { IconButton, useToast } from "./ui";
 import { useComposerBuildMode } from "./composer/useComposerBuildMode";
 import { createRetryableLazy } from "./ui/retryableLazy";
 import { AppModePreviewRail } from "./composer/AppModePreviewRail";
@@ -151,7 +151,6 @@ export type ComposerProps = {
   onConsumeGoalIntent?: () => void;
   trayItems?: readonly (ComposerTrayItem | null | undefined | false)[];
   projectSlot?: ReactNode;
-  executionEnvSlot?: ReactNode;
   modelSlot?: ReactNode;
   prediction?: InputPrediction | null;
   onQuickAskCommand?: (question: string) => void;
@@ -193,7 +192,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     onSend, busy, stopping, onStop, disabled, banner, placeholder, onUpload, getVoiceToken,
     prefill, repoSelection, onOpenRepo, goal, onSetGoal, onGoalAction, replyTo, onCancelReply,
     environmentPreparing, fontSize = "default", draftKey, goalIntentRequest, onConsumeGoalIntent,
-    trayItems, projectSlot, executionEnvSlot, modelSlot, prediction, onQuickAskCommand, swarmSupported = false,
+    trayItems, projectSlot, modelSlot, prediction, onQuickAskCommand, swarmSupported = false,
     swarmMode = false, onCompactCommand, onOpenContextHealth, recentSessions, auth, websiteMode,
     onToggleWebsiteMode, activeExpert, onClickExpertPill, onClearExpert, activePlugins,
     onOpenPluginsManage, knownAgents, currentAgentId, activeExpertTeamId, onSelectExpert,
@@ -696,7 +695,6 @@ export const Composer = memo(function Composer(props: ComposerProps) {
           {limitMsg}
         </output>
       )}
-      {editingInfo && renderEditingBanner(editingInfo, cancelEditing)}
       {replyTo && renderReplyQuote(replyTo, onCancelReply)}
       {attachments.length > 0 && renderAttachList(att, annotate, annotateUnavailableReason)}
       <ImageCapabilityNotice attachments={attachments} model={props.activeModel} modelId={props.activeModelId} onSwitchModel={props.onOpenModelPicker} />
@@ -730,7 +728,10 @@ export const Composer = memo(function Composer(props: ComposerProps) {
               requestAnimationFrame(() => ref.current?.focus());
             },
           )}
-        <div className="relative flex" data-testid="composer-input-row">
+        <div
+          className={cn("relative flex", editingInfo && "mr-8 max-sm:mr-12 [@media(hover:none)]:mr-12")}
+          data-testid="composer-input-row"
+        >
           <textarea
             data-product-feature={PRODUCT_CAPABILITIES.chatBasics.id}
             ref={ref}
@@ -766,7 +767,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
             onCompositionEnd={() => setPredComposing(false)}
             onPaste={paste.onPaste}
             onKeyDown={(e) => {
-              if (e.key === "Escape" && editingInfo && !slashOpen && !replyTo) {
+              if (e.key === "Escape" && editingInfo && !slashOpen && !replyTo && !isImeComposing(e, composing)) {
                 e.preventDefault();
                 e.stopPropagation();
                 cancelEditing();
@@ -798,6 +799,18 @@ export const Composer = memo(function Composer(props: ComposerProps) {
               />
             </LazyBoundary>
           )}
+          {editingInfo && (
+            <IconButton
+              data-product-control
+              aria-label="取消编辑"
+              title="取消编辑"
+              size="sm"
+              onClick={cancelEditing}
+              className="absolute left-full top-0 ml-1 max-sm:-top-2 [@media(hover:none)]:-top-2"
+            >
+              <X size={15} strokeWidth={1.75} aria-hidden />
+            </IconButton>
+          )}
         </div>
         {paste.tableAction}
         {renderComposerBottomToolbar(
@@ -815,7 +828,6 @@ export const Composer = memo(function Composer(props: ComposerProps) {
             if (busy) return;
             submit(true);
           },
-          executionEnvSlot,
         )}
       </div>
     </>

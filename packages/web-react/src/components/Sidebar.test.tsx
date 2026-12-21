@@ -3155,11 +3155,14 @@ describe("Sidebar 运行位置", () => {
     expect(screen.queryByTestId("sidebar-env-filter")).toBeNull();
   });
 
-  it("「新建项目」是带文字的按钮，沿用 onCreateProject", () => {
+  it("侧栏用带悬停提示和无障碍名称的＋图标新建项目，不占用文字宽度", () => {
     const onCreateProject = vi.fn();
     renderSidebar({ projects: [], onCreateProject, sessions: listSessions });
     const btn = within(screen.getByTestId("sidebar-view-bar")).getByTestId("sidebar-create-project");
-    expect(btn).toHaveTextContent("新建项目");
+    expect(btn).toHaveAccessibleName("新建项目");
+    expect(btn).toHaveAttribute("title", "新建项目");
+    expect(btn.querySelector("svg")).toBeInTheDocument();
+    expect(btn.textContent).toBe("");
     fireEvent.click(btn);
     expect(onCreateProject).toHaveBeenCalledOnce();
   });

@@ -25,7 +25,6 @@ import type { filterComposerSkills as FilterComposerSkillsFn } from "../../lib/c
 
 export type ComposerEditingInfo = {
   messageId: string;
-  messageNumber: number;
 };
 
 // 已经盖进输入框的预填(按对象认,跨卸载重挂保留;见预填 effect)。

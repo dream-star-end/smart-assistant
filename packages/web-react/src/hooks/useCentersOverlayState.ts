@@ -65,7 +65,6 @@ export type QuickAskState = {
 
 export type ComposerEditingInfo = {
   messageId: string;
-  messageNumber: number;
 };
 
 export type ComposerPrefillState = {

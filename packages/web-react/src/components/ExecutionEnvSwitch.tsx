@@ -1,12 +1,12 @@
-import { Check, ChevronDown, Cloud, Monitor, Plus, Settings2 } from "lucide-react";
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { Check, ChevronRight, Cloud, Monitor, Plus, Settings2 } from "lucide-react";
+import { createContext, useContext, useEffect, useRef } from "react";
 import type { SessionExecution } from "../hooks/useSessionExecution";
 import { useClientEnv } from "../hooks/useClientEnv";
 import type { DesktopDeviceSummary } from "../lib/api";
 import { triggerDesktopShellAction } from "../lib/desktopClientEnv";
 import { desktopDeviceName, deviceDisambiguation } from "../lib/sessionExecution";
 import { cn } from "../lib/utils";
-import { Badge, Button, Popover, PopoverContent, PopoverTrigger, useToast } from "./ui";
+import { Badge, Button, DropdownMenuItem, DropdownMenuSeparator, useToast } from "./ui";
 
 export const ExecutionMenuContext = createContext<{
   route: SessionExecution;
@@ -175,45 +175,42 @@ export function ExecutionChoices({ close }: { close: () => void }) {
   );
 }
 
-/**
- * 输入框工具栏里、模型选择器左侧的运行位置胶囊。只对能用本机的账号显示：
- * 桌面端开放了本机执行，或已绑定过电脑；本机对话无论如何都显示。
- */
-export function ExecutionEnvSwitch() {
+/** 云端和本机共用「＋」里的一个入口，不在模型按钮旁重复显示。 */
+export function ExecutionMenuItem({ onOpen }: { onOpen: () => void }) {
   const menu = useContext(ExecutionMenuContext);
   const { isDesktopApp } = useClientEnv();
   if (!menu) return null;
   const { route } = menu;
-  const capable = route.localModeAvailable && !route.killSwitch && (isDesktopApp || route.devices.length > 0);
-  if (route.executionEnv !== "desktop" && !capable) return null;
-  return <ExecutionControl route={route} />;
-}
-
-function ExecutionControl({ route }: { route: SessionExecution }) {
-  const [open, setOpen] = useState(false);
-  const label = executionLabel(route);
   const desktop = route.executionEnv === "desktop";
+  const capable = route.localModeAvailable && !route.killSwitch && (isDesktopApp || route.devices.length > 0);
+  // 本机断连时仍须能从原入口检查设备、改用云端或新建对话继续。
+  if (!desktop && !capable) return null;
+  const Icon = desktop ? Monitor : Cloud;
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button type="button" data-product-control data-testid="execution-env-trigger"
-          data-execution-env={route.executionEnv} aria-label={`运行位置：${label}`} title={`运行位置 · ${label}`}
-          className={cn("oc-btn-tactile relative flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full px-2 text-meta font-medium text-muted hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring max-sm:size-11 [@media(hover:none)]:min-h-11 sm:border sm:border-border/70",
-            open && "bg-hover text-fg", route.awaitingConfirmation && "text-warning-fg")}>
-          {desktop ? <Monitor size={15} aria-hidden className="shrink-0" /> : <Cloud size={15} aria-hidden className="shrink-0" />}
-          {desktop && <span data-testid="execution-env-status-dot" aria-hidden
-            data-online={!route.awaitingConfirmation} className={cn("size-1.5 shrink-0 rounded-full max-sm:absolute max-sm:right-1 max-sm:top-2",
-              route.awaitingConfirmation ? "bg-warning" : "bg-success")} />}
-          <span className="hidden max-w-36 truncate sm:block">{label}</span>
-          <ChevronDown size={12} aria-hidden className="hidden sm:block" />
-        </button>
-      </PopoverTrigger>
-      <PopoverContent side="top" align="end" sideOffset={8} collisionPadding={8}
-        data-testid="execution-env-popover" className="oc-surface-popover w-[min(320px,calc(100vw-24px))] rounded-xl p-1.5">
-        <div className="px-2.5 pb-1 pt-1 text-caption font-medium text-muted">运行位置</div>
-        <ExecutionChoices close={() => setOpen(false)} />
-      </PopoverContent>
-    </Popover>
+    <>
+      <DropdownMenuItem
+        data-testid="composer-menu-execution"
+        data-execution-env={route.executionEnv}
+        onSelect={(event) => {
+          event.preventDefault();
+          onOpen();
+        }}
+      >
+        <Icon size={16} aria-hidden />
+        <span className="shrink-0">运行环境</span>
+        <span className="ml-auto min-w-0 truncate text-caption text-muted">{executionLabel(route)}</span>
+        {desktop && (
+          <span
+            data-testid="execution-env-status-dot"
+            aria-hidden
+            data-online={!route.awaitingConfirmation}
+            className={cn("size-1.5 shrink-0 rounded-full", route.awaitingConfirmation ? "bg-warning" : "bg-success")}
+          />
+        )}
+        <ChevronRight size={14} aria-hidden className="text-faint" />
+      </DropdownMenuItem>
+      <DropdownMenuSeparator />
+    </>
   );
 }
 

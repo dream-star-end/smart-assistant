@@ -8,7 +8,7 @@ import { useState } from "react";
 import { useSessionExecution } from "../hooks/useSessionExecution";
 import { clearExecutionHandoff, queueExecutionHandoff, sessionDevice, selectSessionDevice } from "../lib/sessionExecution";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
-import { ExecutionEnvSwitch, ExecutionMenuContext, ExecutionStatusBar } from "./ExecutionEnvSwitch";
+import { ExecutionMenuContext, ExecutionStatusBar } from "./ExecutionEnvSwitch";
 import { ToastProvider } from "./ui";
 
 const auth = createMemoryAuthSession(() => {}, "tok-exec-switch");
@@ -50,7 +50,6 @@ function SessionComposer({
     <ToastProvider>
       <ExecutionMenuContext.Provider value={{ route, disabled: false, manage, handoff }}>
         <ComposerPlusMenu open={open} onOpenChange={setOpen} canGoal={false} visibleGoal={null} onOpenGoal={() => {}} />
-        <ExecutionEnvSwitch key={sid} />
         {status && route.localMessage && <ExecutionStatusBar message={route.localMessage} />}
       </ExecutionMenuContext.Provider>
     </ToastProvider>
@@ -71,12 +70,20 @@ afterEach(() => {
 });
 
 const ua = (value: string) => Object.defineProperty(navigator, "userAgent", { value, configurable: true });
-const trigger = () => screen.getByTestId("execution-env-trigger");
-const findTrigger = () => screen.findByTestId("execution-env-trigger");
+const openPlus = async () => {
+  fireEvent.pointerDown(screen.getByLabelText("更多选项"), { button: 0, ctrlKey: false });
+  await screen.findByTestId("composer-plus-menu-content");
+};
+const openEntry = async () => {
+  await openPlus();
+  return screen.findByTestId("composer-menu-execution");
+};
+const openChoices = async () => fireEvent.click(await openEntry());
 const local = () => screen.findByTestId("execution-env-option-desktop");
+const waitForClose = () => waitFor(() => expect(screen.queryByTestId("composer-plus-menu-content")).toBeNull());
 const choose = async (testId: string) => {
-  fireEvent.click(trigger());
   fireEvent.click(await screen.findByTestId(testId));
+  await waitForClose();
 };
 
 describe("会话运行位置", () => {
@@ -85,12 +92,15 @@ describe("会话运行位置", () => {
     vi.mocked(api.getDesktopDevices).mockResolvedValue({ ...NATIVE_READY, devices: [PC] });
     const app = render(<SessionComposer />);
     await waitFor(() => expect(sessionDevice("42", "draft")).toBe("pc"));
-    expect(trigger()).toHaveTextContent("本机");
+    const entry = await openEntry();
+    expect(entry).toHaveTextContent("本机");
+    fireEvent.click(entry);
     await choose("execution-env-option-cloud");
-    await waitFor(() => expect(trigger()).toHaveAttribute("data-execution-env", "cloud"));
-    expect(trigger()).toHaveTextContent("云端");
+    expect(sessionDevice("42", "draft")).toBeNull();
     app.rerender(<SessionComposer sid="next" />);
-    await findTrigger();
+    const next = await openEntry();
+    expect(next).toHaveTextContent("云端");
+    fireEvent.click(next);
     expect(sessionDevice("42", "next")).toBeNull();
     // Choosing this computer again restores the local default.
     await choose("execution-env-option-desktop");
@@ -105,10 +115,11 @@ describe("会话运行位置", () => {
       ...PAIRED_DESKTOP_DEVICES, devices: [PC], native_local: { account: "42", version: 1, state: "folder", device_id: "pc" },
     });
     const app = render(<SessionComposer />);
-    await waitFor(() => expect(trigger()).toHaveTextContent("云端"));
-    expect(trigger()).toHaveAttribute("data-execution-env", "cloud");
+    const entry = await openEntry();
+    expect(entry).toHaveTextContent("云端");
+    expect(entry).toHaveAttribute("data-execution-env", "cloud");
     expect(sessionDevice("42", "draft")).toBeNull();
-    fireEvent.click(trigger());
+    fireEvent.click(entry);
     const option = await local();
     expect(option).toBeDisabled();
     expect(option).toHaveTextContent("选择项目文件夹后即可使用");
@@ -126,7 +137,8 @@ describe("会话运行位置", () => {
     render(<SessionComposer sid="maint" />);
     await waitFor(() => expect(api.getDesktopDevices).toHaveBeenCalledTimes(reads + 1));
     await act(async () => {});
-    expect(screen.queryByTestId("execution-env-trigger")).toBeNull();
+    await openPlus();
+    expect(screen.queryByTestId("composer-menu-execution")).toBeNull();
     expect(sessionDevice("42", "maint")).toBeNull();
   });
 
@@ -134,9 +146,10 @@ describe("会话运行位置", () => {
     ua(NATIVE_UA);
     vi.mocked(api.getDesktopDevices).mockResolvedValue(NATIVE_READY);
     render(<SessionComposer sid="old-cloud" draft={false} />);
-    await waitFor(() => expect(trigger()).toHaveTextContent("云端"));
+    const entry = await openEntry();
+    expect(entry).toHaveTextContent("云端");
     expect(sessionDevice("42", "old-cloud")).toBeNull();
-    fireEvent.click(trigger());
+    fireEvent.click(entry);
     expect(await screen.findByTestId("execution-env-locked")).toHaveTextContent("此对话在「云端」运行");
     expect(screen.queryByTestId("execution-env-option-cloud")).toBeNull();
     const toLocal = screen.getAllByTestId("execution-env-handoff-desktop");
@@ -152,7 +165,7 @@ describe("会话运行位置", () => {
     queueExecutionHandoff("42", null);
     const app = render(<SessionComposer sid="continued" />);
     await waitFor(() => expect(localStorage.getItem(JSON.stringify(["clarvy.execution.v1", "42", "continued"]))).toBe("cloud"));
-    expect(trigger()).toHaveTextContent("云端");
+    expect(await openEntry()).toHaveTextContent("云端");
     app.rerender(<SessionComposer sid="later" />);
     await waitFor(() => expect(sessionDevice("42", "later")).toBe("pc"));
   });
@@ -166,40 +179,45 @@ describe("会话运行位置", () => {
     const app = render(<SessionComposer sid="p1" projectId="proj-1" />);
     await waitFor(() => expect(sessionDevice("42", "p1")).toBe("pc"));
     app.rerender(<SessionComposer sid="p2" projectId="other" />);
-    await findTrigger();
+    expect(await openEntry()).toHaveTextContent("云端");
     expect(sessionDevice("42", "p2")).toBeNull();
   });
 
-  it.each(["Chrome/136", "Electron/43 ClarvyDesktop/0.5.3 (darwin; arm64)"])("%s: 环境胶囊常驻工具栏，＋菜单不再有运行环境入口，不改账号级设备连接", async agent => {
+  it.each(["Chrome/136", "Electron/43 ClarvyDesktop/0.5.3 (darwin; arm64)"])("%s: 云端与本机只从＋菜单选择，底栏不重复，不改账号级设备连接", async agent => {
     ua(agent);
     const globalWrite = vi.spyOn(api, "setDesktopRoutingMode");
     const view = render(<SessionComposer />);
-    expect(await findTrigger()).toHaveTextContent("云端");
-    fireEvent.pointerDown(screen.getByLabelText("更多选项"), { button: 0, ctrlKey: false });
-    await screen.findByTestId("composer-plus-menu-content");
-    expect(screen.queryByTestId("composer-menu-execution")).toBeNull();
-    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    const cloud = await openEntry();
+    expect(cloud).toHaveTextContent("运行环境");
+    expect(cloud).toHaveTextContent("云端");
+    expect(screen.queryByTestId("execution-env-trigger")).toBeNull();
+    fireEvent.click(cloud);
+    expect(await screen.findByTestId("execution-env-option-cloud")).toHaveAttribute("aria-checked", "true");
     await choose("execution-env-option-desktop");
-    await waitFor(() => expect(trigger()).toHaveTextContent("MacBook-Pro"));
     expect(sessionDevice("42", "draft")).toBe("dev-1");
+    expect(screen.queryByText("MacBook-Pro")).toBeNull();
+    expect(screen.queryByTestId("execution-env-trigger")).toBeNull();
     view.rerender(<SessionComposer sid="second" />);
-    expect(trigger()).toHaveTextContent("云端");
+    expect(await openEntry()).toHaveTextContent("云端");
     view.rerender(<SessionComposer />);
-    expect(trigger()).toHaveTextContent("MacBook-Pro");
-    fireEvent.click(trigger());
+    const device = screen.getByTestId("composer-menu-execution");
+    expect(device).toHaveTextContent("MacBook-Pro");
+    fireEvent.click(device);
     expect(await local()).toHaveAttribute("aria-checked", "true");
-    fireEvent.click(screen.getByTestId("execution-env-option-cloud"));
-    await waitFor(() => expect(trigger()).toHaveTextContent("云端"));
+    await choose("execution-env-option-cloud");
+    expect(sessionDevice("42", "draft")).toBeNull();
+    expect(await openEntry()).toHaveTextContent("云端");
     expect(globalWrite).not.toHaveBeenCalled();
   });
 
-  it("网页端没有绑定电脑时不显示运行位置胶囊", async () => {
+  it("网页端没有绑定电脑时，＋菜单也不显示运行环境", async () => {
     ua("Chrome/136");
     vi.mocked(api.getDesktopDevices).mockResolvedValue({ ...PAIRED_DESKTOP_DEVICES, devices: [] });
     render(<SessionComposer />);
     await waitFor(() => expect(api.getDesktopDevices).toHaveBeenCalled());
     await Promise.resolve();
-    expect(screen.queryByTestId("execution-env-trigger")).toBeNull();
+    await openPlus();
+    expect(screen.queryByTestId("composer-menu-execution")).toBeNull();
   });
 
   it("「仅限该电脑」显示为中性状态，不报离线", async () => {
@@ -208,7 +226,7 @@ describe("会话运行位置", () => {
       ...PAIRED_DESKTOP_DEVICES, devices: [{ ...MAC, online: false, local_only: true }],
     });
     render(<SessionComposer />);
-    fireEvent.click(await findTrigger());
+    await openChoices();
     const option = await local();
     expect(option).toBeDisabled();
     expect(option).toHaveTextContent("仅限该电脑");
@@ -230,8 +248,10 @@ describe("会话运行位置", () => {
       unconfirmed: "暂时无法获取电脑状态。",
     }[reason]!;
     expect(await screen.findByTestId("execution-status-bar")).toHaveTextContent(message);
-    expect(trigger()).toHaveAttribute("data-execution-env", "desktop");
+    expect(await openEntry()).toHaveAttribute("data-execution-env", "desktop");
     expect(screen.getByTestId("execution-env-status-dot")).toHaveAttribute("data-online", "false");
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitForClose();
     fireEvent.click(screen.getByTestId("execution-status-to-cloud"));
     await waitFor(() => expect(sessionDevice("42", "draft")).toBeNull());
     expect(screen.queryByTestId("execution-status-bar")).toBeNull();
@@ -253,12 +273,17 @@ describe("会话运行位置", () => {
     ua("Chrome/136");
     selectSessionDevice("42", "draft", "dev-1");
     render(<SessionComposer busy />);
-    fireEvent.click(await findTrigger());
+    await openChoices();
     expect(await local()).toBeDisabled();
     expect(screen.getByTestId("execution-env-option-cloud")).toBeDisabled();
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByTestId("execution-env-popover")).toBeNull());
-    fireEvent.click(trigger());
+    const entry = await screen.findByTestId("composer-menu-execution");
+    expect(screen.queryByTestId("execution-env-option-cloud")).toBeNull();
+    fireEvent.click(entry);
+    fireEvent.click(await screen.findByRole("button", { name: "返回上一级" }));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitForClose();
+    await openChoices();
     fireEvent.click(await screen.findByText("管理电脑"));
     expect(manage).toHaveBeenCalledOnce();
   });
@@ -271,7 +296,7 @@ describe("会话运行位置", () => {
       vi.mocked(api.getDesktopDevices).mockResolvedValue({ ...PAIRED_DESKTOP_DEVICES,
         devices: [MAC, { ...MAC, id: "76543210-second", platform: "windows", last_seen_at: "2026-12-12T06:00:00.000Z" }] });
       render(<SessionComposer />);
-      fireEvent.click(await findTrigger());
+      await openChoices();
       const choices = await screen.findAllByTestId("execution-env-option-desktop");
       expect(choices[0]).toHaveTextContent("macOS · 3 分钟前活跃");
       expect(choices[1]).toHaveTextContent("Windows · 2 天前活跃");
@@ -288,7 +313,7 @@ describe("会话运行位置", () => {
     vi.mocked(api.getDesktopDevices).mockResolvedValue({ ...PAIRED_DESKTOP_DEVICES, devices: [] });
     const open = vi.spyOn(window, "open").mockReturnValue(null);
     render(<SessionComposer />);
-    fireEvent.click(await findTrigger());
+    await openChoices();
     fireEvent.click(await screen.findByTestId("execution-env-enable-local-host"));
     expect(open).toHaveBeenCalledWith("/__desktop/local-host", "_blank");
   });

@@ -95,7 +95,7 @@ it.each(["s2", undefined])("加载原文时切到 %s:丢弃迟到回填,保留�
   expect(input.setComposerPrefill).not.toHaveBeenCalled();
 });
 
-it("OCV5-1484: 编辑重发时保留原消息附件、携带编辑轮次信息，已有草稿先确认覆盖", async () => {
+it("编辑重发先确认覆盖，保留原消息附件与引用，不扫描会话计算序号", async () => {
   writeDraft(accountDraftKey("s1", "alice"), "正在编写的新草稿");
   const confirmDialog = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
   const msgWithMediaAndReply = {
@@ -106,16 +106,16 @@ it("OCV5-1484: 编辑重发时保留原消息附件、携带编辑轮次信息�
     _media: [{ kind: "image", url: "/api/media/shot.png", filename: "shot.png" }],
     _replyTo: { messageId: "a0", role: "assistant", text: "被引用的回复" },
   } as ChatMessage;
-  const sessionMsgs: ChatMessage[] = [
+  const getMessages = vi.fn(() => [
     { id: "u-first", role: "user", text: "第一条", ts: 1 },
     { id: "a0", role: "assistant", text: "回复", ts: 1 },
     msgWithMediaAndReply,
-  ];
+  ]);
 
   const { input, edit } = setup(async (m) => m, {
     confirmDialog,
     sockRef: {
-      current: { getMessages: () => sessionMsgs },
+      current: { getMessages },
     } as unknown as ChatCardActionsInput["sockRef"],
   });
 
@@ -124,14 +124,15 @@ it("OCV5-1484: 编辑重发时保留原消息附件、携带编辑轮次信息�
   expect(confirmDialog).toHaveBeenCalledTimes(1);
   expect(input.setComposerPrefill).not.toHaveBeenCalled();
 
-  // 第二次确认覆盖 → 回填文字 + 恢复引用 + 保留附件 + 标记正在编辑第 2 条，不再提示“请重新添加”
+  // 第二次确认覆盖 → 回填文字 + 恢复引用 + 保留附件，不再提示“请重新添加”
   await edit(msgWithMediaAndReply);
   expect(confirmDialog).toHaveBeenCalledTimes(2);
+  expect(getMessages).not.toHaveBeenCalled();
   expect(input.setComposerPrefill).toHaveBeenCalledWith(
     expect.objectContaining({
       text: "带图与引用的原消息",
       media: [{ kind: "image", url: "/api/media/shot.png", filename: "shot.png" }],
-      editingInfo: { messageId: "u-media", messageNumber: 2 },
+      editingInfo: { messageId: "u-media" },
     }),
   );
   expect(input.setMessageReplyTarget).toHaveBeenCalledWith({
@@ -150,7 +151,7 @@ it("编辑应用消息先取完整原文，模式单独恢复，不重复把标�
     text: "做一个记账本\r\n可离线",
     appMode: true,
     nonce: expect.any(Number),
-    editingInfo: { messageId: "u-long", messageNumber: 1 },
+    editingInfo: { messageId: "u-long" },
   });
 });
 

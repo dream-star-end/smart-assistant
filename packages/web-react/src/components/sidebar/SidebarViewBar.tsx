@@ -100,16 +100,18 @@ function SidebarViewBarActions({
         </IconButton>
       )}
       {onCreateProject && (
-        <button
-          type="button"
+        <IconButton
           data-testid="sidebar-create-project"
+          aria-label="新建项目"
           title="新建项目"
-          className="oc-btn-tactile inline-flex h-6 items-center gap-0.5 whitespace-nowrap rounded-md px-1.5 text-caption font-medium text-faint outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+          variant="muted"
+          size="xs"
+          shape="square"
+          className="oc-btn-tactile rounded-md"
           onClick={onCreateProject}
         >
-          <Plus size={13} strokeWidth={1.75} aria-hidden />
-          新建项目
-        </button>
+          <Plus size={14} strokeWidth={1.65} aria-hidden />
+        </IconButton>
       )}
       {onOpenProjectArchive && (
         <IconButton
