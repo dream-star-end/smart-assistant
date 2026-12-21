@@ -9,10 +9,11 @@ import { Bars, Meter, Metric, Outcome, Trend, UnitGrid } from "./Visuals";
 import { Breakdown } from "./Breakdown";
 import { compareTrend, playback, walkthrough } from "./Explorers";
 import { scenario } from "./Scenario";
-import { adaptiveLayout } from "./AdaptiveLayout";
+import { AdaptiveLayout, layoutMode } from "./AdaptiveLayout";
 import { mediaCanvas } from "./MediaCanvas";
+import { MAX_COMPONENTS } from "./designPlan";
 
-// Only host-owned controls. No HTML, model-supplied attributes, URLs, scripts or tool bridge.
+// Host controls only. Media accepts local asset references, not URLs or a tool bridge.
 export const ResetContext = createContext<() => void>(() => {});
 export const DeferredContext = createContext<readonly string[]>([]);
 const label = z.string().max(240);
@@ -198,7 +199,35 @@ export const library = createLibrary({
         </div>
       ),
     }),
-    adaptiveLayout,
+    defineComponent({
+      name: "AdaptiveLayout", description: "Compose a responsive group by intent",
+      props: z.object({
+        items: z.array(z.unknown()).max(MAX_COMPONENTS), layout: layoutMode.optional(),
+        columns: z.number().optional(), title: label.optional(),
+      }),
+      component: ({ props, renderNode }) => !Array.isArray(props.items) ? null : (
+        <AdaptiveLayout {...props} heading={props.title}>
+          <Children items={props.items} render={renderNode} />
+        </AdaptiveLayout>
+      ),
+    }),
+    defineComponent({
+      name: "DataView", description: "Choose a view from the data and its meaning",
+      props: series.extend({ intent: z.enum(["time", "share", "compare"]).optional() }),
+      component: ({ props }) => {
+        const { title, labels, values, intent } = props;
+        if (!Array.isArray(labels) || !Array.isArray(values) || !labels.length || labels.length !== values.length ||
+          !values.every(Number.isFinite) || labels.some(l => typeof l !== "string" || !l.trim())) {
+          return <div className="text-meta text-muted">数据与标签不匹配，暂时无法展示。</div>;
+        }
+        if (values.length === 1) return <Metric label={labels[0]} value={values[0]} unit={props.unit} note={title} />;
+        if (intent === "time") return <Trend {...props} />;
+        if (intent === "share" && values.length <= 6 && values.every(v => v >= 0) && values.some(v => v > 0)) {
+          return <Breakdown {...props} />;
+        }
+        return <Bars {...props} />;
+      },
+    }),
     copy("Title", "text-title font-semibold"), copy("Text", "text-body"),
     copy("Caption", "text-meta text-muted"),
     copy("Badge", "justify-self-start rounded-full bg-accent-soft px-2 py-0.5 text-meta text-accent-strong"),

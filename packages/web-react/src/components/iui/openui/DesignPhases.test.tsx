@@ -1,6 +1,9 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
 import OpenUiBlock from "./OpenUiBlock";
+
+afterEach(cleanup);
 
 describe("phase 8/9 host components", () => {
   it("switches a bounded scenario without exposing inactive views", () => {
@@ -10,10 +13,12 @@ describe("phase 8/9 host components", () => {
     ].join("\n");
     render(<OpenUiBlock code={code} />);
     expect(screen.getByText("当前：保守")).toBeTruthy();
-    expect(screen.getByText("10分")).toBeTruthy();
+    expect(screen.getByText("10分")).toBeVisible();
+    expect(screen.queryByText("20分")).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: "进取" }));
     expect(screen.getByText("当前：进取")).toBeTruthy();
-    expect(screen.getByText("20分")).toBeTruthy();
+    expect(screen.getByText("20分")).toBeVisible();
+    expect(screen.queryByText("10分")).toBeNull();
   });
 
   it("renders intent-based responsive layout using host classes", () => {

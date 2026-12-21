@@ -221,6 +221,10 @@ describe("协议文案", () => {
     assert.match(CORE_UI_PROTOCOL, /"curve".*参数中点/);
     assert.match(CORE_UI_PROTOCOL, /"measure".*计 1 项和 1 个标注/);
     assert.match(CORE_UI_PROTOCOL, /默认值、最小、最大、分界点/);
+    for (const name of ["AdaptiveLayout", "DataView", "Scenario", "MediaCanvas"]) {
+      assert.ok(CORE_UI_PROTOCOL.includes(name + "("));
+      assert.ok(!INTELLIGENT_UI_PROMPT.includes(name));
+    }
     assert.match(CORE_UI_PROTOCOL, /Playback\(\$i,title/);
     assert.match(CORE_UI_PROTOCOL, /reduced-motion/);
     assert.doesNotMatch(INTELLIGENT_UI_PROMPT, /Diagram\(|Experiment\(|@Sqrt/);
