@@ -304,6 +304,8 @@ export default defineConfig(() => {
       port: 4174,
       strictPort: true,
     },
+    // QuickJS modules are imported only by the explicitly started Studio worker.
+    worker: { format: "es" },
     build: {
       outDir: "dist",
       // 'hidden' = 照常产出 .map 文件(release 目录里保留,供本机栈帧还原/排障),但**不**在
