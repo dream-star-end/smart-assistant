@@ -91,5 +91,5 @@ REMOTE
   )" || return 1
   [[ "$result" == t ]] || return 1
   if [[ "$recovery" == 0 ]]; then FLEET_BRIDGE_PIN="$pin"; fi
-  echo "  ✓ OCV5-1453: exact bridge pin $pin; verified 384 ledger rows, six unique indexes, Contract absent"
+  echo "  ✓ OCV5-1453: exact bridge pin $pin; verified 386 ledger rows, six unique indexes, Contract absent"
 }
