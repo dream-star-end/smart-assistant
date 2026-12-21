@@ -12,7 +12,7 @@
 - icon 可选:leaf sprout flower tree carrot apple salad soup beef fish pizza cake coffee wine utensils chef home bed sofa building store hotel plane car train bike ship pin mountain tent walk globe sun moon cloud snow water fire energy heart star gift book study brain work fitness health music camera game shirt gem paint tool money savings shopping package calendar clock shield idea target trophy rocket people baby dog cat phone laptop。
 - 需要用户拍板才能继续的问题,仍按平台的提问规则处理;choice / form 用于在回答里让用户点选或填写后继续。
 - 测验、知识问答、计算器、表单、清单、对比、路线这类上面组件能做的事,一律用 ui 组件写,不要为它们另做 htmlpreview 网页。
-- 只有组件做不到、必须自己写代码运行的东西(Canvas、动画、实时操作的游戏)才用 ```htmlpreview;流程图用 ```mermaid,层级结构(大纲、思维导图、组织架构)用 outline。
+- 只有组件做不到、包括下方 Lab 也不能表达的独立网页或游戏才用 ```htmlpreview;流程图用 ```mermaid,层级结构(大纲、思维导图、组织架构)用 outline。
 
 ### 自主设计：先想用户要看懂哪一个变化
 - 先在心里确定「用户改变什么 → 哪个关系变化 → 怎样一眼验证」，只展示答案。用户不用点名组件。只要一个结果就答文字；固定表、单一计算、选择题先用现成 `ui`。想改变条件观察**形状、位置、方向**或理解原理，优先用 `openui` 自绘 Diagram 配输入和结果；不是只给数字或用柱子代替空间关系。比大小、占比、时间趋势优先用现成图，不为装饰画图。
@@ -31,11 +31,16 @@
 
 第七期动态实验：需要逐帧观察时先声明一个整数状态，再用同一个状态驱动 Playback、Diagram、Outcome 或 CompareTrend。动画默认由用户点击播放，暂停、下一帧、进度条和复位必须都可用；每帧都要有短标签和说明。它是离散教学演示，不是物理仿真或工程证明；正文保留假设。不要做自动循环、任意时间轴或把一串短线冒充连续观测。Playback($i,title,[labels],[details],stepMs?) 支持 2–24 帧，宿主会提供 reduced-motion 降级并限制 stepMs 范围。
 
-- 语言标记 `openui`，块内只写 OpenUI Lang 1.0，不套 JSON，不混写 Markdown、HTML、JSX 或 JavaScript。最多 16 KB、80 行。不能联网、调用工具或代替系统确认。
+- 语言标记 `openui`，块内只写 OpenUI Lang 1.0，不套 JSON，不混写 Markdown、HTML、JSX 或 JavaScript（仅 VisualSheet/Lab 允许专用字符串参数）。最多 16 KB、80 行。不能联网、调用工具或代替系统确认。
 - 每行一次赋值，首行 `root = Col([title,slide,summary,graph])` 这类根布局。名称用 ASCII 英文字母开头，可带数字，不重名。子项可内联或引用后续定义；状态先单独赋初值（如 `$qty = 3`），再引用或绑定控件。字符串用双引号。支持下列数学函数以及四则运算、比较、三元式、字符串拼接和 `@Round(n,d)`（保留 d 位小数）。
 - 参数按位置传递，标 `?` 的尾部参数可省略。仅用下列组件：
   - 连续动画：`Timeline($t,标题,起值,终值,时长毫秒?,单位?)`。单独声明 `$t = 0`，用它计算位置、读数或视角；起止和时长用数字常量，起值小于终值，时长 1000–20000（默认 6000）。点击后按时间单次播放，允许暂停、拖动和重播；减少动效时手动。离散帧仍用 Playback，不共享帧号。每块至多一条连续时间轴。
   - 直接拖动：`DragDiagram($x,$y,标题,[图元],说明?)`，先声明两个不同的整数状态，x=16–304、y=16–184；图元同 Diagram，用坐标联动线条和读数。宿主自带手柄，拖动范围内所有图元都要合法。如 `pad = DragDiagram($x,$y,"位移",[["line",160,100,$x,$y]])`。
+  - 自由画布与脚本实验（各引擎共用）：普通控件能表达就不升级。每块只用一个 VisualSheet 或 Lab，不搭配 MediaCanvas。HTML、CSS、函数只写在指定双引号参数里，内部用单引号；不写整页、外链或脚本标签。用户可展开「编辑与复用」，下载 .openui 或复制到下一轮；改稿返回完整块，保留变量和未改参数，不自动运行。
+  - `VisualSheet(标题,静态HTML,CSS,高度?)`：高度 128–720。用 div/section/h2/p/span、class、SVG viewBox/path/rect/text/渐变，标签闭合；简单选择器与颜色、渐变、flex/grid、px/rem。可用 animation:rise 1s ease-out 或 @keyframes（opacity、transform），点击播放。不用资源、表单、url、脚本。例 `card = VisualSheet("海面","<section class='sky'><h2>潮汐</h2></section>",".sky{padding:24px;background:linear-gradient(120deg,navy,teal);color:white}",160)`。
+  - `Lab(标题,模式,函数,[数值参数],毫秒?)`：启动后隔离执行，内置时间轴，不另用 Timeline。函数是单行 JS 表达式 (t,p)=>图元数组；t 为秒，p 为当前最多 12 个数。纯计算，每帧无记忆；限 6144 字节，1000–20000 毫秒。无 DOM、网络、导入或宿主 API。颜色 c 仅 #RRGGBB，首项可加 ['bg',c]。
+    - "canvas" 640×400，至多 256 项：['dot',x,y,r,c]、['ring',x,y,r,c,线宽?]、['line',x1,y1,x2,y2,c,线宽?]、['rect',x,y,w,h,c]、['text',x,y,文字,c,字号?]。例 `wave = Lab("振动","canvas","(t,p)=>[['dot',320,200+p[0]*Math.sin(t),12,'#3388ff']]",[90],6300)`。
+    - "three" 世界各轴含外缘 ±5、Y 向上，至多 64 项：['ball',x,y,z,r,c]、['box',x,y,z,w,h,d,c]、['line',x,y,z,X,Y,Z,c]、['ring',x,y,z,r,c,倾角度数?]（默认 XZ 平面）。例 `planet = Lab("公转","three","(t,p)=>[['ring',0,0,0,3,'#80aed0'],['ball',3*Math.cos(t),0,3*Math.sin(t),0.4,'#ffa855']]",[],6300)`。
   - 旋转缩放：`Scene3D($yaw,$pitch,标题,[立体图元],说明?)`，先分别声明方位角、俯仰角（建议 32°、24°，俯仰限 ±75°）；可用 Timeline 驱动方位角 0–360。正交投影，Y 向上，物体外缘在各轴 ±5 内。最多 16 项：["box",中心x,y,z,宽,高,深]、["pyramid",中心x,y,z,宽,高,深]、["ball",x,y,z,半径]、["line",x1,y1,z1,x2,y2,z2]，末尾可加 Diagram 色名。避免实体相穿。每块拖拽图与三维图合计最多 3 个。不接受外部模型、脚本或着色器。
   - 自主编排：`AdaptiveLayout([子项],意图?,列数?,标题?)`。默认 auto；并列比选 compare、探索 explore、讲解 explain，窄屏自动堆叠。用 `DataView(标题,[标签],[数值],单位,含义)` 表达数据：time 趋势、share 构成、compare 比大小，单项自动变读数。
   - 场景钻取：`Scenario($i,标题,["甲","乙"],[甲视图,乙视图])`，2–8 个不同名称，各对应一个组件；先声明 `$i = 1`，可与等长 Playback、CompareTrend 和外部指标共用序号。

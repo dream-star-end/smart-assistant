@@ -1,6 +1,7 @@
 // The compiler has no React, DOM, session, or transport dependency. Use the same
 // statement grammar and component identities as the pinned OpenUI renderer.
 import { parseExpression, split, tokenize, walkAST, type ASTNode } from "@openuidev/lang-core";
+import { safeProgram } from "./studio/labProtocol";
 import { localMath } from "./localMath";
 import { MAX_COMPONENTS } from "./designPlan";
 
@@ -103,6 +104,21 @@ function compileLine(source: string, components: object): Line {
           walkAST(manifest, item => check(item.k === "Arr" || item.k === "Num" || item.k === "Str"));
         }
         if (fields.has(node.name)) check(node.args[0]?.k === "StateRef");
+        if (node.name === "VisualSheet" || node.name === "Lab") {
+          // The guest program and sheet are literal, never constructed by
+          // input edits. Only a short vector of scalar numbers is reactive.
+          const [title, kind, source, arg, ms] = node.args;
+          check(title?.k === "Str" && title.v.trim() && title.v.length <= 180);
+          check(kind?.k === "Str" && source?.k === "Str");
+          if (node.name === "VisualSheet") {
+            check(node.args.length <= 4 && kind.v.trim() && kind.v.length + source.v.length <= 12288);
+            if (arg) check(arg.k === "Num" && Number.isInteger(arg.v) && arg.v >= 128 && arg.v <= 720);
+          } else {
+            check((kind.v === "canvas" || kind.v === "three") && safeProgram(source.v));
+            check(node.args.length <= 5 && arg?.k === "Arr" && arg.els.length <= 12);
+            if (ms) check(ms.k === "Num" && Number.isInteger(ms.v) && ms.v >= 1000 && ms.v <= 20000);
+          }
+        }
         if (node.name === "Timeline") {
           const [, , start, end, duration] = node.args;
           check(node.args.length >= 4 && node.args.length <= 6);
@@ -153,6 +169,7 @@ function assemble(lines: Line[]): LocalFrame {
   let clocks = 0;
   let timelines = 0;
   let surfaces = 0;
+  let studios = 0;
   // Recheck the whole graph at statement boundaries: a newly resolved reference
   // can close a cycle or push the *expanded* program over budget. Count repeats.
   function visit(id: string): boolean {
@@ -163,7 +180,8 @@ function assemble(lines: Line[]): LocalFrame {
       for (const name of line.capabilities) {
         if (name === "MediaCanvas") check(++media <= 1);
         if (name === "Playback") check(++clocks <= 4);
-        if (name === "Timeline") check(++timelines <= 1);
+        if (name === "Timeline" || name === "Lab") check(++timelines <= 1);
+        if (name === "Lab" || name === "VisualSheet") check(++studios <= 1);
         if (name === "DragDiagram" || name === "Scene3D") check(++surfaces <= 3);
       }
     }
@@ -179,6 +197,7 @@ function assemble(lines: Line[]): LocalFrame {
     visit(id);
   }
   check(Object.keys(slots).length <= 64);
+  check(!studios || !media);
   const deferred = lines.flatMap(({ leaves }) => leaves
     .filter((leaf) => leaf.reads.some((id) => missing.has(id) || blocked.has(id)))
     .map((leaf) => leaf.id));

@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.2.8",
+    "@jitl/quickjs-singlefile-browser-release-sync": "0.32.0",
     "@openclaude/client-core": "*",
     "@openclaude/protocol": "*",
     "@openuidev/lang-core": "1.3.1",
@@ -38,6 +39,7 @@
     "katex": "^0.17.0",
     "lucide-react": "^1.17.0",
     "mermaid": "^11.16.0",
+    "quickjs-emscripten-core": "0.32.0",
     "react": "^19.2.6",
     "react-dom": "^19.2.6",
     "react-markdown": "^10.1.0",
@@ -47,6 +49,7 @@
     "remark-math": "^6.0.0",
     "tailwind-merge": "^3.6.0",
     "tailwindcss": "^4.3.0",
+    "three": "0.187.0",
     "vite": "^8.0.14",
     "mdast-util-from-markdown": "^2.0.3",
     "zod": "4.3.6"
@@ -56,6 +59,7 @@
     "@testing-library/react": "^16.3.2",
     "@types/react": "^19.2.15",
     "@types/react-dom": "^19.2.3",
+    "@types/three": "0.187.0",
     "jsdom": "^29.1.1",
     "typescript": "^5.9.3",
     "vitest": "^4.1.7"

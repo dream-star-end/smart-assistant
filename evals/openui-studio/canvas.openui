@@ -1,0 +1,4 @@
+root = Col([lab,amp])
+$y = 80
+lab = Lab("波形叠加","canvas","(t,p)=>[['bg','#071422'],['line',20,200,620,200,'#3e5170'],...Array.from({length:80},(_,i)=>['dot',44+i*7,200+p[0]*Math.sin(i/8+t*2),3,'#62ead0'])]",[$y],6000)
+amp = Slider($y,"振幅",10,150,5)

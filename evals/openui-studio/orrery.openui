@@ -1,0 +1,8 @@
+root = Col([view,speed,tilt,note,reset])
+$rate = 1
+$tilt = 24
+view = Lab("星轨 · 八行星仪","three","(t,p)=>{const a=[['bg','#071327'],['ball',0,0,0,0.47,'#ffbf48']];const color=['#aa9995','#ffd17a','#39c2ff','#ff6141','#ffba82','#ffd599','#5bead4','#4a7cff'];for(let i=0;i<8;i++){const r=0.93+i*0.52,b=t*p[0]*2.4/Math.pow(i+1,1.45)+i*2.46,x=r*Math.cos(b),z=r*Math.sin(b),size=[0.085,0.13,0.15,0.12,0.235,0.19,0.156,0.145][i];a.push(['ring',0,0,0,r,i===2?'#426d94':'#2b3854'],['ball',x,0,z,size,color[i]]);if(i===5)a.push(['ring',x,0,z,0.32,'#ffdb91',p[1]],['ring',x,0,z,0.36,'#ba9971',p[1]]);if(i===2)for(let h=1;h<=7;h++)a.push(['ball',r*Math.cos(b-h*0.065),0,r*Math.sin(b-h*0.065),0.062-h*0.007,'#56adeb'])}return a}",[$rate,$tilt],18000)
+speed = Slider($rate,"公转速度",0.25,2,0.25,"倍")
+tilt = Slider($tilt,"土星环倾角",-75,75,1,"°")
+note = Caption("启动后点播放。拖动旋转、放大看土星环，蓝色尾迹指示地球。轨道间距、大小与速度均为示意。")
+reset = ResetButton("恢复参数")

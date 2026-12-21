@@ -1,12 +1,16 @@
 import { Renderer } from "@openuidev/react-lang";
-import { memo, useCallback, useContext, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { appUpdate } from "../../../lib/appUpdate";
 import { continuesProgram, OpenUiSession } from "../../../lib/chat/openUiSession";
 import { BlockBoundary } from "../BlockBoundary";
 import { DeferredContext, library, ResetContext } from "./library";
-import { createMeasuredCompiler, type LocalFrame } from "./program";
+import { createRetryableLazy } from "../../ui/retryableLazy";
+import { LazyBoundary } from "../../ChunkErrorBoundary";
+import { createMeasuredCompiler, localProgram, type LocalFrame } from "./program";
 import { stateDiff } from "./designPlan";
 import "../range.css";
+
+const Tools = createRetryableLazy(() => import("./studio/StudioTools").then(m => ({ default: m.StudioTools })));
 
 function Unavailable() {
   const outdated = useSyncExternalStore(appUpdate.subscribe, () => appUpdate.getPillVisible() || appUpdate.getBannerVisible(), () => false);
@@ -17,7 +21,7 @@ function Unavailable() {
   );
 }
 
-type ViewProps = { elapsed: number; source: string; frame: LocalFrame; live: boolean; blockId?: string };
+type ViewProps = { elapsed: number; source: string; frame: LocalFrame; live: boolean; blockId?: string; snapshot?: { current: Record<string, unknown> } };
 const settled: string[] = [];
 
 function hasEdits(frame: LocalFrame, values?: Record<string, unknown>) {
@@ -26,9 +30,13 @@ function hasEdits(frame: LocalFrame, values?: Record<string, unknown>) {
 }
 
 // One store per answer, remounted only on reset or a non-append replacement.
-function Panel({ source, frame, live, blockId, reset, elapsed }: ViewProps & { reset: () => void }) {
+function Panel({ source, frame, live, blockId, reset, elapsed, snapshot }: ViewProps & { reset: () => void }) {
   const session = useContext(OpenUiSession);
   const [initial, setInitial] = useState(() => blockId ? session?.read(blockId, source) : undefined);
+  const seed = useRef(initial);
+  useLayoutEffect(() => {
+    if (snapshot) snapshot.current = seed.current ?? {};
+  }, [snapshot]);
   const [edited, setEdited] = useState(() => hasEdits(frame, initial));
   const [failed, setFailed] = useState(false);
   if (failed || frame.version !== 1) return <Unavailable />;
@@ -45,6 +53,7 @@ function Panel({ source, frame, live, blockId, reset, elapsed }: ViewProps & { r
               // the next user edit when a late declaration initializes the SDK.
               if (initial) setInitial(undefined);
               const edits = stateDiff(frame.slots, values);
+              if (snapshot) snapshot.current = edits;
               const changed = Object.keys(edits).length > 0;
               setEdited(changed);
               if (blockId && session) {
@@ -80,11 +89,40 @@ const LocalView = memo(function LocalView(props: ViewProps) {
   return <Panel key={revision.id} {...props} reset={reset} />;
 });
 
+function editable(source: string) {
+  const result = localProgram(source, false, library.components);
+  if (result.kind !== "ready" || result.frame.capabilities.includes("MediaCanvas")) return;
+  return result;
+}
+
+// Keep the editor outside the replaceable renderer. Even a rejected rendering
+// can be undone. Local revisions never overwrite canonical transcript state.
+function StudioView(props: ViewProps) {
+  const [draft, apply] = useState<ReturnType<typeof editable>>();
+  const snapshot = useRef<Record<string, unknown>>({});
+  const source = draft?.source ?? props.source;
+  return <>
+    <BlockBoundary resetKey={source} fallback={<Unavailable />}>
+      <LocalView key={source} {...props} source={source} frame={draft?.frame ?? props.frame}
+        blockId={draft ? undefined : props.blockId} snapshot={snapshot} />
+    </BlockBoundary>
+    <LazyBoundary fallback={null}>
+      <Tools original={props.source} source={source} values={() => snapshot.current}
+        validate={text => !!editable(text)} apply={text => apply(editable(text))} />
+    </LazyBoundary>
+  </>;
+}
+
 export default memo(function OpenUiBlock({ code, live = false, blockId }: { code: string; live?: boolean; blockId?: string }) {
   const [compile] = useState(() => createMeasuredCompiler(library.components));
   const { program, elapsed } = compile(code, live);
   if (program.kind === "pending") return <div aria-busy="true" className="text-meta text-muted">正在生成交互视图…</div>;
   if (program.kind !== "ready") return <Unavailable />;
+  if (!live && !program.frame.capabilities.includes("MediaCanvas") &&
+      program.frame.capabilities.some(c => ["Lab", "VisualSheet", "Scene3D", "DragDiagram", "Timeline"].includes(c))) {
+    return <StudioView key={JSON.stringify([blockId, program.source])} blockId={blockId}
+      elapsed={elapsed} source={program.source} frame={program.frame} live={false} />;
+  }
   return (
     <BlockBoundary resetKey={program.source} fallback={<Unavailable />}>
       <LocalView key={blockId} elapsed={elapsed} blockId={blockId} source={program.source} frame={program.frame} live={live} />
