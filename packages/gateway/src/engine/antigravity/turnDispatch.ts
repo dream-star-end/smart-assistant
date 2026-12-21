@@ -422,6 +422,12 @@ export async function dispatchAntigravityTurnProcess(params: {
       })
       return
     }
+    if (res.retirement) {
+      // A fresh lease may reuse the sticky path. Finish shutting down its old
+      // reader before installing new credentials, and honour stop while waiting.
+      await res.retirement
+      if (host.retireIfAborted(ctx)) return
+    }
     onPreOutputFallback(res.reason)
     return
   }

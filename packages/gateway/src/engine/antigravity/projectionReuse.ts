@@ -315,6 +315,15 @@ export function buildAntigravityProjectionFingerprint(
     .digest('hex')
 }
 
+type RefreshFailure =
+  | 'lease_inactive'
+  | 'launch_home_missing'
+  | 'oauth_update_failed'
+  | 'delegate_update_failed'
+  | 'broker_renew_returned_false'
+  | 'broker_renew_threw'
+  | 'refresher_setup_failed'
+
 /**
  * Refresh per-turn credentials (`antigravity-oauth-token`, `delegate-context`, and
  * broker token lease) in place on a leased persistent projection so subsequent turns
@@ -331,18 +340,18 @@ export function updateAntigravityProjectionForTurn(
   input: AntigravityPlatformInput,
   opts?: UpdateAntigravityProjectionOptions,
 ): boolean {
+  // Never include raw filesystem/broker errors, token data or HOME in diagnostics.
+  const fail = (reason: RefreshFailure): false => {
+    emitLifecycleEvent(opts, { kind: 'refresh_failed', launchHome: projection.launchHome, reason })
+    destroyAntigravityProjection(projection, { ...opts, reason })
+    failureLog.warn('antigravity_projection_refresh_failed', { traceId: input.traceId, reason })
+    return false
+  }
   emitLifecycleEvent(opts, { kind: 'refresh_attempt', launchHome: projection.launchHome })
-  if (!isAntigravityLaunchLeaseActive(projection)) {
-    emitLifecycleEvent(opts, { kind: 'refresh_failed', launchHome: projection.launchHome, reason: 'lease_inactive' })
-    destroyAntigravityProjection(projection, { ...opts, reason: 'lease_inactive' })
-    return false
-  }
+  if (!isAntigravityLaunchLeaseActive(projection)) return fail('lease_inactive')
   const cliDir = join(projection.launchHome, '.gemini', 'antigravity-cli')
-  if (!existsSync(projection.launchHome) || !existsSync(cliDir)) {
-    emitLifecycleEvent(opts, { kind: 'refresh_failed', launchHome: projection.launchHome, reason: 'launch_home_missing' })
-    destroyAntigravityProjection(projection, { ...opts, reason: 'launch_home_missing' })
-    return false
-  }
+  if (!existsSync(cliDir)) return fail('launch_home_missing')
+  let failure: RefreshFailure = 'oauth_update_failed'
   try {
     const cliTokenFileExpiry = antigravityCliTokenFileExpiry(input.credential.accessTokenExpiresAt)
     atomicWritePrivateSync(
@@ -352,25 +361,16 @@ export function updateAntigravityProjectionForTurn(
     projection.cliTokenFileExpiry = cliTokenFileExpiry
     let consultReceipt: string | undefined
     if (projection.delegateContextFile) {
+      failure = 'delegate_update_failed'
       const nextDelegateToken = issueDelegateToken(input)
       consultReceipt = input.consultTurn?.turnKey ? hashConsultTurnToken(nextDelegateToken) : undefined
       atomicWritePrivateSync(projection.delegateContextFile, `${nextDelegateToken}\n`)
     }
     if (projection.renewBrokerTokens) {
-      let renewed = false
-      let renewReason = 'broker_renew_returned_false'
-      try {
-        renewed = projection.renewBrokerTokens() === true
-      } catch (err) {
-        renewReason = err instanceof Error ? `broker_renew_threw:${err.message}` : 'broker_renew_threw'
-        renewed = false
-      }
-      if (!renewed) {
-        emitLifecycleEvent(opts, { kind: 'refresh_failed', launchHome: projection.launchHome, reason: renewReason })
-        destroyAntigravityProjection(projection, { ...opts, reason: renewReason })
-        return false
-      }
+      failure = 'broker_renew_threw'
+      if (projection.renewBrokerTokens() !== true) return fail('broker_renew_returned_false')
     }
+    failure = 'refresher_setup_failed'
     projection.refreshTurnCredentials = createAntigravityTurnCredentialRefresher({
       launchHome: projection.launchHome,
       cliDir,
@@ -385,10 +385,7 @@ export function updateAntigravityProjectionForTurn(
     })
     emitLifecycleEvent(opts, { kind: 'refresh_ok', launchHome: projection.launchHome })
     return true
-  } catch (err) {
-    const reason = err instanceof Error ? `update_threw:${err.message}` : 'update_threw'
-    emitLifecycleEvent(opts, { kind: 'refresh_failed', launchHome: projection.launchHome, reason })
-    destroyAntigravityProjection(projection, { ...opts, reason })
-    return false
+  } catch {
+    return fail(failure)
   }
 }

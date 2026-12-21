@@ -534,7 +534,11 @@ export class AntigravityPersistentProcess {
     ctx: TurnContext,
     opts: PersistentDispatchOptions,
     isReusedTurn: boolean,
-  ): { dispatched: true } | { dispatched: false; reason: string } {
+  ): { dispatched: true } | { dispatched: false; reason: string; retirement?: Promise<void> } {
+    // Turn preparation borrowed the warm HOME to read the native baseline.
+    // Only hand it back below after a successful refresh. A rejected dispatch
+    // must not let the single-turn fallback inherit a dead or busy child's HOME.
+    if (isReusedTurn && ctx.projection === this.projection) ctx.projection = null
     if (!this.isAlive || this.isBusy) {
       return { dispatched: false, reason: 'process_unavailable' }
     }
@@ -544,9 +548,8 @@ export class AntigravityPersistentProcess {
     if (isReusedTurn) {
       const updated = updateAntigravityProjectionForTurn(this.projection, opts.platformInput)
       if (!updated) {
-        this.detachFromPool('projection_refresh_failed')
-        void this.retireAndShutdown('projection_refresh_failed').catch(() => log.warn('antigravity_retirement_failed', { reason: 'projection_refresh_failed' }))
-        return { dispatched: false, reason: 'projection_refresh_failed' }
+        const reason = 'projection_refresh_failed'
+        return { dispatched: false, reason, retirement: this.retireAndShutdown(reason) }
       }
     }
 
