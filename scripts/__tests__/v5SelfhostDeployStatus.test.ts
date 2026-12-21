@@ -211,3 +211,16 @@ describe('deploy-v5-selfhost.sh assert_personal_alive', () => {
     assert.match(bad.stderr, /healthz 不是 200/)
   })
 })
+
+describe('dogfood release: sealed handoff, prior failure and delivery evidence', () => {
+  for (const [runner, ...args] of [
+    ['bash', 'scripts/v5-selfhost-turn-rollout.test.sh'],
+    ['bash', 'scripts/v5-selfhost-prior-import.test.sh'],
+    ['python3', '-I', '-B', 'scripts/v5-lease-diagnose.test.py'],
+  ]) {
+    test(args.join(' '), () => {
+      const r = spawnSync(runner, args, { cwd: root, encoding: 'utf8', timeout: 30_000 })
+      assert.equal(r.status, 0, r.stderr + r.stdout)
+    })
+  }
+})

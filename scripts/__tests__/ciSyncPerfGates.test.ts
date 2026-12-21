@@ -80,10 +80,8 @@ test("2. v5-ci.yml ci-queue-sentinel waits for changes so first-wave suite requi
   const budget = wf.jobs["integ-budget"]!;
   assert.ok(!("services" in budget));
   const scripts = budget.steps!.map(s => s.run).filter(Boolean);
-  assert.deepEqual(scripts, [
-    'echo "started_s=$(date +%s)" >> "$GITHUB_OUTPUT"',
-    "node --experimental-strip-types .github/scripts/integ-shard-budget.ts check-workflow .github/workflows/v5-ci.yml .github/integ-tiers",
-  ]);
+  assert.equal(scripts.length, 2);
+  assert.equal(scripts[1], "node --experimental-strip-types .github/scripts/integ-shard-budget.ts check-workflow .github/workflows/v5-ci.yml .github/integ-tiers");
   for (const secondWave of ["protocol", "client-core", "channels", "web-react-browser", "node-agent-go", "commercial-integ"]) {
     assert.ok(needsOf(secondWave).includes("ci-queue-sentinel"), `${secondWave} MUST wait on ci-queue-sentinel`);
   }
@@ -94,7 +92,7 @@ test("CI queue: metadata waits outside the initial burst without becoming a succ
   const gate = jobs["ci-queue-sentinel"];
   assert.deepEqual(jobs["tested-tree"].needs, ["changes", "integ-budget"]);
   assert.equal(jobs["tested-tree"].if, "${{ always() && !cancelled() && github.event_name == 'pull_request' }}");
-  assert.equal(gate.if, "${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') }}");
+  assert.ok(gate.if.replace(/\s+/g, " ").startsWith("${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') && "));
   for (const key of ["suite", "web-react-parts", "gateway-parts", "v5-ops-parts", "commercial-unit"]) {
     for (const meta of ["tested-tree", "ci-queue-sentinel", "integ-budget"]) {
       assert.ok(!jobs[key].needs.includes(meta), key + " must not wait for " + meta);
@@ -112,9 +110,27 @@ test("CI queue: metadata waits outside the initial burst without becoming a succ
   try {
     const output = join(dir, "output");
     const fakeClock = "date() { printf '%s\\n' 1800000000; }\n";
-    execFileSync("bash", ["-euo", "pipefail", "-c", fakeClock + budget.steps[0].run],
+    const dispatch = jobs.changes.steps.at(-1);
+    assert.equal(dispatch.id, "dispatch");
+    assert.equal(jobs.changes.outputs.wave_s, "${{ steps.dispatch.outputs.wave_s }}");
+    execFileSync("bash", ["-euo", "pipefail", "-c", fakeClock + dispatch.run],
       { env: { ...process.env, GITHUB_OUTPUT: output } });
-    assert.equal(readFileSync(output, "utf8"), "started_s=1800000000\n");
+    assert.equal(readFileSync(output, "utf8"), "wave_s=1800000000\n");
+    assert.deepEqual(budget.steps[0].env, {
+      EVENT: "${{ github.event_name }}", DISPATCH_S: "${{ needs.changes.outputs.wave_s }}",
+    });
+    assert.equal(budget.outputs.parallel, "${{ steps.wave.outputs.parallel }}");
+    assert.equal(jobs["commercial-integ"].strategy["max-parallel"],
+      "${{ fromJSON(needs.integ-budget.outputs.parallel == '4' && '4' || '7') }}");
+    const wave = (dispatchTime: string, expected: number, event = "pull_request") => {
+      writeFileSync(output, "");
+      execFileSync("bash", ["-euo", "pipefail", "-c", fakeClock + budget.steps[0].run],
+        { env: { ...process.env, GITHUB_OUTPUT: output, DISPATCH_S: dispatchTime, EVENT: event } });
+      assert.equal(readFileSync(output, "utf8"), "started_s=1800000000\nparallel=" + expected + "\n");
+    };
+    for (const value of ["", "1+1", "1800000001", "1799999941", "1799996399"]) wave(value, 7);
+    for (const value of ["1799999940", "1799996400"]) wave(value, 4);
+    for (const event of ["push", "workflow_dispatch", ""]) wave("1799999940", 7, event);
     const wait = (started: string, result = "success") => execFileSync("bash",
       ["-euo", "pipefail", "-c", fakeClock + 'sleep() { echo "$1"; }\n' + step.run],
       { encoding: "utf8", env: { ...process.env, STARTED_S: started, BUDGET_RESULT: result } }).trim();

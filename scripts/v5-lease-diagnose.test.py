@@ -1,0 +1,132 @@
+"""Exercise the host CLI on a disposable lease schema and pointer only."""
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import tempfile
+import unittest
+
+SCRIPTS = Path(__file__).resolve().parent
+
+
+class DiagnoseTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.path = root / "lease.db"
+        self.pointer = root / "platform/turn-generations/current.json"
+        self.pointer.parent.mkdir(parents=True)
+        self.env = dict(os.environ, OC_V5_LEASE_DB=str(self.path),
+                        OC_V5_LEASE_LOCK=str(root / "no-lock"),
+                        OC_V5_RELEASE_BRIDGE_URL="http://invalid.invalid")
+        subprocess.run(["bash", "-ec", 'source "$1"; lease_init_db', "_",
+                        SCRIPTS / "v5-lease-lib.sh"], check=True, env=self.env)
+        self.db = sqlite3.connect(self.path)
+        self.addCleanup(self.db.close)
+
+    def run_cli(self, *args, code=0):
+        result = subprocess.run(["bash", SCRIPTS / "oc-lease.sh", "diagnose", *args],
+                                env=self.env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, code, result.stderr)
+        self.assertNotIn("SECRET", result.stdout + result.stderr)
+        self.assertFalse((self.path.parent / "no-lock").exists())
+        return result.stdout
+
+    def snapshot(self):
+        return json.loads(self.run_cli("--json"))
+
+    def test_stages_are_independent_and_redacted(self):
+        self.pointer.write_text('{"disabled":true,"debug":"SECRET"}')
+        self.db.executescript("""
+          INSERT INTO pr_lease(id,resource,mode,status,owner,owner_uid,want_pr,created_at,updated_at,last_error)
+            VALUES('pre-SECRET','deploy:selfhost','ride','waiting','SECRET','3',139,
+                   datetime('now','-1 hour'),datetime('now'),'ci-failed:SECRET');
+          INSERT INTO lease(id,resource,mode,status,owner,owner_uid,created_at,updated_at)
+            VALUES('ride-SECRET','deploy:selfhost','ride','registered','SECRET','3',
+                   datetime('now','-2 hours'),datetime('now')),
+                  ('done-SECRET','deploy:selfhost','ride','satisfied','SECRET','3',
+                   datetime('now','-4 hours'),datetime('now')),
+                  ('foreign','other:host','ride','registered','SECRET','3',
+                   datetime('now','-3 days'),datetime('now'));
+          INSERT INTO event(subject_id,event,actor,detail,created_at)
+            VALUES('ride-SECRET','pr-promoted','SECRET','SECRET',datetime('now','-6 minutes')),
+                  ('ride-SECRET','capacity-held','SECRET','strict-journal',datetime('now','-4 minutes')),
+                  ('ride-SECRET','capacity-held','SECRET','host-budget',datetime('now','-2 minutes'));
+          INSERT INTO train(id,resource,target_sha,status,owner,created_at,updated_at,finished_at)
+            VALUES('old','deploy:selfhost','SECRET','committed','SECRET',
+                   datetime('now','-2 hours'),datetime('now'),datetime('now','-1 hour')),
+                  ('current','deploy:selfhost','SECRET','building','SECRET',
+                   datetime('now','-1 minute'),datetime('now'),NULL);
+          INSERT INTO outbox(id,transport_id,lease_id,kind,target_kind,target,body,status,last_error,created_at)
+            VALUES('one','id1','done-SECRET','satisfied','session','SECRET','SECRET',
+                   'pending','in_flight',datetime('now','-10 minutes')),
+                  ('two','id2','foreign','satisfied','session','SECRET','SECRET',
+                   'pending','in_flight',datetime('now','-2 hours')),
+                  ('three','id3','done-SECRET','satisfied','ticket','SECRET','SECRET',
+                   'pending','SECRET',datetime('now','-2 hours'));
+        """)
+        version = self.db.execute("PRAGMA data_version").fetchone()
+        data = self.snapshot()
+        self.assertEqual(data["waitingPr"]["ciFailed"], 1)
+        self.assertEqual(data["outstandingRides"]["count"], 1)
+        self.assertIn(data["outstandingRides"]["oldestSec"], range(360, 375))
+        self.assertEqual(data["outstandingRides"]["oldestLastHold"], "host-budget")
+        self.assertEqual(data["latestTrain"]["status"], "building")
+        self.assertIn(data["lastMasterCommitAgoSec"], range(3600, 3615))
+        self.assertEqual(data["turnPointer"], "disabled")
+        self.assertEqual(data["successCallbacks"]["pending"], 1)
+        self.assertEqual(data["successCallbacks"]["inFlight"], 1)
+        self.assertIn(data["successCallbacks"]["oldestSec"], range(600, 615))
+        summary = self.run_cli()
+        self.assertIn("disabled", summary)
+        self.assertIn("至少 5 分钟", summary)
+        self.assertEqual(self.db.execute("PRAGMA data_version").fetchone(), version)
+        self.db.executescript("""
+          UPDATE train SET status='failed' WHERE id='current';
+          INSERT INTO event(subject_id,event,actor,detail,created_at)
+            VALUES('current','train-capacity-deferred','SECRET','SECRET',datetime('now')),
+                  ('ride-SECRET','capacity-held','SECRET','SECRET',datetime('now'));
+        """)
+        data = self.snapshot()
+        self.assertEqual(data["latestTrain"]["status"], "deferred")
+        self.assertEqual(data["outstandingRides"]["oldestLastHold"], "unknown")
+
+    def test_recent_excludes_other_environments_and_separates_retained_rides(self):
+        self.db.executemany("""
+          INSERT INTO train(id,resource,target_sha,status,owner,created_at,updated_at,finished_at)
+          VALUES(?,?,'SECRET',?,'SECRET',datetime('now',?),datetime('now'),datetime('now'))
+        """, [(str(n), 'deploy:selfhost', 'committed', f'-{n} seconds') for n in range(1, 11)] + [
+            ('foreign', 'other', 'committed', '-12 hours'), ('old', 'deploy:selfhost', 'failed', '-4 days'),
+            ('late', 'deploy:selfhost', 'failed', '-10 hours'), ('red', 'deploy:selfhost', 'failed', '-20 minutes')])
+        self.db.execute("""INSERT INTO event(subject_id,event,actor,detail,created_at)
+                        VALUES('late','train-capacity-deferred','SECRET','SECRET',datetime('now'))""")
+        self.db.commit()
+        self.assertEqual(self.snapshot()['trains72h'], dict(total=12, committed=10, failed=1,
+                                                             deferred=1, timed=10, p50Sec=5, p90Sec=9))
+
+    def test_ledger_is_not_initialized_or_forwarded(self):
+        missing = self.path.parent / "missing.db"
+        self.env["OC_V5_LEASE_DB"] = str(missing)
+        self.run_cli("--json", code=2)
+        self.assertFalse(missing.exists())
+
+    def test_empty_queue_and_pointer_are_never_acceptance(self):
+        data = self.snapshot()
+        self.assertIsNone(data["outstandingRides"]["oldestSec"])
+        self.assertIsNone(data["lastMasterCommitAgoSec"])
+        self.assertEqual(data["turnPointer"], "unknown")
+        self.pointer.write_text('{"imageReady":true,"release":"rel-123456789abc"}')
+        data = self.snapshot()
+        self.assertEqual(data["turnPointer"], "advertised")
+        self.assertNotIn("disabled", self.run_cli())
+        self.assertEqual(data["activation"], "unverified")
+        self.assertEqual(data["acceptance"], "unverified")
+        self.pointer.write_text("broken SECRET")
+        self.assertEqual(self.snapshot()["turnPointer"], "unknown")
+        self.run_cli("--uid", "SECRET", code=2)
+
+
+if __name__ == "__main__":
+    unittest.main()

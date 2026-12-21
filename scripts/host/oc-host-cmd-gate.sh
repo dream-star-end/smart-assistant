@@ -2293,15 +2293,19 @@ _release_allows_work() {
 # yield the next turn. The marker can NEVER grant admission. Validate its
 # pinned ride again, and only charge time for a confirmed reservation.
 _plan_turn() {
-  local file="$SLOTS_DIR/plan.turn" seq started beat ok now
+  local file="$SLOTS_DIR/plan.turn" seq started beat ok now tail="" limit=900
   [[ -f "$file" && ! -L "$file" ]] || return 1
-  read -r seq started beat <"$file" || return 1
+  { read -r seq started beat && { read -r tail || tail=""; }; } <"$file" || return 1
   [[ "$seq:$started:$beat" =~ ^[1-9][0-9]{0,17}:[0-9]{1,12}:[0-9]{1,12}$ ]] || return 1
+  # OCV5-1493: the v2 worker saw a heavy holder near expiry. Keep one
+  # fresh heartbeat across its exit so a queued build cannot steal the
+  # next planner tick. Legacy hints retain the ordinary 15-minute limit.
+  if [[ "$tail" == heavy-drain-v1 ]]; then limit=2100; fi
   # The selector may have changed hands across a one-second boundary.
   now="$(_now_ms)"
   now=$((now / 1000))
   (( 10#$started <= 10#$beat && 10#$beat <= now &&
-     now - 10#$beat < 75 && now - 10#$started < 900 )) || return 1
+     now - 10#$beat < 75 && now - 10#$started < limit )) || return 1
   ok="$(sqlite3 -batch -bail -readonly -init /dev/null -cmd '.timeout 40' "$LEASE_DB_PATH" "
     SELECT 1 FROM lease WHERE seq=$seq AND resource='deploy:selfhost'
       AND status='registered' AND mode='ride';" </dev/null 2>/dev/null)" || return 1

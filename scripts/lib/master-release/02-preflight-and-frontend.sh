@@ -524,3 +524,28 @@ master_note_architecture() { # <report.json>
   done
   mlog "  architecture: violations/identities/grown/stale/unmapped/seconds = $counts"
 }
+
+# Scheduling hint only. A new tip must run the actual bundle gate even when
+# the last failed input is byte-identical. Don't trust free-form log output.
+master_retry_import_first() {
+  local tip="$1" prior sha location file old current
+  [[ "${LEASE_TRAIN_ACTIVE:-0}" == 1 && "${LEASE_TARGET_SHA:-}" == "$tip" &&
+     "$tip" =~ ^[0-9a-f]{40}$ && "${LEASE_TRAIN_ID:-}" =~ ^tr-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$ &&
+     -f "${LEASE_DB:-}" && ! -L "$LEASE_DB" && -n "${REPO_ROOT:-}" ]] || return 1
+  prior="$(sqlite3 -readonly -cmd '.timeout 250' -noheader "$LEASE_DB" "
+    SELECT target_sha, json_extract(evidence_json,'$.hostImportV1')
+    FROM train WHERE seq=(
+      SELECT max(seq) FROM train WHERE resource='deploy:selfhost'
+      AND seq < (SELECT seq FROM train WHERE id='$LEASE_TRAIN_ID'
+        AND target_sha='$tip' AND resource='deploy:selfhost'))
+    AND status='failed' AND json_valid(evidence_json);" 2>/dev/null)" || return 1
+  IFS='|' read -r sha location <<<"$prior"
+  [[ "$sha" =~ ^[0-9a-f]{40}$ && "$location" =~ ^packages/([a-zA-Z0-9_-]+/)+[a-zA-Z0-9_.-]+:[1-9][0-9]{0,7}$ ]] || return 1
+  file="${location%:*}"
+  old="$(git -C "$REPO_ROOT" rev-parse --verify "$sha:$file" 2>/dev/null)" || return 1
+  current="$(git -C "$REPO_ROOT" rev-parse --verify "$tip:$file" 2>/dev/null)" || return 1
+  [[ "$old" =~ ^[0-9a-f]{40}$ && "$old" == "$current" ]] || return 1
+  mlog "  [prior-import] 上班动态导入来源未变 ($location blob=${old:0:12})；先重验宿主打包"
+  tsum_note priorHostImportBlob "$old" 2>/dev/null || :
+  return 0
+}

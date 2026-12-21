@@ -9,9 +9,9 @@
 #   oc-lease register --resource deploy:selfhost --mode ride (--sha <40hex> | --pr <number> [--auto-merge] [--merge-method squash|merge|rebase] [--lock-head <40hex>]) [--lane auto|fast|full] [--ticket OCV5-xx] [--callback auto|none] [--on-success notice|verify] [--callback-session <session_key>] [--release-policy user-impact-only] [--allow-inflight] [--owner TAG]
 #   oc-lease status   [--resource R] [--id ID] [--json]
 #   oc-lease coverage --id ID  (OC_USER_ID; failed SHA ride, read-only, not acceptance)
+#   oc-lease diagnose [--json] (宿主运维只读摘要，不触发登记、回调或验收)
 #   oc-lease cancel   --id ID [--owner TAG]
 #   oc-lease train    list | resolve --id TR --as committed|failed --reason "..."
-#
 # 退出码: 0 成功/已上线无需登记;2 参数或前置不满足;3 拒绝(sha 未 push / 不在分支上 / 归属不符)。
 set -euo pipefail
 
@@ -787,18 +787,18 @@ SQL
     *) usage ;;
   esac
 }
-
 main() {
   lease_need_tool sqlite3; lease_need_tool git; lease_need_tool jq; lease_need_tool openssl
   local cmd="${1:-}"; shift || true
   case "$cmd" in
     register) lease_with_lock cmd_register "$@" ;;
     status) lease_init_db; cmd_status "$@" ;;
+    diagnose) OC_V5_LEASE_DB="$LEASE_DB" python3 -I -B "$SCRIPT_DIR/lib/v5_lease_diagnose.py" "$@" ;;
     coverage) lease_evidence coverage "$@" ;;
     cancel) lease_with_lock cmd_cancel "$@" ;;
     train) lease_with_lock cmd_train "$@" ;;
     -h|--help|help|'') usage ;;
-    *) lease_die "未知子命令:$cmd(register|status|coverage|cancel|train)" ;;
+    *) lease_die "未知子命令:$cmd(register|status|coverage|diagnose|cancel|train)" ;;
   esac
 }
 main "$@"

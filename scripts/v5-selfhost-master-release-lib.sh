@@ -390,22 +390,28 @@ build_master_release() {
       [[ -n "$web_key" ]] || mlog "  web dist key 取不到 → 照常构建"
       master_seed_frontend_buildinfo "${donor:-}" "$staging" 1 || return 1
       local _web_skip_local_tsc=0
-      if [[ "${SELFHOST_EFFECTIVE_LANE:-}" == full && "${OC_V5_FORCE_LOCAL_WEB_TSC:-0}" != 1 &&
-            -x "$staging/node_modules/.bin/vite" && "${OC_V5_SERIAL_WEB_BUILD:-0}" != 1 ]]; then
-        if [[ "${OC_V5_CI_GREEN_SHA:-}" == "$full_sha" ]]; then
+      # Fast trains cannot inherit a generic CI green flag. Only the real
+      # worker's matching train may try the same bounded proof as full.
+      if [[ "${OC_V5_FORCE_LOCAL_WEB_TSC:-0}" != 1 &&
+            -x "$staging/node_modules/.bin/vite" && "${OC_V5_SERIAL_WEB_BUILD:-0}" != 1 ]] &&
+         { [[ "${SELFHOST_EFFECTIVE_LANE:-}" == full ]] ||
+           [[ "${SELFHOST_EFFECTIVE_LANE:-}" == fast &&
+              "${LEASE_TRAIN_ID:-}" =~ ^tr-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$ &&
+              "${OC_V5_LEASE_TRAIN_ID:-}" == "$LEASE_TRAIN_ID" ]]; }; then
+        if [[ "$SELFHOST_EFFECTIVE_LANE" == full && "${OC_V5_CI_GREEN_SHA:-}" == "$full_sha" ]]; then
           _web_skip_local_tsc=1
         elif [[ -z "${OC_V5_CI_GREEN_SHA:-}" && "${LEASE_TRAIN_ACTIVE:-0}" == 1 &&
                 "${LEASE_CAPACITY_OWNER:-}" =~ ^worker:[0-9]+$ && "${LEASE_TARGET_SHA:-}" == "$full_sha" &&
                 "${OC_V5_FORCE_WEB_BUILD:-0}" != 1 && "${OC_V5_ALLOW_WORKTREE_DONOR:-0}" != 1 ]]; then
-          if timeout -k 2s 15s bash "$SCRIPT_DIR/lib/v5-selfhost-web-typecheck.sh" "$REPO_ROOT" "$full_sha"; then
+          if timeout -k 2s 15s bash "$SCRIPT_DIR/lib/v5-selfhost-web-typecheck.sh" "$REPO_ROOT" "$full_sha" "$staging"; then
             _web_skip_local_tsc=1
           else
-            mlog "  web-react: 同树 CI 证据不足，执行本地 tsc -b"
+            mlog "  web-react: 同树 CI 证据不足，执行本地 tsc -b (lane=$SELFHOST_EFFECTIVE_LANE proof_rc=$?)"
           fi
         fi
       fi
       if [[ "$_web_skip_local_tsc" == 1 ]]; then
-        mlog "  web-react: Full Lane CI 已验证目标代码树 (${full_sha:0:12}) 的 typecheck，跳过本地重复 tsc -b，仅执行 vite build"
+        mlog "  web-react: ${SELFHOST_EFFECTIVE_LANE^} Lane CI 已验证目标代码树 (${full_sha:0:12}) 的 typecheck，跳过本地重复 tsc -b，仅执行 vite build"
         if ! ( umask 022 && cd "$staging/packages/web-react" && TMPDIR="$MASTER_GATE_TMPDIR" \
             NODE_OPTIONS="--max-old-space-size=4096" \
             "$staging/node_modules/.bin/vite" build ); then
@@ -487,6 +493,16 @@ build_master_release() {
   else
     mlog "  · [full-gates] lane=${OC_V5_SELFHOST_LANE:-full}：显式启用全量历史并行/串行门（V5_SELFHOST_FULL_GOVERNANCE_GATES=1）"
   fi
+  local bundles_done=0
+  if [[ "$full_gates" != 1 && "${LEASE_TRAIN_ACTIVE:-0}" == 1 ]] &&
+     master_retry_import_first "$full_sha"; then
+    SELFHOST_HOST_IMPORT=""
+    if ! master_build_job_start P.bundles master_job_bundles || ! master_build_jobs_wait; then
+      cleanup_master_staging
+      die "pinned bundles 前置复验失败，未启动前端任务"
+    fi
+    bundles_done=1
+  fi
   for job in \
     D:master_job_frontend \
     C.session-rootfix:master_job_session_rootfix:session-unavailable-rootfix \
@@ -526,7 +542,7 @@ build_master_release() {
   # Admit last, under the same load budget and cleanup barrier. No receipt can
   # bypass packaging; no child may write the parent's train summary.
   SELFHOST_HOST_IMPORT=""
-  if [[ "$full_gates" != 1 ]] && ! master_build_job_start P.bundles master_job_bundles; then
+  if [[ "$full_gates" != 1 && "${bundles_done:-0}" == 0 ]] && ! master_build_job_start P.bundles master_job_bundles; then
     cleanup_master_staging
     die "pinned bundles 并行任务未启动或负载预算超时"
   fi

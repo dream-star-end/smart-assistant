@@ -300,6 +300,71 @@ budget_case() (
   printf '0 ; touch %s/unsafe\n' "$t" >"$turn"
   run_job heavy 0
   [[ ! -e "$t/unsafe" ]]
+  # OCV5-1493: replay a 30+ minute holder without sleeping or assuming
+  # the CI machine has 35 minutes of uptime. Exercise the real worker
+  # selector + installed-gate function, pinned ride and kernel flocks.
+  (
+    local stamp=1000 SLOTS_DIR="$slots" LEASE_DB_PATH="$OC_V5_LEASE_DB" before
+    selfhost_turn_clock() { echo "$stamp"; }
+    _now_ms() { echo "$((stamp * 1000))"; }
+    source <(awk '/^_plan_turn\(\)/ {p=1} p{print} /^}/{p=0}' "$gate")
+    exec 8>"$LEASE_DEPLOY_LOCK" 5>"$slots/heavy-9.lock"
+    flock -xn 5
+    rm "$turn"
+    expect 80 selfhost_try_planning_lock "$seq"
+    stamp=1880
+    expect 80 selfhost_try_planning_lock "$seq"
+    [[ "$(<"$turn")" == "$seq 1000 1880"$'\nheavy-drain-v1' ]]
+    # A v1, malformed, unrelated, or cancelled marker does not extend.
+    stamp=1900
+    before="$(<"$turn")"
+    printf '%s 1000 1880\n' "$seq" >"$turn"
+    expect 1 _plan_turn
+    echo unknown >>"$turn"
+    expect 1 _plan_turn
+    printf '%s\n' "$before" >"$turn"
+    lease_sql "UPDATE lease SET status='cancelled' WHERE id='ride';"
+    expect 1 _plan_turn
+    lease_sql "UPDATE lease SET status='registered' WHERE id='ride';"
+    for ((stamp=1900; stamp<=2860; stamp+=60)); do
+      expect 0 _plan_turn
+      expect 80 selfhost_try_planning_lock "$seq"
+    done
+    # No new builds can sneak into the released slot before the next tick.
+    exec 5>&-
+    stamp=2890
+    expect 0 _plan_turn
+    selfhost_try_planning_lock "$seq"
+    [[ ! -e "$turn" ]]
+    expect 75 flock -n -E 75 "$LEASE_DEPLOY_LOCK" true
+    expect 1 _plan_turn
+
+    # A non-heavy holder cannot refresh the tail. A stale heartbeat ends
+    # the episode; even a different ride cannot skip the 90s fair window.
+    printf '%s 1000 1900\nheavy-drain-v1\n' "$seq" >"$turn"
+    stamp=1960; selfhost_offer_turn "$slots" "$seq" 0
+    stamp=1974; expect 0 _plan_turn
+    stamp=1975; expect 1 _plan_turn
+    stamp=2064; selfhost_offer_turn "$slots" "$((seq+1))" 1
+    [[ "$(<"$turn")" == "$seq 1000 1900"$'\nheavy-drain-v1' ]]
+    stamp=2065; selfhost_offer_turn "$slots" "$seq" 1
+    [[ "$(<"$turn")" == "$seq 2065 2065" ]]
+
+    # A stuck heavy cannot slide the cap even with valid heartbeats.
+    for ((stamp=2935; stamp<4165; stamp+=60)); do
+      selfhost_offer_turn "$slots" "$seq" 1
+      expect 0 _plan_turn
+    done
+    stamp=4164; expect 0 _plan_turn
+    stamp=4165; expect 1 _plan_turn
+    before="$(<"$turn")"
+    stamp=4254; selfhost_offer_turn "$slots" "$((seq+1))" 1
+    [[ "$(<"$turn")" == "$before" ]]
+    stamp=4255; selfhost_offer_turn "$slots" "$seq" 1
+    [[ "$(<"$turn")" == "$seq 4255 4255" ]]
+    rm "$turn"
+    echo '1493: heavy drain, release-edge handoff, expiry and two fair windows verified'
+  )
   # Orphaned metadata without a live process is not a holder. With a
   # verified live start tick the same detached slot must count again.
   local stat ticks
