@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import { WebSocket } from "ws";
 import { ContainerLinkRegistry, getContainerLinkHandle } from "../ws/containerLink.js";
+import { DesktopMuxSession, MuxType, createMuxLoopbackPair, decodeFrames, encodeJsonFrame, parseJsonPayload } from "../ws/desktopMux.js";
 import { registerBridgeExecutors, availableExecutors, type RecoveryExecutor } from "../ws/bridgeExecutorRegistration.js";
 import { registerBridgeTransport } from "../ws/containerLinkTransport.js";
 import type { CronOriginExecutor } from "../ws/userChatBridge.js";
@@ -24,6 +25,76 @@ class Transport extends EventEmitter {
 }
 const pool = { query: async () => ({ rows: [], rowCount: 0 }) } as unknown as Queryable;
 const wire = (value: unknown): Buffer => Buffer.from(JSON.stringify(value));
+
+test("OCV5-1516: desktop mux sends gateway probes; only inbound traffic keeps an idle link alive", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const pair = createMuxLoopbackPair();
+  const mux = new DesktopMuxSession(pair.master);
+  const registry = new ContainerLinkRegistry(pool);
+  const frames: Array<{ streamId: number; opcode: unknown; body: Record<string, unknown> }> = [];
+  pair.desktop.on("message", raw => {
+    for (const frame of decodeFrames(raw as Buffer).frames) {
+      if (frame.type !== MuxType.WS_DATA) continue;
+      const { opcode, data } = parseJsonPayload(frame.payload);
+      frames.push({ streamId: frame.streamId, opcode, body: JSON.parse(Buffer.from(String(data), "base64").toString()) });
+    }
+  });
+  try {
+    const socket = await registry.connect(1n, 7, () => mux.openWs("/ws") as unknown as WebSocket);
+    const handle = getContainerLinkHandle(socket)!;
+    handle.activate();
+    const received: unknown[] = [];
+    socket.on("message", data => received.push(JSON.parse(String(data))));
+    const since = now;
+    now += registry.heartbeatMs;
+    await handle.link.tick();
+    assert.equal(frames.length, 1);
+    const probe = frames[0]!;
+    assert.equal(probe.opcode, 1);
+    assert.equal(probe.body.type, "ping");
+    assert.equal(registry.snapshots()[0]!.transportAliveAt, since, "a send is not a pong");
+    const pong = (id: unknown) => pair.desktop.send(encodeJsonFrame(MuxType.WS_DATA, probe.streamId, {
+      opcode: 1, data: wire({ type: "pong", id }).toString("base64"),
+    }));
+    socket.send(wire({ type: "ping", id: "tab" }), { binary: false });
+    pong(probe.body.id);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(registry.snapshots()[0]!.transportAliveAt, now);
+    assert.deepEqual(received, [], "transport pong must not reach a tab");
+    pong(frames[1]!.body.id);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(received, [{ type: "pong", id: "tab" }]);
+    for (let i = 0; i < 3; i++) {
+      now += registry.heartbeatMs;
+      await handle.link.tick();
+      assert.equal(registry.snapshots().length, 1);
+    }
+    now++;
+    await handle.link.tick();
+    assert.deepEqual(registry.snapshots(), [], "an unresponsive gateway must expire");
+  } finally {
+    await registry.shutdown();
+    mux.close();
+  }
+});
+
+test("OCV5-1516: a throwing ping only disconnects its own transport", async () => {
+  const registry = new ContainerLinkRegistry(pool);
+  const broken = new Transport();
+  broken.ping = () => { throw new Error("socket closing"); };
+  broken.terminate = () => { throw new Error("transport already gone"); };
+  const lost: number[] = [];
+  registry.onTransportLost = (_uid, cid) => { lost.push(cid); };
+  try {
+    const a = await registry.connect(1n, 1, () => broken as unknown as WebSocket);
+    const b = await registry.connect(1n, 2, () => new Transport() as unknown as WebSocket);
+    await getContainerLinkHandle(a)!.link.tick();
+    await getContainerLinkHandle(b)!.link.tick();
+    assert.deepEqual(lost, [1]);
+    assert.deepEqual(registry.snapshots().map(row => row.containerId), [2]);
+  } finally { await registry.shutdown(); }
+});
 
 test("RF-link: concurrent dial is singleflight; attestation, grants, billing, receipt each reach correct consumer", async () => {
   const registry = new ContainerLinkRegistry(pool);

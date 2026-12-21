@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetDesktopExecutionEnvStoreForTest } from "../hooks/useDesktopExecutionEnv";
 import { api, type DesktopDevicesResponse } from "../lib/api";
@@ -140,6 +140,129 @@ describe("会话运行位置", () => {
     await openPlus();
     expect(screen.queryByTestId("composer-menu-execution")).toBeNull();
     expect(sessionDevice("42", "maint")).toBeNull();
+  });
+
+  it("Windows 草稿未选择本机时也能从 starting 恢复：就绪通知丢失，无需重新打开菜单", async () => {
+    ua(NATIVE_UA);
+    const read = vi.mocked(api.getDesktopDevices);
+    read.mockResolvedValue({ ...NATIVE_READY, devices: [PC] });
+    selectSessionDevice("42", "draft", null);
+    render(<SessionComposer />);
+    await openChoices();
+    const option = await local();
+    expect(option).toHaveTextContent("在线");
+    vi.useFakeTimers();
+    try {
+      read.mockResolvedValue({ ...NATIVE_READY, devices: [PC],
+        native_local: { ...NATIVE_READY.native_local!, state: "starting" } });
+      await act(async () => { window.dispatchEvent(new Event("clarvy:devices-changed")); });
+      expect(option).toHaveTextContent("连接中");
+      expect(option).toBeDisabled();
+      read.mockResolvedValue({ ...NATIVE_READY, devices: [PC] });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(option).toHaveTextContent("在线");
+      expect(option).toBeEnabled();
+      expect(sessionDevice("42", "draft")).toBeNull();
+      const reads = read.mock.calls.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(read).toHaveBeenCalledTimes(reads);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("在线但启动一直未完成：即使未选中本机，也在 30 秒后结束等待并可排查；迟到的就绪通知仍生效", async () => {
+    ua(NATIVE_UA);
+    const read = vi.mocked(api.getDesktopDevices);
+    read.mockResolvedValue({ ...NATIVE_READY, devices: [PC],
+      native_local: { ...NATIVE_READY.native_local!, state: "folder" } });
+    render(<SessionComposer />);
+    await openChoices();
+    const option = await local();
+    vi.useFakeTimers();
+    try {
+      read.mockResolvedValue({ ...NATIVE_READY, devices: [PC],
+        native_local: { ...NATIVE_READY.native_local!, state: "starting" } });
+      await act(async () => { window.dispatchEvent(new Event("clarvy:devices-changed")); });
+      const before = read.mock.calls.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(option).not.toHaveTextContent("连接中");
+      expect(option).toHaveTextContent("启动超时");
+      expect(option).toBeDisabled();
+      expect(screen.getByTestId("execution-env-enable-local-host")).toHaveTextContent("检查连接");
+      const reads = read.mock.calls.length;
+      expect(reads - before).toBeLessThanOrEqual(5);
+      await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+      expect(read).toHaveBeenCalledTimes(reads);
+      read.mockResolvedValue({ ...NATIVE_READY, devices: [PC] });
+      await act(async () => { window.dispatchEvent(new Event("clarvy:devices-changed")); });
+      expect(option).toHaveTextContent("在线");
+      expect(option).toBeEnabled();
+      expect(sessionDevice("42", "draft")).toBe("pc");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each([
+    ["failed", "启动失败"], ["paused", "已暂停"], ["revoked", "授权已撤销"],
+    ["limit", "已达上限"], ["unavailable", "暂不可用"],
+  ] as const)("本机已上报 %s，不能因为隧道仍在线而显示连接中", async (state, badge) => {
+    ua(NATIVE_UA);
+    vi.mocked(api.getDesktopDevices).mockResolvedValue({ ...NATIVE_READY,
+      native_local: { ...NATIVE_READY.native_local!, state } });
+    render(<SessionComposer />);
+    await openChoices();
+    const [remote, here] = await screen.findAllByTestId("execution-env-option-desktop");
+    expect(here).toBeDisabled();
+    expect(here).toHaveTextContent(badge);
+    expect(here).not.toHaveTextContent("连接中");
+    expect(remote).toBeEnabled();
+    expect(screen.getByTestId("execution-env-enable-local-host")).toHaveTextContent("检查连接");
+  });
+
+  it("本机报告 ready 但服务端已离线，不无限提示正在连接，也不自动切换云端", async () => {
+    ua(NATIVE_UA);
+    selectSessionDevice("42", "draft", "pc");
+    vi.mocked(api.getDesktopDevices).mockResolvedValue({ ...NATIVE_READY, devices: [{ ...PC, online: false }] });
+    render(<SessionComposer status />);
+    await openChoices();
+    expect(await local()).toBeDisabled();
+    expect(screen.getByTestId("execution-status-bar")).toHaveTextContent("离线");
+    expect(sessionDevice("42", "draft")).toBe("pc");
+  });
+
+  it("另一台电脑切换模式期间收到本机就绪事件：写完立即补读一次，不能丢通知或覆盖写入", async () => {
+    ua(NATIVE_UA);
+    const read = vi.mocked(api.getDesktopDevices);
+    read.mockResolvedValue({ ...NATIVE_READY, native_local: { ...NATIVE_READY.native_local!, state: "starting" } });
+    const { result } = renderHook(() => useSessionExecution(auth, "42", "existing", () => true));
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    const before = read.mock.calls.length;
+    vi.spyOn(api, "setDesktopRoutingMode").mockImplementationOnce(async () => {
+      read.mockResolvedValue({ ...NATIVE_READY, devices: [{ ...MAC, routing_mode: "cloud" }, PC] });
+      window.dispatchEvent(new Event("clarvy:devices-changed"));
+      window.dispatchEvent(new Event("clarvy:devices-changed"));
+      expect(read).toHaveBeenCalledTimes(before);
+      return { ok: true, mode: "cloud", has_device: true, device_id: MAC.id };
+    });
+    await act(async () => { await result.current.setDeviceRoutingMode("cloud", MAC.id); });
+    expect(read).toHaveBeenCalledTimes(before + 1);
+    expect(result.current.nativeLocal?.state).toBe("ready");
+    expect(result.current.deviceUsable(PC)).toBe(true);
+    expect(result.current.devices[0]!.routing_mode).toBe("cloud");
+  });
+
+  it("等待本机时切换账号，不得用旧账号的定时器发起请求", async () => {
+    ua(NATIVE_UA);
+    const read = vi.mocked(api.getDesktopDevices);
+    read.mockResolvedValue({ ...NATIVE_READY, devices: [PC],
+      native_local: { ...NATIVE_READY.native_local!, state: "starting" } });
+    vi.useFakeTimers();
+    try {
+      const app = render(<SessionComposer draft={false} />);
+      await act(async () => {});
+      expect(read).toHaveBeenCalledTimes(1);
+      app.rerender(<SessionComposer uid="43" draft={false} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
   });
 
   it("已有对话保持原来的运行位置：不会被钉到本机，也不能原地切换，只能新建对话继续", async () => {

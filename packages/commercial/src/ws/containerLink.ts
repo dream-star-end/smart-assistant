@@ -581,7 +581,22 @@ class ContainerLink implements ContainerLinkBrokerLinkLike {
       this.transportFailed(new Error("container link heartbeat timeout"));
       return Promise.resolve();
     }
-    this.ws.ping();
+    try {
+      if (typeof this.ws.ping === "function") {
+        this.ws.ping();
+      } else {
+        // Desktop mux carries text/binary messages, not WS control frames.
+        // Use the gateway's existing application ping. deliver() accounts for
+        // the real reply; this id can never match a tab's container-link:<n>.
+        this.ws.send(JSON.stringify({ type: "ping", id: "container-link:heartbeat" }), { binary: false }, (err) => {
+          if (err) this.transportFailed(err);
+        });
+      }
+    } catch (err) {
+      this.transportFailed(err instanceof Error ? err : new Error(String(err)));
+      return Promise.resolve();
+    }
+    if (this.stopping) return Promise.resolve();
     this.tickWork = this.renew().finally(() => { this.tickWork = null; });
     return this.tickWork;
   }
@@ -668,7 +683,10 @@ class ContainerLink implements ContainerLinkBrokerLinkLike {
         if (handle.listenerCount("error") > 0) handle.emit("error", error);
       }
     }
-    this.ws?.terminate();
+    try { this.ws?.terminate(); } catch (err) {
+      // Closing a failed mux may itself require a write. Always evict the link.
+      this.registry.log?.warn?.("container-link: transport termination failed", { containerId: this.containerId, err });
+    }
     for (const handle of [...this.consumers]) this.release(handle);
     this.registry.remove(this);
     this.queued = [];

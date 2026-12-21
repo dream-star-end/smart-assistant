@@ -24,6 +24,8 @@ export type SessionExecution = UseDesktopExecutionEnvResult & {
   deviceUsable: (device: DesktopDeviceSummary | undefined) => boolean;
   /** 选中设备不可用时的说明；undefined = 无需提示。 */
   localMessage?: string;
+  /** 本机启动等待与当前对话选中了哪台电脑无关。 */
+  localStartupTimedOut: boolean;
   /** 本对话的运行位置（仅新对话可改；已有对话返回 null）。 */
   switchExecutionEnv: (next: ExecutionEnv, deviceId?: string) => Promise<DesktopRoutingModeResponse | null>;
 };
@@ -34,6 +36,28 @@ export type SessionExecutionOptions = {
   /** 草稿所属项目：项目已绑定某台电脑上的文件夹时默认在那台电脑运行。 */
   projectId?: string | null;
 };
+
+// The shell sends edge-triggered notifications, not a durable stream. A GET
+// can capture "starting" just before readiness, including before a draft has
+// picked a device. Re-read only during that transition, never on a steady PC.
+function useLocalStartupDeadline(
+  pendingId: string | null, refresh: UseDesktopExecutionEnvResult["refresh"],
+) {
+  const [expired, setExpired] = useState<string | null>(null);
+  useEffect(() => {
+    setExpired(null);
+    if (!pendingId) return;
+    let checking = false;
+    const timers = [1_000, 3_000, 7_000, 15_000, 30_000].map(ms => window.setTimeout(() => {
+      if (ms === 30_000) setExpired(pendingId);
+      if (checking) return;
+      checking = true;
+      void refresh({ force: true, silent: true }).finally(() => { checking = false; });
+    }, ms));
+    return () => { for (const timer of timers) window.clearTimeout(timer); };
+  }, [pendingId, refresh]);
+  return pendingId !== null && expired === pendingId;
+}
 
 export function useSessionExecution(
   auth: AuthSession | null, userId: string | undefined, sessionId: string, canChange: () => boolean,
@@ -65,14 +89,9 @@ export function useSessionExecution(
   const paired = devices.devices.find(d => d.id === deviceId);
   const pairedUsable = usable(paired);
   const here = Boolean(deviceId && deviceId === view?.device_id);
-  const [slow, setSlow] = useState(false);
+  const pending = view?.state === "starting" && devices.localModeAvailable && !devices.killSwitch;
+  const slow = useLocalStartupDeadline(pending ? view.device_id ?? "unbound" : null, devices.refresh);
   const [storageError, setStorageError] = useState(false);
-  useEffect(() => {
-    setSlow(false);
-    if (!here || pairedUsable || view?.state !== "starting") return;
-    const timer = window.setTimeout(() => setSlow(true), 30_000);
-    return () => window.clearTimeout(timer);
-  }, [here, pairedUsable, sessionId, userId, view?.state]);
   useEffect(() => {
     if (defaultTarget === undefined || !auth || !userId || !sessionId ||
         epoch !== auth.snapshot().epoch || !canChange() || sessionPreference(userId, sessionId)) return;
@@ -91,24 +110,26 @@ export function useSessionExecution(
     const localMessage = storageError ? "无法保存运行位置，请检查浏览器存储设置。"
       : !deviceId || pairedUsable ? undefined
       : unavailable ? "本机执行临时维护中，消息不会自动发往云端。"
-      : here ? (
+      : here && view?.state !== "ready" ? (
         view?.state === "folder" ? "选择项目文件夹后，即可在这台电脑上工作。"
         : view?.state === "revoked" ? "这台电脑的授权已撤销，请在桌面端重新确认。"
         : view?.state === "limit" ? "电脑数量已达上限，请先在「我的电脑」中移除不用的设备。"
         : view?.state === "paused" ? "本机服务已暂停。"
         : view?.state === "unavailable" ? "本机执行临时维护中，消息不会自动发往云端。"
-        : slow || devices.loadFailed || view?.state === "failed" ? "本机暂未连接，消息不会自动发往云端。"
-        : "正在连接本机…")
+        : devices.loadFailed ? "暂时无法获取电脑状态。"
+        : slow ? "本机启动超时，请检查连接。消息不会自动发往云端。"
+        : view?.state === "starting" ? "正在连接本机…"
+        : "本机暂未连接，消息不会自动发往云端。")
       : devices.loadFailed ? "暂时无法获取电脑状态。"
       : !devices.loaded ? "正在确认电脑状态…"
       : !paired ? "原来的电脑已解绑，这个对话无法继续在那台电脑上运行。"
       : paired.local_only ? `「${name}」仅限该电脑使用。`
-      : !paired.online ? `「${name}」当前离线，消息不会自动发往云端。`
       : paired.routing_mode === "cloud" ? `「${name}」已暂停本机服务。`
-      : "正在连接本机…";
+      : !paired.online ? `「${name}」当前离线，消息不会自动发往云端。`
+      : "暂时无法确认电脑状态。";
     return {
       ...devices, nativeLocal: view, sessionId, deviceId, draft, canChange, localMessage,
-      deviceUsable: usable,
+      deviceUsable: usable, localStartupTimedOut: slow,
       executionEnv: deviceId ? "desktop" : "cloud",
       awaitingConfirmation: Boolean(deviceId && !pairedUsable),
       async switchExecutionEnv(next, requestedId) {
