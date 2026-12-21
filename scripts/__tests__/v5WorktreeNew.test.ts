@@ -88,6 +88,72 @@ function fakeDonor(): { dir: string; cleanup: () => void } {
   return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) }
 }
 
+test('private Web scopes: exact lock and nested manifests, no links to live, no partial fallback', () => {
+  const source = path.join(root, 'scripts/lib/v5-worktree-web-scopes.py')
+  assert.match(readFileSync(runner, 'utf8'), /lib\/v5-worktree-web-scopes\.py" "\$wt"/)
+  const result = spawnSync('python3', ['-I', '-B', '-', source], {
+    encoding: 'utf8', input: `
+import json, runpy, sys, tempfile
+from pathlib import Path
+restore = runpy.run_path(sys.argv[1])['supplement']
+with tempfile.TemporaryDirectory() as tmp:
+    base = Path(tmp).resolve()
+    tree = base / 'isolated'
+    rel = base / 'rel-abcdef123-test'
+    root = 'node_modules/@ui/core'
+    web = 'packages/web-react/node_modules/@ui/view'
+    nested = web + '/node_modules/icons'
+    def put(name, value):
+        name.parent.mkdir(parents=True, exist_ok=True)
+        name.write_text(json.dumps(value))
+    put(tree / '.git', {})
+    (tree / 'node_modules').mkdir()
+    (tree / 'packages/web-react').mkdir(parents=True)
+    pkgs = {p: {'version':'1.0.0'} for p in [root, web, nested]}
+    for key in pkgs:
+        put(rel / key / 'package.json', dict(pkgs[key], name=key.split('node_modules/')[-1]))
+    pkgs['packages/web-react'] = {'dependencies': {'@ui/core':'1', '@ui/view':'1', '@openclaude/foo':'*'}}
+    put(tree / 'package-lock.json', {'packages':pkgs})
+    put(rel / '.complete', {'schemaVersion':2,'sourceCommit':'abcdef123'+'0'*31,'artifactSha256':'a'*64})
+    def denied():
+        try:
+            restore(tree, rel, base)
+        except (ValueError, OSError):
+            assert not (tree / root).exists() and not (tree / web).exists()
+            return
+        raise AssertionError('unsafe release accepted')
+    put(rel / 'package-lock.json', {})
+    denied()
+    put(rel / 'package-lock.json', {'packages':pkgs})
+    put(rel / nested / 'package.json', {'name':'icons','version':'2'})
+    denied()
+    put(rel / nested / 'package.json', {'name':'icons','version':'1.0.0'})
+    link = rel / root / 'linked'
+    link.symlink_to(tree)
+    denied()
+    link.unlink()
+    target = tree / 'packages/web-react/node_modules'
+    target.symlink_to(base)
+    denied()
+    assert not (base / '@ui').exists()
+    target.unlink()
+    poison = rel / '.poisoned'
+    poison.touch()
+    denied()
+    poison.unlink()
+    restore(tree, rel, base)
+    for key in [root, web, nested]:
+        actual = tree / key / 'package.json'
+        assert actual.is_file() and not actual.samefile(rel / key / 'package.json')
+        assert actual.resolve() == actual
+    rel.rename(base / 'retired')
+    restore(tree, rel, base)
+    assert (tree / nested / 'package.json').is_file()
+`,
+  })
+  assert.equal(result.status, 0, result.stderr)
+})
+
 test('refuses to clobber an existing path and rejects a bad name', () => {
   const bad = sh(['../escape'])
   assert.equal(bad.status, 2)

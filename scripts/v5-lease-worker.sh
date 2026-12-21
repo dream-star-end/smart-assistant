@@ -1179,12 +1179,14 @@ worker_capacity_hold() {
 BEGIN IMMEDIATE;
 CREATE TEMP TABLE _held AS
  SELECT l.id FROM lease l WHERE resource='deploy:selfhost' AND status='registered' AND mode='ride'
- AND COALESCE((SELECT e.detail FROM event e WHERE e.subject_id=l.id AND e.event='capacity-held'
-               ORDER BY e.seq DESC LIMIT 1),'')<>'$detail';
+ AND (COALESCE((SELECT e.detail FROM event e WHERE e.subject_id=l.id AND e.event='capacity-held'
+               ORDER BY e.seq DESC LIMIT 1),'')<>'$detail'
+      OR (SELECT phase FROM release_notice_v1 WHERE lease_id=l.id ORDER BY revision DESC LIMIT 1)
+         IN ('train-started','train-deferred'));
 INSERT INTO event(subject_id,event,actor,detail,created_at)
  SELECT id,'capacity-held','worker:$$','$detail','$now' FROM _held;
 INSERT INTO release_notice_v1(lease_id,phase)
- SELECT id,'blocked' FROM _held JOIN release_subscription_v1 ON lease_id=id;
+ SELECT id,'blocked:$detail' FROM _held JOIN release_subscription_v1 ON lease_id=id;
 COMMIT;
 SQL
 }

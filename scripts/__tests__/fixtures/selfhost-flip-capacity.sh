@@ -428,7 +428,7 @@ dispatch_train
 dispatch_train
 [[ ! -e "$t/prewarm" && "$(lease_sql 'SELECT count(*) FROM train;')" == 0 ]]
 [[ "$(lease_sql "SELECT count(*) FROM event WHERE event='capacity-held' AND detail='draining';")" == 1 ]]
-[[ "$(lease_sql "SELECT count(*) FROM release_notice_v1 WHERE phase='blocked';")" == 1 ]]
+[[ "$(lease_sql "SELECT count(*) FROM release_notice_v1 WHERE phase='blocked:draining';")" == 1 ]]
 [[ "$(lease_sql 'SELECT count(*) FROM outbox;')" == 0 ]]
 [[ ! -e "$t/df-called" ]]
 # A long, proved drain can do P4 build work, never a deploy. Only the
@@ -519,7 +519,7 @@ flock -xn "$LEASE_DEPLOY_LOCK" true
 [[ "$(lease_sql 'SELECT count(*) FROM train;')" == 0 ]]
 [[ "$(lease_sql "SELECT status FROM lease WHERE id='ride';")" == registered ]]
 [[ "$(lease_sql "SELECT count(*) FROM event WHERE event='capacity-held' AND detail='build-disk';")" == 1 ]]
-[[ "$(lease_sql "SELECT count(*) FROM release_notice_v1 WHERE phase='blocked';")" == 2 ]]
+[[ "$(lease_sql "SELECT count(*) FROM release_notice_v1 WHERE phase IN ('blocked:draining','blocked:build-disk');")" == 2 ]]
 [[ "$(lease_sql 'SELECT count(*) FROM outbox;')" == 0 ]]
 free_kb=8388608
 # Train 1930: two survivable turns plus an unbound delegate journal.
@@ -568,6 +568,39 @@ exec 8>"$SELFHOST_DEPLOY_LOCK"
 flock -n 8
 lease_sql "INSERT INTO train(id,resource,target_sha,status,owner,executor_pid,created_at,updated_at)
  VALUES('$LEASE_TRAIN_ID','deploy:selfhost','$sha','building','worker:99',$$,'now','now');"
+# These notices are observational: exact frozen members, never a future
+# registration for the same commit or a different owner. No callback write.
+lease_sql "UPDATE train SET evidence_json=json_object('failureRidesV1',json_array('ride'))
+  WHERE id='$LEASE_TRAIN_ID';"
+(
+  lease_sql ".backup '$t/notices.db'"
+  LEASE_DB="$t/notices.db"
+  prior="$(printf 'c%.0s' {1..40})"
+  future="$(printf 'd%.0s' {1..40})"
+  lease_sha_contained() { [[ "$1" == "$prior" && "$2" == "$sha" ]]; }
+  for other in prior future late cancelled foreign; do
+    want="$sha"
+    if [[ "$other" == prior ]]; then want="$prior"; fi
+    if [[ "$other" == future ]]; then want="$future"; fi
+    lease_sql "INSERT INTO lease(id,resource,mode,status,owner,owner_uid,want_sha,created_at,updated_at)
+      VALUES('$other','deploy:selfhost','ride','registered','$other','3','$want','now','now');
+      INSERT INTO release_subscription_v1 VALUES('$other','3','session','project','verify');"
+  done
+  lease_sql "UPDATE train SET evidence_json=json_object('failureRidesV1',
+    json_array('ride','prior','future','cancelled','foreign')) WHERE id='$LEASE_TRAIN_ID';
+    UPDATE lease SET status='cancelled' WHERE id='cancelled';
+    UPDATE release_subscription_v1 SET uid='other' WHERE lease_id='foreign';"
+  lease_notice_train_progress "$LEASE_TRAIN_ID" "$future" train-started
+  lease_notice_train_progress "$LEASE_TRAIN_ID" "$sha" train-deferred
+  [[ "$(lease_sql "SELECT count(*) FROM release_notice_v1 WHERE phase LIKE 'train-%';")" == 0 ]]
+  lease_notice_train_progress "$LEASE_TRAIN_ID" "$sha" train-started
+  lease_notice_train_progress "$LEASE_TRAIN_ID" "$sha" train-started
+  [[ "$(lease_sql "SELECT group_concat(lease_id) FROM (SELECT lease_id FROM release_notice_v1 WHERE phase='train-started' ORDER BY lease_id);")" == prior,ride ]]
+  [[ "$(lease_sql 'SELECT count(*) FROM outbox;')" == 0 ]]
+)
+lease_notice_train_progress "$LEASE_TRAIN_ID" "$sha" train-started
+[[ "$(lease_sql "SELECT phase FROM release_notice_v1 WHERE lease_id='ride' ORDER BY revision DESC LIMIT 1;")" == train-started ]]
+
 CUTOVER_MUTATED=1 expect 79 selfhost_capacity_defer "$sha"
 LEASE_CAPACITY_OWNER=worker:98 expect 86 cmd_cutover
 RELEASE_POLICY_MODE=user-impact-only RELEASE_POLICY_NONCE=11111111111111111111111111111111 expect 86 cmd_cutover
@@ -600,5 +633,11 @@ lease_train_on_exit 75
 [[ "$(lease_sql "SELECT count(*) FROM event WHERE event='train-capacity-deferred';")" == 1 ]]
 [[ "$(lease_sql "SELECT count(*) FROM event WHERE event='train-failed';")" == 0 ]]
 [[ "$(lease_sql "SELECT status FROM lease WHERE id='ride';")" == registered ]]
+[[ "$(lease_sql "SELECT phase FROM release_notice_v1 WHERE lease_id='ride' ORDER BY revision DESC LIMIT 1;")" == train-deferred ]]
+worker_capacity_hold 77
+worker_capacity_hold 77
+[[ "$(lease_sql "SELECT count(*) FROM release_notice_v1 WHERE lease_id='ride' AND phase='blocked:test-mutex';")" == 2 ]]
+[[ "$(lease_sql 'SELECT count(*) FROM outbox;')" == 0 ]]
+echo 'progress: exact riders only; repeated hold after defer; no delivery side effects'
 echo 'sealed candidate deferred without setup or same-tip failure'
 bash "$SCRIPT_DIR/__tests__/fixtures/selfhost-relay-reboot.sh"

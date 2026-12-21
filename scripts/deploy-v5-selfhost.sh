@@ -677,6 +677,8 @@ $(lease_event_sql "$LEASE_TRAIN_ID" executor-begin "deploy:$$" "head=$head")
 COMMIT;
 SQL
     LEASE_CAPACITY_OWNER="$(train_field "$LEASE_TRAIN_ID" owner)"
+    lease_notice_train_progress "$LEASE_TRAIN_ID" "$head" train-started ||
+      log "  ⚠ 发布进度未能写入，执行器状态以列车账本为准"
     log "  🎫 lease train $LEASE_TRAIN_ID building(pid $$,target ${LEASE_TARGET_SHA:0:12})"
   elif [[ "${CUTOVER_ROLLBACK:-0}" == 1 && "${OC_V5_RETENTION_INTERNAL_ROLLBACK:-0}" == 1 && -n "${OC_V5_COMPENSATE_TRAIN_ID:-}" ]] && declare -F v5_selfhost_lease_begin_compensation >/dev/null 2>&1; then v5_selfhost_lease_begin_compensation "$head"; return 0
   else # 人工直跑:登记 manual train。已有 open train(worker 列车在跑)→ 拒,避免双发布线。
