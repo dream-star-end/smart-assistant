@@ -1,13 +1,10 @@
-import { useId } from "react";
+import { useId, useRef, type ReactNode } from "react";
 import { defineComponent, reactive, useStateField } from "@openuidev/react-lang";
 import { z } from "zod";
-import type { ReactNode } from "react";
 
-const label = z.string().max(240);
+const label = z.string().trim().min(1).max(240);
 const options = z.array(label).min(2).max(8);
 const views = z.array(z.unknown()).min(2).max(8);
-
-const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
 /**
  * A bounded scenario switch for linked data narratives.
@@ -34,11 +31,12 @@ export function Scenario({
   renderNode: (item: unknown) => ReactNode;
 }) {
   const id = useId();
+  const tabs = useRef<Array<HTMLButtonElement | null>>([]);
   if (!options.safeParse(labels).success || !views.safeParse(items).success || labels.length !== items.length
-    || !Number.isInteger(current) || current < 1 || current > labels.length) {
+    || new Set(labels.map(name => name.trim())).size !== labels.length || !Number.isInteger(current) || current < 1 || current > labels.length) {
     return <div className="text-meta text-muted">场景与视图数量不匹配，暂时无法演示。</div>;
   }
-  const index = clamp(current - 1, 0, labels.length - 1);
+  const index = current - 1;
   const heading = typeof title === "string" && title.trim() ? title.trim().slice(0, 240) : "方案对比";
   const active = labels[index]?.trim() || `场景 ${index + 1}`;
   return (
@@ -52,16 +50,28 @@ export function Scenario({
           const selected = i === index;
           return (
             <button key={name + ":" + i} type="button" role="tab" aria-selected={selected}
-              aria-controls={`${id}-panel`} className="min-h-11 min-w-20 flex-1 basis-24 cursor-pointer rounded-md px-2 py-1.5 text-meta aria-selected:bg-surface aria-selected:font-semibold aria-selected:text-accent-strong"
+              id={id + "-tab-" + i} ref={el => { tabs.current[i] = el; }} tabIndex={selected ? 0 : -1}
+              onKeyDown={event => {
+                if (event.altKey || event.ctrlKey || event.metaKey) return;
+                const last = labels.length - 1;
+                const next = event.key === "ArrowRight" ? (i + 1) % labels.length :
+                  event.key === "ArrowLeft" ? (i + last) % labels.length :
+                  event.key === "Home" ? 0 : event.key === "End" ? last : null;
+                if (next === null) return;
+                event.preventDefault();
+                tabs.current[next]?.focus();
+                change(next + 1);
+              }}
+              aria-controls={id + "-panel"} className="min-h-11 min-w-0 flex-1 basis-16 cursor-pointer rounded-md px-2 py-1.5 text-meta aria-selected:bg-surface aria-selected:font-semibold aria-selected:text-accent-strong"
               onClick={() => { if (!selected) change(i + 1); }}>
               {name}
             </button>
           );
         })}
       </div>
-      <div id={`${id}-panel`} role="tabpanel" aria-label={active} tabIndex={0}
+      <div id={`${id}-panel`} role="tabpanel" aria-labelledby={id + "-tab-" + index} tabIndex={0}
         className="grid min-w-0 gap-3 rounded-xl border border-border p-3">
-        {renderNode(items[index])}
+        <div key={index} className="min-w-0">{renderNode(items[index])}</div>
       </div>
     </section>
   );

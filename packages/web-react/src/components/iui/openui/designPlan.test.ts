@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compactUiContext, normalizeDesignPlan, planLayout, stateDiff } from "./designPlan";
+import { normalizeDesignPlan, planLayout, stateDiff } from "./designPlan";
 import { evaluateDesignPlan } from "./quality";
 
 describe("semantic UI plan", () => {
@@ -16,12 +16,15 @@ describe("semantic UI plan", () => {
   });
 
   it("returns only changed scalar state", () => {
-    expect(stateDiff({ $step: 1, $name: "A" }, { $step: 2, $name: "A", extra: true })).toEqual({ $step: 2, extra: true });
+    expect(stateDiff({ $step: 1, $name: "A" }, { $step: 2, $name: "A", extra: true })).toEqual({ $step: 2 });
   });
 
   it("caps context and rejects malformed plans", () => {
-    const context = compactUiContext({ plan: { version: 1, intent: "answer", density: "compact", components: ["Text"] }, changedState: Object.fromEntries(Array.from({ length: 80 }, (_, i) => ["$" + i, i])) });
-    expect(Object.keys(context.state)).toHaveLength(64);
+    expect(stateDiff({ $n: 1, $s: "", $a: false }, {
+      $n: Infinity, $s: "x".repeat(241), $a: { dom: 1 }, $unknown: "leak",
+    })).toEqual({});
+    expect(normalizeDesignPlan({ version: 1, intent: "answer", density: "compact", components: Array(33).fill("Text") })).toBeNull();
+    expect(normalizeDesignPlan({ version: 1, intent: "answer", density: "compact", components: ["Metric"], css: "color:red" })).toBeNull();
     expect(normalizeDesignPlan({ version: 1, intent: "answer", density: "compact", components: ["<script>"] })).toBeNull();
   });
 });

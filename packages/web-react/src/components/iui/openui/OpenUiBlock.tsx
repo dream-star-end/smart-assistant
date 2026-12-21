@@ -3,14 +3,15 @@ import { memo, useCallback, useContext, useState } from "react";
 import { continuesProgram, OpenUiSession } from "../../../lib/chat/openUiSession";
 import { BlockBoundary } from "../BlockBoundary";
 import { DeferredContext, library, ResetContext } from "./library";
-import { createLocalCompiler, type LocalFrame } from "./program";
+import { createMeasuredCompiler, type LocalFrame } from "./program";
+import { stateDiff } from "./designPlan";
 import "../range.css";
 
 function Unavailable() {
   return <div className="text-meta text-muted" data-openui-fallback="">交互视图暂不可用，请参考正文。</div>;
 }
 
-type ViewProps = { source: string; frame: LocalFrame; live: boolean; blockId?: string };
+type ViewProps = { elapsed: number; source: string; frame: LocalFrame; live: boolean; blockId?: string };
 const settled: string[] = [];
 
 function hasEdits(frame: LocalFrame, values?: Record<string, unknown>) {
@@ -19,7 +20,7 @@ function hasEdits(frame: LocalFrame, values?: Record<string, unknown>) {
 }
 
 // One store per answer, remounted only on reset or a non-append replacement.
-function Panel({ source, frame, live, blockId, reset }: ViewProps & { reset: () => void }) {
+function Panel({ source, frame, live, blockId, reset, elapsed }: ViewProps & { reset: () => void }) {
   const session = useContext(OpenUiSession);
   const [initial, setInitial] = useState(() => blockId ? session?.read(blockId, source) : undefined);
   const [edited, setEdited] = useState(() => hasEdits(frame, initial));
@@ -29,7 +30,7 @@ function Panel({ source, frame, live, blockId, reset }: ViewProps & { reset: () 
   return (
     <ResetContext.Provider value={reset}>
       <div className="oc-oui oc-surface-card @container my-3 min-w-0 max-w-full rounded-xl p-4 text-body text-fg wrap-anywhere [&_div]:min-w-0 [&_span]:min-w-0"
-        data-iui="openui" data-frame-version={frame.version} aria-busy={waiting}>
+        data-iui="openui" data-frame-version={frame.version} data-compile-ms={elapsed} aria-busy={waiting}>
         <DeferredContext.Provider value={frame.deferred.length ? frame.deferred : settled}>
           <Renderer library={library} response={source} isStreaming={live}
             initialState={initial}
@@ -37,10 +38,11 @@ function Panel({ source, frame, live, blockId, reset }: ViewProps & { reset: () 
               // Hydration is a seed, not a controlled value. Don't replay it over
               // the next user edit when a late declaration initializes the SDK.
               if (initial) setInitial(undefined);
-              const changed = hasEdits(frame, values);
+              const edits = stateDiff(frame.slots, values);
+              const changed = Object.keys(edits).length > 0;
               setEdited(changed);
               if (blockId && session) {
-                if (changed) session.save(blockId, source, values);
+                if (changed) session.save(blockId, source, edits);
                 else session.reset(blockId);
               }
             }}
@@ -73,13 +75,13 @@ const LocalView = memo(function LocalView(props: ViewProps) {
 });
 
 export default memo(function OpenUiBlock({ code, live = false, blockId }: { code: string; live?: boolean; blockId?: string }) {
-  const [compile] = useState(() => createLocalCompiler(library.components));
-  const program = compile(code, live);
+  const [compile] = useState(() => createMeasuredCompiler(library.components));
+  const { program, elapsed } = compile(code, live);
   if (program.kind === "pending") return <div aria-busy="true" className="text-meta text-muted">正在生成交互视图…</div>;
   if (program.kind !== "ready") return <Unavailable />;
   return (
     <BlockBoundary resetKey={program.source} fallback={<Unavailable />}>
-      <LocalView key={blockId} blockId={blockId} source={program.source} frame={program.frame} live={live} />
+      <LocalView key={blockId} elapsed={elapsed} blockId={blockId} source={program.source} frame={program.frame} live={live} />
     </BlockBoundary>
   );
 });

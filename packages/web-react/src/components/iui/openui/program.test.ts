@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { createLocalCompiler, localProgram } from "./program";
+import { createLocalCompiler, createMeasuredCompiler, localProgram } from "./program";
 import { library } from "./library";
 
 const start = [
@@ -13,6 +13,16 @@ const tail = [
   'chart = Bars("用量🍵",["A()","B"],[amount,price],"元")',
   'later = Title("测试 \\"a\\"")',
 ].join("\r\n");
+
+it("exposes only per-fence compile time and reuses the result during incomplete tokens", () => {
+  const compile = createMeasuredCompiler(library.components);
+  const before = compile(start, true);
+  expect(before.elapsed).toBeGreaterThanOrEqual(0);
+  const partial = compile(start + "price = 7.", true);
+  expect(partial.program).toBe(before.program);
+  expect(partial.elapsed).toEqual(before.elapsed);
+  expect(compile(start + tail, false).program.kind).toBe("ready");
+});
 
 it("emits portable statements, slots, capabilities and stable component ids", () => {
   const compile = createLocalCompiler(library.components);

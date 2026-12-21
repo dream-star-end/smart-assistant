@@ -2,6 +2,7 @@
 // statement grammar and component identities as the pinned OpenUI renderer.
 import { parseExpression, split, tokenize, walkAST, type ASTNode } from "@openuidev/lang-core";
 import { localMath } from "./localMath";
+import { MAX_COMPONENTS } from "./designPlan";
 
 // limit-registered: web.openui.max_program_bytes
 const MAX_BYTES = 16 * 1024;
@@ -89,6 +90,18 @@ function compileLine(source: string, components: object): Line {
           break;
         }
         check(Object.hasOwn(components, node.name));
+        if (node.name === "AdaptiveLayout") {
+          const [items] = node.args;
+          check(items?.k === "Arr" && items.els.length && items.els.length <= MAX_COMPONENTS);
+        }
+        if (node.name === "MediaCanvas") {
+          // A literal manifest only: a bound slider or animation must never
+          // change a file after the user has selected it.
+          const [title, manifest] = node.args;
+          check(node.args.length === 2 && title?.k === "Str" && manifest?.k === "Arr" &&
+            manifest.els.length && manifest.els.length <= 8);
+          walkAST(manifest, item => check(item.k === "Arr" || item.k === "Num" || item.k === "Str"));
+        }
         if (fields.has(node.name)) check(node.args[0]?.k === "StateRef");
         // lang-core assigns ids in pre-order, excluding built-ins. An unresolved
         // earlier sibling may disappear from the SDK's items array altogether.
@@ -123,12 +136,20 @@ function assemble(lines: Line[]): LocalFrame {
   const blocked = new Set<string>();
   const stack = new Set<string>();
   let budget = MAX_EXPANDED_TOKENS;
+  let media = 0;
+  let clocks = 0;
   // Recheck the whole graph at statement boundaries: a newly resolved reference
   // can close a cycle or push the *expanded* program over budget. Count repeats.
   function visit(id: string): boolean {
     check(!stack.has(id) && stack.size < 18);
     const line = byId.get(id);
     if (!line) { missing.add(id); return false; }
+    if (stack.has("root") || id === "root") {
+      for (const name of line.capabilities) {
+        if (name === "MediaCanvas") check(++media <= 1);
+        if (name === "Playback") check(++clocks <= 4);
+      }
+    }
     budget -= line.tokens - 3; // identifier, equals, EOF
     check(budget >= 0);
     stack.add(id);
@@ -140,6 +161,7 @@ function assemble(lines: Line[]): LocalFrame {
     if (id.startsWith("$")) slots[id] = initial(line.statement.expression);
     visit(id);
   }
+  check(Object.keys(slots).length <= 64);
   const deferred = lines.flatMap(({ leaves }) => leaves
     .filter((leaf) => leaf.reads.some((id) => missing.has(id) || blocked.has(id)))
     .map((leaf) => leaf.id));
@@ -186,6 +208,23 @@ export function createLocalCompiler(components: object) {
     } catch {
       return { kind: live ? "pending" : "invalid" };
     }
+  };
+}
+
+// One instrument per mounted answer. Keep one reading, no marks, logs, session
+// identifiers or source in telemetry. A partial token must not force a remount.
+export function createMeasuredCompiler(components: object) {
+  const compile = createLocalCompiler(components);
+  let last: Ready | undefined;
+  let elapsed = 0;
+  return (code: string, live: boolean) => {
+    const start = performance.now();
+    const program = compile(code, live);
+    if (program.kind === "ready" && program !== last) {
+      elapsed = Math.round((performance.now() - start) * 10) / 10;
+      last = program;
+    }
+    return { program, elapsed };
   };
 }
 
