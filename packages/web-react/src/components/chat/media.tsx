@@ -361,7 +361,7 @@ function getFileVisual(name: string): FileVisual {
   const clean = name.split("?")[0] ?? name;
   const ext = /^.+?\.([a-z0-9]{1,8})$/i.exec(clean)?.[1]?.toLowerCase() ?? "";
   if (ext === "pdf") {
-    return { Icon: FileText, iconColor: "text-danger", badgeClass: "bg-danger-soft text-danger", extLabel: "PDF" };
+    return { Icon: FileText, iconColor: "text-danger", badgeClass: "oc-icon-badge oc-icon-badge-danger", extLabel: "PDF" };
   }
   if (DOC_EXT.has(ext)) {
     return { Icon: FileText, iconColor: "text-accent", badgeClass: "bg-accent-soft text-accent", extLabel: ext.toUpperCase() };
@@ -561,7 +561,7 @@ export function SignedFileCard({
       return (
         <span
           data-filecard-variant="inline"
-          className="mx-0.5 inline-flex h-6 min-w-0 max-w-full items-center overflow-hidden rounded-sm border border-danger/35 bg-danger-soft align-[-0.18em] text-meta leading-none"
+          className="oc-callout oc-callout-danger mx-0.5 inline-flex h-6 min-w-0 max-w-full items-center overflow-hidden rounded-sm align-[-0.18em] text-meta leading-none"
         >
           <span className="inline-flex min-w-0 items-center gap-1 px-1.5 text-danger">
             <AlertCircle size={12.5} aria-hidden className="shrink-0" />
@@ -570,7 +570,7 @@ export function SignedFileCard({
             </span>
             <span className="shrink-0 text-caption">下载失败</span>
           </span>
-          <span aria-hidden className="h-3 w-px shrink-0 bg-danger/25" />
+          <span aria-hidden className="h-3 w-px shrink-0 bg-border" />
           <button
             type="button"
             onClick={() => void start()}
@@ -578,7 +578,7 @@ export function SignedFileCard({
           >
             <RotateCcw size={11} aria-hidden /> 继续
           </button>
-          <span aria-hidden className="h-3 w-px shrink-0 bg-danger/25" />
+          <span aria-hidden className="h-3 w-px shrink-0 bg-border" />
           <a
             data-filecard-link="true"
             {...downloadLinkProps(direct)}
@@ -592,10 +592,10 @@ export function SignedFileCard({
     return (
       <span
         data-filecard-variant="card"
-        className="my-1 inline-flex min-h-[38px] min-w-0 max-w-full flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg border border-danger/30 bg-danger-soft px-2.5 py-1.5"
+        className="oc-callout oc-callout-danger my-1 inline-flex min-h-[38px] min-w-0 max-w-full flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg px-2.5 py-1.5"
       >
         <span className="inline-flex min-w-0 items-center gap-2">
-          <span className="flex size-6 shrink-0 items-center justify-center rounded-sm bg-danger/15 text-danger">
+          <span className="oc-icon-badge oc-icon-badge-danger size-6 shrink-0 rounded-sm">
             <AlertCircle size={14} aria-hidden />
           </span>
           <span className="min-w-0 max-w-[14rem] truncate text-body font-medium text-fg" title={titleText}>
@@ -625,113 +625,83 @@ export function SignedFileCard({
 
   // idle：href 不暴露挂载态 signed URL（右键/长按另存会拿到 5min 后的 410 JSON）。
   // 左键/右键/辅助键一律走 start()（点击时重签）；容器路径同步提供「工作台预览」图标入口直达右侧 Workbench。
-  if (isInline) {
-    if (!canOpenInWorkbench) {
-      return (
-        <a
-          data-filecard-variant="inline"
-          data-filecard-link="true"
-          data-product-feature={PRODUCT_CAPABILITIES.artifacts.id}
-          {...downloadLinkProps(start)}
-          className="group/fc mx-0.5 inline-flex h-6 min-w-0 max-w-full items-center gap-1.5 rounded-sm border border-border-strong/75 bg-surface px-1.5 align-[-0.18em] text-meta leading-none text-fg no-underline shadow-2xs transition-colors hover:border-accent/45 hover:bg-hover [@media(hover:none)]:h-8"
-        >
-          <FileIcon size={13} aria-hidden className={cn("shrink-0", ft.iconColor)} />
-          <span className="min-w-0 max-w-[18rem] truncate font-medium" title={titleText}>
-            {label ?? name}
-          </span>
-          <Download size={11.5} aria-hidden className="shrink-0 text-faint transition-colors group-hover/fc:text-accent" />
-        </a>
-      );
-    }
-    return (
-      <span
-        data-filecard-variant="inline"
-        className="group/fc mx-0.5 inline-flex h-6 min-w-0 max-w-full items-center overflow-hidden rounded-sm border border-border-strong/75 bg-surface align-[-0.18em] text-meta leading-none shadow-2xs transition-colors hover:border-accent/45 [@media(hover:none)]:h-8"
-      >
-        <a
-          data-filecard-link="true"
-          data-product-feature={PRODUCT_CAPABILITIES.artifacts.id}
-          {...downloadLinkProps(start)}
-          className="inline-flex h-full min-w-0 items-center gap-1.5 px-1.5 text-fg no-underline transition-colors hover:bg-hover"
-        >
-          <FileIcon size={13} aria-hidden className={cn("shrink-0", ft.iconColor)} />
-          <span className="min-w-0 max-w-[18rem] truncate font-medium" title={titleText}>
-            {label ?? name}
-          </span>
-          <Download size={11.5} aria-hidden className="shrink-0 text-faint transition-colors group-hover/fc:text-accent" />
-        </a>
-        <span aria-hidden className="h-3 w-px shrink-0 bg-border" />
-        <button
-          type="button"
-          data-testid="signed-file-workbench-preview"
-          aria-label={`在右侧工作台预览 ${name}`}
-          title="在右侧工作台预览"
-          onClick={openWorkbench}
-          className="inline-flex h-full w-6 shrink-0 items-center justify-center text-faint outline-none transition-colors hover:bg-accent-soft hover:text-accent focus-visible:ring-1 focus-visible:ring-ring group-hover/fc:text-muted [@media(hover:none)]:w-8"
-        >
-          <PanelRightOpen size={12} aria-hidden />
-        </button>
+  const linkInner = isInline ? (
+    <>
+      <FileIcon size={13} aria-hidden className={cn("shrink-0", ft.iconColor)} />
+      <span className="min-w-0 max-w-[18rem] truncate font-medium" title={titleText}>
+        {label ?? name}
       </span>
-    );
-  }
+      <Download size={11.5} aria-hidden className="shrink-0 text-faint transition-colors group-hover/fc:text-accent" />
+    </>
+  ) : (
+    <>
+      <span className={cn("flex size-6 shrink-0 items-center justify-center rounded-sm", ft.badgeClass)}>
+        <FileIcon size={14} aria-hidden />
+      </span>
+      <span className="min-w-0 flex-1 truncate text-body font-medium text-fg" title={titleText}>
+        {label ?? name}
+      </span>
+      {ft.extLabel && (
+        <span aria-hidden className="hidden shrink-0 font-mono text-caption text-faint sm:inline">
+          {ft.extLabel}
+        </span>
+      )}
+      <Download size={14} aria-hidden className="shrink-0 text-faint transition-colors group-hover/fc:text-accent" />
+    </>
+  );
 
   if (!canOpenInWorkbench) {
     return (
       <a
-        data-filecard-variant="card"
+        data-filecard-variant={variant}
         data-filecard-link="true"
         data-product-feature={PRODUCT_CAPABILITIES.artifacts.id}
         {...downloadLinkProps(start)}
-        className="group/fc my-1 inline-flex min-h-[38px] min-w-0 max-w-full items-center gap-2 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-fg no-underline shadow-2xs transition-colors hover:border-border-strong hover:bg-hover [@media(hover:none)]:min-h-11"
+        className={
+          isInline
+            ? "group/fc mx-0.5 inline-flex h-6 min-w-0 max-w-full items-center gap-1.5 rounded-sm border border-border-strong/75 bg-surface px-1.5 align-[-0.18em] text-meta leading-none text-fg no-underline shadow-2xs transition-colors hover:border-accent/45 hover:bg-hover [@media(hover:none)]:h-8"
+            : "group/fc my-1 inline-flex min-h-[38px] min-w-0 max-w-full items-center gap-2 rounded-lg border border-border bg-surface px-2.5 py-1.5 text-fg no-underline shadow-2xs transition-colors hover:border-border-strong hover:bg-hover [@media(hover:none)]:min-h-11"
+        }
       >
-        <span className={cn("flex size-6 shrink-0 items-center justify-center rounded-sm", ft.badgeClass)}>
-          <FileIcon size={14} aria-hidden />
-        </span>
-        <span className="min-w-0 flex-1 truncate text-body font-medium text-fg" title={titleText}>
-          {label ?? name}
-        </span>
-        {ft.extLabel && (
-          <span aria-hidden className="hidden shrink-0 font-mono text-caption text-faint sm:inline">
-            {ft.extLabel}
-          </span>
-        )}
-        <Download size={14} aria-hidden className="shrink-0 text-faint transition-colors group-hover/fc:text-accent" />
+        {linkInner}
       </a>
     );
   }
   return (
     <span
-      data-filecard-variant="card"
-      className="group/fc my-1 inline-flex min-h-[38px] min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-lg border border-border bg-surface pr-1.5 shadow-2xs transition-colors hover:border-border-strong [@media(hover:none)]:min-h-11"
+      data-filecard-variant={variant}
+      className={
+        isInline
+          ? "group/fc mx-0.5 inline-flex h-6 min-w-0 max-w-full items-center overflow-hidden rounded-sm border border-border-strong/75 bg-surface align-[-0.18em] text-meta leading-none shadow-2xs transition-colors hover:border-accent/45 [@media(hover:none)]:h-8"
+          : "group/fc my-1 inline-flex min-h-[38px] min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-lg border border-border bg-surface pr-1.5 shadow-2xs transition-colors hover:border-border-strong [@media(hover:none)]:min-h-11"
+      }
     >
       <a
         data-filecard-link="true"
         data-product-feature={PRODUCT_CAPABILITIES.artifacts.id}
         {...downloadLinkProps(start)}
-        className="inline-flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-fg no-underline transition-colors hover:bg-hover [@media(hover:none)]:min-h-11"
+        className={
+          isInline
+            ? "inline-flex h-full min-w-0 items-center gap-1.5 px-1.5 text-fg no-underline transition-colors hover:bg-hover"
+            : "inline-flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-fg no-underline transition-colors hover:bg-hover [@media(hover:none)]:min-h-11"
+        }
       >
-        <span className={cn("flex size-6 shrink-0 items-center justify-center rounded-sm", ft.badgeClass)}>
-          <FileIcon size={14} aria-hidden />
-        </span>
-        <span className="min-w-0 flex-1 truncate text-body font-medium text-fg" title={titleText}>
-          {label ?? name}
-        </span>
-        {ft.extLabel && (
-          <span aria-hidden className="hidden shrink-0 font-mono text-caption text-faint sm:inline">
-            {ft.extLabel}
-          </span>
-        )}
-        <Download size={14} aria-hidden className="shrink-0 text-faint transition-colors group-hover/fc:text-accent" />
+        {linkInner}
       </a>
+      {isInline && <span aria-hidden className="h-3 w-px shrink-0 bg-border" />}
       <button
         type="button"
         data-testid="signed-file-workbench-preview"
         aria-label={`在右侧工作台预览 ${name}`}
         title="在右侧工作台预览"
         onClick={openWorkbench}
-        className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-faint outline-none transition-colors hover:bg-accent-soft hover:text-accent focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-9"
+        className={
+          isInline
+            ? "inline-flex h-full w-6 shrink-0 items-center justify-center text-faint outline-none transition-colors hover:bg-accent-soft hover:text-accent focus-visible:ring-1 focus-visible:ring-ring group-hover/fc:text-muted [@media(hover:none)]:w-8"
+            : "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-faint outline-none transition-colors hover:bg-accent-soft hover:text-accent focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-9"
+        }
       >
-        <PanelRightOpen size={14} aria-hidden />
+        <PanelRightOpen size={isInline ? 12 : 14} aria-hidden />
       </button>
     </span>
   );
