@@ -165,16 +165,16 @@ print(int((state.get("core") or {}).get("lastOkBytes") or 0))
 PY
 }
 
+DEPLOY_HELD_AT=0
 wait_deploy_free() {
   local waited=0
-  [[ -e "$DEPLOY_LOCK" ]] || return 0
-  # Take a shared lock and hold it (fd 7) until the run exits: deploy takes it
-  # exclusively (scripts/deploy-v5-selfhost.sh acquire_selfhost_deploy_lock) and
-  # polls for up to 40 min. A dump holds AccessShareLock on every table and the
-  # migrations set no lock_timeout, so a train that started mid-dump would queue
-  # its DDL behind the dump and every query behind the DDL (OCV5-600); now the
-  # train waits for the backup instead.
-  exec 7<"$DEPLOY_LOCK" || return 1
+  # AccessShareLock on the tables must not overlap migration DDL (OCV5-600).
+  # Keep fd 7 shared through the actual end of pg_dump. The backup mutex on
+  # fd 9 is independent and stays held until verification and status commit.
+  # Never proceed unlocked on a fresh host: create, don't truncate, the same
+  # lock as the deployer. A missing parent or an unsafe path fails closed.
+  [[ ! -L "$DEPLOY_LOCK" && ( ! -e "$DEPLOY_LOCK" || -f "$DEPLOY_LOCK" ) ]] || return 1
+  exec 7>>"$DEPLOY_LOCK" || return 1
   while ! flock -n -s 7 2>/dev/null; do
     if (( waited >= DEPLOY_WAIT_SEC )); then
       return 1
@@ -183,6 +183,8 @@ wait_deploy_free() {
     sleep 10
     waited=$((waited + 10))
   done
+  [[ "$DEPLOY_LOCK" -ef /proc/$$/fd/7 ]] || return 1
+  DEPLOY_HELD_AT=$SECONDS
   write_backup_marker
   return 0
 }
@@ -190,7 +192,7 @@ wait_deploy_free() {
 # <deploy lock>.backup names this run while it holds the deploy lock, so deploy
 # and the lease worker can say "the backup holds the lock" and keep waiting
 # instead of timing out (scripts/deploy-v5-selfhost.sh selfhost_backup_lock_holder).
-# pid + /proc starttime guard against PID reuse; removed on exit. Best effort:
+# pid + /proc starttime guard against PID reuse; removed before unlock or on exit.
 # without the marker deploy just falls back to its plain timeout.
 BACKUP_MARKER=""
 write_backup_marker() {
@@ -208,6 +210,14 @@ drop_backup_marker() {
   [[ -n "$BACKUP_MARKER" && ! -L "$BACKUP_MARKER" ]] || return 0
   # only our own line: a later run may already have replaced it
   if grep -q "^pid=$$ " "$BACKUP_MARKER" 2>/dev/null; then rm -f -- "$BACKUP_MARKER"; fi
+}
+
+deploy_busy() {
+  local skipped
+  log "deploy lock unavailable after up to ${DEPLOY_WAIT_SEC}s; not starting"
+  skipped="$(tier_json result=skipped_deploy_busy "at=$(now_iso)")"
+  if [[ "$tier" != full ]]; then write_status core "$skipped" || true; fi
+  if [[ "$tier" != core ]]; then write_status full "$skipped" || true; fi
 }
 
 exclude_args() {
@@ -422,6 +432,7 @@ run_full() {
   # A distinct opt-in for the full tier; never reroute the daily core.
   local OFFSITE="$OFFSITE" receipt="" provider=""
   local -a sink_args=() evidence=()
+  local drive_fd writer sink_pid precheck_start precheck_sec dump_start dump_end stage_end held_sec
   if [[ "${V5SB_FULL_DRIVE:-0}" == 1 ]]; then
     OFFSITE="$(dirname -- "$0")/v5-selfhost-pg-backup-drive.py"
     provider=drive
@@ -440,6 +451,17 @@ run_full() {
     write_status full "$(tier_json result=sink_missing "at=$(now_iso)" "reason=sink not executable")"
     return 1
   fi
+  if [[ "$provider" == drive ]]; then
+    # The live symlink may change during preflight or after pg_dump. Pin the
+    # standalone Python driver by inode, including for discard and promotion.
+    if ! exec {drive_fd}<"$sink"; then
+      write_status full "$(tier_json result=sink_missing "at=$(now_iso)" "reason=driver pin failed")"
+      return 1
+    fi
+    OFFSITE="/proc/self/fd/$drive_fd"
+    sink="$OFFSITE"
+  fi
+  precheck_start=$SECONDS
   if [[ -n "$OFFSITE" ]]; then
     "$OFFSITE" precheck || prc=$?
     if (( prc == 3 )); then
@@ -453,14 +475,44 @@ run_full() {
     fi
     sink_args=(stage-full)
   fi
+  precheck_sec=$((SECONDS - precheck_start))
+  # The combined invocation already owns the lock from before the core dump.
+  if [[ "$provider" == drive && "$tier" == full ]] && ! wait_deploy_free; then
+    deploy_busy
+    return 1
+  fi
   started=$(date +%s)
   name="full-$(date -u +%Y%m%dT%H%M%SZ).dump"
   log "full start -> sink $name compress=$FULL_COMPRESS"
-  set +e
-  as_pg "$PG_DUMP" -Fc -Z "$FULL_COMPRESS" --no-password -d "$DB" | "$sink" "${sink_args[@]}" "$name"
-  local -a st=("${PIPESTATUS[@]}")
-  set -e
-  dump_rc=${st[0]}; sink_rc=${st[1]}
+  if [[ "$provider" == drive ]]; then
+    # A foreground pipeline waits for *both* exits. Give the driver a pipe
+    # instead; its entire process tree must close fd 7 before starting work.
+    # Do not unlock on EOF: pg_dump can close stdout before reporting failure.
+    dump_start=$SECONDS
+    exec {writer}> >(exec 7>&-; exec "$sink" stage-full "$name") || return 1
+    sink_pid=$!
+    dump_rc=0
+    as_pg "$PG_DUMP" -Fc -Z "$FULL_COMPRESS" --no-password -d "$DB" >&"$writer" || dump_rc=$?
+    exec {writer}>&-
+    dump_end=$SECONDS
+    drop_backup_marker || log "could not remove own backup marker"
+    BACKUP_MARKER=""
+    exec 7>&-
+    held_sec=$((SECONDS - DEPLOY_HELD_AT))
+    log "full deploy lock released name=$name heldSec=$held_sec pg_dump=$dump_rc"
+    sink_rc=0
+    wait "$sink_pid" || sink_rc=$?
+    stage_end=$SECONDS
+    log "full stage finished name=$name uploadTailSec=$((stage_end - dump_end)) sink=$sink_rc"
+  else
+    # R2 and custom sinks have different dependencies. Keep their original
+    # lifetime and both pipeline exit codes.
+    set +e
+    as_pg "$PG_DUMP" -Fc -Z "$FULL_COMPRESS" --no-password -d "$DB" | "$sink" "${sink_args[@]}" "$name"
+    local -a st=("${PIPESTATUS[@]}")
+    set -e
+    dump_rc=${st[0]}; sink_rc=${st[1]}
+  fi
   if [[ -n "$OFFSITE" ]]; then
     # 3: the sink killed its staged upload at the bucket cap (pg_dump then dies of SIGPIPE).
     if (( sink_rc == 3 )); then
@@ -482,6 +534,11 @@ run_full() {
       receipt=$("$OFFSITE" promote-full "$name") || promote_rc=$?
       if [[ ! "$receipt" =~ ^[0-9a-f]{64}$ ]]; then promote_rc=1; fi
       evidence=("receiptSha256=$receipt" "sink=$provider" "verification=ciphertext")
+      if [[ "$provider" == drive ]]; then
+        evidence+=("precheckSec=$precheck_sec" "deployHeldSec=$held_sec"
+          "dumpSec=$((dump_end - dump_start))" "uploadTailSec=$((stage_end - dump_end))"
+          "verifyCommitSec=$((SECONDS - stage_end))")
+      fi
     else
       "$OFFSITE" promote-full "$name" || promote_rc=$?
     fi
@@ -605,12 +662,13 @@ if [[ "$cmd" == drill ]]; then
   exit $?
 fi
 
-if ! wait_deploy_free; then
-  log "deploy lock still held after ${DEPLOY_WAIT_SEC}s; not starting"
-  skipped="$(tier_json result=skipped_deploy_busy "at=$(now_iso)")"
-  if [[ "$tier" != full ]]; then write_status core "$skipped"; fi
-  if [[ "$tier" != core ]]; then write_status full "$skipped"; fi
-  exit 1
+# Drive's preflight only checks keys and capacity; let it run without fd 7.
+# Other sinks may access PG. A combined run must lock before the first dump.
+if [[ "$tier" != full || "${V5SB_FULL_DRIVE:-0}" != 1 ]]; then
+  if ! wait_deploy_free; then
+    deploy_busy
+    exit 1
+  fi
 fi
 
 core_rc=0

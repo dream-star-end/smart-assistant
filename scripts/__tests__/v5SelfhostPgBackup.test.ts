@@ -218,6 +218,14 @@ describe('v5-selfhost-pg-backup.sh core tier', () => {
 })
 
 describe('v5-selfhost-pg-backup.sh full tier', () => {
+  test('Drive releases only the deploy lock when pg_dump exits, including failure paths', () => {
+    const proof = path.join(root, 'scripts/host-move/test_drive.py')
+    const r = spawnSync('python3', ['-B', proof, 'DriveWindowTest'], {
+      cwd: root, encoding: 'utf8', timeout: 90_000,
+    })
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+  })
+
   test('streams the dump to the sink with a full-*.dump name and never writes it locally', () => {
     stub('sink', 'cat > "$STUB_DIR/sink.out"; printf "%s" "$1" > "$STUB_DIR/sink.name"')
     const r = run(['run'], { V5SB_FULL_SINK: path.join(dir, 'bin/sink') })

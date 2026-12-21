@@ -9,17 +9,39 @@ v5-dev after the commit carrying `scripts/v5-selfhost-pg-backup.sh` is live
 | tier | content | where | when |
 |---|---|---|---|
 | core | schema of every table + data of every table except `client_session_turn_tape_records`, `client_session_live_frames`, `client_session_turn_tape_model_records` | `/var/backups/openclaude-v5-selfhost/core-<UTC>.dump` (+ `.sha256`), newest 7 kept; with `V5SB_OFFSITE` also encrypted to R2 `pg/core/`, newest 7 kept | daily 03:40 Asia/Taipei (`openclaude-v5-selfhost-pg-backup.timer`) |
-| full | whole database | streamed to the off-host sink: `V5SB_OFFSITE` (R2, below) or `V5SB_FULL_SINK` (an executable you provide, gets the file name as `$1` and the dump on stdin); nothing is written locally | weekly, Sunday 04:00 Asia/Taipei (`openclaude-v5-selfhost-pg-backup-full.timer`, OCV5-600); about 1 h for the 20.8 GB database (2026-10-23) |
+| full | whole database | streamed to the off-host sink: `V5SB_OFFSITE` (R2, below) or `V5SB_FULL_SINK` (an executable you provide, gets the file name as `$1` and the dump on stdin); nothing is written locally | weekly, Sunday 04:00 Asia/Taipei (`openclaude-v5-selfhost-pg-backup-full.timer`, OCV5-600); see also the opt-in Drive route below |
 
-Both units hold a shared lock on the selfhost deploy lock for the whole run, so
-a release train waits for a running backup instead of queueing its migration
-DDL behind the dump's table locks. While it holds the lock the backup writes
-`/run/openclaude-v5-selfhost/deploy.lock.backup` (pid, starttime, tier); the
-lease worker logs "deploy.lock 被个人版 PG 备份持有…,列车排队" and dispatches on
-the next tick after the backup, and `deploy-v5-selfhost.sh` logs "个人版 PG 备份占锁中"
-and keeps waiting outside its 40 min timeout, up to
-`OC_V5_SELFHOST_DEPLOY_LOCK_BACKUP_WAIT` (4 h). The full unit waits up to
-`V5SB_LOCK_WAIT_SEC=5400` for a core run that still holds the backup lock.
+The two mutexes are independent (OCV5-600, OCV5-1523):
+
+- **Backup lock** (fd 9): one entire job, including verification, rotation and
+  status publication. The weekly unit waits up to `V5SB_LOCK_WAIT_SEC=5400`;
+  a host-specific daily override can wait behind a full (7200 seconds on the
+  personal host). Leave room for deployment waits and the job itself inside
+  the systemd timeout. A lock timeout still exits 4.
+- **Deploy lock** (fd 7): shared for the entire database dump. It prevents a
+  migration from queuing DDL behind the dump's table locks. The private
+  lock directory must exist; a missing regular lock file is created without
+  truncation. While held, `/run/openclaude-v5-selfhost/deploy.lock.backup`
+  identifies the run by pid, starttime and tier. The worker can dispatch on
+  its next eligible tick after unlock. The manual deployer's separate wait
+  budget is `OC_V5_SELFHOST_DEPLOY_LOCK_BACKUP_WAIT` (4 h).
+- **Drive full only**: pin the standalone driver via an open Linux file
+  descriptor across live changes. For `--tier full`, perform the account
+  capacity check before taking the deploy lock. Stream while holding the lock;
+  release only after the foreground pg_dump command exits, even on errors.
+  The upload process does not inherit fd 7. Upload finalization, full
+  ciphertext read-back, marker publication and verification can overlap a
+  release, **not** a second backup. Never promote unless dump and upload both
+  succeeded. Slow upload can still backpressure the dump. R2 and custom
+  sinks retain their original lock lifetime; `--tier all` locks before core
+  and retains that lock at least through the last dump.
+
+For a successful Drive full, inspect `full.precheckSec`, `deployHeldSec`,
+`dumpSec`, `uploadTailSec` and `verifyCommitSec` (whole seconds) in the
+status JSON. The intervals overlap: do not sum them. The legacy `durationSec`
+still starts at the dump, not at precheck. The journal records release of
+the deploy lock and completion of the upload separately. A released lock
+does not mean an archive was committed.
 
 Without a sink the core tier still protects identity, billing, usage, catalog,
 settings and audit data. Chat content (the tape tables) is only protected once
