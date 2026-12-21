@@ -234,6 +234,7 @@ class _Job:
         self.clean = True
         self.late_launch=False
         self.checks = []
+        self.on_stage = None
         self.stage = 'preflight'
 
     def check_time(self):
@@ -244,6 +245,8 @@ class _Job:
         self.check_time()
         self.checks.append(dict(id=self.stage,passed=True))
         self.stage = stage
+        if self.on_stage is not None:
+            self.on_stage(stage)
 
     def spawn(self, args, output=subprocess.DEVNULL):
         self.check_time()
@@ -479,7 +482,7 @@ class _Job:
         return self.clean
 
 
-def run_avd(slot:dict, apk:Path, app:str, timeout:int, cancel:threading.Event, work:Path, capture=None, live=None)->tuple[dict,bool]:
+def run_avd(slot:dict, apk:Path, app:str, timeout:int, cancel:threading.Event, work:Path, capture=None, live=None, *, on_stage=None)->tuple[dict,bool]:
     """Caller owns the slot + approved APK. Never return paths, identifiers or logs."""
     job=None
     clean=True
@@ -489,6 +492,7 @@ def run_avd(slot:dict, apk:Path, app:str, timeout:int, cancel:threading.Event, w
         _require(sys.platform=='linux','avd_linux_required')
         _require(work.is_absolute() and work.resolve()==work and work.is_dir() and not any(work.iterdir()))
         job=_Job(slot,apk,app,timeout,cancel)
+        job.on_stage=on_stage
         job.capture=capture
         job.live=live
         checks=job.checks

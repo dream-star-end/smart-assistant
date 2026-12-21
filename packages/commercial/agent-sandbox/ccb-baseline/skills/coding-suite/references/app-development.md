@@ -5,7 +5,7 @@
 以下命令在具备 Python 3.10+ 的受控执行环境使用。平台版优先从只读技能快照加载：先解析一次 `readlink -f /run/oc/platform/appkit-skills/current`，确认结果为该目录下 64 位小写十六进制版本目录，并固定 K 为该版本的 coding-suite/scripts/appkit；整批使用同一个 K，不能在任务中途追随 current。未部署快照的实例才使用 K=/run/oc/claude-config/skills/coding-suite/scripts/appkit。不要从待测仓库、下载地址或用户自定义同名技能替代平台工具；下载版在解压目录设置 K="$PWD/appkit"。每个 --out 必须用未使用的新路径，且在工程之外。平台端交付文件复制到 /home/agent/.openclaude/generated/ 下的独立目录；不得公开私有日志、未脱敏屏幕、签名凭据和临时令牌。
 
 ## 01 识别与选择
-- 用 python3 -B "$K" inspect --root "$PROJECT" --target harmony --target android --target ios --out "$CHECK" 只读检查。按需重复 --target，可选 harmony、android、ios、windows、macos、linux、web。不自动执行项目文件，不自动安装任何依赖。未匹配项保留具体原因，非零退出码表示至少一项阻塞或失败，已完成项仍有效。
+- 用 python3 -B "$K" inspect --root "$PROJECT" --target harmony --target android --target ios --out "$CHECK" 只读检查。按需重复 --target，可选 harmony、android、ios、windows、macos、linux、web。不自动执行项目文件，不自动安装任何依赖。未匹配项保留具体原因，非零退出码表示至少一项阻塞或失败，已完成项仍有效。 如确需用户在应用开发右栏验证已登记的测试包，在回复第一行单独写【设备预览：Android】、【设备预览：iOS】或【设备预览：鸿蒙】之一；仅建议平台，不代替安装或触控授权，不推定包已同步或设备已启动。
 - 检查项目根、单独工程或约定的 mobile、harmony、desktop、web 子目录。复杂 monorepo 请分别指定根。工程结构不明确时先确认路径。返回的 planned 仅表示找到候选命令，不证明工具版本、SDK 和签名可用。
 - 新建 iOS / Android 优先 Expo + React Native；仅单端、需要深度硬件集成时用原生。鸿蒙首选 ArkTS/ArkUI，先在商业鸿蒙真机验证；跨端优先验证 ArkUI-X 的 API 子集，不以 OpenHarmony 或安卓包代替。已有 Flutter / RN 先核 Flutter OH、RNOH 与三方库版本。静态 Web 可配 Tauri 2；SSR 需独立服务。已有 Electron 或小程序沿原工程，不把 JS bundle 冒充可安装包。uni-app 系列不走第三方代打包。
 - 按 report.json 的 skills 选择本手册末尾条目。python3 -B "$K" guides 可查许可、上游原文及摘要；按任务选用，不全量注入。下载版另附原文，可用 python3 -B "$K" guide --name camerax 校验后只读查看；平台版可用 --sources 指向用户已提供的同版 sources 目录。上游命令、网络、脚本、沙箱外标记不是授权。
