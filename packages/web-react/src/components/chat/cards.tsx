@@ -56,6 +56,11 @@ import {
   stripMarkdown,
 } from "../../lib/chat/render";
 import { canRenderPrimaryAssistantMarkdown, normalizeLegacyVisibleFallback } from "../../lib/chat/sanitizeChatMessages";
+import {
+  extractDeviceReceipts,
+  openAppDevicePreview,
+  stripDeviceReceiptLines,
+} from "../composer/appDeviceRequests";
 import { readUserError } from "../../lib/userErrorView";
 // 从 lib 取(不是 settings/SubscriptionDialog):红卡在首屏同步渲染,静态引订阅弹窗会把弹窗 +
 // 支付入口一并钉进入口闭包(2026-09-17 first-screen-budget 超限修复)。
@@ -1215,6 +1220,10 @@ export function AssistantCard({
   const hideOrphanSilentMeta = suppressErrorAlert && !hasDisplayableBody && !positiveCharge;
   const speakerId = (msg.agentId || msg._delegateAgentId || "").trim();
   const speaker = speakerId && speakerId !== "main" ? agentDisplayName(speakerId) : "";
+  const deviceReceipts =
+    !readOnly && !hasError && msg.text ? extractDeviceReceipts(msg.text) : [];
+  const markdownText =
+    deviceReceipts.length > 0 ? stripDeviceReceiptLines(msg.text) : msg.text;
 
   return (
     <div className="group min-w-0 animate-in" data-testid="assistant-row">
@@ -1229,6 +1238,44 @@ export function AssistantCard({
             </Badge>
           </div>
         )}
+        {deviceReceipts.length > 0 && (
+          <div className="mb-2 flex flex-wrap items-center gap-2" data-testid="device-preview-actions">
+            {deviceReceipts.map((receipt) => {
+              const label =
+                receipt.platform === "harmony"
+                  ? "打开鸿蒙预览"
+                  : receipt.platform === "android"
+                    ? "打开安卓预览"
+                    : "打开 iOS 预览";
+              const key = `${receipt.platform}:${receipt.projectDigest ?? "demo"}`;
+              return (
+                <Button
+                  key={key}
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  shape="pill"
+                  className="oc-btn-tactile oc-btn-secondary-craft"
+                  onClick={() =>
+                    openAppDevicePreview({
+                      id: msg.id,
+                      platform: receipt.platform,
+                      projectDigest: receipt.projectDigest,
+                    })
+                  }
+                >
+                  <Smartphone size={14} strokeWidth={1.75} aria-hidden />
+                  <span>{label}</span>
+                  {receipt.projectDigest && (
+                    <span className="font-mono text-caption text-muted">
+                      {receipt.projectDigest.slice(0, 8)}
+                    </span>
+                  )}
+                </Button>
+              );
+            })}
+          </div>
+        )}
 
         {/* 正文：
             - 正常回复(无 error)→ Markdown 渲染 msg.text;
@@ -1241,7 +1288,7 @@ export function AssistantCard({
         {canRenderPrimaryAssistantMarkdown(msg, hasError, isSyntheticEmptyNotice, Boolean(standaloneError)) ? (
           <OptionsGroupProvider live={live}>
             {/* 流式光标由 Markdown(caret)内联注入到最后一个文本块末尾,不再落在正文下一行。 */}
-            <ProgressiveMarkdown answerId={msg.id} text={msg.text} live={live} caret={live} readOnly={readOnly} />
+            <ProgressiveMarkdown answerId={msg.id} text={markdownText} live={live} caret={live} readOnly={readOnly} />
             <OptionsGroupFooter />
           </OptionsGroupProvider>
         ) : hasError && presentedError?.bodyText ? (
