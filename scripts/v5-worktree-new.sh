@@ -30,6 +30,7 @@ Options:
   --branch NAME         新分支名(默认 feat/v5-<name>)
   --path PATH           worktree 路径(默认 <base-dir>/openclaude-v5-<name>)
   --fresh               不复用,在新 worktree 里 npm ci
+  个人版建树需保留 8 GiB，软链另需 512 MiB，hardlink/--fresh 另需 2.5 GiB。
   默认仅复用已验证的同级工作树声明快照；未命中按需运行 tsc --build。
   可在独立工作树显式执行完整冷编译并发布快照（不会读写 donor 产物）：
     node --max-old-space-size=4608 scripts/lib/build-v5-worktree-tsc-seed.mjs publish
@@ -250,7 +251,7 @@ verify_bins() {
 
 create_worktree() {
   local name="$1" base_branch="$2" fresh="$3" method="$4" donor="$5"
-  local branch path
+  local branch path personal=0
   branch="${BRANCH_OVERRIDE:-feat/v5-$name}"
   path="${PATH_OVERRIDE:-$(worktree_path_for_name "$name")}"
 
@@ -261,6 +262,11 @@ create_worktree() {
 
   need_tool git
   donor="$(resolve_donor "$donor")"
+  # Pin aliases (including a trailing slash) for all subsequent donor checks.
+  if [[ "$donor" -ef /opt/openclaude/openclaude-v5-selfhost ]]; then
+    donor=/opt/openclaude/openclaude-v5-selfhost
+    personal=1
+  fi
 
   echo "══ v5-worktree-new name=$name base=$base_branch method=$method fresh=$fresh ══"
   echo "  donor=$donor"
@@ -274,11 +280,20 @@ create_worktree() {
     || true)"
   [[ -n "$start" ]] || die "无法解析 base-branch:$base_branch"
 
-  if [[ "$donor" == /opt/openclaude/openclaude-v5-selfhost && "$fresh" == 1 ]]; then
-    # Do not strand a half-created checkout under disk pressure. Never silently
-    # substitute a shared installation for a requested clean dependency check.
-    python3 -I -B "$(dirname "${BASH_SOURCE[0]}")/lib/v5_space_budget.py" --fresh || return "$?"
+  if [[ "$personal" == 1 ]]; then
+    local budget=--shared
+    if [[ "$fresh" == 1 ]]; then budget=--fresh
+    elif [[ "$method" == hardlink ]]; then budget=--hardlink
+    fi
+    source "$(dirname "${BASH_SOURCE[0]}")/lib/v5-worktree-admission.sh"
+    v5_worktree_admit "$budget" materialize_worktree "$donor" "$branch" "$path" "$start" "$fresh" "$method" "$base_branch"
+  else
+    materialize_worktree "$donor" "$branch" "$path" "$start" "$fresh" "$method" "$base_branch"
   fi
+}
+
+materialize_worktree() {
+  local donor="$1" branch="$2" path="$3" start="$4" fresh="$5" method="$6" base_branch="$7"
   git -C "$donor" worktree add -b "$branch" "$path" "$start"
   local head
   head="$(git -C "$path" rev-parse HEAD)"

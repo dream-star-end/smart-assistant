@@ -75,3 +75,38 @@ During a scheduled run at 88% or higher the existing cold-cache sweep precedes
 expensive ticket, GitHub and checkout discovery. It still requires the release,
 build and open-inode fences and runs only once. This does not move any worktree
 deletion before acceptance, authorize a manual sweep, or retry after mutation.
+
+## Host checkout and Web compiler paths (OCV5-1508)
+
+* On the personal host, both v5-worktree-new (canonical donor, aliases included)
+  and oc-dev-wt create (personal host workspace) take worktree-create.lock
+  around the capacity decision, checkout and initialization, never a deploy
+  lock. A competitor defers (75) instead of spending the same headroom twice.
+  Keep 8 GiB plus 512 MiB for shared checkouts or 2.5 GiB for a clean or
+  hardlink checkout. These are admission estimates, not disk reservations.
+  Raw git commands and other hosts are not covered. Check the existing task's
+  branch, status, lease and users before reusing an idle tree. Never switch
+  another session's branch, override local files or substitute a shared install
+  for a requested clean build.
+* Dry-run reports missingDone (no positive done proof, not necessarily open),
+  ticket=unidentified and recheckUTC (earliest age check only). Dirty or
+  protected trees and direct donors can be vetoed before the expensive full
+  link walk. The stages line shows counts and durations. Any remaining candidate
+  requires all original roots including ineligible consumers to be scanned;
+  the final checks under the locks are still mandatory.
+* The flat Three/QuickJS dependency closure uses private Web-level paths, not
+  the donor's linked @types. Only the known flat layout of the sealed,
+  lock-identical release qualifies. A complete verified, read-only copy may
+  be shared across personal checkouts under web-flat-v1 (up to four entries,
+  no eviction). Cache errors fall back to validated private copies. Do not
+  delete referenced entries when rolling back. No runtime links to releases.
+* The prebuild/pretypecheck hook first tries both exact generations. For at
+  most 32 edits to existing regular Web src .ts/.tsx inputs, an otherwise
+  matching snapshot may supply old state to TypeScript **in memory only**.
+  The solution must run with force, diagnostics must pass, and every new probe
+  is replayed before private installation. A change to file membership,
+  declaration, lock, config, peer path or compiler does not qualify. A helper
+  upgrade invalidates the old format identity. CLI tsc -b still runs; CI,
+  direct restore-web, existing local outputs and root solutions get no relaxed
+  restore path. The log distinguishes verified private web seed (exact),
+  rechecked delta (incremental) and ordinary published web (cold).

@@ -205,6 +205,93 @@ class GuardTest(unittest.TestCase):
                 gc.collect(args, self.root, True)
             self.assertIn('six-hour', out.getvalue())
 
+    def _screen(self, rows, setup=None):
+        # Synthetic personal discovery, never running the host CLI or removing a tree.
+        work = self.root / 'workspace'
+        trees = {}
+        for name in rows:
+            wt = work / name
+            wt.mkdir(parents=True)
+            gd = self.root / 'worktrees' / name
+            gd.mkdir(parents=True)
+            (gd / 'gitdir').write_text(str(wt / '.git'))
+            trees[wt] = {'branch': 'refs/heads/test', 'HEAD': 'f'*40}
+        if setup:
+            setup(work)
+
+        def git(wt, *args):
+            if args[0] == 'log':
+                return b'OCV5-12 OCV5-13'
+            case = rows[wt.name]
+            if args[0] == 'status':
+                return {'dirty': b'?? work.txt\0', 'ignored': b'!! private/\0'}.get(case, b'')
+            if '--others' in args:
+                return b'node_modules/a/cert.pem\0' if case == 'sensitive' else b''
+            if '--stage' in args:
+                return b'160000 module\0' if case == 'submodule' else b''
+            self.fail(args)
+
+        args = gc.argparse.Namespace(target_branch=None, merged_oids_file=None, min_age_hours=None,
+                                    keep=[], apply=False, scheduled=False, reviewed=None)
+        out = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(contextlib.redirect_stdout(out))
+            stack.enter_context(patch.object(gc, 'WORK', work))
+            stack.enter_context(patch.object(Path, 'cwd', return_value=self.root/'runner'))
+            stack.enter_context(patch.object(gc.time, 'time', return_value=100000))
+            stack.enter_context(patch.object(gc, 'lines', side_effect=lambda w, *a: [
+                str(self.root if w == self.root else self.root/'worktrees'/w.name)]))
+            stack.enter_context(patch.object(gc, 'git', side_effect=git))
+            stack.enter_context(patch.object(gc, 'activity', side_effect=lambda w, *a:
+                                             99999.5 if rows[w.name] == 'recent' else 0))
+            for key, result in (
+                    ('disk', 96), ('worktrees', trees), ('target_ref', ('origin/'+gc.TRUNK, 'f'*40)),
+                    ('merged_oids', set()), ('proof', 'ancestor'), ('references', (set(), set())),
+                    ('accepted_tickets', {'OCV5-12', 'OCV5-13'}), ('verify', [])):
+                stack.enter_context(patch.object(gc, key, return_value=result))
+            sweep = stack.enter_context(patch.object(gc, 'sweep_cache', return_value=0))
+            incoming = stack.enter_context(patch.object(gc, 'incoming', wraps=gc.incoming))
+            gc.collect(args, self.root, True)
+            sweep.assert_called_once_with(self.root, False, 100000, (set(), set()))
+        return out.getvalue(), incoming
+
+    def test_personal_vetoes_avoid_full_reverse_walk_and_explain_holds(self):
+        text, incoming = self._screen({
+            'wt-12': 'dirty', 'wt-12-i': 'ignored', 'wt-12-s': 'sensitive',
+            'wt-12-m': 'submodule', 'wt-12-r': 'recent', 'wt-unassigned': 'none',
+            'wt-14': 'missing',
+        })
+        incoming.assert_not_called()
+        for reason in ('dirty', 'ignored', 'sensitive', 'submodule'):
+            self.assertIn('[SKIP:' + reason + ']', text)
+        self.assertIn('wt-unassigned ticket=unidentified', text)
+        self.assertIn('wt-14 missingDone=OCV5-14', text)
+        self.assertIn('wt-12-r recheckUTC=1970-01-02T09:46:40Z', text)
+        self.assertIn('accepted=4 candidates=0 reverseRoots=0', text)
+        self.assertIn('eligible=0', text)
+
+    def test_cross_tree_fence_can_only_reject_a_direct_donor(self):
+        def setup(work):
+            deps = work/'wt-13'/'node_modules'/'@test'
+            deps.mkdir(parents=True)
+            (deps/'donor').symlink_to(gc.ALIAS/'wt-12'/'node_modules'/'lib')
+        text, incoming = self._screen({'wt-12': 'ok', 'wt-13': 'dirty'}, setup)
+        incoming.assert_not_called()
+        self.assertIn('[SKIP:referenced]', text)
+
+    def test_any_survivor_requires_all_roots_including_rejected_consumers(self):
+        def setup(work):
+            deps = work/'wt-12'/'node_modules'
+            deps.mkdir()
+            (deps/'self').symlink_to('../packages/a')
+            (work/'wt-13'/'not-a-dep').symlink_to(work/'wt-12'/'nested')
+        text, incoming = self._screen({'wt-12': 'ok', 'wt-13': 'dirty'}, setup)
+        incoming.assert_called_once()
+        self.assertEqual({p.name for p in incoming.call_args.args[0]}, {'wt-12', 'wt-13'})
+        self.assertIn('candidates=1 reverseRoots=2', text)
+        self.assertIn('[SKIP:referenced]', text)
+        self.assertIn('eligible=0', text)
+
     def test_cache_age_identity_and_heads(self):
         tsx, seeds = self.root/'tsx', self.root/'tsc'
         tsx.mkdir()
