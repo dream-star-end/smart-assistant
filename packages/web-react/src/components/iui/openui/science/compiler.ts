@@ -1,0 +1,26 @@
+import type { ASTNode } from "@openuidev/lang-core";
+import { isMode, isModel } from "./schema";
+
+function scalar(n: ASTNode) {
+  const value = n.k === "Num" ? n.v : n.k === "UnaryOp" && n.op === "-" && n.operand.k === "Num" ? -n.operand.v : NaN;
+  return Number.isFinite(value) && Math.abs(value) <= 1e12;
+}
+
+// Static only. The SDK must never replay a local file or run an expensive
+// transform on every tick of a sibling control. Parameters live in the view.
+export function checkScience(args: ASTNode[]) {
+  const [title, kind, rows, labels, values, source] = args;
+  if (args.length > 6 || title?.k !== "Str" || !title.v.trim() || title.v.length > 48 ||
+    kind?.k !== "Str" || !isMode(kind.v)) return false;
+  if (rows) {
+    if (rows.k !== "Arr" || rows.els.length > 48 || (isModel(kind.v) && rows.els.length)) return false;
+    const first = rows.els[0];
+    if (first && (first.k !== "Arr" || first.els.length < 2 || first.els.length > 6 ||
+      !rows.els.every(row => row.k === "Arr" && row.els.length === first.els.length && row.els.every(scalar)))) return false;
+  }
+  if (labels && (labels.k !== "Arr" || labels.els.length > 3 ||
+    !labels.els.every(n => n.k === "Str" && n.v.length <= 24))) return false;
+  if (values && (values.k !== "Arr" || values.els.length > 3 || !values.els.every(scalar) ||
+    (!isModel(kind.v) && values.els.length))) return false;
+  return !source || (source.k === "Str" && source.v.length <= 160);
+}
