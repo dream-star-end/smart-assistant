@@ -16,11 +16,12 @@
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { createLimitRegistry } from '@openclaude/kernel'
+import { QMD_EMBED_LOCAL_PATH } from '@openclaude/protocol'
 import { paths } from '@openclaude/storage'
 
 import { isLoopbackRemoteAddress } from './v3CodexRelay.js'
 
-export const QMD_EMBED_LOCAL_PATH = '/internal/v3/qmd-embed-local'
+export { QMD_EMBED_LOCAL_PATH }
 export const QMD_EMBED_LOCAL_DIMENSIONS = 384
 
 const _qmdGatewayLim = createLimitRegistry()

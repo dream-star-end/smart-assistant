@@ -18,6 +18,7 @@ import { dirname, join } from 'node:path'
 import Database from 'better-sqlite3'
 import * as sqliteVec from 'sqlite-vec'
 import { createLimitRegistry } from '@openclaude/kernel'
+import { QMD_EMBED_LOCAL_PATH } from '@openclaude/protocol'
 import { paths, reciprocalRankFusion, tokenizeCoreMemory } from '@openclaude/storage'
 import {
   gatewayAuthHeaders,
@@ -38,6 +39,7 @@ import {
 
 export {
   CORE_MEMORY_MODEL_DIR_ENV,
+  QMD_EMBED_LOCAL_PATH,
   QMD_MODEL_DIR_ENV,
   hasLocalOnnxModelFiles,
   inspectLocalOnnxModelDir,
@@ -49,7 +51,6 @@ export {
 export const DEFAULT_QMD_EMBEDDING_DIMENSIONS = 384
 export const DEFAULT_MARKDOWN_INDEX_FILENAME = 'markdown-memory-index.db'
 export const QMD_WARM_EMBED_ENV = 'OPENCLAUDE_QMD_WARM_EMBED'
-export const QMD_EMBED_LOCAL_PATH = '/internal/v3/qmd-embed-local'
 
 const _qmdLim = createLimitRegistry()
 _qmdLim.register({
