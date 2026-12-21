@@ -1,9 +1,9 @@
 {
   "ticket": "OCV5-1453",
-  "base": "0b66122c773d29907097e943817c1570835cb749",
+  "base": "0a469e60b5856282dac594d68bccdb83f46f7a36",
   "previous": "0652508cb096eeea317772e0eba8df1127a7af39",
-  "sourceTreeSha256": "31717e2fba9ccf346b2baa5971bce857338fab3ab2d0e18d98e976a47371223d",
-  "ledgerSha256": "5d34ec82832813ad02ec96b48cbeb44d07e9581a1c0159672e398af976b9cf97",
+  "sourceTreeSha256": "0514e8062c3cea1d1eb9e328b214a15e61b9cb9718740cb0d6506306daaa102d",
+  "ledgerSha256": "e62406604aaf54c5cfbad05b8562eab1c8b5f7ef8ac06b31a5e3987f81992c8f",
   "requiredAfterPrevious": [
     "20261213033000_p0_authz_revocation_and_system_action_proposals",
     "20261213112500_personal_chat_apps",
@@ -19,7 +19,9 @@
     "20261218185127_selfhost_inert_catalog_price",
     "20261218194624_v5_move_ledger",
     "20261219020800_selfhost_remote_lease_scope",
-    "20261219063100_flow_media_layers_svg_modes"
+    "20261219063100_flow_media_layers_svg_modes",
+    "20261220185800_desktop_device_project_roots",
+    "20261220190000_client_session_execution_device"
   ],
   "requiresAbsent": "20261215095530_desktop_fleet_contract"
 }
