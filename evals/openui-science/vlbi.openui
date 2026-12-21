@@ -1,0 +1,2 @@
+root = Col([v])
+v = Science("VLBI · 几何时延","vlbi",[],[],[1000,60])
