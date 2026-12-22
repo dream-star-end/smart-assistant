@@ -1,4 +1,5 @@
-import { act, renderHook } from "@testing-library/react";
+import { useState } from "react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { createMemoryAuthSession } from "../lib/authSession";
 import { EMPTY_COLLAB_UI } from "../lib/collaborationConfig";
@@ -6,6 +7,7 @@ import { selectSessionDevice } from "../lib/sessionExecution";
 import { useSessionEngineOptions } from "./useSessionEngineOptions";
 import { readSessionEffort, clearSessionEffort } from "../lib/sessionEffort";
 import { effortForModel, sessionEffortsFor } from "../lib/modelPreferences";
+import { accountDraftKey, clearDraft, NEW_COMPOSER_DRAFT_KEY, readDraft } from "../lib/composerDraft";
 import { useComposerSend, type ComposerSendInput } from "./useComposerSend";
 
 test("a destination changed during send preparation needs a fresh send", async () => {
@@ -250,4 +252,147 @@ test("only local Astra variants are eligible; replayEffort preserves persistent 
   expect(replayEffort({ effortLevel: "persistent" })).toEqual({ effortLevel: "persistent" });
   expect("persistentLimits" in replayEffort({ effortLevel: "persistent" })).toBe(false);
   expect(replayEffort({ effortLevel: "high" })).toEqual({ effortLevel: "high" });
+});
+
+test("本机对话开启持续模式给出精准白话提示", async () => {
+  const id = "web-desktop-persistent";
+  const model = "gpt-6.3-astra-remote";
+  const noop = () => {};
+  const auth = createMemoryAuthSession(noop, "fixture");
+  const send = vi.fn(async () => true);
+  const toast = vi.fn();
+  selectSessionDevice("u", id, "pc-1");
+  const fixture = {
+    activeId: id, draftSessionId: id, user: { id: "u" }, auth, authRef: { current: auth },
+    agent: { id: "main" }, demo: false, modelId: model,
+    models: [{ id: model, engine: "codex", placement: "remote_pool", supported_efforts: ["max"] }],
+    publicCfg: { featureCodexPersistent: true },
+    collabUi: { ...EMPTY_COLLAB_UI, mode: "solo" },
+    sessions: [{ id, ownerUserId: "u", messageCount: 1, modelId: model }],
+    collabEpochRef: { current: 0 }, selectedSessionIdRef: { current: id },
+    draftProjectRef: { current: null }, stopRef: { current: false }, sendImplicitRatingRef: { current: null },
+    sockRef: { current: {
+      execution: { sessionId: id, deviceId: "pc-1", executionEnv: "desktop", awaitingConfirmation: false },
+      localReady: () => true,
+      getMessages: () => [], getSession: () => ({ id }), ensureSession: noop, send,
+    } },
+    setSessions: noop, setChatError: noop, setCollabUi: noop, setCollabSaveError: noop, toast,
+  } as unknown as ComposerSendInput;
+  const hook = renderHook(() => useComposerSend(fixture));
+  try {
+    expect(
+      await hook.result.current.send("run long", undefined, undefined, undefined, undefined, undefined, undefined, true),
+    ).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith("本机对话暂不支持持续模式，切到云端后即可开启。", "info");
+  } finally {
+    selectSessionDevice("u", id, null);
+    hook.unmount();
+  }
+});
+
+test("startInProject 在发送被拦截时保留用户输入草稿不丢字，发送成功后清空草稿", async () => {
+  const draftId = "draft-proj-1";
+  const noop = () => {};
+  const auth = createMemoryAuthSession(noop, "fixture");
+  const sendMock = vi.fn(async () => true);
+  const toast = vi.fn();
+  const draftKey = accountDraftKey(NEW_COMPOSER_DRAFT_KEY, "u-draft");
+  clearDraft(draftKey);
+  selectSessionDevice("u-draft", draftId, "pc-offline");
+
+  const sockRef = {
+    current: {
+      execution: {
+        sessionId: draftId,
+        deviceId: "pc-offline",
+        executionEnv: "desktop",
+        awaitingConfirmation: true,
+        localMessage: "「my-pc」当前离线，消息不会自动发往云端。",
+      },
+      localReady: () => false,
+      getMessages: () => [],
+      getSession: () => undefined,
+      ensureSession: noop,
+      setSessionModel: noop,
+      send: sendMock,
+    },
+  };
+
+  const userObj = { id: "u-draft" };
+  const authRef = { current: auth };
+  const agentObj = { id: "main" };
+  const modelsList = [
+    { id: "gpt-6.3-astra-remote", engine: "codex", placement: "remote_pool", supported_efforts: ["high"] },
+  ];
+  const collabUiObj = { ...EMPTY_COLLAB_UI };
+  const emptySessions: unknown[] = [];
+  const collabEpochRef = { current: 0 };
+  const selectedSessionIdRef = { current: undefined };
+  const stopRef = { current: false };
+  const sendImplicitRatingRef = { current: null };
+  const draftProjectRef = { current: null as string | null };
+
+  const hook = renderHook(() => {
+    const [projectHome, setProjectHome] = useState<{ projectId: string; tab: "overview" } | null>({
+      projectId: "proj-1",
+      tab: "overview",
+    });
+    const [draftProjectId, setDraftProjectId] = useState<string | null>(null);
+    draftProjectRef.current = draftProjectId;
+    return useComposerSend({
+      activeId: undefined,
+      draftSessionId: draftId,
+      user: userObj,
+      auth,
+      authRef,
+      agent: agentObj,
+      demo: false,
+      boardOpen: false,
+      projectHome,
+      draftProjectId,
+      draftProjectRef,
+      modelId: "gpt-6.3-astra-remote",
+      models: modelsList,
+      collabUi: collabUiObj,
+      sessions: emptySessions,
+      collabEpochRef,
+      selectedSessionIdRef,
+      stopRef,
+      sendImplicitRatingRef,
+      stopPreparing: noop,
+      setBoardOpen: noop,
+      setActiveId: noop,
+      setDraftProject: setDraftProjectId,
+      promoteDraftCollab: noop,
+      applyCollabDoc: noop,
+      queueModelPatch: noop,
+      newSessionInProject: (pid: string) => {
+        setProjectHome(null);
+        setDraftProjectId(pid);
+      },
+      sockRef,
+      setSessions: noop,
+      setChatError: noop,
+      setCollabUi: noop,
+      setCollabSaveError: noop,
+      toast,
+    } as unknown as ComposerSendInput);
+  });
+
+  try {
+    act(() => {
+      hook.result.current.startInProject("proj-1", "这是一段很长的项目需求，不能丢");
+    });
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("「my-pc」当前离线，消息不会自动发往云端。", "info"),
+    );
+    expect(sendMock).not.toHaveBeenCalled();
+    // 拦截后草稿仍完整保留，不丢字！
+    expect(readDraft(draftKey)).toBe("这是一段很长的项目需求，不能丢");
+  } finally {
+    clearDraft(draftKey);
+    selectSessionDevice("u-draft", draftId, null);
+    hook.unmount();
+  }
 });

@@ -397,13 +397,22 @@ test('extractZipSafelyAsync extracts deflated entries asynchronously and blocks 
   }
 })
 
-test('enroll.mjs local workspace page exposes rebind button, remote toggle, copy diagnostics, and hides ports', () => {
+test('enroll.mjs 我的电脑 window removes 5 probe badges/refresh button and preserves rebind, remote toggle, copy diagnostics', () => {
   const html = resolveLocalHostAsset('app://clarvy-local/index.html').body
   const js = resolveLocalHostAsset('app://clarvy-local/local.mjs').body
+  assert.match(html, /<h1>我的电脑<\/h1>/)
   assert.match(html, /id="rebind-device"/)
   assert.match(html, /重新绑定这台电脑/)
   assert.match(html, /id="remote-access-toggle"/)
   assert.match(html, /id="copy-diagnostics"/)
+  assert.equal(html.includes('id="badge-profile"'), false)
+  assert.equal(html.includes('id="badge-bootstrap"'), false)
+  assert.equal(html.includes('id="badge-pairing"'), false)
+  assert.equal(html.includes('id="badge-tunnel"'), false)
+  assert.equal(html.includes('id="badge-gateway"'), false)
+  assert.equal(html.includes('id="refresh-local"'), false)
+  assert.equal(html.includes('模型密钥'), false)
+  assert.equal(html.includes('引擎命令行工具'), false)
   assert.match(js, /relocate-workspace/)
   assert.match(js, /重新选择位置/)
   assert.equal(js.includes('本地网关：运行中\' + portSuffix'), false)

@@ -15,15 +15,9 @@
       <div class="surface">
         <section id="library" aria-label="示例与工作流" hidden>
           <div class="heading" id="modes" role="group" aria-label="桌面助手模式">
-            <button type="button" data-mode="legacy" aria-pressed="true">快捷指令</button>
+            <button type="button" data-mode="agent" aria-pressed="true">帮我做</button>
             <button type="button" data-mode="guide" aria-pressed="false">只指引</button>
-            <button type="button" data-mode="agent" aria-pressed="false">通用代理</button>
           </div>
-          <div id="models" class="heading" role="group" aria-label="决策模型" hidden>
-            <button type="button" data-model="gpt-6.3-astra" aria-pressed="true">标准模式</button>
-            <button type="button" data-model="antigravity-gemini-helium" aria-pressed="false">视觉增强</button>
-          </div>
-          <p class="flow-hint" id="notice">只指引和通用代理会向所选模型发送目标、控件名称和应用名，消耗账号用量。每张截图另行确认。</p>
           <div class="heading" id="examples">
             <h2>试着说</h2>
             <span id="shortcut"></span>
@@ -41,11 +35,15 @@
             </div>
             <button id="continuous" type="button" role="switch" aria-checked="false" aria-labelledby="continuous-title" aria-describedby="continuous-help"></button>
           </div>
-          <p class="flow-hint" id="quota">复杂指令使用从简快问，消耗当前账号用量。</p>
           <div class="heading">
             <h2>我的工作流</h2>
             <button type="button" id="record">录制多步</button>
             <button type="button" id="save">记住刚才的操作</button>
+          </div>
+          <div id="save-row" class="save-row" hidden>
+            <input id="save-name" type="text" placeholder="给这个流程起个名字" aria-label="流程名称" maxlength="60" spellcheck="false" autocomplete="off">
+            <button type="button" id="save-confirm">保存</button>
+            <button type="button" id="save-cancel">取消</button>
           </div>
           <div id="workflows"></div>
         </section>
@@ -62,8 +60,7 @@
           </button>
           <div class="editor">
             <div class="summary">
-              <strong id="brand">从简 Pilot</strong>
-              <span id="selected-model" hidden></span>
+              <strong id="brand">从简桌面助手</strong>
               <svg id="meter" width="23" height="16" viewBox="0 0 23 16" aria-hidden="true" hidden>
                 <rect x="1"/><rect x="5"/><rect x="9"/><rect x="13"/><rect x="17"/><rect x="21"/>
               </svg>

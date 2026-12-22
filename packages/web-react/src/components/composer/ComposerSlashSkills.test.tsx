@@ -181,7 +181,8 @@ describe("Composer `/` 实时联想已启技能与 activePlugins 透传", () => 
 
     const section = await screen.findByTestId("composer-menu-active-plugins");
     expect(within(section).getByText("飞书文档 MCP")).toBeInTheDocument();
-    expect(within(section).getByText("6 工具")).toBeInTheDocument();
+    // 默认消费级视图隐藏原始「N 工具」工程计数
+    expect(within(section).queryByText("6 工具")).toBeNull();
     const feishuBtn = screen.getByTestId("composer-active-plugin-feishu-mcp");
     expect(feishuBtn).toHaveAttribute("data-plugin-status", "active");
     expect(screen.getByTestId("composer-active-plugin-notion-conn")).toHaveAttribute("data-plugin-status", "degraded");

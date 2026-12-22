@@ -175,7 +175,7 @@ test('suspend then resume forces a new connection', async () => {
     await waitFor(() => client.state === TunnelState.REGISTERED)
     const before = client.connectTimes.length
     client.onSuspend()
-    assert.equal(client.state, TunnelState.DEGRADED)
+    assert.equal(client.state, TunnelState.RECONNECTING)
     client.onResume()
     await waitFor(() => client.connectTimes.length > before && client.state === TunnelState.REGISTERED)
   })

@@ -21,7 +21,7 @@ function trustedFixture(url = 'app://clarvy-local/index.html') {
   return { event: { sender: webContents, senderFrame: mainFrame }, webContents, mainFrame }
 }
 
-test('formatApprovalDetail is plain text (no HTML)', () => {
+test('formatApprovalDetail is plain text (no HTML) and uses plain Chinese intent without raw tool/empty command', () => {
   const text = formatApprovalDetail({
     tool: 'Bash',
     command: '<img src=x onerror=alert(1)>',
@@ -34,7 +34,20 @@ test('formatApprovalDetail is plain text (no HTML)', () => {
     command: '<img src=x onerror=alert(1)>',
     workspaceRoot: 'C:\\w\\proj',
   }))
-  assert.match(text, /^工具：Bash\n命令：/)
+  assert.match(text, /^操作意图：执行本机命令\n执行命令：/)
+  assert.equal(text.includes('工具：'), false)
+
+  const writeDetail = formatApprovalDetail({
+    tool: 'Write',
+    summary: '修改文件：src/app.ts',
+    path: 'src/app.ts',
+    command: '',
+    riskReason: 'workspace-escape',
+  })
+  assert.equal(writeDetail.includes('工具：Write'), false)
+  assert.equal(writeDetail.includes('执行命令：'), false)
+  assert.match(writeDetail, /操作意图：修改文件：src\/app\.ts/)
+  assert.match(writeDetail, /风险原因：目标位置在已授权文件夹之外/)
 })
 
 test('pending → allow → permission_response allow frame', async () => {

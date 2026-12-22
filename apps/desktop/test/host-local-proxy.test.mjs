@@ -173,6 +173,28 @@ test('0.0.0.0 occupant of the proxy port makes exclusive loopback bind fail', as
     deviceCaPem: pem('ca.crt'),
   })
   await assert.rejects(() => proxy.start(), (err) => err && (err.code === 'EADDRINUSE' || /EADDRINUSE/.test(err.message)))
+  // With fallbackToEphemeral enabled, an occupied preferred port heals automatically onto a free port.
+  const fallbacks = []
+  const healingProxy = createEgressProxy({
+    port,
+    fallbackToEphemeral: true,
+    onPortFallback: (info) => fallbacks.push(info),
+    lahToken: createLahToken(),
+    identity,
+    egressOrigin: 'https://127.0.0.1:1',
+    spkiPin: pin,
+    deviceCaPem: pem('ca.crt'),
+  })
+  try {
+    const bound = await healingProxy.start()
+    assert.notEqual(bound, port)
+    assert.equal(bound > 0, true)
+    assert.equal(fallbacks.length, 1)
+    assert.equal(fallbacks[0].requestedPort, port)
+    assert.equal(fallbacks[0].boundPort, bound)
+  } finally {
+    await healingProxy.stop()
+  }
   await new Promise((resolve) => blocker.close(resolve))
 })
 

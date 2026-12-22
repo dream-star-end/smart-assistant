@@ -377,9 +377,6 @@ export const Sidebar = memo(function Sidebar({
   const hasLiveCandidate = useMemo(() => {
     void socketVersion;
     if (!showLiveActivityStrip || searching || multiSelect) return false;
-    if (runningIds.size > 0 || unreadDoneIds.size > 0 || (swarmSessionIds?.size ?? 0) > 0) {
-      return true;
-    }
     for (const s of activeSessions) {
       if (sessionNeedsYou?.(s.id)) return true;
     }
@@ -388,9 +385,6 @@ export const Sidebar = memo(function Sidebar({
     showLiveActivityStrip,
     searching,
     multiSelect,
-    runningIds,
-    unreadDoneIds,
-    swarmSessionIds,
     activeSessions,
     sessionNeedsYou,
     socketVersion,

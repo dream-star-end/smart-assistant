@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ComponentProps, type ComponentType } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType } from "react";
 import {
   isAssistantPrimarySessionId,
   type AssistantArtifactRef,
@@ -30,6 +30,7 @@ import { Alert } from "../ui";
 import { createRetryableLazy } from "../ui/retryableLazy";
 import { AppChatComposerSection } from "./AppChatComposerSection";
 import { AppModePreviewRail } from "../composer/AppModePreviewRail";
+import { subscribeAppDevicePreviewOpen } from "../composer/appDeviceRequests";
 import type { CardCallbacks } from "./cards";
 import { MessageListSkeleton } from "./HistorySkeleton";
 import type { PinnedHudStack } from "./PinnedHudStack";
@@ -180,6 +181,8 @@ export type AppChatViewportProps = {
   paneAvailable: boolean;
   paneShown: boolean;
   togglePane: () => void;
+  /** 打开应用预览等右侧副屏时自动收起工作区右栏，确保同一时刻最多展开 1 套副屏。 */
+  onCloseInspectorPane?: () => void;
   unreadCount: number;
   subscriptionSummary: SubscriptionSummary | null;
   openSettings: (section?: SettingsDestinationSection) => void;
@@ -535,6 +538,26 @@ export function AppChatViewport(props: AppChatViewportProps) {
     [props.setComposerPrefill],
   );
   const onOpenGoal = props.sessionGoalsEnabled ? props.requestGoalIntent : undefined;
+  const appPreviewHostRef = useRef<HTMLDivElement>(null);
+  const appPreviewWasOpenRef = useRef(false);
+  const onCloseInspectorPane = props.onCloseInspectorPane;
+  useEffect(() => {
+    if (!onCloseInspectorPane || props.assistant.enabled || demo) return;
+    return subscribeAppDevicePreviewOpen((req) => {
+      if (req.sessionId && props.activeId && req.sessionId !== props.activeId) return;
+      onCloseInspectorPane();
+    });
+  }, [onCloseInspectorPane, props.assistant.enabled, demo, props.activeId]);
+  useEffect(() => {
+    if (!onCloseInspectorPane || props.assistant.enabled || demo || props.wsMessages.length < 0) return;
+    const isOpen = Boolean(
+      appPreviewHostRef.current?.querySelector('[data-testid="composer-app-preview-rail"]'),
+    );
+    if (isOpen && !appPreviewWasOpenRef.current && props.paneShown) {
+      onCloseInspectorPane();
+    }
+    appPreviewWasOpenRef.current = isOpen;
+  }, [onCloseInspectorPane, props.assistant.enabled, demo, props.wsMessages.length, props.paneShown]);
   return (
     <>
       <AppChatHeaderBar
@@ -641,15 +664,17 @@ export function AppChatViewport(props: AppChatViewportProps) {
           />
         </div>
         {!props.assistant.enabled && !demo && (
-          <AppModePreviewRail
-            paneShown={props.paneShown}
-            onDraft={
-              props.gated
-                ? undefined
-                : (brief) =>
-                    props.setComposerPrefill({ text: brief, nonce: Date.now(), mode: "append" })
-            }
-          />
+          <div ref={appPreviewHostRef} className="contents">
+            <AppModePreviewRail
+              paneShown={props.paneShown}
+              onDraft={
+                props.gated
+                  ? undefined
+                  : (brief) =>
+                      props.setComposerPrefill({ text: brief, nonce: Date.now(), mode: "append" })
+              }
+            />
+          </div>
         )}
       </div>
       <AssistantArtifactModal

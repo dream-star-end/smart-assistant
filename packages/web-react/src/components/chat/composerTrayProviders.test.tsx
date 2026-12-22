@@ -99,41 +99,25 @@ describe("buildAppChatTrayItems", () => {
       contextCompactBusy: true,
       onOpenContextHealth: vi.fn(),
     });
+    // 空闲圆桌模式不再额外堆叠重复托盘，仅展示活跃中的整理提示
     expect(teamItems.map((item) => item.id)).toEqual([
       "context-compacting",
-      "collab-mode",
     ]);
   });
 });
 
 describe("buildSwarmTrayItem", () => {
-  test("returns null when swarm is unsupported or disabled", () => {
+  test("returns null when swarm is unsupported, disabled, or idle", () => {
     expect(buildSwarmTrayItem({ swarmSupported: false, swarmMode: true })).toBeNull();
     expect(buildSwarmTrayItem({ swarmSupported: true, swarmMode: false })).toBeNull();
-  });
-
-  test("renders idle swarm mode without playbook action and keeps dismiss callback", () => {
-    const onExitSwarmMode = vi.fn();
-
-    const item = buildSwarmTrayItem({
-      swarmSupported: true,
-      swarmMode: true,
-      latestSwarm: makeSwarmSnapshot({ phase: "completed" }),
-      onExitSwarmMode,
-    });
-
-    expect(item).not.toBeNull();
-    expect(item?.id).toBe("swarm-mode");
-    expect(item?.priority).toBe(COMPOSER_TRAY_PRIORITY.ACTIVE_MODE);
-    expect(item?.tone).toBe("accent");
-    expect(item?.label).toBe("蜂群模式");
-    expect(item?.detail).toBe("多成员并行协作");
-    expect(item?.action).toBeUndefined();
-    expect(item?.dismissLabel).toBe("关闭蜂群模式");
-    expect(item?.icon).toBeTruthy();
-
-    item?.onDismiss?.();
-    expect(onExitSwarmMode).toHaveBeenCalledTimes(1);
+    expect(
+      buildSwarmTrayItem({
+        swarmSupported: true,
+        swarmMode: true,
+        latestSwarm: makeSwarmSnapshot({ phase: "completed" }),
+        onExitSwarmMode: vi.fn(),
+      }),
+    ).toBeNull();
   });
 
   test("renders running swarm with live member count, board action, and no dismiss button", () => {
@@ -220,67 +204,39 @@ describe("buildSwarmTrayItem", () => {
 });
 
 describe("buildCollabTrayItem", () => {
-  test("renders team mode with dismiss callback for both main and non-main experts", () => {
-    const onExitCollabMode = vi.fn();
-    const item = buildCollabTrayItem({
-      demo: false,
-      isMainAgent: false,
-      collabMode: "team",
-      onExitCollabMode,
-    });
-
-    expect(item).not.toBeNull();
-    expect(item?.id).toBe("collab-mode");
-    expect(item?.priority).toBe(COMPOSER_TRAY_PRIORITY.ACTIVE_MODE - 2);
-    expect(item?.tone).toBe("accent");
-    expect(item?.label).toBe("圆桌模式");
-    expect(item?.detail).toBe("去中心化跨家族圆桌讨论");
-    expect(item?.dismissLabel).toBe("退出圆桌模式");
-
-    item?.onDismiss?.();
-    expect(onExitCollabMode).toHaveBeenCalledTimes(1);
+  test("idle collab modes return null instead of stacking redundant trays", () => {
+    expect(
+      buildCollabTrayItem({
+        demo: false,
+        isMainAgent: false,
+        collabMode: "team",
+        onExitCollabMode: vi.fn(),
+      }),
+    ).toBeNull();
+    expect(
+      buildCollabTrayItem({
+        demo: false,
+        isMainAgent: false,
+        collabMode: "advisor",
+        advisorModel: "gpt-6.2-astra",
+        advisorModels: ADVISOR_MODELS,
+        onExitCollabMode: vi.fn(),
+      }),
+    ).toBeNull();
+    expect(
+      buildCollabTrayItem({
+        demo: false,
+        isMainAgent: false,
+        collabMode: "swarm",
+        swarmSupported: true,
+        onExitCollabMode: vi.fn(),
+      }),
+    ).toBeNull();
+    expect(buildCollabTrayItem({ demo: false, isMainAgent: true, collabMode: "solo" })).toBeNull();
+    expect(buildCollabTrayItem({ demo: true, isMainAgent: true, collabMode: "swarm", latestSwarm: makeSwarmSnapshot({ phase: "running" }) })).toBeNull();
   });
 
-  test("renders advisor mode for non-main expert with catalog model label mapping, id fallback, and default hint", () => {
-    const onExitCollabMode = vi.fn();
-
-    const mapped = buildCollabTrayItem({
-      demo: false,
-      isMainAgent: false,
-      collabMode: "advisor",
-      advisorModel: "gpt-6.2-astra",
-      advisorModels: ADVISOR_MODELS,
-      onExitCollabMode,
-    });
-    expect(mapped?.id).toBe("collab-mode");
-    expect(mapped?.priority).toBe(COMPOSER_TRAY_PRIORITY.ACTIVE_MODE - 2);
-    expect(mapped?.tone).toBe("info");
-    expect(mapped?.label).toBe("顾问模式");
-    expect(mapped?.detail).toBe("GPT-6.2 Astra");
-    expect(mapped?.dismissLabel).toBe("退出顾问模式");
-    mapped?.onDismiss?.();
-    expect(onExitCollabMode).toHaveBeenCalledTimes(1);
-
-    const rawIdFallback = buildCollabTrayItem({
-      demo: false,
-      isMainAgent: true,
-      collabMode: "advisor",
-      advisorModel: "custom-advisor-v1",
-      advisorModels: ADVISOR_MODELS,
-    });
-    expect(rawIdFallback?.detail).toBe("custom-advisor-v1");
-
-    const defaultHint = buildCollabTrayItem({
-      demo: false,
-      isMainAgent: true,
-      collabMode: "advisor",
-      advisorModel: null,
-      advisorModels: ADVISOR_MODELS,
-    });
-    expect(defaultHint?.detail).toBe("主模型不变，附带顾问建议");
-  });
-
-  test("renders swarm mode via unified buildCollabTrayItem (running board & idle without playbook action) and returns null for solo or demo", () => {
+  test("renders running swarm and running roundtable board shortcut", () => {
     const onOpenSwarmBoard = vi.fn();
     const running = buildCollabTrayItem({
       demo: false,
@@ -294,26 +250,16 @@ describe("buildCollabTrayItem", () => {
     expect(running?.label).toBe("蜂群协作中");
     expect(running?.action?.label).toBe("打开看板");
 
-    const onExitCollabMode = vi.fn();
-    const idle = buildCollabTrayItem({
+    const roundtable = buildCollabTrayItem({
       demo: false,
       isMainAgent: false,
-      collabMode: "swarm",
-      swarmSupported: true,
-      onExitCollabMode,
+      collabMode: "team",
+      latestSwarm: makeSwarmSnapshot({ phase: "running", boardMode: "roundtable" }),
+      onOpenSwarmBoard,
     });
-    expect(idle?.id).toBe("swarm-mode");
-    expect(idle?.label).toBe("蜂群模式");
-    expect(idle?.detail).toBe("多成员并行协作");
-    expect(idle?.action).toBeUndefined();
-    idle?.onDismiss?.();
-    expect(onExitCollabMode).toHaveBeenCalledTimes(1);
-
-    expect(buildCollabTrayItem({ demo: false, isMainAgent: true, collabMode: "solo" })).toBeNull();
-    expect(buildCollabTrayItem({ demo: false, isMainAgent: false, collabMode: "swarm", swarmSupported: false })).toBeNull();
-    expect(buildCollabTrayItem({ demo: true, isMainAgent: true, collabMode: "team" })).toBeNull();
-    expect(buildCollabTrayItem({ demo: true, isMainAgent: true, collabMode: "advisor", advisorModel: "gpt-6.2-astra" })).toBeNull();
-    expect(buildCollabTrayItem({ demo: true, isMainAgent: true, collabMode: "swarm", swarmSupported: true })).toBeNull();
+    expect(roundtable?.id).toBe("collab-mode");
+    expect(roundtable?.label).toBe("圆桌讨论中");
+    expect(roundtable?.action?.label).toBe("打开圆桌");
   });
 
   test("resolveAdvisorModelLabel handles matches, raw fallback, and empty values", () => {
@@ -356,31 +302,37 @@ describe("buildContextCareTrayItem", () => {
 describe("OCV5-1086 composerTrayProviders Solar icons", () => {
   afterEach(cleanup);
 
-  test("折叠托盘用蜂群模式图标，展开恢复领航或当前执行成员", () => {
+  test("折叠托盘用蜂群模式图标，展开恢复当前执行成员", () => {
     const extra = { id: "repo", label: "仓库", priority: 1, icon: <svg /> };
-    for (const latestSwarm of [null, makeSwarmSnapshot({ members: [makeMember("author-fe", "working")] })]) {
-      const item = buildCollabTrayItem({ collabMode: "swarm", swarmSupported: true, latestSwarm });
-      if (!item) throw new Error("缺少蜂群托盘");
-      const view = render(<ComposerTrayBar items={[item, extra]} />);
-      const stack = view.getByTestId("composer-tray-icon-stack");
-      expect(stack.querySelector('svg.oc-solar-swarm[data-solar-icon="swarm"]')).toBeTruthy();
-      expect(stack.querySelector("[data-crew]")).toBeNull();
-      fireEvent.click(view.getByTestId("composer-tray-overflow-toggle"));
-      expect(view.getByTestId("composer-tray-item-swarm-mode").querySelector("[data-crew]")?.getAttribute("data-crew"))
-        .toBe(latestSwarm ? "developer" : "captain");
-      view.unmount();
-    }
+    const latestSwarm = makeSwarmSnapshot({ members: [makeMember("author-fe", "working")] });
+    const item = buildCollabTrayItem({ collabMode: "swarm", swarmSupported: true, latestSwarm });
+    if (!item) throw new Error("缺少蜂群托盘");
+    const view = render(<ComposerTrayBar items={[item, extra]} />);
+    const stack = view.getByTestId("composer-tray-icon-stack");
+    expect(stack.querySelector('svg.oc-solar-swarm[data-solar-icon="swarm"]')).toBeTruthy();
+    expect(stack.querySelector("[data-crew]")).toBeNull();
+    fireEvent.click(view.getByTestId("composer-tray-overflow-toggle"));
+    expect(view.getByTestId("composer-tray-item-swarm-mode").querySelector("[data-crew]")?.getAttribute("data-crew"))
+      .toBe("developer");
+    view.unmount();
   });
 
-  test("renders SolarIcon for swarm, team, and advisor trays", () => {
-    const swarmItem = buildCollabTrayItem({ demo: false, collabMode: "swarm", swarmSupported: true });
-    const teamItem = buildCollabTrayItem({ demo: false, collabMode: "team" });
-    const advisorItem = buildCollabTrayItem({ demo: false, collabMode: "advisor", advisorModel: "gpt-6.2-astra" });
+  test("renders SolarIcon for running swarm and roundtable trays", () => {
+    const swarmItem = buildCollabTrayItem({
+      demo: false,
+      collabMode: "swarm",
+      swarmSupported: true,
+      latestSwarm: makeSwarmSnapshot({ phase: "running" }),
+    });
+    const teamItem = buildCollabTrayItem({
+      demo: false,
+      collabMode: "team",
+      latestSwarm: makeSwarmSnapshot({ phase: "running", boardMode: "roundtable" }),
+    });
 
     for (const [item, expected] of [
       [swarmItem, "swarm"],
       [teamItem, "team"],
-      [advisorItem, "advisor"],
     ] as const) {
       expect(item?.icon).toBeTruthy();
       const { container, unmount } = render(<>{item?.icon}</>);

@@ -23,7 +23,7 @@ export const BANNER_PRIORITY: readonly BannerKind[] = [
   'cost',
 ]
 
-export const MAX_VISIBLE_BANNERS = 2
+export const MAX_VISIBLE_BANNERS = 1
 
 export interface BannerStackResolution {
   /** 按优先级排好、此刻要渲染的横幅。 */

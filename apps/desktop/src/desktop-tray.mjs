@@ -131,22 +131,33 @@ export async function loadTrayIcon(
 export function tunnelStateLabel(state) {
   switch (state) {
     case 'connecting':
-      return '本机工作区：连接中'
+      return '我的电脑：正在连接'
     case 'registered':
-      return '本机工作区：已连接'
+      return '我的电脑：已就绪'
     case 'degraded':
-      return '本机工作区：连接不稳定'
+      return '我的电脑：连接异常'
     case 'offline':
-      return '本机工作区：未连接'
+      return '我的电脑：未开启'
     default:
       return null
   }
 }
 
+function resolveMyComputerTrayLabel({ localMode, localModeEnabled, tunnelState } = {}) {
+  if (localMode === 'local' || (localModeEnabled === true && tunnelState === 'registered')) {
+    return '我的电脑：已就绪'
+  }
+  if (localMode === 'fallback' || tunnelState === 'degraded') {
+    return '我的电脑：连接异常'
+  }
+  if (tunnelState === 'connecting' || localModeEnabled === true) {
+    return '我的电脑：正在连接'
+  }
+  return localModeTrayLabel(localMode, { desired: localModeEnabled === true })
+}
+
 export function buildTrayMenuTemplate({
   windowVisible,
-  closeToTray,
-  autoLaunch,
   tunnelState,
   localModeEnabled,
   localMode,
@@ -155,12 +166,9 @@ export function buildTrayMenuTemplate({
   updateDownload,
   onShow,
   onHide,
-  onToggleCloseToTray,
-  onToggleAutoLaunch,
   onToggleLocalMode,
   onOpenLocalSettings,
   onOpenRecentProject,
-  onOpenDownloads,
   onOpenPilot,
   onOpenSettings,
   onCheckUpdates,
@@ -185,33 +193,19 @@ export function buildTrayMenuTemplate({
   }
   const items = [
     {
-      label: windowVisible === true ? '隐藏主窗口' : '显示主窗口',
+      label: windowVisible === true ? '隐藏从简' : '显示从简',
       click: windowVisible === true ? onHide : onShow,
     },
+    { type: 'separator' },
     {
-      type: 'checkbox',
-      label: '关闭时最小化到托盘',
-      checked: closeToTray === true,
-      click: (menuItem) => {
-        onToggleCloseToTray?.(menuItem?.checked === true)
+      label: resolveMyComputerTrayLabel({ localMode, localModeEnabled, tunnelState }),
+      click: () => {
+        if (typeof onOpenLocalSettings === 'function') onOpenLocalSettings()
+        else onToggleLocalMode?.(!(localModeEnabled === true))
       },
     },
   ]
-  items.push({ type: 'separator' })
-  items.push({
-    type: 'checkbox',
-    label: localModeTrayLabel(localMode, { desired: localModeEnabled === true }),
-    checked: localModeEnabled === true,
-    click: (menuItem) => {
-      onToggleLocalMode?.(menuItem?.checked === true)
-    },
-  })
-  const status = tunnelStateLabel(tunnelState)
-  if (status) {
-    items.push({ label: status, enabled: false })
-  }
-  if (onOpenPilot) items.push({ label: '从简 Pilot · 桌面助手', click: onOpenPilot })
-  if (onOpenDownloads) items.push({ label: '下载记录', click: onOpenDownloads })
+  if (onOpenPilot) items.push({ label: '从简桌面助手', click: onOpenPilot })
   if (
     Array.isArray(recentWorkspaces) &&
     recentWorkspaces.length > 0 &&
@@ -232,34 +226,21 @@ export function buildTrayMenuTemplate({
       })
     }
   }
-  items.push({
-    label: '本机工作区设置…',
-    click: onOpenLocalSettings,
-  })
   items.push(
     { type: 'separator' },
     {
-      label: '服务器与设置…',
+      label: '桌面设置…',
       click: onOpenSettings,
     },
-    {
-      type: 'checkbox',
-      label: '开机自启',
-      checked: autoLaunch === true,
-      click: (menuItem) => {
-        onToggleAutoLaunch?.(menuItem?.checked === true)
-      },
-    },
-    {
-      label: updateItem.label,
-      click: onUpdateClick,
-    },
-    {
-      label: '关于从简',
-      click: onShowAbout,
-    },
-  )
-  items.push(
+    updateItem.mode !== 'check'
+      ? {
+          label: updateItem.label,
+          click: onUpdateClick,
+        }
+      : {
+          label: '关于从简',
+          click: onShowAbout,
+        },
     { type: 'separator' },
     {
       label: '退出',
@@ -335,10 +316,13 @@ export function createDesktopTray({
       ),
     )
     if (typeof tray.setToolTip === 'function') {
-      const status = tunnelStateLabel(state.tunnelState)
-      const mode = localModeTrayLabel(state.localMode, { desired: state.localModeEnabled === true })
+      const mode = resolveMyComputerTrayLabel({
+        localMode: state.localMode,
+        localModeEnabled: state.localModeEnabled === true,
+        tunnelState: state.tunnelState,
+      })
       const base = typeof tooltip === 'string' ? tooltip : ''
-      const bits = [base, mode, status].filter(Boolean)
+      const bits = [base, mode].filter(Boolean)
       const next = bits.join(' · ')
       if (next) tray.setToolTip(next)
     }

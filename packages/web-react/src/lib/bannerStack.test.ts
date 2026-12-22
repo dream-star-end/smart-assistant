@@ -6,12 +6,13 @@ import {
   resolveBanners,
 } from './bannerStack'
 
-describe('resolveBanners(全局横幅栈裁决,S-06)', () => {
-  test('五条全开 → 只露前两条(error、connection),其余三条折叠', () => {
+describe('resolveBanners(全局横幅栈裁决,S-06 / OCV5-1535 最多同屏 1 条)', () => {
+  test('五条全开 → 只露最高优 1 条(error),其余四条折叠', () => {
     const r = resolveBanners(['cost', 'update', 'dormant', 'connection', 'error'])
-    expect(r.visible).toEqual(['error', 'connection'])
-    expect(r.hidden).toEqual(['dormant', 'update', 'cost'])
+    expect(r.visible).toEqual(['error'])
+    expect(r.hidden).toEqual(['connection', 'dormant', 'update', 'cost'])
     expect(r.visible.length).toBe(MAX_VISIBLE_BANNERS)
+    expect(MAX_VISIBLE_BANNERS).toBe(1)
     expect(r.canCollapse).toBe(false)
   })
 
@@ -24,20 +25,20 @@ describe('resolveBanners(全局横幅栈裁决,S-06)', () => {
     expect(resolveBanners([])).toEqual({ visible: [], hidden: [], canCollapse: false })
   })
 
-  test('恰好两条 → 全露、不折叠;顺序仍按优先级', () => {
+  test('两条同时触发 → 只露最高优 1 条,其余折叠', () => {
     expect(resolveBanners(['cost', 'dormant'])).toEqual({
-      visible: ['dormant', 'cost'],
-      hidden: [],
+      visible: ['dormant'],
+      hidden: ['cost'],
       canCollapse: false,
     })
   })
 
-  test('发送失败恒在最上;连接状态紧随其后', () => {
+  test('发送失败恒在最上;没有 error 时 connection 顶上', () => {
     const r = resolveBanners(['dormant', 'connection', 'update', 'error'])
-    expect(r.visible[0]).toBe('error')
-    expect(r.visible[1]).toBe('connection')
+    expect(r.visible).toEqual(['error'])
+    expect(r.hidden[0]).toBe('connection')
     // 没有 error 时 connection 顶上
-    expect(resolveBanners(['update', 'connection']).visible[0]).toBe('connection')
+    expect(resolveBanners(['update', 'connection']).visible).toEqual(['connection'])
   })
 
   test('展开后全部露出、顺序不变,并给出「收起」入口', () => {
@@ -49,19 +50,19 @@ describe('resolveBanners(全局横幅栈裁决,S-06)', () => {
   })
 
   test('本轮运行条(turn)排在连接条之后、休眠/新版本/成本提醒之前', () => {
-    expect(resolveBanners(['cost', 'update', 'turn', 'dormant']).visible).toEqual(['turn', 'dormant'])
-    expect(resolveBanners(['turn', 'error']).visible).toEqual(['error', 'turn'])
+    expect(resolveBanners(['cost', 'update', 'turn', 'dormant']).visible).toEqual(['turn'])
+    expect(resolveBanners(['turn', 'error']).visible).toEqual(['error'])
     expect(BANNER_PRIORITY.indexOf('turn')).toBe(BANNER_PRIORITY.indexOf('connection') + 1)
   })
 
   test('条数本就不超上限时,expanded 不产生「收起」入口', () => {
-    expect(resolveBanners(['update', 'cost'], true).canCollapse).toBe(false)
+    expect(resolveBanners(['update'], true).canCollapse).toBe(false)
   })
 
   test('重复的 kind 只算一条', () => {
     expect(resolveBanners(['update', 'update', 'cost'])).toEqual({
-      visible: ['update', 'cost'],
-      hidden: [],
+      visible: ['update'],
+      hidden: ['cost'],
       canCollapse: false,
     })
   })

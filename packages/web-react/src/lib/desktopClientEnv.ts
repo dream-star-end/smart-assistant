@@ -86,6 +86,28 @@ export function parseProjectFolderBoundDetail(raw: unknown): ProjectFolderBoundD
   };
 }
 
+/** 桌面设备接口错误码 → 白话中文提示。未命中返回 null，由调用方走通用兜底。 */
+export function desktopDeviceErrorByCode(code: unknown): string | null {
+  if (typeof code !== "string") return null;
+  switch (code.trim().toUpperCase()) {
+    case "DESKTOP_KILLSWITCH":
+      return "本机连接服务正在临时维护，请稍后再试或先在云端对话";
+    case "NO_LIVE_DEVICE":
+    case "DEVICE_NOT_FOUND":
+      return "这台电脑已移除或授权失效，请重新启用";
+    case "DEVICE_LIMIT":
+      return "绑定的电脑已达上限，请先移除不再使用的电脑";
+    case "DESKTOP_NOT_ENTITLED":
+      return "当前账号暂未开通「我的电脑」功能";
+    case "ENROLL_INVALID":
+      return "授权链接已过期，请在桌面版重新发起";
+    case "RATE_LIMITED":
+      return "操作过于频繁，请稍后再试";
+    default:
+      return null;
+  }
+}
+
 /** 桌面侧错误码 → 中文提示。路径校验类错误桌面已弹原生提示，返回 null 避免重复。 */
 export function projectFolderErrorMessage(code: string | null): string | null {
   switch (code) {
@@ -522,6 +544,17 @@ export function resolveVisitorDownloads(
       primary,
       secondaryMac,
       others: downloads.windows ? [downloads.windows] : [],
+    };
+  }
+
+  if (visitorOs === "linux") {
+    const others = [downloads.windows, arm64, x64].filter(
+      (entry): entry is ResolvedPlatformDownload => Boolean(entry),
+    );
+    return {
+      primary: null,
+      secondaryMac: null,
+      others,
     };
   }
 

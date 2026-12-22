@@ -106,7 +106,7 @@ export function CronForm(props: CronFormProps) {
                   mode === "advanced"
                     ? [
                         ...FRIENDLY_SCHEDULE_MODE_LABELS,
-                        { value: "advanced", label: "高级 Cron（下方已展开）" },
+                        { value: "advanced", label: "自定义规则（下方已展开）" },
                       ]
                     : FRIENDLY_SCHEDULE_MODE_LABELS
                 }
@@ -201,104 +201,6 @@ export function CronForm(props: CronFormProps) {
 
         <p className="text-caption text-faint">{MODE_HINT[mode]}</p>
 
-        {/* 高级 Cron 折叠项：覆盖 95% 常见场景的友好预设在前，自定义 5 段 Cron 收进折叠区 */}
-        <details
-          data-testid="cron-advanced-details"
-          open={advancedOpen}
-          onToggle={(e) => setAdvancedOpen(e.currentTarget.open)}
-          className="rounded-xl border border-border/65 bg-bg/45 px-3 py-2"
-        >
-          <summary className="flex cursor-pointer select-none items-center justify-between gap-2 text-caption font-medium text-muted">
-            <span>高级 Cron（自定义 5 段表达式）</span>
-            {mode === "advanced" && (
-              <span className="rounded bg-accent-soft px-1.5 py-0.5 text-caption font-medium text-accent">
-                当前生效
-              </span>
-            )}
-          </summary>
-          <div className="mt-2.5 flex flex-col gap-2.5 border-t border-border/60 pt-2.5">
-            <div className="grid grid-cols-2 items-start gap-3 sm:flex sm:flex-wrap">
-              <Field
-                label="Cron 表达式"
-                className="min-w-0 sm:w-44"
-                hint="分 时 日 月 周"
-                error={mode === "advanced" ? scheduleError : undefined}
-              >
-                <Input
-                  inputSize="sm"
-                  data-testid="cron-advanced-input"
-                  value={cron}
-                  onChange={(e) => {
-                    setCron(e.target.value);
-                    if (mode !== "advanced") setMode("advanced");
-                  }}
-                  placeholder="0 9 * * 1"
-                  className="font-mono"
-                />
-              </Field>
-              {/* 不用 <label> 包 Switch:Radix Switch 是 <button>,label 的点击转发对它无效
-                  (点文字不会切换,是假的可点区),名字由 aria-label 承载即可。 */}
-              <span className="flex select-none items-center gap-2 self-end pb-2 text-body text-fg">
-                <Switch
-                  checked={advOneshot}
-                  onCheckedChange={(checked) => {
-                    setAdvOneshot(checked);
-                    if (mode !== "advanced") setMode("advanced");
-                  }}
-                  aria-label="一次性"
-                />
-                一次性
-              </span>
-              {mode !== "advanced" ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  data-testid="cron-use-advanced"
-                  className="self-end"
-                  onClick={() => setMode("advanced")}
-                >
-                  使用此表达式
-                </Button>
-              ) : (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  data-testid="cron-back-friendly"
-                  className="self-end text-muted"
-                  onClick={() => {
-                    setMode(job?.oneshot ? "once" : "daily");
-                    setAdvancedOpen(false);
-                  }}
-                >
-                  切回友好模式
-                </Button>
-              )}
-            </div>
-
-            <div className="oc-surface-recessed flex flex-wrap items-center gap-1.5 rounded-xl px-3 py-2">
-              <span className="mr-0.5 text-caption font-medium text-muted">常用表达式</span>
-              {CRON_EXAMPLES.map((ex) => (
-                <Button
-                  key={ex.cron}
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  shape="pill"
-                  className="font-normal"
-                  onClick={() => {
-                    setCron(ex.cron);
-                    setMode("advanced");
-                  }}
-                >
-                  {ex.label}
-                </Button>
-              ))}
-            </div>
-          </div>
-        </details>
-
         {unrestorable && mode === "advanced" && (
           <Alert
             tone="info"
@@ -320,7 +222,7 @@ export function CronForm(props: CronFormProps) {
               </Button>
             }
           >
-            这个任务按具体日期或复杂规则创建，只能用 Cron 表达式展示。
+            这个任务按具体日期或复杂规则创建，只能用自定义表达式展示。
           </Alert>
         )}
 
@@ -345,22 +247,43 @@ export function CronForm(props: CronFormProps) {
             className="sm:w-52"
           />
         </Field>
-        <CronExecutionFields
-          resume={resume}
-          canSelectOrigin={canSelectOrigin}
-          onResumeChange={handleResumeChange}
-          model={model}
-          onModelChange={setModel}
-          effort={effort}
-          onEffortChange={setEffort}
-          models={models}
-        />
-        {simplified ? (
-          <details className="rounded-xl border border-border/65 bg-bg/45 px-3 py-2">
-            <summary className="cursor-pointer select-none text-caption font-medium text-muted">
-              更多设置（归属项目）
-            </summary>
-            <div className="flex flex-col gap-3 pt-2.5">
+
+        {/* 默认只露出执行时间预设、要做什么、完成后通知方式；执行方式 / 指定模型 / 思考深度 / 项目归属 / 自定义 Cron 统一折叠于「高级执行选项 ▾」 */}
+        <details
+          data-testid="cron-advanced-details"
+          open={advancedOpen}
+          onToggle={(e) => setAdvancedOpen(e.currentTarget.open)}
+          className="rounded-xl border border-border/65 bg-bg/45 px-3 py-2.5"
+        >
+          <summary
+            data-testid="cron-advanced-summary"
+            className="flex cursor-pointer list-none select-none items-center justify-between gap-2 text-caption font-medium text-muted [&::-webkit-details-marker]:hidden"
+          >
+            <span>高级执行选项 ▾</span>
+            {(mode === "advanced" ||
+              resume === "origin-session" ||
+              Boolean(model.trim()) ||
+              Boolean(effort.trim()) ||
+              projectMode === "fixed") && (
+              <span className="rounded bg-accent-soft px-1.5 py-0.5 text-caption font-medium text-accent">
+                {mode === "advanced" ? "当前生效" : "已自定义"}
+              </span>
+            )}
+          </summary>
+
+          <div className="mt-3 flex flex-col gap-3.5 border-t border-border/60 pt-3">
+            <CronExecutionFields
+              resume={resume}
+              canSelectOrigin={canSelectOrigin}
+              onResumeChange={handleResumeChange}
+              model={model}
+              onModelChange={setModel}
+              effort={effort}
+              onEffortChange={setEffort}
+              models={models}
+            />
+
+            <div className="flex flex-col gap-3 border-t border-border/50 pt-3">
               <Field
                 label="项目归属"
                 hint={
@@ -414,63 +337,90 @@ export function CronForm(props: CronFormProps) {
                 </Field>
               )}
             </div>
-          </details>
-        ) : (
-          <div className="flex flex-col gap-3">
-            <Field
-              label="项目"
-              hint={
-                !hasFixableProject
-                  ? "当前暂无可用的工作项目，请先创建工作项目后才可固定归属。"
-                  : projectMode === "fixed"
-                    ? "固定到选定工作项目；项目被归档或删除后，任务会失败并记录原因，不会悄悄改到别的项目上。"
-                    : "随会话移动：由触发它的那个会话当时所属的项目决定。"
-              }
-            >
-              <Select
-                aria-label="项目归属"
-                data-testid="cron-project-mode-select"
-                value={projectMode}
-                onValueChange={(v) => setProjectMode(v as "follow_session" | "fixed")}
-                options={[
-                  { value: "follow_session", label: "随会话移动" },
-                  {
-                    value: "fixed",
-                    label: hasFixableProject ? "固定工作项目" : "固定工作项目（暂无可用项目）",
-                    disabled: !hasFixableProject,
-                  },
-                ]}
-                inputSize="sm"
-                className="sm:w-56"
-              />
-            </Field>
-            {projectMode === "fixed" && (
-              <Field
-                label="归属工作项目"
-                hint={
-                  fixedProjectOptions.length === 0
-                    ? "暂无未归档的工作项目，请先创建项目或改用「随会话移动」。"
-                    : undefined
-                }
-              >
-                <Select
-                  aria-label="归属工作项目"
-                  data-testid="cron-fixed-project-select"
-                  value={fixedProjectId}
-                  onValueChange={setFixedProjectId}
-                  disabled={fixedProjectOptions.length === 0}
-                  options={
-                    fixedProjectOptions.length > 0
-                      ? fixedProjectOptions
-                      : [{ value: "", label: "暂无可用项目" }]
-                  }
-                  inputSize="sm"
-                  className="sm:w-56"
-                />
-              </Field>
-            )}
+
+            <div className="flex flex-col gap-2.5 border-t border-border/50 pt-3">
+              <div className="grid grid-cols-2 items-start gap-3 sm:flex sm:flex-wrap">
+                <Field
+                  label="自定义 Cron 表达式"
+                  className="min-w-0 sm:w-44"
+                  hint="分 时 日 月 周"
+                  error={mode === "advanced" ? scheduleError : undefined}
+                >
+                  <Input
+                    inputSize="sm"
+                    data-testid="cron-advanced-input"
+                    value={cron}
+                    onChange={(e) => {
+                      setCron(e.target.value);
+                      if (mode !== "advanced") setMode("advanced");
+                    }}
+                    placeholder="0 9 * * 1"
+                    className="font-mono"
+                  />
+                </Field>
+                {/* 不用 <label> 包 Switch:Radix Switch 是 <button>,label 的点击转发对它无效
+                    (点文字不会切换,是假的可点区),名字由 aria-label 承载即可。 */}
+                <span className="flex select-none items-center gap-2 self-end pb-2 text-body text-fg">
+                  <Switch
+                    checked={advOneshot}
+                    onCheckedChange={(checked) => {
+                      setAdvOneshot(checked);
+                      if (mode !== "advanced") setMode("advanced");
+                    }}
+                    aria-label="一次性"
+                  />
+                  一次性
+                </span>
+                {mode !== "advanced" ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    data-testid="cron-use-advanced"
+                    className="self-end"
+                    onClick={() => setMode("advanced")}
+                  >
+                    使用此表达式
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    data-testid="cron-back-friendly"
+                    className="self-end text-muted"
+                    onClick={() => {
+                      setMode(job?.oneshot ? "once" : "daily");
+                      setAdvancedOpen(false);
+                    }}
+                  >
+                    切回友好模式
+                  </Button>
+                )}
+              </div>
+
+              <div className="oc-surface-recessed flex flex-wrap items-center gap-1.5 rounded-xl px-3 py-2">
+                <span className="mr-0.5 text-caption font-medium text-muted">常用表达式</span>
+                {CRON_EXAMPLES.map((ex) => (
+                  <Button
+                    key={ex.cron}
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    shape="pill"
+                    className="font-normal"
+                    onClick={() => {
+                      setCron(ex.cron);
+                      setMode("advanced");
+                    }}
+                  >
+                    {ex.label}
+                  </Button>
+                ))}
+              </div>
+            </div>
           </div>
-        )}
+        </details>
       </fieldset>
 
       {/* <output>(隐含 role=status)+ aria-live:改排程时读屏用户能听到预览变化。

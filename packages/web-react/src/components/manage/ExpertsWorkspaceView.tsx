@@ -3,6 +3,7 @@ import { ChevronLeft, CircleHelp, Sparkles, Users } from "lucide-react";
 import { useCallback, useState } from "react";
 import type { Agent } from "../../lib/agents";
 import type { LocalAgentRecord } from "../../lib/expertLocalApi";
+import { useDeveloperMode } from "../../lib/developerMode";
 import { PRODUCT_CAPABILITIES, type ProductFeatureId } from "../../lib/productCapabilities";
 import type { AuthSession, MarketplaceMyPublish } from "../../lib/types";
 import { type PublishAgentPreset, useScopedPublishes } from "../publish";
@@ -82,6 +83,7 @@ export function ExpertsWorkspaceView({
   onOpenHelp,
   onRequireLogin,
 }: ExpertsWorkspaceViewProps) {
+  const [developerMode] = useDeveloperMode();
   const toast = useToast();
   const publishes = useScopedPublishes(auth, "agent");
 
@@ -240,6 +242,7 @@ export function ExpertsWorkspaceView({
             expert={detailExpert}
             team={detailTeam}
             teamMembers={teamMembers}
+            developerMode={developerMode}
             isCurrent={Boolean(detailExpert && detailExpert.slug === currentAgent.id)}
             summoning={data.summoning}
             updating={data.updating}
@@ -525,7 +528,7 @@ export function ExpertsWorkspaceView({
                 trailing={
                   data.loading || data.searchingBackend ? (
                     <span className="text-caption text-faint">
-                      {data.searchingBackend ? "正在检索社区专家…" : "正在同步最新专家目录…"}
+                      {data.searchingBackend ? "正在查找社区专家…" : "正在加载专家列表…"}
                     </span>
                   ) : undefined
                 }
@@ -556,7 +559,7 @@ export function ExpertsWorkspaceView({
                   icon: Sparkles,
                   wrapperClassName: "rounded-2xl border border-border bg-surface p-2",
                   title: "未找到匹配的专家",
-                  hint: "可以换个关键词、清空分类筛选，或点击「新建私用专家」定制专属专家。",
+                  hint: "可以换个关键词、清空分类筛选，或让 AI 帮你定制专属专家。",
                   action: (
                     <Button variant="secondary" size="sm" onClick={ws.resetFilters}>
                       重置筛选

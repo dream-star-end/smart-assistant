@@ -3,7 +3,11 @@ import { useEffect, useRef, useState } from "react";
 import { formatChangelogVersion } from "../../hooks/useChangelog";
 import { appUpdate } from "../../lib/appUpdate";
 import { BRAND } from "../../lib/brand";
-import { isRunningInDesktopApp } from "../../lib/desktopClientEnv";
+import {
+  getClientEnvironment,
+  isRunningInDesktopApp,
+  triggerDesktopShellAction,
+} from "../../lib/desktopClientEnv";
 import { filedIcp } from "../../lib/legal";
 import { cn } from "../../lib/utils";
 import { WechatAboutCard } from "../WechatFollowCard";
@@ -116,6 +120,34 @@ function UpdateCheckRow({ clientBuild }: { clientBuild: string }) {
   );
 }
 
+function DesktopUpdateCheckRow() {
+  const [triggered, setTriggered] = useState(false);
+
+  function checkDesktopUpdate() {
+    const ok = triggerDesktopShellAction("check-update");
+    if (ok) setTriggered(true);
+  }
+
+  return (
+    <div className="oc-callout mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl px-4 py-3 text-caption">
+      <Button
+        type="button"
+        size="sm"
+        variant="secondary"
+        data-testid="about-desktop-check-update"
+        className="oc-btn-tactile oc-btn-secondary-craft"
+        onClick={checkDesktopUpdate}
+      >
+        <RefreshCw size={13} strokeWidth={1.9} aria-hidden="true" />
+        检查更新
+      </Button>
+      <output className="break-all text-muted" aria-live="polite" data-testid="about-update-status">
+        {triggered ? "已在桌面客户端发起更新检查" : "检查桌面客户端是否有新版本"}
+      </output>
+    </div>
+  );
+}
+
 export function AboutSection({
   changelogVersion,
   onOpenChangelog,
@@ -124,8 +156,12 @@ export function AboutSection({
   onOpenChangelog?: () => void;
 }) {
   const build = currentBuildId();
-  const formattedVersion = formatChangelogVersion(changelogVersion);
-  const clientLabel = isRunningInDesktopApp() ? `${BRAND.name} 桌面端` : `${BRAND.name} Web`;
+  const isDesktopApp = isRunningInDesktopApp();
+  const clientEnv = getClientEnvironment();
+  const formattedVersion =
+    (isDesktopApp && clientEnv.desktopVersion ? `v${clientEnv.desktopVersion}` : null) ??
+    formatChangelogVersion(changelogVersion);
+  const clientLabel = isDesktopApp ? `${BRAND.name} 桌面端` : `${BRAND.name} Web`;
   return (
     <div className="max-w-2xl px-5 py-4 md:px-7 md:py-5">
       <div className="border-b border-border pb-5">
@@ -192,10 +228,10 @@ export function AboutSection({
           </div>
         )}
         {build && (
-          <div className="flex items-center justify-between gap-4 py-3.5">
-            <dt className="shrink-0 text-muted">版本</dt>
+          <div className="flex items-center justify-between gap-4 py-3 text-caption">
+            <dt className="shrink-0 text-faint">构建信息</dt>
             <dd
-              className="truncate rounded-md border border-border bg-bg px-2 py-0.5 font-mono text-caption text-muted"
+              className="truncate font-mono text-caption text-faint"
               data-testid="about-build"
             >
               {build}
@@ -204,7 +240,11 @@ export function AboutSection({
         )}
       </dl>
 
-      {build && <UpdateCheckRow clientBuild={build} />}
+      {isDesktopApp ? (
+        <DesktopUpdateCheckRow />
+      ) : (
+        build && <UpdateCheckRow clientBuild={build} />
+      )}
 
 
       <WechatAboutCard info={BRAND.wechatMp} />

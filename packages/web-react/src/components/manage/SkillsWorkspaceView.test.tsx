@@ -208,9 +208,14 @@ describe("SkillsWorkspaceView 技能商店首页（参考图 1）", () => {
     expect(recList.querySelector('[data-recommended-skill="office-suite"]')).toBeNull();
     expect(recList.querySelector('[data-recommended-skill="weekly-writer"]')).toBeNull();
 
-    // 已安装的市场技能 deep-research 显示 ✓（data-active="true"），未安装的 hubspot-crm 显示 +
+    // 已安装的市场技能 deep-research 显示 ✓（data-active="true"），未安装的 hubspot-crm 显示 +（一键启用）并透出示例用法
     expect(within(recList).getByTestId("skill-quick-action-deep-research")).toHaveAttribute("data-active", "true");
-    expect(within(recList).getByTestId("skill-quick-action-hubspot-crm")).not.toHaveAttribute("data-active", "true");
+    const hubspotQuickBtn = within(recList).getByTestId("skill-quick-action-hubspot-crm");
+    expect(hubspotQuickBtn).not.toHaveAttribute("data-active", "true");
+    expect(hubspotQuickBtn).toHaveAttribute("title", "一键启用");
+    expect(within(recList).getByTestId("skill-card-example-hubspot-crm")).toHaveTextContent(
+      "示例：「看下 Acme 这家公司在 HubSpot 里的情况」",
+    );
 
     // 分类胶囊仅来自市场公开技能（私有技能所属的「办公文档」与空类目「研发编程」均不出现）
     const catGroup = screen.getByRole("group", { name: "技能分类筛选" });

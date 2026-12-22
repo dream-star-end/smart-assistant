@@ -1,4 +1,4 @@
-import { ArrowUpRight, BookOpen, ChevronRight, MessagesSquare, Monitor, Moon, Sparkles, Sun } from "lucide-react";
+import { ArrowUpRight, BookOpen, ChevronRight, LifeBuoy, Monitor, Moon, Sparkles, Sun } from "lucide-react";
 import type { CSSProperties } from "react";
 import type { Theme } from "../../hooks/useTheme";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
@@ -10,8 +10,10 @@ import {
   Badge,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   StatusPill,
 } from "../ui";
 import { AtelierLazyIcon } from "../ui/AtelierLazyIcons";
@@ -34,7 +36,7 @@ const THEME_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "light", label: "浅色", icon: Sun },
   { value: "dark", label: "深色", icon: Moon },
-  { value: "system", label: "系统", icon: Monitor },
+  { value: "system", label: "跟随系统", icon: Monitor },
 ];
 
 export type AccountMenuContentProps = {
@@ -49,8 +51,11 @@ export type AccountMenuContentProps = {
   onOpenOrg?: () => void;
   orgName?: string | null;
   orgRole?: OrgRole | null;
+  /** @deprecated 聊天应用已迁入「设置 → 我的电脑与渠道」，保留可选签名兼容调用方。 */
   onOpenChatApps?: () => void;
+  /** @deprecated 媒体工坊已在侧栏「更多工具」提供，账号菜单不再重复展示。 */
   onOpenStudio?: () => void;
+  /** @deprecated 账号菜单精简移除独立视频任务入口。 */
   onOpenMediaTasks?: () => void;
   onOpenAccount?: () => void;
   onOpenPreferences?: () => void;
@@ -86,14 +91,17 @@ export function AccountMenuContent({
   changelogHasUnread,
   onLogout,
 }: AccountMenuContentProps) {
+  void onOpenChatApps;
+  void onOpenStudio;
+  void onOpenMediaTasks;
+
   const showThemeControl = Boolean(theme && (onSetTheme || onCycleTheme));
   const settingsAction = onOpenPreferences ?? onOpenAccount;
-  const hasPersonalGroup = Boolean(
-    settingsAction || onOpenTutorial || onOpenFeedback || onOpenChangelog,
-  );
-  const hasCreationGroup = Boolean(onOpenStudio || onOpenMediaTasks);
-  const hasAdminAccessGroup = Boolean(onOpenOrg || showAdmin || onOpenChatApps);
-  const hasBodyGroups = hasPersonalGroup || hasCreationGroup || hasAdminAccessGroup || Boolean(onLogout);
+  const helpActionsCount = [onOpenTutorial, onOpenFeedback, onOpenChangelog].filter(Boolean).length;
+  const hasHelpItem = helpActionsCount > 0;
+  const hasPersonalGroup = Boolean(settingsAction || hasHelpItem);
+  const hasOrgOrAdmin = Boolean(onOpenOrg || showAdmin);
+  const hasBodyGroups = hasPersonalGroup || hasOrgOrAdmin || Boolean(onLogout);
   const formattedChangelogVersion = formatChangelogVersion(changelogVersion);
 
   const handleSelectTheme = (next: Theme) => {
@@ -120,7 +128,6 @@ export function AccountMenuContent({
           >
             {displayName}
           </p>
-          {/* 当显示名与邮箱相同时只显示一行主标题，避免重复两遍邮箱；不同时保留登录邮箱副标题。 */}
           {showSecondaryEmail && (
             <p className="mt-0.5 truncate text-caption text-faint" title={email ?? undefined}>
               {email}
@@ -163,6 +170,7 @@ export function AccountMenuContent({
       className="oc-surface-popover w-72 rounded-2xl p-2"
       data-product-entry-scope="account-menu"
     >
+      {/* 1. 账户与积分卡 */}
       {onOpenAccount ? (
         <DropdownMenuItem
           asChild
@@ -174,8 +182,8 @@ export function AccountMenuContent({
             type="button"
             data-testid="account-menu-billing-card"
             data-product-feature={PRODUCT_CAPABILITIES.billing.id}
-            aria-label={`${displayName}，打开账户与计费`}
-            title="账户与计费"
+            aria-label={`${displayName}，打开账户与账单`}
+            title="账户与账单"
           >
             {billingCardInner}
           </button>
@@ -189,6 +197,7 @@ export function AccountMenuContent({
         </div>
       )}
 
+      {/* 2. 外观三段切换（浅色 / 深色 / 跟随系统） */}
       {showThemeControl && (
         <div className="mb-1.5 px-1">
           <div
@@ -226,6 +235,7 @@ export function AccountMenuContent({
 
       {hasBodyGroups && <DropdownMenuSeparator className="my-1.5" />}
 
+      {/* 3. 设置 */}
       {settingsAction && (
         <DropdownMenuItem
           data-product-feature={PRODUCT_CAPABILITIES.preferences.id}
@@ -246,116 +256,161 @@ export function AccountMenuContent({
           </kbd>
         </DropdownMenuItem>
       )}
-      {onOpenTutorial && (
-        <DropdownMenuItem
-          data-product-control
-          onSelect={onOpenTutorial}
-          style={nextStagger()}
-          className="oc-spring-press oc-stagger-in h-9 gap-2.5 rounded-lg px-2.5"
-        >
-          <span className="flex size-5 shrink-0 items-center justify-center text-muted" aria-hidden>
-            <BookOpen size={16} strokeWidth={1.65} />
-          </span>
-          <span className="flex-1 text-body font-medium text-fg">帮助与案例</span>
-          <ArrowUpRight size={14} strokeWidth={1.65} aria-hidden className="shrink-0 text-faint" />
-        </DropdownMenuItem>
-      )}
-      {onOpenFeedback && (
-        <DropdownMenuItem
-          data-product-feature={PRODUCT_CAPABILITIES.feedback.id}
-          onSelect={onOpenFeedback}
-          style={nextStagger()}
-          className="oc-spring-press oc-stagger-in h-9 gap-2.5 rounded-lg px-2.5"
-        >
-          <span className="flex size-5 shrink-0 items-center justify-center text-muted" aria-hidden>
-            <AtelierLazyIcon name="feedback" size={16} />
-          </span>
-          <span className="flex-1 text-body font-medium text-fg">意见反馈</span>
-        </DropdownMenuItem>
-      )}
-      {onOpenChangelog && (
-        <DropdownMenuItem
-          data-product-control
-          onSelect={onOpenChangelog}
-          style={nextStagger()}
-          className="oc-spring-press oc-stagger-in h-9 gap-2.5 rounded-lg px-2.5"
-        >
-          <span className="flex size-5 shrink-0 items-center justify-center text-muted" aria-hidden>
-            <AtelierLazyIcon name="changelog" size={16} />
-          </span>
-          <span className="flex-1 text-body font-medium text-fg">更新日志</span>
-          {(formattedChangelogVersion || changelogHasUnread) && (
-            <span className="ml-auto flex shrink-0 items-center gap-1.5">
-              {formattedChangelogVersion && (
-                <span
-                  data-testid="account-menu-changelog-version"
-                  className="font-mono text-micro font-normal tracking-tight tabular-nums text-faint"
-                >
-                  {formattedChangelogVersion}
+
+      {/* 4. 帮助与反馈（合并帮助案例 / 意见反馈 / 更新日志） */}
+      {helpActionsCount > 1 ? (
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger
+            data-product-control
+            data-testid="account-menu-help-feedback"
+            style={nextStagger()}
+            className="oc-spring-press oc-stagger-in h-9 gap-2.5 rounded-lg px-2.5"
+          >
+            <span className="flex size-5 shrink-0 items-center justify-center text-muted" aria-hidden>
+              <LifeBuoy size={16} strokeWidth={1.65} />
+            </span>
+            <span className="flex-1 text-body font-medium text-fg">帮助与反馈</span>
+            {changelogHasUnread && (
+              <StatusPill
+                tone="running"
+                variant="dot"
+                size="sm"
+                label="有新版本更新"
+                data-testid="account-menu-changelog-unread"
+              />
+            )}
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent className="w-52 rounded-xl p-1.5">
+            {onOpenTutorial && (
+              <DropdownMenuItem
+                data-product-control
+                onSelect={onOpenTutorial}
+                className="h-9 gap-2.5 rounded-lg px-2.5"
+              >
+                <span className="flex size-5 shrink-0 items-center justify-center text-muted" aria-hidden>
+                  <BookOpen size={15} strokeWidth={1.65} />
+                </span>
+                <span className="flex-1 text-body font-medium text-fg">帮助与案例</span>
+                <ArrowUpRight size={13} strokeWidth={1.65} aria-hidden className="shrink-0 text-faint" />
+              </DropdownMenuItem>
+            )}
+            {onOpenFeedback && (
+              <DropdownMenuItem
+                data-product-feature={PRODUCT_CAPABILITIES.feedback.id}
+                onSelect={onOpenFeedback}
+                className="h-9 gap-2.5 rounded-lg px-2.5"
+              >
+                <span className="flex size-5 shrink-0 items-center justify-center text-muted" aria-hidden>
+                  <AtelierLazyIcon name="feedback" size={15} />
+                </span>
+                <span className="flex-1 text-body font-medium text-fg">意见反馈</span>
+              </DropdownMenuItem>
+            )}
+            {onOpenChangelog && (
+              <DropdownMenuItem
+                data-product-control
+                onSelect={onOpenChangelog}
+                className="h-9 gap-2.5 rounded-lg px-2.5"
+              >
+                <span className="flex size-5 shrink-0 items-center justify-center text-muted" aria-hidden>
+                  <AtelierLazyIcon name="changelog" size={15} />
+                </span>
+                <span className="flex-1 text-body font-medium text-fg">更新日志</span>
+                {(formattedChangelogVersion || changelogHasUnread) && (
+                  <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                    {formattedChangelogVersion && (
+                      <span
+                        data-testid="account-menu-changelog-version"
+                        className="font-mono text-micro font-normal tracking-tight tabular-nums text-faint"
+                      >
+                        {formattedChangelogVersion}
+                      </span>
+                    )}
+                    {changelogHasUnread && (
+                      <StatusPill
+                        tone="running"
+                        variant="dot"
+                        size="sm"
+                        label="有新版本更新"
+                      />
+                    )}
+                  </span>
+                )}
+              </DropdownMenuItem>
+            )}
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+      ) : (
+        <>
+          {onOpenTutorial && (
+            <DropdownMenuItem
+              data-product-control
+              data-testid="account-menu-help-feedback"
+              onSelect={onOpenTutorial}
+              style={nextStagger()}
+              className="oc-spring-press oc-stagger-in h-9 gap-2.5 rounded-lg px-2.5"
+            >
+              <span className="flex size-5 shrink-0 items-center justify-center text-muted" aria-hidden>
+                <BookOpen size={16} strokeWidth={1.65} />
+              </span>
+              <span className="flex-1 text-body font-medium text-fg">帮助与案例</span>
+              <ArrowUpRight size={14} strokeWidth={1.65} aria-hidden className="shrink-0 text-faint" />
+            </DropdownMenuItem>
+          )}
+          {onOpenFeedback && (
+            <DropdownMenuItem
+              data-product-feature={PRODUCT_CAPABILITIES.feedback.id}
+              data-testid="account-menu-help-feedback"
+              onSelect={onOpenFeedback}
+              style={nextStagger()}
+              className="oc-spring-press oc-stagger-in h-9 gap-2.5 rounded-lg px-2.5"
+            >
+              <span className="flex size-5 shrink-0 items-center justify-center text-muted" aria-hidden>
+                <AtelierLazyIcon name="feedback" size={16} />
+              </span>
+              <span className="flex-1 text-body font-medium text-fg">意见反馈</span>
+            </DropdownMenuItem>
+          )}
+          {onOpenChangelog && (
+            <DropdownMenuItem
+              data-product-control
+              data-testid="account-menu-help-feedback"
+              onSelect={onOpenChangelog}
+              style={nextStagger()}
+              className="oc-spring-press oc-stagger-in h-9 gap-2.5 rounded-lg px-2.5"
+            >
+              <span className="flex size-5 shrink-0 items-center justify-center text-muted" aria-hidden>
+                <AtelierLazyIcon name="changelog" size={16} />
+              </span>
+              <span className="flex-1 text-body font-medium text-fg">更新日志</span>
+              {(formattedChangelogVersion || changelogHasUnread) && (
+                <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                  {formattedChangelogVersion && (
+                    <span
+                      data-testid="account-menu-changelog-version"
+                      className="font-mono text-micro font-normal tracking-tight tabular-nums text-faint"
+                    >
+                      {formattedChangelogVersion}
+                    </span>
+                  )}
+                  {changelogHasUnread && (
+                    <StatusPill
+                      tone="running"
+                      variant="dot"
+                      size="sm"
+                      label="有新版本更新"
+                      data-testid="account-menu-changelog-unread"
+                    />
+                  )}
                 </span>
               )}
-              {changelogHasUnread && (
-                <StatusPill
-                  tone="running"
-                  variant="dot"
-                  size="sm"
-                  label="有新版本更新"
-                  data-testid="account-menu-changelog-unread"
-                />
-              )}
-            </span>
+            </DropdownMenuItem>
           )}
-        </DropdownMenuItem>
+        </>
       )}
 
-      {hasCreationGroup && hasPersonalGroup && <DropdownMenuSeparator className="my-1.5" />}
-      {onOpenStudio && (
-        <DropdownMenuItem
-          data-product-control
-          onSelect={onOpenStudio}
-          style={nextStagger()}
-          className="oc-spring-press oc-stagger-in h-9 gap-2.5 rounded-lg px-2.5"
-        >
-          <span className="flex size-5 shrink-0 items-center justify-center text-muted" aria-hidden>
-            <AtelierLazyIcon name="studio" size={16} />
-          </span>
-          <span className="flex-1 text-body font-medium text-fg">媒体工坊</span>
-          <ArrowUpRight size={14} strokeWidth={1.65} aria-hidden className="shrink-0 text-faint" />
-        </DropdownMenuItem>
-      )}
-      {onOpenMediaTasks && (
-        <DropdownMenuItem
-          data-product-control
-          onSelect={onOpenMediaTasks}
-          style={nextStagger()}
-          className="oc-spring-press oc-stagger-in h-9 gap-2.5 rounded-lg px-2.5"
-        >
-          <span className="flex size-5 shrink-0 items-center justify-center text-muted" aria-hidden>
-            <AtelierLazyIcon name="video" size={16} />
-          </span>
-          <span className="flex-1 text-body font-medium text-fg">视频任务</span>
-        </DropdownMenuItem>
-      )}
-
-      {hasAdminAccessGroup && (hasPersonalGroup || hasCreationGroup) && (
-        <DropdownMenuSeparator className="my-1.5" />
-      )}
-      {hasAdminAccessGroup && (
-        <DropdownMenuLabel className="px-2.5 py-1 text-caption font-medium text-faint">
-          管理与接入
-        </DropdownMenuLabel>
-      )}
-      {onOpenChatApps && (
-        <DropdownMenuItem data-product-control data-testid="account-menu-chat-apps"
-          onSelect={onOpenChatApps} style={nextStagger()}
-          className="oc-spring-press oc-stagger-in h-9 gap-2.5 rounded-lg px-2.5">
-          <span className="flex size-5 shrink-0 items-center justify-center text-muted" aria-hidden>
-            <MessagesSquare size={16} strokeWidth={1.65} />
-          </span>
-          <span className="flex-1 text-body font-medium text-fg">聊天应用</span>
-          <ChevronRight size={14} strokeWidth={1.65} aria-hidden className="shrink-0 text-faint" />
-        </DropdownMenuItem>
-      )}
+      {/* 5. 组织 / 管理后台（有权限时）+ 退出登录 */}
+      {hasOrgOrAdmin && hasPersonalGroup && <DropdownMenuSeparator className="my-1.5" />}
       {onOpenOrg && (
         <DropdownMenuItem
           data-product-feature={PRODUCT_CAPABILITIES.organization.id}
@@ -396,7 +451,7 @@ export function AccountMenuContent({
         </DropdownMenuItem>
       )}
 
-      {onLogout && (hasPersonalGroup || hasCreationGroup || hasAdminAccessGroup) && (
+      {onLogout && (hasPersonalGroup || hasOrgOrAdmin) && (
         <DropdownMenuSeparator className="my-1.5" />
       )}
       {onLogout && (

@@ -9,10 +9,11 @@ import {
   localModeTrayLabel,
 } from '../src/localMode.mjs'
 
-test('localModeTrayLabel covers off / on / fallback', () => {
-  assert.equal(localModeTrayLabel(LocalMode.CLOUD), '本地模式:关')
-  assert.equal(localModeTrayLabel(LocalMode.LOCAL), '本地模式:开')
-  assert.equal(localModeTrayLabel(LocalMode.FALLBACK), '本地模式:连接中断')
+test('localModeTrayLabel covers off / on / fallback / connecting', () => {
+  assert.equal(localModeTrayLabel(LocalMode.CLOUD), '我的电脑：未开启')
+  assert.equal(localModeTrayLabel(LocalMode.CLOUD, { desired: true }), '我的电脑：正在连接')
+  assert.equal(localModeTrayLabel(LocalMode.LOCAL), '我的电脑：已就绪')
+  assert.equal(localModeTrayLabel(LocalMode.FALLBACK), '我的电脑：连接异常')
 })
 
 test('E6 kill switch falls back to cloud and refuses tight-loop re-enable during cooldown', () => {

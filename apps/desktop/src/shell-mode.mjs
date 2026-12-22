@@ -9,11 +9,15 @@ export function isModalShellMode(value) {
 }
 
 export function shouldShowProduct(value) {
-  return normalizeShellMode(value) === 'toolbar'
+  return normalizeShellMode(value) !== 'offline'
+}
+
+export function shouldShowShell(value) {
+  return isModalShellMode(value)
 }
 
 export function canFocusProduct(value) {
-  return shouldShowProduct(value)
+  return normalizeShellMode(value) === 'toolbar'
 }
 
 export function canOpenMoreMenu(value) {

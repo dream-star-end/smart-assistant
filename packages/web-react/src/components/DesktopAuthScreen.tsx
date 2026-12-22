@@ -51,7 +51,11 @@ export function DesktopAuthScreen({
 
   const host =
     typeof location !== "undefined" && location.host ? location.host : "claudeai.chat";
-  const versionLabel = env.desktopVersion ? `v${env.desktopVersion}` : "桌面端";
+  const isOfficialHost =
+    host === "claudeai.chat" ||
+    host === "www.claudeai.chat" ||
+    host.endsWith(".claudeai.chat");
+  const versionLabel = env.desktopVersion ? `v${env.desktopVersion}` : "桌面版";
 
   useEffect(() => {
     const onNativeAuthFailed = (event: Event) => {
@@ -88,7 +92,7 @@ export function DesktopAuthScreen({
     setTriggerError(null);
     const triggered = triggerDesktopShellAction("settings");
     if (!triggered) {
-      setTriggerError("未能打开桌面端服务器设置，请通过顶部菜单切换实例。");
+      setTriggerError("未能打开服务器设置，请通过顶部菜单切换。");
     }
   }
 
@@ -116,9 +120,9 @@ export function DesktopAuthScreen({
         <div className="relative w-full max-w-[400px]">
           <div className="mb-7 flex flex-col items-center text-center">
             <BrandMark className="mb-4 size-12" fontSize="text-2xl" />
-            <h1 className="text-title font-semibold tracking-tight text-fg">登录从简</h1>
+            <h1 className="text-title font-semibold tracking-tight text-fg">登录从简桌面版</h1>
             <p className="mt-1.5 text-body leading-relaxed text-muted">
-              登录后继续你的对话。本机文件需单独授权。
+              登录账号，继续你的对话与本地项目。
             </p>
           </div>
 
@@ -158,7 +162,7 @@ export function DesktopAuthScreen({
                   <span className="text-body font-medium text-fg">正在等待浏览器授权…</span>
                 </div>
                 <p className="text-caption leading-relaxed text-muted">
-                  请在系统浏览器中完成账号确认，授权完成后桌面端将自动登录并切回前台。
+                  请在系统浏览器中完成账号确认，授权完成后将自动返回从简。
                 </p>
                 <div className="flex items-center gap-2 pt-0.5">
                   <Button
@@ -200,49 +204,51 @@ export function DesktopAuthScreen({
                   在浏览器中登录
                 </Button>
                 <p className="text-center text-caption text-faint">
-                  在浏览器中确认账号后，会自动回到这里。
+                  授权完成后将自动返回从简。
                 </p>
               </div>
             )}
 
-            <div className="border-t border-border/70 pt-3.5">
-              <div
-                data-testid="desktop-auth-instance-bar"
-                className="oc-surface-recessed flex items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5"
-              >
-                <div className="flex min-w-0 items-center gap-2">
-                  <Server
-                    size={14}
-                    strokeWidth={1.75}
-                    className="shrink-0 text-muted"
-                    aria-hidden="true"
-                  />
-                  <span
-                    data-testid="desktop-auth-host"
-                    title={host}
-                    className="truncate font-mono text-meta text-fg"
-                  >
-                    {host}
-                  </span>
-                  <Badge tone="neutral" size="sm" data-testid="desktop-auth-version">
-                    {versionLabel}
-                  </Badge>
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  data-testid="desktop-switch-server-btn"
-                  onClick={openServerSettings}
-                  className="h-7 shrink-0 rounded-lg px-2 text-caption text-muted hover:text-fg"
+            {!isOfficialHost && (
+              <div className="border-t border-border/70 pt-3.5">
+                <div
+                  data-testid="desktop-auth-instance-bar"
+                  className="oc-surface-recessed flex items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5"
                 >
-                  切换服务器
-                </Button>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Server
+                      size={14}
+                      strokeWidth={1.75}
+                      className="shrink-0 text-muted"
+                      aria-hidden="true"
+                    />
+                    <span
+                      data-testid="desktop-auth-host"
+                      title={host}
+                      className="truncate font-mono text-meta text-fg"
+                    >
+                      {host}
+                    </span>
+                    <Badge tone="neutral" size="sm" data-testid="desktop-auth-version">
+                      {versionLabel}
+                    </Badge>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    data-testid="desktop-switch-server-btn"
+                    onClick={openServerSettings}
+                    className="h-7 shrink-0 rounded-lg px-2 text-caption text-muted hover:text-fg"
+                  >
+                    切换服务器
+                  </Button>
+                </div>
               </div>
-            </div>
+            )}
           </div>
 
-          <div className="mt-4 flex justify-center">
+          <div className="mt-4 flex flex-col items-center gap-2">
             <button
               type="button"
               data-testid="desktop-use-email-login-btn"
@@ -255,6 +261,29 @@ export function DesktopAuthScreen({
               <Mail size={14} strokeWidth={1.8} aria-hidden="true" />
               改用邮箱密码登录
             </button>
+            {isOfficialHost && (
+              <div
+                data-testid="desktop-auth-instance-bar"
+                className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-caption text-faint"
+              >
+                <span data-testid="desktop-auth-host" title={host} className="font-mono">
+                  {host}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span data-testid="desktop-auth-version" className="font-mono">
+                  {versionLabel}
+                </span>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  data-testid="desktop-switch-server-btn"
+                  onClick={openServerSettings}
+                  className="text-caption text-faint underline-offset-4 transition-colors hover:text-muted hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  切换服务器
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </div>

@@ -42,6 +42,10 @@ afterEach(() => {
 
 describe("DesktopDownloadLink 与 Landing / AuthGate 入口", () => {
   test("Landing 与 AuthGate 展示克制的 Windows 桌面版轻入口并直连安装包", async () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/136.0.0.0 Safari/537.36",
+      configurable: true,
+    });
     vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(RELEASE);
     vi.spyOn(api, "listOrgPlansPublic").mockResolvedValue([]);
 
@@ -61,7 +65,9 @@ describe("DesktopDownloadLink 与 Landing / AuthGate 入口", () => {
       "https://downloads.congjianai.com/Clarvy-Setup-0.5.0-x64.exe",
     );
     expect(heroLink).toHaveTextContent("下载 Windows 桌面版");
-    expect(heroLink).toHaveTextContent("v0.5.0");
+    expect(screen.getByTestId("desktop-download-value-prop")).toHaveTextContent(
+      "直接读写电脑本地文件与项目，免反复上传",
+    );
 
     const footerLink = await screen.findByTestId("landing-footer-desktop-download");
     expect(footerLink).toHaveAttribute(
@@ -85,6 +91,9 @@ describe("DesktopDownloadLink 与 Landing / AuthGate 入口", () => {
       "https://downloads.congjianai.com/Clarvy-Setup-0.5.0-x64.exe",
     );
     expect(authLink).toHaveTextContent("下载 Windows 桌面版");
+    expect(screen.getByTestId("desktop-download-value-prop")).toHaveTextContent(
+      "直接读写电脑本地文件与项目，免反复上传",
+    );
   });
 
   test("已在桌面壳内运行时静默隐藏下载入口", () => {
@@ -140,12 +149,12 @@ describe("DesktopDownloadLink 与 Landing / AuthGate 入口", () => {
       "href",
       "https://downloads.congjianai.com/Clarvy-0.5.3-arm64.dmg",
     );
-    expect(armLink).toHaveTextContent("macOS (Apple Silicon)");
+    expect(armLink).toHaveTextContent("下载 macOS 版（Apple 芯片）");
     expect(intelLink).toHaveAttribute(
       "href",
       "https://downloads.congjianai.com/Clarvy-0.5.3-x64.dmg",
     );
-    expect(intelLink).toHaveTextContent("Intel Mac");
+    expect(intelLink).toHaveTextContent("下载 macOS 版（Intel 芯片）");
     unmount();
 
     // 当 Chromium Client Hints 确认是 Intel Mac 时直接主推 darwin-x64 .dmg
@@ -171,5 +180,19 @@ describe("DesktopDownloadLink 与 Landing / AuthGate 入口", () => {
         configurable: true,
       });
     }
+  });
+
+  test("Linux 访客不误推 Windows .exe，改为引导查看 Windows / macOS 桌面版", async () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/136.0.0.0 Safari/537.36",
+      configurable: true,
+    });
+    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(RELEASE);
+
+    render(<DesktopDownloadLink variant="auth-gate" />);
+    const link = await screen.findByTestId("auth-desktop-download");
+    expect(link).toHaveTextContent("查看 Windows / macOS 桌面版");
+    expect(link).toHaveAttribute("href", RELEASE.releasePageUrl);
+    expect(link.getAttribute("href")).not.toContain(".exe");
   });
 });

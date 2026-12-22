@@ -5,6 +5,7 @@ import { MAIN_AGENT } from "../../lib/agents";
 import { api } from "../../lib/api";
 import { createMemoryAuthSession } from "../../lib/authSession";
 import { CHAT_CREATE_TEMPLATES } from "../../lib/chatCreateTemplates";
+import { setDeveloperModeEnabled } from "../../lib/developerMode";
 import { expertLocalApi } from "../../lib/expertLocalApi";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import type {
@@ -159,6 +160,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  setDeveloperModeEnabled(false);
 });
 
 describe("ExpertsWorkspaceView", () => {
@@ -308,8 +310,15 @@ describe("ExpertsWorkspaceView", () => {
     renderView();
     fireEvent.click(await screen.findByTestId("expert-card-job-advisor"));
 
+    // 普通用户默认折叠原始 toolsets / capability slugs 在「高级配置 / 查看源码」之后，突出简介与示例问句
+    const advDetails = (await screen.findByTestId(
+      "expert-advanced-config-details",
+    )) as HTMLDetailsElement;
+    expect(advDetails.open).toBe(false);
+    expect(within(advDetails).getByText("高级配置 / 查看源码")).toBeInTheDocument();
+
     const manifestSection = await screen.findByTestId("expert-manifest-section");
-    expect(manifestSection).toBeInTheDocument();
+    expect(advDetails).toContainElement(manifestSection);
     expect(screen.getByTestId("expert-manifest-review-badge")).toHaveTextContent("人工审核通过");
     expect(screen.getByTestId("expert-manifest-version")).toHaveTextContent("v1.2.0");
     expect(screen.getByTestId("expert-manifest-install-count")).toHaveTextContent("次安装");
@@ -318,6 +327,10 @@ describe("ExpertsWorkspaceView", () => {
     expect(screen.getByTestId("expert-manifest-toolsets")).toHaveTextContent("网页提取");
     expect(screen.getByTestId("expert-manifest-capabilities")).toHaveTextContent("技能: resume-polish · 已就绪");
     expect(screen.getByTestId("expert-manifest-capabilities")).toHaveTextContent("插件: boss-jobs（可选） · 待授权");
+
+    // 开启开发者模式后自动展开「高级配置 / 查看源码」
+    setDeveloperModeEnabled(true);
+    await waitFor(() => expect(advDetails.open).toBe(true));
 
     // 人设默认折叠，点击展开后显示尾段标记
     expect(screen.getByTestId("expert-manifest-persona").textContent).not.toContain("尾段验证标记");

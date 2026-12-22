@@ -1,8 +1,13 @@
 import { ExternalLink, FolderOpen, HardDrive, Laptop } from "lucide-react";
-import type { ReactElement } from "react";
+import { useEffect, type ReactElement } from "react";
 import { useDesktopExecutionEnv } from "../../hooks/useDesktopExecutionEnv";
-import type { DesktopDeviceSummary } from "../../lib/api/desktopApi";
-import { buildOpenInDesktopUrl, isRunningInDesktopApp, triggerDesktopShellAction } from "../../lib/desktopClientEnv";
+import type { DesktopDeviceSummary, DesktopDevicesResponse } from "../../lib/api/desktopApi";
+import {
+  PROJECT_FOLDER_BOUND_EVENT,
+  buildOpenInDesktopUrl,
+  isRunningInDesktopApp,
+  triggerDesktopShellAction,
+} from "../../lib/desktopClientEnv";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui";
@@ -40,18 +45,78 @@ export function projectLocalFolders(
   );
 }
 
+export interface UseProjectLocalFoldersResult {
+  folders: ProjectLocalFolderBinding[];
+  loaded: boolean;
+  isDesktop: boolean;
+  /** 项目已绑定本机文件夹且至少一台绑定电脑当前可直接工作。 */
+  hasUsableFolder: boolean;
+  /** 项目已绑定本机文件夹但所有绑定电脑都离线/不可用时的白话原因；null 表示未受阻。 */
+  blockedReason: string | null;
+  /** 立即刷新电脑连接状态。 */
+  refresh: () => Promise<DesktopDevicesResponse | null>;
+}
+
 export function useProjectLocalFolders(
   projectId: string,
   authSession: AuthSession | null,
   demo = false,
-): { folders: ProjectLocalFolderBinding[]; loaded: boolean; isDesktop: boolean } {
+): UseProjectLocalFoldersResult {
   const env = useDesktopExecutionEnv(demo ? null : authSession, { manageDevices: true, watchFocus: true });
   const isDesktop = isRunningInDesktopApp();
   const thisDeviceId = isDesktop ? (env.nativeLocal?.device_id ?? null) : null;
+  const folders = projectLocalFolders(env.devices, projectId, thisDeviceId);
+
+  useEffect(() => {
+    if (demo || !authSession) return;
+    const onBound = () => void env.refresh({ force: true, silent: true });
+    window.addEventListener(PROJECT_FOLDER_BOUND_EVENT, onBound);
+    return () => window.removeEventListener(PROJECT_FOLDER_BOUND_EVENT, onBound);
+  }, [demo, authSession, env.refresh]);
+
+  const isDeviceUsable = (d: DesktopDeviceSummary | undefined) =>
+    Boolean(
+      d?.online &&
+        d.routing_mode === "desktop" &&
+        env.localModeAvailable &&
+        !env.killSwitch &&
+        !env.loadFailed &&
+        (d.id !== thisDeviceId || env.nativeLocal?.state === "ready"),
+    );
+
+  const hasUsableFolder = folders.some((f) => isDeviceUsable(env.devices.find((d) => d.id === f.deviceId)));
+
+  let blockedReason: string | null = null;
+  if (folders.length > 0 && !hasUsableFolder) {
+    const first = folders[0]!;
+    const device = env.devices.find((d) => d.id === first.deviceId);
+    const label = first.isThisDevice ? "这台电脑" : `「${first.deviceName}」`;
+    if (env.killSwitch || (env.loaded && !env.loadFailed && !env.localModeAvailable)) {
+      blockedReason = "本机连接服务正在临时维护，消息不会自动转到云端。";
+    } else if (env.loadFailed) {
+      blockedReason = "暂时无法获取电脑状态，消息不会自动转到云端。";
+    } else if (!env.loaded) {
+      blockedReason = "正在确认电脑连接状态，消息暂未发送。";
+    } else if (first.isThisDevice && env.nativeLocal?.state === "starting") {
+      blockedReason = "正在连接这台电脑，消息暂未发送，请稍后重试。";
+    } else if (first.isThisDevice && env.nativeLocal?.state === "folder") {
+      blockedReason = "请先确认这台电脑的文件夹授权，消息不会自动转到云端。";
+    } else if (device?.routing_mode === "cloud" || (first.isThisDevice && env.nativeLocal?.state === "paused")) {
+      blockedReason = `${label}已暂停本机服务，消息不会自动转到云端。`;
+    } else if (device?.local_only) {
+      blockedReason = `${label}仅限在本机使用，消息不会自动转到云端。`;
+    } else {
+      blockedReason = `${label}当前离线，消息不会自动转到云端。`;
+    }
+  }
+
   return {
-    folders: projectLocalFolders(env.devices, projectId, thisDeviceId),
+    folders,
     loaded: env.loaded,
     isDesktop,
+    hasUsableFolder,
+    blockedReason,
+    refresh: () => env.refresh({ force: true }),
   };
 }
 
@@ -85,10 +150,42 @@ function folderLabel(f: ProjectLocalFolderBinding): string {
   return `${f.folderName}（${f.isThisDevice ? "这台电脑" : f.deviceName}${f.online ? "" : " · 离线"}）`;
 }
 
-/** 项目主页摘要行里的「本机文件夹」标识；离线置灰。 */
-export function ProjectLocalFolderChip({ folders }: { folders: ProjectLocalFolderBinding[] }) {
+/** 项目主页摘要行里的「本机文件夹」标识；在本机桌面版点击可直接打开文件夹，离线置灰。 */
+export function ProjectLocalFolderChip({
+  folders,
+  projectId,
+  isDesktop = false,
+}: {
+  folders: ProjectLocalFolderBinding[];
+  projectId?: string;
+  isDesktop?: boolean;
+}) {
   const first = folders[0];
   if (!first) return null;
+  const canReveal = Boolean(isDesktop && first.isThisDevice && projectId);
+  const content = (
+    <>
+      <HardDrive size={12} aria-hidden className="shrink-0" />
+      <span className="min-w-0 truncate">本机文件夹：{folderLabel(first)}</span>
+      {folders.length > 1 ? <span className="shrink-0 tabular-nums">+{folders.length - 1}</span> : null}
+    </>
+  );
+  if (canReveal) {
+    return (
+      <button
+        type="button"
+        data-testid="project-local-folder-chip"
+        title={`${folders.map(folderLabel).join("\n")}\n点击在文件夹中显示`}
+        onClick={() => triggerDesktopShellAction({ type: "reveal-project-folder", projectId: projectId! })}
+        className={cn(
+          "inline-flex max-w-full items-center gap-1 rounded-full bg-hover px-2.5 py-0.5 text-caption transition-colors hover:bg-hover/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          first.online ? "text-fg" : "text-faint",
+        )}
+      >
+        {content}
+      </button>
+    );
+  }
   return (
     <span
       data-testid="project-local-folder-chip"
@@ -98,9 +195,7 @@ export function ProjectLocalFolderChip({ folders }: { folders: ProjectLocalFolde
         first.online ? "text-fg" : "text-faint",
       )}
     >
-      <HardDrive size={12} aria-hidden className="shrink-0" />
-      <span className="min-w-0 truncate">本机文件夹：{folderLabel(first)}</span>
-      {folders.length > 1 ? <span className="shrink-0 tabular-nums">+{folders.length - 1}</span> : null}
+      {content}
     </span>
   );
 }
@@ -211,13 +306,13 @@ export function ProjectLocalFolderNotice({
     <section
       data-testid="project-local-folder-notice"
       className="oc-surface-card flex flex-col gap-2.5 rounded-xl p-3.5"
-      aria-label="项目文件夹"
+      aria-label="电脑本地文件夹"
     >
       <div className="flex items-center gap-2">
         <span className="oc-icon-badge size-7 rounded-lg" aria-hidden>
           <HardDrive size={14} />
         </span>
-        <h3 className="text-section font-semibold tracking-tight text-fg">项目文件夹</h3>
+        <h3 className="text-section font-semibold tracking-tight text-fg">电脑本地文件夹</h3>
       </div>
       <p className={cn("text-meta leading-relaxed", first.online ? "text-fg" : "text-muted")}>
         此项目的文件在 {deviceLabel} 上：<span className="font-medium">{first.folderName}</span>

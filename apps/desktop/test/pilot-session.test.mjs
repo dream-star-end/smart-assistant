@@ -67,10 +67,12 @@ test('a compound local instruction gets fresh controls and restores focus across
   assert.equal(actions.at(-1).text, '季度，汇总')
 })
 
-test('chooser preserves the intended step and rejects a disappearing duplicate', async () => {
+test('chooser preserves the intended step, translates control roles to Chinese, and rejects a disappearing duplicate', async () => {
   const { assistant, obs, state, actions } = fixture()
   obs.controls.push(item('3', '设置', 80))
   await assistant.run('点击设置，然后向下滚动')
+  assert.equal(state.choices[0].name, '设置 · 按钮')
+  assert.equal(state.choices[1].name, '设置 · 按钮')
   const first = state.choices[1].id
   await assistant.select(first)
   assert.equal(actions[0].targetId, '3')

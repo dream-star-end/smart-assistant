@@ -57,6 +57,18 @@ test('no silent repair of revoked identities; reject mismatched confirmations, p
   await assert.rejects(prepareLocalIdentity({ ...base, store: store(), fetchImpl: async url =>
     ok({ enrollment_id: url.endsWith('/start') ? enrollment_id : deviceId, code: 'a'.repeat(64) }) }), /invalid-confirmation/)
   await assert.rejects(readLocalAccount(origin, auth, async () => ok({ devices: [] })), /unavailable/)
+  await assert.rejects(
+    readLocalAccount(origin, auth, async () => ok({ local_mode_available: false, kill_switch: false, native_local: { version: 1, account: '13' }, devices: [] })),
+    (e) => e.code === 'feature-disabled' && /暂未开通/.test(e.userMessage || ''),
+  )
+  await assert.rejects(
+    readLocalAccount(origin, auth, async () => ok({ local_mode_available: true, kill_switch: true, native_local: { version: 1, account: '13' }, devices: [] })),
+    (e) => e.code === 'server-maintenance' && /维护中/.test(e.userMessage || ''),
+  )
+  await assert.rejects(
+    readLocalAccount(origin, auth, async () => ok({ local_mode_available: true, kill_switch: false, native_local: { version: 2, account: '13' }, devices: [] })),
+    (e) => e.code === 'client-outdated' && /升级/.test(e.userMessage || ''),
+  )
   assert.deepEqual(await readLocalAccount(origin, auth, async () => ok({ local_mode_available: true, kill_switch: false,
     native_local: { version: 1, account: '13' }, devices: [] })), { user: '13', devices: [] })
 })

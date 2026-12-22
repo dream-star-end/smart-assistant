@@ -12,6 +12,7 @@ import {
   type SetStateAction,
 } from "react";
 import type { MediaRef } from "../../lib/chat/frames";
+import { useDeveloperMode } from "../../lib/developerMode";
 import { completionFor, type InputPrediction } from "../../lib/inputCompletion";
 import { findStarterPlaceholderRange } from "../../lib/starterPlaceholder";
 import type { SkillSummary } from "../../lib/types";
@@ -44,7 +45,7 @@ export type ComposerPrefill = {
 const appliedPrefills = new WeakSet<ComposerPrefill>();
 
 export type ComposerSlashItem =
-  | { kind: "command"; cmd: string; label: string; desc: string }
+  | { kind: "command"; cmd: string; title: string; label: string; desc: string; aliases?: readonly string[] }
   | { kind: "skill"; cmd: string; slug: string; title: string; summary: string; skill: SkillSummary };
 
 export function useComposerPrefill(
@@ -176,6 +177,7 @@ export function useComposerSlashMenu(
 ) {
   const [index, setIndex] = useState(0);
   const [dismissedFor, setDismissedFor] = useState<string | null>(null);
+  const [developerMode] = useDeveloperMode();
   const menuId = useId();
   const query =
     !disabled && value.startsWith("/") && !value.includes("\n") && !/\s/.test(value)
@@ -190,10 +192,17 @@ export function useComposerSlashMenu(
 
   const matches: ComposerSlashItem[] = useMemo(() => {
     if (query === null || dismissed) return [];
+    const term = query.slice(1);
     const commands: ComposerSlashItem[] = availableSlashCommands({
       hasQuickAsk, swarmSupported, hasCompact, hasContextHealth, hasGoal: canGoal, hasCollab, hasPersistent,
+      developerMode,
     })
-      .filter((item) => item.cmd.startsWith(query))
+      .filter(
+        (item) =>
+          item.cmd.startsWith(query) ||
+          Boolean(item.aliases?.some((alias) => alias.startsWith(query))) ||
+          (term.length > 0 && item.title.toLowerCase().includes(term)),
+      )
       .map((item) => ({ kind: "command", ...item }));
     const skills: ComposerSlashItem[] = (
       filterSkillsRef.current ? filterSkillsRef.current(composerSkills, query, { onlyEnabled: true }) : []
@@ -203,7 +212,7 @@ export function useComposerSlashMenu(
     return [...commands, ...skills];
   }, [
     query, dismissed, hasQuickAsk, swarmSupported, hasCompact, hasContextHealth, canGoal, hasCollab, hasPersistent,
-    composerSkills, filterSkillsRef,
+    developerMode, composerSkills, filterSkillsRef,
   ]);
 
   const open = matches.length > 0 || skillsLoading;

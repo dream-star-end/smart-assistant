@@ -61,11 +61,21 @@ describe("CronPanel origin-session UI & model/effort policy alignment", () => {
     mountPanel({ currentSessionKey: null });
 
     fireEvent.click(await screen.findByRole("button", { name: "创建第一个定时任务" }));
+    const advDetails = (await screen.findByTestId("cron-advanced-details")) as HTMLDetailsElement;
+    expect(advDetails.open).toBe(false);
+    expect(advDetails).toHaveTextContent("高级执行选项 ▾");
+
     const resumeSelect = await screen.findByTestId("cron-resume-mode-select");
     fireEvent.click(resumeSelect);
 
+    const isolatedOpt = document.querySelector('[role="option"][data-value="isolated"]');
+    expect(isolatedOpt).toHaveTextContent("独立后台运行（推荐）");
+    expect(isolatedOpt?.textContent).not.toContain("isolated");
+
     const originOpt = document.querySelector('[role="option"][data-value="origin-session"]');
     expect(originOpt).not.toBeNull();
+    expect(originOpt).toHaveTextContent("在当前对话里继续执行");
+    expect(originOpt?.textContent).not.toContain("origin-session");
     expect(originOpt).toHaveAttribute("aria-disabled", "true");
   });
 
@@ -96,7 +106,12 @@ describe("CronPanel origin-session UI & model/effort policy alignment", () => {
     expect(modelSelect).toHaveAttribute("data-value", "glm-5.3");
 
     const effortSelect = screen.getByTestId("cron-effort-select");
+    expect(effortSelect).toHaveAccessibleName("思考深度");
     fireEvent.click(effortSelect);
+    const effortLabels = Array.from(document.querySelectorAll('[role="option"]')).map((el) =>
+      el.textContent?.trim(),
+    );
+    expect(effortLabels).toEqual(["跟随默认", "轻快", "标准", "深度", "极致"]);
     fireEvent.click(document.querySelector('[role="option"][data-value="high"]')!);
     expect(effortSelect).toHaveAttribute("data-value", "high");
 

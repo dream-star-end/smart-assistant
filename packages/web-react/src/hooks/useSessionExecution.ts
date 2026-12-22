@@ -5,8 +5,10 @@ import { isRunningInDesktopApp } from "../lib/desktopClientEnv";
 import type { AuthSession } from "../lib/types";
 import {
   clearExecutionHandoff,
+  clearProjectCloudStart,
   lastDraftChoice,
   peekExecutionHandoff,
+  peekProjectCloudStart,
   rememberDraftChoice,
   selectSessionDevice,
   sessionPreference,
@@ -79,11 +81,14 @@ export function useSessionExecution(
     devices.localModeAvailable && !devices.killSwitch && !devices.loadFailed &&
     (d.id !== view?.device_id || view?.state === "ready"));
   const handoff = draft && !pref ? peekExecutionHandoff(userId) : null;
+  const projectCloudOverride = draft && !pref && peekProjectCloudStart(projectId);
   // A draft without an explicit choice starts where it can run right now:
-  // the project's computer, then this computer (unless the user last chose
-  // cloud), otherwise cloud. Never wait for, or block on, a local service.
+  // the project's bound computer (even when offline, so messages never silently
+  // fall back to cloud unless the user explicitly chose cloud), then this
+  // computer (unless the user last chose cloud), otherwise cloud.
   const defaultTarget = !draft || pref ? undefined
     : handoff ? handoff.deviceId
+    : projectCloudOverride ? null
     : (projectId ? pickProjectDevice(devices.devices, projectId, view?.device_id, usable)?.id : undefined)
       ?? (native && usable(current) && lastDraftChoice(userId) !== "cloud" ? current!.id : undefined);
   const paired = devices.devices.find(d => d.id === deviceId);
@@ -98,6 +103,7 @@ export function useSessionExecution(
     try {
       selectSessionDevice(userId, sessionId, defaultTarget);
       if (handoff) clearExecutionHandoff();
+      if (projectCloudOverride) clearProjectCloudStart();
       setStorageError(false);
     } catch { setStorageError(true); }
     // canChange reads the socket ref. Its function identity is stable while
@@ -153,6 +159,13 @@ function pickProjectDevice(
   devices: readonly DesktopDeviceSummary[], projectId: string, hereId: string | null | undefined,
   usable: (d: DesktopDeviceSummary | undefined) => boolean,
 ) {
-  const bound = devices.filter(d => d.project_roots.some(r => r.project_id === projectId) && usable(d));
+  const bound = devices.filter(d => d.project_roots.some(r => r.project_id === projectId));
+  if (bound.length === 0) return undefined;
+  const usableBound = bound.filter(usable);
+  if (usableBound.length > 0) {
+    return usableBound.find(d => d.id === hereId) ?? usableBound[0];
+  }
+  // Never silently fall back to cloud when a project is bound to a local folder
+  // and its computer(s) are offline/paused/unavailable.
   return bound.find(d => d.id === hereId) ?? bound[0];
 }

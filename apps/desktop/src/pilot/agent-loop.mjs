@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { problem } from './decision-client.mjs'
 import { trackPatch } from './observe-image.mjs'
-import { compile } from './proposal.mjs'
-import { describeGoal, snapshot, frameId, sameNode, delta, summarize, matchExpectation } from './scene.mjs'
+import { compile, isHighRiskStep } from './proposal.mjs'
+import { describeGoal, snapshot, frameId, layoutFrameId, sameNode, sameNodeIgnoreFocus, delta, summarize, matchExpectation } from './scene.mjs'
 import { pilotLimit } from './limits.mjs'
 
 const max = pilotLimit('desktop.pilot.decisions')
 const deadline = pilotLimit('desktop.pilot.active_ms')
 const changed = (a,b) => frameId(a)!==frameId(b)
+const isSelfPilotWindow = win => /^(?:从简\s*Pilot|从简桌面助手)$/i.test(String(win?.title || '').trim()) || /^(?:从简\s*Pilot|从简桌面助手)$/i.test(String(win?.app || '').trim())
 const handoff = () => problem('检测到手动操作或切窗，已交还控制权')
 const unknown = () => problem('这一步可能已生效。请核对当前结果，不会重复提交')
 const waitDefault = (ms,signal) => sleep(ms,undefined,{signal})
@@ -27,7 +28,7 @@ function clock(parent, now, allowance=deadline) {
     left, signal, close:()=>clearTimeout(timer),
     check() {
       parent.throwIfAborted()
-      if (signal.aborted || left()<=0) throw problem('本轮主动执行时间已用完，请检查进度后续办')
+      if (signal.aborted || left()<=0) throw problem('本轮执行时间已到，请检查进度后继续')
     },
     async human(fn) {
       clearTimeout(timer)
@@ -125,13 +126,13 @@ function guideProof(m,items,obs) {
     let body=part.trim().replace(/^and\s+/i,'').replace(GUIDE_LEADING_VERBS,'')
     for (const [name,ref] of ordered) {
       const escaped=escapeRegExp(name)
-      const quotedRe=new RegExp('(?:「'+escaped+'」|“'+escaped+'”|"'+escaped+'")')
+      const quotedRe=new RegExp(`(?:「${escaped}」|“${escaped}”|"${escaped}")`)
       if (quotedRe.test(body)) {
-        body=body.replace(quotedRe,' '+ref+' ')
+        body=body.replace(quotedRe,` ${ref} `)
       } else {
         const prefix=/^[A-Za-z0-9]/.test(name) ? '\\b' : ''
         const suffix=/[A-Za-z0-9]$/.test(name) ? '\\b' : ''
-        body=body.replace(new RegExp(prefix+escaped+suffix),' '+ref+' ')
+        body=body.replace(new RegExp(prefix+escaped+suffix),` ${ref} `)
       }
     }
     const refs=body.match(/[\x01-\x04]/g)
@@ -217,7 +218,7 @@ export async function runAgent({mission:m, signal:parent, read, decide, driver, 
       history:[...context(m).slice(-3),'仅核验上一步：'+step.detail.slice(0,140)+'；预期不符，禁止重做',delta(before,after)],
       scene:shot.scene,frame:shot.frame}
     const sent=now()
-    status('thinking','应用回执与预期不同，正在只读核对…')
+    status('thinking','正在确认刚才的操作是否已生效…')
     const {proposal,usage}=await decide(request,signal)
     check()
     recordUsage(usage)
@@ -244,10 +245,10 @@ export async function runAgent({mission:m, signal:parent, read, decide, driver, 
     const stored=await checkpoint?.read()
     check()
     if (stored && (stored.pending || stored.task!==m.task)) {
-      const ok=await budget.human(()=>confirm({app:'本机恢复记录',signal,
-        detail:'上次已回读 '+stored.count+' 步'+(stored.pending?'，末步结果未知':'')+'。请先核对，确认后清除记录并按新目标重新观察。不会重放。'}))
+      const ok=await budget.human(()=>confirm({app:'',signal,
+        detail:'上次任务已执行 '+stored.count+' 步'+(stored.pending?'，最后一步结果尚未确认':'')+'。请先核对画面，确认后清除记录并开始新任务。'}))
       check()
-      if (!ok) return pause('已保留恢复记录，没有派发动作')
+      if (!ok) return pause('已保留上次记录，暂未继续执行')
       await checkpoint.clear(stored.task)
     }
     let obs=await observe()
@@ -271,16 +272,20 @@ export async function runAgent({mission:m, signal:parent, read, decide, driver, 
       for(const step of steps) {
         const {op,item,action,detail,expect}=step
         let fresh=await observe()
+        if (isSelfPilotWindow(fresh.window) && !isSelfPilotWindow(obs.window)) {
+          await wait(65, signal)
+          fresh = await observe()
+        }
         if (fresh.window.id!==obs.window.id || fresh.activity!==obs.activity) throw handoff()
         if (changed(obs,fresh) || !unchangedTarget(step,fresh) || now()-sent>30000) {
-          if (++stale>2) return pause('界面持续变化，未执行过期动作')
+          if (++stale>2) return pause('界面仍在变化，已暂停等待画面稳定')
           m.recent.push('界面变化，未执行建议，重新观察')
           obs=fresh; view=null; offset=0
           continue next
         }
         obs=fresh
         if (op==='more') {
-          if (!shot.next) return pause('已看完可用控件，仍缺少信息。请缩小范围或切到目标区域')
+          if (!shot.next) return pause('当前界面未找到相关入口，请切到目标页面后再试')
           offset=shot.next
           m.recent.push('仅翻阅控件，前 '+offset+' 项已看过，界面未操作')
           view=null
@@ -296,11 +301,11 @@ export async function runAgent({mission:m, signal:parent, read, decide, driver, 
           const proof=m.mode==='guide'
             ? guideProof(m,step.evidence,obs)
             : finishedEvidence(m,step.evidence,obs.window.id) && step.evidence.map(label)
-          if (!proof) return pause('可见控件不足以证明目标已达成，请核对结果')
+          if (!proof) return pause('无法确认是否已全部完成，请查看当前画面核对')
           await checkpoint?.clear(m.task)
           check()
           m.verified=true
-          return status('done','界面核验：'+proof.join('；'),{choices:[]})
+          return status('done','已完成：'+proof.join('；'),{choices:[]})
         }
         if (op==='inspect') { obs=await inspect(obs); continue next }
         if (op==='wait') {
@@ -332,22 +337,33 @@ export async function runAgent({mission:m, signal:parent, read, decide, driver, 
         const identity=[obs.window.id,op,item?.scope,item?.name||item?.app,step.dest?.name,
           action.key,Number.isFinite(action.x) && !item?view?.digest:''].join('|')
         const repeatable=['move','scroll','focus'].includes(op) || (op==='key' && !/enter|primary\+[vs]/.test(action.key))
-        if (!repeatable && m.executed.has(identity)) return pause('同一操作已经派发，已拦截重复执行，请核对')
+        if (!repeatable && m.executed.has(identity)) return pause('这一步已经执行过，已拦截重复操作，请核对当前结果')
         if (expect && !['changed','absent'].includes(expect.kind) && matchExpectation(expect,obs,obs)) {
           m.recent.push('预期状态已存在，跳过 '+detail)
           view=null
           if (++stale>2) return pause('目标状态已存在，没有继续操作')
           continue next
         }
-        status('acting',detail)
-        // Native confirmation is bound to this exact frame, not to a future
-        // index. User input in the confirmation sheet itself is expected.
-        const ok=await budget.human(()=>confirm({app:obs.window.app,detail,signal}))
-        check()
-        if (!ok) return pause('已取消这一步')
-        fresh=await observe()
-        if (changed(obs,fresh) || !unchangedTarget(step,fresh)) throw handoff()
-        obs=fresh
+        if (isHighRiskStep(step)) {
+          status('acting','等待确认：'+detail)
+          // Native confirmation is bound to this exact frame, not to a future
+          // index. User input in the confirmation sheet itself is expected.
+          const ok=await budget.human(()=>confirm({app:obs.window.app,detail,signal}))
+          check()
+          if (!ok) return pause('已取消这一步')
+          fresh=await observe()
+          if (isSelfPilotWindow(fresh.window) && !isSelfPilotWindow(obs.window)) {
+            await wait(80, signal)
+            fresh = await observe()
+          }
+          const targetStable = op === 'focus'
+            ? unchangedTarget(step, fresh)
+            : [item, step.dest].every(c => !c || fresh.controls.some(n => sameNodeIgnoreFocus(n, c)))
+          if (layoutFrameId(obs) !== layoutFrameId(fresh) || !targetStable) throw handoff()
+          obs=fresh
+        } else {
+          status('acting','正在执行：'+detail+'（按 Esc 随时中止）')
+        }
         const entry={task:m.task,rev:m.rev,count:m.count,op,frame:shot.frame}
         await checkpoint?.write({...entry,pending:true})
         check()
@@ -415,10 +431,10 @@ export async function runAgent({mission:m, signal:parent, read, decide, driver, 
         check()
         m.pending=false
         trace({seq:m.seq,op,ms:now()-started,verified:true,assisted:!!m.assisted,source:['point','dragPoint'].includes(op)?'vision':'native'})
-        status('thinking','已回读 '+m.count+' 步，正在核对结果')
+        status('thinking','已完成 '+m.count+' 步，正在检查结果…')
         const replan=changed(obs,after)
         obs=after; view=null; waiting=stale=0
-        if (m.assisted && !replan) return pause('已由你核对画面。这一步不会重做；如需继续请补充目标',true)
+        if (m.assisted && !replan) return pause('已确认这一步生效；如需继续请告诉我下一步',true)
         if (replan) continue next
       }
       if (marks.length) {
@@ -428,7 +444,7 @@ export async function runAgent({mission:m, signal:parent, read, decide, driver, 
         return status('done',proposal.message)
       }
     }
-    return pause('本轮 12 次决策已用完，请核对进度后继续',true)
+    return pause('本轮自动步骤已达上限，请核对进度后继续',true)
   } catch(e) {
     parent.throwIfAborted()
     if (m.pending) throw unknown()

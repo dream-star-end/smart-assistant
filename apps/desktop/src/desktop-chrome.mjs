@@ -27,6 +27,10 @@ export function buildDesktopUserAgent(
   return base ? `${base} ${token}` : token
 }
 
+export function productBackgroundColor(dark = false) {
+  return dark === true ? '#141416' : '#faf9f6'
+}
+
 /**
  * Keep the caption in the non-client area. Neither WebContentsView owns its
  * hit testing: dragging, snapping, system menus and traffic lights belong to
@@ -37,8 +41,8 @@ export function nativeWindowOptions({ bounds, minWidth, minHeight, dark, platfor
     frame: true,
     title: '从简',
     show: false,
-    autoHideMenuBar: false,
-    backgroundColor: dark ? '#141416' : '#faf9f6',
+    autoHideMenuBar: platform === 'win32',
+    backgroundColor: productBackgroundColor(dark === true),
     ...(Number.isFinite(bounds.x) ? { x: bounds.x } : {}),
     ...(Number.isFinite(bounds.y) ? { y: bounds.y } : {}),
     width: bounds.width,

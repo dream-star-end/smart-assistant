@@ -90,9 +90,11 @@ function setupShellDom() {
     'offline-message',
     'offline-network',
     'offline-retry',
+    'offline-server',
     'offline-settings',
     'offline-title',
     'offline-workspace',
+    'retry-label',
     'open-downloads-folder',
     'workspace-title',
     'update-pill',
@@ -104,6 +106,8 @@ function setupShellDom() {
     'settings-scrim',
     'settings-dialog',
     'settings-close',
+    'advanced-server-disclosure',
+    'advanced-server-summary',
     'active-env-badge',
     'profiles-list',
     'add-profile-form',
@@ -111,14 +115,12 @@ function setupShellDom() {
     'profile-name-input',
     'add-profile-submit',
     'profile-feedback',
-    'native-oauth-browser',
-    'native-oauth-linuxdo',
-    'native-oauth-github',
-    'oauth-feedback',
     'setting-auto-launch',
     'setting-close-to-tray',
+    'setting-remote-access',
     'open-local-settings-btn',
     'update-section',
+    'update-platform',
     'app-version-label',
     'update-verify-badge',
     'update-status-text',
@@ -172,7 +174,9 @@ function setupShellDom() {
 
 setupShellDom()
 const {
+  OFFLINE_RETRY_DELAYS_MS,
   computeUpdateUiModel,
+  extractServerOrigin,
   formatBytesToMb,
   formatSpeed,
   formatUpdateDownloadError,
@@ -233,6 +237,32 @@ test('formatters and normalizeUpdateDownloadState handle edge values safely', ()
   assert.match(formatUpdateDownloadError({ errorCode: 'SHA256_MISMATCH' }), /完整性校验未通过/)
   assert.equal(formatUpdateDownloadError({ errorCode: 'SHA256_MISMATCH' }).includes('SHA-256'), false)
   assert.match(formatUpdateDownloadError({ errorCode: 'STALL_TIMEOUT' }), /超时/)
+  for (const code of [
+    'INVALID_URL',
+    'HTTPS_REQUIRED',
+    'INVALID_REDIRECT',
+    'HTTP_ERROR',
+    'INVALID_SHA256',
+    'INVALID_UPDATES_DIR',
+    'FS_ERROR',
+    'EMPTY_BODY',
+    'NETWORK_ERROR',
+    'INSTALL_IN_PROGRESS',
+    'NOT_READY',
+    'INVALID_FILE_PATH',
+    'FILE_READ_ERROR',
+    'OPEN_INSTALLER_UNAVAILABLE',
+    'REVEAL_UNAVAILABLE',
+    'ABORTED',
+  ]) {
+    const msg = formatUpdateDownloadError({ errorCode: code })
+    assert.match(msg, /[\u4e00-\u9fa5]/, `missing Chinese message for ${code}`)
+    assert.equal(msg.includes(code), false)
+  }
+
+  assert.equal(extractServerOrigin('https://corp.example.com/chat/123?foo=1#bar'), 'https://corp.example.com')
+  assert.equal(extractServerOrigin('  https://corp.example.com:8443/login  '), 'https://corp.example.com:8443')
+  assert.deepEqual(OFFLINE_RETRY_DELAYS_MS, [3000, 6000, 12000, 30000])
 })
 
 test('computeUpdateUiModel maps all updateDownload states accurately', () => {
@@ -251,7 +281,7 @@ test('computeUpdateUiModel maps all updateDownload states accurately', () => {
   assert.equal(idleModel.pill.label, '发现新版本 v0.6.0')
   assert.equal(idleModel.progress.visible, false)
   assert.equal(idleModel.buttons.primary.visible, true)
-  assert.equal(idleModel.buttons.primary.text, '应用内下载更新')
+  assert.equal(idleModel.buttons.primary.text, '立即更新')
   assert.equal(idleModel.buttons.primary.action, 'download')
   assert.equal(idleModel.buttons.browserFallback.visible, true)
   assert.equal(idleModel.buttons.browserFallback.text, '浏览器下载')
@@ -315,7 +345,7 @@ test('computeUpdateUiModel maps all updateDownload states accurately', () => {
   assert.equal(verifyModel.pill.label, '正在校验更新…')
   assert.equal(verifyModel.progress.visible, true)
   assert.equal(verifyModel.buttons.primary.disabled, true)
-  assert.equal(verifyModel.buttons.primary.text, '校验中…')
+  assert.equal(verifyModel.buttons.primary.text, '准备中…')
   assert.equal(verifyModel.buttons.cancel.visible, true)
 
   // ready Windows + verified SHA-256
@@ -334,15 +364,13 @@ test('computeUpdateUiModel maps all updateDownload states accurately', () => {
     },
   })
   assert.equal(readyWinModel.pill.state, 'ready')
-  assert.equal(readyWinModel.pill.label, 'v0.6.0 已就绪 · 重启以更新')
+  assert.equal(readyWinModel.pill.label, 'v0.6.0 已就绪 · 重启并更新')
   assert.equal(readyWinModel.progress.visible, true)
-  assert.equal(readyWinModel.verifyBadge.visible, true)
-  assert.equal(readyWinModel.verifyBadge.tone, 'verified')
-  assert.equal(readyWinModel.verifyBadge.text, '安装包已校验')
+  assert.equal(readyWinModel.verifyBadge.visible, false)
   assert.equal(readyWinModel.shaText, '')
-  assert.equal(readyWinModel.buttons.primary.text, '重启以更新')
+  assert.equal(readyWinModel.buttons.primary.text, '重启并更新')
   assert.equal(readyWinModel.buttons.primary.action, 'install')
-  assert.equal(readyWinModel.buttons.reveal.visible, true)
+  assert.equal(readyWinModel.buttons.reveal.visible, false)
   assert.equal(readyWinModel.installHint, '')
 
   // ready macOS + unverified (no SHA-256 provided)
@@ -359,10 +387,8 @@ test('computeUpdateUiModel maps all updateDownload states accurately', () => {
       platformAction: 'open-installer',
     },
   })
-  assert.equal(readyMacModel.verifyBadge.visible, true)
-  assert.equal(readyMacModel.verifyBadge.tone, 'unverified')
-  assert.equal(readyMacModel.verifyBadge.text, '等待重新校验')
-  assert.equal(readyMacModel.buttons.primary.text, '打开安装包')
+  assert.equal(readyMacModel.verifyBadge.visible, false)
+  assert.equal(readyMacModel.buttons.primary.text, '重启并更新')
   assert.match(readyMacModel.installHint, /拖入「应用程序」/)
 
   // installing
@@ -373,7 +399,7 @@ test('computeUpdateUiModel maps all updateDownload states accurately', () => {
   })
   assert.equal(installingModel.progress.visible, false)
   assert.equal(installingModel.buttons.primary.disabled, true)
-  assert.equal(installingModel.buttons.primary.text, '正在启动安装程序…')
+  assert.equal(installingModel.buttons.primary.text, '正在更新…')
 
   // error
   const errorModel = computeUpdateUiModel({
@@ -389,7 +415,7 @@ test('computeUpdateUiModel maps all updateDownload states accurately', () => {
   assert.equal(errorModel.statusTone, 'error')
   assert.match(errorModel.statusText, /完整性校验未通过/)
   assert.equal(errorModel.statusText.includes('SHA-256'), false)
-  assert.equal(errorModel.buttons.primary.text, '重试下载')
+  assert.equal(errorModel.buttons.primary.text, '立即更新')
   assert.equal(errorModel.buttons.primary.action, 'download')
   assert.equal(errorModel.buttons.browserFallback.visible, true)
 })
@@ -439,9 +465,10 @@ test('initializeShell renders state pushes and invokes clarvyShell.updateAction 
   assert.equal(elements.get('update-pill').hidden, false)
   assert.equal(elements.get('update-pill-label').textContent, '发现新版本 v0.6.0')
   assert.equal(elements.get('download-update-btn').hidden, false)
-  assert.equal(elements.get('download-update-btn').textContent, '应用内下载更新')
+  assert.equal(elements.get('download-update-btn').textContent, '立即更新')
   assert.equal(elements.get('open-update-download-btn').hidden, false)
   assert.equal(elements.get('open-update-download-btn').textContent, '浏览器下载')
+  assert.equal(elements.get('update-platform').hidden, true)
 
   assert.equal(elements.get('app-version-label').hidden, true)
   let scrolled = false
@@ -505,17 +532,41 @@ test('initializeShell renders state pushes and invokes clarvyShell.updateAction 
   })
 
   assert.equal(elements.get('update-pill').dataset.state, 'ready')
-  assert.equal(elements.get('update-verify-badge').hidden, false)
-  assert.equal(elements.get('update-verify-badge').textContent, '安装包已校验')
+  assert.equal(elements.get('update-verify-badge').hidden, true)
+  assert.equal(elements.get('update-sha-text').hidden, true)
   assert.equal(elements.get('download-update-btn').disabled, false)
-  assert.equal(elements.get('download-update-btn').textContent, '重启以更新')
-  assert.equal(elements.get('reveal-update-download-btn').hidden, false)
-
-  await elements.get('reveal-update-download-btn').click()
-  assert.deepEqual(updateActions.at(-1), { action: 'reveal-download' })
+  assert.equal(elements.get('download-update-btn').textContent, '重启并更新')
+  assert.equal(elements.get('reveal-update-download-btn').hidden, true)
 
   await elements.get('download-update-btn').click()
   assert.deepEqual(updateActions.at(-1), { action: 'install' })
+
+  // Offline mode hides default official URL and switch-server button, shows them for custom servers
+  pushState({
+    shellMode: 'offline',
+    loading: { active: false },
+    activeProfile: { id: 'prod', name: '从简官方云端', origin: 'https://claudeai.chat', deployEnv: 'prod' },
+    profiles: [{ id: 'prod', name: '从简官方云端', origin: 'https://claudeai.chat', builtin: true, active: true }],
+    error: { kind: 'offline', message: '网络连接不可用，请检查后重试。' },
+  })
+  assert.equal(elements.get('offline-server').hidden, true)
+  assert.equal(elements.get('offline-settings').hidden, true)
+
+  pushState({
+    shellMode: 'offline',
+    loading: { active: false },
+    activeProfile: { id: 'corp', name: '企业专有版', origin: 'https://ai.corp.example', deployEnv: 'custom' },
+    profiles: [
+      { id: 'prod', name: '从简官方云端', origin: 'https://claudeai.chat', builtin: true, active: false },
+      { id: 'corp', name: '企业专有版', origin: 'https://ai.corp.example', builtin: false, active: true },
+    ],
+    error: { kind: 'offline', message: '网络连接不可用，请检查后重试。' },
+  })
+  assert.equal(elements.get('offline-server').hidden, false)
+  assert.equal(elements.get('offline-server').textContent, 'https://ai.corp.example')
+  assert.equal(elements.get('offline-settings').hidden, false)
+  // Leave offline mode to clear backoff timer cleanly
+  pushState({ shellMode: 'toolbar' })
 
   // Fallback to auroraDesktop.update.* when clarvyShell is absent
   globalThis.clarvyShell = undefined

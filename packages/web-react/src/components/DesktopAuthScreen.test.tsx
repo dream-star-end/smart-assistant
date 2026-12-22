@@ -32,10 +32,11 @@ describe("DesktopAuthScreen", () => {
       />,
     );
 
-    expect(screen.getByRole("heading", { name: "登录从简" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "登录从简桌面版" })).toBeInTheDocument();
     expect(
-      screen.getByText("登录后继续你的对话。本机文件需单独授权。"),
+      screen.getByText("登录账号，继续你的对话与本地项目。"),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/本机文件需单独授权/)).toBeNull();
     expect(screen.getByTestId("desktop-auth-version")).toHaveTextContent("v0.5.0");
     expect(screen.getByTestId("desktop-auth-host")).toHaveTextContent(location.host || "claudeai.chat");
     expect(screen.queryByRole("button", { name: "返回首页" })).toBeNull();

@@ -801,4 +801,30 @@ describe("CommandPalette", () => {
     const agentRow = screen.getByRole("option", { name: /代码专家/ });
     expect(agentRow.querySelector('svg[data-solar-icon="experts"]')).toHaveClass("oc-solar-experts");
   });
+
+  it("OCV5-1535: 本机执行时 ⌘K 过滤空态仅云端模型，搜索命中时禁用并标注「仅云端可用」", () => {
+    const onSelectModel = vi.fn();
+    const { input } = setup({
+      executionEnv: "desktop",
+      models: [
+        { id: "gpt-6.3-astra-remote", display_name: "GPT-6.3 Astra", placement: "remote_pool" },
+        { id: "claude-opus-5.5", display_name: "Claude Opus 5.5", placement: "local" },
+      ],
+      activeModelId: "gpt-6.3-astra-remote",
+      onSelectModel,
+    });
+
+    // 空搜索仅列出本机可用模型，不露出仅云端模型
+    expect(document.querySelector('[data-palette-key="model:gpt-6.3-astra-remote"]')).not.toBeNull();
+    expect(document.querySelector('[data-palette-key="model:claude-opus-5.5"]')).toBeNull();
+
+    // 显式搜索仅云端模型时，禁用并标注「仅云端可用」，点击不触发切换
+    type(input, "@Claude");
+    const cloudRow = document.querySelector('[data-palette-key="model:claude-opus-5.5"]') as HTMLElement;
+    expect(cloudRow).not.toBeNull();
+    expect(cloudRow).toHaveAttribute("aria-disabled", "true");
+    expect(within(cloudRow).getByTestId("palette-model-cloud-only")).toHaveTextContent("仅云端可用");
+    fireEvent.click(cloudRow);
+    expect(onSelectModel).not.toHaveBeenCalled();
+  });
 });

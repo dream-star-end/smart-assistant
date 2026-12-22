@@ -57,22 +57,6 @@ export function resolveAdvisorModelLabel(
   return matched?.label.trim() || trimmed;
 }
 
-// 折叠时用模式图标与其他功能并列，独立行才展示小队头像。
-function buildIdleSwarmTrayItem(onDismiss?: () => void): ComposerTrayItem {
-  const detail = "多成员并行协作";
-  return {
-    id: "swarm-mode",
-    priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE,
-    tone: "accent",
-    icon: <SolarIcon name="swarm" size={14} />,
-    summary: { leading: <CrewAvatar kind="captain" size="mini" />, detail },
-    label: "蜂群模式",
-    detail,
-    onDismiss,
-    dismissLabel: "关闭蜂群模式",
-  };
-}
-
 function buildRunningSwarmTrayItem(
   swarm: SwarmSnapshot,
   onOpenSwarmBoard?: () => void,
@@ -110,7 +94,7 @@ function buildRunningSwarmTrayItem(
 }
 
 /**
- * 蜂群模式托盘 Provider（兼容独立调用；主渲染链路已收敛至 buildCollabTrayItem 单一互斥输出）。
+ * 蜂群模式托盘 Provider：仅在协作运行中展示快捷看板入口，空闲态由输入区模型胶囊唯一承接，不再重复堆叠托盘。
  */
 export function buildSwarmTrayItem(input: SwarmTrayInput): ComposerTrayItem | null {
   if (!input.swarmSupported || !input.swarmMode) return null;
@@ -122,64 +106,19 @@ export function buildSwarmTrayItem(input: SwarmTrayInput): ComposerTrayItem | nu
     return buildRunningSwarmTrayItem(swarm, input.onOpenSwarmBoard);
   }
 
-  return buildIdleSwarmTrayItem(input.onExitSwarmMode);
+  return null;
 }
 
 /**
- * 统一协作模式（蜂群 / 团队 / 顾问）单一互斥托盘 Provider（OCV5-1053）：
- * - 对所有顶层专家生效（不再限制 main）；非演示模式生效；
- * - 同一时刻最多产出一条协作托盘（swarm / team / advisor 严格互斥）；
- * - 保留运行中蜂群「打开看板」与一键退出协作模式按钮。
+ * 统一协作模式（蜂群 / 圆桌 / 顾问）托盘 Provider：
+ * - 空闲协作模式已由输入区底栏模型胶囊唯一展示，不再在输入框上方重复堆叠空载托盘；
+ * - 仅在蜂群或圆桌实际运行中展示一条运行态快捷条（带「打开看板 / 打开圆桌」入口）。
  */
 export function buildCollabTrayItem(input: CollabTrayInput): ComposerTrayItem | null {
   if (input.demo) return null;
 
   const swarm = input.latestSwarm;
   const isSwarmRunning = Boolean(swarm && (swarm.phase === "starting" || swarm.phase === "running"));
-  const effectiveSwarmActive =
-    input.collabMode === "swarm" ||
-    (input.collabMode === "solo" && Boolean(input.swarmMode && input.swarmSupported));
-
-  if (effectiveSwarmActive) {
-    if (isSwarmRunning && swarm) {
-      return buildRunningSwarmTrayItem(swarm, input.onOpenSwarmBoard);
-    }
-    if (input.swarmSupported === false) return null;
-    return buildIdleSwarmTrayItem(input.onExitCollabMode ?? input.onExitSwarmMode);
-  }
-
-  if (input.collabMode === "team") {
-    if (isSwarmRunning && swarm && swarm.boardMode === "roundtable") {
-      return buildRunningSwarmTrayItem(swarm, input.onOpenSwarmBoard);
-    }
-    return {
-      id: "collab-mode",
-      priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE - 2,
-      tone: "accent",
-      icon: <SolarIcon name="team" size={14} />,
-      label: "圆桌模式",
-      detail: "去中心化跨家族圆桌讨论",
-      onDismiss: input.onExitCollabMode,
-      dismissLabel: "退出圆桌模式",
-    };
-  }
-
-  if (input.collabMode === "advisor") {
-    const advisorLabel =
-      input.advisorModelLabel?.trim() ||
-      resolveAdvisorModelLabel(input.advisorModel, input.advisorModels);
-    return {
-      id: "collab-mode",
-      priority: COMPOSER_TRAY_PRIORITY.ACTIVE_MODE - 2,
-      tone: "info",
-      icon: <SolarIcon name="advisor" size={14} />,
-      label: "顾问模式",
-      detail: advisorLabel || "主模型不变，附带顾问建议",
-      onDismiss: input.onExitCollabMode,
-      dismissLabel: "退出顾问模式",
-    };
-  }
-
   if (isSwarmRunning && swarm) {
     return buildRunningSwarmTrayItem(swarm, input.onOpenSwarmBoard);
   }

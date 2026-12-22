@@ -86,7 +86,7 @@ export function resolveUpdateMenuPresentation({ update = null, updateDownload = 
     const suffix = ver ? ` (${ver})` : ''
     const label =
       updateDownload.platformAction === 'install-and-relaunch'
-        ? `重启以更新${suffix}`
+        ? `重启并更新${suffix}`
         : `打开更新安装包${suffix}`
     return { label, mode: 'install' }
   }
@@ -136,14 +136,14 @@ function buildDesktopExtraMenuItems({
     }] : []),
     {
       id: 'open-local-settings',
-      label: '本地模式与工作区设置…',
+      label: '我的电脑设置…',
       click: () => {
         if (typeof actions.openLocalSettings === 'function') actions.openLocalSettings()
       },
     },
     ...(omitSettings ? [] : [{
       id: 'open-settings',
-      label: '服务器与设置…',
+      label: '桌面设置…',
       accelerator: 'CmdOrCtrl+,',
       registerAccelerator: false,
       click: () => {
@@ -244,7 +244,7 @@ function buildFileMenuItems(options) {
   const items = commandsInGroup('file').map((command) => buildCommandMenuItem(command, options))
   if (typeof options.actions?.openPilot === 'function') {
     items.unshift({
-      id: 'open-pilot', label: '从简 Pilot · 桌面助手', click: options.actions.openPilot,
+      id: 'open-pilot', label: '从简桌面助手', click: options.actions.openPilot,
       ...(options.actions.pilotShortcut ? { accelerator: 'CmdOrCtrl+Shift+Space', registerAccelerator: false } : {}),
     })
   }
@@ -293,7 +293,7 @@ function buildMacAppMenu(options = {}) {
         { type: 'separator' },
         {
           id: 'app-settings',
-          label: '服务器与设置…',
+          label: '桌面设置…',
           accelerator: 'CmdOrCtrl+,',
           registerAccelerator: false,
           click: () => {
@@ -317,7 +317,7 @@ function buildMacAppMenu(options = {}) {
   }
 }
 
-function buildMacEditMenu() {
+function buildEditMenu(platform) {
   return {
     label: '编辑',
     submenu: [
@@ -327,7 +327,9 @@ function buildMacEditMenu() {
       { id: 'edit-cut', label: '剪切', role: 'cut' },
       { id: 'edit-copy', label: '复制', role: 'copy' },
       { id: 'edit-paste', label: '粘贴', role: 'paste' },
-      { id: 'edit-paste-and-match-style', label: '粘贴并匹配样式', role: 'pasteAndMatchStyle' },
+      ...(platform === 'darwin'
+        ? [{ id: 'edit-paste-and-match-style', label: '粘贴并匹配样式', role: 'pasteAndMatchStyle' }]
+        : []),
       { id: 'edit-delete', label: '删除', role: 'delete' },
       { id: 'edit-select-all', label: '全选', role: 'selectAll' },
     ],
@@ -356,21 +358,23 @@ export function buildApplicationMenuTemplate(options = {}) {
       : typeof process !== 'undefined'
         ? process.platform
         : ''
+  const viewSubmenu = [
+    ...commandsInGroup('go').map((command) => buildCommandMenuItem(command, options)),
+    { type: 'separator' },
+    ...commandsInGroup('view').map((command) => buildCommandMenuItem(command, options)),
+  ]
   const base = [
-    {
-      label: '转到',
-      submenu: commandsInGroup('go').map((command) => buildCommandMenuItem(command, options)),
-    },
-    {
-      label: '查看',
-      submenu: commandsInGroup('view').map((command) => buildCommandMenuItem(command, options)),
-    },
     {
       label: '文件',
       submenu: buildFileMenuItems(options),
     },
+    buildEditMenu(platform),
+    {
+      label: '查看',
+      submenu: viewSubmenu,
+    },
   ]
-  const macPrefix = platform === 'darwin' ? [buildMacAppMenu(options), buildMacEditMenu()] : []
+  const macPrefix = platform === 'darwin' ? [buildMacAppMenu(options)] : []
   const macWindowSuffix = platform === 'darwin' ? [buildMacWindowMenu()] : []
   if (!hasDesktopExtraActions(options)) return [...macPrefix, ...base, ...macWindowSuffix]
   return [

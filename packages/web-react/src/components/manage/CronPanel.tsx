@@ -498,7 +498,7 @@ export function CronPanel({
               <span className={cn(META_CLASS, "mt-0.5 flex-wrap")}>
                 {job.oneshot && status !== "done" && <span>一次性</span>}
                 {job.heartbeat && <span>心跳探针</span>}
-                {job.resume === "origin-session" && <span>续跑本对话</span>}
+                {job.resume === "origin-session" && <span>在当前对话里继续执行</span>}
                 {job.deliver && <span>{deliverLabel(job.deliver)}</span>}
                 {job.lastRunAt ? (
                   <span>

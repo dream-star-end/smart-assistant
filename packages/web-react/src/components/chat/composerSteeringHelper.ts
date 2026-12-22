@@ -4,6 +4,7 @@
  */
 import type { MediaRef } from "../../lib/chat/frames";
 import { clearDraft } from "../../lib/composerDraft";
+import { isDeveloperModeEnabled } from "../../lib/developerMode";
 import { parseQuickAskSlashCommand } from "../../lib/quickAskSession";
 
 export function tryRunLocalComposerSlashCommand(opts: {
@@ -54,8 +55,13 @@ export function tryRunLocalComposerSlashCommand(opts: {
 
 export type SlashCommandDef = {
   cmd: string;
+  /** 面向普通用户的中文功能名（主标题）。 */
+  title: string;
+  /** 英文斜杠快捷指令（弱化次级展示）。 */
   label: string;
   desc: string;
+  /** 后台兼容别名（如 `/btw` 归并到 `/ask`），键入时仍可命中与执行。 */
+  aliases?: readonly string[];
 };
 
 export function finiteAttachmentBytes(size: number): number {
@@ -98,35 +104,82 @@ export function availableSlashCommands(opts: {
   hasGoal?: boolean;
   hasCollab?: boolean;
   hasPersistent?: boolean;
+  developerMode?: boolean;
 }): SlashCommandDef[] {
+  const devMode = opts.developerMode ?? isDeveloperModeEnabled();
   const list: SlashCommandDef[] = [];
-  if (opts.hasCompact) {
-    list.push({ cmd: "/compact", label: "/compact", desc: "整理当前会话较早对话，完整记录仍保留" });
-  }
-  if (opts.hasContextHealth) {
-    list.push({ cmd: "/context", label: "/context", desc: "查看当前对话空间使用情况" });
+  if (opts.hasQuickAsk) {
+    list.push({
+      cmd: "/ask",
+      title: "快问小窗",
+      label: "/ask",
+      desc: "在支线快问小窗快速提问，不打断主线",
+      aliases: ["/btw"],
+    });
   }
   if (opts.hasGoal) {
-    list.push({ cmd: "/goal", label: "/goal", desc: "设定或编辑本次会话的长期目标" });
-  }
-  if (opts.hasPersistent) {
-    list.push({ cmd: "/persistent", label: "/persistent", desc: "仅本轮持续执行（无时长/额度上限），可随时停止" });
-  }
-  if (opts.hasQuickAsk) {
-    list.push(
-      { cmd: "/btw", label: "/btw", desc: "在支线快问小窗快速提问，不打断主线" },
-      { cmd: "/ask", label: "/ask", desc: "同 /btw，打开支线快问小窗" },
-    );
+    list.push({
+      cmd: "/goal",
+      title: "会话目标",
+      label: "/goal",
+      desc: "设定或编辑本次会话的长期目标",
+    });
   }
   if (opts.hasCollab) {
     list.push(
-      { cmd: "/advisor", label: "/advisor", desc: "切换为顾问模式（或带问题以顾问协作发送）" },
-      { cmd: "/team", label: "/team", desc: "切换为圆桌模式（多专家独立讨论收敛决议）" },
-      { cmd: "/solo", label: "/solo", desc: "切回单人模式执行" },
+      {
+        cmd: "/advisor",
+        title: "顾问模式",
+        label: "/advisor",
+        desc: "切换为顾问模式（或带问题以顾问协作发送）",
+      },
+      {
+        cmd: "/team",
+        title: "圆桌模式",
+        label: "/team",
+        desc: "切换为圆桌模式（多模型交叉核验形成决议）",
+      },
+      {
+        cmd: "/solo",
+        title: "单人模式",
+        label: "/solo",
+        desc: "切回单人模式执行",
+      },
     );
   }
   if (opts.swarmSupported) {
-    list.push({ cmd: "/swarm", label: "/swarm", desc: "以蜂群多智能体协作执行本轮" });
+    list.push({
+      cmd: "/swarm",
+      title: "蜂群协作",
+      label: "/swarm",
+      desc: "以蜂群多智能体协作执行本轮",
+    });
+  }
+  if (devMode) {
+    if (opts.hasCompact) {
+      list.push({
+        cmd: "/compact",
+        title: "整理较早对话",
+        label: "/compact",
+        desc: "整理当前会话较早对话，完整记录仍保留",
+      });
+    }
+    if (opts.hasContextHealth) {
+      list.push({
+        cmd: "/context",
+        title: "对话空间状态",
+        label: "/context",
+        desc: "查看当前对话空间使用情况",
+      });
+    }
+    if (opts.hasPersistent) {
+      list.push({
+        cmd: "/persistent",
+        title: "单轮持续执行",
+        label: "/persistent",
+        desc: "仅本轮持续执行（无时长/额度上限），可随时停止",
+      });
+    }
   }
   return list;
 }

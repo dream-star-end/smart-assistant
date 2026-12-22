@@ -590,9 +590,13 @@ describe("CronPanel 行(OCV5-360:整行一个点按目标,开关是唯一行内�
 
     fireEvent.click(await screen.findByRole("button", { name: "创建第一个定时任务" }));
 
-    // 高级 Cron 收在折叠项中，默认关闭
+    // 高级执行选项（执行方式/指定模型/思考深度/项目归属/自定义 Cron 表达式）统一折叠，默认关闭
     const advDetails = (await screen.findByTestId("cron-advanced-details")) as HTMLDetailsElement;
     expect(advDetails.open).toBe(false);
+    expect(within(advDetails).getByText("高级执行选项 ▾")).toBeInTheDocument();
+    expect(within(advDetails).getByTestId("cron-execution-fields")).toBeInTheDocument();
+    expect(within(advDetails).getByTestId("cron-project-mode-select")).toBeInTheDocument();
+    expect(within(advDetails).getByTestId("cron-advanced-input")).toBeInTheDocument();
 
     // 非 Asia/Shanghai 时区（UTC）下，默认 09:00 北京时间并排展示「约合你本地时间 01:00」
     const localPreview = await screen.findByTestId("cron-local-time-preview");

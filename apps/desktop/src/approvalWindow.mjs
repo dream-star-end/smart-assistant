@@ -2,18 +2,89 @@ import { APPROVAL_TIMEOUT_MS } from './host/workspace/approval.mjs'
 
 export const APPROVAL_PENDING_CHANNEL = 'approval:pending'
 
+const TOOL_INTENT_LABELS = Object.freeze({
+  write: '写入文件',
+  write_file: '写入文件',
+  'file-write': '写入文件',
+  edit: '修改文件',
+  edit_file: '修改文件',
+  multiedit: '批量修改文件',
+  'file-edit': '修改文件',
+  delete: '删除文件',
+  delete_file: '删除文件',
+  'rm-rf': '删除文件或文件夹',
+  bash: '执行本机命令',
+  shell: '执行本机命令',
+  run_command: '执行本机命令',
+  'git-push': '推送代码到远程仓库',
+  read: '读取文件',
+  read_file: '读取文件',
+})
+
+const RISK_REASON_LABELS = Object.freeze({
+  'workspace-escape': '目标位置在已授权文件夹之外',
+  'sensitive-credential': '涉及账号凭证或密钥等敏感文件',
+  'system-disk': '涉及系统目录或整块磁盘范围',
+  'destructive-shell': '该命令可能删除或覆盖本机数据，操作后无法撤销',
+  unknown: '该操作可能修改本机文件或系统状态',
+})
+
+function humanizeRiskReason(reason, kind) {
+  const raw = String(reason || '').trim()
+  if (raw) {
+    return RISK_REASON_LABELS[raw.toLowerCase()] || raw
+  }
+  const lowerKind = String(kind || '').trim().toLowerCase()
+  if (lowerKind === 'rm-rf') return '删除操作无法撤销，请确认目标路径无误'
+  if (lowerKind === 'git-push') return '将把本地修改推送至远程仓库'
+  return ''
+}
+
+function resolveApprovalIntent(summary = {}) {
+  const explicit = String(summary.summary || '').trim()
+  if (explicit) return explicit
+  const toolKey = String(summary.tool || '').trim().toLowerCase()
+  const kindKey = String(summary.kind || '').trim().toLowerCase()
+  const base = TOOL_INTENT_LABELS[toolKey] || TOOL_INTENT_LABELS[kindKey] || '执行本机操作'
+  const targetPath = String(summary.path || '').trim()
+  if (targetPath && (base.includes('文件') || base.includes('目录'))) {
+    return `${base}：${targetPath}`
+  }
+  return base
+}
+
 export function formatApprovalDetail(summary = {}) {
-  const tool = String(summary.tool ?? '')
-  const command = String(summary.command ?? '')
-  const workspaceRoot = String(summary.workspaceRoot ?? '')
-  return `工具：${tool}\n命令：${command}\n工作区：${workspaceRoot}`
+  const lines = []
+  const intent = resolveApprovalIntent(summary)
+  lines.push(`操作意图：${intent}`)
+  const targetPath = String(summary.path || '').trim()
+  if (targetPath && !intent.includes(targetPath)) {
+    lines.push(`目标文件：${targetPath}`)
+  }
+  const command = String(summary.command || '').trim()
+  if (command && !intent.includes(command)) {
+    lines.push(`执行命令：${command}`)
+  }
+  const workspaceRoot = String(summary.workspaceRoot || '').trim()
+  if (workspaceRoot) {
+    lines.push(`工作文件夹：${workspaceRoot}`)
+  }
+  const risk = humanizeRiskReason(summary.riskReason, summary.kind)
+  if (risk) {
+    lines.push(`风险原因：${risk}`)
+  }
+  return lines.join('\n')
 }
 
 export function summarizeApprovalRequest(info = {}) {
   const detail = info.detail && typeof info.detail === 'object' ? info.detail : {}
   return {
     tool: String(detail.toolName || info.kind || ''),
+    kind: String(info.kind || ''),
     command: String(info.command || detail.command || ''),
+    path: String(detail.path || info.path || ''),
+    summary: String(detail.summary || info.summary || ''),
+    riskReason: String(detail.riskReason || info.riskReason || ''),
     workspaceRoot: String(detail.workspaceRoot || ''),
   }
 }

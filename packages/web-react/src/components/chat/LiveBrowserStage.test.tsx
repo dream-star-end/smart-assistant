@@ -98,6 +98,19 @@ describe("LiveBrowserStage", () => {
     expect(sendActionMock).not.toHaveBeenCalled();
   });
 
+  test("OCV5-1535: 空态快捷入口使用大众友好站点（不含 Google Scholar / arXiv / GitHub）", async () => {
+    fetchLiveMock.mockResolvedValue({ available: true, active: false });
+
+    render(<LiveBrowserStage agentId="main" auth={MOCK_AUTH} />);
+    const idle = await screen.findByTestId("live-browser-idle");
+    expect(idle).toHaveTextContent("必应搜索");
+    expect(idle).toHaveTextContent("维基百科");
+    expect(idle).toHaveTextContent("知乎");
+    expect(idle.textContent).not.toContain("Google Scholar");
+    expect(idle.textContent).not.toContain("arXiv");
+    expect(idle.textContent).not.toContain("GitHub");
+  });
+
   test("supports takeover click coordinate normalization, text typing, and handback composer prefill", async () => {
     fetchLiveMock.mockResolvedValue(ACTIVE_STATE);
     sendActionMock.mockResolvedValue({

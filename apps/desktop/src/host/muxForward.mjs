@@ -87,11 +87,22 @@ function headersToNode(headers) {
   return out
 }
 
-function notImplemented() {
+function notImplemented(pathname = '') {
+  const pathLabel = String(pathname || '').split('?')[0]
+  const message = pathLabel.startsWith('/api/file') || pathLabel.startsWith('/api/media/')
+    ? '该文件或媒体操作暂不支持通过本机直连处理，请改用云端模式或稍后重试'
+    : '当前本机模式暂不支持该功能，请切换至云端模式后重试'
   return {
     status: 501,
-    headers: [{ k: 'content-type', v: 'application/json' }],
-    body: Buffer.from(JSON.stringify({ error: { code: 'NOT_IMPLEMENTED' } }), 'utf8'),
+    headers: [{ k: 'content-type', v: 'application/json; charset=utf-8' }],
+    body: Buffer.from(JSON.stringify({
+      error: {
+        code: 'NOT_IMPLEMENTED',
+        message,
+        fallbackHint: 'cloud',
+        ...(pathLabel ? { path: pathLabel } : {}),
+      },
+    }), 'utf8'),
   }
 }
 
@@ -103,7 +114,7 @@ export function createMuxHttpForwarder({
 }) {
   async function handler(req) {
     const decision = classifyMuxHttp(req.method, req.path)
-    if (decision === 'not_implemented') return notImplemented()
+    if (decision === 'not_implemented') return notImplemented(req.path)
     const path = req.path || '/'
     const headers = applyLocalBridgeHeaders(headersToNode(req.headers), localBridgeToken)
     headers.host = `127.0.0.1:${gatewayPort}`
@@ -111,7 +122,13 @@ export function createMuxHttpForwarder({
     if (body) headers['content-length'] = String(body.length)
     return await new Promise((resolve) => {
       const timer = setTimeout(() => {
-        resolve({ status: 504, headers: [], body: Buffer.from('{"error":{"code":"TIMEOUT"}}') })
+        resolve({
+          status: 504,
+          headers: [{ k: 'content-type', v: 'application/json; charset=utf-8' }],
+          body: Buffer.from(JSON.stringify({
+            error: { code: 'TIMEOUT', message: '本机服务响应超时，请稍后重试' },
+          }), 'utf8'),
+        })
       }, timeoutMs)
       timer.unref?.()
       const upstream = http.request({

@@ -15,6 +15,7 @@ export const HostToElectron = Object.freeze({
   START_GATEWAY: 'start-gateway',
   STOP_GATEWAY: 'stop-gateway',
   GATEWAY_STATE: 'gateway-state',
+  RUNTIME_PROGRESS: 'runtime-progress',
 })
 
 export const ElectronToHost = Object.freeze({

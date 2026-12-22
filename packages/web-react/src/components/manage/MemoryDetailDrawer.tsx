@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useId, useState } from "react";
 import { api, apiErrorMessage } from "../../lib/api";
+import { useDeveloperMode } from "../../lib/developerMode";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import {
@@ -111,8 +112,10 @@ function EditMemoryDrawer({
   const [err, setErr] = useState<string | null>(null);
   const [conflict, setConflict] = useState<{ content: string; version: string } | null>(null);
   const [retryKey, setRetryKey] = useState(0);
+  const [developerMode] = useDeveloperMode();
   const [confirm, confirmEl] = useConfirm();
   const sourceId = useId();
+  const effectiveSourceMode = developerMode && sourceMode;
 
   const normalizeFront = useCallback(
     (f: MemoryFront | null): MemoryFront =>
@@ -422,7 +425,7 @@ function EditMemoryDrawer({
                   </Alert>
                 )}
 
-                {sourceMode ? (
+                {effectiveSourceMode ? (
                   <div className="flex flex-col gap-2">
                     <div className="oc-code-shell rounded-xl">
                       <div className="oc-code-shell-header flex items-center gap-2 px-3.5 py-2 text-caption font-medium text-muted">
@@ -554,7 +557,7 @@ function EditMemoryDrawer({
                           </dd>
                         </div>
                       )}
-                      {file.sourceSessionId && (
+                      {developerMode && file.sourceSessionId && (
                         <div className="col-span-2">
                           <dt className="text-faint">关联会话</dt>
                           <dd className="mt-0.5 truncate font-mono text-caption text-muted">
@@ -566,34 +569,36 @@ function EditMemoryDrawer({
                   )}
                 </div>
 
-                {/* 底部折叠：高级（查看/编辑源码） */}
-                <div className="border-t border-border/70 pt-2">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setShowAdvanced((v) => !v)}
-                    aria-expanded={showAdvanced}
-                    className="-ml-2.5 gap-1 font-normal text-muted"
-                  >
-                    <ChevronRight
-                      size={13}
-                      aria-hidden="true"
-                      className={cn("transition-transform", showAdvanced && "rotate-90")}
-                    />
-                    高级（查看/编辑源码）
-                  </Button>
-                  {showAdvanced && (
-                    <div className="oc-surface-recessed mt-2 flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5">
-                      <label
-                        htmlFor={sourceId}
-                        className="cursor-pointer text-caption font-medium text-muted"
-                      >
-                        编辑源码
-                      </label>
-                      <Switch id={sourceId} checked={sourceMode} onCheckedChange={setSourceMode} />
-                    </div>
-                  )}
-                </div>
+                {/* 底部折叠：高级（查看/编辑源码）— 仅开启开发者模式时展示 */}
+                {developerMode && (
+                  <div className="border-t border-border/70 pt-2">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setShowAdvanced((v) => !v)}
+                      aria-expanded={showAdvanced}
+                      className="-ml-2.5 gap-1 font-normal text-muted"
+                    >
+                      <ChevronRight
+                        size={13}
+                        aria-hidden="true"
+                        className={cn("transition-transform", showAdvanced && "rotate-90")}
+                      />
+                      高级（查看/编辑源码）
+                    </Button>
+                    {showAdvanced && (
+                      <div className="oc-surface-recessed mt-2 flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5">
+                        <label
+                          htmlFor={sourceId}
+                          className="cursor-pointer text-caption font-medium text-muted"
+                        >
+                          编辑源码
+                        </label>
+                        <Switch id={sourceId} checked={sourceMode} onCheckedChange={setSourceMode} />
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -673,6 +678,7 @@ function CreateMemoryDrawer({
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [developerMode] = useDeveloperMode();
   const [confirm, confirmEl] = useConfirm();
 
   const setFront = useCallback(
@@ -846,39 +852,41 @@ function CreateMemoryDrawer({
                 )}
               </div>
 
-              <div className="border-t border-border/70 pt-2">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setShowAdvanced((v) => !v)}
-                  aria-expanded={showAdvanced}
-                  className="-ml-2.5 gap-1 font-normal text-muted"
-                >
-                  <ChevronRight
-                    size={13}
-                    aria-hidden="true"
-                    className={cn("transition-transform", showAdvanced && "rotate-90")}
-                  />
-                  高级（自定义存储标识）
-                </Button>
-                {showAdvanced && (
-                  <div className="oc-surface-recessed mt-2 rounded-xl p-3">
-                    <Field
-                      label="存储标识"
-                      hint={`留空则自动使用 ${filename.replace(/\.md$/i, "")}。`}
-                      error={fileError ?? undefined}
-                    >
-                      <Input
-                        value={customFile}
-                        onChange={(e) => setCustomFile(e.target.value)}
-                        placeholder="例如 user-preferences"
-                        autoComplete="off"
-                        spellCheck={false}
-                      />
-                    </Field>
-                  </div>
-                )}
-              </div>
+              {developerMode && (
+                <div className="border-t border-border/70 pt-2">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setShowAdvanced((v) => !v)}
+                    aria-expanded={showAdvanced}
+                    className="-ml-2.5 gap-1 font-normal text-muted"
+                  >
+                    <ChevronRight
+                      size={13}
+                      aria-hidden="true"
+                      className={cn("transition-transform", showAdvanced && "rotate-90")}
+                    />
+                    高级（自定义存储标识）
+                  </Button>
+                  {showAdvanced && (
+                    <div className="oc-surface-recessed mt-2 rounded-xl p-3">
+                      <Field
+                        label="存储标识"
+                        hint={`留空则自动使用 ${filename.replace(/\.md$/i, "")}。`}
+                        error={fileError ?? undefined}
+                      >
+                        <Input
+                          value={customFile}
+                          onChange={(e) => setCustomFile(e.target.value)}
+                          placeholder="例如 user-preferences"
+                          autoComplete="off"
+                          spellCheck={false}
+                        />
+                      </Field>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 

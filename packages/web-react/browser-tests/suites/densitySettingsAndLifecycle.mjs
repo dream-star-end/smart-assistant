@@ -218,14 +218,12 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
       throw new Error("设置壳探针默认就把 Dialog 打开了，会盖住其余 harness");
     }
 
-    // 390 移动端采用原生全屏分组首页 + 二级钻入（无 tablist，不展示快捷键），覆盖账户/用量与计费/通用/记忆(内嵌)/反馈/关于。
+    // 390 移动端采用原生全屏分组首页 + 二级钻入（无 tablist，不展示快捷键），覆盖重组后的精简分区（账户与账单/通用偏好/记忆与个性化/关于与反馈）。
     const MOBILE_SECTIONS = [
-      ["account", "账户", "积分余额"],
-      ["usage", "用量与计费", "会话用量明细"],
-      ["preferences", "通用", "外观"],
-      ["memory", "记忆", "还没有长期记忆"],
-      ["feedback", "反馈", "反馈内容"],
-      ["about", "关于", "Clarvy · 让复杂，从简。"],
+      ["account", "账户与账单", "积分余额"],
+      ["preferences", "通用偏好", "外观"],
+      ["memory", "记忆与个性化", "还没有长期记忆"],
+      ["about", "关于与反馈", "Clarvy · 让复杂，从简。"],
     ];
 
     async function assertNoOverflow(dialog, label) {
@@ -264,8 +262,8 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
         }
         if ((await dialog.getByTestId("settings-account-card").count()) !== 1 ||
             (await dialog.getByRole("searchbox", { name: "搜索" }).count()) !== 1 ||
-            (await dialog.getByRole("tab", { name: "记忆", exact: true }).count()) !== 1) {
-          throw new Error(`1440 设置左导缺少账号卡、搜索框或内嵌「记忆」分区(${theme})`);
+            (await dialog.getByRole("tab", { name: "记忆与个性化", exact: true }).count()) !== 1) {
+          throw new Error(`1440 设置左导缺少账号卡、搜索框或内嵌「记忆与个性化」分区(${theme})`);
         }
       }
     }

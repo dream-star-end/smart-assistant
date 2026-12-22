@@ -397,41 +397,42 @@ describe("Sidebar 会话列表", () => {
     expect(screen.queryByRole("button", { name: "退出登录" })).toBeNull();
     expect(screen.queryByRole("button", { name: "反馈与帮助" })).toBeNull();
 
-    // 底栏移除旧「案例展厅」和「主题切换」按钮，改放全局站内信铃铛与未读状态点
+    // 底栏移除旧「案例展厅」和「主题切换」按钮，改放全局消息通知铃铛与未读状态点
     expect(screen.queryByRole("button", { name: "打开案例展厅" })).toBeNull();
     expect(screen.queryByRole("button", { name: /切换主题/ })).toBeNull();
     const inboxBtn = screen.getByTestId("sidebar-inbox-btn");
-    expect(inboxBtn).toHaveAttribute("aria-label", "站内信（86 条未读）");
-    expect(inboxBtn).toHaveAttribute("title", "站内信（86 条未读）");
+    expect(inboxBtn).toHaveAttribute("aria-label", "有 86 条未读消息");
+    expect(inboxBtn).toHaveAttribute("title", "有 86 条未读消息");
     expect(screen.getByTestId("sidebar-inbox-badge")).toHaveAttribute("data-unread-count", "86");
     fireEvent.click(inboxBtn);
     expect(onOpenInbox).toHaveBeenCalledTimes(1);
 
     openAccountMenu();
-    // 顶部计费卡可点击直达账户与计费，并展示完整千分位积分
+    // 顶部计费卡可点击直达账户与账单，并展示完整千分位积分
     const billingCard = screen.getByTestId("account-menu-billing-card");
     expect(billingCard.tagName).toBe("BUTTON");
     expect(billingCard).toHaveTextContent("1,696,777 积分");
 
-    // 内联三段主题切换控件（点击不关闭菜单）
+    // 内联三段主题切换控件（浅色 / 深色 / 跟随系统，点击不关闭菜单）
     const themeGroup = screen.getByTestId("account-menu-theme-control");
     expect(themeGroup).toHaveAttribute("role", "radiogroup");
     expect(within(themeGroup).getByRole("radio", { name: "浅色" })).toHaveAttribute("aria-checked", "true");
+    expect(within(themeGroup).getByRole("radio", { name: "跟随系统" })).toBeInTheDocument();
     fireEvent.click(within(themeGroup).getByRole("radio", { name: "深色" }));
     expect(onSetTheme).toHaveBeenCalledWith("dark");
     expect(screen.getByRole("menu")).toBeInTheDocument();
 
-    // 管理中心 / 市场不再出现在账号菜单
+    // 管理中心 / 市场 / 媒体工坊 / 视频任务 / 聊天应用均不再堆在账号菜单
     expect(screen.queryByRole("menuitem", { name: /管理中心/ })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: /^市场/ })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "媒体工坊" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "视频任务" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "聊天应用" })).toBeNull();
 
-    // 管理与接入分组标签与条目
-    expect(screen.getByText("管理与接入")).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: /^组织/ })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: /管理后台/ })).toHaveAttribute("href", "/admin.html");
-    expect(screen.getByRole("menuitem", { name: "媒体工坊" })).toBeInTheDocument();
 
-    // 点顶部计费卡直达账户与计费并关闭菜单
+    // 点顶部计费卡直达账户与账单并关闭菜单
     fireEvent.click(billingCard);
     expect(onOpenAccount).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("menu")).toBeNull();
@@ -445,23 +446,17 @@ describe("Sidebar 会话列表", () => {
     expect(onOpenTutorial).toHaveBeenCalledTimes(1);
 
     openAccountMenu();
-    fireEvent.click(screen.getByRole("menuitem", { name: "视频任务" }));
-    expect(onOpenMediaTasks).toHaveBeenCalledTimes(1);
-
-    openAccountMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "退出登录" }));
     expect(onLogout).toHaveBeenCalledTimes(1);
   });
 
-  it("个人版聊天应用对普通用户可见且可独立打开，不显示管理后台", () => {
+  it("聊天应用已迁入设置「我的电脑与渠道」，账号菜单不再重复展示", () => {
     const onOpenChatApps = vi.fn();
-    renderSidebar({ onOpenChatApps, showAdmin: false, user: { ...user, role: "user" } });
+    renderSidebar({ onOpenAccount: () => {}, onOpenChatApps, showAdmin: false, user: { ...user, role: "user" } });
     openAccountMenu();
-    expect(screen.getByText("管理与接入")).toBeInTheDocument();
+    expect(screen.queryByText("管理与接入")).toBeNull();
     expect(screen.queryByText("管理后台")).toBeNull();
-    fireEvent.click(screen.getByRole("menuitem", { name: "聊天应用" }));
-    expect(onOpenChatApps).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "聊天应用" })).toBeNull();
   });
 
   it("未传 onOpenPreferences 时点「设置」回退触发 onOpenAccount；普通用户不显示「管理与接入」标题", () => {
@@ -473,9 +468,9 @@ describe("Sidebar 会话列表", () => {
     expect(onOpenAccount).toHaveBeenCalledTimes(1);
   });
 
-  it("站内信无未读（unreadCount=0 或缺省）时不渲染未读状态点", () => {
+  it("消息通知无未读（unreadCount=0 或缺省）时不渲染未读状态点", () => {
     const { rerender } = renderSidebar({ onOpenInbox: () => {}, unreadCount: 0 });
-    expect(screen.getByTestId("sidebar-inbox-btn")).toHaveAttribute("aria-label", "站内信");
+    expect(screen.getByTestId("sidebar-inbox-btn")).toHaveAttribute("aria-label", "消息通知");
     expect(screen.queryByTestId("sidebar-inbox-badge")).toBeNull();
     rerender(
       sidebarEl({
@@ -485,25 +480,43 @@ describe("Sidebar 会话列表", () => {
       }),
     );
     expect(screen.getByTestId("sidebar-inbox-badge")).toHaveAttribute("data-unread-count", "3");
-    expect(screen.getByTestId("sidebar-inbox-btn")).toHaveAttribute("aria-label", "站内信（3 条未读）");
+    expect(screen.getByTestId("sidebar-inbox-btn")).toHaveAttribute("aria-label", "有 3 条未读消息");
   });
 
-  it("仅运维告警未读时铃铛点降为中性色调并标注运维告警文案，有个人/账单/自动化未读时保持主未读点", () => {
+  it("普通用户禁止暴露运维告警文案，仅管理员展示运维告警未读", () => {
     const { rerender } = renderSidebar({
+      user: { id: "u-normal", displayName: "普通用户", roles: ["user"], role: "user" },
+      showAdmin: false,
       onOpenInbox: () => {},
       unreadCount: 12,
       inboxUnreadByCategory: { operations: 12 },
     });
-    const btn = screen.getByTestId("sidebar-inbox-btn");
+    const normalBtn = screen.getByTestId("sidebar-inbox-btn");
+    expect(normalBtn).toHaveAttribute("aria-label", "有 12 条未读消息");
+    expect(normalBtn).not.toHaveAttribute("title", expect.stringContaining("运维告警"));
+
+    rerender(
+      sidebarEl({
+        sessions,
+        user: { id: "u-admin", displayName: "管理员", roles: ["admin"], role: "admin" },
+        showAdmin: true,
+        onOpenInbox: () => {},
+        unreadCount: 12,
+        inboxUnreadByCategory: { operations: 12 },
+      }),
+    );
+    const adminBtn = screen.getByTestId("sidebar-inbox-btn");
     const badge = screen.getByTestId("sidebar-inbox-badge");
-    expect(btn).toHaveAttribute("aria-label", "站内信（12 条运维告警未读）");
-    expect(btn).toHaveAttribute("title", "站内信（12 条运维告警未读）");
+    expect(adminBtn).toHaveAttribute("aria-label", "消息通知（12 条运维告警未读）");
+    expect(adminBtn).toHaveAttribute("title", "消息通知（12 条运维告警未读）");
     expect(badge).toHaveAttribute("data-tone", "idle");
     expect(badge).toHaveAttribute("data-unread-scope", "operations");
 
     rerender(
       sidebarEl({
         sessions,
+        user: { id: "u-admin", displayName: "管理员", roles: ["admin"], role: "admin" },
+        showAdmin: true,
         onOpenInbox: () => {},
         unreadCount: 14,
         inboxUnreadByCategory: { operations: 12, user: 2 },
@@ -511,14 +524,14 @@ describe("Sidebar 会话列表", () => {
     );
     const updatedBtn = screen.getByTestId("sidebar-inbox-btn");
     const updatedBadge = screen.getByTestId("sidebar-inbox-badge");
-    expect(updatedBtn).toHaveAttribute("aria-label", "站内信（14 条未读）");
-    expect(updatedBtn).toHaveAttribute("title", "站内信（14 条未读）");
+    expect(updatedBtn).toHaveAttribute("aria-label", "有 14 条未读消息");
+    expect(updatedBtn).toHaveAttribute("title", "有 14 条未读消息");
     expect(updatedBadge).toHaveAttribute("data-status", "unread");
     expect(updatedBadge).toHaveAttribute("data-tone", "done");
     expect(updatedBadge).not.toHaveAttribute("data-unread-scope");
   });
 
-  it("账号菜单在「意见反馈」正下方展示「更新日志」（含版本号与未读提示），且不再含代理直连入口", () => {
+  it("账号菜单将帮助/反馈/更新日志收敛为「帮助与反馈」入口（带未读提示），且不再含代理直连入口", () => {
     const onOpenChangelog = vi.fn();
     const onCheckChangelog = vi.fn();
     renderSidebar({
@@ -535,18 +548,9 @@ describe("Sidebar 会话列表", () => {
     expect(screen.queryByRole("menuitem", { name: /直连/ })).toBeNull();
     expect(screen.queryByText("管理与接入")).toBeNull();
 
-    const items = screen.getAllByRole("menuitem");
-    const feedbackIdx = items.findIndex((el) => el.textContent?.includes("意见反馈"));
-    const changelogIdx = items.findIndex((el) => el.textContent?.includes("更新日志"));
-    expect(feedbackIdx).toBeGreaterThanOrEqual(0);
-    expect(changelogIdx).toBe(feedbackIdx + 1);
-
-    const changelogItem = items[changelogIdx];
-    expect(within(changelogItem).getByTestId("account-menu-changelog-version")).toHaveTextContent("v1.0.0.1");
-    expect(within(changelogItem).getByRole("img", { name: "有新版本更新" })).toBeInTheDocument();
-
-    fireEvent.click(changelogItem);
-    expect(onOpenChangelog).toHaveBeenCalledTimes(1);
+    const helpTrigger = screen.getByTestId("account-menu-help-feedback");
+    expect(helpTrigger).toHaveTextContent("帮助与反馈");
+    expect(within(helpTrigger).getByRole("img", { name: "有新版本更新" })).toBeInTheDocument();
   });
 
   it("「API 接入」已收敛至设置中心，账号菜单不再重复外置（即使传入兼容 prop onOpenApiAccess）", () => {
@@ -2536,7 +2540,9 @@ describe("Sidebar 项目归档/置顶（P2）", () => {
     });
     const names = screen.getAllByRole("button", { name: /^项目 .+ 更多$/ }).map((b) => b.getAttribute("aria-label"));
     expect(names).toEqual(["项目 乙 更多", "项目 甲 更多"]);
-    expect(screen.getByRole("button", { name: "已归档和最近删除的项目" })).toBeInTheDocument();
+    fireEvent.pointerDown(screen.getByTestId("sidebar-view-more"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    expect(await screen.findByRole("menuitem", { name: "已归档和最近删除的项目" })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
     fireEvent.pointerDown(screen.getByRole("button", { name: "项目 甲 更多" }), { button: 0, ctrlKey: false, pointerType: "mouse" });
     fireEvent.click(await screen.findByRole("menuitem", { name: "置顶" }));
     expect(onToggleProjectPin).toHaveBeenCalledWith(expect.objectContaining({ id: "p-aaaa" }));
@@ -2630,9 +2636,10 @@ describe("Sidebar UI-1 层级与 Manus 2.0 信息架构", () => {
     expect(screen.queryByTestId("marketplace-nav")).toBeNull();
     expect(screen.queryByTestId("sidebar-group-explore")).toBeNull();
 
-    // 顶区具备最大高度与内部滚动保护，避免窄矮屏展开分组时挤出下方会话列表
+    // 顶区不再设 max-h-[62%] 内部滚动容器，消除侧栏双滚动条隐患
     const primary = document.querySelector("[data-product-entry-scope='sidebar-primary']")!;
-    expect(primary).toHaveClass("max-h-[62%]", "overflow-y-auto");
+    expect(primary).not.toHaveClass("max-h-[62%]");
+    expect(primary).not.toHaveClass("overflow-y-auto");
 
     // 低频轻分组默认折叠，点击展开后单列展示「插件 / 技能 / 网站 / 专家」并持久化到桌面 localStorage
     const workspaceGroup = screen.getByTestId("sidebar-group-workspace");
@@ -3179,7 +3186,7 @@ describe("Sidebar 运行位置", () => {
     expect(bar.queryByRole("button", { name: /更多会话操作/ })).toBeNull();
   });
 
-  it("只给本机对话加电脑小图标，有本机对话时出现「全部 / 云端 / 本机」筛选", async () => {
+  it("只给本机对话加电脑小图标，有本机对话时在「⋯」更多菜单中提供「全部 / 云端 / 本机」筛选", async () => {
     renderSidebar({
       ...projectsOn,
       sessions: [
@@ -3192,21 +3199,28 @@ describe("Sidebar 运行位置", () => {
     const cloudRow = screen.getByRole("button", { name: "云端周报" });
     expect(within(cloudRow).queryByTestId("session-row-local")).toBeNull();
 
-    fireEvent.pointerDown(screen.getByTestId("sidebar-env-filter"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    const openMore = () =>
+      fireEvent.pointerDown(screen.getByTestId("sidebar-view-more"), {
+        button: 0,
+        ctrlKey: false,
+        pointerType: "mouse",
+      });
+
+    openMore();
     fireEvent.click(await screen.findByTestId("sidebar-env-filter-local"));
     await waitFor(() => expect(screen.queryByRole("button", { name: "云端周报" })).toBeNull());
     expect(screen.getByRole("button", { name: "本机脚本" })).toBeInTheDocument();
-    expect(screen.getByTestId("sidebar-env-filter")).toHaveTextContent("本机");
+    expect(screen.getByTestId("sidebar-view-more")).toHaveTextContent("本机");
 
-    fireEvent.pointerDown(screen.getByTestId("sidebar-env-filter"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    openMore();
     fireEvent.click(await screen.findByTestId("sidebar-env-filter-cloud"));
     await waitFor(() => expect(screen.queryByRole("button", { name: "本机脚本" })).toBeNull());
     expect(screen.getByRole("button", { name: "云端周报" })).toBeInTheDocument();
   });
 
-  it("纯云端账号不显示运行位置筛选", () => {
+  it("纯云端账号且无多选/归档时不显示多余的「⋯」菜单", () => {
     renderSidebar({ ...projectsOn, sessions: listSessions });
-    expect(screen.queryByTestId("sidebar-env-filter")).toBeNull();
+    expect(screen.queryByTestId("sidebar-view-more")).toBeNull();
   });
 
   it("侧栏用带悬停提示和无障碍名称的＋图标新建项目，不占用文字宽度", () => {

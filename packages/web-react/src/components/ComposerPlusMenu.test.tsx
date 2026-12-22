@@ -15,11 +15,13 @@ import {
   type ComposerRecentSession,
 } from "./ComposerPlusMenu";
 import { notifySkillsCatalogChanged } from "../lib/composerSkillsHelper";
+import { setDeveloperModeEnabled } from "../lib/developerMode";
 
 loadBeforeAll(() => preloadComposerPlusMenuContent());
 
 afterEach(() => {
   cleanup();
+  setDeveloperModeEnabled(false);
   vi.unstubAllGlobals();
 });
 
@@ -111,18 +113,18 @@ describe("ComposerPlusMenu (OCV5-997 术语统一 / 暗色浮层 / 二级面板�
     expect(screen.queryByText("本地文件")).toBeNull();
 
     const recentBtn = screen.getByTestId("composer-menu-recent-tasks");
-    expect(recentBtn).toHaveTextContent("最近会话");
+    expect(recentBtn).toHaveTextContent("引用其他对话");
     expect(recentBtn).not.toHaveTextContent("最近的任务");
 
     fireEvent.click(recentBtn);
     const tasksPanel = screen.getByTestId("composer-menu-tasks-panel");
-    expect(tasksPanel).toHaveTextContent("最近会话");
-    expect(screen.getByPlaceholderText("搜索最近会话…")).toBeInTheDocument();
-    expect(tasksPanel).toHaveTextContent("暂无最近会话");
+    expect(tasksPanel).toHaveTextContent("引用其他对话");
+    expect(screen.getByPlaceholderText("搜索要引用的对话…")).toBeInTheDocument();
+    expect(tasksPanel).toHaveTextContent("暂无可引用的对话");
     expect(tasksPanel.textContent).not.toContain("任务");
   });
 
-  test("最近会话空搜索过滤与未命名会话兜底均使用「会话」术语", () => {
+  test("引用其他对话空搜索过滤与未命名会话兜底", () => {
     render(
       <ControlledPlusMenu
         recentSessions={[
@@ -135,12 +137,12 @@ describe("ComposerPlusMenu (OCV5-997 术语统一 / 暗色浮层 / 二级面板�
     fireEvent.click(screen.getByTestId("composer-menu-recent-tasks"));
     expect(screen.getByTestId("composer-task-option-s2")).toHaveTextContent("未命名会话");
 
-    const search = screen.getByPlaceholderText("搜索最近会话…");
+    const search = screen.getByPlaceholderText("搜索要引用的对话…");
     fireEvent.change(search, { target: { value: "不存在的关键词" } });
-    expect(screen.getByTestId("composer-menu-tasks-panel")).toHaveTextContent("没有匹配的会话");
+    expect(screen.getByTestId("composer-menu-tasks-panel")).toHaveTextContent("没有匹配的对话");
   });
 
-  test("最近会话二级面板支持 ArrowDown / ArrowUp / Home / End 循环移动焦点与 Escape 返回", () => {
+  test("引用其他对话二级面板支持 ArrowDown / ArrowUp / Home / End 循环移动焦点与 Escape 返回", () => {
     render(
       <ControlledPlusMenu
         recentSessions={[
@@ -152,7 +154,7 @@ describe("ComposerPlusMenu (OCV5-997 术语统一 / 暗色浮层 / 二级面板�
     );
 
     fireEvent.click(screen.getByTestId("composer-menu-recent-tasks"));
-    const search = screen.getByPlaceholderText("搜索最近会话…");
+    const search = screen.getByPlaceholderText("搜索要引用的对话…");
     const opt1 = screen.getByTestId("composer-task-option-s1");
     const opt2 = screen.getByTestId("composer-task-option-s2");
     const opt3 = screen.getByTestId("composer-task-option-s3");
@@ -338,15 +340,16 @@ describe("ComposerPlusMenu (OCV5-997 术语统一 / 暗色浮层 / 二级面板�
 
     const list = screen.getByTestId("composer-menu-active-plugins");
     expect(within(list).getByText("高德地图 MCP")).toBeInTheDocument();
-    expect(within(list).getByText("MCP")).toBeInTheDocument();
-    expect(within(list).getByText("5 工具")).toBeInTheDocument();
+    // 默认消费级视图隐藏原始 MCP / N 工具 工程计数
+    expect(within(list).queryByText("MCP")).toBeNull();
+    expect(within(list).queryByText("5 工具")).toBeNull();
     expect(screen.getByTestId("composer-active-plugin-p1")).toHaveAttribute("data-plugin-status", "active");
     expect(screen.getByTestId("composer-active-plugin-p1")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("composer-active-plugin-p2")).toHaveAttribute("data-plugin-status", "degraded");
     expect(screen.getByTestId("composer-active-plugin-p3")).toHaveAttribute("data-plugin-status", "error");
 
     // 4) 搜索过滤支持 GitHub 与插件名/类型
-    const search = screen.getByPlaceholderText("搜索已启用插件、MCP 或 GitHub…");
+    const search = screen.getByPlaceholderText("搜索已启用插件…");
     fireEvent.change(search, { target: { value: "飞书" } });
     expect(screen.queryByTestId("composer-menu-repo")).toBeNull();
     expect(screen.queryByTestId("composer-active-plugin-p1")).toBeNull();
@@ -534,6 +537,55 @@ describe("ComposerPlusMenu (OCV5-997 术语统一 / 暗色浮层 / 二级面板�
       expect(svg).not.toBeNull();
       expect(svg).toHaveClass("oc-solar-icon", `oc-solar-${icon}`);
     }
+  });
+
+  test("OCV5-1535: 日常 + 菜单保留应用开发模式入口但默认隐藏 8 页签开发者工具，进入应用模式后才露出开发者工具", () => {
+    const { rerender } = render(
+      <ComposerPlusMenu
+        open
+        onOpenChange={() => {}}
+        canGoal={false}
+        visibleGoal={null}
+        onOpenGoal={() => {}}
+        onToggleAppMode={() => {}}
+        onAppDraft={() => {}}
+        appMode={false}
+      />,
+    );
+    expect(screen.getByTestId("composer-menu-app-kit")).toBeInTheDocument();
+    expect(screen.queryByTestId("composer-menu-app-tools")).toBeNull();
+
+    // 已处于应用开发模式时展示开发者工具
+    rerender(
+      <ComposerPlusMenu
+        open
+        onOpenChange={() => {}}
+        canGoal={false}
+        visibleGoal={null}
+        onOpenGoal={() => {}}
+        onToggleAppMode={() => {}}
+        onAppDraft={() => {}}
+        appMode={true}
+      />,
+    );
+    expect(screen.getByTestId("composer-menu-app-kit")).toBeInTheDocument();
+    expect(screen.getByTestId("composer-menu-app-tools")).toBeInTheDocument();
+
+    setDeveloperModeEnabled(true);
+    rerender(
+      <ComposerPlusMenu
+        open
+        onOpenChange={() => {}}
+        canGoal={false}
+        visibleGoal={null}
+        onOpenGoal={() => {}}
+        onToggleAppMode={() => {}}
+        onAppDraft={() => {}}
+        appMode={false}
+      />,
+    );
+    expect(screen.getByTestId("composer-menu-app-kit")).toBeInTheDocument();
+    expect(screen.queryByTestId("composer-menu-app-tools")).toBeNull();
   });
 
   test("OCV5-1106: 使用专家二级面板支持 专家 | 专家团 切换、按名称/能力搜索、科研门控隐藏科研团与原地选中专家团", async () => {

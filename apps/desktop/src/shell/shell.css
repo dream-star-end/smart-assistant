@@ -20,6 +20,7 @@
   --success: #156e42;
   --danger: #b4232c;
   --shadow: 0 12px 34px -4px rgba(24, 24, 27, 0.11), 0 2px 8px rgba(24, 24, 27, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.82);
+  --scrim: rgba(24, 24, 27, 0.28);
   --specular: rgba(255, 255, 255, 0.78);
   --focus: #a5421c;
 }
@@ -45,6 +46,7 @@
   --success: #42c282;
   --danger: #f06e75;
   --shadow: 0 16px 42px -4px rgba(0, 0, 0, 0.46), 0 2px 10px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.075);
+  --scrim: rgba(0, 0, 0, 0.5);
   --specular: rgba(255, 255, 255, 0.08);
   --focus: #df7e59;
 }
@@ -191,7 +193,7 @@ button:focus-visible,
   position: absolute;
   z-index: 10;
   inset: 0;
-  background: var(--canvas);
+  background: transparent;
 }
 
 .downloads-scrim {
@@ -201,17 +203,18 @@ button:focus-visible,
   height: 100%;
   padding: 0;
   border: 0;
-  background: color-mix(in srgb, var(--sidebar-tint) 72%, var(--canvas));
+  background: var(--scrim);
+  backdrop-filter: blur(4px);
   cursor: default;
 }
 
 .downloads-dialog {
   position: absolute;
-  inset: 12px;
-  margin: auto;
-  max-height: 640px;
+  top: 12px;
+  right: 12px;
+  bottom: 12px;
   display: flex;
-  width: min(480px, calc(100% - 24px));
+  width: min(420px, calc(100% - 24px));
   min-width: 300px;
   flex-direction: column;
   overflow: hidden;

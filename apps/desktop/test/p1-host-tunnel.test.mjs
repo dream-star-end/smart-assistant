@@ -349,7 +349,7 @@ test('P1-12: stop() and onSuspend() during async handshake never resurrect the t
     await waitFor(() => srv.registerFrames.length > beforeFrames, 2_000)
     c2.onSuspend()
     await new Promise((r) => setTimeout(r, 200))
-    assert.equal(c2.state, TunnelState.DEGRADED)
+    assert.equal(c2.state, TunnelState.RECONNECTING)
     c2.onResume()
     await waitFor(() => c2.state === TunnelState.REGISTERED, 2_000)
     assert.equal(c2.state, TunnelState.REGISTERED)
