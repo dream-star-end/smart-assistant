@@ -7,6 +7,7 @@ import android.content.Context;
 import android.graphics.PorterDuff;
 import android.graphics.Typeface;
 import android.os.Build;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -70,8 +71,14 @@ public final class LoginView extends FrameLayout {
     private TextView submitBtnLabel;
     private ProgressBar submitSpinner;
 
-    // Restrained footer link
-    private TextView footerLinkView;
+    // Restrained consumer footer hint
+    private TextView footerHintView;
+
+    // Hidden developer easter egg: 5 logo taps within 1.5s
+    private static final int DEV_TAP_REQUIRED = 5;
+    private static final long DEV_TAP_WINDOW_MS = 1500L;
+    private final long[] logoTapTimes = new long[DEV_TAP_REQUIRED];
+    private int logoTapCount = 0;
 
     private final List<Models.ServerPreset> presets = new ArrayList<Models.ServerPreset>();
     private boolean passwordVisible = false;
@@ -102,7 +109,6 @@ public final class LoginView extends FrameLayout {
 
         buildUi(ctx);
         applyTheme(palette);
-        updateFooterLinkText();
     }
 
     private boolean matchesAnyPreset(String url) {
@@ -138,9 +144,16 @@ public final class LoginView extends FrameLayout {
         View topSpacer = new View(ctx);
         rootColumn.addView(topSpacer, new LinearLayout.LayoutParams(1, 0, 0.35f));
 
-        // 1. Minimalist Brand Header
+        // 1. Minimalist Brand Header (Logo carries hidden 5-tap developer gesture)
         logoView = new ImageView(ctx);
         logoView.setImageResource(R.drawable.ic_clarvy_launcher);
+        logoView.setSoundEffectsEnabled(false);
+        logoView.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                onLogoTapped();
+            }
+        });
         LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(
                 ThemePalette.dp(ctx, 64), ThemePalette.dp(ctx, 64));
         logoLp.bottomMargin = dp16;
@@ -283,22 +296,31 @@ public final class LoginView extends FrameLayout {
         View bottomSpacer = new View(ctx);
         rootColumn.addView(bottomSpacer, new LinearLayout.LayoutParams(1, 0, 1f));
 
-        // 3. Restrained Footer Link: Service & More Ways
-        footerLinkView = new TextView(ctx);
-        footerLinkView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        footerLinkView.setGravity(Gravity.CENTER);
-        footerLinkView.setPadding(dp12, ThemePalette.dp(ctx, 10), dp12, ThemePalette.dp(ctx, 10));
-        footerLinkView.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                ThemePalette.hapticLight(v);
-                showServiceAndMoreBottomSheet();
-            }
-        });
+        // 3. Minimalist Consumer Footer Guidance (no service switch or token leak)
+        footerHintView = new TextView(ctx);
+        footerHintView.setText(R.string.login_footer_hint);
+        footerHintView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        footerHintView.setGravity(Gravity.CENTER);
+        footerHintView.setPadding(dp12, ThemePalette.dp(ctx, 10), dp12, ThemePalette.dp(ctx, 10));
         LinearLayout.LayoutParams footerLp = new LinearLayout.LayoutParams(
                 LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
         footerLp.topMargin = dp24;
-        rootColumn.addView(footerLinkView, footerLp);
+        rootColumn.addView(footerHintView, footerLp);
+    }
+
+    private void onLogoTapped() {
+        long now = SystemClock.uptimeMillis();
+        int idx = logoTapCount % DEV_TAP_REQUIRED;
+        logoTapTimes[idx] = now;
+        logoTapCount++;
+        if (logoTapCount >= DEV_TAP_REQUIRED) {
+            long earliest = logoTapTimes[logoTapCount % DEV_TAP_REQUIRED];
+            if (now - earliest <= DEV_TAP_WINDOW_MS) {
+                logoTapCount = 0;
+                ThemePalette.hapticConfirm(logoView);
+                showDeveloperBottomSheet();
+            }
+        }
     }
 
     public void applyWindowInsets(int topInset, int bottomInset) {
@@ -346,14 +368,7 @@ public final class LoginView extends FrameLayout {
                 p.primary, 0, 0, rLg, ThemePalette.withAlpha(p.primaryFg, 40)));
         submitBtnLabel.setTextColor(p.primaryFg);
 
-        footerLinkView.setTextColor(p.faint);
-        footerLinkView.setBackground(ThemePalette.rippleRounded(
-                0x00000000, 0, 0, ThemePalette.dp(ctx, 8), p.active));
-    }
-
-    private void updateFooterLinkText() {
-        String name = HumanCopy.serverDisplayName(selectedUrl);
-        footerLinkView.setText("当前服务：" + name + " · 切换服务 / 更多方式");
+        footerHintView.setTextColor(p.faint);
     }
 
     private void handleSubmit() {
@@ -363,14 +378,14 @@ public final class LoginView extends FrameLayout {
         clearError();
         String serverUrl = selectedUrl == null ? "" : selectedUrl.trim();
         if (serverUrl.isEmpty() || (!serverUrl.startsWith("http://") && !serverUrl.startsWith("https://"))) {
-            showError("当前服务地址无效，请点击底部切换服务");
-            return;
+            serverUrl = ClarvyStore.DEFAULT_BASE_URL;
+            selectedUrl = serverUrl;
         }
         final String normalizedUrl = api.normalizeOrigin(serverUrl);
         String email = emailInput.getText().toString().trim();
         String password = passwordInput.getText().toString();
         if (email.isEmpty()) {
-            showError("请输入邮箱或账号");
+            showError("请输入邮箱");
             return;
         }
         if (password.isEmpty()) {
@@ -419,10 +434,10 @@ public final class LoginView extends FrameLayout {
     }
 
     /**
-     * BottomSheet for switching service environments (default / commercial / custom URL with test)
-     * and collapsible access-token sign-in.
+     * Hidden developer options BottomSheet (triggered only by 5 rapid logo taps within 1.5s):
+     * allows switching service presets, custom URL with connectivity test, and access-token sign-in.
      */
-    private void showServiceAndMoreBottomSheet() {
+    private void showDeveloperBottomSheet() {
         final Context ctx = getContext();
         final Dialog dialog = new Dialog(ctx, R.style.ClarvyBottomSheetDialog);
         final int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
@@ -512,7 +527,7 @@ public final class LoginView extends FrameLayout {
 
         // Sheet Title
         TextView titleTv = new TextView(ctx);
-        titleTv.setText("切换服务与更多方式");
+        titleTv.setText("开发者选项");
         titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
         titleTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         titleTv.setTextColor(palette.fg);
@@ -661,7 +676,6 @@ public final class LoginView extends FrameLayout {
                 draftUrl[0] = api.normalizeOrigin(u);
                 selectedUrl = draftUrl[0];
                 store.setBaseUrl(selectedUrl);
-                updateFooterLinkText();
                 Toast.makeText(ctx, "已切换为自定义服务", Toast.LENGTH_SHORT).show();
                 dismissWithAnim.run();
             }
@@ -689,7 +703,6 @@ public final class LoginView extends FrameLayout {
                             selectedUrl = draftUrl[0];
                             store.setBaseUrl(selectedUrl);
                             customArea.setVisibility(GONE);
-                            updateFooterLinkText();
                             renderEnvRowsRef[0].run();
                         }
                     });
@@ -877,7 +890,6 @@ public final class LoginView extends FrameLayout {
                         tokenBusy[0] = false;
                         selectedUrl = normUrl;
                         store.setBaseUrl(normUrl);
-                        updateFooterLinkText();
                         if (dialog.isShowing()) {
                             dialog.dismiss();
                         }

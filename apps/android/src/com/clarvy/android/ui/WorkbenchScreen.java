@@ -1,18 +1,25 @@
 package com.clarvy.android.ui;
 
 import android.app.DownloadManager;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -28,26 +35,25 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import com.clarvy.android.model.HumanCopy;
 import com.clarvy.android.model.Models;
 import com.clarvy.android.net.ClarvyApiClient;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 
 /**
- * Embedded WebView Workbench screen with native web-session cookie bridging,
- * friendly error mapping, off-main-thread cookie flush, and seamless theme sync.
+ * Consumer-grade "探索" full-screen secondary page.
+ * Default state: 3 curated native Explore cards (媒体工坊 / 专家与技能 / 网页版从简).
+ * Web state: clean top bar + slim progress bar + full-screen WebView with full security baseline.
  */
 public final class WorkbenchScreen extends FrameLayout {
 
@@ -57,11 +63,29 @@ public final class WorkbenchScreen extends FrameLayout {
                 WebChromeClient.FileChooserParams params);
     }
 
-    private static final String[] ROUTE_LABELS = new String[] {
-            "媒体工坊", "站点托管", "完整看板", "专家技能", "自动化", "完整工作台"
+    public interface Host {
+        void onBack();
+    }
+
+    private static final String[] EXPLORE_TITLES = new String[] {
+            "媒体工坊",
+            "专家与技能",
+            "网页版从简"
     };
-    private static final String[] ROUTE_PATHS = new String[] {
-            "/studio", "/sites", "/board", "/experts", "/automations", "/"
+    private static final String[] EXPLORE_SUBTITLES = new String[] {
+            "AI 生图、视频剪辑与配音创作",
+            "按场景挑选专属智能助手",
+            "打开完整网页端，管理全部文件与项目"
+    };
+    private static final String[] EXPLORE_PATHS = new String[] {
+            "/studio",
+            "/experts",
+            "/"
+    };
+    private static final int[] EXPLORE_ICONS = new int[] {
+            VectorIconDrawable.ICON_STUDIO,
+            VectorIconDrawable.ICON_EXPERTS,
+            VectorIconDrawable.ICON_GLOBE
     };
 
     private static final ExecutorService COOKIE_IO_EXECUTOR = Executors.newSingleThreadExecutor(new ThreadFactory() {
@@ -74,184 +98,323 @@ public final class WorkbenchScreen extends FrameLayout {
     });
 
     private final ClarvyApiClient api;
+    private final Host host;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private ThemePalette palette;
     private FileChooserHandler fileChooserHandler;
 
-    private String currentRoute = "/studio";
+    private int topInsetPx = 0;
+    private int bottomInsetPx = 0;
+
+    private boolean inWebMode = false;
+    private boolean openedFromExploreHome = false;
+    private boolean pendingClearHistory = false;
+
+    private String currentRoute = "/";
+    private String currentTitle = "探索";
     private String currentLoadedUrl = "";
-    private String lastErrorDiag = "";
     private boolean sessionBridged = false;
     private String bridgedBaseUrl = "";
-    private boolean hasLoadedOnce = false;
     private boolean pageLoaded = false;
     private boolean destroyed = false;
     private int loadToken = 0;
 
-    private LinearLayout rootColumn;
-    private LinearLayout toolbarRow;
-    private View toolbarDivider;
-    private HorizontalScrollView routesScroll;
-    private LinearLayout routesContainer;
-    private final List<TextView> routeButtons = new ArrayList<TextView>();
-    private TextView backBtn;
-    private TextView refreshBtn;
-    private TextView externalBtn;
+    // Mode 1: Explore Home views
+    private LinearLayout exploreHomeRoot;
+    private LinearLayout homeTopBarWrapper;
+    private FrameLayout homeBackBtn;
+    private ImageView homeBackIcon;
+    private TextView homeTitleTv;
+    private View homeTopDivider;
+    private ScrollView exploreScroll;
+    private LinearLayout exploreContent;
+    private final LinearLayout[] cardViews = new LinearLayout[3];
+    private final FrameLayout[] cardIconBadges = new FrameLayout[3];
+    private final ImageView[] cardIcons = new ImageView[3];
+    private final TextView[] cardTitleTvs = new TextView[3];
+    private final TextView[] cardSubTvs = new TextView[3];
+    private final ImageView[] cardChevrons = new ImageView[3];
+
+    // Mode 2: WebView views
+    private LinearLayout webModeRoot;
+    private LinearLayout webTopBarWrapper;
+    private FrameLayout webBackBtn;
+    private ImageView webBackIcon;
+    private TextView webTitleTv;
+    private FrameLayout webRefreshBtn;
+    private ImageView webRefreshIcon;
+    private FrameLayout webExternalBtn;
+    private ImageView webExternalIcon;
+    private View webTopDivider;
     private ProgressBar progressBar;
 
     private FrameLayout webContainer;
     private WebView webView;
 
-    private LinearLayout authOverlay;
-    private ProgressBar authSpinner;
-    private TextView authOverlayText;
+    private LinearLayout loadingOverlay;
+    private ProgressBar loadingSpinner;
+    private TextView loadingTextTv;
 
     private LinearLayout errorOverlay;
     private LinearLayout errorCard;
-    private TextView errorTitleTv;
-    private TextView errorDetailTv;
+    private ImageView errorIcon;
+    private TextView errorMsgTv;
     private TextView retryBtn;
-    private TextView errorExternalBtn;
 
-    public WorkbenchScreen(Context ctx, ClarvyApiClient api, ThemePalette palette) {
+    public WorkbenchScreen(Context ctx, ClarvyApiClient api, ThemePalette palette, Host host) {
         super(ctx);
         this.api = api;
         this.palette = palette;
+        this.host = host;
 
-        buildLayout();
-        configureWebView();
+        buildExploreHome();
+        buildWebModeLayout();
         applyTheme(palette);
+        showExploreHome();
     }
 
-    public void setFileChooserHandler(FileChooserHandler handler) {
-        this.fileChooserHandler = handler;
-    }
+    // ==================== BUILD MODE 1: EXPLORE HOME ====================
 
-    private void buildLayout() {
+    private void buildExploreHome() {
         Context ctx = getContext();
-        rootColumn = new LinearLayout(ctx);
-        rootColumn.setOrientation(LinearLayout.VERTICAL);
-        addView(rootColumn, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        exploreHomeRoot = new LinearLayout(ctx);
+        exploreHomeRoot.setOrientation(LinearLayout.VERTICAL);
+        addView(exploreHomeRoot, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
-        // Top compact toolbar
-        toolbarRow = new LinearLayout(ctx);
-        toolbarRow.setOrientation(LinearLayout.HORIZONTAL);
-        toolbarRow.setGravity(Gravity.CENTER_VERTICAL);
-        toolbarRow.setPadding(dp(10), dp(8), dp(8), dp(8));
-        rootColumn.addView(toolbarRow, new LinearLayout.LayoutParams(
+        // 52dp top bar
+        homeTopBarWrapper = new LinearLayout(ctx);
+        homeTopBarWrapper.setOrientation(LinearLayout.VERTICAL);
+        exploreHomeRoot.addView(homeTopBarWrapper, new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-        routesScroll = new HorizontalScrollView(ctx);
-        routesScroll.setHorizontalScrollBarEnabled(false);
-        routesContainer = new LinearLayout(ctx);
-        routesContainer.setOrientation(LinearLayout.HORIZONTAL);
-        routesContainer.setGravity(Gravity.CENTER_VERTICAL);
-        routesScroll.addView(routesContainer);
-        toolbarRow.addView(routesScroll, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+        FrameLayout barRow = new FrameLayout(ctx);
+        homeTopBarWrapper.addView(barRow, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, dp(52)));
 
-        for (int i = 0; i < ROUTE_LABELS.length; i++) {
-            final String path = ROUTE_PATHS[i];
-            TextView pill = new TextView(ctx);
-            pill.setText(ROUTE_LABELS[i]);
-            pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            pill.setGravity(Gravity.CENTER);
-            pill.setSingleLine(true);
-            pill.setPadding(dp(11), dp(7), dp(11), dp(7));
-            pill.setMinHeight(dp(34));
-            pill.setOnClickListener(new OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    ThemePalette.hapticLight(v);
-                    openRoute(path);
-                }
-            });
-            LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(
-                    LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-            pillLp.rightMargin = dp(6);
-            routesContainer.addView(pill, pillLp);
-            routeButtons.add(pill);
-        }
-
-        // Toolbar right icon actions
-        backBtn = createToolbarActionButton("\u2190", "后退");
-        backBtn.setOnClickListener(new OnClickListener() {
+        homeBackBtn = new FrameLayout(ctx);
+        homeBackBtn.setContentDescription("返回");
+        homeBackBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
                 ThemePalette.hapticLight(v);
-                handleBack();
+                if (host != null) {
+                    host.onBack();
+                }
             }
         });
-        LinearLayout.LayoutParams btnLp1 = new LinearLayout.LayoutParams(dp(34), dp(34));
-        btnLp1.leftMargin = dp(4);
-        toolbarRow.addView(backBtn, btnLp1);
+        FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(dp(44), dp(44));
+        backLp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
+        backLp.leftMargin = dp(6);
+        barRow.addView(homeBackBtn, backLp);
 
-        refreshBtn = createToolbarActionButton("\u21BB", "刷新");
-        refreshBtn.setOnClickListener(new OnClickListener() {
+        homeBackIcon = new ImageView(ctx);
+        homeBackIcon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        FrameLayout.LayoutParams backIcLp = new FrameLayout.LayoutParams(dp(22), dp(22));
+        backIcLp.gravity = Gravity.CENTER;
+        homeBackBtn.addView(homeBackIcon, backIcLp);
+
+        homeTitleTv = new TextView(ctx);
+        homeTitleTv.setText("探索");
+        homeTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        homeTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        homeTitleTv.setSingleLine(true);
+        homeTitleTv.setGravity(Gravity.CENTER);
+        FrameLayout.LayoutParams titleLp = new FrameLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        titleLp.gravity = Gravity.CENTER;
+        barRow.addView(homeTitleTv, titleLp);
+
+        homeTopDivider = new View(ctx);
+        homeTopBarWrapper.addView(homeTopDivider, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, 1));
+
+        // 3 curated cards list
+        exploreScroll = new ScrollView(ctx);
+        exploreScroll.setFillViewport(true);
+        exploreScroll.setVerticalScrollBarEnabled(false);
+        exploreHomeRoot.addView(exploreScroll, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, 0, 1f));
+
+        exploreContent = new LinearLayout(ctx);
+        exploreContent.setOrientation(LinearLayout.VERTICAL);
+        exploreContent.setPadding(dp(16), dp(18), dp(16), dp(28));
+        exploreScroll.addView(exploreContent, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        for (int i = 0; i < EXPLORE_TITLES.length; i++) {
+            final String path = EXPLORE_PATHS[i];
+            final String title = EXPLORE_TITLES[i];
+
+            LinearLayout card = new LinearLayout(ctx);
+            card.setOrientation(LinearLayout.HORIZONTAL);
+            card.setGravity(Gravity.CENTER_VERTICAL);
+            card.setPadding(dp(16), dp(18), dp(14), dp(18));
+            card.setOnClickListener(new OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    ThemePalette.hapticLight(v);
+                    openRouteInternal(path, title, true);
+                }
+            });
+            LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            cardLp.bottomMargin = dp(12);
+            exploreContent.addView(card, cardLp);
+            cardViews[i] = card;
+
+            FrameLayout iconBadge = new FrameLayout(ctx);
+            LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(dp(46), dp(46));
+            badgeLp.rightMargin = dp(14);
+            card.addView(iconBadge, badgeLp);
+            cardIconBadges[i] = iconBadge;
+
+            ImageView icon = new ImageView(ctx);
+            icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+            FrameLayout.LayoutParams icLp = new FrameLayout.LayoutParams(dp(22), dp(22));
+            icLp.gravity = Gravity.CENTER;
+            iconBadge.addView(icon, icLp);
+            cardIcons[i] = icon;
+
+            LinearLayout textCol = new LinearLayout(ctx);
+            textCol.setOrientation(LinearLayout.VERTICAL);
+            card.addView(textCol, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView titleTv = new TextView(ctx);
+            titleTv.setText(EXPLORE_TITLES[i]);
+            titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+            titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+            titleTv.setSingleLine(true);
+            titleTv.setEllipsize(TextUtils.TruncateAt.END);
+            textCol.addView(titleTv);
+            cardTitleTvs[i] = titleTv;
+
+            TextView subTv = new TextView(ctx);
+            subTv.setText(EXPLORE_SUBTITLES[i]);
+            subTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            subTv.setLineSpacing(0f, 1.35f);
+            LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            subLp.topMargin = dp(4);
+            textCol.addView(subTv, subLp);
+            cardSubTvs[i] = subTv;
+
+            ImageView chevron = new ImageView(ctx);
+            chevron.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+            LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(dp(18), dp(18));
+            chLp.leftMargin = dp(8);
+            card.addView(chevron, chLp);
+            cardChevrons[i] = chevron;
+        }
+    }
+
+    // ==================== BUILD MODE 2: WEBVIEW ====================
+
+    private void buildWebModeLayout() {
+        Context ctx = getContext();
+        webModeRoot = new LinearLayout(ctx);
+        webModeRoot.setOrientation(LinearLayout.VERTICAL);
+        webModeRoot.setVisibility(View.GONE);
+        addView(webModeRoot, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        // 52dp minimal web top bar: ← | Title | Refresh + External
+        webTopBarWrapper = new LinearLayout(ctx);
+        webTopBarWrapper.setOrientation(LinearLayout.VERTICAL);
+        webModeRoot.addView(webTopBarWrapper, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        LinearLayout barRow = new LinearLayout(ctx);
+        barRow.setOrientation(LinearLayout.HORIZONTAL);
+        barRow.setGravity(Gravity.CENTER_VERTICAL);
+        barRow.setPadding(dp(6), 0, dp(6), 0);
+        webTopBarWrapper.addView(barRow, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, dp(52)));
+
+        webBackBtn = createTopBarIconButton("返回", new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                if (!handleBack() && host != null) {
+                    host.onBack();
+                }
+            }
+        });
+        webBackIcon = (ImageView) webBackBtn.getChildAt(0);
+        barRow.addView(webBackBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
+
+        webTitleTv = new TextView(ctx);
+        webTitleTv.setText("探索");
+        webTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        webTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        webTitleTv.setSingleLine(true);
+        webTitleTv.setEllipsize(TextUtils.TruncateAt.END);
+        webTitleTv.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+        titleLp.leftMargin = dp(6);
+        titleLp.rightMargin = dp(6);
+        barRow.addView(webTitleTv, titleLp);
+
+        webRefreshBtn = createTopBarIconButton("刷新", new OnClickListener() {
             @Override
             public void onClick(View v) {
                 ThemePalette.hapticLight(v);
                 reloadWithAuth();
             }
         });
-        LinearLayout.LayoutParams btnLp2 = new LinearLayout.LayoutParams(dp(34), dp(34));
-        btnLp2.leftMargin = dp(4);
-        toolbarRow.addView(refreshBtn, btnLp2);
+        webRefreshIcon = (ImageView) webRefreshBtn.getChildAt(0);
+        barRow.addView(webRefreshBtn, new LinearLayout.LayoutParams(dp(42), dp(42)));
 
-        externalBtn = createToolbarActionButton("\u2197", "外部浏览器打开");
-        externalBtn.setOnClickListener(new OnClickListener() {
+        webExternalBtn = createTopBarIconButton("在浏览器打开", new OnClickListener() {
             @Override
             public void onClick(View v) {
                 ThemePalette.hapticLight(v);
                 openInExternalBrowser();
             }
         });
-        LinearLayout.LayoutParams btnLp3 = new LinearLayout.LayoutParams(dp(34), dp(34));
-        btnLp3.leftMargin = dp(4);
-        toolbarRow.addView(externalBtn, btnLp3);
+        webExternalIcon = (ImageView) webExternalBtn.getChildAt(0);
+        barRow.addView(webExternalBtn, new LinearLayout.LayoutParams(dp(42), dp(42)));
 
-        toolbarDivider = new View(ctx);
-        rootColumn.addView(toolbarDivider, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 1));
+        webTopDivider = new View(ctx);
+        webTopBarWrapper.addView(webTopDivider, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, 1));
 
         // Slim loading progress bar
         progressBar = new ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal);
         progressBar.setMax(100);
         progressBar.setProgress(0);
         progressBar.setVisibility(View.GONE);
-        rootColumn.addView(progressBar, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(2.5f)));
+        webModeRoot.addView(progressBar, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, dp(2.5f)));
 
         // WebView + overlays container
         webContainer = new FrameLayout(ctx);
-        rootColumn.addView(webContainer, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
+        webModeRoot.addView(webContainer, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, 0, 1f));
 
-        webView = new WebView(ctx);
-        webContainer.addView(webView, new FrameLayout.LayoutParams(
+        // Clean loading overlay ("正在打开…")
+        loadingOverlay = new LinearLayout(ctx);
+        loadingOverlay.setOrientation(LinearLayout.VERTICAL);
+        loadingOverlay.setGravity(Gravity.CENTER);
+        loadingOverlay.setVisibility(View.GONE);
+        loadingOverlay.setClickable(true);
+        webContainer.addView(loadingOverlay, new FrameLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
-        // Loading overlay
-        authOverlay = new LinearLayout(ctx);
-        authOverlay.setOrientation(LinearLayout.VERTICAL);
-        authOverlay.setGravity(Gravity.CENTER);
-        authOverlay.setVisibility(View.GONE);
-        authOverlay.setClickable(true);
-        webContainer.addView(authOverlay, new FrameLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        loadingSpinner = new ProgressBar(ctx);
+        loadingOverlay.addView(loadingSpinner, new LinearLayout.LayoutParams(dp(30), dp(30)));
 
-        authSpinner = new ProgressBar(ctx);
-        authOverlay.addView(authSpinner, new LinearLayout.LayoutParams(dp(32), dp(32)));
-
-        authOverlayText = new TextView(ctx);
-        authOverlayText.setText("正在打开工作台\u2026");
-        authOverlayText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        LinearLayout.LayoutParams aoLp = new LinearLayout.LayoutParams(
+        loadingTextTv = new TextView(ctx);
+        loadingTextTv.setText("正在打开…");
+        loadingTextTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        LinearLayout.LayoutParams ltLp = new LinearLayout.LayoutParams(
                 LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        aoLp.topMargin = dp(12);
-        authOverlay.addView(authOverlayText, aoLp);
+        ltLp.topMargin = dp(12);
+        loadingOverlay.addView(loadingTextTv, ltLp);
 
-        // Friendly error overlay (no raw URL or Chromium error code exposed)
+        // Clean error overlay (zero raw URL/IP or error codes)
         errorOverlay = new LinearLayout(ctx);
         errorOverlay.setOrientation(LinearLayout.VERTICAL);
         errorOverlay.setGravity(Gravity.CENTER);
-        errorOverlay.setPadding(dp(24), dp(24), dp(24), dp(24));
+        errorOverlay.setPadding(dp(28), dp(24), dp(28), dp(24));
         errorOverlay.setVisibility(View.GONE);
         errorOverlay.setClickable(true);
         webContainer.addView(errorOverlay, new FrameLayout.LayoutParams(
@@ -260,48 +423,30 @@ public final class WorkbenchScreen extends FrameLayout {
         errorCard = new LinearLayout(ctx);
         errorCard.setOrientation(LinearLayout.VERTICAL);
         errorCard.setGravity(Gravity.CENTER_HORIZONTAL);
-        errorCard.setPadding(dp(22), dp(24), dp(22), dp(22));
+        errorCard.setPadding(dp(24), dp(28), dp(24), dp(24));
         errorOverlay.addView(errorCard, new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-        errorTitleTv = new TextView(ctx);
-        errorTitleTv.setText("工作台页面暂时无法打开");
-        errorTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        errorTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        errorTitleTv.setLongClickable(true);
-        errorTitleTv.setOnLongClickListener(new OnLongClickListener() {
-            @Override
-            public boolean onLongClick(View v) {
-                ThemePalette.hapticConfirm(v);
-                copyDiagnosticsToClipboard();
-                return true;
-            }
-        });
-        errorCard.addView(errorTitleTv);
+        errorIcon = new ImageView(ctx);
+        errorIcon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        errorCard.addView(errorIcon, new LinearLayout.LayoutParams(dp(36), dp(36)));
 
-        errorDetailTv = new TextView(ctx);
-        errorDetailTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        errorDetailTv.setGravity(Gravity.CENTER);
-        errorDetailTv.setLineSpacing(0f, 1.45f);
-        LinearLayout.LayoutParams edLp = new LinearLayout.LayoutParams(
+        errorMsgTv = new TextView(ctx);
+        errorMsgTv.setText("页面加载失败，请检查网络后重试");
+        errorMsgTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        errorMsgTv.setGravity(Gravity.CENTER);
+        errorMsgTv.setLineSpacing(0f, 1.45f);
+        LinearLayout.LayoutParams emLp = new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        edLp.topMargin = dp(8);
-        errorCard.addView(errorDetailTv, edLp);
-
-        LinearLayout errActions = new LinearLayout(ctx);
-        errActions.setOrientation(LinearLayout.HORIZONTAL);
-        errActions.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams eaLp = new LinearLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        eaLp.topMargin = dp(18);
-        errorCard.addView(errActions, eaLp);
+        emLp.topMargin = dp(14);
+        errorCard.addView(errorMsgTv, emLp);
 
         retryBtn = new TextView(ctx);
-        retryBtn.setText("重新加载");
-        retryBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        retryBtn.setText("重试");
+        retryBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         retryBtn.setTypeface(Typeface.DEFAULT_BOLD);
         retryBtn.setGravity(Gravity.CENTER);
-        retryBtn.setPadding(dp(20), dp(10), dp(20), dp(10));
+        retryBtn.setPadding(dp(28), dp(10), dp(28), dp(10));
         retryBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -309,32 +454,37 @@ public final class WorkbenchScreen extends FrameLayout {
                 reloadWithAuth();
             }
         });
-        errActions.addView(retryBtn, new LinearLayout.LayoutParams(0, dp(42), 1f));
-
-        errorExternalBtn = new TextView(ctx);
-        errorExternalBtn.setText("在浏览器打开");
-        errorExternalBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        errorExternalBtn.setGravity(Gravity.CENTER);
-        errorExternalBtn.setPadding(dp(16), dp(10), dp(16), dp(10));
-        errorExternalBtn.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                ThemePalette.hapticLight(v);
-                openInExternalBrowser();
-            }
-        });
-        LinearLayout.LayoutParams eeLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
-        eeLp.leftMargin = dp(10);
-        errActions.addView(errorExternalBtn, eeLp);
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, dp(42));
+        rLp.topMargin = dp(20);
+        errorCard.addView(retryBtn, rLp);
     }
 
-    private TextView createToolbarActionButton(String glyph, String desc) {
-        TextView tv = new TextView(getContext());
-        tv.setText(glyph);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
-        tv.setGravity(Gravity.CENTER);
-        tv.setContentDescription(desc);
-        return tv;
+    private FrameLayout createTopBarIconButton(String desc, OnClickListener listener) {
+        Context ctx = getContext();
+        FrameLayout btn = new FrameLayout(ctx);
+        btn.setContentDescription(desc);
+        btn.setOnClickListener(listener);
+
+        ImageView icon = new ImageView(ctx);
+        icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        FrameLayout.LayoutParams icLp = new FrameLayout.LayoutParams(dp(20), dp(20));
+        icLp.gravity = Gravity.CENTER;
+        btn.addView(icon, icLp);
+        return btn;
+    }
+
+    private void ensureWebViewCreated() {
+        if (destroyed || webView != null) {
+            return;
+        }
+        webView = new WebView(getContext());
+        if (palette != null) {
+            webView.setBackgroundColor(palette.bg);
+        }
+        webContainer.addView(webView, 0, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        configureWebView();
     }
 
     private void configureWebView() {
@@ -352,7 +502,10 @@ public final class WorkbenchScreen extends FrameLayout {
         updateMixedContentPolicy();
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         if (Build.VERSION.SDK_INT >= 33) {
-            settings.setAlgorithmicDarkeningAllowed(palette != null && palette.dark);
+            try {
+                settings.setAlgorithmicDarkeningAllowed(palette != null && palette.dark);
+            } catch (Exception ignored) {
+            }
         }
 
         CookieManager cm = CookieManager.getInstance();
@@ -451,11 +604,9 @@ public final class WorkbenchScreen extends FrameLayout {
                 pageLoaded = false;
                 if (url != null && !url.isEmpty() && !"about:blank".equals(url)) {
                     currentLoadedUrl = url;
-                    syncRouteFromUrl(url);
                 }
                 errorOverlay.setVisibility(View.GONE);
                 progressBar.setVisibility(View.VISIBLE);
-                updateBackButtonState();
             }
 
             @Override
@@ -465,12 +616,15 @@ public final class WorkbenchScreen extends FrameLayout {
                 }
                 if (url != null && !url.isEmpty() && !"about:blank".equals(url)) {
                     currentLoadedUrl = url;
-                    syncRouteFromUrl(url);
                     pageLoaded = true;
+                    if (pendingClearHistory && webView != null) {
+                        webView.clearHistory();
+                        pendingClearHistory = false;
+                    }
                     syncThemeToWebPage(palette != null && palette.dark);
                 }
+                loadingOverlay.setVisibility(View.GONE);
                 progressBar.setVisibility(View.GONE);
-                updateBackButtonState();
             }
 
             @Override
@@ -479,37 +633,16 @@ public final class WorkbenchScreen extends FrameLayout {
                     return;
                 }
                 if (request != null && request.isForMainFrame()) {
-                    int code = error != null ? error.getErrorCode() : 0;
-                    String rawDesc = (error != null && error.getDescription() != null)
-                            ? error.getDescription().toString()
-                            : "";
-                    String failedUrl = request.getUrl() != null ? request.getUrl().toString() : currentLoadedUrl;
-                    String friendly = mapWebErrorToChinese(code, rawDesc);
-                    lastErrorDiag = "服务：" + HumanCopy.serverDisplayName(api != null ? api.getBaseUrl() : "")
-                            + "\n路径：" + currentRoute
-                            + "\n地址：" + (failedUrl != null ? failedUrl : "")
-                            + "\n错误码：" + code
-                            + (rawDesc.isEmpty() ? "" : ("\n详情：" + rawDesc));
-                    showErrorState(friendly);
+                    showErrorState();
                 }
             }
         });
     }
 
-    @Override
-    protected void onAttachedToWindow() {
-        super.onAttachedToWindow();
-        if (getVisibility() == View.VISIBLE && !hasLoadedOnce && !destroyed) {
-            reloadWithAuth();
-        }
-    }
+    // ==================== PUBLIC CONTRACT METHODS ====================
 
-    @Override
-    protected void onVisibilityChanged(View changedView, int visibility) {
-        super.onVisibilityChanged(changedView, visibility);
-        if (visibility == View.VISIBLE && !hasLoadedOnce && !destroyed) {
-            reloadWithAuth();
-        }
+    public void setFileChooserHandler(FileChooserHandler handler) {
+        this.fileChooserHandler = handler;
     }
 
     public void applyTheme(ThemePalette palette) {
@@ -518,8 +651,42 @@ public final class WorkbenchScreen extends FrameLayout {
         }
         this.palette = palette;
         setBackgroundColor(palette.bg);
-        toolbarRow.setBackgroundColor(palette.surface);
-        toolbarDivider.setBackgroundColor(palette.border);
+
+        // Explore Home styles
+        exploreHomeRoot.setBackgroundColor(palette.bg);
+        homeTopBarWrapper.setBackgroundColor(palette.surface);
+        homeTopDivider.setBackgroundColor(palette.border);
+        homeBackBtn.setBackground(ThemePalette.rippleRounded(0, 0, 0, dp(22), palette.accentSoft));
+        homeBackIcon.setImageDrawable(new VectorIconDrawable(VectorIconDrawable.ICON_BACK, palette.fg, dp(1.9f)));
+        homeTitleTv.setTextColor(palette.fg);
+        exploreScroll.setBackgroundColor(palette.bg);
+
+        int[] badgeBgs = new int[] { palette.accentSoft, palette.successSoft, palette.warningSoft };
+        int[] badgeFgs = new int[] { palette.accent, palette.success, palette.warning };
+        for (int i = 0; i < cardViews.length; i++) {
+            cardViews[i].setBackground(ThemePalette.rippleRounded(
+                    palette.surface, palette.border, 1, dp(16), palette.accentSoft));
+            cardViews[i].setElevation(palette.dark ? 0f : dp(1.5f));
+            cardIconBadges[i].setBackground(ThemePalette.circle(badgeBgs[i], 0, 0));
+            cardIcons[i].setImageDrawable(new VectorIconDrawable(EXPLORE_ICONS[i], badgeFgs[i], dp(1.8f)));
+            cardTitleTvs[i].setTextColor(palette.fg);
+            cardSubTvs[i].setTextColor(palette.muted);
+            cardChevrons[i].setImageDrawable(new VectorIconDrawable(
+                    VectorIconDrawable.ICON_CHEVRON_RIGHT, palette.faint, dp(1.8f)));
+        }
+
+        // Web mode styles
+        webModeRoot.setBackgroundColor(palette.bg);
+        webTopBarWrapper.setBackgroundColor(palette.surface);
+        webTopDivider.setBackgroundColor(palette.border);
+        webBackBtn.setBackground(ThemePalette.rippleRounded(0, 0, 0, dp(22), palette.accentSoft));
+        webBackIcon.setImageDrawable(new VectorIconDrawable(VectorIconDrawable.ICON_BACK, palette.fg, dp(1.9f)));
+        webTitleTv.setTextColor(palette.fg);
+        webRefreshBtn.setBackground(ThemePalette.rippleRounded(0, 0, 0, dp(21), palette.accentSoft));
+        webRefreshIcon.setImageDrawable(new VectorIconDrawable(VectorIconDrawable.ICON_REFRESH, palette.fg, dp(1.8f)));
+        webExternalBtn.setBackground(ThemePalette.rippleRounded(0, 0, 0, dp(21), palette.accentSoft));
+        webExternalIcon.setImageDrawable(new VectorIconDrawable(VectorIconDrawable.ICON_EXTERNAL, palette.fg, dp(1.8f)));
+
         webContainer.setBackgroundColor(palette.bg);
         if (webView != null) {
             webView.setBackgroundColor(palette.bg);
@@ -537,101 +704,87 @@ public final class WorkbenchScreen extends FrameLayout {
         progressBar.setProgressTintList(ColorStateList.valueOf(palette.accent));
         progressBar.setProgressBackgroundTintList(ColorStateList.valueOf(palette.border));
 
-        updateRoutePillStyles();
-        styleToolbarButton(backBtn);
-        styleToolbarButton(refreshBtn);
-        styleToolbarButton(externalBtn);
-        updateBackButtonState();
-
-        authOverlay.setBackgroundColor(palette.bg);
-        authSpinner.setIndeterminateTintList(ColorStateList.valueOf(palette.accent));
-        authOverlayText.setTextColor(palette.muted);
+        loadingOverlay.setBackgroundColor(palette.bg);
+        loadingSpinner.setIndeterminateTintList(ColorStateList.valueOf(palette.accent));
+        loadingTextTv.setTextColor(palette.muted);
 
         errorOverlay.setBackgroundColor(palette.bg);
         errorCard.setBackground(ThemePalette.rounded(palette.surface, palette.border, 1, dp(16)));
-        errorCard.setElevation(palette.dark ? 0f : dp(2));
-        errorTitleTv.setTextColor(palette.fg);
-        errorDetailTv.setTextColor(palette.muted);
+        errorCard.setElevation(palette.dark ? 0f : dp(1.5f));
+        errorIcon.setImageDrawable(new VectorIconDrawable(VectorIconDrawable.ICON_ALERT, palette.faint, dp(1.8f)));
+        errorMsgTv.setTextColor(palette.muted);
         retryBtn.setTextColor(palette.primaryFg);
         retryBtn.setBackground(ThemePalette.rippleRounded(
                 palette.primary, 0, 0, dp(10), palette.accentSoft));
-        errorExternalBtn.setTextColor(palette.fg);
-        errorExternalBtn.setBackground(ThemePalette.rippleRounded(
-                palette.surface, palette.borderStrong, 1, dp(10), palette.accentSoft));
     }
 
-    private void syncThemeToWebPage(boolean dark) {
-        if (destroyed || webView == null) {
-            return;
+    public void applyWindowInsets(int topInset, int bottomInset) {
+        topInsetPx = Math.max(0, topInset);
+        bottomInsetPx = Math.max(0, bottomInset);
+        if (homeTopBarWrapper != null) {
+            homeTopBarWrapper.setPadding(0, topInsetPx, 0, 0);
         }
-        final String mode = dark ? "dark" : "light";
-        final String js = "(function(){try{"
-                + "var d=document.documentElement;"
-                + "if(d){"
-                + "d.classList.toggle('dark'," + dark + ");"
-                + "d.setAttribute('data-theme','" + mode + "');"
-                + "d.style.colorScheme='" + mode + "';"
-                + "}"
-                + "window.dispatchEvent(new CustomEvent('clarvy-theme-change',{detail:{theme:'" + mode + "'}}));"
-                + "}catch(e){}})();";
-        try {
-            webView.evaluateJavascript(js, null);
-        } catch (Exception ignored) {
-            // Safe fallback if WebView is transitioning
+        if (webTopBarWrapper != null) {
+            webTopBarWrapper.setPadding(0, topInsetPx, 0, 0);
+        }
+        if (exploreContent != null) {
+            exploreContent.setPadding(dp(16), dp(18), dp(16), dp(28) + bottomInsetPx);
+        }
+        if (webContainer != null) {
+            webContainer.setPadding(0, 0, 0, bottomInsetPx);
         }
     }
 
-    private void styleToolbarButton(TextView btn) {
-        btn.setTextColor(palette.fg);
-        btn.setBackground(ThemePalette.rippleRounded(
-                palette.bg, palette.border, 1, dp(8), palette.accentSoft));
-    }
-
-    private void updateRoutePillStyles() {
-        for (int i = 0; i < routeButtons.size(); i++) {
-            TextView pill = routeButtons.get(i);
-            boolean active = ROUTE_PATHS[i].equals(currentRoute);
-            pill.setTextColor(active ? palette.accent : palette.muted);
-            pill.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-            pill.setBackground(ThemePalette.rippleRounded(
-                    active ? palette.accentSoft : palette.bg,
-                    active ? palette.accent : palette.border,
-                    1,
-                    dp(999),
-                    palette.accentSoft));
+    public void showExploreHome() {
+        loadToken++;
+        inWebMode = false;
+        openedFromExploreHome = false;
+        pendingClearHistory = false;
+        if (webView != null && !destroyed) {
+            try {
+                webView.stopLoading();
+            } catch (Exception ignored) {
+            }
         }
+        loadingOverlay.setVisibility(View.GONE);
+        errorOverlay.setVisibility(View.GONE);
+        progressBar.setVisibility(View.GONE);
+        webModeRoot.setVisibility(View.GONE);
+        exploreHomeRoot.setVisibility(View.VISIBLE);
     }
 
-    private void updateBackButtonState() {
-        boolean canBack = !destroyed && webView != null && webView.canGoBack();
-        backBtn.setEnabled(canBack);
-        backBtn.setAlpha(canBack ? 1f : 0.35f);
-    }
-
-    public void openRoute(String relativePath) {
-        if (destroyed || webView == null) {
-            return;
-        }
-        String normalized = normalizeRoute(relativePath);
-        currentRoute = normalized;
-        updateRoutePillStyles();
-        bridgeAndLoad(normalized, false);
+    public void openRoute(String relativePath, String title) {
+        openRouteInternal(relativePath, title, false);
     }
 
     public boolean handleBack() {
+        if (!inWebMode) {
+            return false;
+        }
         if (!destroyed && webView != null && webView.canGoBack()) {
             webView.goBack();
-            updateBackButtonState();
+            return true;
+        }
+        if (openedFromExploreHome) {
+            showExploreHome();
             return true;
         }
         return false;
     }
 
     public void reloadWithAuth() {
-        if (destroyed || webView == null) {
+        if (destroyed) {
             return;
         }
-        bridgeAndLoad(currentRoute, true);
+        if (!inWebMode) {
+            sessionBridged = false;
+            bridgedBaseUrl = "";
+            return;
+        }
+        ensureWebViewCreated();
+        if (webView != null) {
+            bridgeAndLoad(currentRoute, true);
+        }
     }
 
     public void destroyWebView() {
@@ -650,22 +803,44 @@ public final class WorkbenchScreen extends FrameLayout {
                 webView.removeAllViews();
                 webView.destroy();
             } catch (Exception ignored) {
-                // Safe teardown
             }
             webView = null;
         }
     }
 
-    private void bridgeAndLoad(String route, boolean forceBridge) {
-        if (destroyed || webView == null) {
+    // ==================== INTERNAL WEB NAVIGATION & COOKIE BRIDGE ====================
+
+    private void openRouteInternal(String relativePath, String title, boolean fromExploreHome) {
+        if (destroyed) {
             return;
         }
-        hasLoadedOnce = true;
+        String normalized = normalizeRoute(relativePath);
+        currentRoute = normalized;
+        currentTitle = nonEmpty(title, inferTitleForRoute(normalized));
+        openedFromExploreHome = fromExploreHome;
+        inWebMode = true;
+        pendingClearHistory = true;
+
+        webTitleTv.setText(currentTitle);
+        exploreHomeRoot.setVisibility(View.GONE);
+        webModeRoot.setVisibility(View.VISIBLE);
+
+        ensureWebViewCreated();
+        if (webView != null) {
+            bridgeAndLoad(normalized, false);
+        }
+    }
+
+    private void bridgeAndLoad(String route, boolean forceBridge) {
+        if (destroyed || webView == null || api == null) {
+            return;
+        }
         updateMixedContentPolicy();
         final String baseUrl = api.getBaseUrl();
         final String targetUrl = buildTargetUrl(baseUrl, route);
         Uri targetUri = Uri.parse(targetUrl);
         if (!isHttpOrHttpsUri(targetUri)) {
+            showErrorState();
             return;
         }
         if (!isSameHostWithBaseUrl(targetUri)) {
@@ -677,12 +852,13 @@ public final class WorkbenchScreen extends FrameLayout {
 
         boolean needBridge = forceBridge || !sessionBridged || !baseUrl.equals(bridgedBaseUrl);
         if (!needBridge) {
+            loadingOverlay.setVisibility(View.GONE);
             webView.loadUrl(targetUrl);
             return;
         }
 
         final int token = ++loadToken;
-        authOverlay.setVisibility(View.VISIBLE);
+        loadingOverlay.setVisibility(View.VISIBLE);
         progressBar.setVisibility(View.VISIBLE);
         progressBar.setProgress(15);
 
@@ -698,7 +874,6 @@ public final class WorkbenchScreen extends FrameLayout {
                         injectCookies(baseUrl, data);
                         sessionBridged = true;
                         bridgedBaseUrl = baseUrl;
-                        authOverlay.setVisibility(View.GONE);
                         webView.loadUrl(targetUrl);
                     }
                 });
@@ -712,8 +887,7 @@ public final class WorkbenchScreen extends FrameLayout {
                         if (destroyed || webView == null || token != loadToken) {
                             return;
                         }
-                        // Graceful degradation: load target page even if web-session bridge failed
-                        authOverlay.setVisibility(View.GONE);
+                        // Silent graceful load without showing auth-bridge jargon
                         webView.loadUrl(targetUrl);
                     }
                 });
@@ -737,7 +911,6 @@ public final class WorkbenchScreen extends FrameLayout {
                     cm.setCookie(baseUrl, cookie);
                 }
             }
-            // Offload synchronous disk IO flush to background thread
             COOKIE_IO_EXECUTOR.execute(new Runnable() {
                 @Override
                 public void run() {
@@ -748,74 +921,40 @@ public final class WorkbenchScreen extends FrameLayout {
                 }
             });
         } catch (Exception ignored) {
-            // Do not crash on CookieManager platform quirks
         }
     }
 
-    private String mapWebErrorToChinese(int errorCode, String rawDesc) {
-        if (errorCode == WebViewClient.ERROR_HOST_LOOKUP
-                || errorCode == WebViewClient.ERROR_CONNECT
-                || errorCode == WebViewClient.ERROR_IO
-                || errorCode == WebViewClient.ERROR_PROXY_AUTHENTICATION) {
-            return "当前网络不可用，请检查网络连接后重试。";
+    private void syncThemeToWebPage(boolean dark) {
+        if (destroyed || webView == null) {
+            return;
         }
-        if (errorCode == WebViewClient.ERROR_TIMEOUT) {
-            return "页面加载超时，请稍后重试。";
-        }
-        if (errorCode == WebViewClient.ERROR_FAILED_SSL_HANDSHAKE
-                || errorCode == WebViewClient.ERROR_AUTHENTICATION) {
-            return "安全连接校验失败，请检查系统时间或网络环境。";
-        }
-        if (errorCode == WebViewClient.ERROR_REDIRECT_LOOP) {
-            return "页面跳转异常，请稍后重试。";
-        }
-        if (errorCode == WebViewClient.ERROR_FILE_NOT_FOUND
-                || errorCode == WebViewClient.ERROR_BAD_URL) {
-            return "页面暂时无法访问，请稍后重试。";
-        }
-        if (rawDesc != null) {
-            String lower = rawDesc.toLowerCase();
-            if (lower.contains("timeout") || lower.contains("timed_out")) {
-                return "页面加载超时，请稍后重试。";
-            }
-            if (lower.contains("disconnected") || lower.contains("name_not_resolved")
-                    || lower.contains("refused") || lower.contains("network")) {
-                return "当前网络不可用，请检查网络连接后重试。";
-            }
-            if (lower.contains("ssl") || lower.contains("cert")) {
-                return "安全连接校验失败，请检查系统时间或网络环境。";
-            }
-        }
-        return "工作台暂时无法加载，请检查网络后重试。";
-    }
-
-    private void showErrorState(String friendlyDetail) {
-        authOverlay.setVisibility(View.GONE);
-        progressBar.setVisibility(View.GONE);
-        errorDetailTv.setText(friendlyDetail != null && !friendlyDetail.trim().isEmpty()
-                ? friendlyDetail
-                : "当前网络不可用，请检查网络连接后重试。");
-        errorOverlay.setVisibility(View.VISIBLE);
-    }
-
-    private void copyDiagnosticsToClipboard() {
-        String text = (lastErrorDiag != null && !lastErrorDiag.isEmpty())
-                ? lastErrorDiag
-                : ("路径：" + currentRoute + "\n服务：" + HumanCopy.serverDisplayName(api != null ? api.getBaseUrl() : ""));
+        final String mode = dark ? "dark" : "light";
+        final String js = "(function(){try{"
+                + "var d=document.documentElement;"
+                + "if(d){"
+                + "d.classList.toggle('dark'," + dark + ");"
+                + "d.setAttribute('data-theme','" + mode + "');"
+                + "d.style.colorScheme='" + mode + "';"
+                + "}"
+                + "window.dispatchEvent(new CustomEvent('clarvy-theme-change',{detail:{theme:'" + mode + "'}}));"
+                + "}catch(e){}})();";
         try {
-            ClipboardManager clipboard = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
-            if (clipboard != null) {
-                clipboard.setPrimaryClip(ClipData.newPlainText("工作台排障信息", text));
-                Toast.makeText(getContext(), "已复制排障信息", Toast.LENGTH_SHORT).show();
-            }
+            webView.evaluateJavascript(js, null);
         } catch (Exception ignored) {
         }
     }
 
+    private void showErrorState() {
+        loadingOverlay.setVisibility(View.GONE);
+        progressBar.setVisibility(View.GONE);
+        errorOverlay.setVisibility(View.VISIBLE);
+    }
+
     private void openInExternalBrowser() {
+        String baseUrl = api != null ? api.getBaseUrl() : "";
         String url = (currentLoadedUrl != null && !currentLoadedUrl.isEmpty())
                 ? currentLoadedUrl
-                : buildTargetUrl(api.getBaseUrl(), currentRoute);
+                : buildTargetUrl(baseUrl, currentRoute);
         if (url == null || url.trim().isEmpty()) {
             Toast.makeText(getContext(), "无法打开外部浏览器", Toast.LENGTH_SHORT).show();
             return;
@@ -883,7 +1022,7 @@ public final class WorkbenchScreen extends FrameLayout {
             return;
         }
         if (!isHttpOrHttpsUri(uri)) {
-            Toast.makeText(getContext(), "仅支持下载 HTTP/HTTPS 文件", Toast.LENGTH_SHORT).show();
+            Toast.makeText(getContext(), "暂不支持下载此类型链接", Toast.LENGTH_SHORT).show();
             return;
         }
 
@@ -916,7 +1055,6 @@ public final class WorkbenchScreen extends FrameLayout {
                 dm.enqueue(req);
                 enqueued = true;
             } catch (Exception ignored) {
-                // Fallback to app-specific external files directory below
             }
         }
         if (!enqueued) {
@@ -926,7 +1064,6 @@ public final class WorkbenchScreen extends FrameLayout {
                 dm.enqueue(req);
                 enqueued = true;
             } catch (Exception ignored) {
-                // Fallback to default DownloadManager cache below
             }
         }
         if (!enqueued) {
@@ -1064,40 +1201,20 @@ public final class WorkbenchScreen extends FrameLayout {
         return cleaned;
     }
 
-    private void syncRouteFromUrl(String url) {
-        String baseUrl = api.getBaseUrl();
-        if (url == null || baseUrl == null || !url.startsWith(baseUrl)) {
-            return;
+    private String inferTitleForRoute(String normalizedRoute) {
+        if ("/studio".equals(normalizedRoute) || normalizedRoute.startsWith("/studio/")) {
+            return "媒体工坊";
         }
-        String rel = url.substring(baseUrl.length());
-        int qIdx = rel.indexOf('?');
-        if (qIdx >= 0) {
-            rel = rel.substring(0, qIdx);
+        if ("/experts".equals(normalizedRoute) || normalizedRoute.startsWith("/experts/")) {
+            return "专家与技能";
         }
-        int hIdx = rel.indexOf('#');
-        if (hIdx >= 0) {
-            rel = rel.substring(0, hIdx);
+        if ("/".equals(normalizedRoute)) {
+            return "网页版从简";
         }
-        if (rel.isEmpty()) {
-            rel = "/";
+        if (normalizedRoute.startsWith("/s/")) {
+            return "交互视图";
         }
-        String matched = null;
-        for (int i = 0; i < ROUTE_PATHS.length; i++) {
-            String candidate = ROUTE_PATHS[i];
-            if ("/".equals(candidate)) {
-                if ("/".equals(rel)) {
-                    matched = "/";
-                    break;
-                }
-            } else if (rel.equals(candidate) || rel.startsWith(candidate + "/")) {
-                matched = candidate;
-                break;
-            }
-        }
-        if (matched != null && !matched.equals(currentRoute)) {
-            currentRoute = matched;
-            updateRoutePillStyles();
-        }
+        return "探索";
     }
 
     private String normalizeRoute(String raw) {
@@ -1133,5 +1250,134 @@ public final class WorkbenchScreen extends FrameLayout {
 
     private int dp(float v) {
         return ThemePalette.dp(getContext(), v);
+    }
+
+    private static String nonEmpty(String s, String fallback) {
+        return (s == null || s.trim().isEmpty()) ? fallback : s.trim();
+    }
+
+    // ==================== CRISP VECTOR ICONS (API 24+ PURE JAVA) ====================
+
+    private static final class VectorIconDrawable extends Drawable {
+        static final int ICON_BACK = 1;
+        static final int ICON_REFRESH = 2;
+        static final int ICON_EXTERNAL = 3;
+        static final int ICON_CHEVRON_RIGHT = 4;
+        static final int ICON_STUDIO = 5;
+        static final int ICON_EXPERTS = 6;
+        static final int ICON_GLOBE = 7;
+        static final int ICON_ALERT = 8;
+
+        private final int kind;
+        private final Paint paint;
+
+        VectorIconDrawable(int kind, int color, float strokePx) {
+            this.kind = kind;
+            this.paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            this.paint.setStyle(Paint.Style.STROKE);
+            this.paint.setColor(color);
+            this.paint.setStrokeWidth(strokePx);
+            this.paint.setStrokeCap(Paint.Cap.ROUND);
+            this.paint.setStrokeJoin(Paint.Join.ROUND);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            float w = b.width();
+            float h = b.height();
+            if (w <= 0f || h <= 0f) {
+                return;
+            }
+            float sx = w / 24f;
+            float sy = h / 24f;
+            float ox = b.left;
+            float oy = b.top;
+
+            Path path = new Path();
+            if (kind == ICON_BACK) {
+                path.moveTo(ox + 11.2f * sx, oy + 6f * sy);
+                path.lineTo(ox + 5.2f * sx, oy + 12f * sy);
+                path.lineTo(ox + 11.2f * sx, oy + 18f * sy);
+                path.moveTo(ox + 5.8f * sx, oy + 12f * sy);
+                path.lineTo(ox + 19f * sx, oy + 12f * sy);
+                canvas.drawPath(path, paint);
+            } else if (kind == ICON_CHEVRON_RIGHT) {
+                path.moveTo(ox + 9.5f * sx, oy + 6.5f * sy);
+                path.lineTo(ox + 15f * sx, oy + 12f * sy);
+                path.lineTo(ox + 9.5f * sx, oy + 17.5f * sy);
+                canvas.drawPath(path, paint);
+            } else if (kind == ICON_REFRESH) {
+                RectF arc = new RectF(ox + 4.8f * sx, oy + 4.8f * sy, ox + 19.2f * sx, oy + 19.2f * sy);
+                canvas.drawArc(arc, -45f, 290f, false, paint);
+                path.moveTo(ox + 16.5f * sx, oy + 4.5f * sy);
+                path.lineTo(ox + 18.6f * sx, oy + 7.8f * sy);
+                path.lineTo(ox + 14.8f * sx, oy + 8.4f * sy);
+                canvas.drawPath(path, paint);
+            } else if (kind == ICON_EXTERNAL) {
+                path.moveTo(ox + 14f * sx, oy + 5f * sy);
+                path.lineTo(ox + 19f * sx, oy + 5f * sy);
+                path.lineTo(ox + 19f * sx, oy + 10f * sy);
+                path.moveTo(ox + 18.5f * sx, oy + 5.5f * sy);
+                path.lineTo(ox + 11f * sx, oy + 13f * sy);
+                path.moveTo(ox + 17f * sx, oy + 14f * sy);
+                path.lineTo(ox + 17f * sx, oy + 18f * sy);
+                path.lineTo(ox + 6f * sx, oy + 18f * sy);
+                path.lineTo(ox + 6f * sx, oy + 7f * sy);
+                path.lineTo(ox + 10f * sx, oy + 7f * sy);
+                canvas.drawPath(path, paint);
+            } else if (kind == ICON_STUDIO) {
+                // 4-point sparkle star
+                path.moveTo(ox + 12f * sx, oy + 3.5f * sy);
+                path.lineTo(ox + 14.3f * sx, oy + 9.7f * sy);
+                path.lineTo(ox + 20.5f * sx, oy + 12f * sy);
+                path.lineTo(ox + 14.3f * sx, oy + 14.3f * sy);
+                path.lineTo(ox + 12f * sx, oy + 20.5f * sy);
+                path.lineTo(ox + 9.7f * sx, oy + 14.3f * sy);
+                path.lineTo(ox + 3.5f * sx, oy + 12f * sy);
+                path.lineTo(ox + 9.7f * sx, oy + 9.7f * sy);
+                path.close();
+                canvas.drawPath(path, paint);
+            } else if (kind == ICON_EXPERTS) {
+                // Compass circle + needle
+                canvas.drawCircle(ox + 12f * sx, oy + 12f * sy, 8.5f * Math.min(sx, sy), paint);
+                path.moveTo(ox + 15.4f * sx, oy + 8.6f * sy);
+                path.lineTo(ox + 13.3f * sx, oy + 13.3f * sy);
+                path.lineTo(ox + 8.6f * sx, oy + 15.4f * sy);
+                path.lineTo(ox + 10.7f * sx, oy + 10.7f * sy);
+                path.close();
+                canvas.drawPath(path, paint);
+            } else if (kind == ICON_GLOBE) {
+                // Globe outline + meridian + equator
+                float r = 8.5f * Math.min(sx, sy);
+                canvas.drawCircle(ox + 12f * sx, oy + 12f * sy, r, paint);
+                canvas.drawOval(new RectF(ox + 8.2f * sx, oy + 3.5f * sy, ox + 15.8f * sx, oy + 20.5f * sy), paint);
+                path.moveTo(ox + 3.8f * sx, oy + 12f * sy);
+                path.lineTo(ox + 20.2f * sx, oy + 12f * sy);
+                canvas.drawPath(path, paint);
+            } else if (kind == ICON_ALERT) {
+                canvas.drawCircle(ox + 12f * sx, oy + 12f * sy, 8.8f * Math.min(sx, sy), paint);
+                path.moveTo(ox + 12f * sx, oy + 8f * sy);
+                path.lineTo(ox + 12f * sx, oy + 13f * sy);
+                path.moveTo(ox + 12f * sx, oy + 16.2f * sy);
+                path.lineTo(ox + 12f * sx, oy + 16.4f * sy);
+                canvas.drawPath(path, paint);
+            }
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            paint.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter colorFilter) {
+            paint.setColorFilter(colorFilter);
+        }
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
     }
 }

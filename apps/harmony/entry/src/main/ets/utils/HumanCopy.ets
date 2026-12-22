@@ -59,6 +59,12 @@ function isCleanUserChinese(text: string): boolean {
     'null',
     'ready',
     'ping',
+    'openui',
+    'sandbox',
+    'stdout',
+    'stderr',
+    'shell',
+    'bash',
     '_'
   ];
   for (let i: number = 0; i < forbidden.length; i++) {
@@ -237,10 +243,69 @@ export function humanizeToolName(raw: string): string {
   ) {
     return '协同处理';
   }
+  if (
+    lower.indexOf('image') >= 0 ||
+    lower.indexOf('draw') >= 0 ||
+    lower.indexOf('paint') >= 0 ||
+    lower.indexOf('photo') >= 0
+  ) {
+    return '处理图片';
+  }
+  if (
+    lower.indexOf('schedule') >= 0 ||
+    lower.indexOf('remind') >= 0 ||
+    lower.indexOf('cron') >= 0 ||
+    lower.indexOf('calendar') >= 0
+  ) {
+    return '设置提醒';
+  }
+  if (lower.indexOf('memory') >= 0 || lower.indexOf('note') >= 0) {
+    return '查阅记录';
+  }
+  if (lower.indexOf('calc') >= 0 || lower.indexOf('python') >= 0 || lower.indexOf('math') >= 0) {
+    return '数据分析';
+  }
   if (isCleanUserChinese(trimmed)) {
     return trimmed;
   }
   return '辅助处理';
+}
+
+export function humanizeToolActionLabel(toolName: string, rawSummary: string): string {
+  const s: string = rawSummary.trim();
+  if (s.length > 0 && s.length <= 28 && isCleanUserChinese(s) && s.indexOf('{') < 0 && s.indexOf('/') < 0) {
+    return s;
+  }
+  return humanizeToolName(toolName);
+}
+
+export function humanizePermissionSummary(toolName: string, rawInput: string): string {
+  const action: string = humanizeToolName(toolName);
+  const trimmed: string = rawInput.trim();
+  if (
+    trimmed.length > 0 &&
+    trimmed.length <= 80 &&
+    isCleanUserChinese(trimmed) &&
+    trimmed.indexOf('{') < 0 &&
+    trimmed.indexOf('}') < 0 &&
+    trimmed.indexOf('[') < 0 &&
+    trimmed.indexOf('```') < 0
+  ) {
+    return trimmed;
+  }
+  if (action === '执行操作') {
+    return '从简需要你的同意，以继续完成当前操作。';
+  }
+  if (action === '编辑文件') {
+    return '从简准备修改或保存相关内容，是否同意继续？';
+  }
+  if (action === '查看文件') {
+    return '从简需要查看相关资料以继续回答，是否同意？';
+  }
+  if (action === '联网搜索' || action === '读取网页') {
+    return '从简需要联网获取最新信息，是否同意继续？';
+  }
+  return '从简需要执行「' + action + '」以继续完成你的请求，是否同意？';
 }
 
 export function humanizeToolStatus(running: boolean, isError: boolean): string {
@@ -283,7 +348,7 @@ export function humanizeStageStatus(status: string, detail: string): string {
     s === 'booting' ||
     s === 'preparing'
   ) {
-    return '正在连接从简...';
+    return '正在准备回复...';
   }
   if (s === 'queued' || s === 'pending' || s === 'waiting') {
     return '正在排队处理...';
@@ -319,7 +384,7 @@ export function humanizeStageStatus(status: string, detail: string): string {
     return '网络短暂波动，正在重试...';
   }
   if (s === 'compacting' || s === 'compact' || s === 'summarizing') {
-    return '正在整理对话记录...';
+    return '正在整理对话...';
   }
   if (
     s === 'waiting_permission' ||
@@ -355,7 +420,7 @@ export function humanizeError(statusCode: number, code: string, rawMessage: stri
     upperCode === 'CAPTCHA_REQUIRED' ||
     upperCode === 'VERIFICATION_REQUIRED'
   ) {
-    return '当前服务需验证身份，请在底部切换「访问令牌」登录';
+    return '请在网页端完成安全验证后重试';
   }
   if (
     upperCode === 'INVALID_CREDENTIALS' ||
@@ -382,7 +447,7 @@ export function humanizeError(statusCode: number, code: string, rawMessage: stri
     upperCode === 'BALANCE_INSUFFICIENT' ||
     upperCode === 'PAYMENT_REQUIRED'
   ) {
-    return '当前积分余额不足，请补充后再试';
+    return '当前可用额度不足，请补充后再试';
   }
   if (
     upperCode === 'MODEL_UNAVAILABLE' ||
@@ -424,7 +489,7 @@ export function humanizeError(statusCode: number, code: string, rawMessage: stri
   }
 
   if (lowerRaw.indexOf('turnstile') >= 0 || lowerRaw.indexOf('captcha') >= 0) {
-    return '当前服务需验证身份，请在底部切换「访问令牌」登录';
+    return '请在网页端完成安全验证后重试';
   }
   if (lowerRaw.indexOf('timed out') >= 0 || lowerRaw.indexOf('timeout') >= 0) {
     return '请求超时了，请稍后再试';
@@ -453,7 +518,7 @@ export function humanizeError(statusCode: number, code: string, rawMessage: stri
     return '账号或密码有误，请核对后再试';
   }
   if (lowerRaw.indexOf('credit') >= 0 || lowerRaw.indexOf('balance') >= 0 || lowerRaw.indexOf('quota') >= 0) {
-    return '当前积分余额不足，请补充后再试';
+    return '当前可用额度不足，请补充后再试';
   }
   if (lowerRaw.indexOf('rate limit') >= 0 || lowerRaw.indexOf('too many') >= 0) {
     return '操作太频繁了，请稍后再试';
@@ -472,7 +537,7 @@ export function humanizeError(statusCode: number, code: string, rawMessage: stri
     return '登录状态已失效，请重新登录';
   }
   if (statusCode === 402) {
-    return '当前积分余额不足，请补充后再试';
+    return '当前可用额度不足，请补充后再试';
   }
   if (statusCode === 403) {
     return '当前账号暂无权限执行此操作';
@@ -720,8 +785,8 @@ export function formatScheduleHuman(cron: string): string {
 
   // Weekly / Weekday patterns: M H * * DOW
   if (domField === '*' && monField === '*' && dowField !== '*') {
-    if (dowField === '1-5') {
-      return '每个工作日 ' + timeStr;
+    if (dowField === '1-5' || dowField === '1,2,3,4,5') {
+      return '工作日 ' + timeStr;
     }
     if (dowField === '0,6' || dowField === '6,0' || dowField === '6-7' || dowField === '6,7') {
       return '每周末 ' + timeStr;

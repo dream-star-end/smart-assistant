@@ -1,25 +1,37 @@
 package com.clarvy.android.ui;
 
 import android.app.AlertDialog;
-import android.content.ClipData;
-import android.content.ClipboardManager;
+import android.app.Dialog;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.res.ColorStateList;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
@@ -41,12 +53,19 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 
 /**
- * Consumer-grade grouped Settings screen with 5 clean sections and in-place partial updates
- * (zero full-page container.removeAllViews() rebuilds).
+ * Consumer-grade full-screen "设置" secondary page.
+ * Keeps strictly 5 clean consumer settings + Logout:
+ * 1) Account card (avatar, nickname, email/"已登录", single remaining quota, silent refresh)
+ * 2) Appearance (跟随系统 / 浅色 / 深色)
+ * 3) Haptic feedback (native Switch)
+ * 4) Clear cache (single tap row, zero KB/count exposed)
+ * 5) About Clarvy (v1.0.0; hidden developer sheet on 5 rapid taps within 1.5s)
+ * 6) Logout button
  */
 public final class SettingsScreen extends FrameLayout {
 
     public interface Host {
+        void onBack();
         void onThemeChanged(String newMode);
         void onServerChanged(String newBaseUrl);
         void onLoggedOut();
@@ -55,6 +74,8 @@ public final class SettingsScreen extends FrameLayout {
     private static final String APP_VERSION = "1.0.0";
     private static final String[] THEME_MODES = new String[] { "system", "light", "dark" };
     private static final String[] THEME_LABELS = new String[] { "跟随系统", "浅色", "深色" };
+    private static final int DEV_EASTER_EGG_TAPS = 5;
+    private static final long DEV_EASTER_EGG_WINDOW_MS = 1500L;
 
     private static final ExecutorService SETTINGS_IO_EXECUTOR = Executors.newSingleThreadExecutor(new ThreadFactory() {
         @Override
@@ -70,81 +91,53 @@ public final class SettingsScreen extends FrameLayout {
     private final ChatStreamController stream;
     private final Host host;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final List<Long> aboutTapTimestamps = new ArrayList<Long>();
 
     private ThemePalette palette;
     private Models.UserProfile userProfile;
-    private Models.HealthResult lastHealth;
-    private boolean checkingHealth = false;
     private boolean refreshingUser = false;
     private boolean loggingOut = false;
-    private boolean aboutExpanded = false;
     private boolean updatingHapticSwitch = false;
-    private String lastCacheSizeText = "计算中\u2026";
+    private int topInsetPx = 0;
+    private int bottomInsetPx = 0;
 
-    // Fixed skeleton view references (updated in-place, never rebuilt)
+    // Fixed skeleton views (in-place updates, zero full rebuilds)
+    private LinearLayout rootColumn;
+    private LinearLayout topBarWrapper;
+    private FrameLayout backBtn;
+    private ImageView backIcon;
+    private TextView topTitleTv;
+    private View topBarDivider;
+
     private ScrollView scrollView;
     private LinearLayout container;
-    private TextView pageTitleTv;
-    private TextView pageSubtitleTv;
-
-    private final List<TextView> sectionLabels = new ArrayList<TextView>();
     private final List<LinearLayout> cardContainers = new ArrayList<LinearLayout>();
     private final List<View> hairlineDividers = new ArrayList<View>();
 
-    // Group 1: Account
+    // 1. Account card
     private TextView avatarTv;
     private TextView userNameTv;
-    private TextView roleBadgeTv;
     private TextView userEmailTv;
-    private TextView userRefreshBtn;
-    private TextView totalCreditsLabelTv;
-    private TextView totalCreditsValTv;
-    private TextView walletCreditsLabelTv;
-    private TextView walletCreditsValTv;
-    private TextView periodCreditsLabelTv;
-    private TextView periodCreditsValTv;
+    private TextView quotaTv;
 
-    // Group 2: Appearance
+    // 2. Appearance card
     private TextView appearanceTitleTv;
-    private TextView appearanceHintTv;
     private LinearLayout themeTrack;
     private final TextView[] themeSegments = new TextView[3];
 
-    // Group 3: Haptic Feedback
+    // 3-5. Preferences & About card
     private TextView hapticTitleTv;
-    private TextView hapticSubtitleTv;
     private Switch hapticSwitch;
 
-    // Group 4: Storage
     private LinearLayout clearCacheRow;
     private TextView clearCacheTitleTv;
-    private TextView clearCacheSubtitleTv;
-    private TextView cacheSizeTv;
-    private TextView clearCacheChevronTv;
+    private ImageView clearCacheChevron;
 
-    // Group 5: Service & About
-    private LinearLayout switchServerRow;
-    private TextView switchServerTitleTv;
-    private TextView serverNameTv;
-    private TextView switchServerChevronTv;
-
-    private LinearLayout aboutHeaderRow;
+    private LinearLayout aboutRow;
     private TextView aboutTitleTv;
-    private TextView aboutSummaryTv;
-    private TextView aboutChevronTv;
+    private TextView aboutVersionTv;
 
-    private LinearLayout aboutDetailsContainer;
-    private TextView versionLabelTv;
-    private TextView versionValueTv;
-    private TextView connLabelTv;
-    private View connDotView;
-    private TextView connStateTv;
-    private TextView latencyLabelTv;
-    private TextView latencyValueTv;
-    private TextView reconnectBtn;
-    private TextView copyDiagBtn;
-
-    // Bottom: Logout
+    // 6. Logout button
     private TextView logoutBtn;
 
     public SettingsScreen(
@@ -168,59 +161,84 @@ public final class SettingsScreen extends FrameLayout {
         refreshStatus();
     }
 
-    // ==================== FIXED SKELETON (BUILT ONCE) ====================
+    // ==================== FIXED SKELETON ====================
 
     private void buildSkeleton() {
         Context ctx = getContext();
+        rootColumn = new LinearLayout(ctx);
+        rootColumn.setOrientation(LinearLayout.VERTICAL);
+        addView(rootColumn, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
+        // 52dp top navigation bar + status bar inset wrapper
+        topBarWrapper = new LinearLayout(ctx);
+        topBarWrapper.setOrientation(LinearLayout.VERTICAL);
+        rootColumn.addView(topBarWrapper, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        FrameLayout barRow = new FrameLayout(ctx);
+        topBarWrapper.addView(barRow, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, dp(52)));
+
+        backBtn = new FrameLayout(ctx);
+        backBtn.setContentDescription("返回");
+        backBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                if (host != null) {
+                    host.onBack();
+                }
+            }
+        });
+        FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(dp(44), dp(44));
+        backLp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
+        backLp.leftMargin = dp(6);
+        barRow.addView(backBtn, backLp);
+
+        backIcon = new ImageView(ctx);
+        backIcon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        FrameLayout.LayoutParams backIcLp = new FrameLayout.LayoutParams(dp(22), dp(22));
+        backIcLp.gravity = Gravity.CENTER;
+        backBtn.addView(backIcon, backIcLp);
+
+        topTitleTv = new TextView(ctx);
+        topTitleTv.setText("设置");
+        topTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        topTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        topTitleTv.setSingleLine(true);
+        topTitleTv.setGravity(Gravity.CENTER);
+        FrameLayout.LayoutParams titleLp = new FrameLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        titleLp.gravity = Gravity.CENTER;
+        barRow.addView(topTitleTv, titleLp);
+
+        topBarDivider = new View(ctx);
+        topBarWrapper.addView(topBarDivider, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, 1));
+
+        // Scrollable content
         scrollView = new ScrollView(ctx);
         scrollView.setFillViewport(true);
         scrollView.setVerticalScrollBarEnabled(false);
-        addView(scrollView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        rootColumn.addView(scrollView, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, 0, 1f));
 
         container = new LinearLayout(ctx);
         container.setOrientation(LinearLayout.VERTICAL);
-        container.setPadding(dp(16), dp(14), dp(16), dp(32));
+        container.setPadding(dp(16), dp(16), dp(16), dp(32));
         scrollView.addView(container, new FrameLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-        // Page Header
-        pageTitleTv = new TextView(ctx);
-        pageTitleTv.setText("设置");
-        pageTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
-        pageTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        container.addView(pageTitleTv);
-
-        pageSubtitleTv = new TextView(ctx);
-        pageSubtitleTv.setText("账号、外观、手感与偏好设置");
-        pageSubtitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        subLp.topMargin = dp(4);
-        subLp.bottomMargin = dp(16);
-        container.addView(pageSubtitleTv, subLp);
-
-        // 1. Account
-        container.addView(createSectionLabel("账号"));
+        // 1. Account Card
         container.addView(buildAccountCardSkeleton());
 
-        // 2. Appearance
-        container.addView(createSectionLabel("外观"));
+        // 2. Appearance Card
         container.addView(buildAppearanceCardSkeleton());
 
-        // 3. Haptic
-        container.addView(createSectionLabel("交互手感"));
-        container.addView(buildHapticCardSkeleton());
+        // 3, 4, 5. Haptic + Clear Cache + About Clarvy
+        container.addView(buildPreferencesCardSkeleton());
 
-        // 4. Storage
-        container.addView(createSectionLabel("存储空间"));
-        container.addView(buildStorageCardSkeleton());
-
-        // 5. Service & About
-        container.addView(createSectionLabel("服务与关于"));
-        container.addView(buildServiceAndAboutCardSkeleton());
-
-        // Bottom Logout
+        // 6. Logout
         container.addView(buildLogoutButtonSkeleton());
     }
 
@@ -235,40 +253,24 @@ public final class SettingsScreen extends FrameLayout {
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
         avatarTv = new TextView(ctx);
-        avatarTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        avatarTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
         avatarTv.setTypeface(Typeface.DEFAULT_BOLD);
         avatarTv.setTextColor(0xFFFFFFFF);
         avatarTv.setGravity(Gravity.CENTER);
-        topRow.addView(avatarTv, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        topRow.addView(avatarTv, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
         LinearLayout infoCol = new LinearLayout(ctx);
         infoCol.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
-        infoLp.leftMargin = dp(12);
+        infoLp.leftMargin = dp(14);
         topRow.addView(infoCol, infoLp);
 
-        LinearLayout nameRow = new LinearLayout(ctx);
-        nameRow.setOrientation(LinearLayout.HORIZONTAL);
-        nameRow.setGravity(Gravity.CENTER_VERTICAL);
-        infoCol.addView(nameRow);
-
         userNameTv = new TextView(ctx);
-        userNameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        userNameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
         userNameTv.setTypeface(Typeface.DEFAULT_BOLD);
         userNameTv.setSingleLine(true);
         userNameTv.setEllipsize(TextUtils.TruncateAt.END);
-        nameRow.addView(userNameTv, new LinearLayout.LayoutParams(
-                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
-
-        roleBadgeTv = new TextView(ctx);
-        roleBadgeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        roleBadgeTv.setTypeface(Typeface.DEFAULT_BOLD);
-        roleBadgeTv.setPadding(dp(7), dp(2), dp(7), dp(2));
-        roleBadgeTv.setVisibility(View.GONE);
-        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
-                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        rLp.leftMargin = dp(8);
-        nameRow.addView(roleBadgeTv, rLp);
+        infoCol.addView(userNameTv);
 
         userEmailTv = new TextView(ctx);
         userEmailTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
@@ -276,73 +278,20 @@ public final class SettingsScreen extends FrameLayout {
         userEmailTv.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams eLp = new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        eLp.topMargin = dp(2);
+        eLp.topMargin = dp(3);
         infoCol.addView(userEmailTv, eLp);
 
-        userRefreshBtn = new TextView(ctx);
-        userRefreshBtn.setText("\u21BB");
-        userRefreshBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        userRefreshBtn.setGravity(Gravity.CENTER);
-        userRefreshBtn.setContentDescription("刷新账号与额度");
-        userRefreshBtn.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                ThemePalette.hapticLight(v);
-                refreshUserProfile();
-            }
-        });
-        LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(dp(38), dp(38));
-        rbLp.leftMargin = dp(8);
-        topRow.addView(userRefreshBtn, rbLp);
+        card.addView(createHairlineDivider(dp(14), dp(12)));
 
-        card.addView(createHairlineDivider(dp(14), dp(14)));
-
-        LinearLayout creditsRow = new LinearLayout(ctx);
-        creditsRow.setOrientation(LinearLayout.HORIZONTAL);
-        card.addView(creditsRow, new LinearLayout.LayoutParams(
+        quotaTv = new TextView(ctx);
+        quotaTv.setText("剩余额度 --");
+        quotaTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        quotaTv.setTypeface(Typeface.DEFAULT_BOLD);
+        ThemePalette.applyTnum(quotaTv);
+        card.addView(quotaTv, new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-        TextView[] totalMetric = createCreditMetricColumn("总余额", true);
-        totalCreditsLabelTv = totalMetric[0];
-        totalCreditsValTv = totalMetric[1];
-        creditsRow.addView((View) totalCreditsLabelTv.getParent());
-
-        TextView[] walletMetric = createCreditMetricColumn("钱包积分", false);
-        walletCreditsLabelTv = walletMetric[0];
-        walletCreditsValTv = walletMetric[1];
-        creditsRow.addView((View) walletCreditsLabelTv.getParent());
-
-        TextView[] periodMetric = createCreditMetricColumn("周期额度", false);
-        periodCreditsLabelTv = periodMetric[0];
-        periodCreditsValTv = periodMetric[1];
-        creditsRow.addView((View) periodCreditsLabelTv.getParent());
-
         return card;
-    }
-
-    private TextView[] createCreditMetricColumn(String label, boolean highlight) {
-        LinearLayout col = new LinearLayout(getContext());
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setLayoutParams(new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView lblTv = new TextView(getContext());
-        lblTv.setText(label);
-        lblTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        col.addView(lblTv);
-
-        TextView valTv = new TextView(getContext());
-        valTv.setText("--");
-        valTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, highlight ? 17 : 15);
-        valTv.setTypeface(highlight ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-        valTv.setFontFeatureSettings("tnum");
-        valTv.setSingleLine(true);
-        valTv.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams vLp = new LinearLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        vLp.topMargin = dp(3);
-        col.addView(valTv, vLp);
-
-        return new TextView[] { lblTv, valTv };
     }
 
     private View buildAppearanceCardSkeleton() {
@@ -350,19 +299,13 @@ public final class SettingsScreen extends FrameLayout {
         LinearLayout card = createCardContainer();
 
         appearanceTitleTv = new TextView(ctx);
-        appearanceTitleTv.setText("主题外观");
-        appearanceTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        appearanceTitleTv.setText("外观");
+        appearanceTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
         appearanceTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        card.addView(appearanceTitleTv);
-
-        appearanceHintTv = new TextView(ctx);
-        appearanceHintTv.setText("选择界面配色方案，切换后立即生效");
-        appearanceHintTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        hLp.topMargin = dp(2);
-        hLp.bottomMargin = dp(12);
-        card.addView(appearanceHintTv, hLp);
+        tLp.bottomMargin = dp(12);
+        card.addView(appearanceTitleTv, tLp);
 
         themeTrack = new LinearLayout(ctx);
         themeTrack.setOrientation(LinearLayout.HORIZONTAL);
@@ -373,7 +316,7 @@ public final class SettingsScreen extends FrameLayout {
             final String mode = THEME_MODES[i];
             TextView seg = new TextView(ctx);
             seg.setText(THEME_LABELS[i]);
-            seg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            seg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
             seg.setGravity(Gravity.CENTER);
             seg.setSingleLine(true);
             seg.setOnClickListener(new OnClickListener() {
@@ -398,33 +341,23 @@ public final class SettingsScreen extends FrameLayout {
         return card;
     }
 
-    private View buildHapticCardSkeleton() {
+    private View buildPreferencesCardSkeleton() {
         Context ctx = getContext();
         LinearLayout card = createCardContainer();
+        card.setPadding(dp(4), dp(4), dp(4), dp(4));
 
-        LinearLayout row = new LinearLayout(ctx);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        card.addView(row, new LinearLayout.LayoutParams(
+        // 3. Haptic feedback row
+        LinearLayout hapticRow = new LinearLayout(ctx);
+        hapticRow.setOrientation(LinearLayout.HORIZONTAL);
+        hapticRow.setGravity(Gravity.CENTER_VERTICAL);
+        hapticRow.setPadding(dp(14), dp(12), dp(12), dp(12));
+        card.addView(hapticRow, new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-
-        LinearLayout textCol = new LinearLayout(ctx);
-        textCol.setOrientation(LinearLayout.VERTICAL);
-        row.addView(textCol, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
         hapticTitleTv = new TextView(ctx);
         hapticTitleTv.setText("触感反馈");
-        hapticTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
-        hapticTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        textCol.addView(hapticTitleTv);
-
-        hapticSubtitleTv = new TextView(ctx);
-        hapticSubtitleTv.setText("在切换标签、发送消息与确认操作时提供轻触震动");
-        hapticSubtitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        subLp.topMargin = dp(2);
-        textCol.addView(hapticSubtitleTv, subLp);
+        hapticTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        hapticRow.addView(hapticTitleTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
         hapticSwitch = new Switch(ctx);
         boolean enabled = store != null ? store.isHapticEnabled() : true;
@@ -447,23 +380,19 @@ public final class SettingsScreen extends FrameLayout {
                 }
             }
         });
-        LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(
-                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        swLp.leftMargin = dp(12);
-        row.addView(hapticSwitch, swLp);
+        hapticRow.addView(hapticSwitch);
 
-        return card;
-    }
+        View div1 = createHairlineDivider(0, 0);
+        LinearLayout.LayoutParams d1Lp = (LinearLayout.LayoutParams) div1.getLayoutParams();
+        d1Lp.leftMargin = dp(14);
+        d1Lp.rightMargin = dp(14);
+        card.addView(div1);
 
-    private View buildStorageCardSkeleton() {
-        Context ctx = getContext();
-        LinearLayout card = createCardContainer();
-        card.setPadding(dp(4), dp(4), dp(4), dp(4));
-
+        // 4. Clear cache row (clean single line, no KB or conversation counts exposed)
         clearCacheRow = new LinearLayout(ctx);
         clearCacheRow.setOrientation(LinearLayout.HORIZONTAL);
         clearCacheRow.setGravity(Gravity.CENTER_VERTICAL);
-        clearCacheRow.setPadding(dp(12), dp(11), dp(12), dp(11));
+        clearCacheRow.setPadding(dp(14), dp(14), dp(14), dp(14));
         clearCacheRow.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -474,259 +403,53 @@ public final class SettingsScreen extends FrameLayout {
         card.addView(clearCacheRow, new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-        LinearLayout textCol = new LinearLayout(ctx);
-        textCol.setOrientation(LinearLayout.VERTICAL);
-        clearCacheRow.addView(textCol, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
-
         clearCacheTitleTv = new TextView(ctx);
-        clearCacheTitleTv.setText("清除本地缓存");
-        clearCacheTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
-        clearCacheTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        textCol.addView(clearCacheTitleTv);
+        clearCacheTitleTv.setText("清理缓存");
+        clearCacheTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        clearCacheRow.addView(clearCacheTitleTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
-        clearCacheSubtitleTv = new TextView(ctx);
-        clearCacheSubtitleTv.setText("清理离线记录与图片缓存，不影响云端对话与登录状态");
-        clearCacheSubtitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        subLp.topMargin = dp(2);
-        textCol.addView(clearCacheSubtitleTv, subLp);
+        clearCacheChevron = new ImageView(ctx);
+        clearCacheChevron.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        clearCacheRow.addView(clearCacheChevron, new LinearLayout.LayoutParams(dp(18), dp(18)));
 
-        cacheSizeTv = new TextView(ctx);
-        cacheSizeTv.setText(lastCacheSizeText);
-        cacheSizeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        cacheSizeTv.setFontFeatureSettings("tnum");
-        LinearLayout.LayoutParams szLp = new LinearLayout.LayoutParams(
-                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        szLp.leftMargin = dp(10);
-        clearCacheRow.addView(cacheSizeTv, szLp);
+        View div2 = createHairlineDivider(0, 0);
+        LinearLayout.LayoutParams d2Lp = (LinearLayout.LayoutParams) div2.getLayoutParams();
+        d2Lp.leftMargin = dp(14);
+        d2Lp.rightMargin = dp(14);
+        card.addView(div2);
 
-        clearCacheChevronTv = new TextView(ctx);
-        clearCacheChevronTv.setText("\u203A");
-        clearCacheChevronTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(
-                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        chLp.leftMargin = dp(6);
-        clearCacheRow.addView(clearCacheChevronTv, chLp);
-
-        return card;
-    }
-
-    private View buildServiceAndAboutCardSkeleton() {
-        Context ctx = getContext();
-        LinearLayout card = createCardContainer();
-        card.setPadding(dp(4), dp(4), dp(4), dp(4));
-
-        // Row 1: Switch Service
-        switchServerRow = new LinearLayout(ctx);
-        switchServerRow.setOrientation(LinearLayout.HORIZONTAL);
-        switchServerRow.setGravity(Gravity.CENTER_VERTICAL);
-        switchServerRow.setPadding(dp(12), dp(12), dp(12), dp(12));
-        switchServerRow.setOnClickListener(new OnClickListener() {
+        // 5. About Clarvy row (hidden developer sheet on 5 taps within 1.5s)
+        aboutRow = new LinearLayout(ctx);
+        aboutRow.setOrientation(LinearLayout.HORIZONTAL);
+        aboutRow.setGravity(Gravity.CENTER_VERTICAL);
+        aboutRow.setPadding(dp(14), dp(14), dp(14), dp(14));
+        aboutRow.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
-                ThemePalette.hapticLight(v);
-                showSwitchServerDialog();
+                handleAboutTap(v);
             }
         });
-        card.addView(switchServerRow, new LinearLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-
-        switchServerTitleTv = new TextView(ctx);
-        switchServerTitleTv.setText("切换服务");
-        switchServerTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
-        switchServerTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        switchServerRow.addView(switchServerTitleTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
-
-        serverNameTv = new TextView(ctx);
-        serverNameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        serverNameTv.setSingleLine(true);
-        serverNameTv.setEllipsize(TextUtils.TruncateAt.END);
-        switchServerRow.addView(serverNameTv);
-
-        switchServerChevronTv = new TextView(ctx);
-        switchServerChevronTv.setText("\u203A");
-        switchServerChevronTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        LinearLayout.LayoutParams sChLp = new LinearLayout.LayoutParams(
-                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        sChLp.leftMargin = dp(6);
-        switchServerRow.addView(switchServerChevronTv, sChLp);
-
-        View div1 = createHairlineDivider(0, 0);
-        LinearLayout.LayoutParams d1Lp = (LinearLayout.LayoutParams) div1.getLayoutParams();
-        d1Lp.leftMargin = dp(12);
-        d1Lp.rightMargin = dp(12);
-        card.addView(div1);
-
-        // Row 2: Collapsible About & Network Status (collapsed by default)
-        aboutHeaderRow = new LinearLayout(ctx);
-        aboutHeaderRow.setOrientation(LinearLayout.HORIZONTAL);
-        aboutHeaderRow.setGravity(Gravity.CENTER_VERTICAL);
-        aboutHeaderRow.setPadding(dp(12), dp(12), dp(12), dp(12));
-        aboutHeaderRow.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                ThemePalette.hapticLight(v);
-                aboutExpanded = !aboutExpanded;
-                updateAboutExpansionInPlace();
-                if (aboutExpanded && lastHealth == null && !checkingHealth) {
-                    probeCurrentServerHealth();
-                }
-            }
-        });
-        card.addView(aboutHeaderRow, new LinearLayout.LayoutParams(
+        card.addView(aboutRow, new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
         aboutTitleTv = new TextView(ctx);
-        aboutTitleTv.setText("关于与网络状态");
-        aboutTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
-        aboutTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        aboutHeaderRow.addView(aboutTitleTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+        aboutTitleTv.setText("关于从简");
+        aboutTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        aboutRow.addView(aboutTitleTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
-        aboutSummaryTv = new TextView(ctx);
-        aboutSummaryTv.setText("v" + APP_VERSION);
-        aboutSummaryTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        aboutSummaryTv.setFontFeatureSettings("tnum");
-        aboutHeaderRow.addView(aboutSummaryTv);
-
-        aboutChevronTv = new TextView(ctx);
-        aboutChevronTv.setText("\u25BE");
-        aboutChevronTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        LinearLayout.LayoutParams aChLp = new LinearLayout.LayoutParams(
-                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        aChLp.leftMargin = dp(6);
-        aboutHeaderRow.addView(aboutChevronTv, aChLp);
-
-        // Collapsible details section (initially GONE)
-        aboutDetailsContainer = new LinearLayout(ctx);
-        aboutDetailsContainer.setOrientation(LinearLayout.VERTICAL);
-        aboutDetailsContainer.setPadding(dp(12), dp(2), dp(12), dp(12));
-        aboutDetailsContainer.setVisibility(View.GONE);
-        card.addView(aboutDetailsContainer, new LinearLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-
-        aboutDetailsContainer.addView(createHairlineDivider(0, dp(10)));
-
-        // Version row
-        LinearLayout verRow = createKeyValueRowSkeleton("应用版本", "v" + APP_VERSION);
-        versionLabelTv = (TextView) verRow.getChildAt(0);
-        versionValueTv = (TextView) verRow.getChildAt(1);
-        aboutDetailsContainer.addView(verRow);
-
-        aboutDetailsContainer.addView(createHairlineDivider(dp(10), dp(10)));
-
-        // Connection status row
-        LinearLayout connRow = new LinearLayout(ctx);
-        connRow.setOrientation(LinearLayout.HORIZONTAL);
-        connRow.setGravity(Gravity.CENTER_VERTICAL);
-        aboutDetailsContainer.addView(connRow, new LinearLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-
-        connLabelTv = new TextView(ctx);
-        connLabelTv.setText("连接状态");
-        connLabelTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        connRow.addView(connLabelTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
-
-        connDotView = createStatusDot(0xFF999999);
-        connRow.addView(connDotView);
-
-        connStateTv = new TextView(ctx);
-        connStateTv.setText("未连接");
-        connStateTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        connStateTv.setTypeface(Typeface.DEFAULT_BOLD);
-        LinearLayout.LayoutParams csLp = new LinearLayout.LayoutParams(
-                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        csLp.leftMargin = dp(7);
-        connRow.addView(connStateTv, csLp);
-
-        aboutDetailsContainer.addView(createHairlineDivider(dp(10), dp(10)));
-
-        // Latency row
-        LinearLayout latRow = createKeyValueRowSkeleton("网络延迟", "--");
-        latencyLabelTv = (TextView) latRow.getChildAt(0);
-        latencyValueTv = (TextView) latRow.getChildAt(1);
-        aboutDetailsContainer.addView(latRow);
-
-        // Action buttons row: Reconnect + Copy Diagnostics
-        LinearLayout btnRow = new LinearLayout(ctx);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        brLp.topMargin = dp(14);
-        aboutDetailsContainer.addView(btnRow, brLp);
-
-        reconnectBtn = new TextView(ctx);
-        reconnectBtn.setText("重新连接");
-        reconnectBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        reconnectBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        reconnectBtn.setGravity(Gravity.CENTER);
-        reconnectBtn.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                ThemePalette.hapticLight(v);
-                if (stream != null) {
-                    stream.disconnect();
-                    stream.connect();
-                }
-                probeCurrentServerHealth();
-                updateDiagnosticsViewsInPlace();
-                showToast("正在重新连接\u2026");
-                mainHandler.postDelayed(new Runnable() {
-                    @Override
-                    public void run() {
-                        updateDiagnosticsViewsInPlace();
-                    }
-                }, 1200L);
-            }
-        });
-        btnRow.addView(reconnectBtn, new LinearLayout.LayoutParams(0, dp(38), 1f));
-
-        copyDiagBtn = new TextView(ctx);
-        copyDiagBtn.setText("复制诊断信息");
-        copyDiagBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        copyDiagBtn.setGravity(Gravity.CENTER);
-        copyDiagBtn.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                ThemePalette.hapticConfirm(v);
-                copyDiagnostics();
-            }
-        });
-        LinearLayout.LayoutParams cdLp = new LinearLayout.LayoutParams(0, dp(38), 1f);
-        cdLp.leftMargin = dp(10);
-        btnRow.addView(copyDiagBtn, cdLp);
+        aboutVersionTv = new TextView(ctx);
+        aboutVersionTv.setText("v" + APP_VERSION);
+        aboutVersionTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        ThemePalette.applyTnum(aboutVersionTv);
+        aboutRow.addView(aboutVersionTv);
 
         return card;
-    }
-
-    private LinearLayout createKeyValueRowSkeleton(String label, String value) {
-        LinearLayout row = new LinearLayout(getContext());
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-
-        TextView lbl = new TextView(getContext());
-        lbl.setText(label);
-        lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        row.addView(lbl, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
-
-        TextView val = new TextView(getContext());
-        val.setText(value);
-        val.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        val.setGravity(Gravity.END);
-        val.setSingleLine(true);
-        val.setEllipsize(TextUtils.TruncateAt.END);
-        val.setFontFeatureSettings("tnum");
-        LinearLayout.LayoutParams vLp = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
-        vLp.leftMargin = dp(12);
-        row.addView(val, vLp);
-
-        return row;
     }
 
     private View buildLogoutButtonSkeleton() {
         logoutBtn = new TextView(getContext());
         logoutBtn.setText("退出登录");
-        logoutBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        logoutBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         logoutBtn.setTypeface(Typeface.DEFAULT_BOLD);
         logoutBtn.setGravity(Gravity.CENTER);
         logoutBtn.setOnClickListener(new OnClickListener() {
@@ -737,13 +460,13 @@ public final class SettingsScreen extends FrameLayout {
             }
         });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, dp(46));
+                LayoutParams.MATCH_PARENT, dp(48));
         lp.topMargin = dp(6);
         logoutBtn.setLayoutParams(lp);
         return logoutBtn;
     }
 
-    // ==================== PUBLIC LIFECYCLE / THEME / REFRESH ====================
+    // ==================== PUBLIC CONTRACT METHODS ====================
 
     public void applyTheme(ThemePalette palette) {
         if (palette == null) {
@@ -751,18 +474,17 @@ public final class SettingsScreen extends FrameLayout {
         }
         this.palette = palette;
         setBackgroundColor(palette.bg);
+        topBarWrapper.setBackgroundColor(palette.surface);
+        topBarDivider.setBackgroundColor(palette.border);
+        backBtn.setBackground(ThemePalette.rippleRounded(0, 0, 0, dp(22), palette.accentSoft));
+        backIcon.setImageDrawable(new VectorIconDrawable(VectorIconDrawable.ICON_BACK, palette.fg, dp(1.9f)));
+        topTitleTv.setTextColor(palette.fg);
         scrollView.setBackgroundColor(palette.bg);
 
-        pageTitleTv.setTextColor(palette.fg);
-        pageSubtitleTv.setTextColor(palette.faint);
-
-        for (int i = 0; i < sectionLabels.size(); i++) {
-            sectionLabels.get(i).setTextColor(palette.faint);
-        }
         for (int i = 0; i < cardContainers.size(); i++) {
             LinearLayout card = cardContainers.get(i);
-            card.setBackground(ThemePalette.rounded(palette.surface, palette.border, 1, dp(12)));
-            card.setElevation(palette.dark ? 0f : dp(2));
+            card.setBackground(ThemePalette.rounded(palette.surface, palette.border, 1, dp(14)));
+            card.setElevation(palette.dark ? 0f : dp(1.5f));
         }
         for (int i = 0; i < hairlineDividers.size(); i++) {
             hairlineDividers.get(i).setBackgroundColor(palette.border);
@@ -774,63 +496,39 @@ public final class SettingsScreen extends FrameLayout {
         avatarBg.setColor(palette.brand);
         avatarTv.setBackground(avatarBg);
         userNameTv.setTextColor(palette.fg);
-        roleBadgeTv.setTextColor(palette.accent);
-        roleBadgeTv.setBackground(ThemePalette.rounded(palette.accentSoft, 0, 0, dp(6)));
         userEmailTv.setTextColor(palette.muted);
-        updateUserRefreshButtonStyle();
-
-        totalCreditsLabelTv.setTextColor(palette.faint);
-        totalCreditsValTv.setTextColor(palette.fg);
-        walletCreditsLabelTv.setTextColor(palette.faint);
-        walletCreditsValTv.setTextColor(palette.muted);
-        periodCreditsLabelTv.setTextColor(palette.faint);
-        periodCreditsValTv.setTextColor(palette.muted);
+        quotaTv.setTextColor(palette.fg);
 
         // Appearance styles
         appearanceTitleTv.setTextColor(palette.fg);
-        appearanceHintTv.setTextColor(palette.faint);
         themeTrack.setBackground(ThemePalette.rounded(palette.sidebar, 0, 0, dp(10)));
         updateThemeSegmentStyles();
 
-        // Haptic styles
+        // Preferences & About styles
         hapticTitleTv.setTextColor(palette.fg);
-        hapticSubtitleTv.setTextColor(palette.faint);
         styleSwitch(hapticSwitch);
 
-        // Storage styles
         clearCacheRow.setBackground(ThemePalette.rippleRounded(0, 0, 0, dp(10), palette.accentSoft));
         clearCacheTitleTv.setTextColor(palette.fg);
-        clearCacheSubtitleTv.setTextColor(palette.faint);
-        cacheSizeTv.setTextColor(palette.muted);
-        clearCacheChevronTv.setTextColor(palette.faint);
+        clearCacheChevron.setImageDrawable(new VectorIconDrawable(
+                VectorIconDrawable.ICON_CHEVRON_RIGHT, palette.faint, dp(1.8f)));
 
-        // Service & About styles
-        switchServerRow.setBackground(ThemePalette.rippleRounded(0, 0, 0, dp(10), palette.accentSoft));
-        switchServerTitleTv.setTextColor(palette.fg);
-        serverNameTv.setTextColor(palette.muted);
-        switchServerChevronTv.setTextColor(palette.faint);
-
-        aboutHeaderRow.setBackground(ThemePalette.rippleRounded(0, 0, 0, dp(10), palette.accentSoft));
+        aboutRow.setBackground(ThemePalette.rippleRounded(0, 0, 0, dp(10), palette.accentSoft));
         aboutTitleTv.setTextColor(palette.fg);
-        aboutSummaryTv.setTextColor(palette.faint);
-        aboutChevronTv.setTextColor(palette.faint);
+        aboutVersionTv.setTextColor(palette.faint);
 
-        versionLabelTv.setTextColor(palette.muted);
-        versionValueTv.setTextColor(palette.fg);
-        connLabelTv.setTextColor(palette.muted);
-        connStateTv.setTextColor(palette.fg);
-        latencyLabelTv.setTextColor(palette.muted);
-        latencyValueTv.setTextColor(palette.fg);
-
-        reconnectBtn.setTextColor(palette.accent);
-        reconnectBtn.setBackground(ThemePalette.rippleRounded(
-                palette.bg, palette.borderStrong, 1, dp(8), palette.accentSoft));
-        copyDiagBtn.setTextColor(palette.fg);
-        copyDiagBtn.setBackground(ThemePalette.rippleRounded(
-                palette.bg, palette.borderStrong, 1, dp(8), palette.accentSoft));
-
-        updateDiagnosticsViewsInPlace();
         updateLogoutButtonStyle();
+    }
+
+    public void applyWindowInsets(int topInset, int bottomInset) {
+        topInsetPx = Math.max(0, topInset);
+        bottomInsetPx = Math.max(0, bottomInset);
+        if (topBarWrapper != null) {
+            topBarWrapper.setPadding(0, topInsetPx, 0, 0);
+        }
+        if (container != null) {
+            container.setPadding(dp(16), dp(16), dp(16), dp(32) + bottomInsetPx);
+        }
     }
 
     public void refreshStatus() {
@@ -846,54 +544,28 @@ public final class SettingsScreen extends FrameLayout {
             ThemePalette.setHapticEnabled(hapticOn);
         }
         bindAllDataInPlace();
-        refreshCacheSizeAsync();
-        refreshUserProfile();
-        if (aboutExpanded) {
-            probeCurrentServerHealth();
-        }
+        refreshUserProfileSilently();
     }
 
-    // ==================== IN-PLACE DATA UPDATES ====================
+    // ==================== IN-PLACE DATA BINDING ====================
 
     private void bindAllDataInPlace() {
         updateAccountViewsInPlace();
         updateThemeSegmentStyles();
-        updateServerViewsInPlace();
-        updateAboutExpansionInPlace();
-        updateDiagnosticsViewsInPlace();
         updateLogoutButtonStyle();
     }
 
     private void updateAccountViewsInPlace() {
         String displayName = userProfile != null ? nonEmpty(userProfile.displayName, "") : "";
         String email = userProfile != null ? nonEmpty(userProfile.email, "") : "";
-        String role = userProfile != null ? nonEmpty(userProfile.role, "") : "";
         String fallbackName = !displayName.isEmpty() ? displayName : (!email.isEmpty() ? email : "从简用户");
 
         avatarTv.setText(extractInitial(fallbackName));
         userNameTv.setText(fallbackName);
+        userEmailTv.setText(!email.isEmpty() ? email : "已登录");
 
-        String roleLabel = mapRoleLabel(role);
-        if (!roleLabel.isEmpty()) {
-            roleBadgeTv.setText(roleLabel);
-            roleBadgeTv.setVisibility(View.VISIBLE);
-        } else {
-            roleBadgeTv.setVisibility(View.GONE);
-        }
-
-        userEmailTv.setText(!email.isEmpty() ? email : "当前账号");
-        updateUserRefreshButtonStyle();
-
-        totalCreditsValTv.setText(userProfile != null ? nonEmpty(userProfile.credits, "--") : "--");
-        walletCreditsValTv.setText(userProfile != null ? nonEmpty(userProfile.walletCredits, "--") : "--");
-        periodCreditsValTv.setText(userProfile != null ? nonEmpty(userProfile.periodCredits, "--") : "--");
-    }
-
-    private void updateUserRefreshButtonStyle() {
-        userRefreshBtn.setText(refreshingUser ? "\u2026" : "\u21BB");
-        userRefreshBtn.setTextColor(refreshingUser ? palette.accent : palette.fg);
-        userRefreshBtn.setBackground(ThemePalette.rippleRounded(
-                palette.bg, palette.border, 1, dp(10), palette.accentSoft));
+        String credits = userProfile != null ? nonEmpty(userProfile.credits, "") : "";
+        quotaTv.setText(!credits.isEmpty() ? ("剩余额度 " + credits) : "剩余额度 --");
     }
 
     private void updateThemeSegmentStyles() {
@@ -915,90 +587,20 @@ public final class SettingsScreen extends FrameLayout {
         }
     }
 
-    private void updateServerViewsInPlace() {
-        serverNameTv.setText(HumanCopy.serverDisplayName(getCurrentBaseUrl()));
-    }
-
-    private void updateAboutExpansionInPlace() {
-        aboutDetailsContainer.setVisibility(aboutExpanded ? View.VISIBLE : View.GONE);
-        aboutChevronTv.setText(aboutExpanded ? "\u25B4" : "\u25BE");
-    }
-
-    private void updateDiagnosticsViewsInPlace() {
-        ChatStreamController.ConnectionState wsState = stream != null
-                ? stream.getState()
-                : ChatStreamController.ConnectionState.DISCONNECTED;
-
-        int dotColor;
-        String stateText;
-        if (wsState == ChatStreamController.ConnectionState.READY) {
-            dotColor = palette.success;
-            stateText = "正常";
-        } else if (wsState == ChatStreamController.ConnectionState.CONNECTING) {
-            dotColor = palette.accent;
-            stateText = "连接中";
-        } else if (wsState == ChatStreamController.ConnectionState.COLD_START) {
-            dotColor = palette.warning;
-            stateText = "准备中";
-        } else if (wsState == ChatStreamController.ConnectionState.RECONNECTING) {
-            dotColor = palette.warning;
-            stateText = "连接中";
-        } else {
-            dotColor = palette.faint;
-            stateText = "未连接";
-        }
-
-        setDotColor(connDotView, dotColor);
-        connStateTv.setText(stateText);
-
-        long pingMs = stream != null ? stream.getLastPingRttMs() : -1L;
-        if (pingMs > 0L) {
-            latencyValueTv.setText(pingMs + " ms");
-        } else if (lastHealth != null && lastHealth.ok && lastHealth.latencyMs > 0L) {
-            latencyValueTv.setText(lastHealth.latencyMs + " ms");
-        } else if (checkingHealth) {
-            latencyValueTv.setText("检测中\u2026");
-        } else {
-            latencyValueTv.setText("--");
-        }
-    }
-
     private void updateLogoutButtonStyle() {
-        logoutBtn.setText(loggingOut ? "正在退出\u2026" : "退出登录");
+        logoutBtn.setText(loggingOut ? "正在退出…" : "退出登录");
         logoutBtn.setTextColor(palette.danger);
         logoutBtn.setEnabled(!loggingOut);
         logoutBtn.setAlpha(loggingOut ? 0.55f : 1f);
         logoutBtn.setBackground(ThemePalette.rippleRounded(
-                palette.dangerSoft, palette.danger, 1, dp(12), palette.dangerSoft));
+                palette.dangerSoft, 0, 0, dp(14), palette.dangerSoft));
     }
 
-    private void refreshCacheSizeAsync() {
-        final Context appCtx = getContext().getApplicationContext();
-        SETTINGS_IO_EXECUTOR.execute(new Runnable() {
-            @Override
-            public void run() {
-                long totalBytes = (store != null ? store.getCacheSizeBytes() : 0L)
-                        + getImageCacheSizeBytes(appCtx);
-                final String formatted = formatCacheBytes(totalBytes);
-                runOnUi(new Runnable() {
-                    @Override
-                    public void run() {
-                        lastCacheSizeText = nonEmpty(formatted, "暂无缓存");
-                        cacheSizeTv.setText(lastCacheSizeText);
-                    }
-                });
-            }
-        });
-    }
-
-    // ==================== NETWORK ACTIONS ====================
-
-    private void refreshUserProfile() {
+    private void refreshUserProfileSilently() {
         if (api == null || refreshingUser) {
             return;
         }
         refreshingUser = true;
-        updateUserRefreshButtonStyle();
         api.fetchMe(new ClarvyApiClient.Callback<Models.UserProfile>() {
             @Override
             public void onSuccess(final Models.UserProfile data) {
@@ -1011,8 +613,8 @@ public final class SettingsScreen extends FrameLayout {
                             if (store != null) {
                                 store.saveUser(data);
                             }
+                            updateAccountViewsInPlace();
                         }
-                        updateAccountViewsInPlace();
                     }
                 });
             }
@@ -1023,67 +625,205 @@ public final class SettingsScreen extends FrameLayout {
                     @Override
                     public void run() {
                         refreshingUser = false;
-                        updateUserRefreshButtonStyle();
                     }
                 });
             }
         });
     }
 
-    private void probeCurrentServerHealth() {
-        if (api == null) {
-            return;
+    // ==================== HIDDEN DEVELOPER EASTER EGG (5 TAPS / 1.5s) ====================
+
+    private void handleAboutTap(View v) {
+        long now = SystemClock.elapsedRealtime();
+        aboutTapTimestamps.add(now);
+        while (!aboutTapTimestamps.isEmpty()
+                && (now - aboutTapTimestamps.get(0)) > DEV_EASTER_EGG_WINDOW_MS) {
+            aboutTapTimestamps.remove(0);
         }
-        final String baseUrl = getCurrentBaseUrl();
-        checkingHealth = true;
-        updateDiagnosticsViewsInPlace();
-        api.checkHealth(baseUrl, new ClarvyApiClient.Callback<Models.HealthResult>() {
-            @Override
-            public void onSuccess(final Models.HealthResult data) {
-                runOnUi(new Runnable() {
-                    @Override
-                    public void run() {
-                        checkingHealth = false;
-                        lastHealth = data;
-                        updateDiagnosticsViewsInPlace();
-                    }
-                });
-            }
-
-            @Override
-            public void onError(int statusCode, String code, final String message) {
-                runOnUi(new Runnable() {
-                    @Override
-                    public void run() {
-                        checkingHealth = false;
-                        lastHealth = null;
-                        updateDiagnosticsViewsInPlace();
-                    }
-                });
-            }
-        });
+        if (aboutTapTimestamps.size() >= DEV_EASTER_EGG_TAPS) {
+            aboutTapTimestamps.clear();
+            ThemePalette.hapticConfirm(v);
+            showDeveloperSheet();
+        }
     }
 
-    // ==================== DIALOGS & ACTIONS ====================
-
-    private void showSwitchServerDialog() {
+    private void showDeveloperSheet() {
         final Context ctx = getContext();
-        ScrollView scroll = new ScrollView(ctx);
+        final Dialog sheet = new Dialog(ctx);
+        sheet.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout sheetRoot = new LinearLayout(ctx);
+        sheetRoot.setOrientation(LinearLayout.VERTICAL);
+        float r = dp(20);
+        sheetRoot.setBackground(ThemePalette.roundedRadii(
+                palette.surface, palette.border, 1,
+                new float[] { r, r, r, r, 0f, 0f, 0f, 0f }));
+
+        // Handle
+        View handle = new View(ctx);
+        handle.setBackground(ThemePalette.rounded(palette.borderStrong, 0, 0, dp(2)));
+        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(dp(36), dp(4));
+        hLp.gravity = Gravity.CENTER_HORIZONTAL;
+        hLp.topMargin = dp(10);
+        hLp.bottomMargin = dp(8);
+        sheetRoot.addView(handle, hLp);
+
+        // Header
+        LinearLayout header = new LinearLayout(ctx);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(20), dp(4), dp(14), dp(12));
+        sheetRoot.addView(header, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        TextView titleTv = new TextView(ctx);
+        titleTv.setText("开发者选项");
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
+        titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        titleTv.setTextColor(palette.fg);
+        header.addView(titleTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView closeBtn = new TextView(ctx);
+        closeBtn.setText("关闭");
+        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        closeBtn.setTextColor(palette.muted);
+        closeBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
+        closeBtn.setBackground(ThemePalette.rippleRounded(0, 0, 0, dp(8), palette.accentSoft));
+        closeBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                sheet.dismiss();
+            }
+        });
+        header.addView(closeBtn);
+
+        View topDiv = new View(ctx);
+        topDiv.setBackgroundColor(palette.border);
+        sheetRoot.addView(topDiv, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 1));
+
+        ScrollView bodyScroll = new ScrollView(ctx);
+        bodyScroll.setVerticalScrollBarEnabled(false);
         LinearLayout body = new LinearLayout(ctx);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(20), dp(12), dp(20), dp(8));
-        scroll.addView(body);
+        body.setPadding(dp(20), dp(16), dp(20), dp(22) + bottomInsetPx);
+        bodyScroll.addView(body, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        sheetRoot.addView(bodyScroll, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-        TextView presetHdr = new TextView(ctx);
-        presetHdr.setText("选择服务环境");
-        presetHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        presetHdr.setTypeface(Typeface.DEFAULT_BOLD);
-        presetHdr.setTextColor(palette.muted);
-        body.addView(presetHdr);
+        // Part 1: Connection Status + Reconnect
+        LinearLayout connCard = new LinearLayout(ctx);
+        connCard.setOrientation(LinearLayout.VERTICAL);
+        connCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        connCard.setBackground(ThemePalette.rounded(palette.bg, palette.border, 1, dp(12)));
+        LinearLayout.LayoutParams ccLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        ccLp.bottomMargin = dp(16);
+        body.addView(connCard, ccLp);
+
+        LinearLayout connRow = new LinearLayout(ctx);
+        connRow.setOrientation(LinearLayout.HORIZONTAL);
+        connRow.setGravity(Gravity.CENTER_VERTICAL);
+        connCard.addView(connRow, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        TextView connLabel = new TextView(ctx);
+        connLabel.setText("连接状态");
+        connLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        connLabel.setTextColor(palette.muted);
+        connRow.addView(connLabel, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+
+        final View connDot = createStatusDot(palette.faint);
+        connRow.addView(connDot);
+
+        final TextView connStateTv = new TextView(ctx);
+        connStateTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        connStateTv.setTypeface(Typeface.DEFAULT_BOLD);
+        connStateTv.setTextColor(palette.fg);
+        LinearLayout.LayoutParams csLp = new LinearLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        csLp.leftMargin = dp(7);
+        connRow.addView(connStateTv, csLp);
+
+        final TextView currentServiceTv = new TextView(ctx);
+        currentServiceTv.setText("当前服务：" + HumanCopy.serverDisplayName(getCurrentBaseUrl()));
+        currentServiceTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        currentServiceTv.setTextColor(palette.faint);
+        LinearLayout.LayoutParams curLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        curLp.topMargin = dp(6);
+        connCard.addView(currentServiceTv, curLp);
+
+        final Runnable refreshConnUi = new Runnable() {
+            @Override
+            public void run() {
+                ChatStreamController.ConnectionState wsState = stream != null
+                        ? stream.getState()
+                        : ChatStreamController.ConnectionState.DISCONNECTED;
+                if (wsState == ChatStreamController.ConnectionState.READY) {
+                    setDotColor(connDot, palette.success);
+                    connStateTv.setText("正常");
+                } else if (wsState == ChatStreamController.ConnectionState.CONNECTING
+                        || wsState == ChatStreamController.ConnectionState.RECONNECTING) {
+                    setDotColor(connDot, palette.accent);
+                    connStateTv.setText("连接中");
+                } else if (wsState == ChatStreamController.ConnectionState.COLD_START) {
+                    setDotColor(connDot, palette.warning);
+                    connStateTv.setText("准备中");
+                } else {
+                    setDotColor(connDot, palette.faint);
+                    connStateTv.setText("未连接");
+                }
+                currentServiceTv.setText("当前服务：" + HumanCopy.serverDisplayName(getCurrentBaseUrl()));
+            }
+        };
+        refreshConnUi.run();
+
+        TextView reconnectBtn = new TextView(ctx);
+        reconnectBtn.setText("重新连接");
+        reconnectBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        reconnectBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        reconnectBtn.setTextColor(palette.accent);
+        reconnectBtn.setGravity(Gravity.CENTER);
+        reconnectBtn.setBackground(ThemePalette.rippleRounded(
+                palette.accentSoft, 0, 0, dp(10), palette.accentSoft));
+        reconnectBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                if (stream != null) {
+                    stream.disconnect();
+                    stream.connect();
+                }
+                refreshConnUi.run();
+                showToast("正在重新连接…");
+                mainHandler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (sheet.isShowing()) {
+                            refreshConnUi.run();
+                        }
+                    }
+                }, 1200L);
+            }
+        });
+        LinearLayout.LayoutParams recLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, dp(40));
+        recLp.topMargin = dp(12);
+        connCard.addView(reconnectBtn, recLp);
+
+        // Part 2: Switch Service
+        TextView srvHdr = new TextView(ctx);
+        srvHdr.setText("切换服务");
+        srvHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        srvHdr.setTypeface(Typeface.DEFAULT_BOLD);
+        srvHdr.setTextColor(palette.muted);
+        body.addView(srvHdr);
 
         final List<Models.ServerPreset> presets = store != null ? store.getServerPresets() : null;
         final String currentUrl = getCurrentBaseUrl();
-        int initialSelected = -1; // -1 means custom
+        int initialSelected = -1;
         if (presets != null) {
             for (int i = 0; i < presets.size(); i++) {
                 Models.ServerPreset p = presets.get(i);
@@ -1100,13 +840,12 @@ public final class SettingsScreen extends FrameLayout {
         body.addView(optionsContainer, new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-        // Custom URL section (only expanded when "自定义地址" is chosen)
         final LinearLayout customSection = new LinearLayout(ctx);
         customSection.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams csLp = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams cusLp = new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        csLp.topMargin = dp(10);
-        body.addView(customSection, csLp);
+        cusLp.topMargin = dp(10);
+        body.addView(customSection, cusLp);
 
         final EditText urlInput = new EditText(ctx);
         urlInput.setText(initialSelected == -1 ? currentUrl : "");
@@ -1116,12 +855,12 @@ public final class SettingsScreen extends FrameLayout {
         urlInput.setHintTextColor(palette.faint);
         urlInput.setSingleLine(true);
         urlInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        urlInput.setBackground(ThemePalette.rounded(palette.bg, palette.borderStrong, 1, dp(8)));
-        urlInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+        urlInput.setBackground(ThemePalette.rounded(palette.bg, palette.borderStrong, 1, dp(10)));
+        urlInput.setPadding(dp(12), dp(11), dp(12), dp(11));
         customSection.addView(urlInput, new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-        // Connection test row (friendly: "服务可用" / "暂不可用" only)
+        // Health test row
         LinearLayout testRow = new LinearLayout(ctx);
         testRow.setOrientation(LinearLayout.HORIZONTAL);
         testRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1134,16 +873,25 @@ public final class SettingsScreen extends FrameLayout {
         testRow.addView(testDot);
 
         final TextView testStatusTv = new TextView(ctx);
-        testStatusTv.setText("可点击「测试连接」验证服务");
+        testStatusTv.setText("可点击测试所选服务");
         testStatusTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         testStatusTv.setTextColor(palette.faint);
         LinearLayout.LayoutParams tsLp = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
         tsLp.leftMargin = dp(8);
         testRow.addView(testStatusTv, tsLp);
 
-        final Runnable runTest = new Runnable() {
+        TextView testBtn = new TextView(ctx);
+        testBtn.setText("测试连接");
+        testBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        testBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        testBtn.setTextColor(palette.accent);
+        testBtn.setPadding(dp(12), dp(7), dp(12), dp(7));
+        testBtn.setBackground(ThemePalette.rippleRounded(
+                palette.accentSoft, 0, 0, dp(8), palette.accentSoft));
+        testBtn.setOnClickListener(new OnClickListener() {
             @Override
-            public void run() {
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
                 String targetUrl = resolveSelectedServerUrl(presets, selectedIndex[0], urlInput);
                 if (targetUrl.isEmpty()) {
                     setDotColor(testDot, palette.danger);
@@ -1152,7 +900,7 @@ public final class SettingsScreen extends FrameLayout {
                     return;
                 }
                 setDotColor(testDot, palette.warning);
-                testStatusTv.setText("正在测试连接\u2026");
+                testStatusTv.setText("正在测试…");
                 testStatusTv.setTextColor(palette.muted);
                 if (api == null) {
                     return;
@@ -1163,6 +911,9 @@ public final class SettingsScreen extends FrameLayout {
                         runOnUi(new Runnable() {
                             @Override
                             public void run() {
+                                if (!sheet.isShowing()) {
+                                    return;
+                                }
                                 if (data != null && data.ok) {
                                     setDotColor(testDot, palette.success);
                                     testStatusTv.setText("服务可用");
@@ -1181,6 +932,9 @@ public final class SettingsScreen extends FrameLayout {
                         runOnUi(new Runnable() {
                             @Override
                             public void run() {
+                                if (!sheet.isShowing()) {
+                                    return;
+                                }
                                 setDotColor(testDot, palette.danger);
                                 testStatusTv.setText("暂不可用");
                                 testStatusTv.setTextColor(palette.danger);
@@ -1188,22 +942,6 @@ public final class SettingsScreen extends FrameLayout {
                         });
                     }
                 });
-            }
-        };
-
-        TextView testBtn = new TextView(ctx);
-        testBtn.setText("测试连接");
-        testBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        testBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        testBtn.setTextColor(palette.accent);
-        testBtn.setPadding(dp(12), dp(7), dp(12), dp(7));
-        testBtn.setBackground(ThemePalette.rippleRounded(
-                palette.accentSoft, 0, 0, dp(8), palette.accentSoft));
-        testBtn.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                ThemePalette.hapticLight(v);
-                runTest.run();
             }
         });
         testRow.addView(testBtn);
@@ -1228,7 +966,7 @@ public final class SettingsScreen extends FrameLayout {
                                 ThemePalette.hapticLight(v);
                                 selectedIndex[0] = idx;
                                 setDotColor(testDot, palette.faint);
-                                testStatusTv.setText("可点击「测试连接」验证服务");
+                                testStatusTv.setText("可点击测试所选服务");
                                 testStatusTv.setTextColor(palette.faint);
                                 renderOptions[0].run();
                             }
@@ -1242,7 +980,7 @@ public final class SettingsScreen extends FrameLayout {
                         ThemePalette.hapticLight(v);
                         selectedIndex[0] = -1;
                         setDotColor(testDot, palette.faint);
-                        testStatusTv.setText("可点击「测试连接」验证服务");
+                        testStatusTv.setText("可点击测试所选服务");
                         testStatusTv.setTextColor(palette.faint);
                         renderOptions[0].run();
                     }
@@ -1252,44 +990,48 @@ public final class SettingsScreen extends FrameLayout {
         };
         renderOptions[0].run();
 
-        final AlertDialog dialog = new AlertDialog.Builder(ctx, dialogThemeRes())
-                .setTitle("切换服务")
-                .setView(scroll)
-                .setNegativeButton("取消", null)
-                .setPositiveButton("确认切换", null)
-                .create();
-
-        dialog.setOnShowListener(new DialogInterface.OnShowListener() {
+        // Confirm switch service button
+        TextView applyServerBtn = new TextView(ctx);
+        applyServerBtn.setText("确认切换服务");
+        applyServerBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        applyServerBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        applyServerBtn.setTextColor(palette.primaryFg);
+        applyServerBtn.setGravity(Gravity.CENTER);
+        applyServerBtn.setBackground(ThemePalette.rippleRounded(
+                palette.primary, 0, 0, dp(12), palette.accentSoft));
+        applyServerBtn.setOnClickListener(new OnClickListener() {
             @Override
-            public void onShow(DialogInterface d) {
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        String normalized = resolveSelectedServerUrl(presets, selectedIndex[0], urlInput);
-                        if (normalized.isEmpty()) {
-                            showToast("请输入有效的服务地址");
-                            return;
-                        }
-                        ThemePalette.hapticConfirm(v);
-                        if (store != null) {
-                            store.setBaseUrl(normalized);
-                        }
-                        dialog.dismiss();
-                        lastHealth = null;
-                        updateServerViewsInPlace();
-                        updateDiagnosticsViewsInPlace();
-                        if (aboutExpanded) {
-                            probeCurrentServerHealth();
-                        }
-                        if (host != null) {
-                            host.onServerChanged(normalized);
-                        }
-                        showToast("已切换至" + HumanCopy.serverDisplayName(normalized));
-                    }
-                });
+            public void onClick(View v) {
+                String normalized = resolveSelectedServerUrl(presets, selectedIndex[0], urlInput);
+                if (normalized.isEmpty()) {
+                    showToast("请输入有效的服务地址");
+                    return;
+                }
+                ThemePalette.hapticConfirm(v);
+                if (store != null) {
+                    store.setBaseUrl(normalized);
+                }
+                sheet.dismiss();
+                if (host != null) {
+                    host.onServerChanged(normalized);
+                }
+                showToast("已切换至" + HumanCopy.serverDisplayName(normalized));
             }
         });
-        dialog.show();
+        LinearLayout.LayoutParams applyLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, dp(44));
+        applyLp.topMargin = dp(16);
+        body.addView(applyServerBtn, applyLp);
+
+        sheet.setContentView(sheetRoot);
+        Window win = sheet.getWindow();
+        if (win != null) {
+            win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            win.setGravity(Gravity.BOTTOM);
+            win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
+        sheet.show();
     }
 
     private View createServerOptionCard(String title, boolean active, OnClickListener listener) {
@@ -1314,12 +1056,10 @@ public final class SettingsScreen extends FrameLayout {
         row.addView(titleTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
         if (active) {
-            TextView check = new TextView(ctx);
-            check.setText("\u2713");
-            check.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            check.setTypeface(Typeface.DEFAULT_BOLD);
-            check.setTextColor(palette.accent);
-            row.addView(check);
+            ImageView check = new ImageView(ctx);
+            check.setImageDrawable(new VectorIconDrawable(
+                    VectorIconDrawable.ICON_CHECK, palette.accent, dp(2f)));
+            row.addView(check, new LinearLayout.LayoutParams(dp(18), dp(18)));
         }
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -1340,12 +1080,14 @@ public final class SettingsScreen extends FrameLayout {
         return api != null ? api.normalizeOrigin(raw) : normalizeSimple(raw);
     }
 
+    // ==================== CLEAR CACHE & LOGOUT ====================
+
     private void confirmClearCache() {
         new AlertDialog.Builder(getContext(), dialogThemeRes())
-                .setTitle("清除本地缓存")
-                .setMessage("清除后将释放本地离线与图片缓存，不影响云端历史对话与当前登录状态，确定要清除吗？")
+                .setTitle("清理缓存")
+                .setMessage("将清理本地消息与图片缓存，不影响云端对话与登录状态，确定要清理吗？")
                 .setNegativeButton("取消", null)
-                .setPositiveButton("清除", new DialogInterface.OnClickListener() {
+                .setPositiveButton("清理", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         ThemePalette.hapticConfirm(SettingsScreen.this);
@@ -1353,25 +1095,14 @@ public final class SettingsScreen extends FrameLayout {
                         SETTINGS_IO_EXECUTOR.execute(new Runnable() {
                             @Override
                             public void run() {
-                                long storeBytes = store != null ? store.getCacheSizeBytes() : 0L;
                                 if (store != null) {
                                     store.clearCaches();
                                 }
-                                long imgFreedBytes = clearImageCacheDir(appCtx);
-                                final long totalFreed = storeBytes + imgFreedBytes;
-                                long remainingBytes = (store != null ? store.getCacheSizeBytes() : 0L)
-                                        + getImageCacheSizeBytes(appCtx);
-                                final String remainingText = formatCacheBytes(remainingBytes);
+                                clearImageCacheDir(appCtx);
                                 runOnUi(new Runnable() {
                                     @Override
                                     public void run() {
-                                        lastCacheSizeText = remainingText;
-                                        cacheSizeTv.setText(lastCacheSizeText);
-                                        if (totalFreed > 0L) {
-                                            showToast("已清除本地缓存（释放 " + formatCacheBytes(totalFreed) + "）");
-                                        } else {
-                                            showToast("已清除本地缓存");
-                                        }
+                                        showToast("已清理本地缓存");
                                     }
                                 });
                             }
@@ -1392,16 +1123,15 @@ public final class SettingsScreen extends FrameLayout {
         return new File(filesDir, "img_cache");
     }
 
-    private static long getImageCacheSizeBytes(Context ctx) {
+    private static void clearImageCacheDir(Context ctx) {
         File dir = getImageCacheDir(ctx);
         if (dir == null || !dir.isDirectory()) {
-            return 0L;
+            return;
         }
-        return computeDirSizeBytes(dir);
+        deleteChildrenRecursively(dir);
     }
 
-    private static long computeDirSizeBytes(File dir) {
-        long total = 0L;
+    private static void deleteChildrenRecursively(File dir) {
         try {
             File[] files = dir.listFiles();
             if (files != null) {
@@ -1411,93 +1141,14 @@ public final class SettingsScreen extends FrameLayout {
                         continue;
                     }
                     if (f.isDirectory()) {
-                        total += computeDirSizeBytes(f);
-                    } else if (f.isFile()) {
-                        total += f.length();
-                    }
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        return total;
-    }
-
-    private static long clearImageCacheDir(Context ctx) {
-        File dir = getImageCacheDir(ctx);
-        if (dir == null || !dir.isDirectory()) {
-            return 0L;
-        }
-        return deleteChildrenRecursively(dir);
-    }
-
-    private static long deleteChildrenRecursively(File dir) {
-        long freed = 0L;
-        try {
-            File[] files = dir.listFiles();
-            if (files != null) {
-                for (int i = 0; i < files.length; i++) {
-                    File f = files[i];
-                    if (f == null) {
-                        continue;
-                    }
-                    if (f.isDirectory()) {
-                        freed += deleteChildrenRecursively(f);
+                        deleteChildrenRecursively(f);
                         f.delete();
                     } else if (f.isFile()) {
-                        long len = f.length();
-                        if (f.delete()) {
-                            freed += len;
-                        }
+                        f.delete();
                     }
                 }
             }
         } catch (Exception ignored) {
-        }
-        return freed;
-    }
-
-    private static String formatCacheBytes(long bytes) {
-        if (bytes <= 0L) {
-            return "暂无缓存";
-        }
-        if (bytes < 1024L) {
-            return "1 KB";
-        }
-        if (bytes < 1024L * 1024L) {
-            long kb = (bytes + 512L) / 1024L;
-            if (kb < 1L) {
-                kb = 1L;
-            }
-            return kb + " KB";
-        }
-        double mb = bytes / (1024.0 * 1024.0);
-        return String.format(Locale.US, "%.1f MB", mb);
-    }
-
-    private void copyDiagnostics() {
-        ChatStreamController.ConnectionState wsState = stream != null
-                ? stream.getState()
-                : ChatStreamController.ConnectionState.DISCONNECTED;
-        long pingMs = stream != null ? stream.getLastPingRttMs() : -1L;
-        String latency = pingMs > 0L
-                ? (pingMs + " ms")
-                : (lastHealth != null && lastHealth.ok ? (lastHealth.latencyMs + " ms") : "--");
-        StringBuilder sb = new StringBuilder();
-        sb.append("从简诊断信息\n");
-        sb.append("版本：v").append(APP_VERSION).append("\n");
-        sb.append("系统：Android API ").append(Build.VERSION.SDK_INT).append("\n");
-        sb.append("服务：").append(HumanCopy.serverDisplayName(getCurrentBaseUrl())).append("\n");
-        sb.append("连接状态：").append(connStateTv.getText()).append(" (").append(wsState.name()).append(")\n");
-        sb.append("网络延迟：").append(latency).append("\n");
-        sb.append("本地缓存：").append(lastCacheSizeText);
-        try {
-            ClipboardManager clipboard = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
-            if (clipboard != null) {
-                clipboard.setPrimaryClip(ClipData.newPlainText("从简诊断信息", sb.toString()));
-                showToast("已复制诊断信息");
-            }
-        } catch (Exception ignored) {
-            showToast("复制失败");
         }
     }
 
@@ -1541,7 +1192,6 @@ public final class SettingsScreen extends FrameLayout {
                         }
                     });
                 } catch (Exception ignored) {
-                    // Safe fallback
                 }
                 if (stream != null) {
                     stream.disconnect();
@@ -1568,7 +1218,6 @@ public final class SettingsScreen extends FrameLayout {
 
             @Override
             public void onError(int statusCode, String code, String message) {
-                // Always complete local logout even when offline
                 runOnUi(finalizeLocalLogout);
             }
         });
@@ -1576,23 +1225,13 @@ public final class SettingsScreen extends FrameLayout {
 
     // ==================== UI HELPERS ====================
 
-    private TextView createSectionLabel(String title) {
-        TextView tv = new TextView(getContext());
-        tv.setText(title);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setPadding(dp(4), 0, 0, dp(6));
-        sectionLabels.add(tv);
-        return tv;
-    }
-
     private LinearLayout createCardContainer() {
         LinearLayout card = new LinearLayout(getContext());
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(16), dp(15), dp(16), dp(15));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(16);
+        lp.bottomMargin = dp(14);
         card.setLayoutParams(lp);
         cardContainers.add(card);
         return card;
@@ -1633,35 +1272,6 @@ public final class SettingsScreen extends FrameLayout {
         sw.setTrackTintList(new ColorStateList(states, new int[] {
                 palette.accentSoft, palette.borderStrong
         }));
-    }
-
-    private String mapRoleLabel(String role) {
-        if (isEmpty(role)) {
-            return "";
-        }
-        String r = role.trim().toLowerCase(Locale.US);
-        if ("admin".equals(r)) {
-            return "管理员";
-        }
-        if ("owner".equals(r)) {
-            return "所有者";
-        }
-        if ("pro".equals(r)) {
-            return "专业版";
-        }
-        if ("plus".equals(r)) {
-            return "高级版";
-        }
-        if ("enterprise".equals(r)) {
-            return "企业版";
-        }
-        if ("free".equals(r)) {
-            return "免费版";
-        }
-        if ("user".equals(r) || "member".equals(r)) {
-            return "";
-        }
-        return role;
     }
 
     private String getCurrentBaseUrl() {
@@ -1727,5 +1337,75 @@ public final class SettingsScreen extends FrameLayout {
 
     private static String nonEmpty(String s, String fallback) {
         return isEmpty(s) ? fallback : s;
+    }
+
+    // ==================== CRISP VECTOR ICONS (API 24+ PURE JAVA) ====================
+
+    private static final class VectorIconDrawable extends Drawable {
+        static final int ICON_BACK = 1;
+        static final int ICON_CHEVRON_RIGHT = 2;
+        static final int ICON_CHECK = 3;
+
+        private final int kind;
+        private final Paint paint;
+
+        VectorIconDrawable(int kind, int color, float strokePx) {
+            this.kind = kind;
+            this.paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            this.paint.setStyle(Paint.Style.STROKE);
+            this.paint.setColor(color);
+            this.paint.setStrokeWidth(strokePx);
+            this.paint.setStrokeCap(Paint.Cap.ROUND);
+            this.paint.setStrokeJoin(Paint.Join.ROUND);
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            float w = b.width();
+            float h = b.height();
+            if (w <= 0f || h <= 0f) {
+                return;
+            }
+            float sx = w / 24f;
+            float sy = h / 24f;
+            float ox = b.left;
+            float oy = b.top;
+
+            Path path = new Path();
+            if (kind == ICON_BACK) {
+                path.moveTo(ox + 11.2f * sx, oy + 6f * sy);
+                path.lineTo(ox + 5.2f * sx, oy + 12f * sy);
+                path.lineTo(ox + 11.2f * sx, oy + 18f * sy);
+                path.moveTo(ox + 5.8f * sx, oy + 12f * sy);
+                path.lineTo(ox + 19f * sx, oy + 12f * sy);
+                canvas.drawPath(path, paint);
+            } else if (kind == ICON_CHEVRON_RIGHT) {
+                path.moveTo(ox + 9.5f * sx, oy + 6.5f * sy);
+                path.lineTo(ox + 15f * sx, oy + 12f * sy);
+                path.lineTo(ox + 9.5f * sx, oy + 17.5f * sy);
+                canvas.drawPath(path, paint);
+            } else if (kind == ICON_CHECK) {
+                path.moveTo(ox + 5.5f * sx, oy + 12.5f * sy);
+                path.lineTo(ox + 10.2f * sx, oy + 17.2f * sy);
+                path.lineTo(ox + 19f * sx, oy + 7.2f * sy);
+                canvas.drawPath(path, paint);
+            }
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            paint.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter colorFilter) {
+            paint.setColorFilter(colorFilter);
+        }
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
     }
 }

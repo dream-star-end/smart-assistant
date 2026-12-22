@@ -22,22 +22,24 @@ public final class HumanCopy {
 
     public static String toolLabel(String toolName) {
         if (toolName == null) {
-            return "调用工具";
+            return "执行操作";
         }
         String trimmed = toolName.trim();
         if (trimmed.length() == 0) {
-            return "调用工具";
+            return "执行操作";
         }
-        if ("执行系统操作".equals(trimmed)
+        if ("执行操作".equals(trimmed)
+                || "执行系统操作".equals(trimmed)
                 || "阅读文件".equals(trimmed)
                 || "编辑文件".equals(trimmed)
                 || "检索资料".equals(trimmed)
+                || "查阅资料".equals(trimmed)
                 || "联网搜索".equals(trimmed)
                 || "浏览网页".equals(trimmed)
                 || "向你确认细节".equals(trimmed)
                 || "规划步骤".equals(trimmed)
                 || "协同处理".equals(trimmed)
-                || "调用工具".equals(trimmed)) {
+                || "处理请求".equals(trimmed)) {
             return trimmed;
         }
 
@@ -47,7 +49,7 @@ public final class HumanCopy {
         if ("bashtool".equals(compact) || "bash".equals(compact) || "shell".equals(compact)
                 || "runcommand".equals(compact) || "exec".equals(compact) || "terminal".equals(compact)
                 || "command".equals(compact) || compact.contains("bashtool") || compact.contains("runcommand")) {
-            return "执行系统操作";
+            return "执行操作";
         }
         if ("readfile".equals(compact) || "read".equals(compact) || "viewfile".equals(compact)
                 || "cat".equals(compact) || "readresource".equals(compact)) {
@@ -61,7 +63,7 @@ public final class HumanCopy {
         if ("glob".equals(compact) || "grep".equals(compact) || "searchfiles".equals(compact)
                 || "findbyname".equals(compact) || "grepsearch".equals(compact) || "listdir".equals(compact)
                 || "listfiles".equals(compact) || "findfiles".equals(compact) || "ls".equals(compact)) {
-            return "检索资料";
+            return "查阅资料";
         }
         if ("websearch".equals(compact) || "searchweb".equals(compact)) {
             return "联网搜索";
@@ -80,7 +82,7 @@ public final class HumanCopy {
                 || "task".equals(compact) || "agent".equals(compact) || "agentgroup".equals(compact)) {
             return "协同处理";
         }
-        return "调用工具";
+        return "处理请求";
     }
 
     public static String toolStatus(boolean running, boolean isError) {
@@ -156,8 +158,13 @@ public final class HumanCopy {
         if ("EMPTY_FILE".equals(c)) {
             return "所选文件内容为空，请重新选择";
         }
+        if (c.contains("TURNSTILE") || c.contains("CAPTCHA") || c.contains("CHALLENGE")
+                || mLower.contains("turnstile") || mLower.contains("captcha")
+                || m.contains("人机验证") || m.contains("安全验证")) {
+            return "请在网页端完成安全验证后重试";
+        }
         if ("INVALID_CREDENTIALS".equals(c) || "WRONG_PASSWORD".equals(c) || "BAD_CREDENTIALS".equals(c)) {
-            return "账号或密码有误，请检查后重试";
+            return "邮箱或密码有误，请检查后重试";
         }
         if ("USER_NOT_FOUND".equals(c) || "ACCOUNT_NOT_FOUND".equals(c)) {
             return "未找到该账号，请检查输入是否正确";
@@ -170,7 +177,7 @@ public final class HumanCopy {
             return "操作太频繁了，请稍等片刻再试";
         }
         if ("INSUFFICIENT_CREDITS".equals(c) || "WS_4506".equals(c) || c.contains("QUOTA") || c.contains("BILLING")) {
-            return "当前积分不足，请充值后继续";
+            return "当前额度不足，请充值后继续";
         }
         if ("WS_4505".equals(c) || "TOO_MANY_CONNECTIONS".equals(c)) {
             return "当前账号在线设备过多，稍后自动重连";
@@ -218,7 +225,7 @@ public final class HumanCopy {
             return "当前账号在线设备过多，稍后自动重连";
         }
         if (statusCode == 4506) {
-            return "当前积分不足，请充值后继续";
+            return "当前额度不足，请充值后继续";
         }
         if (statusCode == 4507) {
             return "当前账号暂不支持此功能或模型";
@@ -336,19 +343,19 @@ public final class HumanCopy {
         }
         String s = source.trim().toLowerCase(Locale.US);
         if ("turn_permission".equals(s) || "permission".equals(s)) {
-            return "对话操作确认";
+            return "对话确认";
         }
         if ("connector_write".equals(s) || "connector".equals(s)) {
-            return "外部数据写入";
+            return "数据操作";
         }
         if ("taskboard".equals(s) || "board".equals(s) || "ticket".equals(s)) {
-            return "任务审批";
+            return "操作确认";
         }
         if ("browser_handoff".equals(s) || "browser".equals(s)) {
-            return "网页操作接管";
+            return "网页操作";
         }
         if ("cron".equals(s) || "automation".equals(s) || "schedule".equals(s)) {
-            return "定时任务";
+            return "日程提醒";
         }
         return "待确认";
     }
@@ -478,7 +485,15 @@ public final class HumanCopy {
             }
         }
 
-        return "自定义计划";
+        if (!allDom && !allMonth && allDow) {
+            int dom = parseNonNegativeInt(domField);
+            int month = parseNonNegativeInt(monthField);
+            if (month >= 1 && month <= 12 && dom >= 1 && dom <= 31) {
+                return month + "月" + dom + "日 " + hhmm;
+            }
+        }
+
+        return "定时提醒";
     }
 
     public static String formatChineseRelativeTime(long ts) {
@@ -543,9 +558,10 @@ public final class HumanCopy {
                 "exception", "error", "throwable", "stack", "trace", "java.", "android.",
                 "econn", "enet", "ehost", "err_", "ssl", "tls", "socket", "timeout",
                 "cron", "token", "cookie", "refresh", "agent", "healthz",
+                "openui", "json", "mcp", "websocket",
                 "401", "403", "404", "429", "500", "502", "503", "504",
                 "1006", "1008", "4503", "4504", "4505", "4506", "4507", "4508", "4509",
-                "工作区", "冷启动", "鉴权", "实时通道", "上下文", "智能体", "引擎", "凭据"
+                "工作区", "冷启动", "鉴权", "实时通道", "上下文", "智能体", "引擎", "凭据", "令牌"
         };
         for (int i = 0; i < forbidden.length; i++) {
             if (lower.contains(forbidden[i])) {
