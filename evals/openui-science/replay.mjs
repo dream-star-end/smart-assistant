@@ -258,6 +258,18 @@ async function exercise({ page, context, origin, width, touch, errors, loaded, p
   await show("spectrum", await attachment("spectrum", "tones.csv"), "python-fft");
   await panel.locator('[data-sha256-status="matched"]').waitFor();
   await until(() => document.querySelector("[data-reading]")?.textContent.includes("N = 256"));
+  // A flexible zero basis once squeezed the source into a vertical strip
+  // beside the verification badge, despite the card itself not overflowing.
+  const layout = await panel.locator("[data-source]").evaluate(el => {
+    const lineHeight = parseFloat(getComputedStyle(el).lineHeight);
+    return { lines: el.getBoundingClientRect().height / lineHeight,
+      width: el.clientWidth, content: el.scrollWidth, text: el.textContent };
+  });
+  assert.match(layout.text, /tones\.csv/);
+  assert.ok(layout.lines > 0 && layout.lines <= 2.1 && layout.content <= layout.width + 1,
+    "source label squeezed or clipped: " + JSON.stringify(layout));
+  stats.sourceLines = layout.lines;
+  await snap("python-fft-verified");
   const tone = (await download("csv", "python-fft")).toString().trim().split(/\r?\n/).slice(1)
     .map(row => row.split(",").map(Number));
   assert.ok(tone.length === 129 && Math.abs(tone[16][1] - 2) < 1e-7 && Math.abs(tone[42][1] - .5) < 1e-7);
