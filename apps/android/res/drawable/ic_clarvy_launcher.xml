@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Clarvy (从简) Launcher Vector Icon: Cobalt #2C84EC + Sky #7EC2FF + Ivory #F7F8FA -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Rounded squircle obsidian-cobalt base -->
+    <path
+        android:fillColor="#1A2232"
+        android:pathData="M26,8 L82,8 C91.94,8 100,16.06 100,26 L100,82 C100,91.94 91.94,100 82,100 L26,100 C16.06,100 8,91.94 8,82 L8,26 C8,16.06 16.06,8 26,8 Z" />
+    <!-- Primary Clarvy cobalt inner tile -->
+    <path
+        android:fillColor="#2C84EC"
+        android:pathData="M28,12 L80,12 C88.84,12 96,19.16 96,28 L96,80 C96,88.84 88.84,96 80,96 L28,96 C19.16,96 12,88.84 12,80 L12,28 C12,19.16 19.16,12 28,12 Z" />
+    <!-- Subtle upper-left geometric facet for depth -->
+    <path
+        android:fillColor="#247EC2FF"
+        android:pathData="M28,12 L80,12 C88.84,12 96,19.16 96,28 L96,46 C72,38 40,42 12,56 L12,28 C12,19.16 19.16,12 28,12 Z" />
+    <!-- Geometric 'C' arc in crisp Ivory #F7F8FA (From complex, to clear) -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#F7F8FA"
+        android:strokeWidth="9.5"
+        android:strokeLineCap="round"
+        android:pathData="M71,36.5 A24,24 0 1,0 71,71.5" />
+    <!-- Precision focal dot in luminous sky-ivory -->
+    <path
+        android:fillColor="#F7F8FA"
+        android:pathData="M70,54 m-5.5,0 a5.5,5.5 0 1,0 11,0 a5.5,5.5 0 1,0 -11,0" />
+    <!-- Subtle cobalt core accent line -->
+    <path
+        android:fillColor="#7EC2FF"
+        android:pathData="M51,54 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" />
+</vector>
