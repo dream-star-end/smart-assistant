@@ -58,11 +58,43 @@ async function handleMissingResultFallback(
       errorCode: 'USER_CANCELLED',
     }
   } else {
+    const exitSignal = state.runnerExitInfo?.signal
+    const exitCode = state.runnerExitInfo?.code
+    const fallbackReason =
+      state.pendingAttemptError?.error ??
+      (exitSignal
+        ? `Engine turn ended without summary (signal ${exitSignal})`
+        : exitCode != null
+          ? `Engine turn ended without summary (exit code ${exitCode})`
+          : 'Engine turn ended without summary')
     fallback = {
       status: 'crashed',
-      reason: state.pendingAttemptError?.error ?? 'Engine turn ended without summary',
+      reason: fallbackReason,
       errorCode: 'RUNNER_CRASHED',
     }
+    state.recordFailure?.({
+      stage: 'terminal',
+      code: 'RUNNER_CRASHED',
+      error: fallbackReason,
+      ...(exitCode != null ? { exitCode } : {}),
+      ...(exitSignal ? { signal: exitSignal } : {}),
+    })
+    log.warn('turn missing summary fallback', {
+      sessionKey: params.session.sessionKey,
+      engine: params.session.providerTag,
+      errorCode: fallback.errorCode,
+      status: fallback.status,
+      ...(exitCode != null ? { exitCode } : {}),
+      ...(exitSignal ? { signal: exitSignal } : {}),
+      ...(state.runnerExitInfo?.crashed !== undefined
+        ? { crashed: state.runnerExitInfo.crashed }
+        : {}),
+      hasPendingError: Boolean(state.pendingAttemptError),
+      ...(params.traceId ? { traceId: params.traceId } : {}),
+      ...(params.session._currentDispatch?.dispatchId
+        ? { dispatchId: params.session._currentDispatch.dispatchId }
+        : {}),
+    })
   }
   await state.persistTerminalSnapshot(
     fallback.status,

@@ -28,7 +28,8 @@ const REQUEST_TIMEOUT_MS = Math.max(120_000, (POLL_HOLD_SEC + 30) * 1000)
 const CERT_RELOAD_MS = 60 * 60_000
 const DEFAULT_RETRY_MS = 250
 const DEFAULT_MAX_RETRY_MS = 5_000
-const DEFAULT_WARN_INTERVAL_MS = 60_000
+const DEFAULT_WARN_INTERVAL_MS = 5 * 60_000
+const DEFAULT_WARN_BACKOFF_CEILING_MS = 60 * 60_000
 
 export interface MusePublicConfig {
   port: number
@@ -67,6 +68,7 @@ export interface MusePublicListenerDeps extends MusePublicConfig {
   retryMs?: number
   maxRetryMs?: number
   warnIntervalMs?: number
+  maxWarnIntervalMs?: number
   /** Finite positive deadline in ms; omit, 0, or Infinity to keep retrying until bound or closed. */
   maxWaitMs?: number
   now?: () => number
@@ -173,13 +175,18 @@ export function startMusePublicListener(deps: MusePublicListenerDeps): MusePubli
   const now = deps.now ?? Date.now
   const initialRetryMs = Math.max(1, deps.retryMs ?? DEFAULT_RETRY_MS)
   const maxRetryMs = Math.max(initialRetryMs, deps.maxRetryMs ?? DEFAULT_MAX_RETRY_MS)
-  const warnIntervalMs = Math.max(0, deps.warnIntervalMs ?? DEFAULT_WARN_INTERVAL_MS)
+  const initialWarnIntervalMs = Math.max(0, deps.warnIntervalMs ?? DEFAULT_WARN_INTERVAL_MS)
+  const warnCeilingMs = Math.max(
+    initialWarnIntervalMs,
+    deps.maxWarnIntervalMs ?? DEFAULT_WARN_BACKOFF_CEILING_MS,
+  )
   const hasFiniteMaxWait =
     deps.maxWaitMs !== undefined && Number.isFinite(deps.maxWaitMs) && deps.maxWaitMs > 0
   const startedAt = now()
   const deadline = hasFiniteMaxWait ? startedAt + deps.maxWaitMs! : Number.POSITIVE_INFINITY
   let attempts = 0
   let nextRetryMs = initialRetryMs
+  let nextWarnIntervalMs = initialWarnIntervalMs
   let lastWarnAt: number | null = null
 
   const ready = new Promise<number | null>((resolve) => {
@@ -220,14 +227,21 @@ export function startMusePublicListener(deps: MusePublicListenerDeps): MusePubli
             : nextRetryMs
           nextRetryMs = Math.min(nextRetryMs * 2, maxRetryMs)
           const elapsedMs = Math.max(0, t - startedAt)
-          if (lastWarnAt === null || t - lastWarnAt >= warnIntervalMs) {
+          const retryMeta = {
+            port: deps.port,
+            retryMs: delay,
+            attempts,
+            elapsedMs,
+          }
+          if (lastWarnAt === null) {
             lastWarnAt = t
-            log.warn('muse_public_port_busy_retry', {
-              port: deps.port,
-              retryMs: delay,
-              attempts,
-              elapsedMs,
-            })
+            log.warn('muse_public_port_busy_retry', retryMeta)
+          } else if (t - lastWarnAt >= nextWarnIntervalMs) {
+            lastWarnAt = t
+            nextWarnIntervalMs = Math.min(nextWarnIntervalMs * 2, warnCeilingMs)
+            log.warn('muse_public_port_busy_retry', retryMeta)
+          } else {
+            log.debug('muse_public_port_busy_retry', retryMeta)
           }
           retryTimer = setTimeout(attempt, delay)
           return

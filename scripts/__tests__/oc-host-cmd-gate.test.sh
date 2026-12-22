@@ -1260,6 +1260,79 @@ EOF
 )
 pass 'OCV5-1270: stage boundary releases slots, waits behind train, keeps order, failure, stdin and opaque commands'
 
+# 9g: OCV5-853 — host wrapper passes `ssh -n` when stdin is not a pipe/FIFO/regular file
+# (preventing PTY/devnull/closed-fd callers from hanging remote `rg`/`cat`), while
+# preserving pipe, file, heredoc, OC_HOST_STDIN=1, and 0-arg interactive SSH stdin.
+MOCK_SSH_STDIN_BIN="${T9}/mock-ssh-stdin"
+MOCK_SSH_STDIN_ARGS="${T9}/mock-ssh-stdin.args"
+MOCK_SSH_STDIN_BODY="${T9}/mock-ssh-stdin.body"
+cat > "$MOCK_SSH_STDIN_BIN" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" > "${MOCK_SSH_STDIN_ARGS}"
+has_n=0
+for arg in "\$@"; do
+  if [[ "\$arg" == "-n" ]]; then
+    has_n=1
+    break
+  fi
+done
+if (( has_n )); then
+  : > "${MOCK_SSH_STDIN_BODY}"
+else
+  cat > "${MOCK_SSH_STDIN_BODY}"
+fi
+EOF
+chmod +x "$MOCK_SSH_STDIN_BIN"
+
+OC_HOST_SSH_BIN="$MOCK_SSH_STDIN_BIN" "$WRAPPER_DST" 'rg pattern_no_path' </dev/null
+assert_contains "OCV5-853: /dev/null stdin passes ssh -n" "-n -i" "$(cat "$MOCK_SSH_STDIN_ARGS")"
+
+OC_HOST_SSH_BIN="$MOCK_SSH_STDIN_BIN" "$WRAPPER_DST" 'rg pattern_no_path' <&- 2>/dev/null || true
+assert_contains "OCV5-853: closed stdin passes ssh -n" "-n -i" "$(cat "$MOCK_SSH_STDIN_ARGS")"
+
+if command -v python3 >/dev/null 2>&1; then
+  OC_HOST_SSH_BIN="$MOCK_SSH_STDIN_BIN" python3 - "$WRAPPER_DST" <<'PYEOF'
+import os, pty, subprocess, sys
+master, slave = pty.openpty()
+try:
+    proc = subprocess.run(
+        [sys.argv[1], "rg pattern_no_path"],
+        stdin=slave,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=5,
+        check=True,
+    )
+finally:
+    os.close(master)
+    os.close(slave)
+PYEOF
+  assert_contains "OCV5-853: non-interactive PTY stdin passes ssh -n without hanging" "-n -i" "$(cat "$MOCK_SSH_STDIN_ARGS")"
+fi
+
+printf 'piped-payload-853\n' | OC_HOST_SSH_BIN="$MOCK_SSH_STDIN_BIN" "$WRAPPER_DST" 'python3 -'
+assert_not_contains "OCV5-853: pipe stdin omits ssh -n" "-n -i" "$(cat "$MOCK_SSH_STDIN_ARGS")"
+assert_eq "OCV5-853: pipe stdin payload preserved" "piped-payload-853" "$(cat "$MOCK_SSH_STDIN_BODY")"
+
+STDIN_FILE_853="${T9}/stdin-853.txt"
+printf 'file-payload-853\n' > "$STDIN_FILE_853"
+OC_HOST_SSH_BIN="$MOCK_SSH_STDIN_BIN" "$WRAPPER_DST" 'cat > /tmp/x' < "$STDIN_FILE_853"
+assert_not_contains "OCV5-853: regular file stdin omits ssh -n" "-n -i" "$(cat "$MOCK_SSH_STDIN_ARGS")"
+assert_eq "OCV5-853: regular file stdin payload preserved" "file-payload-853" "$(cat "$MOCK_SSH_STDIN_BODY")"
+
+OC_HOST_SSH_BIN="$MOCK_SSH_STDIN_BIN" "$WRAPPER_DST" 'cat > /tmp/h' <<'HEREDOC_853'
+heredoc-line-1
+heredoc-line-2
+HEREDOC_853
+assert_not_contains "OCV5-853: heredoc stdin omits ssh -n" "-n -i" "$(cat "$MOCK_SSH_STDIN_ARGS")"
+assert_eq "OCV5-853: heredoc stdin payload preserved" $'heredoc-line-1\nheredoc-line-2' "$(cat "$MOCK_SSH_STDIN_BODY")"
+
+OC_HOST_STDIN=1 OC_HOST_SSH_BIN="$MOCK_SSH_STDIN_BIN" "$WRAPPER_DST" 'cat' </dev/null
+assert_not_contains "OCV5-853: OC_HOST_STDIN=1 opt-in omits ssh -n" "-n -i" "$(cat "$MOCK_SSH_STDIN_ARGS")"
+
+OC_HOST_SSH_BIN="$MOCK_SSH_STDIN_BIN" "$WRAPPER_DST" </dev/null
+assert_not_contains "OCV5-853: 0-arg interactive host omits ssh -n" "-n -i" "$(cat "$MOCK_SSH_STDIN_ARGS")"
+
 # ─── 10. OCV5-971: CLI Flags & Re-entrancy Fork-Bomb Prevention ───────────────
 printf '\n=== 10. OCV5-971: CLI Flags & Re-entrancy Fork-Bomb Prevention ===\n'
 

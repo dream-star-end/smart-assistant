@@ -1,13 +1,4 @@
-import { WebSocket } from "ws";
-import {
-  isAntigravityEngineModel,
-  isCollaborationMode,
-  isHiddenSystemAgentId,
-  normalizeCollabMode,
-  parseSwarmSlashCommand,
-  sanitizeExpertTeamPayload,
-  type CollaborationMode,
-} from "@openclaude/protocol";
+import { isAntigravityEngineModel, type CollaborationMode } from "@openclaude/protocol";
 import { describeAntigravityAdmissionError } from "../../account-pool/antigravityAdmission.js";
 import { releaseInflight } from "../../account-pool/policy/affinity.js";
 import { resolveLocalSwarmAllowedAntigravityModels } from "../../billing/antigravityRouteContext.js";
@@ -17,27 +8,26 @@ import {
   recordAntigravityTurn,
 } from "../../billing/antigravitySettle.js";
 import { readTotalSpendableBalance } from "../../billing/preCheck.js";
-import { bindAuthorityTurnDispatch } from "../../billing/verificationSponsorship.js";
 import { publishZcodeCatalogSettle } from "../../billing/zcodeCatalogSettle.js";
 import type { ClaimedRecoveryJob } from "../../dispatch/turnRecoveryStore.js";
 import {
   isRoundtableInterceptedAntigravityTurn,
   resolveAntigravitySwarmTurnPolicy,
 } from "../userChatBridgeTypes.js";
-import { sendErrorFrame } from "../userErrorFrames.js";
-
-export { isRoundtableInterceptedAntigravityTurn, resolveAntigravitySwarmTurnPolicy };
-import {
-  resolveAuthorityExecOrReject,
-  sealAuthorityFieldsOrReject,
-} from "./connectionAuthority.js";
+import { resolveAuthorityExecOrReject } from "./connectionAuthority.js";
 import {
   dispatchAuthorityField,
   failDispatchPreForward,
   lookupAdmittedDispatch,
-  trackSealedMigration,
 } from "./connectionDispatch.js";
 import { matchesAuthorityEngine } from "./enginePolicy.js";
+import {
+  bindTurnAuthorityDispatch,
+  encodeFrameOrFailTooBig,
+  rejectAndSendErrorIfOpen,
+  sealLaneAuthorityFields,
+  sendErrorIfOpen,
+} from "./laneCommon.js";
 import { attachMasterTurnState } from "./masterTurnState.js";
 import type {
   AdmittedDispatch,
@@ -47,6 +37,8 @@ import type {
   ResolvedTurnExecution,
 } from "./types.js";
 import { ensureRequestIdServerSide } from "./wireHelpers.js";
+
+export { isRoundtableInterceptedAntigravityTurn, resolveAntigravitySwarmTurnPolicy };
 
 export interface AntigravityLaneArgs extends ExternalEngineLaneBaseArgs {
   antigravityTurnIdentity: InboundTurnIdentity;
@@ -67,37 +59,23 @@ async function preflightAntigravityGate(
     unavailable("Antigravity is unavailable for this account");
     return null;
   }
-  triggerBestEffortAntigravityReconcile(ctx);
+  if (deps.pricing) {
+    void reconcileStaleAntigravityTurns({ pool: deps.pgPool, pricing: deps.pricing, userId: ctx.uid })
+      .then(async (done) => {
+        for (const { settled, turn } of done) {
+          await publishZcodeCatalogSettle({
+            settled, requestId: turn.requestId, userId: ctx.uid.toString(), modelId: turn.modelId,
+            sessionId: turn.sessionId, traceId: turn.traceId, turnKey: turn.turnKey ?? null,
+            parentTurnKey: turn.parentTurnKey ?? null, persist: deps.appendCostCredits,
+            publish: (event) => { ctx.shared.broadcastToUser(ctx.uid, event); },
+          });
+        }
+      })
+      .catch((err) => {
+        ctx.bridgeLog?.warn("user-chat-bridge: antigravity reconcile failed", { err });
+      });
+  }
   return modelCapture;
-}
-
-function triggerBestEffortAntigravityReconcile(ctx: BridgeConnectionCtx): void {
-  const { deps } = ctx.shared;
-  if (!deps.pgPool || !deps.pricing) return;
-  const pool = deps.pgPool;
-  const pricing = deps.pricing;
-  void reconcileStaleAntigravityTurns({ pool, pricing, userId: ctx.uid })
-    .then(async (done) => {
-      for (const { settled, turn } of done) {
-        await publishZcodeCatalogSettle({
-          settled,
-          requestId: turn.requestId,
-          userId: ctx.uid.toString(),
-          modelId: turn.modelId,
-          sessionId: turn.sessionId,
-          traceId: turn.traceId,
-          turnKey: turn.turnKey ?? null,
-          parentTurnKey: turn.parentTurnKey ?? null,
-          persist: deps.appendCostCredits,
-          publish: (event) => {
-            ctx.shared.broadcastToUser(ctx.uid, event);
-          },
-        });
-      }
-    })
-    .catch((err) => {
-      ctx.bridgeLog?.warn("user-chat-bridge: antigravity reconcile failed", { err });
-    });
 }
 
 function resolveAntigravitySwarmConfig(
@@ -119,14 +97,10 @@ function resolveAntigravitySwarmConfig(
     ? resolveLocalSwarmAllowedAntigravityModels({
         primaryModelId: activeAgyModel,
         swarmAllowCrossFamily: parsedCapture.swarmAllowCrossFamily === true,
-        isAllowedForUser: ctx.modelCheckerHandle
-          ? (id) => ctx.modelCheckerHandle!.isAllowed(id)
-          : null,
+        isAllowedForUser: ctx.modelCheckerHandle ? (id) => ctx.modelCheckerHandle!.isAllowed(id) : null,
         isCatalogRoutableLocal: catalogSnapshot
           ? (id) => {
-              if (!catalogSnapshot.isRoutable(id) || !catalogSnapshot.isAntigravityModel(id)) {
-                return false;
-              }
+              if (!catalogSnapshot.isRoutable(id) || !catalogSnapshot.isAntigravityModel(id)) return false;
               const desc = catalogSnapshot.resolve(id);
               return desc !== null && desc.canonicalModel === id && desc.placement !== "remote_pool";
             }
@@ -155,14 +129,10 @@ async function resolveAntigravitySpendable(
   if (spendable <= 0n) {
     args.rejectPromptQueueDispatch("ERR_INSUFFICIENT_CREDITS");
     failDispatchPreForward(ctx, dispatchRecord, "insufficient_credits");
-    if (!ctx.cleaned && ctx.userWs.readyState === WebSocket.OPEN) {
-      sendErrorFrame(
-        ctx.userWs,
-        "ERR_INSUFFICIENT_CREDITS",
-        `insufficient credits: balance=${spendable} required=1`,
-        args.antigravityTurnIdentity,
-      );
-    }
+    sendErrorIfOpen(
+      ctx, "ERR_INSUFFICIENT_CREDITS",
+      `insufficient credits: balance=${spendable} required=1`, args.antigravityTurnIdentity,
+    );
     return null;
   }
   return spendable;
@@ -189,24 +159,15 @@ async function mintAndForwardAntigravityTurn(args: {
   let minted: Awaited<ReturnType<NonNullable<typeof deps.admitAntigravityTurn>>>;
   try {
     minted = await deps.admitAntigravityTurn({
-      containerId: lane.cid,
-      userId: ctx.uid,
-      requestId,
-      modelId: activeAgyModel,
-      budgetCredits: spendable,
+      containerId: lane.cid, userId: ctx.uid, requestId, modelId: activeAgyModel, budgetCredits: spendable,
       ...(swarmCfg.swarmAllowedModelIds ? { allowedModelIds: swarmCfg.swarmAllowedModelIds } : {}),
     });
   } catch (err) {
     const isCooling = err instanceof Error && err.message === "ANTIGRAVITY_MODEL_COOLING_DOWN";
     logCapture?.error("user-chat-bridge: Antigravity admission failed", {
-      ...describeAntigravityAdmissionError(err),
-      modelId: activeAgyModel,
+      ...describeAntigravityAdmissionError(err), modelId: activeAgyModel,
     });
-    failDispatchPreForward(
-      ctx,
-      dispatchRecord,
-      isCooling ? "MODEL_CAPACITY" : "ANTIGRAVITY_UNAVAILABLE",
-    );
+    failDispatchPreForward(ctx, dispatchRecord, isCooling ? "MODEL_CAPACITY" : "ANTIGRAVITY_UNAVAILABLE");
     args.unavailable(
       isCooling
         ? "This Antigravity model has no upstream capacity right now; retry in a few minutes or pick another model"
@@ -219,69 +180,13 @@ async function mintAndForwardAntigravityTurn(args: {
     requestId, userId: ctx.uid, modelId: activeAgyModel, sessionId: peerCapture, traceId: lane.traceCapture,
   });
   ctx.pendingAntigravityRelays.set(requestId, {
-    token: minted.token,
-    modelId: activeAgyModel,
-    sessionId: peerCapture,
-    traceId: lane.traceCapture,
-    clientMessageId: lane.antigravityTurnIdentity.clientMessageId,
+    token: minted.token, modelId: activeAgyModel, sessionId: peerCapture,
+    traceId: lane.traceCapture, clientMessageId: lane.antigravityTurnIdentity.clientMessageId,
   });
   await sealAndForwardAntigravityFrame({
-    lane, enriched, dispatchRecord, authorityExec,
-    antigravityModelId: args.antigravityModelId,
+    lane, enriched, dispatchRecord, authorityExec, antigravityModelId: args.antigravityModelId,
     requestId, spendable, minted, swarmCfg, dropMinted: args.dropMinted,
   });
-}
-
-async function bindAntigravityTurnDispatch(args: {
-  lane: AntigravityLaneArgs;
-  authorityExec: ResolvedTurnExecution;
-  authorityFields: Record<string, unknown>;
-  enriched: Record<string, unknown>;
-  dispatchRecord: AdmittedDispatch;
-  authorityTurnId: string;
-  dropMinted: () => void;
-}): Promise<boolean> {
-  const { lane, authorityExec, authorityFields, enriched, dispatchRecord, authorityTurnId } = args;
-  const { ctx, logCapture, antigravityTurnIdentity, rejectPromptQueueDispatch } = lane;
-  try {
-    if (!ctx.shared.deps.pgPool) throw new Error("authority turn dispatch binding requires pgPool");
-    const finalCanonicalModel =
-      typeof authorityFields.model === "string" && authorityFields.model.length > 0
-        ? authorityFields.model
-        : authorityExec.canonicalModel;
-    await bindAuthorityTurnDispatch(ctx.shared.deps.pgPool, {
-      authorityTurnId,
-      dispatchId: dispatchRecord.dispatchId,
-      userId: ctx.uid,
-      sessionId: dispatchRecord.sessionId,
-      dispatchModel: typeof enriched.model === "string" ? enriched.model : null,
-      canonicalModel: finalCanonicalModel,
-      attemptNo: dispatchRecord.attemptNo,
-      ownerId: dispatchRecord.leaseOwnerId,
-      leaseEpoch: dispatchRecord.leaseEpoch,
-      ...(ctx.containerId !== undefined
-        ? { agentContainerId: ctx.containerId, runtimeKind: ctx.endpoint.desktop ? "desktop" : "docker" }
-        : {}),
-    });
-    return true;
-  } catch (err) {
-    logCapture?.error("user-chat-bridge: antigravity authority turn dispatch binding failed", {
-      err,
-      dispatchId: dispatchRecord.dispatchId,
-    });
-    rejectPromptQueueDispatch("DURABLE_DISPATCH_UNAVAILABLE");
-    failDispatchPreForward(ctx, dispatchRecord, "authority_turn_dispatch_unavailable");
-    args.dropMinted();
-    if (!ctx.cleaned && ctx.userWs.readyState === WebSocket.OPEN) {
-      sendErrorFrame(
-        ctx.userWs,
-        "DURABLE_DISPATCH_UNAVAILABLE",
-        "durable dispatch attribution unavailable, retry this turn shortly",
-        antigravityTurnIdentity,
-      );
-    }
-    return false;
-  }
 }
 
 async function sealAndForwardAntigravityFrame(args: {
@@ -297,18 +202,14 @@ async function sealAndForwardAntigravityFrame(args: {
   dropMinted: () => void;
 }): Promise<void> {
   const { lane, enriched, dispatchRecord, authorityExec, requestId, spendable, minted, swarmCfg } = args;
-  const { ctx, logCapture, antigravityTurnIdentity, peerCapture, rejectPromptQueueDispatch } = lane;
+  const { ctx, logCapture, antigravityTurnIdentity, peerCapture, rejectPromptQueueDispatch, forwardPreparedFrame } = lane;
   const antigravityAuthorityTurnId =
     authorityExec !== null && dispatchRecord !== undefined && ctx.authorityDeps !== undefined
       ? ctx.authorityDeps.signer.mintAuthorityTurnId()
       : undefined;
   // Selector and gateway must agree on the effective mode, including /swarm
   // and checkpoint recovery. The remote catalog is fixed per generation.
-  const {
-    swarmMode: _droppedSwarmMode,
-    collabMode: _droppedCollabMode,
-    ...enrichedForAntigravity
-  } = enriched;
+  const { swarmMode: _droppedSwarmMode, collabMode: _droppedCollabMode, ...enrichedForAntigravity } = enriched;
   void _droppedSwarmMode;
   void _droppedCollabMode;
   const turnFrame = {
@@ -316,90 +217,57 @@ async function sealAndForwardAntigravityFrame(args: {
     ...(swarmCfg.forwardedSwarmMode !== undefined ? { swarmMode: swarmCfg.forwardedSwarmMode } : {}),
     ...(swarmCfg.forwardedCollabMode !== undefined ? { collabMode: swarmCfg.forwardedCollabMode } : {}),
   };
-  let authorityFields: Record<string, unknown> = {};
-  if (authorityExec !== null) {
-    const sealed = await sealAuthorityFieldsOrReject(ctx, {
-      exec: authorityExec,
-      billingRequestId: requestId,
-      ...(antigravityAuthorityTurnId === undefined
-        ? {}
-        : { authorityTurnId: antigravityAuthorityTurnId }),
-      inboundFrame: turnFrame,
-      log: logCapture,
-      onReject: rejectPromptQueueDispatch,
-      turn: antigravityTurnIdentity,
-      ...(peerCapture ? { sessionId: peerCapture } : {}),
-      historicalMessages: Array.isArray(enriched._masterHistoricalMessages)
-        ? (enriched._masterHistoricalMessages as readonly unknown[])
-        : undefined,
-      ...(antigravityTurnIdentity.clientMessageId
-        ? { excludeClientMessageId: antigravityTurnIdentity.clientMessageId }
-        : {}),
-      enableCrossPoolCheckpoint: true,
-    });
-    if (sealed === null) {
-      failDispatchPreForward(ctx, dispatchRecord, "antigravity_authority_seal_rejected");
-      args.dropMinted();
-      return;
-    }
-    authorityFields = sealed;
-    trackSealedMigration(ctx, dispatchRecord, antigravityTurnIdentity.sessionKey, sealed);
-  }
-  if (
-    antigravityAuthorityTurnId !== undefined &&
-    dispatchRecord !== undefined &&
-    authorityExec !== null
-  ) {
-    const bound = await bindAntigravityTurnDispatch({
-      lane,
-      authorityExec,
-      authorityFields,
-      enriched,
-      dispatchRecord,
-      authorityTurnId: antigravityAuthorityTurnId,
-      dropMinted: args.dropMinted,
-    });
-    if (!bound) return;
-  }
-  const forwarded = {
-    ...turnFrame,
-    requestId,
-    traceId: lane.traceCapture,
-    _creditBudget: spendable.toString(),
-    ...(minted !== null
-      ? {
-          __oc_antigravity_route: {
-            baseUrl: minted.baseUrl,
-            routeToken: minted.token,
-            accessToken: minted.accessToken,
-            accessTokenExpiresAt: minted.accessTokenExpiresAt,
-            ...(minted.idToken ? { idToken: minted.idToken } : {}),
-          },
-        }
-      : {}),
-    ...(minted !== null && swarmCfg.allowSwarmMemberModels
-      ? { _antigravitySwarmAllowedModels: minted.allowedModelIds ?? [args.antigravityModelId] }
-      : {}),
-    ...authorityFields,
-    ...dispatchAuthorityField(ctx, dispatchRecord),
-  };
-  const encoded = JSON.stringify(forwarded);
-  const len = Buffer.byteLength(encoded);
-  if (len > ctx.shared.config.maxFrameBytes) {
-    failDispatchPreForward(ctx, dispatchRecord, "ERR_FRAME_TOO_BIG");
-    rejectPromptQueueDispatch("ERR_FRAME_TOO_BIG");
+  const authorityFields = await sealLaneAuthorityFields({
+    ctx, authorityExec, billingRequestId: requestId, authorityTurnId: antigravityAuthorityTurnId,
+    inboundFrame: turnFrame, log: logCapture, onReject: rejectPromptQueueDispatch,
+    turn: antigravityTurnIdentity, dispatchRecord,
+    crossPool: {
+      sessionId: peerCapture, historicalFrame: enriched,
+      excludeClientMessageId: antigravityTurnIdentity.clientMessageId,
+      migrationSessionKey: antigravityTurnIdentity.sessionKey,
+    },
+    failCode: "antigravity_authority_seal_rejected",
+  });
+  if (authorityFields === null) {
     args.dropMinted();
     return;
   }
-  const forwardedOk = await lane.forwardPreparedFrame(
-    Buffer.from(encoded, "utf8"),
-    false,
-    len,
-    dispatchRecord,
-  );
-  if (!forwardedOk) {
+  if (!(await bindTurnAuthorityDispatch({
+    ctx, log: logCapture, turnIdentity: antigravityTurnIdentity, rejectPromptQueueDispatch,
+    authorityExec, authorityFields, enriched, dispatchRecord, authorityTurnId: antigravityAuthorityTurnId,
+    failureLogMsg: "user-chat-bridge: antigravity authority turn dispatch binding failed",
+    onFailure: args.dropMinted,
+  }))) return;
+  const encoded = encodeFrameOrFailTooBig({
+    ctx, log: logCapture, tooBigLogMsg: "user-chat-bridge: antigravity frame too big",
+    frame: {
+      ...turnFrame, requestId, traceId: lane.traceCapture, _creditBudget: spendable.toString(),
+      ...(minted !== null
+        ? {
+            __oc_antigravity_route: {
+              baseUrl: minted.baseUrl, routeToken: minted.token, accessToken: minted.accessToken,
+              accessTokenExpiresAt: minted.accessTokenExpiresAt,
+              ...(minted.idToken ? { idToken: minted.idToken } : {}),
+            },
+          }
+        : {}),
+      ...(minted !== null && swarmCfg.allowSwarmMemberModels
+        ? { _antigravitySwarmAllowedModels: minted.allowedModelIds ?? [args.antigravityModelId] }
+        : {}),
+      ...authorityFields,
+      ...dispatchAuthorityField(ctx, dispatchRecord),
+    },
+    onTooBig: () => {
+      failDispatchPreForward(ctx, dispatchRecord, "ERR_FRAME_TOO_BIG");
+      rejectPromptQueueDispatch("ERR_FRAME_TOO_BIG");
+    },
+  });
+  if (encoded === null) {
     args.dropMinted();
+    return;
   }
+  const forwardedOk = await forwardPreparedFrame(encoded.buf, false, encoded.len, dispatchRecord);
+  if (!forwardedOk) args.dropMinted();
 }
 
 export async function executeAntigravityTurnLane(args: AntigravityLaneArgs): Promise<void> {
@@ -410,54 +278,36 @@ export async function executeAntigravityTurnLane(args: AntigravityLaneArgs): Pro
   let mintedRequestId: string | null = null;
   const dropMinted = (): void => {
     if (mintedToken !== null) {
-      void Promise.resolve(deps.expireAntigravityRoute?.(mintedToken)).catch((err) => {
-        void err;
-      });
+      void Promise.resolve(deps.expireAntigravityRoute?.(mintedToken)).catch((err) => { void err; });
     }
     if (mintedRequestId !== null) {
       ctx.pendingAntigravityRelays.delete(mintedRequestId);
       releaseInflight(mintedRequestId);
       if (deps.pgPool) {
-        void abandonAntigravityTurn(deps.pgPool, mintedRequestId, ctx.uid).catch((err) => {
-          void err;
-        });
+        void abandonAntigravityTurn(deps.pgPool, mintedRequestId, ctx.uid).catch((err) => { void err; });
       }
     }
     mintedToken = null;
     mintedRequestId = null;
   };
   const unavailable = (message: string): void => {
-    rejectPromptQueueDispatch("ANTIGRAVITY_UNAVAILABLE");
-    if (!ctx.cleaned && ctx.userWs.readyState === WebSocket.OPEN) {
-      sendErrorFrame(ctx.userWs, "ANTIGRAVITY_UNAVAILABLE", message, antigravityTurnIdentity);
-    }
+    rejectAndSendErrorIfOpen(ctx, rejectPromptQueueDispatch, "ANTIGRAVITY_UNAVAILABLE", message, antigravityTurnIdentity);
   };
   try {
     const antigravityModelId = await preflightAntigravityGate(args, unavailable);
     if (antigravityModelId === null) return;
     const enriched = await attachMasterTurnState(
-      ctx,
-      args.parsedCapture,
-      logCapture,
-      args.traceCapture,
-      args.persistUserRow,
-      rejectPromptQueueDispatch,
-      args.authorityModelCapture,
-      args.recoveryJob,
-      args.pretrackedEnrichment,
-      false,
-      args.automaticFailover === true,
+      ctx, args.parsedCapture, logCapture, args.traceCapture, args.persistUserRow,
+      rejectPromptQueueDispatch, args.authorityModelCapture, args.recoveryJob,
+      args.pretrackedEnrichment, false, args.automaticFailover === true,
     );
     if (enriched === null) return;
     dispatchRecord = lookupAdmittedDispatch(ctx, enriched);
     let authorityExec: ResolvedTurnExecution | null = null;
     if (ctx.authorityOn) {
       authorityExec = await resolveAuthorityExecOrReject(ctx, {
-        model: args.authorityModelCapture,
-        classifiedCodex: true,
-        log: logCapture,
-        onReject: rejectPromptQueueDispatch,
-        turn: antigravityTurnIdentity,
+        model: args.authorityModelCapture, classifiedCodex: true,
+        log: logCapture, onReject: rejectPromptQueueDispatch, turn: antigravityTurnIdentity,
       });
       if (
         authorityExec === null ||
@@ -481,48 +331,27 @@ export async function executeAntigravityTurnLane(args: AntigravityLaneArgs): Pro
     ) {
       const requestId = dispatchRecord ? dispatchRecord.billingRequestId : ensureRequestIdServerSide();
       const policy = resolveAntigravitySwarmTurnPolicy(args.parsedCapture, args.recoveryJob);
-      logCapture?.info(
-        "user-chat-bridge: skipping parent Antigravity admission for roundtable turn",
-        { requestId, modelId: activeAgyModel },
-      );
+      logCapture?.info("user-chat-bridge: skipping parent Antigravity admission for roundtable turn", {
+        requestId, modelId: activeAgyModel,
+      });
       await sealAndForwardAntigravityFrame({
-        lane: args,
-        enriched,
-        dispatchRecord,
-        authorityExec,
-        antigravityModelId,
-        requestId,
-        spendable,
-        minted: null,
+        lane: args, enriched, dispatchRecord, authorityExec, antigravityModelId,
+        requestId, spendable, minted: null, dropMinted,
         swarmCfg: {
-          allowSwarmMemberModels: false,
-          forwardedSwarmMode: policy.forwardedSwarmMode,
-          forwardedCollabMode: policy.forwardedCollabMode,
-          swarmAllowedModelIds: undefined,
+          allowSwarmMemberModels: false, forwardedSwarmMode: policy.forwardedSwarmMode,
+          forwardedCollabMode: policy.forwardedCollabMode, swarmAllowedModelIds: undefined,
         },
-        dropMinted,
       });
       return;
     }
     await mintAndForwardAntigravityTurn({
-      lane: args,
-      enriched,
-      dispatchRecord,
-      authorityExec,
-      antigravityModelId,
-      activeAgyModel,
-      spendable,
-      onMinted: (token, requestId) => {
-        mintedToken = token;
-        mintedRequestId = requestId;
-      },
-      dropMinted,
-      unavailable,
+      lane: args, enriched, dispatchRecord, authorityExec, antigravityModelId,
+      activeAgyModel, spendable, dropMinted, unavailable,
+      onMinted: (token, requestId) => { mintedToken = token; mintedRequestId = requestId; },
     });
   } catch (err) {
     logCapture?.error("user-chat-bridge: Antigravity admission threw", {
-      ...describeAntigravityAdmissionError(err),
-      err,
+      ...describeAntigravityAdmissionError(err), err,
     });
     failDispatchPreForward(ctx, dispatchRecord, "ANTIGRAVITY_UNAVAILABLE");
     dropMinted();

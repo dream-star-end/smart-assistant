@@ -24,6 +24,7 @@ import { preciseRetryEligible } from "../lib/chat/socket";
 import { manualTaskContinuationSource } from "../lib/chat/manualTaskContinuation";
 import { CONTINUE_PROMPT } from "../lib/chat/render";
 import { reportClientFriction } from "../lib/clientFriction";
+import { describeBlankFrictionContext } from "../lib/chat/timelineBlankProbe";
 import { normalizeMessageReplyQuote } from "@openclaude/protocol/messageReplyTypes";
 import type { Agent } from "../lib/agents";
 import type { AuthSession } from "../lib/types";
@@ -148,6 +149,7 @@ function reportTimelineBlankFriction(
       ? probe.traceId
       : undefined;
   const outcome = payload.report.outcome ?? "failed";
+  const { path, reason } = describeBlankFrictionContext(snap, payload.report.classification);
   reportClientFriction(
     {
       surface: "webchat",
@@ -157,11 +159,13 @@ function reportTimelineBlankFriction(
       latencyMs: durationMs,
       traceId,
       sessionId: payload.sessionId,
+      path,
+      reason,
     },
     token,
   );
   if (outcome !== "recovered" && typeof console !== "undefined") {
-    console.warn("[oc-timeline] blank viewport detected", payload.report.classification, snap);
+    console.warn("[oc-timeline] blank viewport detected", payload.report.classification, reason, snap);
   }
 }
 

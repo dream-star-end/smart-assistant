@@ -115,7 +115,7 @@ export interface TurnAttemptState {
   terminalPersistenceClaim: 'none' | 'complete' | 'partial'
   requestedTerminal: RequestedTerminalInfo | null
   terminalRequestEscalated: boolean
-  runnerExitInfo: { signal: string | null; crashed?: boolean } | undefined
+  runnerExitInfo: { code?: number | null; signal: string | null; crashed?: boolean } | undefined
   pendingFinal: SessionStreamEvent | null
   pendingAttemptError: Extract<EngineEvent, { kind: 'error' }> | null
   observedFinalMeta: EngineFinalMeta | undefined

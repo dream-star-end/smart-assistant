@@ -1,5 +1,4 @@
 import type { Pool } from "pg";
-import { WebSocket } from "ws";
 import {
   BOX_GPT_WEB_BUSY_MESSAGE,
   isBoxGptWebModel,
@@ -16,12 +15,17 @@ import {
   sealAuthorityFieldsOrReject,
 } from "./connectionAuthority.js";
 import {
-  dispatchAuthorityField,
   failDispatchPreForward as failDispatchPreForwardImpl,
   lookupAdmittedDispatch,
 } from "./connectionDispatch.js";
 import { CLOSE_BRIDGE } from "./constants.js";
 import { matchesAuthorityEngine } from "./enginePolicy.js";
+import {
+  buildAuthorityTurnDispatchArgs,
+  encodeAndForwardExternalFrame,
+  rejectAndSendErrorIfOpen,
+  sendErrorIfOpen,
+} from "./laneCommon.js";
 import { attachMasterTurnState } from "./masterTurnState.js";
 import type {
   AdmittedDispatch,
@@ -29,14 +33,44 @@ import type {
   InboundTurnIdentity,
   ResolvedTurnExecution,
 } from "./types.js";
-import {
-  closeWsSafely,
-  ensureRequestIdServerSide,
-  isCursorContainerOnSelfHost,
-} from "./wireHelpers.js";
+import { ensureRequestIdServerSide, isCursorContainerOnSelfHost } from "./wireHelpers.js";
 
 export interface CursorLaneArgs extends ExternalEngineLaneBaseArgs {
   cursorTurnIdentity: InboundTurnIdentity;
+}
+
+const ACTIVE_BOX_GPT_WEB_DISPATCH_BY_CLIENT_MSG_SQL = `SELECT dispatch_id
+       FROM turn_dispatches
+      WHERE (model = $1 OR ($3::text IS NOT NULL AND model = $3))
+        AND status IN ('admitted', 'accepted')
+        AND (lease_until IS NULL OR lease_until > NOW())
+        AND ($2::text IS NULL OR client_message_id <> $2)
+      LIMIT 1`;
+
+const ACTIVE_BOX_GPT_WEB_DISPATCH_BY_DISPATCH_ID_SQL = `SELECT dispatch_id
+       FROM turn_dispatches
+      WHERE (model = $1 OR ($3::text IS NOT NULL AND model = $3))
+        AND status IN ('admitted', 'accepted')
+        AND (lease_until IS NULL OR lease_until > NOW())
+        AND dispatch_id <> $2
+      LIMIT 1`;
+
+async function hasActiveBoxGptWebDispatch(
+  pool: Pool,
+  args: CursorLaneArgs,
+  excludeBy: "clientMessageId" | "dispatchId",
+  excludeParam: string | null,
+): Promise<boolean> {
+  const sql =
+    excludeBy === "clientMessageId"
+      ? ACTIVE_BOX_GPT_WEB_DISPATCH_BY_CLIENT_MSG_SQL
+      : ACTIVE_BOX_GPT_WEB_DISPATCH_BY_DISPATCH_ID_SQL;
+  const res = await pool.query<{ dispatch_id: string }>(sql, [
+    args.modelCapture,
+    excludeParam,
+    args.authorityModelCapture,
+  ]);
+  return res.rows.length > 0;
 }
 
 async function preflightCursorGates(args: CursorLaneArgs): Promise<boolean> {
@@ -56,36 +90,23 @@ async function preflightCursorGates(args: CursorLaneArgs): Promise<boolean> {
   }
   if (isBoxGptWebModel(modelCapture) && !isBoxGptWebAllowedUser(uid)) {
     rejectPromptQueueDispatch("UNAUTHORIZED_MODEL");
-    sendErrorFrame(
-      userWs,
-      "UNAUTHORIZED_MODEL",
-      "gpt-6-astra-pro is not enabled for this account",
-      cursorTurnIdentity,
-    );
+    sendErrorFrame(userWs, "UNAUTHORIZED_MODEL", "gpt-6-astra-pro is not enabled for this account", cursorTurnIdentity);
     return false;
   }
-  const eligible = await isCursorContainerOnSelfHost(deps.pgPool, args.cid, uid, deps.selfHostId);
-  if (!eligible) {
+  if (!(await isCursorContainerOnSelfHost(deps.pgPool, args.cid, uid, deps.selfHostId))) {
     rejectPromptQueueDispatch("CURSOR_UNAVAILABLE");
     sendErrorFrame(userWs, 'CURSOR_UNAVAILABLE', 'Cursor requires the account-owned local runtime', cursorTurnIdentity);
     return false;
   }
-  if (isBoxGptWebModel(modelCapture)) {
-    const busyPre = await deps.pgPool.query<{ dispatch_id: string }>(
-      `SELECT dispatch_id
-         FROM turn_dispatches
-        WHERE (model = $1 OR ($3::text IS NOT NULL AND model = $3))
-          AND status IN ('admitted', 'accepted')
-          AND (lease_until IS NULL OR lease_until > NOW())
-          AND ($2::text IS NULL OR client_message_id <> $2)
-        LIMIT 1`,
-      [modelCapture, cursorTurnIdentity.clientMessageId, args.authorityModelCapture],
-    );
-    if (busyPre.rows.length > 0) {
-      rejectPromptQueueDispatch("CURSOR_UNAVAILABLE");
-      sendErrorFrame(userWs, "CURSOR_UNAVAILABLE", BOX_GPT_WEB_BUSY_MESSAGE, cursorTurnIdentity);
-      return false;
-    }
+  if (
+    isBoxGptWebModel(modelCapture) &&
+    (await hasActiveBoxGptWebDispatch(
+      deps.pgPool, args, "clientMessageId", cursorTurnIdentity.clientMessageId,
+    ))
+  ) {
+    rejectPromptQueueDispatch("CURSOR_UNAVAILABLE");
+    sendErrorFrame(userWs, "CURSOR_UNAVAILABLE", BOX_GPT_WEB_BUSY_MESSAGE, cursorTurnIdentity);
+    return false;
   }
   return true;
 }
@@ -96,70 +117,13 @@ async function checkBoxGptWebPostAdmitBusy(
   dispatchRecord: AdmittedDispatch | undefined,
 ): Promise<boolean> {
   if (!isBoxGptWebModel(args.modelCapture) || dispatchRecord === undefined) return false;
-  const busyPost = await pool.query<{ dispatch_id: string }>(
-    `SELECT dispatch_id
-       FROM turn_dispatches
-      WHERE (model = $1 OR ($3::text IS NOT NULL AND model = $3))
-        AND status IN ('admitted', 'accepted')
-        AND (lease_until IS NULL OR lease_until > NOW())
-        AND dispatch_id <> $2
-      LIMIT 1`,
-    [args.modelCapture, dispatchRecord.dispatchId, args.authorityModelCapture],
-  );
-  if (busyPost.rows.length === 0) return false;
+  if (!(await hasActiveBoxGptWebDispatch(pool, args, "dispatchId", dispatchRecord.dispatchId))) {
+    return false;
+  }
   args.rejectPromptQueueDispatch("CURSOR_UNAVAILABLE");
   failDispatchPreForwardImpl(args.ctx, dispatchRecord, "box_gpt_web_busy");
-  if (!args.ctx.cleaned && args.ctx.userWs.readyState === WebSocket.OPEN) {
-    sendErrorFrame(args.ctx.userWs, "CURSOR_UNAVAILABLE", BOX_GPT_WEB_BUSY_MESSAGE, args.cursorTurnIdentity);
-  }
+  sendErrorIfOpen(args.ctx, "CURSOR_UNAVAILABLE", BOX_GPT_WEB_BUSY_MESSAGE, args.cursorTurnIdentity);
   return true;
-}
-
-async function checkCursorBalanceAndInsertAudit(
-  args: CursorLaneArgs,
-  activeCursorModel: string,
-  requestId: string,
-  dispatchRecord: AdmittedDispatch | undefined,
-): Promise<{ ok: true; cursorSpendable: bigint | null } | { ok: false }> {
-  const { ctx, cursorTurnIdentity, peerCapture, cid, rejectPromptQueueDispatch } = args;
-  const { deps } = ctx.shared;
-  const uid = ctx.uid;
-  const cursorBilled = !isBoxGptWebModel(activeCursorModel);
-  let cursorSpendable: bigint | null = null;
-  try {
-    if (cursorBilled) cursorSpendable = await readTotalSpendableBalance(uid);
-  } catch (err) {
-    args.logCapture?.error("user-chat-bridge: cursor spendable lookup failed", { err });
-    rejectPromptQueueDispatch("CURSOR_UNAVAILABLE");
-    failDispatchPreForwardImpl(ctx, dispatchRecord, "cursor_spendable_unavailable");
-    if (!ctx.cleaned && ctx.userWs.readyState === WebSocket.OPEN) {
-      sendErrorFrame(ctx.userWs, "CURSOR_UNAVAILABLE", "Cursor billing is temporarily unavailable", cursorTurnIdentity);
-    }
-    return { ok: false };
-  }
-  if (cursorSpendable !== null && cursorSpendable <= 0n) {
-    rejectPromptQueueDispatch("ERR_INSUFFICIENT_CREDITS");
-    failDispatchPreForwardImpl(ctx, dispatchRecord, "insufficient_credits");
-    if (!ctx.cleaned && ctx.userWs.readyState === WebSocket.OPEN) {
-      sendErrorFrame(
-        ctx.userWs,
-        "ERR_INSUFFICIENT_CREDITS",
-        `insufficient credits: balance=${cursorSpendable} required=1`,
-        cursorTurnIdentity,
-      );
-      closeWsSafely(ctx.userWs, CLOSE_BRIDGE.BILLING_POLICY, "insufficient_credits");
-    }
-    return { ok: false };
-  }
-  if (!deps.pgPool) return { ok: false };
-  if (!isBoxGptWebModel(activeCursorModel)) {
-    await deps.pgPool.query(
-      `INSERT INTO cursor_external_usage_audit(request_id,user_id,container_id,session_id,model_id,status)
-       VALUES($1,$2,$3,$4,$5,'pending') ON CONFLICT (request_id) DO NOTHING`,
-      [requestId, uid, cid, peerCapture, activeCursorModel],
-    );
-  }
-  return { ok: true, cursorSpendable };
 }
 
 function isCursorAuthorityMismatch(
@@ -184,7 +148,9 @@ async function bindAndSealCursorTurn(
   dispatchRecord: AdmittedDispatch | undefined,
   authorityExec: ResolvedTurnExecution | null,
 ): Promise<{ requestId: string; cursorSpendable: bigint | null; authorityFields: Record<string, unknown> } | null> {
-  const { ctx } = args;
+  const { ctx, cid, peerCapture, cursorTurnIdentity, logCapture, rejectPromptQueueDispatch } = args;
+  const { deps } = ctx.shared;
+  const uid = ctx.uid;
   const signer = ctx.authorityDeps?.signer;
   const failDispatchPreForward = (rec: AdmittedDispatch | undefined, code: string) =>
     failDispatchPreForwardImpl(ctx, rec, code);
@@ -196,83 +162,73 @@ async function bindAndSealCursorTurn(
   const cursorAuthorityTurnId =
     authorityExec === null || !signer ? undefined : signer.mintAuthorityTurnId();
   if (cursorAuthorityTurnId !== undefined && dispatchRecord !== undefined && authorityExec !== null) {
-    const bound = await bindCursorTurnDispatch(
-      args, enriched, dispatchRecord, authorityExec, cursorAuthorityTurnId,
-    );
-    if (!bound) return null;
-  }
-  const requestId = dispatchRecord ? dispatchRecord.billingRequestId : ensureRequestIdServerSide();
-  const bal = await checkCursorBalanceAndInsertAudit(args, activeCursorModel, requestId, dispatchRecord);
-  if (!bal.ok) return null;
-  const authorityFields = await sealCursorAuthorityFields(
-    args, dispatchRecord, authorityExec, requestId, cursorAuthorityTurnId,
-  );
-  if (authorityFields === null) return null;
-  return { requestId, cursorSpendable: bal.cursorSpendable, authorityFields };
-}
-
-async function bindCursorTurnDispatch(
-  args: CursorLaneArgs,
-  enriched: Record<string, unknown>,
-  dispatchRecord: AdmittedDispatch,
-  authorityExec: ResolvedTurnExecution,
-  cursorAuthorityTurnId: string,
-): Promise<boolean> {
-  const { ctx, cursorTurnIdentity, logCapture, rejectPromptQueueDispatch } = args;
-  try {
-    await bindAuthorityTurnDispatch(ctx.shared.deps.pgPool!, {
-      authorityTurnId: cursorAuthorityTurnId,
-      dispatchId: dispatchRecord.dispatchId,
-      userId: ctx.uid,
-      sessionId: dispatchRecord.sessionId,
-      dispatchModel: typeof enriched.model === "string" ? enriched.model : null,
-      canonicalModel: authorityExec.canonicalModel,
-      attemptNo: dispatchRecord.attemptNo,
-      ownerId: dispatchRecord.leaseOwnerId,
-      leaseEpoch: dispatchRecord.leaseEpoch,
-      ...(ctx.containerId !== undefined
-        ? { agentContainerId: ctx.containerId, runtimeKind: ctx.endpoint.desktop ? "desktop" : "docker" }
-        : {}),
-    });
-    return true;
-  } catch (err) {
-    logCapture?.error("user-chat-bridge: cursor authority turn dispatch binding failed", {
-      err, dispatchId: dispatchRecord.dispatchId,
-    });
-    rejectPromptQueueDispatch('DURABLE_DISPATCH_UNAVAILABLE');
-    failDispatchPreForwardImpl(ctx, dispatchRecord, "authority_turn_dispatch_unavailable");
-    if (!ctx.cleaned && ctx.userWs.readyState === WebSocket.OPEN) {
-      sendErrorFrame(
-        ctx.userWs, "DURABLE_DISPATCH_UNAVAILABLE",
+    try {
+      await bindAuthorityTurnDispatch(
+        deps.pgPool!,
+        buildAuthorityTurnDispatchArgs({
+          ctx, authorityTurnId: cursorAuthorityTurnId, authorityExec, enriched, dispatchRecord,
+        }),
+      );
+    } catch (err) {
+      logCapture?.error("user-chat-bridge: cursor authority turn dispatch binding failed", {
+        err, dispatchId: dispatchRecord.dispatchId,
+      });
+      rejectPromptQueueDispatch('DURABLE_DISPATCH_UNAVAILABLE');
+      failDispatchPreForward(dispatchRecord, "authority_turn_dispatch_unavailable");
+      sendErrorIfOpen(
+        ctx, "DURABLE_DISPATCH_UNAVAILABLE",
         "durable dispatch attribution unavailable, retry this turn shortly", cursorTurnIdentity,
       );
+      return null;
     }
-    return false;
   }
-}
-
-async function sealCursorAuthorityFields(
-  args: CursorLaneArgs,
-  dispatchRecord: AdmittedDispatch | undefined,
-  authorityExec: ResolvedTurnExecution | null,
-  requestId: string,
-  cursorAuthorityTurnId: string | undefined,
-): Promise<Record<string, unknown> | null> {
-  if (authorityExec === null) return {};
-  const { ctx, cursorTurnIdentity, logCapture, rejectPromptQueueDispatch } = args;
-  const sealed = await sealAuthorityFieldsOrReject(ctx, {
-    exec: authorityExec,
-    billingRequestId: requestId,
-    ...(cursorAuthorityTurnId === undefined ? {} : { authorityTurnId: cursorAuthorityTurnId }),
-    log: logCapture,
-    onReject: rejectPromptQueueDispatch,
-    turn: cursorTurnIdentity,
-  });
-  if (sealed === null) {
-    failDispatchPreForwardImpl(ctx, dispatchRecord, "cursor_authority_seal_rejected");
+  const requestId = dispatchRecord ? dispatchRecord.billingRequestId : ensureRequestIdServerSide();
+  let cursorSpendable: bigint | null = null;
+  const cursorBilled = !isBoxGptWebModel(activeCursorModel);
+  try {
+    if (cursorBilled) cursorSpendable = await readTotalSpendableBalance(uid);
+  } catch (err) {
+    logCapture?.error("user-chat-bridge: cursor spendable lookup failed", { err });
+    rejectPromptQueueDispatch("CURSOR_UNAVAILABLE");
+    failDispatchPreForward(dispatchRecord, "cursor_spendable_unavailable");
+    sendErrorIfOpen(ctx, "CURSOR_UNAVAILABLE", "Cursor billing is temporarily unavailable", cursorTurnIdentity);
     return null;
   }
-  return sealed;
+  if (cursorSpendable !== null && cursorSpendable <= 0n) {
+    rejectPromptQueueDispatch("ERR_INSUFFICIENT_CREDITS");
+    failDispatchPreForward(dispatchRecord, "insufficient_credits");
+    sendErrorIfOpen(
+      ctx, "ERR_INSUFFICIENT_CREDITS",
+      `insufficient credits: balance=${cursorSpendable} required=1`, cursorTurnIdentity,
+      { code: CLOSE_BRIDGE.BILLING_POLICY, reason: "insufficient_credits" },
+    );
+    return null;
+  }
+  if (!deps.pgPool) return null;
+  if (!isBoxGptWebModel(activeCursorModel)) {
+    await deps.pgPool.query(
+      `INSERT INTO cursor_external_usage_audit(request_id,user_id,container_id,session_id,model_id,status)
+       VALUES($1,$2,$3,$4,$5,'pending') ON CONFLICT (request_id) DO NOTHING`,
+      [requestId, uid, cid, peerCapture, activeCursorModel],
+    );
+  }
+  let authorityFields: Record<string, unknown> = {};
+  if (authorityExec !== null) {
+    const sealed = await sealAuthorityFieldsOrReject(ctx, {
+      exec: authorityExec,
+      billingRequestId: requestId,
+      ...(cursorAuthorityTurnId === undefined ? {} : { authorityTurnId: cursorAuthorityTurnId }),
+      log: logCapture,
+      onReject: rejectPromptQueueDispatch,
+      turn: cursorTurnIdentity,
+    });
+    if (sealed === null) {
+      failDispatchPreForward(dispatchRecord, "cursor_authority_seal_rejected");
+      return null;
+    }
+    authorityFields = sealed;
+  }
+  return { requestId, cursorSpendable, authorityFields };
 }
 
 export async function executeCursorTurnLane(args: CursorLaneArgs): Promise<void> {
@@ -281,15 +237,8 @@ export async function executeCursorTurnLane(args: CursorLaneArgs): Promise<void>
   try {
     if (!(await preflightCursorGates(args))) return;
     const enriched = await attachMasterTurnState(
-      ctx,
-      args.parsedCapture,
-      logCapture,
-      args.traceCapture,
-      args.persistUserRow,
-      rejectPromptQueueDispatch,
-      args.authorityModelCapture,
-      args.recoveryJob,
-      args.pretrackedEnrichment,
+      ctx, args.parsedCapture, logCapture, args.traceCapture, args.persistUserRow,
+      rejectPromptQueueDispatch, args.authorityModelCapture, args.recoveryJob, args.pretrackedEnrichment,
     );
     if (enriched === null) return;
     dispatchRecord = lookupAdmittedDispatch(ctx, enriched);
@@ -304,32 +253,27 @@ export async function executeCursorTurnLane(args: CursorLaneArgs): Promise<void>
         turn: cursorTurnIdentity,
         contextTier: isCursorContextTier(enriched.contextTier) ? enriched.contextTier : null,
       });
+      if (authorityExec === null) {
+        failDispatchPreForwardImpl(ctx, dispatchRecord, "cursor_authority_rejected");
+        return;
+      }
     }
     const sealed = await bindAndSealCursorTurn(args, enriched, dispatchRecord, authorityExec);
     if (sealed === null) return;
     const { requestId, cursorSpendable, authorityFields } = sealed;
-    const forwarded = {
-      ...enriched,
-      requestId,
-      traceId: args.traceCapture,
-      _creditBudget: cursorSpendable === null ? undefined : cursorSpendable.toString(),
-      ...authorityFields,
-      ...dispatchAuthorityField(ctx, dispatchRecord),
-    };
-    const encoded = JSON.stringify(forwarded);
-    const len = Buffer.byteLength(encoded);
-    if (len > ctx.shared.config.maxFrameBytes) {
-      failDispatchPreForwardImpl(ctx, dispatchRecord, "ERR_FRAME_TOO_BIG");
-      rejectPromptQueueDispatch("ERR_FRAME_TOO_BIG");
-      return;
-    }
-    await args.forwardPreparedFrame(Buffer.from(encoded, "utf8"), false, len, dispatchRecord);
+    await encodeAndForwardExternalFrame({
+      lane: args, dispatchRecord,
+      frame: {
+        ...enriched,
+        requestId,
+        traceId: args.traceCapture,
+        _creditBudget: cursorSpendable === null ? undefined : cursorSpendable.toString(),
+        ...authorityFields,
+      },
+    });
   } catch (err) {
     logCapture?.error("user-chat-bridge: Cursor external admission failed", { err });
     failDispatchPreForwardImpl(ctx, dispatchRecord, "cursor_external_admission_failed");
-    rejectPromptQueueDispatch("CURSOR_UNAVAILABLE");
-    if (!ctx.cleaned && ctx.userWs.readyState === WebSocket.OPEN) {
-      sendErrorFrame(ctx.userWs, "CURSOR_UNAVAILABLE", "Cursor is temporarily unavailable", cursorTurnIdentity);
-    }
+    rejectAndSendErrorIfOpen(ctx, rejectPromptQueueDispatch, "CURSOR_UNAVAILABLE", "Cursor is temporarily unavailable", cursorTurnIdentity);
   }
 }

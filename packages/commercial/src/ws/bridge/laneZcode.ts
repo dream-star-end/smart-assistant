@@ -8,16 +8,18 @@ import {
   zcodeAdmissionAbortTerminal,
 } from "../../billing/zcodeExternalAudit.js";
 import { sendErrorFrame } from "../userErrorFrames.js";
-import {
-  resolveAuthorityExecOrReject,
-  sealAuthorityFieldsOrReject,
-} from "./connectionAuthority.js";
+import { resolveAuthorityExecOrReject } from "./connectionAuthority.js";
 import {
   dispatchAuthorityField,
   failDispatchPreForward as failDispatchPreForwardImpl,
   lookupAdmittedDispatch,
 } from "./connectionDispatch.js";
 import { matchesAuthorityEngine } from "./enginePolicy.js";
+import {
+  encodeFrameOrFailTooBig,
+  sealLaneAuthorityFields,
+  sendErrorIfOpen,
+} from "./laneCommon.js";
 import { attachMasterTurnState } from "./masterTurnState.js";
 import type {
   AdmittedDispatch,
@@ -47,9 +49,7 @@ async function abortZcodeAudit(
   }
   if (!deps.pgPool || insertedRequestId === null) return;
   const work = abortInsertedZcodeAudit(deps.pgPool, {
-    requestId: insertedRequestId,
-    userId: ctx.uid,
-    pending: ctx.pendingZcodeRequestIds,
+    requestId: insertedRequestId, userId: ctx.uid, pending: ctx.pendingZcodeRequestIds,
     terminalCode: zcodeAdmissionAbortTerminal(step),
   }).then(() => undefined);
   ctx.shared.trackZcodeAuditWork(work);
@@ -72,9 +72,7 @@ async function resolveZcodeSpendable(
     args.logCapture?.error("user-chat-bridge: zcode spendable lookup failed", { err });
     rejectPromptQueueDispatch("ZCODE_UNAVAILABLE");
     failDispatchPreForward(dispatchRecord, 'zcode_spendable_unavailable');
-    if (!ctx.cleaned && userWs.readyState === WebSocket.OPEN) {
-      sendErrorFrame(userWs, "ZCODE_UNAVAILABLE", "ZCode billing is temporarily unavailable", zcodeTurnIdentity);
-    }
+    sendErrorIfOpen(ctx, "ZCODE_UNAVAILABLE", "ZCode billing is temporarily unavailable", zcodeTurnIdentity);
     return null;
   }
   if (zcodeSpendable <= 0n) {
@@ -82,10 +80,8 @@ async function resolveZcodeSpendable(
     failDispatchPreForward(dispatchRecord, 'insufficient_credits');
     if (!ctx.cleaned && userWs.readyState === WebSocket.OPEN) {
       sendErrorFrame(
-        userWs,
-        'ERR_INSUFFICIENT_CREDITS',
-        `insufficient credits: balance=${zcodeSpendable} required=1`,
-        zcodeTurnIdentity,
+        userWs, 'ERR_INSUFFICIENT_CREDITS',
+        `insufficient credits: balance=${zcodeSpendable} required=1`, zcodeTurnIdentity,
       );
     }
     return null;
@@ -112,10 +108,7 @@ async function mintAuditSealAndForwardZcode(args: {
   let minted: { token: string; baseUrl: string };
   try {
     minted = await deps.mintZcodeRoute({
-      containerId: lane.cid,
-      userId: ctx.uid,
-      requestId,
-      modelId: activeZcodeModel,
+      containerId: lane.cid, userId: ctx.uid, requestId, modelId: activeZcodeModel,
     });
   } catch (err) {
     logCapture?.error("user-chat-bridge: ZCode relay mint failed", { err });
@@ -124,62 +117,42 @@ async function mintAuditSealAndForwardZcode(args: {
     return;
   }
   ctx.pendingZcodeRelays.set(requestId, {
-    token: minted.token,
-    modelId: activeZcodeModel,
-    sessionId: lane.peerCapture,
-    traceId: lane.traceCapture,
+    token: minted.token, modelId: activeZcodeModel, sessionId: lane.peerCapture, traceId: lane.traceCapture,
   });
   args.setInsertedRequestId(requestId);
   if (args.canary) {
     await insertPendingZcodeAudit(deps.pgPool!, {
-      requestId,
-      userId: ctx.uid,
-      containerId: lane.cid,
-      sessionId: lane.peerCapture,
-      modelId: activeZcodeModel,
+      requestId, userId: ctx.uid, containerId: lane.cid, sessionId: lane.peerCapture, modelId: activeZcodeModel,
     });
     rememberZcodePending(ctx.pendingZcodeRequestIds, requestId);
     ctx.shared.ensureZcodeStaleReconcile();
   }
-  let authorityFields: Record<string, unknown> = {};
-  if (authorityExec !== null) {
-    const sealed = await sealAuthorityFieldsOrReject(ctx, {
-      exec: authorityExec,
-      billingRequestId: requestId,
-      inboundFrame: enriched,
-      log: logCapture,
-      onReject: rejectPromptQueueDispatch,
-      turn: zcodeTurnIdentity,
-    });
-    if (sealed === null) {
-      failDispatchPreForwardImpl(ctx, dispatchRecord, "zcode_authority_seal_rejected");
-      deps.expireZcodeRoute?.(minted.token);
-      ctx.pendingZcodeRelays.delete(requestId);
-      await args.abortInserted("seal_rejected");
-      return;
-    }
-    authorityFields = sealed;
+  const authorityFields = await sealLaneAuthorityFields({
+    ctx, authorityExec, billingRequestId: requestId, inboundFrame: enriched,
+    log: logCapture, onReject: rejectPromptQueueDispatch, turn: zcodeTurnIdentity,
+    dispatchRecord, failCode: "zcode_authority_seal_rejected",
+  });
+  if (authorityFields === null) {
+    await args.abortInserted("seal_rejected");
+    return;
   }
-  const forwarded = {
-    ...enriched,
-    requestId,
-    traceId: lane.traceCapture,
-    _creditBudget: zcodeSpendable.toString(),
-    __oc_zcode_route: { baseUrl: minted.baseUrl, routeToken: minted.token },
-    ...authorityFields,
-    ...dispatchAuthorityField(ctx, dispatchRecord),
-  };
-  const encoded = JSON.stringify(forwarded);
-  const len = Buffer.byteLength(encoded);
-  if (len > ctx.shared.config.maxFrameBytes) {
-    failDispatchPreForwardImpl(ctx, dispatchRecord, "ERR_FRAME_TOO_BIG");
-    rejectPromptQueueDispatch("ERR_FRAME_TOO_BIG");
-    deps.expireZcodeRoute?.(minted.token);
-    ctx.pendingZcodeRelays.delete(requestId);
+  const encoded = encodeFrameOrFailTooBig({
+    ctx, log: logCapture, tooBigLogMsg: "user-chat-bridge: zcode frame too big",
+    frame: {
+      ...enriched, requestId, traceId: lane.traceCapture, _creditBudget: zcodeSpendable.toString(),
+      __oc_zcode_route: { baseUrl: minted.baseUrl, routeToken: minted.token },
+      ...authorityFields, ...dispatchAuthorityField(ctx, dispatchRecord),
+    },
+    onTooBig: () => {
+      failDispatchPreForwardImpl(ctx, dispatchRecord, "ERR_FRAME_TOO_BIG");
+      rejectPromptQueueDispatch("ERR_FRAME_TOO_BIG");
+    },
+  });
+  if (encoded === null) {
     await args.abortInserted("frame_too_big");
     return;
   }
-  await lane.forwardPreparedFrame(Buffer.from(encoded, "utf8"), false, len, dispatchRecord);
+  await lane.forwardPreparedFrame(encoded.buf, false, encoded.len, dispatchRecord);
 }
 
 export async function executeZcodeTurnLane(args: ZcodeLaneArgs): Promise<void> {
@@ -198,33 +171,22 @@ export async function executeZcodeTurnLane(args: ZcodeLaneArgs): Promise<void> {
       sendErrorFrame(ctx.userWs, "ZCODE_UNAVAILABLE", "ZCode is unavailable for this account", zcodeTurnIdentity);
       return;
     }
-    const zcodeModelId = modelCapture;
     const enriched = await attachMasterTurnState(
-      ctx,
-      args.parsedCapture,
-      logCapture,
-      args.traceCapture,
-      args.persistUserRow,
-      rejectPromptQueueDispatch,
-      args.authorityModelCapture,
-      args.recoveryJob,
-      args.pretrackedEnrichment,
+      ctx, args.parsedCapture, logCapture, args.traceCapture, args.persistUserRow,
+      rejectPromptQueueDispatch, args.authorityModelCapture, args.recoveryJob, args.pretrackedEnrichment,
     );
     if (enriched === null) return;
     dispatchRecord = lookupAdmittedDispatch(ctx, enriched);
     let authorityExec: ResolvedTurnExecution | null = null;
     if (ctx.authorityOn) {
       authorityExec = await resolveAuthorityExecOrReject(ctx, {
-        model: args.authorityModelCapture,
-        classifiedCodex: true,
-        log: logCapture,
-        onReject: rejectPromptQueueDispatch,
-        turn: zcodeTurnIdentity,
+        model: args.authorityModelCapture, classifiedCodex: true,
+        log: logCapture, onReject: rejectPromptQueueDispatch, turn: zcodeTurnIdentity,
       });
       if (
         authorityExec === null ||
         !matchesAuthorityEngine(authorityExec.engine, "zcode") ||
-        (!deps.resolveLogicalModelPoolTarget && authorityExec.canonicalModel !== zcodeModelId)
+        (!deps.resolveLogicalModelPoolTarget && authorityExec.canonicalModel !== modelCapture)
       ) {
         failDispatchPreForwardImpl(ctx, dispatchRecord, "zcode_authority_rejected");
         return;
@@ -238,16 +200,10 @@ export async function executeZcodeTurnLane(args: ZcodeLaneArgs): Promise<void> {
     const zcodeSpendable = await resolveZcodeSpendable(args, dispatchRecord);
     if (zcodeSpendable === null) return;
     await mintAuditSealAndForwardZcode({
-      lane: args,
-      enriched,
-      dispatchRecord,
-      authorityExec,
-      activeZcodeModel: authorityExec?.canonicalModel ?? zcodeModelId,
-      canary,
-      zcodeSpendable,
-      setInsertedRequestId: (id) => {
-        insertedRequestId = id;
-      },
+      lane: args, enriched, dispatchRecord, authorityExec,
+      activeZcodeModel: authorityExec?.canonicalModel ?? modelCapture,
+      canary, zcodeSpendable,
+      setInsertedRequestId: (id) => { insertedRequestId = id; },
       abortInserted,
     });
   } catch (err) {
@@ -255,8 +211,6 @@ export async function executeZcodeTurnLane(args: ZcodeLaneArgs): Promise<void> {
     failDispatchPreForwardImpl(ctx, dispatchRecord, "zcode_external_admission_failed");
     rejectPromptQueueDispatch("ZCODE_UNAVAILABLE");
     await abortInserted("send_failed");
-    if (!ctx.cleaned && ctx.userWs.readyState === WebSocket.OPEN) {
-      sendErrorFrame(ctx.userWs, "ZCODE_UNAVAILABLE", "ZCode is temporarily unavailable", zcodeTurnIdentity);
-    }
+    sendErrorIfOpen(ctx, "ZCODE_UNAVAILABLE", "ZCode is temporarily unavailable", zcodeTurnIdentity);
   }
 }

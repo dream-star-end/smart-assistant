@@ -20,6 +20,11 @@ const {
   ensureProjectMemoryLedger,
   officialManifestSha256,
 } = await import('../projectMemoryLedger.js')
+const {
+  ProjectSkillLedger,
+  loadProjectSkillFileMap,
+  openProjectSkillLedgerDb,
+} = await import('../projectSkillLedger.js')
 
 const ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 
@@ -361,5 +366,68 @@ describe('ProjectMemoryLedger', () => {
     assert.equal(after, null)
     assert.ok(officialManifestSha256(ledger.listOfficial(ID)).length === 64)
     assert.equal(sha256Hex('x').length, 64)
+  })
+})
+
+describe('taskboard.db SQLite concurrency hardening (ProjectSkillLedger & ProjectMemoryLedger)', () => {
+  it('openProjectSkillLedgerDb configures WAL + synchronous=NORMAL + busy_timeout=5000 and loadProjectSkillFileMap closes its readonly handle under write contention', () => {
+    const db = openProjectSkillLedgerDb() as unknown as Database.Database
+    try {
+      assert.equal(db.pragma('busy_timeout', { simple: true }), 5000)
+      assert.equal(db.pragma('journal_mode', { simple: true }), 'wal')
+      assert.equal(db.pragma('synchronous', { simple: true }), 1)
+      assert.equal(db.pragma('foreign_keys', { simple: true }), 1)
+
+      const ledger = new ProjectSkillLedger(db)
+      ledger.replaceActive(
+        ID,
+        [{ name: 'alpha-skill', files: [{ relativePath: 'SKILL.md', sha256: 'a'.repeat(64) }], treeSha256: 'b'.repeat(64) }],
+        'user:test',
+      )
+
+      // Hold a write transaction on the writer handle while readonly loader reads under WAL.
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        const map = loadProjectSkillFileMap(ID)
+        assert.equal(map.get('alpha-skill')?.get('SKILL.md'), 'a'.repeat(64))
+      } finally {
+        db.exec('COMMIT')
+      }
+
+      // After loadProjectSkillFileMap returns, its owned readonly handle is closed so TRUNCATE checkpoint is unblocked.
+      const ckpt = db.pragma('wal_checkpoint(TRUNCATE)') as Array<{ busy: number }>
+      assert.equal(ckpt[0]?.busy, 0)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('ProjectMemoryLedger reject/deprecate use atomic immediate transactions without SQLITE_BUSY', async () => {
+    const db = openProjectSkillLedgerDb() as unknown as Database.Database
+    try {
+      ensureProjectMemoryLedger(db)
+      const ledger = new ProjectMemoryLedger(db)
+      const c1 = await ledger.createCandidate({
+        projectId: ID,
+        slug: 'tx-atomic.md',
+        content: memoryBody('tx-atomic'),
+        actor: 'agent:main',
+      })
+      assert.equal(c1.ok, true)
+      if (!c1.ok || !c1.official) return
+      const dep = ledger.deprecate({
+        projectId: ID,
+        slug: 'tx-atomic.md',
+        expectedVersion: c1.official.version,
+        actor: 'user:test',
+      })
+      assert.equal(dep.ok, true)
+      const events = db
+        .prepare("SELECT action FROM tb_project_memory_event WHERE project_id = ? AND slug = 'tx-atomic.md' ORDER BY rowid")
+        .all(ID) as Array<{ action: string }>
+      assert.ok(events.some((e) => e.action === 'deprecate'))
+    } finally {
+      db.close()
+    }
   })
 })

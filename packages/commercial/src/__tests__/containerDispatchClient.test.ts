@@ -123,4 +123,33 @@ describe('OCV5-121 cancel client fail-closed contract', () => {
       assert.equal((result as { state: string }).state, state)
     }
   })
+
+  test('OCV5-194: rejectIfAbsent preserves tombstone inserted flag and userFailureCode without altering cancelIfQueued shape', async () => {
+    const inserted = await clientWith(
+      200,
+      JSON.stringify({ inserted: true, state: 'rejected', outcome: 'not_accepted' }),
+    ).rejectIfAbsent(ID)
+    assert.deepEqual(inserted, {
+      kind: 'ok',
+      state: 'rejected',
+      outcome: 'not_accepted',
+      inserted: true,
+    })
+    const existing = await clientWith(
+      200,
+      JSON.stringify({
+        inserted: false,
+        state: 'rejected',
+        outcome: 'not_accepted',
+        userFailureCode: 'DURABLE_DISPATCH_UNAVAILABLE',
+      }),
+    ).rejectIfAbsent(ID)
+    assert.deepEqual(existing, {
+      kind: 'ok',
+      state: 'rejected',
+      outcome: 'not_accepted',
+      userFailureCode: 'DURABLE_DISPATCH_UNAVAILABLE',
+      inserted: false,
+    })
+  })
 })

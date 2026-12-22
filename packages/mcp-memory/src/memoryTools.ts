@@ -682,126 +682,130 @@ export async function handleProjectSearch(args: {
   try {
     const Database = (await import('better-sqlite3')).default
     const db = new Database(paths.taskboardDb, { readonly: true, fileMustExist: true, timeout: 5000 })
+    let officialRows: ReturnType<ProjectMemoryLedger['listOfficial']>
     try {
+      db.pragma('busy_timeout = 5000')
+      db.pragma('query_only = ON')
       const ledger = new ProjectMemoryLedger(db)
-      const dir = new ProjectMemoryDir(projectId)
-      const verifiedDocs: MarkdownSourceDocument[] = []
-      for (const row of ledger.listOfficial(projectId)) {
-        // Security invariant: every project memory file MUST pass taskboard.db SHA-256 verification.
-        const read = await dir.readOfficial(row.slug, row.contentSha256)
-        if (!read || !read.content.trim() || !scanMemoryContent(read.content).ok) continue
-        verifiedDocs.push({
-          path: dir.officialFile(row.slug),
-          label: `${read.name} (scope:project)`,
-          content: read.content,
-          size: Buffer.byteLength(read.content),
-          contentSha256: row.contentSha256,
-        })
-      }
-
-      const hybridResult = await runMarkdownHybridQuery(
-        `project:${projectId}`,
-        verifiedDocs,
-        query,
-        {
-          limit: Math.max(offset + limit, 20),
-          enableVectors: true,
-          hybridIndexOptions: args.hybridIndexOptions,
-        },
-      )
-
-      const hits: Array<{ score: number; path: string; label: string; size: number; snippet: string }> = []
-      if (hybridResult && hybridResult.hits.length > 0) {
-        const vecOnlyCandidates = hybridResult.hits.filter(
-          (h) => h.bm25Rank === null && h.vecRank !== null,
-        )
-        const admittedVecOnly = new Set(
-          selectHybridSemanticFiles(query, vecOnlyCandidates, hybridResult.modelId).map(
-            (h) => h.path,
-          ),
-        )
-        for (const h of hybridResult.hits) {
-          if (h.bm25Rank === null && !admittedVecOnly.has(h.path)) continue
-          hits.push({
-            score: h.score,
-            path: h.path,
-            label: h.label,
-            size: h.size,
-            snippet: h.excerpt,
-          })
-        }
-      }
-
-      // Substring safety fallback for symbol/punctuation-only queries FTS5 strips.
-      if (hits.length === 0) {
-        for (const doc of verifiedDocs) {
-          if (!isStrongOrWeak(query, doc.content)) continue
-          const q = query.normalize('NFKC').toLocaleLowerCase()
-          const at = doc.content.normalize('NFKC').toLocaleLowerCase().indexOf(q)
-          const from = Math.max(0, at - 140)
-          const excerpt = doc.content.slice(from, from + 500).replace(/\s+/g, ' ').trim()
-          hits.push({
-            score: 1 / 61,
-            path: doc.path,
-            label: doc.label,
-            size: doc.size ?? Buffer.byteLength(doc.content),
-            snippet: `${from > 0 ? '…' : ''}${excerpt}${from + 500 < doc.content.length ? '…' : ''}`,
-          })
-        }
-      }
-
-      hits.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path))
-      const retrievalMode: 'hybrid' | 'semantic' | 'bm25' | 'lexical' = hybridResult
-        ? hybridResult.mode === 'hybrid'
-          ? 'hybrid'
-          : hybridResult.mode === 'vector'
-            ? 'semantic'
-            : 'bm25'
-        : 'lexical'
-
-      const hybridDiag = hybridDiagOf(hybridResult)
-
-      const page = hits.slice(offset, offset + limit)
-      if (hits.length === 0) {
-        return toolOk(`No safe project memories match "${query}".`, {
-          outcome: 'no_match',
-          retrievalMode,
-          resultCount: 0,
-          ...hybridDiag,
-        })
-      }
-      if (!page.length) {
-        return toolOk(
-          `Found ${hits.length} safe project matches for "${query}", but offset ${offset} is past the last result.`,
-          {
-            outcome: 'hit',
-            retrievalMode,
-            resultCount: hits.length,
-            topMatchKey: hits[0]?.path,
-            ...hybridDiag,
-          },
-        )
-      }
-      const lines = [
-        `Found ${hits.length} safe project matches for "${query}". Showing ${offset + 1}-${offset + page.length}:`,
-        '',
-      ]
-      page.forEach((hit, i) => {
-        lines.push(
-          `[${offset + i + 1}] ${hit.label}\npath: ${hit.path}\nscope: project\nsize: ${hit.size} bytes\nexcerpt: ${hit.snippet}`,
-          '',
-        )
-      })
-      return toolOk(lines.join('\n'), {
-        outcome: 'hit',
-        retrievalMode,
-        resultCount: hits.length,
-        topMatchKey: hits[0]?.path,
-        ...hybridDiag,
-      })
+      officialRows = ledger.listOfficial(projectId)
     } finally {
       db.close()
     }
+    const dir = new ProjectMemoryDir(projectId)
+    const verifiedDocs: MarkdownSourceDocument[] = []
+    for (const row of officialRows) {
+      // Security invariant: every project memory file MUST pass taskboard.db SHA-256 verification.
+      const read = await dir.readOfficial(row.slug, row.contentSha256)
+      if (!read || !read.content.trim() || !scanMemoryContent(read.content).ok) continue
+      verifiedDocs.push({
+        path: dir.officialFile(row.slug),
+        label: `${read.name} (scope:project)`,
+        content: read.content,
+        size: Buffer.byteLength(read.content),
+        contentSha256: row.contentSha256,
+      })
+    }
+
+    const hybridResult = await runMarkdownHybridQuery(
+      `project:${projectId}`,
+      verifiedDocs,
+      query,
+      {
+        limit: Math.max(offset + limit, 20),
+        enableVectors: true,
+        hybridIndexOptions: args.hybridIndexOptions,
+      },
+    )
+
+    const hits: Array<{ score: number; path: string; label: string; size: number; snippet: string }> = []
+    if (hybridResult && hybridResult.hits.length > 0) {
+      const vecOnlyCandidates = hybridResult.hits.filter(
+        (h) => h.bm25Rank === null && h.vecRank !== null,
+      )
+      const admittedVecOnly = new Set(
+        selectHybridSemanticFiles(query, vecOnlyCandidates, hybridResult.modelId).map(
+          (h) => h.path,
+        ),
+      )
+      for (const h of hybridResult.hits) {
+        if (h.bm25Rank === null && !admittedVecOnly.has(h.path)) continue
+        hits.push({
+          score: h.score,
+          path: h.path,
+          label: h.label,
+          size: h.size,
+          snippet: h.excerpt,
+        })
+      }
+    }
+
+    // Substring safety fallback for symbol/punctuation-only queries FTS5 strips.
+    if (hits.length === 0) {
+      for (const doc of verifiedDocs) {
+        if (!isStrongOrWeak(query, doc.content)) continue
+        const q = query.normalize('NFKC').toLocaleLowerCase()
+        const at = doc.content.normalize('NFKC').toLocaleLowerCase().indexOf(q)
+        const from = Math.max(0, at - 140)
+        const excerpt = doc.content.slice(from, from + 500).replace(/\s+/g, ' ').trim()
+        hits.push({
+          score: 1 / 61,
+          path: doc.path,
+          label: doc.label,
+          size: doc.size ?? Buffer.byteLength(doc.content),
+          snippet: `${from > 0 ? '…' : ''}${excerpt}${from + 500 < doc.content.length ? '…' : ''}`,
+        })
+      }
+    }
+
+    hits.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path))
+    const retrievalMode: 'hybrid' | 'semantic' | 'bm25' | 'lexical' = hybridResult
+      ? hybridResult.mode === 'hybrid'
+        ? 'hybrid'
+        : hybridResult.mode === 'vector'
+          ? 'semantic'
+          : 'bm25'
+      : 'lexical'
+
+    const hybridDiag = hybridDiagOf(hybridResult)
+
+    const page = hits.slice(offset, offset + limit)
+    if (hits.length === 0) {
+      return toolOk(`No safe project memories match "${query}".`, {
+        outcome: 'no_match',
+        retrievalMode,
+        resultCount: 0,
+        ...hybridDiag,
+      })
+    }
+    if (!page.length) {
+      return toolOk(
+        `Found ${hits.length} safe project matches for "${query}", but offset ${offset} is past the last result.`,
+        {
+          outcome: 'hit',
+          retrievalMode,
+          resultCount: hits.length,
+          topMatchKey: hits[0]?.path,
+          ...hybridDiag,
+        },
+      )
+    }
+    const lines = [
+      `Found ${hits.length} safe project matches for "${query}". Showing ${offset + 1}-${offset + page.length}:`,
+      '',
+    ]
+    page.forEach((hit, i) => {
+      lines.push(
+        `[${offset + i + 1}] ${hit.label}\npath: ${hit.path}\nscope: project\nsize: ${hit.size} bytes\nexcerpt: ${hit.snippet}`,
+        '',
+      )
+    })
+    return toolOk(lines.join('\n'), {
+      outcome: 'hit',
+      retrievalMode,
+      resultCount: hits.length,
+      topMatchKey: hits[0]?.path,
+      ...hybridDiag,
+    })
   } catch (err) {
     return toolError(`project-search failed: ${(err as Error).message}`)
   }

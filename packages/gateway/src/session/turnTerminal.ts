@@ -404,7 +404,25 @@ export function handleRunnerErrorEvent(
 ): void {
   const plannedAtError = deps.shouldClassifyExitAsServiceRestart(params.session, state.runnerExitInfo)
   const failureAtError = runnerFailure(err, plannedAtError)
-  if (!plannedAtError) state.recordFailure?.({ stage: 'runner', error: err, code: failureAtError.code })
+  if (!plannedAtError) {
+    state.recordFailure?.({ stage: 'runner', error: err, code: failureAtError.code })
+    log.warn('runner error event during turn', {
+      sessionKey: params.session.sessionKey,
+      engine: params.session.providerTag,
+      errorCode: failureAtError.code,
+      status: failureAtError.status,
+      errorName: err.name,
+      ...(typeof (err as NodeJS.ErrnoException).code === 'string'
+        ? { errCode: (err as NodeJS.ErrnoException).code }
+        : {}),
+      ...(state.runnerExitInfo?.code != null ? { exitCode: state.runnerExitInfo.code } : {}),
+      ...(state.runnerExitInfo?.signal ? { signal: state.runnerExitInfo.signal } : {}),
+      ...(params.traceId ? { traceId: params.traceId } : {}),
+      ...(params.session._currentDispatch?.dispatchId
+        ? { dispatchId: params.session._currentDispatch.dispatchId }
+        : {}),
+    })
+  }
   retainTerminalError(
     state,
     params,
@@ -442,7 +460,7 @@ export function handleRunnerExitEvent(
   deps: TurnRunnerDeps,
   info: { code: number | null; signal: string | null; crashed: boolean },
 ): void {
-  state.runnerExitInfo = { signal: info.signal, crashed: info.crashed }
+  state.runnerExitInfo = { code: info.code, signal: info.signal, crashed: info.crashed }
   if (!info.crashed && info.code === 0 && info.signal == null) return
   if (!deps.shouldClassifyExitAsServiceRestart(params.session, info)) {
     state.recordFailure?.({ stage: 'exit', exitCode: info.code, signal: info.signal })
@@ -495,6 +513,22 @@ export function handleRunnerExitEvent(
           : hasSpecificRetainedError
             ? retained.waiveReason
             : undefined
+      if (!planned) {
+        log.warn('runner exited before terminal summary', {
+          sessionKey: params.session.sessionKey,
+          engine: params.session.providerTag,
+          errorCode,
+          status,
+          exitCode: info.code,
+          signal: info.signal,
+          crashed: info.crashed,
+          ...(retained?.errorCode ? { retainedErrorCode: retained.errorCode } : {}),
+          ...(params.traceId ? { traceId: params.traceId } : {}),
+          ...(params.session._currentDispatch?.dispatchId
+            ? { dispatchId: params.session._currentDispatch.dispatchId }
+            : {}),
+        })
+      }
       void state
         .persistTerminalSnapshot(
           status,

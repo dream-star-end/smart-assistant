@@ -32,10 +32,17 @@ export interface ContainerDispatchStateResponse {
   state: ContainerInboxState
   outcome?: string
   userFailureCode?: string
+  inserted?: boolean
 }
 
 export type ContainerCallResult =
-  | { kind: 'ok'; state: ContainerInboxState; outcome?: string; userFailureCode?: string }
+  | {
+      kind: 'ok'
+      state: ContainerInboxState
+      outcome?: string
+      userFailureCode?: string
+      inserted?: boolean
+    }
   /** 容器当前不在跑 / 远端 host 无 tunnel / 网络不可达 —— 保持 rejecting 重试,不推断终态。 */
   | { kind: 'unreachable'; detail: string }
   /** HTTP 通了但状态码非 2xx / body 无法解析 —— 同样不推断,重试。 */
@@ -85,9 +92,30 @@ export interface DispatchIdentity {
   runtimeKind?: string | null
 }
 
+const SAFE_CONTAINER_FAILURE_CODE_RE = /^[A-Z][A-Z0-9_]{2,63}$/
+const SENSITIVE_FAILURE_CODE_RE = /(?:SECRET|PASSWORD|BEARER|API_KEY|PRIVATE_KEY|COOKIE|TOKEN)/
+
+function parseContainerUserFailureCode(raw: unknown): string | undefined {
+  const canonical = canonicalUserFailureCode(raw)
+  if (canonical) return canonical
+  if (
+    typeof raw === 'string' &&
+    SAFE_CONTAINER_FAILURE_CODE_RE.test(raw) &&
+    !SENSITIVE_FAILURE_CODE_RE.test(raw)
+  ) {
+    return raw
+  }
+  return undefined
+}
+
 function parseStateBody(bodyText: string): ContainerDispatchStateResponse | null {
   try {
-    const parsed = JSON.parse(bodyText) as { found?: unknown; state?: unknown; outcome?: unknown }
+    const parsed = JSON.parse(bodyText) as {
+      found?: unknown
+      state?: unknown
+      outcome?: unknown
+      inserted?: unknown
+    }
     // B4(R3):行缺失的**权威 negative signal** = found:false → absent。两侧契约:新 gateway 缺行返
     // {found:false, state:'absent'};旧 gateway 曾返 {found:false, state:null}。两种都收敛成 absent,
     // reconciler 据此对 accepted 行走 manual_reconcile(行消失),不再因 state:null 解析失败误当 error
@@ -98,7 +126,7 @@ function parseStateBody(bodyText: string): ContainerDispatchStateResponse | null
     if (typeof parsed.state !== 'string' || !VALID_STATES.has(parsed.state as ContainerInboxState)) {
       return null
     }
-    const userFailureCode = canonicalUserFailureCode(
+    const userFailureCode = parseContainerUserFailureCode(
       (parsed as { userFailureCode?: unknown }).userFailureCode,
     )
     return {
@@ -107,6 +135,7 @@ function parseStateBody(bodyText: string): ContainerDispatchStateResponse | null
       ...(userFailureCode
         ? { userFailureCode }
         : {}),
+      ...(typeof parsed.inserted === 'boolean' ? { inserted: parsed.inserted } : {}),
     }
   } catch {
     return null
@@ -209,6 +238,7 @@ export function makeContainerDispatchClient(deps: ContainerDispatchClientDeps): 
       state: parsed.state,
       ...(parsed.outcome ? { outcome: parsed.outcome } : {}),
       ...(parsed.userFailureCode ? { userFailureCode: parsed.userFailureCode } : {}),
+      ...(typeof parsed.inserted === 'boolean' ? { inserted: parsed.inserted } : {}),
     }
   }
 

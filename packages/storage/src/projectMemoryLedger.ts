@@ -92,7 +92,13 @@ export interface SqlStatement {
 export interface SqlDb {
   exec(sql: string): unknown
   prepare(sql: string): SqlStatement
-  transaction<T>(fn: () => T): () => T
+  transaction<T>(fn: () => T): (() => T) & { immediate?: () => T }
+}
+
+function runImmediateTx(db: SqlDb, fn: () => void): void {
+  const tx = db.transaction(fn)
+  if (typeof tx.immediate === 'function') tx.immediate()
+  else tx()
 }
 
 export type CandidateStatus = 'pending' | 'conflict' | 'rejected' | 'promoted'
@@ -384,7 +390,7 @@ export class ProjectMemoryLedger {
     const parsed = await dir.readCandidate(written.file, written.sha256)
     const expires = parsed?.expires ?? null
 
-    const apply = this.db.transaction(() => {
+    runImmediateTx(this.db, () => {
       if (conflictWithPending) {
         this.db
           .prepare(
@@ -446,7 +452,6 @@ export class ProjectMemoryLedger {
       // audit row, because auto-promotion below lets the newest content win.
       if (conflict) insertEvent('conflict', null)
     })
-    apply()
     const row = this.getCandidate(projectId, id)
     if (!row) throw new Error('candidate insert vanished')
     return await this.settleCreated(projectId, row)
@@ -528,7 +533,7 @@ export class ProjectMemoryLedger {
     const now = Date.now()
     const eventId = randomUUID()
     const nextVersion = existing ? existing.version + 1 : 1
-    const apply = this.db.transaction(() => {
+    runImmediateTx(this.db, () => {
       this.db
         .prepare(
           `INSERT INTO tb_project_memory_official (
@@ -591,7 +596,6 @@ export class ProjectMemoryLedger {
           now,
         )
     })
-    apply()
     bumpProjectContextVersion(this.db, projectId, now)
     await incrementProjectContextVersion(projectId).catch(() => {})
     const official = this.getOfficial(projectId, candidate.slug)
@@ -616,34 +620,36 @@ export class ProjectMemoryLedger {
     }
     if (candidate.status === 'promoted') return { ok: false, error: 'not_pending' }
     const now = Date.now()
-    this.db
-      .prepare(
-        `UPDATE tb_project_memory_candidate SET status = 'rejected', version = version + 1, updated_at = ? WHERE id = ?`,
-      )
-      .run(now, candidate.id)
-    this.db
-      .prepare(
-        `INSERT INTO tb_project_memory_event (
-          id, project_id, slug, action, content_sha256, actor,
-          source_agent, source_session, source_ticket, supersedes, expires,
-          idempotency_key, created_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      )
-      .run(
-        randomUUID(),
-        projectId,
-        candidate.slug,
-        'reject',
-        candidate.contentSha256,
-        opts.actor,
-        candidate.sourceAgent,
-        candidate.sourceSession,
-        candidate.sourceTicket,
-        candidate.supersedes,
-        candidate.expires,
-        `reject:${candidate.id}`,
-        now,
-      )
+    runImmediateTx(this.db, () => {
+      this.db
+        .prepare(
+          `UPDATE tb_project_memory_candidate SET status = 'rejected', version = version + 1, updated_at = ? WHERE id = ?`,
+        )
+        .run(now, candidate.id)
+      this.db
+        .prepare(
+          `INSERT INTO tb_project_memory_event (
+            id, project_id, slug, action, content_sha256, actor,
+            source_agent, source_session, source_ticket, supersedes, expires,
+            idempotency_key, created_at
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        )
+        .run(
+          randomUUID(),
+          projectId,
+          candidate.slug,
+          'reject',
+          candidate.contentSha256,
+          opts.actor,
+          candidate.sourceAgent,
+          candidate.sourceSession,
+          candidate.sourceTicket,
+          candidate.supersedes,
+          candidate.expires,
+          `reject:${candidate.id}`,
+          now,
+        )
+    })
     return { ok: true, candidate: this.getCandidate(projectId, candidate.id)! }
   }
 
@@ -663,34 +669,36 @@ export class ProjectMemoryLedger {
       return { ok: false, error: 'version_conflict', current: official.version }
     }
     const now = Date.now()
-    this.db
-      .prepare(
-        `UPDATE tb_project_memory_official SET deprecated = 1, version = version + 1, updated_at = ? WHERE project_id = ? AND slug = ?`,
-      )
-      .run(now, projectId, opts.slug)
-    this.db
-      .prepare(
-        `INSERT INTO tb_project_memory_event (
-          id, project_id, slug, action, content_sha256, actor,
-          source_agent, source_session, source_ticket, supersedes, expires,
-          idempotency_key, created_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      )
-      .run(
-        randomUUID(),
-        projectId,
-        opts.slug,
-        'deprecate',
-        official.contentSha256,
-        opts.actor,
-        official.sourceAgent,
-        official.sourceSession,
-        official.sourceTicket,
-        official.supersedes,
-        official.expires,
-        `deprecate:${opts.slug}:${official.version}`,
-        now,
-      )
+    runImmediateTx(this.db, () => {
+      this.db
+        .prepare(
+          `UPDATE tb_project_memory_official SET deprecated = 1, version = version + 1, updated_at = ? WHERE project_id = ? AND slug = ?`,
+        )
+        .run(now, projectId, opts.slug)
+      this.db
+        .prepare(
+          `INSERT INTO tb_project_memory_event (
+            id, project_id, slug, action, content_sha256, actor,
+            source_agent, source_session, source_ticket, supersedes, expires,
+            idempotency_key, created_at
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        )
+        .run(
+          randomUUID(),
+          projectId,
+          opts.slug,
+          'deprecate',
+          official.contentSha256,
+          opts.actor,
+          official.sourceAgent,
+          official.sourceSession,
+          official.sourceTicket,
+          official.supersedes,
+          official.expires,
+          `deprecate:${opts.slug}:${official.version}`,
+          now,
+        )
+    })
     bumpProjectContextVersion(this.db, projectId, now)
     void incrementProjectContextVersion(projectId).catch(() => {})
     return { ok: true, official: this.getOfficial(projectId, opts.slug)! }
@@ -723,7 +731,7 @@ export class ProjectMemoryLedger {
       return { ok: true, restored: false, official, idempotent: true }
     }
     const now = Date.now()
-    const apply = this.db.transaction(() => {
+    runImmediateTx(this.db, () => {
       this.db
         .prepare(
           `UPDATE tb_project_memory_official SET deprecated = 0, version = version + 1, updated_at = ? WHERE project_id = ? AND slug = ?`,
@@ -753,7 +761,6 @@ export class ProjectMemoryLedger {
           now,
         )
     })
-    apply()
     bumpProjectContextVersion(this.db, id, now)
     void incrementProjectContextVersion(id).catch(() => {})
     return { ok: true, restored: true, official: this.getOfficial(id, normalizedSlug)! }

@@ -405,6 +405,8 @@ render_host_wrapper() {
 # 宿主机看门狗 1s 内自动 TERM→KILL 回收整个远端进程组，防孤儿 tsc/测试进程堆积抢核。
 # 若确需投递常驻后台守护任务，显式传 OC_HOST_DETACH=1。
 # 若需显式指定闸门分类，传 OC_HOST_CLASS=heavy 或 OC_HOST_CLASS=light。
+# 远程命令默认仅在 stdin 为真实管道/FIFO 或普通文件重定向时透传，否则自动传 ssh -n 防挂死；
+# 若确需从终端向远程命令手敲 stdin，显式传 OC_HOST_STDIN=1。
 PERSISTENT_HOME=/home/agent
 KEY="$PERSISTENT_HOME/.openclaude/.ssh/id_ed25519"
 SSH_BIN="${OC_HOST_SSH_BIN:-/usr/bin/ssh}"
@@ -476,7 +478,16 @@ exec setsid -w /bin/bash -c '
   rm -f \"\$_oc_done\" 2>/dev/null || true
   exit \"\$_oc_rc\"
 '"
-  exec "$SSH_BIN" -i "$KEY" \
+  # OCV5-853: Only forward stdin to ssh when fd 0 is an explicit pipe/FIFO or
+  # regular file (e.g. `cat f | host 'python3 -'`, `host 'cat' < file`, heredocs).
+  # Otherwise pass `-n` so non-interactive PTY/socket/devnull callers never hang
+  # remote commands like `rg pattern` waiting on an open stdin pipe that never EOFs.
+  if [ "${OC_HOST_STDIN:-0}" != "1" ] && ! [ -p /proc/self/fd/0 ] && ! [ -f /proc/self/fd/0 ]; then
+    set -- -n
+  else
+    set --
+  fi
+  exec "$SSH_BIN" "$@" -i "$KEY" \
     -o StrictHostKeyChecking=accept-new \
     -o UserKnownHostsFile="$PERSISTENT_HOME/.openclaude/.ssh/known_hosts" \
     -o ConnectTimeout=10 \

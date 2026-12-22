@@ -41,13 +41,111 @@ const number = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) 
 const id = (s?: string) => s && /^(?:[a-f\d]{32}|[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i.test(s) ? s : undefined
 
 // Provider text frequently includes argv, HTTP bodies, bearer tokens or model output.
+const SECRET_CODE_RE = /(?:SECRET|PASSWORD|BEARER|API_KEY|PRIVATE_KEY|COOKIE|CREDENTIALS?_[A-Z0-9]{12})/
+const SAFE_PREFIXED_CODE_RE =
+  /^(?:REMOTE|ERR|RUNNER|CC5?|AG|CODEX|PI|ZCODE|GROK|ANTIGRAVITY|ENGINE|TURN|MCP|UND_ERR|UPSTREAM|MODEL|BOX|CURSOR_SAND_BOX|ACCOUNT_POOL|DISPATCH|SINK|LIVENESS|IDLE|AUTOMATIC|TRANSIENT|PROMPT|BODY|PAYLOAD|CONTEXT|RATE|INSUFFICIENT|AUTH|NETWORK|STREAM|SOCKET|SIGNAL|EXIT|HTTP|CONVERSATION)_[A-Z0-9_]+$/
+const EMBEDDED_PREFIXED_CODE_RE =
+  /\b(?:REMOTE|ERR|RUNNER|CC5?|AG|CODEX|PI|ZCODE|GROK|ANTIGRAVITY|ENGINE|TURN|MCP|UND_ERR|UPSTREAM|MODEL|BOX|CURSOR_SAND_BOX|ACCOUNT_POOL|DISPATCH|SINK|LIVENESS|IDLE|AUTOMATIC|TRANSIENT|PROMPT|BODY|PAYLOAD|CONTEXT|RATE|INSUFFICIENT|AUTH|NETWORK|STREAM|SOCKET|SIGNAL|EXIT|HTTP|CONVERSATION)_[A-Z0-9_]{2,72}\b/g
+const EMBEDDED_ERRNO_RE =
+  /\b(EAI_AGAIN|E(?:TIMEDOUT|CONNRESET|CONNREFUSED|CONNABORTED|PIPE|NOTFOUND|NETUNREACH|HOSTUNREACH|SOCKETTIMEDOUT|NOENT|ACCES|PERM|BUSY|AGAIN|MFILE|NFILE|NOMEM|NOSPC|ISDIR|NOTDIR))\b/
+const HTTP_STATUS_IN_TEXT_RE =
+  /(?:unexpected\s+status|API\s+Error:|HTTP\/?\d?(?:\.\d)?|status(?:\s*code)?[\s:=]+|returned\s+status|response\s+status)\s*([45]\d{2})\b/i
+const EXIT_CODE_IN_TEXT_RE =
+  /(?:\bexit(?:ed)?(?:\s+with)?(?:\s+code)?[\s:=]+(\d{1,3})\b|\(code\s+(\d{1,3})\))/i
+const SIGNAL_IN_TEXT_RE =
+  /(?:\b(?:terminated\s+by\s+|killed\s+by\s+)?signal[\s:=]+(SIG[A-Z0-9]{2,12})\b|被信号\s*(SIG[A-Z0-9]{2,12})\b)/i
+
+const SEMANTIC_PROSE_RULES: ReadonlyArray<{ readonly re: RegExp; readonly code: string }> = [
+  { re: /\bbound\s+codex\s+account\s+is\s+not\s+active\b/i, code: 'CODEX_ACCOUNT_NOT_ACTIVE' },
+  { re: /\bno\s+(?:active|available)\s+antigravity\s+account\b/i, code: 'ANTIGRAVITY_NO_ACCOUNT' },
+  {
+    re: /\b(?:conversation|thread|session)\b[^\n]{0,120}\bnot\s+found\b|\bno\s+conversation\s+found\b/i,
+    code: 'STALE_RESUME_ID',
+  },
+  { re: /\bhit\s+your\s+usage\s+limit\b|\busage[_ ]?limit(?:[_ ]?(?:reached|exceeded))?\b/i, code: 'CODEX_USAGE_LIMIT' },
+  { re: /\bengine\s+turn\s+ended\s+without\s+summary\b/i, code: 'RUNNER_NO_SUMMARY' },
+  { re: /子进程意外退出|\bprocess\s+exited\s+unexpectedly\b/i, code: 'RUNNER_UNEXPECTED_EXIT' },
+  { re: /\bstream\s+(?:ended|closed)\s+(?:unexpectedly|prematurely)\b|\bunexpected\s+eof\b/i, code: 'STREAM_UNEXPECTED_EOF' },
+  { re: /\bsocket\s+hang\s+up\b/i, code: 'SOCKET_HANG_UP' },
+  { re: /\bfetch\s+failed\b/i, code: 'FETCH_FAILED' },
+]
+
 function codeOf(raw: unknown): string | undefined {
   if (typeof raw !== 'string' || !raw || raw.length > 96) return undefined
   if (Object.hasOwn(constants.errno, raw) || isKnownTurnErrorCode(raw.toLowerCase())) return raw
-  if (/^(?:auth|other|model_authority|remote_native_unavailable|unknown|PREHEAT_DEADLINE|ENGINE_NOT_ENABLED|IDLE_TURN_TIMEOUT|IDLE_TURN_NO_RESULT|NO_RESPONSE|IDLE_TIMEOUT|MODEL_AUTHORITY_EXPIRED|MODEL_CONFIG_CHANGED|STALE_RESUME_ID|MODEL_SWITCH_NATIVE_COMPACTION_(?:UNAVAILABLE|TOO_LARGE))$/.test(raw)) return raw
-  if (/^(?:REMOTE|ERR|RUNNER|CC5?|AG|CODEX|PI|ZCODE|GROK|ANTIGRAVITY|ENGINE|TURN|MCP|UND_ERR)_[A-Z0-9_]+$/.test(raw) &&
-      !/(?:SECRET|PASSWORD|BEARER|API_KEY|PRIVATE_KEY|COOKIE|CREDENTIALS?_[A-Z0-9]{12})/.test(raw)) return raw
+  if (/^(?:auth|other|model_authority|remote_native_unavailable|unknown|PREHEAT_DEADLINE|ENGINE_NOT_ENABLED|IDLE_TURN_TIMEOUT|IDLE_TURN_NO_RESULT|NO_RESPONSE|IDLE_TIMEOUT|MODEL_AUTHORITY_EXPIRED|MODEL_CONFIG_CHANGED|STALE_RESUME_ID|MODEL_SWITCH_NATIVE_COMPACTION_(?:UNAVAILABLE|TOO_LARGE)|CONVERSATION_NOT_FOUND)$/.test(raw)) return raw
+  if (SAFE_PREFIXED_CODE_RE.test(raw) && !SECRET_CODE_RE.test(raw)) return raw
   return undefined
+}
+
+function validHttpStatus(value: unknown): number | undefined {
+  const n = number(value)
+  return n !== undefined && n >= 400 && n <= 599 ? n : undefined
+}
+
+function extractHttpStatus(
+  obj: (NodeJS.ErrnoException & { status?: unknown; statusCode?: unknown; httpStatus?: unknown }) | undefined,
+  text: string,
+): number | undefined {
+  const fromObj = validHttpStatus(obj?.status) ?? validHttpStatus(obj?.statusCode) ?? validHttpStatus(obj?.httpStatus)
+  if (fromObj !== undefined) return fromObj
+  const match = HTTP_STATUS_IN_TEXT_RE.exec(text)
+  return match ? validHttpStatus(Number(match[1])) : undefined
+}
+
+function extractExitCodeFromText(text: string): number | undefined {
+  const match = EXIT_CODE_IN_TEXT_RE.exec(text)
+  if (!match) return undefined
+  const raw = Number(match[1] ?? match[2])
+  return Number.isSafeInteger(raw) && raw >= 0 && raw <= 255 ? raw : undefined
+}
+
+function extractSignalFromText(text: string): string | undefined {
+  const match = SIGNAL_IN_TEXT_RE.exec(text)
+  const raw = (match?.[1] ?? match?.[2])?.toUpperCase()
+  return raw && Object.hasOwn(constants.signals, raw) ? raw : undefined
+}
+
+function extractEmbeddedCode(text: string): string | undefined {
+  EMBEDDED_PREFIXED_CODE_RE.lastIndex = 0
+  for (const match of text.matchAll(EMBEDDED_PREFIXED_CODE_RE)) {
+    const valid = codeOf(match[0])
+    if (valid) return valid
+  }
+  const errnoMatch = EMBEDDED_ERRNO_RE.exec(text)
+  if (errnoMatch) return errnoMatch[1]
+  for (const rule of SEMANTIC_PROSE_RULES) {
+    if (rule.re.test(text)) return rule.code
+  }
+  return undefined
+}
+
+function buildCauseSignature(parts: {
+  code?: string
+  httpStatus?: number
+  exitCode?: number
+  signal?: string
+  classification?: string
+  errno?: number
+  rpcCode?: number
+}): string | undefined {
+  const tokens: string[] = []
+  if (parts.code) tokens.push(parts.code)
+  if (parts.httpStatus !== undefined && parts.code !== `HTTP_${parts.httpStatus}`) {
+    tokens.push(`http=${parts.httpStatus}`)
+  }
+  if (parts.signal && parts.code !== `SIGNAL_${parts.signal}`) {
+    tokens.push(`sig=${parts.signal}`)
+  }
+  if (parts.exitCode !== undefined && parts.code !== `EXIT_${parts.exitCode}`) {
+    tokens.push(`exit=${parts.exitCode}`)
+  }
+  if (parts.classification && parts.classification.toUpperCase() !== parts.code) {
+    tokens.push(parts.classification)
+  }
+  if (parts.errno !== undefined) tokens.push(`errno=${parts.errno}`)
+  if (parts.rpcCode !== undefined) tokens.push(`rpc=${parts.rpcCode}`)
+  return tokens.length ? tokens.join('|').slice(0, 96) : undefined
 }
 
 function frameLocations(stack: unknown): string[] | undefined {
@@ -64,26 +162,73 @@ function frameLocations(stack: unknown): string[] | undefined {
   return frames.length ? frames : undefined
 }
 
-function projectCause(err: unknown) {
-  const obj = err && typeof err === 'object' ? err as NodeJS.ErrnoException & { status?: unknown; rpcCode?: unknown } : undefined
+interface ProjectedCause {
+  name: string
+  code?: string
+  errno?: number
+  rpcCode?: number
+  httpStatus?: number
+  exitCode?: number
+  signal?: string
+  classification?: string
+  signature?: string
+  detailHash?: string
+  frames?: string[]
+}
+
+function projectCause(err: unknown): ProjectedCause {
+  const obj = err && typeof err === 'object'
+    ? err as NodeJS.ErrnoException & { status?: unknown; statusCode?: unknown; httpStatus?: unknown; rpcCode?: unknown }
+    : undefined
   const detail = typeof err === 'string' ? err : obj?.message
   const text = typeof detail === 'string' ? detail.slice(0, 4096) : ''
-  const status = number(obj?.status)
-  const classification = classifyRunError(text).code
+  const httpStatus = extractHttpStatus(obj, text)
+  const exitCode = extractExitCodeFromText(text)
+  const extractedSignal = extractSignalFromText(text)
+  const rawClassification = classifyRunError(text).code
+  const classification = rawClassification === 'unknown' ? undefined : rawClassification
+  const resolvedCode =
+    codeOf(obj?.code) ??
+    codeOf(text) ??
+    extractEmbeddedCode(text) ??
+    (extractedSignal ? `SIGNAL_${extractedSignal}` : undefined) ??
+    (exitCode !== undefined ? `EXIT_${exitCode}` : undefined) ??
+    (httpStatus !== undefined ? `HTTP_${httpStatus}` : undefined) ??
+    (classification ? classification.toUpperCase() : undefined)
+  const errno = number(obj?.errno)
+  const rpcCode = number(obj?.rpcCode)
+  const signature = buildCauseSignature({
+    code: resolvedCode,
+    httpStatus,
+    exitCode,
+    signal: extractedSignal,
+    classification,
+    errno,
+    rpcCode,
+  })
   return {
     name: typeof obj?.name === 'string' && /^[A-Z][a-zA-Z]{0,42}(?:Error|Exception)$/.test(obj.name)
-      ? obj.name : err instanceof Error ? 'Error' : typeof err,
-    code: codeOf(obj?.code) ?? codeOf(text) ?? codeOf(/\bREMOTE_SOCKET_[A-Z0-9_]{1,80}\b/.exec(text)?.[0]),
-    errno: number(obj?.errno), rpcCode: number(obj?.rpcCode),
-    httpStatus: status && status >= 400 && status <= 599 ? status : undefined,
-    classification: classification === 'unknown' ? undefined : classification,
+      ? obj.name
+      : err instanceof Error
+        ? 'Error'
+        : typeof err === 'string' && resolvedCode
+          ? 'StringError'
+          : typeof err,
+    code: resolvedCode,
+    errno,
+    rpcCode,
+    httpStatus,
+    exitCode,
+    signal: extractedSignal,
+    classification,
+    signature,
     detailHash: digest(text),
     frames: err instanceof Error ? frameLocations(obj?.stack) : undefined,
   }
 }
 
-function causes(error: unknown) {
-  const result = []
+function causes(error: unknown): ProjectedCause[] | undefined {
+  const result: ProjectedCause[] = []
   const seen = new Set<unknown>()
   while (error != null && result.length < 4 && !seen.has(error)) {
     seen.add(error)
@@ -97,6 +242,21 @@ function causes(error: unknown) {
     }
   }
   return result.length ? result : undefined
+}
+
+function refineSecondaryCode(
+  rawSecondary: string | undefined,
+  resolvedCode: string | undefined,
+  primaryCause: ProjectedCause | undefined,
+): string | undefined {
+  if (rawSecondary !== 'other' && rawSecondary !== 'unknown') return rawSecondary
+  const candidates = [primaryCause?.code, primaryCause?.classification]
+  for (const candidate of candidates) {
+    if (candidate && candidate.toLowerCase() !== resolvedCode?.toLowerCase()) {
+      return candidate
+    }
+  }
+  return resolvedCode ? undefined : rawSecondary
 }
 
 export function createFailureRecorder(
@@ -113,11 +273,25 @@ export function createFailureRecorder(
       const previous = seen.get(stage) ?? new Set<string>()
       // A malformed stream must not crowd out its eventual exit or summary.
       if (previous.size >= (stage === 'parse' ? 1 : 3)) return
+      const projectedCauses = causes(failure.error)
+      const primaryCause = projectedCauses?.[0]
+      const resolvedCode = codeOf(code) ?? primaryCause?.code ?? primaryCause?.classification
+      const resolvedSecondary = refineSecondaryCode(
+        codeOf(failure.secondaryCode),
+        resolvedCode,
+        primaryCause,
+      )
+      const resolvedSignal =
+        signal && Object.hasOwn(constants.signals, signal) ? signal : primaryCause?.signal
       const projection = {
-        stage, code: codeOf(code), secondaryCode: codeOf(failure.secondaryCode),
-        bytes: number(failure.bytes), exitCode: number(failure.exitCode),
-        signal: signal && Object.hasOwn(constants.signals, signal) ? signal : undefined,
-        retry: number(failure.retry), causes: causes(failure.error),
+        stage,
+        code: resolvedCode,
+        secondaryCode: resolvedSecondary,
+        bytes: number(failure.bytes),
+        exitCode: number(failure.exitCode) ?? primaryCause?.exitCode,
+        signal: resolvedSignal,
+        retry: number(failure.retry),
+        causes: projectedCauses,
       }
       const key = JSON.stringify(projection)
       if (previous.has(key)) return

@@ -524,13 +524,21 @@ export async function failClosedOnRunningCasMiss(input: {
     sessionId: input.sessionId,
     clientMessageId: input.clientMessageId,
   }
+  const rejectFailureInput = input.cause ?? 'DURABLE_DISPATCH_UNAVAILABLE'
   try {
-    const rejected = await inboxReject(key, input.now)
+    const rejected = await inboxReject(key, input.now, rejectFailureInput)
     if (!rejected) {
       // CAS 落空:行已非 queued(并发 boot recovery / 已终态)或行缺失。不能保证 rejected 落地,
       // 但仍必须抛错阻断模型调用;周期 recovery 会收敛任何残留 queued 行。
       log.error('turn dispatch running CAS miss: rejected tombstone CAS did not apply', {
         dispatchId: input.dispatchId,
+      })
+    } else {
+      log.warn('turn dispatch running CAS miss: rejected tombstone written', {
+        dispatchId: input.dispatchId,
+        sessionId: input.sessionId,
+        reason: 'running_cas_miss',
+        ...(rejected.userFailureCode ? { userFailureCode: rejected.userFailureCode } : {}),
       })
     }
   } catch (err) {
@@ -1028,7 +1036,7 @@ async function recoverOneRow(
 
   // queued → rejected(not_accepted):受理过但从未进入执行(fsync 后 enqueue 前崩)。
   if (row.state === 'queued') {
-    if (await inboxReject(key, now())) stats.rejected++
+    if (await inboxReject(key, now(), 'SERVICE_RESTART')) stats.rejected++
     return
   }
 

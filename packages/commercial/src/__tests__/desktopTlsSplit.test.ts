@@ -416,4 +416,84 @@ describe("desktop TLS split assembly", () => {
     resetDesktopFlagCache();
     await rm(dir, { recursive: true, force: true });
   });
+
+  test("retryOnBusy backs off desktop_tls_port_busy_retry WARN exponentially and downgrades suppressed retries to debug", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "oc-dca-backoff-"));
+    const prevCa = process.env.OPENCLAUDE_DEVICE_CA_DIR;
+    const prevFlag = process.env.OC_DESKTOP_VIRTUAL_CONTAINER;
+    process.env.OPENCLAUDE_DEVICE_CA_DIR = dir;
+    process.env.OC_DESKTOP_VIRTUAL_CONTAINER = "1";
+    resetDesktopFlagCache();
+    setDesktopSettingsLoader(async () => ({ settingsOn: true, allowlist: [1] }));
+    resetDesktopTunnelRegistryForTest({ owners: createMemoryDesktopTunnelOwnerStore() });
+    await ensureDesktopOriginCert();
+
+    const blocker = net.createServer();
+    await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+    const busyAddr = blocker.address();
+    assert.ok(busyAddr && typeof busyAddr === "object");
+    const busyPort = busyAddr.port;
+
+    const warns: Array<{ msg: string; meta: Record<string, unknown> }> = [];
+    const debugs: Array<{ msg: string; meta: Record<string, unknown> }> = [];
+    const capturing = {
+      child: () => capturing,
+      info: () => {},
+      warn: (msg: string, meta: Record<string, unknown> = {}) => warns.push({ msg, meta }),
+      error: () => {},
+      debug: (msg: string, meta: Record<string, unknown> = {}) => debugs.push({ msg, meta }),
+    } as never;
+
+    let virtualNow = 2_000_000;
+    let clockCalls = 0;
+    const ac = new AbortController();
+    const startPromise = startDesktopTlsListener({
+      role: "master",
+      allowRegister: true,
+      bind: "127.0.0.1",
+      port: busyPort,
+      retryOnBusy: true,
+      retryMs: 1,
+      maxRetryMs: 1,
+      signal: ac.signal,
+      logger: capturing,
+      now: () => {
+        clockCalls += 1;
+        if (clockCalls === 1) return virtualNow;
+        virtualNow += 60_000;
+        return virtualNow;
+      },
+      handlers: stubHandlers([]),
+    });
+
+    try {
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline && warns.length + debugs.length < 480) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      ac.abort();
+      assert.equal(await startPromise, null);
+      const busyWarns = warns.filter((w) => w.msg === "desktop_tls_port_busy_retry");
+      const busyDebugs = debugs.filter((d) => d.msg === "desktop_tls_port_busy_retry");
+      assert.equal(busyWarns[0]?.meta?.attempts, 1, "first busy retry must warn immediately");
+      assert.ok(
+        busyWarns.length >= 6 && busyWarns.length <= 15,
+        `8h standby should back off to ~11 warns instead of 480, got ${busyWarns.length}`,
+      );
+      assert.ok(
+        busyDebugs.length >= 400,
+        `suppressed busy retries should downgrade to debug, got ${busyDebugs.length}`,
+      );
+    } finally {
+      ac.abort();
+      await new Promise<void>((resolve) => blocker.close(() => resolve()));
+      if (prevCa === undefined) Reflect.deleteProperty(process.env, "OPENCLAUDE_DEVICE_CA_DIR");
+      else process.env.OPENCLAUDE_DEVICE_CA_DIR = prevCa;
+      if (prevFlag === undefined) Reflect.deleteProperty(process.env, "OC_DESKTOP_VIRTUAL_CONTAINER");
+      else process.env.OC_DESKTOP_VIRTUAL_CONTAINER = prevFlag;
+      setDesktopSettingsLoader(null);
+      resetDesktopFlagCache();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

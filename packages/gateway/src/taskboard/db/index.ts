@@ -53,10 +53,12 @@ export function resolveTaskboardDbPath(): string {
  * 重复调用安全:已达当前版本则直接返回。
  */
 export function migrate(db: TaskboardDb): void {
-  const current = Number(db.pragma('user_version', { simple: true }) ?? 0)
-  if (current >= TASKBOARD_SCHEMA_VERSION) return
+  const initial = Number(db.pragma('user_version', { simple: true }) ?? 0)
+  if (initial >= TASKBOARD_SCHEMA_VERSION) return
 
   const apply = db.transaction(() => {
+    const current = Number(db.pragma('user_version', { simple: true }) ?? 0)
+    if (current >= TASKBOARD_SCHEMA_VERSION) return
     if (current < 1) {
       db.exec(TASKBOARD_DDL_V1)
     }
@@ -107,7 +109,7 @@ export function migrate(db: TaskboardDb): void {
     db.pragma(`user_version = ${TASKBOARD_SCHEMA_VERSION}`)
     ensureSettingsRow(db)
   })
-  apply()
+  apply.immediate()
 }
 
 export function getSchemaVersion(db: TaskboardDb): number {
@@ -117,16 +119,34 @@ export function getSchemaVersion(db: TaskboardDb): number {
 export interface OpenTaskboardDbOptions {
   /** 生产单例才挂 WAL 定时器与 process.exit。测试保持 false。 */
   persistent?: boolean
+  /** 只读打开边界：强制 query_only、不跑 WAL/migrate 写事务。 */
+  readonly?: boolean
 }
 
 export function openTaskboardDb(dbPath: string, opts: OpenTaskboardDbOptions = {}): TaskboardDb {
+  if (opts.readonly) {
+    const db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: 10_000 })
+    try {
+      db.pragma('busy_timeout = 10000')
+      db.pragma('query_only = ON')
+      return db
+    } catch (err) {
+      db.close()
+      throw err
+    }
+  }
   mkdirSync(dirname(dbPath), { recursive: true })
-  const db = new Database(dbPath)
-  db.pragma('busy_timeout = 10000')
-  db.pragma('journal_mode = WAL')
-  db.pragma('synchronous = NORMAL')
-  db.pragma('foreign_keys = ON')
-  migrate(db)
+  const db = new Database(dbPath, { timeout: 10_000 })
+  try {
+    db.pragma('busy_timeout = 10000')
+    db.pragma('journal_mode = WAL')
+    db.pragma('synchronous = NORMAL')
+    db.pragma('foreign_keys = ON')
+    migrate(db)
+  } catch (err) {
+    db.close()
+    throw err
+  }
 
   if (opts.persistent) {
     attachPersistentHooks(db)

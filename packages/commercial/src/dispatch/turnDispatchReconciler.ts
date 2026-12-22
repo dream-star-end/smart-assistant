@@ -93,6 +93,32 @@ export const MIN_INTERVAL_MS = 5_000
 const reconcilerLog: Logger = rootLogger.child({ subsys: 'turnDispatchReconciler' })
 
 /**
+ * OCV5-194: Structured L1 rejection sub-reason for `DISPATCH_NOT_ACCEPTED` transitions.
+ * Strictly bounded snake_case token (`^[a-z0-9_]{1,48}$`), never raw container text.
+ */
+export function classifyNotAcceptedReason(
+  row: Pick<TurnDispatchRow, 'ownerId' | 'shutdownCtx'>,
+  res: Extract<ContainerCallResult, { kind: 'ok' }>,
+  opts: { from: 'accepted' | 'rejecting'; deadEvidence?: boolean },
+): string {
+  if (typeof res.userFailureCode === 'string' && res.userFailureCode.length > 0) {
+    const base = res.userFailureCode.split(':')[0]!.toLowerCase().replace(/[^a-z0-9_]+/g, '_')
+    const token = `container_${base}`.slice(0, 48).replace(/_+$/, '')
+    if (/^[a-z0-9_]{1,48}$/.test(token)) return token
+  }
+  if (opts.from === 'accepted') return 'accepted_probe_rejected'
+  if (row.ownerId === 'bridge-admission-handoff') {
+    return res.inserted === true ? 'ws_closed_never_queued' : 'ws_closed_container_rejected'
+  }
+  if (opts.deadEvidence || dispatchHasShutdownEvidence(row)) {
+    return 'carrier_shutdown_reject'
+  }
+  if (res.inserted === true) return 'reconciler_tombstone_absent'
+  if (res.inserted === false) return 'container_inbox_rejected'
+  return 'reconciler_reject_unknown'
+}
+
+/**
  * OCV5-567(plan §1.7 / §7.6):每次 reconciler 把 dispatch 收成终态或转人工,都在状态持久后留一条带
  * dispatchId 的日志(含看到的容器状态与停机证据),oc-trace 才能回答「为什么」而不只是「是什么码」。
  */
@@ -585,6 +611,13 @@ export async function runReconcileTick(
           to: 'terminal',
           outcome: 'not_accepted',
           failureCode,
+          rejectReason: classifyNotAcceptedReason(row, res, {
+            from: 'accepted',
+            deadEvidence: hasDeadEvidence,
+          }),
+          ...(res.userFailureCode ? { containerUserFailureCode: res.userFailureCode } : {}),
+          ...(row.ownerId ? { ownerId: row.ownerId } : {}),
+          deadEvidence: hasDeadEvidence,
           containerState: res.state,
         })
         await clearExitMark(deps, row)
@@ -1501,10 +1534,19 @@ async function resolveRejecting(
     })
     if (terminal) {
       counts.rejectedTerminal++
+      const deadEvidence = dispatchHasShutdownEvidence(row)
       logTransition(deps, terminal, {
         to: 'terminal',
         outcome: 'not_accepted',
         failureCode,
+        rejectReason: classifyNotAcceptedReason(row, res, {
+          from: 'rejecting',
+          deadEvidence,
+        }),
+        ...(res.userFailureCode ? { containerUserFailureCode: res.userFailureCode } : {}),
+        ...(typeof res.inserted === 'boolean' ? { tombstoneInserted: res.inserted } : {}),
+        ...(row.ownerId ? { ownerId: row.ownerId } : {}),
+        deadEvidence,
         containerState: res.state,
       })
       await clearExitMark(deps, row)

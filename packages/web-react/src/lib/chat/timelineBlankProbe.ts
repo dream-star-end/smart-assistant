@@ -18,6 +18,8 @@
  * hooks owned by MessageList.
  */
 
+import { PAINT_ENABLE_ITEMS, PAINT_ENABLE_VIEWPORT_PX } from "./timelinePaint";
+
 export const BLANK_SAMPLE_INTERVAL_MS = 1000;
 /** Consecutive blank samples before we call it a real blank (filters one-frame paint gaps). */
 export const BLANK_CONFIRM_SAMPLES = 3;
@@ -35,6 +37,8 @@ export const BLANK_HEAL_DEBOUNCE_SAMPLES = 2;
 export const BLANK_HEAL_MAX_ATTEMPTS_PER_EPISODE = 1;
 /** Tiny viewport ceiling (e.g. mobile/tablet soft keyboard open) where bottom padding can eclipse 75% of height. */
 export const BLANK_TINY_VIEWPORT_PX = 160;
+/** Subpixel/DPR/sticky-chrome rounding and iOS overscroll tolerance (px) for short-session exemption. */
+export const BLANK_SHORT_SESSION_SLACK_PX = 2;
 export const BLANK_STORAGE_KEY = "oc.timelineBlank.last";
 
 export type BlankIncidentClassification = Exclude<BlankClassification, "ok">;
@@ -101,6 +105,7 @@ export type BlankClassification =
   | "viewport_in_top_spacer"
   | "viewport_in_bottom_spacer"
   | "viewport_past_content"
+  | "viewport_above_content"
   | "viewport_gap_unknown";
 
 export type BlankSnapshot = {
@@ -180,15 +185,110 @@ export function classifyBlank(input: BlankProbeInput): BlankClassification {
     lastRow!.top + lastRow!.height >= -(40 + (footer?.height ?? 0));
   if (tinyViewportBottomSlack) return "ok";
   if (lastRow && lastRow.top + lastRow.height <= 0) return "viewport_past_content";
+  const firstRow = rows[0];
+  if (firstRow && firstRow.top >= vh) return "viewport_above_content";
   // Low coverage is normal when the entire projected window fits and is painted.
   // Raw messages may collapse into a single card; compare against render items.
+  // Allow subpixel/DPR/sticky-chrome rounding and iOS rubber-band overscroll.
   if (
-    scroller.scrollHeight <= vh && scroller.scrollTop === 0 &&
+    scroller.scrollHeight <= vh + BLANK_SHORT_SESSION_SLACK_PX &&
+    scroller.scrollTop <= BLANK_SHORT_SESSION_SLACK_PX &&
     input.windowCount === rows.length && input.paintCount === rows.length &&
     painted.length === rows.length &&
-    painted.every((row) => row.top >= 0 && row.top + row.height <= vh)
+    painted.every(
+      (row) => row.top >= -BLANK_SHORT_SESSION_SLACK_PX && row.top + row.height <= vh + BLANK_SHORT_SESSION_SLACK_PX,
+    )
   ) return "ok";
   return "viewport_gap_unknown";
+}
+
+export type BlankFrictionContext = {
+  /** Bounded snake_case turn/follow/viewport/row-count bucket (`^[a-z0-9_]{1,32}$`). */
+  path: string;
+  /** Bounded snake_case geometric sub-classification (`^[a-z0-9_]{1,48}$`). */
+  reason: string;
+};
+
+function viewportHeightBucket(clientHeight: number): "vh_tiny" | "vh_sm" | "vh_std" {
+  if (clientHeight < BLANK_TINY_VIEWPORT_PX) return "vh_tiny";
+  if (clientHeight < PAINT_ENABLE_VIEWPORT_PX) return "vh_sm";
+  return "vh_std";
+}
+
+function rowCountBucket(rowsMounted: number): "r0" | "r1" | "r2_9" | "r10_79" | "r80p" {
+  if (rowsMounted <= 0) return "r0";
+  if (rowsMounted === 1) return "r1";
+  if (rowsMounted < 10) return "r2_9";
+  if (rowsMounted < PAINT_ENABLE_ITEMS) return "r10_79";
+  return "r80p";
+}
+
+/**
+ * Derive bounded, content-free L1 telemetry context (`path` + `reason`) from a
+ * BlankSnapshot so product-friction events remain diagnosable without raw row
+ * geometry or conversation text.
+ */
+export function describeBlankFrictionContext(
+  snapshot: BlankSnapshot,
+  classification: BlankClassification = snapshot.classification,
+): BlankFrictionContext {
+  const turn = snapshot.sending ? "send" : "idle";
+  const follow = snapshot.followBottom === true ? "fb" : snapshot.followBottom === false ? "nf" : "na";
+  const path = `${turn}_${follow}_${viewportHeightBucket(snapshot.scroller.clientHeight)}_${rowCountBucket(snapshot.rowsMounted)}`;
+  const vh = snapshot.scroller.clientHeight;
+  let reason: string;
+  switch (classification) {
+    case "ok":
+      reason = "ok";
+      break;
+    case "no_rows_mounted":
+      reason = snapshot.paintCount <= 0 ? "no_rows_paint_empty" : "no_rows_dom_missing";
+      break;
+    case "rows_skipped_in_viewport":
+      reason = snapshot.rowsPaintedInViewport === 0 ? "skipped_all_in_view" : "skipped_partial_in_view";
+      break;
+    case "rows_zero_height_in_viewport":
+      reason = snapshot.rowsPaintedInViewport === 0 ? "zero_height_all_in_view" : "zero_height_partial_in_view";
+      break;
+    case "viewport_in_top_spacer":
+      reason = snapshot.paintStart > 0 ? "top_spacer_stale_range" : "top_spacer_zero_start";
+      break;
+    case "viewport_in_bottom_spacer":
+      reason = snapshot.paintEnd < snapshot.windowCount ? "bottom_spacer_stale_range" : "bottom_spacer_at_end";
+      break;
+    case "viewport_past_content":
+      reason = snapshot.distBottom <= 16 ? "past_content_at_bottom" : "past_content_mid_scroll";
+      break;
+    case "viewport_above_content":
+      reason = snapshot.scroller.scrollTop <= BLANK_SHORT_SESSION_SLACK_PX
+        ? "above_content_at_top"
+        : "above_content_scrolled";
+      break;
+    case "viewport_gap_unknown": {
+      const scrollable =
+        snapshot.scroller.scrollHeight > vh + BLANK_SHORT_SESSION_SLACK_PX ||
+        snapshot.scroller.scrollTop > BLANK_SHORT_SESSION_SLACK_PX;
+      if (snapshot.windowCount !== snapshot.rowsMounted || snapshot.paintCount !== snapshot.rowsMounted) {
+        reason = "partial_mount_gap";
+      } else if (snapshot.rowsInViewport === 0) {
+        reason = scrollable ? "scrollable_no_inview_gap" : "short_no_inview_gap";
+      } else if (scrollable) {
+        if (snapshot.scroller.scrollTop <= BLANK_SHORT_SESSION_SLACK_PX) {
+          reason = "scrollable_sparse_top";
+        } else if (snapshot.distBottom <= 16) {
+          reason = "scrollable_sparse_bottom";
+        } else {
+          reason = "scrollable_sparse_mid";
+        }
+      } else if (snapshot.rowsPaintedInViewport < snapshot.rowsMounted) {
+        reason = "short_unpainted_row";
+      } else {
+        reason = "short_row_clipped";
+      }
+      break;
+    }
+  }
+  return { path, reason };
 }
 
 export function buildSnapshot(input: BlankProbeInput, classification: BlankClassification, at: number): BlankSnapshot {

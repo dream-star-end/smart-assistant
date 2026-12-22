@@ -268,6 +268,19 @@ export function handleTurnDispatchReceipt<R extends ReceiptRecord, E extends { r
           failureCode: rejectedDispatchFailureCode({ kind: 'ok', userFailureCode: receipt.userFailureCode }),
           clientNotified: false, fromStatuses: ['admitted'], expectedEpoch: rec.leaseEpoch,
         }) !== null
+        context.warn('user-chat-bridge: dispatch rejected by container receipt', {
+          dispatchId: rec.dispatchId,
+          sessionId: rec.sessionId,
+          clientMessageId: rec.clientMessageId,
+          attemptNo: rec.attemptNo,
+          failureCode: rejectedDispatchFailureCode({ kind: 'ok', userFailureCode: receipt.userFailureCode }),
+          ...(typeof receipt.userFailureCode === 'string' && receipt.userFailureCode.length > 0
+            ? { containerUserFailureCode: receipt.userFailureCode }
+            : {}),
+          receiptState: receipt.state,
+          receiptOutcome: receipt.outcome ?? null,
+          persisted,
+        })
       } catch (err) {
         context.warn('user-chat-bridge: rejected receipt convergence failed', { dispatchId: rec.dispatchId, err })
       } finally {

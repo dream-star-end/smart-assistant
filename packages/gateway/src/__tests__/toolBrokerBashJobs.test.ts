@@ -312,3 +312,113 @@ describe('BrokerBashJobManager PATH preservation & selfhost host projection (OCV
     }
   })
 })
+
+describe('BrokerBashJobManager non-interactive stdin & timeout isolation (OCV5-853)', () => {
+  const managers: BrokerBashJobManager[] = []
+  const makeManager = () => {
+    const m = new BrokerBashJobManager(() => Date.now(), { survivableStdioDir: null })
+    managers.push(m)
+    return m
+  }
+
+  afterEach(() => {
+    for (const m of managers.splice(0, managers.length)) m.disposeAll()
+  })
+
+  it('returns immediately on stdin-reading commands (cat / rg without path) instead of blocking on inherited stdin', { timeout: 10_000 }, async () => {
+    const workDir = await mkdtemp(join(tmpdir(), 'oc-853-stdin-'))
+    try {
+      await writeFile(join(workDir, 'sample.txt'), 'needle-853-line\n', 'utf8')
+      const mgr = makeManager()
+      const controller = new AbortController()
+      const started = performance.now()
+      const catRes = await mgr.execute({
+        sessionKey: 'test-session-853-cat',
+        command: 'cat',
+        cwd: workDir,
+        timeoutMs: 5_000,
+        killOnTimeout: true,
+        lifecycleClass: 'ephemeral_turn',
+        env: { PATH: process.env.PATH ?? '/usr/bin:/bin' },
+        signal: controller.signal,
+      })
+      assert.equal(catRes.kind, 'finished')
+      assert.equal(catRes.exitCode, 0)
+      assert.equal(catRes.isError, false)
+      assert.ok(performance.now() - started < 3_000, `cat should hit immediate EOF, got ${catRes.text}`)
+
+      const rgRes = await mgr.execute({
+        sessionKey: 'test-session-853-rg',
+        command: 'if command -v rg >/dev/null 2>&1; then rg --no-heading -- needle-853-line; else grep -rn needle-853-line .; fi',
+        cwd: workDir,
+        timeoutMs: 5_000,
+        killOnTimeout: true,
+        lifecycleClass: 'ephemeral_turn',
+        env: { PATH: process.env.PATH ?? '/usr/bin:/bin' },
+        signal: controller.signal,
+      })
+      assert.equal(rgRes.kind, 'finished')
+      assert.equal(rgRes.exitCode, 0, rgRes.text)
+      assert.ok(rgRes.text.includes('needle-853-line'), rgRes.text)
+    } finally {
+      await rm(workDir, { recursive: true, force: true })
+    }
+  })
+
+  it('preserves explicit piped and heredoc stdin inside oc_bash commands', { timeout: 10_000 }, async () => {
+    const mgr = makeManager()
+    const controller = new AbortController()
+    const res = await mgr.execute({
+      sessionKey: 'test-session-853-pipe-heredoc',
+      command: [
+        'printf "pipe=%s\\n" "$(echo hi-pipe-853 | cat)"',
+        'cat <<\'EOF\'',
+        'heredoc-line-853',
+        'EOF',
+      ].join('\n'),
+      timeoutMs: 5_000,
+      killOnTimeout: true,
+      lifecycleClass: 'ephemeral_turn',
+      env: { PATH: process.env.PATH ?? '/usr/bin:/bin' },
+      signal: controller.signal,
+    })
+    assert.equal(res.kind, 'finished')
+    assert.equal(res.exitCode, 0, res.text)
+    assert.ok(res.text.includes('pipe=hi-pipe-853'), res.text)
+    assert.ok(res.text.includes('heredoc-line-853'), res.text)
+  })
+
+  it('reaps only the timed-out child process group and returns structured hard_timeout without harming sibling jobs', { timeout: 10_000 }, async () => {
+    const mgr = makeManager()
+    const controller = new AbortController()
+    const [timedOut, sibling] = await Promise.all([
+      mgr.execute({
+        sessionKey: 'test-session-853-timeout',
+        turnId: 'turn-853',
+        command: 'sleep 30',
+        timeoutMs: 250,
+        killOnTimeout: true,
+        lifecycleClass: 'ephemeral_turn',
+        env: { PATH: process.env.PATH ?? '/usr/bin:/bin' },
+        signal: controller.signal,
+      }),
+      mgr.execute({
+        sessionKey: 'test-session-853-timeout',
+        turnId: 'turn-853',
+        command: 'sleep 0.4; echo sibling-ok-853',
+        timeoutMs: 5_000,
+        killOnTimeout: true,
+        lifecycleClass: 'ephemeral_turn',
+        env: { PATH: process.env.PATH ?? '/usr/bin:/bin' },
+        signal: controller.signal,
+      }),
+    ])
+    assert.equal(timedOut.kind, 'hard_timeout')
+    assert.equal(timedOut.isError, true)
+    assert.ok(timedOut.text.includes('timed out after 250ms'), timedOut.text)
+    assert.equal(sibling.kind, 'finished')
+    assert.equal(sibling.exitCode, 0, sibling.text)
+    assert.ok(sibling.text.includes('sibling-ok-853'), sibling.text)
+    assert.equal(mgr.activeRunningCount(), 0)
+  })
+})
