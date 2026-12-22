@@ -9,6 +9,11 @@ import { startRemoteDriverDriftScheduler } from '../account-pool/remotePool/inde
 import { startAlertScheduler } from '../admin/alerts.js'
 import { startAuditRetentionSweeper } from '../admin/auditRetention.js'
 import { LocalCasArtifactBlobStore } from '../agent-sandbox/artifactBlobStore.js'
+import {
+  createColdVolumeFileBlobStoreFromEnv,
+  createColdVolumeFileRehydrator,
+  registerDefaultColdVolumeFileRehydrator,
+} from '../agent-sandbox/coldVolumeFiles.js'
 import { startCronWakeScheduler } from '../agent-sandbox/cronWake.js'
 import type { Mailer } from '../auth/mail.js'
 import { reconcileBoxBillingBatch } from '../billing/boxBillingRecovery.js'
@@ -654,6 +659,16 @@ function registerTapeDispatchAndEngineReconcilers(deps: CoreOpsLeaderMembersDeps
         },
       })
     }
+  }
+  const coldFileBlobStore = createColdVolumeFileBlobStoreFromEnv(env)
+  if (coldFileBlobStore) {
+    registerDefaultColdVolumeFileRehydrator(
+      createColdVolumeFileRehydrator({
+        pool: getPool(),
+        store: coldFileBlobStore,
+      }),
+    )
+    rootLogger.info('[coldVolumeFiles] on-demand 404 rehydrator registered')
   }
   if (env.COMMERCIAL_TURN_DISPATCH_RECONCILER_DISABLED !== '1') {
     leaderBundle.add({

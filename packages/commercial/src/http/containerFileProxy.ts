@@ -42,6 +42,10 @@ import type { TLSSocket } from "node:tls";
 import type { RequestContext } from "./routes/routeContext.js";
 import type { V3ContainerStatus, V3SupervisorDeps } from "../agent-sandbox/v3supervisor.js";
 import { getV3ContainerStatus } from "../agent-sandbox/v3supervisor.js";
+import {
+  getDefaultColdVolumeFileRehydrator,
+  type ColdVolumeFileRehydrator,
+} from "../agent-sandbox/coldVolumeFiles.js";
 import { isPlatformContainerIp } from "../containerNet.js";
 import {
   isContainerCapabilityReady,
@@ -177,6 +181,8 @@ export interface ContainerFileProxyDeps {
    * 不注入(personal version / 普通 /api/file 路径)→ 维持 `no-store`(原行为)。
    */
   responseCacheControlOverride?: (upstreamStatus: number) => string | null;
+  /** 可选:冷存储老文件 404 自动回拉器(未传则用 bootstrap 注册的默认实例;传 null 显式禁用)。 */
+  coldFileRehydrator?: ColdVolumeFileRehydrator | null;
 }
 
 /**
@@ -429,7 +435,7 @@ function buildClientResponseHead(
   return { out, mode };
 }
 
-/** 本地分支:直 httpRequest 到 boundIp:port */
+/** 本地分支:直 httpRequest 到 boundIp:port(404 时按需从冷存储回拉老文件并仅重试一次) */
 function dispatchViaLocalHttp(
   req: IncomingMessage,
   res: ServerResponse,
@@ -442,6 +448,7 @@ function dispatchViaLocalHttp(
     setCurrentUpstream: (u: ClientRequest | null) => void;
     release: () => void;
   },
+  retried = false,
 ): void {
   const host = req.headers.host ?? "x.invalid";
   const reqUrl = new URL(req.url ?? "/", `http://${host}`);
@@ -499,6 +506,63 @@ function dispatchViaLocalHttp(
       hooks.release();
       return;
     }
+
+    const rehydrator =
+      deps.coldFileRehydrator === undefined
+        ? getDefaultColdVolumeFileRehydrator()
+        : deps.coldFileRehydrator;
+
+    if (r.statusCode === 404 && !retried && rehydrator && !hooks.clientClosedRef()) {
+      const MAX_404_BUF = 16 * 1024;
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      let truncated = false;
+      const sendPassthrough404 = () => {
+        if (hooks.clientClosedRef()) return;
+        if (!res.headersSent) {
+          if (truncated) delete built.out["content-length"];
+          res.writeHead(404, built.out);
+          res.end(Buffer.concat(chunks));
+        }
+        hooks.release();
+      };
+      r.on("data", (chunk: Buffer) => {
+        if (totalBytes < MAX_404_BUF) {
+          const remaining = MAX_404_BUF - totalBytes;
+          chunks.push(chunk.length <= remaining ? chunk : chunk.subarray(0, remaining));
+          totalBytes += chunk.length;
+          if (chunk.length > remaining) truncated = true;
+        } else {
+          truncated = true;
+        }
+      });
+      r.on("error", () => {
+        if (!res.writableEnded) res.destroy();
+        hooks.release();
+      });
+      r.on("end", () => {
+        if (hooks.clientClosedRef()) return;
+        void rehydrator
+          .rehydrateForProxyUrl({ uid: BigInt(uidStr), reqUrl, log: ctx.log })
+          .then((outcome) => {
+            if (hooks.clientClosedRef()) return;
+            if (outcome.status === "rehydrated" || outcome.status === "already_present") {
+              dispatchViaLocalHttp(req, res, ctx, deps, status, uidStr, hooks, true);
+              return;
+            }
+            sendPassthrough404();
+          })
+          .catch((err) => {
+            ctx.log.warn("container_file_proxy_cold_rehydrate_error", {
+              uid: uidStr,
+              error: (err as Error)?.message ?? String(err),
+            });
+            sendPassthrough404();
+          });
+      });
+      return;
+    }
+
     res.writeHead(r.statusCode ?? 502, built.out);
 
     r.on("end", () => hooks.release());
