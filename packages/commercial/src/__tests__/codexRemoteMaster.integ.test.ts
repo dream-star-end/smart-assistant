@@ -170,6 +170,7 @@ const expectedSuffix = [
         '20261222014000_studio_workflow_extract_frame',
         '20261222021000_science_compute_jobs',
         '20261222063000_tape_cold_archive_indexes',
+        '20261222100000_cold_volume_files',
       ]),
 ].sort()
 const url = process.env.TEST_DATABASE_URL
