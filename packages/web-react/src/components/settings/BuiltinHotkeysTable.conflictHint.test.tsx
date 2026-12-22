@@ -14,7 +14,10 @@ describe("OCV5-1484 BuiltinHotkeysTable Windows/Linux 冲突提示", () => {
     Object.defineProperty(navigator, "platform", { configurable: true, value: "Win32" });
     try {
       render(<BuiltinHotkeysTable />);
-      expect(screen.getByTestId("hotkey-browser-hint-new")).toHaveTextContent("书签管理器");
+      const newHint = screen.getByTestId("hotkey-browser-hint-new");
+      expect(newHint).toHaveTextContent("书签管理器");
+      expect(newHint).toHaveClass("text-warning");
+      expect(newHint).not.toHaveClass("text-warning-fg");
       expect(screen.getByTestId("hotkey-browser-hint-copyLink")).toHaveTextContent("密码管理器");
 
       // 清除后冲突提示消失

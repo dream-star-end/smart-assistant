@@ -79,9 +79,11 @@ function formatPlatformLabel(platform: string): string {
 function DesktopCurrentClientCard({
   env,
   latestRelease,
+  onCloseSettings,
 }: {
   env: UseClientEnvResult;
   latestRelease: DesktopReleaseLatest | null;
+  onCloseSettings?: () => void;
 }) {
   const [shellUpdateHint, setShellUpdateHint] = useState<DesktopShellUpdateHint | null>(null);
 
@@ -237,7 +239,10 @@ function DesktopCurrentClientCard({
           size="sm"
           variant="secondary"
           data-testid="desktop-action-settings"
-          onClick={() => triggerDesktopShellAction("settings")}
+          onClick={() => {
+            onCloseSettings?.();
+            triggerDesktopShellAction("settings");
+          }}
           className="oc-btn-tactile oc-btn-secondary-craft gap-1.5 [@media(hover:none)]:min-h-11"
         >
           <Settings2 size={14} strokeWidth={1.8} aria-hidden="true" />
@@ -248,7 +253,10 @@ function DesktopCurrentClientCard({
           size="sm"
           variant="secondary"
           data-testid="desktop-action-local-host"
-          onClick={() => triggerDesktopShellAction("local-host")}
+          onClick={() => {
+            onCloseSettings?.();
+            triggerDesktopShellAction("local-host");
+          }}
           className="oc-btn-tactile oc-btn-secondary-craft gap-1.5 [@media(hover:none)]:min-h-11"
         >
           <FolderOpen size={14} strokeWidth={1.8} aria-hidden="true" />
@@ -452,7 +460,13 @@ function DesktopWebDownloadCard({
   );
 }
 
-export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
+export function DesktopDevicesSection({
+  auth,
+  onCloseSettings,
+}: {
+  auth: AuthSession | null;
+  onCloseSettings?: () => void;
+}) {
   const env = useClientEnv();
   const { release, loading: releaseLoading, refresh: refreshRelease } = useDesktopRelease({
     enabled: !env.isDesktopApp || Boolean(env.desktopVersion),
@@ -693,7 +707,10 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
                                     size="sm"
                                     variant="ghost"
                                     data-testid={`desktop-device-allow-remote-${device.id}`}
-                                    onClick={() => triggerDesktopShellAction("local-host")}
+                                    onClick={() => {
+                                      onCloseSettings?.();
+                                      triggerDesktopShellAction("local-host");
+                                    }}
                                     className="h-6 px-2 text-caption text-accent hover:text-accent"
                                   >
                                     开启跨设备使用
@@ -740,7 +757,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
         </div>
       )}
       {env.isDesktopApp ? (
-        <DesktopCurrentClientCard env={env} latestRelease={release} />
+        <DesktopCurrentClientCard env={env} latestRelease={release} onCloseSettings={onCloseSettings} />
       ) : (
         <div id="devices-installer" className="min-w-0">
           <DesktopWebDownloadCard env={env} release={release} releaseLoading={releaseLoading} refreshRelease={refreshRelease} />

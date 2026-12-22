@@ -110,3 +110,10 @@ test('OCV5-838: 复制按钮定宽防抖且成功图标挂 .oc-check-pop，窄�
   await waitFor(() => expect(copyBtn).toHaveTextContent('已复制'))
   expect(copyBtn.querySelector('svg')).toHaveClass('oc-check-pop')
 })
+
+test('长代码块横向滚动时左侧行号列固定（sticky left-0 bg-code）', () => {
+  const code = 'const a = 1;\nconst b = 2;\nconst c = 3;\nconst d = 4;\nconst e = 5;'
+  render(<CodeBlock language="ts" lineCount={5}>{code}</CodeBlock>)
+  const gutter = screen.getByTestId('codeblock-line-numbers')
+  expect(gutter).toHaveClass('sticky', 'left-0', 'bg-code')
+})

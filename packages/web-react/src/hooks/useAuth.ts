@@ -1,4 +1,4 @@
-import { AuthEpochStaleError } from '../lib/api/http';
+import { AuthEpochStaleError, isLastRefreshMissingCookie } from '../lib/api/http';
 import { advanceResolvedIdentityEpoch, attemptCurrent, captureIdentityAttempt, resolveIdentity, identityIsCurrent, revokeResolvedIdentity, type ResolvedIdentity } from '../lib/resolvedIdentity';
 import { useAuthAccessGeneration } from './useAuthAccessGeneration';
 import { useWorkspacePreparation } from './useWorkspacePreparation';
@@ -342,7 +342,7 @@ export function useAuth(opts: UseAuthOptions): UseAuth {
   // cleanup 只取消本消费者的 sleep/state commit，不 abort 可能被 REST/WS 共用的 refresh flight。
   useEffect(() => {
     if (!booting) return;
-    bootHadSessionRef.current = hasAuthHint();
+    bootHadSessionRef.current = hasAuthHint({ failOpen: false });
     const controller = new AbortController();
     const session = authRef.current;
     const bootEpoch = session.snapshot().epoch;
@@ -354,6 +354,9 @@ export function useAuth(opts: UseAuthOptions): UseAuth {
         if (controller.signal.aborted) return;
         if (outcome.kind === "stale") return;
         if (outcome.kind === "invalid") {
+          if (!authedRef.current && !supersededSeenRef.current && isLastRefreshMissingCookie(session)) {
+            bootHadSessionRef.current = false;
+          }
           session.expire(bootEpoch);
           return;
         }

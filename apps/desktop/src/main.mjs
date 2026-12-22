@@ -41,7 +41,12 @@ import {
 
 import { createPilotController } from './pilot/controller.mjs'
 import { attachProductContextMenu } from './context-menu.mjs'
-import { nativeWindowOptions } from './desktop-chrome.mjs'
+import { nativeWindowOptions, resolveThemeModeFromColor } from './desktop-chrome.mjs'
+import {
+  buildProductDropBridgeScript,
+  classifyDroppedLocalPath,
+  forwardDroppedLocalFile,
+} from './desktop-drop.mjs'
 import {
   applyNavigationEnabled,
   buildApplicationMenuTemplate,
@@ -50,6 +55,7 @@ import {
 import {
   canNotifyDownloadComplete,
   createDownloadCompletedNotification,
+  resolveUniqueDownloadPath,
   retainNotification,
   shouldReleaseNotificationOnClose,
 } from './download-notify.mjs'
@@ -99,6 +105,7 @@ import { createHostLogger, resolveLogsDirectory } from './host/log.mjs'
 import {
   APPROVAL_PENDING_CHANNEL,
   createPendingApprovalStore,
+  presentApprovalWindow,
 } from './approvalWindow.mjs'
 import { snapshotWorkspace } from './host/workspace/snapshot.mjs'
 import { createWorkspaceStore } from './host/workspace/workspaces.mjs'
@@ -265,6 +272,114 @@ let confirmingInstall = false
 let startingServices = null
 let updateDownloader = null
 let lastNotifiedReadyFilePath = null
+let shownTrayMinimizeNotice = false
+const explicitSaveAsUrls = new Map()
+const EXPLICIT_SAVE_AS_WINDOW_MS = 15_000
+
+function markExplicitSaveAsUrl(url) {
+  if (typeof url !== 'string' || !url) return
+  const nowMs = Date.now()
+  explicitSaveAsUrls.set(url, nowMs)
+  for (const [key, ts] of explicitSaveAsUrls) {
+    if (nowMs - ts > EXPLICIT_SAVE_AS_WINDOW_MS) explicitSaveAsUrls.delete(key)
+  }
+}
+
+function consumeExplicitSaveAsUrl(urls) {
+  const nowMs = Date.now()
+  for (const url of urls) {
+    const ts = explicitSaveAsUrls.get(url)
+    if (typeof ts === 'number') {
+      explicitSaveAsUrls.delete(url)
+      if (nowMs - ts <= EXPLICIT_SAVE_AS_WINDOW_MS) return true
+    }
+  }
+  return false
+}
+
+function isRemoteAccessActive() {
+  if (localLogin.current) return localLogin.current.remote === true
+  return desktopSettingsStore?.getRemoteAccessForProfile(profileOriginRegistry.activeProfileId) === true
+}
+
+function isLocalBridgeOnline() {
+  return (
+    tunnelState === 'registered' &&
+    lastGatewayState?.running === true &&
+    !lastGatewayState.degraded &&
+    !lastGatewayState.error &&
+    !lastHostError
+  )
+}
+
+function shouldAllowRemoteApproval() {
+  if (isRemoteAccessActive()) return true
+  const mainInForeground =
+    isAlive(mainWindow) &&
+    typeof mainWindow.isVisible === 'function' &&
+    mainWindow.isVisible() === true &&
+    typeof mainWindow.isFocused === 'function' &&
+    mainWindow.isFocused() === true
+  return !mainInForeground
+}
+
+function syncHostApprovalMode() {
+  hostSupervisor?.setApprovalMode?.({
+    allowRemoteApproval: shouldAllowRemoteApproval(),
+  })
+}
+
+function applyAllSurfacesTheme() {
+  const dark = nativeTheme.shouldUseDarkColors === true
+  const bg = productBackgroundColor(dark)
+  productView?.setBackgroundColor?.(bg)
+  if (isAlive(localHostWindow)) localHostWindow.setBackgroundColor?.(bg)
+  for (const viewer of viewerWindows) {
+    if (isAlive(viewer)) viewer.setBackgroundColor?.(bg)
+  }
+  pilot?.setTheme?.(dark ? 'dark' : 'light')
+  pushShellState()
+  void pushLocalHostStatus()
+}
+
+function syncProductThemeColor(color, webContents) {
+  const mode = resolveThemeModeFromColor(color)
+  if (!mode) return
+  const applyTargetSource = (targetSource) => {
+    if (targetSource !== 'system' && targetSource !== 'light' && targetSource !== 'dark') return
+    if (nativeTheme.themeSource !== targetSource) {
+      nativeTheme.themeSource = targetSource
+    }
+    applyAllSurfacesTheme()
+  }
+  if (webContents && !webContents.isDestroyed?.() && typeof webContents.executeJavaScript === 'function') {
+    void webContents
+      .executeJavaScript("(() => { try { return localStorage.getItem('oc_theme'); } catch { return null; } })()")
+      .then((stored) => {
+        if (stored === 'dark' || stored === 'light') {
+          applyTargetSource(stored)
+        } else if (stored === 'system') {
+          applyTargetSource('system')
+        } else {
+          const currentDark = nativeTheme.shouldUseDarkColors === true
+          if ((mode === 'dark') !== currentDark || nativeTheme.themeSource !== 'system') {
+            applyTargetSource(mode)
+          }
+        }
+      })
+      .catch(() => {
+        const currentDark = nativeTheme.shouldUseDarkColors === true
+        if ((mode === 'dark') !== currentDark || nativeTheme.themeSource !== 'system') {
+          applyTargetSource(mode)
+        }
+      })
+    return
+  }
+  const currentDark = nativeTheme.shouldUseDarkColors === true
+  if ((mode === 'dark') !== currentDark || nativeTheme.themeSource !== 'system') {
+    applyTargetSource(mode)
+  }
+}
 let hostUpdateRequired = false
 let lastHostError = null
 let lastGatewayState = null
@@ -996,7 +1111,7 @@ const localLogin = createLoginDriver({
           : '系统安全存储不可用，请检查系统密钥环状态后重试。'
     lastHostError = { code: 'LOCAL_SETUP', message: code === 'storage' ? storageMessage
       : state === 'revoked' ? '这台电脑的授权已撤销，如需恢复请重新授权。'
-      : state === 'limit' ? '设备数量已达上限，请在设备管理中移除不再使用的电脑。'
+      : state === 'limit' ? '绑定电脑数量已达上限，请在「设置 → 我的电脑与渠道」中移除不再使用的本机电脑。'
       : '暂时无法连接我的电脑，请检查登录和网络后重试。' }
     installEnrollment()
     localStatus(state)
@@ -1112,10 +1227,10 @@ async function openDroppedFolder(folderPath) {
   const folderName = folderNameForPath(checked.root, process.platform)
   const choice = await showMessage(mainWindow, {
     type: 'question',
-    title: '打开项目文件夹',
-    message: `授权并打开文件夹「${folderName}」？`,
-    detail: checked.root,
-    buttons: ['取消', '打开并授权'],
+    title: '设为当前本机工作目录',
+    message: `将「${folderName}」设为当前本机工作目录？`,
+    detail: `${checked.root}\n授权后，从简可在此目录内直接协助读写文件与运行任务。`,
+    buttons: ['取消', '设为当前本机工作目录'],
     defaultId: 1,
     cancelId: 0,
   })
@@ -1324,6 +1439,7 @@ async function setRemoteAccessEnabled(enabled, { quiet = false } = {}) {
   }
   pushShellState()
   void pushLocalHostStatus()
+  syncHostApprovalMode()
   if (app.isReady?.()) installApplicationMenu()
   desktopTrayApi?.rebuild()
   if (!quiet) ensureAppLogger().info('remote_access_changed', { enabled: next, profileId })
@@ -1765,6 +1881,12 @@ function handleDesktopShellTrigger(trigger) {
     case 'open-local-host':
       openLocalHostWindow()
       return true
+    case 'open-pilot':
+      if (pilot) {
+        pilot.open()
+        return true
+      }
+      return false
     case 'check-update':
       void checkUpdatesQuietly({ openSettingsOnFinish: true })
       return true
@@ -1867,9 +1989,10 @@ function handleNavigation(webContents, windowKind, targetUrl, event, appOrigin) 
     event.preventDefault()
     try {
       const localPath = fileURLToPath(targetUrl)
-      void stat(localPath)
-        .then((info) => {
-          if (info.isDirectory()) void openDroppedFolder(localPath)
+      void classifyDroppedLocalPath(localPath)
+        .then((dropped) => {
+          if (dropped.kind === 'directory') void openDroppedFolder(dropped.path)
+          else if (dropped.kind === 'file') void forwardDroppedLocalFile(dropped.path, webContents)
         })
         .catch(() => {})
     } catch {
@@ -2033,8 +2156,9 @@ function installDownloadPolicy(desktopSession, appOrigin) {
 
     const owner = BrowserWindow.fromWebContents(webContents) || mainWindow
     const filename = sanitizeWindowsFilename(item.getFilename())
+    const isDangerous = downloadRisk(filename) === 'dangerous'
     if (
-      downloadRisk(filename) === 'dangerous' &&
+      isDangerous &&
       showMessageSync(owner, {
         type: 'warning',
         title: '危险文件类型',
@@ -2050,11 +2174,19 @@ function installDownloadPolicy(desktopSession, appOrigin) {
       return
     }
 
-    item.setSaveDialogOptions({
-      title: '保存从简下载',
-      defaultPath: path.join(app.getPath('downloads'), filename),
-      buttonLabel: '保存',
-    })
+    const downloadsDir = app.getPath('downloads')
+    const explicitSaveAs = consumeExplicitSaveAsUrl(candidateUrls)
+    let directSavePath = null
+    if (isDangerous || explicitSaveAs) {
+      item.setSaveDialogOptions({
+        title: '保存从简下载',
+        defaultPath: path.join(downloadsDir, filename),
+        buttonLabel: '保存',
+      })
+    } else {
+      directSavePath = resolveUniqueDownloadPath(downloadsDir, filename)
+      item.setSavePath(directSavePath)
+    }
 
     const id = downloads.register({ fileName: filename, totalBytes: item.getTotalBytes() })
     activeDownloadProgress.set(id, {
@@ -2075,7 +2207,7 @@ function installDownloadPolicy(desktopSession, appOrigin) {
     item.once('done', (_doneEvent, state) => {
       if (state === 'completed') {
         const completed = downloads.complete(id, {
-          filePath: item.getSavePath(),
+          filePath: item.getSavePath() || directSavePath || '',
           receivedBytes: item.getReceivedBytes(),
           totalBytes: item.getTotalBytes(),
         })
@@ -2344,6 +2476,46 @@ function openSettingsPanel() {
   return true
 }
 
+function openProductSettings() {
+  if (!isAlive(mainWindow)) {
+    void ensureNormalMainWindow().then(() => {
+      if (isAlive(mainWindow)) openProductSettings()
+    })
+    return true
+  }
+  showMainWindow()
+  if (productState.error || !productWebContents || productWebContents.isDestroyed()) {
+    return openSettingsPanel()
+  }
+  if (shellMode !== 'toolbar') setShellMode('toolbar', { focusProductOnToolbar: true })
+  else focusProduct()
+  const isMac = process.platform === 'darwin'
+  void productWebContents
+    .executeJavaScript(
+      `(() => {
+        const custom = new CustomEvent('clarvy:open-settings', { cancelable: true });
+        if (!window.dispatchEvent(custom)) return true;
+        const primary = new KeyboardEvent('keydown', {
+          key: ',', code: 'Comma',
+          metaKey: ${isMac ? 'true' : 'false'},
+          ctrlKey: ${isMac ? 'false' : 'true'},
+          shiftKey: false, bubbles: true, cancelable: true,
+        });
+        if (!window.dispatchEvent(primary)) return true;
+        const fallback = new KeyboardEvent('keydown', {
+          key: ',', code: 'Comma',
+          metaKey: ${isMac ? 'true' : 'false'},
+          ctrlKey: ${isMac ? 'false' : 'true'},
+          shiftKey: true, bubbles: true, cancelable: true,
+        });
+        window.dispatchEvent(fallback);
+        return true;
+      })()`,
+    )
+    .catch(() => {})
+  return true
+}
+
 function showAboutDialog() {
   const version = typeof app.getVersion === 'function' ? app.getVersion() : '0.5.0'
   const active = activeProfileForShell()
@@ -2400,6 +2572,8 @@ function menuActions() {
     remoteAccess: () => void changeRemoteAccess(),
     openPilot: pilot ? () => pilot.open() : undefined,
     pilotShortcut: pilot?.registered === true,
+    openMainSettings: () => openProductSettings(),
+    openDesktopSettings: () => openSettingsPanel(),
     openSettings: () => openSettingsPanel(),
     toggleAutoLaunch: (enabled) => {
       void setAutoLaunchEnabled(enabled)
@@ -2441,6 +2615,7 @@ function desktopActions(source = 'product') {
     ...(source === 'product' ? {
       openDownloads: openDownloadsPanel,
       openProject: () => void openNativeProject(),
+      openMainSettings: openProductSettings,
       openSettings: openSettingsPanel,
     } : {}),
     reload: reloadProduct,
@@ -2541,6 +2716,12 @@ function executeShellCommand(command) {
     case 'open-local-settings':
       openLocalHostWindow()
       return true
+    case 'open-pilot':
+      if (pilot) {
+        pilot.open()
+        return true
+      }
+      return false
     case 'open-downloads-folder':
       openDownloadsFolder()
       return true
@@ -2578,12 +2759,16 @@ function installProductEvents(webContents, { appOrigin, isSmoke }) {
     appOrigin,
     getWindow: () => (isAlive(mainWindow) ? mainWindow : undefined),
     openExternal,
+    onSaveAsRequest: markExplicitSaveAsUrl,
   })
   if (!isSmoke) {
     webContents.on('focus', () => {
       if (isAlive(mainWindow) && (mainWindow.isMinimized() || !mainWindow.isVisible())) {
         showMainWindow()
       }
+    })
+    webContents.on('did-change-theme-color', (_event, color) => {
+      if (current()) syncProductThemeColor(color, webContents)
     })
   }
 
@@ -2604,6 +2789,9 @@ function installProductEvents(webContents, { appOrigin, isSmoke }) {
     if (current() && !failedNavigation) {
       markProductReady()
       notifyDesktopUpdateState()
+      if (!isSmoke && isPinnedOrigin(webContents.getURL(), appOrigin)) {
+        void webContents.executeJavaScript(buildProductDropBridgeScript()).catch(() => {})
+      }
     }
   })
   webContents.on('did-navigate', pushShellState)
@@ -2648,8 +2836,7 @@ function installWindowLifecycle(window, localShellView, localProductView) {
       transparencyEnabled: !reduceTransparency,
       reduceTransparency,
     })
-    productView?.setBackgroundColor?.(productBackgroundColor(nativeTheme.shouldUseDarkColors === true))
-    pushShellState()
+    applyAllSurfacesTheme()
   }
   const onDisplayChanged = () => {
     recoverWindowToWorkAreas(window, screen.getAllDisplays())
@@ -2693,9 +2880,19 @@ function installWindowLifecycle(window, localShellView, localProductView) {
     nativeTheme.removeListener('updated', updateAppearance)
   }
 
-  window.on('show', () => desktopTrayApi?.rebuild())
-  window.on('hide', () => desktopTrayApi?.rebuild())
+  window.on('show', () => {
+    desktopTrayApi?.rebuild()
+    syncHostApprovalMode()
+  })
+  window.on('hide', () => {
+    desktopTrayApi?.rebuild()
+    syncHostApprovalMode()
+  })
+  window.on('blur', () => {
+    syncHostApprovalMode()
+  })
   window.on('focus', () => {
+    syncHostApprovalMode()
     if (smokeTest || smokeLocalHost || isQuitting) return
     const nowMs = Date.now()
     if (nowMs - lastFocusUpdateCheckAt >= UPDATE_FOCUS_THROTTLE_MS) {
@@ -2704,10 +2901,15 @@ function installWindowLifecycle(window, localShellView, localProductView) {
     }
   })
   window.on('close', (event) => {
+    const remoteAccess = isRemoteAccessActive()
+    const localBridgeActive = isLocalBridgeOnline()
     if (
       shouldHideInsteadOfClose({
         isQuitting,
         closeToTray: desktopSettingsStore?.closeToTray === true,
+        closeToTrayExplicit: desktopSettingsStore?.closeToTrayExplicit === true,
+        remoteAccess,
+        localBridgeActive,
         smokeTest,
       })
     ) {
@@ -2717,6 +2919,32 @@ function installWindowLifecycle(window, localShellView, localProductView) {
           platform: process.platform,
           shouldHide: () => !isQuitting,
         })
+      }
+      if (
+        !shownTrayMinimizeNotice &&
+        !smokeTest &&
+        !smokeLocalHost &&
+        (remoteAccess || localBridgeActive) &&
+        typeof Notification === 'function' &&
+        (typeof Notification.isSupported !== 'function' || Notification.isSupported())
+      ) {
+        shownTrayMinimizeNotice = true
+        let notification = null
+        try {
+          notification = new Notification({
+            title: '从简仍在后台托盘运行',
+            body: remoteAccess
+              ? '已最小化到系统托盘以保持跨设备访问在线；右键托盘图标可选择「退出从简」。'
+              : '已最小化到系统托盘以保持本机连接在线；右键托盘图标可选择「退出从简」。',
+          })
+          notification.on?.('click', () => showMainWindow())
+          retainNotification(notification, liveNotifications, {
+            releaseOnClose: shouldReleaseNotificationOnClose(process.platform),
+          })
+          notification.show?.()
+        } catch {
+          if (notification) liveNotifications.delete(notification)
+        }
       }
       return
     }
@@ -2969,6 +3197,7 @@ async function buildLocalHostStatusSnapshot() {
     activeProfileId: activeProfile.id,
     activeProfileName: activeProfile.name,
     activeOrigin: activeProfile.origin,
+    themeMode: nativeTheme.shouldUseDarkColors === true ? 'dark' : 'light',
   }
 }
 
@@ -3005,6 +3234,7 @@ function ensureLocalHostWindow() {
     minHeight: 520,
     show: false,
     autoHideMenuBar: true,
+    backgroundColor: productBackgroundColor(nativeTheme.shouldUseDarkColors === true),
     title: `${APP_DISPLAY_NAME} · 我的电脑`,
     webPreferences: localHostWebPreferences(),
   })
@@ -3092,7 +3322,7 @@ function installEnrollment() {
         const win = ensureLocalHostWindow()
         if (isAlive(win)) win.show()
         const picked = await dialog.showOpenDialog(isAlive(win) ? win : undefined, {
-          title: '选择工作区',
+          title: '选择本机目录',
           properties: ['openDirectory'],
         })
         if (!isCurrent()) return { ok: false, error: 'profile-changed' }
@@ -3103,10 +3333,10 @@ function installEnrollment() {
       },
     },
     approval: {
-      approve(id) {
+      approve(id, options) {
         const resolved = pendingApprovals.resolve(id, true)
         if (!resolved.ok) return resolved
-        hostSupervisor?.sendApprovalResult(id, true)
+        hostSupervisor?.sendApprovalResult(id, true, options)
         void pushLocalHostStatus()
         return resolved
       },
@@ -3908,6 +4138,7 @@ async function installDesktopTray() {
       tunnelState,
       localModeEnabled: ensureLocalMode().desired,
       localMode: ensureLocalMode().mode,
+      remoteAccess: isRemoteAccessActive(),
       recentWorkspaces: desktopSettingsStore?.recentWorkspaces || [],
       update: latestUpdateState,
       updateDownload: updateDownloader?.getState?.() ?? null,
@@ -4368,6 +4599,7 @@ function installLocalAgentHost(prevalidatedRoots = null) {
     config: {
       ...desktopHostConfig(),
       localProofHash: localScope?.hash,
+      allowRemoteApproval: shouldAllowRemoteApproval(),
       gatewayExtraEnv: {
         ...desktopHostConfig().gatewayExtraEnv,
         OPENCLAUDE_HOME: path.join(localAccountRoot(), localLogin.current.id, 'gateway'),
@@ -4395,6 +4627,13 @@ function installLocalAgentHost(prevalidatedRoots = null) {
     onFallback: (info) => {
       if (hostSupervisor === supervisor) applyHostFallback(info?.reason || info?.code || 'host_unavailable')
     },
+    onApprovalResolved: (info) => {
+      if (hostSupervisor !== supervisor) return
+      if (typeof info?.id === 'string' && info.id) {
+        pendingApprovals.take(info.id)
+        void pushLocalHostStatus()
+      }
+    },
     onApprovalRequest: (info) => {
       if (hostSupervisor !== supervisor) return
       const payload = pendingApprovals.add(info)
@@ -4408,16 +4647,11 @@ function installLocalAgentHost(prevalidatedRoots = null) {
           })
           void pushLocalHostStatus()
         }
-        // Never steal foreground keyboard focus when background tools request approval.
-        if (!win.isVisible()) {
-          if (typeof win.showInactive === 'function') win.showInactive()
-        }
-        if (process.platform === 'win32') {
-          win.flashFrame?.(true)
-          if (isAlive(mainWindow)) mainWindow.flashFrame?.(true)
-        } else if (process.platform === 'darwin') {
-          app.dock?.bounce?.('informational')
-        }
+        presentApprovalWindow(win, {
+          mainWindow,
+          platform: process.platform,
+          app,
+        })
         if (!smokeTest && !smokeLocalHost && typeof Notification === 'function' &&
             (typeof Notification.isSupported !== 'function' || Notification.isSupported())) {
           const summaryText = payload.summary?.summary

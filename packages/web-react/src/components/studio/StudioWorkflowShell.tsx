@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import {
   type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent,
   useCallback,
   useEffect,
@@ -80,6 +81,7 @@ export interface StudioWorkflowShellProps {
   dark: boolean;
   onCycleTheme: () => void;
   navigate: (route: StudioRoute, replace?: boolean) => void;
+  onBackToChat?: (event?: ReactMouseEvent<HTMLAnchorElement>) => void;
   onEdit: () => void;
   onProject: (project: StudioProject) => void;
   onWorkflowSync?: (patch: Partial<WorkflowGraphView>) => void;
@@ -341,6 +343,7 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
     page,
     providers,
     navigate,
+    onBackToChat,
     refresh,
     reload,
     onProject,
@@ -728,7 +731,7 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
       data-mode={mode}
       style={{ "--sws-director-w": `${directorWidth}px` } as CSSProperties}
     >
-      <header className="h-12 px-3 max-[900px]:px-2 border-b border-border bg-surface flex items-center justify-between gap-2 max-[900px]:gap-1.5 shrink-0 z-20 min-w-0">
+      <header className="min-h-12 pt-[env(safe-area-inset-top,0px)] px-3 max-[900px]:px-2 border-b border-border bg-surface flex items-center justify-between gap-2 max-[900px]:gap-1.5 shrink-0 z-20 min-w-0">
         <div className="flex items-center gap-1.5 min-w-0 shrink">
           <a
             href="/studio"
@@ -835,7 +838,13 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
             <Download size={14} />
             <span>导出</span>
           </button>
-          <a href="/" className={`${SWS_ICON_BTN} max-[900px]:hidden`} title="回到对话" aria-label="回到对话">
+          <a
+            href="/"
+            onClick={onBackToChat}
+            className={`${SWS_ICON_BTN} max-[900px]:hidden`}
+            title="返回对话"
+            aria-label="返回对话"
+          >
             <MessageSquare size={16} />
           </a>
           <button
@@ -911,9 +920,13 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
                 <a
                   href="/"
                   role="menuitem"
+                  onClick={(e) => {
+                    setMoreMenuOpen(false);
+                    onBackToChat?.(e);
+                  }}
                   className="flex items-center gap-2 px-3 py-2 text-left text-meta text-fg no-underline hover:bg-hover"
                 >
-                  <MessageSquare size={14} /> 回到对话
+                  <MessageSquare size={14} /> 返回对话
                 </a>
               </div>
             )}

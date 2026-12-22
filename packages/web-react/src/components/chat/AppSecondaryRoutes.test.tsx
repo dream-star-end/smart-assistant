@@ -137,8 +137,16 @@ function makeViews(overrides?: Partial<AppRouterViews>): AppRouterViews {
         <div data-testid="plugins-auth-state">{a ? "authed" : "guest-guide"}</div>
       </WorkspacePageShell>
     )) as unknown as AppRouterViews["PluginsWorkspaceView"],
-    AutomationsWorkspaceView: Stub,
-    MemoryWorkspaceView: Stub,
+    AutomationsWorkspaceView: (() => (
+      <WorkspacePageShell title="自动化">
+        <div>自动化内容</div>
+      </WorkspacePageShell>
+    )) as unknown as AppRouterViews["AutomationsWorkspaceView"],
+    MemoryWorkspaceView: (() => (
+      <WorkspacePageShell title="记忆管理">
+        <div>记忆内容</div>
+      </WorkspacePageShell>
+    )) as unknown as AppRouterViews["MemoryWorkspaceView"],
     OrgWorkspaceView: (({
       section,
       onSectionChange,
@@ -266,6 +274,26 @@ describe("AppSecondaryRoutes 跨切片契约与 B-P1-4", () => {
       />,
     );
     expect(screen.getByTestId("skills-auth-state")).toHaveTextContent("guest-guide");
+  });
+
+  it("自动化与记忆管理页补齐 withBackToChat 返回对话导航", () => {
+    const setBoardOpen = vi.fn();
+    const { rerender } = render(
+      <AppNonChatWorkspaceBranch
+        {...makeMainBranchProps({ automationsOpen: true, setBoardOpen })}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("workspace-back-to-chat"));
+    expect(setBoardOpen).toHaveBeenCalledWith(false);
+
+    setBoardOpen.mockClear();
+    rerender(
+      <AppNonChatWorkspaceBranch
+        {...makeMainBranchProps({ memoryOpen: true, setBoardOpen })}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("workspace-back-to-chat"));
+    expect(setBoardOpen).toHaveBeenCalledWith(false);
   });
 
   it("OCV5-1484: 连接器关闭时访问插件页不白屏，给出明确说明与前往技能/返回对话入口", () => {

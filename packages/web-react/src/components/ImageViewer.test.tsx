@@ -547,4 +547,27 @@ describe('ImageViewer 全屏查看器', () => {
     expect(pill).toHaveTextContent('100%')
     expect(img.style.transform).toContain('translate3d(0px, 0px, 0) scale(1)')
   })
+
+  test('M-02: 支持双指捏合缩放与 1× 态下滑关闭灯箱', () => {
+    const onOpenChange = vi.fn()
+    render(<Harness submitImageEdit={vi.fn()} onOpenChange={onOpenChange} />)
+    const stage = screen.getByTestId('image-viewer-stage')
+    const pill = screen.getByTestId('image-viewer-zoom-pill')
+
+    // 两指按下间距 100px → 张开到 200px → 缩放至 200%
+    fireEvent.pointerDown(stage, { pointerId: 1, pointerType: 'touch', clientX: 100, clientY: 200 })
+    fireEvent.pointerDown(stage, { pointerId: 2, pointerType: 'touch', clientX: 200, clientY: 200 })
+    fireEvent.pointerMove(stage, { pointerId: 2, pointerType: 'touch', clientX: 300, clientY: 200 })
+    expect(pill).toHaveTextContent('200%')
+    fireEvent.pointerUp(stage, { pointerId: 2, pointerType: 'touch', clientX: 300, clientY: 200 })
+    fireEvent.pointerUp(stage, { pointerId: 1, pointerType: 'touch', clientX: 100, clientY: 200 })
+
+    // 还原到 100% 后，单指下滑超过 90px 关闭查看器
+    fireEvent.click(pill)
+    expect(pill).toHaveTextContent('100%')
+    fireEvent.pointerDown(stage, { pointerId: 3, pointerType: 'touch', clientX: 180, clientY: 120 })
+    fireEvent.pointerMove(stage, { pointerId: 3, pointerType: 'touch', clientX: 182, clientY: 260 })
+    fireEvent.pointerUp(stage, { pointerId: 3, pointerType: 'touch', clientX: 182, clientY: 260 })
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
 })

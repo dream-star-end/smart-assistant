@@ -25,8 +25,9 @@ const nativeDriver = () => process.platform === 'darwin' ? createMacDriver() : c
 export function createPilotController(electron, {
   getAuth, getRoot, createDriver = nativeDriver, createPlanner = createPilotPlanner, createDecision = createDecisionClient,
 }) {
-  const { BrowserWindow, screen, ipcMain, dialog, powerMonitor, globalShortcut, session, safeStorage } = electron
+  const { BrowserWindow, screen, ipcMain, dialog, powerMonitor, globalShortcut, session, safeStorage, nativeTheme } = electron
   let current, partition, disposed = false
+  let currentTheme = nativeTheme?.shouldUseDarkColors === true ? 'dark' : 'light'
   const global = (key, fn) => {
     try { return globalShortcut.register(key, fn) } catch { return false }
   }
@@ -94,7 +95,7 @@ export function createPilotController(electron, {
       let layer = ctx.layers.get(id)
       if (live(layer?.window)) {
         layer.marks = local
-        if (layer.ready) layer.window.webContents.send('pilot:overlay', { marks: local })
+        if (layer.ready) layer.window.webContents.send('pilot:overlay', { marks: local, theme: currentTheme })
         continue
       }
       const window = makeWindow(display.bounds, true)
@@ -104,7 +105,7 @@ export function createPilotController(electron, {
       void window.loadURL(OVERLAY_URL).then(() => {
         if (current !== ctx || !live(window)) return
         layer.ready = true
-        window.webContents.send('pilot:overlay', { marks: layer.marks })
+        window.webContents.send('pilot:overlay', { marks: layer.marks, theme: currentTheme })
         window.showInactive()
       }).catch(() => {
         if (current === ctx && live(window)) ctx.update({ phase: 'error', message: '无法显示标注，请重新打开桌面助手' })
@@ -126,11 +127,12 @@ export function createPilotController(electron, {
     const driver = createDriver()
     const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
     const bar = makeWindow(barBounds(area, 84))
-    const ctx = { bar, layers: new Map(), lastMarks: [], ready: false, recording: false, processing: false, lastTargetId: null }
+    const ctx = { bar, layers: new Map(), lastMarks: [], ready: false, recording: false, processing: false, lastTargetId: null, taskCaptureConsent: false }
     current = ctx
     const state = ctx.state = {
       phase: 'idle', message: '', transcript: '', target: '', level: 0, choices: [],
       workflows: [], agent:false, guide:false, model:pilotModel, voiceAvailable: true, continuous: false,
+      theme: currentTheme,
       hotkey: registered ? modifier + '+Shift+Space' : '', stopHotkey: '',
     }
     const update = ctx.update = patch => {
@@ -177,13 +179,21 @@ export function createPilotController(electron, {
       capture:createWindowCapture({
         desktopCapturer:electron.desktopCapturer,
         consent:async ({app,thumbnail,signal,partial})=>{
+          if (ctx.taskCaptureConsent === true && current === ctx && !signal?.aborted) {
+            return true
+          }
+          const appName = typeof app === 'string' && app.trim() ? app.trim() : ''
+          const message = appName
+            ? '允许「从简」查看「' + appName + '」当前窗口截图以协助操作？'
+            : '允许「从简」查看当前窗口截图以协助操作？'
           const r=await dialog.showMessageBox(bar,{
             type:'question',icon:thumbnail.resize({width:240}),signal,
-            message:'发送「'+app+'」当前窗口截图给 '+pilotModelLabel(state.model)+'？',
-            detail:(partial?'当前窗口控件较多，部分区域未展开。':'')+'仅发送本次窗口截图，可能包含个人信息。取消则暂停操作。',
-            buttons:['取消','仅此一次'],defaultId:1,cancelId:0,
+            message,
+            detail:(partial?'当前窗口控件较多，部分区域未展开。':'')+'截图仅用于协助本次操作，可能包含当前窗口内容；取消将暂停任务。',
+            buttons:['取消','仅此一次','本次任务内不再询问'],defaultId:1,cancelId:0,
           })
-          const ok = r.response===1 && !signal.aborted && current===ctx
+          const ok = (r.response===1 || r.response===2) && !signal.aborted && current===ctx
+          if (ok && r.response===2) ctx.taskCaptureConsent = true
           if (ok) await restoreAfterDialog(signal)
           return ok
         },
@@ -225,6 +235,7 @@ export function createPilotController(electron, {
     const stop = ctx.stop = nextModel => {
       if (current !== ctx) return
       state.continuous = false
+      ctx.taskCaptureConsent = false
       ctx.request = undefined
       cancelMic()
       const replacement = isPilotModel(nextModel) ? createDecision({ getAuth, model: nextModel }) : undefined
@@ -246,6 +257,7 @@ export function createPilotController(electron, {
     const execute = async (text, choice) => {
       if (current !== ctx) return
       if (isStop(text)) return stop()
+      if (!choice && !state.canContinue) ctx.taskCaptureConsent = false
       cancelMic()
       const request = ctx.request = Symbol()
       if (state.continuous) ctx.listenTimer = setTimeout(listen, 320)
@@ -394,7 +406,19 @@ export function createPilotController(electron, {
   screen.on('display-metrics-changed', onMetrics)
   screen.on('display-removed', onDisplayRemoved)
   for (const [bus, event] of closeEvents) bus.on(event, close)
-  return { open, close, registered, dispose() {
+  function setTheme(mode) {
+    if (mode !== 'dark' && mode !== 'light') return
+    currentTheme = mode
+    const ctx = current
+    if (!ctx) return
+    ctx.update({ theme: mode })
+    for (const layer of ctx.layers.values()) {
+      if (live(layer?.window) && layer.ready) {
+        layer.window.webContents.send('pilot:overlay', { marks: layer.marks || [], theme: mode })
+      }
+    }
+  }
+  return { open, close, setTheme, registered, dispose() {
     disposed = true
     close()
     ipcMain.removeListener('pilot:action', handle)

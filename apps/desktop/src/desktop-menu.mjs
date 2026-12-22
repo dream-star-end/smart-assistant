@@ -67,6 +67,8 @@ export const DESKTOP_COMMANDS = Object.freeze([
 const DESKTOP_EXTRA_ACTION_NAMES = [
   'remoteAccess',
   'openLocalSettings',
+  'openMainSettings',
+  'openDesktopSettings',
   'openSettings',
   'toggleAutoLaunch',
   'checkUpdates',
@@ -130,10 +132,25 @@ function buildDesktopExtraMenuItems({
   omitSettings = false,
 } = {}) {
   const updateItem = resolveUpdateMenuPresentation({ update, updateDownload })
+  const triggerMainSettings = () => {
+    if (typeof actions.openMainSettings === 'function') actions.openMainSettings()
+    else if (typeof actions.openSettings === 'function') actions.openSettings()
+  }
+  const triggerDesktopSettings = () => {
+    if (typeof actions.openDesktopSettings === 'function') actions.openDesktopSettings()
+    else if (typeof actions.openSettings === 'function') actions.openSettings()
+  }
   return [
     ...(typeof actions.remoteAccess === 'function' ? [{
       id: 'remote-access', label: '跨设备访问…', click: actions.remoteAccess,
     }] : []),
+    ...(omitSettings ? [] : [{
+      id: 'open-settings',
+      label: '设置…',
+      accelerator: 'CmdOrCtrl+,',
+      registerAccelerator: false,
+      click: triggerMainSettings,
+    }]),
     {
       id: 'open-local-settings',
       label: '我的电脑设置…',
@@ -141,15 +158,11 @@ function buildDesktopExtraMenuItems({
         if (typeof actions.openLocalSettings === 'function') actions.openLocalSettings()
       },
     },
-    ...(omitSettings ? [] : [{
-      id: 'open-settings',
-      label: '桌面设置…',
-      accelerator: 'CmdOrCtrl+,',
-      registerAccelerator: false,
-      click: () => {
-        if (typeof actions.openSettings === 'function') actions.openSettings()
-      },
-    }]),
+    {
+      id: 'open-desktop-settings',
+      label: '桌面端设置…',
+      click: triggerDesktopSettings,
+    },
     {
       id: 'toggle-auto-launch',
       type: 'checkbox',
@@ -168,12 +181,14 @@ function buildDesktopExtraMenuItems({
       click: () => {
         if (updateItem.mode === 'install') {
           if (typeof actions.installUpdate === 'function') actions.installUpdate()
+          else if (typeof actions.openDesktopSettings === 'function') actions.openDesktopSettings()
           else if (typeof actions.openSettings === 'function') actions.openSettings()
           else if (typeof actions.checkUpdates === 'function') actions.checkUpdates()
           return
         }
         if (updateItem.mode === 'open-settings') {
-          if (typeof actions.openSettings === 'function') actions.openSettings()
+          if (typeof actions.openDesktopSettings === 'function') actions.openDesktopSettings()
+          else if (typeof actions.openSettings === 'function') actions.openSettings()
           else if (typeof actions.checkUpdates === 'function') actions.checkUpdates()
           return
         }
@@ -293,11 +308,12 @@ function buildMacAppMenu(options = {}) {
         { type: 'separator' },
         {
           id: 'app-settings',
-          label: '桌面设置…',
+          label: '设置…',
           accelerator: 'CmdOrCtrl+,',
           registerAccelerator: false,
           click: () => {
-            if (typeof actions.openSettings === 'function') actions.openSettings()
+            if (typeof actions.openMainSettings === 'function') actions.openMainSettings()
+            else if (typeof actions.openSettings === 'function') actions.openSettings()
           },
         },
       ]

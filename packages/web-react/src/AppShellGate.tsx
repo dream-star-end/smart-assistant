@@ -3,10 +3,12 @@ import { StudioApp } from "./appLazyViews";
 import type { AuthMode } from "./components/AuthGate";
 import { BootSplash } from "./components/BootSplash";
 import { LazyBoundary } from "./components/ChunkErrorBoundary";
+import { GlobalFileDropOverlay } from "./components/GlobalFileDropOverlay";
 import { createRetryableLazy } from "./components/ui/retryableLazy";
 import { useAuth, type UseAuth } from "./hooks/useAuth";
 import { useSiteReferralAndSsoAuth } from "./hooks/useSiteReferralAndSsoAuth";
 import { useTheme } from "./hooks/useTheme";
+import { useVisualViewportVars } from "./hooks/useVisualViewportVars";
 import { api } from "./lib/api";
 import { isRunningInDesktopApp } from "./lib/desktopClientEnv";
 import { isStudioPath } from "./lib/studio/path";
@@ -99,16 +101,32 @@ function saveLandingStarterPrompt(prompt: string | undefined) {
 }
 
 export function AppShellGate() {
+  useVisualViewportVars();
+  return (
+    <>
+      <GlobalFileDropOverlay />
+      <AppShellGateInner />
+    </>
+  );
+}
+
+function AppShellGateInner() {
   const desktopApp = isRunningInDesktopApp();
+  const [pathname, setPathname] = useState(() => location.pathname);
+  useEffect(() => {
+    const syncPath = () => setPathname(location.pathname);
+    window.addEventListener("popstate", syncPath);
+    return () => window.removeEventListener("popstate", syncPath);
+  }, []);
   const params = new URLSearchParams(location.search);
   const demo = params.get("demo") === "1";
   const resetToken =
-    !demo && location.pathname === "/reset-password" ? params.get("token") || undefined : undefined;
-  const desktopEnroll = !demo && location.pathname === "/desktop/enroll";
-  const nativeAuthorize = !demo && location.pathname === "/auth/native/authorize";
-  const studio = !demo && isStudioPath(location.pathname);
-  const sitePayOrderNo = !demo ? parseSitePayOrderNo(location.pathname) : null;
-  const shareToken = !demo ? parsePublicShareToken(location.pathname) : null;
+    !demo && pathname === "/reset-password" ? params.get("token") || undefined : undefined;
+  const desktopEnroll = !demo && pathname === "/desktop/enroll";
+  const nativeAuthorize = !demo && pathname === "/auth/native/authorize";
+  const studio = !demo && isStudioPath(pathname);
+  const sitePayOrderNo = !demo ? parseSitePayOrderNo(pathname) : null;
+  const shareToken = !demo ? parsePublicShareToken(pathname) : null;
   const routingEnabled =
     !demo &&
     !resetToken &&
@@ -394,6 +412,14 @@ export function AppShellGate() {
           onCycleTheme={cycle}
           onSetTheme={themeState.setTheme}
           userCredits={user?.credits ?? null}
+          onBackToChat={() => {
+            try {
+              window.history.pushState(null, "", "/");
+            } catch {
+              // fallback handled by pathname state
+            }
+            setPathname("/");
+          }}
         />
       </LazyBoundary>
     );

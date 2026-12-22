@@ -28,49 +28,72 @@ const LOCAL_INDEX_HTML = `<!doctype html>
 <title>从简 · 我的电脑</title>
 <style>
 :root {
-  color-scheme: light dark;
-  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --accent: #a5421c;
+  color-scheme: light;
+  font-family: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --accent: #0b66c3;
   --accent-fg: #ffffff;
-  --accent-hover: #8d3716;
-  --accent-soft: #f6ebe6;
-  --canvas: #faf9f6;
+  --accent-hover: #0853a1;
+  --accent-soft: rgba(11, 102, 195, 0.08);
+  --canvas: #f8f8f7;
   --surface: #ffffff;
-  --surface-subtle: #f3f2ed;
-  --surface-hover: #eceae4;
-  --text: #18181b;
-  --text-muted: #5c5a54;
-  --text-faint: #6a6760;
-  --border: rgba(28, 25, 23, 0.09);
-  --border-strong: rgba(28, 25, 23, 0.16);
-  --success: #156e42;
-  --success-soft: rgba(21, 110, 66, 0.1);
-  --warn: #9a5b13;
-  --warn-soft: rgba(154, 91, 19, 0.12);
-  --danger: #b4232c;
-  --danger-soft: rgba(180, 35, 44, 0.1);
+  --surface-subtle: #f4f4f2;
+  --surface-hover: #ecece9;
+  --text: #1a1a1a;
+  --text-muted: #3d3d3c;
+  --text-faint: #595957;
+  --border: rgba(0, 0, 0, 0.07);
+  --border-strong: rgba(0, 0, 0, 0.125);
+  --success: #146f43;
+  --success-soft: rgba(20, 111, 67, 0.1);
+  --warn: #8a520c;
+  --warn-soft: rgba(138, 82, 12, 0.12);
+  --danger: #c22933;
+  --danger-soft: rgba(194, 41, 51, 0.1);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --accent: #66b0ff;
+  --accent-fg: #111112;
+  --accent-hover: #84c1ff;
+  --accent-soft: rgba(102, 176, 255, 0.14);
+  --canvas: #161618;
+  --surface: #1e1e21;
+  --surface-subtle: #242428;
+  --surface-hover: #2c2c31;
+  --text: #f5f5f4;
+  --text-muted: #c6c6c4;
+  --text-faint: #929290;
+  --border: rgba(255, 255, 255, 0.085);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --success: #45c485;
+  --success-soft: rgba(69, 196, 133, 0.14);
+  --warn: #e5a742;
+  --warn-soft: rgba(229, 167, 66, 0.16);
+  --danger: #f4787f;
+  --danger-soft: rgba(244, 120, 127, 0.14);
 }
 @media (prefers-color-scheme: dark) {
-  :root {
-    --accent: #df7e59;
-    --accent-fg: #141416;
-    --accent-hover: #ea9473;
-    --accent-soft: rgba(223, 126, 89, 0.16);
-    --canvas: #141416;
-    --surface: #1b1b1f;
-    --surface-subtle: #222227;
-    --surface-hover: #29292f;
-    --text: #f2f0ec;
-    --text-muted: #9e9b95;
-    --text-faint: #8e8b85;
-    --border: rgba(242, 240, 236, 0.09);
-    --border-strong: rgba(242, 240, 236, 0.16);
-    --success: #42c282;
-    --success-soft: rgba(66, 194, 130, 0.14);
-    --warn: #e0a040;
-    --warn-soft: rgba(224, 160, 64, 0.16);
-    --danger: #f06e75;
-    --danger-soft: rgba(240, 110, 117, 0.15);
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --accent: #66b0ff;
+    --accent-fg: #111112;
+    --accent-hover: #84c1ff;
+    --accent-soft: rgba(102, 176, 255, 0.14);
+    --canvas: #161618;
+    --surface: #1e1e21;
+    --surface-subtle: #242428;
+    --surface-hover: #2c2c31;
+    --text: #f5f5f4;
+    --text-muted: #c6c6c4;
+    --text-faint: #929290;
+    --border: rgba(255, 255, 255, 0.085);
+    --border-strong: rgba(255, 255, 255, 0.15);
+    --success: #45c485;
+    --success-soft: rgba(69, 196, 133, 0.14);
+    --warn: #e5a742;
+    --warn-soft: rgba(229, 167, 66, 0.16);
+    --danger: #f4787f;
+    --danger-soft: rgba(244, 120, 127, 0.14);
   }
 }
 * { box-sizing: border-box; }
@@ -179,7 +202,7 @@ details.card { background: transparent; border: 0; padding: 4px; }
 
   <section id="device-limit-card" class="card card-warn" hidden>
     <h2>已达到设备绑定上限</h2>
-    <p id="device-limit-message" class="status-line">当前账号绑定的电脑数量已达上限。请在「设置 → 设备管理」中移除不常用的电脑后再重试。</p>
+    <p id="device-limit-message" class="status-line">当前账号绑定的电脑数量已达上限。请在「设置 → 我的电脑与渠道」中移除不常用的本机电脑后再重试。</p>
   </section>
 
   <section id="approval" class="card card-warn" hidden>
@@ -189,7 +212,8 @@ details.card { background: transparent; border: 0; padding: 4px; }
     </div>
     <p id="approval-detail" class="approval-detail"></p>
     <div class="actions" style="margin-top:8px">
-      <button id="approve-op" class="btn-primary" type="button">允许</button>
+      <button id="approve-op" class="btn-primary" type="button">允许本次</button>
+      <button id="approve-op-session" type="button" hidden>本会话在此目录自动放行常规操作</button>
       <button id="deny-op" class="btn-danger" type="button">拒绝</button>
     </div>
     <ul id="approval-queue" class="approval-queue" hidden></ul>
@@ -235,6 +259,7 @@ const approvalSection = document.getElementById('approval')
 const approvalHeading = document.getElementById('approval-heading')
 const approvalCountdown = document.getElementById('approval-countdown')
 const approvalDetail = document.getElementById('approval-detail')
+const approveSessionButton = document.getElementById('approve-op-session')
 const approvalQueueEl = document.getElementById('approval-queue')
 const startEnrollButton = document.getElementById('start-enroll')
 const rebindDeviceButton = document.getElementById('rebind-device')
@@ -350,6 +375,9 @@ function renderApprovals() {
       : '需要你确认操作'
   }
   if (approvalDetail) approvalDetail.textContent = formatApprovalDetail(head.summary || {})
+  if (approveSessionButton) {
+    approveSessionButton.hidden = head.summary?.canTrustSession !== true
+  }
   if (approvalCountdown) {
     const remainSec = head.deadlineAt > 0 ? Math.max(0, Math.ceil((head.deadlineAt - Date.now()) / 1000)) : 0
     approvalCountdown.textContent = remainSec > 0 ? (remainSec + ' 秒后自动拒绝') : ''
@@ -404,10 +432,14 @@ function enqueueApproval(payload) {
   renderApprovals()
 }
 
-async function resolveApproval(opId, allow) {
+async function resolveApproval(opId, allow, scope) {
   if (!opId) return
   try {
-    await invoke({ type: allow ? 'approve-op' : 'deny-op', id: opId })
+    await invoke(
+      allow && scope === 'session'
+        ? { type: 'approve-op', id: opId, scope: 'session' }
+        : { type: allow ? 'approve-op' : 'deny-op', id: opId },
+    )
   } catch {
     /* */
   }
@@ -528,7 +560,7 @@ function renderWorkspaces(roots, workspaceItems) {
           status.textContent = friendlyWorkspaceError(res?.message || res?.error)
         }
       } catch {
-        status.textContent = '移除工作区失败，请稍后重试。'
+        status.textContent = '移除本机目录失败，请稍后重试。'
       } finally {
         removeBtn.disabled = false
         void refreshStatus()
@@ -614,7 +646,7 @@ function showConnection(st) {
         : state === 'folder' ? '请在下方添加项目文件夹，从简只会在授权目录内工作。'
         : state === 'starting' ? '正在启动并连接这台电脑…'
         : state === 'paused' ? '已暂停使用我的电脑，重新开启即可恢复。'
-        : state === 'limit' ? '当前账号绑定设备已达上限，请在设备管理中移除不常用设备后重试。'
+        : state === 'limit' ? '当前账号绑定电脑已达上限，请在「设置 → 我的电脑与渠道」中移除不常用的本机电脑后重试。'
         : state === 'revoked' ? '这台电脑的授权已撤销，点击下方「重新授权」即可恢复。'
         : state === 'unavailable' ? (st.bootstrapMessage || '当前服务暂未开放「我的电脑」功能。')
         : st.hostError ? friendlyHostError(st.hostError)
@@ -656,6 +688,9 @@ function showConnection(st) {
 
 function applyStatus(st) {
   if (!st || typeof st !== 'object') return
+  if (st.themeMode === 'dark' || st.themeMode === 'light') {
+    document.documentElement.dataset.theme = st.themeMode
+  }
 
   if (lastNativeState !== st.nativeState || lastStatus &&
       (lastStatus.tunnelState !== st.tunnelState || lastStatus.phase !== st.phase)) status.textContent = ''
@@ -787,7 +822,7 @@ document.getElementById('choose-workspace')?.addEventListener('click', async () 
       status.textContent = friendlyWorkspaceError(result?.message || result?.error)
     }
   } catch {
-    status.textContent = '选择工作区失败，请稍后重试。'
+    status.textContent = '选择本机目录失败，请稍后重试。'
   }
   void refreshStatus()
 })
@@ -795,6 +830,11 @@ document.getElementById('choose-workspace')?.addEventListener('click', async () 
 document.getElementById('approve-op')?.addEventListener('click', async () => {
   if (!currentOpId) return
   await resolveApproval(currentOpId, true)
+})
+
+document.getElementById('approve-op-session')?.addEventListener('click', async () => {
+  if (!currentOpId) return
+  await resolveApproval(currentOpId, true, 'session')
 })
 
 document.getElementById('deny-op')?.addEventListener('click', async () => {

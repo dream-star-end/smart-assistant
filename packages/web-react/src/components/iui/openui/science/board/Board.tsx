@@ -125,7 +125,7 @@ function Workbench({ session, preset, verify, scriptName, scriptUrl, retained, c
     {s.tab !== "large" && <div className="flex min-w-0 flex-wrap items-center gap-2 text-muted wrap-anywhere">
       <span data-source="">{s.session.source}</span>
       {original && verify === "matched" && <span data-sha256-status="matched">文件校验通过</span>}
-      {original && verify === "mismatch" && <span data-sha256-status="mismatch" role="alert" className="text-danger-fg">数据与原文件不符，请先让助手核对。</span>}
+      {original && verify === "mismatch" && <span data-sha256-status="mismatch" role="alert" className="text-danger">数据与原文件不符，请先让助手核对。</span>}
       {original && verify === "unavailable" && <span data-sha256-status="unavailable">浏览器无法核验文件</span>}
     </div>}
     {s.tab === "analysis" ?
@@ -142,6 +142,6 @@ function Workbench({ session, preset, verify, scriptName, scriptUrl, retained, c
       <summary className="min-h-11 cursor-pointer py-2">图表详情</summary>{tools}
     </details>}
     {feedback && <span role="status">{feedback}</span>}
-    {error && <span role="alert" className="text-danger-fg">{error}</span>}
+    {error && <span role="alert" className="text-danger">{error}</span>}
   </section>;
 }

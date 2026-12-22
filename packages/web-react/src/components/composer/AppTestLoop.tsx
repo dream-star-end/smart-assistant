@@ -10,8 +10,8 @@ const scope = {
 };
 
 function Summary({ report }: { report: LoopReport }) {
-  const color = report.state === "passed" || report.state === "fixed" ? "text-success-fg"
-    : report.state === "blocked" ? "text-warning-fg" : "text-danger-fg";
+  const color = report.state === "passed" || report.state === "fixed" ? "text-success"
+    : report.state === "blocked" ? "text-warning" : "text-danger";
   return (
     <section className="oc-surface-card grid min-w-0 gap-2 p-3 text-meta" aria-label="测试报告摘要">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -25,8 +25,8 @@ function Summary({ report }: { report: LoopReport }) {
         {report.rows.map((row, index) => (
           <div key={index} className="grid grid-cols-2 gap-1 border-t border-border pt-2">
             <span>{index ? `修复 ${index}` : "基线"} · {" "}
-              <span className={row.state === "passed" ? "text-success-fg"
-                : row.state === "blocked" ? "text-warning-fg" : "text-danger-fg"}>
+              <span className={row.state === "passed" ? "text-success"
+                : row.state === "blocked" ? "text-warning" : "text-danger"}>
                 {row.state === "passed" ? "通过" : row.state === "blocked" ? "受阻" : "失败"}
               </span>
             </span>

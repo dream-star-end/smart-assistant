@@ -456,6 +456,9 @@ export function renderAuthenticatedWorkspace(
           setMobileNavOpen={overlays.setMobileNavOpen} unreadCount={unreadSessions.unreadIds.size}
           selectSession={selectSession} handleNew={handleNew} newSessionInProject={newSessionInProject}
           startInProject={composerSend.startInProject} setDraftProject={setDraftProject}
+          models={models} lockedModels={lockedModels} modelId={catalog.modelId}
+          modelsLoading={catalog.modelsLoading} selectModel={modelCollab.selectModel}
+          handleLockedSelect={navActions.handleLockedSelect} uploadMedia={composerSend.uploadMedia}
           setComposerPrefill={overlays.setComposerPrefill}
           setUngroupedAssetsOpen={projectOverlays.setUngroupedAssetsOpen}
           setProjectSettings={projectOverlays.setProjectSettings}

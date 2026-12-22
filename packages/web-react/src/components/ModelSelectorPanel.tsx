@@ -996,7 +996,7 @@ export function ModelSelectorPanel({
           side={side}
           align={align}
           sideOffset={side === 'top' ? 8 : undefined}
-          collisionPadding={viewportClass === 'medium' ? 12 : 8}
+          collisionPadding={16}
           data-testid="model-picker-two-col"
           className="model-picker-popover oc-surface-popover flex w-[min(620px,calc(100vw-24px))] flex-col overflow-hidden p-0"
         >
@@ -1041,7 +1041,7 @@ export function ModelSelectorPanel({
         side={side}
         align={align}
         sideOffset={side === 'top' ? 8 : undefined}
-        collisionPadding={viewportClass === 'medium' ? 12 : 8}
+        collisionPadding={16}
         data-testid="model-picker-single-col"
         className="model-picker-popover oc-surface-popover flex w-[min(340px,calc(100vw-24px))] min-w-[15.5rem] flex-col overflow-hidden p-1.5"
       >

@@ -3,12 +3,13 @@
 // "not open" page with a way back to chat.
 
 import { Clapperboard, MessageSquare, Moon, Sun } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { type MouseEvent, useCallback, useEffect, useState } from "react";
 
 import { useStudioAvailability } from "../../hooks/useStudioProviders";
 import type { Theme } from "../../hooks/useTheme";
 import { type StudioRoute, parseStudioPath, studioHref } from "../../lib/studio/path";
 import type { AuthSession } from "../../lib/types";
+import { BrandMark } from "../BrandMark";
 import { useToast } from "../ui";
 import "./studio.css";
 import { ProjectShell } from "./ProjectShell";
@@ -21,6 +22,7 @@ export interface StudioAppProps {
   onCycleTheme: () => void;
   onSetTheme?: (theme: Theme) => void;
   userCredits?: string | null;
+  onBackToChat?: () => void;
 }
 
 function resolveDark(theme: string): boolean {
@@ -38,6 +40,7 @@ export function StudioApp({
   onCycleTheme,
   onSetTheme,
   userCredits,
+  onBackToChat,
 }: StudioAppProps) {
   const availability = useStudioAvailability(auth);
   const toast = useToast();
@@ -85,21 +88,48 @@ export function StudioApp({
     toast(nextDark ? "已切换至深色主题" : "已切换至浅色主题", "info");
   }, [dark, onSetTheme, onCycleTheme, toast]);
 
+  const handleBackToChat = useCallback(
+    (event?: MouseEvent<HTMLAnchorElement>) => {
+      if (
+        event &&
+        (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0)
+      ) {
+        return;
+      }
+      if (onBackToChat) {
+        event?.preventDefault();
+        onBackToChat();
+        return;
+      }
+      const navEvent = new CustomEvent("clarvy:navigate-chat", { cancelable: true });
+      if (!window.dispatchEvent(navEvent)) {
+        event?.preventDefault();
+      }
+    },
+    [onBackToChat],
+  );
+
   return (
     <div className="studio-root" data-testid="studio-root">
       {route?.kind !== "project" || availability.state !== "available" ? (
-        <nav className="st-rail" aria-label="工作台导航">
-          <div className="st-brand" aria-hidden="true">
-            从
+        <nav className="st-rail" aria-label="媒体工坊导航">
+          <div className="mb-3.5" aria-hidden="true">
+            <BrandMark className="size-8" rounded="rounded-lg" flat />
           </div>
-          <a className="st-ri" href="/" title="对话" aria-label="对话">
+          <a
+            className="st-ri"
+            href="/"
+            title="返回对话"
+            aria-label="返回对话"
+            onClick={handleBackToChat}
+          >
             <MessageSquare />
           </a>
           <a
             className="st-ri"
             href="/studio"
-            title="媒体工作台"
-            aria-label="媒体工作台"
+            title="媒体工坊"
+            aria-label="媒体工坊"
             aria-current="page"
             onClick={(e) => {
               e.preventDefault();
@@ -127,16 +157,16 @@ export function StudioApp({
         ) : availability.state === "unavailable" ? (
           <StateView
             kind="closed"
-            title="媒体工作台暂未开放"
+            title="媒体工坊暂未开放"
             body="目前只对部分账号开放。开放后，这里会出现你的影片项目。"
-            action={{ label: "回到对话", href: "/" }}
+            action={{ label: "回到对话", href: "/", onClick: handleBackToChat }}
           />
         ) : !route ? (
           <StateView
             kind="closed"
             title="页面不存在"
             body="链接可能已失效。"
-            action={{ label: "回到工作台", onClick: () => navigate({ kind: "home" }, true) }}
+            action={{ label: "回到媒体工坊", onClick: () => navigate({ kind: "home" }, true) }}
           />
         ) : route.kind === "home" ? (
           <StudioHome
@@ -144,6 +174,7 @@ export function StudioApp({
             providers={availability.providers}
             navigate={navigate}
             userCredits={userCredits}
+            onBackToChat={handleBackToChat}
           />
         ) : (
           <ProjectShell
@@ -156,6 +187,7 @@ export function StudioApp({
             page={route.page}
             providers={availability.providers}
             navigate={navigate}
+            onBackToChat={handleBackToChat}
           />
         )}
       </div>

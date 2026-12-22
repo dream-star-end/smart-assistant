@@ -3,8 +3,18 @@ import path from 'node:path'
 import { resolveUpdateMenuPresentation } from './desktop-menu.mjs'
 import { localModeTrayLabel } from './localMode.mjs'
 
-export function shouldHideInsteadOfClose({ isQuitting, closeToTray, smokeTest } = {}) {
-  return smokeTest !== true && isQuitting !== true && closeToTray === true
+export function shouldHideInsteadOfClose({
+  isQuitting,
+  closeToTray,
+  closeToTrayExplicit,
+  remoteAccess,
+  localBridgeActive,
+  smokeTest,
+} = {}) {
+  if (smokeTest === true || isQuitting === true) return false
+  if (closeToTray === true) return true
+  if (closeToTrayExplicit === true) return false
+  return remoteAccess === true || localBridgeActive === true
 }
 
 /**
@@ -243,7 +253,7 @@ export function buildTrayMenuTemplate({
         },
     { type: 'separator' },
     {
-      label: '退出',
+      label: '退出从简',
       click: onQuit,
     },
   )
@@ -322,7 +332,8 @@ export function createDesktopTray({
         tunnelState: state.tunnelState,
       })
       const base = typeof tooltip === 'string' ? tooltip : ''
-      const bits = [base, mode].filter(Boolean)
+      const remoteHint = state.remoteAccess === true ? '跨设备访问在线' : ''
+      const bits = [base, mode, remoteHint].filter(Boolean)
       const next = bits.join(' · ')
       if (next) tray.setToolTip(next)
     }

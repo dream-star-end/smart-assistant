@@ -1,8 +1,13 @@
 // OCV5-593 shared states (d09): loading skeleton, closed / not found, coming soon, error.
 
 import { CircleAlert, Clapperboard, Hourglass } from 'lucide-react'
+import type { MouseEvent } from 'react'
 
-type Action = { label: string; href?: string; onClick?: () => void }
+type Action = {
+  label: string
+  href?: string
+  onClick?: (event?: MouseEvent<HTMLAnchorElement>) => void
+}
 
 export function StateView(props: {
   kind: 'loading' | 'closed' | 'soon' | 'error'
@@ -66,14 +71,19 @@ export function StateView(props: {
         {props.body ? <div className="st-cap">{props.body}</div> : null}
         {props.action ? (
           props.action.href ? (
-            <a className="st-btn st-btn-sm" href={props.action.href} style={{ marginTop: 6 }}>
+            <a
+              className="st-btn st-btn-sm"
+              href={props.action.href}
+              onClick={props.action.onClick}
+              style={{ marginTop: 6 }}
+            >
               {props.action.label}
             </a>
           ) : (
             <button
               type="button"
               className="st-btn st-btn-sm"
-              onClick={props.action.onClick}
+              onClick={() => props.action?.onClick?.()}
               style={{ marginTop: 6 }}
             >
               {props.action.label}

@@ -22,7 +22,9 @@ import {
 } from "../lib/taskboardFeature";
 import type { TutorialActionContext } from "../lib/tutorialActions";
 import type { TutorialCase, TutorialCaseId } from "../lib/tutorialCaseCatalog";
-import type { AuthSession, ChatProject, Message, PublicConfig, PublicModel, Session, User } from "../lib/types";
+import type { AuthSession, ChatProject, LockedPublicModel, Message, PublicConfig, PublicModel, Session, User } from "../lib/types";
+import type { MediaRef } from "../lib/chat/frames";
+import type { LockedSelectInfo } from "./modelSelectorMeta";
 import type { AccountSwitchNotice } from "./AccountSwitchNotice";
 import type { AuthGate, AuthMode } from "./AuthGate";
 import type { BootSplash } from "./BootSplash";
@@ -165,6 +167,7 @@ export type PreWorkspaceGateInput = {
   dismissAuthRecovery: () => void;
   desktopEnroll: boolean;
   studio: boolean;
+  onBackToChatFromStudio?: () => void;
   auth: AuthSession | null;
   user: User | null;
   authMode: AuthMode;
@@ -295,7 +298,12 @@ export function renderPreWorkspaceView(input: PreWorkspaceGateInput): ReactNode 
   if (input.studio && input.auth) {
     return (
       <LazyBoundary fallback={<views.SplashFallback />}>
-        <views.StudioApp auth={input.auth} theme={input.theme} onCycleTheme={input.cycle} />
+        <views.StudioApp
+          auth={input.auth}
+          theme={input.theme}
+          onCycleTheme={input.cycle}
+          onBackToChat={input.onBackToChatFromStudio}
+        />
       </LazyBoundary>
     );
   }
@@ -361,7 +369,14 @@ export type AppWorkspaceMainBranchProps = {
   selectSession: (id: string) => void;
   handleNew: () => void;
   newSessionInProject: (projectId: string) => void;
-  startInProject: (projectId: string, text: string) => void;
+  startInProject: (projectId: string, text: string, media?: MediaRef[]) => void;
+  models?: PublicModel[];
+  lockedModels?: LockedPublicModel[];
+  modelId?: string;
+  modelsLoading?: boolean;
+  selectModel?: (id: string) => void;
+  handleLockedSelect?: (info: LockedSelectInfo) => void;
+  uploadMedia?: (file: File) => Promise<MediaRef>;
   setDraftProject: (projectId: string | null) => void;
   setComposerPrefill: React.Dispatch<React.SetStateAction<ComposerPrefillState | null>>;
   setUngroupedAssetsOpen: React.Dispatch<React.SetStateAction<boolean>>;

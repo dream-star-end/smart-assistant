@@ -164,3 +164,37 @@ it('one race ladder followed by a network failure keeps the network recovery pat
   expect(refreshCalls(fetcher)).toBe(7)
   expect(localStorage.getItem('oc_auth_hint')).toBe('1')
 })
+
+it('does not show session-expired error when boot refresh reports missing cookie (VALIDATION) or storage is unavailable', async () => {
+  const missingCookie = () => reply({ error: { code: 'VALIDATION', message: 'refresh_token is required' } }, 400)
+  const fetcher = vi.fn<typeof fetch>(async url => String(url) === '/api/auth/refresh' ? missingCookie() : reply({ ok: true }))
+  vi.stubGlobal('fetch', fetcher)
+
+  // Stale hint in localStorage but browser has no refresh cookie -> quiet clean login, no red expired alert
+  localStorage.setItem('oc_auth_hint', '1')
+  const onClearAuth = vi.fn()
+  const onSessionExpired = vi.fn()
+  const stale = renderHook(() => useAuth({ demo: false, initialUser: null, onClearAuth, onSessionExpired }))
+  await waitFor(() => expect(onClearAuth).toHaveBeenCalledTimes(1))
+  expect(stale.result.current.authError).toBeNull()
+  expect(onSessionExpired).not.toHaveBeenCalled()
+  expect(localStorage.getItem('oc_auth_hint')).toBeNull()
+  stale.unmount()
+
+  // Storage blocked (privacy mode): hasAuthHint fails open to probe cookie, but 401 does not flash expired alert
+  fetcher.mockImplementation(async url => String(url) === '/api/auth/refresh' ? invalid() : reply({ ok: true }))
+  const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+    throw new DOMException('blocked', 'SecurityError')
+  })
+  try {
+    const privClear = vi.fn()
+    const privExpired = vi.fn()
+    const priv = renderHook(() => useAuth({ demo: false, initialUser: null, onClearAuth: privClear, onSessionExpired: privExpired }))
+    await waitFor(() => expect(privClear).toHaveBeenCalledTimes(1))
+    expect(priv.result.current.authError).toBeNull()
+    expect(privExpired).not.toHaveBeenCalled()
+    priv.unmount()
+  } finally {
+    getItemSpy.mockRestore()
+  }
+})

@@ -148,7 +148,7 @@ describe("ProjectSettingsDialog", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "文件" }));
     await waitFor(() => expect(screen.getByRole("tab", { name: "文件" })).toHaveAttribute("aria-selected", "true"));
-    expect(screen.getByRole("button", { name: "上传参考资料" })).toBeTruthy();
+    expect(document.querySelector('label[aria-label="上传参考资料"]')).toBeTruthy();
     expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
     expect(api.listProjectAssets).toHaveBeenCalledWith(auth, "p1");
 

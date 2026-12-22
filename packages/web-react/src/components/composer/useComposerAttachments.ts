@@ -27,6 +27,26 @@ import { useToast } from "../ui";
 type AttachState = { key: string | undefined; items: OwnedAttach[] };
 type UploadFn = (file: File, onProgress?: (sent: number, total: number) => void) => Promise<MediaRef>;
 
+export const CLARVY_DROP_FILES_EVENT = "clarvy:drop-files";
+
+let activeComposerDropTargets = 0;
+
+export function hasActiveComposerDropTarget(): boolean {
+  return activeComposerDropTargets > 0;
+}
+
+export function dispatchComposerDropFiles(files: File[]): boolean {
+  if (typeof window === "undefined" || files.length === 0 || !hasActiveComposerDropTarget()) {
+    return false;
+  }
+  const event = new CustomEvent<{ files: File[] }>(CLARVY_DROP_FILES_EVENT, {
+    detail: { files },
+    cancelable: true,
+  });
+  window.dispatchEvent(event);
+  return true;
+}
+
 const isFileDrag = (e: { dataTransfer: DataTransfer | null }) =>
   Array.from(e.dataTransfer?.types ?? []).includes("Files");
 
@@ -95,6 +115,7 @@ function createShellDragProps(
     },
     onDrop: (e: DragEvent<HTMLDivElement>) => {
       e.preventDefault();
+      (e.nativeEvent as Event & { __clarvyHandledDrop?: boolean }).__clarvyHandledDrop = true;
       dragDepthRef.current = 0;
       setDragActive(false);
       if (!canAcceptDrop) return;
@@ -225,9 +246,28 @@ export function useComposerAttachments(
     }
   };
 
+  const canAcceptDrop = !disabled && !!onUpload;
+  const onFilesRef = useRef(onFiles);
+  onFilesRef.current = onFiles;
+  useEffect(() => {
+    if (!canAcceptDrop || typeof window === "undefined") return;
+    activeComposerDropTargets += 1;
+    const handleGlobalDrop = (e: Event) => {
+      const files = (e as CustomEvent<{ files?: File[] }>).detail?.files;
+      if (files && files.length > 0) {
+        void onFilesRef.current(files);
+      }
+    };
+    window.addEventListener(CLARVY_DROP_FILES_EVENT, handleGlobalDrop);
+    return () => {
+      activeComposerDropTargets = Math.max(0, activeComposerDropTargets - 1);
+      window.removeEventListener(CLARVY_DROP_FILES_EVENT, handleGlobalDrop);
+    };
+  }, [canAcceptDrop]);
+
   const overTotal = bytesRef.current > MAX_UPLOAD_TOTAL_BYTES;
   const limitMsg = overTotal ? attachmentTotalLimitMessage(bytesRef.current) : notice;
-  const dragProps = createShellDragProps(!disabled && !!onUpload, dragActive, dragDepthRef, setDragActive, onFiles);
+  const dragProps = createShellDragProps(canAcceptDrop, dragActive, dragDepthRef, setDragActive, onFiles);
   const [uploading, attachFailed, attachFailTitle, doneMedia] = summarizeAttachmentStatus(items);
   return [
     items, settled, setItems, revoke, remove, uploadOne, onFiles, fileRef, fileInputId,

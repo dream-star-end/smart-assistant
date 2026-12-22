@@ -11,13 +11,24 @@ import {
   shouldHideInsteadOfClose,
 } from '../src/desktop-tray.mjs'
 
-test('shouldHideInsteadOfClose only intercepts close when the persisted toggle is on', () => {
+test('shouldHideInsteadOfClose intercepts close when closeToTray is on OR remoteAccess/localBridgeActive is enabled without explicit opt-out', () => {
   assert.equal(shouldHideInsteadOfClose({ closeToTray: true }), true)
   assert.equal(shouldHideInsteadOfClose({ closeToTray: true, isQuitting: false, smokeTest: false }), true)
   assert.equal(shouldHideInsteadOfClose({ closeToTray: false }), false)
   assert.equal(shouldHideInsteadOfClose({ closeToTray: true, isQuitting: true }), false)
   assert.equal(shouldHideInsteadOfClose({ closeToTray: true, smokeTest: true }), false)
   assert.equal(shouldHideInsteadOfClose({}), false)
+  // Auto-keep alive in tray when remote access or local bridge is active unless user explicitly opted out.
+  assert.equal(shouldHideInsteadOfClose({ closeToTray: false, remoteAccess: true }), true)
+  assert.equal(shouldHideInsteadOfClose({ closeToTray: false, localBridgeActive: true }), true)
+  assert.equal(
+    shouldHideInsteadOfClose({ closeToTray: false, closeToTrayExplicit: true, remoteAccess: true }),
+    false,
+  )
+  assert.equal(
+    shouldHideInsteadOfClose({ closeToTray: false, remoteAccess: true, isQuitting: true }),
+    false,
+  )
 })
 
 test('resolveTrayIconCandidates includes packaged PNG, extraResources fallback, ico, and executable on win32, and skips ico/execPath on darwin', () => {
@@ -200,7 +211,7 @@ test('buildTrayMenuTemplate exposes slim 6-7 item tray menu without low-frequenc
   const pilot = hidden.find((item) => item.label === '从简桌面助手')
   const openSettings = hidden.find((item) => item.label === '桌面设置…')
   const about = hidden.find((item) => item.label === '关于从简')
-  const quit = hidden.find((item) => item.label === '退出')
+  const quit = hidden.find((item) => item.label === '退出从简')
   assert.ok(pilot && openSettings && about && quit)
   assert.equal(hidden.some((item) => item.label === '开机自启'), false)
   assert.equal(hidden.some((item) => item.label === '关闭时最小化到托盘'), false)

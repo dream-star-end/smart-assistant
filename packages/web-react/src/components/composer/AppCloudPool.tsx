@@ -4,7 +4,7 @@ import { Button } from "../ui";
 import { poolBrief, poolStates, poolTargets, readCloudPoolReport, type PoolMode, type PoolReport, type PoolTarget } from "./cloudPoolReport";
 
 type Props = { onDraft: (text: string) => void; onClose: () => void };
-const colors = { passed: "text-success-fg", failed: "text-danger-fg", blocked: "text-warning-fg" };
+const colors = { passed: "text-success", failed: "text-danger", blocked: "text-warning" };
 const liveOptions = [
   { id: "watch", label: "只看画面", detail: "仅查看实时画面，不授予操作权限。" },
   { id: "manual", label: "手动触控", detail: "另行授权后，在串流页接管点按、滑动与返回。" },
@@ -45,7 +45,7 @@ function Results({ report }: { report: PoolReport }) {
         ))}
       </dl>
       {report.uncertain > 0
-        ? <div className="grid gap-1 text-warning-fg">
+        ? <div className="grid gap-1 text-warning">
             <strong>清理待核实 · {report.uncertain}</strong>
             <span>保持相关槽位隔离。请先人工核查进程、监听和临时目录，再按本次代际恢复。</span>
           </div>
@@ -69,7 +69,7 @@ function Results({ report }: { report: PoolReport }) {
           </div>
           {row.state !== "passed" && <code className="break-all text-caption">{row.code}</code>}
           {row.state !== "passed" && row.kind === "Android AVD" && streamHelp(row.code)}
-          {row.cleanupHint && <span className="text-warning-fg">待核查：{row.cleanupHint}</span>}
+          {row.cleanupHint && <span className="text-warning">待核查：{row.cleanupHint}</span>}
         </div>
       ))}
     </section>

@@ -136,12 +136,12 @@ test('applyWindowsAppearance catches unavailable Mica and still applies opaque f
       platform: 'win32',
       systemVersion: '10.0.22631',
     }),
-    { usedMica: false, material: 'none', backgroundColor: '#faf9f6' },
+    { usedMica: false, material: 'none', backgroundColor: '#f8f8f7' },
   )
   assert.deepEqual(calls, [
     ['material', 'mica'],
     ['material', 'none'],
-    ['color', '#faf9f6'],
+    ['color', '#f8f8f7'],
   ])
 })
 

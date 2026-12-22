@@ -86,7 +86,46 @@ export function summarizeApprovalRequest(info = {}) {
     summary: String(detail.summary || info.summary || ''),
     riskReason: String(detail.riskReason || info.riskReason || ''),
     workspaceRoot: String(detail.workspaceRoot || ''),
+    canTrustSession: detail.canTrustSession === true,
   }
+}
+
+/**
+ * Present the approval window without hiding behind a maximized main window.
+ * - If Clarvy's main window is currently focused in the foreground, bring the approval
+ *   window to the front and focus it so it is never buried behind the main window.
+ * - If the user is working in another app, show it without stealing keyboard focus and
+ *   cue via taskbar flash / dock bounce.
+ */
+export function presentApprovalWindow(
+  win,
+  { mainWindow = null, platform = typeof process !== 'undefined' ? process.platform : '', app = null } = {},
+) {
+  if (!win || win.isDestroyed?.()) return { mode: 'skipped' }
+  const mainFocused = Boolean(
+    mainWindow &&
+      !mainWindow.isDestroyed?.() &&
+      typeof mainWindow.isFocused === 'function' &&
+      mainWindow.isFocused() === true,
+  )
+  if (mainFocused) {
+    if (win.isMinimized?.()) win.restore?.()
+    if (typeof win.show === 'function') win.show()
+    if (typeof win.moveTop === 'function') win.moveTop()
+    if (typeof win.focus === 'function') win.focus()
+    return { mode: 'foreground' }
+  }
+  if (!win.isVisible?.()) {
+    if (typeof win.showInactive === 'function') win.showInactive()
+  }
+  if (typeof win.moveTop === 'function') win.moveTop()
+  if (platform === 'win32') {
+    win.flashFrame?.(true)
+    if (mainWindow && !mainWindow.isDestroyed?.()) mainWindow.flashFrame?.(true)
+  } else if (platform === 'darwin') {
+    app?.dock?.bounce?.('informational')
+  }
+  return { mode: 'inactive' }
 }
 
 export function buildApprovalPendingPayload(info = {}, { now = () => Date.now(), timeoutMs = APPROVAL_TIMEOUT_MS } = {}) {

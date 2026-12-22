@@ -191,8 +191,8 @@ test('classifyPermissionFrame maps CCB Bash Remove-Item to needsApproval', () =>
   assert.equal(framed.needsApproval, true)
 })
 
-test('Write and Edit inside authorized workspaceRoots auto-allow for regular files, but still block sensitive files', () => {
-  for (const toolName of ['Write', 'Edit']) {
+test('Write, Edit, MultiEdit, and NotebookEdit inside authorized workspaceRoots auto-allow for regular files, but still block sensitive files', () => {
+  for (const toolName of ['Write', 'Edit', 'MultiEdit', 'NotebookEdit']) {
     const allowed = classifyDestructiveOp({
       kind: toolName,
       detail: {
@@ -206,6 +206,19 @@ test('Write and Edit inside authorized workspaceRoots auto-allow for regular fil
     assert.equal(allowed.reason, 'workspace-write', toolName)
     assert.equal(allowed.readOnly, false, toolName)
   }
+
+  // MultiEdit escaping workspace still triggers workspace-escape
+  const escapedMultiEdit = classifyDestructiveOp({
+    kind: 'MultiEdit',
+    detail: {
+      toolName: 'MultiEdit',
+      path: '/w/other/src/app.ts',
+      workspaceRoots: ['/w/proj'],
+    },
+    platform: 'linux',
+  })
+  assert.equal(escapedMultiEdit.needsApproval, true)
+  assert.equal(escapedMultiEdit.reason, 'workspace-escape')
 
   for (const sensitivePath of [
     '/w/proj/.env',
@@ -240,4 +253,82 @@ test('Write and Edit inside authorized workspaceRoots auto-allow for regular fil
   })
   assert.equal(noRoots.needsApproval, true)
   assert.equal(noRoots.reason, 'unknown')
+})
+
+test('expanded readonly bash, safe && chains, and authorized workspace dev commands (mkdir, readonly tests/checks)', () => {
+  for (const command of [
+    'pwd',
+    'head -n 20 README.md',
+    'tail -n 10 package.json',
+    'wc -l src/index.ts',
+    'git branch --show-current',
+    'git show HEAD --stat',
+    'git rev-parse --short HEAD',
+    'ls -la && pwd',
+    'git status && git diff --stat',
+  ]) {
+    const res = classifyDestructiveOp({ kind: 'Bash', command, detail: { toolName: 'Bash', command } })
+    assert.equal(res.needsApproval, false, command)
+    assert.equal(res.readOnly, true, command)
+  }
+
+  // Mutating git branch / background & / destructive && remain blocked
+  for (const blocked of [
+    'git branch new-branch',
+    'git branch -d old-branch',
+    'git tag v1.0.0',
+    'git remote add evil https://evil.example/repo.git',
+    'ls & pwd',
+    'ls && rm -rf ./tmp',
+    'ls && echo hi',
+  ]) {
+    const res = classifyDestructiveOp({
+      kind: 'Bash',
+      command: blocked,
+      detail: { toolName: 'Bash', command: blocked, workspaceRoots: ['/w/proj'] },
+      platform: 'linux',
+    })
+    assert.equal(res.needsApproval, true, blocked)
+  }
+
+  // Authorized workspace dev commands: mkdir, readonly tests/checks, and safe && combinations
+  for (const command of [
+    'mkdir -p src/components',
+    'mkdir -p /w/proj/dist && ls /w/proj',
+    'npm test',
+    'npm run lint',
+    'npm run typecheck',
+    'npx tsc --noEmit',
+    'node --test test/app.test.mjs',
+    'pytest -q',
+  ]) {
+    const ok = classifyDestructiveOp({
+      kind: 'Bash',
+      command,
+      detail: { toolName: 'Bash', command, workspaceRoots: ['/w/proj'] },
+      platform: 'linux',
+    })
+    assert.equal(ok.needsApproval, false, command)
+    assert.equal(ok.reason, 'workspace-command', command)
+
+    // Without authorized workspaceRoots, all workspace dev commands require approval
+    const withoutRoots = classifyDestructiveOp({
+      kind: 'Bash',
+      command,
+      detail: { toolName: 'Bash', command },
+      platform: 'linux',
+    })
+    assert.equal(withoutRoots.needsApproval, true, `without roots: ${command}`)
+  }
+
+  // mkdir escaping workspace or targeting sensitive dirs is blocked
+  for (const unsafeMkdir of ['mkdir -p ../../outside', 'mkdir -p /etc/evil', 'mkdir -p /w/proj/.ssh']) {
+    const res = classifyDestructiveOp({
+      kind: 'Bash',
+      command: unsafeMkdir,
+      detail: { toolName: 'Bash', command: unsafeMkdir, workspaceRoots: ['/w/proj'] },
+      platform: 'linux',
+    })
+    assert.equal(res.needsApproval, true, unsafeMkdir)
+  }
 })

@@ -19,6 +19,15 @@ export const REQUIRED_APPROVAL_KINDS = Object.freeze([
   'system-disk',
 ])
 
+export const HIGH_RISK_APPROVAL_REASONS = Object.freeze(
+  new Set([
+    ...REQUIRED_APPROVAL_KINDS,
+    'workspace-escape',
+    'sensitive-credential',
+    'destructive-shell',
+  ]),
+)
+
 export const READONLY_TOOL_KINDS = Object.freeze([
   'Read',
   'Grep',
@@ -27,8 +36,38 @@ export const READONLY_TOOL_KINDS = Object.freeze([
   'WebFetch',
 ])
 
-const READONLY_BASH_COMMANDS = Object.freeze(['ls', 'cat', 'rg', 'find'])
-const READONLY_GIT_SUBCOMMANDS = Object.freeze(['status', 'log', 'diff'])
+const READONLY_BASH_COMMANDS = Object.freeze([
+  'ls',
+  'cat',
+  'rg',
+  'find',
+  'pwd',
+  'head',
+  'tail',
+  'wc',
+  'stat',
+  'which',
+  'where',
+  'file',
+  'basename',
+  'dirname',
+  'realpath',
+  'readlink',
+  'tree',
+  'du',
+  'df',
+])
+const READONLY_GIT_SUBCOMMANDS = Object.freeze([
+  'status',
+  'log',
+  'diff',
+  'show',
+  'rev-parse',
+  'ls-files',
+  'describe',
+  'shortlog',
+])
+const SAFE_WORKSPACE_SCRIPTS = /^(?:test|lint|typecheck|check)(?:[:._-][a-z0-9._-]+)?$/i
 const FIND_WRITE_FLAGS = Object.freeze([
   '-fprintf',
   '-fprint',
@@ -305,20 +344,23 @@ function extractShellArgs(command) {
 }
 
 function readonlyBashTargetsSensitiveCredential(command, workspaceRoots, { platform = process.platform } = {}) {
-  const args = extractShellArgs(command)
-  if (args.length <= 1) return false
-  for (let i = 1; i < args.length; i += 1) {
-    const arg = args[i]
-    if (!arg) continue
-    if (arg.startsWith('-')) {
-      const eq = arg.indexOf('=')
-      if (eq > 0 && eq < arg.length - 1) {
-        const val = arg.slice(eq + 1)
-        if (isSensitiveOutsideWorkspace(val, workspaceRoots, { platform })) return true
+  const segments = splitSafeAndChain(command) || [String(command || '')]
+  for (const segment of segments) {
+    const args = extractShellArgs(segment)
+    if (args.length <= 1) continue
+    for (let i = 1; i < args.length; i += 1) {
+      const arg = args[i]
+      if (!arg) continue
+      if (arg.startsWith('-')) {
+        const eq = arg.indexOf('=')
+        if (eq > 0 && eq < arg.length - 1) {
+          const val = arg.slice(eq + 1)
+          if (isSensitiveOutsideWorkspace(val, workspaceRoots, { platform })) return true
+        }
+        continue
       }
-      continue
+      if (isSensitiveOutsideWorkspace(arg, workspaceRoots, { platform })) return true
     }
-    if (isSensitiveOutsideWorkspace(arg, workspaceRoots, { platform })) return true
   }
   return false
 }
@@ -417,10 +459,58 @@ function classifyShellDestructive(text, tokens) {
   return null
 }
 
-function hasShellMeta(command) {
+function hasForbiddenShellMeta(command) {
   // Inspect the original command. LF, CRLF, and standalone CR are structural,
   // not ordinary whitespace; they must be detected before collapse/trim.
-  return /[|&;`$<>()\n\r]/.test(command)
+  return /[|;`$<>()\n\r]/.test(command)
+}
+
+/**
+ * Split a command on top-level `&&` only when free of all forbidden shell
+ * metacharacters (`|`, `;`, `` ` ``, `$`, `<`, `>`, `(`, `)`, `\n`, `\r`) and
+ * free of lone `&` background operators. Returns `null` on any unsafe syntax.
+ */
+export function splitSafeAndChain(command) {
+  const raw = String(command || '')
+  if (!raw.trim() || hasForbiddenShellMeta(raw)) return null
+  const segments = []
+  let current = ''
+  let quote = ''
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < raw.length) {
+        current += ch + raw[i + 1]
+        i += 1
+      } else {
+        if (ch === quote) quote = ''
+        current += ch
+      }
+      continue
+    }
+    if (ch === '\'' || ch === '"') {
+      quote = ch
+      current += ch
+      continue
+    }
+    if (ch === '&') {
+      if (raw[i + 1] === '&' && raw[i + 2] !== '&') {
+        const trimmed = current.trim()
+        if (!trimmed) return null
+        segments.push(trimmed)
+        current = ''
+        i += 1
+        continue
+      }
+      return null
+    }
+    current += ch
+  }
+  if (quote) return null
+  const tail = current.trim()
+  if (!tail) return null
+  segments.push(tail)
+  return segments
 }
 
 function tokenMatchesFlag(token, flag) {
@@ -444,18 +534,86 @@ function hasGitOutputRedirect(tokens) {
   )
 }
 
-export function isReadonlyBash(command) {
-  const raw = String(command || '')
-  if (hasShellMeta(raw)) return false
-  const trimmed = raw.replace(/\s+/g, ' ').trim()
+function isReadonlyGitBranch(tokens) {
+  const SAFE_FLAGS = new Set([
+    '-a',
+    '--all',
+    '-r',
+    '--remotes',
+    '-v',
+    '-vv',
+    '--verbose',
+    '-l',
+    '--list',
+    '--show-current',
+    '--merged',
+    '--no-merged',
+    '--contains',
+    '--no-contains',
+    '--no-color',
+    '--color',
+    '--no-abbrev',
+    '--abbrev',
+    '--points-at',
+  ])
+  let allowNextArg = false
+  for (let i = 2; i < tokens.length; i += 1) {
+    const t = tokens[i]
+    if (allowNextArg) {
+      allowNextArg = false
+      continue
+    }
+    if (t.startsWith('--sort=') || t.startsWith('--format=') || t.startsWith('--color=') || t.startsWith('--abbrev=')) {
+      continue
+    }
+    if (SAFE_FLAGS.has(t)) {
+      if (t === '--list' || t === '-l' || t === '--contains' || t === '--no-contains' || t === '--merged' || t === '--no-merged' || t === '--points-at') {
+        allowNextArg = true
+      }
+      continue
+    }
+    return false
+  }
+  return true
+}
+
+function isReadonlyGitTag(tokens) {
+  if (tokens.length === 2) return true
+  let hasList = false
+  for (let i = 2; i < tokens.length; i += 1) {
+    const t = tokens[i]
+    if (t === '-l' || t === '--list') {
+      hasList = true
+      continue
+    }
+    if (t.startsWith('--sort=') || t === '--merged' || t === '--no-merged' || t === '--contains' || /^-n\d*$/.test(t)) {
+      continue
+    }
+    if (hasList && !t.startsWith('-')) continue
+    return false
+  }
+  return true
+}
+
+function isReadonlyGitRemote(tokens) {
+  if (tokens.length === 2) return true
+  const sub = tokens[2].toLowerCase()
+  return sub === '-v' || sub === '--verbose' || sub === 'show' || sub === 'get-url'
+}
+
+function isSingleReadonlyBash(segment) {
+  const trimmed = String(segment || '').replace(/\s+/g, ' ').trim()
   if (!trimmed) return false
   const tokens = tokenize(trimmed)
+  if (!tokens.length) return false
   const cmd = tokens[0].toLowerCase().replace(/\.exe$/i, '')
   if (cmd === 'git') {
-    const sub = (tokens[1] || '').toLowerCase()
-    if (!READONLY_GIT_SUBCOMMANDS.includes(sub)) return false
     if (hasGitOutputRedirect(tokens)) return false
-    return true
+    const sub = (tokens[1] || '').toLowerCase()
+    if (sub === 'branch') return isReadonlyGitBranch(tokens)
+    if (sub === 'tag') return isReadonlyGitTag(tokens)
+    if (sub === 'remote') return isReadonlyGitRemote(tokens)
+    return READONLY_GIT_SUBCOMMANDS.includes(sub)
   }
   if (cmd === 'find') {
     if (hasFindWriteFlag(tokens)) return false
@@ -466,6 +624,151 @@ export function isReadonlyBash(command) {
     return true
   }
   return READONLY_BASH_COMMANDS.includes(cmd)
+}
+
+export function isReadonlyBash(command) {
+  const segments = splitSafeAndChain(command)
+  if (!segments) return false
+  return segments.every((segment) => isSingleReadonlyBash(segment))
+}
+
+function resolveCandidateInsideWorkspace(rawArg, workspaceRoots, { platform = process.platform } = {}) {
+  const expanded = expandHomeShorthand(rawArg, { platform })
+  const pathApi = platform === 'win32' ? path.win32 : path.posix
+  const candidate = pathApi.isAbsolute(expanded)
+    ? expanded
+    : pathApi.resolve(workspaceRoots[0], expanded)
+  if (isSystemPath(candidate, platform) || isDriveRoot(candidate, platform) || isUserProfileRoot(candidate)) {
+    return null
+  }
+  if (!isPathWithinAnyWorkspace(workspaceRoots, candidate, { platform })) {
+    return null
+  }
+  if (isSensitiveWritePath(candidate, { platform })) {
+    return null
+  }
+  return candidate
+}
+
+function isSafeWorkspaceMkdir(args, workspaceRoots, { platform = process.platform } = {}) {
+  const SAFE_FLAGS = new Set(['-p', '--parents', '-v', '--verbose'])
+  let pathCount = 0
+  for (let i = 1; i < args.length; i += 1) {
+    const arg = args[i]
+    if (arg === '--') continue
+    if (arg.startsWith('-')) {
+      if (!SAFE_FLAGS.has(arg)) return false
+      continue
+    }
+    if (!resolveCandidateInsideWorkspace(arg, workspaceRoots, { platform })) return false
+    pathCount += 1
+  }
+  return pathCount > 0
+}
+
+function isSafeWorkspaceDevCommand(segment, workspaceRoots, { platform = process.platform } = {}) {
+  const args = extractShellArgs(segment)
+  if (!args.length) return false
+  const cmd = args[0].toLowerCase().replace(/\.exe$/i, '')
+
+  if (cmd === 'mkdir') {
+    return isSafeWorkspaceMkdir(args, workspaceRoots, { platform })
+  }
+
+  if (cmd === 'npm' || cmd === 'pnpm' || cmd === 'yarn') {
+    const rest = args.slice(1)
+    // Allow optional --prefix <dir> inside workspaceRoots
+    let idx = 0
+    while (idx < rest.length && rest[idx].startsWith('-')) {
+      const flag = rest[idx]
+      if (flag === '--prefix' || flag === '-C' || flag === '--dir') {
+        const dir = rest[idx + 1]
+        if (!dir || !resolveCandidateInsideWorkspace(dir, workspaceRoots, { platform })) return false
+        idx += 2
+        continue
+      }
+      if (flag.startsWith('--prefix=') || flag.startsWith('--dir=')) {
+        const dir = flag.slice(flag.indexOf('=') + 1)
+        if (!dir || !resolveCandidateInsideWorkspace(dir, workspaceRoots, { platform })) return false
+        idx += 1
+        continue
+      }
+      if (flag === '--silent' || flag === '-s' || flag === '--if-present') {
+        idx += 1
+        continue
+      }
+      return false
+    }
+    const sub = (rest[idx] || '').toLowerCase()
+    const tail = rest.slice(idx + 1)
+    if (tail.some((t) => /^--(?:fix|write|update|force|install)\b/i.test(t) || t === '-w' || t === '-u')) {
+      return false
+    }
+    if (sub === 'test' || sub === 't') return true
+    if (cmd !== 'npm' && SAFE_WORKSPACE_SCRIPTS.test(sub)) return true
+    if (sub === 'run') {
+      const scriptName = rest[idx + 1] || ''
+      return SAFE_WORKSPACE_SCRIPTS.test(scriptName)
+    }
+    return false
+  }
+
+  if (cmd === 'npx') {
+    const tool = (args[1] || '').toLowerCase()
+    const rest = args.slice(2)
+    if (tool === 'tsc') {
+      const hasNoEmit = rest.some((t) => t === '--noemit' || t === '--noEmit')
+      const hasWriteFlag = rest.some((t) => /^--(?:outDir|outFile|emitDeclarationOnly)/i.test(t))
+      return hasNoEmit && !hasWriteFlag
+    }
+    if (tool === 'vitest' || tool === 'jest') {
+      return !rest.some((t) => t === '-u' || t === '--update' || t === '--updateSnapshot')
+    }
+    if (tool === 'eslint') {
+      return !rest.some((t) => /^--fix/.test(t) || t === '-o' || t === '--output-file' || t.startsWith('--output-file='))
+    }
+    if (tool === 'prettier') {
+      return rest.includes('--check') && !rest.includes('--write') && !rest.includes('-w')
+    }
+    return false
+  }
+
+  if (cmd === 'node') {
+    const rest = args.slice(1)
+    if (rest.some((t) => t === '-e' || t === '--eval' || t === '-p' || t === '--print')) return false
+    return rest.includes('--test') || rest.includes('--check')
+  }
+
+  if (cmd === 'pytest') {
+    return !args.slice(1).some((t) => t.startsWith('--junitxml') || t.startsWith('--basetemp'))
+  }
+
+  if (cmd === 'go') {
+    const sub = (args[1] || '').toLowerCase()
+    return sub === 'test' || sub === 'vet'
+  }
+
+  if (cmd === 'cargo') {
+    const sub = (args[1] || '').toLowerCase()
+    return sub === 'test' || sub === 'check'
+  }
+
+  return false
+}
+
+export function isSafeWorkspaceBash(command, workspaceRoots, { platform = process.platform } = {}) {
+  if (!Array.isArray(workspaceRoots) || workspaceRoots.length === 0) return false
+  const segments = splitSafeAndChain(command)
+  if (!segments) return false
+  for (const seg of segments) {
+    const tokens = tokenize(seg)
+    if (classifyShellDestructive(seg.toLowerCase(), tokens)) return false
+    if (readonlyBashTargetsSensitiveCredential(seg, workspaceRoots, { platform })) return false
+    if (!isSingleReadonlyBash(seg) && !isSafeWorkspaceDevCommand(seg, workspaceRoots, { platform })) {
+      return false
+    }
+  }
+  return true
 }
 
 function isReadonlyToolKind(kind) {
@@ -501,7 +804,11 @@ export function classifyDestructiveOp({ kind, detail = {}, command, platform = p
 
   const writeKind = typeof toolName === 'string' ? toolName.toLowerCase() : ''
   const workspaceRoots = extractWorkspaceRoots(detail)
-  if ((writeKind === 'write' || writeKind === 'edit') && workspaceRoots.length > 0 && targetPath) {
+  if (
+    (writeKind === 'write' || writeKind === 'edit' || writeKind === 'multiedit' || writeKind === 'notebookedit') &&
+    workspaceRoots.length > 0 &&
+    targetPath
+  ) {
     const expandedTarget = expandHomeShorthand(targetPath, { platform })
     const inside = isPathWithinAnyWorkspace(workspaceRoots, expandedTarget, { platform })
     if (!inside) return denyResult('workspace-escape')
@@ -535,6 +842,10 @@ export function classifyDestructiveOp({ kind, detail = {}, command, platform = p
     return allowResult('read-only')
   }
 
+  if (looksLikeShell && workspaceRoots.length > 0 && isSafeWorkspaceBash(effectiveCommand, workspaceRoots, { platform })) {
+    return allowResult('workspace-command', { readOnly: false })
+  }
+
   if (looksLikeShell) return denyResult('unknown')
   return denyResult('unknown')
 }
@@ -557,18 +868,31 @@ export function createApprovalController({
 } = {}) {
   const pending = new Map()
 
-  function finish(id, approved, reason) {
+  function finish(id, approved, reason, extra = {}) {
     const item = pending.get(id)
     if (!item) return { ok: false, error: 'unknown-op', approved: false }
     pending.delete(id)
     if (item.timer) clearTimer(item.timer)
-    const result = { ok: true, approved: approved === true, reason, id }
+    const result = {
+      ok: true,
+      approved: approved === true,
+      reason,
+      id,
+      ...(extra.scope ? { scope: extra.scope } : {}),
+      ...(extra.cancelled === true ? { cancelled: true } : {}),
+    }
     try {
       audit({
-        event: approved === true ? 'approval_granted' : 'approval_denied',
+        event:
+          extra.cancelled === true
+            ? 'approval_cancelled'
+            : approved === true
+              ? 'approval_granted'
+              : 'approval_denied',
         id,
         kind: item.kind,
         reason,
+        ...(extra.scope ? { scope: extra.scope } : {}),
       })
     } catch {
       /* audit must not throw into the waiter */
@@ -577,7 +901,7 @@ export function createApprovalController({
     return result
   }
 
-  async function requestApproval({ kind, detail = {}, command } = {}) {
+  async function requestApproval({ kind, detail = {}, command, onCreated } = {}) {
     const classified = classifyDestructiveOp({ kind, detail, command })
     const id = randomOpId()
     const request = {
@@ -596,6 +920,11 @@ export function createApprovalController({
         finish(id, false, 'timeout')
       }, timeoutMs)
       pending.set(id, { ...request, timer, resolve })
+      try {
+        onCreated?.(request)
+      } catch {
+        /* caller hook must not break approval */
+      }
       Promise.resolve(prompt(request)).catch(() => {
         finish(id, false, 'prompt-failed')
       })
@@ -606,15 +935,21 @@ export function createApprovalController({
   return {
     classify: classifyDestructiveOp,
     requestApproval,
-    approve(id) {
+    approve(id, options = {}) {
       if (typeof id !== 'string' || id.length === 0) return { ok: false, error: 'invalid-id', approved: false }
       if (!pending.has(id)) return { ok: false, error: 'unknown-op', approved: false }
-      return finish(id, true, 'approved')
+      const scope = options?.scope === 'session' ? 'session' : 'once'
+      return finish(id, true, 'approved', { scope })
     },
     deny(id) {
       if (typeof id !== 'string' || id.length === 0) return { ok: false, error: 'invalid-id', approved: false }
       if (!pending.has(id)) return { ok: false, error: 'unknown-op', approved: false }
       return finish(id, false, 'denied')
+    },
+    cancel(id, reason = 'resolved-remotely') {
+      if (typeof id !== 'string' || id.length === 0) return { ok: false, error: 'invalid-id', approved: false }
+      if (!pending.has(id)) return { ok: false, error: 'unknown-op', approved: false }
+      return finish(id, false, reason, { cancelled: true })
     },
     hasPending(id) {
       return pending.has(id)

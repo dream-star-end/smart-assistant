@@ -150,3 +150,58 @@ test("B-P1-1: 正文已向下滚动（scrollTop > 0）时不抢占下滑手势�
   );
   expect(screen.queryByTestId("sheet-drag-handle")).not.toBeInTheDocument();
 });
+
+test("M-07: 左/右抽屉支持水平跟手滑关手势并绑定 --oc-visual-height 键盘避让", () => {
+  const onOpenChange = vi.fn();
+  const { rerender } = render(
+    <Sheet open onOpenChange={onOpenChange} side="left" srTitle="左侧抽屉">
+      <div data-testid="left-body">左侧内容</div>
+    </Sheet>,
+  );
+  const leftDialog = screen.getByRole("dialog", { name: "左侧抽屉" });
+  expect(leftDialog.style.height).toContain("--oc-visual-height");
+
+  const leftBody = screen.getByTestId("left-body");
+  fireEvent.touchStart(leftBody, {
+    touches: [{ identifier: 10, clientX: 220, clientY: 160 }],
+    changedTouches: [{ identifier: 10, clientX: 220, clientY: 160 }],
+  });
+  fireEvent.touchMove(leftBody, {
+    touches: [{ identifier: 10, clientX: 205, clientY: 160 }],
+    changedTouches: [{ identifier: 10, clientX: 205, clientY: 160 }],
+  });
+  fireEvent.touchMove(leftBody, {
+    touches: [{ identifier: 10, clientX: 80, clientY: 162 }],
+    changedTouches: [{ identifier: 10, clientX: 80, clientY: 162 }],
+  });
+  expect(leftDialog).toHaveAttribute("data-dragging", "true");
+  expect(leftDialog.style.transform).toContain("translate3d(-");
+  fireEvent.touchEnd(leftBody, {
+    changedTouches: [{ identifier: 10, clientX: 80, clientY: 162 }],
+  });
+  expect(onOpenChange).toHaveBeenCalledWith(false);
+
+  onOpenChange.mockClear();
+  rerender(
+    <Sheet open onOpenChange={onOpenChange} side="right" srTitle="右侧抽屉">
+      <div data-testid="right-body">右侧内容</div>
+    </Sheet>,
+  );
+  const rightBody = screen.getByTestId("right-body");
+  fireEvent.touchStart(rightBody, {
+    touches: [{ identifier: 11, clientX: 120, clientY: 160 }],
+    changedTouches: [{ identifier: 11, clientX: 120, clientY: 160 }],
+  });
+  fireEvent.touchMove(rightBody, {
+    touches: [{ identifier: 11, clientX: 135, clientY: 160 }],
+    changedTouches: [{ identifier: 11, clientX: 135, clientY: 160 }],
+  });
+  fireEvent.touchMove(rightBody, {
+    touches: [{ identifier: 11, clientX: 260, clientY: 162 }],
+    changedTouches: [{ identifier: 11, clientX: 260, clientY: 162 }],
+  });
+  fireEvent.touchEnd(rightBody, {
+    changedTouches: [{ identifier: 11, clientX: 260, clientY: 162 }],
+  });
+  expect(onOpenChange).toHaveBeenCalledWith(false);
+});

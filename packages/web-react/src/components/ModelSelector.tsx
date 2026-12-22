@@ -149,12 +149,13 @@ function measureComposerPlacement(el: HTMLElement | null): ComposerDynamicPlacem
     return DEFAULT_COMPOSER_PLACEMENT
   }
   const vh = window.visualViewport?.height ?? window.innerHeight
+  // 留出 16px 顶部视口安全边距 + 顶栏余量，避免空态居中输入框向上弹出撞到 y=0 顶边。
   const spaceAbove = rect.top - 56
-  const spaceBelow = vh - rect.bottom - 12
+  const spaceBelow = vh - rect.bottom - 16
   if (spaceAbove < 380 && spaceBelow < 380) {
     return { forceSheet: true, side: 'top' }
   }
-  if (spaceAbove < 380 && spaceBelow > spaceAbove + 40) {
+  if (spaceAbove < 460 && spaceBelow > spaceAbove) {
     return { forceSheet: false, side: 'bottom' }
   }
   return DEFAULT_COMPOSER_PLACEMENT

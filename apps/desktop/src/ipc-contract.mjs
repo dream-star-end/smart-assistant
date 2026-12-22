@@ -42,6 +42,7 @@ const SIMPLE_COMMANDS = new Set([
   'settings-open',
   'settings-close',
   'open-local-settings',
+  'open-pilot',
   'open-downloads-folder',
   'zoom-in',
   'zoom-out',
@@ -116,7 +117,7 @@ export function parseLocalHostCommand(payload) {
   }
 
   if (payload.type === 'approve-op' || payload.type === 'deny-op') {
-    if (keys.length !== 2 || !Object.hasOwn(payload, 'id') || typeof payload.id !== 'string') {
+    if (!Object.hasOwn(payload, 'id') || typeof payload.id !== 'string') {
       return null
     }
     if (
@@ -126,7 +127,18 @@ export function parseLocalHostCommand(payload) {
     ) {
       return null
     }
-    return { type: payload.type, id: payload.id }
+    if (keys.length === 2) {
+      return { type: payload.type, id: payload.id }
+    }
+    if (
+      payload.type === 'approve-op' &&
+      keys.length === 3 &&
+      Object.hasOwn(payload, 'scope') &&
+      (payload.scope === 'once' || payload.scope === 'session')
+    ) {
+      return { type: payload.type, id: payload.id, scope: payload.scope }
+    }
+    return null
   }
 
   return null
@@ -337,7 +349,9 @@ export function createLocalHostIpcHandler({
         return { ok: false, error: 'not-implemented' }
       }
       try {
-        return approval.approve(command.id)
+        return command.scope
+          ? approval.approve(command.id, { scope: command.scope })
+          : approval.approve(command.id)
       } catch {
         return { ok: false, error: 'approval-failed' }
       }

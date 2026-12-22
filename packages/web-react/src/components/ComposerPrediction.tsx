@@ -1,11 +1,20 @@
-import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "../lib/utils";
+
+function readTouchOrNarrowMedia(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  try {
+    return window.matchMedia("(max-width: 767px), (pointer: coarse)").matches;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * 输入预测(OCV5-375)的浅色字浮层,由 Composer 按需加载(不进首屏包)。
  * 与 textarea 同字号、同行高、同内边距地叠在它上面:已输入部分透明占位,预测接在后面。
  * 空输入框时直接点发送就发出这句(Composer 的 submit);
- * 桌面端可按 Tab / → 或点击行尾 Tab 填入后再改,触屏端(coarsePointer)行尾展示可点「填入」按钮,
+ * 桌面端可按 Tab / → 或点击行尾 Tab 填入后再改,触屏/窄屏端彻底隐藏 Tab 键帽并展示可点「填入」胶囊,
  * Esc 收起都在 Composer 的 onKeyDown 里处理。
  */
 export default function ComposerPrediction({
@@ -37,13 +46,31 @@ export default function ComposerPrediction({
   onAccept?: () => void;
 }): ReactNode {
   const ref = useRef<HTMLDivElement>(null);
+  const [narrowOrCoarse, setNarrowOrCoarse] = useState(readTouchOrNarrowMedia);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    let mq: MediaQueryList;
+    try {
+      mq = window.matchMedia("(max-width: 767px), (pointer: coarse)");
+    } catch {
+      return;
+    }
+    const update = () => setNarrowOrCoarse(mq.matches);
+    update();
+    mq.addEventListener?.("change", update);
+    return () => mq.removeEventListener?.("change", update);
+  }, []);
+
+  const touchStyle = coarsePointer || narrowOrCoarse;
+
   // 只在内容变化时同步量一次;宽度、字体等变化交给 ResizeObserver(异步回调)。不能每次渲染都报:
   // 回答结束后页面空闲时也会被计时器反复重渲,每次都在 commit 里给 Composer 排同步更新,
   // React 把它们算作嵌套更新,累计 50 次就抛 #185 整页白屏(round 2 线上事故)。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: value / large / coarsePointer 是重新量高的触发器(改变浮层里的字、字号或行尾按钮文案);ResizeObserver 只看盒子尺寸,看不到内容溢出。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: value / large / touchStyle 是重新量高的触发器(改变浮层里的字、字号或行尾按钮文案);ResizeObserver 只看盒子尺寸,看不到内容溢出。
   useLayoutEffect(() => {
     onShown(rest, ref.current?.scrollHeight ?? 0);
-  }, [rest, value, large, coarsePointer, onShown]);
+  }, [rest, value, large, touchStyle, onShown]);
   useEffect(() => {
     const el = ref.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -62,7 +89,6 @@ export default function ComposerPrediction({
     };
   }, [rest, onShown]);
 
-  const badgeLabel = coarsePointer ? "填入" : "Tab";
   const badgeAriaLabel = value === "" ? "填入预测文字以修改" : "补全预测文字";
 
   return (
@@ -87,33 +113,42 @@ export default function ComposerPrediction({
             tabIndex={-1}
             data-testid="composer-prediction-accept"
             aria-label={badgeAriaLabel}
-            title={coarsePointer ? "填入输入框以便修改" : "点击或按 Tab 填入输入框以便修改"}
+            title={touchStyle ? "填入输入框以便修改" : "点击或按 Tab 填入输入框以便修改"}
             onMouseDown={(e) => e.preventDefault()}
             onClick={(e) => {
               e.stopPropagation();
               onAccept();
             }}
             className={cn(
-              "oc-kbd pointer-events-auto relative ml-1.5 inline-flex cursor-pointer select-none align-baseline text-micro shadow-none transition-colors active:scale-95",
-              coarsePointer
-                ? "font-sans font-medium text-muted before:absolute before:-inset-x-2 before:-inset-y-1 before:content-[''] active:bg-hover active:text-fg"
-                : "font-normal text-faint hover:border-border-strong hover:bg-hover hover:text-fg",
+              "pointer-events-auto relative ml-1.5 inline-flex cursor-pointer select-none items-center justify-center transition-colors active:scale-95",
+              touchStyle
+                ? "min-h-9 min-w-11 rounded-full border border-border-strong/65 bg-surface/95 px-3 py-1 align-middle font-sans text-xs font-medium text-fg shadow-none before:absolute before:-inset-x-1 before:-inset-y-1 before:content-[''] active:bg-hover"
+                : "oc-kbd align-baseline text-micro font-normal text-faint shadow-none hover:border-border-strong hover:bg-hover hover:text-fg max-md:min-h-9 max-md:min-w-11 max-md:rounded-full max-md:border-border-strong/65 max-md:bg-surface/95 max-md:px-3 max-md:py-1 max-md:font-sans max-md:text-xs max-md:font-medium max-md:text-fg max-md:before:absolute max-md:before:-inset-x-1 max-md:before:-inset-y-1 max-md:before:content-[''] [@media(pointer:coarse)]:min-h-9 [@media(pointer:coarse)]:min-w-11 [@media(pointer:coarse)]:rounded-full [@media(pointer:coarse)]:px-3 [@media(pointer:coarse)]:py-1",
             )}
           >
-            {badgeLabel}
+            {touchStyle ? (
+              "填入"
+            ) : (
+              <>
+                <span className="hidden md:inline [@media(pointer:coarse)]:hidden">Tab</span>
+                <span className="inline md:hidden [@media(pointer:coarse)]:inline">填入</span>
+              </>
+            )}
           </button>
         ) : (
-          <kbd className="oc-kbd ml-1.5 inline-flex align-baseline text-micro font-normal text-faint shadow-none">
-            {badgeLabel}
-          </kbd>
+          !touchStyle && (
+            <kbd className="oc-kbd ml-1.5 hidden align-baseline text-micro font-normal text-faint shadow-none md:inline-flex [@media(pointer:coarse)]:hidden">
+              Tab
+            </kbd>
+          )
         )}
       </div>
       <span id={hintId} className="sr-only">
         {value === ""
-          ? coarsePointer
+          ? touchStyle
             ? `输入预测：${rest}。直接发送就发出这句；点「填入」后可以修改。`
             : `输入预测：${rest}。直接发送就发出这句；按 Tab 填入后可以修改。`
-          : coarsePointer
+          : touchStyle
             ? `输入预测：${value}${rest}。点「填入」补全。`
             : `输入预测：${value}${rest}。按 Tab 补全。`}
       </span>

@@ -11,11 +11,13 @@ const phaseLabels = {
   idle: '', listening: '在听', thinking: '思考中', acting: '操作中', done: '完成', paused: '已暂停', error: '未完成',
 }
 const scheme = matchMedia('(prefers-color-scheme: dark)')
-function theme() {
-  document.documentElement.dataset.theme = scheme.matches ? 'dark' : 'light'
+let explicitTheme = ''
+function applyTheme(next) {
+  if (next === 'dark' || next === 'light') explicitTheme = next
+  document.documentElement.dataset.theme = explicitTheme || (scheme.matches ? 'dark' : 'light')
 }
-scheme.addEventListener('change', theme)
-theme()
+scheme.addEventListener('change', () => applyTheme(''))
+applyTheme('')
 
 const saveRow = byId('save-row')
 const saveName = byId('save-name')
@@ -214,10 +216,11 @@ function paintLevel(level) {
     rect.setAttribute('y', (16 - h) / 2)
   }
 }
-function render({ agent, guide, model = 'gpt-6.3-astra', goal, progress, canContinue, phase, voiceMode, transcribing, message, transcript, level, hotkey, stopHotkey, workflows = [], choices = [], target, voiceAvailable, continuous, busy }) {
+function render({ agent, guide, model = 'gpt-6.3-astra', theme, goal, progress, canContinue, phase, voiceMode, transcribing, message, transcript, level, hotkey, stopHotkey, workflows = [], choices = [], target, voiceAvailable, continuous, busy }) {
+  if (theme === 'dark' || theme === 'light') applyTheme(theme)
   const listening = phase === 'listening'
   if (listening) paintLevel(level)
-  const key = JSON.stringify([agent, guide, model, goal, progress, canContinue, phase, voiceMode, transcribing, message, transcript, hotkey, stopHotkey, workflows, choices, target, voiceAvailable, continuous, busy])
+  const key = JSON.stringify([agent, guide, model, theme, goal, progress, canContinue, phase, voiceMode, transcribing, message, transcript, hotkey, stopHotkey, workflows, choices, target, voiceAvailable, continuous, busy])
   if (lastView === key) return
   lastView = key
   const mode = guide ? 'guide' : 'agent'

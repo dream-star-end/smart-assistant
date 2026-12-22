@@ -212,6 +212,8 @@ function buildSidebarWorkspaceNav(
     isLibraryActive: Boolean(input.libraryOpen),
     onOpenBoard: buildSidebarBoardOpener(input),
     boardActive: taskboardEnabled && input.boardOpen,
+    onOpenAutomations: demo ? undefined : closeMobileThen(() => navActions.openManage("cron")),
+    isAutomationsActive: Boolean(input.automationsOpen),
     tasksBadgeCount: taskboardEnabled ? derivedPendingApprovalCount : 0,
     pluginsBadgeCount: demo || !connectorsEnabled ? 0 : (input.pluginsAlertCount ?? 0),
     onOpenSites:

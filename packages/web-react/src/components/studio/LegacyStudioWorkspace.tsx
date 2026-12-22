@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 import {
   type CSSProperties,
+  type MouseEvent,
   type PointerEvent,
   useCallback,
   useEffect,
@@ -66,6 +67,7 @@ export interface StudioWorkspaceProps {
   shot?: string
   providers: ProvidersView
   navigate: (route: StudioRoute, replace?: boolean) => void
+  onBackToChat?: (event?: MouseEvent<HTMLAnchorElement>) => void
   onEdit: () => void
   onProject: (project: StudioProject) => void
   onWorkflowSync?: (patch: Partial<import('../../lib/studio/workflowTypes').WorkflowGraphView>) => void
@@ -413,7 +415,13 @@ export function LegacyStudioWorkspace(props: StudioWorkspaceProps & { onSwitchWo
               <span>工作流</span>
             </button>
           )}
-          <a href="/" className="sw-chatlink" title="回到对话" aria-label="回到对话">
+          <a
+            href="/"
+            className="sw-chatlink"
+            title="回到对话"
+            aria-label="回到对话"
+            onClick={props.onBackToChat}
+          >
             <MessageSquare size={16} />
           </a>
           <button

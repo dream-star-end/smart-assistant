@@ -38,23 +38,23 @@ const SUCCESS_HTML = `<!doctype html>
     <style>
       :root {
         color-scheme: light dark;
-        --bg: #faf9f6;
+        --bg: #f8f8f7;
         --card: #ffffff;
-        --text: #18181b;
-        --muted: #5c5a54;
-        --border: rgba(28, 25, 23, 0.1);
-        --accent: #156e42;
-        --accent-soft: rgba(21, 110, 66, 0.12);
+        --text: #1a1a1a;
+        --muted: #3d3d3c;
+        --border: rgba(0, 0, 0, 0.09);
+        --accent: #146f43;
+        --accent-soft: rgba(20, 111, 67, 0.12);
       }
       @media (prefers-color-scheme: dark) {
         :root {
-          --bg: #141416;
-          --card: #1b1b1f;
-          --text: #f2f0ec;
-          --muted: #9e9b95;
-          --border: rgba(242, 240, 236, 0.12);
-          --accent: #42c282;
-          --accent-soft: rgba(66, 194, 130, 0.14);
+          --bg: #161618;
+          --card: #1e1e21;
+          --text: #f5f5f4;
+          --muted: #c6c6c4;
+          --border: rgba(255, 255, 255, 0.12);
+          --accent: #45c485;
+          --accent-soft: rgba(69, 196, 133, 0.14);
         }
       }
       * { box-sizing: border-box; }
@@ -122,23 +122,23 @@ const ERROR_HTML = `<!doctype html>
     <style>
       :root {
         color-scheme: light dark;
-        --bg: #faf9f6;
+        --bg: #f8f8f7;
         --card: #ffffff;
-        --text: #18181b;
-        --muted: #5c5a54;
-        --border: rgba(28, 25, 23, 0.1);
-        --danger: #b4232c;
-        --danger-soft: rgba(180, 35, 44, 0.12);
+        --text: #1a1a1a;
+        --muted: #3d3d3c;
+        --border: rgba(0, 0, 0, 0.09);
+        --danger: #c22933;
+        --danger-soft: rgba(194, 41, 51, 0.12);
       }
       @media (prefers-color-scheme: dark) {
         :root {
-          --bg: #141416;
-          --card: #1b1b1f;
-          --text: #f2f0ec;
-          --muted: #9e9b95;
-          --border: rgba(242, 240, 236, 0.12);
-          --danger: #f06e75;
-          --danger-soft: rgba(240, 110, 117, 0.14);
+          --bg: #161618;
+          --card: #1e1e21;
+          --text: #f5f5f4;
+          --muted: #c6c6c4;
+          --border: rgba(255, 255, 255, 0.12);
+          --danger: #f4787f;
+          --danger-soft: rgba(244, 120, 127, 0.14);
         }
       }
       * { box-sizing: border-box; }

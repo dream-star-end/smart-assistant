@@ -136,7 +136,7 @@ function Bench({ original, verify = "none", preset, jobId }: { jobId?:string; or
     </div>
     {pending && <span role="status">正在处理…</span>}
     {feedback && <span role="status" className="text-muted">{feedback}</span>}
-    {error && <span role="alert" className="text-danger-fg">{error}。已保留原图。</span>}
+    {error && <span role="alert" className="text-danger">{error}。已保留原图。</span>}
     {expanded && <div className="grid min-w-0 grid-cols-1 gap-2">
       {formula && <div className="text-muted wrap-anywhere">{formula}</div>}
       <div className={row}>

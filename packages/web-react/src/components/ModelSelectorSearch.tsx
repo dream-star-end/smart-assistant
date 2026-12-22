@@ -1,7 +1,7 @@
 import { cursorFamilySupportsContextTier, cursorFamilySupportsFast } from '@openclaude/protocol/engineModels'
 import { supportedServiceTiers } from '@openclaude/protocol/serviceTiers'
 import { Cloud, Monitor, Search, X } from 'lucide-react'
-import { type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import type { CSSProperties, KeyboardEvent, ReactNode, RefObject } from 'react'
 import { isAntigravityModelForUi } from '../lib/chat/swarmDetect'
 import {
   GROK_BUILD_MODEL_ID,
@@ -343,12 +343,13 @@ export function ModelPickerSearchBox({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKeyDown}
+          autoFocus={false}
           aria-label="搜索模型"
           data-testid="model-picker-search-input"
           placeholder="搜索模型、家族或能力（如 蜂群、长上下文）…"
           autoComplete="off"
           spellCheck={false}
-          className="h-8 w-full rounded-md border border-border/75 bg-bg/70 pl-8 pr-7 text-caption text-fg placeholder:text-faint outline-none transition-colors focus:border-accent/60 focus:bg-surface focus:ring-1 focus:ring-ring [@media(hover:none)]:min-h-10 [@media(hover:none)]:text-meta"
+          className="h-8 w-full rounded-md border border-border/75 bg-bg/70 pl-8 pr-7 text-base text-fg placeholder:text-faint outline-none transition-colors focus:border-accent/60 focus:bg-surface focus:ring-1 focus:ring-ring max-md:min-h-10 md:text-sm [@media(hover:none)]:min-h-10"
         />
         {value.length > 0 && (
           <button

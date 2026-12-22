@@ -278,10 +278,49 @@ test('model switch cancels continuous voice and new screenshot consent names the
   assert.equal(bar.msgs.at(-1)[1].phase,'idle')
   send(bar,'send','看下图标在哪')
   await waitFor(()=>prompts.length)
-  assert.match(prompts[0].message,/视觉增强/)
-  assert.doesNotMatch(prompts[0].message,/Astra/)
+  assert.equal(prompts[0].message, '允许「从简」查看「文档」当前窗口截图以协助操作？')
+  assert.doesNotMatch(prompts[0].message,/Astra|标准模式|视觉增强/)
+  assert.deepEqual(prompts[0].buttons, ['取消', '仅此一次', '本次任务内不再询问'])
   assert.equal(prompts[0].defaultId, 1)
   assert.equal(prompts[0].cancelId, 0)
+})
+
+test('pilot task-scoped screenshot consent skips repeat prompts within a task and resets on stop, and setTheme syncs bar & overlay', async t => {
+  let step = 0
+  const prompts = []
+  const { pilot, windows, send, electron } = fixture(t, {
+    getAuth: async () => ({ token: 'tok', origin: 'https://claudeai.chat' }),
+    createDecision: () => async () => {
+      step += 1
+      if (step <= 2) return answer({ op: 'inspect' })
+      return answer({ op: 'done', message: '完成' })
+    },
+    createDriver: () => ({
+      observe: () => ({ window: { id: '12:34', title: '测试', app: '表格', bounds: { x: 0, y: 0, width: 900, height: 600 } }, controls: [], windows: [] }),
+      stop() {}, dispose() {},
+    }),
+  })
+  electron.desktopCapturer = {
+    getSources: async () => [{
+      id: 'window:34:0', name: '测试',
+      thumbnail: { isEmpty: () => false, getSize: () => ({ width: 900, height: 600 }), toJPEG: () => Buffer.from('preview'), resize: () => ({}) },
+    }],
+  }
+  // Choose button index 2 ('本次任务内不再询问')
+  electron.dialog.showMessageBox = async (_, args) => {
+    prompts.push(args)
+    return { response: 2 }
+  }
+  pilot.open()
+  await tick()
+  const bar = windows[0]
+  pilot.setTheme('dark')
+  assert.equal(bar.msgs.filter(([e]) => e === 'pilot:state').at(-1)[1].theme, 'dark')
+  send(bar, 'mode', 'agent')
+  send(bar, 'send', '帮我整理这张表')
+  await waitFor(() => step >= 3)
+  assert.equal(prompts.length, 1)
+  assert.equal(prompts[0].message, '允许「从简」查看「表格」当前窗口截图以协助操作？')
 })
 
 test('voice timeout during active agent execution preserves busy phase and stop button without killing the task', async t => {

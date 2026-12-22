@@ -160,7 +160,6 @@ function UploadDropzone({
   onFiles: (files: File[]) => void;
 }) {
   const inputId = useId();
-  const inputRef = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
 
   const takeFiles = (list: FileList | File[] | null) => {
@@ -176,12 +175,13 @@ function UploadDropzone({
 
   return (
     <>
-      <button
-        type="button"
+      <label
+        htmlFor={inputId}
+        tabIndex={uploading ? -1 : 0}
         aria-controls={inputId}
         aria-label="上传参考资料"
         aria-busy={uploading}
-        onClick={() => inputRef.current?.click()}
+        aria-disabled={uploading || undefined}
         onDragOver={onDragOver}
         onDragEnter={onDragOver}
         onDragLeave={() => setDragOver(false)}
@@ -204,12 +204,12 @@ function UploadDropzone({
           {uploading ? uploadingLabel(progress) : "点击或拖拽文件到此处上传"}
         </span>
         <span className="text-caption text-faint">可一次选择多个文件，单个失败不影响其它</span>
-      </button>
+      </label>
       <input
         id={inputId}
-        ref={inputRef}
         type="file"
         multiple
+        disabled={uploading}
         className="sr-only"
         aria-hidden
         tabIndex={-1}

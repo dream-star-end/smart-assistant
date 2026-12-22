@@ -14,19 +14,15 @@
     <main id="pilot" aria-label="从简桌面助手" data-phase="idle">
       <div class="surface">
         <section id="library" aria-label="示例与工作流" hidden>
-          <div class="heading" id="modes" role="group" aria-label="桌面助手模式">
-            <button type="button" data-mode="agent" aria-pressed="true">帮我做</button>
-            <button type="button" data-mode="guide" aria-pressed="false">只指引</button>
-          </div>
           <div class="heading" id="examples">
             <h2>试着说</h2>
             <span id="shortcut"></span>
           </div>
           <div class="samples">
-            <button type="button">显示编号</button>
-            <button type="button">圈出搜索框</button>
-            <button type="button">向下滚动</button>
-            <button type="button">清除标注</button>
+            <button type="button">帮我导出当前文档为 PDF</button>
+            <button type="button">帮我把下载文件夹按类型整理</button>
+            <button type="button">帮我填写当前页面表单</button>
+            <button type="button">教我把这张表做成汇总图</button>
           </div>
           <div class="heading">
             <div>
@@ -61,6 +57,10 @@
           <div class="editor">
             <div class="summary">
               <strong id="brand">从简桌面助手</strong>
+              <div id="modes" role="group" aria-label="桌面助手模式">
+                <button type="button" data-mode="agent" aria-pressed="true">帮我做</button>
+                <button type="button" data-mode="guide" aria-pressed="false">只指引</button>
+              </div>
               <svg id="meter" width="23" height="16" viewBox="0 0 23 16" aria-hidden="true" hidden>
                 <rect x="1"/><rect x="5"/><rect x="9"/><rect x="13"/><rect x="17"/><rect x="21"/>
               </svg>

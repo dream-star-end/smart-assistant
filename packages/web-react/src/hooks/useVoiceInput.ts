@@ -306,16 +306,20 @@ export function useVoiceInput({
     }
   }, [cleanup, armStageTimeout]);
 
+  const cancel = useCallback(() => {
+    cleanup();
+    setState("idle");
+  }, [cleanup]);
+
   const toggle = useCallback(() => {
     if (state === "idle") void start();
     else if (state === "recording") stop();
     else if (state === "connecting") {
       // 连接中再次点击 → 取消
-      cleanup();
-      setState("idle");
+      cancel();
     }
     // transcribing：等结果，忽略点击
-  }, [state, start, stop, cleanup]);
+  }, [state, start, stop, cancel]);
 
-  return { supported, state, toggle };
+  return { supported, state, toggle, stop, cancel };
 }

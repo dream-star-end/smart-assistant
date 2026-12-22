@@ -129,7 +129,7 @@ export function SettingsCenter(props: SettingsCenterProps) {
                   </h2>
                 </div>
               )}
-              <SettingsPanel {...panelProps} />
+              <SettingsPanel {...panelProps} onCloseSettings={onClose} />
             </div>
           </div>
         ) : isMobileHome ? (
@@ -185,7 +185,7 @@ export function SettingsCenter(props: SettingsCenterProps) {
               aria-labelledby="settings-mobile-detail-title"
               className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface outline-none"
             >
-              <SettingsPanel {...panelProps} />
+              <SettingsPanel {...panelProps} onCloseSettings={onClose} />
             </div>
           </div>
         )}
@@ -393,12 +393,14 @@ function DevicesAndChannelsPanel({
   prefs,
   onPatch,
   onOpenChatApps,
+  onCloseSettings,
 }: {
   auth: AuthSession;
   agents: { id: string; name: string }[];
   prefs: PrefsView | null;
   onPatch: (patch: Record<string, unknown>) => Promise<void>;
   onOpenChatApps?: () => void;
+  onCloseSettings?: () => void;
 }) {
   const [chatAppsOpen, setChatAppsOpen] = useState(false);
   const cfg = getCachedPublicConfig();
@@ -406,7 +408,7 @@ function DevicesAndChannelsPanel({
 
   return (
     <div className="flex min-w-0 max-w-3xl flex-col gap-6 px-4 py-4 md:px-7 md:py-5">
-      <DesktopDevicesSection auth={auth} />
+      <DesktopDevicesSection auth={auth} onCloseSettings={onCloseSettings} />
 
       {showChatAppsEntry && (
         <section
@@ -489,6 +491,7 @@ function SettingsPanel({
   requestedUsageView,
   canAccessDeveloperApi,
   onOpenProjectSettings,
+  onCloseSettings,
 }: {
   activeSessionId?: string;
   agentId: string;
@@ -521,6 +524,7 @@ function SettingsPanel({
   requestedUsageView?: { view: UsageView; nonce: number } | null;
   canAccessDeveloperApi: boolean;
   onOpenProjectSettings?: () => void;
+  onCloseSettings?: () => void;
 }) {
   if (!auth) {
     return (
@@ -655,6 +659,7 @@ function SettingsPanel({
         prefs={prefs}
         onPatch={onPatch}
         onOpenChatApps={onOpenChatApps}
+        onCloseSettings={onCloseSettings}
       />
     );
   }

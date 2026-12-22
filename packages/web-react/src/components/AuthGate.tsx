@@ -530,7 +530,7 @@ export function AuthGate({
         <div className="mb-7 flex flex-col items-center text-center">
           {/* 品牌一致性:与落地页同一个「从」字方块(共享 BrandMark),
               替换原紫色渐变 Sparkles —— 用户从落地页点「登录」进来不再像换了个产品。 */}
-          <BrandMark className="mb-4 size-12" fontSize="text-2xl" />
+          <BrandMark className="mb-4 size-12 dark:ring-1 dark:ring-white/15" fontSize="text-2xl" />
           <h1 className="text-xl font-semibold tracking-tight text-fg">{titles[mode].h}</h1>
           <p className="mt-1.5 text-title text-muted">{titles[mode].sub}</p>
         </div>
@@ -554,7 +554,7 @@ export function AuthGate({
                 type="email"
                 autoComplete="email"
                 placeholder="name@example.com"
-                className="rounded-xl"
+                className="rounded-xl max-sm:min-h-11"
               />
             </label>
             <div className="flex flex-col gap-1.5">
@@ -654,7 +654,7 @@ export function AuthGate({
                 type="email"
                 autoComplete="email"
                 placeholder="name@example.com"
-                className="rounded-xl"
+                className="rounded-xl max-sm:min-h-11"
               />
             </label>
             <label className="flex flex-col gap-1.5">
@@ -840,7 +840,7 @@ export function AuthGate({
                     type="email"
                     autoComplete="email"
                     placeholder="注册邮箱"
-                    className="rounded-xl"
+                    className="rounded-xl max-sm:min-h-11"
                   />
                 </label>
 

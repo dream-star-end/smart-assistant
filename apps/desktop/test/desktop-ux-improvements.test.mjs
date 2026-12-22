@@ -7,6 +7,12 @@ import test from 'node:test'
 import { deflateRawSync } from 'node:zlib'
 
 import { clearBootstrapCache } from '../src/desktopBootstrap.mjs'
+import {
+  buildProductDropBridgeScript,
+  classifyDroppedLocalPath,
+  forwardDroppedLocalFile,
+  mimeTypeForFilename,
+} from '../src/desktop-drop.mjs'
 import { buildApplicationMenuTemplate } from '../src/desktop-menu.mjs'
 import { DesktopSettingsStore } from '../src/desktop-settings.mjs'
 import { buildTrayMenuTemplate, loadTrayIcon } from '../src/desktop-tray.mjs'
@@ -431,5 +437,95 @@ test('formatOAuthError maps English OAuth error codes to Chinese messages', () =
     const msg = formatOAuthError(code)
     assert.match(msg, /[\u4e00-\u9fa5]/)
     assert.equal(msg.includes(code), false)
+  }
+})
+
+test('P0-5 & P1-2: desktop surfaces unify cobalt-blue + neutral-gray tokens and remove terracotta & legacy copy', async () => {
+  const [shellCss, oauthSrc, bootstrapSrc] = await Promise.all([
+    readFile(new URL('../src/shell/shell.css', import.meta.url), 'utf8'),
+    readFile(new URL('../src/oauthLoopback.mjs', import.meta.url), 'utf8'),
+    readFile(new URL('../src/desktopBootstrap.mjs', import.meta.url), 'utf8'),
+  ])
+  const enrollHtml = resolveLocalHostAsset('app://clarvy-local/index.html').body
+  const enrollJs = resolveLocalHostAsset('app://clarvy-local/local.mjs').body
+
+  for (const [name, src] of [
+    ['shell.css', shellCss],
+    ['enroll.html', enrollHtml],
+    ['oauthLoopback.mjs', oauthSrc],
+  ]) {
+    assert.equal(/#a5421c|#df7e59|#faf9f6|#141416/i.test(src), false, `legacy palette token remained in ${name}`)
+  }
+  assert.match(shellCss, /--accent:\s*#0b66c3/)
+  assert.match(shellCss, /--accent:\s*#66b0ff/)
+  assert.match(shellCss, /--canvas:\s*#f8f8f7/)
+  assert.match(shellCss, /--canvas:\s*#161618/)
+  assert.match(shellCss, /--surface:\s*#1e1e21/)
+  assert.match(enrollHtml, /--accent:\s*#0b66c3/)
+  assert.match(enrollHtml, /--accent:\s*#66b0ff/)
+  assert.match(enrollHtml, /:root\[data-theme="dark"\]/)
+  assert.match(enrollHtml, /id="approve-op-session"/)
+  assert.match(enrollJs, /dataset\.theme\s*=\s*st\.themeMode/)
+  assert.equal(enrollHtml.includes('设备管理'), false)
+  assert.equal(enrollJs.includes('设备管理'), false)
+  assert.equal(bootstrapSrc.includes('本机工作区'), false)
+})
+
+test('P0-3 & P1-2: IPC contract supports session-scoped approve-op and /__desktop/pilot trigger', () => {
+  assert.deepEqual(
+    parseLocalHostCommand({ type: 'approve-op', id: 'op-123', scope: 'session' }),
+    { type: 'approve-op', id: 'op-123', scope: 'session' },
+  )
+  assert.equal(parseLocalHostCommand({ type: 'approve-op', id: 'op-123', scope: 'global' }), null)
+  assert.deepEqual(
+    classifyDesktopShellTrigger({
+      windowKind: 'main',
+      currentUrl: 'https://claudeai.chat/',
+      targetUrl: 'https://claudeai.chat/__desktop/pilot',
+      appOrigin: 'https://claudeai.chat',
+    }),
+    { action: 'open-pilot' },
+  )
+})
+
+test('P0-4: desktop-drop classifies folders vs files and forwards regular files to product webContents', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'clarvy-drop-test-'))
+  try {
+    const subDir = path.join(dir, 'my-proj')
+    const sampleFile = path.join(dir, 'notes.pdf')
+    await mkdir(subDir)
+    await writeFile(sampleFile, Buffer.from('%PDF-1.4 test'))
+
+    assert.deepEqual(await classifyDroppedLocalPath(subDir), { kind: 'directory', path: subDir })
+    const fileClass = await classifyDroppedLocalPath(sampleFile)
+    assert.equal(fileClass.kind, 'file')
+    assert.equal(fileClass.path, sampleFile)
+    assert.equal(mimeTypeForFilename('report.pdf'), 'application/pdf')
+    assert.equal(mimeTypeForFilename('photo.png'), 'image/png')
+    assert.equal(mimeTypeForFilename('unknown.xyz'), 'application/octet-stream')
+
+    const executed = []
+    const fakeWc = {
+      isDestroyed: () => false,
+      executeJavaScript: async (script) => {
+        executed.push(script)
+        return true
+      },
+    }
+    const res = await forwardDroppedLocalFile(sampleFile, fakeWc)
+    assert.equal(res.ok, true)
+    assert.equal(res.name, 'notes.pdf')
+    assert.equal(res.mimeType, 'application/pdf')
+    assert.equal(executed.length, 1)
+    assert.match(executed[0], /notes\.pdf/)
+    assert.match(executed[0], /application\/pdf/)
+
+    const bridgeScript = buildProductDropBridgeScript()
+    assert.match(bridgeScript, /webkitGetAsEntry/)
+    assert.match(bridgeScript, /isDirectory/)
+    assert.match(bridgeScript, /stopImmediatePropagation/)
+    assert.match(bridgeScript, /clarvy:desktop-file-drop/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
   }
 })

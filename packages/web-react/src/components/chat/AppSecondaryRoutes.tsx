@@ -132,7 +132,14 @@ function AppProjectHomeBranch(
         demo={demo}
         auth={auth}
         authSession={props.authRef.current}
-        onStart={(text) => props.startInProject(homeProject.id, text)}
+        onStart={(text, media) => props.startInProject(homeProject.id, text, media)}
+        models={props.models}
+        lockedModels={props.lockedModels}
+        selectedModelId={props.modelId}
+        modelsLoading={props.modelsLoading}
+        onSelectModel={props.selectModel}
+        onLockedSelectModel={props.handleLockedSelect}
+        onUploadMedia={props.uploadMedia}
         onNewSession={() => {
           props.setBoardOpen(false);
           props.newSessionInProject(homeProject.id);
@@ -344,7 +351,6 @@ function renderCatalogWorkspacesBranch(
           }}
           onOpenSession={(id) => openSecondarySessionWithFallback(props, id)}
           onStartChatWithPrompt={askInChat}
-          onBackToChat={() => props.setBoardOpen(false)}
           onOpenMobileNav={() => props.setMobileNavOpen(true)}
           sidebarCollapsed={props.collapsed}
           onExpandSidebar={() => props.setCollapsed(false)}
@@ -508,13 +514,12 @@ export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
   }
 
   if (props.automationsOpen && !demo && auth) {
-    return (
-      <ActiveCronOriginSessionContext.Provider value={activeWebchatSessionKey}>
-        <LazyBoundary fallback={<views.SplashFallback />}>
-          <views.AutomationsWorkspaceView
-            auth={auth}
-            currentSessionKey={activeWebchatSessionKey}
-            onOpenMobileNav={() => props.setMobileNavOpen(true)}
+    return withBackToChat(
+      <LazyBoundary fallback={<views.SplashFallback />}>
+        <views.AutomationsWorkspaceView
+          auth={auth}
+          currentSessionKey={activeWebchatSessionKey}
+          onOpenMobileNav={() => props.setMobileNavOpen(true)}
           sidebarCollapsed={props.collapsed}
           onExpandSidebar={() => props.setCollapsed(false)}
           sessionUnreadCount={props.unreadCount}
@@ -523,15 +528,14 @@ export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
             props.handleNew();
             props.setComposerPrefill({ text, nonce: Date.now() });
           }}
-            onOpenHelp={props.onOpenHelp}
-            onRequireLogin={props.onRequireLogin}
-          />
-        </LazyBoundary>
-      </ActiveCronOriginSessionContext.Provider>
+          onOpenHelp={props.onOpenHelp}
+          onRequireLogin={props.onRequireLogin}
+        />
+      </LazyBoundary>,
     );
   }
   if (props.memoryOpen && !demo && auth) {
-    return (
+    return withBackToChat(
       <LazyBoundary fallback={<views.SplashFallback />}>
         <views.MemoryWorkspaceView
           auth={auth}
@@ -544,7 +548,7 @@ export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
           onOpenHelp={props.onOpenHelp}
           onRequireLogin={props.onRequireLogin}
         />
-      </LazyBoundary>
+      </LazyBoundary>,
     );
   }
   if (homeProject && projectHome) {

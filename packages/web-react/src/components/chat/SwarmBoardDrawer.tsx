@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { Badge, Button, IconButton, Spinner } from "../ui";
+import { useSheetSwipeDismiss } from "../ui/useSheetSwipeDismiss";
 import "../ui/swarmInlineStudio.css";
 import { RoundtableDrawerContent } from "./RoundtableDrawerContent";
 import { CrewAvatar, CrewStack } from "../ui/ClarvyCrew";
@@ -60,6 +61,21 @@ export function SwarmBoardDrawer(props: SwarmDrawerProps) {
     quotePostToMainline, followUpSummaryToMainline, switchToSoloFollowUp, liveMembers, killedMembers,
     selectedMemberObj, telemetrySummary, alerts, dirtyWorktrees, stopRequestedSet,
   } = useSwarmDrawerState(props);
+  const {
+    dragging: sheetDragging,
+    dragStyle: sheetDragStyle,
+    handlePointerDown: handleSheetPointerDown,
+    handleTouchStart: handleSheetTouchStart,
+  } = useSheetSwipeDismiss({
+    enabled: true,
+    open,
+    direction: "down",
+    contentRef,
+    onDismiss: () => onOpenChange(false),
+    handleSelector: '[data-testid="swarm-sheet-drag-handle"]',
+    handleOnly: true,
+  });
+
   if (!snapshot) return null;
 
   if (isRoundtableSnapshot(snapshot)) {
@@ -169,21 +185,29 @@ export function SwarmBoardDrawer(props: SwarmDrawerProps) {
           tabIndex={-1}
           data-testid="swarm-board-drawer"
           data-swarm-active={active ? "true" : undefined}
+          data-dragging={sheetDragging ? "true" : undefined}
           aria-describedby={undefined}
           onOpenAutoFocus={(e) => {
             e.preventDefault();
             contentRef.current?.focus({ preventScroll: true });
           }}
+          onPointerDown={handleSheetPointerDown}
+          onTouchStart={handleSheetTouchStart}
+          style={sheetDragStyle}
           className={cn(
             "oc-surface-popover oc-swarm-studio-card fixed inset-x-0 bottom-0 top-auto z-[var(--z-drawer)] flex translate-x-0 translate-y-0 flex-col overflow-hidden text-fg outline-none",
-            "h-[92dvh] max-h-[min(92dvh,calc(var(--oc-visual-height,100dvh)-1rem))] w-full rounded-t-2xl rounded-b-none pb-[env(safe-area-inset-bottom,0px)] oc-sheet-in-bottom",
+            "h-[92dvh] max-h-[min(92dvh,calc(var(--oc-visual-height,100dvh)-24px))] w-full rounded-t-2xl rounded-b-none pb-[env(safe-area-inset-bottom,0px)] oc-sheet-in-bottom",
             "sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2",
             "sm:h-[84dvh] sm:max-h-[min(84dvh,calc(var(--oc-visual-height,100dvh)-2rem))] sm:w-[calc(100vw-2.5rem)] sm:max-w-5xl sm:rounded-2xl sm:animate-in",
           )}
         >
           {/* Soft Studio ambient top header (includes mobile sheet grabber) */}
           <div className="oc-swarm-studio-top shrink-0 border-b border-border/70" data-tone={headerTone}>
-            <div aria-hidden className="flex justify-center pt-2 pb-0.5 sm:hidden">
+            <div
+              aria-hidden
+              data-testid="swarm-sheet-drag-handle"
+              className="flex cursor-grab touch-none select-none justify-center pt-2.5 pb-1.5 active:cursor-grabbing sm:hidden"
+            >
               <span className="h-1 w-9 rounded-full bg-border-strong/70" />
             </div>
 

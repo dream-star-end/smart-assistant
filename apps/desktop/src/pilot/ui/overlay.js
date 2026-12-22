@@ -3,11 +3,13 @@
 // The native layer already clipped the rectangles to this display, in DIPs.
 const overlay = document.getElementById('overlay')
 const scheme = matchMedia('(prefers-color-scheme: dark)')
-function theme() {
-  document.documentElement.dataset.theme = scheme.matches ? 'dark' : 'light'
+let explicitTheme = ''
+function applyTheme(next) {
+  if (next === 'dark' || next === 'light') explicitTheme = next
+  document.documentElement.dataset.theme = explicitTheme || (scheme.matches ? 'dark' : 'light')
 }
-scheme.addEventListener('change', theme)
-theme()
+scheme.addEventListener('change', () => applyTheme(''))
+applyTheme('')
 
 function svg(tag, attrs) {
   const node = document.createElementNS('http://www.w3.org/2000/svg', tag)
@@ -76,7 +78,8 @@ function drawMark(item, occupied) {
   if (label) badge(group, label, x, y >= 34 ? y - 32 : y + height + 10)
   return group
 }
-window.pilot.onOverlay(({ marks }) => {
+window.pilot.onOverlay(({ marks, theme }) => {
+  if (theme === 'dark' || theme === 'light') applyTheme(theme)
   const occupied = marks.slice()
   overlay.replaceChildren(...marks.map(item => drawMark(item, occupied)))
 })

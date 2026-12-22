@@ -86,6 +86,7 @@ export function createHostSupervisor({
   onMessage,
   onFallback,
   onApprovalRequest,
+  onApprovalResolved,
   now = () => Date.now(),
   restartWindowMs = RESTART_WINDOW_MS,
   maxRestarts = MAX_RESTARTS,
@@ -316,6 +317,9 @@ export function createHostSupervisor({
     if (raw.type === HostToElectron.APPROVAL_REQUEST) {
       onApprovalRequest?.(raw)
     }
+    if (raw.type === HostToElectron.APPROVAL_RESOLVED) {
+      onApprovalResolved?.(raw)
+    }
     if (raw.type === HostToElectron.RUNTIME_PROGRESS) {
       onRuntimeProgress?.(raw)
       return
@@ -488,15 +492,30 @@ export function createHostSupervisor({
     return send({ type: ElectronToHost.POWER_EVENT, event })
   }
 
-  function sendApprovalResult(id, approved) {
-    return send({ type: ElectronToHost.APPROVAL_RESULT, id, approved: approved === true })
+  function sendApprovalResult(id, approved, options = {}) {
+    const scope = options?.scope === 'session' ? 'session' : undefined
+    return send({
+      type: ElectronToHost.APPROVAL_RESULT,
+      id,
+      approved: approved === true,
+      ...(scope ? { scope } : {}),
+    })
   }
 
-  function sendApprovalResponse(resp, approvedArg) {
+  function sendApprovalResponse(resp, approvedArg, options) {
     if (resp && typeof resp === 'object') {
-      return sendApprovalResult(resp.id, resp.approved === true)
+      return sendApprovalResult(resp.id, resp.approved === true, { scope: resp.scope })
     }
-    return sendApprovalResult(resp, approvedArg)
+    return sendApprovalResult(resp, approvedArg, options)
+  }
+
+  function setApprovalMode({ allowRemoteApproval = false } = {}) {
+    const allowed = allowRemoteApproval === true
+    pendingConfig = { ...(pendingConfig || {}), allowRemoteApproval: allowed }
+    return send({
+      type: ElectronToHost.SET_APPROVAL_MODE,
+      allowRemoteApproval: allowed,
+    })
   }
 
   function isRunning() {
@@ -531,6 +550,7 @@ export function createHostSupervisor({
     sendPowerEvent: sendPower,
     sendApprovalResult,
     sendApprovalResponse,
+    setApprovalMode,
     getStatus,
     isRunning,
     get state() {

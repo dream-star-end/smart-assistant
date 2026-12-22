@@ -1700,4 +1700,31 @@ describe("LibraryWorkspaceView", () => {
     });
     expect(await screen.findByText("需求说明书.docx")).toBeInTheDocument();
   });
+
+  test("M-05/M-12: 上传走原生 label htmlFor + sr-only，手机端提供折叠筛选弹层与右侧渐隐提示", async () => {
+    render(
+      <ToastProvider>
+        <LibraryWorkspaceView auth={AUTH} />
+      </ToastProvider>,
+    );
+
+    expect(await screen.findByText("Q4市场调研报告.pdf")).toBeInTheDocument();
+
+    const fileInput = screen.getByTestId("library-upload-input");
+    expect(fileInput).toHaveClass("sr-only");
+    expect(fileInput).not.toHaveClass("hidden");
+    const uploadTrigger = screen.getByTestId("library-upload-trigger");
+    expect(uploadTrigger.tagName).toBe("LABEL");
+    expect(uploadTrigger).toHaveAttribute("for", fileInput.id);
+
+    expect(screen.getByTestId("library-tabs-right-fade")).toBeInTheDocument();
+    expect(screen.getByRole("searchbox", { name: "移动端搜索文件" })).toBeInTheDocument();
+
+    const filterBtn = screen.getByTestId("library-mobile-filter-btn");
+    expect(filterBtn).toHaveClass("min-h-11");
+    fireEvent.click(filterBtn);
+    const sheet = await screen.findByTestId("library-mobile-filter-sheet");
+    expect(sheet).toBeInTheDocument();
+    expect(within(sheet).getByRole("button", { name: "完成" })).toBeInTheDocument();
+  });
 });

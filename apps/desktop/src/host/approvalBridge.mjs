@@ -5,7 +5,7 @@
  * requestApproval (default deny, 120s timeout deny).
  */
 
-import { classifyDestructiveOp } from './workspace/approval.mjs'
+import { HIGH_RISK_APPROVAL_REASONS, classifyDestructiveOp } from './workspace/approval.mjs'
 
 export const PASSTHROUGH_WEB_UI_TOOLS = Object.freeze(['AskUserQuestion'])
 
@@ -39,7 +39,9 @@ export function summarizeApprovalAction({ toolName = '', path = '', command = ''
   const cmd = compactText(command)
   const href = String(url || '').trim()
   if (lower === 'write') return target ? `写入文件：${target}` : '写入文件'
-  if (lower === 'edit' || lower === 'multiedit') return target ? `修改文件：${target}` : '修改文件'
+  if (lower === 'edit' || lower === 'multiedit' || lower === 'notebookedit') {
+    return target ? `修改文件：${target}` : '修改文件'
+  }
   if (lower === 'read') return target ? `读取文件：${target}` : '读取文件'
   if (lower === 'bash' || lower === 'shell' || (!lower && cmd)) {
     return cmd ? `执行命令：${cmd}` : '执行终端命令'
@@ -119,10 +121,20 @@ function normalizeRootList(roots, fallbackRoot) {
 function extractTargetPath(input = {}) {
   if (typeof input.path === 'string' && input.path) return input.path
   if (typeof input.file_path === 'string' && input.file_path) return input.file_path
+  if (typeof input.notebook_path === 'string' && input.notebook_path) return input.notebook_path
   if (typeof input.target === 'string' && input.target) return input.target
   if (typeof input.directory === 'string' && input.directory) return input.directory
   if (typeof input.dir === 'string' && input.dir) return input.dir
   return ''
+}
+
+export function isSessionTrustEligible(classified, workspaceRoots = []) {
+  return (
+    Array.isArray(workspaceRoots) &&
+    workspaceRoots.length > 0 &&
+    classified?.needsApproval === true &&
+    !HIGH_RISK_APPROVAL_REASONS.has(classified.reason)
+  )
 }
 
 export function classifyPermissionFrame(request, { workspaceRoot, workspaceRoots } = {}) {
@@ -137,13 +149,9 @@ export function classifyPermissionFrame(request, { workspaceRoot, workspaceRoots
   const input = request.input || {}
   const command = typeof input.command === 'string' ? input.command : ''
   const target = extractTargetPath(input)
-  const effectiveWorkspaceRoots = normalizeRootList(
-    input.workspaceRoots || request.workspaceRoots || workspaceRoots,
-    (typeof input.workspaceRoot === 'string' && input.workspaceRoot) ||
-      (typeof request.workspaceRoot === 'string' && request.workspaceRoot) ||
-      (typeof workspaceRoot === 'string' && workspaceRoot) ||
-      '',
-  )
+  // Security invariant (fail-closed): workspaceRoots MUST come exclusively from the
+  // host-authoritative options argument — NEVER from request body or tool inputJson.
+  const effectiveWorkspaceRoots = normalizeRootList(workspaceRoots, workspaceRoot)
   const effectiveWorkspaceRoot = effectiveWorkspaceRoots[0]
   return classifyDestructiveOp({
     kind: request.toolName,
@@ -165,38 +173,66 @@ export function createApprovalBridge({
   classify = classifyPermissionFrame,
   workspaceRoot = '',
   workspaceRoots = [],
+  allowRemoteApproval = false,
+  onRemoteResolved,
   audit = () => {},
 } = {}) {
   let currentWorkspaceRoots = normalizeRootList(workspaceRoots, workspaceRoot)
+  let remoteApprovalSetting = allowRemoteApproval
+  const sessionTrustedKeys = new Set()
+  const activePendingByRequestId = new Map()
 
-  function effectiveWorkspaceRootsFor(request) {
-    const inputRoots = normalizeRootList(request?.input?.workspaceRoots, request?.input?.workspaceRoot)
-    if (inputRoots.length > 0) return inputRoots
-    const reqRoots = normalizeRootList(request?.workspaceRoots, request?.workspaceRoot)
-    if (reqRoots.length > 0) return reqRoots
+  function isRemoteApprovalAllowed() {
+    if (typeof remoteApprovalSetting === 'function') {
+      try {
+        return remoteApprovalSetting() === true
+      } catch {
+        return false
+      }
+    }
+    return remoteApprovalSetting === true
+  }
+
+  function effectiveWorkspaceRootsFor() {
     return currentWorkspaceRoots.slice()
   }
 
-  function classifyWithWorkspace(request) {
-    const roots = effectiveWorkspaceRootsFor(request)
+  function pruneSessionTrust() {
+    if (sessionTrustedKeys.size === 0) return
+    const valid = new Set(currentWorkspaceRoots)
+    for (const key of [...sessionTrustedKeys]) {
+      const sepIdx = key.lastIndexOf('\0')
+      const root = sepIdx >= 0 ? key.slice(sepIdx + 1) : ''
+      if (!valid.has(root)) sessionTrustedKeys.delete(key)
+    }
+  }
+
+  function sessionTrustKey(request, roots) {
+    const channel = typeof request?.channel === 'string' && request.channel ? request.channel : 'webchat'
+    const peerId = typeof request?.peer?.id === 'string' && request.peer.id ? request.peer.id : 'desktop'
     const root = roots[0] || ''
-    const enriched =
-      roots.length > 0
-        ? {
-            ...request,
-            ...(request.workspaceRoot ? {} : { workspaceRoot: root }),
-            ...(Array.isArray(request.workspaceRoots) && request.workspaceRoots.length > 0
-              ? {}
-              : { workspaceRoots: roots }),
-          }
-        : request
-    return classify(enriched, roots.length > 0 ? { workspaceRoot: root, workspaceRoots: roots } : undefined)
+    return `${channel}\0${peerId}\0${root}`
+  }
+
+  function classifyWithWorkspace(request) {
+    const roots = effectiveWorkspaceRootsFor()
+    const root = roots[0] || ''
+    // Strip any untrusted workspaceRoot(s) that might have been attached to request body.
+    const {
+      workspaceRoot: _ignoredWorkspaceRoot,
+      workspaceRoots: _ignoredWorkspaceRoots,
+      ...sanitized
+    } = request && typeof request === 'object' ? request : {}
+    return classify(sanitized, roots.length > 0 ? { workspaceRoot: root, workspaceRoots: roots } : undefined)
   }
 
   async function handleRequest(request, preclassified) {
     const classified = preclassified || classifyWithWorkspace(request)
-    const roots = effectiveWorkspaceRootsFor(request)
+    const roots = effectiveWorkspaceRootsFor()
     const root = roots[0] || ''
+    const trustKey = roots.length > 0 ? sessionTrustKey(request, roots) : ''
+    const canTrustSession = isSessionTrustEligible(classified, roots)
+
     audit({
       event: 'permission_request',
       requestId: request.requestId,
@@ -208,13 +244,34 @@ export function createApprovalBridge({
       ...(roots.length > 0 ? { workspaceRoots: roots } : {}),
     })
     if (classified.needsApproval === false) {
-      return buildPermissionResponse(request, {
-        approved: true,
-        message: classified.reason || (classified.readOnly === true ? 'read-only' : 'allowed'),
+      return {
+        cancelled: false,
+        response: buildPermissionResponse(request, {
+          approved: true,
+          message: classified.reason || (classified.readOnly === true ? 'read-only' : 'allowed'),
+        }),
+      }
+    }
+    if (canTrustSession && trustKey && sessionTrustedKeys.has(trustKey)) {
+      audit({
+        event: 'permission_session_auto_allowed',
+        requestId: request.requestId,
+        toolName: request.toolName,
+        workspaceRoot: root,
       })
+      return {
+        cancelled: false,
+        response: buildPermissionResponse(request, {
+          approved: true,
+          message: 'session-approved',
+        }),
+      }
     }
     if (!approval || typeof approval.requestApproval !== 'function') {
-      return buildPermissionResponse(request, { approved: false, message: 'no-approval-controller' })
+      return {
+        cancelled: false,
+        response: buildPermissionResponse(request, { approved: false, message: 'no-approval-controller' }),
+      }
     }
     const targetPath = extractTargetPath(request.input || {})
     const command = typeof request.input?.command === 'string' ? request.input.command : ''
@@ -226,43 +283,132 @@ export function createApprovalBridge({
       url,
     })
     const riskReason = describeApprovalRisk(classified.reason)
-    const outcome = await approval.requestApproval({
-      kind: classified.reason,
-      command: request.input?.command,
-      detail: {
-        ...(targetPath ? { path: targetPath } : {}),
-        toolName: request.toolName,
-        ...(command ? { command } : {}),
-        summary,
-        riskReason,
-        requestId: request.requestId,
-        ...(root ? { workspaceRoot: root } : {}),
-        ...(roots.length > 0 ? { workspaceRoots: roots } : {}),
-      },
-    })
-    return buildPermissionResponse(request, {
-      approved: outcome?.approved === true,
-      message: outcome?.reason || (outcome?.approved ? 'approved' : 'denied'),
-    })
+    const remoteAllowed = isRemoteApprovalAllowed()
+    let registeredOpId = null
+    try {
+      const outcome = await approval.requestApproval({
+        kind: classified.reason,
+        command: request.input?.command,
+        onCreated: (created) => {
+          registeredOpId = created?.id || null
+          if (registeredOpId) {
+            activePendingByRequestId.set(request.requestId, {
+              opId: registeredOpId,
+              remoteAllowed,
+            })
+          }
+        },
+        detail: {
+          ...(targetPath ? { path: targetPath } : {}),
+          toolName: request.toolName,
+          ...(command ? { command } : {}),
+          summary,
+          riskReason,
+          canTrustSession,
+          remoteAllowed,
+          requestId: request.requestId,
+          ...(root ? { workspaceRoot: root } : {}),
+          ...(roots.length > 0 ? { workspaceRoots: roots } : {}),
+        },
+      })
+      if (outcome?.cancelled === true) {
+        return { cancelled: true, response: null }
+      }
+      if (outcome?.approved === true && outcome?.scope === 'session' && canTrustSession && trustKey) {
+        sessionTrustedKeys.add(trustKey)
+        audit({
+          event: 'permission_session_trusted',
+          requestId: request.requestId,
+          workspaceRoot: root,
+        })
+      }
+      return {
+        cancelled: false,
+        response: buildPermissionResponse(request, {
+          approved: outcome?.approved === true,
+          message: outcome?.reason || (outcome?.approved ? 'approved' : 'denied'),
+        }),
+      }
+    } finally {
+      const current = activePendingByRequestId.get(request.requestId)
+      if (current && (!registeredOpId || current.opId === registeredOpId)) {
+        activePendingByRequestId.delete(request.requestId)
+      }
+    }
   }
 
   return {
     classify: classifyWithWorkspace,
     setWorkspaceRoot(root) {
       currentWorkspaceRoots = normalizeRootList([], root)
+      pruneSessionTrust()
     },
     getWorkspaceRoot() {
       return currentWorkspaceRoots[0] || ''
     },
     setWorkspaceRoots(roots) {
       currentWorkspaceRoots = normalizeRootList(roots, '')
+      pruneSessionTrust()
     },
     getWorkspaceRoots() {
       return currentWorkspaceRoots.slice()
     },
+    setRemoteApprovalAllowed(allowed) {
+      remoteApprovalSetting = typeof allowed === 'function' ? allowed : allowed === true
+    },
+    isRemoteApprovalAllowed,
+    clearSessionApprovals() {
+      sessionTrustedKeys.clear()
+    },
+    hasSessionTrust(request) {
+      const roots = effectiveWorkspaceRootsFor()
+      if (roots.length === 0) return false
+      return sessionTrustedKeys.has(sessionTrustKey(request, roots))
+    },
     parseGatewayWsJson,
     permissionRequestFromFrame,
     buildPermissionResponse,
+    shouldForwardOutbound(data, isBinary) {
+      return shouldForwardGatewayFrame(data, isBinary, classifyWithWorkspace, {
+        allowRemoteApproval: isRemoteApprovalAllowed(),
+      })
+    },
+    inspectInbound(data, isBinary) {
+      if (isBinary) return true
+      const frame = parseGatewayWsJson(data)
+      if (!frame || typeof frame !== 'object' || frame.type !== 'inbound.permission_response') {
+        return true
+      }
+      const requestId = typeof frame.requestId === 'string' ? frame.requestId : ''
+      if (!requestId) return true
+      const pending = activePendingByRequestId.get(requestId)
+      if (!pending) return true
+      if (pending.remoteAllowed !== true) {
+        audit({
+          event: 'permission_remote_response_blocked',
+          requestId,
+        })
+        return false
+      }
+      activePendingByRequestId.delete(requestId)
+      approval?.cancel?.(pending.opId, 'resolved-remotely')
+      audit({
+        event: 'permission_resolved_remotely',
+        requestId,
+        id: pending.opId,
+        behavior: frame.behavior,
+      })
+      try {
+        onRemoteResolved?.({
+          id: pending.opId,
+          requestId,
+          behavior: frame.behavior,
+        })
+      } catch {
+        /* callback must not break inbound forwarding */
+      }
+      return true
+    },
     async inspectOutbound(data, { sendJson } = {}) {
       const frame = parseGatewayWsJson(data)
       const request = permissionRequestFromFrame(frame)
@@ -283,7 +429,19 @@ export function createApprovalBridge({
           forward: true,
         }
       }
-      const response = await handleRequest(request, classified)
+      const forward = classified.needsApproval !== true || isRemoteApprovalAllowed()
+      const { cancelled, response } = await handleRequest(request, classified)
+      if (cancelled) {
+        return {
+          intercepted: true,
+          cancelled: true,
+          frame,
+          request,
+          response: null,
+          classified,
+          forward,
+        }
+      }
       if (typeof sendJson === 'function') sendJson(response)
       return {
         intercepted: true,
@@ -291,19 +449,29 @@ export function createApprovalBridge({
         request,
         response,
         classified,
-        forward: classified.needsApproval !== true,
+        forward,
       }
     },
   }
 }
 
-/** W-R2-2: keep needsApproval permission_request off the product tunnel. */
-export function shouldForwardGatewayFrame(data, isBinary, classify = classifyPermissionFrame) {
+/**
+ * Keep `needsApproval` `outbound.permission_request` off the product tunnel in strict local-only mode.
+ * When `allowRemoteApproval` is enabled (cross-device access or non-foreground desktop), forward the
+ * frame so the chat UI's plain-language PermissionCard can resolve it without 120s timeout deadlock.
+ */
+export function shouldForwardGatewayFrame(
+  data,
+  isBinary,
+  classify = classifyPermissionFrame,
+  { allowRemoteApproval = false } = {},
+) {
   if (isBinary) return true
   const frame = parseGatewayWsJson(data)
   const request = permissionRequestFromFrame(frame)
   if (!request) return true
   const classified = classify(request)
   if (classified?.passthrough === true) return true
-  return classified.needsApproval !== true
+  if (classified.needsApproval !== true) return true
+  return allowRemoteApproval === true
 }

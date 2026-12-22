@@ -1,5 +1,5 @@
 /* The shell owns our theme tokens. Keep this canvas transparent on every display. */
-:root { font-family: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif; }
+:root { font-family: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif; }
 #pilot {
   position: fixed;
   inset: auto 0 0;
@@ -89,7 +89,7 @@
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-#strip button { width: 36px; height: 40px; flex: none; }
+#strip > button { width: 36px; height: 40px; flex: none; }
 #strip #grip { width: 24px; height: 44px; cursor: grab; touch-action: none; color: var(--text-faint); }
 #strip #grip:active { cursor: grabbing; }
 #strip #close { width: 30px; }
@@ -115,9 +115,30 @@
 }
 #models { display: none; }
 #selected-model { display: none; }
-#modes { background:var(--canvas); padding:3px; border-radius:10px; gap:3px; margin-bottom:10px; }
-#modes button { flex:1; font-size:13px; padding:6px 2px; }
-#modes button[aria-pressed=true] { background:var(--accent-soft); color:var(--accent); font-weight:600; }
+#modes {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  padding: 1px;
+  border-radius: 7px;
+  gap: 2px;
+}
+#modes button {
+  width: auto;
+  height: 18px;
+  padding: 0 6px;
+  font-size: 11px;
+  line-height: 1;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+#modes button[aria-pressed=true] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
 .save-row { display:flex; align-items:center; gap:6px; margin:8px 0 4px; }
 #save-name {
   flex:1; min-width:0; height:30px; padding:0 9px;

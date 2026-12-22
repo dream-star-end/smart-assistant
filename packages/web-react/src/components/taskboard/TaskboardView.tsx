@@ -247,7 +247,7 @@ export function TaskboardView(props: TaskboardViewProps) {
                     placeholder="搜索任务"
                     aria-label="搜索任务"
                     data-testid="taskboard-search-input"
-                    className="oc-field-control h-8 w-full rounded-lg border border-border-control/30 pl-8 pr-7 text-body text-fg outline-none placeholder:text-fg/40 focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20"
+                    className="oc-field-control h-8 w-full rounded-lg border border-border-control/30 pl-8 pr-7 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-body"
                   />
                   {boardSearch && (
                     <button
@@ -265,8 +265,8 @@ export function TaskboardView(props: TaskboardViewProps) {
               <Button
                 type="button"
                 size="sm"
-                variant="accent"
-                className="shrink-0 [@media(hover:none)]:min-h-11"
+                variant="primary"
+                className="shrink-0 max-md:min-h-11 [@media(hover:none)]:min-h-11"
                 data-testid="ticket-create-toggle"
                 disabled={createButtonDisabled}
                 title={
@@ -289,8 +289,8 @@ export function TaskboardView(props: TaskboardViewProps) {
             <Button
               type="button"
               size="sm"
-              variant="accent"
-              className="shrink-0 [@media(hover:none)]:min-h-11"
+              variant="primary"
+              className="shrink-0 max-md:min-h-11 [@media(hover:none)]:min-h-11"
               data-testid="scheduled-create-toggle"
               onClick={() => setScheduledCreateNonce((n) => n + 1)}
             >
@@ -303,8 +303,8 @@ export function TaskboardView(props: TaskboardViewProps) {
             <Button
               type="button"
               size="sm"
-              variant="accent"
-              className="shrink-0 [@media(hover:none)]:min-h-11"
+              variant="primary"
+              className="shrink-0 max-md:min-h-11 [@media(hover:none)]:min-h-11"
               data-testid="events-create-toggle"
               onClick={() => setEventsCreateNonce((n) => n + 1)}
             >

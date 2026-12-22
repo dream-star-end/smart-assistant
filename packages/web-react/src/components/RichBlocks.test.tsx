@@ -699,6 +699,22 @@ describe("MermaidBlock 全屏放大预览与缩放(OCV5-976)", () => {
       // 点适应窗口恢复自适应
       fireEvent.click(screen.getByRole("button", { name: "适应窗口" }));
       expect(Number.parseFloat(stage.style.width)).toBe(initialW);
+
+      // M-02: 双指捏合缩放按 pointerId 隔离并正确放大
+      fireEvent.click(screen.getByRole("button", { name: "重置为 100%" }));
+      expect(screen.getByTestId("mermaid-zoom-percent")).toHaveTextContent("100%");
+      const vp = screen.getByTestId("mermaid-fullscreen-viewport");
+      Object.defineProperty(vp, "clientWidth", { value: 800, configurable: true });
+      Object.defineProperty(vp, "clientHeight", { value: 600, configurable: true });
+      vi.spyOn(vp, "getBoundingClientRect").mockReturnValue({
+        left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600, x: 0, y: 0, toJSON: () => {},
+      });
+      fireEvent.pointerDown(vp, { pointerId: 1, pointerType: "touch", clientX: 200, clientY: 200 });
+      fireEvent.pointerDown(vp, { pointerId: 2, pointerType: "touch", clientX: 300, clientY: 200 });
+      fireEvent.pointerMove(window, { pointerId: 2, pointerType: "touch", clientX: 400, clientY: 200 });
+      expect(screen.getByTestId("mermaid-zoom-percent")).toHaveTextContent("200%");
+      fireEvent.pointerUp(window, { pointerId: 2, pointerType: "touch" });
+      fireEvent.pointerUp(window, { pointerId: 1, pointerType: "touch" });
     } finally {
       Object.defineProperty(window, "innerWidth", { value: origInnerW, configurable: true });
       Object.defineProperty(window, "innerHeight", { value: origInnerH, configurable: true });

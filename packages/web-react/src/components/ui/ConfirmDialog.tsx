@@ -72,6 +72,8 @@ export function useConfirm(): [(opts: ConfirmOpts) => Promise<ConfirmChoice>, Re
   const element = (
     <Modal
       open={opts !== null}
+      size="sm"
+      mobile="center"
       onOpenChange={(open) => {
         if (!open) settle(false);
       }}
@@ -149,6 +151,8 @@ export function usePrompt(): [(opts: PromptOpts) => Promise<string | null>, Reac
   const element = (
     <Modal
       open={opts !== null}
+      size="sm"
+      mobile="center"
       onOpenChange={(open) => {
         if (!open) settle(null);
       }}

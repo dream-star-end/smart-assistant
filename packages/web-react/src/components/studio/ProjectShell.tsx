@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { type MouseEvent, useEffect, useRef } from 'react'
 
 import { useStudioProject } from '../../hooks/useStudioProject'
 import { studioErrorText } from '../../lib/studio/api'
@@ -18,6 +18,7 @@ export function ProjectShell(props: {
   shot?: string
   providers: ProvidersView
   navigate: (r: StudioRoute, replace?: boolean) => void
+  onBackToChat?: (event?: MouseEvent<HTMLAnchorElement>) => void
 }) {
   const { auth, projectId, page, navigate } = props
   const {
@@ -62,7 +63,7 @@ export function ProjectShell(props: {
       <StateView
         kind="closed"
         title="项目不存在或已删除"
-        action={{ label: '回到工作台', onClick: () => navigate({ kind: 'home' }, true) }}
+        action={{ label: '回到媒体工坊', onClick: () => navigate({ kind: 'home' }, true) }}
       />
     )
   }

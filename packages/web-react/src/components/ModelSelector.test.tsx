@@ -2515,6 +2515,40 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
       unmount()
 
       // 活跃聊天态（Composer 在底部）：上方 740-56=684 >= 380 -> 保持 side="top" + align="center"
+      const { unmount: unmountBottom } = render(
+        <ModelSelector
+          placement="composer"
+          models={[
+            { id: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', cost_x: 0.5 },
+            { id: 'deepseek-v4', display_name: 'DeepSeek-V4', cost_x: 0.3 },
+          ]}
+          selectedId="gpt-6.2-sol"
+          onSelect={() => {}}
+          effortSupported={['low', 'medium', 'high']}
+          effortActive="high"
+          onSelectEffort={() => {}}
+          collabMode="solo"
+          onSelectCollabMode={() => {}}
+        />,
+      )
+      const triggerBottom = screen.getByRole('button', { name: '选择对话模型' })
+      vi.spyOn(triggerBottom, 'getBoundingClientRect').mockReturnValue({
+        x: 480, y: 740, top: 740, bottom: 776, left: 480, right: 620, width: 140, height: 36, toJSON: () => ({}),
+      })
+      openMenu(triggerBottom)
+      const topPopover = await screen.findByTestId('model-picker-two-col')
+      expect(topPopover).toHaveAttribute('data-side', 'top')
+      expect(topPopover).toHaveAttribute('data-align', 'center')
+      expect(screen.getByTestId('model-picker-search-input')).toHaveClass('text-base', 'md:text-sm')
+      expect(screen.getByTestId('model-picker-collab-scenario')).toBeInTheDocument()
+      unmountBottom()
+
+      // 空态居中（top=420, bottom=456, vh=900）：上方 364 < 460 且下方 428 > 364 -> 自动朝下展开防撞顶
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 })
+      Object.defineProperty(window, 'visualViewport', {
+        configurable: true,
+        value: { height: 900, width: 1440, addEventListener: () => {}, removeEventListener: () => {} },
+      })
       render(
         <ModelSelector
           placement="composer"
@@ -2529,14 +2563,13 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
           onSelectEffort={() => {}}
         />,
       )
-      const triggerBottom = screen.getByRole('button', { name: '选择对话模型' })
-      vi.spyOn(triggerBottom, 'getBoundingClientRect').mockReturnValue({
-        x: 480, y: 740, top: 740, bottom: 776, left: 480, right: 620, width: 140, height: 36, toJSON: () => ({}),
+      const centeredTrigger = screen.getByRole('button', { name: '选择对话模型' })
+      vi.spyOn(centeredTrigger, 'getBoundingClientRect').mockReturnValue({
+        x: 680, y: 420, top: 420, bottom: 456, left: 680, right: 820, width: 140, height: 36, toJSON: () => ({}),
       })
-      openMenu(triggerBottom)
-      const topPopover = await screen.findByTestId('model-picker-two-col')
-      expect(topPopover).toHaveAttribute('data-side', 'top')
-      expect(topPopover).toHaveAttribute('data-align', 'center')
+      openMenu(centeredTrigger)
+      const centeredPopover = await screen.findByTestId('model-picker-two-col')
+      expect(centeredPopover).toHaveAttribute('data-side', 'bottom')
     } finally {
       if (origInnerHeight) Object.defineProperty(window, 'innerHeight', origInnerHeight)
       if (origVisualViewport) Object.defineProperty(window, 'visualViewport', origVisualViewport)

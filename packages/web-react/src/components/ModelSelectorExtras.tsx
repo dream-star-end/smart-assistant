@@ -1037,9 +1037,15 @@ function CollaborationExtrasSection({
         )}
 
         {mode === 'solo' && !compact && !swarmFallbackToSolo && (
-          <p className="px-1 text-caption leading-snug text-muted">
-            主模型独立完成。
-          </p>
+          <div
+            data-testid="model-picker-collab-scenario"
+            className="rounded-xl border border-border/60 bg-bg/50 px-2.5 py-2 text-caption leading-relaxed text-muted"
+          >
+            <p className="font-medium text-fg/85">主模型独立完成</p>
+            <p className="mt-0.5 text-muted">
+              适合日常问答、文档写作与单线代码修改，响应最快，仅按当前主模型单次计费。
+            </p>
+          </div>
         )}
 
         {mode === 'advisor' && (
@@ -1079,6 +1085,7 @@ function CollaborationExtrasSection({
               data-product-control
               label="同时设为新对话的默认协作方式"
               className="items-center text-caption text-muted"
+              controlClassName="[&_.oc-checkbox-box:not(:checked)]:border-border-control"
             />
           </div>
         )}

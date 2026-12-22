@@ -250,7 +250,7 @@ export function AccountMenuContent({
           <kbd
             aria-hidden="true"
             data-testid="account-menu-settings-shortcut"
-            className="ml-auto shrink-0 font-mono text-micro font-normal tracking-tight text-faint [@media(hover:none)]:hidden"
+            className="ml-auto hidden shrink-0 font-mono text-micro font-normal tracking-tight text-faint md:inline [@media(hover:none)]:hidden"
           >
             {settingsShortcutLabel()}
           </kbd>

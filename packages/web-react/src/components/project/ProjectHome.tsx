@@ -21,11 +21,14 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import {
+  type ClipboardEvent,
   type KeyboardEvent,
   type ReactNode,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -37,8 +40,17 @@ import { formatBytes } from "../../lib/chat/download";
 import { triggerDesktopShellAction } from "../../lib/desktopClientEnv";
 import { PROJECT_COLORS } from "../../lib/projectColors";
 import { queueProjectCloudStart } from "../../lib/sessionExecution";
-import type { AuthSession, ChatProject, ProjectAsset, Session } from "../../lib/types";
+import type {
+  AuthSession,
+  ChatProject,
+  LockedPublicModel,
+  ProjectAsset,
+  PublicModel,
+  Session,
+} from "../../lib/types";
+import type { MediaRef } from "../../lib/chat/frames";
 import { cn } from "../../lib/utils";
+import { ModelSelector, type LockedSelectInfo } from "../ModelSelector";
 import { ProjectAssetsPanel } from "../ProjectAssetsPanel";
 import { useSignedDownload } from "../../hooks/useSignedMedia";
 import {
@@ -97,8 +109,15 @@ export type ProjectHomeProps = {
   demo: boolean;
   auth: AuthSession | null;
   authSession: AuthSession;
-  /** 在本项目开新会话并把 text 作为第一条消息发送。返回 false 时保留输入框草稿。 */
-  onStart: (text: string) => unknown;
+  /** 在本项目开新会话并把 text（及可选附件）作为第一条消息发送。返回 false 时保留输入框草稿。 */
+  onStart: (text: string, media?: MediaRef[]) => unknown;
+  models?: PublicModel[];
+  lockedModels?: LockedPublicModel[];
+  selectedModelId?: string;
+  modelsLoading?: boolean;
+  onSelectModel?: (id: string) => void;
+  onLockedSelectModel?: (info: LockedSelectInfo) => void;
+  onUploadMedia?: (file: File) => Promise<MediaRef>;
   /** 在本项目开一个空白新会话（不发送）。 */
   onNewSession: () => void;
   onOpenSession: (sessionId: string) => void;
@@ -145,6 +164,13 @@ export function ProjectHome(props: ProjectHomeProps) {
     auth,
     authSession,
     onStart,
+    models,
+    lockedModels,
+    selectedModelId,
+    modelsLoading,
+    onSelectModel,
+    onLockedSelectModel,
+    onUploadMedia,
     onNewSession,
     onOpenSession,
     onOpenSettings,
@@ -239,10 +265,11 @@ export function ProjectHome(props: ProjectHomeProps) {
     setConnectingAndSending(false);
   }, [project.id]);
 
-  const dispatchStart = (raw: string): boolean => {
+  const dispatchStart = (raw: string, media?: MediaRef[]): boolean => {
     const t = raw.trim();
-    if (!t) return false;
-    const result = onStart(t);
+    const hasMedia = Boolean(media && media.length > 0);
+    if (!t && !hasMedia) return false;
+    const result = hasMedia ? onStart(t, media) : onStart(t);
     if (result && typeof (result as Promise<boolean>).then === "function") {
       void (result as Promise<boolean>).then((accepted) => {
         if (accepted !== false) {
@@ -260,15 +287,16 @@ export function ProjectHome(props: ProjectHomeProps) {
     return true;
   };
 
-  const handleStartSubmit = (raw: string) => {
+  const handleStartSubmit = (raw: string, media?: MediaRef[]): boolean => {
     const t = raw.trim();
-    if (!t) return;
+    const hasMedia = Boolean(media && media.length > 0);
+    if (!t && !hasMedia) return false;
     if (!demo && localFolders.blockedReason) {
-      setStartText(t);
+      if (t) setStartText(t);
       setOfflineGuardHint(true);
-      return;
+      return false;
     }
-    dispatchStart(t);
+    return dispatchStart(t, media);
   };
 
   const handleConnectAndSend = async () => {
@@ -469,6 +497,14 @@ export function ProjectHome(props: ProjectHomeProps) {
               value={startText}
               onChange={setStartText}
               onSubmit={handleStartSubmit}
+              demo={demo}
+              models={models}
+              lockedModels={lockedModels}
+              selectedModelId={selectedModelId}
+              modelsLoading={modelsLoading}
+              onSelectModel={onSelectModel}
+              onLockedSelectModel={onLockedSelectModel}
+              onUploadMedia={onUploadMedia}
             />
 
             {!demo && localFolders.blockedReason && (
@@ -802,54 +838,274 @@ export function ProjectHome(props: ProjectHomeProps) {
   );
 }
 
-/** 「在「项目」里开始…」：Enter 发送（Shift+Enter 换行，输入法组字中不发）；仅在发送被接受后由父级清空。 */
+type PendingStartAttachment = {
+  id: string;
+  name: string;
+  isImage: boolean;
+  previewUrl?: string;
+  media?: MediaRef;
+  uploading: boolean;
+  error?: string;
+};
+
+/** 「在「项目」里开始…」：支持粘图、附件上传（<label htmlFor>）与模型选择；Enter 发送（Shift+Enter 换行，输入法组字中不发）。 */
 function StartBox({
   projectName,
   value,
   onChange,
   onSubmit,
+  demo,
+  models,
+  lockedModels,
+  selectedModelId,
+  modelsLoading,
+  onSelectModel,
+  onLockedSelectModel,
+  onUploadMedia,
 }: {
   projectName: string;
   value: string;
   onChange: (next: string) => void;
-  onSubmit: (text: string) => void;
+  onSubmit: (text: string, media?: MediaRef[]) => unknown;
+  demo?: boolean;
+  models?: PublicModel[];
+  lockedModels?: LockedPublicModel[];
+  selectedModelId?: string;
+  modelsLoading?: boolean;
+  onSelectModel?: (id: string) => void;
+  onLockedSelectModel?: (info: LockedSelectInfo) => void;
+  onUploadMedia?: (file: File) => Promise<MediaRef>;
 }) {
+  const fileInputId = useId();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const toast = useToast();
+  const [attachments, setAttachments] = useState<PendingStartAttachment[]>([]);
+  const attachmentsRef = useRef<PendingStartAttachment[]>([]);
+  attachmentsRef.current = attachments;
+
+  useEffect(() => {
+    return () => {
+      for (const item of attachmentsRef.current) {
+        if (item.previewUrl && typeof URL.revokeObjectURL === "function") {
+          URL.revokeObjectURL(item.previewUrl);
+        }
+      }
+    };
+  }, []);
+
+  const addFiles = (files: File[]) => {
+    if (!files.length) return;
+    const created: Array<{ entry: PendingStartAttachment; file: File }> = files.map((file) => {
+      const isImage = file.type.startsWith("image/");
+      const previewUrl =
+        isImage && typeof URL.createObjectURL === "function" ? URL.createObjectURL(file) : undefined;
+      return {
+        file,
+        entry: {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          name: file.name || (isImage ? "粘贴图片.png" : "附件"),
+          isImage,
+          previewUrl,
+          uploading: Boolean(onUploadMedia && !demo),
+          media:
+            !onUploadMedia || demo
+              ? {
+                  kind: isImage ? "image" : "file",
+                  url: previewUrl ?? "",
+                  filename: file.name || (isImage ? "粘贴图片.png" : "附件"),
+                  mimeType: file.type || undefined,
+                }
+              : undefined,
+        },
+      };
+    });
+
+    setAttachments((cur) => [...cur, ...created.map((c) => c.entry)]);
+
+    if (onUploadMedia && !demo) {
+      for (const { entry, file } of created) {
+        void onUploadMedia(file)
+          .then((media) => {
+            setAttachments((cur) =>
+              cur.map((item) =>
+                item.id === entry.id ? { ...item, media, uploading: false, error: undefined } : item,
+              ),
+            );
+          })
+          .catch(() => {
+            setAttachments((cur) =>
+              cur.map((item) =>
+                item.id === entry.id ? { ...item, uploading: false, error: "上传失败" } : item,
+              ),
+            );
+            toast(`附件「${entry.name}」上传失败，请重试。`, "error");
+          });
+      }
+    }
+  };
+
+  const removeAttachment = (id: string) => {
+    setAttachments((cur) => {
+      const target = cur.find((item) => item.id === id);
+      if (target?.previewUrl && typeof URL.revokeObjectURL === "function") {
+        URL.revokeObjectURL(target.previewUrl);
+      }
+      return cur.filter((item) => item.id !== id);
+    });
+  };
+
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(e.clipboardData?.items ?? []);
+    const imageFiles: File[] = [];
+    for (const item of items) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const f = item.getAsFile();
+        if (f) imageFiles.push(f);
+      }
+    }
+    if (imageFiles.length === 0 && e.clipboardData?.files?.length) {
+      for (const f of Array.from(e.clipboardData.files)) {
+        if (f.type.startsWith("image/")) imageFiles.push(f);
+      }
+    }
+    if (imageFiles.length > 0) {
+      e.preventDefault();
+      addFiles(imageFiles);
+    }
+  };
+
+  const hasUploading = attachments.some((a) => a.uploading);
+  const hasFailed = attachments.some((a) => Boolean(a.error));
+  const readyMedia = attachments.map((a) => a.media).filter((m): m is MediaRef => Boolean(m));
+  const canSubmit = !hasUploading && !hasFailed && (Boolean(value.trim()) || readyMedia.length > 0);
+
   const submit = () => {
+    if (!canSubmit) return;
     const t = value.trim();
-    if (!t) return;
-    onSubmit(t);
+    const accepted = readyMedia.length > 0 ? onSubmit(t, readyMedia) : onSubmit(t);
+    if (accepted !== false && readyMedia.length > 0) {
+      for (const item of attachments) {
+        if (item.previewUrl && typeof URL.revokeObjectURL === "function") {
+          URL.revokeObjectURL(item.previewUrl);
+        }
+      }
+      setAttachments([]);
+    }
   };
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
     e.preventDefault();
     submit();
   };
+  const showModelSelector = Boolean(models && models.length > 0 && onSelectModel);
+
   return (
     <form
-      className="oc-composer-dock flex items-end gap-2.5 rounded-2xl p-3.5"
+      className="oc-composer-dock flex flex-col gap-2.5 rounded-2xl p-3.5"
       onSubmit={(e) => {
         e.preventDefault();
         submit();
       }}
     >
+      {attachments.length > 0 && (
+        <div
+          data-testid="project-start-attachments"
+          className="flex flex-wrap items-center gap-2"
+        >
+          {attachments.map((item) => (
+            <span
+              key={item.id}
+              data-testid="project-start-attachment-chip"
+              className={cn(
+                "inline-flex max-w-[220px] items-center gap-1.5 rounded-xl border px-2 py-1 text-caption",
+                item.error
+                  ? "border-border-strong bg-surface text-danger"
+                  : "border-border bg-bg/70 text-fg",
+              )}
+            >
+              {item.previewUrl ? (
+                <img
+                  src={item.previewUrl}
+                  alt={item.name}
+                  className="size-6 shrink-0 rounded-md object-cover"
+                />
+              ) : (
+                <FileText size={13} aria-hidden className="shrink-0 text-muted" />
+              )}
+              <span className="min-w-0 truncate">{item.name}</span>
+              {item.uploading && <Spinner size={12} />}
+              {item.error && <span className="shrink-0">{item.error}</span>}
+              <button
+                type="button"
+                aria-label={`移除附件 ${item.name}`}
+                onClick={() => removeAttachment(item.id)}
+                className="inline-flex size-5 shrink-0 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <X size={12} aria-hidden />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       <textarea
         aria-label={`在「${projectName}」里开始`}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={onKeyDown}
+        onPaste={onPaste}
         rows={2}
         placeholder={`在「${projectName}」里开始…`}
-        className="min-h-12 flex-1 resize-none bg-transparent text-base leading-relaxed text-fg outline-none placeholder:text-faint md:text-sm"
+        className="min-h-12 w-full flex-1 resize-none bg-transparent text-base leading-relaxed text-fg outline-none placeholder:text-faint md:text-sm"
       />
-      <IconButton
-        type="submit"
-        aria-label="开始新会话"
-        variant="solid"
-        disabled={!value.trim()}
-        className="shrink-0"
-      >
-        <ArrowUp size={18} />
-      </IconButton>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <input
+            id={fileInputId}
+            ref={fileInputRef}
+            type="file"
+            multiple
+            tabIndex={-1}
+            aria-label="上传附件"
+            className="sr-only"
+            onChange={(e) => {
+              const files = Array.from(e.currentTarget.files ?? []);
+              e.currentTarget.value = "";
+              addFiles(files);
+            }}
+          />
+          <label
+            htmlFor={fileInputId}
+            data-testid="project-start-attach-label"
+            title="上传附件"
+            className="oc-btn-tactile oc-spring-press inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 text-caption font-medium text-muted transition-colors hover:border-border-strong hover:bg-hover hover:text-fg focus-within:ring-2 focus-within:ring-ring [@media(hover:none)]:min-h-11"
+          >
+            <Paperclip size={14} strokeWidth={1.75} aria-hidden />
+            <span>附件</span>
+          </label>
+        </div>
+        <div className="flex min-w-0 items-center gap-1.5">
+          {showModelSelector && onSelectModel && (
+            <ModelSelector
+              placement="composer"
+              models={models!}
+              lockedModels={lockedModels}
+              selectedId={selectedModelId}
+              loading={modelsLoading}
+              onSelect={onSelectModel}
+              onLockedSelect={onLockedSelectModel}
+            />
+          )}
+          <IconButton
+            type="submit"
+            aria-label="开始新会话"
+            variant="solid"
+            disabled={!canSubmit}
+            className="shrink-0"
+          >
+            <ArrowUp size={18} />
+          </IconButton>
+        </div>
+      </div>
     </form>
   );
 }

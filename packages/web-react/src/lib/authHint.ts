@@ -18,11 +18,11 @@ const AUTH_HINT_KEY = "oc_auth_hint";
 /** Web 宿主 KV（localStorage 直通、异常原样抛出，由下面各函数决定 fail-open 语义）。 */
 const kv = createWebKeyValueStorage();
 
-export function hasAuthHint(): boolean {
+export function hasAuthHint(options?: { failOpen?: boolean }): boolean {
   try {
     return kv.getItem(AUTH_HINT_KEY) === "1";
   } catch {
-    return true;
+    return options?.failOpen ?? true;
   }
 }
 

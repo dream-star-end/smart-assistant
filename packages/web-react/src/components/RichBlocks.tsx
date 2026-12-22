@@ -327,56 +327,153 @@ function MermaidFullscreenCanvas({
     return () => viewportEl.removeEventListener("wheel", onWheel);
   }, [applyManualScale, viewportEl]);
 
-  // 卸载时确保清理拖拽监听
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const singleDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startScrollLeft: number;
+    startScrollTop: number;
+    moved: boolean;
+  } | null>(null);
+  const pinchRef = useRef<{
+    p1: number;
+    p2: number;
+    startDist: number;
+    startScale: number;
+  } | null>(null);
+
+  // 卸载时确保清理拖拽与多指缩放监听
   useEffect(
     () => () => {
       dragCleanupRef.current?.();
       dragCleanupRef.current = null;
+      activePointersRef.current.clear();
+      singleDragRef.current = null;
+      pinchRef.current = null;
     },
     [],
   );
 
-  const handlePointerDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    const vp = viewportRef.current;
-    if (!vp) return;
-    const rect = vp.getBoundingClientRect();
-    if (e.clientX - rect.left >= vp.clientWidth || e.clientY - rect.top >= vp.clientHeight) {
-      return; // 点在原生滚动条轨道上，交还给浏览器处理
-    }
-    dragCleanupRef.current?.();
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const startScrollLeft = vp.scrollLeft;
-    const startScrollTop = vp.scrollTop;
-    let moved = false;
-
-    const onMove = (ev: PointerEvent) => {
-      const dx = ev.clientX - startX;
-      const dy = ev.clientY - startY;
-      if (!moved && Math.hypot(dx, dy) > 3) {
-        moved = true;
-        setDragging(true);
+  const handlePointerDown = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      const vp = viewportRef.current;
+      if (!vp) return;
+      const rect = vp.getBoundingClientRect();
+      if (e.clientX - rect.left >= vp.clientWidth || e.clientY - rect.top >= vp.clientHeight) {
+        return; // 点在原生滚动条轨道上，交还给浏览器处理
       }
-      if (moved) {
-        vp.scrollLeft = startScrollLeft - dx;
-        vp.scrollTop = startScrollTop - dy;
+
+      const pointers = activePointersRef.current;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (pointers.size >= 2) {
+        singleDragRef.current = null;
+        setDragging(false);
+        const entries = Array.from(pointers.entries());
+        const [p1, a] = entries[0];
+        const [p2, b] = entries[1];
+        pinchRef.current = {
+          p1,
+          p2,
+          startDist: Math.max(1, Math.hypot(b.x - a.x, b.y - a.y)),
+          startScale: scaleRef.current,
+        };
+      } else {
+        pinchRef.current = null;
+        singleDragRef.current = {
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          startScrollLeft: vp.scrollLeft,
+          startScrollTop: vp.scrollTop,
+          moved: false,
+        };
       }
-    };
 
-    const cleanup = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", cleanup);
-      window.removeEventListener("pointercancel", cleanup);
-      dragCleanupRef.current = null;
-      if (moved) setDragging(false);
-    };
+      if (dragCleanupRef.current) return;
 
-    dragCleanupRef.current = cleanup;
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", cleanup);
-    window.addEventListener("pointercancel", cleanup);
-  }, []);
+      const onMove = (ev: PointerEvent) => {
+        if (!pointers.has(ev.pointerId)) return;
+        pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+
+        const pinch = pinchRef.current;
+        if (pinch) {
+          const a = pointers.get(pinch.p1);
+          const b = pointers.get(pinch.p2);
+          if (!a || !b) return;
+          const dist = Math.max(1, Math.hypot(b.x - a.x, b.y - a.y));
+          applyManualScale(pinch.startScale * (dist / pinch.startDist), {
+            clientX: (a.x + b.x) / 2,
+            clientY: (a.y + b.y) / 2,
+          });
+          return;
+        }
+
+        const drag = singleDragRef.current;
+        const curVp = viewportRef.current;
+        if (!drag || !curVp || drag.pointerId !== ev.pointerId) return;
+        const dx = ev.clientX - drag.startX;
+        const dy = ev.clientY - drag.startY;
+        if (!drag.moved && Math.hypot(dx, dy) > 3) {
+          drag.moved = true;
+          setDragging(true);
+        }
+        if (drag.moved) {
+          curVp.scrollLeft = drag.startScrollLeft - dx;
+          curVp.scrollTop = drag.startScrollTop - dy;
+        }
+      };
+
+      const onEnd = (ev: PointerEvent) => {
+        if (!pointers.has(ev.pointerId)) return;
+        pointers.delete(ev.pointerId);
+
+        const pinch = pinchRef.current;
+        if (pinch && (pinch.p1 === ev.pointerId || pinch.p2 === ev.pointerId)) {
+          pinchRef.current = null;
+          if (pointers.size === 1 && viewportRef.current) {
+            const [[remId, remPt]] = Array.from(pointers.entries());
+            singleDragRef.current = {
+              pointerId: remId,
+              startX: remPt.x,
+              startY: remPt.y,
+              startScrollLeft: viewportRef.current.scrollLeft,
+              startScrollTop: viewportRef.current.scrollTop,
+              moved: false,
+            };
+          }
+        }
+
+        if (singleDragRef.current?.pointerId === ev.pointerId) {
+          singleDragRef.current = null;
+          setDragging(false);
+        }
+
+        if (pointers.size === 0) {
+          cleanup();
+        }
+      };
+
+      const cleanup = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onEnd);
+        window.removeEventListener("pointercancel", onEnd);
+        dragCleanupRef.current = null;
+        pointers.clear();
+        singleDragRef.current = null;
+        pinchRef.current = null;
+        setDragging(false);
+      };
+
+      dragCleanupRef.current = cleanup;
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onEnd);
+      window.addEventListener("pointercancel", onEnd);
+    },
+    [applyManualScale],
+  );
 
   const handleDoubleClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
@@ -478,7 +575,7 @@ function MermaidFullscreenCanvas({
         data-testid="mermaid-fullscreen-viewport"
         onPointerDown={handlePointerDown}
         onDoubleClick={handleDoubleClick}
-        className={`flex min-h-0 flex-1 overflow-auto select-none ${dragging ? "cursor-grabbing" : "cursor-grab"}`}
+        className={`flex min-h-0 flex-1 touch-none overflow-auto select-none ${dragging ? "cursor-grabbing" : "cursor-grab"}`}
       >
         <div className="m-auto shrink-0 p-4 sm:p-6">
           <div

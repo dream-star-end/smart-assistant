@@ -123,7 +123,7 @@ export function Traces({ accept }: Props) {
       {(frame || busy || error) && <button type="button" className={button} onClick={release}>释放数据</button>}
     </div>
     <span className="text-muted">这里是模拟数据演示。要分析自己的数据，请在对话里告诉助手。</span>
-    {error && <span role="alert" className="text-danger-fg">{error}</span>}
+    {error && <span role="alert" className="text-danger">{error}</span>}
     {info && <span role="status" className="text-muted">{info}</span>}
     {frame && point && <Navigator frame={frame} point={point} busy={busy} send={send} />}
   </section>;

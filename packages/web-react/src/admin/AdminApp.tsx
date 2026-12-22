@@ -3,6 +3,7 @@ import { ShieldAlert } from "lucide-react";
 import { useCallback, useEffect } from "react";
 import { MediaSignProvider } from "../components/chat/media";
 import { Button, Spinner } from "../components/ui";
+import { useVisualViewportVars } from "../hooks/useVisualViewportVars";
 import { api } from "../lib/api";
 import { AdminShell } from "./AdminShell";
 import { adminSession, useAdminAuth } from "./auth";
@@ -16,6 +17,7 @@ import { adminSession, useAdminAuth } from "./auth";
  *  - admin → 渲染 AdminShell。
  */
 export function AdminApp() {
+  useVisualViewportVars();
   const { user, ready, authed, recoverable, retry, logout } = useAdminAuth();
   const signMedia = useCallback(
     (paths: string[]) => api.mediaSign(adminSession, paths).then((result) => result.urls),

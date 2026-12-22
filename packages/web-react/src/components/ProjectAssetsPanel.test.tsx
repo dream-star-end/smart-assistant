@@ -81,8 +81,9 @@ function renderPanel(opts?: {
 }
 
 function fileInput(): HTMLInputElement {
-  const zone = screen.getByRole("button", { name: "上传参考资料" });
-  const input = document.getElementById(zone.getAttribute("aria-controls") ?? "");
+  const zone = document.querySelector<HTMLLabelElement>('label[aria-label="上传参考资料"]');
+  expect(zone).toBeInstanceOf(HTMLLabelElement);
+  const input = document.getElementById(zone?.getAttribute("for") ?? "");
   expect(input).toBeInstanceOf(HTMLInputElement);
   expect(input).toHaveAttribute("type", "file");
   return input as HTMLInputElement;

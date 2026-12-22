@@ -553,7 +553,7 @@ export function createSmokeRunner({
       'recovered product view did not accept real pointer input',
     )
 
-    menuTemplate.find(item => item.id === 'open-settings').click()
+    menuTemplate.find(item => item.id === 'open-desktop-settings').click()
     await waitForCondition(
       async () => smokeShellView.getVisible() && shellContents.isFocused() &&
         (await shellContents.executeJavaScript("document.activeElement?.id === 'settings-close'")),

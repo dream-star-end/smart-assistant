@@ -181,3 +181,34 @@ test('DesktopSettingsStore constructor requires userDataPath', () => {
   assert.throws(() => new DesktopSettingsStore(), /requires a userDataPath/)
   assert.throws(() => new DesktopSettingsStore({ userDataPath: '' }), /requires a userDataPath/)
 })
+
+test('DesktopSettingsStore links remoteAccess with tray persistence unless user explicitly opted out', async () => {
+  const files = new Map()
+  const fsImpl = {
+    mkdir: async () => {},
+    writeFile: async (p, c) => { files.set(p, c) },
+    rename: async (from, to) => { files.set(to, files.get(from)); files.delete(from) },
+    readFile: async (p) => {
+      if (!files.has(p)) throw Object.assign(new Error('enoent'), { code: 'ENOENT' })
+      return files.get(p)
+    },
+    rm: async (p) => { files.delete(p) },
+  }
+  const store = new DesktopSettingsStore({ userDataPath: '/tmp/clarvy-remote-tray', fsImpl })
+  await store.load()
+  assert.equal(store.closeToTray, false)
+  assert.equal(store.shouldKeepInTray({ localBridgeActive: false }), false)
+  assert.equal(store.shouldKeepInTray({ localBridgeActive: true }), true)
+
+  // Enabling remoteAccess automatically enables closeToTray to keep remote access alive
+  await store.setRemoteAccessEnabled(true)
+  assert.equal(store.getRemoteAccessForProfile(), true)
+  assert.equal(store.closeToTray, true)
+  assert.equal(store.shouldKeepInTray(), true)
+
+  // Explicit opt-out is respected
+  await store.setCloseToTray(false)
+  assert.equal(store.closeToTray, false)
+  assert.equal(store.closeToTrayExplicit, true)
+  assert.equal(store.shouldKeepInTray({ localBridgeActive: true }), false)
+})

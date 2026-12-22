@@ -59,7 +59,7 @@ const tabListVariants = cva("oc-surface-recessed relative isolate no-scrollbar g
  * 调用方不必再逐处手写 `[@media(hover:none)]:min-h-11`(桌面端 hover 可用,渲染零变化)。
  */
 const tabVariants = cva(
-  "relative z-10 inline-flex items-center justify-center rounded-full text-body font-medium outline-none transition-[background-color,color,box-shadow] duration-150 ease-standard focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg [@media(hover:none)]:min-h-11",
+  "relative z-10 inline-flex items-center justify-center rounded-full text-body font-medium outline-none transition-[background-color,color,box-shadow] duration-150 ease-standard focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg max-md:min-h-11 [@media(hover:none)]:min-h-11",
   {
     variants: {
       layout: {
@@ -106,7 +106,7 @@ const underlineListVariants = cva(
 );
 
 const underlineTabVariants = cva(
-  "relative z-10 inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap px-0.5 outline-none transition-colors duration-150 ease-standard focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg [@media(hover:none)]:min-h-11",
+  "relative z-10 inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap px-0.5 outline-none transition-colors duration-150 ease-standard focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg max-md:min-h-11 [@media(hover:none)]:min-h-11",
   {
     variants: {
       size: {
