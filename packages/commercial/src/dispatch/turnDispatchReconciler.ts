@@ -253,6 +253,26 @@ export type BillingAssessment = 'not_billed' | 'billed'
  *   - 无 journal / usage,或 journal 全为永久 waiver aborted → not_billed
  * 在事务内调用时传入锁行的 client(与 SELECT ... FOR UPDATE 同一 snapshot)。
  */
+const REMOTE_DRIVER_V4_ZERO_BILLING_WAIVERS = new Set([
+  'remote_driver_v4_terminal_null_receipt',
+  'remote_driver_v4_pre_dispatch_stopped',
+])
+
+function isRemoteDriverV4ZeroBillingWaiver(row: {
+  state: string
+  error_msg: string | null
+  final_credits?: string | number | null
+  ledger_id?: string | number | null
+}): boolean {
+  return (
+    row.state === 'aborted' &&
+    row.error_msg !== null &&
+    REMOTE_DRIVER_V4_ZERO_BILLING_WAIVERS.has(row.error_msg) &&
+    row.ledger_id == null &&
+    Number(row.final_credits ?? 0) === 0
+  )
+}
+
 export async function assessDispatchBilling(
   q: Queryable,
   dispatchId: string,
@@ -262,14 +282,21 @@ export async function assessDispatchBilling(
     [dispatchId],
   )
   if (Number(usage.rows[0]?.n ?? '0') > 0) return 'billed'
-  const journal = await q.query<{ state: string; error_msg: string | null }>(
-    `SELECT state, error_msg FROM request_finalize_journal WHERE dispatch_id = $1`,
+  const journal = await q.query<{
+    state: string
+    error_msg: string | null
+    final_credits?: string | number | null
+    ledger_id?: string | number | null
+  }>(
+    'SELECT state, error_msg, final_credits, ledger_id FROM request_finalize_journal WHERE dispatch_id = $1',
     [dispatchId],
   )
   for (const r of journal.rows) {
     if (r.state !== 'aborted') return 'billed'
     // aborted 但非永久 waiver = 可重开的瞬态失败 → 财务歧义,当作 billed 走 manual。
-    if (!isPermanentCodexWaiver(r.error_msg)) return 'billed'
+    if (!isPermanentCodexWaiver(r.error_msg) && !isRemoteDriverV4ZeroBillingWaiver(r)) {
+      return 'billed'
+    }
   }
   return 'not_billed'
 }

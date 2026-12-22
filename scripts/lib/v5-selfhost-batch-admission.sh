@@ -101,7 +101,7 @@ selfhost_residual_medium() {
 # 1 = deploy busy, 76 = active batch, 80 = budget, 79 = ambiguous; close 8 on any error.
 selfhost_try_planning_lock() (
   local slots="${OC_HOST_GATE_SLOTS_DIR:-/run/oc-host-cmd/slots}"
-  local busy=0 heavy=0 medium=0 batch=0 pid ticks group scope
+  local busy=0 heavy=0 medium=0 batch=0 pid ticks group scope res_ok=na hold_rc=80
   local joint="$slots/joint.admission" file meta rc kind key value
   if [[ ! -e "$joint" && ! -L "$joint" ]]; then
     # Before the first SSH job there may be no selector yet. If it
@@ -150,17 +150,35 @@ selfhost_try_planning_lock() (
       npm:test|npm:run:test*|npm:run-script:test*|npm:run:check:v5*|npm:run-script:check:v5*) batch=1 ;;
     esac
   done
-  if (( medium > 1 )) || { (( medium == 1 )) && ! selfhost_residual_medium; }; then busy=1; fi
+  if (( medium == 1 )); then
+    if selfhost_residual_medium; then res_ok=1; else res_ok=0; fi
+  else
+    res_ok=na
+  fi
+  if (( medium > 1 )) || [[ "$res_ok" == 0 ]]; then busy=1; fi
   if (( batch || heavy || busy )); then
     selfhost_offer_turn "$slots" "${1:-}" "$heavy" || return 79
-    (( batch == 0 )) || return 76
-    return 80
+    (( batch == 0 )) || hold_rc=76
+    printf 'selfhost-batch-admission: hold rc=%d heavy=%d medium=%d batch=%d residual_ok=%s\n' \
+      "$hold_rc" "$heavy" "$medium" "$batch" "$res_ok" >&2
+    return "$hold_rc"
   fi
   # Once this succeeds an SSH contender must observe deploy.lock or the
   # planned train. Keep no queue/slot descriptors while probing capacity.
+  # Do not clear plan.turn here: early retreats (confirm-coordinator,
+  # flip-capacity, build-space, prewarm_quiesce) must keep the queue turn
+  # until INSERT INTO train commits and calls selfhost_clear_plan_turn.
   flock -n 8 || return 1
-  if [[ -n "${1:-}" && -f "$slots/plan.turn" && ! -L "$slots/plan.turn" ]]; then
-    rm -f -- "$slots/plan.turn" || return 79
-  fi
   return 0
 )
+
+# OCV5-1408: release plan.turn only after train commit or when no eligible
+# dispatch candidate remains, never prematurely on planning lock acquisition.
+selfhost_clear_plan_turn() {
+  local slots="${1:-${OC_HOST_GATE_SLOTS_DIR:-/run/oc-host-cmd/slots}}"
+  local file="$slots/plan.turn"
+  if [[ -f "$file" && ! -L "$file" ]]; then
+    rm -f -- "$file" || return 1
+  fi
+  return 0
+}

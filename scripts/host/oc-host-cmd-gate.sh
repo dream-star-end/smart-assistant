@@ -2446,6 +2446,29 @@ _inventory_reserve() {
   printf '%s\n' "$_now" > "$stamp"
 }
 
+# OCV5-1408: align residual medium admission during plan.turn with worker's
+# selfhost_residual_medium() so the gate never admits a residual medium job
+# that will immediately trigger pre-plan rc=80 on the next worker tick.
+_plan_residual_ok() {
+  (( _joint_limit >= 7 && ! _swap_hot )) || return 1
+  if (( _avail_mb >= 0 && _avail_mb < 6144 )); then return 1; fi
+  _swap_pct="$(_read_swap_used_pct)"
+  if (( _swap_pct >= 0 && _swap_pct >= 85 )); then return 1; fi
+  _mem_full="$(_psi_full_pct "$_proc_root/pressure/memory")"
+  _io_full="$(_psi_full_pct "$_proc_root/pressure/io")"
+  if (( _mem_full >= 1 || _io_full >= 3 )); then return 1; fi
+  local pfile pkey pval prest pseen
+  for pfile in "$_proc_root/pressure/io" "$_proc_root/pressure/memory"; do
+    [[ -e "$pfile" ]] || continue
+    pseen=0
+    while read -r pkey pval prest; do
+      [[ "$pkey" == full && "$pval" =~ ^avg10=[0-9]+(\.[0-9]+)?$ ]] && pseen=1 && break
+    done < "$pfile" 2>/dev/null || return 1
+    (( pseen )) || return 1
+  done
+  return 0
+}
+
 # Serialize only selection. Count leases across ALL physical slots, including
 # high-numbered live or detached holders after a budget reduction. Never revoke
 # running work. FD 8 must be released before sleeping or starting the child.
@@ -2495,7 +2518,7 @@ _try_slot() {
   if _plan_turn; then
     # Leave one short lane when pressure permits. Never launch a fresh
     # nested batch: the later test mutex could wait on the same train.
-    if [[ "$_POOL" == heavy ]] || (( _PLAN_BATCH || active > 0 || _joint_limit < 7 )); then
+    if [[ "$_POOL" == heavy ]] || (( _PLAN_BATCH || active > 0 )) || ! _plan_residual_ok; then
       exec 9>&-
       _wait_reason=plan_turn
       return 1

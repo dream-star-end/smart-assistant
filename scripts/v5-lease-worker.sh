@@ -1395,10 +1395,25 @@ dispatch_train() {
   fi
   local pending open tip miss id now logf TRAIN_LANE TRAIN_LANE_REASON TRAIN_BASE_SHA
   pending="$(lease_sql "SELECT COUNT(*) FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride';")"
-  [[ "$pending" -gt 0 ]] || return 0
+  if [[ ! "$pending" -gt 0 ]]; then
+    if [[ "${DRY:-1}" == 0 && "${DEPLOY_BIN:-}" == "$LEASE_REPO_ROOT/scripts/deploy-v5-selfhost.sh" ]]; then
+      source "$SCRIPT_DIR/lib/v5-selfhost-batch-admission.sh" 2>/dev/null && selfhost_clear_plan_turn || true
+    fi
+    return 0
+  fi
   open="$(lease_sql "SELECT id FROM train WHERE resource='$RESOURCE' AND status NOT IN ('committed','failed') LIMIT 1;")"
-  [[ -z "$open" ]] || { wlog "有 open train $open,不发车"; return 0; }
-  [[ -n "$(lease_sql "SELECT id FROM lease WHERE resource='$RESOURCE' AND status='granted' LIMIT 1;")" ]] && { wlog "有 granted drive,不发车"; return 0; }
+  if [[ -n "$open" ]]; then
+    if [[ "${DRY:-1}" == 0 && "${DEPLOY_BIN:-}" == "$LEASE_REPO_ROOT/scripts/deploy-v5-selfhost.sh" ]]; then
+      source "$SCRIPT_DIR/lib/v5-selfhost-batch-admission.sh" 2>/dev/null && selfhost_clear_plan_turn || true
+    fi
+    wlog "有 open train $open,不发车"; return 0
+  fi
+  if [[ -n "$(lease_sql "SELECT id FROM lease WHERE resource='$RESOURCE' AND status='granted' LIMIT 1;")" ]]; then
+    if [[ "${DRY:-1}" == 0 && "${DEPLOY_BIN:-}" == "$LEASE_REPO_ROOT/scripts/deploy-v5-selfhost.sh" ]]; then
+      source "$SCRIPT_DIR/lib/v5-selfhost-batch-admission.sh" 2>/dev/null && selfhost_clear_plan_turn || true
+    fi
+    wlog "有 granted drive,不发车"; return 0
+  fi
   lease_deploy_process_running && { wlog "外部 deploy 进程在跑,不发车"; return 0; }
   lease_in_cutover_grace && { wlog "cutover grace 窗口,不发车"; return 0; }
   if [[ -n "${INVOCATION_ID:-}" && "$DRY" == 0 ]] && declare -F worker_drain_unit >/dev/null &&
@@ -1477,7 +1492,12 @@ dispatch_train() {
         "$(lease_body_train_failure "$rid" "$ftid" "$tip" 'PR 延迟升格，原目标已失败')"
     done <<<"$targets"
     new_rides="$(lease_sql "SELECT COUNT(*) FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride' AND created_at > '$(lease_q "$ffin")';")"
-    [[ "$new_rides" -gt 0 ]] || { wlog "tip ${tip:0:12} 上一班 $ftid 已 failed 且无新 ride,不发车"; return 0; }
+    if [[ ! "$new_rides" -gt 0 ]]; then
+      if [[ -n "$turn_seq" ]]; then
+        source "$SCRIPT_DIR/lib/v5-selfhost-batch-admission.sh" 2>/dev/null && selfhost_clear_plan_turn || true
+      fi
+      wlog "tip ${tip:0:12} 上一班 $ftid 已 failed 且无新 ride,不发车"; return 0
+    fi
     pending="$(lease_sql "SELECT COUNT(*) FROM lease WHERE resource='$RESOURCE' AND status='registered' AND mode='ride';")"
   fi
   # 取 deploy.lock(fd 8,与 deploy 脚本同一把;取到就持有并传给执行器继承)
@@ -1572,6 +1592,9 @@ $(lease_inflight_bind_sql "$id" "$tip" "$ACTOR")
 $(lease_event_sql "$id" train-planned "$ACTOR" "target=$tip rides=$pending lane=$TRAIN_LANE reason=$TRAIN_LANE_REASON")
 COMMIT;
 SQL
+  if [[ -n "$turn_seq" ]] && declare -F selfhost_clear_plan_turn >/dev/null 2>&1; then
+    selfhost_clear_plan_turn || wlog "plan.turn 清理失败(列车 $id 已落库)"
+  fi
   wlog "train $id planned lane=$TRAIN_LANE ($TRAIN_LANE_REASON) target=${tip:0:12} rides=$pending → spawn deploy"
   if declare -F worker_planned_fast_forward_green_tip >/dev/null 2>&1; then
     local ff_rc=0

@@ -662,6 +662,90 @@ echo "$2" >> runs
                 self.assertIn("wait-for-trains.sh", result.stderr)
                 self.assertFalse(self.sentinel.exists())
 
+    def test_gate_plan_turn_aligns_residual_medium_with_psi_and_admission_diag(self):
+        gate = ["bash", str(ROOT / "scripts/host/oc-host-cmd-gate.sh")]
+        self.lease("registered", "ride")
+        slots = self.root / "slots"
+        slots.mkdir()
+        (self.root / "pressure").mkdir()
+        with self.database() as db:
+            seq = db.execute("SELECT seq FROM lease").fetchone()[0]
+        now = int(float(Path("/proc/uptime").read_text().split()[0]))
+        turn = slots / "plan.turn"
+        turn.write_text(f"{seq} {now} {now}\n")
+        (self.root / "probe.test.mjs").write_text(
+            'import fs from "node:fs"; fs.writeFileSync("executed", "ok");\n')
+
+        def run_medium(io_avg, mem_avg, swap_used_kb=0, swap_total_kb=0):
+            if self.sentinel.exists():
+                self.sentinel.unlink()
+            env = self.gate_env("node --test probe.test.mjs", "0")
+            (self.root / "meminfo").write_text(
+                f"MemAvailable: 16384000 kB\nSwapTotal: {swap_total_kb} kB\n"
+                f"SwapFree: {swap_total_kb - swap_used_kb} kB\n"
+            )
+            (self.root / "pressure/io").write_text(f"full avg10={io_avg} avg60=0.00 avg300=0.00 total=1\n")
+            (self.root / "pressure/memory").write_text(f"full avg10={mem_avg} avg60=0.00 avg300=0.00 total=1\n")
+            return subprocess.run(gate, cwd=self.root, env=env, text=True, capture_output=True, timeout=8)
+
+        # High IO PSI (5.13 >= 3) must reject residual medium during plan.turn to prevent rc=80 self-lock.
+        high_io = run_medium("5.13", "0.00")
+        self.assertEqual(high_io.returncode, 75, high_io.stderr)
+        self.assertIn("reason=plan_turn", high_io.stderr)
+        self.assertFalse(self.sentinel.exists())
+
+        # High Memory PSI (1.00 >= 1) and high swap (>= 85%) also reject residual medium during plan.turn.
+        high_mem = run_medium("0.50", "1.00")
+        self.assertEqual(high_mem.returncode, 75, high_mem.stderr)
+        self.assertIn("reason=plan_turn", high_mem.stderr)
+
+        high_swap = run_medium("0.50", "0.00", swap_used_kb=850000, swap_total_kb=1000000)
+        self.assertEqual(high_swap.returncode, 75, high_swap.stderr)
+        self.assertIn("reason=plan_turn", high_swap.stderr)
+
+        # Normal PSI (io < 3, mem < 1) admits the single residual medium.
+        ok = run_medium("2.50", "0.50")
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(self.sentinel.read_text(), "ok")
+
+        # Verify batch-admission diagnostic output on rc=80 and rc=76, and plan.turn retention until explicit clear.
+        (slots / "joint.admission").touch()
+        med_lock = self.lock(slots / "medium-1.lock")
+        (slots / "medium-1.meta").write_text("cmd_kind=tsc\n")
+        (self.root / "pressure/io").write_text("full avg10=5.13 avg60=0.00 avg300=0.00 total=1\n")
+        admission_env = {**self.env, "OC_HOST_GATE_SLOTS_DIR": str(slots),
+                         "OC_HOST_MEMINFO_FILE": str(self.root / "meminfo")}
+        rc80 = subprocess.run(
+            ["bash", "-c", f'source "{ROOT}/scripts/lib/v5-selfhost-batch-admission.sh"; exec 8>"{self.deploy}"; selfhost_try_planning_lock "{seq}"'],
+            env=admission_env, text=True, capture_output=True, timeout=8
+        )
+        self.assertEqual(rc80.returncode, 80, rc80.stderr)
+        self.assertIn("heavy=0 medium=1 batch=0 residual_ok=0", rc80.stderr)
+
+        (slots / "medium-1.meta").write_text("cmd_kind=npm:run:test:gateway\n")
+        rc76 = subprocess.run(
+            ["bash", "-c", f'source "{ROOT}/scripts/lib/v5-selfhost-batch-admission.sh"; exec 8>"{self.deploy}"; selfhost_try_planning_lock "{seq}"'],
+            env=admission_env, text=True, capture_output=True, timeout=8
+        )
+        self.assertEqual(rc76.returncode, 76, rc76.stderr)
+        self.assertIn("heavy=0 medium=1 batch=1 residual_ok=0", rc76.stderr)
+        med_lock.close()
+        (slots / "medium-1.meta").unlink()
+
+        # Acquiring planning lock keeps plan.turn intact until selfhost_clear_plan_turn is called.
+        keep = subprocess.run(
+            ["bash", "-c", f'source "{ROOT}/scripts/lib/v5-selfhost-batch-admission.sh"; exec 8>"{self.deploy}"; selfhost_try_planning_lock "{seq}"'],
+            env=admission_env, text=True, capture_output=True, timeout=8
+        )
+        self.assertEqual(keep.returncode, 0, keep.stderr)
+        self.assertTrue(turn.exists())
+        cleared = subprocess.run(
+            ["bash", "-c", f'source "{ROOT}/scripts/lib/v5-selfhost-batch-admission.sh"; selfhost_clear_plan_turn "{slots}"'],
+            env=admission_env, text=True, capture_output=True, timeout=8
+        )
+        self.assertEqual(cleared.returncode, 0, cleared.stderr)
+        self.assertFalse(turn.exists())
+
     def test_web_react_npm_arguments_reach_vitest(self):
         self.npm_fixture()
         result = subprocess.run(["npm", "run", "test:web-react", "--", "a b.test.ts", "--reporter=dot"],

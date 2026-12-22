@@ -791,7 +791,15 @@ describe('accepted-stuck branch (B2: container rejected tombstone)', () => {
 
 describe('assessDispatchBilling (B8: 零计费证明收紧)', () => {
   // 按 dispatch_id 联查 usage_records + request_finalize_journal 的假 queryable。
-  function q(usageCount: number, journal: Array<{ state: string; error_msg: string | null }>) {
+  function q(
+    usageCount: number,
+    journal: Array<{
+      state: string
+      error_msg: string | null
+      final_credits?: string | number | null
+      ledger_id?: string | number | null
+    }>,
+  ) {
     return {
       async query(sql: string) {
         const s = sql.replace(/\s+/g, ' ')
@@ -844,6 +852,112 @@ describe('assessDispatchBilling (B8: 零计费证明收紧)', () => {
         'd',
       ),
       'not_billed',
+    )
+  })
+
+  test('remote_driver_v4 zero-billing waiver (0 usage + 0 final_credits + null ledger_id) → not_billed', async () => {
+    for (const error_msg of [
+      'remote_driver_v4_terminal_null_receipt',
+      'remote_driver_v4_pre_dispatch_stopped',
+    ]) {
+      assert.equal(
+        await assessDispatchBilling(
+          q(0, [
+            { state: 'aborted', error_msg, final_credits: '0', ledger_id: null },
+          ]) as unknown as Pool,
+          'd',
+        ),
+        'not_billed',
+        `${error_msg} with string '0' final_credits must be not_billed`,
+      )
+      assert.equal(
+        await assessDispatchBilling(
+          q(0, [
+            { state: 'aborted', error_msg, final_credits: 0, ledger_id: null },
+          ]) as unknown as Pool,
+          'd',
+        ),
+        'not_billed',
+        `${error_msg} with numeric 0 final_credits must be not_billed`,
+      )
+    }
+  })
+
+  test('remote_driver_v4 waiver guards stay fail-closed when usage, credits, ledger_id, state, or error_msg fail', async () => {
+    // usage_records > 0 → billed even if journal matches waiver
+    assert.equal(
+      await assessDispatchBilling(
+        q(1, [
+          {
+            state: 'aborted',
+            error_msg: 'remote_driver_v4_terminal_null_receipt',
+            final_credits: '0',
+            ledger_id: null,
+          },
+        ]) as unknown as Pool,
+        'd',
+      ),
+      'billed',
+    )
+    // final_credits > 0 → billed
+    assert.equal(
+      await assessDispatchBilling(
+        q(0, [
+          {
+            state: 'aborted',
+            error_msg: 'remote_driver_v4_terminal_null_receipt',
+            final_credits: '12',
+            ledger_id: null,
+          },
+        ]) as unknown as Pool,
+        'd',
+      ),
+      'billed',
+    )
+    // ledger_id != null → billed
+    assert.equal(
+      await assessDispatchBilling(
+        q(0, [
+          {
+            state: 'aborted',
+            error_msg: 'remote_driver_v4_pre_dispatch_stopped',
+            final_credits: '0',
+            ledger_id: '777',
+          },
+        ]) as unknown as Pool,
+        'd',
+      ),
+      'billed',
+    )
+    // state !== 'aborted' → billed
+    assert.equal(
+      await assessDispatchBilling(
+        q(0, [
+          {
+            state: 'committed',
+            error_msg: 'remote_driver_v4_terminal_null_receipt',
+            final_credits: '0',
+            ledger_id: null,
+          },
+        ]) as unknown as Pool,
+        'd',
+      ),
+      'billed',
+    )
+    // unknown error_msg with 0 credits and null ledger → billed
+    assert.equal(
+      await assessDispatchBilling(
+        q(0, [
+          {
+            state: 'aborted',
+            error_msg: 'remote_driver_v4_unknown_reason',
+            final_credits: '0',
+            ledger_id: null,
+          },
+        ]) as unknown as Pool,
+        'd',
+      ),
+      'billed',
     )
   })
 })
@@ -3461,6 +3575,135 @@ describe('OCV5-1182: headless anchorless dispatch terminal-unnotified reconcilia
       const transition = cap.lines.find((l) => l.msg === 'dispatch transition by reconciler')
       assert.ok(transition, `${label}: transition log emitted`)
       assert.equal(transition.conflictReason, 'billed_but_failed')
+    }
+  })
+
+  test('headless drl-* remote_driver_v4 zero-billing waiver settles without manual_reconcile while non-zero/unknown stays billed_but_failed', async () => {
+    const makePoolWithBilling = (
+      usageCount: number,
+      journalRows: Array<{
+        state: string
+        error_msg: string | null
+        final_credits: string | null
+        ledger_id: string | null
+      }>,
+    ) => {
+      const base = makeFakePool({
+        terminalUnnotified: [
+          rawRow({
+            dispatch_id: 'd-drl-v4-waiver',
+            user_id: '42',
+            session_id: 'agent:main:swarm:dm:coord_worker_v4',
+            client_message_id: 'drl-dddd1111-2222-4333-8444-555555555555',
+            owner_id: 'delegate-remote:7453:dddd1111',
+            anchor_seq: null,
+            status: 'terminal',
+            outcome: 'executed_error',
+            failure_code: 'INTERNAL_ERROR',
+            client_notified: false,
+          }),
+        ],
+      })
+      const intercept = async (sql: string, params?: unknown[]) => {
+        const s = sql.replace(/\s+/g, ' ').trim()
+        if (s.startsWith('SELECT count(*)::text AS n FROM usage_records')) {
+          return { rows: [{ n: String(usageCount) }], rowCount: 1 }
+        }
+        if (s.startsWith('SELECT state, error_msg, final_credits, ledger_id FROM request_finalize_journal')) {
+          return { rows: journalRows, rowCount: journalRows.length }
+        }
+        return base.query(sql, params)
+      }
+      return {
+        base,
+        pool: {
+          query: intercept,
+          async connect() {
+            return { query: intercept, release() {} }
+          },
+        } as unknown as Pool,
+      }
+    }
+
+    // Positive: 0 usage + aborted remote_driver_v4_terminal_null_receipt + 0 credits + null ledger → settles cleanly
+    {
+      const alerts: unknown[] = []
+      const { base, pool } = makePoolWithBilling(0, [
+        {
+          state: 'aborted',
+          error_msg: 'remote_driver_v4_terminal_null_receipt',
+          final_credits: '0',
+          ledger_id: null,
+        },
+      ])
+      const counts = await runReconcileTick({
+        pool,
+        container: noContainer,
+        enqueueAlert: (e) => alerts.push(e),
+      })
+      assert.equal(counts.notified, 1)
+      assert.equal(counts.manualReconcile, 0)
+      assert.equal(alerts.length, 0)
+      assert.ok(base.writes.some((w) => w.includes('client_notified = TRUE')))
+    }
+
+    // Negative controls: non-zero credits, non-null ledger_id, usage > 0, unknown error_msg → manual_reconcile(billed_but_failed)
+    for (const [label, usageCount, row] of [
+      [
+        'final_credits > 0',
+        0,
+        {
+          state: 'aborted',
+          error_msg: 'remote_driver_v4_terminal_null_receipt',
+          final_credits: '5',
+          ledger_id: null,
+        },
+      ],
+      [
+        'ledger_id != null',
+        0,
+        {
+          state: 'aborted',
+          error_msg: 'remote_driver_v4_terminal_null_receipt',
+          final_credits: '0',
+          ledger_id: '9001',
+        },
+      ],
+      [
+        'usage_records > 0',
+        1,
+        {
+          state: 'aborted',
+          error_msg: 'remote_driver_v4_terminal_null_receipt',
+          final_credits: '0',
+          ledger_id: null,
+        },
+      ],
+      [
+        'unknown error_msg',
+        0,
+        {
+          state: 'aborted',
+          error_msg: 'transient_db_abort',
+          final_credits: '0',
+          ledger_id: null,
+        },
+      ],
+    ] as const) {
+      const alerts: unknown[] = []
+      const { base, pool } = makePoolWithBilling(usageCount, [row])
+      const counts = await runReconcileTick({
+        pool,
+        container: noContainer,
+        enqueueAlert: (e) => alerts.push(e),
+      })
+      assert.equal(counts.manualReconcile, 1, `${label}: must enter manual_reconcile`)
+      assert.equal(counts.notified, 0, `${label}: must not mark notified`)
+      assert.equal(alerts.length, 1, `${label}: must alert`)
+      assert.ok(
+        base.writeParams.some((p) => p[0] === 'd-drl-v4-waiver' && p[1] === 'billed_but_failed'),
+        `${label}: conflict_reason must be billed_but_failed`,
+      )
     }
   })
 

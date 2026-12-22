@@ -117,6 +117,9 @@ export const DURABLE_TABLES: readonly string[] = [
   "client_session_user_payloads",
   "client_sessions",
   "codex_route_contexts",
+  // One restore pointer per (user_id, rel_path), retired by users ON DELETE
+  // CASCADE. Age alone must not orphan an archived file's only lookup key.
+  "cold_volume_files",
   "grok_route_contexts",
   "compute_hosts",
   "compute_pool_state",
