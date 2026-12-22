@@ -750,6 +750,268 @@ describe("WorkflowCanvas", () => {
     });
     expect(onUploadAsset).toHaveBeenCalledWith(pngFile);
   });
+
+  test("unlocks free ambient gen_sfx & local FFmpeg proc_upscale, renders proc_extract_frame & compose_cut continuity controls, and runs one-click last-frame continuation with image_ref inheritance", async () => {
+    const onPatchGraph = vi.fn();
+    const onRunNodes = vi.fn();
+    const onSelectNodes = vi.fn();
+
+    const localProviders: ProvidersView = {
+      creative: {
+        audioReady: false,
+        openaiReady: false,
+        apiMusicReady: false,
+        subscriptionMusic: false,
+        sfx: false,
+        ambient: true,
+        engine: false,
+        edge: false,
+        upscale: true,
+        upscaleMode: "local",
+      },
+      kinds: SAMPLE_PROVIDERS.kinds,
+    };
+
+    const anchorNode = makeNode("n-anchor", "source_asset", {
+      label: "主角定妆",
+      position: { x: 40, y: 40 },
+      config: { mediaKind: "image", name: "主角定妆.png", blobSha: "sha-anchor" },
+    });
+    const vidNode = makeNode("n-vid", "gen_video", {
+      label: "镜头 01",
+      position: { x: 420, y: 40 },
+      status: "succeeded",
+      outputData: { blobSha: "sha-vid-1" },
+      config: {
+        provider: "flow-video",
+        model: "veo-3",
+        aspect: "9:16",
+        durationSec: 8,
+        prompt: "镜头缓缓推进",
+      },
+    });
+    const extractNode = makeNode("n-ext", "proc_extract_frame", {
+      label: "提取尾帧",
+      position: { x: 800, y: 40 },
+      status: "succeeded",
+      outputData: { blobSha: "sha-frame-1", timeSec: 4.92 },
+      config: { position: "last", offsetSec: 0.08, timeSec: 0 },
+    });
+    const sfxNode = makeNode("n-sfx", "gen_sfx", {
+      label: "环境音",
+      position: { x: 40, y: 440 },
+      config: { mode: "ambient", sound: "rain", seconds: 5, prompt: "" },
+    });
+    const upscaleNode = makeNode("n-up", "proc_upscale", {
+      label: "画质超分",
+      position: { x: 420, y: 440 },
+      config: { scale: "1080p" },
+    });
+    const cutNode = makeNode("n-cut", "compose_cut", {
+      label: "成片合成",
+      position: { x: 800, y: 440 },
+      config: { resolution: "1080p", subtitles: "burn", grade: "none", seamTrimSec: 0 },
+    });
+
+    const edges = [
+      makeEdge("e-ref", "n-anchor", "image", "n-vid", "image_ref"),
+    ];
+
+    render(
+      <WorkflowCanvas
+        auth={makeAuth()}
+        view={makeView()}
+        providers={localProviders}
+        nodes={[anchorNode, vidNode, extractNode, sfxNode, upscaleNode, cutNode]}
+        edges={edges}
+        selectedNodeIds={[]}
+        onSelectNodes={onSelectNodes}
+        onPatchGraph={onPatchGraph}
+        onRunNodes={onRunNodes}
+      />,
+    );
+
+    // 1. Palette unlocks gen_sfx ("环境音免费") & proc_upscale ("本地免费") and includes proc_extract_frame ("视频抽帧")
+    const palette = screen.getByLabelText("工作流积木与模板面板");
+    expect(palette).toHaveTextContent("环境音免费");
+    expect(palette).toHaveTextContent("本地免费");
+    expect(palette).toHaveTextContent("视频抽帧");
+
+    // Clicking gen_sfx in palette when creative.sfx === false initializes ambient mode
+    const addSfxBtn = Array.from(palette.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("AI 音效 / 环境音"),
+    )!;
+    fireEvent.click(addSfxBtn);
+    expect(onPatchGraph).toHaveBeenCalledWith(
+      expect.objectContaining({
+        upsertNodes: [
+          expect.objectContaining({
+            kind: "gen_sfx",
+            config: expect.objectContaining({ mode: "ambient", sound: "rain", seconds: 5 }),
+          }),
+        ],
+      }),
+    );
+
+    // 2. gen_sfx node runs in ambient mode without prompt, disables AI SFX with hint, and switches preset
+    onPatchGraph.mockClear();
+    const sfxModeSelect = screen.getByLabelText("音效模式") as HTMLSelectElement;
+    const sfxOption = Array.from(sfxModeSelect.options).find((o) => o.value === "sfx");
+    expect(sfxOption?.disabled).toBe(true);
+    expect(sfxOption?.textContent).toContain("ElevenLabs Key");
+
+    fireEvent.change(screen.getByLabelText("环境音预设"), { target: { value: "sea" } });
+    expect(onPatchGraph).toHaveBeenCalledWith(
+      expect.objectContaining({
+        upsertNodes: [
+          expect.objectContaining({
+            id: "n-sfx",
+            config: expect.objectContaining({ mode: "ambient", sound: "sea" }),
+          }),
+        ],
+      }),
+    );
+
+    const sfxCard = document.querySelector('[data-node-id="n-sfx"]')!;
+    fireEvent.click(sfxCard.querySelector<HTMLButtonElement>('button[title="仅运行此节点"]')!);
+    expect(onRunNodes).toHaveBeenCalledWith("single", ["n-sfx"]);
+
+    // 3. proc_upscale displays local FFmpeg engine label and patches lowercase "4k"
+    onPatchGraph.mockClear();
+    const upCard = document.querySelector('[data-node-id="n-up"]')!;
+    expect(upCard).toHaveTextContent("本地 FFmpeg 增强 · 0 积分");
+    fireEvent.click(
+      Array.from(upCard.querySelectorAll("button")).find((b) => b.textContent === "4K")!,
+    );
+    expect(onPatchGraph).toHaveBeenCalledWith(
+      expect.objectContaining({
+        upsertNodes: [
+          expect.objectContaining({
+            id: "n-up",
+            config: expect.objectContaining({ scale: "4k" }),
+          }),
+        ],
+      }),
+    );
+
+    // 4. proc_extract_frame renders timecode, switches offset & position
+    onPatchGraph.mockClear();
+    const extCard = document.querySelector('[data-node-id="n-ext"]')!;
+    expect(extCard).toHaveTextContent("4.92s");
+    fireEvent.click(
+      Array.from(extCard.querySelectorAll("button")).find((b) => b.textContent === "精确末帧 0s")!,
+    );
+    expect(onPatchGraph).toHaveBeenCalledWith(
+      expect.objectContaining({
+        upsertNodes: [
+          expect.objectContaining({
+            id: "n-ext",
+            config: expect.objectContaining({ offsetSec: 0 }),
+          }),
+        ],
+      }),
+    );
+    fireEvent.click(
+      Array.from(extCard.querySelectorAll("button")).find((b) => b.textContent === "首帧")!,
+    );
+    expect(onPatchGraph).toHaveBeenCalledWith(
+      expect.objectContaining({
+        upsertNodes: [
+          expect.objectContaining({
+            id: "n-ext",
+            config: expect.objectContaining({ position: "first" }),
+          }),
+        ],
+      }),
+    );
+
+    // 5. compose_cut switches grade & toggles seamTrimSec
+    onPatchGraph.mockClear();
+    fireEvent.change(screen.getByLabelText("影调统一"), { target: { value: "film" } });
+    expect(onPatchGraph).toHaveBeenCalledWith(
+      expect.objectContaining({
+        upsertNodes: [
+          expect.objectContaining({
+            id: "n-cut",
+            config: expect.objectContaining({ grade: "film" }),
+          }),
+        ],
+      }),
+    );
+    onPatchGraph.mockClear();
+    const cutCard = document.querySelector('[data-node-id="n-cut"]')!;
+    fireEvent.click(
+      Array.from(cutCard.querySelectorAll("button")).find((b) => b.textContent?.includes("接力微裁"))!,
+    );
+    expect(onPatchGraph).toHaveBeenCalledWith(
+      expect.objectContaining({
+        upsertNodes: [
+          expect.objectContaining({
+            id: "n-cut",
+            config: expect.objectContaining({ seamTrimSec: 0.08 }),
+          }),
+        ],
+      }),
+    );
+
+    // 6. One-click "尾帧续拍" creates proc_extract_frame + gen_video, wires video->extract->nextVideo, inherits image_ref, and supports single-step Ctrl+Z undo
+    onPatchGraph.mockClear();
+    onSelectNodes.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "尾帧续拍" }));
+    expect(onPatchGraph).toHaveBeenCalledTimes(1);
+    const patch = onPatchGraph.mock.calls[0]![0];
+    expect(patch.upsertNodes).toHaveLength(2);
+    const createdExtract = patch.upsertNodes.find((n: { kind: string }) => n.kind === "proc_extract_frame");
+    const createdNextVid = patch.upsertNodes.find((n: { kind: string }) => n.kind === "gen_video");
+    expect(createdExtract).toMatchObject({
+      kind: "proc_extract_frame",
+      label: "提取尾帧",
+      config: expect.objectContaining({ position: "last", offsetSec: 0.08 }),
+    });
+    expect(createdNextVid).toMatchObject({
+      kind: "gen_video",
+      label: "续拍镜头",
+      config: expect.objectContaining({
+        aspect: "9:16",
+        provider: "flow-video",
+        model: "veo-3",
+        durationSec: 8,
+      }),
+    });
+    expect(patch.upsertEdges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          sourceNodeId: "n-vid",
+          sourcePort: "video",
+          targetNodeId: createdExtract.id,
+          targetPort: "video",
+        }),
+        expect.objectContaining({
+          sourceNodeId: createdExtract.id,
+          sourcePort: "image",
+          targetNodeId: createdNextVid.id,
+          targetPort: "image",
+        }),
+        expect.objectContaining({
+          sourceNodeId: "n-anchor",
+          sourcePort: "image",
+          targetNodeId: createdNextVid.id,
+          targetPort: "image_ref",
+        }),
+      ]),
+    );
+    expect(onSelectNodes).toHaveBeenCalledWith([createdNextVid.id]);
+
+    // Ctrl+Z undoes the entire continuation chain in one step
+    onPatchGraph.mockClear();
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    expect(onPatchGraph).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deleteNodeIds: [createdExtract.id, createdNextVid.id],
+        deleteEdgeIds: expect.arrayContaining(patch.upsertEdges.map((e: { id: string }) => e.id)),
+      }),
+    );
+  });
 });
 
 describe("StudioTimelineEditor", () => {

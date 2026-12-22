@@ -136,6 +136,7 @@ export interface WorkflowNodeProps {
   onAskDirector?: (node: WorkflowNodeModel) => void;
   onOpenTimeline?: () => void;
   onOpenCompare?: (nodeId: string) => void;
+  onContinueFromLastFrame?: (videoNodeId: string) => void;
 }
 
 const CATEGORY_ACCENT: Record<string, string> = {
@@ -293,17 +294,22 @@ export function buildMusicChannelOptions(providers: ProvidersView | undefined): 
 export function getNodeKindAvailability(
   kind: WorkflowNodeKind,
   providers?: ProvidersView,
-): { available: boolean; reason?: string } {
+): { available: boolean; reason?: string; badge?: string } {
   if (!providers) return { available: true };
   if (kind === "proc_upscale") {
-    return providers.creative && !providers.creative.upscale
-      ? { available: false, reason: "未开通" }
+    if (!providers.creative) return { available: true };
+    if (!providers.creative.upscale) return { available: false, reason: "未开通" };
+    return providers.creative.upscaleMode === "local"
+      ? { available: true, badge: "本地免费" }
       : { available: true };
   }
   if (kind === "gen_sfx") {
-    return providers.creative && !providers.creative.sfx
-      ? { available: false, reason: "未开通" }
-      : { available: true };
+    if (!providers.creative) return { available: true };
+    if (providers.creative.sfx) return { available: true };
+    if (providers.creative.ambient !== false) {
+      return { available: true, badge: "环境音免费" };
+    }
+    return { available: false, reason: "未开通" };
   }
   if (kind === "gen_music") {
     if (!providers.creative) return { available: true };
@@ -332,6 +338,26 @@ export function getNodeKindAvailability(
 
 const ASPECT_OPTIONS = ["16:9", "9:16", "1:1"] as const;
 const DURATION_OPTIONS = [5, 8, 10] as const;
+const AMBIENT_PRESETS = [
+  { id: "rain", label: "雨声" },
+  { id: "wind", label: "微风" },
+  { id: "sea", label: "海浪" },
+  { id: "chime", label: "铃声转场" },
+  { id: "impact", label: "重击转场" },
+] as const;
+const SFX_DURATION_OPTIONS = [3, 5, 8, 12] as const;
+const EXTRACT_POSITIONS = [
+  { id: "last", label: "尾帧" },
+  { id: "first", label: "首帧" },
+  { id: "middle", label: "中间帧" },
+  { id: "timestamp", label: "指定秒" },
+] as const;
+const COMPOSE_GRADES = [
+  { id: "none", label: "原色" },
+  { id: "film", label: "电影胶片" },
+  { id: "warm", label: "暖金" },
+  { id: "cool", label: "冷青" },
+] as const;
 
 export function nodeKindIcon(kind: WorkflowNodeKind) {
   switch (kind) {
@@ -351,6 +377,8 @@ export function nodeKindIcon(kind: WorkflowNodeKind) {
       return Music2;
     case "gen_sfx":
       return AudioLines;
+    case "proc_extract_frame":
+      return Scissors;
     case "proc_upscale":
       return Maximize2;
     case "proc_stt":
@@ -600,6 +628,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
     onAskDirector,
     onOpenTimeline,
     onOpenCompare,
+    onContinueFromLastFrame,
   } = props;
 
   const spec = WORKFLOW_NODE_SPECS[node.kind];
@@ -639,6 +668,24 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
   useEffect(() => {
     setBpmDraft(String(serverBpm));
   }, [serverBpm]);
+
+  const serverExtractTime = asNumber(node.config.timeSec, 0);
+  const [extractTimeDraft, setExtractTimeDraft] = useState(String(serverExtractTime));
+  useEffect(() => {
+    setExtractTimeDraft(String(serverExtractTime));
+  }, [serverExtractTime]);
+
+  const sfxAiReady = !providers?.creative || Boolean(providers.creative.sfx);
+  const sfxAmbientReady = providers?.creative?.ambient !== false;
+  const rawSfxMode = asString(node.config.mode);
+  const sfxMode: "ambient" | "sfx" =
+    rawSfxMode === "ambient"
+      ? "ambient"
+      : rawSfxMode === "sfx"
+        ? "sfx"
+        : sfxAiReady
+          ? "sfx"
+          : "ambient";
 
   // Inline local validation error (missing required prompt with no upstream text edge)
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -721,6 +768,20 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
     }
   };
 
+  const commitExtractTime = () => {
+    const trimmed = extractTimeDraft.trim();
+    if (!trimmed) {
+      setExtractTimeDraft(String(serverExtractTime));
+      return;
+    }
+    const parsed = Number(trimmed);
+    const clamped = Number.isFinite(parsed) ? Math.max(0, Math.round(parsed * 100) / 100) : 0;
+    setExtractTimeDraft(String(clamped));
+    if (clamped !== serverExtractTime) {
+      void patchConfig({ timeSec: clamped });
+    }
+  };
+
   const handleRunAction = (mode: "single" | "downstream") => {
     // Local pre-run check: prevent empty-prompt 202 round trips when no upstream text wire exists
     const trimmedText = textDraft.trim();
@@ -740,7 +801,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
         promptInputRef.current?.focus();
         return;
       }
-      if (node.kind === "gen_sfx") {
+      if (node.kind === "gen_sfx" && sfxMode === "sfx") {
         setValidationError("请先填写音效描述或连接上游文本节点");
         promptInputRef.current?.focus();
         return;
@@ -758,6 +819,24 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
     if (textDraft !== serverText) {
       pendingConfig[textFieldKey] = textDraft;
       hasConfigChanges = true;
+    }
+    if (node.kind === "gen_sfx" && sfxMode === "ambient" && node.config.mode !== "ambient") {
+      pendingConfig.mode = "ambient";
+      pendingConfig.sound = asString(node.config.sound, "rain");
+      pendingConfig.seconds = asNumber(node.config.seconds, 5);
+      hasConfigChanges = true;
+    }
+    if (node.kind === "proc_extract_frame") {
+      const trimmedTime = extractTimeDraft.trim();
+      const parsed = trimmedTime ? Number(trimmedTime) : serverExtractTime;
+      const clamped = Number.isFinite(parsed)
+        ? Math.max(0, Math.round(parsed * 100) / 100)
+        : serverExtractTime;
+      if (clamped !== serverExtractTime) {
+        pendingConfig.timeSec = clamped;
+        hasConfigChanges = true;
+        setExtractTimeDraft(String(clamped));
+      }
     }
     if (node.kind === "gen_tts") {
       const cleanVoice = voiceDraft.trim();
@@ -1455,45 +1534,175 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
             )}
 
             {node.kind === "gen_sfx" && (
+              <div className="space-y-1.5">
+                <select
+                  aria-label="音效模式"
+                  className={`${WF_SELECT} w-full`}
+                  value={sfxMode}
+                  onChange={(e) => {
+                    const nextMode = e.target.value;
+                    if (nextMode === "ambient") {
+                      setValidationError(null);
+                      void patchConfig({
+                        mode: "ambient",
+                        sound: asString(node.config.sound, "rain"),
+                        seconds: asNumber(node.config.seconds, 5),
+                      });
+                    } else {
+                      void patchConfig({ mode: "sfx" });
+                    }
+                  }}
+                >
+                  <option value="ambient" disabled={!sfxAmbientReady}>
+                    {sfxAmbientReady ? "● 内置环境音（免费）" : "○ 内置环境音 (未开通)"}
+                  </option>
+                  <option value="sfx" disabled={!sfxAiReady}>
+                    {sfxAiReady ? "● AI 拟声音效" : "○ AI 拟声音效 (需配 ElevenLabs Key)"}
+                  </option>
+                </select>
+                {sfxMode === "ambient" && (
+                  <select
+                    aria-label="环境音预设"
+                    className={`${WF_SELECT} w-full`}
+                    value={asString(node.config.sound, "rain")}
+                    onChange={(e) => patchConfig({ mode: "ambient", sound: e.target.value })}
+                  >
+                    {AMBIENT_PRESETS.map((preset) => (
+                      <option key={preset.id} value={preset.id}>
+                        {preset.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <div className="flex items-center gap-1">
+                  <span className="text-caption text-faint mr-1">时长</span>
+                  {SFX_DURATION_OPTIONS.map((sec) => {
+                    const active = asNumber(node.config.seconds, 5) === sec;
+                    return (
+                      <button
+                        key={sec}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => patchConfig({ seconds: sec })}
+                        className={wfChipClass(active)}
+                      >
+                        {sec}s
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {(node.kind !== "gen_sfx" || sfxMode === "sfx") && (
+              <>
+                <textarea
+                  ref={promptInputRef}
+                  rows={2}
+                  className={`${WF_TEXTAREA} ${validationError ? "ring-1 ring-danger border-[var(--danger)]" : ""}`}
+                  placeholder={
+                    node.kind === "gen_tts"
+                      ? "口播台词（也可连入上游文本节点）"
+                      : node.kind === "gen_music"
+                        ? "配乐情绪与乐器风格描述…"
+                        : "环境音 / 转场音效描述…"
+                  }
+                  aria-label="音频文案"
+                  aria-invalid={Boolean(validationError)}
+                  value={textDraft}
+                  onChange={(e) => setTextDraft(e.target.value)}
+                  onBlur={commitText}
+                />
+                {validationError && (
+                  <p role="alert" className="text-micro text-danger leading-snug">
+                    {validationError}
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {/* 5b. proc_extract_frame */}
+        {node.kind === "proc_extract_frame" && (
+          <div className="space-y-2">
+            <div className={WF_THUMB_STAGE}>
+              {previewTake ? (
+                <MediaThumb auth={auth} take={previewTake} className="h-full w-full" />
+              ) : (
+                <div className={WF_THUMB_EMPTY}>
+                  <Scissors size={18} />
+                  <span>接入视频后提取关键帧（0 积分）</span>
+                </div>
+              )}
+              {typeof node.outputData?.timeSec === "number" && (
+                <span className="absolute right-1.5 bottom-1.5 rounded border border-border bg-surface/90 px-1.5 py-0.5 text-micro font-mono text-fg">
+                  {node.outputData.timeSec.toFixed(2)}s
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {EXTRACT_POSITIONS.map((pos) => {
+                const active = asString(node.config.position, "last") === pos.id;
+                return (
+                  <button
+                    key={pos.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => patchConfig({ position: pos.id })}
+                    className={wfChipClass(active)}
+                  >
+                    {pos.label}
+                  </button>
+                );
+              })}
+            </div>
+            {asString(node.config.position, "last") === "last" && (
               <div className="flex items-center gap-1">
-                <span className="text-caption text-faint mr-1">时长</span>
-                {[3, 5, 10].map((sec) => {
-                  const active = asNumber(node.config.seconds, 5) === sec;
+                {(
+                  [
+                    [0.08, "避黑尾 -0.08s"],
+                    [0, "精确末帧 0s"],
+                  ] as const
+                ).map(([offsetVal, label]) => {
+                  const curOffset = asNumber(node.config.offsetSec, 0.08);
+                  const active = offsetVal === 0 ? curOffset === 0 : curOffset > 0;
                   return (
                     <button
-                      key={sec}
+                      key={offsetVal}
                       type="button"
-                      onClick={() => patchConfig({ seconds: sec })}
+                      aria-pressed={active}
+                      onClick={() => patchConfig({ offsetSec: offsetVal })}
                       className={wfChipClass(active)}
                     >
-                      {sec}s
+                      {label}
                     </button>
                   );
                 })}
               </div>
             )}
-
-            <textarea
-              ref={promptInputRef}
-              rows={2}
-              className={`${WF_TEXTAREA} ${validationError ? "ring-1 ring-danger border-[var(--danger)]" : ""}`}
-              placeholder={
-                node.kind === "gen_tts"
-                  ? "口播台词（也可连入上游文本节点）"
-                  : node.kind === "gen_music"
-                    ? "配乐情绪与乐器风格描述…"
-                    : "环境音 / 转场音效描述…"
-              }
-              aria-label="音频文案"
-              aria-invalid={Boolean(validationError)}
-              value={textDraft}
-              onChange={(e) => setTextDraft(e.target.value)}
-              onBlur={commitText}
-            />
-            {validationError && (
-              <p role="alert" className="text-micro text-danger leading-snug">
-                {validationError}
-              </p>
+            {asString(node.config.position, "last") === "timestamp" && (
+              <label className="flex items-center justify-between gap-2 text-caption text-muted">
+                <span>抽帧时间点</span>
+                <span className="inline-flex items-center gap-1">
+                  <input
+                    type="number"
+                    aria-label="抽帧时间点"
+                    min={0}
+                    step={0.1}
+                    className={`${WF_INPUT} w-[76px] text-center font-mono`}
+                    value={extractTimeDraft}
+                    onChange={(e) => setExtractTimeDraft(e.target.value)}
+                    onBlur={commitExtractTime}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.currentTarget.blur();
+                      }
+                    }}
+                  />
+                  <span className="text-micro text-faint">s</span>
+                </span>
+              </label>
             )}
           </div>
         )}
@@ -1506,20 +1715,42 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                 <MediaThumb auth={auth} take={previewTake} className="h-full w-full" />
               </div>
             )}
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-caption text-muted">超分引擎</span>
+              {asString(node.outputData?.engine) === "ffmpeg" ||
+              providers?.creative?.upscaleMode === "local" ? (
+                <span className="rounded bg-success-soft px-1.5 py-0.5 text-micro font-medium text-success">
+                  本地 FFmpeg 增强 · 0 积分
+                </span>
+              ) : providers?.creative && !providers.creative.upscale ? (
+                <span className="rounded bg-warning-soft px-1.5 py-0.5 text-micro font-medium text-warning">
+                  未开通
+                </span>
+              ) : (
+                <span className="rounded bg-accent-soft px-1.5 py-0.5 text-micro font-medium text-accent">
+                  Google Flow AI 超分
+                </span>
+              )}
+            </div>
             <div className="flex items-center justify-between">
               <span className="text-caption text-muted">目标分辨率</span>
               <div className="flex items-center gap-1">
-                {(["1080p", "4K"] as const).map((sc) => {
-                  const active = asString(node.config.scale, "1080p") === sc;
+                {(
+                  [
+                    ["1080p", "1080p"],
+                    ["4k", "4K"],
+                  ] as const
+                ).map(([val, label]) => {
+                  const active = asString(node.config.scale, "1080p").toLowerCase() === val;
                   return (
                     <button
-                      key={sc}
+                      key={val}
                       type="button"
                       aria-pressed={active}
-                      onClick={() => patchConfig({ scale: sc })}
+                      onClick={() => patchConfig({ scale: val })}
                       className={wfChipClass(active)}
                     >
-                      {sc}
+                      {label}
                     </button>
                   );
                 })}
@@ -1699,6 +1930,33 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                 字幕:{asString(node.config.subtitles, "burn") === "none" ? "关" : "开"}
               </button>
             </div>
+            <div className="flex items-center justify-between gap-1.5">
+              <select
+                aria-label="影调统一"
+                className={`${WF_SELECT} flex-1 min-w-0`}
+                value={asString(node.config.grade, "none")}
+                onChange={(e) => patchConfig({ grade: e.target.value })}
+              >
+                {COMPOSE_GRADES.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    影调: {g.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                aria-pressed={asNumber(node.config.seamTrimSec, 0) > 0}
+                title="自动轻裁接力镜头的 0.08s 重复首帧防卡顿"
+                onClick={() =>
+                  patchConfig({
+                    seamTrimSec: asNumber(node.config.seamTrimSec, 0) > 0 ? 0 : 0.08,
+                  })
+                }
+                className={wfChipClass(asNumber(node.config.seamTrimSec, 0) > 0)}
+              >
+                接力微裁:{asNumber(node.config.seamTrimSec, 0) > 0 ? "开" : "关"}
+              </button>
+            </div>
             {onOpenTimeline && (
               <button
                 type="button"
@@ -1734,6 +1992,27 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
           </button>
         </div>
       )}
+
+      {/* One-click Last-Frame Continuation Bar for succeeded gen_video nodes */}
+      {node.kind === "gen_video" &&
+        node.status === "succeeded" &&
+        Boolean(previewTake?.blobSha || asString(node.outputData?.blobSha)) &&
+        onContinueFromLastFrame && (
+          <div
+            className="px-2 py-1.5 border-t border-border bg-bg/55"
+            onPointerDown={stopProp}
+          >
+            <button
+              type="button"
+              onClick={() => onContinueFromLastFrame(node.id)}
+              title="自动提取当前视频尾帧并创建下一段续拍镜头（同步继承角色/场景锚点）"
+              className="flex w-full items-center justify-center gap-1.5 rounded-md bg-accent-soft px-2 py-1 text-caption font-semibold text-accent transition-colors hover:bg-accent hover:text-accent-fg"
+            >
+              <Scissors size={12} />
+              <span>尾帧续拍</span>
+            </button>
+          </div>
+        )}
 
       {/* Lightweight Footer Action Bar */}
       <div

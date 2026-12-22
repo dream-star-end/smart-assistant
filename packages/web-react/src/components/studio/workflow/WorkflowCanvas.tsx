@@ -705,12 +705,19 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
         x: Math.round((viewport.width / 2 - cam.x) / cam.k - NODE_WIDTH / 2 + offsetJitter),
         y: Math.round((viewport.height / 2 - cam.y) / cam.k - 100 + offsetJitter),
       };
+      const defaultSfxAmbient =
+        kind === "gen_sfx" &&
+        providers?.creative &&
+        !providers.creative.sfx &&
+        configOverride?.mode === undefined
+          ? { mode: "ambient", sound: "rain", seconds: 5 }
+          : null;
       const nodeUpsert = {
         id,
         kind,
         label: labelOverride || spec.label,
         position,
-        config: { ...spec.defaultConfig, ...(configOverride ?? {}) },
+        config: { ...spec.defaultConfig, ...(defaultSfxAmbient ?? {}), ...(configOverride ?? {}) },
       };
       const redo: WorkflowGraphPatch = { upsertNodes: [nodeUpsert] };
       const undo: WorkflowGraphPatch = { deleteNodeIds: [id] };
@@ -718,7 +725,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
       onSelectNodes([id]);
       void safePatchGraph(redo);
     },
-    [onSelectNodes, pushHistory, safePatchGraph, viewport.height, viewport.width],
+    [onSelectNodes, providers?.creative, pushHistory, safePatchGraph, viewport.height, viewport.width],
   );
 
   const handleUpdateNode = useCallback(
@@ -1095,6 +1102,10 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
         x: Math.round(portDropMenu.worldPosition.x),
         y: Math.round(portDropMenu.worldPosition.y - 56),
       };
+      const defaultSfxAmbient =
+        kind === "gen_sfx" && providers?.creative && !providers.creative.sfx
+          ? { mode: "ambient", sound: "rain", seconds: 5 }
+          : null;
       const redo: WorkflowGraphPatch = {
         upsertNodes: [
           {
@@ -1102,7 +1113,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
             kind,
             label: spec.label,
             position: pos,
-            config: { ...spec.defaultConfig },
+            config: { ...spec.defaultConfig, ...(defaultSfxAmbient ?? {}) },
           },
         ],
         upsertEdges: [
@@ -1125,7 +1136,107 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
       onSelectNodes([newNodeId]);
       void safePatchGraph(redo);
     },
-    [onSelectNodes, portDropMenu, pushHistory, safePatchGraph],
+    [onSelectNodes, portDropMenu, providers?.creative, pushHistory, safePatchGraph],
+  );
+
+  const handleContinueFromLastFrame = useCallback(
+    (videoNodeId: string) => {
+      const videoNode = nodesRef.current.find((n) => n.id === videoNodeId);
+      if (!videoNode) return;
+
+      const offset = effectiveOffsetsRef.current[videoNode.id];
+      const baseX = Math.round(videoNode.position.x + (offset?.x ?? 0));
+      const baseY = Math.round(videoNode.position.y + (offset?.y ?? 0));
+      const stepX = NODE_WIDTH + 104;
+      const extractPos = { x: baseX + stepX, y: baseY };
+      const nextVideoPos = { x: baseX + stepX * 2, y: baseY };
+
+      const extractNodeId = nextUuid();
+      const nextVideoNodeId = nextUuid();
+
+      const inheritedVideoConfig: Record<string, unknown> = {
+        ...WORKFLOW_NODE_SPECS.gen_video.defaultConfig,
+        prompt: "",
+        mode: "i2v",
+      };
+      for (const key of ["aspect", "provider", "model", "durationSec"] as const) {
+        if (videoNode.config[key] !== undefined) {
+          inheritedVideoConfig[key] = videoNode.config[key];
+        }
+      }
+
+      const inheritedRefEdges = edgesRef.current.filter(
+        (e) => e.targetNodeId === videoNode.id && e.targetPort === "image_ref",
+      );
+
+      const newEdges = [
+        {
+          id: nextUuid(),
+          sourceNodeId: videoNode.id,
+          sourcePort: "video",
+          targetNodeId: extractNodeId,
+          targetPort: "video",
+        },
+        {
+          id: nextUuid(),
+          sourceNodeId: extractNodeId,
+          sourcePort: "image",
+          targetNodeId: nextVideoNodeId,
+          targetPort: "image",
+        },
+        ...inheritedRefEdges.map((refEdge) => ({
+          id: nextUuid(),
+          sourceNodeId: refEdge.sourceNodeId,
+          sourcePort: refEdge.sourcePort,
+          targetNodeId: nextVideoNodeId,
+          targetPort: "image_ref",
+        })),
+      ];
+
+      const redo: WorkflowGraphPatch = {
+        upsertNodes: [
+          {
+            id: extractNodeId,
+            kind: "proc_extract_frame",
+            label: "提取尾帧",
+            position: extractPos,
+            config: { ...WORKFLOW_NODE_SPECS.proc_extract_frame.defaultConfig },
+          },
+          {
+            id: nextVideoNodeId,
+            kind: "gen_video",
+            label: "续拍镜头",
+            position: nextVideoPos,
+            config: inheritedVideoConfig,
+          },
+        ],
+        upsertEdges: newEdges,
+        autoStale: true,
+      };
+      const undo: WorkflowGraphPatch = {
+        deleteEdgeIds: newEdges.map((e) => e.id),
+        deleteNodeIds: [extractNodeId, nextVideoNodeId],
+      };
+
+      pushHistory({ undo, redo });
+      onSelectNodes([nextVideoNodeId]);
+      void safePatchGraph(redo);
+
+      const fitted = fitWorkflowCamera(
+        [
+          { kind: "proc_extract_frame", position: extractPos, status: "idle", lastError: null },
+          { kind: "gen_video", position: nextVideoPos, status: "idle", lastError: null },
+        ],
+        viewport,
+      );
+      triggerAnimatedCamera({ ...fitted, k: Math.min(1.05, fitted.k) });
+      showToast(
+        inheritedRefEdges.length > 0
+          ? `已创建尾帧续拍链路，并继承 ${inheritedRefEdges.length} 个角色/场景锚点`
+          : "已创建尾帧续拍链路",
+      );
+    },
+    [onSelectNodes, pushHistory, safePatchGraph, showToast, triggerAnimatedCamera, viewport],
   );
 
   const handleAutoLayout = useCallback(() => {
@@ -1379,6 +1490,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
             onAskDirector={onAskDirector ? handleAskDirectorNode : undefined}
             onOpenTimeline={onOpenTimeline}
             onOpenCompare={onOpenCompare}
+            onContinueFromLastFrame={handleContinueFromLastFrame}
           />
         </div>
 

@@ -850,7 +850,7 @@ def cmd_video(ns: argparse.Namespace) -> None:
     if ns.end_frame:
         inputs.append(("image_end", ns.end_frame))
     for p in ns.ref or []:
-        inputs.append(("image", p))
+        inputs.append(("image_ref", p))
     mode = "i2v" if inputs else "t2v"
     cfg: dict = {
         "prompt": ns.prompt,
@@ -1101,6 +1101,81 @@ def cmd_upscale(ns: argparse.Namespace) -> None:
     for d in res.get("downloads") or []:
         lines.append(d["path"])
     emit(res, "\n".join(lines), ns.json)
+
+
+def cmd_extract_frame(ns: argparse.Namespace) -> None:
+    if not ns.video_node and not ns.blob_sha:
+        raise StudioFailure("STUDIO_INVALID_INPUT", "provide --video-node or --blob-sha")
+    if ns.blob_sha and not SHA_RE.match(ns.blob_sha.strip().lower()):
+        raise StudioFailure("STUDIO_INVALID_INPUT", f"invalid blob sha256: {ns.blob_sha}")
+    pid = ns.project_id
+    extract_id = str(uuid.uuid4())
+    upsert_nodes: list[dict] = []
+    upsert_edges: list[dict] = []
+    source_node_id = ns.video_node
+    run_mode = "single"
+    run_seed = extract_id
+    if not source_node_id:
+        source_node_id = str(uuid.uuid4())
+        upsert_nodes.append(
+            {
+                "id": source_node_id,
+                "kind": "source_asset",
+                "label": "源视频",
+                "position": {"x": 80, "y": 120},
+                "config": {"blobSha": ns.blob_sha.strip().lower(), "mediaKind": "video", "name": "源视频"},
+            }
+        )
+        run_mode = "downstream"
+        run_seed = source_node_id
+    cfg: dict = {"position": ns.position, "offsetSec": ns.offset_sec, "timeSec": ns.time_sec}
+    upsert_nodes.append(
+        {
+            "id": extract_id,
+            "kind": "proc_extract_frame",
+            "label": f"视频抽帧 ({ns.position})",
+            "position": {"x": 440, "y": 120},
+            "config": cfg,
+        }
+    )
+    upsert_edges.append(
+        {
+            "sourceNodeId": source_node_id,
+            "sourcePort": "video",
+            "targetNodeId": extract_id,
+            "targetPort": "video",
+        }
+    )
+    call(
+        "PATCH",
+        f"/projects/{pid}/workflow",
+        {"upsertNodes": upsert_nodes, "upsertEdges": upsert_edges},
+    )
+    run_res = call(
+        "POST",
+        f"/projects/{pid}/workflow/run",
+        {"mode": run_mode, "nodeId": run_seed},
+    )
+    out: dict = {"projectId": pid, "nodeId": extract_id, "run": run_res}
+    if ns.wait or ns.download:
+        view = wait_project(pid, node_id=extract_id, timeout_sec=ns.timeout)
+        node = find_node(view, extract_id) or {}
+        out["node"] = node
+        out["status"] = node.get("status")
+        out["activeTakeId"] = node.get("activeTakeId")
+        out["output"] = node.get("outputData")
+        if node.get("status") in ("failed", "canceled"):
+            raise StudioFailure(
+                "STUDIO_NODE_FAILED",
+                str(node.get("lastError") or f"extract-frame node {node.get('status')}"),
+                projectId=pid,
+                nodeId=extract_id,
+            )
+        if ns.download:
+            shas = collect_download_shas(view, node_id=extract_id)
+            target_dir = resolve_out_dir(ns.out_dir)
+            out["downloads"] = [download_blob(s, target_dir) for s in shas]
+    emit(out, _format_shortcut_summary(out), ns.json)
 
 
 def cmd_place(ns: argparse.Namespace) -> None:
@@ -1373,12 +1448,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=int, default=180)
     p.set_defaults(func=cmd_stt)
 
-    p = subparsers.add_parser("upscale", parents=[common, wait_opts], help="Upscale a Flow video/image (1080p/4k)")
+    p = subparsers.add_parser("upscale", parents=[common, wait_opts], help="Upscale a Flow or local video/image (1080p/4k)")
     p.add_argument("--project")
     p.add_argument("--source-id")
     p.add_argument("--file")
     p.add_argument("--scale", default="1080p", choices=("1080p", "4k"))
     p.set_defaults(func=cmd_upscale)
+
+    p = subparsers.add_parser("extract-frame", parents=[common, wait_opts], help="Extract last/first/middle/timestamp frame from a video (0 credits)")
+    p.add_argument("project_id")
+    p.add_argument("--video-node", help="Upstream video workflow node ID")
+    p.add_argument("--blob-sha", help="Existing video blob sha256 in the project")
+    p.add_argument("--position", default="last", choices=("last", "first", "middle", "timestamp"))
+    p.add_argument("--offset-sec", type=float, default=0.08)
+    p.add_argument("--time-sec", type=float, default=0.0)
+    p.set_defaults(func=cmd_extract_frame)
 
     p = subparsers.add_parser("place", parents=[common], help="Place or remove an audio asset on the timeline")
     p.add_argument("project_id")

@@ -105,6 +105,7 @@ export interface FlowModelPricingRule {
   minDurationSec?: number
   maxDurationSec?: number
   defaultDurationSec?: number
+  maxSources?: number
 }
 
 export const FLOW_MODEL_CATALOG: readonly FlowModelPricingRule[] = [
@@ -128,6 +129,7 @@ export const FLOW_MODEL_CATALOG: readonly FlowModelPricingRule[] = [
     minDurationSec: 3,
     maxDurationSec: 15,
     defaultDurationSec: 5,
+    maxSources: 6,
   },
   {
     id: 'veo-lite',
@@ -137,6 +139,7 @@ export const FLOW_MODEL_CATALOG: readonly FlowModelPricingRule[] = [
     minDurationSec: 4,
     maxDurationSec: 8,
     defaultDurationSec: 6,
+    maxSources: 3,
   },
 ] as const
 

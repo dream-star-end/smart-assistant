@@ -11,6 +11,7 @@ export const WORKFLOW_NODE_KINDS = [
   "gen_tts",
   "gen_music",
   "gen_sfx",
+  "proc_extract_frame",
   "proc_upscale",
   "proc_stt",
   "qa_inspect",
@@ -114,9 +115,10 @@ export const WORKFLOW_NODE_SPECS: Record<WorkflowNodeKind, WorkflowNodeSpec> = {
     description: "图生视频 / 首尾帧 / 视频延长（Muse / Flow Veo）",
     inputs: [
       { id: "text", label: "动作提示词", type: "text" },
-      { id: "image", label: "首帧 / 参考", type: "image", multiple: true },
+      { id: "image", label: "首帧", type: "image" },
       { id: "image_end", label: "尾帧", type: "image" },
-      { id: "video", label: "延长源", type: "video" },
+      { id: "image_ref", label: "角色/场景锚点", type: "image", multiple: true },
+      { id: "video", label: "延长源视频", type: "video" },
     ],
     outputs: [{ id: "video", label: "视频", type: "video", multiple: true }],
     defaultConfig: { prompt: "", provider: "", model: "", aspect: "16:9", durationSec: 5, mode: "i2v" },
@@ -146,10 +148,20 @@ export const WORKFLOW_NODE_SPECS: Record<WorkflowNodeKind, WorkflowNodeSpec> = {
     label: "AI 音效 / 环境音",
     shortLabel: "音效",
     category: "generate",
-    description: "拟声、转场与环境氛围音效（ElevenLabs SFX）",
+    description: "内置免费环境音与 AI 拟声转场音效",
     inputs: [{ id: "text", label: "描述", type: "text" }],
     outputs: [{ id: "audio", label: "音效", type: "audio", multiple: true }],
     defaultConfig: { prompt: "", seconds: 5, mode: "sfx" },
+  },
+  proc_extract_frame: {
+    kind: "proc_extract_frame",
+    label: "视频抽帧",
+    shortLabel: "抽帧",
+    category: "process",
+    description: "从视频提取尾帧、首帧或指定时间点画面，直连下段视频首帧或改图（0 积分）",
+    inputs: [{ id: "video", label: "输入视频", type: "video" }],
+    outputs: [{ id: "image", label: "提取帧", type: "image", multiple: true }],
+    defaultConfig: { position: "last", offsetSec: 0.08, timeSec: 0 },
   },
   proc_upscale: {
     kind: "proc_upscale",
@@ -192,6 +204,7 @@ export const WORKFLOW_NODE_SPECS: Record<WorkflowNodeKind, WorkflowNodeSpec> = {
     inputs: [
       { id: "image", label: "图片", type: "image" },
       { id: "video", label: "视频", type: "video" },
+      { id: "image_ref", label: "一致性锚点", type: "image", multiple: true },
       { id: "text", label: "标准", type: "text" },
     ],
     outputs: [
@@ -228,7 +241,7 @@ export const WORKFLOW_NODE_SPECS: Record<WorkflowNodeKind, WorkflowNodeSpec> = {
       { id: "cues", label: "字幕", type: "cues" },
     ],
     outputs: [{ id: "video", label: "成片", type: "video", multiple: true }],
-    defaultConfig: { resolution: "1080p", subtitles: "burn", ducking: true },
+    defaultConfig: { resolution: "1080p", subtitles: "burn", ducking: true, grade: "none", seamTrimSec: 0 },
   },
 };
 

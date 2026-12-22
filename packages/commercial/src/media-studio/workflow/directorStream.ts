@@ -340,8 +340,8 @@ function summarizeWorkspace(input: {
 
   const cap = creative?.allowed(userId) ? creative.capabilities(userId) : null
   const creativeLine = cap
-    ? `Creative能力: engine=${Boolean(cap.engine)}, sfx=${Boolean(cap.sfx)}, edge=${Boolean(cap.edge)}, upscale=${Boolean(cap.upscale)}, sharedAudio=${Boolean(cap.sharedAudio)}, subscriptionMusic=${Boolean(cap.subscriptionMusic)}`
-    : 'Creative能力: 未开通'
+    ? `Creative能力: engine=${Boolean(cap.engine)}, sfx=${Boolean(cap.sfx)}, ambient=true(免费本地环境音), edge=${Boolean(cap.edge)}, upscale=${cap.upscale ? 'flow' : 'local-ffmpeg'}, sharedAudio=${Boolean(cap.sharedAudio)}, subscriptionMusic=${Boolean(cap.subscriptionMusic)}`
+    : 'Creative能力: 内置本地环境音与本地 FFmpeg 抽帧/超分可用'
 
   const refLines =
     references.length > 0
@@ -407,6 +407,19 @@ function buildDirectorPrompt(input: {
     '',
     '## 一、可用节点类型与端口规范',
     nodeCatalog,
+    '关键节点能力补充：',
+    '  - `proc_extract_frame`（0 积分视频抽帧）：config 支持 `position: "last"|"first"|"middle"|"timestamp"`、`offsetSec`（默认 0.08s 避黑尾帧）、`timeSec`。',
+    '  - `gen_video.image_ref`（独立角色/场景一致性锚点，可多连）：可与 `image` 首帧同用，或单连 `image_ref` 触发 Ingredients-to-Video（r2v）。',
+    '  - `qa_inspect.image_ref`（跨镜一致性锚点，最多附带 2 张对比）：显式核验人物身份/服装一致性、场景光影连贯性与衔接跳变。',
+    '  - `compose_cut`：config 支持 `grade: "none"|"warm"|"cool"|"film"` 全局影调统一，以及 `seamTrimSec`（0..0.25s）轻裁第 2 段起重复首帧消除接力卡顿。',
+    '  - `gen_sfx`：支持 `mode: "ambient"`（内置免费本地 PCM 环境音：`rain`/`wind`/`sea`/`chime`/`impact`，不依赖 ElevenLabs Key）与 `mode: "sfx"`。',
+    '  - `proc_upscale`：支持 1080p/4K，原生 Flow 超分不可用时自动走 0 积分本地 FFmpeg 超分（支持任意视频或图片）。',
+    '',
+    '### 多段视频连贯性编排最佳实践',
+    '1. 全局角色/场景锚点防漂移：先建定妆/场景设定图，持续接入每段 `gen_video.image_ref` 与 `qa_inspect.image_ref`；',
+    '2. 尾帧接力 + 增量动作提示词（Prompt the Delta）：用 `proc_extract_frame(position:"last", offsetSec:0.08)` 接下段 `gen_video.image`，下段提示词只描述新发生的动作与运镜增量；',
+    '3. 改图不重画接首尾帧插值：需要明显景别/场景过渡时，先用 `gen_image(mode:"i2i")` 基于尾帧改出目标帧，再同时连入 `gen_video.image` 与 `gen_video.image_end`；',
+    '4. 统一影调与接力微裁：成片合成在 `compose_cut` 开启统一 `grade`（如 `"film"`）与 `seamTrimSec: 0.08`，避免多段色调跳变与接力处停顿。',
     '',
     '## 二、工具调用协议（支持多步操作）',
     '当你需要查看最新画布、直接修改画布节点/连线、调参、触发节点运行、采纳候选版本或套用模板时，输出一个或多个如下格式的标签（系统会立即执行并把结果反馈给你；标签不会暴露给用户）：',
@@ -651,13 +664,19 @@ async function executeDirectorTool(
         'instrumental',
         'bpm',
         'seconds',
+        'sound',
         'scale',
+        'position',
+        'offsetSec',
+        'timeSec',
         'language',
         'criteria',
         'selectedSlot',
         'resolution',
         'subtitles',
         'ducking',
+        'grade',
+        'seamTrimSec',
       ] as const
       for (const k of shorthandKeys) {
         if (args[k] !== undefined) configPatch[k] = args[k]
