@@ -9,7 +9,7 @@
  * `_consumeFrameAuthority`, `handleControlSessionCompactFrame`).
  */
 import type { IncomingMessage } from 'node:http'
-import { takeSystemHelpBootstrap, withUserError } from '@openclaude/protocol'
+import { isClientMessageId, takeSystemHelpBootstrap, withUserError } from '@openclaude/protocol'
 import { isReservedToolBrokerFrame, isToolBrokerWireFrame } from '@openclaude/protocol/exec-env'
 import { WebSocket } from 'ws'
 import { outboundRingSizeBytes } from './metrics.js'
@@ -77,6 +77,7 @@ export function handleWsConnection(
   const { isFromBridge } = init
 
   ws.on('message', async (raw) => {
+    let inboundMessageFrame: Record<string, unknown> | undefined
     try {
       let parsed: unknown
       try {
@@ -164,6 +165,7 @@ export function handleWsConnection(
       }
 
       if (isInboundMessageWireFrame(rawFrame)) {
+        inboundMessageFrame = rawFrame
         await handleWsInboundMessageFrame(this, ws, rawFrame, isFromBridge, systemHelpBootstrap)
       } else if (isInboundGoalSyncWireFrame(rawFrame)) {
         if (!isFromBridge) return
@@ -293,7 +295,42 @@ export function handleWsConnection(
     } catch (err: unknown) {
       this.log.error('ws-message unhandled error', undefined, err)
       try {
-        ws.send(JSON.stringify(withUserError({ type: 'error', error: '服务内部错误，请稍后重试' })))
+        const peer = isRecord(inboundMessageFrame?.peer) ? inboundMessageFrame.peer : undefined
+        const peerId = typeof peer?.id === 'string' && peer.id ? peer.id : undefined
+        const clientMessageId = isClientMessageId(inboundMessageFrame?.clientMessageId)
+          ? inboundMessageFrame.clientMessageId
+          : undefined
+        if (peerId && clientMessageId) {
+          const peerKind: 'dm' | 'group' = peer?.kind === 'group' ? 'group' : 'dm'
+          const channel = typeof inboundMessageFrame?.channel === 'string' && inboundMessageFrame.channel
+            ? inboundMessageFrame.channel
+            : 'webchat'
+          const agentId = typeof inboundMessageFrame?.agentId === 'string' && inboundMessageFrame.agentId
+            ? inboundMessageFrame.agentId
+            : 'main'
+          const sessionKey = `agent:${agentId}:${channel}:${peerKind}:${peerId.replace(/[^a-zA-Z0-9_-]/g, '_')}`
+          if (!this._outboundRing?.isTurnFenced?.(sessionKey, clientMessageId)) {
+            ws.send(
+              JSON.stringify(
+                withUserError({
+                  type: 'outbound.error',
+                  sessionKey,
+                  channel,
+                  peer: { id: peerId, kind: peerKind },
+                  clientMessageId,
+                  code: 'internal_error',
+                  recoveryDisposition: 'terminal',
+                  message: '服务内部错误，请稍后重试',
+                  isFinal: false,
+                }),
+              ),
+            )
+          }
+        } else {
+          ws.send(
+            JSON.stringify(withUserError({ type: 'error', error: '服务内部错误，请稍后重试' })),
+          )
+        }
       } catch {
         /* ws may already be closed */
       }

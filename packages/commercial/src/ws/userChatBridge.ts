@@ -33,6 +33,7 @@ import {
   validateAndBuildBridgeConfig,
 } from "./bridge/bridgeBootstrap.js";
 import { startFrontendBuildReannounceTimer } from "./bridge/broadcastAndSessions.js";
+import { releaseTerminalDispatchForConnection } from "./bridge/connectionCodexState.js";
 import {
   acceptEnrichmentReceipt as acceptEnrichmentReceiptFn,
   claimEnrichmentTerminalization as claimEnrichmentTerminalizationFn,
@@ -257,6 +258,14 @@ function handleTurnDispatchReceiptFromBridge(
           deps.pgPool,
           (message, fields) => bridgeLog?.warn(message, fields),
         );
+        releaseTerminalDispatchForConnection(
+          ctx,
+          rec.sessionId,
+          rec.clientMessageId,
+          rec.billingRequestId,
+          "receipt_terminal",
+          rec.dispatchId,
+        );
       }
     },
     onFollowupActiveReceipt: (r) => {
@@ -277,7 +286,25 @@ function handleTurnDispatchReceiptFromBridge(
           deps.pgPool,
           (message, fields) => bridgeLog?.warn(message, fields),
         );
+        releaseTerminalDispatchForConnection(
+          ctx,
+          r.sessionId,
+          r.clientMessageId,
+          null,
+          "receipt_terminal",
+          r.dispatchId,
+        );
       }
+    },
+    onDispatchRejected: (r) => {
+      releaseTerminalDispatchForConnection(
+        ctx,
+        r.sessionId,
+        r.clientMessageId,
+        admittedDispatches.get(r.clientMessageId)?.billingRequestId ?? null,
+        "receipt_rejected",
+        r.dispatchId,
+      );
     },
     hasCronOriginClaim: (dispatchId) => cronOriginClaimWaiters.has(dispatchId),
     broadcast: (frame) => { broadcastToUser(uid, frame); },
@@ -546,6 +573,7 @@ export function createUserChatBridge(deps: UserChatBridgeDeps): UserChatBridgeHa
     broadcastAll: shared.broadcastAll,
     broadcastToUsers: shared.broadcastToUsers,
     onlineUserSubset: shared.onlineUserSubset,
+    releaseTerminalDispatch: shared.releaseTerminalDispatch,
     injectCronOriginTurn: async (input: CronOriginInjectInput): Promise<CronOriginInjectResult> => {
       const executors = availableExecutors(uidToCronOriginExecutors.get(input.uid.toString()));
       if (executors.length === 0 || !deps.admitUserTurn) return { kind: "no_transport" };

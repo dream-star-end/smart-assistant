@@ -221,6 +221,7 @@ export interface SubmitOpts extends EngineRouteOverrides {
   modelSwitchId?: string
   modelSwitchInternal?: string
   _internalCompact?: boolean
+  _autoCompactWaitTimeoutMs?: number
 }
 
 export interface ParsedVerdict {

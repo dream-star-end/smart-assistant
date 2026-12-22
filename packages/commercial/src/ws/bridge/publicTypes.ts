@@ -322,6 +322,15 @@ export interface UserChatBridgeDeps {
   ) => Promise<unknown>;
 }
 
+export interface ReleaseTerminalDispatchInput {
+  uid: bigint;
+  sessionId: string;
+  clientMessageId: string;
+  dispatchId?: string | null;
+  billingRequestId?: string | null;
+  reason?: string;
+}
+
 export interface UserChatBridgeHandler {
   pairedTurn?(turn: import("./pairedTurn.js").PairedTurn): Promise<string>;
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean;
@@ -334,6 +343,7 @@ export interface UserChatBridgeHandler {
   setBackgroundRoleActive?(active: boolean): Promise<void>;
   setActiveLeader?(active: boolean): Promise<void>;
   drainBrowserWebSockets?(): number;
+  releaseTerminalDispatch?(input: ReleaseTerminalDispatchInput): number;
   broadcastToUser(uid: bigint, payload: unknown): number;
   syncGoalToContainers(uid: bigint, goal: unknown): number;
   drainRecoveryForUser(uid: bigint): Promise<void>;

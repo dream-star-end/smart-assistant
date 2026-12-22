@@ -311,6 +311,27 @@ export function buildTurnDispatchReconcilerConfig(deps: {
         /* best-effort */
       }
     },
+    onDispatchTerminal: (info: {
+      userId: bigint;
+      sessionId: string;
+      clientMessageId: string;
+      dispatchId: string;
+      billingRequestId: string | null;
+      outcome: string;
+    }) => {
+      try {
+        deps.userChatBridge.releaseTerminalDispatch?.({
+          uid: info.userId,
+          sessionId: info.sessionId,
+          clientMessageId: info.clientMessageId,
+          dispatchId: info.dispatchId,
+          billingRequestId: info.billingRequestId,
+          reason: `reconciler_${info.outcome}`,
+        });
+      } catch {
+        /* best-effort */
+      }
+    },
     commitVisibleTape: async (input: { userId: string; sessionId: string; tapeId: string }) => {
       const header = await getPool().query<{
         agent_id: string;

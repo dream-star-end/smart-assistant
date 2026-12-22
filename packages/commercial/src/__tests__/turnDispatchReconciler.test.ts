@@ -3572,4 +3572,60 @@ describe('OCV5-1182: headless anchorless dispatch terminal-unnotified reconcilia
     assert.equal(transition.tombstoneInserted, true)
     assert.equal(transition.ownerId, 'bridge-admission-handoff')
   })
+
+  test('OCV5-1536: accepted_probe_rejected terminal convergence triggers onDispatchTerminal with exact payload', async () => {
+    const cap = captureLog()
+    const terminalEvents: Array<{
+      userId: bigint
+      sessionId: string
+      clientMessageId: string
+      dispatchId: string
+      billingRequestId: string | null
+      outcome: string
+    }> = []
+    const pool = makeFakePool({
+      acceptedStuck: [
+        rawRow({
+          dispatch_id: 'd-accepted-rej-1536',
+          user_id: '42',
+          session_id: 'sess-codex-1536',
+          client_message_id: 'cm-accepted-rej-1536',
+          billing_request_id: 'br-accepted-rej-1536',
+          status: 'accepted',
+          outcome: null,
+          failure_code: null,
+          accepted_at: new Date(Date.now() - 60_000),
+        }),
+      ],
+    })
+    const counts = await runReconcileTick({
+      log: cap.log,
+      pool: pool as unknown as Pool,
+      container: {
+        ...noContainer,
+        getDispatchState: async (): Promise<ContainerCallResult> => ({
+          kind: 'ok',
+          state: 'rejected',
+          outcome: 'not_accepted',
+        }),
+      },
+      onDispatchTerminal: (info) => {
+        terminalEvents.push(info)
+      },
+    })
+    assert.equal(counts.rejectedTerminal, 1)
+    assert.deepEqual(terminalEvents, [
+      {
+        userId: 42n,
+        sessionId: 'sess-codex-1536',
+        clientMessageId: 'cm-accepted-rej-1536',
+        dispatchId: 'd-accepted-rej-1536',
+        billingRequestId: 'br-accepted-rej-1536',
+        outcome: 'not_accepted',
+      },
+    ])
+    const transition = cap.lines.find((l) => l.msg === 'dispatch transition by reconciler')
+    assert.ok(transition)
+    assert.equal(transition.rejectReason, 'accepted_probe_rejected')
+  })
 })
