@@ -565,10 +565,16 @@ async function acquireFinalizeTxTarget(
   if (billingUserId !== null) {
     await deps.billing.lockTurnBillingKeys(client, billingUserId, lockKeys);
   }
+  // Lock with FOR NO KEY UPDATE (never touches PK `id` or DELETEs the row):
+  // still serializes all session writes and deletions, while allowing
+  // concurrent `persistGatewayLiveFrame` transactions (which lock
+  // `turn_dispatches FOR UPDATE` first, then acquire FK `FOR KEY SHARE` on
+  // `client_sessions(id)` via `client_session_live_streams_session_id_fkey`)
+  // to avoid an A->B / B->A PG deadlock with `convergeDispatchOnFinalize`.
   const session = (
     await client.query<SessionWriteRow>(
       `SELECT messages, next_seq, deleted_at, archived_through_seq, archived_count
-         FROM client_sessions WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+         FROM client_sessions WHERE id = $1 AND user_id = $2 FOR NO KEY UPDATE`,
       [request.sessionId, userId],
     )
   ).rows[0];

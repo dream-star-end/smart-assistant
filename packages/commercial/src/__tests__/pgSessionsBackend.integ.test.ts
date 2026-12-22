@@ -7919,6 +7919,104 @@ describe("durable turn dispatch(RFC §2.1 受理 / §2.4 收敛 / §2.5 状态�
     assert.ok(!live.some((r) => r.dispatchId === d2.dispatchId), "活会话的 dispatch 不得被会话亡臂误伤");
   });
 
+  maybe("Phase A and Phase B finalize do not deadlock with concurrent live stream FK insert (OCV5-1502)", async () => {
+    const runRace = async (mode: "phaseA" | "phaseB") => {
+      const sessionId = `s-live-fk-deadlock-${mode}`;
+      const clientMessageId = `cm-live-fk-deadlock-${mode}`;
+      await backend.upsertClientSession(mkSession({ id: sessionId, userId: CUSER }));
+      const admit = await backend.admitUserTurn(admitInput({ sessionId, clientMessageId }));
+      assert.equal(admit.kind, "admitted");
+      const { dispatchId, attemptNo } = (admit as {
+        dispatch: { dispatchId: string; attemptNo: number };
+      }).dispatch;
+      const tape = buildTape({
+        sessionId,
+        agentId: "main",
+        turnIndex: 1,
+        status: "interrupted",
+        turnKey: (mode === "phaseA" ? "a" : "b").repeat(64),
+        text: "本轮已由用户停止。",
+        createdAt: 1_783_950_100_000,
+      });
+      if (mode === "phaseB") {
+        for (const part of tape.parts) {
+          await backend.stageLosslessTurnTapePart(CUSER, part.request, part.bytes, {
+            dispatchId,
+            attemptNo,
+          });
+        }
+      }
+      const holder = await pool.connect();
+      try {
+        await holder.query("BEGIN");
+        // Exact first lock of persistGatewayLiveFrame / persistGatewayLiveFrameBatch.
+        await holder.query(
+          `SELECT dispatch_id::text FROM turn_dispatches
+            WHERE dispatch_id=$1::uuid FOR UPDATE`,
+          [dispatchId],
+        );
+        const finalizePromise =
+          mode === "phaseA"
+            ? backend.commitVisibleLosslessTurnTape!(CUSER, {
+                ...tape.finalize,
+                action: "visible",
+                dispatchId,
+                attemptNo,
+                settlement: {
+                  billingAnchorId: `srv-${sessionId}-main-t1`,
+                  engineBillings: [],
+                  text: "本轮已由用户停止。",
+                  ts: 1_783_950_100_000,
+                },
+              })
+            : backend.finalizeLosslessTurnTape(CUSER, {
+                ...tape.finalize,
+                dispatchId,
+                attemptNo,
+              });
+
+        // Wait until finalize holds its client_sessions row lock and is blocked
+        // at convergeDispatchOnFinalize's turn_dispatches FOR UPDATE.
+        let blockedLocks = 0;
+        for (let probe = 0; probe < 60 && blockedLocks === 0; probe += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+          blockedLocks = Number(
+            (
+              await pool.query<{ count: string }>(
+                "SELECT COUNT(*)::text AS count FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND pid <> pg_backend_pid()",
+              )
+            ).rows[0]?.count ?? "0",
+          );
+        }
+        assert.ok(blockedLocks > 0, `${mode}: finalize must block on turn_dispatches lock`);
+
+        // Exact FK-checked upsert from persistGatewayLiveFrame: acquires FOR KEY SHARE
+        // on client_sessions(id). Would deadlock against SELECT ... FROM client_sessions FOR UPDATE.
+        const streamKey = `dispatch:${dispatchId}:${attemptNo}`;
+        await holder.query(
+          `INSERT INTO client_session_live_streams
+             (stream_key,session_id,user_id,client_message_id,dispatch_id,attempt_no,
+              agent_container_id,source,projection_source)
+           VALUES ($1,$2,$3,$4,$5::uuid,$6,448,'gateway','live')
+           ON CONFLICT (stream_key) DO UPDATE SET updated_at=NOW()`,
+          [streamKey, sessionId, CUSER, clientMessageId, dispatchId, attemptNo],
+        );
+        await holder.query("COMMIT");
+
+        const result = await finalizePromise;
+        assert.equal(result.applied, "finalized");
+      } catch (err) {
+        try { await holder.query("ROLLBACK"); } catch { /* ignore */ }
+        throw err;
+      } finally {
+        holder.release();
+      }
+    };
+
+    await runRace("phaseA");
+    await runRace("phaseB");
+  });
+
   maybe("visible precommit closes display before the first multipart part", async () => {
     const sessionId = "s-dd-visible-precommit";
     const clientMessageId = "cm-dd-visible-precommit";
