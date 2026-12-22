@@ -1,4 +1,5 @@
 import { readTotalSpendableBalance } from "../../billing/preCheck.js";
+import { bindAuthorityTurnDispatch } from "../../billing/verificationSponsorship.js";
 import type { ClaimedRecoveryJob } from "../../dispatch/turnRecoveryStore.js";
 import type { Logger } from "../../logging/logger.js";
 import type { PromptQueueDispatchRequest } from "../promptQueueDispatchTypes.js";
@@ -7,7 +8,7 @@ import {
   prepareBridgeLocalFallbackTransport,
 } from "../userChatBridgeLocalFallbackTransport.js";
 import type { LocalFallbackCommittedHandle } from "../userChatBridgeRemotePoolSeal.js";
-import { resolveAuthorityExecOrReject } from "./connectionAuthority.js";
+import { resolveAuthorityExecOrReject, sealAuthorityFieldsOrReject } from "./connectionAuthority.js";
 import {
   expireCodexRouteToken,
   isCurrentCodexTurnState,
@@ -15,14 +16,16 @@ import {
   retryPendingGrokLeaseRelease,
 } from "./connectionCodexState.js";
 import {
-  dispatchAuthorityField,
+  dispatchAuthorityField as dispatchAuthorityFieldImpl,
   failDispatchPreForward,
-  lookupAdmittedDispatch,
+  lookupAdmittedDispatch as lookupAdmittedDispatchImpl,
+  trackSealedMigration,
 } from "./connectionDispatch.js";
 import { CLOSE_BRIDGE } from "./constants.js";
 import { needsServerBillingRequestId } from "./enginePolicy.js";
 import {
-  bindTurnAuthorityDispatch,
+  buildAuthorityTurnDispatchArgs,
+  buildCrossPoolFields,
   encodeFrameOrFailTooBig,
   sealLaneAuthorityFields,
   sendErrorIfOpen,
@@ -77,14 +80,15 @@ async function sealAndForwardAnnotatedFrame(
     tooBigLogMsg: "user-chat-bridge: rewritten annotated image frame too big",
     frame: {
       ...enrichedParsed, requestId, traceId: args.turnTraceIdCapture,
-      ...authorityFields, ...dispatchAuthorityField(ctx, dispatchRecordA),
+      ...authorityFields, ...dispatchAuthorityFieldImpl(ctx, dispatchRecordA),
     },
-    onTooBig: (rewrittenLen, max) => {
+    onTooBig: (rewrittenLen, maxFrameBytes) => {
       rejectPromptQueueDispatch("ERR_FRAME_TOO_BIG");
       failDispatchPreForward(ctx, dispatchRecordA, "ERR_FRAME_TOO_BIG");
       sendErrorIfOpen(
-        ctx, "ERR_FRAME_TOO_BIG", `rewritten frame ${rewrittenLen} > max ${max}`,
-        annotatedTurnIdentity, { code: CLOSE_BRIDGE.TOO_BIG, reason: "frame too big" },
+        ctx, "ERR_FRAME_TOO_BIG",
+        `rewritten frame ${rewrittenLen} > max ${maxFrameBytes}`, annotatedTurnIdentity,
+        { code: CLOSE_BRIDGE.TOO_BIG, reason: "frame too big" },
       );
     },
   });
@@ -112,7 +116,7 @@ export async function executeAnnotatedImageTurnLane(
       args.recoveryJob, args.pretrackedEnrichment, true,
     );
     if (enrichedParsed === null) return undefined;
-    dispatchRecordA = lookupAdmittedDispatch(ctx, enrichedParsed);
+    dispatchRecordA = lookupAdmittedDispatchImpl(ctx, enrichedParsed);
     if (ctx.cleaned) {
       failDispatchPreForward(ctx, dispatchRecordA, "bridge_cleaned");
       return dispatchRecordA;
@@ -228,6 +232,8 @@ function makeCcbLocalFallbackOption(
 
 export async function executeCcbTurnLane(args: CcbLaneArgs): Promise<AdmittedDispatch | undefined> {
   const { ctx, turnLogCapture, ccbTurnIdentity, rejectPromptQueueDispatch } = args;
+  const lookupAdmittedDispatch = (frameObj: Record<string, unknown>) =>
+    lookupAdmittedDispatchImpl(ctx, frameObj);
   const signer = ctx.authorityDeps?.signer;
   let dispatchRecordC: AdmittedDispatch | undefined;
   try {
@@ -250,7 +256,7 @@ export async function executeCcbTurnLane(args: CcbLaneArgs): Promise<AdmittedDis
       args.recoveryJob, args.pretrackedEnrichment,
     );
     if (enrichedParsed === null) return undefined;
-    dispatchRecordC = lookupAdmittedDispatch(ctx, enrichedParsed);
+    dispatchRecordC = lookupAdmittedDispatch(enrichedParsed);
     if (dispatchRecordC !== undefined) {
       if (typeof ccbTurnIdentity.sessionKey === "string" && ccbTurnIdentity.sessionKey) {
         dispatchRecordC.engineSessionKey = ccbTurnIdentity.sessionKey;
@@ -303,29 +309,62 @@ async function sealBindAndForwardCcbTurn(args: {
   let forwardAttempted = false;
   let fallbackAbortReason = "local_fallback_not_forwarded";
   try {
-    const authorityFields = await sealLaneAuthorityFields({
-      ctx, authorityExec, billingRequestId: authorityBillingRequestId, authorityTurnId,
-      inboundFrame: enrichedParsed, log: turnLogCapture, onReject: rejectPromptQueueDispatch,
-      turn: lane.recoveryJob
-        ? { ...ccbTurnIdentity, isAutomaticRecovery: true, recoveryRootClientMessageId: lane.recoveryJob.rootClientMessageId }
-        : ccbTurnIdentity,
-      dispatchRecord: dispatchRecordC,
-      crossPool: {
-        sessionId: ccbTurnIdentity.peerId,
-        excludeClientMessageId: ccbTurnIdentity.clientMessageId,
-        migrationSessionKey: ccbTurnIdentity.sessionKey,
-      },
-      ...makeCcbLocalFallbackOption(lane, authorityExec, enrichedParsed, dispatchRecordC, fallbackBox),
-      useRejectCodeAsFailCode: true,
-    });
-    if (authorityFields === null) return;
-    if (!(await bindTurnAuthorityDispatch({
-      ctx, log: turnLogCapture, turnIdentity: ccbTurnIdentity, rejectPromptQueueDispatch,
-      authorityExec, authorityFields, enriched: enrichedParsed, dispatchRecord: dispatchRecordC,
-      authorityTurnId, failureLogMsg: "user-chat-bridge: authority turn dispatch binding failed",
-    }))) {
-      fallbackAbortReason = "authority_turn_dispatch_unavailable";
-      return;
+    let authorityFields: Record<string, unknown> = {};
+    if (authorityExec !== null) {
+      const rejectState: { code: string | null } = { code: null };
+      const sealed = await sealAuthorityFieldsOrReject(ctx, {
+        exec: authorityExec,
+        billingRequestId: authorityBillingRequestId,
+        authorityTurnId,
+        inboundFrame: enrichedParsed,
+        log: turnLogCapture,
+        onReject: (code) => {
+          rejectState.code = code;
+          rejectPromptQueueDispatch(code);
+        },
+        turn: lane.recoveryJob
+          ? { ...ccbTurnIdentity, isAutomaticRecovery: true, recoveryRootClientMessageId: lane.recoveryJob.rootClientMessageId }
+          : ccbTurnIdentity,
+        ...buildCrossPoolFields(
+          {
+            sessionId: ccbTurnIdentity.peerId,
+            excludeClientMessageId: ccbTurnIdentity.clientMessageId,
+            migrationSessionKey: ccbTurnIdentity.sessionKey,
+          },
+          enrichedParsed,
+        ),
+        ...makeCcbLocalFallbackOption(lane, authorityExec, enrichedParsed, dispatchRecordC, fallbackBox),
+      });
+      if (sealed === null) {
+        failDispatchPreForward(ctx, dispatchRecordC, rejectState.code?.toLowerCase() ?? "authority_seal_rejected");
+        return;
+      }
+      authorityFields = sealed;
+      trackSealedMigration(ctx, dispatchRecordC, ccbTurnIdentity.sessionKey, sealed);
+    }
+    if (authorityTurnId !== undefined && dispatchRecordC !== undefined && authorityExec !== null) {
+      try {
+        if (!ctx.shared.deps.pgPool) throw new Error("authority turn dispatch binding requires pgPool");
+        await bindAuthorityTurnDispatch(
+          ctx.shared.deps.pgPool,
+          buildAuthorityTurnDispatchArgs({
+            ctx, authorityTurnId, authorityExec, authorityFields,
+            enriched: enrichedParsed, dispatchRecord: dispatchRecordC,
+          }),
+        );
+      } catch (err) {
+        turnLogCapture?.error("user-chat-bridge: authority turn dispatch binding failed", {
+          err, dispatchId: dispatchRecordC.dispatchId,
+        });
+        rejectPromptQueueDispatch("DURABLE_DISPATCH_UNAVAILABLE");
+        failDispatchPreForward(ctx, dispatchRecordC, "authority_turn_dispatch_unavailable");
+        fallbackAbortReason = "authority_turn_dispatch_unavailable";
+        sendErrorIfOpen(
+          ctx, "DURABLE_DISPATCH_UNAVAILABLE",
+          "durable dispatch attribution unavailable, retry this turn shortly", ccbTurnIdentity,
+        );
+        return;
+      }
     }
     if (ctx.cleaned) {
       fallbackAbortReason = "bridge_disconnect_before_forward";
@@ -354,10 +393,12 @@ async function encodeAndForwardCcbFrame(args: {
 }): Promise<{ forwarded: boolean; abortReason?: string }> {
   const { lane, authorityExec, enrichedParsed, authorityFields, dispatchRecordC, codexFrameRequestId, fallbackBox, wireTracker } = args;
   const { ctx, turnLogCapture, ccbTurnIdentity, forwardPreparedFrame } = lane;
+  const uid = ctx.uid;
+  const dispatchAuthorityField = (rec: AdmittedDispatch | undefined) => dispatchAuthorityFieldImpl(ctx, rec);
   let ccbSpendable: bigint | null = null;
   if (ctx.shared.deps.pgPool && fallbackBox.current === null) {
     try {
-      ccbSpendable = await readTotalSpendableBalance(ctx.uid);
+      ccbSpendable = await readTotalSpendableBalance(uid);
     } catch (err) {
       turnLogCapture?.warn("user-chat-bridge: ccb spendable lookup failed, fail-open", { err });
     }
@@ -370,13 +411,14 @@ async function encodeAndForwardCcbFrame(args: {
       traceId: lane.turnTraceIdCapture,
       ...(ccbSpendable !== null ? { _creditBudget: ccbSpendable.toString() } : {}),
       ...authorityFields,
-      ...dispatchAuthorityField(ctx, dispatchRecordC),
+      ...dispatchAuthorityField(dispatchRecordC),
     },
-    onTooBig: (rewrittenLen, max) => {
+    onTooBig: (rewrittenLen, maxFrameBytes) => {
       failDispatchPreForward(ctx, dispatchRecordC, "ERR_FRAME_TOO_BIG");
       sendErrorIfOpen(
-        ctx, "ERR_FRAME_TOO_BIG", `rewritten frame ${rewrittenLen} > max ${max}`,
-        ccbTurnIdentity, { code: CLOSE_BRIDGE.TOO_BIG, reason: "frame too big" },
+        ctx, "ERR_FRAME_TOO_BIG",
+        `rewritten frame ${rewrittenLen} > max ${maxFrameBytes}`, ccbTurnIdentity,
+        { code: CLOSE_BRIDGE.TOO_BIG, reason: "frame too big" },
       );
     },
   });

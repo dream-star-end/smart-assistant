@@ -1,6 +1,4 @@
 import { WebSocket, type RawData } from "ws";
-import type { CursorContextTier } from "@openclaude/protocol";
-import { readTotalSpendableBalance } from "../../billing/preCheck.js";
 import { bindAuthorityTurnDispatch } from "../../billing/verificationSponsorship.js";
 import type { Logger } from "../../logging/logger.js";
 import type { FallbackWireOutcomeHandler } from "../userChatBridgeLocalFallbackTransport.js";
@@ -16,7 +14,6 @@ import {
   lookupAdmittedDispatch,
   trackSealedMigration,
 } from "./connectionDispatch.js";
-import { CLOSE_BRIDGE } from "./constants.js";
 import { matchesAuthorityEngine } from "./enginePolicy.js";
 import { attachMasterTurnState } from "./masterTurnState.js";
 import type {
@@ -77,13 +74,10 @@ export function sendTurnErrorIfOpen(
 export async function prepareExternalLaneTurn(args: {
   lane: ExternalEngineLaneBaseArgs;
   turnIdentity: InboundTurnIdentity;
-  expectedEngine: "antigravity" | "cursor" | "pi" | "zcode";
+  expectedEngine: "pi";
   expectedModelId: string;
   rejectCode: string;
   onDispatch: (rec: AdmittedDispatch | undefined) => void;
-  abortAfterAttach?: (rec: AdmittedDispatch | undefined) => Promise<boolean>;
-  getContextTier?: (enriched: Record<string, unknown>) => CursorContextTier | null;
-  extraMismatch?: (exec: ResolvedTurnExecution) => boolean;
   notifyOnMismatch?: boolean;
 }): Promise<{
   enriched: Record<string, unknown>;
@@ -100,7 +94,6 @@ export async function prepareExternalLaneTurn(args: {
   if (enriched === null) return null;
   const dispatchRecord = lookupAdmittedDispatch(ctx, enriched);
   args.onDispatch(dispatchRecord);
-  if (args.abortAfterAttach && (await args.abortAfterAttach(dispatchRecord))) return null;
   if (!ctx.authorityOn) return { enriched, dispatchRecord, authorityExec: null };
   const authorityExec = await resolveAuthorityExecOrReject(ctx, {
     model: lane.authorityModelCapture,
@@ -108,7 +101,6 @@ export async function prepareExternalLaneTurn(args: {
     log: logCapture,
     onReject: rejectPromptQueueDispatch,
     turn: turnIdentity,
-    ...(args.getContextTier ? { contextTier: args.getContextTier(enriched) } : {}),
   });
   if (authorityExec === null) {
     failDispatchPreForward(ctx, dispatchRecord, rejectCode);
@@ -116,7 +108,7 @@ export async function prepareExternalLaneTurn(args: {
   }
   const modelMismatch =
     authorityExec.canonicalModel !== expectedModelId &&
-    (!ctx.shared.deps.resolveLogicalModelPoolTarget || args.extraMismatch?.(authorityExec) === true);
+    !ctx.shared.deps.resolveLogicalModelPoolTarget;
   if (!matchesAuthorityEngine(authorityExec.engine, expectedEngine) || modelMismatch) {
     failDispatchPreForward(ctx, dispatchRecord, rejectCode);
     if (args.notifyOnMismatch) {
@@ -130,47 +122,33 @@ export async function prepareExternalLaneTurn(args: {
   return { enriched, dispatchRecord, authorityExec };
 }
 
-export async function resolveSpendableBalanceOrReject(args: {
-  lane: ExternalEngineLaneBaseArgs;
-  turnIdentity: InboundTurnIdentity;
-  dispatchRecord: AdmittedDispatch | undefined;
-  lookupFailLogMsg: string;
-  lookupFailCode: string;
-  unavailableCode: string;
-  unavailableMessage: string;
-  closeOnInsufficientCredits?: boolean;
-  failBeforeRejectOnLookupError?: boolean;
-}): Promise<bigint | null> {
-  const { lane, turnIdentity, dispatchRecord } = args;
-  const { ctx, logCapture, rejectPromptQueueDispatch } = lane;
-  let spendable: bigint;
-  try {
-    spendable = await readTotalSpendableBalance(ctx.uid);
-  } catch (err) {
-    logCapture?.error(args.lookupFailLogMsg, { err });
-    if (args.failBeforeRejectOnLookupError) {
-      failDispatchPreForward(ctx, dispatchRecord, args.lookupFailCode);
-      rejectAndSendErrorIfOpen(ctx, rejectPromptQueueDispatch, args.unavailableCode, args.unavailableMessage, turnIdentity);
-    } else {
-      rejectPromptQueueDispatch(args.unavailableCode);
-      failDispatchPreForward(ctx, dispatchRecord, args.lookupFailCode);
-      sendErrorIfOpen(ctx, args.unavailableCode, args.unavailableMessage, turnIdentity);
-    }
-    return null;
-  }
-  if (spendable <= 0n) {
-    rejectPromptQueueDispatch("ERR_INSUFFICIENT_CREDITS");
-    failDispatchPreForward(ctx, dispatchRecord, "insufficient_credits");
-    sendErrorIfOpen(
-      ctx, "ERR_INSUFFICIENT_CREDITS", `insufficient credits: balance=${spendable} required=1`,
-      turnIdentity,
-      args.closeOnInsufficientCredits
-        ? { code: CLOSE_BRIDGE.BILLING_POLICY, reason: "insufficient_credits" }
-        : undefined,
-    );
-    return null;
-  }
-  return spendable;
+export function buildAuthorityTurnDispatchArgs(args: {
+  ctx: BridgeConnectionCtx;
+  authorityTurnId: string;
+  authorityExec: ResolvedTurnExecution;
+  authorityFields?: Record<string, unknown>;
+  enriched: Record<string, unknown>;
+  dispatchRecord: AdmittedDispatch;
+}) {
+  const { ctx, authorityTurnId, authorityExec, authorityFields, enriched, dispatchRecord } = args;
+  const finalCanonicalModel =
+    typeof authorityFields?.model === "string" && authorityFields.model.length > 0
+      ? authorityFields.model
+      : authorityExec.canonicalModel;
+  return {
+    authorityTurnId,
+    dispatchId: dispatchRecord.dispatchId,
+    userId: ctx.uid,
+    sessionId: dispatchRecord.sessionId,
+    dispatchModel: typeof enriched.model === "string" ? enriched.model : null,
+    canonicalModel: finalCanonicalModel,
+    attemptNo: dispatchRecord.attemptNo,
+    ownerId: dispatchRecord.leaseOwnerId,
+    leaseEpoch: dispatchRecord.leaseEpoch,
+    ...(ctx.containerId !== undefined
+      ? { agentContainerId: ctx.containerId, runtimeKind: ctx.endpoint.desktop ? ("desktop" as const) : ("docker" as const) }
+      : {}),
+  };
 }
 
 export async function bindTurnAuthorityDispatch(args: {
@@ -190,24 +168,10 @@ export async function bindTurnAuthorityDispatch(args: {
   if (authorityTurnId === undefined || dispatchRecord === undefined || authorityExec === null) return true;
   try {
     if (!ctx.shared.deps.pgPool) throw new Error("authority turn dispatch binding requires pgPool");
-    const finalCanonicalModel =
-      typeof authorityFields?.model === "string" && authorityFields.model.length > 0
-        ? authorityFields.model
-        : authorityExec.canonicalModel;
-    await bindAuthorityTurnDispatch(ctx.shared.deps.pgPool, {
-      authorityTurnId,
-      dispatchId: dispatchRecord.dispatchId,
-      userId: ctx.uid,
-      sessionId: dispatchRecord.sessionId,
-      dispatchModel: typeof enriched.model === "string" ? enriched.model : null,
-      canonicalModel: finalCanonicalModel,
-      attemptNo: dispatchRecord.attemptNo,
-      ownerId: dispatchRecord.leaseOwnerId,
-      leaseEpoch: dispatchRecord.leaseEpoch,
-      ...(ctx.containerId !== undefined
-        ? { agentContainerId: ctx.containerId, runtimeKind: ctx.endpoint.desktop ? "desktop" : "docker" }
-        : {}),
-    });
+    await bindAuthorityTurnDispatch(
+      ctx.shared.deps.pgPool,
+      buildAuthorityTurnDispatchArgs({ ctx, authorityTurnId, authorityExec, authorityFields, enriched, dispatchRecord }),
+    );
     return true;
   } catch (err) {
     log?.error(args.failureLogMsg, { err, dispatchId: dispatchRecord.dispatchId });
@@ -241,7 +205,7 @@ export type SealLaneAuthorityArgs = Omit<
   useRejectCodeAsFailCode?: boolean;
 };
 
-function buildCrossPoolFields(
+export function buildCrossPoolFields(
   crossPool: CrossPoolSealOpts | undefined,
   inboundFrame: Readonly<Record<string, unknown>> | undefined,
 ): Partial<SealAuthorityFieldsArgs> {
@@ -291,14 +255,14 @@ export function encodeFrameOrFailTooBig(args: {
   frame: Record<string, unknown>;
   log: Logger | null;
   tooBigLogMsg: string;
-  onTooBig: (rewrittenLen: number, max: number) => void;
+  onTooBig: (rewrittenLen: number, maxFrameBytes: number) => void;
 }): { buf: Buffer; len: number } | null {
   const str = JSON.stringify(args.frame);
   const len = Buffer.byteLength(str);
-  const max = args.ctx.shared.config.maxFrameBytes;
-  if (len > max) {
-    args.log?.error(args.tooBigLogMsg, { rewrittenLen: len, max });
-    args.onTooBig(len, max);
+  const maxFrameBytes = args.ctx.shared.config.maxFrameBytes;
+  if (len > maxFrameBytes) {
+    args.log?.error(args.tooBigLogMsg, { rewrittenLen: len, max: maxFrameBytes });
+    args.onTooBig(len, maxFrameBytes);
     return null;
   }
   return { buf: Buffer.from(str, "utf8"), len };

@@ -260,16 +260,12 @@ export function handleTurnDispatchReceipt<R extends ReceiptRecord, E extends { r
     }
     void (async () => {
       let persisted = false
-      const failureCode = rejectedDispatchFailureCode({
-        kind: 'ok',
-        userFailureCode: receipt.userFailureCode,
-      })
       try {
         // A rejected inbox identity is an irreversible container tombstone.
         // Keep the commercial terminal handoff so recovery selects a new cmid.
         persisted = await casToTerminal(pool, {
           dispatchId: rec.dispatchId, outcome: 'not_accepted',
-          failureCode,
+          failureCode: rejectedDispatchFailureCode({ kind: 'ok', userFailureCode: receipt.userFailureCode }),
           clientNotified: false, fromStatuses: ['admitted'], expectedEpoch: rec.leaseEpoch,
         }) !== null
         context.warn('user-chat-bridge: dispatch rejected by container receipt', {
@@ -277,7 +273,7 @@ export function handleTurnDispatchReceipt<R extends ReceiptRecord, E extends { r
           sessionId: rec.sessionId,
           clientMessageId: rec.clientMessageId,
           attemptNo: rec.attemptNo,
-          failureCode,
+          failureCode: rejectedDispatchFailureCode({ kind: 'ok', userFailureCode: receipt.userFailureCode }),
           ...(typeof receipt.userFailureCode === 'string' && receipt.userFailureCode.length > 0
             ? { containerUserFailureCode: receipt.userFailureCode }
             : {}),
