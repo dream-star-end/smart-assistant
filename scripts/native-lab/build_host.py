@@ -119,6 +119,22 @@ def main():
             require(mode in (b'java',b'gradle',b'apk') and sep and 0<len(payload)<=MAX)
             stage = mode.decode('ascii')
             artifact = payload if stage=='apk' else sandbox(stage,payload)
+            if stage in ('java', 'gradle') and artifact.startswith(b'ERROR ') and len(artifact) <= 1024:
+                info = json.loads(artifact[6:].decode('utf-8'))
+                require(isinstance(info, dict) and set(info) <= {'location', 'error'})
+                out = dict(ok=False, stage=stage)
+                loc = info.get('location')
+                if isinstance(loc, str) and '..' not in loc and not loc.startswith('/') and re.fullmatch(
+                        r'[\w./-]{1,120}\.(?:java|kt|xml|gradle(?:\.kts)?):\d{1,6}(?::\d{1,6})?', loc):
+                    out['location'] = loc
+                err = info.get('error')
+                if isinstance(err, str):
+                    cleaned = re.sub(r'[\x00-\x1f\x7f]+', ' ', err).strip()
+                    cleaned = cleaned.encode('utf-8')[:280].decode('utf-8', 'ignore').rstrip()
+                    if cleaned:
+                        out['error'] = cleaned
+                print(json.dumps(out, ensure_ascii=False))
+                return 1
             stage = 'verify'
             result = sandbox('sign' if mode==b'java' else 'verify',artifact)
             print(json.dumps(publish(BASE/'artifacts',hashlib.sha256(data).hexdigest(),result)))

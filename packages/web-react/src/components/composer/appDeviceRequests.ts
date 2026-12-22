@@ -12,9 +12,15 @@ export type ManualDevicePreviewRequest = {
 
 type Watermark = { since: number; id?: string };
 
+const DEFAULT_OPEN_STATE_KEY = "__default__";
+
 const sessionWatermarks = new Map<string, Watermark>();
 const dismissedReceipts = new Map<string, Set<string>>();
 const manualOpenListeners = new Set<(req: ManualDevicePreviewRequest) => void>();
+const toggleListeners = new Set<(sessionId?: string) => void>();
+const openStateListeners = new Set<() => void>();
+const openStateBySession = new Map<string, boolean>();
+let latestOpenState = false;
 
 export function getSessionWatermark(sessionId: string, rows?: ChatMessage[]): Watermark {
   const existing = sessionWatermarks.get(sessionId);
@@ -56,10 +62,58 @@ export function subscribeAppDevicePreviewOpen(
   };
 }
 
+export function toggleAppDevicePreview(sessionId?: string): void {
+  for (const listener of toggleListeners) {
+    listener(sessionId);
+  }
+}
+
+export function subscribeAppDevicePreviewToggle(
+  listener: (sessionId?: string) => void,
+): () => void {
+  toggleListeners.add(listener);
+  return () => {
+    toggleListeners.delete(listener);
+  };
+}
+
+export function getAppDevicePreviewOpenState(sessionId?: string): boolean {
+  if (sessionId !== undefined) {
+    return openStateBySession.get(sessionId) === true;
+  }
+  return latestOpenState;
+}
+
+export function subscribeAppDevicePreviewState(listener: () => void): () => void {
+  openStateListeners.add(listener);
+  return () => {
+    openStateListeners.delete(listener);
+  };
+}
+
+export function setAppDevicePreviewOpenState(
+  sessionId: string | undefined,
+  open: boolean,
+): void {
+  const key = sessionId ?? DEFAULT_OPEN_STATE_KEY;
+  const prev = openStateBySession.get(key) === true;
+  const changed = prev !== open || latestOpenState !== open;
+  openStateBySession.set(key, open);
+  latestOpenState = open;
+  if (!changed) return;
+  for (const listener of openStateListeners) {
+    listener();
+  }
+}
+
 export function resetDevicePreviewStoreForTests(): void {
   sessionWatermarks.clear();
   dismissedReceipts.clear();
   manualOpenListeners.clear();
+  toggleListeners.clear();
+  openStateListeners.clear();
+  openStateBySession.clear();
+  latestOpenState = false;
 }
 
 function parseReceiptLine(line: string, allowDemo: boolean): DeviceReceipt | null {

@@ -20,7 +20,7 @@ import tempfile
 import time
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), "/appkit"]
-from interact import interact, receive
+from interact import emit_phone_diag, interact, receive
 from device_lab import harmony
 from preview import _check_png
 
@@ -284,7 +284,9 @@ def _launch_and_interact(session, prepare, quick=False):
             return
         if phone.foreground():
             break
-    require(phone.foreground())
+    if not phone.foreground():
+        emit_phone_diag(phone, "launch foreground timeout")
+        require(False)
     print("launch foreground ok", phone.bounds, file=sys.stderr, flush=True)
     session(phone, lambda: capture(phone), bound)
 

@@ -60,6 +60,8 @@ function launch(platform: Platform, video: boolean, digest?: string, project = f
 }
 
 const labLogger = rootLogger.child({ module: 'appDeviceLab' })
+const labCapabilities = { text: true, keys: true, longpress: true, diagnostics: true, replace: true } as const
+const validLabIdRe = /^[0-9a-f]{48}$/
 
 function triggerPrewarm(platform: Platform) {
   if (platform !== 'harmony') return
@@ -92,7 +94,7 @@ export function nativeRoute(platform: Platform, probe = inspect, start = launch)
         !(await requireActiveAccountVerifyDb(user.id, ['user', 'admin'], supervisor.pool)))
       throw new HttpError(403, 'LAB_FORBIDDEN', '仅已授权的个人版机主可用')
     res.setHeader('Cache-Control', 'no-store, private')
-    const raw = await readJsonBody(req, 1024)
+    const raw = await readJsonBody(req, 4096)
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw bad()
     const body = raw as Record<string, unknown>
     const keys = Object.keys(body).sort().join(',')
@@ -113,7 +115,7 @@ export function nativeRoute(platform: Platform, probe = inspect, start = launch)
           lastPrewarmAt = Date.now()
           triggerPrewarm(platform)
         }
-        sendJson(res, 200, { available: hasDemo, video: hasVideo })
+        sendJson(res, 200, { available: hasDemo, video: hasVideo, capabilities: labCapabilities })
         return
       }
       const target = await probe(platform, receipt)
@@ -123,17 +125,27 @@ export function nativeRoute(platform: Platform, probe = inspect, start = launch)
         lastPrewarmAt = Date.now()
         triggerPrewarm(platform)
       }
-      sendJson(res, 200, { platform, available: !!target, interactive: !!target, display: screen,
+      sendJson(res, 200, { platform, available: !!target, interactive: !!target, display: screen, capabilities: labCapabilities,
         ...(target ?? { video: false, reason, setup: receipt ? '项目包已过期或节点忙碌，请重新检测或构建。' : setup }) })
       return
     }
     if (body.op === 'start' || body.op === 'video') {
+      const replace = body.replace
+      if (replace !== undefined && typeof replace !== 'boolean') throw bad()
       if (demo) {
-        if (keys !== 'id,op') throw bad()
-        sendJson(res, 200, lab.request(body))
+        if (keys !== (replace !== undefined ? 'id,op,replace' : 'id,op')) throw bad()
+        if (replace === true && typeof body.id === 'string' && validLabIdRe.test(body.id) &&
+            lab.activeJobId() && lab.activeJobId() !== body.id) {
+          await lab.stopActiveAndWait(4500)
+        }
+        if (req.aborted || res.destroyed) return
+        sendJson(res, 200, lab.request({ id: body.id, op: body.op }))
         return
       }
-      if (keys !== (receipt ? 'approvedDigest,id,op,projectDigest' : 'approvedDigest,id,op') ||
+      const expectedKeys = receipt
+        ? (replace !== undefined ? 'approvedDigest,id,op,projectDigest,replace' : 'approvedDigest,id,op,projectDigest')
+        : (replace !== undefined ? 'approvedDigest,id,op,replace' : 'approvedDigest,id,op')
+      if (keys !== expectedKeys ||
           typeof body.approvedDigest !== 'string' || (receipt && receipt !== body.approvedDigest) ||
           !/^[a-f0-9]{64}$/.test(body.approvedDigest)) throw bad()
       const target = await probe(platform, receipt)
@@ -141,6 +153,10 @@ export function nativeRoute(platform: Platform, probe = inspect, start = launch)
         throw new HttpError(503, 'LAB_UNAVAILABLE', setup)
       if (target.digest !== body.approvedDigest)
         throw new HttpError(409, 'LAB_ARTIFACT_CHANGED', '测试包已变更，请重新确认')
+      if (replace === true && typeof body.id === 'string' && validLabIdRe.test(body.id) &&
+          lab.activeJobId() && lab.activeJobId() !== body.id) {
+        await lab.stopActiveAndWait(4500)
+      }
       if (req.aborted || res.destroyed) return
       sendJson(res, 200, lab.request({ id: body.id, op: body.op }, target.digest, receipt !== undefined))
       return

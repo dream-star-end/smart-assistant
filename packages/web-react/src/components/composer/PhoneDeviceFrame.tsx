@@ -19,6 +19,18 @@ export type PhoneModelSpec = {
 
 export const PHONE_MODELS: readonly PhoneModelSpec[] = [
   {
+    id: "compact",
+    label: "无框轻边",
+    shortLabel: "无框",
+    brandHint: "默认 · 无遮挡 · 最大画面",
+    shellBg: "transparent",
+    rimClass: "ring-1 ring-border shadow-soft",
+    screenRadiusPx: 14,
+    cutout: "none",
+    sideButtonBg: "transparent",
+    padded: false,
+  },
+  {
     id: "mate70",
     label: "Mate 70 Pro",
     shortLabel: "Mate 70",
@@ -83,28 +95,14 @@ export const PHONE_MODELS: readonly PhoneModelSpec[] = [
     sideButtonBg: "color-mix(in srgb, var(--brand-silver) 75%, var(--color-project-ink))",
     padded: true,
   },
-  {
-    id: "compact",
-    label: "无框紧凑",
-    shortLabel: "无框",
-    brandHint: "极简轻边 · 最大画面",
-    shellBg: "transparent",
-    rimClass: "ring-1 ring-border shadow-soft",
-    screenRadiusPx: 12,
-    cutout: "none",
-    sideButtonBg: "transparent",
-    padded: false,
-  },
 ] as const;
 
 export function getPhoneModel(id?: PhoneModelId): PhoneModelSpec {
   return PHONE_MODELS.find((item) => item.id === id) ?? PHONE_MODELS[0]!;
 }
 
-export function defaultPhoneModelForPlatform(platform: Platform): PhoneModelId {
-  if (platform === "android") return "pixel9";
-  if (platform === "ios") return "iphone16pro";
-  return "mate70";
+export function defaultPhoneModelForPlatform(_platform: Platform): PhoneModelId {
+  return "compact";
 }
 
 function parseAspectRatio(aspectRatio: string): number {

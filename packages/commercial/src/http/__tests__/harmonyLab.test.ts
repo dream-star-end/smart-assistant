@@ -102,31 +102,140 @@ test('the route requires a signed active personal owner and the selfhost capabil
   }
 })
 
-test('only consecutive byte-identical frames may cross an input in transit', async t => {
+test('animated PNG frames stay clickable within window, 120ms rapid input works, and STALE preserves enabled', async t => {
+  let now = 80_000
   const otherImage = Buffer.from(png)
   otherImage.writeUInt8(7, 39)
   const different = createHash('sha256').update(otherImage).digest('hex') + ' ' + otherImage.toString('base64')
   const proc = spawn(process.execPath, ['-e', [
-    'process.stdin.resume();',
+    'const io=require("node:readline").createInterface({input:process.stdin});',
     'console.log("PNG 1 ' + packet + '");',
     'console.log("PNG 2 ' + different + '");',
     'console.log("PNG 3 ' + packet + '");',
-    'console.log("PNG 4 ' + packet + '");',
+    'console.log("PNG 4 ' + different + '");',
+    'let n=4;',
+    'io.on("line", l=>{const m=JSON.parse(l); if(m.op==="stop")process.exit(0);',
+    'if(m.op==="tap"&&m.seq===2){console.log("STALE");console.log("PNG "+(++n)+" ' + packet + '");return}',
+    'console.log("ACK");console.log("PNG "+(++n)+" ' + different + '")})',
   ].join('')])
   t.after(() => { proc.kill() })
-  const lab = new HarmonyLab(() => proc)
+  const lab = new HarmonyLab(() => proc, () => now)
   lab.request({ op: 'start', id })
-  for (let i = 0; i < 120; i++) {
-    const data = lab.request(poll)
-    if ('seq' in data && data.seq === 4) break
+  async function waitSeq(target: number) {
+    for (let i = 0; i < 120; i++) {
+      const data = lab.request(poll)
+      if ('seq' in data && data.seq === target) return data
+      await delay(15)
+    }
+    assert.fail('frame timeout ' + target)
+  }
+  await waitSeq(4)
+  lab.request({ op: 'enable', seq: 4, id })
+  // Changing pixels no longer wipe recent seqs: seq 2 is still accepted and returns STALE without disabling input.
+  assert.deepEqual(lab.request({ ...tap, seq: 2 }), { pending: true })
+  assert.throws(() => lab.request({ ...tap, seq: 4 }), { code: 'FRAME_CHANGED' })
+  const afterStale = await waitSeq(5)
+  assert.equal('enabled' in afterStale && afterStale.enabled, true)
+  // Rapid tap after 120ms succeeds without re-enabling.
+  now += 100
+  assert.throws(() => lab.request({ ...tap, seq: 5 }), { code: 'LAB_LOCKED' })
+  now += 25
+  assert.deepEqual(lab.request({ ...tap, seq: 5 }), { pending: true })
+  await waitSeq(6)
+  lab.request({ op: 'stop', id })
+})
+
+test('new input protocols (text, key, longpress) validate strictly and forward exact worker stdin JSON', async t => {
+  let now = 90_000
+  const proc = spawn(process.execPath, ['-e', [
+    'const io=require("node:readline").createInterface({input:process.stdin});',
+    'console.log("PNG 1 ' + packet + '");',
+    'let seq=1;',
+    'io.on("line", l=>{const m=JSON.parse(l); if(m.op==="stop")process.exit(0);',
+    'console.log("DIAG "+Buffer.from(JSON.stringify({lines:["CMD:"+JSON.stringify(m)]})).toString("base64"));',
+    'console.log("ACK");console.log("PNG "+(++seq)+" ' + packet + '")})',
+  ].join('')])
+  t.after(() => { proc.kill() })
+  const lab = new HarmonyLab(() => proc, () => now)
+  lab.request({ op: 'start', id })
+  async function waitSeq(target: number) {
+    for (let i = 0; i < 120; i++) {
+      const data = lab.request(poll)
+      if ('seq' in data && data.seq === target) return data
+      await delay(15)
+    }
+    assert.fail('frame timeout ' + target)
+  }
+  await waitSeq(1)
+  lab.request({ op: 'enable', seq: 1, id })
+  // Invalid payloads are rejected with INVALID_LAB_REQUEST.
+  for (const invalid of [
+    { id, op: 'text', seq: 1, text: '' },
+    { id, op: 'text', seq: 1, text: 'a'.repeat(501) },
+    { id, op: 'text', seq: 1, text: 'bad\x00char' },
+    { id, op: 'text', seq: 1, text: 'bad\x1bchar' },
+    { id, op: 'text', seq: 1, text: 'ok', extra: 1 },
+    { id, op: 'key', seq: 1, key: 'power' },
+    { id, op: 'longpress', seq: 1, points: [10, 20, 30, 40] },
+    { id, op: 'longpress', seq: 1, points: [720, 20] },
+  ]) {
+    assert.throws(() => lab.request(invalid), { code: 'INVALID_LAB_REQUEST' })
+  }
+  // Valid text (UTF-8 Chinese + newline + tab), key, and longpress succeed.
+  assert.deepEqual(lab.request({ id, op: 'text', seq: 1, text: '你好\t世界\n第二行' }), { pending: true })
+  await waitSeq(2)
+  now += 130
+  assert.deepEqual(lab.request({ id, op: 'key', seq: 2, key: 'relaunch' }), { pending: true })
+  await waitSeq(3)
+  now += 130
+  assert.deepEqual(lab.request({ id, op: 'longpress', seq: 3, points: [120, 340] }), { pending: true })
+  await waitSeq(4)
+  const diag = lab.request({ id, op: 'diagnostics' }) as { logs: string[]; active: boolean; stage: string }
+  assert.equal(diag.active, true)
+  assert.equal(diag.stage, 'ready')
+  assert.ok(diag.logs.includes('CMD:{"op":"text","seq":1,"text":"你好\\t世界\\n第二行"}'))
+  assert.ok(diag.logs.includes('CMD:{"op":"key","seq":2,"key":"relaunch"}'))
+  assert.ok(diag.logs.includes('CMD:{"op":"longpress","seq":3,"points":[120,340]}'))
+  lab.request({ op: 'stop', id })
+})
+
+test('diagnostics parses DIAG + sanitized stderr and retains crash snapshot for 60s after close', async t => {
+  let now = 100_000
+  const diagPayload = Buffer.from(JSON.stringify({
+    lines: ['App crashed: TypeError undefined', 'token=super-secret-value', 'data:image/png;base64,AAAA'],
+    lastError: 'TypeError: cannot read property foo',
+  })).toString('base64')
+  const proc = spawn(process.execPath, ['-e', [
+    'console.log("STAGE launch");',
+    'console.log("DIAG ' + diagPayload + '");',
+    'console.error("stderr line 1");',
+    'console.error("Authorization: Bearer secret123");',
+    'console.error("' + 'A'.repeat(100) + '");',
+    'console.error("stderr fatal exit");',
+    'setTimeout(() => process.exit(1), 40);',
+  ].join('')])
+  t.after(() => { proc.kill() })
+  const lab = new HarmonyLab(() => proc, () => now)
+  lab.request({ op: 'start', id })
+  for (let i = 0; i < 80; i++) {
+    if (!lab.hasActiveJob()) break
     await delay(15)
   }
-  lab.request({ op: 'enable', seq: 4, id })
-  assert.throws(() => lab.request(tap), { code: 'FRAME_CHANGED' })
-  assert.throws(() => lab.request({ ...tap, seq: 2 }), { code: 'FRAME_CHANGED' })
-  assert.deepEqual(lab.request({ ...tap, seq: 3 }), { pending: true })
-  assert.throws(() => lab.request({ ...tap, seq: 4 }), { code: 'FRAME_CHANGED' })
-  lab.request({ op: 'stop', id })
+  assert.equal(lab.hasActiveJob(), false)
+  const postCrash = lab.request({ id, op: 'diagnostics' }) as {
+    stage: string; active: boolean; stopReason?: string; logs: string[]; lastError?: string
+  }
+  assert.equal(postCrash.stage, 'ended')
+  assert.equal(postCrash.active, false)
+  assert.equal(postCrash.stopReason, 'child-exit')
+  assert.equal(postCrash.lastError, 'TypeError: cannot read property foo')
+  assert.ok(postCrash.logs.includes('App crashed: TypeError undefined'))
+  assert.ok(postCrash.logs.includes('stderr line 1'))
+  assert.ok(postCrash.logs.includes('stderr fatal exit'))
+  assert.ok(!postCrash.logs.some((l) => l.includes('super-secret') || l.includes('Bearer') || l.includes('data:image') || l.includes('AAAA')))
+  // After 60s snapshot expires.
+  now += 61_000
+  assert.throws(() => lab.request({ id, op: 'diagnostics' }), { code: 'LAB_ENDED' })
 })
 
 test('the owner-only simulator route is claimed by the master and dispatches to its authenticated handler', async () => {

@@ -270,3 +270,159 @@ test("卸载时清理 tapRipple 与轮询/超时定时器，卸载后延迟响�
     consoleErrorSpy.mockRestore();
   }
 });
+
+test("嵌入式操控支持长按、滚轮滑动、键盘文本输入与主页/重启控键", async () => {
+  const sentOps: Array<{ op: string; points?: number[]; text?: string; key?: string }> = [];
+  post.mockImplementation(async (_auth, _path, init) => {
+    const body = JSON.parse(init.body);
+    if (body.op === "availability") return { available: true, platform: "harmony", app: "com.clarvy.app" };
+    sentOps.push(body);
+    if (body.op === "enable") return { enabled: true };
+    if (body.op === "poll") {
+      return {
+        stage: "ready",
+        fresh: true,
+        enabled: true,
+        pending: false,
+        seq: 1,
+        remaining: 600000,
+        png: body.seq ? undefined : "aQ==",
+      };
+    }
+    return {};
+  });
+
+  render(<DeviceSimulator embedded autoStart autoEnable />);
+  const image = await screen.findByAltText("鸿蒙设备实时画面");
+  fireEvent.load(image);
+  await waitFor(() => expect(screen.getByRole("button", { name: "主页" })).toBeEnabled());
+
+  // Home & Relaunch keys
+  fireEvent.click(screen.getByRole("button", { name: "主页" }));
+  await waitFor(() => expect(sentOps.some((e) => e.op === "key" && e.key === "home")).toBe(true));
+
+  // Wait for next poll to clear pending
+  await waitFor(() => expect(screen.getByRole("button", { name: "重启应用" })).toBeEnabled(), { timeout: 2500 });
+  fireEvent.click(screen.getByRole("button", { name: "重启应用" }));
+  await waitFor(() => expect(sentOps.some((e) => e.op === "key" && e.key === "relaunch")).toBe(true));
+
+  // Text input bar (Chinese IME safe Enter -> op: "text")
+  await waitFor(() => expect(screen.getByRole("button", { name: "输入文字" })).toBeEnabled(), { timeout: 2500 });
+  fireEvent.click(screen.getByRole("button", { name: "输入文字" }));
+  const input = screen.getByLabelText("向模拟器输入文字");
+  fireEvent.change(input, { target: { value: "你好鸿蒙" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(sentOps.some((e) => e.op === "text" && e.text === "你好鸿蒙")).toBe(true));
+
+  // Wheel scroll -> synthesized vertical swipe
+  await waitFor(() => expect(screen.getByRole("button", { name: "主页" })).toBeEnabled(), { timeout: 2500 });
+  fireEvent.wheel(image, { deltaY: 120 });
+  await waitFor(() => expect(sentOps.some((e) => e.op === "swipe")).toBe(true));
+
+  // Long press (>=450ms) -> op: "longpress" and suppresses tap on pointerup
+  await waitFor(() => expect(screen.getByRole("button", { name: "主页" })).toBeEnabled(), { timeout: 2500 });
+  Object.assign(image, {
+    setPointerCapture: vi.fn(),
+    getBoundingClientRect: () => ({ width: 360, height: 780, top: 0, left: 0 }),
+  });
+  const tapsBefore = sentOps.filter((e) => e.op === "tap").length;
+  fireEvent(
+    image,
+    Object.assign(new MouseEvent("pointerdown", { bubbles: true, clientX: 180, clientY: 390 }), {
+      pointerId: 9,
+      isPrimary: true,
+    }),
+  );
+  await new Promise((r) => setTimeout(r, 520));
+  fireEvent(
+    image,
+    Object.assign(new MouseEvent("pointerup", { bubbles: true, clientX: 180, clientY: 390 }), {
+      pointerId: 9,
+      isPrimary: true,
+    }),
+  );
+  await waitFor(() => expect(sentOps.some((e) => e.op === "longpress")).toBe(true));
+  expect(sentOps.filter((e) => e.op === "tap").length).toBe(tapsBefore);
+});
+
+test("VP8 视频断流时保留最后一帧画面不黑屏并自动重连；遇 LAB_ENDED 先拉取 diagnostics 再停止", async () => {
+  const draw = vi.fn();
+  const close = vi.fn();
+  let watchCount = 0;
+  let ctrl1!: ReadableStreamDefaultController<Uint8Array>;
+  let ctrl2!: ReadableStreamDefaultController<Uint8Array>;
+
+  videoFetch.mockImplementation(async (_auth, _path, init) => {
+    watchCount += 1;
+    if (watchCount === 1) {
+      const body1 = new ReadableStream<Uint8Array>({ start(c) { ctrl1 = c; } });
+      return new Response(body1, { headers: { "Content-Type": "application/octet-stream" } });
+    }
+    if (watchCount === 2) {
+      const body2 = new ReadableStream<Uint8Array>({ start(c) { ctrl2 = c; } });
+      init.signal.addEventListener("abort", () => { try { ctrl2.close(); } catch {} }, { once: true });
+      return new Response(body2, { headers: { "Content-Type": "application/octet-stream" } });
+    }
+    const err = Object.assign(new Error("ended"), { code: "LAB_ENDED" });
+    throw err;
+  });
+
+  const ops: string[] = [];
+  post.mockImplementation(async (_auth, _path, init) => {
+    const body = JSON.parse(init.body);
+    ops.push(body.op);
+    if (body.op === "availability") return { available: true, video: true };
+    if (body.op === "diagnostics") {
+      return { stage: "ready", active: false, stopReason: "crash", lastError: "App crashed with SIGSEGV", logs: ["FATAL SIGSEGV"] };
+    }
+    return {};
+  });
+
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal("EncodedVideoChunk", class { constructor(data: object) { Object.assign(this, data); } });
+  vi.stubGlobal("VideoDecoder", class {
+    static isConfigSupported = async () => ({ supported: true });
+    constructor(private init: { output: (frame: Pick<VideoFrame, "displayWidth" | "displayHeight" | "timestamp" | "close">) => void }) {}
+    configure() {}
+    decode(chunk: EncodedVideoChunk) {
+      this.init.output({ displayWidth: 540, displayHeight: 1170, timestamp: chunk.timestamp, close });
+    }
+    close() {}
+  });
+  const ctx = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: draw } as unknown as CanvasRenderingContext2D);
+
+  const enqueueKeyframe = (ctrl: ReadableStreamDefaultController<Uint8Array>) => {
+    const a = new Uint8Array(23);
+    const v = new DataView(a.buffer);
+    v.setUint32(0, 3); v.setUint32(4, 1); v.setUint32(8, 80);
+    a[16] = 3; a[17] = 5; v.setUint16(18, 0x4801);
+    ctrl.enqueue(a);
+  };
+
+  try {
+    render(<DeviceSimulator embedded autoStart autoEnable onSendToAiFix={vi.fn()} />);
+    await waitFor(() => expect(watchCount).toBe(1));
+    enqueueKeyframe(ctrl1);
+    await waitFor(() => expect(draw).toHaveBeenCalledTimes(1));
+
+    // Simulate transient stream drop -> canvas stays visible (NOT hidden) and shows reconnecting notice
+    ctrl1.close();
+    await screen.findByText("连接波动，正在重连…");
+    expect(screen.getByLabelText("鸿蒙设备实时视频")).not.toHaveAttribute("hidden");
+    expect(ops.includes("stop")).toBe(false);
+
+    // Wait for 1s backoff auto-reconnect (watchCount === 2) -> recovers without stopping
+    await waitFor(() => expect(watchCount).toBe(2), { timeout: 3000 });
+    enqueueKeyframe(ctrl2);
+    await waitFor(() => expect(draw).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText("连接波动，正在重连…")).toBeNull();
+
+    // Next drop hits LAB_ENDED -> fetches diagnostics and shows real crash error + AI fix CTA
+    ctrl2.close();
+    await screen.findByText("App crashed with SIGSEGV", undefined, { timeout: 4000 });
+    expect(ops.includes("diagnostics")).toBe(true);
+    expect(screen.getByRole("button", { name: /截图\/日志发给 AI 修/ })).toBeVisible();
+  } finally {
+    ctx.mockRestore();
+  }
+});

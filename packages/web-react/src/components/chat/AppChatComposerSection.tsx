@@ -1,6 +1,6 @@
 import { canRunPersistent } from "../../lib/persistentTurn";
 import { AlertCircle } from "lucide-react";
-import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import { Composer } from "../Composer";
 import { ExecutionMenuContext, ExecutionStatusBar } from "../ExecutionEnvSwitch";
@@ -31,6 +31,7 @@ import {
   isDefiniteSteerRejectionError,
 } from "../../lib/chat/socket/pureHelpers";
 import { accountDraftKey, NEW_COMPOSER_DRAFT_KEY } from "../../lib/composerDraft";
+import { migrateSessionBuildMode, resolveSessionBuildMode } from "../../lib/sessionBuildMode";
 
 function computeBannerKinds(props: AppChatViewportProps): BannerKind[] {
   const kinds: BannerKind[] = [];
@@ -484,6 +485,35 @@ export function AppChatComposerSection(
   const execution = !assistantMode && !demo ? chat.execution : undefined;
   const effectiveExecutionEnv: ExecutionEnv = execution?.executionEnv ?? "cloud";
   const userId = props.user?.id;
+  const buildModeOwner = accountDraftKey(
+    activeId ?? props.draftSessionId ?? NEW_COMPOSER_DRAFT_KEY,
+    userId,
+  );
+  const prevBuildOwnerRef = useRef<{
+    activeId: string | undefined;
+    userId: string | undefined;
+    agentId: string;
+    owner: string;
+  } | null>(null);
+  useLayoutEffect(() => {
+    const prev = prevBuildOwnerRef.current;
+    if (
+      prev &&
+      !activeId &&
+      !prev.activeId &&
+      prev.userId === userId &&
+      prev.agentId !== props.agent.id &&
+      prev.owner !== buildModeOwner
+    ) {
+      migrateSessionBuildMode(prev.owner, buildModeOwner);
+    }
+    prevBuildOwnerRef.current = {
+      activeId,
+      userId,
+      agentId: props.agent.id,
+      owner: buildModeOwner,
+    };
+  }, [activeId, userId, props.agent.id, buildModeOwner]);
   const { handleNew, setComposerPrefill, sessions } = props;
   // An existing conversation keeps its environment. Continue in a new one,
   // started in the requested place, with a link back to the original.
@@ -491,15 +521,24 @@ export function AppChatComposerSection(
     if (!userId || !execution) return;
     const from = execution.sessionId;
     const title = sessions.find((s) => s.id === from)?.title?.trim() || "上一个对话";
+    const inheritedMode = resolveSessionBuildMode(
+      accountDraftKey(from, userId),
+      props.wsMessages,
+    );
     queueExecutionHandoff(userId, deviceId);
     handleNew();
     setComposerPrefill({
       text: `接着「${title}」继续：\n`,
       nonce: Date.now(),
       mode: "append",
+      ...(inheritedMode === "app"
+        ? { appMode: true }
+        : inheritedMode === "website"
+          ? { websiteMode: true }
+          : {}),
     });
     toast(deviceId ? "已在本机新建对话，原对话已保留" : "已在云端新建对话，原对话已保留", "success");
-  }, [userId, execution, sessions, handleNew, setComposerPrefill, toast]);
+  }, [userId, execution, sessions, props.wsMessages, handleNew, setComposerPrefill, toast]);
   const onSwitchExecutionEnv = execution
     ? (next: ExecutionEnv) => {
         if (!execution.draft) {
@@ -612,7 +651,8 @@ export function AppChatComposerSection(
         prefill={props.composerPrefill}
         lastUserText={props.lastUserText}
         prediction={props.inputPrediction}
-        buildModeKey={accountDraftKey(activeId ?? props.draftSessionId ?? NEW_COMPOSER_DRAFT_KEY, props.user?.id)}
+        buildModeKey={buildModeOwner}
+        sessionMessages={demo || assistantMode || !activeId ? undefined : props.wsMessages}
         draftKey={accountDraftKey(
           assistantMode
             ? (props.assistant.primarySessionId ?? "assistant-primary")

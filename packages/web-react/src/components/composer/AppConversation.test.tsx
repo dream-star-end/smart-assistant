@@ -130,3 +130,53 @@ test("从应用模式编辑历史网站消息，恢复网站模式且不重复�
   send();
   expect(onSend.mock.calls[0][0]).toBe("[网站构建模式]\n\n作品集");
 }, 22000);
+
+test("应用开发模式跨刷新持久化，历史消息自动回水，显式关闭后不再弹回", async () => {
+  const onSend = vi.fn();
+  const history = [
+    { role: "user", text: "[应用开发模式]\n\n做个待办 App" },
+    { role: "assistant", text: "已完成首版" },
+  ];
+  const first = render(
+    <ToastProvider>
+      <Composer draftKey="alice:persist-1" buildModeKey="alice:persist-1" sessionMessages={history} onSend={onSend} />
+    </ToastProvider>,
+  );
+  expect(screen.getByTestId("composer-app-mode-tray")).toBeInTheDocument();
+  type("加个深色主题");
+  send();
+  expect(onSend.mock.calls[0]?.[0]).toBe("[应用开发模式]\n\n加个深色主题");
+
+  // 显式点关闭写入 off，卸载重挂后即使历史仍有 [应用开发模式] 也不弹回。
+  fireEvent.click(screen.getByRole("button", { name: "关闭应用开发模式" }));
+  expect(screen.queryByTestId("composer-app-mode-tray")).toBeNull();
+  first.unmount();
+
+  const second = render(
+    <ToastProvider>
+      <Composer draftKey="alice:persist-1" buildModeKey="alice:persist-1" sessionMessages={history} onSend={onSend} />
+    </ToastProvider>,
+  );
+  expect(screen.queryByTestId("composer-app-mode-tray")).toBeNull();
+  type("普通追问");
+  send();
+  expect(onSend.mock.calls[1]?.[0]).toBe("普通追问");
+  second.unmount();
+}, 22000);
+
+test("handoff append 预填带 appMode 时自动继承应用开发模式", async () => {
+  const onSend = vi.fn();
+  render(
+    <ToastProvider>
+      <Composer
+        draftKey="alice:new"
+        buildModeKey="alice:handoff-draft"
+        onSend={onSend}
+        prefill={{ text: "接着「记账 App」继续：\n", nonce: 2, mode: "append", appMode: true }}
+      />
+    </ToastProvider>,
+  );
+  expect(await screen.findByTestId("composer-app-mode-tray", {}, { timeout: 6000 })).toBeInTheDocument();
+  send();
+  expect(onSend.mock.calls[0]?.[0]).toBe("[应用开发模式]\n\n接着「记账 App」继续：");
+}, 22000);

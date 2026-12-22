@@ -132,10 +132,31 @@ class Source(Offline):
         record = dict(ok=True, app=APP, digest=sha(APK), source=sha(wire))
         text = self.preview_cli(args, reply)
         self.assertEqual(text.splitlines()[0], '【设备预览：Android#' + sha(APK) + '】')
+        self.assertIn('CLARVY_PREVIEW_V1 android ' + sha(APK), text)
         for change in [dict(source=sha(APK)), dict(app='bad\nname'), dict(digest='A'*64),
                        dict(ok=False, stage='verify')]:
             with self.subTest(change=change), patch.dict(record, change):
                 self.assertRaises(ValueError, self.preview_cli, args, reply)
+
+    def test_android_compiler_error_sanitized_and_forwarded(self):
+        raw = (b"/work/source/src/Main.java:18: error: cannot find symbol token=secret9999 "
+               b"at /home/owner/key.jks\n")
+        diag = sandbox.extract_error(raw)
+        self.assertEqual(diag['location'], 'src/Main.java:18')
+        self.assertIn('cannot find symbol', diag['error'])
+        self.assertNotIn('/work/source/', diag['error'])
+        self.assertNotIn('/home/owner/', diag['error'])
+        self.assertNotIn('secret9999', diag['error'])
+        self.assertLessEqual(len(diag['error'].encode('utf-8')), 280)
+
+        def fail_reply(cmd, **opts):
+            return SimpleNamespace(returncode=1, stdout=json.dumps(dict(ok=False, stage='java', **diag)).encode())
+
+        path = self.file('input.apk', APK)
+        with self.assertRaises(ValueError) as ctx:
+            self.preview_cli(['--apk', str(path), '--sha256', sha(APK)], fail_reply)
+        self.assertIn('src/Main.java:18', str(ctx.exception))
+        self.assertIn('cannot find symbol', str(ctx.exception))
 
 
 class Sandbox(Offline):
@@ -252,6 +273,14 @@ class Broker(Offline):
                 self.assertEqual(self.invoke(data)[0], 1)
             run.assert_not_called()
             self.assertEqual(self.invoke(b'apk\nx'), (1, dict(ok=False, stage='verify')))
+            publish.assert_not_called()
+
+    def test_broker_forwards_sanitized_build_error_json(self):
+        err_packet = b'ERROR ' + json.dumps(dict(location='src/Main.java:18', error='cannot find symbol')).encode('utf-8')
+        with patch.object(host, 'sandbox', return_value=err_packet), patch.object(host, 'publish') as publish:
+            status, payload = self.invoke(b'java\nsource')
+            self.assertEqual(status, 1)
+            self.assertEqual(payload, dict(ok=False, stage='java', location='src/Main.java:18', error='cannot find symbol'))
             publish.assert_not_called()
 
     def test_sandbox_launch_uses_fixed_argv_and_isolation(self):

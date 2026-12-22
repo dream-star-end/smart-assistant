@@ -205,8 +205,69 @@ test('Harmony demo retains the fixed worker ABI, and pins the same single instan
     return peer
   })
   const info = await invoke(h, { op: 'availability' })
-  assert.deepEqual(Object.keys(info).sort(), ['available', 'video'])
+  assert.deepEqual(Object.keys(info).sort(), ['available', 'capabilities', 'video'])
+  assert.deepEqual(info.capabilities, { text: true, keys: true, longpress: true, diagnostics: true, replace: true })
   assert.equal((await invoke(h, { op: 'start', id })).stage, 'allocating')
   await assert.rejects(invoke(h, { op: 'start', id, approvedDigest: digest, projectDigest: digest }), { code: 'LAB_BUSY' })
   await invoke(h, { op: 'stop', id })
+})
+
+test('replace:true gracefully replaces an active instance on hot-update and supports capabilities + diagnostics + UTF-8 text', async t => {
+  const digestB = 'b'.repeat(64)
+  const id2 = randomBytes(24).toString('hex')
+  const launched: Array<{ digest?: string; project: boolean }> = []
+  const procs: ReturnType<typeof spawn>[] = []
+  const h = nativeRoute('harmony', async (_, receipt) => {
+    if (receipt === digest) return target
+    if (receipt === digestB) return { ...target, digest: digestB }
+    return undefined
+  }, (_, _video, pin, project) => {
+    launched.push({ digest: pin, project: !!project })
+    const peer = spawn(process.execPath, ['-e', [
+      'const rl = require("node:readline").createInterface({input:process.stdin});',
+      'rl.on("line", l => { const m = JSON.parse(l); if (m.op === "stop") { console.error("graceful stop"); process.exit(0); }',
+      'if (m.op === "text") console.log("ACK"); })',
+    ].join('')])
+    procs.push(peer)
+    t.after(() => { peer.kill() })
+    return peer
+  })
+
+  const avail = await invoke(h, { op: 'availability', projectDigest: digest })
+  assert.deepEqual(avail.capabilities, { text: true, keys: true, longpress: true, diagnostics: true, replace: true })
+
+  // Start project A with id1
+  assert.equal((await invoke(h, { op: 'video', id, approvedDigest: digest, projectDigest: digest })).stage, 'allocating')
+  assert.equal(launched.length, 1)
+  // Without replace, new id2 gets LAB_BUSY
+  await assert.rejects(invoke(h, { op: 'video', id: id2, approvedDigest: digestB, projectDigest: digestB }), { code: 'LAB_BUSY' })
+  // Invalid replace type throws INVALID_DEVICE_REQUEST
+  await assert.rejects(invoke(h, { op: 'video', id: id2, approvedDigest: digestB, projectDigest: digestB, replace: 'yes' }), { code: 'INVALID_DEVICE_REQUEST' })
+  // Failed probe with replace:true must NOT kill active instance
+  await assert.rejects(invoke(h, { op: 'video', id: id2, approvedDigest: 'c'.repeat(64), projectDigest: 'c'.repeat(64), replace: true }), { code: 'LAB_UNAVAILABLE' })
+  assert.equal(procs[0]!.exitCode, null)
+
+  // Valid replace:true gracefully stops id1 and launches id2 with digestB
+  const firstClosed = once(procs[0]!, 'close')
+  assert.equal((await invoke(h, { op: 'video', id: id2, approvedDigest: digestB, projectDigest: digestB, replace: true })).stage, 'allocating')
+  assert.equal((await firstClosed)[0], 0)
+  assert.equal(launched.length, 2)
+  assert.equal(launched[1]!.digest, digestB)
+
+  // Long Chinese text (>1024 UTF-8 bytes) passes HTTP body limit cleanly
+  const stream: Response = await invoke(h, { op: 'watch', id: id2 })
+  const frame = Buffer.from('1000009d012a1c02920400', 'hex')
+  procs[1]!.stdout!.emit('data', 'VP8 1 K ' + digestB + ' ' + frame.toString('base64') + '\n')
+  assert.ok(stream.packets.length >= 2)
+  await invoke(h, { op: 'enable', id: id2, seq: 1 })
+  const longChinese = '鸿'.repeat(400)
+  assert.deepEqual(await invoke(h, { op: 'text', id: id2, seq: 1, text: longChinese }), { pending: true })
+
+  // Stop id2 and fetch post-stop diagnostics via HTTP route
+  await invoke(h, { op: 'stop', id: id2 })
+  await once(procs[1]!, 'close')
+  const diag = await invoke(h, { op: 'diagnostics', id: id2 })
+  assert.equal(diag.stage, 'ended')
+  assert.equal(diag.active, false)
+  assert.equal(diag.stopReason, 'client-stop')
 })

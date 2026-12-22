@@ -85,10 +85,14 @@ def command(app,raw=False):
     _require(re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+',app)
              and len(app)<=200,'stream_target')
     pkg=app.replace('.','[.]')
+    allowed=("(" + pkg
+             + "|com[.]android[.]permissioncontroller|com[.]google[.]android[.]permissioncontroller)")
     return ("focus() { dumpsys window | grep -E '^ *mCurrentFocus=Window[{][0-9A-Fa-f]+ u0 "
-            +pkg+"/[A-Za-z0-9_.$]+[}] *$' >/dev/null; }; "
-            "focus || exit 1; while true; do screencap "+('' if raw else '-p')+" || exit 1; "
-            "focus || exit 1; printf CLV1; sleep 0.08; done")
+            +allowed+"/[A-Za-z0-9_.$]+[}] *$' >/dev/null; }; "
+            "wait_focus() { i=0; while [ \"$i\" -le 3 ]; do focus && return 0; "
+            "i=$((i+1)); [ \"$i\" -le 3 ] && sleep 0.15; done; return 1; }; "
+            "wait_focus || exit 1; while true; do wait_focus || exit 1; screencap "
+            +('' if raw else '-p')+" || exit 1; wait_focus || exit 1; printf CLV1; sleep 0.08; done")
 
 
 def pump(job,stop,publish,*,on_error=None):

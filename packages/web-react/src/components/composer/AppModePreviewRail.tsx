@@ -1,7 +1,15 @@
-import { Check, ChevronDown, Maximize2, Minimize2, Smartphone, X } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  Check,
+  ChevronDown,
+  Maximize2,
+  Minimize2,
+  Rocket,
+  Smartphone,
+  Sparkles,
+  X,
+} from "lucide-react";
+import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from "react";
 import { useChatLiveContext } from "../../hooks/chatLiveContext";
-import type { ChatMessage } from "../../lib/chat/model";
 import { useViewportClass } from "../../hooks/useMdViewport";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import {
@@ -13,7 +21,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   IconButton,
-  Sheet,
   Spinner,
 } from "../ui";
 import { createRetryableLazy } from "../ui/retryableLazy";
@@ -24,287 +31,136 @@ import {
   type PhoneModelId,
 } from "./PhoneDeviceFrame";
 import {
+  type DeviceRequest,
   clearReceiptDismissed,
-  deviceRequests,
-  getSessionWatermark,
   isReceiptDismissed,
   markReceiptDismissed,
+  setAppDevicePreviewOpenState,
   subscribeAppDevicePreviewOpen,
-  type DeviceRequest,
+  subscribeAppDevicePreviewToggle,
 } from "./appDeviceRequests";
 import type { Platform } from "./harmonyVideo";
+import type { SendToAiFixPayload } from "./simulatorHelpers";
+import {
+  DEFAULT_RAIL_WIDTH,
+  MINIMIZE_KEEPALIVE_MS,
+  buildBrief,
+  clampRailWidth,
+  loadPhoneModelMap,
+  loadRailWidth,
+  receiptKey,
+  savePhoneModelMap,
+  saveRailWidth,
+  useDeviceRequests,
+} from "./useAppPreviewRequests";
 
 const DeviceSimulator = createRetryableLazy(() =>
   import("./HarmonySimulator").then((m) => ({ default: m.DeviceSimulator })),
 );
 
 const platforms = { harmony: "鸿蒙", android: "安卓", ios: "iOS" } as const;
-const PHONE_MODEL_STORAGE_KEY = "oc:app-preview-phone-models:v1";
 
-function buildBrief(platform: "harmony" | "android") {
-  const name = platform === "harmony" ? "鸿蒙" : "Android";
-  return `请识别本会话的 ${name} 项目，目标不明确时先询问我。用平台原生预览工具隔离构建，校验后在右侧提供本次构建的安装预览；不要用演示包或网页替代。`;
-}
-
-function loadPhoneModelMap(): Partial<Record<Platform, PhoneModelId>> {
-  try {
-    const raw = localStorage.getItem(PHONE_MODEL_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Partial<Record<Platform, PhoneModelId>>;
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function savePhoneModelMap(next: Partial<Record<Platform, PhoneModelId>>): void {
-  try {
-    localStorage.setItem(PHONE_MODEL_STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // Ignore private-mode storage quota errors.
-  }
-}
-
-type Props = { onDraft?: (brief: string) => void; paneShown?: boolean };
-type Projects = Partial<Record<Platform, DeviceRequest>>;
-
-const EMPTY_HINTS: DeviceRequest[] = [];
-const NOOP_SUBSCRIBE = () => () => {};
-const ASSISTANT_PREVIEW_MARKER = "【设备预览：";
-const TOOL_PREVIEW_MARKER = "CLARVY_PREVIEW_V1 ";
-const PREVIEW_SCAN_WINDOW = 32;
-
-function hasRowPreviewMarker(row: ChatMessage): boolean {
-  if (row.role === "assistant") {
-    return typeof row.text === "string" && row.text.includes(ASSISTANT_PREVIEW_MARKER);
-  }
-  return (
-    row.role === "tool" &&
-    row._completed === true &&
-    row.error === false &&
-    !row.cancelled &&
-    row._source !== "server" &&
-    typeof row.output === "string" &&
-    row.output.includes(TOOL_PREVIEW_MARKER)
-  );
-}
-
-function tailHasPreviewMarker(
-  rows: ChatMessage[],
-  initial: { since: number; id?: string },
-): boolean {
-  for (let i = rows.length - 1; i >= 0 && i >= rows.length - PREVIEW_SCAN_WINDOW; i -= 1) {
-    const row = rows[i];
-    if (!row || row.ts < initial.since || row.id === initial.id || row.role === "user") break;
-    if (hasRowPreviewMarker(row)) return true;
-  }
-  return false;
-}
-
-type DeviceRequestsCache = {
-  sid: string;
-  rowsRef: ChatMessage[];
-  rowsLen: number;
-  tailRef: ChatMessage | undefined;
-  tailId: string | undefined;
-  tailTextLen: number;
-  tailOutputLen: number;
-  tailCompleted: boolean;
-  streamingId: string | undefined;
-  hasCandidate: boolean;
-  sig: string;
-  hints: DeviceRequest[];
+type Props = {
+  onDraft?: (brief: string) => void;
+  onQuickSend?: (brief: string) => void;
+  onSendToAiFix?: (payload: SendToAiFixPayload) => void;
+  paneShown?: boolean;
 };
 
-function useDeviceRequests() {
-  const live = useChatLiveContext();
-  const sid = live?.activeId;
-  const enabled = Boolean(sid && live && !live.demo);
-  const watermarkRef = useRef<{ sid: string; initial: { since: number; id?: string } } | null>(
-    null,
-  );
-  const cacheRef = useRef<DeviceRequestsCache | null>(null);
+type Projects = Partial<Record<Platform, DeviceRequest>>;
 
-  const subscribe =
-    enabled && live?.source.subscribeLive ? live.source.subscribeLive : NOOP_SUBSCRIBE;
-
-  const getSnapshot = (): DeviceRequest[] => {
-    if (!enabled || !sid || !live) return EMPTY_HINTS;
-    const rows = live.source.getMessages(sid);
-    if (!rows) return EMPTY_HINTS;
-    if (!watermarkRef.current || watermarkRef.current.sid !== sid) {
-      watermarkRef.current = { sid, initial: getSessionWatermark(sid, rows) };
-    }
-    if (rows.length === 0) return EMPTY_HINTS;
-    const initial = watermarkRef.current.initial;
-    const tail = rows[rows.length - 1];
-    const streamingId = live.source.getSession?.(sid)?._streamingAssistant?.id;
-    const tailTextLen = typeof tail?.text === "string" ? tail.text.length : 0;
-    const tailOutputLen = typeof tail?.output === "string" ? tail.output.length : 0;
-    const tailCompleted = Boolean(tail?._completed);
-    const cache = cacheRef.current;
-
-    if (
-      cache &&
-      cache.sid === sid &&
-      cache.rowsRef === rows &&
-      cache.rowsLen === rows.length &&
-      cache.tailRef === tail &&
-      cache.tailId === tail?.id &&
-      cache.tailTextLen === tailTextLen &&
-      cache.tailOutputLen === tailOutputLen &&
-      cache.tailCompleted === tailCompleted &&
-      cache.streamingId === streamingId
-    ) {
-      return cache.hints;
-    }
-
-    if (!tail || tail.ts < initial.since || tail.id === initial.id || tail.role === "user") {
-      cacheRef.current = {
-        sid,
-        rowsRef: rows,
-        rowsLen: rows.length,
-        tailRef: tail,
-        tailId: tail?.id,
-        tailTextLen,
-        tailOutputLen,
-        tailCompleted,
-        streamingId,
-        hasCandidate: false,
-        sig: "",
-        hints: EMPTY_HINTS,
-      };
-      return EMPTY_HINTS;
-    }
-
-    // Short-circuit streaming updates when this turn has no preview marker yet:
-    // skip full tail scans and return stable EMPTY_HINTS so React does not re-render.
-    if (cache && cache.sid === sid && !cache.hasCandidate) {
-      if (rows.length === cache.rowsLen && tail.id === cache.tailId) {
-        const tailChanged =
-          tail !== cache.tailRef ||
-          tailTextLen !== cache.tailTextLen ||
-          tailOutputLen !== cache.tailOutputLen;
-        if (tailChanged && (tail.role === "thinking" || (tail.role === "tool" && !tailCompleted))) {
-          cache.rowsRef = rows;
-          cache.tailRef = tail;
-          cache.tailTextLen = tailTextLen;
-          cache.tailOutputLen = tailOutputLen;
-          cache.tailCompleted = tailCompleted;
-          cache.streamingId = streamingId;
-          return EMPTY_HINTS;
-        }
-        if (tail.role === "assistant" && tailTextLen !== cache.tailTextLen) {
-          const text = typeof tail.text === "string" ? tail.text : "";
-          const searchFrom =
-            text.length >= cache.tailTextLen ? Math.max(0, cache.tailTextLen - 8) : 0;
-          if (text.indexOf(ASSISTANT_PREVIEW_MARKER, searchFrom) === -1) {
-            cache.rowsRef = rows;
-            cache.tailRef = tail;
-            cache.tailTextLen = tailTextLen;
-            cache.tailOutputLen = tailOutputLen;
-            cache.tailCompleted = tailCompleted;
-            cache.streamingId = streamingId;
-            return EMPTY_HINTS;
-          }
-        }
-      } else if (
-        rows.length === cache.rowsLen + 1 &&
-        rows[rows.length - 2]?.id === cache.tailId &&
-        !hasRowPreviewMarker(tail)
-      ) {
-        cache.rowsRef = rows;
-        cache.rowsLen = rows.length;
-        cache.tailRef = tail;
-        cache.tailId = tail.id;
-        cache.tailTextLen = tailTextLen;
-        cache.tailOutputLen = tailOutputLen;
-        cache.tailCompleted = tailCompleted;
-        cache.streamingId = streamingId;
-        return EMPTY_HINTS;
-      }
-    }
-
-    if (!tailHasPreviewMarker(rows, initial)) {
-      cacheRef.current = {
-        sid,
-        rowsRef: rows,
-        rowsLen: rows.length,
-        tailRef: tail,
-        tailId: tail.id,
-        tailTextLen,
-        tailOutputLen,
-        tailCompleted,
-        streamingId,
-        hasCandidate: false,
-        sig: "",
-        hints: EMPTY_HINTS,
-      };
-      return EMPTY_HINTS;
-    }
-
-    // Allow finalized server-synced timeline rows created *after* this session's watermark so
-    // switching to another session during a 1-2 minute build never drops the preview popup.
-    const nextHints = deviceRequests(rows, initial, streamingId, {
-      includeTimeline: true,
-    });
-    const sig = nextHints.map(receiptKey).join("|");
-    const stableHints =
-      nextHints.length === 0
-        ? EMPTY_HINTS
-        : cache && cache.sid === sid && cache.sig === sig
-          ? cache.hints
-          : nextHints;
-
-    cacheRef.current = {
-      sid,
-      rowsRef: rows,
-      rowsLen: rows.length,
-      tailRef: tail,
-      tailId: tail.id,
-      tailTextLen,
-      tailOutputLen,
-      tailCompleted,
-      streamingId,
-      hasCandidate: true,
-      sig,
-      hints: stableHints,
-    };
-    return stableHints;
-  };
-
-  const hints = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  return { sid: enabled ? sid : undefined, hints };
-}
-
-function receiptKey(hint: DeviceRequest): string {
-  return `${hint.id}:${hint.platform}:${hint.projectDigest ?? ""}`;
-}
-
-function Preview({ onDraft, paneShown = false }: Props) {
+function Preview({ onDraft, onQuickSend, onSendToAiFix, paneShown = false }: Props) {
   const [open, setOpen] = useState(false);
+  const [minimized, setMinimized] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [platform, select] = useState<Platform>("harmony");
   const [projects, setProjects] = useState<Projects>({});
   const [active, setActive] = useState<DeviceRequest>();
   const [demoRequest, setDemoRequest] = useState<string>();
   const [openNonce, setOpenNonce] = useState(0);
+  const [replaceExisting, setReplaceExisting] = useState(false);
+  const [railWidth, setRailWidth] = useState<number>(loadRailWidth);
   const [phoneModels, setPhoneModels] =
     useState<Partial<Record<Platform, PhoneModelId>>>(loadPhoneModelMap);
 
   const { sid, hints } = useDeviceRequests();
   const seen = useRef(new Set<string>());
   const openedKeysRef = useRef(new Set<string>());
-  const viewportClass = useViewportClass();
+  const keepAliveTimerRef = useRef<number | null>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+  const stateRef = useRef({
+    open: false,
+    minimized: false,
+    active: undefined as DeviceRequest | undefined,
+    platform: "harmony" as Platform,
+  });
+  stateRef.current = { open, minimized, active, platform };
 
-  // Auto-open on new live build / demo receipt (including builds that finished while switched away).
+  const viewportClass = useViewportClass();
+  const triggerBuild = onQuickSend ?? onDraft;
+
+  const clearKeepAliveTimer = () => {
+    if (keepAliveTimerRef.current !== null) {
+      window.clearTimeout(keepAliveTimerRef.current);
+      keepAliveTimerRef.current = null;
+    }
+  };
+
+  const destroyAndClose = () => {
+    clearKeepAliveTimer();
+    setExpanded(false);
+    setMinimized(false);
+    setOpen(false);
+    setDemoRequest(undefined);
+    setActive(undefined);
+    setReplaceExisting(false);
+  };
+
+  const closeOrMinimize = () => {
+    if (sid) {
+      for (const key of openedKeysRef.current) {
+        markReceiptDismissed(sid, key);
+      }
+    }
+    setExpanded(false);
+    if (stateRef.current.active) {
+      setMinimized(true);
+      clearKeepAliveTimer();
+      keepAliveTimerRef.current = window.setTimeout(() => {
+        keepAliveTimerRef.current = null;
+        destroyAndClose();
+      }, MINIMIZE_KEEPALIVE_MS);
+      return;
+    }
+    destroyAndClose();
+  };
+
+  const visiblyOpen = open && !minimized;
+  useEffect(() => {
+    setAppDevicePreviewOpenState(sid, visiblyOpen);
+  }, [sid, visiblyOpen]);
+
+  useEffect(() => {
+    return () => {
+      clearKeepAliveTimer();
+      resizeCleanupRef.current?.();
+      resizeCleanupRef.current = null;
+      setAppDevicePreviewOpenState(sid, false);
+    };
+  }, [sid]);
+
+  useEffect(() => {
+    if (minimized && !active) {
+      destroyAndClose();
+    }
+  }, [minimized, active]);
+
   useEffect(() => {
     if (!sid) return;
     const next = hints.filter((hint) => {
       const key = receiptKey(hint);
       if (seen.current.has(key) || isReceiptDismissed(sid, key)) return false;
       seen.current.add(key);
-      // A CLI receipt and the assistant's final message can describe the same build.
       return !hint.projectDigest || projects[hint.platform]?.projectDigest !== hint.projectDigest;
     });
     const first = next[0];
@@ -316,16 +172,28 @@ function Preview({ onDraft, paneShown = false }: Props) {
       setProjects(updates);
     }
     if (active) return;
+    clearKeepAliveTimer();
+    setMinimized(false);
     setDemoRequest(first.projectDigest || projects[first.platform] ? undefined : first.id);
     select(first.platform);
     setOpenNonce((n) => n + 1);
     setOpen(true);
   }, [sid, hints, active, projects]);
 
-  // Manual one-click reopen from chat message preview pills (works after refresh, close, or switch).
   useEffect(() => {
     return subscribeAppDevicePreviewOpen((req) => {
       if (req.sessionId && sid && req.sessionId !== sid) return;
+      clearKeepAliveTimer();
+      const cur = stateRef.current;
+      const sameRunningTarget =
+        cur.open &&
+        cur.active &&
+        cur.platform === req.platform &&
+        (cur.active.projectDigest ?? undefined) === (req.projectDigest ?? undefined);
+      if (sameRunningTarget) {
+        setMinimized(false);
+        return;
+      }
       const syntheticId = req.id || `manual-${Date.now()}`;
       const targetReq: DeviceRequest = {
         id: syntheticId,
@@ -342,36 +210,60 @@ function Preview({ onDraft, paneShown = false }: Props) {
         setProjects((prev) => ({ ...prev, [req.platform]: undefined }));
         setDemoRequest(syntheticId);
       }
-      if (active && active.platform !== req.platform) {
+      if (cur.active) {
+        setReplaceExisting(true);
         setActive(undefined);
       }
+      setMinimized(false);
       select(req.platform);
       setOpenNonce((n) => n + 1);
       setOpen(true);
     });
-  }, [sid, active]);
+  }, [sid]);
 
-  // Esc exits expanded zoom without closing the running emulator.
   useEffect(() => {
-    if (!expanded) return;
+    return subscribeAppDevicePreviewToggle((reqSid) => {
+      if (reqSid && sid && reqSid !== sid) return;
+      const cur = stateRef.current;
+      if (cur.open && !cur.minimized) {
+        closeOrMinimize();
+        return;
+      }
+      clearKeepAliveTimer();
+      if (cur.open && cur.minimized) {
+        setMinimized(false);
+        return;
+      }
+      setMinimized(false);
+      setOpenNonce((n) => n + 1);
+      setOpen(true);
+    });
+  }, [sid]);
+
+  const inline = (viewportClass === "wide" || viewportClass === "expanded") && !paneShown;
+
+  useEffect(() => {
+    if (!visiblyOpen) return;
+    if (!expanded && inline) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        setExpanded(false);
+        if (expanded) setExpanded(false);
+        else closeOrMinimize();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [expanded]);
+  }, [visiblyOpen, expanded, inline]);
 
   if (!open) return null;
 
-  // Freeze both the digest and component identity for the life of the lease.
-  // A rebuild can update either tab, but cannot interrupt the running device.
   const selected = active ?? projects[platform];
-  const pending = active && projects[platform]?.projectDigest !== active.projectDigest;
+  const pendingDigest = projects[platform]?.projectDigest;
+  const pending = Boolean(active && pendingDigest && pendingDigest !== active.projectDigest);
   const currentPhoneModel = phoneModels[platform] ?? defaultPhoneModelForPlatform(platform);
   const currentPhoneSpec = getPhoneModel(currentPhoneModel);
+  const isProjectBuild = Boolean(selected?.projectDigest);
 
   const choosePhoneModel = (modelId: PhoneModelId) => {
     setPhoneModels((prev) => {
@@ -381,19 +273,39 @@ function Preview({ onDraft, paneShown = false }: Props) {
     });
   };
 
-  const close = () => {
-    if (sid) {
-      for (const key of openedKeysRef.current) {
-        markReceiptDismissed(sid, key);
-      }
-    }
-    setExpanded(false);
-    setOpen(false);
-    setDemoRequest(undefined);
+  const handleHotUpdate = () => {
+    if (!pendingDigest) return;
+    setReplaceExisting(true);
     setActive(undefined);
+    setOpenNonce((n) => n + 1);
   };
 
-  const inline = (viewportClass === "wide" || viewportClass === "expanded") && !paneShown;
+  const startResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    resizeCleanupRef.current?.();
+    const startX = e.clientX;
+    const startWidth = railWidth;
+    let latest = startWidth;
+    const onMove = (ev: PointerEvent) => {
+      latest = clampRailWidth(startWidth + (startX - ev.clientX));
+      setRailWidth(latest);
+    };
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+      resizeCleanupRef.current = null;
+    };
+    const onEnd = () => {
+      cleanup();
+      saveRailWidth(latest);
+    };
+    resizeCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+  };
 
   const content = (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -406,8 +318,10 @@ function Preview({ onDraft, paneShown = false }: Props) {
               size="sm"
               aria-pressed={platform === id}
               variant={platform === id ? "primary" : "secondary"}
+              title={id === "ios" ? "iOS 预览需配置 Mac 节点" : undefined}
               onClick={() => {
                 if (platform === id) return;
+                if (active) setReplaceExisting(true);
                 setDemoRequest(undefined);
                 setActive(undefined);
                 select(id);
@@ -478,20 +392,75 @@ function Preview({ onDraft, paneShown = false }: Props) {
             type="button"
             size="sm"
             aria-label="关闭应用开发预览"
-            title="关闭预览"
-            onClick={close}
+            title={active ? "收起预览（后台保活 3 分钟）" : "关闭预览"}
+            onClick={closeOrMinimize}
           >
             <X size={15} strokeWidth={1.75} aria-hidden />
           </IconButton>
         </div>
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2.5 overflow-y-auto px-3 py-3">
-        {pending && (
-          <p className="text-caption text-muted" role="status">
-            {platforms[platform]} 有新构建，释放当前实例后自动切换。
-          </p>
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-bg/40 px-3 py-1.5 text-caption">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {platform === "ios" ? (
+            <span className="inline-flex items-center rounded-full bg-warning/15 px-2 py-0.5 text-micro font-medium text-warning-fg">
+              需配置 Mac 节点
+            </span>
+          ) : isProjectBuild ? (
+            <span className="inline-flex items-center rounded-full bg-success/15 px-2 py-0.5 text-micro font-medium text-success">
+              当前项目
+            </span>
+          ) : (
+            <span className="inline-flex items-center rounded-full bg-accent-soft px-2 py-0.5 text-micro font-medium text-accent">
+              演示体验
+            </span>
+          )}
+          <span className="truncate text-muted">
+            {platform === "ios"
+              ? "iOS 模拟器预览"
+              : isProjectBuild
+                ? `${platforms[platform]}最新构建`
+                : `内置${platforms[platform]}演示应用`}
+          </span>
+        </div>
+
+        {platform !== "ios" && !isProjectBuild && triggerBuild && (
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            className="h-6 shrink-0 gap-1 px-2 text-micro"
+            onClick={() => triggerBuild(buildBrief(platform))}
+          >
+            <Rocket size={11} strokeWidth={2} aria-hidden />
+            <span>运行我的项目</span>
+          </Button>
         )}
+      </div>
+
+      {pending && (
+        <div
+          role="status"
+          data-testid="app-preview-hot-update-banner"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-accent/25 bg-accent-soft/70 px-3 py-2 text-caption"
+        >
+          <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-fg">
+            <Sparkles size={13} className="shrink-0 text-accent" aria-hidden />
+            <span className="truncate">新版本已就绪</span>
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="primary"
+            className="h-7 shrink-0 px-2.5 text-caption"
+            onClick={handleHotUpdate}
+          >
+            立即更新
+          </Button>
+        </div>
+      )}
+
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 overflow-y-auto px-3 py-2.5">
         <section className="flex w-full min-w-0 justify-center" aria-label="运行状态">
           <LazyBoundary
             fallback={
@@ -510,14 +479,20 @@ function Preview({ onDraft, paneShown = false }: Props) {
               autoStart
               autoEnable
               openNonce={openNonce}
+              replaceExisting={replaceExisting}
               projectDigest={selected?.projectDigest}
               requestId={selected?.projectDigest ? undefined : demoRequest}
               onActive={(value) => {
                 setActive(value ? selected ?? { platform, id: "" } : undefined);
-                if (value) setDemoRequest(undefined);
+                if (value) {
+                  setDemoRequest(undefined);
+                  setReplaceExisting(false);
+                }
               }}
               onBuildCurrent={
-                platform !== "ios" && onDraft ? () => onDraft(buildBrief(platform)) : undefined
+                platform !== "ios" && triggerBuild
+                  ? () => triggerBuild(buildBrief(platform))
+                  : undefined
               }
               onReturnDemo={
                 platform !== "ios" && selected?.projectDigest
@@ -527,6 +502,7 @@ function Preview({ onDraft, paneShown = false }: Props) {
                     }
                   : undefined
               }
+              onSendToAiFix={onSendToAiFix}
             />
           </LazyBoundary>
         </section>
@@ -534,64 +510,84 @@ function Preview({ onDraft, paneShown = false }: Props) {
     </div>
   );
 
-  // Keep a stable wrapper tree per viewport mode so toggling 放大 NEVER unmounts the running emulator.
-  if (inline) {
-    return (
-      <div
-        className={
-          expanded ? "fixed inset-0 z-50 flex items-center justify-center p-4" : "contents"
-        }
-      >
-        {expanded && (
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-label="退出放大预览"
-            className="absolute inset-0 cursor-default bg-black/60 backdrop-blur-sm"
-            onClick={() => setExpanded(false)}
-          />
-        )}
-        <aside
-          className={
-            expanded
-              ? "relative z-10 flex max-h-[94dvh] w-[min(560px,96vw)] min-h-0 flex-col overflow-hidden rounded-2xl border border-border bg-surface shadow-pop"
-              : "flex min-h-0 w-[340px] shrink-0 flex-col border-l border-border bg-surface xl:w-[392px]"
-          }
-          aria-label="应用开发右侧预览工作台"
-          data-testid="composer-app-preview-rail"
-          data-expanded={expanded ? "true" : "false"}
-        >
-          {content}
-        </aside>
-      </div>
-    );
-  }
+  // Unified stable container tree across inline / overlay / expanded / minimized:
+  // toggling paneShown, resizing viewport, expanding, or folding NEVER unmounts DeviceSimulator!
+  const isOverlay = !minimized && (!inline || expanded);
+  const showResizeHandle = inline && !expanded && !minimized;
+
+  const wrapperClass = minimized
+    ? "hidden"
+    : inline && !expanded
+      ? "contents"
+      : expanded && viewportClass !== "compact"
+        ? "fixed inset-0 z-50 flex items-center justify-center p-4"
+        : viewportClass === "compact"
+          ? "fixed inset-0 z-50 flex items-end justify-center"
+          : "fixed inset-0 z-50 flex justify-end";
+
+  const asideClass =
+    inline && !expanded
+      ? "relative flex min-h-0 shrink-0 flex-col border-l border-border bg-surface"
+      : expanded && viewportClass !== "compact"
+        ? "relative z-50 flex max-h-[94dvh] w-[min(560px,96vw)] min-h-0 flex-col overflow-hidden rounded-2xl border border-border bg-surface shadow-pop"
+        : viewportClass === "compact"
+          ? "relative z-50 flex max-h-[88dvh] w-full min-h-0 flex-col overflow-hidden rounded-t-2xl border-t border-border bg-surface shadow-pop"
+          : "relative z-50 flex h-full max-w-full min-h-0 flex-col border-l border-border bg-surface shadow-pop";
+
+  const asideStyle =
+    !minimized && !expanded && viewportClass !== "compact" ? { width: `${railWidth}px` } : undefined;
 
   return (
-    <Sheet
-      open
-      onOpenChange={(next) => {
-        if (!next) close();
-      }}
-      side={viewportClass === "compact" ? "bottom" : "right"}
-      srTitle="应用开发预览"
-      swipeToDismiss={false}
-      className={
-        viewportClass === "compact"
-          ? "max-h-[88dvh] bg-surface p-0"
-          : expanded
-            ? "w-[min(560px,96vw)] max-w-full bg-surface p-0"
-            : "w-[380px] max-w-full bg-surface p-0"
-      }
+    <div
+      className={wrapperClass}
+      data-testid={minimized ? "composer-app-preview-rail-minimized" : undefined}
+      aria-hidden={minimized ? true : undefined}
     >
-      <div
-        className="flex min-h-0 flex-1 flex-col"
-        data-testid="composer-app-preview-rail"
+      {isOverlay && (
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={expanded ? "退出放大预览" : "收起应用开发预览"}
+          className="fixed inset-0 z-40 cursor-default bg-black/55 backdrop-blur-xs"
+          onClick={() => (expanded ? setExpanded(false) : closeOrMinimize())}
+        />
+      )}
+      <aside
+        role={isOverlay ? "dialog" : undefined}
+        aria-modal={isOverlay ? true : undefined}
+        aria-label="应用开发右侧预览工作台"
+        data-testid={minimized ? undefined : "composer-app-preview-rail"}
         data-expanded={expanded ? "true" : "false"}
+        data-mode={
+          inline && !expanded
+            ? "inline"
+            : viewportClass === "compact"
+              ? "bottom-sheet"
+              : "overlay"
+        }
+        className={asideClass}
+        style={asideStyle}
       >
+        {showResizeHandle && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整预览面板宽度"
+            title="拖拽调整宽度，双击恢复默认"
+            data-testid="app-preview-resize-handle"
+            onPointerDown={startResize}
+            onDoubleClick={() => {
+              setRailWidth(DEFAULT_RAIL_WIDTH);
+              saveRailWidth(DEFAULT_RAIL_WIDTH);
+            }}
+            className="group absolute inset-y-0 -left-1 z-20 w-2.5 cursor-col-resize select-none"
+          >
+            <span className="mx-auto block h-full w-0.5 bg-transparent transition-colors group-hover:bg-accent/60 group-active:bg-accent" />
+          </div>
+        )}
         {content}
-      </div>
-    </Sheet>
+      </aside>
+    </div>
   );
 }
 

@@ -1,11 +1,16 @@
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import type { ChatMessage } from "../../lib/chat/model";
 import {
   deviceRequests,
   extractDeviceReceipts,
+  getAppDevicePreviewOpenState,
   getSessionWatermark,
   resetDevicePreviewStoreForTests,
+  setAppDevicePreviewOpenState,
   stripDeviceReceiptLines,
+  subscribeAppDevicePreviewState,
+  subscribeAppDevicePreviewToggle,
+  toggleAppDevicePreview,
 } from "./appDeviceRequests";
 
 afterEach(() => {
@@ -111,4 +116,36 @@ test("session watermark persists across session switches", () => {
   ]);
   expect(w2).toBe(w1);
   expect(w2.id).toBe("old-1");
+});
+
+test("toggleAppDevicePreview and open-state store notify subscribers accurately per session", () => {
+  const toggled: Array<string | undefined> = [];
+  const stateListener = vi.fn();
+  const unsubToggle = subscribeAppDevicePreviewToggle((sid) => toggled.push(sid));
+  const unsubState = subscribeAppDevicePreviewState(stateListener);
+
+  expect(getAppDevicePreviewOpenState()).toBe(false);
+  expect(getAppDevicePreviewOpenState("s-1")).toBe(false);
+
+  toggleAppDevicePreview("s-1");
+  toggleAppDevicePreview();
+  expect(toggled).toEqual(["s-1", undefined]);
+
+  setAppDevicePreviewOpenState("s-1", true);
+  expect(getAppDevicePreviewOpenState("s-1")).toBe(true);
+  expect(getAppDevicePreviewOpenState("s-2")).toBe(false);
+  expect(getAppDevicePreviewOpenState()).toBe(true);
+  expect(stateListener).toHaveBeenCalledTimes(1);
+
+  // Duplicate state write is a no-op for subscriber notifications
+  setAppDevicePreviewOpenState("s-1", true);
+  expect(stateListener).toHaveBeenCalledTimes(1);
+
+  setAppDevicePreviewOpenState("s-1", false);
+  expect(getAppDevicePreviewOpenState("s-1")).toBe(false);
+  expect(getAppDevicePreviewOpenState()).toBe(false);
+  expect(stateListener).toHaveBeenCalledTimes(2);
+
+  unsubToggle();
+  unsubState();
 });

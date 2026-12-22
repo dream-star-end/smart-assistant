@@ -93,13 +93,17 @@ export async function playVideo(auth: AuthSession, id: string, abort: AbortContr
         if (!live()) throw new Error("ended");
         if (!raw.length) {
           last = performance.now();
-          if (!state.seq || state.pending) frame(state);
+          if (state.seq > 0 && state.stage === "ready") {
+            frame({ ...state, fresh: true });
+          } else if (!state.seq || state.pending) {
+            frame(state);
+          }
           return;
         }
         // No backlog replay. Inter-frame dependencies make arbitrary packet drops unsafe.
         const offset = performance.now() - time;
         base = Math.min(base, offset);
-        if (time < lastTime || offset - base > 9000 || pending.size >= 24) throw new Error("late");
+        if (time < lastTime || offset - base > 12000 || pending.size >= 24) throw new Error("late");
         lastTime = time;
         pending.set(state.seq, state);
         decoder.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: state.seq, data: raw.slice() }));

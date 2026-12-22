@@ -87,6 +87,7 @@ const projectCommands = [
   '两项就绪后，对本次选定的干净源码（不含密钥、签名材料）执行 python3 -I -B "$K/native_preview.py" --platform android --root "$PROJECT"；鸿蒙改为 --platform harmony。双端分别执行。不在会话跑项目脚本。',
   '新建时优先兼容离线构建：Android 用无 Gradle 依赖的原生 Java（AndroidManifest.xml、src/、res/，API 29 x86）；鸿蒙用完整 ArkTS/ArkUI 手机工程（显式 targetSdkVersion="6.0.0(20)"、compatibleSdkVersion="5.0.0(12)"、entry/EntryAbility、ohos.want.action.home、无外部依赖，未签名 HAP 仅供隔离模拟器）。已有工程不换栈。',
   '只对成功端把本次工具首行原样放在最终回复开头，每端独占一行，不加格式：【设备预览：Android#<摘要>】或【设备预览：鸿蒙#<摘要>】。摘要须是工具返回的 64 位小写十六进制包摘要；禁止手写、复用或省略摘要。',
+  '构建失败时会返回脱敏后的编译报错摘要，应直接据错定位并做最小修复后重试；每次改码重编成功后在回复首行输出最新【设备预览：Android#<摘要>】或【设备预览：鸿蒙#<摘要>】。',
 ].join('\n')
 
 async function app(local: boolean, projectPreview: boolean) {

@@ -36,7 +36,7 @@ test('VP8 stream starts on a bounded keyframe; accepts subsequent keyframes and 
   }
 })
 
-test('cold boot requires an authenticated renewal, single reader, old-frame fencing and abort on disconnect', () => {
+test('cold boot requires renewal, single reader, animated frame tolerance, and 30s disconnect grace period', () => {
   let now = 20000
   const child = Object.assign(new EventEmitter(), {
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
@@ -67,13 +67,94 @@ test('cold boot requires an authenticated renewal, single reader, old-frame fenc
     lab.request(tap)
     assert.throws(() => lab.request(tap))
     child.stdout.write('ACK\n' + line(3) + '\n' + line(4, 'c') + '\n')
+    // Identity change no longer invalidates seq 3 within the 5000ms window.
     now += 400
-    assert.throws(() => lab.request({ ...tap, seq: 3 }), { code: 'FRAME_CHANGED' })
-    now += 2200
-    assert.throws(() => lab.request({ ...tap, seq: 4 }), { code: 'FRAME_CHANGED' })
+    assert.deepEqual(lab.request({ ...tap, seq: 3 }), { pending: true })
+    child.stdout.write('ACK\n' + line(5, 'd') + '\n')
+    // Past 5000ms window, frame expires as FRAME_CHANGED.
+    now += 5100
+    assert.throws(() => lab.request({ ...tap, seq: 5 }), { code: 'FRAME_CHANGED' })
+    // Disconnecting watch detaches without killing the VM during the 30s grace window.
     peer.emit('close')
+    assert.equal(child.stdin.writableEnded, false)
+    assert.equal(lab.hasActiveJob(), true)
+    assert.deepEqual(lab.request({ id, op: 'renew', seq: 5 }), { stage: 'ready' })
+    // Keep frames alive while detached; after 30s without watch reconnect, sweep stops with video-disconnected.
+    for (let i = 6; i <= 10; i++) {
+      now += 6000
+      child.stdout.write(line(i, 'e') + '\n')
+      lab.sweep()
+    }
     assert.equal(child.stdin.writableEnded, true)
-    assert.throws(() => lab.request({ id, op: 'renew', seq: 4 }), { code: 'LAB_ENDED' })
+    assert.throws(() => lab.request({ id, op: 'renew', seq: 5 }), { code: 'LAB_ENDED' })
+    const diag = lab.request({ id, op: 'diagnostics' }) as { stopReason?: string; active: boolean }
+    assert.equal(diag.active, false)
+    assert.equal(diag.stopReason, 'video-disconnected')
+  } finally { child.emit('close') }
+})
+
+test('watch reconnect within 30s requests keyframe, gates delta frames, restarts streamSeq at 1, and maps gesture workerSeq', () => {
+  let now = 30000
+  const stdinChunks: string[] = []
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+  })
+  child.stdin.setEncoding('utf8')
+  child.stdin.on('data', (chunk: string) => stdinChunks.push(chunk))
+  const lab = new HarmonyLab(() => child as unknown as ChildProcessWithoutNullStreams, () => now)
+  const watch = { id, op: 'watch' }
+  lab.request({ id, op: 'video' })
+  try {
+    const peer1 = new Peer()
+    lab.subscribe(watch, peer1.response())
+    child.stdout.write(line(1) + '\n' + line(2) + '\n')
+    lab.request({ id, op: 'enable', seq: 2 })
+    // Drop peer1; VM remains alive and worker continues emitting frames 3 and 4.
+    peer1.emit('close')
+    assert.equal(lab.hasActiveJob(), true)
+    now += 2000
+    child.stdout.write(line(3) + '\n' + line(4) + '\n')
+    // Reconnect peer2 within 30s.
+    now += 2000
+    const peer2 = new Peer()
+    lab.subscribe(watch, peer2.response())
+    // Initial status packet on peer2 must have length=0, seq=0, stage=ready, enabled=true.
+    assert.equal(peer2.writes.length, 1)
+    assert.equal(peer2.writes[0]!.readUInt32BE(0), 0)
+    assert.equal(peer2.writes[0]!.readUInt32BE(4), 0)
+    assert.equal(peer2.writes[0]![16] & 2, 2)
+    // Worker stdin must have received keyframe request.
+    assert.ok(stdinChunks.join('').includes('{"op":"keyframe"}\n'))
+    // Pre-keyframe delta frame 5 must be gated (not sent to peer2).
+    child.stdout.write(line(5, 'd', delta) + '\n')
+    assert.equal(peer2.writes.length, 1)
+    // Keyframe 6 opens peer2 stream at streamSeq=1 with key flag set.
+    child.stdout.write(line(6, 'e', key) + '\n')
+    assert.equal(peer2.writes.length, 2)
+    assert.equal(peer2.writes[1]!.readUInt32BE(0), key.length)
+    assert.equal(peer2.writes[1]!.readUInt32BE(4), 1)
+    assert.equal(peer2.writes[1]![16] & 1, 1)
+    // Subsequent delta frame 7 is emitted at streamSeq=2.
+    child.stdout.write(line(7, 'f', delta) + '\n')
+    assert.equal(peer2.writes.length, 3)
+    assert.equal(peer2.writes[2]!.readUInt32BE(4), 2)
+    assert.equal(peer2.writes[2]![16] & 1, 0)
+    // Gesture sent with client streamSeq=2 must be forwarded to worker with workerSeq=7!
+    stdinChunks.length = 0
+    assert.deepEqual(lab.request({ id, op: 'tap', seq: 2, points: [360, 989] }), { pending: true })
+    assert.equal(stdinChunks.join(''), '{"op":"tap","seq":7,"points":[360,989]}\n')
+    // Renew using new streamSeq=2 succeeds even though worker seq is 7.
+    assert.deepEqual(lab.request({ id, op: 'renew', seq: 2 }), { stage: 'ready' })
+    // Backpressure on peer2 (>3500ms) detaches feed rather than killing the VM immediately.
+    peer2.blocked = true
+    now += 4600
+    lab.sweep() // triggers heartbeat write -> sets blockedAt
+    now += 3600
+    lab.sweep() // triggers backpressure detach
+    assert.equal(lab.hasActiveJob(), true)
+    const peer3 = new Peer()
+    lab.subscribe(watch, peer3.response())
+    assert.equal(peer3.writes.length, 1)
   } finally { child.emit('close') }
 })
 
@@ -88,5 +169,7 @@ test('missing receiver and stalled writes expire promptly', () => {
   peer.blocked = true
   linked.attach(peer.response(), status, () => {})
   now += 1801
+  assert.equal(linked.tick(status), true)
+  now += 1700
   assert.equal(linked.tick(status), false)
 })

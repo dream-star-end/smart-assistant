@@ -79,7 +79,17 @@ def harmony(root):
         errors = {'busy': '资源繁忙或磁盘不足', 'verify': '请核对 targetSdkVersion=6.0.0(20)、单 entry 手机模块、ohos.want.action.home 和权限',
                   'build': '离线编译失败，检查 ArkTS、SDK 与工程依赖'}
         loc = info.get('location', '')
-        suffix = '：'+loc if re.fullmatch(r'[\w./-]{1,120}\.(?:ets|ts|json5?):\d{1,6}:\d{1,6}', loc) else ''
+        valid_loc = (isinstance(loc, str) and '..' not in loc and not loc.startswith('/')
+                     and re.fullmatch(r'[\w./-]{1,120}\.(?:ets|ts|json5?):\d{1,6}:\d{1,6}', loc))
+        err = info.get('error', '')
+        clean_err = re.sub(r'[\x00-\x1f\x7f]+', ' ', err).strip()[:280] if isinstance(err, str) else ''
+        if info.get('stage') == 'build' and (valid_loc or clean_err):
+            if valid_loc and clean_err:
+                raise ValueError(f'鸿蒙：离线编译失败（{loc}）：{clean_err}')
+            if valid_loc:
+                raise ValueError(f'鸿蒙：离线编译失败：{loc}')
+            raise ValueError(f'鸿蒙：离线编译失败：{clean_err}')
+        suffix = '：'+loc if valid_loc else ('：'+clean_err if clean_err else '')
         raise ValueError('鸿蒙：'+errors.get(info.get('stage'), '节点未就绪')+suffix)
     require(re.fullmatch('[0-9a-f]{64}', info['digest']) and
             re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+', info['app']) and
@@ -115,6 +125,6 @@ if __name__ == '__main__':
     try:
         main()
     except ValueError as exc:
-        sys.exit(str(exc)[:160])
+        sys.exit(str(exc)[:360])
     except (OSError, KeyError, TypeError, subprocess.SubprocessError):
         sys.exit('原生预览未完成，请检查工程或构建节点')

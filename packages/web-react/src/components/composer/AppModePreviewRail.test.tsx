@@ -3,7 +3,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, expect, test, vi } from "vitest";
 import { ChatLiveContext, type ChatLiveSource } from "../../hooks/chatLiveContext";
 import { AppModePreviewRail } from "./AppModePreviewRail";
-import { openAppDevicePreview, resetDevicePreviewStoreForTests } from "./appDeviceRequests";
+import {
+  getAppDevicePreviewOpenState,
+  openAppDevicePreview,
+  resetDevicePreviewStoreForTests,
+  toggleAppDevicePreview,
+} from "./appDeviceRequests";
 
 const { post, auth, videoFetch } = vi.hoisted(() => ({
   videoFetch: vi.fn(),
@@ -35,14 +40,29 @@ type Row = {
   output?: string;
 };
 
-function view(rows: Row[] = [], activeId = "session", onDraft?: (brief: string) => void, streaming?: Row) {
+function view(
+  rows: Row[] = [],
+  activeId = "session",
+  onDraft?: (brief: string) => void,
+  streaming?: Row,
+  extra?: {
+    paneShown?: boolean;
+    onQuickSend?: (brief: string) => void;
+    onSendToAiFix?: (payload: { text: string; screenshotFile?: File }) => void;
+  },
+) {
   const source = {
     getMessages: () => rows,
     getSession: () => ({ _streamingAssistant: streaming }),
   } as unknown as ChatLiveSource;
   return (
     <ChatLiveContext.Provider value={{ source, activeId, demo: false }}>
-      <AppModePreviewRail onDraft={onDraft} />
+      <AppModePreviewRail
+        onDraft={onDraft}
+        paneShown={extra?.paneShown}
+        onQuickSend={extra?.onQuickSend}
+        onSendToAiFix={extra?.onSendToAiFix}
+      />
     </ChatLiveContext.Provider>
   );
 }
@@ -115,7 +135,7 @@ test("默认不拉起模拟器面板也不探测路由；仅在新回复触发�
   expect(await screen.findByRole("complementary", { name: "应用开发右侧预览工作台" })).toBeVisible();
   await screen.findByText("缺少 KVM");
   expect(button("鸿蒙")).toHaveAttribute("aria-pressed", "true");
-  expect(screen.getByTestId("phone-device-frame")).toHaveAttribute("data-phone-model", "mate70");
+  expect(screen.getByTestId("phone-device-frame")).toHaveAttribute("data-phone-model", "compact");
   // Redundant developer warning wall must NOT clutter the embedded phone view
   expect(screen.queryByText(/仅供离线测试/)).toBeNull();
   expect(screen.queryByText(/在画面上点击或拖动滑动/)).toBeNull();
@@ -280,10 +300,10 @@ test("项目探测返回其他包时严格拒绝启动，不自动回落到演�
   post.mockResolvedValue({ available: true, platform: "android", app: "org.demo", digest });
   const ui = render(view());
   ui.rerender(view([suggestion()]));
-  await screen.findByText(/当前项目测试包未就绪/);
+  await screen.findByText(/当前项目构建尚未就绪/);
   expect(calls().some((c) => c.op === "start")).toBe(false);
   fireEvent.click(button("重新检测"));
-  await screen.findByText(/当前项目测试包未就绪/);
+  await screen.findByText(/当前项目构建尚未就绪/);
   expect(calls().at(-1).projectDigest).toBe(project);
 });
 
@@ -434,4 +454,127 @@ test("嵌入式 VP8 视频模式切后台标签页不断连，切回后立即补
     else Reflect.deleteProperty(document, "visibilityState");
     ctx.mockRestore();
   }
+});
+
+test("运行态收起保活秒回、toggle 接口准确同步状态，切换 paneShown 不卸载正在运行的模拟器", async () => {
+  deviceFixture(false, "harmony");
+  const ui = render(view([], "sess-keep"));
+  expect(getAppDevicePreviewOpenState("sess-keep")).toBe(false);
+
+  ui.rerender(view([{ ...suggestion(), text: "【设备预览：鸿蒙#" + project + "】" }], "sess-keep"));
+  const image = await screen.findByAltText("鸿蒙设备实时画面");
+  fireEvent.load(image);
+  expect(getAppDevicePreviewOpenState("sess-keep")).toBe(true);
+
+  // Toggling paneShown switches inline <-> overlay WITHOUT unmounting the running emulator
+  ui.rerender(
+    view([{ ...suggestion(), text: "【设备预览：鸿蒙#" + project + "】" }], "sess-keep", undefined, undefined, {
+      paneShown: true,
+    }),
+  );
+  expect(screen.getByAltText("鸿蒙设备实时画面")).toBe(image);
+  expect(calls().some((c) => c.op === "stop")).toBe(false);
+
+  ui.rerender(
+    view([{ ...suggestion(), text: "【设备预览：鸿蒙#" + project + "】" }], "sess-keep", undefined, undefined, {
+      paneShown: false,
+    }),
+  );
+  expect(screen.getByAltText("鸿蒙设备实时画面")).toBe(image);
+
+  // Clicking close while active folds into keep-alive without stopping the simulator
+  fireEvent.click(button("关闭应用开发预览"));
+  expect(screen.queryByTestId("composer-app-preview-rail")).toBeNull();
+  expect(getAppDevicePreviewOpenState("sess-keep")).toBe(false);
+  expect(calls().some((c) => c.op === "stop")).toBe(false);
+
+  // Calling toggleAppDevicePreview restores the EXACT same mounted <img> instantly!
+  toggleAppDevicePreview("sess-keep");
+  await waitFor(() => expect(screen.getByTestId("composer-app-preview-rail")).toBeVisible());
+  expect(getAppDevicePreviewOpenState("sess-keep")).toBe(true);
+  expect(screen.getByAltText("鸿蒙设备实时画面")).toBe(image);
+  expect(calls().filter((c) => c.op === "start")).toHaveLength(1);
+});
+
+test("新版本就绪展示热更新横幅，点击立即更新带 replace: true 切换新包；拖拽手柄持久化宽度", async () => {
+  deviceFixture(false, "harmony");
+  const nextSha = "c".repeat(64);
+  const firstRow = { ...suggestion(project, Date.now() + 10), text: "【设备预览：鸿蒙#" + project + "】" };
+  const secondRow = { ...suggestion(nextSha, Date.now() + 20), text: "【设备预览：鸿蒙#" + nextSha + "】" };
+
+  const ui = render(view([], "sess-hot"));
+  ui.rerender(view([firstRow], "sess-hot"));
+  const image = await screen.findByAltText("鸿蒙设备实时画面");
+  fireEvent.load(image);
+
+  // Drag resize handle left by 60px -> widens rail from 376px to 436px and persists to localStorage
+  const handle = screen.getByTestId("app-preview-resize-handle");
+  fireEvent.pointerDown(handle, { button: 0, clientX: 500 });
+  fireEvent.pointerMove(window, { clientX: 440 });
+  fireEvent.pointerUp(window, { clientX: 440 });
+  expect(localStorage.getItem("oc:app-preview-width:v1")).toBe("436");
+
+  // Newer build arrives while running old digest -> hot update banner appears
+  ui.rerender(view([firstRow, secondRow], "sess-hot"));
+  const banner = await screen.findByTestId("app-preview-hot-update-banner");
+  expect(banner).toHaveTextContent("新版本已就绪");
+
+  fireEvent.click(button("立即更新"));
+  await waitFor(() =>
+    expect(
+      calls().some(
+        (c) => c.op === "start" && c.projectDigest === nextSha && c.replace === true,
+      ),
+    ).toBe(true),
+  );
+});
+
+test("演示态展示运行我的项目并优先走 onQuickSend，运行态支持截图附日志发给 AI 修", async () => {
+  post.mockImplementation(async (_, path, init) => {
+    const body = JSON.parse(init.body);
+    if (body.op === "availability") {
+      return { available: path.endsWith("/harmony"), platform: "harmony", app: "com.clarvy.demo", digest };
+    }
+    if (body.op === "enable") return { enabled: true };
+    if (body.op === "diagnostics") {
+      return { stage: "ready", active: true, logs: ["E/ArkUI: NullPointerException at Index.ets:42"], lastError: "NullPointerException" };
+    }
+    if (body.op === "poll") {
+      return {
+        stage: "ready",
+        seq: 1,
+        enabled: true,
+        pending: false,
+        fresh: true,
+        remaining: 600000,
+        png: body.seq !== 1 ? "aQ==" : undefined,
+      };
+    }
+    return {};
+  });
+  const onQuickSend = vi.fn();
+  const onDraft = vi.fn();
+  const onSendToAiFix = vi.fn();
+
+  const ui = render(view([], "sess-demo", onDraft, undefined, { onQuickSend, onSendToAiFix }));
+  ui.rerender(
+    view([{ id: "d1", role: "assistant", text: "【设备预览：鸿蒙】", ts: Date.now() + 10 }], "sess-demo", onDraft, undefined, {
+      onQuickSend,
+      onSendToAiFix,
+    }),
+  );
+  const image = await screen.findByAltText("鸿蒙设备实时画面");
+  fireEvent.load(image);
+
+  expect(screen.getByText("演示体验")).toBeVisible();
+  fireEvent.click(button("运行我的项目"));
+  expect(onQuickSend).toHaveBeenCalledTimes(1);
+  expect(onDraft).not.toHaveBeenCalled();
+
+  fireEvent.click(button("发给 AI 修"));
+  await waitFor(() => expect(onSendToAiFix).toHaveBeenCalledTimes(1));
+  const payload = onSendToAiFix.mock.calls[0]![0];
+  expect(payload.text).toContain("NullPointerException at Index.ets:42");
+  expect(payload.screenshotFile).toBeInstanceOf(File);
+  expect(payload.screenshotFile?.name).toBe("simulator-screenshot.png");
 });

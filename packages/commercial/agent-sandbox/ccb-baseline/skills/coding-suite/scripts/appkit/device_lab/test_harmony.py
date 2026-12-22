@@ -1,8 +1,10 @@
 """Offline command/parser tests using synthetic HDC output, no attached device."""
 from pathlib import Path
+import sys
 import unittest
 from unittest.mock import Mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harmony
 
 WINDOW = b"""WindowName DisplayId Pid WinId Type Mode Flag ZOrd Orientation [ x y w h ]
@@ -169,3 +171,64 @@ Focus window: 31
             with self.assertRaises(RuntimeError):
                 harmony.Harmony(self.run,'USB001',app,'EntryAbility')
         self.run.assert_not_called()
+
+    def test_system_permission_dialog_tolerated_while_main_visible(self):
+        perm_dump = b"""WindowName DisplayId Pid WinId Type Mode Flag ZOrd Orientation [ x y w h ]
+demo0                 0 10733 11 1 1 1 1 0 [ 0 72 720 1136 ]
+com.ohos.permissionmanager 0 2200 55 1 1 1 50 0 [ 40 500 640 400 ]
+--------------------------------------------------------------
+Focus window: 55
+"""
+        grant_dump = perm_dump.replace(b'com.ohos.permissionmanager', b'GrantAbility0')
+        sys_dialog_dump = perm_dump.replace(b'com.ohos.permissionmanager', b'SCBSystemDialog1')
+        for dump in (perm_dump, grant_dump, sys_dialog_dump):
+            self.run.side_effect = [b'10733', dump]
+            self.assertTrue(self.device.foreground())
+            self.assertEqual(self.device.bounds, (0, 72, 720, 1208))
+
+    def test_longpress_text_key_and_relaunch(self):
+        self.run.side_effect = [
+            b'10733\n', WINDOW,
+            b'', b'', b'', b'', b'', b'', b'',
+            b'start ability successfully.\n',
+            b'force stop process successfully.\n',
+            b'start ability successfully.\n',
+        ]
+        self.assertTrue(self.device.foreground())
+        self.device.longpress(100, 200)
+        self.device.text("hello; rm -rf /\n中文")
+        self.device.key('enter')
+        self.device.key('backspace')
+        self.device.key('home')
+        self.device.key('relaunch')
+        cmds = self.commands()
+        self.assertIn(['shell', 'uitest', 'uiInput', 'longClick', '100', '200'], cmds)
+        self.assertIn(['shell', 'uitest', 'uiInput', 'text', "'hello; rm -rf /'"], cmds)
+        self.assertIn(['shell', 'uitest', 'uiInput', 'keyEvent', '2054'], cmds)
+        self.assertIn(['shell', 'uitest', 'uiInput', 'text', "'中文'"], cmds)
+        self.assertIn(['shell', 'uitest', 'uiInput', 'keyEvent', '2055'], cmds)
+        self.assertIn(['shell', 'uitest', 'uiInput', 'keyEvent', 'Home'], cmds)
+        self.assertIn(['shell', 'aa', 'force-stop', 'org.example.demo'], cmds)
+        for bad_text in ('', 'x' * 501, 'bad\x00x', 'bad\rx', 123):
+            with self.assertRaises(RuntimeError):
+                self.device.text(bad_text)
+        with self.assertRaises(RuntimeError):
+            self.device.key('power')
+
+    def test_recent_logs_filters_sanitizes_and_falls_back_to_last_pid(self):
+        raw = (
+            b'08-28 10:19:16.872   618 17729 I C0/user: normal info\n'
+            b'08-28 10:19:16.873   618 17729 E C0/user: JS Error at /home/dev/secret.ets token=abcd123456\n'
+            b'08-28 10:19:16.874  9999 17729 F C0/user: other pid fatal\n'
+            b'08-28 10:19:16.875   618 17729 F C0/user: ' + b'A' * 300 + b'\n'
+        )
+        self.run.side_effect = [b'618', raw]
+        logs = self.device.recent_logs(25)
+        self.assertEqual(len(logs), 2)
+        self.assertNotIn('/home/dev/', logs[0])
+        self.assertNotIn('abcd123456', logs[0])
+        self.assertLessEqual(len(logs[1]), 220)
+        # After app crash (pidof empty), falls back to cached _last_pid.
+        self.run.side_effect = [b'', raw]
+        logs_after_crash = self.device.recent_logs(25)
+        self.assertEqual(len(logs_after_crash), 2)
