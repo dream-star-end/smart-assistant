@@ -4,6 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { atImageBoundary, holdImagePeers } from "../dispatch/imageHandoffGate.js";
 
 import type { AdmitUserTurnInput, AdmitUserTurnResult } from "../db/pgSessionsBackend.js";
 import { ModelSwitchCostError, type ModelSwitchCostService } from "../billing/modelSwitchCost.js";
@@ -308,6 +309,71 @@ describe("injectCronOriginTurn stamps admit + inbound.model", () => {
     });
     assert.deepEqual(result, { kind: "failed", reason: "dispatch_rejected" });
     assert.equal(secondCalls, 0);
+  });
+
+  test("OCV5-1543: writer disappears during model lookup; no unbound admission, retry on new writer once", async () => {
+    const admits: AdmitUserTurnInput[] = [];
+    const sent: string[] = [];
+    const carrier = (id: number): CronOriginExecutor => Object.assign(
+      ({ admitted }: Parameters<CronOriginExecutor>[0]) => {
+        sent.push(admitted.clientMessageId);
+        return { kind: "claimed" as const };
+      },
+      { agentContainerId: id, runtimeKind: "docker" as const },
+    );
+    let live = [carrier(7143)];
+    const run = (retire: boolean) => executeCronOriginInject({
+      input,
+      getExecutors: () => live,
+      lookupSessionModel: async () => {
+        if (retire) live = [];
+        return "grok-build";
+      },
+      admitUserTurn: async a => { admits.push(a); return fakeAdmitted(a); },
+    });
+    assert.equal((await run(true)).kind, "no_transport");
+    assert.equal(admits.length, 0);
+    assert.deepEqual(sent, []);
+    live = [carrier(7144)];
+    assert.equal((await run(false)).kind, "injected");
+    assert.deepEqual(admits.map(a => a.agentContainerId), [7144]);
+    assert.deepEqual(sent, [input.clientMessageId]);
+  });
+
+  test("OCV5-1543: held writer parks new durable deliveries, not other generations or admitted claims", async () => {
+    const id = 9154312;
+    const sent: string[] = [];
+    const admitted: string[] = [];
+    let gate: ReturnType<typeof holdImagePeers> = holdImagePeers(id);
+    const run = (clientMessageId: string, containerId = id, race = false) => executeCronOriginInject({
+      input: { ...input, clientMessageId },
+      getExecutors: () => [Object.assign(() => {
+        sent.push(clientMessageId);
+        return { kind: "claimed" as const };
+      }, { agentContainerId: containerId, runtimeKind: "docker" as const })],
+      admitUserTurn: async a => {
+        admitted.push(clientMessageId);
+        if (race) gate = holdImagePeers(id);
+        return fakeAdmitted(a);
+      },
+    });
+    try {
+      assert.ok(gate);
+      assert.equal((await run("lsc-wait")).kind, "no_transport");
+      assert.equal((await run(input.clientMessageId)).kind, "no_transport");
+      assert.equal(admitted.length, 0);
+      assert.equal((await run("lsc-other", id + 1)).kind, "injected");
+      assert.equal((await run("manual-send")).kind, "injected");
+      gate.finish(false);
+      // An outstanding handoff intent alone is not a transport outage.
+      atImageBoundary(id, () => {});
+      assert.equal((await run("lsc-wait", id, true)).kind, "injected");
+      assert.deepEqual(admitted, ["lsc-other", "manual-send", "lsc-wait"]);
+      assert.deepEqual(sent, admitted);
+    } finally {
+      gate?.finish(false);
+      atImageBoundary(id);
+    }
   });
 
   test("executor carrier metadata stamps agentContainerId and runtimeKind at admission", async () => {

@@ -123,8 +123,12 @@ export function settleControlItem(
     rememberSettledPermissionRequestId(sess, item.requestId)
     const permission = sess.messages.find((message) => message.requestId === item.requestId)
     if (permission) {
-      permission._resolved = true
-      permission._behavior = item.behavior
+      // A sibling tab may have won. Cleaning up our pending control after a
+      // settlement must not replace the server's decision with our proposal.
+      if (!permission._resolved) {
+        permission._resolved = true
+        permission._behavior = item.behavior
+      }
       permission._controlPending = false
     }
   }

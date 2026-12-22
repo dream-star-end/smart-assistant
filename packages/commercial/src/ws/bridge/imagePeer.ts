@@ -1,5 +1,7 @@
 import { WebSocket, type RawData } from "ws";
-import { BROWSER_HOLD_MS, BROWSER_YIELD_MS, registerImagePeer, reserveImageBoundary } from "../../dispatch/imageHandoffGate.js";
+import {
+  BROWSER_HOLD_MS, BROWSER_YIELD_MS, registerImagePeer, reserveImageBoundary, signalImageBoundary,
+} from "../../dispatch/imageHandoffGate.js";
 import { hasOpenDispatchStreams, hasPendingDispatchWork } from "./connectionDispatch.js";
 import { CLOSE_BRIDGE } from "./constants.js";
 import type { BridgeConnectionCtx, EarlyMessage } from "./types.js";
@@ -122,9 +124,14 @@ export function installImagePeer(ctx: BridgeConnectionCtx, reattach: ReattachBro
     closeWsSafely(ws, CLOSE_BRIDGE.SERVER_RESTART, "server_restart");
     ctx.cleanup("client_close", true);
   } else {
+    const registeredId = ctx.containerId!;
     ctx.unregisterImagePeer = () => {
       if (!ctx.transferringBrowser) clearTimeout(watchdog);
       unregister();
+      // A departing busy tab may leave other *idle* tabs behind. The peer
+      // registry only observes the last disconnect. Recheck without charging
+      // another yield; the PG and gateway fences still include headless work.
+      if (!holding && !ctx.transferringBrowser) signalImageBoundary(registeredId);
     };
     ctx.imageHello = new Map();
   }

@@ -6,6 +6,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Pool } from 'pg'
+import { atImageBoundary, imageBoundaryEdge, writerWaitMs } from '../dispatch/imageHandoffGate.js'
 import {
   pauseRecoveryForRefusal,
   pauseRecoveryJobsForRefusedDispatches,
@@ -52,17 +53,21 @@ test('a refused recovery job pauses (with its admitted dispatch when bound); fen
   { skip: !url }, async () => {
   const pool = new Pool({ connectionString: url, max: 1 })
   const client = await pool.connect()
+  const id = 9154316
+  atImageBoundary(id, () => {})
+  atImageBoundary(id + 1, () => {})
   try {
     await client.query(`CREATE TEMP TABLE turn_dispatches (dispatch_id uuid PRIMARY KEY, status text NOT NULL,
       outcome text, failure_code text, owner_id text, lease_epoch bigint NOT NULL, lease_until timestamptz,
-      terminal_at timestamptz, last_attempt_at timestamptz)`)
+      terminal_at timestamptz, last_attempt_at timestamptz, agent_container_id bigint)`)
     await client.query(`CREATE TEMP TABLE turn_recovery_jobs (job_id text PRIMARY KEY, status text NOT NULL,
       lease_owner text, lease_epoch bigint NOT NULL, lease_until timestamptz, dispatch_id uuid,
       pause_reason text, terminal_outcome text, transport_wait_attempt integer NOT NULL DEFAULT 0,
       next_attempt_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())`)
     const d = (n: number) => `00000000-0000-4000-8000-00000000000${n}`
-    await client.query(`INSERT INTO turn_dispatches (dispatch_id,status,owner_id,lease_epoch) VALUES
-      ($1,'admitted','bridge-1',3), ($2,'admitted','bridge-1',3), ($3,'admitted','bridge-1',3)`, [d(1), d(2), d(3)])
+    await client.query(`INSERT INTO turn_dispatches (dispatch_id,status,owner_id,lease_epoch,agent_container_id) VALUES
+      ($1,'admitted','bridge-1',3,$4), ($2,'admitted','bridge-1',3,$5), ($3,'admitted','bridge-1',3,NULL)`,
+      [d(1), d(2), d(3), id, id + 1])
     await client.query(`INSERT INTO turn_recovery_jobs (job_id,status,lease_owner,lease_epoch,dispatch_id) VALUES
       ('unbound','leased','master-a',7,NULL), ('unbound-stale','leased','master-a',8,NULL),
       ('bound','leased','master-a',7,$1), ('bound-wrong-owner','leased','master-a',7,$2),
@@ -74,10 +79,15 @@ test('a refused recovery job pauses (with its admitted dispatch when bound); fen
     assert.equal(await pauseRecoveryForRefusal(db, job('unbound-stale'), 'UNAUTHORIZED_MODEL'), false, 'lost lease')
     assert.equal(await pauseRecoveryForRefusal(db, job('bound'), 'MODEL_NOT_AVAILABLE'), false,
       'a bound job is left to the pre-forward exit')
+    const before = imageBoundaryEdge(id)
+    const other = imageBoundaryEdge(id + 1)
     assert.equal(await pauseRecoveryPreReceipt(db, { job: job('bound'), dispatchId: d(1), dispatchOwner: 'bridge-1',
       dispatchLeaseEpoch: 3, reason: 'MODEL_NOT_AVAILABLE' }), true)
+    assert.notEqual(imageBoundaryEdge(id), before, 'SQL returns the actual bound writer')
+    assert.equal(writerWaitMs(id), 0, 'headless refusal must not pause the browser')
     assert.equal(await pauseRecoveryPreReceipt(db, { job: job('bound-wrong-owner'), dispatchId: d(2),
       dispatchOwner: 'bridge-2', dispatchLeaseEpoch: 3, reason: 'MODEL_NOT_AVAILABLE' }), false, 'dispatch fence')
+    assert.equal(imageBoundaryEdge(id + 1), other, 'wrong owner must not wake a writer')
     assert.equal(await releaseRecoveryPreReceipt(db, { job: job('bound-transient'), dispatchId: d(3),
       dispatchOwner: 'bridge-1', dispatchLeaseEpoch: 3 }), true)
 
@@ -97,5 +107,10 @@ test('a refused recovery job pauses (with its admitted dispatch when bound); fen
       { id: d(2), status: 'admitted', outcome: null, failure_code: null, ended: false },
       { id: d(3), status: 'admitted', outcome: null, failure_code: null, ended: false },
     ])
-  } finally { client.release(); await pool.end() }
+  } finally {
+    atImageBoundary(id)
+    atImageBoundary(id + 1)
+    client.release()
+    await pool.end()
+  }
 })

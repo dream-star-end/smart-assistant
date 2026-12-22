@@ -4,7 +4,7 @@ Exercises v5_pool_permit, v5_pool_vm_once, v5_pool_ingress, and v5_pool_broker
 end-to-end using real Unix sockets, real git repositories, real SQLite release
 queue DBs, and real /proc/locks parsing -- never touches commercial hosts or KVM.
 """
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 import hashlib
 import importlib.util
 import io
@@ -43,6 +43,36 @@ LOCK_1 = '1' * 64
 LOCK_2 = '2' * 64
 LOCK_3 = '3' * 64
 LOCK_4 = '4' * 64
+
+
+def _start_listener(test, module, server, path):
+    """Wait for the real fixture listener, not the pathname created by bind()."""
+    ready = Future()
+
+    class Listener(socket.socket):
+        def listen(self, backlog):
+            super().listen(backlog)
+            if self.getsockname() == str(path):
+                ready.set_result(self)
+
+    def serve():
+        try:
+            server.serve_forever()
+        except BaseException as exc:
+            if ready.done():
+                raise
+            ready.set_exception(exc)
+
+    # Scope observation to this fixture module. Never patch client connects
+    # or consume a worker with a synthetic readiness request.
+    sockets = SimpleNamespace(**vars(socket))
+    sockets.socket = Listener
+    thread = threading.Thread(target=serve, daemon=True)
+    with patch.object(module, 'socket', sockets):
+        thread.start()
+        test.addCleanup(lambda: (server.stop(), thread.join(timeout=3)))
+        listener = ready.result(timeout=2.5)
+        test.assertTrue(listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN))
 
 
 def _make_proc(root, mem_kb=24 * 1024 * 1024, cpu_psi='0.50', mem_psi='0.10', io_psi='0.20', locks=''):
@@ -231,13 +261,7 @@ class PermitDaemonTests(unittest.TestCase):
             )
 
         daemon = permit_mod.PermitDaemon(cfg, probe_fn=dynamic_probe)
-        t = threading.Thread(target=daemon.serve_forever, daemon=True)
-        t.start()
-        self.addCleanup(lambda: (daemon.stop(), t.join(timeout=3)))
-        for _ in range(50):
-            if cfg.ctl_sock.exists():
-                break
-            time.sleep(0.05)
+        _start_listener(self, permit_mod, daemon, cfg.ctl_sock)
 
         def ctl(payload):
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
@@ -503,13 +527,7 @@ class EndToEndBrokerIngressTests(unittest.TestCase):
             tick_sec=0.1,
         )
         pdaemon = permit_mod.PermitDaemon(pcfg, probe_fn=probe_fn)
-        pt = threading.Thread(target=pdaemon.serve_forever, daemon=True)
-        pt.start()
-        self.addCleanup(lambda: (pdaemon.stop(), pt.join(timeout=3)))
-        for _ in range(50):
-            if pcfg.ctl_sock.exists():
-                break
-            time.sleep(0.05)
+        _start_listener(self, permit_mod, pdaemon, pcfg.ctl_sock)
 
         # 2. Start IngressServer with fake VM peer & fstrim observer
         events = {'starts': 0, 'stops': 0, 'fstrims': 0, 'vm_rc': 0, 'tamper': False, 'unpacked_tree': None}
@@ -580,13 +598,7 @@ class EndToEndBrokerIngressTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 ingress_mod.permit_ctl_call(icfg, {'op': 'status'})
         iserver = ingress_mod.IngressServer(icfg)
-        it = threading.Thread(target=iserver.serve_forever, daemon=True)
-        it.start()
-        self.addCleanup(lambda: (iserver.stop(), it.join(timeout=3)))
-        for _ in range(50):
-            if icfg.ingress_sock.exists():
-                break
-            time.sleep(0.05)
+        _start_listener(self, ingress_mod, iserver, icfg.ingress_sock)
 
         # Direct Unix transport mimicking ssh_client_relay -> ingress.sock
         class UnixTransport:
@@ -625,13 +637,7 @@ class EndToEndBrokerIngressTests(unittest.TestCase):
             deps_builder=fake_deps_builder,
         )
         bserver = broker_mod.BrokerServer(bcfg)
-        bt = threading.Thread(target=bserver.serve_forever, daemon=True)
-        bt.start()
-        self.addCleanup(lambda: (bserver.stop(), bt.join(timeout=3)))
-        for _ in range(50):
-            if bcfg.guest_sock.exists():
-                break
-            time.sleep(0.05)
+        _start_listener(self, broker_mod, bserver, bcfg.guest_sock)
 
         def call_broker(req):
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:

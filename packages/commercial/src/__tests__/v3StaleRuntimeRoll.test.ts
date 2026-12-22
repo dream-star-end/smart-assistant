@@ -50,7 +50,10 @@ import {
 import { SYNTHETIC_EVAL_MANIFEST_LABEL } from "../agent-sandbox/syntheticEvalOverlay.js";
 import { makeImageHandoff, matchesImageReceipt } from "../agent-sandbox/v3ImageHandoff.js";
 import { makeUidSingleflight } from "../agent-sandbox/ensureContainerSingleflight.js";
-import { atImageBoundary, noteImageTurnEnd, registerImagePeer, signalImageBoundary, writerWaitMs } from "../dispatch/imageHandoffGate.js";
+import {
+  atImageBoundary, cancelImageReservation, imageBoundaryEdge, noteImageTurnEnd, registerImagePeer,
+  reserveImageBoundary, signalImageBoundary, withdrawImageYield, writerWaitMs,
+} from "../dispatch/imageHandoffGate.js";
 import { hydrateDurableRetiringContainers } from "../bootstrap/runtimeSupervisorBootstrap.js";
 import { RUNTIME_CHANNEL_LABEL_KEY } from "../compute-pool/containerService.js";
 import { resetPool, setPoolOverride } from "../db/index.js";
@@ -119,6 +122,8 @@ class StaleRollFakePool {
   onBeforeCommit?: () => void;
   onAfterCommit?: () => void;
   sawDeployStateForShare = false;
+  boundaryReads = 0;
+  afterBoundaryRead?: () => void;
   eventLog: string[] = [];
   inTx = false;
 
@@ -229,7 +234,13 @@ class StaleRollFakePool {
     if (/FROM deploy_state/i.test(trimmed)) {
       if (trimmed.includes("active_release=")) {
         if (params?.[1] !== "/live" || this.deployState?.phase !== "stable") return { rowCount: 0, rows: [] };
-        return { rowCount: 1, rows: [{ version: this.deployState.lock_version, busy: this.hasInFlightTurn(Number(params?.[0])) }] };
+        this.boundaryReads++;
+        const id = Number(params?.[0]);
+        const overlap = this.turns.filter(turn => turn.agent_container_id === id &&
+          ["admitted", "accepted", "rejecting"].includes(turn.status)).length > 1;
+        const snapshot = { version: this.deployState.lock_version, busy: this.hasInFlightTurn(id), overlap };
+        this.afterBoundaryRead?.();
+        return { rowCount: 1, rows: [snapshot] };
       }
       if (/FOR SHARE/i.test(trimmed)) {
         this.sawDeployStateForShare = true;
@@ -1173,6 +1184,9 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
         assert.equal(await verify(), true, "published but hot import still pending");
         serving = true;
         assert.equal(await verify(), false, "exact hot generation serves verification");
+        const hotProbes = probes;
+        assert.deepEqual(await Promise.all([verify(), verify()]), [false, false]);
+        assert.equal(probes, hotProbes + 2, "parallel allows must each prove their own readiness");
         rollBack = true;
         assert.equal(await verify(), true, "pointer changed while probing");
         rollBack = false;
@@ -1212,7 +1226,46 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
         assert.equal(wakes, 0);
         pool.seedTurn({ agent_container_id: id, status: "accepted", at: minutesAgo(1) });
         await deps.imageHandoff.discover(1);
-        assert.equal(await deps.imageHandoff.beforeVerify!(BigInt(uid)), true);
+        const coldReads = pool.boundaryReads;
+        const burst = await Promise.all(Array.from({ length: 9 }, verify));
+        assert.ok(burst.every(blocked => blocked === true));
+        assert.equal(await verify(), true);
+        assert.equal(pool.boundaryReads, coldReads + 1, "nine concurrent and one adjacent callback share one busy denial");
+        pointer = JSON.stringify({ ...receipt, sha256: "4".repeat(64) });
+        assert.equal(await verify(), true);
+        assert.equal(pool.boundaryReads, coldReads + 2, "a new sealed generation cannot reuse the previous denial");
+        pool.seedTurn({ agent_container_id: id, status: "accepted", at: minutesAgo(2) });
+        noteImageTurnEnd(id);
+        assert.ok(writerWaitMs(id) > 0);
+        assert.equal(await verify(), true);
+        assert.equal(pool.boundaryReads, coldReads + 3, "terminal edge invalidates busy denial");
+        assert.equal(writerWaitMs(id), 0, "an overlapping reader must not cost every tab eight seconds");
+        atImageBoundary(id);
+        await deps.imageHandoff.discover(1);
+        pool.afterBoundaryRead = () => {
+          pool.afterBoundaryRead = undefined;
+          noteImageTurnEnd(id);
+        };
+        await deps.imageHandoff.discover(1);
+        assert.ok(writerWaitMs(id) > 0, "a delayed PG snapshot must not clear the newer boundary");
+        atImageBoundary(id);
+        await deps.imageHandoff.discover(1);
+        pool.afterBoundaryRead = () => {
+          pool.afterBoundaryRead = undefined;
+          reserveImageBoundary(id, () => true);
+        };
+        await deps.imageHandoff.discover(1);
+        assert.deepEqual(events.splice(0), ["hold"], "an older busy snapshot cannot release a newer reservation");
+        cancelImageReservation(id);
+        assert.deepEqual(events.splice(0), ["release"]);
+        pool.turns.pop();
+        atImageBoundary(id);
+        await deps.imageHandoff.discover(1);
+        noteImageTurnEnd(id);
+        assert.equal(await verify(), true);
+        assert.ok(writerWaitMs(id) > 0, "one row may be the uncommitted final CAS; retain its edge");
+        atImageBoundary(id);
+        await deps.imageHandoff.discover(1);
         assert.equal(wakes, 0, "background discovery must not run readiness/self-heal on an accepted turn");
         assert.equal((await ensure(BigInt(uid))).containerId, id);
         assert.equal(row.update_required, false);
@@ -2558,6 +2611,43 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
       assert.equal(isContainerStopFenced(containerId), false);
     }
   });
+});
+
+test("OCV5-1541: stale overlap evidence cannot release a newer reservation or suppress the final CAS retry", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const id = 9154101;
+  let checks = 0;
+  const waits: number[] = [];
+  const events: string[] = [];
+  const off = registerImagePeer(id, {
+    idle: () => true, yieldTurns: wait => waits.push(wait),
+    hold: () => events.push("hold"), release: () => events.push("release"), replace: () => events.push("replace"),
+  });
+  try {
+    atImageBoundary(id, () => { checks++; });
+    noteImageTurnEnd(id);
+    const stale = imageBoundaryEdge(id);
+    noteImageTurnEnd(id);
+    withdrawImageYield(id, stale);
+    assert.ok(writerWaitMs(id) > 0);
+    withdrawImageYield(id, imageBoundaryEdge(id));
+    assert.deepEqual(waits, [8000, 0]);
+    t.mock.timers.tick(100);
+    await Promise.resolve();
+    t.mock.timers.tick(400);
+    await Promise.resolve();
+    assert.equal(checks, 2, "trailing check must survive advisory release");
+    const prior = imageBoundaryEdge(id);
+    reserveImageBoundary(id, () => true);
+    assert.notEqual(imageBoundaryEdge(id), prior);
+    withdrawImageYield(id, prior);
+    assert.deepEqual(events, ["hold"]);
+    cancelImageReservation(id);
+    assert.deepEqual(events, ["hold", "release"]);
+  } finally {
+    atImageBoundary(id);
+    off?.();
+  }
 });
 
 test("OCV5-1393: coalesced headless terminal edges survive an in-progress check and cannot revive a canceled handoff", async () => {

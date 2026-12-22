@@ -436,6 +436,39 @@ test("OCV5-1393: browser gets writer preference only at a real edge; preview and
   }
 });
 
+test("OCV5-1543: loss of one of two tabs rechecks the waiting writer without yielding the survivor", async () => {
+  const id = 9154301;
+  let port = 0;
+  const rig = await startRig({
+    imageHandoffEnabled: true,
+    resolve: async () => ({ host: "127.0.0.1", port, containerId: id }),
+  });
+  port = rig.containerPort;
+  const token = await makeJwt("1543");
+  const first = openClient(rig.gatewayPort, token);
+  const second = openClient(rig.gatewayPort, token);
+  const yields: number[] = [];
+  let checks = 0;
+  try {
+    await Promise.all([waitMessage(first), waitMessage(second)]);
+    second.on("message", data => {
+      const msg = JSON.parse(data.toString());
+      if (msg.type === "sys.runtime_yield") yields.push(msg.waitMs);
+    });
+    atImageBoundary(id, () => { checks++; });
+    first.close();
+    await waitFor(() => checks === 1);
+    assert.equal(second.readyState, WebSocket.OPEN);
+    assert.deepEqual(yields, []);
+    assert.equal(rig.containerSeen.length, 0);
+  } finally {
+    atImageBoundary(id);
+    first.close();
+    second.close();
+    await stopRig(rig);
+  }
+});
+
 test("OCV5-1393: legacy clients cannot steal a waiting writer's idle edge; PG busy releases the untouched frame", async () => {
   let id = 9139311;
   let port = 0;
