@@ -36,11 +36,15 @@ import {
 import {
   type AntigravityPoolOutcome,
   classifyAntigravityUpstream,
+  formatAntigravity403ErrorSummary,
   parseRetryAfterMs,
   type pickAntigravityAccount,
   reportAntigravityOutcome,
 } from '../account-pool/antigravityPool.js'
-import { loadAntigravityRelayProject } from '../account-pool/antigravityQuota.js'
+import {
+  extractSanitizedAntigravityReason,
+  loadAntigravityRelayProject,
+} from '../account-pool/antigravityQuota.js'
 import { createAntigravitySpill, inspectAntigravityRefusal, type AntigravitySpill } from './antigravityHandoff.js'
 import { directEgressDispatcher } from '../account-pool/egressDispatcher.js'
 import { renewInflight } from '../account-pool/policy/affinity.js'
@@ -852,7 +856,9 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
         if (upstream.statusCode >= 200 && upstream.statusCode < 300) reservation.slot.spill = next.target
       }
       stage('headers_received', { statusCode: upstream.statusCode })
-      const reportStatus = (status: number): void => {
+      let outcomeReported = false
+      const reportStatus = (status: number, authBodyText?: string | null): void => {
+        outcomeReported = true
         const classified = quotaOutcome ?? classifyAntigravityUpstream(status, upstream.headers, now())
         // A 5xx on a generate call is the model's capacity (other models on the
         // account keep working): cool that model, not the whole account.
@@ -860,11 +866,16 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
           generate && classified.kind === 'upstream_error'
             ? { kind: 'model_unavailable' }
             : classified
-        void reportOutcome(
-          accountId,
-          outcome,
-          outcome.kind === 'success' ? null : `antigravity_http_${status}`,
-        ).catch(() => {})
+        const detail =
+          outcome.kind === 'success'
+            ? null
+            : status === 403 && outcome.kind === 'auth_invalid'
+              ? formatAntigravity403ErrorSummary({
+                  rpc,
+                  reason: extractSanitizedAntigravityReason(authBodyText ?? null, 403),
+                })
+              : `antigravity_http_${status}`
+        void reportOutcome(accountId, outcome, detail).catch(() => {})
         if (generate && !isAntigravityOrchestratorAuxUpstream(meteredUpstream)) {
           const modelOk = classified.kind === 'success'
           if (modelOk || classified.kind === 'upstream_error') {
@@ -872,7 +883,14 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
           }
         }
       }
-      if (!generate) reportStatus(upstream.statusCode)
+      // Metadata 2xx (e.g. loadCodeAssist / listExperiments) never proves model
+      // generation works and must not reset auth backoff or clear last_error.
+      // Metadata errors (>= 400) are still reported; 401/403 wait for the short
+      // body prefix so a sanitized reason code can be recorded.
+      const captureAuthBody = upstream.statusCode === 401 || upstream.statusCode === 403
+      if (!generate && upstream.statusCode >= 400 && !captureAuthBody) {
+        reportStatus(upstream.statusCode)
+      }
       res.statusCode = upstream.statusCode
       for (const [rawKey, rawValue] of Object.entries(upstream.headers)) {
         if (!HOP.has(rawKey.toLowerCase()) && rawValue !== undefined) {
@@ -889,27 +907,43 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
       let holding = !!tap && upstream.statusCode < 400
       const held: Buffer[] = []
       let heldBytes = 0
-      for await (const chunk of responseBody) {
-        if ((chunk as Buffer).length > 0) stage('first_byte')
-        tap?.push(chunk as Buffer)
-        if (holding) {
-          held.push(chunk as Buffer)
-          heldBytes += (chunk as Buffer).length
-          if (tap!.mayBeRetirementNotice && heldBytes <= 64 * 1024) continue
-          holding = false
-          const first = Buffer.concat(held)
-          held.length = 0
-          if (res.destroyed || !res.write(first)) downstreamOpen = await drainedOrClosed(res)
-          continue
+      const authBodyChunks: Buffer[] = []
+      let authBodyBytes = 0
+      try {
+        for await (const chunk of responseBody) {
+          const buf = chunk as Buffer
+          if (buf.length > 0) stage('first_byte')
+          if (captureAuthBody && authBodyBytes < 4096) {
+            const remaining = 4096 - authBodyBytes
+            authBodyChunks.push(buf.length > remaining ? buf.subarray(0, remaining) : buf)
+            authBodyBytes += Math.min(buf.length, remaining)
+          }
+          tap?.push(buf)
+          if (holding) {
+            held.push(buf)
+            heldBytes += buf.length
+            if (tap!.mayBeRetirementNotice && heldBytes <= 64 * 1024) continue
+            holding = false
+            const first = Buffer.concat(held)
+            held.length = 0
+            if (res.destroyed || !res.write(first)) downstreamOpen = await drainedOrClosed(res)
+            continue
+          }
+          if (!downstreamOpen) continue
+          if (res.destroyed || !res.write(buf)) downstreamOpen = await drainedOrClosed(res)
         }
-        if (!downstreamOpen) continue
-        if (res.destroyed || !res.write(chunk)) downstreamOpen = await drainedOrClosed(res)
+      } finally {
+        if (!outcomeReported && captureAuthBody) {
+          const authBodyText =
+            authBodyChunks.length > 0 ? Buffer.concat(authBodyChunks).toString('utf8') : null
+          reportStatus(upstream.statusCode, authBodyText)
+        }
       }
       if (tap) {
         tap.end()
         const usage = tap.usage
         const effectiveStatus = tap.retired ? 410 : upstream.statusCode
-        reportStatus(effectiveStatus)
+        if (!outcomeReported) reportStatus(effectiveStatus)
         // Record before ending the response: the CLI only finishes the turn
         // after this stream ends, so settlement always sees the row.
         const row: AntigravityUsageRow = {

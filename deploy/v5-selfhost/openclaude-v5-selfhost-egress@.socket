@@ -19,6 +19,7 @@ Before=shutdown.target
 [Socket]
 ListenStream=172.31.0.1:18892
 ReusePort=yes
+FreeBind=true
 Backlog=511
 NoDelay=true
 # 只把 fd 交给同名 service 实例;socket 自身不 accept。

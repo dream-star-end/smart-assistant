@@ -9,6 +9,9 @@ Type=oneshot
 User=root
 EnvironmentFile=-/opt/openclaude/v5-selfhost-watch/watch.env
 ExecStart=/opt/openclaude/v5-selfhost-watch/watch.sh
+RuntimeDirectory=openclaude-v5-selfhost
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 Nice=10
 TimeoutStartSec=120
 

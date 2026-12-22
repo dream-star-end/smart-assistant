@@ -13,6 +13,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
 import { AntigravityOAuthError } from '../../account-pool/antigravityOAuth.js'
 import { getDispatcherForAccount } from '../../account-pool/egressDispatcher.js'
+import { recordPoolEvent } from '../../account-pool/policy/events.js'
 import {
   completeAntigravityAccountAuth,
   startAntigravityAccountAuth,
@@ -278,6 +279,19 @@ export async function handleAdminAntigravityAccountPatch(
     [id, nextStatus, hasEgressProxyId, nextProxyId, hasPersonaTimezone, nextTimezone],
   )
   if (updated.rowCount === 0) throw new HttpError(404, 'NOT_FOUND', 'account not found')
+
+  if (nextStatus === 'active' && !overrides?.pool) {
+    await recordPoolEvent({
+      service: 'gemini',
+      memberKind: 'account',
+      memberId: id,
+      outcome: 'admin_enable',
+      fromStatus: null,
+      toStatus: 'active',
+      reason: null,
+      until: null,
+    })
+  }
 
   if (hasEgressProxyId && nextProxyId === null) {
     await getDispatcherForAccount(`ag:${id}`, null, null)

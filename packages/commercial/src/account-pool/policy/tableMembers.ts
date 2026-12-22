@@ -8,7 +8,7 @@
  */
 
 import { query } from '../../db/queries.js'
-import { DEFAULT_POLICY, decide, decideProbe, type MemberStatus, type Transition } from './decide.js'
+import { DEFAULT_POLICY, type PolicyConfig, decide, decideProbe, type MemberStatus, type Transition } from './decide.js'
 import { recordPoolEvent, type PoolMemberKind } from './events.js'
 import { outcomeLabel, type CooldownReason, type PoolOutcome } from './outcome.js'
 import type { DueProbe, ProbeResult } from './registry.js'
@@ -107,23 +107,55 @@ async function writeTransition(
   return (res.rowCount ?? 0) > 0
 }
 
+export interface TableMemberOutcomeOptions {
+  /** Minimum backoff level floor (e.g. sliding-window repeated 403 escalation). */
+  minBackoffLevel?: number
+  /** When true, only apply `minBackoffLevel` when transitioning out of `active`. */
+  escalateOnlyFromActive?: boolean
+  /** Optional policy override (e.g. extended max cooldown for repeated 403 quarantine). */
+  policy?: PolicyConfig
+  /** Optional clock override (tests). */
+  now?: Date
+}
+
 /** Report a request outcome for a table member. Returns true when status/cooldown changed. */
 export async function applyTableMemberOutcome(
   spec: TableMemberSpec,
   id: string,
   outcome: PoolOutcome,
   errorMsg?: string | null,
+  opts?: TableMemberOutcomeOptions,
 ): Promise<boolean> {
   const strikeKey = `${spec.table}:${id}`
   const consecutiveFailures = outcome.kind === 'upstream_error' ? nextStrike(strikeKey) : undefined
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const row = await readState(spec, id)
     if (!row) return false
+    // A stale/concurrent 200 completing while the member is already in an
+    // auth/credential cooldown must never clear last_error or reset backoff_level.
+    if (
+      outcome.kind === 'success' &&
+      row.status === 'cooldown' &&
+      (row.cooldown_reason === 'auth' || row.cooldown_reason === 'credential')
+    ) {
+      return false
+    }
+    const applyFloor =
+      opts?.minBackoffLevel !== undefined &&
+      (!opts.escalateOnlyFromActive || row.status === 'active')
+    const effectiveBackoffLevel = applyFloor
+      ? Math.max(row.backoff_level, opts!.minBackoffLevel!)
+      : row.backoff_level
     const tr = decide(
-      { status: row.status, healthScore: row.health_score, backoffLevel: row.backoff_level, consecutiveFailures },
+      {
+        status: row.status,
+        healthScore: row.health_score,
+        backoffLevel: effectiveBackoffLevel,
+        consecutiveFailures,
+      },
       outcome,
-      new Date(),
-      DEFAULT_POLICY,
+      opts?.now ?? new Date(),
+      opts?.policy ?? DEFAULT_POLICY,
     )
     const msg =
       outcome.kind === 'success'
@@ -175,16 +207,31 @@ export async function listDueTableProbes(spec: TableMemberSpec, limit: number): 
   return res.rows.map((r) => ({ id: r.id, service: r.service, reason: r.cooldown_reason }))
 }
 
+export interface TableProbeResultOptions {
+  /** Minimum backoff level floor for confirmed non-transient probe failures. */
+  minBackoffLevel?: number
+  /** Optional policy override (e.g. extended max cooldown for repeated 403 quarantine). */
+  policy?: PolicyConfig
+  /** Optional clock override (tests). */
+  now?: Date
+}
+
 /**
  * Probe result for a table member. Same guards as health.applyProbeResult:
  * only rows still in a due auth/credential cooldown are touched.
  */
-export async function applyTableProbeResult(spec: TableMemberSpec, m: DueProbe, result: ProbeResult): Promise<boolean> {
+export async function applyTableProbeResult(
+  spec: TableMemberSpec,
+  m: DueProbe,
+  result: ProbeResult,
+  opts?: TableProbeResultOptions,
+): Promise<boolean> {
   const row = await readState(spec, m.id)
   if (!row || row.status !== 'cooldown' || (row.cooldown_reason !== 'auth' && row.cooldown_reason !== 'credential')) {
     return false
   }
-  const now = new Date()
+  const now = opts?.now ?? new Date()
+  const policy = opts?.policy ?? DEFAULT_POLICY
   if (!result.ok && row.cooldown_until !== null && row.cooldown_until.getTime() > now.getTime()) return false
   let tr: Transition
   if (!result.ok && 'transient' in result) {
@@ -192,7 +239,7 @@ export async function applyTableProbeResult(spec: TableMemberSpec, m: DueProbe, 
       status: 'cooldown',
       healthScore: row.health_score,
       backoffLevel: row.backoff_level,
-      cooldownUntil: new Date(now.getTime() + DEFAULT_POLICY.authBaseMs),
+      cooldownUntil: new Date(now.getTime() + policy.authBaseMs),
       cooldownReason: row.cooldown_reason,
       needsProbe: true,
       resetFailures: false,
@@ -201,10 +248,20 @@ export async function applyTableProbeResult(spec: TableMemberSpec, m: DueProbe, 
       changed: true,
     }
   } else {
+    const effectiveBackoffLevel =
+      !result.ok && opts?.minBackoffLevel !== undefined
+        ? Math.max(row.backoff_level, opts.minBackoffLevel)
+        : row.backoff_level
     tr = decideProbe(
-      { status: 'cooldown', healthScore: row.health_score, backoffLevel: row.backoff_level, cooldownReason: row.cooldown_reason },
+      {
+        status: 'cooldown',
+        healthScore: row.health_score,
+        backoffLevel: effectiveBackoffLevel,
+        cooldownReason: row.cooldown_reason,
+      },
       result.ok,
       now,
+      policy,
     )
   }
   if (!(await writeTransition(spec, row, tr, result.ok ? null : result.detail, false))) return false

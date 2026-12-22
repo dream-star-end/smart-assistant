@@ -17,6 +17,7 @@ import { type Dispatcher, request } from 'undici'
 import { decryptToBuffer, encrypt } from '../crypto/aead.js'
 import { loadKmsKey, zeroBuffer } from '../crypto/keys.js'
 import { getPool } from '../db/index.js'
+import { recordPoolEvent } from './policy/events.js'
 import {
   type AntigravityEgressDispatcher,
   AntigravityEgressError,
@@ -332,7 +333,20 @@ export async function upsertAntigravityAccount(
         access ? (account.accessExpiresAt ?? null) : null,
       ],
     )
-    return BigInt(res.rows[0]!.id)
+    const id = BigInt(res.rows[0]!.id)
+    if (!deps.pool) {
+      await recordPoolEvent({
+        service: 'gemini',
+        memberKind: 'account',
+        memberId: id.toString(),
+        outcome: 'admin_reauth',
+        fromStatus: null,
+        toStatus: 'active',
+        reason: null,
+        until: null,
+      })
+    }
+    return id
   } finally {
     zeroBuffer(key)
   }

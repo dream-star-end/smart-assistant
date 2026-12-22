@@ -12,7 +12,12 @@ import {
 } from './antigravityOAuth.js'
 import { query } from '../db/queries.js'
 import { ANTIGRAVITY_QUOTA_TTL_MS, antigravityAccountQuota, checkAntigravityEligibility, type AntigravityQuotaDeps } from './antigravityQuota.js'
-import { isAntigravityUltra } from './antigravityPool.js'
+import {
+  computeAntigravity403Backoff,
+  countRecentAntigravity403Strikes,
+  isAntigravity403Detail,
+  isAntigravityUltra,
+} from './antigravityPool.js'
 import type { CooldownReason } from './policy/outcome.js'
 import type { DueProbe, PoolAdapter, PoolMemberView, ProbeResult } from './policy/registry.js'
 import {
@@ -29,6 +34,9 @@ export interface GeminiPoolAdapterDeps {
   probePost?: Parameters<typeof checkAntigravityEligibility>[2]
   /** Admin quota reader (tests inject); default reads Google with the account's token, cached. */
   quota?: (accountId: string) => Promise<NonNullable<PoolMemberView['quota']>>
+  /** Sliding-window 403 strike reader (tests inject). */
+  count403Strikes?: (accountId: string, now: Date) => Promise<number>
+  now?: () => Date
 }
 
 export function createGeminiPoolAdapter(deps: GeminiPoolAdapterDeps): PoolAdapter {
@@ -61,10 +69,27 @@ export function createGeminiPoolAdapter(deps: GeminiPoolAdapterDeps): PoolAdapte
       try {
         const token = await freshToken(BigInt(m.id), { clientSecret })
         try {
-          if (m.reason === 'auth') {
-            const access = await checkAntigravityEligibility(m.id, token, deps.probePost)
-            if (access === 'unknown') return { ok: false, transient: true, detail: 'antigravity_eligibility_unknown' }
-            if (access !== 'eligible') return { ok: false, detail: `antigravity_eligibility_http_${access}` }
+          // Never reactivate an Antigravity account solely on OAuth token refresh:
+          // always verify real Cloud Code project + available model eligibility.
+          const access = await checkAntigravityEligibility(m.id, token, deps.probePost)
+          if (access.status === 'unknown') {
+            return {
+              ok: false,
+              transient: true,
+              detail: `antigravity_eligibility_unknown:probe=${access.probe},reason=${access.reason}`,
+            }
+          }
+          if (access.status === 'denied') {
+            return {
+              ok: false,
+              detail: `antigravity_eligibility_denied:probe=${access.probe},reason=${access.reason}`,
+            }
+          }
+          if (access.status !== 'eligible') {
+            return {
+              ok: false,
+              detail: `antigravity_eligibility_http_${access.status}:probe=${access.probe},reason=${access.reason}`,
+            }
           }
           return { ok: true }
         } finally {
@@ -79,7 +104,21 @@ export function createGeminiPoolAdapter(deps: GeminiPoolAdapterDeps): PoolAdapte
       }
     },
     async applyProbeResult(m: DueProbe, result: ProbeResult): Promise<void> {
-      await applyTableProbeResult(GEMINI_OAUTH_MEMBERS, m, result)
+      const now = deps.now ? deps.now() : new Date()
+      if (!result.ok && !('transient' in result) && isAntigravity403Detail(result.detail)) {
+        const priorStrikes = await (deps.count403Strikes ?? countRecentAntigravity403Strikes)(
+          m.id,
+          now,
+        ).catch(() => 0)
+        const escalation = computeAntigravity403Backoff(priorStrikes)
+        await applyTableProbeResult(GEMINI_OAUTH_MEMBERS, m, result, {
+          minBackoffLevel: escalation.minBackoffLevel,
+          policy: escalation.policy,
+          now,
+        })
+        return
+      }
+      await applyTableProbeResult(GEMINI_OAUTH_MEMBERS, m, result, deps.now ? { now } : undefined)
     },
     async listMembers(): Promise<PoolMemberView[]> {
       const res = await query<{

@@ -323,3 +323,161 @@ export interface ProofRow extends JournalRow {
   security_epoch: string
   authority_kind: string
 }
+
+export type RemoteSessionBoundaryMismatchReason =
+  | 'thread_not_found'
+  | 'profile_mismatch'
+  | 'pending_request_busy'
+  | 'auth_epoch_mismatch'
+
+export type RemoteSessionBoundaryErrorCode =
+  | 'REMOTE_SESSION_BOUNDARY_NOT_FOUND'
+  | 'REMOTE_SESSION_BOUNDARY_PROFILE_MISMATCH'
+  | 'REMOTE_SESSION_BOUNDARY_PENDING_BUSY'
+  | 'REMOTE_SESSION_BOUNDARY_AUTH_EPOCH_MISMATCH'
+
+export interface RemoteSessionBoundaryDiagnostic {
+  readonly reason: RemoteSessionBoundaryMismatchReason
+  readonly operationId: string
+  readonly requestId: string
+  readonly profileId: string
+  readonly rowProfileId: string | null
+  readonly driverId: string
+  readonly engineId: string
+  readonly oldEpochPrefix: string | null
+  readonly newEpochPrefix: string | null
+  readonly hasPendingRequest: boolean
+  readonly authEpochMismatch: boolean
+}
+
+export class RemoteSessionBoundaryError extends Error {
+  readonly code: RemoteSessionBoundaryErrorCode
+  readonly boundaryReason: RemoteSessionBoundaryMismatchReason
+  readonly oldEpochPrefix: string | null
+  readonly newEpochPrefix: string | null
+  readonly diagnostic: RemoteSessionBoundaryDiagnostic
+
+  constructor(code: RemoteSessionBoundaryErrorCode, diagnostic: RemoteSessionBoundaryDiagnostic) {
+    super(code)
+    this.name = 'RemoteSessionBoundaryError'
+    this.code = code
+    this.boundaryReason = diagnostic.reason
+    this.oldEpochPrefix = diagnostic.oldEpochPrefix
+    this.newEpochPrefix = diagnostic.newEpochPrefix
+    this.diagnostic = Object.freeze({ ...diagnostic })
+  }
+}
+
+export function redactAuthEpochPrefix(epoch: unknown): string | null {
+  if (typeof epoch !== 'string') return null
+  const trimmed = epoch.trim()
+  if (trimmed.length === 0) return null
+  return trimmed.slice(0, 12)
+}
+
+export interface NativeThreadRowLike {
+  readonly profile_id?: unknown
+  readonly auth_epoch?: unknown
+  readonly pending_request_id?: unknown
+  readonly engine_id?: unknown
+  readonly usage_mode?: unknown
+  readonly usage_semantics?: unknown
+  readonly total?: unknown
+}
+
+export function evaluateNativeThreadBoundaryV4(params: {
+  readonly row: NativeThreadRowLike | undefined
+  readonly context: RemoteDriverJournalContextV4
+  readonly newlyCreated: boolean
+  readonly log?: Logger
+}): {
+  readonly authEpochRotated: boolean
+  readonly oldEpochPrefix: string | null
+  readonly newEpochPrefix: string | null
+} {
+  const { row, context: c, newlyCreated, log } = params
+  const oldEpochPrefix = redactAuthEpochPrefix(row?.auth_epoch)
+  const newEpochPrefix = redactAuthEpochPrefix(c.scope.authEpoch)
+  const authEpochMismatch =
+    typeof row?.auth_epoch !== 'string' || row.auth_epoch !== c.scope.authEpoch
+  function reject(
+    code: RemoteSessionBoundaryErrorCode,
+    reason: RemoteSessionBoundaryMismatchReason,
+  ): never {
+    const diagnostic: RemoteSessionBoundaryDiagnostic = {
+      reason,
+      operationId: c.scope.operationId,
+      requestId: c.requestId,
+      profileId: c.scope.profileId,
+      rowProfileId: typeof row?.profile_id === 'string' ? row.profile_id : null,
+      driverId: c.scope.driverId,
+      engineId: c.scope.engineId,
+      oldEpochPrefix,
+      newEpochPrefix,
+      hasPendingRequest:
+        row !== undefined &&
+        row.pending_request_id !== null &&
+        row.pending_request_id !== undefined,
+      authEpochMismatch,
+    }
+    try {
+      log?.warn('remote_driver_v4_bind_boundary_mismatch', { code, ...diagnostic })
+    } catch {
+      /* ignore logger errors during boundary rejection */
+    }
+    throw new RemoteSessionBoundaryError(code, diagnostic)
+  }
+
+  if (!row) {
+    return reject('REMOTE_SESSION_BOUNDARY_NOT_FOUND', 'thread_not_found')
+  }
+  if (row.profile_id !== c.scope.profileId) {
+    reject('REMOTE_SESSION_BOUNDARY_PROFILE_MISMATCH', 'profile_mismatch')
+  }
+  if (row.pending_request_id !== null) {
+    reject('REMOTE_SESSION_BOUNDARY_PENDING_BUSY', 'pending_request_busy')
+  }
+  if (typeof row.auth_epoch !== 'string' || row.auth_epoch.trim().length === 0) {
+    reject('REMOTE_SESSION_BOUNDARY_AUTH_EPOCH_MISMATCH', 'auth_epoch_mismatch')
+  }
+  if (newlyCreated && row.auth_epoch !== c.scope.authEpoch) {
+    reject('REMOTE_SESSION_BOUNDARY_AUTH_EPOCH_MISMATCH', 'auth_epoch_mismatch')
+  }
+  if (row.engine_id !== null && row.engine_id !== undefined) {
+    need(row.engine_id === c.scope.engineId, 'REMOTE_THREAD_ENGINE_MISMATCH')
+  }
+  if (row.usage_mode !== null && row.usage_mode !== undefined) {
+    need(row.usage_mode === c.usagePolicy.mode, 'REMOTE_USAGE_MODE_INCOMPATIBLE')
+  }
+  if (row.usage_semantics !== null && row.usage_semantics !== undefined) {
+    need(row.usage_semantics === c.usagePolicy.semanticsId, 'REMOTE_USAGE_SEMANTICS_INCOMPATIBLE')
+  }
+  return {
+    authEpochRotated: row.auth_epoch !== c.scope.authEpoch,
+    oldEpochPrefix,
+    newEpochPrefix,
+  }
+}
+
+export function logAuthEpochRotated(
+  log: Logger | undefined,
+  c: RemoteDriverJournalContextV4,
+  oldEpochPrefix: string | null,
+  newEpochPrefix: string | null,
+): void {
+  try {
+    log?.info('remote_driver_v4_auth_epoch_rotated', {
+      event: 'auth_epoch_rotated',
+      operationId: c.scope.operationId,
+      requestId: c.requestId,
+      profileId: c.scope.profileId,
+      driverId: c.scope.driverId,
+      engineId: c.scope.engineId,
+      usageMode: c.usagePolicy.mode,
+      oldEpochPrefix,
+      newEpochPrefix,
+    })
+  } catch {
+    /* ignore logger errors after committed rotation */
+  }
+}

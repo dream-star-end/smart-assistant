@@ -33,12 +33,14 @@ import {
 } from '../../../../account-pool/antigravityOAuth.js'
 import {
   classifyAntigravityUpstream,
+  formatAntigravity403ErrorSummary,
   pickAntigravityAccount,
   reportAntigravityOutcome,
 } from '../../../../account-pool/antigravityPool.js'
 import {
   ANTIGRAVITY_QUOTA_BASE_URL,
   ANTIGRAVITY_QUOTA_USER_AGENT,
+  extractSanitizedAntigravityReason,
 } from '../../../../account-pool/antigravityQuota.js'
 import {
   apiKeyPoolShouldQuery,
@@ -448,7 +450,18 @@ export function makeAntigravityDriver(deps: AntigravityDriverDeps) {
           void reportOutcome(accountId, { kind: 'model_unavailable' }, detail).catch(() => {})
           void reportModelOutcome(accountId, ctx.canonicalModel, false).catch(() => {})
         } else {
-          void reportOutcome(accountId, refused.quota ? {kind:'quota_exhausted',resetAt:null} : outcome, detail).catch(() => {})
+          const outcomeDetail =
+            !refused.quota && res.statusCode === 403 && outcome.kind === 'auth_invalid'
+              ? formatAntigravity403ErrorSummary({
+                  rpc: 'streamGenerateContent',
+                  reason: extractSanitizedAntigravityReason(detail, 403),
+                })
+              : detail
+          void reportOutcome(
+            accountId,
+            refused.quota ? { kind: 'quota_exhausted', resetAt: null } : outcome,
+            outcomeDetail,
+          ).catch(() => {})
         }
         releaseSlot()
         if (refused.retry && !ctx.signal?.aborted) {

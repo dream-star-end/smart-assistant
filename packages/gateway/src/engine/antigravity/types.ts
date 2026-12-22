@@ -267,8 +267,15 @@ export function normalizeAntigravityErrorDetail(detail: string): string {
   if (CLI_CONVERSATION_NOT_FOUND_RE.test(detail)) {
     return `STALE_RESUME_ID: ${detail}`
   }
-  if (/\bVALIDATION_REQUIRED\b/i.test(detail) ||
-      (/\b403\b/.test(detail) && /\beligibility check\b|\bverify your account\b/i.test(detail))) {
+  if (
+    /\b(?:VALIDATION_REQUIRED|antigravity_http_403|antigravity_eligibility_http_403|antigravity_eligibility_denied)\b/i.test(
+      detail,
+    ) ||
+    (/\b403\b/.test(detail) &&
+      /\beligibility check\b|\bverify your account\b|\bineligible\b|\bv1internal:(?:loadCodeAssist|fetchAvailableModels|streamGenerateContent|generateContent)\b|\bdaily-cloudcode-pa\b|\bPERMISSION_DENIED\b.*\b(?:account|verify|eligib|antigravity|cloudcode)\b|\b(?:account|verify|eligib|antigravity|cloudcode)\b.*\bPERMISSION_DENIED\b/i.test(
+        detail,
+      ))
+  ) {
     return 'ANTIGRAVITY_AUTH_REQUIRED: 请完成 Antigravity 服务账号验证或重新登录。'
   }
   if (detail.startsWith('ANTIGRAVITY_CREDENTIAL_EXPIRED:')) return detail
