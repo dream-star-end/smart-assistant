@@ -45,6 +45,7 @@ function requireRunner(runner: CreativeRunner | undefined, uid: string, job?: Cr
     if (job.channel === 'api' && !cap.sharedAudio) throw unavailable()
   }
   if (job?.kind === 'edge' && cap.sharedEdge && cap.edge) return runner
+  if (job?.kind === 'upscale' && cap.sharedUpscale && cap.upscale) return runner
   if (job && cap.sharedAudio && googleJob(job)) {
     const ready =
       job.kind === 'voice' && job.channel === 'openai'
@@ -110,7 +111,7 @@ async function lookup(db: PoolClient | Pool, project: string, uid: string, id?: 
    WHERE a.project_id=$1 AND a.user_id=$2 AND a.kind<>'voice' AND ($3::uuid IS NULL OR a.id=$3)
   UNION ALL
   SELECT t.id::text,t.blob_sha,(t.meta->>'durationMs')::float8,
-   CASE WHEN t.provider='flow-video' AND COALESCE(t.provider_ref,original.provider_ref)->>'table'='flow_media_jobs'
+   CASE WHEN t.provider IN ('flow-video','flow-image') AND COALESCE(t.provider_ref,original.provider_ref)->>'table'='flow_media_jobs'
      THEN COALESCE(t.provider_ref,original.provider_ref)->>'id' END,t.owner_kind,
    COALESCE(a.name, '镜头 '||(s.ordinal+1)::text, l.text, t.owner_kind)||' v'||t.version::text,
    COALESCE(s.id::text,l.shot_id::text,a.meta->'flow'->>'targetShotId',a.meta->'job'->>'shotId'),
@@ -120,7 +121,7 @@ async function lookup(db: PoolClient | Pool, project: string, uid: string, id?: 
    LEFT JOIN studio_lines l ON t.owner_kind='line' AND l.project_id=p.id AND l.id=t.owner_id
    LEFT JOIN studio_shots s ON t.owner_kind IN ('shot_video','shot_frame') AND s.project_id=p.id AND s.id=t.owner_id
    LEFT JOIN studio_takes original ON original.project_id=t.project_id AND original.owner_kind='bible'
-    AND original.owner_id::text=t.meta->>'flowAssetId' AND original.provider='flow-video'
+    AND original.owner_id::text=t.meta->>'flowAssetId' AND original.provider IN ('flow-video','flow-image')
     AND original.blob_sha=t.blob_sha AND original.status='succeeded'
    WHERE t.project_id=$1 AND p.user_id=$2 AND t.status='succeeded' AND ($3::uuid IS NULL OR t.id=$3)
  ) s JOIN studio_blobs b ON b.sha256=s.sha
@@ -166,13 +167,12 @@ export async function creativeInputs(
           .filter((r) => r.type !== 'bible' && audio(r))
           .map((r) => r.id)
           .slice(0, 32),
-    video:
-      cap.audioOnly || cap.pooled
-        ? []
-        : rows
-            .filter((r) => r.job && r.mime.startsWith('video/'))
-            .map((r) => r.id)
-            .slice(0, 32),
+    video: !cap.upscale
+      ? []
+      : rows
+          .filter((r) => r.job && (r.mime.startsWith('video/') || r.mime.startsWith('image/')))
+          .map((r) => r.id)
+          .slice(0, 32),
     images: rows
       .filter(
         (r) =>
@@ -186,7 +186,12 @@ export async function creativeInputs(
 async function sourceFor(db: PoolClient | Pool, project: string, uid: string, j: CreativeJob) {
   if (j.kind !== 'captions' && j.kind !== 'upscale') return null
   const [r] = await lookup(db, project, uid, j.sourceId)
-  if (!r || (j.kind === 'captions' ? !audio(r) : !r.job || !r.mime.startsWith('video/')))
+  if (
+    !r ||
+    (j.kind === 'captions'
+      ? !audio(r)
+      : !r.job || (!r.mime.startsWith('video/') && !r.mime.startsWith('image/')))
+  )
     throw gone()
   return r
 }
@@ -493,7 +498,7 @@ export async function placeCreative(
   const result = await c.query<{
     job: CreativeJob
     sha: string | null
-    meta: { durationMs: number }
+    meta: { durationMs: number; mime?: string }
     name: string
   }>(
     `
@@ -508,7 +513,12 @@ export async function placeCreative(
   const settings = { ...p.settings }
   if (kind === 'music' || kind === 'upscale') {
     const video = kind === 'upscale'
-    if ((video && !shotId) || !a.sha || remove) throw invalid()
+    if (
+      (video && (!shotId || (typeof a.meta?.mime === 'string' && a.meta.mime.startsWith('image/')))) ||
+      !a.sha ||
+      remove
+    )
+      throw invalid()
     const owner = video ? shotId! : project
     const ownerKind = video ? 'shot_video' : 'music'
     const prior = await c.query<{ id: string }>(

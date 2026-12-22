@@ -542,7 +542,35 @@ describe('media-studio internalHttp (/internal/v3/studio/*)', () => {
     )
     assert.equal(flowCap?.upscale, true)
     assert.equal(flowCap?.upscaleMode, 'flow')
+    assert.equal(flowCap?.localUpscaleFallback, undefined)
     assert.equal(flowCap?.ambient, true)
+
+    const flowWithFallbackCap = enrichCreativeCapabilities(
+      {
+        creative: {
+          allowed: () => true,
+          capabilities: () => ({
+            engine: false,
+            edge: true,
+            sfx: false,
+            upscale: true,
+            sharedUpscale: true,
+          }),
+          run: async () => ({ mime: 'audio/wav' }),
+        },
+        compose: {
+          configured: () => true,
+          prepare: async () => ({ inDir: '', outDir: '' }),
+          run: async () => ({ outputs: [] }),
+          cleanup: async () => {},
+        },
+      },
+      '7',
+    )
+    assert.equal(flowWithFallbackCap?.upscale, true)
+    assert.equal(flowWithFallbackCap?.upscaleMode, 'flow')
+    assert.equal(flowWithFallbackCap?.localUpscaleFallback, true)
+    assert.equal(flowWithFallbackCap?.sharedUpscale, true)
 
     const offCap = enrichCreativeCapabilities(
       {

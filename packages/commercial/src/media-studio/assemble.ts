@@ -175,6 +175,9 @@ export async function createStudioFromConfig(
           ready: () => hub.musicReady(),
           music: (uid, input, signal) =>
             hub.withMusic(uid, (slot) => generateMusic(slot, input, signal, hub.musicDelivery(slot))),
+          upscaleReady: () => hub.poolUpscaleOnline(),
+          upscale: (uid, flowJob, scale, signal) =>
+            hub.upscalePooled(uid, flowJob, scale, signal),
         },
       )
     : undefined

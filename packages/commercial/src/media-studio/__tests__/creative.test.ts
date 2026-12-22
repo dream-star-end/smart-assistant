@@ -440,3 +440,121 @@ test('platform speech: provider, script and voice stay pinned across segments; n
   await assert.rejects(run())
   assert.equal(calls.length, 4)
 })
+
+test('OCV5-1546: pooled Flow upscale works for owner and non-owner via personalRunner, withGoogleAudio, and creativeInputs', async () => {
+  const { withGoogleAudio } = await import('../orchestrator/googleAudio.js')
+  let poolOnline = true
+  const upscaleCalls: Array<{ uid: string; flowJob: string; scale: string }> = []
+  const mp4Bytes = Buffer.from('00000018ftypmp42')
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+  const personal = await makePersonalRunner({
+    isAllowed: (uid) => uid !== '4',
+    bridgeOnline: () => false,
+    view: async () => null,
+    poolView: () => ({ managed: true } as never),
+    poolUpscaleOnline: () => poolOnline,
+    upscalePooled: async (uid, flowJob, scale) => {
+      upscaleCalls.push({ uid, flowJob, scale })
+      return { bytes: mp4Bytes, mime: 'video/mp4' }
+    },
+  })
+  assert.equal(personal.capabilities('3').upscale, true)
+  const personalOut = await personal.run(
+    '3',
+    { kind: 'upscale', sourceId, scale: '4k' },
+    { flowJob: 'flow-job-owner', durationMs: 5000 },
+    new AbortController().signal,
+  )
+  assert.equal(personalOut.mime, 'video/mp4')
+  assert.equal(personalOut.durationMs, 5000)
+  assert.deepEqual(upscaleCalls[0], { uid: '3', flowJob: 'flow-job-owner', scale: '4k' })
+
+  let audioPoolSelects = 0
+  const wrapped = withGoogleAudio(
+    personal,
+    (uid) => uid !== '4',
+    {
+      state: () => 'empty',
+      select: async () => {
+        audioPoolSelects++
+        return null
+      },
+      report: async () => {},
+    },
+    async () => assert.fail('unexpected HTTP call'),
+    {
+      ready: () => true,
+      music: async () => assert.fail('unexpected music call'),
+      upscaleReady: () => poolOnline,
+      upscale: async (uid, flowJob, scale) => {
+        upscaleCalls.push({ uid, flowJob, scale })
+        return { bytes: pngBytes, mime: 'image/png' }
+      },
+    },
+  )
+
+  const memberCaps = wrapped.capabilities('52')
+  assert.equal(memberCaps.upscale, true)
+  assert.equal(memberCaps.sharedUpscale, true)
+  assert.equal(memberCaps.audioOnly, true)
+  assert.equal(wrapped.capabilities('4').upscale, false)
+  assert.equal(wrapped.capabilities('4').sharedUpscale, undefined)
+
+  const memberOut = await wrapped.run(
+    '52',
+    { kind: 'upscale', sourceId, scale: '1080p' },
+    { flowJob: 'flow-job-img-1' },
+    new AbortController().signal,
+    false,
+  )
+  assert.equal(memberOut.mime, 'image/png')
+  assert.deepEqual(upscaleCalls[1], { uid: '52', flowJob: 'flow-job-img-1', scale: '1080p' })
+  assert.equal(audioPoolSelects, 0)
+
+  await assert.rejects(
+    wrapped.run('52', { kind: 'upscale', sourceId, scale: '1080p' }, {}, new AbortController().signal),
+    { message: 'MISSING_VIDEO' },
+  )
+  await assert.rejects(
+    wrapped.run(
+      '4',
+      { kind: 'upscale', sourceId, scale: '1080p' },
+      { flowJob: 'flow-job-img-1' },
+      new AbortController().signal,
+    ),
+    { message: 'CREATIVE_DISABLED' },
+  )
+
+  const vidId = randomUUID()
+  const imgId = randomUUID()
+  const inputs = await creativeInputs(
+    {
+      query: async () => ({
+        rows: [
+          { id: vidId, mime: 'video/mp4', observed_ms: 5000, label: 'Flow视频', job: 'fj-vid', type: 'shot_video' },
+          { id: imgId, mime: 'image/png', observed_ms: null, label: 'Flow图片', job: 'fj-img', type: 'shot_frame' },
+        ],
+      }),
+    } as unknown as Parameters<typeof creativeInputs>[0],
+    wrapped,
+    randomUUID(),
+    '52',
+    shotId,
+  )
+  assert.deepEqual(inputs.video, [vidId, imgId])
+
+  poolOnline = false
+  assert.equal(personal.capabilities('3').upscale, false)
+  assert.equal(wrapped.capabilities('52').upscale, false)
+  assert.equal(wrapped.capabilities('52').sharedUpscale, undefined)
+  await assert.rejects(
+    wrapped.run(
+      '52',
+      { kind: 'upscale', sourceId, scale: '1080p' },
+      { flowJob: 'flow-job-img-1' },
+      new AbortController().signal,
+    ),
+    { message: 'CREATIVE_DISABLED' },
+  )
+})

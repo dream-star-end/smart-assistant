@@ -115,6 +115,7 @@ export function enrichCreativeCapabilities(
     ...(base ?? { sfx: false, engine: false, edge: false }),
     upscale: flowUpscale || composeReady,
     upscaleMode,
+    ...(flowUpscale && composeReady ? { localUpscaleFallback: true } : {}),
     ambient: Boolean(studio.creative),
   }
 }

@@ -362,11 +362,16 @@ async function studioBrowser(page, j) {
       ])
       await file.saveAs(j.dest)
       // A missing proof must never invalidate a downloaded, paid result.
+      const rawMediaId = project() === id
+        ? await target.locator('[data-media-id]').first().getAttribute('data-media-id', { timeout: 1500 }).catch(() => null)
+        : null
+      const mediaId = typeof rawMediaId === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(rawMediaId) ? rawMediaId : null
+      let seal = null
       if (j.slot != null && typeof flowProjectSeal === 'function' && project() === id) {
-        const seal = await page.evaluate(flowProjectSeal, 1 + j.inputs.length).catch(() => null)
-        if (seal && project() === id) return { code: 'OK', seal }
+        const s = await page.evaluate(flowProjectSeal, 1 + j.inputs.length).catch(() => null)
+        if (s && project() === id) seal = s
       }
-      return { code: 'OK' }
+      return { code: 'OK', ...(seal ? { seal } : {}), ...(mediaId ? { mediaId } : {}) }
     }
     if (j.step === 'prepare_wait_upload') {
       check(id === j.project && await sameDocument() && await sameMode() &&

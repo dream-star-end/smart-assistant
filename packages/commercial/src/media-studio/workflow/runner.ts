@@ -87,6 +87,27 @@ const OPENAI_VOICES = ['alloy', 'coral', 'nova', 'onyx', 'sage', 'marin', 'cedar
 const EDGE_VOICES = ['zh-CN-XiaoxiaoNeural', 'zh-CN-YunxiNeural', 'en-US-JennyNeural'] as const
 const AMBIENT_SOUNDS = ['rain', 'wind', 'sea', 'chime', 'impact'] as const
 const VISION_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+const FLOW_UPSCALE_FALLBACK_CODES = new Set([
+  'FLOW_UPSCALE_EXPIRED',
+  'FLOW_UPSCALE_BUSY',
+  'FLOW_UPSCALE_UNAVAILABLE',
+  'FLOW_UPSCALE_PAID_NOT_SUPPORTED',
+  'MISSING_VIDEO',
+  'CREATIVE_PROVIDER_FAILED',
+])
+
+function flowUpscaleFallbackCode(err: unknown): string | null {
+  if (!err || typeof err !== 'object') return null
+  if (err instanceof LeaseLostError) return null
+  if (err instanceof Error && err.name === 'AbortError') return null
+  const code =
+    typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : err instanceof Error
+        ? err.message
+        : null
+  return code && FLOW_UPSCALE_FALLBACK_CODES.has(code) ? code : null
+}
 
 export type WorkflowRunMode = 'single' | 'downstream' | 'dirty'
 
@@ -928,7 +949,8 @@ export async function collectUpstreamInputs(
           ? outDur
           : null
     const flowJob =
-      take?.provider === 'flow-video' && take.provider_ref?.table === 'flow_media_jobs'
+      (take?.provider === 'flow-video' || take?.provider === 'flow-image') &&
+      take.provider_ref?.table === 'flow_media_jobs'
         ? str(take.provider_ref.id) || undefined
         : undefined
     const resumeSnapshotId =
@@ -1229,9 +1251,10 @@ async function runCreativeNode(
     source?: { bytes?: Buffer; mime?: string; durationMs?: number; flowJob?: string }
     sharedAudio?: boolean
     op: string
-    mediaKind: 'audio' | 'video' | 'cues'
+    mediaKind: 'audio' | 'video' | 'image' | 'cues'
     progressLabel: string
     passthroughTakeId?: string | null
+    extraOutput?: Record<string, unknown>
   },
 ): Promise<NodeExecutionOutcome> {
   const creative = deps.creative
@@ -1326,6 +1349,7 @@ async function runCreativeNode(
       workflowNodeId: input.node.id,
       runId: input.runId,
       ...(durationMs ? { durationMs } : {}),
+      ...(input.extraOutput ?? {}),
     },
     outputData: {
       mediaKind: input.mediaKind,
@@ -1334,6 +1358,7 @@ async function runCreativeNode(
       takeId,
       provider: 'studio-creative',
       ...(durationMs ? { durationMs } : {}),
+      ...(input.extraOutput ?? {}),
     },
   }
 }
@@ -2055,6 +2080,7 @@ async function runLocalUpscaleNode(
     media: UpstreamMediaItem
     mediaKind: 'video' | 'image'
     scale: '1080p' | '4k'
+    fallbackReason?: string
   },
 ): Promise<NodeExecutionOutcome> {
   const runner = deps.compose
@@ -2123,6 +2149,7 @@ async function runLocalUpscaleNode(
         runId: input.runId,
         scale: input.scale,
         engine: 'ffmpeg',
+        ...(input.fallbackReason ? { fallbackReason: input.fallbackReason } : {}),
         ...(input.media.durationMs ? { durationMs: input.media.durationMs } : {}),
       },
       outputData: {
@@ -2135,6 +2162,7 @@ async function runLocalUpscaleNode(
         width,
         height,
         engine: 'ffmpeg',
+        ...(input.fallbackReason ? { fallbackReason: input.fallbackReason } : {}),
         ...(input.media.durationMs ? { durationMs: input.media.durationMs } : {}),
       },
     }
@@ -2606,27 +2634,45 @@ async function dispatchWorkflowNode(
     if (!media) {
       throw new MediaProviderError('INVALID_INPUT', false, '请先连接上游视频或图片节点再执行超分')
     }
+    const mediaKind: 'video' | 'image' = video ? 'video' : 'image'
     const scale = node.config.scale === '4k' ? '4k' : '1080p'
     const cap = deps.creative?.allowed(uid) ? deps.creative.capabilities(uid) : null
     if (cap?.upscale && media.flowJob) {
-      return runCreativeNode(deps, task, signal, {
-        node,
-        runId,
-        userId,
-        uid,
-        job: { kind: 'upscale', sourceId: media.takeId ?? media.nodeId, scale },
-        source: { flowJob: media.flowJob, durationMs: media.durationMs ?? undefined },
-        op: 'video.upscale',
-        mediaKind: 'video',
-        progressLabel: `正在执行 ${scale.toUpperCase()} 超分增强...`,
-      })
+      try {
+        return await runCreativeNode(deps, task, signal, {
+          node,
+          runId,
+          userId,
+          uid,
+          job: { kind: 'upscale', sourceId: media.takeId ?? media.nodeId, scale },
+          source: { flowJob: media.flowJob, durationMs: media.durationMs ?? undefined },
+          op: video ? 'video.upscale' : 'image.upscale',
+          mediaKind,
+          extraOutput: { engine: 'flow', scale },
+          progressLabel: `正在调用 Google Flow AI 执行 ${scale.toUpperCase()} 超分...`,
+        })
+      } catch (err) {
+        const fallbackReason = !signal.aborted ? flowUpscaleFallbackCode(err) : null
+        if (fallbackReason && deps.compose?.configured()) {
+          return runLocalUpscaleNode(deps, task, signal, {
+            node,
+            runId,
+            userId,
+            media,
+            mediaKind,
+            scale,
+            fallbackReason,
+          })
+        }
+        throw err
+      }
     }
     return runLocalUpscaleNode(deps, task, signal, {
       node,
       runId,
       userId,
       media,
-      mediaKind: video ? 'video' : 'image',
+      mediaKind,
       scale,
     })
   }

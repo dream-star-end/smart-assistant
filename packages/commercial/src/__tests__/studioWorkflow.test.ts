@@ -2152,4 +2152,230 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
     assert.equal(cut?.config.grade, 'film')
     assert.equal(cut?.config.seamTrimSec, 0.08)
   })
+
+  it('OCV5-1546: proc_upscale runs pooled Google Flow AI upscale for flow-image takes and falls back to local FFmpeg on pool errors without swallowing AbortError', async () => {
+    const tmp = await mkdtemp(join(tmpdir(), 'oc-wf-flow-upscale-'))
+    try {
+      const imgPath = join(tmp, 'src.png')
+      const pngBytes = await sharp({
+        create: { width: 8, height: 8, channels: 3, background: { r: 20, g: 120, b: 200 } },
+      })
+        .png()
+        .toBuffer()
+      const upscaledPng = await sharp({
+        create: { width: 16, height: 16, channels: 3, background: { r: 40, g: 160, b: 220 } },
+      })
+        .png()
+        .toBuffer()
+      await writeFile(imgPath, pngBytes)
+
+      const imgSha = 'e'.repeat(64)
+      const imgNodeId = 'eeeeeeee-0001-4000-8000-000000000001'
+      const upNodeId = 'eeeeeeee-0002-4000-8000-000000000002'
+      const srcTakeId = 'eeeeeeee-0003-4000-8000-000000000003'
+
+      const setupGraph = async () => {
+        const db = createMemoryWorkflowDb()
+        const store = new StudioWorkflowStore(db.pool)
+        db.blobs.set(imgSha, { sha: imgSha, mime: 'image/png', bytes: pngBytes })
+        db.takes.set(srcTakeId, {
+          id: srcTakeId,
+          project_id: PROJECT_ID,
+          owner_kind: 'bible',
+          owner_id: imgNodeId,
+          version: 1,
+          provider: 'flow-image',
+          model: 'nano3',
+          op: 'image.generate',
+          status: 'succeeded',
+          blob_sha: imgSha,
+          cost_credits: '10',
+          provider_ref: { table: 'flow_media_jobs', id: 'flow-job-img-42' },
+          qa: null,
+          meta: { workflowNodeId: imgNodeId },
+          error_code: null,
+          created_at: new Date(),
+        })
+        await store.patchGraph(USER_ID, PROJECT_ID, {
+          upsertNodes: [
+            {
+              id: imgNodeId,
+              kind: 'gen_image',
+              label: 'Flow 原图',
+              position: { x: 0, y: 0 },
+              config: { prompt: '雪山' },
+            },
+            {
+              id: upNodeId,
+              kind: 'proc_upscale',
+              label: 'Flow 4K 超分',
+              position: { x: 300, y: 0 },
+              config: { scale: '4k' },
+            },
+          ],
+          upsertEdges: [
+            { sourceNodeId: imgNodeId, sourcePort: 'image', targetNodeId: upNodeId, targetPort: 'image' },
+          ],
+        })
+        const imgNode = db.nodes.get(imgNodeId)!
+        imgNode.status = 'succeeded'
+        imgNode.active_take_id = srcTakeId
+        imgNode.output_data = { mediaKind: 'image', blobSha: imgSha, mime: 'image/png', takeId: srcTakeId }
+        const runRes = await enqueueWorkflowRun({
+          pool: db.pool,
+          store,
+          userId: USER_ID,
+          projectId: PROJECT_ID,
+          mode: 'single',
+          nodeId: upNodeId,
+        })
+        const blobs = {
+          ...db.blobStore,
+          open: async (_u: bigint, sha: string) =>
+            sha === imgSha ? { path: imgPath, bytes: pngBytes.length, mime: 'image/png', sha } : null,
+        } as unknown as StudioBlobStore
+        return { db, blobs, task: db.leaseTask(runRes.taskIds[0]!) }
+      }
+
+      const makeFakeCompose = (ops: ComposeOp[]): ComposeRunnerLike => ({
+        configured: () => true,
+        prepare: async (jobId) => {
+          const inDir = join(tmp, jobId, 'in')
+          const outDir = join(tmp, jobId, 'out')
+          await mkdir(inDir, { recursive: true })
+          await mkdir(outDir, { recursive: true })
+          return { inDir, outDir }
+        },
+        run: async (jobId, op) => {
+          ops.push(op)
+          const outPath = join(tmp, jobId, 'out', 'upscaled.png')
+          await writeFile(outPath, upscaledPng)
+          return { outputs: [{ name: 'upscaled.png', path: outPath, bytes: upscaledPng.length }] }
+        },
+        cleanup: async () => {},
+      })
+
+      // 1. Flow AI upscale succeeds on flow-image take -> engine='flow', scale='4k', 0 compose calls
+      {
+        const { db, blobs, task } = await setupGraph()
+        const ops: ComposeOp[] = []
+        const seenCreative: Array<{ job: unknown; source: unknown; shared?: boolean }> = []
+        await executeWorkflowNodeTask(
+          {
+            pool: db.pool,
+            providers: makeFakeRegistry([]),
+            blobs,
+            compose: makeFakeCompose(ops),
+            creative: {
+              allowed: () => true,
+              capabilities: () => ({
+                engine: false,
+                edge: true,
+                sfx: false,
+                upscale: true,
+                sharedUpscale: true,
+                audioOnly: true,
+              }),
+              run: async (_uid, job, source, _signal, shared) => {
+                seenCreative.push({ job, source, shared })
+                return { bytes: upscaledPng, mime: 'image/png' }
+              },
+            },
+            systemVoices: async () => [],
+          },
+          task,
+          new AbortController().signal,
+        )
+        assert.equal(ops.length, 0)
+        assert.equal(seenCreative.length, 1)
+        assert.deepEqual(seenCreative[0], {
+          job: { kind: 'upscale', sourceId: srcTakeId, scale: '4k' },
+          source: { flowJob: 'flow-job-img-42', durationMs: undefined },
+          shared: false,
+        })
+        const out = db.nodes.get(upNodeId)?.output_data
+        assert.equal(out?.engine, 'flow')
+        assert.equal(out?.scale, '4k')
+        assert.equal(out?.mediaKind, 'image')
+        assert.equal(db.audioUsage.mine, 0)
+      }
+
+      // 2. Flow pool returns FLOW_UPSCALE_EXPIRED -> seamless fallback to local FFmpeg with fallbackReason
+      {
+        const { db, blobs, task } = await setupGraph()
+        const ops: ComposeOp[] = []
+        await executeWorkflowNodeTask(
+          {
+            pool: db.pool,
+            providers: makeFakeRegistry([]),
+            blobs,
+            compose: makeFakeCompose(ops),
+            creative: {
+              allowed: () => true,
+              capabilities: () => ({
+                engine: false,
+                edge: true,
+                sfx: false,
+                upscale: true,
+                sharedUpscale: true,
+              }),
+              run: async () => {
+                const err = new Error('upscale expired') as Error & { code: string }
+                err.code = 'FLOW_UPSCALE_EXPIRED'
+                throw err
+              },
+            },
+            systemVoices: async () => [],
+          },
+          task,
+          new AbortController().signal,
+        )
+        assert.deepEqual(ops, [{ op: 'upscale', file: 'in.png', mediaKind: 'image', width: 3840, height: 2160 }])
+        const out = db.nodes.get(upNodeId)?.output_data
+        assert.equal(out?.engine, 'ffmpeg')
+        assert.equal(out?.fallbackReason, 'FLOW_UPSCALE_EXPIRED')
+        assert.equal(out?.scale, '4k')
+        assert.equal(db.project.spent_credits, 0n)
+      }
+
+      // 3. User AbortError is never swallowed into local fallback
+      {
+        const { db, blobs, task } = await setupGraph()
+        const ops: ComposeOp[] = []
+        const ac = new AbortController()
+        await assert.rejects(
+          executeWorkflowNodeTask(
+            {
+              pool: db.pool,
+              providers: makeFakeRegistry([]),
+              blobs,
+              compose: makeFakeCompose(ops),
+              creative: {
+                allowed: () => true,
+                capabilities: () => ({
+                  engine: false,
+                  edge: true,
+                  sfx: false,
+                  upscale: true,
+                  sharedUpscale: true,
+                }),
+                run: async () => {
+                  const err = new Error('aborted')
+                  err.name = 'AbortError'
+                  throw err
+                },
+              },
+              systemVoices: async () => [],
+            },
+            task,
+            ac.signal,
+          ),
+          { name: 'AbortError' },
+        )
+        assert.equal(ops.length, 0)
+      }
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
 })

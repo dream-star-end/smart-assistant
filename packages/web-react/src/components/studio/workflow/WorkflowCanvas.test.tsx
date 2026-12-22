@@ -1012,6 +1012,81 @@ describe("WorkflowCanvas", () => {
       }),
     );
   });
+
+  test("OCV5-1546: proc_upscale renders Flow AI badge, fallback hint, completed flow engine, and ffmpeg fallback reason", () => {
+    const flowProviders: ProvidersView = {
+      creative: {
+        audioReady: false,
+        openaiReady: false,
+        apiMusicReady: false,
+        subscriptionMusic: false,
+        sharedUpscale: true,
+        sfx: false,
+        ambient: true,
+        engine: false,
+        edge: true,
+        upscale: true,
+        upscaleMode: "flow",
+        localUpscaleFallback: true,
+      },
+      kinds: SAMPLE_PROVIDERS.kinds,
+    };
+
+    const upIdle = makeNode("n-up-idle", "proc_upscale", {
+      label: "待执行超分",
+      position: { x: 40, y: 40 },
+      config: { scale: "1080p" },
+    });
+    const upFlowDone = makeNode("n-up-flow", "proc_upscale", {
+      label: "Flow 已完成",
+      position: { x: 420, y: 40 },
+      status: "succeeded",
+      config: { scale: "4k" },
+      outputData: { engine: "flow", scale: "4k", mediaKind: "video", blobSha: "sha-up-flow" },
+    });
+    const upFallbackDone = makeNode("n-up-fb", "proc_upscale", {
+      label: "回退本地超分",
+      position: { x: 800, y: 40 },
+      status: "succeeded",
+      config: { scale: "4k" },
+      outputData: {
+        engine: "ffmpeg",
+        scale: "4k",
+        mediaKind: "image",
+        blobSha: "sha-up-fb",
+        fallbackReason: "FLOW_UPSCALE_EXPIRED",
+      },
+    });
+
+    render(
+      <WorkflowCanvas
+        auth={makeAuth()}
+        view={makeView()}
+        providers={flowProviders}
+        nodes={[upIdle, upFlowDone, upFallbackDone]}
+        edges={[]}
+        selectedNodeIds={[]}
+        onSelectNodes={vi.fn()}
+        onPatchGraph={vi.fn()}
+        onRunNodes={vi.fn()}
+      />,
+    );
+
+    const palette = screen.getByLabelText("工作流积木与模板面板");
+    expect(palette).toHaveTextContent("Flow AI");
+
+    const idleCard = document.querySelector('[data-node-id="n-up-idle"]')!;
+    expect(idleCard).toHaveTextContent("Google Flow AI 超分");
+    expect(idleCard).toHaveTextContent("非 Flow 素材自动兜底本地 FFmpeg");
+
+    const flowCard = document.querySelector('[data-node-id="n-up-flow"]')!;
+    expect(flowCard).toHaveTextContent("Google Flow AI 超分");
+    expect(flowCard).not.toHaveTextContent("非 Flow 素材自动兜底本地 FFmpeg");
+
+    const fbCard = document.querySelector('[data-node-id="n-up-fb"]')!;
+    expect(fbCard).toHaveTextContent("本地 FFmpeg 增强 · 0 积分");
+    expect(fbCard).toHaveTextContent("FLOW_UPSCALE_EXPIRED");
+  });
 });
 
 describe("StudioTimelineEditor", () => {

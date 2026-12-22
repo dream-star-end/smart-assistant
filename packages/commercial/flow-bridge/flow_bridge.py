@@ -548,8 +548,14 @@ class Assignment:
                 self.guard()
                 result = self.studio_action(params, [], output)
                 if result.get("code") == "OK":
+                    mid = result.get("mediaId")
+                    media_ids = (
+                        [mid]
+                        if isinstance(mid, str) and re.fullmatch(r"[A-Za-z0-9_-]{8,128}", mid)
+                        else []
+                    )
                     return dict(ok=True, files=[self.upload(0, output, j["kind"])],
-                                flow_credits=quote, flow_media_ids=[], flow_project_id=project,
+                                flow_credits=quote, flow_media_ids=media_ids, flow_project_id=project,
                                 **({"project_seal": result["seal"]} if slot and result.get("seal") else {}))
                 if result.get("code") != "WAIT":
                     raise ValueError()

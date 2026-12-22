@@ -134,6 +134,38 @@ else:
         self.assertEqual(self.client.call.call_args.args[0], "PUT")
         self.assertEqual(self.client.call.call_args.args[2], b"1234ftypvideo")
 
+    def test_collect_forwards_valid_media_id_and_drops_invalid(self):
+        self.job["pool_slot"] = 2
+        seal = "a" * 64
+        for raw_mid, expected_ids in [
+            ("media_abc12345-XYZ", ["media_abc12345-XYZ"]),
+            ("short", []),
+            ("../escape1234", []),
+            (12345678, []),
+            (None, []),
+        ]:
+            with self.subTest(raw_mid=raw_mid):
+                out_file = self.root / "result.mp4"
+                if out_file.exists():
+                    out_file.unlink()
+                collect_reply = {"code": "OK", "seal": seal}
+                if raw_mid is not None:
+                    collect_reply["mediaId"] = raw_mid
+
+                def fake_action(params, sources, output, reply=collect_reply):
+                    if params["step"] == "prepare":
+                        return self.ready
+                    if params["step"] == "submit":
+                        return {"code": "SENT", "before": 0}
+                    output.write_bytes(b"1234ftypvideo")
+                    return reply
+
+                self.a.studio_action = Mock(side_effect=fake_action)
+                result = self.run_job()
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["flow_media_ids"], expected_ids)
+                self.assertEqual(result["project_seal"], seal)
+
 
 class ResumeTest(unittest.TestCase):
     def setUp(self):
