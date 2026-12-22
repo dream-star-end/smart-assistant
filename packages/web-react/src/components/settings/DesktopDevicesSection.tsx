@@ -735,7 +735,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
             </ul>
           )}
           <p className="border-t border-border pt-3 text-caption leading-relaxed text-muted">
-            新对话可在输入栏的「运行位置」中选择云端或在线的电脑。电脑离线时，消息不会自动转到云端。
+            新对话可在「＋ → 运行位置」中选择云端或在线的电脑。电脑离线时，消息不会自动转到云端。
           </p>
         </div>
       )}

@@ -2593,15 +2593,17 @@ describe('极简个人助理模式入口跟随 feature_assistant_mode', () => {
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/session-goals/'))).toBe(false)
   })
 
-  test('已绑定电脑时，底栏轻量展示运行位置胶囊且＋菜单内可切换云端和本机', async () => {
+  test('已绑定电脑时，云端和本机选择只在＋菜单内，工具栏不再单列', async () => {
     bootWithAssistantFlag(true, true)
     const toolbar = await screen.findByTestId('composer-tool-row')
-    expect(await within(toolbar).findByTestId('composer-execution-pill')).toHaveTextContent('云端')
     const more = within(toolbar).getByRole('button', { name: '更多选项' })
     fireEvent.pointerDown(more, { button: 0, pointerType: 'mouse' })
     fireEvent.click(more)
     const menu = await screen.findByTestId('composer-plus-menu-content')
     const entry = await within(menu).findByRole('menuitem', { name: /运行位置.*云端/ })
+    // 等已配对设备加载、入口确实可用后，再验证底栏没有第二个入口。
+    expect(toolbar.querySelector('[data-execution-env]')).toBeNull()
+    expect(toolbar).not.toHaveTextContent(/运行位置|运行环境|云端|书房电脑/)
     fireEvent.click(entry)
     expect(await within(menu).findByRole('radio', { name: /云端/, checked: true })).toBeInTheDocument()
     expect(within(menu).getByRole('radio', { name: /书房电脑/ })).toBeInTheDocument()
