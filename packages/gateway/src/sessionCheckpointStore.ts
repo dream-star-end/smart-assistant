@@ -56,6 +56,10 @@ export function isSessionCompacting(sessionKey: string): boolean {
   return activeCompactions.has(sessionKey)
 }
 
+export function isSessionAutoCompacting(sessionKey: string): boolean {
+  return activeCompactions.get(sessionKey)?.mode === 'auto'
+}
+
 export function markSessionCompacting(
   sessionKey: string,
   mode: SessionCompactionMode = 'manual',

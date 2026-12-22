@@ -104,6 +104,7 @@ import { isRemoteV4ResumeId, parseRemoteV4ResumeId } from './remotePool/resumeId
 import { log } from './sessionManagerLog.js'
 import type { PreInjectHistoryGuard } from './sessionTurnCancel.js'
 import {
+  isSessionAutoCompacting,
   isSessionCompacting,
   waitForAutoCompaction,
   beginCheckpointTurnOutcome,
@@ -612,7 +613,7 @@ export async function submit(
     session = await this.getOrCreate(buildIdentityRefreshOpts(session, model, opts))
   }
   cancelScheduledPostTurnAutoCompact(session.sessionKey)
-  if (!opts?._internalCompact) {
+  if (!opts?._internalCompact && isSessionAutoCompacting(session.sessionKey)) {
     await waitForAutoCompaction(session.sessionKey, opts?._autoCompactWaitTimeoutMs)
   }
   assertSessionSubmitReady(this, session, opts)
