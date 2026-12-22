@@ -547,16 +547,14 @@ PY
       const dbErr = runMig({ FAKE_PSQL_FAIL: '1' })
       assert.notEqual(dbErr.status, 0)
 
-      // A lone missing Contract is never sufficient for a launch. This
-      // invocation has no protected source, queue pin or release evidence.
+      // Missing Contract must fail closed directly now that the one-time bridge is retired.
       const contract = '20261215095530_desktop_fleet_contract'
-      const unsigned = runMig({}, [...migs, contract].join(','))
-      assert.notEqual(unsigned.status, 0)
-      assert.match(unsigned.stderr, /status=47/)
+      const missingContract = runMig({}, [...migs, contract].join(','))
+      assert.notEqual(missingContract.status, 0)
+      assert.match(missingContract.stderr, /not applied.*desktop_fleet_contract/)
       const incomplete = runMig({}, [...migs, '20261215070000_desktop_fleet_expand', contract].join(','))
       assert.notEqual(incomplete.status, 0)
       assert.match(incomplete.stderr, /not applied.*desktop_fleet_expand/)
-      assert.doesNotMatch(incomplete.stderr, /status=47/)
 
       // 4) Invalid migration id -> fail-closed BEFORE calling psql.
       rmSync(psqlCount, { force: true })

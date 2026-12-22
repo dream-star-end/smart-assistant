@@ -7,7 +7,7 @@
  */
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, symlink } from "node:fs/promises";
+import { mkdtemp, readdir, rm, symlink } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import os from "node:os";
 import path from "node:path";
@@ -212,20 +212,17 @@ describe("desktop enrollment integ", () => {
     process.env.OPENCLAUDE_DEVICE_CA_DIR = ca;
     process.env.OC_DESKTOP_VIRTUAL_CONTAINER = "1";
     const src = fileURLToPath(new URL("../db/migrations/", import.meta.url));
-    const root = new URL("../../../../", import.meta.url);
-    const plan = JSON.parse(await readFile(new URL("deploy/v5/desktop-fleet-bridge.json", root), "utf8"));
-    const sql = await readFile(new URL("scripts/lib/v5-desktop-fleet-bridge.sql", root), "utf8");
-    const base = (await readdir(src)).filter(f => f.endsWith(".sql") && f < "20261213033000").sort();
+    const contractName = "20261215095530_desktop_fleet_contract";
+    const allSql = (await readdir(src)).filter(f => f.endsWith(".sql")).sort();
+    const base = allSql.filter(f => f < "20261213033000");
     assert.equal(base.length, 369);
     const add = (name: string) => symlink(path.join(src, name), path.join(dir, name));
-    const extra = plan.requiredAfterPrevious as string[];
-    const ledger = [...base.map(f => f.slice(0, -4)), ...extra].join(",");
-    assert.equal(createHash("sha256").update(ledger).digest("hex"), plan.ledgerSha256);
-    const proof = async (list = ledger) => (await query<{ compatible: boolean }>(sql, [list])).rows[0]!.compatible;
+    const extra = allSql
+      .filter(f => f >= "20261213033000" && f !== `${contractName}.sql`)
+      .map(f => f.slice(0, -4));
     await resetTestSchemaForTest();
     await Promise.all(base.map(add));
     await runMigrations({ dir, allowUnmanagedForTest: true });
-    assert.equal(await proof(), false);
     const uid = Number((await query<{ id: string }>(
       "INSERT INTO users(email,password_hash,role,status) VALUES ('bridge@t.local','x','user','active') RETURNING id",
     )).rows[0]!.id);
@@ -241,8 +238,6 @@ describe("desktop enrollment integ", () => {
     const id = (await oldWrite()).rows[0]!.id;
     await Promise.all(extra.map(name => add(name + ".sql")));
     await runMigrations({ dir, allowUnmanagedForTest: true });
-    assert.equal(await proof(), true);
-    assert.equal(await proof(ledger.split(",").slice(1).join(",")), false);
     assert.equal((await oldWrite()).rows[0]!.id, id);
     assert.equal((await newWrite()).rows[0]!.id, id);
     assert.equal(await desktopDeviceLimit(), 1);
@@ -271,9 +266,8 @@ describe("desktop enrollment integ", () => {
     const beforeDevices = list.body().devices;
     assert.ok(Array.isArray(beforeDevices));
     assert.equal(beforeDevices.length, 1);
-    await add(plan.requiresAbsent + ".sql");
+    await add(`${contractName}.sql`);
     await runMigrations({ dir, allowUnmanagedForTest: true });
-    assert.equal(await proof(), false);
     assert.equal(await desktopDeviceLimit(), 5);
     await assert.rejects(oldWrite(), { code: "42P10" });
     assert.equal((await newWrite()).rows[0]!.id, id);

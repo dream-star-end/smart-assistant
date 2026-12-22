@@ -3,7 +3,6 @@
 // A successful plan is neither a CI receipt nor authority to deploy or migrate.
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
 
 const TRUNK = 'refs/remotes/origin/feat/v5-aurora-rewrite'
 const MIG = 'packages/commercial/src/db/migrations'
@@ -81,17 +80,10 @@ function dockerOnly(sha, db) {
     /\bWHERE\s+state\s*=\s*'active'\s+AND\s+runtime_kind\s*=\s*'docker'\s+DO\s+UPDATE$/i.test(writer)))
 }
 
-// Reuse the installed check, never evaluate a helper from an untrusted Git blob.
-// It only attests the pinned source. The deploy lane still must verify the live
-// ledger, index definitions, strong markers, CI and queue independently.
-function bridgeSource(target, db) {
-  try {
-    const helper = fileURLToPath(new URL('./lib/v5-desktop-fleet-bridge.mjs', import.meta.url))
-    const receipt = execFileSync(process.execPath, [helper, target, db.required.join(',')], options)
-    return receipt === db.ids.filter(id => id !== CONTRACT).join(',')
-  } catch {
-    return false
-  }
+// OCV5-1453 one-time Expand bridge has been retired after Phase 1 dual-slot
+// rollout completed; no new candidate may attest a pre-Contract bridge.
+function bridgeSource() {
+  return false
 }
 
 function classify(files, egressChanged, runtimeChanged) {
