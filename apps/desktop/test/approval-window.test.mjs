@@ -158,7 +158,7 @@ test('non-local window sender approve-op is rejected', async () => {
   assert.equal(status.status.pendingApprovals, 0)
 })
 
-test('needsApproval permission_request is not forwarded to the product tunnel', () => {
+test('locally handled permission_request is not forwarded to the product tunnel; only passthrough forwards', () => {
   const destructive = JSON.stringify({
     type: 'outbound.permission_request',
     requestId: 'req-1',
@@ -171,9 +171,16 @@ test('needsApproval permission_request is not forwarded to the product tunnel', 
     toolName: 'Bash',
     inputJson: { command: 'ls' },
   })
+  const passthrough = JSON.stringify({
+    type: 'outbound.permission_request',
+    requestId: 'req-ask',
+    toolName: 'AskUserQuestion',
+    inputJson: { questions: [{ question: 'Pick', options: [{ label: 'A' }] }] },
+  })
   const other = JSON.stringify({ type: 'outbound.message', text: 'hi' })
   assert.equal(shouldForwardGatewayFrame(destructive, false), false)
-  assert.equal(shouldForwardGatewayFrame(readonly, false), true)
+  assert.equal(shouldForwardGatewayFrame(readonly, false), false)
+  assert.equal(shouldForwardGatewayFrame(passthrough, false), true)
   assert.equal(shouldForwardGatewayFrame(other, false), true)
   assert.equal(shouldForwardGatewayFrame(destructive, true), true)
 })

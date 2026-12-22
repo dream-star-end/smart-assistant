@@ -84,7 +84,7 @@ export function classifyPermissionFrame(request, { workspaceRoot, workspaceRoots
       passthrough: true,
     }
   }
-  const input = request.input || {}
+  const input = request?.input || {}
   const command = typeof input.command === 'string' ? input.command : ''
   const target =
     typeof input.path === 'string'
@@ -96,22 +96,17 @@ export function classifyPermissionFrame(request, { workspaceRoot, workspaceRoots
           : typeof input.dir === 'string'
             ? input.dir
             : ''
-  const effectiveWorkspaceRoots = normalizeRootList(
-    input.workspaceRoots || request.workspaceRoots || workspaceRoots,
-    (typeof input.workspaceRoot === 'string' && input.workspaceRoot) ||
-      (typeof request.workspaceRoot === 'string' && request.workspaceRoot) ||
-      (typeof workspaceRoot === 'string' && workspaceRoot) ||
-      '',
-  )
+  // Only trust host-supplied workspace roots; never honor untrusted tool input or frame fields.
+  const effectiveWorkspaceRoots = normalizeRootList(workspaceRoots, workspaceRoot)
   const effectiveWorkspaceRoot = effectiveWorkspaceRoots[0]
   return classifyDestructiveOp({
-    kind: request.toolName,
+    kind: request?.toolName,
     command,
     detail: {
       path: target,
       ...(typeof input.pattern === 'string' && input.pattern ? { pattern: input.pattern } : {}),
       command,
-      toolName: request.toolName,
+      toolName: request?.toolName,
       method: input.method,
       ...(effectiveWorkspaceRoot ? { workspaceRoot: effectiveWorkspaceRoot } : {}),
       ...(effectiveWorkspaceRoots.length > 0 ? { workspaceRoots: effectiveWorkspaceRoots } : {}),
@@ -128,33 +123,28 @@ export function createApprovalBridge({
 } = {}) {
   let currentWorkspaceRoots = normalizeRootList(workspaceRoots, workspaceRoot)
 
-  function effectiveWorkspaceRootsFor(request) {
-    const inputRoots = normalizeRootList(request?.input?.workspaceRoots, request?.input?.workspaceRoot)
-    if (inputRoots.length > 0) return inputRoots
-    const reqRoots = normalizeRootList(request?.workspaceRoots, request?.workspaceRoot)
-    if (reqRoots.length > 0) return reqRoots
+  function effectiveWorkspaceRootsFor() {
     return currentWorkspaceRoots.slice()
   }
 
   function classifyWithWorkspace(request) {
-    const roots = effectiveWorkspaceRootsFor(request)
+    const roots = effectiveWorkspaceRootsFor()
     const root = roots[0] || ''
+    const { workspaceRoot: _ignoredRoot, workspaceRoots: _ignoredRoots, ...baseRequest } = request || {}
     const enriched =
       roots.length > 0
         ? {
-            ...request,
-            ...(request.workspaceRoot ? {} : { workspaceRoot: root }),
-            ...(Array.isArray(request.workspaceRoots) && request.workspaceRoots.length > 0
-              ? {}
-              : { workspaceRoots: roots }),
+            ...baseRequest,
+            workspaceRoot: root,
+            workspaceRoots: roots,
           }
-        : request
+        : baseRequest
     return classify(enriched, roots.length > 0 ? { workspaceRoot: root, workspaceRoots: roots } : undefined)
   }
 
   async function handleRequest(request, preclassified) {
     const classified = preclassified || classifyWithWorkspace(request)
-    const roots = effectiveWorkspaceRootsFor(request)
+    const roots = effectiveWorkspaceRootsFor()
     const root = roots[0] || ''
     audit({
       event: 'permission_request',
@@ -211,7 +201,7 @@ export function createApprovalBridge({
       const request = permissionRequestFromFrame(frame)
       if (!request) return { intercepted: false, frame, forward: true }
       const classified = classifyWithWorkspace(request)
-      if (classified.passthrough === true) {
+      if (classified?.passthrough === true) {
         audit({
           event: 'permission_passthrough',
           requestId: request.requestId,
@@ -234,19 +224,18 @@ export function createApprovalBridge({
         request,
         response,
         classified,
-        forward: classified.needsApproval !== true,
+        forward: false,
       }
     },
   }
 }
 
-/** W-R2-2: keep needsApproval permission_request off the product tunnel. */
+/** Keep locally-handled permission_request frames (including read-only auto-allow) off the product tunnel; only passthrough tools forward. */
 export function shouldForwardGatewayFrame(data, isBinary, classify = classifyPermissionFrame) {
   if (isBinary) return true
   const frame = parseGatewayWsJson(data)
   const request = permissionRequestFromFrame(frame)
   if (!request) return true
   const classified = classify(request)
-  if (classified?.passthrough === true) return true
-  return classified.needsApproval !== true
+  return classified?.passthrough === true
 }
