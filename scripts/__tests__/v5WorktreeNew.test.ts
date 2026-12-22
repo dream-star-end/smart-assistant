@@ -174,6 +174,73 @@ test('refuses to clobber an existing path and rejects a bad name', () => {
   assert.match(help.stdout, /--self-check/)
 })
 
+test('personal trunk uses the exact remote head, not a shared checkout, stale tracking ref or tag', () => {
+  const donor = fakeDonor()
+  const base = mkdtempSync(path.join(tmpdir(), 'v5-wt-trunk-'))
+  const remote = path.join(base, 'upstream')
+  const git = (dir: string, ...args: string[]) =>
+    execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim()
+  const trunk = 'feat/v5-aurora-rewrite'
+  try {
+    const old = git(donor.dir, 'rev-parse', 'HEAD')
+    git(base, 'clone', '-q', donor.dir, remote)
+    git(remote, '-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'new')
+    const tip = git(remote, 'rev-parse', 'HEAD')
+    git(remote, 'tag', trunk, old)
+    git(donor.dir, 'remote', 'add', 'origin', remote)
+    git(donor.dir, 'update-ref', 'refs/remotes/origin/' + trunk, old)
+    git(donor.dir, 'tag', trunk, old)
+    // Even a refspec aimed at the other controller must not update it.
+    git(donor.dir, 'switch', '--quiet', '--detach', old)
+    git(donor.dir, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/heads/*')
+
+    // Relocate only the personal donor and substitute the admission boundary:
+    // use real Git worktrees, without the host disk lock, SDKs or cache setup.
+    const fixture = path.join(base, 'new.sh')
+    writeFileSync(fixture, readFileSync(runner, 'utf8').replaceAll('/opt/openclaude/openclaude-v5-selfhost', donor.dir))
+    mkdirSync(path.join(base, 'lib'))
+    writeFileSync(path.join(base, 'lib/v5-worktree-admission.sh'), `
+v5_worktree_admit() {
+  [[ "$2" == materialize_worktree ]]
+  git -C "$3" worktree add -q -b "$4" "$5" "$6"
+}
+`)
+    const run = (name: string, ...args: string[]) =>
+      spawnSync('bash', [fixture, '--donor', donor.dir + '/', '--base-dir', base, name, ...args], {
+        encoding: 'utf8', env: { ...process.env, OC_V5_WORKTREE_BASE_BRANCH: '' },
+      })
+    const tree = (name: string) => path.join(base, 'openclaude-v5-' + name)
+    for (const [i, args] of [[], [trunk], ['origin/' + trunk], ['refs/heads/' + trunk],
+      ['remotes/origin/' + trunk], ['refs/remotes/origin/' + trunk]].entries()) {
+      const name = 'probe' + i
+      const made = run(name, ...args)
+      assert.equal(made.status, 0, made.stderr)
+      assert.equal(git(tree(name), 'rev-parse', 'HEAD'), tip)
+    }
+    assert.equal(git(donor.dir, 'show-ref', '--verify', '--hash', 'refs/heads/' + trunk), old)
+    const tracking = 'refs/remotes/origin/' + trunk
+    assert.equal(git(donor.dir, 'show-ref', '--verify', '--hash', tracking), tip)
+    git(donor.dir, 'symbolic-ref', tracking, 'refs/heads/' + trunk)
+    assert.equal(run('alias').status, 2)
+    assert.equal(existsSync(tree('alias')), false)
+    assert.equal(git(donor.dir, 'show-ref', '--verify', '--hash', 'refs/heads/' + trunk), old)
+    git(donor.dir, 'symbolic-ref', '--delete', tracking)
+    git(donor.dir, 'update-ref', tracking, tip)
+    git(remote, 'branch', '-m', 'other')
+    assert.equal(run('tagonly').status, 2)
+    assert.equal(existsSync(tree('tagonly')), false)
+    git(donor.dir, 'remote', 'set-url', 'origin', path.join(base, 'missing'))
+    assert.equal(run('offline', 'origin/' + trunk).status, 2)
+    assert.equal(existsSync(tree('offline')), false)
+    const pinned = run('pinned', old)
+    assert.equal(pinned.status, 0, pinned.stderr)
+    assert.equal(git(tree('pinned'), 'rev-parse', 'HEAD'), old)
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+    donor.cleanup()
+  }
+})
+
 test('shared tree self-points @openclaude/* and keeps third-party on donor', () => {
   const donor = fakeDonor()
   const base = mkdtempSync(path.join(tmpdir(), 'v5-wt-base-'))

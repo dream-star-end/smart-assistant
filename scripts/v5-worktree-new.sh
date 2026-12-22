@@ -30,6 +30,7 @@ Options:
   --branch NAME         新分支名(默认 feat/v5-<name>)
   --path PATH           worktree 路径(默认 <base-dir>/openclaude-v5-<name>)
   --fresh               不复用,在新 worktree 里 npm ci
+  个人版主干以本次 origin 实取的分支为准，离线建树请显式指定已知提交 SHA。
   个人版建树需保留 8 GiB，软链另需 512 MiB，hardlink/--fresh 另需 2.5 GiB。
   默认仅复用已验证的同级工作树声明快照；未命中按需运行 tsc --build。
   可在独立工作树显式执行完整冷编译并发布快照（不会读写 donor 产物）：
@@ -249,6 +250,23 @@ verify_bins() {
   echo "  · .bin 可用: tsc=$("$tsc" --version) tsx=$("$tsx" --version)"
 }
 
+# Local heads are shared with other controllers. Refresh only the exact tracking
+# ref, never tags, FETCH_HEAD or a destination from a configured fetch mapping.
+personal_trunk_tip() {
+  local donor="$1" ref="refs/heads/$2" tracking="refs/remotes/origin/$2" sha
+  local -x GIT_TERMINAL_PROMPT=0
+  if git -C "$donor" symbolic-ref -q "$tracking" >/dev/null; then
+    die "远端主干跟踪引用不能是符号引用"
+  fi
+  git -C "$donor" fetch --quiet --no-tags --no-prune --no-recurse-submodules \
+    --no-write-fetch-head --refmap= origin "$ref:$tracking" 2>/dev/null \
+    || die "个人版主干 fetch 失败，拒绝回退至本地引用"
+  sha="$(git -C "$donor" rev-parse --verify --end-of-options "$tracking^{commit}" 2>&1)" \
+    || die "无法核验 origin 主干"
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "origin 主干引用不唯一"
+  printf '%s\n' "$sha"
+}
+
 create_worktree() {
   local name="$1" base_branch="$2" fresh="$3" method="$4" donor="$5"
   local branch path personal=0
@@ -273,11 +291,20 @@ create_worktree() {
   echo "  path=$path"
   echo "  branch=$branch"
 
-  git -C "$donor" fetch origin --quiet 2>/dev/null || true
-  local start
-  start="$(git -C "$donor" rev-parse --verify "$base_branch^{commit}" 2>/dev/null \
-    || git -C "$donor" rev-parse --verify "origin/$base_branch^{commit}" 2>/dev/null \
-    || true)"
+  local start trunk=feat/v5-aurora-rewrite
+  if [[ "$personal" == 1 && ( "$base_branch" == "$trunk" || "$base_branch" == "refs/heads/$trunk" ||
+        "$base_branch" == "origin/$trunk" || "$base_branch" == "remotes/origin/$trunk" ||
+        "$base_branch" == "refs/remotes/origin/$trunk" ) ]]; then
+    start="$(personal_trunk_tip "$donor" "$trunk")"
+  elif [[ "$personal" == 1 && "$base_branch" =~ ^[0-9a-f]{40}$ ]] &&
+       [[ "$(git -C "$donor" cat-file -t "$base_branch" 2>/dev/null)" == commit ]]; then
+    start="$base_branch"
+  else
+    git -C "$donor" fetch origin --quiet 2>/dev/null || true
+    start="$(git -C "$donor" rev-parse --verify "$base_branch^{commit}" 2>/dev/null \
+      || git -C "$donor" rev-parse --verify "origin/$base_branch^{commit}" 2>/dev/null \
+      || true)"
+  fi
   [[ -n "$start" ]] || die "无法解析 base-branch:$base_branch"
 
   if [[ "$personal" == 1 ]]; then
