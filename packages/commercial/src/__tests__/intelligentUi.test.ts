@@ -211,6 +211,13 @@ describe("协议文案", () => {
     }
   });
 
+  test("科研结果在对话中直接呈现，取数和重算由 Agent 负责", () => {
+    assert.match(CORE_UI_PROTOCOL, /Agent 主动取数.*先说关键结论.*必要时配一张主图/);
+    assert.match(CORE_UI_PROTOCOL, /大表先聚合或降采样.*重算.*对话里处理/);
+    assert.match(CORE_UI_PROTOCOL, /本人私聊.*已完成的真实 job\.id.*ScienceBoard\("科研计算","linked".*<uuid>.*分享页禁用/);
+    assert.doesNotMatch(CORE_UI_PROTOCOL, /大表仅由用户主动|点击「载入结果」|large 本机大表/);
+  });
+
   test("OpenUI 只常驻场景提示；白名单和两个能联动的示例仅放在按需协议", () => {
     assert.match(INTELLIGENT_UI_PROMPT, /普通文字优先.*现有组件做不到.*`openui`.*技术问答、审批、只读分享/);
     assert.doesNotMatch(INTELLIGENT_UI_PROMPT, /```openui|root\s*=|Slider\(|@Round\(/);

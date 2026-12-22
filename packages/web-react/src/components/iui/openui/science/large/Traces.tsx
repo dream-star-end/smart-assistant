@@ -65,7 +65,6 @@ function Navigator({ frame, point, busy, send }: {
 }
 
 export function Traces({ accept }: Props) {
-  const picker = useRef<HTMLInputElement>(null);
   const listener = useRef(accept);
   const owner = useRef<ReturnType<typeof openTrace> | null>(null);
   const [frame, setFrame] = useState<Frame>();
@@ -120,16 +119,10 @@ export function Traces({ accept }: Props) {
     data-count={frame ? frame.end - frame.start + 1 : 0} aria-busy={busy}
     className="grid min-w-0 grid-cols-1 gap-2 text-meta">
     <div className="flex flex-wrap items-center gap-2">
-      <input hidden ref={picker} type="file" accept=".csv,.tsv" aria-label="选择大表 CSV" onChange={e => {
-        const file = e.currentTarget.files?.[0];
-        e.currentTarget.value = "";
-        if (file) send({ kind: "load", file });
-      }} />
-      <button type="button" className={button} disabled={busy} onClick={() => picker.current?.click()}>导入大表</button>
       <button type="button" className={button} disabled={busy} onClick={() => send({ kind: "load" })}>百万点示例</button>
       {(frame || busy || error) && <button type="button" className={button} onClick={release}>释放数据</button>}
     </div>
-    <span className="text-muted">本机读取 UTF-8 CSV / TSV，首行两个列名，最多 100 万行、64 MiB。按行号绘制第二列，不上传。</span>
+    <span className="text-muted">这里是模拟数据演示。要分析自己的数据，请在对话里告诉助手。</span>
     {error && <span role="alert" className="text-danger-fg">{error}</span>}
     {info && <span role="status" className="text-muted">{info}</span>}
     {frame && point && <Navigator frame={frame} point={point} busy={busy} send={send} />}

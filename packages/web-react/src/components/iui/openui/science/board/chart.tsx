@@ -27,7 +27,8 @@ export function Subplot({ panel }: { panel: Panel }) {
   </svg>;
 }
 
-export function Chart({ panel, state: s, update, data, zoom, magnify }: {
+export function Chart({ panel, state: s, update, data, zoom, magnify, compact }: {
+  compact?: boolean;
   panel: Panel; state: State; update: Change; data: Data; zoom: boolean; magnify: (on: boolean) => void;
 }) {
   const { xs, marks } = panel;
@@ -77,18 +78,23 @@ export function Chart({ panel, state: s, update, data, zoom, magnify }: {
           height={540} opacity={0.18} fill={palette[0]} />}
       </svg>
     </div>
-    <div className={row}>
+    {compact ? <div className="flex min-w-0 flex-wrap gap-x-4 gap-y-1 tabular-nums wrap-anywhere">
+      {data.columns.map((name,i) => <span key={name}>
+        <span className="text-muted">{name} </span><b className="font-medium">{label(point[i])}</b>
+      </span>)}
+    </div> : <div className={row}>
       <span className="text-accent-strong tabular-nums">游标 #{s.cursor + 1} · x {label(point[0])} · y {label(point[s.series])}</span>
       <span className="text-muted tabular-nums">Δx {label(to[0]-from[0])} · Δy {label(to[s.series]-from[s.series])}</span>
-    </div>
+    </div>}
     <div className={row}>
       <span className="text-muted">横拖选段 · 点击测量</span>
+      {(!compact || !all || zoom) &&
       <div className="flex flex-wrap items-center gap-2">
         <button className={button} type="button" disabled={all && !zoom}
           onClick={() => { if (!zoom) seek(s.first); magnify(!zoom); }}>{zoom ? "概览" : "放大选段"}</button>
         <button className={button} type="button"
           onClick={() => { magnify(false); update({ first: 0, last: rows.length - 1 }); }}>全部样本</button>
-      </div>
+      </div>}
     </div>
   </>;
 }

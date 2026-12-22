@@ -2,7 +2,8 @@
 // Only synthetic messages + fixtures. Use real compiled Markdown, SVG and exports;
 // replace the browser shell only and never send credentials or hit an account API.
 import assert from "node:assert/strict";
-import { sampleFile } from "./large.mjs";
+import { checkTraceWorker } from "./large.mjs";
+import { tsImport } from "tsx/esm/api";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { extname, join, resolve } from "node:path";
@@ -12,6 +13,7 @@ import { chromium } from "playwright-core";
 import { resolveBrowserExecutable } from "../../scripts/lib/resolve-browser.mjs";
 
 const out = resolve(process.argv[2] || "science-board-results");
+const { decode } = await tsImport("../../packages/web-react/src/components/iui/openui/science/board/state.ts", import.meta.url);
 const dir = process.argv[3] || fileURLToPath(new URL("../../packages/web-react/dist/assets/", import.meta.url));
 const live = process.argv[4];
 if (live) assert.equal(live, "http://127.0.0.1:18790", "Only the selfhost front door is supported");
@@ -119,10 +121,19 @@ async function exercise({ page, context, origin, width, touch, errors, loaded })
       await panel.screenshot({ path: join(out, width + "-" + key + ".png") });
     } finally { await page.setViewportSize(size); }
   }
-  const openFile = bytes => input("打开工作台文件").setInputFiles({
-    name: "lab.json", mimeType: "application/json", buffer: Buffer.from(bytes),
-  });
+  const tools = async () => {
+    const trigger = panel.getByText("图表详情", { exact:true });
+    await trigger.waitFor();
+    if (!await trigger.evaluate(el => el.closest("details").open)) await trigger.click();
+    assert.equal(await panel.locator('input[type="file"]').count(), 0);
+  };
+  const fromPlot = async () => {
+    await page.getByRole("button", { name:"数据与说明", exact:true }).click();
+    await page.getByRole("button", { name:"科研工作台", exact:true }).click();
+    await main.waitFor();
+  };
   async function download(type, suffix = type) {
+    await tools();
     await input("工作台导出格式").selectOption(type);
     const [file] = await Promise.all([page.waitForEvent("download"), action("导出工作台").click()]);
     assert.ok(file.suggestedFilename().toLowerCase().endsWith("." + suffix), file.suggestedFilename());
@@ -136,6 +147,7 @@ async function exercise({ page, context, origin, width, touch, errors, loaded })
   const rows = bytes => bytes.toString().trim().split(/\r?\n/).slice(1)
     .map(line => line.split(",").map(s => Number(s.replaceAll('"', ""))));
   const checkMethod = async value => {
+    await tools();
     await method.selectOption(value);
     await until(v => document.querySelector("[aria-label=分析方法]")?.value === v, value);
     await reading.waitFor();
@@ -167,6 +179,12 @@ async function exercise({ page, context, origin, width, touch, errors, loaded })
 
   await show("signal");
   await main.waitFor();
+  await reading.waitFor();
+  assert.equal(await panel.locator('input[type="file"]').count(), 0);
+  assert.equal(await method.isVisible(), false);
+  assert.equal(await action("导出工作台").isVisible(), false);
+  await snap("first-view");
+  await tools();
   assert.equal(await method.inputValue(), "fft");
   assert.equal(Number(await panel.getAttribute("data-count")), 256);
   const spectrum = rows(await download("csv"));
@@ -230,24 +248,30 @@ async function exercise({ page, context, origin, width, touch, errors, loaded })
   assert.ok(["49492a00", "4d4d002a"].includes(tiff.subarray(0, 4).toString("hex")));
   const tex = unzipSync(new Uint8Array(await download("tex", "zip")));
   for (const file of ["figure.tex", "standalone.tex", "figure.pdf"]) assert.ok(tex[file]?.length, file);
-  const saved = await download("json");
-  assert.ok(JSON.parse(saved.toString()));
+  // Validate snapshots using the same strict decoder, not an upload widget.
+  const saved = decode((await download("json")).toString());
+  assert.equal(saved.now.style.title, title);
+  assert.equal(saved.now.method, "linear");
+  assert.equal(saved.now.style.lineWidth, 3);
+  assert.deepEqual(saved.now.session.input.rows, fit.map(([x,y]) => [x,y]));
+  assert.throws(() => decode('{"format":"forged","version":10000,"script":"alert(1)"}'));
   await checkMethod("exponential");
-  await openFile(saved);
+  await action("版本记录").click();
+  await action("恢复版本").click();
   await until(() => document.querySelector("[aria-label=分析方法]")?.value === "linear");
   await main.getByText(title, { exact: true }).first().waitFor();
-  await openFile('{"format":"forged","version":10000,"script":"alert(1)"}');
-  await panel.getByRole("alert").first().waitFor();
+  await tools();
   assert.equal(await method.inputValue(), "linear");
   assert.equal(await reading.innerText(), stats.fit);
   await action("返回单图").click();
-  await page.getByRole("button", { name:"科研工作台", exact:true }).click();
+  await fromPlot();
   await main.getByText(title,{ exact:true }).first().waitFor();
 
   await show("field");
   const field = panel.locator("[data-science-field]");
   const canvas = field.locator("canvas[data-field-canvas]");
   await canvas.scrollIntoViewIfNeeded();
+  assert.equal(await panel.locator('input[type="file"]').count(), 0);
   await until(() => ["webgl", "canvas"].includes(document.querySelector("[data-science-field]")?.dataset.backend));
   stats.backend = await field.getAttribute("data-backend");
   const yaw = await field.getAttribute("data-yaw");
@@ -269,7 +293,9 @@ async function exercise({ page, context, origin, width, touch, errors, loaded })
 
   await show("large");
   const traces = panel.locator("[data-science-traces]");
-  if (!touch) await sampleFile(page, out);
+  await traces.waitFor();
+  assert.equal(await traces.locator('input[type="file"]').count(), 0);
+  if (!touch) await checkTraceWorker(page, out, asset("trace.worker"));
   await action("百万点示例").click();
   await traces.locator("[data-trace-plot]").waitFor();
   stats.total = Number(await traces.getAttribute("data-total"));
@@ -295,8 +321,7 @@ async function exercise({ page, context, origin, width, touch, errors, loaded })
   await main.waitFor();
   await checkMethod("stats");
   await show("legacy", 'root = Col([v])\nv = Science("数据","line")');
-  await page.getByRole("button", { name: "科研工作台", exact: true }).click();
-  await main.waitFor();
+  await fromPlot();
   assert.deepEqual(errors, []);
   for (const name of ["OpenUiBlock", "MarkdownImpl", "appLazyViews"]) assert.ok(loaded.has(asset(name)));
   return { width, touch, stats, downloads, errors };

@@ -1,5 +1,5 @@
 import type { Job } from "./contract.js";
-import { validateOrigin } from "./notice.js";
+import { origin, validateOrigin } from "./notice.js";
 import * as queue from "./store.js";
 import { InvalidInput, object, parseSpec, UUID } from "./validate.js";
 
@@ -14,6 +14,29 @@ const failure = (status: number, error: string, message: string) => ({ status, b
 function visible(job: Job) {
   const { sessionKey: _origin, userId: _owner, ...view } = job;
   return view;
+}
+
+/** Read-only auto-render path. Neither the full job nor its diagnostics
+ * belong in an answer. Never fall back to the user's recent tasks. */
+export async function readResult(userId: number, id: string, sessionId: string | null,
+  deps: Pick<Dependencies, "get" | "validateOrigin"> = services) {
+  const missing = failure(404, "NOT_FOUND", "计算结果暂不可用");
+  if (!UUID.test(id) || !sessionId || origin(userId, sessionId)?.sessionId !== sessionId) return missing;
+  try {
+    const job = await deps.get(userId, id);
+    if (!job || job.userId !== userId || job.id !== id.toLowerCase()) return missing;
+    // --no-notify jobs have no registered origin; their existing private
+    // receipts are still scoped by authenticated owner and exact job id.
+    if (job.sessionKey !== null && (origin(userId, job.sessionKey)?.sessionId !== sessionId ||
+        !(await deps.validateOrigin(userId, sessionId)))) return missing;
+    const { title, engine } = job.spec;
+    return { status: 200, body: { job: {
+      id: job.id, status: job.status, title, engine, progress: job.progress,
+      ...(job.status === "completed" && job.resultCsv !== null ? { resultCsv: job.resultCsv } : {}),
+    } } };
+  } catch {
+    return failure(503, "UNAVAILABLE", "暂时无法读取计算结果");
+  }
 }
 
 export async function runCommand(userId: number, action: string, payload: unknown, deps = services) {

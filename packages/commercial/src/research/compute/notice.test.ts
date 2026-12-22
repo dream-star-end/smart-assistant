@@ -74,5 +74,8 @@ test("foreign, invalid, cancelled, timed-out and deleted jobs cannot advertise a
     await deliverNotice({ ...job, status, id: randomUUID() }, send, deps);
   }
   assert.equal(messages.size, 3);
-  for (const m of messages.values()) assert.doesNotMatch(m.text!, /private-|untrusted-|ScienceBoard/);
+  for (const m of messages.values()) {
+    assert.doesNotMatch(m.text!, /private-|untrusted-|ScienceBoard|计算池|工作台/);
+    assert.match(m.text!, /在这里/);
+  }
 });

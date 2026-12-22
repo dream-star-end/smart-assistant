@@ -2,7 +2,9 @@
 
 ## 使用
 
-个人版登录会话的 ScienceBoard →「计算池」。默认是一个可检查的 Python 正弦调制示例，可切到 Octave。可选把当前选段作为本次任务输入；脚本不会自动读取工作台以外的文件。提交后可关闭面板，稍后从原会话通知或最近任务查看。选择「载入结果」才把结果放进图中；「调参重算」复制原程序、数据及参数，提交新任务，不覆盖原始结果。任务入口不绑定会话签名 URL；按 ID 读取时始终验证当前用户。分享页、匿名页与模型回复都没有自动执行权。
+**对话是唯一操作入口（OCV5-1539）**。用户在对话里给材料、提问题或说明要改的条件。助手负责清洗、计算、核对和选择图形；输出结论及必要的图表，避免让用户下载后再导入。后续复算由助手依据用户消息提交新任务，用 --parent-id 保留关联。数值表过大时，在原始数据上完成统计，单独提取要展示的区间或下采样，并说明处理方式。
+
+签名数据由 Science / ScienceBoard 直接绘制。个人版已完成的任务通知在本人对话里自动读取一份只含数字结果和基本标签的投影：GET /api/science-compute/jobs/:id?view=result&sessionId=原对话。仅在交互式会话且已登录时按精确 ID 读取，仍检查 owner；带通知的任务必须属于该对话，旧静默任务只允许本人读取。没有脚本、输入或错误正文，不列队列、不发起计算、不做定时刷新。失败或未完成时只说状态，不用示例图占位。分享页不请求私有任务。卡片保留图表读数和放大等就地操作，不提供文件选择、脚本和任务管理入口。
 
 容器调用：`/run/oc/platform/current/bin/oc-science submit --engine python --script experiment.py --params params.json --input samples.csv`。脚本只读工作目录内的 params.json 和可选 input.csv，写 result.csv；可向标准输出逐行打印 `PROGRESS 30` 到 99。提交返回 requestId、job.id；网络回包不确定时使用完全相同的载荷及 --request-id 重试。list、status ID、cancel ID、result ID --out 新文件.csv 分别读取摘要、当前进度、请求取消、下载结果。非 Web 会话用 --no-notify；不要用模型轮询。原会话回执示例：
 ```openui
@@ -23,5 +25,5 @@ v = ScienceBoard("计算结果","linked",[],[],[],"","","","","12345678-1234-456
 ## 验收与回退
 
 - [隔离运行器](../../evals/science-compute/docker.ts) 和 [端到端队列](../../evals/science-compute/queue.ts) 仅供授权 QA 宿主运行：`node --import tsx evals/science-compute/docker.ts <本地镜像ID>`、`node --import tsx evals/science-compute/queue.ts <本地镜像ID> <专用输出目录>`。后者要求专属 TEST_DATABASE_URL 指向 *_test，使用独立 schema 及合成身份。实跑两种引擎、进度、换客户端接管、取消与删除、回读 CSV，绝不连接生产库。
-- [组件回放](../../evals/science-compute/board.mjs) 是真实浏览器、真实 React 与 OpenUI，HTTP 为隔离合成响应。与服务端真实链路分别验收。上线后需再从实际容器入口提交两种短样本，核对原会话、前门资源和持久化。
+- [组件回放](../../evals/science-compute/board.mjs) 是真实浏览器、真实 React 与 OpenUI，HTTP 为隔离合成响应。与服务端真实链路分别验收。浏览器用鼠标和触屏验证首屏直接出图、无任务写请求、只读场景零请求；上线后核对实际入口、前门资源和原会话。
 - 迁移只新增队列表与配套索引。回退代码时不删除数据；已启动的任务由容器内的独立时钟限制，恢复带计算池的版本后再接管。不得在回退期间对有计算记录的用户直接执行清库。

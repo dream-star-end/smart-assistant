@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { useProjectScope } from "../../../../../hooks/useProjectScope";
 import { useAuthAccessGeneration } from "../../../../../hooks/useAuthAccessGeneration";
 import { useChatInteraction } from "../../../../../lib/chat/tool/context";
-import type { Owner } from "./compute/client";
+import type { AuthSession } from "../../../../../lib/types";
 import { LazyBoundary } from "../../../../ChunkErrorBoundary";
 import { createRetryableLazy } from "../../../../ui/retryableLazy";
 import { button, row } from "../Controls";
@@ -27,10 +27,10 @@ function attempt<T>(fn: () => T) {
   try { return { value:fn(), error:"" }; }
   catch (e) { return { value:undefined, error:message(e) }; }
 }
-function usePanels(s: State, data: ReturnType<typeof dataFor>, zoom: boolean, pending: boolean) {
+function usePanels(s: State, data: ReturnType<typeof dataFor>, zoom: boolean) {
   const { tab, first, last, method, options, series, unit, session } = s;
-  const result = useMemo(() => !pending && tab === "analysis" ? attempt(() => calculate(s, data)) : undefined,
-    [pending, tab, data, first, last, method, options, series, unit, session]);
+  const result = useMemo(() => tab === "analysis" ? attempt(() => calculate(s, data)) : undefined,
+    [tab, data, first, last, method, options, series, unit, session]);
   return useMemo<{ panels:Panel[]; result?:Result; problem:string }>(() => {
     if (!result) return { panels: [], problem:"" };
     const main = attempt(() => mainPanel(s, raw(s, data), zoom));
@@ -43,10 +43,9 @@ function usePanels(s: State, data: ReturnType<typeof dataFor>, zoom: boolean, pe
   }, [result, data, s, zoom]);
 }
 
-// A ledger can contain private files or server job results after the user
-// explicitly imports them. Never restore it into another account / project.
+// Do not reuse private chart state across account, project or session changes.
 let identity = 0;
-const identities = new WeakMap<Owner["auth"], number>();
+const identities = new WeakMap<AuthSession, number>();
 const retainedBy = new WeakMap<Ledger, string>();
 
 export function Board(props: Props) {
@@ -58,17 +57,19 @@ export function Board(props: Props) {
     { auth, epoch:snapshot.epoch, sessionKey:sessionId } : undefined;
   if (auth && !identities.has(auth)) identities.set(auth, ++identity);
   const key = JSON.stringify([auth && identities.get(auth),snapshot?.epoch,token,sessionId,!!owner,props.jobId]);
-  if (props.jobId && !owner) return <span role="status" className="text-muted">请在自己的登录会话里查看私有计算任务。</span>;
+  if (props.jobId) {
+    if (!owner) return <span role="status" className="text-muted">仅本人可在原对话中查看计算结果。</span>;
+    return <LazyBoundary fallback={loading}>
+      <Compute key={key} {...owner} jobId={props.jobId} />
+    </LazyBoundary>;
+  }
   const saved = props.retained && retainedBy.get(props.retained);
-  return <Workbench key={key} {...props} owner={owner}
+  return <Workbench key={key} {...props}
     retained={saved === key ? props.retained : undefined}
     close={book => { retainedBy.set(book,key); props.close(book); }} />;
 }
 
-function Workbench({ session, preset, verify, scriptName, scriptUrl, retained, close, owner, jobId }: Props & { owner?:Owner }) {
-  const [pool, expand] = useState<boolean>();
-  const [baseline, pin] = useState<State>();
-  const pending = !!jobId && !baseline;
+function Workbench({ session, preset, verify, scriptName, scriptUrl, retained, close }: Props) {
   const [book, revise] = useState<Ledger>(() => retained ?? ({ now:initialize(session, preset), versions:[] }));
   const [records, show] = useState(false);
   const [feedback, info] = useState("");
@@ -76,7 +77,7 @@ function Workbench({ session, preset, verify, scriptName, scriptUrl, retained, c
   const [generation, renew] = useState(0);
   const s = book.now;
   const data = useMemo(() => dataFor(s.session), [s.session]);
-  const output = usePanels(s, data, s.zoom, pending);
+  const output = usePanels(s, data, s.zoom);
   const update: Change = partial => {
     warn(""); info("");
     revise(prev => ({ ...prev, now:{ ...prev.now, ...partial } }));
@@ -87,51 +88,48 @@ function Workbench({ session, preset, verify, scriptName, scriptUrl, retained, c
   function capture() {
     try {
       const next = remember(book);
-      revise(next); warn(""); info("已保存版本 " + next.versions.length + "，离开前请导出 JSON。");
+      revise(next); warn(""); info("已保存版本 " + next.versions.length + "。");
     } catch (e) { warn(message(e)); }
   }
   const original = s.session.input === session.input && s.session.provenance === session.provenance;
   const proof = s.session.provenance;
-  return <section data-science-board="" data-tab={pending ? "job" : s.tab} data-count={pending ? 0 : s.last-s.first+1} aria-label={s.session.title}
-    className="grid min-w-0 grid-cols-1 gap-3 text-meta">
+  const tools = <div className="grid min-w-0 grid-cols-1 gap-3">
     <div className={row}>
-      <strong className="min-w-0 flex-1 truncate text-section font-semibold">{s.session.title}</strong>
-      {!jobId && <button type="button" className={button} onClick={() => close(book)} title="工作台保留到更换单图输入或离开会话为止">返回单图</button>}
+      <div className="flex flex-wrap items-center gap-1" role="group" aria-label="工作台视图">
+        {tabs.filter(([key]) => key !== "large" || preset === "large").map(([key,name]) =>
+          <button key={key} type="button" aria-pressed={s.tab === key}
+            className={button + " aria-pressed:bg-accent-soft aria-pressed:text-accent-strong"}
+            onClick={() => update({tab:key})}>{name}</button>)}
+      </div>
+      <button type="button" className={button} onClick={() => close(book)}>返回单图</button>
     </div>
-    <div className="flex flex-wrap items-center gap-1" role="group" aria-label="工作台视图">
-      {!pending && tabs.map(([key,name]) => <button key={key} type="button" aria-pressed={s.tab === key}
-        className={button + " aria-pressed:bg-accent-soft aria-pressed:text-accent-strong"}
-        onClick={() => update({tab:key})}>{name}</button>)}
-      {owner && (pending || s.tab !== "large") && <button type="button" className={button + " aria-expanded:bg-accent-soft"}
-        aria-expanded={!!pool} onClick={() => expand(!pool)}>{pending ? "计算池 · 查看任务结果" : "计算池"}</button>}
-    </div>
-    {pending && !pool && <span className="text-muted">仅本人可查看。打开任务后，点击「载入结果」绘制实际数据。</span>}
-    {owner && pool !== undefined && <LazyBoundary fallback={loading}>
-      <Compute {...owner} open={pool && (pending || s.tab !== "large")} pending={pending}
-        jobId={jobId} book={book} data={data} load={now => {
-          if (pending) {
-            pin(now); apply({ now,versions:[] }); info("已载入计算结果。");
-          } else {
-            apply({ ...remember(book), now }); info("已载入计算结果，打开版本记录可对照读数。");
-          }
-          expand(false);
-        }} />
-    </LazyBoundary>}
-    {!pending && <>
-    {s.tab !== "large" && <div className="grid min-w-0 grid-cols-1 gap-1 text-muted wrap-anywhere">
-      <span data-source="">{s.session.source}{!original && !jobId && " · 文件或选段说明"}</span>
-      {original && verify === "matched" && <span data-sha256-status="matched">源文件 SHA-256 匹配 · 非物理校验</span>}
-      {original && verify === "mismatch" && <span data-sha256-status="mismatch" role="alert" className="text-danger-fg">源文件 SHA-256 不匹配，请勿用作已核验数据。</span>}
-      {original && verify === "unavailable" && <span data-sha256-status="unavailable">浏览器无法核验文件</span>}
-      {proof && <details><summary className="cursor-pointer">数据与脚本来源</summary>
+    {s.tab !== "large" && <>
+      {proof && <div className="grid min-w-0 grid-cols-1 gap-1 text-muted">
         <span className="break-all">{proof.dataPath} {proof.dataSha256}</span>
         {original && scriptUrl && scriptName && <a href={scriptUrl} download={scriptName} referrerPolicy="no-referrer"
           className="block text-accent-strong">下载复现脚本 · {scriptName}</a>}
-        {!original && <span>导入的来源标记未重新核实，不加载外部路径。</span>}
-      </details>}
+      </div>}
+      <div className={row}>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className={button} onClick={capture}>保存版本</button>
+          <button type="button" className={button} aria-expanded={records} onClick={() => show(!records)}>版本记录</button>
+        </div>
+        <button type="button" className={button} onClick={() => apply({ ...book, now:initialize(session,preset) })}>复位</button>
+      </div>
+      {records && <History book={book} apply={apply} />}
+      <Files book={book} panels={output.panels} />
+    </>}
+  </div>;
+  return <section data-science-board="" data-tab={s.tab} data-count={s.last-s.first+1} aria-label={s.session.title}
+    className="grid min-w-0 grid-cols-1 gap-3 text-meta">
+    {s.tab !== "large" && <div className="flex min-w-0 flex-wrap items-center gap-2 text-muted wrap-anywhere">
+      <span data-source="">{s.session.source}</span>
+      {original && verify === "matched" && <span data-sha256-status="matched">文件校验通过</span>}
+      {original && verify === "mismatch" && <span data-sha256-status="mismatch" role="alert" className="text-danger-fg">数据与原文件不符，请先让助手核对。</span>}
+      {original && verify === "unavailable" && <span data-sha256-status="unavailable">浏览器无法核验文件</span>}
     </div>}
     {s.tab === "analysis" ?
-      <Insights key={generation} data={data} state={s} update={update} zoom={s.zoom} magnify={zoom => update({ zoom })} {...output} /> :
+      <Insights key={generation} data={data} state={s} update={update} zoom={s.zoom} magnify={zoom => update({ zoom })} {...output} tools={tools} /> :
       <LazyBoundary fallback={loading}>
         {s.tab === "field" ?
           <Field key={generation} mode={s.session.mode} data={data} settings={s.gpu} change={gpu => update({gpu})} /> :
@@ -140,18 +138,9 @@ function Workbench({ session, preset, verify, scriptName, scriptUrl, retained, c
             catch (e) { warn(message(e)); }
           }} />}
       </LazyBoundary>}
-    {s.tab !== "large" && <>
-      <div className={row}>
-        <div className="flex flex-wrap items-center gap-2">
-          <button type="button" className={button} onClick={capture}>保存版本</button>
-          <button type="button" className={button} aria-expanded={records} onClick={() => show(!records)}>版本记录</button>
-        </div>
-        <button type="button" className={button} onClick={() => apply({ ...book, now:baseline ?? initialize(session,preset) })}>复位</button>
-      </div>
-      {records && <History book={book} apply={apply} />}
-      <Files book={book} panels={output.panels} restore={apply} />
-    </>}
-    </>}
+    {s.tab !== "analysis" && <details>
+      <summary className="min-h-11 cursor-pointer py-2">图表详情</summary>{tools}
+    </details>}
     {feedback && <span role="status">{feedback}</span>}
     {error && <span role="alert" className="text-danger-fg">{error}</span>}
   </section>;
