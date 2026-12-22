@@ -19,7 +19,7 @@
 #          + MemAvailable floor, PSI and active swap backpressure (bounded wait).
 #       2) Private slot dir (0700) & files (0600); sanitized cmd_kind only (no raw secrets/args).
 #       3) Fail-fast exit 75 (EX_TEMPFAIL) on timeout with active/detached/orphaned holder info.
-#       4) Default NODE_OPTIONS="--max-old-space-size=3072" (heavy) / 1536 (medium) when unset.
+#       4) Default Node old space: 3072 MiB (heavy), 1536 (medium), 4608 (personal root-ts).
 #       5) systemd-run --scope --expand-environment=no --slice=oc-host-cmd.slice
 #          --property=OOMPolicy=kill (fallback: setsid nice -n 15), plus /proc/self/oom_score_adj=500.
 #       6) Preserves SSH stdin across background launch (FD 3 dup), signal traps + watchdog
@@ -1658,11 +1658,12 @@ if [[ -n "$_TEST_FAMILY" ]]; then
   fi
 fi
 
-# Negative hint for cold sibling compiles only. A matching stamp never
+# Negative hint for cold sibling compiles. A matching stamp never
 # grants a slot or validates a snapshot. Restrict to literal, single
 # invocations; the original pressure/ledger/FIFO checks remain authoritative.
+_ROOT_TSC_BUDGET=0
 _cold_tsc_family() {
-  local line dir kind head="" command
+  local dir kind head="" command personal_root=0
   local direct='^[[:space:]]*cd[[:space:]]+(/[a-zA-Z0-9_./-]+)[[:space:]]*(&&|;)[[:space:]]*([^;&|]+)$'
   [[ "$_POOL" == heavy && "$_INNER_CMD" =~ $direct ]] || return 0
   dir="${BASH_REMATCH[1]}"; command="${BASH_REMATCH[3]}"
@@ -1674,8 +1675,15 @@ _cold_tsc_family() {
   case "$command" in
     'node_modules/.bin/tsc -b'|'./node_modules/.bin/tsc -b'|'node_modules/.bin/tsc --build'|'./node_modules/.bin/tsc --build'|'npm run typecheck')
       kind=root
-      [[ -f "$dir/node_modules/.bin/tsc" && ! -L "$dir/node_modules/.bin/tsc" &&
-         ! -e "$dir/packages/protocol/dist-types" ]] || return 0 ;;
+      [[ -f "$dir/node_modules/.bin/tsc" && ! -L "$dir/node_modules/.bin/tsc" ]] || return 0
+      # The build pool emits this exact command. Do not prefix it: sibling
+      # deduplication and heavyweight admission must see the same literal.
+      if [[ "$_INNER_CMD" == "cd $dir && node_modules/.bin/tsc -b" &&
+            "$dir" == */oc-v5-data-u3/_data/workspace/* && ! -L "$dir" &&
+            -z "${CI:-}${GITHUB_ACTIONS:-}" ]]; then
+        personal_root=1
+      fi
+      [[ "$personal_root" == 1 || ! -e "$dir/packages/protocol/dist-types" ]] || return 0 ;;
     'npm run typecheck --workspace packages/web-react'|'npm run build --workspace packages/web-react'|'npm run build:web-react')
       kind=web
       [[ ! -e "$dir/packages/web-react/tsconfig.tsbuildinfo" ]] || return 0 ;;
@@ -1690,6 +1698,19 @@ _cold_tsc_family() {
   [[ "$size" =~ ^[0-9]{1,4}$ ]] && (( size <= 8192 )) || return 0
   head="$(jq -er 'select(.fresh==0 and .method=="symlink")|.head' "$stamp" 2>/dev/null)" || return 0
   [[ "$head" =~ ^[a-f0-9]{40}$ ]] || return 0
+  # Only the gate can distinguish a default from an explicit 3072 MiB.
+  # Apply the documented root compiler budget to both seed and CLI; even
+  # a warm tree may have to rebuild. Never rewrite caller or host limits.
+  if (( personal_root )); then
+    if [[ "${NODE_OPTIONS:-}" =~ --max[-_](old[-_]space|heap)[-_]size ]]; then
+      _POOL_NODE_MAX_OLD_SPACE_MB=""
+    elif [[ -z "${OC_HOST_DEFAULT_NODE_MAX_OLD_SPACE_MB:-}" ]]; then
+      _ROOT_TSC_BUDGET=1
+      _POOL_NODE_MAX_OLD_SPACE_MB=4608
+      if (( MIN_AVAIL_MB < 6144 )); then MIN_AVAIL_MB=6144; fi
+    fi
+    [[ ! -e "$dir/packages/protocol/dist-types" ]] || return 0
+  fi
   _TEST_FAMILY="tsc-$kind-$head"
   _TEST_LOCK=""
   _FAMILY_LAUNCH="$SLOTS_DIR/family.$_TEST_FAMILY.launch"
@@ -1841,6 +1862,7 @@ _write_slot_meta() {
     printf 'started_at=%s\n' "$_STARTED_AT"
     printf 'started_epoch=%s\n' "$_STARTED_EPOCH"
     printf 'cmd_kind=%s\n' "$_CMD_KIND"
+    if (( _ROOT_TSC_BUDGET )); then printf 'root_tsc_budget=1\n'; fi
   } > "$meta_tmp"
   chmod 0600 "$meta_tmp" 2>/dev/null || true
   mv -f "$meta_tmp" "$_META_FILE"
@@ -2168,7 +2190,7 @@ _defer_family() {
   # successor can run. Return at the tail when the family is runnable.
   _queue_leave
   _queue_head=""
-  _wait_reason=test_family
+  _wait_reason=${1:-test_family}
 }
 
 # A planning reservation already leaves one non-batch medium slot. Let
@@ -2331,7 +2353,7 @@ _artifact_budget() {
 }
 
 _peer_check_needed() {
-  local own=2 weight=1
+  local own=$((2 + _ROOT_TSC_BUDGET)) weight=1
   if [[ "$_POOL" == medium ]]; then own=1; weight=2; fi
   _check_peer=0
   if (( _joint_next + weight > _joint_limit && _joint_next - own + weight <= _joint_limit )); then
@@ -2343,7 +2365,7 @@ _peer_check_needed() {
 # match the 2:1 default heap ratio, not RAM guarantees. Keep one medium
 # place alongside three heavies at normal pressure. Never evict holders.
 _joint_allows() {
-  local own=2 other=medium weight=1 s meta rc
+  local own=2 other=medium weight=1 s meta rc large=$(( $2 + _ROOT_TSC_BUDGET ))
   if [[ "$_POOL" == medium ]]; then own=1; other=heavy; weight=2; fi
   _joint_next=$(( ($1 + 1) * own ))
   _peer_pool=$other
@@ -2360,12 +2382,19 @@ _joint_allows() {
     if (( rc == 75 )) || { [[ -r "$meta" ]] && _slot_task_is_alive "$meta"; }; then
       (( _joint_next += weight ))
       (( _peer_active += 1 ))
+      if [[ "$other" == heavy ]] && _root_tsc_holder "$meta"; then (( large += 1 )); fi
     elif (( rc != 0 )); then
       exec 9>&-
       return 1
     fi
     exec 9>&-
   done
+  # One extra 1536 MiB unit per auto-sized compiler. Keep a unit of
+  # non-heap headroom in the 9 GiB slice even at normal host pressure.
+  if (( large )); then
+    (( _joint_next += large ))
+    if (( _joint_limit > 5 )); then _joint_limit=5; fi
+  fi
   if (( _joint_next > _joint_limit )); then
     _wait_reason=joint_budget
     return 1
@@ -2469,12 +2498,27 @@ _plan_residual_ok() {
   return 0
 }
 
+# Only for a slot already confirmed occupied. The auto-sized launcher
+# publishes its first atomic record before releasing the joint selector.
+_root_tsc_holder() {
+  local key val
+  [[ -s "$1" ]] || return 1
+  while IFS='=' read -r key val; do
+    [[ "$key:$val" != root_tsc_budget:1 ]] || return 0
+  done 2>/dev/null <"$1" || return 0
+  return 1
+}
+
 # Serialize only selection. Count leases across ALL physical slots, including
 # high-numbered live or detached holders after a budget reduction. Never revoke
 # running work. FD 8 must be released before sleeping or starting the child.
 _try_slot() {
-  local s active=0 candidate=0 meta
+  local s active=0 candidate=0 meta large=0
   _refresh_budget
+  if (( _ROOT_TSC_BUDGET && _avail_mb < MIN_AVAIL_MB )); then
+    _defer_family low_memory
+    return 1
+  fi
   (( _budget > 0 )) || return 1
   for (( s=1; s<=_MAX_POOL_SLOTS; s++ )); do
     # Count old holders after a pool shrink. Never create or reassign a
@@ -2483,6 +2527,16 @@ _try_slot() {
     meta="$SLOTS_DIR/$_POOL-$s.meta"
     exec 9>>"$SLOTS_DIR/$_POOL-$s.lock" || return 1
     if ! flock -n 9 || { [[ -r "$meta" ]] && _slot_task_is_alive "$meta"; }; then
+      # Two 4608 MiB heaps alone would fill the 9 GiB personal slice.
+      # Count live holders (including detached scopes) under the same
+      # selector. Preserve the conservative veto for unknown holders.
+      # Yield the FIFO as for cold siblings; never wait in a compute slot.
+      if [[ "$_POOL" == heavy ]] && _root_tsc_holder "$meta"; then (( large += 1 )); fi
+      if (( _ROOT_TSC_BUDGET )) && { (( large )) || [[ ! -s "$meta" ]]; }; then
+        exec 9>&-
+        _defer_family root_tsc_budget
+        return 1
+      fi
       (( active += 1 ))
     elif (( candidate == 0 && s <= _POOL_SLOTS )); then
       candidate=$s
@@ -2493,7 +2547,7 @@ _try_slot() {
     if (( active < _POOL_SLOTS )); then _wait_reason=pressure; fi
     return 1
   fi
-  _joint_allows "$active" || return 1
+  _joint_allows "$active" "$large" || return 1
   # A pre-upgrade waiter may still acquire a physical slot without FD 8.
   exec 9>>"$SLOTS_DIR/$_POOL-$candidate.lock" || return 1
   meta="$SLOTS_DIR/$_POOL-$candidate.meta"
@@ -2502,9 +2556,9 @@ _try_slot() {
     return 1
   fi
   _avail_mb="$(_read_mem_avail_mb)"
-  if (( _avail_mb >= 0 && _avail_mb < MIN_AVAIL_MB )); then
+  if (( (_avail_mb >= 0 || _ROOT_TSC_BUDGET) && _avail_mb < MIN_AVAIL_MB )); then
     exec 9>&-
-    _wait_reason=low_memory
+    if (( _ROOT_TSC_BUDGET )); then _defer_family low_memory; else _wait_reason=low_memory; fi
     return 1
   fi
   if ! _release_allows_work; then
@@ -2549,6 +2603,11 @@ _try_slot() {
   [[ ! -e "$meta" ]] || rm -f "$meta"
   _FD9_OPEN=1
   _ACQUIRED_SLOT=$candidate
+  if (( _ROOT_TSC_BUDGET )); then
+    _META_FILE="$meta"
+    _write_slot_meta
+    [[ -s "$meta" ]] && _root_tsc_holder "$meta" || exit 75
+  fi
   return 0
 }
 
@@ -2621,6 +2680,7 @@ while true; do
         break
       fi
       # An observation may itself cross the deadline. Do not launch late.
+      if [[ -n "$_META_FILE" ]]; then rm -f -- "$_META_FILE"; _META_FILE=""; fi
       exec 9>&-
       _FD9_OPEN=0
       _ACQUIRED_SLOT=""
@@ -2666,6 +2726,7 @@ while true; do
     fi
     case "$_wait_reason" in
       test_family) printf '  Not started: %s tests are busy; waiting outside the compute pool.\n' "$_TEST_FAMILY" >&2 ;;
+      root_tsc_budget) printf '  Not started: waiting for a personal root compiler memory reservation.\n' >&2 ;;
       older_peer) printf '  Not started: last weighted opening yielded to older %s waiter.\n' "$_peer_pool" >&2 ;;
       joint_budget) printf '  Not started: shared heavy/medium budget (%s requested, limit %s).\n' "$_joint_next" "$_joint_limit" >&2 ;;
       artifact_budget) printf "  Not started: artifact preparation occupies the shared host budget.\n" >&2 ;;
@@ -2707,7 +2768,8 @@ _wait_sec=$(( (_admit_ms - _start_ms) / 1000 ))
 _log_syslog "action=admit class=${_POOL} job_id=${_JOB_ID} slot=${_POOL}-${_ACQUIRED_SLOT}/${_POOL_SLOTS} wait_sec=${_wait_sec} avail_mb=${_avail_mb} budget=$_budget joint=$_joint_next/$_joint_limit mem_full=$_mem_full io_full=$_io_full swap_hot=$_swap_hot session=${CALLER_SESSION} pid=${_GATE_PID} detach=${OC_HOST_DETACH} cmd_kind=${_CMD_KIND} release_ms=$_release_ms"
 
 # ─── Default NODE_OPTIONS memory guardrail ────────────────────────────────────
-if [[ "${NODE_OPTIONS:-}" != *"--max-old-space-size"* ]] && [[ "$_INNER_CMD" != *"--max-old-space-size"* ]]; then
+if [[ -n "$_POOL_NODE_MAX_OLD_SPACE_MB" && "${NODE_OPTIONS:-}" != *"--max-old-space-size"* &&
+      "$_INNER_CMD" != *"--max-old-space-size"* ]]; then
   export NODE_OPTIONS="${NODE_OPTIONS:+${NODE_OPTIONS} }--max-old-space-size=${_POOL_NODE_MAX_OLD_SPACE_MB}"
 fi
 

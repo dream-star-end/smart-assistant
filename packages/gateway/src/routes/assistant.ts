@@ -62,6 +62,8 @@ import {
   type AssistantNativeSteerResult,
   type AssistantWorkerLiveSnapshot,
 } from '../assistant/workerSteer.js'
+import type { PeekProjection } from '../assistant/peekProjection.js'
+import { snapshotPeekProjection } from '../session/turnGeneration.js'
 import type { MasterChatAppsPushInput } from '../assistant/masterSessionsBridge.js'
 import {
   parseAssistantSchedulePatch,
@@ -87,7 +89,7 @@ export interface AssistantRoutesIo extends GatewayHttpIo {
   warn(error: unknown): void
   owner(userId: string, id: string): Promise<OwnedSession | null>
   list(userId: string, archived: boolean, limit: number): Promise<AssistantManagedSessionSummary[]>
-  peek(userId: string, id: string, limit: number): Promise<unknown[]>
+  peek(userId: string, id: string, limit: number, projection?: PeekProjection): Promise<unknown[]>
   archive(userId: string, id: string, archived: boolean): Promise<void>
   create(userId: string, id: string, title: string, agentId: string): Promise<void>
   send(userId: string, target: OwnedSession, message: string, operationId: string): Promise<Receipt>
@@ -460,36 +462,11 @@ async function handleSessionAction(
   parent: OwnedSession | null,
   personalCoordination = false,
 ) {
+  const projection = action === 'peek' ? snapshotPeekProjection() : undefined
   const target = await owned(io, userId, id)
-  if (action === 'peek') {
+  if (projection) {
     const n = limit(url, personalCoordination ? 10 : 5, 5)
-    const messages = (await io.peek(userId, id, n))
-      .filter((value): value is {
-        role: 'user' | 'assistant' | 'system'
-        text?: string
-        content?: string
-        ts?: number
-        coordinationDelivery?: unknown
-        _hiddenRuntimeEvent?: unknown
-      } => {
-        if (!value || typeof value !== 'object') return false
-        const m = value as { role?: unknown; _hiddenRuntimeEvent?: unknown }
-        if (m._hiddenRuntimeEvent === true) return false
-        return m.role === 'user' || m.role === 'assistant' || m.role === 'system'
-      })
-      .slice(-n)
-      .map(m => {
-        const text = m.text ?? m.content
-        const delivery = personalCoordination && m.role === 'user' ? m.coordinationDelivery : undefined
-        return {
-          role: m.role,
-          text: typeof text === 'string' ? text.slice(0, 240) : '',
-          ts: typeof m.ts === 'number' ? m.ts : undefined,
-          ...(typeof delivery === 'string' &&
-            ['completed', 'failed', 'interrupted', 'not_accepted', 'pending', 'unknown'].includes(delivery)
-            ? { coordinationDelivery: delivery } : {}),
-        }
-      })
+    const messages = projection.project(await io.peek(userId, id, n, projection), n, personalCoordination)
     return { ok: true, sessionId: id, messages }
   }
   if (action === 'send') {

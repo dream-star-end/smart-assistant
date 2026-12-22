@@ -20,7 +20,7 @@ import { projectCcbExecutionDescriptor } from '../subprocessRunner.js'
 import { PromptPrivacyUnavailableError } from '../promptPrivacyPolicy.js'
 import { notePrivacyRejection } from '../turnDispatchInbox.js'
 import { getSystemHelpBootstrap } from '../systemHelpFrames.js'
-import { admittedBuildMode } from './appDevelopmentMode.js'
+import { admittedBuildMode } from './buildModeAdmission.js'
 import type {
   ExtendedInboundMessage,
   ExternalImageEditQueueState,

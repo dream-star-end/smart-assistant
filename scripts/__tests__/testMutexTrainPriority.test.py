@@ -407,6 +407,96 @@ subprocess.Popen([*sys.argv[1:], str(os.getpid())], pass_fds=(8,))
                 "OC_HOST_WAIT_TIMEOUT_SEC": timeout, "OC_HOST_POLL_INTERVAL_SEC": "0.05",
                 "OC_HOST_OOM_SCORE_ADJ_FILE": str(self.root / "oom"), "OC_HOST_SYSTEMD_RUN_BIN": "none"}
 
+    def test_personal_root_ts_budget_survives_seed_and_preserves_admission(self):
+        gate = ["bash", str(ROOT / "scripts/host/oc-host-cmd-gate.sh")]
+        tree = self.root / "oc-v5-data-u3/_data/workspace/wt-root"
+        launcher = tree / "node_modules/.bin/tsc"
+        seed = tree / "scripts/lib/build-v5-worktree-tsc-seed.mjs"
+        tsc = tree / "node_modules/typescript/bin/tsc"
+        for file in (launcher, seed, tsc):
+            file.parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / "scripts/lib/v5-worktree-tsc.cjs", launcher)
+        launcher.chmod(0o755)
+        # Measure the effective V8 heap in BOTH real Node processes.
+        seed.write_text("import v8 from 'node:v8'; console.log(v8.getHeapStatistics().heap_size_limit)\n")
+        tsc.write_text("console.log(require('node:v8').getHeapStatistics().heap_size_limit)\n")
+        (tree / ".git").touch()
+        head = "a" * 40
+        stamp = tree / ".v5-worktree-cache.json"
+        stamp.write_text(json.dumps(dict(head=head, method="symlink", fresh=0)))
+        cmd = f"cd {tree} && node_modules/.bin/tsc -b"
+
+        def run(command=cmd, **extra):
+            env = {**self.gate_env(command, "0"), **extra}
+            return subprocess.run(gate, cwd=self.root, env=env, text=True, capture_output=True, timeout=10)
+
+        def check(mib, command=cmd, **extra):
+            p = run(command, **extra)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            limits = [int(v) // 2**20 for v in p.stdout.splitlines()]
+            self.assertEqual(len(limits), 1 if "CI" in extra else 2)
+            self.assertTrue(all(mib <= v <= mib + 128 for v in limits), limits)
+
+        check(4608)
+        family = self.root / f"slots/family.tsc-root-{head}.launch"
+        with self.lock(family):
+            blocked = run()
+            self.assertEqual(blocked.returncode, 75, blocked.stderr)
+            self.assertIn("reason=test_family", blocked.stderr)
+            (tree / "packages/protocol/dist-types").mkdir(parents=True)
+            check(4608)  # warm builds need a budget but no cold-peer lock
+        check(2048, OC_HOST_DEFAULT_NODE_MAX_OLD_SPACE_MB="2048")
+        check(3072, NODE_OPTIONS="--max-old-space-size=3072")
+        check(1536, NODE_OPTIONS="--max_old_space_size=1536")
+        check(3072, CI="1")
+        check(3072, command=cmd + " --verbose")
+        low = self.root / "low"
+        low.write_text("MemAvailable: 6290432 kB\n")
+        blocked = run(OC_HOST_MEMINFO_FILE=str(low))
+        self.assertEqual(blocked.returncode, 75)
+        self.assertIn("reason=low_memory", blocked.stderr)
+        self.assertIn("threshold: 6144 MiB", blocked.stderr)
+        check(2048, NODE_OPTIONS="--max-old-space-size=2048", OC_HOST_MEMINFO_FILE=str(low))
+
+        # Hold a real, different-head compiler between admission and exit.
+        sibling = tree.with_name("wt-second")
+        shutil.copytree(tree, sibling)
+        (sibling / stamp.name).write_text(json.dumps(dict(head="b" * 40, method="symlink", fresh=0)))
+        (sibling / tsc.relative_to(tree)).write_text("""
+const fs = require('node:fs')
+fs.writeFileSync('started', '')
+const until = Date.now() + 20000
+const timer = setInterval(() => {
+  if (fs.existsSync('finish') || Date.now() >= until) clearInterval(timer)
+}, 50)
+""")
+        log = self.root / "compiler.log"
+        p = self.start(gate, log, self.gate_env(cmd.replace(str(tree), str(sibling))))
+        try:
+            self.until(lambda: (sibling / "started").exists(), "no compiler child")
+            blocked = run()
+            self.assertEqual(blocked.returncode, 75, blocked.stderr)
+            self.assertIn("reason=root_tsc_budget", blocked.stderr)
+            slots = self.root / "slots"
+            self.assertEqual(len(list(slots.glob("*.meta"))), 1)
+            self.assertFalse(list(slots.glob("*.wait.*")))
+            check(2048, NODE_OPTIONS="--max-old-space-size=2048")
+            # 3 (auto root) + 2 (normal heavy) leaves room for neither
+            # a third heavy nor a medium. Verify both selector directions.
+            second = slots / "heavy-2.lock"
+            with self.lock(second):
+                for kind in ("heavy", "medium"):
+                    denied = run("true", OC_HOST_CLASS=kind)
+                    self.assertEqual(denied.returncode, 75, denied.stderr)
+                    self.assertIn("reason=joint_budget", denied.stderr)
+            self.assertEqual(run("true", OC_HOST_CLASS="medium").returncode, 0)
+        finally:
+            (sibling / "finish").touch()
+        self.assertEqual(p.wait(timeout=5), 0, log.read_text())
+        check(4608)
+        stamp.unlink()
+        check(3072)
+
     def test_gate_busy_web_run_waits_outside_pool_then_runs_real_mutex(self):
         self.npm_fixture()
         gate = ["bash", str(ROOT / "scripts/host/oc-host-cmd-gate.sh")]

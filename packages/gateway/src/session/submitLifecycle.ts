@@ -14,10 +14,9 @@ import { log } from '../sessionManagerLog.js'
 import type { AgentSession } from '../sessionTypes.js'
 import { shouldTripIdleWatchdog } from './sessionUtils.js'
 import type { SubmitOpts } from './types.js'
+import { TurnIdleTimeoutError } from './turnIdleTimeoutError.js'
 
-export class TurnIdleTimeoutError extends Error {
-  readonly code = 'TURN_IDLE_TIMEOUT'
-}
+export { TurnIdleTimeoutError }
 
 export const IDLE_TIMEOUT_DRAIN_GRACE_MS = 10_000
 export const IDLE_TIMEOUT_SHUTDOWN_GRACE_MS = 5_000

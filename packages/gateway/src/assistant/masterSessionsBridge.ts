@@ -1,3 +1,4 @@
+import { snapshotPeekProjection } from '../session/turnGeneration.js'
 import { createLogger } from '../logger.js'
 import { createHash } from 'node:crypto'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
@@ -263,13 +264,6 @@ export interface MasterSessionsBridge {
   readTimelinePage?: typeof readClientTimelinePage
 }
 
-function isPeekConversationalRecord(msg: unknown): boolean {
-  if (!msg || typeof msg !== 'object') return false
-  const m = msg as { role?: unknown; _hiddenRuntimeEvent?: unknown }
-  if (m._hiddenRuntimeEvent === true) return false
-  return m.role === 'user' || m.role === 'assistant' || m.role === 'system'
-}
-
 export async function listSessionsWithMasterBridge(
   bridge: MasterSessionsBridge,
   userId: string,
@@ -348,6 +342,7 @@ export async function peekWithMasterBridge(
   userId: string,
   id: string,
   limit: number,
+  projection = snapshotPeekProjection(),
 ): Promise<unknown[]> {
   const cfg = bridge.readConfig()
   if (cfg) {
@@ -366,7 +361,7 @@ export async function peekWithMasterBridge(
   const readTimeline = bridge.readTimelinePage ?? readClientTimelinePage
   const page = await readTimeline(id, userId, null, fetchLimit)
   if (!page) throw new AssistantError(404, 'SESSION_NOT_FOUND')
-  return page.messages.filter(isPeekConversationalRecord).slice(-boundedLimit)
+  return projection.select(page.messages, boundedLimit)
 }
 
 export async function archiveWithMasterBridge(
