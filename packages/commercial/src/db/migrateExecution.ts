@@ -5,14 +5,17 @@ import {
   APP_ROLE_EXISTS_SQL,
   type SqlQueryResult,
   type MigrationDirectives,
+  type ExplicitMigrationTimeouts,
   buildScopedAppGrantStatements,
   buildCommercialTimeoutStatements,
+  buildExplicitTimeoutStatements,
   READ_SESSION_TIMEOUTS_SQL,
   splitSqlStatements,
   SET_SESSION_GUC_SQL,
   stripOuterTransactionBlockForLegacy,
   validateOwnerRole,
   parseMigrationDirectives,
+  parseExplicitTimeoutDirectives,
   assertNoExplicitTransactionControl,
 } from "./migrateDirectives.js";
 import { formatMigrationFailureForLog, attachMigrationFailureContext } from "./migrationErrorFormat.js";
@@ -265,15 +268,29 @@ async function applyNoTransactionUnmanagedMigration(
   params: {
     version: string;
     sql: string;
+    explicitTimeouts: ExplicitMigrationTimeouts;
     ownerRole?: string;
     onConnectionDirty?: (err: unknown) => void;
   },
 ): Promise<ApplySingleMigrationResult> {
-  const { version, sql, ownerRole, onConnectionDirty } = params;
+  const { version, sql, explicitTimeouts, ownerRole, onConnectionDirty } = params;
+  const sessionTimeouts = buildExplicitTimeoutStatements(explicitTimeouts, "session");
+  let prevLockTimeout: string | undefined;
+  let prevStatementTimeout: string | undefined;
+  if (sessionTimeouts.length > 0) {
+    const prevRes = (await client.query<{ lock_timeout: string; statement_timeout: string }>(
+      READ_SESSION_TIMEOUTS_SQL,
+    )) as SqlQueryResult<{ lock_timeout: string; statement_timeout: string }> | undefined;
+    prevLockTimeout = prevRes?.rows?.[0]?.lock_timeout ?? "0";
+    prevStatementTimeout = prevRes?.rows?.[0]?.statement_timeout ?? "0";
+  }
   const { prevRole, sessionUser } = await readCurrentSessionRole(client, ownerRole);
   let roleChanged = false;
   let restoreError: unknown;
   try {
+    if (sessionTimeouts.length > 0) {
+      await setMigrationTimeouts(client, sessionTimeouts);
+    }
     if (ownerRole && prevRole !== ownerRole) {
       await client.query(`SET ROLE ${quotePgIdent(ownerRole)}`);
       roleChanged = true;
@@ -286,9 +303,21 @@ async function applyNoTransactionUnmanagedMigration(
       throw ledgerErr;
     }
   } finally {
+    const restoreSteps: Array<() => Promise<unknown>> = [];
+    if (explicitTimeouts.lockTimeout !== undefined && prevLockTimeout !== undefined) {
+      restoreSteps.push(() => client.query(SET_SESSION_GUC_SQL, ["lock_timeout", prevLockTimeout!]));
+    }
+    if (explicitTimeouts.statementTimeout !== undefined && prevStatementTimeout !== undefined) {
+      restoreSteps.push(() =>
+        client.query(SET_SESSION_GUC_SQL, ["statement_timeout", prevStatementTimeout!]),
+      );
+    }
     if (roleChanged) {
       const restoreRoleSql = buildRestoreRoleSql(prevRole, sessionUser);
-      restoreError = await runRestoreSteps([() => client.query(restoreRoleSql)], onConnectionDirty);
+      restoreSteps.push(() => client.query(restoreRoleSql));
+    }
+    if (restoreSteps.length > 0) {
+      restoreError = await runRestoreSteps(restoreSteps, onConnectionDirty);
     }
   }
   if (restoreError !== undefined) throw restoreError;
@@ -301,16 +330,18 @@ async function applyTransactionalMigration(
     version: string;
     sql: string;
     directives: MigrationDirectives;
+    explicitTimeouts: ExplicitMigrationTimeouts;
     commercialGuards: boolean;
     isTimestamp: boolean;
     ownerRole?: string;
     shouldApplyDeclaredGrants: boolean;
   },
 ): Promise<ApplySingleMigrationResult> {
-  const { version, sql, directives, commercialGuards, isTimestamp, ownerRole } = params;
+  const { version, sql, directives, explicitTimeouts, commercialGuards, isTimestamp, ownerRole } =
+    params;
   const localTimeouts = commercialGuards
     ? buildCommercialTimeoutStatements(directives, "local")
-    : [];
+    : buildExplicitTimeoutStatements(explicitTimeouts, "local");
   const executableSql = isTimestamp ? sql : stripOuterTransactionBlockForLegacy(sql);
   let granted: ApplySingleMigrationResult = { grantedTables: [], grantedSequences: [] };
 
@@ -347,6 +378,7 @@ export async function applySingleMigration(
   const { version, sql, commercialGuards, onConnectionDirty } = params;
   const ownerRole = validateOwnerRole(params.ownerRole);
   const directives = parseMigrationDirectives(sql);
+  const explicitTimeouts = commercialGuards ? {} : parseExplicitTimeoutDirectives(sql);
   const isTimestamp = isTimestampMigrationVersion(version);
   const shouldApplyDeclaredGrants =
     commercialGuards &&
@@ -370,6 +402,7 @@ export async function applySingleMigration(
       : await applyNoTransactionUnmanagedMigration(client, {
           version,
           sql,
+          explicitTimeouts,
           ownerRole,
           onConnectionDirty,
         });
@@ -378,6 +411,7 @@ export async function applySingleMigration(
     version,
     sql,
     directives,
+    explicitTimeouts,
     commercialGuards,
     isTimestamp,
     ownerRole,
