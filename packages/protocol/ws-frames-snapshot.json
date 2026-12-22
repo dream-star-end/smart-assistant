@@ -7890,6 +7890,35 @@
         "type": "object"
       }
     },
+    "outbound:sys.science_result": {
+      "direction": "outbound",
+      "frameType": "sys.science_result",
+      "source": "frames.ts",
+      "schema": {
+        "properties": {
+          "jobId": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "ts": {
+            "type": "number"
+          },
+          "type": {
+            "const": "sys.science_result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "sessionId",
+          "jobId",
+          "ts"
+        ],
+        "type": "object"
+      }
+    },
     "outbound:sys.studio_event": {
       "direction": "outbound",
       "frameType": "sys.studio_event",

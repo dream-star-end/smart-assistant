@@ -20,6 +20,7 @@ packages/commercial/src/marketplace/__tests__/aiReview.integ.test.ts
 packages/commercial/src/__tests__/researchLibrary.integ.test.ts
 packages/commercial/src/__tests__/researchProxyChain.integ.test.ts
 packages/commercial/src/__tests__/researchStore.integ.test.ts
+packages/commercial/src/research/compute/store.integ.test.ts
 packages/commercial/src/__tests__/modelAuthorityDbGuards.integ.test.ts
 packages/commercial/src/__tests__/modelCatalogAdmin.integ.test.ts
 packages/commercial/src/__tests__/modelCatalogDb.integ.test.ts

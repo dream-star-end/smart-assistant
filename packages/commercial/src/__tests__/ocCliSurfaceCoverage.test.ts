@@ -340,6 +340,13 @@ const OC_SURFACES: Record<string, Record<string, Probe>> = {
     video: scriptProbe('oc-flow.py', ['video', '--help'], { code: 0, stdout: /--duration/ }),
     fetch: scriptProbe('oc-flow.py', ['fetch', '--help'], { code: 0, stdout: /job_id/ }),
   },
+  'oc-science': {
+    submit: scriptProbe('oc-science.py', ['submit', '--help'], { code: 0, stdout: /--engine/ }),
+    list: scriptProbe('oc-science.py', ['list', '--help'], { code: 0, stdout: /usage: oc-science list/ }),
+    status: scriptProbe('oc-science.py', ['status', '--help'], { code: 0, stdout: /usage: oc-science status/ }),
+    cancel: scriptProbe('oc-science.py', ['cancel', '--help'], { code: 0, stdout: /usage: oc-science cancel/ }),
+    result: scriptProbe('oc-science.py', ['result', '--help'], { code: 0, stdout: /--out/ }),
+  },
   'oc-studio': {
     status: scriptProbe('oc-studio.py', ['status', '--help'], { code: 0, stdout: /usage: oc-studio status/ }),
     projects: scriptProbe('oc-studio.py', ['projects', '--help'], { code: 0, stdout: /--limit/ }),
@@ -1074,6 +1081,9 @@ function productionSurfaces(): Record<string, Set<string>> {
     ),
     'oc-flow': pythonArgparseCommands(
       'packages/commercial/agent-sandbox/platform-runtime/bin/oc-flow.py',
+    ),
+    'oc-science': pythonArgparseCommands(
+      'packages/commercial/agent-sandbox/platform-runtime/bin/oc-science.py',
     ),
     'oc-studio': pythonArgparseCommands(
       'packages/commercial/agent-sandbox/platform-runtime/bin/oc-studio.py',

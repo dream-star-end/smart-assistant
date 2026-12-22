@@ -35,6 +35,17 @@ describe("ScienceBoard contract", () => {
     expect(boardMode("signal", true)).toBe("line");
   });
 
+  it("allows the exact private receipt and rejects a hidden payload or a computed identifier", () => {
+    const id = "a1cfdad2-7c05-4ac3-b9ad-413f09d67d5e";
+    const receipt = 'ScienceBoard("计算结果","linked",[],[],[],"","","","","' + id + '")';
+    expect(compile(receipt)).toBe("ready");
+    for (const bad of [
+      receipt.replace("ScienceBoard","Science"), receipt.replace(id,"abc"),
+      receipt.replace("linked","waves"), receipt.replace("[]","[[1,2]]"),
+      receipt.replace('""','"generated/test.csv"'), receipt.replace(id, 'ab"+"cd'),
+    ]) expect(compile(bad)).toBe("invalid");
+  });
+
   it("maps angular and temporal measurements to the right sample and units", () => {
     const v = initialize(initial({ title:"A", mode:"vlbi" }), "vlbi");
     expect(dataFor(v.session).rows[v.cursor][0]).toBe(60);

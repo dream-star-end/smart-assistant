@@ -158,6 +158,7 @@ export type {
   SysGoalSnapshot,
   SysIncident,
   SysMuseResult,
+  SysScienceResult,
   SysRecoveryStatus,
   SysStudioEvent,
   SysAssistantInflight,
@@ -446,6 +447,8 @@ export type AssistantInflightWire = {
 
 export type MuseResultWire = { type: 'sys.muse_result'; sessionId: string; jobId: string; ts: number }
 
+export type ScienceResultWire = import('./frames.js').SysScienceResult
+
 export type MediaJobWire = {
   type: 'sys.media_job'
   job: MediaGenerationJob
@@ -586,6 +589,7 @@ export type OutboundWire =
   | GoalSnapshotWire
   | IncidentWire
   | MuseResultWire
+  | ScienceResultWire
   | MediaJobWire
   | StudioEventWire
   | AssistantInflightWire

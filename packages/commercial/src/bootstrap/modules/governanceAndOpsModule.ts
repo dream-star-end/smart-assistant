@@ -122,6 +122,7 @@ export function createGovernanceAndOpsModule(args: {
       });
 
       ctx.eagerSchedulers = startEagerDomainSchedulers({
+        scienceBroadcast: (uid, payload) => ctx.bridgeBroadcastRef.current(uid, payload),
         env,
         cfg,
         controlPlaneEnabled,

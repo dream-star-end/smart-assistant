@@ -58,6 +58,7 @@ const MASTER_ONLY_FRAME_TYPES = new Set<unknown>([
   "sys.recovery_decision",
   "sys.studio_event",
   "sys.muse_result",
+  "sys.science_result",
   ASSISTANT_INFLIGHT_FRAME_TYPE,
 ]);
 

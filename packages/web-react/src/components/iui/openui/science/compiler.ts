@@ -9,9 +9,17 @@ function scalar(n: ASTNode) {
 // Static only. The SDK must never replay a local file or run an expensive
 // transform on every tick of a sibling control. Parameters live in the view.
 export function checkScience(args: ASTNode[], board = false) {
-  const [title, kind, rows, labels, values, source, dataPath, scriptPath, dataSha256] = args;
-  if (args.length > 9 || title?.k !== "Str" || !title.v.trim() || title.v.length > 48 ||
+  const [title, kind, rows, labels, values, source, dataPath, scriptPath, dataSha256, jobId] = args;
+  if (args.length > (board ? 10 : 9) || title?.k !== "Str" || !title.v.trim() || title.v.length > 48 ||
     kind?.k !== "Str") return false;
+  // An execution link is only a receipt. It cannot carry data, a script, or
+  // expressions, and rendering it is never authority to submit a calculation.
+  if (jobId) {
+    return board && kind.v === "linked" && jobId.k === "Str" &&
+      /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(jobId.v) &&
+      [rows,labels,values].every(n => n.k === "Arr" && n.els.length === 0) &&
+      [source,dataPath,scriptPath,dataSha256].every(n => n.k === "Str" && !n.v);
+  }
   const mode = board ? boardMode(kind.v, true) : kind.v;
   if (!isMode(mode)) return false;
   if (board && ["large","waves","dipole"].includes(kind.v) && args.length > 2) return false;

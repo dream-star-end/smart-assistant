@@ -14,6 +14,8 @@
  * 免费源无 key,降级时单源失败进 warnings(见 litSearch)。
  */
 
+import { MAX_BODY as COMPUTE_BODY } from "./compute/validate.js";
+import { runCommand } from "./compute/service.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -182,6 +184,7 @@ export interface ResearchStoreDeps {
 }
 
 export interface ResearchProxyDeps {
+  scienceEnabled?: boolean;
   identityRepo: ContainerIdentityRepo;
   redis?: ResearchRedis | null;
   // 测试 hooks
@@ -323,6 +326,28 @@ export function makeResearchProxyHandler(deps: ResearchProxyDeps): ResearchProxy
         return;
       }
       throw err;
+    }
+
+    // This is a separate local resource pool, not a literature query. It
+    // shares the verified identity and per-container throttle, not search keys.
+    const computePrefix = RESEARCH_PREFIX + "compute/";
+    const route = (req.url ?? "/").split("?")[0];
+    if (route.startsWith(computePrefix)) {
+      if (!deps.scienceEnabled) return sendErr(res, 404, "NOT_FOUND", "未开放计算池", requestId);
+      if (!limiter.check(identity.containerId, now())) {
+        return sendErr(res, 429, "RATE_LIMITED", "请求过于频繁", requestId);
+      }
+      const action = route.slice(computePrefix.length);
+      let payload: unknown;
+      try {
+        payload = await readBoundedJson(req, action === "submit" ? COMPUTE_BODY : 4096);
+      } catch (err) {
+        const oversized = err instanceof Error && err.message === "body_too_large";
+        return sendErr(res, oversized ? 413 : 400, "INVALID_INPUT", "请求过大或格式无效", requestId);
+      }
+      const result = await runCommand(identity.userId, action, payload);
+      sendJson(res, result.status, result.body, requestId);
+      return;
     }
 
     // 2) 配置闸
