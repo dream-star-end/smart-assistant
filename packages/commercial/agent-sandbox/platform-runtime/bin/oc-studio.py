@@ -73,6 +73,7 @@ EXT_MIME = {
 class StudioFailure(Exception):
     def __init__(self, code: str, message: str, retryable: bool = False, **extra):
         super().__init__(message)
+        self.code = code
         payload: dict = {
             "ok": False,
             "code": code,
@@ -1107,7 +1108,7 @@ def cmd_upscale(ns: argparse.Namespace) -> None:
         emit(res, "\n".join(lines), ns.json)
         return
     except StudioFailure as err:
-        if err.code != "STUDIO_TOOL_OFF":
+        if err.payload.get("code") != "STUDIO_TOOL_OFF":
             raise
 
     # Pooled/local mode fallback: run 0-credit FFmpeg sandbox via DAG proc_upscale node.
