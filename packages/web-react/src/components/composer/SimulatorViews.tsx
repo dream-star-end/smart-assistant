@@ -241,7 +241,7 @@ export function SimulatorStandalonePanel({
         {state?.stage === "ready" && " · 剩余 " + Math.ceil(state.remaining / 60000) + " 分钟"}
       </p>
       {notice && (
-        <p role="alert" className="text-meta text-warning-fg">
+        <p role="alert" className="text-meta text-warning">
           {notice}
         </p>
       )}

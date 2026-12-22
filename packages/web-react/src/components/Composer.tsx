@@ -228,6 +228,19 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   }, []);
   const togglePlugin = useCallback((pl: ComposerActivePluginSummary) => setMountedPlugins((p) => toggleByKey(p, pl, (x) => x.id)), []);
   const toggleTask = useCallback((t: ComposerRecentSession) => setMountedTasks((p) => toggleByKey(p, t, (x) => x.id)), []);
+  const mergeTasks = useCallback((tasks: ComposerRecentSession[]) => {
+    setMountedTasks((prev) => {
+      const ids = new Set(prev.map((t) => t.id));
+      const next = [...prev];
+      for (const task of tasks) {
+        if (!ids.has(task.id)) {
+          ids.add(task.id);
+          next.push(task);
+        }
+      }
+      return next;
+    });
+  }, []);
   const toggleLibraryFile = useCallback((f: ComposerLibraryFileRef) => setMountedLibraryFiles((p) => toggleByKey(p, f, (x) => x.id)), []);
   const mergeLibraryFiles = useCallback((files: ComposerLibraryFileRef[]) => {
     setMountedLibraryFiles((prev) => {
@@ -457,6 +470,13 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     draftKey, setAttachNotice, setPreview, clearMountedContext, clearVoiceMsg,
     setSlashDismissedFor, setPredDismissed,
   ]);
+  const appliedTaskPrefillRef = useRef<WeakSet<ComposerPrefill>>(new WeakSet());
+  useEffect(() => {
+    if (assistantMode || !prefill?.mountedTasks?.length) return;
+    if (appliedTaskPrefillRef.current.has(prefill)) return;
+    appliedTaskPrefillRef.current.add(prefill);
+    mergeTasks(prefill.mountedTasks);
+  }, [assistantMode, prefill, mergeTasks]);
 
   const draftBusyRef = useRef(false);
   draftBusyRef.current = value.trim().length > 0 || attachments.length > 0 || !!replyTo;
