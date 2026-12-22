@@ -151,12 +151,13 @@ test('停止:3s 内进终态 + 不再有增量帧 + 不额外计费不复活', a
   await selectExactModel(page, cfg.model);
 
   // ── ① 长 turn:必须给出「停止」入口 ───────────────────────────────────────
-  // 提示词刻意长到两个底座都不可能秒完(数到 2000),让停止窗口足够宽;
+  // 提示词要求常规长篇科普正文（避免「写 3000 行编号」触发模型因超长拒答而秒结，
+  // 同时正文长度足够让 Codex / CCB 两个底座持续流式输出十几秒以上，给出宽裕的停止窗口）；
   // 断言的却不是"它有多慢",而是"执行中一定存在中断入口"。
   track(sid, { expectTurn: true });
   await sendMessage(
     page,
-    `${marker} 不要调用任何工具，也不要使用代码块。请直接用中文逐条写出 1 到 3000 的详细编号列表，每条一行写「第 N 条：这是用于中断验证的完整测试句子」并换行，不要省略、不要总结。`,
+    `${marker} 不要调用任何工具，也不要使用代码块。请用中文写一篇关于中国古代四大发明（造纸术、印刷术、火药、指南针）的详细科普长文，分为 8 个章节，每个章节写 3 段、每段约 120 字，直接开始写正文，不要先列大纲。`,
   );
   await waitForTurnBusy(page);
 
@@ -166,9 +167,9 @@ test('停止:3s 内进终态 + 不再有增量帧 + 不额外计费不复活', a
   await pollUntil(
     async () => {
       const snap = await streamSnapshot(page);
-      return snap.assistantChars > 0 || snap.carets > 0;
+      return snap.assistantChars > 0 || snap.processStageChars > 0 || snap.carets > 0;
     },
-    { timeoutMs: 60_000, intervalMs: 150, label: '长 turn 开始真实产出(正文/流式光标)' },
+    { timeoutMs: 60_000, intervalMs: 150, label: '长 turn 开始真实产出(正文/过程流式正文/流式光标)' },
   );
 
   // ── ② 受信点击「停止」→ 3s 内终态 ────────────────────────────────────────
@@ -196,9 +197,11 @@ test('停止:3s 内进终态 + 不再有增量帧 + 不额外计费不复活', a
   const settled = await pollUntil(
     async () => {
       const evidence = dispatchEvidence(userId, sid);
-      return evidence.dispatches > 0 && evidence.openDispatches === 0 ? evidence : null;
+      return evidence.dispatches > 0 && evidence.openDispatches === 0 && evidence.tapes > 0
+        ? evidence
+        : null;
     },
-    { timeoutMs: 60_000, intervalMs: 1_000, label: '停止后 durable dispatch 收敛到终态' },
+    { timeoutMs: 60_000, intervalMs: 1_000, label: '停止后 durable dispatch 与 finalized tape 收敛到终态' },
   );
   // 允许前端消费完终态落盘后的那一次历史对齐（至多 1s），再取静默基线。
   await sleep(500);

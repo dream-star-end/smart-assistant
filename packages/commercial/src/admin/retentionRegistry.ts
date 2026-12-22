@@ -51,6 +51,8 @@ export const BESPOKE_SWEEPER_TABLES: Readonly<Record<string, string>> = {
   request_finalize_journal: "finalizeJournalReconciler.gcFinalizeJournal (billing/finalizeJournalReconciler.ts)",
   research_blobs: "researchJobScheduler.gcExpiredBlobs (research/store.ts)",
   research_artifacts: "researchJobScheduler.gcOldArtifacts (research/store.ts)",
+  // Finished jobs only, after notification and sandbox collection: 7 days or 48 recent results per owner.
+  science_compute_jobs: "researchJobs.computeTick → purge (research/compute/store.ts)",
   pending_usage_patches: "sessionsGcSweeper (db/pgSessionsBackend.ts)",
   server_authored_request_map: "sessionsGcSweeper (db/pgSessionsBackend.ts)",
   client_session_turn_tape_parts: "sessionsGcSweeper (db/pgSessionsBackend.ts)",

@@ -4,7 +4,7 @@ import { HttpError, readJsonBody, sendJson } from "../util.js";
 import { runCommand } from "../../research/compute/service.js";
 import { MAX_BODY, UUID } from "../../research/compute/validate.js";
 
-export const JOBS = "/api/science-compute/jobs";
+const JOBS = "/api/science-compute/jobs";
 export const scienceHttp: RouteHandler = async (req, res, _ctx, deps) => {
   const missing = () => new HttpError(404, "NOT_FOUND", "未开放计算池");
   if (deps.isSelfhostV5 !== true) throw missing();

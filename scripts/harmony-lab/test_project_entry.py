@@ -156,6 +156,30 @@ Focus window: 12
                 device.install()
             self.assertTrue(marker.exists())
 
+    def test_accept_warm_attach_supports_demo_video_and_project_modes(self):
+        import array, socket
+        with patch.object(device.os, 'dup2') as dup2:
+            for payload, expected in [(b'demo-video', ('demo-video', None)), (b'demo-start', ('demo-start', None)),
+                                      (b'project-start:' + b'a' * 64, ('project-start', 'a' * 64))]:
+                srv, cli = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    r1, w1 = os.pipe()
+                    try:
+                        cli.sendmsg([payload], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array('i', [r1, w1]))])
+                    finally:
+                        os.close(r1)
+                        os.close(w1)
+                    fake_srv = Mock()
+                    fake_srv.accept.return_value = (srv, None)
+                    with patch.object(device.select, 'select', return_value=([fake_srv], [], [])):
+                        mode, digest, conn = device._accept_warm_attach(fake_srv, 1.0)
+                    self.assertEqual((mode, digest), expected)
+                    self.assertEqual(cli.recv(1), b'A')
+                    conn.close()
+                finally:
+                    cli.close()
+            self.assertEqual(dup2.call_count, 6)
+
 
 if __name__ == '__main__':
     unittest.main()

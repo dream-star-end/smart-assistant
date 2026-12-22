@@ -63,6 +63,7 @@ export function resolveAuthoritativeShellHookGuardMode(): GuardMode {
 export const TOOL_BROKER_DEFAULT_MAX_CONCURRENCY = 8
 export const TOOL_BROKER_DEFAULT_MAX_INLINE_PAYLOAD_BYTES = 256 * 1024
 export const TOOL_BROKER_DEFAULT_DETACHED_FALLBACK_MS = 55_000
+export const TOOL_BROKER_DEFAULT_ABORT_SETTLE_GRACE_MS = 4_000
 
 const SHELL_TOOL_NAMES: ReadonlySet<string> = new Set([
   'bash', 'shell', 'oc_bash', 'mcp__openclaude-memory__oc_bash', 'mcp_openclaude-memory_oc_bash',
@@ -264,6 +265,7 @@ export interface ToolBrokerServerOptions {
    * for ephemeral unit tests.
    */
   readonly allowEphemeralSideEffects?: boolean
+  readonly abortSettleGraceMs?: number
   readonly clock?: () => number
 }
 
@@ -436,6 +438,62 @@ function serializeOutputForSpill(output: unknown): {
   return { bytes: Buffer.from(encoded, 'utf8'), mimeType: 'application/json; charset=utf-8' }
 }
 
+type HandlerExecutionOutcome<T> =
+  | { readonly settled: true; readonly ok: true; readonly value: T }
+  | { readonly settled: true; readonly ok: false; readonly error: unknown }
+  | { readonly settled: false }
+
+function isToolCallTimeoutError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false
+  const withCode = err as Error & { readonly code?: unknown }
+  if (withCode.code === 'TOOL_CALL_TIMEOUT') return true
+  return /^TOOL_CALL_TIMEOUT\b/.test(err.message)
+}
+
+/**
+ * OCV5-853: Races handler execution against a bounded post-abort teardown grace
+ * window so cooperative handlers (e.g. `oc_bash` / `oc_grep` process-group reap)
+ * finish cleaning up their child process group before returning, while an
+ * unresponsive handler that ignores `signal` still settles exactly once with
+ * zero unhandled rejections or duplicate terminal states.
+ */
+function awaitHandlerWithAbortGrace<T>(
+  handlerPromise: Promise<T>,
+  signal: AbortSignal,
+  graceMs: number,
+): Promise<HandlerExecutionOutcome<T>> {
+  return new Promise<HandlerExecutionOutcome<T>>((resolveOutcome) => {
+    let finished = false
+    let graceTimer: NodeJS.Timeout | null = null
+    const settle = (outcome: HandlerExecutionOutcome<T>) => {
+      if (finished) return
+      finished = true
+      if (graceTimer) {
+        clearTimeout(graceTimer)
+        graceTimer = null
+      }
+      signal.removeEventListener('abort', onAbort)
+      resolveOutcome(outcome)
+    }
+    const onAbort = () => {
+      if (finished || graceTimer) return
+      graceTimer = setTimeout(() => {
+        graceTimer = null
+        handlerPromise.catch(() => {
+          // best-effort: swallow late handler rejection after bounded abort grace settlement
+        })
+        settle({ settled: false })
+      }, graceMs)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    if (signal.aborted) onAbort()
+    handlerPromise.then(
+      (value) => settle({ settled: true, ok: true, value }),
+      (error: unknown) => settle({ settled: true, ok: false, error }),
+    )
+  })
+}
+
 export class ToolBrokerServer implements ToolBrokerTransport {
   readonly channelKind: ExecEnvChannelKind
   readonly maxConcurrentToolCalls: number
@@ -466,6 +524,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
   private readonly durableWalAdapter?: ToolBrokerDurableWalAdapter
   private readonly diskSpillStore?: ToolBrokerDiskSpillStore
   private readonly allowEphemeralSideEffects: boolean
+  private readonly abortSettleGraceMs: number
   private readonly clock: () => number
   private readonly syncWal: boolean
   /** OCV5-1153 P1-5a: async WAL I/O with per-idempotencyKey serial queue (sync fallback = rollback). */
@@ -538,6 +597,10 @@ export class ToolBrokerServer implements ToolBrokerTransport {
       adapter: this.durableWalAdapter,
     })
     this.allowEphemeralSideEffects = opts.allowEphemeralSideEffects === true
+    this.abortSettleGraceMs = Math.max(
+      20,
+      Math.floor(opts.abortSettleGraceMs ?? TOOL_BROKER_DEFAULT_ABORT_SETTLE_GRACE_MS),
+    )
     this.clock = opts.clock ?? (() => Date.now())
     this.semaphore = new AsyncSemaphore(this.maxConcurrentToolCalls)
   }
@@ -1272,7 +1335,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
         }, call.timeoutMs)
       }
 
-      const rawOutput = await Promise.resolve(
+      const handlerPromise = Promise.resolve().then(() =>
         toolDef.handler(call.arguments, {
           leaseId: call.leaseId,
           sessionKey: activeSessionKey,
@@ -1284,6 +1347,23 @@ export class ToolBrokerServer implements ToolBrokerTransport {
           emitStderr: (chunk) => streamHooks?.onStderr?.(chunk),
         }),
       )
+      const outcome = await awaitHandlerWithAbortGrace(
+        handlerPromise,
+        controller.signal,
+        this.abortSettleGraceMs,
+      )
+      if (!outcome.settled) {
+        const reason = controller.signal.reason
+        const msg =
+          reason instanceof Error
+            ? reason.message
+            : String(reason ?? (timedOut ? `Tool call timed out after ${call.timeoutMs}ms` : inFlightRec.cancelReason ?? 'TOOL_CALL_CANCELLED'))
+        throw new Error(msg)
+      }
+      if (!outcome.ok) {
+        throw outcome.error
+      }
+      const rawOutput = outcome.value
 
       // If marked interrupted mid-flight (e.g. link drop), keep WAL fenced as `interrupted`
       // and do NOT write a `.result.json` file.
@@ -1297,6 +1377,17 @@ export class ToolBrokerServer implements ToolBrokerTransport {
           replayStatus: 'unknown_effect_fenced',
           approvalStatus,
         })
+      }
+
+      // OCV5-853: Even when a cooperative handler (e.g. oc_bash) catches abort, reaps its
+      // child process group, and resolves cleanly, preserve structured timeout / cancel semantics.
+      if (timedOut || controller.signal.aborted) {
+        const reason = controller.signal.reason
+        const msg =
+          reason instanceof Error
+            ? reason.message
+            : String(reason ?? (timedOut ? `Tool call timed out after ${call.timeoutMs}ms` : inFlightRec.cancelReason ?? 'TOOL_CALL_CANCELLED'))
+        throw new Error(msg)
       }
 
       // ── Gate 7: Large payload auto-spill to BlobRef ────────────────────────────────────
@@ -1377,12 +1468,15 @@ export class ToolBrokerServer implements ToolBrokerTransport {
           approvalStatus,
         })
       }
+      const isTimeoutErr = timedOut || isToolCallTimeoutError(err)
+      const isCancelledErr = !isTimeoutErr && (Boolean(inFlightRec.cancelReason) || controller.signal.aborted)
       const receipt = makeResult({
         idempotencyKey,
-        status: timedOut ? 'timeout' : 'error',
-        errorCode: timedOut
+        status: isTimeoutErr ? 'timeout' : 'error',
+        isError: true,
+        errorCode: isTimeoutErr
           ? 'TOOL_CALL_TIMEOUT'
-          : inFlightRec.cancelReason
+          : isCancelledErr
             ? 'TOOL_CALL_CANCELLED'
             : 'TOOL_EXECUTION_ERROR',
         errorMessage: err instanceof Error ? err.message : String(err),

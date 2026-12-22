@@ -13,6 +13,7 @@ export const WORKFLOW_NODE_KINDS = [
   'gen_sfx',
   'proc_upscale',
   'proc_stt',
+  'proc_extract_frame',
   'qa_inspect',
   'compare_select',
   'compose_cut',
@@ -91,8 +92,9 @@ export const WORKFLOW_NODE_SPECS: Record<WorkflowNodeKind, WorkflowNodeSpec> = {
     description: '文生视频、首尾帧图生视频或视频延长，支持 Muse / Flow Veo / Omni',
     inputs: [
       { id: 'text', label: '动作提示词', type: 'text' },
-      { id: 'image', label: '首帧 / 参考图', type: 'image', multiple: true },
+      { id: 'image', label: '首帧', type: 'image' },
       { id: 'image_end', label: '尾帧', type: 'image' },
+      { id: 'image_ref', label: '角色/场景锚点', type: 'image', multiple: true },
       { id: 'video', label: '延长源视频', type: 'video' },
     ],
     outputs: [{ id: 'video', label: '视频', type: 'video', multiple: true }],
@@ -155,6 +157,15 @@ export const WORKFLOW_NODE_SPECS: Record<WorkflowNodeKind, WorkflowNodeSpec> = {
     ],
     defaultConfig: { language: 'zh' },
   },
+  proc_extract_frame: {
+    kind: 'proc_extract_frame',
+    label: '视频抽帧',
+    category: 'process',
+    description: '从视频提取尾帧、首帧或指定时间点画面，直连下段视频首帧或参考图编辑（0 积分）',
+    inputs: [{ id: 'video', label: '输入视频', type: 'video' }],
+    outputs: [{ id: 'image', label: '提取帧', type: 'image', multiple: true }],
+    defaultConfig: { position: 'last', offsetSec: 0.08, timeSec: 0 },
+  },
   qa_inspect: {
     kind: 'qa_inspect',
     label: '视觉质检打分',
@@ -163,6 +174,7 @@ export const WORKFLOW_NODE_SPECS: Record<WorkflowNodeKind, WorkflowNodeSpec> = {
     inputs: [
       { id: 'image', label: '待检画面', type: 'image' },
       { id: 'video', label: '待检视频', type: 'video' },
+      { id: 'image_ref', label: '一致性锚点', type: 'image', multiple: true },
       { id: 'text', label: '质检标准', type: 'text' },
     ],
     outputs: [
@@ -197,7 +209,7 @@ export const WORKFLOW_NODE_SPECS: Record<WorkflowNodeKind, WorkflowNodeSpec> = {
       { id: 'cues', label: '字幕轨', type: 'cues' },
     ],
     outputs: [{ id: 'video', label: '最终成片', type: 'video', multiple: true }],
-    defaultConfig: { resolution: '1080p', subtitles: 'burn', ducking: true },
+    defaultConfig: { resolution: '1080p', subtitles: 'burn', ducking: true, grade: 'none', seamTrimSec: 0 },
   },
 }
 

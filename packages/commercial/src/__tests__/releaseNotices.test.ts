@@ -118,7 +118,7 @@ test("OCV5-1393: verification never ages into the old writer; failure delivery r
     probes++;
     return wait;
   });
-  assert.equal((await delivery.dispatch(input)).kind, "in_flight");
+  assert.deepEqual(await delivery.dispatch(input), { kind: "in_flight", reason: "runtime_handoff" });
   assert.deepEqual(sent, []);
   // Live incident: 8 callbacks crossed 90 minutes in one batch, while
   // another real turn still owned the old writer. Do not admit any of them.

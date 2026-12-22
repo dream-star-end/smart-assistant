@@ -3,13 +3,18 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
 import Docker from 'dockerode';
+import { scienceRemover } from '../../packages/commercial/src/compute-pool/scienceArchive.js';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createScienceRunner } from '../../packages/commercial/src/research/compute/runner.js';
 
 async function main() {
   const image = process.argv[2];
   assert.match(image ?? '', /^sha256:[a-f0-9]{64}$/);
   const docker = new Docker({socketPath:'/var/run/docker.sock'});
-  const create = () => createScienceRunner({docker,image});
+  const dir = await mkdtemp(join(tmpdir(), 'oc-science-qa-'));
+  const create = () => createScienceRunner({docker,image,dispose:scienceRemover(dir)});
   const plans = [
     ['python', `import json, csv, os, time, socket
 assert os.getuid() != 0

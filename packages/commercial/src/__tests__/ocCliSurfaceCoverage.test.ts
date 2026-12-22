@@ -369,6 +369,7 @@ const OC_SURFACES: Record<string, Record<string, Probe>> = {
     'voice-create': scriptProbe('oc-studio.py', ['voice-create', '--help'], { code: 0, stdout: /--consent/ }),
     stt: scriptProbe('oc-studio.py', ['stt', '--help'], { code: 0, stdout: /--source-id/ }),
     upscale: scriptProbe('oc-studio.py', ['upscale', '--help'], { code: 0, stdout: /--scale/ }),
+    'extract-frame': scriptProbe('oc-studio.py', ['extract-frame', '--help'], { code: 0, stdout: /--position/ }),
     place: scriptProbe('oc-studio.py', ['place', '--help'], { code: 0, stdout: /--gain-db/ }),
     upload: scriptProbe('oc-studio.py', ['upload', '--help'], { code: 0, stdout: /project_id/ }),
     wait: scriptProbe('oc-studio.py', ['wait', '--help'], { code: 0, stdout: /--download/ }),

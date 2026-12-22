@@ -347,3 +347,91 @@ test("轮询遇到单次瞬态网络波动时自动重连，不误杀正在运�
   expect(calls().some((c) => c.op === "stop")).toBe(false);
   expect(screen.getByAltText("鸿蒙设备实时画面")).toBe(image);
 });
+
+test("嵌入式 VP8 视频模式切后台标签页不断连，切回后立即补发续期心跳", async () => {
+  const draw = vi.fn();
+  const close = vi.fn();
+  let streamCtrl!: ReadableStreamDefaultController<Uint8Array>;
+  const streamBody = new ReadableStream<Uint8Array>({
+    start(c) {
+      streamCtrl = c;
+    },
+  });
+  let signal!: AbortSignal;
+  videoFetch.mockImplementation(async (_auth, _path, init) => {
+    signal = init.signal;
+    signal.addEventListener("abort", () => streamCtrl.close(), { once: true });
+    return new Response(streamBody, { headers: { "Content-Type": "application/octet-stream" } });
+  });
+  post.mockImplementation(async (_auth, _path, init) => {
+    const body = JSON.parse(init.body);
+    if (body.op === "availability") return { available: true, video: true };
+    return {};
+  });
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal(
+    "EncodedVideoChunk",
+    class {
+      constructor(data: object) {
+        Object.assign(this, data);
+      }
+    },
+  );
+  vi.stubGlobal(
+    "VideoDecoder",
+    class {
+      static isConfigSupported = async () => ({ supported: true });
+      constructor(
+        private init: {
+          output: (frame: Pick<VideoFrame, "displayWidth" | "displayHeight" | "timestamp" | "close">) => void;
+        },
+      ) {}
+      configure() {}
+      decode(chunk: EncodedVideoChunk) {
+        this.init.output({ displayWidth: 540, displayHeight: 1170, timestamp: chunk.timestamp, close });
+      }
+      close() {}
+    },
+  );
+  const ctx = vi
+    .spyOn(HTMLCanvasElement.prototype, "getContext")
+    .mockReturnValue({ drawImage: draw } as unknown as CanvasRenderingContext2D);
+  const origVis = Object.getOwnPropertyDescriptor(document, "visibilityState");
+  let visState: DocumentVisibilityState = "visible";
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    get: () => visState,
+  });
+  try {
+    const ui = render(view());
+    ui.rerender(view([{ ...suggestion(), text: "【设备预览：鸿蒙】" }]));
+    await waitFor(() => expect(videoFetch).toHaveBeenCalledTimes(1));
+    const pkt = new Uint8Array(23);
+    const dv = new DataView(pkt.buffer);
+    dv.setUint32(0, 3);
+    dv.setUint32(4, 1);
+    dv.setUint32(8, 80);
+    pkt[16] = 1;
+    pkt[17] = 5;
+    dv.setUint16(18, 0x4801);
+    streamCtrl.enqueue(pkt);
+    await waitFor(() => expect(draw).toHaveBeenCalledTimes(1));
+
+    // Switch tab to hidden for >300ms (past playVideo's 250ms timer tick).
+    visState = "hidden";
+    fireEvent(document, new Event("visibilitychange"));
+    await new Promise((r) => setTimeout(r, 350));
+    expect(signal.aborted).toBe(false);
+    expect(calls().some((c) => c.op === "stop")).toBe(false);
+
+    // Switch back to visible -> immediately triggers a renew heartbeat.
+    visState = "visible";
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(calls().some((c) => c.op === "renew")).toBe(true));
+    expect(signal.aborted).toBe(false);
+  } finally {
+    if (origVis) Object.defineProperty(document, "visibilityState", origVis);
+    else Reflect.deleteProperty(document, "visibilityState");
+    ctx.mockRestore();
+  }
+});

@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
-import { test } from "node:test";
+import { after, test } from "node:test";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { scienceRemover } from "../../compute-pool/scienceArchive.js";
 import type Docker from "dockerode";
 import { createScienceRunner } from "./runner.js";
 import { MAX_CSV_BYTES, SCIENCE_MAX_SECONDS, supervisor } from "./sandboxPrograms.js";
 
+const dir = mkdtempSync(join(tmpdir(), "oc-science-archive-"));
+after(() => rmSync(dir, { recursive: true, force: true }));
+const dispose = scienceRemover(dir);
 const key = "63eb7742-5a39-483e-badf-0383a2e6bb78";
 const image = "sha256:" + "9".repeat(64);
 const containerId = "1".repeat(64);
@@ -30,6 +37,7 @@ function harness() {
     },
   };
   const container = {
+    id: containerId,
     async inspect() {
       if (seen.removed) throw { statusCode: 404 };
       return seen.inspection;
@@ -58,7 +66,7 @@ function harness() {
     },
     getContainer(address: string) { seen.addresses.push(address); return container; },
   } as unknown as Docker;
-  return { seen, runner: createScienceRunner({ docker, image }), docker };
+  return { seen, runner: createScienceRunner({ docker, image, dispose }), docker };
 }
 
 test("launch confines both processes and sends input once outside Docker metadata", async () => {
@@ -87,7 +95,7 @@ test("launch confines both processes and sends input once outside Docker metadat
 test("reconnect reads live progress and bounded UTF-8 independent of Docker frame boundaries", async () => {
   const { runner, seen, docker } = harness();
   await runner.start(key, req);
-  const resumed = createScienceRunner({ docker, image: "new-image" });
+  const resumed = createScienceRunner({ docker, image: "new-image", dispose });
   assert.deepEqual(await resumed.inspect(key), { state: "running", progress: 75, startedAt });
   Object.assign(seen.inspection.State, { Status: "exited", Running: false });
   const csv = "t,位移\n0,0\n1,42\n";
@@ -111,7 +119,15 @@ test("reconnect reads live progress and bounded UTF-8 independent of Docker fram
 
 test("remove is ID-pinned, idempotent and fail-closed for unrelated containers", async () => {
   const { runner, seen } = harness();
+  seen.logs = frame("D" + Buffer.from("private result").toString("base64") + "\n");
+  Object.assign(seen.inspection.State, { Error: "private diagnostic", OOMKilled: true, ExitCode: 137 });
   await runner.remove(key);
+  const log = readdirSync(dir).find(f => f.endsWith("-science_finished.log"));
+  assert.ok(log);
+  const saved = readFileSync(join(dir, log), "utf8");
+  assert.equal(JSON.parse(saved).oom, true);
+  assert.equal(JSON.parse(saved).exitCode, 137);
+  assert.ok(!saved.includes("private") && !saved.includes(Buffer.from("private result").toString("base64")));
   assert.deepEqual(seen.addresses, ["oc-science-" + key, containerId]);
   assert.equal((await runner.inspect(key)).state, "missing");
   await runner.remove(key);

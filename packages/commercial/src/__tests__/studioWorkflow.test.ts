@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import type { Pool, PoolClient } from 'pg'
+import sharp from 'sharp'
 
 import type { GrokRunInput, GrokRunner } from '../grok/visionProxy.js'
 import type { StudioBlobStore } from '../media-studio/blobs.js'
+import type { ComposeOp, ComposeSpec } from '../media-studio/compose/spec.js'
+import type { ComposeRunnerLike } from '../media-studio/orchestrator/compose.js'
 import type { ExecuteDeps } from '../media-studio/orchestrator/executeHelpers.js'
 import type { ProviderRegistry } from '../media-studio/providers/registry.js'
 import type { MediaProvider, MediaRequest, MediaResult } from '../media-studio/providers/types.js'
@@ -21,6 +27,7 @@ import {
   failWorkflowNodeTask,
 } from '../media-studio/workflow/runner.js'
 import { StudioWorkflowStore } from '../media-studio/workflow/store.js'
+import { BUILTIN_WORKFLOW_TEMPLATES } from '../media-studio/workflow/templates.js'
 import {
   type WorkflowEdge,
   type WorkflowNode,
@@ -1592,5 +1599,464 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
     assert.equal(selected.node.outputData?.mime, 'video/mp4')
     assert.equal(selected.node.outputData?.durationMs, 4000)
     assert.equal(selected.node.outputData?.takeId, goodTakeId)
+  })
+
+  it('OCV5-1530: proc_extract_frame extracts last frame with 0 credits and fails with STUDIO_COMPOSE_OFF without sandbox', async () => {
+    const tmp = await mkdtemp(join(tmpdir(), 'oc-wf-extract-'))
+    try {
+      const videoPath = join(tmp, 'clip.mp4')
+      const pngBytes = await sharp({
+        create: { width: 8, height: 8, channels: 3, background: { r: 20, g: 40, b: 80 } },
+      })
+        .png()
+        .toBuffer()
+      await writeFile(videoPath, Buffer.from('00000018ftypmp42'))
+      const vidSha = 'e'.repeat(64)
+      const srcId = 'eeeeeeee-0001-4000-8000-000000000001'
+      const extId = 'eeeeeeee-0002-4000-8000-000000000002'
+      const db = createMemoryWorkflowDb()
+      const store = new StudioWorkflowStore(db.pool)
+      await store.patchGraph(USER_ID, PROJECT_ID, {
+        upsertNodes: [
+          { id: srcId, kind: 'source_asset', label: '镜头视频', position: { x: 0, y: 0 }, config: { blobSha: vidSha, mediaKind: 'video' } },
+          { id: extId, kind: 'proc_extract_frame', label: '抽尾帧', position: { x: 300, y: 0 }, config: { position: 'last', offsetSec: 0.08 } },
+        ],
+        upsertEdges: [{ sourceNodeId: srcId, sourcePort: 'video', targetNodeId: extId, targetPort: 'video' }],
+      })
+      const runRes = await enqueueWorkflowRun({
+        pool: db.pool,
+        store,
+        userId: USER_ID,
+        projectId: PROJECT_ID,
+        mode: 'downstream',
+        nodeId: srcId,
+      })
+      const task = db.leaseTask(runRes.taskIds[0]!)
+      const ops: ComposeOp[] = []
+      const fakeCompose: ComposeRunnerLike = {
+        configured: () => true,
+        prepare: async (jobId) => {
+          const inDir = join(tmp, jobId, 'in')
+          const outDir = join(tmp, jobId, 'out')
+          await mkdir(inDir, { recursive: true })
+          await mkdir(outDir, { recursive: true })
+          return { inDir, outDir }
+        },
+        run: async (jobId, op) => {
+          ops.push(op)
+          if (op.op === 'probe') {
+            return { outputs: [], stdoutJson: { format: { duration: '5.0' } } }
+          }
+          const framePath = join(tmp, jobId, 'out', 'frame-0.png')
+          await writeFile(framePath, pngBytes)
+          return { outputs: [{ name: 'frame-0.png', path: framePath, bytes: pngBytes.length }] }
+        },
+        cleanup: async () => {},
+      }
+      const blobs = {
+        ...db.blobStore,
+        open: async (_u: bigint, sha: string) =>
+          sha === vidSha ? { path: videoPath, bytes: 16, mime: 'video/mp4', sha } : null,
+      } as unknown as StudioBlobStore
+      const baseDeps: ExecuteDeps = {
+        pool: db.pool,
+        providers: makeFakeRegistry([]),
+        blobs,
+        systemVoices: async () => [],
+      }
+
+      await assert.rejects(
+        executeWorkflowNodeTask(baseDeps, task, new AbortController().signal),
+        { code: 'STUDIO_COMPOSE_OFF', retryable: false },
+      )
+
+      await executeWorkflowNodeTask({ ...baseDeps, compose: fakeCompose }, task, new AbortController().signal)
+      assert.equal(ops[0]?.op, 'probe')
+      assert.deepEqual(ops[1], { op: 'frames', file: 'clip.mp4', times: [4.92] })
+      const out = db.nodes.get(extId)?.output_data
+      assert.equal(out?.position, 'last')
+      assert.equal(out?.timeSec, 4.92)
+      assert.equal(out?.mime, 'image/png')
+      assert.ok(typeof out?.blobSha === 'string' && out.blobSha.length === 64)
+      assert.ok(typeof out?.takeId === 'string')
+      assert.equal(db.project.spent_credits, 0n)
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('OCV5-1530: proc_upscale falls back to local FFmpeg 1080p/4K upscale with 0 credits and engine=ffmpeg', async () => {
+    const tmp = await mkdtemp(join(tmpdir(), 'oc-wf-upscale-'))
+    try {
+      const imgPath = join(tmp, 'src.png')
+      const pngBytes = await sharp({
+        create: { width: 8, height: 8, channels: 3, background: { r: 60, g: 90, b: 120 } },
+      })
+        .png()
+        .toBuffer()
+      await writeFile(imgPath, pngBytes)
+      const imgSha = 'f'.repeat(64)
+      const srcId = 'ffffffff-0001-4000-8000-000000000001'
+      const upId = 'ffffffff-0002-4000-8000-000000000002'
+      const db = createMemoryWorkflowDb()
+      const store = new StudioWorkflowStore(db.pool)
+      await store.patchGraph(USER_ID, PROJECT_ID, {
+        upsertNodes: [
+          { id: srcId, kind: 'source_asset', label: '原图', position: { x: 0, y: 0 }, config: { blobSha: imgSha, mediaKind: 'image' } },
+          { id: upId, kind: 'proc_upscale', label: '4K 超分', position: { x: 300, y: 0 }, config: { scale: '4k' } },
+        ],
+        upsertEdges: [{ sourceNodeId: srcId, sourcePort: 'image', targetNodeId: upId, targetPort: 'image' }],
+      })
+      const runRes = await enqueueWorkflowRun({
+        pool: db.pool,
+        store,
+        userId: USER_ID,
+        projectId: PROJECT_ID,
+        mode: 'downstream',
+        nodeId: srcId,
+      })
+      const task = db.leaseTask(runRes.taskIds[0]!)
+      const ops: ComposeOp[] = []
+      const fakeCompose: ComposeRunnerLike = {
+        configured: () => true,
+        prepare: async (jobId) => {
+          const inDir = join(tmp, jobId, 'in')
+          const outDir = join(tmp, jobId, 'out')
+          await mkdir(inDir, { recursive: true })
+          await mkdir(outDir, { recursive: true })
+          return { inDir, outDir }
+        },
+        run: async (jobId, op) => {
+          ops.push(op)
+          const outPath = join(tmp, jobId, 'out', 'upscaled.png')
+          await writeFile(outPath, pngBytes)
+          return { outputs: [{ name: 'upscaled.png', path: outPath, bytes: pngBytes.length }] }
+        },
+        cleanup: async () => {},
+      }
+      const blobs = {
+        ...db.blobStore,
+        open: async (_u: bigint, sha: string) =>
+          sha === imgSha ? { path: imgPath, bytes: pngBytes.length, mime: 'image/png', sha } : null,
+      } as unknown as StudioBlobStore
+      await executeWorkflowNodeTask(
+        {
+          pool: db.pool,
+          providers: makeFakeRegistry([]),
+          blobs,
+          compose: fakeCompose,
+          systemVoices: async () => [],
+        },
+        task,
+        new AbortController().signal,
+      )
+      assert.deepEqual(ops, [{ op: 'upscale', file: 'in.png', mediaKind: 'image', width: 3840, height: 2160 }])
+      const out = db.nodes.get(upId)?.output_data
+      assert.equal(out?.engine, 'ffmpeg')
+      assert.equal(out?.mediaKind, 'image')
+      assert.equal(out?.scale, '4k')
+      assert.equal(db.project.spent_credits, 0n)
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('OCV5-1530: gen_video supports independent image_ref port (ref-only r2v and maxSources clamp)', async () => {
+    const captured: MediaRequest[] = []
+    const videoProvider = {
+      id: 'flow-video',
+      adapter: 'flow-video',
+      kind: 'video',
+      label: 'Flow Video',
+      priority: 10,
+      models: () => [
+        {
+          id: 'model-quote-cap3',
+          label: 'Cap3',
+          ops: ['video.from_image', 'video.from_text'],
+          isDefault: true,
+          maxSources: 3,
+          pricing: { mode: 'quote' as const, maxCredits: 100, minSec: 4, maxSec: 8 },
+        },
+      ],
+      status: () => ({ state: 'ready' as const }),
+      estimateMaxCost: () => 100n,
+      affinity: () => null,
+      chargedFor: async () => 50n,
+      run: async (_ctx: unknown, req: MediaRequest): Promise<MediaResult> => {
+        captured.push(req)
+        return {
+          outputs: [{ bytes: Buffer.from('00000018ftypmp42'), mime: 'video/mp4', durationMs: 5000 }],
+          model: 'model-quote-cap3',
+          costCredits: 50n,
+          charged: true,
+          overReservation: false,
+          providerRef: null,
+        }
+      },
+    } as unknown as MediaProvider
+    const providers = makeFakeRegistry([videoProvider])
+    const db = createMemoryWorkflowDb()
+    const store = new StudioWorkflowStore(db.pool)
+    const r1 = '11111111-0001-4000-8000-000000000001'
+    const r2 = '11111111-0002-4000-8000-000000000002'
+    const f1 = '11111111-0003-4000-8000-000000000003'
+    const fEnd = '11111111-0004-4000-8000-000000000004'
+    const vidRefOnly = '11111111-0005-4000-8000-000000000005'
+    const vidClamped = '11111111-0006-4000-8000-000000000006'
+    await store.patchGraph(USER_ID, PROJECT_ID, {
+      upsertNodes: [
+        { id: r1, kind: 'source_asset', label: '角色锚点1', position: { x: 0, y: 0 }, config: { blobSha: '1'.repeat(64), mediaKind: 'image' } },
+        { id: r2, kind: 'source_asset', label: '场景锚点2', position: { x: 0, y: 120 }, config: { blobSha: '2'.repeat(64), mediaKind: 'image' } },
+        { id: f1, kind: 'source_asset', label: '首帧', position: { x: 0, y: 240 }, config: { blobSha: '3'.repeat(64), mediaKind: 'image' } },
+        { id: fEnd, kind: 'source_asset', label: '尾帧', position: { x: 0, y: 360 }, config: { blobSha: '4'.repeat(64), mediaKind: 'image' } },
+        { id: vidRefOnly, kind: 'gen_video', label: '锚点视频', position: { x: 300, y: 0 }, config: { prompt: '角色转身微笑', durationSec: 6 } },
+        { id: vidClamped, kind: 'gen_video', label: '首尾帧+多锚点', position: { x: 300, y: 240 }, config: { prompt: '推镜过渡', durationSec: 6 } },
+      ],
+      upsertEdges: [
+        { sourceNodeId: r1, sourcePort: 'image', targetNodeId: vidRefOnly, targetPort: 'image_ref' },
+        { sourceNodeId: r2, sourcePort: 'image', targetNodeId: vidRefOnly, targetPort: 'image_ref' },
+        { sourceNodeId: f1, sourcePort: 'image', targetNodeId: vidClamped, targetPort: 'image' },
+        { sourceNodeId: fEnd, sourcePort: 'image', targetNodeId: vidClamped, targetPort: 'image_end' },
+        { sourceNodeId: r1, sourcePort: 'image', targetNodeId: vidClamped, targetPort: 'image_ref' },
+        { sourceNodeId: r2, sourcePort: 'image', targetNodeId: vidClamped, targetPort: 'image_ref' },
+      ],
+    })
+    const runRes = await enqueueWorkflowRun({
+      pool: db.pool,
+      store,
+      providers,
+      userId: USER_ID,
+      projectId: PROJECT_ID,
+      mode: 'downstream',
+      nodeIds: [r1, r2, f1, fEnd],
+    })
+    const deps: ExecuteDeps = {
+      pool: db.pool,
+      providers,
+      blobs: db.blobStore,
+      systemVoices: async () => [],
+    }
+    for (const tid of runRes.taskIds) {
+      await executeWorkflowNodeTask(deps, db.leaseTask(tid), new AbortController().signal)
+    }
+    assert.equal(captured.length, 2)
+    const refOnlyReq = captured.find((c) => c.prompt === '角色转身微笑')!
+    assert.equal(refOnlyReq.op, 'video.from_image')
+    assert.deepEqual(refOnlyReq.inputs, [
+      { role: 'reference', blobSha: '1'.repeat(64) },
+      { role: 'reference', blobSha: '2'.repeat(64) },
+    ])
+    const clampedReq = captured.find((c) => c.prompt === '推镜过渡')!
+    assert.equal(clampedReq.op, 'video.from_image')
+    assert.deepEqual(clampedReq.inputs, [
+      { role: 'first_frame', blobSha: '3'.repeat(64) },
+      { role: 'last_frame', blobSha: '4'.repeat(64) },
+      { role: 'reference', blobSha: '1'.repeat(64) },
+    ])
+  })
+
+  it('OCV5-1530: qa_inspect composites up to 2 image_ref anchors and checks cross-shot consistency', async () => {
+    const tmp = await mkdtemp(join(tmpdir(), 'oc-wf-qa-anchor-'))
+    try {
+      const mkPng = async (name: string, r: number) => {
+        const p = join(tmp, name)
+        const buf = await sharp({
+          create: { width: 16, height: 16, channels: 3, background: { r, g: 80, b: 100 } },
+        })
+          .png()
+          .toBuffer()
+        await writeFile(p, buf)
+        return { p, bytes: buf.length }
+      }
+      const cand = await mkPng('cand.png', 200)
+      const ref1 = await mkPng('ref1.png', 50)
+      const ref2 = await mkPng('ref2.png', 100)
+      const ref3 = await mkPng('ref3.png', 150)
+      const filesBySha = new Map<string, { path: string; bytes: number; mime: string; sha: string }>([
+        ['a'.repeat(64), { path: cand.p, bytes: cand.bytes, mime: 'image/png', sha: 'a'.repeat(64) }],
+        ['b'.repeat(64), { path: ref1.p, bytes: ref1.bytes, mime: 'image/png', sha: 'b'.repeat(64) }],
+        ['c'.repeat(64), { path: ref2.p, bytes: ref2.bytes, mime: 'image/png', sha: 'c'.repeat(64) }],
+        ['d'.repeat(64), { path: ref3.p, bytes: ref3.bytes, mime: 'image/png', sha: 'd'.repeat(64) }],
+      ])
+      const db = createMemoryWorkflowDb({ grokDebited: 12n })
+      const store = new StudioWorkflowStore(db.pool)
+      const cId = '22222222-0001-4000-8000-000000000001'
+      const a1 = '22222222-0002-4000-8000-000000000002'
+      const a2 = '22222222-0003-4000-8000-000000000003'
+      const a3 = '22222222-0004-4000-8000-000000000004'
+      const qaId = '22222222-0005-4000-8000-000000000005'
+      await store.patchGraph(USER_ID, PROJECT_ID, {
+        upsertNodes: [
+          { id: cId, kind: 'source_asset', label: '待检图', position: { x: 0, y: 0 }, config: { blobSha: 'a'.repeat(64), mediaKind: 'image' } },
+          { id: a1, kind: 'source_asset', label: '锚点1', position: { x: 0, y: 120 }, config: { blobSha: 'b'.repeat(64), mediaKind: 'image' } },
+          { id: a2, kind: 'source_asset', label: '锚点2', position: { x: 0, y: 240 }, config: { blobSha: 'c'.repeat(64), mediaKind: 'image' } },
+          { id: a3, kind: 'source_asset', label: '锚点3', position: { x: 0, y: 360 }, config: { blobSha: 'd'.repeat(64), mediaKind: 'image' } },
+          { id: qaId, kind: 'qa_inspect', label: '跨镜质检', position: { x: 300, y: 120 }, config: {} },
+        ],
+        upsertEdges: [
+          { sourceNodeId: cId, sourcePort: 'image', targetNodeId: qaId, targetPort: 'image' },
+          { sourceNodeId: a1, sourcePort: 'image', targetNodeId: qaId, targetPort: 'image_ref' },
+          { sourceNodeId: a2, sourcePort: 'image', targetNodeId: qaId, targetPort: 'image_ref' },
+          { sourceNodeId: a3, sourcePort: 'image', targetNodeId: qaId, targetPort: 'image_ref' },
+        ],
+      })
+      const runRes = await enqueueWorkflowRun({
+        pool: db.pool,
+        store,
+        userId: USER_ID,
+        projectId: PROJECT_ID,
+        mode: 'downstream',
+        nodeIds: [cId, a1, a2, a3],
+      })
+      let seenInput: GrokRunInput | null = null
+      const grok: GrokRunner = async (inp) => {
+        seenInput = inp
+        return {
+          text: JSON.stringify({ passed: true, score: 0.94, issues: [], summary: '角色与光影高度连贯' }),
+          model: 'grok-build',
+          usage: {
+            input_tokens: 200,
+            output_tokens: 30,
+            reasoning_output_tokens: 0,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 0,
+          },
+          requestId: inp.requestId,
+        }
+      }
+      await executeWorkflowNodeTask(
+        {
+          pool: db.pool,
+          providers: makeFakeRegistry([]),
+          blobs: {
+            ...db.blobStore,
+            open: async (_u: bigint, sha: string) => filesBySha.get(sha) ?? null,
+          } as unknown as StudioBlobStore,
+          grok,
+          qa: { enabled: true, bibleCandidates: 1, maxCost: async () => 20n },
+          systemVoices: async () => [],
+        },
+        db.leaseTask(runRes.taskIds[0]!),
+        new AbortController().signal,
+      )
+      assert.ok(seenInput)
+      const inp = seenInput as GrokRunInput
+      assert.match(inp.prompt, /人物身份\/服装一致性/)
+      assert.match(inp.prompt, /场景光影连贯性/)
+      assert.match(inp.prompt, /衔接跳变/)
+      assert.equal(inp.image?.mediaType, 'image/jpeg')
+      assert.equal(db.nodes.get(qaId)?.output_data?.anchorCount, 2)
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('OCV5-1530: compose_cut forwards grade and applies seamTrimSec to clip #2+ without touching clip #1', async () => {
+    const tmp = await mkdtemp(join(tmpdir(), 'oc-wf-cut-seam-'))
+    try {
+      const clip1Path = join(tmp, 'clip1.mp4')
+      const clip2Path = join(tmp, 'clip2.mp4')
+      await writeFile(clip1Path, Buffer.from('00000018ftypmp42'))
+      await writeFile(clip2Path, Buffer.from('00000018ftypmp42'))
+      const sha1 = '5'.repeat(64)
+      const sha2 = '6'.repeat(64)
+      const db = createMemoryWorkflowDb()
+      const store = new StudioWorkflowStore(db.pool)
+      const v1 = '33333333-0001-4000-8000-000000000001'
+      const v2 = '33333333-0002-4000-8000-000000000002'
+      const cutId = '33333333-0003-4000-8000-000000000003'
+      await store.patchGraph(USER_ID, PROJECT_ID, {
+        upsertNodes: [
+          { id: v1, kind: 'source_asset', label: '镜头1', position: { x: 0, y: 0 }, config: { blobSha: sha1, mediaKind: 'video' } },
+          { id: v2, kind: 'source_asset', label: '镜头2', position: { x: 0, y: 120 }, config: { blobSha: sha2, mediaKind: 'video' } },
+          { id: cutId, kind: 'compose_cut', label: '成片合成', position: { x: 300, y: 60 }, config: { resolution: '1080p', subtitles: 'none', grade: 'film', seamTrimSec: 0.08 } },
+        ],
+        upsertEdges: [
+          { sourceNodeId: v1, sourcePort: 'video', targetNodeId: cutId, targetPort: 'video' },
+          { sourceNodeId: v2, sourcePort: 'video', targetNodeId: cutId, targetPort: 'video' },
+        ],
+      })
+      const runRes = await enqueueWorkflowRun({
+        pool: db.pool,
+        store,
+        userId: USER_ID,
+        projectId: PROJECT_ID,
+        mode: 'downstream',
+        nodeIds: [v1, v2],
+      })
+      let seenSpec: ComposeSpec | null = null
+      const fakeCompose: ComposeRunnerLike = {
+        configured: () => true,
+        prepare: async (jobId) => {
+          const inDir = join(tmp, jobId, 'in')
+          const outDir = join(tmp, jobId, 'out')
+          await mkdir(inDir, { recursive: true })
+          await mkdir(outDir, { recursive: true })
+          return { inDir, outDir }
+        },
+        run: async (jobId, op) => {
+          if (op.op === 'compose') {
+            seenSpec = op.spec
+            const finalPath = join(tmp, jobId, 'out', 'final.mp4')
+            await writeFile(finalPath, Buffer.from('00000018ftypmp42'))
+            return { outputs: [{ name: 'final.mp4', path: finalPath, bytes: 16 }] }
+          }
+          return {
+            outputs: [],
+            stdoutJson: { format: { duration: '9.92' }, streams: [{ codec_type: 'video', width: 1920, height: 1080 }] },
+          }
+        },
+        cleanup: async () => {},
+      }
+      await executeWorkflowNodeTask(
+        {
+          pool: db.pool,
+          providers: makeFakeRegistry([]),
+          blobs: {
+            ...db.blobStore,
+            open: async (_u: bigint, sha: string) =>
+              sha === sha1
+                ? { path: clip1Path, bytes: 16, mime: 'video/mp4', sha }
+                : sha === sha2
+                  ? { path: clip2Path, bytes: 16, mime: 'video/mp4', sha }
+                  : null,
+          } as unknown as StudioBlobStore,
+          compose: fakeCompose,
+          systemVoices: async () => [],
+        },
+        db.leaseTask(runRes.taskIds[0]!),
+        new AbortController().signal,
+      )
+      assert.ok(seenSpec)
+      const spec = seenSpec as ComposeSpec
+      assert.equal(spec.grade, 'film')
+      assert.equal(spec.clips[0]?.inSec, 0)
+      assert.equal(spec.clips[1]?.inSec, 0.08)
+      assert.equal(db.nodes.get(cutId)?.output_data?.grade, 'film')
+      assert.equal(db.nodes.get(cutId)?.output_data?.seamTrimSec, 0.08)
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('OCV5-1530: builtin-continuity-series template is a valid DAG with extract-frame, image_ref anchors, and film/seamTrim compose', () => {
+    const tpl = BUILTIN_WORKFLOW_TEMPLATES.find((t) => t.id === 'builtin-continuity-series')
+    assert.ok(tpl, 'builtin-continuity-series must exist')
+    const nodes = tpl.graph.nodes.map((n) => ({ id: n.refId, kind: n.kind }))
+    const edges = tpl.graph.edges.map((e) => ({
+      sourceNodeId: e.sourceRef,
+      sourcePort: e.sourcePort,
+      targetNodeId: e.targetRef,
+      targetPort: e.targetPort,
+    }))
+    const check = validateWorkflowDag(nodes, edges)
+    assert.equal(check.ok, true)
+    assert.ok(tpl.graph.nodes.some((n) => n.kind === 'proc_extract_frame'))
+    assert.ok(tpl.graph.edges.some((e) => e.targetPort === 'image_ref' && e.targetRef === 'vid2'))
+    assert.ok(tpl.graph.edges.some((e) => e.targetPort === 'image_ref' && e.targetRef === 'qa1'))
+    const cut = tpl.graph.nodes.find((n) => n.kind === 'compose_cut')
+    assert.equal(cut?.config.grade, 'film')
+    assert.equal(cut?.config.seamTrimSec, 0.08)
   })
 })

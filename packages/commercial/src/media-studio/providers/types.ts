@@ -51,6 +51,7 @@ export interface ModelInfo {
   ops: MediaOp[]
   isDefault?: boolean
   pricing?: ModelPricing
+  maxSources?: number
 }
 
 export interface StudioUser {

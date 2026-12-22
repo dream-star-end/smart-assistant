@@ -50,11 +50,12 @@ export class PacketReader {
 
 /** One same-origin authenticated response per lease; media never enters a URL or browser cache. */
 export async function playVideo(auth: AuthSession, id: string, abort: AbortController,
-  canvas: () => HTMLCanvasElement | null, frame: (s: FrameStatus) => void, platform: Platform = "harmony") {
+  canvas: () => HTMLCanvasElement | null, frame: (s: FrameStatus) => void, platform: Platform = "harmony",
+  allowHidden = false) {
   const { settings, path } = profile(platform);
   const epoch = auth.snapshot().epoch;
   const signal = abort.signal;
-  const opening = window.setTimeout(() => abort.abort(), 10000);
+  const opening = window.setTimeout(() => abort.abort(), 15000);
   const res = await fetchAuthenticated(auth, path, {
     method: "POST", body: JSON.stringify({ id, op: "watch" }), signal, cache: "no-store",
   }).finally(() => window.clearTimeout(opening));
@@ -64,7 +65,7 @@ export async function playVideo(auth: AuthSession, id: string, abort: AbortContr
   const parser = new PacketReader();
   const pending = new Map<number, FrameStatus>();
   let last = performance.now(), lastTime = -1, base = Infinity;
-  const live = () => !signal.aborted && epoch === auth.snapshot().epoch && document.visibilityState !== "hidden";
+  const live = () => !signal.aborted && epoch === auth.snapshot().epoch && (allowHidden || document.visibilityState !== "hidden");
   const cancel = () => abort.abort();
   const decoder = new VideoDecoder({
     error: cancel,
@@ -82,7 +83,7 @@ export async function playVideo(auth: AuthSession, id: string, abort: AbortContr
       } catch { cancel(); } finally { video.close(); }
     },
   });
-  const timer = window.setInterval(() => { if (!live() || performance.now() - last > (lastTime >= 0 ? 3500 : 11500)) cancel(); }, 250);
+  const timer = window.setInterval(() => { if (!live() || performance.now() - last > (lastTime >= 0 ? 12000 : 25000)) cancel(); }, 250);
   try {
     decoder.configure(settings);
     while (live()) {
@@ -91,13 +92,14 @@ export async function playVideo(auth: AuthSession, id: string, abort: AbortContr
       parser.push(value, (state, time, key, raw) => {
         if (!live()) throw new Error("ended");
         if (!raw.length) {
-          if (!state.seq) { last = performance.now(); frame(state); }
+          last = performance.now();
+          if (!state.seq || state.pending) frame(state);
           return;
         }
         // No backlog replay. Inter-frame dependencies make arbitrary packet drops unsafe.
         const offset = performance.now() - time;
         base = Math.min(base, offset);
-        if (time < lastTime || offset - base > 2800 || pending.size >= 12) throw new Error("late");
+        if (time < lastTime || offset - base > 9000 || pending.size >= 24) throw new Error("late");
         lastTime = time;
         pending.set(state.seq, state);
         decoder.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: state.seq, data: raw.slice() }));

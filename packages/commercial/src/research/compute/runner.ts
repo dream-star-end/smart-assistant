@@ -154,7 +154,11 @@ async function status(container: Docker.Container, state: Docker.ContainerInspec
   return { startedAt, ...finish(lines, state.ExitCode) };
 }
 
-export function createScienceRunner({ docker, image }: { docker: Docker; image: string }): ScienceRunner {
+export function createScienceRunner({ docker, image, dispose }: {
+  docker: Docker;
+  image: string;
+  dispose: (container: Docker.Container, reason: string) => Promise<void>;
+}): ScienceRunner {
   return {
     async start(key, spec) {
       const input = payloadFor(spec);
@@ -162,7 +166,7 @@ export function createScienceRunner({ docker, image }: { docker: Docker; image: 
       try {
         await launch(container, input);
       } catch (e) {
-        await container.remove({ force: true, v: true }).catch(err => { if (!isMissing(err)) throw err; });
+        await dispose(container, "science_launch_failure").catch(err => { if (!isMissing(err)) throw err; });
         throw e;
       }
     },
@@ -178,7 +182,7 @@ export function createScienceRunner({ docker, image }: { docker: Docker; image: 
     async remove(key) {
       try {
         const { container } = await locate(docker, key);
-        await container.remove({ force: true, v: true });
+        await dispose(container, "science_finished");
       } catch (e) {
         if (!isMissing(e)) throw e;
       }

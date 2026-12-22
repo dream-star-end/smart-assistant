@@ -9,7 +9,7 @@ import { after, before, describe, test } from 'node:test'
 
 import { type ContainerIdentityRepo, hashSecret } from '../../auth/containerIdentity.js'
 import { studioAccess } from '../access.js'
-import type { StudioHttpDeps } from '../http.js'
+import { type StudioHttpDeps, enrichCreativeCapabilities } from '../http.js'
 import { STUDIO_AGENT_INTERNAL_PREFIX, makeStudioInternalHandler } from '../internalHttp.js'
 
 const TEST_SECRET = 'a'.repeat(64)
@@ -507,5 +507,55 @@ describe('media-studio internalHttp (/internal/v3/studio/*)', () => {
     } finally {
       await srv.close()
     }
+  })
+
+  test('OCV5-1530: enrichCreativeCapabilities exposes local upscale fallback and ambient availability', () => {
+    const localCap = enrichCreativeCapabilities(
+      {
+        creative: {
+          allowed: () => true,
+          capabilities: () => ({ engine: false, edge: false, sfx: false, upscale: false }),
+          run: async () => ({ mime: 'audio/wav' }),
+        },
+        compose: {
+          configured: () => true,
+          prepare: async () => ({ inDir: '', outDir: '' }),
+          run: async () => ({ outputs: [] }),
+          cleanup: async () => {},
+        },
+      },
+      '7',
+    )
+    assert.equal(localCap?.upscale, true)
+    assert.equal(localCap?.upscaleMode, 'local')
+    assert.equal(localCap?.ambient, true)
+
+    const flowCap = enrichCreativeCapabilities(
+      {
+        creative: {
+          allowed: () => true,
+          capabilities: () => ({ engine: true, edge: true, sfx: false, upscale: true }),
+          run: async () => ({ mime: 'audio/wav' }),
+        },
+      },
+      '7',
+    )
+    assert.equal(flowCap?.upscale, true)
+    assert.equal(flowCap?.upscaleMode, 'flow')
+    assert.equal(flowCap?.ambient, true)
+
+    const offCap = enrichCreativeCapabilities(
+      {
+        creative: {
+          allowed: () => true,
+          capabilities: () => ({ engine: false, edge: false, sfx: false, upscale: false }),
+          run: async () => ({ mime: 'audio/wav' }),
+        },
+      },
+      '7',
+    )
+    assert.equal(offCap?.upscale, false)
+    assert.equal(offCap?.upscaleMode, 'off')
+    assert.equal(offCap?.ambient, true)
   })
 })

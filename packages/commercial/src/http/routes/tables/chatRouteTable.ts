@@ -1,7 +1,7 @@
 /**
  * User account, sessions, goals, inbox, research library & pending decisions route table.
  */
-import { JOBS, scienceHttp } from '../scienceCompute.js'
+import { scienceHttp } from '../scienceCompute.js'
 import { dispatchResearchLibraryRoute } from '../../../research/libraryRoutes.js'
 import { dispatchSystemActionsBrowserRoute } from '../../../system-assistant/browserHttp.js'
 import { authenticateActiveCommercialUser } from '../../activeUserAuth.js'
@@ -107,10 +107,10 @@ export function buildChatRoutes(deps: CommercialHttpDeps, core: ChatAccountCoreH
     { method: 'GET', path: '/api/me/api-keys/messages', handler: handleListMyApiKeyMessages },
     { method: 'DELETE', pathPrefix: '/api/me/api-keys/', handler: handleRevokeMyApiKey },
     { method: 'PATCH', pathPrefix: '/api/me/api-keys/', handler: handleUpdateMyApiKey },
-    { method: 'GET', path: JOBS, handler: scienceHttp },
-    { method: 'POST', path: JOBS, handler: scienceHttp },
-    { method: 'GET', pathPrefix: JOBS + '/', handler: scienceHttp },
-    { method: 'POST', pathPrefix: JOBS + '/', handler: scienceHttp },
+    { method: 'GET', path: '/api/science-compute/jobs', handler: scienceHttp },
+    { method: 'POST', path: '/api/science-compute/jobs', handler: scienceHttp },
+    { method: 'GET', pathPrefix: '/api/science-compute/jobs/', handler: scienceHttp },
+    { method: 'POST', pathPrefix: '/api/science-compute/jobs/', handler: scienceHttp },
     // User research library
     { method: 'GET', path: '/api/me/research/library', handler: core.handleListResearchLibrary },
     {

@@ -1058,6 +1058,22 @@ function classifyCommercialRoute(route: RawCommercialRoute): RouteClassification
     }
   }
 
+  // The owner can read their own queue or explicitly submit/cancel work.
+  // oc-science uses the container proxy, not an oc-system registry operation.
+  if ((method === 'GET' || method === 'POST') &&
+    (pathValue === '/api/science-compute/jobs' || pathValue === '/api/science-compute/jobs/')) {
+    const action = pathValue.endsWith('/') ? (isRead ? 'status' : 'cancel') : (isRead ? 'list' : 'submit')
+    return {
+      operationIds: [],
+      authoritativePolicyId: 'policy.research.compute.owner.' + action,
+      coverageStatus: 'partial',
+      businessCapability: isRead ? 'readable' : 'direct_writable',
+      criticalDomain: !isRead,
+      owner: 'workspace-core',
+      targetMilestone: 'P1',
+    }
+  }
+
   // Interactive read-only MiniCheck verification in CitationSpanDrawer (tenant-isolated, no writes;
   // agents use `oc-cite check` over the research proxy rather than an oc-system operation).
   if (method === 'POST' && pathValue === '/api/me/research/verify-claim') {

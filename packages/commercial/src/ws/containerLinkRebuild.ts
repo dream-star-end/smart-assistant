@@ -80,6 +80,7 @@ async function waitForDirectEndpointReady(input: {
   const deadline = startedAt + Math.max(0, input.budgetMs)
   let currentEndpoint = input.endpoint
   let attempt = 0
+  let lastFailure: string | undefined
 
   while (true) {
     if (signal.aborted || links.stopping) throw new Error('container link recovery stopped')
@@ -101,6 +102,11 @@ async function waitForDirectEndpointReady(input: {
     }
 
     const remainingBeforeProbe = deadline - Date.now()
+    // A backoff or endpoint lookup can exhaust the budget. A synthetic
+    // 1 ms retry at that point would mask the last real connection failure.
+    if (lastFailure !== undefined && remainingBeforeProbe <= 0) {
+      throw new Error(`container link rebuild readiness timeout (${lastFailure})`)
+    }
     const thisProbeTimeout = Math.min(probeTimeoutMs, Math.max(1, remainingBeforeProbe))
     try {
       await probe(currentEndpoint.host, currentEndpoint.port, thisProbeTimeout, signal)
@@ -119,10 +125,10 @@ async function waitForDirectEndpointReady(input: {
       if (signal.aborted || links.stopping) throw new Error('container link recovery stopped')
       if (!isTransientConnectError(error)) throw error
       const remainingAfterProbe = deadline - Date.now()
+      lastFailure = (error as { code?: string } | null)?.code
+        ?? (error instanceof Error ? error.message : String(error))
       if (remainingAfterProbe <= 0) {
-        const code = (error as { code?: string } | null)?.code
-          ?? (error instanceof Error ? error.message : String(error))
-        throw new Error(`container link rebuild readiness timeout (${code})`)
+        throw new Error(`container link rebuild readiness timeout (${lastFailure})`)
       }
       const step = backoffMs[Math.min(attempt, Math.max(0, backoffMs.length - 1))] ?? 200
       const sleepMs = Math.min(Math.max(1, step), remainingAfterProbe)

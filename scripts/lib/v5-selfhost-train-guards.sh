@@ -19,6 +19,39 @@ RUNTIME_IMAGE_PIN_SOURCE="${RUNTIME_IMAGE_PIN_SOURCE:-fallback-default}"
 # Same-process forward guard memoization key; never inherit from external env.
 _V5_FORWARD_GUARDS_VERIFIED_KEY=""
 
+# The local release cursor is NOT a second integration branch. Only the
+# explicitly enrolled, linked selfhost checkout may map it to the real trunk.
+# No shared-ref repair, branch creation or automatic fallback on drift.
+v5_selfhost_cursor_managed() {
+  [[ "$1" == /opt/openclaude/openclaude-v5-selfhost ]]
+}
+
+v5_selfhost_cursor_check() { # repo expected-trunk [expected-head]
+  local repo="$1" target="$2" sha="${3:-}" branch cursor=oc-local/v5-selfhost-release
+  local -a g=(git -C "$repo")
+  v5_selfhost_cursor_managed "$repo" || return 1
+  [[ "$target" == feat/v5-aurora-rewrite ]] || return 1
+  [[ "$("${g[@]}" rev-parse --show-toplevel)" == "$repo" && -f "$repo/.git" ]] || return 1
+  [[ "$("${g[@]}" config --local --bool extensions.worktreeConfig)" == true ]] || return 1
+  [[ "$("${g[@]}" config --worktree --get-all openclaude.selfhostReleaseBranch)" == "$target" ]] || return 1
+  branch="$("${g[@]}" symbolic-ref --no-recurse -q HEAD)" || return 1
+  [[ "$branch" == "refs/heads/$cursor" ]] || return 1
+  [[ "$("${g[@]}" symbolic-ref -q HEAD)" == "$branch" ]] || return 1
+  local trees
+  trees="$("${g[@]}" worktree list --porcelain)" || return 1
+  [[ "$(awk -v ref="$branch" '$0=="branch "ref {n++} END {print n+0}' <<<"$trees")" == 1 ]] || return 1
+  [[ -z "$sha" || "$("${g[@]}" rev-parse --verify HEAD)" == "$sha" ]] || return 1
+}
+
+v5_selfhost_bind_cursor() {
+  local trunk=feat/v5-aurora-rewrite
+  [[ "${OC_V5_TARGET_BRANCH:-$trunk}" == "$trunk" && "${OC_V5_LEASE_BRANCH:-$trunk}" == "$trunk" ]] || return 1
+  v5_selfhost_cursor_check "$REPO_ROOT" "$trunk" || return 1
+  # systemd-run launches a new environment: prepare and governor must both
+  # verify the remote integration branch, never the private cursor's name.
+  export OC_V5_LEASE_BRANCH="$trunk" OC_V5_TARGET_BRANCH="$trunk"
+}
+
 _v5_tg_log() {
   if declare -F log >/dev/null 2>&1; then
     log "$*"

@@ -77,6 +77,7 @@ function flowFactory(kind: FlowKind): AdapterFactory<BuiltinAdapterDeps> {
         label: r.label,
         isDefault: i === 0,
         pricing: pricing(r, deps),
+        ...(r.maxSources !== undefined ? { maxSources: r.maxSources } : {}),
         ops:
           kind === 'image'
             ? ['image.generate', 'image.edit']

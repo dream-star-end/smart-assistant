@@ -299,6 +299,7 @@ export const COMMERCIAL_ROUTE_PREFIXES: readonly string[] = [
   '/api/mcp/',
   '/api/plugins',
   '/api/media-generation',
+  '/api/science-compute/',
   '/api/sites',
   '/api/site-invites/',
   '/api/site-pay/',

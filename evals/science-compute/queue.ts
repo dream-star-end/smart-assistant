@@ -6,7 +6,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { readFile, writeFile, mkdir, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import Docker from "dockerode";
@@ -15,7 +15,8 @@ import { closePool, setPoolOverride } from "../../packages/commercial/src/db/ind
 import { signAccess } from "../../packages/commercial/src/auth/jwt.js";
 import { hashSecret } from "../../packages/commercial/src/auth/containerIdentity.js";
 import { makeResearchProxyHandler } from "../../packages/commercial/src/research/researchProxy.js";
-import { scienceHttp } from "../../packages/commercial/src/http/routes/scienceCompute.js";
+import { createCommercialHandler } from "../../packages/commercial/src/http/router.js";
+import { scienceRemover } from "../../packages/commercial/src/compute-pool/scienceArchive.js";
 import { createScienceRunner } from "../../packages/commercial/src/research/compute/runner.js";
 import { createComputePump } from "../../packages/commercial/src/research/compute/pump.js";
 
@@ -33,16 +34,23 @@ async function run() {
   const proxy=makeResearchProxyHandler({scienceEnabled:true,identityRepo:{
     findActiveByHostAndBoundIp:async()=>({id:7,user_id:42,bound_ip:"10.0.0.1",host_uuid:"h1",secret_hash:hashSecret(token)}),
   }});
+  // Go through route ownership as well as handler authentication. Calling a
+  // handler directly cannot catch a missing front-door prefix or route.
+  const web=createCommercialHandler({
+    isSelfhostV5:true, jwtSecret:secret, verifyActiveAccount:async()=>true,
+  } as Parameters<typeof createCommercialHandler>[0]);
   const server=createServer(async (req,res)=>{
     try{
       if(req.url?.startsWith("/v3/")){
         await proxy(req,res,{hostUuid:"h1",boundIp:"10.0.0.1"});
       }else{
-        await scienceHttp(req,res,{} as never,{isSelfhostV5:true,jwtSecret:secret,verifyActiveAccount:async()=>true} as never);
+        const handled=await web(req,res);
+        if(!handled){res.writeHead(501);res.end("unclaimed route");}
       }
     }catch(e){res.writeHead((e as {status?:number}).status??500);res.end("error");}
   });
-  const runner=createScienceRunner({docker:new Docker({socketPath:"/var/run/docker.sock",timeout:30000}),image});
+  const archive=resolve(dir,"archive-"+randomUUID());
+  const runner=createScienceRunner({dispose:scienceRemover(archive),docker:new Docker({socketPath:"/var/run/docker.sock",timeout:30000}),image});
   const create=()=>createComputePump({runner,notice:async()=>false,error:(s)=>{throw Error(s);}});
   const ids:string[]=[];
   let created=false;
@@ -109,6 +117,13 @@ async function run() {
     const records=(await cli("list")).jobs;
     assert.equal(records.find((j:{id:string})=>j.id===c.id).status,"cancelled");
     assert.equal((await db.query("SELECT count(*)::int AS n FROM science_compute_jobs WHERE removed_at IS NOT NULL")).rows[0].n,3);
+    const logs=await readdir(archive);
+    assert.equal(logs.length,3);
+    for(const file of logs) {
+      const event=JSON.parse(await readFile(resolve(archive,file),"utf8"));
+      assert.equal(event.type,"science_sandbox_exit");
+      assert.deepEqual(Object.keys(event).sort(),["exitCode","finishedAt","oom","running","startedAt","status","type"]);
+    }
     console.log("PASS CLI → HTTP → PG → Docker → reattach → Web API → Octave → CSV; queue #2, isolated owner, cancel & cleanup",records.map((j:{status:string})=>j.status));
   }finally{
     server.close();

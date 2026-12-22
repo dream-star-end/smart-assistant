@@ -110,6 +110,27 @@
 
 ## 5. 自治迭代快车道、熔断与发布闭环
 
+**个人版发布树隔离（OCV5-1531）**：集成、PR、远端验真和 Governor 的目标仍只有
+`feat/v5-aurora-rewrite`。宿主 `/opt/openclaude/openclaude-v5-selfhost` 是发布专用 linked worktree；
+本地 `oc-local/v5-selfhost-release` 只是禁止推送的发布指针，不是第二条开发主干。
+开发用 `v5-worktree-new.sh`（个人 donor）从本次实取的 origin 主干或明确的 SHA 建独立分支。
+不要在共享仓库 checkout -B 主干，不得 reset、stash、强制切树或借用发布指针开发。
+
+首次迁移只由协调者执行。先确认无部署、预热、恢复待办、Git 写入或本树编辑者；
+持单例和发布、准备、预热互斥锁，确认启用了 extensions.worktreeConfig、live 已 committed、
+本树最后 HEAD 记录与 live 一致、index 和工作区与该提交全等、无未跟踪/跳过文件、
+其为已核远端的祖先且新指针不存在。以该提交执行
+`git switch --no-track --no-overwrite-ignore -c oc-local/v5-selfhost-release <核验过的完整SHA>`，
+只在该树 `git config --worktree openclaude.selfhostReleaseBranch feat/v5-aurora-rewrite`，
+`git config --worktree push.default nothing`。复查源分支未动且新指针独占、树干净。
+首次搭车由验真后的 coordinator 接管，非快进、重复检出或绑定漂移均拒发；不得手动重放。
+回退走原 rollback 入口，不依赖新游标。
+
+**验收回调**：`oc-lease diagnose` 分列运行时交接、原会话忙及无可用连接。
+明确未接收时保留原 transport、截止时间和每轮限流，在正常调度周期复核；
+未知投递结果仍退避。不能以等待时间替代新运行时就绪证明，也不能中止其他会话。
+
+
 ### 5.1 个人版风险分级快车道（`T0 / T1 / T2` 与人工拍板红线）
 
 | 级别 | 触发范围 | 提交前缀 | 本地快门建议 | CI 与合并策略 |

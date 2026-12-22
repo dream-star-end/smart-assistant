@@ -103,8 +103,10 @@ def snapshot(path):
                 ) else "unknown"
         committed, = one("""
           SELECT max(unixepoch(finished_at)) FROM train WHERE resource=:resource AND status='committed'""")
-        pending, busy, oldest = one("""
-          SELECT count(*),count(*) FILTER(WHERE o.last_error='in_flight'),min(unixepoch(o.created_at))
+        pending, busy, handoff, unavailable, oldest = one("""
+          SELECT count(*),count(*) FILTER(WHERE o.last_error='in_flight'),
+                 count(*) FILTER(WHERE o.last_error='runtime_handoff'),
+                 count(*) FILTER(WHERE o.last_error='no_transport'),min(unixepoch(o.created_at))
           FROM outbox o JOIN lease l ON l.id=o.lease_id
           WHERE l.resource=:resource AND o.kind='satisfied' AND o.status='pending'
                 AND o.target_kind='session'""")
@@ -117,7 +119,8 @@ def snapshot(path):
         "latestTrain": {"status": phase, "createdAgoSec": age(train[1]) if train else None},
         "lastMasterCommitAgoSec": age(committed),
         "turnPointer": pointer_status(path.parent), "activation": "unverified",
-        "successCallbacks": {"pending": pending, "inFlight": busy, "oldestSec": age(oldest)},
+        "successCallbacks": {"pending": pending, "inFlight": busy, "runtimeHandoff": handoff,
+                             "noTransport": unavailable, "oldestSec": age(oldest)},
         "acceptance": "unverified",
     }
 
@@ -146,7 +149,8 @@ def display(data):
           f"（{recent['timed']} 班）P50 {duration(recent['p50Sec'])} / P90 {duration(recent['p90Sec'])}")
     meaning = {"disabled": "已禁用", "advertised": "已发布候选", "unknown": "无法确认"}
     print(f"回合指针 {pointer}（{meaning[pointer]}），容器是否生效仍需核对")
-    print(f"待投递的上线回调 {cb['pending']}（in_flight {cb['inFlight']}），"
+    print(f"待投递的上线回调 {cb['pending']}（in_flight {cb['inFlight']}，"
+          f"等待运行时交接 {cb['runtimeHandoff']}，连接未就绪 {cb['noTransport']}），"
           f"最久 {duration(cb['oldestSec'])}；投递不代表验收完成")
     if (cb["oldestSec"] or 0) >= 300:
         print("  上线回调已等待至少 5 分钟，请核对实际回合版本和在途会话")

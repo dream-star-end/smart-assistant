@@ -54,6 +54,7 @@ import type { makeQqOutboundReceiver, makeQqProactiveReceiver } from "../qqbot/r
 import type { QqBotService } from "../qqbot/service.js";
 import { makeResearchFetchJobHandlers } from "../research/fetchJobs.js";
 import Docker from "dockerode";
+import { scienceRemover } from "../compute-pool/scienceArchive.js";
 import { createScienceRunner } from "../research/compute/runner.js";
 import { computeTick } from "../research/compute/pump.js";
 import { startResearchJobScheduler, type ResearchJobSchedulerHandle } from "../research/scheduler.js";
@@ -463,6 +464,7 @@ export function startEagerDomainSchedulers(args: {
     const image = cfg.OC_RUNTIME_IMAGE_ID || cfg.OC_RUNTIME_IMAGE;
     const science = runtimeChannel === "v5" && isSelfhostFlavor(flavorIdentity) && image ?
       computeTick(createScienceRunner({
+        dispose: scienceRemover(),
         docker: new Docker({ socketPath: cfg.AGENT_DOCKER_SOCKET || "/var/run/docker.sock", timeout: 30_000 }),
         image,
       }), args.scienceBroadcast, stage => rootLogger.warn("science compute operation deferred", {

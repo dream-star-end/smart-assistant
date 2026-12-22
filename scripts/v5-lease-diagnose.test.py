@@ -64,6 +64,10 @@ class DiagnoseTest(unittest.TestCase):
                    'pending','in_flight',datetime('now','-10 minutes')),
                   ('two','id2','foreign','satisfied','session','SECRET','SECRET',
                    'pending','in_flight',datetime('now','-2 hours')),
+                  ('hold','hold','done-SECRET','satisfied','session','SECRET','SECRET',
+                   'pending','runtime_handoff',datetime('now','-9 minutes')),
+                  ('down','down','done-SECRET','satisfied','session','SECRET','SECRET',
+                   'pending','no_transport',datetime('now','-7 minutes')),
                   ('three','id3','done-SECRET','satisfied','ticket','SECRET','SECRET',
                    'pending','SECRET',datetime('now','-2 hours'));
         """)
@@ -76,7 +80,9 @@ class DiagnoseTest(unittest.TestCase):
         self.assertEqual(data["latestTrain"]["status"], "building")
         self.assertIn(data["lastMasterCommitAgoSec"], range(3600, 3615))
         self.assertEqual(data["turnPointer"], "disabled")
-        self.assertEqual(data["successCallbacks"]["pending"], 1)
+        self.assertEqual(data["successCallbacks"]["pending"], 3)
+        self.assertEqual(data["successCallbacks"]["runtimeHandoff"], 1)
+        self.assertEqual(data["successCallbacks"]["noTransport"], 1)
         self.assertEqual(data["successCallbacks"]["inFlight"], 1)
         self.assertIn(data["successCallbacks"]["oldestSec"], range(600, 615))
         summary = self.run_cli()

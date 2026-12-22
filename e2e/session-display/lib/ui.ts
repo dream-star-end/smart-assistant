@@ -35,6 +35,7 @@ export const SEL = {
   typing: (p: Page): Locator => p.locator('[aria-label="生成中"]'),
   historySkeleton: (p: Page): Locator => p.locator('[aria-label="正在加载会话历史"]'),
   processToggle: (p: Page): Locator => p.getByTestId('process-toggle'),
+  processStage: (p: Page): Locator => p.getByTestId('process-stage'),
   processDetailToggle: (p: Page): Locator => p.getByTestId('process-detail-toggle'),
   processStepRow: (p: Page): Locator => p.getByTestId('process-step-row'),
   teamPanel: (p: Page): Locator => p.getByTestId('team-panel'),
@@ -244,14 +245,20 @@ export async function waitForTurnBusy(page: Page, opts: { timeoutMs?: number } =
 export interface StreamSnapshot {
   assistantRows: number;
   assistantChars: number;
+  processStageChars: number;
   carets: number;
 }
 export async function streamSnapshot(page: Page): Promise<StreamSnapshot> {
-  const texts = await assistantTexts(page);
+  const [texts, stageTexts, carets] = await Promise.all([
+    assistantTexts(page),
+    processStageTexts(page),
+    page.locator('.caret-blink').count(),
+  ]);
   return {
     assistantRows: texts.length,
     assistantChars: texts.reduce((sum, text) => sum + text.length, 0),
-    carets: await page.locator('.caret-blink').count(),
+    processStageChars: stageTexts.reduce((sum, text) => sum + text.length, 0),
+    carets,
   };
 }
 
@@ -289,6 +296,17 @@ export async function rowSequence(page: Page): Promise<Array<'user' | 'assistant
 /** 读取当前会话所有 assistant 行正文(顺序)。 */
 export async function assistantTexts(page: Page): Promise<string[]> {
   const rows = SEL.assistantRows(page).locator('.prose');
+  const n = await rows.count();
+  const out: string[] = [];
+  for (let i = 0; i < n; i++) {
+    out.push(((await rows.nth(i).innerText()) || '').trim());
+  }
+  return out;
+}
+
+/** 读取进行中过程壳（含思考后的流式正文）内的正文文本(顺序)。 */
+export async function processStageTexts(page: Page): Promise<string[]> {
+  const rows = SEL.processStage(page).locator('.prose');
   const n = await rows.count();
   const out: string[] = [];
   for (let i = 0; i < n; i++) {
