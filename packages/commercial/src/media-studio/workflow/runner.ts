@@ -1850,19 +1850,48 @@ async function runComposeCutNode(
   }
 }
 
-function probeDurationSec(stdoutJson: unknown): number | null {
-  if (!stdoutJson || typeof stdoutJson !== 'object') return null
+function parseFpsRatio(raw: unknown): number | null {
+  if (typeof raw !== 'string') return null
+  const parts = raw.split('/')
+  if (parts.length === 2) {
+    const n = Number(parts[0])
+    const d = Number(parts[1])
+    if (Number.isFinite(n) && Number.isFinite(d) && n > 0 && d > 0) return n / d
+    return null
+  }
+  const n = Number(raw)
+  return Number.isFinite(n) && n > 0 ? n : null
+}
+
+function probeVideoTiming(stdoutJson: unknown): { durationSec: number | null; frameDurSec: number } {
+  if (!stdoutJson || typeof stdoutJson !== 'object') return { durationSec: null, frameDurSec: 0.05 }
   const obj = stdoutJson as {
     format?: { duration?: unknown }
-    streams?: Array<{ duration?: unknown }>
+    streams?: Array<{
+      codec_type?: unknown
+      duration?: unknown
+      avg_frame_rate?: unknown
+      r_frame_rate?: unknown
+    }>
   }
+  const streams = obj.streams ?? []
+  const videoStream = streams.find((s) => s?.codec_type === 'video')
+  const fps = parseFpsRatio(videoStream?.avg_frame_rate) ?? parseFpsRatio(videoStream?.r_frame_rate)
+  const frameDurSec = fps ? Math.max(0.01, Math.min(0.25, 1 / fps)) : 0.05
+
+  // Prefer the video stream's own duration over format.duration: AAC audio padding often extends
+  // format.duration past the last video frame PTS, causing fast `-ss` near EOF to emit 0 frames.
+  const vidDur = Number(videoStream?.duration)
+  if (Number.isFinite(vidDur) && vidDur > 0) return { durationSec: vidDur, frameDurSec }
+
   const fmtDur = Number(obj.format?.duration)
-  if (Number.isFinite(fmtDur) && fmtDur > 0) return fmtDur
-  for (const s of obj.streams ?? []) {
+  if (Number.isFinite(fmtDur) && fmtDur > 0) return { durationSec: fmtDur, frameDurSec }
+
+  for (const s of streams) {
     const sd = Number(s?.duration)
-    if (Number.isFinite(sd) && sd > 0) return sd
+    if (Number.isFinite(sd) && sd > 0) return { durationSec: sd, frameDurSec }
   }
-  return null
+  return { durationSec: null, frameDurSec }
 }
 
 async function runExtractFrameNode(
@@ -1900,14 +1929,17 @@ async function runExtractFrameNode(
     await copyFile(f.path, join(inDir, 'clip.mp4'))
 
     let durSec = video.durationMs && video.durationMs > 0 ? video.durationMs / 1000 : 5
+    let frameDurSec = 0.05
     if (position === 'last' || position === 'middle' || position === 'timestamp') {
-      const probed = await runner
+      const timing = await runner
         .run(jobId, { op: 'probe', file: 'clip.mp4' }, signal)
-        .then((r) => probeDurationSec(r.stdoutJson))
-        .catch(() => null)
-      if (probed !== null) durSec = probed
+        .then((r) => probeVideoTiming(r.stdoutJson))
+        .catch(() => ({ durationSec: null, frameDurSec: 0.05 }))
+      if (timing.durationSec !== null) durSec = timing.durationSec
+      frameDurSec = timing.frameDurSec
     }
-    const maxTime = Math.max(0, durSec - 0.02)
+    const safeTailGuard = Math.max(0.05, round2(frameDurSec * 1.25))
+    const maxTime = Math.max(0, round2(durSec - safeTailGuard))
     let targetSec = 0
     if (position === 'first') {
       targetSec = 0
@@ -1923,14 +1955,48 @@ async function runExtractFrameNode(
         0,
         Math.min(maxTime, Number.isFinite(rawOffset) ? rawOffset : 0.08),
       )
-      targetSec = round2(Math.max(0, durSec - Math.max(0.02, offsetSec)))
+      targetSec = round2(Math.max(0, Math.min(maxTime, durSec - Math.max(safeTailGuard, offsetSec))))
     }
 
-    const out = await runner.run(jobId, { op: 'frames', file: 'clip.mp4', times: [targetSec] }, signal)
-    const frame = out.outputs.find((o) => o.name === 'frame-0.png')
+    const candidates: number[] = [targetSec]
+    if (targetSec > 0) {
+      for (const step of [0.15, 0.45]) {
+        const next = round2(Math.max(0, targetSec - step))
+        if (!candidates.includes(next)) candidates.push(next)
+      }
+      if (!candidates.includes(0)) candidates.push(0)
+    }
+
+    let frame: { name: string; path: string } | undefined
+    let extractedSec = targetSec
+    let lastErr: unknown = null
+    for (const attemptSec of candidates) {
+      try {
+        const out = await runner.run(
+          jobId,
+          { op: 'frames', file: 'clip.mp4', times: [attemptSec] },
+          signal,
+        )
+        const found = out.outputs.find((o) => o.name === 'frame-0.png')
+        if (found) {
+          frame = found
+          extractedSec = attemptSec
+          break
+        }
+        lastErr = new MediaProviderError('COMPOSE_OUTPUT', true, '视频抽帧未生成 frame-0.png')
+      } catch (err) {
+        const code = (err as { code?: unknown } | null)?.code
+        if (code !== 'COMPOSE_OUTPUT' || attemptSec === candidates[candidates.length - 1]) {
+          throw err
+        }
+        lastErr = err
+      }
+    }
     if (!frame) {
+      if (lastErr instanceof Error) throw lastErr
       throw new MediaProviderError('COMPOSE_OUTPUT', true, '视频抽帧未生成 frame-0.png')
     }
+    targetSec = extractedSec
     const bytes = await readFile(frame.path)
     const takeId = await createNodeTakeAndReserve(deps, task, {
       ownerKind: 'bible',

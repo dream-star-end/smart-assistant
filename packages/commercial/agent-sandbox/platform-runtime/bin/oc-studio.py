@@ -1084,23 +1084,95 @@ def cmd_stt(ns: argparse.Namespace) -> None:
 def cmd_upscale(ns: argparse.Namespace) -> None:
     pid, _ = ensure_project(ns.project, f"超分 · {ns.scale}")
     source_id = ns.source_id
+    uploaded_mime = ""
     if ns.file:
-        source_id = upload_file(pid, ns.file)["id"]
+        up = upload_file(pid, ns.file)
+        source_id = up["id"]
+        uploaded_mime = str((up.get("meta") or {}).get("mime") or "")
     if not source_id:
         raise StudioFailure("STUDIO_INVALID_INPUT", "provide --source-id or --file")
-    res = _run_creative_shortcut(
-        project_id=pid,
-        auto_title=f"超分 · {ns.scale}",
-        job={"kind": "upscale", "sourceId": source_id, "scale": ns.scale},
-        wait=ns.wait,
-        download=ns.download,
-        timeout_sec=ns.timeout,
-        out_dir=ns.out_dir,
+    try:
+        res = _run_creative_shortcut(
+            project_id=pid,
+            auto_title=f"超分 · {ns.scale}",
+            job={"kind": "upscale", "sourceId": source_id, "scale": ns.scale},
+            wait=ns.wait,
+            download=ns.download,
+            timeout_sec=ns.timeout,
+            out_dir=ns.out_dir,
+        )
+        lines = [f"projectId={res['projectId']} assetId={res['assetId']} status={res.get('status', 'queued')}"]
+        for d in res.get("downloads") or []:
+            lines.append(d["path"])
+        emit(res, "\n".join(lines), ns.json)
+        return
+    except StudioFailure as err:
+        if err.code != "STUDIO_TOOL_OFF":
+            raise
+
+    # Pooled/local mode fallback: run 0-credit FFmpeg sandbox via DAG proc_upscale node.
+    media_kind = "video" if uploaded_mime.startswith("video/") else "image"
+    if not uploaded_mime:
+        proj_view = call("GET", f"/projects/{pid}")
+        for asset in proj_view.get("assets") or []:
+            if asset.get("id") == source_id:
+                mime = str((asset.get("meta") or {}).get("mime") or "")
+                if mime.startswith("video/") or asset.get("kind") == "video":
+                    media_kind = "video"
+                break
+    src_node_id = str(uuid.uuid4())
+    up_node_id = str(uuid.uuid4())
+    call(
+        "PATCH",
+        f"/projects/{pid}/workflow",
+        {
+            "upsertNodes": [
+                {
+                    "id": src_node_id,
+                    "kind": "source_asset",
+                    "label": "超分输入素材",
+                    "position": {"x": 80, "y": 120},
+                    "config": {"assetId": source_id, "mediaKind": media_kind, "name": "超分输入素材"},
+                },
+                {
+                    "id": up_node_id,
+                    "kind": "proc_upscale",
+                    "label": f"画质超分 ({ns.scale})",
+                    "position": {"x": 440, "y": 120},
+                    "config": {"scale": ns.scale},
+                },
+            ],
+            "upsertEdges": [
+                {
+                    "sourceNodeId": src_node_id,
+                    "sourcePort": media_kind,
+                    "targetNodeId": up_node_id,
+                    "targetPort": media_kind,
+                }
+            ],
+        },
     )
-    lines = [f"projectId={res['projectId']} assetId={res['assetId']} status={res.get('status', 'queued')}"]
-    for d in res.get("downloads") or []:
-        lines.append(d["path"])
-    emit(res, "\n".join(lines), ns.json)
+    run_res = call("POST", f"/projects/{pid}/workflow/run", {"mode": "downstream", "nodeId": src_node_id})
+    out: dict = {"projectId": pid, "nodeId": up_node_id, "run": run_res}
+    if ns.wait or ns.download:
+        view = wait_project(pid, node_id=up_node_id, timeout_sec=ns.timeout)
+        node = find_node(view, up_node_id) or {}
+        out["node"] = node
+        out["status"] = node.get("status")
+        out["activeTakeId"] = node.get("activeTakeId")
+        out["output"] = node.get("outputData")
+        if node.get("status") in ("failed", "canceled"):
+            raise StudioFailure(
+                "STUDIO_NODE_FAILED",
+                str(node.get("lastError") or f"upscale node {node.get('status')}"),
+                projectId=pid,
+                nodeId=up_node_id,
+            )
+        if ns.download:
+            shas = collect_download_shas(view, node_id=up_node_id)
+            target_dir = resolve_out_dir(ns.out_dir)
+            out["downloads"] = [download_blob(s, target_dir) for s in shas]
+    emit(out, _format_shortcut_summary(out), ns.json)
 
 
 def cmd_extract_frame(ns: argparse.Namespace) -> None:

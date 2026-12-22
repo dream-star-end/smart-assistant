@@ -1685,6 +1685,99 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
     }
   })
 
+  it('OCV5-1530: proc_extract_frame prefers video stream duration over AAC-padded format duration and steps back on COMPOSE_OUTPUT', async () => {
+    const tmp = await mkdtemp(join(tmpdir(), 'oc-wf-extract-fallback-'))
+    try {
+      const videoPath = join(tmp, 'clip.mp4')
+      await writeFile(videoPath, Buffer.from('00000018ftypmp42'))
+      const pngBytes = await sharp({
+        create: { width: 8, height: 8, channels: 3, background: { r: 20, g: 140, b: 220 } },
+      })
+        .png()
+        .toBuffer()
+      const vidSha = 'd'.repeat(64)
+      const srcId = 'dddddddd-0001-4000-8000-000000000001'
+      const extId = 'dddddddd-0002-4000-8000-000000000002'
+      const db = createMemoryWorkflowDb()
+      const store = new StudioWorkflowStore(db.pool)
+      await store.patchGraph(USER_ID, PROJECT_ID, {
+        upsertNodes: [
+          { id: srcId, kind: 'source_asset', label: '视频', position: { x: 0, y: 0 }, config: { blobSha: vidSha, mediaKind: 'video' } },
+          { id: extId, kind: 'proc_extract_frame', label: '尾帧', position: { x: 300, y: 0 }, config: { position: 'last', offsetSec: 0.08 } },
+        ],
+        upsertEdges: [{ sourceNodeId: srcId, sourcePort: 'video', targetNodeId: extId, targetPort: 'video' }],
+      })
+      const runRes = await enqueueWorkflowRun({
+        pool: db.pool,
+        store,
+        userId: USER_ID,
+        projectId: PROJECT_ID,
+        mode: 'downstream',
+        nodeId: srcId,
+      })
+      const task = db.leaseTask(runRes.taskIds[0]!)
+      const frameTimes: number[] = []
+      const fakeCompose: ComposeRunnerLike = {
+        configured: () => true,
+        prepare: async (jobId) => {
+          const inDir = join(tmp, jobId, 'in')
+          const outDir = join(tmp, jobId, 'out')
+          await mkdir(inDir, { recursive: true })
+          await mkdir(outDir, { recursive: true })
+          return { inDir, outDir }
+        },
+        run: async (jobId, op) => {
+          if (op.op === 'probe') {
+            return {
+              outputs: [],
+              stdoutJson: {
+                format: { duration: '3.000000' },
+                streams: [
+                  { codec_type: 'video', duration: '2.958333', avg_frame_rate: '24/1' },
+                  { codec_type: 'audio', duration: '3.000000' },
+                ],
+              },
+            }
+          }
+          if (op.op === 'frames') {
+            frameTimes.push(op.times[0]!)
+            if (frameTimes.length === 1) {
+              const err = Object.assign(new Error('missing output frame-0.png'), { code: 'COMPOSE_OUTPUT' })
+              throw err
+            }
+            const framePath = join(tmp, jobId, 'out', 'frame-0.png')
+            await writeFile(framePath, pngBytes)
+            return { outputs: [{ name: 'frame-0.png', path: framePath, bytes: pngBytes.length }] }
+          }
+          return { outputs: [] }
+        },
+        cleanup: async () => {},
+      }
+      const blobs = {
+        ...db.blobStore,
+        open: async (_u: bigint, sha: string) =>
+          sha === vidSha ? { path: videoPath, bytes: 16, mime: 'video/mp4', sha } : null,
+      } as unknown as StudioBlobStore
+      await executeWorkflowNodeTask(
+        {
+          pool: db.pool,
+          providers: makeFakeRegistry([]),
+          blobs,
+          compose: fakeCompose,
+          systemVoices: async () => [],
+        },
+        task,
+        new AbortController().signal,
+      )
+      // 2.958333 - 0.08 = 2.88 (using video stream duration, not 3.0 - 0.08 = 2.92), then stepped back by 0.15 -> 2.73
+      assert.deepEqual(frameTimes, [2.88, 2.73])
+      assert.equal(db.nodes.get(extId)?.output_data?.timeSec, 2.73)
+      assert.equal(db.nodes.get(extId)?.output_data?.mime, 'image/png')
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
   it('OCV5-1530: proc_upscale falls back to local FFmpeg 1080p/4K upscale with 0 credits and engine=ffmpeg', async () => {
     const tmp = await mkdtemp(join(tmpdir(), 'oc-wf-upscale-'))
     try {
