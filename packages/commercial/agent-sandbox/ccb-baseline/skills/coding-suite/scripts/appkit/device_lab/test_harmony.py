@@ -66,6 +66,46 @@ class TestHarmony(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.device.tap(1,100)
 
+    def test_same_app_subwindow_and_ime_keep_foreground_while_other_apps_rejected(self):
+        dialog_dump = b"""WindowName DisplayId Pid WinId Type Mode Flag ZOrd Orientation [ x y w h ]
+demo0                 0 10733 11 1 1 1 1 0 [ 0 72 720 1136 ]
+demoDialog            0 10733 25 1003 1 1 5 0 [ 60 400 600 420 ]
+--------------------------------------------------------------
+Focus window: 25
+"""
+        ime_dump = b"""WindowName DisplayId Pid WinId Type Mode Flag ZOrd Orientation [ x y w h ]
+demo0                 0 10733 11 1 1 1 1 0 [ 0 72 720 1136 ]
+SCBKeyboardPanel      0  3136 44 2134 1 0 2100 0 [ 0 900 720 660 ]
+--------------------------------------------------------------
+Focus window: 44
+"""
+        ime_float_dump = ime_dump.replace(b'SCBKeyboardPanel      0  3136 44 2134', b'InputMethod           0  4100 44 2105')
+        launcher_dump = b"""WindowName DisplayId Pid WinId Type Mode Flag ZOrd Orientation [ x y w h ]
+demo0                 0 10733 11 1 1 1 1 0 [ 0 72 720 1136 ]
+SCBDesktop5           0  3136 12 2001 1 0 2 0 [ 0 0 720 1560 ]
+--------------------------------------------------------------
+Focus window: 12
+"""
+        other_app_dump = b"""WindowName DisplayId Pid WinId Type Mode Flag ZOrd Orientation [ x y w h ]
+demo0                 0 10733 11 1 1 1 1 0 [ 0 72 720 1136 ]
+settings0             0 20999 30 1 1 1 2 0 [ 0 0 720 1560 ]
+--------------------------------------------------------------
+Focus window: 30
+"""
+        hidden_main_ime_dump = b"""WindowName DisplayId Pid WinId Type Mode Flag ZOrd Orientation [ x y w h ]
+SCBKeyboardPanel      0  3136 44 2134 1 0 2100 0 [ 0 900 720 660 ]
+--------------------------------------------------------------
+demo0                 0 10733 11 1 1 1 -1 0 [ 0 72 720 1136 ]
+Focus window: 44
+"""
+        for ok_dump in (dialog_dump, ime_dump, ime_float_dump):
+            self.run.side_effect = [b'10733', ok_dump]
+            self.assertTrue(self.device.foreground())
+            self.assertEqual(self.device.bounds, (0, 72, 720, 1208))
+        for bad_dump in (launcher_dump, other_app_dump, hidden_main_ime_dump):
+            self.run.side_effect = [b'10733', bad_dump]
+            self.assertFalse(self.device.foreground())
+
     def test_capture_unique_and_clean(self):
         contents = b'P' * 80
 

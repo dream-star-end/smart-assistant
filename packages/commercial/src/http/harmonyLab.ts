@@ -23,10 +23,34 @@ export type LabScreen = {
   width: number; height: number; videoWidth: number; videoHeight: number; ttl?: number
 }
 export const harmonyScreen: LabScreen = { width: 720, height: 1560, videoWidth: 540, videoHeight: 1170 }
+export type LabStopReason =
+  | 'client-stop'
+  | 'idle-timeout'
+  | 'session-expired'
+  | 'frame-stale'
+  | 'video-backpressure'
+  | 'video-disconnected'
+  | 'protocol-error'
+  | 'buffer-overflow'
+  | 'child-error'
+  | 'child-exit'
+
+export type LabLifecycleEvent = {
+  event: 'start' | 'stop' | 'close'
+  stage: Stage
+  seq: number
+  project: boolean
+  video: boolean
+  reason?: LabStopReason
+  exitCode?: number | null
+  signal?: NodeJS.Signals | null
+  durationMs: number
+}
+
 type Job = {
   id: string; digest?: string; project: boolean; child: ChildProcessWithoutNullStreams; stage: Stage; expires: number
-  seen: number; frameAt: number; seq: number; png?: string; enabled: boolean
-  feed?: VideoFeed; identity?: string
+  startedAt: number; seen: number; frameAt: number; seq: number; png?: string; enabled: boolean
+  feed?: VideoFeed; identity?: string; stopReason?: LabStopReason
   recent: Map<number, number>; pending: boolean; lastCommand: number; stopping: boolean
 }
 const error = (status: number, code: string) => new HttpError(status, code, '模拟器请求未完成')
@@ -34,6 +58,10 @@ const bad = () => error(400, 'INVALID_LAB_REQUEST')
 const validSeq = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) >= 0
 const ttl = 15 * 60_000
 const maxAge = 7_000
+const idleTimeoutMs = 120_000
+const bootIdleTimeoutMs = 180_000
+const pngStaleKillMs = 45_000
+const videoStaleKillMs = 10_000
 
 /** One owner, one private view. The node also takes an exclusive lock across process restarts. */
 export class HarmonyLab {
@@ -42,11 +70,31 @@ export class HarmonyLab {
     private readonly start: (video: boolean, digest?: string, project?: boolean) => ChildProcessWithoutNullStreams = launchHarmonyDemo,
     private readonly now = Date.now,
     private readonly screen: LabScreen = harmonyScreen,
+    private readonly onEvent?: (event: LabLifecycleEvent) => void,
   ) {}
 
-  private stop(job: Job) {
+  hasActiveJob() {
+    return !!this.job && !this.job.stopping
+  }
+
+  private emit(job: Job, event: LabLifecycleEvent['event'], extra: Partial<LabLifecycleEvent> = {}) {
+    this.onEvent?.({
+      event,
+      stage: job.stage,
+      seq: job.seq,
+      project: job.project,
+      video: !!job.feed,
+      reason: job.stopReason,
+      durationMs: Math.max(0, this.now() - job.startedAt),
+      ...extra,
+    })
+  }
+
+  private stop(job: Job, reason: LabStopReason) {
     if (this.job !== job || job.stopping) return
     job.stopping = true
+    job.stopReason = reason
+    this.emit(job, 'stop', { reason })
     job.feed?.close()
     job.png = undefined
     job.enabled = false
@@ -63,14 +111,19 @@ export class HarmonyLab {
     if (!j) return
     const now = this.now()
     if (j.stopping) return
-    if (now >= j.expires || now - j.seen >= 35_000 || (j.seq && now - j.frameAt > (j.feed ? 4000 : 18_000))
-        || (j.feed && !j.feed.tick(j))) this.stop(j)
+    const seenLimit = j.seq ? idleTimeoutMs : bootIdleTimeoutMs
+    if (now >= j.expires) this.stop(j, 'session-expired')
+    else if (now - j.seen >= seenLimit) this.stop(j, 'idle-timeout')
+    else if (j.seq && now - j.frameAt > (j.feed ? videoStaleKillMs : pngStaleKillMs)) this.stop(j, 'frame-stale')
+    else if (j.feed && !j.feed.tick(j)) this.stop(j, 'video-backpressure')
     else if (j.seq && now - j.frameAt > maxAge) { j.enabled = false; j.png = undefined }
   }
 
   private read(job: Job, line: string) {
     if (job.stopping || job !== this.job) return
-    if (this.now() >= job.expires || this.now() - job.seen >= 35_000) return this.stop(job)
+    const now = this.now()
+    if (now >= job.expires) return this.stop(job, 'session-expired')
+    if (now - job.seen >= (job.seq ? idleTimeoutMs : bootIdleTimeoutMs)) return this.stop(job, 'idle-timeout')
     const [tag, detail, hash, data, extra] = line.split(' ')
     if (tag === 'STAGE' && hash === undefined && stages.slice(0, 5).some(s => s === detail) && !job.seq) {
       job.stage = detail as Stage
@@ -78,14 +131,14 @@ export class HarmonyLab {
       return
     }
     if (line === 'ACK' || line === 'STALE') {
-      if (!job.pending) return this.stop(job)
+      if (!job.pending) return this.stop(job, 'protocol-error')
       job.pending = false
       if (line === 'STALE') job.enabled = false
       return
     }
     if (job.feed) {
       const packet = videoPacket(line, job.seq + 1, this.screen)
-      if (!packet) return this.stop(job)
+      if (!packet) return this.stop(job, 'protocol-error')
       job.frameAt = this.now()
       if (!job.seq) job.expires = job.frameAt + (this.screen.ttl ?? ttl)
       job.seq++
@@ -98,16 +151,16 @@ export class HarmonyLab {
         }
         job.recent.set(job.seq, job.frameAt)
       }
-      if (!job.feed.send(job, packet)) this.stop(job)
+      if (!job.feed.send(job, packet)) this.stop(job, 'video-backpressure')
       return
     }
     if (tag !== 'PNG' || extra !== undefined || detail !== String(job.seq + 1) || !data || !/^[A-Za-z0-9+/]+=*$/.test(data))
-      return this.stop(job)
+      return this.stop(job, 'protocol-error')
     const raw = Buffer.from(data, 'base64')
     if (raw.length < 57 || raw.length > 2_097_152 ||
       raw.readBigUInt64BE(0) !== 0x89504e470d0a1a0an || raw.readUInt32BE(16) !== this.screen.width ||
       raw.readUInt32BE(20) !== this.screen.height || createHash('sha256').update(raw).digest('hex') !== hash)
-      return this.stop(job)
+      return this.stop(job, 'protocol-error')
     if (job.seq === 0) job.expires = this.now() + (this.screen.ttl ?? ttl)
     job.seq++
     job.frameAt = this.now()
@@ -126,9 +179,11 @@ export class HarmonyLab {
 
   private open(id: string, video: boolean, digest?: string, project = false) {
     const child = this.start(video, digest, project)
-    const job: Job = { id, digest, project, child, feed: video ? new VideoFeed(this.now) : undefined, stage: 'allocating', expires: this.now() + 600_000,
-      seen: this.now(), recent: new Map(), seq: 0, frameAt: 0, enabled: false, pending: false, lastCommand: 0, stopping: false }
+    const startedAt = this.now()
+    const job: Job = { id, digest, project, child, feed: video ? new VideoFeed(this.now) : undefined, stage: 'allocating', expires: startedAt + 600_000,
+      startedAt, seen: startedAt, recent: new Map(), seq: 0, frameAt: 0, enabled: false, pending: false, lastCommand: 0, stopping: false }
     this.job = job
+    this.emit(job, 'start')
     const timer = setInterval(() => this.sweep(), 1000)
     timer.unref()
     let buf = ''
@@ -136,7 +191,7 @@ export class HarmonyLab {
     child.stdout.on('data', (chunk: string) => {
       if (job.stopping) return
       buf += chunk
-      if (buf.length > 3_100_000) return this.stop(job)
+      if (buf.length > 3_100_000) return this.stop(job, 'buffer-overflow')
       let at: number
       while ((at = buf.indexOf('\n')) >= 0) {
         this.read(job, buf.slice(0, at))
@@ -144,15 +199,17 @@ export class HarmonyLab {
       }
     })
     child.stderr.resume() // Neither transport details nor screenshots go to application logs.
-    const abort = () => this.stop(job)
+    const abort = () => this.stop(job, 'child-error')
     child.on('error', abort)
     child.stdin.on('error', abort)
     child.stdout.on('error', abort)
-    child.once('close', () => {
+    child.once('close', (exitCode, signal) => {
       clearInterval(timer)
       job.png = undefined
       job.stopping = true
       job.feed?.close()
+      if (!job.stopReason) job.stopReason = 'child-exit'
+      this.emit(job, 'close', { exitCode, signal })
       if (this.job === job) this.job = undefined
     })
     return job
@@ -163,7 +220,7 @@ export class HarmonyLab {
     if (Object.keys(value).sort().join(',') !== 'id,op' || value.op !== 'watch') throw bad()
     const j = this.job
     if (!j?.feed || j.stopping || j.id !== value.id) throw error(410, 'LAB_ENDED')
-    if (!j.feed.attach(res, j, () => this.stop(j))) throw error(409, 'LAB_BUSY')
+    if (!j.feed.attach(res, j, () => this.stop(j, 'video-disconnected'))) throw error(409, 'LAB_BUSY')
   }
 
   request(value: unknown, approvedDigest?: string, project = false) {
@@ -184,7 +241,7 @@ export class HarmonyLab {
     }
     const j = this.job
     if (!j || id !== j.id || j.stopping) throw error(410, 'LAB_ENDED')
-    if (op === 'stop') { shape('id,op'); this.stop(j); return { stage: 'ended' } }
+    if (op === 'stop') { shape('id,op'); this.stop(j, 'client-stop'); return { stage: 'ended' } }
     if (op === 'renew' && j.feed) {
       shape('id,op,seq')
       if (!validSeq(seq) || seq > j.seq || j.seq - seq > 36) throw bad()

@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
+import { rootLogger } from '../logging/logger.js'
 import { HarmonyLab, harmonyScreen, launchHarmonyDemo, provisioned, type LabScreen } from './harmonyLab.js'
 import { videoWorker } from './harmonyStream.js'
 import type { RouteHandler } from './routes/shared.js'
@@ -58,9 +59,32 @@ function launch(platform: Platform, video: boolean, digest?: string, project = f
   return spawn(worker, [project ? 'project-' + mode : mode, digest], { ...environment, shell: false })
 }
 
+const labLogger = rootLogger.child({ module: 'appDeviceLab' })
+
+function triggerPrewarm(platform: Platform) {
+  if (platform !== 'harmony') return
+  const { worker } = adapters.harmony
+  if (!provisioned(worker)) return
+  try {
+    const child = spawn(worker, ['prewarm'], { ...environment, shell: false, detached: true, stdio: 'ignore' })
+    child.on('error', () => undefined)
+    child.unref()
+  } catch {
+    // Best-effort prewarm only; never blocks or fails availability checks.
+  }
+}
+
 export function nativeRoute(platform: Platform, probe = inspect, start = launch): RouteHandler {
   const { reason, setup, screen } = adapters[platform]
-  const lab = new HarmonyLab((video, digest, project) => start(platform, video, digest, project), Date.now, screen)
+  let lastPrewarmAt = 0
+  const lab = new HarmonyLab(
+    (video, digest, project) => start(platform, video, digest, project),
+    Date.now,
+    screen,
+    (ev) => {
+      labLogger.info(`app_lab_session_${ev.event}`, { platform, ...ev })
+    },
+  )
   return async (req, res, _ctx, deps) => {
     const user = await requireAuth(req, deps.jwtSecret)
     const supervisor = deps.v3Supervisor
@@ -89,6 +113,10 @@ export function nativeRoute(platform: Platform, probe = inspect, start = launch)
       const target = await probe(platform, receipt)
       if (receipt && target && target.digest !== receipt)
         throw new HttpError(409, 'LAB_ARTIFACT_CHANGED', '项目包已变更，请重新构建')
+      if (platform === 'harmony' && receipt && target && !lab.hasActiveJob() && Date.now() - lastPrewarmAt > 20_000) {
+        lastPrewarmAt = Date.now()
+        triggerPrewarm(platform)
+      }
       sendJson(res, 200, { platform, available: !!target, interactive: !!target, display: screen,
         ...(target ?? { video: false, reason, setup: receipt ? '项目包已过期或节点忙碌，请重新检测或构建。' : setup }) })
       return

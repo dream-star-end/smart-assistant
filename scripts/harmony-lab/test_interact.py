@@ -1,6 +1,8 @@
 import json
 import unittest
 import time
+from unittest.mock import patch
+import interact as mod
 from interact import accept, interact
 
 
@@ -60,13 +62,42 @@ class Events(unittest.TestCase):
     def test_app_exit_ends_capture_but_device_loss_is_not_success(self):
         d = Device()
         d.focus = False
-        self.assertIsNone(interact(d, lambda: self.fail("background capture"), lambda: True))
+        with patch.object(mod, "receive", return_value=None):
+            self.assertIsNone(interact(d, lambda: self.fail("background capture"), lambda: True, miss_limit=2, miss_wait=0))
         d.focus = True
 
         def transition():
             d.focus = False
             return b"not an app frame"
 
-        self.assertIsNone(interact(d, transition, lambda: True))
+        with patch.object(mod, "receive", return_value=None):
+            self.assertIsNone(interact(d, transition, lambda: True, miss_limit=2, miss_wait=0))
         with self.assertRaisesRegex(RuntimeError, "lost device"):
-            interact(d, lambda: self.fail("unbound capture"), lambda: False)
+            interact(d, lambda: self.fail("unbound capture"), lambda: False, miss_limit=2, miss_wait=0)
+
+    def test_transient_focus_dip_recovers_without_leaking_background_frame(self):
+        png = bytearray(70)
+        png[:8] = b"\x89PNG\r\n\x1a\n"
+        png[16:24] = b"\0\0\x02\xd0\0\0\x06\x18"
+        valid = bytes(png)
+
+        class Flicker(Device):
+            def __init__(self):
+                self.states = iter([True, False, False, True, True])
+
+            def foreground(self):
+                return next(self.states, False)
+
+        d = Flicker()
+        captures = [b"discarded-during-transition", valid]
+        printed = []
+
+        def fake_capture():
+            return captures.pop(0)
+
+        with patch.object(mod, "receive", side_effect=[None, None, None, b'{"op":"stop"}']), \
+                patch("builtins.print", side_effect=lambda *a, **k: printed.append(a)):
+            self.assertIsNone(interact(d, fake_capture, lambda: True, miss_limit=4, miss_wait=0))
+        self.assertEqual(len(printed), 1)
+        self.assertEqual(printed[0][0], "PNG")
+        self.assertEqual(printed[0][1], 1)

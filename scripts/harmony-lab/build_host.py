@@ -8,11 +8,24 @@ import re
 from pathlib import Path
 import shutil
 import signal
+import subprocess
 import sys
 
 BASE = Path('/var/lib/clarvy-harmony-build')
+PREWARM = Path('/usr/local/libexec/clarvy-harmony-project')
 sys.path.insert(0, str(BASE))
 from isolated_build import MAX, publish, require, sandbox
+
+
+def _trigger_prewarm():
+    try:
+        st = PREWARM.lstat()
+        if PREWARM.resolve() == PREWARM and st.st_uid == 0 and not (st.st_mode & 0o022) and (st.st_mode & 0o111):
+            subprocess.Popen([str(PREWARM), 'prewarm'], cwd='/', stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True, close_fds=True)
+    except Exception:
+        pass
 
 
 def main():
@@ -39,6 +52,7 @@ def main():
             result = sandbox('hap-check', hap, base=BASE)
             require(result.partition(b'\n')[2] == hap)
             print(json.dumps(publish(BASE/'artifacts', hashlib.sha256(source).hexdigest(), result, 'hap')))
+            _trigger_prewarm()
     except Exception:
         print(json.dumps(dict(ok=False, stage=stage)))
         return 1

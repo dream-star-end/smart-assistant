@@ -83,6 +83,7 @@ def pump(phone, encoder, visible, pool):
     seq, serial, safe, last = 0, 0, 0, None
     end = time.monotonic() + 900
     check = None
+    misses = 0
     due = time.monotonic()
     while time.monotonic() < end:
         line = receive(max(0, due - time.monotonic()))
@@ -92,6 +93,7 @@ def pump(phone, encoder, visible, pool):
             if (check and not check.result()) or not visible():
                 return
             check = None
+            misses = 0
             digest, _, _ = encoder.read()
             result = gesture(line, phone, recent, seq, last, digest)
             recent.clear()
@@ -106,7 +108,15 @@ def pump(phone, encoder, visible, pool):
         due = max(now, due + PERIOD)
         if check and check.done():
             if not check.result():
-                return
+                fifo.clear()
+                recent.clear()
+                check = None
+                misses += 1
+                if misses >= 3:
+                    return
+                due = time.monotonic() + 0.35
+                continue
+            misses = 0
             safe, check = fence, None
         if fifo and (len(fifo) >= 16 or now - fifo[0][1] > 1.25):
             raise TimeoutError("foreground check lag")

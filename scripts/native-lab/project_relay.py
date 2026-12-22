@@ -70,6 +70,8 @@ def forward(header, apk, source, output):
 
 def main(mode, *pins):
     require(os.geteuid() == 0 and trusted(Path(NODE)).st_mode & 0o100)
+    if HARMONY and mode == 'prewarm' and not pins:
+        os.execv(NODE, [NODE, 'prewarm'])
     if HARMONY:
         require(mode in ('probe', 'project-video', 'project-start') and len(pins) == 1)
     if mode == 'probe' and not pins:
