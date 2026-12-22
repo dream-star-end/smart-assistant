@@ -75,10 +75,11 @@ def _focused_bounds(dump, pid):
     # Main application window focused directly.
     if frow[2] == pid and frow[4] == b'1':
         return _row_bounds(fline)
-    # Same-app sub-window (Dialog / Sheet / Popup / Menu, types 1000-1999) or system soft keyboard
-    # (InputMethod / SCBKeyboardPanel, types 2105/2106/2134) while the app's main window remains
-    # visible on display 0. Launcher, LockScreen, StatusBar, and other apps remain strictly rejected.
-    if (frow[2] == pid and _is_app_subwindow_type(frow[4])) or frow[4] in _IME_WINDOW_TYPES:
+    # Any visible window owned by the same app process (Dialog / Sheet / Popup / Menu / Toast /
+    # UIExtension, Pid == pid) or system soft keyboard (InputMethod / SCBKeyboardPanel,
+    # types 2105/2106/2134) while the app's main window remains uniquely visible on display 0.
+    # Launcher, LockScreen, StatusBar, Settings, and other apps (Pid != pid) remain strictly rejected.
+    if frow[2] == pid or frow[4] in _IME_WINDOW_TYPES:
         return main_windows[0]
     return None
 

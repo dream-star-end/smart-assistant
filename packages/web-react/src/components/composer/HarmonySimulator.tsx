@@ -55,6 +55,7 @@ type Session = {
   revision: number;
   pollErrors: number;
   startedAt: number;
+  renewNow?: () => void;
   gesture?: { id: number; seq: number; start: Point };
 };
 
@@ -332,13 +333,17 @@ export function DeviceSimulator({
         return;
       }
       // Returning to an embedded preview tab after background timer throttling:
-      // immediately refresh heartbeat & frame instead of waiting for a throttled timer.
-      if (embedded && next && job.current && !job.current.stream) {
-        if (job.current.timer !== undefined) {
-          window.clearTimeout(job.current.timer);
-          job.current.timer = undefined;
+      // immediately refresh heartbeat instead of waiting for a throttled timer.
+      if (embedded && next && job.current) {
+        if (!job.current.stream) {
+          if (job.current.timer !== undefined) {
+            window.clearTimeout(job.current.timer);
+            job.current.timer = undefined;
+          }
+          void refresh(job.current);
+        } else {
+          job.current.renewNow?.();
         }
-        void refresh(job.current);
       }
     };
     window.addEventListener("pagehide", close);
@@ -407,10 +412,30 @@ export function DeviceSimulator({
       if (!mountedRef.current || job.current !== s) return;
       try {
         await send(s, "renew", { seq: s.seq });
+        if (!mountedRef.current || job.current !== s) return;
+        if (s.pollErrors > 0) {
+          s.pollErrors = 0;
+          setNotice("");
+        }
         scheduleSessionTimer(s, () => void renew(), 12000);
       } catch (e) {
+        if (!mountedRef.current || job.current !== s) return;
+        if (isTransientPollError(e) && s.pollErrors < 3) {
+          s.pollErrors += 1;
+          setNotice("网络波动，正在重连…");
+          const backoff = s.pollErrors === 1 ? 1500 : s.pollErrors === 2 ? 3000 : 5000;
+          scheduleSessionTimer(s, () => void renew(), backoff);
+          return;
+        }
         stop(s, message(e));
       }
+    };
+    s.renewNow = () => {
+      if (s.timer !== undefined) {
+        window.clearTimeout(s.timer);
+        s.timer = undefined;
+      }
+      void renew();
     };
     scheduleSessionTimer(s, () => void renew(), 12000);
     try {
@@ -421,6 +446,7 @@ export function DeviceSimulator({
         () => canvas.current,
         (status) => decoded(s, status),
         platform,
+        embedded,
       );
     } catch {
       stop(s, "视频已断开或应用已离开前台，设备已请求释放。");

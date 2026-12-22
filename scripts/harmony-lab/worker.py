@@ -251,23 +251,28 @@ def _launch_and_interact(session, prepare, quick=False):
         print("launch stopped while waiting wms", file=sys.stderr, flush=True)
         return
     reply = command("shell", "aa", "start", "-a", ABILITY, "-b", APP, "-m", "entry", timeout=45)
-    if PROJECT_DIGEST and b"10106102" in reply:
+    if b"10106102" in reply:
         # On a fresh private API 20 HVD, initial boot can present SCBScreenLock
         # which HarmonyOS dismisses asynchronously on the first AA start attempt;
-        # wait briefly for unlocked WMS focus and retry once.
-        print("launch retrying aa after 10106102", file=sys.stderr, flush=True)
-        for _ in range(10):
-            if receive(0.5) is not None:
-                print("launch stopped during unlock wait", file=sys.stderr, flush=True)
-                return
-            require(bound())
-            dump = command("shell", "hidumper", "-s", "WindowManagerService", "-a", "-a", limit=1024**2)
-            cur, locked = _wms_focus_state(dump)
-            if cur and not locked:
+        # wait for unlocked WMS focus and retry up to 3 times.
+        for retry_idx in range(1, 4):
+            last_state = (None, True)
+            for _ in range(24):
+                if receive(0.5) is not None:
+                    print("launch stopped during unlock wait", file=sys.stderr, flush=True)
+                    return
+                require(bound())
+                dump = command("shell", "hidumper", "-s", "WindowManagerService", "-a", "-a", limit=1024**2)
+                cur, locked = _wms_focus_state(dump)
+                last_state = (cur, locked)
+                if cur and not locked:
+                    break
+            print("launch retrying aa after 10106102", f"attempt={retry_idx}", last_state, file=sys.stderr, flush=True)
+            if prepare:
+                prepare(command)
+            reply = command("shell", "aa", "start", "-a", ABILITY, "-b", APP, "-m", "entry", timeout=45)
+            if b"10106102" not in reply:
                 break
-        if prepare:
-            prepare(command)
-        reply = command("shell", "aa", "start", "-a", ABILITY, "-b", APP, "-m", "entry", timeout=45)
     if b"start ability successfully" not in reply.lower() or harmony._FAIL.search(reply):
         codes = re.findall(rb"\b[0-9]{5,10}\b", reply)[:2]
         print("launch rejected", codes, file=sys.stderr, flush=True)
@@ -334,7 +339,7 @@ def main(session=interact, prepare=None):
                    stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
     try:
         boot_started = time.monotonic()
-        wait_boot(emu)
+        wait_boot(emu, allow_power_wake=bool(prepare))
         slow_boot = time.monotonic() - boot_started > 160
         if prepare:
             require(bound())
@@ -374,13 +379,17 @@ def _accept_warm_attach(srv, timeout):
             os.close(fd)
         raise RuntimeError("warm attach missing stdio fds")
     text = data.decode("ascii", "strict").strip()
-    m = re.fullmatch(r"(project-start|project-video):([0-9a-f]{64})", text)
-    if not m:
+    m_proj = re.fullmatch(r"(project-start|project-video):([0-9a-f]{64})", text)
+    m_demo = re.fullmatch(r"(demo-start|demo-video)", text)
+    if m_proj:
+        mode, digest = m_proj.group(1), m_proj.group(2)
+    elif m_demo:
+        mode, digest = m_demo.group(1), None
+    else:
         conn.close()
         for fd in fds:
             os.close(fd)
         raise RuntimeError("invalid warm attach header")
-    mode, digest = m.group(1), m.group(2)
     in_fd, out_fd = fds[0], fds[1]
     try:
         os.dup2(in_fd, 0)
@@ -446,7 +455,8 @@ def warm_serve(session=interact, prepare=None, idle_ttl=WARM_IDLE_TTL):
         close_listener()
         mode, digest, conn = got
         attach_conn = conn
-        project(digest, 0)
+        if digest is not None:
+            project(digest, 0)
         attached = mode
         return True
 
@@ -501,7 +511,7 @@ def warm_serve(session=interact, prepare=None, idle_ttl=WARM_IDLE_TTL):
                 prepare(command)
         install()
         active_session = session
-        if attached == "project-video":
+        if attached in ("project-video", "demo-video"):
             from video_worker import stream as video_stream
             active_session = video_stream
         _launch_and_interact(active_session, prepare, quick=True)
