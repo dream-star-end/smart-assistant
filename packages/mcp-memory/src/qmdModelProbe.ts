@@ -6,9 +6,10 @@
  *   2. `OPENCLAUDE_QMD_MODEL_DIR`
  *   3. `OPENCLAUDE_CORE_MEMORY_MODEL_DIR`
  *   4. `~/.openclaude/models/qmd-e5` (respecting `OPENCLAUDE_HOME`)
- *   5. `/opt/openclaude/models/qmd-e5`
- *   6. `/run/oc/platform/current/models/qmd-e5`
- *   7. Legacy `.models/core-memory/multilingual-e5-small` paths
+ *   5. `/run/oc/qmd-e5` (container host-bind read-only mount)
+ *   6. `/opt/openclaude/models/qmd-e5` (host-side default path)
+ *   7. `/run/oc/platform/current/models/qmd-e5`
+ *   8. Legacy `.models/core-memory/multilingual-e5-small` paths
  */
 import { existsSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -66,6 +67,7 @@ function defaultLocalModelCandidates(env: NodeJS.ProcessEnv = process.env): stri
   const candidates: string[] = []
   const envHome = env.OPENCLAUDE_HOME?.trim() || paths.home
   candidates.push(join(envHome, 'models', 'qmd-e5'))
+  candidates.push('/run/oc/qmd-e5')
   candidates.push('/opt/openclaude/models/qmd-e5')
   candidates.push('/run/oc/platform/current/models/qmd-e5')
   try {
