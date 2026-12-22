@@ -139,7 +139,9 @@ export function makeReleaseDelivery(
   read = snapshot,
   beforeRuntimeVerify?: (uid: bigint) => Promise<boolean>,
 ) {
-  async function dispatch(input: CronOriginInjectInput): Promise<CronOriginInjectResult | { kind: "superseded" }> {
+  async function dispatch(input: CronOriginInjectInput): Promise<
+    CronOriginInjectResult | { kind: "superseded" } | { kind: "in_flight"; reason: "runtime_handoff" }
+  > {
     const i = { uid: String(input.uid), sessionId: input.sessionId, agentId: input.agentId };
     const project = await projectFor(i);
     if (project === null) return { kind: "gone" };
@@ -161,15 +163,19 @@ export function makeReleaseDelivery(
       return subscription.verify === 1 ? "verify" : "current";
     });
     const status = await authorize();
+    if (status === "in_flight") return { kind: "in_flight" };
     if (status !== "verify" && status !== "current") return { kind: status };
     if (!leader()) return { kind: "no_transport" };
     if (status === "verify" && beforeRuntimeVerify) {
       // A wait budget is never proof of activation. While this action is
       // deliverable, every attempt (including an idle hint) checks the writer.
       // Only the original worker owns expiration and ticket fallback.
-      if (await beforeRuntimeVerify(input.uid)) return { kind: "in_flight" };
+      // Keep the original wire kind for an older worker during a rolling upgrade.
+      // A writer boundary is not evidence that the target session itself is busy.
+      if (await beforeRuntimeVerify(input.uid)) return { kind: "in_flight", reason: "runtime_handoff" };
       if (await projectFor(i) !== project) return { kind: "gone" };
       const checked = await authorize();
+      if (checked === "in_flight") return { kind: "in_flight" };
       if (checked !== "verify" && checked !== "current") return { kind: checked };
       if (!leader()) return { kind: "no_transport" };
     }

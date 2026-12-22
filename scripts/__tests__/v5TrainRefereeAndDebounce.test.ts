@@ -1021,6 +1021,7 @@ describe('B5. 45s debounce, 3-state CI classification, trusted events & safe FF 
           `source ${q(DEBOUNCE_LIB)}`,
           'RESOURCE=deploy:selfhost; ACTOR=worker:test',
           'wlog() { echo "$*"; }',
+          `source ${q(TRAIN_GUARDS_LIB)}`,
           extractBashFn(readFileSync(LEASE_WORKER, 'utf8'), 'canonical_fast_forward'),
           `tip=${q(c2)}`,
           'rc=0',

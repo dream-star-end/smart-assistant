@@ -976,12 +976,19 @@ SQL
 # OCV5-439:发版主工作树落后 origin tip 时只做 fast-forward。检出的不是发版分支 / 有未提交改动 /
 # HEAD 不是 tip 的祖先(分叉)/ ff 本身失败 → 不动工作树、不发车,定向向当事 ride 告警(每小时一次,按会话去重)。
 canonical_fast_forward() { # <head> <tip>
-  local head="$1" tip="$2" branch why=""
+  local head="$1" tip="$2" branch why="" state
   branch="$(git -C "$LEASE_REPO_ROOT" symbolic-ref -q --short HEAD || true)"
-  if [[ "$branch" != "$LEASE_BRANCH" ]]; then
+  if v5_selfhost_cursor_managed "$LEASE_REPO_ROOT"; then
+    v5_selfhost_cursor_check "$LEASE_REPO_ROOT" "$LEASE_BRANCH" "$head" || why="个人发布游标缺失、重复检出或已漂移"
+  elif [[ "$branch" != "$LEASE_BRANCH" ]]; then
     why="检出的是 ${branch:-detached HEAD},不是 $LEASE_BRANCH"
-  elif [[ -n "$(git -C "$LEASE_REPO_ROOT" status --porcelain --untracked-files=no)" ]]; then
-    why="工作树有未提交改动"
+  fi
+  if [[ -n "$why" ]]; then
+    : # fall through to the same scoped, deduplicated refusal
+  elif ! state="$(git -C "$LEASE_REPO_ROOT" status --porcelain --untracked-files=no)" || [[ -n "$state" ]]; then
+    why="工作树有未提交改动或无法核实"
+  elif [[ "$head" == "$tip" ]]; then
+    return 0
   elif ! git -C "$LEASE_REPO_ROOT" merge-base --is-ancestor "$head" "$tip"; then
     why="HEAD ${head:0:12} 不是 origin tip ${tip:0:12} 的祖先(已分叉)"
   elif ! git -C "$LEASE_REPO_ROOT" merge -q --ff-only --no-overwrite-ignore "$tip" >/dev/null 2>&1; then
@@ -1400,7 +1407,9 @@ dispatch_train() {
     return 0
   fi
 
-  git -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" 2>/dev/null || true
+  if ! git -C "$LEASE_REPO_ROOT" fetch -q origin "$LEASE_BRANCH" 2>/dev/null; then
+    wlog "远端主干 fetch 失败，不使用旧跟踪引用发车"; return 0
+  fi
   tip="$(lease_remote_tip)" || { wlog "读不到 origin tip"; return 0; }
   if [[ -n "${OC_V5_COORDINATOR_TARGET:-}" && "$tip" != "$OC_V5_COORDINATOR_TARGET" ]]; then
     wlog "coordinator target drift; no dispatch before fresh admission"
@@ -1539,7 +1548,7 @@ dispatch_train() {
   # 宿主工作树 HEAD 必须等于 tip(deploy 脚本认工作树 HEAD;lease 列车只发已 push 的 tip)。
   # OCV5-439:落后时在 deploy.lock 内自动快进;不能快进就告警、不覆盖、不发车。
   local head; head="$(git -C "$LEASE_REPO_ROOT" rev-parse HEAD)"
-  if [[ "$head" != "$tip" ]]; then
+  if [[ "$head" != "$tip" ]] || v5_selfhost_cursor_managed "$LEASE_REPO_ROOT"; then
     canonical_fast_forward "$head" "$tip" || { exec 8>&-; return 0; }
     head="$(git -C "$LEASE_REPO_ROOT" rev-parse HEAD)"
   fi
@@ -1572,6 +1581,11 @@ SQL
       exec 8>&-; return 0
     fi
     if (( ff_rc != 0 )); then exec 8>&-; return 0; fi
+  fi
+  if v5_selfhost_cursor_managed "$LEASE_REPO_ROOT" &&
+     ! v5_selfhost_cursor_check "$LEASE_REPO_ROOT" "$LEASE_BRANCH" "$tip"; then
+    _worker_defer_unspawned_planned_train "$id" "$tip" "$tip" "cursor-drift" || wlog "cursor drift; reconciliation required"
+    exec 8>&-; return 0
   fi
   if [[ "$DRY" == 1 ]]; then
     wlog "[dry] 不 spawn"; exec 8>&-; return 0
@@ -1780,7 +1794,7 @@ deliver_outbox() {
     filter="AND kind IN ('failed','satisfied') AND target_kind='session'"
     limit=4
     local rows
-    rows="$(lease_sql "SELECT id FROM outbox WHERE status='pending' $filter AND next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now') ORDER BY kind='failed' DESC, created_at LIMIT $limit;")"
+    rows="$(lease_sql "SELECT id FROM outbox WHERE status='pending' $filter AND next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now') ORDER BY kind='failed' DESC, next_attempt_at, created_at LIMIT $limit;")"
     [[ -n "$rows" ]] || return 0
     while read -r id; do
       [[ -n "$id" ]] || continue
@@ -1799,7 +1813,7 @@ deliver_outbox() {
     # and session rows converted to ticket via fallback_session stay queued for the next pass.
     local other_rows session_rows
     other_rows="$(lease_sql "SELECT id FROM outbox WHERE status='pending' $filter AND target_kind<>'session' AND next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now') ORDER BY kind='failed' DESC, created_at LIMIT $limit;")"
-    session_rows="$(lease_sql "SELECT id FROM outbox WHERE status='pending' $filter AND target_kind='session' AND next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now') ORDER BY kind='failed' DESC, created_at LIMIT $limit;")"
+    session_rows="$(lease_sql "SELECT id FROM outbox WHERE status='pending' $filter AND target_kind='session' AND next_attempt_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now') ORDER BY kind='failed' DESC, next_attempt_at, created_at LIMIT $limit;")"
     if [[ -n "$other_rows" ]]; then
       while read -r id; do
         [[ -n "$id" ]] || continue
@@ -1887,12 +1901,32 @@ BEGIN IMMEDIATE; UPDATE outbox SET status='delivered', delivered_at='$(lease_now
 SQL
       _last_session_delivery_outcome="injected"
       wlog "outbox $id → session $sid injected" ;;
-    200:in_flight)
-      _last_session_delivery_outcome="in_flight"
-      # Never interrupt an active turn. Retry on the next ordinary 30s tick,
-      # not after two or three ticks. The per-tick exclusion also covers slow CI.
+    200:in_flight|200:no_transport)
+      # Explicitly NOT admitted. Keep the original action/ID/deadline, use
+      # the next normal tick. Unknown outcomes still take exponential backoff.
+      local wait_kind=in_flight
+      if [[ "$kind" == no_transport ]]; then
+        wait_kind=no_transport
+      elif [[ "$reason" == runtime_handoff ]]; then
+        wait_kind=runtime_handoff
+      fi
+      _last_session_delivery_outcome="$wait_kind"
       lease_tx <<SQL || true
-BEGIN IMMEDIATE; UPDATE outbox SET next_attempt_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','+15 seconds'), last_error='in_flight' WHERE id='$(lease_q "$id")' AND status='pending' AND target_kind='session'; COMMIT;
+BEGIN IMMEDIATE;
+INSERT INTO event(subject_id,event,actor,detail,created_at)
+ SELECT lease_id,'callback-wait','$(lease_q "$ACTOR")','$wait_kind',strftime('%Y-%m-%dT%H:%M:%SZ','now')
+ FROM outbox WHERE id='$(lease_q "$id")' AND target_kind='session' AND status='pending'
+   AND last_error IS NOT '$wait_kind';
+-- Original in_flight notices belong to the existing v1 receipt trigger.
+INSERT INTO release_notice_v1(lease_id,phase)
+ SELECT o.lease_id,'busy' FROM outbox o JOIN release_subscription_v1 s
+ ON s.lease_id=o.lease_id AND s.session_key=o.target
+ WHERE o.id='$(lease_q "$id")' AND o.target_kind='session' AND o.status='pending'
+   AND '$wait_kind'<>'in_flight'
+   AND coalesce(o.last_error,'') NOT IN ('in_flight','runtime_handoff','no_transport');
+UPDATE outbox SET next_attempt_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','+15 seconds'),
+ last_error='$wait_kind' WHERE id='$(lease_q "$id")' AND status='pending' AND target_kind='session';
+COMMIT;
 SQL
       ;;
     200:gone)

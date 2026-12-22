@@ -29,6 +29,7 @@ else
 fi
 case "$mode" in
  scoped) printf '{"kind":"validated","deliveryVersion":1,"projectId":"demo"}\n200' ;;
+ handoff) printf '{"kind":"in_flight","reason":"runtime_handoff"}\n200' ;;
  busy) printf '{"kind":"in_flight"}\n200' ;;
  gone) printf '{"kind":"gone"}\n200' ;;
  404) printf '{"error":"not found"}\n404' ;;
@@ -238,6 +239,18 @@ eq "$(q "SELECT count(*) FROM outbox WHERE status='pending' AND last_error='in_f
 q "UPDATE outbox SET created_at=datetime('now','-90 minutes') WHERE status='pending'"
 due; deliver_outbox
 eq "$(q "SELECT count(*) FROM release_notice_v1 WHERE phase='busy'")" 1 "busy is visible once"
+original="$(q "SELECT transport_id||':'||deadline FROM outbox WHERE status='pending'")"
+echo handoff >"$T/mode"; due; deliver_outbox
+eq "$(q "SELECT last_error FROM outbox WHERE status='pending'")" runtime_handoff "writer barrier is not original session contention"
+echo unavailable >"$T/mode"
+for attempt in 1 2 3 4 5 6; do
+  due; deliver_outbox
+  eq "$(q "SELECT count(*) FROM outbox WHERE status='pending' AND last_error='no_transport'
+      AND target_kind='session' AND attempts=0 AND unixepoch(next_attempt_at)-unixepoch('now') BETWEEN 1 AND 15;")" 1 "transport outage $attempt: due at next tick, no exponential penalty"
+done
+eq "$(q "SELECT count(*) FROM event WHERE subject_id='$lid' AND event='callback-wait' AND detail='no_transport'")" 1 "one event per wait transition"
+eq "$(q "SELECT count(*) FROM release_notice_v1 WHERE lease_id='$lid' AND phase='busy'")" 1 "one busy notice, no false delivery"
+eq "$(q "SELECT transport_id||':'||deadline FROM outbox WHERE status='pending'")" "$original" "retry preserves transport and expiration"
 echo injected >"$T/mode"
 due; deliver_outbox; deliver_outbox
 eq "$(q "SELECT count(*) FROM release_notice_v1 WHERE phase='accepted'")" 1 "one receipt after long wait"

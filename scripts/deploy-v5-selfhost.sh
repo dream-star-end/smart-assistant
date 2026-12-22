@@ -621,6 +621,13 @@ fi
 [[ "$REPO_ROOT" == /opt/openclaude/openclaude-v5-selfhost ]] \
   || die "必须在 /opt/openclaude/openclaude-v5-selfhost 内执行(当前 REPO_ROOT=$REPO_ROOT)。补救: cd 到该 worktree 再跑。"
 
+# Only forward operations consume the enrolled checkout. Emergency rollback
+# must remain possible even if the local cursor is unavailable.
+case "$MODE" in
+  deploy|prepare|build-master-only|cutover|p0-web)
+    v5_selfhost_bind_cursor || die "个人发布游标与单主干绑定不一致，拒绝正向发布" ;;
+esac
+
 if [[ "$DRY" != 1 ]]; then
   case "$MODE" in
     deploy|prepare|bootstrap|build-master-only|cutover|rollback|p0-web|p0-web-revert)
