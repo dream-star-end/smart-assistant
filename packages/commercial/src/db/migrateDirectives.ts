@@ -320,6 +320,40 @@ export interface SqlQueryExecutor {
   ): Promise<SqlQueryResult<Row> | unknown>;
 }
 
+export interface ExplicitMigrationTimeouts {
+  lockTimeout?: string;
+  statementTimeout?: string;
+}
+
+/**
+ * 仅对显式声明的超时项生成 GUC 语句(供 selfhost/非托管迁移在不注入商业默认超时与 GRANT 的前提下
+ * 覆盖连接池 30s 默认 `statement_timeout`,例如大表 `CREATE INDEX CONCURRENTLY`)。
+ */
+export function buildExplicitTimeoutStatements(
+  timeouts: ExplicitMigrationTimeouts,
+  scope: "local" | "session",
+): string[] {
+  const prefix = scope === "local" ? "SET LOCAL" : "SET";
+  const stmts: string[] = [];
+  if (timeouts.lockTimeout !== undefined) {
+    if (!MIGRATION_TIMEOUT_VALUE_RE.test(timeouts.lockTimeout)) {
+      throw new MigrationDirectiveError(
+        `invalid lock_timeout value \`${timeouts.lockTimeout}\` (expected e.g. 3s, 10s, 500ms, 5min)`,
+      );
+    }
+    stmts.push(`${prefix} lock_timeout = '${timeouts.lockTimeout}'`);
+  }
+  if (timeouts.statementTimeout !== undefined) {
+    if (!MIGRATION_TIMEOUT_VALUE_RE.test(timeouts.statementTimeout)) {
+      throw new MigrationDirectiveError(
+        `invalid statement_timeout value \`${timeouts.statementTimeout}\` (expected e.g. 60s, 300s, 5min)`,
+      );
+    }
+    stmts.push(`${prefix} statement_timeout = '${timeouts.statementTimeout}'`);
+  }
+  return stmts;
+}
+
 /**
  * 生成商业版超时保护语句(事务内用 `SET LOCAL`,`-- no-transaction` 用会话级 `SET`)。
  * 再次用白名单校验入参,杜绝拼接注入。
@@ -328,21 +362,13 @@ export function buildCommercialTimeoutStatements(
   directives: Pick<MigrationDirectives, "lockTimeout" | "statementTimeout">,
   scope: "local" | "session",
 ): string[] {
-  if (!MIGRATION_TIMEOUT_VALUE_RE.test(directives.lockTimeout)) {
-    throw new MigrationDirectiveError(
-      `invalid lock_timeout value \`${directives.lockTimeout}\` (expected e.g. 3s, 10s, 500ms, 5min)`,
-    );
-  }
-  if (!MIGRATION_TIMEOUT_VALUE_RE.test(directives.statementTimeout)) {
-    throw new MigrationDirectiveError(
-      `invalid statement_timeout value \`${directives.statementTimeout}\` (expected e.g. 60s, 300s, 5min)`,
-    );
-  }
-  const prefix = scope === "local" ? "SET LOCAL" : "SET";
-  return [
-    `${prefix} lock_timeout = '${directives.lockTimeout}'`,
-    `${prefix} statement_timeout = '${directives.statementTimeout}'`,
-  ];
+  return buildExplicitTimeoutStatements(
+    {
+      lockTimeout: directives.lockTimeout,
+      statementTimeout: directives.statementTimeout,
+    },
+    scope,
+  );
 }
 
 /**
@@ -397,7 +423,13 @@ function parseAppGrantDirectiveValue(
   return ident;
 }
 
-export function parseMigrationDirectives(sql: string): MigrationDirectives {
+function scanMigrationHeaderDirectives(sql: string): {
+  lockTimeout?: string;
+  statementTimeout?: string;
+  skipAutoAppGrant: boolean;
+  appGrantTables: string[];
+  appGrantSequences: string[];
+} {
   let lockTimeout: string | undefined;
   let statementTimeout: string | undefined;
   let skipAutoAppGrant = false;
@@ -459,12 +491,33 @@ export function parseMigrationDirectives(sql: string): MigrationDirectives {
   }
 
   return {
-    noTransaction: /^--\s*no-transaction\b/im.test(sql),
-    lockTimeout: lockTimeout ?? DEFAULT_COMMERCIAL_LOCK_TIMEOUT,
-    statementTimeout: statementTimeout ?? DEFAULT_COMMERCIAL_STATEMENT_TIMEOUT,
+    lockTimeout,
+    statementTimeout,
     skipAutoAppGrant,
     appGrantTables,
     appGrantSequences,
+  };
+}
+
+export function parseExplicitTimeoutDirectives(sql: string): ExplicitMigrationTimeouts {
+  const scanned = scanMigrationHeaderDirectives(sql);
+  return {
+    ...(scanned.lockTimeout !== undefined ? { lockTimeout: scanned.lockTimeout } : {}),
+    ...(scanned.statementTimeout !== undefined
+      ? { statementTimeout: scanned.statementTimeout }
+      : {}),
+  };
+}
+
+export function parseMigrationDirectives(sql: string): MigrationDirectives {
+  const scanned = scanMigrationHeaderDirectives(sql);
+  return {
+    noTransaction: /^--\s*no-transaction\b/im.test(sql),
+    lockTimeout: scanned.lockTimeout ?? DEFAULT_COMMERCIAL_LOCK_TIMEOUT,
+    statementTimeout: scanned.statementTimeout ?? DEFAULT_COMMERCIAL_STATEMENT_TIMEOUT,
+    skipAutoAppGrant: scanned.skipAutoAppGrant,
+    appGrantTables: scanned.appGrantTables,
+    appGrantSequences: scanned.appGrantSequences,
   };
 }
 

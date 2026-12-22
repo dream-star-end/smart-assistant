@@ -417,7 +417,7 @@ describe('applySingleMigration F1 显式幂等授权 + B7/W-B 会话 GUC 与原�
     assert.ok(dirty.length > 0, 'role restore failure must mark connection dirty for destruction')
   })
 
-  test('selfhost (commercialGuards=false) 自动跳过超时注入与显式对象授权', async () => {
+  test('selfhost (commercialGuards=false) 自动跳过默认商业超时与显式对象授权，但尊重显式 -- statement-timeout 指令并恢复会话 GUC', async () => {
     const txRun = makeFakeClient()
     const txSql = '-- app-grant-table: sh_a\nCREATE TABLE sh_a (id INT);'
     await applySingleMigration(txRun.client, {
@@ -429,6 +429,44 @@ describe('applySingleMigration F1 显式幂等授权 + B7/W-B 会话 GUC 与原�
       txRun.executed.map((e) => e.sql),
       ['BEGIN', txSql, 'INSERT INTO schema_migrations(version) VALUES ($1)', 'COMMIT'],
     )
+
+    // -- no-transaction 显式声明 -- statement-timeout 时，selfhost 同样放宽并恢复会话超时（避免被连接池 30s 误杀）
+    const noTxRun = makeFakeClient({ prevStatementTimeout: '30s' })
+    const noTxSql = [
+      '-- no-transaction',
+      '-- statement-timeout: 10min',
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_sh_big ON sh_a (id);',
+    ].join('\n')
+    await applySingleMigration(noTxRun.client, {
+      version: '20261222063000_sh_big_idx',
+      sql: noTxSql,
+      commercialGuards: false,
+    })
+    assert.deepEqual(
+      noTxRun.executed.map((e) => ({ sql: e.sql, values: e.values })),
+      [
+        { sql: READ_SESSION_TIMEOUTS_SQL, values: undefined },
+        { sql: "SET statement_timeout = '10min'", values: undefined },
+        { sql: noTxSql.slice(0, -1), values: undefined },
+        { sql: 'INSERT INTO schema_migrations(version) VALUES ($1)', values: ['20261222063000_sh_big_idx'] },
+        { sql: SET_SESSION_GUC_SQL, values: ['statement_timeout', '30s'] },
+      ],
+    )
+
+    // 恢复失败时标记连接 dirty 销毁
+    const dirty: unknown[] = []
+    const failRestore = makeFakeClient({ failOnRestore: true, prevStatementTimeout: '30s' })
+    await assert.rejects(
+      () =>
+        applySingleMigration(failRestore.client, {
+          version: '20261222063001_sh_big_idx_dirty',
+          sql: noTxSql,
+          commercialGuards: false,
+          onConnectionDirty: (err) => dirty.push(err),
+        }),
+      /restore session GUC failed/,
+    )
+    assert.equal(dirty.length, 1)
   })
 })
 

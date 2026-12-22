@@ -7,6 +7,7 @@ import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import type { Pool } from 'pg'
 import { PgListenHub, type PgListenClientLike } from '../db/pgListenHub.js'
+import { parseMigrationDirectives } from '../db/migrateDirectives.js'
 import { DEFAULT_R2_FETCH_TIMEOUT_MS, R2CasBlobStore } from '../db/sessions/r2CasBlobStore.js'
 import {
   DEFAULT_TAPE_COLD_ARCHIVE_MAX_CONSECUTIVE_FAILURES,
@@ -340,6 +341,10 @@ describe('P0 storage hardening: tapeColdArchiver head-of-line & migration', () =
     const sql = readFileSync(sqlPath, 'utf8')
     assert.match(sql, /^-- no-transaction\b/m)
     assert.match(sql, /^-- order-dependency: 20261208160001_tape_payload_compression_and_tier\b/m)
+    assert.match(sql, /^-- statement-timeout: 10min\b/m)
+    const directives = parseMigrationDirectives(sql)
+    assert.equal(directives.noTransaction, true)
+    assert.equal(directives.statementTimeout, '10min')
     assert.match(
       sql,
       /CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_cstt_finalized_at_not_null\s+ON client_session_turn_tapes \(finalized_at ASC\)\s+WHERE finalized_at IS NOT NULL;/,

@@ -1,5 +1,6 @@
 -- no-transaction
 -- order-dependency: 20261208160001_tape_payload_compression_and_tier
+-- statement-timeout: 10min
 -- P0 storage hardening: online CONCURRENTLY partial indexes for turn tape cold
 -- archive candidate scanning (client_session_turn_tapes.finalized_at) and
 -- unarchived record lookup (client_session_turn_tape_records where
