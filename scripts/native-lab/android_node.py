@@ -58,12 +58,13 @@ class Android:
             return list(box["lines"])[-max_lines:]
         return []
 
-    def frame(self):
+    def frame(self, wait_seconds=0):
         code, seq, frame = self.call("/frame", dict(after=self.cursor))
-        if self.cursor == 0:
-            until = time.monotonic() + 15
+        budget = 15 if self.cursor == 0 else wait_seconds
+        if budget > 0:
+            until = time.monotonic() + budget
             while code == 204 and time.monotonic() < until and not self.stopped.is_set():
-                code, seq, frame = self.call("/frame", dict(after=0))
+                code, seq, frame = self.call("/frame", dict(after=self.cursor))
         require(code == 200 and seq > self.cursor)
         self.cursor = seq
         return frame, seq
@@ -94,18 +95,25 @@ class Android:
     def act(self, op, points, frame, deadline):
         if self.stopped.is_set() or time.monotonic() >= deadline:
             return False
-        if op in ("longpress", "text", "key"):
-            return self._direct_act(op, points)
-        coords = dict(zip(("x", "y", "x2", "y2"), points))
-        code, _, _ = self.call("/action", dict(op=op, frame=frame, **coords))
+        if op == "text":
+            payload = dict(op="text", frame=frame, text=points)
+        elif op == "key":
+            payload = dict(op="key", frame=frame, key=points)
+        elif op in ("tap", "swipe", "back", "longpress"):
+            coords = dict(zip(("x", "y", "x2", "y2"), points))
+            payload = dict(op=op, frame=frame, **coords)
+        else:
+            return False
+        code, _, _ = self.call("/action", payload)
         if code == 409:
             return self._direct_act(op, points)
         require(code == 200)
         # The socket first confirms admission, not execution. Only a newly
         # delivered, post-action frame clears Live.busy and establishes ACK.
-        until = time.monotonic() + 3
+        wait_limit = 15 if (op == "key" and points in ("relaunch", "home")) else (8 if op == "text" else 3)
+        until = time.monotonic() + wait_limit
         while not self.stopped.is_set() and time.monotonic() < until:
-            self.frame()
+            self.frame(max(0, until - time.monotonic()))
             status, _, data = self.call("/status", {})
             require(status == 200)
             result = json.loads(data)

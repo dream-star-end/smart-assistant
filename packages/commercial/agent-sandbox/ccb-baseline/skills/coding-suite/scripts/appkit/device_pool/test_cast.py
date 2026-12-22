@@ -252,3 +252,185 @@ class Bridge(unittest.TestCase):
         opt.live_dir=None
         with self.assertRaises(ValueError):
             configure(opt,[slot])
+
+    def test_manual_text_longpress_and_keys_on_live_session(self):
+        s=self.s
+        s.job.app='org.example.demo'
+        s.publish(png(),(82,90))
+        s.request('/frame',{'after':0})
+        # Reject invalid payloads for longpress, text, key.
+        for bad in (
+            dict(op='longpress',frame=1,x=82,y=10),
+            dict(op='longpress',frame=1,x=10,y=20,extra=1),
+            dict(op='text',frame=1,text=''),
+            dict(op='text',frame=1,text='a'*501),
+            dict(op='text',frame=1,text='bad\x00x'),
+            dict(op='text',frame=1,text='bad\rx'),
+            dict(op='text',frame=1,text=123),
+            dict(op='key',frame=1,key='power'),
+            dict(op='key',frame=1,key='enter',extra=1),
+        ):
+            self.assertEqual(s.request('/action',bad)[0],409,bad)
+        # Read-only session rejects all new manual ops.
+        ro=Live(self.s.job,Options(self.folder,60,False,(),''))
+        ro.publish(png(),(82,90))
+        ro.request('/frame',{'after':0})
+        for op_req in (dict(op='longpress',frame=1,x=10,y=20),
+                       dict(op='text',frame=1,text='hi'),
+                       dict(op='key',frame=1,key='enter')):
+            self.assertEqual(ro.request('/action',op_req)[0],409)
+        # Blinking cursor / new frame blocks positional tap, but allows text/key within 6s.
+        s.publish(b'cursor-blink',(82,90))
+        self.assertEqual(s.request('/action',dict(op='tap',frame=1,x=10,y=20))[0],409)
+        self.assertEqual(s.request('/action',dict(op='longpress',frame=1,x=10,y=20))[0],409)
+        self.assertEqual(s.request('/action',dict(op='text',frame=1,text='hello; rm -rf /\nline2'))[0],200)
+        with patch.object(s,'guard'):
+            s.execute(*s.pending)
+        self.assertEqual(s.code,'ok')
+        cmds=[c.args[0] for c in s.job.adb.call_args_list]
+        self.assertEqual(cmds,[
+            ['shell','input','text',"'hello;%srm%s-rf%s/'"],
+            ['shell','input','keyevent','KEYCODE_ENTER'],
+            ['shell','input','text','line2'],
+        ])
+        # Deliver post-action frames to clear fence/busy.
+        s.publish(png(),(82,90))
+        s.publish(png(),(82,90))
+        seq=s.request('/frame',dict(after=1))[1]
+        self.assertFalse(s.busy)
+        # Longpress on latest frame succeeds.
+        s.job.adb.reset_mock()
+        self.assertEqual(s.request('/action',dict(op='longpress',frame=seq,x=12,y=34))[0],200)
+        with patch.object(s,'guard'):
+            s.execute(*s.pending)
+        self.assertEqual(s.code,'ok')
+        s.job.adb.assert_called_once_with(['shell','input','swipe','12','34','12','34','650'])
+        # Non-ASCII text uses ADB_INPUT_B64 broadcast and skips fallback when result=-1.
+        s.publish(png(),(82,90))
+        s.publish(png(),(82,90))
+        seq=s.request('/frame',dict(after=seq))[1]
+        s.job.adb.reset_mock()
+        s.job.adb.return_value='Broadcast completed: result=-1\n'
+        self.assertEqual(s.request('/action',dict(op='text',frame=seq,text='你好'))[0],200)
+        with patch.object(s,'guard'):
+            s.execute(*s.pending)
+        self.assertEqual(s.job.adb.call_args.args[0][:6],['shell','am','broadcast','-a','ADB_INPUT_B64','--es'])
+        # Keys: enter, backspace, home, relaunch (with relaunch grace cleared after restore).
+        for key_name,responses,expected_cmd in [
+            ('enter',[''],['shell','input','keyevent','KEYCODE_ENTER']),
+            ('backspace',[''],['shell','input','keyevent','KEYCODE_DEL']),
+            ('home',['','org.example.demo/.Main','Status: ok\n'],['shell','input','keyevent','KEYCODE_HOME']),
+            ('relaunch',['','org.example.demo/.Main','Status: ok\n'],['shell','am','force-stop','--user','0','org.example.demo']),
+        ]:
+            s.publish(png(),(82,90))
+            s.publish(png(),(82,90))
+            seq=s.request('/frame',dict(after=seq))[1]
+            s.publish(b'animated-next',(82,90))  # Non-positional key survives blinking cursor.
+            s.job.adb.reset_mock()
+            s.job.adb.side_effect=responses
+            self.assertEqual(s.request('/action',dict(op='key',frame=seq,key=key_name))[0],200)
+            with patch.object(s,'guard'), patch.object(s,'_wait_foreground') as wait_fg:
+                s.execute(*s.pending)
+            self.assertEqual(s.code,'ok')
+            sent=[c.args[0] for c in s.job.adb.call_args_list]
+            self.assertIn(expected_cmd,sent)
+            if key_name in ('home','relaunch'):
+                wait_fg.assert_called_once()
+                self.assertFalse(s.job.relaunching)
+                self.assertGreater(s.job.relaunch_grace_until,0.0)
+        # Expired frame (>6s) still rejected for text/key.
+        s.publish(png(),(82,90))
+        s.publish(png(),(82,90))
+        seq=s.request('/frame',dict(after=seq))[1]
+        with patch('cast_session.time.monotonic',return_value=time.monotonic()+7):
+            self.assertEqual(s.request('/action',dict(op='text',frame=seq,text='late'))[0],409)
+            self.assertEqual(s.request('/action',dict(op='key',frame=seq,key='enter'))[0],409)
+
+    def test_sdk_gesture_routes_new_ops_through_adb_not_manual_gesture(self):
+        job=Mock(deadline=time.monotonic()+300,app='org.example.demo',accel='kvm')
+        opt=Options(self.folder,60,True,(),'',sdk=True,low_latency=True,sdk_gesture=True)
+        s=Live(job,opt)
+        s.publish(png(),(720,1560))
+        s.request('/frame',{'after':0})
+        with patch.object(s,'guard'), patch('cast_sdk.manual_gesture',side_effect=AssertionError('should not use manual_gesture')):
+            self.assertTrue(s.act('longpress',(100,200),1))
+            self.assertTrue(s.act('text',('hello',),1))
+            self.assertTrue(s.act('key',('enter',),1))
+        cmds=[c.args[0] for c in job.adb.call_args_list]
+        self.assertEqual(cmds,[
+            ['shell','input','swipe','100','200','100','200','650'],
+            ['shell','input','text','hello'],
+            ['shell','input','keyevent','KEYCODE_ENTER'],
+        ])
+
+    def test_sdk_pump_survives_relaunch_grace_without_leaking_frames(self):
+        import cast_sdk
+        from cast_frames import MARK, encode_rgba
+        def pipe():
+            rd,wr=os.pipe()
+            os.set_blocking(rd,False)
+            proc=SimpleNamespace(stdout=os.fdopen(rd,'rb',0),writer=os.fdopen(wr,'wb',0),
+                                 stdin=Mock(),poll=Mock(return_value=None),wait=Mock())
+            self.addCleanup(proc.writer.close)
+            self.addCleanup(proc.stdout.close)
+            proc.stdin.write.side_effect=len
+            return proc
+        def pic(v):
+            row=(bytes([v,0,0,255])*40+bytes([255,255,255,255])*40)
+            return encode_rgba(row*80,80,80,1)
+        node,guard1,guard2=pipe(),pipe(),pipe()
+        opt=Options(self.folder,60,True,(),'',sdk=True,low_latency=True)
+        job=SimpleNamespace(deadline=100,live=opt,api=29,accel='kvm',clean=True,
+            server=object(),emu=object(),private=41321,ports=(5554,5555),env={},home=Path('.'),
+            adb_bin='fixture',serial='emulator-5554',app='org.example.fixture',check_time=Mock(),
+            relaunching=False,relaunch_grace_until=0.0)
+        at=[0.0]
+        clock=SimpleNamespace(monotonic=lambda:at[0])
+        f1,leaked,f2=pic(10),pic(90),pic(200)
+        selector=Mock()
+        live=Live(job,opt)
+        events=iter([
+            (.005,guard1,b'Y',None),
+            (.010,node,f1+MARK,None),
+            (.090,None,None,None),
+            (.100,guard1,b'Y',lambda:(setattr(job,'relaunching',True),setattr(job,'relaunch_grace_until',10.0))),
+            (.150,guard1,b'',None),
+            (.200,node,leaked+MARK,None),
+            (.250,None,None,lambda:setattr(job,'relaunching',False)),
+            (.350,None,None,None),
+            (.360,guard2,b'Y',None),
+            (.370,node,f2+MARK,None),
+            (.460,None,None,None),
+            (.470,guard2,b'Y',None),
+            (.480,None,None,lambda:live.stop.set()),
+        ])
+        def select(timeout):
+            t,proc,payload,hook=next(events)
+            at[0]=t
+            if hook is not None:
+                hook()
+            if proc is None:
+                return []
+            if payload:
+                proc.writer.write(payload)
+            else:
+                proc.writer.close()
+            return [(SimpleNamespace(fileobj=proc.stdout),1)]
+        selector.select.side_effect=select
+        with patch('cast_sdk.time',clock), patch('cast_session.time',clock), \
+             patch('cast_sdk.connect_info',return_value=(8554,'fixture')), \
+             patch('cast_sdk.shutil.which',return_value='node'), \
+             patch('cast_sdk._owns',return_value=True), patch('cast_sdk._owns_all',return_value=True), \
+             patch('cast_sdk._terminate',return_value=True), \
+             patch('cast_sdk.subprocess.Popen',side_effect=[node,guard1,guard2]) as popen, \
+             patch('cast_sdk.selectors.DefaultSelector') as factory:
+            factory.return_value.__enter__.return_value=selector
+            live.read_frames()
+        self.assertIsNone(live.error)
+        self.assertEqual(popen.call_count,3)
+        self.assertEqual(live.seq,2)
+        self.assertEqual(live.frame,f2)
+        # Config must only be sent once to node.stdin (never re-sent after guard respawn).
+        config_writes=[c for c in node.stdin.write.call_args_list if c.args[0].startswith(b'{')]
+        self.assertEqual(len(config_writes),1)
+
