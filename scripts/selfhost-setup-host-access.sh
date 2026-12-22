@@ -23,7 +23,7 @@
 #   不带 --apply 默认 dry-run,只打印将要做的改动。
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-}")" && pwd)"
 
 UID_ARG=""
 APPLY=0

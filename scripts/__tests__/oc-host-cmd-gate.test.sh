@@ -1003,6 +1003,12 @@ assert_eq 'wrapper stale hash rejected' 75 "$rc"
 rc=0; client_refresh --gate-only --apply || rc=$?
 assert_eq 'wrapper refresh cannot change keys' 2 "$rc"
 [[ ! -e "$T9/never-auth" && ! -e "$T9/never-gate" ]]
+piped_client_hash="$(sha256sum "$client" | cut -d' ' -f1)"
+piped_rc=0
+piped_out="$(cat "$SETUP" | OC_SETUP_GATE_DST="$T9/never-gate" OC_SETUP_AUTH="$T9/never-auth" OC_SETUP_WRAPPER_DST="$client" \
+  bash -s -- --refresh-wrapper "$piped_client_hash" --dry-run 2>&1)" || piped_rc=$?
+assert_eq 'piped selfhost-setup-host-access.sh --refresh-wrapper exits 0 under set -u' 0 "$piped_rc"
+assert_not_contains 'piped selfhost-setup-host-access.sh emits no BASH_SOURCE unbound error' 'unbound variable' "$piped_out"
 
 # 9a: Dry-run must not touch files
 OC_SETUP_KEY="$CONTAINER_KEY" \
