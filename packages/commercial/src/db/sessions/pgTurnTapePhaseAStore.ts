@@ -595,10 +595,15 @@ async function runPhaseATx(
   if (billingUserId !== null) {
     await deps.billing.lockTurnBillingKeys(client, billingUserId, [request.turnKey]);
   }
+  // Lock with FOR NO KEY UPDATE (never touches PK `id` or DELETEs the row):
+  // prevents PG deadlock with concurrent `persistGatewayLiveFrame` (which locks
+  // `turn_dispatches FOR UPDATE` then takes FK `FOR KEY SHARE` on
+  // `client_sessions(id)` via `client_session_live_streams_session_id_fkey`)
+  // before Phase A runs `convergeDispatchOnFinalize`.
   const session = (
     await client.query<SessionWriteRow>(
       `SELECT messages, next_seq, deleted_at, archived_through_seq, archived_count
-         FROM client_sessions WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+         FROM client_sessions WHERE id = $1 AND user_id = $2 FOR NO KEY UPDATE`,
       [request.sessionId, userId],
     )
   ).rows[0];
