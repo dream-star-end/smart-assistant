@@ -13,12 +13,17 @@ interface Candidate {
   container_version: string
 }
 
-const sameSession = `(d.session_id=b.session_key OR
-  right(b.session_key, 1+length(d.session_id)) = ':' || regexp_replace(d.session_id,'[^a-zA-Z0-9_-]','_','g'))`
+type RecoveryKind = 'vanished_docker' | 'desktop_unstarted_rejected'
+
+const sameSessionCol = (col: string) => `(NULLIF(${col},'') IS NOT NULL AND (${col}=b.session_key OR
+  right(b.session_key, 1+length(${col})) = ':' || regexp_replace(${col},'[^a-zA-Z0-9_-]','_','g')))`
+
+const sameSession = sameSessionCol('d.session_id')
+const sameSettlementSession = sameSessionCol('s.session_id')
 
 // A dispatch alone is not provenance: require the exact native operation,
 // generation, request, session and vanished Docker identity to agree.
-const candidate = `
+const vanishedDockerCandidate = `
   SELECT b.operation_id::text, b.generation::text, b.uid::text,
          b.xmin::text AS row_version, ac.xmin::text AS container_version
     FROM remote_agent_bindings b
@@ -73,6 +78,53 @@ const candidate = `
         WHERE s.user_id='c:'||b.uid::text AND s.session_id=b.session_key AND s.status<>'complete'
      )`
 
+// OCV5-1552: desktop v4 binding whose remote start was never attempted and whose
+// dispatch ended as terminal(not_accepted). Active desktop rows heartbeat ac.updated_at,
+// so grace & CAS pin b.updated_at / b.xmin rather than ac.updated_at / ac.xmin, while
+// still requiring both external stop proofs via reconcileRemoteLane.
+const desktopRejectedUnstartedCandidate = `
+  SELECT b.operation_id::text, b.generation::text, b.uid::text,
+         b.xmin::text AS row_version, ac.xmin::text AS container_version
+    FROM remote_agent_bindings b
+    JOIN agent_containers ac ON ac.id=b.container_db_id AND ac.user_id=b.uid
+   WHERE b.state IN ('running','unknown') AND b.remote_protocol_version=4
+     AND b.backend_kind='remote-driver-v4' AND b.recovery_spec->>'version'='4'
+     AND b.remote_start_attempted=FALSE
+     AND ac.runtime_channel='v5' AND ac.runtime_kind='desktop'
+     AND ac.host_id IS NULL AND (ac.host_uuid IS NULL OR EXISTS (
+         SELECT 1 FROM compute_hosts h WHERE h.id=ac.host_uuid AND h.name='self'))
+     AND b.updated_at <= NOW()-($1::bigint * INTERVAL '1 millisecond')
+     AND NULLIF(b.session_key,'') IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM turn_dispatches d
+        WHERE d.user_id=b.uid AND d.agent_container_id=b.container_db_id
+          AND ${sameSession}
+          AND d.status='terminal' AND d.terminal_at IS NOT NULL
+          AND d.outcome='not_accepted'
+          AND d.terminal_at <= NOW()-($1::bigint * INTERVAL '1 millisecond')
+     )
+     AND NOT EXISTS (
+       SELECT 1 FROM turn_dispatches d
+        WHERE d.user_id=b.uid AND (d.status<>'terminal' OR d.terminal_at IS NULL)
+          AND ${sameSession}
+     )
+     AND NOT EXISTS (
+       SELECT 1 FROM request_finalize_journal j
+       LEFT JOIN turn_dispatches d ON d.dispatch_id=j.dispatch_id AND d.user_id=j.user_id
+        WHERE j.user_id=b.uid
+          AND (j.ctx#>>'{remoteDriverV4,scope,operationId}'=b.operation_id::text
+               OR j.ctx#>>'{remoteNative,scope,operationId}'=b.operation_id::text
+               OR (j.state IN ('inflight','finalizing') AND ${sameSession}))
+     )
+     AND NOT EXISTS (
+       SELECT 1 FROM remote_native_threads n
+        WHERE n.operation_id=b.operation_id
+     )
+     AND NOT EXISTS (
+       SELECT 1 FROM turn_tape_settlement_jobs s
+        WHERE s.user_id='c:'||b.uid::text AND ${sameSettlementSession} AND s.status<>'complete'
+     )`
+
 // Bounded in-process cooldown is only a negative hint. A new leader must still
 // obtain the DB lock and both proofs. A bad remote cannot starve other lanes.
 const retryAfter = new WeakMap<Pool, Map<string, number>>()
@@ -85,10 +137,19 @@ export async function reclaimOneVanishedV4Lane(
   const cooling = retryAfter.get(pool) ?? new Map<string, number>()
   retryAfter.set(pool, cooling)
   for (const [op, until] of cooling) if (until <= Date.now()) cooling.delete(op)
-  const row = (await pool.query<Candidate>(
-    `${candidate} AND NOT (b.operation_id=ANY($2::uuid[])) ORDER BY b.updated_at,b.operation_id LIMIT 1`,
-    [graceMs, [...cooling.keys()]],
+  const excluded = [...cooling.keys()]
+  let kind: RecoveryKind = 'vanished_docker'
+  let row = (await pool.query<Candidate>(
+    `${vanishedDockerCandidate} AND NOT (b.operation_id=ANY($2::uuid[])) ORDER BY b.updated_at,b.operation_id LIMIT 1`,
+    [graceMs, excluded],
   )).rows[0]
+  if (!row) {
+    kind = 'desktop_unstarted_rejected'
+    row = (await pool.query<Candidate>(
+      `${desktopRejectedUnstartedCandidate} AND NOT (b.operation_id=ANY($2::uuid[])) ORDER BY b.updated_at,b.operation_id LIMIT 1`,
+      [graceMs, excluded],
+    )).rows[0]
+  }
   if (!row) return 0
   const { operation_id: op, generation, uid, row_version, container_version } = row
   const lock = `remote-orphan:${uid}:${op}:${generation}`
@@ -102,10 +163,18 @@ export async function reclaimOneVanishedV4Lane(
     locked = (await client.query('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS ok', [lock])).rows[0].ok
     if (!locked) return 0
     const eligible = async (forUpdate: boolean) => {
+      if (kind === 'vanished_docker') {
+        const check = await client.query(
+          `${vanishedDockerCandidate} AND b.operation_id=$2 AND b.xmin::text=$3 AND ac.xmin::text=$4
+           ${forUpdate ? 'FOR UPDATE OF b, ac SKIP LOCKED' : ''}`,
+          [graceMs, op, row_version, container_version],
+        )
+        return check.rowCount === 1
+      }
       const check = await client.query(
-        `${candidate} AND b.operation_id=$2 AND b.xmin::text=$3 AND ac.xmin::text=$4
-         ${forUpdate ? 'FOR UPDATE OF b, ac SKIP LOCKED' : ''}`,
-        [graceMs, op, row_version, container_version],
+        `${desktopRejectedUnstartedCandidate} AND b.operation_id=$2 AND b.xmin::text=$3
+         ${forUpdate ? 'FOR UPDATE OF b SKIP LOCKED' : ''}`,
+        [graceMs, op, row_version],
       )
       return check.rowCount === 1
     }
