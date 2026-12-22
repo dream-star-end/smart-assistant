@@ -20,6 +20,7 @@ export const MIN_TAPE_COLD_ARCHIVE_OLDER_THAN_DAYS = 1
 export const MAX_TAPE_COLD_ARCHIVE_OLDER_THAN_DAYS = reg('commercial.tape_cold_archiver.max_older_than_days', 3650, 'days', 'Maximum configurable cold-archive retention age ceiling (10 years)')
 export const DEFAULT_TAPE_COLD_ARCHIVE_BATCH_TAPES = 50
 export const MAX_TAPE_COLD_ARCHIVE_BATCH_TAPES = reg('commercial.tape_cold_archiver.max_batch_tapes', 500, 'tapes', 'Maximum turn tapes archived per cold-archive batch to bound DB transactions')
+export const DEFAULT_TAPE_COLD_ARCHIVE_MAX_CONSECUTIVE_FAILURES = 5
 export const DEFAULT_TAPE_COLD_VACUUM_WATERMARK_ROWS = reg('commercial.tape_cold_archiver.default_vacuum_watermark_rows', 10_000, 'rows', 'Default archived-row watermark triggering out-of-transaction VACUUM ANALYZE', 'L2_budget', 'backpressure')
 export const MAX_TAPE_COLD_VACUUM_WATERMARK_ROWS = reg('commercial.tape_cold_archiver.max_vacuum_watermark_rows', 10_000_000, 'rows', 'Maximum configurable archived-row watermark before VACUUM ANALYZE')
 
@@ -37,6 +38,7 @@ export interface ArchiveColdTurnTapesOptions {
   store: TapeColdBlobStore
   olderThanDays?: number
   batchTapes?: number
+  maxConsecutiveFailures?: number
   nowMs?: number
   vacuumWatermarkRows?: number
   onVacuumWatermark?: TapeColdVacuumWatermarkHook
@@ -365,6 +367,12 @@ export async function archiveColdTurnTapes(
 ): Promise<ArchiveColdTurnTapesResult> {
   const olderThanDays = resolveTapeColdArchiveOlderThanDays(options.olderThanDays)
   const batchTapes = resolveTapeColdArchiveBatchTapes(options.batchTapes)
+  const maxConsecutiveFailures = clampPositiveInt(
+    options.maxConsecutiveFailures,
+    DEFAULT_TAPE_COLD_ARCHIVE_MAX_CONSECUTIVE_FAILURES,
+    1,
+    MAX_TAPE_COLD_ARCHIVE_BATCH_TAPES,
+  )
   const nowMs = options.nowMs ?? Date.now()
   const cutoffMs = nowMs - olderThanDays * 24 * 60 * 60 * 1000
 
@@ -393,11 +401,17 @@ export async function archiveColdTurnTapes(
   let archivedRecords = 0
   let reclaimedPayloadBytes = 0
   let skippedRecords = 0
+  let consecutiveFailures = 0
 
   for (const tape of candidateTapes) {
     const res = await archiveSingleColdTape(pool, tape, options)
     skippedRecords += res.skippedRecords
-    if (res.skippedRecords > 0) break
+    if (res.skippedRecords > 0) {
+      consecutiveFailures += 1
+      if (consecutiveFailures >= maxConsecutiveFailures) break
+      continue
+    }
+    consecutiveFailures = 0
     if (res.archivedRecords > 0) {
       archivedTapes += 1
       archivedRecords += res.archivedRecords

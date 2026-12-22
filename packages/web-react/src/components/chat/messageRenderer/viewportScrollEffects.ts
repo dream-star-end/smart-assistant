@@ -4,7 +4,6 @@ import {
   type SetStateAction,
   useEffect,
 } from "react";
-import { flushSync } from "react-dom";
 import type { PaintGeometry } from "./paintGeometry";
 import type { UserUpwardPagingController } from "../../../lib/chat/tapePaging";
 import {
@@ -254,7 +253,7 @@ export function useScrollerPagingAndExpandEffect(params: ScrollerPagingAndExpand
       // effect preserves the content origin without touching scrollTop.
       if (followBottomRef?.isInteracting?.() && scroller.scrollTop <= TIMELINE_EXPAND_NEAR_TOP_PX) return;
       pending = false;
-      flushSync(expandLocalWindow);
+      expandLocalWindow();
     };
     const unsubscribe = followBottomRef?.onInputIdle?.(() => {
       // A tall first row may have reached the physical boundary before
@@ -262,7 +261,7 @@ export function useScrollerPagingAndExpandEffect(params: ScrollerPagingAndExpand
       const expand = pending && nearTop();
       pending = false;
       paintGeometry.settle(scroller, followBottomRef);
-      if (expand) flushSync(expandLocalWindow);
+      if (expand) expandLocalWindow();
     });
     scroller.addEventListener("scroll", onExpandNearTop, { passive: true });
     return () => {
@@ -529,8 +528,17 @@ export function useTimelineBlankProbeEffect(params: TimelineBlankProbeParams): v
         cb.onTimelineBlank?.({ sessionId, report });
       },
     });
-    let lastSampleAt = 0;
+    let lastSampleAt = -Infinity;
     let disposed = false;
+    let timer: number | null = null;
+    const isHidden = () =>
+      typeof document !== "undefined" && document.visibilityState === "hidden";
+    const clearTimer = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
     const collect = () => collectProbeInput({
       scroller, root: listRootRef.current,
       paintStart: blankProbeStateRef.current.paintStart,
@@ -539,25 +547,59 @@ export function useTimelineBlankProbeEffect(params: TimelineBlankProbeParams): v
       followBottom: followBottomRefBox.current ? followBottomRefBox.current.current === true : null,
       messagesLength: blankProbeStateRef.current.messagesLength,
     });
+    const schedule = (delayMs = BLANK_SAMPLE_INTERVAL_MS) => {
+      if (disposed || isHidden() || timer !== null) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        sample(false);
+      }, Math.max(0, delayMs));
+    };
     const sample = (force = false) => {
-      if (disposed) return;
+      if (disposed || isHidden()) return;
       const now = Date.now();
-      if (!force && now - lastSampleAt < BLANK_SAMPLE_INTERVAL_MS) return;
+      if (!force && now - lastSampleAt < BLANK_SAMPLE_INTERVAL_MS) {
+        schedule(BLANK_SAMPLE_INTERVAL_MS - (now - lastSampleAt));
+        return;
+      }
       lastSampleAt = now;
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       let report: ReturnType<typeof blankDetectorRef.current.sample>;
       try {
         report = blankDetectorRef.current.sample(collect(), now);
       } catch {
         return;
       }
-      if (!report) return;
-      persistSnapshot(sessionId, report);
-      cb.onTimelineBlank?.({ sessionId, report });
+      if (report) {
+        persistSnapshot(sessionId, report);
+        cb.onTimelineBlank?.({ sessionId, report });
+      }
+      if (blankDetectorRef.current.needsFollowUp()) {
+        schedule(BLANK_SAMPLE_INTERVAL_MS);
+      }
     };
-    const timer = window.setInterval(() => sample(false), BLANK_SAMPLE_INTERVAL_MS);
-    const onScroll = () => sample(false);
+    // Run one throttled check after mount, then stay idle (zero forced reflows)
+    // until scroll, DOM mutation, visibility restoration, or active blank follow-up.
+    schedule(BLANK_SAMPLE_INTERVAL_MS);
+    const onScroll = () => schedule(BLANK_SAMPLE_INTERVAL_MS);
     scroller.addEventListener("scroll", onScroll, { passive: true });
+    const onVisibilityChange = () => {
+      if (isHidden()) {
+        clearTimer();
+      } else {
+        schedule(BLANK_SAMPLE_INTERVAL_MS);
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    let mutationObserver: MutationObserver | null = null;
+    if (listRootRef.current && typeof MutationObserver === "function") {
+      mutationObserver = new MutationObserver(() => schedule(BLANK_SAMPLE_INTERVAL_MS));
+      mutationObserver.observe(listRootRef.current, {
+        childList: true,
+        attributes: true,
+        attributeFilter: ["data-timeline-paint-count", "data-timeline-window-count", "style"],
+      });
+    }
     const w = window as typeof window & {
       __ocTimelineDump?: () => unknown;
       __ocTimelineBlankLast?: () => unknown;
@@ -575,8 +617,12 @@ export function useTimelineBlankProbeEffect(params: TimelineBlankProbeParams): v
     return () => {
       disposed = true;
       restoreRevealedRows();
-      window.clearInterval(timer);
+      clearTimer();
+      mutationObserver?.disconnect();
       scroller.removeEventListener("scroll", onScroll);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
       if (w.__ocTimelineDump) Reflect.deleteProperty(w, "__ocTimelineDump");
       if (w.__ocTimelineBlankLast) Reflect.deleteProperty(w, "__ocTimelineBlankLast");
     };

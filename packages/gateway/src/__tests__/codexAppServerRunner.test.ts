@@ -1898,7 +1898,7 @@ describe('runTurn re-attach after respawn (Codex review #019dde20 BLOCKER 1)', (
     await h.cleanup()
   })
 
-  it('shutdown retains process ownership when SIGKILL has not produced stdout close', async () => {
+  it('shutdown detaches process and resets runner state when SIGKILL has not produced stdout close', async () => {
     const oldGrace = process.env.OPENCLAUDE_RUNNER_SHUTDOWN_GRACE_MS
     const oldFinal = process.env.OPENCLAUDE_RUNNER_SHUTDOWN_FINAL_DRAIN_MS
     process.env.OPENCLAUDE_RUNNER_SHUTDOWN_GRACE_MS = '5'
@@ -1907,8 +1907,8 @@ describe('runTurn re-attach after respawn (Codex review #019dde20 BLOCKER 1)', (
     try {
       await h.runner.shutdown()
       assert.deepEqual(h.killSignals, ['SIGTERM', 'SIGKILL'])
-      assert.notEqual((h.runner as any).proc, null)
-      assert.equal((h.runner as any).shuttingDown, true)
+      assert.equal((h.runner as any).proc, null)
+      assert.equal((h.runner as any).shuttingDown, false)
     } finally {
       if (oldGrace === undefined) delete process.env.OPENCLAUDE_RUNNER_SHUTDOWN_GRACE_MS
       else process.env.OPENCLAUDE_RUNNER_SHUTDOWN_GRACE_MS = oldGrace

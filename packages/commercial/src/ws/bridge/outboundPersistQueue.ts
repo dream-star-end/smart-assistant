@@ -1,4 +1,19 @@
 export const DEFAULT_OUTBOUND_PERSIST_MAX_BATCH_SIZE = 16;
+export const DEFAULT_OUTBOUND_PERSIST_HIGH_WATER_ITEMS = 2_048;
+export const DEFAULT_OUTBOUND_PERSIST_LOW_WATER_ITEMS = 1_024;
+export const DEFAULT_OUTBOUND_PERSIST_HIGH_WATER_BYTES = 64 * 1024 * 1024;
+export const DEFAULT_OUTBOUND_PERSIST_LOW_WATER_BYTES = 32 * 1024 * 1024;
+
+export type OutboundPersistBackpressureReason = "key_items" | "global_bytes";
+
+export type OutboundPersistBackpressureEvent = {
+  readonly key: string;
+  readonly paused: boolean;
+  readonly pendingCount: number;
+  readonly pendingBytes: number;
+  readonly totalPendingBytes: number;
+  readonly reason?: OutboundPersistBackpressureReason;
+};
 
 export type OutboundPersistBatchEntry<TPayload = unknown> = {
   readonly key: string;
@@ -23,11 +38,27 @@ export type OutboundPersistQueueOptions<TPayload = unknown> = {
   readonly persistBatch?: OutboundPersistBatchHandler<TPayload>;
   /** Maximum contiguous items per micro-batch (default 16). */
   readonly maxBatchSize?: number;
+  /** Per-key pending item count threshold that engages backpressure (default 2048). */
+  readonly maxPendingPerKey?: number;
+  /** Per-key pending item count threshold that releases backpressure (default floor(high/2)). */
+  readonly lowWaterPendingPerKey?: number;
+  /** Global pending estimated byte threshold that engages backpressure (default 64 MiB). */
+  readonly maxPendingBytes?: number;
+  /** Global pending estimated byte threshold that releases backpressure (default floor(high/2)). */
+  readonly lowWaterPendingBytes?: number;
+  /**
+   * Optional backpressure transition hook (e.g. pause/resume containerWs socket).
+   * Fires once when a key crosses a high watermark and once when it drains back
+   * to or below low watermarks. Errors thrown by the hook are ignored.
+   */
+  readonly onBackpressureChange?: (event: OutboundPersistBackpressureEvent) => void;
 };
 
 export type OutboundPersistEnqueueMeta<TPayload = unknown> = {
   readonly dispatchId?: string | null;
   readonly clientMessageId?: string | null;
+  /** Optional estimated byte size used for global byte backpressure accounting. */
+  readonly estimatedBytes?: number;
   /**
    * When true, this item must never be coalesced into a micro-batch and
    * immediately terminates any preceding batch slice (e.g. final frames,
@@ -67,6 +98,7 @@ type QueuedPersistItem<TPayload> = {
   readonly onPermanentConflict: ((error: unknown) => void) | undefined;
   readonly dispatchId: string | null;
   readonly clientMessageId: string | null;
+  readonly estimatedBytes: number;
   readonly batchable: boolean;
   readonly batchPayload: TPayload;
   readonly batchGroup: string | null;
@@ -77,6 +109,8 @@ type OutboundPersistQueueState<TPayload> = {
   tail: Promise<void>;
   failedSeq: number | null;
   running: boolean;
+  pendingBytes: number;
+  paused: boolean;
   readonly pending: QueuedPersistItem<TPayload>[];
 };
 
@@ -118,6 +152,27 @@ function normalizeMaxBatchSize(maxBatchSize: number | undefined): number {
   return Math.floor(maxBatchSize);
 }
 
+function normalizePositiveThreshold(value: number | undefined, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 1) {
+    return fallback;
+  }
+  return Math.floor(value);
+}
+
+function normalizeLowWaterThreshold(value: number | undefined, highWater: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return Math.floor(highWater / 2);
+  }
+  return Math.min(highWater, Math.floor(value));
+}
+
+function normalizeEstimatedBytes(value: number | undefined): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return Math.floor(value);
+}
+
 /**
  * Serializes durable outbound writes per container/session namespace.
  *
@@ -140,6 +195,15 @@ export class _OutboundPersistQueueCoordinator<TPayload = unknown> {
   private readonly isPermanentConflict: (error: unknown) => boolean;
   private readonly persistBatch: OutboundPersistBatchHandler<TPayload> | undefined;
   private readonly maxBatchSize: number;
+  private readonly maxPendingPerKey: number;
+  private readonly lowWaterPendingPerKey: number;
+  private readonly maxPendingBytes: number;
+  private readonly lowWaterPendingBytes: number;
+  private readonly onBackpressureChange:
+    | ((event: OutboundPersistBackpressureEvent) => void)
+    | undefined;
+  private readonly pausedKeys = new Set<string>();
+  private totalPendingBytes = 0;
   private batchesExecuted = 0;
   private batchedItems = 0;
   private batchFallbacks = 0;
@@ -152,6 +216,23 @@ export class _OutboundPersistQueueCoordinator<TPayload = unknown> {
     this.isPermanentConflict = isPermanentConflict;
     this.persistBatch = options?.persistBatch;
     this.maxBatchSize = normalizeMaxBatchSize(options?.maxBatchSize);
+    this.maxPendingPerKey = normalizePositiveThreshold(
+      options?.maxPendingPerKey,
+      DEFAULT_OUTBOUND_PERSIST_HIGH_WATER_ITEMS,
+    );
+    this.lowWaterPendingPerKey = normalizeLowWaterThreshold(
+      options?.lowWaterPendingPerKey,
+      this.maxPendingPerKey,
+    );
+    this.maxPendingBytes = normalizePositiveThreshold(
+      options?.maxPendingBytes,
+      DEFAULT_OUTBOUND_PERSIST_HIGH_WATER_BYTES,
+    );
+    this.lowWaterPendingBytes = normalizeLowWaterThreshold(
+      options?.lowWaterPendingBytes,
+      this.maxPendingBytes,
+    );
+    this.onBackpressureChange = options?.onBackpressureChange;
   }
 
   retain(key: string): void {
@@ -187,6 +268,8 @@ export class _OutboundPersistQueueCoordinator<TPayload = unknown> {
         tail: Promise.resolve(),
         failedSeq: null,
         running: false,
+        pendingBytes: 0,
+        paused: false,
         pending: [],
       };
       this.queues.set(key, state);
@@ -195,6 +278,7 @@ export class _OutboundPersistQueueCoordinator<TPayload = unknown> {
     if (dispatchId !== null) {
       this.incrementDispatchPending(dispatchId);
     }
+    const estimatedBytes = normalizeEstimatedBytes(meta?.estimatedBytes);
     const batchable =
       this.persistBatch !== undefined &&
       meta?.flushImmediately !== true &&
@@ -208,11 +292,15 @@ export class _OutboundPersistQueueCoordinator<TPayload = unknown> {
       onPermanentConflict,
       dispatchId,
       clientMessageId: normalizeClientMessageId(meta?.clientMessageId),
+      estimatedBytes,
       batchable,
       batchPayload: meta?.batchPayload as TPayload,
       batchGroup: normalizeBatchGroup(meta?.batchGroup),
       onBatchCommitted: meta?.onBatchCommitted,
     });
+    state.pendingBytes += estimatedBytes;
+    this.totalPendingBytes += estimatedBytes;
+    this.maybePauseOnHighWater(key, state);
 
     if (!state.running) {
       state.running = true;
@@ -256,6 +344,31 @@ export class _OutboundPersistQueueCoordinator<TPayload = unknown> {
     }
   }
 
+  isBackpressured(key?: string): boolean {
+    if (key !== undefined) {
+      return this.pausedKeys.has(key);
+    }
+    return this.pausedKeys.size > 0;
+  }
+
+  backpressureStats(): {
+    pausedKeys: number;
+    totalPendingBytes: number;
+    maxPendingPerKey: number;
+    lowWaterPendingPerKey: number;
+    maxPendingBytes: number;
+    lowWaterPendingBytes: number;
+  } {
+    return {
+      pausedKeys: this.pausedKeys.size,
+      totalPendingBytes: this.totalPendingBytes,
+      maxPendingPerKey: this.maxPendingPerKey,
+      lowWaterPendingPerKey: this.lowWaterPendingPerKey,
+      maxPendingBytes: this.maxPendingBytes,
+      lowWaterPendingBytes: this.lowWaterPendingBytes,
+    };
+  }
+
   snapshotForTest(): { queues: number; consumerKeys: number; consumers: number } {
     return {
       queues: this.queues.size,
@@ -290,14 +403,27 @@ export class _OutboundPersistQueueCoordinator<TPayload = unknown> {
       while (state.pending.length > 0) {
         const batch = this.takeNextBatch(state);
         if (batch !== null) {
-          await this.executeBatch(key, state, batch);
+          try {
+            await this.executeBatch(key, state, batch);
+          } finally {
+            this.releasePendingBytes(state, batch);
+            this.maybeResumePausedKeys(key, state);
+          }
         } else {
           const item = state.pending.shift()!;
-          await this.executeSingleItem(key, state, item);
+          try {
+            await this.executeSingleItem(key, state, item);
+          } finally {
+            this.releasePendingBytes(state, [item]);
+            this.maybeResumePausedKeys(key, state);
+          }
         }
       }
     } finally {
       state.running = false;
+      if (state.pending.length === 0) {
+        this.maybeResumePausedKeys(key, state);
+      }
       if (
         this.queues.get(key) === state &&
         state.pending.length === 0 &&
@@ -305,6 +431,87 @@ export class _OutboundPersistQueueCoordinator<TPayload = unknown> {
       ) {
         this.queues.delete(key);
         this.clearBlockedStoreKey(key);
+      }
+    }
+  }
+
+  private emitBackpressure(
+    key: string,
+    state: OutboundPersistQueueState<TPayload>,
+    paused: boolean,
+    reason?: OutboundPersistBackpressureReason,
+  ): void {
+    if (!this.onBackpressureChange) return;
+    try {
+      this.onBackpressureChange({
+        key,
+        paused,
+        pendingCount: state.pending.length,
+        pendingBytes: state.pendingBytes,
+        totalPendingBytes: this.totalPendingBytes,
+        ...(reason ? { reason } : {}),
+      });
+    } catch {
+      /* caller hook must never break durable persistence */
+    }
+  }
+
+  private maybePauseOnHighWater(
+    key: string,
+    state: OutboundPersistQueueState<TPayload>,
+  ): void {
+    if (state.paused) return;
+    let reason: OutboundPersistBackpressureReason | null = null;
+    if (state.pending.length >= this.maxPendingPerKey) {
+      reason = "key_items";
+    } else if (this.totalPendingBytes >= this.maxPendingBytes) {
+      reason = "global_bytes";
+    }
+    if (reason === null) return;
+    state.paused = true;
+    this.pausedKeys.add(key);
+    this.emitBackpressure(key, state, true, reason);
+  }
+
+  private releasePendingBytes(
+    state: OutboundPersistQueueState<TPayload>,
+    items: readonly QueuedPersistItem<TPayload>[],
+  ): void {
+    let released = 0;
+    for (const item of items) {
+      released += item.estimatedBytes;
+    }
+    if (released === 0) return;
+    state.pendingBytes = Math.max(0, state.pendingBytes - released);
+    this.totalPendingBytes = Math.max(0, this.totalPendingBytes - released);
+  }
+
+  private maybeResumePausedKeys(
+    key: string,
+    state: OutboundPersistQueueState<TPayload>,
+  ): void {
+    if (
+      state.paused &&
+      state.pending.length <= this.lowWaterPendingPerKey &&
+      this.totalPendingBytes <= this.lowWaterPendingBytes
+    ) {
+      state.paused = false;
+      this.pausedKeys.delete(key);
+      this.emitBackpressure(key, state, false);
+    }
+    if (this.pausedKeys.size === 0 || this.totalPendingBytes > this.lowWaterPendingBytes) {
+      return;
+    }
+    for (const pausedKey of [...this.pausedKeys]) {
+      const other = this.queues.get(pausedKey);
+      if (!other) {
+        this.pausedKeys.delete(pausedKey);
+        continue;
+      }
+      if (other.pending.length <= this.lowWaterPendingPerKey) {
+        other.paused = false;
+        this.pausedKeys.delete(pausedKey);
+        this.emitBackpressure(pausedKey, other, false);
       }
     }
   }

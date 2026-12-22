@@ -1129,4 +1129,108 @@ describe("useTimelineBlankProbeEffect production onBlankHeal wiring", () => {
     unmount();
     scroller.remove();
   });
+
+  it("stops idle polling once healthy, wakes on scroll/DOM mutation, and pauses when tab is hidden", () => {
+    vi.useFakeTimers();
+    const scroller = document.createElement("div");
+    let measureCalls = 0;
+    scroller.getBoundingClientRect = () => {
+      measureCalls += 1;
+      return makeRect(0, 600);
+    };
+    Object.defineProperty(scroller, "clientHeight", { value: 600 });
+    Object.defineProperty(scroller, "scrollHeight", { value: 1200 });
+    Object.defineProperty(scroller, "scrollTop", { value: 300 });
+
+    const root = document.createElement("div");
+    root.setAttribute("data-timeline-window-count", "4");
+    root.setAttribute("data-timeline-paint-count", "1");
+    const rowEl = document.createElement("div");
+    rowEl.setAttribute("data-chat-virtual-key", "tape:healthy-1");
+    rowEl.getBoundingClientRect = () => makeRect(0, 480);
+    const inner = document.createElement("div");
+    inner.getBoundingClientRect = () => makeRect(0, 480);
+    rowEl.append(inner);
+    root.append(rowEl);
+
+    const origVis = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    let visState: DocumentVisibilityState = "visible";
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => visState,
+    });
+
+    try {
+      const { unmount } = renderHook(() => {
+        const listRootRef = useRef<HTMLDivElement | null>(root);
+        const blankDetectorRef = useRef(createBlankDetector());
+        const blankProbeStateRef = useRef({
+          paintStart: 0,
+          paintEnd: 4,
+          sending: false,
+          messagesLength: 4,
+        });
+        const followBottomRefBox = useRef(undefined);
+        const syncPaintRangeRef = useRef<((opts?: { force?: boolean }) => void) | null>(null);
+        useTimelineBlankProbeEffect({
+          scrollParent: scroller,
+          sessionId: "sess-idle-stop",
+          cb: {} as CardCallbacks,
+          listRootRef,
+          blankDetectorRef,
+          blankProbeStateRef,
+          followBottomRefBox,
+          syncPaintRangeRef,
+        });
+      });
+
+      // One initial check runs after mount, then healthy idle viewport stops polling.
+      act(() => {
+        vi.advanceTimersByTime(BLANK_SAMPLE_INTERVAL_MS);
+      });
+      expect(measureCalls).toBe(1);
+
+      act(() => {
+        vi.advanceTimersByTime(BLANK_SAMPLE_INTERVAL_MS * 60);
+      });
+      expect(measureCalls).toBe(1);
+
+      // Burst of scroll events schedules a single throttled check, then stops again.
+      act(() => {
+        scroller.dispatchEvent(new Event("scroll"));
+        scroller.dispatchEvent(new Event("scroll"));
+        scroller.dispatchEvent(new Event("scroll"));
+      });
+      expect(measureCalls).toBe(1);
+      act(() => {
+        vi.advanceTimersByTime(BLANK_SAMPLE_INTERVAL_MS * 5);
+      });
+      expect(measureCalls).toBe(2);
+
+      // Hiding tab cancels pending scheduled check; returning visible runs one throttled check.
+      act(() => {
+        scroller.dispatchEvent(new Event("scroll"));
+        visState = "hidden";
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      act(() => {
+        vi.advanceTimersByTime(BLANK_SAMPLE_INTERVAL_MS * 10);
+      });
+      expect(measureCalls).toBe(2);
+
+      act(() => {
+        visState = "visible";
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      act(() => {
+        vi.advanceTimersByTime(BLANK_SAMPLE_INTERVAL_MS * 5);
+      });
+      expect(measureCalls).toBe(3);
+
+      unmount();
+    } finally {
+      if (origVis) Object.defineProperty(document, "visibilityState", origVis);
+      else Reflect.deleteProperty(document, "visibilityState");
+    }
+  });
 });

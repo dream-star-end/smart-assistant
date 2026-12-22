@@ -82,6 +82,7 @@ export class PgListenHub {
   private readonly onDispose?: () => void;
 
   private client: PgListenClientLike | null = null;
+  private listenedChannels = new Set<string>();
   private connectInFlight: Promise<PgListenClientLike> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
@@ -158,6 +159,7 @@ export class PgListenHub {
       lostHandled = true;
       if (this.client === c) {
         this.client = null;
+        this.listenedChannels.clear();
       }
       if (!this.closing && this.allSubs.size > 0) {
         this.scheduleReconnect();
@@ -179,11 +181,31 @@ export class PgListenHub {
     c.on("error", (err) => handleLoss(err));
     c.on("end", () => handleLoss());
 
+    this.listenedChannels.clear();
     try {
       await c.connect();
-      for (const channel of this.byChannel.keys()) {
-        await c.query(`LISTEN ${channel}`);
+      const listened = new Set<string>();
+      while (!this.closing && this.allSubs.size > 0) {
+        const missing = [...this.byChannel.keys()].filter((ch) => !listened.has(ch));
+        if (missing.length === 0) break;
+        for (const channel of missing) {
+          if (!this.byChannel.has(channel)) continue;
+          await c.query(`LISTEN ${channel}`);
+          listened.add(channel);
+        }
       }
+      if (this.closing || this.allSubs.size === 0) {
+        lostHandled = true;
+        try {
+          await c.end();
+        } catch {
+          /* ignore */
+        }
+        return c;
+      }
+      this.client = c;
+      this.listenedChannels = listened;
+      this.reconnectAttempt = 0;
     } catch (err) {
       lostHandled = true;
       try {
@@ -194,18 +216,6 @@ export class PgListenHub {
       throw err;
     }
 
-    if (this.closing || this.allSubs.size === 0) {
-      lostHandled = true;
-      try {
-        await c.end();
-      } catch {
-        /* ignore */
-      }
-      return c;
-    }
-
-    this.client = c;
-    this.reconnectAttempt = 0;
     if (isReconnect) {
       this.notifyAllReconnect();
     }
@@ -213,13 +223,23 @@ export class PgListenHub {
   }
 
   private async ensureConnected(): Promise<PgListenClientLike> {
-    if (this.client) return this.client;
-    if (!this.connectInFlight) {
-      this.connectInFlight = this.openClient(false).finally(() => {
-        this.connectInFlight = null;
-      });
+    const c = this.client
+      ? this.client
+      : await (this.connectInFlight ??= this.openClient(false).finally(() => {
+          this.connectInFlight = null;
+        }));
+    if (this.client === c) {
+      for (const channel of [...this.byChannel.keys()]) {
+        if (this.client !== c) break;
+        if (!this.listenedChannels.has(channel)) {
+          await c.query(`LISTEN ${channel}`);
+          if (this.client === c && this.byChannel.has(channel)) {
+            this.listenedChannels.add(channel);
+          }
+        }
+      }
     }
-    return this.connectInFlight;
+    return c;
   }
 
   private scheduleReconnect(): void {
@@ -267,7 +287,6 @@ export class PgListenHub {
     };
 
     let channelSet = this.byChannel.get(opts.channel);
-    const isNewChannel = !channelSet;
     if (!channelSet) {
       channelSet = new Set();
       this.byChannel.set(opts.channel, channelSet);
@@ -276,10 +295,12 @@ export class PgListenHub {
     this.allSubs.add(record);
 
     try {
-      const alreadyConnected = this.client !== null;
       const c = await this.ensureConnected();
-      if (alreadyConnected && isNewChannel && this.client === c) {
+      if (this.client === c && !this.listenedChannels.has(opts.channel)) {
         await c.query(`LISTEN ${opts.channel}`);
+        if (this.client === c && this.byChannel.has(opts.channel)) {
+          this.listenedChannels.add(opts.channel);
+        }
       }
     } catch (err) {
       this.removeRecord(record);
@@ -300,6 +321,7 @@ export class PgListenHub {
           return;
         }
         if (channelEmptied && this.client) {
+          this.listenedChannels.delete(opts.channel);
           try {
             await this.client.query(`UNLISTEN ${opts.channel}`);
           } catch {
@@ -327,6 +349,7 @@ export class PgListenHub {
     const pending = this.connectInFlight;
     const c = this.client;
     this.client = null;
+    this.listenedChannels.clear();
     if (c) {
       try {
         await c.end();

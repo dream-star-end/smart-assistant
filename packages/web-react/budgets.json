@@ -1,4 +1,5 @@
 {
+  "note": "Monotonic shrink-only ratchet (check:monotonic-baselines / check:a0-monotonic): cssTotalRawBytes sums all 37 src/**/*.css files including lazy iui.css (~102.5KB) and studio/*.css (~130KB); entry styles.css is ~57.3KB (removing .chat-timeline-row content-visibility:auto freed 153B headroom, 16B -> 169B). Keep monotonic cap intact here; split entry vs lazy CSS caps in vite.config.ts.",
   "firstScreenGzipBytes": 133120,
   "firstScreenGzipWarnBytes": 122880,
   "cssTotalRawBytes": 388096

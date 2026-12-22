@@ -16,7 +16,7 @@
  * 锁序(全仓不变量,全局单向):**orgs → org_subscriptions → users → user_subscriptions**
  * (0115 席位订阅扩入 org_subscriptions,位于 orgs 之后、users 之前;见 billing/spend.ts 文件头)。
  *   - grant/加席:锁 orgs → org_subscriptions(本序前缀,与 spend 的 org 桶锁子序一致,无环)。
- *   - rollover:每行 FOR UPDATE SKIP LOCKED 认领 org_subscriptions;不锁 orgs/users,是本序子集。
+ *   - rollover:先按 id ASC 以 FOR UPDATE SKIP LOCKED 认领 orgs,再锁到期 org_subscriptions,遵循全局单向序。
  *
  * credit_ledger.user_id NOT NULL:org 期内池流水的"经办人"=
  *   - grant/加席 → operatorUserId(owner,§14 billing owner-only,路由层已收口);
@@ -316,6 +316,12 @@ export interface AddOrgSeatsInput {
   seats: number;
   operatorUserId: bigint | number | string;
   orderRef?: string | null;
+  /** 下单时的套餐档快照(orders.plan_code);传了则在锁内校验与当前订阅 plan_code 一致(09-03)。 */
+  expectedPlanCode?: string | null;
+  /** 下单时间(orders.created_at);传了则在锁内校验当前订阅未在下单后换期(period_start <= expectedOrderCreatedAt,09-03)。 */
+  expectedOrderCreatedAt?: Date | null;
+  /** 下单时的积分快照(orders.credits);传了则在锁内校验与 seats×plan.monthlyCredits 一致(09-03)。 */
+  expectedCredits?: bigint | null;
 }
 
 export interface AddOrgSeatsResult {
@@ -325,7 +331,8 @@ export interface AddOrgSeatsResult {
 
 /**
  * 期中加席(方案 §11 宽松策略):seats += n、period_credits += n×每席积分(**整份即时入池,
- * period 不变**),仅当 active 订阅存在且未过期才可。在调用方既有事务内执行(批次 F fulfill)。
+ * period 不变**),仅当 active 订阅存在、未过期、档位/周期/积分快照匹配且加席后不超过
+ * orgs.max_members 才可(09-03 / 09-04)。在调用方既有事务内执行(批次 F fulfill)。
  * 锁序 orgs → org_subscriptions(全局单向前缀)。写 subscription 正流水(memo 注明加席)。
  */
 export async function addOrgSeatsTx(
@@ -337,14 +344,26 @@ export async function addOrgSeatsTx(
   const add = normSeats(input.seats);
   const refId = input.orderRef ?? null;
 
-  // 锁 orgs + 加席抬高期内池(可用额)→ 清低水位戳(§17.2)。
-  const orgExists = await getOrgLedgerPort().lockOrgAndClearLowBalanceInTx(client, orgId);
-  if (!orgExists) throw new OrgError(404, "NOT_FOUND", `org not found: ${orgId}`);
+  // (1) 全局锁序最前:锁 orgs 行并读取权威 max_members 上限(09-04 锁内重算容量)。
+  const orgRow = await client.query<{ id: string; max_members: number }>(
+    "SELECT id::text AS id, max_members FROM orgs WHERE id = $1::bigint FOR UPDATE",
+    [orgId],
+  );
+  if (orgRow.rows.length === 0) throw new OrgError(404, "NOT_FOUND", `org not found: ${orgId}`);
+  const maxMembers = orgRow.rows[0].max_members;
 
+  // (2) 锁 org_subscriptions 并复核活跃性、档位/周期快照与席位容量(09-03 / 09-04)。
   const sel = await client.query<{
-    id: string; plan_code: string; seats: number; period_credits: string; status: string; period_end: Date;
+    id: string;
+    plan_code: string;
+    seats: number;
+    period_credits: string;
+    status: string;
+    period_start: Date;
+    period_end: Date;
   }>(
-    `SELECT id::text AS id, plan_code, seats, period_credits::text AS period_credits, status, period_end
+    `SELECT id::text AS id, plan_code, seats, period_credits::text AS period_credits,
+            status, period_start, period_end
        FROM org_subscriptions WHERE org_id = $1::bigint FOR UPDATE`,
     [orgId],
   );
@@ -353,12 +372,51 @@ export async function addOrgSeatsTx(
   if (row.status !== "active" || row.period_end.getTime() <= Date.now()) {
     throw new OrgError(400, "ORG_SUBSCRIPTION_INACTIVE", "org subscription is not active (expired or ended); renew first");
   }
+  if (input.expectedPlanCode !== undefined && row.plan_code !== input.expectedPlanCode) {
+    throw new OrgError(
+      409,
+      "ORG_SUBSCRIPTION_PLAN_MISMATCH",
+      `org subscription plan changed from ${String(input.expectedPlanCode)} to ${row.plan_code}`,
+    );
+  }
+  if (
+    input.expectedOrderCreatedAt != null &&
+    row.period_start.getTime() > input.expectedOrderCreatedAt.getTime()
+  ) {
+    throw new OrgError(
+      409,
+      "ORG_SUBSCRIPTION_PERIOD_MISMATCH",
+      "org subscription period renewed after seat order creation",
+    );
+  }
+
+  const seatsAfter = row.seats + add;
+  if (seatsAfter > maxMembers) {
+    throw new OrgError(
+      400,
+      "SEAT_ABOVE_MAX",
+      `seats after add (${seatsAfter}) exceeds org max_members (${maxMembers})`,
+    );
+  }
 
   const plan = await getOrgPlan(row.plan_code, client);
   if (!plan) throw new OrgError(400, "PLAN_NOT_ORG", `plan not found or not an org plan: ${row.plan_code}`);
 
   const addPool = BigInt(add) * plan.monthlyCredits;
-  const seatsAfter = row.seats + add;
+  if (input.expectedCredits != null && addPool !== input.expectedCredits) {
+    throw new OrgError(
+      409,
+      "ORG_SUBSCRIPTION_CREDITS_MISMATCH",
+      `org seat credits snapshot mismatch: expected=${input.expectedCredits} actual=${addPool}`,
+    );
+  }
+
+  // 全部校验通过后清低水位戳(§17.2,orgs 已在步骤 1 持 FOR UPDATE 锁)并写席位与期内池。
+  await client.query(
+    "UPDATE orgs SET low_balance_notified_at = NULL WHERE id = $1::bigint AND low_balance_notified_at IS NOT NULL",
+    [orgId],
+  );
+
   const periodAfter = BigInt(row.period_credits) + addPool;
 
   await client.query(
@@ -400,14 +458,34 @@ export async function rolloverExpiredOrgSubscriptions(limit = 200): Promise<bigi
   }
 
   return tx(async (client) => {
+    // 1) 无锁预选到期 org_id 候选。
+    const candidates = await client.query<{ org_id: string }>(
+      `SELECT org_id::text AS org_id
+         FROM org_subscriptions
+        WHERE status = 'active' AND period_end < NOW()
+        ORDER BY period_end ASC, org_id ASC
+        LIMIT $1`,
+      [limit],
+    );
+    if (candidates.rows.length === 0) return [];
+    // 2) 全局锁序 orgs → org_subscriptions（09-07）：先按 id ASC 锁 orgs（SKIP LOCKED 避开并发续订/扣费），
+    //    再锁仍处于过期状态的 org_subscriptions 并重验 period_end < NOW()，杜绝写 credit_ledger 外键时成环死锁。
+    const lockedOrgs = await client.query<{ id: string }>(
+      `SELECT id::text AS id
+         FROM orgs
+        WHERE id = ANY($1::bigint[])
+        ORDER BY id ASC
+        FOR UPDATE SKIP LOCKED`,
+      [candidates.rows.map((r) => r.org_id)],
+    );
+    if (lockedOrgs.rows.length === 0) return [];
     const claimed = await client.query<{ id: string; org_id: string; period_credits: string }>(
       `SELECT id::text AS id, org_id::text AS org_id, period_credits::text AS period_credits
          FROM org_subscriptions
-        WHERE status = 'active' AND period_end < NOW()
-        ORDER BY period_end ASC
-        FOR UPDATE SKIP LOCKED
-        LIMIT $1`,
-      [limit],
+        WHERE org_id = ANY($1::bigint[]) AND status = 'active' AND period_end < NOW()
+        ORDER BY org_id ASC
+        FOR UPDATE`,
+      [lockedOrgs.rows.map((r) => r.id)],
     );
     const out: bigint[] = [];
     for (const row of claimed.rows) {

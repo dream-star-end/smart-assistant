@@ -1070,15 +1070,16 @@ export class MarkdownHybridIndex {
     this.db.prepare('DELETE FROM md_files WHERE scope = ? AND path = ?').run(scope, path)
   }
 
-  private fileNeedsVectorBackfill(scope: string, path: string, modelId: string): boolean {
-    const row = this.db
+  private getPathsNeedingVectorBackfill(scope: string, modelId: string): Set<string> {
+    const rows = this.db
       .prepare(
-        `SELECT COUNT(*) AS missing
+        `SELECT path, COUNT(*) AS missing
          FROM md_chunks
-         WHERE scope = ? AND path = ? AND embedded_model != ?`,
+         WHERE scope = ? AND embedded_model != ?
+         GROUP BY path`,
       )
-      .get(scope, path, modelId) as { missing: number }
-    return (row?.missing ?? 0) > 0
+      .all(scope, modelId) as Array<{ path: string; missing: number }>
+    return new Set(rows.filter((r) => (r.missing ?? 0) > 0).map((r) => r.path))
   }
 
   /**
@@ -1107,6 +1108,9 @@ export class MarkdownHybridIndex {
       .prepare('SELECT path, label, mtime_ms, size, content_sha256 FROM md_files WHERE scope = ?')
       .all(scope) as StoredFileRow[]
     const existingByPath = new Map(existingRows.map((row) => [row.path, row]))
+    const pathsNeedingVectorBackfill = activeEmbedder
+      ? this.getPathsNeedingVectorBackfill(scope, activeEmbedder.modelId)
+      : null
 
     const currentPaths = new Set<string>()
     let indexedFiles = 0
@@ -1140,9 +1144,7 @@ export class MarkdownHybridIndex {
           prev.label === doc.label &&
           prev.size === size,
       )
-      const needsVec = Boolean(
-        activeEmbedder && this.fileNeedsVectorBackfill(scope, doc.path, activeEmbedder.modelId),
-      )
+      const needsVec = Boolean(pathsNeedingVectorBackfill?.has(doc.path))
 
       if (sameContent && !needsVec) {
         skippedFiles++
@@ -1169,33 +1171,50 @@ export class MarkdownHybridIndex {
 
     // Compute embeddings outside SQLite write transaction so DB locks stay sub-millisecond.
     if (activeEmbedder && pendingFiles.length > 0) {
+      const flatInputs: string[] = []
+      const slices: Array<{ item: PendingFile; start: number; count: number }> = []
       for (const item of pendingFiles) {
         if (item.chunks.length === 0) continue
-        const embedInputs = item.chunks.map((c) => {
+        const start = flatInputs.length
+        for (const c of item.chunks) {
           const prefix = [item.doc.label, c.headingPath].filter(Boolean).join(' | ')
-          return prefix ? `${prefix}\n${c.text}` : c.text
-        })
-        try {
-          const rawVectors = await activeEmbedder.embed(embedInputs, 'document')
-          if (rawVectors.length === item.chunks.length) {
-            const normalized: Float32Array[] = []
-            let valid = true
-            for (const raw of rawVectors) {
-              const norm = normalizeUnitVector(raw, activeEmbedder.dimensions)
-              if (!norm) {
-                valid = false
-                break
+          flatInputs.push(prefix ? `${prefix}\n${c.text}` : c.text)
+        }
+        slices.push({ item, start, count: item.chunks.length })
+      }
+      if (flatInputs.length > 0) {
+        const normalizedFlat: Array<Float32Array | null> = new Array(flatInputs.length).fill(null)
+        for (let at = 0; at < flatInputs.length; at += EMBED_BATCH_SIZE) {
+          const end = Math.min(flatInputs.length, at + EMBED_BATCH_SIZE)
+          try {
+            const rawVectors = await activeEmbedder.embed(flatInputs.slice(at, end), 'document')
+            if (rawVectors.length === end - at) {
+              for (let i = 0; i < rawVectors.length; i++) {
+                const raw = rawVectors[i]
+                if (raw) {
+                  normalizedFlat[at + i] = normalizeUnitVector(raw, activeEmbedder.dimensions)
+                }
               }
-              normalized.push(norm)
             }
-            if (valid) {
-              item.vectors = normalized
-              embeddedChunks += normalized.length
-            }
+          } catch {
+            // Graceful degradation: FTS5 chunks are still committed even if embedding fails.
           }
-        } catch {
-          // Graceful degradation: FTS5 chunks are still committed even if embedding fails.
-          item.vectors = null
+        }
+        for (const slice of slices) {
+          const normalized: Float32Array[] = []
+          let valid = true
+          for (let i = 0; i < slice.count; i++) {
+            const norm = normalizedFlat[slice.start + i]
+            if (!norm) {
+              valid = false
+              break
+            }
+            normalized.push(norm)
+          }
+          if (valid) {
+            slice.item.vectors = normalized
+            embeddedChunks += normalized.length
+          }
         }
       }
     }
@@ -1311,7 +1330,7 @@ export class MarkdownHybridIndex {
       try {
         const rows = this.db
           .prepare(
-            `SELECT chunk_id, bm25(md_chunks_fts, 2.0, 1.0) AS rank
+            `SELECT chunk_id, bm25(md_chunks_fts, 0.0, 0.0, 0.0, 2.0, 1.0) AS rank
              FROM md_chunks_fts
              WHERE md_chunks_fts MATCH ? AND scope = ?
              ORDER BY rank

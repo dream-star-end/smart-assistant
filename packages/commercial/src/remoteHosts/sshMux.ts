@@ -469,10 +469,8 @@ export async function acquireMux(
   userId: string,
   hostId: string,
 ): Promise<MuxHandle> {
-  // R10 CR 修复:信号清理不能只依赖 makeRemoteHostTester 被调过;
-  // acquireMux 有可能在 tester 未初始化的路径下被触发(例如 feature flag OFF
-  // 但内部某条流程跑到了),那时 SIGTERM 不装 handler 会跳过 mux teardown。
-  installSignalHandlers();
+  // Process-level SIGTERM/SIGINT teardown is owned by the commercial shutdown
+  // sequence (which can invoke shutdownAllMux directly); never hijack signals here.
   const key = muxKey(userId, hostId);
   return runUnderHostMutex(key, async () => {
     const existing = muxRegistry.get(key);
@@ -792,37 +790,6 @@ export async function shutdownAllMux(): Promise<void> {
   );
 }
 
-// ─── 进程退出信号 ─────────────────────────────────────────────────────────
-
-let signalHandled = false;
-let signalsInstalled = false;
-
-function installSignalHandlers(): void {
-  if (signalsInstalled) return;
-  signalsInstalled = true;
-  const handle = async (sig: NodeJS.Signals) => {
-    if (signalHandled) return;
-    signalHandled = true;
-    try {
-      await shutdownAllMux();
-    } catch (err) {
-      log.error("shutdown mux on signal failed", { sig, err: String(err) });
-    } finally {
-      process.exit(sig === "SIGINT" ? 130 : 143);
-    }
-  };
-  process.once("SIGTERM", () => {
-    void handle("SIGTERM");
-  });
-  process.once("SIGINT", () => {
-    void handle("SIGINT");
-  });
-  // beforeExit 只作 best-effort:异步清理在 beforeExit 里不保证跑完(R8 CR)
-  process.once("beforeExit", () => {
-    void shutdownAllMux().catch(() => {});
-  });
-}
-
 // ─── Tester 工厂:环境 capability 检测 + TOFU / verify 两分支 ─────────────
 
 function which(bin: string): boolean {
@@ -858,7 +825,6 @@ export function makeRemoteHostTester(): RemoteHostTester | undefined {
     }
   }
   if (!canUseRunRoot()) return undefined;
-  installSignalHandlers();
   log.info("remote-ssh tester enabled", { RUN_ROOT });
   return testerImpl;
 }

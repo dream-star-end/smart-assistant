@@ -64,7 +64,7 @@ WATCH_REARM_INTERVAL_SEC="${WATCH_REARM_INTERVAL_SEC:-5}"
 # 仓库里跑的看护测试没有 alert.sh,不会去写宿主状态目录。
 WATCH_ALERT_BIN="${WATCH_ALERT_BIN:-}"
 # OCV5-444/OCV5-823:宿主卫生检查(根盘剩余空间、PG 核心/全备新鲜度与 over_cap 探针)。只告警,不改健康判定、失败计数或退出码。
-WATCH_DISK_PATH="${WATCH_DISK_PATH:-/}"
+WATCH_DISK_PATH="${WATCH_DISK_PATH:-/}"; WATCH_DISK_HYSTERESIS_GIB="${WATCH_DISK_HYSTERESIS_GIB:-2}"
 WATCH_DISK_WARN_GIB="${WATCH_DISK_WARN_GIB:-15}"
 WATCH_DISK_CRIT_GIB="${WATCH_DISK_CRIT_GIB:-10}"
 WATCH_PG_BACKUP_PROBE_ENABLED="${WATCH_PG_BACKUP_PROBE_ENABLED:-1}"
@@ -2134,14 +2134,14 @@ host_pg_backup_check() {
 }
 
 host_checks() {
-  local gib=1073741824 avail level=ok sev=info
-  avail="$(host_disk_avail_bytes || true)"
+  local gib=1073741824 avail level=ok sev=info prev="" h="${WATCH_DISK_HYSTERESIS_GIB:-2}" cg wg
+  [[ "$h" =~ ^[0-9]+$ ]] || h=2; avail="$(host_disk_avail_bytes || true)"
   if [[ "$avail" =~ ^[0-9]+$ ]]; then
-    if (( avail < WATCH_DISK_CRIT_GIB * gib )); then level=critical; sev=critical
-    elif (( avail < WATCH_DISK_WARN_GIB * gib )); then level=warning; sev=warning; fi
-    host_notify disk "$level" "$sev" disk_low "根盘 ${WATCH_DISK_PATH} 剩余 $(( avail / gib )) GiB（warning <${WATCH_DISK_WARN_GIB}、critical <${WATCH_DISK_CRIT_GIB} GiB；发布门要 8 GiB）。下一步：du -xsh /opt/openclaude/tmp /var/lib/docker/volumes/* /var/backups/* 找增长源；只清自己建的 worktree 与临时文件。"
-  fi
-  host_pg_backup_check || true; host_autosave_check || true; return 0
+    prev="$(parse_kv_file "${WATCH_RUN_DIR}/watch-host-disk" level || true)"; cg="$WATCH_DISK_CRIT_GIB"; wg="$WATCH_DISK_WARN_GIB"
+    if [[ "$prev" == critical ]]; then cg=$(( cg + h )); fi; if [[ "$prev" == critical || "$prev" == warning ]]; then wg=$(( wg + h )); fi
+    if (( avail < cg * gib )); then level=critical; sev=critical; elif (( avail < wg * gib )); then level=warning; sev=warning; fi
+    host_notify disk "$level" "$sev" disk_low "根盘 ${WATCH_DISK_PATH} 剩余 $(( avail / gib )) GiB（warning <${WATCH_DISK_WARN_GIB}/恢复 >=$(( WATCH_DISK_WARN_GIB + h ))、critical <${WATCH_DISK_CRIT_GIB}/恢复 >=$(( WATCH_DISK_CRIT_GIB + h )) GiB；发布门要 8 GiB）。下一步：du -xsh /opt/openclaude/tmp /var/lib/docker/volumes/* /var/backups/* 找增长源；只清自己建的 worktree 与临时文件。"
+  fi; host_pg_backup_check || true; host_autosave_check || true; return 0
 }
 
 usage_watch() {

@@ -365,9 +365,33 @@ export type AntigravityAuthFailureSink = (
   err: AntigravityOAuthError,
 ) => Promise<void>
 
+interface FreshTokenInflightEntry {
+  promise: Promise<Buffer>
+  waiters: number
+}
+
+const freshTokenInflight = new Map<string, FreshTokenInflightEntry>()
+
+function makePoolQueryFn(pool: Pick<Pool, 'connect'> & Partial<Pick<Pool, 'query'>>) {
+  return async (text: string, params?: readonly unknown[]) => {
+    if (typeof pool.query === 'function') {
+      return pool.query(text, params as unknown[])
+    }
+    const client = (await pool.connect()) as PoolClient
+    try {
+      return await client.query(text, params as unknown[])
+    } finally {
+      client.release()
+    }
+  }
+}
+
 /**
- * Full-scope access token for relay injection. Serialized per account with an
- * advisory lock so concurrent turns refresh once. Caller must `.fill(0)`.
+ * Full-scope access token for relay injection. Coalesces concurrent callers
+ * in-process via singleflight, checks/reads DB in a short transaction with no
+ * connection held across the outbound OAuth HTTP refresh, and persists the
+ * refreshed grant in a short advisory-locked transaction with a freshness recheck.
+ * Caller must `.fill(0)`.
  */
 export async function getFreshAntigravityAccessToken(
   accountId: bigint,
@@ -377,50 +401,98 @@ export async function getFreshAntigravityAccessToken(
     onAuthFailure?: AntigravityAuthFailureSink
   },
 ): Promise<Buffer> {
+  const cacheKey = accountId.toString()
+  let entry = freshTokenInflight.get(cacheKey)
+  if (!entry) {
+    const rawPromise = getFreshAntigravityAccessTokenInner(accountId, deps)
+    const created: FreshTokenInflightEntry = { promise: rawPromise, waiters: 0 }
+    entry = created
+    freshTokenInflight.set(cacheKey, created)
+    // Evict immediately on settlement so subsequent callers start fresh; existing
+    // waiters keep their reference until the last waiter clones and zeroes it.
+    rawPromise.then(
+      () => {
+        if (freshTokenInflight.get(cacheKey) === created) freshTokenInflight.delete(cacheKey)
+      },
+      () => {
+        if (freshTokenInflight.get(cacheKey) === created) freshTokenInflight.delete(cacheKey)
+      },
+    )
+  }
+  entry.waiters += 1
+  let shared: Buffer | null = null
+  try {
+    shared = await entry.promise
+    return Buffer.from(shared)
+  } finally {
+    entry.waiters -= 1
+    if (entry.waiters === 0) {
+      if (freshTokenInflight.get(cacheKey) === entry) {
+        freshTokenInflight.delete(cacheKey)
+      }
+      if (shared) zeroBuffer(shared)
+    }
+  }
+}
+
+async function getFreshAntigravityAccessTokenInner(
+  accountId: bigint,
+  deps: AntigravityOAuthDeps & {
+    pool?: Pick<Pool, 'connect'>
+    keyFn?: () => Buffer
+    onAuthFailure?: AntigravityAuthFailureSink
+  },
+): Promise<Buffer> {
   const now = deps.now ?? Date.now
+  const cacheKey = accountId.toString()
+  const pool = deps.pool ?? getPool()
   // Key first: a throw here must not strand a checked-out client (pool.end() would wait forever).
   const key = (deps.keyFn ?? loadKmsKey)()
-  let client: PoolClient
-  try {
-    client = (await (deps.pool ?? getPool()).connect()) as PoolClient
-  } catch (err) {
-    zeroBuffer(key)
-    throw err
-  }
   let refresh: Buffer | null = null
   try {
-    await client.query('BEGIN')
-    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
-      `antigravity-oauth:${accountId}`,
-    ])
-    const res = await client.query<SecretRow>(
-      `SELECT refresh_token_enc, refresh_token_nonce, access_token_enc, access_token_nonce, access_expires_at
-         FROM gemini_oauth_accounts WHERE id = $1`,
-      [accountId.toString()],
-    )
-    const row = res.rows[0]
-    if (!row) throw new Error('ANTIGRAVITY_ACCOUNT_NOT_FOUND')
-    if (
-      row.access_token_enc &&
-      row.access_token_nonce &&
-      row.access_expires_at &&
-      row.access_expires_at.getTime() > now() + REFRESH_SKEW_MS
-    ) {
-      const token = decryptToBuffer(row.access_token_enc, row.access_token_nonce, key)
-      await client.query('COMMIT')
-      return token
+    // 1. Short read transaction: return cached token if still fresh; otherwise
+    //    decrypt refresh_token and release the PG client BEFORE any HTTP I/O.
+    const readClient = (await pool.connect()) as PoolClient
+    try {
+      await readClient.query('BEGIN')
+      const res = await readClient.query<SecretRow>(
+        `SELECT refresh_token_enc, refresh_token_nonce, access_token_enc, access_token_nonce, access_expires_at
+           FROM gemini_oauth_accounts WHERE id = $1`,
+        [cacheKey],
+      )
+      const row = res.rows[0]
+      if (!row) throw new Error('ANTIGRAVITY_ACCOUNT_NOT_FOUND')
+      if (
+        row.access_token_enc &&
+        row.access_token_nonce &&
+        row.access_expires_at &&
+        row.access_expires_at.getTime() > now() + REFRESH_SKEW_MS
+      ) {
+        const token = decryptToBuffer(row.access_token_enc, row.access_token_nonce, key)
+        await readClient.query('COMMIT')
+        return token
+      }
+      refresh = decryptToBuffer(row.refresh_token_enc, row.refresh_token_nonce, key)
+      await readClient.query('COMMIT')
+    } catch (err) {
+      await readClient.query('ROLLBACK').catch(() => {})
+      throw err
+    } finally {
+      readClient.release()
     }
-    refresh = decryptToBuffer(row.refresh_token_enc, row.refresh_token_nonce, key)
+
+    // 2. Outbound OAuth HTTP refresh with NO PG client or transaction held.
     let grant: AntigravityTokenGrant
     try {
       let resolvedDispatcher = deps.dispatcher
       let resolvedAcceptLanguage: string | undefined
       if (!resolvedDispatcher) {
+        const queryFn = makePoolQueryFn(pool)
         const resolved = await (
           deps.resolveDispatcher ??
           ((id: bigint | string) =>
             resolveAntigravityAccountEgressDispatcher(id, {
-              queryFn: (text, params) => client.query(text, params as unknown[]),
+              queryFn,
               keyFn: () => Buffer.from(key),
             }))
         )(accountId)
@@ -437,39 +509,66 @@ export async function getFreshAntigravityAccessToken(
       )
     } catch (err) {
       if (err instanceof AntigravityOAuthError && err.authInvalid && deps.onAuthFailure) {
-        await client.query('ROLLBACK').catch(() => {})
         await deps.onAuthFailure(accountId, err).catch(() => {})
-        throw err
       }
       throw err
     }
-    const access = encrypt(grant.accessToken, key)
-    const rotated = grant.refreshToken ? encrypt(grant.refreshToken, key) : null
-    await client.query(
-      `UPDATE gemini_oauth_accounts SET
-         access_token_enc = $2, access_token_nonce = $3, access_expires_at = $4,
-         refresh_token_enc = COALESCE($5, refresh_token_enc),
-         refresh_token_nonce = COALESCE($6, refresh_token_nonce),
-         updated_at = NOW()
-       WHERE id = $1`,
-      [
-        accountId.toString(),
-        access.ciphertext,
-        access.nonce,
-        grant.expiresAt,
-        rotated?.ciphertext ?? null,
-        rotated?.nonce ?? null,
-      ],
-    )
-    await client.query('COMMIT')
-    return Buffer.from(grant.accessToken, 'utf8')
-  } catch (err) {
-    await client.query('ROLLBACK').catch(() => {})
-    throw err
+
+    // 3. Short advisory-locked write transaction: recheck DB so a fresher
+    //    token persisted concurrently by another process is not overwritten.
+    const writeClient = (await pool.connect()) as PoolClient
+    try {
+      await writeClient.query('BEGIN')
+      await writeClient.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+        `antigravity-oauth:${accountId}`,
+      ])
+      const latestRes = await writeClient.query<SecretRow>(
+        `SELECT refresh_token_enc, refresh_token_nonce, access_token_enc, access_token_nonce, access_expires_at
+           FROM gemini_oauth_accounts WHERE id = $1`,
+        [cacheKey],
+      )
+      const latest = latestRes.rows[0]
+      if (!latest) throw new Error('ANTIGRAVITY_ACCOUNT_NOT_FOUND')
+      if (
+        latest.access_token_enc &&
+        latest.access_token_nonce &&
+        latest.access_expires_at &&
+        latest.access_expires_at.getTime() > now() + REFRESH_SKEW_MS &&
+        latest.access_expires_at.getTime() >= grant.expiresAt.getTime()
+      ) {
+        const token = decryptToBuffer(latest.access_token_enc, latest.access_token_nonce, key)
+        await writeClient.query('COMMIT')
+        return token
+      }
+      const access = encrypt(grant.accessToken, key)
+      const rotated = grant.refreshToken ? encrypt(grant.refreshToken, key) : null
+      await writeClient.query(
+        `UPDATE gemini_oauth_accounts SET
+           access_token_enc = $2, access_token_nonce = $3, access_expires_at = $4,
+           refresh_token_enc = COALESCE($5, refresh_token_enc),
+           refresh_token_nonce = COALESCE($6, refresh_token_nonce),
+           updated_at = NOW()
+         WHERE id = $1`,
+        [
+          cacheKey,
+          access.ciphertext,
+          access.nonce,
+          grant.expiresAt,
+          rotated?.ciphertext ?? null,
+          rotated?.nonce ?? null,
+        ],
+      )
+      await writeClient.query('COMMIT')
+      return Buffer.from(grant.accessToken, 'utf8')
+    } catch (err) {
+      await writeClient.query('ROLLBACK').catch(() => {})
+      throw err
+    } finally {
+      writeClient.release()
+    }
   } finally {
     refresh?.fill(0)
     zeroBuffer(key)
-    client.release()
   }
 }
 

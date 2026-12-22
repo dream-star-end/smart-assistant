@@ -32,7 +32,7 @@
  *   - 错误消息不回显 refresh_token / 密文
  */
 
-import type { PoolClient } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 
 import { EVENTS } from '../admin/alertEvents.js'
 import { safeEnqueueAlert } from '../admin/alertOutbox.js'
@@ -179,6 +179,11 @@ export interface RefreshDeps {
    * 否则已绑账号的 token 刷新会泄漏到默认/全局出口(去匿名化)。
    */
   dispatcher?: unknown
+  /** Optional PG pool override (tests inject a fake pool to avoid mutating the global pool). */
+  pool?: Pick<Pool, 'connect'>
+  /** Optional wait settings for the cross-process advisory lock loop. */
+  lockWaitMs?: number
+  lockPollMs?: number
   /**
    * v1.0.120 feat/codex-disable-rebind:`disableOnFailure` 把账号标 disabled
    * 之后,异步触发 fanout actor —— 把仍绑该账号的容器主动 rebind 到新 active
@@ -371,7 +376,84 @@ export async function refreshAccountToken(
   }
 }
 
+const CLAUDE_REFRESH_LOCK_NAMESPACE = 0x0c1a0de0n
+const CLAUDE_REFRESH_LOCK_WAIT_MS = 35_000
+const CLAUDE_REFRESH_LOCK_POLL_MS = 150
+
+function claudeRefreshLockKey(accountId: bigint | string): string {
+  const id = BigInt(accountId)
+  const key = (CLAUDE_REFRESH_LOCK_NAMESPACE << 32n) + id
+  const max = 9_223_372_036_854_775_807n
+  if (key > max || key < -max) {
+    throw new RangeError(`claude refresh advisory lock key out of int8 range for account ${String(accountId)}`)
+  }
+  return key.toString()
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function tryAcquireClaudeRefreshLockOnce(
+  pool: Pick<Pool, 'connect'>,
+  lockKey: string,
+): Promise<PoolClient | null> {
+  const client = await pool.connect()
+  let acquired = false
+  try {
+    const res = await client.query<{ ok: boolean }>(
+      'SELECT pg_try_advisory_lock($1::bigint) AS ok',
+      [lockKey],
+    )
+    acquired = res.rows[0]?.ok === true
+    return acquired ? client : null
+  } finally {
+    if (!acquired) client.release()
+  }
+}
+
+async function acquireClaudeRefreshLock(
+  pool: Pick<Pool, 'connect'>,
+  lockKey: string,
+  deps: RefreshDeps,
+): Promise<PoolClient> {
+  const waitMs = deps.lockWaitMs ?? CLAUDE_REFRESH_LOCK_WAIT_MS
+  const pollMs = Math.max(1, deps.lockPollMs ?? CLAUDE_REFRESH_LOCK_POLL_MS)
+  // Always use wall-clock time so tests injecting a frozen deps.now cannot loop forever.
+  const deadline = Date.now() + waitMs
+  const maxAttempts = Math.max(1, Math.ceil(waitMs / pollMs) + 1)
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const acquiredClient = await tryAcquireClaudeRefreshLockOnce(pool, lockKey)
+    if (acquiredClient) return acquiredClient
+    if (attempt + 1 >= maxAttempts || Date.now() >= deadline) {
+      throw new RefreshError('network_transient', 'claude refresh lock timeout')
+    }
+    await sleepMs(pollMs)
+  }
+  throw new RefreshError('network_transient', 'claude refresh lock timeout')
+}
+
 async function refreshAccountTokenInner(
+  accountId: bigint | string,
+  deps: RefreshDeps,
+): Promise<RefreshedTokens> {
+  const pool = deps.pool ?? getPool()
+  const lockKey = claudeRefreshLockKey(accountId)
+  // Session-level non-blocking advisory lock (no open transaction held across HTTP I/O).
+  // Waiters release their PG client immediately on miss so concurrent slots cannot exhaust the pool.
+  const lockClient = await acquireClaudeRefreshLock(pool, lockKey, deps)
+  let unlockFailed = false
+  try {
+    return await refreshAccountTokenInnerLocked(accountId, deps)
+  } finally {
+    await lockClient.query('SELECT pg_advisory_unlock($1::bigint)', [lockKey]).catch(() => {
+      unlockFailed = true
+    })
+    lockClient.release(unlockFailed ? true : undefined)
+  }
+}
+
+async function refreshAccountTokenInnerLocked(
   accountId: bigint | string,
   deps: RefreshDeps,
 ): Promise<RefreshedTokens> {
@@ -379,11 +461,20 @@ async function refreshAccountTokenInner(
   const keyFn = deps.keyFn ?? loadKmsKey
   const endpoint = deps.endpoint ?? DEFAULT_OAUTH_ENDPOINT
   const now = (deps.now ?? ((): Date => new Date()))()
+  const skewMs = deps.skewMs ?? DEFAULT_REFRESH_SKEW_MS
 
-  // 1. 读 refresh_token —— 同一 Buffer 用完立即清零
+  // 1. 读最新 token 快照 —— 若其他进程刚完成刷新且尚未临期，直接复用避免烧毁轮换 refresh_token
   const current = await getTokenForUse(accountId, keyFn)
   if (!current) {
     throw new RefreshError('account_not_found', `account ${String(accountId)} not found`)
+  }
+  if (current.expires_at !== null && !shouldRefresh(current.expires_at, now, skewMs)) {
+    return {
+      token: current.token,
+      refresh: current.refresh,
+      expires_at: current.expires_at,
+      plan: current.plan,
+    }
   }
   // 我们只需 refresh_token;access_token Buffer 立即清零
   current.token.fill(0)

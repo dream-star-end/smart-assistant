@@ -57,14 +57,44 @@ export interface CommercialShutdownHandles {
   redis: IORedis;
 }
 
-async function closeNodeServer(server: HttpServer | HttpsServer): Promise<void> {
+const DEFAULT_HTTP_CLOSE_GRACE_MS = 5_000;
+
+export async function closeNodeServer(
+  server: HttpServer | HttpsServer,
+  graceMs = DEFAULT_HTTP_CLOSE_GRACE_MS,
+): Promise<void> {
   await new Promise<void>((resolve) => {
-    try {
-      server.close(() => resolve());
-      const closeAll = (server as unknown as { closeAllConnections?: () => void }).closeAllConnections;
-      if (typeof closeAll === "function") closeAll.call(server);
-    } catch {
+    let settled = false;
+    let forceTimer: NodeJS.Timeout | undefined;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (forceTimer) clearTimeout(forceTimer);
       resolve();
+    };
+    try {
+      const srv = server as unknown as {
+        closeIdleConnections?: () => void;
+        closeAllConnections?: () => void;
+      };
+      server.close(finish);
+      if (typeof srv.closeIdleConnections === "function") {
+        srv.closeIdleConnections();
+      }
+      if (typeof srv.closeAllConnections === "function") {
+        // Keep the grace timer ref'd so force-close still fires even if the
+        // HTTP listener itself is the only handle left during shutdown.
+        forceTimer = setTimeout(() => {
+          try {
+            srv.closeAllConnections!();
+          } catch {
+            /* ignore */
+          }
+          finish();
+        }, graceMs);
+      }
+    } catch {
+      finish();
     }
   });
 }
@@ -115,11 +145,8 @@ export function createCommercialShutdown(handles: CommercialShutdownHandles): ()
         ? handles.leaderBundle.isRunning()
         : true;
     const handoff = wasActiveLeader ? handles.getTurnDispatchShutdownHandoff() : undefined;
-    if (handles.leaderLease) {
-      try { await handles.leaderLease.shutdown(); } catch { /* ignore */ }
-    } else {
-      try { await handles.leaderBundle.stopAndDrain(); } catch { /* ignore */ }
-    }
+    // Run handoff BEFORE releasing leaderLease so a standby slot cannot acquire
+    // leadership and accept new turns that a global shutdown update would clobber.
     if (wasActiveLeader) {
       try {
         if (handoff) {
@@ -131,6 +158,11 @@ export function createCommercialShutdown(handles: CommercialShutdownHandles): ()
       } catch {
         /* ignore — exit takes precedence; conservative thresholds cover missing evidence */
       }
+    }
+    if (handles.leaderLease) {
+      try { await handles.leaderLease.shutdown(); } catch { /* ignore */ }
+    } else {
+      try { await handles.leaderBundle.stopAndDrain(); } catch { /* ignore */ }
     }
     if (handles.controlListener) {
       try { await handles.controlListener.close(); } catch { /* ignore */ }

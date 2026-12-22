@@ -274,7 +274,7 @@ describe("tapeColdArchiver (OCV5-1145 1.2 Phase B)", () => {
   });
 });
 
-test("wrong storage URI on record two preserves the whole hot tape and stops the batch", async () => {
+test("wrong storage URI on record two preserves the whole hot tape without blocking subsequent tapes", async () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "cold-receipt-"));
   try {
     const store = createLocalCasTapeColdBlobStore(root);
@@ -302,7 +302,7 @@ test("wrong storage URI on record two preserves the whole hot tape and stops the
       connect() { throw new Error("must not enter the mutating transaction"); },
     } as unknown as Pool;
     const errors: unknown[] = [];
-    const out = await archiveColdTurnTapes(pool, { store, onError: (e) => errors.push(e) });
+    const out = await archiveColdTurnTapes(pool, { store, maxConsecutiveFailures: 1, onError: (e) => errors.push(e) });
     assert.equal(out.skippedRecords, 2);
     assert.equal(out.archivedRecords, 0);
     assert.equal(selected, 1);

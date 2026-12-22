@@ -169,6 +169,7 @@ const expectedSuffix = [
         '20261221071203_verification_matrix_gpt6_luna_switch',
         '20261222014000_studio_workflow_extract_frame',
         '20261222021000_science_compute_jobs',
+        '20261222063000_tape_cold_archive_indexes',
       ]),
 ].sort()
 const url = process.env.TEST_DATABASE_URL

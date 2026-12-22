@@ -137,6 +137,8 @@ export interface ExecEnvIncarnationRecord {
 
 export interface ExecEnvLeaseManagerOptions {
   readonly defaultTtlMs?: number
+  readonly closedLeaseTtlMs?: number
+  readonly maxClosedLeases?: number
   readonly clock?: () => number
 }
 
@@ -144,9 +146,12 @@ interface MutableLeaseEntry {
   lease: ExecEnvLeaseRecord
   readonly revokedTokens: Set<string>
   lastDigest: ExecEnvRuntimeAttachmentDigest | null
+  closedAtMs?: number
 }
 
 const DEFAULT_LEASE_TTL_MS = 15 * 60_000
+export const DEFAULT_CLOSED_LEASE_TTL_MS = 5 * 60_000 // limit-registered: exec-env-closed-lease-ttl-ms
+export const DEFAULT_MAX_CLOSED_LEASES = 256 // limit-registered: exec-env-max-closed-leases
 const ZERO_SHA256 = '0'.repeat(64)
 
 async function resolveProvider<T>(provider: MaybeProvider<T> | undefined, fallback: T): Promise<T> {
@@ -159,17 +164,118 @@ async function resolveProvider<T>(provider: MaybeProvider<T> | undefined, fallba
 
 export class ExecEnvLeaseManager {
   private readonly defaultTtlMs: number
+  private readonly closedLeaseTtlMs: number
+  private readonly maxClosedLeases: number
   private readonly clock: () => number
   private readonly leases = new Map<string, MutableLeaseEntry>()
   private readonly incarnations = new Map<string, ExecEnvIncarnationRecord>()
+  private readonly leaseDisposedListeners = new Set<(leaseId: string) => void>()
 
   constructor(opts: ExecEnvLeaseManagerOptions = {}) {
     this.defaultTtlMs = opts.defaultTtlMs ?? DEFAULT_LEASE_TTL_MS
+    this.closedLeaseTtlMs = Math.max(0, Math.floor(opts.closedLeaseTtlMs ?? DEFAULT_CLOSED_LEASE_TTL_MS))
+    this.maxClosedLeases = Math.max(0, Math.floor(opts.maxClosedLeases ?? DEFAULT_MAX_CLOSED_LEASES))
     this.clock = opts.clock ?? (() => Date.now())
+  }
+
+  get leaseCount(): number {
+    return this.leases.size
+  }
+
+  onLeaseDisposed(listener: (leaseId: string) => void): () => void {
+    this.leaseDisposedListeners.add(listener)
+    return () => {
+      this.leaseDisposedListeners.delete(listener)
+    }
+  }
+
+  private notifyLeaseDisposed(leaseId: string): void {
+    for (const listener of this.leaseDisposedListeners) {
+      try {
+        listener(leaseId)
+      } catch {
+        // Best-effort cleanup listeners must never disrupt lease state transitions.
+      }
+    }
+  }
+
+  private pruneStaleLeases(nowMs: number): number {
+    let removed = 0
+    let closedCount = 0
+    for (const [leaseId, entry] of this.leases) {
+      if (entry.lease.state === 'closed') {
+        const closedAt = entry.closedAtMs ?? entry.lease.expiresAtMs
+        if (nowMs - closedAt >= this.closedLeaseTtlMs) {
+          this.leases.delete(leaseId)
+          removed += 1
+        } else {
+          closedCount += 1
+        }
+      } else if (nowMs > entry.lease.expiresAtMs + this.closedLeaseTtlMs) {
+        this.leases.delete(leaseId)
+        this.notifyLeaseDisposed(leaseId)
+        removed += 1
+      }
+    }
+    if (closedCount > this.maxClosedLeases) {
+      let excess = closedCount - this.maxClosedLeases
+      for (const [leaseId, entry] of this.leases) {
+        if (excess <= 0) break
+        if (entry.lease.state !== 'closed') continue
+        this.leases.delete(leaseId)
+        excess -= 1
+        removed += 1
+      }
+    }
+    return removed
+  }
+
+  pruneClosedLeases(maxAgeMs = 0): number {
+    const thresholdMs = Math.max(0, Math.floor(maxAgeMs))
+    const nowMs = this.clock()
+    let removed = 0
+    for (const [leaseId, entry] of this.leases) {
+      if (entry.lease.state === 'closed') {
+        const closedAt = entry.closedAtMs ?? entry.lease.expiresAtMs
+        if (nowMs - closedAt >= thresholdMs) {
+          this.leases.delete(leaseId)
+          removed += 1
+        }
+      } else if (nowMs > entry.lease.expiresAtMs + thresholdMs) {
+        this.leases.delete(leaseId)
+        this.notifyLeaseDisposed(leaseId)
+        removed += 1
+      }
+    }
+    return removed
+  }
+
+  deleteLease(leaseId: string): boolean {
+    const existing = this.leases.get(leaseId)
+    if (!existing) return false
+    this.leases.delete(leaseId)
+    if (existing.lease.state !== 'closed') {
+      this.notifyLeaseDisposed(leaseId)
+    }
+    return true
+  }
+
+  deleteSessionLeases(sessionKey: string): number {
+    let removed = 0
+    for (const [leaseId, entry] of this.leases) {
+      if (entry.lease.sessionKey !== sessionKey) continue
+      this.leases.delete(leaseId)
+      if (entry.lease.state !== 'closed') {
+        this.notifyLeaseDisposed(leaseId)
+      }
+      removed += 1
+    }
+    return removed
   }
 
   issueLease(input: IssueExecEnvLeaseInput): ExecEnvLeaseRecord {
     const nowMs = this.clock()
+    this.pruneStaleLeases(nowMs)
     const leaseId = input.leaseId ?? `lease_${randomUUID().replace(/-/g, '').slice(0, 16)}`
     if (this.leases.has(leaseId)) {
       throw new ExecEnvLeaseError('EXEC_LEASE_DUPLICATE', `Lease ${leaseId} already exists`)
@@ -241,11 +347,23 @@ export class ExecEnvLeaseManager {
 
   closeLease(leaseId: string): ExecEnvLeaseRecord {
     const entry = this.requireEntry(leaseId)
-    entry.revokedTokens.add(entry.lease.fencingToken)
+    const nowMs = this.clock()
+    const wasClosed = entry.lease.state === 'closed'
+    entry.revokedTokens.clear()
+    entry.lastDigest = null
+    entry.closedAtMs = nowMs
     entry.lease = Object.freeze({
       ...entry.lease,
       state: 'closed',
     })
+    this.leases.delete(leaseId)
+    if (this.maxClosedLeases > 0 && this.closedLeaseTtlMs > 0) {
+      this.leases.set(leaseId, entry)
+    }
+    if (!wasClosed) {
+      this.notifyLeaseDisposed(leaseId)
+    }
+    this.pruneStaleLeases(nowMs)
     return entry.lease
   }
 

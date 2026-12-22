@@ -32,6 +32,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import IORedis from "ioredis";
+import { paths } from "@openclaude/storage";
 
 import { loadConfig } from "../config.js";
 import { configRegistry } from "../configRegistry/index.js";
@@ -141,6 +142,12 @@ import { makeDesktopIdentityStrategy } from "../auth/desktopIdentity.js";
 import { extractDesktopTlsContext } from "../desktop/tlsContext.js";
 import { getDesktopFlagSnapshot } from "../desktop/flags.js";
 import { sendJson } from "../http/util.js";
+
+export function resolveCostOutboxDir(home: string, slot: string | null | undefined): string {
+  const trimmed = typeof slot === "string" ? slot.trim() : "";
+  const safeSlot = trimmed && /^[A-Za-z0-9_-]+$/.test(trimmed) ? trimmed : null;
+  return join(home, safeSlot ? `v5-egress-cost-retry-${safeSlot}.d` : "v5-egress-cost-retry.d");
+}
 
 const log = rootLogger.child({ subsys: "egressMain" });
 
@@ -270,7 +277,11 @@ export async function startEgress(): Promise<void> {
   });
 
   const controlBaseUrl = `http://${controlBind}:${controlPort}`;
-  const costSink = new CostEventSink({ controlBaseUrl, secret });
+  const costSink = new CostEventSink({
+    controlBaseUrl,
+    secret,
+    dir: resolveCostOutboxDir(paths.home, slot),
+  });
   await costSink.init();
   // Official Claude Code WebSearch side requests on the OpenCode Go bridges are
   // fulfilled through the master search proxies with the caller's identity.

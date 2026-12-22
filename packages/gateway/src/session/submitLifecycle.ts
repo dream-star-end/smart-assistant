@@ -147,6 +147,7 @@ export async function handleTurnIdleTimeoutError(args: {
   logicalTurnRun: Promise<void> | null
   onEvent: (e: SessionStreamEvent) => void
   trackPersistence: (p: Promise<unknown>) => void
+  onDetachedStuckSession?: (session: AgentSession) => void
   drainGraceMs?: number
   shutdownGraceMs?: number
 }): Promise<void> {
@@ -196,6 +197,15 @@ export async function handleTurnIdleTimeoutError(args: {
     }
     if (!outcome.settled) {
       logicalTurnRun.catch(() => {})
+      session._replacing = true
+      try {
+        args.onDetachedStuckSession?.(session)
+      } catch (detachErr) {
+        log.warn('detaching stuck session from registry failed', {
+          sessionKey: session.sessionKey,
+          err: String(detachErr),
+        })
+      }
       log.error('idle timeout shutdown grace expired; detaching stuck turn to release locks', {
         sessionKey: session.sessionKey,
         shutdownGraceMs,
@@ -382,6 +392,12 @@ export function finalizeSubmitReplayAndState(args: {
   session._turnInternalCompact = undefined
   session._turnServiceTier = undefined
   session._antigravitySwarmCompaction = undefined
-  if (queueTurn) deps.releasePromptQueueSession(session)
+  if (queueTurn) {
+    try {
+      deps.releasePromptQueueSession(session)
+    } catch (err) {
+      log.warn('prompt queue release failed', { sessionKey: session.sessionKey }, err)
+    }
+  }
   return idleFollowUp
 }

@@ -452,9 +452,21 @@ function submitEngineTurnAttempt(args: {
   state.finalizationDone = submittedTurn.summary.then((summary) => {
     receivedSummary = true
     return finalize(summary)
-  }).catch((err) => {
+  }).catch(async (err) => {
     state.recordFailure?.({ stage: receivedSummary ? 'finalize' : 'summary_rejected', error: err })
     if (!receivedSummary) state.detach()
+    if (state.terminalPersistenceClaim === 'none') {
+      try {
+        await state.persistTerminalSnapshot('crashed', String(err), 'TURN_FINALIZE_ERROR', true)
+        state.resolveAttempt()
+        return
+      } catch (persistErr) {
+        log.warn('turn finalize fallback terminal snapshot failed', {
+          sessionKey: session.sessionKey,
+          err: String(persistErr),
+        })
+      }
+    }
     params.onEvent({ kind: 'error', error: String(err) })
     state.resolveAttempt()
   })
