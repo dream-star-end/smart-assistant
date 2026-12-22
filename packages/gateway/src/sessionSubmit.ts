@@ -846,11 +846,7 @@ export async function submit(
       await acquireBarrierPromise?.catch((err) => {
         log.debug('memory barrier await rejected during cleanup', { sessionKey: session.sessionKey, err: String(err) })
       })
-      try {
-        await memoryTurnBarrier?.release()
-      } catch (err) {
-        log.warn('memory barrier release failed', { sessionKey: session.sessionKey, err: String(err) })
-      }
+      await memoryTurnBarrier?.release().catch(() => {})
       try {
         idleFollowUp = finalizeSubmitReplayAndState({ session, opts, replayLifecycleStarted, unhandledTurnError, logicalTurnAbort, queueTurn, deps: cleanupDeps })
       } catch (err) {

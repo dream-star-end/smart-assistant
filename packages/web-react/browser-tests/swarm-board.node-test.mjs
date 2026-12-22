@@ -142,7 +142,7 @@ test("swarm: the picker restores cross-family opt-in per session and sends the r
     await page.route("**/api/me/sessions/*/model-switch-estimate", route => route.fulfill({
       json: fixtureSwitchQuote(route.request().postDataJSON(), { sourceModel: model }),
     }));
-    const toggle = page.getByRole("switch", { name: "允许跨家族调用" });
+    const toggle = page.getByRole("switch", { name: "多模型深度协作" });
     const open = async (expected) => {
       await page.getByRole("button", { name: "选择对话模型" }).click();
       await toggle.waitFor();
