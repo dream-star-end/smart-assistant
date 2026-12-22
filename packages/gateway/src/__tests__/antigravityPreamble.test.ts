@@ -16,6 +16,9 @@ describe('ANTIGRAVITY_PREAMBLE local CLI hints', () => {
     const text = ANTIGRAVITY_PREAMBLE
     assert.match(text, /oc_bash/)
     assert.match(text, /mcp_openclaude-memory_oc_bash/)
+    assert.match(text, /mcp_openclaude-memory_oc_grep/)
+    assert.match(text, /mcp_openclaude-memory_oc_glob/)
+    assert.match(text, /never call bare `oc_bash`\/`oc_grep`\/`oc_glob`/)
     assert.match(text, /600000/)
     assert.match(text, /job_id/)
     assert.match(text, /status=running/)

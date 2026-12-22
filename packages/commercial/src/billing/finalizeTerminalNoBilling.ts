@@ -245,5 +245,57 @@ export async function waiveTerminalNoBillingDurableJournals(
       terminalReason,
     ],
   )
-  return res.rows
+  const sessionDeletedReason = permanentCodexWaiverReason('session_deleted')
+  const sessionDeletedRes = await query<{ request_id: string }>(
+    `UPDATE request_finalize_journal rfj
+        SET state = 'aborted',
+            error_msg = $3,
+            failure_code = 'INTERNAL_ERROR',
+            final_credits = 0,
+            ctx = rfj.ctx - 'settlementClaimId' - 'gatewayExitedAt' - 'gatewayExitReason',
+            updated_at = NOW()
+       FROM turn_dispatches td
+      WHERE rfj.dispatch_id IS NOT NULL
+        AND td.dispatch_id = rfj.dispatch_id
+        AND td.user_id = rfj.user_id
+        AND rfj.state = 'inflight'
+        AND COALESCE(rfj.ctx->>'durableBillingRecovery', '') = $1
+        AND NOT (rfj.ctx ? 'remoteNativeBillingRecovery')
+        AND COALESCE(rfj.ctx->>'boxInvocationRecovery', '') <> 'v1'
+        AND NOT EXISTS (
+          SELECT 1 FROM usage_records ur
+           WHERE (ur.request_id = rfj.request_id AND ur.user_id = rfj.user_id)
+              OR ur.dispatch_id = rfj.dispatch_id
+        )
+        AND NOT (
+          rfj.ctx->>'source' = 'delegate_antigravity'
+          AND EXISTS (
+            SELECT 1 FROM antigravity_relay_usage aru
+             WHERE aru.request_id = rfj.request_id AND aru.user_id = rfj.user_id
+          )
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM turn_tape_settlement_jobs sj
+           WHERE sj.dispatch_id = rfj.dispatch_id
+        )
+        AND td.status = 'manual_reconcile'
+        AND td.conflict_reason = 'session_deleted'
+        AND td.resolution = 'auto_closed:session_deleted'
+        AND td.resolved_at IS NOT NULL
+        AND td.resolved_at < NOW() - ($2::bigint * INTERVAL '1 millisecond')
+        AND NOT EXISTS (
+          SELECT 1 FROM client_session_turn_tapes t2
+           WHERE t2.dispatch_id = rfj.dispatch_id
+             AND (
+               t2.status = 'completed'
+               OR t2.engine_billings IS NULL
+               OR jsonb_typeof(t2.engine_billings) <> 'array'
+               OR jsonb_array_length(t2.engine_billings) > 0
+               OR ${nonzeroUsageJsonSql('t2')}
+             )
+        )
+      RETURNING rfj.request_id`,
+    [DURABLE_CODEX_RECOVERY_VERSION, safeGraceMs, sessionDeletedReason],
+  )
+  return [...res.rows, ...sessionDeletedRes.rows]
 }

@@ -424,6 +424,12 @@ _prewarm_only_state_path() {
   printf '%s\n' "${PREWARM_ONLY_STATE_FILE:-${RELEASES_ROOT:-/opt/openclaude/releases}/.prewarm-only.state}"
 }
 
+_candidate_prevlink_path() { # <slot>
+  printf '%s\n' "${CANDIDATE_PREVLINK_ROOT:-${RELEASES_ROOT:-/opt/openclaude/releases}}/.candidate-prevlink-$1"
+}
+
+CANDIDATE_SYMLINK_FLIPPED="${CANDIDATE_SYMLINK_FLIPPED:-0}"
+
 _write_prewarm_only_state() { # <generation> <candidate_slot> <candidate_release>
   local gen="$1" cand="$2" rel="$3"
   [[ "$DRY" == 1 ]] && return 0
@@ -449,13 +455,18 @@ REMOTE
 
 _clear_prewarm_only_state() {
   [[ "$DRY" == 1 ]] && return 0
-  local remote_path b64
+  local remote_path prev_a prev_b b64
   remote_path="$(_prewarm_only_state_path)"
-  b64="$(printf '%s' "$remote_path" | base64 -w0)"
+  prev_a="$(_candidate_prevlink_path A)"
+  prev_b="$(_candidate_prevlink_path B)"
+  b64="$(jq -cn --arg path "$remote_path" --arg a "$prev_a" --arg b "$prev_b" '{path:$path,a:$a,b:$b}' | base64 -w0)"
   timeout --signal=KILL 8s ssh "$KL_HOST" "bash -s -- $b64" <<'REMOTE' 2>/dev/null || true
 set -Eeuo pipefail
-path="$(printf '%s' "$1" | base64 -d)"
-rm -f "$path"
+req="$(printf '%s' "$1" | base64 -d)"
+path="$(jq -r '.path' <<<"$req")"
+prev_a="$(jq -r '.a' <<<"$req")"
+prev_b="$(jq -r '.b' <<<"$req")"
+rm -f "$path" "$prev_a" "$prev_b"
 REMOTE
 }
 
@@ -1178,6 +1189,7 @@ prewarm_candidate_slot() {
   new_operation_id prewarm
   # 本轮尚未创建新进程前，补偿绝不得触碰该槽可能仍在运行的旧热备 unit!
   PREWARM_SKIP_UNIT_STOP=1
+  CANDIDATE_SYMLINK_FLIPPED=0
   ds_cas_or_die "phase='canary', candidate_slot='$cand', transition_step=0, operation_id='$OP'" 0 "prewarm-begin candidate=$cand"
 
   _prewarm_fail_recover() {
@@ -1632,6 +1644,7 @@ deploy_dual_slot_graceful_cutover() { # <target_release> <prev_release> <egress_
     new_operation_id deploy-bg
   fi
   PREWARM_SKIP_UNIT_STOP=1
+  CANDIDATE_SYMLINK_FLIPPED=0
   ds_cas_or_die "phase='canary', candidate_slot='$cand', candidate_release='$(ds_lit "$reldir")', transition_step=1, operation_id='$OP'" 1 "ordinary dual-slot deploy begin candidate=$cand release=$reldir"
 
   _deploy_bg_prep_recover() {
@@ -1838,8 +1851,10 @@ caddy_render_reload() {
 }
 
 init_candidate_slot() {
-  local slot="$1" reldir="$2" cport chome cunit csrc
+  local slot="$1" reldir="$2" cport chome cunit csrc prevlink prevlink_dir
   cport="$(slot_port "$slot")"; chome="$(slot_home "$slot")"; cunit="$(slot_unit "$slot")"; csrc="$(slot_src "$slot")"
+  prevlink="$(_candidate_prevlink_path "$slot")"
+  prevlink_dir="$(dirname "$prevlink")"
   echo "── 初始化 candidate slot $slot(port=$cport HOME=$chome unit=$cunit src=$csrc → $reldir)──"
   if [[ "$DRY" == 1 ]]; then
     echo "  [dry-run] mkdir $chome; 派生 openclaude.json(port=$cport,已存在则保留);装 $cunit;symlink $csrc→$reldir"
@@ -1854,9 +1869,23 @@ init_candidate_slot() {
       jq '.gateway.port=${cport} | .gateway.bind=\"127.0.0.1\"' '$V5_HOME/openclaude.json' > '$chome/openclaude.json'
     fi"
   ssh "$KL_HOST" "set -e
+    mkdir -p '$prevlink_dir'
+    if [ ! -L '$prevlink' ]; then
+      if [ -L '$csrc' ]; then
+        prev_rel=\$(readlink -f '$csrc' 2>/dev/null || true)
+        if [ -n \"\$prev_rel\" ] && [ -d \"\$prev_rel\" ] && [ -f \"\$prev_rel/.complete\" ]; then
+          ln -sfnT \"\$prev_rel\" '$prevlink'
+        else
+          rm -f '$prevlink'
+        fi
+      else
+        rm -f '$prevlink'
+      fi
+    fi
     rm -f '$csrc.newlink.$$'
     ln -s '$reldir' '$csrc.newlink.$$'
     mv -T '$csrc.newlink.$$' '$csrc'"
+  CANDIDATE_SYMLINK_FLIPPED=1
   run "rsync -az '$REPO_ROOT/deploy/v5/$cunit' '$KL_HOST:/etc/systemd/system/$cunit'"
   sshk "systemctl daemon-reload"
   echo "  ✓ candidate slot $slot 形态就绪"

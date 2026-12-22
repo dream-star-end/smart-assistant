@@ -79,6 +79,8 @@ export interface ExecuteRoundtableInboundTurnOpts {
   turnOpts: ExtractedTurnOptions
   turnExecutionModel?: string
   chatProjectId?: string | null
+  /** Authoritative board project UUID for `OPENCLAUDE_PROJECT_ID` / `project_search`. */
+  boardProjectId?: string | null
   out: OutboundMessage & { _userId?: string }
   promptQueueLifecycle?: PromptQueueTurnLifecycle
   promptQueueExecutionFence?: PromptQueueExecutionFence
@@ -97,7 +99,7 @@ export async function executeRoundtableInboundTurn(
     finalText,
     turnOpts,
     turnExecutionModel,
-    chatProjectId,
+    boardProjectId,
     out,
     promptQueueLifecycle,
     promptQueueExecutionFence,
@@ -341,7 +343,7 @@ export async function executeRoundtableInboundTurn(
         },
         roundtableId,
         parentAgentId: agent.id,
-        projectId: chatProjectId ?? undefined,
+        projectId: boardProjectId ?? session.projectId ?? undefined,
       })
 
       const rtSession = new RoundtableSession({

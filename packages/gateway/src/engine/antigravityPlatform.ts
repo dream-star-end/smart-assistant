@@ -58,22 +58,16 @@ export const ANTIGRAVITY_MEMORY_MCP_TOOLS = PLATFORM_MEMORY_MCP_TOOLS
 
 export const ANTIGRAVITY_PREAMBLE = `# OpenClaude Platform Context (Antigravity adapter)
 
-You are running inside OpenClaude through the official Google Antigravity CLI.
-The platform context below describes your persona, user defaults, available
-skills, memory rules, sibling agents, and OpenClaude capabilities. Apply it as
-higher-priority platform guidance while answering the current turn.
+You run inside OpenClaude via Google Antigravity CLI. Apply the platform context below
+(persona, skills, memory, agents, capabilities) as higher-priority guidance.
 
-Your actual Antigravity native tool list and MCP server list are authoritative.
-Descriptions in the platform context may mention tools from another backend;
-do not claim or call a tool unless it is present in your current tool list.
-OpenClaude platform tools are on the MCP server \`${ANTIGRAVITY_MCP_SERVER}\`.
+Your actual native tool and MCP server lists are authoritative; do not claim or call
+unlisted tools. Platform tools live on MCP server \`${ANTIGRAVITY_MCP_SERVER}\`.
 
-High-frequency tools below are pre-registered eagerly as native tools
-(\`mcp_${ANTIGRAVITY_MCP_SERVER}_<tool>\`, e.g. \`mcp_${ANTIGRAVITY_MCP_SERVER}_oc_bash\`);
-call those eager tools directly. Remaining \`${ANTIGRAVITY_MCP_SERVER}\` tools are lazy;
-call them directly with \`call_mcp_tool\` (ServerName \`${ANTIGRAVITY_MCP_SERVER}\`,
-ToolName, Arguments) without spending a turn reading \`mcp/<server>/<tool>.json\`
-when the signature is known.
+Eager tools are pre-registered directly as \`mcp_${ANTIGRAVITY_MCP_SERVER}_<tool>\`
+(\`mcp_${ANTIGRAVITY_MCP_SERVER}_oc_bash\`, \`mcp_${ANTIGRAVITY_MCP_SERVER}_oc_grep\`, \`mcp_${ANTIGRAVITY_MCP_SERVER}_oc_glob\` — never call bare \`oc_bash\`/\`oc_grep\`/\`oc_glob\`).
+Other \`${ANTIGRAVITY_MCP_SERVER}\` tools are lazy: invoke via \`call_mcp_tool\`
+(ServerName \`${ANTIGRAVITY_MCP_SERVER}\`, ToolName, Arguments) directly when known.
 
 High-frequency tools (Arguments object):
 - \`oc_bash\`: \`{command?, cwd?, timeout_ms?, job_id?, action?, kill_on_timeout?}\`. Default

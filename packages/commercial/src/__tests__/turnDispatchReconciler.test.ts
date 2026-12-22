@@ -392,6 +392,12 @@ describe('⓪ session-gone auto close(2026-07-18 e2e 残留 accepted 恒卡实�
       ),
     )
     assert.ok(pool.writes.some((w) => w.includes('SET resolution =')))
+    assert.ok(
+      pool.writes.some(
+        (w) => w.includes('UPDATE request_finalize_journal') && w.includes("state='aborted'"),
+      ),
+      'session-deleted close must atomically abort inflight request_finalize_journal rows in the same tx',
+    )
   })
 })
 

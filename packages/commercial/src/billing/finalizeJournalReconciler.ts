@@ -53,7 +53,10 @@ export {
   reconcileDrainedCodexJournal,
   type DrainedCodexJournalOutcome,
 } from './finalizeTerminalNoBilling.js'
-export { abortNeverExecutedJournalForDispatchInTx } from './requestFinalizeJournal.js'
+export {
+  abortNeverExecutedJournalForDispatchInTx,
+  abortSessionDeletedJournalForDispatchInTx,
+} from './requestFinalizeJournal.js'
 
 const _lim = createLimitRegistry()
 const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.billing_finalize_reconciler', tier, unit, rationale, onHit, owner: 'commercial-billing', value }); return _lim.resolve(id) }

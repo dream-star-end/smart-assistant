@@ -35,6 +35,10 @@ import { DEFAULT_RATE_LIMITS, enforceRateLimit, type CommercialHttpDeps, type Re
 import {
   listPlans,
   createPendingOrder,
+  resolvePurchasableTopupPlan,
+  findReusablePendingOrder,
+  savePendingOrderCheckoutQr,
+  runPendingCheckoutSingleflight,
   getOrderByNo,
   markOrderPaid,
   markOrderCanceled,
@@ -206,13 +210,9 @@ export async function handleCreateHupi(
   const body = await readJsonBody(req);
   const planCode = parsePlanCode(body);
 
-  let created: { order: OrderRow; plan: { label: string; amount_cents: bigint; credits: bigint } };
+  let validated: Awaited<ReturnType<typeof resolvePurchasableTopupPlan>>;
   try {
-    created = await createPendingOrder({
-      userId: user.id,
-      planCode,
-      provider: activeProvider,
-    });
+    validated = await resolvePurchasableTopupPlan(user.id, planCode);
   } catch (err) {
     if (err instanceof PlanNotFoundError) {
       throw new HttpError(400, "PLAN_NOT_FOUND", err.message);
@@ -223,35 +223,74 @@ export async function handleCreateHupi(
     }
     throw err;
   }
-  const { order, plan } = created;
-  await recordProductFrictionEvent({
-    correlation: order.order_no,
-    userId: order.user_id,
-    surface: "payment",
-    stage: "checkout",
-    code: paymentCheckoutCode(order),
-    outcome: "succeeded",
-  }).catch(() => {});
 
-  // 调当前激活支付通道拿 qrcode_url。若二维码未能交付，立即把本地 pending 单终态化为
-  // canceled；否则会被 15min expirer 误算成“用户看了二维码但放弃支付”。
-  let qr: { qrcodeUrl: string; mobileUrl: string | null; providerOrder?: string | null };
-  try {
-    qr = await gateway.createCheckoutQr({
-      orderNo: order.order_no,
-      amountCents: order.amount_cents,
-      title: plan.label,
-      attach: `user:${user.id}`,
-      expiresAt: order.expires_at,
-      provider: order.provider,
+  const singleflightKey =
+    `u:${validated.uid}:p:${activeProvider}:k:${validated.kind}:pl:${validated.plan.code}:a:${validated.plan.amount_cents}:c:${validated.plan.credits}`;
+  const { order, qr } = await runPendingCheckoutSingleflight(singleflightKey, async () => {
+    const reusable = await findReusablePendingOrder({
+      userId: validated.uid,
+      provider: activeProvider,
+      kind: validated.kind,
+      planCode: validated.plan.code,
+      fromPlanCode: null,
+      amountCents: validated.plan.amount_cents,
+      credits: validated.plan.credits,
     });
-  } catch (err) {
-    await recordQrIssueFailure(order);
-    if (isPaymentUpstreamError(err)) {
-      throw new HttpError(502, err.code, err.message);
+    if (reusable) return reusable;
+
+    let created: { order: OrderRow; plan: { label: string; amount_cents: bigint; credits: bigint } };
+    try {
+      created = await createPendingOrder({
+        userId: user.id,
+        planCode,
+        provider: activeProvider,
+      });
+    } catch (err) {
+      if (err instanceof PlanNotFoundError) {
+        throw new HttpError(400, "PLAN_NOT_FOUND", err.message);
+      }
+      if (err instanceof FirstTopupAlreadyUsedError) {
+        throw new HttpError(409, "FIRST_TOPUP_USED", "新用户首充已用过,请选择其它充值方案");
+      }
+      throw err;
     }
-    throw err;
-  }
+    const { order: newOrder, plan } = created;
+    await recordProductFrictionEvent({
+      correlation: newOrder.order_no,
+      userId: newOrder.user_id,
+      surface: "payment",
+      stage: "checkout",
+      code: paymentCheckoutCode(newOrder),
+      outcome: "succeeded",
+    }).catch(() => {});
+
+    // 调当前激活支付通道拿 qrcode_url。若二维码未能交付，立即把本地 pending 单终态化为
+    // canceled；否则会被 15min expirer 误算成“用户看了二维码但放弃支付”。
+    let issuedQr: { qrcodeUrl: string; mobileUrl: string | null; providerOrder?: string | null };
+    try {
+      issuedQr = await gateway.createCheckoutQr({
+        orderNo: newOrder.order_no,
+        amountCents: newOrder.amount_cents,
+        title: plan.label,
+        attach: `user:${user.id}`,
+        expiresAt: newOrder.expires_at,
+        provider: newOrder.provider,
+      });
+    } catch (err) {
+      await recordQrIssueFailure(newOrder);
+      if (isPaymentUpstreamError(err)) {
+        throw new HttpError(502, err.code, err.message);
+      }
+      throw err;
+    }
+    await savePendingOrderCheckoutQr({
+      orderNo: newOrder.order_no,
+      expectedProvider: newOrder.provider,
+      qrcodeUrl: issuedQr.qrcodeUrl,
+      mobileUrl: issuedQr.mobileUrl,
+    }).catch(() => false);
+    return { order: newOrder, qr: issuedQr };
+  });
 
   sendJson(res, 200, {
     ok: true,

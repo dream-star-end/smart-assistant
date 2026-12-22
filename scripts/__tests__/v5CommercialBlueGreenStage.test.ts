@@ -2903,4 +2903,114 @@ rollback_dual_slot_bundle_transition_if_present 84
     assert.notEqual(healFail.status, 0, 'rollback must fail closed when drifted running old slot refresh fails')
     assert.match(await readFile(healTrace, 'utf8'), /HEAL_FAIL_RECOVERY:/)
   })
+
+  test('recover_canary_prep rolls candidate slot symlink back to prior valid release without touching active slot', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'v5-cand-symlink-rollback-'))
+    tempDirs.push(dir)
+    const fakeBin = path.join(dir, 'bin')
+    const releasesDir = path.join(dir, 'releases')
+    const relOldA = path.join(releasesDir, 'rel-old-valid-a')
+    const relActiveB = path.join(releasesDir, 'rel-active-valid-b')
+    const relBad1 = path.join(releasesDir, 'rel-cand-bad-1')
+    const relBad2 = path.join(releasesDir, 'rel-cand-bad-2')
+    const relIncomplete = path.join(releasesDir, 'rel-incomplete')
+    const homeRoot = path.join(dir, 'homes')
+    const v5Home = path.join(homeRoot, 'v5-main')
+    const slotASrc = path.join(dir, 'openclaude-v5')
+    const slotBSrc = path.join(dir, 'openclaude-v5-b')
+    await Promise.all([
+      mkdir(fakeBin, { recursive: true }),
+      mkdir(relOldA, { recursive: true }),
+      mkdir(relActiveB, { recursive: true }),
+      mkdir(relBad1, { recursive: true }),
+      mkdir(relBad2, { recursive: true }),
+      mkdir(relIncomplete, { recursive: true }),
+      mkdir(v5Home, { recursive: true }),
+    ])
+    for (const rel of [relOldA, relActiveB, relBad1, relBad2]) {
+      await writeFile(path.join(rel, '.complete'), '{"sha":"0000000","builtAt":"20261222-000000"}\n')
+    }
+    await writeFile(path.join(v5Home, 'openclaude.json'), '{"gateway":{"port":18790,"bind":"127.0.0.1"}}\n')
+    await symlink(relOldA, slotASrc)
+    await symlink(relActiveB, slotBSrc)
+
+    const fakeSsh = path.join(fakeBin, 'ssh')
+    await writeFile(fakeSsh, '#!/usr/bin/env bash\nset -euo pipefail\nshift\nexec sh -c "$*"\n')
+    await chmod(fakeSsh, 0o755)
+
+    const commonOverrides = `
+export PATH='${fakeBin}':"$PATH"
+export V5_DEPLOY_SOURCE_ONLY=1
+source '${deployScript}'
+unset V5_DEPLOY_SOURCE_ONLY
+DRY=0; KL_HOST=fake; RELEASES_ROOT='${releasesDir}'; V5_HOME='${v5Home}'
+MUTATION_LEASE_BYPASSED=1
+slot_src() { case "$1" in A) echo '${slotASrc}' ;; B) echo '${slotBSrc}' ;; *) return 1 ;; esac; }
+slot_home() { case "$1" in A) echo '${homeRoot}/slot-a' ;; B) echo '${homeRoot}/slot-b' ;; *) return 1 ;; esac; }
+assert_release_marker() { return 0; }
+run() { :; }
+sshk() {
+  if [[ "$*" == *"systemctl"* ]]; then return 0; fi
+  sh -c "$*"
+}
+ds_cas_or_die() { :; }
+`
+
+    // 1) In-process candidate prep failure after init_candidate_slot flips A -> relBad1: restores A -> relOldA, never touches B
+    const inProc = runBash(`
+set -euo pipefail
+${commonOverrides}
+DS_active_slot=B; PREWARM_SKIP_UNIT_STOP=1; CANDIDATE_SYMLINK_FLIPPED=0
+init_candidate_slot A '${relBad1}'
+test "$(readlink -f '${slotASrc}')" = '${relBad1}'
+PREWARM_SKIP_UNIT_STOP=0
+recover_canary_prep A
+`)
+    assert.equal(inProc.status, 0, inProc.stderr || inProc.stdout)
+    assert.equal(await readlink(slotASrc), relOldA, 'candidate slot A symlink must roll back to relOldA')
+    assert.equal(await readlink(slotBSrc), relActiveB, 'active slot B symlink must never be touched')
+
+    // 2) Out-of-process --recover after crash between init_candidate_slot and READY: restores A -> relOldA via durable .candidate-prevlink-A
+    const crashInit = runBash(`
+set -euo pipefail
+${commonOverrides}
+DS_active_slot=B; CANDIDATE_SYMLINK_FLIPPED=0
+init_candidate_slot A '${relBad2}'
+`)
+    assert.equal(crashInit.status, 0, crashInit.stderr || crashInit.stdout)
+    assert.equal(await readlink(slotASrc), relBad2)
+
+    const crashRecover = runBash(`
+set -euo pipefail
+${commonOverrides}
+DS_active_slot=B; PREWARM_SKIP_UNIT_STOP=0; CANDIDATE_SYMLINK_FLIPPED=0
+recover_canary_prep A
+`)
+    assert.equal(crashRecover.status, 0, crashRecover.stderr || crashRecover.stdout)
+    assert.equal(await readlink(slotASrc), relOldA, 'out-of-process recover_canary_prep must restore relOldA')
+    assert.equal(await readlink(slotBSrc), relActiveB)
+
+    // 3) Refuses to touch active slot or invalid slot
+    const refuseActive = runBash(`
+set -euo pipefail
+${commonOverrides}
+DS_active_slot=B
+recover_canary_prep B
+`)
+    assert.notEqual(refuseActive.status, 0, 'recover_canary_prep must refuse candidate == DS_active_slot')
+    assert.equal(await readlink(slotBSrc), relActiveB)
+
+    // 4) Does not restore if prior candidate symlink pointed to an incomplete release (missing .complete)
+    await rm(slotASrc, { force: true })
+    await symlink(relIncomplete, slotASrc)
+    const incompletePrev = runBash(`
+set -euo pipefail
+${commonOverrides}
+DS_active_slot=B; PREWARM_SKIP_UNIT_STOP=0
+init_candidate_slot A '${relBad1}'
+recover_canary_prep A
+`)
+    assert.equal(incompletePrev.status, 0, incompletePrev.stderr || incompletePrev.stdout)
+    assert.equal(await readlink(slotASrc), relBad1, 'must not roll back to an incomplete directory')
+  })
 })
