@@ -1,5 +1,5 @@
-import { Check, ChevronDown, ChevronRight, Cloud, Monitor, Plus, Settings2 } from "lucide-react";
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { Check, ChevronRight, Cloud, Monitor, Plus, Settings2 } from "lucide-react";
+import { createContext, useContext, useEffect, useRef } from "react";
 import type { SessionExecution } from "../hooks/useSessionExecution";
 import { useClientEnv } from "../hooks/useClientEnv";
 import type { DesktopDeviceSummary } from "../lib/api";
@@ -11,9 +11,6 @@ import {
   Button,
   DropdownMenuItem,
   DropdownMenuSeparator,
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
   useToast,
 } from "./ui";
 
@@ -29,7 +26,7 @@ function isHere(route: SessionExecution, id: string | null | undefined) {
   return Boolean(id && id === route.nativeLocal?.device_id);
 }
 
-export function executionLabel(route: SessionExecution) {
+function executionLabel(route: SessionExecution) {
   if (!route.deviceId) return "云端";
   if (isHere(route, route.deviceId)) return "本机";
   const device = route.devices.find(d => d.id === route.deviceId);
@@ -194,68 +191,6 @@ export function ExecutionChoices({ close }: { close: () => void }) {
       </output>
       {footer}
     </div>
-  );
-}
-
-/**
- * 输入区底栏轻量「运行位置」胶囊：自包含读取 ExecutionMenuContext 与 useClientEnv()，
- * 仅在桌面端或账号已绑定电脑时渲染，自带轻弹层复用 ExecutionChoices，零 props 直接挂载。
- */
-export function ExecutionPillButton() {
-  const menu = useContext(ExecutionMenuContext);
-  const { isDesktopApp } = useClientEnv();
-  const [open, setOpen] = useState(false);
-  if (!menu) return null;
-  const { route } = menu;
-  const desktop = route.executionEnv === "desktop";
-  const hasDesktopContext = isDesktopApp || route.devices.length > 0;
-  const capable = hasDesktopContext && (route.localModeAvailable || route.devices.length > 0);
-  if (!desktop && !capable) return null;
-
-  const label = executionLabel(route);
-  const Icon = desktop ? Monitor : Cloud;
-
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          data-testid="execution-pill-button"
-          data-execution-env={route.executionEnv}
-          aria-label={`运行位置：${label}`}
-          className={cn(
-            "oc-spring-press inline-flex h-7 max-w-[9.5rem] shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-caption font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
-            desktop
-              ? route.awaitingConfirmation
-                ? "border-warning/40 bg-warning-soft/50 text-fg hover:bg-warning-soft/75"
-                : "border-accent/35 bg-accent-soft/45 text-fg hover:bg-accent-soft/70"
-              : "border-border/70 bg-surface text-muted hover:bg-hover hover:text-fg",
-          )}
-        >
-          <Icon size={13.5} strokeWidth={1.85} aria-hidden className="shrink-0" />
-          <span className="min-w-0 truncate">{label}</span>
-          {desktop && (
-            <span
-              data-testid="execution-pill-status-dot"
-              aria-hidden
-              data-online={!route.awaitingConfirmation}
-              className={cn(
-                "size-1.5 shrink-0 rounded-full",
-                route.awaitingConfirmation ? "bg-warning" : "bg-success",
-              )}
-            />
-          )}
-          <ChevronDown size={12} aria-hidden className="shrink-0 text-faint" />
-        </button>
-      </PopoverTrigger>
-      <PopoverContent align="start" side="top" className="w-80 p-2">
-        <div className="mb-1 flex items-center justify-between border-b border-border/60 px-2.5 pb-1.5 pt-0.5">
-          <span className="text-caption font-semibold text-fg">运行位置</span>
-          <span className="text-caption text-faint">{label}</span>
-        </div>
-        <ExecutionChoices close={() => setOpen(false)} />
-      </PopoverContent>
-    </Popover>
   );
 }
 

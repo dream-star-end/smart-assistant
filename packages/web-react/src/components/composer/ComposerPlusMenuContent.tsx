@@ -529,7 +529,7 @@ export function ComposerPlusMenuContent({
               >
                 <ArrowLeft size={14} aria-hidden />
               </button>
-              <span className="text-body font-semibold">运行环境</span>
+              <span className="text-body font-semibold">运行位置</span>
             </div>
             <ExecutionChoices close={closeMenu} />
           </>

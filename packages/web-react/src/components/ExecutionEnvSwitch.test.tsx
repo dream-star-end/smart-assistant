@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetDesktopExecutionEnvStoreForTest } from "../hooks/useDesktopExecutionEnv";
 import { api, type DesktopDevicesResponse } from "../lib/api";
 import { createMemoryAuthSession } from "../lib/authSession";
-import { useState } from "react";
 import { useSessionExecution } from "../hooks/useSessionExecution";
 import {
   clearExecutionHandoff,
@@ -14,8 +13,8 @@ import {
   sessionDevice,
   selectSessionDevice,
 } from "../lib/sessionExecution";
-import { ComposerPlusMenu } from "./ComposerPlusMenu";
-import { ExecutionMenuContext, ExecutionPillButton, ExecutionStatusBar } from "./ExecutionEnvSwitch";
+import { Composer } from "./Composer";
+import { ExecutionMenuContext, ExecutionStatusBar } from "./ExecutionEnvSwitch";
 import { ToastProvider } from "./ui";
 
 const auth = createMemoryAuthSession(() => {}, "tok-exec-switch");
@@ -52,11 +51,10 @@ function SessionComposer({
   status = false,
 }) {
   const route = useSessionExecution(auth, uid, sid, canChange, { draft, projectId });
-  const [open, setOpen] = useState(false);
   return (
     <ToastProvider>
       <ExecutionMenuContext.Provider value={{ route, disabled: false, manage, handoff }}>
-        <ComposerPlusMenu open={open} onOpenChange={setOpen} canGoal={false} visibleGoal={null} onOpenGoal={() => {}} />
+        <Composer onSend={() => {}} />
         {status && route.localMessage && <ExecutionStatusBar message={route.localMessage} />}
       </ExecutionMenuContext.Provider>
     </ToastProvider>
@@ -78,6 +76,13 @@ afterEach(() => {
 });
 
 const ua = (value: string) => Object.defineProperty(navigator, "userAgent", { value, configurable: true });
+// OCV5-1492 / 1540：单测＋菜单会漏掉工具栏另挂的按钮，必须挂载真实 Composer。
+function expectNoToolbarPicker() {
+  const toolbar = screen.getByTestId("composer-tool-row");
+  expect(toolbar.querySelector("[data-execution-env]")).toBeNull();
+  expect(toolbar).not.toHaveTextContent(/运行位置|运行环境|云端|本机|MacBook-Pro|my-pc/);
+}
+
 const openPlus = async () => {
   fireEvent.pointerDown(screen.getByLabelText("更多选项"), { button: 0, ctrlKey: false });
   await screen.findByTestId("composer-plus-menu-content");
@@ -283,6 +288,7 @@ describe("会话运行位置", () => {
     fireEvent.click(entry);
     expect(await screen.findByTestId("execution-env-locked")).toHaveTextContent("此对话在「云端」运行");
     expect(screen.queryByTestId("execution-env-option-cloud")).toBeNull();
+    expectNoToolbarPicker();
     const toLocal = screen.getAllByTestId("execution-env-handoff-desktop");
     expect(toLocal.map((b) => b.textContent)).toEqual(["在「MacBook-Pro」新建对话继续", "在这台电脑新建对话继续"]);
     fireEvent.click(toLocal[1]!);
@@ -314,25 +320,30 @@ describe("会话运行位置", () => {
     expect(sessionDevice("42", "p2")).toBeNull();
   });
 
-  it.each(["Chrome/136", "Electron/43 ClarvyDesktop/0.5.3 (darwin; arm64)"])("%s: 云端与本机只从＋菜单选择，底栏不重复，不改账号级设备连接", async agent => {
+  it.each([
+    "Mobile/15E148 Safari/604.1 (iPhone)",
+    "Chrome/136",
+    "Electron/43 ClarvyDesktop/0.5.3 (darwin; arm64)",
+  ])("%s: 云端与本机只从＋菜单选择，底栏不重复，不改账号级设备连接", async agent => {
     ua(agent);
     const globalWrite = vi.spyOn(api, "setDesktopRoutingMode");
     const view = render(<SessionComposer />);
     const cloud = await openEntry();
     expect(cloud).toHaveTextContent("运行位置");
     expect(cloud).toHaveTextContent("云端");
-    expect(screen.queryByTestId("execution-env-trigger")).toBeNull();
+    expectNoToolbarPicker();
     fireEvent.click(cloud);
     expect(await screen.findByTestId("execution-env-option-cloud")).toHaveAttribute("aria-checked", "true");
     await choose("execution-env-option-desktop");
     expect(sessionDevice("42", "draft")).toBe("dev-1");
     expect(screen.queryByText("MacBook-Pro")).toBeNull();
-    expect(screen.queryByTestId("execution-env-trigger")).toBeNull();
+    expectNoToolbarPicker();
     view.rerender(<SessionComposer sid="second" />);
     expect(await openEntry()).toHaveTextContent("云端");
     view.rerender(<SessionComposer />);
     const device = screen.getByTestId("composer-menu-execution");
     expect(device).toHaveTextContent("MacBook-Pro");
+    expect(screen.getByTestId("execution-env-status-dot")).toHaveAttribute("data-online", "true");
     fireEvent.click(device);
     expect(await local()).toHaveAttribute("aria-checked", "true");
     await choose("execution-env-option-cloud");
@@ -349,6 +360,7 @@ describe("会话运行位置", () => {
     await Promise.resolve();
     await openPlus();
     expect(screen.queryByTestId("composer-menu-execution")).toBeNull();
+    expectNoToolbarPicker();
   });
 
   it("「仅限该电脑」显示为中性状态，不报离线", async () => {
@@ -476,39 +488,5 @@ describe("会话运行位置", () => {
     );
     expect(sessionDevice("42", "p-off-cloud")).toBeNull();
     expect(screen.queryByTestId("execution-status-bar")).toBeNull();
-  });
-
-  it("ExecutionPillButton 仅在桌面端或已绑电脑时渲染，并自带轻弹层复用 ExecutionChoices", async () => {
-    function PillHarness({ sid = "pill-draft" }: { sid?: string }) {
-      const route = useSessionExecution(auth, "42", sid, () => true, { draft: true });
-      return (
-        <ToastProvider>
-          <ExecutionMenuContext.Provider value={{ route, disabled: false, manage, handoff }}>
-            <ExecutionPillButton />
-          </ExecutionMenuContext.Provider>
-        </ToastProvider>
-      );
-    }
-
-    // 纯网页且无电脑：不渲染胶囊
-    ua("Chrome/136");
-    vi.mocked(api.getDesktopDevices).mockResolvedValue({ ...PAIRED_DESKTOP_DEVICES, devices: [] });
-    const webEmpty = render(<PillHarness sid="pill-empty" />);
-    await waitFor(() => expect(api.getDesktopDevices).toHaveBeenCalled());
-    await act(async () => {});
-    expect(screen.queryByTestId("execution-pill-button")).toBeNull();
-    webEmpty.unmount();
-
-    // 网页有绑定电脑：展示胶囊并可通过轻弹层切换云端 <-> 电脑
-    resetDesktopExecutionEnvStoreForTest();
-    vi.mocked(api.getDesktopDevices).mockResolvedValue(PAIRED_DESKTOP_DEVICES);
-    render(<PillHarness sid="pill-web-paired" />);
-    const pill = await screen.findByTestId("execution-pill-button");
-    expect(pill).toHaveTextContent("云端");
-    fireEvent.click(pill);
-    fireEvent.click(await screen.findByTestId("execution-env-option-desktop"));
-    await waitFor(() => expect(sessionDevice("42", "pill-web-paired")).toBe("dev-1"));
-    expect(screen.getByTestId("execution-pill-button")).toHaveTextContent("MacBook-Pro");
-    expect(screen.getByTestId("execution-pill-status-dot")).toHaveAttribute("data-online", "true");
   });
 });
