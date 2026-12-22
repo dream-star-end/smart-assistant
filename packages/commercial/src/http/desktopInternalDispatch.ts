@@ -6,12 +6,16 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
+  DELEGATE_REMOTE_LANE_ENSURE_PATH,
+  DELEGATE_REMOTE_LANE_RELEASE_PATH,
   MODEL_CATALOG_EPOCH_PATH,
   MODEL_CATALOG_PATH,
+  PLATFORM_PROMPT_SLOTS_PATH,
   SERVER_AUTHORED_PATH,
   TURN_LEASE_RENEW_PATH,
   TURN_TAPE_STATE_PATH,
 } from "@openclaude/protocol";
+import { MARKETPLACE_SYNC_PATH } from "./internalMarketplaceSync.js";
 import { HttpError, sendJson } from "./util.js";
 
 export const DESKTOP_ENGINE_NOT_ENABLED = "ENGINE_NOT_ENABLED";
@@ -91,6 +95,10 @@ export const DESKTOP_ALLOWED_PATHS = {
   turnLease: { method: "POST", path: TURN_LEASE_RENEW_PATH },
   catalog: { method: "GET", path: MODEL_CATALOG_PATH },
   catalogEpoch: { method: "GET", path: MODEL_CATALOG_EPOCH_PATH },
+  marketplaceSync: { method: "GET", path: MARKETPLACE_SYNC_PATH },
+  platformPromptSlots: { method: "GET", path: PLATFORM_PROMPT_SLOTS_PATH },
+  delegateRemoteLaneEnsure: { method: "POST", path: DELEGATE_REMOTE_LANE_ENSURE_PATH },
+  delegateRemoteLaneRelease: { method: "POST", path: DELEGATE_REMOTE_LANE_RELEASE_PATH },
   tokenMint: { method: "POST", path: DESKTOP_TOKEN_MINT_PATH },
   tokenRefresh: { method: "POST", path: DESKTOP_TOKEN_REFRESH_PATH },
   runtimeManifest: { method: "GET", path: DESKTOP_RUNTIME_MANIFEST_PATH },
@@ -111,6 +119,10 @@ export type DesktopDispatchTarget =
   | "turnLease"
   | "catalog"
   | "catalogEpoch"
+  | "marketplaceSync"
+  | "platformPromptSlots"
+  | "delegateRemoteLaneEnsure"
+  | "delegateRemoteLaneRelease"
   | "tokenMint"
   | "tokenRefresh"
   | "runtimeManifest"
@@ -125,6 +137,10 @@ export function classifyDesktopPath(method: string, pathname: string): DesktopDi
   if (m === "POST" && pathname === TURN_LEASE_RENEW_PATH) return "turnLease";
   if (m === "GET" && pathname === MODEL_CATALOG_PATH) return "catalog";
   if (m === "GET" && pathname === MODEL_CATALOG_EPOCH_PATH) return "catalogEpoch";
+  if (m === "GET" && pathname === MARKETPLACE_SYNC_PATH) return "marketplaceSync";
+  if (m === "GET" && pathname === PLATFORM_PROMPT_SLOTS_PATH) return "platformPromptSlots";
+  if (m === "POST" && pathname === DELEGATE_REMOTE_LANE_ENSURE_PATH) return "delegateRemoteLaneEnsure";
+  if (m === "POST" && pathname === DELEGATE_REMOTE_LANE_RELEASE_PATH) return "delegateRemoteLaneRelease";
   if (m === "POST" && pathname === DESKTOP_TOKEN_MINT_PATH) return "tokenMint";
   if (m === "POST" && pathname === DESKTOP_TOKEN_REFRESH_PATH) return "tokenRefresh";
   if (m === "GET" && pathname === DESKTOP_RUNTIME_MANIFEST_PATH) return "runtimeManifest";
@@ -174,5 +190,24 @@ export function desktopRemoteRelayAction(
   kind: DesktopDispatchTarget | "engine_disabled" | "not_found",
 ): "handle" | "not_found" {
   if (kind !== "remoteRelayBinding" && kind !== "remoteRelayRpc") return "not_found";
+  return role === "egress" ? "not_found" : "handle";
+}
+
+/**
+ * Marketplace sync (identityCompat), platform prompt slots, and delegate remote-lane control
+ * are master 18445 only. Egress 18446 strictly 404s them.
+ */
+export function desktopMasterInternalAction(
+  role: "master" | "egress",
+  kind: DesktopDispatchTarget | "engine_disabled" | "not_found",
+): "handle" | "not_found" {
+  if (
+    kind !== "marketplaceSync" &&
+    kind !== "platformPromptSlots" &&
+    kind !== "delegateRemoteLaneEnsure" &&
+    kind !== "delegateRemoteLaneRelease"
+  ) {
+    return "not_found";
+  }
   return role === "egress" ? "not_found" : "handle";
 }

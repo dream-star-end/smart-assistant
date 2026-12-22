@@ -19,6 +19,7 @@ import { liveKeyringFp } from "./desktopBootstrap.js";
 import { DESKTOP_REGISTER_PATH, handleDesktopRegisterUpgrade } from "../ws/desktopRegister.js";
 import {
   classifyDesktopPath,
+  desktopMasterInternalAction,
   desktopRemoteRelayAction,
   desktopRuntimeManifestAction,
   desktopTokenAction,
@@ -61,6 +62,25 @@ export interface DesktopTlsHandlers {
       uid: number;
       containerDbId: string;
     },
+  ) => Promise<void> | void;
+  /** Master-only: marketplace sync / identityCompat projection (device mTLS + oc-v3). Egress omits → 404. */
+  marketplaceSync?: (
+    req: IncomingMessage,
+    res: ServerResponse,
+    ctx: { hostUuid: string; boundIp: string },
+  ) => Promise<void> | void;
+  /** Master-only: platform prompt slots & privacy policy (device mTLS + oc-v3). Egress omits → 404. */
+  platformPromptSlots?: (
+    req: IncomingMessage,
+    res: ServerResponse,
+    ctx: { hostUuid: string; boundIp: string },
+  ) => Promise<void> | void;
+  /** Master-only: remote-pool delegate / swarm lane ensure & release (device mTLS + oc-v3). Egress omits → 404. */
+  delegateRemoteLane?: (
+    req: IncomingMessage,
+    res: ServerResponse,
+    ctx: { hostUuid: string; boundIp: string },
+    path: string,
   ) => Promise<void> | void;
 }
 
@@ -517,6 +537,48 @@ async function handleHttps(
         return;
       }
       throw err;
+    }
+    return;
+  }
+  if (
+    kind === "marketplaceSync" ||
+    kind === "platformPromptSlots" ||
+    kind === "delegateRemoteLaneEnsure" ||
+    kind === "delegateRemoteLaneRelease"
+  ) {
+    if (desktopMasterInternalAction(role, kind) !== "handle") {
+      sendDesktopNotFound(res);
+      return;
+    }
+    const isDelegateLane =
+      kind === "delegateRemoteLaneEnsure" || kind === "delegateRemoteLaneRelease";
+    const handler =
+      kind === "marketplaceSync"
+        ? opts.handlers.marketplaceSync
+        : kind === "platformPromptSlots"
+          ? opts.handlers.platformPromptSlots
+          : undefined;
+    const delegateLaneHandler = isDelegateLane ? opts.handlers.delegateRemoteLane : undefined;
+    if (!handler && !delegateLaneHandler) {
+      sendDesktopNotFound(res);
+      return;
+    }
+    const tlsInternal = extractDesktopTlsContext(req);
+    if (!tlsInternal) {
+      sendJson(res, 401, { error: { code: "UNAUTHORIZED", message: "container identity verification failed" } });
+      return;
+    }
+    try {
+      await verifyDesktopIdentity(repo, tlsInternal, req.headers.authorization);
+    } catch {
+      sendJson(res, 401, { error: { code: "UNAUTHORIZED", message: "container identity verification failed" } });
+      return;
+    }
+    const ctx = { hostUuid: "", boundIp: "" };
+    if (delegateLaneHandler) {
+      await delegateLaneHandler(req, res, ctx, path);
+    } else {
+      await handler!(req, res, ctx);
     }
     return;
   }

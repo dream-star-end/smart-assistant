@@ -16,7 +16,7 @@ import { SupervisorError } from "../../agent-sandbox/types.js";
 import type { V3RuntimeTuple } from "../../agent-sandbox/v3RuntimeTupleTypes.js";
 import { makeDesktopIdentityStrategy } from "../../auth/desktopIdentity.js";
 import { stubMailer } from "../../auth/mail.js";
-import { authorityKeyringProvider } from "../../billing/modelCatalogRuntime.js";
+import { authorityKeyringProvider, peekModelCatalogCache } from "../../billing/modelCatalogRuntime.js";
 import { getPool } from "../../db/index.js";
 import { makeReleaseDelivery } from "../../http/releaseNotices.js";
 import type { CronOriginInjectInput } from "../../ws/userChatBridge.js";
@@ -59,10 +59,13 @@ import {
   LEASE_CALLBACK_VALIDATE_PATH,
   makeLeaseCallbackHandler,
 } from "../../http/internalLeaseCallback.js";
+import { makeDelegateRemoteLaneHandler } from "../../http/internalDelegateRemoteLane.js";
+import { makeMarketplaceSyncHandler } from "../../http/internalMarketplaceSync.js";
 import {
   makeModelCatalogHandler,
   type ModelCatalogHandler,
 } from "../../http/internalModelCatalog.js";
+import { makePlatformPromptSlotsHandler } from "../../http/internalPlatformPromptSlots.js";
 import {
   makeServerAuthoredHandler,
   makeTurnTapeStateHandler,
@@ -191,6 +194,29 @@ export function startDesktopTlsListenerInBackground(args: {
           handleDesktopRuntimeManifest(req, res, desktopTokenRequestContext(req), deskHttpDeps),
         remoteRelayBinding: deskRemoteRelay.binding,
         remoteRelayRpc: deskRemoteRelay.rpc,
+        marketplaceSync: makeMarketplaceSyncHandler({
+          identityRepo,
+          verify: deskVerify,
+          flavorIdentity: deps.flavorIdentity,
+        }),
+        platformPromptSlots: makePlatformPromptSlotsHandler({
+          identityRepo,
+          verify: deskVerify,
+          pricingCache: deps.pricing,
+          catalog: modelCatalogForProxy,
+        }),
+        delegateRemoteLane: makeDelegateRemoteLaneHandler({
+          identityRepo,
+          verify: deskVerify,
+          runtimeKind: "desktop",
+          pool: getPool(),
+          flavorIdentity: deps.flavorIdentity,
+          env: deps.env,
+          loadUserModelAuthz: deps.loadUserModelAuthz,
+          cc5RuntimeRef: deps.cc5RuntimeRef,
+          getModelAuthoritySigner: deps.getModelAuthoritySigner,
+          getModelCatalog: () => modelCatalogForProxy ?? peekModelCatalogCache(),
+        }),
         serverAuthored: makeServerAuthoredHandler({
           identityRepo,
           verify: deskVerify,

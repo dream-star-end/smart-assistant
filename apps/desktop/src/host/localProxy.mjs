@@ -27,6 +27,10 @@ export const MASTER_PATH_ALLOWLIST = Object.freeze([
   { method: 'POST', path: '/internal/v3/turn-lease/renew' },
   { method: 'GET', path: '/internal/v3/model-catalog' },
   { method: 'GET', path: '/internal/v3/model-catalog-epoch' },
+  { method: 'GET', path: '/internal/v3/marketplace/sync' },
+  { method: 'GET', path: '/internal/v3/platform-prompt-slots' },
+  { method: 'POST', path: '/internal/v3/delegate/remote-lane/ensure' },
+  { method: 'POST', path: '/internal/v3/delegate/remote-lane/release' },
 ])
 
 export const REMOTE_RELAY_LANE_PREFIX = '/internal/v3/remote-relay/lanes/'

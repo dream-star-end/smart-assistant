@@ -47,6 +47,7 @@ import {
   setSecurityHeaders,
 } from "./util.js";
 import {
+  type ContainerIdentity,
   ContainerIdentityError,
   verifyContainerIdentity,
   type ContainerIdentityRepo,
@@ -90,6 +91,10 @@ export interface PlatformPromptSlotsResponseBody {
 
 export interface PlatformPromptSlotsHandlerDeps {
   identityRepo: ContainerIdentityRepo;
+  verify?: (
+    req: IncomingMessage,
+    ctx: PlatformPromptSlotsHandlerCtx,
+  ) => Promise<ContainerIdentity>;
   readPreferences?: typeof getPreferences;
   /**
    * MODEL_HINT 的**文案**权威(model_pricing.extra_system_prompt —— catalog 只管 execution,
@@ -166,11 +171,13 @@ export function makePlatformPromptSlotsHandler(
     // 1) 容器身份双因子校验(同 anthropicProxy / serverAuthored)
     let containerUserId: number;
     try {
-      const identity = await verifyContainerIdentity(
-        deps.identityRepo,
-        ctx,
-        req.headers.authorization,
-      );
+      const identity = await (deps.verify
+        ? deps.verify(req, ctx)
+        : verifyContainerIdentity(
+            deps.identityRepo,
+            ctx,
+            req.headers.authorization,
+          ));
       containerUserId = identity.userId;
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
