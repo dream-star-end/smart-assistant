@@ -60,31 +60,152 @@ class Protocol(unittest.TestCase):
 
     def test_input_scope(self):
         self.assertTrue(worker.matches(dict(op="back", seq=5, points=[]), "ios"))
+        self.assertTrue(worker.matches(dict(op="longpress", seq=5, points=[10, 20]), "android"))
+        self.assertTrue(worker.matches(dict(op="text", seq=5, text="你好 Android\nline2"), "android"))
+        self.assertTrue(worker.matches(dict(op="key", seq=5, key="enter"), "android"))
+        self.assertTrue(worker.matches(dict(op="key", seq=5, key="backspace"), "android"))
+        self.assertTrue(worker.matches(dict(op="key", seq=5, key="home"), "android"))
+        self.assertTrue(worker.matches(dict(op="key", seq=5, key="relaunch"), "android"))
+        self.assertTrue(worker.matches(dict(op="keyframe"), "android"))
         for cmd in [dict(op="tap", seq=1, points=[390, 5]), dict(op="tap", seq=True, points=[3, 4]),
-                    dict(op="swipe", seq=5, points=[0, 0, -1, 7]), dict(op="exec", seq=5, points=[])]:
+                    dict(op="swipe", seq=5, points=[0, 0, -1, 7]), dict(op="exec", seq=5, points=[]),
+                    dict(op="longpress", seq=5, points=[10]),
+                    dict(op="text", seq=5, text=""), dict(op="text", seq=5, text="a" * 501),
+                    dict(op="text", seq=5, text="bad\x00x"), dict(op="text", seq=5, text="bad\rx"),
+                    dict(op="key", seq=5, key="power"), dict(op="keyframe", seq=1)]:
             self.assertFalse(worker.matches(cmd, "ios"))
+        # Large UTF-8 text packet (> 512 bytes) is accepted up to 4096 bytes.
+        big_text = json.dumps(dict(op="text", seq=1, text="中" * 400), ensure_ascii=False).encode("utf-8") + b"\n"
+        self.assertGreater(len(big_text), 512)
+        q = queue.Queue()
         done = threading.Event()
-        worker.read_controls(io.BytesIO(b'{"op":"stop"}\n'), queue.Queue(), done, "android")
+        worker.read_controls(io.BytesIO(big_text + b'{"op":"stop"}\n'), q, done, "android")
         self.assertTrue(done.is_set())
+        self.assertEqual(q.get_nowait()["op"], "text")
 
-    def test_old_frame_cannot_cross_screen_change(self):
+    def test_animated_frames_allowed_and_expired_or_unknown_seq_rejected(self):
         stop = threading.Event()
         inputs = queue.Queue()
-        colors = iter(("orange", "red", "orange"))
+        colors = iter(("orange", "red", "blue", "green"))
+        seen_actions = []
+
         class Device:
             def frame(self):
-                return picture((720, 1560), next(colors)), 3
+                return picture((720, 1560), next(colors, "green")), 3
 
-            def act(self, *args):
-                raise AssertionError("stale input")
+            def act(self, op, arg, token, deadline):
+                seen_actions.append((op, arg))
+                return True
+
+        emitted = []
+
         def receive(line):
-            if line.startswith("VP8 3 "):
+            emitted.append(line)
+            if line.startswith("VP8 2 "):
+                inputs.put(dict(op="keyframe"))
+            elif line.startswith("VP8 3 "):
+                # Animated screen (frame 1 orange -> frame 2 red -> frame 3 blue) still accepts seq=1!
                 inputs.put(dict(seq=1, op="back", points=[]))
-            if line == "STALE":
+            elif line == "ACK":
+                # Unknown seq still produces STALE without clearing history.
+                inputs.put(dict(seq=999, op="back", points=[]))
+            elif line == "STALE":
                 stop.set()
+
         with patch.object(worker, "emit", receive):
             worker.stream(Device(), "android", True, inputs, stop)
         self.assertTrue(stop.is_set())
+        self.assertEqual(seen_actions, [("back", [])])
+        self.assertEqual(emitted.count("ACK"), 1)
+        self.assertEqual(emitted.count("STALE"), 1)
+
+    def test_stream_emits_diag_on_device_error(self):
+        import base64
+        stop = threading.Event()
+
+        class FailingDevice:
+            def frame(self):
+                raise RuntimeError("stream_focus_lost")
+
+            def recent_logs(self, max_lines=30):
+                return ["E/AndroidRuntime: FATAL EXCEPTION at /home/u/app.java token=secret999"]
+
+        emitted = []
+        with patch.object(worker, "emit", emitted.append):
+            with self.assertRaises(RuntimeError):
+                worker.stream(FailingDevice(), "android", True, queue.Queue(), stop)
+        diag = [line for line in emitted if line.startswith("DIAG ")]
+        self.assertEqual(len(diag), 1)
+        payload = json.loads(base64.b64decode(diag[0].split(" ", 1)[1]).decode("utf-8"))
+        self.assertIn("FATAL EXCEPTION", payload["lines"][0])
+        self.assertNotIn("/home/u/", payload["lines"][0])
+        self.assertNotIn("secret999", payload["lines"][0])
+        self.assertEqual(payload["lastError"], "stream_focus_lost")
+
+    def test_android_new_ops_cast_frames_and_node_fallback(self):
+        kit = ROOT.parents[1] / "packages/commercial/agent-sandbox/ccb-baseline/skills/coding-suite/scripts/appkit"
+        sys.path.insert(0, str(kit / "device_lab"))
+        sys.path.insert(0, str(kit / "device_pool"))
+        from android import Android as DeviceAndroid
+        import cast_frames
+        from unittest.mock import Mock
+
+        # cast_frames allows permissioncontroller and retries focus 3 times.
+        cmd = cast_frames.command("org.example.demo")
+        self.assertIn("com[.]android[.]permissioncontroller", cmd)
+        self.assertIn("com[.]google[.]android[.]permissioncontroller", cmd)
+        self.assertIn("wait_focus", cmd)
+
+        # device_lab/android.py longpress, text, key, relaunch, recent_logs
+        run = Mock(return_value=b"")
+        dev = DeviceAndroid(run, "emulator-5554", "org.example.demo", "")
+        dev.longpress(100, 200)
+        self.assertEqual(run.call_args.args[0], ["-s", "emulator-5554", "shell", "input", "swipe", "100", "200", "100", "200", "650"])
+        dev.text("hello; rm -rf /")
+        sent_text_cmd = run.call_args.args[0]
+        self.assertEqual(sent_text_cmd[:5], ["-s", "emulator-5554", "shell", "input", "text"])
+        self.assertTrue(sent_text_cmd[5].startswith("'") and sent_text_cmd[5].endswith("'"))
+        run.reset_mock()
+        run.return_value = b"Broadcast completed: result=-1\n"
+        dev.text("你好")
+        self.assertEqual(run.call_args.args[0][:6], ["-s", "emulator-5554", "shell", "am", "broadcast", "-a"])
+        run.reset_mock()
+        run.side_effect = [b"", b"", b"", b"0", b"org.example.demo/.Main", b"Status: ok\n",
+                           b"0", b"", b"0", b"org.example.demo/.Main", b"Status: ok\n"]
+        dev.key("enter")
+        dev.key("backspace")
+        dev.key("home")
+        dev.key("relaunch")
+        cmds = [c.args[0][2:] for c in run.call_args_list]
+        self.assertIn(["shell", "input", "keyevent", "KEYCODE_ENTER"], cmds)
+        self.assertIn(["shell", "input", "keyevent", "KEYCODE_DEL"], cmds)
+        self.assertIn(["shell", "input", "keyevent", "KEYCODE_HOME"], cmds)
+        self.assertIn(["shell", "am", "force-stop", "--user", "0", "org.example.demo"], cmds)
+
+        run.reset_mock()
+        run.side_effect = [
+            b"0",
+            b"package:org.example.demo uid:10123\n",
+            b"E/AndroidRuntime( 100): FATAL EXCEPTION: main\nI/Info( 100): noise\n",
+        ]
+        logs = dev.recent_logs(10)
+        self.assertEqual(len(logs), 1)
+        self.assertIn("FATAL EXCEPTION", logs[0])
+
+        # android_node.Android direct fallback for longpress/text/key and animated 409
+        node_dev = android_node.Android.__new__(android_node.Android)
+        node_dev.stopped = threading.Event()
+        node_dev.adapter = Mock(foreground=Mock(return_value=True))
+        node_dev._diag_box = {"lines": ["E/Crash: saved"]}
+        node_dev.call = Mock(return_value=(409, 0, b""))
+        self.assertTrue(node_dev.act("tap", [10, 20], 1, time.monotonic() + 2))
+        node_dev.adapter.tap.assert_called_once_with(10, 20)
+        self.assertTrue(node_dev.act("longpress", [30, 40], 1, time.monotonic() + 2))
+        node_dev.adapter.longpress.assert_called_once_with(30, 40)
+        self.assertTrue(node_dev.act("text", "hi", 1, time.monotonic() + 2))
+        node_dev.adapter.text.assert_called_once_with("hi")
+        self.assertTrue(node_dev.act("key", "enter", 1, time.monotonic() + 2))
+        node_dev.adapter.key.assert_called_once_with("enter")
 
     def test_real_appkit_unix_socket_with_controlled_frames(self):
         pool = (ROOT.parents[1] / "packages/commercial/agent-sandbox/ccb-baseline/skills"

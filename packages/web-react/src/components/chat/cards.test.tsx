@@ -2036,7 +2036,8 @@ describe("OCV5-1515 设备预览聊天回执一键重开入口", () => {
       expect(screen.queryByText(new RegExp(`设备预览：鸿蒙#${digest.slice(0, 8)}`))).toBeNull();
 
       const reopenBtn = screen.getByRole("button", { name: /打开鸿蒙预览/ });
-      expect(reopenBtn).toHaveTextContent(digest.slice(0, 8));
+      expect(reopenBtn).not.toHaveTextContent(digest.slice(0, 8));
+      expect(reopenBtn).toHaveAttribute("title", expect.stringContaining(digest.slice(0, 8)));
       fireEvent.click(reopenBtn);
       expect(opened).toEqual([{ platform: "harmony", projectDigest: digest }]);
     } finally {

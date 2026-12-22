@@ -9,11 +9,11 @@ import sys
 import time
 
 sys.path[:0] = ["/appkit/video", "/appkit"]
-from interact import accept, receive
+from interact import accept, emit_phone_diag, receive
 
 WIDTH, HEIGHT, LIMIT = 540, 1170, 524288
 PERIOD = 1 / 12
-MAX_AGE = 2.1
+MAX_AGE = 5.0
 
 
 class Encoder:
@@ -66,14 +66,21 @@ class Encoder:
         return hashlib.sha256(self.plane).hexdigest(), "K" if key.value else "D", c.string_at(self.buf, n)
 
 
-def gesture(line, phone, recent, seq, before, current):
-    if json.loads(line) == {"op": "stop"}:
+def gesture(line, phone, recent, seq, before=None, current=None):
+    cmd = json.loads(line)
+    if cmd == {"op": "stop"}:
         return False
+    if cmd == {"op": "keyframe"}:
+        return "keyframe"
     now = time.monotonic()
     matching = {n: at for n, at in recent.items() if now - at <= MAX_AGE}
-    if before != current or seq not in matching:
+    cmd_seq = cmd.get("seq") if isinstance(cmd, dict) else None
+    if seq not in matching and cmd_seq not in matching:
+        if not isinstance(cmd, dict) or cmd.get("op") not in ("tap", "swipe", "back", "longpress", "text", "key"):
+            return accept(line, seq, phone, 0, matching, max_age=MAX_AGE)
         return None
-    return accept(line, seq, phone, now - matching[seq], matching)
+    base_age = now - matching[seq] if seq in matching else MAX_AGE + 1
+    return accept(line, seq, phone, base_age, matching, max_age=MAX_AGE)
 
 
 def _log_stderr(msg):
@@ -97,78 +104,111 @@ def pump(phone, encoder, visible, pool, miss_limit=5, miss_wait=0.35):
     # Gate a small FIFO by *completed* post-capture checks. A check can only
     # release frames already captured when it began, never ones taken in flight.
     fifo, recent = deque(), {}
-    seq, serial, safe, last = 0, 0, 0, None
+    seq, serial, safe = 0, 0, 0
     end = time.monotonic() + 900
     check = None
     misses = 0
+    need_restart = False
     due = time.monotonic()
-    while time.monotonic() < end:
-        line = receive(max(0, due - time.monotonic()))
-        if line is not None:
-            if json.loads(line) == {"op": "stop"}:
-                return
-            pre_ok = (not check or check.result()) and visible()
-            check = None
-            if not pre_ok:
-                fifo.clear()
-                recent.clear()
-                recovered = _wait_visible(visible, attempts=3, wait=0.25)
-                if recovered == "stop":
-                    return
-                if not recovered:
-                    _log_stderr("video exit: foreground lost before gesture")
-                    return
-            misses = 0
-            digest, _, _ = encoder.read()
-            result = gesture(line, phone, recent, seq, last, digest)
-            recent.clear()
-            fifo.clear()
-            post_ok = _wait_visible(visible, attempts=6, wait=miss_wait)
-            if post_ok == "stop":
-                return
-            if not post_ok:
-                _log_stderr("video exit: foreground lost after gesture")
-                return
-            encoder.restart()
-            print("ACK" if result else "STALE", flush=True)
-            due = time.monotonic()
-            continue
-        now = time.monotonic()
-        due = max(now, due + PERIOD)
-        if check and check.done():
-            if not check.result():
-                fifo.clear()
-                recent.clear()
-                check = None
-                misses += 1
-                if misses >= miss_limit:
-                    _log_stderr(f"video exit: foreground lost misses={misses}")
-                    return
-                due = time.monotonic() + miss_wait
-                continue
-            misses = 0
-            safe, check = fence, None
-        if fifo and (len(fifo) >= 16 or now - fifo[0][1] > 1.25):
-            raise TimeoutError("foreground check lag")
-        digest, kind, raw = encoder.read()
-        serial += 1
-        fifo.append((serial, now, digest, kind, raw))
-        if digest != last:
-            recent.clear()
-        if not check:
-            fence = serial
-            check = pool.submit(visible)
-        if fifo[0][0] > safe:
-            continue
-        _, captured, identity, kind, raw = fifo.popleft()
-        if identity != last:
-            recent.clear()
-        last = identity
-        seq += 1
-        recent = {n: t for n, t in recent.items() if now - t <= MAX_AGE}
-        if all(row[2] == identity for row in fifo):
+
+    def flush_verified_fifo(now):
+        nonlocal seq, recent
+        while fifo:
+            _, captured, identity, kind, raw = fifo.popleft()
+            seq += 1
+            recent = {n: t for n, t in recent.items() if now - t <= MAX_AGE}
             recent[seq] = captured
-        print("VP8", seq, kind, identity, base64.b64encode(raw).decode("ascii"), flush=True)
+            print("VP8", seq, kind, identity, base64.b64encode(raw).decode("ascii"), flush=True)
+
+    try:
+        while time.monotonic() < end:
+            line = receive(max(0, due - time.monotonic()))
+            if line is not None:
+                cmd = json.loads(line)
+                if cmd == {"op": "stop"}:
+                    return
+                if cmd == {"op": "keyframe"}:
+                    check = None
+                    fifo.clear()
+                    encoder.restart()
+                    need_restart = False
+                    due = time.monotonic()
+                    continue
+                pre_ok = (not check or check.result()) and visible()
+                check = None
+                if not pre_ok:
+                    if fifo:
+                        fifo.clear()
+                        need_restart = True
+                    recent.clear()
+                    recovered = _wait_visible(visible, attempts=3, wait=0.25)
+                    if recovered == "stop":
+                        return
+                    if not recovered:
+                        emit_phone_diag(phone, "foreground lost before gesture")
+                        _log_stderr("video exit: foreground lost before gesture")
+                        return
+                else:
+                    # All frames in fifo were captured before pre_ok passed; emit them
+                    # so VP8 delta reference state stays intact without restarting encoder.
+                    flush_verified_fifo(time.monotonic())
+                misses = 0
+                is_relaunch = isinstance(cmd, dict) and cmd.get("op") == "key" and cmd.get("key") == "relaunch"
+                is_home = isinstance(cmd, dict) and cmd.get("op") == "key" and cmd.get("key") == "home"
+                result = gesture(line, phone, recent, seq)
+                post_attempts = 15 if (is_relaunch or is_home) else 6
+                post_ok = _wait_visible(visible, attempts=post_attempts, wait=miss_wait)
+                if post_ok == "stop":
+                    return
+                if not post_ok:
+                    emit_phone_diag(phone, "foreground lost after gesture")
+                    _log_stderr("video exit: foreground lost after gesture")
+                    return
+                if is_relaunch or need_restart:
+                    encoder.restart()
+                    need_restart = False
+                print("ACK" if result else "STALE", flush=True)
+                due = time.monotonic()
+                continue
+            now = time.monotonic()
+            due = max(now, due + PERIOD)
+            if check and check.done():
+                if not check.result():
+                    if fifo:
+                        fifo.clear()
+                        need_restart = True
+                    recent.clear()
+                    check = None
+                    misses += 1
+                    if misses >= miss_limit:
+                        emit_phone_diag(phone, f"foreground lost misses={misses}")
+                        _log_stderr(f"video exit: foreground lost misses={misses}")
+                        return
+                    due = time.monotonic() + miss_wait
+                    continue
+                misses = 0
+                safe, check = fence, None
+            if fifo and (len(fifo) >= 16 or now - fifo[0][1] > 1.25):
+                raise TimeoutError("foreground check lag")
+            if need_restart and not fifo:
+                encoder.restart()
+                need_restart = False
+            digest, kind, raw = encoder.read()
+            serial += 1
+            fifo.append((serial, now, digest, kind, raw))
+            if not check:
+                fence = serial
+                check = pool.submit(visible)
+            if fifo[0][0] > safe:
+                continue
+            _, captured, identity, kind, raw = fifo.popleft()
+            seq += 1
+            recent = {n: t for n, t in recent.items() if now - t <= MAX_AGE}
+            recent[seq] = captured
+            print("VP8", seq, kind, identity, base64.b64encode(raw).decode("ascii"), flush=True)
+    except Exception as exc:
+        emit_phone_diag(phone, str(exc))
+        raise
 
 
 def stream(phone, capture, verify):
@@ -180,15 +220,18 @@ def stream(phone, capture, verify):
 
         bounds = phone.bounds
         if not bounds or _wait_visible(visible, attempts=4, wait=0.35) is not True:
+            emit_phone_diag(phone, "initial foreground unavailable")
             _log_stderr("video exit: initial foreground unavailable")
             return
         # Give the emulator compositor time to present the first app surface.
         if receive(2) is not None or _wait_visible(visible, attempts=4, wait=0.35) is not True:
+            emit_phone_diag(phone, "foreground unavailable after settle")
             _log_stderr("video exit: foreground unavailable after settle")
             return
         # One independent reference, not a screenshot loop. Never emit this PNG.
         reference = capture()
         if _wait_visible(visible, attempts=4, wait=0.35) is not True:
+            emit_phone_diag(phone, "foreground unavailable after reference")
             _log_stderr("video exit: foreground unavailable after reference")
             return
         encoder = Encoder(reference)

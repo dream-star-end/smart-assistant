@@ -7,6 +7,7 @@ import {
   MoreHorizontal,
   Search,
   Share2,
+  Smartphone,
 } from "lucide-react";
 import { memo } from "react";
 import { useClientEnv } from "../hooks/useClientEnv";
@@ -229,6 +230,9 @@ export type ChatHeaderProps = {
   /** 开合详情面板(右侧第三栏 / 移动端 Workbench 入口)。省略则不渲染(demo / 空会话 / 任务看板)。 */
   onTogglePane?: () => void;
   paneOpen?: boolean;
+  /** 应用开发模式或已有设备预览回执时，在顶栏显示简洁的「手机预览」开关。 */
+  onToggleAppPreview?: () => void;
+  appPreviewOpen?: boolean;
   /** @deprecated OCV5-843 站内信已迁归侧栏左下角，保留可选类型兼容旧调用方。 */
   unreadCount?: number;
   /** 会话未读数（侧栏折叠/移动抽屉入口 6px 呼吸点）。 */
@@ -292,6 +296,8 @@ export const ChatHeader = memo(function ChatHeader({
   quickAskSending = false,
   onTogglePane,
   paneOpen = false,
+  onToggleAppPreview,
+  appPreviewOpen = false,
   sessionUnreadCount,
   projectBreadcrumb,
   projectSuggestion,
@@ -338,7 +344,7 @@ export const ChatHeader = memo(function ChatHeader({
   const clientEnv = useClientEnv();
   const trimmedSessionTitle = typeof sessionTitle === "string" ? sessionTitle.trim() : "";
   const showSessionTitle = Boolean(trimmedSessionTitle && trimmedSessionTitle !== "新对话");
-  const hasWorkspaceToggles = Boolean(onToggleQuickAsk || onTogglePane);
+  const hasWorkspaceToggles = Boolean(onToggleAppPreview || onToggleQuickAsk || onTogglePane);
   const hasSessionOverflowBase = Boolean(onOpenFind || onShare);
   const showOpenInDesktopItem =
     !clientEnv.isDesktopApp &&
@@ -427,6 +433,25 @@ export const ChatHeader = memo(function ChatHeader({
         )}
         {hasWorkspaceToggles && (
           <div className="flex items-center gap-0.5 sm:gap-1" data-testid="header-workspace-toggles">
+            {onToggleAppPreview && (
+              <button
+                type="button"
+                data-product-control="app-device-preview"
+                data-testid="header-app-preview-toggle"
+                onClick={onToggleAppPreview}
+                aria-label={appPreviewOpen ? "收起手机预览" : "打开手机预览"}
+                aria-pressed={appPreviewOpen}
+                title={appPreviewOpen ? "收起手机预览" : "打开手机预览"}
+                className={cn(
+                  HEADER_ACTION,
+                  "sm:px-2.5",
+                  appPreviewOpen && "oc-badge-craft bg-accent-soft text-accent hover:bg-accent-soft hover:text-accent",
+                )}
+              >
+                <Smartphone size={16} strokeWidth={1.75} aria-hidden />
+                <span className="hidden sm:inline">手机预览</span>
+              </button>
+            )}
             {onToggleQuickAsk && (
               <IconButton
                 data-product-control="quick-ask"

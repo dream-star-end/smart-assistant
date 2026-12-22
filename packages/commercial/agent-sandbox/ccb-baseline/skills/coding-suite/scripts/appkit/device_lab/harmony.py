@@ -2,11 +2,20 @@
 from pathlib import Path
 import re
 import secrets
+import shlex
 import tempfile
 
 _SERIAL = r'[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}'
 _FAIL = re.compile(rb'(?im)^\s*(?:\[fail\]|\[e\d+\]|error\b|failed\b|permission denied|device (?:offline|unauthorized)|.*?: not found\s*$)')
 _LOG = re.compile(rb'^\s*\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+(\d+)\s+\d+\s+([FEWID])\s+(.+)$')
+_TEXT_FORBIDDEN = re.compile(r'[\x00-\x08\x0b-\x1f\x7f]')
+_ANSI_RE = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
+_PATH_RE = re.compile(r'/(?:home|var|root|work|tmp|etc|opt|usr|run|clt|data/local/tmp|data/app|Users)/[^\s\'",;:\])\}]+')
+_SECRET_RE = re.compile(
+    r'(?i)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?|bearer\s+[A-Za-z0-9._~+/=-]{8,}|'
+    r'(?:password|passwd|secret|token|apikey|api_key|private_key|storePassword|keyPassword)\s*[:=]\s*[^\s,;\"\'`]+)'
+)
+_DIAG_KEYWORDS = re.compile(rb'(?i)exception|crash|js\s*error|error:|fatal|appfreeze|app_freeze|\banr\b|typeerror|referenceerror|syntaxerror')
 
 
 def devices(run):
@@ -30,6 +39,16 @@ def devices(run):
 
 
 _IME_WINDOW_TYPES = frozenset({b'2105', b'2106', b'2134'})
+_SYSTEM_DIALOG_NAMES = (b'com.ohos.permissionmanager', b'permissionmanager', b'grantability', b'scbsystemdialog')
+
+
+def _sanitize_log_line(raw, limit=220):
+    text = raw.decode('utf-8', 'replace') if isinstance(raw, bytes) else str(raw)
+    text = _ANSI_RE.sub('', text)
+    text = _SECRET_RE.sub('[REDACTED]', text)
+    text = _PATH_RE.sub('[PATH]', text)
+    text = re.sub(r'[\x00-\x1f\x7f]+', ' ', text).strip()
+    return text[:limit]
 
 
 def _row_bounds(line):
@@ -76,10 +95,13 @@ def _focused_bounds(dump, pid):
     if frow[2] == pid and frow[4] == b'1':
         return _row_bounds(fline)
     # Any visible window owned by the same app process (Dialog / Sheet / Popup / Menu / Toast /
-    # UIExtension, Pid == pid) or system soft keyboard (InputMethod / SCBKeyboardPanel,
-    # types 2105/2106/2134) while the app's main window remains uniquely visible on display 0.
-    # Launcher, LockScreen, StatusBar, Settings, and other apps (Pid != pid) remain strictly rejected.
-    if frow[2] == pid or frow[4] in _IME_WINDOW_TYPES:
+    # UIExtension, Pid == pid), system soft keyboard (InputMethod / SCBKeyboardPanel,
+    # types 2105/2106/2134), or transient system permission/dialog overlay while the app's main
+    # window remains uniquely visible on display 0.
+    # Launcher, LockScreen, StatusBar, Settings, and other apps remain strictly rejected.
+    fname = frow[0].lower()
+    if (frow[2] == pid or frow[4] in _IME_WINDOW_TYPES
+            or any(token in fname for token in _SYSTEM_DIALOG_NAMES)):
         return main_windows[0]
     return None
 
@@ -92,6 +114,7 @@ class Harmony:
             raise RuntimeError('请检查鸿蒙设备、包名和 Ability 名称')
         self.run, self.device, self.app, self.ability = run, device, app, ability
         self.bounds = None
+        self._last_pid = None
 
     def _hdc(self, *args, limit=65536, timeout=8):
         out = self.run(['-t', self.device, *args], limit=limit, timeout=timeout)
@@ -103,6 +126,7 @@ class Harmony:
         pid = self._hdc('shell', 'pidof', self.app, limit=256).strip()
         if not re.fullmatch(rb'[1-9][0-9]{0,8}', pid):
             raise RuntimeError('无法核实目标应用唯一主进程')
+        self._last_pid = pid
         return pid
 
     def foreground(self):
@@ -140,16 +164,73 @@ class Harmony:
     def tap(self, x, y):
         self._hdc('shell', 'uitest', 'uiInput', 'click', *self._point(x, y))
 
+    def longpress(self, x, y):
+        self._hdc('shell', 'uitest', 'uiInput', 'longClick', *self._point(x, y))
+
     def swipe(self, x, y, x2, y2):
         self._hdc('shell', 'uitest', 'uiInput', 'swipe', *self._point(x, y), *self._point(x2, y2))
 
     def back(self):
         self._hdc('shell', 'uitest', 'uiInput', 'keyEvent', 'Back')
 
+    def text(self, value):
+        if type(value) is not str or not 1 <= len(value) <= 500 or _TEXT_FORBIDDEN.search(value):
+            raise RuntimeError('无效的文本输入')
+        lines = value.split('\n')
+        for idx, part in enumerate(lines):
+            if part:
+                self._hdc('shell', 'uitest', 'uiInput', 'text', shlex.quote(part))
+            if idx < len(lines) - 1:
+                self._hdc('shell', 'uitest', 'uiInput', 'keyEvent', '2054')
+
+    def relaunch(self):
+        try:
+            self._hdc('shell', 'aa', 'force-stop', self.app)
+        except RuntimeError:
+            pass
+        self.launch()
+
+    def key(self, name):
+        if name == 'enter':
+            self._hdc('shell', 'uitest', 'uiInput', 'keyEvent', '2054')
+        elif name == 'backspace':
+            self._hdc('shell', 'uitest', 'uiInput', 'keyEvent', '2055')
+        elif name == 'home':
+            self._hdc('shell', 'uitest', 'uiInput', 'keyEvent', 'Home')
+            self.launch()
+        elif name == 'relaunch':
+            self.relaunch()
+        else:
+            raise RuntimeError('不支持的按键操作')
+
     def launch(self):
         out = self._hdc('shell', 'aa', 'start', '-a', self.ability, '-b', self.app)
         if b'start ability successfully' not in out.lower():
             raise RuntimeError('未收到鸿蒙启动确认')
+
+    def recent_logs(self, max_lines=25):
+        cap = min(max(1, int(max_lines)), 30)
+        try:
+            pid = self._pid()
+        except RuntimeError:
+            pid = self._last_pid
+        if not pid:
+            return []
+        try:
+            output = self._hdc('shell', 'hilog', '-x', '-P', pid.decode(), limit=1024**2)
+        except RuntimeError:
+            return []
+        collected = []
+        for line in output.splitlines():
+            row = _LOG.fullmatch(line)
+            if not row or row[1] != pid:
+                continue
+            level, msg = row[2], row[3]
+            if level in (b'E', b'F') or _DIAG_KEYWORDS.search(msg):
+                cleaned = _sanitize_log_line(level + b' ' + msg, limit=220)
+                if cleaned:
+                    collected.append(cleaned)
+        return collected[-cap:]
 
     def diagnostics(self):
         pid = self._pid()

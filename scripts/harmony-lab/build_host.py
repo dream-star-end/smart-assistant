@@ -44,6 +44,22 @@ def main():
             source = sys.stdin.buffer.read(MAX+1)
             stage = 'build'
             hap = sandbox('harmony', source, base=BASE)
+            if hap.startswith(b'ERROR ') and len(hap) <= 1024:
+                info = json.loads(hap[6:].decode('utf-8'))
+                require(isinstance(info, dict) and set(info) <= {'location', 'error'})
+                out = dict(ok=False, stage=stage)
+                loc = info.get('location')
+                if isinstance(loc, str) and '..' not in loc and not loc.startswith('/') and re.fullmatch(
+                        r'[\w./-]{1,120}\.(?:ets|ts|json5?):\d{1,6}:\d{1,6}', loc):
+                    out['location'] = loc
+                err = info.get('error')
+                if isinstance(err, str):
+                    cleaned = re.sub(r'[\x00-\x1f\x7f]+', ' ', err).strip()
+                    cleaned = cleaned.encode('utf-8')[:280].decode('utf-8', 'ignore').rstrip()
+                    if cleaned:
+                        out['error'] = cleaned
+                print(json.dumps(out, ensure_ascii=False))
+                return 1
             location = re.fullmatch(rb'LOCATION ([\w./-]{1,120}\.(?:ets|ts|json5?):\d{1,6}:\d{1,6})', hap)
             if location and b'..' not in hap and not location[1].startswith(b'/'):
                 print(json.dumps(dict(ok=False, stage=stage, location=location[1].decode('ascii'))))

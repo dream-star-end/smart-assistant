@@ -24,6 +24,7 @@ import { type ServiceTier, normalizeServiceTierForModel } from "@openclaude/prot
 import { cursorModelSupportsContextTier, isCodexEngineModel } from "@openclaude/protocol/engineModels";
 import { parseSwarmSlashCommand } from "@openclaude/protocol/swarmTypes";
 import { parseCollabSlashCommand } from "../lib/collabSlashCommand";
+import { joinBuildModePrefix, splitBuildModePrefix } from "../lib/sessionBuildMode";
 import { canBypassSameModelSwitchAuthorization } from "../lib/chat/socket/pureHelpers";
 import { isAntigravityModelForUi } from "../lib/chat/swarmDetect";
 import { sessionTitleFromText } from "../lib/sessionTitle";
@@ -277,7 +278,10 @@ export function useComposerSend({
         return false;
       }
       setChatError(null);
-      const collabSlash = !assistantMode && !imageEdit ? parseCollabSlashCommand(text) : null;
+      const collabBuildPrefix = splitBuildModePrefix(text);
+      const collabSlash = !assistantMode && !imageEdit
+        ? parseCollabSlashCommand(collabBuildPrefix ? collabBuildPrefix.body : text)
+        : null;
       if (collabSlash && !collabSlash.restText && !media?.length) {
         if (!demo) {
           if (persistCollab) void persistCollab(collabSlash.mode);
@@ -288,7 +292,7 @@ export function useComposerSend({
         return true;
       }
       if (collabSlash) {
-        text = collabSlash.restText;
+        text = joinBuildModePrefix(collabBuildPrefix?.marker, collabSlash.restText);
         if (!demo) {
           if (persistCollab) void persistCollab(collabSlash.mode);
           else setCollabUi((prev) => ({ ...prev, mode: collabSlash.mode }));
@@ -444,11 +448,17 @@ export function useComposerSend({
           if (!keepCollab && !(await persistInitialCollab())) return false;
         }
       }
-      const slashSwarm = assistantMode ? null : parseSwarmSlashCommand(text);
+      const swarmBuildPrefix = splitBuildModePrefix(text);
+      const slashSwarm = assistantMode
+        ? null
+        : parseSwarmSlashCommand(swarmBuildPrefix ? swarmBuildPrefix.body : text);
       const modelIsAntigravity = isAntigravityModelForUi(effectiveModelId, models);
       if (slashSwarm?.matched && !modelIsAntigravity) {
         toast("蜂群模式仅支持 Antigravity 模型，请先在输入框底部切换至 Gemini 4 / Antigravity 模型", "info");
         return false;
+      }
+      if (slashSwarm?.matched && swarmBuildPrefix) {
+        text = joinBuildModePrefix(swarmBuildPrefix.marker, slashSwarm.task);
       }
       const sendCollab = sendCollabFields({
         ...latestCollab,

@@ -82,6 +82,7 @@ import {
 } from "./composer/useComposerSlashAndPrefill";
 import { IconButton, useToast } from "./ui";
 import { useComposerBuildMode } from "./composer/useComposerBuildMode";
+import type { BuildModeMessageLike } from "../lib/sessionBuildMode";
 import { createRetryableLazy } from "./ui/retryableLazy";
 
 export {
@@ -165,6 +166,7 @@ export type ComposerProps = {
   recentSessions?: ComposerRecentSession[];
   auth?: ComposerAuthInput;
   buildModeKey?: string;
+  sessionMessages?: readonly BuildModeMessageLike[] | null;
   websiteMode?: boolean;
   onToggleWebsiteMode?: () => void;
   activeExpert?: ComposerActiveExpert | null;
@@ -259,7 +261,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   );
   const ref = useRef<HTMLTextAreaElement>(null);
   const build = useComposerBuildMode(
-    props.buildModeKey ?? draftKey ?? "", assistantMode, ref, websiteMode, onToggleWebsiteMode,
+    props.buildModeKey ?? draftKey ?? "", assistantMode, ref, websiteMode, onToggleWebsiteMode, props.sessionMessages,
   );
   const canGoal = !assistantMode && !!onSetGoal && !!onGoalAction;
   const [plusOpen, setPlusOpen] = useState(false);
@@ -426,6 +428,13 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     handleRestorePrefillMedia,
     handleStartEditing,
   );
+  const appendModePrefillRef = useRef<ComposerPrefill | null>(null);
+  useEffect(() => {
+    if (!prefill || prefill.mode !== "append" || appendModePrefillRef.current === prefill) return;
+    if (!prefill.appMode && !prefill.websiteMode) return;
+    appendModePrefillRef.current = prefill;
+    build.restoreMode(prefill.appMode ? "app" : "website");
+  }, [prefill, build.restoreMode]);
 
   const prevDraftKeyRef = useRef(draftKey);
   useEffect(() => {

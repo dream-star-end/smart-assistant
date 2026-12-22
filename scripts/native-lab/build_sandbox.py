@@ -18,6 +18,70 @@ JAR = SDK/'platforms/android-36/android.jar'
 BIN = SDK/'build-tools/37.0.0'
 APP = re.compile(r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+')
 BASE = Path('/work')
+_ANSI_RE = re.compile(rb'\x1b\[[0-9;]*[A-Za-z]')
+_ABS_PATH_RE = re.compile(r'/(?:sdk|jdk|gradle|home|var|root|tmp|etc|opt|usr|run|work|dev)/[^\s\'",;:\])\}]+')
+_SECRET_RE = re.compile(
+    r'(?i)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?|bearer\s+[A-Za-z0-9._~+/=-]{8,}|'
+    r'(?:password|passwd|secret|token|apikey|api_key|private_key|storePassword|keyPassword)\s*[:=]\s*[^\s,;\"\'`]+)'
+)
+_ANDROID_LOC_RE = re.compile(r'(?:/work/(?:source|gen)/)?([\w./-]{1,120}\.(?:java|kt|xml|gradle(?:\.kts)?)):(\d{1,6})(?::(\d{1,6}))?')
+_ANDROID_ERR_RE = re.compile(r'(?i)(?:\berror:|^\s*e:\s|Execution failed for task|Compilation failed|FAILURE:|Exception in thread)')
+
+
+class BuildDiagnosticError(Exception):
+    def __init__(self, diag):
+        super().__init__('build failed')
+        self.diag = diag
+
+
+def _truncate_utf8(text, max_bytes=280):
+    raw = text.encode('utf-8')
+    if len(raw) <= max_bytes:
+        return text
+    return raw[:max_bytes].decode('utf-8', 'ignore').rstrip()
+
+
+def _sanitize_error(text):
+    cleaned = text.replace('/work/source/', '').replace('/work/gen/', '').replace('/work/', '')
+    cleaned = _SECRET_RE.sub('[REDACTED]', cleaned)
+    cleaned = _ABS_PATH_RE.sub('[PATH]', cleaned)
+    cleaned = re.sub(r'[\x00-\x1f\x7f]+', ' ', cleaned).strip()
+    return _truncate_utf8(cleaned, 280)
+
+
+def extract_error(output, root=None):
+    raw = output if isinstance(output, bytes) else str(output).encode('utf-8', 'replace')
+    lines = [l.decode('utf-8', 'replace').strip() for l in _ANSI_RE.sub(b'', raw).splitlines()]
+    lines = [l for l in lines if l]
+    location = None
+    best = None
+    what_went_wrong = False
+    for line in lines:
+        if location is None:
+            m_loc = _ANDROID_LOC_RE.search(line)
+            if m_loc:
+                rel = m_loc.group(1)
+                if '..' not in rel and not rel.startswith('/'):
+                    loc = f'{rel}:{m_loc.group(2)}' + (f':{m_loc.group(3)}' if m_loc.group(3) else '')
+                    location = loc
+        if line.startswith('* What went wrong:'):
+            what_went_wrong = True
+            continue
+        if what_went_wrong and line.startswith('>'):
+            best = line.lstrip('> ').strip()
+            break
+        if best is None and _ANDROID_ERR_RE.search(line):
+            best = line
+    if best is None and lines:
+        best = lines[0]
+    result = {}
+    if location:
+        result['location'] = location
+    if best:
+        msg = _sanitize_error(best)
+        if msg:
+            result['error'] = msg
+    return result
 
 
 def require(ok):
@@ -26,7 +90,26 @@ def require(ok):
 
 
 def run(*args, text=False, env=None):
-    p = subprocess.run(list(map(str, args)), stdin=subprocess.DEVNULL, timeout=150, check=True,
+    cmd = list(map(str, args))
+    tool = Path(cmd[0]).name if cmd else ''
+    capture_diag = (env is None and tool in ('aapt2', 'javac', 'java', 'gradle')
+                    and not (tool == 'aapt2' and len(cmd) >= 2 and cmd[1] == 'dump'))
+    if capture_diag:
+        merge = tool == 'gradle'
+        p = subprocess.run(
+            cmd, stdin=subprocess.DEVNULL, timeout=150, check=False,
+            stdout=subprocess.PIPE if (text or merge) else subprocess.DEVNULL,
+            stderr=subprocess.STDOUT if merge else subprocess.PIPE,
+            cwd=BASE, env=env,
+        )
+        if p.returncode != 0:
+            raw_err = (p.stdout or b'') if merge else (p.stderr or b'')
+            diag = extract_error(raw_err[:2**20], BASE/'source')
+            if diag:
+                raise BuildDiagnosticError(diag)
+            raise subprocess.CalledProcessError(p.returncode, cmd)
+        return p.stdout.decode('utf-8', 'replace') if text else ''
+    p = subprocess.run(cmd, stdin=subprocess.DEVNULL, timeout=150, check=True,
                        stdout=subprocess.PIPE if text else subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        cwd=BASE, env=env)
     return p.stdout.decode('utf-8', 'replace') if text else ''
@@ -144,7 +227,13 @@ def main(mode):
         root = BASE/'source'
         root.mkdir()
         unpack(data, root)
-        path = {'java':java, 'gradle':gradle}[mode](root)
+        try:
+            path = {'java':java, 'gradle':gradle}[mode](root)
+        except BuildDiagnosticError as exc:
+            sys.stdout.buffer.write(
+                b'ERROR ' + json.dumps(exc.diag, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+            )
+            return
         require(path.is_relative_to(BASE) and path.resolve() == path and path.is_file()
                 and path.stat().st_nlink == 1 and 0 < path.stat().st_size <= MAX)
         with path.open('rb') as f:

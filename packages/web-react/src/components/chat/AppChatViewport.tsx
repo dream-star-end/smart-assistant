@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ComponentType } from "react";
 import {
+  APP_MODE_MARKER,
   isAssistantPrimarySessionId,
   type AssistantArtifactRef,
   type CursorContextTier,
@@ -30,7 +31,19 @@ import { Alert } from "../ui";
 import { createRetryableLazy } from "../ui/retryableLazy";
 import { AppChatComposerSection } from "./AppChatComposerSection";
 import { AppModePreviewRail } from "../composer/AppModePreviewRail";
-import { subscribeAppDevicePreviewOpen } from "../composer/appDeviceRequests";
+import {
+  getAppDevicePreviewOpenState,
+  subscribeAppDevicePreviewOpen,
+  subscribeAppDevicePreviewState,
+  toggleAppDevicePreview,
+} from "../composer/appDeviceRequests";
+import { accountDraftKey, NEW_COMPOSER_DRAFT_KEY } from "../../lib/composerDraft";
+import {
+  readSessionBuildMode,
+  resolveSessionBuildMode,
+  sessionHasDevicePreviewReceipt,
+  subscribeSessionBuildMode,
+} from "../../lib/sessionBuildMode";
 import type { CardCallbacks } from "./cards";
 import { MessageListSkeleton } from "./HistorySkeleton";
 import type { PinnedHudStack } from "./PinnedHudStack";
@@ -437,6 +450,28 @@ function AppChatHeaderBar(
     () => setQuickAsk((s) => ({ ...s, open: !s.open, mounted: true })),
     [setQuickAsk],
   );
+  const buildModeOwner = accountDraftKey(
+    props.activeId ?? props.draftSessionId ?? NEW_COMPOSER_DRAFT_KEY,
+    props.user?.id,
+  );
+  const storedBuildMode = useSyncExternalStore(
+    subscribeSessionBuildMode,
+    () => (demo || assistant.enabled ? undefined : readSessionBuildMode(buildModeOwner)),
+    () => undefined,
+  );
+  const appPreviewOpen = useSyncExternalStore(
+    subscribeAppDevicePreviewState,
+    () => (demo || assistant.enabled ? false : getAppDevicePreviewOpenState(props.activeId)),
+    () => false,
+  );
+  const showAppPreviewToggle = useMemo(() => {
+    if (demo || assistant.enabled || gated) return false;
+    if (appPreviewOpen) return true;
+    void storedBuildMode;
+    const mode = resolveSessionBuildMode(buildModeOwner, props.activeId ? props.wsMessages : undefined);
+    return mode === "app" || (Boolean(props.activeId) && sessionHasDevicePreviewReceipt(props.wsMessages));
+  }, [demo, assistant.enabled, gated, appPreviewOpen, storedBuildMode, buildModeOwner, props.activeId, props.wsMessages]);
+  const onToggleAppPreview = useCallback(() => toggleAppDevicePreview(props.activeId), [props.activeId]);
 
   return (
     <>
@@ -461,6 +496,8 @@ function AppChatHeaderBar(
         quickAskSending={props.quickAsk.sending}
         onTogglePane={props.paneAvailable && !demo ? props.togglePane : undefined}
         paneOpen={props.paneShown}
+        onToggleAppPreview={showAppPreviewToggle ? onToggleAppPreview : undefined}
+        appPreviewOpen={appPreviewOpen}
         sessionUnreadCount={props.unreadCount}
         subscriptionSummary={demo ? null : props.subscriptionSummary}
         onOpenSubscription={demo ? undefined : props.onOpenTopUp}
@@ -540,6 +577,23 @@ export function AppChatViewport(props: AppChatViewportProps) {
   const onOpenGoal = props.sessionGoalsEnabled ? props.requestGoalIntent : undefined;
   const appPreviewHostRef = useRef<HTMLDivElement>(null);
   const appPreviewWasOpenRef = useRef(false);
+  const activeIdRef = useRef(props.activeId);
+  activeIdRef.current = props.activeId;
+  const onAppQuickSend = useCallback((brief: string) => {
+    const trimmed = brief.trim();
+    if (props.gated || !trimmed) return;
+    void props.guardAndSend(trimmed.startsWith(APP_MODE_MARKER) ? trimmed : `${APP_MODE_MARKER}\n\n${trimmed}`);
+  }, [props.gated, props.guardAndSend]);
+  const onAppSendToAiFix = useCallback(async (payload: { text: string; screenshotFile?: File }) => {
+    if (props.gated) return;
+    const targetSessionId = activeIdRef.current;
+    let media: MediaRef[] | undefined;
+    if (payload.screenshotFile && props.uploadMedia) {
+      try { media = [await props.uploadMedia(payload.screenshotFile)]; } catch { /* 上传失败时仍预填报错文案 */ }
+    }
+    if (activeIdRef.current !== targetSessionId) return;
+    props.setComposerPrefill({ text: payload.text, nonce: Date.now(), appMode: true, ...(media ? { media } : {}) });
+  }, [props.gated, props.uploadMedia, props.setComposerPrefill]);
   const onCloseInspectorPane = props.onCloseInspectorPane;
   useEffect(() => {
     if (!onCloseInspectorPane || props.assistant.enabled || demo) return;
@@ -671,8 +725,15 @@ export function AppChatViewport(props: AppChatViewportProps) {
                 props.gated
                   ? undefined
                   : (brief) =>
-                      props.setComposerPrefill({ text: brief, nonce: Date.now(), mode: "append" })
+                      props.setComposerPrefill({
+                        text: brief,
+                        nonce: Date.now(),
+                        mode: "append",
+                        appMode: true,
+                      })
               }
+              onQuickSend={props.gated ? undefined : onAppQuickSend}
+              onSendToAiFix={props.gated ? undefined : onAppSendToAiFix}
             />
           </div>
         )}

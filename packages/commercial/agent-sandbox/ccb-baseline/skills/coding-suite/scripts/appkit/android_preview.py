@@ -112,6 +112,7 @@ def main():
     print('【设备预览：Android#'+info['digest']+'】')
     label = '已验签：' if args.apk else '已构建并验签：'
     print(label+info['app']+'。在右栏确认本次测试包后才会安装。本次预览包有效期最长 6 小时。')
+    print('CLARVY_PREVIEW_V1 android '+info['digest'])
 
 
 def submit(wire, pin=None):
@@ -123,7 +124,19 @@ def submit(wire, pin=None):
                    'java': 'Java 或 Android 资源编译失败，请检查源文件及 SDK 兼容性',
                    'verify': 'APK 缺少有效签名、启动页，或不兼容当前 API 29 x86 模拟器',
                    'busy': '构建节点繁忙或空间不足，请稍后再试'}
-        raise ValueError(reasons.get(info.get('stage'), '构建未完成，不会替换原有预览'))
+        base = reasons.get(info.get('stage'), '构建未完成，不会替换原有预览')
+        loc = info.get('location', '')
+        valid_loc = (isinstance(loc, str) and '..' not in loc and not loc.startswith('/')
+                     and re.fullmatch(r'[\w./-]{1,120}\.(?:java|kt|xml|gradle(?:\.kts)?):\d{1,6}(?::\d{1,6})?', loc))
+        err = info.get('error', '')
+        clean_err = re.sub(r'[\x00-\x1f\x7f]+', ' ', err).strip()[:280] if isinstance(err, str) else ''
+        if valid_loc and clean_err:
+            raise ValueError(f'{base}（{loc}）：{clean_err}')
+        if clean_err:
+            raise ValueError(f'{base}：{clean_err}')
+        if valid_loc:
+            raise ValueError(f'{base}：{loc}')
+        raise ValueError(base)
     require(re.fullmatch(r'[0-9a-f]{64}', info['digest']) and
             re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+', info['app'])
             and info['source'] == hashlib.sha256(wire).hexdigest()
@@ -135,6 +148,6 @@ if __name__ == '__main__':
     try:
         main()
     except ValueError as e:
-        sys.exit(str(e)[:140])
+        sys.exit(str(e)[:360])
     except (OSError, KeyError, TypeError, subprocess.SubprocessError):
         sys.exit('未生成 Android 预览，请检查项目或构建节点')

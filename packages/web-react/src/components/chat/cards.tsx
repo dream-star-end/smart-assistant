@@ -1255,6 +1255,11 @@ export function AssistantCard({
                   size="sm"
                   variant="secondary"
                   shape="pill"
+                  title={
+                    receipt.projectDigest
+                      ? `${label}（构建 ${receipt.projectDigest.slice(0, 8)}）`
+                      : label
+                  }
                   className="oc-btn-tactile oc-btn-secondary-craft"
                   onClick={() =>
                     openAppDevicePreview({
@@ -1266,11 +1271,6 @@ export function AssistantCard({
                 >
                   <Smartphone size={14} strokeWidth={1.75} aria-hidden />
                   <span>{label}</span>
-                  {receipt.projectDigest && (
-                    <span className="font-mono text-caption text-muted">
-                      {receipt.projectDigest.slice(0, 8)}
-                    </span>
-                  )}
                 </Button>
               );
             })}

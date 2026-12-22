@@ -473,8 +473,8 @@ export function ComposerPlusMenuContent({
                 onSelect={() => handoffToOverlay(() => setAppOwner({ key: appDraftKey }))}
                 className="gap-2.5 rounded-lg px-2.5 py-2"
               >
-                <Monitor size={16} aria-hidden />
-                <span className="flex-1 font-medium">开发者工具</span>
+                <Monitor size={15} aria-hidden className="text-muted" />
+                <span className="flex-1 text-muted">高级开发工具</span>
                 <ChevronRight size={14} aria-hidden className="shrink-0 text-faint" />
               </DropdownMenuItem>
             )}

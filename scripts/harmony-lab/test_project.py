@@ -134,6 +134,33 @@ class Project(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     worker.project(SHA,r)
 
+    def test_harmony_compiler_error_sanitized_and_surfaced(self):
+        from build_sandbox import extract_error
+        ets = self.root/'entry/src/main/ets/pages/Index.ets'
+        ets.parent.mkdir(parents=True, exist_ok=True)
+        ets.write_text('@Entry struct Index {}')
+        raw = (
+            b"\x1b[31m> hvigor ERROR: Failed :entry:default@CompileArkTS...\x1b[0m\n"
+            b"1 ERROR: 10505001 ArkTS Compiler Error\n"
+            b"Error Message: Property 'foo' does not exist on type 'Index' token=secret123456 "
+            b"in /home/admin/private.key At File: /work/project/entry/src/main/ets/pages/Index.ets:42:10\n"
+        )
+        diag = extract_error(raw, self.root)
+        self.assertEqual(diag['location'], 'entry/src/main/ets/pages/Index.ets:42:10')
+        self.assertIn("Property 'foo' does not exist", diag['error'])
+        self.assertNotIn('/work/project/', diag['error'])
+        self.assertNotIn('/home/admin/', diag['error'])
+        self.assertNotIn('secret123456', diag['error'])
+        self.assertLessEqual(len(diag['error'].encode('utf-8')), 280)
+
+        with patch.object(subprocess, 'run') as run:
+            run.return_value.returncode = 1
+            run.return_value.stdout = json.dumps(dict(ok=False, stage='build', **diag)).encode('utf-8')
+            with self.assertRaises(ValueError) as ctx:
+                preview.harmony(self.root)
+            self.assertIn('鸿蒙：离线编译失败（entry/src/main/ets/pages/Index.ets:42:10）：', str(ctx.exception))
+            self.assertIn("Property 'foo' does not exist", str(ctx.exception))
+
 
 if __name__ == '__main__':
     unittest.main()

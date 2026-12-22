@@ -120,10 +120,17 @@ test('only an explicit first line of an interactive client turn activates the wo
   for (const change of [
     { channel: 'telegram' }, { idempotencyKey: 'cron-origin:job:delivery' },
     { _syntheticBarrierOwner: 'internal' },
-    { content: { text: request, recovery: { automatic: true, mode: 'checkpoint', sourceClientMessageId: 'old' } } },
   ]) {
     assert.equal(admission(Object.assign(frame(), change)).buildMode, undefined)
   }
+  const autoRecovered = Object.assign(frame(), {
+    content: { text: request, recovery: { automatic: true, mode: 'checkpoint', sourceClientMessageId: 'old' } },
+  })
+  assert.equal(admission(autoRecovered).buildMode, 'app')
+  const autoRecoveredPlain = Object.assign(frame('继续'), {
+    content: { text: '继续', recovery: { automatic: true, mode: 'checkpoint', sourceClientMessageId: 'old' } },
+  })
+  assert.equal(admission(autoRecoveredPlain).buildMode, undefined)
   const queued = frame('[应用开发模式]\r\n[使用技能] /design\r\n\r\n调整首页')
   queued.idempotencyKey = 'prompt-queue:granted'
   assert.equal(admission(queued).buildMode, 'app')
@@ -196,8 +203,15 @@ test('website modes do not turn quotes, synthetic messages, replays or model com
     { _syntheticBarrierOwner: 'task' }, { _onSyntheticQueued() {} },
     { idempotencyKey: 'cron-origin:job:delivery' }, { channel: 'telegram' },
     { content: { text: website, imageEdit: {} } },
-    { content: { text: website, recovery: { automatic: true, mode: 'checkpoint', sourceClientMessageId: 'old' } } },
   ]) assert.equal(admission(Object.assign(frame(website), change)).buildMode, undefined)
+  assert.equal(
+    admission(
+      Object.assign(frame(website), {
+        content: { text: website, recovery: { automatic: true, mode: 'checkpoint', sourceClientMessageId: 'old' } },
+      }),
+    ).buildMode,
+    'website',
+  )
   assert.equal(admission(frame(website), false).buildMode, undefined)
   assert.equal(admission(frame(website), true, 'agent:main:delegate:worker').buildMode, undefined)
   const opts = admission(frame(website))
