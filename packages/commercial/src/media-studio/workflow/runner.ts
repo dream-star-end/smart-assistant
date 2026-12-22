@@ -27,7 +27,7 @@ import {
   type Cue,
   voices as GEMINI_VOICES,
 } from '../orchestrator/creativeContract.js'
-import type { CreativeRunner } from '../orchestrator/creativeRunner.js'
+import { type CreativeRunner, audioOutput, localSound } from '../orchestrator/creativeRunner.js'
 import { reserveDirectorStep } from '../orchestrator/directorBudget.js'
 import { directorModelOf } from '../orchestrator/directorModel.js'
 import { type ExecuteDeps, projectOf } from '../orchestrator/executeHelpers.js'
@@ -77,6 +77,11 @@ const AUDIO_EXT: Record<string, string> = {
   'audio/wav': 'wav',
   'audio/ogg': 'ogg',
   'audio/flac': 'flac',
+}
+const IMAGE_EXT: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
 }
 const OPENAI_VOICES = ['alloy', 'coral', 'nova', 'onyx', 'sage', 'marin', 'cedar'] as const
 const EDGE_VOICES = ['zh-CN-XiaoxiaoNeural', 'zh-CN-YunxiNeural', 'en-US-JennyNeural'] as const
@@ -139,6 +144,7 @@ export interface CollectedInputs {
   images: UpstreamMediaItem[]
   firstFrame: UpstreamMediaItem | null
   lastFrame: UpstreamMediaItem | null
+  refImages: UpstreamMediaItem[]
   videos: UpstreamMediaItem[]
   audios: UpstreamMediaItem[]
   cues: SubtitleCue[]
@@ -375,7 +381,9 @@ function validateNodeBeforeEnqueue(
   }
   if (node.kind === 'gen_video') {
     const hasImageEdge = edges.some(
-      (e) => e.targetNodeId === node.id && (e.targetPort === 'image' || e.sourcePort === 'image'),
+      (e) =>
+        e.targetNodeId === node.id &&
+        (e.targetPort === 'image' || e.targetPort === 'image_ref' || e.sourcePort === 'image'),
     )
     const op: MediaOp =
       node.config.mode === 'extend'
@@ -890,6 +898,7 @@ export async function collectUpstreamInputs(
   const images: UpstreamMediaItem[] = []
   let firstFrame: UpstreamMediaItem | null = null
   let lastFrame: UpstreamMediaItem | null = null
+  const refImages: UpstreamMediaItem[] = []
   const videos: UpstreamMediaItem[] = []
   const audios: UpstreamMediaItem[] = []
   const cues: SubtitleCue[] = []
@@ -958,6 +967,7 @@ export async function collectUpstreamInputs(
     const isImg =
       e.targetPort === 'image' ||
       e.targetPort === 'image_end' ||
+      e.targetPort === 'image_ref' ||
       e.sourcePort === 'image' ||
       mediaKindHint === 'image' ||
       Boolean(mime?.startsWith('image/'))
@@ -975,9 +985,15 @@ export async function collectUpstreamInputs(
     if (media) {
       if (e.targetPort === 'image_end') {
         lastFrame = media
-      } else if (e.targetPort === 'image' || (e.targetPort !== 'video' && e.targetPort !== 'audio' && isImg && !isVid && !isAud)) {
+      } else if (e.targetPort === 'image_ref') {
+        refImages.push(media)
+      } else if (
+        e.targetPort === 'image' ||
+        (e.targetPort !== 'video' && e.targetPort !== 'audio' && isImg && !isVid && !isAud)
+      ) {
         images.push(media)
         if (!firstFrame) firstFrame = media
+        else refImages.push(media)
       } else if (e.targetPort === 'video' || (e.targetPort !== 'audio' && isVid)) {
         videos.push(media)
       } else if (e.targetPort === 'audio' || isAud) {
@@ -992,6 +1008,7 @@ export async function collectUpstreamInputs(
     images,
     firstFrame,
     lastFrame,
+    refImages,
     videos,
     audios,
     cues,
@@ -1379,14 +1396,29 @@ async function runQaInspectNode(
 
   await reportNodeProgress(deps.pool, task.projectId, input.node.id, input.runId, 40, '正在提取画面执行视觉质检...')
 
+  const refAnchors = input.inputs.refImages.slice(0, 2)
+  const refBuffers = await Promise.all(
+    refAnchors.map(async (ref) => {
+      const f = await openBlobWithCatalogFallback(deps, input.userId, ref.blobSha)
+      return readFile(f.path)
+    }),
+  )
+
   let imageBuf: Buffer
   let mediaType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp' = 'image/jpeg'
   if (image) {
     const f = await openBlobWithCatalogFallback(deps, input.userId, image.blobSha)
-    imageBuf = await readFile(f.path)
-    mediaType = VISION_MEDIA_TYPES.has(f.mime)
-      ? (f.mime as 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp')
-      : 'image/jpeg'
+    const rawBuf = await readFile(f.path)
+    if (refBuffers.length > 0) {
+      const sheet = await contactSheet([rawBuf], refBuffers)
+      imageBuf = sheet.jpeg
+      mediaType = 'image/jpeg'
+    } else {
+      imageBuf = rawBuf
+      mediaType = VISION_MEDIA_TYPES.has(f.mime)
+        ? (f.mime as 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp')
+        : 'image/jpeg'
+    }
   } else {
     const runner = deps.compose
     if (!runner?.configured()) {
@@ -1411,7 +1443,7 @@ async function runQaInspectNode(
           return readFile(item.path)
         }),
       )
-      const sheet = await contactSheet(frames, [])
+      const sheet = await contactSheet(frames, refBuffers)
       imageBuf = sheet.jpeg
       mediaType = 'image/jpeg'
     } finally {
@@ -1424,12 +1456,19 @@ async function runQaInspectNode(
   const criteria = [input.inputs.text, str(input.node.config.criteria)]
     .filter(Boolean)
     .join('；')
+  const anchorGuide =
+    refBuffers.length > 0
+      ? `图中左侧 F1${image ? '' : '–F4'} 为待检画面，右侧 R1${refBuffers.length > 1 ? `–R${refBuffers.length}` : ''} 为跨镜一致性锚点参考图。请重点核验：人物身份/服装一致性、场景光影连贯性、衔接跳变。`
+      : ''
   const prompt = [
     '你是专业影视视觉质检员，请严格审查输入画面。',
+    anchorGuide,
     criteria ? `重点检查标准：${criteria}` : '检查构图、主体一致性、光影自然度、手脚畸变和文字乱码。',
     '请只输出一个 JSON 对象，不要附加 Markdown 或解释：',
     '{"passed":true,"score":0.9,"issues":["若无问题留空数组"],"summary":"一句简短中文结论"}',
-  ].join('\n')
+  ]
+    .filter(Boolean)
+    .join('\n')
 
   const res = await deps.grok({
     userId: input.userId,
@@ -1456,6 +1495,8 @@ async function runQaInspectNode(
       blobSha: media.blobSha,
       mime: media.mime,
       takeId: media.takeId,
+      ...(media.durationMs ? { durationMs: media.durationMs } : {}),
+      anchorCount: refBuffers.length,
       model: res.model,
       costCredits: charged.toString(),
     },
@@ -1596,6 +1637,25 @@ async function runComposeCutNode(
     )
   }
 
+  const rawSeamTrim = Number(input.node.config.seamTrimSec)
+  const seamTrimSec =
+    Number.isFinite(rawSeamTrim) && rawSeamTrim > 0 ? round2(Math.min(0.25, rawSeamTrim)) : 0
+  if (seamTrimSec > 0 && clips.length > 1) {
+    for (let i = 1; i < clips.length; i++) {
+      const c = clips[i]!
+      const nextIn = round2(c.inSec + seamTrimSec)
+      if (c.outSec - nextIn >= 0.5) {
+        totalSec -= nextIn - c.inSec
+        c.inSec = nextIn
+      }
+    }
+    totalSec = round2(Math.max(0.5, totalSec))
+  }
+
+  const rawGrade = str(input.node.config.grade)
+  const grade: NonNullable<ComposeSpec['grade']> =
+    rawGrade === 'warm' || rawGrade === 'cool' || rawGrade === 'film' ? rawGrade : 'none'
+
   const transitionDur = useFade && clips.length > 1 ? 0.35 : 0
   const expectedSec = round2(Math.max(0.5, totalSec - transitionDur * Math.max(0, clips.length - 1)))
 
@@ -1687,6 +1747,7 @@ async function runComposeCutNode(
     fps: 24,
     clips,
     transitions: transitionDur > 0 ? { kind: 'fade', durSec: transitionDur } : { kind: 'cut' },
+    ...(grade !== 'none' ? { grade } : {}),
     ...(subtitles ? { subtitles } : {}),
     ...(voice.length > 0 ? { voice } : {}),
     ...(music ? { music } : {}),
@@ -1700,7 +1761,7 @@ async function runComposeCutNode(
     provider: 'compose',
     model: 'ffmpeg',
     op: 'compose',
-    request: { resolution, subtitles: subtitlesMode, clipCount: clips.length },
+    request: { resolution, subtitles: subtitlesMode, clipCount: clips.length, grade, seamTrimSec },
     prompt: null,
     estCredits: 0n,
   })
@@ -1774,6 +1835,8 @@ async function runComposeCutNode(
         qa,
         resolution,
         subtitles: subtitlesMode,
+        grade,
+        seamTrimSec,
         durationMs: Math.round(expectedSec * 1000),
       },
     }
@@ -1782,6 +1845,235 @@ async function runComposeCutNode(
       /* ignore cleanup error */
     })
     await runner.cleanup(qaJob).catch(() => {
+      /* ignore cleanup error */
+    })
+  }
+}
+
+function probeDurationSec(stdoutJson: unknown): number | null {
+  if (!stdoutJson || typeof stdoutJson !== 'object') return null
+  const obj = stdoutJson as {
+    format?: { duration?: unknown }
+    streams?: Array<{ duration?: unknown }>
+  }
+  const fmtDur = Number(obj.format?.duration)
+  if (Number.isFinite(fmtDur) && fmtDur > 0) return fmtDur
+  for (const s of obj.streams ?? []) {
+    const sd = Number(s?.duration)
+    if (Number.isFinite(sd) && sd > 0) return sd
+  }
+  return null
+}
+
+async function runExtractFrameNode(
+  deps: ExecuteDeps,
+  task: StudioTask,
+  signal: AbortSignal,
+  input: {
+    node: WorkflowNode
+    runId: string
+    userId: bigint
+    inputs: CollectedInputs
+  },
+): Promise<NodeExecutionOutcome> {
+  const video = input.inputs.videos[0]
+  if (!video) {
+    throw new MediaProviderError('INVALID_INPUT', false, '请先连接上游视频节点再提取画面帧')
+  }
+  const runner = deps.compose
+  if (!runner?.configured()) {
+    throw new MediaProviderError(
+      'STUDIO_COMPOSE_OFF',
+      false,
+      '视频抽帧沙箱（FFmpeg）未配置，暂无法提取视频帧',
+    )
+  }
+  const rawPos = str(input.node.config.position)
+  const position: 'last' | 'first' | 'middle' | 'timestamp' =
+    rawPos === 'first' || rawPos === 'middle' || rawPos === 'timestamp' ? rawPos : 'last'
+
+  const jobId = `wff-${task.id}-e${task.epoch}`
+  await reportNodeProgress(deps.pool, task.projectId, input.node.id, input.runId, 35, '正在从视频提取画面帧...')
+  try {
+    const { inDir } = await runner.prepare(jobId)
+    const f = await openBlobWithCatalogFallback(deps, input.userId, video.blobSha)
+    await copyFile(f.path, join(inDir, 'clip.mp4'))
+
+    let durSec = video.durationMs && video.durationMs > 0 ? video.durationMs / 1000 : 5
+    if (position === 'last' || position === 'middle' || position === 'timestamp') {
+      const probed = await runner
+        .run(jobId, { op: 'probe', file: 'clip.mp4' }, signal)
+        .then((r) => probeDurationSec(r.stdoutJson))
+        .catch(() => null)
+      if (probed !== null) durSec = probed
+    }
+    const maxTime = Math.max(0, durSec - 0.02)
+    let targetSec = 0
+    if (position === 'first') {
+      targetSec = 0
+    } else if (position === 'middle') {
+      targetSec = round2(Math.max(0, durSec / 2))
+    } else if (position === 'timestamp') {
+      const reqSec = Number(input.node.config.timeSec)
+      targetSec = round2(Math.max(0, Math.min(maxTime, Number.isFinite(reqSec) ? reqSec : 0)))
+    } else {
+      const rawOffset =
+        input.node.config.offsetSec === undefined ? 0.08 : Number(input.node.config.offsetSec)
+      const offsetSec = Math.max(
+        0,
+        Math.min(maxTime, Number.isFinite(rawOffset) ? rawOffset : 0.08),
+      )
+      targetSec = round2(Math.max(0, durSec - Math.max(0.02, offsetSec)))
+    }
+
+    const out = await runner.run(jobId, { op: 'frames', file: 'clip.mp4', times: [targetSec] }, signal)
+    const frame = out.outputs.find((o) => o.name === 'frame-0.png')
+    if (!frame) {
+      throw new MediaProviderError('COMPOSE_OUTPUT', true, '视频抽帧未生成 frame-0.png')
+    }
+    const bytes = await readFile(frame.path)
+    const takeId = await createNodeTakeAndReserve(deps, task, {
+      ownerKind: 'bible',
+      nodeId: input.node.id,
+      runId: input.runId,
+      provider: 'compose',
+      model: 'ffmpeg',
+      op: 'video.extract_frame',
+      request: { position, timeSec: targetSec },
+      prompt: null,
+      estCredits: 0n,
+    })
+    const stored = await deps.blobs.put({
+      userId: input.userId,
+      mime: 'image/png',
+      maxBytes: bytes.length,
+      source: bytes,
+      ref: { kind: 'take', id: takeId },
+    })
+    return {
+      activeTakeId: takeId,
+      takeId,
+      blobSha: stored.sha,
+      costCredits: 0n,
+      model: 'ffmpeg',
+      takeMeta: {
+        workflowNodeId: input.node.id,
+        runId: input.runId,
+        position,
+        timeSec: targetSec,
+      },
+      outputData: {
+        mediaKind: 'image',
+        blobSha: stored.sha,
+        mime: 'image/png',
+        timeSec: targetSec,
+        position,
+        takeId,
+      },
+    }
+  } finally {
+    await runner.cleanup(jobId).catch(() => {
+      /* ignore cleanup error */
+    })
+  }
+}
+
+async function runLocalUpscaleNode(
+  deps: ExecuteDeps,
+  task: StudioTask,
+  signal: AbortSignal,
+  input: {
+    node: WorkflowNode
+    runId: string
+    userId: bigint
+    media: UpstreamMediaItem
+    mediaKind: 'video' | 'image'
+    scale: '1080p' | '4k'
+  },
+): Promise<NodeExecutionOutcome> {
+  const runner = deps.compose
+  if (!runner?.configured()) {
+    throw new MediaProviderError(
+      'STUDIO_PROVIDER_UNCONFIGURED',
+      false,
+      '画质超分服务未配置（需要开通 Google Flow 超分或本地 FFmpeg 合成沙箱）',
+    )
+  }
+  const width = input.scale === '4k' ? 3840 : 1920
+  const height = input.scale === '4k' ? 2160 : 1080
+  const takeId = await createNodeTakeAndReserve(deps, task, {
+    ownerKind: 'bible',
+    nodeId: input.node.id,
+    runId: input.runId,
+    provider: 'compose',
+    model: 'ffmpeg-upscale',
+    op: input.mediaKind === 'video' ? 'video.upscale' : 'image.upscale',
+    request: { scale: input.scale, mediaKind: input.mediaKind, engine: 'ffmpeg' },
+    prompt: null,
+    estCredits: 0n,
+  })
+  await reportNodeProgress(
+    deps.pool,
+    task.projectId,
+    input.node.id,
+    input.runId,
+    45,
+    `正在本地 FFmpeg 沙箱执行 ${input.scale.toUpperCase()} 画质超分...`,
+  )
+  const jobId = `wfu-${task.id}-e${task.epoch}`
+  try {
+    const { inDir } = await runner.prepare(jobId)
+    const f = await openBlobWithCatalogFallback(deps, input.userId, input.media.blobSha)
+    const inName =
+      input.mediaKind === 'video' ? 'in.mp4' : `in.${IMAGE_EXT[f.mime] ?? 'png'}`
+    await copyFile(f.path, join(inDir, inName))
+    const out = await runner.run(
+      jobId,
+      { op: 'upscale', file: inName, mediaKind: input.mediaKind, width, height },
+      signal,
+    )
+    const outName = input.mediaKind === 'video' ? 'upscaled.mp4' : 'upscaled.png'
+    const outMime = input.mediaKind === 'video' ? 'video/mp4' : 'image/png'
+    const resultFile = out.outputs.find((o) => o.name === outName)
+    if (!resultFile) {
+      throw new MediaProviderError('COMPOSE_OUTPUT', false, `本地超分沙箱未输出 ${outName}`)
+    }
+    const size = (await stat(resultFile.path)).size
+    const stored = await deps.blobs.put({
+      userId: input.userId,
+      mime: outMime,
+      maxBytes: size,
+      source: createReadStream(resultFile.path),
+      ref: { kind: 'take', id: takeId },
+    })
+    return {
+      activeTakeId: takeId,
+      takeId,
+      blobSha: stored.sha,
+      costCredits: 0n,
+      model: 'ffmpeg-upscale',
+      takeMeta: {
+        workflowNodeId: input.node.id,
+        runId: input.runId,
+        scale: input.scale,
+        engine: 'ffmpeg',
+        ...(input.media.durationMs ? { durationMs: input.media.durationMs } : {}),
+      },
+      outputData: {
+        mediaKind: input.mediaKind,
+        blobSha: stored.sha,
+        mime: outMime,
+        takeId,
+        provider: 'compose',
+        scale: input.scale,
+        width,
+        height,
+        engine: 'ffmpeg',
+        ...(input.media.durationMs ? { durationMs: input.media.durationMs } : {}),
+      },
+    }
+  } finally {
+    await runner.cleanup(jobId).catch(() => {
       /* ignore cleanup error */
     })
   }
@@ -1879,23 +2171,13 @@ async function dispatchWorkflowNode(
       (node.config.mode === 'extend' || Boolean(inputs.videos[0]?.resumeSnapshotId))
 
     let op: MediaOp
-    const mediaInputs: MediaInput[] = []
     let resumeSnapshotId: string | undefined
 
     if (wantExtend) {
       op = 'video.extend'
-      const srcVid = inputs.videos[0]!
-      resumeSnapshotId = srcVid.resumeSnapshotId
-      mediaInputs.push({ role: 'source', blobSha: srcVid.blobSha })
-    } else if (inputs.firstFrame) {
+      resumeSnapshotId = inputs.videos[0]!.resumeSnapshotId
+    } else if (inputs.firstFrame || inputs.refImages.length > 0) {
       op = 'video.from_image'
-      mediaInputs.push({ role: 'first_frame', blobSha: inputs.firstFrame.blobSha })
-      if (inputs.lastFrame) {
-        mediaInputs.push({ role: 'last_frame', blobSha: inputs.lastFrame.blobSha })
-      }
-      for (const extra of inputs.images.slice(1, 5)) {
-        mediaInputs.push({ role: 'reference', blobSha: extra.blobSha })
-      }
     } else {
       op = 'video.from_text'
     }
@@ -1912,6 +2194,26 @@ async function dispatchWorkflowNode(
         false,
         `当前没有可用的视频生成模型通道（${op}），请检查配置或切换模型`,
       )
+    }
+    const modelSpec = picked.provider
+      .models()
+      .find((m) => (picked.model ? m.id === picked.model : m.isDefault))
+    const maxSources = modelSpec?.maxSources ?? (modelSpec?.pricing?.mode === 'quote' ? 3 : 6)
+
+    const mediaInputs: MediaInput[] = []
+    if (wantExtend) {
+      mediaInputs.push({ role: 'source', blobSha: inputs.videos[0]!.blobSha })
+    } else if (op === 'video.from_image') {
+      if (inputs.firstFrame) {
+        mediaInputs.push({ role: 'first_frame', blobSha: inputs.firstFrame.blobSha })
+      }
+      if (inputs.lastFrame && mediaInputs.length < maxSources) {
+        mediaInputs.push({ role: 'last_frame', blobSha: inputs.lastFrame.blobSha })
+      }
+      for (const ref of inputs.refImages) {
+        if (mediaInputs.length >= maxSources) break
+        mediaInputs.push({ role: 'reference', blobSha: ref.blobSha })
+      }
     }
     const durationSec = parseValidatedVideoDuration(
       node.config.durationSec,
@@ -2149,21 +2451,64 @@ async function dispatchWorkflowNode(
     const cap = deps.creative?.allowed(uid) ? deps.creative.capabilities(uid) : null
     const seconds = Math.max(1, Math.min(15, Math.round(Number(node.config.seconds) || 5)))
     const mode = str(node.config.mode)
-    if (mode === 'ambient' && cap) {
+    if (mode === 'ambient') {
       const soundRaw = str(node.config.sound)
       const sound = (AMBIENT_SOUNDS as readonly string[]).includes(soundRaw)
         ? (soundRaw as (typeof AMBIENT_SOUNDS)[number])
         : 'rain'
-      return runCreativeNode(deps, task, signal, {
-        node,
+      if (cap && !cap.audioOnly) {
+        return runCreativeNode(deps, task, signal, {
+          node,
+          runId,
+          userId,
+          uid,
+          job: { kind: 'ambient', sound, seconds },
+          op: 'audio.sfx',
+          mediaKind: 'audio',
+          progressLabel: '正在合成环境音...',
+        })
+      }
+      await reportNodeProgress(deps.pool, task.projectId, node.id, runId, 45, '正在本地合成免费环境音...')
+      const synth = audioOutput(localSound({ kind: 'ambient', sound, seconds }))
+      const bytes = synth.bytes!
+      const takeId = await createNodeTakeAndReserve(deps, task, {
+        ownerKind: 'bible',
+        nodeId: node.id,
         runId,
-        userId,
-        uid,
-        job: { kind: 'ambient', sound, seconds },
+        provider: 'studio-creative',
+        model: 'ambient',
         op: 'audio.sfx',
-        mediaKind: 'audio',
-        progressLabel: '正在合成环境音...',
+        request: { kind: 'ambient', sound, seconds },
+        prompt: null,
+        estCredits: 0n,
       })
+      const stored = await deps.blobs.put({
+        userId,
+        mime: synth.mime,
+        maxBytes: bytes.length,
+        source: bytes,
+        ref: { kind: 'take', id: takeId },
+      })
+      return {
+        activeTakeId: takeId,
+        takeId,
+        blobSha: stored.sha,
+        costCredits: 0n,
+        model: 'ambient',
+        takeMeta: {
+          workflowNodeId: node.id,
+          runId,
+          ...(synth.durationMs ? { durationMs: synth.durationMs } : {}),
+        },
+        outputData: {
+          mediaKind: 'audio',
+          blobSha: stored.sha,
+          mime: synth.mime,
+          takeId,
+          provider: 'studio-creative',
+          ...(synth.durationMs ? { durationMs: synth.durationMs } : {}),
+        },
+      }
     }
     const prompt = [inputs.text, str(node.config.prompt)].filter(Boolean).join('，').trim()
     if (!prompt) {
@@ -2189,29 +2534,43 @@ async function dispatchWorkflowNode(
   }
 
   if (node.kind === 'proc_upscale') {
-    const media = inputs.videos[0] ?? inputs.images[0]
+    const video = inputs.videos[0]
+    const image = inputs.images[0]
+    const media = video ?? image
     if (!media) {
       throw new MediaProviderError('INVALID_INPUT', false, '请先连接上游视频或图片节点再执行超分')
     }
-    const cap = deps.creative?.allowed(uid) ? deps.creative.capabilities(uid) : null
-    if (!cap?.upscale || !media.flowJob) {
-      throw new MediaProviderError(
-        'STUDIO_PROVIDER_UNCONFIGURED',
-        false,
-        '超分增强服务未配置或上游素材非 Google Flow 在线视频',
-      )
-    }
     const scale = node.config.scale === '4k' ? '4k' : '1080p'
-    return runCreativeNode(deps, task, signal, {
+    const cap = deps.creative?.allowed(uid) ? deps.creative.capabilities(uid) : null
+    if (cap?.upscale && media.flowJob) {
+      return runCreativeNode(deps, task, signal, {
+        node,
+        runId,
+        userId,
+        uid,
+        job: { kind: 'upscale', sourceId: media.takeId ?? media.nodeId, scale },
+        source: { flowJob: media.flowJob, durationMs: media.durationMs ?? undefined },
+        op: 'video.upscale',
+        mediaKind: 'video',
+        progressLabel: `正在执行 ${scale.toUpperCase()} 超分增强...`,
+      })
+    }
+    return runLocalUpscaleNode(deps, task, signal, {
       node,
       runId,
       userId,
-      uid,
-      job: { kind: 'upscale', sourceId: media.takeId ?? media.nodeId, scale },
-      source: { flowJob: media.flowJob, durationMs: media.durationMs ?? undefined },
-      op: 'video.upscale',
-      mediaKind: 'video',
-      progressLabel: `正在执行 ${scale.toUpperCase()} 超分增强...`,
+      media,
+      mediaKind: video ? 'video' : 'image',
+      scale,
+    })
+  }
+
+  if (node.kind === 'proc_extract_frame') {
+    return runExtractFrameNode(deps, task, signal, {
+      node,
+      runId,
+      userId,
+      inputs,
     })
   }
 

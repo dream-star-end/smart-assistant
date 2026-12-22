@@ -341,7 +341,21 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
                           e.dataTransfer.setData("application/x-studio-node-kind", spec.kind);
                           e.dataTransfer.effectAllowed = "copy";
                         }}
-                        onClick={() => onAddNode(spec.kind)}
+                        onClick={() => {
+                          if (
+                            spec.kind === "gen_sfx" &&
+                            providers?.creative &&
+                            !providers.creative.sfx
+                          ) {
+                            onAddNode(spec.kind, {
+                              mode: "ambient",
+                              sound: "rain",
+                              seconds: 5,
+                            });
+                          } else {
+                            onAddNode(spec.kind);
+                          }
+                        }}
                         className={`flex w-full items-center gap-2 px-[7px] py-1.5 rounded-md border border-border bg-bg cursor-pointer transition-colors duration-150 hover:border-accent hover:bg-elevated ${avail.available ? "" : "opacity-65"}`}
                         title={
                           avail.available
@@ -357,6 +371,11 @@ export function WorkflowPaletteSidebar(props: WorkflowPaletteSidebarProps) {
                             <span className="truncate text-meta font-medium text-fg">
                               {spec.label}
                             </span>
+                            {avail.available && avail.badge && (
+                              <span className="flex-none rounded bg-success-soft px-1 py-px text-micro font-medium text-success">
+                                {avail.badge}
+                              </span>
+                            )}
                             {!avail.available && (
                               <span className="flex-none rounded bg-warning-soft px-1 py-px text-micro font-medium text-warning">
                                 {avail.reason ?? "未开通"}

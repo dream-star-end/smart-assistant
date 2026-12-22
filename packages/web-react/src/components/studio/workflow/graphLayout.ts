@@ -50,15 +50,16 @@ const BODY_HEIGHT_BY_KIND: Record<WorkflowNodeKind, number> = {
   source_asset: 180,
   source_music: 128,
   gen_image: 304,
-  gen_video: 320,
+  gen_video: 332,
   gen_tts: 236,
   gen_music: 212,
-  gen_sfx: 188,
-  proc_upscale: 176,
+  gen_sfx: 224,
+  proc_extract_frame: 220,
+  proc_upscale: 196,
   proc_stt: 144,
   qa_inspect: 172,
   compare_select: 224,
-  compose_cut: 236,
+  compose_cut: 268,
 };
 
 /** Estimate visual card height for auto-layout, minimap, overlap avoidance, and viewport fitting. */
@@ -73,7 +74,11 @@ export function estimateNodeHeight(
   const footerHeight = 36;
   const hasOutput = Boolean(node.activeTakeId || node.outputData);
   const takesHeight =
-    hasOutput && (node.kind === "gen_image" || node.kind === "gen_video") ? 28 : 0;
+    hasOutput && node.kind === "gen_video"
+      ? 60
+      : hasOutput && node.kind === "gen_image"
+        ? 28
+        : 0;
   const errorHeight = node.lastError || node.status === "failed" ? 76 : 0;
   return NODE_HEADER_HEIGHT + portsHeight + bodyHeight + takesHeight + footerHeight + errorHeight;
 }
@@ -441,7 +446,15 @@ export interface RecommendedDownstreamNode {
 const RECOMMENDED_PRIORITY: Record<WorkflowPortType, readonly WorkflowNodeKind[]> = {
   text: ["gen_image", "gen_video", "gen_tts", "gen_music", "gen_sfx", "qa_inspect", "compare_select"],
   image: ["gen_video", "proc_upscale", "gen_image", "compare_select", "qa_inspect"],
-  video: ["compose_cut", "proc_upscale", "proc_stt", "qa_inspect", "gen_video", "compare_select"],
+  video: [
+    "compose_cut",
+    "proc_extract_frame",
+    "proc_upscale",
+    "proc_stt",
+    "qa_inspect",
+    "gen_video",
+    "compare_select",
+  ],
   audio: ["compose_cut", "proc_stt", "compare_select"],
   cues: ["compose_cut", "compare_select"],
   any: ["gen_video", "gen_image", "proc_upscale", "qa_inspect", "compose_cut", "compare_select"],

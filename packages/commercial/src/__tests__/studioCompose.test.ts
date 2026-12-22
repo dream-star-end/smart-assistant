@@ -250,6 +250,54 @@ describe('compose spec → argv (OCV5-588)', () => {
     assert.deepEqual(peaksFromPcm(pcm, 2), [0.5, 1])
     assert.deepEqual(peaksFromPcm(Buffer.alloc(0), 3), [0, 0, 0])
   })
+
+  test('upscale op builds bounded lanczos+unsharp argv for video and image and rejects bad dims/names', () => {
+    const vid = buildCommand({
+      op: 'upscale',
+      file: 'in.mp4',
+      mediaKind: 'video',
+      width: 1920,
+      height: 1080,
+    })
+    assert.equal(vid.argv[0], 'ffmpeg')
+    assert.deepEqual(vid.outputs, ['upscaled.mp4'])
+    assert.ok(vid.argv.includes('-filter_threads'))
+    assert.ok(vid.argv.includes('libx264'))
+    assert.ok(vid.argv.includes('yuv420p'))
+    assert.ok(vid.argv.includes('+faststart'))
+    const vidVf = vid.argv[vid.argv.indexOf('-vf') + 1]!
+    assert.equal(
+      vidVf,
+      'scale=w=1920:h=1080:force_original_aspect_ratio=decrease:flags=lanczos,pad=ceil(iw/2)*2:ceil(ih/2)*2,unsharp=5:5:0.75:5:5:0.0',
+    )
+    assert.equal(vid.argv.at(-1), '/work/out/upscaled.mp4')
+
+    const img = buildCommand({
+      op: 'upscale',
+      file: 'in.png',
+      mediaKind: 'image',
+      width: 3840,
+      height: 2160,
+    })
+    assert.deepEqual(img.outputs, ['upscaled.png'])
+    assert.ok(img.argv.includes('-frames:v'))
+    assert.ok(img.argv.includes('rgb24'))
+    const imgVf = img.argv[img.argv.indexOf('-vf') + 1]!
+    assert.equal(
+      imgVf,
+      'scale=w=3840:h=2160:force_original_aspect_ratio=decrease:flags=lanczos,unsharp=5:5:0.75:5:5:0.0',
+    )
+    assert.equal(img.argv.at(-1), '/work/out/upscaled.png')
+
+    assert.throws(
+      () => buildCommand({ op: 'upscale', file: '../bad.mp4', mediaKind: 'video', width: 1920, height: 1080 }),
+      ComposeSpecError,
+    )
+    assert.throws(
+      () => buildCommand({ op: 'upscale', file: 'in.mp4', mediaKind: 'video', width: 8000, height: 1080 }),
+      ComposeSpecError,
+    )
+  })
 })
 
 describe('subtitles (OCV5-588)', () => {

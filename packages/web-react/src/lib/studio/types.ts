@@ -214,9 +214,11 @@ export interface ProvidersView {
     subscriptionMusic?: boolean
     sharedEdge?: boolean
     sfx: boolean
+    ambient?: boolean
     engine: boolean
     edge: boolean
     upscale: boolean
+    upscaleMode?: 'flow' | 'local' | 'off'
     pooled?: boolean
   }
   kinds: ProviderKindView[]

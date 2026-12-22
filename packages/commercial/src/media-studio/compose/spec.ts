@@ -56,6 +56,7 @@ export type ComposeOp =
   | { op: 'frames'; file: string; times: number[] }
   | { op: 'filmstrip'; file: string; durationSec: number; count: number; height: number }
   | { op: 'waveform_pcm'; file: string }
+  | { op: 'upscale'; file: string; mediaKind: 'video' | 'image'; width: number; height: number }
   | { op: 'compose'; spec: ComposeSpec }
 
 export interface ComposeSpec {
@@ -411,6 +412,76 @@ function buildUnbounded(op: ComposeOp): BuiltCommand {
         perFileCapBytes: OUTPUT_CAP.pcm,
         outputs: ['pcm.raw'],
       }
+    case 'upscale': {
+      if (op.mediaKind !== 'video' && op.mediaKind !== 'image') {
+        throw new ComposeSpecError('upscale mediaKind must be video or image')
+      }
+      const w = Math.trunc(inRange(op.width, 64, 3840, 'width'))
+      const h = Math.trunc(inRange(op.height, 64, 2160, 'height'))
+      if (op.mediaKind === 'video') {
+        const vf = `scale=w=${w}:h=${h}:force_original_aspect_ratio=decrease:flags=lanczos,pad=ceil(iw/2)*2:ceil(ih/2)*2,unsharp=5:5:0.75:5:5:0.0`
+        return {
+          argv: [
+            'ffmpeg',
+            '-hide_banner',
+            '-loglevel',
+            'error',
+            '-nostdin',
+            '-y',
+            '-t',
+            String(LIMITS.maxTotalSec),
+            '-i',
+            inPath(op.file),
+            '-vf',
+            vf,
+            '-c:v',
+            'libx264',
+            '-preset',
+            'medium',
+            '-crf',
+            '18',
+            '-pix_fmt',
+            'yuv420p',
+            '-c:a',
+            'copy',
+            '-fs',
+            String(OUTPUT_CAP.final),
+            '-movflags',
+            '+faststart',
+            outPath('upscaled.mp4'),
+          ],
+          timeoutMs: 300_000,
+          maxOutputBytes: OUTPUT_CAP.final,
+          perFileCapBytes: OUTPUT_CAP.final,
+          outputs: ['upscaled.mp4'],
+        }
+      }
+      const vf = `scale=w=${w}:h=${h}:force_original_aspect_ratio=decrease:flags=lanczos,unsharp=5:5:0.75:5:5:0.0`
+      const imgCap = OUTPUT_CAP.image * 2
+      return {
+        argv: [
+          'ffmpeg',
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-nostdin',
+          '-y',
+          '-i',
+          inPath(op.file),
+          '-vf',
+          vf,
+          '-frames:v',
+          '1',
+          '-pix_fmt',
+          'rgb24',
+          outPath('upscaled.png'),
+        ],
+        timeoutMs: 60_000,
+        maxOutputBytes: imgCap,
+        perFileCapBytes: imgCap,
+        outputs: ['upscaled.png'],
+      }
+    }
     case 'compose':
       return buildCompose(op.spec)
   }

@@ -98,6 +98,27 @@ async function enrichMusicCatalogAvailability(
   }
 }
 
+export function enrichCreativeCapabilities(
+  studio: Pick<StudioHttpDeps, 'creative' | 'compose'>,
+  userId: string,
+): Record<string, unknown> | undefined {
+  const composeReady = Boolean(studio.compose?.configured())
+  const base = studio.creative?.allowed(userId) ? studio.creative.capabilities(userId) : null
+  if (!base && !composeReady) return undefined
+  const flowUpscale = Boolean(base?.upscale)
+  const upscaleMode: 'flow' | 'local' | 'off' = flowUpscale
+    ? 'flow'
+    : composeReady
+      ? 'local'
+      : 'off'
+  return {
+    ...(base ?? { sfx: false, engine: false, edge: false }),
+    upscale: flowUpscale || composeReady,
+    upscaleMode,
+    ambient: Boolean(studio.creative),
+  }
+}
+
 async function describeProvidersResponse(
   studio: StudioHttpDeps,
   user: { id: string; role?: string },
@@ -117,9 +138,7 @@ async function describeProvidersResponse(
       studio.pool,
     ),
   ])
-  const creative = studio.creative?.allowed(user.id)
-    ? studio.creative.capabilities(user.id)
-    : undefined
+  const creative = enrichCreativeCapabilities(studio, user.id)
   return {
     ...base,
     ...(directorModels ? { directorModels } : {}),
