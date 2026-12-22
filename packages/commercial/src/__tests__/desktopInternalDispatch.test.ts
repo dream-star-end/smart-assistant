@@ -4,6 +4,7 @@ import {
   DESKTOP_ENGINE_NOT_ENABLED,
   DESKTOP_REMOTE_RELAY_ALLOWED_POST_PATHS,
   classifyDesktopPath,
+  desktopMasterInternalAction,
   desktopRemoteRelayAction,
   desktopRuntimeManifestAction,
   parseDesktopRemoteRelayPath,
@@ -81,6 +82,34 @@ describe("desktop 18445 whitelist", () => {
     assert.equal(desktopRemoteRelayAction("master", "remoteRelayRpc"), "handle");
     assert.equal(desktopRemoteRelayAction("egress", "remoteRelayBinding"), "not_found");
     assert.equal(desktopRemoteRelayAction("egress", "remoteRelayRpc"), "not_found");
+  });
+
+  test("marketplace sync, platform prompt slots, and delegate remote-lane routes are master-only whitelisted", () => {
+    assert.equal(classifyDesktopPath("GET", "/internal/v3/marketplace/sync"), "marketplaceSync");
+    assert.equal(classifyDesktopPath("POST", "/internal/v3/marketplace/sync"), "not_found");
+    assert.equal(classifyDesktopPath("GET", "/internal/v3/platform-prompt-slots"), "platformPromptSlots");
+    assert.equal(classifyDesktopPath("POST", "/internal/v3/platform-prompt-slots"), "not_found");
+    assert.equal(
+      classifyDesktopPath("POST", "/internal/v3/delegate/remote-lane/ensure"),
+      "delegateRemoteLaneEnsure",
+    );
+    assert.equal(classifyDesktopPath("GET", "/internal/v3/delegate/remote-lane/ensure"), "not_found");
+    assert.equal(
+      classifyDesktopPath("POST", "/internal/v3/delegate/remote-lane/release"),
+      "delegateRemoteLaneRelease",
+    );
+    assert.equal(classifyDesktopPath("GET", "/internal/v3/delegate/remote-lane/release"), "not_found");
+
+    for (const kind of [
+      "marketplaceSync",
+      "platformPromptSlots",
+      "delegateRemoteLaneEnsure",
+      "delegateRemoteLaneRelease",
+    ] as const) {
+      assert.equal(desktopMasterInternalAction("master", kind), "handle");
+      assert.equal(desktopMasterInternalAction("egress", kind), "not_found");
+    }
+    assert.equal(desktopMasterInternalAction("master", "messages"), "not_found");
   });
 
   test("desktop allows remote_pool placement across remote engines and rejects local models", () => {

@@ -25,6 +25,7 @@ import {
   type createMasterCc5Runtime,
 } from '../agent-sandbox/cc5Runtime.js'
 import {
+  type ContainerIdentity,
   ContainerIdentityError,
   type ContainerIdentityRepo,
   verifyContainerIdentity,
@@ -73,6 +74,11 @@ export type DelegateRemoteLaneHandler = (
 
 export interface DelegateRemoteLaneDeps {
   identityRepo: ContainerIdentityRepo
+  verify?: (
+    req: IncomingMessage,
+    ctx: { hostUuid: string; boundIp: string },
+  ) => Promise<ContainerIdentity>
+  runtimeKind?: 'docker' | 'desktop'
   pool: Pool
   flavorIdentity: ReturnType<typeof assertFlavorIdentity>
   env: Cc5PolicyEnvironment
@@ -454,7 +460,9 @@ export function makeDelegateRemoteLaneHandler(
 
     let identity: Awaited<ReturnType<typeof verifyContainerIdentity>>
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+      identity = await (deps.verify
+        ? deps.verify(req, ctx)
+        : verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization))
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         sendJsonResponse(res, 401, { error: { code: 'UNAUTHORIZED', message: 'identity verification failed' } }, requestId)
@@ -674,6 +682,7 @@ export function makeDelegateRemoteLaneHandler(
         .digest('hex')
 
       let admittedDispatch: { dispatchId: string; ownerId: string; leaseEpoch: number; attemptNo: number } | null = null
+      const runtimeKind = deps.runtimeKind ?? 'docker'
       try {
         const admit = await admitDispatchTx(deps.pool, {
           dispatchId,
@@ -688,7 +697,7 @@ export function makeDelegateRemoteLaneHandler(
           anchorSeq: null,
           leaseTtlMs: TURN_LEASE_TTL_MS,
           agentContainerId: identity.containerId,
-          runtimeKind: 'docker',
+          runtimeKind,
         })
         if (admit.kind !== 'admitted') {
           throw new Error(`DELEGATE_REMOTE_LANE_DISPATCH_${admit.kind.toUpperCase()}`)
@@ -741,7 +750,7 @@ export function makeDelegateRemoteLaneHandler(
           ownerId: admittedDispatch.ownerId,
           leaseEpoch: admittedDispatch.leaseEpoch,
           agentContainerId: identity.containerId,
-          runtimeKind: 'docker',
+          runtimeKind,
         })
         sendJsonResponse(res, 200, {
           canonicalModel: entry.canonicalModel,

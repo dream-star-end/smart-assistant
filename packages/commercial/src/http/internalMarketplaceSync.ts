@@ -17,6 +17,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { sendJson as kernelSendJson } from '@openclaude/kernel'
 import {
+  type ContainerIdentity,
   ContainerIdentityError,
   type ContainerIdentityRepo,
   verifyContainerIdentity,
@@ -46,6 +47,7 @@ export type MarketplaceSyncHandler = (
 
 export interface MarketplaceSyncDeps {
   identityRepo: ContainerIdentityRepo
+  verify?: (req: IncomingMessage, ctx: MarketplaceSyncCtx) => Promise<ContainerIdentity>
   logger?: Logger
   /** Boot-verified deployment identity, never supplied by the HTTP caller. */
   flavorIdentity?: FlavorIdentity
@@ -90,7 +92,9 @@ export function makeMarketplaceSyncHandler(deps: MarketplaceSyncDeps): Marketpla
 
     let identity: Awaited<ReturnType<typeof verifyContainerIdentity>>
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+      identity = await (deps.verify
+        ? deps.verify(req, ctx)
+        : verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization))
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         log.child({ requestId }).warn('identity_failed', { errcode: err.code })

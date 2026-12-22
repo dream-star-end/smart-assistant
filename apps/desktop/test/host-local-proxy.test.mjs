@@ -236,6 +236,21 @@ test('MASTER_PATH_ALLOWLIST includes POST /internal/v3/turn-cancel-if-queued', (
   )
 })
 
+test('MASTER_PATH_ALLOWLIST includes marketplace sync, platform prompt slots, and delegate remote-lane routes', () => {
+  for (const required of [
+    { method: 'GET', path: '/internal/v3/marketplace/sync' },
+    { method: 'GET', path: '/internal/v3/platform-prompt-slots' },
+    { method: 'POST', path: '/internal/v3/delegate/remote-lane/ensure' },
+    { method: 'POST', path: '/internal/v3/delegate/remote-lane/release' },
+  ]) {
+    assert.equal(
+      MASTER_PATH_ALLOWLIST.some((r) => r.method === required.method && r.path === required.path),
+      true,
+      `missing ${required.method} ${required.path}`,
+    )
+  }
+})
+
 test('matchRemoteRelayRoute strictly validates UUID and allowlisted suffixes', () => {
   const uuid = '11111111-2222-4333-8444-555555555555'
   assert.deepEqual(
@@ -398,6 +413,140 @@ test('18792 masterProxy forwards remote-relay binding/control with bridge auth a
 
     // None of the rejected requests reached upstream
     assert.equal(seen.length, 2)
+  } finally {
+    await master.stop()
+    await egress.stop()
+    await new Promise((r) => upstream.close(r))
+  }
+})
+
+test('18792 masterProxy forwards marketplace sync, platform prompt slots, and delegate remote-lane routes and blocks wrong methods/egress', async () => {
+  const https = await import('node:https')
+  const seen = []
+  const upstream = https.createServer({
+    key: pem('origin.key'),
+    cert: pem('origin.crt'),
+    ca: pem('ca.crt'),
+    requestCert: true,
+    rejectUnauthorized: true,
+    minVersion: 'TLSv1.3',
+    maxVersion: 'TLSv1.3',
+  }, (req, res) => {
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => {
+      seen.push({
+        method: req.method,
+        url: req.url,
+        authorization: req.headers.authorization,
+        identityOnly: req.headers['x-oc-identity-only'],
+        turnPromptScope: req.headers['x-oc-turn-prompt-scope'],
+        body: Buffer.concat(chunks).toString('utf8'),
+      })
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, method: req.method, path: req.url }))
+    })
+  })
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+  const origin = `https://127.0.0.1:${upstream.address().port}`
+  const identity = identityWithSession()
+  const pin = spkiSha256Base64FromPem(pem('origin.crt'))
+  const gwToken = createLahGwToken()
+  const lahToken = createLahToken()
+
+  const master = createMasterProxy({
+    port: 0,
+    lahGwToken: gwToken,
+    identity,
+    registerOrigin: origin,
+    spkiPin: pin,
+    deviceCaPem: pem('ca.crt'),
+  })
+  const egress = createEgressProxy({
+    port: 0,
+    lahToken,
+    identity,
+    egressOrigin: origin,
+    spkiPin: pin,
+    deviceCaPem: pem('ca.crt'),
+  })
+  await master.start()
+  await egress.start()
+  const gwHeaders = { authorization: `Bearer ${gwToken}` }
+  try {
+    // 1) GET /internal/v3/marketplace/sync with identity-only + turn prompt scope headers
+    const syncRes = await jsonRequest(master.port, {
+      method: 'GET',
+      path: '/internal/v3/marketplace/sync',
+      headers: {
+        ...gwHeaders,
+        'x-oc-identity-only': '1',
+        'x-oc-turn-prompt-scope': `webchat:${'a'.repeat(64)}`,
+      },
+    })
+    assert.equal(syncRes.status, 200)
+
+    // 2) GET /internal/v3/platform-prompt-slots with query string
+    const slotsRes = await jsonRequest(master.port, {
+      method: 'GET',
+      path: '/internal/v3/platform-prompt-slots?privacyOnly=1&sessionId=s-1',
+      headers: gwHeaders,
+    })
+    assert.equal(slotsRes.status, 200)
+
+    // 3) POST /internal/v3/delegate/remote-lane/ensure
+    const ensureRes = await jsonRequest(master.port, {
+      method: 'POST',
+      path: '/internal/v3/delegate/remote-lane/ensure',
+      headers: { ...gwHeaders, 'content-type': 'application/json' },
+      body: '{"sessionKey":"delegate:s1","model":"antigravity-gemini-4-carbon-remote"}',
+    })
+    assert.equal(ensureRes.status, 200)
+
+    // 4) POST /internal/v3/delegate/remote-lane/release
+    const releaseRes = await jsonRequest(master.port, {
+      method: 'POST',
+      path: '/internal/v3/delegate/remote-lane/release',
+      headers: { ...gwHeaders, 'content-type': 'application/json' },
+      body: '{"sessionKey":"delegate:s1","operationId":"11111111-2222-4333-8444-555555555555"}',
+    })
+    assert.equal(releaseRes.status, 200)
+
+    assert.equal(seen.length, 4)
+    assert.equal(seen[0].url, '/internal/v3/marketplace/sync')
+    assert.equal(seen[0].identityOnly, '1')
+    assert.equal(seen[0].turnPromptScope, `webchat:${'a'.repeat(64)}`)
+    assert.match(String(seen[0].authorization || ''), /^Bearer oc-v3\./)
+    assert.equal(seen[1].url, '/internal/v3/platform-prompt-slots?privacyOnly=1&sessionId=s-1')
+    assert.equal(seen[2].url, '/internal/v3/delegate/remote-lane/ensure')
+    assert.match(seen[2].body, /antigravity-gemini-4-carbon-remote/)
+    assert.equal(seen[3].url, '/internal/v3/delegate/remote-lane/release')
+
+    // Wrong methods -> 405 on masterProxy
+    for (const bad of [
+      { method: 'POST', path: '/internal/v3/marketplace/sync', body: '{}' },
+      { method: 'POST', path: '/internal/v3/platform-prompt-slots', body: '{}' },
+      { method: 'GET', path: '/internal/v3/delegate/remote-lane/ensure' },
+      { method: 'GET', path: '/internal/v3/delegate/remote-lane/release' },
+    ]) {
+      const r = await jsonRequest(master.port, { ...bad, headers: gwHeaders })
+      assert.equal(r.status, 405, `expected 405 for ${bad.method} ${bad.path}, got ${r.status}`)
+    }
+
+    // Egress proxy (18791) strictly blocks all 4 with 404
+    const egressHeaders = { authorization: `Bearer ${lahToken}` }
+    for (const blocked of [
+      { method: 'GET', path: '/internal/v3/marketplace/sync' },
+      { method: 'GET', path: '/internal/v3/platform-prompt-slots' },
+      { method: 'POST', path: '/internal/v3/delegate/remote-lane/ensure', body: '{}' },
+      { method: 'POST', path: '/internal/v3/delegate/remote-lane/release', body: '{}' },
+    ]) {
+      const r = await jsonRequest(egress.port, { ...blocked, headers: egressHeaders })
+      assert.equal(r.status, 404, `expected 404 on egress for ${blocked.method} ${blocked.path}, got ${r.status}`)
+    }
+
+    // None of the rejected requests reached upstream
+    assert.equal(seen.length, 4)
   } finally {
     await master.stop()
     await egress.stop()
