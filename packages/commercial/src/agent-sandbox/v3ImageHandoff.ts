@@ -7,7 +7,10 @@ import { lstat, readFile, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { RUNTIME_CHANNEL_LABEL_KEY } from "../compute-pool/containerService.js";
-import { atImageBoundary, cancelImageReservation, claimImagePeers } from "../dispatch/imageHandoffGate.js";
+import {
+  atImageBoundary, cancelImageReservation, claimImagePeers, imageBoundaryEdge,
+  IMAGE_VERIFY_BURST_MS, signalImageBoundary, withdrawImageYield,
+} from "../dispatch/imageHandoffGate.js";
 import { isContainerStopFenced } from "../dispatch/containerStopFence.js";
 import { isV5Channel } from "../runtimeChannel.js";
 import { RUNTIME_BOOT_HASH_LABEL_KEY, RUNTIME_RELEASE_LABEL_KEY } from "./platformBundle.js";
@@ -112,11 +115,17 @@ async function coldChange(
 }
 
 async function inspectBoundary(deps: V3SupervisorDeps, s: V3ContainerStatus, release: string) {
-  const r = await deps.pool.query<{version: string; busy: boolean}>(
-    `SELECT lock_version::text AS version, EXISTS (
-        SELECT 1 FROM turn_dispatches
-         WHERE agent_container_id=$1::bigint AND status IN ('admitted','accepted','rejecting')
-      ) AS busy FROM deploy_state
+  // A visible row might be a terminal CAS still awaiting commit. Count any
+  // such row as busy. Only two non-updating rows can relax the browser hint.
+  const r = await deps.pool.query<{version: string; busy: boolean; overlap: boolean}>(
+    `SELECT lock_version::text AS version, active.n > 0 AS busy, active.steady > 1 AS overlap
+      FROM deploy_state CROSS JOIN (
+        SELECT count(*) AS n, count(*) FILTER (WHERE steady) AS steady FROM (
+          SELECT xmax = 0 AS steady FROM turn_dispatches
+           WHERE agent_container_id=$1::bigint AND status IN ('admitted','accepted','rejecting')
+           LIMIT 2
+        ) AS visible
+      ) AS active
       WHERE singleton=true AND phase='stable' AND candidate_slot IS NULL AND active_release=$2::text`,
     [String(s.containerId), release],
   );
@@ -128,21 +137,27 @@ async function handoff(
   readPointer: typeof sealedPointer, readAbi: typeof sealedBootAbi,
 ): Promise<"defer" | "removed"> {
   const id = status.containerId;
+  const edge = imageBoundaryEdge(id);
   const desired = resolveReadyDesiredRuntime(deps);
   if (!desired) { atImageBoundary(id); return "defer"; }
   const raw = await readPointer(deps);
   const change = await coldChange(deps, status, raw, readAbi);
+  if (edge !== imageBoundaryEdge(id)) return "defer";
   if (!change) { atImageBoundary(id); return "defer"; }
   const snapshot = await inspectBoundary(deps, status, release);
+  if (edge !== imageBoundaryEdge(id)) return "defer";
   if (!snapshot?.version) { atImageBoundary(id); return "defer"; }
   const defer = () => {
-    atImageBoundary(id, retry);
-    cancelImageReservation(id);
+    if (imageBoundaryEdge(id) === edge) {
+      atImageBoundary(id, retry);
+      cancelImageReservation(id);
+    }
     return "defer" as const;
   };
   if (snapshot.busy !== false) return defer();
 
   const target = await deps.docker.getImage(deps.image).inspect().catch(() => null);
+  if (edge !== imageBoundaryEdge(id)) return "defer";
   if (!target || target.Id !== desired.imageId ||
       !target.Config?.Labels?.["oc.runtime.features"]?.split(/\s+/).includes("v3-sink")) {
     atImageBoundary(id);
@@ -202,20 +217,25 @@ export function makeImageHandoff(
   readPointer = sealedPointer, readAbi = sealedBootAbi, serving = turnHostServing,
 ): NonNullable<V3SupervisorDeps["imageHandoff"]> {
   let afterId = "";
+  type Denial = { id: number; edge: symbol; raw: string };
+  const checks = new Map<number, { until: number; result: Promise<boolean | Denial> }>();
   const resume = async (uid: number, expected: string) => {
     try {
       const current = await getV3ContainerStatus(deps, uid);
       if (current?.dockerContainerId !== expected) return;
+      const edge = imageBoundaryEdge(current.containerId);
       if (!await coldChange(deps, current, await readPointer(deps), readAbi)) {
-        atImageBoundary(current.containerId);
+        if (imageBoundaryEdge(current.containerId) === edge) atImageBoundary(current.containerId);
         return;
       }
       // Discovery must not turn a busy PG row into periodic foreground
       // readiness/self-heal attempts. The singleflight repeats this check.
       const snapshot = await inspectBoundary(deps, current, release);
+      if (imageBoundaryEdge(current.containerId) !== edge) return;
       if (!snapshot?.version) { atImageBoundary(current.containerId); return; }
       if (snapshot.busy !== false) {
         atImageBoundary(current.containerId, () => resume(uid, expected));
+        if (snapshot.overlap) withdrawImageYield(current.containerId, edge);
         cancelImageReservation(current.containerId);
         return;
       }
@@ -224,6 +244,38 @@ export function makeImageHandoff(
       supervisorLog.warn("image handoff: background ensure deferred", { uid });
     }
   };
+  const probe = async (uid: number): Promise<boolean | Denial> => {
+    const current = await getV3ContainerStatus(deps, uid);
+    if (!current || !deps.runtimeTuple?.releasePath) return false;
+    if (current.retiring && current.hostId === deps.selfHostId) return true;
+    if (!eligible(deps, current)) return false;
+
+    // The success outbox can be delivered after survivor commit but BEFORE
+    // the sealed pointer is published. Missing cold-change proof is NOT
+    // evidence of activation. Defer only the bounded verify callback; an
+    // old, absent or disabled pointer never grants permission to recycle.
+    const raw = await readPointer(deps);
+    if (!matchesImageReceipt(deps, raw)) return true;
+    const edge = imageBoundaryEdge(current.containerId);
+    const snapshot = await inspectBoundary(deps, current, release);
+    if (!snapshot?.version) return true;
+    const target = JSON.parse(raw);
+    const base = current.labels?.[RUNTIME_RELEASE_LABEL_KEY] ?? "";
+    if (current.imageId === target.image && current.labels?.[RUNTIME_BOOT_HASH_LABEL_KEY] === target.boot &&
+        RELEASE.test(base) && await serving(current, base, target.release)) {
+      return await readPointer(deps) !== raw;
+    }
+    if (!await coldChange(deps, current, raw, readAbi)) return true;
+    const id = current.containerId;
+    if (imageBoundaryEdge(id) !== edge) return true;
+    atImageBoundary(id, () => resume(uid, current.dockerContainerId));
+    // Coalesce same-tick ready probes with the terminal path. A first arm
+    // also covers a terminal that raced this initial observation.
+    if (!snapshot.busy || !edge) signalImageBoundary(id, 0);
+    if (snapshot.overlap) withdrawImageYield(id, edge);
+    const armed = imageBoundaryEdge(id);
+    return snapshot.busy === true && armed ? { id, edge: armed, raw } : true;
+  };
   return {
     retire: s => handoff(deps, s, release, () => resume(s.userId, s.dockerContainerId), readPointer, readAbi),
     async beforeVerify(userId) {
@@ -231,30 +283,31 @@ export function makeImageHandoff(
       // runtime it is supposed to verify. Do not provision a missing writer.
       const uid = Number(userId);
       if (!Number.isSafeInteger(uid) || uid <= 0 || !isV5Channel()) return false;
-      const current = await getV3ContainerStatus(deps, uid);
-      if (!current || !deps.runtimeTuple?.releasePath) return false;
-      if (current.retiring && current.hostId === deps.selfHostId) return true;
-      if (!eligible(deps, current)) return false;
-
-      // The success outbox can be delivered after survivor commit but BEFORE
-      // the sealed pointer is published. Missing cold-change proof is NOT
-      // evidence of activation. Defer only the bounded verify callback; an
-      // old, absent or disabled pointer never grants permission to recycle.
-      const raw = await readPointer(deps);
-      if (!matchesImageReceipt(deps, raw)) return true;
-      const snapshot = await inspectBoundary(deps, current, release);
-      if (!snapshot?.version) return true;
-      const target = JSON.parse(raw);
-      const base = current.labels?.[RUNTIME_RELEASE_LABEL_KEY] ?? "";
-      if (current.imageId === target.image && current.labels?.[RUNTIME_BOOT_HASH_LABEL_KEY] === target.boot &&
-          RELEASE.test(base) && await serving(current, base, target.release)) {
-        return await readPointer(deps) !== raw;
+      // Scope is this immutable supervisor generation and uid. Join only a
+      // proven cold, busy denial. A positive, error, or unknown result must
+      // never authorize another caller, including concurrent waiters.
+      const prior = checks.get(uid);
+      if (prior && performance.now() < prior.until) {
+        const controller = new AbortController();
+        const denial = await Promise.race([
+          prior.result,
+          delay(Math.max(0, prior.until - performance.now()), undefined, { signal: controller.signal, ref: false }),
+        ]).catch(() => undefined).finally(() => controller.abort());
+        if (typeof denial === "object" && await readPointer(deps) === denial.raw &&
+            performance.now() < prior.until && checks.get(uid) === prior &&
+            imageBoundaryEdge(denial.id) === denial.edge) return true;
       }
-      if (!await coldChange(deps, current, raw, readAbi)) return true;
-      const retry = () => resume(uid, current.dockerContainerId);
-      atImageBoundary(current.containerId, retry);
-      if (!snapshot.busy) void retry();
-      return true;
+      const check = { until: performance.now() + IMAGE_VERIFY_BURST_MS, result: probe(uid) };
+      if (checks.size >= 512) checks.delete(checks.keys().next().value!);
+      checks.set(uid, check);
+      let retain = false;
+      try {
+        const result = await check.result;
+        retain = typeof result === "object";
+        return result !== false;
+      } finally {
+        if (!retain && checks.get(uid) === check) checks.delete(uid);
+      }
     },
     async discover(limit) {
       if (limit < 1 || !isV5Channel()) return 0;

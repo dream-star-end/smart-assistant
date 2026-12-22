@@ -9,6 +9,7 @@ export V5_REMOTE_RELAY_STATE_FILE="$t/state" V5_REMOTE_RELAY_ACTIVE_SOCK="$t/act
 export V5_REMOTE_RELAY_SOCK_PREFIX="$t/remote-relay" V5_DUAL_SLOT_RECOVERY_LOCK="$t/recovery"
 source "$SCRIPT_DIR/v5-lease-lib.sh"
 source "$SCRIPT_DIR/lib/v5-selfhost-prewarm.sh"
+source <(awk '/^v5_selfhost_cursor_managed\(\)/ {p=1} p{print} /^}/{p=0}' "$SCRIPT_DIR/lib/v5-selfhost-train-guards.sh")
 source "$SCRIPT_DIR/v5-selfhost-remote-relay-lib.sh"
 source "$SCRIPT_DIR/lib/v5-selfhost-release-policy.sh"
 source "$SCRIPT_DIR/lib/v5-selfhost-flip-capacity.sh"
@@ -289,6 +290,71 @@ budget_case() (
   OC_HOST_WAIT_TIMEOUT_SEC=1 OC_HOST_RELEASE_GRACE_SEC=1 OC_HOST_POLL_INTERVAL_SEC=0.05 run_job heavy 75 plan_turn
   grep -q 'timeout=absolute release_ms=1000' "$t/error"
   [[ "$(wc -l < "$t/ran")" == 3 ]]
+  # OCV5-1541: a real budget hold, then drain after obtaining deploy.lock,
+  # must not give a new heavy command the next planner's place.
+  (
+    local before stamp SLOTS_DIR LEASE_DB_PATH
+    lease_sql ".backup '$t/turn-drain.db'"
+    LEASE_DB="$t/turn-drain.db"
+    export OC_HOST_LEASE_DB_PATH="$LEASE_DB" OC_HOST_GATE_SLOTS_DIR="$t/drain-slots"
+    mkdir -m 700 "$OC_HOST_GATE_SLOTS_DIR"
+    : >"$OC_HOST_GATE_SLOTS_DIR/joint.admission"
+    before="$(<"$turn")"
+    turn="$OC_HOST_GATE_SLOTS_DIR/plan.turn"
+    states[remote-relay@B.service]=active
+    prewarm_quiesce() { touch "$t/probe-passed"; return 1; }
+    dispatch_train
+    [[ ! -e "$turn" ]]  # a drain cannot create a reservation of its own
+    printf '%s\n' "$before" >"$turn"
+    dispatch_train
+    [[ "$(<"$turn")" == "$before" && ! -e "$t/probe-passed" ]]
+    flock -xn "$LEASE_DEPLOY_LOCK" true
+    flock -xn "$OC_HOST_GATE_SLOTS_DIR/joint.admission" true
+    run_job heavy 75 plan_turn
+    SLOTS_DIR="$OC_HOST_GATE_SLOTS_DIR"
+    LEASE_DB_PATH="$LEASE_DB"
+    # Replay boundary timestamps on the same locked path. dispatch_train
+    # sources the module afresh each tick, restoring the real boot clock.
+    exec 8>"$LEASE_DEPLOY_LOCK"
+    flock -xn 8
+    selfhost_turn_clock() { echo "$stamp"; }
+    _now_ms() { echo "$((stamp * 1000))"; }
+    source <(awk '/^_plan_turn\(\)/ {p=1} p{print} /^}/{p=0}' "$gate")
+    before="$seq 1000 1000"
+    printf '%s\n' "$before" >"$turn"
+    stamp=1032; selfhost_finish_plan_turn "$seq" 75
+    # Real handoff gaps: refills at +33..63s, next probes at +66..76s.
+    for stamp in 1033 1035 1037 1051 1054 1063 1066 1067 1070 1074; do
+      expect 0 _plan_turn
+    done
+    stamp=1074; selfhost_finish_plan_turn "$seq" 75
+    [[ "$(<"$turn")" == "$before" ]]
+    stamp=1075; expect 1 _plan_turn
+    stamp=1076; selfhost_finish_plan_turn "$seq" 75; expect 1 _plan_turn
+    # Keep the original hard stop and development cooldown through a drain.
+    printf '%s 1000 3090\nheavy-drain-v1\n' "$seq" >"$turn"
+    stamp=3099; selfhost_finish_plan_turn "$seq" 75; expect 0 _plan_turn
+    stamp=3100; selfhost_finish_plan_turn "$seq" 75; expect 1 _plan_turn
+    stamp=3189; selfhost_offer_turn "$SLOTS_DIR" "$seq" 1; expect 1 _plan_turn
+    stamp=3190; selfhost_offer_turn "$SLOTS_DIR" "$seq" 1; expect 0 _plan_turn
+    # A mismatched or cancelled ride must not keep an active hint.
+    selfhost_finish_plan_turn "$((seq+1))" 75
+    [[ ! -e "$turn" ]]
+    selfhost_offer_turn "$SLOTS_DIR" "$seq" 1
+    lease_sql "UPDATE lease SET status='cancelled' WHERE id='ride';"
+    selfhost_finish_plan_turn "$seq" 75
+    [[ ! -e "$turn" ]]
+    lease_sql "UPDATE lease SET status='registered' WHERE id='ride';"
+    selfhost_offer_turn "$SLOTS_DIR" "$seq" 1
+    exec 8>&-
+    JOB=stopping dispatch_train
+    [[ ! -e "$turn" && ! -e "$t/probe-passed" ]]
+    selfhost_offer_turn "$SLOTS_DIR" "$seq" 1
+    states[remote-relay@B.service]=inactive
+    dispatch_train
+    [[ ! -e "$turn" && -e "$t/probe-passed" ]]
+    echo '1541: drain preserves only the original turn; no extension or fresh grant'
+  )
   lease_sql "UPDATE lease SET status='cancelled' WHERE id='ride';"
   run_job heavy 0
   lease_sql "UPDATE lease SET status='registered' WHERE id='ride';"

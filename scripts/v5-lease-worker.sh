@@ -1486,7 +1486,7 @@ dispatch_train() {
   local planning_rc=0
   if [[ "${DEPLOY_BIN:-}" == "$LEASE_REPO_ROOT/scripts/deploy-v5-selfhost.sh" ]]; then
     source "$SCRIPT_DIR/lib/v5-selfhost-batch-admission.sh" || { exec 8>&-; wlog "batch admission unavailable"; return 0; }
-    selfhost_try_planning_lock "$turn_seq" || planning_rc=$?
+    selfhost_try_planning_lock "$turn_seq" await-capacity || planning_rc=$?
   else
     flock -n 8 || planning_rc=1
   fi
@@ -1511,6 +1511,9 @@ dispatch_train() {
     if ! /usr/bin/python3 -I -B "$LEASE_LIVE_LINK/scripts/lib/v5-selfhost-coordinator.py" \
          --live "${OC_V5_COORDINATOR_LIVE:-}" --confirm-coordinator "${OC_V5_COORDINATOR_SHA:-}" "$tip"; then
       wlog "coordinator proof changed under planning lock; no dispatch"
+      if [[ -n "$turn_seq" ]]; then
+        selfhost_finish_plan_turn "$turn_seq" 79 || wlog "could not consume planning hint"
+      fi
       exec 8>&-; return 0
     fi
   fi
@@ -1531,6 +1534,7 @@ dispatch_train() {
       }
       selfhost_build_space "$tip"
     ) || capacity_rc=$?
+    selfhost_finish_plan_turn "$turn_seq" "$capacity_rc" || capacity_rc=79
     if (( capacity_rc != 0 )); then
       worker_capacity_hold "$capacity_rc" || wlog "capacity hold receipt unavailable"
       exec 8>&-

@@ -94,6 +94,27 @@ selfhost_residual_medium() {
   done
 }
 
+# A successful planning flock is not yet a successful admission. The sole
+# planner still owns fd 8, so selectors cannot enter and no other hint writer
+# can run. Never reacquire joint.admission under deploy.lock. A *proved* drain
+# may keep the original heartbeat of this still-eligible ride, never refresh
+# it. The gate remains the expiry authority: an expired marker is inert but
+# preserves the original 35-minute cap / 90-second development cooldown.
+selfhost_finish_plan_turn() {
+  local seq="${1:-}" rc="${2:-}" file="${OC_HOST_GATE_SLOTS_DIR:-/run/oc-host-cmd/slots}/plan.turn"
+  local prior started beat now eligible
+  [[ -n "$seq" && -f "$file" && ! -L "$file" ]] || return 0
+  if [[ "$rc" == 75 && "$seq" =~ ^[1-9][0-9]{0,17}$ ]] &&
+     read -r prior started beat <"$file" &&
+     [[ "$prior" == "$seq" && "$started:$beat" =~ ^[0-9]{1,12}:[0-9]{1,12}$ ]] &&
+     now="$(selfhost_turn_clock)" && (( 10#$started <= 10#$beat && 10#$beat <= now )) &&
+     eligible="$(lease_sql "SELECT 1 FROM lease WHERE seq=$seq AND resource='deploy:selfhost'
+                          AND mode='ride' AND status='registered';")" && [[ "$eligible" == 1 ]]; then
+    return 0
+  fi
+  rm -f -- "$file"
+}
+
 # OCV5-1324. The SSH selector owns joint.admission until it has a pool
 # flock AND a release decision. Take the same short lock in the same order.
 # Never grab deploy.lock first: even a momentary EX lock can fail an admitted
@@ -159,8 +180,8 @@ selfhost_try_planning_lock() (
   # Once this succeeds an SSH contender must observe deploy.lock or the
   # planned train. Keep no queue/slot descriptors while probing capacity.
   flock -n 8 || return 1
-  if [[ -n "${1:-}" && -f "$slots/plan.turn" && ! -L "$slots/plan.turn" ]]; then
-    rm -f -- "$slots/plan.turn" || return 79
+  if [[ "${2:-}" != await-capacity ]]; then
+    selfhost_finish_plan_turn "${1:-}" 0 || return 79
   fi
   return 0
 )
