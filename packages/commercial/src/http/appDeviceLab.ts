@@ -107,13 +107,19 @@ export function nativeRoute(platform: Platform, probe = inspect, start = launch)
     if (body.op === 'availability') {
       if (keys !== (receipt ? 'op,projectDigest' : 'op')) throw bad()
       if (demo) {
-        sendJson(res, 200, { available: provisioned(), video: provisioned(videoWorker) })
+        const hasDemo = provisioned()
+        const hasVideo = provisioned(videoWorker)
+        if (start === launch && (hasDemo || hasVideo) && !lab.hasActiveJob() && Date.now() - lastPrewarmAt > 20_000) {
+          lastPrewarmAt = Date.now()
+          triggerPrewarm(platform)
+        }
+        sendJson(res, 200, { available: hasDemo, video: hasVideo })
         return
       }
       const target = await probe(platform, receipt)
       if (receipt && target && target.digest !== receipt)
         throw new HttpError(409, 'LAB_ARTIFACT_CHANGED', '项目包已变更，请重新构建')
-      if (platform === 'harmony' && receipt && target && !lab.hasActiveJob() && Date.now() - lastPrewarmAt > 20_000) {
+      if (start === launch && platform === 'harmony' && receipt && target && !lab.hasActiveJob() && Date.now() - lastPrewarmAt > 20_000) {
         lastPrewarmAt = Date.now()
         triggerPrewarm(platform)
       }

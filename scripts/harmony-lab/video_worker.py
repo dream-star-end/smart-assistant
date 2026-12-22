@@ -76,7 +76,24 @@ def gesture(line, phone, recent, seq, before, current):
     return accept(line, seq, phone, now - matching[seq], matching)
 
 
-def pump(phone, encoder, visible, pool):
+def _log_stderr(msg):
+    sys.stderr.write(msg + "\n")
+    sys.stderr.flush()
+
+
+def _wait_visible(visible, attempts=5, wait=0.35):
+    if visible():
+        return True
+    for _ in range(attempts):
+        line = receive(wait)
+        if line is not None and json.loads(line) == {"op": "stop"}:
+            return "stop"
+        if visible():
+            return True
+    return False
+
+
+def pump(phone, encoder, visible, pool, miss_limit=5, miss_wait=0.35):
     # Gate a small FIFO by *completed* post-capture checks. A check can only
     # release frames already captured when it began, never ones taken in flight.
     fifo, recent = deque(), {}
@@ -90,15 +107,27 @@ def pump(phone, encoder, visible, pool):
         if line is not None:
             if json.loads(line) == {"op": "stop"}:
                 return
-            if (check and not check.result()) or not visible():
-                return
+            pre_ok = (not check or check.result()) and visible()
             check = None
+            if not pre_ok:
+                fifo.clear()
+                recent.clear()
+                recovered = _wait_visible(visible, attempts=3, wait=0.25)
+                if recovered == "stop":
+                    return
+                if not recovered:
+                    _log_stderr("video exit: foreground lost before gesture")
+                    return
             misses = 0
             digest, _, _ = encoder.read()
             result = gesture(line, phone, recent, seq, last, digest)
             recent.clear()
             fifo.clear()
-            if not visible():
+            post_ok = _wait_visible(visible, attempts=6, wait=miss_wait)
+            if post_ok == "stop":
+                return
+            if not post_ok:
+                _log_stderr("video exit: foreground lost after gesture")
                 return
             encoder.restart()
             print("ACK" if result else "STALE", flush=True)
@@ -112,9 +141,10 @@ def pump(phone, encoder, visible, pool):
                 recent.clear()
                 check = None
                 misses += 1
-                if misses >= 3:
+                if misses >= miss_limit:
+                    _log_stderr(f"video exit: foreground lost misses={misses}")
                     return
-                due = time.monotonic() + 0.35
+                due = time.monotonic() + miss_wait
                 continue
             misses = 0
             safe, check = fence, None
@@ -149,19 +179,22 @@ def stream(phone, capture, verify):
             return bound.result() and ok and phone.bounds == bounds
 
         bounds = phone.bounds
-        if not bounds or not visible():
+        if not bounds or _wait_visible(visible, attempts=4, wait=0.35) is not True:
+            _log_stderr("video exit: initial foreground unavailable")
             return
         # Give the emulator compositor time to present the first app surface.
-        if receive(2) is not None or not visible():
+        if receive(2) is not None or _wait_visible(visible, attempts=4, wait=0.35) is not True:
+            _log_stderr("video exit: foreground unavailable after settle")
             return
         # One independent reference, not a screenshot loop. Never emit this PNG.
         reference = capture()
-        if not visible():
+        if _wait_visible(visible, attempts=4, wait=0.35) is not True:
+            _log_stderr("video exit: foreground unavailable after reference")
             return
         encoder = Encoder(reference)
         del reference
         try:
-            if visible():
+            if _wait_visible(visible, attempts=4, wait=0.35) is True:
                 pump(phone, encoder, visible, focus)
         finally:
             encoder.close()

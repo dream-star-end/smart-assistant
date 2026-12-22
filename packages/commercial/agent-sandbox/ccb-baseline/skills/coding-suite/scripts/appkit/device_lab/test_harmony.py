@@ -98,7 +98,12 @@ SCBKeyboardPanel      0  3136 44 2134 1 0 2100 0 [ 0 900 720 660 ]
 demo0                 0 10733 11 1 1 1 -1 0 [ 0 72 720 1136 ]
 Focus window: 44
 """
-        for ok_dump in (dialog_dump, ime_dump, ime_float_dump):
+        same_app_toast_dump = b"""WindowName DisplayId Pid WinId Type Mode Flag ZOrd Orientation [ x y w h ]
+demo0                 0 10733 11 1 1 1 100 0 [ 0 72 720 1136 ]
+ToastWindow           0 10733 31 2107 1 1 200 0 [ 80 1200 560 96 ]
+Focus window: 31
+"""
+        for ok_dump in (dialog_dump, same_app_toast_dump, ime_dump, ime_float_dump):
             self.run.side_effect = [b'10733', ok_dump]
             self.assertTrue(self.device.foreground())
             self.assertEqual(self.device.bounds, (0, 72, 720, 1208))
