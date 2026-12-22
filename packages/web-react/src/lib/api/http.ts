@@ -35,7 +35,7 @@ const REFRESH_TRANSIENT_BACKOFF_MS = [500, 1_000, 2_000, 5_000, 10_000] as const
 
 type RawRefreshOutcome =
   | { kind: "success"; result: RefreshResult; raceObserved?: boolean }
-  | { kind: "invalid"; raceObserved?: boolean }
+  | { kind: "invalid"; raceObserved?: boolean; missingCookie?: boolean }
   | { kind: "race" }
   | { kind: "transient"; retryAfterMs: number; raceObserved?: boolean; superseded?: boolean };
 
@@ -55,9 +55,15 @@ type RefreshState = {
   transientFailures: number;
   nextAllowedAt: number;
   friction: RefreshFrictionState | null;
+  lastInvalidMissingCookie: boolean;
 };
 
 export const refreshStates = new WeakMap<AuthSession, RefreshState>();
+
+/** 最近一次 refresh 失效是否因未携带 cookie（VALIDATION）所致；用于区分首次/清 Cookie 访问与真正会话过期。 */
+export function isLastRefreshMissingCookie(a: AuthSession): boolean {
+  return refreshStates.get(a)?.lastInvalidMissingCookie === true;
+}
 
 const authResponseFences = new WeakMap<Response, { session: AuthSession; epoch: number }>();
 
@@ -85,6 +91,7 @@ function refreshStateFor(a: AuthSession, epoch: number): RefreshState {
     transientFailures: 0,
     nextAllowedAt: 0,
     friction: null,
+    lastInvalidMissingCookie: false,
   };
   refreshStates.set(a, next);
   return next;
@@ -141,7 +148,8 @@ async function refreshAttempt(signal: AbortSignal): Promise<RawRefreshOutcome> {
     /* 非标准错误体属于瞬时/未知故障，绝不能据此清登录态。 */
   }
   if (code === "REFRESH_RACE") return { kind: "race" };
-  if (code === "INVALID_REFRESH" || code === "VALIDATION") return { kind: "invalid" };
+  if (code === "INVALID_REFRESH") return { kind: "invalid" };
+  if (code === "VALIDATION") return { kind: "invalid", missingCookie: true };
   return {
     kind: "transient",
     retryAfterMs: Math.max(0, (parseRetryAfter(res) ?? 0) * 1_000),
@@ -219,6 +227,7 @@ export function refreshAuth(
     if (raw.kind === "success") {
       state.transientFailures = 0;
       state.nextAllowedAt = 0;
+      state.lastInvalidMissingCookie = false;
       const prior = state.friction;
       if (prior || raw.raceObserved) {
         reportClientFriction(
@@ -242,6 +251,7 @@ export function refreshAuth(
       state.transientFailures = 0;
       state.nextAllowedAt = 0;
       state.friction = null;
+      state.lastInvalidMissingCookie = raw.missingCookie === true;
       return { kind: "invalid", epoch: expectedEpoch };
     }
 

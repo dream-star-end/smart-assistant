@@ -73,7 +73,7 @@ export function AppDeviceLab() {
             : "把下方列表中目标设备的 ready 编号设为变量 ID。"}</p>
           {!wifi && <code className="break-all rounded-lg bg-surface p-2 font-mono text-caption">{list}</code>}
           {valid ? <code className="break-all rounded-lg bg-surface p-2 font-mono text-caption">{open}</code>
-            : <p role="alert" className="text-meta text-danger-fg">请填写有效包名，例如 org.clarvy.inspection。</p>}
+            : <p role="alert" className="text-meta text-danger">请填写有效包名，例如 org.clarvy.inspection。</p>}
         </div>
       </details>
       <p className="text-meta text-muted">临时地址仅供本机使用，不要转发。默认会话 5 分钟，Ctrl+C 结束。iOS 暂不支持此控制方式。</p>

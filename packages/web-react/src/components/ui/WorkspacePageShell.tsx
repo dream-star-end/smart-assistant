@@ -167,7 +167,7 @@ export function WorkspacePageShell({
             )}
           >
             <ArrowLeft size={15} strokeWidth={1.75} aria-hidden="true" />
-            <span className="hidden sm:inline">返回对话</span>
+            <span className="max-[359px]:sr-only sm:inline">返回对话</span>
           </button>
         )}
         {(title != null || count != null) && (

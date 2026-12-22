@@ -649,4 +649,24 @@ describe("DesktopDevicesSection", () => {
     fireEvent.click(await screen.findByRole("button", { name: "确认移除" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("这台电脑已移除或授权失效，请重新启用");
   });
+
+  test("打开桌面版设置或本机文件夹设置前先触发 onCloseSettings，避免弹窗三层叠压", async () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.5.6 (darwin; arm64)",
+      configurable: true,
+    });
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const onCloseSettings = vi.fn();
+    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(CONFIGURED_RELEASE);
+    vi.spyOn(api, "getDesktopDevices").mockResolvedValue(ACTIVE_DEVICES);
+
+    render(<DesktopDevicesSection auth={auth} onCloseSettings={onCloseSettings} />);
+    fireEvent.click(await screen.findByTestId("desktop-action-settings"));
+    expect(onCloseSettings).toHaveBeenCalledTimes(1);
+    expect(openSpy).toHaveBeenLastCalledWith("/__desktop/settings", "_blank");
+
+    fireEvent.click(screen.getByTestId("desktop-action-local-host"));
+    expect(onCloseSettings).toHaveBeenCalledTimes(2);
+    expect(openSpy).toHaveBeenLastCalledWith("/__desktop/local-host", "_blank");
+  });
 });

@@ -175,6 +175,7 @@ export function attachProductContextMenu(
     appOrigin = PINNED_APP_ORIGIN,
     getWindow,
     openExternal,
+    onSaveAsRequest,
   } = {},
 ) {
   if (!webContents || typeof webContents.on !== 'function' || !MenuImpl) {
@@ -202,6 +203,7 @@ export function attachProductContextMenu(
         },
         downloadURL: (url) => {
           if (!webContents.isDestroyed?.() && typeof webContents.downloadURL === 'function') {
+            if (typeof onSaveAsRequest === 'function') onSaveAsRequest(url)
             webContents.downloadURL(url)
           }
         },

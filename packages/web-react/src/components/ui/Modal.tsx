@@ -1,11 +1,12 @@
 import * as RD from "@radix-ui/react-dialog";
 import { cva, type VariantProps } from "class-variance-authority";
 import { X } from "lucide-react";
-import { type ReactNode, useLayoutEffect, useRef } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 import { cn } from "../../lib/utils";
 import { revealFocusedElement, useScrollBodyTabbable } from "./a11y";
 import { IconButton } from "./IconButton";
 import { guardSelectPortalOutside, isWithinSelectPortalEvent } from "./selectPortal";
+import { useSheetSwipeDismiss } from "./useSheetSwipeDismiss";
 
 /** 桌面宽度档。默认 md = 改造前的 max-w-lg。 */
 export type ModalSize = "sm" | "md" | "lg" | "xl";
@@ -71,9 +72,9 @@ export const modalContentVariants = cva(
          * (jsdom 的 2119 个用例全绿 —— CSS 层叠 jsdom 根本不算,交互面必须真浏览器验)。
          */
         none: "",
-        // 贴底抽屉:窄屏从底部升起(顶部圆角 + 安全区内边距),md 起回到居中弹层。
+        // 贴底抽屉:窄屏从底部升起(顶部圆角 + 安全区内边距 + 软键盘高度避让),md 起回到居中弹层。
         sheet:
-          "bottom-0 left-0 right-0 top-auto h-auto max-h-[85dvh] w-full max-w-none translate-x-0 translate-y-0 rounded-b-none rounded-t-2xl border border-b-0 border-border pb-[env(safe-area-inset-bottom)] md:bottom-auto md:left-1/2 md:right-auto md:top-1/2 md:max-h-[88dvh] md:w-[calc(100vw-2rem)] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-b-xl md:rounded-t-xl md:border-b md:pb-0",
+          "bottom-0 left-0 right-0 top-auto h-auto max-h-[min(88dvh,calc(var(--oc-visual-height,100dvh)-24px))] w-full max-w-none translate-x-0 translate-y-0 rounded-b-none rounded-t-2xl border border-b-0 border-border pb-[env(safe-area-inset-bottom)] md:bottom-auto md:left-1/2 md:right-auto md:top-1/2 md:max-h-[88dvh] md:w-[calc(100vw-2rem)] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-b-xl md:rounded-t-xl md:border-b md:pb-0",
       },
     },
     // 非 center 形态的桌面宽 / 高必须写成断点值,否则会被基础段的 max-w-none / h-auto 折掉。
@@ -90,7 +91,7 @@ export const modalContentVariants = cva(
       { mobile: "fullscreen", fixedHeight: true, class: "md:h-[min(85dvh,44rem)]" },
       { mobile: "sheet", fixedHeight: true, class: "md:h-[min(85dvh,44rem)]" },
     ],
-    defaultVariants: { size: "md", fixedHeight: false, mobile: "center" },
+    defaultVariants: { size: "md", fixedHeight: false, mobile: "sheet" },
   },
 );
 
@@ -178,6 +179,24 @@ export function Modal({
   onCloseAutoFocus,
   "data-product-feature": dataProductFeature,
 }: ModalProps) {
+  const effectiveMobile = mobile ?? (size === "sm" ? "center" : "sheet");
+  const contentRef = useRef<HTMLDivElement>(null);
+  const handleSheetDismiss = useCallback(() => onOpenChange(false), [onOpenChange]);
+  const {
+    dragging: sheetDragging,
+    dragStyle: sheetDragStyle,
+    handlePointerDown: handleSheetPointerDown,
+    handleTouchStart: handleSheetTouchStart,
+  } = useSheetSwipeDismiss({
+    enabled: effectiveMobile === "sheet",
+    open,
+    direction: "down",
+    contentRef,
+    onDismiss: handleSheetDismiss,
+    handleSelector: '[data-testid="modal-drag-handle"]',
+    handleOnly: true,
+  });
+
   // Description 仅在 title 存在时渲染;否则显式断开 Radix 默认 aria-describedby,避免悬空引用。
   const hasDescription = Boolean(title && description);
   // 正文滚动区:只在「溢出且没有可聚焦子孙」时进入 Tab 序(a11y shell#7),让纯文本长内容也能键盘滚动。
@@ -214,6 +233,7 @@ export function Modal({
       <RD.Portal>
         <RD.Overlay className="fixed inset-0 z-[var(--z-modal)] bg-black/25 backdrop-blur-md data-[state=open]:oc-backdrop-in data-[state=closed]:oc-backdrop-out" />
         <RD.Content
+          ref={contentRef}
           {...(hasDescription ? {} : { "aria-describedby": undefined })}
           {...(dataProductFeature
             ? { "data-product-feature": dataProductFeature }
@@ -239,13 +259,20 @@ export function Modal({
           onCloseAutoFocus={onCloseAutoFocus}
           // Tab 回绕时 Radix 用 preventScroll 聚焦,目标若滚出了弹层可视区要自己滚回来(a11y shell#8)。
           onFocusCapture={revealFocusedElement}
-          className={cn(modalContentVariants({ size, fixedHeight, mobile }), className)}
+          onPointerDown={effectiveMobile === "sheet" ? handleSheetPointerDown : undefined}
+          onTouchStart={effectiveMobile === "sheet" ? handleSheetTouchStart : undefined}
+          style={sheetDragStyle}
+          data-dragging={sheetDragging ? "true" : undefined}
+          className={cn(modalContentVariants({ size, fixedHeight, mobile: effectiveMobile }), className)}
         >
-          {mobile === "sheet" && (
+          {effectiveMobile === "sheet" && (
             <div
               aria-hidden
-              className="mx-auto mt-2.5 h-1 w-10 shrink-0 rounded-full bg-border-strong/80 md:hidden"
-            />
+              data-testid="modal-drag-handle"
+              className="flex w-full shrink-0 cursor-grab touch-none select-none items-center justify-center pt-2.5 pb-1.5 active:cursor-grabbing md:hidden"
+            >
+              <span className="h-1 w-10 rounded-full bg-border-strong/80" />
+            </div>
           )}
           {title ? (
             <div

@@ -762,7 +762,11 @@ export function TicketDrawer({
       }}
       side={desktop ? 'right' : 'bottom'}
       srTitle={current ? current.identifier : '任务详情'}
-      className={desktop ? 'w-[36rem] max-w-[96vw]' : 'h-[94dvh] max-h-[94dvh]'}
+      className={
+        desktop
+          ? 'w-[36rem] max-w-[96vw]'
+          : 'h-[min(94dvh,calc(var(--oc-visual-height,100dvh)-24px))] max-h-[min(94dvh,calc(var(--oc-visual-height,100dvh)-24px))]'
+      }
     >
       <DrawerBar
         label={current?.identifier ?? ticketRef ?? '任务详情'}

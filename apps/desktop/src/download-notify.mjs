@@ -1,8 +1,34 @@
+import { existsSync as defaultExistsSync } from 'node:fs'
+import path from 'node:path'
+
 export const DOWNLOAD_NOTIFICATION_TITLE = '从简'
 export const DOWNLOAD_NOTIFICATION_BODY = '下载已完成'
 export const LIVE_NOTIFICATION_LIMIT = 20
 const OPAQUE_DOWNLOAD_ID = /^[A-Za-z0-9_-]{1,128}$/
 const MAX_NOTIFICATION_FILENAME_LENGTH = 64 // limit-registered: desktop.download_notify.max_filename_length
+
+/**
+ * Pick a non-colliding path inside `downloadsDir` (e.g. `report.pdf`, `report (1).pdf`, ...).
+ * Used for safe routine downloads so users are not interrupted by a blocking OS Save-As dialog.
+ */
+export function resolveUniqueDownloadPath(
+  downloadsDir,
+  filename,
+  { existsSync = defaultExistsSync, maxAttempts = 999 } = {},
+) {
+  const dir = typeof downloadsDir === 'string' && downloadsDir.length > 0 ? downloadsDir : '.'
+  const safeName = typeof filename === 'string' && filename.trim().length > 0 ? filename.trim() : 'download'
+  const direct = path.join(dir, safeName)
+  if (!existsSync(direct)) return direct
+
+  const ext = path.extname(safeName)
+  const stem = ext ? safeName.slice(0, -ext.length) : safeName
+  for (let i = 1; i <= maxAttempts; i += 1) {
+    const candidate = path.join(dir, `${stem} (${i})${ext}`)
+    if (!existsSync(candidate)) return candidate
+  }
+  return path.join(dir, `${stem} (${Date.now()})${ext}`)
+}
 
 function stripControlChars(text) {
   let out = ''

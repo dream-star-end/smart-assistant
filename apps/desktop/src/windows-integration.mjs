@@ -1,3 +1,5 @@
+import { productBackgroundColor } from './desktop-chrome.mjs'
+
 // Electron supports system background materials on Windows 11 22H2 (build 22621) and newer.
 const WINDOWS_11_MICA_MIN_BUILD = 22_621
 
@@ -86,7 +88,7 @@ export function applyWindowsAppearance({
   const dark = nativeTheme?.shouldUseDarkColors === true
   const forcedColors =
     nativeTheme?.inForcedColorsMode === true || nativeTheme?.shouldUseHighContrastColors === true
-  const opaqueColor = forcedColors ? (dark ? '#000000' : '#ffffff') : dark ? '#141416' : '#faf9f6'
+  const opaqueColor = forcedColors ? (dark ? '#000000' : '#ffffff') : productBackgroundColor(dark)
   const micaSupported = typeof window?.setBackgroundMaterial === 'function'
   const wantsMica = shouldUseMica({
     platform,
@@ -158,7 +160,7 @@ export function handleDesktopShortcut(input, actions = {}, platform = process.pl
     }
     if (lowerKey === 'j') return run(actions, 'openDownloads')
     if (lowerKey === 'o' && !input.isAutoRepeat) return run(actions, 'openProject')
-    if (key === ',') return run(actions, 'openSettings')
+    if (key === ',') return run(actions, 'openMainSettings') || run(actions, 'openSettings')
   }
   if (alt || !primary) return false
   if (lowerKey === 'r' && !shift) return run(actions, 'reload')

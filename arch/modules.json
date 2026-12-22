@@ -1264,6 +1264,7 @@
     "packages/web-react/src/registerSW.ts",
     "packages/web-react/src/components/AppDialogs.tsx",
     "packages/web-react/src/components/AppViewportRouter.tsx",
+    "packages/web-react/src/components/GlobalFileDropOverlay.tsx",
     "packages/web-react/src/components/LandingTutorialOverlay.tsx",
     "packages/web-react/src/admin/main.tsx",
     "packages/web-react/src/admin/AdminApp.tsx",

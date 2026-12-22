@@ -214,10 +214,12 @@ describe("WorkspaceLauncher（Manus 极简单列 + 低频入口默认折叠）",
   it("所有入口回调均可准确触发", () => {
     writeWorkspaceCollapsed(false, false);
     const cbs = makeCallbacks();
-    render(<WorkspaceLauncher isMobile={false} {...cbs} />);
+    const onOpenAutomations = vi.fn();
+    render(<WorkspaceLauncher isMobile={false} {...cbs} onOpenAutomations={onOpenAutomations} />);
 
     fireEvent.click(screen.getByTestId("library-nav"));
     fireEvent.click(screen.getByTestId("taskboard-nav"));
+    fireEvent.click(screen.getByTestId("automations-nav"));
     fireEvent.click(screen.getByTestId("studio-nav"));
     fireEvent.click(screen.getByTestId("plugins-nav"));
     fireEvent.click(screen.getByTestId("skills-nav"));
@@ -226,6 +228,8 @@ describe("WorkspaceLauncher（Manus 极简单列 + 低频入口默认折叠）",
 
     expect(cbs.onOpenLibrary).toHaveBeenCalledTimes(1);
     expect(cbs.onOpenBoard).toHaveBeenCalledTimes(1);
+    expect(onOpenAutomations).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("automations-nav")).toHaveAttribute("data-product-control");
     expect(cbs.onOpenStudio).toHaveBeenCalledTimes(1);
     expect(cbs.onOpenPlugins).toHaveBeenCalledTimes(1);
     expect(cbs.onOpenSkills).toHaveBeenCalledTimes(1);

@@ -35,7 +35,7 @@ export function Insights({ tools, state:s, data, update, panels, result, problem
     </>}
     {time && <span className="text-muted">按 {s.unit} 解读首列 {x}，分析前换算为秒。请核对采样单位。</span>}
     {problem && <div className="flex flex-wrap items-center gap-2" role="alert">
-      <span className="text-danger-fg">{problem}</span>
+      <span className="text-danger">{problem}</span>
       <button type="button" className={button} onClick={() => {
         magnify(false); update({ method:"stats", style:baseStyle, first:0, last:data.rows.length-1 });
       }}>恢复图表</button>
@@ -43,7 +43,7 @@ export function Insights({ tools, state:s, data, update, panels, result, problem
     {result && <>
       <div className="rounded-lg bg-accent-soft px-3 py-2 font-medium text-accent-strong tabular-nums wrap-anywhere"
         data-board-readout="">{result.reading}</div>
-      {result.warnings.map((v,i) => <span key={i} className="text-warning-fg">{v}</span>)}
+      {result.warnings.map((v,i) => <span key={i} className="text-warning">{v}</span>)}
     </>}
     {output && s.method !== "stats" &&
       <div className="overflow-hidden rounded-lg border border-border" data-analysis-result="">

@@ -589,4 +589,64 @@ describe("ProjectHome（Manus 2.0 轻项目空间）", () => {
     expect(filesPanel.getByText(/查看云端临时工作目录/)).toBeInTheDocument();
     expect(filesPanel.queryByRole("heading", { name: "项目文件夹" })).toBeNull();
   });
+
+  it("StartBox 支持粘贴图片、label-htmlFor 附件上传与模型选择", async () => {
+    const onStart = vi.fn();
+    const onSelectModel = vi.fn();
+    const onUploadMedia = vi.fn(async (file: File) => ({
+      kind: (file.type.startsWith("image/") ? "image" : "file") as "image" | "file",
+      url: `/api/media/${file.name}`,
+      filename: file.name,
+      mimeType: file.type,
+    }));
+
+    renderHome({
+      onStart,
+      onUploadMedia,
+      models: [
+        { id: "gpt-6.2-sol", display_name: "GPT-6.2 Sol" },
+        { id: "deepseek-v4", display_name: "DeepSeek V4" },
+      ],
+      selectedModelId: "gpt-6.2-sol",
+      onSelectModel,
+    });
+
+    // 模型选择入口可见
+    expect(screen.getByRole("button", { name: "选择对话模型" })).toBeInTheDocument();
+
+    // <label htmlFor> 关联文件选择
+    const attachLabel = screen.getByTestId("project-start-attach-label");
+    const htmlFor = attachLabel.getAttribute("for");
+    expect(htmlFor).toBeTruthy();
+    const fileInput = document.getElementById(htmlFor!) as HTMLInputElement;
+    expect(fileInput.type).toBe("file");
+
+    const docFile = new File(["hello"], "spec.txt", { type: "text/plain" });
+    fireEvent.change(fileInput, { target: { files: [docFile] } });
+    await waitFor(() => expect(onUploadMedia).toHaveBeenCalledWith(docFile));
+    expect(await screen.findByText("spec.txt")).toBeInTheDocument();
+
+    // 粘贴图片
+    const input = screen.getByRole("textbox", { name: "在「V5 自用版改版」里开始" });
+    const imgFile = new File(["png"], "paste.png", { type: "image/png" });
+    fireEvent.paste(input, {
+      clipboardData: {
+        items: [{ kind: "file", type: "image/png", getAsFile: () => imgFile }],
+        files: [imgFile],
+      },
+    });
+    await waitFor(() => expect(onUploadMedia).toHaveBeenCalledWith(imgFile));
+    expect(await screen.findByText("paste.png")).toBeInTheDocument();
+
+    // 提交带附件
+    fireEvent.change(input, { target: { value: "请看这两份资料" } });
+    fireEvent.click(screen.getByRole("button", { name: "开始新会话" }));
+    expect(onStart).toHaveBeenCalledWith(
+      "请看这两份资料",
+      expect.arrayContaining([
+        expect.objectContaining({ filename: "spec.txt" }),
+        expect.objectContaining({ filename: "paste.png", kind: "image" }),
+      ]),
+    );
+  });
 });

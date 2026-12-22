@@ -732,4 +732,6 @@ to{background-position:0 0}
 }
 .oc-surface-desktop *{scrollbar-width:thin}
 .oc-surface-desktop *::-webkit-scrollbar{width:6px;height:6px}
+@media (min-width:768px){:root{--text-micro:11px}}
+.dark .oc-composer-dock button[aria-label="发送"]:disabled{color:rgba(255,255,255,0.38);background-color:rgba(255,255,255,0.08)}
 @media (min-width:420px) and (max-width:767.98px){.oc-surface-desktop header[data-product-entry-scope]>div{min-height:44px;height:44px;padding:4px 12px}.oc-surface-desktop .composer-safe-b{padding-bottom:8px}}

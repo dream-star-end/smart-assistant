@@ -1,0 +1,218 @@
+import { readFile, stat as defaultStat } from 'node:fs/promises'
+import path from 'node:path'
+
+export const MAX_FORWARDED_DROP_BYTES = 25 * 1024 * 1024 // limit-registered: desktop.drop.max_forwarded_bytes
+
+const MIME_BY_EXT = Object.freeze({
+  '.txt': 'text/plain',
+  '.md': 'text/markdown',
+  '.csv': 'text/csv',
+  '.json': 'application/json',
+  '.xml': 'application/xml',
+  '.html': 'text/html',
+  '.css': 'text/css',
+  '.js': 'text/javascript',
+  '.mjs': 'text/javascript',
+  '.ts': 'text/typescript',
+  '.tsx': 'text/typescript',
+  '.py': 'text/x-python',
+  '.pdf': 'application/pdf',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.zip': 'application/zip',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+})
+
+export function mimeTypeForFilename(filename) {
+  const ext = path.extname(String(filename || '')).toLowerCase()
+  return MIME_BY_EXT[ext] || 'application/octet-stream'
+}
+
+export async function classifyDroppedLocalPath(localPath, { statImpl = defaultStat } = {}) {
+  if (typeof localPath !== 'string' || !localPath.trim()) {
+    return { kind: 'ignored', path: '' }
+  }
+  try {
+    const info = await statImpl(localPath)
+    if (info?.isDirectory?.()) return { kind: 'directory', path: localPath }
+    if (info?.isFile?.()) {
+      return {
+        kind: 'file',
+        path: localPath,
+        size: Number.isFinite(info.size) ? info.size : 0,
+      }
+    }
+  } catch {
+    /* ignore unreadable or missing path */
+  }
+  return { kind: 'ignored', path: localPath }
+}
+
+/**
+ * Idempotent DOM drag-and-drop bridge injected into the pinned product page:
+ * 1. Capture-phase `drop`: detects dropped OS folders (`webkitGetAsEntry().isDirectory`)
+ *    and stops page listeners WITHOUT calling `preventDefault()`, preventing the web
+ *    uploader from rejecting folders while letting Chromium fire `will-navigate` (`file://`)
+ *    so the main process offers "设为当前本机工作目录".
+ * 2. Bubble-phase `dragover` / `drop`: ensures regular files dropped anywhere on the
+ *    chat viewport (not just the composer tray) are forwarded into the composer file input
+ *    instead of being silently swallowed.
+ */
+export function buildProductDropBridgeScript() {
+  return `(() => {
+    if (window.__clarvyDesktopDropBridgeInstalled) return;
+    window.__clarvyDesktopDropBridgeInstalled = true;
+
+    const deliverFiles = (fileList) => {
+      if (!fileList || fileList.length === 0) return false;
+      const files = Array.from(fileList);
+      window.dispatchEvent(new CustomEvent('clarvy:desktop-file-drop', { detail: { files } }));
+      const inputs = Array.from(document.querySelectorAll('input[type="file"]')).filter(
+        (el) => !el.disabled && el.dataset?.clarvySkipDrop !== 'true'
+      );
+      const targetInput =
+        inputs.find((el) => el.closest('[data-product-entry-scope="composer-primary"], .oc-composer-dock, form')) ||
+        inputs[0] ||
+        null;
+      if (targetInput && typeof DataTransfer === 'function') {
+        try {
+          const dt = new DataTransfer();
+          for (const file of files) dt.items.add(file);
+          targetInput.files = dt.files;
+          targetInput.dispatchEvent(new Event('change', { bubbles: true }));
+          return true;
+        } catch {
+          /* fall through to synthetic drop */
+        }
+      }
+      const dropHost =
+        document.querySelector('[data-product-entry-scope="composer-primary"], .oc-composer-dock, textarea') ||
+        null;
+      if (dropHost && typeof DataTransfer === 'function' && typeof DragEvent === 'function') {
+        try {
+          const dt = new DataTransfer();
+          for (const file of files) dt.items.add(file);
+          const synth = new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt });
+          synth.__clarvySyntheticDrop = true;
+          dropHost.dispatchEvent(synth);
+          return true;
+        } catch {
+          /* ignore */
+        }
+      }
+      return false;
+    };
+
+    window.__clarvyDeliverDroppedFiles = deliverFiles;
+
+    window.addEventListener(
+      'drop',
+      (event) => {
+        if (event.__clarvySyntheticDrop) return;
+        const items = event.dataTransfer && event.dataTransfer.items ? Array.from(event.dataTransfer.items) : [];
+        if (items.length === 0) return;
+        let dirCount = 0;
+        let fileCount = 0;
+        for (const item of items) {
+          if (item.kind !== 'file') continue;
+          const entry = typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null;
+          if (entry && entry.isDirectory) dirCount += 1;
+          else fileCount += 1;
+        }
+        if (dirCount > 0 && fileCount === 0) {
+          // Stop page listeners without preventDefault so Chromium fires will-navigate(file://)
+          // and main.mjs can prompt "设为当前本机工作目录" with the real OS path.
+          event.stopImmediatePropagation();
+        }
+      },
+      true
+    );
+
+    window.addEventListener(
+      'dragover',
+      (event) => {
+        if (event.defaultPrevented) return;
+        const types = event.dataTransfer && event.dataTransfer.types ? Array.from(event.dataTransfer.types) : [];
+        if (types.includes('Files')) {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = 'copy';
+        }
+      },
+      false
+    );
+
+    window.addEventListener(
+      'drop',
+      (event) => {
+        if (event.__clarvySyntheticDrop || event.defaultPrevented) return;
+        const files = event.dataTransfer && event.dataTransfer.files;
+        if (!files || files.length === 0) return;
+        event.preventDefault();
+        deliverFiles(files);
+      },
+      false
+    );
+  })();`
+}
+
+export function buildForwardDroppedFileScript({ name, mimeType, base64 }) {
+  return `(() => {
+    try {
+      const bin = atob(${JSON.stringify(base64)});
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      const file = new File([bytes], ${JSON.stringify(name)}, { type: ${JSON.stringify(mimeType)} });
+      if (typeof window.__clarvyDeliverDroppedFiles === 'function') {
+        return window.__clarvyDeliverDroppedFiles([file]);
+      }
+      const input = document.querySelector('input[type="file"]');
+      if (input && typeof DataTransfer === 'function') {
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        input.files = dt.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  })();`
+}
+
+export async function forwardDroppedLocalFile(
+  localPath,
+  webContents,
+  {
+    statImpl = defaultStat,
+    readFileImpl = readFile,
+    maxBytes = MAX_FORWARDED_DROP_BYTES,
+  } = {},
+) {
+  if (!webContents || webContents.isDestroyed?.() || typeof webContents.executeJavaScript !== 'function') {
+    return { ok: false, reason: 'unavailable' }
+  }
+  const info = await classifyDroppedLocalPath(localPath, { statImpl })
+  if (info.kind !== 'file') return { ok: false, reason: 'not-file' }
+  if (info.size > maxBytes) return { ok: false, reason: 'too-large', size: info.size }
+  const data = await readFileImpl(localPath)
+  const name = path.basename(localPath) || 'file'
+  const mimeType = mimeTypeForFilename(name)
+  const script = buildForwardDroppedFileScript({
+    name,
+    mimeType,
+    base64: Buffer.from(data).toString('base64'),
+  })
+  const delivered = await webContents.executeJavaScript(script)
+  return { ok: delivered === true, name, mimeType, size: data.length }
+}

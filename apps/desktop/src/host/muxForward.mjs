@@ -111,6 +111,7 @@ export function createMuxHttpForwarder({
   localBridgeToken,
   timeoutMs = 15_000,
   onGatewayFrame,
+  onClientFrame,
 }) {
   async function handler(req) {
     const decision = classifyMuxHttp(req.method, req.path)
@@ -216,6 +217,9 @@ export function createMuxHttpForwarder({
       onMuxData(obj) {
         const opcode = Number(obj.opcode) === 2 ? 2 : 1
         const buf = Buffer.isBuffer(obj.raw) ? obj.raw : Buffer.from(String(obj.data || ''), 'base64')
+        try {
+          if (onClientFrame?.(buf, opcode === 2) === false) return
+        } catch { /* */ }
         ws.send(opcode, buf)
       },
       onMuxClose(obj) {

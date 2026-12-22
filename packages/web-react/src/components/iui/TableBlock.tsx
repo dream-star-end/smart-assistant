@@ -191,7 +191,7 @@ export function TableBlock({ spec, notes, streaming, nested }: { spec: TableSpec
             <Search size={14} aria-hidden />
             <input
               type="search"
-              className="oc-iui-search-input"
+              className="oc-iui-search-input text-base md:text-sm"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={`在 ${spec.rows.length} 行里筛选`}

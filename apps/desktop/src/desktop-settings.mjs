@@ -137,6 +137,7 @@ export function normalizeDesktopSettings(value) {
   return {
     ...(installOrigin ? { installOrigin } : {}),
     closeToTray: src.closeToTray === true,
+    ...(src.closeToTrayExplicit === true ? { closeToTrayExplicit: true } : {}),
     localModeEnabled: src.localModeEnabled === true,
     autoLaunch: src.autoLaunch === true,
     activeProfileId,
@@ -152,6 +153,7 @@ function cloneSettings(settings) {
   return {
     ...(settings.installOrigin ? { installOrigin: settings.installOrigin } : {}),
     closeToTray: settings.closeToTray === true,
+    ...(settings.closeToTrayExplicit === true ? { closeToTrayExplicit: true } : {}),
     localModeEnabled: settings.localModeEnabled === true,
     autoLaunch: settings.autoLaunch === true,
     activeProfileId: settings.activeProfileId,
@@ -237,6 +239,16 @@ export class DesktopSettingsStore {
     return this.settings.closeToTray === true
   }
 
+  get closeToTrayExplicit() {
+    return this.settings.closeToTrayExplicit === true
+  }
+
+  shouldKeepInTray({ profileId = this.settings.activeProfileId, localBridgeActive = false } = {}) {
+    if (this.settings.closeToTray === true) return true
+    if (this.settings.closeToTrayExplicit === true) return false
+    return this.getRemoteAccessForProfile(profileId) === true || localBridgeActive === true
+  }
+
   get localModeEnabled() {
     return this.settings.localModeEnabled === true
   }
@@ -279,7 +291,7 @@ export class DesktopSettingsStore {
   }
 
   async setCloseToTray(value) {
-    return this.update({ closeToTray: value === true })
+    return this.update({ closeToTray: value === true, closeToTrayExplicit: true })
   }
 
   async setLocalModeEnabled(value, profileId = this.settings.activeProfileId) {
@@ -294,7 +306,8 @@ export class DesktopSettingsStore {
   async setRemoteAccessEnabled(value, profileId = this.settings.activeProfileId) {
     const enabled = value === true
     const nextMap = { ...(this.settings.remoteAccessByProfile || {}), [profileId]: enabled }
-    return this.update({ remoteAccessByProfile: nextMap })
+    const autoTray = enabled && this.settings.closeToTrayExplicit !== true ? { closeToTray: true } : {}
+    return this.update({ remoteAccessByProfile: nextMap, ...autoTray })
   }
 
   async recordRecentWorkspace(rootPath, now = Date.now()) {

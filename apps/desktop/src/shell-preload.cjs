@@ -19,6 +19,7 @@ const COMMAND_TYPES = new Set([
   'home',
   'open-local-settings',
   'open-more-menu',
+  'open-pilot',
   'open-downloads-folder',
   'ready',
   'reload',

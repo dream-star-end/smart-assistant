@@ -99,6 +99,6 @@ export function Files({ book, panels }: { book: Ledger; panels: Panel[] }) {
       "导出工作台 JSON 可保存数据、参数和版本。"}</span>
     {busy && <span role="status">正在处理…</span>}
     {notice && <span role="status">{notice}</span>}
-    {error && <span role="alert" className="text-danger-fg">{error}</span>}
+    {error && <span role="alert" className="text-danger">{error}</span>}
   </div>;
 }

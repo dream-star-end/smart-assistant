@@ -150,9 +150,9 @@ export function ImageViewer({
   const [moreOpen, setMoreOpen] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const {
-    zoom, dragging, resetZoom, zoomIn, toggleDoubleClickZoom, handleStageWheel,
+    zoom, dragging, dismissOffsetY, resetZoom, zoomIn, toggleDoubleClickZoom, handleStageWheel,
     handleStagePointerDown, handleStagePointerMove, handleStagePointerEnd,
-  } = useImageViewerZoom(src, mode, open)
+  } = useImageViewerZoom(src, mode, open, { onSwipeDismiss: () => onOpenChange(false) })
   // 下载 pending 必须绑定逻辑图片身份,不能是裸 boolean。否则 A 原图迟到可能被保存成 B。
   const [pendingDownloadKey, setPendingDownloadKey] = useState<string | null>(null)
   const [nativeFallbackKey, setNativeFallbackKey] = useState<string | null>(null)
@@ -537,8 +537,11 @@ export function ImageViewer({
                   onPointerCancel={viewerUrl ? handleStagePointerEnd : undefined}
                   className={cn(
                     'relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-4',
+                    viewerUrl && 'touch-none',
                     zoom.scale > 1.02
-                      ? cn('touch-none', dragging ? 'cursor-grabbing' : 'cursor-grab')
+                      ? dragging
+                        ? 'cursor-grabbing'
+                        : 'cursor-grab'
                       : viewerUrl && 'cursor-zoom-in',
                   )}
                 >
@@ -551,10 +554,11 @@ export function ImageViewer({
                       onError={handleViewerImageError}
                       onDoubleClick={toggleDoubleClickZoom}
                       style={{
-                        transform: `translate3d(${zoom.x}px, ${zoom.y}px, 0) scale(${zoom.scale})`,
+                        transform: `translate3d(${zoom.x}px, ${zoom.y + dismissOffsetY}px, 0) scale(${zoom.scale})`,
+                        opacity: dismissOffsetY > 0 ? Math.max(0.35, 1 - dismissOffsetY / 320) : 1,
                       }}
                       className={cn(
-                        'max-h-full max-w-full origin-center object-contain opacity-100',
+                        'max-h-full max-w-full origin-center object-contain',
                         !dragging && 'transition-transform duration-150 ease-out',
                       )}
                       draggable={false}

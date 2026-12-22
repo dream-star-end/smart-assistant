@@ -32,7 +32,7 @@ function AxisRange({ name, value, log, change }: {
       <button type="button" className={button} aria-label={name + "自动范围"}
         onClick={() => adjust(null)}>自动</button>
     </div>
-    {hint && <span role="alert" className="text-danger-fg">{hint}</span>}
+    {hint && <span role="alert" className="text-danger">{hint}</span>}
   </div>;
 }
 
@@ -125,6 +125,6 @@ export function Editor({ style, change }: { style: Style; change: (s: Style) => 
     {range("X 轴", "xRange", style.logX)}
     {range("Y 轴", "yRange", style.logY)}
     {style.dual && range("右轴", "rightRange", style.logRight)}
-    {message && <span role="alert" className="text-danger-fg">{message}</span>}
+    {message && <span role="alert" className="text-danger">{message}</span>}
   </div>;
 }

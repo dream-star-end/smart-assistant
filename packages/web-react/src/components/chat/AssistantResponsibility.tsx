@@ -27,7 +27,7 @@ export function AssistantResponsibility({ report, busy, send, draft, adding }: P
           {follows.map(item => <li key={item.identifier} className="space-y-1 py-2 [overflow-wrap:anywhere]">
             <p>{item.identifier} · {item.title}</p>
             <p className={item.status === 'unknown' ? 'text-warning' : 'text-muted'}>
-              {item.status === 'done' && item.evidence && <CheckCircle2 size={14} aria-hidden className="mr-1 inline text-success-fg" />}
+              {item.status === 'done' && item.evidence && <CheckCircle2 size={14} aria-hidden className="mr-1 inline text-success" />}
               {item.next}
             </p>
             {item.evidence && <p className="select-text text-caption text-muted">验收记录：{item.evidence}</p>}

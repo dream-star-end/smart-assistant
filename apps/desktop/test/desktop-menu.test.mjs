@@ -156,14 +156,14 @@ test('macOS application menu includes App and standard Edit role groups without 
     }
   }
 
-  // Without local-first actions, keep the 9 base / 14 extended items.
+  // Without local-first actions, keep the 9 base / 15 extended items (separate main Settings & desktop settings).
   const more = buildMoreMenuTemplate({
     platform: 'darwin',
     includeDesktopExtras: true,
     actions: {},
     navigation: {},
   })
-  assert.equal(more.filter((item) => typeof item.click === 'function').length, 14)
+  assert.equal(more.filter((item) => typeof item.click === 'function').length, 15)
 })
 
 test('native File opens a project without triggering the separate cross-device action', () => {

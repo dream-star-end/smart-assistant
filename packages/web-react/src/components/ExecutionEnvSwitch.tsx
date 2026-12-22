@@ -40,22 +40,22 @@ function deviceState(route: SessionExecution, d: DesktopDeviceSummary): DeviceSt
   if (route.deviceUsable(d)) return { tone: "success", badge: "在线", detail: "部分模型仅在云端可用" };
   if (route.loadFailed) return { tone: "neutral", badge: "待确认", detail: "暂时无法获取电脑状态" };
   if (d.local_only) {
-    return { tone: "neutral", badge: "仅限该电脑", detail: "仅限该电脑使用，可在该电脑的本机工作区开启跨设备访问" };
+    return { tone: "neutral", badge: "仅限该电脑", detail: "仅限该电脑使用，可在该电脑的「我的电脑」中开启跨设备访问" };
   }
   const phase = here ? route.nativeLocal?.state : undefined;
   if (route.killSwitch || !route.localModeAvailable || phase === "unavailable") {
     return { tone: "neutral", badge: "暂不可用", detail: "本机执行临时维护中" };
   }
   if (phase === "folder") return { tone: "neutral", badge: "未就绪", detail: "选择项目文件夹后即可使用" };
-  if (phase === "revoked") return { tone: "warning", badge: "授权已撤销", detail: "请在本机工作区重新授权" };
+  if (phase === "revoked") return { tone: "warning", badge: "授权已撤销", detail: "请在「我的电脑」重新授权" };
   if (phase === "limit") return { tone: "warning", badge: "已达上限", detail: "请先移除不用的电脑" };
   if (phase === "paused" || d.routing_mode === "cloud") {
     return { tone: "neutral", badge: "已暂停", detail: "本机服务已暂停" };
   }
-  if (phase === "failed") return { tone: "warning", badge: "启动失败", detail: "请在本机工作区检查连接" };
+  if (phase === "failed") return { tone: "warning", badge: "启动失败", detail: "请在「我的电脑」检查连接" };
   if (phase === "starting") {
     return route.localStartupTimedOut
-      ? { tone: "warning", badge: "启动超时", detail: "请在本机工作区检查连接" }
+      ? { tone: "warning", badge: "启动超时", detail: "请在「我的电脑」检查连接" }
       : { tone: "neutral", badge: "连接中", detail: "正在连接本机服务" };
   }
   return { tone: "warning", badge: "离线", detail: here ? "本机服务未连接" : "这台电脑当前离线" };
@@ -121,7 +121,7 @@ export function ExecutionChoices({ close }: { close: () => void }) {
         <p className="px-2.5 pb-2 pt-1 text-caption text-muted" data-testid="execution-env-locked">
           此对话在「{here}」运行。已有对话不能更换运行位置，可以在另一位置新建对话继续，原对话会保留。
         </p>
-        {route.localMessage && <p className="px-2.5 pb-2 text-caption text-warning-fg">{route.localMessage}</p>}
+        {route.localMessage && <p className="px-2.5 pb-2 text-caption text-warning">{route.localMessage}</p>}
         <div className="space-y-1">
           {handoff && targets.map(t => (
             <button key={t.id ?? "cloud"} type="button" className={row} disabled={disabled}

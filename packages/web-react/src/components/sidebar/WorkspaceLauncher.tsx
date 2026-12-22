@@ -9,7 +9,7 @@ export const SIDEBAR_WORKSPACE_COLLAPSED_STORAGE_KEY = "oc_v5_sidebar_more_tools
 export const SIDEBAR_MOBILE_WORKSPACE_COLLAPSED_STORAGE_KEY =
   "oc_v5_sidebar_more_tools_collapsed_mobile_v2";
 
-type WorkspaceItemId = "library" | "tasks" | "studio" | "plugins" | "skills" | "sites" | "experts";
+type WorkspaceItemId = "library" | "tasks" | "automations" | "studio" | "plugins" | "skills" | "sites" | "experts";
 
 export type WorkspaceBadgeTone = "accent" | "warning" | "danger";
 
@@ -32,6 +32,8 @@ export type WorkspaceLauncherProps = {
   isLibraryActive?: boolean;
   onOpenBoard?: () => void;
   boardActive?: boolean;
+  onOpenAutomations?: () => void;
+  isAutomationsActive?: boolean;
   tasksBadgeCount?: number;
   tasksBadgeTone?: WorkspaceBadgeTone;
   onOpenStudio?: () => void;
@@ -156,6 +158,8 @@ export function WorkspaceLauncher({
   isLibraryActive,
   onOpenBoard,
   boardActive,
+  onOpenAutomations,
+  isAutomationsActive,
   tasksBadgeCount,
   tasksBadgeTone = "warning",
   onOpenStudio,
@@ -219,6 +223,17 @@ export function WorkspaceLauncher({
   }
 
   const secondaryItems: WorkspaceLauncherItem[] = [];
+  if (onOpenAutomations) {
+    secondaryItems.push({
+      id: "automations",
+      testId: "automations-nav",
+      fullName: "自动化",
+      productControl: true,
+      activeAria: "page",
+      onClick: onOpenAutomations,
+      active: Boolean(isAutomationsActive),
+    });
+  }
   if (onOpenStudio) {
     secondaryItems.push({
       id: "studio",

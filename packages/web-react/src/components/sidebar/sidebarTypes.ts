@@ -111,6 +111,8 @@ export type SidebarWorkspaceNav = {
   isLibraryActive?: boolean;
   onOpenBoard?: (ticketRef?: string) => void;
   boardActive?: boolean;
+  onOpenAutomations?: () => void;
+  isAutomationsActive?: boolean;
   tasksBadgeCount?: number;
   pluginsBadgeCount?: number;
   onOpenSites?: () => void;

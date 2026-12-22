@@ -31,8 +31,8 @@ export function readDesktopHostConfigFromEnv(env = process.env) {
 }
 
 export const BOOTSTRAP_TIMEOUT_MS = 10_000
-export const BOOTSTRAP_PIN_CHANGED_MESSAGE = '服务器安全设置已更新，需要重新绑定这台电脑才能继续使用本机工作区。'
-export const BOOTSTRAP_UNAVAILABLE_MESSAGE = '当前服务器暂未开放本机工作区，你可以继续使用云端。'
+export const BOOTSTRAP_PIN_CHANGED_MESSAGE = '服务器安全设置已更新，需要重新绑定这台电脑才能继续使用本机电脑。'
+export const BOOTSTRAP_UNAVAILABLE_MESSAGE = '当前服务器暂未开放本机电脑，你可以继续使用云端。'
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
 

@@ -157,7 +157,8 @@ export function CodeBlock({
           {showLineNumbers && (
             <span
               aria-hidden="true"
-              className="mr-4 shrink-0 select-none border-r border-border/60 pr-3.5 text-right font-mono text-body leading-[1.7] tabular-nums text-faint/55"
+              data-testid="codeblock-line-numbers"
+              className="sticky left-0 z-[1] -ml-4 mr-4 shrink-0 select-none border-r border-border/60 bg-code pl-4 pr-3.5 text-right font-mono text-body leading-[1.7] tabular-nums text-faint/55"
             >
               {Array.from({ length: gutterCount }, (_, i) => (
                 <span key={i + 1} className="block">

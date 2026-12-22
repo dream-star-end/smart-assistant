@@ -60,6 +60,8 @@ export function createHostRuntime(opts = {}) {
     onDegraded,
     onUpdateRequired,
     onApprovalRequest,
+    onApprovalResolved,
+    allowRemoteApproval = false,
     onFallback,
   } = opts
 
@@ -75,6 +77,7 @@ export function createHostRuntime(opts = {}) {
   let runtimeState = { stage: 'idle' }
   let approval = null
   let approvalBridge = null
+  let remoteApprovalEnabled = allowRemoteApproval === true
   let deferredRestartTimer = null
   let pendingWorkspaceRestart = false
   let currentWorkspaceRoots = Array.isArray(workspaceRoots)
@@ -229,6 +232,8 @@ export function createHostRuntime(opts = {}) {
       approval,
       workspaceRoots: roots,
       workspaceRoot: roots[0] || '',
+      allowRemoteApproval: () => remoteApprovalEnabled,
+      onRemoteResolved: (info) => onApprovalResolved?.(info),
       audit: (entry) => emit(entry.event, entry),
     })
 
@@ -237,12 +242,13 @@ export function createHostRuntime(opts = {}) {
       localBridgeToken: tokens.localBridge,
       onGatewayFrame: (data, isBinary, { sendJson }) => {
         if (isBinary) return true
-        const forward = shouldForwardGatewayFrame(data, isBinary, approvalBridge.classify)
+        const forward = approvalBridge.shouldForwardOutbound(data, isBinary)
         void approvalBridge.inspectOutbound(data, { sendJson }).catch((err) => {
           emit('approval_bridge_error', { message: err.message })
         })
         return forward
       },
+      onClientFrame: (data, isBinary) => approvalBridge.inspectInbound(data, isBinary),
     })
 
     let resolvedClaudeCodePath = claudeCodePath
@@ -490,11 +496,15 @@ export function createHostRuntime(opts = {}) {
     status,
     setWorkspace,
     handlePower,
-    approve(id) {
-      return approval?.approve(id) ?? { ok: false, error: 'no-approval', approved: false }
+    approve(id, options) {
+      return approval?.approve(id, options) ?? { ok: false, error: 'no-approval', approved: false }
     },
     deny(id) {
       return approval?.deny(id) ?? { ok: false, error: 'no-approval', approved: false }
+    },
+    setRemoteApprovalAllowed(allowed) {
+      remoteApprovalEnabled = allowed === true
+      approvalBridge?.setRemoteApprovalAllowed?.(() => remoteApprovalEnabled)
     },
     get identity() {
       return identity

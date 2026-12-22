@@ -7,13 +7,16 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { type ChangeEvent, type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, type ReactElement, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { api, apiErrorMessage } from "../../lib/api";
 import type { AuthSession, ProjectAsset, Session } from "../../lib/types";
+import { cn } from "../../lib/utils";
 import {
   Alert,
   Button,
+  buttonVariants,
   IconButton,
+  Spinner,
   type SelectOption,
   type TabItem,
   WorkspacePageShell,
@@ -82,7 +85,7 @@ export interface LibraryWorkspaceViewProps {
 }
 
 function LibraryHeaderRight({
-  uploadInputRef,
+  uploadInputId,
   searchInputRef,
   query,
   loading,
@@ -93,7 +96,7 @@ function LibraryHeaderRight({
   onReload,
   onFileInputChange,
 }: {
-  uploadInputRef: React.RefObject<HTMLInputElement | null>;
+  uploadInputId: string;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
   query: string;
   loading: boolean;
@@ -107,12 +110,14 @@ function LibraryHeaderRight({
   return (
     <>
       <input
-        ref={uploadInputRef}
+        id={uploadInputId}
         type="file"
         multiple
+        disabled={uploading}
+        tabIndex={-1}
         data-testid="library-upload-input"
         aria-label="选择上传文件"
-        className="hidden"
+        className="sr-only"
         onChange={onFileInputChange}
       />
       <div className="relative hidden w-48 sm:block md:w-60">
@@ -124,7 +129,7 @@ function LibraryHeaderRight({
           onChange={(e) => onQueryChange(e.target.value)}
           placeholder="搜索文件…"
           aria-label="搜索文件"
-          className="oc-field-control h-8 w-full rounded-lg border border-border-control/30 pl-8 pr-7 text-body text-fg outline-none placeholder:text-fg/40 focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20"
+          className="oc-field-control h-8 w-full rounded-lg border border-border-control/30 pl-8 pr-7 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20 md:text-body"
         />
         {query && (
           <button
@@ -145,14 +150,24 @@ function LibraryHeaderRight({
         shape="square"
         disabled={loading}
         onClick={onReload}
-        className="size-8 shrink-0 rounded-lg text-muted hover:bg-hover hover:text-fg"
+        className="size-8 shrink-0 rounded-lg text-muted hover:bg-hover hover:text-fg max-md:size-11 [@media(hover:none)]:size-11"
       >
         <RefreshCw size={15} className={loading ? "animate-spin" : undefined} aria-hidden="true" />
       </IconButton>
-      <Button variant="primary" size="sm" loading={uploading} onClick={() => uploadInputRef.current?.click()} className="shrink-0 gap-1.5">
-        {!uploading && <Upload size={14} aria-hidden="true" />}
+      <label
+        htmlFor={uploadInputId}
+        tabIndex={uploading ? -1 : 0}
+        aria-disabled={uploading || undefined}
+        data-testid="library-upload-trigger"
+        className={cn(
+          buttonVariants({ variant: "primary", size: "sm" }),
+          "shrink-0 cursor-pointer gap-1.5 max-md:min-h-11 [@media(hover:none)]:min-h-11",
+          uploading && "pointer-events-none opacity-60",
+        )}
+      >
+        {uploading ? <Spinner size={14} /> : <Upload size={14} aria-hidden="true" />}
         <span>{uploadLabel}</span>
-      </Button>
+      </label>
     </>
   );
 }
@@ -418,7 +433,12 @@ function MobileSearchBox({
         className="oc-field-control h-11 w-full rounded-xl border border-border-control/30 pl-9 pr-9 text-base text-fg outline-none placeholder:text-fg/40 placeholder:text-sm focus:border-accent focus-visible:ring-2 focus-visible:ring-ring/20"
       />
       {query && (
-        <button type="button" aria-label="清空移动端搜索" onClick={onClear} className="absolute right-2 top-1/2 flex size-8 -translate-y-1/2 items-center justify-center rounded-lg text-faint hover:bg-hover hover:text-fg">
+        <button
+          type="button"
+          aria-label="清空移动端搜索"
+          onClick={onClear}
+          className="absolute right-0.5 top-1/2 flex size-10 -translate-y-1/2 items-center justify-center rounded-lg text-faint hover:bg-hover hover:text-fg max-md:size-11 [@media(hover:none)]:size-11"
+        >
           <X size={14} aria-hidden="true" />
         </button>
       )}
@@ -555,7 +575,7 @@ function useLibraryController(props: LibraryWorkspaceViewProps) {
 
 function LibraryMainSection(p: {
   c: ReturnType<typeof useLibraryController>;
-  uploadInputRef: React.RefObject<HTMLInputElement | null>;
+  uploadInputId: string;
   mobileSearchInputRef: React.RefObject<HTMLInputElement | null>;
   canQuoteInChat: boolean;
   onStartChatWithPrompt?: (prompt: string) => void;
@@ -563,7 +583,7 @@ function LibraryMainSection(p: {
   onAttachAssetToChat?: LibraryWorkspaceViewProps["onAttachAssetToChat"];
   onOpenSession?: LibraryWorkspaceViewProps["onOpenSession"];
 }) {
-  const { c, uploadInputRef, mobileSearchInputRef, canQuoteInChat } = p;
+  const { c, uploadInputId, mobileSearchInputRef, canQuoteInChat } = p;
   return (
     <div data-testid="library-dropzone" className="relative flex min-w-0 w-full flex-col gap-5" {...c.upload.dragHandlers}>
       <LibraryDropOverlay visible={c.upload.dragOver} />
@@ -603,6 +623,7 @@ function LibraryMainSection(p: {
         galleryMode={c.filters.categoryFilter === "image"}
         hasActiveFilter={c.filters.hasActiveFilter}
         uploading={c.upload.uploading}
+        uploadInputId={uploadInputId}
         sessionTitleMap={c.derived.sessionTitleMap}
         projectMap={c.projectMap}
         showUnassignedProjectBadge={c.effectiveProjects.length > 0 || c.filters.projectFilter === "none"}
@@ -611,7 +632,6 @@ function LibraryMainSection(p: {
         pinningIds={c.actions.pinningIds}
         mutatingIds={c.actions.mutatingIds}
         onClearFilters={c.filters.clearAllFilters}
-        onTriggerUpload={() => uploadInputRef.current?.click()}
         onStartChatWithPrompt={p.onStartChatWithPrompt}
         onBackToChat={p.onBackToChat}
         onToggleSelect={c.batch.toggleSelectAsset}
@@ -704,7 +724,7 @@ function useLibraryKeyboardShortcuts(params: {
 }
 
 export function LibraryWorkspaceView(props: LibraryWorkspaceViewProps): ReactElement {
-  const uploadInputRef = useRef<HTMLInputElement>(null);
+  const uploadInputId = useId();
   const searchInputRef = useRef<HTMLInputElement>(null);
   const mobileSearchInputRef = useRef<HTMLInputElement>(null);
   const c = useLibraryController(props);
@@ -744,7 +764,7 @@ export function LibraryWorkspaceView(props: LibraryWorkspaceViewProps): ReactEle
       }
       headerRight={
         <LibraryHeaderRight
-          uploadInputRef={uploadInputRef}
+          uploadInputId={uploadInputId}
           searchInputRef={searchInputRef}
           query={c.filters.query}
           loading={c.data.loading}
@@ -763,7 +783,7 @@ export function LibraryWorkspaceView(props: LibraryWorkspaceViewProps): ReactEle
     >
       <LibraryMainSection
         c={c}
-        uploadInputRef={uploadInputRef}
+        uploadInputId={uploadInputId}
         mobileSearchInputRef={mobileSearchInputRef}
         canQuoteInChat={canQuoteInChat}
         onStartChatWithPrompt={props.onStartChatWithPrompt}

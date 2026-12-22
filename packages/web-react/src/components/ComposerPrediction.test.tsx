@@ -85,4 +85,37 @@ describe("ComposerPrediction ResizeObserver rAF debounce (OCV5-1412)", () => {
     expect(pendingFrames.size).toBe(0);
     expect(onShown).toHaveBeenCalledTimes(1);
   });
+
+  test("窄屏/触屏下彻底隐藏 Tab 键帽，展示高热区「填入」胶囊", () => {
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes("max-width: 767px"),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    try {
+      const onAccept = vi.fn();
+      render(
+        <ComposerPrediction
+          value=""
+          rest="帮我按分块读取重写"
+          large={false}
+          hintId="hint-mobile"
+          onShown={vi.fn()}
+          onAccept={onAccept}
+        />,
+      );
+      const btn = screen.getByTestId("composer-prediction-accept");
+      expect(btn).toHaveTextContent("填入");
+      expect(btn.textContent).not.toContain("Tab");
+      expect(btn).toHaveClass("min-h-9", "min-w-11", "rounded-full");
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
 });

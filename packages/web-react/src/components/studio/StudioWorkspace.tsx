@@ -1,7 +1,7 @@
 // Surface switcher between the unified DAG StudioWorkflowShell and the lazy-loaded
 // LegacyStudioWorkspace so workflow users do not download the full legacy storyboard bundle.
 
-import { useEffect, useRef, useState } from "react";
+import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import { createRetryableLazy } from "../ui/retryableLazy";
 import type { StudioPage, StudioRoute } from "../../lib/studio/path";
@@ -24,6 +24,7 @@ export interface StudioWorkspaceProps {
   shot?: string;
   providers: ProvidersView;
   navigate: (route: StudioRoute, replace?: boolean) => void;
+  onBackToChat?: (event?: MouseEvent<HTMLAnchorElement>) => void;
   onEdit: () => void;
   onProject: (project: StudioProject) => void;
   onWorkflowSync?: (patch: Partial<WorkflowGraphView>) => void;
@@ -58,6 +59,7 @@ export function StudioWorkspace(props: StudioWorkspaceProps) {
         dark={props.dark}
         onCycleTheme={props.onCycleTheme}
         navigate={props.navigate}
+        onBackToChat={props.onBackToChat}
         onEdit={props.onEdit}
         onProject={props.onProject}
         onWorkflowSync={props.onWorkflowSync}

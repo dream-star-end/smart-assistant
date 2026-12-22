@@ -382,6 +382,14 @@ describe("AuthGate — 协议弹窗", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  test("深色模式 Logo 具柔和轮廓环，移动端邮箱与密码框具 min-h-11 触控高度", () => {
+    const { container } = render(<AuthGate {...base} onLogin={vi.fn()} turnstileBypass={true} />);
+    const logo = container.querySelector(".dark\\:ring-1.dark\\:ring-white\\/15");
+    expect(logo).not.toBeNull();
+    expect(screen.getByLabelText("邮箱")).toHaveClass("max-sm:min-h-11");
+    expect(screen.getByLabelText("密码")).toHaveClass("max-sm:min-h-11");
+  });
+
   test("注册页 label 内点击《隐私政策》→ 开弹窗且不误触协议勾选", () => {
     render(<AuthGate {...base} onLogin={vi.fn()} onRegister={vi.fn()} turnstileBypass={true} />);
     fireEvent.click(screen.getByRole("button", { name: "立即注册" }));

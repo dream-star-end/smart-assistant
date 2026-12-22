@@ -25,13 +25,21 @@ test('Pilot surfaces load packaged files only, with no inline code or network ac
   }
 })
 
-test('every sample in Pilot uses an actual, unambiguous local intent', async () => {
+test('Pilot bar promotes mode toggles to the main strip and replaces debug sample words with real office tasks', async () => {
   const html = await asset('ui/bar.html')
-  const examples = [...html.matchAll(/<button type="button">([^<]+)<\/button>/g)].map(m => m[1])
-  assert.deepEqual(examples.map(text => parseIntent(text)), [
-    [{ type: 'numbers' }], [{ type: 'mark', kind: 'circle', target: '搜索框' }],
-    [{ type: 'scroll', delta: 3 }], [{ type: 'clear' }],
-  ])
+  const sampleBlock = html.match(/<div class="samples">([\s\S]*?)<\/div>/)?.[1] || ''
+  const examples = [...sampleBlock.matchAll(/<button type="button">([^<]+)<\/button>/g)].map(m => m[1])
+  assert.equal(examples.length, 4)
+  for (const debugWord of ['显示编号', '清除标注', '圈出搜索框', '向下滚动']) {
+    assert.equal(examples.includes(debugWord), false, `debug sample must be removed: ${debugWord}`)
+  }
+  assert.ok(examples.some((t) => /PDF|导出|文档/.test(t)))
+  assert.ok(examples.some((t) => /整理|文件夹|表单|汇总/.test(t)))
+  // Mode toggles are promoted into #strip (outside hidden #library)
+  const stripHtml = html.slice(html.indexOf('id="strip"'))
+  assert.match(stripHtml, /id="modes"/)
+  assert.match(stripHtml, /data-mode="agent"/)
+  assert.match(stripHtml, /data-mode="guide"/)
 })
 
 // Packaged Win/macOS CI installs only electron-builder and Electron, not a browser.

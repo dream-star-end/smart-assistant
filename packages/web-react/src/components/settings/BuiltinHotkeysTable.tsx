@@ -246,7 +246,7 @@ export function BuiltinHotkeysTable({
                   {browserConflictHint && (
                     <div
                       data-testid={`hotkey-browser-hint-${meta.action}`}
-                      className="mt-0.5 text-caption text-warning-fg"
+                      className="mt-0.5 text-caption text-warning"
                     >
                       {browserConflictHint}
                     </div>

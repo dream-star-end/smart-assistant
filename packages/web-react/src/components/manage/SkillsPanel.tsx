@@ -18,6 +18,7 @@ import { notifySkillsCatalogChanged } from "../../lib/composerSkillsHelper";
 import {
   Alert,
   Button,
+  buttonVariants,
   EmptyState,
   Field,
   GroupHeading,
@@ -993,7 +994,7 @@ export function CreateSkillModal({
   onAskInChat?: (text: string) => void;
 }) {
   const toast = useToast();
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const importFileInputId = useId();
   const [displayName, setDisplayName] = useState("");
   const [slug, setSlug] = useState("");
   const [slugManuallyEdited, setSlugManuallyEdited] = useState(false);
@@ -1154,24 +1155,28 @@ export function CreateSkillModal({
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-surface/60 px-3 py-2">
           <span className="text-caption text-muted">已有现成的 SKILL.md 文档？可直接导入并自动识别字段</span>
           <input
-            ref={fileInputRef}
+            id={importFileInputId}
             type="file"
             accept=".md,.markdown,text/markdown,text/plain"
             data-testid="import-skill-md-input"
-            onChange={(e) => void handleImportFile(e)}
-            className="hidden"
-          />
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
             disabled={busy}
+            tabIndex={-1}
+            onChange={(e) => void handleImportFile(e)}
+            className="sr-only"
+          />
+          <label
+            htmlFor={importFileInputId}
             data-testid="import-skill-md-btn"
-            onClick={() => fileInputRef.current?.click()}
+            aria-disabled={busy || undefined}
+            className={cn(
+              buttonVariants({ variant: "secondary", size: "sm" }),
+              "cursor-pointer max-md:min-h-11 [@media(hover:none)]:min-h-11",
+              busy && "pointer-events-none opacity-50",
+            )}
           >
             <Upload size={13} aria-hidden="true" />
             导入本地 SKILL.md
-          </Button>
+          </label>
         </div>
 
         {importNotice && (

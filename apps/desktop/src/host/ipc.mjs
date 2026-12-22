@@ -9,6 +9,7 @@ export const HostToElectron = Object.freeze({
   DEGRADED: 'degraded',
   STOPPED: 'stopped',
   APPROVAL_REQUEST: 'approval-request',
+  APPROVAL_RESOLVED: 'approval-resolved',
   WORKSPACE_UPDATED: 'workspace-updated',
   FALLBACK: 'fallback-cloud',
   READY: 'ready',
@@ -27,6 +28,7 @@ export const ElectronToHost = Object.freeze({
   SHUTDOWN: 'shutdown',
   SET_WORKSPACE: 'set-workspace',
   APPROVAL_RESULT: 'approval-result',
+  SET_APPROVAL_MODE: 'set-approval-mode',
   POWER_EVENT: 'power-event',
   GATEWAY_EVENT: 'gateway-event',
 })

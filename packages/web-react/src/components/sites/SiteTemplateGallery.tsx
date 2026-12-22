@@ -113,7 +113,7 @@ export function SiteTemplateGallery({
 
         <fieldset
           aria-label="模板分类筛选"
-          className="oc-surface-recessed m-0 inline-flex flex-wrap items-center gap-0.5 self-start rounded-lg border-0 p-0.5 sm:self-auto"
+          className="oc-surface-recessed no-scrollbar m-0 flex max-w-full flex-nowrap items-center gap-0.5 self-start overflow-x-auto whitespace-nowrap rounded-lg border-0 p-0.5 sm:inline-flex sm:self-auto sm:overflow-visible"
         >
           {SITE_TEMPLATE_CATEGORIES.map((item) => {
             const active = category === item.id;
@@ -125,7 +125,7 @@ export function SiteTemplateGallery({
                 data-testid={`site-template-category-${item.id}`}
                 onClick={() => setCategory(item.id)}
                 className={cn(
-                  "oc-btn-tactile inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-meta transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-10",
+                  "oc-btn-tactile inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-meta transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-10",
                   active ? "oc-segmented-thumb font-medium text-fg" : "text-muted hover:text-fg",
                 )}
               >

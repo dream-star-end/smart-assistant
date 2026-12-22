@@ -1,5 +1,7 @@
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, render, renderHook } from "@testing-library/react";
+import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import ComposerVoiceController, { VOICE_CANCEL_EVENT } from "../components/ComposerVoiceController";
 import { useVoiceInput, VOICE_STAGE_TIMEOUT_MS } from "./useVoiceInput";
 
 // C-11:stop 后进入「正在转写…」,服务端不回 polish/error 时状态永久卡在 transcribing,麦克风禁用到刷新。
@@ -161,5 +163,99 @@ describe("useVoiceInput 阶段安全超时(C-11)", () => {
     });
     expect(onError).not.toHaveBeenCalled();
     expect(result.current.state).toBe("idle");
+  });
+
+  test("cancel() 立即丢弃录音：不发 stop、不回填文本也不报错", async () => {
+    const onError = vi.fn();
+    const onText = vi.fn();
+    const { result } = renderHook(() => useVoiceInput({ getToken: () => "tok", onText, onError }));
+    await act(async () => {
+      result.current.toggle();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const ws = FakeWebSocket.last!;
+    await act(async () => {
+      ws.onopen?.();
+      ws.onmessage?.({ data: JSON.stringify({ type: "ready" }) });
+    });
+    expect(result.current.state).toBe("recording");
+
+    await act(async () => {
+      result.current.cancel();
+      await Promise.resolve();
+    });
+    expect(result.current.state).toBe("idle");
+    expect(ws.sent.some((s) => s.includes('"stop"'))).toBe(false);
+    expect(onText).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  test("ComposerVoiceController 响应取消事件丢弃录音，并在切后台 visibilitychange=hidden 时安全收尾", async () => {
+    const onStateChange = vi.fn();
+    const onText = vi.fn();
+    const onError = vi.fn();
+    const { rerender } = render(
+      createElement(ComposerVoiceController, {
+        toggleNonce: 1,
+        getToken: () => "tok",
+        onText,
+        onError,
+        onStateChange,
+      }),
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const ws1 = FakeWebSocket.last!;
+    await act(async () => {
+      ws1.onopen?.();
+      ws1.onmessage?.({ data: JSON.stringify({ type: "ready" }) });
+    });
+    expect(onStateChange).toHaveBeenLastCalledWith("recording");
+
+    // 触发取消事件 → 丢弃录音且不发送 stop
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(VOICE_CANCEL_EVENT));
+      await Promise.resolve();
+    });
+    expect(onStateChange).toHaveBeenLastCalledWith("idle");
+    expect(ws1.sent.some((s) => s.includes('"stop"'))).toBe(false);
+
+    // 重新开始录音后切后台 → 安全进入 transcribing 并发送 stop
+    rerender(
+      createElement(ComposerVoiceController, {
+        toggleNonce: 2,
+        getToken: () => "tok",
+        onText,
+        onError,
+        onStateChange,
+      }),
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const ws2 = FakeWebSocket.last!;
+    await act(async () => {
+      ws2.onopen?.();
+      ws2.onmessage?.({ data: JSON.stringify({ type: "ready" }) });
+    });
+    expect(onStateChange).toHaveBeenLastCalledWith("recording");
+
+    const visDesc = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    try {
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await Promise.resolve();
+      });
+      expect(onStateChange).toHaveBeenLastCalledWith("transcribing");
+      expect(ws2.sent.some((s) => s.includes('"stop"'))).toBe(true);
+    } finally {
+      if (visDesc) Object.defineProperty(document, "visibilityState", visDesc);
+      else Reflect.deleteProperty(document, "visibilityState");
+    }
   });
 });

@@ -290,7 +290,7 @@ to{opacity:1}
 }
 :is(.oc-iui-textarea,.oc-iui-input,.oc-iui-search-input)::placeholder{color:var(--f-ph);font-size:.875rem;font-weight:400}
 .oc-iui-select{height:42px;padding:0 12px;border-radius:11px;color:var(--fg);font-size:14.5px;font-weight:500;outline:none}
-@media (max-width:767px){.oc-iui-select,.oc-iui-input,.oc-iui-textarea,.oc-iui-runbook-var input{font-size:16px}
+@media (max-width:767px){.oc-iui-select,.oc-iui-input,.oc-iui-textarea,.oc-iui-search-input,.oc-iui-runbook-var input{font-size:16px}
 }
 .oc-iui-select:disabled{opacity:0.55;box-shadow:none;cursor:not-allowed}
 .oc-iui-switch{position:relative;width:44px;height:26px;flex-shrink:0;border-radius:999px;background:var(--iui-track);transition:background-color 0.2s;outline:none}

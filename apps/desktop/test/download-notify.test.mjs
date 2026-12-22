@@ -7,6 +7,7 @@ import {
   LIVE_NOTIFICATION_LIMIT,
   canNotifyDownloadComplete,
   createDownloadCompletedNotification,
+  resolveUniqueDownloadPath,
   retainNotification,
   shouldReleaseNotificationOnClose,
 } from '../src/download-notify.mjs'
@@ -203,4 +204,21 @@ test('live notification registry evicts the oldest instance at the cap', () => {
   assert.equal(registry.has(kept[0]), false)
   assert.equal(registry.has(kept[3]), true)
   assert.equal(registry.has(kept.at(-1)), true)
+})
+
+test('resolveUniqueDownloadPath avoids collisions in Downloads without prompting Save As', () => {
+  const existing = new Set(['/downloads/report.pdf', '/downloads/report (1).pdf', '/downloads/README'])
+  const existsSync = (p) => existing.has(p.replace(/\\/g, '/'))
+  assert.equal(
+    resolveUniqueDownloadPath('/downloads', 'new.pdf', { existsSync }).replace(/\\/g, '/'),
+    '/downloads/new.pdf',
+  )
+  assert.equal(
+    resolveUniqueDownloadPath('/downloads', 'report.pdf', { existsSync }).replace(/\\/g, '/'),
+    '/downloads/report (2).pdf',
+  )
+  assert.equal(
+    resolveUniqueDownloadPath('/downloads', 'README', { existsSync }).replace(/\\/g, '/'),
+    '/downloads/README (1)',
+  )
 })

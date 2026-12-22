@@ -1,8 +1,9 @@
-import { ArrowUp, Loader2, Mic, Square } from "lucide-react";
-import type { ReactNode } from "react";
+import { ArrowUp, Loader2, Mic, Square, X } from "lucide-react";
+import { type ReactNode, useEffect, useState } from "react";
 import type { VoiceState } from "../../hooks/useVoiceInput";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import { cn } from "../../lib/utils";
+import { VOICE_CANCEL_EVENT } from "../ComposerVoiceController";
 import { IconButton } from "../ui";
 import type { ComposerAttachmentsState } from "./useComposerAttachments";
 import type { ComposerPredictionState } from "./useComposerSlashAndPrefill";
@@ -14,6 +15,46 @@ export const CIRCLE_TOOL_BTN_CLASS = cn(
   "oc-btn-tactile oc-spring-press inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-muted outline-none hover:border-border-strong hover:bg-hover hover:text-fg active:bg-active focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-50 [&_svg]:shrink-0",
   COMPOSER_ACTION_CLASS,
 );
+
+function formatRecordingDuration(totalSeconds: number): string {
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
+
+function VoiceRecordingInlineControls({ onCancel }: { onCancel: () => void }) {
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    const startMs = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  return (
+    <div
+      data-testid="composer-voice-recording-controls"
+      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-danger/30 bg-danger-soft/60 pl-2.5 pr-1 text-xs font-medium text-danger"
+    >
+      <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-danger" />
+      <span data-testid="composer-voice-timer" className="tabular-nums">
+        {formatRecordingDuration(elapsedSec)}
+      </span>
+      <button
+        type="button"
+        data-testid="composer-voice-cancel-btn"
+        aria-label="取消录音"
+        title="取消并丢弃本次录音"
+        onClick={onCancel}
+        className="oc-btn-tactile oc-spring-press relative inline-flex size-7 items-center justify-center rounded-full text-danger/80 outline-none transition-colors hover:bg-danger/15 hover:text-danger focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-9 [@media(hover:none)]:before:absolute [@media(hover:none)]:before:-inset-1 [@media(hover:none)]:before:content-['']"
+      >
+        <X size={13} strokeWidth={2} aria-hidden />
+      </button>
+    </div>
+  );
+}
 
 function resolvePrimaryButtonTitle(
   limitMsg: string | null, attachFailed: boolean, attachFailTitle: string, uploading: boolean,
@@ -32,30 +73,39 @@ function renderVoiceButton(
   disabled: boolean | undefined, voiceState: VoiceState,
   voiceUnavailableReason: string | null, onVoiceClick: () => void,
 ) {
+  const handleCancelVoice = () => {
+    window.dispatchEvent(new CustomEvent(VOICE_CANCEL_EVENT));
+  };
+
   return (
-    <IconButton
-      data-product-feature={PRODUCT_CAPABILITIES.voice.id}
-      aria-label={voiceState === "recording" ? "停止录音" : "语音输入"}
-      title={voiceUnavailableReason ?? (voiceState === "recording" ? "停止录音" : "语音输入")}
-      aria-disabled={voiceUnavailableReason ? true : undefined}
-      data-voice-unavailable={voiceUnavailableReason ? "true" : undefined}
-      disabled={disabled || voiceState === "transcribing"}
-      onClick={onVoiceClick}
-      className={cn(
-        "oc-btn-tactile oc-spring-press size-8 shrink-0 rounded-full",
-        COMPOSER_ACTION_CLASS,
-        voiceState === "recording" && "oc-icon-badge-danger text-danger",
-        voiceUnavailableReason && "text-faint",
+    <>
+      {voiceState === "recording" && !disabled && (
+        <VoiceRecordingInlineControls onCancel={handleCancelVoice} />
       )}
-    >
-      {voiceState === "transcribing" ? (
-        <Loader2 size={16} strokeWidth={1.75} className="animate-spin" />
-      ) : voiceState === "recording" ? (
-        <Square size={12} strokeWidth={1.75} className="fill-current" />
-      ) : (
-        <Mic size={16} strokeWidth={1.65} />
-      )}
-    </IconButton>
+      <IconButton
+        data-product-feature={PRODUCT_CAPABILITIES.voice.id}
+        aria-label={voiceState === "recording" ? "停止录音" : "语音输入"}
+        title={voiceUnavailableReason ?? (voiceState === "recording" ? "停止录音" : "语音输入")}
+        aria-disabled={voiceUnavailableReason ? true : undefined}
+        data-voice-unavailable={voiceUnavailableReason ? "true" : undefined}
+        disabled={disabled || voiceState === "transcribing"}
+        onClick={onVoiceClick}
+        className={cn(
+          "oc-btn-tactile oc-spring-press size-8 shrink-0 rounded-full",
+          COMPOSER_ACTION_CLASS,
+          voiceState === "recording" && "oc-icon-badge-danger text-danger",
+          voiceUnavailableReason && "text-faint",
+        )}
+      >
+        {voiceState === "transcribing" ? (
+          <Loader2 size={16} strokeWidth={1.75} className="animate-spin" />
+        ) : voiceState === "recording" ? (
+          <Square size={12} strokeWidth={1.75} className="fill-current" />
+        ) : (
+          <Mic size={16} strokeWidth={1.65} />
+        )}
+      </IconButton>
+    </>
   );
 }
 

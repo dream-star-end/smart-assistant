@@ -177,8 +177,8 @@ function SidebarInlineSearchBar({
           }}
           className="oc-btn-tactile flex h-6 shrink-0 items-center justify-center rounded-md px-0.5 text-faint outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:size-11 [@media(hover:none)]:px-0"
         >
-          <kbd className="oc-kbd [@media(hover:none)]:hidden">{paletteKeyLabel()}</kbd>
-          <Command size={15} strokeWidth={1.65} aria-hidden className="hidden [@media(hover:none)]:block" />
+          <kbd className="oc-kbd hidden md:inline-flex [@media(hover:none)]:hidden">{paletteKeyLabel()}</kbd>
+          <Command size={15} strokeWidth={1.65} aria-hidden className="block md:hidden [@media(hover:none)]:block" />
         </button>
       )}
       {showMultiselectBtn && (
@@ -219,7 +219,7 @@ function SidebarNewChatRow({ onNew }: { onNew: () => void }) {
         <span
           aria-hidden="true"
           data-testid="sidebar-new-shortcut"
-          className="ml-auto shrink-0 font-mono text-micro font-normal tracking-tight text-faint/80 transition-opacity group-hover/new:text-muted [@media(hover:none)]:hidden"
+          className="ml-auto hidden shrink-0 font-mono text-micro font-normal tracking-tight text-faint/80 transition-opacity group-hover/new:text-muted md:inline [@media(hover:none)]:hidden"
         >
           {newTaskKeyLabel()}
         </span>
@@ -290,6 +290,8 @@ export function SidebarSearchHeader(props: SidebarSearchHeaderProps) {
           isLibraryActive={workspaceNav?.isLibraryActive}
           onOpenBoard={workspaceNav?.onOpenBoard ? () => workspaceNav.onOpenBoard?.() : undefined}
           boardActive={workspaceNav?.boardActive}
+          onOpenAutomations={workspaceNav?.onOpenAutomations}
+          isAutomationsActive={Boolean(workspaceNav?.isAutomationsActive)}
           tasksBadgeCount={workspaceNav?.tasksBadgeCount}
           onOpenStudio={workspaceNav?.onOpenStudio}
           isStudioActive={workspaceNav?.isStudioActive}

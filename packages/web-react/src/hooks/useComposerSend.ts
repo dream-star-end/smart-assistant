@@ -719,18 +719,26 @@ export function useComposerSend({
   // 进入草稿前先写入新会话草稿槽：发送真正接受后才清空；若因本机握手未就绪、设备离线或模型受限被拦截，
   // 用户输入完整保留在草稿输入框里，绝不吞字。
   const [pendingProjectStart, setPendingProjectStart] = useState<
-    { projectId: string; text: string; nonce: number; armed: boolean; draftKey: string | null } | null
+    { projectId: string; text: string; media?: MediaRef[]; nonce: number; armed: boolean; draftKey: string | null } | null
   >(null);
   const consumedProjectStartRef = useRef(0);
   const startInProject = useCallback(
-    (projectId: string, text: string) => {
+    (projectId: string, text: string, media?: MediaRef[]) => {
       const t = text.trim();
-      if (!t) return;
+      const hasMedia = Boolean(media && media.length > 0);
+      if (!t && !hasMedia) return;
       const draftKey = demo ? null : accountDraftKey(NEW_COMPOSER_DRAFT_KEY, userRef.current?.id);
-      if (draftKey) writeDraft(draftKey, t);
+      if (draftKey && t) writeDraft(draftKey, t);
       setBoardOpen(false);
       newSessionInProject(projectId);
-      setPendingProjectStart({ projectId, text: t, nonce: Date.now() + Math.random(), armed: false, draftKey });
+      setPendingProjectStart({
+        projectId,
+        text: t,
+        ...(hasMedia ? { media } : {}),
+        nonce: Date.now() + Math.random(),
+        armed: false,
+        draftKey,
+      });
     },
     [demo, setBoardOpen, newSessionInProject],
   );
@@ -784,7 +792,7 @@ export function useComposerSend({
       if (cancelled) return;
       consumedProjectStartRef.current = p.nonce;
       setPendingProjectStart(null);
-      const ok = await send(p.text);
+      const ok = await send(p.text, p.media);
       if (ok && p.draftKey) {
         clearDraft(p.draftKey);
       } else if (!ok && p.draftKey) {

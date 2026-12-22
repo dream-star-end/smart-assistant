@@ -352,6 +352,26 @@ describe('PreferencesTab · 主题同步与无障碍锚点', () => {
     expect(screen.queryByText(/地址栏站点设置/)).not.toBeInTheDocument()
   })
 
+  test('外观主题三张缩略图使用固定明暗预览色值，浅色模式下深色与跟随系统不发白', () => {
+    vi.spyOn(api, 'getPublicModels').mockResolvedValue({ models: [], lockedModels: [] })
+    const { container } = render(
+      <PreferencesTab
+        auth={auth}
+        prefs={{ theme: 'light' }}
+        theme="light"
+        onSetTheme={() => {}}
+        onPatch={async () => {}}
+      />,
+    )
+    const lightPreview = container.querySelector('[data-theme-preview="light"]')
+    const darkPreview = container.querySelector('[data-theme-preview="dark"]')
+    const systemPreview = container.querySelector('[data-theme-preview="system"]')
+    expect(lightPreview?.className).toContain('bg-[#F8F8F7]')
+    expect(darkPreview?.className).toContain('bg-[#18181B]')
+    expect(systemPreview?.innerHTML).toContain('bg-[#F8F8F7]')
+    expect(systemPreview?.innerHTML).toContain('bg-[#18181B]')
+  })
+
   test('思考深度使用药丸圆点滑块渲染并写入 default_effort', async () => {
     vi.spyOn(api, 'getPublicModels').mockResolvedValue({
       models: [

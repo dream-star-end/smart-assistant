@@ -6,6 +6,7 @@ import {
   buildApprovalPendingPayload,
   createPendingApprovalStore,
   formatApprovalDetail,
+  presentApprovalWindow,
 } from '../src/approvalWindow.mjs'
 import {
   createApprovalBridge,
@@ -227,6 +228,38 @@ test('createPendingApprovalStore.list returns FIFO non-expired queue for race-fr
   const afterFirstExpires = store.list()
   assert.equal(afterFirstExpires.length, 1)
   assert.equal(afterFirstExpires[0].opId, 'op-2')
+})
+
+test('presentApprovalWindow brings window above focused mainWindow and falls back to showInactive when unfocused', () => {
+  const calls = []
+  const makeWin = () => ({
+    isDestroyed: () => false,
+    isMinimized: () => false,
+    isVisible: () => false,
+    restore: () => calls.push('restore'),
+    show: () => calls.push('show'),
+    showInactive: () => calls.push('showInactive'),
+    moveTop: () => calls.push('moveTop'),
+    focus: () => calls.push('focus'),
+    flashFrame: (v) => calls.push(['flash', v]),
+  })
+
+  // Main window is focused (e.g. maximized Clarvy): bring approval dialog to front!
+  const fgResult = presentApprovalWindow(makeWin(), {
+    mainWindow: { isDestroyed: () => false, isFocused: () => true },
+    platform: 'win32',
+  })
+  assert.equal(fgResult.mode, 'foreground')
+  assert.deepEqual(calls, ['show', 'moveTop', 'focus'])
+
+  // User is in another app: showInactive + flashFrame without stealing keyboard focus
+  calls.length = 0
+  const bgResult = presentApprovalWindow(makeWin(), {
+    mainWindow: { isDestroyed: () => false, isFocused: () => false, flashFrame: (v) => calls.push(['main-flash', v]) },
+    platform: 'win32',
+  })
+  assert.equal(bgResult.mode, 'inactive')
+  assert.deepEqual(calls, ['showInactive', 'moveTop', ['flash', true], ['main-flash', true]])
 })
 
 test('local renderer supports multi-approval queue, workspace removal, DEVICE_LIMIT guidance, and live status push', () => {

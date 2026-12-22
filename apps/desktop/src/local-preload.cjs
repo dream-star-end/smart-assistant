@@ -50,8 +50,16 @@ function normalizeCommand(value) {
   }
 
   if (value.type === 'approve-op' || value.type === 'deny-op') {
-    if (keys.length !== 2 || typeof value.id !== 'string' || !OPAQUE_ID.test(value.id)) return null
-    return Object.freeze({ type: value.type, id: value.id })
+    if (typeof value.id !== 'string' || !OPAQUE_ID.test(value.id)) return null
+    if (keys.length === 2) return Object.freeze({ type: value.type, id: value.id })
+    if (
+      value.type === 'approve-op' &&
+      keys.length === 3 &&
+      (value.scope === 'once' || value.scope === 'session')
+    ) {
+      return Object.freeze({ type: value.type, id: value.id, scope: value.scope })
+    }
+    return null
   }
 
   if (keys.length !== 1) return null
@@ -103,8 +111,13 @@ const api = Object.freeze({
           opId: payload.opId,
           summary: Object.freeze({
             tool: typeof summary.tool === 'string' ? summary.tool : '',
+            kind: typeof summary.kind === 'string' ? summary.kind : '',
             command: typeof summary.command === 'string' ? summary.command : '',
+            path: typeof summary.path === 'string' ? summary.path : '',
+            summary: typeof summary.summary === 'string' ? summary.summary : '',
+            riskReason: typeof summary.riskReason === 'string' ? summary.riskReason : '',
             workspaceRoot: typeof summary.workspaceRoot === 'string' ? summary.workspaceRoot : '',
+            canTrustSession: summary.canTrustSession === true,
           }),
           deadlineAt: typeof payload.deadlineAt === 'number' ? payload.deadlineAt : 0,
         }),

@@ -183,7 +183,7 @@ function mount(path: string) {
 describe('StudioApp (OCV5-593)', () => {
   test('a 404 from /providers shows the quiet "not open" page, never an error', async () => {
     mount('/studio')
-    expect(await screen.findByText('媒体工作台暂未开放')).toBeInTheDocument()
+    expect(await screen.findByText('媒体工坊暂未开放')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '回到对话' })).toHaveAttribute('href', '/')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
@@ -733,5 +733,22 @@ describe('StudioApp (OCV5-593)', () => {
     routes['GET /api/studio/providers'] = () => ({ status: 200, body: PROVIDERS })
     mount('/studio/nope')
     expect(await screen.findByText('页面不存在')).toBeInTheDocument()
+  })
+
+  test('unifies 媒体工坊 naming and routes back-to-chat via SPA onBackToChat without reload', async () => {
+    routes['GET /api/studio/providers'] = () => ({ status: 200, body: PROVIDERS })
+    routes['GET /api/studio/projects'] = () => ({ status: 200, body: { projects: [project()], next: null } })
+    const onBackToChat = vi.fn()
+    history.replaceState(null, '', '/studio')
+    render(<StudioApp auth={auth} theme="light" onCycleTheme={() => {}} onBackToChat={onBackToChat} />)
+
+    const mobileBack = await screen.findByTestId('studio-mobile-back-to-chat')
+    expect(mobileBack).toHaveTextContent('返回对话')
+    const backLinks = screen.getAllByRole('link', { name: '返回对话' })
+    expect(backLinks.length).toBeGreaterThanOrEqual(2)
+    expect(screen.queryByText('媒体工作台')).toBeNull()
+
+    fireEvent.click(backLinks[0]!)
+    expect(onBackToChat).toHaveBeenCalledTimes(1)
   })
 })
