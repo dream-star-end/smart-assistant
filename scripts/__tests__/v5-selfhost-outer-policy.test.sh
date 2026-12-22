@@ -301,3 +301,292 @@ rc=0;cmd_cutover >"$OUTER_CASE_DIR/caller.log" 2>&1 || rc=$?
 [[ "$(readlink "$MASTER_LIVE_LINK")" == "$before_live" && "$(readlink "$OC_HOTCFG_PLATFORM_ROOT/current")" == "$before_current" ]]
 cmp -s "$V5_ENV" "$V5_ENV.before";cmp -s "$OC_HOTCFG_HISTORY" "$OC_HOTCFG_HISTORY.before"
 printf 'PASS actual-caller global-dry-no-authority-mutation\n'
+
+# ── OCV5-1241 R4b counterexample regressions (legacy joint, real extracted functions) ──
+python3 - "$WORK/r4b-functions" "$DEPLOY_SCRIPT" <<'EXTRACT_R4B'
+from pathlib import Path
+import subprocess, re, sys
+out = Path(sys.argv[1]); out.mkdir(parents=True, exist_ok=True)
+raw = Path(sys.argv[2]).read_text(); lines = raw.splitlines(keepends=True)
+for name in ['egress_slot_flip_then_master_restart', 'egress_then_master_restart_cmd', 'cutover_rollback_inplace', 'cutover_compensate', 'cutover_disarm_survivor', 'cutover_disarm_compensate_failed']:
+    starts = [i for i, x in enumerate(lines) if re.match(r'^' + re.escape(name) + r'\s*\(\s*\)\s*\{', x)]
+    if len(starts) != 1:
+        raise RuntimeError('definition absent/ambiguous: ' + name)
+    start = starts[0]; body = None
+    for end in range(start + 1, len(lines) + 1):
+        if end != start + 1 and not re.match(r'^}\s*(?:#.*)?\n?$', lines[end - 1]):
+            continue
+        candidate = ''.join(lines[start:end])
+        r = subprocess.run(['bash', '--noprofile', '--norc', '-n', '-c', candidate],
+            env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'BASH_ENV': '/dev/null'}, capture_output=True, text=True)
+        if r.returncode == 0:
+            body = candidate; break
+    if body is None:
+        raise RuntimeError('cannot parse complete actual function ' + name)
+    (out / (name + '.sh')).write_text(body)
+EXTRACT_R4B
+
+(
+  set -Eeuo pipefail
+  for file in "$WORK/r4b-functions/"*.sh; do source "$file"; done
+  source "$MODEL_POLICY_FIXTURE_ROOT/scripts/v5-selfhost-remote-relay-lib.sh"
+
+  # Restore real oc_hotcfg_activate_saga wrapper so legacy cases also record liveBefore.
+  # Override stubs for real legacy joint compensation flow:
+  cutover_survivor_script() { printf '%s\n' "$R4B_SURVIVOR"; }
+  canonicalize_prev_release() {
+    [[ -n "${1:-}" && "$1" != "none" && -d "$1" ]] || return 1
+    printf '%s\n' "$1"
+  }
+  cutover_tier2_restore() { trace "TIER2_RESTORE:$1"; return 1; }
+  cc5_activation_restart_guard() { trace "cc5-restart-guard"; return 0; }
+  cc5_activation_revert() { trace "cc5-revert"; return 0; }
+  cc5_activation_apply() { trace "cc5-apply"; return 0; }
+  install_remote_relay_slot_unit_from() { trace "install-rr-unit"; return 0; }
+  install_selfhost_dual_slot_units() { trace "install-ds-units"; return 0; }
+  tsum_mark() { :; }
+  selfhost_master_dual_slot_active() { return 0; }
+  selfhost_master_current_slot() { printf 'A'; }
+  remote_relay_probe_old_master_mode() { printf 'external'; }
+  egress_slot_flip() { trace "EGRESS_FLIP"; return 0; }
+  selfhost_master_restart_or_flip() {
+    trace "MASTER_FLIP:rb=${HOTCFG_SAGA_ROLLING_BACK:-0}"
+    if [[ "${R4B_MASTER_FAIL_MODE:-none}" == "forward-fail" && "${HOTCFG_SAGA_ROLLING_BACK:-0}" != "1" ]]; then
+      return 1
+    fi
+    if [[ "${R4B_MASTER_FAIL_MODE:-none}" == "mid-lock" && "${HOTCFG_SAGA_ROLLING_BACK:-0}" != "1" ]]; then
+      printf '{"reason":"mid-cutover-lock"}\n' >"$V5_DUAL_SLOT_RECOVERY_LOCK"
+      return 1
+    fi
+    return 0
+  }
+
+  r4b_setup_legacy() {
+    setup_case "$1"
+    RELEASE_POLICY_MODE=""
+    DRY=0
+    CUTOVER_JOINT=1
+    R4B_MASTER_FAIL_MODE="none"
+    R4B_SURVIVOR="$OUTER_CASE_DIR/survivor.sh"
+    cat >"$R4B_SURVIVOR" <<'SH'
+#!/usr/bin/env bash
+printf 'SURVIVOR:%s\n' "$*" >>"$OUTER_TRACE"
+exit 0
+SH
+    chmod +x "$R4B_SURVIVOR"
+    # Ensure both old and new releases have remote-relay template for real remote_relay_slot_flip.
+    mkdir -p "$OLD_REL/deploy/v5-selfhost" "$DEPLOY_BUILT_RELEASE/deploy/v5-selfhost"
+    : >"$OLD_REL/deploy/v5-selfhost/openclaude-v5-selfhost-remote-relay@.service"
+    : >"$DEPLOY_BUILT_RELEASE/deploy/v5-selfhost/openclaude-v5-selfhost-remote-relay@.service"
+    V5_REMOTE_RELAY_SOCK_PREFIX="$OUTER_CASE_DIR/rr/remote-relay"
+    V5_REMOTE_RELAY_ACTIVE_SOCK="$OUTER_CASE_DIR/rr/remote-relay-active.sock"
+    V5_REMOTE_RELAY_STATE_FILE="$OUTER_CASE_DIR/rr/remote-relay-state.json"
+    mkdir -p "$OUTER_CASE_DIR/rr" "$OUTER_CASE_DIR/rr-st"
+    printf 'inactive\n' >"$OUTER_CASE_DIR/rr-st/A"
+    printf 'active\n' >"$OUTER_CASE_DIR/rr-st/B"
+    printf 'disabled\n' >"$OUTER_CASE_DIR/rr-st/en-A"
+    printf 'enabled\n' >"$OUTER_CASE_DIR/rr-st/en-B"
+    remote_relay_atomic_switch_symlink B
+    remote_relay_write_state_atomic B "rr-B-inst"
+    OC_REMOTE_RELAY_READY_TIMEOUT_SEC=1
+    OC_REMOTE_RELAY_READY_POLL_SEC=0.05
+    OC_REMOTE_RELAY_DEACTIVATING_WAIT_SEC=1
+    OC_REMOTE_RELAY_DEACTIVATING_POLL_SEC=0.05
+    export V5_REMOTE_RELAY_SOCK_PREFIX V5_REMOTE_RELAY_ACTIVE_SOCK V5_REMOTE_RELAY_STATE_FILE
+    export OC_REMOTE_RELAY_READY_TIMEOUT_SEC OC_REMOTE_RELAY_READY_POLL_SEC
+    export OC_REMOTE_RELAY_DEACTIVATING_WAIT_SEC OC_REMOTE_RELAY_DEACTIVATING_POLL_SEC
+    unset CUTOVER_RELAY_FLIPPED_FROM CUTOVER_RELAY_FLIPPED_TO CUTOVER_RELAY_WAIT_DEADLINE
+    unset HOTCFG_SAGA_ROLLING_BACK HOTCFG_SAGA_RESTART_ATTEMPTED HOTCFG_SAGA_ROLLBACK_STATE
+    CUTOVER_INNER_COMPENSATED=0
+    CUTOVER_INNER_MANUAL_RECOVERY=0
+    CUTOVER_RECOVERY_REQUIRED=0
+    CUTOVER_LIVE_FLIPPED=0
+    SELFHOST_POLICY_FILE="$OUTER_CASE_DIR/policy-rollback"
+    printf 'OC_V5_SELFHOST_ON_GATE_FAIL=rollback\n' >"$SELFHOST_POLICY_FILE"
+    cutover_smoke_against_release() { trace "forward-smoke"; return 0; }
+    cutover_smoke_healthz_only() { trace "rollback-smoke"; return 0; }
+    # Real systemctl mock for remote-relay slots
+    systemctl() {
+      local cmd="$1"; shift || true
+      trace "SYS:$cmd $*"
+      case "$cmd" in
+        is-active)
+          local u="$1" st="inactive"
+          if [[ "$u" == *"@A.service" ]]; then st="$(cat "$OUTER_CASE_DIR/rr-st/A")"
+          elif [[ "$u" == *"@B.service" ]]; then st="$(cat "$OUTER_CASE_DIR/rr-st/B")"; fi
+          printf '%s\n' "$st"; [[ "$st" == "active" ]] && return 0 || return 3 ;;
+        is-enabled)
+          local u="$1" en="disabled"
+          if [[ "$u" == *"@A.service" ]]; then en="$(cat "$OUTER_CASE_DIR/rr-st/en-A")"
+          elif [[ "$u" == *"@B.service" ]]; then en="$(cat "$OUTER_CASE_DIR/rr-st/en-B")"; fi
+          printf '%s\n' "$en"; [[ "$en" == "enabled" ]] && return 0 || return 1 ;;
+        start)
+          [[ "$1" == *"@A.service" ]] && printf 'active\n' >"$OUTER_CASE_DIR/rr-st/A"
+          [[ "$1" == *"@B.service" ]] && printf 'active\n' >"$OUTER_CASE_DIR/rr-st/B"
+          return 0 ;;
+        stop)
+          local u="${@: -1}"
+          [[ "$u" == *"@A.service" ]] && printf 'inactive\n' >"$OUTER_CASE_DIR/rr-st/A"
+          [[ "$u" == *"@B.service" ]] && printf 'inactive\n' >"$OUTER_CASE_DIR/rr-st/B"
+          return 0 ;;
+        enable)
+          local u="${@: -1}"
+          [[ "$u" == *"@A.service" ]] && printf 'enabled\n' >"$OUTER_CASE_DIR/rr-st/en-A"
+          [[ "$u" == *"@B.service" ]] && printf 'enabled\n' >"$OUTER_CASE_DIR/rr-st/en-B"
+          return 0 ;;
+        disable)
+          local u="${@: -1}"
+          [[ "$u" == *"@A.service" ]] && printf 'disabled\n' >"$OUTER_CASE_DIR/rr-st/en-A"
+          [[ "$u" == *"@B.service" ]] && printf 'disabled\n' >"$OUTER_CASE_DIR/rr-st/en-B"
+          return 0 ;;
+        *) return 0 ;;
+      esac
+    }
+    rm -f "$OUTER_CASE_DIR/rr-b-draining" "$OUTER_CASE_DIR/rr-a-draining"
+    r4b_rr_http() {
+      local sock="$1" method="$2" path="$3" body="${4:-}" slot=""
+      if [[ "$sock" == "$V5_REMOTE_RELAY_ACTIVE_SOCK" ]]; then
+        case "$(readlink -- "$sock" 2>/dev/null || true)" in
+          *remote-relay-A.sock) slot="A" ;;
+          *remote-relay-B.sock) slot="B" ;;
+        esac
+      elif [[ "$sock" == *"remote-relay-A.sock" ]]; then slot="A"
+      elif [[ "$sock" == *"remote-relay-B.sock" ]]; then slot="B"; fi
+      if [[ "$method" == "POST" && "$path" == "/drain-begin" ]]; then
+        trace "RR_DRAIN_BEGIN:$slot"
+        [[ "$slot" == "B" ]] && : >"$OUTER_CASE_DIR/rr-b-draining"
+        printf '200\n{"ok":true,"draining":true,"slot":"%s"}\n' "$slot"; return 0
+      fi
+      if [[ "$method" == "GET" && "$path" == "/healthz" ]]; then
+        if [[ "$slot" == "B" && -f "$OUTER_CASE_DIR/rr-b-draining" ]]; then
+          printf '200\n{"ok":true,"role":"remote-relay","slot":"B","instanceId":"rr-B-inst","runtimeState":"ready","remoteRuntimeReady":true,"accepting":false,"draining":true}\n'; return 0
+        fi
+        if [[ "$slot" == "A" && -f "$OUTER_CASE_DIR/rr-a-draining" ]]; then
+          printf '200\n{"ok":true,"role":"remote-relay","slot":"A","instanceId":"rr-A-old","runtimeState":"ready","remoteRuntimeReady":true,"accepting":false,"draining":true}\n'; return 0
+        fi
+        printf '200\n{"ok":true,"role":"remote-relay","slot":"%s","instanceId":"rr-%s-inst","runtimeState":"ready","remoteRuntimeReady":true,"accepting":true,"draining":false}\n' "$slot" "$slot"; return 0
+      fi
+      printf '404\n{"ok":false}\n'
+    }
+    export OC_SELFHOST_REMOTE_RELAY_HTTP_CMD=r4b_rr_http
+    # Force skip-unchanged to return 1 so real remote_relay_slot_flip is exercised.
+    v5_selfhost_should_skip_egress_flip() { return 1; }
+    v5_selfhost_should_skip_remote_relay_flip() { return 1; }
+  }
+
+  # Counterexample 1: `env` — step 3 env write fails -> restart_attempted=0 -> ZERO egress/relay/master calls!
+  r4b_setup_legacy r4b-env
+  _orig_env_write="$(declare -f oc_hotcfg_env_write_tuple)"
+  oc_hotcfg_env_write_tuple() { trace "ENV_WRITE_FAIL"; return 1; }
+  rc=0; cmd_cutover >"$OUTER_CASE_DIR/caller.log" 2>&1 || rc=$?
+  eval "$_orig_env_write"
+  [[ "$rc" == 1 ]] || { cat "$OUTER_CASE_DIR/caller.log"; exit 1; }
+  [[ "${HOTCFG_SAGA_RESTART_ATTEMPTED:-}" == "0" && "${HOTCFG_SAGA_ROLLBACK_STATE:-}" == "recovered" ]]
+  [[ "$(readlink -f "$MASTER_LIVE_LINK")" == "$OLD_REL" ]]
+  ! grep -Eq '^EGRESS_FLIP$|^MASTER_FLIP:|^SYS:start openclaude-v5-selfhost-remote-relay@|^TIER2_RESTORE:' "$OUTER_TRACE"
+  grep -qx 'SURVIVOR:--disarm' "$OUTER_TRACE"
+  python3 - "$OUTER_CASE_DIR/actual-saga-args.json" "$OLD_REL" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+assert c['liveBefore'] == sys.argv[2], f"legacy joint flipped live before saga: {c['liveBefore']}"
+PY
+  printf 'PASS r4b-env restart_attempted=0 zero-slot-flips live-restored\n'
+
+  # Counterexample 2: `valid-prev` — forward flips relay B->A, B drains, master fails, .prev-release valid ->
+  # inner keeps healthy A & recovers master, outer skips duplicate egress/relay flip (0 outer flips, 0 stop B)!
+  r4b_setup_legacy r4b-valid-prev
+  R4B_MASTER_FAIL_MODE="forward-fail"
+  rc=0; cmd_cutover >"$OUTER_CASE_DIR/caller.log" 2>&1 || rc=$?
+  [[ "$rc" == 1 ]] || { cat "$OUTER_CASE_DIR/caller.log"; exit 1; }
+  [[ "${HOTCFG_SAGA_RESTART_ATTEMPTED:-}" == "1" && "${HOTCFG_SAGA_ROLLBACK_STATE:-}" == "recovered" ]]
+  [[ "${CUTOVER_INNER_COMPENSATED:-0}" == "1" ]]
+  [[ "${CUTOVER_RELAY_FLIPPED_FROM:-}" == "B" && "${CUTOVER_RELAY_FLIPPED_TO:-}" == "A" ]]
+  [[ "$(readlink -f "$MASTER_LIVE_LINK")" == "$OLD_REL" ]]
+  [[ "$(readlink "$V5_REMOTE_RELAY_ACTIVE_SOCK")" == "remote-relay-A.sock" ]]
+  # Only 2 egress flips (forward + inner rollback), 0 outer duplicate flips, 0 stop on draining B, 0 start on B!
+  [[ "$(grep -c '^EGRESS_FLIP$' "$OUTER_TRACE")" == "2" ]]
+  ! grep -q '^SYS:stop openclaude-v5-selfhost-remote-relay@B\.service$' "$OUTER_TRACE"
+  ! grep -q '^SYS:start openclaude-v5-selfhost-remote-relay@B\.service$' "$OUTER_TRACE"
+  ! grep -q '^TIER2_RESTORE:' "$OUTER_TRACE"
+  grep -qx 'SURVIVOR:--disarm' "$OUTER_TRACE"
+  printf 'PASS r4b-valid-prev keeps-healthy-A zero-outer-reflip zero-stop-draining-B\n'
+
+  # Counterexample 3a: `race` (1814 early) — slot begins draining after E1 admission, before extra_apply live flip ->
+  # live NEVER flipped, 0 egress/relay/master calls, survivor disarmed!
+  r4b_setup_legacy r4b-race-early
+  R4B_CAP_CALLS=0
+  selfhost_flip_capacity() {
+    R4B_CAP_CALLS=$((R4B_CAP_CALLS + 1))
+    trace "CAP_CHECK:$R4B_CAP_CALLS"
+    (( R4B_CAP_CALLS == 1 )) && return 0 || return 75
+  }
+  _orig_flip_live="$(declare -f atomic_flip_live_symlink)"
+  atomic_flip_live_symlink() { trace "LIVE_FLIP:$1"; eval "${_orig_flip_live/#atomic_flip_live_symlink /_r4b_real_flip_live }"; _r4b_real_flip_live "$1"; }
+  rc=0; cmd_cutover >"$OUTER_CASE_DIR/caller.log" 2>&1 || rc=$?
+  eval "$_orig_flip_live"
+  selfhost_flip_capacity() {
+    [[ "$MASTER_LIVE_LINK" == "$OUTER_CASE_DIR/master-live" && ! -e "$V5_DUAL_SLOT_RECOVERY_LOCK" ]] || return 79
+  }
+  [[ "$rc" == 1 ]] || { cat "$OUTER_CASE_DIR/caller.log"; exit 1; }
+  [[ "$(readlink -f "$MASTER_LIVE_LINK")" == "$OLD_REL" ]]
+  ! grep -q '^LIVE_FLIP:' "$OUTER_TRACE"
+  ! grep -Eq '^EGRESS_FLIP$|^MASTER_FLIP:|^SYS:start openclaude-v5-selfhost-remote-relay@' "$OUTER_TRACE"
+  grep -qx 'SURVIVOR:--disarm' "$OUTER_TRACE"
+  printf 'PASS r4b-race-early live-never-flipped zero-slot-flips\n'
+
+  # Counterexample 3b: `race` (1814 late) — old slot A drains & times out forward relay flip (CUTOVER_RELAY_FLIPPED_FROM="") ->
+  # A then exits inactive before rollback, compensation MUST NOT flip B->A and MUST NOT wait a second budget!
+  r4b_setup_legacy r4b-race-late
+  printf 'active\n' >"$OUTER_CASE_DIR/rr-st/A"
+  printf 'active\n' >"$OUTER_CASE_DIR/rr-st/B"
+  : >"$OUTER_CASE_DIR/rr-a-draining"
+  rc=0; t0=$SECONDS; cmd_cutover >"$OUTER_CASE_DIR/caller.log" 2>&1 || rc=$?; elapsed=$((SECONDS - t0))
+  [[ "$rc" == 1 ]] || { cat "$OUTER_CASE_DIR/caller.log"; exit 1; }
+  [[ -z "${CUTOVER_RELAY_FLIPPED_FROM:-}" ]]
+  [[ "$(readlink "$V5_REMOTE_RELAY_ACTIVE_SOCK")" == "remote-relay-B.sock" ]]
+  [[ "$(readlink -f "$MASTER_LIVE_LINK")" == "$OLD_REL" ]]
+  ! grep -q '^SYS:start openclaude-v5-selfhost-remote-relay@A\.service$' "$OUTER_TRACE"
+  ! grep -q '^SYS:stop openclaude-v5-selfhost-remote-relay@A\.service$' "$OUTER_TRACE"
+  (( elapsed <= 20 ))
+  printf 'PASS r4b-race-late unflipped-relay-skipped-in-compensation elapsed=%ss\n' "$elapsed"
+
+  # Counterexample 4a: mid-cutover recovery lock penetration -> inner rollback returns 79,
+  # 0 rollback slot flips, 0 tier2 overwrite, 0 disarm-committed!
+  r4b_setup_legacy r4b-lock-mid
+  R4B_MASTER_FAIL_MODE="mid-lock"
+  rc=0; cmd_cutover >"$OUTER_CASE_DIR/caller.log" 2>&1 || rc=$?
+  [[ "$rc" == 79 ]] || { cat "$OUTER_CASE_DIR/caller.log"; exit 1; }
+  [[ "${HOTCFG_SAGA_ROLLBACK_STATE:-}" == "manual_recovery" ]]
+  # Forward egress flip happened once; rollback egress flip MUST be blocked by recovery lock (count == 1)!
+  [[ "$(grep -c '^EGRESS_FLIP$' "$OUTER_TRACE")" == "1" ]]
+  ! grep -q '^MASTER_FLIP:rb=1$' "$OUTER_TRACE"
+  ! grep -q '^TIER2_RESTORE:' "$OUTER_TRACE"
+  ! grep -q '^SURVIVOR:--disarm$' "$OUTER_TRACE"
+  printf 'PASS r4b-lock-mid mid-cutover-lock blocks-rollback-flip rc=79 no-tier2 no-disarm\n'
+
+  # Counterexample 4b: .manual-recovery-required present at cutover_compensate / cutover_rollback_inplace entry -> rc=79!
+  r4b_setup_legacy r4b-lock-manual
+  CUTOVER_MUTATED=1; CUTOVER_REL="$DEPLOY_BUILT_RELEASE"; CUTOVER_BACKUP="$WORK/backup"; CUTOVER_SURVIVOR_ARMED=1
+  printf 'reason=existing-manual-recovery\n' >"$MASTER_RELEASES_ROOT/.manual-recovery-required"
+  rc=0; cutover_rollback_inplace "$DEPLOY_BUILT_RELEASE" "$WORK/backup" >"$OUTER_CASE_DIR/rb.log" 2>&1 || rc=$?
+  [[ "$rc" == 79 ]]
+  rc=0; cutover_compensate "joint-activate" >"$OUTER_CASE_DIR/comp.log" 2>&1 || rc=$?
+  [[ "$rc" == 79 ]]
+  ! grep -Eq '^EGRESS_FLIP$|^MASTER_FLIP:|^TIER2_RESTORE:|^SURVIVOR:--disarm$' "$OUTER_TRACE"
+  printf 'PASS r4b-lock-manual manual-recovery-marker blocks-compensate rc=79\n'
+
+  # Guard regression: lossless_writer refusal in inner saga -> manual_recovery -> outer returns 79 without overwriting!
+  r4b_setup_legacy r4b-lossless-guard
+  printf '{"capabilities":["lossless-turn-runtime-batch-v1","lossless-turn-tape-v2"],"runtimeCapabilities":["lossless-turn-tape-v2"]}\n' \
+    >"$DEPLOY_BUILT_RELEASE/deploy/v5/release-metadata.json"
+  printf '{"capabilities":["lossless-turn-runtime-batch-v1"],"runtimeCapabilities":[]}\n' \
+    >"$OLD_REL/deploy/v5/release-metadata.json"
+  cutover_smoke_against_release() { trace "forward-smoke-fail"; return 1; }
+  rc=0; cmd_cutover >"$OUTER_CASE_DIR/caller.log" 2>&1 || rc=$?
+  [[ "$rc" == 79 ]] || { cat "$OUTER_CASE_DIR/caller.log"; exit 1; }
+  [[ "${HOTCFG_SAGA_ROLLBACK_STATE:-}" == "manual_recovery" ]]
+  [[ "$(readlink -f "$MASTER_LIVE_LINK")" == "$DEPLOY_BUILT_RELEASE" ]]
+  ! grep -q '^TIER2_RESTORE:' "$OUTER_TRACE"
+  ! grep -q '^SURVIVOR:--disarm$' "$OUTER_TRACE"
+  printf 'PASS r4b-lossless-guard manual-recovery rc=79 preserves-candidate\n'
+)

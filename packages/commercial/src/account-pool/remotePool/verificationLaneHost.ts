@@ -45,6 +45,24 @@ function need(condition: unknown, code = 'REMOTE_VERIFICATION_EXECUTOR_FAILED'):
   if (!condition) throw new Error(code)
 }
 
+export function resolveVerificationTurnOutcome(
+  isError: boolean | undefined,
+  requestId: string,
+  receipts: ReadonlyArray<
+    Pick<RemoteReceiptV4, 'requestId' | 'nativeStatus'> & {
+      readonly turnReceiptV5?: { readonly status?: string } | null
+    }
+  >,
+): 'completed' | 'interrupted' | 'executed_error' {
+  if (!isError) return 'completed'
+  const interrupted = receipts.some(
+    (r) =>
+      r.requestId === requestId &&
+      (r.nativeStatus === 'interrupted' || r.turnReceiptV5?.status === 'interrupted'),
+  )
+  return interrupted ? 'interrupted' : 'executed_error'
+}
+
 export function createSubLaneOperations(ctx: {
   readonly deps: DriverVerificationExecutorDeps
   readonly run: VerificationRunInput
@@ -405,7 +423,7 @@ export function createSubLaneOperations(ctx: {
           await casToTerminal(ctx.deps.pool, {
             dispatchId: admit.dispatch.dispatchId,
             expectedEpoch: admit.dispatch.leaseEpoch,
-            outcome: res.summary?.isError ? 'executed_error' : 'completed',
+            outcome: resolveVerificationTurnOutcome(res.summary?.isError, requestId, lane.receipts),
           }).catch(() => {})
           return { ...res, receipts: lane.receipts.slice() }
         } catch (err) {

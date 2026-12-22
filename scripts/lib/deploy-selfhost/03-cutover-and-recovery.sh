@@ -208,8 +208,17 @@ cutover_tier2_restore() { # <backup-dir>
 }
 
 cutover_rollback_inplace() { # <failed-rel> <backup-dir>
-  local backup="$2" raw prev
+  local backup="$2" raw prev rb_restart_rc=0 t2_rc=0
   local CC5_ACTIVATION_COMPENSATING=1
+  local CUTOVER_COMPENSATING=1
+  if [[ -n "${V5_DUAL_SLOT_RECOVERY_LOCK:-}" && ( -f "$V5_DUAL_SLOT_RECOVERY_LOCK" || -L "$V5_DUAL_SLOT_RECOVERY_LOCK" ) ]]; then
+    cutover_clog "  ✗ 检测到双槽恢复锁 ${V5_DUAL_SLOT_RECOVERY_LOCK}，禁止自动补偿翻槽/覆写，透传 79"
+    return 79
+  fi
+  if [[ -n "${MASTER_RELEASES_ROOT:-}" && ( -f "$MASTER_RELEASES_ROOT/.manual-recovery-required" || -L "$MASTER_RELEASES_ROOT/.manual-recovery-required" ) ]]; then
+    cutover_clog "  ✗ 检测到人工恢复标记 ${MASTER_RELEASES_ROOT}/.manual-recovery-required，禁止自动补偿翻槽/覆写，透传 79"
+    return 79
+  fi
   # A post-saga cutover failure also reaches this path. Restore the two keys
   # before switching/restarting the predecessor; UNKNOWN stops every fallback.
   cc5_activation_revert || return "$?"
@@ -221,7 +230,13 @@ cutover_rollback_inplace() { # <failed-rel> <backup-dir>
     cutover_clog "  一级: canonicalize+digest 通过 → $prev"
     if atomic_flip_live_symlink "$prev"; then
       write_cutover_grace || true
-      if eval "$(egress_then_master_restart_cmd)"; then
+      rb_restart_rc=0
+      eval "$(egress_then_master_restart_cmd)" || rb_restart_rc=$?
+      if [[ "$rb_restart_rc" == 79 ]]; then
+        cutover_clog "  ✗ 一级 restart 返回 recovery_required(rc=79)，禁止降二级覆写，透传 79"
+        return 79
+      fi
+      if [[ "$rb_restart_rc" == 0 ]]; then
         if cutover_smoke_healthz_only; then
           cutover_clog "  一级回滚后复合健康通过"
           return 0
@@ -237,9 +252,15 @@ cutover_rollback_inplace() { # <failed-rel> <backup-dir>
     cutover_clog "  一级无合法 prev(首次 none 或 digest/路径失败),降二级"
   fi
   cutover_clog "  二级: 从本次 forensics $backup 恢复 live unit"
-  if cutover_tier2_restore "$backup"; then
+  t2_rc=0
+  cutover_tier2_restore "$backup" || t2_rc=$?
+  if [[ "$t2_rc" == 0 ]]; then
     cutover_clog "  二级恢复且健康确认"
     return 0
+  fi
+  if [[ "$t2_rc" == 79 ]]; then
+    cutover_clog "  ✗ 二级恢复被守卫拦截(rc=79)，原样透传 79"
+    return 79
   fi
   printf 'reason=cutover-rollback-smoke-failed\nwritten=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     >"$MASTER_RELEASES_ROOT/.manual-recovery-required"
@@ -264,8 +285,46 @@ cutover_compensate() { # <reason>
     cutover_clog "尚未覆盖 installed unit,无需回滚"
     return 1
   fi
+  if [[ "${CUTOVER_INNER_MANUAL_RECOVERY:-0}" == 1 || "${HOTCFG_SAGA_ROLLBACK_STATE:-}" == "manual_recovery" ]] \
+     || [[ -n "${V5_DUAL_SLOT_RECOVERY_LOCK:-}" && ( -f "$V5_DUAL_SLOT_RECOVERY_LOCK" || -L "$V5_DUAL_SLOT_RECOVERY_LOCK" ) ]] \
+     || [[ -n "${MASTER_RELEASES_ROOT:-}" && ( -f "$MASTER_RELEASES_ROOT/.manual-recovery-required" || -L "$MASTER_RELEASES_ROOT/.manual-recovery-required" ) ]]; then
+    cutover_clog "  ✗ 检测到恢复锁或内层人工恢复态，禁止外层补偿覆写与 disarm-committed，透传 79"
+    CUTOVER_RECOVERY_REQUIRED=1
+    return 79
+  fi
+  if [[ "$reason" == "joint-activate" ]] \
+     && { [[ "${CUTOVER_INNER_COMPENSATED:-0}" == 1 || "${HOTCFG_SAGA_ROLLBACK_STATE:-}" == "recovered" ]] \
+          || { [[ "${HOTCFG_SAGA_RESTART_ATTEMPTED:-}" == 0 && "${CUTOVER_LIVE_FLIPPED:-}" == 0 && -z "${HOTCFG_SAGA_ROLLBACK_STATE:-}" ]] \
+               && declare -F cutover_smoke_healthz_only >/dev/null 2>&1 && cutover_smoke_healthz_only; }; }; then
+    local raw="" prev="" live_now="" align_ok=1
+    raw="$(tr -d '[:space:]' <"$MASTER_RELEASES_ROOT/.prev-release" 2>/dev/null || true)"
+    if [[ -n "$raw" && "$raw" != "none" && "$raw" != "NONE" ]] && prev="$(canonicalize_prev_release "$raw")"; then
+      live_now="$(readlink -f -- "$MASTER_LIVE_LINK" 2>/dev/null || true)"
+      if [[ "$live_now" != "$prev" ]]; then
+        cutover_clog "  内层 saga 已收敛，对齐 live symlink → $prev"
+        if ! atomic_flip_live_symlink "$prev"; then
+          cutover_clog "  ✗ 内层已收敛但 live symlink 对齐失败，转入完整补偿"
+          align_ok=0
+        fi
+      fi
+    fi
+    if [[ "$align_ok" == 1 ]]; then
+      cutover_clog "  ✓ 内层 saga 已完成补偿收敛 (restart_attempted=${HOTCFG_SAGA_RESTART_ATTEMPTED:-0})，跳过外层重复翻槽并解除 survivor 布防"
+      cutover_disarm_survivor || cutover_clog "补偿后 disarm 失败(不掩盖补偿结果)"
+      if release_policy_enabled; then
+        release_policy_finish_compensation
+        return $?
+      fi
+      return 1
+    fi
+  fi
   local rb_rc=0
   cutover_rollback_inplace "${CUTOVER_REL:-}" "${CUTOVER_BACKUP:-missing}" || rb_rc=$?
+  if [[ "$rb_rc" == 79 ]]; then
+    cutover_clog "  ✗ cutover_rollback_inplace 返回 recovery_required(rc=79)，禁止覆写与 disarm-committed，透传 79"
+    CUTOVER_RECOVERY_REQUIRED=1
+    return 79
+  fi
   # 无论补偿成败都必须解除幸存者布防,否则 timeout 会在健康 live 上再装陈旧备份。
   if [[ "$rb_rc" == 0 ]]; then
     cutover_disarm_survivor || cutover_clog "补偿后 disarm 失败(不掩盖补偿结果 rc=$rb_rc)"

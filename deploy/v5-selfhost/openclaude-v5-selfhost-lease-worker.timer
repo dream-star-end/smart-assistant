@@ -1,11 +1,11 @@
 [Unit]
-Description=OpenClaude v5 selfhost lease-center worker timer (every 30s)
+Description=OpenClaude v5 selfhost lease-center worker timer (every 15s)
 After=network.target
 
 [Timer]
 OnBootSec=60
-OnUnitActiveSec=30
-AccuracySec=5
+OnUnitActiveSec=15
+AccuracySec=2
 Unit=openclaude-v5-selfhost-lease-worker.service
 
 [Install]

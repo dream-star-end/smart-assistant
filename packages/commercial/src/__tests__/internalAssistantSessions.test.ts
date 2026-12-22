@@ -357,12 +357,40 @@ describe("POST /internal/v3/assistant-sessions", () => {
       CTX,
     );
     assert.equal(res.statusCode, 200);
-    assert.deepEqual(fake.peekCalls[0], { sessionId: "web-peek-1", userId: "c:42", limit: 30 });
+    assert.deepEqual(fake.peekCalls[0], { sessionId: "web-peek-1", userId: "c:42", limit: 120 });
     assert.equal(res.body.ok, true);
     assert.equal(res.body.messages.length, 2);
     assert.equal(res.body.messages[0].text.length, 800);
     assert.equal(res.body.messages[0].giantBlob, undefined);
     assert.equal(res.body.messages[1].content.length, 800);
+
+    // Clamps returned conversational messages to <= 30 even when oversampling fetches up to 120
+    const manyFake = makeFakeStorage([
+      {
+        userId: "c:42",
+        meta: sessionMeta("web-peek-many"),
+        messages: Array.from({ length: 45 }, (_, i) => ({
+          id: `c-${i}`,
+          role: i % 2 === 0 ? "user" : "assistant",
+          text: `msg-${i}`,
+        })),
+      },
+    ]);
+    const hMany = makeInternalAssistantSessionsHandler({
+      identityRepo: repoFor(42),
+      storage: manyFake.storage,
+    });
+    res = makeRes();
+    await hMany(
+      makeReq({ auth: `Bearer ${TOKEN_U42}`, body: { action: "peek", sessionId: "web-peek-many", limit: 100 } }),
+      res,
+      CTX,
+    );
+    assert.equal(res.statusCode, 200);
+    assert.equal(manyFake.peekCalls[0]?.limit, 120);
+    assert.equal(res.body.messages.length, 30);
+    assert.equal(res.body.messages[0].id, "c-15");
+    assert.equal(res.body.messages[29].id, "c-44");
 
     // Cross-user session returns 404
     res = makeRes();
@@ -815,4 +843,61 @@ test("coordination peek never substitutes a successful turn for an error, stale 
     assert.equal(res.body.messages[0].coordinationDelivery, expected);
     assert.doesNotMatch(JSON.stringify(res.body), /private_code/);
   }
+});
+
+test("coordination peek filters tool/thinking/runtime events and hidden runtime events so they never crowd out coordination messages", async () => {
+  const coordId = `sta-cb-as-${"e".repeat(32)}`;
+  const noisyTimeline: MessageLike[] = [
+    { id: "older-user", role: "user", text: "older turn" },
+    { id: coordId, role: "user", text: "please resume deployment", ts: 1000 },
+    { id: "a-1", role: "assistant", text: "starting checks", ts: 1001 },
+    // Heavy burst of non-conversational records after the coordination message
+    ...Array.from({ length: 12 }, (_, i) => ({ id: `t-${i}`, role: "tool", text: `tool output ${i}`, ts: 1010 + i })),
+    ...Array.from({ length: 8 }, (_, i) => ({ id: `th-${i}`, role: "thinking", text: `thought ${i}`, ts: 1030 + i })),
+    ...Array.from({ length: 6 }, (_, i) => ({ id: `rt-${i}`, role: "runtime-event", text: `evt ${i}`, ts: 1050 + i })),
+    { id: "ag-1", role: "agent-group", text: "subagent group", ts: 1060 },
+    { id: "dp-1", role: "delegate-progress", text: "progress", ts: 1061 },
+    { id: "hidden-sys", role: "system", text: "internal event", _hiddenRuntimeEvent: true, ts: 1062 },
+    { id: "visible-sys", role: "system", text: "system notice", ts: 1063 },
+    { id: "a-2", role: "assistant", text: "deployment finished", ts: 1064 },
+  ];
+  const fake = makeFakeStorage([
+    { userId: "c:42", meta: sessionMeta("web-noisy"), messages: noisyTimeline },
+  ]);
+  const h = makeInternalAssistantSessionsHandler({
+    identityRepo: repoFor(),
+    storage: fake.storage,
+    coordinationDb: {
+      async query() {
+        return {
+          rows: [{ client_message_id: coordId, status: "terminal", outcome: "completed" }],
+        };
+      },
+    },
+  });
+
+  const res = makeRes();
+  await h(
+    makeReq({
+      auth: `Bearer ${TOKEN_U42}`,
+      body: { action: "peek", sessionId: "web-noisy", limit: 10 },
+    }),
+    res,
+    CTX,
+  );
+  assert.equal(res.statusCode, 200);
+  // Bounded oversample window for limit=10 -> min(120, max(10*6, 30)) = 60
+  assert.equal(fake.peekCalls[0]?.limit, 60);
+  assert.deepEqual(
+    res.body.messages.map((m: { id: string; role: string }) => [m.id, m.role]),
+    [
+      ["older-user", "user"],
+      [coordId, "user"],
+      ["a-1", "assistant"],
+      ["visible-sys", "system"],
+      ["a-2", "assistant"],
+    ],
+  );
+  const coordMsg = res.body.messages.find((m: { id: string }) => m.id === coordId);
+  assert.equal(coordMsg?.coordinationDelivery, "completed");
 });

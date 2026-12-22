@@ -10,6 +10,7 @@ import { DELEGATE_CONTEXT_HEADER, issueDelegateContextToken, issueParentCallerTo
 import { ASSISTANT_ROUTES } from '../../routes/assistant.js'
 import { dispatchRoutes } from '../../routes/routeTable.js'
 import { DecisionRouter } from '../decisionRouter.js'
+import { peekWithMasterBridge } from '../masterSessionsBridge.js'
 import { isAssistantOrchestratorSession } from '../orchestratorGuard.js'
 import { buildAssistantRoutesIo } from '../runtime.js'
 
@@ -238,4 +239,84 @@ test('revocation survives a gateway restart; only user can restore; commercial r
   assert.equal((await commercial.call('preferences', { sessionCoordinationEnabled: true }, null)).status, 403)
   assert.equal((await commercial.call('sessions')).status, 403)
   assert.equal((await commercial.call(sendPath, command)).status, 403)
+})
+
+test('personal peek filters tool/thinking/runtime events instead of mapping them to empty system rows', async t => {
+  const f = await fixture(t, true, [
+    { role: 'user', text: 'coord request', coordinationDelivery: 'completed', ts: 100 },
+    { role: 'assistant', text: 'running tools', ts: 101 },
+    ...Array.from({ length: 8 }, (_, i) => ({ role: 'tool', text: `tool-${i}`, ts: 110 + i })),
+    { role: 'thinking', text: 'internal reasoning', ts: 120 },
+    { role: 'runtime-event', text: 'runtime frame', ts: 121 },
+    { role: 'system', text: 'hidden runtime', _hiddenRuntimeEvent: true, ts: 122 },
+    { role: 'assistant', text: 'final answer', ts: 123 },
+  ])
+  // Simulate an older/unfiltered master or local payload returning >limit mixed events
+  const res = await f.call('sessions/web-other/peek?limit=10')
+  assert.equal(res.status, 200)
+  // Note: fixture slices by body.limit=10 on mock master, so test specifically with <=10 mixed items
+  assert.ok(
+    res.body.messages.every(
+      (m: { role: string; text: string }) =>
+        ['user', 'assistant', 'system'].includes(m.role) &&
+        !m.text.startsWith('tool-') &&
+        m.text !== 'internal reasoning' &&
+        m.text !== 'runtime frame' &&
+        m.text !== 'hidden runtime',
+    ),
+  )
+
+  const compact = await fixture(t, true, [
+    { role: 'user', text: 'coord request', coordinationDelivery: 'completed', ts: 100 },
+    { role: 'tool', ts: 101 },
+    { role: 'thinking', ts: 102 },
+    { role: 'runtime-event', ts: 103 },
+    { role: 'system', text: 'hidden', _hiddenRuntimeEvent: true, ts: 104 },
+    { role: 'assistant', text: 'final answer', ts: 105 },
+  ])
+  const peek = await compact.call('sessions/web-other/peek?limit=10')
+  assert.equal(peek.status, 200)
+  assert.deepEqual(peek.body.messages, [
+    { role: 'user', text: 'coord request', ts: 100, coordinationDelivery: 'completed' },
+    { role: 'assistant', text: 'final answer', ts: 105 },
+  ])
+})
+
+test('peekWithMasterBridge local fallback oversamples and filters non-conversational records before slicing', async () => {
+  const fetchedLimits: number[] = []
+  const timeline = [
+    { id: 'u-old', role: 'user', text: 'older message' },
+    { id: 'u-coord', role: 'user', text: 'coordination message' },
+    ...Array.from({ length: 15 }, (_, i) => ({ id: `tool-${i}`, role: 'tool', text: `t-${i}` })),
+    ...Array.from({ length: 5 }, (_, i) => ({ id: `think-${i}`, role: 'thinking', text: `th-${i}` })),
+    { id: 'rt-1', role: 'runtime-event', text: 'ev' },
+    { id: 'sys-hidden', role: 'system', text: 'hidden', _hiddenRuntimeEvent: true },
+    { id: 'a-final', role: 'assistant', text: 'done' },
+  ]
+  const messages = await peekWithMasterBridge(
+    {
+      readConfig: () => null,
+      fetchImpl: fetch,
+      warn() {},
+      readTimelinePage: async (_sid, _uid, _cursor, limit = 100) => {
+        fetchedLimits.push(limit)
+        return {
+          messages: timeline.slice(-limit),
+          nextCursor: null,
+          hasMore: false,
+          timelineGeneration: 1,
+          historyRevision: 1,
+          snapshotMaxSeq: timeline.length,
+        }
+      },
+    },
+    'c:3',
+    'web-other',
+    10,
+  )
+  assert.deepEqual(fetchedLimits, [60])
+  assert.deepEqual(
+    messages.map((m) => (m as { id: string }).id),
+    ['u-old', 'u-coord', 'a-final'],
+  )
 })

@@ -192,6 +192,42 @@ assert_fail_with "live stub fails when run dir mode is 0755 instead of 0700" "mo
   run_live_stub
 chmod 0700 "${LIVE_DIR}/run"
 
+# --- 4. OCV5-1408: lease-worker.timer cadence + real repo declarative unit sync ---
+TIMER_FILE="${REPO_ROOT}/deploy/v5-selfhost/openclaude-v5-selfhost-lease-worker.timer"
+assert_pass "lease-worker.timer sets OnUnitActiveSec=15 and AccuracySec=2" \
+  bash -c "grep -qxF 'OnUnitActiveSec=15' '$TIMER_FILE' && grep -qxF 'AccuracySec=2' '$TIMER_FILE'"
+
+DECL_DIR="${TMP_ROOT}/decl-sync"
+mkdir -p "${DECL_DIR}/systemd" "${DECL_DIR}/tmpfiles" "${DECL_DIR}/bin"
+cat >"${DECL_DIR}/bin/systemctl" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"${DECL_DIR}/sc.log"
+EOF
+cat >"${DECL_DIR}/bin/systemd-tmpfiles" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"${DECL_DIR}/tf.log"
+EOF
+chmod +x "${DECL_DIR}/bin/systemctl" "${DECL_DIR}/bin/systemd-tmpfiles"
+assert_pass "sync_declarative_host_units_from syncs real repo templates idempotently" \
+  bash -c "
+    set -euo pipefail
+    log() { echo \"\$*\"; }
+    die() { echo \"DIE \$*\" >&2; exit 1; }
+    source '${REPO_ROOT}/scripts/lib/deploy-selfhost/01-preflight-and-bootstrap.sh'
+    export DRY=0
+    export V5_SYSTEMD_UNIT_DIR='${DECL_DIR}/systemd'
+    export V5_TMPFILES_DIR='${DECL_DIR}/tmpfiles'
+    export V5_SYSTEMCTL_BIN='${DECL_DIR}/bin/systemctl'
+    export V5_TMPFILES_BIN='${DECL_DIR}/bin/systemd-tmpfiles'
+    sync_declarative_host_units_from '${REPO_ROOT}'
+    cmp -s '${REPO_ROOT}/deploy/v5-selfhost/openclaude-v5-selfhost-watch.service' '${DECL_DIR}/systemd/openclaude-v5-selfhost-watch.service'
+    cmp -s '${REPO_ROOT}/deploy/v5-selfhost/openclaude-v5-selfhost-lease-worker.timer' '${DECL_DIR}/systemd/openclaude-v5-selfhost-lease-worker.timer'
+    cmp -s '${REPO_ROOT}/deploy/v5-selfhost/tmpfiles.d/openclaude-v5-selfhost.conf' '${DECL_DIR}/tmpfiles/openclaude-v5-selfhost.conf'
+    [[ \$(wc -l <'${DECL_DIR}/sc.log') == 1 && \$(wc -l <'${DECL_DIR}/tf.log') == 1 ]]
+    sync_declarative_host_units_from '${REPO_ROOT}'
+    [[ \$(wc -l <'${DECL_DIR}/sc.log') == 1 && \$(wc -l <'${DECL_DIR}/tf.log') == 1 ]]
+  "
+
 printf 'TEST_SUMMARY: pass=%d fail=%d\n' "$PASS" "$FAIL"
 if [[ "$FAIL" -gt 0 ]]; then
   exit 1

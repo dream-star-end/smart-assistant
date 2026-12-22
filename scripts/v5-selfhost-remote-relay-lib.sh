@@ -505,12 +505,76 @@ remote_relay_stop_all_for_legacy_rollback() {
   return 0
 }
 
+remote_relay_effective_wait_deadline() {
+  local default_wait="${OC_REMOTE_RELAY_DEACTIVATING_WAIT_SEC:-1900}"
+  [[ "$default_wait" =~ ^[0-9]+$ ]] || default_wait=1900
+  if [[ "${CUTOVER_RELAY_WAIT_DEADLINE:-}" =~ ^[0-9]+$ ]]; then
+    printf '%s' "$CUTOVER_RELAY_WAIT_DEADLINE"
+  elif [[ "${HOTCFG_SAGA_ROLLING_BACK:-0}" == "1" || "${CUTOVER_COMPENSATING:-0}" == "1" ]]; then
+    # Compensation without an outer cutover deadline never grants a fresh 1900s wait.
+    printf '%s' "$SECONDS"
+  else
+    printf '%s' "$((SECONDS + default_wait))"
+  fi
+}
+
 remote_relay_slot_flip() {
   local cur="" target new_svc old_svc st prev_link="" new_inst="" active_inst="" wait_rc=0
-  local prev_state_existed=0 prev_state_content=""
+  local prev_state_existed=0 prev_state_content="" is_compensating=0
   if ! remote_relay_live_release_has_unit; then
     remote_relay_stop_all_for_legacy_rollback
     return $?
+  fi
+
+  if [[ "${HOTCFG_SAGA_ROLLING_BACK:-0}" == "1" || "${CUTOVER_COMPENSATING:-0}" == "1" ]]; then
+    is_compensating=1
+  fi
+  if (( is_compensating == 1 )); then
+    if remote_relay_slot_is_active A && remote_relay_slot_is_active B; then
+      local comp_auth="" comp_state="" comp_inst=""
+      comp_auth="$(remote_relay_active_symlink_slot || true)"
+      if [[ -n "$comp_auth" ]]; then
+        comp_inst="$(remote_relay_probe_health "$V5_REMOTE_RELAY_ACTIVE_SOCK" "$comp_auth" 2>/dev/null || true)"
+      fi
+      if [[ -e "$V5_REMOTE_RELAY_STATE_FILE" || -L "$V5_REMOTE_RELAY_STATE_FILE" ]]; then
+        comp_state="$(remote_relay_read_state_slot || printf 'CORRUPT')"
+      fi
+      if [[ -z "$comp_auth" || -z "$comp_inst" ]] || [[ -n "$comp_state" && "$comp_state" != "$comp_auth" ]]; then
+        remote_relay_log "  ✗ remote-relay 补偿态 A/B 同时 active 且无法唯一证真权威槽 (symlink=${comp_auth:-<none>} probe=${comp_inst:-<fail>} state=${comp_state:-<absent>})，保留两槽不动"
+        remote_relay_mark_recovery "remote_relay_both_slots_ambiguous" \
+          "symlink=${comp_auth:-<none>} state=${comp_state:-<absent>} probe=${comp_inst:-<fail>}"
+        return 79
+      fi
+    fi
+    if [[ -z "${CUTOVER_RELAY_FLIPPED_FROM:-}" ]]; then
+      remote_relay_log "  · remote-relay: 补偿态且本次正向未翻槽 (CUTOVER_RELAY_FLIPPED_FROM 为空) → 跳过反向翻槽，保留当前权威槽"
+      return 0
+    fi
+    local comp_from="${CUTOVER_RELAY_FLIPPED_FROM}" comp_to="${CUTOVER_RELAY_FLIPPED_TO:-}"
+    if remote_relay_valid_slot "$comp_to" && remote_relay_valid_slot "$comp_from"; then
+      local comp_auth2="" comp_state2="" comp_inst2="" comp_from_st=""
+      comp_auth2="$(remote_relay_active_symlink_slot || true)"
+      if [[ "$comp_auth2" == "$comp_to" ]]; then
+        comp_inst2="$(remote_relay_probe_health "$V5_REMOTE_RELAY_ACTIVE_SOCK" "$comp_to" 2>/dev/null || true)"
+        if [[ -e "$V5_REMOTE_RELAY_STATE_FILE" || -L "$V5_REMOTE_RELAY_STATE_FILE" ]]; then
+          comp_state2="$(remote_relay_read_state_slot || printf 'CORRUPT')"
+        fi
+        if [[ -n "$comp_state2" && "$comp_state2" != "$comp_to" ]]; then
+          remote_relay_log "  ✗ remote-relay 补偿态 active.sock(${comp_to}) 与 state.json(${comp_state2}) 归属矛盾，保留现场"
+          remote_relay_mark_recovery "remote_relay_compensation_state_mismatch" \
+            "symlink=${comp_to} state=${comp_state2}"
+          return 79
+        fi
+        if [[ -n "$comp_inst2" ]]; then
+          comp_from_st="$(systemctl is-active "$(remote_relay_slot_unit "$comp_from")" 2>/dev/null || true)"
+          if [[ "$comp_from_st" == "deactivating" ]] \
+             || { [[ "$comp_from_st" == "active" ]] && remote_relay_slot_is_draining "$comp_from"; }; then
+            remote_relay_log "  · remote-relay: 补偿态已证真新槽 ${comp_to} 健康服务 (instanceId=${comp_inst2}) 且旧槽 ${comp_from} 正在排空 (state=${comp_from_st}) → 保留 ${comp_to}，不强停、不等排空、不反向翻回 ${comp_from}"
+            return 0
+          fi
+        fi
+      fi
+    fi
   fi
 
   # B3 + B9: If both A and B are active (either a prior slot still online self-draining a long
@@ -535,14 +599,16 @@ remote_relay_slot_flip() {
     other_svc="$(remote_relay_slot_unit "$other_slot")"
     if remote_relay_slot_is_draining "$other_slot"; then
       # B3: Legitimate retiring slot still finishing a long turn in online self-drain.
-      # NEVER force-stop it; wait bounded for it to self-exit cleanly before reusing the slot.
-      local wait_max="${OC_REMOTE_RELAY_DEACTIVATING_WAIT_SEC:-1900}"
+      # NEVER force-stop it; wait bounded by the shared cutover deadline before reusing the slot.
       local wait_poll="${OC_REMOTE_RELAY_DEACTIVATING_POLL_SEC:-2}"
-      local wait_deadline=$((SECONDS + wait_max))
-      remote_relay_log "  remote-relay: 权威槽 ${auth_slot} 运行中，旧槽 ${other_slot} 正在在线排空长回合，有界等待其自退 (最多 ${wait_max}s)…"
+      local wait_deadline rem_wait
+      wait_deadline="$(remote_relay_effective_wait_deadline)"
+      rem_wait=$((wait_deadline - SECONDS))
+      (( rem_wait < 0 )) && rem_wait=0
+      remote_relay_log "  remote-relay: 权威槽 ${auth_slot} 运行中，旧槽 ${other_slot} 正在在线排空长回合，有界等待其自退 (剩余预算 ${rem_wait}s)…"
       while remote_relay_slot_is_active "$other_slot"; do
         if (( SECONDS >= wait_deadline )); then
-          remote_relay_log "  ✗ remote-relay 旧槽 ${other_slot} 在线排空超限 (${wait_max}s)，保留两槽运行不强杀"
+          remote_relay_log "  ✗ remote-relay 旧槽 ${other_slot} 在线排空超限 (剩余预算耗尽)，保留两槽运行不强杀"
           return 1
         fi
         sleep "$wait_poll"
@@ -568,13 +634,15 @@ remote_relay_slot_flip() {
   new_svc="$(remote_relay_slot_unit "$target")"
   st="$(systemctl is-active "$new_svc" 2>/dev/null || true)"
   if [[ "$st" == "deactivating" ]]; then
-    local wait_max="${OC_REMOTE_RELAY_DEACTIVATING_WAIT_SEC:-1900}"
     local wait_poll="${OC_REMOTE_RELAY_DEACTIVATING_POLL_SEC:-2}"
-    local wait_deadline=$((SECONDS + wait_max))
-    remote_relay_log "  remote-relay: 目标槽 ${target} 仍在 deactivating，有界等待其退出 (最多 ${wait_max}s)…"
+    local wait_deadline rem_wait
+    wait_deadline="$(remote_relay_effective_wait_deadline)"
+    rem_wait=$((wait_deadline - SECONDS))
+    (( rem_wait < 0 )) && rem_wait=0
+    remote_relay_log "  remote-relay: 目标槽 ${target} 仍在 deactivating，有界等待其退出 (剩余预算 ${rem_wait}s)…"
     while [[ "$(systemctl is-active "$new_svc" 2>/dev/null || true)" == "deactivating" ]]; do
       if (( SECONDS >= wait_deadline )); then
-        remote_relay_log "  ✗ remote-relay 目标槽 ${target} deactivating 超时 (${wait_max}s)"
+        remote_relay_log "  ✗ remote-relay 目标槽 ${target} deactivating 超时 (剩余预算耗尽)"
         return 1
       fi
       sleep "$wait_poll"
@@ -664,6 +732,12 @@ remote_relay_slot_flip() {
     systemctl disable "$new_svc" >/dev/null 2>&1 || true
     remote_relay_stop_unit_verified "$new_svc" "remote_relay_candidate_stop_failed" || return 79
     return 1
+  fi
+
+  if (( is_compensating == 0 )); then
+    CUTOVER_RELAY_FLIPPED_FROM="${cur:-none}"
+    CUTOVER_RELAY_FLIPPED_TO="$target"
+    export CUTOVER_RELAY_FLIPPED_FROM CUTOVER_RELAY_FLIPPED_TO
   fi
 
   if [[ -n "$relay_env_before" ]]; then

@@ -335,8 +335,12 @@ budget_case() (
     stamp=2890
     expect 0 _plan_turn
     selfhost_try_planning_lock "$seq"
-    [[ ! -e "$turn" ]]
+    # OCV5-1408: planning lock no longer clears plan.turn prematurely;
+    # plan.turn stays until INSERT INTO train commits and clears it.
+    [[ -f "$turn" ]]
     expect 75 flock -n -E 75 "$LEASE_DEPLOY_LOCK" true
+    selfhost_clear_plan_turn "$slots"
+    [[ ! -e "$turn" ]]
     expect 1 _plan_turn
 
     # A non-heavy holder cannot refresh the tail. A stale heartbeat ends
@@ -386,9 +390,58 @@ budget_case() (
   [[ ! -e "$t/prewarm" ]]
   exec 5>&-
   echo 'full avg10=7.72 avg60=0.00 avg300=0.00 total=1' >"$t/pressure/io"
-  dispatch_train
+  dispatch_train 2>"$t/diag-rc80"
   [[ ! -e "$t/prewarm" ]]
+  grep -qE 'hold rc=80 heavy=0 medium=1 batch=0 residual_ok=0' "$t/diag-rc80"
+  # OCV5-1408: gate also denies new residual medium under high IO PSI during plan.turn
+  exec 4>&-
+  run_job medium 75 plan_turn
+  exec 4>"$slots/medium-7.lock"
+  flock -xn 4
   cp "$t/pressure/memory" "$t/pressure/io"
+  # OCV5-1408: early retreats (confirm-coordinator / capacity_rc=75 / prewarm_quiesce)
+  # must preserve plan.turn; only train commit (or empty ride queue) clears it.
+  (
+    exec 4>&-
+    lease_sql ".backup '$t/plan-turn.db'"
+    LEASE_DB="$t/plan-turn.db"
+    [[ -f "$turn" ]]
+    DRY=0
+    ACTOR=worker:99
+    git() { if [[ "$*" == *" rev-parse HEAD" ]]; then echo "$sha"; fi; }
+    # 1) capacity_rc=75 (draining) preserves plan.turn
+    states[remote-relay@B.service]=active
+    dispatch_train
+    [[ -f "$turn" ]]
+    states[remote-relay@B.service]=inactive
+    # 2) prewarm_quiesce failure preserves plan.turn
+    prewarm_quiesce() { return 1; }
+    dispatch_train
+    [[ -f "$turn" ]]
+    # 3) confirm-coordinator failure preserves plan.turn
+    mkdir -p "$MASTER_LIVE_LINK/scripts/lib"
+    cat >"$MASTER_LIVE_LINK/scripts/lib/v5-selfhost-coordinator.py" <<'PY'
+import sys
+sys.exit(1)
+PY
+    prewarm_quiesce() { echo bad >>"$t/prewarm"; }
+    OC_V5_COORDINATOR_TARGET="$sha" OC_V5_COORDINATOR_LIVE="$MASTER_LIVE_LINK" OC_V5_COORDINATOR_SHA="$sha" \
+      dispatch_train
+    [[ -f "$turn" && ! -e "$t/prewarm" ]]
+    # 4) INSERT INTO train commit clears plan.turn (stop before spawning real deploy via defer)
+    worker_planned_fast_forward_green_tip() { PLANNED_FF_OUTCOME=defer; return 10; }
+    prewarm_quiesce() { return 0; }
+    dispatch_train
+    [[ ! -e "$turn" ]]
+    lease_sql "DELETE FROM train;"
+    # 5) Empty ride queue cleans up stale plan.turn
+    printf '%s %s %s\n' "$seq" "$now" "$now" >"$turn"
+    lease_sql "UPDATE lease SET status='satisfied' WHERE id='ride';"
+    dispatch_train
+    [[ ! -e "$turn" ]]
+    # Restore turn for the remaining fixture assertions below
+    printf '%s %s %s\n' "$seq" "$now" "$now" >"$turn"
+  )
   # One residual medium job, take the original ride through real planning.
   DRY=1
   ACTOR=worker:99

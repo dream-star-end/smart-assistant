@@ -15,6 +15,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { createLimitRegistry } from "@openclaude/kernel";
 import {
   ASSISTANT_SESSIONS_INTERNAL_PATH,
   isAssistantPrimarySessionId,
@@ -59,6 +60,19 @@ const LIST_LIMIT_MIN = 1;
 const LIST_LIMIT_MAX = 50;
 const PEEK_LIMIT_MIN = 1;
 const PEEK_LIMIT_MAX = 30;
+const _lim = createLimitRegistry();
+_lim.register({
+  id: "commercial.internal_assistant_sessions.peek_fetch_limit_max",
+  domain: "commercial.internal_assistant_sessions",
+  tier: "L2_budget",
+  unit: "records",
+  rationale: "Bounded oversample cap when filtering non-conversational tool/runtime events from assistant session peek",
+  onHit: "truncate_with_ref",
+  owner: "commercial-http",
+  value: 120,
+});
+const PEEK_FETCH_LIMIT_MAX = _lim.resolve("commercial.internal_assistant_sessions.peek_fetch_limit_max");
+const PEEK_OVERSAMPLE_FACTOR = 6;
 const LAST_PREVIEW_MAX_CHARS = 200;
 const PEEK_TEXT_MAX_CHARS = 800;
 
@@ -237,6 +251,12 @@ function clampInt(raw: number | undefined, fallback: number, min: number, max: n
   if (int < min) return min;
   if (int > max) return max;
   return int;
+}
+
+function isPeekConversationalRecord(msg: MessageLike): boolean {
+  if (!msg || typeof msg !== "object") return false;
+  if (msg._hiddenRuntimeEvent === true) return false;
+  return msg.role === "user" || msg.role === "assistant" || msg.role === "system";
 }
 
 function sanitizePeekMessage(msg: MessageLike): Record<string, unknown> {
@@ -479,12 +499,17 @@ async function dispatchAssistantSessionsAction(
 
   if (body.action === "peek") {
     const limit = clampInt(body.limit, PEEK_LIMIT_MAX, PEEK_LIMIT_MIN, PEEK_LIMIT_MAX);
-    const page = await storage.readClientTimelinePage(body.sessionId, userId, null, limit);
+    const fetchLimit = Math.min(
+      PEEK_FETCH_LIMIT_MAX,
+      Math.max(limit * PEEK_OVERSAMPLE_FACTOR, PEEK_LIMIT_MAX),
+    );
+    const page = await storage.readClientTimelinePage(body.sessionId, userId, null, fetchLimit);
     if (!page) {
       sendError(res, 404, "SESSION_NOT_FOUND", "session not found", requestId);
       return;
     }
-    const messages = await coordinationPeek(page.messages, userId, body.sessionId, deps.coordinationDb);
+    const conversational = page.messages.filter(isPeekConversationalRecord).slice(-limit);
+    const messages = await coordinationPeek(conversational, userId, body.sessionId, deps.coordinationDb);
     sendJson(res, 200, { ok: true, messages });
     return;
   }
