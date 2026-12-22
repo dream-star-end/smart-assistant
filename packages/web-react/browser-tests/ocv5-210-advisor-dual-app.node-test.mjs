@@ -735,6 +735,12 @@ test("session engine options: desktop to isolated narrow App, WS dispatch and fo
       throw new Error(await dumpPage(page, inbounds, `${error.message}; errors=${JSON.stringify(errors)}`));
     }
   }
+  async function ensureAdvancedOpen(root) {
+    const section = root.getByTestId("model-picker-advanced-section");
+    if ((await section.count()) > 0 && (await section.getAttribute("open")) === null) {
+      await root.getByTestId("model-picker-advanced-toggle").click();
+    }
+  }
   let browser;
   try {
     browser = await chromium.launch({ executablePath: resolveBrowserExecutable(), headless: true, args: ["--no-sandbox"] });
@@ -743,6 +749,7 @@ test("session engine options: desktop to isolated narrow App, WS dispatch and fo
     const a = await bootPage(desktop, origin, sessionId);
     await a.page.getByTestId("message-text").filter({ hasText: "已有对话" }).waitFor();
     await picker(a.page).click();
+    await ensureAdvancedOpen(a.page);
     await a.page.locator('[data-service-tier="standard"][aria-pressed="true"]').waitFor();
     await choose(a.page, '[data-effort="high"]', { effort: "high" });
     assert.deepEqual(await choose(a.page, '[data-service-tier="fast"]', { serviceTier: "fast" }),
@@ -754,6 +761,7 @@ test("session engine options: desktop to isolated narrow App, WS dispatch and fo
     await picker(b.page).click();
     const dock = b.page.getByTestId("model-picker-extras-dock");
     await dock.locator('[data-effort="high"][aria-pressed="true"]').waitFor();
+    await ensureAdvancedOpen(dock);
     await dock.locator('[data-service-tier="fast"][aria-pressed="true"]').waitFor();
     const sent = await closePickerAndSend(b, "窄屏按已同步档位发送");
     assert.equal(sent.peer.id, sessionId);
@@ -762,6 +770,7 @@ test("session engine options: desktop to isolated narrow App, WS dispatch and fo
     assert.equal(sent.serviceTier, "fast");
 
     await picker(b.page).click();
+    await ensureAdvancedOpen(dock);
     assert.deepEqual(await choose(b.page, '[data-service-tier="standard"]', { serviceTier: null }),
       { effort: "high", serviceTier: null });
     await Promise.all([
@@ -769,6 +778,7 @@ test("session engine options: desktop to isolated narrow App, WS dispatch and fo
       a.page.evaluate(() => window.dispatchEvent(new Event("focus"))),
     ]);
     await picker(a.page).click();
+    await ensureAdvancedOpen(a.page);
     await a.page.locator('[data-service-tier="standard"][aria-pressed="true"]').waitFor();
     await a.page.locator('[data-effort="high"][aria-pressed="true"]').waitFor();
     const resumed = await closePickerAndSend(a, "回到桌面按标准速度发送");
@@ -783,6 +793,17 @@ test("session engine options: desktop to isolated narrow App, WS dispatch and fo
   }
 });
 
+// OCV5-1535: 协作模式收口在输入框模型选择器内（顶栏不再重复渲染圆桌胶囊）。
+function teamPickerTrigger(page) {
+  return page.getByRole("button", { name: "选择对话模型" }).filter({ hasText: "圆桌" });
+}
+async function closeTeamViaPicker(page) {
+  await page.getByRole("button", { name: "选择对话模型" }).click();
+  await page.locator('[data-testid="model-picker-collab-section"] [data-collab-mode="solo"]').click();
+  await page.keyboard.press("Escape");
+  await page.getByTestId("model-picker-collab-section").waitFor({ state: "hidden" });
+}
+
 // Regression fixture keeps account defaults separate from each session override.
 // A single shared doc makes a missing first-send PUT look successful.
 for (const entry of ["header", "picker", "goal", "github"]) test(`team close persists solo through first send and reload (${entry})`, { timeout: 120_000 }, async () => {
@@ -795,16 +816,8 @@ for (const entry of ["header", "picker", "goal", "github"]) test(`team close per
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
     const { page, errors } = await bootPage(context, origin);
-    await page.getByRole("button", { name: "圆桌模式已开启", exact: true }).waitFor();
-    if (entry === "picker") {
-      await page.getByRole("button", { name: "选择对话模型" }).click();
-      await page.locator('[data-testid="model-picker-collab-section"] [data-collab-mode="solo"]').click();
-      await page.keyboard.press("Escape");
-      await page.getByTestId("model-picker-collab-section").waitFor({ state: "hidden" });
-    } else {
-      await page.getByRole("button", { name: "圆桌模式已开启", exact: true }).click();
-      await page.getByRole("button", { name: "关闭圆桌模式", exact: true }).click();
-    }
+    await teamPickerTrigger(page).waitFor();
+    await closeTeamViaPicker(page);
     if (entry === "goal" || entry === "github") {
       const saved = page.waitForResponse(r => r.url().includes("/api/collaboration-config") && r.request().method() === "PUT");
       if (entry === "goal") {
@@ -824,7 +837,7 @@ for (const entry of ["header", "picker", "goal", "github"]) test(`team close per
         await page.getByRole("dialog").waitFor({ state: "hidden" });
       }
     }
-    assert.equal(await page.getByRole("button", { name: "圆桌模式已开启", exact: true }).count(), 0);
+    assert.equal(await teamPickerTrigger(page).count(), 0);
     const first = entry === "goal"
       ? await waitUntil(() => inbounds.find(f => f.content?.text === "关闭团队首发回归"), 20_000, "goal did not start its actual first turn")
       : await sendFixtureTurn(page, inbounds, "关闭团队首发回归");
@@ -834,7 +847,7 @@ for (const entry of ["header", "picker", "goal", "github"]) test(`team close per
     assert.equal(first.collabMode, "solo");
     assert.equal(sessionCollab.get(first.peer.id)?.session.mode, "solo", "explicit solo must be saved before activating the new session");
     await page.getByRole("button", { name: "发送", exact: true }).waitFor();
-    assert.equal(await page.getByRole("button", { name: "圆桌模式已开启", exact: true }).count(), 0, "first-send GET must not reopen team");
+    assert.equal(await teamPickerTrigger(page).count(), 0, "first-send GET must not reopen team");
     await page.close();
     const reopened = await bootPage(context, origin);
     await reopened.page.getByRole("button", { name: "关闭团队首发回归", exact: true }).click();
@@ -909,18 +922,17 @@ test("closing an existing team stays solo on save failure and can persist on exp
     try {
       const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
       const { page, errors } = await bootPage(context, `http://127.0.0.1:${http.address().port}`);
-      await page.getByRole("button", { name: "圆桌模式已开启", exact: true }).waitFor();
+      await teamPickerTrigger(page).waitFor();
       await sendFixtureTurn(page, inbounds, "已有团队会话");
       const sid = inbounds.at(-1).peer.id;
       assert.equal(sessionCollab.get(sid)?.session.mode, "team");
       setWriteStatus(status);
       const rejected = page.waitForResponse(r => r.url().includes("/api/collaboration-config") && r.request().method() === "PUT");
       const reread = status === 409 ? page.waitForResponse(r => r.url().includes("/api/collaboration-config") && r.request().method() === "GET") : null;
-      await page.getByRole("button", { name: "圆桌模式已开启", exact: true }).click();
-      await page.getByRole("button", { name: "关闭圆桌模式", exact: true }).click();
+      await page.getByRole("button", { name: "选择对话模型" }).click();
+      await page.locator('[data-testid="model-picker-collab-section"] [data-collab-mode="solo"]').click();
       assert.equal((await rejected).status(), status);
       if (reread) await reread;
-      await page.getByRole("button", { name: "选择对话模型" }).click();
       assert.equal(await page.locator('[data-testid="model-picker-collab-section"] [data-collab-mode="solo"]').getAttribute("aria-pressed"), "true", "a failed save or CAS reread must not reopen team");
       // apiErrorMessage deliberately replaces technical English with this user-facing fallback.
       await page.getByTestId("model-picker-collab-section").getByText(status === 409 ? /协作配置更新后保存失败/ : /协作配置保存失败/).waitFor();
@@ -952,14 +964,14 @@ test("solo first send stays queued when session creation fails and reconnect sen
     const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
     await context.addInitScript(() => { window.__realWebSocket = window.WebSocket; window.WebSocket = undefined; });
     const { page, errors } = await bootPage(context, `http://127.0.0.1:${http.address().port}`);
-    await page.getByRole("button", { name: "圆桌模式已开启", exact: true }).click();
-    await page.getByRole("button", { name: "关闭圆桌模式", exact: true }).click();
+    await teamPickerTrigger(page).waitFor();
+    await closeTeamViaPicker(page);
     setSessionWriteStatus(503);
     const text = "session建行失败也必须保留我的首条消息";
     await page.getByPlaceholder(/和「全能助手」对话/).fill(text);
     await clickSend(page);
     await page.getByTestId("queued-send-row").filter({ hasText: text }).waitFor();
-    assert.equal(await page.getByRole("button", { name: "圆桌模式已开启", exact: true }).count(), 0);
+    assert.equal(await teamPickerTrigger(page).count(), 0);
     assert.equal(inbounds.length, 0, "offline queue must not pretend the turn reached a server");
     setSessionWriteStatus(0);
     await page.evaluate(() => { window.WebSocket = window.__realWebSocket; window.dispatchEvent(new Event("online")); });
@@ -1004,8 +1016,8 @@ test("first-send cost confirmation keeps the draft and commits solo only after a
       };
       await route.fulfill({ contentType: "application/json", body: JSON.stringify(quote) });
     });
-    await page.getByRole("button", { name: "圆桌模式已开启", exact: true }).click();
-    await page.getByRole("button", { name: "关闭圆桌模式", exact: true }).click();
+    await teamPickerTrigger(page).waitFor();
+    await closeTeamViaPicker(page);
     const text = "先确认首轮费用，再按我关闭后的单人模式发送";
     await page.getByPlaceholder(/和「全能助手」对话/).fill(text);
     await clickSend(page);
@@ -1056,7 +1068,7 @@ test("one collaboration conflict saves the clicked solo mode without asking agai
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
     const { page, errors } = await bootPage(context, `http://127.0.0.1:${http.address().port}`);
-    await page.getByRole("button", { name: "圆桌模式已开启", exact: true }).waitFor();
+    await teamPickerTrigger(page).waitFor();
     await sendFixtureTurn(page, inbounds, "冲突前团队会话");
     const sid = inbounds.at(-1).peer.id;
     const puts = [];
@@ -1072,8 +1084,7 @@ test("one collaboration conflict saves the clicked solo mode without asking agai
       }
       await route.continue();
     });
-    await page.getByRole("button", { name: "圆桌模式已开启", exact: true }).click();
-    await page.getByRole("button", { name: "关闭圆桌模式", exact: true }).click();
+    await closeTeamViaPicker(page);
     await waitUntil(() => sessionCollab.get(sid)?.session.mode === "solo", 10_000, "clicked mode was not saved after conflict");
     assert.equal(puts.length, 2);
     assert.equal(puts[1].expectedRev, puts[0].expectedRev + 1);

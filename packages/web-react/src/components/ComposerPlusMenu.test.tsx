@@ -539,7 +539,7 @@ describe("ComposerPlusMenu (OCV5-997 术语统一 / 暗色浮层 / 二级面板�
     }
   });
 
-  test("OCV5-1535: 日常 + 菜单默认隐藏应用开发模式与 AppWorkbench，开启开发者模式或已处于应用模式时展示", () => {
+  test("OCV5-1535: 日常 + 菜单保留应用开发模式入口但默认隐藏 8 页签开发者工具，进入应用模式后才露出开发者工具", () => {
     const { rerender } = render(
       <ComposerPlusMenu
         open
@@ -552,10 +552,10 @@ describe("ComposerPlusMenu (OCV5-997 术语统一 / 暗色浮层 / 二级面板�
         appMode={false}
       />,
     );
-    expect(screen.queryByTestId("composer-menu-app-kit")).toBeNull();
+    expect(screen.getByTestId("composer-menu-app-kit")).toBeInTheDocument();
     expect(screen.queryByTestId("composer-menu-app-tools")).toBeNull();
 
-    // 已处于应用开发模式时展示
+    // 已处于应用开发模式时展示开发者工具
     rerender(
       <ComposerPlusMenu
         open
@@ -571,7 +571,6 @@ describe("ComposerPlusMenu (OCV5-997 术语统一 / 暗色浮层 / 二级面板�
     expect(screen.getByTestId("composer-menu-app-kit")).toBeInTheDocument();
     expect(screen.getByTestId("composer-menu-app-tools")).toBeInTheDocument();
 
-    // 开启开发者模式后即使未进应用模式也可看到
     setDeveloperModeEnabled(true);
     rerender(
       <ComposerPlusMenu
@@ -586,6 +585,7 @@ describe("ComposerPlusMenu (OCV5-997 术语统一 / 暗色浮层 / 二级面板�
       />,
     );
     expect(screen.getByTestId("composer-menu-app-kit")).toBeInTheDocument();
+    expect(screen.queryByTestId("composer-menu-app-tools")).toBeNull();
   });
 
   test("OCV5-1106: 使用专家二级面板支持 专家 | 专家团 切换、按名称/能力搜索、科研门控隐藏科研团与原地选中专家团", async () => {

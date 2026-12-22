@@ -116,7 +116,7 @@ export function ComposerPlusMenuContent({
     onSelectPlugin || onOpenRepo || onOpenPluginsManage || (activePlugins && activePlugins.length > 0),
   );
   const showExpertsItem = Boolean(onSelectExpert || onSelectExpertTeam || onOpenExperts);
-  const showAppModeItem = Boolean(onToggleAppMode && (developerMode || appMode));
+  const showAppModeItem = Boolean(onToggleAppMode);
   const showWorkspaceEnhancements = Boolean(onToggleWebsiteMode || canGoal || showAppModeItem);
   const [appOwner, setAppOwner] = useState<{ key?: string } | null>(null);
   useEffect(() => setAppOwner(null), [appDraftKey, appMode]);

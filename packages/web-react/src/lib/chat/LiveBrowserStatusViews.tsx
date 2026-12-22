@@ -364,7 +364,8 @@ export function LiveBrowserTakeoverDock({
         onSubmit={(e) => {
           e.preventDefault();
           if (composingRef.current || busy || !typeDraft) return;
-          onSendText(true);
+          // OCV5-1291 安全不变量：普通回车仅向焦点输入框输入文本，绝不误触网页表单提交。
+          onSendText(false);
         }}
       >
         <button
@@ -393,7 +394,7 @@ export function LiveBrowserTakeoverDock({
               e.preventDefault();
             }
           }}
-          placeholder="输入文字并回车发送"
+          placeholder="输入文字（回车仅填入，点击发送提交）"
           autoComplete="off"
           aria-describedby={`${keysId}-help`}
           aria-label="向云端浏览器输入普通文本"
@@ -401,13 +402,17 @@ export function LiveBrowserTakeoverDock({
           data-testid="live-browser-type-input"
         />
         <button
-          type="submit"
+          type="button"
           disabled={busy || !typeDraft}
           className="lb-type-btn inline-flex items-center justify-center gap-1 shrink-0 whitespace-nowrap oc-btn-tactile oc-btn-primary-craft"
           data-primary="true"
           title="输入文字并按回车提交"
           aria-label="发送"
           data-testid="live-browser-type-submit"
+          onClick={() => {
+            if (composingRef.current || busy || !typeDraft) return;
+            onSendText(true);
+          }}
         >
           <Send size={12} aria-hidden />
           发送

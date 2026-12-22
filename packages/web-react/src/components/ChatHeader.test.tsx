@@ -470,7 +470,7 @@ describe("OCV5-831 / OCV5-998 / OCV5-1068 ChatHeader 顶栏暖纸视觉统一与
 });
 
 describe("ChatHeader compact navigation (INC-20260908-CHAT-NAVIGATION / OCV5-1068)", () => {
-  it("keeps the session title in the primary slot independent of right actions without duplicate collab chips", async () => {
+  it("keeps the session title and collaboration chips in the primary slot independent of right actions", async () => {
     renderHeader({
       onOpenMobileNav: vi.fn(),
       onOpenFind: vi.fn(),
