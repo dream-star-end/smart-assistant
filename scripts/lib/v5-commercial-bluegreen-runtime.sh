@@ -10,7 +10,7 @@ _reset_commercial_runtime_dual_slot_state() {
 }
 
 commercial_dual_slot_required() {
-  [[ "${REQUIRE_DUAL_SLOT:-0}" == 1 || -n "${FLEET_BRIDGE_PIN:-}" ]]
+  [[ "${REQUIRE_DUAL_SLOT:-0}" == 1 ]]
 }
 
 # A trace is not evidence of success. Only join with a completed, deployed
@@ -21,7 +21,6 @@ commercial_emit_stage_times() {
   [[ "${DRY:-1}" == 0 && "${OC_V5_RELEASE_QUEUE_ID:-}" =~ ^rq-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$ &&
      "${CI_GREEN_PASSED_SHA:-}" =~ ^[0-9a-f]{40}$ && -n "${COMMERCIAL_PREPARE_STARTED_AT:-}" ]] || return 0
   local kind=unclassified
-  [[ -z "${FLEET_BRIDGE_PIN:-}" ]] || kind=bridge
   jq -cn --arg id "$OC_V5_RELEASE_QUEUE_ID" --arg sha "$CI_GREEN_PASSED_SHA" --arg kind "$kind" \
     --arg a "$COMMERCIAL_PREPARE_STARTED_AT" --arg b "$1" --arg c "$2" --arg d "$3" --arg e "$4" \
     '{event:"commercial-stage-times",id:$id,canonical_sha:$sha,kind:$kind,prepare_started_at:$a,

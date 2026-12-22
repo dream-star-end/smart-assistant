@@ -86,34 +86,3 @@ if _dual_slot_valid_transition '{"schemaVersion":1}';then exit 93;fi
 `, 'isolated',stage],{cwd:root,env,encoding:'utf8'})
   assert.equal(fail.status,0,fail.stderr)
 })
-
-test('pre-Contract recovery is limited to existing bridge copies, never the pending candidate', () => {
-  const result=spawnSync('bash',['-euc',`
-set -o pipefail
-source "$1"
-REPO_ROOT=$PWD; DRY=0; ALLOW_UNVERIFIED_CI=0; MODE=recover
-MUTATION_LEASE_ACTIVE=1; MUTATION_LEASE_BYPASSED=0; KL_HOST=isolated; V5_ENV=fixture
-PIN=$(printf 'a%.0s' {1..40}); suffix=deploy/v5/release-metadata.json
-fixture_row="81|aborting|A|B|/active|/candidate|A|A|0|salt|0|op|33|/previous"
-ds_read_row() { echo "$fixture_row"; }
-assert_mutation_lease_alive() { [[ "$1" == fleet-bridge-recovery && "$MUTATION_LEASE_ACTIVE" == 1 ]]; }
-release_marker_probe() { printf 'strong\\t%s\\n' "$PIN"; }
-assert_release_metadata_matches_commit() { [[ "$2" == "$PIN" && "$1" != /candidate ]]; }
-node() { [[ "$*" == "scripts/lib/v5-desktop-fleet-bridge.mjs $PIN full" ]] && echo ledger; }
-git() { [[ "$*" == "-C $PWD show $PIN:scripts/lib/v5-desktop-fleet-bridge.sql" ]] && echo proof; }
-ssh() { [[ "$*" == "isolated bash -s -- fixture ledger "* ]] && echo "\${LEDGER_RESULT:-t}"; }
-check() { assert_desktop_fleet_bridge "$1/$suffix" remote "\${2:-full}"; }
-check /active
-[[ -z "$FLEET_BRIDGE_PIN" ]]
-if check /candidate || check /previous || check /active shortened; then exit 81; fi
-if MUTATION_LEASE_BYPASSED=1 check /active || MUTATION_LEASE_ACTIVE=0 check /active; then exit 82; fi
-if LEDGER_RESULT=f check /active || assert_desktop_fleet_bridge "/active/$suffix" local full; then exit 83; fi
-fixture_row="81|stable|A||/active||A|A|0|salt|0|op|34|/previous"
-check /active
-MODE=rollback check /previous
-if check /other || MODE=abort check /previous; then exit 84; fi
-release_marker_probe() { if [[ "$1" == /previous ]]; then printf 'strong\\t%040d\\n' 1; else printf 'strong\\t%s\\n' "$PIN"; fi; }
-if MODE=rollback check /previous; then exit 85; fi
-`,'fixture',join(root,'scripts/lib/v5-desktop-fleet-bridge.sh')],{cwd:root,encoding:'utf8'})
-  assert.equal(result.status,0,result.stderr)
-})

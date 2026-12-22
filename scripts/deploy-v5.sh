@@ -490,8 +490,6 @@ NODE
   esac
 }
 
-source "$SCRIPT_DIR/lib/v5-desktop-fleet-bridge.sh"
-
 assert_required_migrations() { # <metadata-path> <local|remote>
   local metadata="$1" location="$2" required_csv status
   if [[ "$DRY" == 1 && "$location" == remote ]]; then
@@ -530,11 +528,7 @@ if [[ ",$required_csv," != *,20261215070000_desktop_fleet_expand,* ]]; then
                            'public.desktop_devices_one_live_per_user'::regclass)) <> 2"
 fi
 missing="$(psql "$dburl" -X -v ON_ERROR_STOP=1 -tAc "WITH req(version) AS (VALUES ${sql_values}), counts AS (SELECT r.version, count(s.version) AS cnt FROM req r LEFT JOIN schema_migrations s ON s.version = r.version GROUP BY r.version) SELECT version FROM counts WHERE cnt <> 1 ${floor} ORDER BY version;")"
-if [[ "$missing" == 20261215095530_desktop_fleet_contract ]]; then
-  # Signal a second, independent proof, not success. Normal success remains
-  # exit 0 with no stdout; an SSH failure (255) or psql error is never retried.
-  exit 47
-elif [[ -n "$missing" ]]; then
+if [[ -n "$missing" ]]; then
   echo "FATAL: required migration not applied (or duplicate): $(printf '%s' "$missing" | tr '\n' ',')" >&2
   exit 1
 fi
@@ -544,9 +538,6 @@ REMOTE
     return 0
   else
     status=$?
-  fi
-  if [[ "$status" == 47 ]] && assert_desktop_fleet_bridge "$metadata" "$location" "$required_csv"; then
-    return 0
   fi
   echo "✗ requiredMigrations 远端校验失败(status=$status):$required_csv" >&2
   return 1
