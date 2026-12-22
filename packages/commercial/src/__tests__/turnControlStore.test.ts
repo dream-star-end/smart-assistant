@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import type { Pool } from 'pg'
+import { atImageBoundary, imageBoundaryEdge, writerWaitMs } from '../dispatch/imageHandoffGate.js'
 
 import {
   admitDurableControl,
@@ -17,11 +18,13 @@ import {
 
 function fakeTransactionalPool(
   route: (sql: string, params: unknown[]) => { rows?: unknown[]; rowCount?: number },
+  beforeCommit?: () => void,
 ): { pool: Pool; calls: string[] } {
   const calls: string[] = []
   const client = {
     async query(sql: string, params: unknown[] = []) {
       calls.push(sql.replace(/\s+/g, ' ').trim())
+      if (sql === 'COMMIT') beforeCommit?.()
       if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK') {
         return { rows: [], rowCount: 0 }
       }
@@ -204,6 +207,52 @@ describe('Master durable turn controls', () => {
       rootClientMessageId: 'message-root', kind: 'stop', payload: {},
     })
     assert.deepEqual(terminalized, [['dispatch-pre', 1]])
+  })
+
+  test('OCV5-1543: pre-send Stop only signals actual writers after commit, never on rollback or sent work', async () => {
+    const id = 9154305
+    const dispatch = 'a1977a76-a2e0-459d-a493-f0696ce62044'
+    for (const mode of ['rollback', 'miss', 'one', 'multi']) {
+      atImageBoundary(id, () => {})
+      atImageBoundary(id + 1, () => {})
+      const initial = imageBoundaryEdge(id)
+      const sibling = imageBoundaryEdge(id + 1)
+      try {
+        const { pool } = fakeTransactionalPool((sql) => {
+          if (sql.includes('INSERT INTO turn_control_requests')) return { rows: [{ status: 'pending' }] }
+          if (sql.includes('SELECT status,dispatch_id,dispatch_attempt_no')) {
+            return { rows: [
+              { status: 'leased', dispatch_id: dispatch, dispatch_attempt_no: 1 },
+              { status: 'sent', dispatch_id: 'sent', dispatch_attempt_no: 1 },
+              ...(mode === 'multi' ? [{ status: 'queued', dispatch_id: 'other', dispatch_attempt_no: 1 }] : []),
+            ] }
+          }
+          if (sql.includes('UPDATE turn_dispatches')) {
+            assert.match(sql, /RETURNING .*agent_container_id/)
+            assert.equal(sql.includes('unnest'), mode === 'multi')
+            return { rows: mode === 'miss' ? [] : [
+              { dispatch_id: dispatch, lease_epoch: '2', agent_container_id: String(id) },
+            ] }
+          }
+          return { rows: [] }
+        }, () => {
+          assert.equal(imageBoundaryEdge(id), initial)
+          if (mode === 'rollback') throw new Error('synthetic commit failure')
+        })
+        const done = admitDurableControl(pool, {
+          controlId: 'ctrl-' + mode, userId: 7n, sessionId: 'session-1',
+          rootClientMessageId: 'message-root', kind: 'stop', payload: {},
+        })
+        if (mode === 'rollback') await assert.rejects(done, /synthetic commit failure/)
+        else await done
+        assert.equal(imageBoundaryEdge(id) !== initial, mode === 'one' || mode === 'multi')
+        assert.equal(imageBoundaryEdge(id + 1), sibling)
+        assert.equal(writerWaitMs(id), 0)
+      } finally {
+        atImageBoundary(id)
+        atImageBoundary(id + 1)
+      }
+    }
   })
 
   test('final tape terminalizes the exact durable Stop for replay convergence', async () => {

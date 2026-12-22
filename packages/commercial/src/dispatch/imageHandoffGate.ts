@@ -89,6 +89,12 @@ function yieldNextBatch(id: number, w: Writer) {
   publish(id, YIELD_MS);
 }
 
+// Only the actual bounded peer hold, not a long-lived stale-generation
+// intent, disqualifies this carrier for a *new* outbox delivery.
+export function imageTransferHeld(id: number): boolean {
+  return connections.get(id)?.held === true;
+}
+
 export function hasGenerationClients(id: number): boolean {
   return connections.has(id);
 }
@@ -192,7 +198,7 @@ export function signalImageBoundary(id: number, delayMs = 100): void {
 
 // Synchronous to get ahead of the next prompt pump, never an authority
 // for retiring the container. A rolled-back CAS can only cost one short yield.
-export function noteImageTurnEnd(id: number): void {
+export function noteImageTurnEnd(id: number, source: "turn" | "headless" = "turn"): void {
   const w = pending.get(id);
   if (!w) return;
   if (Date.now() >= w.expires) return atImageBoundary(id);
@@ -201,7 +207,10 @@ export function noteImageTurnEnd(id: number): void {
   // yield can be withdrawn without losing the last asynchronous CAS edge.
   w.retryUntil = Date.now() + YIELD_MS;
   w.retries = 0;
-  yieldNextBatch(id, w);
+  // A child or pre-send cancellation has no browser final to outrun.
+  // Keep its recheck and invalidate stale observations without pausing
+  // a parent that may still run for hours.
+  if (source === "turn") yieldNextBatch(id, w);
   signalImageBoundary(id);
 }
 

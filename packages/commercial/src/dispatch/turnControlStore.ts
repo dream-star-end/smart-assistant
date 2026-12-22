@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from 'pg'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { isClientMessageId } from '@openclaude/protocol'
 import { canonicalDigestHex } from '../connectors/canonicalJson.js'
+import { noteImageTurnEnd } from './imageHandoffGate.js'
 import { recordOcpDispatchTerminal } from './ocpProcessLifecycleHook.js'
 const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.turn_control', tier, unit, rationale, onHit, owner: 'commercial-dispatch', value }), _lim.resolve(id))
 
@@ -142,13 +143,20 @@ export async function persistPermissionAuthority(
   return outcome
 }
 
-async function cancelPreSendDispatchesTx(client: PoolClient, rows: Array<{ status: string; dispatch_id: string | null; dispatch_attempt_no: number | null }>): Promise<void> {
+async function cancelPreSendDispatchesTx(client: PoolClient, rows: Array<{ status: string; dispatch_id: string | null; dispatch_attempt_no: number | null }>): Promise<Set<number>> {
+  const ended = new Set<number>()
   const pre = rows.filter((r) => r.status !== 'sent' && r.dispatch_id !== null)
-  if (pre.length === 0) return
+  if (pre.length === 0) return ended
+  type Ended = { dispatch_id: string; lease_epoch: string | number; agent_container_id: string | null }
   const cancelled = pre.length === 1
-    ? await client.query<{ dispatch_id: string; lease_epoch: string | number }>(`UPDATE turn_dispatches SET status='terminal',outcome='not_accepted',failure_code='USER_CANCELLED',owner_id=NULL,lease_until=NULL,terminal_at=NOW(),last_attempt_at=NOW() WHERE dispatch_id=$1 AND attempt_no=$2 AND status='admitted' RETURNING dispatch_id, lease_epoch`, [pre[0]!.dispatch_id, pre[0]!.dispatch_attempt_no])
-    : await client.query<{ dispatch_id: string; lease_epoch: string | number }>(`UPDATE turn_dispatches d SET status='terminal',outcome='not_accepted',failure_code='USER_CANCELLED',owner_id=NULL,lease_until=NULL,terminal_at=NOW(),last_attempt_at=NOW() FROM unnest($1::uuid[],$2::int[]) AS u(dispatch_id,attempt_no) WHERE d.dispatch_id=u.dispatch_id AND d.attempt_no=u.attempt_no AND d.status='admitted' RETURNING d.dispatch_id, d.lease_epoch`, [pre.map((r) => r.dispatch_id), pre.map((r) => r.dispatch_attempt_no)])
-  for (const r of cancelled.rows) await recordOcpDispatchTerminal(client, { dispatchId: r.dispatch_id, expectedEpoch: Number(r.lease_epoch), outcome: 'not_accepted', failureCode: 'USER_CANCELLED' })
+    ? await client.query<Ended>(`UPDATE turn_dispatches SET status='terminal',outcome='not_accepted',failure_code='USER_CANCELLED',owner_id=NULL,lease_until=NULL,terminal_at=NOW(),last_attempt_at=NOW() WHERE dispatch_id=$1 AND attempt_no=$2 AND status='admitted' RETURNING dispatch_id, lease_epoch, agent_container_id`, [pre[0]!.dispatch_id, pre[0]!.dispatch_attempt_no])
+    : await client.query<Ended>(`UPDATE turn_dispatches d SET status='terminal',outcome='not_accepted',failure_code='USER_CANCELLED',owner_id=NULL,lease_until=NULL,terminal_at=NOW(),last_attempt_at=NOW() FROM unnest($1::uuid[],$2::int[]) AS u(dispatch_id,attempt_no) WHERE d.dispatch_id=u.dispatch_id AND d.attempt_no=u.attempt_no AND d.status='admitted' RETURNING d.dispatch_id, d.lease_epoch, d.agent_container_id`, [pre.map((r) => r.dispatch_id), pre.map((r) => r.dispatch_attempt_no)])
+  for (const r of cancelled.rows) {
+    await recordOcpDispatchTerminal(client, { dispatchId: r.dispatch_id, expectedEpoch: Number(r.lease_epoch), outcome: 'not_accepted', failureCode: 'USER_CANCELLED' })
+    const id = Number(r.agent_container_id)
+    if (Number.isSafeInteger(id) && id > 0) ended.add(id)
+  }
+  return ended
 }
 
 /** Commit a Stop/permission response before transport. Stop admission and
@@ -158,7 +166,8 @@ export async function admitDurableControl(
   pool: Pool,
   input: DurableControlInput,
 ): Promise<{ inserted: boolean; status: TurnControlStatus; errorCode?: string }> {
-  return inTransaction(pool, async (client) => {
+  let ended: Set<number> | undefined
+  const result = await inTransaction(pool, async (client) => {
     let effectiveRootClientMessageId = input.rootClientMessageId ?? null
     if (input.kind === 'stop') {
       await client.query(
@@ -284,7 +293,7 @@ export async function admitDurableControl(
         [input.userId.toString(), input.sessionId, effectiveRootClientMessageId],
       )
       // Close queued/leased admitted dispatches as not-accepted in the same tx; sent jobs cancel via runtime control.
-      await cancelPreSendDispatchesTx(client, cancellable.rows)
+      ended = await cancelPreSendDispatchesTx(client, cancellable.rows)
     } else {
       const permission = await client.query<{ status: string }>(
         `SELECT status FROM turn_permission_requests
@@ -309,6 +318,10 @@ export async function admitDurableControl(
     const admitted = inserted.rows[0]!
     return { inserted: true, status: admitted.status, ...(admitted.error_code ? { errorCode: admitted.error_code } : {}) }
   })
+  // Pre-send cancellations have no browser final. Only after COMMIT can
+  // the last one release a writer. Never signal for sent or replayed jobs.
+  if (ended) for (const id of ended) noteImageTurnEnd(id, 'headless')
+  return result
 }
 
 /** Final tape is the durable terminal authority for an applied Stop. This

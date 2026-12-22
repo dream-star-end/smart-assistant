@@ -43,6 +43,7 @@ import {
   resolveExecutionSpan,
   stampDispatchExecutionSpan,
 } from '../dispatch/executionSpanRegistry.js'
+import { noteImageTurnEnd } from '../dispatch/imageHandoffGate.js'
 import { dispatchOcpLifecycle, recordOcpDispatchTerminal } from '../dispatch/ocpProcessLifecycleHook.js'
 import { type Queryable, admitDispatchTx } from '../dispatch/turnDispatchStore.js'
 import type { assertFlavorIdentity } from '../flavor/assertFlavor.js'
@@ -221,6 +222,9 @@ async function terminateOwnedDispatch(
     ],
   )
   if ((result.rowCount ?? 0) > 0) {
+    // Headless children have no browser final. Only the winning dispatch CAS
+    // signals the boundary; the gate retries if gateway cleanup is still busy.
+    noteImageTurnEnd(args.containerId, 'headless')
     await dispatchOcpLifecycle(pool, args.dispatchId, () =>
       recordOcpDispatchTerminal(pool, {
         dispatchId: args.dispatchId, expectedEpoch: args.leaseEpoch, outcome: args.outcome,

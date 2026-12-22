@@ -15,6 +15,7 @@ import {
   recordOcpDispatchAccepted,
   recordOcpDispatchTerminal,
 } from './ocpProcessLifecycleHook.js'
+import { noteImageTurnEnd } from './imageHandoffGate.js'
 import { durableRetryDelayMs } from './turnControlStore.js'
 import type { Queryable } from './turnDispatchStore.js'
 
@@ -663,20 +664,21 @@ export async function pauseRecoveryPreReceipt(
   },
 ): Promise<boolean> {
   const pauseReason = `refused:${input.reason}`.replace(/[^A-Za-z0-9_:.-]/g, '_').slice(0, 96)
-  const result = await pool.query(
+  const result = await pool.query<{ agent_container_id: string | null }>(
     `WITH ended AS (
        UPDATE turn_dispatches
           SET status='terminal',outcome='not_accepted',failure_code=$7,
               terminal_at=COALESCE(terminal_at,clock_timestamp()),last_attempt_at=clock_timestamp(),
               lease_until=NULL
         WHERE dispatch_id=$1 AND status='admitted' AND owner_id=$2 AND lease_epoch=$3
-        RETURNING dispatch_id
+        RETURNING dispatch_id,agent_container_id
      )
      UPDATE turn_recovery_jobs j
         SET status='paused',pause_reason=$7,terminal_outcome='interrupted',
             lease_owner=NULL,lease_until=NULL,updated_at=NOW()
       WHERE j.job_id=$4 AND j.status IN ('leased','sent') AND j.lease_owner=$5 AND j.lease_epoch=$6
-        AND j.dispatch_id=$1 AND EXISTS (SELECT 1 FROM ended)`,
+        AND j.dispatch_id=$1 AND EXISTS (SELECT 1 FROM ended)
+     RETURNING (SELECT agent_container_id FROM ended) AS agent_container_id`,
     [
       input.dispatchId,
       input.dispatchOwner,
@@ -688,6 +690,9 @@ export async function pauseRecoveryPreReceipt(
     ],
   )
   if (result.rowCount === 1) {
+    // No final frame is sent for a refused pre-receipt recovery.
+    const id = Number(result.rows[0]?.agent_container_id)
+    if (Number.isSafeInteger(id) && id > 0) noteImageTurnEnd(id, 'headless')
     await dispatchOcpLifecycle(pool, input.dispatchId, () =>
       recordOcpDispatchTerminal(pool, {
         dispatchId: input.dispatchId,
