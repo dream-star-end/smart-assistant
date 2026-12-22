@@ -109,7 +109,7 @@ function Bench({ original, verify = "none", preset, jobId }: { jobId?:string; or
     </div>
     {reading && <div className="rounded-lg bg-accent-soft px-3 py-2 font-medium text-accent-strong tabular-nums" data-reading="">{reading}</div>}
     <div className={row + " text-muted"}>
-      <span className="min-w-0 flex-1 wrap-anywhere" data-source="">{source}</span>
+      <span className="min-w-0 flex-auto wrap-anywhere" data-source="">{source}</span>
       <div className="flex flex-wrap items-center gap-2">
         {verify === "matched" && (
           <span className="rounded-md bg-success-soft px-2 py-0.5 font-medium text-success" data-sha256-status="matched">
