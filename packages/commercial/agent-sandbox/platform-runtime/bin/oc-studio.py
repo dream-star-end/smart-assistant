@@ -1092,35 +1092,52 @@ def cmd_upscale(ns: argparse.Namespace) -> None:
         uploaded_mime = str((up.get("meta") or {}).get("mime") or "")
     if not source_id:
         raise StudioFailure("STUDIO_INVALID_INPUT", "provide --source-id or --file")
-    try:
-        res = _run_creative_shortcut(
-            project_id=pid,
-            auto_title=f"超分 · {ns.scale}",
-            job={"kind": "upscale", "sourceId": source_id, "scale": ns.scale},
-            wait=ns.wait,
-            download=ns.download,
-            timeout_sec=ns.timeout,
-            out_dir=ns.out_dir,
-        )
-        lines = [f"projectId={res['projectId']} assetId={res['assetId']} status={res.get('status', 'queued')}"]
-        for d in res.get("downloads") or []:
-            lines.append(d["path"])
-        emit(res, "\n".join(lines), ns.json)
-        return
-    except StudioFailure as err:
-        if err.payload.get("code") != "STUDIO_TOOL_OFF":
-            raise
+    if not ns.file:
+        try:
+            res = _run_creative_shortcut(
+                project_id=pid,
+                auto_title=f"超分 · {ns.scale}",
+                job={"kind": "upscale", "sourceId": source_id, "scale": ns.scale},
+                wait=ns.wait,
+                download=ns.download,
+                timeout_sec=ns.timeout,
+                out_dir=ns.out_dir,
+            )
+            lines = [f"projectId={res['projectId']} assetId={res['assetId']} status={res.get('status', 'queued')}"]
+            for d in res.get("downloads") or []:
+                lines.append(d["path"])
+            emit(res, "\n".join(lines), ns.json)
+            return
+        except StudioFailure as err:
+            if err.payload.get("code") not in ("STUDIO_TOOL_OFF", "STUDIO_FLOW_GONE"):
+                raise
 
-    # Pooled/local mode fallback: run 0-credit FFmpeg sandbox via DAG proc_upscale node.
+    # Local/non-Flow fallback: run 0-credit FFmpeg sandbox via DAG proc_upscale node.
     media_kind = "video" if uploaded_mime.startswith("video/") else "image"
+    src_cfg: dict = {"assetId": source_id, "mediaKind": media_kind, "name": "超分输入素材"}
     if not uploaded_mime:
         proj_view = call("GET", f"/projects/{pid}")
+        matched_asset = False
         for asset in proj_view.get("assets") or []:
             if asset.get("id") == source_id:
+                matched_asset = True
                 mime = str((asset.get("meta") or {}).get("mime") or "")
                 if mime.startswith("video/") or asset.get("kind") == "video":
                     media_kind = "video"
                 break
+        if not matched_asset:
+            for take in proj_view.get("takes") or []:
+                if take.get("id") == source_id and take.get("blobSha"):
+                    mime = str((take.get("meta") or {}).get("mime") or "")
+                    if mime.startswith("video/") or take.get("ownerKind") == "shot_video":
+                        media_kind = "video"
+                    src_cfg = {
+                        "blobSha": take["blobSha"],
+                        "mediaKind": media_kind,
+                        "name": "超分输入素材",
+                    }
+                    break
+        src_cfg["mediaKind"] = media_kind
     src_node_id = str(uuid.uuid4())
     up_node_id = str(uuid.uuid4())
     call(
@@ -1133,7 +1150,7 @@ def cmd_upscale(ns: argparse.Namespace) -> None:
                     "kind": "source_asset",
                     "label": "超分输入素材",
                     "position": {"x": 80, "y": 120},
-                    "config": {"assetId": source_id, "mediaKind": media_kind, "name": "超分输入素材"},
+                    "config": src_cfg,
                 },
                 {
                     "id": up_node_id,

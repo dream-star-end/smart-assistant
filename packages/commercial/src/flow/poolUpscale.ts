@@ -33,7 +33,7 @@ export interface FlowPoolUpscaleRecord {
   epoch: number
   kind: FlowKind
   project: string
-  seal: string
+  seal?: string
   count: number
   mediaId?: string
   durationSec?: number | null
@@ -49,7 +49,7 @@ export interface FlowPoolUpscaleOutput {
 export type FlowPoolUpscaleRunner = (input: {
   slot: Slot
   project: string
-  seal: string
+  seal?: string
   count: number
   kind: FlowKind
   scale: FlowPoolUpscaleScale
@@ -78,13 +78,16 @@ const recordSchema = z
     epoch: z.number().int().positive(),
     kind: z.enum(['image', 'video']),
     project: z.string().regex(PROJECT_RE),
-    seal: z.string().regex(SEAL_RE),
+    seal: z.string().regex(SEAL_RE).optional(),
     count: z.number().int().min(1).max(8),
     mediaId: z.string().regex(MEDIA_ID_RE).optional(),
     durationSec: z.number().int().min(1).max(60).nullable().optional(),
     createdAt: z.number().int().positive(),
   })
   .strict()
+  .refine((r) => Boolean(r.seal || r.mediaId), {
+    message: 'FlowPoolUpscaleRecord requires seal or mediaId',
+  })
 
 async function readRecordFile(filePath: string): Promise<FlowPoolUpscaleRecord | null> {
   let fd
@@ -112,6 +115,10 @@ export class FlowPoolUpscaleStore {
   async record(
     entry: Omit<FlowPoolUpscaleRecord, 'createdAt'> & { createdAt?: number },
   ): Promise<void> {
+    const seal =
+      typeof entry.seal === 'string' && SEAL_RE.test(entry.seal)
+        ? entry.seal
+        : undefined
     const mediaId =
       typeof entry.mediaId === 'string' && MEDIA_ID_RE.test(entry.mediaId)
         ? entry.mediaId
@@ -123,7 +130,7 @@ export class FlowPoolUpscaleStore {
       epoch: entry.epoch,
       kind: entry.kind,
       project: entry.project,
-      seal: entry.seal,
+      ...(seal ? { seal } : {}),
       count: entry.count,
       ...(mediaId ? { mediaId } : {}),
       ...(entry.durationSec !== undefined ? { durationSec: entry.durationSec } : {}),
@@ -196,12 +203,10 @@ const home = 'https://flow.google.com/'
 const route = home + 'project/' + job.project
 const ctx = page.context()
 const t = await ctx.newPage()
-const other = () => ctx.pages().some(p => p !== t && p.url().startsWith(route))
 const onRoute = () => t.url() === route || t.url() === route + '/'
 const exact = name => ({ name, exact: true })
 try {
   t.setDefaultTimeout(14000)
-  if (other()) return { code: 'busy' }
   await t.goto(route, { waitUntil: 'domcontentloaded', timeout: 22000 })
   const input = t.locator('flow-prompt-box [contenteditable=true][role=textbox]')
   await input.waitFor({ timeout: 15000 })
@@ -209,13 +214,16 @@ try {
     if (await t.locator('flow-grid-tile-container').count() === job.count) break
     await t.waitForTimeout(500)
   }
-  await t.waitForTimeout(1000)
-  const same = async () =>
-    onRoute() &&
-    await input.isVisible() &&
-    await t.evaluate(flowProjectSeal, job.count) === job.seal &&
-    onRoute()
-  if (!await same() || other()) return { code: 'review' }
+  await t.waitForTimeout(800)
+  const tileCount = await t.locator('flow-grid-tile-container').count()
+  if (!onRoute() || !await input.isVisible() || tileCount !== job.count) return { code: 'review' }
+  if (job.seal) {
+    if (await t.evaluate(flowProjectSeal, job.count) !== job.seal || !onRoute()) {
+      return { code: 'review' }
+    }
+  } else if (!job.mediaId) {
+    return { code: 'review' }
+  }
 
   let target = null
   if (job.mediaId) {
@@ -226,7 +234,7 @@ try {
     if (n === 1) target = byId
     else if (n > 1) return { code: 'unavailable' }
   }
-  if (!target) {
+  if (!target && job.seal) {
     if (job.kind === 'video') {
       const vids = t.locator('flow-grid-tile-container').filter({
         has: t.locator('flow-video-tile'),
@@ -286,7 +294,7 @@ try {
     }
   }
 
-  if (!onRoute() || other()) return { code: 'busy' }
+  if (!onRoute()) return { code: 'busy' }
   const dlTimeout = job.scale === '4k' ? 240000 : 150000
   const [file] = await Promise.all([
     t.waitForEvent('download', { timeout: dlTimeout }),
@@ -437,10 +445,14 @@ export function parseUpscaleDriverOutput(
 }
 
 export const upscalePooledAsset: FlowPoolUpscaleRunner = async (input) => {
+  const hasSeal = input.seal !== undefined
+  const hasMediaId = input.mediaId !== undefined
   if (
     !validSlot(input.slot) ||
     !PROJECT_RE.test(input.project) ||
-    !SEAL_RE.test(input.seal) ||
+    (hasSeal && !SEAL_RE.test(input.seal!)) ||
+    (hasMediaId && !MEDIA_ID_RE.test(input.mediaId!)) ||
+    (!hasSeal && !hasMediaId) ||
     !Number.isInteger(input.count) ||
     input.count < 1 ||
     input.count > 8 ||
@@ -448,9 +460,6 @@ export const upscalePooledAsset: FlowPoolUpscaleRunner = async (input) => {
     (input.scale !== '1080p' && input.scale !== '4k')
   ) {
     throw new FlowError(409, 'FLOW_UPSCALE_UNAVAILABLE', '无效的超分参数')
-  }
-  if (input.mediaId !== undefined && !MEDIA_ID_RE.test(input.mediaId)) {
-    throw new FlowError(409, 'FLOW_UPSCALE_UNAVAILABLE', '无效的媒体标识')
   }
   const maxFlowCredits = input.maxFlowCredits ?? 0
   if (!Number.isInteger(maxFlowCredits) || maxFlowCredits < 0) {
@@ -533,7 +542,7 @@ export const upscalePooledAsset: FlowPoolUpscaleRunner = async (input) => {
         maxBytes,
         job: {
           project: input.project,
-          seal: input.seal,
+          ...(input.seal ? { seal: input.seal } : {}),
           count: input.count,
           kind: input.kind,
           scale: input.scale,
