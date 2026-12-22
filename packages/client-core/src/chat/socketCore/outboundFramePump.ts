@@ -601,6 +601,7 @@ function dispatchSysRuntimeFrame(ctx: SocketCoreCtx, f: OutboundWire): boolean {
     case 'sys.incident':
       ctx.host?.onIncident?.(f as IncidentWire)
       return true
+    case 'sys.science_result':
     case 'sys.muse_result': {
       const sessionId = (f as { sessionId?: unknown }).sessionId
       if (typeof sessionId === 'string' && ctx.sessions.has(sessionId)) {

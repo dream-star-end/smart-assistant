@@ -154,6 +154,8 @@ export interface ResearchJobSchedulerHandle {
 }
 
 export interface ResearchJobSchedulerOptions {
+  /** Same registered scheduler lifecycle, independent single-flight work. */
+  computeTick?: () => Promise<void>;
   handlers: JobHandlerMap;
   intervalMs?: number;
   batchSize?: number;
@@ -215,6 +217,7 @@ export function startResearchJobScheduler(
 
   const timer = setInterval(() => {
     if (stopped) return;
+    void opts.computeTick?.().catch(onError);
     void tickOnce();
   }, interval);
   if (typeof timer.unref === "function") timer.unref();

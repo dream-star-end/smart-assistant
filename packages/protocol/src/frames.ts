@@ -1587,6 +1587,15 @@ export const SysMuseResult = Type.Object({
 })
 export type SysMuseResult = Static<typeof SysMuseResult>
 
+// A refresh hint only. The persisted message, not the socket frame, owns the result.
+export const SysScienceResult = Type.Object({
+  type: Type.Literal('sys.science_result'),
+  sessionId: Type.String(),
+  jobId: Type.String(),
+  ts: Type.Number(),
+})
+export type SysScienceResult = Static<typeof SysScienceResult>
+
 export const SysStudioEvent = Type.Object({
   type: Type.Literal('sys.studio_event'),
   projectId: Type.String(),
@@ -1722,6 +1731,7 @@ export const AnyFrame = Type.Union([
   SysAssistantInflight,
   SysMediaJob,
   SysMuseResult,
+  SysScienceResult,
   ControlFrame,
 ])
 export type AnyFrame = Static<typeof AnyFrame>

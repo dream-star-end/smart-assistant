@@ -53,7 +53,7 @@ function computeVerifyStatus(rawExpected: string | undefined, actual: string | n
 
 // Imported tables and controls exist only inside this answer, never inside
 // the SDK's shared state, model context, draft source or transcript storage.
-function Bench({ original, verify = "none", preset }: { original: Picture; verify?: Sha256Status; preset?: BoardKind }) {
+function Bench({ original, verify = "none", preset, jobId }: { jobId?:string; original: Picture; verify?: Sha256Status; preset?: BoardKind }) {
   const [board, open] = useState(!!preset);
   const retained = useRef<{ origin:Session; book:Ledger } | undefined>(undefined);
   const [picture, present] = useState(original);
@@ -110,7 +110,7 @@ function Bench({ original, verify = "none", preset }: { original: Picture; verif
     } finally { if (id === op.current) busy(false); }
   }
   if (board) return <LazyBoundary fallback={<span role="status">准备科研工作台…</span>}>
-    <Board session={state} preset={preset ?? mode} verify={activeVerify} scriptUrl={scriptUrl ?? undefined}
+    <Board jobId={jobId} session={state} preset={preset ?? mode} verify={activeVerify} scriptUrl={scriptUrl ?? undefined}
       scriptName={activeScript?.basename} retained={retained.current?.origin === state ? retained.current.book : undefined}
       close={book => { retained.current = { origin:state, book }; open(false); }} />
   </LazyBoundary>;
@@ -328,7 +328,7 @@ function RemoteScience({ spec, rawDataPath }: { spec: Specification; rawDataPath
 
 function InlineScience({ spec }: { spec: Specification }) {
   const [seed] = useState(() => start(spec));
-  return seed.picture ? <Bench preset={spec.board} original={seed.picture} /> :
+  return seed.picture ? <Bench jobId={spec.jobId} preset={spec.board} original={seed.picture} /> :
     <div role="alert" className="text-meta text-muted">{seed.message}</div>;
 }
 

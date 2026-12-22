@@ -24,6 +24,6 @@ export type Provenance = {
 export type Sha256Status = "none" | "matched" | "mismatch" | "unavailable";
 export type Specification = {
   title: string; mode: Mode; rows?: number[][]; labels?: string[]; params?: number[]; source?: string;
-  board?: BoardKind;
+  board?: BoardKind; jobId?: string;
   dataPath?: string; scriptPath?: string; dataSha256?: string;
 };

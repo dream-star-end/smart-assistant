@@ -24,11 +24,11 @@ export const science = defineComponent({
 });
 export const scienceBoard = defineComponent({
   name: "ScienceBoard", description: "Linked analysis, data exploration and publication",
-  props: propsSchema.extend({ mode: z.enum(boards) }),
+  props: propsSchema.extend({ mode: z.enum(boards), jobId: z.string().max(36).optional() }),
   component: function BoardNode({ props }) {
     if (useIsStreaming()) return loading;
     const mode = boardMode(props.mode, !!(props.dataPath || props.rows?.length));
     if (!mode) return null;
-    return <LazyBoundary fallback={loading}><Panel spec={{ ...props, mode, board: props.mode }} /></LazyBoundary>;
+    return <LazyBoundary fallback={loading}><Panel key={props.jobId} spec={{ ...props, source: props.source || undefined, mode, board: props.mode }} /></LazyBoundary>;
   },
 });

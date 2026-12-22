@@ -1,29 +1,29 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 590,
+    "totalEntries": 594,
     "bySurface": {
-      "http_commercial": 385,
+      "http_commercial": 389,
       "http_org": 40,
       "system_operation": 55,
       "gateway_bridge": 110
     },
     "byCoverageStatus": {
       "full": 88,
-      "partial": 80,
+      "partial": 84,
       "manual_l3": 75,
       "exempt_internal": 12,
       "unresolved": 335
     },
     "byBusinessCapability": {
-      "readable": 85,
-      "direct_writable": 13,
+      "readable": 87,
+      "direct_writable": 15,
       "confirm_required": 37,
       "manual_only": 108,
       "exempt": 12,
       "unverified": 335
     },
-    "criticalDomainCount": 127,
+    "criticalDomainCount": 129,
     "linkedOperationCount": 90
   },
   "entries": [
@@ -4800,6 +4800,36 @@
       "targetMilestone": "P2-C"
     },
     {
+      "actionKey": "http_commercial:GET:/api/science-compute/jobs",
+      "sourceSurface": "http_commercial",
+      "method": "GET",
+      "canonicalPath": "/api/science-compute/jobs",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "scienceHttp",
+      "authoritativePolicyId": "policy.research.compute.owner.list",
+      "coverageStatus": "partial",
+      "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "workspace-core",
+      "targetMilestone": "P1"
+    },
+    {
+      "actionKey": "http_commercial:GET:/api/science-compute/jobs/",
+      "sourceSurface": "http_commercial",
+      "method": "GET",
+      "canonicalPath": "/api/science-compute/jobs/",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "scienceHttp",
+      "authoritativePolicyId": "policy.research.compute.owner.status",
+      "coverageStatus": "partial",
+      "businessCapability": "readable",
+      "criticalDomain": false,
+      "owner": "workspace-core",
+      "targetMilestone": "P1"
+    },
+    {
       "actionKey": "http_commercial:GET:/api/site-pay/checkout/",
       "sourceSurface": "http_commercial",
       "method": "GET",
@@ -7292,6 +7322,36 @@
       "criticalDomain": false,
       "owner": "commercial-core",
       "targetMilestone": "P2-C"
+    },
+    {
+      "actionKey": "http_commercial:POST:/api/science-compute/jobs",
+      "sourceSurface": "http_commercial",
+      "method": "POST",
+      "canonicalPath": "/api/science-compute/jobs",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "scienceHttp",
+      "authoritativePolicyId": "policy.research.compute.owner.submit",
+      "coverageStatus": "partial",
+      "businessCapability": "direct_writable",
+      "criticalDomain": true,
+      "owner": "workspace-core",
+      "targetMilestone": "P1"
+    },
+    {
+      "actionKey": "http_commercial:POST:/api/science-compute/jobs/",
+      "sourceSurface": "http_commercial",
+      "method": "POST",
+      "canonicalPath": "/api/science-compute/jobs/",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "scienceHttp",
+      "authoritativePolicyId": "policy.research.compute.owner.cancel",
+      "coverageStatus": "partial",
+      "businessCapability": "direct_writable",
+      "criticalDomain": true,
+      "owner": "workspace-core",
+      "targetMilestone": "P1"
     },
     {
       "actionKey": "http_commercial:POST:/api/sessions/preheat",

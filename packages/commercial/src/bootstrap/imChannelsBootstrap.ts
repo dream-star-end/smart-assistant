@@ -53,6 +53,10 @@ import { readQqBotConfig } from "../qqbot/config.js";
 import type { makeQqOutboundReceiver, makeQqProactiveReceiver } from "../qqbot/receiver.js";
 import type { QqBotService } from "../qqbot/service.js";
 import { makeResearchFetchJobHandlers } from "../research/fetchJobs.js";
+import Docker from "dockerode";
+import { scienceRemover } from "../compute-pool/scienceArchive.js";
+import { createScienceRunner } from "../research/compute/runner.js";
+import { computeTick } from "../research/compute/pump.js";
 import { startResearchJobScheduler, type ResearchJobSchedulerHandle } from "../research/scheduler.js";
 import { startUserNoticeApproval } from "../selfheal/userNoticeApproval.js";
 import { createSitesFromConfig } from "../sites/assemble.js";
@@ -403,6 +407,7 @@ export function startCodexFanoutAndDriftReconciler(args: {
 }
 
 export function startEagerDomainSchedulers(args: {
+  scienceBroadcast?: (uid: bigint, payload: unknown) => void;
   env: NodeJS.ProcessEnv;
   cfg: CommercialConfig;
   controlPlaneEnabled: boolean;
@@ -455,10 +460,20 @@ export function startEagerDomainSchedulers(args: {
   let researchJobScheduler: ResearchJobSchedulerHandle | undefined;
   if ((controlPlaneEnabled || runtimeChannel === "v5") && env.COMMERCIAL_RESEARCH_JOBS_DISABLED !== "1") {
     const intervalMs = parseInterval(env.COMMERCIAL_RESEARCH_JOBS_INTERVAL_MS, 2000, 5_000);
+    // Pin the V5 release image; AGENT_IMAGE belongs to the legacy agent stack.
+    const image = cfg.OC_RUNTIME_IMAGE_ID || cfg.OC_RUNTIME_IMAGE;
+    const science = runtimeChannel === "v5" && isSelfhostFlavor(flavorIdentity) && image ?
+      computeTick(createScienceRunner({
+        dispose: scienceRemover(),
+        docker: new Docker({ socketPath: cfg.AGENT_DOCKER_SOCKET || "/var/run/docker.sock", timeout: 30_000 }),
+        image,
+      }), args.scienceBroadcast, stage => rootLogger.warn("science compute operation deferred", {
+        subsys: "commercial", module: "scienceCompute", stage,
+      })) : undefined;
     researchJobScheduler = trackScheduler(
       "researchJobs",
       "v5-owned",
-      startResearchJobScheduler({ handlers: makeResearchFetchJobHandlers(), intervalMs }),
+      startResearchJobScheduler({ handlers: makeResearchFetchJobHandlers(), intervalMs, computeTick: science }),
     );
   }
 

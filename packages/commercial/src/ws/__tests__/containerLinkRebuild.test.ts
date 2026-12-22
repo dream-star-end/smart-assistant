@@ -202,6 +202,39 @@ test('readiness wait is bounded and rejects cleanly when container port never co
   }
 })
 
+test('expired readiness budget never starts a last 1ms retry that hides the actual fault', async t => {
+  const links = new ContainerLinkRegistry(emptyPool, null)
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  let probes = 0
+  try {
+    await assert.rejects(
+      rebuildContainerLink({
+        carrier, rows: [], keepAlive: true, links, signal: new AbortController().signal,
+        deps: makeDeps({
+          resolveContainerLinkEndpoint: async () => {
+            // The endpoint refresh after a refused connection consumes the remaining budget.
+            if (probes) now += 160
+            return { host: '127.0.0.1', port: 12345, containerId: carrier.containerId }
+          },
+        }),
+        maxFrameBytes: 1024 * 1024,
+        start: async () => { throw new Error('unexpected start') },
+        readinessBudgetMs: 160,
+        probeBackoffMs: [1],
+        probeReady: async () => {
+          probes++
+          throw Object.assign(new Error('not ready'), { code: probes === 1 ? 'ECONNREFUSED' : 'ETIMEDOUT' })
+        },
+      }),
+      /container link rebuild readiness timeout \(ECONNREFUSED\)/,
+    )
+    assert.equal(probes, 1)
+  } finally {
+    await links.shutdown()
+  }
+})
+
 test('readiness wait returns vanished or pending immediately when carrier state changes mid-boot', async () => {
   for (const nextState of ['vanished', 'pending'] as const) {
     const closedPort = await reserveUnusedPort()
