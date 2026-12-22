@@ -8,6 +8,7 @@
 import type Docker from 'dockerode'
 import type { LifecycleLogger, ProvisionContainerOptions } from '../../agent/index.js'
 import type { V3ContainerStatus } from '../../agent-sandbox/v3supervisor.js'
+import type { ColdVolumeFileRehydrator } from '../../agent-sandbox/coldVolumeFiles.js'
 import type { Logger } from '../../logging/logger.js'
 import type { ContainerInternalClientDeps } from '../containerInternalClient.js'
 import type { OfficePreviewRouteDeps } from '../officePreviewRoutes.js'
@@ -57,6 +58,7 @@ export interface AgentHttpDeps {
 export interface CommercialOfficePreviewDeps extends Omit<OfficePreviewRouteDeps, 'jwtSecret'> {
   skipDbActiveCheck?: boolean
   containerClientOverrides?: Partial<ContainerInternalClientDeps>
+  coldFileRehydrator?: ColdVolumeFileRehydrator | null
 }
 
 export interface CommercialSwarmCommandDeps {

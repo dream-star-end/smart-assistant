@@ -21,6 +21,8 @@ import {
   INTERNAL_OFFICE_PREVIEW_PATH,
 } from '@openclaude/gateway'
 import { ContainerUnreadyError } from '../ws/userChatBridge.js'
+import { getV3ContainerStatus } from '../agent-sandbox/v3supervisor.js'
+import { getDefaultColdVolumeFileRehydrator } from '../agent-sandbox/coldVolumeFiles.js'
 import {
   authenticateActiveCommercialUser,
   authenticateCommercialUser,
@@ -130,7 +132,7 @@ async function ensureContainerReadyForHttp(
   }
 }
 
-function buildContainerOfficePreviewDeps(
+export function buildContainerOfficePreviewDeps(
   deps: CommercialHttpDeps,
   clientOverrides?: Partial<ContainerInternalClientDeps>,
 ): OfficePreviewRouteDeps {
@@ -178,11 +180,42 @@ function buildContainerOfficePreviewDeps(
         params.set('maxRowsPerSheet', String(opts.maxRowsPerSheet))
       }
       try {
-        const resp = await requestUserContainerInternal(clientDeps, {
+        let resp = await requestUserContainerInternal(clientDeps, {
           uid,
           method: 'GET',
           pathAndQuery: `${INTERNAL_OFFICE_PREVIEW_PATH}?${params.toString()}`,
         })
+        if (resp.status === 404) {
+          const rehydrator =
+            deps.officePreviewRouteDeps?.coldFileRehydrator === undefined
+              ? getDefaultColdVolumeFileRehydrator()
+              : deps.officePreviewRouteDeps.coldFileRehydrator
+          if (rehydrator) {
+            const selfHostId = clientDeps.selfHostId
+            const status = selfHostId
+              ? await (clientDeps.getStatus
+                  ? clientDeps.getStatus(Number(uid))
+                  : getV3ContainerStatus(deps.v3Supervisor!, Number(uid))
+                ).catch(() => null)
+              : null
+            const isLocal = !selfHostId || !status?.hostId || status.hostId === selfHostId
+            if (isLocal) {
+              const outcome = await rehydrator
+                .rehydrateForContainerPath({ uid, containerPath: filePath })
+                .catch(() => null)
+              if (
+                outcome &&
+                (outcome.status === 'rehydrated' || outcome.status === 'already_present')
+              ) {
+                resp = await requestUserContainerInternal(clientDeps, {
+                  uid,
+                  method: 'GET',
+                  pathAndQuery: `${INTERNAL_OFFICE_PREVIEW_PATH}?${params.toString()}`,
+                })
+              }
+            }
+          }
+        }
         if (resp.status !== 200) {
           const errInfo = parseContainerErrorPayload(resp.body, resp.status)
           throw new HttpError(resp.status, errInfo.code, errInfo.message)
