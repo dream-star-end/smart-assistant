@@ -25,6 +25,7 @@ import type { RepoBindErrorWire, RepoStatusWire } from "../lib/chat/frames";
 import { taskContinuationPrompt } from "../lib/chat/manualTaskContinuation";
 import type { ChatMessage, ChatSession } from "../lib/chat/model";
 import type { ManageTab } from "../lib/manageTabs";
+import { type ExecutionEnv, isModelIdRemotePool } from "../lib/modelExecutionEnv";
 import type { PrefsView } from "../lib/modelPreferences";
 import type { ProductFeatureId, SettingsDestinationSection } from "../lib/productCapabilities";
 import type { SessionNeedsYouKind } from "../lib/sessionStatus";
@@ -536,6 +537,16 @@ function AppCommandPaletteHost(props: DialogHostProps) {
   const activeSession = session.chatViewActiveId
     ? (session.sessions.find((x) => x.id === session.chatViewActiveId) ?? null)
     : null;
+  const executionEnv: ExecutionEnv = demo ? "cloud" : (session.chat.execution?.executionEnv ?? "cloud");
+  const handleSelectPaletteModel = session.selectModel
+    ? (modelId: string) => {
+        if (executionEnv === "desktop" && !isModelIdRemotePool(modelId, session.models)) {
+          props.ui.toast("该模型仅云端可用，请换用本机支持的模型或在云端继续。", "info");
+          return;
+        }
+        session.selectModel?.(modelId);
+      }
+    : undefined;
   return (
     <LazyBoundary fallback={null}>
       <CommandPalette
@@ -581,7 +592,8 @@ function AppCommandPaletteHost(props: DialogHostProps) {
         onMarkRead={session.onMarkRead}
         models={session.models}
         activeModelId={session.modelId}
-        onSelectModel={session.selectModel}
+        onSelectModel={handleSelectPaletteModel}
+        executionEnv={executionEnv}
         onOpenQuickAsk={navigation.onOpenQuickAsk}
         onTogglePane={navigation.onTogglePane}
         onToggleSwarm={navigation.onToggleSwarm}

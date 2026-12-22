@@ -35,8 +35,8 @@ test('extended desktop menu includes local settings, server settings, auto-launc
     settings: { autoLaunch: true },
   })
   const labels = more.filter((item) => item.type !== 'separator').map((item) => item.label)
-  assert.equal(labels.includes('本地模式与工作区设置…'), true)
-  assert.equal(labels.includes('服务器与设置…'), true)
+  assert.equal(labels.includes('我的电脑设置…'), true)
+  assert.equal(labels.includes('桌面设置…'), true)
   assert.equal(labels.includes('开机自启'), true)
   assert.equal(labels.includes('检查更新'), true)
   assert.equal(labels.includes('关于从简'), true)
@@ -61,7 +61,7 @@ test('extended desktop menu includes local settings, server settings, auto-launc
   assert.ok(settingsGroup)
   assert.equal(settingsGroup.submenu.some((item) => item.id === 'open-settings'), true)
 
-  // macOS: app menu binds actions.showAbout + 服务器与设置…, avoiding duplicate entries in 设置.
+  // macOS: app menu binds actions.showAbout + 桌面设置…, avoiding duplicate entries in 设置.
   const macCalls = []
   const macAppMenu = buildApplicationMenuTemplate({
     platform: 'darwin',
@@ -80,7 +80,7 @@ test('extended desktop menu includes local settings, server settings, auto-launc
   const macSettings = appGroup.submenu.find((item) => item.id === 'app-settings')
   assert.ok(macAbout && macSettings)
   assert.equal(macAbout.role, undefined)
-  assert.equal(macSettings.label, '服务器与设置…')
+  assert.equal(macSettings.label, '桌面设置…')
   assert.equal(macSettings.accelerator, 'CmdOrCtrl+,')
   assert.equal(macSettings.registerAccelerator, false)
   macAbout.click()
@@ -193,7 +193,7 @@ test('shell-preload.cjs exposes narrow Native OAuth, profiles, settings, update,
   ])
 })
 
-test('shell settings drawer includes recommended browser login button and no simulated title bar or macOS traffic-light padding', async () => {
+test('shell settings drawer folds server ops into advanced disclosure, removes stateless OAuth buttons, and uses translucent overlay', async () => {
   const [html, css, shellJs, mainSrc] = await Promise.all([
     readFile(path.join(desktopRoot, 'src/shell/index.html'), 'utf8'),
     readFile(path.join(desktopRoot, 'src/shell/shell.css'), 'utf8'),
@@ -201,32 +201,36 @@ test('shell settings drawer includes recommended browser login button and no sim
     readFile(path.join(desktopRoot, 'src/main.mjs'), 'utf8'),
   ])
 
-  const browserBtnIdx = html.indexOf('id="native-oauth-browser"')
-  const linuxdoBtnIdx = html.indexOf('id="native-oauth-linuxdo"')
-  assert.ok(browserBtnIdx > 0, 'missing #native-oauth-browser button')
-  assert.ok(browserBtnIdx < linuxdoBtnIdx, '#native-oauth-browser must appear first in login section')
-  assert.match(html, /在浏览器中登录（推荐）/)
+  assert.match(html, /<title>从简<\/title>/)
+  assert.match(html, /id="advanced-server-disclosure"/)
+  assert.match(html, /高级设置 → 连接私有\/企业服务/)
+  assert.equal(html.includes('id="native-oauth-browser"'), false)
+  assert.equal(html.includes('id="native-oauth-linuxdo"'), false)
+  assert.equal(html.includes('id="native-oauth-github"'), false)
 
   assert.doesNotMatch(html, /command-surface|command-spacer|more-menu-button|downloads-button|settings-button/)
   assert.doesNotMatch(css, /titlebar-area-|app-region|command-surface|inset:\s*44px/)
   assert.match(mainSrc, /new BaseWindow\(nativeWindowOptions\(/)
-  assert.match(mainSrc, /shellView\.setVisible\(!shouldShowProduct\(shellMode\)\)/)
+  assert.match(mainSrc, /shellView\.setVisible\(shouldShowShell\(shellMode\)\)/)
   assert.doesNotMatch(mainSrc, /setTitleBarOverlay|focusShellAppBar/)
   assert.match(shellJs, /document\.body\.dataset\.platform\s*=\s*state\.platform/)
-  assert.match(shellJs, /bridge\.beginNativeOAuth\(provider\)/)
-  assert.match(shellJs, /runOAuthFlow\(\s*'browser'/)
+  assert.match(shellJs, /extractServerOrigin/)
+  assert.match(shellJs, /OFFLINE_RETRY_DELAYS_MS/)
   assert.match(mainSrc, /classifyDesktopShellTrigger/)
   assert.match(mainSrc, /attachProductContextMenu/)
   assert.match(mainSrc, /platform:\s*process\.platform/)
 })
 
 test('Clarvy brand icons: aurora.svg matches 从简 SVG and build/icon.ico is a valid multi-size ICO', async () => {
-  const [svg, ico] = await Promise.all([
+  const [svg, ico, nsh] = await Promise.all([
     readFile(path.join(desktopRoot, 'src/shell/icons/aurora.svg'), 'utf8'),
     readFile(path.join(desktopRoot, 'build/icon.ico')),
+    readFile(path.join(desktopRoot, 'build/installer.nsh'), 'utf8'),
   ])
   assert.equal(svg.includes('aria-label="从简"'), true)
   assert.equal(svg.includes('aria-label="Aurora"'), false)
+  assert.equal(nsh.includes('"从简桌面版"'), true)
+  assert.equal(nsh.includes('URL:Clarvy Protocol'), false)
 
   // Standard ICO header: reserved=0 (uint16 LE), type=1 (uint16 LE), count>=4 (uint16 LE)
   assert.equal(ico.readUInt16LE(0), 0)

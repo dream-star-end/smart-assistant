@@ -187,24 +187,33 @@ export async function assertCodexDensityTheme(page, theme, { mobile = false } = 
   await sidebar.getByRole("button", { name: "账号菜单" }).click();
   const menu = page.getByRole("menu");
   await menu.waitFor({ state: "visible", timeout: 5000 });
-  await waitForAnimationsSettled(menu);
-  if ((await menu.getByTestId("account-menu-theme-control").count()) !== 1) {
-    throw new Error(`账号菜单缺少内联主题切换控件(${theme})`);
-  }
-  for (const label of ["设置", "帮助与案例", "组织", "管理后台", "视频任务"]) {
-    if ((await menu.getByRole("menuitem", { name: new RegExp(label) }).count()) !== 1) {
-      throw new Error(`账号菜单缺少「${label}」(${theme})`);
+  try {
+    await waitForAnimationsSettled(menu);
+    if ((await menu.getByTestId("account-menu-theme-control").count()) !== 1) {
+      throw new Error(`账号菜单缺少内联主题切换控件(${theme})`);
     }
-  }
-  if ((await menu.getByRole("menuitem", { name: /管理中心/ }).count()) !== 0) {
-    throw new Error(`管理中心不应重复出现在账号菜单(${theme})`);
-  }
-  const adminHref = await menu.getByRole("menuitem", { name: /管理后台/ }).getAttribute("href");
-  if (adminHref !== "/admin.html") throw new Error(`管理后台入口丢失或 href 错误(${theme}): ${adminHref}`);
-  const galleryOpens = await page.evaluate(() => window.__densityGalleryOpens);
-  await menu.getByRole("menuitem", { name: "帮助与案例" }).click();
-  await menu.waitFor({ state: "hidden", timeout: 3000 });
-  if ((await page.evaluate(() => window.__densityGalleryOpens)) !== galleryOpens + 1) {
-    throw new Error(`账号菜单「帮助与案例」入口没有精确触发一次打开(${theme})`);
+    for (const label of ["设置", "帮助与案例", "组织", "管理后台"]) {
+      if ((await menu.getByRole("menuitem", { name: new RegExp(label) }).count()) !== 1) {
+        throw new Error(`账号菜单缺少「${label}」(${theme})`);
+      }
+    }
+    for (const retired of ["管理中心", "媒体工坊", "视频任务"]) {
+      if ((await menu.getByRole("menuitem", { name: new RegExp(retired) }).count()) !== 0) {
+        throw new Error(`「${retired}」不应重复出现在精简后的账号菜单(${theme})`);
+      }
+    }
+    const adminHref = await menu.getByRole("menuitem", { name: /管理后台/ }).getAttribute("href");
+    if (adminHref !== "/admin.html") throw new Error(`管理后台入口丢失或 href 错误(${theme}): ${adminHref}`);
+    const galleryOpens = await page.evaluate(() => window.__densityGalleryOpens);
+    await menu.getByRole("menuitem", { name: /帮助与案例/ }).click();
+    await menu.waitFor({ state: "hidden", timeout: 3000 });
+    if ((await page.evaluate(() => window.__densityGalleryOpens)) !== galleryOpens + 1) {
+      throw new Error(`账号菜单「帮助与案例」入口没有精确触发一次打开(${theme})`);
+    }
+  } finally {
+    if (await menu.isVisible().catch(() => false)) {
+      await page.keyboard.press("Escape").catch(() => {});
+      await menu.waitFor({ state: "hidden", timeout: 2000 }).catch(() => {});
+    }
   }
 }

@@ -67,7 +67,7 @@ describe("DesktopEnrollPage", () => {
     go("?enrollment_id=not-a-uuid");
     render(<DesktopEnrollPage auth={auth} />);
     expect(screen.getByRole("alert")).toHaveTextContent("链接无效");
-    expect(screen.queryByRole("button", { name: "确认这台电脑" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "授权这台电脑" })).not.toBeInTheDocument();
     expect(confirmMock).not.toHaveBeenCalled();
     expect(document.body.textContent).toMatch(/链接无效/);
   });
@@ -78,7 +78,8 @@ describe("DesktopEnrollPage", () => {
     const assign = vi.spyOn(enrollNavigation, "assign").mockImplementation(() => {});
     render(<DesktopEnrollPage auth={auth} />);
     const alert = screen.getByRole("alert");
-    expect(alert).toHaveTextContent(`请回到 ${BRAND.nameEn} 里重新发起`);
+    expect(alert).toHaveTextContent(`请回到${BRAND.name}桌面版里重新开启`);
+    expect(document.body.textContent).not.toContain(BRAND.nameEn);
     fireEvent.click(screen.getByRole("button", { name: "返回首页" }));
     expect(assign).toHaveBeenCalledWith("/");
   });
@@ -91,38 +92,42 @@ describe("DesktopEnrollPage", () => {
     expect(confirmMock).not.toHaveBeenCalled();
   });
 
-  test("已登录可确认：展示品牌文案，不自动确认，计算机名缺省不显示", () => {
+  test("已登录可确认：展示统一中文品牌文案，不暴露 Clarvy 与底层术语，不自动确认，电脑名称缺省不显示", () => {
     render(<DesktopEnrollPage auth={auth} />);
+    expect(screen.getByRole("heading", { name: "授权这台电脑" })).toBeInTheDocument();
     expect(
-      screen.getByText(`${BRAND.nameEn} 想把这台电脑注册为你的本地运行环境`),
+      screen.getByText(`允许${BRAND.name}在这台电脑上读写你选择的文件夹`),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/计算机名/)).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "确认这台电脑" })).toBeInTheDocument();
+    expect(screen.queryByText("电脑名称")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "授权这台电脑" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "取消" })).toBeInTheDocument();
     expect(confirmMock).not.toHaveBeenCalled();
-    expect(document.body.textContent).toContain(`${BRAND.nameEn} 想把这台电脑注册为你的本地运行环境`);
+    expect(document.body.textContent).not.toContain(BRAND.nameEn);
+    expect(document.body.textContent).not.toContain("openclaude://");
   });
 
   test("确认成功 → assign 深链；code 不出现在 DOM 文本", async () => {
     confirmMock.mockResolvedValue({ enrollmentId: UUID, deepLink: DEEP_LINK });
     const assign = vi.spyOn(enrollNavigation, "assign").mockImplementation(() => {});
     render(<DesktopEnrollPage auth={auth} />);
-    fireEvent.click(screen.getByRole("button", { name: "确认这台电脑" }));
+    fireEvent.click(screen.getByRole("button", { name: "授权这台电脑" }));
     await waitFor(() => expect(confirmMock).toHaveBeenCalledWith(auth, UUID));
     await waitFor(() => expect(assign).toHaveBeenCalledWith(DEEP_LINK));
-    expect(screen.getByRole("status")).toHaveTextContent(`正在返回 ${BRAND.nameEn}`);
+    expect(screen.getByRole("status")).toHaveTextContent(`授权完成，正在返回${BRAND.name}`);
     expect(document.body.textContent).not.toContain(CODE);
-    expect(screen.getByRole("button", { name: `打开 ${BRAND.nameEn}` })).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain(BRAND.nameEn);
+    expect(document.body.textContent).not.toContain("openclaude://");
+    expect(screen.getByRole("button", { name: `打开${BRAND.name}桌面版` })).toBeInTheDocument();
   });
 
   test("深链被拦时手动打开再次 assign，code 仍不进文本", async () => {
     confirmMock.mockResolvedValue({ enrollmentId: UUID, deepLink: DEEP_LINK });
     const assign = vi.spyOn(enrollNavigation, "assign").mockImplementation(() => {});
     render(<DesktopEnrollPage auth={auth} />);
-    fireEvent.click(screen.getByRole("button", { name: "确认这台电脑" }));
+    fireEvent.click(screen.getByRole("button", { name: "授权这台电脑" }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith(DEEP_LINK));
     assign.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: `打开 ${BRAND.nameEn}` }));
+    fireEvent.click(screen.getByRole("button", { name: `打开${BRAND.name}桌面版` }));
     expect(assign).toHaveBeenCalledWith(DEEP_LINK);
     expect(document.body.textContent).not.toContain(CODE);
   });
@@ -132,54 +137,55 @@ describe("DesktopEnrollPage", () => {
       new ApiError({ status: 409, code: "DEVICE_LIMIT", message: "user already has a live desktop device" }),
     );
     render(<DesktopEnrollPage auth={auth} />);
-    fireEvent.click(screen.getByRole("button", { name: "确认这台电脑" }));
+    fireEvent.click(screen.getByRole("button", { name: "授权这台电脑" }));
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("已达到设备上限。请到「设置 → 设备管理」选择不再使用的电脑解绑。");
+    expect(alert).toHaveTextContent("绑定的电脑已达上限，请先到「设置 → 我的电脑」移除不再使用的电脑。");
     expect(alert).toHaveAttribute("data-device-limit", "true");
-    expect(document.body.textContent).toContain("已达到设备上限。请到「设置 → 设备管理」选择不再使用的电脑解绑。");
     expect(document.body.textContent).not.toContain("user already has a live desktop device");
   });
 
   test.each([
-    [403, "DESKTOP_NOT_ENTITLED", "本机工作区尚未对你的账号开放"],
-    [409, "DEVICE_LIMIT", "已达到设备上限。请到「设置 → 设备管理」选择不再使用的电脑解绑。"],
-    [409, "ENROLL_INVALID", `链接已过期，请在 ${BRAND.nameEn} 里重新发起`],
-    [404, "NOT_FOUND", "当前服务暂未开放本机工作区"],
+    [403, "DESKTOP_NOT_ENTITLED", "当前账号暂未开通「我的电脑」功能"],
+    [409, "DEVICE_LIMIT", "绑定的电脑已达上限，请先到「设置 → 我的电脑」移除不再使用的电脑。"],
+    [409, "ENROLL_INVALID", `授权链接已过期，请在${BRAND.name}桌面版里重新发起`],
+    [404, "NOT_FOUND", "当前服务暂未开放「我的电脑」功能"],
     [429, "RATE_LIMITED", "操作过于频繁，请稍后再试"],
   ] as const)("错误码 %s %s 展示指定文案", async (status, code, copy) => {
     confirmMock.mockRejectedValue(
       new ApiError({ status, code, message: "internal english leak" }),
     );
     render(<DesktopEnrollPage auth={auth} />);
-    fireEvent.click(screen.getByRole("button", { name: "确认这台电脑" }));
+    fireEvent.click(screen.getByRole("button", { name: "授权这台电脑" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(copy);
     expect(alert).not.toHaveTextContent("internal english leak");
     expect(document.body.textContent).not.toContain(CODE);
   });
 
-  test("设备已满时转到设备管理，绝不盲目撤销任一设备", async () => {
+  test("设备已满时转到我的电脑，绝不盲目撤销任一设备", async () => {
     confirmMock.mockRejectedValueOnce(new ApiError({ status: 409, code: "DEVICE_LIMIT", message: "limit" }));
     const assign = vi.spyOn(enrollNavigation, "assign").mockImplementation(() => {});
     render(<DesktopEnrollPage auth={auth} />);
-    fireEvent.click(screen.getByRole("button", { name: "确认这台电脑" }));
-    fireEvent.click(await screen.findByRole("button", { name: "管理已绑定设备" }));
+    fireEvent.click(screen.getByRole("button", { name: "授权这台电脑" }));
+    fireEvent.click(await screen.findByRole("button", { name: "管理我的电脑" }));
     expect(assign).toHaveBeenCalledWith("/?panel=settings&section=devices");
     expect(revokeMock).not.toHaveBeenCalled();
     expect(confirmMock).toHaveBeenCalledTimes(1);
   });
 
-  test("URL 带 public_name 时展示计算机名，returning 态提供协议拦截指引", async () => {
+  test("URL 带 public_name 时展示电脑名称，returning 态提供白话指引且不暴露 openclaude://", async () => {
     go(`?enrollment_id=${UUID}&public_name=DESKTOP-WORK`);
     confirmMock.mockResolvedValue({ enrollmentId: UUID, deepLink: DEEP_LINK });
     vi.spyOn(enrollNavigation, "assign").mockImplementation(() => {});
 
     render(<DesktopEnrollPage auth={auth} />);
-    expect(screen.getByText("计算机名：DESKTOP-WORK")).toBeInTheDocument();
+    expect(screen.getByText("电脑名称")).toBeInTheDocument();
+    expect(screen.getByText("DESKTOP-WORK")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "确认这台电脑" }));
+    fireEvent.click(screen.getByRole("button", { name: "授权这台电脑" }));
     const guidance = await screen.findByTestId("enroll-returning-guidance");
-    expect(guidance).toHaveTextContent("openclaude://");
+    expect(guidance).toHaveTextContent(`允许打开${BRAND.name}桌面版`);
+    expect(guidance).not.toHaveTextContent("openclaude://");
     expect(document.body.textContent).not.toContain(CODE);
   });
 });

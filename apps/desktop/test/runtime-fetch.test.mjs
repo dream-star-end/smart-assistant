@@ -286,7 +286,7 @@ test('fetchArtifact verifies SHA-256 then safely extracts .zip archive and valid
     assert.equal(second.downloaded, false)
     assert.equal(second.path, first.path)
 
-    // Missing expected entry throws RuntimeCorruptError
+    // Missing expected entry throws RuntimeCorruptError with clean Chinese message and English detail
     await assert.rejects(
       () => fetchArtifact({
         url: `https://127.0.0.1:${stub.port}/ccb-win-x64.zip`,
@@ -296,7 +296,9 @@ test('fetchArtifact verifies SHA-256 then safely extracts .zip archive and valid
         spkiPin: pin,
         caPem: pem('ca.crt'),
       }),
-      (err) => err instanceof RuntimeCorruptError && /missing expected entry/.test(err.message),
+      (err) => err instanceof RuntimeCorruptError
+        && !/[A-Za-z]/.test(err.message)
+        && /missing expected entry/.test(err.detail || ''),
     )
   } finally {
     await stub.close()
@@ -321,5 +323,30 @@ test('extractZipSafely and sanitizeZipEntryPath block zip-slip traversal and sym
     assert.throws(() => extractZipSafely(symZip, outDir), RuntimeCorruptError)
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('fetchArtifact emits downloading/verifying/ready progress callbacks', async () => {
+  const payload = Buffer.from('progress-tracked-runtime-bytes')
+  const digest = sha256(payload)
+  const stub = await serveBytes(payload)
+  const pin = spkiSha256Base64FromPem(pem('origin.crt'))
+  const destRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-runtime-progress-'))
+  const stages = []
+  try {
+    await fetchArtifact({
+      url: `https://127.0.0.1:${stub.port}/ccb.bin`,
+      sha256: digest,
+      destRoot,
+      spkiPin: pin,
+      caPem: pem('ca.crt'),
+      onProgress: (p) => stages.push(p.stage),
+    })
+    assert.equal(stages.includes('downloading'), true)
+    assert.equal(stages.includes('verifying'), true)
+    assert.equal(stages.at(-1), 'ready')
+  } finally {
+    await stub.close()
+    fs.rmSync(destRoot, { recursive: true, force: true })
   }
 })

@@ -136,16 +136,16 @@ test('applyWindowsAppearance catches unavailable Mica and still applies opaque f
       platform: 'win32',
       systemVersion: '10.0.22631',
     }),
-    { usedMica: false, material: 'none', backgroundColor: '#f7f7f7' },
+    { usedMica: false, material: 'none', backgroundColor: '#faf9f6' },
   )
   assert.deepEqual(calls, [
     ['material', 'mica'],
     ['material', 'none'],
-    ['color', '#f7f7f7'],
+    ['color', '#faf9f6'],
   ])
 })
 
-test('handleDesktopShortcut maps pane focus, Windows navigation, reload, and zoom keys', () => {
+test('handleDesktopShortcut maps Windows navigation, reload, and zoom keys without F6 floating menu', () => {
   const calls = []
   const actions = {
     back: () => calls.push('back'),
@@ -156,7 +156,7 @@ test('handleDesktopShortcut maps pane focus, Windows navigation, reload, and zoo
     zoomOut: () => calls.push('zoom-out'),
     zoomReset: () => calls.push('zoom-reset'),
   }
-  assert.equal(handleDesktopShortcut({ type: 'keyDown', key: 'F6' }, actions, 'win32'), true)
+  assert.equal(handleDesktopShortcut({ type: 'keyDown', key: 'F6' }, actions, 'win32'), false)
   assert.equal(
     handleDesktopShortcut({ type: 'keyDown', alt: true, key: 'ArrowLeft' }, actions, 'win32'),
     true,
@@ -175,7 +175,6 @@ test('handleDesktopShortcut maps pane focus, Windows navigation, reload, and zoo
   assert.equal(handleDesktopShortcut({ type: 'keyDown', meta: true, key: '[' }, actions, 'win32'), false)
   assert.equal(handleDesktopShortcut({ type: 'keyDown', meta: true, key: ']' }, actions, 'win32'), false)
   assert.deepEqual(calls, [
-    'focus-next-pane',
     'back',
     'forward',
     'reload',

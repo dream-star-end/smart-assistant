@@ -141,6 +141,7 @@ import {
   SMOKE_PRODUCT_PARTITION,
   closeWebContentsView,
   createProductView,
+  productBackgroundColor,
   productWebPreferences,
 } from './product-view.mjs'
 import {
@@ -165,10 +166,12 @@ import {
   canOpenDownloads,
   canOpenMoreMenu,
   canOpenSettings,
+  isModalShellMode,
   normalizeShellMode,
   shellModeAfterDownloadsClose,
   shellModeAfterSettingsClose,
   shouldShowProduct,
+  shouldShowShell,
 } from './shell-mode.mjs'
 import { checkForDesktopUpdate } from './updateChecker.mjs'
 import { createUpdateDownloader } from './updateDownloader.mjs'
@@ -205,6 +208,8 @@ import {
 
 const APP_ID = 'chat.claudeai.clarvy'
 const APP_NAME = 'Clarvy'
+const APP_DISPLAY_NAME = '从简'
+const DEFAULT_OFFICIAL_PROFILE_NAME = '从简官方云端'
 const SHELL_PARTITION = 'openclaude-v5-shell-v1'
 const SMOKE_TIMEOUT_MS = 40_000
 // limit-registered: desktop.auth.native_web_session_max_attempts
@@ -245,6 +250,7 @@ let desktopTrayApi = null
 let pilot = null
 let isQuitting = false
 let pendingDeepLinkTarget = null
+let pendingProjectFolderPath = null
 let localHostWindow = null
 let localHostWindowLoaded = false
 let enrollmentController = null
@@ -265,7 +271,7 @@ let lastGatewayState = null
 const pendingApprovals = createPendingApprovalStore()
 const profileOriginRegistry = defaultProfileOriginRegistry
 const authFlowRegistry = new AuthFlowRegistry({ registry: profileOriginRegistry })
-const profileMeta = new Map([['prod', { name: '商业版', deployEnv: 'prod' }]])
+const profileMeta = new Map([['prod', { name: DEFAULT_OFFICIAL_PROFILE_NAME, deployEnv: 'prod' }]])
 const lastNativeUserIdByProfile = new Map()
 const webSessionFailedExchanges = new WeakMap()
 let authSessionGeneration = 0
@@ -297,7 +303,7 @@ function describeProfile(entry) {
   const meta = profileMeta.get(entry.id)
   return {
     id: entry.id,
-    name: meta?.name || (entry.id === 'prod' ? '商业版' : entry.id),
+    name: meta?.name || (entry.id === 'prod' ? DEFAULT_OFFICIAL_PROFILE_NAME : entry.id),
     origin: entry.origin,
     deployEnv: meta?.deployEnv || (entry.id === 'prod' ? 'prod' : 'custom'),
     builtin: entry.builtin === true,
@@ -312,7 +318,7 @@ function listProfilesForShell() {
 function activeProfileForShell() {
   return describeProfile(profileOriginRegistry.getProfile(profileOriginRegistry.activeProfileId)) || {
     id: 'prod',
-    name: '商业版',
+    name: DEFAULT_OFFICIAL_PROFILE_NAME,
     origin: PINNED_APP_ORIGIN,
     deployEnv: 'prod',
     builtin: true,
@@ -959,19 +965,39 @@ const localLogin = createLoginDriver({
     projectRootsStore = null
     owner.markExistingIdentity(record)
     const saved = account.devices.find(d => d.id === account.id)
+    const resumePendingFolder = async () => {
+      if (!valid() || !pendingProjectFolderPath) return
+      const queuedFolder = pendingProjectFolderPath
+      pendingProjectFolderPath = null
+      await applyWorkspaceRoot(queuedFolder)
+    }
     if (!repair && saved?.routing_mode === 'cloud') {
+      if (pendingProjectFolderPath) {
+        await resumePendingFolder()
+        return
+      }
       localStatus('paused')
       return
     }
     const result = await toggleLocalMode(true, true)
-    if (valid() && !result.ok) localStatus('failed')
+    if (valid() && !result.ok) {
+      localStatus('failed')
+      return
+    }
+    await resumePendingFolder()
   },
   failure(code) {
     const state = ['revoked', 'limit', 'unavailable'].includes(code) ? code : 'failed'
-    lastHostError = { code: 'LOCAL_SETUP', message: code === 'storage' ? '系统安全存储不可用，请先解锁系统钥匙串。'
+    const storageMessage =
+      process.platform === 'darwin'
+        ? '系统安全存储不可用，请先解锁系统钥匙串。'
+        : process.platform === 'win32'
+          ? '系统凭据保护服务不可用，请检查 Windows 登录状态后重试。'
+          : '系统安全存储不可用，请检查系统密钥环状态后重试。'
+    lastHostError = { code: 'LOCAL_SETUP', message: code === 'storage' ? storageMessage
       : state === 'revoked' ? '这台电脑的授权已撤销，如需恢复请重新授权。'
       : state === 'limit' ? '设备数量已达上限，请在设备管理中移除不再使用的电脑。'
-      : '暂时无法启动本机，请检查登录和网络后重试。' }
+      : '暂时无法连接我的电脑，请检查登录和网络后重试。' }
     installEnrollment()
     localStatus(state)
   },
@@ -1009,12 +1035,18 @@ async function rebindLocalDevice() {
 }
 
 async function openNativeProject() {
+  if (profileSwitching) return openLocalHostWindow()
+  const picked = await dialog.showOpenDialog(mainWindow, { title: '打开项目文件夹并授权访问', properties: ['openDirectory'] })
+  if (picked.canceled || !picked.filePaths[0]) return
+  const chosenPath = picked.filePaths[0]
   const owner = enrollmentController
   const account = localLogin.current
-  if (!account?.id || !owner || profileSwitching) return openLocalHostWindow()
-  const picked = await dialog.showOpenDialog(mainWindow, { title: '打开项目文件夹并授权访问', properties: ['openDirectory'] })
-  if (picked.canceled || !picked.filePaths[0] || owner !== enrollmentController || account !== localLogin.current) return
-  const result = await applyWorkspaceRoot(picked.filePaths[0])
+  if (!account?.id || !owner || profileSwitching) {
+    pendingProjectFolderPath = chosenPath
+    openLocalHostWindow()
+    return
+  }
+  const result = await applyWorkspaceRoot(chosenPath)
   if (!result.ok && owner === enrollmentController) {
     void dialog.showMessageBox(mainWindow, {
       type: 'warning',
@@ -1028,6 +1060,7 @@ async function openRecentProject(folderPath) {
   if (typeof folderPath !== 'string' || !folderPath.trim()) return
   const account = localLogin.current
   if (!account?.id || !enrollmentController || profileSwitching) {
+    pendingProjectFolderPath = folderPath.trim()
     openLocalHostWindow()
     return
   }
@@ -1088,6 +1121,7 @@ async function openDroppedFolder(folderPath) {
   })
   if (choice.response !== 1) return
   if (!localLogin.current?.id) {
+    pendingProjectFolderPath = checked.root
     openLocalHostWindow()
     return
   }
@@ -1674,7 +1708,7 @@ function openExternal(
       void shell.openExternal(safeUrl, { activate: true }).catch(() => {
         void showMessage(mainWindow, {
           type: 'error',
-          title: APP_NAME,
+          title: APP_DISPLAY_NAME,
           message: '无法打开外部链接',
           detail: '请确认系统已配置可用的默认浏览器或邮件应用。',
         })
@@ -1798,8 +1832,8 @@ function createBlobViewer(targetUrl, appOrigin) {
     ...viewerBounds,
     show: false,
     autoHideMenuBar: true,
-    title: `${APP_NAME} - 预览`,
-    backgroundColor: '#0c0c11',
+    title: `${APP_DISPLAY_NAME} - 预览`,
+    backgroundColor: productBackgroundColor(nativeTheme.shouldUseDarkColors === true),
     webPreferences: productWebPreferences({
       partition: activeProductPartition(),
       devTools: !app.isPackaged,
@@ -1887,8 +1921,8 @@ function openOAuthWindow(authorizeUrl, appOrigin) {
     ...oauthBounds,
     show: false,
     autoHideMenuBar: true,
-    title: `${APP_NAME} - 安全授权`,
-    backgroundColor: '#0c0c11',
+    title: `${APP_DISPLAY_NAME} - 安全授权`,
+    backgroundColor: productBackgroundColor(nativeTheme.shouldUseDarkColors === true),
     webPreferences: productWebPreferences({
       partition: activeProductPartition(),
       devTools: !app.isPackaged,
@@ -1908,11 +1942,7 @@ function openOAuthWindow(authorizeUrl, appOrigin) {
   })
   oauth.webContents.on('page-title-updated', (event) => event.preventDefault())
   oauth.webContents.on('did-navigate', (_event, targetUrl) => {
-    try {
-      oauth.setTitle(`${APP_NAME} - ${new URL(targetUrl).hostname}`)
-    } catch {
-      oauth.setTitle(`${APP_NAME} - 安全授权`)
-    }
+    oauth.setTitle(`${APP_DISPLAY_NAME} - 安全授权`)
 
     if (!completed && callbackSeen && isOAuthFinalLanding(targetUrl, appOrigin)) {
       completed = true
@@ -1933,7 +1963,7 @@ function openOAuthWindow(authorizeUrl, appOrigin) {
     if (!oauth.isDestroyed()) oauth.close()
     void showMessage(mainWindow, {
       type: 'error',
-      title: APP_NAME,
+      title: APP_DISPLAY_NAME,
       message: '无法打开授权页面',
       detail: '请检查网络连接后重试。',
     })
@@ -2171,25 +2201,20 @@ function layoutViews() {
   const layout = calculateViewBounds(bounds, { shellMode })
   productView.setBounds(layout.product)
   shellView.setBounds(layout.shell)
-  shellView.setVisible(!shouldShowProduct(shellMode))
+  shellView.setVisible(shouldShowShell(shellMode))
 }
 
 function setShellMode(nextMode, { focusProductOnToolbar = false } = {}) {
   const normalized = normalizeShellMode(nextMode)
   shellMode = normalized
 
-  if (!shouldShowProduct(normalized)) {
-    productView?.setVisible(false)
-    layoutViews()
-    focusShell()
-    pushShellState()
-    return
-  }
-
-  // Keep this order stable: reveal first, restore geometry second, and focus last.
-  productView?.setVisible(true)
+  productView?.setVisible(shouldShowProduct(normalized))
   layoutViews()
-  if (focusProductOnToolbar) focusProduct()
+  if (isModalShellMode(normalized)) {
+    focusShell()
+  } else if (focusProductOnToolbar) {
+    focusProduct()
+  }
   pushShellState()
 }
 
@@ -2214,7 +2239,7 @@ function markProductFailed(kind = 'load-failed') {
   productState.error = {
     kind,
     message:
-      kind === 'offline' ? '网络连接不可用，请检查后重试。' : '产品页面暂时无法加载，请重试。',
+      kind === 'offline' ? '网络连接不可用，请检查后重试。' : '页面暂时无法加载，请稍后重试。',
   }
   if (shellMode === 'settings') pushShellState()
   else setShellMode('offline')
@@ -2322,14 +2347,15 @@ function openSettingsPanel() {
 function showAboutDialog() {
   const version = typeof app.getVersion === 'function' ? app.getVersion() : '0.5.0'
   const active = activeProfileForShell()
+  const detailLines =
+    active.id === 'prod'
+      ? [`当前服务：${active.name}`]
+      : [`当前服务：${active.name}`, `服务地址：${active.origin}`]
   void showMessage(mainWindow, {
     type: 'info',
     title: '关于从简',
     message: `从简桌面版 v${version}`,
-    detail: [
-      `当前服务器：${active.name}`,
-      `服务器地址：${active.origin}`,
-    ].join('\n'),
+    detail: detailLines.join('\n'),
   })
 }
 
@@ -2382,7 +2408,6 @@ function menuActions() {
       void checkUpdatesQuietly({ openSettingsOnFinish: true })
     },
     installUpdate: () => {
-      openSettingsPanel()
       void installDownloadedUpdate()
     },
     showAbout: () => showAboutDialog(),
@@ -2413,8 +2438,6 @@ function desktopActions(source = 'product') {
   return {
     back: goBack,
     forward: goForward,
-    // Never focus the hidden local view. Modal panes retain Escape / Tab ownership.
-    focusNextPane: source === 'shell' ? focusShell : openMoreMenu,
     ...(source === 'product' ? {
       openDownloads: openDownloadsPanel,
       openProject: () => void openNativeProject(),
@@ -2458,7 +2481,7 @@ function openDownloadsFolder() {
     if (!errorMessage) return
     void showMessage(mainWindow, {
       type: 'error',
-      title: APP_NAME,
+      title: APP_DISPLAY_NAME,
       message: '无法打开下载文件夹',
       detail: errorMessage,
     })
@@ -2625,6 +2648,7 @@ function installWindowLifecycle(window, localShellView, localProductView) {
       transparencyEnabled: !reduceTransparency,
       reduceTransparency,
     })
+    productView?.setBackgroundColor?.(productBackgroundColor(nativeTheme.shouldUseDarkColors === true))
     pushShellState()
   }
   const onDisplayChanged = () => {
@@ -2760,6 +2784,7 @@ async function createMainWindow({ startUrl, appOrigin, isSmoke = false } = {}) {
   const localProductView = createProductView({
     partition: isSmoke ? SMOKE_PRODUCT_PARTITION : activeProductPartition(),
     devTools: !app.isPackaged,
+    dark: nativeTheme.shouldUseDarkColors === true,
     appVersion: typeof app.getVersion === 'function' ? app.getVersion() : '0.5.0',
     platform: process.platform,
     arch: process.arch,
@@ -2980,7 +3005,7 @@ function ensureLocalHostWindow() {
     minHeight: 520,
     show: false,
     autoHideMenuBar: true,
-    title: `${APP_NAME} · 本地模式与工作区`,
+    title: `${APP_DISPLAY_NAME} · 我的电脑`,
     webPreferences: localHostWebPreferences(),
   })
   installAuxiliaryWindowRecovery(localHostWindow)
@@ -3003,6 +3028,9 @@ function ensureLocalHostWindow() {
 }
 
 function openLocalHostWindow() {
+  if (shellMode === 'settings') {
+    setShellMode(shellModeAfterSettingsClose(productState))
+  }
   const win = ensureLocalHostWindow()
   if (!isAlive(win)) return null
   if (win.isMinimized()) win.restore()
@@ -3108,7 +3136,7 @@ async function loadClientBootstrapForActiveProfile() {
     const activeId = profileOriginRegistry.activeProfileId
     const prevMeta = profileMeta.get(activeId) || {}
     profileMeta.set(activeId, {
-      name: prevMeta.name || result.data.instanceName || (activeId === 'prod' ? '商业版' : activeId),
+      name: prevMeta.name || result.data.instanceName || (activeId === 'prod' ? DEFAULT_OFFICIAL_PROFILE_NAME : activeId),
       deployEnv: result.data.deployEnv || prevMeta.deployEnv || 'prod',
     })
     pushShellState()
@@ -3129,13 +3157,13 @@ function notifyUpdateReady(downloadState) {
   let notification = null
   try {
     notification = new Notification({
-      title: '从简',
-      body: `从简 ${versionTag} 已下载完成，点击重启以更新`,
+      title: APP_DISPLAY_NAME,
+      body: `从简 ${versionTag} 已就绪，点击重启更新`,
     })
     if (typeof notification.on === 'function') {
       notification.on('click', () => {
         showMainWindow()
-        openSettingsPanel()
+        void installDownloadedUpdate()
       })
     }
     retainNotification(notification, liveNotifications, {
@@ -3208,9 +3236,9 @@ async function installDownloadedUpdate() {
       const choice = await dialog.showMessageBox({
         type: 'question',
         title: '更新从简',
-        message: `重启从简并安装 ${ready.targetVersion}？`,
-        detail: '请先保存文件并等待本机任务完成。安装程序启动后，当前工作区将暂时关闭。',
-        buttons: ['稍后', '重启以更新'], cancelId: 0, defaultId: 0, noLink: true,
+        message: `重启从简并更新至 ${ready.targetVersion}？`,
+        detail: '请先保存文件并等待本机任务完成。更新期间当前窗口将暂时关闭。',
+        buttons: ['稍后', '重启并更新'], cancelId: 0, defaultId: 1, noLink: true,
       })
       if (choice.response !== 1) return { ok: false, cancelled: true }
     } catch {
@@ -3260,7 +3288,16 @@ async function checkUpdatesQuietly({ openSettingsOnFinish = false } = {}) {
     }
     latestUpdateState = result
     notifyDesktopUpdateState()
-    notifyUpdateAvailableQuietly(result)
+    if (isCurrent()) {
+      checkingUpdate = false
+    }
+    if (result.updateAvailable && result.newerRelease !== false && result.canDownloadInApp === true) {
+      if (!smokeTest && !smokeLocalHost && downloader.getState().status === 'idle') {
+        void startInAppUpdateDownload()
+      }
+    } else {
+      notifyUpdateAvailableQuietly(result)
+    }
     if (app.isReady?.()) installApplicationMenu()
     desktopTrayApi?.rebuild()
     return result
@@ -3555,6 +3592,7 @@ async function swapProductViewForActiveProfile() {
   const nextView = createProductView({
     partition: activeProductPartition(),
     devTools: !app.isPackaged,
+    dark: nativeTheme.shouldUseDarkColors === true,
     appVersion: typeof app.getVersion === 'function' ? app.getVersion() : '0.5.0',
     platform: process.platform,
     arch: process.arch,
@@ -3601,6 +3639,7 @@ async function switchProfile(profileId) {
 
 async function activateProfile(profileId) {
   authSessionGeneration += 1
+  pendingProjectFolderPath = null
   pilot?.close()
   closeAuxiliaryWindows({ includeLocalHost: true })
   downloads.clear()
@@ -3638,13 +3677,26 @@ async function activateProfile(profileId) {
   return { ok: true, profile: activeProfileForShell() }
 }
 
+function normalizeOriginInput(rawOrigin) {
+  if (typeof rawOrigin !== 'string') return ''
+  const trimmed = rawOrigin.trim()
+  if (!trimmed) return ''
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.username || parsed.password) return trimmed
+    return parsed.origin
+  } catch {
+    return trimmed
+  }
+}
+
 async function addCustomProfile({ id, name, origin, deployEnv } = {}) {
-  const canonical = validateProfileOrigin(origin)
+  const canonical = validateProfileOrigin(normalizeOriginInput(origin))
   if (!canonical) {
-    return { ok: false, error: '请输入有效的 HTTPS 实例地址（不能包含路径或参数）' }
+    return { ok: false, error: '请输入有效的 HTTPS 服务地址' }
   }
   if (app.isPackaged && !canonical.startsWith('https://')) {
-    return { ok: false, error: '正式打包版仅允许添加 HTTPS 实例' }
+    return { ok: false, error: '仅支持添加安全的 HTTPS 服务地址' }
   }
   const existingId = profileOriginRegistry.profileIdForOrigin(canonical)
   if (existingId) {
@@ -3701,7 +3753,7 @@ async function addCustomProfile({ id, name, origin, deployEnv } = {}) {
 
 async function removeCustomProfile(profileId) {
   if (profileId === 'prod' || !profileOriginRegistry.hasProfile(profileId)) {
-    return { ok: false, error: '无法移除内置商业版' }
+    return { ok: false, error: '无法移除默认官方服务' }
   }
   if (profileSwitching || localAction) return { ok: false, error: '正在切换，请稍候' }
   const removed = profileOriginRegistry.list().find(item => item.id === profileId)
@@ -3886,7 +3938,6 @@ async function installDesktopTray() {
       void checkUpdatesQuietly({ openSettingsOnFinish: true })
     },
     onInstallUpdate: () => {
-      openSettingsPanel()
       void installDownloadedUpdate()
     },
     onShowAbout: () => {
@@ -4369,12 +4420,14 @@ function installLocalAgentHost(prevalidatedRoots = null) {
         }
         if (!smokeTest && !smokeLocalHost && typeof Notification === 'function' &&
             (typeof Notification.isSupported !== 'function' || Notification.isSupported())) {
-          const toolLabel = payload.summary?.tool ? `（${String(payload.summary.tool).slice(0, 32)}）` : ''
+          const summaryText = payload.summary?.summary
+            ? `${String(payload.summary.summary).slice(0, 80)}，点击查看并确认`
+            : '从简请求执行一项本机操作，点击查看并确认'
           let notification = null
           try {
             notification = new Notification({
-              title: '从简 · 待确认操作',
-              body: `本机任务需要你确认操作${toolLabel}，点击查看详情`,
+              title: '需要你确认操作',
+              body: summaryText,
             })
             notification.on?.('click', () => {
               openLocalHostWindow()

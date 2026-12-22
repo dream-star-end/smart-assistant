@@ -12,18 +12,27 @@ import {
   shellModeAfterDownloadsClose,
   shellModeAfterSettingsClose,
   shouldShowProduct,
+  shouldShowShell,
 } from '../src/shell-mode.mjs'
 import { calculateViewBounds } from '../src/window-layout.mjs'
 
-test('modal shell modes hide and own focus over the product view', () => {
-  for (const mode of ['downloads', 'settings', 'offline']) {
+test('modal shell overlays keep product visible for downloads/settings and only hide product on offline', () => {
+  for (const mode of ['downloads', 'settings']) {
     assert.equal(isModalShellMode(mode), true)
-    assert.equal(shouldShowProduct(mode), false)
+    assert.equal(shouldShowShell(mode), true)
+    assert.equal(shouldShowProduct(mode), true)
     assert.equal(canFocusProduct(mode), false)
     assert.equal(canOpenMoreMenu(mode), false)
   }
 
+  assert.equal(isModalShellMode('offline'), true)
+  assert.equal(shouldShowShell('offline'), true)
+  assert.equal(shouldShowProduct('offline'), false)
+  assert.equal(canFocusProduct('offline'), false)
+  assert.equal(canOpenMoreMenu('offline'), false)
+
   assert.equal(isModalShellMode('toolbar'), false)
+  assert.equal(shouldShowShell('toolbar'), false)
   assert.equal(shouldShowProduct('toolbar'), true)
   assert.equal(canFocusProduct('toolbar'), true)
   assert.equal(canOpenMoreMenu('toolbar'), true)

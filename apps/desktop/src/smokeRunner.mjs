@@ -57,7 +57,11 @@ export function createSmokeRunner({
       'visual smoke capture must use the local product fixture',
     )
     assert.equal(state.shellMode, 'downloads', 'visual smoke capture requires the downloads surface')
-    assert.equal(product.getVisible(), false, 'visual smoke capture must hide the product view')
+    assert.equal(
+      product.getVisible(),
+      true,
+      'visual smoke capture keeps the product view visible behind the downloads overlay',
+    )
 
     await waitForViewLayout(window, shell, product, 1280, 800, 'downloads')
     productContents.setZoomFactor(1)
@@ -348,11 +352,11 @@ export function createSmokeRunner({
 
     const previousMenuOpenCount = state.smokeMenuOpenCount
     await sendKeyWithInput(window, productContents, 'F6')
-    await waitForCondition(
-      () => state.smokeMenuOpenCount === previousMenuOpenCount + 1,
-      'F6 did not invoke the native-menu command stub',
+    await productContents.executeJavaScript(
+      'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))',
     )
-    assert.equal(state.shellMode, 'toolbar', 'native More menu changed the shell mode')
+    assert.equal(state.smokeMenuOpenCount, previousMenuOpenCount, 'F6 unexpectedly opened the floating menu')
+    assert.equal(state.shellMode, 'toolbar', 'F6 changed the shell mode')
 
     await sendKeyWithInput(window, productContents, 'J', [process.platform === 'darwin' ? 'meta' : 'control'])
     await waitForCondition(
@@ -384,8 +388,8 @@ export function createSmokeRunner({
     })
     assert.deepEqual(smokeShellView.getBounds(), expandedLayout.shell)
     assert.deepEqual(smokeProductView.getBounds(), expandedLayout.product)
-    assert.equal(smokeProductView.getVisible(), false, 'downloads did not hide the product view')
-    assert.equal(productContents.isFocused(), false, 'hidden product retained native focus')
+    assert.equal(smokeProductView.getVisible(), true, 'downloads translucent drawer unexpectedly hid the product view')
+    assert.equal(productContents.isFocused(), false, 'background product retained native focus while downloads drawer is open')
 
     const completedDownload = {
       id: 'smoke-completed',
@@ -425,16 +429,16 @@ export function createSmokeRunner({
       'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))',
     )
     assert.equal(state.shellMode, 'downloads', 'modal shortcut dismissed the downloads surface')
-    assert.equal(smokeProductView.getVisible(), false, 'modal shortcut revealed the product view')
-    assert.equal(productContents.isFocused(), false, 'modal shortcut focused the hidden product view')
+    assert.equal(smokeProductView.getVisible(), true, 'modal shortcut hid the translucent background product view')
+    assert.equal(productContents.isFocused(), false, 'modal shortcut focused the background product view')
     assert.equal(shellContents.isFocused(), true, 'modal shortcut moved focus out of the shell')
     await sendKeyWithInput(window, shellContents, 'F6')
     await shellContents.executeJavaScript(
       'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))',
     )
     assert.equal(state.shellMode, 'downloads', 'modal F6 dismissed the downloads surface')
-    assert.equal(smokeProductView.getVisible(), false, 'modal F6 revealed the product view')
-    assert.equal(productContents.isFocused(), false, 'modal F6 focused the hidden product view')
+    assert.equal(smokeProductView.getVisible(), true, 'modal F6 hid the translucent background product view')
+    assert.equal(productContents.isFocused(), false, 'modal F6 focused the background product view')
     assert.equal(shellContents.isFocused(), true, 'modal F6 moved focus out of the shell')
 
     await waitForViewLayout(window, smokeShellView, smokeProductView, 520, 360, 'downloads')

@@ -5,29 +5,34 @@ import {
   Brain,
   Code2,
   Info,
-  Keyboard,
+  MessagesSquare,
   MonitorSmartphone,
-  MessageSquare,
   SlidersHorizontal,
-  Sparkles,
   User as UserIcon,
   AlertCircle,
   ChevronRight,
   Lock,
 } from "lucide-react";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Theme } from "../hooks/useTheme";
 import { getCachedPublicConfig } from "../lib/api";
+import { useDeveloperMode } from "../lib/developerMode";
 import { type ProductFeatureId, PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
 import type { AutoDreamFeatureView, PrefsView } from "../lib/modelPreferences";
+import type { Agent } from "../lib/agents";
 import type { AuthSession, User } from "../lib/types";
 import { cn } from "../lib/utils";
 import { SubscriptionDialog } from "./settings/SubscriptionDialog";
 import { type UsageView, UsageTab } from "./settings/UsageTab";
-import { IconButton, Modal, SectionNav, Button, Spinner } from "./ui";
+import { IconButton, Modal, SectionNav, Button, Spinner, Switch, Tabs } from "./ui";
 import { AtelierLazyIcon } from "./ui/AtelierLazyIcons";
-import { useSettingsCenter, type SettingsCenterProps } from "./settings/useSettingsCenter";
-import { AboutSection, currentBuildId } from "./settings/SettingsAbout";
+import {
+  useSettingsCenter,
+  type AboutSubTab,
+  type AccountSubTab,
+  type SettingsCenterProps,
+} from "./settings/useSettingsCenter";
+import { AboutSection } from "./settings/SettingsAbout";
 import { AccountTab } from "./settings/AccountTab";
 import { ApiAccessTab } from "./settings/ApiAccessTab";
 import { DesktopDevicesSection } from "./settings/DesktopDevicesSection";
@@ -163,7 +168,9 @@ export function SettingsCenter(props: SettingsCenterProps) {
                 data-testid="settings-mobile-detail-title"
                 className="truncate text-title font-semibold tracking-tight text-fg"
               >
-                {currentSection?.heading ?? currentSection?.label}
+                {currentSection?.id === "about"
+                  ? "关于与反馈"
+                  : (currentSection?.heading ?? currentSection?.label)}
               </span>
               <div className="flex items-center justify-end">
                 <IconButton aria-label="关闭" size="sm" shape="square" onClick={onClose}>
@@ -200,6 +207,8 @@ const EmbeddedMemoryWorkspace = createRetryableLazy(() =>
   domainViews().memory().then((m) => ({ default: m.MemoryWorkspaceView })),
 );
 
+const LazyChatAppsDialog = createRetryableLazy(() => import("./settings/ChatAppsDialog"));
+
 function MobileSettingsHome({
   user,
   theme,
@@ -215,8 +224,7 @@ function MobileSettingsHome({
 }) {
   const displayName = user?.displayName?.trim() || "未登录";
   const scopeLabel = user?.org ? user.org.name : "个人版";
-  const subtitle = user ? `${scopeLabel} · 管理账户与套餐` : "登录以同步账户与设置";
-  const build = currentBuildId();
+  const subtitle = user ? `${scopeLabel} · 管理账户与账单` : "登录以同步账户与设置";
 
   const grouped = useMemo(
     () =>
@@ -281,11 +289,7 @@ function MobileSettingsHome({
             <div className="overflow-hidden rounded-2xl border border-border/80 bg-surface shadow-soft">
               {group.items.map((it, idx) => {
                 const trailingSummary =
-                  it.id === "preferences"
-                    ? themeSummaryLabel(theme)
-                    : it.id === "about" && build
-                      ? build.slice(0, 12)
-                      : null;
+                  it.id === "preferences" ? themeSummaryLabel(theme) : null;
                 return (
                   <div key={it.id}>
                     {idx > 0 && <div className="ml-[58px] h-px bg-border/70" aria-hidden="true" />}
@@ -306,7 +310,7 @@ function MobileSettingsHome({
                         {it.icon}
                       </span>
                       <span className="min-w-0 flex-1 truncate text-section font-medium text-fg">
-                        {it.label}
+                        {it.id === "about" ? "关于与反馈" : it.label}
                       </span>
                       {trailingSummary && (
                         <span className="max-w-[110px] shrink-0 truncate text-meta text-faint">
@@ -331,27 +335,141 @@ function MobileSettingsHome({
   );
 }
 
-// The usage entry belongs to the common group on mobile and the account group on desktop.
-const USAGE_SECTION: SectionDef = {
-  id: "usage",
-  label: "用量与计费",
-  heading: "用量与计费",
-  icon: <Sparkles size={16} strokeWidth={1.7} />,
-  keywords: ["用量", "计费", "统计", "模型", "明细", "按日", "token", "积分", "usage", "credits"],
-  featureId: PRODUCT_CAPABILITIES.billing.id,
-  group: "account",
-  mobileGroup: "common",
-  mobileIconClass: "bg-warning-soft text-warning",
-};
+const ACCOUNT_SUBTABS: { value: AccountSubTab; label: string }[] = [
+  { value: "billing", label: "总览与账单" },
+  { value: "usage", label: "消费趋势与明细" },
+];
+
+function DeveloperModeSection({
+  auth,
+  user,
+  canAccessDeveloperApi,
+}: {
+  auth: AuthSession;
+  user: User | null;
+  canAccessDeveloperApi: boolean;
+}) {
+  const [developerMode, setDeveloperMode] = useDeveloperMode();
+
+  return (
+    <div className="flex flex-col">
+      <section
+        id="settings-developer-mode"
+        data-testid="settings-developer-mode-card"
+        className="scroll-mt-4 border-b border-border/80 px-5 py-5 md:px-7"
+      >
+        <div className="flex items-start justify-between gap-4 rounded-xl border border-border bg-surface p-4">
+          <div className="min-w-0">
+            <div className="text-section font-semibold text-fg">开发者模式</div>
+            <p className="mt-1 text-meta leading-relaxed text-muted">
+              开启后显示技术明细、API、MCP/OpenAPI、源码模式与斜杠调试指令
+            </p>
+          </div>
+          <Switch
+            aria-label="开发者模式"
+            data-testid="developer-mode-switch"
+            checked={developerMode}
+            onCheckedChange={setDeveloperMode}
+          />
+        </div>
+      </section>
+
+      {canAccessDeveloperApi ? (
+        <ApiAccessTab auth={auth} isAdmin={isAdminUser(user)} canAccess={canAccessDeveloperApi} />
+      ) : (
+        <div className="px-5 py-5 md:px-7">
+          <p className="text-caption text-faint">
+            开发者 API 工作台（密钥与接口调试）仅对管理员或已开放环境提供。
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DevicesAndChannelsPanel({
+  auth,
+  agents,
+  prefs,
+  onPatch,
+  onOpenChatApps,
+}: {
+  auth: AuthSession;
+  agents: { id: string; name: string }[];
+  prefs: PrefsView | null;
+  onPatch: (patch: Record<string, unknown>) => Promise<void>;
+  onOpenChatApps?: () => void;
+}) {
+  const [chatAppsOpen, setChatAppsOpen] = useState(false);
+  const cfg = getCachedPublicConfig();
+  const showChatAppsEntry = Boolean(onOpenChatApps || cfg?.featureChatApps !== false);
+
+  return (
+    <div className="flex min-w-0 max-w-3xl flex-col gap-6 px-4 py-4 md:px-7 md:py-5">
+      <DesktopDevicesSection auth={auth} />
+
+      {showChatAppsEntry && (
+        <section
+          data-testid="settings-channels-section"
+          className="rounded-xl border border-border bg-surface p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <MessagesSquare size={15} strokeWidth={1.75} className="text-muted" aria-hidden />
+                <h3 className="text-section font-semibold text-fg">消息渠道</h3>
+              </div>
+              <p className="mt-1 text-meta leading-relaxed text-muted">
+                绑定微信、飞书、钉钉、企业微信或 QQ，在常用聊天软件里随时与助手对话并接收提醒。
+              </p>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              data-testid="settings-open-chat-apps"
+              onClick={() => {
+                if (onOpenChatApps) onOpenChatApps();
+                else setChatAppsOpen(true);
+              }}
+              className="shrink-0 rounded-lg"
+            >
+              管理消息渠道
+            </Button>
+          </div>
+        </section>
+      )}
+
+      {cfg && cfg.featureChatApps === false && prefs && (
+        <QqBindingCard auth={auth} prefs={prefs} onPatch={onPatch} />
+      )}
+
+      {chatAppsOpen && (
+        <LazyBoundary fallback={null}>
+          <LazyChatAppsDialog
+            auth={auth}
+            agents={agents as Agent[]}
+            onClose={() => setChatAppsOpen(false)}
+          />
+        </LazyBoundary>
+      )}
+    </div>
+  );
+}
 
 function SettingsPanel({
   activeSessionId,
   agentId,
   agents,
   section,
+  desktop,
   auth,
   user,
   theme,
+  accountSubTab,
+  onSelectAccountSubTab,
+  aboutSubTab,
+  onSelectAboutSubTab,
   prefs,
   prefsLoading,
   privacySupport,
@@ -366,6 +484,7 @@ function SettingsPanel({
   onOpenHelp,
   changelogVersion,
   onOpenChangelog,
+  onOpenChatApps,
   feedbackContext,
   requestedUsageView,
   canAccessDeveloperApi,
@@ -375,9 +494,14 @@ function SettingsPanel({
   agentId: string;
   agents: { id: string; name: string }[];
   section: SettingsSection;
+  desktop: boolean;
   auth: AuthSession | null;
   user: User | null;
   theme: Theme;
+  accountSubTab: AccountSubTab;
+  onSelectAccountSubTab: (next: AccountSubTab) => void;
+  aboutSubTab: AboutSubTab;
+  onSelectAboutSubTab: (next: AboutSubTab) => void;
   prefs: PrefsView | null;
   prefsLoading: boolean;
   privacySupport: PromptPrivacySupport;
@@ -392,6 +516,7 @@ function SettingsPanel({
   onOpenHelp?: (featureId: ProductFeatureId) => void;
   changelogVersion?: string | null;
   onOpenChangelog?: () => void;
+  onOpenChatApps?: () => void;
   feedbackContext?: { sessionId: string | null; requestId: string | null };
   requestedUsageView?: { view: UsageView; nonce: number } | null;
   canAccessDeveloperApi: boolean;
@@ -410,35 +535,48 @@ function SettingsPanel({
     );
   }
 
-  if (section === "account") {
+  if (section === "account" || section === "usage") {
     return (
-      <div className="contents" data-product-feature={PRODUCT_CAPABILITIES.billing.id}>
-        <AccountTab
-          auth={auth}
-          user={user}
-          onManageSub={onManageSub}
-          reloadKey={ledgerReload}
-          onRefreshMe={onRefreshMe}
-        />
-      </div>
-    );
-  }
-
-  if (section === "usage") {
-    return (
-      <div className="contents" data-product-feature={PRODUCT_CAPABILITIES.billing.id}>
-        <UsageTab
-          auth={auth}
-          onOpenProjectSettings={onOpenProjectSettings}
-          requestedView={requestedUsageView}
-        />
+      <div className="flex flex-col" data-product-feature={PRODUCT_CAPABILITIES.billing.id}>
+        <div
+          className="border-b border-border/80 px-5 pt-2 md:px-7"
+          data-testid="account-billing-subtabs"
+        >
+          <Tabs
+            aria-label="账户与账单子视图"
+            variant="underline"
+            value={accountSubTab}
+            onValueChange={(v) => onSelectAccountSubTab(v as AccountSubTab)}
+            items={ACCOUNT_SUBTABS}
+            className="-mb-px"
+          />
+        </div>
+        {accountSubTab === "usage" ? (
+          <UsageTab
+            auth={auth}
+            onOpenProjectSettings={onOpenProjectSettings}
+            requestedView={requestedUsageView}
+          />
+        ) : (
+          <AccountTab
+            auth={auth}
+            user={user}
+            onManageSub={onManageSub}
+            reloadKey={ledgerReload}
+            onRefreshMe={onRefreshMe}
+          />
+        )}
       </div>
     );
   }
 
   if (section === "api-access") {
     return (
-      <ApiAccessTab auth={auth} isAdmin={isAdminUser(user)} canAccess={canAccessDeveloperApi} />
+      <DeveloperModeSection
+        auth={auth}
+        user={user}
+        canAccessDeveloperApi={canAccessDeveloperApi}
+      />
     );
   }
 
@@ -464,18 +602,7 @@ function SettingsPanel({
     );
   }
 
-  // 快捷键页立即渲染（不因 prefs 加载中/失败被挡住，审计 SET-02）；水合完成后支持写入 PATCH /api/me/preferences。
-  if (section === "hotkeys") {
-    return (
-      <BuiltinHotkeysTable
-        hotkeys={prefs?.hotkeys}
-        onSaveHotkeys={(nextHotkeys) => onPatch({ hotkeys: nextHotkeys })}
-      />
-    );
-  }
-
   if (section === "preferences") {
-    const cfg = getCachedPublicConfig();
     return (
       <div className="contents" data-product-feature={PRODUCT_CAPABILITIES.preferences.id}>
         {prefsLoading || !prefs ? (
@@ -505,38 +632,16 @@ function SettingsPanel({
             )}
           </div>
         ) : (
-          <>
-            <PreferencesTab
-              activeSessionId={activeSessionId}
-              privacySupport={privacySupport}
-              autoDreamFeature={autoDreamFeature}
-              auth={auth}
-              prefs={prefs}
-              theme={theme}
-              onSetTheme={onSetTheme}
-              onPatch={onPatch}
-            />
-            {/* Compatibility only for editions without a Chat Apps entry. */}
-            {cfg && !cfg.featureChatApps && (
-              <QqBindingCard auth={auth} prefs={prefs} onPatch={onPatch} />
-            )}
-          </>
-        )}
-      </div>
-    );
-  }
-
-  if (section === "feedback") {
-    return (
-      <div className="contents" data-product-feature={PRODUCT_CAPABILITIES.feedback.id}>
-        {user ? (
-          <FeedbackTab auth={auth} userId={user.id} context={feedbackContext} />
-        ) : (
-          <div className="flex justify-center px-5 py-12">
-            <div className="oc-surface-card inline-flex items-center gap-2 rounded-full px-4 py-2 text-body text-muted">
-              <Spinner /> 正在加载账号信息…
-            </div>
-          </div>
+          <PreferencesTab
+            activeSessionId={activeSessionId}
+            privacySupport={privacySupport}
+            autoDreamFeature={autoDreamFeature}
+            auth={auth}
+            prefs={prefs}
+            theme={theme}
+            onSetTheme={onSetTheme}
+            onPatch={onPatch}
+          />
         )}
       </div>
     );
@@ -544,22 +649,72 @@ function SettingsPanel({
 
   if (section === "devices") {
     return (
-      <div className="min-w-0 max-w-3xl px-4 py-4 md:px-7 md:py-5">
-        <DesktopDevicesSection auth={auth} />
-      </div>
-    );
-  }
-
-  if (section === "about") {
-    return (
-      <AboutSection
-        changelogVersion={changelogVersion}
-        onOpenChangelog={onOpenChangelog}
+      <DevicesAndChannelsPanel
+        auth={auth}
+        agents={agents}
+        prefs={prefs}
+        onPatch={onPatch}
+        onOpenChatApps={onOpenChatApps}
       />
     );
   }
 
-  // 未知分区（含已删的 github/plugins）回落账户页。
+  if (section === "about" || section === "hotkeys" || section === "feedback") {
+    const aboutTabs: { value: AboutSubTab; label: string }[] = [
+      { value: "about", label: desktop ? "关于与快捷键" : "关于" },
+      { value: "feedback", label: "意见反馈" },
+    ];
+    return (
+      <div className="flex flex-col">
+        <div
+          className="border-b border-border/80 px-5 pt-2 md:px-7"
+          data-testid="about-section-subtabs"
+        >
+          <Tabs
+            aria-label="快捷键与关于子视图"
+            variant="underline"
+            value={aboutSubTab}
+            onValueChange={(v) => onSelectAboutSubTab(v as AboutSubTab)}
+            items={aboutTabs}
+            className="-mb-px"
+          />
+        </div>
+        {aboutSubTab === "feedback" ? (
+          <div className="contents" data-product-feature={PRODUCT_CAPABILITIES.feedback.id}>
+            {user ? (
+              <FeedbackTab auth={auth} userId={user.id} context={feedbackContext} />
+            ) : (
+              <div className="flex justify-center px-5 py-12">
+                <div className="oc-surface-card inline-flex items-center gap-2 rounded-full px-4 py-2 text-body text-muted">
+                  <Spinner /> 正在加载账号信息…
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="flex flex-col">
+            <AboutSection
+              changelogVersion={changelogVersion}
+              onOpenChangelog={onOpenChangelog}
+            />
+            {desktop && (
+              <div
+                id="settings-pref-hotkeys"
+                className="scroll-mt-4 border-t border-border/80 pt-2"
+              >
+                <BuiltinHotkeysTable
+                  hotkeys={prefs?.hotkeys}
+                  onSaveHotkeys={(nextHotkeys) => onPatch({ hotkeys: nextHotkeys })}
+                />
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // 未知分区回落账户与账单页。
   return (
     <div className="contents" data-product-feature={PRODUCT_CAPABILITIES.billing.id}>
       <AccountTab
@@ -576,40 +731,35 @@ function SettingsPanel({
 const SECTIONS: SectionDef[] = [
   {
     id: "account",
-    label: "账户",
-    heading: "账户",
+    label: "账户与账单",
+    heading: "账户与账单",
     icon: <UserIcon size={16} strokeWidth={1.7} />,
     keywords: [
       "账户",
+      "账单",
       "计费",
+      "用量",
       "套餐",
       "积分",
       "余额",
+      "统计",
+      "明细",
+      "按日",
+      "模型",
       "邮箱",
-      "ID",
       "组织",
-      "账单",
       "account",
       "billing",
+      "usage",
+      "credits",
     ],
     featureId: PRODUCT_CAPABILITIES.billing.id,
     group: "account",
   },
-  USAGE_SECTION,
-  {
-    id: "devices",
-    label: "设备管理",
-    heading: "设备管理",
-    icon: <MonitorSmartphone size={16} strokeWidth={1.7} />,
-    keywords: ["桌面", "电脑", "配对", "本机", "绑定", "解绑", "重命名", "执行环境", "离线", "desktop", "devices", "Windows", "macOS", "下载"],
-    group: "account",
-    mobileGroup: "common",
-    mobileIconClass: "bg-info-soft text-info",
-  },
   {
     id: "preferences",
-    label: "通用",
-    heading: "通用",
+    label: "通用偏好",
+    heading: "通用偏好",
     icon: <SlidersHorizontal size={16} strokeWidth={1.7} />,
     keywords: [
       "通用",
@@ -618,18 +768,16 @@ const SECTIONS: SectionDef[] = [
       "外观",
       "深色",
       "浅色",
+      "跟随系统",
       "模型",
       "思考",
+      "思考深度",
       "发送",
       "交互",
       "输入预测",
       "字号",
       "通知",
       "提醒",
-      "隐私",
-      "记忆",
-      "自动学习",
-      "auto-dream",
       "general",
       "theme",
     ],
@@ -640,17 +788,17 @@ const SECTIONS: SectionDef[] = [
   },
   {
     id: "memory",
-    label: "记忆",
-    heading: "记忆",
+    label: "记忆与个性化",
+    heading: "记忆与个性化",
     icon: <Brain size={16} strokeWidth={1.7} />,
     keywords: [
       "记忆",
+      "个性化",
       "长期记忆",
       "关于我",
       "个人画像",
       "项目记忆",
       "自动学习",
-      "auto-dream",
       "memory",
       "personalization",
     ],
@@ -660,68 +808,89 @@ const SECTIONS: SectionDef[] = [
     mobileIconClass: "bg-info-soft text-info",
   },
   {
-    id: "hotkeys",
-    label: "快捷键",
-    heading: "键盘快捷键",
-    icon: <Keyboard size={16} strokeWidth={1.7} />,
-    keywords: ["快捷键", "键盘", "录制", "绑定", "shortcuts", "hotkeys", "keyboard"],
-    group: "settings",
-  },
-  {
-    id: "api-access",
-    label: "开发者 API",
-    heading: "开发者 API",
-    icon: <Code2 size={16} strokeWidth={1.7} />,
+    id: "devices",
+    label: "我的电脑与渠道",
+    heading: "我的电脑与渠道",
+    icon: <MonitorSmartphone size={16} strokeWidth={1.7} />,
     keywords: [
-      "开发者",
-      "API",
-      "OpenAI",
-      "GPT",
-      "Claude",
-      "Anthropic",
-      "Gemini",
-      "密钥",
-      "key",
-      "token",
-      "SDK",
-      "Playground",
-      "调试",
-      "审计",
+      "我的电脑",
+      "电脑",
+      "桌面",
+      "设备",
+      "配对",
+      "本机",
+      "绑定",
+      "渠道",
+      "消息渠道",
+      "微信",
+      "飞书",
+      "钉钉",
+      "企业微信",
+      "QQ",
+      "聊天应用",
+      "desktop",
+      "devices",
+      "Windows",
+      "macOS",
+      "下载",
     ],
-    group: "developer",
-    mobileGroup: "support",
-    mobileIconClass: "bg-info-soft text-info",
-  },
-  {
-    id: "feedback",
-    label: "反馈",
-    heading: "反馈",
-    icon: <MessageSquare size={16} strokeWidth={1.7} />,
-    keywords: ["反馈", "建议", "问题", "工单", "feedback"],
-    featureId: PRODUCT_CAPABILITIES.feedback.id,
-    group: "other",
-    mobileGroup: "support",
-    mobileIconClass: "bg-success-soft text-success",
+    group: "settings",
+    mobileGroup: "common",
+    mobileIconClass: "bg-warning-soft text-warning",
   },
   {
     id: "about",
-    label: "关于",
-    heading: "关于",
+    label: "快捷键与关于",
+    heading: "快捷键与关于",
     icon: <Info size={16} strokeWidth={1.7} />,
     keywords: [
+      "快捷键",
+      "键盘",
       "关于",
       "版本",
       "更新",
+      "反馈",
+      "意见反馈",
       "协议",
       "隐私",
       "公众号",
       "微信",
       "二维码",
+      "hotkeys",
+      "shortcuts",
       "about",
-      "wechat",
+      "feedback",
     ],
     group: "other",
     mobileGroup: "support",
     mobileIconClass: "bg-hover text-muted",
+  },
+  {
+    id: "api-access",
+    label: "高级与开发者",
+    heading: "高级与开发者",
+    icon: <Code2 size={16} strokeWidth={1.7} />,
+    keywords: [
+      "高级",
+      "开发者",
+      "开发者模式",
+      "API",
+      "OpenAI",
+      "Claude",
+      "Anthropic",
+      "Gemini",
+      "MCP",
+      "OpenAPI",
+      "源码模式",
+      "密钥",
+      "key",
+      "SDK",
+      "Playground",
+      "调试",
+      "审计",
+    ],
+    group: "other",
+    mobileGroup: "support",
+    mobileIconClass: "bg-info-soft text-info",
   },
 ];

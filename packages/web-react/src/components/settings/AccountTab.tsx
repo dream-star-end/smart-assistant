@@ -3,6 +3,7 @@ import {
   Building2,
   CalendarClock,
   Check,
+  ChevronDown,
   Copy,
   Crown,
   Plus,
@@ -13,6 +14,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChartCard, barConfig, chartNum, donutConfig, useChart } from "../charts";
 import { api, apiErrorMessage } from "../../lib/api";
+import { useDeveloperMode } from "../../lib/developerMode";
 import type {
   AuthSession,
   MySubscription,
@@ -98,6 +100,10 @@ export function AccountTab({
   const [subLoading, setSubLoading] = useState(true);
   const [subErr, setSubErr] = useState(false);
   const [subReloadTick, setSubReloadTick] = useState(0);
+
+  const [developerMode] = useDeveloperMode();
+  const [techDetailsOpen, setTechDetailsOpen] = useState(false);
+  const showTechDetails = developerMode || techDetailsOpen;
 
   // 邮箱 / 用户 ID 一键复制反馈态。
   const [copiedField, setCopiedField] = useState<"email" | "id" | null>(null);
@@ -501,7 +507,7 @@ export function AccountTab({
           )}
         </div>
 
-        {user?.id && (
+        {user?.id && showTechDetails && (
           <div className="flex items-center justify-between gap-4 py-3.5">
             <div className="min-w-0">
               <div className="text-body font-medium text-fg">用户 ID</div>
@@ -602,6 +608,26 @@ export function AccountTab({
             </div>
           )}
         </div>
+
+        {user?.id && !developerMode && (
+          <div className="py-2.5">
+            <button
+              type="button"
+              data-testid="account-tech-details-toggle"
+              aria-expanded={techDetailsOpen}
+              onClick={() => setTechDetailsOpen((prev) => !prev)}
+              className="inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-caption font-medium text-faint transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <span>{techDetailsOpen ? "收起技术明细" : "查看技术明细"}</span>
+              <ChevronDown
+                size={13}
+                strokeWidth={1.8}
+                aria-hidden
+                className={cn("transition-transform", techDetailsOpen && "rotate-180")}
+              />
+            </button>
+          </div>
+        )}
       </section>
 
       {/* 4. 积分收支（窗口口径图表，独立于用量 Tab） */}

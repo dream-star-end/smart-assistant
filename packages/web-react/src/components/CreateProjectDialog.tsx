@@ -1,6 +1,8 @@
-import { FileText, X } from "lucide-react";
+import { Download, FileText, FolderOpen, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
-import { isRunningInDesktopApp } from "../lib/desktopClientEnv";
+import { useClientEnv } from "../hooks/useClientEnv";
+import { useDesktopRelease } from "../hooks/useDesktopRelease";
+import { isRunningInDesktopApp, resolveVisitorDownloads } from "../lib/desktopClientEnv";
 import { PROJECT_COLORS } from "../lib/projectColors";
 import { cn } from "../lib/utils";
 import { Button, Field, IconButton, Input, Modal, SegmentedControl, Textarea, useToast } from "./ui";
@@ -58,12 +60,20 @@ export function CreateProjectDialog({
   const [saving, setSaving] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [location, setLocation] = useState<WorkLocation>("cloud");
+  const [webFolderDropHint, setWebFolderDropHint] = useState(false);
   const nameRef = useRef<HTMLInputElement>(null);
   const fileInputId = useId();
   const toast = useToast();
+  const env = useClientEnv();
   // 本机文件夹只在桌面版提供；「从此会话创建」沿用云端项目。
   const canUseLocalFolder = isRunningInDesktopApp() && fromSessionTitle == null;
   const local = canUseLocalFolder && location === "local";
+  const { release } = useDesktopRelease({ enabled: open && webFolderDropHint && !canUseLocalFolder });
+  const visitorDownloads = webFolderDropHint
+    ? resolveVisitorDownloads(release, { visitorOs: env.visitorOs })
+    : null;
+  const desktopDownloadHref =
+    visitorDownloads?.primary?.href ?? release?.releasePageUrl ?? "/?panel=settings&section=devices";
 
   useEffect(() => {
     if (!open) return;
@@ -73,6 +83,7 @@ export function CreateProjectDialog({
     setFiles([]);
     setSaving(false);
     setLocation("cloud");
+    setWebFolderDropHint(false);
   }, [open, fromSessionTitle, initialName]);
 
   const nameTrim = name.trim();
@@ -107,7 +118,7 @@ export function CreateProjectDialog({
         name: nameTrim || (local ? LOCAL_FOLDER_PLACEHOLDER_NAME : nameTrim),
         instructions: instructions.trim(),
         color,
-        files,
+        files: local ? [] : files,
         ...(local ? { localFolder: { nameFromFolder: nameTrim.length === 0 } } : {}),
       });
       if (ok) onOpenChange(false);
@@ -214,7 +225,16 @@ export function CreateProjectDialog({
           />
         </Field>
 
-        <Field label="文件（可选）" hint={`拖进来或点选，最多 ${FILES_MAX} 个。创建后会作为项目文件，专家可以读取。`}>
+        {local ? (
+          <div
+            data-testid="create-project-local-files-note"
+            className="oc-surface-recessed flex items-start gap-2.5 rounded-xl px-3.5 py-3 text-caption leading-relaxed text-muted"
+          >
+            <FolderOpen size={15} aria-hidden className="mt-0.5 shrink-0 text-accent" />
+            <span>创建后将直接读写所选电脑文件夹内的全部文件，无需手动上传</span>
+          </div>
+        ) : (
+        <Field label="参考资料（可选）" hint={`拖进来或点选，最多 ${FILES_MAX} 个。创建后会作为项目参考资料，所有会话可读。`}>
           <div>
             <label
               htmlFor={fileInputId}
@@ -228,13 +248,19 @@ export function CreateProjectDialog({
                 setDragOver(false);
                 const folders = droppedFolderNames(e.dataTransfer.items);
                 if (folders.size > 0) {
-                  toast(
-                    canUseLocalFolder
-                      ? "这里只能添加文件。想让项目直接使用这个文件夹，请在「工作位置」选择本机文件夹"
-                      : "这里只能添加文件，请打开文件夹选择具体文件",
-                    "info",
-                  );
-                  if (canUseLocalFolder) setLocation("local");
+                  if (canUseLocalFolder) {
+                    toast(
+                      "这里只能添加文件。已为你切换到「选择本机文件夹」，创建后可直接读写整个文件夹",
+                      "info",
+                    );
+                    setLocation("local");
+                  } else {
+                    setWebFolderDropHint(true);
+                    toast(
+                      "网页版仅支持上传单个文件；安装从简桌面版可直接关联整个本地文件夹",
+                      "info",
+                    );
+                  }
                 }
                 addFiles(Array.from(e.dataTransfer.files).filter((f) => !folders.has(f.name)));
               }}
@@ -256,6 +282,23 @@ export function CreateProjectDialog({
                 e.currentTarget.value = "";
               }}
             />
+            {webFolderDropHint && !canUseLocalFolder && (
+              <div
+                data-testid="create-project-folder-desktop-hint"
+                className="oc-surface-recessed mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-caption text-muted"
+              >
+                <span>网页版仅支持上传单个文件；安装从简桌面版可直接关联整个本地文件夹。</span>
+                <a
+                  href={desktopDownloadHref}
+                  target={desktopDownloadHref.startsWith("http") ? "_blank" : undefined}
+                  rel={desktopDownloadHref.startsWith("http") ? "noopener noreferrer" : undefined}
+                  className="inline-flex shrink-0 items-center gap-1 font-medium text-accent hover:underline"
+                >
+                  <Download size={12.5} aria-hidden />
+                  下载桌面版
+                </a>
+              </div>
+            )}
             {files.length > 0 && (
               <ul className="mt-2.5 flex flex-col gap-1.5" aria-label="待上传文件">
                 {files.map((f) => (
@@ -280,6 +323,7 @@ export function CreateProjectDialog({
             )}
           </div>
         </Field>
+        )}
 
         <Field label="颜色（可选）">
           <div

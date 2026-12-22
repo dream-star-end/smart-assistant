@@ -8,23 +8,63 @@ const UPDATE_DOWNLOAD_STATUSES = new Set([
   'error',
 ])
 
+export const OFFLINE_RETRY_DELAYS_MS = Object.freeze([3000, 6000, 12000, 30000])
+
 const UPDATE_ERROR_MESSAGES = {
   SHA256_MISMATCH: '安装包完整性校验未通过，文件可能已损坏，请重试下载或使用浏览器下载。',
+  INVALID_SHA256: '更新校验信息异常，请重新检查更新或使用浏览器下载。',
+  INVALID_URL: '下载地址无效，请稍后重试或使用浏览器下载。',
+  HTTPS_REQUIRED: '下载链接安全校验未通过，请重试或使用浏览器下载。',
   INSECURE_URL: '下载链接安全校验未通过，请重试或使用浏览器下载。',
   INSECURE_REDIRECT: '下载跳转链接安全校验未通过，请重试或使用浏览器下载。',
+  INVALID_REDIRECT: '下载跳转地址异常，请稍后重试或使用浏览器下载。',
   TOO_MANY_REDIRECTS: '下载重定向次数过多，请重试或使用浏览器下载。',
+  HTTP_ERROR: '更新服务暂时不可用，请稍后重试或使用浏览器下载。',
+  FETCH_UNAVAILABLE: '当前环境无法直接下载更新，请使用浏览器下载。',
+  DOWNLOAD_IN_PROGRESS: '更新正在下载中，请稍候。',
   STALL_TIMEOUT: '下载网络连接超时，请检查网络后重试。',
   TIMEOUT: '下载网络连接超时，请检查网络后重试。',
+  NETWORK_ERROR: '网络连接中断，请检查网络后重试。',
+  ENOTFOUND: '网络连接中断，请检查网络后重试。',
+  ECONNRESET: '网络连接中断，请检查网络后重试。',
+  ECONNREFUSED: '网络连接中断，请检查网络后重试。',
+  ETIMEDOUT: '下载网络连接超时，请检查网络后重试。',
   NO_DOWNLOAD_URL: '未找到当前平台的有效安装包下载地址。',
   INVALID_FILENAME: '安装包文件名未通过安全校验，已停止下载。',
+  INVALID_UPDATES_DIR: '更新存储目录不可用，请重启应用后重试。',
+  INVALID_FILE_PATH: '本地安装包路径异常，请重新下载。',
+  FS_ERROR: '写入更新文件失败，请检查磁盘空间和权限后重试。',
+  EMPTY_BODY: '未获取到有效的更新文件，请检查网络后重试。',
   FILE_MISSING: '本地安装包文件不存在或已被移除，请重新下载。',
+  FILE_READ_ERROR: '无法读取本地安装包文件，请重新下载。',
+  INSTALL_IN_PROGRESS: '正在启动更新程序，请稍候。',
+  NOT_READY: '更新尚未准备就绪，请重新检查更新。',
   INSTALL_LAUNCH_FAILED: '系统未能启动安装程序。从简仍在运行，请检查系统提示后重试。',
+  OPEN_INSTALLER_UNAVAILABLE: '当前环境无法直接打开安装包，请使用浏览器下载。',
   OPEN_INSTALLER_FAILED: '无法打开安装包，请检查系统提示后重试。',
+  REVEAL_UNAVAILABLE: '当前环境不支持打开更新文件位置。',
   INCOMPLETE_DOWNLOAD: '下载的文件大小不符，已停止安装。请重新下载。',
   ENOSPC: '磁盘可用空间不足，请清理空间后重试。',
   EACCES: '无法写入更新目录，请检查文件访问权限。',
+  EPERM: '没有足够权限写入更新目录，请检查系统权限后重试。',
+  EIO: '磁盘读写异常，请检查磁盘状态后重试。',
+  ABORTED: '已取消更新下载。',
   CANCELLED: '已取消更新下载。',
   DOWNLOAD_ABORTED: '已取消更新下载。',
+  DOWNLOAD_FAILED: '更新下载失败，请检查网络后重试。',
+}
+
+export function extractServerOrigin(rawInput) {
+  const raw = String(rawInput || '').trim()
+  if (!raw) return ''
+  try {
+    const parsed = new URL(raw)
+    if (!['https:', 'http:'].includes(parsed.protocol)) return raw
+    if (parsed.username || parsed.password) return raw
+    return parsed.origin
+  } catch {
+    return raw
+  }
 }
 
 export function formatOAuthError(codeOrMessage, fallback = '登录未能完成，请稍后重试。') {
@@ -161,7 +201,7 @@ export function computeUpdateUiModel({
       visible: true,
       state: 'ready',
       severity,
-      label: !dl.verified ? '安装包未校验' : verTag ? `${verTag} 已就绪 · 重启以更新` : '更新已就绪 · 重启以更新',
+      label: !dl.verified ? '更新未就绪' : verTag ? `${verTag} 已就绪 · 重启并更新` : '更新已就绪 · 重启并更新',
     }
   } else if (dl.status === 'installing') {
     pill = { visible: true, state: 'installing', severity, label: '正在安装更新…' }
@@ -229,21 +269,15 @@ export function computeUpdateUiModel({
     }
   }
 
-  const verifyBadge =
-    dl.status === 'ready'
-      ? dl.verified
-        ? { visible: true, tone: 'verified', text: '安装包已校验' }
-        : { visible: true, tone: 'unverified', text: '等待重新校验' }
-      : { visible: false, tone: '', text: '' }
-
+  const verifyBadge = { visible: false, tone: '', text: '' }
   const shaText = ''
 
   let statusText = '点击「检查更新」获取最新桌面端版本。'
   let statusTone = ''
   let checkDisabled = isChecking
-  let primary = { visible: false, disabled: false, text: '应用内下载更新', action: null }
+  let primary = { visible: false, disabled: false, text: '立即更新', action: null }
   let cancel = { visible: false, disabled: false, text: '取消下载' }
-  let reveal = { visible: false, disabled: false, text: '打开所在文件夹' }
+  const reveal = { visible: false, disabled: false, text: '打开所在文件夹' }
   const browserFallback = {
     visible: false,
     disabled: isChecking,
@@ -252,37 +286,36 @@ export function computeUpdateUiModel({
   let installHint = ''
 
   if (dl.status === 'downloading') {
-    statusText = verTag ? `正在应用内下载 ${verTag}…` : '正在应用内下载更新…'
+    statusText = verTag ? `正在下载 ${verTag}…` : '正在下载更新…'
     checkDisabled = true
     primary = { visible: true, disabled: true, text: '下载中…', action: 'download' }
     cancel = { visible: true, disabled: false, text: '取消下载' }
   } else if (dl.status === 'verifying') {
-    statusText = verTag ? `正在校验 ${verTag} 安装包完整性…` : '正在校验安装包完整性…'
+    statusText = verTag ? `正在准备 ${verTag}…` : '正在准备更新…'
     checkDisabled = true
-    primary = { visible: true, disabled: true, text: '校验中…', action: 'download' }
+    primary = { visible: true, disabled: true, text: '准备中…', action: 'download' }
     cancel = { visible: true, disabled: false, text: '取消下载' }
   } else if (dl.status === 'ready') {
     statusText = dl.verified
-      ? `${verTag || '更新'} 已下载完成，重启应用即可完成更新。`
-      : '安装包校验未完成，请重新检查更新。'
+      ? `${verTag || '新版本'} 已就绪，重启应用即可完成更新。`
+      : '更新尚未准备就绪，请重新检查更新。'
     primary = {
       visible: dl.verified,
       disabled: !dl.verified,
-      text: dl.platformAction === 'install-and-relaunch' ? '重启以更新' : '打开安装包',
+      text: '重启并更新',
       action: 'install',
     }
-    reveal = { visible: dl.verified, disabled: false, text: '打开所在文件夹' }
     if (dl.platformAction === 'open-installer') {
       installHint = '打开后将 从简 拖入「应用程序」并重启即可完成升级'
     }
   } else if (dl.status === 'installing') {
-    statusText = '正在启动安装程序…'
+    statusText = '正在启动更新…'
     checkDisabled = true
-    primary = { visible: true, disabled: true, text: '正在启动安装程序…', action: 'install' }
+    primary = { visible: true, disabled: true, text: '正在更新…', action: 'install' }
   } else if (dl.status === 'error') {
     statusText = formatUpdateDownloadError(dl)
     statusTone = 'error'
-    primary = { visible: hasDirectDownloadUrl, disabled: false, text: '重试下载', action: 'download' }
+    primary = { visible: hasDirectDownloadUrl, disabled: false, text: '立即更新', action: 'download' }
     browserFallback.visible = hasBrowserUrl
   } else {
     if (isChecking) {
@@ -290,32 +323,32 @@ export function computeUpdateUiModel({
     } else if (!upd) {
       statusText = '点击「检查更新」获取最新桌面端版本。'
     } else if (upd.updateAvailable && upd.newerRelease === false) {
-      statusText = upd.required ? '需要升级，但服务器尚未提供更高版本。请稍后检查。' : '服务器尚未提供更高版本。'
+      statusText = upd.required ? '需要升级，但暂未获取到更高版本，请稍后再试。' : '当前已是可用最新版本。'
     } else if (upd.status === 'required') {
       statusText = upd.latestVersion
-        ? `服务端要求升级至 ${formatVersionTag(upd.latestVersion)}（当前 v${appVersion}）`
-        : '当前版本已低于最低支持版本，请尽快升级。'
+        ? `请更新至 ${formatVersionTag(upd.latestVersion)}（当前 v${appVersion}）`
+        : '当前版本较低，请尽快更新。'
     } else if (upd.status === 'recommended') {
       statusText = upd.latestVersion
         ? `发现新版本 ${formatVersionTag(upd.latestVersion)}（当前 v${appVersion}）`
-        : '服务端建议升级桌面客户端。'
+        : '发现可用新版本，建议更新。'
     } else if (upd.status === 'up-to-date') {
       statusText = `当前已是最新版本（v${appVersion}）。`
     } else {
       statusText = upd.reason === 'timeout' ? '检查更新超时，请稍后重试。'
         : ['invalid-version', 'invalid-payload'].includes(upd.reason)
-          ? '服务器未提供有效的版本信息，请稍后重试。'
+          ? '暂未获取到有效的版本信息，请稍后重试。'
           : '暂时无法检查更新，请检查网络后重试。'
       statusTone = 'error'
     }
 
     if (hasDirectDownloadUrl) {
-      primary = { visible: true, disabled: false, text: '应用内下载更新', action: 'download' }
+      primary = { visible: true, disabled: false, text: '立即更新', action: 'download' }
     }
     browserFallback.visible = hasBrowserUrl
     if (newer && !hasDirectDownloadUrl && !isChecking) {
-      installHint = upd.externalOnly ? '自定义服务器仅支持在浏览器中查看发布信息。'
-        : '暂时没有可验证的本机安装包，请稍后再检查。'
+      installHint = upd.externalOnly ? '请前往浏览器查看并下载最新安装包。'
+        : '暂未获取到当前系统的安装包，请稍后再检查。'
     }
   }
   if (isChecking) {
@@ -415,6 +448,8 @@ export function initializeShell() {
     settingsScrim: document.getElementById('settings-scrim'),
     settingsDialog: document.getElementById('settings-dialog'),
     settingsClose: document.getElementById('settings-close'),
+    advancedServerDisclosure: document.getElementById('advanced-server-disclosure'),
+    advancedServerSummary: document.getElementById('advanced-server-summary'),
     activeEnvBadge: document.getElementById('active-env-badge'),
     profilesList: document.getElementById('profiles-list'),
     addProfileForm: document.getElementById('add-profile-form'),
@@ -422,10 +457,6 @@ export function initializeShell() {
     profileNameInput: document.getElementById('profile-name-input'),
     addProfileSubmit: document.getElementById('add-profile-submit'),
     profileFeedback: document.getElementById('profile-feedback'),
-    nativeOAuthBrowser: document.getElementById('native-oauth-browser'),
-    nativeOAuthLinuxdo: document.getElementById('native-oauth-linuxdo'),
-    nativeOAuthGithub: document.getElementById('native-oauth-github'),
-    oauthFeedback: document.getElementById('oauth-feedback'),
     settingAutoLaunch: document.getElementById('setting-auto-launch'),
     settingCloseToTray: document.getElementById('setting-close-to-tray'),
     settingRemoteAccess: document.getElementById('setting-remote-access'),
@@ -463,9 +494,9 @@ export function initializeShell() {
     zoomFactor: 1,
     platform: '',
     appVersion: '0.5.0',
-    activeProfile: { id: 'prod', name: '商业版', origin: 'https://claudeai.chat', deployEnv: 'prod' },
+    activeProfile: { id: 'prod', name: '从简官方云端', origin: 'https://claudeai.chat', deployEnv: 'prod' },
     profiles: [],
-    settings: { autoLaunch: false, closeToTray: false, localModeEnabled: false },
+    settings: { autoLaunch: false, closeToTray: false, localModeEnabled: false, remoteAccess: false },
     update: null,
     updateDownload: normalizeUpdateDownloadState(null),
   }
@@ -475,6 +506,9 @@ export function initializeShell() {
   let pendingUpdateActionError = null
   let profileGeneration = 0
   let wasOffline = navigator.onLine === false
+  let offlineRetryTimer = null
+  let offlineRetryAttempt = 0
+  let hadCustomServers = false
 
   function send(type, details = null) {
     try {
@@ -505,7 +539,7 @@ export function initializeShell() {
       value.activeProfile && typeof value.activeProfile === 'object'
         ? {
             id: typeof value.activeProfile.id === 'string' ? value.activeProfile.id : 'prod',
-            name: typeof value.activeProfile.name === 'string' ? value.activeProfile.name : '商业版',
+            name: typeof value.activeProfile.name === 'string' ? value.activeProfile.name : '从简官方云端',
             origin:
               typeof value.activeProfile.origin === 'string'
                 ? value.activeProfile.origin
@@ -523,6 +557,7 @@ export function initializeShell() {
             closeToTray: value.settings.closeToTray === true,
             localModeEnabled: value.settings.localModeEnabled === true,
             localConnected: value.settings.localConnected === true,
+            remoteAccess: value.settings.remoteAccess === true,
           }
         : state.settings
     return {
@@ -618,14 +653,8 @@ export function initializeShell() {
 
     const release = state.update
     if (elements.updatePlatform) {
-      const platform = {
-        'darwin-x64': 'Mac · Intel',
-        'darwin-arm64': 'Mac · Apple 芯片',
-        'win32-x64': 'Windows · x64',
-      }[release?.platformKey]
-      const size = release?.size > 0 ? formatBytesToMb(release.size) : ''
-      elements.updatePlatform.textContent = [platform, size].filter(Boolean).join(' · ')
-      elements.updatePlatform.hidden = !elements.updatePlatform.textContent
+      elements.updatePlatform.textContent = ''
+      elements.updatePlatform.hidden = true
     }
     if (elements.updateDetails) {
       const notes = release?.newerRelease ? release.notes?.trim() : ''
@@ -707,16 +736,35 @@ export function initializeShell() {
     }
   }
 
+  function hasCustomServerProfiles() {
+    if (state.activeProfile.id !== 'prod') return true
+    return Array.isArray(state.profiles) && state.profiles.some((p) => p && p.id !== 'prod' && p.builtin !== true)
+  }
+
   let profilesKey = ''
   function renderProfilesAndSettings() {
     const localSummary = document.getElementById('local-summary')
     if (localSummary) localSummary.textContent = state.settings.localConnected
-      ? '本机已连接 · 查看授权目录和待审批操作'
-      : state.settings.localModeEnabled ? '本机尚未连接 · 检查连接状态' : '打开项目，管理本机访问权限'
+      ? '已就绪 · 管理已授权文件夹与待确认操作'
+      : state.settings.localModeEnabled ? '正在连接 · 查看我的电脑状态' : '连接这台电脑，管理已授权文件夹'
     const active = state.activeProfile
+    const hasCustom = hasCustomServerProfiles()
+    if (elements.advancedServerDisclosure) {
+      if (hasCustom && !hadCustomServers) {
+        elements.advancedServerDisclosure.open = true
+      } else if (!hasCustom && hadCustomServers) {
+        elements.advancedServerDisclosure.open = false
+      }
+      hadCustomServers = hasCustom
+    }
+    if (elements.advancedServerSummary) {
+      elements.advancedServerSummary.textContent = hasCustom
+        ? '服务器与私有部署'
+        : '高级设置 → 连接私有/企业服务'
+    }
     if (elements.activeEnvBadge) {
       elements.activeEnvBadge.hidden = state.profiles.length < 2
-      elements.activeEnvBadge.textContent = state.profiles.length + ' 个服务器'
+      elements.activeEnvBadge.textContent = state.profiles.length + ' 个服务'
     }
     if (elements.settingAutoLaunch) {
       elements.settingAutoLaunch.checked = state.settings.autoLaunch === true
@@ -726,14 +774,6 @@ export function initializeShell() {
     }
     if (elements.settingRemoteAccess) {
       elements.settingRemoteAccess.checked = state.settings.remoteAccess === true
-    }
-    if (state.oauthFeedback && typeof state.oauthFeedback === 'object' && state.oauthFeedback.serial !== lastOAuthFeedbackSerial) {
-      lastOAuthFeedbackSerial = state.oauthFeedback.serial
-      setFeedback(
-        elements.oauthFeedback,
-        formatOAuthError(state.oauthFeedback.message || state.oauthFeedback.code, ''),
-        state.oauthFeedback.tone || '',
-      )
     }
 
     if (!elements.profilesList) return
@@ -823,7 +863,7 @@ export function initializeShell() {
 
   async function handleSwitchProfile(profileId) {
     if (!bridge?.profiles?.switchProfile) return
-    setFeedback(elements.profileFeedback, '正在切换实例…')
+    setFeedback(elements.profileFeedback, '正在切换服务…')
     try {
       const res = await bridge.profiles.switchProfile(profileId)
       if (res?.ok) {
@@ -832,7 +872,7 @@ export function initializeShell() {
         setFeedback(elements.profileFeedback, res?.error || '切换失败', 'error')
       }
     } catch {
-      setFeedback(elements.profileFeedback, '切换实例失败', 'error')
+      setFeedback(elements.profileFeedback, '切换服务失败', 'error')
     }
   }
 
@@ -841,12 +881,12 @@ export function initializeShell() {
     try {
       const res = await bridge.profiles.removeProfile(profileId)
       if (res?.ok) {
-        setFeedback(elements.profileFeedback, '已移除服务器，云端对话不受影响。', 'ok')
+        setFeedback(elements.profileFeedback, '已移除服务，云端对话不受影响。', 'ok')
       } else {
         setFeedback(elements.profileFeedback, res?.error || '移除失败', 'error')
       }
     } catch {
-      setFeedback(elements.profileFeedback, '移除实例失败', 'error')
+      setFeedback(elements.profileFeedback, '移除服务失败', 'error')
     }
   }
 
@@ -949,6 +989,26 @@ export function initializeShell() {
     if (!elements.downloadsDialog.contains(document.activeElement)) elements.downloadsClose.focus()
   }
 
+  function clearOfflineRetry() {
+    if (offlineRetryTimer) {
+      clearTimeout(offlineRetryTimer)
+      offlineRetryTimer = null
+    }
+  }
+
+  function scheduleOfflineRetry() {
+    if (state.shellMode !== 'offline' || state.loading.active || offlineRetryTimer) return
+    const delayMs = OFFLINE_RETRY_DELAYS_MS[Math.min(offlineRetryAttempt, OFFLINE_RETRY_DELAYS_MS.length - 1)]
+    const timer = setTimeout(() => {
+      offlineRetryTimer = null
+      if (state.shellMode !== 'offline' || state.loading.active) return
+      offlineRetryAttempt = Math.min(offlineRetryAttempt + 1, OFFLINE_RETRY_DELAYS_MS.length - 1)
+      reconnect({ automatic: true })
+    }, delayMs)
+    if (typeof timer?.unref === 'function') timer.unref()
+    offlineRetryTimer = timer
+  }
+
   function renderMode() {
     const mode = state.shellMode
     document.body.dataset.shellMode = mode
@@ -960,20 +1020,38 @@ export function initializeShell() {
     elements.offlineWorkspace.hidden = !offlineOpen
 
     if (offlineOpen) {
+      const isCustomActive = state.activeProfile.id !== 'prod'
+      const hasCustom = hasCustomServerProfiles()
       elements.offlineRetry.disabled = state.loading.active
-      document.getElementById('retry-label').textContent = state.loading.active ? '正在重新连接…' : '重新连接'
-      document.getElementById('offline-server').textContent = state.activeProfile.origin
+      const retryLabel = document.getElementById('retry-label')
+      if (retryLabel) retryLabel.textContent = state.loading.active ? '正在重新连接…' : '重新连接'
+      const offlineServer = document.getElementById('offline-server')
+      if (offlineServer) {
+        offlineServer.hidden = !isCustomActive
+        offlineServer.textContent = isCustomActive ? (state.activeProfile.origin || '') : ''
+      }
+      if (elements.offlineSettings) {
+        elements.offlineSettings.hidden = !hasCustom
+      }
       elements.offlineTitle.textContent =
         state.error?.kind === 'load-failed' ? '页面加载失败' : '暂时无法连接'
       elements.offlineMessage.textContent = state.error?.message || '请检查网络连接，然后重试。'
-      elements.offlineNetwork.textContent =
-        state.error?.kind === 'load-failed'
-          ? '请重试，或切换到其他服务器。'
-          : state.network === 'online'
-            ? '网络已恢复，可以重新连接。'
-            : state.network === 'offline'
-              ? '请检查网络连接或服务器地址。'
-              : '正在检查网络状态。'
+      if (state.loading.active) {
+        clearOfflineRetry()
+        elements.offlineNetwork.textContent = '正在尝试重新连接…'
+      } else {
+        scheduleOfflineRetry()
+        const nextSec = Math.round(
+          OFFLINE_RETRY_DELAYS_MS[Math.min(offlineRetryAttempt, OFFLINE_RETRY_DELAYS_MS.length - 1)] / 1000,
+        )
+        elements.offlineNetwork.textContent =
+          state.network === 'online'
+            ? `网络已恢复，将在 ${nextSec} 秒后自动重连…`
+            : `将在 ${nextSec} 秒后自动尝试重连…`
+      }
+    } else {
+      clearOfflineRetry()
+      offlineRetryAttempt = 0
     }
 
     if (mode !== previousMode) {
@@ -1039,23 +1117,26 @@ export function initializeShell() {
   elements.settingsClose?.addEventListener('click', closeSettings)
   elements.settingsScrim?.addEventListener('click', closeSettings)
   elements.openDownloadsFolder.addEventListener('click', () => send('open-downloads-folder'))
-  function reconnect() {
+  function reconnect({ automatic = false } = {}) {
     if (state.shellMode !== 'offline' || state.loading.active || elements.offlineRetry.disabled) return
+    clearOfflineRetry()
+    if (!automatic) offlineRetryAttempt = 0
     elements.offlineRetry.disabled = true
     if (!send('reload')) elements.offlineRetry.disabled = false
   }
-  elements.offlineRetry.addEventListener('click', reconnect)
+  elements.offlineRetry.addEventListener('click', () => reconnect())
   elements.offlineDownloads?.addEventListener('click', () => send('downloads-open'))
   elements.offlineSettings?.addEventListener('click', () => send('settings-open'))
 
   elements.addProfileForm?.addEventListener('submit', async (event) => {
     event.preventDefault()
     if (!bridge?.profiles?.addProfile) return
-    const origin = elements.profileOriginInput?.value?.trim() || ''
+    const rawOrigin = elements.profileOriginInput?.value?.trim() || ''
+    const origin = extractServerOrigin(rawOrigin)
     const name = elements.profileNameInput?.value?.trim() || ''
     if (!origin) return
     if (elements.addProfileSubmit) elements.addProfileSubmit.disabled = true
-    setFeedback(elements.profileFeedback, '正在探测并验证实例…')
+    setFeedback(elements.profileFeedback, '正在连接并验证服务地址…')
     try {
       const res = await bridge.profiles.addProfile({
         origin,
@@ -1070,72 +1151,13 @@ export function initializeShell() {
           'ok',
         )
       } else {
-        setFeedback(elements.profileFeedback, res?.error || '实例地址无效（须为 HTTPS）', 'error')
+        setFeedback(elements.profileFeedback, res?.error || '请输入有效的 HTTPS 服务地址', 'error')
       }
     } catch {
-      setFeedback(elements.profileFeedback, '添加实例失败，请检查 HTTPS 地址', 'error')
+      setFeedback(elements.profileFeedback, '连接服务失败，请检查地址和网络后重试', 'error')
     } finally {
       if (elements.addProfileSubmit) elements.addProfileSubmit.disabled = false
     }
-  })
-
-  let oauthBusy = false
-  let lastOAuthFeedbackSerial = 0
-  function setOAuthButtonsDisabled(disabled) {
-    if (elements.nativeOAuthBrowser) elements.nativeOAuthBrowser.disabled = disabled
-    if (elements.nativeOAuthLinuxdo) elements.nativeOAuthLinuxdo.disabled = disabled
-    if (elements.nativeOAuthGithub) elements.nativeOAuthGithub.disabled = disabled
-  }
-
-  async function runOAuthFlow(provider, pendingMessage, successMessage, failFallback) {
-    if (!bridge?.beginNativeOAuth || oauthBusy) return
-    oauthBusy = true
-    setOAuthButtonsDisabled(true)
-    setFeedback(elements.oauthFeedback, pendingMessage)
-    try {
-      const res = await bridge.beginNativeOAuth(provider)
-      if (res?.ok) {
-        const msg = typeof successMessage === 'function' ? successMessage(res) : successMessage
-        setFeedback(elements.oauthFeedback, msg, 'ok')
-      } else {
-        setFeedback(elements.oauthFeedback, formatOAuthError(res?.error || (res?.status ? `http-${res.status}` : ''), failFallback), 'error')
-      }
-    } catch {
-      setFeedback(elements.oauthFeedback, failFallback, 'error')
-    } finally {
-      oauthBusy = false
-      setOAuthButtonsDisabled(false)
-    }
-  }
-
-  elements.nativeOAuthBrowser?.addEventListener('click', () => {
-    void runOAuthFlow(
-      'browser',
-      '正在拉起系统浏览器…',
-      (res) =>
-        res.callbackMode === 'loopback'
-          ? '已在系统浏览器打开授权页，确认后将自动返回桌面端'
-          : '已在系统浏览器打开授权页，完成后请点击返回桌面端',
-      '拉起浏览器登录失败，请稍后重试。',
-    )
-  })
-
-  elements.nativeOAuthLinuxdo?.addEventListener('click', () => {
-    void runOAuthFlow(
-      'linuxdo',
-      '正在拉起系统浏览器…',
-      '已在浏览器打开 Linux.do 授权，完成后自动返回桌面端',
-      '拉起 Linux.do 登录失败，请稍后重试。',
-    )
-  })
-
-  elements.nativeOAuthGithub?.addEventListener('click', () => {
-    void runOAuthFlow(
-      'github',
-      '正在拉起 GitHub 关联…',
-      '已在浏览器打开 GitHub 关联授权',
-      '拉起 GitHub 关联失败，请稍后重试。',
-    )
   })
 
   function bindPreference(input, method) {
@@ -1160,6 +1182,7 @@ export function initializeShell() {
   bindPreference(elements.settingRemoteAccess, 'setRemoteAccess')
 
   elements.openLocalSettingsBtn?.addEventListener('click', async () => {
+    closeSettings()
     if (bridge?.localSettings?.open) {
       await bridge.localSettings.open()
     } else {

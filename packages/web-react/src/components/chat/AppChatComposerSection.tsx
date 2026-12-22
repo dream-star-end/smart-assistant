@@ -20,7 +20,12 @@ import { ConnectionStatusBanner, isDesktopOfflineBanner } from "./ConnectionStat
 import { QueuedSendListLazy } from "./lazyTimelineCards";
 import { buildAppChatTrayItems, resolveAdvisorModelLabel } from "./composerTrayProviders";
 import type { AppChatViewportProps } from "./AppChatViewport";
-import { type BannerKind, collapsedBannersLabel, resolveBanners } from "../../lib/bannerStack";
+import {
+  type BannerKind,
+  MAX_VISIBLE_BANNERS,
+  collapsedBannersLabel,
+  resolveBanners,
+} from "../../lib/bannerStack";
 import {
   canSteerQueuedMessageToSwarm,
   isDefiniteSteerRejectionError,
@@ -139,8 +144,8 @@ function AppChatSecondaryBanners(props: {
                     claim.commit();
                     toast(
                       res.wakeDelivery === "board_only_unwoken"
-                        ? `已转投讨论板（#${res.seq}），待成员下次读板可见`
-                        : `已投递至当前蜂群（#${res.seq}）`,
+                        ? "已发给协作团队，成员稍后将看到补充要求"
+                        : "已发给协作团队",
                       "success",
                     );
                   } catch (err) {
@@ -166,7 +171,7 @@ function AppChatBannerStack(
 ) {
   const { views, demo, gated, chatError, connBanner, bannersExpanded, setBannersExpanded, user } = props;
   const activeBannerKinds = computeBannerKinds(props);
-  const bannerCanCollapse = activeBannerKinds.length > 2;
+  const bannerCanCollapse = activeBannerKinds.length > MAX_VISIBLE_BANNERS;
   const bannerStack = resolveBanners(activeBannerKinds, bannersExpanded && bannerCanCollapse);
   const showBanner = (kind: BannerKind) => bannerStack.visible.includes(kind);
   const creditsDepleted =
@@ -489,7 +494,7 @@ export function AppChatComposerSection(
     queueExecutionHandoff(userId, deviceId);
     handleNew();
     setComposerPrefill({
-      text: `接着「${title}」继续：${window.location.origin}/s/${from}\n\n`,
+      text: `接着「${title}」继续：\n`,
       nonce: Date.now(),
       mode: "append",
     });

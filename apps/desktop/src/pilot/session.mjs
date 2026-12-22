@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseIntent, matchControls, isStop, needsStepConfirmation } from './intent.mjs'
 import { newMission, runAgent } from './agent-loop.mjs'
+import { roleLabel } from './proposal.mjs'
 import { pilotLimit } from './limits.mjs'
 import { frameId } from './scene.mjs'
 import { parseExcel } from './excel.mjs'
@@ -290,9 +291,12 @@ export function createPilotSession({ driver, plan, update, paint, store, confirm
             item = matches.find(c => same(c, choice.item))
             if (!item) throw stale()
           } else if (matches.length > 1) {
-            const options = matches.slice(0, 12).map(c => ({
-              id: String(++counter), item: c, name: label(c.name) + (c.role ? ' · ' + c.role : ''),
-            }))
+            const options = matches.slice(0, 12).map(c => {
+              const roleText = focus ? label(c.role) : roleLabel(c.role)
+              return {
+                id: String(++counter), item: c, name: label(c.name) + (roleText ? ' · ' + roleText : ''),
+              }
+            })
             pending = { options, windowId: bound, steps: steps.slice(i), remote, completed }
             if (!focus) {
               selection = { windowId: bound, items: options.map(o => o.item) }
@@ -393,8 +397,8 @@ export function createPilotSession({ driver, plan, update, paint, store, confirm
       try {
         emit({workflows:await store.list()})
         const row=await checkpoint?.read()
-        if (row && !active && !mission) emit({phase:'paused',message:'上次已回读 '+row.count+' 步'+
-          (row.pending?'，最后一步结果未知':'')+'。请先核对；不会自动续办。'})
+        if (row && !active && !mission) emit({phase:'paused',message:'上次已执行 '+row.count+' 步'+
+          (row.pending?'，最后一步结果尚未确认':'')+'，请先核对当前画面。'})
       } catch {emit({message:'无法读取本机流程或恢复记录'})}
     },
     async remember(name) {

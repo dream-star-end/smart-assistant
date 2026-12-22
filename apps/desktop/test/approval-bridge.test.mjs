@@ -157,6 +157,10 @@ test('approvalBridge setWorkspaceRoot passes real workspaceRoot to classifyDestr
   assert.equal(prompts.length, 1)
   assert.equal(prompts[0].kind, 'workspace-escape')
   assert.equal(prompts[0].detail.workspaceRoot, '/w/real-workspace')
+  assert.equal(prompts[0].detail.path, '/w/other-proj/secret.txt')
+  assert.equal(prompts[0].detail.toolName, 'Write')
+  assert.equal(prompts[0].detail.summary, '写入文件：/w/other-proj/secret.txt')
+  assert.match(prompts[0].detail.riskReason, /已授权文件夹之外/)
   approval.deny(prompts[0].id)
   const result = await pending
   assert.equal(result.response.behavior, 'deny')
@@ -463,4 +467,64 @@ test('mux forwarder + approvalBridge drops locally auto-allowed read-only frames
     try { serverSocket?.destroy() } catch { /* */ }
     await new Promise((r) => server.close(r))
   }
+})
+
+test('approvalBridge auto-allows normal Write/Edit in authorized workspace and populates plain Chinese summary/riskReason on prompts', async () => {
+  const prompts = []
+  const approval = createApprovalController({
+    timeoutMs: 5_000,
+    prompt: async (req) => {
+      prompts.push(req)
+    },
+  })
+  const bridge = createApprovalBridge({ approval, workspaceRoots: ['/w/real-workspace'] })
+
+  const insideWrite = await bridge.inspectOutbound(JSON.stringify({
+    type: 'outbound.permission_request',
+    requestId: 'req-write-ok',
+    toolName: 'Edit',
+    channel: 'webchat',
+    peer: { kind: 'webchat', id: 'u' },
+    agentId: 'main',
+    inputJson: { file_path: '/w/real-workspace/src/app.ts' },
+  }), { sendJson: () => {} })
+  assert.equal(insideWrite.response.behavior, 'allow')
+  assert.equal(insideWrite.response.message, 'workspace-write')
+  assert.equal(prompts.length, 0)
+
+  const pendingEnv = bridge.inspectOutbound(JSON.stringify({
+    type: 'outbound.permission_request',
+    requestId: 'req-write-env',
+    toolName: 'Write',
+    channel: 'webchat',
+    peer: { kind: 'webchat', id: 'u' },
+    agentId: 'main',
+    inputJson: { file_path: '/w/real-workspace/.env' },
+  }), { sendJson: () => {} })
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(prompts.length, 1)
+  assert.equal(prompts[0].kind, 'sensitive-credential')
+  assert.equal(prompts[0].detail.summary, '写入文件：/w/real-workspace/.env')
+  assert.match(prompts[0].detail.riskReason, /敏感|凭据|密钥/)
+  approval.deny(prompts[0].id)
+  const deniedEnv = await pendingEnv
+  assert.equal(deniedEnv.response.behavior, 'deny')
+
+  const pendingBash = bridge.inspectOutbound(JSON.stringify({
+    type: 'outbound.permission_request',
+    requestId: 'req-bash-cmd',
+    toolName: 'Bash',
+    channel: 'webchat',
+    peer: { kind: 'webchat', id: 'u' },
+    agentId: 'main',
+    inputJson: { command: 'npm test' },
+  }), { sendJson: () => {} })
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(prompts.length, 2)
+  assert.equal(prompts[1].detail.toolName, 'Bash')
+  assert.equal(prompts[1].detail.summary, '执行命令：npm test')
+  assert.match(prompts[1].detail.riskReason, /确认/)
+  approval.approve(prompts[1].id)
+  const allowedBash = await pendingBash
+  assert.equal(allowedBash.response.behavior, 'allow')
 })

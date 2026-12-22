@@ -109,7 +109,12 @@ test('More and application menus share descriptors and update enabled state by i
   })
   assert.deepEqual(
     application.map((group) => group.label),
-    ['转到', '查看', '文件'],
+    ['文件', '编辑', '查看'],
+  )
+  const winEditGroup = application.find((group) => group.label === '编辑')
+  assert.deepEqual(
+    winEditGroup.submenu.filter((item) => item.role).map((item) => item.role),
+    ['undo', 'redo', 'cut', 'copy', 'paste', 'delete', 'selectAll'],
   )
 
   const items = new Map()
@@ -131,7 +136,7 @@ test('macOS application menu includes App and standard Edit role groups without 
   })
   assert.deepEqual(
     application.map((group) => group.label),
-    ['从简', '编辑', '转到', '查看', '文件', '窗口'],
+    ['从简', '文件', '编辑', '查看', '窗口'],
   )
   const editGroup = application.find((group) => group.label === '编辑')
   const editRoles = editGroup.submenu.filter((item) => item.role).map((item) => item.role)

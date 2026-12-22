@@ -11,7 +11,7 @@ export function pilotModelLabel(model) {
 }
 const errors = {
   401: '请重新登录从简', 402: '当前额度不足，已暂停',
-  404: '当前服务器未开放通用代理，可关闭通用模式使用本机指令',
+  404: '当前服务暂不支持智能操作，请使用快捷指令',
   409: '重复请求已拦截，请先核对界面', 413: '观察范围太大，请缩小窗口后重试',
   429: '已达本次操作或服务额度，先检查已完成的步骤',
   504: '本次规划超时，已暂停',
@@ -60,7 +60,7 @@ export function createDecisionClient({ getAuth, fetchImpl = globalThis.fetch, mo
     if (['task', 'rev', 'seq', 'frame'].some(k => result[k] !== frame[k])) throw problem('已忽略过期的操作建议')
     const u = result.usage
     if (!u || ['input','output','reasoning','cached'].some(k => !Number.isSafeInteger(u[k]) || u[k] < 0)
-      || u.cached > u.input || u.reasoning > u.output) throw problem('服务未返回准确用量，已停止')
+      || u.cached > u.input || u.reasoning > u.output) throw problem('服务返回异常，已暂停操作')
     return result
   }
 }

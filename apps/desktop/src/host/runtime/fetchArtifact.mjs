@@ -68,21 +68,25 @@ function crc32(buf) {
   return (c ^ 0xffffffff) >>> 0
 }
 
+function corrupt(detail, message = '运行时损坏，安装包校验未通过，请重新连接重试') {
+  return new RuntimeCorruptError(message, { detail })
+}
+
 export function sanitizeZipEntryPath(rawName, destDir) {
   if (typeof rawName !== 'string' || rawName.length === 0) {
-    throw new RuntimeCorruptError('运行时损坏: empty zip entry name')
+    throw corrupt('empty zip entry name', '运行时损坏，压缩包内文件名无效，请重新连接重试')
   }
   if (rawName.includes('\0')) {
-    throw new RuntimeCorruptError(`运行时损坏: null byte in zip entry ${rawName}`)
+    throw corrupt(`null byte in zip entry ${rawName}`, '运行时损坏，压缩包内文件路径异常，请重新连接重试')
   }
   const normalizedSlashes = rawName.replace(/\\/g, '/')
   if (normalizedSlashes.startsWith('/') || /^[a-zA-Z]:/.test(normalizedSlashes)) {
-    throw new RuntimeCorruptError(`运行时损坏: absolute zip entry path ${rawName}`)
+    throw corrupt(`absolute zip entry path ${rawName}`, '运行时损坏，压缩包内文件路径异常，请重新连接重试')
   }
   const segments = normalizedSlashes.split('/').filter((seg) => seg.length > 0 && seg !== '.')
   for (const seg of segments) {
     if (seg === '..') {
-      throw new RuntimeCorruptError(`运行时损坏: zip-slip path traversal ${rawName}`)
+      throw corrupt(`zip-slip path traversal ${rawName}`, '运行时损坏，压缩包内文件路径异常，请重新连接重试')
     }
   }
   const resolvedRoot = path.resolve(destDir)
@@ -93,7 +97,7 @@ export function sanitizeZipEntryPath(rawName, destDir) {
   const cmpRoot = isWin ? resolvedRoot.toLowerCase() : resolvedRoot
   const cmpPrefix = isWin ? rootPrefix.toLowerCase() : rootPrefix
   if (cmpTarget !== cmpRoot && !cmpTarget.startsWith(cmpPrefix)) {
-    throw new RuntimeCorruptError(`运行时损坏: zip entry escapes destination ${rawName}`)
+    throw corrupt(`zip entry escapes destination ${rawName}`, '运行时损坏，压缩包内文件路径异常，请重新连接重试')
   }
   return {
     target,
@@ -108,7 +112,7 @@ export function extractZipSafely(zipPath, destDir, {
 } = {}) {
   const buf = readFileSync(zipPath)
   if (buf.length < 22) {
-    throw new RuntimeCorruptError('运行时损坏: zip file truncated')
+    throw corrupt('zip file truncated', '运行时损坏，下载的安装包不完整，请重新连接重试')
   }
   const minOffset = Math.max(0, buf.length - 65557)
   let eocdOffset = -1
@@ -122,16 +126,16 @@ export function extractZipSafely(zipPath, destDir, {
     }
   }
   if (eocdOffset < 0) {
-    throw new RuntimeCorruptError('运行时损坏: missing zip central directory')
+    throw corrupt('missing zip central directory', '运行时损坏，安装包结构不完整，请重新连接重试')
   }
   const entryCount = buf.readUInt16LE(eocdOffset + 10)
   const cdSize = buf.readUInt32LE(eocdOffset + 12)
   const cdOffset = buf.readUInt32LE(eocdOffset + 16)
   if (entryCount > maxEntries) {
-    throw new RuntimeCorruptError(`运行时损坏: zip exceeds max entry count (${entryCount})`)
+    throw corrupt(`zip exceeds max entry count (${entryCount})`, '运行时损坏，安装包文件数量超出限制，请重新连接重试')
   }
   if (cdOffset + cdSize > eocdOffset) {
-    throw new RuntimeCorruptError('运行时损坏: zip central directory out of bounds')
+    throw corrupt('zip central directory out of bounds', '运行时损坏，安装包结构异常，请重新连接重试')
   }
 
   mkdirSync(destDir, { recursive: true })
@@ -140,7 +144,7 @@ export function extractZipSafely(zipPath, destDir, {
   let cursor = cdOffset
   for (let idx = 0; idx < entryCount; idx += 1) {
     if (cursor + 46 > buf.length || buf.readUInt32LE(cursor) !== CENTRAL_SIG) {
-      throw new RuntimeCorruptError('运行时损坏: invalid zip central directory header')
+      throw corrupt('invalid zip central directory header', '运行时损坏，安装包目录信息异常，请重新连接重试')
     }
     const flags = buf.readUInt16LE(cursor + 8)
     const method = buf.readUInt16LE(cursor + 10)
@@ -155,17 +159,17 @@ export function extractZipSafely(zipPath, destDir, {
     const nameStart = cursor + 46
     const nameEnd = nameStart + nameLen
     if (nameEnd > buf.length) {
-      throw new RuntimeCorruptError('运行时损坏: zip entry name out of bounds')
+      throw corrupt('zip entry name out of bounds', '运行时损坏，安装包目录信息异常，请重新连接重试')
     }
     const rawName = buf.subarray(nameStart, nameEnd).toString('utf8')
     cursor = nameEnd + extraLen + commentLen
 
     if ((flags & 0x0001) !== 0) {
-      throw new RuntimeCorruptError(`运行时损坏: encrypted zip entry unsupported (${rawName})`)
+      throw corrupt(`encrypted zip entry unsupported (${rawName})`, '运行时损坏，不支持加密的运行时安装包')
     }
     const unixMode = (externalAttr >>> 16) & 0o170000
     if (unixMode === 0o120000) {
-      throw new RuntimeCorruptError(`运行时损坏: symlink entry forbidden in zip (${rawName})`)
+      throw corrupt(`symlink entry forbidden in zip (${rawName})`, '运行时损坏，安装包包含不允许的链接文件')
     }
 
     const { target, isDir, relativePosix } = sanitizeZipEntryPath(rawName, destDir)
@@ -175,14 +179,14 @@ export function extractZipSafely(zipPath, destDir, {
     }
 
     if (localHeaderOffset + 30 > buf.length || buf.readUInt32LE(localHeaderOffset) !== LOCAL_SIG) {
-      throw new RuntimeCorruptError(`运行时损坏: invalid local file header for ${rawName}`)
+      throw corrupt(`invalid local file header for ${rawName}`, '运行时损坏，安装包文件头损坏，请重新连接重试')
     }
     const localNameLen = buf.readUInt16LE(localHeaderOffset + 26)
     const localExtraLen = buf.readUInt16LE(localHeaderOffset + 28)
     const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen
     const dataEnd = dataStart + compressedSize
     if (dataEnd > buf.length) {
-      throw new RuntimeCorruptError(`运行时损坏: compressed payload out of bounds for ${rawName}`)
+      throw corrupt(`compressed payload out of bounds for ${rawName}`, '运行时损坏，安装包内容不完整，请重新连接重试')
     }
     const compressed = buf.subarray(dataStart, dataEnd)
     let payload
@@ -191,22 +195,25 @@ export function extractZipSafely(zipPath, destDir, {
     } else if (method === 8) {
       try {
         payload = inflateRawSync(compressed)
-      } catch {
-        throw new RuntimeCorruptError(`运行时损坏: deflate failed for ${rawName}`)
+      } catch (err) {
+        throw new RuntimeCorruptError('运行时损坏，安装包解压失败，请重新连接重试', {
+          detail: `deflate failed for ${rawName}`,
+          cause: err,
+        })
       }
     } else {
-      throw new RuntimeCorruptError(`运行时损坏: unsupported zip compression method ${method}`)
+      throw corrupt(`unsupported zip compression method ${method}`, '运行时损坏，安装包压缩格式不受支持')
     }
 
     if (payload.length !== uncompressedSize) {
-      throw new RuntimeCorruptError(`运行时损坏: uncompressed size mismatch for ${rawName}`)
+      throw corrupt(`uncompressed size mismatch for ${rawName}`, '运行时损坏，安装包解压大小校验未通过，请重新连接重试')
     }
     if (crc32(payload) !== expectedCrc) {
-      throw new RuntimeCorruptError(`运行时损坏: crc32 mismatch for ${rawName}`)
+      throw corrupt(`crc32 mismatch for ${rawName}`, '运行时损坏，安装包数据校验未通过，请重新连接重试')
     }
     totalBytes += payload.length
     if (totalBytes > maxTotalBytes) {
-      throw new RuntimeCorruptError('运行时损坏: zip uncompressed size exceeds limit')
+      throw corrupt('zip uncompressed size exceeds limit', '运行时损坏，安装包解压体积超出限制')
     }
 
     mkdirSync(path.dirname(target), { recursive: true })
@@ -234,7 +241,7 @@ export async function extractZipSafelyAsync(zipPath, destDir, {
     const info = await handle.stat()
     const fileSize = info.size
     if (fileSize < 22) {
-      throw new RuntimeCorruptError('运行时损坏: zip file truncated')
+      throw corrupt('zip file truncated', '运行时损坏，下载的安装包不完整，请重新连接重试')
     }
     const tailLen = Math.min(fileSize, 65557)
     const tailBuf = Buffer.alloc(tailLen)
@@ -250,17 +257,17 @@ export async function extractZipSafelyAsync(zipPath, destDir, {
       }
     }
     if (eocdInTail < 0) {
-      throw new RuntimeCorruptError('运行时损坏: missing zip central directory')
+      throw corrupt('missing zip central directory', '运行时损坏，安装包结构不完整，请重新连接重试')
     }
     const eocdOffset = fileSize - tailLen + eocdInTail
     const entryCount = tailBuf.readUInt16LE(eocdInTail + 10)
     const cdSize = tailBuf.readUInt32LE(eocdInTail + 12)
     const cdOffset = tailBuf.readUInt32LE(eocdInTail + 16)
     if (entryCount > maxEntries) {
-      throw new RuntimeCorruptError(`运行时损坏: zip exceeds max entry count (${entryCount})`)
+      throw corrupt(`zip exceeds max entry count (${entryCount})`, '运行时损坏，安装包文件数量超出限制，请重新连接重试')
     }
     if (cdOffset + cdSize > eocdOffset) {
-      throw new RuntimeCorruptError('运行时损坏: zip central directory out of bounds')
+      throw corrupt('zip central directory out of bounds', '运行时损坏，安装包结构异常，请重新连接重试')
     }
 
     const cdBuf = Buffer.alloc(cdSize)
@@ -276,7 +283,7 @@ export async function extractZipSafelyAsync(zipPath, destDir, {
 
     for (let idx = 0; idx < entryCount; idx += 1) {
       if (cursor + 46 > cdBuf.length || cdBuf.readUInt32LE(cursor) !== CENTRAL_SIG) {
-        throw new RuntimeCorruptError('运行时损坏: invalid zip central directory header')
+        throw corrupt('invalid zip central directory header', '运行时损坏，安装包目录信息异常，请重新连接重试')
       }
       const flags = cdBuf.readUInt16LE(cursor + 8)
       const method = cdBuf.readUInt16LE(cursor + 10)
@@ -291,17 +298,17 @@ export async function extractZipSafelyAsync(zipPath, destDir, {
       const nameStart = cursor + 46
       const nameEnd = nameStart + nameLen
       if (nameEnd > cdBuf.length) {
-        throw new RuntimeCorruptError('运行时损坏: zip entry name out of bounds')
+        throw corrupt('zip entry name out of bounds', '运行时损坏，安装包目录信息异常，请重新连接重试')
       }
       const rawName = cdBuf.subarray(nameStart, nameEnd).toString('utf8')
       cursor = nameEnd + extraLen + commentLen
 
       if ((flags & 0x0001) !== 0) {
-        throw new RuntimeCorruptError(`运行时损坏: encrypted zip entry unsupported (${rawName})`)
+        throw corrupt(`encrypted zip entry unsupported (${rawName})`, '运行时损坏，不支持加密的运行时安装包')
       }
       const unixMode = (externalAttr >>> 16) & 0o170000
       if (unixMode === 0o120000) {
-        throw new RuntimeCorruptError(`运行时损坏: symlink entry forbidden in zip (${rawName})`)
+        throw corrupt(`symlink entry forbidden in zip (${rawName})`, '运行时损坏，安装包包含不允许的链接文件')
       }
 
       const { target, isDir, relativePosix } = sanitizeZipEntryPath(rawName, destDir)
@@ -311,17 +318,17 @@ export async function extractZipSafelyAsync(zipPath, destDir, {
       }
 
       if (localHeaderOffset + 30 > fileSize) {
-        throw new RuntimeCorruptError(`运行时损坏: invalid local file header for ${rawName}`)
+        throw corrupt(`invalid local file header for ${rawName}`, '运行时损坏，安装包文件头损坏，请重新连接重试')
       }
       await handle.read(localHdr, 0, 30, localHeaderOffset)
       if (localHdr.readUInt32LE(0) !== LOCAL_SIG) {
-        throw new RuntimeCorruptError(`运行时损坏: invalid local file header for ${rawName}`)
+        throw corrupt(`invalid local file header for ${rawName}`, '运行时损坏，安装包文件头损坏，请重新连接重试')
       }
       const localNameLen = localHdr.readUInt16LE(26)
       const localExtraLen = localHdr.readUInt16LE(28)
       const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen
       if (dataStart + compressedSize > fileSize) {
-        throw new RuntimeCorruptError(`运行时损坏: compressed payload out of bounds for ${rawName}`)
+        throw corrupt(`compressed payload out of bounds for ${rawName}`, '运行时损坏，安装包内容不完整，请重新连接重试')
       }
 
       const compressed = Buffer.alloc(compressedSize)
@@ -334,22 +341,25 @@ export async function extractZipSafelyAsync(zipPath, destDir, {
       } else if (method === 8) {
         try {
           payload = await inflateRawAsync(compressed)
-        } catch {
-          throw new RuntimeCorruptError(`运行时损坏: deflate failed for ${rawName}`)
+        } catch (err) {
+          throw new RuntimeCorruptError('运行时损坏，安装包解压失败，请重新连接重试', {
+            detail: `deflate failed for ${rawName}`,
+            cause: err,
+          })
         }
       } else {
-        throw new RuntimeCorruptError(`运行时损坏: unsupported zip compression method ${method}`)
+        throw corrupt(`unsupported zip compression method ${method}`, '运行时损坏，安装包压缩格式不受支持')
       }
 
       if (payload.length !== uncompressedSize) {
-        throw new RuntimeCorruptError(`运行时损坏: uncompressed size mismatch for ${rawName}`)
+        throw corrupt(`uncompressed size mismatch for ${rawName}`, '运行时损坏，安装包解压大小校验未通过，请重新连接重试')
       }
       if (crc32(payload) !== expectedCrc) {
-        throw new RuntimeCorruptError(`运行时损坏: crc32 mismatch for ${rawName}`)
+        throw corrupt(`crc32 mismatch for ${rawName}`, '运行时损坏，安装包数据校验未通过，请重新连接重试')
       }
       totalBytes += payload.length
       if (totalBytes > maxTotalBytes) {
-        throw new RuntimeCorruptError('运行时损坏: zip uncompressed size exceeds limit')
+        throw corrupt('zip uncompressed size exceeds limit', '运行时损坏，安装包解压体积超出限制')
       }
 
       await mkdirAsync(path.dirname(target), { recursive: true })
@@ -367,10 +377,11 @@ export async function extractZipSafelyAsync(zipPath, destDir, {
 }
 
 export class RuntimeCorruptError extends Error {
-  constructor(message = '运行时损坏') {
-    super(message)
+  constructor(message = '运行时损坏，文件校验未通过，请重新连接重试', { detail, cause } = {}) {
+    super(message, cause ? { cause } : undefined)
     this.name = 'RuntimeCorruptError'
     this.code = 'RUNTIME_CORRUPT'
+    if (detail) this.detail = String(detail)
   }
 }
 
@@ -441,7 +452,7 @@ export async function sha256File(filePath) {
   return hash.digest('hex')
 }
 
-function downloadHttps({ parsed, dest, tls, expected, timeoutMs = ARTIFACT_DOWNLOAD_TIMEOUT_MS }) {
+function downloadHttps({ parsed, dest, tls, expected, timeoutMs = ARTIFACT_DOWNLOAD_TIMEOUT_MS, onProgress }) {
   return new Promise((resolve, reject) => {
     let settled = false
     const hash = createHash('sha256')
@@ -469,24 +480,51 @@ function downloadHttps({ parsed, dest, tls, expected, timeoutMs = ARTIFACT_DOWNL
     }, (res) => {
       if ((res.statusCode || 500) !== 200) {
         res.resume()
-        finish(new Error(`artifact HTTP ${res.statusCode}`))
+        const err = new Error('运行时组件下载失败，请稍后重试')
+        err.code = 'ARTIFACT_HTTP'
+        err.status = res.statusCode
+        err.detail = `artifact HTTP ${res.statusCode}`
+        finish(err)
         return
       }
-      res.on('data', (chunk) => hash.update(chunk))
+      const declaredTotal = Number(res.headers['content-length'] || 0)
+      const totalBytes = Number.isFinite(declaredTotal) && declaredTotal > 0 ? declaredTotal : null
+      let receivedBytes = 0
+      let lastReportedBytes = 0
+      const reportProgress = (force = false) => {
+        if (typeof onProgress !== 'function') return
+        if (!force && receivedBytes - lastReportedBytes < 131_072) return
+        lastReportedBytes = receivedBytes
+        onProgress({
+          stage: 'downloading',
+          receivedBytes,
+          totalBytes,
+          percent: totalBytes ? Math.min(100, Math.round((receivedBytes / totalBytes) * 100)) : null,
+        })
+      }
+      reportProgress(true)
+      res.on('data', (chunk) => {
+        hash.update(chunk)
+        receivedBytes += chunk.length
+        reportProgress(false)
+      })
       res.on('error', (err) => finish(err))
       res.pipe(file)
       file.on('finish', () => {
+        reportProgress(true)
+        onProgress?.({ stage: 'verifying', receivedBytes, totalBytes, percent: 100 })
         const digest = hash.digest('hex')
         if (digest !== expected) {
-          finish(new RuntimeCorruptError('运行时损坏'))
+          finish(corrupt(`sha256 mismatch: expected ${expected}, got ${digest}`, '运行时损坏，下载文件校验未通过，请重新连接重试'))
           return
         }
         finish(null, digest)
       })
     })
     req.setTimeout(timeoutMs, () => {
-      const err = new Error('artifact download timeout')
+      const err = new Error('运行时组件下载超时，请检查网络后重试')
       err.code = 'TIMEOUT'
+      err.detail = 'artifact download timeout'
       req.destroy(err)
       finish(err)
     })
@@ -502,17 +540,18 @@ async function verifyExtractedEntryAsync(extractDir, entryRelativePath) {
   try {
     info = await statAsync(target)
   } catch {
-    throw new RuntimeCorruptError(`运行时损坏: missing expected entry ${entryRelativePath}`)
+    throw corrupt(`missing expected entry ${entryRelativePath}`, '运行时损坏，缺少核心启动文件，请重新连接重试')
   }
   if (!info.isFile()) {
-    throw new RuntimeCorruptError(`运行时损坏: missing expected entry ${entryRelativePath}`)
+    throw corrupt(`missing expected entry ${entryRelativePath}`, '运行时损坏，缺少核心启动文件，请重新连接重试')
   }
   return target
 }
 
-async function finalizeArtifact({ dest, dir, expected, downloaded, entryRelativePath, extractZip }) {
+async function finalizeArtifact({ dest, dir, expected, downloaded, entryRelativePath, extractZip, onProgress }) {
   const isZip = extractZip === true || (extractZip !== false && dest.toLowerCase().endsWith('.zip'))
   if (!isZip) {
+    onProgress?.({ stage: 'ready', downloaded })
     return { path: dest, downloaded }
   }
   const extractDir = path.join(dir, 'extracted')
@@ -521,6 +560,7 @@ async function finalizeArtifact({ dest, dir, expected, downloaded, entryRelative
     const marker = (await readFileAsync(markerPath, 'utf8')).trim().toLowerCase()
     if (marker === expected) {
       const entryPath = await verifyExtractedEntryAsync(extractDir, entryRelativePath)
+      onProgress?.({ stage: 'ready', downloaded, extracted: true })
       return {
         path: entryPath,
         extractDir,
@@ -532,6 +572,7 @@ async function finalizeArtifact({ dest, dir, expected, downloaded, entryRelative
   } catch {
     /* re-extract below if marker missing or entry vanished */
   }
+  onProgress?.({ stage: 'extracting' })
   const stagingDir = path.join(dir, `extracted.tmp.${process.pid}.${Date.now()}`)
   try {
     await extractZipSafelyAsync(dest, stagingDir)
@@ -544,6 +585,7 @@ async function finalizeArtifact({ dest, dir, expected, downloaded, entryRelative
     throw err
   }
   const entryPath = await verifyExtractedEntryAsync(extractDir, entryRelativePath)
+  onProgress?.({ stage: 'ready', downloaded, extracted: true })
   return {
     path: entryPath,
     extractDir,
@@ -563,6 +605,7 @@ export async function fetchArtifact({
   spkiPin,
   publicOrigin,
   caPem,
+  onProgress,
 }) {
   const expected = String(sha256).toLowerCase()
   const parsed = parseHttpsOrigin(url, 'artifactUrl')
@@ -573,16 +616,17 @@ export async function fetchArtifact({
   const dest = path.join(dir, filename || basenameFromUrl(url))
   const destExists = await statAsync(dest).then((s) => s.isFile()).catch(() => false)
   if (destExists) {
+    onProgress?.({ stage: 'verifying' })
     const got = await sha256File(dest)
     if (got === expected) {
-      return finalizeArtifact({ dest, dir, expected, downloaded: false, entryRelativePath, extractZip })
+      return finalizeArtifact({ dest, dir, expected, downloaded: false, entryRelativePath, extractZip, onProgress })
     }
     try { await unlinkAsync(dest) } catch { /* */ }
-    throw new RuntimeCorruptError('运行时损坏')
+    throw corrupt(`cached artifact sha256 mismatch: expected ${expected}, got ${got}`, '运行时损坏，本地缓存文件校验未通过，请重新连接重试')
   }
   const tmp = `${dest}.part`
   try {
-    await downloadHttps({ parsed, dest: tmp, tls, expected })
+    await downloadHttps({ parsed, dest: tmp, tls, expected, onProgress })
   } catch (err) {
     try { await unlinkAsync(tmp) } catch { /* */ }
     if (err && err.code === 'RUNTIME_CORRUPT') throw err
@@ -590,5 +634,5 @@ export async function fetchArtifact({
   }
   await renameAsync(tmp, dest)
   try { await chmodAsync(dest, 0o755) } catch { /* */ }
-  return finalizeArtifact({ dest, dir, expected, downloaded: true, entryRelativePath, extractZip })
+  return finalizeArtifact({ dest, dir, expected, downloaded: true, entryRelativePath, extractZip, onProgress })
 }

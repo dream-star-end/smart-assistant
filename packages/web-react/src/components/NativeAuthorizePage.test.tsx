@@ -159,7 +159,7 @@ describe("NativeAuthorizePage", () => {
     expect(login).toHaveBeenCalledWith("lin@example.com", "password123", "bypass");
   });
 
-  test("已登录态确认授权调用 POST /api/auth/native/authorize、自动跳转 callback_url 并提供再次打开与复制兜底", async () => {
+  test("已登录态确认授权调用 POST /api/auth/native/authorize、自动跳转 callback_url，不暴露协议黑话与无用复制按钮", async () => {
     const callbackUrl = `${LOOPBACK_REDIRECT}?code=${"c".repeat(43)}&state=${VALID_STATE}&profile_hint=https%3A%2F%2Fclaudeai.chat`;
     const deepLinkUrl = `openclaude://auth/callback?code=${"c".repeat(43)}&state=${VALID_STATE}&profile_hint=https%3A%2F%2Fclaudeai.chat`;
     const authState = createMockAuthState();
@@ -172,11 +172,6 @@ describe("NativeAuthorizePage", () => {
       expires_in: 60,
     });
     const navSpy = vi.spyOn(nativeAuthorizeNavigation, "assign").mockImplementation(() => {});
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText },
-      configurable: true,
-    });
 
     render(
       <NativeAuthorizePage
@@ -189,9 +184,12 @@ describe("NativeAuthorizePage", () => {
       />,
     );
 
+    expect(screen.getByRole("heading", { name: "登录从简桌面版" })).toBeInTheDocument();
     expect(screen.getByTestId("native-authorize-account-name")).toHaveTextContent("林从简");
     expect(screen.getByTestId("native-authorize-account-email")).toHaveTextContent("lin@example.com");
-    expect(screen.getByText("授予从简桌面端访问当前账号的独立会话")).toBeInTheDocument();
+    expect(screen.getByText("确认登录从简桌面版")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("本地回环安全回调");
+    expect(document.body.textContent).not.toContain("一次性 60 秒授权码");
 
     fireEvent.click(screen.getByTestId("native-authorize-confirm-btn"));
 
@@ -206,17 +204,15 @@ describe("NativeAuthorizePage", () => {
 
     expect(navSpy).toHaveBeenCalledWith(callbackUrl);
     expect(await screen.findByTestId("native-authorize-success")).toHaveTextContent(
-      "授权已完成，正在返回从简桌面端",
+      "授权完成，正在自动返回从简",
     );
+    expect(screen.queryByTestId("native-authorize-copy-btn")).toBeNull();
+    expect(document.body.textContent).not.toContain("复制授权链接");
+    expect(document.body.textContent).not.toContain("openclaude://");
 
-    // 兜底按钮：再次打开桌面端（使用 deep_link_url）
+    // 兜底按钮：打开从简桌面版（使用 deep_link_url）
     fireEvent.click(screen.getByTestId("native-authorize-reopen-btn"));
     expect(navSpy).toHaveBeenLastCalledWith(deepLinkUrl);
-
-    // 兜底按钮：复制授权链接
-    fireEvent.click(screen.getByTestId("native-authorize-copy-btn"));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(deepLinkUrl));
-    expect(await screen.findByText("已复制授权链接")).toBeInTheDocument();
   });
 
   test("点击「切换其他账号」调用 logout", () => {

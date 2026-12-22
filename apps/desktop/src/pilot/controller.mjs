@@ -82,7 +82,8 @@ export function createPilotController(electron, {
   }
   function paint(ctx, marks) {
     if (ctx !== current) return
-    const groups = marksByDisplay(screen, marks)
+    ctx.lastMarks = Array.isArray(marks) ? marks : []
+    const groups = marksByDisplay(screen, ctx.lastMarks)
     for (const [id, layer] of ctx.layers) {
       if (!groups.has(id)) {
         if (live(layer.window)) layer.window.destroy()
@@ -125,7 +126,7 @@ export function createPilotController(electron, {
     const driver = createDriver()
     const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
     const bar = makeWindow(barBounds(area, 84))
-    const ctx = { bar, layers: new Map(), ready: false, recording: false, processing: false }
+    const ctx = { bar, layers: new Map(), lastMarks: [], ready: false, recording: false, processing: false, lastTargetId: null }
     current = ctx
     const state = ctx.state = {
       phase: 'idle', message: '', transcript: '', target: '', level: 0, choices: [],
@@ -143,8 +144,10 @@ export function createPilotController(electron, {
     }
     const restore = async (id, signal) => {
       if (current !== ctx || !live(bar)) return
+      if (id) ctx.lastTargetId = id
+      const targetId = id || ctx.lastTargetId
       if (bar.isFocused()) {
-        if (id) await driver.restore?.(id, { signal })
+        if (targetId) await driver.restore?.(targetId, { signal })
         signal.throwIfAborted()
       }
       if (bar.isFocused()) {
@@ -152,6 +155,17 @@ export function createPilotController(electron, {
         await wait(65, undefined, { signal })
       }
       if (current === ctx && !bar.isVisible()) bar.showInactive()
+    }
+    const restoreAfterDialog = async signal => {
+      if (current !== ctx || !live(bar) || signal?.aborted) return
+      if (ctx.lastTargetId) {
+        try { await driver.restore?.(ctx.lastTargetId, { signal }) } catch { /* best-effort focus restore */ }
+      }
+      if (live(bar) && bar.isFocused()) {
+        bar.hide()
+        try { await wait(65, undefined, { signal }) } catch { /* aborted */ }
+        if (current === ctx && live(bar) && !bar.isVisible()) bar.showInactive()
+      }
     }
     ctx.session = createPilotSession({
       driver, plan: createPlanner({ getAuth }), update, decide:createDecision({getAuth, model:state.model}),
@@ -167,9 +181,11 @@ export function createPilotController(electron, {
             type:'question',icon:thumbnail.resize({width:240}),signal,
             message:'发送「'+app+'」当前窗口截图给 '+pilotModelLabel(state.model)+'？',
             detail:(partial?'当前窗口控件较多，部分区域未展开。':'')+'仅发送本次窗口截图，可能包含个人信息。取消则暂停操作。',
-            buttons:['取消','仅此一次'],defaultId:0,cancelId:0,
+            buttons:['取消','仅此一次'],defaultId:1,cancelId:0,
           })
-          return r.response===1 && !signal.aborted && current===ctx
+          const ok = r.response===1 && !signal.aborted && current===ctx
+          if (ok) await restoreAfterDialog(signal)
+          return ok
         },
       }),
       store: createWorkflowStore({ root: getRoot(), safeStorage }),
@@ -192,10 +208,13 @@ export function createPilotController(electron, {
       },
       confirm: async ({ app, detail, signal, verify }) => {
         const result = await dialog.showMessageBox(bar, {
-          type: 'question', message: detail, detail: '当前应用：' + app,
-          buttons: verify ? ['不确定，暂停','确认已生效'] : ['取消', '执行这一步'], defaultId: 0, cancelId: 0, signal,
+          type: 'question', message: detail,
+          ...(app ? { detail: '当前应用：' + app } : {}),
+          buttons: verify ? ['不确定，暂停','确认已生效'] : ['取消', '执行这一步'], defaultId: 1, cancelId: 0, signal,
         })
-        return result.response === 1 && !signal.aborted && current === ctx
+        const ok = result.response === 1 && !signal.aborted && current === ctx
+        if (ok) await restoreAfterDialog(signal)
+        return ok
       },
     })
     const cancelMic = () => {
@@ -233,6 +252,9 @@ export function createPilotController(electron, {
       try {
         if (choice) await ctx.session.select(choice)
         else if (state.agent && /^记住流程「[^「」]+」$/.test(text)) await ctx.session.remember(text.slice(5,-1))
+        else if (state.agent && /^(?:显示编号|清除标注|开始录制流程|取消录制|执行流程「[^「」]+」)$/.test(text)) {
+          await ctx.session.run(text, undefined, { agent: false, guide: false })
+        }
         else await ctx.session.run(text,undefined,{agent:state.agent,guide:state.guide})
       } finally {
         if (current === ctx && request === ctx.request && live(bar)) {
@@ -325,7 +347,7 @@ export function createPilotController(electron, {
     if (op === 'mode' && ['legacy','guide','agent'].includes(a)) {
       const unresolved = ctx.stop(ctx.state.model)
       ctx.update({agent:a!=='legacy',guide:a==='guide',phase:unresolved?'paused':'idle',progress:null,goal:'',
-        message:unresolved?ctx.state.message:a==='legacy'?'已切回本机指令与快问':a==='guide'?'只标注或核验，不代操作':'说出目标，操作前会请你确认'})
+        message:unresolved?ctx.state.message:a==='legacy'?'已切换为快捷指令':a==='guide'?'只标注位置和状态，不会代你点击':'说出你想做的事，我会一步步帮你完成'})
       return
     }
     if (op === 'continuous' && typeof a === 'boolean') {
@@ -347,21 +369,38 @@ export function createPilotController(electron, {
       ctx.bar.setBounds(barBounds(area, op === 'resize' ? a : bounds.height, bounds))
     }
   }
+  function relocate() {
+    const ctx = current
+    if (!ctx || !live(ctx.bar)) return
+    const bounds = ctx.bar.getBounds()
+    const display = screen.getDisplayMatching?.(bounds)
+      || screen.getPrimaryDisplay?.()
+      || screen.getAllDisplays?.()[0]
+    if (!display?.workArea) return
+    ctx.bar.setBounds(barBounds(display.workArea, bounds.height, bounds))
+    if (ctx.lastMarks?.length || ctx.layers.size > 0) {
+      paint(ctx, ctx.lastMarks || [])
+    }
+  }
   ipcMain.on('pilot:action', handle)
-  const events = [[powerMonitor, 'lock-screen'], [powerMonitor, 'suspend'], [screen, 'display-removed']]
+  const closeEvents = [[powerMonitor, 'lock-screen'], [powerMonitor, 'suspend']]
+  const onDisplayRemoved = () => relocate()
   const onMetrics = (_event, _display, changed) => {
-    // macOS panels can change the work area without changing screen
-    // coordinates. Do not close a newly opened bar on that notification.
-    if (!Array.isArray(changed) || changed.some(k => ['bounds', 'scaleFactor', 'rotation'].includes(k))) close()
+    // Reposition smoothly on display bounds/scale/rotation changes instead of killing active tasks.
+    if (!Array.isArray(changed) || changed.some(k => ['bounds', 'scaleFactor', 'rotation', 'workArea'].includes(k))) {
+      relocate()
+    }
   }
   screen.on('display-metrics-changed', onMetrics)
-  for (const [bus, event] of events) bus.on(event, close)
+  screen.on('display-removed', onDisplayRemoved)
+  for (const [bus, event] of closeEvents) bus.on(event, close)
   return { open, close, registered, dispose() {
     disposed = true
     close()
     ipcMain.removeListener('pilot:action', handle)
     screen.removeListener('display-metrics-changed', onMetrics)
-    for (const [bus, event] of events) bus.removeListener(event, close)
+    screen.removeListener('display-removed', onDisplayRemoved)
+    for (const [bus, event] of closeEvents) bus.removeListener(event, close)
     if (registered) globalShortcut.unregister(shortcut)
   } }
 }

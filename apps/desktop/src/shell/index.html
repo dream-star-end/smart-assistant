@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
-    <title>Clarvy</title>
+    <title>从简</title>
     <link rel="stylesheet" href="app://aurora-shell/shell.css" />
     <script type="module" src="app://aurora-shell/shell.mjs"></script>
   </head>
@@ -78,59 +78,9 @@
                   <rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M12 17v3m-4 0h8"/>
                 </svg>
               </span>
-              <span><strong id="local-title">本机工作区</strong><small id="local-summary">连接这台电脑，管理授权目录</small></span>
+              <span><strong id="local-title">我的电脑</strong><small id="local-summary">连接这台电脑，管理已授权文件夹</small></span>
               <span aria-hidden="true">›</span>
             </button>
-          </section>
-          <section class="settings-section" aria-labelledby="profiles-section-title">
-            <div class="section-head">
-              <h2 id="profiles-section-title">服务器</h2>
-              <span id="active-env-badge" class="env-pill">当前连接</span>
-            </div>
-            <ul id="profiles-list" class="profiles-list" aria-label="服务器实例列表"></ul>
-
-            <details class="settings-disclosure">
-              <summary>添加服务器</summary>
-            <form id="add-profile-form" class="add-profile-form">
-              <label class="field-label" for="profile-origin-input">服务器地址（HTTPS）</label>
-              <div class="form-row">
-                <input
-                  id="profile-origin-input"
-                  class="text-input"
-                  type="url"
-                  placeholder="https://example.com"
-                  autocomplete="off"
-                  spellcheck="false"
-                  required
-                />
-              </div>
-              <div class="form-row form-row-split">
-                <input
-                  id="profile-name-input"
-                  class="text-input"
-                  type="text"
-                  placeholder="显示名称（可选，留空自动识别）"
-                  maxlength="64"
-                  autocomplete="off"
-                />
-                <button id="add-profile-submit" class="secondary-button" type="submit">添加并连接</button>
-              </div>
-            </form>
-            </details>
-            <p id="profile-feedback" class="field-feedback" role="status" aria-live="polite"></p>
-          </section>
-
-          <section class="settings-section" aria-labelledby="native-auth-section-title">
-            <details class="settings-disclosure">
-            <summary id="native-auth-section-title">登录与账号关联</summary>
-            <p class="section-hint">在默认浏览器中确认账号，完成后自动返回从简。</p>
-            <div class="button-row">
-              <button id="native-oauth-browser" class="primary-small-button" type="button">在浏览器中登录（推荐）</button>
-              <button id="native-oauth-linuxdo" class="secondary-button" type="button">使用 Linux.do 浏览器登录</button>
-              <button id="native-oauth-github" class="secondary-button" type="button">关联 GitHub 账号</button>
-            </div>
-            <p id="oauth-feedback" class="field-feedback" role="status" aria-live="polite"></p>
-            </details>
           </section>
 
           <section class="settings-section" aria-labelledby="desktop-prefs-title">
@@ -192,13 +142,50 @@
             </details>
             <p id="update-signature" class="section-hint" hidden></p>
             <div class="button-row">
-              <button id="download-update-btn" class="primary-small-button" type="button" hidden>应用内下载更新</button>
+              <button id="download-update-btn" class="primary-small-button" type="button" hidden>立即更新</button>
               <button id="check-update-btn" class="secondary-button" type="button">检查更新</button>
               <button id="cancel-update-download-btn" class="secondary-button" type="button" hidden>取消下载</button>
               <button id="reveal-update-download-btn" class="secondary-button" type="button" hidden>打开所在文件夹</button>
               <button id="open-update-download-btn" class="secondary-button" type="button" hidden>浏览器下载</button>
             </div>
             <p id="update-install-hint" class="update-install-hint" hidden></p>
+          </section>
+
+          <section id="profiles-section" class="settings-section" aria-labelledby="profiles-section-title">
+            <details id="advanced-server-disclosure" class="settings-disclosure">
+              <summary id="advanced-server-summary">高级设置 → 连接私有/企业服务</summary>
+              <div class="section-head">
+                <h2 id="profiles-section-title">服务器</h2>
+                <span id="active-env-badge" class="env-pill" hidden>当前连接</span>
+              </div>
+              <ul id="profiles-list" class="profiles-list" aria-label="服务器列表"></ul>
+              <form id="add-profile-form" class="add-profile-form">
+                <label class="field-label" for="profile-origin-input">服务地址（HTTPS）</label>
+                <div class="form-row">
+                  <input
+                    id="profile-origin-input"
+                    class="text-input"
+                    type="url"
+                    placeholder="https://example.com"
+                    autocomplete="off"
+                    spellcheck="false"
+                    required
+                  />
+                </div>
+                <div class="form-row form-row-split">
+                  <input
+                    id="profile-name-input"
+                    class="text-input"
+                    type="text"
+                    placeholder="显示名称（可选，留空自动识别）"
+                    maxlength="64"
+                    autocomplete="off"
+                  />
+                  <button id="add-profile-submit" class="secondary-button" type="submit">添加并连接</button>
+                </div>
+              </form>
+              <p id="profile-feedback" class="field-feedback" role="status" aria-live="polite"></p>
+            </details>
           </section>
         </div>
       </section>

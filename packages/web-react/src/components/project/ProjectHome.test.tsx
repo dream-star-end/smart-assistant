@@ -4,6 +4,8 @@ import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectTab } from "../../hooks/useAppRoute";
 import { api } from "../../lib/api";
+import { resetDesktopExecutionEnvStoreForTest } from "../../hooks/useDesktopExecutionEnv";
+import { clearProjectCloudStart, peekProjectCloudStart } from "../../lib/sessionExecution";
 import { createMemoryAuthSession } from "../../lib/authSession";
 import type { ChatProject, ProjectAsset, Session } from "../../lib/types";
 import { loadBeforeAll } from "../../test/moduleLoad";
@@ -27,6 +29,8 @@ loadBeforeAll(prefetchMarkdownImpl);
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  resetDesktopExecutionEnvStoreForTest();
+  clearProjectCloudStart();
 });
 
 const project: ChatProject = {
@@ -480,5 +484,109 @@ describe("ProjectHome（Manus 2.0 轻项目空间）", () => {
     const h2 = renderHome();
     await waitFor(() => expect(screen.getByText("PROPOSAL.md")).toBeInTheDocument());
     expect(h2.onLoadArchived).not.toHaveBeenCalled();
+  });
+
+  it("桌面端未关联本机文件夹时，摘要行展示一键「关联本机文件夹」胶囊并直达原生选择器", async () => {
+    const origUa = navigator.userAgent;
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.5.3 (darwin; arm64)",
+      configurable: true,
+    });
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    vi.spyOn(api, "getDesktopDevices").mockResolvedValue({
+      local_mode_available: true,
+      kill_switch: false,
+      active_routing_mode: "desktop",
+      devices: [],
+    });
+    try {
+      renderHome();
+      const btn = await screen.findByTestId("project-home-bind-local-folder");
+      expect(btn).toHaveTextContent("关联本机文件夹");
+      fireEvent.click(btn);
+      expect(openSpy).toHaveBeenCalledWith("/__desktop/open-project?projectId=p1", "_blank");
+    } finally {
+      Object.defineProperty(navigator, "userAgent", { value: origUa, configurable: true });
+    }
+  });
+
+  it("绑定本机文件夹的电脑离线时：StartBox 阻断发送且保留输入内容，支持连接重试或改为云端新建对话", async () => {
+    vi.spyOn(api, "getDesktopDevices").mockResolvedValue({
+      local_mode_available: true,
+      kill_switch: false,
+      active_routing_mode: "desktop",
+      devices: [
+        {
+          id: "dev-mac-1",
+          public_name: "MacBook-Pro",
+          platform: "macos",
+          online: false,
+          routing_mode: "desktop",
+          cert_expires_at: null,
+          last_enrolled_at: null,
+          last_seen_at: null,
+          project_roots: [{ project_id: "p1", folder_name: "repo", path: "/Users/me/repo" }],
+        },
+      ],
+    });
+    const h = renderHome();
+    const guard = await screen.findByTestId("project-start-offline-guard");
+    expect(guard).toHaveTextContent("「MacBook-Pro」当前离线，消息不会自动转到云端。");
+
+    const input = screen.getByLabelText("在「V5 自用版改版」里开始") as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "帮我检查本地代码仓库" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    // 严禁清空输入框，也严禁静默落回云端发送！
+    expect(h.onStart).not.toHaveBeenCalled();
+    expect(input.value).toBe("帮我检查本地代码仓库");
+    expect(screen.getByTestId("project-start-connect-send")).toHaveTextContent("连接电脑后发送");
+    expect(screen.getByTestId("project-start-cloud-fallback")).toHaveTextContent("改为云端新建对话");
+
+    // 点击「改为云端新建对话」→ 写入一次性云端标记并带原草稿提交
+    fireEvent.click(screen.getByTestId("project-start-cloud-fallback"));
+    expect(peekProjectCloudStart("p1")).toBe(true);
+    expect(h.onStart).toHaveBeenCalledWith("帮我检查本地代码仓库");
+    expect(input.value).toBe("");
+  });
+
+  it("onStart 返回 false 时保留 StartBox 输入内容不清空", () => {
+    const onStart = vi.fn(() => false);
+    renderHome({ onStart });
+    const input = screen.getByLabelText("在「V5 自用版改版」里开始") as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "重要草稿内容" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onStart).toHaveBeenCalledWith("重要草稿内容");
+    expect(input.value).toBe("重要草稿内容");
+  });
+
+  it("文件页签清晰区分「参考资料」「电脑本地文件夹」「云端临时工作目录」，不出现同屏两个项目文件夹", async () => {
+    vi.spyOn(api, "getDesktopDevices").mockResolvedValue({
+      local_mode_available: true,
+      kill_switch: false,
+      active_routing_mode: "desktop",
+      devices: [
+        {
+          id: "dev-mac-1",
+          public_name: "MacBook-Pro",
+          platform: "macos",
+          online: true,
+          routing_mode: "desktop",
+          cert_expires_at: null,
+          last_enrolled_at: null,
+          last_seen_at: null,
+          project_roots: [{ project_id: "p1", folder_name: "repo", path: "/Users/me/repo" }],
+        },
+      ],
+    });
+    renderHome({
+      tab: "files",
+      project: { ...project, boardProjectId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" },
+    });
+    const filesPanel = within(screen.getByRole("tabpanel"));
+    expect(await filesPanel.findByRole("heading", { name: "参考资料" })).toBeInTheDocument();
+    expect(await filesPanel.findByRole("heading", { name: "电脑本地文件夹" })).toBeInTheDocument();
+    expect(filesPanel.getByText(/查看云端临时工作目录/)).toBeInTheDocument();
+    expect(filesPanel.queryByRole("heading", { name: "项目文件夹" })).toBeNull();
   });
 });

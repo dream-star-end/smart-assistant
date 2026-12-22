@@ -9,6 +9,47 @@ import { classifyDestructiveOp } from './workspace/approval.mjs'
 
 export const PASSTHROUGH_WEB_UI_TOOLS = Object.freeze(['AskUserQuestion'])
 
+export const APPROVAL_RISK_DESCRIPTIONS = Object.freeze({
+  'workspace-escape': '目标路径位于已授权文件夹之外',
+  'sensitive-credential': '涉及敏感配置、密钥或凭据文件',
+  'system-disk': '涉及系统目录、磁盘根目录或用户主目录',
+  'rm-rf': '将递归删除文件或目录，删除后无法恢复',
+  'delete-directory': '将删除目录及其中内容，操作不可撤销',
+  'git-reset-hard': '将重置或清理 Git 工作区，未提交改动会丢失',
+  'git-push-force': '将强制覆盖远程 Git 分支历史',
+  format: '涉及磁盘格式化等高危系统操作',
+  'destructive-shell': '包含高危或不可逆的终端命令',
+  unknown: '需要你确认后才能执行此本机操作',
+})
+
+export function describeApprovalRisk(reason) {
+  const key = typeof reason === 'string' ? reason.trim().toLowerCase() : ''
+  return APPROVAL_RISK_DESCRIPTIONS[key] || APPROVAL_RISK_DESCRIPTIONS.unknown
+}
+
+function compactText(value, maxLen = 120) {
+  const single = String(value || '').replace(/\s+/g, ' ').trim()
+  if (single.length <= maxLen) return single
+  return `${single.slice(0, maxLen - 1)}…`
+}
+
+export function summarizeApprovalAction({ toolName = '', path = '', command = '', url = '' } = {}) {
+  const lower = String(toolName || '').trim().toLowerCase()
+  const target = String(path || '').trim()
+  const cmd = compactText(command)
+  const href = String(url || '').trim()
+  if (lower === 'write') return target ? `写入文件：${target}` : '写入文件'
+  if (lower === 'edit' || lower === 'multiedit') return target ? `修改文件：${target}` : '修改文件'
+  if (lower === 'read') return target ? `读取文件：${target}` : '读取文件'
+  if (lower === 'bash' || lower === 'shell' || (!lower && cmd)) {
+    return cmd ? `执行命令：${cmd}` : '执行终端命令'
+  }
+  if (lower === 'webfetch') return href ? `访问网络：${href}` : '发起网络请求'
+  if (cmd) return `执行命令：${cmd}`
+  if (target) return `${toolName || '本机操作'}：${target}`
+  return `执行操作：${toolName || '未知工具'}`
+}
+
 function isPassthroughTool(toolName) {
   if (typeof toolName !== 'string' || !toolName) return false
   const lower = toolName.trim().toLowerCase()
@@ -75,6 +116,15 @@ function normalizeRootList(roots, fallbackRoot) {
   return out
 }
 
+function extractTargetPath(input = {}) {
+  if (typeof input.path === 'string' && input.path) return input.path
+  if (typeof input.file_path === 'string' && input.file_path) return input.file_path
+  if (typeof input.target === 'string' && input.target) return input.target
+  if (typeof input.directory === 'string' && input.directory) return input.directory
+  if (typeof input.dir === 'string' && input.dir) return input.dir
+  return ''
+}
+
 export function classifyPermissionFrame(request, { workspaceRoot, workspaceRoots } = {}) {
   if (isPassthroughTool(request?.toolName)) {
     return {
@@ -86,16 +136,7 @@ export function classifyPermissionFrame(request, { workspaceRoot, workspaceRoots
   }
   const input = request?.input || {}
   const command = typeof input.command === 'string' ? input.command : ''
-  const target =
-    typeof input.path === 'string'
-      ? input.path
-      : typeof input.file_path === 'string'
-        ? input.file_path
-        : typeof input.directory === 'string'
-          ? input.directory
-          : typeof input.dir === 'string'
-            ? input.dir
-            : ''
+  const target = extractTargetPath(input)
   // Only trust host-supplied workspace roots; never honor untrusted tool input or frame fields.
   const effectiveWorkspaceRoots = normalizeRootList(workspaceRoots, workspaceRoot)
   const effectiveWorkspaceRoot = effectiveWorkspaceRoots[0]
@@ -156,18 +197,34 @@ export function createApprovalBridge({
       ...(root ? { workspaceRoot: root } : {}),
       ...(roots.length > 0 ? { workspaceRoots: roots } : {}),
     })
-    if (classified.readOnly === true && classified.needsApproval === false) {
-      return buildPermissionResponse(request, { approved: true, message: 'read-only' })
+    if (classified.needsApproval === false) {
+      return buildPermissionResponse(request, {
+        approved: true,
+        message: classified.reason || (classified.readOnly === true ? 'read-only' : 'allowed'),
+      })
     }
     if (!approval || typeof approval.requestApproval !== 'function') {
       return buildPermissionResponse(request, { approved: false, message: 'no-approval-controller' })
     }
+    const targetPath = extractTargetPath(request.input || {})
+    const command = typeof request.input?.command === 'string' ? request.input.command : ''
+    const url = typeof request.input?.url === 'string' ? request.input.url : ''
+    const summary = summarizeApprovalAction({
+      toolName: request.toolName,
+      path: targetPath,
+      command,
+      url,
+    })
+    const riskReason = describeApprovalRisk(classified.reason)
     const outcome = await approval.requestApproval({
       kind: classified.reason,
       command: request.input?.command,
       detail: {
-        path: request.input?.path || request.input?.file_path || request.input?.directory || request.input?.dir,
+        ...(targetPath ? { path: targetPath } : {}),
         toolName: request.toolName,
+        ...(command ? { command } : {}),
+        summary,
+        riskReason,
         requestId: request.requestId,
         ...(root ? { workspaceRoot: root } : {}),
         ...(roots.length > 0 ? { workspaceRoots: roots } : {}),

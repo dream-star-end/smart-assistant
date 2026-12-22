@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { useState } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { api } from '../../lib/api'
+import * as desktopClientEnv from '../../lib/desktopClientEnv'
+import * as desktopNotifyPref from '../../lib/desktopNotifyPref'
 import { createMemoryAuthSession } from '../../lib/authSession'
 import type { PrefsView } from '../../lib/modelPreferences'
 import type { AuthSession } from '../../lib/types'
@@ -262,7 +264,7 @@ describe('PreferencesTab · 主题同步与无障碍锚点', () => {
     expect(onSetTheme).toHaveBeenCalledWith('dark')
     await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ theme: 'dark' }))
 
-    fireEvent.click(screen.getByRole('button', { name: '自动' }))
+    fireEvent.click(screen.getByRole('button', { name: '跟随系统' }))
     expect(onSetTheme).toHaveBeenCalledWith('system')
     await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ theme: 'auto' }))
 
@@ -293,12 +295,12 @@ describe('PreferencesTab · 主题同步与无障碍锚点', () => {
       'settings-pref-theme',
       'settings-pref-model',
       'settings-pref-iui',
-      'settings-pref-privacy',
       'settings-pref-send-key',
       'settings-pref-notify',
     ]) {
       expect(container.querySelector(`#${id}`)).not.toBeNull()
     }
+    expect(container.querySelector('#settings-pref-privacy')).toBeNull()
 
     const hotkeysView = render(<BuiltinHotkeysTable />)
     expect(hotkeysView.container.querySelector('#settings-pref-hotkeys')).not.toBeNull()
@@ -312,23 +314,42 @@ describe('PreferencesTab · 主题同步与无障碍锚点', () => {
     expect(clearBtn).toHaveClass('[@media(hover:none)]:size-9')
   })
 
-  test('隐私与助手区域提供「自动从对话中学习记忆（Auto-Dream）」全局开关并写入 auto_dream_enabled', async () => {
+  test('通用偏好不再重复渲染单会话称呼与 Auto-Dream 开关', () => {
     vi.spyOn(api, 'getPublicModels').mockResolvedValue({ models: [], lockedModels: [] })
-    const onPatch = vi.fn(async () => {})
     render(
       <PreferencesTab
         auth={auth}
+        activeSessionId="s1"
         prefs={{ auto_dream_enabled: false }}
         theme="light"
         onSetTheme={() => {}}
-        onPatch={onPatch}
+        onPatch={async () => {}}
       />,
     )
 
-    const toggle = screen.getByRole('switch', { name: '自动从对话中学习记忆（Auto-Dream）' })
-    expect(toggle).toHaveAttribute('aria-checked', 'false')
-    fireEvent.click(toggle)
-    await waitFor(() => expect(onPatch).toHaveBeenCalledWith({ auto_dream_enabled: true }))
+    expect(screen.queryByRole('switch', { name: /Auto-Dream/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('switch', { name: '本会话使用称呼' })).not.toBeInTheDocument()
+  })
+
+  test('桌面客户端下通知被拒提示改为系统通知设置而非地址栏站点设置', () => {
+    vi.spyOn(api, 'getPublicModels').mockResolvedValue({ models: [], lockedModels: [] })
+    vi.spyOn(desktopClientEnv, 'isRunningInDesktopApp').mockReturnValue(true)
+    vi.spyOn(desktopNotifyPref, 'getDesktopNotifyState').mockReturnValue({
+      enabled: false,
+      permission: 'denied',
+    })
+    render(
+      <PreferencesTab
+        auth={auth}
+        prefs={{}}
+        theme="system"
+        onSetTheme={() => {}}
+        onPatch={async () => {}}
+      />,
+    )
+
+    expect(screen.getByText('请在系统通知设置中允许「从简」发送通知')).toBeInTheDocument()
+    expect(screen.queryByText(/地址栏站点设置/)).not.toBeInTheDocument()
   })
 
   test('思考深度使用药丸圆点滑块渲染并写入 default_effort', async () => {

@@ -436,7 +436,7 @@ describe("MemoryAutomationModal & scope=memory 技能彻底剥离", () => {
       </TooltipProvider>,
     );
 
-    expect(await screen.findByText("最近一次自动学习回执")).toBeInTheDocument();
+    expect(await screen.findByText("最近一次自动学习记忆回执")).toBeInTheDocument();
     expect(await screen.findByText("已收纳笔记")).toBeInTheDocument();
     expect(healthSpy).toHaveBeenCalledWith(auth, "main", { scope: "memory" });
 
@@ -494,7 +494,7 @@ describe("MemoryAutomationModal & scope=memory 技能彻底剥离", () => {
 
     expect(await screen.findByTestId("memory-automation-modal")).toBeInTheDocument();
     await waitFor(() => expect(reportSpy).toHaveBeenCalled());
-    expect(screen.queryByText("最近一次自动学习回执")).not.toBeInTheDocument();
+    expect(screen.queryByText("最近一次自动学习记忆回执")).not.toBeInTheDocument();
     expect(screen.queryByText(/本次整理未完成/)).not.toBeInTheDocument();
   });
 });

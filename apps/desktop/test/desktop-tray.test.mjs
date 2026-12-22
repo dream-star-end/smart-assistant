@@ -172,7 +172,7 @@ test('hideWindowForTray exits macOS native fullscreen before hiding to prevent b
   assert.deepEqual(winEvents, ['hide'])
 })
 
-test('buildTrayMenuTemplate exposes show/hide, tray toggle, local mode, dedicated settings entries, and quit', () => {
+test('buildTrayMenuTemplate exposes slim 6-7 item tray menu without low-frequency toggles', () => {
   const calls = []
   const hidden = buildTrayMenuTemplate({
     windowVisible: false,
@@ -182,68 +182,52 @@ test('buildTrayMenuTemplate exposes show/hide, tray toggle, local mode, dedicate
     localMode: 'cloud',
     onShow: () => calls.push('show'),
     onHide: () => calls.push('hide'),
-    onToggleCloseToTray: (value) => calls.push(['toggle', value]),
-    onToggleAutoLaunch: (value) => calls.push(['autoLaunch', value]),
     onToggleLocalMode: (value) => calls.push(['local', value]),
     onOpenLocalSettings: () => calls.push('openLocalSettings'),
-    onOpenDownloads: () => calls.push('openDownloads'),
+    onOpenPilot: () => calls.push('openPilot'),
     onOpenSettings: () => calls.push('openSettings'),
     onCheckUpdates: () => calls.push('checkUpdates'),
     onShowAbout: () => calls.push('showAbout'),
     onQuit: () => calls.push('quit'),
   })
-  assert.equal(hidden[0].label, '显示主窗口')
+  assert.equal(hidden.filter((item) => item.type !== 'separator').length, 6)
+  assert.equal(hidden[0].label, '显示从简')
   hidden[0].click()
-  assert.equal(hidden[1].type, 'checkbox')
-  assert.equal(hidden[1].label, '关闭时最小化到托盘')
-  assert.equal(hidden[1].checked, false)
-  hidden[1].click({ checked: true })
-  assert.equal(hidden[2].type, 'separator')
-  assert.equal(hidden[3].type, 'checkbox')
-  assert.equal(hidden[3].label, '本地模式:关')
-  hidden[3].click({ checked: true })
+  assert.equal(hidden[1].type, 'separator')
+  assert.equal(hidden[2].label, '我的电脑：未开启')
+  hidden[2].click()
 
-  const openLocal = hidden.find((item) => item.label === '本机工作区设置…')
-  const openSettings = hidden.find((item) => item.label === '服务器与设置…')
-  const autoLaunch = hidden.find((item) => item.label === '开机自启')
-  const checkUpdates = hidden.find((item) => item.label === '检查更新')
+  const pilot = hidden.find((item) => item.label === '从简桌面助手')
+  const openSettings = hidden.find((item) => item.label === '桌面设置…')
   const about = hidden.find((item) => item.label === '关于从简')
   const quit = hidden.find((item) => item.label === '退出')
-  assert.ok(openLocal && openSettings && autoLaunch && checkUpdates && about && quit)
-  assert.equal(autoLaunch.type, 'checkbox')
-  assert.equal(autoLaunch.checked, false)
+  assert.ok(pilot && openSettings && about && quit)
+  assert.equal(hidden.some((item) => item.label === '开机自启'), false)
+  assert.equal(hidden.some((item) => item.label === '关闭时最小化到托盘'), false)
 
-  openLocal.click()
-  hidden.find(item => item.label === '下载记录').click()
+  pilot.click()
   openSettings.click()
-  autoLaunch.click({ checked: true })
-  checkUpdates.click()
   about.click()
   quit.click()
 
   assert.deepEqual(calls, [
     'show',
-    ['toggle', true],
-    ['local', true],
     'openLocalSettings',
-    'openDownloads',
+    'openPilot',
     'openSettings',
-    ['autoLaunch', true],
-    'checkUpdates',
     'showAbout',
     'quit',
   ])
 
   const visible = buildTrayMenuTemplate({
     windowVisible: true,
-    closeToTray: true,
-    autoLaunch: true,
+    localModeEnabled: true,
+    localMode: 'local',
     onHide: () => calls.push('hide'),
   })
-  assert.equal(visible[0].label, '隐藏主窗口')
+  assert.equal(visible[0].label, '隐藏从简')
+  assert.equal(visible[2].label, '我的电脑：已就绪')
   visible[0].click()
-  assert.equal(visible[1].checked, true)
-  assert.equal(visible.find((item) => item.label === '开机自启')?.checked, true)
   assert.deepEqual(calls.at(-1), 'hide')
 })
 
@@ -270,7 +254,7 @@ test('createDesktopTray rebuilds the menu, shows on click, and forwards all call
       buildFromTemplate: (template) => template,
     },
     icon: { id: 'icon' },
-    tooltip: 'Clarvy',
+    tooltip: '从简',
     getState: () => ({
       windowVisible: false,
       closeToTray: false,
@@ -289,9 +273,8 @@ test('createDesktopTray rebuilds the menu, shows on click, and forwards all call
     onQuit: () => {},
   })
   assert.equal(trayApi.tray.icon.id, 'icon')
-  assert.ok(typeof trayApi.tray.tooltip === 'string')
-  assert.equal(menus[0][0].label, '显示主窗口')
-  assert.equal(menus[0].find((item) => item.label === '开机自启')?.checked, true)
+  assert.equal(trayApi.tray.tooltip, '从简 · 我的电脑：未开启')
+  assert.equal(menus[0][0].label, '显示从简')
   handlers.get('click')()
   assert.equal(menus.includes('shown'), true)
 })
@@ -310,7 +293,7 @@ test('buildTrayMenuTemplate dynamically adapts update label and click action to 
     onOpenSettings: () => calls.push('settings'),
     onCheckUpdates: () => calls.push('check'),
   })
-  const installItem = readyWin.find((item) => item.label === '重启以更新 (v0.6.0)')
+  const installItem = readyWin.find((item) => item.label === '重启并更新 (v0.6.0)')
   assert.ok(installItem)
   installItem.click()
 

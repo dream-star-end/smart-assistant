@@ -36,7 +36,15 @@ import {
 } from "../billing/subscription.js";
 import { listOrgSubscriptionPlans } from "../org/orgSubscriptions.js";
 import { getBalanceBreakdown } from "../billing/spend.js";
-import { createPackOrder, createSubscriptionOrder } from "../payment/orders.js";
+import {
+  PACK_PLAN_CODE,
+  createPackOrder,
+  createSubscriptionOrder,
+  findReusablePendingOrder,
+  getPlanByCode,
+  runPendingCheckoutSingleflight,
+  savePendingOrderCheckoutQr,
+} from "../payment/orders.js";
 import {
   isPaymentUpstreamError,
   resolvePaymentGatewayFromDeps,
@@ -180,38 +188,62 @@ async function createOrderAndQr(
   if (!gateway.ready || !gateway.activeProvider) {
     throw new HttpError(503, "PAYMENT_NOT_READY", "payment gateway is not configured");
   }
-  const order = await createSubscriptionOrder({
-    userId: args.userId,
-    kind: args.kind,
-    planCode: args.planCode,
-    fromPlanCode: args.fromPlanCode ?? null,
-    amountCents: args.amountCents,
-    credits: args.credits,
-    provider: gateway.activeProvider,
-  });
-  await recordProductFrictionEvent({
-    correlation: order.order_no,
-    userId: order.user_id,
-    surface: "payment",
-    stage: "checkout",
-    code: `${order.kind}_${order.plan_code ?? "none"}`.replace(/[^A-Za-z0-9_]/g, "_").slice(0, 64),
-    outcome: "succeeded",
-  }).catch(() => {});
-  let qr: { qrcodeUrl: string; mobileUrl: string | null };
-  try {
-    qr = await gateway.createCheckoutQr({
-      orderNo: order.order_no,
-      amountCents: order.amount_cents,
-      title: args.title,
-      attach: `user:${args.userId}`,
-      expiresAt: order.expires_at,
-      provider: order.provider,
+  const activeProvider = gateway.activeProvider;
+  const fromPlanCode = args.fromPlanCode ?? null;
+  const singleflightKey =
+    `u:${args.userId}:p:${activeProvider}:k:${args.kind}:pl:${args.planCode}:f:${fromPlanCode ?? ""}:a:${args.amountCents}:c:${args.credits}`;
+  const { order, qr } = await runPendingCheckoutSingleflight(singleflightKey, async () => {
+    const reusable = await findReusablePendingOrder({
+      userId: args.userId,
+      provider: activeProvider,
+      kind: args.kind,
+      planCode: args.planCode,
+      fromPlanCode,
+      amountCents: args.amountCents,
+      credits: args.credits,
     });
-  } catch (err) {
-    await recordQrIssueFailure(order);
-    if (isPaymentUpstreamError(err)) throw new HttpError(502, err.code, err.message);
-    throw err;
-  }
+    if (reusable) return reusable;
+
+    const newOrder = await createSubscriptionOrder({
+      userId: args.userId,
+      kind: args.kind,
+      planCode: args.planCode,
+      fromPlanCode,
+      amountCents: args.amountCents,
+      credits: args.credits,
+      provider: activeProvider,
+    });
+    await recordProductFrictionEvent({
+      correlation: newOrder.order_no,
+      userId: newOrder.user_id,
+      surface: "payment",
+      stage: "checkout",
+      code: `${newOrder.kind}_${newOrder.plan_code ?? "none"}`.replace(/[^A-Za-z0-9_]/g, "_").slice(0, 64),
+      outcome: "succeeded",
+    }).catch(() => {});
+    let issuedQr: { qrcodeUrl: string; mobileUrl: string | null };
+    try {
+      issuedQr = await gateway.createCheckoutQr({
+        orderNo: newOrder.order_no,
+        amountCents: newOrder.amount_cents,
+        title: args.title,
+        attach: `user:${args.userId}`,
+        expiresAt: newOrder.expires_at,
+        provider: newOrder.provider,
+      });
+    } catch (err) {
+      await recordQrIssueFailure(newOrder);
+      if (isPaymentUpstreamError(err)) throw new HttpError(502, err.code, err.message);
+      throw err;
+    }
+    await savePendingOrderCheckoutQr({
+      orderNo: newOrder.order_no,
+      expectedProvider: newOrder.provider,
+      qrcodeUrl: issuedQr.qrcodeUrl,
+      mobileUrl: issuedQr.mobileUrl,
+    }).catch(() => false);
+    return { order: newOrder, qr: issuedQr };
+  });
   sendJson(res, 200, {
     ok: true,
     data: {
@@ -291,34 +323,61 @@ export async function handleBuyPack(
 
   // 有效期内桶承载加量包；先确保有订阅行（履约侧也会就地兜底，但此处提前 bootstrap 更直观）。
   await ensureFreeSubscription(user.id);
-  const { order, plan } = await createPackOrder({
-    userId: user.id,
-    provider: gateway.activeProvider,
-  });
-  await recordProductFrictionEvent({
-    correlation: order.order_no,
-    userId: order.user_id,
-    surface: "payment",
-    stage: "checkout",
-    code: `${order.kind}_${order.plan_code ?? "none"}`.replace(/[^A-Za-z0-9_]/g, "_").slice(0, 64),
-    outcome: "succeeded",
-  }).catch(() => {});
-
-  let qr: { qrcodeUrl: string; mobileUrl: string | null };
-  try {
-    qr = await gateway.createCheckoutQr({
-      orderNo: order.order_no,
-      amountCents: order.amount_cents,
-      title: plan.label,
-      attach: `user:${user.id}`,
-      expiresAt: order.expires_at,
-      provider: order.provider,
-    });
-  } catch (e) {
-    await recordQrIssueFailure(order);
-    if (isPaymentUpstreamError(e)) throw new HttpError(502, e.code, e.message);
-    throw e;
+  const packPlan = await getPlanByCode(PACK_PLAN_CODE);
+  if (!packPlan || !packPlan.period_scoped) {
+    throw new HttpError(400, "PLAN_NOT_FOUND", `pack plan not found: ${PACK_PLAN_CODE}`);
   }
+  const activeProvider = gateway.activeProvider;
+  const singleflightKey =
+    `u:${user.id}:p:${activeProvider}:k:pack:pl:${packPlan.code}:a:${packPlan.amount_cents}:c:${packPlan.credits}`;
+  const { order, qr } = await runPendingCheckoutSingleflight(singleflightKey, async () => {
+    const reusable = await findReusablePendingOrder({
+      userId: user.id,
+      provider: activeProvider,
+      kind: "pack",
+      planCode: packPlan.code,
+      fromPlanCode: null,
+      amountCents: packPlan.amount_cents,
+      credits: packPlan.credits,
+    });
+    if (reusable) return reusable;
+
+    const { order: newOrder, plan } = await createPackOrder({
+      userId: user.id,
+      provider: activeProvider,
+    });
+    await recordProductFrictionEvent({
+      correlation: newOrder.order_no,
+      userId: newOrder.user_id,
+      surface: "payment",
+      stage: "checkout",
+      code: `${newOrder.kind}_${newOrder.plan_code ?? "none"}`.replace(/[^A-Za-z0-9_]/g, "_").slice(0, 64),
+      outcome: "succeeded",
+    }).catch(() => {});
+
+    let issuedQr: { qrcodeUrl: string; mobileUrl: string | null };
+    try {
+      issuedQr = await gateway.createCheckoutQr({
+        orderNo: newOrder.order_no,
+        amountCents: newOrder.amount_cents,
+        title: plan.label,
+        attach: `user:${user.id}`,
+        expiresAt: newOrder.expires_at,
+        provider: newOrder.provider,
+      });
+    } catch (e) {
+      await recordQrIssueFailure(newOrder);
+      if (isPaymentUpstreamError(e)) throw new HttpError(502, e.code, e.message);
+      throw e;
+    }
+    await savePendingOrderCheckoutQr({
+      orderNo: newOrder.order_no,
+      expectedProvider: newOrder.provider,
+      qrcodeUrl: issuedQr.qrcodeUrl,
+      mobileUrl: issuedQr.mobileUrl,
+    }).catch(() => false);
+    return { order: newOrder, qr: issuedQr };
+  });
   sendJson(res, 200, {
     ok: true,
     data: {

@@ -1,4 +1,4 @@
-import { ChevronRight, Copy, Download, File as FileIcon, Folder, FolderOpen, Link2, Pin } from "lucide-react";
+import { ChevronRight, Download, File as FileIcon, Folder, FolderOpen, Link2, Pin, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { AuthEpochStaleError, api } from "../../lib/api";
 import { formatBytes, saveBlob } from "../../lib/chat/download";
@@ -109,11 +109,11 @@ export function ProjectFolderBrowser({
     }
   };
 
-  const copyExportPrompt = async (rel: string, name: string) => {
+  const triggerFallbackExport = async (rel: string, name: string) => {
     const prompt = `请把项目工作区里的文件「${rel}」导出为可下载文件。`;
     try {
       await navigator.clipboard.writeText(prompt);
-      toast(`已复制「${name}」的导出指令，发给本项目会话中的助手即可在「产出」页签下载`, "success");
+      toast(`已复制「${name}」的导出请求，粘贴到本项目对话即可让助手打包导出到「产出」页签`, "success");
     } catch {
       toast(`请在项目会话中让助手导出「${rel}」，完成后可在「产出」页签下载`, "info");
     }
@@ -128,7 +128,7 @@ export function ProjectFolderBrowser({
           <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-md" aria-hidden="true">
             <FolderOpen size={14} strokeWidth={1.75} />
           </span>
-          <h2 className="text-section font-semibold text-fg">项目文件夹</h2>
+          <h2 className="text-section font-semibold text-fg">云端临时工作目录</h2>
         </div>
         {listing?.shared && (
           <span className="oc-badge-craft rounded-full bg-hover px-2.5 py-0.5 text-caption text-faint">
@@ -138,10 +138,10 @@ export function ProjectFolderBrowser({
       </div>
       {error === "none" ? (
         <p className="oc-surface-recessed rounded-lg px-3.5 py-3 text-caption text-faint">
-          这个项目没有自己的文件夹。会话产出的文件在「产出」页签里。
+          这个项目还没有云端临时工作目录。会话产出的文件在「产出」页签里。
         </p>
       ) : error === "load" ? (
-        <Alert tone="danger" title="项目文件夹没有加载出来">
+        <Alert tone="danger" title="云端临时工作目录没有加载出来">
           <Button size="sm" variant="secondary" onClick={() => void load(path)}>
             重试
           </Button>
@@ -224,19 +224,14 @@ export function ProjectFolderBrowser({
                           size="sm"
                           variant="secondary"
                           aria-label={`导出大文件 ${e.name}`}
+                          className="gap-1.5"
                           onClick={() => {
                             if (onExportLargeFile) onExportLargeFile(rel, e.name);
-                            else void copyExportPrompt(rel, e.name);
+                            else void triggerFallbackExport(rel, e.name);
                           }}
                         >
-                          {onExportLargeFile ? (
-                            "对话中导出"
-                          ) : (
-                            <>
-                              <Copy size={12} aria-hidden />
-                              复制导出指令
-                            </>
-                          )}
+                          <Sparkles size={12} aria-hidden />
+                          让助手打包导出
                         </Button>
                       </div>
                     )}

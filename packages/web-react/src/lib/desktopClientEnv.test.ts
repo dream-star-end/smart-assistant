@@ -5,6 +5,7 @@ import type { DesktopReleaseLatest } from "./api/desktopApi";
 import {
   applyClientEnvRootClasses,
   buildOpenInDesktopUrl,
+  desktopDeviceErrorByCode,
   detectVisitorMacArch,
   formatDesktopFileSize,
   getClientEnvironment,
@@ -275,6 +276,16 @@ describe("desktopClientEnv", () => {
     const winChoice = resolveVisitorDownloads(release, { visitorOs: "win32" });
     expect(winChoice.primary?.platform).toBe("win32-x64");
     expect(winChoice.others.map((o) => o.platform)).toEqual(["darwin-arm64", "darwin-x64"]);
+
+    const linuxChoice = resolveVisitorDownloads(release, { visitorOs: "linux" });
+    expect(linuxChoice.primary).toBeNull();
+    expect(linuxChoice.secondaryMac).toBeNull();
+    expect(linuxChoice.others.map((o) => o.platform)).toEqual(["win32-x64", "darwin-arm64", "darwin-x64"]);
+
+    expect(desktopDeviceErrorByCode("DESKTOP_KILLSWITCH")).toContain("临时维护");
+    expect(desktopDeviceErrorByCode("NO_LIVE_DEVICE")).toContain("请重新启用");
+    expect(desktopDeviceErrorByCode("DEVICE_LIMIT")).toContain("已达上限");
+    expect(desktopDeviceErrorByCode("UNKNOWN_CODE")).toBeNull();
 
     const legacyWin = resolveWindowsDownload(release);
     expect(legacyWin?.fileName).toBe("Clarvy-Setup-0.5.2-x64.exe");

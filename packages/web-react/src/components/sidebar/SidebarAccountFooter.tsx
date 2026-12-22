@@ -38,9 +38,6 @@ function hasAnyAccountMenuItem(account: SidebarAccountProps): boolean {
   return Boolean(
     account.onOpenOrg ||
       account.showAdmin ||
-      account.onOpenChatApps ||
-      account.onOpenMediaTasks ||
-      account.onOpenStudio ||
       account.onOpenAccount ||
       account.onOpenPreferences ||
       account.onOpenTutorial ||
@@ -54,10 +51,12 @@ function hasAnyAccountMenuItem(account: SidebarAccountProps): boolean {
 function SidebarInboxButton({
   unreadCount,
   inboxUnreadByCategory,
+  isAdmin,
   onOpenInbox,
 }: {
   unreadCount?: number;
   inboxUnreadByCategory?: InboxUnreadByCategory;
+  isAdmin: boolean;
   onOpenInbox: () => void;
 }) {
   const hasUnreadInbox = Boolean(unreadCount && unreadCount > 0);
@@ -71,10 +70,10 @@ function SidebarInboxButton({
     hasUnreadInbox && inboxUnreadByCategory && operationsUnread > 0 && primaryUnread === 0,
   );
   const inboxButtonLabel = !hasUnreadInbox
-    ? "站内信"
-    : operationsOnlyUnread
-      ? `站内信（${unreadCount} 条运维告警未读）`
-      : `站内信（${unreadCount} 条未读）`;
+    ? "消息通知"
+    : operationsOnlyUnread && isAdmin
+      ? `消息通知（${unreadCount} 条运维告警未读）`
+      : `有 ${unreadCount} 条未读消息`;
 
   return (
     <div className="relative shrink-0">
@@ -242,6 +241,11 @@ export function SidebarAccountFooter({ account }: { account: SidebarAccountProps
           <SidebarInboxButton
             unreadCount={account.unreadCount}
             inboxUnreadByCategory={account.inboxUnreadByCategory}
+            isAdmin={Boolean(
+              account.showAdmin ||
+                user?.role === "admin" ||
+                user?.roles?.includes("admin"),
+            )}
             onOpenInbox={account.onOpenInbox}
           />
         )}

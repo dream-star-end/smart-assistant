@@ -55,6 +55,7 @@ export function createHostRuntime(opts = {}) {
     now = () => Date.now(),
     onState,
     onGatewayState,
+    onRuntimeProgress,
     onEvent,
     onDegraded,
     onUpdateRequired,
@@ -71,6 +72,7 @@ export function createHostRuntime(opts = {}) {
   let started = false
   let tokens = null
   let lastError = null
+  let runtimeState = { stage: 'idle' }
   let approval = null
   let approvalBridge = null
   let deferredRestartTimer = null
@@ -107,6 +109,7 @@ export function createHostRuntime(opts = {}) {
       },
       degraded: Boolean(gateway?.degraded),
       degradedReason: gateway?.degradedReason ?? null,
+      runtimeState: { ...runtimeState },
       lastError: lastError ? String(lastError.message || lastError) : null,
       proxyStats: {
         egress: egressProxy?.stats ?? null,
@@ -178,6 +181,8 @@ export function createHostRuntime(opts = {}) {
       deviceCaPem,
       registerOrigin,
       egressOrigin,
+      fallbackToEphemeral: true,
+      onPortFallback: (info) => emit('proxy_port_fallback', info),
       onUnauth: (info) => emit('lah_proxy_unauth', info),
     }
     egressProxy = createEgressProxy({
@@ -198,8 +203,9 @@ export function createHostRuntime(opts = {}) {
       lastError = err
       await egressProxy.stop().catch(() => {})
       await masterProxy.stop().catch(() => {})
-      const wrapped = new Error(`proxy bind failed: ${err.message}`)
+      const wrapped = new Error('本机通信端口启动失败，请关闭占用端口的程序后重试')
       wrapped.code = err.code || 'EADDRINUSE'
+      wrapped.detail = `proxy bind failed: ${err.message}`
       wrapped.cause = err
       throw wrapped
     }
@@ -245,8 +251,14 @@ export function createHostRuntime(opts = {}) {
     let resolvedClaudeCodePath = claudeCodePath
     let resolvedKeyringFp = keyringFp
     let resolvedAuthorityKeyring = authorityKeyring
+    const reportRuntimeProgress = (progress) => {
+      runtimeState = { ...progress }
+      emit('runtime_progress', runtimeState)
+      onRuntimeProgress?.(runtimeState)
+    }
+    let resolvedManifest = null
     try {
-      const resolvedManifest = await resolveRuntimeManifest({
+      resolvedManifest = await resolveRuntimeManifest({
         remoteUrl: runtimeManifestUrl,
         accessToken: runtimeManifestToken,
         publicOrigin: publicOrigin || registerOrigin,
@@ -263,7 +275,22 @@ export function createHostRuntime(opts = {}) {
           resolvedManifest.keyring_fp || resolvedKeyringFp,
         )
       }
-      if (shouldDownloadRuntimeArtifact(resolvedManifest)) {
+    } catch (err) {
+      emit('runtime_unavailable', { reason: err.code || err.message })
+      if (runtimeManifestUrl && !resolvedClaudeCodePath) {
+        const wrapped = new Error('无法获取本机运行环境配置，请检查网络后重试')
+        wrapped.code = err.code || 'RUNTIME_MANIFEST_FAILED'
+        wrapped.detail = err.message || String(err)
+        wrapped.cause = err
+        reportRuntimeProgress({ stage: 'failed', code: wrapped.code, message: wrapped.message, detail: wrapped.detail })
+        lastError = wrapped
+        await egressProxy.stop().catch(() => {})
+        await masterProxy.stop().catch(() => {})
+        throw wrapped
+      }
+    }
+    if (resolvedManifest && shouldDownloadRuntimeArtifact(resolvedManifest)) {
+      try {
         const fetched = await fetchArtifact({
           url: resolvedManifest.selected.url,
           sha256: resolvedManifest.selected.sha256,
@@ -272,14 +299,37 @@ export function createHostRuntime(opts = {}) {
           publicOrigin: publicOrigin || registerOrigin,
           caPem: deviceCaPem,
           destRoot: runtimeRoot,
+          onProgress: reportRuntimeProgress,
         })
         resolvedClaudeCodePath = fetched.path
         emit('runtime_ready', { source: resolvedManifest.source, sha256: resolvedManifest.selected.sha256 })
-      } else {
-        emit('runtime_unavailable', { reason: resolvedManifest.reason || 'placeholder-bake', source: resolvedManifest.source })
+      } catch (err) {
+        const hasChinese = /[\u4e00-\u9fa5]/.test(String(err?.message || ''))
+        const userError = hasChinese
+          ? err
+          : Object.assign(new Error('本机运行环境准备失败，请检查网络后重试'), {
+              code: err?.code || 'RUNTIME_DOWNLOAD_FAILED',
+              detail: err?.message || String(err),
+              cause: err,
+            })
+        reportRuntimeProgress({
+          stage: 'failed',
+          code: userError.code || 'RUNTIME_DOWNLOAD_FAILED',
+          message: userError.message,
+          ...(userError.detail ? { detail: userError.detail } : {}),
+        })
+        emit('runtime_unavailable', {
+          reason: userError.code || userError.message,
+          message: userError.message,
+          ...(userError.detail ? { detail: userError.detail } : {}),
+        })
+        lastError = userError
+        await egressProxy.stop().catch(() => {})
+        await masterProxy.stop().catch(() => {})
+        throw userError
       }
-    } catch (err) {
-      emit('runtime_unavailable', { reason: err.code || err.message })
+    } else if (resolvedManifest) {
+      emit('runtime_unavailable', { reason: resolvedManifest.reason || 'placeholder-bake', source: resolvedManifest.source })
     }
 
     // Mint before spawning the gateway so its child receives the authenticated

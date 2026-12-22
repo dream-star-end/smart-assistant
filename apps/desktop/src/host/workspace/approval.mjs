@@ -102,6 +102,22 @@ const SAFE_ENV_SUFFIXES = new Set([
 ])
 
 const SENSITIVE_KEY_EXTS = Object.freeze(['.pem', '.key', '.p12', '.pfx'])
+const SENSITIVE_WRITE_KEY_EXTS = Object.freeze([
+  '.pem',
+  '.key',
+  '.p12',
+  '.pfx',
+  '.crt',
+  '.cer',
+  '.der',
+  '.p8',
+  '.jks',
+  '.keystore',
+])
+const SENSITIVE_GIT_SEQUENCES = Object.freeze([
+  ['.git', 'config'],
+  ['.git', 'hooks'],
+])
 
 function expandHomeShorthand(rawPath, { platform = process.platform, env = process.env, homeDir } = {}) {
   const trimmed = String(rawPath || '').trim()
@@ -186,6 +202,41 @@ export function isSensitiveCredentialPath(rawPath, options = {}) {
     try {
       const real = resolveExistingOrAncestorRealpath(expanded, { platform })
       if (matchesSensitiveCredentialPattern(real)) return true
+    } catch {
+      /* ignore: unresolved path already evaluated lexically above */
+    }
+  }
+  return false
+}
+
+function matchesSensitiveWritePattern(candidatePath) {
+  if (typeof candidatePath !== 'string' || !candidatePath.trim()) return false
+  if (matchesSensitiveCredentialPattern(candidatePath)) return true
+  const unified = candidatePath.trim().replace(/\\/g, '/').toLowerCase()
+  const segments = unified.split('/').filter((seg) => seg.length > 0 && seg !== '.')
+  if (segments.length === 0) return false
+  for (const seq of SENSITIVE_GIT_SEQUENCES) {
+    if (hasSegmentSequence(segments, seq)) return true
+  }
+  const base = segments[segments.length - 1]
+  if (base === '.env' || base.startsWith('.env.')) return true
+  if (SENSITIVE_WRITE_KEY_EXTS.some((ext) => base.endsWith(ext) && base.length > ext.length)) {
+    return true
+  }
+  return false
+}
+
+export function isSensitiveWritePath(rawPath, options = {}) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return false
+  const platform = options.platform || process.platform
+  const expanded = expandHomeShorthand(rawPath, options)
+  if (matchesSensitiveWritePattern(rawPath) || matchesSensitiveWritePattern(expanded)) {
+    return true
+  }
+  if (platform === process.platform) {
+    try {
+      const real = resolveExistingOrAncestorRealpath(expanded, { platform })
+      if (matchesSensitiveWritePattern(real)) return true
     } catch {
       /* ignore: unresolved path already evaluated lexically above */
     }
@@ -422,8 +473,8 @@ function isReadonlyToolKind(kind) {
   return READONLY_TOOL_KINDS.some((name) => name.toLowerCase() === kind.toLowerCase())
 }
 
-function allowResult(reason) {
-  return { needsApproval: false, reason, readOnly: true }
+function allowResult(reason, { readOnly = true } = {}) {
+  return { needsApproval: false, reason, readOnly }
 }
 
 function denyResult(reason) {
@@ -454,6 +505,10 @@ export function classifyDestructiveOp({ kind, detail = {}, command, platform = p
     const expandedTarget = expandHomeShorthand(targetPath, { platform })
     const inside = isPathWithinAnyWorkspace(workspaceRoots, expandedTarget, { platform })
     if (!inside) return denyResult('workspace-escape')
+    if (isSensitiveWritePath(expandedTarget, { platform })) {
+      return denyResult('sensitive-credential')
+    }
+    return allowResult('workspace-write', { readOnly: false })
   }
 
   if (isReadonlyToolKind(toolName)) {

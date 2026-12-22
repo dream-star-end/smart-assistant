@@ -14,10 +14,79 @@
 #   靠它做历史对比,别改字段名。
 set -euo pipefail
 
-V5_BASE="${V5_BASE:-http://127.0.0.1:18790}"
+resolve_v5_base() {
+  if [ -n "${V5_BASE:-}" ]; then
+    printf '%s\n' "$V5_BASE"
+    return 0
+  fi
+  local env_file="${OC_EVAL_ENV_FILE:-/etc/openclaude/commercial-v5.env}"
+  local caddyfile="${OC_EVAL_CADDYFILE:-/etc/caddy/Caddyfile}"
+  local dburl row phase step active cand slot="" port=""
+  if [ -r "$env_file" ] && command -v psql >/dev/null 2>&1; then
+    dburl="$(sed -n 's/^DATABASE_URL=//p' "$env_file" 2>/dev/null | head -n 1)"
+    if [ -n "$dburl" ]; then
+      row="$(psql "$dburl" -X -tAq -F '|' -c \
+        "SELECT phase,transition_step,active_slot,COALESCE(candidate_slot,'') FROM deploy_state WHERE singleton=true" \
+        2>/dev/null || true)"
+      IFS='|' read -r phase step active cand _ <<<"$row"
+      if [ "${phase:-}" = "finalizing" ] && [[ "${step:-}" =~ ^[0-9]+$ ]] && [ "$step" -ge 6 ] && [[ "${cand:-}" =~ ^[AB]$ ]]; then
+        slot="$cand"
+      elif [[ "${active:-}" =~ ^[AB]$ ]]; then
+        slot="$active"
+      fi
+      case "$slot" in
+        A) printf 'http://127.0.0.1:18790\n'; return 0 ;;
+        B) printf 'http://127.0.0.1:18795\n'; return 0 ;;
+      esac
+    fi
+  fi
+  if [ -r "$caddyfile" ]; then
+    slot="$(sed -n 's/.*default_slot=\([AB]\).*/\1/p' "$caddyfile" 2>/dev/null | head -n 1)"
+    [ -n "$slot" ] || slot="$(sed -n 's/.*active_slot=\([AB]\).*/\1/p' "$caddyfile" 2>/dev/null | head -n 1)"
+    case "$slot" in
+      A) printf 'http://127.0.0.1:18790\n'; return 0 ;;
+      B) printf 'http://127.0.0.1:18795\n'; return 0 ;;
+    esac
+    port="$(sed -nE '/^[[:space:]]*#/d; /reverse_proxy/s/.*(localhost|127\.0\.0\.1):(18790|18795)([^0-9].*|$)/\2/p' "$caddyfile" 2>/dev/null | tail -n 1)"
+    if [ "$port" = "18790" ] || [ "$port" = "18795" ]; then
+      printf 'http://127.0.0.1:%s\n' "$port"
+      return 0
+    fi
+  fi
+  local hz best_fallback="" p state
+  for p in 18790 18795; do
+    if hz="$(curl -sf --max-time 2 "http://127.0.0.1:${p}/healthz" 2>/dev/null)" && [ -n "$hz" ]; then
+      state="$(printf '%s' "$hz" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    if isinstance(d, dict) and d.get("ok") is True:
+        lead = d.get("leadership")
+        st = lead.get("state") if isinstance(lead, dict) else ""
+        print("leader" if st == "leader" else "ok")
+except Exception:
+    pass
+' 2>/dev/null || true)"
+      if [ "$state" = "leader" ]; then
+        printf 'http://127.0.0.1:%s\n' "$p"
+        return 0
+      elif [ "$state" = "ok" ] && [ -z "$best_fallback" ]; then
+        best_fallback="$p"
+      fi
+    fi
+  done
+  if [ -n "$best_fallback" ]; then
+    printf 'http://127.0.0.1:%s\n' "$best_fallback"
+    return 0
+  fi
+  printf 'http://127.0.0.1:18790\n'
+}
+
+V5_BASE="$(resolve_v5_base)"
 EMAIL="${EMAIL:-v5-evals@claudeai.chat}"
 MAX_POLLS="${OC_EVAL_MAX_POLLS:-360}" # 每 10s 一次；默认单技能最多等 60min
 : "${PASSWORD:?PASSWORD required}"
+echo "== target V5_BASE=$V5_BASE =="
 
 append_result_stub() { # <skill> <runId> <status>
   [ -n "${OC_EVAL_RESULTS_FILE:-}" ] || return 0
@@ -36,10 +105,27 @@ TOK=""
 # 2026-07-26 起不再依赖全局 TURNSTILE_TEST_BYPASS —— 那个键等于全站人机验证失效,
 # 现在生产开它会被 config.ts 的危险开关扫描在启动期直接拒绝。
 login() {
-  TOK=$(curl -sf -b "$COOKIE_FILE" -c "$COOKIE_FILE" -X POST \
+  local resp
+  if ! resp=$(curl -sf -b "$COOKIE_FILE" -c "$COOKIE_FILE" -X POST \
     "$V5_BASE/api/auth/login" -H 'Content-Type: application/json' \
-    -d "{\"email\":\"$EMAIL\",\"password\":\"$PASSWORD\",\"turnstile_token\":\"x\"}" |
-    python3 -c 'import sys,json;print(json.load(sys.stdin)["access_token"])')
+    -d "{\"email\":\"$EMAIL\",\"password\":\"$PASSWORD\",\"turnstile_token\":\"x\"}"); then
+    echo "== LOGIN FAILED: POST $V5_BASE/api/auth/login unreachable or HTTP error" >&2
+    return 1
+  fi
+  if ! TOK=$(printf '%s' "$resp" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    tok = d.get("access_token") if isinstance(d, dict) else None
+except Exception:
+    tok = None
+if not isinstance(tok, str) or not tok:
+    sys.exit(1)
+print(tok)
+'); then
+    echo "== LOGIN PARSE FAILED: POST $V5_BASE/api/auth/login returned non-JSON or missing access_token" >&2
+    return 1
+  fi
 }
 cleanup() {
   curl -sf -b "$COOKIE_FILE" -X POST "$V5_BASE/api/auth/logout" \
@@ -96,9 +182,21 @@ if [ ${#skills[@]} -eq 0 ]; then
   user_skills_file="$(mktemp)"
   fetched_user_skills=0
   for attempt in 1 2; do
-    if curl -sf "${auth[@]}" "$V5_BASE/api/skills" |
-         python3 -c 'import sys,json;[print(s["name"]) for s in json.load(sys.stdin).get("skills",[])]' \
-         > "$user_skills_file"; then
+    if user_skills_resp=$(curl -sf "${auth[@]}" "$V5_BASE/api/skills") &&
+       printf '%s' "$user_skills_resp" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    items = d.get("skills") if isinstance(d, dict) else None
+    if not isinstance(items, list):
+        sys.exit(1)
+    for s in items:
+        if not isinstance(s, dict) or not isinstance(s.get("name"), str) or not s["name"]:
+            sys.exit(1)
+        print(s["name"])
+except Exception:
+    sys.exit(1)
+' > "$user_skills_file"; then
       fetched_user_skills=1
       break
     fi
@@ -108,13 +206,17 @@ if [ ${#skills[@]} -eq 0 ]; then
     mapfile -t user_skills < "$user_skills_file"
     skills+=("${user_skills[@]}")
   else
-    echo "== user-skills LIST FAILED (/api/skills 拉取 2 次均失败;本轮仅评测 baseline 平台技能,整轮非零退出)"
+    echo "== user-skills LIST FAILED (/api/skills 拉取/解析 2 次均失败;本轮仅评测 baseline 平台技能,整轮非零退出)" >&2
     fail=1
   fi
   rm -f "$user_skills_file"
 fi
-[ ${#skills[@]} -gt 0 ] || { echo "no skills to evaluate"; exit "$fail"; }
+if [ ${#skills[@]} -eq 0 ]; then
+  echo "== ERROR: no skills to evaluate (V5_BASE=$V5_BASE); refusing silent green" >&2
+  exit 1
+fi
 
+evaluated=0
 for name in "${skills[@]}"; do
   # 取 evals 必须区分"确认无 evals"与"取数失败"(容器冷启动的代理瞬态 5xx 曾把
   # web-context 静默跳过):失败重试,重试耗尽计 fail 而不是当作无用例跳过。
@@ -131,14 +233,22 @@ for name in "${skills[@]}"; do
     fail=1
     continue
   fi
-  # parse 也要 fail-closed:只有"确认无 evals"(合法 JSON 且 cases==0)才允许跳过;取到了
-  # 响应但解析不出(非法 JSON / 结构异常)不能静默当 0 用例漏评。python 成功输出数字,
+  # parse 也要 fail-closed:只有"确认无 evals"(合法 JSON dict 含 evals 键且 cases==0)才允许跳过;取到了
+  # 响应但解析不出(非法 JSON / 缺 evals 键 / 结构异常)不能静默当 0 用例漏评。python 成功输出数字,
   # 异常捕获后输出哨兵 PARSE_ERR;python 本身跑不起来(退出非零)也经 `|| cases=...` 归为哨兵。
   cases=$(printf '%s' "$evals" | python3 -c '
 import sys, json
 try:
     d = json.load(sys.stdin)
-    print(len((d.get("evals") or {}).get("cases", [])))
+    if not isinstance(d, dict) or "evals" not in d:
+        raise ValueError("missing evals key")
+    ev = d.get("evals")
+    if ev is None:
+        print(0)
+    elif isinstance(ev, dict) and isinstance(ev.get("cases", []), list):
+        print(len(ev.get("cases", [])))
+    else:
+        raise ValueError("invalid evals structure")
 except Exception:
     print("PARSE_ERR")
 ' 2>/dev/null) || cases="PARSE_ERR"
@@ -149,6 +259,7 @@ except Exception:
     continue
   fi
   [ "$cases" -eq 0 ] && continue
+  evaluated=$((evaluated + 1))
   echo "== eval $name ($cases cases) =="
   runId=""
   for attempt in 1 2; do
@@ -206,4 +317,8 @@ except Exception:
     fi
   fi
 done
+if [ "$evaluated" -eq 0 ] && [ "$fail" -eq 0 ]; then
+  echo "== ERROR: 0 skills had runnable eval cases out of ${#skills[@]} candidates (V5_BASE=$V5_BASE); refusing silent green" >&2
+  fail=1
+fi
 exit $fail

@@ -6,9 +6,16 @@ import { api, type DesktopDevicesResponse } from "../lib/api";
 import { createMemoryAuthSession } from "../lib/authSession";
 import { useState } from "react";
 import { useSessionExecution } from "../hooks/useSessionExecution";
-import { clearExecutionHandoff, queueExecutionHandoff, sessionDevice, selectSessionDevice } from "../lib/sessionExecution";
+import {
+  clearExecutionHandoff,
+  clearProjectCloudStart,
+  queueExecutionHandoff,
+  queueProjectCloudStart,
+  sessionDevice,
+  selectSessionDevice,
+} from "../lib/sessionExecution";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
-import { ExecutionMenuContext, ExecutionStatusBar } from "./ExecutionEnvSwitch";
+import { ExecutionMenuContext, ExecutionPillButton, ExecutionStatusBar } from "./ExecutionEnvSwitch";
 import { ToastProvider } from "./ui";
 
 const auth = createMemoryAuthSession(() => {}, "tok-exec-switch");
@@ -65,6 +72,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   localStorage.clear();
   clearExecutionHandoff();
+  clearProjectCloudStart();
   resetDesktopExecutionEnvStoreForTest();
   Object.defineProperty(navigator, "userAgent", { value: originalUserAgent, configurable: true });
 });
@@ -276,7 +284,7 @@ describe("会话运行位置", () => {
     expect(await screen.findByTestId("execution-env-locked")).toHaveTextContent("此对话在「云端」运行");
     expect(screen.queryByTestId("execution-env-option-cloud")).toBeNull();
     const toLocal = screen.getAllByTestId("execution-env-handoff-desktop");
-    expect(toLocal.map((b) => b.textContent)).toEqual(["在「MacBook-Pro」新建对话继续", "在本机新建对话继续"]);
+    expect(toLocal.map((b) => b.textContent)).toEqual(["在「MacBook-Pro」新建对话继续", "在这台电脑新建对话继续"]);
     fireEvent.click(toLocal[1]!);
     expect(handoff).toHaveBeenCalledWith("pc");
     expect(sessionDevice("42", "old-cloud")).toBeNull();
@@ -311,7 +319,7 @@ describe("会话运行位置", () => {
     const globalWrite = vi.spyOn(api, "setDesktopRoutingMode");
     const view = render(<SessionComposer />);
     const cloud = await openEntry();
-    expect(cloud).toHaveTextContent("运行环境");
+    expect(cloud).toHaveTextContent("运行位置");
     expect(cloud).toHaveTextContent("云端");
     expect(screen.queryByTestId("execution-env-trigger")).toBeNull();
     fireEvent.click(cloud);
@@ -407,7 +415,7 @@ describe("会话运行位置", () => {
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     await waitForClose();
     await openChoices();
-    fireEvent.click(await screen.findByText("管理电脑"));
+    fireEvent.click(await screen.findByText("我的电脑"));
     expect(manage).toHaveBeenCalledOnce();
   });
 
@@ -439,5 +447,68 @@ describe("会话运行位置", () => {
     await openChoices();
     fireEvent.click(await screen.findByTestId("execution-env-enable-local-host"));
     expect(open).toHaveBeenCalledWith("/__desktop/local-host", "_blank");
+  });
+
+  it("项目绑定本机文件夹且电脑离线时，新对话保持绑定该电脑并阻断发送，不静默切回云端；显式选择云端后才切云端", async () => {
+    ua("Chrome/136");
+    vi.mocked(api.getDesktopDevices).mockResolvedValue({
+      ...PAIRED_DESKTOP_DEVICES,
+      devices: [
+        {
+          ...PC,
+          online: false,
+          project_roots: [{ project_id: "proj-offline", folder_name: "site", path: "C:\\site" }],
+        },
+      ],
+    });
+    const { unmount } = render(<SessionComposer sid="p-off-1" projectId="proj-offline" status />);
+    await waitFor(() => expect(sessionDevice("42", "p-off-1")).toBe("pc"));
+    expect(await screen.findByTestId("execution-status-bar")).toHaveTextContent(
+      "「my-pc」当前离线，消息不会自动发往云端。",
+    );
+    unmount();
+
+    // 显式通过 queueProjectCloudStart 选择云端新建对话时，允许从云端起步
+    queueProjectCloudStart("proj-offline");
+    render(<SessionComposer sid="p-off-cloud" projectId="proj-offline" status />);
+    await waitFor(() =>
+      expect(localStorage.getItem(JSON.stringify(["clarvy.execution.v1", "42", "p-off-cloud"]))).toBe("cloud"),
+    );
+    expect(sessionDevice("42", "p-off-cloud")).toBeNull();
+    expect(screen.queryByTestId("execution-status-bar")).toBeNull();
+  });
+
+  it("ExecutionPillButton 仅在桌面端或已绑电脑时渲染，并自带轻弹层复用 ExecutionChoices", async () => {
+    function PillHarness({ sid = "pill-draft" }: { sid?: string }) {
+      const route = useSessionExecution(auth, "42", sid, () => true, { draft: true });
+      return (
+        <ToastProvider>
+          <ExecutionMenuContext.Provider value={{ route, disabled: false, manage, handoff }}>
+            <ExecutionPillButton />
+          </ExecutionMenuContext.Provider>
+        </ToastProvider>
+      );
+    }
+
+    // 纯网页且无电脑：不渲染胶囊
+    ua("Chrome/136");
+    vi.mocked(api.getDesktopDevices).mockResolvedValue({ ...PAIRED_DESKTOP_DEVICES, devices: [] });
+    const webEmpty = render(<PillHarness sid="pill-empty" />);
+    await waitFor(() => expect(api.getDesktopDevices).toHaveBeenCalled());
+    await act(async () => {});
+    expect(screen.queryByTestId("execution-pill-button")).toBeNull();
+    webEmpty.unmount();
+
+    // 网页有绑定电脑：展示胶囊并可通过轻弹层切换云端 <-> 电脑
+    resetDesktopExecutionEnvStoreForTest();
+    vi.mocked(api.getDesktopDevices).mockResolvedValue(PAIRED_DESKTOP_DEVICES);
+    render(<PillHarness sid="pill-web-paired" />);
+    const pill = await screen.findByTestId("execution-pill-button");
+    expect(pill).toHaveTextContent("云端");
+    fireEvent.click(pill);
+    fireEvent.click(await screen.findByTestId("execution-env-option-desktop"));
+    await waitFor(() => expect(sessionDevice("42", "pill-web-paired")).toBe("dev-1"));
+    expect(screen.getByTestId("execution-pill-button")).toHaveTextContent("MacBook-Pro");
+    expect(screen.getByTestId("execution-pill-status-dot")).toHaveAttribute("data-online", "true");
   });
 });

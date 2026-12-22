@@ -44,9 +44,9 @@ function fail(text: string): ProjectSearchToolResult {
   return { content: [{ type: 'text', text: `error: ${text}` }], isError: true }
 }
 
-/** Listed only when both flags are on (the gateway passes them into this process). */
+/** Listed only when both flags are on AND the current run is bound to a project. */
 export function shouldListProjectSearch(env: NodeJS.ProcessEnv = process.env): boolean {
-  return isProjectSearchEnabled(env)
+  return isProjectSearchEnabled(env) && Boolean((env.OPENCLAUDE_PROJECT_ID ?? '').trim())
 }
 
 function formatSize(n: number | null | undefined): string {

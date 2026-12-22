@@ -1,13 +1,12 @@
 import {
   ArrowUpRight,
-  BookOpen,
-  Code2,
-  CornerDownLeft,
-  GraduationCap,
+  Compass,
+  Globe,
   Keyboard,
   Link2,
   MessageSquare,
   RotateCw,
+  Search,
   Send,
   ShieldAlert,
   Sparkles,
@@ -18,9 +17,9 @@ import { Spinner } from "../../components/ui";
 import { isBrowserInstruction } from "./browserIntent";
 
 const QUICK_PRESETS = [
-  { label: "Google Scholar", icon: GraduationCap, tint: "text-accent", url: "https://scholar.google.com" },
-  { label: "arXiv", icon: BookOpen, tint: "text-danger", url: "https://arxiv.org" },
-  { label: "GitHub", icon: Code2, tint: "text-fg", url: "https://github.com" },
+  { label: "必应搜索", icon: Search, tint: "text-accent", url: "https://www.bing.com" },
+  { label: "维基百科", icon: Globe, tint: "text-info", url: "https://zh.wikipedia.org" },
+  { label: "知乎", icon: Compass, tint: "text-fg", url: "https://www.zhihu.com" },
 ] as const;
 
 const QUICK_KEYS = [
@@ -365,6 +364,7 @@ export function LiveBrowserTakeoverDock({
         onSubmit={(e) => {
           e.preventDefault();
           if (composingRef.current || busy || !typeDraft) return;
+          // OCV5-1291 安全不变量：普通回车仅向焦点输入框输入文本，绝不误触网页表单提交。
           onSendText(false);
         }}
       >
@@ -394,7 +394,7 @@ export function LiveBrowserTakeoverDock({
               e.preventDefault();
             }
           }}
-          placeholder="输入普通文本"
+          placeholder="输入文字（回车仅填入，点击发送提交）"
           autoComplete="off"
           aria-describedby={`${keysId}-help`}
           aria-label="向云端浏览器输入普通文本"
@@ -402,30 +402,34 @@ export function LiveBrowserTakeoverDock({
           data-testid="live-browser-type-input"
         />
         <button
-          type="submit"
+          type="button"
           disabled={busy || !typeDraft}
           className="lb-type-btn inline-flex items-center justify-center gap-1 shrink-0 whitespace-nowrap oc-btn-tactile oc-btn-primary-craft"
           data-primary="true"
-          title="输入普通文本到页面焦点（不按回车提交网页）"
-          data-testid="live-browser-type-send"
-        >
-          <Send size={12} />
-          输入
-        </button>
-        <button
-          type="button"
-          disabled={busy || !typeDraft}
-          className="lb-type-btn inline-flex items-center justify-center gap-1 shrink-0 whitespace-nowrap oc-btn-tactile oc-btn-secondary-craft"
-          title="输入并按回车提交网页"
-          aria-label="输入并按回车"
+          title="输入文字并按回车提交"
+          aria-label="发送"
           data-testid="live-browser-type-submit"
-          onClick={() => onSendText(true)}
+          onClick={() => {
+            if (composingRef.current || busy || !typeDraft) return;
+            onSendText(true);
+          }}
         >
-          <CornerDownLeft size={14} aria-hidden />
+          <Send size={12} aria-hidden />
+          发送
         </button>
       </form>
       <div id={keysId} hidden={!keysOpen}>
         <fieldset className="lb-keys-row flex flex-wrap gap-1" aria-label="发送按键到网页">
+          <button
+            type="button"
+            disabled={busy || !typeDraft}
+            className="lb-key-chip oc-btn-tactile"
+            title="仅填入焦点输入框，不按回车提交"
+            data-testid="live-browser-type-send"
+            onClick={() => onSendText(false)}
+          >
+            仅填入不提交
+          </button>
           {QUICK_KEYS.map((item) => (
             <button
               key={item.key}
@@ -439,7 +443,7 @@ export function LiveBrowserTakeoverDock({
           ))}
         </fieldset>
       </div>
-      <span id={`${keysId}-help`} className="lb-type-hint">回车只输入，不提交 · 敏感信息请在网页填写</span>
+      <span id={`${keysId}-help`} className="lb-type-hint">回车直接发送 · 敏感信息请在网页填写</span>
     </div>
   );
 }

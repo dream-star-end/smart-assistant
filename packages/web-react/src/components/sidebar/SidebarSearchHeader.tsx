@@ -1,5 +1,5 @@
 import { Command, ListChecks, PanelLeftClose, Search, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useRef } from "react";
 import { BRAND } from "../../lib/brand";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import { cn } from "../../lib/utils";
@@ -228,54 +228,16 @@ function SidebarNewChatRow({ onNew }: { onNew: () => void }) {
   );
 }
 
-function usePrimaryNavScrollHint(
-  navSectionsCollapsed: SidebarNavSectionsCollapsed,
-  workspaceModeTick: number,
-  isSearchVisible: boolean,
-) {
-  const primaryNavRef = useRef<HTMLDivElement | null>(null);
-  const [primaryHasMoreBelow, setPrimaryHasMoreBelow] = useState(false);
-
-  const syncPrimaryScrollHint = useCallback(() => {
-    const el = primaryNavRef.current;
-    if (!el) {
-      setPrimaryHasMoreBelow(false);
-      return;
-    }
-    const more = el.scrollHeight - el.clientHeight - el.scrollTop > 4;
-    setPrimaryHasMoreBelow((prev) => (prev === more ? prev : more));
-  }, []);
-
-  useEffect(() => {
-    void navSectionsCollapsed;
-    void workspaceModeTick;
-    void isSearchVisible;
-    syncPrimaryScrollHint();
-    const el = primaryNavRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(syncPrimaryScrollHint);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [navSectionsCollapsed, workspaceModeTick, isSearchVisible, syncPrimaryScrollHint]);
-
-  return { primaryNavRef, primaryHasMoreBelow, syncPrimaryScrollHint };
-}
-
 export function SidebarSearchHeader(props: SidebarSearchHeaderProps) {
   const {
     q, setQ, searchOpen, setSearchOpen, showViewBar, canBatch, multiSelect,
     onEnterMultiSelect, onCollapse, collapseLabel, onNew, isMobileNav,
     navSectionsCollapsed, workspaceNav,
   } = props;
+  void navSectionsCollapsed;
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const searchToggleRef = useRef<HTMLButtonElement | null>(null);
-  const [workspaceModeTick, setWorkspaceModeTick] = useState(0);
   const isSearchVisible = searchOpen || q.length > 0;
-  const { primaryNavRef, primaryHasMoreBelow, syncPrimaryScrollHint } = usePrimaryNavScrollHint(
-    navSectionsCollapsed,
-    workspaceModeTick,
-    isSearchVisible,
-  );
   const toggleSearchBar = () => {
     if (isSearchVisible) {
       setQ("");
@@ -296,9 +258,7 @@ export function SidebarSearchHeader(props: SidebarSearchHeaderProps) {
 
   return (
     <div
-      ref={primaryNavRef}
-      onScroll={syncPrimaryScrollHint}
-      className="relative flex max-h-[62%] shrink-0 flex-col overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 pb-1.5 [scrollbar-width:thin] sidebar-head-safe-t"
+      className="relative flex shrink-0 flex-col overflow-x-hidden px-2.5 pb-1.5 sidebar-head-safe-t"
       data-product-entry-scope="sidebar-primary"
     >
       <SidebarBrandTopRow
@@ -343,16 +303,8 @@ export function SidebarSearchHeader(props: SidebarSearchHeaderProps) {
           isPluginsActive={pluginsActive}
           pluginsBadgeCount={workspaceNav?.pluginsBadgeCount}
           isPluginsSkillsActive={workspaceNav?.isPluginsSkillsActive}
-          onCollapsedChange={() => setWorkspaceModeTick((t) => t + 1)}
         />
       </div>
-      {primaryHasMoreBelow && (
-        <div
-          aria-hidden="true"
-          data-testid="sidebar-primary-scroll-hint"
-          className="pointer-events-none sticky bottom-0 -mx-2.5 -mb-1.5 -mt-5 h-5 shrink-0 bg-linear-to-t from-sidebar via-sidebar/85 to-transparent"
-        />
-      )}
     </div>
   );
 }

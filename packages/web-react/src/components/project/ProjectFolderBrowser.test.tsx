@@ -120,8 +120,11 @@ describe("ProjectFolderBrowser", () => {
     });
     renderBrowser();
     expect(await screen.findByText(/超过 2 MB/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "云端临时工作目录" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "下载 big.zip" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "导出大文件 big.zip" }));
+    const exportBtn = screen.getByRole("button", { name: "导出大文件 big.zip" });
+    expect(exportBtn).toHaveTextContent("让助手打包导出");
+    fireEvent.click(exportBtn);
     await waitFor(() =>
       expect(writeText).toHaveBeenCalledWith("请把项目工作区里的文件「big.zip」导出为可下载文件。"),
     );
@@ -141,14 +144,16 @@ describe("ProjectFolderBrowser", () => {
         </TooltipProvider>
       </ToastProvider>,
     );
-    fireEvent.click(await screen.findByRole("button", { name: "导出大文件 big.zip" }));
+    const directBtn = await screen.findByRole("button", { name: "导出大文件 big.zip" });
+    expect(directBtn).toHaveTextContent("让助手打包导出");
+    fireEvent.click(directBtn);
     expect(onExportLargeFile).toHaveBeenCalledWith("big.zip", "big.zip");
   });
 
   it("没有自己的文件夹（404）时给出说明而不是报错", async () => {
     listProjectWorkspace.mockRejectedValue(Object.assign(new Error("no_workspace"), { status: 404 }));
     renderBrowser();
-    expect(await screen.findByText(/这个项目没有自己的文件夹/)).toBeInTheDocument();
+    expect(await screen.findByText(/这个项目还没有云端临时工作目录/)).toBeInTheDocument();
   });
 
   it("共用默认工作区时标明", async () => {

@@ -7,6 +7,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useDeveloperMode } from "../../lib/developerMode";
 import { PRODUCT_CAPABILITIES, type ProductFeatureId } from "../../lib/productCapabilities";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
@@ -154,6 +155,7 @@ function AuthenticatedMemoryWorkspace({
     if (initialTab) setActiveTab(initialTab);
   }, [initialTab]);
 
+  const [developerMode] = useDeveloperMode();
   const autoDreamRunning = useAutoDreamRunning(auth);
 
   const tabs: TabItem[] = useMemo(
@@ -184,7 +186,7 @@ function AuthenticatedMemoryWorkspace({
 
   const headerControls = (
     <>
-      {/* 轻量自动学习状态胶囊：桌面端直出，窄屏（<sm）收敛至 ⋯ 菜单保留状态指示 */}
+      {/* 轻量自动学习记忆状态胶囊：桌面端直出，窄屏（<sm）收敛至 ⋯ 菜单保留状态指示 */}
       <button
         type="button"
         data-testid="memory-automation-pill"
@@ -195,14 +197,14 @@ function AuthenticatedMemoryWorkspace({
             ? "border-success/30 bg-success/10 text-fg hover:bg-success/15"
             : "border-border bg-surface text-muted hover:bg-hover hover:text-fg",
         )}
-        title="管理自动学习与已收纳记忆回收站"
+        title="管理自动学习记忆与已收纳记忆回收站"
       >
         <StatusDot
           tone={autoDreamRunning === true ? "success" : "neutral"}
           className="shrink-0"
         />
         <span>
-          {autoDreamRunning === true ? "自动学习已开启" : "自动学习已关闭"}
+          {autoDreamRunning === true ? "自动学习记忆已开启" : "自动学习记忆已关闭"}
         </span>
       </button>
 
@@ -220,10 +222,12 @@ function AuthenticatedMemoryWorkspace({
           </IconButton>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-[13rem]">
-          <DropdownMenuItem onSelect={() => setUsageOpen(true)}>
-            <BarChart3 size={14} strokeWidth={1.75} aria-hidden="true" />
-            <span>命中统计与诊断</span>
-          </DropdownMenuItem>
+          {developerMode && (
+            <DropdownMenuItem onSelect={() => setUsageOpen(true)}>
+              <BarChart3 size={14} strokeWidth={1.75} aria-hidden="true" />
+              <span>命中统计与诊断</span>
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem
             data-testid="memory-more-automation-item"
             onSelect={() => setAutomationOpen(true)}
@@ -231,7 +235,7 @@ function AuthenticatedMemoryWorkspace({
           >
             <span className="inline-flex items-center gap-2.5">
               <Sparkles size={14} strokeWidth={1.75} aria-hidden="true" />
-              <span>自动学习与回收站</span>
+              <span>自动学习记忆与回收站</span>
             </span>
             <span
               data-testid="memory-more-automation-status"
@@ -324,9 +328,9 @@ function AuthenticatedMemoryWorkspace({
         onOpenMemory={handleOpenMemoryFromReport}
       />
 
-      {/* ⋯ 菜单收纳：命中统计与开发者诊断弹窗 */}
+      {/* ⋯ 菜单收纳：命中统计与开发者诊断弹窗（仅开发者模式开放） */}
       <Modal
-        open={usageOpen}
+        open={developerMode && usageOpen}
         onOpenChange={setUsageOpen}
         title="命中统计与诊断"
         description="按记忆被检索、写入和注入的真实记录统计，以及高级索引诊断。"
@@ -338,7 +342,7 @@ function AuthenticatedMemoryWorkspace({
           key={`usage:${UNIFIED_MEMORY_AGENT_ID}`}
           auth={auth}
           agentId={UNIFIED_MEMORY_AGENT_ID}
-          showDiagnostics
+          showDiagnostics={developerMode}
           className="px-5 pb-6 pt-4"
         />
       </Modal>

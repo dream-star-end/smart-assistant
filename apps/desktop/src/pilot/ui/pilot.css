@@ -113,18 +113,20 @@
   border-bottom: 1px solid var(--border);
   padding: 14px 16px 12px;
 }
-#models { margin-top:8px; gap:5px; }
-#models button { flex:1 1 auto; padding:5px 0; border-color:var(--border); }
-#models button[aria-pressed=true] { color:var(--accent); border-color:var(--accent); background:var(--accent-soft); font-weight:600; }
-#selected-model { flex-shrink:0; }
-@media (max-width: 380px) {
-  /* Keep the mode, recording meter and stop control clear on small displays. */
-  .summary:has(#phase:not(:empty)) #selected-model { display:none; }
-}
-#modes { background:var(--canvas); padding:3px; border-radius:10px; gap:3px; }
+#models { display: none; }
+#selected-model { display: none; }
+#modes { background:var(--canvas); padding:3px; border-radius:10px; gap:3px; margin-bottom:10px; }
 #modes button { flex:1; font-size:13px; padding:6px 2px; }
 #modes button[aria-pressed=true] { background:var(--accent-soft); color:var(--accent); font-weight:600; }
-#notice { margin:6px 0 12px; line-height:1.5; }
+.save-row { display:flex; align-items:center; gap:6px; margin:8px 0 4px; }
+#save-name {
+  flex:1; min-width:0; height:30px; padding:0 9px;
+  border:1px solid var(--border-strong); border-radius:8px;
+  background:var(--canvas); color:var(--text); font:inherit; font-size:12.5px; outline:none;
+}
+#save-name:focus { border-color:var(--accent); }
+#save-confirm { height:30px; padding:0 10px; background:var(--accent); color:var(--accent-fg); border-radius:8px; }
+#save-cancel { height:30px; padding:0 8px; }
 #mission { margin-bottom:6px; }
 #goal { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:600; margin:0; }
 #message { user-select: text; word-break: break-word; white-space: pre-wrap; line-height: 1.55; margin: 0; }

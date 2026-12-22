@@ -13,7 +13,26 @@ const CHAT = '/ws/user-chat-bridge'
 const PENDING_ROUTING_MAX = 64
 // limit-registered: desktop.local.routing_body_max
 const ROUTING_BODY_MAX = 4096
-const err = (code) => Object.assign(new Error(code), { code })
+const err = (code, userMessage) =>
+  Object.assign(new Error(code), { code, ...(userMessage ? { userMessage } : {}) })
+
+export function storageErrorMessage(platform = process.platform) {
+  if (platform === 'darwin') return '系统安全存储不可用，请在系统弹窗中允许访问钥匙串后重试。'
+  if (platform === 'win32') return '系统凭据加密服务异常，请重启从简或重启电脑后重试。'
+  return '系统安全存储不可用，请先启用并解锁系统密钥环后重试。'
+}
+
+export const LOCAL_ACCOUNT_ERROR_MESSAGES = Object.freeze({
+  'feature-disabled': '当前账号暂未开通本机模式。',
+  'server-maintenance': '本机连接服务正在维护中，已暂时使用云端模式。',
+  'client-outdated': '当前客户端版本过旧，请升级后再使用本机模式。',
+  unavailable: '当前服务暂不可用本机模式，请稍后重试。',
+})
+
+export function describeLocalAccountError(code, platform = process.platform) {
+  if (code === 'storage') return storageErrorMessage(platform)
+  return LOCAL_ACCOUNT_ERROR_MESSAGES[code] || LOCAL_ACCOUNT_ERROR_MESSAGES.unavailable
+}
 
 export const PROJECT_ROOT_ERROR_MESSAGES = Object.freeze({
   INVALID_PATH: '路径格式无效，请选择电脑上的具体文件夹。',
@@ -229,8 +248,19 @@ export async function readLocalAccount(origin, auth, fetchImpl) {
     doc = await localRequest(origin, auth, LIST, undefined, fetchImpl)
   }
   const user = doc?.native_local?.account
+  if (doc?.kill_switch === true) {
+    throw err('server-maintenance', LOCAL_ACCOUNT_ERROR_MESSAGES['server-maintenance'])
+  }
+  if (doc?.local_mode_available === false) {
+    throw err('feature-disabled', LOCAL_ACCOUNT_ERROR_MESSAGES['feature-disabled'])
+  }
+  if (doc?.native_local && doc.native_local.version != null && doc.native_local.version !== 1) {
+    throw err('client-outdated', LOCAL_ACCOUNT_ERROR_MESSAGES['client-outdated'])
+  }
   if (doc?.native_local?.version !== 1 || !/^[1-9]\d*$/.test(user) || !Array.isArray(doc.devices) ||
-      doc.local_mode_available !== true || doc.kill_switch !== false) throw err('unavailable')
+      doc.local_mode_available !== true || doc.kill_switch !== false) {
+    throw err('unavailable', LOCAL_ACCOUNT_ERROR_MESSAGES.unavailable)
+  }
   return { user: String(user), devices: doc.devices }
 }
 
@@ -239,7 +269,7 @@ export async function readLocalAccount(origin, auth, fetchImpl) {
 export async function prepareLocalIdentity({ origin, auth, store, legacy, devices, isCurrent,
   publicName, platform = enrollPlatformName(), fetchImpl, repair = false }) {
   const active = () => { if (!isCurrent()) throw err('cancelled') }
-  if (store.kind !== 'encrypted-file') throw err('storage')
+  if (store.kind !== 'encrypted-file') throw err('storage', storageErrorMessage(process.platform))
   const saved = await store.load()
   active()
   const known = value => value && DEVICE.test(value.deviceId) && devices.find(d => d.id === value.deviceId)

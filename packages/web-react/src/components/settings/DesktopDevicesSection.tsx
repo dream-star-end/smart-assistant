@@ -19,6 +19,7 @@ import { useClientEnv, type UseClientEnvResult } from "../../hooks/useClientEnv"
 import { useDesktopExecutionEnv } from "../../hooks/useDesktopExecutionEnv";
 import { useDesktopRelease } from "../../hooks/useDesktopRelease";
 import {
+  ApiError,
   api,
   apiErrorMessage,
   type DesktopDeviceSummary,
@@ -28,6 +29,7 @@ import { BRAND } from "../../lib/brand";
 import { lastActiveLabel } from "../../lib/sessionExecution";
 import {
   DESKTOP_UPDATE_STATE_EVENT,
+  desktopDeviceErrorByCode,
   detectMacArchSync,
   detectVisitorMacArch,
   formatDesktopFileSize,
@@ -99,9 +101,13 @@ function DesktopCurrentClientCard({
 
   const host =
     typeof location !== "undefined" && location.host ? location.host : "claudeai.chat";
+  const isOfficialHost =
+    host === "claudeai.chat" ||
+    host === "www.claudeai.chat" ||
+    host.endsWith(".claudeai.chat");
   const currentOrigin =
     typeof location !== "undefined" && location.origin ? location.origin : "";
-  const platformLabel = env.desktopPlatform ? formatPlatformLabel(env.desktopPlatform) : "桌面端";
+  const platformLabel = env.desktopPlatform ? formatPlatformLabel(env.desktopPlatform) : "桌面版";
   const versionLabel = env.desktopVersion ? `v${env.desktopVersion}` : "当前版本";
   const updateCap = resolveDesktopUpdateCapability({
     env,
@@ -127,7 +133,7 @@ function DesktopCurrentClientCard({
           </span>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-section font-semibold text-fg">当前桌面客户端</h3>
+              <h3 className="text-section font-semibold text-fg">当前{BRAND.name}桌面版</h3>
               {env.desktopVersion && (
                 <Badge tone="neutral" size="sm" data-testid="desktop-current-version">
                   v{env.desktopVersion}
@@ -138,7 +144,7 @@ function DesktopCurrentClientCard({
               </Badge>
             </div>
             <p className="mt-0.5 text-caption text-muted">
-              打开桌面端设置、本机工作区与版本更新
+              管理客户端偏好、本机文件夹授权与版本更新
             </p>
           </div>
         </div>
@@ -155,10 +161,8 @@ function DesktopCurrentClientCard({
             </Badge>
             <span className="text-fg">
               {updateCap.canDownloadInApp
-                ? `当前为 ${versionLabel}，可直接下载并校验安装包完成更新`
-                : updateCap.externalOnly
-                  ? `当前为 ${versionLabel}，当前实例仅支持前往官方发布页下载新版`
-                  : `当前为 ${versionLabel}，当前平台请前往官方发布页下载新版`}
+                ? `当前为 ${versionLabel}，可直接下载并完成更新`
+                : `当前为 ${versionLabel}，请前往官方发布页下载新版`}
             </span>
           </div>
           {updateCap.canDownloadInApp ? (
@@ -215,7 +219,7 @@ function DesktopCurrentClientCard({
           <span className="font-mono font-medium text-fg">{versionLabel}</span>
         </div>
         <div className="flex flex-col gap-0.5 min-w-0">
-          <span className="text-muted">当前实例</span>
+          <span className="text-muted">服务地址</span>
           <span
             data-testid="desktop-current-host"
             title={host}
@@ -237,7 +241,7 @@ function DesktopCurrentClientCard({
           className="oc-btn-tactile oc-btn-secondary-craft gap-1.5 [@media(hover:none)]:min-h-11"
         >
           <Settings2 size={14} strokeWidth={1.8} aria-hidden="true" />
-          桌面端设置与实例切换
+          {isOfficialHost ? "桌面版设置" : "桌面版设置与服务器切换"}
         </Button>
         <Button
           type="button"
@@ -248,7 +252,7 @@ function DesktopCurrentClientCard({
           className="oc-btn-tactile oc-btn-secondary-craft gap-1.5 [@media(hover:none)]:min-h-11"
         >
           <FolderOpen size={14} strokeWidth={1.8} aria-hidden="true" />
-          本机工作区
+          本机文件夹设置
         </Button>
         <Button
           type="button"
@@ -259,7 +263,7 @@ function DesktopCurrentClientCard({
           className="oc-btn-tactile oc-btn-secondary-craft gap-1.5 [@media(hover:none)]:min-h-11"
         >
           <RefreshCw size={13.5} strokeWidth={1.85} aria-hidden="true" />
-          检查桌面端更新
+          检查更新
         </Button>
       </div>
     </div>
@@ -311,12 +315,14 @@ function InstallerRow({
       <details className="group mt-1 text-caption text-muted">
         <summary className="flex w-fit cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 rounded hover:text-fg focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
           {size && <span className="tabular-nums">{size}</span>}
-          <span className="inline-flex items-center gap-1">
-            {item.signed && <ShieldCheck size={13} aria-hidden="true" />}
-            {item.signed ? "已签名" : "未签名"}
-          </span>
+          {item.signed && (
+            <span className="inline-flex items-center gap-1">
+              <ShieldCheck size={13} aria-hidden="true" />
+              官方签名
+            </span>
+          )}
           <span className="inline-flex items-center gap-0.5">
-            <span>{sha256 ? "文件与校验码" : "文件名"}</span>
+            <span>文件校验信息</span>
             <ChevronRight size={13} aria-hidden="true" className="group-open:rotate-90" />
           </span>
         </summary>
@@ -374,7 +380,7 @@ function DesktopWebDownloadCard({
     (item): item is ResolvedPlatformDownload => Boolean(item?.isDirect && item.href),
   );
   const dualMac = installers.filter((item) => item.platform.startsWith("darwin")).length > 1;
-  const edition = release?.edition === "personal" ? "个人版" : release?.edition === "commercial" ? "商业版" : null;
+  const isPersonalEdition = release?.edition === "personal";
   return (
     <div data-testid="desktop-download-card" className="oc-surface-card flex min-w-0 flex-col gap-4 rounded-2xl p-4 sm:p-5">
       <div className="flex min-w-0 items-start gap-3">
@@ -384,12 +390,14 @@ function DesktopWebDownloadCard({
         <div className="min-w-0">
           <h3 className="flex flex-wrap items-center gap-2 text-section font-semibold text-fg">
             {BRAND.name}桌面版
-            {edition && <Badge tone="accent" size="sm">{edition}</Badge>}
+            {isPersonalEdition && <Badge tone="accent" size="sm">个人版</Badge>}
             {installers.length > 0 && <span className="text-meta font-normal text-muted">v{release?.version}</span>}
           </h3>
           {installers.length > 0 && (
             <p className="mt-1 break-words text-meta leading-relaxed text-muted">
-              {edition ? `安装后默认连接${edition}，无需填写地址。` : "安装后可使用本机工作区。"}
+              {isPersonalEdition
+                ? "安装后默认连接个人版，直接读写电脑本地文件与项目。"
+                : "直接读写电脑本地文件与项目，免反复上传。"}
             </p>
           )}
         </div>
@@ -397,8 +405,10 @@ function DesktopWebDownloadCard({
       {installers.length ? (
         <>
           <ul aria-label="桌面版安装包" className="divide-y divide-border border-t border-border pt-3">
-            {installers.map((item) => (
-              <InstallerRow key={item.platform + item.fileName} item={item} primary={item === primary} secondary={item === others[0]}
+            {installers.map((item, idx) => (
+              <InstallerRow key={item.platform + item.fileName} item={item}
+                primary={primary ? item === primary : idx === 0}
+                secondary={primary ? item === others[0] : idx === 1}
                 distinguishMac={dualMac}
                 recommended={item.platform === "win32-x64" ? env.visitorOs === "win32" :
                   env.visitorOs === "darwin" && macArch !== null && item.platform === `darwin-${macArch}`} />
@@ -461,8 +471,19 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
   const busy = loading || switching || pending !== null;
   const visible = auth && loaded && (localModeAvailable || devices.length > 0);
   const full = deviceLimit != null && devices.length >= deviceLimit;
+  const thisMachineDevice =
+    env.isDesktopApp && nativeLocal?.device_id
+      ? devices.find((d) => d.id === nativeLocal.device_id)
+      : undefined;
+  const needsEnableThisMachine = env.isDesktopApp && !thisMachineDevice;
   const showGuide = adding && !killSwitch && !full && localModeAvailable;
   const available = devices.filter(d => d.online && d.routing_mode === "desktop").length;
+
+  function enableThisMachine() {
+    setError(null);
+    triggerDesktopShellAction("local-host");
+    setNotice("已打开这台电脑的启用设置，完成后将自动刷新列表。");
+  }
 
   async function manage(device: DesktopDeviceSummary, action: "rename" | "revoke" | "toggle") {
     if (!auth || busy || loadFailed) return;
@@ -482,10 +503,10 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
         if (!nextName || nextName === name) return;
       } else if (revoke || pause) {
         const accepted = await confirm({
-          title: (revoke ? "解绑" : "暂停") + "「" + name + "」？",
+          title: (revoke ? "移除" : "暂停") + "「" + name + "」？",
           body: identity + "。这会断开该电脑，可能中断正在执行的任务。其他电脑和云端不受影响。" +
-            (revoke ? "再次使用需要重新授权。" : "保留绑定，稍后可在这台电脑上重新连接。"),
-          confirmText: revoke ? "确认解绑" : "确认暂停", cancelText: "取消", danger: true,
+            (revoke ? "再次使用需要重新授权。" : "保留绑定，稍后可随时重新启用。"),
+          confirmText: revoke ? "确认移除" : "确认暂停", cancelText: "取消", danger: true,
         });
         if (!accepted) return;
       }
@@ -500,31 +521,32 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
         if (!pause && !device.online && isThisMachine) {
           const result = await api.setDesktopRoutingMode(auth, "desktop", device.id);
           if (!result?.ok) {
-            setError("设备状态已改变，请刷新后重试。");
+            setError("电脑状态已变化，请刷新后重试。");
             return;
           }
           await refresh({ force: true });
-          setNotice(name + "已启用，正在重新连接本机服务。");
+          setNotice(name + "已启用，正在重新连接。");
           return;
         }
         const result = await setDeviceRoutingMode(pause ? "cloud" : "desktop", device.id);
         if (!result) {
-          setError("设备状态已改变，请刷新后重试。");
+          setError("电脑状态已变化，请刷新后重试。");
           return;
         }
-        setNotice(name + (result.mode === "cloud" ? "已暂停执行。" : "已启用执行。"));
+        setNotice(name + (result.mode === "cloud" ? "已暂停。" : "已启用。"));
         return;
       }
       if (revoke) {
         await api.revokeDesktopDevice(auth, device.id);
-        setNotice("已解绑「" + name + "」。");
+        setNotice("已移除「" + name + "」。");
       } else if (nextName) {
         await api.renameDesktopDevice(auth, device.id, nextName);
         setNotice("已更新电脑名称。");
       }
       await refresh({ force: true });
     } catch (err) {
-      setError(apiErrorMessage(err, "未能更新设备，请刷新后重试。"));
+      const code = err instanceof ApiError ? err.code : (err as { code?: unknown } | null)?.code;
+      setError(desktopDeviceErrorByCode(code) ?? apiErrorMessage(err, "未能更新电脑状态，请刷新后重试。"));
     } finally {
       setPending(null);
     }
@@ -532,14 +554,14 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
 
   return (
     <section id="settings-devices" className="flex min-w-0 flex-col gap-4">
-      <h3 className="sr-only">管理已绑定电脑和桌面客户端</h3>
+      <h3 className="sr-only">管理我的电脑和桌面版</h3>
       {loadFailed ? (
         <Alert tone="warning">
-          无法更新设备状态，请检查网络。
+          无法获取电脑状态，请检查网络。
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => void refresh()}>重试</Button>
         </Alert>
       ) : !loaded && auth ? (
-        <div className="flex items-center gap-2 text-caption text-muted"><Spinner size={14} />正在读取设备…</div>
+        <div className="flex items-center gap-2 text-caption text-muted"><Spinner size={14} />正在读取我的电脑…</div>
       ) : null}
       {visible && !loadFailed && (
         <div data-testid="desktop-devices-card" className="oc-surface-card flex min-w-0 flex-col gap-4 rounded-2xl p-4 sm:p-5">
@@ -553,33 +575,54 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
                 <RefreshCw size={14} className={cn("mr-1.5", loading && "animate-spin")} aria-hidden="true" />
                 刷新
               </Button>
-              <Button type="button" size="sm" variant="primary" aria-expanded={showGuide}
-                aria-controls="devices-add-guide" disabled={killSwitch || !localModeAvailable || full}
-                onClick={() => setAdding(!adding)}>
-                <Plus size={15} className="mr-1" aria-hidden="true" />添加电脑
-              </Button>
+              {needsEnableThisMachine ? (
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="primary"
+                    data-testid="desktop-enable-this-machine-btn"
+                    disabled={killSwitch || !localModeAvailable || full}
+                    onClick={enableThisMachine}
+                  >
+                    启用这台电脑
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    aria-expanded={showGuide}
+                    aria-controls="devices-add-guide"
+                    disabled={killSwitch || !localModeAvailable || full}
+                    onClick={() => setAdding(!adding)}
+                  >
+                    添加其他电脑
+                  </Button>
+                </>
+              ) : (
+                <Button type="button" size="sm" variant="primary" aria-expanded={showGuide}
+                  aria-controls="devices-add-guide" disabled={killSwitch || !localModeAvailable || full}
+                  onClick={() => setAdding(!adding)}>
+                  <Plus size={15} className="mr-1" aria-hidden="true" />添加电脑
+                </Button>
+              )}
             </div>
           </div>
           {killSwitch && (
             <Alert tone="warning" data-testid="desktop-killswitch-alert">
-              本机执行临时维护中。在电脑上运行的对话不会自动转到云端。
+              本机连接服务正在临时维护。在电脑上运行的对话不会自动转到云端。
             </Alert>
           )}
-          {full && <Alert tone="warning">已绑定 {deviceLimit} 台电脑。要添加新电脑，请先解绑不再使用的设备。</Alert>}
+          {full && <Alert tone="warning">已绑定 {deviceLimit} 台电脑。要添加新电脑，请先移除不再使用的电脑。</Alert>}
           {showGuide && (
             <div id="devices-add-guide" className="oc-surface-recessed space-y-2 rounded-xl p-4 text-body">
-              <h4 className="font-medium text-fg">在要添加的电脑上操作</h4>
+              <h4 className="font-medium text-fg">在其他电脑上启用</h4>
               {deviceLimit && <p className="text-caption text-muted">最多绑定 {deviceLimit} 台，还可添加 {deviceLimit - devices.length} 台。</p>}
               <ol className="list-decimal space-y-1.5 pl-5 text-caption leading-relaxed text-muted">
-                <li>安装并打开 {BRAND.name} 桌面版，登录同一账号。</li>
-                <li>打开「本机工作区」，选择要授权的工作目录，按提示连接。</li>
-                <li>返回这里刷新，核对电脑名称和连接状态。</li>
+                <li>在目标电脑安装并打开{BRAND.name}桌面版，登录同一账号。</li>
+                <li>在「我的电脑」点击「启用这台电脑」，完成后列表将自动更新。</li>
               </ol>
-              {env.isDesktopApp ? (
-                <Button size="sm" variant="secondary" onClick={() => triggerDesktopShellAction("local-host")}>
-                  打开此机的本机工作区
-                </Button>
-              ) : (
+              {!env.isDesktopApp && (
                 <a className="inline-flex text-caption font-medium text-accent hover:underline"
                   href="#devices-installer" onClick={e => {
                     e.preventDefault();
@@ -592,10 +635,13 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
           {notice && <Alert tone="success" role="status">{notice}</Alert>}
           {devices.length === 0 ? (
             <div data-testid="desktop-devices-empty" className="oc-surface-recessed flex items-center gap-3 rounded-xl p-4 text-caption text-muted">
-              <Laptop size={20} aria-hidden="true" />还没有绑定电脑。添加后就能在会话中选择它。
+              <Laptop size={20} aria-hidden="true" />
+              {needsEnableThisMachine
+                ? "还没有启用电脑。点击上方「启用这台电脑」即可直接读写本地文件夹。"
+                : "还没有连接电脑。在桌面版启用后就能在对话中选择它。"}
             </div>
           ) : (
-            <ul className="divide-y divide-border border-t border-border" aria-label="已绑定桌面设备">
+            <ul className="divide-y divide-border border-t border-border" aria-label="我的电脑列表">
               {devices.map(device => {
                 const paused = device.routing_mode === "cloud";
                 const ready = !paused && device.online && !killSwitch;
@@ -622,16 +668,44 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
                         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-muted">
                           <span>{formatPlatformLabel(device.platform)}</span>
                           <span>最后活跃：{device.last_seen_at ? <TimeAgo value={device.last_seen_at} /> : "暂无记录"}</span>
-                          <CopyChip value={deviceDiagnostics(device)} label="复制诊断信息" mono={false} />
+                          <details className="group inline-block">
+                            <summary className="inline-flex cursor-pointer list-none items-center gap-0.5 text-caption text-faint hover:text-muted [&::-webkit-details-marker]:hidden">
+                              <span>诊断信息</span>
+                              <ChevronRight size={11} aria-hidden="true" className="group-open:rotate-90" />
+                            </summary>
+                            <span className="ml-2 inline-flex align-middle">
+                              <CopyChip value={deviceDiagnostics(device)} label="复制诊断信息" mono={false} />
+                            </span>
+                          </details>
                         </div>
                         {!device.online && (
-                          <p className="mt-1 text-caption text-muted">
-                            {device.local_only
-                              ? "这台电脑只允许在本机使用。可在该电脑的「本机工作区」中开启「允许其他设备访问」。"
-                              : isThisMachine && paused
-                                ? "点击「启用此电脑」重新连接。"
-                                : "在这台电脑上打开「本机工作区」重新连接。"}
-                          </p>
+                          <div className="mt-1 flex flex-wrap items-center gap-2 text-caption text-muted">
+                            {device.local_only ? (
+                              <>
+                                <span>
+                                  {env.isDesktopApp
+                                    ? "这台电脑目前仅限本机使用。"
+                                    : "这台电脑仅限本机使用，请在该电脑的从简桌面版「我的电脑」中开启「允许其他设备远程使用」。"}
+                                </span>
+                                {env.isDesktopApp && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    data-testid={`desktop-device-allow-remote-${device.id}`}
+                                    onClick={() => triggerDesktopShellAction("local-host")}
+                                    className="h-6 px-2 text-caption text-accent hover:text-accent"
+                                  >
+                                    开启跨设备使用
+                                  </Button>
+                                )}
+                              </>
+                            ) : isThisMachine && paused ? (
+                              <span>点击「启用」重新连接。</span>
+                            ) : (
+                              <span>在这台电脑上打开{BRAND.name}桌面版即可重新连接。</span>
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>
@@ -647,12 +721,12 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
                           }
                           onClick={() => void manage(device, "toggle")}
                         >
-                          {paused ? "启用此电脑" : "暂停此电脑"}
+                          {paused ? "启用" : "暂停"}
                         </Button>
                       )}
                       <Button size="sm" variant="ghost" disabled={busy} className="gap-1.5 text-muted hover:bg-danger-soft/40 hover:text-danger"
                         onClick={() => void manage(device, "revoke")}>
-                        <Unlink size={13} aria-hidden="true" />解绑设备
+                        <Unlink size={13} aria-hidden="true" />移除
                       </Button>
                     </div>
                   </li>
@@ -661,7 +735,7 @@ export function DesktopDevicesSection({ auth }: { auth: AuthSession | null }) {
             </ul>
           )}
           <p className="border-t border-border pt-3 text-caption leading-relaxed text-muted">
-            新对话可在输入框的「＋ → 运行环境」中选择云端或在线的电脑。电脑离线时，消息不会自动转到云端。
+            新对话可在输入栏的「运行位置」中选择云端或在线的电脑。电脑离线时，消息不会自动转到云端。
           </p>
         </div>
       )}

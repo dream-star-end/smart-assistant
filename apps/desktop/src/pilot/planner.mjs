@@ -7,8 +7,8 @@ import { validateProfileOrigin } from '../security-policy.mjs'
 import { PilotPlannerError, preparePilotQuestion } from './plannerProtocol.mjs'
 
 const LOGIN = '请先登录从简再使用智能规划'
-const UNAVAILABLE = '从简快问暂时无法连接，请稍后再试'
-const TURN_FAILED = '从简快问未完成，请稍后再试'
+const UNAVAILABLE = '桌面助手暂时无法连接，请稍后再试'
+const TURN_FAILED = '桌面助手操作建议未完成，请稍后再试'
 // limit-registered: desktop.pilot.planner.answer_chars
 const MAX_ANSWER = pilotLimit('desktop.pilot.planner.answer_chars')
 const BEFORE_SEND = Symbol('not-sent')
@@ -81,7 +81,7 @@ function ask({ WebSocketImpl, origin, accessToken, frame, signal }) {
       if (data.meta?.reconcile) return finish(new PilotPlannerError(TURN_FAILED))
       const blocks = Array.isArray(data.blocks) ? data.blocks : []
       if (blocks.some(b => b?.kind === 'tool_use' || b?.kind === 'tool_result')) {
-        return finish(new PilotPlannerError('快问返回了工具调用，未采用此次操作建议'))
+        return finish(new PilotPlannerError('未获取到有效的界面操作建议，请换种说法重试'))
       }
       if (blocks.length) {
         for (const b of blocks) {
@@ -136,7 +136,11 @@ export function createPilotPlanner({
       if (lane?.scope !== scope) {
         const id = 'webqa_pilot_' + randomUUID().replaceAll('-', '')
         const result = await request(fetchImpl, origin, accessToken, signal, '/api/sessions/' + id, {
-          title: '[快问] 从简领航', agentId: 'main', ...(model ? { modelId: model } : {}),
+          title: '[快问] 从简桌面助手',
+          agentId: 'main',
+          hidden: true,
+          ephemeral: true,
+          ...(model ? { modelId: model } : {}),
         })
         signal.throwIfAborted()
         if (result?.ok !== true || result.applied === false) throw new PilotPlannerError(UNAVAILABLE)

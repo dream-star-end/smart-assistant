@@ -303,6 +303,8 @@ export function createLocalProxy({
   allowlist,
   matchRoute,
   bindAllForTest = false,
+  fallbackToEphemeral = false,
+  onPortFallback,
   inspectRemote = remoteAddressOf,
   onUnauth,
   onOutbound,
@@ -419,7 +421,17 @@ export function createLocalProxy({
         })
         servers = [server]
       } else {
-        const pair = await listenLoopbackPair(makeHttpServer, port)
+        let pair
+        try {
+          pair = await listenLoopbackPair(makeHttpServer, port)
+        } catch (err) {
+          if (fallbackToEphemeral && port > 0 && (err?.code === 'EADDRINUSE' || err?.code === 'EACCES')) {
+            pair = await listenLoopbackPair(makeHttpServer, 0)
+            onPortFallback?.({ kind, requestedPort: port, boundPort: pair.port, reason: err.code })
+          } else {
+            throw err
+          }
+        }
         servers = [pair.v4, pair.v6]
         boundPort = pair.port
       }

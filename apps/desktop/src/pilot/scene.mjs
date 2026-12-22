@@ -8,10 +8,19 @@ const clean = value => valid(value) ? value.trim().slice(0, 100) : ''
 const guideWords = /你看着|我来填|别操作|不要动手|只(?:要|需要|想|需)?(?:教|标|说|指|圈|看|提示)|在哪|哪里|如何|怎么|教我|不要(?:点|动|操作)|别(?:点|动|操作)|\b(?:show|how|where|explain|do not click)\b/i
 export function describeGoal(input, guide = false) {
   const values = []
-  const goal = input.trim().replace(/(?:输入|键入|打字|\btype\s*)\s*[:：]?\s*[“「"]([^”」"]+)[”」"]/gi,
+  let goal = input.trim().replace(/(?:输入|键入|打字|\btype\s*)\s*[:：]?\s*[“「"]([^”」"]+)[”」"]/gi,
     (_, v) => { values.push(v); return '[本机文本]' })
+  if (!values.length) {
+    goal = goal.replace(/(输入(?!框|法)|键入|打字|\btype\b)\s*[:：]?\s*([^\n，,。；;]+?)(?=\s*(?:然后|接着|再点|再按|再切换|[，,。；;\n]|$))/gi,
+      (_, verb, v) => {
+        const cleaned = v.trim()
+        if (!cleaned || cleaned === '[本机文本]') return _
+        values.push(cleaned)
+        return `${verb.trim()}[本机文本]`
+      })
+  }
   if (!valid(goal) || goal.length > 1200 || values.length > 1 || (goal.includes('[本机文本]') && !values.length)) {
-    throw problem('请简短描述目标，不要包含凭证或私人信息；要输入的文字请用一对引号括起来')
+    throw problem('请简短描述目标，不要包含凭证或私人信息')
   }
   if (values.some(v => privateData.test(v) || /[\x00-\x1f\x7f]/.test(v))) throw problem('敏感字段或多行内容请手动填写')
   return { goal, literal: values[0], mode: guide || guideWords.test(goal) ? 'guide' : 'act' }
@@ -19,9 +28,13 @@ export function describeGoal(input, guide = false) {
 const hash = x => createHash('sha256').update(JSON.stringify(x)).digest('hex').slice(0,24)
 export const sameBox = (a,b) => ['x','y','width','height'].every(k => a?.[k] === b?.[k])
 export const sameNode = (a,b) => !!a && !!b && ['id','name','role','scope','enabled','checked','selected','focused'].every(k=>a[k]===b[k]) && sameBox(a,b)
+export const sameNodeIgnoreFocus = (a,b) => !!a && !!b && ['id','name','role','scope','enabled','checked','selected'].every(k=>a[k]===b[k]) && sameBox(a,b)
 export const center = c => ({x:Math.round(c.x+c.width/2), y:Math.round(c.y+c.height/2)})
 export const frameId = obs => hash([obs.window.id,obs.window.title,obs.window.bounds,obs.controls.map(c=>[
   c.id,c.role,c.name,c.scope,c.enabled,c.checked,c.selected,c.focused,c.x,c.y,c.width,c.height,
+])])
+export const layoutFrameId = obs => hash([obs.window.id,obs.window.title,obs.window.bounds,obs.controls.map(c=>[
+  c.id,c.role,c.name,c.scope,c.enabled,c.checked,c.selected,c.x,c.y,c.width,c.height,
 ])])
 const nodes = obs => obs.controls.filter(x => clean(x.name) && !privateRole.test(x.role) && !x.secure && x.width>0 && x.height>0)
 const attrs = ['checked','enabled','selected','focused']

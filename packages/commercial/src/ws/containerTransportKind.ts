@@ -8,7 +8,7 @@ export type DesktopEndpointHint = { containerId: number; deviceId?: string };
 
 export const DESKTOP_REQUIRES_REMOTE_POOL_MODEL = "DESKTOP_REQUIRES_REMOTE_POOL_MODEL";
 export const DESKTOP_REQUIRES_REMOTE_POOL_MODEL_MESSAGE =
-  "本地桌面执行环境仅支持远程服务池模型，切到云端容器可使用全部模型";
+  "当前模型暂不支持在本机对话中使用，请换用其他模型或切到云端继续";
 
 const REMOTE_POOL_SUPPORTED_ENGINES: ReadonlySet<string> = new Set([
   "ccb",

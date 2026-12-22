@@ -34,14 +34,20 @@ DBURL="$(grep '^DATABASE_URL=' "$ENV_FILE" 2>/dev/null | cut -d= -f2- || true)"
 fanout_alert() { # <event_type> <severity> <dedupe_key> <title> <body> <payload_json>
   if [ -z "$DBURL" ]; then log "FANOUT-SKIP no DATABASE_URL event=$1"; return 1; fi
   if [ ! -f "$FANOUT_SQL" ]; then log "FANOUT-SKIP no $FANOUT_SQL event=$1"; return 1; fi
-  if psql "$DBURL" -q -v ON_ERROR_STOP=1 \
+  local out targets
+  if ! out="$(psql "$DBURL" -tAq -v ON_ERROR_STOP=1 \
        -v event_type="$1" -v severity="$2" -v dedupe_key="$3" \
        -v title="$4" -v body="$5" -v payload="$6" \
-       -f "$FANOUT_SQL" >/dev/null 2>&1; then
-    log "FANOUT-OK $1 sev=$2"; return 0
-  else
+       -f "$FANOUT_SQL" 2>&1)"; then
     log "FANOUT-FAIL $1 sev=$2"; return 1
   fi
+  targets="$(printf '%s' "$out" | sed -n 's/.*fanout targets=\([0-9]\{1,\}\).*/\1/p' | head -1)"
+  if [ "$targets" = "0" ]; then
+    log "FANOUT-ZERO $1 sev=$2"
+    return 1
+  fi
+  log "FANOUT-OK $1 sev=$2${targets:+ targets=$targets}"
+  return 0
 }
 
 BOSS_UID="${OC_EVAL_BOSS_UID:-1}"
@@ -78,6 +84,7 @@ PREV_FILE="$(ls -1 "$HIST_DIR"/run-*.jsonl 2>/dev/null | sort | tail -1 || true)
 
 log "开始周期回归 → $RESULTS_FILE(上一轮:${PREV_FILE:-无})"
 OC_EVAL_RESULTS_FILE="$RESULTS_FILE" \
+  OC_EVAL_ENV_FILE="$ENV_FILE" \
   EMAIL="${OC_EVAL_EMAIL:-v5-evals@claudeai.chat}" \
   PASSWORD="$(cat "$EVAL_PW_FILE")" \
   bash "$SCRIPT_DIR/run-baseline-skill-evals.sh" > "$HIST_DIR/run-$STAMP.log" 2>&1

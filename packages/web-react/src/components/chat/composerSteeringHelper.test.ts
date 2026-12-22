@@ -148,24 +148,49 @@ describe("composerSteeringHelper", () => {
     expect(mediaKindOf("video/mp4")).toBe("video");
     expect(mediaKindOf("application/pdf")).toBe("file");
 
-    const cmds = availableSlashCommands({
+    const defaultCmds = availableSlashCommands({
       hasQuickAsk: true,
       swarmSupported: true,
       hasCompact: true,
       hasContextHealth: true,
       hasCollab: true,
-    }).map((c) => c.cmd);
-    expect(cmds).toEqual([
-      "/compact",
-      "/context",
-      "/btw",
+      hasPersistent: true,
+      developerMode: false,
+    });
+    expect(defaultCmds.map((c) => c.cmd)).toEqual([
       "/ask",
       "/advisor",
       "/team",
       "/solo",
       "/swarm",
     ]);
-    expect(cmds).not.toContain("/swarm-playbook");
+    expect(defaultCmds[0]?.title).toBe("快问小窗");
+    expect(defaultCmds[0]?.aliases).toContain("/btw");
+    expect(defaultCmds.map((c) => c.cmd)).not.toContain("/btw");
+    expect(defaultCmds.map((c) => c.cmd)).not.toContain("/compact");
+    expect(defaultCmds.map((c) => c.cmd)).not.toContain("/context");
+    expect(defaultCmds.map((c) => c.cmd)).not.toContain("/persistent");
+
+    const devCmds = availableSlashCommands({
+      hasQuickAsk: true,
+      swarmSupported: true,
+      hasCompact: true,
+      hasContextHealth: true,
+      hasCollab: true,
+      hasPersistent: true,
+      developerMode: true,
+    }).map((c) => c.cmd);
+    expect(devCmds).toEqual([
+      "/ask",
+      "/advisor",
+      "/team",
+      "/solo",
+      "/swarm",
+      "/compact",
+      "/context",
+      "/persistent",
+    ]);
+    expect(devCmds).not.toContain("/swarm-playbook");
     expect(steeringHelperModule.parseCollabSlashCommand("/advisor")).toEqual({
       mode: "advisor",
       restText: "",

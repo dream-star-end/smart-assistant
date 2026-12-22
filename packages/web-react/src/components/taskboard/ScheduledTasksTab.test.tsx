@@ -144,8 +144,8 @@ describe("ScheduledTasksTab", () => {
     fireEvent.click(await screen.findByTestId("scheduled-template-daily-brief"));
     const dialog = await screen.findByRole("dialog", { name: "新建定时任务" });
 
-    // 展开更多设置并切换为固定工作项目
-    fireEvent.click(within(dialog).getByText("更多设置（归属项目）"));
+    // 展开高级执行选项并切换为固定工作项目
+    fireEvent.click(within(dialog).getByText(/高级执行选项/));
     const modeSelect = within(dialog).getByTestId("cron-project-mode-select");
     fireEvent.click(modeSelect);
     fireEvent.click(document.querySelector('[role="option"][data-value="fixed"]')!);
@@ -173,7 +173,7 @@ describe("ScheduledTasksTab", () => {
     renderTab({ projects: [], defaultBoardProjectId: null });
     fireEvent.click(await screen.findByTestId("scheduled-template-daily-brief"));
     const emptyDialog = await screen.findByRole("dialog", { name: "新建定时任务" });
-    fireEvent.click(within(emptyDialog).getByText("更多设置（归属项目）"));
+    fireEvent.click(within(emptyDialog).getByText(/高级执行选项/));
     fireEvent.click(within(emptyDialog).getByTestId("cron-project-mode-select"));
     const disabledOpt = screen.getByRole("option", {
       name: /固定工作项目（暂无可用项目）/,

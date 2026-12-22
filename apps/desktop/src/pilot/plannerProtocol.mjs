@@ -50,13 +50,25 @@ export function preparePilotQuestion({ text, observation, history }) {
     throw new PilotPlannerError('请简短描述要做的操作，不要包含隐私信息')
   }
   const literals = []
-  const question = text.trim().replace(/(输入|键入|打字|\btype\s+)\s*[:：]?\s*(?:“([^”]+)”|「([^」]+)」|"([^"]+)")/gi,
+  let question = text.trim().replace(/(输入|键入|打字|\btype\s+)\s*[:：]?\s*(?:“([^”]+)”|「([^」]+)」|"([^"]+)")/gi,
     (_, verb, a, b, c) => {
       literals.push(a || b || c)
-      return verb.trim() + '[本机文本]'
+      return `${verb.trim()}[本机文本]`
     })
-  if (literals.length > 1 || /(?:输入(?!框|法)|键入|打字|\btype\s+)(?!\[本机文本\])/i.test(question)) {
-    throw new PilotPlannerError('请把一段要输入的文字用双引号括起来')
+  question = question.replace(
+    /(输入(?!框|法|\[本机文本\])|键入(?!\[本机文本\])|打字(?!\[本机文本\])|\btype\s+(?!\[本机文本\]))\s*[:：]?\s*([^\n，,。；;]+?)(?=\s*(?:然后|接着|再点|再按|再切换|[，,。；;\n]|$))/gi,
+    (full, verb, value) => {
+      const cleaned = value.trim()
+      if (!cleaned || cleaned === '[本机文本]') return full
+      literals.push(cleaned)
+      return `${verb.trim()}[本机文本]`
+    },
+  )
+  if (literals.length > 1) {
+    throw new PilotPlannerError('单次指令最多输入一段文字，请分步说明')
+  }
+  if (/(?:输入(?!框|法)|键入|打字|\btype\s+)(?!\[本机文本\])/i.test(question)) {
+    throw new PilotPlannerError('请说出要输入的文字内容')
   }
   const controls = new Set()
   for (const item of observation?.controls || []) {

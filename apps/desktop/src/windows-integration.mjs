@@ -86,7 +86,7 @@ export function applyWindowsAppearance({
   const dark = nativeTheme?.shouldUseDarkColors === true
   const forcedColors =
     nativeTheme?.inForcedColorsMode === true || nativeTheme?.shouldUseHighContrastColors === true
-  const opaqueColor = forcedColors ? (dark ? '#000000' : '#ffffff') : dark ? '#202020' : '#f7f7f7'
+  const opaqueColor = forcedColors ? (dark ? '#000000' : '#ffffff') : dark ? '#141416' : '#faf9f6'
   const micaSupported = typeof window?.setBackgroundMaterial === 'function'
   const wantsMica = shouldUseMica({
     platform,
@@ -145,9 +145,6 @@ export function handleDesktopShortcut(input, actions = {}, platform = process.pl
   const shift = input.shift === true
   const meta = input.meta === true
 
-  if (!control && !alt && !shift && !meta && lowerKey === 'f6') {
-    return run(actions, 'focusNextPane')
-  }
   if (platform !== 'darwin' && alt && !control && !shift && !meta) {
     if (lowerKey === 'arrowleft') return run(actions, 'back')
     if (lowerKey === 'arrowright') return run(actions, 'forward')

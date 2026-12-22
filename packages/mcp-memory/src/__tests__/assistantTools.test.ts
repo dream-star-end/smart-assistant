@@ -714,4 +714,75 @@ describe('assistant_* MCP tools (OCV5-1228)', () => {
     assert.equal('isError' in workerResolveBlocked && workerResolveBlocked.isError, true)
     assert.match(JSON.stringify(workerResolveBlocked), /ASSISTANT_ORCHESTRATOR_SINGLE_HOP_ONLY/)
   })
+
+  it('hides assistant_* tools in commercial non-orchestrator sessions and normalizes canonical sessionKey on peek/send/archive', async () => {
+    // Commercial ordinary webchat session must hide assistant_* tools (avoids 100% 403 errors)
+    await withInMemoryClient(
+      {
+        OPENCLAUDE_V3_MASTER_BASE_URL: 'http://127.0.0.1:18790',
+        OPENCLAUDE_DELEGATION_DEPTH: '0',
+      },
+      async (client) => {
+        const { tools } = await client.listTools()
+        const names = new Set(tools.map((t) => t.name))
+        for (const name of MEMORY_MCP_ASSISTANT_TOOL_NAMES) {
+          assert.equal(names.has(name), false, `commercial ordinary session must hide ${name}`)
+        }
+      },
+    )
+
+    // Commercial assistant orchestrator retains assistant_* tools
+    await withInMemoryClient(
+      {
+        OPENCLAUDE_V3_MASTER_BASE_URL: 'http://127.0.0.1:18790',
+        OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1',
+        OPENCLAUDE_DELEGATION_DEPTH: '0',
+      },
+      async (client) => {
+        const { tools } = await client.listTools()
+        const names = new Set(tools.map((t) => t.name))
+        assert.equal(names.has('assistant_session_peek'), true)
+      },
+    )
+
+    // Personal selfhost retains assistant_* tools for session coordination
+    await withInMemoryClient(
+      {
+        OPENCLAUDE_V3_MASTER_BASE_URL: 'http://127.0.0.1:18790',
+        OC_SELFHOST_ENGINE_LOCAL_TURNS: '1',
+        OPENCLAUDE_DELEGATION_DEPTH: '0',
+      },
+      async (client) => {
+        const { tools } = await client.listTools()
+        const names = new Set(tools.map((t) => t.name))
+        assert.equal(names.has('assistant_session_peek'), true)
+      },
+    )
+
+    // Full canonical sessionKey passed to peek/send/archive is normalized to bare peerId
+    recorded.length = 0
+    nextResponse = () => ({ status: 200, body: { ok: true, sessionId: 'web-peer-99', messages: [] } })
+    const s = makeSession({ OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1' })
+    const peekRes = await handleAssistantSessionPeek(s, {
+      sessionId: 'agent:main:webchat:dm:web-peer-99',
+      limit: 3,
+    })
+    assert.notEqual('isError' in peekRes && peekRes.isError, true)
+    assert.equal(recorded[0]?.url, '/api/assistant/sessions/web-peer-99/peek?limit=3')
+
+    const archRes = await handleAssistantSessionArchive(s, {
+      sessionId: 'agent:main:webchat:dm:web-peer-99',
+      archived: true,
+    })
+    assert.notEqual('isError' in archRes && archRes.isError, true)
+    assert.equal(recorded[1]?.url, '/api/assistant/sessions/web-peer-99/archive')
+
+    // Self-loop guard catches both full sessionKey and bare peerId of current orchestrator session
+    const selfLoop = await handleAssistantSessionSendAsync(s, {
+      sessionId: 'sess-root-1',
+      message: 'loop',
+    })
+    assert.equal('isError' in selfLoop && selfLoop.isError, true)
+    assert.match(JSON.stringify(selfLoop), /ASSISTANT_ORCHESTRATOR_SINGLE_HOP_ONLY/)
+  })
 })

@@ -418,6 +418,17 @@ export async function handleAssistantSessionList(
   })
 }
 
+const CANONICAL_WEBCHAT_SESSION_KEY_RE = /^agent:[^:]+:webchat:dm:([a-zA-Z0-9_-]+)$/
+
+function normalizeAssistantSessionId(
+  raw: unknown,
+): { ok: true; value: string } | { ok: false; error: string } {
+  const base = requireTrimmedString(raw, 'sessionId')
+  if (!base.ok) return base
+  const match = CANONICAL_WEBCHAT_SESSION_KEY_RE.exec(base.value)
+  return { ok: true, value: match ? match[1]! : base.value }
+}
+
 export async function handleAssistantSessionPeek(
   s: McpMemorySession,
   args: Record<string, unknown> | undefined | null,
@@ -425,7 +436,7 @@ export async function handleAssistantSessionPeek(
   const depthErr = assertRootAssistantDepth(s)
   if (depthErr) return depthErr
 
-  const sessionIdNorm = requireTrimmedString(args?.sessionId, 'sessionId')
+  const sessionIdNorm = normalizeAssistantSessionId(args?.sessionId)
   if (!sessionIdNorm.ok) return toolError(sessionIdNorm.error)
 
   const limitNorm = optionalBoundedInt(args?.limit, 'limit', 1, 10)
@@ -480,10 +491,14 @@ export async function handleAssistantSessionSendAsync(
   const depthErr = assertRootAssistantDepth(s)
   if (depthErr) return depthErr
 
-  const sessionIdNorm = requireTrimmedString(args?.sessionId, 'sessionId')
+  const sessionIdNorm = normalizeAssistantSessionId(args?.sessionId)
   if (!sessionIdNorm.ok) return toolError(sessionIdNorm.error)
 
-  if (s.ctx.sessionKey && sessionIdNorm.value === s.ctx.sessionKey) {
+  const selfMatch = s.ctx.sessionKey ? CANONICAL_WEBCHAT_SESSION_KEY_RE.exec(s.ctx.sessionKey) : null
+  if (
+    s.ctx.sessionKey &&
+    (sessionIdNorm.value === s.ctx.sessionKey || (selfMatch && sessionIdNorm.value === selfMatch[1]))
+  ) {
     return toolError('ASSISTANT_ORCHESTRATOR_SINGLE_HOP_ONLY: 禁止向当前总管自身会话发送异步指令')
   }
 
@@ -523,7 +538,7 @@ export async function handleAssistantSessionArchive(
   const depthErr = assertRootAssistantDepth(s)
   if (depthErr) return depthErr
 
-  const sessionIdNorm = requireTrimmedString(args?.sessionId, 'sessionId')
+  const sessionIdNorm = normalizeAssistantSessionId(args?.sessionId)
   if (!sessionIdNorm.ok) return toolError(sessionIdNorm.error)
 
   const archivedNorm = optionalBoolean(args?.archived, 'archived')

@@ -5,8 +5,9 @@ import type {
   PlatformReasoningEffort,
   ServiceTier,
 } from '@openclaude/protocol/browser'
-import { MessageSquareMore, UserRound, Zap } from 'lucide-react'
+import { ChevronDown, MessageSquareMore, UserRound, Zap } from 'lucide-react'
 import { useState } from 'react'
+import { useDeveloperMode } from '../lib/developerMode'
 import {
   ADVISOR_ENABLED_HINT,
   ADVISOR_PARENT_BLOCK_REASON,
@@ -273,6 +274,8 @@ export function ModelSelectorExtras({
   const [contextPreview, setContextPreview] = useState<string | null>(null)
   const persistent = usePersistentControl()
   const [effortPreview, setEffortPreview] = useState<string | null>(null)
+  const [developerMode] = useDeveloperMode()
+  const [advancedManualOpen, setAdvancedManualOpen] = useState<boolean | null>(null)
 
   const compact = layout === 'dock'
   const cursorStdMember = selectedCursor
@@ -590,7 +593,7 @@ export function ModelSelectorExtras({
         {showCursorEffort && selectedCursor && cursorEffortOptions.length > 0 && (
           <div>
             <SectionHeading
-              title="思考档位"
+              title="思考深度"
               summary={
                 effortPreview ??
                 EFFORT_OPTIONS.find((o) => o.value === selectedCursor.effort)?.label ??
@@ -601,7 +604,7 @@ export function ModelSelectorExtras({
               compact={compact}
             />
             <SteppedLevelSlider
-              ariaLabel="思考档位"
+              ariaLabel="思考深度"
               compact={compact}
               options={cursorEffortOptions}
               value={selectedCursor.effort ?? cursorEffortOptions[0]!.value}
@@ -617,7 +620,7 @@ export function ModelSelectorExtras({
         {showPlatformEffort && !persistent?.active && effortSupported && onSelectEffort && (
           <div>
             <SectionHeading
-              title="思考档位"
+              title="思考深度"
               summary={
                 effortPreview ??
                 (effortActive == null
@@ -635,7 +638,7 @@ export function ModelSelectorExtras({
               </p>
             )}
             <SteppedLevelSlider
-              ariaLabel="思考档位"
+              ariaLabel="思考深度"
               compact={compact}
               options={platformEffortOptions}
               value={effortActive ?? 'follow'}
@@ -646,128 +649,196 @@ export function ModelSelectorExtras({
           </div>
         )}
 
-        <PersistentTurnControl />
+        {(() => {
+          const hasSpeedControl = Boolean(
+            (showCursorFast && selectedCursor) ||
+              showGrokFast ||
+              (showServiceTiers && onSelectServiceTier),
+          )
+          const hasContextControl = Boolean(
+            (showCursorContextTier && onSelectContextTier) ||
+              (showContextTier && selectedContext),
+          )
+          const hasAdvancedControls = Boolean(persistent || hasSpeedControl || hasContextControl)
+          if (!hasAdvancedControls) return null
+          const hasPrimaryControls = Boolean(
+            (showCursorEffort && selectedCursor && cursorEffortOptions.length > 0) ||
+              (showPlatformEffort && !persistent?.active && effortSupported && onSelectEffort) ||
+              (showCollabMode && onSelectCollabMode) ||
+              (showSwarmMode && onSelectSwarmMode),
+          )
+          const hasNonDefaultAdvanced = Boolean(
+            persistent?.active ||
+              (showCursorFast && selectedCursor?.fast) ||
+              (showGrokFast && grokBuildFastSelected(selectedId)) ||
+              (showServiceTiers && Boolean(effectiveServiceTier)) ||
+              (showCursorContextTier && activeCursorContextTier === '1m') ||
+              (showContextTier && contextValue !== 'standard'),
+          )
+          const advancedOpen =
+            advancedManualOpen ?? (!hasPrimaryControls || hasNonDefaultAdvanced || developerMode)
+          const activeBadges: string[] = []
+          if (persistent?.active && !persistent.stale) activeBadges.push('持续')
+          if (speedDisplayAccent && speedDisplay) activeBadges.push(speedDisplay)
+          if (showCursorContextTier && activeCursorContextTier === '1m') activeBadges.push('1M')
+          if (showContextTier && contextValue !== 'standard') {
+            activeBadges.push(contextValue === '400k' ? '400K' : '1M')
+          }
+          const advancedBody = (
+            <div className={cn(compact ? 'space-y-3' : 'space-y-3.5', hasPrimaryControls && 'pt-2.5')}>
+              <PersistentTurnControl />
 
-        {showCursorFast && selectedCursor && (
-          <div>
-            <SectionHeading
-              title="速度"
-              icon={speedIcon}
-              summary={speedDisplay}
-              summaryAccent={speedDisplayAccent}
-              compact={compact}
-            />
-            <SteppedLevelSlider
-              ariaLabel="速度档位"
-              compact={compact}
-              options={cursorFastOptions}
-              value={selectedCursor.fast ? 'fast' : 'standard'}
-              onPreviewChange={(opt) => setSpeedPreview(opt?.summaryLabel ?? null)}
-              onChange={(next) =>
-                onSelectCursor(selectedCursor.family, cursorMembers, { fast: next === 'fast' })
-              }
-              testId="model-picker-speed-slider"
-            />
-          </div>
-        )}
+              {showCursorFast && selectedCursor && (
+                <div>
+                  <SectionHeading
+                    title="速度"
+                    icon={speedIcon}
+                    summary={speedDisplay}
+                    summaryAccent={speedDisplayAccent}
+                    compact={compact}
+                  />
+                  <SteppedLevelSlider
+                    ariaLabel="速度档位"
+                    compact={compact}
+                    options={cursorFastOptions}
+                    value={selectedCursor.fast ? 'fast' : 'standard'}
+                    onPreviewChange={(opt) => setSpeedPreview(opt?.summaryLabel ?? null)}
+                    onChange={(next) =>
+                      onSelectCursor(selectedCursor.family, cursorMembers, { fast: next === 'fast' })
+                    }
+                    testId="model-picker-speed-slider"
+                  />
+                </div>
+              )}
 
-        {showGrokFast && (
-          <div>
-            <SectionHeading
-              title="速度"
-              icon={speedIcon}
-              summary={speedDisplay}
-              summaryAccent={speedDisplayAccent}
-              compact={compact}
-            />
-            <SteppedLevelSlider
-              ariaLabel="速度档位"
-              compact={compact}
-              options={grokFastOptions}
-              value={grokBuildFastSelected(selectedId) ? 'fast' : 'standard'}
-              onPreviewChange={(opt) => setSpeedPreview(opt?.summaryLabel ?? null)}
-              onChange={(next) =>
-                onRememberAndSelect(next === 'fast' ? GROK_BUILD_FAST_MODEL_ID : GROK_BUILD_MODEL_ID)
-              }
-              testId="model-picker-speed-slider"
-            />
-          </div>
-        )}
+              {showGrokFast && (
+                <div>
+                  <SectionHeading
+                    title="速度"
+                    icon={speedIcon}
+                    summary={speedDisplay}
+                    summaryAccent={speedDisplayAccent}
+                    compact={compact}
+                  />
+                  <SteppedLevelSlider
+                    ariaLabel="速度档位"
+                    compact={compact}
+                    options={grokFastOptions}
+                    value={grokBuildFastSelected(selectedId) ? 'fast' : 'standard'}
+                    onPreviewChange={(opt) => setSpeedPreview(opt?.summaryLabel ?? null)}
+                    onChange={(next) =>
+                      onRememberAndSelect(next === 'fast' ? GROK_BUILD_FAST_MODEL_ID : GROK_BUILD_MODEL_ID)
+                    }
+                    testId="model-picker-speed-slider"
+                  />
+                </div>
+              )}
 
-        {showServiceTiers && onSelectServiceTier && (
-          <div>
-            <SectionHeading
-              title="速度"
-              icon={speedIcon}
-              summary={speedDisplay}
-              summaryAccent={speedDisplayAccent}
-              compact={compact}
-            />
-            <SteppedLevelSlider
-              ariaLabel="速度档位"
-              compact={compact}
-              options={serviceTierOptions}
-              value={effectiveServiceTier ?? 'standard'}
-              onPreviewChange={(opt) => setSpeedPreview(opt?.summaryLabel ?? null)}
-              onChange={(next) => {
-                onSelectServiceTier(next === 'standard' ? null : next)
-              }}
-              testId="model-picker-speed-slider"
-            />
-          </div>
-        )}
+              {showServiceTiers && onSelectServiceTier && (
+                <div>
+                  <SectionHeading
+                    title="速度"
+                    icon={speedIcon}
+                    summary={speedDisplay}
+                    summaryAccent={speedDisplayAccent}
+                    compact={compact}
+                  />
+                  <SteppedLevelSlider
+                    ariaLabel="速度档位"
+                    compact={compact}
+                    options={serviceTierOptions}
+                    value={effectiveServiceTier ?? 'standard'}
+                    onPreviewChange={(opt) => setSpeedPreview(opt?.summaryLabel ?? null)}
+                    onChange={(next) => {
+                      onSelectServiceTier(next === 'standard' ? null : next)
+                    }}
+                    testId="model-picker-speed-slider"
+                  />
+                </div>
+              )}
 
-        {showCursorContextTier && onSelectContextTier && (
-          <div>
-            <SectionHeading
-              title="上下文"
-              summary={contextPreview ?? (activeCursorContextTier === '1m' ? '1M' : '300k')}
-              summaryAccent={
-                contextPreview ? contextPreview === '1M' : activeCursorContextTier === '1m'
-              }
-              compact={compact}
-            />
-            <SteppedLevelSlider
-              ariaLabel="上下文长度"
-              compact={compact}
-              options={cursorContextOptions}
-              value={activeCursorContextTier}
-              onPreviewChange={(opt) => setContextPreview(opt?.summaryLabel ?? null)}
-              onChange={(next) => {
-                onSelectContextTier(next)
-              }}
-              testId="model-picker-context-slider"
-            />
-          </div>
-        )}
+              {showCursorContextTier && onSelectContextTier && (
+                <div>
+                  <SectionHeading
+                    title="上下文"
+                    summary={contextPreview ?? (activeCursorContextTier === '1m' ? '1M' : '300k')}
+                    summaryAccent={
+                      contextPreview ? contextPreview === '1M' : activeCursorContextTier === '1m'
+                    }
+                    compact={compact}
+                  />
+                  <SteppedLevelSlider
+                    ariaLabel="上下文长度"
+                    compact={compact}
+                    options={cursorContextOptions}
+                    value={activeCursorContextTier}
+                    onPreviewChange={(opt) => setContextPreview(opt?.summaryLabel ?? null)}
+                    onChange={(next) => {
+                      onSelectContextTier(next)
+                    }}
+                    testId="model-picker-context-slider"
+                  />
+                </div>
+              )}
 
-        {showContextTier && selectedContext && (
-          <div>
-            <SectionHeading
-              title="上下文"
-              summary={
-                contextPreview ?? contextTierOptions.find((opt) => opt.value === contextValue)?.summaryLabel
-              }
-              summaryAccent={
-                contextPreview
-                  ? contextPreview === '1M'
-                  : selectedId === selectedContext.longId
-              }
-              compact={compact}
-            />
-            <SteppedLevelSlider
-              ariaLabel="上下文长度"
-              compact={compact}
-              options={contextTierOptions}
-              value={contextValue}
-              onPreviewChange={(opt) => setContextPreview(opt?.summaryLabel ?? null)}
-              onChange={(next) => {
-                void onSelectContext(selectedContext, contextMembers, next)
-              }}
-              testId="model-picker-context-slider"
-            />
-          </div>
-        )}
+              {showContextTier && selectedContext && (
+                <div>
+                  <SectionHeading
+                    title="上下文"
+                    summary={
+                      contextPreview ?? contextTierOptions.find((opt) => opt.value === contextValue)?.summaryLabel
+                    }
+                    summaryAccent={
+                      contextPreview
+                        ? contextPreview === '1M'
+                        : selectedId === selectedContext.longId
+                    }
+                    compact={compact}
+                  />
+                  <SteppedLevelSlider
+                    ariaLabel="上下文长度"
+                    compact={compact}
+                    options={contextTierOptions}
+                    value={contextValue}
+                    onPreviewChange={(opt) => setContextPreview(opt?.summaryLabel ?? null)}
+                    onChange={(next) => {
+                      void onSelectContext(selectedContext, contextMembers, next)
+                    }}
+                    testId="model-picker-context-slider"
+                  />
+                </div>
+              )}
+            </div>
+          )
+          if (!hasPrimaryControls) return advancedBody
+          return (
+            <details
+              data-testid="model-picker-advanced-section"
+              open={advancedOpen}
+              onToggle={(e) => setAdvancedManualOpen(e.currentTarget.open)}
+              className="rounded-xl border border-border/60 bg-bg/50 px-2.5 py-2"
+            >
+              <summary
+                data-testid="model-picker-advanced-toggle"
+                className="flex cursor-pointer list-none items-center justify-between gap-2 text-caption font-medium text-muted outline-none hover:text-fg focus-visible:text-fg [&::-webkit-details-marker]:hidden"
+              >
+                <span>高级参数</span>
+                <span className="flex items-center gap-1.5">
+                  <span className={cn('text-micro', activeBadges.length > 0 ? 'font-medium text-accent' : 'text-faint')}>
+                    {activeBadges.length > 0 ? activeBadges.join(' · ') : '默认'}
+                  </span>
+                  <ChevronDown
+                    size={13}
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                    className={cn('shrink-0 text-faint transition-transform duration-150', advancedOpen && 'rotate-180')}
+                  />
+                </span>
+              </summary>
+              {advancedBody}
+            </details>
+          )
+        })()}
 
         <CollaborationExtrasSection
           compact={compact}

@@ -68,7 +68,8 @@ test('a changed frame never reuses c1; even confirmed actions expire on subseque
   assert.equal(r.requests.length,2)
   assert.equal(r.actions.length,0)
   const t=rig({plan:()=>reply(click),confirm:()=>{t.obs.controls[0].x++;return true}})
-  await t.run()
+  t.obs.controls=[control('删除')]
+  await t.run('删除这一项')
   assert.equal(t.actions.length,0)
 })
 test('late decisions after cancellation or revision cannot dispatch; answers retain original task',async()=>{
@@ -218,13 +219,13 @@ test('restart reads only minimal encrypted checkpoint, unresolved write blocks a
 })
 test('execution time bound expires before dispatch, long confirmation is not active time',async()=>{
   let time=0,acted=0
-  const obs={window:{app:'test',id:'1'},controls:[control()]}
+  const obs={window:{app:'test',id:'1'},controls:[control('删除')]}
   const common={signal:new AbortController().signal,read:async()=>obs,now:()=>time,emit(){},
     driver:{act(){acted++;return {ok:true}}}}
-  await assert.rejects(runAgent({...common,mission:newMission('点一下',false,1),
+  await assert.rejects(runAgent({...common,mission:newMission('删除这一项',false,1),
     decide:()=>{time+=100000;return reply(click)}}),e=>/时间/.test(e.userMessage))
   assert.equal(acted,0)
-  await runAgent({...common,mission:newMission('点一下',false,2),decide:()=>reply(click),confirm:()=>{time+=100000;return false}})
+  await runAgent({...common,mission:newMission('删除这一项',false,2),decide:()=>reply(click),confirm:()=>{time+=100000;return false}})
   assert.equal(acted,0)
 })
 
@@ -490,4 +491,38 @@ test('guideProof handles controls named like Chinese instruction words and Engli
   const bad=guideProof([control('Option A',{checked:true})],done)
   await bad.run('Confirm that Option A is on and click Save.',true)
   assert.notEqual(bad.state.phase,'done')
+})
+
+test('benign navigation skips modal confirmation; high-risk clicks confirm with human-readable copy and tolerate focus bounce', async () => {
+  const confirms = []
+  const benign = rig({
+    plan: (f) => f.seq === 1
+      ? reply({ op: 'click', ref: 'c1', expect: { kind: 'present', label: '已打开' } })
+      : reply(done),
+    act: (_, o) => { o.controls = [control('已打开')]; return { ok: true } },
+    confirm: async (info) => { confirms.push(info); return true },
+  })
+  await benign.run('点击设置')
+  assert.equal(confirms.length, 0)
+  assert.equal(benign.actions.length, 1)
+  assert.equal(benign.state.phase, 'done')
+
+  const risky = rig({
+    plan: (f) => f.seq === 1
+      ? reply({ op: 'click', ref: 'c1', expect: { kind: 'present', label: '已发送' } })
+      : reply(done),
+    act: (_, o) => { o.controls = [control('已发送')]; return { ok: true } },
+    confirm: async (info) => {
+      confirms.push(info)
+      // Simulate focus bounce caused by our own confirmation dialog without moving control geometry
+      risky.obs.controls[0].focused = !risky.obs.controls[0].focused
+      return true
+    },
+  })
+  risky.obs.controls = [control('发送', { focused: true })]
+  await risky.run('点击发送')
+  assert.equal(confirms.length, 1)
+  assert.equal(confirms[0].detail, '点击「发送」按钮')
+  assert.equal(risky.actions.length, 1)
+  assert.equal(risky.state.phase, 'done')
 })

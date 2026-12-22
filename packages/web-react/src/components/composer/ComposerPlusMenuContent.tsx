@@ -17,6 +17,7 @@ import {
   useState,
 } from "react";
 import type { Agent } from "../../lib/agents";
+import { useDeveloperMode } from "../../lib/developerMode";
 import { goalNearBudget } from "../../lib/goalPresentation";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import type { RepoSelection } from "../../lib/types";
@@ -109,12 +110,14 @@ export function ComposerPlusMenuContent({
   onOpenExperts,
   onOpenPluginAuth,
 }: ComposerPlusMenuProps) {
+  const [developerMode] = useDeveloperMode();
   const hasBoundRepo = Boolean(onOpenRepo && repoSelection?.selected);
   const showPluginsItem = Boolean(
     onSelectPlugin || onOpenRepo || onOpenPluginsManage || (activePlugins && activePlugins.length > 0),
   );
   const showExpertsItem = Boolean(onSelectExpert || onSelectExpertTeam || onOpenExperts);
-  const showWorkspaceEnhancements = Boolean(onToggleWebsiteMode || canGoal || onToggleAppMode);
+  const showAppModeItem = Boolean(onToggleAppMode);
+  const showWorkspaceEnhancements = Boolean(onToggleWebsiteMode || canGoal || showAppModeItem);
   const [appOwner, setAppOwner] = useState<{ key?: string } | null>(null);
   useEffect(() => setAppOwner(null), [appDraftKey, appMode]);
   const enabledPluginBadgeCount = (activePlugins?.length ?? 0) + (hasBoundRepo ? 1 : 0);
@@ -400,7 +403,7 @@ export function ComposerPlusMenuContent({
                 className="gap-2.5 rounded-lg px-2.5 py-2"
               >
                 <SolarIcon name="recent" size={16} />
-                <span className="flex-1 font-medium">最近会话</span>
+                <span className="flex-1 font-medium">引用其他对话</span>
                 {selectedTaskIds && selectedTaskIds.size > 0 && (
                   <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-medium text-accent">
                     {selectedTaskIds.size}
@@ -439,7 +442,7 @@ export function ComposerPlusMenuContent({
               </>
             )}
 
-            {onToggleAppMode && (
+            {showAppModeItem && onToggleAppMode && (
               <DropdownMenuItem
                 data-testid="composer-menu-app-kit"
                 onSelect={() => handoffToOverlay(onToggleAppMode)}
@@ -538,7 +541,10 @@ export function ComposerPlusMenuContent({
             onKeyDown={handleSubPanelKeyDown}
             className="flex flex-col"
           >
-            {renderSubPanelHeader("使用插件", "搜索已启用插件、MCP 或 GitHub…")}
+            {renderSubPanelHeader(
+              "使用插件",
+              developerMode ? "搜索已启用插件、MCP 或 GitHub…" : "搜索已启用插件…",
+            )}
             <div ref={subListRef} className="max-h-60 overflow-y-auto">
               {showRepoOption && onOpenRepo && (
                 <button
@@ -579,7 +585,7 @@ export function ComposerPlusMenuContent({
                 <>
                   <div className="my-1 border-t border-border/60" />
                   <div className="flex items-center justify-between px-2.5 pb-1 pt-0.5 text-micro font-medium tracking-wide text-faint">
-                    <span>已启用插件 / MCP</span>
+                    <span>{developerMode ? "已启用插件 / MCP" : "已启用插件"}</span>
                     {(activePlugins?.length ?? 0) > 0 && (
                       <span className="tabular-nums">{activePlugins?.length}</span>
                     )}
@@ -601,7 +607,11 @@ export function ComposerPlusMenuContent({
                         data-testid={`composer-active-plugin-${plugin.id}`}
                         data-plugin-status={plugin.status}
                         aria-pressed={active}
-                        title={`${plugin.name} · ${kindLabel} · ${statusLabel}${active ? " · 已挂载本轮" : " · 点击挂载本轮优先使用"}`}
+                        title={
+                          developerMode
+                            ? `${plugin.name} · ${kindLabel} · ${statusLabel}${active ? " · 已挂载本轮" : " · 点击挂载本轮优先使用"}`
+                            : `${plugin.name} · ${statusLabel}${active ? " · 已挂载本轮" : " · 点击挂载本轮优先使用"}`
+                        }
                         onClick={() => {
                           onSelectPlugin?.(plugin);
                           onOpenChange(false);
@@ -618,10 +628,12 @@ export function ComposerPlusMenuContent({
                         <span className="min-w-0 flex-1 truncate text-body font-medium text-fg">
                           {plugin.name}
                         </span>
-                        <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-micro text-muted">
-                          {kindLabel}
-                        </span>
-                        {typeof plugin.toolCount === "number" && (
+                        {developerMode && (
+                          <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-micro text-muted">
+                            {kindLabel}
+                          </span>
+                        )}
+                        {developerMode && typeof plugin.toolCount === "number" && (
                           <span className="shrink-0 text-micro tabular-nums text-faint">
                             {plugin.toolCount} 工具
                           </span>
@@ -635,11 +647,15 @@ export function ComposerPlusMenuContent({
                 </div>
               ) : !showRepoOption ? (
                 <div className="py-6 text-center text-caption text-faint">
-                  {(activePlugins?.length ?? 0) === 0 ? "暂无已启用插件 / MCP" : "没有匹配的插件"}
+                  {(activePlugins?.length ?? 0) === 0
+                    ? developerMode
+                      ? "暂无已启用插件 / MCP"
+                      : "暂无已启用插件"
+                    : "没有匹配的插件"}
                 </div>
               ) : !pluginSearchQuery ? (
                 <div className="px-2.5 py-3 text-center text-caption text-faint">
-                  暂无已启用插件 / MCP
+                  {developerMode ? "暂无已启用插件 / MCP" : "暂无已启用插件"}
                 </div>
               ) : null}
             </div>
@@ -699,11 +715,11 @@ export function ComposerPlusMenuContent({
             onKeyDown={handleSubPanelKeyDown}
             className="flex flex-col"
           >
-            {renderSubPanelHeader("最近会话", "搜索最近会话…")}
+            {renderSubPanelHeader("引用其他对话", "搜索要引用的对话…")}
             <div ref={subListRef} className="max-h-60 overflow-y-auto">
               {recentTaskList.length === 0 ? (
                 <div className="py-6 text-center text-caption text-faint">
-                  {recentSessions.length === 0 ? "暂无最近会话" : "没有匹配的会话"}
+                  {recentSessions.length === 0 ? "暂无可引用的对话" : "没有匹配的对话"}
                 </div>
               ) : (
                 recentTaskList.map((sess) => {

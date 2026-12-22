@@ -10,6 +10,7 @@ import {
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { useMdViewport } from "../../hooks/useMdViewport";
 import { ApiError, api, apiErrorMessage } from "../../lib/api";
+import { useDeveloperMode } from "../../lib/developerMode";
 import type {
   AuthSession,
   AutoDreamLastReport,
@@ -203,7 +204,7 @@ export function formatMemorySource(source?: string | null): string {
   const s = (source ?? "").trim().toLowerCase();
   if (!s) return "专家记录";
   if (s === "manual" || s === "ui" || s === "user") return "手动创建";
-  if (s === "auto_dream" || s === "auto-dream" || s === "autodream" || s === "auto") return "自动学习";
+  if (s === "auto_dream" || s === "auto-dream" || s === "autodream" || s === "auto") return "自动学习记忆";
   if (s === "chat" || s === "session" || s === "conversation") return "对话保存";
   return source!.trim();
 }
@@ -628,7 +629,7 @@ export function AutoDreamReportCard({
 
   return (
     <section
-      aria-label="最近自动学习回执"
+      aria-label="最近自动学习记忆回执"
       aria-busy={running || undefined}
       className="oc-surface-card overflow-hidden rounded-xl"
     >
@@ -644,7 +645,7 @@ export function AutoDreamReportCard({
             >
               {running ? <Spinner size={12} /> : <Sparkles size={13} strokeWidth={1.75} />}
             </span>
-            <span className="truncate">最近一次自动学习回执</span>
+            <span className="truncate">最近一次自动学习记忆回执</span>
           </h4>
           {running ? (
             <Badge tone="accent" size="sm" className="oc-badge-craft shrink-0">
@@ -770,6 +771,8 @@ export function MemoryUsageSection({
   className?: string;
   showDiagnostics?: boolean;
 }) {
+  const [developerMode] = useDeveloperMode();
+  const effectiveDiagnostics = showDiagnostics && developerMode;
   const [days, setDays] = useState(30);
   const [value, setValue] = useState<MemoryUsageDashboard | null>(null);
   const [indexText, setIndexText] = useState<string>("");
@@ -799,7 +802,7 @@ export function MemoryUsageSection({
   }, [auth, agentId, days, reloadKey]);
 
   useEffect(() => {
-    if (!showDiagnostics) return;
+    if (!effectiveDiagnostics) return;
     let alive = true;
     api
       .getMemoryIndex(auth, agentId)
@@ -812,7 +815,7 @@ export function MemoryUsageSection({
     return () => {
       alive = false;
     };
-  }, [auth, agentId, showDiagnostics, reloadKey]);
+  }, [auth, agentId, effectiveDiagnostics, reloadKey]);
 
   const totals = value?.totals;
   const searchAttempts = (totals?.hits ?? 0) + (totals?.noMatch ?? 0);
@@ -915,8 +918,12 @@ export function MemoryUsageSection({
                       <Badge tone="neutral" size="sm" className="oc-badge-craft">
                         {op.events} 次
                       </Badge>
-                      <span>p50 {op.p50Ms}ms</span>
-                      <span className="text-faint">p95 {op.p95Ms}ms</span>
+                      {developerMode && (
+                        <>
+                          <span>p50 {op.p50Ms}ms</span>
+                          <span className="text-faint">p95 {op.p95Ms}ms</span>
+                        </>
+                      )}
                     </div>
                   </ListRow>
                 ))}
@@ -959,7 +966,7 @@ export function MemoryUsageSection({
         </>
       )}
 
-      {showDiagnostics && (
+      {effectiveDiagnostics && (
         <div className="flex flex-col gap-2 border-t border-border/80 pt-4">
           <SectionHeading
             title="高级诊断"

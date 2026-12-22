@@ -66,16 +66,23 @@ describe("CreateProjectDialog", () => {
       expect(screen.queryByRole("radiogroup", { name: "工作位置" })).toBeNull();
     });
 
-    it("desktop: choosing a local folder allows an empty name and asks to name it after the folder", async () => {
+    it("desktop: choosing a local folder allows an empty name, collapses cloud upload, and asks to name it after the folder", async () => {
       asDesktop();
       const onSubmit = vi.fn().mockResolvedValue(true);
       render(<CreateProjectDialog open onOpenChange={() => {}} onSubmit={onSubmit} />);
+      const file = new File(["# draft"], "temp.md", { type: "text/markdown" });
+      fireEvent.change(screen.getByLabelText("选择项目文件"), { target: { files: [file] } });
       fireEvent.click(screen.getByRole("radio", { name: "选择本机文件夹" }));
+      expect(screen.queryByLabelText("选择项目文件")).toBeNull();
+      expect(screen.getByTestId("create-project-local-files-note")).toHaveTextContent(
+        "创建后将直接读写所选电脑文件夹内的全部文件，无需手动上传",
+      );
       expect(screen.getByLabelText(/名称/)).toHaveAttribute("placeholder", "留空则使用文件夹名");
       fireEvent.click(screen.getByRole("button", { name: "创建并选择文件夹" }));
       await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
       expect(onSubmit.mock.calls[0][0]).toMatchObject({
         name: LOCAL_FOLDER_PLACEHOLDER_NAME,
+        files: [],
         localFolder: { nameFromFolder: true },
       });
     });
@@ -110,5 +117,19 @@ describe("CreateProjectDialog", () => {
     const files = Array.from({ length: 22 }, (_, i) => new File(["x"], `f${i}.txt`));
     fireEvent.change(screen.getByLabelText("选择项目文件"), { target: { files } });
     expect(screen.getAllByRole("button", { name: /^移除 f/ })).toHaveLength(20);
+  });
+
+  it("web: dropping a folder gently guides user to desktop app", () => {
+    render(<CreateProjectDialog open onOpenChange={() => {}} onSubmit={vi.fn()} />);
+    const dropzone = screen.getByText("点击或拖拽文件到这里");
+    fireEvent.drop(dropzone, {
+      dataTransfer: {
+        items: [{ kind: "file", webkitGetAsEntry: () => ({ isDirectory: true, name: "my-repo" }) }],
+        files: [new File([""], "my-repo")],
+      },
+    });
+    const hint = screen.getByTestId("create-project-folder-desktop-hint");
+    expect(hint).toHaveTextContent("安装从简桌面版可直接关联整个本地文件夹");
+    expect(hint).toHaveTextContent("下载桌面版");
   });
 });

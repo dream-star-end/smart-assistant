@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CHAT_CREATE_TEMPLATES } from "../../lib/chatCreateTemplates";
+import { useDeveloperMode } from "../../lib/developerMode";
 import { PRODUCT_CAPABILITIES, type ProductFeatureId } from "../../lib/productCapabilities";
 import type { AuthSession, MarketplaceMyPublish, SkillSummary } from "../../lib/types";
 import { type PublishSkillPreset, useScopedPublishes } from "../publish";
@@ -27,7 +28,7 @@ import {
 } from "../ui/WorkspaceFilterBar";
 import { useWorkspaceSearchAndTabs } from "../ui/useWorkspaceSearchAndTabs";
 import { MySkillsView } from "./MySkillsView";
-import { SkillAppIcon } from "./SkillDetailModal";
+import { buildSkillExamplePrompts, SkillAppIcon } from "./SkillDetailModal";
 import {
   type SkillEditorTarget,
   SkillReadyGuidanceBanner,
@@ -66,6 +67,7 @@ export function SkillsWorkspaceView({
   onOpenHelp,
   onRequireLogin,
 }: SkillsWorkspaceViewProps) {
+  const [developerMode] = useDeveloperMode();
   const ws = useWorkspaceSearchAndTabs<SkillStoreFilter, MineSkillFilter>({
     initialMineFilter: "all",
     debounceMs: 0,
@@ -209,6 +211,24 @@ export function SkillsWorkspaceView({
 
   const normalizedQuery = ws.normalizedQuery;
 
+  const resolveSkillCardExample = useCallback((item: StoreSkillItem): string => {
+    const fromCard = item.marketplaceCard?.useCases?.[0]?.trim();
+    if (fromCard) return fromCard;
+    return (
+      buildSkillExamplePrompts(
+        {
+          name: item.slug,
+          description: item.summary,
+          tags: item.tags,
+          category: item.category,
+          useCases: item.metaInput.useCases,
+        },
+        item.displayName,
+        [],
+      )[0]?.trim() ?? ""
+    );
+  }, []);
+
   const renderQuickActionBtn = (item: StoreSkillItem) => {
     const busy = data.busySlugs.has(item.id);
     const active = item.installed && item.enabled;
@@ -225,7 +245,7 @@ export function SkillsWorkspaceView({
         data-active={active ? "true" : undefined}
         data-testid={`skill-quick-action-${item.slug}`}
         aria-label={actionLabel}
-        title={active ? "已启用 · 点击查看详情" : !item.installed ? "一键安装" : "一键启用"}
+        title={active ? "已启用 · 点击查看详情" : "一键启用"}
         onClick={(e) => {
           e.stopPropagation();
           data.handleQuickAction(item);
@@ -595,9 +615,11 @@ export function SkillsWorkspaceView({
                         <MessageSquarePlus size={14} aria-hidden="true" /> 对话引导创建
                       </Button>
                     )}
-                    <Button variant="secondary" size="sm" onClick={() => setCreateOpen(true)}>
-                      <Plus size={14} aria-hidden="true" /> 从零新建技能
-                    </Button>
+                    {(developerMode || !onAskInChat) && (
+                      <Button variant="secondary" size="sm" onClick={() => setCreateOpen(true)}>
+                        <Plus size={14} aria-hidden="true" /> 从零新建技能
+                      </Button>
+                    )}
                   </div>
                 }
               />
@@ -647,6 +669,14 @@ export function SkillsWorkspaceView({
                         <p className="mt-3 line-clamp-2 text-meta leading-relaxed text-muted">
                           {item.summary}
                         </p>
+                        {resolveSkillCardExample(item) && (
+                          <p
+                            data-testid={`skill-featured-example-${item.slug}`}
+                            className="mt-2 truncate text-caption text-faint"
+                          >
+                            示例：「{resolveSkillCardExample(item)}」
+                          </p>
+                        )}
                       </article>
                     ))}
                   </div>
@@ -773,6 +803,14 @@ export function SkillsWorkspaceView({
                         <p className="line-clamp-2 text-meta leading-relaxed text-muted">
                           {item.summary}
                         </p>
+                        {resolveSkillCardExample(item) && (
+                          <p
+                            data-testid={`skill-card-example-${item.slug}`}
+                            className="mt-0.5 truncate text-caption text-faint"
+                          >
+                            示例：「{resolveSkillCardExample(item)}」
+                          </p>
+                        )}
                       </div>
                       {renderQuickActionBtn(item)}
                     </li>

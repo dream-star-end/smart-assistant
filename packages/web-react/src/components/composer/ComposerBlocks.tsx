@@ -84,14 +84,19 @@ export function renderSlashMenu(
                 <span
                   aria-hidden
                   className={cn(
-                    "oc-icon-badge size-6 rounded-md font-mono text-caption font-semibold",
+                    "oc-icon-badge size-6 shrink-0 rounded-md font-mono text-caption font-semibold",
                     active && "oc-icon-badge-accent",
                   )}
                 >
                   /
                 </span>
-                <span className="shrink-0 font-mono font-semibold text-accent">{item.label}</span>
-                <span className="min-w-0 flex-1 truncate text-caption text-muted">{item.desc}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-baseline gap-1.5">
+                    <span className="truncate font-semibold text-fg">{item.title}</span>
+                    <span className="shrink-0 font-mono text-caption text-faint">{item.label}</span>
+                  </span>
+                  <span className="mt-0.5 block truncate text-caption text-muted">{item.desc}</span>
+                </span>
               </>
             )}
             {active && (

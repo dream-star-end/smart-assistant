@@ -57,6 +57,7 @@ vi.mock("../../lib/api", () => ({
 
 import { api } from "../../lib/api";
 import { createMemoryAuthSession } from "../../lib/authSession";
+import { setDeveloperModeEnabled } from "../../lib/developerMode";
 
 const mockedGetUsage = vi.mocked(api.getUsage);
 const mockedGetReport = vi.mocked(api.getMyUsageReport);
@@ -151,7 +152,10 @@ function chatRow(overrides: Partial<UsageSessionRow> = {}): UsageSessionRow {
   };
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setDeveloperModeEnabled(false);
+});
 beforeEach(() => {
   vi.clearAllMocks();
   // 默认两端点都成功（个别用例可覆盖）。
@@ -195,20 +199,27 @@ describe("UsageTab 图表化窗口口径", () => {
       await usage.promise;
     });
 
+    // 默认模式渲染 3 张核心图表（隐藏 Token 构成）；展开技术明细后渲染全部 4 张图
+    await waitFor(() => expect(document.querySelectorAll("canvas")).toHaveLength(3));
+    await waitFor(() => expect(chartConstructed).toHaveBeenCalledTimes(3));
+    fireEvent.click(screen.getByTestId("usage-tech-details-toggle"));
     await waitFor(() => expect(document.querySelectorAll("canvas")).toHaveLength(4));
-    await waitFor(() => expect(chartConstructed).toHaveBeenCalledTimes(4));
   });
 
-  test("首屏默认 7d 拉取，stat 卡渲染窗口数据", async () => {
+  test("首屏默认 7d 拉取，stat 卡默认展示请求与积分；展开技术明细后显示 token", async () => {
     render(<UsageTab auth={auth} />);
     // 首屏默认窗口 7d
     await waitFor(() => expect(mockedGetReport).toHaveBeenCalledWith(auth, "7d"));
-    // 窗口口径 stat 卡（请求 42 / 输入 123456→12.3万 / 输出 7890→7,890 / 积分 888）
     expect(await screen.findByText("42")).toBeInTheDocument();
+    expect(screen.getAllByText("888").length).toBeGreaterThan(0);
+    // 默认隐藏原始 token 统计
+    expect(screen.queryByText("输入 token")).toBeNull();
+    expect(screen.queryByText("输出 token")).toBeNull();
+
+    // 展开技术明细后可见输入/输出 token
+    fireEvent.click(screen.getByTestId("usage-tech-details-toggle"));
     expect(screen.getAllByText("12.3万").length).toBeGreaterThan(0);
     expect(screen.getAllByText("7,890").length).toBeGreaterThan(0);
-    // StatTile 把数字与单位拆成两个 span(数字绝不从中间断行),按数字本体断言。
-    expect(screen.getAllByText("888").length).toBeGreaterThan(0);
     const trendTable = screen.getByRole("table", { name: "积分消耗趋势，近 7 天" });
     expect(within(trendTable).getByRole("cell", { name: "688 积分" })).toBeInTheDocument();
   });
@@ -271,17 +282,19 @@ describe("topModelsWithOther（按积分降序 top5 + 合并其他）", () => {
   });
 });
 
-describe("UsageTab delegate 归组展示", () => {
-  test("无 delegate 数据:UI 与现状一致,无组队徽标/展开按钮", async () => {
+describe("UsageTab delegate 归组展示与技术明细收纳", () => {
+  test("无 delegate 数据:默认隐藏 session_id 与 token；展开技术明细后可见 session_id 且无组队控件", async () => {
     mockedGetUsage.mockResolvedValue(makeResponse([chatRow()]));
     render(<UsageTab auth={auth} />);
 
-    expect(await screen.findByText("uuid-chat-1")).toBeInTheDocument();
+    expect(await screen.findByText("未命名对话")).toBeInTheDocument();
+    expect(screen.queryByText("uuid-chat-1")).toBeNull();
+    expect(screen.queryByText(/token/)).toBeNull();
+
+    fireEvent.click(screen.getByTestId("usage-tech-details-toggle"));
+    expect(screen.getByText("uuid-chat-1")).toBeInTheDocument();
     expect(screen.queryByText(/含组队/)).not.toBeInTheDocument();
     expect(screen.queryByText("组队")).not.toBeInTheDocument();
-    // 会话行不渲染任何可展开控件
-    const buttons = screen.queryAllByRole("button");
-    expect(buttons.filter((b) => b.getAttribute("aria-expanded") !== null)).toHaveLength(0);
   });
 
   test("旧后端兼容:行缺 delegate 字段也按无组队渲染", async () => {
@@ -292,12 +305,14 @@ describe("UsageTab delegate 归组展示", () => {
     mockedGetUsage.mockResolvedValue(makeResponse([legacy]));
     render(<UsageTab auth={auth} />);
 
-    expect(await screen.findByText("uuid-chat-1")).toBeInTheDocument();
+    expect(await screen.findByText("未命名对话")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("usage-tech-details-toggle"));
+    expect(screen.getByText("uuid-chat-1")).toBeInTheDocument();
     expect(screen.queryByText(/含组队/)).not.toBeInTheDocument();
     expect(screen.queryByText("组队")).not.toBeInTheDocument();
   });
 
-  test("含组队父会话行:总额+徽标,点击展开 per-agent 明细并可收起", async () => {
+  test("含组队父会话行:默认收起子代理明细，展开技术明细后支持查看 per-agent 明细并可收起", async () => {
     mockedGetUsage.mockResolvedValue(
       makeResponse([
         chatRow({
@@ -326,18 +341,19 @@ describe("UsageTab delegate 归组展示", () => {
     );
     render(<UsageTab auth={auth} />);
 
-    expect(await screen.findByText("webmr-p1")).toBeInTheDocument();
-    // 父行总额(含组队部分)照常显示
-    expect(screen.getByText("220")).toBeInTheDocument();
+    expect(await screen.findByText("220")).toBeInTheDocument();
+    // 默认模式隐藏子代理拆解按钮
+    expect(screen.queryByRole("button", { name: /含组队 120 积分/ })).toBeNull();
+
+    fireEvent.click(screen.getByTestId("usage-tech-details-toggle"));
+    expect(screen.getByText("webmr-p1")).toBeInTheDocument();
     // 徽标 = 展开按钮
     const badge = screen.getByRole("button", { name: /含组队 120 积分/ });
     expect(badge).toHaveAttribute("aria-expanded", "false");
-    // 未展开时明细不可见
     expect(screen.queryByText("质量审查员")).not.toBeInTheDocument();
 
     fireEvent.click(badge);
     expect(badge).toHaveAttribute("aria-expanded", "true");
-    // hidden-reviewer 经共享静态映射显示中文名;coder 回退裸 id
     expect(screen.getByText("质量审查员")).toBeInTheDocument();
     expect(screen.getByText("coder")).toBeInTheDocument();
     expect(screen.getByText(/glm-5\.2 · 2 次/)).toBeInTheDocument();
@@ -349,7 +365,8 @@ describe("UsageTab delegate 归组展示", () => {
     expect(screen.queryByText("质量审查员")).not.toBeInTheDocument();
   });
 
-  test("delegate_only 行:「组队」pill 标注 + 明细可展开", async () => {
+  test("delegate_only 行:开启开发者模式后直接展示「组队」pill 与子代理明细", async () => {
+    setDeveloperModeEnabled(true);
     mockedGetUsage.mockResolvedValue(
       makeResponse([
         chatRow({
@@ -378,6 +395,19 @@ describe("UsageTab delegate 归组展示", () => {
     fireEvent.click(badge);
     expect(screen.getByText("coder")).toBeInTheDocument();
   });
+
+  test("早期未归属请求默认隐藏，展开技术明细后展示", async () => {
+    const res = makeResponse([chatRow()]);
+    res.legacy_unattributed.requests = "7";
+    mockedGetUsage.mockResolvedValue(res);
+    render(<UsageTab auth={auth} />);
+
+    expect(await screen.findByText("未命名对话")).toBeInTheDocument();
+    expect(screen.queryByText(/早期请求未归属/)).toBeNull();
+
+    fireEvent.click(screen.getByTestId("usage-tech-details-toggle"));
+    expect(screen.getByText(/另有 7 次早期请求未归属到具体会话/)).toBeInTheDocument();
+  });
 });
 
 describe("UsageTab 总览 / 按模型切换", () => {
@@ -393,12 +423,14 @@ describe("UsageTab 总览 / 按模型切换", () => {
 });
 
 describe("UsageTab 会话标题与口径说明", () => {
-  test("listSessions 返回标题时会话行显示标题并保留 session_id", async () => {
+  test("listSessions 返回标题时默认隐藏 12 位 session_id，展开技术明细后展示", async () => {
     mockedListSessions.mockResolvedValue([
       { id: "uuid-chat-1", title: "写周报" } as SessionMeta,
     ]);
     render(<UsageTab auth={auth} />);
     expect(await screen.findByText("写周报")).toBeInTheDocument();
+    expect(screen.queryByText("uuid-chat-1")).toBeNull();
+    fireEvent.click(screen.getByTestId("usage-tech-details-toggle"));
     expect(screen.getByText("uuid-chat-1")).toBeInTheDocument();
   });
 
@@ -414,8 +446,7 @@ describe("UsageTab 会话标题与口径说明", () => {
 });
 
 describe("UsageTab 空态", () => {
-  test("窗口内全 0:四张图都走文字空态,不挂 canvas 画假坐标轴", async () => {
-    // 审计 SET-03:此前趋势 / 请求两张图对全 0 数据仍挂 canvas,chart.js 画出 0–1.0 小数刻度。
+  test("窗口内全 0:所有可见图都走文字空态,不挂 canvas 画假坐标轴", async () => {
     const zero = makeReport("7d");
     zero.summary = {
       requests: "0",
@@ -433,6 +464,7 @@ describe("UsageTab 空态", () => {
     expect(screen.getAllByText("该时段暂无积分消耗数据。").length).toBeGreaterThan(0);
     expect(screen.getAllByText("该时段暂无请求数据。").length).toBeGreaterThan(0);
     expect(screen.getAllByText("该时段暂无模型用量。").length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByTestId("usage-tech-details-toggle"));
     expect(screen.getAllByText("该时段暂无用量数据。").length).toBeGreaterThan(0);
     expect(document.querySelectorAll("canvas")).toHaveLength(0);
     expect(chartConstructed).not.toHaveBeenCalled();
@@ -467,6 +499,7 @@ describe("UsageTab 会话明细翻页", () => {
     second.sessions.offset = 2;
     mockedGetUsage.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
 
+    setDeveloperModeEnabled(true);
     render(<UsageTab auth={auth} />);
     expect(await screen.findByText("uuid-chat-2")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "加载更多" }));

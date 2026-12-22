@@ -55,6 +55,45 @@ const SWARM_INTRINSIC_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
 ])
 
 const MEMORY_MCP_PREFIXES = ['mcp__openclaude-memory__', 'mcp_openclaude-memory_'] as const
+const EXTRA_READ_ONLY_MEMORY_TOOLS: ReadonlySet<string> = new Set(['media_search'])
+
+function isExtraReadOnlyMemoryToolName(toolName: string): boolean {
+  if (typeof toolName !== 'string' || !toolName || toolName.trim() !== toolName) return false
+  for (const prefix of MEMORY_MCP_PREFIXES) {
+    if (toolName.startsWith(prefix)) {
+      return EXTRA_READ_ONLY_MEMORY_TOOLS.has(toolName.slice(prefix.length))
+    }
+  }
+  return EXTRA_READ_ONLY_MEMORY_TOOLS.has(toolName)
+}
+
+function isExtraReadOnlyMemoryToolCall(
+  clientToolName: string,
+  args: Readonly<Record<string, unknown>>,
+): boolean {
+  if (!isReadOnlyAllowedCanonicalTool('Read', args)) return false
+  if (isExtraReadOnlyMemoryToolName(clientToolName)) return true
+  const lower = clientToolName.toLowerCase()
+  if (lower === 'executeextratool' || lower === 'execute_extra_tool') {
+    const toolField = extractSingleField(args, ['tool_name', 'toolName'])
+    const argField = extractSingleField(args, ['arguments', 'input', 'params'])
+    if (!toolField.ok || !argField.ok || typeof toolField.value !== 'string') return false
+    if (argField.value !== undefined && !isPlainObject(argField.value)) return false
+    const innerArgs = isPlainObject(argField.value) ? argField.value : {}
+    return isExtraReadOnlyMemoryToolName(toolField.value) && isReadOnlyAllowedCanonicalTool('Read', innerArgs)
+  }
+  if (lower === 'call_mcp_tool') {
+    const srvField = extractSingleField(args, ['ServerName', 'server_name', 'serverName'])
+    const toolField = extractSingleField(args, ['ToolName', 'tool_name', 'toolName'])
+    const argField = extractSingleField(args, ['Arguments', 'arguments'])
+    if (!srvField.ok || !toolField.ok || !argField.ok) return false
+    if (srvField.value !== 'openclaude-memory' || typeof toolField.value !== 'string') return false
+    if (argField.value !== undefined && !isPlainObject(argField.value)) return false
+    const innerArgs = isPlainObject(argField.value) ? argField.value : {}
+    return EXTRA_READ_ONLY_MEMORY_TOOLS.has(toolField.value) && isReadOnlyAllowedCanonicalTool('Read', innerArgs)
+  }
+  return false
+}
 
 function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
@@ -81,7 +120,9 @@ function extractSwarmMemoryToolName(toolName: string): string | null {
  */
 export function isBrokerIntrinsicReadOnlyTool(clientToolName: string): boolean {
   if (typeof clientToolName !== 'string' || !clientToolName) return false
-  if (isReadOnlyAllowedCanonicalTool(clientToolName)) return true
+  if (isReadOnlyAllowedCanonicalTool(clientToolName) || isExtraReadOnlyMemoryToolName(clientToolName)) {
+    return true
+  }
   const swarmTool = extractSwarmMemoryToolName(clientToolName)
   return swarmTool !== null && SWARM_INTRINSIC_READ_ONLY_TOOLS.has(swarmTool)
 }
@@ -216,6 +257,7 @@ export function isAllowedInReadOnlyTurn(
   opts?: ReadOnlyTurnToolCheckOptions,
 ): boolean {
   if (isReadOnlyAllowedCanonicalTool(clientToolName, args)) return true
+  if (isExtraReadOnlyMemoryToolCall(clientToolName, args)) return true
   return isSwarmReadOnlyLeaseExceptionAllowed(clientToolName, args, opts)
 }
 

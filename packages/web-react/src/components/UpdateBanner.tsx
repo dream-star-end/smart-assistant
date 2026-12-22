@@ -1,6 +1,7 @@
 import { RefreshCw } from "lucide-react";
 import { useSyncExternalStore } from "react";
 import { appUpdate } from "../lib/appUpdate";
+import { isRunningInDesktopApp } from "../lib/desktopClientEnv";
 import { Button } from "./ui";
 
 /**
@@ -8,11 +9,11 @@ import { Button } from "./ui";
  * 自动软刷"时出现:该目标已自动刷过一次仍不匹配(G1)、storage 不可用(G3)、
  * 或更新挂起超时(用户一直在忙,G4)。「立即刷新」走 governor.reloadNow()(保留
  * G1/G2 记账);「稍后」按目标记忆,不再打扰(收起后只剩顶栏的 UpdatePill)。自动软刷成功的
- * 用户永远看不到它。
+ * 用户永远看不到它。桌面客户端内交由原生更新流处理，不渲染网页刷新横幅。
  */
 export function UpdateBanner() {
   const visible = useSyncExternalStore(appUpdate.subscribe, appUpdate.getBannerVisible);
-  if (!visible) return null;
+  if (!visible || isRunningInDesktopApp()) return null;
   return (
     <div className="mx-auto mb-2 max-w-3xl px-4">
       <div

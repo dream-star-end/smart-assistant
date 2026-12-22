@@ -110,6 +110,28 @@ export function clearExecutionHandoff() {
   handoff = null;
 }
 
+// One-shot explicit "start in cloud" chosen from ProjectHome when a project's
+// bound local device is offline/unavailable.
+let projectCloudStart: { projectId: string; at: number } | null = null;
+
+export function queueProjectCloudStart(projectId: string) {
+  if (!projectId) return;
+  projectCloudStart = { projectId, at: Date.now() };
+}
+
+export function peekProjectCloudStart(projectId: string | null | undefined): boolean {
+  if (!projectId || !projectCloudStart) return false;
+  if (Date.now() - projectCloudStart.at > 15_000) {
+    projectCloudStart = null;
+    return false;
+  }
+  return projectCloudStart.projectId === projectId;
+}
+
+export function clearProjectCloudStart() {
+  projectCloudStart = null;
+}
+
 export function desktopPlatformLabel(platform: string): string {
   return platform === "macos" ? "macOS" : platform === "windows" ? "Windows"
     : platform === "linux" || platform === "sim" ? "Linux" : platform;

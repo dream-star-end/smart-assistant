@@ -37,12 +37,14 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   RotateCcw,
+  Settings2,
   Trash2,
   TriangleAlert,
   X,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, apiErrorMessage } from "../../lib/api";
+import { isDeveloperModeEnabled, useDeveloperMode } from "../../lib/developerMode";
 import type { ModelRates } from "../../lib/skillRunCost";
 import type { AuthSession, MarketplaceMyAgent, SkillDetail } from "../../lib/types";
 import { cn } from "../../lib/utils";
@@ -158,12 +160,16 @@ export function SkillEditor({
   /** 只读/社区技能复制为自建副本成功后的回调（外层可切换编辑目标到新技能）。 */
   onForked?: (created: { slug: string; description: string; tags: string[]; body: string }) => void;
 }) {
+  const [developerMode] = useDeveloperMode();
   const [forkedSlug, setForkedSlug] = useState<string | null>(null);
   const [forkOpen, setForkOpen] = useState(false);
   const effectiveSkillName = forkedSlug ?? skillName;
   const [tab, setTab] = useState<WorkbenchTab>(initialTab);
+  const [advancedUnlocked, setAdvancedUnlocked] = useState<boolean>(() => initialTab !== "body");
   const [bodyMode, setBodyMode] = useState<"edit" | "preview">("edit");
-  const [readOnlyViewMode, setReadOnlyViewMode] = useState<"source" | "preview">("source");
+  const [readOnlyViewMode, setReadOnlyViewMode] = useState<"source" | "preview">(() =>
+    isDeveloperModeEnabled() ? "source" : "preview",
+  );
   const [deleting, setDeleting] = useState(false);
   // 保存与删除互斥(Codex r1):按钮态之外再用 ref 守住处理函数 —— 状态落地前的连点也挡得住。
   const deletingRef = useRef(false);
@@ -357,9 +363,10 @@ export function SkillEditor({
     if (!open) return;
     const nextTab = forkedSlug ? "body" : initialTab;
     setTab(nextTab);
+    setAdvancedUnlocked(nextTab !== "body");
     setVisited(new Set([nextTab]));
     setBodyMode("edit");
-    setReadOnlyViewMode("source");
+    setReadOnlyViewMode(isDeveloperModeEnabled() ? "source" : "preview");
     setSelected("");
     setNewPath("");
     setNewPathErr(null);
@@ -717,6 +724,7 @@ export function SkillEditor({
   );
 
 
+  const showDeveloperWorkbench = developerMode || advancedUnlocked || tab !== "body";
   const showSaveAction = writable || (scopeEditable && (pendingCount > 0 || saved));
   const forkInitialBody = useMemo(() => {
     const parsed = splitYamlFrontmatter(body).body.trim();
@@ -773,14 +781,30 @@ export function SkillEditor({
       className="md:h-[min(88vh,52rem)] md:max-w-5xl"
       bodyClassName="flex min-h-0 flex-col overflow-y-hidden p-0"
       toolbar={
-        <Tabs
-          aria-label="技能工作台分区"
-          layout="grid"
-          idBase={ID_BASE}
-          value={tab}
-          onValueChange={(v) => setTab(v as WorkbenchTab)}
-          items={tabItems}
-        />
+        showDeveloperWorkbench ? (
+          <Tabs
+            aria-label="技能工作台分区"
+            layout="grid"
+            idBase={ID_BASE}
+            value={tab}
+            onValueChange={(v) => setTab(v as WorkbenchTab)}
+            items={tabItems}
+          />
+        ) : (
+          <div className="flex items-center justify-between gap-2 px-5 py-2 text-caption text-muted">
+            <span>技能说明与使用配置</span>
+            <Button
+              size="sm"
+              variant="ghost"
+              data-testid="skill-editor-unlock-advanced"
+              onClick={() => setAdvancedUnlocked(true)}
+              className="h-7 gap-1.5 px-2.5 text-caption font-medium text-muted hover:text-fg"
+            >
+              <Settings2 size={13} strokeWidth={1.8} aria-hidden="true" />
+              <span>高级配置 / 查看源码</span>
+            </Button>
+          </div>
+        )
       }
       footer={
         <>
@@ -892,9 +916,11 @@ export function SkillEditor({
                       <label htmlFor={`${ID_BASE}-body`} className="cursor-pointer text-meta font-semibold text-fg">
                         正文
                       </label>
-                      <span className="oc-badge-craft hidden rounded-md bg-surface/80 px-1.5 py-0.5 font-mono text-caption text-faint sm:inline-flex">
-                        {SKILL_MD}
-                      </span>
+                      {showDeveloperWorkbench && (
+                        <span className="oc-badge-craft hidden rounded-md bg-surface/80 px-1.5 py-0.5 font-mono text-caption text-faint sm:inline-flex">
+                          {SKILL_MD}
+                        </span>
+                      )}
                       {dirtyPaths.has(SKILL_MD) && (
                         <Badge tone="accent" size="sm">
                           未保存
@@ -967,30 +993,49 @@ export function SkillEditor({
                       <FileText size={13} strokeWidth={1.8} aria-hidden="true" className="shrink-0 text-muted" />
                       <span className="truncate text-meta font-semibold text-fg">正文预览</span>
                     </span>
-                    <fieldset aria-label="只读视图切换" className="m-0 inline-flex items-center rounded-lg border border-border bg-surface p-0.5">
+                    {showDeveloperWorkbench ? (
+                      <fieldset aria-label="只读视图切换" className="m-0 inline-flex items-center rounded-lg border border-border bg-surface p-0.5">
+                        <button
+                          type="button"
+                          aria-pressed={false}
+                          onClick={() => setReadOnlyViewMode("source")}
+                          className="rounded-md px-2 py-0.5 text-caption font-medium text-muted hover:text-fg"
+                        >
+                          源码
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={true}
+                          onClick={() => setReadOnlyViewMode("preview")}
+                          className="rounded-md bg-hover px-2 py-0.5 text-caption font-medium text-fg"
+                        >
+                          预览
+                        </button>
+                      </fieldset>
+                    ) : (
                       <button
                         type="button"
-                        aria-pressed={false}
-                        onClick={() => setReadOnlyViewMode("source")}
-                        className="rounded-md px-2 py-0.5 text-caption font-medium text-muted hover:text-fg"
+                        data-testid="skill-editor-view-source-btn"
+                        onClick={() => {
+                          setAdvancedUnlocked(true);
+                          setReadOnlyViewMode("source");
+                        }}
+                        className="rounded-md px-2 py-0.5 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg"
                       >
-                        源码
+                        查看源码
                       </button>
-                      <button
-                        type="button"
-                        aria-pressed={true}
-                        onClick={() => setReadOnlyViewMode("preview")}
-                        className="rounded-md bg-hover px-2 py-0.5 text-caption font-medium text-fg"
-                      >
-                        预览
-                      </button>
-                    </fieldset>
+                    )}
                   </div>
-                  <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 text-body text-fg">
+                  <section
+                    // biome-ignore lint/a11y/noNoninteractiveTabindex: 可滚动的只读区必须能被键盘聚焦
+                    tabIndex={0}
+                    aria-label="正文预览"
+                    className="min-h-0 flex-1 overflow-y-auto px-4 py-3 text-body text-fg outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  >
                     <SkillMarkdownPreview
                       content={splitYamlFrontmatter(body).body.trim() || "（暂无正文内容）"}
                     />
-                  </div>
+                  </section>
                 </div>
               ) : (
                 <ReadOnlyText
@@ -1151,10 +1196,14 @@ export function SkillEditor({
                 <dd className="font-medium text-fg">
                   {detail?.layer === "hub" ? "社区技能" : writable ? "自建" : "系统内置"}
                 </dd>
-                <dt className="text-faint">辅助文件</dt>
-                <dd className="tabular-nums text-muted">{auxCount > 0 ? `${auxCount} 个` : "无"}</dd>
-                <dt className="text-faint">历史版本</dt>
-                <dd className="tabular-nums text-muted">{history.length > 0 ? `${history.length} 个` : "无"}</dd>
+                {showDeveloperWorkbench && (
+                  <>
+                    <dt className="text-faint">辅助文件</dt>
+                    <dd className="tabular-nums text-muted">{auxCount > 0 ? `${auxCount} 个` : "无"}</dd>
+                    <dt className="text-faint">历史版本</dt>
+                    <dd className="tabular-nums text-muted">{history.length > 0 ? `${history.length} 个` : "无"}</dd>
+                  </>
+                )}
               </dl>
 
               {writable && onDelete && (

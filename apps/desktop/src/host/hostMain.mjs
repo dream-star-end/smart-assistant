@@ -74,8 +74,9 @@ async function main() {
           session.timer = setTimeout(() => {
             session.timer = null
             brokerSessions.delete(requestId)
-            const err = new Error('gateway broker start timeout')
+            const err = new Error('本机服务启动超时，请重试')
             err.code = 'GATEWAY_BROKER_TIMEOUT'
+            err.detail = 'gateway broker start timeout'
             reject(err)
           }, 15_000)
           session.timer.unref?.()
@@ -234,7 +235,12 @@ async function main() {
         const identity = raw.identity
         const config = raw.config || {}
         if (!identity) {
-          send({ type: HostToElectron.ERROR, code: 'NO_IDENTITY', message: 'identity required' })
+          send({
+            type: HostToElectron.ERROR,
+            code: 'NO_IDENTITY',
+            message: '尚未完成本机设备配对，请先登录或重新连接',
+            detail: 'identity required',
+          })
           return
         }
         if (runtime) {
@@ -271,6 +277,7 @@ async function main() {
           refreshLeadMs: config.refreshLeadMs,
           onState: (state) => send({ type: HostToElectron.STATE, state }),
           onGatewayState: (gwState) => send({ type: HostToElectron.GATEWAY_STATE, ...gwState }),
+          onRuntimeProgress: (progress) => send({ type: HostToElectron.RUNTIME_PROGRESS, ...progress }),
           onDegraded: (info) => send({ type: HostToElectron.DEGRADED, ...info }),
           onUpdateRequired: (info) => send({ type: HostToElectron.ERROR, code: 'UPDATE_REQUIRED', ...info }),
           onApprovalRequest: (info) => send({ type: HostToElectron.APPROVAL_REQUEST, ...info }),

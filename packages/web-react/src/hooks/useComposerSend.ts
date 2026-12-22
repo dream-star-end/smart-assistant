@@ -1,6 +1,7 @@
 import type {AuthorizeSwitch} from './useModelSwitchCost';
 import { sessionDevice } from "../lib/sessionExecution";
-import { isModelIdRemotePool } from "../lib/modelExecutionEnv";
+import { DESKTOP_REQUIRES_REMOTE_POOL_MODEL_MESSAGE, isModelIdRemotePool } from "../lib/modelExecutionEnv";
+import { accountDraftKey, clearDraft, NEW_COMPOSER_DRAFT_KEY, writeDraft } from "../lib/composerDraft";
 import {mintMsgId} from '../lib/chat/model';
 import { canRunPersistent } from "../lib/persistentTurn";
 import {
@@ -252,16 +253,24 @@ export function useComposerSend({
         return false;
       }
       if (route?.awaitingConfirmation || (route?.deviceId && !sockRef.current?.localReady?.(sid))) {
-        toast(route?.localMessage ?? "这台电脑暂时连不上，消息未发送。可在「＋ → 运行环境」中选择在云端继续。", "info");
+        toast(
+          route?.localMessage ??
+            "正在连接这台电脑，消息暂未发送，内容已为你保留。请稍后重试或切到云端继续。",
+          "info",
+        );
         return false;
       }
       if (route?.executionEnv === "desktop" && !isModelIdRemotePool(effectiveModelId, models)) {
-        toast("该模型仅在云端可用。请换用本机可用的模型，或在云端继续。", "info");
+        toast(DESKTOP_REQUIRES_REMOTE_POOL_MODEL_MESSAGE, "info");
+        return false;
+      }
+      if (persistentTurn === true && route?.executionEnv === "desktop") {
+        toast("本机对话暂不支持持续模式，切到云端后即可开启。", "info");
         return false;
       }
       if (persistentTurn === true && (
           !publicCfg?.featureCodexPersistent || demo || assistantMode || imageEdit || activeExpertTeam ||
-          route?.executionEnv === "desktop" || !isTopLevelCollabAgent(agent.id) ||
+          !isTopLevelCollabAgent(agent.id) ||
           !canRunPersistent(models.find(row => row.id === effectiveModelId), collabUi.mode, serviceTier) ||
           (publicCfg.featureSessionGoals && sockRef.current?.getSession?.(sid)?.goalState?.status === "active"))) {
         toast("当前会话不能使用持续模式。请检查模型、速度和协作模式，消息未发送。", "info");
@@ -539,7 +548,7 @@ export function useComposerSend({
       }
       if (!recoveryIdentityIsCurrent() || (canSendInMode && !canSendInMode(sessionId))) return false;
       if (!sameDestination()) {
-        toast("运行环境已更改，消息未发送。请确认目标后重试。", "info");
+        toast("运行位置已更改，消息未发送。请确认目标后重试。", "info");
         return false;
       }
       if (sendCollab.swarmFallbackToSolo && !slashSwarm?.matched) {
@@ -707,19 +716,23 @@ export function useComposerSend({
   );
 
   // 项目主页快捷开始：先进入该项目空白草稿，等 activeId 重置后再发送首条消息，避免沿用旧会话模型配置。
+  // 进入草稿前先写入新会话草稿槽：发送真正接受后才清空；若因本机握手未就绪、设备离线或模型受限被拦截，
+  // 用户输入完整保留在草稿输入框里，绝不吞字。
   const [pendingProjectStart, setPendingProjectStart] = useState<
-    { projectId: string; text: string; nonce: number; armed: boolean } | null
+    { projectId: string; text: string; nonce: number; armed: boolean; draftKey: string | null } | null
   >(null);
   const consumedProjectStartRef = useRef(0);
   const startInProject = useCallback(
     (projectId: string, text: string) => {
       const t = text.trim();
       if (!t) return;
+      const draftKey = demo ? null : accountDraftKey(NEW_COMPOSER_DRAFT_KEY, userRef.current?.id);
+      if (draftKey) writeDraft(draftKey, t);
       setBoardOpen(false);
       newSessionInProject(projectId);
-      setPendingProjectStart({ projectId, text: t, nonce: Date.now() + Math.random(), armed: false });
+      setPendingProjectStart({ projectId, text: t, nonce: Date.now() + Math.random(), armed: false, draftKey });
     },
-    [setBoardOpen, newSessionInProject],
+    [demo, setBoardOpen, newSessionInProject],
   );
   useEffect(() => {
     const p = pendingProjectStart;
@@ -748,10 +761,41 @@ export function useComposerSend({
       setPendingProjectStart({ ...p, armed: true });
       return;
     }
-    consumedProjectStartRef.current = p.nonce;
-    setPendingProjectStart(null);
-    void send(p.text);
-  }, [pendingProjectStart, activeId, boardOpen, projectHome, draftProjectId, send, demo, setSessions]);
+    const route = sockRef.current?.execution;
+    const waitingLocalHandshake = Boolean(
+      !demo &&
+        route?.deviceId &&
+        !route.awaitingConfirmation &&
+        sockRef.current?.localReady &&
+        !sockRef.current.localReady(draftSessionId),
+    );
+    let cancelled = false;
+    const fire = async () => {
+      if (waitingLocalHandshake) {
+        const deadline = Date.now() + 2_500;
+        while (!cancelled && Date.now() < deadline) {
+          const curRoute = sockRef.current?.execution;
+          if (!curRoute?.deviceId || curRoute.awaitingConfirmation || sockRef.current?.localReady?.(draftSessionId)) {
+            break;
+          }
+          await new Promise((r) => window.setTimeout(r, 120));
+        }
+      }
+      if (cancelled) return;
+      consumedProjectStartRef.current = p.nonce;
+      setPendingProjectStart(null);
+      const ok = await send(p.text);
+      if (ok && p.draftKey) {
+        clearDraft(p.draftKey);
+      } else if (!ok && p.draftKey) {
+        writeDraft(p.draftKey, p.text);
+      }
+    };
+    void fire();
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingProjectStart, activeId, boardOpen, projectHome, draftProjectId, draftSessionId, send, demo, setSessions, sockRef]);
 
   // 统一图片编辑提交 handler（需求 B/§5）：编辑/评论/调整大小三态联合 → 进主对话生成。
   // 复用 send()→乐观 user 行 + 生成占位卡（socket 注入）。持久化天然满足（guide 非 hidden、

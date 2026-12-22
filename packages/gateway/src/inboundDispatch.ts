@@ -479,6 +479,7 @@ export async function dispatchInbound(
           turnOpts,
           turnExecutionModel,
           chatProjectId: chatWorkspace.chatProjectId,
+          boardProjectId: chatWorkspace.projectId ?? session.projectId ?? null,
           out,
           promptQueueLifecycle,
           promptQueueExecutionFence,

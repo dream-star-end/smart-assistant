@@ -45,9 +45,13 @@ test('instruction and observation guards block ungrounded actions and extra mode
   const turn = preparePilotQuestion(question)
   assert.throws(() => turn.parse(JSON.stringify({ message: 'Go', steps: [{ type: 'click', target: '文件' }] })))
   assert.throws(() => turn.parse(JSON.stringify({ message: 'Go', steps: Array(9).fill(guide.steps[0]) })))
-  for (const text of ['请输入我的密码', '把一次性验证码填到这里', '输入这段不带引号的文字', 'api_key=123abc']) {
+  for (const text of ['请输入我的密码', '把一次性验证码填到这里', 'api_key=123abc']) {
     assert.throws(() => preparePilotQuestion({ ...question, text }))
   }
+  const unquoted = preparePilotQuestion({ ...question, text: '在搜索中输入 季度汇总' })
+  assert.doesNotMatch(JSON.stringify([unquoted.prompt, unquoted.displayText]), /季度汇总/)
+  const unquotedPlan = unquoted.parse(JSON.stringify({ message: '输入搜索词', steps: [{ type: 'type' }] }))
+  assert.deepEqual(unquotedPlan.steps[0], { type: 'type', text: '季度汇总' })
 })
 
 test('normal payload, fenced JSON and trailing V5 next prediction, not partial or multi-object replies', () => {
@@ -104,7 +108,10 @@ test('login bearer → existing preferences + hidden session → matching WS del
   assert.equal(requests[0].path, '/api/me/preferences')
   assert.equal(requests[1].path, '/api/sessions/' + turns[0].owner.peer.id)
   assert.ok(requests.every(r => r.auth === 'Bearer fixture'))
-  assert.equal(JSON.parse(requests[1].body).modelId, 'chosen-model')
+  const putBody = JSON.parse(requests[1].body)
+  assert.equal(putBody.modelId, 'chosen-model')
+  assert.equal(putBody.hidden, true)
+  assert.equal(putBody.ephemeral, true)
   assert.equal(turns.length, 2)
   for (const { path, protocol, owner } of turns) {
     assert.equal(path, '/ws/user-chat-bridge')
