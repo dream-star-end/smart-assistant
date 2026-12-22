@@ -429,6 +429,8 @@ describe('parseUpscaleDriverOutput, validateUpscaledMedia & UPSCALE_BROWSER guar
 
   it('embeds seal check, zero-credit guardrail (including bare numeric 4K badges), and resolution mapping in UPSCALE_BROWSER', () => {
     assert.match(UPSCALE_BROWSER, /flowProjectSeal/)
+    assert.doesNotMatch(UPSCALE_BROWSER, /ctx\.pages\(\)\.some/)
+    assert.match(UPSCALE_BROWSER, /else if \(!job\.mediaId\)[\s\S]*review/)
     assert.match(UPSCALE_BROWSER, /aria-disabled/)
     assert.match(UPSCALE_BROWSER, /isEnabled/)
     assert.match(UPSCALE_BROWSER, /个点数\|点数\|积分/)
@@ -476,7 +478,7 @@ describe('FlowBridgeHub pooled upscale lifecycle (OCV5-1546)', () => {
     jobId: string,
     payload: Buffer,
     mime: string,
-    extra: { project: string; seal: string; mediaId?: string; flowCredits?: number },
+    extra: { project: string; seal?: string; mediaId?: string; flowCredits?: number },
   ) {
     const wire = await hub.poll(sessionId, 100)
     assert.ok(wire)
@@ -490,7 +492,7 @@ describe('FlowBridgeHub pooled upscale lifecycle (OCV5-1546)', () => {
       flow_credits: extra.flowCredits ?? 0,
       flow_project_id: extra.project,
       flow_media_ids: extra.mediaId ? [extra.mediaId] : [],
-      project_seal: extra.seal,
+      ...(extra.seal ? { project_seal: extra.seal } : {}),
       files: [{ idx: 0, mime, bytes: payload.length, sha256: sha, chunks: 1 }],
     })
   }
@@ -621,7 +623,7 @@ describe('FlowBridgeHub pooled upscale lifecycle (OCV5-1546)', () => {
       (err: unknown) => err instanceof FlowError && err.status === 503 && err.code === 'FLOW_UPSCALE_UNAVAILABLE',
     )
 
-    // 5. Image job upscale omits durationMs
+    // 5. Image job upscale omits durationMs AND works with mediaId-only (no seal, e.g. Flow Chats nav UI)
     const imgJobId = await hub.submit('100', null, {
       kind: 'image',
       mode: 't2i',
@@ -634,12 +636,13 @@ describe('FlowBridgeHub pooled upscale lifecycle (OCV5-1546)', () => {
     })
     await completePooledJob(hub, hello.session_id, imgJobId, TINY_PNG, 'image/png', {
       project: 'proj_image001',
-      seal: SEAL_B,
       mediaId: 'media_img_00001',
     })
     const imgUp = await hub.upscalePooled('100', imgJobId, '4k', controller.signal)
     assert.equal(imgUp.mime, 'image/png')
     assert.equal('durationMs' in imgUp, false)
+    assert.equal(runnerCalls[1]?.seal, undefined)
+    assert.equal(runnerCalls[1]?.mediaId, 'media_img_00001')
 
     // 6. Concurrent upscale conflict -> FLOW_UPSCALE_BUSY (409), and queued job dispatches on release
     let releaseHold!: () => void

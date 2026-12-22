@@ -432,7 +432,7 @@ export class FlowBridgeHub {
       const out = await this.upscaleRunner({
         slot: rec.slot,
         project: rec.project,
-        seal: rec.seal,
+        ...(rec.seal ? { seal: rec.seal } : {}),
         count: rec.count,
         kind: rec.kind,
         scale,
@@ -997,30 +997,41 @@ export class FlowBridgeHub {
     job.debitedCredits = settled.debitedCredits
     job.finishedAt = Date.now()
     job.chunks.clear()
+    if (
+      this.upscaleOrigins &&
+      records.length === 1 &&
+      writtenPaths[0] &&
+      records[0] &&
+      job.slot &&
+      job.epoch &&
+      job.pooled &&
+      project &&
+      !isDirectFlowCliMode(job.spec.mode) &&
+      (seal || rawMediaId)
+    ) {
+      await this.upscaleOrigins.record({
+        jobId: job.id,
+        userId: job.userId,
+        slot: job.slot,
+        epoch: job.epoch,
+        kind: job.spec.kind,
+        project,
+        ...(seal ? { seal } : {}),
+        count: 1 + job.spec.sources.length,
+        ...(rawMediaId ? { mediaId: rawMediaId } : {}),
+        durationSec: job.spec.durationSec,
+      }).catch((err) =>
+        this.log.warn('flow_upscale_origin_record_failed', {
+          jobId: job.id,
+          slot: job.slot,
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      )
+    }
     this.notifyWaiters(job)
     this.dispatchQueued()
     if (records.length===1 && writtenPaths[0] && records[0] && seal) {
       await this.rememberProject(job,project,seal,{path:writtenPaths[0],sha:records[0].sha256})
-      if (this.upscaleOrigins && job.slot && job.epoch && job.pooled && project && !isDirectFlowCliMode(job.spec.mode)) {
-        await this.upscaleOrigins.record({
-          jobId: job.id,
-          userId: job.userId,
-          slot: job.slot,
-          epoch: job.epoch,
-          kind: job.spec.kind,
-          project,
-          seal,
-          count: 1 + job.spec.sources.length,
-          ...(rawMediaId ? { mediaId: rawMediaId } : {}),
-          durationSec: job.spec.durationSec,
-        }).catch((err) =>
-          this.log.warn('flow_upscale_origin_record_failed', {
-            jobId: job.id,
-            slot: job.slot,
-            error: err instanceof Error ? err.message : String(err),
-          }),
-        )
-      }
     }
   }
 
