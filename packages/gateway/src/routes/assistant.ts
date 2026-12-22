@@ -463,19 +463,33 @@ async function handleSessionAction(
   const target = await owned(io, userId, id)
   if (action === 'peek') {
     const n = limit(url, personalCoordination ? 10 : 5, 5)
-    const messages = (await io.peek(userId, id, n)).slice(-n).map(value => {
-      const m = value as { role?: string; text?: string; content?: string; ts?: number; coordinationDelivery?: unknown } | null
-      const text = m?.text ?? m?.content
-      const delivery = personalCoordination && m?.role === 'user' ? m.coordinationDelivery : undefined
-      return {
-        role: ['user', 'assistant', 'system'].includes(m?.role ?? '') ? m?.role : 'system',
-        text: typeof text === 'string' ? text.slice(0, 240) : '',
-        ts: typeof m?.ts === 'number' ? m.ts : undefined,
-        ...(typeof delivery === 'string' &&
-          ['completed', 'failed', 'interrupted', 'not_accepted', 'pending', 'unknown'].includes(delivery)
-          ? { coordinationDelivery: delivery } : {}),
-      }
-    })
+    const messages = (await io.peek(userId, id, n))
+      .filter((value): value is {
+        role: 'user' | 'assistant' | 'system'
+        text?: string
+        content?: string
+        ts?: number
+        coordinationDelivery?: unknown
+        _hiddenRuntimeEvent?: unknown
+      } => {
+        if (!value || typeof value !== 'object') return false
+        const m = value as { role?: unknown; _hiddenRuntimeEvent?: unknown }
+        if (m._hiddenRuntimeEvent === true) return false
+        return m.role === 'user' || m.role === 'assistant' || m.role === 'system'
+      })
+      .slice(-n)
+      .map(m => {
+        const text = m.text ?? m.content
+        const delivery = personalCoordination && m.role === 'user' ? m.coordinationDelivery : undefined
+        return {
+          role: m.role,
+          text: typeof text === 'string' ? text.slice(0, 240) : '',
+          ts: typeof m.ts === 'number' ? m.ts : undefined,
+          ...(typeof delivery === 'string' &&
+            ['completed', 'failed', 'interrupted', 'not_accepted', 'pending', 'unknown'].includes(delivery)
+            ? { coordinationDelivery: delivery } : {}),
+        }
+      })
     return { ok: true, sessionId: id, messages }
   }
   if (action === 'send') {

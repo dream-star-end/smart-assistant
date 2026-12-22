@@ -540,7 +540,7 @@ function dispatchPermissionAndSnapshotFrame(ctx: SocketCoreCtx, f: OutboundWire)
       if (sess) {
         applyPermissionSettled(sess, frame)
         const pending = ctx.controlQueue.find(
-          (item) => item.controlKind === 'permission' && item.requestId === frame.requestId,
+          (item) => item.controlKind === 'permission' && item.sessId === sess.id && item.requestId === frame.requestId,
         )
         if (pending) ctx.settleControl(pending.controlId, 'terminal')
         else sess._recoveryStatus = { kind: 'resumed' }

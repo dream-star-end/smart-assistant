@@ -94,27 +94,6 @@ selfhost_residual_medium() {
   done
 }
 
-# A successful planning flock is not yet a successful admission. The sole
-# planner still owns fd 8, so selectors cannot enter and no other hint writer
-# can run. Never reacquire joint.admission under deploy.lock. A *proved* drain
-# may keep the original heartbeat of this still-eligible ride, never refresh
-# it. The gate remains the expiry authority: an expired marker is inert but
-# preserves the original 35-minute cap / 90-second development cooldown.
-selfhost_finish_plan_turn() {
-  local seq="${1:-}" rc="${2:-}" file="${OC_HOST_GATE_SLOTS_DIR:-/run/oc-host-cmd/slots}/plan.turn"
-  local prior started beat now eligible
-  [[ -n "$seq" && -f "$file" && ! -L "$file" ]] || return 0
-  if [[ "$rc" == 75 && "$seq" =~ ^[1-9][0-9]{0,17}$ ]] &&
-     read -r prior started beat <"$file" &&
-     [[ "$prior" == "$seq" && "$started:$beat" =~ ^[0-9]{1,12}:[0-9]{1,12}$ ]] &&
-     now="$(selfhost_turn_clock)" && (( 10#$started <= 10#$beat && 10#$beat <= now )) &&
-     eligible="$(lease_sql "SELECT 1 FROM lease WHERE seq=$seq AND resource='deploy:selfhost'
-                          AND mode='ride' AND status='registered';")" && [[ "$eligible" == 1 ]]; then
-    return 0
-  fi
-  rm -f -- "$file"
-}
-
 # OCV5-1324. The SSH selector owns joint.admission until it has a pool
 # flock AND a release decision. Take the same short lock in the same order.
 # Never grab deploy.lock first: even a momentary EX lock can fail an admitted
@@ -122,7 +101,7 @@ selfhost_finish_plan_turn() {
 # 1 = deploy busy, 76 = active batch, 80 = budget, 79 = ambiguous; close 8 on any error.
 selfhost_try_planning_lock() (
   local slots="${OC_HOST_GATE_SLOTS_DIR:-/run/oc-host-cmd/slots}"
-  local busy=0 heavy=0 medium=0 batch=0 pid ticks group scope
+  local busy=0 heavy=0 medium=0 batch=0 pid ticks group scope res_ok=na hold_rc=80
   local joint="$slots/joint.admission" file meta rc kind key value
   if [[ ! -e "$joint" && ! -L "$joint" ]]; then
     # Before the first SSH job there may be no selector yet. If it
@@ -171,17 +150,35 @@ selfhost_try_planning_lock() (
       npm:test|npm:run:test*|npm:run-script:test*|npm:run:check:v5*|npm:run-script:check:v5*) batch=1 ;;
     esac
   done
-  if (( medium > 1 )) || { (( medium == 1 )) && ! selfhost_residual_medium; }; then busy=1; fi
+  if (( medium == 1 )); then
+    if selfhost_residual_medium; then res_ok=1; else res_ok=0; fi
+  else
+    res_ok=na
+  fi
+  if (( medium > 1 )) || [[ "$res_ok" == 0 ]]; then busy=1; fi
   if (( batch || heavy || busy )); then
     selfhost_offer_turn "$slots" "${1:-}" "$heavy" || return 79
-    (( batch == 0 )) || return 76
-    return 80
+    (( batch == 0 )) || hold_rc=76
+    printf 'selfhost-batch-admission: hold rc=%d heavy=%d medium=%d batch=%d residual_ok=%s\n' \
+      "$hold_rc" "$heavy" "$medium" "$batch" "$res_ok" >&2
+    return "$hold_rc"
   fi
   # Once this succeeds an SSH contender must observe deploy.lock or the
   # planned train. Keep no queue/slot descriptors while probing capacity.
+  # Do not clear plan.turn here: early retreats (confirm-coordinator,
+  # flip-capacity, build-space, prewarm_quiesce) must keep the queue turn
+  # until INSERT INTO train commits and calls selfhost_clear_plan_turn.
   flock -n 8 || return 1
-  if [[ "${2:-}" != await-capacity ]]; then
-    selfhost_finish_plan_turn "${1:-}" 0 || return 79
-  fi
   return 0
 )
+
+# OCV5-1408: release plan.turn only after train commit or when no eligible
+# dispatch candidate remains, never prematurely on planning lock acquisition.
+selfhost_clear_plan_turn() {
+  local slots="${1:-${OC_HOST_GATE_SLOTS_DIR:-/run/oc-host-cmd/slots}}"
+  local file="$slots/plan.turn"
+  if [[ -f "$file" && ! -L "$file" ]]; then
+    rm -f -- "$file" || return 1
+  fi
+  return 0
+}

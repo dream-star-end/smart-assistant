@@ -23,7 +23,7 @@ DEPLOY="$BASE/deploy-expanded.sh"
   echo 'log() { echo "$*"; }'
   echo 'die() { echo "DIE $*"; exit 1; }'
   grep -m1 '^WATCH_SYNC_FILES=' "$DEPLOY"
-  for f in watch_install_state install_watch_file sync_watch_from watch_summary assert_watch_matches_live; do
+  for f in watch_install_state install_watch_file sync_watch_from sync_declarative_host_units_from watch_summary assert_watch_matches_live; do
     body="$(fn "$f")"
     [[ -n "$body" ]] || { echo "missing function $f" >&2; exit 1; }
     printf '%s\n' "$body"
@@ -111,6 +111,121 @@ for t in v5-selfhost-watch-selftest.sh v5-selfhost-watch-disarm-observe.test.sh 
   grep -qx "$t" <<<"$gate_list" || missing="$missing $t"
 done
 if [[ -z "$missing" ]]; then ok "S12 release gate runs every watch test before harden"; else bad "S12 missing:$missing"; fi
+
+# OCV5-1408: 声明式同步 watch.service / lease-worker.timer / tmpfiles.d 幂等与防坏测试
+setup_decl() {
+  D="$BASE/$1"
+  mkdir -p "$D/rel/deploy/v5-selfhost/tmpfiles.d" "$D/systemd" "$D/tmpfiles" "$D/inst" "$D/bin"
+  export V5_SYSTEMD_UNIT_DIR="$D/systemd" V5_TMPFILES_DIR="$D/tmpfiles"
+  export V5_SYSTEMCTL_BIN="$D/bin/systemctl" V5_TMPFILES_BIN="$D/bin/systemd-tmpfiles"
+  export V5_WATCH_DIR="$D/inst" DRY=0
+  cat >"$D/bin/systemctl" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$D/systemctl.log"
+EOF
+  cat >"$D/bin/systemd-tmpfiles" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$D/tmpfiles.log"
+EOF
+  chmod 0755 "$D/bin/systemctl" "$D/bin/systemd-tmpfiles"
+  cat >"$D/rel/deploy/v5-selfhost/openclaude-v5-selfhost-watch.service" <<'EOF'
+[Unit]
+Description=Watch NEW
+[Service]
+Type=oneshot
+ExecStart=/opt/openclaude/v5-selfhost-watch/watch.sh
+RuntimeDirectory=openclaude-v5-selfhost
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+EOF
+  cat >"$D/rel/deploy/v5-selfhost/openclaude-v5-selfhost-lease-worker.timer" <<'EOF'
+[Unit]
+Description=Worker timer NEW
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=15
+AccuracySec=2
+Unit=openclaude-v5-selfhost-lease-worker.service
+EOF
+  cat >"$D/rel/deploy/v5-selfhost/tmpfiles.d/openclaude-v5-selfhost.conf" <<'EOF'
+d /run/openclaude-v5-selfhost 0700 root root -
+EOF
+  printf 'OLD WATCH UNIT\n' >"$D/systemd/openclaude-v5-selfhost-watch.service"
+  printf 'OLD TIMER UNIT\n' >"$D/systemd/openclaude-v5-selfhost-lease-worker.timer"
+  printf 'OLD TMPFILES\n' >"$D/tmpfiles/openclaude-v5-selfhost.conf"
+  printf 'reason=deps-pg\n' >"$D/inst/watch-disarmed"
+  printf 'WATCH_DRY=0\n' >"$D/inst/watch.env"
+  D_SIDE="$(cd "$D/inst" && stat -c '%n %i %Y %s' watch-disarmed watch.env && sha256sum watch-disarmed watch.env)"
+}
+d_side() { (cd "$D/inst" && stat -c '%n %i %Y %s' watch-disarmed watch.env && sha256sum watch-disarmed watch.env); }
+d_log_lines() { [[ -f "$1" ]] && wc -l <"$1" || echo 0; }
+d_tmps() { find "$D/systemd" "$D/tmpfiles" -maxdepth 1 -name '.*.??????' | wc -l; }
+
+setup_decl d1; run "sync_declarative_host_units_from '$D/rel'"
+if [[ "$EC" == 0 ]] \
+  && cmp -s "$D/rel/deploy/v5-selfhost/openclaude-v5-selfhost-watch.service" "$D/systemd/openclaude-v5-selfhost-watch.service" \
+  && cmp -s "$D/rel/deploy/v5-selfhost/openclaude-v5-selfhost-lease-worker.timer" "$D/systemd/openclaude-v5-selfhost-lease-worker.timer" \
+  && cmp -s "$D/rel/deploy/v5-selfhost/tmpfiles.d/openclaude-v5-selfhost.conf" "$D/tmpfiles/openclaude-v5-selfhost.conf" \
+  && [[ "$(stat -c %a "$D/systemd/openclaude-v5-selfhost-watch.service")" == 644 ]] \
+  && [[ "$(stat -c %a "$D/systemd/openclaude-v5-selfhost-lease-worker.timer")" == 644 ]] \
+  && [[ "$(stat -c %a "$D/tmpfiles/openclaude-v5-selfhost.conf")" == 644 ]] \
+  && [[ "$(d_log_lines "$D/systemctl.log")" == 1 && "$(cat "$D/systemctl.log")" == "daemon-reload" ]] \
+  && [[ "$(d_log_lines "$D/tmpfiles.log")" == 1 && "$(cat "$D/tmpfiles.log")" == "--create $D/tmpfiles/openclaude-v5-selfhost.conf" ]] \
+  && [[ "$(d_side)" == "$D_SIDE" && "$(d_tmps)" == 0 ]]; then
+  ok "S13 declarative sync replaces watch.service, lease-worker.timer, tmpfiles.d atomically; 1 daemon-reload + 1 tmpfiles --create; env/disarm untouched"
+else bad "S13 ec=$EC out=$OUT sc=$(cat "$D/systemctl.log" 2>/dev/null) tf=$(cat "$D/tmpfiles.log" 2>/dev/null)"; fi
+
+ino_w="$(stat -c %i "$D/systemd/openclaude-v5-selfhost-watch.service")"
+ino_t="$(stat -c %i "$D/systemd/openclaude-v5-selfhost-lease-worker.timer")"
+ino_f="$(stat -c %i "$D/tmpfiles/openclaude-v5-selfhost.conf")"
+rm -f "$D/systemctl.log" "$D/tmpfiles.log"
+run "sync_declarative_host_units_from '$D/rel'"
+if [[ "$EC" == 0 \
+  && "$(stat -c %i "$D/systemd/openclaude-v5-selfhost-watch.service")" == "$ino_w" \
+  && "$(stat -c %i "$D/systemd/openclaude-v5-selfhost-lease-worker.timer")" == "$ino_t" \
+  && "$(stat -c %i "$D/tmpfiles/openclaude-v5-selfhost.conf")" == "$ino_f" \
+  && "$(d_log_lines "$D/systemctl.log")" == 0 && "$(d_log_lines "$D/tmpfiles.log")" == 0 ]]; then
+  ok "S14 declarative sync second run is strict no-op (same inodes, 0 reload, 0 tmpfiles)"
+else bad "S14 ec=$EC out=$OUT"; fi
+
+printf 'd /run/openclaude-v5-selfhost 0700 root root -\n# comment\n' >"$D/rel/deploy/v5-selfhost/tmpfiles.d/openclaude-v5-selfhost.conf"
+run "sync_declarative_host_units_from '$D/rel'"
+if [[ "$EC" == 0 && "$(d_log_lines "$D/systemctl.log")" == 0 && "$(d_log_lines "$D/tmpfiles.log")" == 1 ]]; then
+  ok "S15a tmpfiles-only drift triggers only systemd-tmpfiles --create (0 daemon-reload)"
+else bad "S15a ec=$EC sc=$(d_log_lines "$D/systemctl.log") tf=$(d_log_lines "$D/tmpfiles.log")"; fi
+
+rm -f "$D/systemctl.log" "$D/tmpfiles.log"
+sed -i 's/AccuracySec=2/AccuracySec=1/' "$D/rel/deploy/v5-selfhost/openclaude-v5-selfhost-lease-worker.timer"
+run "sync_declarative_host_units_from '$D/rel'"
+if [[ "$EC" == 0 && "$(d_log_lines "$D/systemctl.log")" == 1 && "$(d_log_lines "$D/tmpfiles.log")" == 0 ]]; then
+  ok "S15b timer-only drift triggers only 1 daemon-reload (0 tmpfiles, no restart)"
+else bad "S15b ec=$EC sc=$(d_log_lines "$D/systemctl.log") tf=$(d_log_lines "$D/tmpfiles.log")"; fi
+
+setup_decl d_bad
+printf '[Unit]\n[Service]\nExecStart=/tmp/evil.sh\n' >"$D/rel/deploy/v5-selfhost/openclaude-v5-selfhost-watch.service"
+ln -sf "$D/systemd/openclaude-v5-selfhost-lease-worker.timer" "$D/rel/deploy/v5-selfhost/openclaude-v5-selfhost-lease-worker.timer"
+printf 'd /run/openclaude-v5-selfhost 0755 root root -\n' >"$D/rel/deploy/v5-selfhost/tmpfiles.d/openclaude-v5-selfhost.conf"
+run "sync_declarative_host_units_from '$D/rel'"
+if [[ "$EC" == 1 \
+  && "$(cat "$D/systemd/openclaude-v5-selfhost-watch.service")" == "OLD WATCH UNIT" \
+  && "$(cat "$D/systemd/openclaude-v5-selfhost-lease-worker.timer")" == "OLD TIMER UNIT" \
+  && "$(cat "$D/tmpfiles/openclaude-v5-selfhost.conf")" == "OLD TMPFILES" \
+  && "$(d_log_lines "$D/systemctl.log")" == 0 && "$(d_log_lines "$D/tmpfiles.log")" == 0 && "$(d_tmps)" == 0 ]]; then
+  ok "S16 bad content and symlink sources are rejected without mutating destinations or reloading"
+else bad "S16 ec=$EC out=$OUT"; fi
+
+setup_decl d_dry; export DRY=1; run "sync_declarative_host_units_from '$D/rel'"; export DRY=0
+if [[ "$EC" == 0 \
+  && "$(cat "$D/systemd/openclaude-v5-selfhost-watch.service")" == "OLD WATCH UNIT" \
+  && "$(cat "$D/systemd/openclaude-v5-selfhost-lease-worker.timer")" == "OLD TIMER UNIT" \
+  && "$(cat "$D/tmpfiles/openclaude-v5-selfhost.conf")" == "OLD TMPFILES" \
+  && "$(d_log_lines "$D/systemctl.log")" == 0 && "$(d_log_lines "$D/tmpfiles.log")" == 0 && "$OUT" == *dry-run* ]]; then
+  ok "S17 declarative sync DRY=1 has zero filesystem or systemctl/tmpfiles side effects"
+else bad "S17 ec=$EC out=$OUT"; fi
+
+if fn install_units | grep -q 'sync_declarative_host_units_from'; then
+  ok "S18 install_units wires sync_declarative_host_units_from"
+else bad "S18 install_units missing sync_declarative_host_units_from"; fi
 
 echo "SYNC_CASES pass=$pass fail=$fail"
 (( fail == 0 )) && echo SYNC_TEST_ALL_PASS

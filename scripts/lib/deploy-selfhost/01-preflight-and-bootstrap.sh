@@ -601,6 +601,125 @@ sync_watch_from() { # <release-root>  失败只 return 1,已安装副本保持�
   log "  ✓ 看护已同步 → $V5_WATCH_DIR watch.sh $(sha256sum <"$V5_WATCH_DIR/watch.sh" | cut -c1-12) alert.sh $(sha256sum <"$V5_WATCH_DIR/alert.sh" | cut -c1-12) (from $rel)"
 }
 
+# OCV5-1408: committed 后及 --bootstrap 幂等同步声明式宿主 unit 与 tmpfiles.d：
+#   - openclaude-v5-selfhost-watch.service
+#   - openclaude-v5-selfhost-lease-worker.timer
+#   - tmpfiles.d/openclaude-v5-selfhost.conf
+# cmp -s 相同则跳过；不同才同目录 mktemp + chmod 0644 + mv -Tf 原子替换；
+# 仅单元有变更时执行一次 daemon-reload（不重启 timer、不动 watch.env / watch-disarmed），
+# 仅 tmpfiles 有变更时执行 systemd-tmpfiles --create。失败只 return 1（不触发回滚）。
+sync_declarative_host_units_from() { # <release-root>
+  local rel="${1:-}"
+  local unit_dst_dir="${V5_SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
+  local tmpfiles_dst_dir="${V5_TMPFILES_DIR:-/etc/tmpfiles.d}"
+  local systemctl_bin="${V5_SYSTEMCTL_BIN:-systemctl}"
+  local tmpfiles_bin="${V5_TMPFILES_BIN:-systemd-tmpfiles}"
+  local dry="${DRY:-0}"
+  local rc=0 units_changed=0 tmpfiles_changed=0
+  local kind src dst dst_dir tmp
+  local tmpfiles_dst="$tmpfiles_dst_dir/openclaude-v5-selfhost.conf"
+
+  if [[ -z "$rel" || ! -d "$rel" ]]; then
+    log "  ⚠ 声明式宿主单元同步跳过: 缺源目录 ${rel:-<empty>}"
+    return 1
+  fi
+
+  local -a specs=(
+    "watch-unit:$rel/deploy/v5-selfhost/openclaude-v5-selfhost-watch.service:$unit_dst_dir/openclaude-v5-selfhost-watch.service"
+    "worker-timer:$rel/deploy/v5-selfhost/openclaude-v5-selfhost-lease-worker.timer:$unit_dst_dir/openclaude-v5-selfhost-lease-worker.timer"
+    "tmpfiles:$rel/deploy/v5-selfhost/tmpfiles.d/openclaude-v5-selfhost.conf:$tmpfiles_dst"
+  )
+  local spec rest
+  for spec in "${specs[@]}"; do
+    kind="${spec%%:*}"
+    rest="${spec#*:}"
+    src="${rest%%:*}"
+    dst="${rest#*:}"
+    dst_dir="$(dirname -- "$dst")"
+
+    if [[ ! -f "$src" || -L "$src" ]]; then
+      log "  ⚠ 声明式同步拒绝($kind): 源文件缺失或为 symlink ($src), $dst 未变"
+      rc=1
+      continue
+    fi
+    case "$kind" in
+      watch-unit)
+        if ! { grep -qxF '[Unit]' "$src" && grep -qxF '[Service]' "$src" \
+            && grep -qxF 'ExecStart=/opt/openclaude/v5-selfhost-watch/watch.sh' "$src"; }; then
+          log "  ⚠ 声明式同步拒绝($kind): $src 缺少必要字段([Unit]/[Service]/ExecStart), $dst 未变"
+          rc=1
+          continue
+        fi
+        ;;
+      worker-timer)
+        if ! { grep -qxF '[Timer]' "$src" && grep -qE '^OnUnitActiveSec=.+' "$src"; }; then
+          log "  ⚠ 声明式同步拒绝($kind): $src 缺少必要字段([Timer]/OnUnitActiveSec=), $dst 未变"
+          rc=1
+          continue
+        fi
+        ;;
+      tmpfiles)
+        if ! grep -qxF 'd /run/openclaude-v5-selfhost 0700 root root -' "$src"; then
+          log "  ⚠ 声明式同步拒绝($kind): $src 缺少 /run/openclaude-v5-selfhost 0700 声明, $dst 未变"
+          rc=1
+          continue
+        fi
+        ;;
+    esac
+
+    if [[ -f "$dst" && ! -L "$dst" ]] && cmp -s -- "$src" "$dst"; then
+      continue
+    fi
+    if [[ "$dry" == 1 ]]; then
+      log "  [dry-run] 声明式原子同步($kind): $src → $dst (mode 0644)"
+      continue
+    fi
+    if [[ -L "$dst_dir" ]] || ! mkdir -p -- "$dst_dir" || [[ ! -d "$dst_dir" || -L "$dst_dir" ]]; then
+      log "  ⚠ 声明式同步失败($kind): 目标目录不可用 ($dst_dir), $dst 未变"
+      rc=1
+      continue
+    fi
+    tmp="$(mktemp -- "$dst_dir/.$(basename -- "$dst").XXXXXX")" || {
+      log "  ⚠ 声明式同步失败($kind): 无法在 $dst_dir 建临时文件"
+      rc=1
+      continue
+    }
+    if ! { cp -- "$src" "$tmp" && cmp -s -- "$src" "$tmp" && chmod 0644 -- "$tmp" && mv -Tf -- "$tmp" "$dst"; }; then
+      rm -f -- "$tmp"
+      log "  ⚠ 声明式同步失败($kind): 原子替换失败, $dst 未变"
+      rc=1
+      continue
+    fi
+    if [[ "$kind" == tmpfiles ]]; then
+      tmpfiles_changed=1
+    else
+      units_changed=1
+    fi
+    log "  ✓ 声明式已同步($kind) → $dst ($(sha256sum <"$dst" | cut -c1-12))"
+  done
+
+  if (( units_changed == 1 )); then
+    if ! "$systemctl_bin" daemon-reload; then
+      log "  ⚠ 声明式同步: $systemctl_bin daemon-reload 失败"
+      rc=1
+    fi
+  fi
+  if (( tmpfiles_changed == 1 )); then
+    if ! "$tmpfiles_bin" --create "$tmpfiles_dst"; then
+      log "  ⚠ 声明式同步: $tmpfiles_bin --create $tmpfiles_dst 失败"
+      rc=1
+    fi
+  fi
+  if (( units_changed == 0 && tmpfiles_changed == 0 && rc == 0 )); then
+    if [[ "$dry" == 1 ]]; then
+      log "  ✓ [dry-run] 声明式宿主单元校验完成"
+    else
+      log "  ✓ 声明式宿主单元已是本 release 版本(无变更)"
+    fi
+  fi
+  return "$rc"
+}
+
 # --status / --smoke 用:安装副本对 live、停用标记、看护最近一次状态。
 watch_summary() { # <live-root-or-empty>
   local live_root="$1" state="no-live" marker="absent" st="$V5_WATCH_RUN_STATUS" armed health checked
@@ -695,6 +814,7 @@ install_units() {
   install_remote_relay_slot_unit_from "$UNIT_DIR" || [[ $? == 2 ]] || die "安装双槽 remote-relay unit 失败"
   install_unit "$UNIT_DIR/$V5_UNIT"
   install_unit "$UNIT_DIR/$V5_TUNNEL_UNIT"
+  sync_declarative_host_units_from "$REPO_ROOT" || log "  ⚠ 声明式宿主单元同步失败(不中断 bootstrap)"
   run "systemctl daemon-reload"
   run "systemctl enable '$V5_HOSTNET_UNIT' '$V5_CCB_PROXY_UNIT' '$V5_SSHGATE_UNIT'"
   assert_aux_execstart_not_worktree

@@ -10095,6 +10095,48 @@ describe("ChatSocket safeWsSend backpressure (§2) + offline enqueue (§10)", ()
     sock.stop();
   });
 
+  test.each(["allow", "deny"] as const)("remote permission winner survives the other tab's pending %s and late receipt", async (local) => {
+    vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+    const deletePendingControl = vi.fn().mockResolvedValue(undefined);
+    const sock = makeSocket({ persistPendingControl: vi.fn().mockResolvedValue(undefined), deletePendingControl });
+    sock.setGateReady(true);
+    const ws = FakeWS.instances.at(-1)!;
+    ws.open();
+    const session = sock.ensureSession("s1", "main");
+    const requestId = "req-tab-race";
+    const peer = { id: "s1", kind: "dm" };
+    const card = addMessage(session, "permission", "Bash", { requestId, _resolved: false });
+    const winner = local === "allow" ? "deny" : "allow";
+    try {
+      sock.respondPermission({ sessId: "s1", requestId, behavior: local });
+      await vi.waitFor(() => expect(ws.sent.some(raw => JSON.parse(raw).type === "inbound.permission_response")).toBe(true));
+      const controlId = ws.sent.map(raw => JSON.parse(raw)).find(f => f.type === "inbound.permission_response").controlId;
+      expect(card._controlPending).toBe(true);
+      sock.ensureSession("s2", "main");
+      ws.onmessage?.({ data: JSON.stringify({
+        type: "outbound.permission_settled", peer: { id: "s2", kind: "dm" }, requestId,
+        sessionKey: "agent:main:webchat:dm:s2", channel: "webchat", behavior: local, reason: "remote",
+      }) });
+      expect(card._controlPending).toBe(true);
+      expect(deletePendingControl).not.toHaveBeenCalled();
+      ws.onmessage?.({ data: JSON.stringify({
+        type: "outbound.permission_settled", peer, requestId, sessionKey: "agent:main:webchat:dm:s1",
+        channel: "webchat", behavior: winner, reason: "remote",
+      }) });
+      expect(card._resolved).toBe(true);
+      expect(card._behavior).toBe(winner);
+      expect(card._controlPending).toBe(false);
+      ws.onmessage?.({ data: JSON.stringify({
+        type: "outbound.control.receipt", controlId, controlKind: "permission", status: "applied", peer, requestId,
+      }) });
+      expect(card._behavior).toBe(winner);
+      expect(deletePendingControl).toHaveBeenCalledTimes(1);
+      expect(deletePendingControl).toHaveBeenCalledWith("s1", controlId);
+    } finally {
+      sock.stop();
+    }
+  });
+
   test("permission decision is durable and remains unresolved until Master applied receipt", async () => {
     vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
     const persistPendingControl = vi.fn().mockResolvedValue(undefined);

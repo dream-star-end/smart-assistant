@@ -1327,8 +1327,8 @@ cmd_cutover() {
   cutover_clog "STEP $step 原子挂 live symlink $MASTER_LIVE_LINK → $rel"
   if [[ "$DRY" == 1 ]]; then
     cutover_clog "  [dry-run] ln -s $rel ${MASTER_LIVE_LINK}.newlink.\$\$ && mv -T ${MASTER_LIVE_LINK}.newlink.\$\$ $MASTER_LIVE_LINK"
-  elif release_policy_enabled && [[ "${CUTOVER_JOINT:-0}" == 1 ]]; then
-    cutover_clog "  policy joint: live flip is guarded inside the real saga after prechecks"
+  elif [[ "${CUTOVER_JOINT:-0}" == 1 ]]; then
+    cutover_clog "  joint: live flip is guarded inside the real saga after prechecks (policy=${RELEASE_POLICY_MODE:-legacy})"
   else
     if ! atomic_flip_live_symlink "$rel"; then
       cutover_compensate "symlink-flip"
@@ -1358,10 +1358,16 @@ cmd_cutover() {
               fi ;;
           esac
         fi
-        if [[ "$joint_rc" == 79 ]]; then cutover_clog "  ✗ dual-slot recovery_required(rc=79);禁止外层补偿覆写"; return 79; fi
+        if [[ "$joint_rc" == 79 || "${CUTOVER_INNER_MANUAL_RECOVERY:-0}" == 1 || "${HOTCFG_SAGA_ROLLBACK_STATE:-}" == "manual_recovery" ]] \
+           || [[ -n "${V5_DUAL_SLOT_RECOVERY_LOCK:-}" && ( -f "$V5_DUAL_SLOT_RECOVERY_LOCK" || -L "$V5_DUAL_SLOT_RECOVERY_LOCK" ) ]] \
+           || [[ -n "${MASTER_RELEASES_ROOT:-}" && ( -f "$MASTER_RELEASES_ROOT/.manual-recovery-required" || -L "$MASTER_RELEASES_ROOT/.manual-recovery-required" ) ]]; then
+          cutover_clog "  ✗ dual-slot/manual recovery_required(rc=79, joint_rc=$joint_rc, state=${HOTCFG_SAGA_ROLLBACK_STATE:-none});禁止外层补偿覆写"
+          CUTOVER_RECOVERY_REQUIRED=1
+          return 79
+        fi
         local comp_rc=0
         cutover_compensate "joint-activate" || comp_rc=$?
-        [[ "${CUTOVER_RECOVERY_REQUIRED:-0}" == 1 ]] && return 79
+        [[ "$comp_rc" == 79 || "${CUTOVER_RECOVERY_REQUIRED:-0}" == 1 ]] && return 79
         return "$comp_rc"
       fi
       if [[ -n "$CUTOVER_GATE_FAILED" ]]; then
@@ -1443,6 +1449,7 @@ cmd_cutover() {
   sync_watch_from "$rel" \
     || cutover_clog "  ⚠ 看护同步失败(仅告警,不回滚;--smoke 会因看护漂移失败)"
   fi
+  if declare -F sync_declarative_host_units_from >/dev/null 2>&1; then sync_declarative_host_units_from "$rel" || cutover_clog "  ⚠ sync_declarative_host_units_from failed (non-fatal)"; fi
   if [[ "${CUTOVER_ROLLBACK:-0}" != 1 ]] && declare -F v5_selfhost_post_committed_sync_referee >/dev/null 2>&1; then v5_selfhost_post_committed_sync_referee "$rel" "$head" || cutover_clog "  ⚠ 外置裁判刷新失败(仅告警,不回滚)"; fi
   # Keep the approved AppKit usable across busy, ABI-incompatible containers.
   # Publish from the sealed live tree, never from a worktree or a user volume.

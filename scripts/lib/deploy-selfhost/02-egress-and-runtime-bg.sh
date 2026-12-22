@@ -286,6 +286,22 @@ egress_assert_no_orphan_listener() {
 egress_slot_flip_then_master_restart() {
   # Fail closed before any service effect unless the two-key receipt proves safety.
   cc5_activation_restart_guard || return "$?"
+  if [[ -n "${V5_DUAL_SLOT_RECOVERY_LOCK:-}" && ( -f "$V5_DUAL_SLOT_RECOVERY_LOCK" || -L "$V5_DUAL_SLOT_RECOVERY_LOCK" ) ]]; then
+    if declare -F cutover_clog >/dev/null 2>&1; then
+      cutover_clog "  ✗ 检测到双槽恢复锁 ${V5_DUAL_SLOT_RECOVERY_LOCK}，禁止执行 egress/relay/master 翻槽，透传 79"
+    else
+      echo "  ✗ 检测到双槽恢复锁 ${V5_DUAL_SLOT_RECOVERY_LOCK}，禁止执行 egress/relay/master 翻槽，透传 79" >&2
+    fi
+    return 79
+  fi
+  if [[ -n "${MASTER_RELEASES_ROOT:-}" && ( -f "$MASTER_RELEASES_ROOT/.manual-recovery-required" || -L "$MASTER_RELEASES_ROOT/.manual-recovery-required" ) ]]; then
+    if declare -F cutover_clog >/dev/null 2>&1; then
+      cutover_clog "  ✗ 检测到人工恢复标记 ${MASTER_RELEASES_ROOT}/.manual-recovery-required，禁止执行 egress/relay/master 翻槽，透传 79"
+    else
+      echo "  ✗ 检测到人工恢复标记 ${MASTER_RELEASES_ROOT}/.manual-recovery-required，禁止执行 egress/relay/master 翻槽，透传 79" >&2
+    fi
+    return 79
+  fi
   if declare -F selfhost_flip_egress_relay_and_master >/dev/null 2>&1; then
     selfhost_flip_egress_relay_and_master
   else
@@ -329,6 +345,18 @@ activate_tuple() {
 # 失败只 return,由 cutover 统一补偿(symlink/unit 两级)。不 die。
 activate_tuple_joint() { # <master-rel> <prev-master-or-none>
   local master_rel="$1" prev_master="$2" image_id bundle_val restart_cmd smoke_cmd prev_arg policy_adapter="" extra_apply="" extra_revert="" saga_rc=0
+  local wait_budget="${OC_REMOTE_RELAY_DEACTIVATING_WAIT_SEC:-1900}"
+  [[ "$wait_budget" =~ ^[0-9]+$ ]] || wait_budget=1900
+  CUTOVER_RELAY_FLIPPED_FROM=""
+  CUTOVER_RELAY_FLIPPED_TO=""
+  CUTOVER_RELAY_WAIT_DEADLINE=$((SECONDS + wait_budget))
+  CUTOVER_INNER_COMPENSATED=0
+  CUTOVER_INNER_MANUAL_RECOVERY=0
+  CUTOVER_COMPENSATING=0
+  CUTOVER_LIVE_FLIPPED=0
+  HOTCFG_SAGA_RESTART_ATTEMPTED=0
+  HOTCFG_SAGA_ROLLBACK_STATE=""
+  export CUTOVER_RELAY_FLIPPED_FROM CUTOVER_RELAY_FLIPPED_TO CUTOVER_RELAY_WAIT_DEADLINE
   image_id="${RUNTIME_IMAGE_ID:-}"
   bundle_val="${CUTOVER_TUPLE_BUNDLE:-$OC_HOTCFG_PLATFORM_ROOT/bundles/$BUILT_BUNDLE_REV}"
   [[ -n "$image_id" ]] || { cutover_clog "joint: 缺 RUNTIME_IMAGE_ID"; return 1; }
@@ -348,11 +376,16 @@ activate_tuple_joint() { # <master-rel> <prev-master-or-none>
   mkdir -p "$(dirname "$OC_HOTCFG_HISTORY")"
   if release_policy_enabled; then
     policy_adapter=release_policy_saga_adapter
+    # Keep policy source hooks and the fixed two-key carrier in one compensated
+    # extra step. The generic saga marks it attempted before invoking the wrapper.
+    extra_apply="cc5_activation_extra_apply $(printf '%q' "$master_rel") $(printf '%q' "$prev_arg")"
+    extra_revert="cc5_activation_extra_revert $(printf '%q' "$prev_arg")"
+  else
+    # Legacy joint defers live symlink flip into the saga extra step (after slot
+    # reusability recheck) so pre-saga failures or drain races never mutate live first.
+    extra_apply="_cap_rc=0; if declare -F selfhost_flip_capacity >/dev/null 2>&1; then selfhost_flip_capacity || _cap_rc=\$?; fi; if (( _cap_rc == 0 )); then CUTOVER_LIVE_FLIPPED=1; atomic_flip_live_symlink $(printf '%q' "$master_rel") && { ! declare -F cutover_persist_phase >/dev/null 2>&1 || cutover_persist_phase symlink-flipped; } && cc5_activation_extra_apply $(printf '%q' "$master_rel") $(printf '%q' "$prev_arg"); else (exit \"\$_cap_rc\"); fi"
+    extra_revert="if [[ \"\${CUTOVER_LIVE_FLIPPED:-0}\" == 1 ]]; then cc5_activation_extra_revert $(printf '%q' "$prev_arg"); else cc5_activation_revert; fi"
   fi
-  # Keep policy source hooks and the fixed two-key carrier in one compensated
-  # extra step. The generic saga marks it attempted before invoking the wrapper.
-  extra_apply="cc5_activation_extra_apply $(printf '%q' "$master_rel") $(printf '%q' "$prev_arg")"
-  extra_revert="cc5_activation_extra_revert $(printf '%q' "$prev_arg")"
   oc_hotcfg_activate_saga \
     "$V5_ENV" "$OC_HOTCFG_PLATFORM_ROOT" "$BUILT_BUNDLE_REV" "$OC_HOTCFG_HISTORY" \
     "$RUNTIME_IMAGE" "$image_id" "$BUILT_RUNTIME_RELEASE" "$bundle_val" \
@@ -361,7 +394,15 @@ activate_tuple_joint() { # <master-rel> <prev-master-or-none>
     "" "" "" "joint" "$policy_adapter" \
     || saga_rc=$?
   if [[ "$saga_rc" != 0 ]]; then
-    cutover_clog "joint activate_saga failed rc=$saga_rc policy=${RELEASE_POLICY_MODE:-legacy}"
+    if [[ "${HOTCFG_SAGA_ROLLBACK_STATE:-}" == "recovered" ]]; then
+      CUTOVER_INNER_COMPENSATED=1
+    elif [[ "${HOTCFG_SAGA_ROLLBACK_STATE:-}" == "manual_recovery" || "$saga_rc" == 79 ]]; then
+      CUTOVER_INNER_MANUAL_RECOVERY=1
+    fi
+    cutover_clog "joint activate_saga failed rc=$saga_rc policy=${RELEASE_POLICY_MODE:-legacy} restart_attempted=${HOTCFG_SAGA_RESTART_ATTEMPTED:-0} rollback_state=${HOTCFG_SAGA_ROLLBACK_STATE:-none}"
+    if [[ "$CUTOVER_INNER_MANUAL_RECOVERY" == 1 && "$saga_rc" != 86 && "$saga_rc" != 78 ]]; then
+      return 79
+    fi
     return "$saga_rc"
   fi
   cutover_clog "  ✓ joint tuple 已写入 $V5_ENV masterRelease=$master_rel"
