@@ -366,3 +366,19 @@ class ResumeTest(unittest.TestCase):
             self.assertEqual(runner.browser("code", {"step": "resume", "slot": 1, "deadline": self.deadline}, self.root)["code"], "MODAL")
             self.assertEqual(runner.browser("code", {"step": "submit", "slot": 1, "deadline": self.deadline}, self.root)["code"], "UNCERTAIN")
 
+    def test_open_picker_matches_flow_add_ingredients_to_the_prompt_box_label(self):
+        import re
+        src = (BASE / "studio_browser.js").read_text(encoding="utf-8")
+        m = re.search(r"button\((/\^\(在提示框中添加素材\|[^/]+/i)\)", src)
+        self.assertIsNotNone(m, "openPicker ingredient button regex missing")
+        pat = m.group(1)[1:-2]
+        for label in (
+            "Add ingredients to the prompt box",
+            "Add ingredients to prompt box",
+            "Add assets to the prompt",
+            "Add media to prompt",
+            "在提示框中添加素材",
+        ):
+            self.assertRegex(label, re.compile(pat, re.IGNORECASE))
+
+

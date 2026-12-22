@@ -276,7 +276,7 @@ async function studioBrowser(page, j) {
     const src = j.inputs[ix]
     const control = j.mode === 'i2v'
       ? button(src.role === 'end_frame' ? /^(结束|End|Last frame)$/i : /^(开始|Start|First frame)$/i)
-      : button(/^(在提示框中添加素材|Add (?:assets|media|ingredients) to prompt(?: box)?)$/i)
+      : button(/^(在提示框中添加素材|Add (?:assets|media|ingredients) to (?:the )?prompt(?: box)?)$/i)
     await click(control)
     let gotPicker = null
     const pickerWait = page.waitForEvent('filechooser', { timeout: 4500 }).then(p => { gotPicker = p; return 'picker' }).catch(() => null)
@@ -311,7 +311,7 @@ async function studioBrowser(page, j) {
                 await page.waitForTimeout(250)
               }
               if (await attachments.count() < ix + 1) {
-                const addBtn = button(/^(添加到提示|Add to prompt)$/i)
+                const addBtn = button(/^(添加到提示|Add to (?:the )?prompt(?: box)?)$/i)
                 if (await addBtn.count() === 1 && await addBtn.isVisible()) {
                   if (await addBtn.isEnabled()) {
                     picked = true
