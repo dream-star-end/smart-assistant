@@ -1,10 +1,12 @@
 """Single-use KVM viewing session with bounded manual and reviewed AI inputs."""
+import base64
 from collections import deque
 from dataclasses import dataclass
 import hashlib
 import os
 from pathlib import Path
 import re
+import shlex
 import threading
 import time
 
@@ -13,6 +15,33 @@ from autopilot import load_plan, describe, run_plan, PlanError
 from explorer import Scope, explore, load_scope
 from cast_bridge import PrivateServer, endpoint
 from cast_frames import pump
+
+_TEXT_FORBIDDEN=re.compile(r'[\x00-\x08\x0b-\x1f\x7f]')
+_ALLOWED_KEYS=frozenset(('home','enter','backspace','relaunch'))
+
+
+def _type_text(job,value):
+    lines=value.split('\n')
+    for idx,part in enumerate(lines):
+        if part:
+            if all(0x20<=ord(ch)<=0x7e for ch in part):
+                job.adb(['shell','input','text',shlex.quote(part.replace(' ','%s'))])
+            else:
+                b64=base64.b64encode(part.encode('utf-8')).decode('ascii')
+                out=job.adb(['shell','am','broadcast','-a','ADB_INPUT_B64','--es','msg',b64],optional=True)
+                if 'result=-1' not in out:
+                    job.adb(['shell','input','text',shlex.quote(part.replace(' ','%s'))],optional=True)
+        if idx<len(lines)-1:
+            job.adb(['shell','input','keyevent','KEYCODE_ENTER'])
+
+
+def _launch_app(job):
+    intent=['--user','0','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER']
+    comp=job.adb(['shell','cmd','package','resolve-activity','--components',*intent,'-p',job.app])
+    _require(re.fullmatch(re.escape(job.app)+r'/\.?[A-Za-z_][A-Za-z0-9_.]*',comp),'avd_no_launcher')
+    launched=job.adb(['shell','am','start','-W',*intent,'-n',comp],timeout=20)
+    states=[line for line in launched.splitlines() if line.startswith('Status:')]
+    _require(states==['Status: ok'] and 'Error:' not in launched,'launch_unconfirmed')
 
 
 @dataclass(frozen=True)
@@ -222,6 +251,11 @@ class Live:
         return (type(seq) is int and seq in self.shown_frames and self.history and
                 any(i==seq and now-at<6 and tag==self.history[-1][2] for i,at,tag in self.history))
 
+    def valid_live(self,seq):
+        now=time.monotonic()
+        return (type(seq) is int and seq in self.shown_frames and self.history and
+                any(i==seq and now-at<6 for i,at,_ in self.history))
+
     def timing(self,now):
         # One monotonic worker clock, SDK pipe ingress to approval and
         # sender fetch. No claims about the guest or browser clock.
@@ -313,16 +347,30 @@ class Live:
                 if (type(seq) is not int or seq not in self.shown_frames or
                         not any(i==seq and time.monotonic()-at<3 for i,at,_ in self.history)):
                     return 409,0,{}
+            elif op in ('text','key'):
+                if not self.valid_live(seq):
+                    return 409,0,{}
             elif not self.valid(seq):
                 return 409,0,{}
             if op=='run' and self.opt.plan and set(data)=={'op','frame'}:
                 self.state='running'
                 args=()
-            elif self.opt.control and op in ('tap','swipe','back'):
-                keys={'tap':('x','y'),'swipe':('x','y','x2','y2'),'back':()}[op]
+            elif self.opt.control and op in ('tap','longpress','swipe','back'):
+                keys={'tap':('x','y'),'longpress':('x','y'),'swipe':('x','y','x2','y2'),'back':()}[op]
                 args=tuple(data.get(k) for k in keys)
                 if set(data)!={'op','frame',*keys} or (keys and not coordinates(args,self.size)):
                     return 409,0,{}
+            elif self.opt.control and op=='text':
+                value=data.get('text')
+                if (set(data)!={'op','frame','text'} or type(value) is not str
+                        or not 1<=len(value)<=500 or _TEXT_FORBIDDEN.search(value)):
+                    return 409,0,{}
+                args=(value,)
+            elif self.opt.control and op=='key':
+                name=data.get('key')
+                if set(data)!={'op','frame','key'} or type(name) is not str or name not in _ALLOWED_KEYS:
+                    return 409,0,{}
+                args=(name,)
             else:
                 return 409,0,{}
             self.busy=True
@@ -346,6 +394,21 @@ class Live:
         _check_kvm_active(self.job.emu)
         self.check()
 
+    def _wait_foreground(self,timeout=3.0):
+        until=time.monotonic()+timeout
+        while True:
+            self.check()
+            try:
+                if self.opt.fast_manual:
+                    self.job.verify_live_foreground()
+                else:
+                    self.job.verify_foreground()
+                return
+            except _Stop as exc:
+                if exc.code!='foreground_unconfirmed' or time.monotonic()>=until:
+                    raise
+                time.sleep(.15)
+
     def tree(self):
         self.guard()
         # Fixed, per-AVD temporary file. Never export UI text or device logs.
@@ -360,33 +423,74 @@ class Live:
     def act(self,op,args,seq=None):
         self.guard()
         with self.lock:
-            if seq is not None and not self.valid(seq):
-                return False
-        if op in ('tap','swipe'):
-            _require(coordinates(args,self.size),'stream_bounds')
-            command=[op,*map(str,args)]
-            if op=='swipe':
-                command.append('350')
-        elif op=='back':
-            command=['keyevent','4']
-        else:
-            _require(op=='text' and len(args)==1 and re.fullmatch('[A-Za-z][A-Za-z0-9_-]{0,31}',args[0]),
-                     'plan_invalid')
-            command=['text',args[0]]
-        self.check()
-        if self.opt.sdk_gesture:
-            from cast_sdk import manual_gesture
-            _require(self.opt.fast_manual and self.size==(720,1560) and seq is not None,
-                     'sdk_control')
+            if seq is not None:
+                ok=self.valid_live(seq) if op in ('text','key') else self.valid(seq)
+                if not ok:
+                    return False
+        if op in ('tap','swipe','back'):
+            if op in ('tap','swipe'):
+                _require(coordinates(args,self.size),'stream_bounds')
+                command=[op,*map(str,args)]
+                if op=='swipe':
+                    command.append('350')
+            else:
+                command=['keyevent','4']
+            self.check()
+            if self.opt.sdk_gesture:
+                from cast_sdk import manual_gesture
+                _require(self.opt.fast_manual and self.size==(720,1560) and seq is not None,
+                         'sdk_control')
 
-            def authorize():
+                def authorize():
+                    self.check()
+                    with self.lock:
+                        return self.valid(seq)
+                if not manual_gesture(self.job,op,args,authorize):
+                    return False
+            else:
+                self.job.adb(['shell','input',*command])
+        elif op=='longpress':
+            _require(len(args)==2 and coordinates(args,self.size),'stream_bounds')
+            x,y=args
+            self.check()
+            self.job.adb(['shell','input','swipe',str(x),str(y),str(x),str(y),'650'])
+        elif op=='text':
+            if seq is None:
+                _require(len(args)==1 and type(args[0]) is str
+                         and re.fullmatch('[A-Za-z][A-Za-z0-9_-]{0,31}',args[0]),'plan_invalid')
                 self.check()
-                with self.lock:
-                    return self.valid(seq)
-            if not manual_gesture(self.job,op,args,authorize):
-                return False
+                self.job.adb(['shell','input','text',args[0]])
+            else:
+                _require(len(args)==1 and type(args[0]) is str and 1<=len(args[0])<=500
+                         and not _TEXT_FORBIDDEN.search(args[0]),'stream_bounds')
+                self.check()
+                _type_text(self.job,args[0])
+        elif op=='key':
+            _require(seq is not None and len(args)==1 and type(args[0]) is str
+                     and args[0] in _ALLOWED_KEYS,'stream_bounds')
+            name=args[0]
+            self.check()
+            if name=='enter':
+                self.job.adb(['shell','input','keyevent','KEYCODE_ENTER'])
+            elif name=='backspace':
+                self.job.adb(['shell','input','keyevent','KEYCODE_DEL'])
+            else:
+                self.job.relaunching=True
+                self.job.relaunch_grace_until=time.monotonic()+10.0
+                restored=False
+                try:
+                    if name=='relaunch':
+                        self.job.adb(['shell','am','force-stop','--user','0',self.job.app])
+                    else:
+                        self.job.adb(['shell','input','keyevent','KEYCODE_HOME'])
+                    _launch_app(self.job)
+                    self._wait_foreground()
+                    restored=True
+                finally:
+                    self.job.relaunching=False
+                    self.job.relaunch_grace_until=time.monotonic()+2.0 if restored else 0.0
         else:
-            self.job.adb(['shell','input',*command])
+            _require(False,'plan_invalid')
         self.guard()
         self.actions+=1
         return True

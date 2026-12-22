@@ -172,6 +172,23 @@ def pump(job,stop,publish,*,on_error=None):
     node=subprocess.Popen([binary,helper],cwd=job.home,env=job.env,stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True,umask=0o077)
     guard=None
+    def _in_relaunch_grace(now):
+        grace=getattr(job,'relaunch_grace_until',0)
+        return (type(grace) in (int,float) and grace>now) or (getattr(job,'relaunching',False) is True)
+
+    def close_guard():
+        nonlocal guard
+        if guard is not None:
+            if guard.stdin is not None:
+                try:
+                    guard.stdin.close()  # EOF stops the single-flight probe loop.
+                except OSError:
+                    pass
+            guard.stdout.close()
+            if not _terminate(guard):
+                _unclean(job,'focus_process')
+            guard=None
+
     try:
         fps=job.live.fps
         # The focus clock and the SDK transport are independent. A manual
@@ -180,49 +197,86 @@ def pump(job,stop,publish,*,on_error=None):
         batch=Buffer(fps or 1)
         config=json.dumps(dict(port=port,token=token,fps=fps)).encode()+b'\n'
         target=[job.adb_bin,'-H','127.0.0.1','-P',str(job.private),'-s',job.serial]
-        if clocked:
-            job.check_time()
-            probe=guarded(job.app,True)
-            guard=subprocess.Popen([*target,'shell','-T',probe],bufsize=0,
-                env=job.env,cwd=job.home,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,start_new_session=True,umask=0o077)
-        else:
-            guard=job.spawn([*target,'exec-out',guarded(job.app)],subprocess.PIPE)
+
+        def start_guard():
+            if clocked:
+                job.check_time()
+                probe=guarded(job.app,True)
+                return subprocess.Popen([*target,'shell','-T',probe],bufsize=0,
+                    env=job.env,cwd=job.home,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,start_new_session=True,umask=0o077)
+            return job.spawn([*target,'exec-out',guarded(job.app)],subprocess.PIPE)
+
+        guard=start_guard()
         decoder=Decoder()
         with selectors.DefaultSelector() as reader:
             reader.register(guard.stdout,selectors.EVENT_READ)
             reader.register(node.stdout,selectors.EVENT_READ)
-            waiting=visible=False
+            waiting=visible=subscribed=False
             deadline=time.monotonic()+15
             next_probe=time.monotonic()+.08
             ack=False
+            retry_guard_at=0.0
+
+            def drop_guard(now):
+                nonlocal ack,retry_guard_at
+                try:
+                    reader.unregister(guard.stdout)
+                except (KeyError,ValueError):
+                    pass
+                close_guard()
+                batch.armed=False
+                batch.frames.clear()
+                batch.bytes=0
+                ack=False
+                retry_guard_at=now+.15
+
             while not stop.is_set():
                 job.check_time()
-                _require(time.monotonic()<deadline,'sdk_stalled')
+                now=time.monotonic()
+                if guard is None:
+                    if _in_relaunch_grace(now):
+                        deadline=max(deadline,now+10)
+                    if getattr(job,'relaunching',False) is not True and now>=retry_guard_at:
+                        guard=start_guard()
+                        reader.register(guard.stdout,selectors.EVENT_READ)
+                        next_probe=now+.08
+                        ack=False
+                        deadline=max(deadline,now+10)
+                _require(now<deadline,'sdk_stalled')
                 # Pace on the host instead of starting toybox sleep each time.
                 # Continue draining the SDK pipe while the guard cools down.
-                now=time.monotonic()
-                if ack and now>=next_probe:
+                if guard is not None and ack and now>=next_probe:
                     try:
                         _require(guard.stdin.write(b'\n')==1,'stream_focus_lost')
-                    except OSError:
-                        raise _Stop('stream_focus_lost') from None
-                    next_probe=now+.08
-                    ack=False
-                for key,_ in reader.select(max(0,next_probe-now) if ack else .2):
-                    if key.fileobj is guard.stdout:
+                    except (OSError,_Stop):
+                        if _in_relaunch_grace(now):
+                            drop_guard(now)
+                        else:
+                            raise _Stop('stream_focus_lost') from None
+                    else:
+                        next_probe=now+.08
+                        ack=False
+                wait_s=max(0,next_probe-now) if (guard is not None and ack) else (.15 if guard is None else .2)
+                for key,_ in reader.select(wait_s):
+                    if guard is not None and key.fileobj is guard.stdout:
                         # Only an independent, subsequent focus check releases a frame.
                         pulse=os.read(guard.stdout.fileno(),1024)
                         ok=(not ack and pulse==b'Y') if clocked else pulse and not pulse.strip(b'Y')
-                        _require(ok,'stream_focus_lost')
+                        if not ok:
+                            if not pulse and _in_relaunch_grace(time.monotonic()):
+                                drop_guard(time.monotonic())
+                                continue
+                            raise _Stop('stream_focus_lost')
                         ack=clocked
                         _require(_owns_all((job.emu,(*job.ports,port)),
                                            (job.server,(job.private,))),'sdk_owner')
-                        if not batch.armed:
+                        if not subscribed:
                             # Do not subscribe or let a buffered SDK observation
                             # cross the very first positive foreground check.
                             node.stdin.write(config)
                             node.stdin.flush()
+                            subscribed=True
                         for png,size,arrived in batch.confirm(time.monotonic()):
                             if visible or _has_content(png):
                                 visible=True
@@ -245,15 +299,7 @@ def pump(job,stop,publish,*,on_error=None):
             on_error(exc)
         raise
     finally:
-        if guard is not None:
-            if guard.stdin is not None:
-                try:
-                    guard.stdin.close()  # EOF stops the single-flight probe loop.
-                except OSError:
-                    pass
-            guard.stdout.close()
-            if not _terminate(guard):
-                _unclean(job,'focus_process')
+        close_guard()
         if not _terminate(node):
             _unclean(job,'sdk_reader')
         node.stdout.close()

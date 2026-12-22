@@ -244,6 +244,31 @@ class Protocol(unittest.TestCase):
         self.assertEqual(calls[0], ("/action", {"op": "tap", "frame": 8, "x": 4, "y": 5}))
         self.assertEqual(d.cursor, 10)
 
+    def test_android_routes_longpress_text_and_key_via_action_and_retries_204(self):
+        d = android_node.Android.__new__(android_node.Android)
+        d.stopped = threading.Event()
+        d.cursor = 10
+        result = iter([
+            (200, 0, b""), (200, 11, b"img"), (200, 0, b'{"busy":false,"code":"ok"}'),
+            (200, 0, b""), (200, 12, b"img"), (200, 0, b'{"busy":false,"code":"ok"}'),
+            (200, 0, b""), (204, 0, b""), (200, 13, b"img"), (200, 0, b'{"busy":false,"code":"ok"}'),
+        ])
+        calls = []
+        def call(route, body):
+            calls.append((route, body))
+            return next(result)
+        d.call = call
+        self.assertTrue(d.act("longpress", [12, 34], 10, time.monotonic() + 2))
+        self.assertTrue(d.act("text", "你好", 11, time.monotonic() + 2))
+        self.assertTrue(d.act("key", "relaunch", 12, time.monotonic() + 2))
+        action_calls = [body for route, body in calls if route == "/action"]
+        self.assertEqual(action_calls, [
+            {"op": "longpress", "frame": 10, "x": 12, "y": 34},
+            {"op": "text", "frame": 11, "text": "你好"},
+            {"op": "key", "frame": 12, "key": "relaunch"},
+        ])
+        self.assertEqual(d.cursor, 13)
+
     def test_ios_only_targets_new_simulator_and_deletes_on_failure(self):
         udid = "c7979893-bf80-4049-8744-47bdee5600bd"
         calls = []
