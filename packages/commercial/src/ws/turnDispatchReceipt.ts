@@ -62,6 +62,11 @@ type ReceiptContext<R extends ReceiptRecord, E extends { record: R }> = {
     state: 'running' | 'terminal'
     outcome?: 'completed' | 'interrupted' | 'crashed' | null
   }): void
+  onDispatchRejected?(receipt: {
+    clientMessageId: string
+    dispatchId: string
+    sessionId: string
+  }): void
   broadcast(frame: unknown): void
   warn(message: string, meta: Record<string, unknown>): void
 }
@@ -233,6 +238,21 @@ export function handleTurnDispatchReceipt<R extends ReceiptRecord, E extends { r
             : null,
       })
     }
+    if (
+      context.onDispatchRejected &&
+      isClientMessageId(receipt.clientMessageId) &&
+      typeof receipt.dispatchId === 'string' &&
+      typeof receipt.sessionId === 'string' &&
+      receipt.sessionId.length > 0 &&
+      receipt.state === 'rejected' &&
+      (receipt.outcome === 'not_accepted' || receipt.outcome === null)
+    ) {
+      context.onDispatchRejected({
+        clientMessageId: receipt.clientMessageId,
+        dispatchId: receipt.dispatchId,
+        sessionId: receipt.sessionId,
+      })
+    }
     return true
   }
   const disposition = classifyTurnDispatchReceipt(receipt, rec)
@@ -251,6 +271,11 @@ export function handleTurnDispatchReceipt<R extends ReceiptRecord, E extends { r
       if (context.enrichmentDispatches.get(rec.clientMessageId) === enrichment) {
         context.enrichmentDispatches.delete(rec.clientMessageId)
       }
+      context.onDispatchRejected?.({
+        clientMessageId: rec.clientMessageId,
+        dispatchId: rec.dispatchId,
+        sessionId: rec.sessionId,
+      })
       context.dropAdmittedDispatch(rec.clientMessageId)
     }
     if (!pool) {

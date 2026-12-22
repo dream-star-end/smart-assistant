@@ -1369,7 +1369,7 @@ export async function compactSession(
   ) {
     return { ok: false, supported: true, engine, error: 'SESSION_BUSY' }
   }
-  if (!markSessionCompacting(session.sessionKey)) {
+  if (!markSessionCompacting(session.sessionKey, opts.mode === 'auto' ? 'auto' : 'manual')) {
     return { ok: false, supported: true, engine, error: 'SESSION_COMPACT_IN_PROGRESS' }
   }
   try {

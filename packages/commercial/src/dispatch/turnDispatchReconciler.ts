@@ -155,6 +155,20 @@ function maybeNudgeClient(
   }
 }
 
+function notifyDispatchTerminal(
+  deps: Pick<TurnDispatchReconcilerDeps, 'onDispatchTerminal'>,
+  row: { userId: bigint | string; sessionId: string; clientMessageId: string; dispatchId: string; billingRequestId?: string | null },
+  outcome: string,
+): void {
+  if (!deps.onDispatchTerminal) return
+  try {
+    deps.onDispatchTerminal({
+      userId: BigInt(row.userId), sessionId: row.sessionId, clientMessageId: row.clientMessageId,
+      dispatchId: row.dispatchId, billingRequestId: row.billingRequestId ?? null, outcome,
+    })
+  } catch { /* best-effort: bridge cleanup must not disrupt reconciler */ }
+}
+
 export function buildTurnDispatchReconcileFrame(input: {
   sessionId: string
   clientMessageId: string
@@ -340,6 +354,15 @@ export interface TurnDispatchReconcilerDeps {
   hasPersistBacklogForDispatch?: DispatchPersistBacklogProbe
   /** Optional post-commit visible-fallback friction writer. Failures swallowed. */
   recordFriction?: (event: ProductFrictionEvent) => void | Promise<void>
+  /** Best-effort hook invoked when reconciler converges a dispatch to terminal state. */
+  onDispatchTerminal?: (info: {
+    userId: bigint
+    sessionId: string
+    clientMessageId: string
+    dispatchId: string
+    billingRequestId: string | null
+    outcome: string
+  }) => void
 }
 
 function idOf(row: TurnDispatchRow): DispatchIdentity {
@@ -620,6 +643,7 @@ export async function runReconcileTick(
           deadEvidence: hasDeadEvidence,
           containerState: res.state,
         })
+        notifyDispatchTerminal(deps, row, 'not_accepted')
         await clearExitMark(deps, row)
       }
       continue
@@ -1194,6 +1218,17 @@ async function closeVisibleOrphans(
         continue
       }
       closed++
+      notifyDispatchTerminal(
+        deps,
+        {
+          userId: row.user_id,
+          sessionId: row.session_id,
+          clientMessageId: row.client_message_id,
+          dispatchId: row.dispatch_id,
+          billingRequestId: null,
+        },
+        'completed',
+      )
       maybeNudgeClient(
         deps,
         row.user_id,
@@ -1250,6 +1285,17 @@ async function closeVisibleOrphans(
         ...(headlessInternal ? { headlessInternal: true } : {}),
       },
       'info',
+    )
+    notifyDispatchTerminal(
+      deps,
+      {
+        userId: row.user_id,
+        sessionId: row.session_id,
+        clientMessageId: row.client_message_id,
+        dispatchId: row.dispatch_id,
+        billingRequestId: ok.terminal.billingRequestId,
+      },
+      ok.terminal.outcome ?? outcome,
     )
     emitClosedVisibleOrphanSideEffects({
       dispatchId: row.dispatch_id,
@@ -1470,6 +1516,7 @@ function finalizeSettlePost(
     counts.visibleFailures++
     counts.notified++
     void clearExitMark(deps, row)
+    notifyDispatchTerminal(deps, row, row.outcome ?? 'terminal')
   }
   // 状态已持久 → 用户在线则推一条轻量 nudge 触发前端 reconcile(无头无 anchor 通道不发用户会话 nudge)。
   if (post.notified && !post.headlessAnchorless && !isHeadlessAnchorlessDispatch(row)) {
@@ -1549,6 +1596,7 @@ async function resolveRejecting(
         deadEvidence,
         containerState: res.state,
       })
+      notifyDispatchTerminal(deps, row, 'not_accepted')
       await clearExitMark(deps, row)
     }
   } else if (res.state === 'absent') {
@@ -1733,13 +1781,15 @@ async function closeAcceptedAsExecutedError(
   } finally {
     client.release()
   }
-  if (terminal)
+  if (terminal) {
     logTransition(deps, terminal, {
       to: 'terminal',
       outcome: 'executed_error',
       failureCode,
       ...evidence,
     })
+    notifyDispatchTerminal(deps, row, 'executed_error')
+  }
   return terminal
 }
 

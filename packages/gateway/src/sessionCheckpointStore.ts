@@ -45,20 +45,60 @@ interface CheckpointWatermarkRecord {
 
 const MAX_CONSUMED_GENERATIONS_HISTORY = 64
 
-const activeCompactions = new Set<string>()
+export type SessionCompactionMode = 'manual' | 'auto'
+
+const activeCompactions = new Map<
+  string,
+  { mode: SessionCompactionMode; done: Promise<void>; resolve: () => void }
+>()
 
 export function isSessionCompacting(sessionKey: string): boolean {
   return activeCompactions.has(sessionKey)
 }
 
-export function markSessionCompacting(sessionKey: string): boolean {
+export function isSessionAutoCompacting(sessionKey: string): boolean {
+  return activeCompactions.get(sessionKey)?.mode === 'auto'
+}
+
+export function markSessionCompacting(
+  sessionKey: string,
+  mode: SessionCompactionMode = 'manual',
+): boolean {
   if (activeCompactions.has(sessionKey)) return false
-  activeCompactions.add(sessionKey)
+  let resolve!: () => void
+  const done = new Promise<void>((r) => {
+    resolve = r
+  })
+  activeCompactions.set(sessionKey, { mode, done, resolve })
   return true
 }
 
 export function unmarkSessionCompacting(sessionKey: string): void {
+  const entry = activeCompactions.get(sessionKey)
+  if (!entry) return
   activeCompactions.delete(sessionKey)
+  entry.resolve()
+}
+
+export async function waitForAutoCompaction(
+  sessionKey: string,
+  timeoutMs = 30_000,
+): Promise<boolean> {
+  const entry = activeCompactions.get(sessionKey)
+  if (!entry || entry.mode !== 'auto') return true
+  if (timeoutMs <= 0) return false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      entry.done.then(() => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), timeoutMs)
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
 }
 
 export function checkpointRootDir(baseDir?: string): string {

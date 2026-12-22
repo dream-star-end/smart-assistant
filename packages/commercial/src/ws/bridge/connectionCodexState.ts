@@ -1,8 +1,14 @@
 import { WebSocket } from "ws";
 import { buildAutoRebindFrames } from "../sessionRepoBindBridge.js";
+import { dropAdmittedDispatch } from "./connectionDispatch.js";
 import { isGrokEngineKind } from "./enginePolicy.js";
-import type { ActiveCodexTurnState, BridgeConnectionCtx } from "./types.js";
-import { sendJsonSafely } from "./wireHelpers.js";
+import type {
+  ActiveCodexTurnState,
+  BridgeConnectionCtx,
+  BridgeSharedState,
+  ReleaseTerminalDispatchInput,
+} from "./types.js";
+import { codexPeerKey, sendJsonSafely } from "./wireHelpers.js";
 
 export function isCurrentCodexTurnState(
   ctx: BridgeConnectionCtx,
@@ -136,6 +142,73 @@ export function releaseCodexTurnState(
   if (expireRouteTokenOnRelease && !durableGrokRelease) {
     expireCodexRouteToken(ctx, routeToken, reason);
   }
+}
+
+export function releaseTerminalDispatchForConnection(
+  ctx: BridgeConnectionCtx,
+  sessionId: string,
+  clientMessageId: string,
+  billingRequestId?: string | null,
+  reason = "dispatch_terminal",
+  dispatchId?: string | null,
+): boolean {
+  if (ctx.cleaned) return false;
+  let released = false;
+  const activeState = ctx.activeCodexTurnsByPeer.get(codexPeerKey(sessionId));
+  let stateBillingRequestId: string | null = null;
+  if (
+    activeState !== undefined &&
+    activeState.clientMessageId !== null &&
+    activeState.clientMessageId === clientMessageId
+  ) {
+    stateBillingRequestId = activeState.billingRequestId;
+    releaseCodexTurnState(ctx, activeState, reason);
+    released = true;
+  }
+  const admitted = ctx.admittedDispatches.get(clientMessageId);
+  for (const reqId of [billingRequestId, stateBillingRequestId, admitted?.billingRequestId]) {
+    if (typeof reqId === "string" && reqId.length > 0 && ctx.inflightCodexTurns.delete(reqId)) {
+      released = true;
+    }
+  }
+  if (typeof dispatchId === "string" && dispatchId.length > 0) {
+    for (const [reqId, snap] of ctx.inflightCodexTurns) {
+      if (snap.dispatchId === dispatchId) {
+        ctx.inflightCodexTurns.delete(reqId);
+        released = true;
+      }
+    }
+  }
+  if (admitted !== undefined) {
+    dropAdmittedDispatch(ctx, clientMessageId);
+    released = true;
+  }
+  if (released) ctx.checkDrainComplete();
+  return released;
+}
+
+export function releaseTerminalDispatch(
+  shared: BridgeSharedState,
+  input: ReleaseTerminalDispatchInput,
+): number {
+  const bridges = shared.activeBridgesByUid.get(input.uid.toString());
+  if (!bridges || bridges.size === 0) return 0;
+  let released = 0;
+  for (const ctx of [...bridges]) {
+    if (
+      releaseTerminalDispatchForConnection(
+        ctx,
+        input.sessionId,
+        input.clientMessageId,
+        input.billingRequestId,
+        input.reason ?? "dispatch_terminal",
+        input.dispatchId,
+      )
+    ) {
+      released += 1;
+    }
+  }
+  return released;
 }
 
 export function tryAutoRebindFlush(ctx: BridgeConnectionCtx): void {

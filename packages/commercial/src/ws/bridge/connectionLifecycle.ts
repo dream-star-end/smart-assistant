@@ -315,6 +315,12 @@ function clearPendingStateOnFinalCleanup(
 export function finalCleanup(ctx: BridgeConnectionCtx, finalCause: BridgeCloseCause): void {
   if (ctx.cleaned) return;
   ctx.cleaned = true;
+  const uidKey = ctx.uid.toString();
+  const bridges = ctx.shared.activeBridgesByUid?.get(uidKey);
+  if (bridges) {
+    bridges.delete(ctx);
+    if (bridges.size === 0) ctx.shared.activeBridgesByUid.delete(uidKey);
+  }
   ctx.shared.drainingChecks.delete(ctx.checkDrainComplete);
   ctx.cause = finalCause;
   if (ctx.drainTimer !== null) {

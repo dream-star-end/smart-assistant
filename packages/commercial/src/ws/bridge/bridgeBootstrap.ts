@@ -26,6 +26,7 @@ import {
   syncGoalToContainers,
   unregisterUserWsSessions,
 } from "./broadcastAndSessions.js";
+import { releaseTerminalDispatch } from "./connectionCodexState.js";
 import {
   ACTIVITY_KEEPALIVE_INTERVAL_MS,
   DEFAULT_CONTAINER_CONNECT_TIMEOUT_MS,
@@ -206,6 +207,7 @@ function buildSharedStateMethods(
   | "broadcastAll"
   | "broadcastToUsers"
   | "onlineUserSubset"
+  | "releaseTerminalDispatch"
   | "registerUserWsSession"
   | "unregisterUserWsSessions"
   | "openUserWsForSession"
@@ -228,6 +230,7 @@ function buildSharedStateMethods(
     broadcastAll: (payload) => broadcastAll(getShared(), payload),
     broadcastToUsers: (uids, payload) => broadcastToUsers(getShared(), uids, payload),
     onlineUserSubset: (uids) => onlineUserSubset(getShared(), uids),
+    releaseTerminalDispatch: (input) => releaseTerminalDispatch(getShared(), input),
     registerUserWsSession: (ws, userId, sessionId) => registerUserWsSession(getShared(), ws, userId, sessionId),
     unregisterUserWsSessions: (ws) => unregisterUserWsSessions(getShared(), ws),
     openUserWsForSession: (userId, sessionId) => openUserWsForSession(getShared(), userId, sessionId),
@@ -320,6 +323,7 @@ export function createBridgeSharedState(
     outboundPersistQueues,
     ...infra,
     uidToUserWs: new Map(),
+    activeBridgesByUid: new Map(),
     sessionToUserWs: new Map(),
     userWsToSessionKeys: new Map(),
     uidToContainerWs,

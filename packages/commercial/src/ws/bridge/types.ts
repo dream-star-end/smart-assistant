@@ -45,6 +45,7 @@ import type {
   CronOriginExecutorClaimResult,
   CronOriginInjectInput,
   CronOriginInjectResult,
+  ReleaseTerminalDispatchInput,
   ResolveContainerEndpoint,
   TurnGoalResolution,
   UserChatBridgeDeps,
@@ -61,6 +62,7 @@ export type {
   CronOriginExecutorClaimResult,
   CronOriginInjectInput,
   CronOriginInjectResult,
+  ReleaseTerminalDispatchInput,
   ResolveContainerEndpoint,
   TurnGoalResolution,
   UserChatBridgeDeps,
@@ -425,6 +427,7 @@ export interface BridgeSharedState {
   readonly recovery: ContainerLinkRecovery | null;
   readonly controls: ContainerLinkControls | null;
   readonly uidToUserWs: Map<string, Set<WebSocket>>;
+  readonly activeBridgesByUid: Map<string, Set<BridgeConnectionCtx>>;
   readonly sessionToUserWs: Map<string, Set<WebSocket>>;
   readonly userWsToSessionKeys: Map<WebSocket, Set<string>>;
   readonly uidToContainerWs: Map<string, Set<WebSocket>>;
@@ -451,6 +454,7 @@ export interface BridgeSharedState {
   broadcastAll(payload: unknown): number;
   broadcastToUsers(uids: string[], payload: unknown): number;
   onlineUserSubset(uids: string[]): string[];
+  releaseTerminalDispatch(input: ReleaseTerminalDispatchInput): number;
   registerUserWsSession(ws: WebSocket, userId: string, sessionId: string): void;
   unregisterUserWsSessions(ws: WebSocket): void;
   openUserWsForSession(userId: string, sessionId: string | null): WebSocket[];

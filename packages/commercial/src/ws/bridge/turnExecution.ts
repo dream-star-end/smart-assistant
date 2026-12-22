@@ -318,7 +318,19 @@ function dispatchClassifiedInboundTurn(args: {
       isPromptQueueDispatch: ingress === "prompt_queue", dispatchRequest,
       rejectPromptQueueDispatch: callbacks.rejectPromptQueueDispatch,
     });
-    if (!reserved) return;
+    if (!reserved) {
+      const enrichmentState =
+        pretrackedEnrichment ??
+        (parsedCmid !== null ? ctx.enrichmentDispatches.get(parsedCmid) : undefined);
+      if (enrichmentState) {
+        terminalizeEnrichmentDispatch(
+          ctx,
+          enrichmentState,
+          ingress === "prompt_queue" ? "execution_owner_busy" : "codex_turn_busy",
+        );
+      }
+      return;
+    }
     const turnIdentity = { ...cls.turnIdentity, peerId: cls.peerId, clientMessageId: reserved.clientMessageId };
     ctx.shared.adapters.runTrackedPreparation(ctx, {
       lane: "codex", recoveryJob,

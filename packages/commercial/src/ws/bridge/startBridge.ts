@@ -154,6 +154,12 @@ export function startBridgeConnection(
     shared.uidToUserWs.set(uidKey, set);
   }
   set.add(ctx.userWs);
+  let bridges = shared.activeBridgesByUid.get(uidKey);
+  if (!bridges) {
+    bridges = new Set();
+    shared.activeBridgesByUid.set(uidKey, bridges);
+  }
+  bridges.add(ctx);
   ctx.connectTimer = setTimeout(() => {
     if (ctx.containerWs.readyState !== WebSocket.OPEN) {
       ctx.bridgeLog?.warn("user-chat-bridge: container connect timeout", {
