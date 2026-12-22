@@ -182,18 +182,14 @@ export interface CreatePendingOrderInput {
   nowFn?: () => Date;
 }
 
-/**
- * 创建订单:校验 plan enabled → generateOrderNo → INSERT pending。
- *
- * 不调用虎皮椒 API;调用方决定 order 创建后再去拿 qrcode_url。
- * 这样即便上游 API 超时,本地 order 也是 pending 状态,可被 expirePending 扫到。
- */
-export async function createPendingOrder(
-  input: CreatePendingOrderInput,
-): Promise<{ order: OrderRow; plan: TopupPlan }> {
-  const uid = normalizeUserId(input.userId);
-  const plan = await getPlanByCode(input.planCode);
-  if (!plan || !plan.enabled) throw new PlanNotFoundError(input.planCode);
+/** 校验并返回当前用户可购买的 topup/pack 套餐（含首充资格校验），供建单与待支付单复用共享。 */
+export async function resolvePurchasableTopupPlan(
+  userId: bigint | number | string,
+  planCode: string,
+): Promise<{ uid: string; plan: TopupPlan; kind: OrderKind }> {
+  const uid = normalizeUserId(userId);
+  const plan = await getPlanByCode(planCode);
+  if (!plan || !plan.enabled) throw new PlanNotFoundError(planCode);
 
   // 首充套餐:必须用户从未有 paid 订单,否则拒
   // 注意:这里只检查 paid 订单,pending 不算 —— 老用户可能并发尝试,
@@ -205,13 +201,26 @@ export async function createPendingOrder(
     }
   }
 
+  // 0096：加量包(period_scoped)→ kind='pack'(进期内桶)；存量充值 → kind='topup'(进钱包)。
+  const kind: OrderKind = plan.period_scoped ? "pack" : "topup";
+  return { uid, plan, kind };
+}
+
+/**
+ * 创建订单:校验 plan enabled → generateOrderNo → INSERT pending。
+ *
+ * 不调用虎皮椒 API;调用方决定 order 创建后再去拿 qrcode_url。
+ * 这样即便上游 API 超时,本地 order 也是 pending 状态,可被 expirePending 扫到。
+ */
+export async function createPendingOrder(
+  input: CreatePendingOrderInput,
+): Promise<{ order: OrderRow; plan: TopupPlan }> {
+  const { uid, plan, kind } = await resolvePurchasableTopupPlan(input.userId, input.planCode);
+
   const nowFn = input.nowFn ?? (() => new Date());
   const ttlMs = Math.max(1, input.ttlMs ?? 15 * 60 * 1000);
   const expiresAt = new Date(nowFn().getTime() + ttlMs);
   const orderNo = input.orderNo ?? generateOrderNo(nowFn);
-
-  // 0096：加量包(period_scoped)→ kind='pack'(进期内桶)；存量充值 → kind='topup'(进钱包)。
-  const kind: OrderKind = plan.period_scoped ? "pack" : "topup";
   const provider = normalizeOrderProvider(input.provider);
 
   const r = await query<OrderDbRow>(
@@ -1142,3 +1151,147 @@ export async function expireOrderByNoIfPending(
   );
   return (r.rowCount ?? 0) > 0;
 }
+
+/** 复用同类未过期 pending 订单的最低剩余有效时间（120 秒，确保用户仍有充足扫码付款窗口）。 */
+export const DEFAULT_PENDING_ORDER_REUSE_MIN_REMAINING_MS = 120_000;
+
+export interface PendingOrderCheckoutQr {
+  qrcodeUrl: string;
+  mobileUrl: string | null;
+}
+
+export interface ReusablePendingOrder {
+  order: OrderRow;
+  qr: PendingOrderCheckoutQr;
+}
+
+export interface FindReusablePendingOrderInput {
+  userId: bigint | number | string;
+  provider: PaymentProvider;
+  kind: OrderKind;
+  planCode: string | null;
+  fromPlanCode?: string | null;
+  amountCents: bigint;
+  credits: bigint;
+  orgId?: bigint | number | string | null;
+  minRemainingMs?: number;
+  nowFn?: () => Date;
+}
+
+/**
+ * 持久化 pending 订单的待支付二维码快照到 `callback_payload`（不触碰 `provider_order`，
+ * 仅在 `status='pending' AND callback_payload IS NULL` 时写入；回调到达后会由
+ * `markOrderPaid` / `markOrderCanceled` 覆盖为正式回调原文）。
+ */
+export async function savePendingOrderCheckoutQr(input: {
+  orderNo: string;
+  expectedProvider: PaymentProvider;
+  qrcodeUrl: string;
+  mobileUrl: string | null;
+}): Promise<boolean> {
+  if (typeof input.orderNo !== "string" || input.orderNo.length === 0) return false;
+  if (typeof input.qrcodeUrl !== "string" || input.qrcodeUrl.length === 0) return false;
+  const provider = normalizeOrderProvider(input.expectedProvider);
+  const payload = {
+    source: "checkout_qr",
+    qrcode_url: input.qrcodeUrl,
+    mobile_url: input.mobileUrl,
+    issued_at: new Date().toISOString(),
+  };
+  const r = await query<{ id: string }>(
+    `UPDATE orders
+        SET callback_payload = $3::jsonb,
+            updated_at = NOW()
+      WHERE order_no = $1
+        AND provider = $2
+        AND status = 'pending'
+        AND callback_payload IS NULL
+      RETURNING id::text AS id`,
+    [input.orderNo, provider, JSON.stringify(payload)],
+  );
+  return (r.rowCount ?? 0) > 0;
+}
+
+/**
+ * 查找同一用户对相同商品/金额/渠道且已成功出码的未过期 pending 订单，供重复点击支付直接复用，
+ * 避免短时间内连建多笔订单导致前单大量过期。
+ */
+export async function findReusablePendingOrder(
+  input: FindReusablePendingOrderInput,
+): Promise<ReusablePendingOrder | null> {
+  const uid = normalizeUserId(input.userId);
+  const provider = normalizeOrderProvider(input.provider);
+  const orgId = input.orgId != null ? normalizeOrgId(input.orgId) : null;
+  const minRemainingMs = Math.max(
+    0,
+    Math.floor(input.minRemainingMs ?? DEFAULT_PENDING_ORDER_REUSE_MIN_REMAINING_MS),
+  );
+  const now = (input.nowFn ?? (() => new Date()))();
+  const minExpiresAt = new Date(now.getTime() + minRemainingMs);
+
+  const r = await query<OrderDbRow & { qr_url: string; mobile_url: string | null }>(
+    `SELECT ${ORDER_COLS},
+            callback_payload->>'qrcode_url' AS qr_url,
+            NULLIF(callback_payload->>'mobile_url', '') AS mobile_url
+       FROM orders
+      WHERE user_id = $1
+        AND org_id IS NOT DISTINCT FROM $2::bigint
+        AND provider = $3
+        AND status = 'pending'
+        AND kind = $4
+        AND plan_code IS NOT DISTINCT FROM $5
+        AND from_plan_code IS NOT DISTINCT FROM $6
+        AND amount_cents = $7
+        AND credits = $8
+        AND expires_at > $9
+        AND callback_payload->>'source' = 'checkout_qr'
+        AND COALESCE(callback_payload->>'qrcode_url', '') <> ''
+      ORDER BY created_at DESC, id DESC
+      LIMIT 1`,
+    [
+      uid,
+      orgId,
+      provider,
+      input.kind,
+      input.planCode,
+      input.fromPlanCode ?? null,
+      input.amountCents.toString(),
+      input.credits.toString(),
+      minExpiresAt,
+    ],
+  );
+  const row = r.rows[0];
+  if (!row || !row.qr_url) return null;
+  return {
+    order: rowToOrder(row),
+    qr: {
+      qrcodeUrl: row.qr_url,
+      mobileUrl: row.mobile_url ?? null,
+    },
+  };
+}
+
+const pendingCheckoutInflight = new Map<string, Promise<unknown>>();
+
+/**
+ * 进程内并发下单收口（singleflight）：同一用户对同一商品/金额/渠道并发双击时，
+ * 复用同一个在途建单+出码 Promise，避免瞬时并发建出两笔 pending 单。
+ */
+export function runPendingCheckoutSingleflight<T>(
+  key: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const existing = pendingCheckoutInflight.get(key) as Promise<T> | undefined;
+  if (existing) return existing;
+  let run: Promise<T> | undefined;
+  run = Promise.resolve()
+    .then(fn)
+    .finally(() => {
+      if (pendingCheckoutInflight.get(key) === run) {
+        pendingCheckoutInflight.delete(key);
+      }
+    });
+  pendingCheckoutInflight.set(key, run);
+  return run;
+}
+

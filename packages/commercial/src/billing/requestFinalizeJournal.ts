@@ -44,6 +44,49 @@ export async function abortNeverExecutedJournalForDispatchInTx(
 }
 
 /**
+ * CAS a session-deleted dispatch's `inflight` journal rows to permanent waiver `aborted` inside
+ * the caller's `auto_closed:session_deleted` transaction, enforcing all money-safety guards
+ * (never touches `finalizing`/`committed`, remote-native/box recovery rows, or rows with
+ * usage_records / turn_tape_settlement_jobs / antigravity_relay_usage evidence).
+ */
+export async function abortSessionDeletedJournalForDispatchInTx(
+  client: JournalQueryable,
+  dispatchId: string,
+): Promise<AbortedJournalRowRef[]> {
+  const reason = permanentCodexWaiverReason("session_deleted");
+  const res = await client.query<{ user_id: string; request_id: string }>(
+    `UPDATE request_finalize_journal rfj
+        SET state='aborted', error_msg=$2, failure_code='INTERNAL_ERROR',
+            final_credits=0,
+            ctx=rfj.ctx - 'settlementClaimId' - 'gatewayExitedAt' - 'gatewayExitReason',
+            updated_at=NOW()
+      WHERE rfj.dispatch_id=$1
+        AND rfj.state='inflight'
+        AND NOT (rfj.ctx ? 'remoteNativeBillingRecovery')
+        AND COALESCE(rfj.ctx->>'boxInvocationRecovery', '') <> 'v1'
+        AND NOT EXISTS (
+          SELECT 1 FROM usage_records ur
+           WHERE (ur.request_id = rfj.request_id AND ur.user_id = rfj.user_id)
+              OR ur.dispatch_id = $1
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM turn_tape_settlement_jobs sj
+           WHERE sj.dispatch_id = $1
+        )
+        AND NOT (
+          rfj.ctx->>'source' = 'delegate_antigravity'
+          AND EXISTS (
+            SELECT 1 FROM antigravity_relay_usage aru
+             WHERE aru.request_id = rfj.request_id AND aru.user_id = rfj.user_id
+          )
+        )
+      RETURNING rfj.user_id, rfj.request_id`,
+    [dispatchId, reason],
+  );
+  return res.rows.map((r) => ({ userId: r.user_id, requestId: r.request_id }));
+}
+
+/**
  * Reopen an `aborted` journal row back to `inflight` if and only if no `usage_records` proof
  * exists for `(user_id, request_id)`.
  */

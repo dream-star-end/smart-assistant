@@ -66,6 +66,8 @@ ENV_FILE="${V5MON_ENV_FILE:-/etc/openclaude/commercial-v5.env}"
 STATE_FILE="${V5MON_STATE_FILE:-/var/lib/openclaude-v5/monitor-state.json}"
 LOG_FILE="${V5MON_LOG_FILE:-/var/log/openclaude-v5-monitor.log}"
 MEMINFO="${V5MON_MEMINFO:-/proc/meminfo}"
+DISK_ROOT_MOUNT="${V5MON_DISK_ROOT_MOUNT:-/}"
+DISK_VAR_MOUNT="${V5MON_DISK_VAR_MOUNT:-/var}"
 # 本地备份根目录(openclaude-v5-backup.service 每日 20:00 UTC 在此建当日子目录)。
 # kl-hk 异地容灾 2026-07-26 退役后,这里是**唯一**数据保护面,见 check_backup_fresh。
 BACKUP_DIR="${V5MON_BACKUP_DIR:-/var/backups/openclaude-v5}"
@@ -782,8 +784,14 @@ if [ "$egress_state" = active ]; then record svc_egress ok "openclaude-v5-egress
 else record svc_egress bad "openclaude-v5-egress 及 @A/@B 均未 active(legacy 状态=$egress_state)"; fi
 check_http http_egress "$EGRESS_HEALTH_URL" '.ok == true and .role == "egress"'  "egress health"
 check_public_route
-check_disk disk_root /
-check_disk disk_var  /var
+check_disk disk_root "$DISK_ROOT_MOUNT"
+_root_dev="$(stat -Lc '%d' "$DISK_ROOT_MOUNT" 2>/dev/null || true)"
+_var_dev="$(stat -Lc '%d' "$DISK_VAR_MOUNT" 2>/dev/null || true)"
+if [[ -n "$_root_dev" && "$_root_dev" == "$_var_dev" ]]; then
+  record disk_var ok "$DISK_VAR_MOUNT 与 $DISK_ROOT_MOUNT 同文件系统(dev=$_root_dev,已由 disk_root 覆盖)"
+else
+  check_disk disk_var "$DISK_VAR_MOUNT"
+fi
 check_mem
 check_pool
 check_image

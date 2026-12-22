@@ -11664,3 +11664,321 @@ test('R5j: admitted SSH checks finish before planning and the original ride resu
   assert.equal(r.status, 0, [r.error, r.stderr, r.stdout].join('\n'))
   assert.match(r.stdout, /1891: SSH batch ran parent and child once; same ride resumed once/)
 })
+
+describe('commercial P1 ops & baseline skills regressions', () => {
+  test('run-baseline-skill-evals auto-discovers active Slot B (:18795) and fails loud on bad login / invalid JSON / 0 runnable cases', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'oc-v5-eval-slotb-'))
+    dirs.push(dir)
+    const bin = path.join(dir, 'bin')
+    const seenBase = path.join(dir, 'seen-base')
+    await mkdir(bin, { recursive: true })
+    await writeFile(path.join(bin, 'sleep'), '#!/usr/bin/env bash\nexit 0\n')
+    await chmod(path.join(bin, 'sleep'), 0o755)
+
+    // Mock psql returning Slot B active in deploy_state when PSQL_SLOT_B=1
+    await writeFile(
+      path.join(bin, 'psql'),
+      `#!/usr/bin/env bash
+if [ "\${PSQL_SLOT_B:-0}" = 1 ]; then
+  printf 'stable|0|B|\\n'
+  exit 0
+fi
+exit 2
+`,
+    )
+    await chmod(path.join(bin, 'psql'), 0o755)
+
+    await writeFile(
+      path.join(bin, 'curl'),
+      `#!/usr/bin/env bash
+set -u
+args="$*"
+case "$args" in
+  *'127.0.0.1:18790/healthz'*)
+    [ "\${PROBE_STANDBY_A:-0}" = 1 ] && { printf '%s\\n' '{"ok":true,"channel":"v5","leadership":{"state":"standby"}}'; exit 0; }
+    exit 7
+    ;;
+  *'127.0.0.1:18795/healthz'*)
+    [ "\${PROBE_SLOT_B:-0}" = 1 ] && { printf '%s\\n' '{"ok":true,"channel":"v5","leadership":{"state":"leader"}}'; exit 0; }
+    exit 7
+    ;;
+  *'/api/auth/login'*)
+    printf '%s\\n' "$args" > ${JSON.stringify(seenBase)}
+    [ "\${LOGIN_MODE:-ok}" = dead ] && exit 7
+    [ "\${LOGIN_MODE:-ok}" = badjson ] && { printf 'not-json'; exit 0; }
+    printf '%s\\n' '{"access_token":"tok-b"}'
+    ;;
+  *'/api/auth/logout'*) printf '%s\\n' '{"revoked":true}' ;;
+  *'/api/skills/app-connectors/evals'*)
+    if [ "\${EVALS_MODE:-ok}" = badshape ]; then
+      printf '%s\\n' '{"error":"unexpected"}'
+    elif [ "\${EVALS_MODE:-ok}" = zero ]; then
+      printf '%s\\n' '{"evals":null}'
+    else
+      printf '%s\\n' '{"evals":{"cases":[{"id":"c1"}]}}'
+    fi
+    ;;
+  *'/api/skills/app-connectors/eval-run'*) printf '%s\\n' '{"runId":"run-b"}' ;;
+  *'/api/skill-eval/run-b'*)
+    printf '%s\\n' '{"run":{"runId":"run-b","status":"done","benchmark":{"passRate":{"without":0.5,"with":1},"verdict":"技能有效"}}}'
+    ;;
+  *) exit 22 ;;
+esac
+`,
+    )
+    await chmod(path.join(bin, 'curl'), 0o755)
+
+    const envFile = path.join(dir, 'commercial-v5.env')
+    const missingEnv = path.join(dir, 'missing.env')
+    const caddyFile = path.join(dir, 'Caddyfile')
+    const missingCaddy = path.join(dir, 'missing.Caddyfile')
+    await writeFile(envFile, 'DATABASE_URL=postgres://fixture\n')
+    await writeFile(
+      caddyFile,
+      '# generation=179 phase=stable transition_step=0 active_slot=B candidate_slot=<none> default_slot=B\nhttp://claudeai.chat {\n  reverse_proxy localhost:18795\n}\n',
+    )
+
+    const runEval = (extraEnv: Record<string, string>) => {
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        PASSWORD: 'fixture-password',
+        OC_EVAL_ENV_FILE: missingEnv,
+        OC_EVAL_CADDYFILE: missingCaddy,
+        ...extraEnv,
+      }
+      if (!('V5_BASE' in extraEnv)) delete env.V5_BASE
+      return spawnSync('bash', [baselineEval, 'app-connectors'], {
+        cwd: root,
+        encoding: 'utf8',
+        env,
+      })
+    }
+
+    // 1a) Discovers :18795 from PG deploy_state
+    const fromDb = runEval({ OC_EVAL_ENV_FILE: envFile, PSQL_SLOT_B: '1' })
+    assert.equal(fromDb.status, 0, fromDb.stderr || fromDb.stdout)
+    assert.match(await readFile(seenBase, 'utf8'), /http:\/\/127\.0\.0\.1:18795\/api\/auth\/login/)
+
+    // 1b) Discovers :18795 from Caddyfile when PG is unavailable
+    const fromCaddy = runEval({ OC_EVAL_CADDYFILE: caddyFile })
+    assert.equal(fromCaddy.status, 0, fromCaddy.stderr || fromCaddy.stdout)
+    assert.match(await readFile(seenBase, 'utf8'), /http:\/\/127\.0\.0\.1:18795\/api\/auth\/login/)
+
+    // 1c) Discovers :18795 leader via /healthz probe even when Slot A is running in standby
+    const fromProbe = runEval({ PROBE_STANDBY_A: '1', PROBE_SLOT_B: '1' })
+    assert.equal(fromProbe.status, 0, fromProbe.stderr || fromProbe.stdout)
+    assert.match(await readFile(seenBase, 'utf8'), /http:\/\/127\.0\.0\.1:18795\/api\/auth\/login/)
+
+    // 1d) Explicit V5_BASE overrides discovery
+    const explicit = runEval({
+      V5_BASE: 'http://127.0.0.1:18790',
+      OC_EVAL_CADDYFILE: caddyFile,
+    })
+    assert.equal(explicit.status, 0, explicit.stderr || explicit.stdout)
+    assert.match(await readFile(seenBase, 'utf8'), /http:\/\/127\.0\.0\.1:18790\/api\/auth\/login/)
+
+    // 2a) Dead login endpoint fails loud with LOGIN FAILED
+    const deadLogin = runEval({ LOGIN_MODE: 'dead' })
+    assert.notEqual(deadLogin.status, 0)
+    assert.match(deadLogin.stderr, /LOGIN FAILED/)
+
+    // 2b) Non-JSON login response fails loud with LOGIN PARSE FAILED (no uncaught Python traceback)
+    const badLoginJson = runEval({ LOGIN_MODE: 'badjson' })
+    assert.notEqual(badLoginJson.status, 0)
+    assert.match(badLoginJson.stderr, /LOGIN PARSE FAILED/)
+    assert.doesNotMatch(badLoginJson.stderr, /JSONDecodeError/)
+
+    // 2c) Missing "evals" key in 200 JSON fails closed as parse_failed
+    const badEvalsShape = runEval({ EVALS_MODE: 'badshape' })
+    assert.equal(badEvalsShape.status, 1)
+    assert.match(badEvalsShape.stdout, /PARSE FAILED/)
+
+    // 2d) 0 runnable eval cases fails loud (never silent green with 0-byte results)
+    const zeroCases = runEval({ EVALS_MODE: 'zero' })
+    assert.equal(zeroCases.status, 1)
+    assert.match(zeroCases.stderr, /0 skills had runnable eval cases/)
+  })
+
+  test('v5-baseline-evals-weekly treats fanout targets=0 as undelivered and escalates exit 1 when inbox also fails', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'oc-v5-weekly-fanout-zero-'))
+    dirs.push(dir)
+    const scriptsDir = path.join(dir, 'scripts')
+    const bin = path.join(dir, 'bin')
+    const skillsDir = path.join(dir, 'packages/commercial/agent-sandbox/ccb-baseline/skills/alpha/evals')
+    await Promise.all([mkdir(scriptsDir, { recursive: true }), mkdir(bin, { recursive: true }), mkdir(skillsDir, { recursive: true })])
+    await writeFile(path.join(skillsDir, 'evals.json'), '{"cases":[{}]}')
+    const weekly = path.join(scriptsDir, 'v5-baseline-evals-weekly.sh')
+    await cp(baselineWeekly, weekly)
+    await writeFile(path.join(scriptsDir, 'v5-alert-fanout.sql'), '-- fixture\n')
+    await writeFile(path.join(scriptsDir, 'run-baseline-skill-evals.sh'), '#!/usr/bin/env bash\nexit 1\n')
+    await writeFile(
+      path.join(bin, 'psql'),
+      `#!/usr/bin/env bash
+case "$*" in
+  *v5-alert-fanout.sql*) printf 'fanout targets=0 inserted=0 suppressed=0\\n'; exit 0 ;;
+  *) exit 1 ;;
+esac
+`,
+    )
+    await chmod(path.join(bin, 'psql'), 0o755)
+    const pw = path.join(dir, 'eval.pw')
+    const envFile = path.join(dir, 'commercial.env')
+    await writeFile(pw, 'secret\n')
+    await writeFile(envFile, 'DATABASE_URL=postgres://fixture\n')
+
+    const res = spawnSync('bash', [weekly], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        OC_EVAL_HIST_DIR: path.join(dir, 'hist'),
+        OC_EVAL_PASSWORD_FILE: pw,
+        OC_EVAL_ENV_FILE: envFile,
+      },
+    })
+    assert.equal(res.status, 1, 'must exit 1 for OnFailure escalation when fanout targets=0 and inbox fails')
+    assert.match(res.stdout, /FANOUT-ZERO baseline_evals sev=warning/)
+    assert.match(res.stdout, /两通道均未确认投递 → 升级 OnFailure\(exit 1\)/)
+  })
+
+  test('v5-monitor deduplicates disk_var when /var shares root filesystem and clears prior bad disk_var condition, while keeping separate /var mount alert', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'oc-v5-mon-disk-dedup-'))
+    dirs.push(dir)
+    const bin = path.join(dir, 'bin')
+    const backupDir = path.join(dir, 'backups')
+    const sameRoot = path.join(dir, 'mnt-root')
+    const sameVar = path.join(dir, 'mnt-var')
+    await Promise.all([
+      mkdir(bin, { recursive: true }),
+      mkdir(path.join(backupDir, 'fresh'), { recursive: true }),
+      mkdir(sameRoot, { recursive: true }),
+      mkdir(sameVar, { recursive: true }),
+    ])
+    const meminfo = path.join(dir, 'meminfo')
+    const envFile = path.join(dir, 'env')
+    const logA = path.join(dir, 'a.log')
+    const logB = path.join(dir, 'b.log')
+    await writeFile(meminfo, 'MemTotal: 1000 kB\nMemAvailable: 900 kB\n')
+    await writeFile(envFile, 'OC_RUNTIME_IMAGE=test/runtime:v5\nDATABASE_URL=postgres://unused\n')
+    await writeFile(logA, '')
+    await writeFile(logB, '')
+
+    const stubs: Record<string, string> = {
+      systemctl: '#!/bin/sh\nif [ "$1" = list-units ]; then exit 0; fi\necho active\n',
+      curl: `#!/bin/sh
+case "$*" in
+  *18892*) echo '{"ok":true,"role":"egress"}' ;;
+  *api.github.com*) echo '{"workflow_runs":[{"status":"completed","conclusion":"success","head_sha":"0000000000000000000000000000000000000000"}]}' ;;
+  *) echo '{"ok":true,"channel":"v5"}' ;;
+esac
+`,
+      psql: `#!/bin/sh
+case "$*" in
+  *"FROM deploy_state"*) echo 'stable|0|A|' ;;
+  *request_finalize_journal*) echo '0|0|0|0' ;;
+  *product_friction_events*) echo '0|0' ;;
+  *marketplace_skill_listings*) echo 't' ;;
+  *) exit 0 ;;
+esac
+`,
+      docker: '#!/bin/sh\nif [ "$1" = images ]; then echo test/runtime:v5; fi\nexit 0\n',
+      df: `#!/bin/sh
+echo "Use%"
+if [ "\${SEPARATE_VAR_FS:-0}" = 1 ] && [ "\$2" = '${sameRoot}' ]; then
+  echo "40%"
+else
+  echo "88%"
+fi
+`,
+      stat: `#!/bin/sh
+if [ "\${SEPARATE_VAR_FS:-0}" = 1 ] && [ "\$1" = "-Lc" ] && [ "\$2" = "%d" ]; then
+  if [ "\$3" = '${sameRoot}' ]; then echo 2049; else echo 2050; fi
+  exit 0
+fi
+exec /usr/bin/stat "$@"
+`,
+    }
+    for (const [name, content] of Object.entries(stubs)) {
+      await writeFile(path.join(bin, name), content)
+      await chmod(path.join(bin, name), 0o755)
+    }
+
+    const statePath = path.join(dir, 'state.json')
+    const now = Math.floor(Date.now() / 1000)
+    await writeFile(
+      statePath,
+      JSON.stringify({
+        checks: {
+          disk_root: { status: 'bad', since: now - 300, last_alert: now - 300 },
+          disk_var: { status: 'bad', since: now - 300, last_alert: now - 300 },
+        },
+      }),
+    )
+
+    const baseEnv = {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      V5MON_ENV_FILE: envFile,
+      V5MON_STATE_FILE: statePath,
+      V5MON_LOG_FILE: path.join(dir, 'monitor.log'),
+      V5MON_MEMINFO: meminfo,
+      V5MON_BACKUP_DIR: backupDir,
+      V5MON_MASTER_LOG_A: logA,
+      V5MON_MASTER_LOG_B: logB,
+      V5MON_MAINTENANCE_FILE: path.join(dir, 'no-marker'),
+      V5MON_MAINTENANCE_LOCK: path.join(dir, 'maint.lock'),
+      V5MON_CUTOVER_ROOT: path.join(dir, 'cutovers'),
+      V5MON_DISK_ROOT_MOUNT: sameRoot,
+      V5MON_DISK_VAR_MOUNT: sameVar,
+      V5MON_CONDITIONS: '1',
+    }
+
+    // 1) Same filesystem at 88%: disk_root stays bad (firing=true), prior bad disk_var auto-recovers to ok (firing=false)
+    const sameFs = spawnSync('bash', [monitor, '--dry-run'], { cwd: root, encoding: 'utf8', env: baseEnv })
+    assert.equal(sameFs.status, 0, sameFs.stderr || sameFs.stdout)
+    assert.match(sameFs.stdout, /disk_root\s+bad\s+.*88%/)
+    assert.match(sameFs.stdout, /disk_var\s+ok\s+.*同文件系统.*已由 disk_root 覆盖/)
+    assert.match(sameFs.stdout, /EVENT ✅ \*\*disk_var\*\* 已恢复/)
+    assert.match(sameFs.stdout, /write_alert_condition\('ops\.monitor:disk_root','probe',true,'warning'/)
+    assert.match(sameFs.stdout, /write_alert_condition\('ops\.monitor:disk_var','probe',false,'warning'/)
+
+    // 2) Separate filesystem (/ at 40%, /var at 88%): disk_root ok, disk_var independently fires bad
+    await writeFile(statePath, JSON.stringify({ checks: {} }))
+    const sepFs = spawnSync('bash', [monitor, '--dry-run'], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...baseEnv, SEPARATE_VAR_FS: '1' },
+    })
+    assert.equal(sepFs.status, 0, sepFs.stderr || sepFs.stdout)
+    assert.match(sepFs.stdout, /disk_root\s+ok\s+.*40%/)
+    assert.match(sepFs.stdout, /disk_var\s+bad\s+.*88%/)
+    assert.match(sepFs.stdout, /write_alert_condition\('ops\.monitor:disk_var','probe',true,'warning'/)
+  })
+
+  test('ccb-baseline skills contain zero retired grok-build references and use the active 5-family strong audit pool', async () => {
+    const skillsRoot = path.join(root, 'packages/commercial/agent-sandbox/ccb-baseline/skills')
+    const skillDirs = await readdir(skillsRoot, { withFileTypes: true })
+    for (const entry of skillDirs) {
+      if (!entry.isDirectory()) continue
+      const skillMd = path.join(skillsRoot, entry.name, 'SKILL.md')
+      const text = await readFile(skillMd, 'utf8')
+      assert.doesNotMatch(text, /grok-build/, `${entry.name}/SKILL.md still references retired grok-build`)
+    }
+    for (const skillName of ['multi-model-review', 'scientific-deep-audit']) {
+      const text = await readFile(path.join(skillsRoot, skillName, 'SKILL.md'), 'utf8')
+      for (const expectedModel of [
+        'gpt-6.3-astra',
+        'gpt-6.2-sol',
+        'antigravity-gemini-4-neon',
+        'antigravity-gemini-4-carbon',
+        'deepseek-v4-flash',
+        'k3.1-pro',
+        'MiniMax-M4',
+      ]) {
+        assert.ok(text.includes(expectedModel), `${skillName}/SKILL.md missing ${expectedModel}`)
+      }
+    }
+  })
+})

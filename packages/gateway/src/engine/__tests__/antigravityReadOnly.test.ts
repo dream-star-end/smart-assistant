@@ -208,6 +208,7 @@ test('readonly_guard.py real python3 subprocess enforces fail-closed allowlist f
       'delete_reminder',
       'send_to_agent',
       'consult_advisor',
+      'media_index',
     ]
     for (const toolName of forbiddenMcpTools) {
       const out = runGuardHook(

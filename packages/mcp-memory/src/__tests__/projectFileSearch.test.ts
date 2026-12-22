@@ -31,10 +31,14 @@ const noFetch = (async () => {
 }) as unknown as typeof fetch
 
 describe('project_search tool', () => {
-  test('listed only when both flags are on', () => {
+  test('listed only when both flags are on and OPENCLAUDE_PROJECT_ID is set', () => {
     assert.equal(shouldListProjectSearch(ENV), true)
-    assert.equal(shouldListProjectSearch({ OC_P5_PROJECT_SEARCH: '1' }), false)
-    assert.equal(shouldListProjectSearch({ OC_PROJECT_CONTEXT: '1' }), false)
+    const noProject = { ...ENV }
+    delete noProject.OPENCLAUDE_PROJECT_ID
+    assert.equal(shouldListProjectSearch(noProject), false)
+    assert.equal(shouldListProjectSearch({ ...ENV, OPENCLAUDE_PROJECT_ID: '   ' }), false)
+    assert.equal(shouldListProjectSearch({ OC_P5_PROJECT_SEARCH: '1', OPENCLAUDE_PROJECT_ID: BOARD }), false)
+    assert.equal(shouldListProjectSearch({ OC_PROJECT_CONTEXT: '1', OPENCLAUDE_PROJECT_ID: BOARD }), false)
     assert.equal(shouldListProjectSearch({}), false)
   })
 

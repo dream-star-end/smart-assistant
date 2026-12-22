@@ -49,6 +49,7 @@ canary() {
   fi
   local cand; cand="$(slot_other "$DS_active_slot")"
   echo "  · active=$DS_active_slot → candidate=$cand"
+  CANDIDATE_SYMLINK_FLIPPED=0
   new_operation_id canary
   # step0(起手):CAS phase=canary,预留 candidate,transition_step=0,operation_id(准备期 matcher 不可见)
   ds_cas_or_die "phase='canary', candidate_slot='$cand', transition_step=0, operation_id='$OP'" 0 "canary-begin candidate=$cand"
@@ -207,20 +208,36 @@ _internal_allowlist_sql() {
 # canary 准备期(<READY)恢复:stop candidate unit + 只清本 operation 产物(symlink/未激活),回 stable。
 # 【铁律】HOME 绝不递归删(RFC §8 R4:HOME 是持久 slot 状态含 uploads/诊断,可能是上一轮 active 的家)。
 recover_canary_prep() {
-  local cand="$1" csrc cunit; csrc="$(slot_src "$cand")"; cunit="$(slot_unit "$cand")"
+  local cand="$1" csrc cunit prevlink active_src="" allow_symlink_rollback=1
   require_mutation_lease_for_compensation "canary-prep-recovery" || exit 86
+  if [[ ! "$cand" =~ ^[AB]$ ]] || [[ -n "${DS_active_slot:-}" && "$cand" == "$DS_active_slot" ]]; then
+    echo "✗ recover_canary_prep 拒绝操作非法或当前活跃槽(cand=${cand:-<empty>} active=${DS_active_slot:-<unknown>})" >&2
+    return 1
+  fi
+  csrc="$(slot_src "$cand")"; cunit="$(slot_unit "$cand")"
+  prevlink="$(_candidate_prevlink_path "$cand")"
+  if [[ "${DS_active_slot:-}" =~ ^[AB]$ ]]; then
+    active_src="$(slot_src "$DS_active_slot")"
+  fi
   echo "── 恢复(canary<READY):stop candidate + 清本 operation 产物(不删 HOME)→ 回 stable ──"
   # step0-1 或 prepare_idle_candidate_slot_for_release 拒停旧热备时，本轮尚未创建新实例：绝不越权 stop/disable 该 unit!
   if [[ "${PREWARM_SKIP_UNIT_STOP:-0}" == 1 ]]; then
     echo "  · 本轮未启动新候选实例(PREWARM_SKIP_UNIT_STOP=1)，保留槽上既有进程不调用 stop/disable"
+    [[ "${CANDIDATE_SYMLINK_FLIPPED:-0}" == 1 ]] || allow_symlink_rollback=0
   elif ! sshk "if [ -e '/etc/systemd/system/$cunit' ] || [ -e '/run/systemd/system/$cunit' ] || [ -e '/usr/lib/systemd/system/$cunit' ] || [ -e '/lib/systemd/system/$cunit' ]; then systemctl disable --now '$cunit'; else echo '  · candidate unit 未安装(step0-1)，无需 stop'; fi"; then
     echo "✗ candidate stop/disable 失败，保持 canary 准备态供 --recover 重试" >&2
     return 1
   fi
-  if ! sshk "rm -f '$csrc.newlink.'*"; then   # 只清未激活临时 symlink;不动 HOME/release
+  if [[ "$allow_symlink_rollback" == 1 && -n "$csrc" && "$csrc" != "$active_src" ]]; then
+    if ! sshk "rm -f '$csrc.newlink.'* '$csrc.restore.'* && if [ -L '$prevlink' ]; then prev_rel=\$(readlink -f '$prevlink' 2>/dev/null || true); if [ -n \"\$prev_rel\" ] && [ -d \"\$prev_rel\" ] && [ -f \"\$prev_rel/.complete\" ]; then ln -s \"\$prev_rel\" '$csrc.restore.'\$\$ && mv -T '$csrc.restore.'\$\$ '$csrc'; fi; rm -f '$prevlink'; fi"; then
+      echo "✗ candidate symlink 回滚/临时软链清理失败，保持 canary 准备态" >&2
+      return 1
+    fi
+  elif ! sshk "rm -f '$csrc.newlink.'*"; then   # 只清未激活临时 symlink;不动 HOME/release
     echo "✗ candidate 临时 symlink 清理失败，保持 canary 准备态" >&2
     return 1
   fi
+  CANDIDATE_SYMLINK_FLIPPED=0
   _clear_prewarm_only_state; clear_pending_dual_slot_bundle_transition_if_present "${DS_generation:-0}"
   ds_cas_or_die "phase='stable', candidate_slot=NULL, candidate_release=NULL, transition_step=0, operation_id=NULL" 0 "recovered canary<READY → stable" || return 1
   CANDIDATE_PREP_RECOVERED=1; mark_gate_waivers_revoked; cleanup_uncommitted_gate_waivers || true

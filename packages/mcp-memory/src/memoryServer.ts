@@ -209,7 +209,16 @@ async function handleListTools(s: McpMemorySession) {
   if (isRemoteSwarmEnabled(s.ctx.env) && !s.ctx.advisorReadOnly && !s.ctx.skillEvalMode && !assistantOrchestrator) {
     base = [...base, ...REMOTE_SWARM_TOOLS]
   }
-  if (s.ctx.delegationDepth === 0 && !s.ctx.advisorReadOnly && !s.ctx.skillEvalMode) {
+  const commercialNonOrchestrator =
+    !assistantOrchestrator &&
+    Boolean(s.ctx.env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim()) &&
+    s.ctx.env.OC_SELFHOST_ENGINE_LOCAL_TURNS !== '1'
+  if (
+    s.ctx.delegationDepth === 0 &&
+    !s.ctx.advisorReadOnly &&
+    !s.ctx.skillEvalMode &&
+    !commercialNonOrchestrator
+  ) {
     base = [...base, ...ASSISTANT_MCP_TOOLS]
     if (assistantOrchestrator) {
       base = [...base, ...ASSISTANT_READONLY_MEMORY_TOOLS]

@@ -121,6 +121,7 @@ export const ANTIGRAVITY_READ_ONLY_MCP_TOOLS = [
   'task_list',
   'task_get',
   'project_search',
+  'media_search',
 ] as const
 
 export const ANTIGRAVITY_READ_ONLY_DIRECT_MCP_TOOLS = [
@@ -191,6 +192,7 @@ ALLOWED_CALL_MCP_TOOLS = frozenset({
     "task_list",
     "task_get",
     "project_search",
+    "media_search",
 })
 
 

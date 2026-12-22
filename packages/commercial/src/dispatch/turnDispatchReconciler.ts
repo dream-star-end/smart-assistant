@@ -23,6 +23,7 @@ import { isPermanentCodexWaiver } from '../billing/billingContracts.js'
 import {
   GATEWAY_EXITED_AT_CTX_KEY,
   abortNeverExecutedJournalForDispatchInTx,
+  abortSessionDeletedJournalForDispatchInTx,
   clearGatewayShutdownEvidenceByDispatchIds,
   markGatewayShutdownEvidence,
 } from '../billing/finalizeJournalReconciler.js'
@@ -442,11 +443,16 @@ export async function runReconcileTick(
     if (isHeadlessInternalSession(row.sessionId) || isHeadlessAnchorlessDispatch(row)) {
       continue
     }
-    const held = await closeSessionGoneDispatchInTx(deps.pool, {
+    const closed = await closeSessionGoneDispatchInTx(deps.pool, {
       dispatchId: row.dispatchId,
       now: now(),
     })
-    if (held === null) continue // 竞态:tape finalize / 别的路径先动了
+    if (closed === null) continue // 竞态:tape finalize / 别的路径先动了
+    for (const ref of closed.abortedJournals) {
+      if (deps.releaseReservation) {
+        await deps.releaseReservation(ref).catch(() => {})
+      }
+    }
     logTransition(
       deps,
       row,
@@ -1662,7 +1668,7 @@ function alertWarn(
 async function closeSessionGoneDispatchInTx(
   pool: Pool,
   input: { dispatchId: string; now: number },
-): Promise<TurnDispatchRow | null> {
+): Promise<{ held: TurnDispatchRow; abortedJournals: AbortedJournalRef[] } | null> {
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
@@ -1685,8 +1691,12 @@ async function closeSessionGoneDispatchInTx(
       scopeKey: `dispatch:${input.dispatchId}`,
       reason: 'dispatch_session_deleted',
     })
+    const abortedJournals = await abortSessionDeletedJournalForDispatchInTx(
+      client,
+      input.dispatchId,
+    )
     await client.query('COMMIT')
-    return held
+    return { held, abortedJournals }
   } catch (err) {
     try {
       await client.query('ROLLBACK')
