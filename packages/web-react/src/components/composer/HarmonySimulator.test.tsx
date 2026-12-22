@@ -149,10 +149,12 @@ test("卸载时清理 tapRipple 与轮询/超时定时器，卸载后延迟响�
     return holder.id as number;
   }) as typeof window.setTimeout);
 
-  const clearTimeoutSpy = vi.spyOn(window, "clearTimeout").mockImplementation((id?: number) => {
-    if (id !== undefined) pendingTimeouts.delete(id);
-    realClearTimeout(id);
-  });
+  const clearTimeoutSpy = vi.spyOn(window, "clearTimeout").mockImplementation(
+    (id?: Parameters<typeof window.clearTimeout>[0]) => {
+      if (id !== undefined) pendingTimeouts.delete(id);
+      realClearTimeout(id);
+    },
+  );
 
   const setIntervalSpy = vi.spyOn(window, "setInterval").mockImplementation(((
     handler: TimerHandler,
@@ -164,15 +166,17 @@ test("卸载时清理 tapRipple 与轮询/超时定时器，卸载后延迟响�
     return id;
   }) as typeof window.setInterval);
 
-  const clearIntervalSpy = vi.spyOn(window, "clearInterval").mockImplementation((id?: number) => {
-    if (id !== undefined) pendingIntervals.delete(id);
-    realClearInterval(id);
-  });
+  const clearIntervalSpy = vi.spyOn(window, "clearInterval").mockImplementation(
+    (id?: Parameters<typeof window.clearInterval>[0]) => {
+      if (id !== undefined) pendingIntervals.delete(id);
+      realClearInterval(id);
+    },
+  );
 
   const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
   let enabled = false;
-  let resolveDeferredPoll: ((value: unknown) => void) | null = null;
+  const deferredPoll: { resolve: ((value: unknown) => void) | null } = { resolve: null };
   let pollCount = 0;
   const ops: string[] = [];
 
@@ -197,7 +201,7 @@ test("卸载时清理 tapRipple 与轮询/超时定时器，卸载后延迟响�
         });
       }
       return new Promise((resolve) => {
-        resolveDeferredPoll = resolve;
+        deferredPoll.resolve = resolve;
       });
     }
     return Promise.resolve({});
@@ -243,16 +247,14 @@ test("卸载时清理 tapRipple 与轮询/超时定时器，卸载后延迟响�
     expect(ops.at(-1)).toBe("stop");
 
     const opsAfterUnmount = ops.length;
-    if (resolveDeferredPoll) {
-      resolveDeferredPoll({
-        stage: "ready",
-        fresh: true,
-        enabled: true,
-        seq: 2,
-        remaining: 870000,
-        png: "aQ==",
-      });
-    }
+    deferredPoll.resolve?.({
+      stage: "ready",
+      fresh: true,
+      enabled: true,
+      seq: 2,
+      remaining: 870000,
+      png: "aQ==",
+    });
 
     await new Promise((resolve) => realSetTimeout(resolve, 400));
 
