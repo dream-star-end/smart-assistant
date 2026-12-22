@@ -444,6 +444,15 @@ public final class MarkdownParser {
                 continue;
             }
 
+            // Standalone image ![alt](url) or standalone artifact/media path
+            Models.MarkdownBlock standaloneMedia = tryParseStandaloneMediaLine(trimmed);
+            if (standaloneMedia != null) {
+                flushParagraph(paragraph, blocks);
+                blocks.add(standaloneMedia);
+                idx++;
+                continue;
+            }
+
             // List (unordered or ordered)
             ListItemMatch firstListItem = parseListItem(line);
             if (firstListItem != null) {
@@ -458,11 +467,12 @@ public final class MarkdownParser {
                     if (item == null || item.ordered != block.ordered) {
                         break;
                     }
-                    block.items.add(item.text);
+                    String cleanedItem = extractInlineMediaFromText(item.text, block.inlineMedia);
+                    block.items.add(cleanedItem);
                     if (joined.length() > 0) {
                         joined.append('\n');
                     }
-                    joined.append(item.text);
+                    joined.append(cleanedItem);
                     idx++;
                 }
                 block.text = joined.toString();
@@ -492,8 +502,443 @@ public final class MarkdownParser {
         }
         Models.MarkdownBlock block = new Models.MarkdownBlock();
         block.type = "paragraph";
-        block.text = text;
+        block.text = extractInlineMediaFromText(text, block.inlineMedia);
+        if (block.text.trim().length() == 0 && !block.inlineMedia.isEmpty()) {
+            for (int i = 0; i < block.inlineMedia.size(); i++) {
+                Models.MediaAttachment att = block.inlineMedia.get(i);
+                Models.MarkdownBlock mb = new Models.MarkdownBlock();
+                mb.type = "media";
+                mb.mediaKind = att.kind;
+                mb.mediaUrl = att.url;
+                mb.filename = att.filename;
+                mb.mediaAlt = att.filename;
+                mb.text = att.filename;
+                blocks.add(mb);
+            }
+            return;
+        }
         blocks.add(block);
+    }
+
+    public static boolean isSignableContainerPath(String raw) {
+        if (raw == null) {
+            return false;
+        }
+        String s = normalizePathCandidate(raw);
+        return isArtifactContainerPath(s) || s.startsWith("/tmp/");
+    }
+
+    private static boolean isArtifactContainerPath(String s) {
+        if (s == null) {
+            return false;
+        }
+        return s.startsWith("/home/agent/.openclaude/generated/")
+                || s.startsWith("/home/agent/.openclaude/uploads/")
+                || s.startsWith("/root/.openclaude/generated/")
+                || s.startsWith("/root/.openclaude/uploads/");
+    }
+
+    private static String normalizePathCandidate(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String s = raw.trim();
+        if (s.length() >= 2 && ((s.startsWith("`") && s.endsWith("`"))
+                || (s.startsWith("\"") && s.endsWith("\""))
+                || (s.startsWith("'") && s.endsWith("'")))) {
+            s = s.substring(1, s.length() - 1).trim();
+        }
+        if (s.regionMatches(true, 0, "file:///", 0, 8)) {
+            String stripped = s.substring(7);
+            if (isArtifactContainerPath(stripped)) {
+                s = stripped;
+            }
+        }
+        return s;
+    }
+
+    private static Models.MarkdownBlock tryParseStandaloneMediaLine(String trimmed) {
+        if (trimmed == null || trimmed.length() < 4) {
+            return null;
+        }
+        // 1. Standalone Markdown image: ![alt](url)
+        if (trimmed.startsWith("![")) {
+            int closeBracket = trimmed.indexOf("](");
+            if (closeBracket > 1 && trimmed.endsWith(")")) {
+                int closeParen = trimmed.indexOf(')', closeBracket + 2);
+                if (closeParen == trimmed.length() - 1) {
+                    String alt = trimmed.substring(2, closeBracket).trim();
+                    String url = normalizePathCandidate(trimmed.substring(closeBracket + 2, closeParen));
+                    if (isValidMediaOrImageUrl(url)) {
+                        Models.MarkdownBlock mb = new Models.MarkdownBlock();
+                        mb.type = "media";
+                        String kind = classifyExtensionKind(url);
+                        mb.mediaKind = kind.length() > 0 ? kind : "image";
+                        mb.mediaUrl = url;
+                        mb.mediaAlt = alt;
+                        mb.filename = extractBasename(url, alt.length() > 0 ? alt : "图片");
+                        mb.text = mb.filename;
+                        return mb;
+                    }
+                }
+            }
+        }
+
+        // 2. Standalone artifact path (possibly wrapped in backticks or quotes)
+        String cand = normalizePathCandidate(trimmed);
+        Models.MediaAttachment att = classifyEmbedCandidate(cand, "");
+        if (att != null) {
+            Models.MarkdownBlock mb = new Models.MarkdownBlock();
+            mb.type = "media";
+            mb.mediaKind = att.kind;
+            mb.mediaUrl = att.url;
+            mb.mediaAlt = att.filename;
+            mb.filename = att.filename;
+            mb.text = att.filename;
+            return mb;
+        }
+        return null;
+    }
+
+    private static String extractInlineMediaFromText(String src, List<Models.MediaAttachment> outMedia) {
+        if (src == null || src.length() == 0) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(src.length());
+        int n = src.length();
+        int i = 0;
+        while (i < n) {
+            char c = src.charAt(i);
+            // Inline Markdown image: ![alt](url)
+            if (c == '!' && i + 1 < n && src.charAt(i + 1) == '[') {
+                int closeBracket = src.indexOf("](", i + 2);
+                if (closeBracket > i + 1) {
+                    int closeParen = src.indexOf(')', closeBracket + 2);
+                    if (closeParen > closeBracket + 2) {
+                        String alt = src.substring(i + 2, closeBracket).trim();
+                        String url = normalizePathCandidate(src.substring(closeBracket + 2, closeParen));
+                        if (isValidMediaOrImageUrl(url)) {
+                            Models.MediaAttachment att = new Models.MediaAttachment();
+                            String kind = classifyExtensionKind(url);
+                            att.kind = kind.length() > 0 ? kind : "image";
+                            att.url = url;
+                            att.filename = extractBasename(url, alt.length() > 0 ? alt : "图片");
+                            att.mimeType = inferMimeType(att.filename, att.kind);
+                            addUniqueMedia(outMedia, att);
+                            i = closeParen + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // Inline backtick code containing a deliverable artifact path: `/home/agent/.openclaude/...`
+            if (c == '`') {
+                int end = src.indexOf('`', i + 1);
+                if (end > i + 1) {
+                    String inner = src.substring(i + 1, end);
+                    Models.MediaAttachment att = classifyEmbedCandidate(normalizePathCandidate(inner), "");
+                    if (att != null) {
+                        addUniqueMedia(outMedia, att);
+                        sb.append('`').append(att.filename).append('`');
+                        i = end + 1;
+                        continue;
+                    }
+                }
+            }
+
+            // Bare artifact path in prose: /home/agent/.openclaude/(generated|uploads)/...
+            if (c == '/' && isArtifactPrefixAt(src, i) && isPathStartBoundary(src, i)) {
+                int end = scanArtifactPathEnd(src, i);
+                if (end > i) {
+                    String rawPath = src.substring(i, end);
+                    Models.MediaAttachment att = classifyEmbedCandidate(rawPath, "");
+                    if (att != null) {
+                        addUniqueMedia(outMedia, att);
+                        sb.append('`').append(att.filename).append('`');
+                        i = end;
+                        continue;
+                    }
+                }
+            }
+
+            // file:///home/agent/.openclaude/(generated|uploads)/...
+            if ((c == 'f' || c == 'F') && src.regionMatches(true, i, "file:///", 0, 8)
+                    && isArtifactPrefixAt(src, i + 7)) {
+                int end = scanArtifactPathEnd(src, i + 7);
+                if (end > i + 7) {
+                    String rawPath = src.substring(i + 7, end);
+                    Models.MediaAttachment att = classifyEmbedCandidate(rawPath, "");
+                    if (att != null) {
+                        addUniqueMedia(outMedia, att);
+                        sb.append('`').append(att.filename).append('`');
+                        i = end;
+                        continue;
+                    }
+                }
+            }
+
+            sb.append(c);
+            i++;
+        }
+        return sb.toString();
+    }
+
+    private static boolean isArtifactPrefixAt(String src, int idx) {
+        return src.startsWith("/home/agent/.openclaude/generated/", idx)
+                || src.startsWith("/home/agent/.openclaude/uploads/", idx)
+                || src.startsWith("/root/.openclaude/generated/", idx)
+                || src.startsWith("/root/.openclaude/uploads/", idx);
+    }
+
+    private static boolean isPathStartBoundary(String src, int idx) {
+        if (idx <= 0) {
+            return true;
+        }
+        char prev = src.charAt(idx - 1);
+        return Character.isWhitespace(prev) || prev == ':' || prev == '：' || prev == '(' || prev == '（'
+                || prev == '[' || prev == '【' || prev == ',' || prev == '，' || prev == '"' || prev == '\'';
+    }
+
+    private static int scanArtifactPathEnd(String src, int start) {
+        int n = src.length();
+        int i = start;
+        while (i < n) {
+            char ch = src.charAt(i);
+            if (ch == '\r' || ch == '\n' || ch == '\t' || ch == ' '
+                    || ch == '<' || ch == '>' || ch == '"' || ch == '\'' || ch == '`'
+                    || ch == ')' || ch == ']' || ch == '（' || ch == '）' || ch == '【' || ch == '】'
+                    || ch == '，' || ch == '。' || ch == '；' || ch == '！' || ch == '？'
+                    || ch == '、' || ch == '《' || ch == '》' || ch == '」' || ch == '』') {
+                break;
+            }
+            i++;
+        }
+        while (i > start) {
+            char last = src.charAt(i - 1);
+            if (last == '.' || last == ',' || last == ';' || last == ':' || last == '!' || last == '?') {
+                i--;
+            } else {
+                break;
+            }
+        }
+        return i;
+    }
+
+    private static boolean isValidMediaOrImageUrl(String url) {
+        if (url == null || url.length() == 0) {
+            return false;
+        }
+        if (hasShellMeta(url)) {
+            return false;
+        }
+        if (url.startsWith("https://") || url.startsWith("http://") || url.startsWith("/api/media")) {
+            return true;
+        }
+        if (isArtifactContainerPath(url) || url.startsWith("/tmp/")) {
+            return !url.endsWith("/") && !hasPathTraversal(url);
+        }
+        return false;
+    }
+
+    private static Models.MediaAttachment classifyEmbedCandidate(String raw, String alt) {
+        if (raw == null || raw.length() == 0) {
+            return null;
+        }
+        String s = normalizePathCandidate(raw);
+        if (s.length() == 0 || hasShellMeta(s)) {
+            return null;
+        }
+        boolean isArtifact = isArtifactContainerPath(s);
+        boolean isApiMedia = s.startsWith("/api/media");
+        boolean isContainer = s.startsWith("/") && !s.startsWith("//") && !s.startsWith("/api/");
+        if (!isArtifact && !isApiMedia) {
+            return null;
+        }
+        if (containsWhitespace(s)) {
+            if (!isArtifact) {
+                return null;
+            }
+            if (looksLikeCommandInvocation(s)) {
+                return null;
+            }
+        }
+        if (isContainer) {
+            if (s.endsWith("/") || hasPathTraversal(s)) {
+                return null;
+            }
+        }
+        String basename = extractBasename(s, "");
+        String ext = extractValidExtension(basename);
+        if (ext.length() == 0) {
+            return null;
+        }
+        String kind = classifyExtension(ext);
+        if (kind.length() == 0) {
+            kind = "file";
+        }
+        Models.MediaAttachment att = new Models.MediaAttachment();
+        att.kind = kind;
+        att.url = s;
+        att.filename = (basename.length() > 0) ? basename : (alt != null && alt.length() > 0 ? alt : "文件");
+        att.mimeType = inferMimeType(att.filename, kind);
+        return att;
+    }
+
+    private static void addUniqueMedia(List<Models.MediaAttachment> list, Models.MediaAttachment att) {
+        if (list == null || att == null || att.url == null || att.url.length() == 0) {
+            return;
+        }
+        for (int i = 0; i < list.size(); i++) {
+            if (att.url.equals(list.get(i).url)) {
+                return;
+            }
+        }
+        list.add(att);
+    }
+
+    private static boolean hasShellMeta(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\r' || c == '\n' || c == ';' || c == '&' || c == '|' || c == '<' || c == '>' || c == '`' || c == '$') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsWhitespace(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (Character.isWhitespace(s.charAt(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean looksLikeCommandInvocation(String s) {
+        String lower = s.toLowerCase(Locale.US);
+        if (lower.contains(" -") || lower.contains(" --")) {
+            return true;
+        }
+        String[] scriptExts = new String[] { ".sh ", ".bash ", ".py ", ".js ", ".mjs ", ".ts ", ".rb ", ".pl " };
+        for (int i = 0; i < scriptExts.length; i++) {
+            if (lower.contains(scriptExts[i])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasPathTraversal(String s) {
+        String noQuery = s;
+        int q = s.indexOf('?');
+        if (q >= 0) {
+            noQuery = s.substring(0, q);
+        }
+        String[] parts = noQuery.split("/");
+        for (int i = 0; i < parts.length; i++) {
+            if (".".equals(parts[i]) || "..".equals(parts[i])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String extractBasename(String urlOrPath, String fallback) {
+        if (urlOrPath == null || urlOrPath.length() == 0) {
+            return fallback;
+        }
+        String clean = urlOrPath;
+        int q = clean.indexOf('?');
+        if (q >= 0) {
+            clean = clean.substring(0, q);
+        }
+        int hash = clean.indexOf('#');
+        if (hash >= 0) {
+            clean = clean.substring(0, hash);
+        }
+        int slash = clean.lastIndexOf('/');
+        String base = (slash >= 0 && slash + 1 < clean.length()) ? clean.substring(slash + 1) : clean;
+        return base.length() > 0 ? base : fallback;
+    }
+
+    private static String extractValidExtension(String filename) {
+        if (filename == null || filename.length() < 3) {
+            return "";
+        }
+        int dot = filename.lastIndexOf('.');
+        if (dot <= 0 || dot >= filename.length() - 1) {
+            return "";
+        }
+        String ext = filename.substring(dot + 1).toLowerCase(Locale.US);
+        if (ext.length() == 0 || ext.length() > 10) {
+            return "";
+        }
+        char first = ext.charAt(0);
+        if (first < 'a' || first > 'z') {
+            return "";
+        }
+        for (int i = 1; i < ext.length(); i++) {
+            char c = ext.charAt(i);
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) {
+                return "";
+            }
+        }
+        return ext;
+    }
+
+    private static String classifyExtensionKind(String urlOrPath) {
+        String base = extractBasename(urlOrPath, "");
+        String ext = extractValidExtension(base);
+        return classifyExtension(ext);
+    }
+
+    private static String classifyExtension(String ext) {
+        if (ext == null || ext.length() == 0) {
+            return "";
+        }
+        if ("png".equals(ext) || "jpg".equals(ext) || "jpeg".equals(ext) || "gif".equals(ext)
+                || "webp".equals(ext) || "bmp".equals(ext) || "avif".equals(ext)) {
+            return "image";
+        }
+        if ("mp4".equals(ext) || "webm".equals(ext) || "mov".equals(ext) || "mkv".equals(ext) || "m4v".equals(ext)) {
+            return "video";
+        }
+        if ("mp3".equals(ext) || "wav".equals(ext) || "ogg".equals(ext) || "oga".equals(ext)
+                || "m4a".equals(ext) || "flac".equals(ext) || "aac".equals(ext)) {
+            return "audio";
+        }
+        return "file";
+    }
+
+    private static String inferMimeType(String filename, String kind) {
+        String ext = extractValidExtension(filename);
+        if ("png".equals(ext)) return "image/png";
+        if ("jpg".equals(ext) || "jpeg".equals(ext)) return "image/jpeg";
+        if ("gif".equals(ext)) return "image/gif";
+        if ("webp".equals(ext)) return "image/webp";
+        if ("mp4".equals(ext) || "m4v".equals(ext)) return "video/mp4";
+        if ("mov".equals(ext)) return "video/quicktime";
+        if ("webm".equals(ext)) return "video/webm";
+        if ("mp3".equals(ext)) return "audio/mpeg";
+        if ("wav".equals(ext)) return "audio/wav";
+        if ("m4a".equals(ext)) return "audio/mp4";
+        if ("ogg".equals(ext) || "oga".equals(ext)) return "audio/ogg";
+        if ("pdf".equals(ext)) return "application/pdf";
+        if ("docx".equals(ext)) return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        if ("xlsx".equals(ext)) return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+        if ("pptx".equals(ext)) return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+        if ("zip".equals(ext)) return "application/zip";
+        if ("csv".equals(ext)) return "text/csv";
+        if ("md".equals(ext)) return "text/markdown";
+        if ("txt".equals(ext)) return "text/plain";
+        if ("html".equals(ext)) return "text/html";
+        if ("json".equals(ext)) return "application/json";
+        if ("image".equals(kind)) return "image/*";
+        if ("video".equals(kind)) return "video/*";
+        if ("audio".equals(kind)) return "audio/*";
+        return "application/octet-stream";
     }
 
     private static int parseHeadingLevel(String trimmed) {

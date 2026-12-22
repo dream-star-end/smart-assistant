@@ -2,9 +2,344 @@ import { InlineSpan, MarkdownBlock, OptionGroup, OptionItem } from './Models';
 
 export class ParsedAssistant {
   cleanedMarkdown: string = '';
+  copyableMarkdown: string = '';
   blocks: MarkdownBlock[] = [];
   optionGroups: OptionGroup[] = [];
   nextSuggestion: string = '';
+}
+
+class MediaEmbedCandidate {
+  blockType: string = 'file_card'; // 'image' | 'file_card'
+  mediaKind: string = 'file'; // 'image' | 'video' | 'audio' | 'file'
+  url: string = '';
+  alt: string = '';
+  filename: string = '';
+}
+
+const ARTIFACT_PREFIXES: string[] = [
+  '/home/agent/.openclaude/generated/',
+  '/home/agent/.openclaude/uploads/',
+  '/root/.openclaude/generated/',
+  '/root/.openclaude/uploads/'
+];
+
+const IMAGE_EXTS: string[] = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'avif', 'heic', 'heif'];
+const VIDEO_EXTS: string[] = ['mp4', 'webm', 'mov', 'm4v', 'mkv'];
+const AUDIO_EXTS: string[] = ['mp3', 'wav', 'ogg', 'oga', 'm4a', 'flac', 'aac', 'opus', 'silk', 'amr'];
+
+function arrayHasStr(arr: string[], target: string): boolean {
+  for (let i: number = 0; i < arr.length; i++) {
+    if (arr[i] === target) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isArtifactContainerPath(path: string): boolean {
+  for (let i: number = 0; i < ARTIFACT_PREFIXES.length; i++) {
+    if (path.startsWith(ARTIFACT_PREFIXES[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function normalizeEmbedCandidate(raw: string): string {
+  let s: string = raw.trim();
+  if (s.length >= 2 && s.startsWith('`') && s.endsWith('`')) {
+    s = s.substring(1, s.length - 1).trim();
+  }
+  if (
+    s.length >= 2 &&
+    ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))
+  ) {
+    s = s.substring(1, s.length - 1).trim();
+  }
+  if (s.toLowerCase().startsWith('file:///')) {
+    const stripped: string = s.substring(7);
+    if (isArtifactContainerPath(stripped)) {
+      s = stripped;
+    }
+  }
+  return s;
+}
+
+function hasShellMetaChars(s: string): boolean {
+  for (let i: number = 0; i < s.length; i++) {
+    const ch: string = s.charAt(i);
+    if (
+      ch === '\r' ||
+      ch === '\n' ||
+      ch === ';' ||
+      ch === '&' ||
+      ch === '|' ||
+      ch === '<' ||
+      ch === '>' ||
+      ch === '`' ||
+      ch === '$'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractPathBasename(rawPath: string): string {
+  let clean: string = rawPath;
+  const qIdx: number = clean.indexOf('?');
+  if (qIdx >= 0) {
+    clean = clean.substring(0, qIdx);
+  }
+  const hIdx: number = clean.indexOf('#');
+  if (hIdx >= 0) {
+    clean = clean.substring(0, hIdx);
+  }
+  const slashIdx: number = clean.lastIndexOf('/');
+  let name: string = slashIdx >= 0 ? clean.substring(slashIdx + 1) : clean;
+  try {
+    name = decodeURIComponent(name);
+  } catch (_err) {
+    // Keep undecoded filename
+  }
+  return name.trim();
+}
+
+function extractFileExtLower(filename: string): string {
+  const dotIdx: number = filename.lastIndexOf('.');
+  if (dotIdx <= 0 || dotIdx >= filename.length - 1) {
+    return '';
+  }
+  const ext: string = filename.substring(dotIdx + 1).toLowerCase();
+  if (ext.length === 0 || ext.length > 10) {
+    return '';
+  }
+  const firstCode: number = ext.charCodeAt(0);
+  if (firstCode < 97 || firstCode > 122) {
+    return '';
+  }
+  for (let i: number = 1; i < ext.length; i++) {
+    const c: number = ext.charCodeAt(i);
+    const isAlpha: boolean = c >= 97 && c <= 122;
+    const isDigit: boolean = c >= 48 && c <= 57;
+    if (!isAlpha && !isDigit) {
+      return '';
+    }
+  }
+  return ext;
+}
+
+function hasPathTraversal(path: string): boolean {
+  let clean: string = path;
+  const qIdx: number = clean.indexOf('?');
+  if (qIdx >= 0) {
+    clean = clean.substring(0, qIdx);
+  }
+  const segs: string[] = clean.split('/');
+  for (let i: number = 0; i < segs.length; i++) {
+    if (segs[i] === '.' || segs[i] === '..') {
+      return true;
+    }
+  }
+  return false;
+}
+
+function classifyMediaPath(raw: string, allowApiMedia: boolean): MediaEmbedCandidate | null {
+  const s: string = normalizeEmbedCandidate(raw);
+  if (s.length === 0 || hasShellMetaChars(s)) {
+    return null;
+  }
+  const isArtifact: boolean = isArtifactContainerPath(s);
+  const isApiMedia: boolean = allowApiMedia && (s.startsWith('/api/media/') || s.startsWith('/api/media-signed'));
+  if (!isArtifact && !isApiMedia) {
+    return null;
+  }
+  if (s.endsWith('/') || hasPathTraversal(s)) {
+    return null;
+  }
+  const filename: string = extractPathBasename(s);
+  const ext: string = extractFileExtLower(filename);
+  if (ext.length === 0 && !s.startsWith('/api/media-signed')) {
+    return null;
+  }
+  const candidate: MediaEmbedCandidate = new MediaEmbedCandidate();
+  candidate.url = s;
+  candidate.filename = filename.length > 0 ? filename : '附件';
+  if (arrayHasStr(IMAGE_EXTS, ext)) {
+    candidate.blockType = 'image';
+    candidate.mediaKind = 'image';
+  } else if (arrayHasStr(VIDEO_EXTS, ext)) {
+    candidate.blockType = 'file_card';
+    candidate.mediaKind = 'video';
+  } else if (arrayHasStr(AUDIO_EXTS, ext)) {
+    candidate.blockType = 'file_card';
+    candidate.mediaKind = 'audio';
+  } else {
+    candidate.blockType = 'file_card';
+    candidate.mediaKind = 'file';
+  }
+  return candidate;
+}
+
+function isMediaPathStopChar(ch: string): boolean {
+  if (
+    ch === ' ' ||
+    ch === '\t' ||
+    ch === '\n' ||
+    ch === '\r' ||
+    ch === '<' ||
+    ch === '>' ||
+    ch === '"' ||
+    ch === "'" ||
+    ch === '`' ||
+    ch === '(' ||
+    ch === ')' ||
+    ch === '[' ||
+    ch === ']' ||
+    ch === '{' ||
+    ch === '}' ||
+    ch === ',' ||
+    ch === ';'
+  ) {
+    return true;
+  }
+  const code: number = ch.charCodeAt(0);
+  if (code >= 0x4E00 || (code >= 0x3000 && code <= 0x303F) || (code >= 0xFF00 && code <= 0xFFEF)) {
+    return true;
+  }
+  return false;
+}
+
+function matchArtifactPrefixAt(text: string, pos: number): boolean {
+  if (startsWithAt(text, pos, 'file:///')) {
+    for (let i: number = 0; i < ARTIFACT_PREFIXES.length; i++) {
+      if (startsWithAt(text, pos + 7, ARTIFACT_PREFIXES[i])) {
+        return true;
+      }
+    }
+    return false;
+  }
+  for (let i: number = 0; i < ARTIFACT_PREFIXES.length; i++) {
+    if (startsWithAt(text, pos, ARTIFACT_PREFIXES[i])) {
+      return true;
+    }
+  }
+  if (startsWithAt(text, pos, '/api/media/')) {
+    return true;
+  }
+  return false;
+}
+
+function tryParseStandaloneMarkdownImage(trimmed: string): MediaEmbedCandidate | null {
+  if (!trimmed.startsWith('![')) {
+    return null;
+  }
+  const closeBracket: number = findClosingBracket(trimmed, 1);
+  if (closeBracket < 2 || closeBracket + 1 >= trimmed.length || trimmed.charAt(closeBracket + 1) !== '(') {
+    return null;
+  }
+  const closeParen: number = findClosingParen(trimmed, closeBracket + 1);
+  if (closeParen !== trimmed.length - 1 || closeParen <= closeBracket + 2) {
+    return null;
+  }
+  const alt: string = trimmed.substring(2, closeBracket).trim();
+  const rawTarget: string = trimmed.substring(closeBracket + 2, closeParen).trim();
+  if (rawTarget.length === 0) {
+    return null;
+  }
+  let targetUrl: string = rawTarget;
+  const spIdx: number = targetUrl.indexOf(' ');
+  if (spIdx > 0 && (targetUrl.includes('"') || targetUrl.includes("'"))) {
+    targetUrl = targetUrl.substring(0, spIdx).trim();
+  }
+  const normalizedTarget: string = normalizeEmbedCandidate(targetUrl);
+  if (normalizedTarget.length === 0) {
+    return null;
+  }
+  const candidate: MediaEmbedCandidate = new MediaEmbedCandidate();
+  candidate.blockType = 'image';
+  candidate.mediaKind = 'image';
+  candidate.url = normalizedTarget;
+  candidate.alt = alt;
+  const baseName: string = extractPathBasename(normalizedTarget);
+  candidate.filename = baseName.length > 0 ? baseName : (alt.length > 0 ? alt : '图片');
+  return candidate;
+}
+
+function extractInlineMediaCandidates(text: string): MediaEmbedCandidate[] {
+  const out: MediaEmbedCandidate[] = [];
+  const seen: Map<string, boolean> = new Map<string, boolean>();
+  const addUnique = (c: MediaEmbedCandidate | null): void => {
+    if (c === null || c.url.length === 0 || seen.get(c.url) === true) {
+      return;
+    }
+    seen.set(c.url, true);
+    out.push(c);
+  };
+
+  const len: number = text.length;
+  let i: number = 0;
+  while (i < len) {
+    const ch: string = text.charAt(i);
+    // Inline markdown image ![alt](url)
+    if (ch === '!' && i + 1 < len && text.charAt(i + 1) === '[') {
+      const closeBracket: number = findClosingBracket(text, i + 1);
+      if (closeBracket > i + 1 && closeBracket + 1 < len && text.charAt(closeBracket + 1) === '(') {
+        const closeParen: number = findClosingParen(text, closeBracket + 1);
+        if (closeParen > closeBracket + 2) {
+          const snippet: string = text.substring(i, closeParen + 1);
+          const parsedImg: MediaEmbedCandidate | null = tryParseStandaloneMarkdownImage(snippet);
+          if (parsedImg !== null) {
+            addUnique(parsedImg);
+            i = closeParen + 1;
+            continue;
+          }
+        }
+      }
+    }
+
+    // Inline code `/home/agent/.openclaude/generated/...`
+    if (ch === '`') {
+      const closeTick: number = text.indexOf('`', i + 1);
+      if (closeTick > i + 1) {
+        const inner: string = text.substring(i + 1, closeTick);
+        const classified: MediaEmbedCandidate | null = classifyMediaPath(inner, true);
+        if (classified !== null) {
+          addUnique(classified);
+        }
+        i = closeTick + 1;
+        continue;
+      }
+    }
+
+    // Bare artifact container path or /api/media/...
+    if ((ch === '/' || ch === 'f') && matchArtifactPrefixAt(text, i)) {
+      let end: number = i;
+      while (end < len && !isMediaPathStopChar(text.charAt(end))) {
+        end++;
+      }
+      const cleanToken: string = trimTrailingUrlPunct(text.substring(i, end));
+      const classified: MediaEmbedCandidate | null = classifyMediaPath(cleanToken, true);
+      if (classified !== null) {
+        addUnique(classified);
+        i = end;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return out;
+}
+
+function buildMediaMarkdownBlock(c: MediaEmbedCandidate): MarkdownBlock {
+  const b: MarkdownBlock = new MarkdownBlock();
+  b.type = c.blockType;
+  b.mediaUrl = c.url;
+  b.mediaAlt = c.alt;
+  b.mediaKind = c.mediaKind;
+  b.filename = c.filename;
+  b.text = c.alt.length > 0 ? c.alt : c.filename;
+  return b;
 }
 
 interface RawOptionEntry {
@@ -245,13 +580,50 @@ function scanInlineSpans(
       continue;
     }
 
-    // Inline code `code`
+    // Inline code `code` (upgrade artifact container paths to clickable media links)
     if (ch === '`') {
       const closeTick: number = text.indexOf('`', i + 1);
       if (closeTick > i + 1) {
         const codeText: string = text.substring(i + 1, closeTick);
-        pushInlineSpan(out, codeText, bold, italic, strike, true, linkUrl);
+        const mediaCand: MediaEmbedCandidate | null = linkUrl.length === 0 ? classifyMediaPath(codeText, true) : null;
+        if (mediaCand !== null) {
+          pushInlineSpan(out, mediaCand.filename, bold, italic, strike, false, 'clarvy-media://' + mediaCand.url);
+        } else {
+          pushInlineSpan(out, codeText, bold, italic, strike, true, linkUrl);
+        }
         i = closeTick + 1;
+        continue;
+      }
+    }
+
+    // Inline markdown image ![alt](url) -> concise clickable label (visual image block rendered below)
+    if (ch === '!' && i + 1 < len && text.charAt(i + 1) === '[' && linkUrl.length === 0) {
+      const closeBracket: number = findClosingBracket(text, i + 1);
+      if (closeBracket > i + 1 && closeBracket + 1 < len && text.charAt(closeBracket + 1) === '(') {
+        const closeParen: number = findClosingParen(text, closeBracket + 1);
+        if (closeParen > closeBracket + 2) {
+          const imgCand: MediaEmbedCandidate | null = tryParseStandaloneMarkdownImage(text.substring(i, closeParen + 1));
+          if (imgCand !== null) {
+            const label: string = imgCand.alt.length > 0 ? imgCand.alt : imgCand.filename;
+            pushInlineSpan(out, label, bold, italic, strike, false, 'clarvy-media://' + imgCand.url);
+            i = closeParen + 1;
+            continue;
+          }
+        }
+      }
+    }
+
+    // Bare artifact container path /home/agent/.openclaude/{generated,uploads}/...
+    if (linkUrl.length === 0 && (ch === '/' || ch === 'f') && matchArtifactPrefixAt(text, i)) {
+      let end: number = i;
+      while (end < len && !isMediaPathStopChar(text.charAt(end))) {
+        end++;
+      }
+      const cleanToken: string = trimTrailingUrlPunct(text.substring(i, end));
+      const mediaCand: MediaEmbedCandidate | null = classifyMediaPath(cleanToken, true);
+      if (mediaCand !== null) {
+        pushInlineSpan(out, mediaCand.filename, bold, italic, strike, false, 'clarvy-media://' + mediaCand.url);
+        i += cleanToken.length;
         continue;
       }
     }
@@ -753,6 +1125,44 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
   const normalized: string = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const lines: string[] = normalized.split('\n');
   const cleanedLines: string[] = [];
+  const copyLines: string[] = [];
+  const emittedMediaUrls: Map<string, boolean> = new Map<string, boolean>();
+
+  const emitMediaBlockIfNew = (cand: MediaEmbedCandidate): void => {
+    if (cand.url.length === 0 || emittedMediaUrls.get(cand.url) === true) {
+      return;
+    }
+    emittedMediaUrls.set(cand.url, true);
+    result.blocks.push(buildMediaMarkdownBlock(cand));
+  };
+
+  const flushParagraphWithMedia = (): void => {
+    if (paragraphBuf.length === 0) {
+      return;
+    }
+    const rawPara: string = paragraphBuf.join('\n').trim();
+    flushParagraph(paragraphBuf, result.blocks);
+    if (rawPara.length > 0) {
+      const embeds: MediaEmbedCandidate[] = extractInlineMediaCandidates(rawPara);
+      for (let e: number = 0; e < embeds.length; e++) {
+        emitMediaBlockIfNew(embeds[e]);
+      }
+    }
+  };
+
+  const flushListWithMedia = (): void => {
+    if (listBuf.length === 0) {
+      return;
+    }
+    const joinedList: string = listBuf.join('\n');
+    flushList(listBuf, listOrdered, listStartNumber, result.blocks);
+    if (joinedList.length > 0) {
+      const embeds: MediaEmbedCandidate[] = extractInlineMediaCandidates(joinedList);
+      for (let e: number = 0; e < embeds.length; e++) {
+        emitMediaBlockIfNew(embeds[e]);
+      }
+    }
+  };
 
   const paragraphBuf: string[] = [];
   const quoteBuf: string[] = [];
@@ -900,11 +1310,14 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
     result.blocks.push(codeBlock);
 
     cleanedLines.push('```' + fenceLang.trim());
+    copyLines.push('```' + fenceLang.trim());
     for (let k: number = 0; k < fenceLines.length; k++) {
       cleanedLines.push(fenceLines[k]);
+      copyLines.push(fenceLines[k]);
     }
     if (closed) {
       cleanedLines.push('```');
+      copyLines.push('```');
     }
 
     resetFenceState();
@@ -927,9 +1340,9 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
     }
 
     if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
-      flushParagraph(paragraphBuf, result.blocks);
+      flushParagraphWithMedia();
       flushQuote(quoteBuf, result.blocks);
-      flushList(listBuf, listOrdered, listStartNumber, result.blocks);
+      flushListWithMedia();
       inFence = true;
       fenceChar = trimmed.charAt(0);
       fenceLang = trimmed.substring(3).trim();
@@ -938,35 +1351,62 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
     }
 
     if (trimmed.length === 0) {
-      flushParagraph(paragraphBuf, result.blocks);
+      flushParagraphWithMedia();
       flushQuote(quoteBuf, result.blocks);
-      flushList(listBuf, listOrdered, listStartNumber, result.blocks);
+      flushListWithMedia();
       cleanedLines.push('');
+      copyLines.push('');
+      continue;
+    }
+
+    // Standalone markdown image ![alt](url)
+    const standaloneImg: MediaEmbedCandidate | null = tryParseStandaloneMarkdownImage(trimmed);
+    if (standaloneImg !== null) {
+      flushParagraphWithMedia();
+      flushQuote(quoteBuf, result.blocks);
+      flushListWithMedia();
+      emitMediaBlockIfNew(standaloneImg);
+      cleanedLines.push(line);
+      copyLines.push(standaloneImg.alt.length > 0 ? standaloneImg.alt : standaloneImg.filename);
+      continue;
+    }
+
+    // Standalone container artifact path (bare or inline-code wrapped)
+    const standalonePath: MediaEmbedCandidate | null = classifyMediaPath(trimmed, true);
+    if (standalonePath !== null) {
+      flushParagraphWithMedia();
+      flushQuote(quoteBuf, result.blocks);
+      flushListWithMedia();
+      emitMediaBlockIfNew(standalonePath);
+      cleanedLines.push(line);
+      copyLines.push(standalonePath.filename);
       continue;
     }
 
     if (isHorizontalRule(trimmed)) {
-      flushParagraph(paragraphBuf, result.blocks);
+      flushParagraphWithMedia();
       flushQuote(quoteBuf, result.blocks);
-      flushList(listBuf, listOrdered, listStartNumber, result.blocks);
+      flushListWithMedia();
       const hrBlock: MarkdownBlock = new MarkdownBlock();
       hrBlock.type = 'hr';
       result.blocks.push(hrBlock);
       cleanedLines.push(line);
+      copyLines.push(line);
       continue;
     }
 
     const headingLevel: number = countHeadingLevel(trimmed);
     if (headingLevel > 0) {
-      flushParagraph(paragraphBuf, result.blocks);
+      flushParagraphWithMedia();
       flushQuote(quoteBuf, result.blocks);
-      flushList(listBuf, listOrdered, listStartNumber, result.blocks);
+      flushListWithMedia();
       const hBlock: MarkdownBlock = new MarkdownBlock();
       hBlock.type = 'heading';
       hBlock.level = headingLevel > 3 ? 3 : headingLevel;
       hBlock.text = trimmed.substring(headingLevel + 1).trim();
       result.blocks.push(hBlock);
       cleanedLines.push(line);
+      copyLines.push(line);
       continue;
     }
 
@@ -974,12 +1414,14 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
     if (i + 1 < lines.length && trimmed.includes('|') && isTableSeparatorLine(lines[i + 1])) {
       const headers: string[] = splitTableRow(line);
       if (headers.length > 0) {
-        flushParagraph(paragraphBuf, result.blocks);
+        flushParagraphWithMedia();
         flushQuote(quoteBuf, result.blocks);
-        flushList(listBuf, listOrdered, listStartNumber, result.blocks);
+        flushListWithMedia();
         cleanedLines.push(line);
+        copyLines.push(line);
         i += 1;
         cleanedLines.push(lines[i]);
+        copyLines.push(lines[i]);
 
         const rows: string[][] = [];
         while (i + 1 < lines.length) {
@@ -997,6 +1439,7 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
           }
           i += 1;
           cleanedLines.push(nextLine);
+          copyLines.push(nextLine);
           const rawCells: string[] = splitTableRow(nextLine);
           const normalizedRow: string[] = [];
           for (let c: number = 0; c < headers.length; c++) {
@@ -1016,35 +1459,37 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
     }
 
     if (trimmed.startsWith('>')) {
-      flushParagraph(paragraphBuf, result.blocks);
-      flushList(listBuf, listOrdered, listStartNumber, result.blocks);
+      flushParagraphWithMedia();
+      flushListWithMedia();
       let qText: string = trimmed.substring(1);
       if (qText.startsWith(' ')) {
         qText = qText.substring(1);
       }
       quoteBuf.push(qText);
       cleanedLines.push(line);
+      copyLines.push(line);
       continue;
     }
 
     if (isUnorderedListLine(trimmed)) {
-      flushParagraph(paragraphBuf, result.blocks);
+      flushParagraphWithMedia();
       flushQuote(quoteBuf, result.blocks);
       if (listBuf.length > 0 && listOrdered) {
-        flushList(listBuf, listOrdered, listStartNumber, result.blocks);
+        flushListWithMedia();
       }
       listOrdered = false;
       listStartNumber = 1;
       listBuf.push(stripListPrefix(trimmed));
       cleanedLines.push(line);
+      copyLines.push(line);
       continue;
     }
 
     if (isOrderedListLine(trimmed)) {
-      flushParagraph(paragraphBuf, result.blocks);
+      flushParagraphWithMedia();
       flushQuote(quoteBuf, result.blocks);
       if (listBuf.length > 0 && !listOrdered) {
-        flushList(listBuf, listOrdered, listStartNumber, result.blocks);
+        flushListWithMedia();
       }
       if (listBuf.length === 0) {
         listOrdered = true;
@@ -1052,22 +1497,25 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
       }
       listBuf.push(stripListPrefix(trimmed));
       cleanedLines.push(line);
+      copyLines.push(line);
       continue;
     }
 
     flushQuote(quoteBuf, result.blocks);
-    flushList(listBuf, listOrdered, listStartNumber, result.blocks);
+    flushListWithMedia();
     paragraphBuf.push(line);
     cleanedLines.push(line);
+    copyLines.push(line);
   }
 
   if (inFence) {
     finalizeFence(false);
   }
-  flushParagraph(paragraphBuf, result.blocks);
+  flushParagraphWithMedia();
   flushQuote(quoteBuf, result.blocks);
-  flushList(listBuf, listOrdered, listStartNumber, result.blocks);
+  flushListWithMedia();
 
   result.cleanedMarkdown = cleanedLines.join('\n').trim();
+  result.copyableMarkdown = copyLines.join('\n').trim();
   return result;
 }

@@ -2,6 +2,7 @@ package com.clarvy.android.net;
 
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Base64;
 
 import com.clarvy.android.model.HumanCopy;
 import com.clarvy.android.model.Models;
@@ -18,6 +19,8 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.Charset;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -153,6 +156,84 @@ public final class ClarvyApiClient {
                     body.put("remember", true);
 
                     HttpResp resp = executeRaw("POST", origin + "/api/auth/login", null, body.toString().getBytes(UTF8), false, READ_TIMEOUT_MS);
+                    if (resp.is2xx()) {
+                        JSONObject o = new JSONObject(resp.body);
+                        Models.AuthTokens tokens = new Models.AuthTokens();
+                        tokens.accessToken = optStr(o, "access_token");
+                        tokens.refreshToken = optStr(o, "refresh_token");
+                        tokens.accessExp = o.optLong("access_exp", 0L);
+                        tokens.refreshExp = o.optLong("refresh_exp", 0L);
+
+                        Models.UserProfile user = parseUserProfile(o.optJSONObject("user"));
+                        store.setBaseUrl(origin);
+                        store.saveTokens(tokens);
+                        store.saveUser(user);
+                        postSuccess(cb, user);
+                    } else {
+                        dispatchHttpError(resp, cb);
+                    }
+                } catch (Exception e) {
+                    postError(cb, 0, "NETWORK_ERROR", safeExceptionMessage(e));
+                }
+            }
+        });
+    }
+
+    public static final String NATIVE_AUTH_REDIRECT_URI = "openclaude://auth/callback";
+
+    public static String generatePkceVerifier() {
+        byte[] bytes = new byte[32];
+        new SecureRandom().nextBytes(bytes);
+        return Base64.encodeToString(bytes, Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
+    }
+
+    public static String computePkceS256(String verifier) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest((verifier != null ? verifier : "").getBytes(UTF8));
+            return Base64.encodeToString(digest, Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    public static String generateOAuthState() {
+        byte[] bytes = new byte[18];
+        new SecureRandom().nextBytes(bytes);
+        return "nat_" + Base64.encodeToString(bytes, Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
+    }
+
+    public String buildBrowserAuthorizeUrl(String baseUrl, String codeChallenge, String state) {
+        String origin = normalizeOrigin(baseUrl);
+        try {
+            return origin + "/auth/native/authorize?client_mode=native"
+                    + "&code_challenge=" + URLEncoder.encode(codeChallenge, "UTF-8")
+                    + "&code_challenge_method=S256"
+                    + "&redirect_uri=" + URLEncoder.encode(NATIVE_AUTH_REDIRECT_URI, "UTF-8")
+                    + "&state=" + URLEncoder.encode(state, "UTF-8");
+        } catch (Exception e) {
+            return origin + "/auth/native/authorize";
+        }
+    }
+
+    public void exchangeOAuthCode(final String baseUrl,
+                                  final String code,
+                                  final String codeVerifier,
+                                  final String redirectUri,
+                                  final Callback<Models.UserProfile> cb) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                String origin = normalizeOrigin(baseUrl);
+                try {
+                    JSONObject body = new JSONObject();
+                    body.put("code", code != null ? code.trim() : "");
+                    body.put("code_verifier", codeVerifier != null ? codeVerifier.trim() : "");
+                    body.put("redirect_uri", (redirectUri != null && redirectUri.trim().length() > 0)
+                            ? redirectUri.trim() : NATIVE_AUTH_REDIRECT_URI);
+
+                    HttpResp resp = executeRaw("POST", origin + "/api/auth/oauth/exchange", null,
+                            body.toString().getBytes(UTF8), false, READ_TIMEOUT_MS);
                     if (resp.is2xx()) {
                         JSONObject o = new JSONObject(resp.body);
                         Models.AuthTokens tokens = new Models.AuthTokens();
@@ -609,13 +690,18 @@ public final class ClarvyApiClient {
     }
 
     public void createSession(final String sessionId, final String title, final String modelId, final String projectId, final Callback<Boolean> cb) {
+        createSession(sessionId, "main", title, modelId, projectId, cb);
+    }
+
+    public void createSession(final String sessionId, final String agentId, final String title, final String modelId, final String projectId, final Callback<Boolean> cb) {
         executor.execute(new Runnable() {
             @Override
             public void run() {
                 try {
                     long now = System.currentTimeMillis();
+                    String resolvedAgent = (agentId != null && agentId.trim().length() > 0) ? agentId.trim() : "main";
                     JSONObject body = new JSONObject();
-                    body.put("agentId", "main");
+                    body.put("agentId", resolvedAgent);
                     if (title != null && title.length() > 0) {
                         body.put("title", title);
                     }

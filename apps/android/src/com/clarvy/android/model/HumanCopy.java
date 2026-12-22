@@ -161,7 +161,10 @@ public final class HumanCopy {
         if (c.contains("TURNSTILE") || c.contains("CAPTCHA") || c.contains("CHALLENGE")
                 || mLower.contains("turnstile") || mLower.contains("captcha")
                 || m.contains("人机验证") || m.contains("安全验证")) {
-            return "请在网页端完成安全验证后重试";
+            return "当前服务需要安全验证，请点按下方「网页安全登录」完成验证";
+        }
+        if ("SERVICE_RESTART".equals(c) || "ENGINE_RESTART".equals(c)) {
+            return "服务刚刚完成更新，已有进度已保留，可继续完成剩余内容。";
         }
         if ("INVALID_CREDENTIALS".equals(c) || "WRONG_PASSWORD".equals(c) || "BAD_CREDENTIALS".equals(c)) {
             return "邮箱或密码有误，请检查后重试";

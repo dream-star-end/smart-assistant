@@ -56,6 +56,10 @@ public final class ClarvyStore {
     private static final String KEY_ACTIVE_SESSION = "active_session_id";
     private static final String KEY_CACHED_SESSIONS = "cached_sessions_json";
     private static final String KEY_CACHED_SESSION_COUNT = "cached_session_count";
+    private static final String KEY_OAUTH_STATE = "pending_oauth_state";
+    private static final String KEY_OAUTH_VERIFIER = "pending_oauth_verifier";
+    private static final String KEY_OAUTH_ORIGIN = "pending_oauth_origin";
+    private static final String KEY_OAUTH_TS = "pending_oauth_ts";
 
     private static final String ANDROID_KEYSTORE = "AndroidKeyStore";
     private static final String KEYSTORE_ALIAS = "clarvy_auth_aes_v1";
@@ -133,6 +137,40 @@ public final class ClarvyStore {
 
     public List<Models.ServerPreset> getServerPresets() {
         return Models.ServerPreset.defaults();
+    }
+
+    public void savePendingOAuth(String state, String verifier, String origin) {
+        prefs.edit()
+                .putString(KEY_OAUTH_STATE, state != null ? state : "")
+                .putString(KEY_OAUTH_VERIFIER, verifier != null ? verifier : "")
+                .putString(KEY_OAUTH_ORIGIN, origin != null ? normalizeBaseUrl(origin) : DEFAULT_BASE_URL)
+                .putLong(KEY_OAUTH_TS, System.currentTimeMillis())
+                .apply();
+    }
+
+    public String getPendingOAuthState() {
+        return prefs.getString(KEY_OAUTH_STATE, "");
+    }
+
+    public String getPendingOAuthVerifier() {
+        return prefs.getString(KEY_OAUTH_VERIFIER, "");
+    }
+
+    public String getPendingOAuthOrigin() {
+        return prefs.getString(KEY_OAUTH_ORIGIN, DEFAULT_BASE_URL);
+    }
+
+    public long getPendingOAuthTs() {
+        return prefs.getLong(KEY_OAUTH_TS, 0L);
+    }
+
+    public void clearPendingOAuth() {
+        prefs.edit()
+                .remove(KEY_OAUTH_STATE)
+                .remove(KEY_OAUTH_VERIFIER)
+                .remove(KEY_OAUTH_ORIGIN)
+                .remove(KEY_OAUTH_TS)
+                .apply();
     }
 
     public String getAccessToken() {

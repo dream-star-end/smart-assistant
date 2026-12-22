@@ -16,6 +16,7 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.animation.Interpolator;
 import android.view.animation.PathInterpolator;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 
 /**
@@ -100,14 +101,14 @@ public final class ThemePalette {
             this.danger = 0xFFC22933;
             this.dangerSoft = 0x12C22933;
         } else {
-            this.bg = 0xFF161618;
-            this.surface = 0xFF1E1E21;
-            this.elevated = 0xFF28282C;
-            this.sidebar = 0xFF111112;
+            this.bg = 0xFF131316;
+            this.surface = 0xFF1C1C21;
+            this.elevated = 0xFF25252B;
+            this.sidebar = 0xFF101013;
             this.sidebarActive = 0x14FFFFFF;
-            this.bubble = 0xFF242428;
-            this.code = 0xFF121214;
-            this.skeleton = 0xFF323237;
+            this.bubble = 0xFF242429;
+            this.code = 0xFF101012;
+            this.skeleton = 0xFF2E2E34;
             this.hover = 0x0FF5F5F4;
             this.active = 0x1AF5F5F4;
             this.border = 0x16FFFFFF;
@@ -230,6 +231,12 @@ public final class ThemePalette {
     public static void applyTnum(TextView tv) {
         if (tv != null && Build.VERSION.SDK_INT >= 21) {
             tv.setFontFeatureSettings("tnum");
+        }
+    }
+
+    public static void tintProgress(ProgressBar pb, int color) {
+        if (pb != null && Build.VERSION.SDK_INT >= 21) {
+            pb.setIndeterminateTintList(ColorStateList.valueOf(color));
         }
     }
 

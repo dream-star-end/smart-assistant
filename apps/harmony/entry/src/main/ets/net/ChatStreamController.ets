@@ -303,6 +303,7 @@ export class ChatStreamController {
   private sessionMessages: Map<string, ChatMessage[]> = new Map<string, ChatMessage[]>();
   private streamingSessions: Map<string, boolean> = new Map<string, boolean>();
   private inFlightClientMsgIds: Map<string, string> = new Map<string, string>();
+  private sessionAgentIds: Map<string, string> = new Map<string, string>();
   private sessionLastFrameSeq: Map<string, number> = new Map<string, number>();
   private sessionFrameClientMsgId: Map<string, string> = new Map<string, string>();
   private rawAssistantTextMap: Map<string, string> = new Map<string, string>();
@@ -808,6 +809,22 @@ export class ChatStreamController {
     }
   }
 
+  setSessionAgentId(sessionId: string, agentId: string): void {
+    if (sessionId.length === 0) {
+      return;
+    }
+    const clean: string = agentId.trim();
+    this.sessionAgentIds.set(sessionId, clean.length > 0 ? clean : 'main');
+  }
+
+  private getSessionAgentId(sessionId: string): string {
+    const stored: string | undefined = this.sessionAgentIds.get(sessionId);
+    if (stored !== undefined && stored.trim().length > 0) {
+      return stored.trim();
+    }
+    return 'main';
+  }
+
   private sendHello(): void {
     const peers: HelloPeerPayload[] = [];
     const seen: Map<string, boolean> = new Map<string, boolean>();
@@ -821,7 +838,7 @@ export class ChatStreamController {
       const lastSeqVal: number | undefined = this.sessionLastFrameSeq.get(sid);
       const p: HelloPeerPayload = {
         peerId: sid,
-        agentId: 'main',
+        agentId: this.getSessionAgentId(sid),
         inFlight: inFlight,
         lastFrameSeq: lastSeqVal !== undefined ? lastSeqVal : 0
       };
@@ -1111,9 +1128,14 @@ export class ChatStreamController {
     text: string,
     modelId: string,
     effortLevel: string,
-    media: MediaAttachment[]
+    media: MediaAttachment[],
+    agentId: string = ''
   ): string {
     this.activeSessionId = sessionId;
+    if (agentId.trim().length > 0) {
+      this.setSessionAgentId(sessionId, agentId);
+    }
+    const resolvedAgentId: string = this.getSessionAgentId(sessionId);
     this.msgCounter++;
     const now: number = Date.now();
     const clientMessageId: string = 'cm_' + now.toString(36) + '_' + this.msgCounter.toString();
@@ -1165,7 +1187,7 @@ export class ChatStreamController {
       clientMessageId: clientMessageId,
       channel: 'webchat',
       peer: peer,
-      agentId: 'main',
+      agentId: resolvedAgentId,
       effortLevel: effortLevel.length > 0 ? effortLevel : null,
       clientDeviceClass: 'mobile',
       content: content,
@@ -1179,7 +1201,13 @@ export class ChatStreamController {
     return clientMessageId;
   }
 
-  retryUserMessage(sessionId: string, failedMsg: ChatMessage, modelId: string, effortLevel: string): string {
+  retryUserMessage(
+    sessionId: string,
+    failedMsg: ChatMessage,
+    modelId: string,
+    effortLevel: string,
+    agentId: string = ''
+  ): string {
     if (sessionId.length > 0) {
       const oldCmId: string = failedMsg.clientMessageId;
       if (oldCmId.length > 0) {
@@ -1206,7 +1234,7 @@ export class ChatStreamController {
       }
       this.sessionMessages.set(sessionId, filtered);
     }
-    return this.sendMessage(sessionId, failedMsg.text, modelId, effortLevel, failedMsg.media);
+    return this.sendMessage(sessionId, failedMsg.text, modelId, effortLevel, failedMsg.media, agentId);
   }
 
   stopGeneration(sessionId: string): void {
@@ -1217,7 +1245,7 @@ export class ChatStreamController {
       controlId: 'ctrl_stop_' + Date.now().toString(),
       channel: 'webchat',
       peer: peer,
-      agentId: 'main'
+      agentId: this.getSessionAgentId(sessionId)
     };
     if (cmId !== undefined && cmId.length > 0) {
       payload.clientMessageId = cmId;
@@ -1239,7 +1267,7 @@ export class ChatStreamController {
       controlId: 'ctrl_perm_' + Date.now().toString(),
       channel: 'webchat',
       peer: peer,
-      agentId: 'main',
+      agentId: this.getSessionAgentId(sessionId),
       requestId: requestId,
       behavior: behavior
     };
@@ -1825,8 +1853,11 @@ export class ChatStreamController {
     const code: string = frame.userError !== undefined && safeStr(frame.userError.code).length > 0
       ? safeStr(frame.userError.code)
       : safeStr(frame.code);
+    const isServiceRestart: boolean = code.trim().toUpperCase() === 'SERVICE_RESTART';
     const rawTitle: string = frame.userError !== undefined ? safeStr(frame.userError.title) : '';
-    const title: string = rawTitle.length > 0 ? rawTitle : '本次回复未能完成';
+    const title: string = isServiceRestart
+      ? '服务刚刚完成更新'
+      : (rawTitle.length > 0 ? rawTitle : '本次回复未能完成');
     const rawMessage: string = frame.userError !== undefined && safeStr(frame.userError.message).length > 0
       ? safeStr(frame.userError.message)
       : safeStr(frame.message);
@@ -1840,14 +1871,16 @@ export class ChatStreamController {
       let userMarkedError: boolean = false;
       if (cmId.length > 0) {
         this.clearAckTimer(cmId);
-        const list: ChatMessage[] = this.getSessionList(sessionId);
-        for (let i: number = list.length - 1; i >= 0; i--) {
-          if (list[i].role === 'user' && list[i].clientMessageId === cmId) {
-            list[i].status = 'error';
-            list[i].revision += 1;
-            list[i] = list[i].clone();
-            userMarkedError = true;
-            break;
+        if (!isServiceRestart) {
+          const list: ChatMessage[] = this.getSessionList(sessionId);
+          for (let i: number = list.length - 1; i >= 0; i--) {
+            if (list[i].role === 'user' && list[i].clientMessageId === cmId) {
+              list[i].status = 'error';
+              list[i].revision += 1;
+              list[i] = list[i].clone();
+              userMarkedError = true;
+              break;
+            }
           }
         }
       }
@@ -1872,7 +1905,7 @@ export class ChatStreamController {
       }
     }
 
-    if (this.listener !== null) {
+    if (this.listener !== null && !isServiceRestart) {
       this.listener.onErrorNotice(sessionId, title, message);
     }
   }

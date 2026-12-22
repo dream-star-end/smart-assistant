@@ -1,11 +1,9 @@
 package com.clarvy.android.ui;
 
-import android.app.AlertDialog;
 import android.app.DatePickerDialog;
 import android.app.Dialog;
 import android.app.TimePickerDialog;
 import android.content.Context;
-import android.content.DialogInterface;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -905,17 +903,20 @@ public final class TasksScreen extends FrameLayout {
     private void confirmDeleteReminder(final Models.CronJob job) {
         String content = resolveReminderContent(job);
         String preview = content.length() > 24 ? (content.substring(0, 24) + "…") : content;
-        new AlertDialog.Builder(getContext(), dialogThemeRes())
-                .setTitle("删除日程提醒")
-                .setMessage("确定要删除「" + preview + "」吗？删除后将不再提醒。")
-                .setNegativeButton("取消", null)
-                .setPositiveButton("删除", new DialogInterface.OnClickListener() {
+        ClarvyDialogs.showConfirm(
+                getContext(),
+                palette,
+                "删除日程提醒",
+                "确定要删除「" + preview + "」吗？删除后将不再提醒。",
+                "取消",
+                "删除",
+                true,
+                new Runnable() {
                     @Override
-                    public void onClick(DialogInterface dialog, int which) {
+                    public void run() {
                         if (api == null) {
                             return;
                         }
-                        ThemePalette.hapticConfirm(TasksScreen.this);
                         api.deleteCronJob(job.id, new ClarvyApiClient.Callback<Boolean>() {
                             @Override
                             public void onSuccess(Boolean data) {
@@ -945,8 +946,7 @@ public final class TasksScreen extends FrameLayout {
                             }
                         });
                     }
-                })
-                .show();
+                });
     }
 
     // ==================== CREATE REMINDER BOTTOM SHEET ====================

@@ -599,7 +599,7 @@ export struct SidebarDrawer {
           .alignItems(VerticalAlign.Center)
 
           Stack({ alignContent: Alignment.Center }) {
-            Image($r('app.media.ic_nav_plus'))
+            Image($r('app.media.ic_nav_new_chat'))
               .width(18)
               .height(18)
               .fillColor(this.colors.primaryFg)
@@ -631,7 +631,7 @@ export struct SidebarDrawer {
                 Text(this.searchText.trim().length > 0 ? '未找到匹配对话' : '暂无历史对话')
                   .fontSize(13.5)
                   .fontColor(this.colors.faint)
-                Text('点右上角 + 开始新对话')
+                Text('点右上角新建对话')
                   .fontSize(12)
                   .fontColor(this.colors.faint)
               }

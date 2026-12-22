@@ -83,6 +83,9 @@ export class SessionMeta {
     if (s.runState === 'running') {
       return 'running';
     }
+    if (s.lastErrorCode.trim().toUpperCase() === 'SERVICE_RESTART') {
+      return s.unread ? 'unread' : 'idle';
+    }
     if (
       s.lastOutcome === 'crashed' ||
       s.lastOutcome === 'executed_error' ||
@@ -361,6 +364,10 @@ export class MarkdownBlock {
   tableRows: string[][] = [];
   uiType: string = '';
   uiPayloadJson: string = '';
+  mediaUrl: string = '';
+  mediaAlt: string = '';
+  mediaKind: string = '';
+  filename: string = '';
 }
 
 export class InlineSpan {

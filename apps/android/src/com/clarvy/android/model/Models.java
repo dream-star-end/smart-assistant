@@ -317,7 +317,7 @@ public final class Models {
     }
 
     public static class MarkdownBlock {
-        // "heading"|"paragraph"|"quote"|"list"|"code"|"hr"|"table"|"ui_card"|"openui"
+        // "heading"|"paragraph"|"quote"|"list"|"code"|"hr"|"table"|"ui_card"|"openui"|"media"
         public String type = "paragraph";
         public int level = 0;
         public String language = "";
@@ -329,6 +329,11 @@ public final class Models {
         public List<List<String>> tableRows = new ArrayList<List<String>>();
         public String uiType = "";
         public String uiPayloadJson = "";
+        public String mediaKind = "";
+        public String mediaUrl = "";
+        public String mediaAlt = "";
+        public String filename = "";
+        public List<MediaAttachment> inlineMedia = new ArrayList<MediaAttachment>();
 
         public MarkdownBlock() {
         }

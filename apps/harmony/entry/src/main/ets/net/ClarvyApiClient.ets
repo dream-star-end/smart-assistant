@@ -366,6 +366,12 @@ interface LoginPayload {
   remember: boolean;
 }
 
+interface OAuthExchangePayload {
+  code: string;
+  code_verifier: string;
+  redirect_uri: string;
+}
+
 interface RefreshPayload {
   refresh_token: string;
   client_mode: string;
@@ -804,12 +810,16 @@ function parseHistoryMessages(rawList: RawHistoryMsgJson[]): ChatMessage[] {
 
       if (raw._userError !== undefined) {
         msg.errorCode = strVal(raw._userError.code);
+        const isServiceRestart: boolean = msg.errorCode.trim().toUpperCase() === 'SERVICE_RESTART';
         const rawTitle: string = strVal(raw._userError.title);
-        msg.errorTitle = rawTitle.length > 0 ? rawTitle : '本次回复未能完成';
+        msg.errorTitle = isServiceRestart
+          ? '服务刚刚完成更新'
+          : (rawTitle.length > 0 ? rawTitle : '本次回复未能完成');
         msg.errorMessage = humanizeError(0, msg.errorCode, strVal(raw._userError.message));
       } else if (raw._errorCode !== undefined && raw._errorCode.length > 0) {
         msg.errorCode = raw._errorCode;
-        msg.errorTitle = '本次回复未能完成';
+        const isServiceRestart: boolean = msg.errorCode.trim().toUpperCase() === 'SERVICE_RESTART';
+        msg.errorTitle = isServiceRestart ? '服务刚刚完成更新' : '本次回复未能完成';
         msg.errorMessage = humanizeError(0, raw._errorCode, strVal(raw._errorDetail));
       }
       result.push(msg);
@@ -1075,6 +1085,58 @@ export class ClarvyApiClient {
       return res;
     } catch (err) {
       return this.failResult<UserProfile>(raw, '解析登录响应失败');
+    }
+  }
+
+  async exchangeOAuthCode(
+    baseUrl: string,
+    code: string,
+    codeVerifier: string,
+    redirectUri: string
+  ): Promise<ApiResult<UserProfile>> {
+    const origin: string = this.normalizeOrigin(baseUrl);
+    const payload: OAuthExchangePayload = {
+      code: code.trim(),
+      code_verifier: codeVerifier.trim(),
+      redirect_uri: redirectUri.trim()
+    };
+    const headers: Record<string, string> = {
+      'X-OpenClaude-Client-Mode': 'native',
+      'Content-Type': 'application/json',
+      'Accept': 'application/json'
+    };
+    const raw: RawHttpResult = await this.executeRaw(
+      origin + '/api/auth/oauth/exchange',
+      http.RequestMethod.POST,
+      headers,
+      JSON.stringify(payload),
+      15000
+    );
+    if (raw.statusCode < 200 || raw.statusCode >= 300) {
+      return this.failResult<UserProfile>(raw, '网页授权验证失败，请重新登录');
+    }
+    try {
+      const json: LoginResponseJson = JSON.parse(raw.body) as LoginResponseJson;
+      const tokens: AuthTokens = new AuthTokens();
+      tokens.accessToken = strVal(json.access_token);
+      tokens.refreshToken = strVal(json.refresh_token);
+      tokens.accessExp = numVal(json.access_exp);
+      tokens.refreshExp = numVal(json.refresh_exp);
+      if (tokens.accessToken.length === 0) {
+        return this.failResult<UserProfile>(raw, '登录信息未能生效，请重试');
+      }
+      await this.store.setBaseUrl(origin);
+      await this.store.saveTokens(tokens);
+      const user: UserProfile = mapUserJson(json.user);
+      await this.store.saveUser(user);
+
+      const res: ApiResult<UserProfile> = new ApiResult<UserProfile>();
+      res.ok = true;
+      res.statusCode = raw.statusCode;
+      res.data = user;
+      return res;
+    } catch (err) {
+      return this.failResult<UserProfile>(raw, '解析网页授权响应失败');
     }
   }
 
@@ -1549,10 +1611,17 @@ export class ClarvyApiClient {
     }
   }
 
-  async createSession(sessionId: string, title: string, modelId: string, projectId: string): Promise<ApiResult<boolean>> {
+  async createSession(
+    sessionId: string,
+    title: string,
+    modelId: string,
+    projectId: string,
+    agentId: string = 'main'
+  ): Promise<ApiResult<boolean>> {
     const now: number = Date.now();
+    const resolvedAgentId: string = agentId.trim().length > 0 ? agentId.trim() : 'main';
     const payload: CreateSessionPayload = {
-      agentId: 'main',
+      agentId: resolvedAgentId,
       title: title,
       createdAt: now,
       lastAt: now

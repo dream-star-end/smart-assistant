@@ -1,4 +1,5 @@
 import { common, Want } from '@kit.AbilityKit';
+import { camera, cameraPicker } from '@kit.CameraKit';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { promptAction } from '@kit.ArkUI';
@@ -497,6 +498,44 @@ function isImageAttachment(att: MediaAttachment): boolean {
   return att.mimeType.toLowerCase().startsWith('image/');
 }
 
+function isImagePathOrExt(rawPath: string): boolean {
+  let clean: string = rawPath.trim().toLowerCase();
+  const qIdx: number = clean.indexOf('?');
+  if (qIdx >= 0) {
+    clean = clean.substring(0, qIdx);
+  }
+  return (
+    clean.endsWith('.png') ||
+    clean.endsWith('.jpg') ||
+    clean.endsWith('.jpeg') ||
+    clean.endsWith('.gif') ||
+    clean.endsWith('.webp') ||
+    clean.endsWith('.bmp') ||
+    clean.endsWith('.svg') ||
+    clean.endsWith('.avif') ||
+    clean.endsWith('.heic') ||
+    clean.endsWith('.heif')
+  );
+}
+
+function getFileTypeBadge(filename: string, mediaKind: string): string {
+  if (mediaKind === 'video') {
+    return '视频';
+  }
+  if (mediaKind === 'audio') {
+    return '音频';
+  }
+  const lower: string = filename.trim().toLowerCase();
+  const dotIdx: number = lower.lastIndexOf('.');
+  if (dotIdx > 0 && dotIdx < lower.length - 1) {
+    const ext: string = lower.substring(dotIdx + 1).toUpperCase();
+    if (ext.length <= 5) {
+      return ext;
+    }
+  }
+  return '文件';
+}
+
 function formatFileSize(bytes: number): string {
   if (bytes <= 0) {
     return '';
@@ -687,6 +726,7 @@ struct ChatMessageItem {
   onRegenerateMessage: (msg: ChatMessage) => void = () => {};
   onOpenExploreRoute: (path: string, title: string) => void = () => {};
   onPreviewImage: (signedUrl: string, title: string) => void = () => {};
+  onOpenMessageMenu: (msg: ChatMessage, cleanText: string) => void = () => {};
   onRespondPermission: (
     requestId: string,
     allow: boolean,
@@ -704,6 +744,7 @@ struct ChatMessageItem {
   @State parsed: ParsedAssistant = new ParsedAssistant();
   @State effectiveOptionGroups: OptionGroup[] = [];
   @State signedMediaTick: number = 0;
+  @State openingMediaUrl: string = '';
 
   @State thinkingToggled: boolean = false;
   @State toolsExpanded: boolean = false;
@@ -711,6 +752,8 @@ struct ChatMessageItem {
   @State selectedOptionKeys: string[] = [];
   @State submittedOptionGroupKeys: string[] = [];
   @State permAnswerKeys: string[] = [];
+  @State permOtherOpenKeys: string[] = [];
+  @State permCustomTick: number = 0;
 
   private copyResetTimer: number = -1;
   private lastRevision: number = -1;
@@ -718,6 +761,7 @@ struct ChatMessageItem {
   private parsedUiCards: Map<number, ParsedUiCard> = new Map<number, ParsedUiCard>();
   private signedUrlMap: Map<string, string> = new Map<string, string>();
   private signingInFlight: Map<string, boolean> = new Map<string, boolean>();
+  private permCustomInputs: Map<string, string> = new Map<string, string>();
   private isDisposed: boolean = false;
 
   aboutToAppear(): void {
@@ -773,6 +817,8 @@ struct ChatMessageItem {
           (blk.type === 'code' && (langLower === 'ui' || langLower === 'openui'))
         ) {
           this.parsedUiCards.set(i, parseUiCardBlock(blk));
+        } else if (blk.type === 'image' && blk.mediaUrl.length > 0) {
+          this.ensureUrlSigned(blk.mediaUrl);
         }
       }
       this.effectiveOptionGroups = fresh.optionGroups.length > 0 ? fresh.optionGroups : nextParsed.optionGroups;
@@ -790,42 +836,111 @@ struct ChatMessageItem {
     this.ensureMediaSigned(this.itemMsg.media);
   }
 
+  private ensureUrlSigned(rawUrl: string): void {
+    const trimmed: string = rawUrl.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    if (this.signedUrlMap.has(trimmed) || this.signingInFlight.has(trimmed)) {
+      return;
+    }
+    this.signingInFlight.set(trimmed, true);
+    this.api.signMediaUrl(trimmed).then((res: ApiResult<string>) => {
+      this.signingInFlight.delete(trimmed);
+      if (this.isDisposed) {
+        return;
+      }
+      if (res.ok && res.data !== null && res.data.length > 0) {
+        this.signedUrlMap.set(trimmed, res.data);
+        this.signedMediaTick += 1;
+      } else if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+        this.signedUrlMap.set(trimmed, trimmed);
+        this.signedMediaTick += 1;
+      }
+    }).catch(() => {
+      this.signingInFlight.delete(trimmed);
+      if (this.isDisposed) {
+        return;
+      }
+      if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+        this.signedUrlMap.set(trimmed, trimmed);
+        this.signedMediaTick += 1;
+      }
+    });
+  }
+
   private ensureMediaSigned(media: MediaAttachment[]): void {
     for (let i: number = 0; i < media.length; i++) {
       const att: MediaAttachment = media[i];
       if (!isImageAttachment(att)) {
         continue;
       }
-      const rawUrl: string = att.url.trim();
-      if (rawUrl.length === 0) {
-        continue;
+      this.ensureUrlSigned(att.url);
+    }
+  }
+
+  private openSignedMediaFile(rawUrl: string, filename: string, mediaKind: string): void {
+    const trimmed: string = rawUrl.trim();
+    if (trimmed.length === 0) {
+      promptAction.showToast({ message: '文件地址为空', duration: 1600 });
+      return;
+    }
+    triggerLightTap();
+    const isImage: boolean = mediaKind === 'image' || isImagePathOrExt(trimmed) || isImagePathOrExt(filename);
+    const cachedSigned: string | undefined = this.signedUrlMap.get(trimmed);
+    if (cachedSigned !== undefined && cachedSigned.length > 0) {
+      if (isImage) {
+        this.onPreviewImage(cachedSigned, filename);
+      } else {
+        this.launchSignedFileUrl(cachedSigned, filename);
       }
-      if (this.signedUrlMap.has(rawUrl) || this.signingInFlight.has(rawUrl)) {
-        continue;
+      return;
+    }
+    this.openingMediaUrl = trimmed;
+    this.api.signMediaUrl(trimmed).then((res: ApiResult<string>) => {
+      if (this.isDisposed) {
+        return;
       }
-      this.signingInFlight.set(rawUrl, true);
-      this.api.signMediaUrl(rawUrl).then((res: ApiResult<string>) => {
-        this.signingInFlight.delete(rawUrl);
-        if (this.isDisposed) {
-          return;
+      this.openingMediaUrl = '';
+      if (res.ok && res.data !== null && res.data.length > 0) {
+        this.signedUrlMap.set(trimmed, res.data);
+        this.signedMediaTick += 1;
+        if (isImage) {
+          this.onPreviewImage(res.data, filename);
+        } else {
+          this.launchSignedFileUrl(res.data, filename);
         }
-        if (res.ok && res.data !== null && res.data.length > 0) {
-          this.signedUrlMap.set(rawUrl, res.data);
-          this.signedMediaTick += 1;
-        } else if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) {
-          this.signedUrlMap.set(rawUrl, rawUrl);
-          this.signedMediaTick += 1;
+      } else if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+        if (isImage) {
+          this.onPreviewImage(trimmed, filename);
+        } else {
+          this.launchSignedFileUrl(trimmed, filename);
         }
-      }).catch(() => {
-        this.signingInFlight.delete(rawUrl);
-        if (this.isDisposed) {
-          return;
-        }
-        if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) {
-          this.signedUrlMap.set(rawUrl, rawUrl);
-          this.signedMediaTick += 1;
-        }
+      } else {
+        promptAction.showToast({ message: '暂时无法打开该文件，请稍后重试', duration: 2000 });
+      }
+    }).catch(() => {
+      if (this.isDisposed) {
+        return;
+      }
+      this.openingMediaUrl = '';
+      promptAction.showToast({ message: '获取文件预览链接失败，请检查网络', duration: 2000 });
+    });
+  }
+
+  private launchSignedFileUrl(signedUrl: string, title: string): void {
+    try {
+      const want: Want = {
+        action: 'ohos.want.action.viewData',
+        entities: ['entity.system.browsable'],
+        uri: signedUrl
+      };
+      const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+      ctx.startAbility(want).catch(() => {
+        this.onOpenExploreRoute(signedUrl, title.length > 0 ? title : '文件预览');
       });
+    } catch (_err) {
+      this.onOpenExploreRoute(signedUrl, title.length > 0 ? title : '文件预览');
     }
   }
 
@@ -849,6 +964,13 @@ struct ChatMessageItem {
   private handleInlineLinkClick(rawUrl: string): void {
     const trimmed: string = rawUrl.trim();
     if (trimmed.length === 0) {
+      return;
+    }
+    if (trimmed.startsWith('clarvy-media://')) {
+      const mediaPath: string = trimmed.substring('clarvy-media://'.length).trim();
+      const slashIdx: number = mediaPath.lastIndexOf('/');
+      const name: string = slashIdx >= 0 ? mediaPath.substring(slashIdx + 1) : mediaPath;
+      this.openSignedMediaFile(mediaPath, name, isImagePathOrExt(mediaPath) ? 'image' : 'file');
       return;
     }
     triggerLightTap();
@@ -1100,6 +1222,43 @@ struct ChatMessageItem {
     return b.items[liIdx];
   }
 
+  private getBlockMediaUrl(idx: number): string {
+    const b: MarkdownBlock | null = this.getBlock(idx);
+    return b !== null ? b.mediaUrl : '';
+  }
+
+  private getBlockMediaAlt(idx: number): string {
+    const b: MarkdownBlock | null = this.getBlock(idx);
+    return b !== null ? b.mediaAlt : '';
+  }
+
+  private getBlockMediaKind(idx: number): string {
+    const b: MarkdownBlock | null = this.getBlock(idx);
+    return b !== null ? b.mediaKind : 'file';
+  }
+
+  private getBlockFilename(idx: number): string {
+    const b: MarkdownBlock | null = this.getBlock(idx);
+    if (b === null) {
+      return '附件';
+    }
+    return b.filename.length > 0 ? b.filename : '附件';
+  }
+
+  private getCleanCopyText(): string {
+    if (this.parsed.copyableMarkdown.trim().length > 0) {
+      return this.parsed.copyableMarkdown.trim();
+    }
+    if (this.parsed.cleanedMarkdown.trim().length > 0) {
+      return this.parsed.cleanedMarkdown.trim();
+    }
+    return this.itemMsg.text;
+  }
+
+  private isServiceRestartError(): boolean {
+    return this.itemMsg.errorCode.trim().toUpperCase() === 'SERVICE_RESTART';
+  }
+
   private isThinkingExpanded(): boolean {
     const defaultOpen: boolean = this.itemMsg.streaming && this.itemMsg.text.trim().length === 0;
     return this.thinkingToggled ? !defaultOpen : defaultOpen;
@@ -1330,6 +1489,75 @@ struct ChatMessageItem {
       next.push(target);
     }
     this.permAnswerKeys = next;
+    if (!multi) {
+      const otherKey: string = this.getPermOtherKey(requestId, question);
+      const nextOther: string[] = [];
+      for (let k: number = 0; k < this.permOtherOpenKeys.length; k++) {
+        if (this.permOtherOpenKeys[k] !== otherKey) {
+          nextOther.push(this.permOtherOpenKeys[k]);
+        }
+      }
+      if (nextOther.length !== this.permOtherOpenKeys.length) {
+        this.permOtherOpenKeys = nextOther;
+      }
+    }
+  }
+
+  private getPermOtherKey(requestId: string, question: string): string {
+    return requestId + '||' + question;
+  }
+
+  private isPermOtherOpen(requestId: string, question: string): boolean {
+    const key: string = this.getPermOtherKey(requestId, question);
+    for (let i: number = 0; i < this.permOtherOpenKeys.length; i++) {
+      if (this.permOtherOpenKeys[i] === key) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private togglePermOther(requestId: string, question: string, multi: boolean): void {
+    triggerLightTap();
+    const key: string = this.getPermOtherKey(requestId, question);
+    const next: string[] = [];
+    let existed: boolean = false;
+    for (let i: number = 0; i < this.permOtherOpenKeys.length; i++) {
+      if (this.permOtherOpenKeys[i] === key) {
+        existed = true;
+      } else {
+        next.push(this.permOtherOpenKeys[i]);
+      }
+    }
+    if (!existed) {
+      next.push(key);
+      if (!multi) {
+        const prefix: string = requestId + '||' + question + '||';
+        const pruned: string[] = [];
+        for (let j: number = 0; j < this.permAnswerKeys.length; j++) {
+          if (this.permAnswerKeys[j].indexOf(prefix) !== 0) {
+            pruned.push(this.permAnswerKeys[j]);
+          }
+        }
+        this.permAnswerKeys = pruned;
+      }
+    }
+    this.permOtherOpenKeys = next;
+  }
+
+  private getPermCustomText(requestId: string, question: string): string {
+    if (this.permCustomTick < 0) {
+      return '';
+    }
+    const key: string = this.getPermOtherKey(requestId, question);
+    const val: string | undefined = this.permCustomInputs.get(key);
+    return val !== undefined ? val : '';
+  }
+
+  private setPermCustomText(requestId: string, question: string, value: string): void {
+    const key: string = this.getPermOtherKey(requestId, question);
+    this.permCustomInputs.set(key, value);
+    this.permCustomTick += 1;
   }
 
   private buildPermAnswerMap(perm: PermissionRequestItem): Map<string, string> {
@@ -1343,6 +1571,10 @@ struct ChatMessageItem {
         if (entry.indexOf(prefix) === 0) {
           chosen.push(entry.substring(prefix.length));
         }
+      }
+      const customVal: string = this.getPermCustomText(perm.requestId, q.question).trim();
+      if (customVal.length > 0 && this.isPermOtherOpen(perm.requestId, q.question)) {
+        chosen.push(customVal);
       }
       if (chosen.length > 0) {
         map.set(q.question, chosen.join(', '));
@@ -1448,18 +1680,32 @@ struct ChatMessageItem {
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .constraintSize({ maxWidth: 160 })
-                if (formatFileSize(att.size).length > 0) {
-                  Text(formatFileSize(att.size))
-                    .fontSize(10.5)
-                    .fontColor(this.colors.faint)
-                }
+                Text(formatFileSize(att.size).length > 0 ? formatFileSize(att.size) + ' · 点击打开' : '点击打开或下载')
+                  .fontSize(10.5)
+                  .fontColor(this.colors.faint)
               }
               .alignItems(HorizontalAlign.Start)
+
+              if (this.openingMediaUrl === att.url.trim()) {
+                LoadingProgress()
+                  .width(14)
+                  .height(14)
+                  .color(this.colors.accent)
+              } else {
+                Image($r('app.media.ic_nav_external'))
+                  .width(13)
+                  .height(13)
+                  .fillColor(this.colors.faint)
+              }
             }
             .padding({ left: 8, right: 10, top: 6, bottom: 6 })
             .backgroundColor(this.colors.surface)
             .borderRadius(10)
             .border({ width: 1, color: this.colors.border })
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              this.openSignedMediaFile(att.url, att.filename, att.kind);
+            })
           }
         }, (att: MediaAttachment, idx: number) => this.msgKey + '_att_' + idx.toString() + '_' + att.url + '_' + att.filename + '_' + this.signedMediaTick.toString())
       }
@@ -1957,6 +2203,13 @@ struct ChatMessageItem {
           offsetX: 0,
           offsetY: 1
         })
+        .gesture(
+          LongPressGesture({ repeat: false, duration: 450 })
+            .onAction(() => {
+              triggerConfirmTap();
+              this.onOpenMessageMenu(this.itemMsg, this.itemMsg.text);
+            })
+        )
       }
 
       if (this.itemMsg.status === 'sending') {
@@ -2133,6 +2386,120 @@ struct ChatMessageItem {
   MarkdownBlockByIndexBuilder(blockIdx: number) {
     if (this.isBlockUiCard(blockIdx)) {
       this.UiCardBlockBuilder(blockIdx)
+    } else if (this.getBlockType(blockIdx) === 'image') {
+      Column({ space: 6 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          if (this.getSignedImageUrl(this.getBlockMediaUrl(blockIdx)).length > 0) {
+            Image(this.getSignedImageUrl(this.getBlockMediaUrl(blockIdx)))
+              .width('100%')
+              .constraintSize({ minHeight: 120, maxHeight: 280 })
+              .objectFit(ImageFit.Cover)
+              .borderRadius(12)
+              .onClick(() => {
+                triggerLightTap();
+                this.onPreviewImage(
+                  this.getSignedImageUrl(this.getBlockMediaUrl(blockIdx)),
+                  this.getBlockMediaAlt(blockIdx).length > 0
+                    ? this.getBlockMediaAlt(blockIdx)
+                    : this.getBlockFilename(blockIdx)
+                );
+              })
+          } else {
+            Column({ space: 6 }) {
+              LoadingProgress()
+                .width(20)
+                .height(20)
+                .color(this.colors.accent)
+              Text(this.getBlockFilename(blockIdx))
+                .fontSize(12)
+                .fontColor(this.colors.faint)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: 200 })
+            }
+            .width('100%')
+            .height(140)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(HorizontalAlign.Center)
+            .backgroundColor(this.colors.surface)
+            .onClick(() => {
+              this.openSignedMediaFile(
+                this.getBlockMediaUrl(blockIdx),
+                this.getBlockFilename(blockIdx),
+                'image'
+              );
+            })
+          }
+        }
+        .width('100%')
+        .borderRadius(12)
+        .border({ width: 1, color: this.colors.border })
+        .clip(true)
+
+        if (this.getBlockMediaAlt(blockIdx).length > 0) {
+          Text(this.getBlockMediaAlt(blockIdx))
+            .fontSize(12)
+            .fontColor(this.colors.faint)
+            .width('100%')
+        }
+      }
+      .width('100%')
+    } else if (this.getBlockType(blockIdx) === 'file_card') {
+      Row({ space: 12 }) {
+        Column() {
+          Text(getFileTypeBadge(this.getBlockFilename(blockIdx), this.getBlockMediaKind(blockIdx)))
+            .fontSize(10.5)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.colors.accent)
+        }
+        .width(42)
+        .height(42)
+        .borderRadius(11)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .backgroundColor(this.colors.accentSoft)
+
+        Column({ space: 2 }) {
+          Text(this.getBlockFilename(blockIdx))
+            .fontSize(13.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.colors.fg)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.openingMediaUrl === this.getBlockMediaUrl(blockIdx).trim()
+            ? '正在获取预览链接…'
+            : '点击查看或下载文件')
+            .fontSize(11.5)
+            .fontColor(this.colors.faint)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        if (this.openingMediaUrl === this.getBlockMediaUrl(blockIdx).trim()) {
+          LoadingProgress()
+            .width(16)
+            .height(16)
+            .color(this.colors.accent)
+        } else {
+          Image($r('app.media.ic_nav_external'))
+            .width(16)
+            .height(16)
+            .fillColor(this.colors.muted)
+        }
+      }
+      .width('100%')
+      .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+      .backgroundColor(this.colors.surface)
+      .borderRadius(12)
+      .border({ width: 1, color: this.colors.border })
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        this.openSignedMediaFile(
+          this.getBlockMediaUrl(blockIdx),
+          this.getBlockFilename(blockIdx),
+          this.getBlockMediaKind(blockIdx)
+        );
+      })
     } else if (this.getBlockType(blockIdx) === 'hr') {
       Divider()
         .strokeWidth(1)
@@ -2443,6 +2810,57 @@ struct ChatMessageItem {
                     }
                   })
                 }, (opt: OptionItem, optIdx: number) => perm.requestId + '_qo_' + qIdx.toString() + '_' + optIdx.toString())
+
+                // Custom "Other" input option for AskUserQuestion
+                Row({ space: 10 }) {
+                  this.ChoiceIndicatorBuilder(
+                    this.isPermOtherOpen(perm.requestId, q.question),
+                    q.multi
+                  )
+                  Text('其他（自定义输入）')
+                    .fontSize(13.5)
+                    .fontColor(this.colors.fg)
+                    .layoutWeight(1)
+                }
+                .width('100%')
+                .constraintSize({ minHeight: 40 })
+                .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+                .borderRadius(9)
+                .backgroundColor(this.isPermOtherOpen(perm.requestId, q.question)
+                  ? this.colors.accentSoft
+                  : this.colors.bg)
+                .border({
+                  width: 1,
+                  color: this.isPermOtherOpen(perm.requestId, q.question)
+                    ? this.colors.accent
+                    : this.colors.border
+                })
+                .alignItems(VerticalAlign.Center)
+                .onClick(() => {
+                  if (!perm.settled) {
+                    this.togglePermOther(perm.requestId, q.question, q.multi);
+                  }
+                })
+
+                if (this.isPermOtherOpen(perm.requestId, q.question) && !perm.settled) {
+                  TextInput({
+                    text: this.getPermCustomText(perm.requestId, q.question),
+                    placeholder: '请输入自定义回答…'
+                  })
+                    .width('100%')
+                    .height(42)
+                    .fontSize(13.5)
+                    .fontColor(this.colors.fg)
+                    .placeholderColor(this.colors.faint)
+                    .caretColor(this.colors.accent)
+                    .backgroundColor(this.colors.bg)
+                    .borderRadius(9)
+                    .border({ width: 1, color: this.colors.borderStrong })
+                    .padding({ left: 12, right: 12 })
+                    .onChange((val: string) => {
+                      this.setPermCustomText(perm.requestId, q.question, val);
+                    })
+                }
               }
               .width('100%')
             }, (q: OptionGroup, qIdx: number) => perm.requestId + '_q_' + qIdx.toString())
@@ -2526,7 +2944,7 @@ struct ChatMessageItem {
         Column({ space: 10 }) {
           ForEach(this.parsed.blocks, (block: MarkdownBlock, blockIdx: number) => {
             this.MarkdownBlockByIndexBuilder(blockIdx)
-          }, (block: MarkdownBlock, blockIdx: number) => this.msgKey + '_b_' + blockIdx.toString() + '_' + block.type + '_' + block.uiType)
+          }, (block: MarkdownBlock, blockIdx: number) => this.msgKey + '_b_' + blockIdx.toString() + '_' + block.type + '_' + block.uiType + '_' + block.mediaUrl)
         }
         .width('100%')
       } else if (this.itemMsg.streaming && this.itemMsg.thinkingText.trim().length === 0 && this.itemMsg.tools.length === 0) {
@@ -2543,46 +2961,89 @@ struct ChatMessageItem {
       }
 
       if (this.itemMsg.errorCode.length > 0 || this.itemMsg.errorMessage.length > 0) {
-        Column({ space: 8 }) {
-          Column({ space: 4 }) {
-            Text(this.itemMsg.errorTitle.length > 0 ? this.itemMsg.errorTitle : '本次回复未能完成')
-              .fontSize(13.5)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.colors.danger)
-            if (this.getFriendlyErrorBody().length > 0) {
-              Text(this.getFriendlyErrorBody())
+        if (this.isServiceRestartError()) {
+          Column({ space: 8 }) {
+            Column({ space: 4 }) {
+              Text(this.itemMsg.errorTitle.length > 0 ? this.itemMsg.errorTitle : '服务刚刚完成更新')
+                .fontSize(13.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.colors.warning)
+              Text(this.getFriendlyErrorBody().length > 0
+                ? this.getFriendlyErrorBody()
+                : '回复已暂停在断点，点击下方按钮可从断点继续。')
                 .fontSize(12.5)
-                .fontColor(this.colors.danger)
+                .fontColor(this.colors.muted)
                 .lineHeight(18)
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+
+            if (!this.chatStreaming) {
+              Row() {
+                Text('从断点继续')
+                  .fontSize(12.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.colors.warning)
+                  .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                  .backgroundColor(this.colors.surface)
+                  .borderRadius(8)
+                  .border({ width: 1, color: this.colors.warning })
+                  .onClick(() => {
+                    triggerConfirmTap();
+                    this.onSendMessage('继续', []);
+                  })
+              }
+              .width('100%')
             }
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
-
-          if (!this.chatStreaming) {
-            Row() {
-              Text('重试')
-                .fontSize(12.5)
+          .padding(12)
+          .backgroundColor(this.colors.warningSoft)
+          .borderRadius(10)
+          .border({ width: 1, color: this.colors.warning })
+        } else {
+          Column({ space: 8 }) {
+            Column({ space: 4 }) {
+              Text(this.itemMsg.errorTitle.length > 0 ? this.itemMsg.errorTitle : '本次回复未能完成')
+                .fontSize(13.5)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.colors.danger)
-                .padding({ left: 12, right: 12, top: 5, bottom: 5 })
-                .backgroundColor(this.colors.surface)
-                .borderRadius(8)
-                .border({ width: 1, color: this.colors.danger })
-                .onClick(() => {
-                  triggerConfirmTap();
-                  this.onRegenerateMessage(this.itemMsg);
-                })
+              if (this.getFriendlyErrorBody().length > 0) {
+                Text(this.getFriendlyErrorBody())
+                  .fontSize(12.5)
+                  .fontColor(this.colors.danger)
+                  .lineHeight(18)
+              }
             }
             .width('100%')
+            .alignItems(HorizontalAlign.Start)
+
+            if (!this.chatStreaming) {
+              Row() {
+                Text('重试')
+                  .fontSize(12.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.colors.danger)
+                  .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+                  .backgroundColor(this.colors.surface)
+                  .borderRadius(8)
+                  .border({ width: 1, color: this.colors.danger })
+                  .onClick(() => {
+                    triggerConfirmTap();
+                    this.onRegenerateMessage(this.itemMsg);
+                  })
+              }
+              .width('100%')
+            }
           }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+          .padding(12)
+          .backgroundColor(this.colors.dangerSoft)
+          .borderRadius(10)
+          .border({ width: 1, color: this.colors.danger })
         }
-        .width('100%')
-        .alignItems(HorizontalAlign.Start)
-        .padding(12)
-        .backgroundColor(this.colors.dangerSoft)
-        .borderRadius(10)
-        .border({ width: 1, color: this.colors.danger })
       }
 
       if (this.effectiveOptionGroups.length > 0) {
@@ -2618,7 +3079,7 @@ struct ChatMessageItem {
             .border({ width: 0.5, color: this.colors.border })
             .alignItems(VerticalAlign.Center)
             .onClick(() => {
-              this.copyTextToPasteboard(this.msgKey + '_full', this.itemMsg.text);
+              this.copyTextToPasteboard(this.msgKey + '_full', this.getCleanCopyText());
             })
           }
 
@@ -2651,6 +3112,15 @@ struct ChatMessageItem {
     .width('100%')
     .alignItems(HorizontalAlign.Start)
     .padding({ left: 16, right: 16 })
+    .gesture(
+      LongPressGesture({ repeat: false, duration: 450 })
+        .onAction(() => {
+          if (!this.itemMsg.streaming) {
+            triggerConfirmTap();
+            this.onOpenMessageMenu(this.itemMsg, this.getCleanCopyText());
+          }
+        })
+    )
   }
 
   build() {
@@ -2686,6 +3156,98 @@ struct ChatMessageItem {
 
 function blockIdxOrZero(idx: number): number {
   return idx >= 0 ? idx : 0;
+}
+
+function stableKeyOfMessage(m: ChatMessage): string {
+  return m.localKey.length > 0 ? m.localKey : m.id;
+}
+
+class ChatMessageDataSource implements IDataSource {
+  private items: ChatMessage[] = [];
+  private listeners: DataChangeListener[] = [];
+
+  totalCount(): number {
+    return this.items.length;
+  }
+
+  getData(index: number): ChatMessage {
+    return this.items[index];
+  }
+
+  registerDataChangeListener(listener: DataChangeListener): void {
+    for (let i: number = 0; i < this.listeners.length; i++) {
+      if (this.listeners[i] === listener) {
+        return;
+      }
+    }
+    this.listeners.push(listener);
+  }
+
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    const next: DataChangeListener[] = [];
+    for (let i: number = 0; i < this.listeners.length; i++) {
+      if (this.listeners[i] !== listener) {
+        next.push(this.listeners[i]);
+      }
+    }
+    this.listeners = next;
+  }
+
+  private notifyReload(): void {
+    for (let i: number = 0; i < this.listeners.length; i++) {
+      this.listeners[i].onDataReloaded();
+    }
+  }
+
+  private notifyAdd(index: number): void {
+    for (let i: number = 0; i < this.listeners.length; i++) {
+      this.listeners[i].onDataAdd(index);
+    }
+  }
+
+  sync(nextList: ChatMessage[], changedKey: string, switchedSession: boolean): void {
+    if (nextList.length === 0) {
+      if (this.items.length > 0) {
+        this.items = [];
+        this.notifyReload();
+      }
+      return;
+    }
+
+    // Fast path 1: in-place streaming update of an existing message (ChatMessageItem updates via clarvy_msg_signal)
+    if (!switchedSession && this.items.length === nextList.length && changedKey.length > 0 && changedKey !== '*') {
+      let keysMatch: boolean = true;
+      for (let i: number = 0; i < nextList.length; i++) {
+        if (stableKeyOfMessage(this.items[i]) !== stableKeyOfMessage(nextList[i])) {
+          keysMatch = false;
+          break;
+        }
+      }
+      if (keysMatch) {
+        this.items = nextList.slice();
+        return;
+      }
+    }
+
+    // Fast path 2: appended 1 new item at tail
+    if (!switchedSession && nextList.length === this.items.length + 1) {
+      let prefixMatch: boolean = true;
+      for (let i: number = 0; i < this.items.length; i++) {
+        if (stableKeyOfMessage(this.items[i]) !== stableKeyOfMessage(nextList[i])) {
+          prefixMatch = false;
+          break;
+        }
+      }
+      if (prefixMatch) {
+        this.items = nextList.slice();
+        this.notifyAdd(this.items.length - 1);
+        return;
+      }
+    }
+
+    this.items = nextList.slice();
+    this.notifyReload();
+  }
 }
 
 @Component
@@ -2729,24 +3291,34 @@ export struct ChatView {
   @State nextSuggestions: string[] = [];
   @State isAtBottom: boolean = true;
 
-  @State activeSheet: string = ''; // '' | 'model' | 'attach'
+  @State activeSheet: string = ''; // '' | 'model' | 'attach' | 'msg_menu'
   @State sheetVisible: boolean = false;
   @State attachUploading: boolean = false;
+  @State menuTargetMsg: ChatMessage | null = null;
+  @State menuCleanText: string = '';
 
   @State previewImageUrl: string = '';
   @State previewImageTitle: string = '';
+  @State previewScale: number = 1.0;
+  @State previewOffsetX: number = 0;
+  @State previewOffsetY: number = 0;
 
   private listScroller: Scroller = new Scroller();
+  private messageDataSource: ChatMessageDataSource = new ChatMessageDataSource();
   private quickPrompts: QuickPromptCard[] = createQuickPrompts();
   private scrollTimer: number = -1;
   private prevFirstMsgKey: string = '';
   private messageMap: Map<string, ChatMessage> = new Map<string, ChatMessage>();
+  private previewPinchBase: number = 1.0;
+  private previewPanStartX: number = 0;
+  private previewPanStartY: number = 0;
 
   aboutToAppear(): void {
     this.providedColors = this.colors;
     this.chatStreaming = this.streaming;
     this.providedSessionId = this.activeSessionId;
     this.rebuildMessageIndex();
+    this.messageDataSource.sync(this.messages, '*', true);
     this.refreshNextSuggestions();
   }
 
@@ -2804,6 +3376,7 @@ export struct ChatView {
       this.lastAssistantKey = '';
       this.nextSuggestions = [];
       this.isAtBottom = true;
+      this.messageDataSource.sync([], '*', true);
       return;
     }
 
@@ -2820,6 +3393,7 @@ export struct ChatView {
         targetKey = this.getStableMsgKey(targetMsg);
       }
     }
+    this.messageDataSource.sync(this.messages, targetKey, switchedSession);
     this.msgSignal = targetKey + '|' + this.messageTick.toString();
 
     if (switchedSession) {
@@ -2929,14 +3503,105 @@ export struct ChatView {
     this.sheetVisible = true;
   }
 
+  private openMessageMenu(msg: ChatMessage, cleanText: string): void {
+    this.menuTargetMsg = msg;
+    this.menuCleanText = cleanText;
+    this.activeSheet = 'msg_menu';
+    this.sheetVisible = true;
+  }
+
   private closeActiveSheet(): void {
     this.sheetVisible = false;
     this.activeSheet = '';
+    this.menuTargetMsg = null;
+    this.menuCleanText = '';
+  }
+
+  private copyMenuCleanText(): void {
+    const textToCopy: string = this.menuCleanText.trim();
+    if (textToCopy.length === 0) {
+      promptAction.showToast({ message: '没有可复制的文本内容', duration: 1500 });
+      this.closeActiveSheet();
+      return;
+    }
+    triggerConfirmTap();
+    try {
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, textToCopy);
+      const sysPasteboard: pasteboard.SystemPasteboard = pasteboard.getSystemPasteboard();
+      sysPasteboard.setDataSync(data);
+      promptAction.showToast({ message: '已复制干净正文', duration: 1500 });
+    } catch (_err) {
+      promptAction.showToast({ message: '复制失败', duration: 1500 });
+    }
+    this.closeActiveSheet();
+  }
+
+  private resendMenuMessage(): void {
+    const target: ChatMessage | null = this.menuTargetMsg;
+    this.closeActiveSheet();
+    if (target === null || this.streaming) {
+      return;
+    }
+    triggerConfirmTap();
+    if (target.role === 'user') {
+      if (target.status === 'error') {
+        this.onRetryUserMessage(target);
+      } else {
+        const mediaCopy: MediaAttachment[] = [];
+        for (let i: number = 0; i < target.media.length; i++) {
+          mediaCopy.push(target.media[i].clone());
+        }
+        this.isAtBottom = true;
+        this.onSendMessage(target.text, mediaCopy);
+      }
+    } else {
+      this.onRegenerateMessage(target);
+    }
+  }
+
+  private openImagePreview(signedUrl: string, title: string): void {
+    this.previewScale = 1.0;
+    this.previewPinchBase = 1.0;
+    this.previewOffsetX = 0;
+    this.previewOffsetY = 0;
+    this.previewPanStartX = 0;
+    this.previewPanStartY = 0;
+    this.previewImageUrl = signedUrl;
+    this.previewImageTitle = title;
+  }
+
+  private closeImagePreview(): void {
+    this.previewImageUrl = '';
+    this.previewImageTitle = '';
+    this.previewScale = 1.0;
+    this.previewPinchBase = 1.0;
+    this.previewOffsetX = 0;
+    this.previewOffsetY = 0;
+  }
+
+  private togglePreviewDoubleTapZoom(): void {
+    triggerLightTap();
+    const anim: AnimateParam = { duration: 200, curve: Curve.FastOutSlowIn };
+    if (this.previewScale > 1.1) {
+      animateTo(anim, () => {
+        this.previewScale = 1.0;
+        this.previewOffsetX = 0;
+        this.previewOffsetY = 0;
+      });
+      this.previewPinchBase = 1.0;
+    } else {
+      animateTo(anim, () => {
+        this.previewScale = 2.2;
+        this.previewOffsetX = 0;
+        this.previewOffsetY = 0;
+      });
+      this.previewPinchBase = 2.2;
+    }
   }
 
   private buildSheetOptions(): SheetOptions {
-    if (this.activeSheet === 'attach') {
-      const attachOpts: SheetOptions = {
+    if (this.activeSheet === 'attach' || this.activeSheet === 'msg_menu') {
+      const compactOpts: SheetOptions = {
         detents: [230],
         dragBar: true,
         backgroundColor: this.colors.elevated,
@@ -2944,9 +3609,11 @@ export struct ChatView {
         onDisappear: () => {
           this.sheetVisible = false;
           this.activeSheet = '';
+          this.menuTargetMsg = null;
+          this.menuCleanText = '';
         }
       };
-      return attachOpts;
+      return compactOpts;
     }
     const opts: SheetOptions = {
       detents: [SheetSize.MEDIUM, SheetSize.LARGE],
@@ -3058,6 +3725,32 @@ export struct ChatView {
     this.pendingMedia = next;
   }
 
+  private async pickAndUploadCameraPhoto(): Promise<void> {
+    if (this.attachUploading) {
+      return;
+    }
+    triggerLightTap();
+    try {
+      const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+      const pickerProfile: cameraPicker.PickerProfile = {
+        cameraPosition: camera.CameraPosition.CAMERA_POSITION_BACK
+      };
+      const result: cameraPicker.PickerResult = await cameraPicker.pick(
+        ctx,
+        [cameraPicker.PickerMediaType.PHOTO],
+        pickerProfile
+      );
+      if (result.resultCode === 0 && result.resultUri !== undefined && result.resultUri.length > 0) {
+        await this.uploadSelectedUris([result.resultUri], true);
+      }
+    } catch (err) {
+      const e: BusinessError = err as BusinessError;
+      if (e.code !== undefined) {
+        promptAction.showToast({ message: '当前设备无法唤起系统相机', duration: 1800 });
+      }
+    }
+  }
+
   private async pickAndUploadImages(): Promise<void> {
     if (this.attachUploading) {
       return;
@@ -3151,25 +3844,11 @@ export struct ChatView {
     Scroll() {
       Column({ space: 20 }) {
         Column({ space: 10 }) {
-          Stack({ alignContent: Alignment.Center }) {
-            Column()
-              .width(48)
-              .height(48)
-              .borderRadius(14)
-              .linearGradient({
-                angle: 135,
-                colors: [
-                  ['#7EC2FF', 0.0],
-                  ['#2C84EC', 1.0]
-                ]
-              })
-            Text('C')
-              .fontSize(24)
-              .fontWeight(FontWeight.Bold)
-              .fontColor('#F7F8FA')
-          }
-          .width(48)
-          .height(48)
+          Image($r('app.media.ic_brand_mark'))
+            .width(52)
+            .height(52)
+            .borderRadius(14)
+            .objectFit(ImageFit.Contain)
 
           Text('你好，今天想推进什么？')
             .fontSize(20)
@@ -3348,7 +4027,7 @@ export struct ChatView {
 
   @Builder
   AttachmentSheetBuilder() {
-    // Strictly 2 native actions only: 相册图片 + 选择文件
+    // 3 native media actions: 拍照 + 相册图片 + 选择文件 (no environment switcher)
     Column({ space: 14 }) {
       Row() {
         Text('添加附件')
@@ -3371,26 +4050,54 @@ export struct ChatView {
       .width('100%')
       .alignItems(VerticalAlign.Center)
 
-      Row({ space: 12 }) {
-        Column({ space: 10 }) {
+      Row({ space: 10 }) {
+        Column({ space: 9 }) {
           Stack({ alignContent: Alignment.Center }) {
-            Image($r('app.media.ic_nav_image'))
-              .width(24)
-              .height(24)
+            Image($r('app.media.ic_nav_camera'))
+              .width(23)
+              .height(23)
               .fillColor(this.colors.accent)
           }
-          .width(46)
-          .height(46)
+          .width(44)
+          .height(44)
           .borderRadius(13)
           .backgroundColor(this.colors.accentSoft)
 
-          Text('相册图片')
-            .fontSize(14)
+          Text('拍照')
+            .fontSize(13.5)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.colors.fg)
         }
         .layoutWeight(1)
-        .padding({ top: 18, bottom: 18 })
+        .padding({ top: 16, bottom: 16 })
+        .backgroundColor(this.colors.bg)
+        .borderRadius(14)
+        .border({ width: 1, color: this.colors.border })
+        .alignItems(HorizontalAlign.Center)
+        .opacity(this.attachUploading ? 0.55 : 1.0)
+        .onClick(() => {
+          this.pickAndUploadCameraPhoto();
+        })
+
+        Column({ space: 9 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            Image($r('app.media.ic_nav_image'))
+              .width(23)
+              .height(23)
+              .fillColor(this.colors.accent)
+          }
+          .width(44)
+          .height(44)
+          .borderRadius(13)
+          .backgroundColor(this.colors.accentSoft)
+
+          Text('相册图片')
+            .fontSize(13.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.colors.fg)
+        }
+        .layoutWeight(1)
+        .padding({ top: 16, bottom: 16 })
         .backgroundColor(this.colors.bg)
         .borderRadius(14)
         .border({ width: 1, color: this.colors.border })
@@ -3400,25 +4107,25 @@ export struct ChatView {
           this.pickAndUploadImages();
         })
 
-        Column({ space: 10 }) {
+        Column({ space: 9 }) {
           Stack({ alignContent: Alignment.Center }) {
             Image($r('app.media.ic_nav_file'))
-              .width(24)
-              .height(24)
+              .width(23)
+              .height(23)
               .fillColor(this.colors.accent)
           }
-          .width(46)
-          .height(46)
+          .width(44)
+          .height(44)
           .borderRadius(13)
           .backgroundColor(this.colors.accentSoft)
 
           Text('选择文件')
-            .fontSize(14)
+            .fontSize(13.5)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.colors.fg)
         }
         .layoutWeight(1)
-        .padding({ top: 18, bottom: 18 })
+        .padding({ top: 16, bottom: 16 })
         .backgroundColor(this.colors.bg)
         .borderRadius(14)
         .border({ width: 1, color: this.colors.border })
@@ -3435,11 +4142,84 @@ export struct ChatView {
   }
 
   @Builder
+  MessageMenuSheetBuilder() {
+    Column({ space: 10 }) {
+      Row() {
+        Text('消息操作')
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.colors.fg)
+        Blank()
+        Text('取消')
+          .fontSize(14)
+          .fontColor(this.colors.muted)
+          .padding({ left: 10, right: 4, top: 4, bottom: 4 })
+          .onClick(() => {
+            triggerLightTap();
+            this.closeActiveSheet();
+          })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Row({ space: 10 }) {
+        Image($r('app.media.ic_nav_copy'))
+          .width(18)
+          .height(18)
+          .fillColor(this.colors.fg)
+        Text(this.menuTargetMsg !== null && this.menuTargetMsg.role === 'user' ? '复制内容' : '复制干净正文')
+          .fontSize(14.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.colors.fg)
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .height(48)
+      .padding({ left: 14, right: 14 })
+      .backgroundColor(this.colors.bg)
+      .borderRadius(12)
+      .border({ width: 1, color: this.colors.border })
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        this.copyMenuCleanText();
+      })
+
+      if (!this.streaming && this.menuTargetMsg !== null) {
+        Row({ space: 10 }) {
+          Image($r('app.media.ic_nav_refresh'))
+            .width(18)
+            .height(18)
+            .fillColor(this.colors.accent)
+          Text(this.menuTargetMsg.role === 'user' ? '重新发送' : '重新生成回答')
+            .fontSize(14.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.colors.fg)
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .height(48)
+        .padding({ left: 14, right: 14 })
+        .backgroundColor(this.colors.bg)
+        .borderRadius(12)
+        .border({ width: 1, color: this.colors.border })
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.resendMenuMessage();
+        })
+      }
+    }
+    .width('100%')
+    .padding({ left: 18, right: 18, top: 8, bottom: 24 })
+  }
+
+  @Builder
   ActiveSheetBuilder() {
     if (this.activeSheet === 'model') {
       this.ModelPickerSheetBuilder()
     } else if (this.activeSheet === 'attach') {
       this.AttachmentSheetBuilder()
+    } else if (this.activeSheet === 'msg_menu') {
+      this.MessageMenuSheetBuilder()
     }
   }
 
@@ -3452,8 +4232,7 @@ export struct ChatView {
           .height('100%')
           .backgroundColor('#F2000000')
           .onClick(() => {
-            this.previewImageUrl = '';
-            this.previewImageTitle = '';
+            this.closeImagePreview();
           })
 
         Column() {
@@ -3461,16 +4240,61 @@ export struct ChatView {
             .width('100%')
             .height('100%')
             .objectFit(ImageFit.Contain)
+            .scale({ x: this.previewScale, y: this.previewScale })
+            .translate({ x: this.previewOffsetX, y: this.previewOffsetY })
+            .gesture(
+              GestureGroup(
+                GestureMode.Parallel,
+                PinchGesture({ fingers: 2 })
+                  .onActionStart(() => {
+                    this.previewPinchBase = this.previewScale;
+                  })
+                  .onActionUpdate((event: GestureEvent) => {
+                    let nextScale: number = this.previewPinchBase * event.scale;
+                    if (nextScale < 0.8) {
+                      nextScale = 0.8;
+                    } else if (nextScale > 4.0) {
+                      nextScale = 4.0;
+                    }
+                    this.previewScale = nextScale;
+                  })
+                  .onActionEnd(() => {
+                    if (this.previewScale < 1.05) {
+                      const anim: AnimateParam = { duration: 180, curve: Curve.FastOutSlowIn };
+                      animateTo(anim, () => {
+                        this.previewScale = 1.0;
+                        this.previewOffsetX = 0;
+                        this.previewOffsetY = 0;
+                      });
+                      this.previewPinchBase = 1.0;
+                    } else {
+                      this.previewPinchBase = this.previewScale;
+                    }
+                  }),
+                TapGesture({ count: 2 })
+                  .onAction(() => {
+                    this.togglePreviewDoubleTapZoom();
+                  }),
+                PanGesture({ fingers: 1, distance: 6 })
+                  .onActionStart(() => {
+                    this.previewPanStartX = this.previewOffsetX;
+                    this.previewPanStartY = this.previewOffsetY;
+                  })
+                  .onActionUpdate((event: GestureEvent) => {
+                    if (this.previewScale > 1.05) {
+                      this.previewOffsetX = this.previewPanStartX + event.offsetX;
+                      this.previewOffsetY = this.previewPanStartY + event.offsetY;
+                    }
+                  })
+              )
+            )
         }
         .width('100%')
         .height('100%')
         .justifyContent(FlexAlign.Center)
         .alignItems(HorizontalAlign.Center)
-        .padding({ top: 56, bottom: 32, left: 12, right: 12 })
-        .onClick(() => {
-          this.previewImageUrl = '';
-          this.previewImageTitle = '';
-        })
+        .padding({ top: 56, bottom: 48, left: 12, right: 12 })
+        .clip(true)
 
         Row({ space: 10 }) {
           Text(this.previewImageTitle.length > 0 ? this.previewImageTitle : '图片预览')
@@ -3490,14 +4314,25 @@ export struct ChatView {
             .borderRadius(999)
             .onClick(() => {
               triggerLightTap();
-              this.previewImageUrl = '';
-              this.previewImageTitle = '';
+              this.closeImagePreview();
             })
         }
         .width('100%')
         .height(52)
         .padding({ left: 16, right: 16 })
         .alignItems(VerticalAlign.Center)
+
+        Row() {
+          Text(this.previewScale > 1.05 ? '双击还原 · 拖动查看细节' : '双指缩放 · 双击放大')
+            .fontSize(11.5)
+            .fontColor('#CCFFFFFF')
+            .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+            .backgroundColor('#55000000')
+            .borderRadius(999)
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+        .position({ x: 0, y: '92%' })
       }
       .width('100%')
       .height('100%')
@@ -3513,7 +4348,7 @@ export struct ChatView {
         } else {
           Stack({ alignContent: Alignment.BottomEnd }) {
             List({ space: 18, scroller: this.listScroller }) {
-              ForEach(this.messages, (msg: ChatMessage) => {
+              LazyForEach(this.messageDataSource, (msg: ChatMessage) => {
                 ListItem() {
                   ChatMessageItem({
                     api: this.api,
@@ -3535,8 +4370,10 @@ export struct ChatView {
                       this.onOpenExploreRoute(path, title);
                     },
                     onPreviewImage: (signedUrl: string, title: string) => {
-                      this.previewImageUrl = signedUrl;
-                      this.previewImageTitle = title;
+                      this.openImagePreview(signedUrl, title);
+                    },
+                    onOpenMessageMenu: (targetMsg: ChatMessage, cleanText: string) => {
+                      this.openMessageMenu(targetMsg, cleanText);
                     },
                     onRespondPermission: (
                       requestId: string,
@@ -3550,6 +4387,7 @@ export struct ChatView {
                 }
               }, (msg: ChatMessage) => this.getStableMsgKey(msg))
             }
+            .cachedCount(4)
             .width('100%')
             .height('100%')
             .padding({ top: 14, bottom: 10 })

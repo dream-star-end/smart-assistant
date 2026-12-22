@@ -609,6 +609,12 @@ export struct SettingsView {
 
       // 5. 关于从简（连点5次彩蛋）
       Row({ space: 10 }) {
+        Image($r('app.media.ic_brand_mark'))
+          .width(22)
+          .height(22)
+          .borderRadius(6)
+          .objectFit(ImageFit.Contain)
+
         Text('关于从简')
           .fontSize(15)
           .fontWeight(FontWeight.Medium)

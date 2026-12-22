@@ -17,6 +17,7 @@ import { ApiResult, ClarvyApiClient } from '../net/ClarvyApiClient';
 import { ChatStreamController, StreamListener } from '../net/ChatStreamController';
 import { resolveThemeColors, ThemeColors } from '../theme/ThemePalette';
 import { setHapticsEnabled, triggerLightTap } from '../utils/Haptics';
+import { ensureNotificationPermission, publishBackgroundNotice } from '../utils/LocalNotifier';
 import { LoginView } from '../components/LoginView';
 import { SidebarDrawer } from '../components/SidebarDrawer';
 import { ChatView, clearAssistantParseCache } from '../components/ChatView';
@@ -32,6 +33,7 @@ struct Index {
   @StorageProp('clarvy_bottom_inset_vp') bottomInsetVp: number = 0;
   @StorageProp('clarvy_keyboard_height_vp') @Watch('onKeyboardHeightChanged') keyboardHeightVp: number = 0;
   @StorageProp('clarvy_foreground_tick') @Watch('onForegroundTickChange') foregroundTick: number = 0;
+  @StorageProp('clarvy_in_background') inBackground: boolean = false;
 
   @State ready: boolean = false;
   @State loggedIn: boolean = false;
@@ -83,6 +85,7 @@ struct Index {
   private workbenchCanGoBack: boolean = false;
   private lastBackPressMs: number = 0;
   private edgeSwipeActive: boolean = false;
+  private prevStreamingBySession: Map<string, boolean> = new Map<string, boolean>();
 
   aboutToAppear(): void {
     const context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
@@ -148,6 +151,8 @@ struct Index {
 
   private syncSystemBarTheme(): void {
     const isDark: boolean = this.colors.dark;
+    AppStorage.setOrCreate<string>('clarvy_theme_mode', this.themeMode);
+    AppStorage.setOrCreate<boolean>('clarvy_effective_dark', isDark);
     const props: window.SystemBarProperties = {
       statusBarColor: '#00000000',
       navigationBarColor: '#00000000',
@@ -185,6 +190,7 @@ struct Index {
       this.hydrateCachedWorkspace();
       this.loggedIn = true;
       this.ready = true;
+      ensureNotificationPermission(context);
       this.syncWorkspaceData();
     } else {
       this.loggedIn = false;
@@ -211,6 +217,8 @@ struct Index {
         // Handled with precision changedMsgId via onMessageRevisionUpdated
       },
       onMessageRevisionUpdated: (sessionId: string, changedId: string, msgs: ChatMessage[], isStreaming: boolean) => {
+        const wasStreaming: boolean = this.prevStreamingBySession.get(sessionId) === true;
+        this.prevStreamingBySession.set(sessionId, isStreaming);
         if (sessionId === this.activeSessionId) {
           this.messages = msgs.slice();
           this.streaming = isStreaming;
@@ -224,16 +232,31 @@ struct Index {
         this.updateSessionRunStateLocal(sessionId, isStreaming ? 'running' : 'idle');
         if (!isStreaming) {
           this.store.scheduleSaveMessages(sessionId, msgs);
+          if (wasStreaming && this.inBackground) {
+            const meta: SessionMeta | null = this.findSessionById(sessionId);
+            const titleText: string = meta !== null && meta.title.trim().length > 0
+              ? '「' + meta.title.trim() + '」已生成新回复'
+              : '你的对话已生成新回复，点击查看';
+            publishBackgroundNotice('从简回复已完成', titleText);
+          }
         }
       },
       onPermissionRequest: (sessionId: string, request: PermissionRequestItem) => {
+        const noticeTitle: string = request.isAskUserQuestion ? '从简需要你的补充回答' : '收到新的操作确认请求';
         if (sessionId === this.activeSessionId) {
           this.changedMsgId = '';
           this.messageTick += 1;
           promptAction.showToast({
-            message: request.isAskUserQuestion ? '从简需要你的补充回答' : '收到新的操作确认请求',
+            message: noticeTitle,
             duration: 2000
           });
+        }
+        if (this.inBackground) {
+          const meta: SessionMeta | null = this.findSessionById(sessionId);
+          const body: string = meta !== null && meta.title.trim().length > 0
+            ? '「' + meta.title.trim() + '」等待你确认'
+            : '请打开从简查看并确认';
+          publishBackgroundNotice(noticeTitle, body);
         }
         this.refreshPendingCountSilent();
       },
@@ -277,6 +300,7 @@ struct Index {
     }
     const cachedSessions: SessionMeta[] = this.store.getCachedSessions();
     this.sessions = cachedSessions;
+    this.registerSessionAgentIds(cachedSessions);
     const savedActiveId: string = this.store.getActiveSessionId();
     if (savedActiveId.length > 0) {
       this.activeSessionId = savedActiveId;
@@ -335,6 +359,7 @@ struct Index {
       if (res.ok && res.data !== null) {
         const page: SessionPage = res.data;
         this.sessions = page.sessions;
+        this.registerSessionAgentIds(page.sessions);
         this.sessionsNextCursor = page.nextCursor;
         this.hasMoreSessions = page.hasMore;
         this.store.saveCachedSessions(page.sessions);
@@ -358,6 +383,28 @@ struct Index {
       }
     }
     return null;
+  }
+
+  private getSessionAgentId(sessionId: string): string {
+    const meta: SessionMeta | null = this.findSessionById(sessionId);
+    if (meta !== null && meta.agentId.trim().length > 0) {
+      return meta.agentId.trim();
+    }
+    for (let i: number = 0; i < this.remoteSearchSessions.length; i++) {
+      if (this.remoteSearchSessions[i].id === sessionId && this.remoteSearchSessions[i].agentId.trim().length > 0) {
+        return this.remoteSearchSessions[i].agentId.trim();
+      }
+    }
+    return 'main';
+  }
+
+  private registerSessionAgentIds(list: SessionMeta[]): void {
+    for (let i: number = 0; i < list.length; i++) {
+      const s: SessionMeta = list[i];
+      if (s.id.length > 0) {
+        this.stream.setSessionAgentId(s.id, s.agentId);
+      }
+    }
   }
 
   private updateSessionRunStateLocal(sessionId: string, runState: string): void {
@@ -472,8 +519,9 @@ struct Index {
     this.activeSessionId = newId;
     this.store.setActiveSessionId(newId);
     this.store.saveCachedSessions(nextSessions);
+    this.stream.setSessionAgentId(newId, meta.agentId);
     this.stream.setActiveSession(newId, []);
-    this.api.createSession(newId, title, this.selectedModelId, '').catch(() => {});
+    this.api.createSession(newId, title, this.selectedModelId, '', meta.agentId).catch(() => {});
     return newId;
   }
 
@@ -482,6 +530,7 @@ struct Index {
     this.page = 0;
     this.activeSessionId = session.id;
     this.store.setActiveSessionId(session.id);
+    this.stream.setSessionAgentId(session.id, session.agentId);
     if (session.modelId.length > 0) {
       this.selectedModelId = session.modelId;
     }
@@ -521,24 +570,28 @@ struct Index {
 
   private handleSendMessage(text: string, media: MediaAttachment[]): void {
     const sid: string = this.ensureSessionForSend(text);
+    const agentId: string = this.getSessionAgentId(sid);
+    this.stream.setSessionAgentId(sid, agentId);
     if (this.stream.getState() === 'DISCONNECTED') {
       this.stream.connect();
     }
     this.streaming = true;
     this.turnStatus = 'starting';
-    this.stream.sendMessage(sid, text, this.selectedModelId, this.selectedEffort, media);
+    this.stream.sendMessage(sid, text, this.selectedModelId, this.selectedEffort, media, agentId);
   }
 
   private handleRetryUserMessage(failedMsg: ChatMessage): void {
     if (this.activeSessionId.length === 0 || this.streaming) {
       return;
     }
+    const agentId: string = this.getSessionAgentId(this.activeSessionId);
+    this.stream.setSessionAgentId(this.activeSessionId, agentId);
     if (this.stream.getState() === 'DISCONNECTED') {
       this.stream.connect();
     }
     this.streaming = true;
     this.turnStatus = 'starting';
-    this.stream.retryUserMessage(this.activeSessionId, failedMsg, this.selectedModelId, this.selectedEffort);
+    this.stream.retryUserMessage(this.activeSessionId, failedMsg, this.selectedModelId, this.selectedEffort, agentId);
   }
 
   private handleRegenerateMessage(assistantMsg: ChatMessage): void {
@@ -669,6 +722,7 @@ struct Index {
       }
     }
     this.sessions = merged;
+    this.registerSessionAgentIds(incoming);
   }
 
   private handleRenameSession(session: SessionMeta, newTitle: string): void {
@@ -759,6 +813,12 @@ struct Index {
     this.store.saveUser(user);
     this.loggedIn = true;
     this.page = 0;
+    try {
+      const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+      ensureNotificationPermission(ctx);
+    } catch (_err) {
+      // Ignore context lookup errors
+    }
     this.syncWorkspaceData();
   }
 
@@ -951,9 +1011,9 @@ struct Index {
 
         // Right: New Chat Icon Button
         Stack({ alignContent: Alignment.Center }) {
-          Image($r('app.media.ic_nav_plus'))
-            .width(22)
-            .height(22)
+          Image($r('app.media.ic_nav_new_chat'))
+            .width(21)
+            .height(21)
             .fillColor(this.colors.fg)
         }
         .width(44)
@@ -1008,25 +1068,11 @@ struct Index {
     Stack({ alignContent: Alignment.TopStart }) {
       if (!this.ready) {
         Column({ space: 12 }) {
-          Stack({ alignContent: Alignment.Center }) {
-            Column()
-              .width(52)
-              .height(52)
-              .borderRadius(14)
-              .linearGradient({
-                angle: 135,
-                colors: [
-                  ['#7EC2FF', 0.0],
-                  ['#2C84EC', 1.0]
-                ]
-              })
-            Text('C')
-              .fontSize(26)
-              .fontWeight(FontWeight.Bold)
-              .fontColor('#F7F8FA')
-          }
-          .width(52)
-          .height(52)
+          Image($r('app.media.ic_brand_mark'))
+            .width(56)
+            .height(56)
+            .borderRadius(15)
+            .objectFit(ImageFit.Contain)
 
           Text('从简')
             .fontSize(20)

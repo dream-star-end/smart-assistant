@@ -414,6 +414,9 @@ export function humanizeError(statusCode: number, code: string, rawMessage: stri
   const raw: string = rawMessage.trim();
   const lowerRaw: string = raw.toLowerCase();
 
+  if (upperCode === 'SERVICE_RESTART' || upperCode === 'SERVER_RESTART') {
+    return '服务刚刚完成更新，回复已暂停在断点，点击下方按钮可从断点继续。';
+  }
   if (
     upperCode === 'TURNSTILE_FAILED' ||
     upperCode === 'TURNSTILE_REQUIRED' ||

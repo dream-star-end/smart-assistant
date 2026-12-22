@@ -28,7 +28,7 @@ class ExploreCardItem {
 @Component
 export struct WorkbenchView {
   api: ClarvyApiClient = new ClarvyApiClient(new ClarvyStore());
-  @Prop colors: ThemeColors = resolveThemeColors('light', false);
+  @Prop @Watch('onColorsChanged') colors: ThemeColors = resolveThemeColors('light', false);
   @Prop topInsetVp: number = 0;
   @Prop bottomInsetVp: number = 0;
   @Prop targetRoute: string = '';
@@ -116,6 +116,36 @@ export struct WorkbenchView {
 
   onBackTickChange(): void {
     this.handleBackAction();
+  }
+
+  onColorsChanged(): void {
+    this.syncThemeToWebPage();
+  }
+
+  private syncThemeToWebPage(): void {
+    if (!this.webMounted || !this.inWebMode) {
+      return;
+    }
+    const isDark: boolean = this.colors.dark;
+    const mode: string = isDark ? 'dark' : 'light';
+    const js: string =
+      '(function(){try{' +
+      'try{localStorage.setItem("oc_theme","' + mode + '");}catch(e){}' +
+      'var d=document.documentElement;' +
+      'if(d){' +
+      'd.classList.toggle("dark",' + (isDark ? 'true' : 'false') + ');' +
+      'd.setAttribute("data-theme","' + mode + '");' +
+      'd.style.colorScheme="' + mode + '";' +
+      '}' +
+      'window.dispatchEvent(new CustomEvent("clarvy-theme-change",{detail:{theme:"' + mode + '"}}));' +
+      '}catch(e){}})();';
+    try {
+      this.webController.runJavaScript(js).catch((_err: BusinessError) => {
+        // Ignore script injection failures before page commit
+      });
+    } catch (_err) {
+      // Ignore controller errors when detached
+    }
   }
 
   private handleBackAction(): void {
@@ -924,6 +954,7 @@ export struct WorkbenchView {
     if (url.length > 0) {
       this.currentUrl = url;
     }
+    this.syncThemeToWebPage();
   }
 
   private handlePageEnd(url: string): void {
@@ -932,6 +963,7 @@ export struct WorkbenchView {
     if (url.length > 0) {
       this.currentUrl = url;
     }
+    this.syncThemeToWebPage();
   }
 
   private handleProgressChange(progress: number): void {
@@ -1244,6 +1276,7 @@ export struct WorkbenchView {
               .width('100%')
               .height('100%')
               .backgroundColor(this.colors.bg)
+              .darkMode(this.colors.dark ? WebDarkMode.On : WebDarkMode.Off)
               .javaScriptAccess(true)
               .domStorageAccess(true)
               .onlineImageAccess(true)

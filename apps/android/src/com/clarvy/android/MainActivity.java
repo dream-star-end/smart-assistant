@@ -5,8 +5,10 @@ import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.database.Cursor;
+import android.graphics.Bitmap;
 import android.graphics.Insets;
 import android.graphics.PorterDuff;
 import android.graphics.Typeface;
@@ -17,6 +19,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -42,6 +45,8 @@ import com.clarvy.android.model.Models;
 import com.clarvy.android.net.AuthImageLoader;
 import com.clarvy.android.net.ChatStreamController;
 import com.clarvy.android.net.ClarvyApiClient;
+import com.clarvy.android.notify.LocalNotifier;
+import com.clarvy.android.storage.ClarvyShareProvider;
 import com.clarvy.android.storage.ClarvyStore;
 import com.clarvy.android.ui.ChatScreen;
 import com.clarvy.android.ui.DrawerController;
@@ -52,6 +57,9 @@ import com.clarvy.android.ui.ThemePalette;
 import com.clarvy.android.ui.WorkbenchScreen;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -71,6 +79,9 @@ public class MainActivity extends Activity {
     private static final int REQ_PICK_FILE = 1001;
     private static final int REQ_WEBVIEW_FILE_CHOOSER = 1002;
     private static final int REQ_PICK_IMAGE = 1003;
+    private static final int REQ_TAKE_PHOTO = 1004;
+    private static final int REQ_POST_NOTIFICATIONS = 1005;
+    private static final long OAUTH_PENDING_TTL_MS = 15L * 60L * 1000L;
     private static final int MAX_UPLOAD_BYTES = 20 * 1024 * 1024; // 20 MiB mobile safety cap
     private static final int SESSION_PAGE_SIZE = 60;
 
@@ -150,7 +161,11 @@ public class MainActivity extends Activity {
     private final List<Models.ChatProject> projects = new ArrayList<Models.ChatProject>();
     private final List<Models.ModelInfo> models = new ArrayList<Models.ModelInfo>();
     private final Set<String> knownServerSessionIds = new HashSet<String>();
+    private final Set<String> streamingSessionIds = new HashSet<String>();
     private boolean workbenchInitialized = false;
+    private boolean isAppInForeground = false;
+    private boolean notificationPermissionRequested = false;
+    private File pendingCameraFile = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -194,14 +209,161 @@ public class MainActivity extends Activity {
         } else {
             showLoginView();
         }
+        LocalNotifier.ensureChannels(this);
+        handleIncomingIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIncomingIntent(intent);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        isAppInForeground = true;
+        if (activeSessionId != null && !activeSessionId.isEmpty()) {
+            LocalNotifier.cancelForSession(this, activeSessionId);
+        }
         if (stream != null && store != null && store.hasSession()) {
             stream.onAppForeground();
         }
+    }
+
+    @Override
+    protected void onPause() {
+        isAppInForeground = false;
+        super.onPause();
+    }
+
+    private void requestNotificationsPermissionIfNeeded() {
+        if (notificationPermissionRequested || Build.VERSION.SDK_INT < 33) {
+            return;
+        }
+        notificationPermissionRequested = true;
+        try {
+            if (checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                    != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[] { "android.permission.POST_NOTIFICATIONS" }, REQ_POST_NOTIFICATIONS);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void handleIncomingIntent(Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        // 1. Handle local notification tap -> jump directly to target session or reminders
+        if (intent.getBooleanExtra(LocalNotifier.EXTRA_OPEN_REMINDERS, false)) {
+            intent.removeExtra(LocalNotifier.EXTRA_OPEN_REMINDERS);
+            if (store != null && store.hasSession()) {
+                openRemindersPage(0);
+            }
+            return;
+        }
+        String notifySid = intent.getStringExtra(LocalNotifier.EXTRA_SESSION_ID);
+        if (notifySid != null && !notifySid.trim().isEmpty()) {
+            intent.removeExtra(LocalNotifier.EXTRA_SESSION_ID);
+            if (store != null && store.hasSession()) {
+                navigateToPage(PAGE_CHAT);
+                selectSessionById(notifySid.trim(), true);
+                LocalNotifier.cancelForSession(this, notifySid.trim());
+            }
+            return;
+        }
+
+        // 2. Handle openclaude://auth/callback OAuth2 PKCE deep link
+        Uri data = intent.getData();
+        if (data == null) {
+            return;
+        }
+        if (!"openclaude".equalsIgnoreCase(data.getScheme())
+                || !"auth".equalsIgnoreCase(data.getHost())
+                || !"/callback".equals(data.getPath())) {
+            return;
+        }
+        // Clear URI data so configuration changes never replay one-time codes
+        intent.setData(null);
+
+        String errParam = data.getQueryParameter("error");
+        String codeParam = data.getQueryParameter("code");
+        String stateParam = data.getQueryParameter("state");
+        String profileHint = data.getQueryParameter("profile_hint");
+
+        String savedState = store.getPendingOAuthState();
+        String savedVerifier = store.getPendingOAuthVerifier();
+        String savedOrigin = store.getPendingOAuthOrigin();
+        long savedTs = store.getPendingOAuthTs();
+        store.clearPendingOAuth();
+
+        if (savedState == null || savedState.isEmpty()
+                || savedVerifier == null || savedVerifier.isEmpty()
+                || stateParam == null || !savedState.equals(stateParam)
+                || (savedTs > 0L && System.currentTimeMillis() - savedTs > OAUTH_PENDING_TTL_MS)) {
+            String msg = "登录授权已过期或校验失败，请重新发起网页安全登录";
+            if (loginView != null) {
+                loginView.showExternalError(msg);
+            } else {
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
+
+        if (errParam != null && !errParam.trim().isEmpty()) {
+            String msg = "access_denied".equalsIgnoreCase(errParam.trim())
+                    ? "已取消网页安全登录"
+                    : HumanCopy.friendlyError(401, errParam.trim(), "");
+            if (loginView != null) {
+                loginView.showExternalError(msg);
+            } else {
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
+
+        if (codeParam == null || codeParam.trim().length() < 8) {
+            String msg = "未收到有效登录授权码，请重试";
+            if (loginView != null) {
+                loginView.showExternalError(msg);
+            } else {
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
+
+        String targetOrigin = (savedOrigin != null && !savedOrigin.trim().isEmpty())
+                ? savedOrigin.trim()
+                : ((profileHint != null && !profileHint.trim().isEmpty()) ? profileHint.trim() : store.getBaseUrl());
+        if (loginView != null) {
+            loginView.setOAuthExchanging(true, "正在完成安全登录…");
+        }
+        api.exchangeOAuthCode(targetOrigin, codeParam.trim(), savedVerifier,
+                ClarvyApiClient.NATIVE_AUTH_REDIRECT_URI,
+                new ClarvyApiClient.Callback<Models.UserProfile>() {
+                    @Override
+                    public void onSuccess(Models.UserProfile user) {
+                        if (loginView != null) {
+                            loginView.setOAuthExchanging(false, "");
+                        }
+                        Toast.makeText(MainActivity.this, "登录成功", Toast.LENGTH_SHORT).show();
+                        showMainWorkspace();
+                    }
+
+                    @Override
+                    public void onError(int statusCode, String code, String message) {
+                        if (loginView != null) {
+                            loginView.setOAuthExchanging(false, "");
+                            loginView.showExternalError(HumanCopy.friendlyError(statusCode, code, message));
+                        } else {
+                            Toast.makeText(MainActivity.this,
+                                    HumanCopy.friendlyError(statusCode, code, message),
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
     }
 
     private void registerNetworkCallbackSafe() {
@@ -550,6 +712,11 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onRequestTakePhoto() {
+                openSystemCamera();
+            }
+
+            @Override
             public void onRequestPickImage() {
                 openSystemImagePicker();
             }
@@ -582,8 +749,37 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onSignMediaUrl(String path, final ChatScreen.MediaSignCallback cb) {
+                api.signMediaUrl(path, new ClarvyApiClient.Callback<String>() {
+                    @Override
+                    public void onSuccess(String data) {
+                        if (cb != null) {
+                            cb.onSigned(data);
+                        }
+                    }
+
+                    @Override
+                    public void onError(int statusCode, String code, String message) {
+                        if (cb != null) {
+                            cb.onFailed();
+                        }
+                    }
+                });
+            }
+
+            @Override
+            public void onOpenOrDownloadMedia(Models.MediaAttachment att, String resolvedUrl) {
+                openOrDownloadMediaFile(att, resolvedUrl);
+            }
+
+            @Override
             public void onRegenerateMessage(Models.ChatMessage assistantMsg) {
                 handleRegenerateMessage(assistantMsg);
+            }
+
+            @Override
+            public void onContinueFromRestart(Models.ChatMessage assistantMsg) {
+                handleSendMessage("继续", new ArrayList<Models.MediaAttachment>());
             }
 
             @Override
@@ -882,7 +1078,7 @@ public class MainActivity extends Activity {
                 ThemePalette.dp(this, 44), ThemePalette.dp(this, 44)));
 
         newChatIcon = new ImageView(this);
-        newChatIcon.setImageResource(R.drawable.ic_new_chat);
+        newChatIcon.setImageResource(R.drawable.ic_compose);
         FrameLayout.LayoutParams nciLp = new FrameLayout.LayoutParams(
                 ThemePalette.dp(this, 20), ThemePalette.dp(this, 20));
         nciLp.gravity = Gravity.CENTER;
@@ -1115,6 +1311,12 @@ public class MainActivity extends Activity {
 
             @Override
             public void onMessagesUpdated(String sessionId, List<Models.ChatMessage> messages, boolean streaming) {
+                boolean wasStreaming = streamingSessionIds.contains(sessionId);
+                if (streaming) {
+                    streamingSessionIds.add(sessionId);
+                } else {
+                    streamingSessionIds.remove(sessionId);
+                }
                 if (messages != null) {
                     store.saveCachedMessagesAsync(sessionId, messages, !streaming);
                 }
@@ -1125,6 +1327,11 @@ public class MainActivity extends Activity {
                     }
                 }
                 updateMenuRunningDot();
+                if (wasStreaming && !streaming && !isAppInForeground) {
+                    String preview = extractLastAssistantPreview(messages);
+                    LocalNotifier.notifyTurnCompleted(
+                            MainActivity.this, sessionId, resolveSessionTitle(sessionId), preview);
+                }
                 if (!streaming) {
                     refreshSessionListSilently();
                 }
@@ -1134,6 +1341,13 @@ public class MainActivity extends Activity {
             public void onPermissionRequest(String sessionId, Models.PermissionRequestItem request) {
                 if (activeSessionId.equals(sessionId) && chatScreen != null) {
                     chatScreen.scrollToBottom(true);
+                }
+                if (!isAppInForeground && request != null) {
+                    String summary = request.isAskUserQuestion
+                            ? "从简有几个选项需要你确认"
+                            : ("请求确认：" + HumanCopy.toolLabel(request.toolName));
+                    LocalNotifier.notifyApprovalNeeded(
+                            MainActivity.this, sessionId, resolveSessionTitle(sessionId), summary);
                 }
             }
 
@@ -1172,6 +1386,7 @@ public class MainActivity extends Activity {
     }
 
     private void bootstrapRemoteData() {
+        requestNotificationsPermissionIfNeeded();
         api.fetchMe(new ClarvyApiClient.Callback<Models.UserProfile>() {
             @Override
             public void onSuccess(Models.UserProfile data) {
@@ -1249,8 +1464,12 @@ public class MainActivity extends Activity {
                 sessions.addAll(fresh);
                 knownServerSessionIds.clear();
                 for (int i = 0; i < fresh.size(); i++) {
-                    if (fresh.get(i).id != null) {
-                        knownServerSessionIds.add(fresh.get(i).id);
+                    Models.SessionMeta sm = fresh.get(i);
+                    if (sm != null && sm.id != null) {
+                        knownServerSessionIds.add(sm.id);
+                        if (sm.agentId != null && !sm.agentId.trim().isEmpty()) {
+                            stream.setSessionAgentId(sm.id, sm.agentId.trim());
+                        }
                     }
                 }
                 sessionsNextCursor = page.nextCursor;
@@ -1371,6 +1590,7 @@ public class MainActivity extends Activity {
         if (session == null || session.id == null || session.id.trim().isEmpty()) {
             return;
         }
+        stream.setSessionAgentId(session.id.trim(), session.agentId);
         if (session.modelId != null && !session.modelId.trim().isEmpty()) {
             store.setSelectedModelId(session.modelId.trim());
             if (chatScreen != null) {
@@ -1388,6 +1608,8 @@ public class MainActivity extends Activity {
         final long seq = ++sessionLoadSeq;
         activeSessionId = sessionId;
         store.setActiveSessionId(sessionId);
+        stream.setSessionAgentId(sessionId, resolveSessionAgentId(sessionId));
+        LocalNotifier.cancelForSession(this, sessionId);
         if (drawer != null) {
             drawer.setActiveSessionId(sessionId);
         }
@@ -1588,8 +1810,10 @@ public class MainActivity extends Activity {
             startFreshLocalSession();
         }
         final String targetSessionId = activeSessionId;
+        final String agentId = resolveSessionAgentId(targetSessionId);
         final String modelId = store.getSelectedModelId();
         final String effort = store.getSelectedEffort();
+        stream.setSessionAgentId(targetSessionId, agentId);
 
         if (!knownServerSessionIds.contains(targetSessionId)) {
             String initialTitle = buildAutoSessionTitle(text);
@@ -1597,6 +1821,7 @@ public class MainActivity extends Activity {
 
             Models.SessionMeta localMeta = new Models.SessionMeta();
             localMeta.id = targetSessionId;
+            localMeta.agentId = agentId;
             localMeta.title = initialTitle;
             localMeta.modelId = modelId;
             localMeta.updatedAt = System.currentTimeMillis();
@@ -1608,7 +1833,7 @@ public class MainActivity extends Activity {
             }
             updateChatTopBarState();
 
-            api.createSession(targetSessionId, initialTitle, modelId, "", new ClarvyApiClient.Callback<Boolean>() {
+            api.createSession(targetSessionId, agentId, initialTitle, modelId, "", new ClarvyApiClient.Callback<Boolean>() {
                 @Override
                 public void onSuccess(Boolean ok) {
                     stream.sendMessage(targetSessionId, text, modelId, effort, attachments);
@@ -1623,6 +1848,62 @@ public class MainActivity extends Activity {
         }
 
         stream.sendMessage(targetSessionId, text, modelId, effort, attachments);
+    }
+
+    private String resolveSessionAgentId(String sessionId) {
+        if (sessionId != null && !sessionId.isEmpty()) {
+            for (int i = 0; i < sessions.size(); i++) {
+                Models.SessionMeta s = sessions.get(i);
+                if (s != null && sessionId.equals(s.id) && s.agentId != null && !s.agentId.trim().isEmpty()) {
+                    return s.agentId.trim();
+                }
+            }
+        }
+        return "main";
+    }
+
+    private String resolveSessionTitle(String sessionId) {
+        if (sessionId != null && !sessionId.isEmpty()) {
+            for (int i = 0; i < sessions.size(); i++) {
+                Models.SessionMeta s = sessions.get(i);
+                if (s != null && sessionId.equals(s.id) && s.title != null && !s.title.trim().isEmpty()) {
+                    return s.title.trim();
+                }
+            }
+        }
+        return getString(R.string.app_name);
+    }
+
+    private static String extractLastAssistantPreview(List<Models.ChatMessage> messages) {
+        if (messages == null || messages.isEmpty()) {
+            return "";
+        }
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            Models.ChatMessage m = messages.get(i);
+            if (m != null && "assistant".equals(m.role) && m.text != null && !m.text.trim().isEmpty()) {
+                return m.text.trim();
+            }
+        }
+        return "";
+    }
+
+    private void openOrDownloadMediaFile(final Models.MediaAttachment att, final String resolvedUrl) {
+        if (resolvedUrl == null || resolvedUrl.trim().isEmpty()) {
+            Toast.makeText(this, "文件链接不可用", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String url = resolvedUrl.trim();
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            String base = store != null ? store.getBaseUrl() : ClarvyStore.DEFAULT_BASE_URL;
+            url = base + (url.startsWith("/") ? url : ("/" + url));
+        }
+        try {
+            Intent viewIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(viewIntent);
+        } catch (Exception e) {
+            Toast.makeText(this, "无法打开该文件链接", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private String buildAutoSessionTitle(String text) {
@@ -1655,10 +1936,27 @@ public class MainActivity extends Activity {
         updateMenuRunningDot();
     }
 
+    private void openSystemCamera() {
+        try {
+            File dir = ClarvyShareProvider.getSharedDir(this);
+            File photoFile = new File(dir, "camera_" + System.currentTimeMillis() + ".jpg");
+            pendingCameraFile = photoFile;
+            Uri photoUri = ClarvyShareProvider.getUriForFile(this, photoFile);
+            Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            intent.putExtra(MediaStore.EXTRA_OUTPUT, photoUri);
+            intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(intent, REQ_TAKE_PHOTO);
+        } catch (Exception e) {
+            pendingCameraFile = null;
+            Toast.makeText(this, "无法打开相机，请检查设备相机应用", Toast.LENGTH_SHORT).show();
+        }
+    }
+
     private void openSystemImagePicker() {
         Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
         intent.setType("image/*");
         intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         try {
             startActivityForResult(Intent.createChooser(intent, "选择图片"), REQ_PICK_IMAGE);
         } catch (Exception e) {
@@ -1774,13 +2072,145 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        if (requestCode == REQ_TAKE_PHOTO) {
+            File captured = pendingCameraFile;
+            pendingCameraFile = null;
+            if (resultCode == RESULT_OK) {
+                if (captured != null && captured.exists() && captured.length() > 0L) {
+                    uploadLocalFile(captured, "image/jpeg");
+                } else if (data != null && data.getExtras() != null) {
+                    Object raw = data.getExtras().get("data");
+                    if (raw instanceof Bitmap) {
+                        uploadCapturedBitmap((Bitmap) raw);
+                    }
+                }
+            } else if (captured != null && captured.exists()) {
+                captured.delete();
+            }
+            return;
+        }
         if ((requestCode == REQ_PICK_FILE || requestCode == REQ_PICK_IMAGE)
                 && resultCode == RESULT_OK && data != null) {
-            final Uri uri = data.getData();
-            if (uri != null) {
-                uploadPickedFile(uri);
+            ClipData clip = data.getClipData();
+            if (clip != null && clip.getItemCount() > 0) {
+                int maxPick = Math.min(clip.getItemCount(), 4);
+                for (int i = 0; i < maxPick; i++) {
+                    Uri u = clip.getItemAt(i).getUri();
+                    if (u != null) {
+                        uploadPickedFile(u);
+                    }
+                }
+            } else {
+                final Uri uri = data.getData();
+                if (uri != null) {
+                    uploadPickedFile(uri);
+                }
             }
         }
+    }
+
+    private void uploadLocalFile(final File file, final String mime) {
+        Toast.makeText(this, "正在上传照片…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                FileInputStream fis = null;
+                try {
+                    if (file.length() > MAX_UPLOAD_BYTES) {
+                        mainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                Toast.makeText(MainActivity.this, "照片超过 20MB 限制", Toast.LENGTH_SHORT).show();
+                            }
+                        });
+                        return;
+                    }
+                    fis = new FileInputStream(file);
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    int read;
+                    while ((read = fis.read(buf)) != -1) {
+                        out.write(buf, 0, read);
+                    }
+                    final byte[] bytes = out.toByteArray();
+                    final String fname = file.getName();
+                    api.uploadFile(fname, mime, bytes, new ClarvyApiClient.Callback<Models.MediaAttachment>() {
+                        @Override
+                        public void onSuccess(Models.MediaAttachment att) {
+                            if (att != null && chatScreen != null) {
+                                if (att.filename == null || att.filename.isEmpty()) {
+                                    att.filename = fname;
+                                }
+                                chatScreen.addAttachment(att);
+                                Toast.makeText(MainActivity.this, "已添加照片", Toast.LENGTH_SHORT).show();
+                            }
+                        }
+
+                        @Override
+                        public void onError(int statusCode, String code, String message) {
+                            Toast.makeText(MainActivity.this,
+                                    "上传失败：" + HumanCopy.friendlyError(statusCode, code, message),
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    });
+                } catch (Exception e) {
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            Toast.makeText(MainActivity.this, "读取照片失败", Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                } finally {
+                    if (fis != null) {
+                        try {
+                            fis.close();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            }
+        }).start();
+    }
+
+    private void uploadCapturedBitmap(final Bitmap bitmap) {
+        Toast.makeText(this, "正在上传照片…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out);
+                    byte[] bytes = out.toByteArray();
+                    final String fname = "camera_" + System.currentTimeMillis() + ".jpg";
+                    api.uploadFile(fname, "image/jpeg", bytes, new ClarvyApiClient.Callback<Models.MediaAttachment>() {
+                        @Override
+                        public void onSuccess(Models.MediaAttachment att) {
+                            if (att != null && chatScreen != null) {
+                                if (att.filename == null || att.filename.isEmpty()) {
+                                    att.filename = fname;
+                                }
+                                chatScreen.addAttachment(att);
+                                Toast.makeText(MainActivity.this, "已添加照片", Toast.LENGTH_SHORT).show();
+                            }
+                        }
+
+                        @Override
+                        public void onError(int statusCode, String code, String message) {
+                            Toast.makeText(MainActivity.this,
+                                    "上传失败：" + HumanCopy.friendlyError(statusCode, code, message),
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    });
+                } catch (Exception e) {
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            Toast.makeText(MainActivity.this, "处理照片失败", Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                }
+            }
+        }).start();
     }
 
     private void uploadPickedFile(final Uri uri) {

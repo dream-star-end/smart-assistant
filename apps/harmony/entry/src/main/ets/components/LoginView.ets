@@ -1,3 +1,4 @@
+import { common, Want } from '@kit.AbilityKit';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { promptAction } from '@kit.ArkUI';
 import {
@@ -11,6 +12,14 @@ import { ApiResult, ClarvyApiClient } from '../net/ClarvyApiClient';
 import { resolveThemeColors, ThemeColors } from '../theme/ThemePalette';
 import { humanizeError, serverDisplayName } from '../utils/HumanCopy';
 import { triggerConfirmTap, triggerLightTap } from '../utils/Haptics';
+import {
+  buildNativeAuthorizeUrl,
+  generatePkcePair,
+  NATIVE_AUTH_REDIRECT_URI,
+  parseAuthCallbackUri,
+  ParsedAuthCallback,
+  PkcePair
+} from '../utils/PkceAuth';
 
 @Component
 export struct LoginView {
@@ -20,6 +29,7 @@ export struct LoginView {
   @Prop topInsetVp: number = 0;
   @Prop bottomInsetVp: number = 0;
   @StorageProp('clarvy_keyboard_height_vp') keyboardHeightVp: number = 0;
+  @StorageProp('clarvy_auth_callback_tick') @Watch('onAuthCallbackTick') authCallbackTick: number = 0;
   onLoginSuccess: (user: UserProfile, baseUrl: string) => void = () => {};
 
   @State presets: ServerPreset[] = defaultServerPresets();
@@ -31,8 +41,10 @@ export struct LoginView {
   @State passwordInput: string = '';
   @State tokenInput: string = '';
   @State submitting: boolean = false;
+  @State webAuthPending: boolean = false;
   @State tokenSubmitting: boolean = false;
   @State errorMessage: string = '';
+  @State errorNeedsWebAuth: boolean = false;
   @State tokenErrorMessage: string = '';
 
   @State devSheetVisible: boolean = false;
@@ -47,6 +59,134 @@ export struct LoginView {
       this.serverUrl = savedUrl;
     }
     this.customServerExpanded = !this.isPresetUrl(this.serverUrl);
+    this.consumePendingAuthCallback();
+  }
+
+  onAuthCallbackTick(): void {
+    if (this.authCallbackTick > 0) {
+      this.consumePendingAuthCallback();
+    }
+  }
+
+  private openExternalUrl(url: string): boolean {
+    try {
+      const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+      const want: Want = {
+        action: 'ohos.want.action.viewData',
+        entities: ['entity.system.browsable'],
+        uri: url
+      };
+      ctx.startAbility(want).catch((err: BusinessError) => {
+        if (err.code !== 0) {
+          promptAction.showToast({ message: '无法打开系统浏览器，请稍后重试', duration: 2000 });
+        }
+      });
+      return true;
+    } catch (err) {
+      const e: BusinessError = err as BusinessError;
+      if (e.code !== undefined) {
+        promptAction.showToast({ message: '无法打开系统浏览器，请稍后重试', duration: 2000 });
+      }
+      return false;
+    }
+  }
+
+  private handleWebAuthLaunch(): void {
+    if (this.submitting || this.webAuthPending) {
+      return;
+    }
+    const targetUrl: string = this.api.normalizeOrigin(this.serverUrl);
+    if (targetUrl.length === 0) {
+      this.errorMessage = '服务配置无效，请检查服务地址';
+      return;
+    }
+    triggerConfirmTap();
+    this.errorMessage = '';
+    this.errorNeedsWebAuth = false;
+    const pkce: PkcePair = generatePkcePair(targetUrl);
+    AppStorage.setOrCreate<string>('clarvy_pkce_state', pkce.state);
+    AppStorage.setOrCreate<string>('clarvy_pkce_verifier', pkce.codeVerifier);
+    AppStorage.setOrCreate<string>('clarvy_pkce_origin', targetUrl);
+    const authorizeUrl: string = buildNativeAuthorizeUrl(targetUrl, pkce);
+    if (this.openExternalUrl(authorizeUrl)) {
+      promptAction.showToast({ message: '已在浏览器中打开网页安全登录，完成后将自动返回', duration: 2400 });
+    }
+  }
+
+  private handleOpenWebRegisterOrReset(mode: string): void {
+    const targetUrl: string = this.api.normalizeOrigin(this.serverUrl);
+    if (targetUrl.length === 0) {
+      this.errorMessage = '服务配置无效，请检查服务地址';
+      return;
+    }
+    triggerLightTap();
+    if (mode === 'register') {
+      this.handleWebAuthLaunch();
+      return;
+    }
+    this.openExternalUrl(targetUrl + '/');
+  }
+
+  private consumePendingAuthCallback(): void {
+    const rawUri: string | undefined = AppStorage.get<string>('clarvy_auth_callback_uri');
+    if (rawUri === undefined || rawUri.trim().length === 0) {
+      return;
+    }
+    AppStorage.setOrCreate<string>('clarvy_auth_callback_uri', '');
+    const parsed: ParsedAuthCallback = parseAuthCallbackUri(rawUri);
+    if (!parsed.ok) {
+      this.errorMessage = '网页登录回调参数无效，请重新尝试网页登录';
+      return;
+    }
+    const expectedState: string | undefined = AppStorage.get<string>('clarvy_pkce_state');
+    const codeVerifier: string | undefined = AppStorage.get<string>('clarvy_pkce_verifier');
+    const savedOrigin: string | undefined = AppStorage.get<string>('clarvy_pkce_origin');
+    AppStorage.setOrCreate<string>('clarvy_pkce_state', '');
+    AppStorage.setOrCreate<string>('clarvy_pkce_verifier', '');
+    AppStorage.setOrCreate<string>('clarvy_pkce_origin', '');
+
+    if (expectedState === undefined || expectedState.length === 0 || parsed.state !== expectedState) {
+      this.errorMessage = '登录会话已过期或状态不匹配，请重新发起网页登录';
+      return;
+    }
+    if (parsed.isError) {
+      this.errorMessage = parsed.error === 'access_denied'
+        ? '你已取消网页授权登录'
+        : '网页登录未完成，请重试';
+      return;
+    }
+    if (codeVerifier === undefined || codeVerifier.length < 32) {
+      this.errorMessage = '本地授权校验信息已失效，请重新发起网页登录';
+      return;
+    }
+    const originCandidate: string = (savedOrigin !== undefined && savedOrigin.length > 0)
+      ? savedOrigin
+      : this.api.normalizeOrigin(this.serverUrl);
+    if (parsed.profileHint.length > 0) {
+      const normalizedHint: string = this.api.normalizeOrigin(parsed.profileHint);
+      if (normalizedHint.length > 0 && normalizedHint !== originCandidate) {
+        this.errorMessage = '网页授权实例与当前服务不一致，请重试';
+        return;
+      }
+    }
+    this.webAuthPending = true;
+    this.errorMessage = '';
+    this.errorNeedsWebAuth = false;
+    this.api.exchangeOAuthCode(originCandidate, parsed.code, codeVerifier, NATIVE_AUTH_REDIRECT_URI)
+      .then((res: ApiResult<UserProfile>) => {
+        this.webAuthPending = false;
+        if (res.ok && res.data !== null) {
+          this.onLoginSuccess(res.data, originCandidate);
+        } else {
+          this.errorMessage = this.formatLoginError(res.errorCode, res.errorMessage, res.statusCode);
+        }
+      })
+      .catch((err: Object) => {
+        this.webAuthPending = false;
+        const e: BusinessError = err as BusinessError;
+        const rawMsg: string = e.message !== undefined ? e.message : '';
+        this.errorMessage = humanizeError(0, '', rawMsg);
+      });
   }
 
   private isPresetUrl(url: string): boolean {
@@ -240,11 +380,22 @@ export struct LoginView {
     triggerConfirmTap();
     this.submitting = true;
     this.errorMessage = '';
+    this.errorNeedsWebAuth = false;
     this.api.loginWithPassword(targetUrl, email, password).then((res: ApiResult<UserProfile>) => {
       this.submitting = false;
       if (res.ok && res.data !== null) {
         this.onLoginSuccess(res.data, targetUrl);
       } else {
+        const upperCode: string = res.errorCode.trim().toUpperCase();
+        const lowerMsg: string = res.errorMessage.toLowerCase();
+        this.errorNeedsWebAuth = (
+          upperCode === 'TURNSTILE_FAILED' ||
+          upperCode === 'TURNSTILE_REQUIRED' ||
+          upperCode === 'CAPTCHA_REQUIRED' ||
+          upperCode === 'VERIFICATION_REQUIRED' ||
+          lowerMsg.indexOf('turnstile') >= 0 ||
+          lowerMsg.indexOf('captcha') >= 0
+        );
         this.errorMessage = this.formatLoginError(res.errorCode, res.errorMessage, res.statusCode);
       }
     }).catch((err: Object) => {
@@ -309,31 +460,20 @@ export struct LoginView {
   @Builder
   BrandLogoBuilder() {
     Stack({ alignContent: Alignment.Center }) {
-      Column()
-        .width(60)
-        .height(60)
+      Image($r('app.media.ic_brand_mark'))
+        .width(64)
+        .height(64)
+        .objectFit(ImageFit.Contain)
         .borderRadius(17)
-        .linearGradient({
-          angle: 135,
-          colors: [
-            ['#7EC2FF', 0.0],
-            ['#2C84EC', 1.0]
-          ]
-        })
         .shadow({
           radius: 18,
-          color: '#332C84EC',
+          color: this.colors.shadowPop,
           offsetX: 0,
           offsetY: 6
         })
-      Text('C')
-        .fontSize(29)
-        .fontWeight(FontWeight.Bold)
-        .fontColor('#F7F8FA')
-        .fontFamily('HarmonyOS Sans SC')
     }
-    .width(60)
-    .height(60)
+    .width(64)
+    .height(64)
     .onClick(() => {
       this.handleLogoTap();
     })
@@ -399,20 +539,40 @@ export struct LoginView {
       .alignItems(HorizontalAlign.Start)
 
       if (this.errorMessage.length > 0) {
-        Row({ space: 8 }) {
-          Circle()
-            .width(6)
-            .height(6)
-            .fill(this.colors.danger)
-            .margin({ top: 6 })
-          Text(this.errorMessage)
-            .fontSize(12.5)
-            .fontColor(this.colors.danger)
-            .lineHeight(18)
-            .layoutWeight(1)
+        Column({ space: 8 }) {
+          Row({ space: 8 }) {
+            Circle()
+              .width(6)
+              .height(6)
+              .fill(this.colors.danger)
+              .margin({ top: 6 })
+            Text(this.errorMessage)
+              .fontSize(12.5)
+              .fontColor(this.colors.danger)
+              .lineHeight(18)
+              .layoutWeight(1)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Top)
+
+          if (this.errorNeedsWebAuth) {
+            Row() {
+              Text('前往网页安全登录 →')
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.colors.accent)
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .backgroundColor(this.colors.surface)
+                .borderRadius(8)
+                .border({ width: 1, color: this.colors.accent })
+                .onClick(() => {
+                  this.handleWebAuthLaunch();
+                })
+            }
+            .width('100%')
+          }
         }
         .width('100%')
-        .alignItems(VerticalAlign.Top)
         .padding({ left: 12, right: 12, top: 10, bottom: 10 })
         .backgroundColor(this.colors.dangerSoft)
         .borderRadius(10)
@@ -442,6 +602,35 @@ export struct LoginView {
         if (this.canSubmitPassword()) {
           this.handlePasswordSubmit();
         }
+      })
+
+      Row({ space: 8 }) {
+        if (this.webAuthPending) {
+          LoadingProgress()
+            .width(15)
+            .height(15)
+            .color(this.colors.accent)
+        } else {
+          Image($r('app.media.ic_nav_external'))
+            .width(15)
+            .height(15)
+            .fillColor(this.colors.fg)
+        }
+        Text(this.webAuthPending ? '正在完成网页授权...' : '使用网页安全登录')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.colors.fg)
+      }
+      .width('100%')
+      .height(44)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .borderRadius(12)
+      .backgroundColor(this.colors.bg)
+      .border({ width: 1, color: this.colors.borderStrong })
+      .opacity(this.webAuthPending ? 0.72 : 1.0)
+      .onClick(() => {
+        this.handleWebAuthLaunch();
       })
     }
     .width('100%')
@@ -732,11 +921,35 @@ export struct LoginView {
 
         this.AuthCardBuilder()
 
-        Text('请使用你的从简账号登录')
-          .fontSize(12.5)
+        Row({ space: 14 }) {
+          Text('注册账号')
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.colors.muted)
+            .padding({ left: 6, right: 6, top: 4, bottom: 4 })
+            .onClick(() => {
+              this.handleOpenWebRegisterOrReset('register');
+            })
+          Text('·')
+            .fontSize(13)
+            .fontColor(this.colors.faint)
+          Text('找回密码')
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.colors.muted)
+            .padding({ left: 6, right: 6, top: 4, bottom: 4 })
+            .onClick(() => {
+              this.handleOpenWebRegisterOrReset('reset');
+            })
+        }
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+
+        Text('支持网页安全验证与账号快捷授权')
+          .fontSize(12)
           .fontColor(this.colors.faint)
           .textAlign(TextAlign.Center)
-          .padding({ top: 4, bottom: 4 })
+          .padding({ top: 2, bottom: 4 })
       }
       .width('100%')
       .constraintSize({ maxWidth: 440 })

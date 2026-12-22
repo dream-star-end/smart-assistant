@@ -17,26 +17,69 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<number>('clarvy_bottom_inset_vp', 0);
     AppStorage.setOrCreate<number>('clarvy_keyboard_height_vp', 0);
     AppStorage.setOrCreate<number>('clarvy_foreground_tick', 0);
+    AppStorage.setOrCreate<boolean>('clarvy_in_background', false);
+    AppStorage.setOrCreate<string>('clarvy_theme_mode', 'system');
+    AppStorage.setOrCreate<boolean>('clarvy_effective_dark', this.currentSystemDark);
+    AppStorage.setOrCreate<string>('clarvy_auth_callback_uri', '');
+    AppStorage.setOrCreate<number>('clarvy_auth_callback_tick', 0);
+    this.captureIncomingWant(want);
+  }
+
+  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    hilog.info(DOMAIN, TAG, 'EntryAbility onNewWant');
+    AppStorage.setOrCreate<boolean>('clarvy_in_background', false);
+    AppStorage.setOrCreate<number>('clarvy_foreground_tick', Date.now());
+    this.captureIncomingWant(want);
+  }
+
+  private captureIncomingWant(want: Want | undefined): void {
+    if (want === undefined || want === null) {
+      return;
+    }
+    const rawUri: string = want.uri !== undefined && want.uri !== null ? want.uri.trim() : '';
+    if (rawUri.length === 0) {
+      return;
+    }
+    if (rawUri.startsWith('openclaude://auth/callback')) {
+      hilog.info(DOMAIN, TAG, 'Captured auth callback deep link');
+      AppStorage.setOrCreate<string>('clarvy_auth_callback_uri', rawUri);
+      AppStorage.setOrCreate<number>('clarvy_auth_callback_tick', Date.now());
+    }
   }
 
   onForeground(): void {
     hilog.info(DOMAIN, TAG, 'EntryAbility onForeground');
+    AppStorage.setOrCreate<boolean>('clarvy_in_background', false);
     AppStorage.setOrCreate<number>('clarvy_foreground_tick', Date.now());
+    this.updateSystemBarForTheme(this.resolveEffectiveDark());
   }
 
   onBackground(): void {
     hilog.info(DOMAIN, TAG, 'EntryAbility onBackground');
+    AppStorage.setOrCreate<boolean>('clarvy_in_background', true);
   }
 
   onConfigurationUpdate(newConfig: Configuration): void {
     this.syncColorMode(newConfig.colorMode);
-    this.updateSystemBarForTheme(this.currentSystemDark);
+    this.updateSystemBarForTheme(this.resolveEffectiveDark());
+  }
+
+  private resolveEffectiveDark(): boolean {
+    const mode: string | undefined = AppStorage.get<string>('clarvy_theme_mode');
+    if (mode === 'dark') {
+      return true;
+    }
+    if (mode === 'light') {
+      return false;
+    }
+    return this.currentSystemDark;
   }
 
   private syncColorMode(colorMode: ConfigurationConstant.ColorMode | undefined): void {
     const isDark: boolean = colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
     this.currentSystemDark = isDark;
     AppStorage.setOrCreate<boolean>('clarvy_system_dark', isDark);
+    AppStorage.setOrCreate<boolean>('clarvy_effective_dark', this.resolveEffectiveDark());
   }
 
   private updateSystemBarForTheme(isDark: boolean): void {
@@ -90,10 +133,10 @@ export default class EntryAbility extends UIAbility {
       try {
         const win: window.Window = windowStage.getMainWindowSync();
         this.mainWindow = win;
-        this.updateSystemBarForTheme(this.currentSystemDark);
+        this.updateSystemBarForTheme(this.resolveEffectiveDark());
         win.setWindowLayoutFullScreen(true).then((): void => {
           this.applyAvoidAreas(win);
-          this.updateSystemBarForTheme(this.currentSystemDark);
+          this.updateSystemBarForTheme(this.resolveEffectiveDark());
         }).catch((fsErr: BusinessError): void => {
           hilog.warn(DOMAIN, TAG, 'setWindowLayoutFullScreen failed: %{public}s', fsErr.message);
           AppStorage.setOrCreate<number>('clarvy_top_inset_vp', 0);

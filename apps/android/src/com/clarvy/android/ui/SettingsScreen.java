@@ -1,9 +1,7 @@
 package com.clarvy.android.ui;
 
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
-import android.content.DialogInterface;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -1083,14 +1081,17 @@ public final class SettingsScreen extends FrameLayout {
     // ==================== CLEAR CACHE & LOGOUT ====================
 
     private void confirmClearCache() {
-        new AlertDialog.Builder(getContext(), dialogThemeRes())
-                .setTitle("清理缓存")
-                .setMessage("将清理本地消息与图片缓存，不影响云端对话与登录状态，确定要清理吗？")
-                .setNegativeButton("取消", null)
-                .setPositiveButton("清理", new DialogInterface.OnClickListener() {
+        ClarvyDialogs.showConfirm(
+                getContext(),
+                palette,
+                "清理缓存",
+                "将清理本地消息与图片缓存，不影响云端对话与登录状态，确定要清理吗？",
+                "取消",
+                "清理",
+                false,
+                new Runnable() {
                     @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        ThemePalette.hapticConfirm(SettingsScreen.this);
+                    public void run() {
                         final Context appCtx = getContext().getApplicationContext();
                         SETTINGS_IO_EXECUTOR.execute(new Runnable() {
                             @Override
@@ -1108,8 +1109,7 @@ public final class SettingsScreen extends FrameLayout {
                             }
                         });
                     }
-                })
-                .show();
+                });
     }
 
     private static File getImageCacheDir(Context ctx) {
@@ -1153,18 +1153,20 @@ public final class SettingsScreen extends FrameLayout {
     }
 
     private void confirmLogout() {
-        new AlertDialog.Builder(getContext(), dialogThemeRes())
-                .setTitle("退出登录")
-                .setMessage("退出后需要重新登录当前账号，确定要退出吗？")
-                .setNegativeButton("取消", null)
-                .setPositiveButton("退出登录", new DialogInterface.OnClickListener() {
+        ClarvyDialogs.showConfirm(
+                getContext(),
+                palette,
+                "退出登录",
+                "退出后需要重新登录当前账号，确定要退出吗？",
+                "取消",
+                "退出登录",
+                true,
+                new Runnable() {
                     @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        ThemePalette.hapticConfirm(SettingsScreen.this);
+                    public void run() {
                         performLogout();
                     }
-                })
-                .show();
+                });
     }
 
     private void performLogout() {

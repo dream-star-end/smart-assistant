@@ -109,6 +109,33 @@ public final class ChatStreamController {
         return lastPingRttMs;
     }
 
+    public void setSessionAgentId(final String sessionId, final String agentId) {
+        if (sessionId == null || sessionId.trim().isEmpty()) {
+            return;
+        }
+        final String safeSid = sessionId.trim();
+        final String safeAgent = (agentId != null && !agentId.trim().isEmpty()) ? agentId.trim() : "main";
+        SessionStreamState st = getOrCreateSessionState(safeSid);
+        synchronized (st) {
+            st.agentId = safeAgent;
+        }
+    }
+
+    private static String resolveAgentId(SessionStreamState st) {
+        if (st != null && st.agentId != null && st.agentId.trim().length() > 0) {
+            return st.agentId.trim();
+        }
+        return "main";
+    }
+
+    public static boolean isServiceRestartCode(String code) {
+        if (code == null || code.trim().isEmpty()) {
+            return false;
+        }
+        String upper = code.trim().toUpperCase(Locale.US);
+        return "SERVICE_RESTART".equals(upper) || "ENGINE_RESTART".equals(upper);
+    }
+
     public void connect() {
         executor.execute(new Runnable() {
             @Override
@@ -482,7 +509,7 @@ public final class ChatStreamController {
             peer.put("kind", "dm");
             frame.put("peer", peer);
 
-            frame.put("agentId", "main");
+            frame.put("agentId", resolveAgentId(st));
             if (modelId != null && modelId.trim().length() > 0) {
                 frame.put("model", modelId.trim());
             }
@@ -538,7 +565,7 @@ public final class ChatStreamController {
                     peer.put("id", sessionId);
                     peer.put("kind", "dm");
                     frame.put("peer", peer);
-                    frame.put("agentId", "main");
+                    frame.put("agentId", resolveAgentId(st));
                     if (st.inFlightClientMessageId.length() > 0) {
                         frame.put("clientMessageId", st.inFlightClientMessageId);
                     }
@@ -587,7 +614,7 @@ public final class ChatStreamController {
                     peer.put("id", sessionId);
                     peer.put("kind", "dm");
                     frame.put("peer", peer);
-                    frame.put("agentId", "main");
+                    frame.put("agentId", resolveAgentId(st));
                     frame.put("requestId", requestId);
                     frame.put("behavior", behavior);
 
@@ -1121,7 +1148,7 @@ public final class ChatStreamController {
     private static JSONObject buildHelloPeer(String sid, SessionStreamState st) throws Exception {
         JSONObject p = new JSONObject();
         p.put("peerId", sid);
-        p.put("agentId", "main");
+        p.put("agentId", resolveAgentId(st));
         p.put("inFlight", st.streaming);
         p.put("lastFrameSeq", st.lastFrameSeq);
         if (st.streaming && st.inFlightClientMessageId.length() > 0) {
@@ -1878,8 +1905,13 @@ public final class ChatStreamController {
                 rawMessage = um;
             }
         }
-        String friendlyMsg = HumanCopy.friendlyError(0, code, rawMessage);
-        if (title.length() == 0 || "请求异常".equals(title)) {
+        final boolean isServiceRestart = isServiceRestartCode(code);
+        String friendlyMsg = isServiceRestart
+                ? "服务刚刚完成更新，已有进度已保留，可点按下方继续完成剩余内容。"
+                : HumanCopy.friendlyError(0, code, rawMessage);
+        if (isServiceRestart) {
+            title = "服务刚刚完成更新";
+        } else if (title.length() == 0 || "请求异常".equals(title)) {
             title = "操作未能完成";
         }
 
@@ -1891,22 +1923,24 @@ public final class ChatStreamController {
                 cancelAckTimer(targetCmId);
             }
             synchronized (st) {
-                // P1-5: Mark unfinished user message as error so user can retry
-                for (int i = st.messages.size() - 1; i >= 0; i--) {
-                    Models.ChatMessage um = st.messages.get(i);
-                    if (!"user".equals(um.role)) {
-                        continue;
-                    }
-                    if (targetCmId.length() > 0) {
-                        if (targetCmId.equals(um.clientMessageId)) {
-                            if (!"replied".equals(um.status)) {
-                                um.status = "error";
+                if (!isServiceRestart) {
+                    // P1-5: Mark unfinished user message as error so user can retry
+                    for (int i = st.messages.size() - 1; i >= 0; i--) {
+                        Models.ChatMessage um = st.messages.get(i);
+                        if (!"user".equals(um.role)) {
+                            continue;
+                        }
+                        if (targetCmId.length() > 0) {
+                            if (targetCmId.equals(um.clientMessageId)) {
+                                if (!"replied".equals(um.status)) {
+                                    um.status = "error";
+                                }
+                                break;
                             }
+                        } else if ("sending".equals(um.status) || "queued".equals(um.status) || "sent".equals(um.status)) {
+                            um.status = "error";
                             break;
                         }
-                    } else if ("sending".equals(um.status) || "queued".equals(um.status) || "sent".equals(um.status)) {
-                        um.status = "error";
-                        break;
                     }
                 }
                 Models.ChatMessage assistant = ensureCurrentAssistant(st, System.currentTimeMillis(), targetCmId);
@@ -1926,7 +1960,9 @@ public final class ChatStreamController {
                 notifyMessagesUpdated(sessionId, st);
             }
         }
-        notifyErrorNotice(sessionId, title, friendlyMsg);
+        if (!isServiceRestart) {
+            notifyErrorNotice(sessionId, title, friendlyMsg);
+        }
     }
 
     private void finalizeTurn(String sessionId, SessionStreamState st, String clientMessageId) {
@@ -1951,8 +1987,9 @@ public final class ChatStreamController {
                     st.currentAssistant.optionGroups = parsed.optionGroups;
                     st.currentAssistant.nextSuggestion = parsed.nextSuggestion;
                 }
-                hadError = (st.currentAssistant.errorCode != null && st.currentAssistant.errorCode.length() > 0)
-                        || (st.currentAssistant.errorMessage != null && st.currentAssistant.errorMessage.length() > 0);
+                boolean isRestart = isServiceRestartCode(st.currentAssistant.errorCode);
+                hadError = !isRestart && ((st.currentAssistant.errorCode != null && st.currentAssistant.errorCode.length() > 0)
+                        || (st.currentAssistant.errorMessage != null && st.currentAssistant.errorMessage.length() > 0));
                 st.currentAssistant.streaming = false;
                 st.currentAssistant.thinkingExpanded = false;
                 for (int i = 0; i < st.currentAssistant.tools.size(); i++) {
@@ -2433,6 +2470,7 @@ public final class ChatStreamController {
         final StringBuilder rawThinkingText = new StringBuilder();
         final Map<String, StringBuilder> partialToolJson = new HashMap<String, StringBuilder>();
         boolean streaming = false;
+        String agentId = "main";
         String inFlightClientMessageId = "";
         String lastTurnClientMessageId = "";
         long lastFrameSeq = 0L;

@@ -4,8 +4,10 @@ import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.PorterDuff;
 import android.graphics.Typeface;
+import android.net.Uri;
 import android.os.Build;
 import android.os.SystemClock;
 import android.text.InputType;
@@ -67,12 +69,21 @@ public final class LoginView extends FrameLayout {
     private ImageView eyeBtn;
 
     private TextView errorBanner;
+    private TextView errorWebActionBtn;
     private FrameLayout submitBtnContainer;
     private TextView submitBtnLabel;
     private ProgressBar submitSpinner;
+    private TextView webLoginBtn;
+    private LinearLayout secondaryLinksRow;
+    private TextView registerLink;
+    private TextView linksSep;
+    private TextView forgotPwdLink;
 
     // Restrained consumer footer hint
     private TextView footerHintView;
+
+    // Public server config (fetched from /api/public/config)
+    private Models.PublicConfig publicConfig;
 
     // Hidden developer easter egg: 5 logo taps within 1.5s
     private static final int DEV_TAP_REQUIRED = 5;
@@ -109,6 +120,7 @@ public final class LoginView extends FrameLayout {
 
         buildUi(ctx);
         applyTheme(palette);
+        refreshPublicConfig();
     }
 
     private boolean matchesAnyPreset(String url) {
@@ -257,6 +269,26 @@ public final class LoginView extends FrameLayout {
         errLp.topMargin = dp12;
         authCard.addView(errorBanner, errLp);
 
+        // Contextual Turnstile / verification browser login shortcut
+        errorWebActionBtn = new TextView(ctx);
+        errorWebActionBtn.setVisibility(GONE);
+        errorWebActionBtn.setText("改用网页安全登录完成验证 →");
+        errorWebActionBtn.setGravity(Gravity.CENTER);
+        errorWebActionBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        errorWebActionBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        errorWebActionBtn.setPadding(dp12, ThemePalette.dp(ctx, 10), dp12, ThemePalette.dp(ctx, 10));
+        errorWebActionBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticConfirm(v);
+                launchBrowserPkceAuth();
+            }
+        });
+        LinearLayout.LayoutParams ewaLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        ewaLp.topMargin = dp8;
+        authCard.addView(errorWebActionBtn, ewaLp);
+
         // Primary Submit Button
         submitBtnContainer = new FrameLayout(ctx);
         submitBtnContainer.setClickable(true);
@@ -291,6 +323,65 @@ public final class LoginView extends FrameLayout {
         submitBtnLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
         submitBtnLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         btnInner.addView(submitBtnLabel);
+
+        // Secondary Browser OAuth / Turnstile Login Button
+        webLoginBtn = new TextView(ctx);
+        webLoginBtn.setText("网页安全登录 / 一键授权");
+        webLoginBtn.setGravity(Gravity.CENTER);
+        webLoginBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        webLoginBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        webLoginBtn.setClickable(true);
+        webLoginBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                launchBrowserPkceAuth();
+            }
+        });
+        LinearLayout.LayoutParams webLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, ThemePalette.dp(ctx, 44));
+        webLp.topMargin = ThemePalette.dp(ctx, 10);
+        authCard.addView(webLoginBtn, webLp);
+
+        // Restrained commercial links row: Register & Forgot Password
+        secondaryLinksRow = new LinearLayout(ctx);
+        secondaryLinksRow.setOrientation(LinearLayout.HORIZONTAL);
+        secondaryLinksRow.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams slLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        slLp.topMargin = ThemePalette.dp(ctx, 14);
+        authCard.addView(secondaryLinksRow, slLp);
+
+        registerLink = new TextView(ctx);
+        registerLink.setText("注册账号");
+        registerLink.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        registerLink.setPadding(dp12, ThemePalette.dp(ctx, 6), dp12, ThemePalette.dp(ctx, 6));
+        registerLink.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                launchBrowserPkceAuth();
+            }
+        });
+        secondaryLinksRow.addView(registerLink);
+
+        linksSep = new TextView(ctx);
+        linksSep.setText("·");
+        linksSep.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        secondaryLinksRow.addView(linksSep);
+
+        forgotPwdLink = new TextView(ctx);
+        forgotPwdLink.setText("找回密码");
+        forgotPwdLink.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        forgotPwdLink.setPadding(dp12, ThemePalette.dp(ctx, 6), dp12, ThemePalette.dp(ctx, 6));
+        forgotPwdLink.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                openBrowserUrl(resolveNormalizedSelectedOrigin() + "/forgot-password");
+            }
+        });
+        secondaryLinksRow.addView(forgotPwdLink);
 
         // Bottom flexible spacer
         View bottomSpacer = new View(ctx);
@@ -364,11 +455,104 @@ public final class LoginView extends FrameLayout {
         errorBanner.setBackground(ThemePalette.rounded(p.dangerSoft, p.danger, stroke1, rMd));
         errorBanner.setTextColor(p.danger);
 
+        if (errorWebActionBtn != null) {
+            errorWebActionBtn.setBackground(ThemePalette.rippleRounded(
+                    p.accentSoft, p.accent, stroke1, rMd, p.active));
+            errorWebActionBtn.setTextColor(p.accent);
+        }
+
         submitBtnContainer.setBackground(ThemePalette.rippleRounded(
                 p.primary, 0, 0, rLg, ThemePalette.withAlpha(p.primaryFg, 40)));
         submitBtnLabel.setTextColor(p.primaryFg);
+        ThemePalette.tintProgress(submitSpinner, p.primaryFg);
+
+        if (webLoginBtn != null) {
+            boolean highlightWeb = publicConfig != null && !publicConfig.turnstileBypass;
+            webLoginBtn.setBackground(ThemePalette.rippleRounded(
+                    highlightWeb ? p.accentSoft : p.bg,
+                    highlightWeb ? p.accent : p.borderStrong,
+                    stroke1, rLg, p.active));
+            webLoginBtn.setTextColor(highlightWeb ? p.accent : p.fg);
+        }
+        if (registerLink != null) {
+            registerLink.setTextColor(p.muted);
+        }
+        if (linksSep != null) {
+            linksSep.setTextColor(p.faint);
+        }
+        if (forgotPwdLink != null) {
+            forgotPwdLink.setTextColor(p.muted);
+        }
 
         footerHintView.setTextColor(p.faint);
+    }
+
+    private String resolveNormalizedSelectedOrigin() {
+        String serverUrl = selectedUrl == null ? "" : selectedUrl.trim();
+        if (serverUrl.isEmpty() || (!serverUrl.startsWith("http://") && !serverUrl.startsWith("https://"))) {
+            serverUrl = ClarvyStore.DEFAULT_BASE_URL;
+            selectedUrl = serverUrl;
+        }
+        return api.normalizeOrigin(serverUrl);
+    }
+
+    private void refreshPublicConfig() {
+        final String targetOrigin = resolveNormalizedSelectedOrigin();
+        api.fetchPublicConfig(targetOrigin, new ClarvyApiClient.Callback<Models.PublicConfig>() {
+            @Override
+            public void onSuccess(Models.PublicConfig data) {
+                if (data == null || !targetOrigin.equalsIgnoreCase(resolveNormalizedSelectedOrigin())) {
+                    return;
+                }
+                publicConfig = data;
+                if (registerLink != null && linksSep != null) {
+                    int regVis = data.allowRegistration ? VISIBLE : GONE;
+                    registerLink.setVisibility(regVis);
+                    linksSep.setVisibility(regVis);
+                }
+                applyTheme(palette);
+            }
+
+            @Override
+            public void onError(int statusCode, String code, String message) {
+                // Keep default links available if public config endpoint is unreachable
+            }
+        });
+    }
+
+    private void launchBrowserPkceAuth() {
+        String origin = resolveNormalizedSelectedOrigin();
+        String verifier = ClarvyApiClient.generatePkceVerifier();
+        String challenge = ClarvyApiClient.computePkceS256(verifier);
+        String state = ClarvyApiClient.generateOAuthState();
+        if (challenge.isEmpty()) {
+            showError("无法初始化安全登录参数，请稍后重试");
+            return;
+        }
+        store.savePendingOAuth(state, verifier, origin);
+        String authorizeUrl = api.buildBrowserAuthorizeUrl(origin, challenge, state);
+        openBrowserUrl(authorizeUrl);
+    }
+
+    private void openBrowserUrl(String url) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+        } catch (Exception e) {
+            Toast.makeText(getContext(), "无法打开系统浏览器", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    public void setOAuthExchanging(boolean busy, String statusHint) {
+        setSubmitting(busy);
+        if (busy && statusHint != null && !statusHint.isEmpty()) {
+            submitBtnLabel.setText(statusHint);
+        }
+    }
+
+    public void showExternalError(String message) {
+        showError(message);
     }
 
     private void handleSubmit() {
@@ -406,7 +590,15 @@ public final class LoginView extends FrameLayout {
             @Override
             public void onError(int statusCode, String code, String message) {
                 setSubmitting(false);
+                String c = code != null ? code.toUpperCase(java.util.Locale.US) : "";
+                String m = message != null ? message.toLowerCase(java.util.Locale.US) : "";
+                boolean needsBrowserVerify = c.contains("TURNSTILE") || c.contains("CAPTCHA") || c.contains("CHALLENGE")
+                        || m.contains("turnstile") || m.contains("captcha")
+                        || (message != null && (message.contains("人机") || message.contains("安全验证")));
                 showError(HumanCopy.friendlyError(statusCode, code, message));
+                if (errorWebActionBtn != null) {
+                    errorWebActionBtn.setVisibility(needsBrowserVerify ? VISIBLE : GONE);
+                }
             }
         });
     }
@@ -431,6 +623,9 @@ public final class LoginView extends FrameLayout {
     private void clearError() {
         errorBanner.setVisibility(GONE);
         errorBanner.setText("");
+        if (errorWebActionBtn != null) {
+            errorWebActionBtn.setVisibility(GONE);
+        }
     }
 
     /**
@@ -842,6 +1037,7 @@ public final class LoginView extends FrameLayout {
                 LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         final ProgressBar tokenSpinner = new ProgressBar(ctx, null, android.R.attr.progressBarStyleSmall);
+        ThemePalette.tintProgress(tokenSpinner, palette.primaryFg);
         tokenSpinner.setVisibility(GONE);
         LinearLayout.LayoutParams tspLp = new LinearLayout.LayoutParams(
                 ThemePalette.dp(ctx, 16), ThemePalette.dp(ctx, 16));
