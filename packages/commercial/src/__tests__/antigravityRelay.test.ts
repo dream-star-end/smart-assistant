@@ -122,7 +122,7 @@ interface Captured {
   body?: string
   calls: number
   usage: AntigravityUsageRow[]
-  outcomes: Array<{ accountId: bigint; outcome: AntigravityPoolOutcome }>
+  outcomes: Array<{ accountId: bigint; outcome: AntigravityPoolOutcome; detail: string | null }>
 }
 
 async function relay(
@@ -136,8 +136,8 @@ async function relay(
     identityRepo: repo(),
     clientSecret: 'GOCSPX-test-secret-not-real-000',
     freshToken: async () => Buffer.from(FULL_TOKEN, 'utf8'),
-    reportOutcome: async (accountId, outcome) => {
-      captured.outcomes.push({ accountId, outcome })
+    reportOutcome: async (accountId, outcome, detail) => {
+      captured.outcomes.push({ accountId, outcome, detail })
     },
     recordUsage: async (row) => {
       captured.usage.push(row)
@@ -396,7 +396,7 @@ describe('Antigravity relay handler', () => {
         },
       ],
     )
-    assert.deepEqual(captured.outcomes, [{ accountId: 7n, outcome: { kind: 'success' } }])
+    assert.deepEqual(captured.outcomes, [{ accountId: 7n, outcome: { kind: 'success' }, detail: null }])
   })
 
   test('a transient usage-row write failure is retried, not left unbilled', async () => {
@@ -544,7 +544,35 @@ describe('Antigravity relay handler', () => {
     assert.equal(ok.status, 200)
     assert.equal(ok.text, '{"currentTier":{}}')
     assert.equal(ok.captured.usage.length, 0)
+    assert.equal(ok.captured.outcomes.length, 0, 'metadata 200 never reports full account success')
     assert.equal(ok.captured.body, '{"metadata":{"ideType":"ANTIGRAVITY"}}')
+
+    const deniedMeta = await relay(
+      `${ANTIGRAVITY_RELAY_PREFIX}/route/${token}/v1internal:loadCodeAssist`,
+      { body: '{"metadata":{"ideType":"ANTIGRAVITY"}}' },
+      {
+        status: 403,
+        headers: { 'content-type': 'application/json' },
+        body: [
+          JSON.stringify({
+            error: {
+              code: 403,
+              status: 'PERMISSION_DENIED',
+              message: 'Please verify your account (private-token=ya29.secret)',
+              details: [{ reason: 'VALIDATION_REQUIRED' }],
+            },
+          }),
+        ],
+      },
+    )
+    assert.equal(deniedMeta.status, 403)
+    assert.equal(deniedMeta.captured.outcomes.length, 1)
+    assert.deepEqual(deniedMeta.captured.outcomes[0]?.outcome, { kind: 'auth_invalid' })
+    assert.equal(
+      deniedMeta.captured.outcomes[0]?.detail,
+      'antigravity_http_403:reason=VALIDATION_REQUIRED,rpc=loadCodeAssist,probe=loadCodeAssist+fetchAvailableModels',
+    )
+    assert.doesNotMatch(deniedMeta.captured.outcomes[0]?.detail ?? '', /ya29|secret|private/)
 
     for (const method of ['onboardUser', 'generateChat', 'setUserSettings']) {
       const refused = await relay(
@@ -592,7 +620,11 @@ describe('Antigravity relay handler', () => {
     )
     assert.equal(status, 429)
     assert.deepEqual(captured.outcomes, [
-      { accountId: 7n, outcome: { kind: 'rate_limited', retryAfterMs: 40_000 } },
+      {
+        accountId: 7n,
+        outcome: { kind: 'rate_limited', retryAfterMs: 40_000 },
+        detail: 'antigravity_http_429',
+      },
     ])
     assert.equal(captured.usage[0]?.statusCode, 429)
     assert.equal(captured.usage[0]?.promptTokens, 0)

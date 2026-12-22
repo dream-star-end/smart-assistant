@@ -18,9 +18,14 @@
  */
 import type { Pool } from 'pg'
 import { antigravityDirectoryUpstreamModels } from '@openclaude/protocol'
-import type { AntigravityModelAvailability } from './antigravityQuota.js'
+import {
+  ANTIGRAVITY_ELIGIBILITY_PROBE_ID,
+  type AntigravityModelAvailability,
+  extractSanitizedAntigravityReason,
+} from './antigravityQuota.js'
 import { getPool } from '../db/index.js'
 import { query } from '../db/queries.js'
+import { DEFAULT_POLICY, type PolicyConfig } from './policy/decide.js'
 import type { PoolOutcome } from './policy/outcome.js'
 import { GEMINI_OAUTH_MEMBERS, applyTableMemberOutcome } from './policy/tableMembers.js'
 import {
@@ -289,6 +294,131 @@ export function toPoolOutcome(
   }
 }
 
+/** Sliding window for repeated Antigravity 403 escalation across probe_ok revivals (OCV5-1354). */
+export const ANTIGRAVITY_403_STRIKE_WINDOW_MS = 24 * 60 * 60 * 1000
+/** Maximum cooldown cap for repeated Antigravity 403 quarantine (finite, never writes disabled). */
+export const ANTIGRAVITY_403_QUARANTINE_MAX_MS = 24 * 60 * 60 * 1000
+
+const SAFE_TAG_RE = /^[A-Za-z0-9_+.-]{1,64}$/
+
+function sanitizeTag(value: string | null | undefined, fallback: string): string {
+  const trimmed = value?.trim() ?? ''
+  return SAFE_TAG_RE.test(trimmed) ? trimmed : fallback
+}
+
+/** True when an auth/probe detail represents an Antigravity HTTP 403 / eligibility denial. */
+export function isAntigravity403Detail(detail: string | null | undefined): boolean {
+  if (!detail) return false
+  return /antigravity_(?:http|eligibility_http)_403|antigravity_eligibility_denied|\bhttp_403\b/i.test(
+    detail,
+  )
+}
+
+/**
+ * Credential-free, allowlisted `last_error` / `pool_events` summary for Antigravity 403s.
+ * Always includes the sanitized reason and recovery probe identifier.
+ */
+export function formatAntigravity403ErrorSummary(opts: {
+  rpc?: string | null
+  reason?: string | null
+  probe?: string | null
+  strikes?: number | null
+}): string {
+  const parts = [`reason=${sanitizeTag(opts.reason, 'PERMISSION_DENIED')}`]
+  if (opts.rpc) parts.push(`rpc=${sanitizeTag(opts.rpc, 'unknown')}`)
+  parts.push(`probe=${sanitizeTag(opts.probe, ANTIGRAVITY_ELIGIBILITY_PROBE_ID)}`)
+  if (typeof opts.strikes === 'number' && Number.isFinite(opts.strikes) && opts.strikes >= 1) {
+    parts.push(`strikes=${Math.floor(opts.strikes)}/24h`)
+  }
+  return `antigravity_http_403:${parts.join(',')}`.slice(0, 200)
+}
+
+function enrichAntigravity403Summary(detail: string | null, strikes: number): string {
+  if (detail?.startsWith('antigravity_http_403:')) {
+    const rest = detail.slice('antigravity_http_403:'.length)
+    const pairs = new Map<string, string>()
+    for (const seg of rest.split(',')) {
+      const idx = seg.indexOf('=')
+      if (idx > 0) pairs.set(seg.slice(0, idx).trim(), seg.slice(idx + 1).trim())
+    }
+    return formatAntigravity403ErrorSummary({
+      reason: pairs.get('reason') ?? extractSanitizedAntigravityReason(detail, 403),
+      rpc: pairs.get('rpc') ?? null,
+      probe: pairs.get('probe') ?? ANTIGRAVITY_ELIGIBILITY_PROBE_ID,
+      strikes,
+    })
+  }
+  return formatAntigravity403ErrorSummary({
+    reason: extractSanitizedAntigravityReason(detail, 403),
+    probe: ANTIGRAVITY_ELIGIBILITY_PROBE_ID,
+    strikes,
+  })
+}
+
+/**
+ * Escalate repeated Antigravity 403 strikes within the 24h sliding window even
+ * after intermediate `probe_ok` revivals or `success` resets:
+ *   - 1st 403 (prior=0): level 0 → 5 min (single occasional 403 unharmed)
+ *   - 2nd 403 (prior=1): level 3 → 40 min
+ *   - 3rd 403 (prior=2): level 5 → 160 min (~2h 40m)
+ *   - 4th 403 (prior=3): level 7 → 640 min (~10h 40m)
+ *   - 5th+ 403 (prior>=4): capped at 24h long-term quarantine (finite)
+ */
+export function computeAntigravity403Backoff(priorStrikesInWindow: number): {
+  minBackoffLevel: number
+  policy: PolicyConfig
+} {
+  const prior = Math.max(0, Math.floor(priorStrikesInWindow))
+  if (prior === 0) {
+    return { minBackoffLevel: 0, policy: DEFAULT_POLICY }
+  }
+  return {
+    minBackoffLevel: Math.min(DEFAULT_POLICY.maxBackoffLevel, prior * 2 + 1),
+    policy: {
+      ...DEFAULT_POLICY,
+      authMaxMs: ANTIGRAVITY_403_QUARANTINE_MAX_MS,
+    },
+  }
+}
+
+/**
+ * Count prior Antigravity 403 episodes for this account within the 24h sliding
+ * window (after any explicit admin re-auth / re-enable reset).
+ */
+export async function countRecentAntigravity403Strikes(
+  accountId: string,
+  now: Date = new Date(),
+  queryFn: typeof query = query,
+): Promise<number> {
+  const windowStart = new Date(now.getTime() - ANTIGRAVITY_403_STRIKE_WINDOW_MS)
+  const res = await queryFn<{ cnt: number }>(
+    `SELECT COUNT(*)::int AS cnt
+       FROM pool_events
+      WHERE member_kind = 'account'
+        AND service = 'gemini'
+        AND member_id = $1
+        AND at >= GREATEST(
+          $2::timestamptz,
+          COALESCE(
+            (SELECT MAX(at)
+               FROM pool_events
+              WHERE member_kind = 'account'
+                AND service = 'gemini'
+                AND member_id = $1
+                AND outcome IN ('admin_reauth', 'admin_enable')),
+            '-infinity'::timestamptz
+          )
+        )
+        AND (
+          (from_status = 'active' AND outcome LIKE 'auth_invalid:antigravity_http_403%')
+          OR outcome LIKE 'probe_failed:antigravity_eligibility_http_403%'
+          OR outcome LIKE 'probe_failed:antigravity_eligibility_denied%'
+        )`,
+    [accountId, windowStart],
+  )
+  return Number(res.rows[0]?.cnt ?? 0)
+}
+
 /**
  * Apply a turn's outcome to the account. Account-level outcomes use the shared
  * policy; a model 5xx only counts (its cooldown is per model, in Redis).
@@ -297,7 +427,11 @@ export async function reportAntigravityOutcome(
   accountId: bigint,
   outcome: AntigravityPoolOutcome,
   detail: string | null,
-  deps: { pool?: Pick<Pool, 'query'> } = {},
+  deps: {
+    pool?: Pick<Pool, 'query'>
+    now?: Date
+    count403Strikes?: (accountId: string, now: Date) => Promise<number>
+  } = {},
 ): Promise<void> {
   const id = accountId.toString()
   const msg = detail?.slice(0, 200) ?? null
@@ -310,11 +444,29 @@ export async function reportAntigravityOutcome(
     )
     return
   }
+  const now = deps.now ?? new Date()
+  let effectiveMsg = msg
+  let tableOpts: Parameters<typeof applyTableMemberOutcome>[4] = deps.now ? { now } : undefined
+  if (outcome.kind === 'auth_invalid' && isAntigravity403Detail(msg)) {
+    const priorStrikes = await (deps.count403Strikes ?? countRecentAntigravity403Strikes)(
+      id,
+      now,
+    ).catch(() => 0)
+    const escalation = computeAntigravity403Backoff(priorStrikes)
+    effectiveMsg = enrichAntigravity403Summary(msg, priorStrikes + 1)
+    tableOpts = {
+      minBackoffLevel: escalation.minBackoffLevel,
+      escalateOnlyFromActive: true,
+      policy: escalation.policy,
+      now,
+    }
+  }
   const changed = await applyTableMemberOutcome(
     GEMINI_OAUTH_MEMBERS,
     id,
-    toPoolOutcome(outcome, msg),
-    outcome.kind === 'success' ? null : msg,
+    toPoolOutcome(outcome, effectiveMsg),
+    outcome.kind === 'success' ? null : effectiveMsg,
+    tableOpts,
   )
   if (changed && outcome.kind === 'auth_invalid') {
     // A dead grant must not be served from the token cache; the recovery probe refreshes it.

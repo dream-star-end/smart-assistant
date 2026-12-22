@@ -159,12 +159,154 @@ async function defaultPost(
 }
 
 const LOAD_CODE_ASSIST = '/v1internal:loadCodeAssist'
+const FETCH_AVAILABLE_MODELS = '/v1internal:fetchAvailableModels'
 const eligibilityRequest = () => ({ metadata: { ideType: 'ANTIGRAVITY' } })
+
+export const ANTIGRAVITY_ELIGIBILITY_PROBE_ID = 'loadCodeAssist+fetchAvailableModels'
+
+export type AntigravityEligibilityProbeResult =
+  | {
+      status: 'eligible'
+      probe: typeof ANTIGRAVITY_ELIGIBILITY_PROBE_ID
+      project: string
+      modelCount: number
+    }
+  | {
+      status: 401 | 403
+      probe: 'loadCodeAssist' | 'fetchAvailableModels'
+      reason: string
+    }
+  | {
+      status: 'denied'
+      probe: 'loadCodeAssist' | 'fetchAvailableModels'
+      reason: string
+    }
+  | {
+      status: 'unknown'
+      probe: 'loadCodeAssist' | 'fetchAvailableModels'
+      reason: string
+    }
 
 function projectOf(json: unknown): string | null {
   const p = (json as { cloudaicompanionProject?: string | { id?: string } } | null)?.cloudaicompanionProject
   const id = typeof p === 'string' ? p : p?.id
   return typeof id === 'string' && id.trim() ? id : null
+}
+
+function collectReasonSignals(input: unknown, depth = 0): string {
+  if (input === null || input === undefined || depth > 4) return ''
+  if (typeof input === 'string') return input.slice(0, 1024)
+  if (Array.isArray(input)) {
+    return input
+      .slice(0, 12)
+      .map((item) => collectReasonSignals(item, depth + 1))
+      .filter(Boolean)
+      .join(' ')
+      .slice(0, 2048)
+  }
+  if (typeof input === 'object') {
+    const rec = input as Record<string, unknown>
+    const parts: string[] = []
+    for (const key of [
+      'reason',
+      'reasonCode',
+      'reasonMessage',
+      'status',
+      'message',
+      'validationUrl',
+      'error',
+      'details',
+      'ineligibleTiers',
+    ]) {
+      if (key in rec) {
+        const val = key === 'validationUrl' && typeof rec[key] === 'string' && rec[key].trim()
+          ? 'VALIDATION_REQUIRED'
+          : collectReasonSignals(rec[key], depth + 1)
+        if (val) parts.push(val)
+      }
+    }
+    return parts.join(' ').slice(0, 2048)
+  }
+  return ''
+}
+
+/**
+ * Extract a credential-free, allowlisted uppercase reason tag from an upstream
+ * Antigravity error payload (JSON object or raw text). Never echoes raw provider
+ * prose, URLs, emails, or tokens.
+ */
+export function extractSanitizedAntigravityReason(bodyOrJson: unknown, status?: number): string {
+  let parsed: unknown = bodyOrJson
+  if (typeof bodyOrJson === 'string') {
+    const trimmed = bodyOrJson.trim()
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        parsed = JSON.parse(trimmed)
+      } catch {
+        parsed = trimmed
+      }
+    }
+  }
+  const signals = collectReasonSignals(parsed)
+  if (/\bVALIDATION_REQUIRED\b|\bverify your account\b|\baccount verification\b/i.test(signals)) {
+    return 'VALIDATION_REQUIRED'
+  }
+  if (/\bACCOUNT_(?:DISABLED|SUSPENDED|RESTRICTED)\b|\baccount\b.*\bdisabled\b|\bsuspended\b/i.test(signals)) {
+    return 'ACCOUNT_DISABLED'
+  }
+  if (/(?:^|[^A-Za-z])(?:INELIGIBLE|NOT_ELIGIBLE)(?:_[A-Za-z0-9]+)?\b|\beligibility\b/i.test(signals)) {
+    return 'INELIGIBLE_TIER'
+  }
+  if (/\bUNSUPPORTED_REGION\b|\bGEO_RESTRICTED\b|\bregion\b.*\b(?:not supported|restricted|unavailable)\b|\blocation\b.*\bnot supported\b/i.test(signals)) {
+    return 'UNSUPPORTED_REGION'
+  }
+  if (/\bINVALID_GRANT\b/i.test(signals)) {
+    return 'INVALID_GRANT'
+  }
+  if (/\bUNAUTHENTICATED\b|\bTOKEN_EXPIRED\b/i.test(signals)) {
+    return 'UNAUTHENTICATED'
+  }
+  if (/\bPERMISSION_DENIED\b|\bFORBIDDEN\b/i.test(signals)) {
+    return 'PERMISSION_DENIED'
+  }
+  if (status === 403) return 'PERMISSION_DENIED'
+  if (status === 401) return 'UNAUTHENTICATED'
+  return 'UNKNOWN'
+}
+
+function detectLoadCodeAssistIneligibility(json: unknown): string | null {
+  if (!json || typeof json !== 'object' || Array.isArray(json)) return null
+  const rec = json as {
+    validationUrl?: unknown
+    currentTier?: { id?: unknown } | null
+    paidTier?: { id?: unknown } | null
+    ineligibleTiers?: unknown
+  }
+  if (typeof rec.validationUrl === 'string' && rec.validationUrl.trim().length > 0) {
+    return 'VALIDATION_REQUIRED'
+  }
+  const hasActiveTier =
+    (typeof rec.currentTier?.id === 'string' && rec.currentTier.id.trim().length > 0) ||
+    (typeof rec.paidTier?.id === 'string' && rec.paidTier.id.trim().length > 0)
+  if (Array.isArray(rec.ineligibleTiers) && rec.ineligibleTiers.length > 0 && !hasActiveTier) {
+    return extractSanitizedAntigravityReason({ ineligibleTiers: rec.ineligibleTiers }, 403)
+  }
+  return null
+}
+
+function countUsableModels(json: unknown): number | null {
+  const rawModels = (
+    json as {
+      models?: Record<string, { disabled?: boolean }>
+    } | null
+  )?.models
+  if (!rawModels || typeof rawModels !== 'object' || Array.isArray(rawModels)) return null
+  let usable = 0
+  for (const [id, value] of Object.entries(rawModels)) {
+    if (!/^[a-zA-Z0-9._-]{1,128}$/.test(id) || value?.disabled === true) continue
+    usable += 1
+  }
+  return usable
 }
 
 /** The CLI's project belongs to the original account. Use the replacement's
@@ -178,21 +320,72 @@ export async function loadAntigravityRelayProject(
   return result.status === 200 ? projectOf(result.json) : null
 }
 
-/** Authentication cooldowns require a fresh project grant, not cached quota windows. */
+/**
+ * Real Antigravity recovery probe (OCV5-1354):
+ *   1. `loadCodeAssist` must return 200 with a Cloud AI Companion project and no
+ *      account-level ineligibility / validation refusal.
+ *   2. `fetchAvailableModels` for that project must return 200 with at least one
+ *      non-disabled model (a working OAuth token or project stub alone never
+ *      proves the account can actually serve Antigravity).
+ */
 export async function checkAntigravityEligibility(
   accountId: string,
   token: Buffer,
   post?: (id: string, path: string, token: string, body: unknown) => Promise<{ status: number; json: unknown }>,
-): Promise<'eligible' | 401 | 403 | 'unknown'> {
-  let result
+): Promise<AntigravityEligibilityProbeResult> {
+  const tok = token.toString('utf8')
+  let call: (path: string, body: unknown) => Promise<{ status: number; json: unknown }>
   if (post) {
-    result = await post(accountId, LOAD_CODE_ASSIST, token.toString('utf8'), eligibilityRequest())
+    call = (path, body) => post(accountId, path, tok, body)
   } else {
     const { dispatcher, acceptLanguage } = await resolveAntigravityAccountEgressDispatcher(BigInt(accountId))
-    result = await defaultPost(LOAD_CODE_ASSIST, token.toString('utf8'), eligibilityRequest(), dispatcher, request, acceptLanguage)
+    call = (path, body) => defaultPost(path, tok, body, dispatcher, request, acceptLanguage)
   }
-  if (result.status === 403 || result.status === 401) return result.status
-  return result.status === 200 && projectOf(result.json) ? 'eligible' : 'unknown'
+
+  const lca = await call(LOAD_CODE_ASSIST, eligibilityRequest())
+  if (lca.status === 403 || lca.status === 401) {
+    return {
+      status: lca.status,
+      probe: 'loadCodeAssist',
+      reason: extractSanitizedAntigravityReason(lca.json, lca.status),
+    }
+  }
+  if (lca.status !== 200) {
+    return { status: 'unknown', probe: 'loadCodeAssist', reason: `HTTP_${lca.status}` }
+  }
+  const lcaDenied = detectLoadCodeAssistIneligibility(lca.json)
+  if (lcaDenied) {
+    return { status: 'denied', probe: 'loadCodeAssist', reason: lcaDenied }
+  }
+  const project = projectOf(lca.json)
+  if (!project) {
+    return { status: 'unknown', probe: 'loadCodeAssist', reason: 'NO_PROJECT' }
+  }
+
+  const dir = await call(FETCH_AVAILABLE_MODELS, { project })
+  if (dir.status === 403 || dir.status === 401) {
+    return {
+      status: dir.status,
+      probe: 'fetchAvailableModels',
+      reason: extractSanitizedAntigravityReason(dir.json, dir.status),
+    }
+  }
+  if (dir.status !== 200) {
+    return { status: 'unknown', probe: 'fetchAvailableModels', reason: `HTTP_${dir.status}` }
+  }
+  const modelCount = countUsableModels(dir.json)
+  if (modelCount === null) {
+    return { status: 'unknown', probe: 'fetchAvailableModels', reason: 'INVALID_MODELS_BODY' }
+  }
+  if (modelCount === 0) {
+    return { status: 'denied', probe: 'fetchAvailableModels', reason: 'NO_USABLE_MODELS' }
+  }
+  return {
+    status: 'eligible',
+    probe: ANTIGRAVITY_ELIGIBILITY_PROBE_ID,
+    project,
+    modelCount,
+  }
 }
 
 /** Quota for one account (cached); never throws — failures come back as a note. */

@@ -373,7 +373,10 @@ describe("gemini pool: Antigravity subscription accounts (gemini_oauth_accounts)
 
     let refreshed = 0;
     const adapter = createGeminiPoolAdapter({
-      probePost: async () => ({ status: 200, json: { cloudaicompanionProject: "fixture" } }),
+      probePost: async (_id, path) =>
+        path === "/v1internal:loadCodeAssist"
+          ? { status: 200, json: { cloudaicompanionProject: "fixture" } }
+          : { status: 200, json: { models: { "gemini-3.8-flash": {} } } },
       clientSecret: () => "secret",
       freshToken: async () => {
         refreshed += 1;
@@ -410,19 +413,21 @@ describe("gemini pool: Antigravity subscription accounts (gemini_oauth_accounts)
     assert.ok(r.backoff_level > levelBefore, "a failed probe backs off further");
   });
 
-  test("Gemini 403 cannot be cleared by refresh, stale success or a cached quota", async (t) => {
+  test("Gemini 403 cannot be cleared by refresh, stale success, partial loadCodeAssist, or a cached quota", async (t) => {
     if (skipIfNoDb(t)) return;
     const id = await googleAccount("eligibility@example.com");
     const deny = () => reportAntigravityOutcome(BigInt(id), { kind: "auth_invalid" }, "antigravity_http_403");
-    let reply: { status: number; json: unknown } = { status: 403, json: { error: "private" } };
+    let lcaReply: { status: number; json: unknown } = { status: 403, json: { error: { status: "PERMISSION_DENIED", message: "private" } } };
+    let modelsReply: { status: number; json: unknown } = { status: 200, json: { models: { "gemini-3.8-flash": {} } } };
     const token = Buffer.from("fake");
     const adapter = createGeminiPoolAdapter({
       clientSecret: () => "fixture",
       freshToken: async () => { token.fill(1); return token; },
       probePost: async (accountId, path) => {
         assert.equal(accountId, id);
-        assert.equal(path, "/v1internal:loadCodeAssist");
-        return reply;
+        if (path === "/v1internal:loadCodeAssist") return lcaReply;
+        assert.equal(path, "/v1internal:fetchAvailableModels");
+        return modelsReply;
       },
       quota: async () => { throw new Error("cached quota is not eligibility evidence"); },
     });
@@ -433,9 +438,22 @@ describe("gemini pool: Antigravity subscription accounts (gemini_oauth_accounts)
       return member;
     };
     await deny();
+    // Stale/concurrent 200 while in auth cooldown must NOT wipe last_error or backoff_level.
+    await reportAntigravityOutcome(BigInt(id), { kind: "success" }, null);
+    const afterStaleSuccess = await query<{ status: string; backoff_level: number; last_error: string | null }>(
+      "SELECT status, backoff_level, last_error FROM gemini_oauth_accounts WHERE id = $1",
+      [id],
+    );
+    assert.equal(afterStaleSuccess.rows[0].status, "cooldown");
+    assert.equal(afterStaleSuccess.rows[0].backoff_level, 1);
+    assert.match(afterStaleSuccess.rows[0].last_error ?? "", /^antigravity_http_403:reason=PERMISSION_DENIED,probe=loadCodeAssist\+fetchAvailableModels,strikes=1\/24h$/);
+
     const m = await due();
     const result = await adapter.probe(m);
-    assert.deepEqual(result, { ok: false, detail: "antigravity_eligibility_http_403" });
+    assert.deepEqual(result, {
+      ok: false,
+      detail: "antigravity_eligibility_http_403:probe=loadCodeAssist,reason=PERMISSION_DENIED",
+    });
     assert.ok(token.every((b) => b === 0));
     await adapter.applyProbeResult(m, result);
     const denied = await gemRow(id);
@@ -443,14 +461,23 @@ describe("gemini pool: Antigravity subscription accounts (gemini_oauth_accounts)
     assert.ok(denied.backoff_level >= 2);
     assert.equal(await pickAntigravityAccount(), null);
     for (const status of [200, 503]) {
-      reply = { status, json: {} };
+      lcaReply = { status, json: {} };
       const current = await due();
       const unknown = await adapter.probe(current);
       assert.ok(!unknown.ok && "transient" in unknown);
       await adapter.applyProbeResult(current, unknown);
       assert.equal((await gemRow(id)).backoff_level, denied.backoff_level);
     }
-    reply = { status: 200, json: { cloudaicompanionProject: { id: "p" } } };
+    // loadCodeAssist 200 with project alone is NOT enough if fetchAvailableModels returns 403.
+    lcaReply = { status: 200, json: { cloudaicompanionProject: { id: "p" } } };
+    modelsReply = { status: 403, json: { error: { status: "PERMISSION_DENIED", message: "verify your account" } } };
+    const modelsDenied = await adapter.probe(await due());
+    assert.deepEqual(modelsDenied, {
+      ok: false,
+      detail: "antigravity_eligibility_http_403:probe=fetchAvailableModels,reason=VALIDATION_REQUIRED",
+    });
+
+    modelsReply = { status: 200, json: { models: { "gemini-3.8-flash": {} } } };
     const old = await due();
     const ok = await adapter.probe(old);
     assert.deepEqual(ok, { ok: true });
@@ -460,6 +487,20 @@ describe("gemini pool: Antigravity subscription accounts (gemini_oauth_accounts)
     const fresh = await due();
     await adapter.applyProbeResult(fresh, await adapter.probe(fresh));
     assert.equal((await gemRow(id)).status, "active");
+
+    // 1h later after probe_ok revival + a 200 turn that resets row backoff_level=0:
+    // another 403 within the 24h sliding window escalates to long cooldown instead of 5min.
+    await reportAntigravityOutcome(BigInt(id), { kind: "success" }, null);
+    assert.equal((await gemRow(id)).backoff_level, 0);
+    await deny();
+    const escalated = await query<{ status: string; backoff_level: number; cooldown_ms: number; last_error: string | null }>(
+      "SELECT status, backoff_level, EXTRACT(EPOCH FROM (cooldown_until - NOW())) * 1000 AS cooldown_ms, last_error FROM gemini_oauth_accounts WHERE id = $1",
+      [id],
+    );
+    assert.equal(escalated.rows[0].status, "cooldown");
+    assert.ok(escalated.rows[0].backoff_level >= 4, `expected escalated backoff_level >= 4, got ${escalated.rows[0].backoff_level}`);
+    assert.ok(escalated.rows[0].cooldown_ms >= 35 * 60_000, `expected long cooldown >= 35min, got ${escalated.rows[0].cooldown_ms}ms`);
+    assert.match(escalated.rows[0].last_error ?? "", /^antigravity_http_403:reason=PERMISSION_DENIED,probe=loadCodeAssist\+fetchAvailableModels,strikes=\d+\/24h$/);
   });
 
   test("turn outcomes use the shared policy: auth cools with a probe and expires the cached token", async (t) => {

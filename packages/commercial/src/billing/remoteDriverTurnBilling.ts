@@ -74,6 +74,8 @@ import {
   UUID_RE,
   asObject,
   durableServiceTierOf,
+  evaluateNativeThreadBoundaryV4,
+  logAuthEpochRotated,
   matchesCommittedContextV4,
   need,
   parseContextV4,
@@ -90,7 +92,11 @@ import {
 
 export { REMOTE_DRIVER_V4_BILLING_RECOVERY_VERSION } from './remoteNativeBillingIdentity.js'
 export type { RemoteDriverScopeV4 } from './remoteDriverReceiptV5.js'
-export type { RemoteDriverFinanceFixtures, RemoteDriverTurnFinanceDeps }
+export { RemoteSessionBoundaryError } from './remoteDriverTurnBillingHelpers.js'
+export type {
+  RemoteDriverFinanceFixtures, RemoteDriverTurnFinanceDeps,
+  RemoteSessionBoundaryDiagnostic, RemoteSessionBoundaryErrorCode, RemoteSessionBoundaryMismatchReason,
+} from './remoteDriverTurnBillingHelpers.js'
 
 async function readProofV4(pool: Pool, c: RemoteDriverJournalContextV4): Promise<ProofRow | null> {
   const row = (
@@ -252,6 +258,7 @@ async function bindNativeThreadV4(
   c: RemoteDriverJournalContextV4,
   nativeSessionId: string,
   newlyCreated: boolean,
+  log?: Logger,
 ): Promise<Readonly<Record<string, number>> | null> {
   need(
     IDENT_RE.test(nativeSessionId) &&
@@ -295,22 +302,9 @@ async function bindNativeThreadV4(
         [c.scope.uid, c.scope.operationId, nativeSessionId],
       )
     ).rows[0]
-    need(
-      row &&
-        row.profile_id === c.scope.profileId &&
-        row.auth_epoch === c.scope.authEpoch &&
-        row.pending_request_id === null,
-      'REMOTE_SESSION_BOUNDARY_BUSY_OR_MISMATCH',
-    )
-    if (row.engine_id !== null) {
-      need(row.engine_id === c.scope.engineId, 'REMOTE_THREAD_ENGINE_MISMATCH')
-    }
-    if (row.usage_mode !== null) {
-      need(row.usage_mode === c.usagePolicy.mode, 'REMOTE_USAGE_MODE_INCOMPATIBLE')
-    }
-    if (row.usage_semantics !== null) {
-      need(row.usage_semantics === c.usagePolicy.semanticsId, 'REMOTE_USAGE_SEMANTICS_INCOMPATIBLE')
-    }
+    const { authEpochRotated, oldEpochPrefix, newEpochPrefix } = evaluateNativeThreadBoundaryV4({
+      row, context: c, newlyCreated, log,
+    })
 
     let baseline: Record<string, number> | null = null
     if (c.usagePolicy.mode === 'cumulative') {
@@ -320,28 +314,21 @@ async function bindNativeThreadV4(
     }
 
     const native = { sessionId: nativeSessionId, baseline }
-    await client.query(
+    const updated = await client.query(
       `UPDATE remote_native_threads
-          SET pending_request_id = $4,
-              upstream_model = $5,
-              engine_id = COALESCE(engine_id, $6),
-              driver_id = COALESCE(driver_id, $7),
-              usage_semantics = COALESCE(usage_semantics, $8),
-              usage_mode = COALESCE(usage_mode, $9),
-              updated_at = NOW()
-        WHERE uid = $1 AND operation_id = $2 AND native_thread_id = $3`,
+          SET pending_request_id = $4, upstream_model = $5,
+              engine_id = COALESCE(engine_id, $6), driver_id = COALESCE(driver_id, $7),
+              usage_semantics = COALESCE(usage_semantics, $8), usage_mode = COALESCE(usage_mode, $9),
+              auth_epoch = $10, updated_at = NOW()
+        WHERE uid = $1 AND operation_id = $2 AND native_thread_id = $3
+          AND profile_id = $11 AND pending_request_id IS NULL`,
       [
-        c.scope.uid,
-        c.scope.operationId,
-        nativeSessionId,
-        c.requestId,
-        c.scope.upstreamModel,
-        c.scope.engineId,
-        c.scope.driverId,
-        c.usagePolicy.semanticsId,
-        c.usagePolicy.mode,
+        c.scope.uid, c.scope.operationId, nativeSessionId, c.requestId, c.scope.upstreamModel,
+        c.scope.engineId, c.scope.driverId, c.usagePolicy.semanticsId, c.usagePolicy.mode,
+        c.scope.authEpoch, c.scope.profileId,
       ],
     )
+    need(updated.rowCount === 1, 'REMOTE_SESSION_BOUNDARY_PENDING_BUSY')
     const bound = await client.query(
       `UPDATE request_finalize_journal
           SET ctx = jsonb_set(ctx, '{remoteDriverV4,native}', $4::jsonb),
@@ -383,6 +370,7 @@ async function bindNativeThreadV4(
     )
     await client.query('COMMIT')
     c.native = native
+    if (authEpochRotated) logAuthEpochRotated(log, c, oldEpochPrefix, newEpochPrefix)
     return baseline ? Object.freeze({ ...baseline }) : null
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {})
@@ -1185,7 +1173,7 @@ export function createRemoteDriverTurnFinance(
             c.hostStartAttempted = true
           },
           bindNativeThread(nativeSessionId: string, newlyCreated: boolean) {
-            return bindNativeThreadV4(deps.pool, c, nativeSessionId, newlyCreated)
+            return bindNativeThreadV4(deps.pool, c, nativeSessionId, newlyCreated, deps.log)
           },
           async beforeDispatch(value) {
             need(
