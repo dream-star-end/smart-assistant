@@ -693,18 +693,18 @@ export function attachUserSocketLifecycle(ctx: BridgeConnectionCtx, reattach?: R
       reason && reason.length > 0 && reason.length < 120
         ? reason.toString("utf8")
         : "client closed";
+    const closeCause = ctx.requestedCloseCause ?? "client_close";
     if (
+      !ctx.linkHandle &&
       ctx.inflightCodexTurns.size === 0 &&
       !hasPendingDispatchWork(ctx) &&
-      !hasOpenDispatchStreams(ctx) &&
-      !ctx.linkHandle?.keepAlive
+      !hasOpenDispatchStreams(ctx)
     ) {
       const state = ctx.containerWs.readyState;
       if (state === WebSocket.OPEN || state === WebSocket.CONNECTING) {
         closeWsSafely(ctx.containerWs, passCode, passReason);
       }
     }
-    const closeCause = ctx.requestedCloseCause ?? "client_close";
     ctx.cleanup(closeCause, closeCause === "shutdown");
   };
   ctx.userWs.on("close", onClose);

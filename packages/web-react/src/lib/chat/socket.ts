@@ -156,6 +156,10 @@ function pinnedSocket(raw: WebSocketLike, id: string): WebSocketLike {
     if (raw.readyState !== 1) return
     let ack
     try { ack = JSON.parse(String(e.data)) } catch { /* fail closed */ }
+    if (ack?.type === 'sys.frontend_build') {
+      socket.onmessage?.(e)
+      return
+    }
     if (ack?.type !== 'sys.desktop_bound' || ack.deviceId !== id) {
       raw.close(4000, 'desktop not verified')
       return

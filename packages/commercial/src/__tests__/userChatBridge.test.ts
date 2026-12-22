@@ -26,6 +26,8 @@ import type { Pool } from "pg";
 import { makeDesktopOrDockerResolver } from "../agent-sandbox/desktopEnsure.js";
 import { signAccess } from "../auth/jwt.js";
 import type { Logger } from "../logging/logger.js";
+import type { DesktopMuxSession } from "../ws/desktopMux.js";
+import { resetDesktopTunnelRegistryForTest } from "../ws/desktopTunnelRegistry.js";
 import {
   createUserChatBridge,
   ContainerUnreadyError,
@@ -4755,6 +4757,73 @@ describe("frontend build handshake", () => {
       } finally {
         await stopRig(rig);
       }
+    }
+  });
+
+  test("?device=<uuid> 连接: sys.desktop_bound 必须在 sys.frontend_build 之前送达，且客户端断开归因为 client_close (OCV5-1547)", async () => {
+    const deviceId = "6b8d5dd8-a6f4-44e9-a9db-7c1b6533c139";
+    const containerId = 7565;
+    const uid = 4892;
+    const capture = makeCaptureLogger();
+    const registry = resetDesktopTunnelRegistryForTest();
+    let containerPort = 0;
+    const rig = await startRig({
+      ...helloTerminalBillingTrio({ row: null }),
+      containerLinkEnabled: true,
+      logger: capture.log,
+      getFrontendBuildId: () => "b54e6b72fae6fafb",
+      resolve: async (_uid, surface, target) => {
+        assert.equal(surface, "desktop");
+        assert.equal(target?.deviceId, deviceId);
+        return {
+          host: "desktop-reverse",
+          port: 0,
+          containerId,
+          desktop: { containerId, deviceId },
+          coldStart: false,
+        };
+      },
+    });
+    containerPort = rig.containerPort;
+    await registry.attach(
+      containerId,
+      {
+        mux: {
+          openWs: (path: string) => {
+            assert.equal(path, "/ws");
+            return new WebSocket(`ws://127.0.0.1:${containerPort}`);
+          },
+          close: () => {
+            for (const sock of rig.containerSockets) sock.terminate();
+          },
+        } as unknown as DesktopMuxSession,
+      },
+      { deviceId, uid, expiresAt: new Date(Date.now() + 60_000) },
+    );
+    try {
+      const token = await makeJwt(String(uid));
+      const ws = new WebSocket(
+        `ws://127.0.0.1:${rig.gatewayPort}${BRIDGE_WS_PATH}?device=${deviceId}`,
+        ["bearer", token],
+      );
+      const frames = frameCollector(ws);
+      const first = JSON.parse(await frames.next()) as { type: string; deviceId?: string };
+      assert.equal(first.type, "sys.desktop_bound");
+      assert.equal(first.deviceId, deviceId);
+      const second = JSON.parse(await frames.next()) as { type: string; build?: string };
+      assert.equal(second.type, "sys.frontend_build");
+      assert.equal(second.build, "b54e6b72fae6fafb");
+
+      ws.close(1000, "client done");
+      await waitClose(ws);
+      await waitFor(() =>
+        capture.logs.some((entry) => entry.msg === "user-chat-bridge: closed"),
+      );
+      const closedLog = capture.logs.find((entry) => entry.msg === "user-chat-bridge: closed");
+      assert.equal(closedLog?.fields?.cause, "client_close");
+    } finally {
+      resetDesktopTunnelRegistryForTest();
+      await stopRig(rig);
     }
   });
 });
