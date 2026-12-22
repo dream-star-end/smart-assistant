@@ -35,6 +35,10 @@ import {
   _setCc5ReleaseCleanupTimingForTest,
 } from "../agent-sandbox/v3supervisor/cc5ReleaseCleanup.js";
 import {
+  V5_QMD_MODEL_CONTAINER_MOUNT,
+  assembleProvisionContainerBinds,
+} from "../agent-sandbox/v3supervisor/mountsAndVolumes.js";
+import {
   _resetContainerStopFenceForTest,
   isContainerCrashFenced,
   markContainerCrashFenced,
@@ -5079,3 +5083,50 @@ describe("cc5 fresh container supervisor boundary", () => {
     assert.equal(f.releaseRows.length, 0); assert.equal(f.captured.stopped, 0); assert.equal(f.captured.removed, 0);
   });
 });
+
+describe("OCV5-1529: qmd-e5 container mount avoids read-only /opt/openclaude parent", () => {
+  test("V5_QMD_MODEL_CONTAINER_MOUNT sits under writable /run/oc, never under ro /opt/openclaude or /run/oc/platform", () => {
+    assert.equal(V5_QMD_MODEL_CONTAINER_MOUNT, "/run/oc/qmd-e5");
+    assert.ok(!V5_QMD_MODEL_CONTAINER_MOUNT.startsWith("/opt/openclaude/"));
+    assert.ok(!V5_QMD_MODEL_CONTAINER_MOUNT.startsWith("/run/oc/platform/"));
+
+    const binds = assembleProvisionContainerBinds({
+      volumeNames: {
+        data: "oc-v5-data-u1",
+        projects: "oc-v5-proj-u1",
+        codex: "oc-v5-codex-u1",
+        userLocal: "oc-v5-userlocal-u1",
+        userConfig: "oc-v5-userconfig-u1",
+      },
+      cc5Prepared: null,
+      cursorAuthMount: null,
+      codexMountSource: null,
+      sshUserRunDir: null,
+      baselineMounts: null,
+      platformBinds: [
+        "/var/lib/openclaude-v5-selfhost/runtime-releases/rel-test:/opt/openclaude:ro",
+        "/var/lib/openclaude-v5-selfhost/platform:/run/oc/platform:ro",
+      ],
+      qmdModelHostDir: "/opt/openclaude/models/qmd-e5",
+      syntheticEvalOverlay: null,
+      syntheticEvalOverlayRuntime: undefined,
+      runtimeLabels: {},
+    });
+
+    assert.ok(binds.includes("/opt/openclaude/models/qmd-e5:/run/oc/qmd-e5:ro"));
+    const roParentPrefixes = ["/opt/openclaude/", "/run/oc/platform/"];
+    for (const bind of binds) {
+      const target = bind.split(":")[1] ?? "";
+      for (const prefix of roParentPrefixes) {
+        if (target.startsWith(prefix)) {
+          assert.equal(
+            target,
+            "/opt/openclaude/AGENTS.md",
+            `unexpected nested mount under read-only parent ${prefix}: ${bind}`,
+          );
+        }
+      }
+    }
+  });
+});
+

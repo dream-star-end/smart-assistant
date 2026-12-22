@@ -696,12 +696,14 @@ export async function bindCodexAccountAndResolveMount(
   return { boundCodexAccountId: null, codexMountSource: null };
 }
 
-export const V5_QMD_MODEL_CONTAINER_MOUNT = "/opt/openclaude/models/qmd-e5";
+// Must NOT sit under `/opt/openclaude` (mounted read-only) or `/run/oc/platform` (also ro),
+// otherwise Docker/runc fails container start with `read-only file system` when creating the mountpoint.
+export const V5_QMD_MODEL_CONTAINER_MOUNT = "/run/oc/qmd-e5";
 const DEFAULT_HOST_QMD_MODEL_DIR = "/opt/openclaude/models/qmd-e5";
 
 /**
  * Resolve an optional host read-only local ONNX `qmd-e5` directory for bind-mounting
- * into containers at `/opt/openclaude/models/qmd-e5:ro`. Returns `null` when absent.
+ * into containers at `/run/oc/qmd-e5:ro`. Returns `null` when absent.
  */
 export function resolveOptionalQmdModelHostDir(
   fs: SyncHostFsPort,

@@ -182,6 +182,7 @@ function getAllowedModelDirs(
   if (coreOverride) candidates.push(coreOverride)
   const envHome = env.OPENCLAUDE_HOME?.trim() || paths.home
   candidates.push(join(envHome, 'models', 'qmd-e5'))
+  candidates.push('/run/oc/qmd-e5')
   candidates.push('/opt/openclaude/models/qmd-e5')
   candidates.push('/run/oc/platform/current/models/qmd-e5')
   candidates.push('/opt/openclaude/.models/core-memory/multilingual-e5-small')
