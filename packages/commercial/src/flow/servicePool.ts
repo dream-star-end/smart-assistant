@@ -109,15 +109,29 @@ export class FlowServicePool {
   private musicCursor = 0
   // A cleanup uses a disposable tab and reserves both channels just for this slot.
   private cleaning = new Set<Slot>()
+  private upscaling = new Set<Slot>()
   retentionEpoch(slot:Slot) { return this.members.get(slot)?.checkedAt }
   claimCleanup(slot:Slot, epoch:number) {
     const row=this.members.get(slot)
     if(!row || row.status!=='active' || row.checkedAt!==epoch || this.checking.has(slot) ||
-       this.playing.has(slot) || this.cleaning.has(slot))return
+       this.playing.has(slot) || this.cleaning.has(slot) || this.upscaling.has(slot))return
     try { if(readFileSync(this.path,'utf8')!==this.snapshot)return } catch { return }
     this.cleaning.add(slot)
     this.playing.add(slot)
     return ()=>{this.cleaning.delete(slot);this.playing.delete(slot)}
+  }
+  claimUpscale(slot: Slot, epoch: number, occupied: Set<number>): (() => void) | undefined {
+    const row = this.members.get(slot)
+    if (!row || row.status !== 'active' || row.checkedAt !== epoch || this.checking.has(slot) ||
+        this.cleaning.has(slot) || this.upscaling.has(slot) || occupied.has(slot)) return
+    try { if (readFileSync(this.path, 'utf8') !== this.snapshot) return } catch { return }
+    this.upscaling.add(slot)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.upscaling.delete(slot)
+    }
   }
   private checking = new Set<Slot>()
   private playing = new Set<Slot>()
@@ -193,7 +207,7 @@ export class FlowServicePool {
   list(busy: Set<number>) {
     return SLOTS.map(slot => ({ slot, status: this.members.get(slot)?.status ?? 'empty',
       checkedAt: this.members.get(slot)?.checkedAt ?? null, music: this.members.get(slot)?.music === true && this.members.get(slot)?.status === 'active',
-      busy: busy.has(slot) || this.checking.has(slot) || this.cleaning.has(slot), musicBusy: this.playing.has(slot) }))
+      busy: busy.has(slot) || this.checking.has(slot) || this.cleaning.has(slot) || this.upscaling.has(slot), musicBusy: this.playing.has(slot) }))
   }
 
   private save(member: Member) {
@@ -231,7 +245,7 @@ export class FlowServicePool {
   ) {
     const state = this.ownerState(slot)
     if (!state || state.version !== version || !['review', 'active'].includes(state.status) ||
-        this.checking.has(slot) || this.playing.has(slot)) throw new FlowError(409, 'FLOW_BUSY', '账号状态已变化')
+        this.checking.has(slot) || this.playing.has(slot) || this.cleaning.has(slot) || this.upscaling.has(slot)) throw new FlowError(409, 'FLOW_BUSY', '账号状态已变化')
     this.checking.add(slot)
     this.playing.add(slot)
     try {
@@ -254,6 +268,7 @@ export class FlowServicePool {
   async configure(slot: Slot, active: boolean) {
     if (!validSlot(slot)) throw new FlowError(400, 'INVALID_SLOT', 'Invalid slot')
     if (this.cleaning.has(slot)) throw new FlowError(409, 'FLOW_BUSY', '服务账号正在整理，请稍后重试')
+    if (this.upscaling.has(slot)) throw new FlowError(409, 'FLOW_BUSY', '服务账号正在超分，请稍后重试')
     const current = this.members.get(slot)
     if (!active) {
       if (!current && this.checking.has(slot)) throw new FlowError(409, 'FLOW_BUSY', '正在登记该账号')
@@ -275,7 +290,7 @@ export class FlowServicePool {
   pick(busy: Set<number>): Slot | undefined {
     for (let i = 0; i < SLOTS.length; i++) {
       const slot = SLOTS[(this.cursor + i) % SLOTS.length]!
-      if (this.members.get(slot)?.status === 'active' && !busy.has(slot) && !this.checking.has(slot) && !this.cleaning.has(slot)) {
+      if (this.members.get(slot)?.status === 'active' && !busy.has(slot) && !this.checking.has(slot) && !this.cleaning.has(slot) && !this.upscaling.has(slot)) {
         this.cursor = slot % SLOTS.length
         return slot
       }

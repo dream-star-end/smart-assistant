@@ -29,6 +29,13 @@ import {
   sniffFlowMime,
 } from './protocol.js'
 import { POOL_VERSION, type FlowServicePool, type Slot } from './servicePool.js'
+import {
+  FlowPoolUpscaleStore,
+  upscalePooledAsset,
+  type FlowPoolUpscaleOutput,
+  type FlowPoolUpscaleRunner,
+  type FlowPoolUpscaleScale,
+} from './poolUpscale.js'
 import type { FlowFileRecord, FlowStore } from './store.js'
 import { FlowRetention, type SongReceipt } from './retention.js'
 import { validateSanitizedSvg } from './svgSanitize.js'
@@ -125,6 +132,7 @@ export interface FlowOwnerApproval {
 export interface FlowBridgeHubOptions {
   personalStudio?: boolean
   servicePool?: FlowServicePool
+  upscaleRunner?: FlowPoolUpscaleRunner
   store: FlowStore
   billing: FlowBilling
   stateRoot: string
@@ -202,6 +210,8 @@ export class FlowBridgeHub {
   private readonly personalStudio: boolean
   private readonly pool?: FlowServicePool
   private readonly retention?: FlowRetention
+  private readonly upscaleOrigins?: FlowPoolUpscaleStore
+  private readonly upscaleRunner: FlowPoolUpscaleRunner
   private readonly store: FlowStore
   private readonly billing: FlowBilling
   private readonly stateRoot: string
@@ -228,7 +238,11 @@ export class FlowBridgeHub {
   constructor(opts: FlowBridgeHubOptions) {
     this.personalStudio = opts.personalStudio === true
     this.pool = this.personalStudio ? opts.servicePool : undefined
-    if (this.pool) this.retention = new FlowRetention(opts.stateRoot)
+    if (this.pool) {
+      this.retention = new FlowRetention(opts.stateRoot)
+      this.upscaleOrigins = new FlowPoolUpscaleStore(opts.stateRoot)
+    }
+    this.upscaleRunner = opts.upscaleRunner ?? upscalePooledAsset
     this.store = opts.store
     this.billing = opts.billing
     this.stateRoot = opts.stateRoot
@@ -386,6 +400,54 @@ export class FlowBridgeHub {
   async withMusic<T>(uid: string, run: (slot: Slot) => Promise<T>) {
     if (!this.isAllowed(uid) || !this.pool || !this.musicReady()) throw new FlowError(503, 'FLOW_MUSIC_OFF', '音乐订阅不可用')
     return this.pool.withMusic(run)
+  }
+
+  poolUpscaleOnline(): boolean {
+    return Boolean(this.pool?.managed && !this.stopped && this.pool.online)
+  }
+
+  async upscalePooled(
+    userId: string,
+    flowJobId: string,
+    scale: FlowPoolUpscaleScale,
+    signal: AbortSignal,
+  ): Promise<FlowPoolUpscaleOutput> {
+    if (!this.isAllowed(userId) || !this.pool?.managed || this.stopped || !this.upscaleOrigins) {
+      throw new FlowError(503, 'FLOW_UPSCALE_UNAVAILABLE', 'Flow 服务池超分不可用')
+    }
+    const rec = await this.upscaleOrigins.lookup(userId, flowJobId)
+    if (!rec) {
+      throw new FlowError(404, 'FLOW_UPSCALE_EXPIRED', '原 Flow 项目已过期或无权访问')
+    }
+    const occupied = this.occupiedSlots()
+    const release = this.pool.claimUpscale(rec.slot, rec.epoch, occupied)
+    if (!release) {
+      const row = this.pool.list(occupied).find((m) => m.slot === rec.slot)
+      if (row?.status === 'active' && row.checkedAt === rec.epoch && (occupied.has(rec.slot) || row.busy)) {
+        throw new FlowError(409, 'FLOW_UPSCALE_BUSY', 'Flow 服务账号正忙，请稍后重试', true)
+      }
+      throw new FlowError(409, 'FLOW_UPSCALE_UNAVAILABLE', 'Flow 服务账号当前不可用于超分')
+    }
+    try {
+      const out = await this.upscaleRunner({
+        slot: rec.slot,
+        project: rec.project,
+        seal: rec.seal,
+        count: rec.count,
+        kind: rec.kind,
+        scale,
+        ...(rec.mediaId ? { mediaId: rec.mediaId } : {}),
+        maxFlowCredits: 0,
+        signal,
+      })
+      return {
+        ...out,
+        ...(rec.kind === 'video' && rec.durationSec ? { durationMs: rec.durationSec * 1000 } : {}),
+      }
+    } finally {
+      release()
+      this.dispatchQueued()
+    }
   }
 
   async configurePool(slot: Slot, active: boolean) {
@@ -770,6 +832,7 @@ export class FlowBridgeHub {
     if (sess) sess.lastSeenAt = Date.now()
 
     const project = body.flow_project_id
+    const rawMediaId = body.flow_media_ids?.[0]
     const seal = body.ok===true ? body.project_seal : undefined
     const empty = body.ok===false && body.error_code==='FLOW_STUDIO_BROWSER_SETUP' ? body.empty_seal : undefined
     let restore: (() => Promise<void>) | undefined
@@ -936,8 +999,29 @@ export class FlowBridgeHub {
     job.chunks.clear()
     this.notifyWaiters(job)
     this.dispatchQueued()
-    if (records.length===1 && writtenPaths[0] && records[0] && seal)
+    if (records.length===1 && writtenPaths[0] && records[0] && seal) {
       await this.rememberProject(job,project,seal,{path:writtenPaths[0],sha:records[0].sha256})
+      if (this.upscaleOrigins && job.slot && job.epoch && job.pooled && project && !isDirectFlowCliMode(job.spec.mode)) {
+        await this.upscaleOrigins.record({
+          jobId: job.id,
+          userId: job.userId,
+          slot: job.slot,
+          epoch: job.epoch,
+          kind: job.spec.kind,
+          project,
+          seal,
+          count: 1 + job.spec.sources.length,
+          ...(rawMediaId ? { mediaId: rawMediaId } : {}),
+          durationSec: job.spec.durationSec,
+        }).catch((err) =>
+          this.log.warn('flow_upscale_origin_record_failed', {
+            jobId: job.id,
+            slot: job.slot,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        )
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------

@@ -125,6 +125,13 @@ export interface SubscriptionAudio {
   // undefined = no managed pool, false = configured but not ready
   ready(): boolean | undefined
   music(uid: string, input: MusicInput, signal: AbortSignal): Promise<Buffer>
+  upscaleReady?(): boolean
+  upscale?(
+    uid: string,
+    flowJob: string,
+    scale: '1080p' | '4k',
+    signal: AbortSignal,
+  ): Promise<{ bytes: Buffer; mime: string; durationMs?: number }>
 }
 export function withGoogleAudio(
   privateRunner: CreativeRunner,
@@ -139,7 +146,10 @@ export function withGoogleAudio(
     pool.state('openai') !== 'empty'
   const permitted = (uid: string) =>
     allowed(uid) &&
-    (privateRunner.allowed(uid) || configured() || subscription?.ready() !== undefined)
+    (privateRunner.allowed(uid) ||
+      configured() ||
+      subscription?.ready() !== undefined ||
+      subscription?.upscaleReady?.() === true)
   return {
     allowed: permitted,
     capabilities(uid) {
@@ -153,6 +163,12 @@ export function withGoogleAudio(
       const base = owner
         ? privateRunner.capabilities(uid)
         : { engine: false, edge: false, sfx: false, upscale: false, pooled: true, audioOnly: true }
+      const poolUp = Boolean(
+        subscription?.upscaleReady && allowed(uid) && subscription.upscaleReady(),
+      )
+      const upscalePatch = subscription?.upscaleReady
+        ? { upscale: poolUp || base.upscale, ...(poolUp ? { sharedUpscale: true } : {}) }
+        : {}
       const music = subscription?.ready()
       if (music !== undefined) {
         const edge = allowed(uid) && privateRunner.capabilities(uid).edge
@@ -162,14 +178,24 @@ export function withGoogleAudio(
           sharedEdge: edge,
           edge,
           subscriptionMusic: music && allowed(uid),
+          ...upscalePatch,
         }
       }
-      return configured() ? { ...base, ...available } : base
+      return configured()
+        ? { ...base, ...available, ...upscalePatch }
+        : { ...base, ...upscalePatch }
     },
     async run(uid, raw, source, signal, shared = false) {
       signal.throwIfAborted()
       const job = creativeJob.parse(raw)
       if (!permitted(uid)) throw new Error('CREATIVE_DISABLED')
+      if (job.kind === 'upscale' && subscription?.upscale && subscription.upscaleReady?.()) {
+        if (!source.flowJob) throw new Error('MISSING_VIDEO')
+        const out = await subscription.upscale(uid, source.flowJob, job.scale, signal)
+        return out.durationMs !== undefined || source.durationMs === undefined
+          ? out
+          : { ...out, durationMs: source.durationMs }
+      }
       const managed = subscription?.ready() !== undefined
       if (job.kind === 'music') {
         if (job.channel === 'flow-music') {

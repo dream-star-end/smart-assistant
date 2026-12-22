@@ -299,6 +299,9 @@ export function getNodeKindAvailability(
   if (kind === "proc_upscale") {
     if (!providers.creative) return { available: true };
     if (!providers.creative.upscale) return { available: false, reason: "未开通" };
+    if (providers.creative.upscaleMode === "flow") {
+      return { available: true, badge: "Flow AI" };
+    }
     return providers.creative.upscaleMode === "local"
       ? { available: true, badge: "本地免费" }
       : { available: true };
@@ -1708,56 +1711,89 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
         )}
 
         {/* 6. proc_upscale */}
-        {node.kind === "proc_upscale" && (
-          <div className="space-y-2">
-            {previewTake && (
-              <div className={`${WF_THUMB_STAGE} h-[96px]`}>
-                <MediaThumb auth={auth} take={previewTake} className="h-full w-full" />
-              </div>
-            )}
-            <div className="flex items-center justify-between gap-1">
-              <span className="text-caption text-muted">超分引擎</span>
-              {asString(node.outputData?.engine) === "ffmpeg" ||
-              providers?.creative?.upscaleMode === "local" ? (
-                <span className="rounded bg-success-soft px-1.5 py-0.5 text-micro font-medium text-success">
-                  本地 FFmpeg 增强 · 0 积分
-                </span>
-              ) : providers?.creative && !providers.creative.upscale ? (
-                <span className="rounded bg-warning-soft px-1.5 py-0.5 text-micro font-medium text-warning">
-                  未开通
-                </span>
-              ) : (
-                <span className="rounded bg-accent-soft px-1.5 py-0.5 text-micro font-medium text-accent">
-                  Google Flow AI 超分
-                </span>
+        {node.kind === "proc_upscale" && (() => {
+          const outputEngine = asString(node.outputData?.engine);
+          const fallbackReason = asString(node.outputData?.fallbackReason);
+          const isFlowDone = outputEngine === "flow";
+          const isFfmpegDone = outputEngine === "ffmpeg";
+          const isLocalMode =
+            !isFlowDone && (isFfmpegDone || providers?.creative?.upscaleMode === "local");
+          const isDisabled =
+            !isFlowDone &&
+            !isFfmpegDone &&
+            Boolean(providers?.creative && !providers.creative.upscale);
+          const showFallbackHint =
+            !isFlowDone &&
+            !isFfmpegDone &&
+            providers?.creative?.upscaleMode === "flow" &&
+            Boolean(providers.creative.localUpscaleFallback);
+
+          return (
+            <div className="space-y-2">
+              {previewTake && (
+                <div className={`${WF_THUMB_STAGE} h-[96px]`}>
+                  <MediaThumb auth={auth} take={previewTake} className="h-full w-full" />
+                </div>
               )}
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-caption text-muted">目标分辨率</span>
-              <div className="flex items-center gap-1">
-                {(
-                  [
-                    ["1080p", "1080p"],
-                    ["4k", "4K"],
-                  ] as const
-                ).map(([val, label]) => {
-                  const active = asString(node.config.scale, "1080p").toLowerCase() === val;
-                  return (
-                    <button
-                      key={val}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => patchConfig({ scale: val })}
-                      className={wfChipClass(active)}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-caption text-muted">超分引擎</span>
+                  {isFlowDone ? (
+                    <span className="rounded bg-accent-soft px-1.5 py-0.5 text-micro font-medium text-accent">
+                      Google Flow AI 超分
+                    </span>
+                  ) : isLocalMode ? (
+                    <span className="rounded bg-success-soft px-1.5 py-0.5 text-micro font-medium text-success">
+                      本地 FFmpeg 增强 · 0 积分
+                    </span>
+                  ) : isDisabled ? (
+                    <span className="rounded bg-warning-soft px-1.5 py-0.5 text-micro font-medium text-warning">
+                      未开通
+                    </span>
+                  ) : (
+                    <span className="rounded bg-accent-soft px-1.5 py-0.5 text-micro font-medium text-accent">
+                      Google Flow AI 超分
+                    </span>
+                  )}
+                </div>
+                {isFfmpegDone && fallbackReason && (
+                  <p className="text-micro text-muted leading-snug" title={fallbackReason}>
+                    非 Flow/已回退本地（{fallbackReason}）
+                  </p>
+                )}
+                {showFallbackHint && (
+                  <p className="text-micro text-faint leading-snug">
+                    非 Flow 素材自动兜底本地 FFmpeg
+                  </p>
+                )}
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-caption text-muted">目标分辨率</span>
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      ["1080p", "1080p"],
+                      ["4k", "4K"],
+                    ] as const
+                  ).map(([val, label]) => {
+                    const active = asString(node.config.scale, "1080p").toLowerCase() === val;
+                    return (
+                      <button
+                        key={val}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => patchConfig({ scale: val })}
+                        className={wfChipClass(active)}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* 7. proc_stt */}
         {node.kind === "proc_stt" && (

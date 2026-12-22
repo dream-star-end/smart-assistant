@@ -31,6 +31,7 @@ export interface CreativeRunner {
     apiMusicReady?: boolean
     subscriptionMusic?: boolean
     sharedEdge?: boolean
+    sharedUpscale?: boolean
     sfx: boolean
     engine: boolean
     upscale: boolean
@@ -220,7 +221,7 @@ export async function edgeSpeech(job: Extract<CreativeJob, { kind: 'edge' }>, si
 }
 export async function makePersonalRunner(
   hub: Pick<FlowBridgeHub, 'isAllowed' | 'bridgeOnline' | 'view'> &
-    Partial<Pick<FlowBridgeHub, 'poolView'>>,
+    Partial<Pick<FlowBridgeHub, 'poolView' | 'poolUpscaleOnline' | 'upscalePooled'>>,
   sfxKey?: string,
 ): Promise<CreativeRunner> {
   const canRun = (path: string) =>
@@ -239,7 +240,7 @@ export async function makePersonalRunner(
     return {
       engine: docker,
       edge: flow && edgeInstalled,
-      upscale: !pooled && flow && hub.bridgeOnline(),
+      upscale: pooled ? Boolean(hub.poolUpscaleOnline?.()) : flow && hub.bridgeOnline(),
       sfx: flow && !!sfxKey,
       ...(pooled ? { pooled: true } : {}),
     }
@@ -284,6 +285,13 @@ export async function makePersonalRunner(
           return { mime: 'text/plain', cues, durationMs: source.durationMs }
         }
         return audioOutput(out)
+      }
+      if (job.kind === 'upscale' && hub.poolView?.()?.managed === true && hub.upscalePooled) {
+        if (!source.flowJob || !capabilities().upscale) throw new Error('MISSING_VIDEO')
+        const out = await hub.upscalePooled(uid, source.flowJob, job.scale, signal)
+        return out.durationMs !== undefined || source.durationMs === undefined
+          ? out
+          : { ...out, durationMs: source.durationMs }
       }
       const dir = await mkdtemp(join(tmpdir(), 'studio-tool-'))
       try {
