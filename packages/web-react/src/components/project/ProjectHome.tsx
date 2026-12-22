@@ -3,15 +3,18 @@ import {
   ArrowUp,
   BookOpen,
   CalendarDays,
+  Cloud,
   Download,
   FileText,
   FolderOpen,
   MessageSquare,
+  Monitor,
   MoreHorizontal,
   Paperclip,
   Pencil,
   Pin,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   Settings2,
@@ -31,7 +34,9 @@ import type { ProjectTab } from "../../hooks/useAppRoute";
 import { useProjectAssets } from "../../hooks/useProjectAssets";
 import { api } from "../../lib/api";
 import { formatBytes } from "../../lib/chat/download";
+import { triggerDesktopShellAction } from "../../lib/desktopClientEnv";
 import { PROJECT_COLORS } from "../../lib/projectColors";
+import { queueProjectCloudStart } from "../../lib/sessionExecution";
 import type { AuthSession, ChatProject, ProjectAsset, Session } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { ProjectAssetsPanel } from "../ProjectAssetsPanel";
@@ -63,7 +68,12 @@ import {
 } from "../ui";
 import { OutputRow, OutputViewer } from "./OutputViewer";
 import { ProjectFolderBrowser } from "./ProjectFolderBrowser";
-import { ProjectLocalFolderChip, ProjectLocalFolderNotice, useProjectLocalFolders } from "./ProjectLocalFolder";
+import {
+  ProjectLocalFolderChip,
+  ProjectLocalFolderNotice,
+  bindProjectFolder,
+  useProjectLocalFolders,
+} from "./ProjectLocalFolder";
 import {
   OUTPUT_KIND_LABELS,
   type OutputKind,
@@ -87,8 +97,8 @@ export type ProjectHomeProps = {
   demo: boolean;
   auth: AuthSession | null;
   authSession: AuthSession;
-  /** 在本项目开新会话并把 text 作为第一条消息发送。 */
-  onStart: (text: string) => void;
+  /** 在本项目开新会话并把 text 作为第一条消息发送。返回 false 时保留输入框草稿。 */
+  onStart: (text: string) => unknown;
   /** 在本项目开一个空白新会话（不发送）。 */
   onNewSession: () => void;
   onOpenSession: (sessionId: string) => void;
@@ -215,6 +225,99 @@ export function ProjectHome(props: ProjectHomeProps) {
 
   const lastSession = projectSessions[0];
   const localFolders = useProjectLocalFolders(project.id, auth, demo);
+  const toast = useToast();
+  const [startText, setStartText] = useState("");
+  const [offlineGuardHint, setOfflineGuardHint] = useState(false);
+  const [connectingAndSending, setConnectingAndSending] = useState(false);
+  const lastProjectIdRef = useRef(project.id);
+
+  useEffect(() => {
+    if (lastProjectIdRef.current === project.id) return;
+    lastProjectIdRef.current = project.id;
+    setStartText("");
+    setOfflineGuardHint(false);
+    setConnectingAndSending(false);
+  }, [project.id]);
+
+  const dispatchStart = (raw: string): boolean => {
+    const t = raw.trim();
+    if (!t) return false;
+    const result = onStart(t);
+    if (result && typeof (result as Promise<boolean>).then === "function") {
+      void (result as Promise<boolean>).then((accepted) => {
+        if (accepted !== false) {
+          setStartText("");
+          setOfflineGuardHint(false);
+          setConnectingAndSending(false);
+        }
+      });
+      return true;
+    }
+    if (result === false) return false;
+    setStartText("");
+    setOfflineGuardHint(false);
+    setConnectingAndSending(false);
+    return true;
+  };
+
+  const handleStartSubmit = (raw: string) => {
+    const t = raw.trim();
+    if (!t) return;
+    if (!demo && localFolders.blockedReason) {
+      setStartText(t);
+      setOfflineGuardHint(true);
+      return;
+    }
+    dispatchStart(t);
+  };
+
+  const handleConnectAndSend = async () => {
+    const first = localFolders.folders[0];
+    if (localFolders.isDesktop && first?.isThisDevice) {
+      triggerDesktopShellAction("local-host");
+    }
+    setConnectingAndSending(true);
+    try {
+      const res = await localFolders.refresh();
+      const boundNowUsable = Boolean(
+        res?.local_mode_available &&
+          !res.kill_switch &&
+          res.devices.some(
+            (d) =>
+              d.online &&
+              d.routing_mode === "desktop" &&
+              d.project_roots.some((r) => r.project_id === project.id) &&
+              (!localFolders.isDesktop ||
+                d.id !== res.native_local?.device_id ||
+                res.native_local?.state === "ready"),
+          ),
+      );
+      if (boundNowUsable) {
+        if (startText.trim()) {
+          dispatchStart(startText);
+        } else {
+          setOfflineGuardHint(false);
+          toast("电脑已连接，现在可以直接发送。", "success");
+        }
+      } else {
+        setOfflineGuardHint(true);
+        toast("电脑暂未连上，输入内容已保留；连上后再点发送，或改为云端新建对话。", "info");
+      }
+    } finally {
+      setConnectingAndSending(false);
+    }
+  };
+
+  const handleCloudStartFallback = () => {
+    queueProjectCloudStart(project.id);
+    if (startText.trim()) {
+      dispatchStart(startText);
+    } else {
+      setOfflineGuardHint(false);
+      onNewSession();
+    }
+  };
+
   const swatch = PROJECT_COLORS.find((c) => c.key === project.color);
   const instructions = project.instructions?.trim() ?? "";
 
@@ -336,18 +439,89 @@ export function ProjectHome(props: ProjectHomeProps) {
           {/* 核心区域 1：专属项目发起输入舱 + 轻摘要与快捷开始 */}
           <section className="flex flex-col gap-2.5" aria-label="在项目中发起新对话">
             <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-              <p data-testid="project-home-summary" className="text-caption text-muted">
-                {summary}
-              </p>
-              <ProjectLocalFolderChip folders={localFolders.folders} />
-              <span className="text-caption text-faint">新对话自动带入本项目指令与文件</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <p data-testid="project-home-summary" className="text-caption text-muted">
+                  {summary}
+                </p>
+                {localFolders.folders.length > 0 ? (
+                  <ProjectLocalFolderChip
+                    projectId={project.id}
+                    folders={localFolders.folders}
+                    isDesktop={localFolders.isDesktop}
+                  />
+                ) : !demo && localFolders.isDesktop ? (
+                  <button
+                    type="button"
+                    data-testid="project-home-bind-local-folder"
+                    onClick={() => bindProjectFolder(project.id)}
+                    className="inline-flex items-center gap-1 rounded-full border border-dashed border-border-control px-2.5 py-0.5 text-caption font-medium text-muted transition-colors hover:border-accent hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
+                  >
+                    <Plus size={12} aria-hidden />
+                    <span>关联本机文件夹</span>
+                  </button>
+                ) : null}
+              </div>
+              <span className="text-caption text-faint">新对话自动带入本项目指令与资料</span>
             </div>
 
-            <StartBox projectName={project.name} onStart={onStart} />
+            <StartBox
+              projectName={project.name}
+              value={startText}
+              onChange={setStartText}
+              onSubmit={handleStartSubmit}
+            />
+
+            {!demo && localFolders.blockedReason && (
+              <output
+                aria-live="polite"
+                data-testid="project-start-offline-guard"
+                className={cn(
+                  "oc-status-banner oc-status-banner-warning flex flex-wrap items-center justify-between gap-2.5 rounded-2xl px-3.5 py-2.5 text-caption",
+                  offlineGuardHint && "ring-1 ring-warning/50",
+                )}
+              >
+                <div className="flex min-w-0 items-center gap-2 text-meta font-medium text-fg">
+                  <Monitor size={14} aria-hidden className="shrink-0 text-warning" />
+                  <span className="min-w-0">
+                    {localFolders.blockedReason}
+                    {offlineGuardHint && startText.trim() ? " 已为你保留输入内容。" : ""}
+                  </span>
+                </div>
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    shape="pill"
+                    variant="secondary"
+                    data-testid="project-start-connect-send"
+                    loading={connectingAndSending}
+                    disabled={connectingAndSending}
+                    onClick={() => void handleConnectAndSend()}
+                    className="gap-1.5"
+                  >
+                    <RefreshCw size={12.5} aria-hidden />
+                    连接电脑后发送
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    shape="pill"
+                    variant="ghost"
+                    data-testid="project-start-cloud-fallback"
+                    disabled={connectingAndSending}
+                    onClick={handleCloudStartFallback}
+                    className="gap-1.5 text-muted hover:text-fg"
+                  >
+                    <Cloud size={12.5} aria-hidden />
+                    改为云端新建对话
+                  </Button>
+                </div>
+              </output>
+            )}
 
             <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 sm:mx-0 sm:flex-wrap sm:px-0">
               {PROJECT_RECIPES.map((r) => (
-                <Chip key={r.key} onClick={() => onStart(r.prompt)}>
+                <Chip key={r.key} onClick={() => handleStartSubmit(r.prompt)}>
                   {r.key === "progress" ? (
                     <Sparkles size={13} aria-hidden />
                   ) : (
@@ -423,7 +597,7 @@ export function ProjectHome(props: ProjectHomeProps) {
                   >
                     <Paperclip size={14} strokeWidth={1.75} />
                   </span>
-                  <h2 className="truncate text-section font-semibold text-fg">参考文件</h2>
+                  <h2 className="truncate text-section font-semibold text-fg">参考资料</h2>
                   {assetsReady && referenceFiles.length > 0 && (
                     <span
                       data-testid="project-home-files-count"
@@ -534,15 +708,21 @@ export function ProjectHome(props: ProjectHomeProps) {
               )}
               {tab === "files" && (
                 <div className="flex min-w-0 flex-col gap-4">
-                  <ProjectAssetsPanel
-                    key={filesPanelKey}
-                    projectId={project.id}
-                    demo={demo}
-                    auth={auth}
-                    authSession={authSession}
-                    sessions={sessions}
-                    onOpenSession={onOpenSession}
-                  />
+                  <section className="flex min-w-0 flex-col gap-2.5" aria-label="参考资料">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2 px-0.5">
+                      <h2 className="text-section font-semibold text-fg">参考资料</h2>
+                      <span className="text-caption text-faint">所有会话可读</span>
+                    </div>
+                    <ProjectAssetsPanel
+                      key={filesPanelKey}
+                      projectId={project.id}
+                      demo={demo}
+                      auth={auth}
+                      authSession={authSession}
+                      sessions={sessions}
+                      onOpenSession={onOpenSession}
+                    />
+                  </section>
                   {localFolders.folders.length > 0 ? (
                     <>
                       <ProjectLocalFolderNotice
@@ -553,7 +733,7 @@ export function ProjectHome(props: ProjectHomeProps) {
                       {!demo && project.boardProjectId && (
                         <details className="group">
                           <summary className="cursor-pointer select-none text-caption text-muted hover:text-fg">
-                            查看云端工作区（在云端运行的会话使用）
+                            查看云端临时工作目录（在云端运行的会话使用）
                           </summary>
                           <div className="mt-2.5">
                             <ProjectFolderBrowser
@@ -561,6 +741,11 @@ export function ProjectHome(props: ProjectHomeProps) {
                               boardProjectId={project.boardProjectId}
                               authSession={authSession}
                               onPinned={() => setFilesPanelKey((k) => k + 1)}
+                              onExportLargeFile={(relPath, name) =>
+                                handleStartSubmit(
+                                  `请把云端临时工作目录里的文件「${relPath}」打包导出为可下载文件（文件名：${name}），方便我在「产出」页签下载。`,
+                                )
+                              }
                             />
                           </div>
                         </details>
@@ -572,6 +757,11 @@ export function ProjectHome(props: ProjectHomeProps) {
                       boardProjectId={project.boardProjectId}
                       authSession={authSession}
                       onPinned={() => setFilesPanelKey((k) => k + 1)}
+                      onExportLargeFile={(relPath, name) =>
+                        handleStartSubmit(
+                          `请把云端临时工作目录里的文件「${relPath}」打包导出为可下载文件（文件名：${name}），方便我在「产出」页签下载。`,
+                        )
+                      }
                     />
                   )}
                 </div>
@@ -612,14 +802,22 @@ export function ProjectHome(props: ProjectHomeProps) {
   );
 }
 
-/** 「在「项目」里开始…」：Enter 发送（Shift+Enter 换行，输入法组字中不发）。 */
-function StartBox({ projectName, onStart }: { projectName: string; onStart: (text: string) => void }) {
-  const [text, setText] = useState("");
+/** 「在「项目」里开始…」：Enter 发送（Shift+Enter 换行，输入法组字中不发）；仅在发送被接受后由父级清空。 */
+function StartBox({
+  projectName,
+  value,
+  onChange,
+  onSubmit,
+}: {
+  projectName: string;
+  value: string;
+  onChange: (next: string) => void;
+  onSubmit: (text: string) => void;
+}) {
   const submit = () => {
-    const t = text.trim();
+    const t = value.trim();
     if (!t) return;
-    onStart(t);
-    setText("");
+    onSubmit(t);
   };
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
@@ -636,8 +834,8 @@ function StartBox({ projectName, onStart }: { projectName: string; onStart: (tex
     >
       <textarea
         aria-label={`在「${projectName}」里开始`}
-        value={text}
-        onChange={(e) => setText(e.target.value)}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
         onKeyDown={onKeyDown}
         rows={2}
         placeholder={`在「${projectName}」里开始…`}
@@ -647,7 +845,7 @@ function StartBox({ projectName, onStart }: { projectName: string; onStart: (tex
         type="submit"
         aria-label="开始新会话"
         variant="solid"
-        disabled={!text.trim()}
+        disabled={!value.trim()}
         className="shrink-0"
       >
         <ArrowUp size={18} />

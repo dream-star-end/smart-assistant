@@ -520,7 +520,7 @@ export function AutoDreamToggleRow({
   if (!loaded) {
     return (
       <section
-        aria-label="自动整理记忆"
+        aria-label="自动学习记忆"
         className="oc-surface-card overflow-hidden rounded-xl px-4 py-3.5"
       >
         <ListSkeleton rows={1} />
@@ -535,13 +535,13 @@ export function AutoDreamToggleRow({
       : feature && !on && !feature.available
         ? "当前环境暂未开放自动学习记忆，你仍可使用下方手动整理与回收站。"
         : loadFailed
-          ? "读取自动学习状态失败，请稍后重试。"
+          ? "读取自动学习记忆状态失败，请稍后重试。"
           : null;
   const displayedRuns = runs ?? recentHygieneRuns ?? [];
 
   return (
     <section
-      aria-label="自动整理记忆"
+      aria-label="自动学习记忆"
       data-testid="auto-dream-toggle-card"
       className="oc-surface-card overflow-hidden rounded-xl"
     >
@@ -559,7 +559,7 @@ export function AutoDreamToggleRow({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h4 className="text-section font-semibold leading-5 tracking-tight text-fg">
-                自动整理记忆
+                自动学习记忆
               </h4>
               <Badge
                 tone={on ? "success" : "neutral"}
@@ -629,7 +629,7 @@ export function AutoDreamToggleRow({
           </div>
         </div>
         <Switch
-          aria-label="自动整理记忆"
+          aria-label="自动学习记忆"
           className="mt-0.5 shrink-0"
           checked={on}
           disabled={saving || unavailable || loadFailed}
@@ -646,7 +646,7 @@ export function AutoDreamToggleRow({
                   ? (parsed.legacy_enabled ?? parsed.enabled) === true && parsed.effective !== false
                   : rawEnabled,
               );
-              toast(checked ? "已开启自动整理记忆" : "已关闭自动整理记忆", "success");
+              toast(checked ? "已开启自动学习记忆" : "已关闭自动学习记忆", "success");
               onChanged();
             } catch (e) {
               toast(apiErrorMessage(e, checked ? "开启失败" : "关闭失败"), "error");

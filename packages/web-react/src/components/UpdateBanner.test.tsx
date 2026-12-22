@@ -37,4 +37,22 @@ describe('UpdateBanner(版本更新横幅,shell 审计 S-13)', () => {
     fireEvent.click(later)
     expect(dismiss).toHaveBeenCalledTimes(1)
   })
+
+  it('在桌面客户端内不渲染网页版刷新更新横幅', () => {
+    const origUa = navigator.userAgent
+    Object.defineProperty(navigator, 'userAgent', {
+      value: 'Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.5.3 (darwin; arm64)',
+      configurable: true,
+    })
+    try {
+      vi.spyOn(appUpdate, 'getBannerVisible').mockReturnValue(true)
+      const { container } = render(<UpdateBanner />)
+      expect(container).toBeEmptyDOMElement()
+    } finally {
+      Object.defineProperty(navigator, 'userAgent', {
+        value: origUa,
+        configurable: true,
+      })
+    }
+  })
 })

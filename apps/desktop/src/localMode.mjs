@@ -12,10 +12,10 @@ export const LocalMode = Object.freeze({
 export const DEFAULT_KILL_SWITCH_COOLDOWN_MS = 30_000
 
 export function localModeTrayLabel(mode, { desired } = {}) {
-  if (mode === LocalMode.LOCAL) return '本地模式:开'
-  if (mode === LocalMode.FALLBACK) return '本地模式:连接中断'
-  if (desired === true) return '本地模式:连接中'
-  return '本地模式:关'
+  if (mode === LocalMode.LOCAL) return '我的电脑：已就绪'
+  if (mode === LocalMode.FALLBACK) return '我的电脑：连接异常'
+  if (desired === true) return '我的电脑：正在连接'
+  return '我的电脑：未开启'
 }
 
 export function createLocalModeController({

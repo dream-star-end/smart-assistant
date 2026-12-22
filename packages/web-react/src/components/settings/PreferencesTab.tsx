@@ -6,6 +6,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { type RunningSendBehavior, useLocalComposerPrefs } from "../../hooks/useLocalComposerPrefs";
 import type { Theme } from '../../hooks/useTheme'
 import { api, apiErrorMessage } from '../../lib/api'
+import { isRunningInDesktopApp } from '../../lib/desktopClientEnv'
 import { getDesktopNotifyState, requestDesktopNotifyToggle, subscribeDesktopNotifyState } from '../../lib/desktopNotifyPref'
 import { FORCED_UNATTENDED_SETTINGS_HINT, isForcedUnattendedModel } from '../../lib/engineCapabilityHints'
 import { setInputPredictionPref, setIntelligentUiPref, useIntelligentUiState } from '../../lib/intelligentUi'
@@ -16,12 +17,11 @@ import { cn } from '../../lib/utils'
 import { LONG_CONTEXT_CANCEL_TEXT, LONG_CONTEXT_CONFIRM_TEXT, LONG_CONTEXT_CONFIRM_TITLE, LongContextCostWarning } from '../ui/LongContextCostWarning'
 import { Alert, Button, Select, SteppedLevelSlider, Switch, useConfirm, useToast } from '../ui'
 import { EFFORT_OPTIONS } from './labels'
-import { AssistantPrivacyPreferences } from './AssistantPrivacyPreferences'
 
 const THEME_OPTIONS: { value: Theme; label: string; icon: typeof Sun }[] = [
   { value: 'light', label: '浅色', icon: Sun },
   { value: 'dark', label: '深色', icon: Moon },
-  { value: 'system', label: '自动', icon: Contrast },
+  { value: 'system', label: '跟随系统', icon: Contrast },
 ]
 
 export type { RunningSendBehavior };
@@ -136,6 +136,10 @@ export function PreferencesTab({
   const toast = useToast()
   const composerPrefs = useLocalComposerPrefs();
   const iui = useIntelligentUiState();
+  const isDesktopApp = isRunningInDesktopApp()
+  void activeSessionId
+  void privacySupport
+  void autoDreamFeature
   const desktopNotify = useSyncExternalStore(
     subscribeDesktopNotifyState,
     getDesktopNotifyState,
@@ -431,19 +435,6 @@ export function PreferencesTab({
         </div>
       </section>
 
-      <div id="settings-pref-privacy" className="scroll-mt-4 py-5 -mx-5 md:-mx-7">
-        <AssistantPrivacyPreferences
-          key={`${auth.snapshot().epoch}:${activeSessionId ?? "none"}`}
-          auth={auth}
-          privacySupport={privacySupport}
-          sessionId={activeSessionId}
-          profile={prefs.system_assistant_profile}
-          autoDreamEnabled={prefs.auto_dream_enabled}
-          autoDreamFeature={autoDreamFeature}
-          onPatch={onPatch}
-        />
-      </div>
-
       {/* 输入：仅本设备 */}
       <section id="settings-pref-send-key" className="scroll-mt-4 py-5">
         <div className="mb-3 flex items-center justify-between gap-2">
@@ -550,9 +541,13 @@ export function PreferencesTab({
               <span className="block text-body font-medium text-fg">桌面通知</span>
               <span className="mt-0.5 block text-meta text-muted">
                 {desktopNotify.permission === 'unsupported'
-                  ? '当前浏览器不支持系统桌面通知'
+                  ? isDesktopApp
+                    ? '当前系统暂不支持桌面通知'
+                    : '当前浏览器不支持系统桌面通知'
                   : desktopNotify.permission === 'denied'
-                    ? '浏览器已拦截通知权限，请在地址栏站点设置中允许后重新开启'
+                    ? isDesktopApp
+                      ? '请在系统通知设置中允许「从简」发送通知'
+                      : '浏览器已拦截通知权限，请在地址栏站点设置中允许后重新开启'
                     : '后台会话完成、出错或等待你拍板时发送系统通知'}
               </span>
             </span>

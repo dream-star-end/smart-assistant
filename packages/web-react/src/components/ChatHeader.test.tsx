@@ -46,64 +46,20 @@ function openOverflowMenu() {
   return more;
 }
 
-describe("ChatHeader 圆桌模式与顾问模式指示 chip", () => {
-  it("teamModeActive=false 时不渲染 chip", () => {
-    renderHeader();
-    expect(screen.queryByRole("button", { name: "圆桌模式已开启" })).toBeNull();
-  });
-
-  it("teamModeActive=true 时渲染「圆桌模式」chip", () => {
-    renderHeader({ teamModeActive: true, onDisableTeamMode: () => {} });
-    const chip = screen.getByRole("button", { name: "圆桌模式已开启" });
-    expect(chip.textContent).toContain("圆桌模式");
-  });
-
-  it("窄屏 chip 另有「圆桌」文案，桌面全称仍在 DOM", () => {
-    renderHeader({ teamModeActive: true, onDisableTeamMode: () => {} });
-    const chip = screen.getByRole("button", { name: "圆桌模式已开启" });
-    expect(chip.textContent).toContain("圆桌");
-    expect(chip.textContent).toContain("圆桌模式");
-  });
-
-  it("点击 chip 弹出说明（去中心化圆桌 + 计费告知）与关闭按钮；点击关闭翻转 flag", async () => {
-    const onDisableTeamMode = vi.fn();
-    renderHeader({ teamModeActive: true, onDisableTeamMode });
-
-    fireEvent.click(screen.getByRole("button", { name: "圆桌模式已开启" }));
-
-    const note = await screen.findByText(/去中心化跨家族圆桌讨论/);
-    expect(note.textContent).toContain("Carbon 独立裁判");
-    expect(note.textContent).toContain("各席位按实际调用模型计费");
-
-    fireEvent.click(screen.getByRole("button", { name: "关闭圆桌模式" }));
-    expect(onDisableTeamMode).toHaveBeenCalledTimes(1);
-  });
-
-  it("advisorModeActive=true 时渲染顾问模式 chip", () => {
-    renderHeader({ advisorModeActive: true, onDisableAdvisorMode: () => {} });
-    expect(screen.getByRole("button", { name: "顾问模式已开启" }).textContent).toContain("顾问模式");
-  });
-
-  it("顾问 chip 展示冻结型号，顶栏不再重复渲染主模型选择器", () => {
+describe("ChatHeader 协作模式去重（仅在输入区展示）", () => {
+  it("即使传入 teamModeActive / advisorModeActive，顶栏不再重复渲染协作模式胶囊", () => {
     renderHeader({
+      teamModeActive: true,
+      onDisableTeamMode: () => {},
       advisorModeActive: true,
       advisorModelLabel: "gpt-6-astra",
       onDisableAdvisorMode: () => {},
+      sessionTitle: "多专家调研",
     });
-    const chip = screen.getByRole("button", { name: "顾问模式已开启" });
-    expect(chip.textContent).toContain("gpt-6-astra");
-    fireEvent.click(chip);
-    expect(screen.getByText(/本回合固定使用 gpt-6-astra/)).toBeInTheDocument();
-    expect(screen.getByText(/不承诺更省/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "选择对话模型" })).toBeNull();
-  });
-
-  it("teamModeActive=true 时顶栏展示圆桌模式 chip 且位于主位（不再渲染顶栏专家选择按钮）", () => {
-    renderHeader({ teamModeActive: true, onDisableTeamMode: () => {}, sessionTitle: "多专家调研" });
-    const row = screen.getByTestId("chat-header-primary");
+    expect(screen.queryByRole("button", { name: "圆桌模式已开启" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "顾问模式已开启" })).toBeNull();
     expect(screen.queryByTestId("chat-agent-chip")).toBeNull();
-    expect(row).toContainElement(screen.getByTestId("chat-session-title"));
-    expect(row).toContainElement(screen.getByRole("button", { name: "圆桌模式已开启" }));
+    expect(screen.getByTestId("chat-session-title")).toHaveTextContent("多专家调研");
     expect(screen.queryByRole("button", { name: "选择对话模型" })).toBeNull();
   });
 
@@ -341,7 +297,7 @@ describe("ChatHeader 极简左侧与顶栏订阅入口（OCV5-844）", () => {
     expect(onOpenSubscription).toHaveBeenCalledTimes(1);
   });
 
-  it("已付费态同样保留无底色按钮和套餐名并在 title/aria-label 呈现到期日与本期剩余积分", () => {
+  it("已付费且状态正常、余额充足且未临期时隐藏顶栏常驻订阅入口；临期或低余额时展示引导", () => {
     const onOpenSubscription = vi.fn();
     renderHeader({
       onOpenSubscription,
@@ -350,8 +306,25 @@ describe("ChatHeader 极简左侧与顶栏订阅入口（OCV5-844）", () => {
         paid: true,
         planName: "Pro",
         planCode: "pro",
-        periodEnd: "2026-12-22T00:00:00Z",
+        periodEnd: "2099-12-22T00:00:00Z",
         periodCredits: 12000,
+        status: "active",
+      },
+    });
+    expect(screen.queryByTestId("header-subscription-btn")).toBeNull();
+    expect(screen.queryByTestId("header-actions-divider")).toBeNull();
+    cleanup();
+
+    // 临期或低余额时仍显示引导按钮
+    renderHeader({
+      onOpenSubscription,
+      onTogglePane: vi.fn(),
+      subscriptionSummary: {
+        paid: true,
+        planName: "Pro",
+        planCode: "pro",
+        periodEnd: "2099-12-22T00:00:00Z",
+        periodCredits: 100,
         status: "active",
       },
     });
@@ -360,18 +333,10 @@ describe("ChatHeader 极简左侧与顶栏订阅入口（OCV5-844）", () => {
     expect(subBtn).toHaveAttribute("data-paid", "true");
     expect(subBtn).toHaveTextContent("Pro");
     expect(subBtn).toHaveClass("rounded-lg", "min-h-11", "min-w-11");
-    expect(subBtn).not.toHaveClass("border");
-    expect(subBtn).not.toHaveClass("bg-surface");
-    expect(subBtn.className).not.toContain("border-warning/25");
-    expect(subBtn.className).not.toContain("bg-warning-soft/75");
     expect(screen.getByTestId("header-actions-divider")).toHaveClass("hidden", "sm:block", "bg-border/60");
     expect(subBtn).toHaveAttribute(
       "title",
-      "当前订阅：Pro · 到期 2026-12-22 · 本期剩余 12,000 积分",
-    );
-    expect(subBtn).toHaveAttribute(
-      "aria-label",
-      "当前订阅：Pro · 到期 2026-12-22 · 本期剩余 12,000 积分",
+      "当前订阅：Pro · 到期 2099-12-22 · 本期剩余 100 积分",
     );
 
     fireEvent.click(subBtn);
@@ -505,7 +470,7 @@ describe("OCV5-831 / OCV5-998 / OCV5-1068 ChatHeader 顶栏暖纸视觉统一与
 });
 
 describe("ChatHeader compact navigation (INC-20260908-CHAT-NAVIGATION / OCV5-1068)", () => {
-  it("keeps the session title and collaboration chips in the primary slot independent of right actions", async () => {
+  it("keeps the session title in the primary slot independent of right actions without duplicate collab chips", async () => {
     renderHeader({
       onOpenMobileNav: vi.fn(),
       onOpenFind: vi.fn(),
@@ -515,26 +480,23 @@ describe("ChatHeader compact navigation (INC-20260908-CHAT-NAVIGATION / OCV5-106
     });
     const row = screen.getByTestId("chat-header-primary");
     const title = screen.getByTestId("chat-session-title");
-    const advisorChip = screen.getByRole("button", { name: "顾问模式已开启" });
     expect(row).toHaveClass("min-w-0", "flex-1", "justify-center", "sm:justify-start");
     expect(row).toContainElement(title);
-    expect(row).toContainElement(advisorChip);
+    expect(screen.queryByRole("button", { name: "顾问模式已开启" })).toBeNull();
     expect(row).not.toContainElement(screen.getByTestId("header-overflow-trigger"));
     expect(row).not.toHaveClass("bg-hover/50");
     expect(row).not.toHaveClass("rounded-xl");
     expect(screen.queryByTestId("chat-agent-chip")).toBeNull();
   });
 
-  it("OCV5-1086: 顶栏订阅、快问、工作台与顾问/团队胶囊统一渲染 Solar 双色图标", () => {
+  it("OCV5-1086: 顶栏订阅（免费态）、快问、工作台统一渲染 Solar 双色图标", () => {
     renderHeader({
       onOpenSubscription: vi.fn(),
-      subscriptionSummary: { paid: true, planName: "Pro" },
+      subscriptionSummary: { paid: false, planName: "免费版" },
       onToggleQuickAsk: vi.fn(),
       quickAskOpen: false,
       onTogglePane: vi.fn(),
       paneOpen: true,
-      advisorModeActive: true,
-      teamModeActive: true,
     });
 
     const subIcon = screen.getByTestId("header-subscription-btn").querySelector("svg[data-solar-icon='subscription']");
@@ -547,18 +509,6 @@ describe("ChatHeader compact navigation (INC-20260908-CHAT-NAVIGATION / OCV5-106
     const workbenchIcon = screen.getByTestId("detail-pane-toggle").querySelector("svg[data-solar-icon='workbench']");
     expect(workbenchIcon).toHaveClass("oc-solar-icon");
     expect(workbenchIcon).not.toHaveClass("oc-solar-workbench");
-
-    const advisorIcon = screen
-      .getByRole("button", { name: "顾问模式已开启" })
-      .querySelector("svg[data-solar-icon='advisor']");
-    expect(advisorIcon).toHaveClass("oc-solar-icon");
-    expect(advisorIcon).not.toHaveClass("oc-solar-advisor");
-
-    const teamIcon = screen
-      .getByRole("button", { name: "圆桌模式已开启" })
-      .querySelector("svg[data-solar-icon='team']");
-    expect(teamIcon).toHaveClass("oc-solar-icon");
-    expect(teamIcon).not.toHaveClass("oc-solar-team");
   });
 });
 
@@ -648,14 +598,64 @@ describe("ChatHeader 运行位置", () => {
     expect(screen.queryByTestId("chat-header-execution")).toBeNull();
   });
 
-  it("本机对话在标题旁显示「本机 · 设备名」，电脑不可用时标出离线", () => {
-    const view = renderHeader({ sessionTitle: "周报", execution: execution({ deviceId: "dev-1" }) });
+  it("本机对话直接显示设备名，杜绝「本机 · 本机 · 离线」，区分连接中 / 已暂停 / 离线", () => {
+    const view = renderHeader({
+      sessionTitle: "周报",
+      execution: execution({ deviceId: "dev-1", loaded: true }),
+    });
     const chip = screen.getByTestId("chat-header-execution");
-    expect(chip).toHaveTextContent("本机 · MacBook-Pro");
+    expect(chip).toHaveTextContent("MacBook-Pro");
+    expect(chip.textContent).not.toContain("本机 · 本机");
     expect(chip).not.toHaveTextContent("离线");
+
+    // 加载未完成时不乱标离线，显示连接中且设备未命中时回落为「我的电脑」
     view.rerender(
-      <ChatHeader agent={MAIN_AGENT} onAgentClick={() => {}} models={MODELS} selectedModelId="glm-5.2" onSelectModel={() => {}}
-        sessionTitle="周报" execution={execution({ deviceId: "dev-1", awaitingConfirmation: true })} />,
+      <ChatHeader
+        agent={MAIN_AGENT}
+        onAgentClick={() => {}}
+        models={MODELS}
+        selectedModelId="glm-5.2"
+        onSelectModel={() => {}}
+        sessionTitle="周报"
+        execution={execution({ deviceId: "dev-unknown", devices: [], loaded: false, awaitingConfirmation: true })}
+      />,
+    );
+    const loadingChip = screen.getByTestId("chat-header-execution");
+    expect(loadingChip).toHaveTextContent("我的电脑");
+    expect(loadingChip).toHaveTextContent("连接中");
+    expect(loadingChip).not.toHaveTextContent("离线");
+    expect(loadingChip.textContent).not.toContain("本机 · 本机");
+
+    // 已暂停态区分显示「已暂停」
+    view.rerender(
+      <ChatHeader
+        agent={MAIN_AGENT}
+        onAgentClick={() => {}}
+        models={MODELS}
+        selectedModelId="glm-5.2"
+        onSelectModel={() => {}}
+        sessionTitle="周报"
+        execution={execution({
+          deviceId: "dev-1",
+          devices: [{ ...device, routing_mode: "cloud" as const }],
+          loaded: true,
+          awaitingConfirmation: true,
+        })}
+      />,
+    );
+    expect(screen.getByTestId("chat-header-execution")).toHaveTextContent("已暂停");
+
+    // 真实离线态标出离线
+    view.rerender(
+      <ChatHeader
+        agent={MAIN_AGENT}
+        onAgentClick={() => {}}
+        models={MODELS}
+        selectedModelId="glm-5.2"
+        onSelectModel={() => {}}
+        sessionTitle="周报"
+        execution={execution({ deviceId: "dev-1", loaded: true, awaitingConfirmation: true })}
+      />,
     );
     expect(screen.getByTestId("chat-header-execution")).toHaveTextContent("离线");
   });

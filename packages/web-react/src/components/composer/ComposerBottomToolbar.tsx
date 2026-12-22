@@ -1,11 +1,72 @@
-import { ArrowUp, Loader2, Mic, Square } from "lucide-react";
-import type { ReactNode } from "react";
+import { ArrowUp, ChevronDown, Cloud, Loader2, Mic, Monitor, Square } from "lucide-react";
+import { type ReactNode, useContext, useState } from "react";
+import { useClientEnv } from "../../hooks/useClientEnv";
 import type { VoiceState } from "../../hooks/useVoiceInput";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import { cn } from "../../lib/utils";
-import { IconButton } from "../ui";
+import { ExecutionChoices, ExecutionMenuContext, executionLabel } from "../ExecutionEnvSwitch";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger, IconButton } from "../ui";
 import type { ComposerAttachmentsState } from "./useComposerAttachments";
 import type { ComposerPredictionState } from "./useComposerSlashAndPrefill";
+
+function ComposerExecutionPill({ disabled }: { disabled?: boolean }) {
+  const menu = useContext(ExecutionMenuContext);
+  const { isDesktopApp } = useClientEnv();
+  const [open, setOpen] = useState(false);
+  if (!menu) return null;
+  const { route } = menu;
+  const desktop = route.executionEnv === "desktop";
+  const capable = route.localModeAvailable && !route.killSwitch && (isDesktopApp || route.devices.length > 0);
+  if (!desktop && !capable) return null;
+  const Icon = desktop ? Monitor : Cloud;
+  const label = executionLabel(route);
+  const unavailable = desktop && route.awaitingConfirmation;
+  return (
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          disabled={disabled}
+          data-product-control
+          data-testid="composer-execution-pill"
+          data-execution-env={route.executionEnv}
+          aria-label={`运行位置：${label}`}
+          title={desktop ? `在「${label}」运行，点击切换或查看` : "在云端运行，点击切换运行位置"}
+          className={cn(
+            "oc-btn-tactile oc-spring-press inline-flex h-8 max-w-[9.5rem] shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface px-2.5 text-caption font-medium text-muted outline-none transition-colors hover:border-border-strong hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-50",
+            desktop && "text-fg",
+          )}
+        >
+          <Icon size={13.5} strokeWidth={1.75} aria-hidden className="shrink-0" />
+          <span className="truncate">{label}</span>
+          {desktop && (
+            <span
+              aria-hidden
+              data-testid="composer-execution-pill-dot"
+              data-online={!unavailable}
+              className={cn("size-1.5 shrink-0 rounded-full", unavailable ? "bg-warning" : "bg-success")}
+            />
+          )}
+          <ChevronDown
+            size={12}
+            strokeWidth={1.75}
+            aria-hidden
+            className={cn("shrink-0 text-faint transition-transform duration-150", open && "rotate-180")}
+          />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="start"
+        side="top"
+        sideOffset={8}
+        data-testid="composer-execution-popover"
+        className="oc-surface-popover w-72 rounded-2xl p-1.5"
+      >
+        <ExecutionChoices close={() => setOpen(false)} />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
 
 /** 使用实际命中盒，避免外扩的伪元素侵入相邻按钮。 */
 const COMPOSER_ACTION_CLASS = "oc-mobile-target relative [@media(hover:none)]:size-11";
@@ -134,6 +195,7 @@ export function renderComposerBottomToolbar(
       />
       <span className="inline-flex shrink-0 items-center">{plusSlot}</span>
       {attachSlot}
+      <ComposerExecutionPill disabled={disabled} />
       <div
         className={cn(
           "oc-composer-actions ml-auto flex max-w-full items-center justify-end gap-0.5 min-[380px]:gap-1 sm:gap-1.5",

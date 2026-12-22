@@ -1,5 +1,6 @@
 import { isModelDegraded, modelCostLabel } from "../../lib/cursorModelPicker";
 import { isRunningInDesktopApp } from "../../lib/desktopClientEnv";
+import { type ExecutionEnv, isRemotePoolModel } from "../../lib/modelExecutionEnv";
 import type { PaletteRecent } from "../../lib/paletteRecents";
 import type { SessionNeedsYouKind } from "../../lib/sessionStatus";
 import type {
@@ -135,6 +136,7 @@ export type PaletteModelMeta = {
   isFlagship: boolean;
   isCurrent: boolean;
   isDegraded: boolean;
+  isCloudOnly?: boolean;
   costLabel?: string;
   promoLabel?: string;
 };
@@ -275,6 +277,7 @@ export function isFlagshipModel(model: PublicModel): boolean {
 export function describePaletteModel(
   model: PublicModel,
   activeModelId?: string | null,
+  executionEnv: ExecutionEnv = "cloud",
 ): PaletteModelMeta {
   const dn = (model as { display_name?: unknown }).display_name;
   const label = typeof dn === "string" && dn.trim() ? dn.trim() : model.id;
@@ -285,6 +288,7 @@ export function describePaletteModel(
     isFlagship: isFlagshipModel(model),
     isCurrent: Boolean(activeModelId && model.id === activeModelId),
     isDegraded: isModelDegraded(model),
+    isCloudOnly: executionEnv === "desktop" && !isRemotePoolModel(model),
     costLabel: modelCostLabel(model),
     promoLabel,
   };
@@ -372,6 +376,7 @@ export type BuildPaletteInput = {
   models?: readonly PublicModel[];
   activeModelId?: string | null;
   canSelectModel?: boolean;
+  executionEnv?: ExecutionEnv;
   /** 可选：智能体列表（支持 `@` 前缀或搜索直达切换）。 */
   agents?: readonly PaletteAgentItem[];
   activeAgentId?: string | null;
@@ -426,19 +431,24 @@ function buildModelItems(
   canSelectModel: boolean | undefined,
   q: string,
   idleLimit = PALETTE_MODEL_IDLE_LIMIT,
+  executionEnv: ExecutionEnv = "cloud",
 ): PaletteItem[] {
   if (!models?.length || !canSelectModel) return [];
   const described = models.map((model, idx) => ({
     model,
     idx,
-    meta: describePaletteModel(model, activeModelId),
+    meta: describePaletteModel(model, activeModelId, executionEnv),
   }));
+
+  const isDisabled = (meta: PaletteModelMeta) => meta.isDegraded || Boolean(meta.isCloudOnly);
 
   const sortOrder = (
     a: { meta: PaletteModelMeta; idx: number; score?: number },
     b: { meta: PaletteModelMeta; idx: number; score?: number },
   ) => {
-    if (a.meta.isDegraded !== b.meta.isDegraded) return a.meta.isDegraded ? 1 : -1;
+    const aDis = isDisabled(a.meta);
+    const bDis = isDisabled(b.meta);
+    if (aDis !== bDis) return aDis ? 1 : -1;
     if ((b.score ?? 0) !== (a.score ?? 0)) return (b.score ?? 0) - (a.score ?? 0);
     if (a.meta.isCurrent !== b.meta.isCurrent) return a.meta.isCurrent ? -1 : 1;
     if (a.meta.isFlagship !== b.meta.isFlagship) return a.meta.isFlagship ? -1 : 1;
@@ -446,7 +456,11 @@ function buildModelItems(
   };
 
   if (!q) {
-    return described
+    const usableForEnv = executionEnv === "desktop"
+      ? described.filter((entry) => !entry.meta.isCloudOnly)
+      : described;
+    const pool = usableForEnv.length > 0 ? usableForEnv : described;
+    return pool
       .slice()
       .sort(sortOrder)
       .slice(0, idleLimit)
@@ -455,7 +469,7 @@ function buildModelItems(
         key: `model:${model.id}`,
         model,
         meta,
-        disabled: meta.isDegraded,
+        disabled: isDisabled(meta),
       }));
   }
 
@@ -475,7 +489,7 @@ function buildModelItems(
       key: `model:${model.id}`,
       model,
       meta,
-      disabled: meta.isDegraded,
+      disabled: isDisabled(meta),
     }));
 }
 
@@ -567,6 +581,7 @@ export function buildPaletteGroups(input: BuildPaletteInput): PaletteGroup[] {
       input.canSelectModel,
       q,
       PALETTE_MODEL_LIMIT,
+      input.executionEnv,
     );
     if (modelItems.length) {
       groups.push({ id: "models", label: "显式切换模型", items: modelItems });
@@ -749,7 +764,14 @@ export function buildPaletteGroups(input: BuildPaletteInput): PaletteGroup[] {
       groups.push({ id: "sites", label: "站点", items: siteItems });
     }
 
-    const modelItems = buildModelItems(input.models, input.activeModelId, input.canSelectModel, q);
+    const modelItems = buildModelItems(
+      input.models,
+      input.activeModelId,
+      input.canSelectModel,
+      q,
+      PALETTE_MODEL_IDLE_LIMIT,
+      input.executionEnv,
+    );
     if (modelItems.length) {
       groups.push({ id: "models", label: "显式切换模型", items: modelItems });
     }

@@ -25,7 +25,7 @@ const LOCAL_INDEX_HTML = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>从简 · 本机工作区</title>
+<title>从简 · 我的电脑</title>
 <style>
 :root {
   color-scheme: light dark;
@@ -113,10 +113,10 @@ button:disabled { opacity: 0.52; cursor: not-allowed; }
 .remote-row strong { font-size: 13px; font-weight: 600; }
 .remote-row input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; flex-shrink: 0; }
 .empty-hint { margin: 6px 0 0; font-size: 12px; color: var(--text-faint); }
-.approval-detail { margin: 6px 0 10px; padding: 10px; border-radius: 9px; background: var(--surface); border: 1px solid var(--border); font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 11.5px; white-space: pre-wrap; word-break: break-all; }
+.approval-detail { margin: 6px 0 10px; padding: 10px 12px; border-radius: 9px; background: var(--surface); border: 1px solid var(--border); font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
 .approval-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--text-muted); margin-bottom: 6px; }
 .approval-queue-item { padding: 10px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
-.approval-queue-detail { margin: 0; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 11px; white-space: pre-wrap; word-break: break-all; }
+.approval-queue-detail { margin: 0; font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
 button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 button { min-height: 36px; font-size: 13px; }
 .card { border-color: var(--border); padding: 18px; }
@@ -151,12 +151,12 @@ details.card { background: transparent; border: 0; padding: 4px; }
 <body>
 <main>
   <header>
-    <span id="server-name">从简桌面版</span>
-    <h1>本机工作区</h1>
-    <p class="subtitle">让从简在这台电脑上处理文件和运行工具。网页端仍使用云端。</p>
+    <span id="server-name">从简</span>
+    <h1>我的电脑</h1>
+    <p class="subtitle">让从简在已授权的文件夹内直接协助处理文件与本地任务。</p>
   </header>
 
-  <section class="card" id="connection-card" aria-label="设备连接">
+  <section class="card" id="connection-card" aria-label="我的电脑状态">
     <div class="summary">
       <span class="symbol" aria-hidden="true">
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
@@ -164,32 +164,27 @@ details.card { background: transparent; border: 0; padding: 4px; }
         </svg>
       </span>
       <div role="status" aria-live="polite">
-        <h2 id="connection-title">正在检查这台电脑…</h2>
-        <p id="mode-status" class="muted-line"></p>
+        <h2 id="connection-title">正在连接</h2>
+        <p id="mode-status" class="muted-line">正在同步这台电脑的连接状态…</p>
       </div>
     </div>
-    <ol class="steps" aria-label="状态" hidden style="display:none">
-      <li id="step-pair" data-index="1">确认设备</li>
-      <li id="step-connect" data-index="2">连接本机</li>
-      <li id="step-folder" data-index="3">授权目录</li>
-    </ol>
     <div class="actions">
       <button id="rebind-device" class="btn-primary" type="button" hidden>重新绑定这台电脑</button>
-      <button id="start-enroll" class="btn-primary" type="button" disabled>重试</button>
-      <button id="fallback-cloud" type="button" hidden>暂停本机</button>
-      <button id="refresh-local" type="button">刷新状态</button>
+      <button id="start-enroll" class="btn-primary" type="button" disabled>开启我的电脑</button>
+      <button id="fallback-cloud" type="button" hidden>暂停使用</button>
+      <button id="repair-device" type="button" hidden>重新授权</button>
     </div>
     <p id="status" class="status-line" role="status"></p>
   </section>
 
   <section id="device-limit-card" class="card card-warn" hidden>
     <h2>已达到设备绑定上限</h2>
-    <p id="device-limit-message" class="status-line">当前账号已绑定设备数达到上限。请在网页端「设置 → 设备管理」中选择不再使用的电脑解绑，再连接这台电脑。</p>
+    <p id="device-limit-message" class="status-line">当前账号绑定的电脑数量已达上限。请在「设置 → 设备管理」中移除不常用的电脑后再重试。</p>
   </section>
 
   <section id="approval" class="card card-warn" hidden>
     <div class="approval-meta">
-      <h2 id="approval-heading" style="margin:0">待审批操作</h2>
+      <h2 id="approval-heading" style="margin:0">需要你确认操作</h2>
       <span id="approval-countdown"></span>
     </div>
     <p id="approval-detail" class="approval-detail"></p>
@@ -200,12 +195,12 @@ details.card { background: transparent; border: 0; padding: 4px; }
     <ul id="approval-queue" class="approval-queue" hidden></ul>
   </section>
 
-  <section class="card" aria-label="已授权工作区">
+  <section class="card" aria-label="已授权文件夹">
     <div class="folder-head">
-      <h2>项目文件夹</h2>
-      <button id="choose-workspace" type="button">打开项目文件夹</button>
+      <h2>已授权文件夹</h2>
+      <button id="choose-workspace" type="button">添加文件夹</button>
     </div>
-    <p id="workspace-empty" class="empty-hint">选择一个项目文件夹。只授权需要处理的目录，不要选择整块磁盘。</p>
+    <p id="workspace-empty" class="empty-hint">添加一个项目文件夹，从简只会在你授权的目录内工作。</p>
     <p id="workspace-invalid-banner" class="workspace-error-hint" style="margin:8px 0 0" hidden></p>
     <ul id="workspace-list" class="workspace-list"></ul>
     <p class="muted-line">移除授权不会删除电脑上的文件。</p>
@@ -215,26 +210,16 @@ details.card { background: transparent; border: 0; padding: 4px; }
     <div class="remote-row">
       <label for="remote-access-toggle">
         <strong>允许同账号跨设备访问</strong>
-        <span id="remote-access-hint" class="muted-line">关闭时仅限本机桌面端使用；开启后，你在网页端或其他设备登录同一账号时也可使用这台电脑。</span>
+        <span id="remote-access-hint" class="muted-line">开启后，你在网页端或其他设备登录同一账号时也可以使用这台电脑。</span>
       </label>
       <input id="remote-access-toggle" type="checkbox">
     </div>
   </section>
 
   <details class="card">
-    <summary>连接详情与排查</summary>
-    <div class="badges">
-      <span id="badge-profile" class="badge badge-accent"></span>
-      <span id="badge-bootstrap" class="badge"></span>
-      <span id="badge-pairing" class="badge"></span>
-      <span id="badge-tunnel" class="badge"></span>
-      <span id="badge-gateway" class="badge"></span>
-    </div>
+    <summary>问题排查</summary>
     <div id="host-error-banner" hidden><p id="host-error-message" class="status-line"></p></div>
-    <p class="muted-line">本机作为执行环境，工具在这台电脑上运行，部分模型仅在云端可用。切回云端可使用全部模型。</p>
-    <p class="muted-line">本机无需单独保存模型密钥，也无需手动安装引擎命令行工具。</p>
     <div class="actions">
-      <button id="repair-device" type="button" hidden>重新授权</button>
       <button id="copy-diagnostics" type="button">复制诊断信息</button>
     </div>
   </details>
@@ -261,28 +246,72 @@ const workspaceInvalidBanner = document.getElementById('workspace-invalid-banner
 const hostErrorBanner = document.getElementById('host-error-banner')
 const hostErrorMessage = document.getElementById('host-error-message')
 const deviceLimitCard = document.getElementById('device-limit-card')
-const badgeProfile = document.getElementById('badge-profile')
-const badgeBootstrap = document.getElementById('badge-bootstrap')
-const badgePairing = document.getElementById('badge-pairing')
-const badgeTunnel = document.getElementById('badge-tunnel')
-const badgeGateway = document.getElementById('badge-gateway')
 const invoke = (payload) => window.clarvyLocalHost?.invoke(payload)
 
 const pendingQueue = new Map()
 let currentOpId = null
 let countdownTimer = null
 
-function formatApprovalDetail(summary) {
-  const tool = String((summary && summary.tool) || '')
-  const command = String((summary && summary.command) || '')
-  const workspaceRoot = String((summary && summary.workspaceRoot) || '')
-  return '工具：' + tool + '\\n命令：' + command + '\\n工作区：' + workspaceRoot
+const TOOL_INTENT_LABELS = {
+  write: '写入文件',
+  write_file: '写入文件',
+  'file-write': '写入文件',
+  edit: '修改文件',
+  edit_file: '修改文件',
+  multiedit: '批量修改文件',
+  'file-edit': '修改文件',
+  delete: '删除文件',
+  delete_file: '删除文件',
+  'rm-rf': '删除文件或文件夹',
+  bash: '执行本机命令',
+  shell: '执行本机命令',
+  run_command: '执行本机命令',
+  'git-push': '推送代码到远程仓库',
+  read: '读取文件',
+  read_file: '读取文件',
 }
 
-function setBadge(el, text, variant) {
-  if (!el) return
-  el.textContent = text
-  el.className = 'badge' + (variant ? ' badge-' + variant : '')
+const RISK_REASON_LABELS = {
+  'workspace-escape': '目标位置在已授权文件夹之外',
+  'sensitive-credential': '涉及账号凭证或密钥等敏感文件',
+  'system-disk': '涉及系统目录或整块磁盘范围',
+  'destructive-shell': '该命令可能删除或覆盖本机数据，操作后无法撤销',
+  unknown: '该操作可能修改本机文件或系统状态',
+}
+
+function formatApprovalDetail(summary) {
+  const s = summary && typeof summary === 'object' ? summary : {}
+  const lines = []
+  const explicit = String(s.summary || '').trim()
+  const toolKey = String(s.tool || '').trim().toLowerCase()
+  const kindKey = String(s.kind || '').trim().toLowerCase()
+  const base = TOOL_INTENT_LABELS[toolKey] || TOOL_INTENT_LABELS[kindKey] || '执行本机操作'
+  const targetPath = String(s.path || '').trim()
+  const intent = explicit || (targetPath && (base.includes('文件') || base.includes('目录')) ? (base + '：' + targetPath) : base)
+  lines.push('操作意图：' + intent)
+  if (targetPath && !intent.includes(targetPath)) {
+    lines.push('目标文件：' + targetPath)
+  }
+  const command = String(s.command || '').trim()
+  if (command && !intent.includes(command)) {
+    lines.push('执行命令：' + command)
+  }
+  const workspaceRoot = String(s.workspaceRoot || '').trim()
+  if (workspaceRoot) {
+    lines.push('工作文件夹：' + workspaceRoot)
+  }
+  const rawReason = String(s.riskReason || '').trim()
+  const risk = rawReason
+    ? (RISK_REASON_LABELS[rawReason.toLowerCase()] || rawReason)
+    : kindKey === 'rm-rf'
+      ? '删除操作无法撤销，请确认目标路径无误'
+      : kindKey === 'git-push'
+        ? '将把本地修改推送至远程仓库'
+        : ''
+  if (risk) {
+    lines.push('风险原因：' + risk)
+  }
+  return lines.join('\\n')
 }
 
 function pruneExpiredApprovals() {
@@ -317,13 +346,13 @@ function renderApprovals() {
   currentOpId = head.opId
   if (approvalHeading) {
     approvalHeading.textContent = items.length > 1
-      ? ('待审批操作（共 ' + items.length + ' 项）')
-      : '待审批操作'
+      ? ('需要你确认操作（共 ' + items.length + ' 项）')
+      : '需要你确认操作'
   }
   if (approvalDetail) approvalDetail.textContent = formatApprovalDetail(head.summary || {})
   if (approvalCountdown) {
     const remainSec = head.deadlineAt > 0 ? Math.max(0, Math.ceil((head.deadlineAt - Date.now()) / 1000)) : 0
-    approvalCountdown.textContent = remainSec > 0 ? ('剩余 ' + remainSec + 's') : ''
+    approvalCountdown.textContent = remainSec > 0 ? (remainSec + ' 秒后自动拒绝') : ''
   }
   if (approvalSection) approvalSection.hidden = false
 
@@ -511,13 +540,6 @@ function renderWorkspaces(roots, workspaceItems) {
   }
 }
 
-function tunnelBadgeText(tunnel) {
-  if (tunnel === 'registered') return ['本机连接：已连接', 'ok']
-  if (tunnel === 'connecting') return ['本机连接：连接中', 'warn']
-  if (tunnel === 'degraded') return ['本机连接：连接不稳定', 'warn']
-  return ['本机连接：未连接', '']
-}
-
 let lastStatus = null
 let lastNativeState = null
 let busy = false
@@ -533,88 +555,85 @@ function showConnection(st) {
   const waiting = st.phase === 'awaiting-callback' && !st.lastEnrollError
   const connecting = paired && !st.hostError && !st.gatewayState?.degraded && !st.gatewayState?.error &&
     (st.tunnelState === 'connecting' || (st.tunnelState === 'registered' && !st.gatewayState?.running))
-  let title = '首次设置'
-  let detail = '先在浏览器确认设备，再选择允许访问的文件夹。'
+  let title = '未开启'
+  let detail = '开启后，从简可以在你授权的文件夹中直接处理任务。'
   let tone = ''
   const pinChanged = st.bootstrapPinChanged === true
   if (st.restoringIdentity) {
-    title = '正在检查配对状态…'
-    detail = '正在验证这台电脑之前的配对记录。'
+    title = '正在连接'
+    detail = '正在恢复这台电脑的连接状态…'
   } else if (pinChanged) {
-    title = '需要重新绑定这台电脑'
-    detail = st.bootstrapMessage || '服务器安全设置已更新，需要重新绑定这台电脑才能继续使用本机工作区。'
+    title = '连接异常'
+    detail = st.bootstrapMessage || '安全配置已更新，请重新绑定这台电脑后继续使用。'
     tone = 'warn'
   } else if (st.bootstrapDisabled) {
-    title = '本机工作区暂不可用'
-    detail = st.bootstrapMessage || '当前服务器暂未开放本机工作区，你可以继续使用云端。'
+    title = '连接异常'
+    detail = st.bootstrapMessage || '当前服务暂未开放「我的电脑」功能。'
     tone = 'warn'
   } else if (st.routingError) {
-    title = '执行环境未切换'
-    detail = '未收到服务器确认。请在聊天输入框旁检查执行环境，或重试切换。'
+    title = '连接异常'
+    detail = '切换连接时未收到响应，请重试。'
     tone = 'warn'
   } else if (waiting) {
-    title = '请在浏览器中确认设备'
-    detail = '授权后会自动连接。未打开浏览器？请重新发起配对。'
+    title = '正在连接'
+    detail = '请在打开的浏览器页面中完成确认，授权后会自动连接。'
   } else if (st.lastEnrollError || st.hostError || st.gatewayState?.error || st.gatewayState?.degraded) {
-    title = st.hostError?.code === 'PROJECT_MOVED' ? '项目文件夹无法访问'
-      : st.lastEnrollError ? '设备配对未完成' : '本机连接中断'
-    detail = st.hostError ? friendlyHostError(st.hostError) : '连接遇到问题，请重试或在下方复制诊断信息。'
+    title = '连接异常'
+    detail = st.hostError ? friendlyHostError(st.hostError)
+      : st.lastEnrollError ? '设备授权尚未完成，请重新尝试连接。'
+      : '连接遇到问题，请重试或在下方复制诊断信息。'
     tone = 'warn'
   } else if (online) {
-    title = folder ? '本机已连接' : '已连接，下一步授权目录'
-    detail = folder ? '在聊天输入框旁选择本机，即可在授权目录中工作。' : '添加项目文件夹，让从简知道可以在哪里工作。'
+    title = '已就绪'
+    detail = folder ? '已连接这台电脑，可直接处理下方已授权的文件夹。' : '已连接这台电脑，请在下方添加允许访问的项目文件夹。'
     tone = 'ok'
   } else if (connecting) {
-    title = '正在连接本机…'
-    detail = '正在启动本机服务并连接服务器。'
+    title = '正在连接'
+    detail = '正在启动并连接这台电脑…'
   } else if (paired) {
-    title = '设备已配对，尚未连接'
-    detail = '可以直接重新连接，无需再次授权设备。'
+    title = '已暂停'
+    detail = '已暂停使用我的电脑，随时可以恢复连接。'
   }
   if (st.nativeState) {
     const state = st.nativeState
     if (pinChanged) {
-      title = '需要重新绑定这台电脑'
-      detail = st.bootstrapMessage || '服务器安全设置已更新，需要重新绑定这台电脑才能继续使用本机工作区。'
+      title = '连接异常'
+      detail = st.bootstrapMessage || '安全配置已更新，请重新绑定这台电脑后继续使用。'
       tone = 'warn'
     } else {
       const hostCode = st.hostError?.code
-      title = !st.signedIn ? '登录后即可使用本机'
-        : (state === 'failed' && hostCode === 'PROJECT_MOVED') ? '项目文件夹无法访问'
+      title = !st.signedIn ? '未开启'
+        : (state === 'failed' && hostCode === 'PROJECT_MOVED') ? '连接异常'
         : ({
-          starting: '正在准备本机…', ready: '本机就绪', folder: '打开项目开始工作', paused: '本机已暂停',
-          failed: '本机暂未连接', limit: '设备已达上限', revoked: '设备授权已撤销', unavailable: '本机暂不可用',
-        })[state] || '暂时无法连接'
-      detail = !st.signedIn ? '请先登录桌面端，已登录可点重试。'
+          starting: '正在连接', ready: '已就绪', folder: '已就绪', paused: '已暂停',
+          failed: '连接异常', limit: '连接异常', revoked: '连接异常', unavailable: '连接异常',
+        })[state] || '连接异常'
+      detail = !st.signedIn ? '请先在主窗口登录账号，登录后即可使用我的电脑。'
         : state === 'ready'
-          ? (st.remoteEnabled ? '已允许同账号跨设备访问这台电脑。' : '仅限这台电脑访问已授权的项目文件夹。')
-        : state === 'folder' ? '选择项目文件夹，即表示允许从简在该目录内工作。'
-        : state === 'starting' ? '本机正在启动，不会将消息切到云端。'
-        : state === 'paused' ? '重新启用后可继续在这台电脑工作。'
+          ? (st.remoteEnabled ? '已就绪，并允许同账号跨设备访问这台电脑。' : '已就绪，仅限在这台电脑上访问已授权文件夹。')
+        : state === 'folder' ? '请在下方添加项目文件夹，从简只会在授权目录内工作。'
+        : state === 'starting' ? '正在启动并连接这台电脑…'
+        : state === 'paused' ? '已暂停使用我的电脑，重新开启即可恢复。'
         : state === 'limit' ? '当前账号绑定设备已达上限，请在设备管理中移除不常用设备后重试。'
         : state === 'revoked' ? '这台电脑的授权已撤销，点击下方「重新授权」即可恢复。'
-        : state === 'unavailable' ? (st.bootstrapMessage || '当前服务器暂未开放本机工作区，你可以继续使用云端。')
+        : state === 'unavailable' ? (st.bootstrapMessage || '当前服务暂未开放「我的电脑」功能。')
         : st.hostError ? friendlyHostError(st.hostError)
-        : '本机服务暂时未能连上，请稍后重试。'
-      tone = state === 'ready' ? 'ok' : ['folder','starting','paused'].includes(state) ? '' : 'warn'
+        : '暂时无法连接，请重试。'
+      tone = state === 'ready' || state === 'folder' ? 'ok' : (!st.signedIn || state === 'starting' || state === 'paused') ? '' : 'warn'
     }
   }
-  document.getElementById('server-name').textContent = '从简桌面版' + (st.activeProfileName ? ' · ' + st.activeProfileName : '')
+  const showProfileName = st.activeProfileId && st.activeProfileId !== 'prod' && st.activeProfileName
+  document.getElementById('server-name').textContent = showProfileName ? ('从简 · ' + st.activeProfileName) : '从简'
   document.getElementById('connection-card').dataset.tone = tone
   document.getElementById('connection-title').textContent = title
   modeStatus.textContent = detail
-  for (const [id, done] of [['pair', paired], ['connect', online], ['folder', folder]]) {
-    const step = document.getElementById('step-' + id)
-    step.dataset.done = String(done)
-    step.setAttribute('aria-label', step.textContent + (done ? '，已完成' : '，未完成'))
-  }
   if (rebindDeviceButton) {
     rebindDeviceButton.hidden = !pinChanged
     rebindDeviceButton.disabled = busy
   }
   startEnrollButton.hidden = pinChanged || (online && !st.routingError) || st.bootstrapDisabled
   startEnrollButton.disabled = busy || connecting || Boolean(st.restoringIdentity)
-  startEnrollButton.textContent = waiting ? '重新打开浏览器' : connecting ? '连接中…' : paired ? '重新连接' : '连接这台电脑'
+  startEnrollButton.textContent = waiting ? '重新打开浏览器' : connecting ? '正在连接…' : paired ? '恢复连接' : '开启我的电脑'
   cloudButton.hidden = !paired || pinChanged
   cloudButton.disabled = busy
   repairButton.hidden = !paired || st.bootstrapDisabled || online
@@ -623,7 +642,7 @@ function showConnection(st) {
     const state = st.nativeState
     startEnrollButton.hidden = pinChanged || st.bootstrapDisabled || ['ready', 'folder', 'revoked', 'limit'].includes(state)
     startEnrollButton.disabled = busy || (state === 'starting' && st.signedIn)
-    startEnrollButton.textContent = state === 'paused' ? '启用本机' : '重试'
+    startEnrollButton.textContent = !st.signedIn ? '重新检查' : state === 'paused' ? '开启我的电脑' : '重试连接'
     cloudButton.hidden = !paired || pinChanged || state === 'paused' || state === 'folder'
     repairButton.hidden = pinChanged || state !== 'revoked'
     document.getElementById('choose-workspace').disabled = !paired || pinChanged || state === 'starting'
@@ -638,29 +657,11 @@ function showConnection(st) {
 function applyStatus(st) {
   if (!st || typeof st !== 'object') return
 
-  const profileLabel = st.activeProfileName || st.activeProfileId || 'prod'
-  const profileOrigin = st.activeOrigin ? (' · ' + st.activeOrigin) : ''
-  setBadge(badgeProfile, '实例：' + profileLabel + profileOrigin, 'accent')
-
   if (lastNativeState !== st.nativeState || lastStatus &&
       (lastStatus.tunnelState !== st.tunnelState || lastStatus.phase !== st.phase)) status.textContent = ''
   lastNativeState = st.nativeState
   lastStatus = st
-  setBadge(badgeBootstrap, st.bootstrapDisabled ? '服务：未开放' : st.bootstrapReady ? '服务：可用' : '服务：待确认', st.bootstrapReady ? 'ok' : 'warn')
-  setBadge(badgePairing, st.hasIdentity ? '设备：已配对' : '设备：未配对', st.hasIdentity ? 'ok' : '')
   showConnection(st)
-
-  const [tText, tVariant] = tunnelBadgeText(st.tunnelState)
-  setBadge(badgeTunnel, tText, tVariant)
-
-  const gw = st.gatewayState
-  if (gw && gw.running) {
-    setBadge(badgeGateway, '本机服务：运行中', gw.degraded ? 'warn' : 'ok')
-  } else if (gw && gw.error) {
-    setBadge(badgeGateway, '本机服务：异常', 'danger')
-  } else {
-    setBadge(badgeGateway, '本机服务：未启动', '')
-  }
 
   if (Array.isArray(st.pendingApprovalsList)) {
     pendingQueue.clear()
@@ -705,8 +706,8 @@ async function refreshStatus() {
     applyStatus(result.status)
   } catch {
     if (request !== generation) return
-    document.getElementById('connection-title').textContent = '无法读取设备状态'
-    modeStatus.textContent = '请刷新状态，或重新打开本机工作区。'
+    document.getElementById('connection-title').textContent = '连接异常'
+    modeStatus.textContent = '暂时无法读取状态，请重新打开「我的电脑」窗口。'
   }
 }
 
@@ -720,10 +721,10 @@ async function deviceAction(type) {
     if (!result?.ok) {
       if (result?.error === 'DEVICE_LIMIT') deviceLimitCard.hidden = false
       status.textContent = result?.reason === 'cooldown' ? '请稍等 ' + Math.ceil(result.retryAfterMs / 1000) + ' 秒再连接。'
-        : result?.error === 'routing-failed' ? '本机服务已停止，请在聊天页确认是否切回云端。'
+        : result?.error === 'routing-failed' ? '我的电脑已暂停，如对话未切换可在输入框旁确认。'
         : result?.message || '操作未完成，请稍后重试。'
     } else if (type === 'fallback-cloud' && (!lastStatus?.nativeState || lastStatus.nativeState === 'paused')) {
-      status.textContent = '已暂停本机服务，目录授权保留。请在对话中选择云端。'
+      status.textContent = '已暂停使用我的电脑，已授权文件夹保留。'
     }
   } catch {
     status.textContent = '操作未完成，请重试。'
@@ -770,10 +771,6 @@ copyDiagnosticsButton?.addEventListener('click', async () => {
   } finally {
     copyDiagnosticsButton.disabled = false
   }
-})
-document.getElementById('refresh-local').addEventListener('click', () => {
-  status.textContent = ''
-  void refreshStatus()
 })
 
 document.getElementById('choose-workspace')?.addEventListener('click', async () => {

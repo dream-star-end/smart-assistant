@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import {
   AccountSwitchNotice, AgentGate, AppDialogs, AuthGate, AutomationsWorkspaceView,
   ContainerWebPreview, DesktopEnrollPage, ErrorBanner, ExpertsWorkspaceView, IdentityRecoveryNotice,
@@ -202,6 +202,16 @@ export function renderAuthenticatedWorkspace(
 
   const onClearExpertTeam = useCallback(() => setActiveExpertTeam(null), [setActiveExpertTeam]);
   const onToggleSwarmModeSimple = useCallback(() => toggleSwarmMode(), [toggleSwarmMode]);
+  const onCloseRightPanels = useCallback(() => {
+    pane.setPaneOpen(false);
+    overlays.setContainerPreviewUrl(null);
+  }, [pane.setPaneOpen, overlays.setContainerPreviewUrl]);
+  // 同一时刻右侧最多展开 1 套副屏：打开容器网页预览时自动收起工作区右栏。
+  useEffect(() => {
+    if (overlays.containerPreviewUrl && paneSync.paneShown) {
+      pane.setPaneOpen(false);
+    }
+  }, [overlays.containerPreviewUrl, paneSync.paneShown, pane.setPaneOpen]);
   const onFindInSession = useMemo(
     () =>
       demo || wsMessages.length === 0
@@ -301,6 +311,7 @@ export function renderAuthenticatedWorkspace(
       setFindOpen={overlays.setFindOpen} setShareOpen={overlays.setShareOpen}
       quickAsk={overlays.quickAsk} setQuickAsk={overlays.setQuickAsk} quickAskSeedRef={overlays.quickAskSeedRef}
       paneAvailable={paneSync.paneAvailable} paneShown={paneSync.paneShown} togglePane={paneSync.togglePane}
+      onCloseInspectorPane={onCloseRightPanels}
       unreadCount={unreadSessions.unreadIds.size} subscriptionSummary={subscriptionSummary}
       openSettings={navActions.openSettings} setSubscribeOpenSignal={overlays.setSubscribeOpenSignal}
       repo={repo} openRepo={navActions.openRepo} gated={gated} gatePhase={gate.phase}

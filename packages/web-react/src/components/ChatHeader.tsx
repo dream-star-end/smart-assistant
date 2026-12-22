@@ -8,7 +8,7 @@ import {
   Search,
   Share2,
 } from "lucide-react";
-import { memo, useState } from "react";
+import { memo } from "react";
 import { useClientEnv } from "../hooks/useClientEnv";
 import type { SubscriptionSummary } from "../hooks/useSubscriptionSummary";
 import type { SessionExecution } from "../hooks/useSessionExecution";
@@ -26,16 +26,12 @@ import { type LockedSelectInfo, compactMobileModelLabel } from "./ModelSelector"
 
 export { compactMobileModelLabel };
 import {
-  Button,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   IconButton,
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
 } from "./ui";
 
 // Same optical grid and touch target as the adjacent workspace controls.
@@ -56,24 +52,66 @@ export { modKeyLabel, altKeyLabel };
 
 function ExecutionChip({ execution }: { execution: SessionExecution }) {
   const device = execution.devices.find((d) => d.id === execution.deviceId);
-  const name = device ? desktopDeviceName(device) : "本机";
-  const offline = execution.awaitingConfirmation;
-  const label = `本机 · ${name}`;
+  const name = device ? desktopDeviceName(device) : "我的电脑";
+  const here = Boolean(execution.deviceId && execution.deviceId === execution.nativeLocal?.device_id);
+  const phase = here ? execution.nativeLocal?.state : undefined;
+  const loading = execution.loaded === false;
+  const status: "连接中" | "已暂停" | "离线" | null =
+    loading || (phase === "starting" && !execution.localStartupTimedOut)
+      ? "连接中"
+      : phase === "paused" || device?.routing_mode === "cloud"
+        ? "已暂停"
+        : execution.awaitingConfirmation
+          ? "离线"
+          : null;
+  const offline = status === "离线";
+  const title =
+    status === "连接中"
+      ? `正在连接「${name}」`
+      : status === "已暂停"
+        ? `「${name}」本机服务已暂停`
+        : status === "离线"
+          ? `「${name}」当前离线`
+          : `此对话在「${name}」上运行`;
   return (
     <span
       data-testid="chat-header-execution"
       data-offline={offline || undefined}
-      title={offline ? `${label}（当前不可用）` : `此对话在「${name}」上运行`}
+      data-status={status ?? "online"}
+      title={title}
       className={cn(
         "inline-flex min-w-0 max-w-[12rem] shrink items-center gap-1 rounded-full bg-fg/[0.055] px-2 py-0.5 text-caption text-muted",
-        offline && "text-faint",
+        status && status !== "连接中" && "text-faint",
       )}
     >
       <Monitor size={12} strokeWidth={1.8} aria-hidden className="shrink-0" />
-      <span className="truncate">{label}</span>
-      {offline && <span className="shrink-0">· 离线</span>}
+      <span className="truncate">{name}</span>
+      {status && <span className="shrink-0">· {status}</span>}
     </span>
   );
+}
+
+const HEADER_SUBSCRIPTION_EXPIRING_MS = 7 * 86_400_000;
+const HEADER_SUBSCRIPTION_LOW_CREDITS = 200;
+
+function shouldShowHeaderSubscription(summary?: SubscriptionSummary | null): boolean {
+  if (!summary?.paid) return true;
+  const status = summary.status?.trim().toLowerCase();
+  if (status && status !== "active" && status !== "trialing") return true;
+  if (summary.periodEnd) {
+    const endMs = Date.parse(summary.periodEnd);
+    if (Number.isFinite(endMs) && endMs <= Date.now() + HEADER_SUBSCRIPTION_EXPIRING_MS) {
+      return true;
+    }
+  }
+  if (
+    typeof summary.periodCredits === "number" &&
+    Number.isFinite(summary.periodCredits) &&
+    summary.periodCredits <= HEADER_SUBSCRIPTION_LOW_CREDITS
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function formatSubscriptionExpiryDate(raw?: string | null): string | null {
@@ -292,6 +330,11 @@ export const ChatHeader = memo(function ChatHeader({
   void models;
   void lockedModels;
   void teamLeaderModelId;
+  void advisorModeActive;
+  void advisorModelLabel;
+  void onDisableAdvisorMode;
+  void teamModeActive;
+  void onDisableTeamMode;
   const clientEnv = useClientEnv();
   const trimmedSessionTitle = typeof sessionTitle === "string" ? sessionTitle.trim() : "";
   const showSessionTitle = Boolean(trimmedSessionTitle && trimmedSessionTitle !== "新对话");
@@ -314,10 +357,9 @@ export const ChatHeader = memo(function ChatHeader({
       ? "hidden sm:block"
       : undefined;
   const subscriptionMeta = buildSubscriptionEntryMeta(subscriptionSummary);
-  // 团队模式说明弹层的受控开关：点「关闭团队模式」需要主动收起弹层（chip 随
-  // teamModeActive 翻 false 一起卸载,不控 open 会留下无锚点的浮层）。
-  const [teamPopoverOpen, setTeamPopoverOpen] = useState(false);
-  const [advisorPopoverOpen, setAdvisorPopoverOpen] = useState(false);
+  const showSubscriptionBtn = Boolean(
+    onOpenSubscription && shouldShowHeaderSubscription(subscriptionSummary),
+  );
 
   if (assistant?.session.enabled) return <AssistantHeader {...assistant} />;
   return (
@@ -332,8 +374,7 @@ export const ChatHeader = memo(function ChatHeader({
       className="relative z-[var(--z-header)] border-x-0 border-t-0 border-b border-border/50 bg-bg/92 backdrop-blur-md"
       contentClassName="h-12 min-h-12 flex-nowrap items-center gap-1 px-2 py-1 sm:h-[52px] sm:min-h-[52px] sm:gap-1.5 sm:px-5 sm:py-1.5"
     >
-      {/* 顶栏主位（OCV5-1068）：移除顶栏专家选择后扶正会话标题，并承接顾问/团队模式状态胶囊；
-          移动端 <640px 居中展示并截断，桌面 sm+ 左对齐；新对话/空标题时干净留白，绝不挤压右侧操作区。 */}
+      {/* 顶栏主位：仅保留会话标题与必要的本机运行位置提示，协作模式统一收敛到输入区。 */}
       <div
         className="flex min-w-0 flex-1 items-center justify-center gap-1.5 sm:justify-start sm:gap-2"
         data-testid="chat-header-primary"
@@ -348,108 +389,9 @@ export const ChatHeader = memo(function ChatHeader({
           </span>
         )}
         {execution?.deviceId && <ExecutionChip execution={execution} />}
-        {advisorModeActive && (
-            <Popover open={advisorPopoverOpen} onOpenChange={setAdvisorPopoverOpen}>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  data-product-feature={PRODUCT_CAPABILITIES.advisorMode.id}
-                  aria-label="顾问模式已开启"
-                  title="顾问模式已开启"
-                  className="oc-btn-tactile oc-spring-press group flex min-h-11 min-w-9 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg min-[430px]:min-w-11 sm:min-h-8 sm:min-w-0 [@media(hover:none)]:min-h-11"
-                >
-                  <span className="oc-badge-craft flex items-center gap-1 rounded-full bg-accent-soft px-1.5 py-1 text-caption font-medium leading-none text-accent transition-colors group-hover:bg-accent/15 sm:px-2.5">
-                    <SolarIcon name="advisor" size={13} tone="inherit" />
-                    <span className="sr-only min-[430px]:not-sr-only sm:hidden">顾问</span>
-                    <span className="hidden sm:inline">顾问模式</span>
-                    {advisorModelLabel ? (
-                      <span className="hidden max-w-[8rem] truncate @[720px]:inline" title={advisorModelLabel}>
-                        · {advisorModelLabel}
-                      </span>
-                    ) : null}
-                  </span>
-                </button>
-              </PopoverTrigger>
-              <PopoverContent>
-                <div className="flex items-start gap-2.5">
-                  <span aria-hidden className="oc-icon-badge oc-icon-badge-accent mt-0.5 size-7">
-                    <SolarIcon name="advisor" size={15} tone="semantic" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-body font-semibold text-fg">顾问模式已开启</p>
-                    <p className="mt-1 text-meta leading-relaxed text-muted">
-                      顾问模式已开启：主模型不切换
-                      {advisorModelLabel ? `；本回合固定使用 ${advisorModelLabel}` : ""}
-                      。主模型可以向顾问提问；建议必须自行验证，不能替代审批或正式审查。咨询按实际顾问型号计费，不承诺更省。
-                    </p>
-                  </div>
-                </div>
-                {onDisableAdvisorMode && (
-                  <Button
-                    data-product-control
-                    size="sm"
-                    variant="secondary"
-                    className="mt-3 w-full"
-                    onClick={() => {
-                      setAdvisorPopoverOpen(false);
-                      onDisableAdvisorMode();
-                    }}
-                  >
-                    关闭顾问模式
-                  </Button>
-                )}
-              </PopoverContent>
-            </Popover>
-          )}
-          {teamModeActive && (
-            <Popover open={teamPopoverOpen} onOpenChange={setTeamPopoverOpen}>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  data-product-feature={PRODUCT_CAPABILITIES.teamMode.id}
-                  aria-label="圆桌模式已开启"
-                  title="圆桌模式已开启"
-                  className="oc-btn-tactile oc-spring-press group flex min-h-11 min-w-9 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg min-[430px]:min-w-11 sm:min-h-8 sm:min-w-0 [@media(hover:none)]:min-h-11"
-                >
-                  <span className="oc-badge-craft flex items-center gap-1 rounded-full bg-accent-soft px-1.5 py-1 text-caption font-medium leading-none text-accent transition-colors group-hover:bg-accent/15 sm:px-2.5">
-                    <SolarIcon name="team" size={13} tone="inherit" />
-                    <span className="sr-only min-[430px]:not-sr-only sm:hidden">圆桌</span>
-                    <span className="hidden sm:inline">圆桌模式</span>
-                  </span>
-                </button>
-              </PopoverTrigger>
-              <PopoverContent>
-                <div className="flex items-start gap-2.5">
-                  <span aria-hidden className="oc-icon-badge oc-icon-badge-accent mt-0.5 size-7">
-                    <SolarIcon name="team" size={15} tone="semantic" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-body font-semibold text-fg">圆桌模式已开启</p>
-                    <p className="mt-1 text-meta leading-relaxed text-muted">
-                      圆桌模式已开启：去中心化跨家族圆桌讨论，首轮独立盲投、多轮交锋辩论并由 Carbon 独立裁判沉淀共识与分歧，各席位按实际调用模型计费。
-                    </p>
-                  </div>
-                </div>
-                {onDisableTeamMode && (
-                  <Button
-                    data-product-control
-                    size="sm"
-                    variant="secondary"
-                    className="mt-3 w-full"
-                    onClick={() => {
-                      setTeamPopoverOpen(false);
-                      onDisableTeamMode();
-                    }}
-                  >
-                    关闭圆桌模式
-                  </Button>
-                )}
-              </PopoverContent>
-            </Popover>
-          )}
       </div>
 
-      {/* 右侧操作区：助理 / 订阅 | 快问（桌面）/ 工作台 / 更多。 */}
+      {/* 右侧操作区：助理 / 订阅（免费或临期低余额时） | 快问（桌面）/ 工作台 / 更多。 */}
       <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">
         {assistant && (
           <button type="button" data-product-control data-testid="assistant-mode-toggle"
@@ -459,7 +401,7 @@ export const ChatHeader = memo(function ChatHeader({
             <span className="hidden @[550px]:inline">个人助理</span>
           </button>
         )}
-        {onOpenSubscription && (
+        {showSubscriptionBtn && (
           <button
             type="button"
             data-product-feature={PRODUCT_CAPABILITIES.billing.id}
@@ -476,7 +418,7 @@ export const ChatHeader = memo(function ChatHeader({
             </span>
           </button>
         )}
-        {onOpenSubscription && (hasWorkspaceToggles || hasDesktopOverflowItems) && (
+        {showSubscriptionBtn && (hasWorkspaceToggles || hasDesktopOverflowItems) && (
           <span
             aria-hidden
             data-testid="header-actions-divider"

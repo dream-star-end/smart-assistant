@@ -23,18 +23,17 @@ export const CRON_ROUTE_REQUIRED_ENGINES: ReadonlySet<string> = new Set([
 ]);
 
 export const CRON_ORIGIN_MODEL_CONFLICT_REASON =
-  "续跑当前对话 (origin-session) 自动继承原对话的模型与思考档位，不支持同时单独指定模型或思考档位。";
+  "「在当前对话里继续执行」会自动沿用原对话的模型与思考深度，无需单独指定。";
 
 export const CRON_ORIGIN_REQUIRES_WEBCHAT_REASON =
-  "当前未处于活跃的网页对话，仅支持独立后台执行；在具体网页对话打开时可选择「续跑当前对话」。";
+  "当前未处于活跃的网页对话，仅支持独立后台运行；在具体网页对话中打开时可选择「在当前对话里继续执行」。";
 
 export const CRON_EFFORT_SELECT_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: "", label: "默认（跟随模型）" },
-  { value: "low", label: "低 (low)" },
-  { value: "medium", label: "中 (medium)" },
-  { value: "high", label: "高 (high)" },
-  { value: "xhigh", label: "超高 (xhigh)" },
-  { value: "max", label: "最高 (max)" },
+  { value: "", label: "跟随默认" },
+  { value: "low", label: "轻快" },
+  { value: "medium", label: "标准" },
+  { value: "high", label: "深度" },
+  { value: "xhigh", label: "极致" },
 ];
 
 export function buildCronModelSelectOptions(
@@ -42,7 +41,7 @@ export function buildCronModelSelectOptions(
   currentModel?: string,
 ): Array<{ value: string; label: string }> {
   const base: Array<{ value: string; label: string }> = [
-    { value: "", label: "默认（跟随专家配置）" },
+    { value: "", label: "跟随默认（按专家配置）" },
   ];
   const seen = new Set<string>([""]);
   if (models && models.length > 0) {
@@ -87,11 +86,21 @@ export function CronExecutionFields({
     () => buildCronModelSelectOptions(models, model),
     [models, model],
   );
+  const effortOptions = useMemo(() => {
+    const trimmed = effort.trim();
+    if (trimmed && !CRON_EFFORT_SELECT_OPTIONS.some((o) => o.value === trimmed)) {
+      return [
+        ...CRON_EFFORT_SELECT_OPTIONS,
+        { value: trimmed, label: trimmed === "max" ? "极致" : trimmed },
+      ];
+    }
+    return CRON_EFFORT_SELECT_OPTIONS;
+  }, [effort]);
   const resumeHint = isOrigin
-    ? "到点后直接在当前网页对话中续跑，自动携带该对话的完整上下文。"
+    ? "到点后直接在当前网页对话里继续执行，自动携带该对话的完整上下文。"
     : !canSelectOrigin
       ? CRON_ORIGIN_REQUIRES_WEBCHAT_REASON
-      : "独立后台会话执行，不打断当前对话上下文。";
+      : "独立在后台运行，不打断当前对话。";
 
   return (
     <div className="flex flex-col gap-3" data-testid="cron-execution-fields">
@@ -102,10 +111,10 @@ export function CronExecutionFields({
           value={resume}
           onValueChange={(v) => onResumeChange(v as "isolated" | "origin-session")}
           options={[
-            { value: "isolated", label: "独立后台执行 (isolated)" },
+            { value: "isolated", label: "独立后台运行（推荐）" },
             {
               value: "origin-session",
-              label: "续跑当前对话 (origin-session)",
+              label: "在当前对话里继续执行",
               disabled: !canSelectOrigin,
             },
           ]}
@@ -115,9 +124,9 @@ export function CronExecutionFields({
       </Field>
 
       <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2">
-        <Field label="执行模型（可选）">
+        <Field label="指定模型">
           <Select
-            aria-label="执行模型"
+            aria-label="指定模型"
             data-testid="cron-model-select"
             value={isOrigin ? "" : model}
             onValueChange={onModelChange}
@@ -126,14 +135,14 @@ export function CronExecutionFields({
             inputSize="sm"
           />
         </Field>
-        <Field label="思考档位（可选）">
+        <Field label="思考深度">
           <Select
-            aria-label="思考档位"
+            aria-label="思考深度"
             data-testid="cron-effort-select"
             value={isOrigin ? "" : effort}
             onValueChange={onEffortChange}
             disabled={isOrigin}
-            options={CRON_EFFORT_SELECT_OPTIONS}
+            options={effortOptions}
             inputSize="sm"
           />
         </Field>

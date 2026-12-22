@@ -1,7 +1,8 @@
-import { BarChart3, History } from "lucide-react";
+import { BarChart3, ChevronDown, History } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChartCard } from "../charts";
 import { api, apiErrorMessage } from "../../lib/api";
+import { useDeveloperMode } from "../../lib/developerMode";
 import type { AuthSession, UsageReport, UsageReportWindow, UsageResponse, UsageSessionRow } from "../../lib/types";
 import { cn, formatCompactCount, formatCredits, groupDigits } from "../../lib/utils";
 import { agentDisplayName } from "../../lib/chat/agentNames";
@@ -71,6 +72,9 @@ export function UsageTab({
   const [reportLoading, setReportLoading] = useState(true);
   const [reportErr, setReportErr] = useState<string | null>(null);
   const [reportReloadTick, setReportReloadTick] = useState(0);
+  const [developerMode] = useDeveloperMode();
+  const [techDetailsOpen, setTechDetailsOpen] = useState(false);
+  const showTechDetails = developerMode || techDetailsOpen;
 
   useEffect(() => {
     if (!requestedView || requestedView.nonce === lastRequestedNonceRef.current) return;
@@ -230,7 +234,24 @@ export function UsageTab({
             className="-mb-px"
           />
 
-          <div className="pb-1.5">
+          <div className="flex items-center gap-2 pb-1.5">
+            {!developerMode && (
+              <button
+                type="button"
+                data-testid="usage-tech-details-toggle"
+                aria-expanded={techDetailsOpen}
+                onClick={() => setTechDetailsOpen((prev) => !prev)}
+                className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-caption font-medium text-faint transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <span>{techDetailsOpen ? "收起技术明细" : "查看技术明细"}</span>
+                <ChevronDown
+                  size={13}
+                  strokeWidth={1.8}
+                  aria-hidden
+                  className={cn("transition-transform", techDetailsOpen && "rotate-180")}
+                />
+              </button>
+            )}
             <SegmentedControl<UsageReportWindow>
               aria-label="统计窗口"
               size="sm"
@@ -363,19 +384,24 @@ export function UsageTab({
                                   <span className="truncate text-body font-medium text-fg">
                                     {title}
                                   </span>
-                                ) : (
+                                ) : showTechDetails ? (
                                   <span className="truncate font-mono text-meta text-fg">
                                     {row.session_id}
                                   </span>
+                                ) : (
+                                  <span className="truncate text-body font-medium text-fg">
+                                    未命名对话
+                                  </span>
                                 )}
-                                {row.delegate_only && (
+                                {showTechDetails && row.delegate_only && (
                                   <Badge tone="neutral" size="sm" className="shrink-0">
                                     组队
                                   </Badge>
                                 )}
                               </div>
                               <div className="mt-0.5 text-caption tabular-nums text-faint">
-                                {groupDigits(row.requests)} 次 · {formatCompactCount(tok)} token ·{" "}
+                                {groupDigits(row.requests)} 次
+                                {showTechDetails ? ` · ${formatCompactCount(tok)} token` : ""} ·{" "}
                                 {shortTime(row.last_used_at)}
                               </div>
                             </div>
@@ -445,11 +471,15 @@ export function UsageTab({
                   <div className="pb-1.5 text-caption font-medium uppercase tracking-wide text-faint">
                     近 {REPORT_WINDOW_NOUN[window]}
                   </div>
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <div className={cn("grid grid-cols-2 gap-2", showTechDetails && "sm:grid-cols-4")}>
                     <StatTile label="请求数" value={groupDigits(rs.requests)} />
                     <StatTile label="消耗积分" value={formatCredits(rs.credits)} unit="积分" accent />
-                    <StatTile label="输入 token" value={formatCompactCount(rs.input_tokens)} />
-                    <StatTile label="输出 token" value={formatCompactCount(rs.output_tokens)} />
+                    {showTechDetails && (
+                      <>
+                        <StatTile label="输入 token" value={formatCompactCount(rs.input_tokens)} />
+                        <StatTile label="输出 token" value={formatCompactCount(rs.output_tokens)} />
+                      </>
+                    )}
                   </div>
                 </div>
 
@@ -461,7 +491,7 @@ export function UsageTab({
                       </div>
                     ) : (
                       <div className="overflow-x-auto rounded-xl border border-border bg-surface">
-                        <table className="w-full min-w-[40rem] text-left text-meta [&_tbody_tr]:transition-colors [&_tbody_tr:hover]:bg-hover/60">
+                        <table className={cn("w-full text-left text-meta [&_tbody_tr]:transition-colors [&_tbody_tr:hover]:bg-hover/60", showTechDetails && "min-w-[40rem]")}>
                           <caption className="sr-only">
                             {`按模型用量，近 ${REPORT_WINDOW_NOUN[window]}`}
                           </caption>
@@ -469,10 +499,14 @@ export function UsageTab({
                             <tr>
                               <th className="px-3 py-2">模型</th>
                               <th className="px-3 py-2 text-right">请求</th>
-                              <th className="px-3 py-2 text-right">输入</th>
-                              <th className="px-3 py-2 text-right">输出</th>
-                              <th className="px-3 py-2 text-right">缓存命中</th>
-                              <th className="px-3 py-2 text-right">缓存写入</th>
+                              {showTechDetails && (
+                                <>
+                                  <th className="px-3 py-2 text-right">输入</th>
+                                  <th className="px-3 py-2 text-right">输出</th>
+                                  <th className="px-3 py-2 text-right">缓存命中</th>
+                                  <th className="px-3 py-2 text-right">缓存写入</th>
+                                </>
+                              )}
                               <th className="px-3 py-2 text-right">积分</th>
                             </tr>
                           </thead>
@@ -486,10 +520,14 @@ export function UsageTab({
                                   </span>
                                 </td>
                                 <td className="px-3 py-2 text-right tabular-nums">{groupDigits(model.requests)}</td>
-                                <td className="px-3 py-2 text-right tabular-nums">{formatCompactCount(model.input_tokens)}</td>
-                                <td className="px-3 py-2 text-right tabular-nums">{formatCompactCount(model.output_tokens)}</td>
-                                <td className="px-3 py-2 text-right tabular-nums">{formatCompactCount(model.cache_read_tokens)}</td>
-                                <td className="px-3 py-2 text-right tabular-nums">{formatCompactCount(model.cache_write_tokens)}</td>
+                                {showTechDetails && (
+                                  <>
+                                    <td className="px-3 py-2 text-right tabular-nums">{formatCompactCount(model.input_tokens)}</td>
+                                    <td className="px-3 py-2 text-right tabular-nums">{formatCompactCount(model.output_tokens)}</td>
+                                    <td className="px-3 py-2 text-right tabular-nums">{formatCompactCount(model.cache_read_tokens)}</td>
+                                    <td className="px-3 py-2 text-right tabular-nums">{formatCompactCount(model.cache_write_tokens)}</td>
+                                  </>
+                                )}
                                 <td className="px-3 py-2 text-right font-mono font-medium tabular-nums">{formatCredits(model.credits)}</td>
                               </tr>
                             ))}
@@ -564,29 +602,31 @@ export function UsageTab({
                         </div>
                       )}
                     </ChartCard>
-                    <ChartCard
-                      title="Token 构成"
-                      height={188}
-                      ariaLabel={`Token 构成，近 ${REPORT_WINDOW_NOUN[window]}`}
-                      dataTable={{
-                        columns: ["类型", "Token 数"],
-                        rows: [
-                          ["输入", groupDigits(rs.input_tokens)],
-                          ["输出", groupDigits(rs.output_tokens)],
-                          ["缓存命中", groupDigits(rs.cache_read_tokens)],
-                          ["缓存写入", groupDigits(rs.cache_write_tokens)],
-                        ],
-                        emptyText: "该时段暂无用量数据。",
-                      }}
-                    >
-                      {tokenHasData ? (
-                        <canvas ref={tokenRef} />
-                      ) : (
-                        <div className="flex h-full items-center justify-center text-meta text-faint">
-                          该时段暂无用量数据。
-                        </div>
-                      )}
-                    </ChartCard>
+                    {showTechDetails && (
+                      <ChartCard
+                        title="Token 构成"
+                        height={188}
+                        ariaLabel={`Token 构成，近 ${REPORT_WINDOW_NOUN[window]}`}
+                        dataTable={{
+                          columns: ["类型", "Token 数"],
+                          rows: [
+                            ["输入", groupDigits(rs.input_tokens)],
+                            ["输出", groupDigits(rs.output_tokens)],
+                            ["缓存命中", groupDigits(rs.cache_read_tokens)],
+                            ["缓存写入", groupDigits(rs.cache_write_tokens)],
+                          ],
+                          emptyText: "该时段暂无用量数据。",
+                        }}
+                      >
+                        {tokenHasData ? (
+                          <canvas ref={tokenRef} />
+                        ) : (
+                          <div className="flex h-full items-center justify-center text-meta text-faint">
+                            该时段暂无用量数据。
+                          </div>
+                        )}
+                      </ChartCard>
+                    )}
                   </div>
                 )}
               </>
@@ -676,21 +716,26 @@ export function UsageTab({
                               <span className="flex min-w-0 items-center gap-1.5">
                                 {hasTitle ? (
                                   <span className="truncate text-body font-medium text-fg">{title}</span>
-                                ) : (
+                                ) : showTechDetails ? (
                                   <span className="truncate font-mono text-meta text-fg">
                                     {row.session_id}
                                   </span>
+                                ) : (
+                                  <span className="truncate text-body font-medium text-fg">
+                                    未命名对话
+                                  </span>
                                 )}
-                                {row.delegate_only ? (
+                                {showTechDetails && row.delegate_only ? (
                                   <Badge tone="neutral" size="sm" className="shrink-0">
                                     组队
                                   </Badge>
                                 ) : null}
                               </span>
                               <span className="mt-0.5 block truncate text-caption tabular-nums text-faint">
-                                {groupDigits(row.requests)} 次 · {formatCompactCount(tok)} token ·{" "}
+                                {groupDigits(row.requests)} 次
+                                {showTechDetails ? ` · ${formatCompactCount(tok)} token` : ""} ·{" "}
                                 {shortTime(row.last_used_at)}
-                                {hasTitle ? (
+                                {showTechDetails && hasTitle ? (
                                   <>
                                     {" · "}
                                     <span className="font-mono">{row.session_id.slice(0, 12)}</span>
@@ -703,7 +748,7 @@ export function UsageTab({
                               <span className="ml-0.5 font-sans text-caption font-normal text-faint">积分</span>
                             </span>
                           </div>
-                          {hasDelegate && (
+                          {showTechDetails && hasDelegate && (
                             <button
                               type="button"
                               onClick={() => toggleDelegates(row.session_id)}
@@ -719,7 +764,7 @@ export function UsageTab({
                               </span>
                             </button>
                           )}
-                          {isOpen && (
+                          {showTechDetails && isOpen && (
                             <ul className="mt-2 flex flex-col gap-1.5 border-l-2 border-accent/35 pl-3">
                               {delegates.map((d, i) => (
                                 <li
@@ -759,7 +804,7 @@ export function UsageTab({
                       </Button>
                     </div>
                   )}
-                  {/[1-9]/.test(data.legacy_unattributed.requests) && (
+                  {showTechDetails && /[1-9]/.test(data.legacy_unattributed.requests) && (
                     <p className="mt-2.5 text-caption text-faint">
                       另有 {groupDigits(data.legacy_unattributed.requests)} 次早期请求未归属到具体会话。
                     </p>

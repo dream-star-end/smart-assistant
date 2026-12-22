@@ -6,7 +6,7 @@ import {
   resetDesktopExecutionEnvStoreForTest,
 } from "../../hooks/useDesktopExecutionEnv";
 import { resetDesktopReleaseCacheForTest } from "../../hooks/useDesktopRelease";
-import { api, type DesktopDevicesResponse, type DesktopReleaseLatest } from "../../lib/api";
+import { ApiError, api, type DesktopDevicesResponse, type DesktopReleaseLatest } from "../../lib/api";
 import { createMemoryAuthSession } from "../../lib/authSession";
 import { DESKTOP_UPDATE_STATE_EVENT } from "../../lib/desktopClientEnv";
 import { DesktopDevicesSection } from "./DesktopDevicesSection";
@@ -92,18 +92,27 @@ describe("DesktopDevicesSection", () => {
     expect(within(screen.getByTestId("desktop-download-card")).queryByRole("link")).toBeNull();
   });
 
-  test("商业版优先推荐本机系统，校验码复制失败仍可手动选取完整值", async () => {
+  test("官方站点不暴露商业版黑话与未签名恐吓，校验码折叠进文件校验信息且复制失败仍可手动选取", async () => {
     Object.defineProperty(navigator, "userAgent", { value: "Windows NT 10.0; Win64; x64", configurable: true });
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) }, configurable: true,
     });
-    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue({ ...CONFIGURED_RELEASE, edition: "commercial" });
+    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue({
+      ...CONFIGURED_RELEASE,
+      edition: "commercial",
+      platforms: {
+        ...CONFIGURED_RELEASE.platforms,
+        "win32-x64": { ...CONFIGURED_RELEASE.platforms["win32-x64"]!, signed: false },
+      },
+    });
     vi.spyOn(api, "getDesktopDevices").mockResolvedValue(ACTIVE_DEVICES);
     render(<DesktopDevicesSection auth={auth} />);
-    expect(await screen.findByText(/默认连接商业版/)).toBeVisible();
+    expect(await screen.findByText(/直接读写电脑本地文件与项目/)).toBeVisible();
+    expect(screen.queryByText("商业版")).toBeNull();
+    expect(screen.queryByText("未签名")).toBeNull();
     const windows = within(screen.getByTestId("desktop-download-primary"));
     expect(windows.getByText("推荐")).toBeVisible();
-    fireEvent.click(windows.getByText("文件与校验码"));
+    fireEvent.click(windows.getByText("文件校验信息"));
     fireEvent.click(windows.getByRole("button", { name: "复制校验码" }));
     expect(await windows.findByRole("alert")).toHaveTextContent("手动选中校验码");
     expect(windows.getByTestId("desktop-download-sha256")).toHaveTextContent(CONFIGURED_RELEASE.platforms["win32-x64"].sha256!);
@@ -118,8 +127,8 @@ describe("DesktopDevicesSection", () => {
     render(<DesktopDevicesSection auth={auth} />);
     expect(await screen.findByRole("button", { name: "添加电脑" })).toBeDisabled();
     expect(screen.getByText(/要添加新电脑/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "解绑设备" }));
-    fireEvent.click(await screen.findByRole("button", { name: "确认解绑" }));
+    fireEvent.click(screen.getByRole("button", { name: "移除" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认移除" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "添加电脑" })).toBeEnabled());
     expect(revoke).toHaveBeenCalledWith(auth, "dev-win-1");
     fireEvent.click(screen.getByRole("button", { name: "添加电脑" }));
@@ -173,7 +182,7 @@ describe("DesktopDevicesSection", () => {
     expect(screen.getByTestId("desktop-download-secondary")).toHaveTextContent("macOS");
 
     // 默认不堆叠校验码和发行说明；按需展开，失败时完整值也能手动复制。
-    const summary = screen.getAllByText("文件与校验码")[0]!;
+    const summary = screen.getAllByText("文件校验信息")[0]!;
     expect(summary.closest("details")?.open).toBe(false);
     expect(screen.getByText("更新说明").closest("details")?.open).toBe(false);
     fireEvent.click(summary);
@@ -194,9 +203,9 @@ describe("DesktopDevicesSection", () => {
     expect(screen.queryByRole("radio")).toBeNull();
     expect(setModeSpy).not.toHaveBeenCalled();
 
-    // 点击解绑设备 → 弹出二次确认 → 确认后调 revoke 并刷新列表
-    fireEvent.click(screen.getByRole("button", { name: /解绑设备/ }));
-    const confirmBtn = await screen.findByRole("button", { name: "确认解绑" });
+    // 点击移除 → 弹出二次确认 → 确认后调 revoke 并刷新列表
+    fireEvent.click(screen.getByRole("button", { name: /移除/ }));
+    const confirmBtn = await screen.findByRole("button", { name: "确认移除" });
     fireEvent.click(confirmBtn);
 
     await waitFor(() => expect(revokeSpy).toHaveBeenCalledWith(auth, "dev-win-1"));
@@ -314,11 +323,11 @@ describe("DesktopDevicesSection", () => {
     const onEnvChange = (e: Event) => envEvents.push(e as CustomEvent);
     window.addEventListener(EXECUTION_ENV_CHANGED_EVENT, onEnvChange);
     try {
-      fireEvent.click(screen.getByRole("button", { name: "暂停此电脑" }));
+      fireEvent.click(screen.getByRole("button", { name: "暂停" }));
       expect(setModeSpy).not.toHaveBeenCalled();
       fireEvent.click(await screen.findByRole("button", { name: "确认暂停" }));
       await waitFor(() => expect(setModeSpy).toHaveBeenCalledWith(auth, "cloud", "dev-win-1"));
-      expect(await screen.findByText(/已暂停执行/)).toBeInTheDocument();
+      expect(await screen.findByText("DESKTOP-STUDIO已暂停。")).toBeInTheDocument();
       expect(envEvents).toHaveLength(1);
       expect(envEvents[0]?.detail).toMatchObject({ mode: "cloud", previousMode: "desktop" });
     } finally {
@@ -341,12 +350,12 @@ describe("DesktopDevicesSection", () => {
       .mockResolvedValue({ ok: true, mode: "cloud", has_device: true, device_id: "dev-2" });
     render(<DesktopDevicesSection auth={auth} />);
     const second = within(await screen.findByTestId("desktop-device-dev-2"));
-    fireEvent.click(second.getByText("暂停此电脑"));
+    fireEvent.click(second.getByText("暂停"));
     fireEvent.click(await screen.findByRole("button", { name: "确认暂停" }));
-    expect(await second.findByText("启用此电脑")).toBeInTheDocument();
+    expect(await second.findByText("启用")).toBeInTheDocument();
     expect(setMode).toHaveBeenCalledTimes(1);
     expect(setMode).toHaveBeenCalledWith(auth, "cloud", "dev-2");
-    expect(within(screen.getByTestId("desktop-device-dev-win-1")).getByText("暂停此电脑")).toBeInTheDocument();
+    expect(within(screen.getByTestId("desktop-device-dev-win-1")).getByText("暂停")).toBeInTheDocument();
   });
 
   test("桌面端检测到远端有更高版本时按 externalOnly/canDownloadInApp 区分「前往下载新版」与「应用内下载更新」", async () => {
@@ -395,9 +404,9 @@ describe("DesktopDevicesSection", () => {
     expect(openSpy).toHaveBeenLastCalledWith("/__desktop/check-update", "_blank");
 
     // 原有按钮文案与动作仍保持可用
-    expect(screen.getByTestId("desktop-action-check-update")).toHaveTextContent("检查桌面端更新");
-    expect(screen.getByTestId("desktop-action-settings")).toHaveTextContent("桌面端设置与实例切换");
-    expect(screen.getByTestId("desktop-action-local-host")).toHaveTextContent("本机工作区");
+    expect(screen.getByTestId("desktop-action-check-update")).toHaveTextContent("检查更新");
+    expect(screen.getByTestId("desktop-action-settings")).toHaveTextContent(/桌面版设置/);
+    expect(screen.getByTestId("desktop-action-local-host")).toHaveTextContent("本机文件夹设置");
   });
 
   test("macOS 访客在设置下载卡同时可见 Apple Silicon 与 Intel (darwin-x64) 架构选项", async () => {
@@ -493,8 +502,8 @@ describe("DesktopDevicesSection", () => {
 
     const thisRow = within(await screen.findByTestId("desktop-device-dev-this-local"));
     const otherRow = within(screen.getByTestId("desktop-device-dev-other-laptop"));
-    const resumeThisBtn = thisRow.getByRole("button", { name: "启用此电脑" });
-    const resumeOtherBtn = otherRow.getByRole("button", { name: "启用此电脑" });
+    const resumeThisBtn = thisRow.getByRole("button", { name: "启用" });
+    const resumeOtherBtn = otherRow.getByRole("button", { name: "启用" });
 
     // 本机暂停离线可点击唤醒；其他离线电脑仍保持禁用
     expect(resumeThisBtn).toBeEnabled();
@@ -505,7 +514,7 @@ describe("DesktopDevicesSection", () => {
       expect(setModeSpy).toHaveBeenCalledWith(auth, "desktop", "dev-this-local"),
     );
     await waitFor(() => expect(getDevicesSpy).toHaveBeenCalledTimes(2));
-    expect(await screen.findByText(/正在重新连接本机服务/)).toBeInTheDocument();
+    expect(await screen.findByText(/正在重新连接/)).toBeInTheDocument();
   });
 
   test("kill_switch 开启时展示维护告警并禁用本地电脑切换项", async () => {
@@ -521,10 +530,10 @@ describe("DesktopDevicesSection", () => {
     render(<DesktopDevicesSection auth={auth} />);
 
     expect(await screen.findByTestId("desktop-killswitch-alert")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "启用此电脑" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "启用" })).toBeDisabled();
   });
 
-  test("添加电脑展示授权步骤，同名设备按 ID 重命名且不切换运行环境", async () => {
+  test("添加电脑展示授权步骤，同名设备按 ID 重命名且不切换运行位置", async () => {
     vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(CONFIGURED_RELEASE);
     const first = ACTIVE_DEVICES.devices[0]!;
     const second = { ...first, id: "dev-mac-2", platform: "darwin", online: false };
@@ -552,12 +561,12 @@ describe("DesktopDevicesSection", () => {
     vi.spyOn(api, "getDesktopDevices").mockResolvedValueOnce(ACTIVE_DEVICES).mockRejectedValue(new Error("offline"));
     render(<DesktopDevicesSection auth={auth} />);
     fireEvent.click(await screen.findByRole("button", { name: "刷新" }));
-    expect(await screen.findByText(/无法更新设备状态/)).toBeInTheDocument();
-    expect(screen.queryByText("解绑设备")).toBeNull();
+    expect(await screen.findByText(/无法获取电脑状态/)).toBeInTheDocument();
+    expect(screen.queryByText("移除")).toBeNull();
     expect(screen.queryByTestId("desktop-devices-empty")).toBeNull();
   });
 
-  test("仅限本机的电脑显示「仅限该电脑」并说明如何开放，不报离线；设备 ID 只在复制诊断信息里", async () => {
+  test("仅限本机的电脑显示「仅限该电脑」，诊断信息折叠收进次级入口；桌面端提供直达开启按钮", async () => {
     Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 Chrome/136.0.0.0", configurable: true });
     vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(CONFIGURED_RELEASE);
     const device = { ...ACTIVE_DEVICES.devices[0]!, id: "dev-linux-1", platform: "sim", online: false, local_only: true };
@@ -565,16 +574,79 @@ describe("DesktopDevicesSection", () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
 
-    render(<DesktopDevicesSection auth={auth} />);
+    const { unmount } = render(<DesktopDevicesSection auth={auth} />);
 
     const row = within(await screen.findByTestId("desktop-device-dev-linux-1"));
     expect(screen.getByTestId("desktop-device-status-dev-linux-1")).toHaveTextContent("仅限该电脑");
     expect(row.queryByText("离线")).toBeNull();
-    expect(row.getByText(/开启「允许其他设备访问」/)).toBeInTheDocument();
+    expect(row.getByText(/允许其他设备远程使用/)).toBeInTheDocument();
     expect(row.getByText("Linux")).toBeInTheDocument();
     expect(row.queryByText(/dev-linux-1/)).toBeNull();
     expect(row.queryByText(/证书/)).toBeNull();
+    const diagSummary = row.getByText("诊断信息");
+    expect(diagSummary.closest("details")?.open).toBe(false);
+    fireEvent.click(diagSummary);
     fireEvent.click(row.getByRole("button", { name: /复制诊断信息/ }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("设备 ID：dev-linux-1")));
+    unmount();
+
+    // 桌面端提供直达按钮开启跨设备使用
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.5.3 (darwin; arm64)",
+      configurable: true,
+    });
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    resetDesktopExecutionEnvStoreForTest();
+    render(<DesktopDevicesSection auth={auth} />);
+    const allowBtn = await screen.findByTestId("desktop-device-allow-remote-dev-linux-1");
+    expect(allowBtn).toHaveTextContent("开启跨设备使用");
+    fireEvent.click(allowBtn);
+    expect(openSpy).toHaveBeenCalledWith("/__desktop/local-host", "_blank");
+  });
+
+  test("桌面端本机未启用时主按钮直接显示「启用这台电脑」，点击直达并监听状态变化自动刷新", async () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.5.3 (darwin; arm64)",
+      configurable: true,
+    });
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(CONFIGURED_RELEASE);
+    const getDevices = vi
+      .spyOn(api, "getDesktopDevices")
+      .mockResolvedValueOnce({
+        local_mode_available: true,
+        kill_switch: false,
+        active_routing_mode: "cloud",
+        devices: [],
+      })
+      .mockResolvedValue({
+        ...ACTIVE_DEVICES,
+        native_local: { version: 1, account: "3", state: "ready", device_id: "dev-win-1" },
+      });
+
+    render(<DesktopDevicesSection auth={auth} />);
+    const enableBtn = await screen.findByTestId("desktop-enable-this-machine-btn");
+    expect(enableBtn).toHaveTextContent("启用这台电脑");
+    fireEvent.click(enableBtn);
+    expect(openSpy).toHaveBeenCalledWith("/__desktop/local-host", "_blank");
+    expect(screen.getByRole("status")).toHaveTextContent("完成后将自动刷新列表");
+
+    act(() => {
+      window.dispatchEvent(new Event("clarvy:devices-changed"));
+    });
+    await waitFor(() => expect(getDevices).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("DESKTOP-STUDIO")).toBeInTheDocument();
+  });
+
+  test("操作报错按 DESKTOP_KILLSWITCH / NO_LIVE_DEVICE / DEVICE_LIMIT 映射清晰中文", async () => {
+    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(CONFIGURED_RELEASE);
+    vi.spyOn(api, "getDesktopDevices").mockResolvedValue(ACTIVE_DEVICES);
+    vi.spyOn(api, "revokeDesktopDevice").mockRejectedValueOnce(
+      new ApiError({ status: 404, code: "NO_LIVE_DEVICE", message: "device not found" }),
+    );
+    render(<DesktopDevicesSection auth={auth} />);
+    fireEvent.click(await screen.findByRole("button", { name: "移除" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认移除" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("这台电脑已移除或授权失效，请重新启用");
   });
 });

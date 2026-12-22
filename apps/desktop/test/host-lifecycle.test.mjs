@@ -229,3 +229,53 @@ test('hostMain IPC handshake, start, and parent exit tears down Host', { timeout
     await stub.close()
   }
 })
+
+test('runtime: artifact download failure surfaces failed progress and rejects start instead of fake ready', { timeout: 15_000 }, async () => {
+  await withMaster(async (_stub, originPort) => {
+    const gatewayPort = await freePort()
+    const origin = `https://127.0.0.1:${originPort}`
+    const progressEvents = []
+    const runtime = createHostRuntime({
+      registerOrigin: origin,
+      egressOrigin: origin,
+      publicOrigin: origin,
+      spkiPin: spkiSha256Base64FromPem(pem('origin.crt')),
+      deviceCaPem: pem('ca.crt'),
+      keyringFp: 'abc',
+      gatewayCommand: process.execPath,
+      gatewayArgs: [stubGateway],
+      gatewayPort,
+      egressPort: 0,
+      masterPort: 0,
+      runtimeManifestUrl: `${origin}/api/desktop/runtime-manifest`,
+      manifestFetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          v: 1,
+          engine: 'ccb',
+          artifacts: [
+            {
+              os: process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'darwin' : 'linux',
+              arch: process.arch === 'arm64' ? 'arm64' : 'x64',
+              url: `${origin}/artifacts/missing-runtime.bin`,
+              sha256: 'ab'.repeat(32),
+            },
+          ],
+        }),
+      }),
+      onRuntimeProgress: (p) => progressEvents.push(p),
+    })
+    try {
+      await assert.rejects(
+        () => runtime.start(sampleRecord()),
+        (err) => err && /[\u4e00-\u9fa5]/.test(err.message),
+      )
+      assert.equal(runtime.status().started, false)
+      assert.equal(runtime.status().runtimeState.stage, 'failed')
+      assert.equal(progressEvents.some((p) => p.stage === 'failed'), true)
+    } finally {
+      await runtime.stop().catch(() => {})
+    }
+  })
+})

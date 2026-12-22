@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { buildDesktopUserAgent, nativeWindowOptions } from '../src/desktop-chrome.mjs'
+import { buildDesktopUserAgent, nativeWindowOptions, productBackgroundColor } from '../src/desktop-chrome.mjs'
 
 for (const platform of ['win32', 'darwin', 'linux']) {
   test(platform + ': OS owns dragging and window controls; saved state cannot override the caption', () => {
@@ -12,7 +12,7 @@ for (const platform of ['win32', 'darwin', 'linux']) {
     const options = nativeWindowOptions({ platform, minWidth: 680, minHeight: 420, bounds })
     assert.deepEqual(options, {
       x: -1250, y: 0, width: 1200, height: 680, minWidth: 680, minHeight: 420,
-      frame: true, title: '从简', show: false, autoHideMenuBar: false,
+      frame: true, title: '从简', show: false, autoHideMenuBar: platform === 'win32',
       backgroundColor: '#faf9f6',
     })
   })
@@ -40,4 +40,9 @@ test('buildDesktopUserAgent appends ClarvyDesktop/version (platform; arch) idemp
     arch: 'arm64',
   })
   assert.equal(macUa, `${base} ClarvyDesktop/0.6.1 (darwin; arm64)`)
+})
+
+test('productBackgroundColor switches cleanly between light and dark themes', () => {
+  assert.equal(productBackgroundColor(false), '#faf9f6')
+  assert.equal(productBackgroundColor(true), '#141416')
 })

@@ -1,5 +1,5 @@
 import { DEFAULT_PROMPT_PRIVACY_SUPPORT, parsePromptPrivacySupport, type PromptPrivacySupport } from "@openclaude/protocol/promptPrivacy";
-import { ArrowUpRight, CornerDownRight, Search, X } from "lucide-react";
+import { CornerDownRight, Search, X } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Theme } from "../../hooks/useTheme";
 import { useMdViewport } from "../../hooks/useMdViewport";
@@ -20,13 +20,16 @@ import {
   type SettingsSection,
   type SectionDef,
   type SubSectionDef,
-  MANAGE_SHORTCUTS,
   SETTINGS_SUBSECTIONS,
   matchesNavQuery,
+  normalizeSettingsSection,
   isAdminUser,
   userInitial,
   useVisibleSections,
 } from "./settingsNavigation";
+
+export type AccountSubTab = "billing" | "usage";
+export type AboutSubTab = "about" | "feedback";
 
 export interface SettingsCenterProps {
   activeSessionId?: string;
@@ -43,7 +46,9 @@ export interface SettingsCenterProps {
   onRefreshMe?: () => void;
   onPreferencesChange?: (prefs: PrefsView, patch?: Record<string, unknown>) => void;
   onOpenRepo?: () => void;
-  /** 可选直达独立全屏工作区（技能 / 定时任务 / 插件），仅在搜索有输入时作为动态「工作区直达」结果呈现。 */
+  /** 可选直达消息渠道（微信/飞书/钉钉等）绑定弹窗；缺省时在「我的电脑与渠道」内直接弹起。 */
+  onOpenChatApps?: () => void;
+  /** 可选直达独立全屏工作区（兼容历史调用签名）。 */
   onSwitchToManage?: (tab: ManageTab) => void;
   /** 可选打开对应能力的帮助教程（供内嵌记忆工作区使用）。 */
   onOpenHelp?: (featureId: ProductFeatureId) => void;
@@ -79,6 +84,7 @@ export function useSettingsCenter({
   onRefreshMe,
   onPreferencesChange,
   onOpenProjectSettings,
+  onOpenChatApps,
   onSwitchToManage,
   onOpenHelp,
   changelogVersion,
@@ -121,12 +127,18 @@ export function useSettingsCenter({
   const effectiveDeveloperApiPublic = developerApiPublic ?? fetchedDevApiPublic ?? false;
   const canAccessDeveloperApi = admin || (Boolean(auth) && effectiveDeveloperApiPublic);
   const { sections, groups } = useVisibleSections(user, canAccessDeveloperApi, allSections);
-  const resolvedInitialSection = initialSection ?? "account";
+  const resolvedInitialSection = normalizeSettingsSection(initialSection);
   const computedMobileInitialView: "home" | "detail" =
     mobileInitialView ??
     (subscribeOpenSignal > 0 || initialSection !== undefined ? "detail" : "home");
   const [section, setSection] = useState<SettingsSection>(() =>
     sections.some((s) => s.id === resolvedInitialSection) ? resolvedInitialSection : "account",
+  );
+  const [accountSubTab, setAccountSubTab] = useState<AccountSubTab>(() =>
+    initialSection === "usage" ? "usage" : "billing",
+  );
+  const [aboutSubTab, setAboutSubTab] = useState<AboutSubTab>(() =>
+    initialSection === "feedback" ? "feedback" : "about",
   );
   const userSelectedSectionRef = useRef(false);
   const [mobileView, setMobileView] = useState<"home" | "detail">(computedMobileInitialView);
@@ -159,18 +171,18 @@ export function useSettingsCenter({
   const [prefsErr, setPrefsErr] = useState<string | null>(null);
   const [prefsReloadTick, setPrefsReloadTick] = useState(0);
 
-  // 偏好页与自定义快捷键页都需要 prefs；快捷键页即使 prefs 加载中/失败也立即可渲染默认表（审计 SET-02）。
+  // 偏好页与「快捷键与关于」页都需要 prefs；快捷键表即使 prefs 加载中/失败也立即可渲染默认表（审计 SET-02）。
   // 移动端停留在分组首页时不预拉取，点进对应二级详情页再按需加载。
   const showingSectionPanel = desktop || mobileView === "detail";
   const needsPreferences =
-    showingSectionPanel && (section === "preferences" || section === "hotkeys");
+    showingSectionPanel && (section === "preferences" || (desktop && section === "about"));
 
   const onSubscribeSignalConsumedRef = useRef(onSubscribeSignalConsumed);
   onSubscribeSignalConsumedRef.current = onSubscribeSignalConsumed;
 
   const handleSelectSection = useCallback((next: SettingsSection) => {
     userSelectedSectionRef.current = true;
-    setSection(next);
+    setSection(normalizeSettingsSection(next));
   }, []);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: sections 异步放开由下方 effect 单独处理，避免重置用户已切换的分区。
@@ -180,11 +192,18 @@ export function useSettingsCenter({
       setSection(
         sections.some((s) => s.id === resolvedInitialSection) ? resolvedInitialSection : "account",
       );
+      setAccountSubTab(initialSection === "usage" ? "usage" : "billing");
+      setAboutSubTab(initialSection === "feedback" ? "feedback" : "about");
+      if (initialSection === "hotkeys") {
+        setPendingAnchor({ section: "about", anchorId: "settings-pref-hotkeys", nonce: Date.now() });
+      }
       setMobileView(computedMobileInitialView);
       setMobileDir("none");
     } else {
       userSelectedSectionRef.current = false;
       setSection("account");
+      setAccountSubTab("billing");
+      setAboutSubTab("about");
       setMobileView("home");
       setMobileDir("none");
       setSearchQuery("");
@@ -196,7 +215,7 @@ export function useSettingsCenter({
       setPrivacySupport({ ...DEFAULT_PROMPT_PRIVACY_SUPPORT });
       setAutoDreamFeature(null);
     }
-  }, [open, resolvedInitialSection, computedMobileInitialView]);
+  }, [open, initialSection, resolvedInitialSection, computedMobileInitialView]);
 
   useEffect(() => {
     if (!open) return;
@@ -391,12 +410,19 @@ export function useSettingsCenter({
   const jumpToSubsection = useCallback((sub: SubSectionDef) => {
     const nonce = Date.now();
     userSelectedSectionRef.current = true;
-    setSection(sub.section);
+    const normalized = normalizeSettingsSection(sub.section);
+    setSection(normalized);
     if (sub.usageView) {
+      setAccountSubTab("usage");
       setRequestedUsageView({ view: sub.usageView, nonce });
     }
-    setPendingAnchor({ section: sub.section, anchorId: sub.anchorId, nonce });
+    if (normalized === "about") {
+      setAboutSubTab("about");
+    }
+    setPendingAnchor({ section: normalized, anchorId: sub.anchorId, nonce });
   }, []);
+
+  void onSwitchToManage;
 
   const extraGroups = useMemo(() => {
     const out: {
@@ -432,34 +458,8 @@ export function useSettingsCenter({
       }
     }
 
-    if (normalizedQuery.length > 0 && onSwitchToManage) {
-      const manageItems = MANAGE_SHORTCUTS.filter((it) =>
-        matchesNavQuery(normalizedQuery, "工作区直达", it),
-      ).map((it) => ({
-        id: `manage-${it.tab}`,
-        label: it.label,
-        icon: it.icon,
-        keywords: it.keywords,
-        onSelect: () => leaveTo(() => onSwitchToManage(it.tab)),
-        trailing: (
-          <ArrowUpRight
-            size={13}
-            strokeWidth={1.7}
-            aria-hidden="true"
-            className="shrink-0 text-faint opacity-0 transition-opacity group-hover:opacity-100"
-          />
-        ),
-      }));
-      if (manageItems.length > 0) {
-        out.push({
-          label: "工作区直达",
-          items: manageItems,
-        });
-      }
-    }
-
     return out.length > 0 ? out : undefined;
-  }, [normalizedQuery, sections, jumpToSubsection, onSwitchToManage, leaveTo]);
+  }, [normalizedQuery, sections, jumpToSubsection]);
 
   const accountHeaderSlot = useMemo(() => {
     const displayName = user?.displayName?.trim() || "未登录";
@@ -544,12 +544,15 @@ export function useSettingsCenter({
   const isMobileHome = !desktop && mobileView === "home";
 
   const panelProps = {
-    activeSessionId, agentId, agents, section, auth, user, theme,
+    activeSessionId, agentId, agents, section, desktop, auth, user, theme,
+    accountSubTab, onSelectAccountSubTab: setAccountSubTab,
+    aboutSubTab, onSelectAboutSubTab: setAboutSubTab,
     prefs: activePrefs, privacySupport: activePrivacySupport, autoDreamFeature: activeAutoDreamFeature,
     prefsLoading, prefsErr, onRetryPrefs: () => setPrefsReloadTick((tick) => tick + 1),
     onSetTheme, onPatch: patchPref, onManageSub: () => setSubOpen(true), ledgerReload,
     onRefreshMe, onOpenHelp, changelogVersion,
     onOpenChangelog: onOpenChangelog ? () => leaveTo(onOpenChangelog) : undefined,
+    onOpenChatApps,
     feedbackContext, requestedUsageView, canAccessDeveloperApi,
     onOpenProjectSettings: onOpenProjectSettings ? () => leaveTo(onOpenProjectSettings) : undefined,
   };

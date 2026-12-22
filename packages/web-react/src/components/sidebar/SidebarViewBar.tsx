@@ -1,4 +1,4 @@
-import { Archive, Check, ChevronDown, ListChecks, MoreHorizontal, Plus } from "lucide-react";
+import { Archive, Check, ListChecks, MoreHorizontal, Plus } from "lucide-react";
 import { cn } from "../../lib/utils";
 import {
   DropdownMenu,
@@ -32,30 +32,6 @@ function EnvFilterOptions({ value, onChange }: EnvFilterProps) {
   ));
 }
 
-function SidebarEnvFilterMenu({ value, onChange }: EnvFilterProps) {
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          data-testid="sidebar-env-filter"
-          aria-label={`按运行位置筛选：${ENV_FILTER_LABEL[value]}`}
-          className={cn(
-            "oc-btn-tactile inline-flex h-6 items-center gap-0.5 rounded-md px-1.5 text-caption font-medium text-faint outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11",
-            value !== "all" && "text-fg",
-          )}
-        >
-          {ENV_FILTER_LABEL[value]}
-          <ChevronDown size={11} strokeWidth={1.8} aria-hidden />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-28">
-        <EnvFilterOptions value={value} onChange={onChange} />
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
 type SidebarViewBarActionProps = {
   canBatch: boolean;
   multiSelect: boolean;
@@ -83,38 +59,64 @@ function CreateProjectButton({ mobile, onCreate }: { mobile?: boolean; onCreate:
   );
 }
 
-/** 抽屉宽度通常只有 268px。把次要操作收进同一层菜单，不缩小触控区域。 */
-function MobileViewActions({
-  canBatch, multiSelect, onEnterMultiSelect, onCreateProject, onOpenProjectArchive, envFilter, onEnvFilterChange,
-}: SidebarViewBarActionProps) {
+/**
+ * 桌面与移动端统一收敛为主动作（新建项目）+ 1 个「⋯」更多菜单，
+ * 将按云端/本机筛选、多选、已归档项目等低频动作收进菜单，消除 268px 窄栏图标拥挤。
+ */
+function SidebarViewBarActions({
+  mobile,
+  canBatch,
+  multiSelect,
+  onEnterMultiSelect,
+  onCreateProject,
+  onOpenProjectArchive,
+  envFilter,
+  onEnvFilterChange,
+}: SidebarViewBarActionProps & { mobile?: boolean }) {
   const showBatch = canBatch && !multiSelect;
   const showFilter = Boolean(envFilter && onEnvFilterChange);
   const activeFilter = envFilter && envFilter !== "all" ? ENV_FILTER_LABEL[envFilter] : null;
+  const hasMoreActions = Boolean(showBatch || onOpenProjectArchive || showFilter);
+
   return (
-    <div className="flex shrink-0 items-center text-muted">
-      {onCreateProject && <CreateProjectButton mobile onCreate={onCreateProject} />}
-      {(showBatch || onOpenProjectArchive || showFilter) && (
+    <div className={cn("flex shrink-0 items-center", mobile ? "text-muted" : "gap-0.5 text-muted [@media(hover:none)]:gap-0")}>
+      {onCreateProject && <CreateProjectButton mobile={mobile} onCreate={onCreateProject} />}
+      {hasMoreActions && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <IconButton
+              data-product-control
               data-testid="sidebar-view-more"
+              variant={mobile ? "ghost" : "muted"}
+              size={mobile ? "md" : "xs"}
+              shape={mobile ? "round" : "square"}
+              title={activeFilter ? `更多会话操作（当前筛选：${activeFilter}）` : "更多会话操作"}
               aria-label={activeFilter ? `更多会话操作，当前筛选：${activeFilter}` : "更多会话操作"}
-              className={cn("size-11", activeFilter && "w-auto gap-1 rounded-lg px-2 text-accent [@media(hover:none)]:w-auto")}
+              className={cn(
+                mobile ? "size-11" : "oc-btn-tactile rounded-md",
+                activeFilter &&
+                  (mobile
+                    ? "w-auto gap-1 rounded-lg px-2 text-accent [@media(hover:none)]:w-auto"
+                    : "w-auto gap-1 px-1.5 text-accent [@media(hover:none)]:w-auto"),
+              )}
             >
-              {activeFilter && <span className="text-meta font-medium">{activeFilter}</span>}
-              <MoreHorizontal size={18} strokeWidth={1.8} aria-hidden />
+              {activeFilter && <span className={mobile ? "text-meta font-medium" : "text-caption font-medium"}>{activeFilter}</span>}
+              <MoreHorizontal size={mobile ? 18 : 14} strokeWidth={mobile ? 1.8 : 1.7} aria-hidden />
             </IconButton>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-56 [&_[role^=menuitem]]:min-h-11">
+          <DropdownMenuContent
+            align="end"
+            className={cn("w-52", mobile && "w-56 [&_[role^=menuitem]]:min-h-11")}
+          >
             {showBatch && (
               <DropdownMenuItem data-sidebar-multiselect onSelect={onEnterMultiSelect}>
-                <ListChecks size={16} aria-hidden />
+                <ListChecks size={15} aria-hidden />
                 多选
               </DropdownMenuItem>
             )}
             {onOpenProjectArchive && (
               <DropdownMenuItem onSelect={onOpenProjectArchive}>
-                <Archive size={16} aria-hidden />
+                <Archive size={15} aria-hidden />
                 已归档和最近删除的项目
               </DropdownMenuItem>
             )}
@@ -127,51 +129,6 @@ function MobileViewActions({
             )}
           </DropdownMenuContent>
         </DropdownMenu>
-      )}
-    </div>
-  );
-}
-
-function SidebarViewBarActions({
-  canBatch,
-  multiSelect,
-  onEnterMultiSelect,
-  onCreateProject,
-  onOpenProjectArchive,
-  envFilter,
-  onEnvFilterChange,
-}: SidebarViewBarActionProps) {
-  return (
-    <div className="flex shrink-0 items-center gap-0.5 [@media(hover:none)]:gap-0">
-      {envFilter && onEnvFilterChange && <SidebarEnvFilterMenu value={envFilter} onChange={onEnvFilterChange} />}
-      {canBatch && !multiSelect && (
-        <IconButton
-          data-product-control
-          data-sidebar-multiselect
-          aria-label="多选"
-          title="多选（批量归档 / 移动 / 删除）"
-          variant="muted"
-          size="xs"
-          shape="square"
-          className="oc-btn-tactile rounded-md"
-          onClick={onEnterMultiSelect}
-        >
-          <ListChecks size={14} strokeWidth={1.65} />
-        </IconButton>
-      )}
-      {onCreateProject && <CreateProjectButton onCreate={onCreateProject} />}
-      {onOpenProjectArchive && (
-        <IconButton
-          aria-label="已归档和最近删除的项目"
-          title="已归档和最近删除的项目"
-          variant="muted"
-          size="xs"
-          shape="square"
-          className="oc-btn-tactile rounded-md [@media(hover:none)]:h-11 [@media(hover:none)]:w-8"
-          onClick={onOpenProjectArchive}
-        >
-          <Archive size={14} strokeWidth={1.65} />
-        </IconButton>
       )}
     </div>
   );
@@ -228,7 +185,7 @@ export function SidebarViewBar(props: SidebarViewBarActionProps & {
           项目
         </button>
       </div>
-      {isMobileNav ? <MobileViewActions {...props} /> : <SidebarViewBarActions {...props} />}
+      <SidebarViewBarActions {...props} mobile={isMobileNav} />
     </div>
   );
 }

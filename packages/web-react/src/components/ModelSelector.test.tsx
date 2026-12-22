@@ -1017,8 +1017,8 @@ describe('ModelSelector 窄屏贴底 sheet', () => {
       expect(screen.getAllByText('选择对话模型').length).toBeGreaterThan(0)
       expect(screen.getByTestId('model-picker-sheet').textContent).toMatch(/选择对话模型/)
       expect(screen.getAllByText(/Grok 4\.6/).length).toBeGreaterThan(0)
-      expect(screen.getByText('思考档位')).toBeInTheDocument()
-      const summary = screen.getByText('思考档位').parentElement
+      expect(screen.getByText('思考深度')).toBeInTheDocument()
+      const summary = screen.getByText('思考深度').parentElement
       expect(summary?.textContent).toMatch(/高/)
       expect(screen.getByRole('button', { name: '高' })).toBeInTheDocument()
       expect(screen.getByRole('textbox', { name: '搜索模型' })).toBeInTheDocument()
@@ -1478,7 +1478,7 @@ describe('ModelSelector OCV5-820 响应式根治（<640 Sheet / ≥640 双栏 / 
       expect(dock.className).toContain('shrink-0')
       expect(dock.textContent).toContain('速度')
       expect(dock.textContent).toContain('上下文')
-      expect(dock.textContent).toContain('思考档位')
+      expect(dock.textContent).toContain('思考深度')
       fireEvent.click(dock.querySelector('[data-gpt-ultrafast="true"]')!)
       expect(onSelectServiceTier).toHaveBeenCalledWith('ultrafast')
     } finally {
@@ -1580,7 +1580,7 @@ describe('ModelSelector OCV5-820 响应式根治（<640 Sheet / ≥640 双栏 / 
       const extrasPanel = screen.getByTestId('model-picker-extras-panel')
       expect(extrasPanel.textContent).toContain('速度')
       expect(extrasPanel.textContent).toContain('上下文')
-      expect(extrasPanel.textContent).toContain('思考档位')
+      expect(extrasPanel.textContent).toContain('思考深度')
       fireEvent.click(extrasPanel.querySelector('[data-gpt-ultrafast="true"]')!)
       expect(onSelectServiceTier).toHaveBeenCalledWith('ultrafast')
       expect(screen.getByRole('dialog')).toBeInTheDocument()
@@ -1959,8 +1959,9 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
         swarmSupported={false}
       />,
     )
-    expect(screen.getByText(/去中心化跨家族圆桌讨论，盲投交锋并由独立裁判模型收敛决议/)).toBeInTheDocument()
+    expect(screen.getByText(/多模型交叉核验与圆桌讨论，综合多方观点形成决议/)).toBeInTheDocument()
     expect(document.body.textContent).not.toContain('Carbon 独立裁判')
+    expect(document.body.textContent).not.toContain('跨家族')
     expect(screen.queryByText(/队长切换为 GPT-6\.2-Astra/)).toBeNull()
 
     // 切到顾问态且已配置顾问不在目录：警告并保持空选，不静默选第一项
@@ -2258,15 +2259,15 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
       )
     }
     const view = render(<Picker mode="swarm" />)
-    const toggle = await screen.findByRole('switch', { name: '允许跨家族调用' })
+    const toggle = await screen.findByRole('switch', { name: '多模型深度协作' })
     expect(toggle).not.toBeChecked()
-    expect(toggle).toHaveAccessibleDescription('仅使用同家族模型。新对话会记住上次选择。')
+    expect(toggle).toHaveAccessibleDescription('仅使用当前系列模型协同处理。新对话会记住上次选择。')
     const summary = screen.getByTestId('model-picker-swarm-tiering-hint')
     expect(summary).toHaveTextContent('多位智能体并行处理，由主模型汇总。')
     expect(summary.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    const info = screen.getByRole('button', { name: '跨家族调用费用说明' })
+    const info = screen.getByRole('button', { name: '多模型深度协作费用说明' })
     fireEvent.pointerOver(info, { pointerType: 'mouse' })
-    expect(screen.getByRole('tooltip')).toHaveTextContent('跨家族调用可能会产生更高费用')
+    expect(screen.getByRole('tooltip')).toHaveTextContent('启用多模型深度协作可能会产生更高费用')
     fireEvent.pointerOut(info, { pointerType: 'mouse' })
     expect(screen.queryByRole('tooltip')).toBeNull()
     fireEvent.click(info)
@@ -2279,10 +2280,10 @@ describe('ModelSelector OCV5-843 蜂群模式集成（列表微标 + 参数区�
     expect(screen.queryByRole('tooltip')).toBeNull()
     fireEvent.click(toggle)
     expect(toggle).toBeChecked()
-    expect(toggle).toHaveAccessibleDescription('可使用其他家族的模型，费用可能更高。新对话会记住上次选择。')
+    expect(toggle).toHaveAccessibleDescription('允许联合不同系列模型协同处理，费用可能更高。新对话会记住上次选择。')
     expect(select).not.toHaveBeenCalled()
     view.rerender(<Picker mode="solo" />)
-    expect(screen.queryByRole('switch', { name: '允许跨家族调用' })).toBeNull()
+    expect(screen.queryByRole('switch', { name: '多模型深度协作' })).toBeNull()
   })
 
   it('协作方式四项均有图标和文字，选中态不重复显示摘要，触发器保留模式图标', async () => {

@@ -17,16 +17,12 @@ function theme() {
 scheme.addEventListener('change', theme)
 theme()
 
+const saveRow = byId('save-row')
+const saveName = byId('save-name')
+
 for (const el of byId('modes').querySelectorAll('button')) {
   el.addEventListener('click', () => {
-    // In cloud modes leave the panel open so the model is immediately discoverable.
-    panels(el.dataset.mode !== 'legacy')
     bridge.mode(el.dataset.mode)
-  })
-}
-for (const el of byId('models').querySelectorAll('button')) {
-  el.addEventListener('click', () => {
-    bridge.model(el.dataset.model)
     panels(false)
     command.focus()
   })
@@ -52,8 +48,23 @@ function updateEditor() {
   byId('send').hidden = !hasText
   byId('voice').hidden = hasText
 }
+function closeSaveRow() {
+  if (!saveRow) return
+  saveRow.hidden = true
+  saveName.value = ''
+}
+function submitSave() {
+  const name = saveName?.value.trim()
+  if (!name) {
+    saveName?.focus()
+    return
+  }
+  closeSaveRow()
+  send('记住流程「' + name + '」')
+}
 function panels(open) {
   library.hidden = !open
+  if (!open) closeSaveRow()
   byId('more').setAttribute('aria-expanded', String(open))
   feedback.hidden = open || (!byId('message').textContent && byId('choices').hidden && byId('mission').hidden)
 }
@@ -63,7 +74,12 @@ function send(text) {
   bridge.send(text.trim())
 }
 function submit() {
-  if (composing || !command.value.trim()) return
+  if (composing) return
+  if (saveRow && !saveRow.hidden && saveName.value.trim() && !command.value.trim()) {
+    submitSave()
+    return
+  }
+  if (!command.value.trim()) return
   const text = command.value
   command.value = ''
   updateEditor()
@@ -77,11 +93,32 @@ command.addEventListener('keydown', event => {
   event.preventDefault()
   submit()
 })
+if (saveName) {
+  saveName.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229 && !event.repeat) {
+      event.preventDefault()
+      submitSave()
+    } else if (event.key === 'Escape' && !event.isComposing && !event.repeat) {
+      event.preventDefault()
+      event.stopPropagation()
+      closeSaveRow()
+      command.focus()
+    }
+  })
+}
+byId('save-confirm')?.addEventListener('click', submitSave)
+byId('save-cancel')?.addEventListener('click', () => {
+  closeSaveRow()
+  command.focus()
+})
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || event.isComposing || composing || event.repeat) return
   event.preventDefault()
   if (active) bridge.stop()
-  else if (!library.hidden) {
+  else if (saveRow && !saveRow.hidden) {
+    closeSaveRow()
+    command.focus()
+  } else if (!library.hidden) {
     panels(false)
     command.focus()
   } else bridge.close()
@@ -100,11 +137,10 @@ for (const button of library.querySelectorAll('.samples button')) {
 }
 byId('record').addEventListener('click', () => send('开始录制流程'))
 byId('save').addEventListener('click', () => {
-  panels(false)
-  command.value = '记住流程「流程名称」'
-  updateEditor()
-  command.focus()
-  command.setSelectionRange(5, command.value.length - 1)
+  if (library.hidden) panels(true)
+  saveRow.hidden = false
+  saveName.value = ''
+  saveName.focus()
 })
 
 function button(className, text, callback) {
@@ -163,7 +199,7 @@ function renderLists(choices, workflows) {
     if (!workflows.length) {
       const hint = document.createElement('p')
       hint.className = 'flow-hint'
-      hint.textContent = '完成一组操作后，输入「记住流程」加上名称。'
+      hint.textContent = '完成一组操作后，点「记住刚才的操作」即可保存。'
       list.append(hint)
     }
     lastWorkflows = flowKey
@@ -184,28 +220,17 @@ function render({ agent, guide, model = 'gpt-6.3-astra', goal, progress, canCont
   const key = JSON.stringify([agent, guide, model, goal, progress, canContinue, phase, voiceMode, transcribing, message, transcript, hotkey, stopHotkey, workflows, choices, target, voiceAvailable, continuous, busy])
   if (lastView === key) return
   lastView = key
-  const mode = !agent ? 'legacy' : guide ? 'guide' : 'agent'
+  const mode = guide ? 'guide' : 'agent'
   for (const el of byId('modes').querySelectorAll('button')) {
     el.setAttribute('aria-pressed', String(el.dataset.mode === mode))
   }
-  byId('models').hidden = !agent
-  for (const el of byId('models').querySelectorAll('button')) {
-    el.setAttribute('aria-pressed', String(el.dataset.model === model))
-  }
-  byId('brand').textContent = !agent ? '从简 Pilot' : guide ? '只指引' : '通用代理'
-  const selected = byId('models').querySelector('[aria-pressed=true]')
-  byId('selected-model').hidden = !agent
-  byId('selected-model').textContent = selected?.textContent || ''
-  byId('selected-model').title = selected?.textContent || ''
-  byId('mission').hidden = !agent || !goal
+  byId('brand').textContent = guide ? '从简 · 只指引' : '从简桌面助手'
+  byId('mission').hidden = !goal
   byId('goal').textContent = goal || ''
   byId('goal').title = goal || ''
-  const u = progress?.usage
-  byId('cost').textContent = u ? [progress.seq+'/'+progress.max+' 次决策',progress.count+' 步',
-    (u.input+u.output).toLocaleString()+' tokens', (progress.ms/1000).toFixed(1)+' 秒',
-    progress.warning ? '接近预算' : ''].filter(Boolean).join(' · ') : ''
-  byId('cost').title = u ? '输入 '+u.input+'（缓存 '+u.cached+'） · 输出 '+u.output+'（推理 '+u.reasoning+'）' : ''
-  for (const el of library.querySelectorAll('#examples,.samples,#quota,#record,#workflows')) el.hidden = !!agent
+  const completedSteps = Number(progress?.count) || 0
+  byId('cost').textContent = completedSteps > 0 ? '已完成 ' + completedSteps + ' 步' : ''
+  byId('cost').title = ''
   byId('save').hidden = !!guide
   active = listening || !!busy || phase === 'thinking' || phase === 'acting' || choices.length > 0
   byId('pilot').dataset.phase = phase

@@ -20,13 +20,20 @@ import { decodeWsFrames, encodeWsFrame } from '../src/tunnel/wss.mjs'
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 
-test('classifyMuxHttp forwards POST /internal/v3/turn-cancel-if-queued and blocks unknown internal paths', () => {
+test('classifyMuxHttp forwards POST /internal/v3/turn-cancel-if-queued and blocks unknown internal paths', async () => {
   assert.equal(classifyMuxHttp('POST', '/internal/v3/turn-cancel-if-queued'), 'forward')
   assert.equal(classifyMuxHttp('POST', '/internal/v3/turn-reject-if-absent'), 'forward')
   assert.equal(classifyMuxHttp('GET', '/internal/v3/turn-dispatch-state'), 'forward')
   assert.equal(classifyMuxHttp('GET', '/healthz'), 'forward')
   assert.equal(classifyMuxHttp('POST', '/internal/v3/unknown-endpoint'), 'not_implemented')
   assert.equal(classifyMuxHttp('GET', '/api/file/secret'), 'not_implemented')
+  const forwarder = createMuxHttpForwarder({ gatewayPort: 1, localBridgeToken: 'tok' })
+  const res = await forwarder.handler({ method: 'GET', path: '/api/file/secret' })
+  assert.equal(res.status, 501)
+  const payload = JSON.parse(res.body.toString('utf8'))
+  assert.equal(payload.error.code, 'NOT_IMPLEMENTED')
+  assert.match(payload.error.message, /文件或媒体/)
+  assert.equal(payload.error.fallbackHint, 'cloud')
 })
 
 test('connectLoopbackWs buffers frames sent before HTTP upgrade open and flushes in FIFO order', async () => {

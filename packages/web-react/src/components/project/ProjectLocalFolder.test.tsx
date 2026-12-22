@@ -76,8 +76,23 @@ describe("ProjectLocalFolderChip / Notice", () => {
         folders={projectLocalFolders([device("a", true, [["p1", "app"]])], "p1", "a")}
       />,
     );
+    expect(screen.getByRole("heading", { name: "电脑本地文件夹" })).toBeInTheDocument();
     expect(screen.getByText(/\u6b64\u9879\u76ee\u7684\u6587\u4ef6\u5728 \u8fd9\u53f0\u7535\u8111 \u4e0a/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "\u5728\u6587\u4ef6\u5939\u4e2d\u663e\u793a" }));
+    expect(open).toHaveBeenCalledWith("/__desktop/open-project?projectId=p1&action=reveal", "_blank");
+  });
+
+  it("desktop chip: clicking reveals folder in Finder / Explorer", () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 ClarvyDesktop/1.2.3 (darwin; arm64)");
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    render(
+      <ProjectLocalFolderChip
+        projectId="p1"
+        isDesktop
+        folders={projectLocalFolders([device("a", true, [["p1", "app"]])], "p1", "a")}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("project-local-folder-chip"));
     expect(open).toHaveBeenCalledWith("/__desktop/open-project?projectId=p1&action=reveal", "_blank");
   });
 });

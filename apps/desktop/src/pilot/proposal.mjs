@@ -9,6 +9,83 @@ const shapes = {
 }
 const keys = new Set(['primary+c','primary+v','primary+a','primary+f','primary+s','tab','enter','escape','up','down','left','right'])
 const kinds = new Set(['present','absent','checked','unchecked','selected','focused','app','changed'])
+const BENIGN_AGENT_KEYS = new Set(['tab', 'escape', 'up', 'down', 'left', 'right', 'primary+c', 'primary+a', 'primary+f'])
+const HIGH_RISK_CONTROL = /删除|移除|清空|卸载|注销|解绑|退订|发送|提交|发布|付款|支付|转账|购买|下单|授权|覆盖|替换|格式化|重置|回收站|废纸篓|垃圾桶|\b(?:delete|remove|clear|uninstall|revoke|send|submit|publish|pay|transfer|buy|purchase|checkout|overwrite|replace|format|reset|trash|recycle\s*bin)\b/i
+
+const ROLE_LABELS = new Map([
+  ['button', '按钮'], ['axbutton', '按钮'], ['pushbutton', '按钮'],
+  ['edit', '输入框'], ['textbox', '输入框'], ['textfield', '输入框'], ['combobox', '输入框'],
+  ['searchbox', '搜索框'], ['axtextfield', '输入框'], ['axtextarea', '输入框'], ['axcombobox', '输入框'],
+  ['menuitem', '菜单项'], ['axmenuitem', '菜单项'], ['menu', '菜单'], ['axmenu', '菜单'],
+  ['tab', '标签页'], ['tabitem', '标签页'], ['axtabgroup', '标签栏'],
+  ['checkbox', '复选框'], ['axcheckbox', '复选框'],
+  ['radiobutton', '单选项'], ['axradiobutton', '单选项'],
+  ['switch', '开关'], ['toggle', '开关'], ['togglebutton', '开关'],
+  ['link', '链接'], ['hyperlink', '链接'], ['axlink', '链接'],
+  ['listitem', '列表项'], ['treeitem', '列表项'], ['option', '选项'],
+])
+
+export function roleLabel(role) {
+  if (typeof role !== 'string' || !role.trim()) return ''
+  const key = role.trim().toLowerCase().replace(/[\s_-]+/g, '')
+  return ROLE_LABELS.get(key) || ''
+}
+
+export function keyLabel(key, platform = process.platform) {
+  const mod = platform === 'darwin' ? '⌘' : 'Ctrl'
+  const lower = String(key || '').toLowerCase()
+  const labels = {
+    'primary+c': `复制（${mod}+C）`,
+    'primary+v': `粘贴（${mod}+V）`,
+    'primary+a': `全选（${mod}+A）`,
+    'primary+f': `查找（${mod}+F）`,
+    'primary+s': `保存（${mod}+S）`,
+    'primary+z': `撤销（${mod}+Z）`,
+    'primary+x': `剪切（${mod}+X）`,
+    enter: '回车键',
+    tab: '切换键（Tab）',
+    escape: '取消键（Esc）',
+    up: '方向键上',
+    down: '方向键下',
+    left: '方向键左',
+    right: '方向键右',
+  }
+  return labels[lower] || `快捷键 ${lower.replace(/primary/gi, mod).toUpperCase()}`
+}
+
+export function isHighRiskStep(step) {
+  if (!step || typeof step !== 'object') return true
+  const { op, item, dest, action } = step
+  if (op === 'scroll' || op === 'move' || op === 'focus') return false
+  if (op === 'point' || op === 'dragPoint' || op === 'type') return true
+  if (op === 'key') {
+    const k = String(action?.key || '').toLowerCase()
+    return !BENIGN_AGENT_KEYS.has(k)
+  }
+  if (op === 'click' || op === 'doubleClick' || op === 'drag') {
+    if (HIGH_RISK_CONTROL.test(item?.name || '') || HIGH_RISK_CONTROL.test(item?.scope || '')) return true
+    if (dest && (HIGH_RISK_CONTROL.test(dest.name || '') || HIGH_RISK_CONTROL.test(dest.scope || ''))) return true
+    return false
+  }
+  return true
+}
+
+function formatStepDetail({ op, item, dest, action, expect }) {
+  const targetSuffix = item ? roleLabel(item.role) : ''
+  const targetText = item?.name ? `「${item.name}」${targetSuffix}` : ''
+  const scopedTarget = item?.scope && targetText ? `在「${item.scope}」中` : ''
+  if (op === 'click') return `${scopedTarget}点击${targetText || '目标控件'}`
+  if (op === 'doubleClick') return `${scopedTarget}双击${targetText || '目标控件'}`
+  if (op === 'move') return `将鼠标移到${targetText || '目标位置'}`
+  if (op === 'drag') return `将「${item?.name || '项目'}」拖到「${dest?.name || '目标位置'}」`
+  if (op === 'focus') return `切换到「${item?.app || '目标应用'}」窗口`
+  if (op === 'scroll') return action?.delta < 0 ? '向上滚动页面' : '向下滚动页面'
+  if (op === 'type') return '在当前输入框中输入文字'
+  if (op === 'key') return `按下${keyLabel(action?.key)}`
+  if (op === 'point') return expect?.label ? `点击「${expect.label}」附近位置` : '点击画面中的指定位置'
+  if (op === 'dragPoint') return expect?.label ? `拖动到「${expect.label}」附近位置` : '在画面中拖动到指定位置'
+  return '执行界面操作'
+}
 function check(value) { if (!value) throw problem('动作格式或目标引用无效，未执行') }
 const only = (obj,fields) => obj && typeof obj === 'object' && !Array.isArray(obj) &&
   Object.keys(obj).every(k=>fields.includes(k))
@@ -87,9 +164,7 @@ export function compile(proposal, {refs,scene}, win, goal, view) {
         Object.assign(action,{toX:p.x,toY:p.y})
       }
     }
-    const caption={click:'点击',doubleClick:'双击',drag:'拖到',type:'输入本机文字',key:'按键',point:'点击窗口位置',dragPoint:'拖动窗口位置',scroll:'滚动',focus:'切换到',move:'移到'}
-    const detail = [caption[op],item?.scope,item?.name || item?.app || action.key,
-      dest?.name,op==='point'?action.x+'，'+action.y:op==='dragPoint'?[action.x,action.y,'→',action.toX,action.toY].join(' '):null,op==='scroll'?action.delta:null].filter(Boolean).join(' · ')
+    const detail = formatStepDetail({ op, item, dest, action, expect: s.expect })
     return {op,action,item,dest,mark,detail,expect:s.expect}
   })
 }

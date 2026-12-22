@@ -81,7 +81,7 @@ test('menu, tray, quick menu and the shortcut share a singleton bar; lifecycle d
   for (const target of [
     buildApplicationMenuTemplate(opts).flatMap(r => r.submenu).find(i => i.id === 'open-pilot'),
     buildMoreMenuTemplate(opts).find(i => i.id === 'open-pilot'),
-    buildTrayMenuTemplate({ onOpenPilot: pilot.open }).find(i => i.label?.includes('Pilot')),
+    buildTrayMenuTemplate({ onOpenPilot: pilot.open }).find(i => i.label?.includes('Pilot') || i.label?.includes('桌面助手')),
   ]) target.click()
   await tick()
   assert.equal(windows.length, 1)
@@ -145,16 +145,19 @@ test('no private module or other method in the ephemeral UI asset protocol', asy
   assert.throws(() => pilotLimit('missing'))
 })
 
-test('changing only the panel work area does not dismiss Pilot; coordinate changes and disposal still clean up', async t => {
+test('display metric changes and display removal smoothly relocate Pilot without destroying active sessions', async t => {
   const { pilot, windows, electron } = fixture(t)
   pilot.open()
   await tick()
   electron.screen.emit('display-metrics-changed', {}, {}, ['workArea'])
   assert.ok(!windows[0].destroyed)
   electron.screen.emit('display-metrics-changed', {}, {}, ['scaleFactor'])
-  assert.ok(windows[0].destroyed)
+  assert.ok(!windows[0].destroyed)
+  electron.screen.emit('display-removed')
+  assert.ok(!windows[0].destroyed)
   pilot.dispose()
   assert.equal(electron.screen.listenerCount('display-metrics-changed'), 0)
+  assert.equal(electron.screen.listenerCount('display-removed'), 0)
 })
 
 test('explicit agent mode bypasses local rules and cannot silently fall back when offline',async t=>{
@@ -277,6 +280,8 @@ test('model switch cancels continuous voice and new screenshot consent names the
   await waitFor(()=>prompts.length)
   assert.match(prompts[0].message,/视觉增强/)
   assert.doesNotMatch(prompts[0].message,/Astra/)
+  assert.equal(prompts[0].defaultId, 1)
+  assert.equal(prompts[0].cancelId, 0)
 })
 
 test('voice timeout during active agent execution preserves busy phase and stop button without killing the task', async t => {

@@ -71,7 +71,9 @@ export async function registerDesktopTunnel({
   assertTunnelIdentity(identity)
   const token = identity.getToken()
   if (typeof token !== 'string' || !token.startsWith('oc-v3.')) {
-    throw new RegisterError('BAD_TOKEN', 'identity token must be oc-v3.*')
+    throw new RegisterError('BAD_TOKEN', '本机登录凭据无效，请重新登录后再试', {
+      detail: 'identity token must be oc-v3.*',
+    })
   }
   const url = typeof registerUrl === 'string' ? new URL(registerUrl) : registerUrl
   if (!url.pathname || url.pathname === '/') url.pathname = DESKTOP_REGISTER_PATH
@@ -132,7 +134,9 @@ export function waitRegisterAck(ws, registerMessage, timeoutMs = REGISTER_TIMEOU
     }
     const timer = setTimeout(() => {
       try { ws.close(1008, 'register_timeout') } catch { /* */ }
-      finish(new RegisterError('REGISTER_TIMEOUT', 'no register ack within 10s'))
+      finish(new RegisterError('REGISTER_TIMEOUT', '本机连接握手超时，请检查网络后重试', {
+        detail: 'no register ack within 10s',
+      }))
     }, timeoutMs)
     timer.unref?.()
 
@@ -147,7 +151,11 @@ export function waitRegisterAck(ws, registerMessage, timeoutMs = REGISTER_TIMEOU
       }
       if (ack.type === 'register_ok' && ack.v === 1) {
         if (registerMessage.localProofHash && ack.localOnly !== true) {
-          finish(new RegisterError('UPDATE_REQUIRED', '服务器不支持仅本机访问'))
+          finish(new RegisterError(
+            'SERVER_UNSUPPORTED_SCOPE',
+            '当前服务暂不支持仅本机安全连接，请联系管理员升级服务或改用云端模式',
+            { detail: 'server register_ok missing localOnly: true' },
+          ))
           try { ws.close(1008, 'unsupported_scope') } catch { /* closed */ }
           return
         }
@@ -155,7 +163,9 @@ export function waitRegisterAck(ws, registerMessage, timeoutMs = REGISTER_TIMEOU
         return
       }
       try { ws.close(1008, 'bad_register') } catch { /* */ }
-      finish(new RegisterError('BAD_REGISTER', `unexpected first frame type ${ack.type}`))
+      finish(new RegisterError('BAD_REGISTER', '本机连接握手响应异常，请稍后重试', {
+        detail: `unexpected first frame type ${ack.type}`,
+      }))
     }
     const onClose = (code, reasonBuf) => {
       const reason = Buffer.isBuffer(reasonBuf) ? reasonBuf.toString('utf8') : String(reasonBuf ?? '')
@@ -163,7 +173,7 @@ export function waitRegisterAck(ws, registerMessage, timeoutMs = REGISTER_TIMEOU
       finish(mapped)
     }
     const onError = (err) => {
-      finish(err instanceof Error ? err : new RegisterError('WS_ERROR', String(err)))
+      finish(err instanceof Error ? err : new RegisterError('WS_ERROR', '本机连接通信异常，请稍后重试', { detail: String(err) }))
     }
     ws.on('message', onMessage)
     ws.on('close', onClose)
@@ -179,19 +189,43 @@ export function waitRegisterAck(ws, registerMessage, timeoutMs = REGISTER_TIMEOU
 export function mapClose(code, reason) {
   const why = String(reason ?? '')
   if (why === 'update_required' || (code === 1008 && why.includes('update_required'))) {
-    return new RegisterError('UPDATE_REQUIRED', 'server requested update', { closeCode: code, reason: why })
+    return new RegisterError('UPDATE_REQUIRED', '当前客户端版本过旧，请更新后再连接本机模式', {
+      closeCode: code,
+      reason: why,
+      detail: 'server requested update',
+    })
   }
   if (why === 'mux_version') {
-    return new RegisterError('MUX_VERSION', 'client mux version rejected', { closeCode: code, reason: why })
+    return new RegisterError('MUX_VERSION', '客户端连接协议版本不兼容，请更新客户端后重试', {
+      closeCode: code,
+      reason: why,
+      detail: 'client mux version rejected',
+    })
   }
   if (why === 'stale_generation') {
-    return new RegisterError('STALE_GENERATION', 'token generation fenced', { closeCode: code, reason: why })
+    return new RegisterError('STALE_GENERATION', '连接凭据已更新，正在重新连接', {
+      closeCode: code,
+      reason: why,
+      detail: 'token generation fenced',
+    })
   }
   if (why === 'register_timeout') {
-    return new RegisterError('REGISTER_TIMEOUT', 'server register timeout', { closeCode: code, reason: why })
+    return new RegisterError('REGISTER_TIMEOUT', '本机连接握手超时，正在重试', {
+      closeCode: code,
+      reason: why,
+      detail: 'server register timeout',
+    })
   }
   if (why === 'replaced' || why === 'desktop_tunnel_dropped' || why === 'token_rotated') {
-    return new RegisterError('REPLACED', why, { closeCode: code, reason: why })
+    return new RegisterError('REPLACED', '本机连接已切换，正在重新建立连接', {
+      closeCode: code,
+      reason: why,
+      detail: why,
+    })
   }
-  return new RegisterError('WS_CLOSE', `wss closed ${code} ${why}`.trim(), { closeCode: code, reason: why })
+  return new RegisterError('WS_CLOSE', '本机连接已断开，正在尝试重连', {
+    closeCode: code,
+    reason: why,
+    detail: `wss closed ${code} ${why}`.trim(),
+  })
 }

@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api } from "../../lib/api";
 import { createMemoryAuthSession } from "../../lib/authSession";
+import { setDeveloperModeEnabled } from "../../lib/developerMode";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import { remoteMcpApi } from "../../lib/remoteMcpApi";
 import type { AuthSession } from "../../lib/types";
@@ -87,6 +88,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  setDeveloperModeEnabled(false);
 });
 
 describe("PluginsWorkspaceView", () => {
@@ -120,9 +122,15 @@ describe("PluginsWorkspaceView", () => {
     fireEvent.click(screen.getByRole("button", { name: "清空搜索" }));
     expect(await screen.findByTestId("my-plugins-entry-card")).toBeInTheDocument();
 
-    // 点击「+ 添加插件」→「AI 帮我接入插件」→ 打开轻弹窗、选示例并发送回对话
+    // 点击「+ 添加插件」默认主流程优先展示「逛插件商店」「让 AI 帮你接入」，把 MCP/OpenAPI 收进次级「开发者自定义接入」
     openAddMenu();
-    fireEvent.click(await screen.findByTestId("plugins-menu-ai-connect"));
+    expect(await screen.findByTestId("plugins-menu-browse-store")).toHaveTextContent("逛插件商店");
+    expect(screen.getByTestId("plugins-menu-ai-connect")).toHaveTextContent("让 AI 帮你接入");
+    expect(screen.queryByTestId("plugins-menu-paste-mcp")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("plugins-menu-advanced-manage")).not.toBeInTheDocument();
+    expect(screen.getByTestId("plugins-menu-developer-toggle")).toHaveTextContent("开发者自定义接入");
+
+    fireEvent.click(screen.getByTestId("plugins-menu-ai-connect"));
     const assistForm = await screen.findByTestId("ai-plugin-assist-modal");
     expect(assistForm).toHaveAttribute("data-mode", "connect");
     fireEvent.click(screen.getByTestId("ai-plugin-assist-example-0"));
@@ -146,8 +154,9 @@ describe("PluginsWorkspaceView", () => {
       ),
     );
 
-    // 点击「+ 添加插件」→「粘贴 MCP 地址或配置」→ 直接打开精简版 RemoteMcpModal（不先套大抽屉）
+    // 点击次级「开发者自定义接入」展开 MCP / OpenAPI 入口 → 点击「粘贴 MCP 配置」打开精简版 RemoteMcpModal
     openAddMenu();
+    fireEvent.click(await screen.findByTestId("plugins-menu-developer-toggle"));
     fireEvent.click(await screen.findByTestId("plugins-menu-paste-mcp"));
     expect(await screen.findByTestId("remote-mcp-json-paste-toggle")).toBeInTheDocument();
     expect(screen.queryByTestId("plugin-developer-drawer")).not.toBeInTheDocument();
@@ -160,7 +169,8 @@ describe("PluginsWorkspaceView", () => {
     fireEvent.click(screen.getByRole("button", { name: "怎么用" }));
     expect(onOpenHelp).toHaveBeenCalledWith(PRODUCT_CAPABILITIES.connectors.id);
 
-    // 点击「+ 添加插件」→「高级管理与发布记录」→ 打开瘦身后的「高级管理」抽屉
+    // 开启「开发者模式」后打开菜单直接展示开发者自定义接入项（粘贴 MCP 配置 / 导入 OpenAPI 与高级管理）
+    setDeveloperModeEnabled(true);
     openAddMenu();
     fireEvent.click(await screen.findByTestId("plugins-menu-advanced-manage"));
     const drawer = await screen.findByTestId("plugin-developer-drawer");
@@ -401,8 +411,9 @@ describe("PluginsWorkspaceView", () => {
     await waitFor(() => expect(withdrawSpy).toHaveBeenCalledWith(auth, "ver-pending-1"));
     await waitFor(() => expect(listPublishesSpy).toHaveBeenCalledTimes(2));
 
-    // 2. 通过顶栏菜单打开「高级管理」抽屉，点击「修改重发」打开内嵌发布面板
+    // 2. 通过顶栏菜单展开「开发者自定义接入」打开「高级管理」抽屉，点击「修改重发」打开内嵌发布面板
     openAddMenu();
+    fireEvent.click(await screen.findByTestId("plugins-menu-developer-toggle"));
     fireEvent.click(await screen.findByTestId("plugins-menu-advanced-manage"));
     const drawer = await screen.findByTestId("plugin-developer-drawer");
     const drawerPublishes = await within(drawer).findByTestId("my-publishes-section-connector");

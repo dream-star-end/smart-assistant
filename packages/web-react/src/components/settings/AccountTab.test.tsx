@@ -23,6 +23,7 @@ import type {
 import { AccountTab } from "./AccountTab";
 import { resetSubscribeUiState } from "./SubscriptionDialog";
 import { createMemoryAuthSession } from "../../lib/authSession";
+import { setDeveloperModeEnabled } from "../../lib/developerMode";
 
 // 记录每次构造图表的 config，供断言双 y 轴等配置（审计 SET-17）。
 const chartConfigs = vi.hoisted(() => [] as Array<{ data?: { datasets?: unknown[] }; options?: unknown }>);
@@ -139,6 +140,7 @@ function renderTab() {
 afterEach(() => {
   cleanup();
   resetSubscribeUiState();
+  setDeveloperModeEnabled(false);
 });
 beforeEach(() => {
   vi.clearAllMocks();
@@ -409,5 +411,24 @@ describe("AccountTab 积分收支卡", () => {
     expect(screen.getByTestId("account-org-row")).toHaveTextContent("成员");
     fireEvent.click(memberBtn);
     expect(onOpenOrg).toHaveBeenCalledTimes(2);
+  });
+
+  test("用户 ID 默认隐藏，点击「查看技术明细」或开启开发者模式后展示", async () => {
+    mockedGetSub.mockResolvedValue(makeSub("4000", "3000"));
+    const { unmount } = renderTab();
+    expect(await screen.findByText("Lite")).toBeInTheDocument();
+    expect(screen.queryByTestId("account-user-id")).toBeNull();
+
+    const toggle = screen.getByTestId("account-tech-details-toggle");
+    expect(toggle).toHaveTextContent("查看技术明细");
+    fireEvent.click(toggle);
+    expect(screen.getByTestId("account-user-id")).toHaveTextContent("u1");
+    expect(toggle).toHaveTextContent("收起技术明细");
+    unmount();
+
+    setDeveloperModeEnabled(true);
+    renderTab();
+    expect(await screen.findByTestId("account-user-id")).toHaveTextContent("u1");
+    expect(screen.queryByTestId("account-tech-details-toggle")).toBeNull();
   });
 });

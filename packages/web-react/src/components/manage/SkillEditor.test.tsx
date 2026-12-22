@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { ApiError, api } from "../../lib/api";
 import { createMemoryAuthSession } from "../../lib/authSession";
+import { setDeveloperModeEnabled } from "../../lib/developerMode";
 import type { AuthSession, MarketplaceMyAgent, SkillDetail } from "../../lib/types";
 import { TooltipProvider } from "../ui";
 import { SkillEditor } from "./SkillEditor";
@@ -12,6 +13,7 @@ const auth: AuthSession = createMemoryAuthSession(() => {}, "tok");
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  setDeveloperModeEnabled(false);
 });
 
 const DETAIL: SkillDetail = {
@@ -46,8 +48,14 @@ function mount(detail: SkillDetail = DETAIL, agents: MarketplaceMyAgent[] = []) 
   return { onClose, onChanged, getFile, getSkill };
 }
 
-/** 切到「文件」页签并选中一个辅助文件。 */
+function unlockAdvancedWorkbench() {
+  const btn = screen.queryByTestId("skill-editor-unlock-advanced");
+  if (btn) fireEvent.click(btn);
+}
+
+/** 展开高级配置并切到「文件」页签，选中一个辅助文件。 */
 async function pickAux(label: RegExp) {
+  unlockAdvancedWorkbench();
   fireEvent.click(screen.getByRole("tab", { name: /文件/ }));
   fireEvent.click(await screen.findByRole("button", { name: label }));
 }
@@ -305,12 +313,17 @@ describe("技能工作台关闭拦截", () => {
 });
 
 describe("技能工作台只读态与触屏可达性", () => {
-  test("只读技能:给出「为什么不能改 + 下一步」的说明,不给保存按钮与训练页签", async () => {
+  test("只读技能:给出「为什么不能改 + 下一步」的说明,不给保存按钮与训练页签;默认折叠高级文件树并预览正文", async () => {
     mount({ ...DETAIL, name: "市场技能", writable: false, layer: "hub" });
     expect(await screen.findByText(/内容由作者维护，不可编辑/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^保存/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("SKILL.md")).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /文件/ })).not.toBeInTheDocument();
+    expect(screen.getByTestId("skill-editor-view-source-btn")).toHaveTextContent("查看源码");
+
+    // 点击「高级配置 / 查看源码」后展开多文件工作台页签；只读技能仍可评测，无训练优化页签。
+    unlockAdvancedWorkbench();
     expect(screen.queryByRole("tab", { name: "训练优化" })).not.toBeInTheDocument();
-    // 只读技能仍可评测。
     expect(screen.getByRole("tab", { name: "评测" })).toBeInTheDocument();
   });
 
@@ -330,7 +343,8 @@ describe("技能工作台只读态与触屏可达性", () => {
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
   });
 
-  test("标题:正文没有 H1 时用列表同款展示名,历史页签计数在打开时就带上", async () => {
+  test("标题:正文没有 H1 时用列表同款展示名,开启开发者模式后直接露出文件树与历史页签计数", async () => {
+    setDeveloperModeEnabled(true);
     vi.spyOn(api, "getSkillHistory").mockResolvedValue({
       history: [{ version: "2", timestamp: new Date().toISOString() }],
       writable: true,
@@ -379,6 +393,7 @@ describe("技能工作台只读态与触屏可达性", () => {
 
   test("辅助文件删除按钮常驻 DOM(不再靠 hover 才出现 → 触屏可达)", async () => {
     mount();
+    unlockAdvancedWorkbench();
     fireEvent.click(screen.getByRole("tab", { name: /文件/ }));
     const del = await screen.findByRole("button", { name: "删除 a.md" });
     expect(del).toBeInTheDocument();
@@ -429,6 +444,7 @@ describe("技能工作台 删除入口(OCV5-360:删除从列表行挪进工作�
     expect(aside).not.toContainElement(body);
     expect(aside.querySelector("[data-skill-facts]")).toHaveTextContent("自建");
     // 切走后正文面板只剩 hidden —— 不能同时带 md:grid(桌面上会盖过 hidden,叠在别的页签上面)。
+    unlockAdvancedWorkbench();
     fireEvent.click(screen.getByRole("tab", { name: "评测" }));
     const bodyPanel = document.getElementById(body.closest("[role=tabpanel]")?.id ?? "");
     expect(bodyPanel).toHaveClass("hidden");
@@ -447,6 +463,7 @@ describe("技能工作台 删除入口(OCV5-360:删除从列表行挪进工作�
         <SkillEditor auth={auth} skillName="写作助手" open onClose={() => {}} onChanged={() => {}} />
       </TooltipProvider>,
     );
+    unlockAdvancedWorkbench();
     fireEvent.click(await screen.findByRole("tab", { name: "历史（20）" }));
     const list = document.querySelector("[data-skill-history]") as HTMLElement;
     expect(list.querySelectorAll("li")).toHaveLength(20);
@@ -456,6 +473,8 @@ describe("技能工作台 删除入口(OCV5-360:删除从列表行挪进工作�
 
   test("没有辅助文件:文件页签是一个空态 + 就地新建,不再左右两个空栏(OCV5-362)", async () => {
     mountWithDelete({ ...DETAIL, files: ["SKILL.md"] }, vi.fn());
+    await screen.findByDisplayValue("原始正文");
+    unlockAdvancedWorkbench();
     fireEvent.click(await screen.findByRole("tab", { name: "文件" }));
     expect(await screen.findByText("还没有辅助文件")).toBeInTheDocument();
     expect(screen.getAllByText("还没有辅助文件")).toHaveLength(1);

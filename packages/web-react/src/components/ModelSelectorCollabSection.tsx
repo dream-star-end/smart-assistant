@@ -16,9 +16,9 @@ import { Select, type SelectOption } from './ui/Select'
 import { SolarIcon } from './ui/SolarIcons'
 import { SteppedLevelSlider, type SteppedLevelOption } from './ui/SteppedLevelSlider'
 
-export const TEAM_MODE_SUMMARY = '去中心化跨家族圆桌讨论，盲投交锋并由独立裁判模型收敛决议。'
+export const TEAM_MODE_SUMMARY = '多模型交叉核验与圆桌讨论，综合多方观点形成决议。'
 export const TEAM_MODE_DETAIL =
-  '开启后集结多位跨家族模型或已安装专家展开去中心化圆桌讨论：首轮独立盲投、多轮交锋辩论，并由独立裁判模型沉淀共识与分歧，结案后可一键转蜂群或单兵执行。各席位按实际调用模型计费。'
+  '开启后由多位模型或已安装专家展开圆桌讨论：先独立提出观点，再多模型交叉核验与辩论，最终提炼共识与分歧，结案后可一键转交执行。各席位按实际调用模型计费。'
 export const ADVISOR_MODE_SUMMARY = '顾问只出主意不改文件，主模型验证后交付，按实际顾问型号计费。'
 export const ADVISOR_MODE_DETAIL =
   '顾问只出主意，不能改文件、跑命令或再派人。主模型必须用证据验证建议后再交付。用户说不要改文件时，这一轮主模型也不会写。此时只用只读工具验证并在回复中交付。咨询按实际顾问型号计费，不承诺更省。'
@@ -250,11 +250,11 @@ function SwarmFamilySetting() {
   return (
     <div className="grid grid-cols-[1fr_auto] items-center gap-x-1 border-t border-border pt-2">
       <div className="flex items-center text-body font-semibold text-fg">
-        允许跨家族调用
+        多模型深度协作
         <span className="relative inline-flex shrink-0">
           <button
             type="button"
-            aria-label="跨家族调用费用说明"
+            aria-label="多模型深度协作费用说明"
             aria-describedby={showCost ? hintId : undefined}
             aria-expanded={showCost}
             className="inline-flex size-7 items-center justify-center rounded-full text-muted hover:text-accent focus-visible:ring-2 focus-visible:ring-ring aria-expanded:text-accent [@media(hover:none)]:size-11"
@@ -268,20 +268,20 @@ function SwarmFamilySetting() {
           </button>
           {showCost && (
             <span id={hintId} role="tooltip" className="oc-tooltip-card pointer-events-none absolute bottom-full left-1/2 z-[var(--z-tooltip)] mb-1 w-max max-w-[min(13rem,70vw)] -translate-x-1/2 rounded-md px-2.5 py-1.5 text-meta font-medium leading-snug after:absolute after:left-1/2 after:top-full after:size-2 after:-translate-x-1/2 after:-translate-y-1/2 after:rotate-45 after:bg-inherit">
-              跨家族调用可能会产生更高费用
+              启用多模型深度协作可能会产生更高费用
             </span>
           )}
         </span>
       </div>
       <Switch
-        aria-label="允许跨家族调用"
+        aria-label="多模型深度协作"
         aria-describedby={descriptionId}
         data-product-control
         checked={policy.allowed}
         onCheckedChange={policy.setAllowed}
       />
       <p id={descriptionId} className="col-span-2 text-caption leading-snug text-muted">
-        {policy.allowed ? '可使用其他家族的模型，费用可能更高。' : '仅使用同家族模型。'}新对话会记住上次选择。
+        {policy.allowed ? '允许联合不同系列模型协同处理，费用可能更高。' : '仅使用当前系列模型协同处理。'}新对话会记住上次选择。
       </p>
     </div>
   )

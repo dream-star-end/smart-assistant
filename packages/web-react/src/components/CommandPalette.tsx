@@ -27,6 +27,7 @@ import {
 } from "react";
 import type { ProjectTab } from "../hooks/useAppRoute";
 import type { ManageTab } from "../lib/manageTabs";
+import type { ExecutionEnv } from "../lib/modelExecutionEnv";
 import { readPaletteRecents } from "../lib/paletteRecents";
 import { PROJECT_COLORS } from "../lib/projectColors";
 import type { SessionNeedsYouKind } from "../lib/sessionStatus";
@@ -107,6 +108,8 @@ export type CommandPaletteProps = {
   models?: readonly PublicModel[];
   activeModelId?: string | null;
   onSelectModel?: (modelId: string) => void;
+  /** 当前对话执行环境：desktop 时仅云端模型禁用并标注「仅云端可用」。 */
+  executionEnv?: ExecutionEnv;
   /** 可选：智能体列表与快速切换回调（支持 `@` 快捷前缀）。 */
   agents?: readonly PaletteAgentItem[];
   activeAgentId?: string | null;
@@ -205,6 +208,7 @@ export function CommandPalette(props: CommandPaletteProps) {
       models: props.models,
       activeModelId: props.activeModelId,
       canSelectModel: Boolean(props.onSelectModel),
+      executionEnv: props.executionEnv,
       agents: props.agents,
       activeAgentId: props.activeAgentId,
       canSelectAgent: Boolean(props.onSelectAgent),
@@ -256,6 +260,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     props.models,
     props.activeModelId,
     props.onSelectModel,
+    props.executionEnv,
     props.agents,
     props.activeAgentId,
     props.onSelectAgent,
@@ -392,7 +397,12 @@ export function CommandPalette(props: CommandPaletteProps) {
         return;
       case "model":
         if (item.disabled) {
-          toast(`${item.meta.label} 当前服务降级，暂不可切换`, "info");
+          toast(
+            item.meta.isCloudOnly
+              ? `${item.meta.label} 仅云端可用，请换用本机支持的模型或切到云端对话`
+              : `${item.meta.label} 当前服务降级，暂不可切换`,
+            "info",
+          );
           return;
         }
         close();
@@ -918,7 +928,12 @@ function PaletteRow({
           {item.meta.isDegraded && (
             <span className="oc-palette-model-degraded">暂不可用</span>
           )}
-          {item.meta.promoLabel && !item.meta.isDegraded && (
+          {item.meta.isCloudOnly && !item.meta.isDegraded && (
+            <span data-testid="palette-model-cloud-only" className="oc-palette-model-degraded">
+              仅云端可用
+            </span>
+          )}
+          {item.meta.promoLabel && !item.meta.isDegraded && !item.meta.isCloudOnly && (
             <Badge size="sm" tone="warning">{item.meta.promoLabel}</Badge>
           )}
         </span>

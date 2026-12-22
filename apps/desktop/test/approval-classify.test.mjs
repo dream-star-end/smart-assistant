@@ -190,3 +190,54 @@ test('classifyPermissionFrame maps CCB Bash Remove-Item to needsApproval', () =>
   })
   assert.equal(framed.needsApproval, true)
 })
+
+test('Write and Edit inside authorized workspaceRoots auto-allow for regular files, but still block sensitive files', () => {
+  for (const toolName of ['Write', 'Edit']) {
+    const allowed = classifyDestructiveOp({
+      kind: toolName,
+      detail: {
+        toolName,
+        path: '/w/proj/src/app.ts',
+        workspaceRoots: ['/w/proj'],
+      },
+      platform: 'linux',
+    })
+    assert.equal(allowed.needsApproval, false, toolName)
+    assert.equal(allowed.reason, 'workspace-write', toolName)
+    assert.equal(allowed.readOnly, false, toolName)
+  }
+
+  for (const sensitivePath of [
+    '/w/proj/.env',
+    '/w/proj/.env.local',
+    '/w/proj/.env.production',
+    '/w/proj/.git/config',
+    '/w/proj/.git/hooks/pre-commit',
+    '/w/proj/certs/server.key',
+    '/w/proj/certs/ca.pem',
+    '/w/proj/certs/client.crt',
+    '/w/proj/credentials.json',
+    '/w/proj/.npmrc',
+  ]) {
+    const blocked = classifyDestructiveOp({
+      kind: 'Write',
+      detail: {
+        toolName: 'Write',
+        path: sensitivePath,
+        workspaceRoots: ['/w/proj'],
+      },
+      platform: 'linux',
+    })
+    assert.equal(blocked.needsApproval, true, sensitivePath)
+    assert.equal(blocked.reason, 'sensitive-credential', sensitivePath)
+  }
+
+  // Without authorized workspaceRoots, Write remains default-deny
+  const noRoots = classifyDestructiveOp({
+    kind: 'Write',
+    detail: { toolName: 'Write', path: '/w/proj/src/app.ts' },
+    platform: 'linux',
+  })
+  assert.equal(noRoots.needsApproval, true)
+  assert.equal(noRoots.reason, 'unknown')
+})

@@ -82,6 +82,7 @@ export function createHostSupervisor({
   onError,
   onHostError,
   onGatewayState,
+  onRuntimeProgress,
   onMessage,
   onFallback,
   onApprovalRequest,
@@ -315,10 +316,15 @@ export function createHostSupervisor({
     if (raw.type === HostToElectron.APPROVAL_REQUEST) {
       onApprovalRequest?.(raw)
     }
+    if (raw.type === HostToElectron.RUNTIME_PROGRESS) {
+      onRuntimeProgress?.(raw)
+      return
+    }
     if (raw.type === HostToElectron.ERROR) {
       const normalizedError = {
         code: typeof raw.code === 'string' && raw.code ? raw.code : 'HOST_ERROR',
-        message: typeof raw.message === 'string' && raw.message ? raw.message : 'Host error',
+        message: typeof raw.message === 'string' && raw.message ? raw.message : '本机服务出现异常，请稍后重试',
+        ...(typeof raw.detail === 'string' && raw.detail ? { detail: raw.detail } : {}),
       }
       lastError = normalizedError
       onError?.(raw)
@@ -367,7 +373,11 @@ export function createHostSupervisor({
       if (restartTimes.length > maxRestarts) {
         tunnelState = TunnelState.OFFLINE
         onState?.(tunnelState)
-        const err = { code: 'HOST_RESTART_LIMIT', message: 'host crashed too many times' }
+        const err = {
+          code: 'HOST_RESTART_LIMIT',
+          message: '本机服务多次异常退出，已暂时切回云端模式',
+          detail: 'host crashed too many times',
+        }
         lastError = err
         onError?.(err)
         onHostError?.(err)

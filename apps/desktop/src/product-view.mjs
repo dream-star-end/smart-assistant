@@ -1,8 +1,8 @@
 import { WebContentsView } from 'electron'
 
-import { buildDesktopUserAgent } from './desktop-chrome.mjs'
+import { buildDesktopUserAgent, productBackgroundColor } from './desktop-chrome.mjs'
 
-export { buildDesktopUserAgent }
+export { buildDesktopUserAgent, productBackgroundColor }
 export const PRODUCT_PARTITION = 'persist:openclaude-v5-prod-v1'
 export const SMOKE_PRODUCT_PARTITION = 'openclaude-v5-smoke-product-v1'
 
@@ -27,7 +27,7 @@ export function productWebPreferences({ partition = PRODUCT_PARTITION, devTools 
     enableWebSQL: false,
     navigateOnDragDrop: true,
     safeDialogs: true,
-    safeDialogsMessage: '此页面正在尝试创建更多对话框。',
+    safeDialogsMessage: '此页面正在尝试连续弹出多个提示框。',
     devTools,
   }
 }
@@ -36,7 +36,7 @@ export function createProductView(options = {}) {
   const view = new WebContentsView({
     webPreferences: productWebPreferences(options),
   })
-  view.setBackgroundColor('#0c0c11')
+  view.setBackgroundColor(productBackgroundColor(options.dark === true))
   if (
     typeof view.webContents?.getUserAgent === 'function' &&
     typeof view.webContents?.setUserAgent === 'function'

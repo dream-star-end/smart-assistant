@@ -38,22 +38,25 @@ export function openEnrollDeepLink(url: string): void {
 function enrollErrorCopy(err: unknown): { message: string; deviceLimit: boolean } {
   if (err instanceof ApiError) {
     if (err.status === 403 || err.code === "DESKTOP_NOT_ENTITLED") {
-      return { message: "本机工作区尚未对你的账号开放", deviceLimit: false };
+      return { message: "当前账号暂未开通「我的电脑」功能", deviceLimit: false };
     }
     if (err.status === 409 && err.code === "DEVICE_LIMIT") {
-      return { message: "已达到设备上限。请到「设置 → 设备管理」选择不再使用的电脑解绑。", deviceLimit: true };
+      return { message: "绑定的电脑已达上限，请先到「设置 → 我的电脑」移除不再使用的电脑。", deviceLimit: true };
     }
     if (err.status === 409 && err.code === "ENROLL_INVALID") {
-      return { message: `链接已过期，请在 ${BRAND.nameEn} 里重新发起`, deviceLimit: false };
+      return { message: `授权链接已过期，请在${BRAND.name}桌面版里重新发起`, deviceLimit: false };
     }
     if (err.status === 404) {
-      return { message: "当前服务暂未开放本机工作区", deviceLimit: false };
+      return { message: "当前服务暂未开放「我的电脑」功能", deviceLimit: false };
     }
     if (err.status === 429 || err.code === "RATE_LIMITED") {
       return { message: "操作过于频繁，请稍后再试", deviceLimit: false };
     }
+    if (err.code === "DESKTOP_KILLSWITCH") {
+      return { message: "本机连接服务正在临时维护，请稍后再试或先在云端对话", deviceLimit: false };
+    }
   }
-  return { message: apiErrorMessage(err, "确认这台电脑失败"), deviceLimit: false };
+  return { message: apiErrorMessage(err, "授权这台电脑失败，请重试"), deviceLimit: false };
 }
 
 function isEnrollCallback(url: string): boolean {
@@ -119,9 +122,9 @@ export function DesktopEnrollPage({ auth }: { auth: AuthSession }) {
         <main className="w-full max-w-[420px] animate-in">
           <div className="mb-7 flex flex-col items-center text-center">
             <BrandMark className="mb-4 size-12" fontSize="text-2xl" />
-            <h1 className="text-2xl font-semibold tracking-tight text-fg">确认这台电脑</h1>
+            <h1 className="text-2xl font-semibold tracking-tight text-fg">授权这台电脑</h1>
             <p className="mt-1.5 text-title text-muted">
-              {BRAND.nameEn} · {BRAND.tagline}
+              {BRAND.name} · {BRAND.tagline}
             </p>
           </div>
 
@@ -136,7 +139,7 @@ export function DesktopEnrollPage({ auth }: { auth: AuthSession }) {
                   </Button>
                 }
               >
-                链接无效，请回到 {BRAND.nameEn} 里重新发起「本机工作区」连接。
+                链接无效，请回到{BRAND.name}桌面版里重新开启「我的电脑」连接。
               </Alert>
             ) : phase === "returning" ? (
               <div className="flex flex-col gap-4">
@@ -145,22 +148,22 @@ export function DesktopEnrollPage({ auth }: { auth: AuthSession }) {
                     <CheckCircle2 size={16} strokeWidth={1.75} />
                   </span>
                   <p role="status" className="text-body font-medium text-fg">
-                    正在返回 {BRAND.nameEn}…
+                    授权完成，正在返回{BRAND.name}…
                   </p>
                 </div>
                 <Button type="button" variant="primary" className="w-full" onClick={reopenApp}>
                   <ExternalLink size={14} strokeWidth={1.75} />
-                  打开 {BRAND.nameEn}
+                  打开{BRAND.name}桌面版
                 </Button>
                 <div
                   data-testid="enroll-returning-guidance"
                   className="oc-surface-recessed flex flex-col gap-1.5 rounded-xl px-3.5 py-3 text-caption leading-relaxed text-muted"
                 >
-                  <p className="font-medium text-fg">浏览器没有自动唤起桌面端？</p>
+                  <p className="font-medium text-fg">浏览器没有自动打开桌面版？</p>
                   <p>
-                    1. 请检查浏览器顶部或地址栏弹窗，允许打开从简桌面端链接（openclaude://）。
+                    1. 请检查浏览器顶部或地址栏弹窗，允许打开{BRAND.name}桌面版。
                   </p>
-                  <p>2. 点击上方「打开 {BRAND.nameEn}」重试唤起，或手动切回已打开的桌面端窗口。</p>
+                  <p>2. 点击上方「打开{BRAND.name}桌面版」重试，或直接切回已打开的桌面版窗口。</p>
                 </div>
               </div>
             ) : phase === "done-no-link" ? (
@@ -169,7 +172,7 @@ export function DesktopEnrollPage({ auth }: { auth: AuthSession }) {
                   <CheckCircle2 size={16} strokeWidth={1.75} />
                 </span>
                 <p role="status" className="text-body font-medium text-fg">
-                  确认成功，请回到应用继续。
+                  授权完成，请返回{BRAND.name}桌面版继续。
                 </p>
               </div>
             ) : (
@@ -180,18 +183,18 @@ export function DesktopEnrollPage({ auth }: { auth: AuthSession }) {
                   </span>
                   <div className="min-w-0 flex-1">
                     <p className="text-body font-medium leading-6 text-fg">
-                      {BRAND.nameEn} 想把这台电脑注册为你的本地运行环境
+                      允许{BRAND.name}在这台电脑上读写你选择的文件夹
                     </p>
                     <p className="mt-0.5 text-caption text-muted">
-                      确认后仅授权本机客户端与你的账号建立安全连接。
+                      授权完成后将自动返回{BRAND.name}，随时可在「我的电脑」中暂停或移除。
                     </p>
                   </div>
                 </div>
                 {publicName ? (
                   <div className="oc-surface-recessed flex items-center justify-between gap-2 rounded-lg px-3.5 py-2.5">
-                    <span className="text-caption font-medium text-muted">设备标识</span>
+                    <span className="text-caption font-medium text-muted">电脑名称</span>
                     <p className="truncate font-mono text-meta font-medium text-fg">
-                      计算机名：{publicName}
+                      {publicName}
                     </p>
                   </div>
                 ) : null}
@@ -208,7 +211,7 @@ export function DesktopEnrollPage({ auth }: { auth: AuthSession }) {
                           disabled={busy}
                           onClick={() => enrollNavigation.assign("/?panel=settings&section=devices")}
                         >
-                          管理已绑定设备
+                          管理我的电脑
                         </Button>
                       ) : undefined
                     }
@@ -225,7 +228,7 @@ export function DesktopEnrollPage({ auth }: { auth: AuthSession }) {
                     disabled={busy}
                     onClick={() => void confirm()}
                   >
-                    确认这台电脑
+                    授权这台电脑
                   </Button>
                   <Button
                     type="button"

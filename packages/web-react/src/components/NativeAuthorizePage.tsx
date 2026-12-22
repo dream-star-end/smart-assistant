@@ -1,7 +1,5 @@
 import {
-  Check,
   CheckCircle2,
-  Copy,
   ExternalLink,
   LogOut,
   Monitor,
@@ -17,7 +15,7 @@ import type { PublicConfig } from "../lib/types";
 import { AuthGate } from "./AuthGate";
 import { BrandMark } from "./BrandMark";
 import { ThemeToggle } from "./ThemeToggle";
-import { Alert, Badge, Button } from "./ui";
+import { Alert, Button } from "./ui";
 
 const NATIVE_REDIRECT_URI = "openclaude://auth/callback";
 const CODE_CHALLENGE_S256_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -142,8 +140,6 @@ export function NativeAuthorizePage({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [authorized, setAuthorized] = useState<AuthorizedResult | null>(null);
-  const [copiedLink, setCopiedLink] = useState(false);
-  const [copyError, setCopyError] = useState<string | null>(null);
 
   const host =
     typeof location !== "undefined" && location.host ? location.host : "claudeai.chat";
@@ -179,12 +175,12 @@ export function NativeAuthorizePage({
           <div className="w-full max-w-[420px]">
             <div className="mb-7 flex flex-col items-center text-center">
               <BrandMark className="mb-4 size-12" fontSize="text-2xl" />
-              <h1 className="text-xl font-semibold tracking-tight text-fg">无法完成桌面端授权</h1>
-              <p className="mt-1.5 text-body text-muted">请求参数缺失或不符合安全校验规则</p>
+              <h1 className="text-xl font-semibold tracking-tight text-fg">无法登录从简桌面版</h1>
+              <p className="mt-1.5 text-body text-muted">链接无效或已失效</p>
             </div>
             <div className="oc-surface-card flex flex-col gap-4 rounded-2xl p-6">
               <Alert tone="danger" role="alert">
-                授权链接无效或已损坏，请回到从简桌面端重新点击「在浏览器中登录」发起授权。
+                授权链接无效或已失效，请回到从简桌面版重新点击「在浏览器中登录」。
               </Alert>
               <Button
                 type="button"
@@ -246,8 +242,7 @@ export function NativeAuthorizePage({
               <div className="min-w-0">
                 <p className="text-body font-semibold text-fg">请先登录以授权从简桌面端</p>
                 <p className="mt-0.5 text-caption leading-relaxed text-muted">
-                  登录成功后将自动留在当前页完成授权确认（目标实例{" "}
-                  <span className="font-mono text-fg">{host}</span>）。
+                  登录成功后将自动留在当前页完成确认，授权完成后将自动返回从简。
                 </p>
               </div>
             </div>
@@ -262,7 +257,6 @@ export function NativeAuthorizePage({
     const epoch = auth.snapshot().epoch;
     setSubmitting(true);
     setSubmitError(null);
-    setCopyError(null);
     try {
       const res = await api.authorizeNative(auth, {
         code_challenge: authorizeParams.codeChallenge,
@@ -275,7 +269,7 @@ export function NativeAuthorizePage({
       const safeDeepLink = isSafeNativeCallbackUrl(res.deep_link_url) ? res.deep_link_url : null;
       const targetCallback = safeCallback ?? safeDeepLink;
       if (!targetCallback) {
-        setSubmitError("服务端返回了无效的授权回调地址，请在桌面端重新发起。");
+        setSubmitError("授权返回地址无效，请在桌面版重新发起登录。");
         return;
       }
       const nextResult: AuthorizedResult = {
@@ -286,7 +280,7 @@ export function NativeAuthorizePage({
       nativeAuthorizeNavigation.assign(nextResult.callbackUrl);
     } catch (err) {
       if (auth.snapshot().epoch !== epoch) return;
-      setSubmitError(apiErrorMessage(err, "桌面端授权失败，请重试或在桌面端重新发起登录"));
+      setSubmitError(apiErrorMessage(err, "登录授权失败，请重试或在桌面版重新发起登录"));
     } finally {
       if (auth.snapshot().epoch === epoch) {
         setSubmitting(false);
@@ -294,24 +288,9 @@ export function NativeAuthorizePage({
     }
   }
 
-  async function handleCopyAuthorizeLink() {
-    if (!authorized) return;
-    setCopyError(null);
-    const linkToCopy = authorized.deepLinkUrl || authorized.callbackUrl;
-    try {
-      await navigator.clipboard.writeText(linkToCopy);
-      setCopiedLink(true);
-      window.setTimeout(() => setCopiedLink(false), 1800);
-    } catch {
-      setCopiedLink(false);
-      setCopyError("复制失败，请点击上方「再次打开桌面端」重试唤起。");
-    }
-  }
-
   function handleSwitchAccount() {
     setAuthorized(null);
     setSubmitError(null);
-    setCopyError(null);
     logout();
   }
 
@@ -339,9 +318,9 @@ export function NativeAuthorizePage({
         <div className="relative w-full max-w-[440px]">
           <div className="mb-7 flex flex-col items-center text-center">
             <BrandMark className="mb-4 size-12" fontSize="text-2xl" />
-            <h1 className="text-xl font-semibold tracking-tight text-fg">授权从简桌面端</h1>
+            <h1 className="text-xl font-semibold tracking-tight text-fg">登录从简桌面版</h1>
             <p className="mt-1.5 text-body leading-relaxed text-muted">
-              确认身份后将安全返回桌面客户端，不会影响当前浏览器登录状态
+              授权完成后将自动返回从简，不会影响当前浏览器登录状态
             </p>
           </div>
 
@@ -360,10 +339,10 @@ export function NativeAuthorizePage({
                   </span>
                   <div className="min-w-0">
                     <p role="status" className="text-body font-semibold text-fg">
-                      授权已完成，正在返回从简桌面端
+                      授权完成，正在自动返回从简
                     </p>
                     <p className="mt-0.5 text-caption text-muted">
-                      桌面端完成登录接力后，你可以安全关闭此浏览器标签页。
+                      桌面版登录完成后，你可以直接关闭此浏览器标签页。
                     </p>
                   </div>
                 </div>
@@ -376,38 +355,11 @@ export function NativeAuthorizePage({
                   className="oc-btn-primary-craft oc-spring-press h-11 w-full gap-2 rounded-xl text-title"
                 >
                   <ExternalLink size={15} strokeWidth={1.85} aria-hidden="true" />
-                  再次打开桌面端
+                  打开从简桌面版
                 </Button>
-
-                <Button
-                  type="button"
-                  variant="secondary"
-                  data-testid="native-authorize-copy-btn"
-                  onClick={() => void handleCopyAuthorizeLink()}
-                  className="oc-btn-tactile oc-btn-secondary-craft w-full gap-1.5 rounded-xl"
-                >
-                  {copiedLink ? (
-                    <>
-                      <Check size={14} strokeWidth={2} aria-hidden="true" />
-                      已复制授权链接
-                    </>
-                  ) : (
-                    <>
-                      <Copy size={14} strokeWidth={1.8} aria-hidden="true" />
-                      复制授权链接
-                    </>
-                  )}
-                </Button>
-
-                {copyError && (
-                  <Alert tone="warning" density="compact">
-                    {copyError}
-                  </Alert>
-                )}
 
                 <div className="oc-surface-recessed rounded-xl px-3.5 py-3 text-caption leading-relaxed text-muted">
-                  如果浏览器拦截了桌面协议唤起，请点击上方「再次打开桌面端」，或在允许打开{" "}
-                  <span className="font-mono text-fg">openclaude://</span> 链接后重试。
+                  如果浏览器没有自动打开桌面版，请点击上方「打开从简桌面版」，并在浏览器弹窗中选择允许打开从简。
                 </div>
               </div>
             ) : (
@@ -441,7 +393,7 @@ export function NativeAuthorizePage({
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3 text-caption">
                     <span className="inline-flex items-center gap-1.5 text-muted">
                       <Server size={13} strokeWidth={1.75} aria-hidden="true" />
-                      目标实例
+                      服务地址
                     </span>
                     <span
                       data-testid="native-authorize-host"
@@ -449,13 +401,6 @@ export function NativeAuthorizePage({
                     >
                       {host}
                     </span>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-caption">
-                    <span className="text-muted">回调通道</span>
-                    <Badge tone="neutral" size="sm">
-                      {authorizeParams.isLoopback ? "本地回环安全回调" : "桌面协议回跳"}
-                    </Badge>
                   </div>
                 </div>
 
@@ -467,9 +412,9 @@ export function NativeAuthorizePage({
                     aria-hidden="true"
                   />
                   <div className="min-w-0 text-caption leading-relaxed text-muted">
-                    <p className="font-medium text-fg">授予从简桌面端访问当前账号的独立会话</p>
+                    <p className="font-medium text-fg">确认登录从简桌面版</p>
                     <p className="mt-0.5">
-                      仅签发一次性 60 秒授权码用于桌面端建立独立会话；你随时可在桌面端退出登录。
+                      授权完成后将自动返回从简；你随时可在桌面版退出登录。
                     </p>
                   </div>
                 </div>

@@ -2,7 +2,9 @@ import "../../styles/workspace-store.css";
 import {
   ChevronDown,
   ChevronLeft,
+  ChevronRight,
   CircleHelp,
+  Compass,
   Link2,
   Plug,
   Plus,
@@ -18,6 +20,7 @@ import {
   useState,
 } from "react";
 import type { PluginAiAssistMode } from "../../lib/chatCreateTemplates";
+import { useDeveloperMode } from "../../lib/developerMode";
 import { PRODUCT_CAPABILITIES, type ProductFeatureId } from "../../lib/productCapabilities";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
@@ -26,6 +29,8 @@ import {
   Button,
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   EmptyState,
@@ -82,6 +87,8 @@ export function PluginsWorkspaceView({
     debounceMs: 0,
   });
   const myPluginsView = ws.subView === "mine";
+  const [developerMode] = useDeveloperMode();
+  const [devAccessExpanded, setDevAccessExpanded] = useState(false);
   const [myPluginsCount, setMyPluginsCount] = useState(0);
   const [aiAssistMode, setAiAssistMode] = useState<PluginAiAssistMode | null>(null);
   const [quickMcpModalOpen, setQuickMcpModalOpen] = useState(false);
@@ -121,9 +128,25 @@ export function PluginsWorkspaceView({
 
   const helpFeatureId: ProductFeatureId = PRODUCT_CAPABILITIES.connectors.id;
   const inMyPluginsHeader = Boolean(auth && myPluginsView && !detailOpen);
+  const showDevAccess = developerMode || devAccessExpanded;
+
+  const handleBrowsePluginStore = useCallback(() => {
+    handleMyPluginsViewChange(false);
+    ws.resetFilters();
+    requestAnimationFrame(() => {
+      document
+        .querySelector<HTMLInputElement>('input[aria-label="搜索插件"]')
+        ?.focus();
+    });
+  }, [handleMyPluginsViewChange, ws.resetFilters]);
 
   const renderAddMenu = (mode: "home" | "mine") => (
-    <DropdownMenu modal={false}>
+    <DropdownMenu
+      modal={false}
+      onOpenChange={(open) => {
+        if (!open) setDevAccessExpanded(false);
+      }}
+    >
       <DropdownMenuTrigger asChild>
         {mode === "home" ? (
           <Button
@@ -149,11 +172,19 @@ export function PluginsWorkspaceView({
           </button>
         )}
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-[17rem]">
+      <DropdownMenuContent align="end" className="w-[17.5rem]">
+        <WorkspaceActionMenuItem
+          testId="plugins-menu-browse-store"
+          icon={Compass}
+          title="逛插件商店"
+          description="浏览现成插件，一键启用文档、搜索与日历"
+          accent
+          onSelect={handleBrowsePluginStore}
+        />
         <WorkspaceActionMenuItem
           testId="plugins-menu-ai-connect"
           icon={Sparkles}
-          title="AI 帮我接入插件"
+          title="让 AI 帮你接入"
           description="说一句话，助手自动查找并配置"
           recommended
           accent
@@ -168,20 +199,39 @@ export function PluginsWorkspaceView({
           onSelect={() => setAiAssistMode("publish")}
         />
         <DropdownMenuSeparator />
-        <WorkspaceActionMenuItem
-          testId="plugins-menu-paste-mcp"
-          icon={Link2}
-          title="粘贴 MCP 地址或配置"
-          description="已有链接或 JSON，10 秒直连"
-          onSelect={() => setQuickMcpModalOpen(true)}
-        />
-        <WorkspaceActionMenuItem
-          testId="plugins-menu-advanced-manage"
-          icon={SlidersHorizontal}
-          title="高级管理与发布记录"
-          description="自定义 MCP、OpenAPI 与审核状态"
-          onSelect={() => setDeveloperDrawerOpen(true)}
-        />
+        {!showDevAccess ? (
+          <DropdownMenuItem
+            data-testid="plugins-menu-developer-toggle"
+            className="justify-between py-2 text-caption text-muted"
+            onSelect={(e) => {
+              e.preventDefault();
+              setDevAccessExpanded(true);
+            }}
+          >
+            <span>开发者自定义接入</span>
+            <ChevronRight size={13} strokeWidth={1.8} aria-hidden="true" className="text-faint" />
+          </DropdownMenuItem>
+        ) : (
+          <>
+            <DropdownMenuLabel className="px-2.5 py-1 text-micro font-medium text-faint">
+              开发者自定义接入
+            </DropdownMenuLabel>
+            <WorkspaceActionMenuItem
+              testId="plugins-menu-paste-mcp"
+              icon={Link2}
+              title="粘贴 MCP 配置"
+              description="已有链接或 JSON，快速直连"
+              onSelect={() => setQuickMcpModalOpen(true)}
+            />
+            <WorkspaceActionMenuItem
+              testId="plugins-menu-advanced-manage"
+              icon={SlidersHorizontal}
+              title="导入 OpenAPI 与高级管理"
+              description="自定义 MCP、OpenAPI 与发布记录"
+              onSelect={() => setDeveloperDrawerOpen(true)}
+            />
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

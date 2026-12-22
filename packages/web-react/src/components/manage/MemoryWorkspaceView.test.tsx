@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api } from "../../lib/api";
 import { createMemoryAuthSession } from "../../lib/authSession";
+import { setDeveloperModeEnabled } from "../../lib/developerMode";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import { taskboardApi } from "../../lib/taskboard";
 import type { AuthSession } from "../../lib/types";
@@ -160,6 +161,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  setDeveloperModeEnabled(false);
   _resetAutoDreamRunningForTest();
 });
 
@@ -209,7 +211,7 @@ describe("MemoryWorkspaceView", () => {
 
     // 顶栏状态胶囊与 + 记住主按钮
     await waitFor(() =>
-      expect(screen.getByTestId("memory-automation-pill")).toHaveTextContent("自动学习已开启"),
+      expect(screen.getByTestId("memory-automation-pill")).toHaveTextContent("自动学习记忆已开启"),
     );
     expect(screen.getByTestId("memory-quick-add")).toBeInTheDocument();
 
@@ -257,7 +259,12 @@ describe("MemoryWorkspaceView", () => {
     expect(screen.queryByLabelText("选择专家")).not.toBeInTheDocument();
   });
 
-  test("点击顶栏状态胶囊打开自动化与记忆回收站弹窗；⋯ 菜单打开命中统计与诊断（无运行手册且固定读写 main）", async () => {
+  test("默认隐藏命中统计与诊断（p50/p95 与原始索引）及 YAML 源码模式；开启开发者模式后才展示", async () => {
+    vi.spyOn(api, "getMemoryFile").mockResolvedValue({
+      content: "---\nname: 深色模式偏好\ndescription: 喜欢深色模式与简洁回答\ntype: user\n---\n\n请优先简洁回答。",
+      version: "f1",
+    });
+
     renderView({ agentId: "coder" });
     await screen.findByText("深色模式偏好");
 
@@ -267,19 +274,46 @@ describe("MemoryWorkspaceView", () => {
     expect(within(autoModal).getByText("已收纳记忆回收站")).toBeInTheDocument();
     expect(api.getContextHealth).toHaveBeenCalledWith(auth, "main", { scope: "memory" });
     expect(api.getAutoDreamReport).toHaveBeenCalledWith(auth, "main");
-    expect(api.listArchivedSkills).not.toHaveBeenCalled();
+    expect(api.listArchivedSkills).not.toBeCalled();
     expect(screen.getByRole("dialog").textContent).not.toContain("智能体");
+    expect(screen.getByRole("dialog").textContent).not.toContain("Auto-Dream");
 
     fireEvent.click(screen.getByRole("button", { name: "关闭" }));
     await waitFor(() => expect(screen.queryByTestId("memory-automation-modal")).not.toBeInTheDocument());
 
-    // 打开 ⋯ 菜单 → 命中统计与诊断（不含本实例运行手册）
+    // 默认非开发者模式：⋯ 菜单不展示「命中统计与诊断」
+    openDropdown(screen.getByTestId("memory-more-trigger"));
+    expect(await screen.findByTestId("memory-more-automation-item")).toHaveTextContent(
+      "自动学习记忆与回收站",
+    );
+    expect(screen.queryByRole("menuitem", { name: "命中统计与诊断" })).not.toBeInTheDocument();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+
+    // 默认非开发者模式：记忆编辑抽屉隐藏「高级（查看/编辑源码）」与 YAML 源码模式
+    fireEvent.click(screen.getByText("深色模式偏好"));
+    const editDrawer = await screen.findByTestId("memory-detail-drawer");
+    await within(editDrawer).findByDisplayValue("请优先简洁回答。");
+    expect(
+      within(editDrawer).queryByRole("button", { name: /高级（查看\/编辑源码）/ }),
+    ).not.toBeInTheDocument();
+
+    // 开启开发者模式后：编辑抽屉展示源码切换，⋯ 菜单展示「命中统计与诊断」（含 p50/p95 与原始索引诊断）
+    setDeveloperModeEnabled(true);
+    const advBtn = await within(editDrawer).findByRole("button", { name: /高级（查看\/编辑源码）/ });
+    fireEvent.click(advBtn);
+    fireEvent.click(within(editDrawer).getByRole("switch"));
+    expect(await within(editDrawer).findByLabelText("记忆源码")).toBeInTheDocument();
+    fireEvent.click(within(editDrawer).getByRole("button", { name: "关闭抽屉" }));
+
     openDropdown(screen.getByTestId("memory-more-trigger"));
     expect(screen.queryByRole("menuitem", { name: /本实例运行手册/ })).not.toBeInTheDocument();
     fireEvent.click(await screen.findByRole("menuitem", { name: "命中统计与诊断" }));
     const usageDialog = await screen.findByRole("dialog");
     expect(within(usageDialog).getByText("命中统计与诊断")).toBeInTheDocument();
     expect(await within(usageDialog).findByText("核心检索")).toBeInTheDocument();
+    expect(within(usageDialog).getByText("p50 80ms")).toBeInTheDocument();
+    expect(within(usageDialog).getByText("p95 210ms")).toBeInTheDocument();
+    expect(within(usageDialog).getByText("专家看到的记忆索引（只读）")).toBeInTheDocument();
     expect(within(usageDialog).getByText("75%")).toBeInTheDocument();
     expect(api.getMemoryUsage).toHaveBeenCalledWith(auth, "main", 30);
     expect(usageDialog.textContent).not.toContain("智能体");
@@ -341,8 +375,8 @@ describe("MemoryWorkspaceView", () => {
     expect(screen.getByTestId("memory-quick-add").className).not.toContain("hidden");
     expect(screen.getByTestId("memory-more-trigger").className).not.toContain("hidden");
 
-    // ⋯ 菜单保留自动学习状态指示，不再重复收纳「怎么用」
-    await waitFor(() => expect(autoPill).toHaveTextContent("自动学习已开启"));
+    // ⋯ 菜单保留自动学习记忆状态指示，不再重复收纳「怎么用」
+    await waitFor(() => expect(autoPill).toHaveTextContent("自动学习记忆已开启"));
     openDropdown(screen.getByTestId("memory-more-trigger"));
     const statusBadge = await screen.findByTestId("memory-more-automation-status");
     expect(statusBadge.className).toContain("sm:hidden");
@@ -350,7 +384,7 @@ describe("MemoryWorkspaceView", () => {
     expect(screen.queryByTestId("memory-more-help-item")).not.toBeInTheDocument();
   });
 
-  test("记住新内容抽屉具备 z-[var(--z-modal)] 层级，且自动学习关闭态下弹窗顶部依然直观呈现开关卡片", async () => {
+  test("记住新内容抽屉具备 z-[var(--z-modal)] 层级，且自动学习记忆关闭态下弹窗顶部依然直观呈现开关卡片", async () => {
     vi.spyOn(api, "getPreferences").mockResolvedValue({
       prefs: { auto_dream_enabled: false },
       features: {
@@ -377,13 +411,13 @@ describe("MemoryWorkspaceView", () => {
     expect(sheetDialog?.className).toContain("z-[var(--z-modal)]");
     fireEvent.click(within(createDrawer).getByRole("button", { name: "关闭抽屉" }));
 
-    // 2. 自动学习关闭态下打开弹窗，顶部仍可见「自动整理记忆」开关卡与「已关闭」标识
+    // 2. 自动学习记忆关闭态下打开弹窗，顶部仍可见「自动学习记忆」开关卡与「已关闭」标识
     const autoPill = screen.getByTestId("memory-automation-pill");
-    await waitFor(() => expect(autoPill).toHaveTextContent("自动学习已关闭"));
+    await waitFor(() => expect(autoPill).toHaveTextContent("自动学习记忆已关闭"));
     fireEvent.click(autoPill);
     const autoModal = await screen.findByTestId("memory-automation-modal");
     const toggleCard = await within(autoModal).findByTestId("auto-dream-toggle-card");
     expect(within(toggleCard).getByText("已关闭")).toBeInTheDocument();
-    expect(within(toggleCard).getByRole("switch", { name: "自动整理记忆" })).toBeEnabled();
+    expect(within(toggleCard).getByRole("switch", { name: "自动学习记忆" })).toBeEnabled();
   });
 });

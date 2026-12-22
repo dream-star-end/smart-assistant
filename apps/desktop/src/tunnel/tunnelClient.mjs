@@ -22,8 +22,21 @@ export const TunnelState = Object.freeze({
   OFFLINE: 'offline',
   CONNECTING: 'connecting',
   REGISTERED: 'registered',
+  RECONNECTING: 'reconnecting',
   DEGRADED: 'degraded',
 })
+
+const TRANSIENT_RECONNECT_REASONS = new Set([
+  'REPLACED',
+  'WS_CLOSE',
+  'ws_close',
+  'replaced',
+  'token_rotated',
+  'desktop_tunnel_dropped',
+  'suspend',
+  'resume',
+  'network_change',
+])
 
 // limit-registered: desktop.tunnel.max_connect_times_history
 const MAX_CONNECT_TIMES_HISTORY = 200
@@ -123,9 +136,12 @@ export function createTunnelClient(opts) {
     try { currentWs?.close(code, reason) } catch { /* */ }
   }
 
-  const scheduleReconnect = (reason, { minDelay } = {}) => {
+  const scheduleReconnect = (reason, { minDelay, state: nextState } = {}) => {
     if (stopped || updateRequired || suspended) return
-    setState(TunnelState.DEGRADED)
+    const resolvedState = nextState || (TRANSIENT_RECONNECT_REASONS.has(reason)
+      ? TunnelState.RECONNECTING
+      : TunnelState.DEGRADED)
+    setState(resolvedState)
     if (reconnectTimer) return
     const base = Math.max(minDelay ?? 0, backoffMs)
     const delay = jittered(base, jitter)
@@ -275,13 +291,17 @@ export function createTunnelClient(opts) {
         stopReconnectForever(err.code === 'MUX_VERSION' ? 'mux_version' : 'update_required')
         return
       }
+      if (err instanceof RegisterError && err.code === 'SERVER_UNSUPPORTED_SCOPE') {
+        stopReconnectForever('unsupported_scope')
+        return
+      }
       if (err instanceof RegisterError && err.code === 'FLAG_OFF') {
         stopReconnectForever('flag_off')
         return
       }
       if (err instanceof RegisterError && err.code === 'KILLSWITCH') {
         setState(TunnelState.DEGRADED)
-        scheduleReconnect('killswitch', { minDelay: killSwitchBackoffMs })
+        scheduleReconnect('killswitch', { minDelay: killSwitchBackoffMs, state: TunnelState.DEGRADED })
         return
       }
       if (err instanceof RegisterError && (err.code === 'STALE_GENERATION' || err.code === 'UNAUTHORIZED')) {
@@ -391,7 +411,7 @@ export function createTunnelClient(opts) {
       clearTimers()
       try { mux?.goaway('suspend') } catch { /* ignore: mux already closed on suspend */ }
       dropSocket(4001, 'suspend')
-      if (!stopped && !updateRequired) setState(TunnelState.DEGRADED)
+      if (!stopped && !updateRequired) setState(TunnelState.RECONNECTING)
     },
     onResume() {
       emit('resume', {})
@@ -411,6 +431,7 @@ export function createTunnelClient(opts) {
       try { mux?.goaway('network_change') } catch { /* ignore: mux already closed on network change */ }
       dropSocket(4001, 'network_change')
       if (stopped || updateRequired || suspended) return
+      setState(TunnelState.RECONNECTING)
       backoffMs = initialBackoffMs
       void connect('network_change')
     },

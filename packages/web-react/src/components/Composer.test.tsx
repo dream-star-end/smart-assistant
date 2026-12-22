@@ -751,13 +751,15 @@ describe("OCV5-817 Composer prefill append / slash menu / stopping indicator", (
     expect(textarea.value).toBe("我已写的草稿\n\n> 引用的要点");
   });
 
-  test("行首输入 / 弹出 Slash 命令补全菜单，回车补全 /btw", () => {
+  test("行首输入 / 弹出 Slash 命令补全菜单，输入 /b 兼容匹配快问小窗并回车补全 /ask", () => {
     render(<Composer onSend={() => {}} onQuickAskCommand={vi.fn()} />);
     const textarea = screen.getByLabelText("消息输入框") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "/b" } });
-    expect(screen.getByTestId("composer-slash-menu")).toBeInTheDocument();
+    const menu = screen.getByTestId("composer-slash-menu");
+    expect(menu).toBeInTheDocument();
+    expect(menu).toHaveTextContent("快问小窗");
     fireEvent.keyDown(textarea, { key: "Enter" });
-    expect(textarea.value).toBe("/btw ");
+    expect(textarea.value).toBe("/ask ");
   });
 
   test("stopping 为 true 时展示可见的「正在停止…」状态提示", () => {
