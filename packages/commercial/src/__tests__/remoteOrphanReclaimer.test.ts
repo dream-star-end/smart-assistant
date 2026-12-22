@@ -281,7 +281,17 @@ test('selfhost v4: reconcile one isolated, proven orphan, never a linked or ambi
     [DISPATCH, journalCtx('req-a', 7732, DISPATCH)])
     await db.query(`INSERT INTO remote_agent_bindings VALUES
        ($1,42,7732,'sess-a',1,'running',${old},4,'remote-driver-v4','antigravity','cc','2',
-        $2,$3,$4,$5,$6,$6,false)`, [OP, docker, runId, spec, remoteCanonicalSha256(manifest), digest])
+        $2,$3,$4,$5,$6,$6,true,false)`, [OP, docker, runId, spec, remoteCanonicalSha256(manifest), digest])
+  }
+  const seedDesktopRejected = async () => {
+    await db.query(`
+      TRUNCATE agent_containers, turn_dispatches, request_finalize_journal, remote_agent_bindings,
+        remote_native_threads, turn_tape_settlement_jobs;
+      INSERT INTO agent_containers VALUES (7565,42,'active','desktop','v5',NULL,NULL,NULL,NULL,NOW());
+      INSERT INTO turn_dispatches VALUES ('${DISPATCH}',42,7565,'sess-desk','terminal',${old},NULL,'not_accepted',NULL,NULL);`)
+    await db.query(`INSERT INTO remote_agent_bindings VALUES
+       ($1,42,7565,'agent:main:webchat:dm:sess-desk',1,'running',${old},4,'remote-driver-v4','antigravity','cc','2',
+        $2,$3,$4,$5,$6,$6,false,false)`, [OP, docker, runId, spec, remoteCanonicalSha256(manifest), digest])
   }
   let local = 0
   let remote = 0
@@ -300,7 +310,8 @@ test('selfhost v4: reconcile one isolated, proven orphan, never a linked or ambi
       CREATE TABLE remote_agent_bindings(operation_id uuid PRIMARY KEY, uid bigint,container_db_id bigint,
         session_key text,generation bigint,state text,updated_at timestamptz,remote_protocol_version int,
         backend_kind text,driver_id text,engine_id text,auth_epoch text,docker_id text,run_id uuid,
-        recovery_spec jsonb,manifest_sha256 text,driver_digest text,core_digest text,no_host_effect_proven boolean);
+        recovery_spec jsonb,manifest_sha256 text,driver_digest text,core_digest text,
+        remote_start_attempted boolean NOT NULL DEFAULT TRUE,no_host_effect_proven boolean);
       CREATE TABLE request_finalize_journal(request_id text PRIMARY KEY,user_id bigint,container_id bigint,
         dispatch_id uuid,state text,ctx jsonb,updated_at timestamptz,created_at timestamptz,final_credits bigint,
         failure_code text,error_msg text);
@@ -387,6 +398,64 @@ test('selfhost v4: reconcile one isolated, proven orphan, never a linked or ambi
         }
       })
     }
+    await t.test('OCV5-1552 desktop unstarted not_accepted: rejects every unsafe counterexample', async () => {
+      const baseCalls = local + remote
+      for (const [name, mutate] of [
+        ['remote_start_attempted=true', 'UPDATE remote_agent_bindings SET remote_start_attempted=true'],
+        ['outcome!=not_accepted', "UPDATE turn_dispatches SET outcome='interrupted'"],
+        ['fresh binding', 'UPDATE remote_agent_bindings SET updated_at=NOW()'],
+        ['fresh dispatch terminal_at', 'UPDATE turn_dispatches SET terminal_at=NOW()'],
+        ['open dispatch on same session', `INSERT INTO turn_dispatches VALUES ('${runId}',42,7565,'sess-desk','accepted')`],
+        ['any journal referencing operation', `INSERT INTO request_finalize_journal (request_id,user_id,container_id,dispatch_id,state,ctx) VALUES ('req-d',42,7565,'${DISPATCH}','committed','${JSON.stringify(journalCtx('req-d', 7565, DISPATCH)).replaceAll("'", "''")}')`],
+        ['native thread exists', `INSERT INTO remote_native_threads VALUES ('${OP}',NULL)`],
+        ['held bare-session tape settlement', "INSERT INTO turn_tape_settlement_jobs VALUES ('c:42','sess-desk','held')"],
+        ['active docker container never uses desktop branch', "UPDATE agent_containers SET runtime_kind='docker'"],
+      ] as const) {
+        await seedDesktopRejected()
+        await db.query(mutate)
+        assert.equal(await attempt(), 0, name)
+        assert.equal(await state(), 'running', name)
+      }
+      assert.equal(local + remote, baseCalls, 'no counterexample may trigger external proof')
+    })
+    await t.test('OCV5-1552 desktop unstarted not_accepted: tolerates active heartbeat and unrelated desktop session, dual-proof releases', async () => {
+      await seedDesktopRejected()
+      // Unrelated session actively running on the same active desktop device must NOT block reclaiming sess-desk.
+      await db.query(`INSERT INTO turn_dispatches VALUES ('${runId}',42,7565,'sess-other','accepted')`)
+      const beforeLocal = local
+      const beforeRemote = remote
+      const released = await reclaimOneVanishedV4Lane(db, 600_000, {
+        ...proofs,
+        proveRemoteV4: async () => {
+          // Simulate desktop client heartbeat bumping ac.updated_at/ac.xmin during SSH proof.
+          await db.query('UPDATE agent_containers SET updated_at=NOW() WHERE id=7565')
+          remote++
+          return { remoteStopped: true as const, noHostEffect: true }
+        },
+      })
+      assert.equal(released, 1)
+      assert.equal(local, beforeLocal + 1)
+      assert.equal(remote, beforeRemote + 1)
+      const row = (await db.query('SELECT state, no_host_effect_proven FROM remote_agent_bindings')).rows[0]
+      assert.equal(row.state, 'released')
+      assert.equal(row.no_host_effect_proven, true)
+    })
+    await t.test('OCV5-1552 desktop unstarted not_accepted: aborts if binding mutates mid-SSH', async () => {
+      await seedDesktopRejected()
+      const other = new Pool({ connectionString: PG_TEST_URL, options: `-c search_path=${schema}` })
+      try {
+        await assert.rejects(reclaimOneVanishedV4Lane(other, 600_000, {
+          proveLocal: async () => {},
+          proveRemoteV4: async () => {
+            await db.query('UPDATE remote_agent_bindings SET remote_start_attempted=true')
+            return { remoteStopped: true }
+          },
+        }))
+        assert.equal(await state(), 'running')
+      } finally {
+        await other.end()
+      }
+    })
   } finally {
     await db.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`)
     await db.end()
