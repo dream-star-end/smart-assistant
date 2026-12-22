@@ -66,4 +66,21 @@ describe("EgressProxiesPage", () => {
     fireEvent.click(confirmBtn!);
     await waitFor(() => expect(adminSend).toHaveBeenCalledWith("DELETE", "/egress-proxies/1"));
   });
+
+  test("行内开关一键启停代理，搜索框实时过滤", async () => {
+    adminSend.mockResolvedValue({ ok: true });
+    renderPage(<EgressProxiesPage />);
+    await screen.findByText("tokyo-1");
+    // 行内 Switch 一键切换状态
+    fireEvent.click(screen.getByLabelText("切换代理 tokyo-1 状态"));
+    await waitFor(() =>
+      expect(adminSend).toHaveBeenCalledWith("PATCH", "/egress-proxies/1", { status: "disabled" }),
+    );
+    // 搜索框实时过滤
+    fireEvent.change(screen.getByPlaceholderText("搜索代理名称、地址或备注…"), {
+      target: { value: "osaka" },
+    });
+    await waitFor(() => expect(screen.queryByText("tokyo-1")).toBeNull());
+    expect(screen.getByText("osaka-2")).toBeTruthy();
+  });
 });

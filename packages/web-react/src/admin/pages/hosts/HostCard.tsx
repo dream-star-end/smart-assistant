@@ -1,9 +1,9 @@
-import { Server } from 'lucide-react'
-import { useEffect, useRef } from 'react'
-import { Badge, Button, Card, Tooltip } from '../../../components/ui'
-import { cn } from '../../../lib/utils'
-import { TimeAgo } from '../../components'
-import { Meter } from './Meter'
+import { Server } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { Badge, Button, Card, Tooltip } from "../../../components/ui";
+import { cn } from "../../../lib/utils";
+import { TimeAgo } from "../../components";
+import { Meter } from "./Meter";
 import {
   DISK_DANGER_PCT,
   DISK_WARN_PCT,
@@ -12,24 +12,25 @@ import {
   daysUntilChip,
   gateClosedReasons,
   hostActions,
+  hostStatusLabel,
   hostStatusTone,
   loadMeter,
   metricsStale,
   pctTone,
-} from './helpers'
-import type { HostRow } from './types'
+} from "./helpers";
+import type { HostRow } from "./types";
 
 type HostCardProps = {
-  host: HostRow
-  focused: boolean
-  onOpenContainers: (hostId: string) => void
-  onBootstrapLog: (h: HostRow) => void
-  onDiagnostic: (h: HostRow) => void
-  onDrain: (h: HostRow) => void
-  onRemove: (h: HostRow) => void
-  onClearQuarantine: (h: HostRow) => void
-  onSetExpires: (h: HostRow) => void
-}
+  host: HostRow;
+  focused: boolean;
+  onOpenContainers: (hostId: string) => void;
+  onBootstrapLog: (h: HostRow) => void;
+  onDiagnostic: (h: HostRow) => void;
+  onDrain: (h: HostRow) => void;
+  onRemove: (h: HostRow) => void;
+  onClearQuarantine: (h: HostRow) => void;
+  onSetExpires: (h: HostRow) => void;
+};
 
 export function HostCard({
   host: h,
@@ -42,45 +43,45 @@ export function HostCard({
   onClearQuarantine,
   onSetExpires,
 }: HostCardProps) {
-  const ref = useRef<HTMLDivElement>(null)
+  const ref = useRef<HTMLDivElement>(null);
   // 深链跳转时高亮 + 滚动到视图。
   useEffect(() => {
     if (focused && ref.current) {
-      ref.current.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      ref.current.scrollIntoView({ behavior: "smooth", block: "center" });
     }
-  }, [focused])
+  }, [focused]);
 
-  const { isSelf, canDrain, canRemove, canClearQuarantine } = hostActions(h)
-  const load = loadMeter(h)
-  const stale = metricsStale(h)
-  const gateReasons = gateClosedReasons(h)
-  const cert = daysUntilChip(h.cert_not_after)
-  const vps = daysUntilChip(h.expires_at)
-  const okN = h.consecutive_health_ok | 0
-  const failN = h.consecutive_health_fail | 0
+  const { isSelf, canDrain, canRemove, canClearQuarantine } = hostActions(h);
+  const load = loadMeter(h);
+  const stale = metricsStale(h);
+  const gateReasons = gateClosedReasons(h);
+  const cert = daysUntilChip(h.cert_not_after);
+  const vps = daysUntilChip(h.expires_at);
+  const okN = h.consecutive_health_ok | 0;
+  const failN = h.consecutive_health_fail | 0;
 
-  const statusTone = hostStatusTone(h.status)
+  const statusTone = hostStatusTone(h.status);
   const iconBadgeTone =
-    statusTone === 'success'
-      ? 'oc-icon-badge-success'
-      : statusTone === 'danger'
-        ? 'oc-icon-badge-danger'
-        : statusTone === 'warning'
-          ? 'oc-icon-badge-warning'
-          : 'oc-icon-badge-accent'
+    statusTone === "success"
+      ? "oc-icon-badge-success"
+      : statusTone === "danger"
+        ? "oc-icon-badge-danger"
+        : statusTone === "warning"
+          ? "oc-icon-badge-warning"
+          : "oc-icon-badge-accent";
 
   return (
     <div ref={ref}>
       <Card
         className={cn(
-          'oc-surface-card-hover flex flex-col gap-3.5 p-4',
-          focused && 'ring-2 ring-accent',
+          "oc-surface-card-hover flex flex-col gap-3.5 p-4",
+          focused && "ring-2 ring-accent",
         )}
       >
         {/* 头部 */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 items-start gap-2.5">
-            <span className={cn('oc-icon-badge mt-0.5 size-9 shrink-0 rounded-lg', iconBadgeTone)}>
+            <span className={cn("oc-icon-badge mt-0.5 size-9 shrink-0 rounded-lg", iconBadgeTone)}>
               <Server size={16} strokeWidth={1.9} />
             </span>
             <div className="min-w-0">
@@ -90,22 +91,24 @@ export function HostCard({
                 </span>
                 {isSelf && (
                   <span className="oc-badge-craft shrink-0 rounded-full bg-hover px-1.5 py-0.5 text-micro font-semibold text-faint">
-                    master
+                    主节点
                   </span>
                 )}
               </div>
               <p className="mt-0.5 truncate font-mono text-caption text-faint">
                 {h.host}:{h.ssh_port}
-                {h.agent_port && h.agent_port !== 9443 ? ` · agent ${h.agent_port}` : ''}
+                {h.agent_port && h.agent_port !== 9443 ? ` · 代理端口 ${h.agent_port}` : ""}
               </p>
             </div>
           </div>
           <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
-            <Badge tone={statusTone}>{h.status}</Badge>
+            <Badge tone={statusTone} title={h.status}>
+              {hostStatusLabel(h.status)}
+            </Badge>
             {h.placement_gate_open === true && (
-              <Tooltip content="placement gate 通过 — 调度会考虑这台 host">
+              <Tooltip content="调度准入已开启 — 新容器可分配到该虚机">
                 <span>
-                  <Badge tone="success">gate open</Badge>
+                  <Badge tone="success">准入开启</Badge>
                 </span>
               </Tooltip>
             )}
@@ -113,12 +116,12 @@ export function HostCard({
               <Tooltip
                 content={
                   gateReasons.length > 0
-                    ? `诊断/可能原因（以后端为准）：\n- ${gateReasons.join('\n- ')}`
-                    : 'placement gate 关闭，但无法定位具体维度'
+                    ? `调度准入关闭的可能原因（以后端为准）：\n- ${gateReasons.join("\n- ")}`
+                    : "调度准入已关闭，暂无法定位具体维度"
                 }
               >
                 <span>
-                  <Badge tone="warning">gate closed</Badge>
+                  <Badge tone="warning">准入关闭</Badge>
                 </span>
               </Tooltip>
             )}
@@ -146,36 +149,36 @@ export function HostCard({
           />
         </div>
 
-        {/* slots + 5min 请求 + stale */}
+        {/* 槽位 + 5 分钟请求 + 指标新鲜度 */}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
           <button
             type="button"
-            title="查看该 host 上的容器"
+            title="查看该虚机上的容器"
             onClick={() => onOpenContainers(h.id)}
             className="text-meta tabular-nums text-accent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
           >
-            slots {h.active_containers | 0} / {h.max_containers | 0}
+            槽位 {h.active_containers | 0} / {h.max_containers | 0}
           </button>
           <span
             className="text-meta text-faint tabular-nums"
-            title="过去 5 分钟 /v1/messages 请求数"
+            title="过去 5 分钟对话代理请求数"
           >
-            {h.req_5m | 0} req/5m
+            5 分钟请求 {h.req_5m | 0}
           </span>
           <span className="text-meta text-faint tabular-nums" title={load.label}>
-            {(h.cpu_count ?? 0) || '—'} cpu
+            {(h.cpu_count ?? 0) || "—"} 核
           </span>
           {stale && (
-            <span className="text-caption text-warning" title="metrics 超过 10 分钟未刷新">
-              metrics stale
-            </span>
+            <Badge tone="warning" title="监控指标超过 10 分钟未刷新">
+              指标过期
+            </Badge>
           )}
         </div>
 
-        {/* 到期 / 健康 / bootstrap chips */}
+        {/* 到期 / 健康 / 初始化状态 */}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-border pt-3 text-meta">
           <div className="flex items-center gap-1.5">
-            <span className="text-faint">cert</span>
+            <span className="text-faint">证书</span>
             {cert ? (
               <Tooltip content={cert.title}>
                 <span>
@@ -187,8 +190,8 @@ export function HostCard({
             )}
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="text-faint">VPS</span>
-            <button type="button" onClick={() => onSetExpires(h)} title="点击设置/编辑 VPS 到期">
+            <span className="text-faint">主机到期</span>
+            <button type="button" onClick={() => onSetExpires(h)} title="点击设置/编辑主机到期时间">
               {vps ? (
                 <Badge tone={vps.tone}>{vps.label}</Badge>
               ) : (
@@ -200,16 +203,16 @@ export function HostCard({
             <span className="text-faint">健康</span>
             {h.last_health_ok === true ? (
               <Tooltip
-                content={h.last_health_at ? new Date(h.last_health_at).toLocaleString('zh-CN') : ''}
+                content={h.last_health_at ? new Date(h.last_health_at).toLocaleString("zh-CN") : ""}
               >
                 <span>
-                  <Badge tone="success">OK</Badge>
+                  <Badge tone="success">正常</Badge>
                 </span>
               </Tooltip>
             ) : h.last_health_ok === false ? (
-              <Tooltip content={h.last_health_err || ''}>
+              <Tooltip content={h.last_health_err || ""}>
                 <span>
-                  <Badge tone="danger">FAIL</Badge>
+                  <Badge tone="danger">异常</Badge>
                 </span>
               </Tooltip>
             ) : (
@@ -218,22 +221,22 @@ export function HostCard({
             {(okN > 0 || failN > 0) && (
               <span
                 className="text-caption text-faint tabular-nums"
-                title="连续 OK / 连续 FAIL（各 3 次切换状态）"
+                title="连续正常 / 连续异常次数（各 3 次切换状态）"
               >
                 {okN}/{failN}
               </span>
             )}
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="text-faint">bootstrap</span>
+            <span className="text-faint">初始化</span>
             {h.last_bootstrap_err ? (
               <Tooltip content={h.last_bootstrap_err}>
                 <span>
-                  <Badge tone="danger">ERR</Badge>
+                  <Badge tone="danger">失败</Badge>
                 </span>
               </Tooltip>
             ) : h.last_bootstrap_at ? (
-              <Badge tone="success">OK</Badge>
+              <Badge tone="success">正常</Badge>
             ) : (
               <span className="text-faint">—</span>
             )}
@@ -276,5 +279,5 @@ export function HostCard({
         </div>
       </Card>
     </div>
-  )
+  );
 }

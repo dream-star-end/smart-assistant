@@ -200,10 +200,40 @@ describe('DashboardPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: /查找用户 \/ 调整余额/ }))
     expect(window.location.hash).toBe('#tab=users')
 
+    fireEvent.click(screen.getByRole('button', { name: '查看充值订单' }))
+    expect(window.location.hash).toBe('#tab=orders')
+
+    fireEvent.click(screen.getByRole('button', { name: '查看请求成功率' }))
+    expect(window.location.hash).toBe('#tab=health')
+
     fireEvent.click(screen.getByRole('button', { name: '查看服务池' }))
     expect(window.location.hash).toBe('#tab=pools')
 
+    fireEvent.click(screen.getByRole('button', { name: '查看主机' }))
+    expect(window.location.hash).toBe('#tab=hosts')
+
     fireEvent.click(screen.getByRole('button', { name: '打开告警中心' }))
     expect(window.location.hash).toBe('#tab=alerts')
+  })
+
+  test('核心经营与运行态势分组清晰，且全 0 营收时展示干净空态提示', async () => {
+    const baseImpl = vi.mocked(adminGet).getMockImplementation()!
+    vi.mocked(adminGet).mockImplementation(((path: string, params?: Record<string, string | number | boolean | null | undefined>) => {
+      if (path === '/stats/revenue-by-day') {
+        return Promise.resolve({
+          rows: days14((i) => ({
+            day: `2026-06-${String(i + 1).padStart(2, '0')}`,
+            paid_amount_cents: '0',
+            new_subscriptions: 0,
+            orders_paid: 0,
+          })),
+        })
+      }
+      return baseImpl(path, params)
+    }) as typeof adminGet)
+    renderPage(<DashboardPage />)
+    expect(await screen.findByText('核心经营')).toBeTruthy()
+    expect(screen.getByText('运行态势')).toBeTruthy()
+    expect(await screen.findByText('近 14 天暂无付费订单或新订阅')).toBeTruthy()
   })
 })

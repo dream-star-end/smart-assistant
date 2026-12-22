@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Badge, Button, Input, Switch, useToast } from "../../../components/ui";
+import { cn } from "../../../lib/utils";
 import { SelectFilter } from "../../components";
 import { fmtCompactNum, fmtDateTime, fmtYuanPerMtok, usageLine } from "./helpers";
 import {
@@ -72,6 +73,13 @@ export function ModelRow({
       ? [...allowed, model.default_effort]
       : allowed;
 
+  const isDirty =
+    PRICE_FIELDS.some(([f]) => (prices[f] ?? "").trim() !== String(model[f] ?? 0)) ||
+    multiplier.trim() !== String(model.multiplier ?? "") ||
+    (displayName.trim() !== "" && displayName.trim() !== String(model.display_name ?? "").trim()) ||
+    visibility !== model.visibility ||
+    (effApplicable && (effort === "" ? null : effort) !== (model.default_effort ?? null));
+
   const buildAndSave = async () => {
     const patch: Record<string, unknown> = {};
     const changes: PriceChange[] = [];
@@ -133,8 +141,30 @@ export function ModelRow({
     "oc-field-control h-8 w-full min-w-[5.5rem] font-mono text-base md:text-body tabular-nums";
 
   return (
-    <tr className="transition-colors duration-150 hover:bg-hover/55">
-      <td className="whitespace-nowrap px-3 py-2.5 font-mono text-meta font-medium text-fg">{model.model_id}</td>
+    <tr
+      data-dirty={isDirty ? "true" : undefined}
+      className={cn(
+        "transition-colors duration-150",
+        isDirty ? "bg-accent-soft/60 hover:bg-accent-soft" : "hover:bg-hover",
+      )}
+    >
+      <td
+        className={cn(
+          "sticky left-0 z-[var(--z-sticky)] whitespace-nowrap border-r border-border/70 bg-surface px-3 py-2.5 font-mono text-meta font-medium text-fg",
+          isDirty && "shadow-[inset_3px_0_0_var(--accent)]",
+        )}
+      >
+        <div className="flex items-center gap-1.5">
+          <span>{model.model_id}</span>
+          {isDirty && (
+            <span
+              aria-hidden="true"
+              title="存在未保存改动"
+              className="size-1.5 shrink-0 rounded-full bg-accent"
+            />
+          )}
+        </div>
+      </td>
       <td className="px-3 py-2.5">
         <Input
           value={displayName}
@@ -222,17 +252,23 @@ export function ModelRow({
           </span>
         </span>
       </td>
-      <td className="whitespace-nowrap px-3 py-2 text-right">
+      <td className="sticky right-0 z-[var(--z-sticky)] whitespace-nowrap border-l border-border/70 bg-surface px-3 py-2 text-right">
         <span className="inline-flex items-center gap-1.5">
           <Button
             variant="ghost"
             size="sm"
             onClick={onOpenExtra}
-            title={`extra_system_prompt 行为补丁${model.extra_system_prompt ? "(已设置)" : ""}`}
+            title={`模型行为补丁${model.extra_system_prompt ? "（已设置）" : ""}`}
           >
             {model.extra_system_prompt ? "补丁 ●" : "补丁"}
           </Button>
-          <Button variant="secondary" size="sm" onClick={buildAndSave} disabled={saving}>
+          <Button
+            variant={isDirty ? "primary" : "secondary"}
+            size="sm"
+            onClick={buildAndSave}
+            disabled={saving}
+          >
+            {isDirty && !saving && <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />}
             {saving ? "保存中…" : "保存"}
           </Button>
         </span>

@@ -120,5 +120,35 @@ describe("OrdersPage", () => {
     });
     expect(await screen.findByText(/callback_payload/)).toBeTruthy();
     expect(screen.getAllByText("虎皮椒").length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(screen.getByRole("button", { name: /查看该用户流水/ }));
+    expect(window.location.hash).toBe("#tab=ledger&user=1001");
+  });
+
+  test("快捷状态胶囊与 24h 卡单 KPI 即时筛选，甜甜圈默认折叠释放首屏", async () => {
+    render(
+      <TooltipProvider>
+        <OrdersPage />
+      </TooltipProvider>,
+    );
+    await screen.findByText("ORD-20260701-1");
+    expect(screen.getByText("订单号")).toBeTruthy();
+    expect(screen.getByText("支付时间")).toBeTruthy();
+    expect(screen.queryByText("支付状态构成")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "待支付" }));
+    await waitFor(() => {
+      expect(vi.mocked(adminGet)).toHaveBeenCalledWith(
+        "/orders",
+        expect.objectContaining({ status: "pending" }),
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "已退款" }));
+    await waitFor(() => {
+      expect(vi.mocked(adminGet)).toHaveBeenCalledWith(
+        "/orders",
+        expect.objectContaining({ status: "refunded" }),
+      );
+    });
   });
 });

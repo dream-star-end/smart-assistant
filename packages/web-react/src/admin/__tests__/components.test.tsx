@@ -2,8 +2,11 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { DataTable, type Column } from "../components/DataTable";
+import { FilterBar, SearchInput, SelectFilter } from "../components/FilterBar";
+import { NativeSelectAdapter } from "../components/NativeSelectAdapter";
 import { PageHeader } from "../components/PageHeader";
 import { StatCard } from "../components/StatCard";
+import { Pagination } from "../../components/ui/Pagination";
 
 afterEach(cleanup);
 
@@ -83,5 +86,98 @@ describe("DataTable", () => {
     fireEvent.keyDown(row!, { key: "Enter" });
     fireEvent.keyDown(row!, { key: " " });
     expect(onRowClick).toHaveBeenCalledTimes(2);
+  });
+
+  test("行内按钮点击不误触 onRowClick，支持 embedded 变体与列排序", () => {
+    const onRowClick = vi.fn();
+    const onSortChange = vi.fn();
+    const rows: Row[] = [{ id: "a", name: "Alpha", n: 3 }];
+    const actionColumns: Column<Row>[] = [
+      { key: "name", title: "名称", sortable: true },
+      {
+        key: "act",
+        title: "操作",
+        render: () => <button type="button">编辑</button>,
+      },
+    ];
+    const { container } = render(
+      <DataTable
+        variant="embedded"
+        maxHeight="320px"
+        columns={actionColumns}
+        rows={rows}
+        rowKey={(r) => r.id}
+        onRowClick={onRowClick}
+        sort={{ key: "name", dir: "asc" }}
+        onSortChange={onSortChange}
+      />,
+    );
+    expect(container.firstChild).not.toHaveClass("oc-surface-card");
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    expect(onRowClick).not.toHaveBeenCalled();
+
+    const nameTh = screen.getByRole("columnheader", { name: "名称" });
+    expect(nameTh).toHaveAttribute("aria-sort", "ascending");
+    fireEvent.click(screen.getByRole("button", { name: "名称" }));
+    expect(onSortChange).toHaveBeenCalledWith({ key: "name", dir: "desc" });
+  });
+});
+
+describe("FilterBar / SearchInput / SelectFilter / Pagination / NativeSelectAdapter", () => {
+  test("FilterBar 展示一键重置，SearchInput 支持 Enter 立即触发与 Esc 清空", () => {
+    const onReset = vi.fn();
+    const onSearch = vi.fn();
+    render(
+      <FilterBar activeCount={2} onReset={onReset}>
+        <SearchInput value="" onChange={onSearch} placeholder="搜用户" debounceMs={500} />
+        <SelectFilter
+          label="状态"
+          value="active"
+          options={[
+            { label: "全部", value: "all" },
+            { label: "正常", value: "active" },
+          ]}
+          onChange={() => {}}
+        />
+      </FilterBar>,
+    );
+
+    const input = screen.getByPlaceholderText("搜用户");
+    expect(input).toHaveAttribute("data-admin-search", "true");
+    fireEvent.change(input, { target: { value: "alice" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onSearch).toHaveBeenCalledWith("alice");
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(onSearch).toHaveBeenLastCalledWith("");
+
+    const selectBtn = screen.getByRole("button", { name: /正常/ });
+    expect(selectBtn).toHaveAttribute("data-active", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: "重置筛选（2）" }));
+    expect(onReset).toHaveBeenCalledTimes(1);
+  });
+
+  test("StatCard 下降趋势使用语义危险色，Pagination 显示紧凑页码", () => {
+    render(<StatCard label="错误率" value="2.1%" delta={{ value: "-0.4%", trend: "down" }} />);
+    expect(screen.getByText("-0.4%")).toHaveClass("bg-hover", "text-danger");
+
+    render(<Pagination offset={20} limit={20} count={20} total={100} onChange={() => {}} />);
+    expect(screen.getByText("第 2 / 5 页")).toBeInTheDocument();
+  });
+
+  test("NativeSelectAdapter 非受控 defaultValue 可正常切换值", () => {
+    const onChange = vi.fn();
+    render(
+      <NativeSelectAdapter aria-label="渠道" defaultValue="b" onChange={onChange}>
+        <option value="a">渠道 A</option>
+        <option value="b">渠道 B</option>
+      </NativeSelectAdapter>,
+    );
+    const trigger = screen.getByRole("combobox", { name: "渠道" });
+    expect(trigger).toHaveTextContent("渠道 B");
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("option", { name: "渠道 A" }));
+    expect(trigger).toHaveTextContent("渠道 A");
+    expect(onChange).toHaveBeenCalledTimes(1);
   });
 });

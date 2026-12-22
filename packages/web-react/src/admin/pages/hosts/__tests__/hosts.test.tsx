@@ -186,4 +186,29 @@ describe('HostsPage', () => {
     expect(await within(dialog).findByText(/请填完必填项/)).toBeTruthy()
     expect(adminSend).not.toHaveBeenCalled()
   })
+
+  test('支持中文化卡片术语与 FilterBar 搜索/快捷胶囊筛选', async () => {
+    renderPage()
+    await screen.findByText('tk-01')
+    // 卡片中文化术语
+    expect(screen.getByText('准入开启')).toBeTruthy()
+    expect(screen.getByText('准入关闭')).toBeTruthy()
+    expect(screen.getByText('排空中')).toBeTruthy()
+    expect(screen.getByText('槽位 2 / 20')).toBeTruthy()
+    expect(screen.getAllByText('证书').length).toBe(2)
+
+    // 快捷胶囊：准入关闭 → 仅剩 tk-02
+    fireEvent.click(screen.getByRole('button', { name: /准入关闭/ }))
+    expect(screen.queryByText('tk-01')).toBeNull()
+    expect(screen.getByText('tk-02')).toBeTruthy()
+
+    // 搜索框过滤
+    fireEvent.click(screen.getByRole('button', { name: /重置筛选/ }))
+    expect(screen.getByText('tk-01')).toBeTruthy()
+    const search = screen.getByPlaceholderText('搜索主机名或 IP…')
+    fireEvent.change(search, { target: { value: 'tk-01' } })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    await waitFor(() => expect(screen.queryByText('tk-02')).toBeNull())
+    expect(screen.getByText('tk-01')).toBeTruthy()
+  })
 })

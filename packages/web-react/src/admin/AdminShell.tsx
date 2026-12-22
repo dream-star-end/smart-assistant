@@ -12,7 +12,7 @@ import {
   Shield,
   X,
 } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { LazyBoundary } from "../components/ChunkErrorBoundary";
 import { ThemeToggle } from "../components/ThemeToggle";
 import { Avatar, Badge, IconButton, Sheet, Skeleton } from "../components/ui";
@@ -22,7 +22,7 @@ import { ApiError } from "../lib/api/http";
 import { cn } from "../lib/utils";
 import type { User } from "../lib/types";
 import { adminSession } from "./auth";
-import { AdminCommandPalette } from "./components/AdminCommandPalette";
+import { AdminCommandPalette, recordRecentAdminTab } from "./components/AdminCommandPalette";
 import { AdminCopilotDrawer } from "./components/AdminCopilotDrawer";
 import { AdminHubBar } from "./components/AdminHubBar";
 import { setAdminCopilotLaunchUserId } from "./lib/adminCopilotLaunch";
@@ -37,6 +37,9 @@ import {
 
 /** 侧栏「简洁模式」偏好键：默认 "1"（简洁），"0" 为完整高级菜单。 */
 export const ADMIN_NAV_SIMPLE_STORAGE_KEY = "oc_admin_nav_simple";
+
+/** 桌面侧栏折叠态偏好键："1" 为收起，默认展开。 */
+export const ADMIN_NAV_COLLAPSED_STORAGE_KEY = "oc_admin_nav_collapsed";
 
 function readNavSimple(): boolean {
   try {
@@ -63,12 +66,43 @@ function useAdminNavSimple(): [boolean, () => void] {
   return [simple, toggle];
 }
 
+function readNavCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(ADMIN_NAV_COLLAPSED_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** 桌面侧栏折叠态偏好（localStorage 持久化）。 */
+function useAdminNavCollapsed(): [boolean, (next: boolean) => void] {
+  const [collapsed, setCollapsedState] = useState<boolean>(readNavCollapsed);
+  const setCollapsed = useCallback((next: boolean) => {
+    setCollapsedState(next);
+    try {
+      window.localStorage.setItem(ADMIN_NAV_COLLAPSED_STORAGE_KEY, next ? "1" : "0");
+    } catch {
+      // 隐私模式等不可写场景：仅保留本次会话内存态
+    }
+  }, []);
+  return [collapsed, setCollapsed];
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  const role = target.getAttribute("role");
+  return role === "textbox" || role === "combobox" || role === "searchbox";
+}
+
 /** 懒块下载期的页面骨架（LazyBoundary fallback）。 */
 function PageSkeleton() {
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex items-center gap-3 border-b border-border/80 pb-4">
-        <Skeleton className="size-10 shrink-0 rounded-xl" />
+      <div className="flex items-center gap-3 border-b border-border/80 pb-3.5">
+        <Skeleton className="size-9 shrink-0 rounded-xl" />
         <div className="flex flex-col gap-2">
           <Skeleton className="h-5 w-44" />
           <Skeleton className="h-3.5 w-64" />
@@ -90,39 +124,51 @@ function PageSkeleton() {
   );
 }
 
-/** 品牌标头（桌面侧栏与移动抽屉共用）。 */
+/** 品牌标头（桌面侧栏与移动抽屉共用；折叠态将展开按钮整合进同一行，避免多一条横线）。 */
 function BrandMarkHeader({
   collapsed = false,
+  onExpand,
   action,
 }: {
   collapsed?: boolean;
+  onExpand?: () => void;
   action?: ReactNode;
 }) {
+  if (collapsed) {
+    return (
+      <div className="flex h-14 shrink-0 items-center justify-center border-b border-border/70 px-2">
+        <button
+          type="button"
+          onClick={onExpand}
+          title="展开导航栏"
+          aria-label="展开导航栏"
+          className="oc-btn-tactile oc-btn-accent-craft group flex size-9 items-center justify-center rounded-lg bg-accent text-accent-fg outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <Shield size={16} strokeWidth={2.1} className="group-hover:hidden group-focus-visible:hidden" aria-hidden="true" />
+          <PanelLeftOpen size={16} strokeWidth={2} className="hidden group-hover:block group-focus-visible:block" aria-hidden="true" />
+        </button>
+      </div>
+    );
+  }
+
   return (
-    <div
-      className={cn(
-        "flex h-14 shrink-0 items-center border-b border-border/70",
-        collapsed ? "justify-center px-2" : "gap-2.5 px-4",
-      )}
-    >
+    <div className="flex h-14 shrink-0 items-center gap-2.5 border-b border-border/70 px-4">
       <span
         className="oc-btn-accent-craft flex size-8 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-fg"
         aria-hidden="true"
       >
         <Shield size={16} strokeWidth={2.1} />
       </span>
-      {!collapsed && (
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <span className="truncate text-section font-semibold tracking-tight text-fg">
-              管理后台
-            </span>
-            <span className="oc-badge-craft rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-semibold uppercase tracking-wider text-accent">
-              Admin
-            </span>
-          </div>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5">
+          <span className="truncate text-section font-semibold tracking-tight text-fg">
+            管理后台
+          </span>
+          <span className="oc-badge-craft rounded-full bg-accent-soft px-1.5 py-0.5 text-micro font-semibold uppercase tracking-wider text-accent">
+            Admin
+          </span>
         </div>
-      )}
+      </div>
       {action}
     </div>
   );
@@ -260,7 +306,7 @@ function NavList({
       : getVisibleAdminGroups({ selfhostGovernance: governanceEnabled })
   ).filter(({ pages }) => pages.length > 0);
   const advancedCount = countAdvancedAdminPages({ selfhostGovernance: governanceEnabled });
-  const toggleLabel = simple ? `展开全部高级菜单（${advancedCount} 项底层运维）` : "切回简洁导航";
+  const toggleLabel = simple ? `展开全部菜单（+${advancedCount}）` : "切回简洁导航";
   const ToggleIcon = simple ? ChevronsUpDown : ChevronsDownUp;
 
   return (
@@ -314,7 +360,7 @@ function NavList({
   );
 }
 
-/** 侧栏底部：用户卡片 + 回到对话 + 主题 + 登出。主题为受控（唯一权威在 AdminShell）。 */
+/** 侧栏底部：用户卡片 + 返回工作台 + 主题 + 登出。主题为受控（唯一权威在 AdminShell）。 */
 function SidebarFooter({
   user,
   onLogout,
@@ -345,8 +391,8 @@ function SidebarFooter({
         </span>
         <a
           href="/"
-          title="回到对话"
-          aria-label="回到对话"
+          title="返回工作台"
+          aria-label="返回工作台"
           className="oc-icon-btn-tactile flex size-8 items-center justify-center rounded-lg text-muted outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
         >
           <MessageSquare size={16} />
@@ -374,11 +420,11 @@ function SidebarFooter({
         <div className="mt-2.5 flex items-center gap-1.5 border-t border-border/60 pt-2">
           <a
             href="/"
-            title="回到对话"
+            title="返回工作台"
             className="oc-btn-tactile oc-btn-secondary-craft flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg px-2.5 text-meta font-medium text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <MessageSquare size={14} className="shrink-0 text-accent" />
-            <span className="truncate">回到对话</span>
+            <span className="truncate">返回工作台</span>
           </a>
           <ThemeToggle theme={theme} onCycle={onCycleTheme} />
           <IconButton onClick={onLogout} title="登出" aria-label="登出" variant="danger" shape="square">
@@ -392,9 +438,9 @@ function SidebarFooter({
 
 /**
  * 管理后台外壳。
- *  - 桌面(md+)：左侧可折叠 sidebar（品牌标头 + 分组导航 + 浮起选中卡与陶土饰条 + 底部用户卡）+ 顶部磨砂上下文条。
- *  - 移动(<768px)：顶部磨砂栏（汉堡 + 当前页图标与标题）+ Sheet 抽屉导航。
- * 内容区 max-w 约束 + 独立纵向滚动；页面懒块经 LazyBoundary（Suspense + chunk 失败兜底）。
+ *  - 桌面(md+)：左侧可折叠 sidebar（品牌标头 + 分组导航 + 浮起选中卡与陶土饰条 + 底部用户卡）+ 顶部轻量面包屑与全局工具栏。
+ *  - 移动(<768px)：顶部磨砂栏（汉堡 + 当前页标题 + 工具按钮）+ Sheet 抽屉导航。
+ * 内容区 max-w 约束 + 独立纵向滚动（切页自动回顶）；页面懒块经 LazyBoundary（Suspense + chunk 失败兜底）。
  */
 export function AdminShell({ user, onLogout }: { user: User | null; onLogout: () => void }) {
   const gov = useGovernanceNavProbe(user);
@@ -402,30 +448,57 @@ export function AdminShell({ user, onLogout }: { user: User | null; onLogout: ()
   // 主题唯一权威源:本处调一次 useTheme,下传给桌面/移动两处 footer,避免两套并行镜像。
   const { theme, cycle } = useTheme();
   const [navOpen, setNavOpen] = useState(false);
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useAdminNavCollapsed();
   const [navSimple, toggleNavSimple] = useAdminNavSimple();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(false);
+  const mainRef = useRef<HTMLElement>(null);
   const page = getVisibleAdminPage(tab, { selfhostGovernance: gov.enabled });
   const PageComponent = page.Component;
-  const PageIcon = page.icon;
   const breadcrumbGroup: AdminSimpleGroup | string | undefined =
     (navSimple ? (page as Partial<AdminPageMeta>).simpleGroup : undefined) ?? page.group;
 
   const go = useCallback((next: string) => { navigate(next); setNavOpen(false); }, [navigate]);
 
-  // ⌘K / Ctrl+K：全局唤起快捷操作面板（再次按下收起）。
+  // 切页复位 admin <main> 滚动位置，并记录到 ⌘K 最近访问。
+  useEffect(() => {
+    if (mainRef.current) mainRef.current.scrollTop = 0;
+    recordRecentAdminTab(tab);
+  }, [tab]);
+
+  // 全局快捷键：⌘K/Ctrl+K 唤起快捷面板；`/`（非输入框焦点时）聚焦当前页搜索框。
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing || e.altKey || e.shiftKey) return;
-      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "k") return;
-      e.preventDefault();
-      setCopilotOpen(false);
-      setPaletteOpen((prev) => !prev);
+      if (e.isComposing || e.altKey) return;
+      if (!e.shiftKey && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCopilotOpen(false);
+        setPaletteOpen((prev) => !prev);
+        return;
+      }
+      if (
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.shiftKey &&
+        e.key === "/" &&
+        !paletteOpen &&
+        !copilotOpen &&
+        !isEditableTarget(e.target)
+      ) {
+        const searchEl =
+          mainRef.current?.querySelector<HTMLInputElement>('[data-admin-search="true"]:not([disabled])') ??
+          document.querySelector<HTMLInputElement>('[data-admin-search="true"]:not([disabled])');
+        if (searchEl) {
+          e.preventDefault();
+          searchEl.focus();
+          searchEl.select?.();
+        }
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [paletteOpen, copilotOpen]);
+
   const openCopilot = useCallback(() => setCopilotOpen(true), []);
   useEffect(() => {
     setAdminCopilotLaunchUserId(user?.id ?? null);
@@ -443,6 +516,7 @@ export function AdminShell({ user, onLogout }: { user: User | null; onLogout: ()
       >
         <BrandMarkHeader
           collapsed={collapsed}
+          onExpand={() => setCollapsed(false)}
           action={
             !collapsed ? (
               <IconButton
@@ -457,19 +531,6 @@ export function AdminShell({ user, onLogout }: { user: User | null; onLogout: ()
             ) : undefined
           }
         />
-        {collapsed && (
-          <div className="flex justify-center border-b border-border/60 py-1.5">
-            <IconButton
-              onClick={() => setCollapsed(false)}
-              title="展开导航栏"
-              aria-label="展开导航栏"
-              shape="square"
-              className="oc-icon-btn-tactile size-8 text-muted hover:text-fg"
-            >
-              <PanelLeftOpen size={15} />
-            </IconButton>
-          </div>
-        )}
         <div className="sidebar-scroll-fade min-h-0 flex-1 overflow-y-auto">
           <NavList
             activeTab={tab}
@@ -520,9 +581,9 @@ export function AdminShell({ user, onLogout }: { user: User | null; onLogout: ()
 
       {/* 内容区 */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* 顶部磨砂操作条（桌面 + 移动统一材质语言） */}
-        <header className="oc-surface-glass sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-x-0 border-t-0 px-3 md:px-8">
-          <div className="flex min-w-0 items-center gap-2.5">
+        {/* 顶部磨砂操作条（轻量面包屑定位 + 全局工具按钮，不与 PageHeader 复读） */}
+        <header className="oc-surface-glass sticky top-0 z-[var(--z-header)] flex h-14 shrink-0 items-center justify-between gap-3 border-x-0 border-t-0 px-3 md:px-8">
+          <div className="flex min-w-0 items-center gap-2">
             <IconButton
               onClick={() => setNavOpen(true)}
               title="导航"
@@ -532,28 +593,18 @@ export function AdminShell({ user, onLogout }: { user: User | null; onLogout: ()
             >
               <Menu size={18} />
             </IconButton>
-            {PageIcon && (
-              <span className="oc-icon-badge oc-icon-badge-accent hidden size-7 rounded-md sm:inline-flex">
-                <PageIcon size={14} strokeWidth={2} />
-              </span>
-            )}
             <div className="flex min-w-0 items-center gap-1.5">
               {breadcrumbGroup && (
                 <>
-                  <span className="hidden text-meta font-medium text-faint lg:inline">
+                  <span className="hidden text-meta font-medium text-faint sm:inline">
                     {breadcrumbGroup}
                   </span>
-                  <ChevronRight size={13} className="hidden shrink-0 text-faint/70 lg:inline" />
+                  <ChevronRight size={13} aria-hidden="true" className="hidden shrink-0 text-faint/70 sm:inline" />
                 </>
               )}
-              <span className="truncate text-title font-semibold tracking-tight text-fg">
+              <span className="truncate text-section font-semibold tracking-tight text-fg">
                 {page.title}
               </span>
-              {page.desc && (
-                <span className="hidden truncate border-l border-border pl-2.5 text-meta text-muted xl:inline">
-                  {page.desc}
-                </span>
-              )}
             </div>
           </div>
 
@@ -580,21 +631,14 @@ export function AdminShell({ user, onLogout }: { user: User | null; onLogout: ()
               <Bot size={14} className="shrink-0" />
               <span className="hidden sm:inline">AI 运维专家</span>
             </button>
-            <a
-              href="/"
-              className="oc-btn-tactile oc-btn-secondary-craft hidden h-8 items-center gap-1.5 rounded-lg px-2.5 text-meta font-medium text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring md:inline-flex"
-            >
-              <MessageSquare size={13.5} className="text-accent" />
-              <span>返回工作台</span>
-            </a>
             <div className="md:hidden">
               <ThemeToggle theme={theme} onCycle={cycle} />
             </div>
           </div>
         </header>
 
-        <main className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto w-full max-w-[1440px] px-4 py-6 md:px-8 md:py-7">
+        <main ref={mainRef} className="min-h-0 flex-1 overflow-y-auto">
+          <div className="mx-auto w-full max-w-[1440px] px-4 py-5 md:px-8 md:py-6">
             {/* 聚合子导航条放在错误边界之外：某页崩溃时仍可一键切到同域其它子功能。 */}
             <AdminHubBar currentTab={tab} onNavigate={go} selfhostGovernance={gov.enabled} />
             {/* key=tab 同时给边界：某页渲染崩溃只拦住该页，切到别的 tab 时边界随之重置。 */}
@@ -610,10 +654,15 @@ export function AdminShell({ user, onLogout }: { user: User | null; onLogout: ()
         open={paletteOpen}
         onOpenChange={setPaletteOpen}
         onNavigate={go}
+        activeTab={tab}
         selfhostGovernance={gov.enabled}
         onOpenCopilot={openCopilot}
+        theme={theme}
+        onCycleTheme={cycle}
+        navSimple={navSimple}
+        onToggleNavSimple={toggleNavSimple}
       />
-      <AdminCopilotDrawer open={copilotOpen} onOpenChange={setCopilotOpen} />
+      <AdminCopilotDrawer open={copilotOpen} onOpenChange={setCopilotOpen} activeTab={tab} />
     </div>
   );
 }

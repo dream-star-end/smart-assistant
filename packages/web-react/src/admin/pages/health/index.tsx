@@ -16,6 +16,7 @@ import { PageHeader, SectionCard } from "../../components";
 import { adminGet, adminText, apiErrorMessage } from "../../lib/adminApi";
 import { launchAdminOpsExpert } from "../../lib/adminCopilotLaunch";
 import { useAdminPoll } from "../../lib/useAdminPoll";
+import { getAdminPage } from "../../routesMeta";
 import { HealthAdvancedDetails } from "./HealthAdvancedDetails";
 import {
   type Diagnostics,
@@ -74,6 +75,7 @@ type HealthData = {
 };
 
 export default function HealthPage() {
+  const meta = getAdminPage("health");
   const toast = useToast();
 
   // 30s 轮询：metrics(致命) 与 diagnostics(非致命，失败落 null 仍展示 metrics) 并行。
@@ -122,7 +124,7 @@ export default function HealthPage() {
     <div className="flex flex-col gap-5">
       <PageHeader
         icon={Activity}
-        title="健康面板"
+        title={meta.title}
         desc="实时汇总对话成功率、响应速度与核心底座状态 · 每 30 秒自动更新"
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -196,56 +198,58 @@ function CurrentActions({ overview, loading }: { overview: OpsOverview | null; l
       iconTone={active > 0 ? "danger" : "success"}
       title="当前待处理行动"
       hint={active > 0 ? `当前共有 ${active} 项事项建议跟进处理` : "一切平稳 · 当前没有待确认告警或处理中的自愈事故"}
-      bodyClassName="grid grid-cols-1 gap-3 sm:grid-cols-2"
+      bodyClassName="p-0"
     >
-      <a
-        href="#tab=alerts"
-        className="oc-surface-card oc-surface-card-hover rounded-xl p-4 outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <div className="flex items-center justify-between gap-3">
-          <span className="flex items-center gap-2.5 text-body font-semibold text-fg">
-            <span
-              className={cn(
-                "oc-icon-badge size-8 rounded-lg",
-                firingLen > 0 ? "oc-icon-badge-danger" : "oc-icon-badge-success",
-              )}
-            >
-              <BellRing size={15} />
+      <div className="grid grid-cols-1 divide-y divide-border/80 sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+        <a
+          href="#tab=alerts"
+          className="block p-4 transition-colors hover:bg-hover/65 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <div className="flex items-center justify-between gap-3">
+            <span className="flex items-center gap-2.5 text-body font-semibold text-fg">
+              <span
+                className={cn(
+                  "oc-icon-badge size-8 rounded-lg",
+                  firingLen > 0 ? "oc-icon-badge-danger" : "oc-icon-badge-success",
+                )}
+              >
+                <BellRing size={15} />
+              </span>
+              系统告警通知
             </span>
-            系统告警通知
-          </span>
-          <Badge tone={firingLen > 0 ? "danger" : "success"}>
-            {firingLen > 0 ? `${firingLen} 条触发中` : "无触发告警"}
-          </Badge>
-        </div>
-        <p className="mt-2.5 text-meta text-muted">
-          近期已恢复 {actions.recovered_alerts.length} 条 · 陈旧待清理 {actions.stale_alerts.length} 条 · 点击查看与一键确认
-        </p>
-      </a>
-      <a
-        href="#tab=selfheal"
-        className="oc-surface-card oc-surface-card-hover rounded-xl p-4 outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <div className="flex items-center justify-between gap-3">
-          <span className="flex items-center gap-2.5 text-body font-semibold text-fg">
-            <span
-              className={cn(
-                "oc-icon-badge size-8 rounded-lg",
-                openLen > 0 ? "oc-icon-badge-danger" : "oc-icon-badge-success",
-              )}
-            >
-              <Wrench size={15} />
+            <Badge tone={firingLen > 0 ? "danger" : "success"}>
+              {firingLen > 0 ? `${firingLen} 条触发中` : "无触发告警"}
+            </Badge>
+          </div>
+          <p className="mt-2.5 text-meta text-muted">
+            近期已恢复 {actions.recovered_alerts.length} 条 · 陈旧待清理 {actions.stale_alerts.length} 条 · 点击查看与一键确认
+          </p>
+        </a>
+        <a
+          href="#tab=selfheal"
+          className="block p-4 transition-colors hover:bg-hover/65 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <div className="flex items-center justify-between gap-3">
+            <span className="flex items-center gap-2.5 text-body font-semibold text-fg">
+              <span
+                className={cn(
+                  "oc-icon-badge size-8 rounded-lg",
+                  openLen > 0 ? "oc-icon-badge-danger" : "oc-icon-badge-success",
+                )}
+              >
+                <Wrench size={15} />
+              </span>
+              自愈修复事故
             </span>
-            自愈修复事故
-          </span>
-          <Badge tone={openLen > 0 ? "danger" : "success"}>
-            {openLen > 0 ? `${openLen} 项处理中` : "全部平稳"}
-          </Badge>
-        </div>
-        <p className="mt-2.5 text-meta text-muted">
-          查看异常持续时长、平台自动恢复进展与完整处理记录
-        </p>
-      </a>
+            <Badge tone={openLen > 0 ? "danger" : "success"}>
+              {openLen > 0 ? `${openLen} 项处理中` : "全部平稳"}
+            </Badge>
+          </div>
+          <p className="mt-2.5 text-meta text-muted">
+            查看异常持续时长、平台自动恢复进展与完整处理记录
+          </p>
+        </a>
+      </div>
     </SectionCard>
   );
 }
@@ -263,9 +267,9 @@ function SloSection({ overview, loading }: { overview: OpsOverview | null; loadi
   ];
   const sourceLabel =
     slo?.source === "durable"
-      ? "真实持久化对话记录 · p50 代表常规响应，p95 代表慢请求线"
+      ? "真实持久化对话记录 · 常规响应（p50） / 慢请求线（p95）"
       : slo?.source === "since_process_start"
-        ? "仅统计本次服务启动以来的对话记录"
+        ? "仅统计本次服务启动以来的对话记录 · 常规响应（p50） / 慢请求线（p95）"
         : "暂不可用";
   return (
     <SectionCard
@@ -324,9 +328,6 @@ function SloSection({ overview, loading }: { overview: OpsOverview | null; loadi
                   <br />
                   延迟 p50 {fmtLatencyMs(w?.latency_ms.p50 ?? null)} · p95{" "}
                   {fmtLatencyMs(w?.latency_ms.p95 ?? null)}
-                  <span className="mt-0.5 block text-caption text-faint">
-                    常规响应（p50） / 慢请求线（p95）
-                  </span>
                 </div>
               </div>
             );
@@ -445,7 +446,7 @@ function DiagCard({
   hint?: string;
 }) {
   return (
-    <Card className="flex flex-col gap-2.5 p-4">
+    <div className="oc-surface-recessed flex flex-col gap-2.5 rounded-xl p-4">
       <div className="flex items-center justify-between gap-2">
         <span className="flex items-center gap-2 text-meta font-medium text-muted">
           <span className="oc-icon-badge size-6 rounded-md">
@@ -462,6 +463,6 @@ function DiagCard({
         {value}
       </p>
       {hint && <p className="line-clamp-2 text-meta leading-snug text-faint">{hint}</p>}
-    </Card>
+    </div>
   );
 }

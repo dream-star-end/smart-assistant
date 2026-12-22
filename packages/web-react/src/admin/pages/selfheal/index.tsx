@@ -1,6 +1,6 @@
 import { AlertTriangle, Bell, Check, FileText, RefreshCw, Rocket, ShieldOff, ShieldX, Wrench, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Badge, Button, Modal, useConfirm, usePrompt, useToast } from "../../../components/ui";
+import { Badge, Button, IconButton, Sheet, useConfirm, usePrompt, useToast } from "../../../components/ui";
 import {
   type Column,
   CopyChip,
@@ -94,8 +94,63 @@ const REPAIR_STATUS_TONE: Record<string, BadgeTone> = {
   orphaned: "danger",
 };
 
+/** repair 状态 → 中文语义标签（未知回落原值）。 */
+const REPAIR_STATUS_LABEL: Record<string, string> = {
+  pending: "排队中",
+  dispatched: "已派发",
+  acked: "已受理",
+  running: "修复中",
+  verifying: "验证中",
+  succeeded: "修复成功",
+  verification_failed: "验证未通过",
+  verification_inconclusive: "验证未决",
+  failed: "修复失败",
+  timeout: "修复超时",
+  cancel_requested: "请求取消",
+  cancelling: "取消中",
+  cancelled: "已取消",
+  cancel_failed: "取消失败",
+  orphaned: "已孤立",
+};
+
+/** 进度事件类型 → 中文标签。 */
+const EVENT_KIND_LABEL: Record<string, string> = {
+  progress: "进度",
+  started: "开始",
+  completed: "完成",
+  succeeded: "成功",
+  failed: "失败",
+  error: "错误",
+  verified: "验证",
+  warning: "警告",
+  note: "备注",
+  release: "放行",
+};
+
+/** 用户恢复通知审批状态 → 中文标签。 */
+const NOTICE_STATUS_LABEL: Record<string, string> = {
+  pending: "待审批",
+  approved: "已同意",
+  sent: "已发送",
+  rejected: "已拒绝",
+  expired: "已过期",
+  cancelled: "已取消",
+};
+
 function repairTone(status: RepairStatus): BadgeTone {
   return REPAIR_STATUS_TONE[status] ?? "neutral";
+}
+
+function repairLabel(status: RepairStatus): string {
+  return REPAIR_STATUS_LABEL[status] ?? status;
+}
+
+function eventKindLabel(kind: string): string {
+  return EVENT_KIND_LABEL[kind] ?? kind;
+}
+
+function noticeStatusLabel(status: string): string {
+  return NOTICE_STATUS_LABEL[status] ?? status;
 }
 
 /** 该 repair 的最新事件（时间线里“正在做啥”=最新 progress/note）。 */
@@ -396,7 +451,7 @@ function PendingReleaseCard({
 
         {plan.deployPlanHash && (
           <KeyValue
-            label="deployPlanHash"
+            label="部署方案摘要"
             value={<span className="font-mono text-caption text-muted">{short(plan.deployPlanHash)}…</span>}
           />
         )}
@@ -472,9 +527,8 @@ function PendingReleaseCard({
 }
 
 /**
- * 事故详情弹窗体 —— 经 key 按 incidentId 挂载，自拉 detail（15s 轮询以跟进进行中 repair）。
+ * 事故详情抽屉正文 —— 经 key 按 incidentId 挂载，自拉 detail（15s 轮询以跟进进行中 repair）。
  * 顶部「正在修复」卡（活跃 repair 的最新进度）；随后 incident 全字段 + repairs + 事件时间线。
- * retry/cancel 属切片②，置灰留 TODO。
  */
 function IncidentDetailBody({ id, fuse }: { id: string; fuse: ReleaseFuseResp | null }) {
   const toast = useToast();
@@ -601,11 +655,11 @@ function IncidentDetailBody({ id, fuse }: { id: string; fuse: ReleaseFuseResp | 
         <div className="oc-callout oc-callout-info rounded-xl px-4 py-3">
           <div className="flex items-center gap-2 text-body font-semibold text-info">
             <RefreshCw size={14} className="animate-spin" />
-            正在修复（第 {activeRepair.attempt} 次尝试 · {activeRepair.status}）
+            正在修复（第 {activeRepair.attempt} 次尝试 · {repairLabel(activeRepair.status)}）
           </div>
           <div className="mt-1.5 text-body text-fg">
             {activeEvent
-              ? activeEvent.message?.trim() || `进度：${activeEvent.kind}`
+              ? activeEvent.message?.trim() || `进度：${eventKindLabel(activeEvent.kind)}`
               : "已派发 codex 修复，等待首个进度回报…"}
           </div>
         </div>
@@ -629,12 +683,12 @@ function IncidentDetailBody({ id, fuse }: { id: string; fuse: ReleaseFuseResp | 
         />
         {inc.condition_key != null && (
           <KeyValue
-            label="condition"
+            label="检测项"
             value={<span className="font-mono text-meta break-all">{inc.condition_key}</span>}
           />
         )}
         {inc.rev != null && (
-          <KeyValue label="rev" value={<span className="tabular-nums">{inc.rev}</span>} />
+          <KeyValue label="版本号" value={<span className="tabular-nums">v{inc.rev}</span>} />
         )}
         {inc.audience != null && <KeyValue label="推送范围" value={inc.audience} />}
         <KeyValue label="用户标题" value={<span className="text-fg">{inc.user_title}</span>} />
@@ -673,16 +727,15 @@ function IncidentDetailBody({ id, fuse }: { id: string; fuse: ReleaseFuseResp | 
         ) : (
           <ul className="divide-y divide-border">
             {data.repairs.map((r: RepairRow) => (
-              <li key={r.id} className="flex items-start justify-between gap-3 px-4 py-2.5">
-                <div className="min-w-0">
+              <li key={r.id} className="px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Badge tone={repairTone(r.status)}>{r.status}</Badge>
+                    <Badge tone={repairTone(r.status)} title={r.status}>
+                      {repairLabel(r.status)}
+                    </Badge>
                     <span className="text-meta text-faint">第 {r.attempt} 次</span>
                   </div>
-                  {r.summary && (
-                    <p className="mt-1 text-body text-fg break-words">{r.summary}</p>
-                  )}
-                  <p className="mt-0.5 text-caption text-faint">
+                  <p className="text-caption tabular-nums text-faint">
                     <TimeAgo value={r.started_at ?? r.finished_at ?? inc.opened_at} />
                     {r.finished_at && (
                       <>
@@ -692,15 +745,9 @@ function IncidentDetailBody({ id, fuse }: { id: string; fuse: ReleaseFuseResp | 
                     )}
                   </p>
                 </div>
-                {/* 切片②：retry/cancel 置灰留 TODO（本切片不做修复动作）。 */}
-                <div className="flex shrink-0 gap-1.5">
-                  <Button variant="ghost" size="sm" disabled title="切片② 待实现">
-                    重试
-                  </Button>
-                  <Button variant="ghost" size="sm" disabled title="切片② 待实现">
-                    取消
-                  </Button>
-                </div>
+                {r.summary && (
+                  <p className="mt-1.5 text-body leading-relaxed text-fg break-words">{r.summary}</p>
+                )}
               </li>
             ))}
           </ul>
@@ -714,15 +761,17 @@ function IncidentDetailBody({ id, fuse }: { id: string; fuse: ReleaseFuseResp | 
         ) : (
           <ol className="divide-y divide-border">
             {sortedEvents.map((e) => (
-              <li key={e.id} className="flex items-start gap-3 px-4 py-2">
+              <li key={e.id} className="flex items-start gap-3 px-4 py-2.5">
                 <span className="mt-0.5 shrink-0">
-                  <Badge tone="neutral">{e.kind}</Badge>
+                  <Badge tone="neutral" title={e.kind}>
+                    {eventKindLabel(e.kind)}
+                  </Badge>
                 </span>
                 <div className="min-w-0 flex-1">
                   {e.message && (
-                    <p className="text-body text-fg break-words">{e.message}</p>
+                    <p className="text-body leading-relaxed text-fg break-words">{e.message}</p>
                   )}
-                  <p className="text-caption text-faint">
+                  <p className="mt-0.5 text-caption tabular-nums text-faint">
                     <TimeAgo value={e.created_at} />
                   </p>
                 </div>
@@ -739,8 +788,8 @@ function IncidentDetailBody({ id, fuse }: { id: string; fuse: ReleaseFuseResp | 
 
 /**
  * 自愈修复审计页 —— 异常事故（incidents）与 codex 自动修复的只读审计 + 手动 resolve。
- * 上半：incidents 列表（status 过滤，useAdminPoll 15s）；点行开 Modal 看全字段 + repairs +
- * 事件时间线。行内动作首版仅 resolve（useConfirm 二次确认）；retry/cancel 属切片②，置灰留 TODO。
+ * 上半：incidents 列表（status 过滤，useAdminPoll 15s）；点行开右侧 Sheet 抽屉看全字段 +
+ * repairs + 事件时间线。行内动作支持 resolve（useConfirm 二次确认）。
  */
 export default function SelfhealPage() {
   const meta = getAdminPage("selfheal");
@@ -952,7 +1001,19 @@ export default function SelfhealPage() {
 
   const noticeColumns: Column<UserNoticeProposalRow>[] = [
     { key: "shortCode", title: "审批码", width: 96, render: (r) => <CopyChip value={r.shortCode} /> },
-    { key: "status", title: "状态", width: 92, render: (r) => <Badge tone={r.status === "sent" ? "success" : r.status === "pending" ? "warning" : "neutral"}>{r.status}</Badge> },
+    {
+      key: "status",
+      title: "状态",
+      width: 92,
+      render: (r) => (
+        <Badge
+          tone={r.status === "sent" ? "success" : r.status === "pending" ? "warning" : "neutral"}
+          title={r.status}
+        >
+          {noticeStatusLabel(r.status)}
+        </Badge>
+      ),
+    },
     { key: "incidentId", title: "事故/修复", render: (r) => <span className="font-mono text-meta">#{r.incidentId} / #{r.repairId}</span> },
     { key: "recipientCount", title: "冻结/实发", width: 100, render: (r) => <span>{r.recipientCount} / {r.sentRecipientCount ?? "—"}</span> },
     { key: "createdAt", title: "创建时间", width: 96, render: (r) => <TimeAgo value={r.createdAt} /> },
@@ -1007,7 +1068,9 @@ export default function SelfhealPage() {
       render: (r) =>
         r.latest_repair_status ? (
           <span className="flex flex-col items-start gap-0.5">
-            <Badge tone={repairTone(r.latest_repair_status)}>{r.latest_repair_status}</Badge>
+            <Badge tone={repairTone(r.latest_repair_status)} title={r.latest_repair_status}>
+              {repairLabel(r.latest_repair_status)}
+            </Badge>
             {r.latest_repair_at && (
               <TimeAgo value={r.latest_repair_at} className="text-caption text-faint" />
             )}
@@ -1077,7 +1140,13 @@ export default function SelfhealPage() {
       )}
 
       <div className="flex flex-col gap-3">
-        <FilterBar>
+        <FilterBar
+          activeCount={status ? 1 : 0}
+          onReset={() => {
+            setStatus("");
+            setLimit(PAGE);
+          }}
+        >
           <SelectFilter
             label="状态"
             value={status}
@@ -1090,7 +1159,7 @@ export default function SelfhealPage() {
           <Button variant="secondary" size="sm" onClick={refresh} disabled={loading}>
             <RefreshCw size={14} className={loading ? "animate-spin" : undefined} /> 刷新
           </Button>
-          <span className="ml-auto text-meta font-medium text-muted tabular-nums" aria-live="polite">
+          <span className="px-1 text-meta font-medium text-muted tabular-nums" aria-live="polite">
             {typeof data?.total === "number"
               ? `共 ${data.total} 条${typeof data.open_total === "number" ? ` · ${data.open_total} 条未恢复` : ""}`
               : `已加载 ${incidents.length} 条${data?.next_before ? "，仍有更多" : ""}`}
@@ -1147,13 +1216,13 @@ export default function SelfhealPage() {
           <div className="px-4 py-3 text-body text-danger">加载用户通知审批状态失败：{apiErrorMessage(noticeError, "请求失败")}</div>
         ) : (
           <DataTable
+            variant="embedded"
             columns={noticeColumns}
             rows={noticeRows}
             rowKey={(r) => r.id}
             loading={noticeLoading && noticeRows.length === 0}
             emptyTitle="暂无用户通知审批"
             emptyHint="默认不发用户告警；只有可信自动恢复与真实影响证据闭合后才会出现审批单。"
-            className="rounded-none border-0 shadow-none"
           />
         )}
       </SectionCard>
@@ -1164,7 +1233,7 @@ export default function SelfhealPage() {
         icon={ShieldOff}
         iconTone="warning"
         title="已压制的检测项"
-        hint="resolve 仍异常的探测类事故后进入压制；检测真实恢复自动解除，误压可手动解除"
+        hint="标记恢复仍异常的探测类事故后进入压制；检测真实恢复自动解除，误压可手动解除"
         bodyClassName="p-0"
       >
         {suppressedError ? (
@@ -1174,44 +1243,78 @@ export default function SelfhealPage() {
           </div>
         ) : (
           <DataTable
+            variant="embedded"
             columns={suppressedColumns}
             rows={suppressedRows}
             rowKey={(r) => r.condition_key}
             loading={suppressedLoading && suppressedRows.length === 0}
             emptyTitle="当前没有被压制的检测项"
-            emptyHint="手动 resolve 仍在异常的探测类事故后，压制记录会出现在这里。"
-            className="rounded-none border-0 shadow-none"
+            emptyHint="手动标记恢复仍在异常的探测类事故后，压制记录会出现在这里。"
           />
         )}
       </SectionCard>
 
-      <Modal
+      <Sheet
         open={selected !== null}
         onOpenChange={(o) => !o && setSelected(null)}
-        title={selected?.user_title ?? "事故详情"}
-        description="异常事故全字段 + codex 修复记录与进度时间线（服务端已脱敏）。"
-        className="max-w-3xl"
-        footer={
-          <>
-            {selected && selected.status !== "resolved" && (
-              <Button
-                variant="primary"
-                onClick={() => void onResolve(selected)}
-                disabled={resolving}
-              >
-                {resolving ? "处理中…" : "标记已恢复"}
-              </Button>
-            )}
-            <Button variant="ghost" onClick={() => setSelected(null)}>
-              关闭
-            </Button>
-          </>
-        }
+        side="right"
+        srTitle={selected?.user_title ?? "事故详情"}
+        className="oc-surface-popover w-[44rem] max-w-[95vw] bg-surface"
       >
         {selected && (
-          <IncidentDetailBody key={selected.id} id={selected.id} fuse={fuseData ?? null} />
+          <>
+            <div className="flex items-center justify-between gap-3 border-b border-border/80 bg-sidebar/45 px-5 py-4 dark:bg-elevated/45">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="oc-icon-badge oc-icon-badge-accent size-9 shrink-0 rounded-xl">
+                  <Wrench size={16} strokeWidth={1.95} />
+                </span>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="truncate text-title font-semibold tracking-tight text-fg">
+                      {selected.user_title}
+                    </h2>
+                    <Badge tone={INCIDENT_STATUS_META[selected.status]?.tone ?? "neutral"}>
+                      {INCIDENT_STATUS_META[selected.status]?.label ?? selected.status}
+                    </Badge>
+                  </div>
+                  <p className="mt-0.5 text-caption text-muted">
+                    异常事故全字段、codex 修复记录与进度时间线（服务端已脱敏）
+                  </p>
+                </div>
+              </div>
+              <IconButton
+                size="sm"
+                aria-label="关闭"
+                onClick={() => setSelected(null)}
+                className="oc-icon-btn-tactile max-sm:size-11"
+              >
+                <X size={16} />
+              </IconButton>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+              <IncidentDetailBody key={selected.id} id={selected.id} fuse={fuseData ?? null} />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-border/80 bg-sidebar/45 px-5 py-3 dark:bg-elevated/45">
+              {selected.status !== "resolved" && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => void onResolve(selected)}
+                  disabled={resolving}
+                  className="max-sm:min-h-11"
+                >
+                  {resolving ? "处理中…" : "标记已恢复"}
+                </Button>
+              )}
+              <Button variant="ghost" size="sm" onClick={() => setSelected(null)}>
+                关闭
+              </Button>
+            </div>
+          </>
         )}
-      </Modal>
+      </Sheet>
 
       {confirmEl}
       {promptReasonEl}

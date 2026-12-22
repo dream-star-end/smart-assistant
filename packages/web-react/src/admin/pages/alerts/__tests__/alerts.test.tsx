@@ -149,7 +149,7 @@ describe("AlertsPage 分区切换", () => {
     );
   });
 
-  test("规则与覆盖:孤儿事件横幅 + 展示 ops 运维组", async () => {
+  test("规则与覆盖:孤儿事件横幅 + 展示 ops 运维组 + 中文化状态与 JSON 抽屉", async () => {
     renderPage(<AlertsPage />);
     await screen.findByText("ops-tg");
     fireEvent.click(screen.getByRole("tab", { name: "规则与覆盖" }));
@@ -158,26 +158,101 @@ describe("AlertsPage 分区切换", () => {
     expect(screen.getByText(/仅会写入管理员站内信兜底/)).toBeTruthy();
     // 新 ops.* 运维组必须展示(旧 vanilla 漏了它)
     expect(screen.getByText("运维")).toBeTruthy();
-    // FIRING 规则可见
-    expect(screen.getAllByText("FIRING").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText("STALE").length).toBeGreaterThanOrEqual(1);
+    // 中文化表头与状态徽标可见
+    expect(screen.getByText("规则编号")).toBeTruthy();
+    expect(screen.getByText("去重键")).toBeTruthy();
+    expect(screen.getAllByText("触发中").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("陈旧").length).toBeGreaterThanOrEqual(1);
+    // 单元格展示人类摘要而非直接截断 JSON；点击 JSON 按钮打开完整抽屉
+    expect(screen.getByText("关联事故 #9")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "JSON" }));
+    const sheet = await screen.findByRole("dialog", { name: "规则详情 account_pool.all_down" });
+    expect(within(sheet).getByText(/"incident_id": "9"/)).toBeTruthy();
+    fireEvent.click(within(sheet).getByRole("button", { name: "关闭" }));
+
+    // 关键词搜索 + 仅看异常/触发中筛选
+    const search = screen.getByPlaceholderText("搜索规则编号、去重键或详情…");
+    fireEvent.change(search, { target: { value: "legacy" } });
+    fireEvent.keyDown(search, { key: "Enter" });
+    await waitFor(() => expect(screen.queryByText("关联事故 #9")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: /重置筛选/ }));
+    expect(await screen.findByText("关联事故 #9")).toBeTruthy();
   });
 
-  test("行动队列静默按钮打开预填 rule_id 的静默弹窗", async () => {
+  test("事件流:中文化状态、一键重试全部失败项与完整报错抽屉", async () => {
+    const failedRows = [
+      {
+        id: "ob-1",
+        event_type: "payment.failed",
+        severity: "critical",
+        status: "failed",
+        title: "支付网关超时",
+        body: "details",
+        payload: {},
+        channel_id: "1",
+        attempts: 2,
+        last_error: "HTTP 502 Bad Gateway from upstream webhook endpoint",
+        next_attempt_at: "2026-07-10T00:05:00Z",
+        created_at: "2026-07-10T00:00:00Z",
+        sent_at: null,
+      },
+      {
+        id: "ob-2",
+        event_type: "ops.monitor_check_failed",
+        severity: "warning",
+        status: "sent",
+        title: "巡检恢复",
+        body: "",
+        payload: {},
+        channel_id: "1",
+        attempts: 1,
+        last_error: null,
+        next_attempt_at: "2026-07-10T00:05:00Z",
+        created_at: "2026-07-10T00:01:00Z",
+        sent_at: "2026-07-10T00:01:05Z",
+      },
+    ];
+    adminGet.mockImplementation((path: string) => {
+      if (path === "/alerts/outbox") return Promise.resolve({ rows: failedRows, next_before: null });
+      return routeGet(path);
+    });
+    renderPage(<AlertsPage />);
+    await screen.findByText("ops-tg");
+    fireEvent.click(screen.getByRole("tab", { name: "事件流" }));
+    expect(await screen.findByText("失败")).toBeTruthy();
+    expect(screen.getByText("已发送")).toBeTruthy();
+
+    // 点击截断报错打开完整报错抽屉
+    fireEvent.click(screen.getByRole("button", { name: /HTTP 502 Bad Gateway/ }));
+    const errDialog = await screen.findByRole("dialog", { name: "投递报错详情 #ob-1" });
+    expect(within(errDialog).getByText(/完整报错信息/)).toBeTruthy();
+    fireEvent.click(within(errDialog).getAllByRole("button", { name: "关闭" })[0]!);
+
+    // 一键重试全部失败项
+    fireEvent.click(screen.getByRole("button", { name: "一键重试全部失败项（1）" }));
+    await waitFor(() =>
+      expect(adminSend).toHaveBeenCalledWith("POST", "/alerts/outbox/ob-1/retry"),
+    );
+  });
+
+  test("行动队列静默按钮在当前页弹出预填 rule_id 的静默弹窗，不强切 Tab", async () => {
     renderPage(<AlertsPage />);
     await screen.findByText("account_pool.all_down");
+    expect(screen.getByText("ops-tg")).toBeTruthy();
     const freshRow = screen.getByText("account_pool.all_down").closest("li");
     if (!freshRow) throw new Error("fresh action row not found");
     fireEvent.click(within(freshRow).getByRole("button", { name: "静默" }));
     const dialog = await screen.findByRole("dialog", { name: "新建静默" });
     expect((within(dialog).getByDisplayValue("account_pool.all_down") as HTMLInputElement).value).toBe("account_pool.all_down");
     fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    // 仍在当前「通道」Tab，未丢失上下文
+    expect(screen.getByText("ops-tg")).toBeTruthy();
 
     const staleRow = screen.getByText("legacy.retired").closest("li");
     if (!staleRow) throw new Error("stale action row not found");
-    expect(within(staleRow).getByText("STALE")).toBeTruthy();
+    expect(within(staleRow).getByText("陈旧")).toBeTruthy();
     expect(within(staleRow).queryByRole("button", { name: "确认" })).toBeNull();
-    expect(within(staleRow).getByText(/最近一次记录为 FIRING/)).toBeTruthy();
+    expect(within(staleRow).getByText(/最近一次记录为触发中/)).toBeTruthy();
     fireEvent.click(within(staleRow).getByRole("button", { name: "静默" }));
     const reopened = await screen.findByRole("dialog", { name: "新建静默" });
     expect((within(reopened).getByDisplayValue("legacy.retired") as HTMLInputElement).value).toBe("legacy.retired");

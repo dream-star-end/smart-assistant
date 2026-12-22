@@ -1,8 +1,17 @@
-import { Activity, CheckCircle2, Copy, Cpu, Plus, RefreshCw, Server, ShieldAlert, Sparkles, Trash2 } from "lucide-react";
-import { useCallback, useState } from "react";
-import { Badge, Button, Checkbox, Field, Input, Modal, useConfirm, useToast } from "../../../components/ui";
+import { Activity, CheckCircle2, ChevronDown, Copy, Cpu, Plus, RefreshCw, Server, ShieldAlert, Sparkles, Trash2 } from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
+import { Badge, Button, Checkbox, EmptyState, Field, Input, Modal, useConfirm, useToast } from "../../../components/ui";
 import { cn } from "../../../lib/utils";
-import { PageHeader, StatCard, StatCardRow } from "../../components";
+import {
+  type Column,
+  DataTable,
+  FilterBar,
+  PageHeader,
+  SearchInput,
+  StatCard,
+  StatCardRow,
+  TimeAgo,
+} from "../../components";
 import { adminGet, adminSend, apiErrorMessage } from "../../lib/adminApi";
 import { useAdminPoll } from "../../lib/useAdminPoll";
 import { getAdminPage } from "../../routesMeta";
@@ -100,10 +109,26 @@ type RemotePoolResponse = {
 };
 
 const ENGINE_LABELS: Record<string, string> = {
-  cc: "Claude Code (强制交互式 PTY + oc-bridge)",
-  codex: "OpenAI Codex (app-server)",
-  antigravity: "Google Antigravity (agy CLI)",
-  "grok-build": "xAI Grok Build CLI",
+  cc: "Claude Code（交互终端）",
+  codex: "OpenAI Codex",
+  antigravity: "Google Antigravity",
+  "grok-build": "xAI Grok Build",
+};
+
+const NODE_STATUS_LABELS: Record<string, string> = {
+  active: "在线",
+  degraded: "降级",
+  offline: "离线",
+  disabled: "已停用",
+};
+
+const BINDING_STATE_LABELS: Record<string, string> = {
+  active: "活跃",
+  bound: "已绑定",
+  idle: "空闲",
+  isolated: "已隔离",
+  revoked: "已隔离",
+  expired: "已过期",
 };
 
 function profileStatusBadge(p: RemoteAgentProfile) {
@@ -111,13 +136,16 @@ function profileStatusBadge(p: RemoteAgentProfile) {
     return <Badge tone="warning">待重验</Badge>;
   }
   if (p.status === "active") {
-    return <Badge tone="success">{p.status}</Badge>;
+    return <Badge tone="success">可用</Badge>;
   }
   if (p.status === "degraded") {
     return <Badge tone="warning">降级不可用</Badge>;
   }
   if (p.status === "needs_relogin") {
     return <Badge tone="danger">需重新登录</Badge>;
+  }
+  if (p.status === "disabled") {
+    return <Badge tone="neutral">已停用</Badge>;
   }
   return <Badge tone="neutral">{p.status}</Badge>;
 }
@@ -141,6 +169,8 @@ export default function RemotePoolsPage() {
   const [checkedModels, setCheckedModels] = useState<Record<string, boolean>>({});
   const [publishingOffers, setPublishingOffers] = useState(false);
   const [modelQuery, setModelQuery] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [showTechDetail, setShowTechDetail] = useState(false);
 
   const fetcher = useCallback(() => adminGet<RemotePoolResponse>("/api/admin/remote-pool"), []);
   const { data, loading, refresh: reload } = useAdminPoll(fetcher, { intervalMs: 30_000 });
@@ -149,6 +179,60 @@ export default function RemotePoolsPage() {
   const profiles = data?.profiles ?? [];
   const offers = data?.offers ?? [];
   const bindings = data?.bindings ?? [];
+
+  const kw = searchQuery.trim().toLowerCase();
+  const filteredNodes = useMemo(
+    () =>
+      !kw
+        ? nodes
+        : nodes.filter(
+            (n) =>
+              n.label.toLowerCase().includes(kw) ||
+              n.ssh_host.toLowerCase().includes(kw) ||
+              n.ssh_user.toLowerCase().includes(kw),
+          ),
+    [nodes, kw],
+  );
+  const filteredProfiles = useMemo(
+    () =>
+      !kw
+        ? profiles
+        : profiles.filter(
+            (p) =>
+              (p.node_label ?? "").toLowerCase().includes(kw) ||
+              p.profile_name.toLowerCase().includes(kw) ||
+              p.engine.toLowerCase().includes(kw) ||
+              (p.account_hint ?? "").toLowerCase().includes(kw),
+          ),
+    [profiles, kw],
+  );
+  const filteredOffers = useMemo(
+    () =>
+      !kw
+        ? offers
+        : offers.filter(
+            (o) =>
+              o.remote_display_name.toLowerCase().includes(kw) ||
+              o.canonical_model_id.toLowerCase().includes(kw) ||
+              (o.node_label ?? "").toLowerCase().includes(kw) ||
+              (o.engine ?? "").toLowerCase().includes(kw),
+          ),
+    [offers, kw],
+  );
+  const filteredBindings = useMemo(
+    () =>
+      !kw
+        ? bindings
+        : bindings.filter(
+            (b) =>
+              b.operation_id.toLowerCase().includes(kw) ||
+              b.uid.toLowerCase().includes(kw) ||
+              b.session_key.toLowerCase().includes(kw) ||
+              (b.node_label ?? "").toLowerCase().includes(kw) ||
+              b.canonical_model_id.toLowerCase().includes(kw),
+          ),
+    [bindings, kw],
+  );
 
   async function handleCreateNode() {
     if (!label.trim() || !sshHost.trim()) {
@@ -277,8 +361,8 @@ export default function RemotePoolsPage() {
 
   async function handleRevokeBinding(binding: RemoteAgentBinding) {
     const ok = await confirm({
-      title: "强制隔离远端会话绑定",
-      body: `确认将绑定记录 ${binding.session_key} (${binding.operation_id.slice(0, 8)}) 标记为隔离状态（未经远端停止证明不宣称进程已销毁）？`,
+      title: "隔离远端会话绑定",
+      body: `确认将绑定记录 ${binding.session_key} (${binding.operation_id.slice(0, 8)}) 标记为隔离状态？仅隔离路由绑定，不宣称远端进程已销毁。`,
       confirmText: "确认隔离绑定",
       danger: true,
     });
@@ -292,9 +376,165 @@ export default function RemotePoolsPage() {
     }
   }
 
-  const th = "whitespace-nowrap px-3.5 py-2.5 text-left text-caption font-semibold uppercase tracking-wide text-faint";
-  const td = "px-3.5 py-3 align-top";
-  const codeCls = "oc-surface-recessed rounded-md px-1.5 py-0.5 font-mono text-xs text-fg";
+  const codeCls = "oc-surface-recessed rounded-md px-1.5 py-0.5 font-mono text-caption text-fg";
+
+  const profileColumns: Column<RemoteAgentProfile>[] = [
+    {
+      key: "node",
+      title: "节点 / 底座",
+      render: (p) => (
+        <div className="min-w-[10rem]">
+          <div className="font-semibold text-fg">{p.node_label ?? p.node_id.slice(0, 8)}</div>
+          <div className="text-caption text-muted">
+            {ENGINE_LABELS[p.engine] ?? p.engine} · <code className="font-mono">{p.profile_name}</code>
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: "account",
+      title: "账号 / 套餐",
+      render: (p) => (
+        <div>
+          <div>{p.account_hint ?? "—"}</div>
+          <div className="text-caption text-muted">
+            {p.plan_type ?? "pro"}
+            {p.cli_version ? ` · ${p.cli_version}` : ""}
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: "runner",
+      title: "运行模式",
+      width: 108,
+      render: () => <Badge tone="success">交互终端</Badge>,
+    },
+    {
+      key: "quota",
+      title: "额度窗口",
+      render: (p) =>
+        p.quota_windows.length === 0 ? (
+          <span className="text-meta text-muted">待上报</span>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {p.quota_windows.map((w) => {
+              const fill = w.usedPct != null ? Math.max(0, Math.min(100, w.usedPct)) : null;
+              const barTone =
+                fill != null && fill >= 95 ? "bg-danger" : fill != null && fill >= 80 ? "bg-warning" : "bg-accent";
+              return (
+                <div key={w.label} className="flex flex-col gap-1">
+                  <Badge tone="neutral" className="tabular-nums">
+                    {w.label}: {w.usedPct != null ? `${w.usedPct}%` : "—"}
+                  </Badge>
+                  {fill != null && (
+                    <div className="h-1 w-20 overflow-hidden rounded-full bg-hover/90">
+                      <div className={`oc-progress-fill h-full rounded-full ${barTone}`} style={{ width: `${fill}%` }} />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ),
+    },
+    {
+      key: "slots",
+      title: "槽位占用",
+      render: (p) => (
+        <span className="whitespace-nowrap text-meta tabular-nums text-muted">
+          热驻留 <b className="text-fg">{p.hot_slots}/{p.max_hot_slots}</b> · 活跃{" "}
+          <b className="text-fg">{p.active_slots}/{p.max_active_slots}</b>
+        </span>
+      ),
+    },
+    {
+      key: "status",
+      title: "状态",
+      render: (p) => (
+        <div>
+          {profileStatusBadge(p)}
+          {p.last_error ? (
+            <div className="mt-1 max-w-[16rem] truncate text-caption text-danger" title={p.last_error}>
+              {p.last_error}
+            </div>
+          ) : null}
+        </div>
+      ),
+    },
+    {
+      key: "actions",
+      title: "操作",
+      align: "right",
+      render: (p) => (
+        <div className="flex justify-end gap-1.5 whitespace-nowrap">
+          <Button variant="primary" size="sm" onClick={() => openPublishModal(p)}>
+            勾选模型上架 ({p.discovered_models.length})
+          </Button>
+          <Button variant="secondary" size="sm" onClick={() => handleToggleProfileStatus(p)}>
+            {p.status === "disabled" ? "启用" : "停用"}
+          </Button>
+        </div>
+      ),
+    },
+  ];
+
+  const bindingColumns: Column<RemoteAgentBinding>[] = [
+    {
+      key: "operation_id",
+      title: "操作编号",
+      width: 112,
+      render: (b) => <code className="font-mono text-caption">{b.operation_id.slice(0, 8)}</code>,
+    },
+    {
+      key: "session",
+      title: "用户与会话",
+      render: (b) => (
+        <span className="text-meta">
+          用户 #{b.uid} · <code className="font-mono text-caption">{b.session_key}</code>
+        </span>
+      ),
+    },
+    {
+      key: "target",
+      title: "节点与模型",
+      render: (b) => (
+        <span className="text-meta">
+          {b.node_label ?? "—"} · <code className="font-mono text-caption">{b.canonical_model_id}</code>
+        </span>
+      ),
+    },
+    {
+      key: "state",
+      title: "状态与代次",
+      width: 136,
+      render: (b) => (
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <Badge tone={b.state === "active" || b.state === "bound" ? "success" : "neutral"} size="sm">
+            {BINDING_STATE_LABELS[b.state] ?? b.state}
+          </Badge>
+          <span className="text-caption tabular-nums text-muted">第 {b.generation} 代</span>
+        </span>
+      ),
+    },
+    {
+      key: "expires_at",
+      title: "租约到期",
+      width: 120,
+      render: (b) => <TimeAgo value={b.expires_at} className="text-meta tabular-nums" />,
+    },
+    {
+      key: "actions",
+      title: "操作",
+      align: "right",
+      width: 116,
+      render: (b) => (
+        <Button variant="secondary" size="sm" onClick={() => handleRevokeBinding(b)}>
+          <ShieldAlert size={13} /> 隔离绑定
+        </Button>
+      ),
+    },
+  ];
 
   const existingEnabledByUpstream = new Map<string, boolean>(
     selectedProfile
@@ -350,43 +590,74 @@ export default function RemotePoolsPage() {
           tone="accent"
           label="在线远端节点"
           value={`${nodes.filter((n) => n.status === "active").length} / ${nodes.length}`}
-          hint="SSH ControlMaster 常驻通道"
+          hint="常驻 SSH 隧道连通"
         />
         <StatCard
           icon={Cpu}
           tone="info"
-          label="已探测底座 Profile"
+          label="已探测远端底座"
           value={String(profiles.length)}
-          hint="支持 cc / codex / antigravity / grok-build"
+          hint="覆盖 Claude / Codex / Antigravity / Grok"
         />
         <StatCard
           icon={Sparkles}
           tone="success"
           label="已上架「远端」模型"
           value={String(offers.filter((o) => o.enabled).length)}
-          hint="过渡期前端显示名自动带「远端」后缀"
+          hint="用户选择器自动附加「远端」标识"
         />
         <StatCard
           icon={Activity}
           tone="neutral"
           label="活跃热驻留会话"
           value={String(bindings.length)}
-          hint="24h 滑动租约 · Stop 仅中断回合不杀会话"
+          hint="24h 滑动租约 · 停止仅中断当前回合"
         />
       </StatCardRow>
 
-      <div className="oc-callout oc-callout-success flex items-start gap-2.5 rounded-xl px-4 py-3 text-sm text-fg">
-        <span className="oc-icon-badge oc-icon-badge-success mt-0.5 size-6 rounded-md">
-          <CheckCircle2 size={14} strokeWidth={2} />
-        </span>
-        <div className="min-w-0 flex-1 leading-relaxed">
-          <strong>CC 交互模式铁律门禁已开启：</strong>
-          所有远端 <code className={codeCls}>cc</code> (Claude Code) 节点 100% 强制通过{" "}
-          <code className={codeCls}>tmux PTY + oc-bridge Hook</code> 交互式终端会话驱动，严禁退化为{" "}
-          <code className={codeCls}>claude -p</code> print 模式；模型勾选上架后，用户选择器将自动呈现为{" "}
-          <strong>「模型名 远端」</strong>。
+      <div className="oc-callout oc-callout-success flex flex-col gap-2 rounded-xl px-4 py-3 text-meta text-fg">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="oc-icon-badge oc-icon-badge-success size-6 shrink-0 rounded-md">
+              <CheckCircle2 size={14} strokeWidth={2} />
+            </span>
+            <span className="leading-relaxed">
+              所有远端 Claude 节点均以交互终端模式运行；勾选上架的模型会自动显示为<strong>「模型名 远端」</strong>。
+            </span>
+          </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-expanded={showTechDetail}
+            onClick={() => setShowTechDetail((v) => !v)}
+            className="gap-1 text-muted"
+          >
+            技术说明
+            <ChevronDown size={13} className={cn("transition-transform duration-150", showTechDetail && "rotate-180")} />
+          </Button>
         </div>
+        {showTechDetail && (
+          <p className="border-t border-border/60 pt-2 text-caption leading-relaxed text-muted">
+            远端 <code className={codeCls}>cc</code>（Claude Code）节点通过{" "}
+            <code className={codeCls}>tmux PTY + oc-bridge Hook</code> 交互式终端会话驱动，不会退化为单次{" "}
+            <code className={codeCls}>claude -p</code> 打印模式；模型勾选后统一写入模型目录并随热驻留租约调度。
+          </p>
+        )}
       </div>
+
+      <FilterBar activeCount={kw ? 1 : 0} onReset={() => setSearchQuery("")}>
+        <SearchInput
+          value={searchQuery}
+          onChange={setSearchQuery}
+          debounceMs={0}
+          placeholder="搜索节点、账号、底座、模型或会话…"
+        />
+        {kw && (
+          <span className="text-meta tabular-nums text-faint">
+            节点 {filteredNodes.length} · 底座 {filteredProfiles.length} · 绑定 {filteredBindings.length}
+          </span>
+        )}
+      </FilterBar>
 
       {/* 1. 远端节点列表 */}
       <section className="flex flex-col gap-3">
@@ -394,33 +665,44 @@ export default function RemotePoolsPage() {
           <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-lg">
             <Server size={14} strokeWidth={2} />
           </span>
-          <h3 className="text-base font-semibold tracking-tight text-fg tabular-nums">
-            远端主机节点 ({nodes.length})
+          <h3 className="text-section font-semibold tracking-tight text-fg tabular-nums">
+            远端主机节点 ({filteredNodes.length})
           </h3>
         </div>
-        {nodes.length === 0 ? (
-          <div className="oc-surface-card rounded-xl border-dashed p-6 text-center text-sm text-muted">
-            暂无远端节点，点击右上角「添加远端节点」接入谷歌云或海外开发机（如 cc5-us）。
+        {filteredNodes.length === 0 ? (
+          <div className="oc-surface-card rounded-xl">
+            <EmptyState
+              icon={Server}
+              title={kw ? "没有匹配的远端节点" : "暂无远端节点"}
+              hint={kw ? "可尝试更换搜索关键词或清空筛选" : "点击右上角「添加远端节点」接入海外开发机或云服务器。"}
+              action={
+                !kw ? (
+                  <Button variant="primary" size="sm" onClick={() => setShowAddModal(true)}>
+                    <Plus size={14} /> 添加远端节点
+                  </Button>
+                ) : undefined
+              }
+            />
           </div>
         ) : (
           <div className="grid gap-3">
-            {nodes.map((n) => (
+            {filteredNodes.map((n) => (
               <div key={n.id} className="oc-surface-card oc-surface-card-hover flex min-w-0 flex-col gap-3 rounded-xl p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex min-w-0 flex-wrap items-center gap-2.5">
                     <span className={cn("oc-icon-badge size-8 rounded-lg", n.status === "active" ? "oc-icon-badge-success" : "oc-icon-badge-warning")}>
                       <Server size={15} strokeWidth={1.9} />
                     </span>
-                    <strong className="text-base font-semibold tracking-tight text-fg">{n.label}</strong>
+                    <strong className="text-body font-semibold tracking-tight text-fg">{n.label}</strong>
                     <code className={cn(codeCls, "break-all")}>
                       {n.ssh_user}@{n.ssh_host}:{n.ssh_port}
                     </code>
                     <Badge tone={n.status === "active" ? "success" : "warning"}>
-                      {n.status === "active" ? "在线 (active)" : n.status}
+                      {NODE_STATUS_LABELS[n.status] ?? n.status}
                     </Badge>
                     {n.rtt_ms_p50 != null && (
-                      <span className="text-xs text-muted tabular-nums">
-                        RTT p50: {n.rtt_ms_p50}ms / p95: {n.rtt_ms_p95 ?? "-"}ms
+                      <span className="text-caption text-muted tabular-nums">
+                        延迟 p50 {n.rtt_ms_p50}ms / p95 {n.rtt_ms_p95 ?? "—"}ms
                       </span>
                     )}
                   </div>
@@ -438,13 +720,13 @@ export default function RemotePoolsPage() {
                     </Button>
                   </div>
                 </div>
-                <div className="oc-code-shell flex flex-wrap items-center gap-2 px-3 py-2 text-xs text-muted">
+                <div className="oc-code-shell flex flex-wrap items-center gap-2 px-3 py-2 text-caption text-muted">
                   <span className="min-w-0 max-w-full">
-                    HostKey: <code className="break-all font-mono text-fg">{n.host_key_fp}</code>
+                    主机指纹：<code className="break-all font-mono text-fg">{n.host_key_fp}</code>
                   </span>
                   <span className="text-faint">·</span>
-                  <span>受限公钥一键部署命令：</span>
-                  <code className="min-w-0 max-w-full sm:max-w-[520px] truncate font-mono text-[11px] text-fg">
+                  <span>公钥部署命令：</span>
+                  <code className="min-w-0 max-w-full truncate font-mono text-caption text-fg sm:max-w-[520px]">
                     {n.install_command}
                   </code>
                   <Button
@@ -453,7 +735,7 @@ export default function RemotePoolsPage() {
                     className="ml-auto"
                     onClick={() => {
                       void navigator.clipboard?.writeText(n.install_command);
-                      toast("已复制受限 authorized_keys 安装命令", "success");
+                      toast("已复制公钥安装命令", "success");
                     }}
                   >
                     <Copy size={12} /> 复制命令
@@ -471,137 +753,47 @@ export default function RemotePoolsPage() {
           <span className="oc-icon-badge oc-icon-badge-info size-7 rounded-lg">
             <Cpu size={14} strokeWidth={2} />
           </span>
-          <h3 className="text-base font-semibold tracking-tight text-fg tabular-nums">
-            已探测远端底座 Profile 与额度窗口 ({profiles.length})
+          <h3 className="text-section font-semibold tracking-tight text-fg tabular-nums">
+            已探测远端底座与额度窗口 ({filteredProfiles.length})
           </h3>
         </div>
-        {profiles.length === 0 ? (
-          <div className="oc-surface-card rounded-xl border-dashed p-5 text-sm text-muted">
-            添加节点后点击「自动探测底座与模型」，系统将自动识别节点上的{" "}
-            <code className={codeCls}>cc</code>、<code className={codeCls}>codex</code>、
-            <code className={codeCls}>antigravity</code>、<code className={codeCls}>grok-build</code>{" "}
-            登录态与可用模型。
-          </div>
-        ) : (
-          <div className="oc-surface-card overflow-hidden rounded-xl">
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-sm text-fg">
-                <thead className="bg-sidebar/85 dark:bg-elevated/85">
-                  <tr className="border-b border-border">
-                    <th className={th}>节点 / 底座</th>
-                    <th className={th}>账号 / 套餐</th>
-                    <th className={th}>运行模式</th>
-                    <th className={th}>5h / 7d 额度窗口</th>
-                    <th className={th}>热驻留 / 活跃槽位</th>
-                    <th className={th}>状态</th>
-                    <th className={th}>操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/60">
-                  {profiles.map((p) => (
-                    <tr key={p.id} className="transition-colors hover:bg-hover/65">
-                      <td className={td}>
-                        <div>
-                          <strong>{p.node_label ?? p.node_id.slice(0, 8)}</strong>
-                        </div>
-                        <div className="text-xs text-muted">
-                          {ENGINE_LABELS[p.engine] ?? p.engine} · <code className="font-mono">{p.profile_name}</code>
-                        </div>
-                      </td>
-                      <td className={td}>
-                        <div>{p.account_hint ?? "-"}</div>
-                        <div className="text-xs text-muted">
-                          {p.plan_type ?? "pro"} · {p.cli_version ?? ""}
-                        </div>
-                      </td>
-                      <td className={td}>
-                        <Badge tone="success">
-                          {p.engine === "cc" ? "interactive (tmux+oc-bridge)" : p.runner_mode}
-                        </Badge>
-                      </td>
-                      <td className={td}>
-                        {p.quota_windows.length === 0 ? (
-                          <span className="text-muted">待上报</span>
-                        ) : (
-                          <div className="flex flex-wrap gap-2">
-                            {p.quota_windows.map((w) => {
-                              const fill = w.usedPct != null ? Math.max(0, Math.min(100, w.usedPct)) : null;
-                              const barTone = fill != null && fill >= 95 ? "bg-danger" : fill != null && fill >= 80 ? "bg-warning" : "bg-accent";
-                              return (
-                                <div key={w.label} className="flex flex-col gap-1">
-                                  <Badge tone="neutral" className="tabular-nums">
-                                    {w.label}: {w.usedPct != null ? `${w.usedPct}%` : "-"}
-                                  </Badge>
-                                  {fill != null && (
-                                    <div className="h-1 w-20 overflow-hidden rounded-full bg-hover/90">
-                                      <div className={`oc-progress-fill h-full rounded-full ${barTone}`} style={{ width: `${fill}%` }} />
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </td>
-                      <td className={td}>
-                        <code className="font-mono text-xs tabular-nums">
-                          hot {p.hot_slots}/{p.max_hot_slots}
-                        </code>{" "}
-                        ·{" "}
-                        <code className="font-mono text-xs tabular-nums">
-                          act {p.active_slots}/{p.max_active_slots}
-                        </code>
-                      </td>
-                      <td className={td}>
-                        {profileStatusBadge(p)}
-                        {p.last_error ? (
-                          <div className="mt-1 max-w-[16rem] truncate text-[11px] text-danger" title={p.last_error}>
-                            {p.last_error}
-                          </div>
-                        ) : null}
-                      </td>
-                      <td className={td}>
-                        <div className="flex gap-1.5">
-                          <Button variant="primary" size="sm" onClick={() => openPublishModal(p)}>
-                            勾选模型上架 ({p.discovered_models.length})
-                          </Button>
-                          <Button variant="secondary" size="sm" onClick={() => handleToggleProfileStatus(p)}>
-                            {p.status === "disabled" ? "启用" : "停用"}
-                          </Button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
+        <DataTable
+          columns={profileColumns}
+          rows={filteredProfiles}
+          rowKey={(p) => p.id}
+          loading={loading && !data}
+          emptyTitle={kw ? "没有匹配的远端底座" : "尚未探测到远端底座"}
+          emptyHint={
+            kw
+              ? "可尝试更换搜索关键词"
+              : "添加节点后点击「自动探测底座与模型」，系统将自动识别节点上已登录的底座与可用模型。"
+          }
+        />
       </section>
 
       {/* 3. 已上架的过渡期远端模型预览 */}
-      {offers.length > 0 && (
+      {filteredOffers.length > 0 && (
         <section className="flex flex-col gap-3">
           <div className="flex items-center gap-2.5">
             <span className="oc-icon-badge oc-icon-badge-success size-7 rounded-lg">
               <Sparkles size={14} strokeWidth={2} />
             </span>
-            <h3 className="text-base font-semibold tracking-tight text-fg">
-              已上架远端模型（前端模型选择器自动带「远端」后缀）
+            <h3 className="text-section font-semibold tracking-tight text-fg">
+              已上架远端模型（前端选择器自动附加「远端」标识）
             </h3>
           </div>
           <div className="flex flex-wrap gap-2.5">
-            {offers.map((o) => (
-              <div key={o.id} className="oc-surface-card oc-surface-card-hover rounded-xl px-3.5 py-2.5 text-sm">
+            {filteredOffers.map((o) => (
+              <div key={o.id} className="oc-surface-card oc-surface-card-hover rounded-xl px-3.5 py-2.5 text-body">
                 <div className="flex items-center gap-2">
                   <strong className="text-fg">{o.remote_display_name}</strong>
                   <Badge tone={o.enabled ? "success" : "neutral"} size="sm">
                     {o.enabled ? "已上架" : "已下架"}
                   </Badge>
                 </div>
-                <div className="mt-1 text-xs text-muted">
-                  Catalog ID: <code className="font-mono text-fg">{o.canonical_model_id}</code> · 节点:{" "}
-                  {o.node_label ?? "-"} ({o.engine})
+                <div className="mt-1 text-caption text-muted">
+                  模型 ID：<code className="font-mono text-fg">{o.canonical_model_id}</code> · 节点：
+                  {o.node_label ?? "—"}（{o.engine}）
                 </div>
               </div>
             ))}
@@ -616,50 +808,17 @@ export default function RemotePoolsPage() {
             <span className="oc-icon-badge oc-icon-badge-warning size-7 rounded-lg">
               <Activity size={14} strokeWidth={2} />
             </span>
-            <h3 className="text-base font-semibold tracking-tight text-fg tabular-nums">
-              活跃远端会话绑定 ({bindings.length})
+            <h3 className="text-section font-semibold tracking-tight text-fg tabular-nums">
+              活跃远端会话绑定 ({filteredBindings.length})
             </h3>
           </div>
-          <div className="oc-surface-card overflow-hidden rounded-xl">
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-sm text-fg">
-                <thead className="bg-sidebar/85 dark:bg-elevated/85">
-                  <tr className="border-b border-border">
-                    <th className={th}>Operation ID</th>
-                    <th className={th}>UID / SessionKey</th>
-                    <th className={th}>节点 / 模型</th>
-                    <th className={th}>状态 / Generation</th>
-                    <th className={th}>租约到期</th>
-                    <th className={th}>操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/60">
-                  {bindings.map((b) => (
-                    <tr key={b.operation_id} className="transition-colors hover:bg-hover/65">
-                      <td className={td}>
-                        <code className="font-mono text-xs">{b.operation_id.slice(0, 8)}</code>
-                      </td>
-                      <td className={td}>
-                        UID {b.uid} · <code className="font-mono text-xs">{b.session_key}</code>
-                      </td>
-                      <td className={td}>
-                        {b.node_label ?? "-"} · <code className="font-mono text-xs">{b.canonical_model_id}</code>
-                      </td>
-                      <td className={td}>
-                        {b.state} (gen {b.generation})
-                      </td>
-                      <td className={`${td} tabular-nums`}>{new Date(b.expires_at).toLocaleString()}</td>
-                      <td className={td}>
-                        <Button variant="secondary" size="sm" onClick={() => handleRevokeBinding(b)}>
-                          <ShieldAlert size={13} /> 强制销毁
-                        </Button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          <DataTable
+            columns={bindingColumns}
+            rows={filteredBindings}
+            rowKey={(b) => b.operation_id}
+            loading={loading && !data}
+            emptyTitle="没有匹配的会话绑定"
+          />
         </section>
       )}
 
@@ -683,7 +842,7 @@ export default function RemotePoolsPage() {
         }
       >
         <div className="grid gap-3">
-          <Field label="节点标签 (Label)">
+          <Field label="节点名称">
             <Input className="oc-field-control" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="例如：cc5-us-gcp-1" />
           </Field>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-[2fr_1fr_1fr]">
@@ -730,13 +889,7 @@ export default function RemotePoolsPage() {
             ? `勾选模型上架 — ${selectedProfile.node_label ?? ""} (${selectedProfile.engine}/${selectedProfile.profile_name})`
             : "勾选模型上架"
         }
-        description={
-          <>
-            勾选后将以单事务写入 <code className="font-mono text-fg">model_catalog</code> (
-            <code className="font-mono text-fg">placement=&apos;remote_pool&apos;</code>
-            )，并在前端模型选择器中自动附加「<strong className="text-fg">远端</strong>」后缀。
-          </>
-        }
+        description="勾选后将同步上架至模型目录，并在前端模型选择器中自动附加「远端」标识。"
         toolbar={
           <div className="oc-surface-recessed mx-1 mb-3 flex flex-col gap-2.5 rounded-xl p-3">
             <Input
@@ -788,9 +941,11 @@ export default function RemotePoolsPage() {
       >
         <div className="grid gap-2">
           {filteredModels.length === 0 && (
-            <div className="oc-surface-card rounded-xl border-dashed p-6 text-center text-sm text-muted">
-              {allModels.length === 0 ? "该底座尚未探测到可用模型。" : "没有匹配的模型，换个关键词试试。"}
-            </div>
+            <EmptyState
+              icon={Sparkles}
+              title={allModels.length === 0 ? "尚未探测到可用模型" : "没有匹配的模型"}
+              hint={allModels.length === 0 ? "请先在节点卡片点击「自动探测底座与模型」。" : "换个关键词试试。"}
+            />
           )}
           {filteredModels.map((m) => {
             const remoteSlug = m.recommended_remote_slug ?? `${m.upstream_model_id}-remote`;

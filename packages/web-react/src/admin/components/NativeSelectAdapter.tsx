@@ -1,4 +1,4 @@
-import { type ChangeEvent, Children, Fragment, type ReactNode, type SelectHTMLAttributes, forwardRef, isValidElement, useMemo, } from "react";
+import { type ChangeEvent, Children, Fragment, type ReactNode, type SelectHTMLAttributes, forwardRef, isValidElement, useMemo, useState } from "react";
 import { Select } from "../../components/ui";
 import type { SelectOption } from "../../components/ui/Select";
 
@@ -80,12 +80,15 @@ export const NativeSelectAdapter = forwardRef<HTMLButtonElement, NativeSelectAda
     ref,
   ) => {
     const options = useMemo(() => extractOptionsFromChildren(children), [children]);
-    const stringValue =
-      value !== undefined
-        ? String(value)
-        : defaultValue !== undefined
-          ? String(defaultValue)
-          : (options[0]?.value ?? "");
+    const isControlled = value !== undefined;
+    const [internalValue, setInternalValue] = useState<string>(() =>
+      defaultValue !== undefined ? String(defaultValue) : (options[0]?.value ?? ""),
+    );
+    const uncontrolledValue =
+      internalValue !== "" || options.some((o) => o.value === internalValue)
+        ? internalValue
+        : (options[0]?.value ?? "");
+    const stringValue = isControlled ? String(value) : uncontrolledValue;
 
     return (
       <Select
@@ -104,6 +107,7 @@ export const NativeSelectAdapter = forwardRef<HTMLButtonElement, NativeSelectAda
         selectClassName={className}
         options={options}
         onValueChange={(nextValue) => {
+          if (!isControlled) setInternalValue(nextValue);
           onChange?.({
             target: { value: nextValue, name: name ?? "" },
             currentTarget: { value: nextValue, name: name ?? "" },

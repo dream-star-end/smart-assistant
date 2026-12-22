@@ -1,6 +1,6 @@
 import { AlertTriangle, RotateCw, ScrollText } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Badge, Button, Input, Modal, useToast } from "../../../components/ui";
+import { Badge, Button, Input, useToast } from "../../../components/ui";
 import {
   type Column,
   CopyChip,
@@ -11,6 +11,7 @@ import {
   TimeAgo,
 } from "../../components";
 import { adminGet, apiErrorMessage } from "../../lib/adminApi";
+import { AuditDetailSheet } from "./detailHelpers";
 import { buildDiffRows, DiffTable } from "./diff";
 
 const PAGE_SIZE = 100;
@@ -48,6 +49,21 @@ function toIso(local: string): string {
   return Number.isNaN(d.getTime()) ? "" : d.toISOString();
 }
 
+/** 列表用简明变更摘要，替代裸 JSON 截断。 */
+function summarizeDiff(before: unknown, after: unknown): string {
+  const rows = buildDiffRows(before, after);
+  if (rows.length === 0) return "—";
+  const changed = rows.filter((r) => r.changed);
+  if (changed.length === 0) return `共 ${rows.length} 项（无字段变化）`;
+  const names = changed
+    .slice(0, 2)
+    .map((r) => r.key)
+    .join("、");
+  return changed.length > 2
+    ? `变更 ${names} 等 ${changed.length} 项`
+    : `变更 ${names}`;
+}
+
 /** before/after 顶层对比表 + 变更行高亮。 */
 function DiffBody({ row }: { row: AdminAuditRow }) {
   const rows = buildDiffRows(row.before, row.after);
@@ -56,18 +72,11 @@ function DiffBody({ row }: { row: AdminAuditRow }) {
       {/* 元信息 */}
       <div className="oc-surface-recessed divide-y divide-border/60 rounded-xl px-4 py-1">
         <KeyValue label="动作" value={<Badge tone="accent">{row.action}</Badge>} />
-        <KeyValue
-          label="操作者"
-          value={<CopyChip value={row.admin_id} />}
-        />
+        <KeyValue label="操作者" value={<CopyChip value={row.admin_id} />} />
         <KeyValue
           label="对象"
           value={
-            row.target ? (
-              <CopyChip value={row.target} />
-            ) : (
-              <span className="text-faint">—</span>
-            )
+            row.target ? <CopyChip value={row.target} /> : <span className="text-faint">—</span>
           }
         />
         <KeyValue
@@ -75,10 +84,8 @@ function DiffBody({ row }: { row: AdminAuditRow }) {
           value={<span className="font-mono text-meta tabular-nums">{row.ip ?? "—"}</span>}
         />
         <KeyValue
-          label="User-Agent"
-          value={
-            <span className="break-all text-meta text-muted">{row.user_agent ?? "—"}</span>
-          }
+          label="客户端标识"
+          value={<span className="break-all text-meta text-muted">{row.user_agent ?? "—"}</span>}
         />
         <KeyValue
           label="时间"
@@ -117,7 +124,7 @@ export function AdminAuditTab() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
-  const [selected, setSelected] = useState<AdminAuditRow | null>(null);
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
 
   // 提交的过滤(或手动刷新)变化 → 废弃在飞、重拉第一页。
   useEffect(() => {
@@ -126,6 +133,7 @@ export function AdminAuditTab() {
     setError(null);
     setRows([]);
     setCursor(null);
+    setSelectedIndex(null);
     (async () => {
       try {
         const data = await adminGet<AuditResp>("/audit", {
@@ -148,7 +156,6 @@ export function AdminAuditTab() {
     return () => {
       alive = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filter, reloadTick]);
 
   const loadMore = async () => {
@@ -193,6 +200,11 @@ export function AdminAuditTab() {
     if (e.key === "Enter") apply();
   };
 
+  const selected =
+    selectedIndex !== null && selectedIndex >= 0 && selectedIndex < rows.length
+      ? rows[selectedIndex]!
+      : null;
+
   const columns: Column<AdminAuditRow>[] = [
     {
       key: "admin_id",
@@ -211,6 +223,18 @@ export function AdminAuditTab() {
         r.target ? <CopyChip value={r.target} /> : <span className="text-faint">—</span>,
     },
     {
+      key: "summary",
+      title: "变更摘要",
+      render: (r) => {
+        const s = summarizeDiff(r.before, r.after);
+        return (
+          <span className="block max-w-[16rem] truncate text-meta text-muted" title={s}>
+            {s}
+          </span>
+        );
+      },
+    },
+    {
       key: "ip",
       title: "IP",
       cellClassName: "font-mono text-meta tabular-nums text-muted",
@@ -226,13 +250,13 @@ export function AdminAuditTab() {
       key: "_diff",
       title: "",
       align: "right",
-      render: (r) => (
+      render: (_r, idx) => (
         <Button
           variant="ghost"
           size="sm"
           onClick={(e) => {
             e.stopPropagation();
-            setSelected(r);
+            setSelectedIndex(idx);
           }}
         >
           查看 diff
@@ -288,10 +312,10 @@ export function AdminAuditTab() {
             aria-label="结束时间"
           />
         </label>
-        <Button variant="primary" size="sm" onClick={apply}>
+        <Button variant="primary" size="sm" onClick={apply} className="max-sm:min-h-11">
           查询
         </Button>
-        <Button variant="ghost" size="sm" onClick={clear}>
+        <Button variant="ghost" size="sm" onClick={clear} className="max-sm:min-h-11">
           重置
         </Button>
         <Button
@@ -300,7 +324,7 @@ export function AdminAuditTab() {
           onClick={() => setReloadTick((t) => t + 1)}
           title="刷新"
           aria-label="刷新"
-          className="oc-icon-btn-tactile"
+          className="oc-icon-btn-tactile max-sm:min-h-11"
         >
           <RotateCw size={15} className={loading ? "animate-spin" : undefined} />
         </Button>
@@ -322,12 +346,12 @@ export function AdminAuditTab() {
 
       <SectionCard
         title="管理操作记录"
-        hint="记录后台管理员写操作，点击行或「查看 diff」核对变更前后字段"
+        hint="记录后台管理员写操作，点击行或「查看 diff」在右侧抽屉连续翻阅变更对比"
         icon={ScrollText}
         iconTone="accent"
         action={
           !loading && (
-            <span className="oc-badge-craft rounded-full bg-hover px-2.5 py-0.5 font-mono text-caption text-muted tabular-nums">
+            <span className="oc-badge-craft rounded-full bg-hover px-2.5 py-0.5 font-mono text-caption tabular-nums text-muted">
               已加载 {rows.length.toLocaleString("zh-CN")} 条
             </span>
           )
@@ -335,14 +359,14 @@ export function AdminAuditTab() {
         bodyClassName="p-0"
       >
         <DataTable
+          variant="embedded"
           columns={columns}
           rows={rows}
           rowKey={(r) => r.id}
           loading={loading}
-          onRowClick={(r) => setSelected(r)}
+          onRowClick={(_r, idx) => setSelectedIndex(idx)}
           emptyTitle="暂无审计记录"
           emptyHint="调整过滤条件或稍后再试。"
-          className="rounded-none border-0 shadow-none"
           footer={
             cursor ? (
               <div className="flex justify-center">
@@ -355,20 +379,22 @@ export function AdminAuditTab() {
         />
       </SectionCard>
 
-      <Modal
+      <AuditDetailSheet
         open={selected !== null}
-        onOpenChange={(o) => !o && setSelected(null)}
+        onClose={() => setSelectedIndex(null)}
         title="审计变更对比"
-        description="合并 before / after 顶层字段,变更项高亮(不递归深 diff)。"
-        className="max-w-3xl"
-        footer={
-          <Button variant="ghost" onClick={() => setSelected(null)}>
-            关闭
-          </Button>
+        description="合并 before / after 顶层字段，变更项高亮；支持 ← / → 快捷翻阅"
+        icon={ScrollText}
+        iconTone="accent"
+        index={selectedIndex ?? -1}
+        total={rows.length}
+        onPrev={() => setSelectedIndex((i) => (i !== null && i > 0 ? i - 1 : i))}
+        onNext={() =>
+          setSelectedIndex((i) => (i !== null && i < rows.length - 1 ? i + 1 : i))
         }
       >
         {selected && <DiffBody row={selected} />}
-      </Modal>
+      </AuditDetailSheet>
     </div>
   );
 }

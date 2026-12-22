@@ -23,6 +23,7 @@ import {
 import {
   type Column,
   DataTable,
+  FilterBar,
   KeyValue,
   Pagination,
   SectionCard,
@@ -184,7 +185,7 @@ export function HistoryTable({ reloadKey }: { reloadKey: number }) {
       key: "title",
       title: "标题",
       render: (m) => (
-        <span className="line-clamp-1 max-w-[20rem] text-fg" title={m.title}>
+        <span className="line-clamp-1 max-w-xs text-fg" title={m.title}>
           {m.title}
         </span>
       ),
@@ -248,49 +249,10 @@ export function HistoryTable({ reloadKey }: { reloadKey: number }) {
     { key: "read_rate", title: "已读率", align: "right", cellClassName: "tabular-nums", render: (row) => rate(row.read_rate) },
   ];
 
+  const activeFilterCount = (category ? 1 : 0) + (sourceType.trim() ? 1 : 0);
+
   return (
     <div className="flex flex-col gap-5">
-      <SectionCard
-        title="30 天触达效果"
-        hint="仅使用发送时不可变受众快照；历史缺失不猜测"
-        icon={BarChart3}
-        iconTone="info"
-      >
-        {statsError ? (
-          <div className="oc-callout oc-callout-danger rounded-xl px-3.5 py-2.5 text-body text-danger">
-            加载失败：{apiErrorMessage(statsError, "统计加载失败")}
-          </div>
-        ) : (
-          <div className="flex flex-col gap-4">
-            <StatCardRow>
-              <StatCard label="消息" value={stats?.read_funnel.messages ?? 0} icon={MessageSquare} tone="neutral" loading={statsLoading} />
-              <StatCard label="发送收件" value={stats?.read_funnel.recipients ?? 0} icon={Users} tone="info" loading={statsLoading} />
-              <StatCard label="已读" value={stats?.read_funnel.reads ?? 0} icon={Eye} tone="success" hint={rate(stats?.read_funnel.read_rate ?? null)} loading={statsLoading} />
-              <StatCard label="后续行动" value="不可用" icon={TriangleAlert} tone="neutral" hint="尚无可靠 action 归因，不伪造转化" loading={statsLoading} />
-            </StatCardRow>
-            {stats && stats.snapshot_coverage.legacy_unavailable_messages > 0 && (
-              <div className="oc-callout oc-callout-info rounded-xl px-3.5 py-2.5 text-meta tabular-nums text-muted">
-                快照覆盖：{stats.snapshot_coverage.captured_messages} 条已固化；{stats.snapshot_coverage.legacy_unavailable_messages} 条历史消息不可计算收件/已读率。
-              </div>
-            )}
-            {stats && (stats.recipient_load.over_20 > 0 || stats.recipient_load.over_100 > 0) && (
-              <div className="oc-callout oc-callout-warning rounded-xl px-3.5 py-2.5 text-meta tabular-nums text-fg">
-                高负荷提示：{stats.recipient_load.over_20} 位用户近30天收到超过20条，{stats.recipient_load.over_100} 位超过100条；p50 {stats.recipient_load.p50}、p90 {stats.recipient_load.p90}、最高 {stats.recipient_load.max}。仅透明提示，不自动硬频控。
-              </div>
-            )}
-            <div className="grid min-w-0 gap-4 lg:grid-cols-2">
-              <div className="min-w-0">
-                <p className="mb-2 text-meta font-semibold text-fg">按来源</p>
-                <DataTable columns={breakdownColumns} rows={stats?.by_source ?? []} rowKey={(row) => `source:${row.source_type}`} loading={statsLoading} emptyTitle="暂无来源统计" />
-              </div>
-              <div className="min-w-0">
-                <p className="mb-2 text-meta font-semibold text-fg">按分类</p>
-                <DataTable columns={breakdownColumns} rows={stats?.by_category ?? []} rowKey={(row) => `category:${row.category}`} loading={statsLoading} emptyTitle="暂无分类统计" />
-              </div>
-            </div>
-          </div>
-        )}
-      </SectionCard>
       <SectionCard
         title="历史消息"
         hint={loading ? "加载中…" : `共 ${total} 条`}
@@ -300,16 +262,40 @@ export function HistoryTable({ reloadKey }: { reloadKey: number }) {
       >
         {confirmEl}
         <div className="border-b border-border/80 bg-sidebar/35 px-4 py-3 dark:bg-elevated/35">
-          <div className="oc-surface-recessed flex flex-wrap items-center gap-2.5 rounded-xl p-2">
-            <SelectFilter label="分类" value={category} options={[{ label: "全部分类", value: "" }, ...Object.entries(CATEGORY_LABEL).map(([value, label]) => ({ value: value as InboxCategory, label }))]} onChange={(value) => { setOffset(0); setCategory(value as InboxCategory | ""); }} />
+          <FilterBar
+            activeCount={activeFilterCount}
+            onReset={() => {
+              setOffset(0);
+              setCategory("");
+              setSourceType("");
+            }}
+          >
+            <SelectFilter
+              label="分类"
+              value={category}
+              options={[
+                { label: "全部分类", value: "" },
+                ...Object.entries(CATEGORY_LABEL).map(([value, label]) => ({
+                  value: value as InboxCategory,
+                  label,
+                })),
+              ]}
+              onChange={(value) => {
+                setOffset(0);
+                setCategory(value as InboxCategory | "");
+              }}
+            />
             <Input
               aria-label="按消息来源筛选"
               value={sourceType}
-              onChange={(event) => { setOffset(0); setSourceType(event.target.value); }}
+              onChange={(event) => {
+                setOffset(0);
+                setSourceType(event.target.value);
+              }}
               placeholder="来源，如 cron_delivery / unattributed"
               className="oc-field-control h-9 w-full sm:w-64"
             />
-          </div>
+          </FilterBar>
         </div>
         {error ? (
           <div className="px-5 py-4">
@@ -319,11 +305,11 @@ export function HistoryTable({ reloadKey }: { reloadKey: number }) {
           </div>
         ) : (
           <DataTable
+            variant="embedded"
             columns={columns}
             rows={rows}
             rowKey={(m) => String(m.id)}
             loading={loading}
-            className="rounded-none border-0 shadow-none"
             emptyTitle="暂无消息"
             footer={
               total > PAGE_SIZE ? (
@@ -366,18 +352,27 @@ export function HistoryTable({ reloadKey }: { reloadKey: number }) {
                   label="站内已读 / 收件人"
                   value={
                     detail.audience_snapshot_status === "captured" ? (
-                      <span className="tabular-nums">{detail.read_count} / {detail.recipients}</span>
+                      <span className="tabular-nums">
+                        {detail.read_count} / {detail.recipients}
+                      </span>
                     ) : (
                       "历史无受众快照，无法计算"
                     )
                   }
                 />
-                <KeyValue label="发送时受众快照" value={detail.audience_snapshot_status === "captured" ? "已固化" : "历史不可用"} />
+                <KeyValue
+                  label="发送时受众快照"
+                  value={detail.audience_snapshot_status === "captured" ? "已固化" : "历史不可用"}
+                />
                 <KeyValue label="分类" value={CATEGORY_LABEL[detail.category]} />
                 {detail.thread_key && (
                   <KeyValue
                     label="线程"
-                    value={<span className="tabular-nums">{detail.thread_key}（共 {detail.thread_count} 条）</span>}
+                    value={
+                      <span className="tabular-nums">
+                        {detail.thread_key}（共 {detail.thread_count} 条）
+                      </span>
+                    }
                   />
                 )}
                 {detail.source_type && (
@@ -399,21 +394,41 @@ export function HistoryTable({ reloadKey }: { reloadKey: number }) {
                     value={detailMode}
                     onValueChange={(value) => setDetailMode(value as "preview" | "source")}
                     items={[
-                      { value: "preview", label: <span className="inline-flex items-center gap-1"><Eye size={12} />预览</span> },
-                      { value: "source", label: <span className="inline-flex items-center gap-1"><Code2 size={12} />源码</span> },
+                      {
+                        value: "preview",
+                        label: (
+                          <span className="inline-flex items-center gap-1">
+                            <Eye size={12} />
+                            预览
+                          </span>
+                        ),
+                      },
+                      {
+                        value: "source",
+                        label: (
+                          <span className="inline-flex items-center gap-1">
+                            <Code2 size={12} />
+                            源码
+                          </span>
+                        ),
+                      },
                     ]}
                     aria-label="正文显示方式"
                   />
                 </div>
                 {detailMode === "preview" ? (
                   <div className="oc-surface-recessed max-h-[55vh] min-h-40 overflow-auto rounded-xl px-4 py-4 text-body text-fg">
-                    <Markdown signMedia readOnly>{detail.body_md}</Markdown>
+                    <Markdown signMedia readOnly>
+                      {detail.body_md}
+                    </Markdown>
                   </div>
                 ) : (
                   <div className="oc-code-shell">
                     <div className="oc-code-shell-header flex items-center justify-between px-3.5 py-2 text-caption text-faint">
                       <span className="font-mono">Markdown 源码</span>
-                      <span className="tabular-nums">{detail.body_md.length.toLocaleString("en-US")} chars</span>
+                      <span className="tabular-nums">
+                        {detail.body_md.length.toLocaleString("en-US")} chars
+                      </span>
                     </div>
                     <pre className="max-h-[50vh] overflow-auto whitespace-pre-wrap break-words px-4 py-3 font-mono text-meta leading-relaxed text-fg">
                       {detail.body_md}
@@ -424,6 +439,91 @@ export function HistoryTable({ reloadKey }: { reloadKey: number }) {
             </div>
           )}
         </Modal>
+      </SectionCard>
+
+      <SectionCard
+        title="30 天触达效果"
+        hint="仅使用发送时不可变受众快照；历史缺失不猜测"
+        icon={BarChart3}
+        iconTone="info"
+      >
+        {statsError ? (
+          <div className="oc-callout oc-callout-danger rounded-xl px-3.5 py-2.5 text-body text-danger">
+            加载失败：{apiErrorMessage(statsError, "统计加载失败")}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-4">
+            <StatCardRow>
+              <StatCard
+                label="消息"
+                value={stats?.read_funnel.messages ?? 0}
+                icon={MessageSquare}
+                tone="neutral"
+                loading={statsLoading}
+              />
+              <StatCard
+                label="发送收件"
+                value={stats?.read_funnel.recipients ?? 0}
+                icon={Users}
+                tone="info"
+                loading={statsLoading}
+              />
+              <StatCard
+                label="已读"
+                value={stats?.read_funnel.reads ?? 0}
+                icon={Eye}
+                tone="success"
+                hint={rate(stats?.read_funnel.read_rate ?? null)}
+                loading={statsLoading}
+              />
+              <StatCard
+                label="后续行动"
+                value="不可用"
+                icon={TriangleAlert}
+                tone="neutral"
+                hint="尚无可靠 action 归因，不伪造转化"
+                loading={statsLoading}
+              />
+            </StatCardRow>
+            {stats && stats.snapshot_coverage.legacy_unavailable_messages > 0 && (
+              <div className="oc-callout oc-callout-info rounded-xl px-3.5 py-2.5 text-meta tabular-nums text-muted">
+                快照覆盖：{stats.snapshot_coverage.captured_messages} 条已固化；
+                {stats.snapshot_coverage.legacy_unavailable_messages}{" "}
+                条历史消息不可计算收件/已读率。
+              </div>
+            )}
+            {stats && (stats.recipient_load.over_20 > 0 || stats.recipient_load.over_100 > 0) && (
+              <div className="oc-callout oc-callout-warning rounded-xl px-3.5 py-2.5 text-meta tabular-nums text-fg">
+                高负荷提示：{stats.recipient_load.over_20} 位用户近30天收到超过20条，
+                {stats.recipient_load.over_100} 位超过100条；p50 {stats.recipient_load.p50}、p90{" "}
+                {stats.recipient_load.p90}、最高 {stats.recipient_load.max}
+                。仅透明提示，不自动硬频控。
+              </div>
+            )}
+            <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+              <div className="min-w-0">
+                <p className="mb-2 text-meta font-semibold text-fg">按来源</p>
+                <DataTable
+                  columns={breakdownColumns}
+                  rows={stats?.by_source ?? []}
+                  rowKey={(row) => `source:${row.source_type}`}
+                  loading={statsLoading}
+                  emptyTitle="暂无来源统计"
+                />
+              </div>
+              <div className="min-w-0">
+                <p className="mb-2 text-meta font-semibold text-fg">按分类</p>
+                <DataTable
+                  columns={breakdownColumns}
+                  rows={stats?.by_category ?? []}
+                  rowKey={(row) => `category:${row.category}`}
+                  loading={statsLoading}
+                  emptyTitle="暂无分类统计"
+                />
+              </div>
+            </div>
+          </div>
+        )}
       </SectionCard>
     </div>
   );

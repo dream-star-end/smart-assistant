@@ -52,10 +52,16 @@ export function orderedGroups(groups: string[]): string[] {
 }
 
 export const SEVERITY_MIN_OPTIONS: { label: string; value: Severity }[] = [
-  { label: "info(所有)", value: "info" },
-  { label: "warning(默认)", value: "warning" },
-  { label: "critical(只发严重)", value: "critical" },
+  { label: "信息（全部）", value: "info" },
+  { label: "警告（默认）", value: "warning" },
+  { label: "严重（仅发严重）", value: "critical" },
 ];
+
+export const SEVERITY_LABEL: Record<Severity, string> = {
+  critical: "严重",
+  warning: "警告",
+  info: "信息",
+};
 
 export const SEVERITY_TONE: Record<Severity, BadgeTone> = {
   critical: "danger",
@@ -64,11 +70,11 @@ export const SEVERITY_TONE: Record<Severity, BadgeTone> = {
 };
 
 export const OUTBOX_STATUS_META: Record<OutboxStatus, { label: string; tone: BadgeTone }> = {
-  sent: { label: "sent", tone: "success" },
-  failed: { label: "failed", tone: "danger" },
-  pending: { label: "pending", tone: "warning" },
-  suppressed: { label: "suppressed", tone: "neutral" },
-  skipped: { label: "skipped", tone: "neutral" },
+  sent: { label: "已发送", tone: "success" },
+  failed: { label: "失败", tone: "danger" },
+  pending: { label: "待发送", tone: "warning" },
+  suppressed: { label: "已抑制", tone: "neutral" },
+  skipped: { label: "已跳过", tone: "neutral" },
 };
 
 export const TRIGGER_LABEL: Record<string, string> = {

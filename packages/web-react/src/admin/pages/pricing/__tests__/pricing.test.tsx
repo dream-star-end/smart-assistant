@@ -170,10 +170,29 @@ describe("PricingPage", () => {
     await waitFor(() => expect(screen.queryByText("legacy-off")).toBeNull());
     expect(screen.getByText("gpt-5.6")).toBeTruthy();
 
-    // 打开补丁弹窗，确认「新开启的对话」白话说明
+    // 打开补丁弹窗，确认「新开启的对话」白话说明且无裸字段名
     const rowEl = screen.getByText("gpt-5.6").closest("tr") as HTMLElement;
     fireEvent.click(within(rowEl).getByRole("button", { name: "补丁" }));
     expect(await screen.findByText("新开启的对话")).toBeTruthy();
     expect(screen.queryByText(/新 spawn/)).toBeNull();
+    expect(screen.queryByText(/extra_system_prompt/)).toBeNull();
+  });
+
+  test("顶部展示 4 格摘要，服务商配置默认收起按需展开，改价行标脏态", async () => {
+    render(<PricingPage />);
+    expect(await screen.findByText("服务商健康")).toBeTruthy();
+    expect(screen.getByText("公开可用模型")).toBeTruthy();
+    // 出口徽标中文化
+    expect(screen.getByText("代理")).toBeTruthy();
+    // 服务商低频配置默认折叠，点击「配置」展开
+    expect(screen.queryByPlaceholderText("空=不限")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /配置/ }));
+    expect(screen.getByPlaceholderText("空=不限")).toBeTruthy();
+
+    // 改价后整行标脏态
+    const rowEl = screen.getByText("gpt-5.6").closest("tr") as HTMLElement;
+    expect(rowEl.getAttribute("data-dirty")).toBeNull();
+    fireEvent.change(within(rowEl).getByDisplayValue("100"), { target: { value: "120" } });
+    expect(rowEl.getAttribute("data-dirty")).toBe("true");
   });
 });

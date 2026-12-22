@@ -59,6 +59,7 @@ vi.mock("../registry", async () => {
 
 import { ADMIN_NAV_SIMPLE_STORAGE_KEY, AdminShell } from "../AdminShell";
 import {
+  ADMIN_RECENT_TABS_STORAGE_KEY,
   AdminCommandPalette,
   AdminCopilotDrawer,
   AdminHubBar,
@@ -90,7 +91,7 @@ describe("AdminShell 简洁/完整双态侧栏", () => {
     expect(within(nav).queryByText("远端服务池")).not.toBeInTheDocument();
     expect(within(nav).queryByText("积分流水")).not.toBeInTheDocument();
 
-    const expandBtn = within(nav).getByRole("button", { name: /展开全部高级菜单（19 项底层运维）/ });
+    const expandBtn = within(nav).getByRole("button", { name: /展开全部菜单（\+19）/ });
     fireEvent.click(expandBtn);
 
     expect(window.localStorage.getItem(ADMIN_NAV_SIMPLE_STORAGE_KEY)).toBe("0");
@@ -169,30 +170,81 @@ describe("AdminCommandPalette (⌘K) 与 AdminCopilotDrawer", () => {
     expect(onLaunch).toHaveBeenCalledWith("排查昨天掉单情况");
   });
 
-  test("AI 运维专家抽屉展示 5 大高频剧本卡片与自定义输入，点击即写入待跑指令", () => {
+  test("⌘K 空查询置顶「最近访问」去重展示并支持「快捷操作」搜索与防静止鼠标抢焦点", () => {
+    window.localStorage.setItem(ADMIN_RECENT_TABS_STORAGE_KEY, JSON.stringify(["orders", "ledger"]));
+    const onCycleTheme = vi.fn();
+    const onToggleNavSimple = vi.fn();
+    render(
+      <AdminCommandPalette
+        open
+        onOpenChange={() => {}}
+        onNavigate={() => {}}
+        onCycleTheme={onCycleTheme}
+        onToggleNavSimple={onToggleNavSimple}
+        navSimple
+      />,
+    );
+
+    expect(screen.getByText("最近访问")).toBeInTheDocument();
+    expect(screen.getByText("快捷操作")).toBeInTheDocument();
+    const options = screen.getAllByRole("option");
+    expect(options[0]).toHaveTextContent("订单");
+    expect(options[1]).toHaveTextContent("积分流水");
+    // 最近访问与常用页面去重：仅出现一次「订单」
+    expect(options.filter((el) => el.getAttribute("data-item-id")?.endsWith(":orders"))).toHaveLength(1);
+
+    // 键盘下移后，静止同坐标 mouseMove 不应抢回焦点
+    const input = screen.getByRole("combobox", { name: "搜索管理功能" });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(options[1]).toHaveAttribute("aria-selected", "true");
+    fireEvent.mouseMove(options[0]!, { clientX: 100, clientY: 100 });
+    expect(options[1]).toHaveAttribute("aria-selected", "true");
+
+    // 搜索命中快捷操作
+    fireEvent.change(input, { target: { value: "切主题" } });
+    fireEvent.click(screen.getByRole("option", { name: /切换主题外观/ }));
+    expect(onCycleTheme).toHaveBeenCalledTimes(1);
+  });
+
+  test("AI 运维专家抽屉展示 5 大高频剧本卡片、按当前页置顶推荐并关闭保留未提交草稿", () => {
     const onLaunch = vi.fn();
     const onOpenChange = vi.fn();
-    render(<AdminCopilotDrawer open onOpenChange={onOpenChange} onLaunch={onLaunch} />);
+    const { rerender } = render(
+      <AdminCopilotDrawer open activeTab="pools" onOpenChange={onOpenChange} onLaunch={onLaunch} />,
+    );
 
     for (const pb of ADMIN_COPILOT_PLAYBOOKS) {
       expect(screen.getByText(pb.title)).toBeInTheDocument();
     }
+    const playbookButtons = screen.getAllByTestId(/^admin-copilot-playbook-/);
+    expect(playbookButtons[0]).toHaveAttribute("data-testid", "admin-copilot-playbook-recover-cooldown-pools");
+    expect(within(playbookButtons[0]!).getByText("当前页推荐")).toBeInTheDocument();
+
     fireEvent.click(screen.getByTestId(`admin-copilot-playbook-${ADMIN_COPILOT_PLAYBOOKS[0]!.id}`));
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(onLaunch).toHaveBeenCalledWith(ADMIN_COPILOT_PLAYBOOKS[0]!.prompt);
 
     const textarea = screen.getByLabelText("自定义运维指令");
     fireEvent.change(textarea, { target: { value: "  查看当前冷却中的订阅号池  " } });
+    // 关闭再打开抽屉保留草稿
+    rerender(<AdminCopilotDrawer open={false} activeTab="pools" onOpenChange={onOpenChange} onLaunch={onLaunch} />);
+    rerender(<AdminCopilotDrawer open activeTab="pools" onOpenChange={onOpenChange} onLaunch={onLaunch} />);
+    expect(screen.getByLabelText("自定义运维指令")).toHaveValue("  查看当前冷却中的订阅号池  ");
+
     fireEvent.click(screen.getByRole("button", { name: "交给专家处理" }));
     expect(onLaunch).toHaveBeenCalledWith("查看当前冷却中的订阅号池");
+    // 提交成功后清空草稿
+    expect(screen.getByLabelText("自定义运维指令")).toHaveValue("");
   });
 
-  test("components barrel 统一导出 AdvancedDetailsSection 等新增组件", () => {
+  test("components barrel 统一导出 AdvancedDetailsSection 等新增组件并默认去重按需展开徽章", () => {
     render(
-      <AdvancedDetailsSection title="底层指标明细">
+      <AdvancedDetailsSection title="底层指标明细" hint="原始指标详情">
         <div>Prometheus 原始计数</div>
       </AdvancedDetailsSection>,
     );
+    expect(screen.queryByText("按需展开")).not.toBeInTheDocument();
+    expect(screen.getByText("原始指标详情")).toHaveAttribute("title", "原始指标详情");
     expect(screen.queryByText("Prometheus 原始计数")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /底层指标明细/ }));
     expect(screen.getByText("Prometheus 原始计数")).toBeInTheDocument();

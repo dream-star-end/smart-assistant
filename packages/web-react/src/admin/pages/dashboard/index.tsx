@@ -159,9 +159,13 @@ export default function DashboardPage() {
   const reqErr = reqTotal - reqSuccess
   const errRate = reqTotal > 0 ? reqErr / reqTotal : 0
   const successRate = reqTotal > 0 ? reqSuccess / reqTotal : 1
-  const rev7 = d?.revenue?.slice(-7) ?? []
-  const cents7 = rev7.reduce((a, r) => a + (Number(r.paid_amount_cents) || 0), 0)
-  const orders7 = rev7.reduce((a, r) => a + (Number(r.orders_paid) || 0), 0)
+  const rev7 = d?.revenue?.slice(-7) ?? [];
+  const cents7 = rev7.reduce((a, r) => a + (Number(r.paid_amount_cents) || 0), 0);
+  const orders7 = rev7.reduce((a, r) => a + (Number(r.orders_paid) || 0), 0);
+  const rev14Cents = (d?.revenue ?? []).reduce((a, r) => a + (Number(r.paid_amount_cents) || 0), 0);
+  const rev14Subs = (d?.revenue ?? []).reduce((a, r) => a + (Number(r.new_subscriptions) || 0), 0);
+  const hasRevenueActivity = rev14Cents > 0 || rev14Subs > 0;
+  const reqWinLabel = reqV >= 168 ? "7 天" : reqV >= 72 ? "3 天" : "24 小时";
   const poolAvail = d?.pool ? `${d.pool.active} / ${d.pool.total}` : '—'
   const poolTone = d?.pool
     ? d.pool.total === 0
@@ -210,111 +214,147 @@ export default function DashboardPage() {
         onNavigate={(tab) => navigate(tab)}
       />
 
-      <QuickShortcutsRow onNavigate={(tab) => navigate(tab)} />
+      {/* 移动端将核心 KPI 置于快捷入口之前，保证首屏先看到关键数字；桌面端快捷入口置顶 */}
+      <div className="flex flex-col gap-5">
+        <QuickShortcutsRow
+          onNavigate={(tab) => navigate(tab)}
+          className="order-2 sm:order-1"
+        />
 
-      {/* 每日经营 KPI（第一屏核心） */}
-      <StatCardRow>
-        <StatCard
-          label="活跃用户 DAU"
-          value={d?.dau ? fmtInt(d.dau.active_users) : '—'}
-          hint={d?.dau ? winLabel : failed ? '加载失败' : winLabel}
-          tone="accent"
-          icon={Users}
-          loading={first}
-        />
-        <StatCard
-          label="窗口新注册"
-          value={d?.dau ? fmtInt(d.dau.new_users) : '—'}
-          hint={`${winLabel} · 首次注册`}
-          tone={d?.dau && d.dau.new_users > 0 ? 'success' : 'neutral'}
-          icon={UserPlus}
-          loading={first}
-        />
-        <StatCard
-          label="付费用户"
-          value={d?.dau ? fmtInt(d.dau.paying_users) : '—'}
-          hint={`${winLabel} · 有充值`}
-          tone={d?.dau && d.dau.paying_users > 0 ? 'success' : 'neutral'}
-          icon={CreditCard}
-          loading={first}
-        />
-        <StatCard
-          label="7 天营收"
-          value={d?.revenue ? fmtYuan(cents7) : '—'}
-          hint={d?.revenue ? `${orders7} 笔 · 最近 7 天` : '加载失败'}
-          tone={cents7 > 0 ? 'success' : 'neutral'}
-          icon={TrendingUp}
-          loading={first}
-        />
-        <StatCard
-          label={`请求量 · ${reqV >= 168 ? '7 天' : reqV >= 72 ? '3 天' : '24 小时'}`}
-          value={d?.reqSeries ? fmtInt(reqTotal) : '—'}
-          hint={d?.reqSeries ? `错误率 ${fmtPct(errRate, 2)}` : '加载失败'}
-          tone={
-            !d?.reqSeries
-              ? 'danger'
-              : errRate > 0.05
-                ? 'danger'
-                : errRate > 0.01
-                  ? 'warning'
-                  : 'neutral'
-          }
-          icon={Activity}
-          loading={first}
-        />
-        <StatCard
-          label="请求成功率"
-          value={d?.reqSeries ? fmtPct(successRate, 2) : '—'}
-          hint={d?.reqSeries ? `成功 ${fmtInt(reqSuccess)} / ${fmtInt(reqTotal)}` : '加载失败'}
-          tone={
-            !d?.reqSeries
-              ? 'danger'
-              : successRate >= 0.99
-                ? 'success'
-                : successRate >= 0.95
-                  ? 'warning'
-                  : 'danger'
-          }
-          icon={CheckCircle2}
-          loading={first}
-        />
-        <ClickableCard onClick={() => navigate('pools')} label="查看服务池">
-          <StatCard
-            label="订阅账号可用"
-            value={poolAvail}
-            hint={
-              d?.pool
-                ? d.pool.cooldown > 0
-                  ? `${d.pool.cooldown} 冷却`
-                  : d.pool.disabled + d.pool.banned > 0
-                    ? `${d.pool.disabled + d.pool.banned} 禁用/封禁`
-                    : '全部健康'
-                : '加载失败'
-            }
-            tone={poolTone}
-            icon={KeyRound}
-            loading={first}
-          />
-        </ClickableCard>
-        <ClickableCard onClick={() => navigate('hosts')} label="查看主机">
-          <StatCard
-            label="虚机利用率"
-            value={d?.hosts ? (hostCap > 0 ? fmtPct(hostPct, 0) : '—') : '—'}
-            hint={d?.hosts ? `${hostUsed} / ${hostCap} 容量` : '加载失败'}
-            tone={
-              !d?.hosts
-                ? 'danger'
-                : hostPct >= 0.9
-                  ? 'danger'
-                  : hostPct >= 0.7
-                    ? 'warning'
-                    : 'neutral'
-            }
-            icon={Server}
-            loading={first}
-          />
-        </ClickableCard>
-      </StatCardRow>
+        <div className="order-1 flex flex-col gap-4 sm:order-2">
+          {/* 分组 1：核心经营 */}
+          <section aria-label="核心经营" className="flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-caption font-semibold tracking-wide text-muted">核心经营</h2>
+              <span className="text-caption text-faint">{winLabel} · 点击卡片钻取明细</span>
+            </div>
+            <StatCardRow>
+              <ClickableCard onClick={() => navigate("users")} label="查看活跃用户">
+                <StatCard
+                  label="活跃用户 DAU"
+                  value={d?.dau ? fmtInt(d.dau.active_users) : "—"}
+                  hint={d?.dau ? winLabel : failed ? "加载失败" : winLabel}
+                  tone="accent"
+                  icon={Users}
+                  loading={first}
+                />
+              </ClickableCard>
+              <ClickableCard onClick={() => navigate("users")} label="查看新注册用户">
+                <StatCard
+                  label="窗口新注册"
+                  value={d?.dau ? fmtInt(d.dau.new_users) : "—"}
+                  hint={`${winLabel} · 首次注册`}
+                  tone={d?.dau && d.dau.new_users > 0 ? "success" : "neutral"}
+                  icon={UserPlus}
+                  loading={first}
+                />
+              </ClickableCard>
+              <ClickableCard onClick={() => navigate("users")} label="查看付费用户">
+                <StatCard
+                  label="付费用户"
+                  value={d?.dau ? fmtInt(d.dau.paying_users) : "—"}
+                  hint={`${winLabel} · 有充值`}
+                  tone={d?.dau && d.dau.paying_users > 0 ? "success" : "neutral"}
+                  icon={CreditCard}
+                  loading={first}
+                />
+              </ClickableCard>
+              <ClickableCard onClick={() => navigate("orders")} label="查看充值订单">
+                <StatCard
+                  label="7 天营收"
+                  value={d?.revenue ? fmtYuan(cents7) : "—"}
+                  hint={d?.revenue ? `${orders7} 笔 · 最近 7 天` : "加载失败"}
+                  tone={cents7 > 0 ? "success" : "neutral"}
+                  icon={TrendingUp}
+                  loading={first}
+                />
+              </ClickableCard>
+            </StatCardRow>
+          </section>
+
+          {/* 分组 2：运行态势 */}
+          <section aria-label="运行态势" className="flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-caption font-semibold tracking-wide text-muted">运行态势</h2>
+              <span className="text-caption text-faint">请求窗口 {reqWinLabel} · 实时水位</span>
+            </div>
+            <StatCardRow>
+              <ClickableCard onClick={() => navigate("health")} label="查看服务健康与请求量">
+                <StatCard
+                  label={`请求量 · ${reqWinLabel}`}
+                  value={d?.reqSeries ? fmtInt(reqTotal) : "—"}
+                  hint={d?.reqSeries ? `错误率 ${fmtPct(errRate, 2)}` : "加载失败"}
+                  tone={
+                    !d?.reqSeries
+                      ? "danger"
+                      : errRate > 0.05
+                        ? "danger"
+                        : errRate > 0.01
+                          ? "warning"
+                          : "neutral"
+                  }
+                  icon={Activity}
+                  loading={first}
+                />
+              </ClickableCard>
+              <ClickableCard onClick={() => navigate("health")} label="查看请求成功率">
+                <StatCard
+                  label="请求成功率"
+                  value={d?.reqSeries ? fmtPct(successRate, 2) : "—"}
+                  hint={d?.reqSeries ? `成功 ${fmtInt(reqSuccess)} / ${fmtInt(reqTotal)}` : "加载失败"}
+                  tone={
+                    !d?.reqSeries
+                      ? "danger"
+                      : successRate >= 0.99
+                        ? "success"
+                        : successRate >= 0.95
+                          ? "warning"
+                          : "danger"
+                  }
+                  icon={CheckCircle2}
+                  loading={first}
+                />
+              </ClickableCard>
+              <ClickableCard onClick={() => navigate("pools")} label="查看服务池">
+                <StatCard
+                  label="订阅账号可用"
+                  value={poolAvail}
+                  hint={
+                    d?.pool
+                      ? d.pool.cooldown > 0
+                        ? `${d.pool.cooldown} 冷却`
+                        : d.pool.disabled + d.pool.banned > 0
+                          ? `${d.pool.disabled + d.pool.banned} 禁用/封禁`
+                          : "全部健康"
+                      : "加载失败"
+                  }
+                  tone={poolTone}
+                  icon={KeyRound}
+                  loading={first}
+                />
+              </ClickableCard>
+              <ClickableCard onClick={() => navigate("hosts")} label="查看主机">
+                <StatCard
+                  label="虚机利用率"
+                  value={d?.hosts ? (hostCap > 0 ? fmtPct(hostPct, 0) : "—") : "—"}
+                  hint={d?.hosts ? `${hostUsed} / ${hostCap} 容量` : "加载失败"}
+                  tone={
+                    !d?.hosts
+                      ? "danger"
+                      : hostPct >= 0.9
+                        ? "danger"
+                        : hostPct >= 0.7
+                          ? "warning"
+                          : "neutral"
+                  }
+                  icon={Server}
+                  loading={first}
+                />
+              </ClickableCard>
+            </StatCardRow>
+          </section>
+        </div>
+      </div>
 
       {/* 核心趋势图两列（请求趋势 + 每日营收） */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
@@ -354,25 +394,27 @@ export default function DashboardPage() {
           title="每日营收"
           hint={
             d?.revenue
-              ? `合计 ${fmtYuan(d.revenue.reduce((a, r) => a + Number(r.paid_amount_cents || 0), 0))} · 最近 14 天`
-              : '最近 14 天'
+              ? `合计 ${fmtYuan(rev14Cents)} · 新订阅 ${fmtInt(rev14Subs)} 笔 · 左轴金额 / 右轴订阅`
+              : "最近 14 天 · 左轴金额 / 右轴订阅"
           }
           loading={first}
           error={!!failed || (!!d && !d.revenue)}
-          empty={!!d?.revenue && d.revenue.length === 0}
+          empty={!!d?.revenue && (d.revenue.length === 0 || !hasRevenueActivity)}
+          emptyText="近 14 天暂无付费订单或新订阅"
           data={d?.revenue}
           build={(t) =>
             barConfig(t, {
               labels: (d?.revenue ?? []).map((r) => dayShort(r.day)),
               series: [
                 {
-                  label: '订单金额(元)',
+                  label: "订单金额(元)",
                   data: (d?.revenue ?? []).map((r) => Number(r.paid_amount_cents) / 100),
                 },
                 {
-                  label: '新订阅',
+                  label: "新订阅(笔)",
                   data: (d?.revenue ?? []).map((r) => Number(r.new_subscriptions) || 0),
-                  colorToken: 'warning',
+                  colorToken: "warning",
+                  axis: "right",
                 },
               ],
             })

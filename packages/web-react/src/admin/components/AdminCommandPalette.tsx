@@ -1,11 +1,59 @@
-import { Bot, CornerDownLeft, Search, Sparkles, type LucideIcon } from "lucide-react";
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Bot,
+  Clock,
+  CornerDownLeft,
+  MessageSquare,
+  PanelLeft,
+  Search,
+  Sparkles,
+  SunMoon,
+  type LucideIcon,
+} from "lucide-react";
+import { type KeyboardEvent, type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Badge, Modal } from "../../components/ui";
+import type { Theme } from "../../hooks/useTheme";
 import { cn } from "../../lib/utils";
 import { ADMIN_COPILOT_PLAYBOOKS, launchAdminOpsExpert } from "../lib/adminCopilotLaunch";
-import { type AdminPageMeta, listVisibleAdminPageMetas } from "../routesMeta";
+import { ADMIN_TAB_ALIASES, type AdminPageMeta, listVisibleAdminPageMetas } from "../routesMeta";
 
-type PaletteSection = "页面" | "AI 运维专家";
+/** ⌘K 面板「最近访问」持久化键（最多保留 4 项）。 */
+export const ADMIN_RECENT_TABS_STORAGE_KEY = "oc_admin_recent_tabs";
+const RECENT_TAB_SLOTS = 4;
+
+export function readRecentAdminTabs(): string[] {
+  try {
+    const raw = window.localStorage.getItem(ADMIN_RECENT_TABS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of parsed) {
+      if (typeof item !== "string" || !item.trim()) continue;
+      const key = ADMIN_TAB_ALIASES[item] ?? item;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(key);
+      if (out.length >= RECENT_TAB_SLOTS) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function recordRecentAdminTab(tab: string): void {
+  const key = (ADMIN_TAB_ALIASES[tab] ?? tab).trim();
+  if (!key) return;
+  try {
+    const next = [key, ...readRecentAdminTabs().filter((k) => k !== key)].slice(0, RECENT_TAB_SLOTS);
+    window.localStorage.setItem(ADMIN_RECENT_TABS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // 隐私模式等不可写场景忽略
+  }
+}
+
+type PaletteSection = "最近访问" | "页面" | "快捷操作" | "AI 运维专家";
 
 type PaletteItem = {
   id: string;
@@ -14,6 +62,15 @@ type PaletteItem = {
   subtitle: string;
   icon: LucideIcon;
   badge?: string;
+  run: () => void;
+};
+
+type QuickActionDef = {
+  id: string;
+  title: string;
+  subtitle: string;
+  icon: LucideIcon;
+  keywords: readonly string[];
   run: () => void;
 };
 
@@ -45,54 +102,156 @@ function scorePage(p: AdminPageMeta, tokens: string[]): number {
   return score;
 }
 
+const THEME_LABEL: Record<Theme, string> = {
+  system: "跟随系统",
+  light: "浅色",
+  dark: "深色",
+};
+
 /**
- * ⌘K 全局快捷操作面板：搜索全部可见管理页（标题 + 白话同义词），一键跳转；
- * 同时可直接唤起「AI 运维专家」高频剧本，或把输入的白话需求交给专家代办（跳工作台预填，不自动发送）。
+ * ⌘K 全局快捷操作面板：空查询置顶「最近访问」+「常用页面」+「快捷操作」+「AI 运维专家」；
+ * 搜索时跨页面（标题 + 白话同义词）、快捷操作与运维剧本实时匹配，也支持把白话需求交给专家代办。
  */
 export function AdminCommandPalette({
   open,
   onOpenChange,
   onNavigate,
+  activeTab,
   selfhostGovernance = false,
   onOpenCopilot,
   onLaunchExpert = launchAdminOpsExpert,
+  theme,
+  onCycleTheme,
+  navSimple,
+  onToggleNavSimple,
+  onReturnWorkspace,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onNavigate: (tab: string) => void;
+  activeTab?: string;
   selfhostGovernance?: boolean;
   onOpenCopilot?: () => void;
   onLaunchExpert?: (prompt: string) => void;
+  theme?: Theme;
+  onCycleTheme?: () => void;
+  navSimple?: boolean;
+  onToggleNavSimple?: () => void;
+  onReturnWorkspace?: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const [recentTabs, setRecentTabs] = useState<string[]>(readRecentAdminTabs);
   const listRef = useRef<HTMLDivElement>(null);
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
+  const keyboardNavRef = useRef(false);
 
   useEffect(() => {
     if (open) {
       setQuery("");
       setActiveIndex(0);
+      setRecentTabs(readRecentAdminTabs());
+      lastPointerRef.current = null;
+      keyboardNavRef.current = false;
     }
   }, [open]);
 
   const items = useMemo<PaletteItem[]>(() => {
     const close = () => onOpenChange(false);
     const tokens = normalize(query).split(/\s+/).filter(Boolean);
-    const pages = listVisibleAdminPageMetas({ selfhostGovernance })
+    const visiblePages = listVisibleAdminPageMetas({ selfhostGovernance });
+    const pageByKey = new Map(visiblePages.map((p) => [p.key, p]));
+    const activeKey = activeTab ? (ADMIN_TAB_ALIASES[activeTab] ?? activeTab) : undefined;
+
+    const makePageItem = (p: AdminPageMeta, section: "最近访问" | "页面"): PaletteItem => ({
+      id: `${section === "最近访问" ? "recent" : "page"}:${p.key}`,
+      section,
+      title: p.title,
+      subtitle: p.desc,
+      icon: section === "最近访问" ? Clock : p.icon,
+      badge: p.key === activeKey ? "当前" : p.essential === true ? undefined : "高级",
+      run: () => {
+        recordRecentAdminTab(p.key);
+        close();
+        onNavigate(p.key);
+      },
+    });
+
+    const recentItems: PaletteItem[] = [];
+    const recentKeySet = new Set<string>();
+    if (tokens.length === 0) {
+      for (const key of recentTabs) {
+        const meta = pageByKey.get(key);
+        if (!meta) continue;
+        recentKeySet.add(meta.key);
+        recentItems.push(makePageItem(meta, "最近访问"));
+        if (recentItems.length >= RECENT_TAB_SLOTS) break;
+      }
+    }
+
+    const pages = visiblePages
       .map((p, i) => ({ p, i, score: scorePage(p, tokens) }))
-      .filter(({ p, score }) => score > 0 && (tokens.length > 0 || p.essential === true))
+      .filter(({ p, score }) => {
+        if (score <= 0) return false;
+        if (tokens.length === 0) return p.essential === true && !recentKeySet.has(p.key);
+        return true;
+      })
       .sort((a, b) => b.score - a.score || a.i - b.i)
-      .map<PaletteItem>(({ p }) => ({
-        id: `page:${p.key}`,
-        section: "页面",
-        title: p.title,
-        subtitle: p.desc,
-        icon: p.icon,
-        badge: p.essential === true ? undefined : "高级",
+      .map<PaletteItem>(({ p }) => makePageItem(p, "页面"));
+
+    const actionDefs: QuickActionDef[] = [];
+    if (onCycleTheme) {
+      actionDefs.push({
+        id: "action:theme",
+        title: "切换主题外观",
+        subtitle: theme ? `当前：${THEME_LABEL[theme]}，点击轮换浅色 / 深色 / 跟随系统` : "轮换浅色 / 深色 / 跟随系统主题",
+        icon: SunMoon,
+        keywords: ["主题", "切主题", "换主题", "深色", "浅色", "暗黑", "夜间", "外观", "theme", "dark", "light"],
         run: () => {
           close();
-          onNavigate(p.key);
+          onCycleTheme();
         },
+      });
+    }
+    if (onToggleNavSimple) {
+      actionDefs.push({
+        id: "action:nav-mode",
+        title: navSimple ? "展开全部导航菜单" : "切回简洁导航菜单",
+        subtitle: navSimple ? "显示全部 34 个管理页完整分组" : "仅保留高频核心页，降低侧栏干扰",
+        icon: PanelLeft,
+        keywords: ["导航", "切导航", "侧栏", "菜单", "简洁", "完整", "高级", "nav", "sidebar"],
+        run: () => {
+          close();
+          onToggleNavSimple();
+        },
+      });
+    }
+    actionDefs.push({
+      id: "action:workspace",
+      title: "返回工作台",
+      subtitle: "离开管理后台，回到主对话工作台",
+      icon: MessageSquare,
+      keywords: ["工作台", "返回", "对话", "首页", "workspace", "chat"],
+      run: () => {
+        close();
+        if (onReturnWorkspace) onReturnWorkspace();
+        else window.location.assign("/");
+      },
+    });
+
+    const quickActions = actionDefs
+      .filter((act) => {
+        if (tokens.length === 0) return true;
+        const hay = normalize([act.title, act.subtitle, ...act.keywords].join(" "));
+        return tokens.every((t) => hay.includes(t));
+      })
+      .map<PaletteItem>((act) => ({
+        id: act.id,
+        section: "快捷操作",
+        title: act.title,
+        subtitle: act.subtitle,
+        icon: act.icon,
+        run: act.run,
       }));
 
     const playbooks = ADMIN_COPILOT_PLAYBOOKS.filter((pb) => {
@@ -139,8 +298,22 @@ export function AdminCommandPalette({
         },
       });
     }
-    return [...pages, ...playbooks, ...extras];
-  }, [query, selfhostGovernance, onNavigate, onOpenChange, onOpenCopilot, onLaunchExpert]);
+    return [...recentItems, ...pages, ...quickActions, ...playbooks, ...extras];
+  }, [
+    query,
+    recentTabs,
+    activeTab,
+    selfhostGovernance,
+    theme,
+    navSimple,
+    onNavigate,
+    onOpenChange,
+    onOpenCopilot,
+    onLaunchExpert,
+    onCycleTheme,
+    onToggleNavSimple,
+    onReturnWorkspace,
+  ]);
 
   const safeIndex = items.length === 0 ? -1 : Math.min(activeIndex, items.length - 1);
   const activeId = safeIndex >= 0 ? items[safeIndex]?.id : undefined;
@@ -155,9 +328,11 @@ export function AdminCommandPalette({
     if (e.nativeEvent.isComposing) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
+      keyboardNavRef.current = true;
       if (items.length) setActiveIndex((safeIndex + 1) % items.length);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
+      keyboardNavRef.current = true;
       if (items.length) setActiveIndex((safeIndex - 1 + items.length) % items.length);
     } else if (e.key === "Enter") {
       e.preventDefault();
@@ -165,7 +340,20 @@ export function AdminCommandPalette({
     }
   };
 
-  const sections: PaletteSection[] = ["页面", "AI 运维专家"];
+  const handleOptionMouseMove = (e: MouseEvent<HTMLButtonElement>, it: PaletteItem) => {
+    const prev = lastPointerRef.current;
+    if (prev && prev.x === e.clientX && prev.y === e.clientY) return;
+    if (!prev && keyboardNavRef.current) {
+      lastPointerRef.current = { x: e.clientX, y: e.clientY };
+      return;
+    }
+    lastPointerRef.current = { x: e.clientX, y: e.clientY };
+    keyboardNavRef.current = false;
+    const idx = items.indexOf(it);
+    if (idx !== safeIndex) setActiveIndex(idx);
+  };
+
+  const sections: PaletteSection[] = ["最近访问", "页面", "快捷操作", "AI 运维专家"];
 
   return (
     <Modal
@@ -186,7 +374,7 @@ export function AdminCommandPalette({
             aria-controls="admin-command-palette-list"
             aria-activedescendant={activeId ? `admin-cmd-${activeId}` : undefined}
             aria-label="搜索管理功能"
-            placeholder="搜功能或白话需求，如：调余额、封号、清冷却、开票…"
+            placeholder="搜功能、快捷操作或白话需求，如：调余额、切主题、清冷却…"
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -233,10 +421,7 @@ export function AdminCommandPalette({
                       role="option"
                       aria-selected={selected}
                       tabIndex={-1}
-                      onMouseMove={() => {
-                        const idx = items.indexOf(it);
-                        if (idx !== safeIndex) setActiveIndex(idx);
-                      }}
+                      onMouseMove={(e) => handleOptionMouseMove(e, it)}
                       onClick={it.run}
                       className={cn(
                         "oc-btn-tactile flex min-h-11 w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left outline-none transition-colors sm:min-h-10",
@@ -275,7 +460,7 @@ export function AdminCommandPalette({
           <span>↑↓ 选择</span>
           <span>Enter 打开</span>
           <span>Esc 关闭</span>
-          <span className="ml-auto">⌘K / Ctrl+K 随时唤起</span>
+          <span className="ml-auto">⌘K / Ctrl+K 随时唤起 · / 聚焦页内搜索</span>
         </div>
       </div>
     </Modal>

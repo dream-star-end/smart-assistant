@@ -170,6 +170,43 @@ describe("FeedbackPage · 反馈队列", () => {
       expect.objectContaining({ before_id: "1", before_created_at: "2026-01-01T00:00:00.000Z" }),
     );
   });
+
+  test("行内快捷确认不误触详情抽屉，且支持状态快捷胶囊与正文关键词搜索", async () => {
+    adminGet.mockResolvedValue({
+      rows: [
+        fb({ id: "1", status: "open", description: "登录按钮无响应" }),
+        fb({ id: "2", status: "acked", description: "希望支持导出 PDF" }),
+      ],
+      totals: TOTALS,
+      next_before_created_at: null,
+      next_before_id: null,
+    });
+    adminSend.mockResolvedValue({ feedback: fb({ id: "1", status: "acked", description: "登录按钮无响应" }) });
+
+    renderPage(<FeedbackPage />);
+    expect(await screen.findByText("登录按钮无响应")).toBeInTheDocument();
+
+    // 行内「确认」直接发 ack，不弹出详情抽屉
+    fireEvent.click(screen.getByRole("button", { name: "确认反馈 #1" }));
+    await waitFor(() => expect(adminSend).toHaveBeenCalledWith("POST", "/feedback/1/ack", {}));
+    expect(screen.queryByText("反馈 #1")).not.toBeInTheDocument();
+
+    // 状态快捷胶囊筛选
+    fireEvent.click(screen.getByRole("button", { name: /待处理（/ }));
+    await waitFor(() =>
+      expect(adminGet).toHaveBeenLastCalledWith(
+        "/feedback",
+        expect.objectContaining({ status: "open" }),
+      ),
+    );
+
+    // 搜索框按正文关键词过滤
+    fireEvent.change(screen.getByPlaceholderText("搜用户 ID、用户名或反馈内容…"), {
+      target: { value: "PDF" },
+    });
+    await waitFor(() => expect(screen.queryByText("登录按钮无响应")).not.toBeInTheDocument());
+    expect(screen.getByText("希望支持导出 PDF")).toBeInTheDocument();
+  });
 });
 
 describe("FeedbackPage · 响应评分", () => {

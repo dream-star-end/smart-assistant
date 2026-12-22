@@ -52,10 +52,12 @@ describe("PlansPage", () => {
     });
   });
 
-  test("编辑套餐 → PATCH 全字段", async () => {
+  test("编辑套餐 → 展示中文标签与实时人民币赠送折算预览，并 PATCH 全字段", async () => {
     render(<PlansPage />);
     await screen.findByText("Lite 档");
     fireEvent.click(screen.getByRole("button", { name: /编辑/ }));
+    expect(await screen.findByText("套餐名称")).toBeTruthy();
+    expect(screen.getByText(/实付 ¥38\.00 → 到账 ¥40\.00（赠送 ¥2\.00 · \+5\.3%）/)).toBeTruthy();
     // 修改 label
     const labelInput = await screen.findByDisplayValue("Lite 档");
     fireEvent.change(labelInput, { target: { value: "Lite 尊享" } });

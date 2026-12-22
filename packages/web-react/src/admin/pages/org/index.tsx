@@ -1,5 +1,16 @@
-import { Building2, Inbox, Plus, Receipt, RotateCw, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import {
+  Building2,
+  CheckCircle2,
+  Clock,
+  Inbox,
+  Plus,
+  Receipt,
+  RotateCw,
+  Search,
+  Wallet,
+  X,
+} from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Badge,
   Button,
@@ -19,6 +30,8 @@ import {
   PageHeader,
   SectionCard,
   SelectFilter,
+  StatCard,
+  StatCardRow,
 } from "../../components";
 import { adminGet, adminSend, ApiError, apiErrorMessage } from "../../lib/adminApi";
 import { getAdminPage } from "../../routesMeta";
@@ -26,6 +39,12 @@ import { getAdminPage } from "../../routesMeta";
 type BadgeTone = "neutral" | "success" | "warning" | "danger" | "info" | "accent";
 
 const ORG_STATUS_OPTIONS = ["active", "suspended", "deleting", "deleted"] as const;
+const ORG_STATUS_LABELS: Record<string, string> = {
+  active: "正常",
+  suspended: "已暂停",
+  deleting: "删除中",
+  deleted: "已删除",
+};
 const ORG_STATUS_TONE: Record<string, BadgeTone> = {
   active: "success",
   suspended: "warning",
@@ -126,7 +145,7 @@ function CreateOrgModal({
       return;
     }
     if (!owner.trim()) {
-      toast("请填写 owner 邮箱", "error");
+      toast("请填写负责人邮箱", "error");
       return;
     }
     const body: Record<string, unknown> = { name: name.trim(), owner_email: owner.trim() };
@@ -159,10 +178,10 @@ function CreateOrgModal({
       title="新建组织"
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" onClick={onClose} className="max-sm:min-h-11">
             取消
           </Button>
-          <Button variant="primary" onClick={submit} disabled={saving}>
+          <Button variant="primary" onClick={submit} disabled={saving} className="max-sm:min-h-11">
             {saving ? "创建中…" : "创建"}
           </Button>
         </>
@@ -174,11 +193,11 @@ function CreateOrgModal({
           <Input className="oc-field-control" value={name} onChange={(e) => setName(e.target.value)} />
         </label>
         <label className="flex flex-col gap-1.5 text-meta font-medium text-fg">
-          owner 邮箱
+          负责人邮箱
           <Input className="oc-field-control" value={owner} onChange={(e) => setOwner(e.target.value)} placeholder="owner@example.com" />
         </label>
         <label className="flex flex-col gap-1.5 text-meta font-medium text-fg">
-          成员上限(可选)
+          成员上限（可选）
           <Input className="oc-field-control tabular-nums" type="number" min={1} value={maxMembers} onChange={(e) => setMaxMembers(e.target.value)} />
         </label>
       </div>
@@ -261,12 +280,12 @@ function EditOrgModal({
           状态
           <SelectFilter
             value={status}
-            options={ORG_STATUS_OPTIONS.map((s) => ({ label: s, value: s }))}
+            options={ORG_STATUS_OPTIONS.map((s) => ({ label: ORG_STATUS_LABELS[s] ?? s, value: s }))}
             onChange={setStatus}
           />
         </div>
         <label className="flex flex-col gap-1.5 text-meta font-medium text-fg">
-          成员上限(留空=不改)
+          成员上限（留空则不修改）
           <Input className="oc-field-control tabular-nums" type="number" min={1} value={maxMembers} onChange={(e) => setMaxMembers(e.target.value)} />
         </label>
       </div>
@@ -295,16 +314,22 @@ function CreditsModal({
     }
   }, [org]);
   const cents = parseYuanToCents(delta);
+  const currentCents = org ? Number(org.credits) : Number.NaN;
+  const projectedCents = Number.isFinite(currentCents) && cents != null ? currentCents + cents : null;
   const preview =
-    delta.trim() === "" ? "解析后:—" : cents == null ? "解析后:无效金额" : `解析后:${fmtCents(cents)}(${cents} 分)`;
+    delta.trim() === ""
+      ? "解析后：—"
+      : cents == null
+        ? "解析后：无效金额"
+        : `解析后：${fmtCents(cents)}（${cents} 分）${projectedCents != null ? ` · 预计新余额 ${fmtCents(projectedCents)}` : ""}`;
   const submit = async () => {
     if (!org) return;
     if (cents == null) {
-      toast("金额必须是非零数字,最多 2 位小数(如 1.00 / -0.50)", "error");
+      toast("金额必须是非零数字，最多 2 位小数（如 1.00 / -0.50）", "error");
       return;
     }
     if (!memo.trim()) {
-      toast("memo 不能为空", "error");
+      toast("请填写变动备注", "error");
       return;
     }
     setSaving(true);
@@ -364,8 +389,8 @@ function CreditsModal({
           {preview}
         </div>
         <label className="flex flex-col gap-1.5 text-meta font-medium text-fg">
-          备注(memo)
-          <Input className="oc-field-control" value={memo} onChange={(e) => setMemo(e.target.value)} placeholder="调整原因" />
+          变动备注
+          <Input className="oc-field-control" value={memo} onChange={(e) => setMemo(e.target.value)} placeholder="填写调整原因" />
         </label>
       </div>
     </Modal>
@@ -432,7 +457,7 @@ function RejectInvoiceModal({
           拒绝后申请状态将变为已拒绝，填写的拒绝理由将记录并展示给组织管理员。
         </div>
         <label className="flex flex-col gap-1.5 text-meta font-medium text-fg">
-          拒绝理由(admin_note,会记录并展示)
+          拒绝理由（会记录并展示给组织管理员）
           <Textarea className="oc-field-control" value={note} onChange={(e) => setNote(e.target.value)} rows={3} placeholder="填写拒绝原因" />
         </label>
       </div>
@@ -449,12 +474,14 @@ export default function OrgPage() {
   const [orgLoading, setOrgLoading] = useState(true);
   const [orgError, setOrgError] = useState<Error | null>(null);
   const [orgReload, setOrgReload] = useState(0);
+  const [orgQuery, setOrgQuery] = useState("");
 
   const [invoices, setInvoices] = useState<InvoiceRow[]>([]);
   const [invLoading, setInvLoading] = useState(true);
   const [invStatus, setInvStatus] = useState<string>("pending");
   const [invOrgFilter, setInvOrgFilter] = useState<{ id: string; name: string } | null>(null);
   const [invReload, setInvReload] = useState(0);
+  const [pendingStats, setPendingStats] = useState<{ count: number; amountCents: number } | null>(null);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [editOrg, setEditOrg] = useState<OrgRow | null>(null);
@@ -487,7 +514,14 @@ export default function OrgPage() {
     (async () => {
       try {
         const data = await adminGet<{ rows: InvoiceRow[] }>("/org-invoices", { status: invStatus });
-        if (alive) setInvoices(data.rows ?? []);
+        if (!alive) return;
+        const nextRows = data.rows ?? [];
+        setInvoices(nextRows);
+        if (invStatus === "pending" || invStatus === "") {
+          const pendingRows = invStatus === "pending" ? nextRows : nextRows.filter((r) => r.status === "pending");
+          const amountCents = pendingRows.reduce((sum, r) => sum + (Number(r.amount_cents) || 0), 0);
+          setPendingStats({ count: pendingRows.length, amountCents });
+        }
       } catch (e) {
         if (alive) toast(`加载开票失败：${apiErrorMessage(e, "请求失败")}`, "error");
       } finally {
@@ -515,9 +549,29 @@ export default function OrgPage() {
     }
   };
 
+  const filteredOrgs = useMemo(() => {
+    const q = orgQuery.trim().toLowerCase();
+    if (!q) return orgs;
+    return orgs.filter(
+      (o) => o.name.toLowerCase().includes(q) || String(o.id).toLowerCase().includes(q),
+    );
+  }, [orgs, orgQuery]);
+
+  const orgSummary = useMemo(() => {
+    let active = 0;
+    let subscribed = 0;
+    for (const o of orgs) {
+      if (o.status === "active") active += 1;
+      if (o.subscription?.status === "active") subscribed += 1;
+    }
+    return { total: orgs.length, active, subscribed };
+  }, [orgs]);
+
   const filteredInvoices = invOrgFilter
     ? invoices.filter((r) => String(r.org_id) === String(invOrgFilter.id))
     : invoices;
+
+  const invFilterCount = Number(invStatus !== "pending") + Number(Boolean(invOrgFilter));
 
   const invoiceColumns: Column<InvoiceRow>[] = [
     {
@@ -593,11 +647,18 @@ export default function OrgPage() {
         desc={meta.desc}
         actions={
           <>
-            <Button variant="secondary" size="sm" onClick={() => setOrgReload((t) => t + 1)}>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setOrgReload((t) => t + 1);
+                setInvReload((t) => t + 1);
+              }}
+            >
               <RotateCw size={15} />
               刷新
             </Button>
-            <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
+            <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)} className="max-sm:min-h-11">
               <Plus size={15} />
               新建组织
             </Button>
@@ -605,12 +666,89 @@ export default function OrgPage() {
         }
       />
 
+      <StatCardRow>
+        <StatCard
+          icon={Building2}
+          label="组织总数"
+          value={orgLoading ? "—" : orgSummary.total}
+          hint={orgLoading ? undefined : `有效订阅 ${orgSummary.subscribed} 个`}
+          tone="accent"
+          loading={orgLoading}
+        />
+        <StatCard
+          icon={CheckCircle2}
+          label="活跃组织"
+          value={orgLoading ? "—" : orgSummary.active}
+          hint={
+            orgLoading
+              ? undefined
+              : orgSummary.total > orgSummary.active
+                ? `${orgSummary.total - orgSummary.active} 个暂停/注销`
+                : "全部正常运营"
+          }
+          tone="success"
+          loading={orgLoading}
+        />
+        <StatCard
+          icon={Clock}
+          label="待处理开票"
+          value={pendingStats ? pendingStats.count : "—"}
+          hint="点击查看待审批申请"
+          tone={pendingStats && pendingStats.count > 0 ? "warning" : "success"}
+          loading={invLoading && !pendingStats}
+          onClick={() => {
+            setInvOrgFilter(null);
+            setInvStatus("pending");
+          }}
+        />
+        <StatCard
+          icon={Wallet}
+          label="待开票总额"
+          value={pendingStats ? fmtCents(pendingStats.amountCents) : "—"}
+          hint="当前待处理开票合计"
+          tone={pendingStats && pendingStats.amountCents > 0 ? "accent" : "neutral"}
+          loading={invLoading && !pendingStats}
+        />
+      </StatCardRow>
+
       {/* 组织列表 */}
       <SectionCard
         title="组织"
-        hint={orgLoading ? "加载中…" : `共 ${orgs.length} 个`}
+        hint={
+          orgLoading
+            ? "加载中…"
+            : orgQuery.trim()
+              ? `匹配 ${filteredOrgs.length} / 共 ${orgs.length} 个`
+              : `共 ${orgs.length} 个`
+        }
         icon={Building2}
         iconTone="accent"
+        action={
+          <div className="group relative w-full sm:w-56">
+            <Search
+              size={14}
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint transition-colors group-focus-within:text-accent"
+            />
+            <Input
+              type="search"
+              data-admin-search="true"
+              value={orgQuery}
+              onChange={(e) => setOrgQuery(e.target.value)}
+              placeholder="搜索组织名称或编号…"
+              className="oc-field-control h-9 w-full pl-8 pr-7"
+            />
+            {orgQuery && (
+              <button
+                type="button"
+                aria-label="清空组织搜索"
+                onClick={() => setOrgQuery("")}
+                className="oc-icon-btn-tactile absolute right-2 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-full text-faint hover:bg-hover hover:text-fg"
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
+        }
         bodyClassName="p-4"
       >
         {orgError ? (
@@ -630,11 +768,15 @@ export default function OrgPage() {
               <div key={i} className="oc-surface-card h-40 animate-pulse rounded-xl" />
             ))}
           </div>
-        ) : orgs.length === 0 ? (
-          <EmptyState icon={Building2} title="暂无组织" />
+        ) : filteredOrgs.length === 0 ? (
+          <EmptyState
+            icon={Building2}
+            title={orgs.length === 0 ? "暂无组织" : "无匹配组织"}
+            hint={orgs.length === 0 ? undefined : "尝试清空关键词或检查组织编号"}
+          />
         ) : (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {orgs.map((o) => (
+            {filteredOrgs.map((o) => (
               <Card key={o.id} className="oc-surface-card-hover flex flex-col gap-3 rounded-xl p-4">
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-2.5">
@@ -646,7 +788,9 @@ export default function OrgPage() {
                       <span className="font-mono text-caption text-faint">#{o.id}</span>
                     </div>
                   </div>
-                  <Badge tone={ORG_STATUS_TONE[o.status] ?? "neutral"}>{o.status || "—"}</Badge>
+                  <Badge tone={ORG_STATUS_TONE[o.status] ?? "neutral"}>
+                    {ORG_STATUS_LABELS[o.status] ?? (o.status || "—")}
+                  </Badge>
                 </div>
                 <div className="oc-surface-recessed flex flex-col gap-0.5 rounded-xl px-3 py-1">
                   <KeyValue
@@ -708,7 +852,13 @@ export default function OrgPage() {
         iconTone="info"
         bodyClassName="flex flex-col gap-3 p-4"
       >
-        <FilterBar>
+        <FilterBar
+          activeCount={invFilterCount}
+          onReset={() => {
+            setInvStatus("pending");
+            setInvOrgFilter(null);
+          }}
+        >
           <SelectFilter
             label="状态"
             value={invStatus}
@@ -722,7 +872,7 @@ export default function OrgPage() {
           />
           {invOrgFilter && (
             <span className="oc-badge-craft inline-flex items-center gap-1.5 rounded-lg bg-accent-soft px-2.5 py-1 text-meta text-accent">
-              已筛选组织:<strong>{invOrgFilter.name}</strong>
+              已筛选组织：<strong>{invOrgFilter.name}</strong>
               <button
                 type="button"
                 aria-label="清除组织筛选"
@@ -738,6 +888,7 @@ export default function OrgPage() {
           </Button>
         </FilterBar>
         <DataTable
+          variant="embedded"
           columns={invoiceColumns}
           rows={filteredInvoices}
           rowKey={(r) => r.id}

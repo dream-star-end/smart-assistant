@@ -8,7 +8,7 @@ import { getAdminPage } from "../../routesMeta";
 import { ChannelsTab } from "./ChannelsTab";
 import { OutboxTab } from "./OutboxTab";
 import { RulesCoverageTab } from "./RulesCoverageTab";
-import { SilencesTab } from "./SilencesTab";
+import { CreateSilenceModal, SilencesTab } from "./SilencesTab";
 import { useReloadable } from "./useReloadable";
 import type { EventMeta, RuleClassification, RuleStateRow } from "./types";
 import { errText } from "./util";
@@ -31,6 +31,7 @@ export default function AlertsPage() {
   const meta = getAdminPage("alerts");
   const [tab, setTab] = useState("channels");
   const [silenceRule, setSilenceRule] = useState<string | null>(null);
+  const [silencesRefreshKey, setSilencesRefreshKey] = useState(0);
 
   // 事件目录:非致命,失败回退空数组。
   const eventsQ = useReloadable<{ rows: EventMeta[] }>(() =>
@@ -48,9 +49,9 @@ export default function AlertsPage() {
     [ruleStatesQ.data],
   );
 
+  // 在当前页直接弹出静默表单，避免强制切换 Tab 丢失当前排查上下文。
   const openSilence = (ruleId: string) => {
     setSilenceRule(ruleId);
-    setTab("silences");
   };
 
   return (
@@ -97,13 +98,20 @@ export default function AlertsPage() {
       {tab === "channels" && <ChannelsTab events={events} />}
       {tab === "outbox" && <OutboxTab events={events} />}
       {tab === "rules" && <RulesCoverageTab ruleStatesQ={ruleStatesQ} />}
-      {tab === "silences" && (
-        <SilencesTab
-          events={events}
-          requestedRule={silenceRule}
-          onRequestHandled={() => setSilenceRule(null)}
-        />
-      )}
+      {tab === "silences" && <SilencesTab events={events} refreshKey={silencesRefreshKey} />}
+
+      <CreateSilenceModal
+        open={silenceRule !== null}
+        onOpenChange={(open) => {
+          if (!open) setSilenceRule(null);
+        }}
+        events={events}
+        initialRuleId={silenceRule ?? ""}
+        onCreated={() => {
+          ruleStatesQ.reload();
+          setSilencesRefreshKey((k) => k + 1);
+        }}
+      />
     </div>
   );
 }
@@ -212,7 +220,7 @@ function AlertActionQueue({
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge tone={stale || row.acked ? "warning" : "danger"}>
-                      {stale ? "STALE" : row.acked ? "ACKED" : "FIRING"}
+                      {stale ? "陈旧" : row.acked ? "已确认" : "触发中"}
                     </Badge>
                     <span className="break-all font-mono text-meta font-semibold text-fg">
                       {row.rule_id}
@@ -224,7 +232,7 @@ function AlertActionQueue({
                   </p>
                   {stale && row.firing && (
                     <p className="mt-1 text-meta text-warning">
-                      最近一次记录为 FIRING，但已超过 {row.classification_basis.stale_after_minutes} 分钟未评估
+                      最近一次记录为触发中，但已超过 {row.classification_basis.stale_after_minutes} 分钟未评估
                     </p>
                   )}
                 </div>

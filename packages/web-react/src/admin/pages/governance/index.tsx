@@ -27,8 +27,8 @@ const MODE_CARDS: ReadonlyArray<{
   mode: GovernanceMode; title: string; subtitle: string;
   tone: "success" | "warning" | "danger"; activeRing: string; icon: typeof Zap;
 }> = [
-  { mode: "autonomous", title: "全自动自治", subtitle: "个人版拦截项交由独立审计 Agent 严格全自动裁决（不转人工兜底队列；商业分支物理硬锁永久禁止）。", tone: "success", activeRing: "border-success bg-success-soft/40", icon: Zap },
-  { mode: "debt_first", title: "仅修债暂停新功能", subtitle: "冻结新功能自动合入，仅保留故障修复、安全维护与稳定性治理。", tone: "warning", activeRing: "border-warning bg-warning-soft/45", icon: PauseCircle },
+  { mode: "autonomous", title: "全自动自治", subtitle: "个人版拦截项交由独立审计 Agent 严格全自动裁决（不转人工兜底队列；商业分支物理硬锁永久禁止）。", tone: "success", activeRing: "oc-callout oc-callout-success", icon: Zap },
+  { mode: "debt_first", title: "仅修债暂停新功能", subtitle: "冻结新功能自动合入，仅保留故障修复、安全维护与稳定性治理。", tone: "warning", activeRing: "oc-callout oc-callout-warning", icon: PauseCircle },
   { mode: "emergency_stop", title: "紧急急停", subtitle: "立即冻结全部自动合入与自动发版，等待管理员排查后手动恢复。", tone: "danger", activeRing: "oc-callout oc-callout-danger", icon: ShieldAlert },
 ];
 
@@ -65,7 +65,7 @@ function ModeSwitchConfirmBox(props: {
   onCancel: () => void;
 }) {
   return (
-    <div className="mt-3.5 space-y-2.5 rounded-xl border border-accent/35 bg-accent-soft/30 p-3.5">
+    <div className="oc-callout oc-callout-info mt-3.5 space-y-2.5 rounded-xl p-3.5">
       <div className="text-meta font-medium text-fg">
         确认切换至「{props.title}」？请填写简短原因以便审计记录：
       </div>
@@ -143,8 +143,8 @@ function ModeControlSection(props: {
           const cardCls = active
             ? card.activeRing
             : targetMode === card.mode
-              ? "border-accent bg-accent-soft/35"
-              : "border-border bg-bg/50 hover:border-border-strong hover:bg-hover/60";
+              ? "oc-callout oc-callout-info ring-1 ring-ring"
+              : "oc-surface-card oc-surface-card-hover";
           return (
             <button
               key={card.mode}
@@ -153,7 +153,7 @@ function ModeControlSection(props: {
               onClick={() => setTargetMode(active ? null : card.mode)}
               aria-pressed={active}
               className={cn(
-                "flex flex-col items-start gap-2 rounded-xl border p-3.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-55",
+                "flex flex-col items-start gap-2 rounded-xl p-3.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-55",
                 cardCls,
               )}
             >
@@ -191,7 +191,7 @@ function ApprovalPolicyStrip({ policy }: { policy?: GovernanceApprovalPolicy }) 
   return (
     <div
       data-testid="governance-approval-policy-bar"
-      className="oc-surface-card flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border/90 px-4 py-3"
+      className="oc-surface-card flex flex-wrap items-center justify-between gap-2.5 rounded-xl px-4 py-3"
     >
       <div className="flex min-w-0 items-center gap-2 text-meta font-semibold text-fg">
         <Bot size={15} className="shrink-0 text-accent" aria-hidden="true" />
@@ -221,10 +221,8 @@ function BreakerAuditNoticeBox({ notice }: { notice: BreakerAutoAuditNotice }) {
     <div
       data-testid="breaker-auto-audit-notice"
       className={cn(
-        "space-y-1 rounded-lg border px-3.5 py-2.5 text-caption",
-        isSuccess
-          ? "oc-callout oc-callout-success border-success/30 text-success"
-          : "oc-surface-card border-status-failed/30 text-danger",
+        "oc-callout space-y-1 rounded-lg px-3.5 py-2.5 text-caption",
+        isSuccess ? "oc-callout-success text-success" : "oc-callout-danger text-danger",
       )}
     >
       <div className="flex flex-wrap items-center gap-1.5 font-medium">
@@ -396,7 +394,7 @@ function ApprovalInboxSection(props: {
       }
     >
       {pending.length === 0 ? (
-        <div className="flex items-center gap-3 rounded-xl border border-success/25 bg-success-soft/45 px-4 py-4 text-body text-fg">
+        <div className="oc-callout oc-callout-success flex items-center gap-3 rounded-xl px-4 py-4 text-body text-fg">
           <CheckCircle2 size={18} className="shrink-0 text-success" />
           <span>当前无阻塞审批单：个人版拦截已交由独立审计 Agent 全自动裁决，不会堆积到人工队列</span>
         </div>
@@ -473,7 +471,7 @@ function CockpitAndAuditSection({
           {cockpit.gauges.map((gauge: GovernanceCockpitGauge) => {
             const meta = LIGHT_BADGE[gauge.light] ?? LIGHT_BADGE.unknown;
             return (
-              <div key={gauge.id} className="oc-surface-card space-y-2.5 rounded-xl border border-border/80 p-3.5">
+              <div key={gauge.id} className="oc-surface-card space-y-2.5 rounded-xl p-3.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-body font-semibold text-fg">{gauge.title}</span>
                   <Badge tone={meta.tone} size="sm">

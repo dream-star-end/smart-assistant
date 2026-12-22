@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Search, X } from "lucide-react";
+import { Check, ChevronDown, RotateCcw, Search, X } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
   Button,
@@ -10,14 +10,26 @@ import {
 } from "../../components/ui";
 import { cn } from "../../lib/utils";
 
-/** 微凹筛选工具条容器：把 SearchInput / SelectFilter / RangePreset 横向组合，窄屏自动换行。 */
+/** 微凹筛选工具条容器：把 SearchInput / SelectFilter / RangePreset 横向组合，窄屏自动换行；支持一键重置激活筛选。 */
 export function FilterBar({
   children,
+  activeCount,
+  onReset,
+  resetLabel = "重置筛选",
   className,
 }: {
   children: ReactNode;
+  /** 当前生效的筛选条件数；传入且 `> 0` 时展示「重置筛选（N）」，为 `0` 时自动隐藏重置按钮。 */
+  activeCount?: number;
+  /** 一键重置所有筛选条件回调。 */
+  onReset?: () => void;
+  /** 重置按钮文案（默认「重置筛选」）。 */
+  resetLabel?: string;
   className?: string;
 }) {
+  const showReset = Boolean(onReset) && (activeCount === undefined || activeCount > 0);
+  const label = activeCount !== undefined && activeCount > 0 ? `${resetLabel}（${activeCount}）` : resetLabel;
+
   return (
     <div
       className={cn(
@@ -26,13 +38,23 @@ export function FilterBar({
       )}
     >
       {children}
+      {showReset && (
+        <button
+          type="button"
+          onClick={onReset}
+          className="oc-btn-tactile ml-auto inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-meta font-medium text-muted outline-none transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11"
+        >
+          <RotateCcw size={13} aria-hidden="true" className="shrink-0" />
+          <span>{label}</span>
+        </button>
+      )}
     </div>
   );
 }
 
 /**
  * 防抖搜索框。受控 value，用户停止输入 debounceMs 后才回调 onChange（省去每键一次请求）。
- * 外部 value 变化（如重置）即时同步进内部草稿。
+ * 支持 `/` 全局快搜自动聚焦（`data-admin-search="true"`）、`Enter` 立即触发回调、`Esc` 一键清空。
  */
 export function SearchInput({
   value,
@@ -48,18 +70,41 @@ export function SearchInput({
   className?: string;
 }) {
   const [draft, setDraft] = useState(value);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const lastEmittedRef = useRef(value);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   // 外部权威值变化（重置/深链）→ 同步草稿，避免草稿盖过外部。
   useEffect(() => {
     setDraft(value);
+    lastEmittedRef.current = value;
   }, [value]);
-  // 草稿防抖回传；draft===value 时不回调（含外部同步那一拍）。
-  const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
+
+  const flush = (next: string) => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (next === lastEmittedRef.current) return;
+    lastEmittedRef.current = next;
+    onChangeRef.current(next);
+  };
+
+  // 草稿防抖回传；draft === lastEmittedRef 时不重复回调。
   useEffect(() => {
-    if (draft === value) return;
-    const t = setTimeout(() => onChangeRef.current(draft), debounceMs);
-    return () => clearTimeout(t);
-  }, [draft, debounceMs, value]);
+    if (draft === lastEmittedRef.current) return;
+    const t = setTimeout(() => {
+      timerRef.current = null;
+      lastEmittedRef.current = draft;
+      onChangeRef.current(draft);
+    }, debounceMs);
+    timerRef.current = t;
+    return () => {
+      clearTimeout(t);
+      if (timerRef.current === t) timerRef.current = null;
+    };
+  }, [draft, debounceMs]);
 
   return (
     <div className={cn("group relative", className)}>
@@ -68,26 +113,37 @@ export function SearchInput({
         className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint transition-colors group-focus-within:text-accent"
       />
       <Input
+        data-admin-search="true"
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === "Enter") {
+            flush(draft);
+          } else if (e.key === "Escape" && draft) {
+            e.preventDefault();
+            setDraft("");
+            flush("");
+          }
+        }}
         placeholder={placeholder}
         // 两处刻意不写:
         // 1. 字号 —— Input 自带 `text-base md:text-sm`(移动端 ≥16px 防 iOS 聚焦缩放),
         //    这里原先硬写 text-sm 会把这道防线击穿;
         // 2. 触控靶 —— Input 的 controlSurfaceClass 已带 `[@media(hover:none)]:min-h-11`,
         //    min-height 会盖过这里的 h-9,调用方不必再补。
-        className={cn("oc-field-control h-9 w-full pl-9 sm:w-60", draft && "pr-8")}
+        className={cn("oc-field-control h-9 w-full pl-9 sm:w-60", draft && "pr-8 max-sm:pr-11")}
       />
       {draft && (
         <button
           type="button"
           onClick={() => {
             setDraft("");
-            onChangeRef.current("");
+            flush("");
           }}
           aria-label="清空搜索"
           title="清空搜索"
-          className="oc-icon-btn-tactile absolute right-2 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-full text-faint hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="oc-icon-btn-tactile absolute right-2 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-full text-faint hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:right-0 max-sm:size-11"
         >
           <X size={12.5} />
         </button>
@@ -98,12 +154,13 @@ export function SearchInput({
 
 export type SelectOption<V extends string = string> = { label: ReactNode; value: V };
 
-/** 单选下拉过滤（DropdownMenu 风格，与全仓菜单一致）。 */
+/** 单选下拉过滤（DropdownMenu 风格，与全仓菜单一致；非空/非 all 激活时给予克制主色轻高亮）。 */
 export function SelectFilter<V extends string = string>({
   label,
   value,
   options,
   onChange,
+  active,
   className,
 }: {
   /** 前缀标签（如「状态」），显示为「状态：<当前项>」。 */
@@ -111,17 +168,30 @@ export function SelectFilter<V extends string = string>({
   value: V;
   options: SelectOption<V>[];
   onChange: (v: V) => void;
+  /** 显式覆盖激活态判定；默认当 `value !== "" && value !== "all"` 时高亮。 */
+  active?: boolean;
   className?: string;
 }) {
   const current = options.find((o) => o.value === value);
+  const isActive = active ?? (value !== "" && value !== "all");
+
   return (
     <DropdownMenu>
       {/* 触发器触控靶不在这里补:Button 的 sm 档已带 `[@media(hover:none)]:min-h-11`。
           注意 asChild 走 Children.only,槽位里只能有这一个元素。 */}
       <DropdownMenuTrigger asChild>
-        <Button variant="secondary" size="sm" className={cn("h-9 gap-1.5 rounded-lg px-3", className)}>
+        <Button
+          variant="secondary"
+          size="sm"
+          data-active={isActive ? "true" : undefined}
+          className={cn(
+            "h-9 gap-1.5 rounded-lg px-3",
+            isActive && "border-accent/40 bg-accent-soft/60",
+            className,
+          )}
+        >
           {label && (
-            <span className="text-caption font-medium text-faint">
+            <span className={cn("text-caption font-medium", isActive ? "text-accent" : "text-faint")}>
               {label}
               <span className="ml-1 text-border-strong">·</span>
             </span>
@@ -129,7 +199,7 @@ export function SelectFilter<V extends string = string>({
           <span className="max-w-[10rem] truncate font-medium text-fg">
             {current?.label ?? "全部"}
           </span>
-          <ChevronDown size={14} className="text-faint" />
+          <ChevronDown size={14} className={isActive ? "text-accent" : "text-faint"} />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">

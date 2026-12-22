@@ -25,6 +25,7 @@ export function SectionCard({
   action,
   icon: Icon,
   iconTone = "accent",
+  flush = false,
   children,
   className,
   bodyClassName,
@@ -34,6 +35,8 @@ export function SectionCard({
   action?: ReactNode;
   icon?: LucideIcon;
   iconTone?: keyof typeof SECTION_ICON_TONE;
+  /** 内容区紧贴边框（如内嵌 `<DataTable variant="embedded" />` 时去除内边距防套盒）。 */
+  flush?: boolean;
   children: ReactNode;
   className?: string;
   bodyClassName?: string;
@@ -61,7 +64,7 @@ export function SectionCard({
           <PanelHeader title={title} hint={hint} action={action} />
         </div>
       )}
-      <div className={cn("border-t border-border/80 px-5 py-4", bodyClassName)}>{children}</div>
+      <div className={cn("border-t border-border/80", flush ? "p-0" : "px-5 py-4", bodyClassName)}>{children}</div>
     </Card>
   );
 }

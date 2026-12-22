@@ -39,6 +39,18 @@ function fmtCents(cents: string | number | null | undefined): string {
   return `${negative ? "-" : ""}¥${yuan}.${fen}`;
 }
 
+function parseNonNegInt(raw: string): number | null {
+  const s = raw.trim();
+  if (!/^\d+$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
+function formatBonusPct(amount: number, credits: number): string | null {
+  if (amount <= 0 || credits <= amount) return null;
+  return (((credits - amount) / amount) * 100).toFixed(1);
+}
+
 function EditPlanModal({
   plan,
   onClose,
@@ -63,11 +75,35 @@ function EditPlanModal({
     setSort(String(plan.sort_order));
   }, [plan]);
 
+  const amountNum = parseNonNegInt(amount);
+  const creditsNum = parseNonNegInt(credits);
+  const amountsValid = amountNum !== null && creditsNum !== null;
+  const bonusCents = amountsValid ? creditsNum - amountNum : 0;
+  const bonusPct = amountsValid ? formatBonusPct(amountNum, creditsNum) : null;
+
+  const previewText = !amountsValid
+    ? "请输入非负整数（单位：分，100 分 = ¥1.00）"
+    : bonusCents > 0
+      ? `实付 ${fmtCents(amountNum)} → 到账 ${fmtCents(creditsNum)}（赠送 ${fmtCents(bonusCents)}${bonusPct ? ` · +${bonusPct}%` : ""}）`
+      : bonusCents === 0
+        ? `实付 ${fmtCents(amountNum)} → 到账 ${fmtCents(creditsNum)}（无额外赠送）`
+        : `实付 ${fmtCents(amountNum)} → 到账 ${fmtCents(creditsNum)}（低于实付 ${fmtCents(-bonusCents)}，请核对位数）`;
+
+  const previewClass = !amountsValid || bonusCents < 0
+    ? "oc-callout oc-callout-danger text-danger"
+    : bonusCents > 0
+      ? "oc-callout oc-callout-success text-success"
+      : "oc-callout text-muted";
+
   const submit = async () => {
     if (!plan) return;
+    if (!amountsValid) {
+      toast("支付金额与到账余额必须为非负整数（单位：分）", "error");
+      return;
+    }
     const sortNum = Number(sort);
     if (!Number.isInteger(sortNum)) {
-      toast("排序必须是整数", "error");
+      toast("排序权重必须是整数", "error");
       return;
     }
     setSaving(true);
@@ -98,10 +134,10 @@ function EditPlanModal({
       title={plan ? `编辑套餐 · ${plan.code}` : "编辑套餐"}
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" onClick={onClose} className="max-sm:min-h-11">
             取消
           </Button>
-          <Button variant="primary" onClick={submit} disabled={saving}>
+          <Button variant="primary" onClick={submit} disabled={saving || !amountsValid} className="max-sm:min-h-11">
             {saving ? "保存中…" : "保存"}
           </Button>
         </>
@@ -109,19 +145,36 @@ function EditPlanModal({
     >
       <div className="flex flex-col gap-3.5">
         <label className="flex flex-col gap-1.5 text-meta font-medium text-fg">
-          label
+          套餐名称
           <Input className="oc-field-control" value={label} onChange={(e) => setLabel(e.target.value)} />
         </label>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label className="flex flex-col gap-1.5 text-meta font-medium text-fg">
+            <span>
+              支付金额（分）<span className="ml-1 font-normal text-faint">100 分 = ¥1</span>
+            </span>
+            <Input
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              className="oc-field-control font-mono tabular-nums"
+            />
+          </label>
+          <label className="flex flex-col gap-1.5 text-meta font-medium text-fg">
+            <span>
+              到账余额（分）<span className="ml-1 font-normal text-faint">超出为赠送</span>
+            </span>
+            <Input
+              value={credits}
+              onChange={(e) => setCredits(e.target.value)}
+              className="oc-field-control font-mono tabular-nums"
+            />
+          </label>
+        </div>
+        <div className={`${previewClass} rounded-lg px-3 py-2 text-caption font-medium tabular-nums`}>
+          {previewText}
+        </div>
         <label className="flex flex-col gap-1.5 text-meta font-medium text-fg">
-          amount_cents(支付金额,单位:分;¥1 = 100)
-          <Input value={amount} onChange={(e) => setAmount(e.target.value)} className="oc-field-control font-mono tabular-nums" />
-        </label>
-        <label className="flex flex-col gap-1.5 text-meta font-medium text-fg">
-          credits(到账余额,单位:分;可大于 amount 表赠送)
-          <Input value={credits} onChange={(e) => setCredits(e.target.value)} className="oc-field-control font-mono tabular-nums" />
-        </label>
-        <label className="flex flex-col gap-1.5 text-meta font-medium text-fg">
-          sort_order
+          排序权重
           <Input
             type="number"
             value={sort}
@@ -249,19 +302,29 @@ export default function PlansPage() {
               <div className="oc-surface-recessed grid grid-cols-2 gap-3 rounded-xl p-3">
                 <div>
                   <p className="text-caption text-faint">支付金额</p>
-                  <p className="mt-1 text-lg font-semibold leading-none tracking-tight text-fg tabular-nums">
+                  <p className="mt-1 text-section font-semibold leading-none tracking-tight text-fg tabular-nums">
                     {fmtCents(p.amount_cents)}
                   </p>
                 </div>
                 <div className="border-l border-border/70 pl-3">
-                  <p className="text-caption text-faint">到账余额</p>
-                  <p className="mt-1 text-lg font-semibold leading-none tracking-tight text-accent tabular-nums">
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="text-caption text-faint">到账余额</p>
+                    {(() => {
+                      const pct = formatBonusPct(Number(p.amount_cents), Number(p.credits));
+                      return pct ? (
+                        <Badge tone="success" size="sm">
+                          +{pct}%
+                        </Badge>
+                      ) : null;
+                    })()}
+                  </div>
+                  <p className="mt-1 text-section font-semibold leading-none tracking-tight text-accent tabular-nums">
                     {fmtCents(p.credits)}
                   </p>
                 </div>
               </div>
               <div className="flex flex-col gap-0.5">
-                <KeyValue label="排序" value={<span className="tabular-nums">{p.sort_order}</span>} />
+                <KeyValue label="排序权重" value={<span className="tabular-nums">{p.sort_order}</span>} />
               </div>
               <div className="flex items-center justify-between border-t border-border/70 pt-3">
                 <label className="flex items-center gap-2 text-meta text-muted">

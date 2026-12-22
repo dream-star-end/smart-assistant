@@ -28,7 +28,7 @@ vi.mock('./router', () => ({
   useAdminRoute: (...args: unknown[]) => mockUseAdminRoute(...args),
 }))
 
-import { AdminShell } from './AdminShell'
+import { ADMIN_NAV_COLLAPSED_STORAGE_KEY, AdminShell } from './AdminShell'
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -106,4 +106,37 @@ test('顶栏提供 ⌘K 快捷搜索与 AI 运维专家入口（窄屏触控热�
   expect(copilotBtn).toHaveClass('size-11')
   const nav = screen.getByRole('navigation', { name: '管理导航' })
   expect(nav).toHaveAttribute('data-nav-mode', 'simple')
+  // 顶栏不再重复渲染「返回工作台」链接，统一收口在侧栏底部
+  const backLinks = screen.getAllByRole('link', { name: '返回工作台' })
+  expect(backLinks).toHaveLength(1)
+})
+
+test('桌面侧栏折叠态持久化到 localStorage 且切页重置 main 滚动位置', () => {
+  let currentTab = 'dashboard'
+  mockUseAdminRoute.mockImplementation(() => ({ tab: currentTab, navigate: vi.fn() }))
+  const { container, rerender } = render(<AdminShell user={null} onLogout={() => {}} />)
+
+  fireEvent.click(screen.getByRole('button', { name: '收起导航栏' }))
+  expect(window.localStorage.getItem(ADMIN_NAV_COLLAPSED_STORAGE_KEY)).toBe('1')
+  expect(screen.getByRole('button', { name: '展开导航栏' })).toBeInTheDocument()
+
+  const main = container.querySelector('main')!
+  main.scrollTop = 320
+  currentTab = 'governance'
+  rerender(<AdminShell user={null} onLogout={() => {}} />)
+  expect(main.scrollTop).toBe(0)
+})
+
+test('全局 / 快捷键在非输入框焦点时自动聚焦页内 [data-admin-search="true"] 搜索框', () => {
+  const prevComponent = MOCK_DASHBOARD.Component
+  MOCK_DASHBOARD.Component = () => <input data-admin-search="true" aria-label="页内快搜" />
+  try {
+    render(<AdminShell user={null} onLogout={() => {}} />)
+    const searchInput = screen.getByLabelText('页内快搜')
+    expect(document.activeElement).not.toBe(searchInput)
+    fireEvent.keyDown(window, { key: '/' })
+    expect(document.activeElement).toBe(searchInput)
+  } finally {
+    MOCK_DASHBOARD.Component = prevComponent
+  }
 })

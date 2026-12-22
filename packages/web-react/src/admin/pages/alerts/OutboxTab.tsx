@@ -1,10 +1,12 @@
-import { AlertTriangle, RefreshCw } from "lucide-react";
+import { AlertTriangle, RefreshCw, RotateCcw, X } from "lucide-react";
 import { useMemo, useState } from "react";
-import { Badge, Button, useToast } from "../../../components/ui";
+import { Badge, Button, IconButton, Sheet, useToast } from "../../../components/ui";
 import {
   type Column,
+  CopyChip,
   DataTable,
   FilterBar,
+  KeyValue,
   LevelBadge,
   SelectFilter,
   TimeAgo,
@@ -20,17 +22,17 @@ const PAGE = 50;
 
 const SEVERITY_OPTS: { label: string; value: "" | Severity }[] = [
   { label: "全部严重度", value: "" },
-  { label: "critical", value: "critical" },
-  { label: "warning", value: "warning" },
-  { label: "info", value: "info" },
+  { label: "严重", value: "critical" },
+  { label: "警告", value: "warning" },
+  { label: "信息", value: "info" },
 ];
 const STATUS_OPTS: { label: string; value: "" | OutboxStatus }[] = [
   { label: "全部状态", value: "" },
-  { label: "pending", value: "pending" },
-  { label: "sent", value: "sent" },
-  { label: "failed", value: "failed" },
-  { label: "suppressed", value: "suppressed" },
-  { label: "skipped", value: "skipped" },
+  { label: "待发送", value: "pending" },
+  { label: "已发送", value: "sent" },
+  { label: "失败", value: "failed" },
+  { label: "已抑制", value: "suppressed" },
+  { label: "已跳过", value: "skipped" },
 ];
 
 export function OutboxTab({ events }: { events: EventMeta[] }) {
@@ -40,6 +42,8 @@ export function OutboxTab({ events }: { events: EventMeta[] }) {
   const [status, setStatus] = useState<"" | OutboxStatus>("");
   const [limit, setLimit] = useState(PAGE);
   const [retrying, setRetrying] = useState<Set<string>>(new Set());
+  const [bulkRetrying, setBulkRetrying] = useState(false);
+  const [errorDetail, setErrorDetail] = useState<OutboxRow | null>(null);
 
   // severity 后端不支持过滤,前端过滤(对齐 vanilla);event_type/status 走后端。
   const { data, loading, error, reload } = useReloadable<{ rows: OutboxRow[]; next_before: string | null }>(
@@ -53,6 +57,13 @@ export function OutboxTab({ events }: { events: EventMeta[] }) {
     return severity ? r.filter((x) => x.severity === severity) : r;
   }, [data, severity]);
 
+  const retryableFailed = useMemo(
+    () => rows.filter((r) => r.status === "failed" && r.attempts < 10),
+    [rows],
+  );
+
+  const activeFilterCount = (eventType ? 1 : 0) + (severity ? 1 : 0) + (status ? 1 : 0);
+
   const eventOpts = useMemo(
     () => [{ label: "全部事件", value: "" }, ...events.map((e) => ({ label: e.event_type, value: e.event_type }))],
     [events],
@@ -62,11 +73,11 @@ export function OutboxTab({ events }: { events: EventMeta[] }) {
     setRetrying((s) => new Set(s).add(r.id));
     try {
       await adminSend("POST", `/alerts/outbox/${encodeURIComponent(r.id)}/retry`);
-      toast("已排入重试,dispatcher 5s 内执行", "success");
+      toast("已排入重试，调度器 5 秒内执行", "success");
       reload();
     } catch (e) {
       if (e instanceof ApiError && e.code === "NOT_RETRYABLE") {
-        toast("该行不可重试(已发送 / 已耗尽预算 / 状态已变更)", "error");
+        toast("该行不可重试（已发送 / 已耗尽预算 / 状态已变更）", "error");
         reload();
       } else {
         toast(errText(e), "error");
@@ -77,6 +88,30 @@ export function OutboxTab({ events }: { events: EventMeta[] }) {
         n.delete(r.id);
         return n;
       });
+    }
+  };
+
+  const onRetryAllFailed = async () => {
+    if (retryableFailed.length === 0 || bulkRetrying) return;
+    setBulkRetrying(true);
+    let okCount = 0;
+    let failCount = 0;
+    try {
+      const results = await Promise.allSettled(
+        retryableFailed.map((r) => adminSend("POST", `/alerts/outbox/${encodeURIComponent(r.id)}/retry`)),
+      );
+      for (const res of results) {
+        if (res.status === "fulfilled") okCount++;
+        else failCount++;
+      }
+      if (failCount === 0) {
+        toast(`已排入重试全部 ${okCount} 条失败项，调度器 5 秒内执行`, "success");
+      } else {
+        toast(`批量重试完成：成功 ${okCount} 条，失败 ${failCount} 条`, okCount > 0 ? "info" : "error");
+      }
+      reload();
+    } finally {
+      setBulkRetrying(false);
     }
   };
 
@@ -107,21 +142,33 @@ export function OutboxTab({ events }: { events: EventMeta[] }) {
     {
       key: "status",
       title: "状态",
-      width: 108,
+      width: 100,
       render: (r) => {
         const m = OUTBOX_STATUS_META[r.status] ?? { label: r.status, tone: "neutral" as const };
         return <Badge tone={m.tone}>{m.label}</Badge>;
       },
     },
-    { key: "attempts", title: "尝试", width: 60, align: "right", cellClassName: "tabular-nums", render: (r) => r.attempts },
+    {
+      key: "attempts",
+      title: "尝试",
+      width: 60,
+      align: "right",
+      cellClassName: "tabular-nums",
+      render: (r) => r.attempts,
+    },
     {
       key: "title",
       title: "标题 / 错误",
       render: (r) =>
         r.status === "failed" && r.last_error ? (
-          <span className="line-clamp-1 max-w-[360px] text-danger" title={r.last_error}>
+          <button
+            type="button"
+            onClick={() => setErrorDetail(r)}
+            className="line-clamp-1 max-w-[360px] text-left text-danger underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            title="点击查看完整报错"
+          >
             {r.last_error}
-          </span>
+          </button>
         ) : (
           <span className="line-clamp-1 max-w-[360px] text-fg">{r.title || "—"}</span>
         ),
@@ -137,7 +184,7 @@ export function OutboxTab({ events }: { events: EventMeta[] }) {
             variant="secondary"
             size="sm"
             onClick={() => onRetry(r)}
-            disabled={retrying.has(r.id)}
+            disabled={retrying.has(r.id) || bulkRetrying}
             className="oc-btn-tactile"
           >
             重试
@@ -150,13 +197,32 @@ export function OutboxTab({ events }: { events: EventMeta[] }) {
 
   return (
     <div className="flex flex-col gap-3.5">
-      <FilterBar>
+      <FilterBar
+        activeCount={activeFilterCount}
+        onReset={() => {
+          setEventType("");
+          setSeverity("");
+          setStatus("");
+        }}
+      >
         <SelectFilter label="事件" value={eventType} options={eventOpts} onChange={setEventType} />
         <SelectFilter label="严重度" value={severity} options={SEVERITY_OPTS} onChange={setSeverity} />
         <SelectFilter label="状态" value={status} options={STATUS_OPTS} onChange={setStatus} />
         <Button variant="secondary" size="sm" onClick={reload} disabled={loading} className="oc-btn-tactile">
           <RefreshCw size={14} className={loading ? "animate-spin" : undefined} /> 刷新
         </Button>
+        {retryableFailed.length > 0 && (
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => void onRetryAllFailed()}
+            disabled={bulkRetrying}
+            className="oc-btn-tactile gap-1.5"
+          >
+            <RotateCcw size={14} className={bulkRetrying ? "animate-spin" : undefined} />
+            {bulkRetrying ? "重试中…" : `一键重试全部失败项（${retryableFailed.length}）`}
+          </Button>
+        )}
       </FilterBar>
 
       {error && (
@@ -172,7 +238,7 @@ export function OutboxTab({ events }: { events: EventMeta[] }) {
         rowKey={(r) => r.id}
         loading={loading}
         emptyTitle="无投递记录"
-        emptyHint="尚无告警进入投递队列,或当前过滤条件下无匹配。"
+        emptyHint="尚无告警进入投递队列，或当前过滤条件下无匹配。"
         footer={
           canLoadMore ? (
             <div className="flex justify-center">
@@ -188,6 +254,91 @@ export function OutboxTab({ events }: { events: EventMeta[] }) {
           ) : undefined
         }
       />
+
+      <Sheet
+        open={errorDetail !== null}
+        onOpenChange={(open) => {
+          if (!open) setErrorDetail(null);
+        }}
+        side="right"
+        srTitle={errorDetail ? `投递报错详情 #${errorDetail.id}` : "投递报错详情"}
+        className="oc-surface-popover w-[36rem] max-w-[94vw] bg-surface"
+      >
+        {errorDetail && (
+          <>
+            <div className="flex items-center justify-between gap-3 border-b border-border/80 bg-sidebar/45 px-5 py-4 dark:bg-elevated/45">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="truncate text-title font-semibold text-fg">投递报错详情</h2>
+                  <Badge tone="danger">{OUTBOX_STATUS_META[errorDetail.status]?.label ?? errorDetail.status}</Badge>
+                </div>
+                <p className="mt-0.5 font-mono text-caption text-muted">{errorDetail.event_type}</p>
+              </div>
+              <IconButton
+                size="sm"
+                aria-label="关闭"
+                onClick={() => setErrorDetail(null)}
+                className="oc-icon-btn-tactile max-sm:size-11"
+              >
+                <X size={16} />
+              </IconButton>
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+              <div className="oc-callout oc-callout-danger rounded-xl px-4 py-3">
+                <div className="mb-1.5 flex items-center gap-1.5 text-meta font-semibold text-danger">
+                  <AlertTriangle size={14} className="shrink-0" />
+                  完整报错信息
+                </div>
+                <pre className="whitespace-pre-wrap break-words font-mono text-caption leading-relaxed text-fg">
+                  {errorDetail.last_error}
+                </pre>
+              </div>
+
+              <div className="oc-surface-recessed rounded-xl px-4 py-2">
+                <KeyValue label="记录编号" value={<CopyChip value={errorDetail.id} />} />
+                <KeyValue label="事件类型" value={<span className="font-mono text-meta">{errorDetail.event_type}</span>} />
+                <KeyValue label="严重度" value={<LevelBadge level={errorDetail.severity} />} />
+                <KeyValue label="目标通道" value={<span className="font-mono text-meta">{errorDetail.channel_id ?? "—"}</span>} />
+                <KeyValue label="尝试次数" value={<span className="tabular-nums">{errorDetail.attempts} 次</span>} />
+                <KeyValue label="入队时间" value={<TimeAgo value={errorDetail.created_at} />} />
+                {errorDetail.title && <KeyValue label="告警标题" value={errorDetail.title} />}
+              </div>
+
+              {errorDetail.body && (
+                <div className="oc-code-shell">
+                  <div className="oc-code-shell-header px-3.5 py-1.5 text-caption font-medium text-faint">
+                    消息正文
+                  </div>
+                  <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words p-3.5 font-mono text-caption leading-relaxed text-muted">
+                    {errorDetail.body}
+                  </pre>
+                </div>
+              )}
+            </div>
+
+            {errorDetail.status === "failed" && errorDetail.attempts < 10 && (
+              <div className="flex justify-end gap-2 border-t border-border/80 bg-sidebar/45 px-5 py-3 dark:bg-elevated/45">
+                <Button variant="ghost" size="sm" onClick={() => setErrorDetail(null)}>
+                  关闭
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    const target = errorDetail;
+                    setErrorDetail(null);
+                    void onRetry(target);
+                  }}
+                  disabled={retrying.has(errorDetail.id) || bulkRetrying}
+                >
+                  立即重试
+                </Button>
+              </div>
+            )}
+          </>
+        )}
+      </Sheet>
     </div>
   );
 }

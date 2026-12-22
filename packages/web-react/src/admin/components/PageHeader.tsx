@@ -24,14 +24,14 @@ export function PageHeader({
   return (
     <div
       className={cn(
-        "flex flex-col gap-3.5 border-b border-border/80 pb-4 sm:flex-row sm:items-center sm:justify-between",
+        "flex flex-col gap-3 border-b border-border/80 pb-3.5 sm:flex-row sm:items-center sm:justify-between",
         className,
       )}
     >
       <div className="flex min-w-0 items-start gap-3">
         {Icon && (
-          <span className="oc-icon-badge oc-icon-badge-accent mt-0.5 size-10 shrink-0 rounded-xl">
-            <Icon size={19} strokeWidth={1.9} />
+          <span className="oc-icon-badge oc-icon-badge-accent mt-0.5 size-9 shrink-0 rounded-xl">
+            <Icon size={17} strokeWidth={1.9} />
           </span>
         )}
         <div className="min-w-0">

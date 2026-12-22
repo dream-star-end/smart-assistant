@@ -1,6 +1,6 @@
 import { AlertTriangle, RotateCw, Server } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Badge, Button, Input, Modal, useToast } from "../../../components/ui";
+import { Badge, Button, Input, useToast } from "../../../components/ui";
 import {
   type Column,
   CopyChip,
@@ -11,6 +11,7 @@ import {
   TimeAgo,
 } from "../../components";
 import { adminGet, apiErrorMessage } from "../../lib/adminApi";
+import { AuditDetailSheet, summarizeDetail } from "./detailHelpers";
 import { PayloadShell } from "./diff";
 import type { HostAuditResp, HostAuditRow } from "./types";
 
@@ -24,28 +25,24 @@ function shortHost(hostId: string): string {
   return `${hostId.slice(0, 8)}…`;
 }
 
-/** 主机审计详情：元信息 + IDE 级 detail 载荷。 */
+/** 主机审计详情：全中文元信息 + IDE 级 detail 载荷。 */
 function HostAuditDetail({ row }: { row: HostAuditRow }) {
   return (
     <div className="flex flex-col gap-4">
       <div className="oc-surface-recessed divide-y divide-border/60 rounded-xl px-4 py-1">
-        <KeyValue label="operation" value={<Badge tone="accent">{row.operation}</Badge>} />
+        <KeyValue label="操作" value={<Badge tone="accent">{row.operation}</Badge>} />
         <KeyValue
-          label="host"
+          label="主机"
           value={
-            row.hostId ? (
-              <CopyChip value={row.hostId} />
-            ) : (
-              <span className="text-faint">—</span>
-            )
+            row.hostId ? <CopyChip value={row.hostId} /> : <span className="text-faint">—</span>
           }
         />
         <KeyValue
-          label="actor"
-          value={<span className="font-mono text-meta break-all">{row.actor}</span>}
+          label="操作人"
+          value={<span className="break-all font-mono text-meta">{row.actor}</span>}
         />
         <KeyValue
-          label="reason_code"
+          label="原因码"
           value={
             row.reasonCode ? (
               <Badge tone="neutral">{row.reasonCode}</Badge>
@@ -55,7 +52,7 @@ function HostAuditDetail({ row }: { row: HostAuditRow }) {
           }
         />
         <KeyValue
-          label="operation_id"
+          label="操作 ID"
           value={
             row.operationId ? (
               <CopyChip value={row.operationId} />
@@ -74,24 +71,14 @@ function HostAuditDetail({ row }: { row: HostAuditRow }) {
         />
       </div>
 
-      <PayloadShell title="detail" value={row.detail} />
+      <PayloadShell title="原始详情载荷" value={row.detail} />
     </div>
   );
 }
 
-/** detail 单行截断展示（点行看全 JSON）。 */
-function detailPreview(detail: Record<string, unknown>): string {
-  try {
-    const s = JSON.stringify(detail);
-    return !s || s === "{}" ? "—" : s;
-  } catch {
-    return String(detail);
-  }
-}
-
 /**
- * 主机审计（compute_host_audit 全量浏览，整改批新增）：此前只在 host 详情弹窗露 20 条。
- * 可选按 host_id（UUID）过滤 + keyset「加载更多」；行点开看完整 detail JSON。
+ * 主机审计：支持按主机 UUID 过滤与游标加载更多；列表展示语义摘要，
+ * 点击行在右侧抽屉连续翻阅完整详情载荷。
  */
 export function HostAuditTab() {
   const toast = useToast();
@@ -105,7 +92,7 @@ export function HostAuditTab() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
-  const [selected, setSelected] = useState<HostAuditRow | null>(null);
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
 
   // hostId / 刷新 变化 → 废弃在飞、重拉第一页。
   useEffect(() => {
@@ -114,6 +101,7 @@ export function HostAuditTab() {
     setError(null);
     setRows([]);
     setCursor(null);
+    setSelectedIndex(null);
     (async () => {
       try {
         const data = await adminGet<HostAuditResp>("/host-audit", {
@@ -171,6 +159,11 @@ export function HostAuditTab() {
     if (e.key === "Enter") apply();
   };
 
+  const selected =
+    selectedIndex !== null && selectedIndex >= 0 && selectedIndex < rows.length
+      ? rows[selectedIndex]!
+      : null;
+
   const columns: Column<HostAuditRow>[] = [
     {
       key: "ts",
@@ -180,7 +173,7 @@ export function HostAuditTab() {
     },
     {
       key: "hostId",
-      title: "host",
+      title: "主机",
       render: (r) =>
         r.hostId ? (
           <CopyChip value={r.hostId} label={shortHost(r.hostId)} />
@@ -190,18 +183,18 @@ export function HostAuditTab() {
     },
     {
       key: "operation",
-      title: "operation",
+      title: "操作",
       render: (r) => <Badge tone="accent">{r.operation}</Badge>,
     },
     {
       key: "actor",
-      title: "actor",
+      title: "操作人",
       cellClassName: "font-mono text-meta text-muted",
       render: (r) => <span className="break-all">{r.actor}</span>,
     },
     {
       key: "reasonCode",
-      title: "reason_code",
+      title: "原因码",
       render: (r) =>
         r.reasonCode ? (
           <Badge tone="neutral">{r.reasonCode}</Badge>
@@ -211,11 +204,11 @@ export function HostAuditTab() {
     },
     {
       key: "detail",
-      title: "detail",
+      title: "详情摘要",
       render: (r) => {
-        const s = detailPreview(r.detail);
+        const s = summarizeDetail(r.detail);
         return (
-          <span className="block max-w-[18rem] truncate font-mono text-meta text-muted" title={s}>
+          <span className="block max-w-xs truncate text-meta text-muted" title={s}>
             {s}
           </span>
         );
@@ -230,15 +223,15 @@ export function HostAuditTab() {
           value={dHost}
           onChange={(e) => setDHost(e.target.value)}
           onKeyDown={onKey}
-          placeholder="host_id（UUID）"
+          placeholder="主机 ID（UUID）"
           className="h-9 w-full font-mono sm:w-80"
           aria-label="host_id 过滤"
           aria-invalid={invalid || undefined}
         />
-        <Button variant="primary" size="sm" onClick={apply}>
+        <Button variant="primary" size="sm" onClick={apply} className="max-sm:min-h-11">
           查询
         </Button>
-        <Button variant="ghost" size="sm" onClick={clear}>
+        <Button variant="ghost" size="sm" onClick={clear} className="max-sm:min-h-11">
           重置
         </Button>
         <Button
@@ -247,7 +240,7 @@ export function HostAuditTab() {
           onClick={() => setReloadTick((t) => t + 1)}
           title="刷新"
           aria-label="刷新"
-          className="oc-icon-btn-tactile"
+          className="oc-icon-btn-tactile max-sm:min-h-11"
         >
           <RotateCw size={15} className={loading ? "animate-spin" : undefined} />
         </Button>
@@ -261,7 +254,7 @@ export function HostAuditTab() {
           <span className="oc-icon-badge oc-icon-badge-warning mt-0.5 size-7 rounded-lg">
             <AlertTriangle size={14} />
           </span>
-          <p className="min-w-0 flex-1 text-warning">host_id 需为 UUID 格式。</p>
+          <p className="min-w-0 flex-1 text-warning">主机 ID 需为标准 UUID 格式。</p>
         </div>
       )}
 
@@ -281,12 +274,12 @@ export function HostAuditTab() {
 
       <SectionCard
         title="主机操作审计"
-        hint="compute_host_audit 全量操作流，点击任意行查看完整 detail 载荷"
+        hint="主机运维全量操作流，点击任意行在右侧抽屉查看并连续翻阅详情"
         icon={Server}
         iconTone="info"
         action={
           !loading && (
-            <span className="oc-badge-craft rounded-full bg-hover px-2.5 py-0.5 font-mono text-caption text-muted tabular-nums">
+            <span className="oc-badge-craft rounded-full bg-hover px-2.5 py-0.5 font-mono text-caption tabular-nums text-muted">
               已加载 {rows.length.toLocaleString("zh-CN")} 条
             </span>
           )
@@ -294,14 +287,14 @@ export function HostAuditTab() {
         bodyClassName="p-0"
       >
         <DataTable
+          variant="embedded"
           columns={columns}
           rows={rows}
           rowKey={(r) => String(r.id)}
           loading={loading}
-          onRowClick={(r) => setSelected(r)}
+          onRowClick={(_r, idx) => setSelectedIndex(idx)}
           emptyTitle="暂无主机审计记录"
           emptyHint="调整过滤条件或稍后再试。"
-          className="rounded-none border-0 shadow-none"
           footer={
             cursor ? (
               <div className="flex justify-center">
@@ -314,19 +307,22 @@ export function HostAuditTab() {
         />
       </SectionCard>
 
-      <Modal
+      <AuditDetailSheet
         open={selected !== null}
-        onOpenChange={(o) => !o && setSelected(null)}
+        onClose={() => setSelectedIndex(null)}
         title="主机审计详情"
-        className="max-w-2xl"
-        footer={
-          <Button variant="ghost" onClick={() => setSelected(null)}>
-            关闭
-          </Button>
+        description="支持键盘 ← / → 或底部按钮快捷切换上一条、下一条"
+        icon={Server}
+        iconTone="info"
+        index={selectedIndex ?? -1}
+        total={rows.length}
+        onPrev={() => setSelectedIndex((i) => (i !== null && i > 0 ? i - 1 : i))}
+        onNext={() =>
+          setSelectedIndex((i) => (i !== null && i < rows.length - 1 ? i + 1 : i))
         }
       >
         {selected && <HostAuditDetail row={selected} />}
-      </Modal>
+      </AuditDetailSheet>
     </div>
   );
 }

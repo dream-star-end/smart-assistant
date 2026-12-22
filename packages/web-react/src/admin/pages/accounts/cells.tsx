@@ -13,6 +13,23 @@ export function fmtDateTime(iso: string | null | undefined): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+export const ACCOUNT_STATUS_LABELS: Record<string, string> = {
+  active: "可用",
+  cooldown: "冷却中",
+  disabled: "已停用",
+  banned: "已封禁",
+  deleting: "删除中",
+  deleted: "已删除",
+};
+
+/** 账号是否处于冷却态（status=cooldown 或 cooldown_until 尚未过期）。 */
+export function isAccountCooling(a: AccountRow): boolean {
+  if (a.status === "cooldown") return true;
+  if (!a.cooldown_until) return false;
+  const ms = new Date(a.cooldown_until).getTime();
+  return Number.isFinite(ms) && ms > Date.now();
+}
+
 /** 账号 / 凭据状态 → 语义徽标。cooldown 视为 warning(优于 vanilla 的 muted)。 */
 export function StatusBadge({ status }: { status: string }) {
   const tone: Tone =
@@ -23,7 +40,7 @@ export function StatusBadge({ status }: { status: string }) {
         : status === "cooldown" || status === "deleting"
           ? "warning"
           : "neutral";
-  return <Badge tone={tone}>{status}</Badge>;
+  return <Badge tone={tone}>{ACCOUNT_STATUS_LABELS[status] ?? status}</Badge>;
 }
 
 /** 小号内联百分比芯片(用于今日错误率 / 累计失败率)。 */

@@ -105,4 +105,43 @@ describe('TutorialReviewPage', () => {
       ),
     )
   })
+
+  it('支持双栏切篇、折叠正文与关键词筛选刷新', async () => {
+    const second: CommunityTutorialPending = {
+      ...pending,
+      id: '10',
+      title: '第二篇科研教程',
+      summary: '论文文献整理方法',
+      category: 'research',
+      bodyMarkdown: '第二篇正文内容详情',
+    }
+    vi.mocked(adminApi.adminPendingCommunityTutorials).mockResolvedValue({
+      tutorials: [pending, second],
+      nextCursor: null,
+    })
+
+    render(<TutorialReviewPage />)
+    expect(await screen.findByRole('heading', { name: pending.title })).toBeInTheDocument()
+    // 未选中的第二篇正文不会同时平铺展开
+    expect(screen.queryByText('第二篇正文内容详情')).not.toBeInTheDocument()
+
+    // 左侧点击第二篇 → 右侧切换展示
+    fireEvent.click(screen.getByRole('button', { name: /第二篇科研教程/ }))
+    expect(await screen.findByRole('heading', { name: second.title })).toBeInTheDocument()
+    expect(screen.getByText('第二篇正文内容详情')).toBeInTheDocument()
+
+    // 折叠正文
+    fireEvent.click(screen.getByRole('button', { name: '收起正文' }))
+    expect(screen.queryByText('第二篇正文内容详情')).not.toBeInTheDocument()
+
+    // 关键词筛选 + 刷新按钮
+    fireEvent.change(screen.getByPlaceholderText('搜索标题、摘要或作者…'), {
+      target: { value: '社区投稿' },
+    })
+    await waitFor(() => expect(screen.queryByText('第二篇科研教程')).not.toBeInTheDocument())
+    fireEvent.click(screen.getAllByRole('button', { name: '刷新' })[0]!)
+    await waitFor(() =>
+      expect(adminApi.adminPendingCommunityTutorials).toHaveBeenCalledTimes(2),
+    )
+  })
 })
