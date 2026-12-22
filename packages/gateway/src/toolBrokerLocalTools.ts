@@ -12,7 +12,7 @@ import { constants as fsConstants } from 'node:fs'
 import { access, lstat, mkdir, readdir, readFile, readlink, realpath, rename, symlink, unlink } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import type { JobLifecycleClass } from '@openclaude/protocol'
-import { ToolBrokerPolicyError, type CowDiffManifest, type CowSandboxToolRunner, type ExecuteSandboxedToolCallResult, type RegisteredToolDefinition, type ToolBrokerOcpBoundedReceipt, type ToolExecutionContext } from './execEnv/index.js'
+import { ToolBrokerPolicyError, readProcStartTimeTicksAsync, sendVerifiedGroupSignalAsync, type CowDiffManifest, type CowSandboxToolRunner, type ExecuteSandboxedToolCallResult, type RegisteredToolDefinition, type ToolBrokerOcpBoundedReceipt, type ToolExecutionContext } from './execEnv/index.js'
 import { killJobGroup, type BrokerBashJobManager, type BrokerBashResult } from './toolBrokerBashJobs.js'
 
 import {
@@ -77,6 +77,9 @@ function appendCappedBytes(chunk: Buffer, arr: Buffer[], cur: number): number {
   return cur + slice.byteLength
 }
 
+const LOCAL_SPAWN_KILL_GRACE_MS = 500
+const LOCAL_SPAWN_CLOSE_DRAIN_MS = 500
+
 async function runSpawnCaptured(
   bin: string,
   args: readonly string[],
@@ -85,6 +88,8 @@ async function runSpawnCaptured(
     readonly env: Record<string, string>
     readonly signal: AbortSignal
     readonly timeoutMs: number
+    readonly killGraceMs?: number
+    readonly closeDrainMs?: number
     readonly onStdout?: (chunk: string) => void
     readonly onStderr?: (chunk: string) => void
   },
@@ -97,13 +102,26 @@ async function runSpawnCaptured(
   if (opts.signal.aborted) {
     throw new Error(String(opts.signal.reason ?? 'TOOL_CALL_CANCELLED'))
   }
+  const killGraceMs = Math.max(20, Math.floor(opts.killGraceMs ?? LOCAL_SPAWN_KILL_GRACE_MS))
+  const closeDrainMs = Math.max(20, Math.floor(opts.closeDrainMs ?? LOCAL_SPAWN_CLOSE_DRAIN_MS))
   return await new Promise((resolvePromise, rejectPromise) => {
     let settled = false
+    let terminating = false
+    let terminationReason: string | null = null
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let killTimer: ReturnType<typeof setTimeout> | null = null
+    let drainTimer: ReturnType<typeof setTimeout> | null = null
+    const clearAllTimers = () => {
+      if (timer) { clearTimeout(timer); timer = null }
+      if (killTimer) { clearTimeout(killTimer); killTimer = null }
+      if (drainTimer) { clearTimeout(drainTimer); drainTimer = null }
+    }
     const finish = (fn: () => void) => {
-      if (!settled) {
-        settled = true
-        fn()
-      }
+      if (settled) return
+      settled = true
+      clearAllTimers()
+      opts.signal.removeEventListener('abort', onAbort)
+      fn()
     }
     let child: ChildProcess
     try {
@@ -117,6 +135,19 @@ async function runSpawnCaptured(
       rejectPromise(err instanceof Error ? err : new Error(String(err)))
       return
     }
+    const pgid = child.pid
+    const ticksPromise: Promise<number | null> =
+      pgid && pgid > 1
+        ? readProcStartTimeTicksAsync(pgid).catch(() => null)
+        : Promise.resolve(null)
+    const signalVerifiedGroup = async (sig: NodeJS.Signals) => {
+      const ticks = await ticksPromise
+      if (pgid && pgid > 1) {
+        await sendVerifiedGroupSignalAsync(pgid, child, ticks, sig)
+        return
+      }
+      killJobGroup(child, sig)
+    }
     const outChunks: Buffer[] = []
     const errChunks: Buffer[] = []
     let outBytes = 0
@@ -129,36 +160,55 @@ async function runSpawnCaptured(
       errBytes = appendCappedBytes(chunk, errChunks, errBytes)
       opts.onStderr?.(chunk.toString('utf8'))
     })
-    let timer: ReturnType<typeof setTimeout> | null = null
     const terminate = (reason: string) => {
-      if (settled) return
-      if (timer) {
-        clearTimeout(timer)
-        timer = null
-      }
+      if (settled || terminating) return
+      terminating = true
+      terminationReason = reason
+      if (timer) { clearTimeout(timer); timer = null }
       opts.signal.removeEventListener('abort', onAbort)
-      killJobGroup(child, 'SIGTERM')
-      setTimeout(() => killJobGroup(child, 'SIGKILL'), 1500).unref()
-      finish(() => rejectPromise(new Error(reason)))
+      void signalVerifiedGroup('SIGTERM').catch(() => {
+        // best-effort: child process group may already have exited before SIGTERM
+      })
+      killTimer = setTimeout(() => {
+        killTimer = null
+        if (settled) return
+        void signalVerifiedGroup('SIGKILL').catch(() => {
+          // best-effort: child process group may already have exited before SIGKILL
+        })
+        drainTimer = setTimeout(() => {
+          drainTimer = null
+          if (settled) return
+          child.stdout?.destroy()
+          child.stderr?.destroy()
+          try {
+            child.unref()
+          } catch {
+            // best-effort: child handle may already be unreffed or closed
+          }
+          finish(() => rejectPromise(new Error(reason)))
+        }, closeDrainMs)
+        drainTimer.unref()
+      }, killGraceMs)
+      killTimer.unref()
     }
-    const onAbort = () => terminate(String(opts.signal.reason ?? 'TOOL_CALL_CANCELLED'))
+    const onAbort = () => {
+      const reason = opts.signal.reason
+      terminate(reason instanceof Error ? reason.message : String(reason ?? 'TOOL_CALL_CANCELLED'))
+    }
     opts.signal.addEventListener('abort', onAbort, { once: true })
     timer = setTimeout(() => terminate(`TOOL_CALL_TIMEOUT:${opts.timeoutMs}ms`), opts.timeoutMs)
     timer.unref()
     child.on('error', (err) => {
-      if (timer) {
-        clearTimeout(timer)
-        timer = null
-      }
-      opts.signal.removeEventListener('abort', onAbort)
       finish(() => rejectPromise(err))
     })
     child.on('close', (code, sig) => {
-      if (timer) {
-        clearTimeout(timer)
-        timer = null
+      if (terminating) {
+        void signalVerifiedGroup('SIGKILL').catch(() => {
+          // best-effort: ensure no sibling members linger in the terminated process group
+        })
+        finish(() => rejectPromise(new Error(terminationReason ?? 'TOOL_CALL_CANCELLED')))
+        return
       }
-      opts.signal.removeEventListener('abort', onAbort)
       finish(() =>
         resolvePromise({
           stdout: Buffer.concat(outChunks).toString('utf8'),
