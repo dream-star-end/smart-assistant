@@ -79,13 +79,17 @@ if (( IS_DEFAULT_HOST_LAYOUT == 1 )); then
   LOG_DIR="${OC_DISK_GC_LOG_DIR:-/var/log/openclaude-v5-selfhost}"
   SYS_TMP_DIR="${OC_DISK_GC_SYS_TMP_DIR:-/tmp}"
   SESSION_BRAINS_DIR="${OC_DISK_GC_SESSION_BRAINS_DIR:-/var/lib/docker/volumes/oc-v5-data-u3/_data/antigravity-cli/session-brains}"
+  ARTIFACT_CAS_OBJECTS_DIR="${OC_DISK_GC_ARTIFACT_CAS_DIR:-/root/.openclaude-v5-selfhost/artifact-cas/objects}"
   OCTEST_PG_ENABLED="${OC_DISK_GC_OCTEST_PG_ENABLED:-1}"
 else
   LOG_DIR="${OC_DISK_GC_LOG_DIR:-$VAR_DIR/log/openclaude-v5-selfhost}"
   SYS_TMP_DIR="${OC_DISK_GC_SYS_TMP_DIR:-}"
   SESSION_BRAINS_DIR="${OC_DISK_GC_SESSION_BRAINS_DIR:-}"
+  ARTIFACT_CAS_OBJECTS_DIR="${OC_DISK_GC_ARTIFACT_CAS_DIR:-}"
   OCTEST_PG_ENABLED="${OC_DISK_GC_OCTEST_PG_ENABLED:-0}"
 fi
+TSX_TMP_DIR="${OC_DISK_GC_TSX_TMP_DIR:-${SYS_TMP_DIR:+$SYS_TMP_DIR/tsx-0}}"
+RUNTIME_RELEASES_DIR="${OC_DISK_GC_RUNTIME_RELEASES_DIR:-$VAR_DIR/runtime-releases}"
 OCTEST_PG_PORT="${OC_DISK_GC_OCTEST_PG_PORT:-55432}"
 
 IMAGE_MAX_AGE_DAYS="${OC_DISK_GC_IMAGE_MAX_AGE_DAYS:-7}"
@@ -93,9 +97,13 @@ CACHE_MAX_AGE_DAYS="${OC_DISK_GC_CACHE_MAX_AGE_DAYS:-14}"
 ORPHAN_MAX_AGE_DAYS="${OC_DISK_GC_ORPHAN_MAX_AGE_DAYS:-7}"
 SYS_TMP_MAX_AGE_DAYS="${OC_DISK_GC_SYS_TMP_MAX_AGE_DAYS:-2}"
 SESSION_BRAINS_MAX_AGE_DAYS="${OC_DISK_GC_SESSION_BRAINS_MAX_AGE_DAYS:-14}"
+ARTIFACT_CAS_MAX_AGE_DAYS="${OC_DISK_GC_ARTIFACT_CAS_MAX_AGE_DAYS:-3}"
+TSX_TMP_MAX_AGE_MINUTES="${OC_DISK_GC_TSX_TMP_MAX_AGE_MINUTES:-360}"
+RUNTIME_RELEASES_KEEP="${OC_DISK_GC_RUNTIME_RELEASES_KEEP:-2}"
+RUNTIME_RELEASES_MIN_AGE_HOURS="${OC_DISK_GC_RUNTIME_RELEASES_MIN_AGE_HOURS:-6}"
 BUILDER_PRUNE_UNTIL="${OC_DISK_GC_BUILDER_UNTIL:-168h}"
 
-for n in "$IMAGE_MAX_AGE_DAYS" "$CACHE_MAX_AGE_DAYS" "$ORPHAN_MAX_AGE_DAYS" "$SYS_TMP_MAX_AGE_DAYS" "$SESSION_BRAINS_MAX_AGE_DAYS"; do
+for n in "$IMAGE_MAX_AGE_DAYS" "$CACHE_MAX_AGE_DAYS" "$ORPHAN_MAX_AGE_DAYS" "$SYS_TMP_MAX_AGE_DAYS" "$SESSION_BRAINS_MAX_AGE_DAYS" "$ARTIFACT_CAS_MAX_AGE_DAYS" "$TSX_TMP_MAX_AGE_MINUTES" "$RUNTIME_RELEASES_KEEP" "$RUNTIME_RELEASES_MIN_AGE_HOURS"; do
   [[ "$n" =~ ^[0-9]+$ ]] || die_safe "invalid age threshold: $n"
 done
 
@@ -575,6 +583,117 @@ if [[ -n "$SESSION_BRAINS_DIR" && -d "$SESSION_BRAINS_DIR" && ! -L "$SESSION_BRA
   fi
 fi
 
+# ── Tier 5d: Stale artifact-cas/objects files (>3d) ──────────────────────────
+artifact_cas_delete_list="$tmp_gc_dir/artifact-cas-delete.nul"
+: > "$artifact_cas_delete_list"
+delete_artifact_cas_count=0
+if [[ -n "$ARTIFACT_CAS_OBJECTS_DIR" && -d "$ARTIFACT_CAS_OBJECTS_DIR" && ! -L "$ARTIFACT_CAS_OBJECTS_DIR" ]]; then
+  cas_min_age_mins="$(( ARTIFACT_CAS_MAX_AGE_DAYS * 1440 ))"
+  while IFS= read -r -d '' entry; do
+    if is_protected_path "$entry"; then continue; fi
+    printf '%s\0' "$entry" >> "$artifact_cas_delete_list"
+    (( delete_artifact_cas_count += 1 ))
+  done < <(find -P "$ARTIFACT_CAS_OBJECTS_DIR" -mindepth 1 -maxdepth 2 -type f -mmin +"$cas_min_age_mins" -print0 2>/dev/null || true)
+  if (( delete_artifact_cas_count > 0 )); then
+    cas_kb="$(xargs -0 -r du -sk -- < "$artifact_cas_delete_list" 2>/dev/null | awk '{s+=$1} END {print s+0}')"
+    cas_b="$(( cas_kb * 1024 ))"
+    (( reclaim_bytes += cas_b ))
+    printf '[CANDIDATE] artifact_cas_dir=%s count=%d size=%s (>%sd)\n' "$ARTIFACT_CAS_OBJECTS_DIR" "$delete_artifact_cas_count" "$(format_bytes "$cas_b")" "$ARTIFACT_CAS_MAX_AGE_DAYS"
+  fi
+fi
+
+# ── Tier 5e: Stale /tmp/tsx-0 sub-entries (>6h, not in use) ──────────────────
+declare -a delete_tsx_tmp_paths=()
+if [[ -n "$TSX_TMP_DIR" && -d "$TSX_TMP_DIR" && ! -L "$TSX_TMP_DIR" ]]; then
+  declare -a raw_tsx_candidates=()
+  while IFS= read -r -d '' entry; do
+    [[ -L "$entry" ]] && continue
+    raw_tsx_candidates+=("$entry")
+  done < <(find -P "$TSX_TMP_DIR" -mindepth 1 -maxdepth 1 -mmin +"$TSX_TMP_MAX_AGE_MINUTES" -print0 2>/dev/null || true)
+  if (( ${#raw_tsx_candidates[@]} > 0 )); then
+    real_tsx_tmp="$(readlink -f -- "$TSX_TMP_DIR" 2>/dev/null || printf '%s' "${TSX_TMP_DIR%/}")"
+    real_tsx_tmp="${real_tsx_tmp%/}"
+    declare -A busy_tsx_bases=()
+    if [[ -d /proc ]]; then
+      while IFS= read -r target_path; do
+        [[ "$target_path" == "$real_tsx_tmp/"* ]] || continue
+        rel_sub="${target_path#"$real_tsx_tmp"/}"
+        top_seg="${rel_sub%%/*}"
+        if [[ -n "$top_seg" ]]; then busy_tsx_bases["$top_seg"]=1; fi
+      done < <(printf '%s\0' /proc/[0-9]*/cwd /proc/[0-9]*/fd/* 2>/dev/null | xargs -0 -r readlink -- 2>/dev/null || true)
+    fi
+    for entry in "${raw_tsx_candidates[@]}"; do
+      if is_protected_path "$entry"; then continue; fi
+      base_entry="$(basename "$entry")"
+      if [[ -n "${busy_tsx_bases[$base_entry]:-}" ]] || { command -v fuser >/dev/null 2>&1 && fuser -s "$entry" 2>/dev/null; }; then
+        printf '[KEEP_BUSY] tsx_tmp=%s\n' "$entry"
+        continue
+      fi
+      if [[ -d "$entry" ]] && [[ -n "$(find -P "$entry" ! -mmin +"$TSX_TMP_MAX_AGE_MINUTES" -print -quit 2>/dev/null || true)" ]]; then
+        printf '[KEEP_YOUNG] tsx_tmp=%s\n' "$entry"
+        continue
+      fi
+      sz_b="$(entry_bytes "$entry")"
+      (( reclaim_bytes += sz_b ))
+      delete_tsx_tmp_paths+=("$entry")
+      printf '[CANDIDATE] tsx_tmp=%s size=%s (>%sm)\n' "$entry" "$(format_bytes "$sz_b")" "$TSX_TMP_MAX_AGE_MINUTES"
+    done
+  fi
+fi
+
+# ── Tier 5f: Unmounted stale runtime-releases/rel-* (keep latest 2 & mounts) ─
+declare -a delete_runtime_release_paths=()
+if [[ -n "$RUNTIME_RELEASES_DIR" && -d "$RUNTIME_RELEASES_DIR" && ! -L "$RUNTIME_RELEASES_DIR" ]]; then
+  real_rt_dir="$(readlink -f -- "$RUNTIME_RELEASES_DIR" 2>/dev/null || printf '%s' "${RUNTIME_RELEASES_DIR%/}")"
+  real_rt_dir="${real_rt_dir%/}"
+  add_protected_path "$RUNTIME_RELEASES_DIR/runtime-current"
+  add_protected_path "$RUNTIME_RELEASES_DIR/runtime-previous"
+  running_cids="$("$DOCKER_BIN" ps -q 2>/dev/null)" || die_safe "failed to list running containers for runtime-releases mount check"
+  while IFS= read -r cid; do
+    [[ -n "$cid" ]] || continue
+    mounts_raw="$("$DOCKER_BIN" inspect --format '{{range .Mounts}}{{println .Source}}{{end}}' "$cid" 2>/dev/null)" \
+      || die_safe "failed to inspect mounts for running container $cid"
+    while IFS= read -r msrc; do
+      [[ "$msrc" == /* ]] || continue
+      add_protected_path "$msrc"
+      msrc_real="$(readlink -f -- "$msrc" 2>/dev/null || printf '%s' "${msrc%/}")"
+      if [[ "$msrc_real" == "$real_rt_dir/"* ]]; then
+        rel_seg="${msrc_real#"$real_rt_dir"/}"
+        rel_seg="${rel_seg%%/*}"
+        if [[ "$rel_seg" == rel-* ]]; then add_protected_path "$real_rt_dir/$rel_seg"; fi
+      fi
+    done <<<"$mounts_raw"
+  done <<<"$running_cids"
+  rt_sorted_list="$tmp_gc_dir/rt-releases.tsv"
+  : > "$rt_sorted_list"
+  while IFS= read -r -d '' entry; do
+    [[ -d "$entry" && ! -L "$entry" ]] || continue
+    base_entry="$(basename "$entry")"
+    [[ "$base_entry" =~ ^rel-[A-Za-z0-9._-]+$ ]] || continue
+    mtime_epoch="$(stat -c '%Y' -- "$entry" 2>/dev/null || true)"
+    [[ "$mtime_epoch" =~ ^[0-9]+$ ]] || continue
+    printf '%s\t%s\n' "$mtime_epoch" "$entry" >> "$rt_sorted_list"
+  done < <(find -P "$RUNTIME_RELEASES_DIR" -mindepth 1 -maxdepth 1 -type d -name 'rel-*' -print0 2>/dev/null || true)
+  rt_rank=0
+  rt_min_age_mins="$(( RUNTIME_RELEASES_MIN_AGE_HOURS * 60 ))"
+  while IFS=$'\t' read -r _ rel_entry; do
+    [[ -n "$rel_entry" ]] || continue
+    (( rt_rank += 1 ))
+    if (( rt_rank <= RUNTIME_RELEASES_KEEP )) || is_protected_path "$rel_entry"; then
+      printf '[PROTECTED] runtime_release=%s\n' "$rel_entry"
+      continue
+    fi
+    if (( rt_min_age_mins > 0 )) && [[ -z "$(find -P "$rel_entry" -maxdepth 0 -mmin +"$rt_min_age_mins" -print -quit 2>/dev/null || true)" ]]; then
+      printf '[KEEP_YOUNG] runtime_release=%s\n' "$rel_entry"
+      continue
+    fi
+    sz_b="$(entry_bytes "$rel_entry")"
+    (( reclaim_bytes += sz_b ))
+    delete_runtime_release_paths+=("$rel_entry")
+    printf '[CANDIDATE] runtime_release=%s size=%s\n' "$rel_entry" "$(format_bytes "$sz_b")"
+  done < <(sort -t$'\t' -k1,1nr "$rt_sorted_list")
+fi
+
 # ── Execute (only in --apply) ────────────────────────────────────────────────
 if [[ "$MODE" == "apply" ]]; then
   for img_id in "${delete_image_ids[@]}"; do
@@ -602,11 +721,23 @@ if [[ "$MODE" == "apply" ]]; then
     [[ -n "$p" && "$p" != "/" && -d "$p" && ! -L "$p" ]] || continue
     rm -rf -- "$p"
   done
+  if (( delete_artifact_cas_count > 0 )); then
+    xargs -0 -r rm -f -- < "$artifact_cas_delete_list"
+    find -P "$ARTIFACT_CAS_OBJECTS_DIR" -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || true
+  fi
+  for p in "${delete_tsx_tmp_paths[@]}"; do
+    [[ -n "$p" && "$p" != "/" && ! -L "$p" ]] || continue
+    rm -rf -- "$p"
+  done
+  for p in "${delete_runtime_release_paths[@]}"; do
+    [[ -n "$p" && "$p" != "/" && -d "$p" && ! -L "$p" ]] || continue
+    rm -rf -- "$p"
+  done
 else
   printf '[DRY_RUN] would run: %s builder prune --filter until=%s -f\n' "$DOCKER_BIN" "$BUILDER_PRUNE_UNTIL"
 fi
 
-printf 'summary mode=%s protected_images=%d delete_images=%d delete_var_entries=%d delete_orphan_entries=%d estimated_reclaim_bytes=%s estimated_reclaim_human=%s delete_sys_tmp_entries=%d delete_octest_dbs=%d delete_session_brains=%d\n' \
+printf 'summary mode=%s protected_images=%d delete_images=%d delete_var_entries=%d delete_orphan_entries=%d estimated_reclaim_bytes=%s estimated_reclaim_human=%s delete_sys_tmp_entries=%d delete_octest_dbs=%d delete_session_brains=%d delete_artifact_cas_entries=%d delete_tsx_tmp_entries=%d delete_runtime_releases=%d\n' \
   "$MODE" \
   "$protected_image_count" \
   "${#delete_image_ids[@]}" \
@@ -616,7 +747,10 @@ printf 'summary mode=%s protected_images=%d delete_images=%d delete_var_entries=
   "$(format_bytes "$reclaim_bytes")" \
   "${#delete_sys_tmp_paths[@]}" \
   "${#delete_octest_dbs[@]}" \
-  "${#delete_session_brain_paths[@]}"
+  "${#delete_session_brain_paths[@]}" \
+  "$delete_artifact_cas_count" \
+  "${#delete_tsx_tmp_paths[@]}" \
+  "${#delete_runtime_release_paths[@]}"
 
 # ── Controlled Auto-GC stage (oc-auto-gc.ts) ─────────────────────────────────
 if [[ "${SKIP_OC_AUTO_GC:-0}" != "1" ]]; then

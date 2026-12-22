@@ -622,7 +622,6 @@ export async function submit(
     isCommercialManagedRuntime, isEngineLocalTurnExempt,
   })) return
   const { transition, consumingModelSwitch } = resolveModelSwitchAdmission(session, model, opts)
-  if (opts?.creditBudgetFen !== undefined) session._turnCreditBudgetFen = opts.creditBudgetFen
   const queueTurn = opts?.queueLifecycle !== undefined
   validateSubmitQueueAdmission({
     session, queueTurn, queueExecutionFence: opts?.queueExecutionFence,
@@ -664,6 +663,7 @@ export async function submit(
     if (shouldBeginIdleWait(session, opts, model)) closeIdleWait = beginIdleWait(session, onEvent)
     await prev
     applySubmitTurnFlags(session, opts, onEvent)
+    if (opts?.creditBudgetFen !== undefined) session._turnCreditBudgetFen = opts.creditBudgetFen
     pipeline.once('submit_lock_acquired')
     await resolveIdleRecoveryUnderLock(this, session, opts, closeIdleWait, model)
     // Run cancel-check and read-only identity resolution in parallel; cancel short-circuits
@@ -757,6 +757,8 @@ export async function submit(
       turnRecall = session.runner.bindTurnRecall?.(
         turnUserText, memoryTurnPolicy.allowed, () => readTurnRecallIndex(session.sessionKey, turnUserText),
       )
+      // Prevent premature unhandledRejection while prepareSubmitRunnerPayload awaits before `await turnRecall`.
+      turnRecall?.catch(() => undefined)
     }
     const prep = await prepareSubmitRunnerPayload({ session, userTextOrBlocks, opts, consumingModelSwitch, transition, deps: contextPrepDeps, onHistoryGuard: (g) => { historyGuard = g } })
     if (prep.effectiveMasterHistoricalMessages) {
@@ -793,18 +795,70 @@ export async function submit(
     } finally { watchdog.stop() }
   } catch (err: unknown) {
     if (isTurnIdleTimeoutError(err)) {
-      await handleTurnIdleTimeoutError({ err, session, traceId, logicalTurnAbort, logicalTurnRun, onEvent, trackPersistence: (p) => this._trackPersistence(p) })
+      await handleTurnIdleTimeoutError({
+        err,
+        session,
+        traceId,
+        logicalTurnAbort,
+        logicalTurnRun,
+        onEvent,
+        trackPersistence: (p) => this._trackPersistence(p),
+        onDetachedStuckSession: (dirty) => {
+          if (this.sessions?.get(dirty.sessionKey) === dirty) {
+            this.sessions.delete(dirty.sessionKey)
+          }
+          if (
+            this._sessionIdToKey?.get(dirty.peerId) === dirty.sessionKey &&
+            !this.sessions?.has(dirty.sessionKey)
+          ) {
+            this._sessionIdToKey.delete(dirty.peerId)
+          }
+        },
+      })
     } else { historyGuard?.restoreIfNotStarted(logicalTurnRun); unhandledTurnError = err; throw err }
   } finally {
-    if (turnRecall) (await turnRecall)?.()
     const cleanupDeps = buildCleanupDeps(this)
-    await runSubmitPreBarrierCleanup({ session, closeIdleWait, closeHelpLogical, consumingModelSwitch, transition, checkpointAcked, pendingCheckpoint, deps: cleanupDeps })
-    contextTurn?.end()
-    await memoryTurnPolicyLease?.stop().catch((err) => log.warn('memory turn policy cleanup failed', { sessionKey: session.sessionKey, err: String(err) }))
-    await acquireBarrierPromise?.catch(() => {})
-    await memoryTurnBarrier?.release().catch(() => {})
-    const idleFollowUp = finalizeSubmitReplayAndState({ session, opts, replayLifecycleStarted, unhandledTurnError, logicalTurnAbort, queueTurn, deps: cleanupDeps })
-    release()
+    let idleFollowUp = false
+    try {
+      if (turnRecall) {
+        try {
+          const disposeRecall = await turnRecall
+          disposeRecall?.()
+        } catch (err) {
+          log.warn('turn recall cleanup failed', { sessionKey: session.sessionKey, err: String(err) })
+        }
+      }
+      try {
+        await runSubmitPreBarrierCleanup({ session, closeIdleWait, closeHelpLogical, consumingModelSwitch, transition, checkpointAcked, pendingCheckpoint, deps: cleanupDeps })
+      } catch (err) {
+        log.warn('submit pre-barrier cleanup failed', { sessionKey: session.sessionKey, err: String(err) })
+      }
+      try {
+        contextTurn?.end()
+      } catch (err) {
+        log.warn('context turn end failed', { sessionKey: session.sessionKey, err: String(err) })
+      }
+      try {
+        await memoryTurnPolicyLease?.stop()
+      } catch (err) {
+        log.warn('memory turn policy cleanup failed', { sessionKey: session.sessionKey, err: String(err) })
+      }
+      await acquireBarrierPromise?.catch((err) => {
+        log.debug('memory barrier await rejected during cleanup', { sessionKey: session.sessionKey, err: String(err) })
+      })
+      try {
+        await memoryTurnBarrier?.release()
+      } catch (err) {
+        log.warn('memory barrier release failed', { sessionKey: session.sessionKey, err: String(err) })
+      }
+      try {
+        idleFollowUp = finalizeSubmitReplayAndState({ session, opts, replayLifecycleStarted, unhandledTurnError, logicalTurnAbort, queueTurn, deps: cleanupDeps })
+      } catch (err) {
+        log.warn('submit replay/state finalize failed', { sessionKey: session.sessionKey, err: String(err) })
+      }
+    } finally {
+      release()
+    }
     if (idleFollowUp) this.scheduleIdleDrain(session)
     else if (
       !unhandledTurnError &&

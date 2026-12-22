@@ -24,10 +24,10 @@ import { randomBytes } from "node:crypto";
 import type { PoolClient } from "pg";
 import { query, tx, type QueryRunner } from "../db/queries.js";
 import {
+  applySubscriptionOrRefundTx,
   applyUpgradeOrRefundTx,
   creditPeriodBucketTx,
   getPlan,
-  grantSubscriptionTx,
   type SubscriptionPlan,
 } from "../billing/subscription.js";
 import { OrgError } from "../org/types.js";
@@ -470,8 +470,9 @@ export interface CreateOrgSeatsOrderInput {
 /**
  * 建 org 加席单(kind='upgrade' + org_id;plan_seats=**增量**;from_plan_code=NULL)。
  * 选型:复用 'upgrade'(个人版语义=期内桶增量/周期不变)表达 org 加席(整份即时入池/period 不变),
- * 与 'subscription'(重置)分立,fulfill 分支无歧义。from_plan_code 留 NULL——org 加席不需源档快照
- * (履约 addOrgSeatsTx 从 org_subscriptions 现值读当前档,不走 applyUpgradeOrRefundTx 的 from 校验)。
+ * 与 'subscription'(重置)分立,fulfill 分支无歧义。from_plan_code 留 NULL,源档快照落在 plan_code、
+ * 源期界以 created_at 与 org_subscriptions.period_start 对照、积分快照落在 credits;
+ * 履约 addOrgSeatsTx 在锁内逐项复核档位/周期/积分快照与 orgs.max_members 上限(09-03 / 09-04)。
  * 校验:org 有 active 且未过期订阅、org active、加席后总席位 <= org.max_members。
  * 金额=当前档每席价×增量;credits=每席积分×增量(快照,展示用)。
  */
@@ -727,6 +728,51 @@ async function fulfillOrgTopupTx(client: PoolClient, order: OrderRow): Promise<b
 }
 
 /**
+ * org 订单冲突安全兜底(09-03 / 09-04):将实付金额(order.amount_cents,系统基准 1 分 = 1 积分,
+ * 不把套餐赠送积分当现金退还)退回 orgs.credits 并写 org_wallet 'refund' 流水,不动 org_subscriptions。
+ * 返回 org_wallet 退款流水 id(回写 orders.ledger_id,保证可审计、幂等、不吞款)。
+ */
+async function refundOrgOrderToWalletTx(
+  client: PoolClient,
+  order: OrderRow,
+  reasonCode: string,
+): Promise<bigint> {
+  const orgId = (order.org_id as bigint).toString();
+  const orgSel = await client.query<{ credits: string; status: string }>(
+    "SELECT credits::text AS credits, status FROM orgs WHERE id = $1::bigint FOR UPDATE",
+    [orgId],
+  );
+  if (orgSel.rows.length === 0) {
+    throw new TypeError(`org not found for order ${order.order_no}: ${orgId}`);
+  }
+  const status = orgSel.rows[0].status;
+  if (status === "deleted" || status === "deleting") {
+    throw new TypeError(`org ${orgId} is ${status}, cannot refund order ${order.order_no} to org wallet`);
+  }
+  const refundAmount = order.amount_cents;
+  const newBalance = BigInt(orgSel.rows[0].credits) + refundAmount;
+  await client.query(
+    "UPDATE orgs SET credits = $1, low_balance_notified_at = NULL, updated_at = NOW() WHERE id = $2::bigint",
+    [newBalance.toString(), orgId],
+  );
+  const ledgerRow = await client.query<{ id: string }>(
+    `INSERT INTO credit_ledger
+        (user_id, org_id, delta, balance_after, reason, bucket, ref_type, ref_id, memo)
+     VALUES ($1, $2::bigint, $3, $4, 'refund', 'org_wallet', 'order', $5, $6)
+     RETURNING id::text AS id`,
+    [
+      order.user_id.toString(),
+      orgId,
+      refundAmount.toString(),
+      newBalance.toString(),
+      order.order_no,
+      `org seats conflict (${reasonCode}) auto-refund to org_wallet amount_cents=${refundAmount} order_no=${order.order_no}`,
+    ],
+  );
+  return BigInt(ledgerRow.rows[0].id);
+}
+
+/**
  * 按订单 kind 履约（同一 tx 内，与 orders→paid 原子）。返回回写 orders.ledger_id 的钱包流水 id
  * （期内桶路径返回 null —— 流水以 ref_id=order_no 关联，不占 orders.ledger_id）。
  */
@@ -770,23 +816,35 @@ async function fulfillPaidOrderTx(client: PoolClient, order: OrderRow): Promise<
         return null;
       }
       case "upgrade": {
-        // org 加席:plan_seats=增量,整份即时入池、period 不变。若订阅已在窗口内过期/失效
-        // (stale window),不丢已付款项——退而将等额积分入 org 钱包(镜像个人版 upgrade 的
-        // refund-to-wallet 语义,orders.ledger_id 回写该 org_wallet 流水),保证订单始终成单。
+        // org 加席:plan_seats=增量,整份即时入池、period 不变。锁内复核档位/周期/积分快照与
+        // max_members 上限(09-03 / 09-04):
+        //   - 订阅在窗口内过期/无订阅 → 沿用既有兜底入 org 钱包;
+        //   - 换档/换期/积分快照失配或并发加席超 max_members → 不改订阅、不按错档发积分或超发不可用席位,
+        //     将实付金额(amount_cents,1 分=1 积分)安全退回 org 钱包(reason='refund'),回写 orders.ledger_id。
         try {
           await addOrgSeatsTx(client, {
             orgId: order.org_id,
             seats: order.plan_seats ?? 0,
             operatorUserId: order.user_id,
             orderRef: order.order_no,
+            expectedPlanCode: order.plan_code,
+            expectedOrderCreatedAt: order.created_at,
+            expectedCredits: order.credits,
           });
           return null;
         } catch (err) {
-          if (
-            err instanceof OrgError &&
-            (err.code === "ORG_SUBSCRIPTION_INACTIVE" || err.code === "NO_ORG_SUBSCRIPTION")
-          ) {
-            return fulfillOrgTopupTx(client, order); // 降级:等额积分入 org 钱包,不丢款
+          if (err instanceof OrgError) {
+            if (err.code === "ORG_SUBSCRIPTION_INACTIVE" || err.code === "NO_ORG_SUBSCRIPTION") {
+              return fulfillOrgTopupTx(client, order); // 降级:等额积分入 org 钱包,不丢款
+            }
+            if (
+              err.code === "ORG_SUBSCRIPTION_PLAN_MISMATCH" ||
+              err.code === "ORG_SUBSCRIPTION_PERIOD_MISMATCH" ||
+              err.code === "ORG_SUBSCRIPTION_CREDITS_MISMATCH" ||
+              err.code === "SEAT_ABOVE_MAX"
+            ) {
+              return refundOrgOrderToWalletTx(client, order, err.code);
+            }
           }
           throw err;
         }
@@ -811,21 +869,27 @@ async function fulfillPaidOrderTx(client: PoolClient, order: OrderRow): Promise<
       return null;
     }
     case "subscription": {
-      // 订阅/续费：按**订单快照** order.credits 发放（不受套餐改价影响）；periodDays 取当前档配置。
-      const plan: SubscriptionPlan | null = await getPlan(order.plan_code ?? "");
-      const periodDays = plan?.periodDays ?? 30;
-      await grantSubscriptionTx(client, {
+      // 订阅/续费：按**订单快照** order.credits 发放（不受套餐改价影响）；复用事务 client 查档(09-08)。
+      // 若用户已有 active 且未过期的高档订阅(cur.tier > plan.tier)，拒绝覆盖降档并将实付退回钱包(09-02)。
+      const plan: SubscriptionPlan | null = await getPlan(order.plan_code ?? "", client);
+      if (!plan) {
+        throw new TypeError(`order ${order.order_no} plan not found: ${order.plan_code ?? "<null>"}`);
+      }
+      const r = await applySubscriptionOrRefundTx(client, {
         userId: order.user_id,
-        planCode: order.plan_code ?? "",
+        targetPlanCode: plan.code,
+        targetTier: plan.tier,
         grantCredits: order.credits,
-        periodDays,
+        periodDays: plan.periodDays,
+        paidAmountCents: order.amount_cents,
         orderNo: order.order_no,
       });
-      return null;
+      // 冲突降档路径把实付入钱包，回写 orders.ledger_id 指向该退款流水。
+      return r.applied ? null : r.refundLedgerId;
     }
     case "upgrade": {
-      // 升档：付款时再校验当前订阅仍是更低付费档且未过期，否则把实付退回钱包（防 stale 占便宜）。
-      const plan: SubscriptionPlan | null = await getPlan(order.plan_code ?? "");
+      // 升档：付款时再校验当前订阅仍是更低付费档且未过期，否则把实付退回钱包（防 stale 占便宜）；复用事务 client(09-08)。
+      const plan: SubscriptionPlan | null = await getPlan(order.plan_code ?? "", client);
       if (!plan) {
         throw new TypeError(`order ${order.order_no} plan not found: ${order.plan_code ?? "<null>"}`);
       }

@@ -315,6 +315,12 @@ export async function executeAntigravityTurnLane(args: AntigravityLaneArgs): Pro
         (!deps.resolveLogicalModelPoolTarget && authorityExec.canonicalModel !== antigravityModelId)
       ) {
         failDispatchPreForward(ctx, dispatchRecord, "antigravity_authority_rejected");
+        if (authorityExec !== null) {
+          rejectAndSendErrorIfOpen(
+            ctx, rejectPromptQueueDispatch, "MODEL_CONFIG_CHANGED_RETRY_TURN",
+            "model configuration changed, please resend", antigravityTurnIdentity,
+          );
+        }
         return;
       }
     }

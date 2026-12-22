@@ -64,6 +64,15 @@ export const TOOL_BROKER_DEFAULT_MAX_CONCURRENCY = 8
 export const TOOL_BROKER_DEFAULT_MAX_INLINE_PAYLOAD_BYTES = 256 * 1024
 export const TOOL_BROKER_DEFAULT_DETACHED_FALLBACK_MS = 55_000
 export const TOOL_BROKER_DEFAULT_ABORT_SETTLE_GRACE_MS = 4_000
+export const TOOL_BROKER_DEFAULT_MAX_WAL_ENTRIES = 2_048
+export const TOOL_BROKER_DEFAULT_MAX_FALLBACK_SPILL_BYTES = 64 * 1024 * 1024
+
+const TERMINAL_LEASE_DISCONNECT_REASONS: ReadonlySet<string> = new Set([
+  'session_destroyed',
+  'broker_runtime_disposed',
+  'lease_expired_replaced',
+  'ro_lease_expired_replaced',
+])
 
 const SHELL_TOOL_NAMES: ReadonlySet<string> = new Set([
   'bash', 'shell', 'oc_bash', 'mcp__openclaude-memory__oc_bash', 'mcp_openclaude-memory_oc_bash',
@@ -266,6 +275,8 @@ export interface ToolBrokerServerOptions {
    */
   readonly allowEphemeralSideEffects?: boolean
   readonly abortSettleGraceMs?: number
+  readonly maxWalEntries?: number
+  readonly maxFallbackSpillBytes?: number
   readonly clock?: () => number
 }
 
@@ -525,6 +536,8 @@ export class ToolBrokerServer implements ToolBrokerTransport {
   private readonly diskSpillStore?: ToolBrokerDiskSpillStore
   private readonly allowEphemeralSideEffects: boolean
   private readonly abortSettleGraceMs: number
+  private readonly maxWalEntries: number
+  private readonly maxFallbackSpillBytes: number
   private readonly clock: () => number
   private readonly syncWal: boolean
   /** OCV5-1153 P1-5a: async WAL I/O with per-idempotencyKey serial queue (sync fallback = rollback). */
@@ -535,6 +548,8 @@ export class ToolBrokerServer implements ToolBrokerTransport {
   private readonly wal = new Map<string, WalEntry>()
   private readonly inFlight = new Map<string, InFlightCall>()
   private readonly fallbackSpillStore = new Map<string, { bytes: Uint8Array; mimeType: string; sha256: string; byteLength: number }>()
+  private fallbackSpillBytes = 0
+  private unsubscribeLeaseDisposed?: () => void
   private readonly semaphore: AsyncSemaphore
   private peakConcurrency = 0
 
@@ -601,8 +616,19 @@ export class ToolBrokerServer implements ToolBrokerTransport {
       20,
       Math.floor(opts.abortSettleGraceMs ?? TOOL_BROKER_DEFAULT_ABORT_SETTLE_GRACE_MS),
     )
+    this.maxWalEntries = Math.max(
+      1,
+      Math.floor(opts.maxWalEntries ?? TOOL_BROKER_DEFAULT_MAX_WAL_ENTRIES),
+    )
+    this.maxFallbackSpillBytes = Math.max(
+      1,
+      Math.floor(opts.maxFallbackSpillBytes ?? TOOL_BROKER_DEFAULT_MAX_FALLBACK_SPILL_BYTES),
+    )
     this.clock = opts.clock ?? (() => Date.now())
     this.semaphore = new AsyncSemaphore(this.maxConcurrentToolCalls)
+    this.unsubscribeLeaseDisposed = this.leaseManager?.onLeaseDisposed?.((leaseId) => {
+      this.deletePolicy(leaseId)
+    })
   }
 
   get hasDurableWal(): boolean {
@@ -663,6 +689,60 @@ export class ToolBrokerServer implements ToolBrokerTransport {
 
   getPolicy(leaseId: string): ExecutionPolicyEnvelope | null {
     return this.policies.get(leaseId) ?? this.defaultPolicy ?? null
+  }
+
+  deletePolicy(leaseId: string): boolean {
+    return this.policies.delete(leaseId)
+  }
+
+  get walEntryCount(): number {
+    return this.wal.size
+  }
+
+  get policyCount(): number {
+    return this.policies.size
+  }
+
+  get fallbackSpillByteCount(): number {
+    return this.fallbackSpillBytes
+  }
+
+  private setWalEntry(idempotencyKey: string, entry: WalEntry): void {
+    this.wal.delete(idempotencyKey)
+    this.wal.set(idempotencyKey, entry)
+    this.pruneWalIfNeeded()
+  }
+
+  private pruneWalIfNeeded(): void {
+    if (this.wal.size <= this.maxWalEntries) return
+    for (const [key, entry] of this.wal) {
+      if (this.wal.size <= this.maxWalEntries) return
+      if (entry.state === 'completed') this.wal.delete(key)
+    }
+    for (const [key, entry] of this.wal) {
+      if (this.wal.size <= this.maxWalEntries) return
+      if (entry.state !== 'in_flight') this.wal.delete(key)
+    }
+  }
+
+  private putFallbackSpill(
+    blobId: string,
+    entry: { bytes: Uint8Array; mimeType: string; sha256: string; byteLength: number },
+  ): void {
+    const existing = this.fallbackSpillStore.get(blobId)
+    if (existing) {
+      this.fallbackSpillBytes = Math.max(0, this.fallbackSpillBytes - existing.byteLength)
+      this.fallbackSpillStore.delete(blobId)
+    }
+    this.fallbackSpillStore.set(blobId, entry)
+    this.fallbackSpillBytes += entry.byteLength
+    for (const [oldestId, oldest] of this.fallbackSpillStore) {
+      if (this.fallbackSpillBytes <= this.maxFallbackSpillBytes || this.fallbackSpillStore.size <= 1) {
+        break
+      }
+      this.fallbackSpillStore.delete(oldestId)
+      this.fallbackSpillBytes = Math.max(0, this.fallbackSpillBytes - oldest.byteLength)
+    }
   }
 
   getSpilledBlob(
@@ -871,6 +951,10 @@ export class ToolBrokerServer implements ToolBrokerTransport {
         active.cancelReason = reason
         active.controller.abort(new Error(reason))
       }
+    }
+    if (TERMINAL_LEASE_DISCONNECT_REASONS.has(reason)) {
+      this.deletePolicy(leaseId)
+      this.pruneWalIfNeeded()
     }
     return count
   }
@@ -1326,7 +1410,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
         argsSchemaSha256: expectedArgsSha256,
         state: 'in_flight',
       }
-      this.wal.set(idempotencyKey, walEntry)
+      this.setWalEntry(idempotencyKey, walEntry)
 
       if (call.timeoutMs !== undefined && call.timeoutMs > 0) {
         timeoutTimer = setTimeout(() => {
@@ -1416,7 +1500,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
         } else {
           const blobId = `blob_${computedSha256}`
           const byteLength = serialized.bytes.byteLength
-          this.fallbackSpillStore.set(blobId, { bytes: serialized.bytes, mimeType: serialized.mimeType, sha256: computedSha256, byteLength })
+          this.putFallbackSpill(blobId, { bytes: serialized.bytes, mimeType: serialized.mimeType, sha256: computedSha256, byteLength })
           ref = { type: 'blob_ref', blobId, sha256: computedSha256, mimeType: serialized.mimeType, bytes: byteLength, byteLength }
         }
         spilledBlobId = ref.blobId
@@ -1452,6 +1536,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
       }
       walEntry.state = 'completed'
       walEntry.receipt = receipt
+      this.pruneWalIfNeeded()
       return receipt
     } catch (err) {
       if (err instanceof ToolBrokerPolicyError) {
@@ -1499,6 +1584,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
         }
         walEntry.state = 'completed'
         walEntry.receipt = receipt
+        this.pruneWalIfNeeded()
       }
       return receipt
     } finally {
@@ -1644,6 +1730,8 @@ export class ToolBrokerServer implements ToolBrokerTransport {
   ): Promise<ToolBrokerResultEnvelope | null> {
     const existingWal = this.wal.get(idempotencyKey)
     if (existingWal) {
+      this.wal.delete(idempotencyKey)
+      this.wal.set(idempotencyKey, existingWal)
       if (existingWal.argsSchemaSha256 !== expectedArgsSha256) {
         throw new ToolBrokerPolicyError(
           'TOOL_IDEMPOTENCY_ARGS_CONFLICT',
@@ -1688,7 +1776,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
             approvalStatus,
           })
         }
-        this.wal.set(idempotencyKey, {
+        this.setWalEntry(idempotencyKey, {
           idempotencyKey,
           leaseId: adapterResult.leaseId,
           callId: adapterResult.callId,
@@ -1758,7 +1846,7 @@ export class ToolBrokerServer implements ToolBrokerTransport {
             approvalStatus,
           })
         }
-        this.wal.set(idempotencyKey, {
+        this.setWalEntry(idempotencyKey, {
           idempotencyKey,
           leaseId: resultFile.data.leaseId,
           callId: resultFile.data.callId,
@@ -1806,6 +1894,8 @@ export class ToolBrokerServer implements ToolBrokerTransport {
    * exit never leaves an attempt/result half-written. Safe to call multiple times.
    */
   async shutdown(): Promise<void> {
+    this.unsubscribeLeaseDisposed?.()
+    this.unsubscribeLeaseDisposed = undefined
     await this.walIo.shutdown()
   }
 

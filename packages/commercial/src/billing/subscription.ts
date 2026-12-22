@@ -9,9 +9,11 @@
  *   - 每用户恒有一行 user_subscriptions（默认 free）。ensureFreeSubscription 幂等兜底。
  *   - 发放/续费/升档/轮转都在事务内改 period_credits 并写 credit_ledger(bucket='period')，
  *     balance_after = 期内桶发放后值。
- *   - 锁序（全仓不变量 users → user_subscriptions）：多数函数只锁 user_subscriptions；
- *     applyUpgradeOrRefundTx 因含退款会锁 users，故**先锁 users 再锁 user_subscriptions**，
- *     与 spendTwoBucket 同序，无锁序环。
+ *   - 锁序（全仓不变量 users → user_subscriptions）：所有写路径（ensureFree / grant /
+ *     applySubscriptionOrRefund / applyUpgradeOrRefund / creditPeriodBucket / rollover）均先锁
+ *     users 再锁 user_subscriptions，与 spendTwoBucket 同序，杜绝写 credit_ledger 外键 FOR KEY SHARE
+ *     时与结算路径成环死锁（09-07）。
+ *   - 事务内套餐读取统一传 client（`getPlan(code, client)`），禁止重入连接池（09-08）。
  *   - BIGINT/bigint 贯穿，禁止 Number 化。
  *
  * 模块依赖单向：本模块 → ledger/db；payment/orders、http 反向依赖本模块（避免环）。
@@ -247,27 +249,18 @@ export interface GrantSubscriptionResult {
   periodEnd: Date;
 }
 
-/**
- * 订阅 / 续费 / 降级轮转：**重置**期内桶（清零旧桶 + 发放 grantCredits + 周期顺延），只锁
- * user_subscriptions。grantCredits 来自订单快照（subscribe）或当前 free 档（rollover）。
- * 升档不走此函数（见 applyUpgradeOrRefundTx，需校验防 stale 占便宜）。
- */
-export async function grantSubscriptionTx(
+/** 在已按全局锁序持有 users + user_subscriptions 行锁的事务内执行期内桶重置与顺延。 */
+async function applyGrantSubscriptionLockedTx(
   client: PoolClient,
-  input: GrantSubscriptionInput,
+  uid: string,
+  existing: { id: string; period_credits: string } | null,
+  input: Pick<GrantSubscriptionInput, "planCode" | "grantCredits" | "periodDays" | "orderNo">,
 ): Promise<GrantSubscriptionResult> {
-  const uid = normUid(input.userId);
   const refId = input.orderNo ?? null;
   const newPeriod = input.grantCredits;
+  const oldPeriod = existing ? BigInt(existing.period_credits) : 0n;
 
-  const sel = await client.query<{ id: string; period_credits: string }>(
-    `SELECT id::text AS id, period_credits::text AS period_credits
-       FROM user_subscriptions WHERE user_id = $1 FOR UPDATE`,
-    [uid],
-  );
-  const oldPeriod = sel.rows[0] ? BigInt(sel.rows[0].period_credits) : 0n;
-
-  if (sel.rows.length === 0) {
+  if (!existing) {
     await client.query(
       `INSERT INTO user_subscriptions
           (user_id, plan_code, status, period_start, period_end, period_credits)
@@ -302,6 +295,122 @@ export async function grantSubscriptionTx(
     periodCreditsAfter: BigInt(endRow.rows[0].period_credits),
     periodEnd: endRow.rows[0].period_end,
   };
+}
+
+/**
+ * 订阅 / 续费 / 降级轮转：**重置**期内桶（清零旧桶 + 发放 grantCredits + 周期顺延）。
+ * 按全局锁序先锁 users 再锁 user_subscriptions（09-07），避免写 credit_ledger 外键时与结算成环死锁。
+ * 付费订阅单履约走 applySubscriptionOrRefundTx（额外拦截乱序降档覆盖）；升档走 applyUpgradeOrRefundTx。
+ */
+export async function grantSubscriptionTx(
+  client: PoolClient,
+  input: GrantSubscriptionInput,
+): Promise<GrantSubscriptionResult> {
+  const uid = normUid(input.userId);
+  const uRow = await client.query<{ id: string }>(
+    "SELECT id::text AS id FROM users WHERE id = $1 FOR UPDATE",
+    [uid],
+  );
+  if (uRow.rows.length === 0) throw new TypeError(`user not found: ${uid}`);
+
+  const sel = await client.query<{ id: string; period_credits: string }>(
+    `SELECT id::text AS id, period_credits::text AS period_credits
+       FROM user_subscriptions WHERE user_id = $1 FOR UPDATE`,
+    [uid],
+  );
+  return applyGrantSubscriptionLockedTx(client, uid, sel.rows[0] ?? null, input);
+}
+
+export interface SubscriptionOrRefundInput {
+  userId: bigint | number | string;
+  targetPlanCode: string;
+  targetTier: number;
+  /** 本期发放额度（订单快照）。 */
+  grantCredits: bigint;
+  /** 周期天数（目标档配置）。 */
+  periodDays: number;
+  /** 本单实付（分），遇高档降档冲突时按此原额（1 分 = 1 积分）退回钱包，绝不吞钱。 */
+  paidAmountCents: bigint;
+  orderNo?: string | null;
+}
+
+export type SubscriptionOrRefundResult =
+  | { applied: true; periodCreditsAfter: bigint; periodEnd: Date }
+  /** 已有 active 且未过期的高档订阅（cur.tier > targetTier）→ 拒绝覆盖降档，实付退回钱包，原订阅不变。 */
+  | { applied: false; refundLedgerId: bigint };
+
+/**
+ * 个人付费订阅单履约（09-02 + 09-07 + 09-08）：按全局锁序先锁 users 再锁 user_subscriptions。
+ *
+ * 若用户当前已有 active 且未过期的更高付费档（cur.tier > targetTier），严禁重置/清零高档剩余额度，
+ * 保持原订阅不动并将本单实付金额（paidAmountCents，1 分 = 1 积分）退回 users.credits 持久钱包
+ * （reason='refund', bucket='wallet', ref_type='order'），与 applyUpgradeOrRefundTx 语义完全一致；
+ * 同档续费、升档覆盖、免费期/过期后购低档均正常履约。
+ */
+export async function applySubscriptionOrRefundTx(
+  client: PoolClient,
+  input: SubscriptionOrRefundInput,
+): Promise<SubscriptionOrRefundResult> {
+  const uid = normUid(input.userId);
+  if (input.paidAmountCents <= 0n) {
+    throw new TypeError(`paidAmountCents must be > 0, got ${input.paidAmountCents}`);
+  }
+  const refId = input.orderNo ?? null;
+
+  // (1) 全局锁序：无条件先锁 users，再锁 user_subscriptions。
+  const wRow = await client.query<{ credits: string }>(
+    "SELECT credits::text AS credits FROM users WHERE id = $1 FOR UPDATE",
+    [uid],
+  );
+  if (wRow.rows.length === 0) throw new TypeError(`user not found: ${uid}`);
+
+  // (2) 锁当前订阅行并复核是否已有 active 且未过期的高档订阅。
+  const sel = await client.query<{
+    id: string;
+    plan_code: string;
+    status: string;
+    period_credits: string;
+    period_end: Date;
+  }>(
+    `SELECT id::text AS id, plan_code, status, period_credits::text AS period_credits, period_end
+       FROM user_subscriptions WHERE user_id = $1 FOR UPDATE`,
+    [uid],
+  );
+  const row = sel.rows[0] ?? null;
+  const curStillActive =
+    !!row &&
+    row.plan_code !== FREE_PLAN_CODE &&
+    row.status === "active" &&
+    row.period_end.getTime() > Date.now();
+  const curPlan = curStillActive ? await getPlan(row.plan_code, client) : null;
+  const curTier = curPlan?.tier ?? 0;
+
+  if (curStillActive && curTier > input.targetTier) {
+    const after = BigInt(wRow.rows[0].credits) + input.paidAmountCents;
+    await client.query("UPDATE users SET credits = $1 WHERE id = $2", [after.toString(), uid]);
+    const led = await client.query<{ id: string }>(
+      `INSERT INTO credit_ledger
+          (user_id, delta, balance_after, reason, bucket, ref_type, ref_id, memo)
+       VALUES ($1, $2, $3, 'refund', 'wallet', 'order', $4, $5)
+       RETURNING id::text AS id`,
+      [
+        uid,
+        input.paidAmountCents.toString(),
+        after.toString(),
+        refId,
+        `downgrade subscription conflict (${row.plan_code} tier=${curTier} > ${input.targetPlanCode} tier=${input.targetTier}) auto-refund to wallet ${input.paidAmountCents}`,
+      ],
+    );
+    return { applied: false, refundLedgerId: BigInt(led.rows[0].id) };
+  }
+
+  const granted = await applyGrantSubscriptionLockedTx(client, uid, row, {
+    planCode: input.targetPlanCode,
+    grantCredits: input.grantCredits,
+    periodDays: input.periodDays,
+    orderNo: refId,
+  });
+  return { applied: true, ...granted };
 }
 
 export interface UpgradeOrRefundInput {
@@ -358,7 +467,7 @@ export async function applyUpgradeOrRefundTx(
   const row = sel.rows[0];
   const stillActive = row ? row.period_end.getTime() > Date.now() : false;
   const fromMatches = !!row && !!input.fromPlanCode && row.plan_code === input.fromPlanCode;
-  const curPlan = row ? await getPlan(row.plan_code) : null;
+  const curPlan = row ? await getPlan(row.plan_code, client) : null;
   const curTier = curPlan?.tier ?? -1;
   const valid = !!row && stillActive && fromMatches && curTier > 0 && curTier < input.targetTier;
 
@@ -406,6 +515,13 @@ export async function creditPeriodBucketTx(
   const uid = normUid(args.userId);
   const refId = args.orderNo ?? null;
 
+  // 全局锁序 users → user_subscriptions（09-07），避免写 credit_ledger 外键时与结算成环死锁。
+  const uRow = await client.query<{ id: string }>(
+    "SELECT id::text AS id FROM users WHERE id = $1 FOR UPDATE",
+    [uid],
+  );
+  if (uRow.rows.length === 0) throw new TypeError(`user not found: ${uid}`);
+
   const sel = await client.query<{ id: string; period_credits: string; period_end: Date }>(
     `SELECT id::text AS id, period_credits::text AS period_credits, period_end
        FROM user_subscriptions WHERE user_id = $1 FOR UPDATE`,
@@ -416,10 +532,9 @@ export async function creditPeriodBucketTx(
 
   if (!valid) {
     // 无有效周期 → 就地新开 free 周期（清零旧桶 + 发 free 额度 + 周期顺延），再加 pack。
-    const free = await getPlan(FREE_PLAN_CODE);
+    const free = await getPlan(FREE_PLAN_CODE, client);
     if (!free) throw new Error("free plan not configured");
-    await grantSubscriptionTx(client, {
-      userId: uid,
+    await applyGrantSubscriptionLockedTx(client, uid, row ?? null, {
       planCode: FREE_PLAN_CODE,
       grantCredits: free.monthlyCredits,
       periodDays: free.periodDays,
@@ -467,22 +582,39 @@ export async function rolloverExpiredSubscriptions(limit = 200): Promise<bigint[
   if (!free) throw new Error("free plan not configured");
 
   return tx(async (client) => {
-    // 认领一批到期行（SKIP LOCKED 防多 sweeper 抢同一行）。
-    const claimed = await client.query<{ user_id: string }>(
+    // 1) 无锁预选到期候选（按 period_end 升序、user_id 稳定排序）。
+    const candidates = await client.query<{ user_id: string }>(
       `SELECT user_id::text AS user_id
          FROM user_subscriptions
         WHERE status = 'active' AND period_end < NOW()
-        ORDER BY period_end ASC
-        FOR UPDATE SKIP LOCKED
+        ORDER BY period_end ASC, user_id ASC
         LIMIT $1`,
       [limit],
     );
+    if (candidates.rows.length === 0) return [];
+    // 2) 全局锁序 users → user_subscriptions（09-07）：先按 id ASC 锁 users（SKIP LOCKED 避开并发结算/续费），
+    //    再锁仍处于过期状态的 user_subscriptions 并重验 period_end < NOW()，杜绝与结算/续费成环死锁。
+    const lockedUsers = await client.query<{ id: string }>(
+      `SELECT id::text AS id
+         FROM users
+        WHERE id = ANY($1::bigint[])
+        ORDER BY id ASC
+        FOR UPDATE SKIP LOCKED`,
+      [candidates.rows.map((r) => r.user_id)],
+    );
+    if (lockedUsers.rows.length === 0) return [];
+    const claimed = await client.query<{ id: string; user_id: string; period_credits: string }>(
+      `SELECT id::text AS id, user_id::text AS user_id, period_credits::text AS period_credits
+         FROM user_subscriptions
+        WHERE user_id = ANY($1::bigint[]) AND status = 'active' AND period_end < NOW()
+        ORDER BY user_id ASC
+        FOR UPDATE`,
+      [lockedUsers.rows.map((r) => r.id)],
+    );
     const out: bigint[] = [];
     for (const row of claimed.rows) {
-      // 已持有该行的行锁（同 tx 内 FOR UPDATE）；grantSubscriptionTx 再 SELECT FOR UPDATE
-      // 同一行是可重入的（同事务已锁）。重置到 free。
-      await grantSubscriptionTx(client, {
-        userId: row.user_id,
+      // 已按 users → user_subscriptions 批量持有行锁，直接就地重置到 free（零重复加锁）。
+      await applyGrantSubscriptionLockedTx(client, row.user_id, row, {
         planCode: FREE_PLAN_CODE,
         grantCredits: free.monthlyCredits,
         periodDays: free.periodDays,

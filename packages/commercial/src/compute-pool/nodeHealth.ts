@@ -62,9 +62,15 @@ export class HealthPoller {
           this.running = false;
         }
       }
+      if (this.stopped) {
+        this.timer = null;
+        return;
+      }
       this.timer = setTimeout(tick, this.opts.intervalMs ?? 30_000);
+      this.timer.unref?.();
     };
     this.timer = setTimeout(tick, 1_000); // 1s 后第一次跑
+    this.timer.unref?.();
   }
 
   stop(): void {

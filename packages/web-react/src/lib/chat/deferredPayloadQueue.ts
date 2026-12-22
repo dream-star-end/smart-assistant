@@ -15,15 +15,19 @@ type DeferredPayloadEntry<T> = {
   generation: number;
 };
 
+/** Default upper bound on cached completed deferred payloads (FIFO eviction). */
+// limit-registered: web.chat.deferred_payload_completed_max
+export const DEFAULT_MAX_COMPLETED = 500;
+
 /**
  * Small shared admission queue for immutable deferred payloads.
  *
  * Page size and record size remain unlimited totals: this only bounds how many
  * whole-record buffers may be downloading/parsing at once. Requests for the
  * same immutable identity share one task. Successfully verified results stay
- * resident for this page lifetime, so a virtual-row remount never replaces
- * real content with a loader or downloads the same bytes again. There is no
- * content/count cap: refresh, logout or an account switch destroys the cache.
+ * resident up to a bounded FIFO capacity (`maxCompleted`, default 500) so a
+ * virtual-row remount reuses recent content without unbounded long-session growth.
+ * Refresh, logout or an account switch destroys the cache.
  */
 export class DeferredPayloadQueue<T> {
   private readonly entries = new Map<string, DeferredPayloadEntry<T>>();
@@ -32,7 +36,10 @@ export class DeferredPayloadQueue<T> {
   private active = 0;
   private generation = 0;
 
-  constructor(private readonly maxActive = 2) {}
+  constructor(
+    private readonly maxActive = 2,
+    private readonly maxCompleted = DEFAULT_MAX_COMPLETED,
+  ) {}
 
   request(
     key: string,
@@ -140,7 +147,7 @@ export class DeferredPayloadQueue<T> {
     this.active -= 1;
     if (this.entries.get(entry.key) === entry) this.entries.delete(entry.key);
     if (value !== null && entry.generation === this.generation) {
-      this.completed.set(entry.key, value);
+      this.rememberCompleted(entry.key, value);
     }
     for (const subscriber of [...entry.subscribers]) {
       entry.subscribers.delete(subscriber);
@@ -150,5 +157,19 @@ export class DeferredPayloadQueue<T> {
       subscriber.resolve(value);
     }
     this.pump();
+  }
+
+  private rememberCompleted(key: string, value: T): void {
+    const cap = Math.max(0, Math.floor(this.maxCompleted));
+    if (cap <= 0) return;
+    if (this.completed.has(key)) {
+      this.completed.delete(key);
+    }
+    this.completed.set(key, value);
+    while (this.completed.size > cap) {
+      const oldestKey = this.completed.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.completed.delete(oldestKey);
+    }
   }
 }

@@ -14,8 +14,9 @@
  *      elapsed time, never row geometry or conversation content.
  *
  * The probe is passive: it never writes scrollTop, never changes layout, and is
- * throttled to one sample per SAMPLE_INTERVAL_MS via the scroll/RO/interval
- * hooks owned by MessageList.
+ * event-driven (throttled to at most one sample per SAMPLE_INTERVAL_MS after
+ * mount/scroll/DOM/visibility activity, pausing when idle or hidden, with active
+ * follow-up only while confirming or healing a detected blank).
  */
 
 import { PAINT_ENABLE_ITEMS, PAINT_ENABLE_VIEWPORT_PX } from "./timelinePaint";
@@ -520,6 +521,7 @@ export function createBlankDetector(opts: {
     },
     lastSnapshot: () => lastSnapshot,
     isConfirmed: () => confirmed,
+    needsFollowUp: () => (streak > 0 && !confirmed) || pendingHeal !== null,
     selfHealState: (): BlankSelfHealState => ({
       pending: pendingHeal !== null,
       attemptsInEpisode: episodeHealAttempts,

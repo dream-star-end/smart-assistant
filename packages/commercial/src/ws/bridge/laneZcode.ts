@@ -17,6 +17,7 @@ import {
 import { matchesAuthorityEngine } from "./enginePolicy.js";
 import {
   encodeFrameOrFailTooBig,
+  rejectAndSendErrorIfOpen,
   sealLaneAuthorityFields,
   sendErrorIfOpen,
 } from "./laneCommon.js";
@@ -103,7 +104,12 @@ async function mintAuditSealAndForwardZcode(args: {
   const { lane, enriched, dispatchRecord, authorityExec, activeZcodeModel, zcodeSpendable } = args;
   const { ctx, logCapture, zcodeTurnIdentity, rejectPromptQueueDispatch } = lane;
   const { deps } = ctx.shared;
-  if (!deps.mintZcodeRoute) return;
+  if (!deps.mintZcodeRoute) {
+    failDispatchPreForwardImpl(ctx, dispatchRecord, "zcode_unavailable");
+    rejectPromptQueueDispatch("ZCODE_UNAVAILABLE");
+    sendErrorIfOpen(ctx, "ZCODE_UNAVAILABLE", "ZCode is unavailable for this account", zcodeTurnIdentity);
+    return;
+  }
   const requestId = dispatchRecord ? dispatchRecord.billingRequestId : ensureRequestIdServerSide();
   let minted: { token: string; baseUrl: string };
   try {
@@ -112,8 +118,9 @@ async function mintAuditSealAndForwardZcode(args: {
     });
   } catch (err) {
     logCapture?.error("user-chat-bridge: ZCode relay mint failed", { err });
+    failDispatchPreForwardImpl(ctx, dispatchRecord, "zcode_route_mint_failed");
     rejectPromptQueueDispatch("ZCODE_UNAVAILABLE");
-    sendErrorFrame(ctx.userWs, "ZCODE_UNAVAILABLE", "ZCode is temporarily unavailable", zcodeTurnIdentity);
+    sendErrorIfOpen(ctx, "ZCODE_UNAVAILABLE", "ZCode is temporarily unavailable", zcodeTurnIdentity);
     return;
   }
   ctx.pendingZcodeRelays.set(requestId, {
@@ -152,7 +159,10 @@ async function mintAuditSealAndForwardZcode(args: {
     await args.abortInserted("frame_too_big");
     return;
   }
-  await lane.forwardPreparedFrame(encoded.buf, false, encoded.len, dispatchRecord);
+  const forwardedOk = await lane.forwardPreparedFrame(encoded.buf, false, encoded.len, dispatchRecord);
+  if (!forwardedOk) {
+    await args.abortInserted("send_failed");
+  }
 }
 
 export async function executeZcodeTurnLane(args: ZcodeLaneArgs): Promise<void> {
@@ -189,12 +199,19 @@ export async function executeZcodeTurnLane(args: ZcodeLaneArgs): Promise<void> {
         (!deps.resolveLogicalModelPoolTarget && authorityExec.canonicalModel !== modelCapture)
       ) {
         failDispatchPreForwardImpl(ctx, dispatchRecord, "zcode_authority_rejected");
+        if (authorityExec !== null) {
+          rejectAndSendErrorIfOpen(
+            ctx, rejectPromptQueueDispatch, "MODEL_CONFIG_CHANGED_RETRY_TURN",
+            "model configuration changed, please resend", zcodeTurnIdentity,
+          );
+        }
         return;
       }
     }
     if (!deps.mintZcodeRoute) {
+      failDispatchPreForwardImpl(ctx, dispatchRecord, "zcode_unavailable");
       rejectPromptQueueDispatch("ZCODE_UNAVAILABLE");
-      sendErrorFrame(ctx.userWs, "ZCODE_UNAVAILABLE", "ZCode is unavailable for this account", zcodeTurnIdentity);
+      sendErrorIfOpen(ctx, "ZCODE_UNAVAILABLE", "ZCode is unavailable for this account", zcodeTurnIdentity);
       return;
     }
     const zcodeSpendable = await resolveZcodeSpendable(args, dispatchRecord);

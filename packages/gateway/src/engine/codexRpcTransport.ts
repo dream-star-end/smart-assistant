@@ -35,6 +35,7 @@ import {
   log,
   type PendingCodexUserInput,
 } from './codexAppServerProtocol.js'
+import { detachChildStdio } from '../processGroupShutdown.js'
 import {
   killCodexProcessGroup,
   readLatestCodexNativeHandoff,
@@ -56,6 +57,59 @@ import type { CodexAppServerRunner } from './codexAppServerRunner.js'
 const RUNNER_SHUTDOWN_GRACE_DEFAULT_MS = 3_000
 const RUNNER_SHUTDOWN_FINAL_DRAIN_DEFAULT_MS = 3_000
 const NATIVE_COMPACTION_TIMEOUT_MS = 15 * 60_000
+export const CODEX_STDOUT_MAX_LINE_BYTES = 32 * 1024 * 1024
+
+export function consumeCodexStdoutChunk(
+  host: CodexRpcTransportHost,
+  proc: ChildProcessWithoutNullStreams,
+  chunk: Buffer | string,
+  maxLineBytes = CODEX_STDOUT_MAX_LINE_BYTES,
+): void {
+  if (host.proc !== proc) return
+  host.lastActivityAt = Date.now()
+  const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+  const combined = host.stdoutBuf.length > 0 ? host.stdoutBuf + text : text
+  let offset = 0
+  let nl = combined.indexOf('\n', offset)
+  while (nl >= 0) {
+    const rawLine = combined.slice(offset, nl)
+    if (Buffer.byteLength(rawLine, 'utf8') > maxLineBytes) {
+      host.stdoutBuf = ''
+      log.error('codex app-server stdout line exceeded limit; terminating process', {
+        sessionKey: host.opts.sessionKey,
+        pid: proc.pid,
+        maxLineBytes,
+      })
+      detachChildStdio(proc)
+      if (host.opts.remote) proc.kill()
+      else killCodexProcessGroup(proc, 'SIGKILL')
+      failAllPending.call(host, 'CODEX_STDOUT_BUFFER_OVERFLOW')
+      return
+    }
+    const line = rawLine.trim()
+    offset = nl + 1
+    if (line) {
+      host.handleLine(line)
+      if (host.proc !== proc) return
+    }
+    nl = combined.indexOf('\n', offset)
+  }
+  const trailing = offset === 0 ? combined : combined.slice(offset)
+  if (Buffer.byteLength(trailing, 'utf8') > maxLineBytes) {
+    host.stdoutBuf = ''
+    log.error('codex app-server stdout buffer exceeded limit; terminating process', {
+      sessionKey: host.opts.sessionKey,
+      pid: proc.pid,
+      maxLineBytes,
+    })
+    detachChildStdio(proc)
+    if (host.opts.remote) proc.kill()
+    else killCodexProcessGroup(proc, 'SIGKILL')
+    failAllPending.call(host, 'CODEX_STDOUT_BUFFER_OVERFLOW')
+    return
+  }
+  host.stdoutBuf = trailing
+}
 
 export interface CodexRpcTransportHost {
   opts: CodexAppServerRunner['opts']
@@ -452,77 +506,90 @@ export async function shutdown(
   }
   this.settleAllPendingUserInputs('runner shutdown')
   const proc = this.proc
-  if (proc) {
-    let resolveClose!: () => void
-    const closePromise = new Promise<void>((resolve) => {
-      resolveClose = resolve
-    })
-    const onClose = () => resolveClose()
-    proc.once('close', onClose)
-    if (proc.exitCode === null && proc.signalCode === null) {
-      if (this.opts.remote) {
-        void this.opts.remote.stop().catch((err: Error) => {
-          log.warn('codex remote lane stop failed', { sessionKey: this.opts.sessionKey, err: err.message })
-        })
-        proc.kill()
-      } else {
-        killCodexProcessGroup(proc, 'SIGTERM')
+  let closed = true
+  try {
+    if (proc) {
+      let resolveClose!: () => void
+      const closePromise = new Promise<void>((resolve) => {
+        resolveClose = resolve
+      })
+      const onClose = () => resolveClose()
+      proc.once('close', onClose)
+      if (proc.exitCode === null && proc.signalCode === null) {
+        if (this.opts.remote) {
+          void this.opts.remote.stop().catch((err: Error) => {
+            log.warn('codex remote lane stop failed', { sessionKey: this.opts.sessionKey, err: err.message })
+          })
+          proc.kill()
+        } else {
+          killCodexProcessGroup(proc, 'SIGTERM')
+        }
       }
-    }
-    let closed = await waitForCloseWithin(
-      closePromise,
-      runnerShutdownTimeoutMs(
-        'OPENCLAUDE_RUNNER_SHUTDOWN_GRACE_MS',
-        RUNNER_SHUTDOWN_GRACE_DEFAULT_MS,
-      ),
-    )
-    if (!closed) {
-      killCodexProcessGroup(proc, 'SIGKILL')
       closed = await waitForCloseWithin(
         closePromise,
         runnerShutdownTimeoutMs(
-          'OPENCLAUDE_RUNNER_SHUTDOWN_FINAL_DRAIN_MS',
-          RUNNER_SHUTDOWN_FINAL_DRAIN_DEFAULT_MS,
+          'OPENCLAUDE_RUNNER_SHUTDOWN_GRACE_MS',
+          RUNNER_SHUTDOWN_GRACE_DEFAULT_MS,
         ),
       )
+      if (!closed) {
+        killCodexProcessGroup(proc, 'SIGKILL')
+        closed = await waitForCloseWithin(
+          closePromise,
+          runnerShutdownTimeoutMs(
+            'OPENCLAUDE_RUNNER_SHUTDOWN_FINAL_DRAIN_MS',
+            RUNNER_SHUTDOWN_FINAL_DRAIN_DEFAULT_MS,
+          ),
+        )
+      }
+      if (!closed) {
+        proc.removeListener('close', onClose)
+        detachChildStdio(proc)
+        try {
+          proc.unref?.()
+        } catch {
+          // Best-effort: stdio already detached so the event loop will not stay pinned.
+        }
+        log.error('codex app-server close did not arrive after process-group SIGKILL; detaching stdio and resetting runner', {
+          sessionKey: this.opts.sessionKey,
+          pid: proc.pid,
+        })
+      }
     }
+  } finally {
+    for (const [, p] of this.pending) {
+      p.reject(new Error('CodexAppServerRunner shutdown'))
+    }
+    this.pending.clear()
+    if (this.currentTurnCompleter) {
+      this.currentTurnCompleter.reject(new Error('CodexAppServerRunner shutdown'))
+      this.currentTurnCompleter = null
+    }
+    this.activeTurnId = null
+    this.currentCollabAgentPolicy = undefined
+    this.resetInitializedState()
+    this.attached = false
+    this.syncedPlatformGoalSignature = null
+    this.syncedPlatformGoal = null
+    if (this.proc === proc) this.proc = null
     if (!closed) {
-      proc.removeListener('close', onClose)
-      log.error('codex app-server close did not arrive after process-group SIGKILL', {
-        sessionKey: this.opts.sessionKey,
-        pid: proc.pid,
-      })
-      return
+      this.resolveOutputDrain?.()
+      this.resolveOutputDrain = null
     }
+    this.spawnedProviderSignature = null
+    this.spawnedNativeMultiAgent = null
+    this.spawnedAuthFingerprint = null
+    this.stdoutBuf = ''
+    this.emittedToolUseIds.clear()
+    if (!preserveNativeUsage) {
+      this.activeTurnTotal = null
+      this.currentTurnUsage = null
+    }
+    this.resetCallUsageAttribution()
+    this.cleanupLaunchOverrides()
+    this.cleanupHermeticDir()
+    this.shuttingDown = false
   }
-  for (const [, p] of this.pending) {
-    p.reject(new Error('CodexAppServerRunner shutdown'))
-  }
-  this.pending.clear()
-  if (this.currentTurnCompleter) {
-    this.currentTurnCompleter.reject(new Error('CodexAppServerRunner shutdown'))
-    this.currentTurnCompleter = null
-  }
-  this.activeTurnId = null
-  this.currentCollabAgentPolicy = undefined
-  this.resetInitializedState()
-  this.attached = false
-  this.syncedPlatformGoalSignature = null
-  this.syncedPlatformGoal = null
-  if (this.proc === proc) this.proc = null
-  this.spawnedProviderSignature = null
-  this.spawnedNativeMultiAgent = null
-  this.spawnedAuthFingerprint = null
-  this.stdoutBuf = ''
-  this.emittedToolUseIds.clear()
-  if (!preserveNativeUsage) {
-    this.activeTurnTotal = null
-    this.currentTurnUsage = null
-  }
-  this.resetCallUsageAttribution()
-  this.cleanupLaunchOverrides()
-  this.cleanupHermeticDir()
-  this.shuttingDown = false
 }
 
 export async function ensureSpawnedInternal(
@@ -679,16 +746,7 @@ export async function ensureSpawnedInternal(
   })
   this.spawnedProviderSignature = providerSignature
   proc.stdout.on('data', (chunk: Buffer) => {
-    if (this.proc !== proc) return
-    this.lastActivityAt = Date.now()
-    this.stdoutBuf += chunk.toString('utf8')
-    let nl = this.stdoutBuf.indexOf('\n')
-    while (nl >= 0) {
-      const line = this.stdoutBuf.slice(0, nl).trim()
-      this.stdoutBuf = this.stdoutBuf.slice(nl + 1)
-      if (line) this.handleLine(line)
-      nl = this.stdoutBuf.indexOf('\n')
-    }
+    consumeCodexStdoutChunk(this, proc, chunk)
   })
   proc.stderr.on('data', (chunk: Buffer) => {
     this.handleStderrChunk(proc, chunk.toString('utf8'))
@@ -756,16 +814,7 @@ export async function ensureSpawnedRemote(this: CodexRpcTransportHost): Promise<
     this.resolveOutputDrain = resolve
   })
   proc.stdout.on('data', (chunk: Buffer) => {
-    if (this.proc !== proc) return
-    this.lastActivityAt = Date.now()
-    this.stdoutBuf += chunk.toString('utf8')
-    let nl = this.stdoutBuf.indexOf('\n')
-    while (nl >= 0) {
-      const line = this.stdoutBuf.slice(0, nl).trim()
-      this.stdoutBuf = this.stdoutBuf.slice(nl + 1)
-      if (line) this.handleLine(line)
-      nl = this.stdoutBuf.indexOf('\n')
-    }
+    consumeCodexStdoutChunk(this, proc, chunk)
   })
   proc.stderr.resume()
   proc.on('error', (err: Error) => {

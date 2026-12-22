@@ -90,18 +90,24 @@ export async function resolveOrgBillingContext(
 /** 自然月(Asia/Shanghai)起点的 timestamptz 下界表达式。 */
 const ORG_MONTH_START = `(date_trunc('month', NOW() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai')`;
 
-/** org 两桶支出过滤(负 delta = 花出;正 delta = 充值/发放,不计)+ 本自然月窗口。 */
+/**
+ * org 两桶消费过滤(负 delta = 真实消费;正 delta = 充值/发放/退款,不计)+ 本自然月窗口。
+ * 排除非消费性负流水(09-05):
+ *   - 'subscription_expire': 续费/到期轮转清零旧 org_period 池(经办人为 owner/财务委派,非其个人消费);
+ *   - 'admin_adjust': 管理员调减 org_wallet 余额(非成员消费)。
+ */
 const ORG_MONTH_SPEND_FILTER = `cl.bucket IN ('org_period', 'org_wallet') AND cl.delta < 0
+  AND cl.reason NOT IN ('subscription_expire', 'admin_adjust')
   AND cl.created_at >= ${ORG_MONTH_START}`;
 
 /**
- * 单成员本自然月 org 支出(spendTwoBucket 预算钳制用,tx 内 runner)。
+ * 单成员本自然月 org 支出(spendTwoBucket 预算钳制 / getOrgSpendableForUser 预检共用)。
  * 返回 >= 0 的 bigint(无支出 → 0n)。
  */
 export async function sumMemberOrgMonthSpend(
-  runner: QueryRunner,
+  runner: QueryRunner | undefined,
   orgId: string | bigint,
-  userId: string | bigint,
+  userId: bigint | number | string,
 ): Promise<bigint> {
   const r = await query<{ spent: string }>(
     `SELECT COALESCE(SUM(-cl.delta), 0)::text AS spent
@@ -138,20 +144,29 @@ export async function mapOrgMonthSpendByMember(
 
 /**
  * 成员可动用的 org 桶总额(preCheck 预检门用,poolside 只读)= org 期内池(0115 席位订阅)
- * + org 钱包(0112)。
+ * + org 钱包(0112),并按成员月度预算(0118 monthly_org_budget)钳制(09-01)。
  *
  * 语义与 resolveOrgBillingContext + spendTwoBucket 的 org 桶参与条件**成对严格一致**
  * (一期审计教训:预检口径与扣费参与条件必须同增同减,否则错账/误拒):
  *   - 成员 active + billing_enabled + org active → org 桶参与;
  *   - org 期内池仅计入 active + 未过期(period_end>NOW())的 org 订阅(与 spend 0b 谓词同款,
  *     过期未轮转不计,防"到期后预检放行但扣费落不到 org 期内池");
+ *   - 若成员设置了 monthly_org_budget(非 null),钳制为
+ *     `min(orgTwoPools, max(0n, monthlyBudget - memberSpentThisMonth))`,未限额保留原值;
  *   - 否则 0n(org 桶不参与该成员付费)。
- * 若不同步此条件,会出现"预检放行但扣费落不到 org 桶"或反向的 402 误拒
- * (企业核心场景 = 公司付费、成员个人余额为 0)。
  */
-export async function getOrgSpendableForUser(userId: bigint | number | string): Promise<bigint> {
-  const r = await query<{ spendable: string }>(
-    `SELECT (o.credits + COALESCE(os.period_credits, 0))::text AS spendable
+export async function getOrgSpendableForUser(
+  userId: bigint | number | string,
+  runner?: QueryRunner,
+): Promise<bigint> {
+  const r = await query<{
+    spendable: string;
+    org_id: string;
+    monthly_org_budget: string | null;
+  }>(
+    `SELECT (o.credits + COALESCE(os.period_credits, 0))::text AS spendable,
+            m.org_id::text AS org_id,
+            m.monthly_org_budget::text AS monthly_org_budget
        FROM org_memberships m
        JOIN orgs o ON o.id = m.org_id
        LEFT JOIN org_subscriptions os
@@ -160,9 +175,17 @@ export async function getOrgSpendableForUser(userId: bigint | number | string): 
         AND o.status = 'active'
       LIMIT 1`,
     [String(userId)],
+    runner,
   );
   const row = r.rows[0];
-  return row ? BigInt(row.spendable) : 0n;
+  if (!row) return 0n;
+  const orgTwoPools = BigInt(row.spendable);
+  if (row.monthly_org_budget == null) return orgTwoPools;
+  const monthlyBudget = BigInt(row.monthly_org_budget);
+  if (monthlyBudget <= 0n || orgTwoPools <= 0n) return 0n;
+  const memberSpentThisMonth = await sumMemberOrgMonthSpend(runner, row.org_id, userId);
+  const remaining = monthlyBudget > memberSpentThisMonth ? monthlyBudget - memberSpentThisMonth : 0n;
+  return orgTwoPools < remaining ? orgTwoPools : remaining;
 }
 
 // ─── 只读读路径(GET /api/org/*)────────────────────────────────────────

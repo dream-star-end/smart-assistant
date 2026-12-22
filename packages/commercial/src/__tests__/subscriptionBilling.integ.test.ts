@@ -242,7 +242,8 @@ describe("0096 双钱包 + 订阅计费 (integ)", () => {
     await markOrderPaid({ orderNo: oMax.order_no, expectedProvider: oMax.provider, callbackPayload: {} });
     // 在 Max 期创建 Max→Ultra 升档单（差价 49800-29800=20000）
     const oUp = await createSubscriptionOrder({ userId: uid, kind: "upgrade", planCode: "ultra", fromPlanCode: "max", amountCents: 20000n, credits: 60000n });
-    // 用户改买 Pro（当前订阅变 pro，tier 1，仍 < ultra(3)，但源档已不是 max）
+    // Max 到期后用户改买 Pro（09-02：有效期内禁降档覆盖，需到期后合法改买 Pro，此时当前订阅变 pro，tier 仍 < ultra 但源档已不是 max）
+    await query("UPDATE user_subscriptions SET period_end = NOW() - INTERVAL '1 day' WHERE user_id = $1", [uid]);
     const oPro = await createSubscriptionOrder({ userId: uid, kind: "subscription", planCode: "pro", amountCents: 8800n, credits: 10000n });
     await markOrderPaid({ orderNo: oPro.order_no, expectedProvider: oPro.provider, callbackPayload: {} });
     assert.equal((await getUserSubscription(uid))?.planCode, "pro");

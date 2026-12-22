@@ -5,6 +5,7 @@ const SHA256_HEX_RE = /^[0-9a-f]{64}$/
 const EMPTY_PAYLOAD_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
 const DEFAULT_R2_REGION = 'auto'
 const DEFAULT_MAX_BLOB_BYTES = 256 * 1024 * 1024
+export const DEFAULT_R2_FETCH_TIMEOUT_MS = 30_000 // limit-registered: r2-cas-fetch-timeout-ms
 const S3_SERVICE = 's3'
 const AWS4_ALGORITHM = 'AWS4-HMAC-SHA256'
 const AWS4_TERMINATOR = 'aws4_request'
@@ -17,6 +18,7 @@ export interface R2CasBlobStoreConfig {
   readonly region?: string
   readonly prefix?: string
   readonly maxBlobBytes?: number
+  readonly fetchTimeoutMs?: number
   readonly localFallbackDir?: string
 }
 
@@ -266,6 +268,7 @@ export class R2CasBlobStore implements TapeColdBlobStore {
   private readonly region: string
   private readonly prefix: string
   private readonly maxBlobBytes: number
+  private readonly fetchTimeoutMs: number
   private readonly fetchFn: typeof globalThis.fetch
   private readonly now: () => Date
   private readonly localFallbackDir: string | null
@@ -302,6 +305,11 @@ export class R2CasBlobStore implements TapeColdBlobStore {
       throw new Error('[r2CasBlobStore] invalid maxBlobBytes')
     }
     this.maxBlobBytes = maxBytes
+    const fetchTimeoutMs = options.fetchTimeoutMs ?? DEFAULT_R2_FETCH_TIMEOUT_MS
+    if (!Number.isSafeInteger(fetchTimeoutMs) || fetchTimeoutMs <= 0) {
+      throw new Error('[r2CasBlobStore] invalid fetchTimeoutMs')
+    }
+    this.fetchTimeoutMs = fetchTimeoutMs
     this.fetchFn = options.fetchFn ?? globalThis.fetch
     if (typeof this.fetchFn !== 'function') {
       throw new Error('[r2CasBlobStore] global fetch is unavailable')
@@ -352,6 +360,7 @@ export class R2CasBlobStore implements TapeColdBlobStore {
     const res = await this.fetchFn(signed.url, {
       method: 'HEAD',
       headers: signed.headers,
+      signal: AbortSignal.timeout(this.fetchTimeoutMs),
     })
     if (res.status === 404) {
       return { exists: false }
@@ -408,6 +417,7 @@ export class R2CasBlobStore implements TapeColdBlobStore {
         method: 'PUT',
         headers: signed.headers,
         body: new Uint8Array(buf),
+        signal: AbortSignal.timeout(this.fetchTimeoutMs),
       })
       if (!res.ok) {
         const errText = await res.text().catch(() => '')
@@ -474,6 +484,7 @@ export class R2CasBlobStore implements TapeColdBlobStore {
     const res = await this.fetchFn(signed.url, {
       method: 'GET',
       headers: signed.headers,
+      signal: AbortSignal.timeout(this.fetchTimeoutMs),
     })
     if (res.status === 404) {
       return null
@@ -526,7 +537,7 @@ export function createR2CasBlobStoreFromEnv(
   env: Readonly<Record<string, string | undefined>>,
   overrides?: Pick<
     R2CasBlobStoreOptions,
-    'fetchFn' | 'now' | 'maxBlobBytes' | 'localFallbackDir' | 'localFallbackReader'
+    'fetchFn' | 'now' | 'maxBlobBytes' | 'fetchTimeoutMs' | 'localFallbackDir' | 'localFallbackReader'
   >,
 ): R2CasBlobStore | null {
   const cfg = resolveR2CasBlobStoreConfigFromEnv(env)

@@ -480,9 +480,7 @@ to{opacity:1;transform:none}
 .delegate-process-scroller{overflow-anchor:none}
 .delegate-process-child{content-visibility:visible}
 .chat-virtual-item .animate-in{animation:none}
-.chat-timeline-row{content-visibility:auto;contain-intrinsic-size:auto 200px}
-.chat-anchor-restoring .chat-timeline-row{content-visibility:visible}
-.chat-timeline-row-live{content-visibility:visible}
+.chat-timeline-row{content-visibility:visible}
 .safe-px{padding-left:env(safe-area-inset-left,0px);padding-right:env(safe-area-inset-right,0px)}
 .header-safe-t{padding-top:calc(0.625rem + env(safe-area-inset-top,0px))}
 .composer-safe-b{padding-bottom:calc(0.75rem + env(safe-area-inset-bottom,0px))}
