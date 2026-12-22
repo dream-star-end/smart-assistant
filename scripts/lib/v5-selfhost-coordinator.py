@@ -309,7 +309,7 @@ def confirm(sha,live,tip):
     require(proof['sha']==sha and proof['live']==live and proof['version']==1
             and 0 <= time.time()-receipt['issued'] < MAX_AGE, 'stale handoff')
     p=Proof(*(proof[k] for k in Proof._fields))
-    require((root/(sha+'.unconfirmed')).read_text()==f'{p.ride} {live} {tip}\\n','handoff scope drift')
+    require((root/(sha+'.unconfirmed')).read_text()==f'{p.ride} {live} {tip}\n','handoff scope drift')
     revalidate(p,live,tip)
 
 

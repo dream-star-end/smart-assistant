@@ -221,7 +221,7 @@ dispatch_train() {
     def test_final_confirmation_requires_both_locks_and_current_ride(self):
         p,path=self.prepare()
         marker=path.parent/(p.sha+'.unconfirmed')
-        marker.write_text(f'{p.ride} {self.old} {self.tip}\\n')
+        marker.write_text(f'{p.ride} {self.old} {self.tip}\n')
         with self.owner(), (self.run/'deploy.lock').open('w') as du:
             # FD 8 may be in use by the runner. Map the fixture's actual FD.
             actual=c.lock
@@ -235,6 +235,22 @@ dispatch_train() {
                 self.db.execute("UPDATE lease SET status='cancelled'")
                 self.db.commit()
                 with self.assertRaisesRegex(ValueError,'no longer active'):
+                    c.confirm(p.sha,self.old,self.tip)
+
+    def test_launch_marker_accepted_by_confirm(self):
+        p,path=self.prepare()
+        # Run real launch() so the .unconfirmed file is produced by launch() itself,
+        # not hand-crafted in the test fixture.
+        with self.owner(), patch.dict(os.environ,TEST_EXIT='8'):
+            self.assertEqual(c.launch(p,path,self.old,self.tip),1)
+        with self.owner(), (self.run/'deploy.lock').open('w') as du:
+            fcntl.flock(du,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            actual=c.lock
+            with patch.object(c,'lock',lambda fd,name: actual(du.fileno() if fd==8 else fd,name)):
+                c.confirm(p.sha,self.old,self.tip)
+                marker=path.parent/(p.sha+'.unconfirmed')
+                marker.write_text(f'{p.ride} {self.old} {self.tip}\\n')
+                with self.assertRaisesRegex(ValueError,'handoff scope drift'):
                     c.confirm(p.sha,self.old,self.tip)
 
     def test_cancel_after_freeze(self):
