@@ -53,6 +53,8 @@ type Session = {
   drawn?: number;
   awaitingGesture?: boolean;
   revision: number;
+  pollErrors: number;
+  startedAt: number;
   gesture?: { id: number; seq: number; start: Point };
 };
 
@@ -87,6 +89,32 @@ function point(e: PointerEvent<HTMLElement>, platform: Platform): Point | undefi
   const x = Math.floor(((e.clientX - b.left) * width) / b.width);
   const y = Math.floor(((e.clientY - b.top) * height) / b.height);
   if (x >= 0 && x < width && y >= 0 && y < height) return [x, y];
+}
+
+const FATAL_LAB_CODES = new Set([
+  "LAB_BUSY",
+  "LAB_ENDED",
+  "LAB_FORBIDDEN",
+  "LAB_ARTIFACT_CHANGED",
+  "LAB_UNAVAILABLE",
+  "INVALID_LAB_REQUEST",
+  "INVALID_DEVICE_REQUEST",
+  "UNAUTHORIZED",
+]);
+
+function isTransientPollError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as { code?: string; status?: number; message?: string };
+  if (err.message === "expired") return false;
+  if (err.code && FATAL_LAB_CODES.has(err.code)) return false;
+  if (typeof err.status === "number" && err.status >= 400 && err.status < 500) return false;
+  return true;
+}
+
+function formatElapsed(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
 }
 
 function message(error: unknown) {
@@ -156,6 +184,7 @@ export function DeviceSimulator({
   const [stale, setStale] = useState(false);
   const [visible, setVisible] = useState(() => document.visibilityState !== "hidden");
   const [tapRipple, setTapRipple] = useState<TapRipple | null>(null);
+  const [bootElapsedSec, setBootElapsedSec] = useState(0);
 
   const fresh = !stale && state?.fresh && (streaming || (!!picture && displayed === state.seq));
   const touch = !!(fresh && state?.enabled && !busy && !state.pending);
@@ -179,7 +208,7 @@ export function DeviceSimulator({
     void fetchAuthenticatedJson<Capability>(auth, path, {
       method: "POST",
       cache: "no-store",
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(12000),
       body: JSON.stringify({ op: "availability", projectDigest }),
     })
       .then(async (data) => {
@@ -213,11 +242,12 @@ export function DeviceSimulator({
 
   function send<T>(s: Session, op: string, extra = {}) {
     if (!auth || s.epoch !== auth.snapshot().epoch) return Promise.reject(new Error("expired"));
+    const timeoutMs = op === "start" || op === "video" ? 15000 : 12000;
     return fetchAuthenticatedJson<T>(auth, path, {
       method: "POST",
       cache: "no-store",
       body: JSON.stringify({ id: s.id, op, ...extra }),
-      signal: AbortSignal.timeout(9000),
+      signal: AbortSignal.timeout(timeoutMs),
       keepalive: op === "stop",
     });
   }
@@ -259,7 +289,16 @@ export function DeviceSimulator({
     const hidden = () => {
       const next = document.visibilityState !== "hidden";
       setVisible(next);
-      if (!embedded && !next) blur();
+      if (!embedded && !next) {
+        blur();
+        return;
+      }
+      // Returning to an embedded preview tab after background timer throttling:
+      // immediately refresh heartbeat & frame instead of waiting for a throttled timer.
+      if (embedded && next && job.current && !job.current.stream) {
+        window.clearTimeout(job.current.timer);
+        void refresh(job.current);
+      }
     };
     window.addEventListener("pagehide", close);
     window.addEventListener("blur", blur);
@@ -271,6 +310,21 @@ export function DeviceSimulator({
       close();
     };
   }, [auth, embedded]);
+
+  // Track elapsed boot time while starting so the user has clear live feedback.
+  useEffect(() => {
+    if (!active || hasVisualFrame) {
+      setBootElapsedSec(0);
+      return;
+    }
+    const tick = () => {
+      const started = job.current?.startedAt;
+      if (started) setBootElapsedSec(Math.max(0, Math.floor((Date.now() - started) / 1000)));
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [active, hasVisualFrame]);
 
   // Only mark stale if no fresh frame arrives for 9s (gives tap/swipe round-trips headroom without blanking).
   useEffect(() => {
@@ -339,6 +393,10 @@ export function DeviceSimulator({
         const revision = s.revision;
         const next = await send<Snapshot>(s, "poll", { seq: s.seq });
         if (job.current !== s) return;
+        if (s.pollErrors > 0) {
+          s.pollErrors = 0;
+          setNotice("");
+        }
         if (s.revision === revision && !s.sent && !s.gesture) {
           if (s.awaitingGesture && !next.pending && next.fresh) {
             s.awaitingGesture = false;
@@ -365,6 +423,14 @@ export function DeviceSimulator({
       }
       s.timer = window.setTimeout(() => void refresh(s), s.seq ? 500 : 1400);
     } catch (e) {
+      if (job.current !== s) return;
+      if (isTransientPollError(e) && s.pollErrors < 3) {
+        s.pollErrors += 1;
+        setNotice("网络波动，正在重连…");
+        const backoff = s.pollErrors === 1 ? 1000 : s.pollErrors === 2 ? 2000 : 3500;
+        s.timer = window.setTimeout(() => void refresh(s), backoff);
+        return;
+      }
       stop(s, message(e));
     }
   }
@@ -382,7 +448,15 @@ export function DeviceSimulator({
     const id = Array.from(crypto.getRandomValues(new Uint8Array(24)), (n) =>
       n.toString(16).padStart(2, "0"),
     ).join("");
-    const s: Session = { id, epoch: auth.snapshot().epoch, seq: 0, revision: 0, sent: false };
+    const s: Session = {
+      id,
+      epoch: auth.snapshot().epoch,
+      seq: 0,
+      revision: 0,
+      sent: false,
+      pollErrors: 0,
+      startedAt: Date.now(),
+    };
     job.current = s;
     setManualStopped(false);
     setUserReadOnly(false);
@@ -628,7 +702,7 @@ export function DeviceSimulator({
             </p>
             <p className="text-caption text-white/70" role="status">
               {active
-                ? status
+                ? `${status}${bootElapsedSec >= 2 ? ` · ${formatElapsed(bootElapsedSec)}` : ""}`
                 : embedded && notice
                   ? notice
                   : available && embedded
@@ -645,7 +719,7 @@ export function DeviceSimulator({
                 />
               </div>
               {!native && currentStage === "boot" && (
-                <p className="text-caption text-white/55">首次冷启动约需 2–4 分钟</p>
+                <p className="text-caption text-white/55">预热就绪约 15 秒 · 首次冷启动约 1–2 分钟</p>
               )}
             </div>
           )}
@@ -654,7 +728,7 @@ export function DeviceSimulator({
               {available ? (
                 <Button type="button" size="sm" onClick={() => void start()}>
                   <Play size={13} aria-hidden />
-                  启动预览
+                  {notice ? "重新连接" : "启动预览"}
                 </Button>
               ) : (
                 auth &&

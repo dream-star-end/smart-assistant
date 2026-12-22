@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { buildCommercialRoutes, COMMERCIAL_ROUTE_PREFIXES } from '../router.js'
 import { signAccess } from '../../auth/jwt.js'
 import { handleHarmonyLab } from '../appDeviceLab.js'
-import { HarmonyLab } from '../harmonyLab.js'
+import { HarmonyLab, type LabLifecycleEvent } from '../harmonyLab.js'
 import type { CommercialHttpDeps, RequestContext } from '../handlers.js'
 
 const id = randomBytes(24).toString('hex')
@@ -30,7 +30,8 @@ test('single owner pipe: ordered frames, explicit consent, no input replay, stop
     'if(m.op==="tap"&&m.points.join()==="150,380"){console.log("ACK");console.log("PNG 2 ' + packet + '")}})',
   ].join('')])
   t.after(() => { proc.kill() })
-  const lab = new HarmonyLab(() => proc, () => now)
+  const events: LabLifecycleEvent[] = []
+  const lab = new HarmonyLab(() => proc, () => now, undefined, (ev) => events.push(ev))
   lab.request({ op: 'start', id })
   assert.throws(() => lab.request({ op: 'start', id: other }))
   assert.throws(() => lab.request({ ...poll, id: other }))
@@ -59,9 +60,34 @@ test('single owner pipe: ordered frames, explicit consent, no input replay, stop
   assert.throws(() => lab.request({ ...tap, seq: 2 }))
   const expired = lab.request(poll)
   assert.ok(!('png' in expired) && 'enabled' in expired && !expired.enabled)
-  now += 36_000
+  // Slow software capture (e.g. 25s without a frame) must NOT kill a healthy VM.
+  now += 20_000
   lab.sweep()
-  assert.throws(() => lab.request(poll))
+  assert.equal(lab.hasActiveJob(), true)
+  // Refresh heartbeat and verify sustained frame stall (>45s) cleanly terminates with frame-stale.
+  lab.request(poll)
+  now += 20_000
+  lab.sweep()
+  assert.throws(() => lab.request(poll), { code: 'LAB_ENDED' })
+  assert.equal(events.find((e) => e.event === 'stop')?.reason, 'frame-stale')
+})
+
+test('background-tab throttling survives >35s and idle timeout terminates at 120s with structured stopReason', async t => {
+  let now = 50_000
+  const proc = spawn(process.execPath, ['-e', 'process.stdin.resume(); console.log("STAGE boot");'])
+  t.after(() => { proc.kill() })
+  const events: LabLifecycleEvent[] = []
+  const lab = new HarmonyLab(() => proc, () => now, undefined, (ev) => events.push(ev))
+  lab.request({ op: 'start', id })
+  // Even 45s without a client poll during boot must survive tab timer throttling.
+  now += 45_000
+  lab.sweep()
+  assert.equal(lab.hasActiveJob(), true)
+  // Sustained silence past bootIdleTimeoutMs (180s) stops with idle-timeout.
+  now += 140_000
+  lab.sweep()
+  assert.throws(() => lab.request(poll), { code: 'LAB_ENDED' })
+  assert.equal(events.find((e) => e.event === 'stop')?.reason, 'idle-timeout')
 })
 
 test('the route requires a signed active personal owner and the selfhost capability', async () => {

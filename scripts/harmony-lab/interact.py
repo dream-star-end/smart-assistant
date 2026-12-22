@@ -71,13 +71,19 @@ def receive(wait):
     return data
 
 
-def interact(phone, capture, verify):
+FOREGROUND_MISS_LIMIT = 4
+FOREGROUND_MISS_WAIT = 0.35
+CAPTURE_RETRY_LIMIT = 2
+
+
+def interact(phone, capture, verify, miss_limit=FOREGROUND_MISS_LIMIT, miss_wait=FOREGROUND_MISS_WAIT):
     # Overlap independent KVM/target and app-window checks. Both checks still
     # bracket every capture; no screenshots or inputs run concurrently.
     with ThreadPoolExecutor(max_workers=1) as pool:
-        return _interactive(phone, capture, verify, pool)
+        return _interactive(phone, capture, verify, pool, miss_limit=miss_limit, miss_wait=miss_wait)
 
-def _interactive(phone, capture, verify, pool):
+
+def _interactive(phone, capture, verify, pool, miss_limit=FOREGROUND_MISS_LIMIT, miss_wait=FOREGROUND_MISS_WAIT):
     def visible():
         target = pool.submit(verify)
         foreground = phone.foreground()
@@ -89,13 +95,41 @@ def _interactive(phone, capture, verify, pool):
     seq, published = 0, 0
     recent, digest = {}, None
     unchanged = 0
+    misses = 0
+    capture_errors = 0
     while time.monotonic() < deadline:
         cycle = time.monotonic()
         if not visible():
-            return
-        raw = capture()
+            misses += 1
+            if misses >= miss_limit:
+                print("interact exit: foreground lost before capture", file=sys.stderr, flush=True)
+                return
+            line = receive(miss_wait)
+            if line is not None and json.loads(line) == {"op": "stop"}:
+                return
+            continue
+        try:
+            raw = capture()
+            capture_errors = 0
+        except RuntimeError:
+            capture_errors += 1
+            if capture_errors > CAPTURE_RETRY_LIMIT or not verify():
+                raise
+            line = receive(miss_wait)
+            if line is not None and json.loads(line) == {"op": "stop"}:
+                return
+            continue
         if not visible():
-            return
+            # Never emit a frame whose post-capture foreground verification failed.
+            misses += 1
+            if misses >= miss_limit:
+                print("interact exit: foreground lost after capture", file=sys.stderr, flush=True)
+                return
+            line = receive(miss_wait)
+            if line is not None and json.loads(line) == {"op": "stop"}:
+                return
+            continue
+        misses = 0
         if (not 57 <= len(raw) <= 2_097_152 or raw[:8] != b"\x89PNG\r\n\x1a\n"
                 or raw[16:24] != b"\0\0\x02\xd0\0\0\x06\x18"):
             raise ValueError("invalid frame")

@@ -8,11 +8,14 @@ from video_worker import stream, wake
 
 if __name__ == '__main__':
     mode = os.environ['PREVIEW_MODE']
-    worker.require(mode in ('project-video', 'project-start'))
-    worker.project(os.environ['PREVIEW_DIGEST'], 0)
-    if mode == 'project-video':
-        worker.main(stream, wake)
+    worker.require(mode in ('project-video', 'project-start', 'warm'))
+    if mode == 'warm':
+        worker.warm_serve(prepare=wake)
     else:
-        # Like VP8, keep only the freshly booted private HVD awake during
-        # installation. Slow cold boots can put it to sleep before AA starts.
-        worker.main(prepare=wake)
+        worker.project(os.environ['PREVIEW_DIGEST'], 0)
+        if mode == 'project-video':
+            worker.main(stream, wake)
+        else:
+            # Like VP8, keep only the freshly booted private HVD awake during
+            # installation. Slow cold boots can put it to sleep before AA starts.
+            worker.main(prepare=wake)

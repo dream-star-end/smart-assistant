@@ -29,31 +29,58 @@ def devices(run):
     return result
 
 
+_IME_WINDOW_TYPES = frozenset({b'2105', b'2106', b'2134'})
+
+
+def _row_bounds(line):
+    region = re.search(rb'\[\s*(\d{1,5})\s+(\d{1,5})\s+(\d{1,5})\s+(\d{1,5})\s*\]', line)
+    if not region:
+        return None
+    x, y, w, h = map(int, region.groups())
+    return (x, y, x + w, y + h) if w and h else None
+
+
+def _is_app_subwindow_type(win_type):
+    return win_type.isdigit() and 1000 <= int(win_type) < 2000
+
+
 def _focused_bounds(dump, pid):
-    """WMS window names can be truncated, so require exact main PID, focus ID and type."""
+    """WMS window names can be truncated, so require exact main PID, visible main window, and allowed focus."""
     lines = dump.splitlines()
     ids = re.findall(rb'(?m)^\s*Focus window\s*:\s*(\d+)\s*$', dump)
     headers = [i for i, line in enumerate(lines)
                if line.split()[:5] == [b'WindowName', b'DisplayId', b'Pid', b'WinId', b'Type']]
     if len(headers) != 1 or len(ids) != 1:
         return None
+    focus_id = ids[0]
     focused = []
-    for line in lines[headers[0]+1:]:
+    main_windows = []
+    for line in lines[headers[0] + 1:]:
         row = line.split()
         if not row or line.strip().startswith((b'-', b'Focus window', b'total window')):
             break
-        if len(row) >= 5 and row[3] == ids[0]:
-            focused.append(line)
-    if len(focused) != 1:
+        if len(row) < 5:
+            continue
+        if row[3] == focus_id:
+            focused.append((row, line))
+        if row[1] == b'0' and row[2] == pid and row[4] == b'1':
+            bounds = _row_bounds(line)
+            if bounds:
+                main_windows.append(bounds)
+    if len(focused) != 1 or len(main_windows) != 1:
         return None
-    row = focused[0]
-    if row.split()[1:5] != [b'0', pid, ids[0], b'1']:
+    frow, fline = focused[0]
+    if frow[1] != b'0':
         return None
-    region = re.search(rb'\[\s*(\d{1,5})\s+(\d{1,5})\s+(\d{1,5})\s+(\d{1,5})\s*\]', row)
-    if not region:
-        return None
-    x, y, w, h = map(int, region.groups())
-    return (x, y, x+w, y+h) if w and h else None
+    # Main application window focused directly.
+    if frow[2] == pid and frow[4] == b'1':
+        return _row_bounds(fline)
+    # Same-app sub-window (Dialog / Sheet / Popup / Menu, types 1000-1999) or system soft keyboard
+    # (InputMethod / SCBKeyboardPanel, types 2105/2106/2134) while the app's main window remains
+    # visible on display 0. Launcher, LockScreen, StatusBar, and other apps remain strictly rejected.
+    if (frow[2] == pid and _is_app_subwindow_type(frow[4])) or frow[4] in _IME_WINDOW_TYPES:
+        return main_windows[0]
+    return None
 
 
 class Harmony:

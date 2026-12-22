@@ -306,3 +306,44 @@ test("CLI 成功回执即时打开右栏；随后的相同回复不重开已关�
   ui.rerender(view([row, { ...suggestion(), id: "answer", text: suggestion().text.replace("Android", "鸿蒙") }]));
   expect(screen.queryByTestId("composer-app-preview-rail")).toBeNull();
 });
+
+test("轮询遇到单次瞬态网络波动时自动重连，不误杀正在运行的模拟器", async () => {
+  let polls = 0;
+  post.mockImplementation(async (_, path, init) => {
+    const body = JSON.parse(init.body);
+    if (body.op === "availability") {
+      return {
+        available: path.endsWith("/harmony"),
+        platform: "harmony",
+        app: "com.clarvy.harmony",
+        digest: body.projectDigest ?? project,
+        video: false,
+      };
+    }
+    if (body.op === "enable") return { enabled: true };
+    if (body.op === "poll") {
+      polls += 1;
+      if (polls === 2) {
+        throw new TypeError("Failed to fetch");
+      }
+      return {
+        stage: "ready",
+        seq: 1,
+        enabled: true,
+        pending: false,
+        fresh: true,
+        remaining: 600000,
+        png: body.seq !== 1 ? "aQ==" : undefined,
+      };
+    }
+    return {};
+  });
+  const ui = render(view());
+  ui.rerender(view([{ ...suggestion(), text: `【设备预览：鸿蒙#${project}】` }]));
+  const image = await screen.findByAltText("鸿蒙设备实时画面");
+  fireEvent.load(image);
+  // Wait for poll #2 (transient failure) and poll #3 (automatic recovery)
+  await waitFor(() => expect(polls).toBeGreaterThanOrEqual(3), { timeout: 4000 });
+  expect(calls().some((c) => c.op === "stop")).toBe(false);
+  expect(screen.getByAltText("鸿蒙设备实时画面")).toBe(image);
+});
