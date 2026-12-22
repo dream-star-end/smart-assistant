@@ -111,8 +111,8 @@ describe("HealthPage", () => {
     const launchSpy = vi.spyOn(copilotLaunch, "launchAdminOpsExpert").mockImplementation(() => {});
     renderPage(<HealthPage />);
 
-    // 页头去黑话 + 运维专家按钮
-    expect(await screen.findByText("健康面板")).toBeTruthy();
+    // 页头与导航统一标题 + 运维专家按钮
+    expect(await screen.findByText("健康与 SLO")).toBeTruthy();
     expect(
       screen.getByText("实时汇总对话成功率、响应速度与核心底座状态 · 每 30 秒自动更新"),
     ).toBeTruthy();
@@ -128,6 +128,8 @@ describe("HealthPage", () => {
     fireEvent.click(screen.getByRole("button", { name: /底层工程指标与 Prometheus 诊断明细/ }));
     expect(await screen.findByText("105")).toBeTruthy();
     expect(screen.getByText("HTTP 请求（自本进程启动）")).toBeTruthy();
+    expect(screen.getByText("计费成功（自本进程启动）")).toBeTruthy();
+    expect(screen.getByText("Claude 调用成功（自本进程启动）")).toBeTruthy();
     expect(screen.getByText("57")).toBeTruthy();
     expect(screen.getByRole("button", { name: "查看原始 metrics" })).toBeTruthy();
     expect(screen.getByText("查看原始 diagnostics JSON")).toBeTruthy();
@@ -153,7 +155,8 @@ describe("HealthPage", () => {
     expect(await screen.findByText("最近 15 分钟")).toBeTruthy();
     expect(screen.getByText("425 成功")).toBeTruthy();
     expect(screen.getByText(/延迟 p50 700 ms · p95 2,100 ms/)).toBeTruthy();
-    expect(screen.getAllByText(/常规响应（p50） \/ 慢请求线（p95）/).length).toBe(3);
+    // 副文说明只在标题区出现一次，不再在三列内重复
+    expect(screen.getAllByText(/常规响应（p50） \/ 慢请求线（p95）/).length).toBe(1);
     expect(screen.getByText("2 条触发中").closest("a")?.getAttribute("href")).toBe("#tab=alerts");
     expect(screen.getByText("1 项处理中").closest("a")?.getAttribute("href")).toBe("#tab=selfheal");
   });

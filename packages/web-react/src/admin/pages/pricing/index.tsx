@@ -1,4 +1,4 @@
-import { Inbox, RotateCw, Server, Sparkles, Tag, TriangleAlert } from "lucide-react";
+import { Activity, EyeOff, Inbox, RotateCw, Server, Sparkles, Tag, TriangleAlert } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
@@ -9,7 +9,7 @@ import {
   useToast,
 } from "../../../components/ui";
 import { cn } from "../../../lib/utils";
-import { FilterBar, PageHeader, SearchInput } from "../../components";
+import { FilterBar, PageHeader, SearchInput, StatCard, StatCardRow } from "../../components";
 import { adminGet, adminSend, ApiError, apiErrorMessage } from "../../lib/adminApi";
 import { useAdminPoll } from "../../lib/useAdminPoll";
 import { getAdminPage } from "../../routesMeta";
@@ -107,7 +107,7 @@ function ExtraPromptModal({
     >
       <div className="flex flex-col gap-3">
         <label className="text-meta font-medium text-fg">
-          模型专属附加提示词（extra_system_prompt）
+          模型专属附加提示词
         </label>
         <Textarea
           className="oc-field-control font-mono"
@@ -168,6 +168,28 @@ export default function PricingPage() {
       );
     });
   }, [models, modelQuery, visFilter]);
+
+  const summary = useMemo(() => {
+    const healthyProv = providers.filter((p) => p.keyConfigured && p.health.effective !== "degraded").length;
+    const degradedProv = providers.filter((p) => p.health.effective === "degraded").length;
+    const missingKeyProv = providers.filter((p) => !p.keyConfigured).length;
+    const publicEnabled = models.filter((m) => m.enabled && m.visibility === "public").length;
+    const adminOnly = models.filter((m) => m.enabled && m.visibility === "admin").length;
+    const disabledOrHidden = models.filter((m) => !m.enabled || m.visibility === "hidden").length;
+    const totalInflight = Object.values(inflight).reduce((acc, fl) => acc + Number(fl?.current ?? 0), 0);
+    return {
+      healthyProv,
+      degradedProv,
+      missingKeyProv,
+      publicEnabled,
+      adminOnly,
+      disabledOrHidden,
+      restrictedOrDisabled: adminOnly + disabledOrHidden,
+      totalInflight,
+    };
+  }, [providers, models, inflight]);
+
+  const activeFilterCount = (modelQuery.trim() ? 1 : 0) + (visFilter !== "all" ? 1 : 0);
 
   const modelsRef = useRef<ModelRowData[]>(models);
   modelsRef.current = models;
@@ -407,6 +429,55 @@ export default function PricingPage() {
         }
       />
 
+      <StatCardRow>
+        <StatCard
+          label="服务商健康"
+          value={loading ? "—" : `${summary.healthyProv} / ${providers.length}`}
+          hint={
+            loading
+              ? "加载中…"
+              : summary.degradedProv > 0 || summary.missingKeyProv > 0
+                ? `降级 ${summary.degradedProv} 家 · 缺 key ${summary.missingKeyProv} 家`
+                : "全部健康可用"
+          }
+          tone={
+            loading
+              ? "neutral"
+              : summary.degradedProv > 0
+                ? "danger"
+                : summary.missingKeyProv > 0
+                  ? "warning"
+                  : "success"
+          }
+          icon={Server}
+          loading={loading}
+        />
+        <StatCard
+          label="公开可用模型"
+          value={loading ? "—" : summary.publicEnabled.toLocaleString()}
+          hint={loading ? "加载中…" : `共 ${models.length} 个模型目录条目`}
+          tone="accent"
+          icon={Sparkles}
+          loading={loading}
+        />
+        <StatCard
+          label="受限 / 已停用"
+          value={loading ? "—" : summary.restrictedOrDisabled.toLocaleString()}
+          hint={loading ? "加载中…" : `仅管理员 ${summary.adminOnly} · 停用/隐藏 ${summary.disabledOrHidden}`}
+          tone={summary.disabledOrHidden > 0 ? "warning" : "neutral"}
+          icon={EyeOff}
+          loading={loading}
+        />
+        <StatCard
+          label="当前总并发"
+          value={loading ? "—" : summary.totalInflight.toLocaleString()}
+          hint={statsMeta.source === "local_fallback" ? "本地回退统计口径" : "所有模型实时聚合并发"}
+          tone={summary.totalInflight > 0 ? "info" : "neutral"}
+          icon={Activity}
+          loading={loading}
+        />
+      </StatCardRow>
+
       {statsMeta.source === "local_fallback" && (
         <div className="oc-callout oc-callout-warning flex items-center gap-2.5 rounded-xl px-4 py-3 text-meta text-warning">
           <TriangleAlert size={15} className="shrink-0" />
@@ -423,14 +494,14 @@ export default function PricingPage() {
           <div className="flex flex-wrap items-baseline gap-2">
             <h2 className="text-title font-semibold tracking-tight text-fg">服务商</h2>
             <span className="text-meta text-faint tabular-nums">
-              共 {providers.length} 家 · key / 订阅 / 探测延迟 / 并发
+              共 {providers.length} 家 · 点「配置」展开并发上限、订阅到期与备注
             </span>
           </div>
         </div>
         {loading ? (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
             {Array.from({ length: 3 }).map((_, i) => (
-              <div key={i} className="oc-surface-card h-72 animate-pulse rounded-xl" />
+              <div key={i} className="oc-surface-card h-36 animate-pulse rounded-xl" />
             ))}
           </div>
         ) : providers.length === 0 ? (
@@ -472,7 +543,13 @@ export default function PricingPage() {
         </div>
 
         {!loading && models.length > 0 && (
-          <FilterBar>
+          <FilterBar
+            activeCount={activeFilterCount}
+            onReset={() => {
+              setModelQuery("");
+              setVisFilter("all");
+            }}
+          >
             <SearchInput
               value={modelQuery}
               onChange={setModelQuery}
@@ -504,7 +581,7 @@ export default function PricingPage() {
                 );
               })}
             </fieldset>
-            <span className="ml-auto text-meta text-faint tabular-nums">
+            <span className={cn("text-meta text-faint tabular-nums", activeFilterCount === 0 && "ml-auto")}>
               显示 {filteredModels.length} / {models.length} 个
             </span>
           </FilterBar>
@@ -540,9 +617,11 @@ export default function PricingPage() {
           <div className="oc-surface-card overflow-hidden rounded-xl">
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-sm">
-                <thead className="sticky top-0 z-10 bg-sidebar/85 backdrop-blur-sm dark:bg-elevated/85">
+                <thead className="sticky top-0 z-[var(--z-sticky)] bg-sidebar dark:bg-elevated">
                   <tr className="border-b border-border text-left text-caption font-semibold uppercase tracking-wide text-faint">
-                    <th className="whitespace-nowrap px-3 py-2.5">模型ID</th>
+                    <th className="sticky left-0 z-[var(--z-sticky)] whitespace-nowrap border-r border-border/70 bg-sidebar px-3 py-2.5 dark:bg-elevated">
+                      模型ID
+                    </th>
                     <th className="whitespace-nowrap px-3 py-2.5">显示名</th>
                     <th className="whitespace-nowrap px-3 py-2.5">服务商</th>
                     <th className="whitespace-nowrap px-3 py-2.5" title="当前并发;峰值自 egress 启动累计,重启归零">
@@ -559,7 +638,9 @@ export default function PricingPage() {
                     <th className="whitespace-nowrap px-3 py-2.5">思考深度</th>
                     <th className="whitespace-nowrap px-3 py-2.5">可见性</th>
                     <th className="whitespace-nowrap px-3 py-2.5">状态</th>
-                    <th className="whitespace-nowrap px-3 py-2.5 text-right">操作</th>
+                    <th className="sticky right-0 z-[var(--z-sticky)] whitespace-nowrap border-l border-border/70 bg-sidebar px-3 py-2.5 text-right dark:bg-elevated">
+                      操作
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/60">

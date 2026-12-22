@@ -409,4 +409,41 @@ describe("AuditPage", () => {
 
     expect(await screen.findByText("未找到该请求ID")).toBeTruthy();
   });
+
+  test("主机审计列表展示语义摘要，详情抽屉中文化键名且支持上一条/下一条翻阅", async () => {
+    const SECOND_HOST_ROW = {
+      ...HOST_ROW,
+      id: 13,
+      operation: "host.drain",
+      operationId: "op-2",
+      reasonCode: "maintenance",
+      detail: { reason: "例行维护" },
+      actor: "admin:2",
+    };
+    adminGet.mockImplementation((path: string) => {
+      if (path === "/audit") return Promise.resolve({ rows: [ADMIN_ROW], next_before: null });
+      if (path === "/host-audit")
+        return Promise.resolve({ rows: [HOST_ROW, SECOND_HOST_ROW], next_before: null });
+      return Promise.resolve({ rows: [], next_before: null });
+    });
+
+    renderPage(<AuditPage />);
+    await screen.findByText("user.patch");
+    fireEvent.click(screen.getByRole("tab", { name: "主机审计" }));
+
+    // 列表展示简明语义摘要而非裸 JSON
+    expect(await screen.findByText("镜像：runtime:v5")).toBeTruthy();
+    expect(screen.queryByText('{"image":"runtime:v5"}')).toBeNull();
+
+    // 点开第一行 → 右侧抽屉展示中文键名
+    fireEvent.click(screen.getByText("bootstrap.image_pull"));
+    expect(await screen.findByText("主机审计详情")).toBeTruthy();
+    expect(screen.getByText("操作 ID")).toBeTruthy();
+    expect(screen.getByText("第 1 / 2 条")).toBeTruthy();
+
+    // 点「下一条」连续翻阅至第二条
+    fireEvent.click(screen.getByRole("button", { name: "下一条" }));
+    expect(await screen.findByText("第 2 / 2 条")).toBeTruthy();
+    expect(screen.getByText("op-2")).toBeTruthy();
+  });
 });

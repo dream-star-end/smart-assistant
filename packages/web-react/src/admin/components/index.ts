@@ -8,7 +8,12 @@
 export { PageHeader } from "./PageHeader";
 export { AdvancedDetailsSection } from "./AdvancedDetailsSection";
 export { AdminHubBar } from "./AdminHubBar";
-export { AdminCommandPalette } from "./AdminCommandPalette";
+export {
+  AdminCommandPalette,
+  ADMIN_RECENT_TABS_STORAGE_KEY,
+  readRecentAdminTabs,
+  recordRecentAdminTab,
+} from "./AdminCommandPalette";
 export { AdminCopilotDrawer } from "./AdminCopilotDrawer";
 export { StatCard, StatCardRow, type StatTone, type StatDelta } from "./StatCard";
 // 图表栈已提升为全站共享单一权威（src/components/charts.tsx）；
@@ -25,7 +30,7 @@ export {
   type ChartTheme,
   type LineSeries,
 } from "../../components/charts";
-export { DataTable, type Column } from "./DataTable";
+export { DataTable, type Column, type DataTableSort } from "./DataTable";
 export {
   FilterBar,
   SearchInput,

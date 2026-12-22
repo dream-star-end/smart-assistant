@@ -39,21 +39,36 @@ export function metricsStale(h: HostRow): boolean {
   return !Number.isFinite(at) || Date.now() - at > METRICS_STALE_MS
 }
 
+/** host 状态 → 中文文案。 */
+const HOST_STATUS_LABEL: Record<string, string> = {
+  ready: "就绪",
+  bootstrapping: "初始化中",
+  draining: "排空中",
+  quarantined: "已隔离",
+  broken: "故障",
+  removed: "已移除",
+  revoked: "已吊销",
+};
+
+export function hostStatusLabel(status: HostStatus): string {
+  return HOST_STATUS_LABEL[status] ?? status;
+}
+
 /** host 状态 → 徽标色。 */
 export function hostStatusTone(status: HostStatus): BadgeTone {
   switch (status) {
-    case 'ready':
-      return 'success'
-    case 'bootstrapping':
-    case 'draining':
-    case 'quarantined':
-      return 'warning'
-    case 'broken':
-    case 'removed':
-    case 'revoked':
-      return 'danger'
+    case "ready":
+      return "success";
+    case "bootstrapping":
+    case "draining":
+    case "quarantined":
+      return "warning";
+    case "broken":
+    case "removed":
+    case "revoked":
+      return "danger";
     default:
-      return 'neutral'
+      return "neutral";
   }
 }
 

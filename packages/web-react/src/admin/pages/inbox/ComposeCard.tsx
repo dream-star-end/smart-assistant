@@ -493,48 +493,48 @@ export function ComposeCard({ onSent }: { onSent: () => void }) {
         </Field>
 
         <Field label="正文" hint="支持 GFM Markdown、Chart.js 与 Mermaid；图片可选择、粘贴或拖入">
-          <div className="mb-2 lg:hidden">
+          <div className="mb-2">
             <Tabs
               value={mobilePane}
-              onValueChange={(value) => setMobilePane(value as 'edit' | 'preview')}
+              onValueChange={(value) => setMobilePane(value as "edit" | "preview")}
               items={EDITOR_TABS}
               aria-label="编辑或预览"
             />
           </div>
           <div
             className={cn(
-              'oc-surface-card overflow-hidden rounded-xl transition-colors',
-              dragging && 'border-accent ring-2 ring-ring',
+              "oc-surface-card overflow-hidden rounded-xl transition-colors",
+              dragging && "border-accent ring-2 ring-ring",
             )}
             onDragOver={(event) => {
-              event.preventDefault()
-              setDragging(true)
+              event.preventDefault();
+              setDragging(true);
             }}
             onDragLeave={() => setDragging(false)}
             onDrop={onDrop}
           >
             <div
               className={cn(
-                'oc-code-shell-header flex flex-wrap items-center gap-0.5 px-2.5 py-1.5',
-                mobilePane === 'preview' && 'hidden lg:flex',
+                "oc-code-shell-header flex flex-wrap items-center gap-0.5 px-2.5 py-1.5",
+                mobilePane === "preview" && "hidden",
               )}
             >
-              <ToolButton label="二级标题" onClick={() => insertText('## ', '', '')}>
+              <ToolButton label="二级标题" onClick={() => insertText("## ", "", "")}>
                 <Heading2 size={15} />
               </ToolButton>
-              <ToolButton label="加粗" onClick={() => insertText('**', '**')}>
+              <ToolButton label="加粗" onClick={() => insertText("**", "**")}>
                 <Bold size={15} />
               </ToolButton>
-              <ToolButton label="列表" onClick={() => insertText('- ', '', '')}>
+              <ToolButton label="列表" onClick={() => insertText("- ", "", "")}>
                 <List size={15} />
               </ToolButton>
               <ToolButton
                 label="链接"
-                onClick={() => insertText('[', '](https://example.com)', '链接文字')}
+                onClick={() => insertText("[", "](https://example.com)", "链接文字")}
               >
                 <Link size={15} />
               </ToolButton>
-              <ToolButton label="代码" onClick={() => insertText('`', '`')}>
+              <ToolButton label="代码" onClick={() => insertText("`", "`")}>
                 <Code2 size={15} />
               </ToolButton>
               <span className="mx-1 h-5 w-px bg-border" aria-hidden />
@@ -543,19 +543,16 @@ export function ComposeCard({ onSent }: { onSent: () => void }) {
               </ToolButton>
               <ToolButton
                 label="插入数据图表模板"
-                onClick={() => insertText(CHART_TEMPLATE, '', '')}
+                onClick={() => insertText(CHART_TEMPLATE, "", "")}
               >
                 <BarChart3 size={15} />
               </ToolButton>
               <ToolButton
                 label="插入流程图模板"
-                onClick={() => insertText(MERMAID_TEMPLATE, '', '')}
+                onClick={() => insertText(MERMAID_TEMPLATE, "", "")}
               >
                 <GitBranch size={15} />
               </ToolButton>
-              <span className="ml-auto hidden items-center gap-1 text-caption text-faint sm:inline-flex">
-                <Eye size={12} /> 右侧实时预览
-              </span>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -564,17 +561,17 @@ export function ComposeCard({ onSent }: { onSent: () => void }) {
                 className="sr-only"
                 aria-label="选择站内信图片"
                 onChange={(event) => {
-                  addFiles(Array.from(event.target.files ?? []))
-                  event.target.value = ''
+                  addFiles(Array.from(event.target.files ?? []));
+                  event.target.value = "";
                 }}
               />
             </div>
 
-            <div className="grid min-h-[22rem] lg:grid-cols-2">
+            <div className="min-h-[12rem]">
               <div
                 className={cn(
-                  'flex min-w-0 flex-col border-border/80 lg:flex lg:border-r',
-                  mobilePane === 'preview' && 'hidden',
+                  "flex min-w-0 flex-col",
+                  mobilePane === "preview" && "hidden",
                 )}
               >
                 <Textarea
@@ -582,10 +579,10 @@ export function ComposeCard({ onSent }: { onSent: () => void }) {
                   value={body}
                   onChange={(event) => setBody(event.target.value)}
                   onPaste={onPaste}
-                  rows={14}
+                  rows={7}
                   maxLength={16_384}
                   placeholder="输入 Markdown，或把图片拖到这里…"
-                  className="min-h-[22rem] flex-1 resize-y rounded-none border-0 bg-transparent font-mono text-body shadow-none focus:ring-0"
+                  className="min-h-[11rem] flex-1 resize-y rounded-none border-0 bg-transparent font-mono text-body shadow-none focus:ring-0"
                 />
                 <div className="flex items-center justify-between border-t border-border/80 bg-sidebar/40 px-3 py-2 text-caption text-faint dark:bg-elevated/35">
                   <span className="inline-flex items-center gap-1">
@@ -597,8 +594,8 @@ export function ComposeCard({ onSent }: { onSent: () => void }) {
 
               <div
                 className={cn(
-                  'oc-surface-recessed min-w-0 rounded-none border-0 p-3.5 lg:block sm:p-4',
-                  mobilePane === 'edit' && 'hidden',
+                  "oc-surface-recessed min-w-0 rounded-none border-0 p-3.5 sm:p-4",
+                  mobilePane === "edit" && "hidden",
                 )}
               >
                 <PreviewCard title={title.trim()} level={level} body={previewBody} />

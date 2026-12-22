@@ -25,12 +25,18 @@ import { SessionViewerModal } from './SessionViewerModal'
 import type { ModelGrant, UserDetail, UserSessionSummary } from './types'
 import { useLoad } from './useLoad'
 
-const STATUS_TONE: Record<string, 'success' | 'danger' | 'warning' | 'neutral'> = {
-  active: 'success',
-  banned: 'danger',
-  deleting: 'warning',
-  deleted: 'neutral',
-}
+const STATUS_TONE: Record<string, "success" | "danger" | "warning" | "neutral"> = {
+  active: "success",
+  banned: "danger",
+  deleting: "warning",
+  deleted: "neutral",
+};
+
+const REQUEST_STATUS_LABEL: Record<string, string> = {
+  success: "成功",
+  billing_failed: "计费失败",
+  error: "失败",
+};
 
 function errMsg(e: unknown): string {
   return apiErrorMessage(e, '请求失败')
@@ -51,7 +57,7 @@ export function UserDetailSheet({
   /** 属性/余额变化后通知父列表刷新。 */
   onChanged: () => void
   /** 打开调账 Modal。 */
-  onAdjust: (userId: string, email: string) => void
+  onAdjust: (userId: string, email: string, currentCredits?: string) => void;
   /** 深链跳转（会先关闭本抽屉）。 */
   onNavigate: (tab: string, params: Record<string, string>) => void
 }) {
@@ -257,7 +263,7 @@ export function UserDetailSheet({
                   <Button
                     variant="subtle"
                     size="sm"
-                    onClick={() => onAdjust(u.id, u.email)}
+                    onClick={() => onAdjust(u.id, u.email, u.credits)}
                     disabled={busy}
                     className="gap-1.5"
                   >
@@ -287,10 +293,10 @@ export function UserDetailSheet({
                       disabled={busy}
                       className="gap-1.5"
                       onClick={() =>
-                        doPatch({ status: 'active' }, '已恢复该用户为 active', {
-                          title: '恢复该用户为 active？',
-                          body: '账号将重新可用（不会自动重发历史令牌，用户需重新登录）。',
-                          confirmText: '解封',
+                        doPatch({ status: "active" }, "已恢复该用户为正常状态", {
+                          title: "恢复该用户为正常状态？",
+                          body: "账号将重新可用（不会自动重发历史令牌，用户需重新登录）。",
+                          confirmText: "解封",
                         })
                       }
                     >
@@ -358,7 +364,7 @@ export function UserDetailSheet({
                   size="sm"
                   className="gap-1.5"
                   disabled={u.containers_active <= 0}
-                  onClick={() => go('containers', { user_email: u.email })}
+                  onClick={() => go("containers", { user_email: u.email })}
                 >
                   <Container size={14} /> 容器
                   {u.containers_active > 0 && <Badge tone="accent">{u.containers_active}</Badge>}
@@ -367,9 +373,25 @@ export function UserDetailSheet({
                   variant="secondary"
                   size="sm"
                   className="gap-1.5"
-                  onClick={() => go('ledger', { user: u.id })}
+                  onClick={() => go("orders", { user: u.id })}
+                >
+                  <Receipt size={14} /> 查看订单
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="gap-1.5"
+                  onClick={() => go("ledger", { user: u.id })}
                 >
                   <ExternalLink size={14} /> 积分流水
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="gap-1.5"
+                  onClick={() => go("modelGrants", { user: u.id })}
+                >
+                  <KeyRound size={14} /> 模型授权
                 </Button>
               </div>
             </SectionCard>
@@ -442,8 +464,14 @@ export function UserDetailSheet({
                   <code className="min-w-0 flex-1 truncate font-mono text-fg">{r.model || '—'}</code>
                   <span className="tabular-nums text-muted">{fmtYuan(r.cost_credits)}</span>
                   <LevelBadge
-                    level={r.status === 'success' ? 'success' : 'warning'}
-                    label={r.status}
+                    level={
+                      r.status === "success"
+                        ? "success"
+                        : r.status === "billing_failed"
+                          ? "warning"
+                          : "error"
+                    }
+                    label={REQUEST_STATUS_LABEL[r.status] ?? r.status}
                   />
                 </div>
               )}

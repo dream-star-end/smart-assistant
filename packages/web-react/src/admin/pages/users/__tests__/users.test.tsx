@@ -280,9 +280,10 @@ describe('UsersPage', () => {
     expect(screen.getByText('5,000')).toBeTruthy() // total_users
     expect(await screen.findByText('alice@example.com')).toBeTruthy() // 表格行
 
-    // 白话角色与状态徽标
+    // 白话角色与状态徽标 + 错误率「错」前缀
     expect(screen.getByText('普通用户')).toBeTruthy()
     expect(screen.getByText('正常')).toBeTruthy()
+    expect(screen.getByText('错 5.0%')).toBeTruthy()
     expect(screen.queryByText('usage_records')).toBeNull()
 
     // 操作列并排提供「调余额」与「详情」按钮
@@ -332,6 +333,13 @@ describe('UsersPage', () => {
 
     const amount = await screen.findByPlaceholderText('例如 1.00 或 -0.50')
     const memo = screen.getByPlaceholderText('如：补偿 / 退款 / 测试')
+    expect(screen.getByText('当前余额')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '+10' }))
+    expect(screen.getByText('预计新余额')).toBeTruthy()
+    expect(screen.getByText('¥60.00')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '测试补偿' }))
+    expect((memo as HTMLInputElement).value).toBe('测试补偿')
+
     fireEvent.change(amount, { target: { value: '1.00' } })
     fireEvent.change(memo, { target: { value: '补偿' } })
 
@@ -363,6 +371,17 @@ describe('UsersPage', () => {
 
     clickSpy.mockRestore()
     vi.unstubAllGlobals()
+  })
+
+  test('支持 URL #tab=users&q=... 深链预填搜索词', async () => {
+    window.location.hash = '#tab=users&q=1001'
+    renderPage(<UsersPage />)
+    await waitFor(() =>
+      expect(mockGet).toHaveBeenCalledWith(
+        '/users',
+        expect.objectContaining({ q: '1001' }),
+      ),
+    )
   })
 })
 

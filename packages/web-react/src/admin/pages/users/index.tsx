@@ -7,7 +7,7 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from "react";
 import { Badge, Button, useToast } from '../../../components/ui'
 import { cn } from '../../../lib/utils'
 import {
@@ -96,29 +96,54 @@ function activeTone(iso: string | null): 'danger' | 'warning' | 'success' | 'fai
 }
 
 export default function UsersPage() {
-  const meta = getAdminPage('users')
-  const { navigate } = useAdminRoute()
-  const toast = useToast()
+  const meta = getAdminPage("users");
+  const { params, navigate } = useAdminRoute();
+  const toast = useToast();
 
-  // 过滤 / 分页
-  const [q, setQ] = useState('')
-  const [status, setStatus] = useState('')
-  const [registeredWithin, setRegisteredWithin] = useState('')
-  const [funnelState, setFunnelState] = useState('')
-  const [offset, setOffset] = useState(0)
-  const [funnelDays, setFunnelDays] = useState(7)
+  // 过滤 / 分页（支持 #tab=users&q=... 深链预填搜索词）
+  const [q, setQ] = useState(params.q ?? "");
+  const [status, setStatus] = useState("");
+  const [registeredWithin, setRegisteredWithin] = useState("");
+  const [funnelState, setFunnelState] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [funnelDays, setFunnelDays] = useState(7);
+
+  const lastParamQ = useRef(params.q ?? "");
+  useEffect(() => {
+    const incoming = params.q ?? "";
+    if (incoming !== lastParamQ.current) {
+      lastParamQ.current = incoming;
+      setQ(incoming);
+      setOffset(0);
+    }
+  }, [params.q]);
 
   // 详情 / 调账
-  const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [adjust, setAdjust] = useState<{ id: string; email: string } | null>(null)
-  const [detailReload, setDetailReload] = useState(0)
-  const [exporting, setExporting] = useState(false)
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [adjust, setAdjust] = useState<{ id: string; email: string; credits?: string } | null>(null);
+  const [detailReload, setDetailReload] = useState(0);
+  const [exporting, setExporting] = useState(false);
 
   // 改过滤 → 回到第一页。
   const resetTo = (fn: () => void) => {
-    fn()
-    setOffset(0)
-  }
+    fn();
+    setOffset(0);
+  };
+
+  const activeFilterCount =
+    Number(Boolean(q.trim())) +
+    Number(Boolean(status)) +
+    Number(Boolean(registeredWithin)) +
+    Number(Boolean(funnelState));
+
+  const resetAllFilters = () => {
+    resetTo(() => {
+      setQ("");
+      setStatus("");
+      setRegisteredWithin("");
+      setFunnelState("");
+    });
+  };
 
   const applyQuickFilter = (preset: (typeof QUICK_FILTERS)[number]) => {
     resetTo(() => {
@@ -187,31 +212,40 @@ export default function UsersPage() {
 
   const columns: Column<UserRow>[] = [
     {
-      key: 'id',
-      title: 'ID',
-      width: 72,
-      cellClassName: 'font-mono text-faint',
+      key: "id",
+      title: "ID",
+      width: 56,
+      headClassName: "px-2.5",
+      cellClassName: "px-2.5 whitespace-nowrap font-mono text-caption text-faint",
       render: (u) => u.id,
     },
     {
-      key: 'email',
-      title: '邮箱',
+      key: "email",
+      title: "邮箱",
+      headClassName: "px-2.5",
+      cellClassName: "px-2.5",
       render: (u) => (
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className="truncate">{u.email}</span>
+        <div className="flex min-w-0 max-w-60 items-center gap-1.5">
+          <span className="min-w-0 flex-1 truncate" title={u.email}>
+            {u.email}
+          </span>
           {u.email_verified ? (
-            <Badge tone="success">已验证</Badge>
+            <Badge tone="success" size="sm" className="shrink-0">
+              已验证
+            </Badge>
           ) : (
-            <Badge tone="warning">未验证</Badge>
+            <Badge tone="warning" size="sm" className="shrink-0">
+              未验证
+            </Badge>
           )}
           {u.containers_active > 0 && (
             <button
               type="button"
               onClick={(e) => {
-                e.stopPropagation()
-                navigate('containers', { user_email: u.email })
+                e.stopPropagation();
+                navigate("containers", { user_email: u.email });
               }}
-              className="oc-btn-tactile oc-badge-craft shrink-0 rounded-md bg-hover px-1.5 py-0.5 text-caption font-medium text-muted outline-none transition-colors hover:bg-active hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
+              className="oc-btn-tactile oc-badge-craft shrink-0 whitespace-nowrap rounded-md bg-hover px-1.5 py-0.5 text-caption font-medium text-muted outline-none transition-colors hover:bg-active hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
               title="查看该用户的活跃容器"
             >
               {u.containers_active} 容器
@@ -221,79 +255,105 @@ export default function UsersPage() {
       ),
     },
     {
-      key: 'display_name',
-      title: '显示名',
-      render: (u) => u.display_name || <span className="text-faint">—</span>,
-    },
-    {
-      key: 'role',
-      title: '角色',
-      render: (u) => (
-        <Badge tone={u.role === 'admin' ? 'warning' : 'neutral'}>{userRoleLabel(u.role)}</Badge>
-      ),
-    },
-    {
-      key: 'status',
-      title: '状态',
-      render: (u) => (
-        <Badge tone={STATUS_TONE[u.status] ?? 'neutral'}>{userStatusLabel(u.status)}</Badge>
-      ),
-    },
-    {
-      key: 'credits',
-      title: '余额',
-      align: 'right',
-      cellClassName: 'tabular-nums',
-      render: (u) => fmtYuan(u.credits),
-    },
-    {
-      key: 'total_topup_cents',
-      title: '累计充值',
-      align: 'right',
-      cellClassName: 'tabular-nums',
-      render: (u) => fmtYuan(u.total_topup_cents),
-    },
-    {
-      key: 'today_requests',
-      title: '今日请求',
-      align: 'right',
-      cellClassName: 'tabular-nums',
-      render: (u) => {
-        if (u.today_requests <= 0) return <span className="text-faint">—</span>
-        const rate = u.today_errors / u.today_requests
-        const tone = rate > 0.1 ? 'danger' : rate > 0.02 ? 'warning' : 'success'
-        return (
-          <span className="inline-flex items-center gap-1.5">
-            {fmtInt(u.today_requests)}
-            <Badge tone={tone}>{fmtPct(rate, 1)}</Badge>
+      key: "display_name",
+      title: "显示名",
+      headClassName: "px-2.5",
+      cellClassName: "px-2.5 whitespace-nowrap",
+      render: (u) =>
+        u.display_name ? (
+          <span className="block max-w-28 truncate" title={u.display_name}>
+            {u.display_name}
           </span>
-        )
-      },
+        ) : (
+          <span className="text-faint">—</span>
+        ),
     },
     {
-      key: 'last_active_at',
-      title: '最近活跃',
-      render: (u) => {
-        if (!u.last_active_at) return <span className="text-faint">从未</span>
-        const tone = activeTone(u.last_active_at)
-        const cls =
-          tone === 'danger' ? 'text-danger' : tone === 'warning' ? 'text-warning' : 'text-success'
-        return <TimeAgo value={u.last_active_at} className={cls} />
-      },
-    },
-    {
-      key: 'actions',
-      title: '操作',
-      align: 'right',
+      key: "role",
+      title: "角色",
+      headClassName: "px-2",
+      cellClassName: "px-2 whitespace-nowrap",
       render: (u) => (
-        <div className="inline-flex items-center justify-end gap-1.5">
+        <Badge tone={u.role === "admin" ? "warning" : "neutral"} size="sm">
+          {userRoleLabel(u.role)}
+        </Badge>
+      ),
+    },
+    {
+      key: "status",
+      title: "状态",
+      headClassName: "px-2",
+      cellClassName: "px-2 whitespace-nowrap",
+      render: (u) => (
+        <Badge tone={STATUS_TONE[u.status] ?? "neutral"} size="sm">
+          {userStatusLabel(u.status)}
+        </Badge>
+      ),
+    },
+    {
+      key: "credits",
+      title: "余额 / 累计充值",
+      align: "right",
+      headClassName: "px-2.5",
+      cellClassName: "px-2.5 whitespace-nowrap tabular-nums",
+      render: (u) => (
+        <div className="flex flex-col items-end leading-tight">
+          <span className="font-medium text-fg">{fmtYuan(u.credits)}</span>
+          <span className="mt-0.5 text-caption text-faint">充 {fmtYuan(u.total_topup_cents)}</span>
+        </div>
+      ),
+    },
+    {
+      key: "today_requests",
+      title: "今日请求",
+      align: "right",
+      headClassName: "px-2.5",
+      cellClassName: "px-2.5 whitespace-nowrap tabular-nums",
+      render: (u) => {
+        if (u.today_requests <= 0) return <span className="text-faint">—</span>;
+        const rate = u.today_errors / u.today_requests;
+        const tone = rate > 0.1 ? "danger" : rate > 0.02 ? "warning" : "success";
+        return (
+          <span
+            className="inline-flex items-center gap-1"
+            title={`今日请求 ${fmtInt(u.today_requests)} 次，失败 ${fmtInt(u.today_errors)} 次（错误率 ${fmtPct(rate, 1)}）`}
+          >
+            <span>{fmtInt(u.today_requests)}</span>
+            <Badge tone={tone} size="sm">
+              错 {fmtPct(rate, 1)}
+            </Badge>
+          </span>
+        );
+      },
+    },
+    {
+      key: "last_active_at",
+      title: "最近活跃",
+      headClassName: "px-2.5",
+      cellClassName: "px-2.5 whitespace-nowrap",
+      render: (u) => {
+        if (!u.last_active_at) return <span className="text-faint">从未</span>;
+        const tone = activeTone(u.last_active_at);
+        const cls =
+          tone === "danger" ? "text-danger" : tone === "warning" ? "text-warning" : "text-success";
+        return <TimeAgo value={u.last_active_at} className={cls} />;
+      },
+    },
+    {
+      key: "actions",
+      title: "操作",
+      align: "right",
+      headClassName: "px-2.5",
+      cellClassName: "px-2.5 whitespace-nowrap",
+      render: (u) => (
+        <div className="inline-flex items-center justify-end gap-1">
           <Button
             variant="secondary"
             size="sm"
-            className="oc-btn-tactile"
+            className="oc-btn-tactile px-2.5"
             onClick={(e) => {
-              e.stopPropagation()
-              setAdjust({ id: u.id, email: u.email })
+              e.stopPropagation();
+              setAdjust({ id: u.id, email: u.email, credits: u.credits });
             }}
           >
             调余额
@@ -301,10 +361,10 @@ export default function UsersPage() {
           <Button
             variant="ghost"
             size="sm"
-            className="oc-btn-tactile"
+            className="oc-btn-tactile px-2.5"
             onClick={(e) => {
-              e.stopPropagation()
-              setSelectedId(u.id)
+              e.stopPropagation();
+              setSelectedId(u.id);
             }}
           >
             详情
@@ -312,7 +372,7 @@ export default function UsersPage() {
         </div>
       ),
     },
-  ]
+  ];
 
   return (
     <div className="flex flex-col gap-5">
@@ -413,7 +473,7 @@ export default function UsersPage() {
           })}
         </fieldset>
 
-        <FilterBar>
+        <FilterBar activeCount={activeFilterCount} onReset={resetAllFilters}>
           <SearchInput
             value={q}
             onChange={(v) => resetTo(() => setQ(v))}
@@ -437,8 +497,13 @@ export default function UsersPage() {
             options={FUNNEL_OPTS}
             onChange={(v) => resetTo(() => setFunnelState(v))}
           />
-          <span className="ml-auto text-meta text-faint tabular-nums">
-            {list.data ? `本页 ${totalLoaded}${list.data.next_cursor ? '+' : ''} 人` : ''}
+          <span
+            className={cn(
+              "text-meta text-faint tabular-nums",
+              activeFilterCount === 0 && "ml-auto",
+            )}
+          >
+            {list.data ? `本页 ${totalLoaded}${list.data.next_cursor ? "+" : ""} 人` : ""}
           </span>
         </FilterBar>
       </div>
@@ -548,16 +613,17 @@ export default function UsersPage() {
         reloadKey={detailReload}
         onClose={() => setSelectedId(null)}
         onChanged={() => list.reload()}
-        onAdjust={(id, email) => setAdjust({ id, email })}
+        onAdjust={(id, email, credits) => setAdjust({ id, email, credits })}
         onNavigate={(tab, params) => navigate(tab, params)}
       />
       <AdjustCreditsModal
         userId={adjust?.id ?? null}
         userEmail={adjust?.email}
+        currentCredits={adjust?.credits}
         onClose={() => setAdjust(null)}
         onDone={() => {
-          list.reload()
-          setDetailReload((n) => n + 1)
+          list.reload();
+          setDetailReload((n) => n + 1);
         }}
       />
     </div>

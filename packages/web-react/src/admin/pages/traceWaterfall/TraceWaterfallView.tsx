@@ -83,7 +83,7 @@ function TagsSection({ waterfall }: { waterfall: TraceWaterfallData }) {
     <section data-testid="trace-waterfall-tags">
       <SectionCard
         title="错误与恢复信号"
-        hint="仅聚合 turn_dispatches / turn_upstream_performance / agent_audit / product_friction_events 真实记录"
+        hint="聚合调度、上游请求、工具调用与产品摩擦的真实遥测记录"
         icon={ShieldCheck}
         iconTone={
           waterfall.tags.some((t) => t.kind === "error")
@@ -169,7 +169,7 @@ function WaterfallTimelineSection({ waterfall }: { waterfall: TraceWaterfallData
           </div>
 
           {/* 阶段瀑布列表 */}
-          <div className="divide-y divide-border/60 rounded-xl border border-border/70 bg-surface">
+          <div className="oc-surface-card divide-y divide-border/60 rounded-xl">
             {waterfall.stages.map((stage) => {
               const stMeta = STAGE_STATUS_META[stage.status];
               const bar = layout.bars[stage.key] ?? { measured: false, leftPct: 0, widthPct: 0 };
@@ -580,7 +580,7 @@ export function TraceWaterfallView({
 
       {notFound && !loading && (
         <Alert tone="warning" title="未找到该 Trace 记录">
-          未在 <code className="font-mono">turn_traces</code> 中命中{" "}
+          未在近期请求追踪记录中命中{" "}
           <code className="font-mono font-semibold">{activeTraceId ?? query.trim()}</code>
           。请核对请求 ID 是否完整，或确认该记录是否已超过 90 天留存期。
         </Alert>
@@ -648,7 +648,7 @@ export function TraceWaterfallView({
                   ? `失败码: ${waterfall.metadata.failureCode}`
                   : waterfall.metadata.attemptNo !== null
                     ? `尝试 #${waterfall.metadata.attemptNo}`
-                    : "未关联 turn_dispatches"
+                    : "未关联调度明细记录"
               }
               icon={
                 waterfall.metadata.failureCode ||

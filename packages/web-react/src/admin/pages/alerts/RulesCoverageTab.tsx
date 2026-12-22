@@ -1,9 +1,20 @@
-import { Activity, AlertTriangle, RefreshCw, ShieldCheck } from "lucide-react";
-import { useMemo } from "react";
-import { Badge, Button, useToast } from "../../../components/ui";
-import { type Column, DataTable, LevelBadge, SectionCard, TimeAgo } from "../../components";
+import { Activity, AlertTriangle, Code2, RefreshCw, ShieldCheck, X } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Badge, Button, IconButton, Sheet, useToast } from "../../../components/ui";
+import { cn } from "../../../lib/utils";
+import {
+  type Column,
+  CopyChip,
+  DataTable,
+  FilterBar,
+  KeyValue,
+  LevelBadge,
+  SearchInput,
+  SectionCard,
+  TimeAgo,
+} from "../../components";
 import { ApiError, adminGet, adminSend } from "../../lib/adminApi";
-import { TRIGGER_HINT, TRIGGER_LABEL, groupLabel, orderedGroups } from "./constants";
+import { SEVERITY_LABEL, TRIGGER_HINT, TRIGGER_LABEL, groupLabel, orderedGroups } from "./constants";
 import { type Reloadable, useReloadable } from "./useReloadable";
 import type { CoverageRow, RuleStateRow } from "./types";
 import { errText } from "./util";
@@ -17,12 +28,85 @@ export function RulesCoverageTab({ ruleStatesQ }: { ruleStatesQ: Reloadable<{ ro
   );
 }
 
+/** 规则状态 → 中文徽标与语义色。 */
+function ruleStatusMeta(r: RuleStateRow): { label: string; tone: "warning" | "neutral" | "success" | "danger" } {
+  if (r.classification === "stale") return { label: "陈旧", tone: "warning" };
+  if (r.classification === "healthy") return { label: "正常", tone: "neutral" };
+  if (!r.firing) return { label: "已恢复", tone: "success" };
+  if (r.acked) return { label: "已确认", tone: "warning" };
+  return { label: "触发中", tone: "danger" };
+}
+
+const SUMMARY_KEYS = ["summary", "message", "title", "reason", "error", "detail"] as const;
+
+/** 将原始 payload 对象提炼为简明人类摘要，避免表格单元格堆砌原始 JSON 截断串。 */
+function summarizePayload(payload: Record<string, unknown> | null | undefined): {
+  summary: string;
+  hasData: boolean;
+} {
+  if (!payload || typeof payload !== "object") return { summary: "无附加详情", hasData: false };
+  const keys = Object.keys(payload);
+  if (keys.length === 0) return { summary: "无附加详情", hasData: false };
+
+  const parts: string[] = [];
+  for (const key of SUMMARY_KEYS) {
+    const v = payload[key];
+    if (typeof v === "string" && v.trim()) {
+      parts.push(v.trim());
+      break;
+    }
+  }
+  if (payload.incident_id != null) {
+    parts.push(`关联事故 #${String(payload.incident_id)}`);
+  }
+  if (parts.length === 0) {
+    for (const [k, v] of Object.entries(payload)) {
+      if (k === "runbook_url" || k === "runbook") continue;
+      if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+        parts.push(`${k}: ${String(v)}`);
+        if (parts.length >= 2) break;
+      }
+    }
+  }
+  if (parts.length === 0) {
+    parts.push(`含 ${keys.length} 个字段`);
+  }
+  return { summary: parts.join(" · "), hasData: true };
+}
+
 // ─── 规则状态 ─────────────────────────────────────────────────────────
 
 function RuleStatesSection({ query }: { query: Reloadable<{ rows: RuleStateRow[] }> }) {
   const toast = useToast();
   const { data, loading, error, reload } = query;
   const rows = data?.rows ?? [];
+  const [search, setSearch] = useState("");
+  const [abnormalOnly, setAbnormalOnly] = useState(false);
+  const [payloadTarget, setPayloadTarget] = useState<RuleStateRow | null>(null);
+
+  const abnormalCount = useMemo(
+    () => rows.filter((r) => r.classification === "firing" || r.classification === "stale").length,
+    [rows],
+  );
+
+  const filteredRows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return rows.filter((r) => {
+      if (abnormalOnly && r.classification !== "firing" && r.classification !== "stale") {
+        return false;
+      }
+      if (!q) return true;
+      const { summary } = summarizePayload(r.last_payload);
+      return (
+        r.rule_id.toLowerCase().includes(q) ||
+        (r.dedupe_key ?? "").toLowerCase().includes(q) ||
+        ruleStatusMeta(r).label.includes(q) ||
+        summary.toLowerCase().includes(q)
+      );
+    });
+  }, [rows, search, abnormalOnly]);
+
+  const activeFilterCount = (search.trim() ? 1 : 0) + (abnormalOnly ? 1 : 0);
 
   const onAck = async (r: RuleStateRow) => {
     try {
@@ -31,7 +115,7 @@ function RuleStatesSection({ query }: { query: Reloadable<{ rows: RuleStateRow[]
       reload();
     } catch (e) {
       if (e instanceof ApiError && e.code === "NOT_FIRING") {
-        toast("规则当前未在 firing,无需确认", "error");
+        toast("规则当前未在触发中，无需确认", "error");
         reload();
       } else {
         toast(errText(e), "error");
@@ -42,7 +126,7 @@ function RuleStatesSection({ query }: { query: Reloadable<{ rows: RuleStateRow[]
   const columns: Column<RuleStateRow>[] = [
     {
       key: "rule_id",
-      title: "rule_id",
+      title: "规则编号",
       render: (r) => (
         <span className="flex items-center gap-2">
           {r.classification === "firing" && !r.acked && <span className="size-1.5 shrink-0 rounded-full bg-danger" />}
@@ -54,18 +138,10 @@ function RuleStatesSection({ query }: { query: Reloadable<{ rows: RuleStateRow[]
       key: "status",
       title: "状态",
       width: 96,
-      render: (r) =>
-        r.classification === "stale" ? (
-          <Badge tone="warning">STALE</Badge>
-        ) : r.classification === "healthy" ? (
-          <Badge tone="neutral">HEALTHY</Badge>
-        ) : !r.firing ? (
-          <Badge tone="success">RECOVERED</Badge>
-        ) : r.acked ? (
-          <Badge tone="warning">ACKED</Badge>
-        ) : (
-          <Badge tone="danger">FIRING</Badge>
-        ),
+      render: (r) => {
+        const meta = ruleStatusMeta(r);
+        return <Badge tone={meta.tone}>{meta.label}</Badge>;
+      },
     },
     {
       key: "ack",
@@ -73,19 +149,20 @@ function RuleStatesSection({ query }: { query: Reloadable<{ rows: RuleStateRow[]
       width: 130,
       render: (r) => {
         if (r.classification !== "firing") return <span className="text-faint">—</span>;
-        if (r.acked)
+        if (r.acked) {
           return (
             <span className="text-meta tabular-nums">
               #{r.acked_by ?? "?"}{" "}
               {r.acked_at && <span className="text-faint">(<TimeAgo value={r.acked_at} />)</span>}
             </span>
           );
+        }
         return <span className="text-faint">未确认</span>;
       },
     },
     {
       key: "dedupe_key",
-      title: "dedupe_key",
+      title: "去重键",
       render: (r) => <span className="font-mono text-meta text-faint">{r.dedupe_key ?? "—"}</span>,
     },
     {
@@ -102,13 +179,26 @@ function RuleStatesSection({ query }: { query: Reloadable<{ rows: RuleStateRow[]
     },
     {
       key: "last_payload",
-      title: "最近 payload",
+      title: "最新详情",
       render: (r) => {
-        const s = JSON.stringify(r.last_payload ?? {});
+        const { summary, hasData } = summarizePayload(r.last_payload);
         return (
-          <span className="line-clamp-1 max-w-[240px] font-mono text-caption text-faint" title={s}>
-            {s}
-          </span>
+          <div className="flex max-w-[260px] items-center gap-2">
+            <span className="truncate text-meta text-muted" title={summary}>
+              {summary}
+            </span>
+            {hasData && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setPayloadTarget(r)}
+                className="h-7 shrink-0 gap-1 px-2 text-caption text-accent"
+              >
+                <Code2 size={12} />
+                JSON
+              </Button>
+            )}
+          </div>
         );
       },
     },
@@ -126,10 +216,12 @@ function RuleStatesSection({ query }: { query: Reloadable<{ rows: RuleStateRow[]
     },
   ];
 
+  const payloadStatus = payloadTarget ? ruleStatusMeta(payloadTarget) : null;
+
   return (
     <SectionCard
       title="规则状态"
-      hint="FIRING 当前异常 · RECOVERED 已恢复 · STALE 长时间未评估 · HEALTHY 当前健康"
+      hint="触发中：当前异常 · 已确认：已跟进 · 已恢复：近期恢复 · 陈旧：长时间未评估 · 正常：运行健康"
       icon={Activity}
       iconTone="accent"
       action={
@@ -137,10 +229,43 @@ function RuleStatesSection({ query }: { query: Reloadable<{ rows: RuleStateRow[]
           <RefreshCw size={14} className={loading ? "animate-spin" : undefined} /> 刷新
         </Button>
       }
-      bodyClassName="p-0"
+      bodyClassName="flex flex-col gap-3 p-0"
     >
+      <div className="px-4 pt-3.5">
+        <FilterBar
+          activeCount={activeFilterCount}
+          onReset={() => {
+            setSearch("");
+            setAbnormalOnly(false);
+          }}
+        >
+          <SearchInput
+            value={search}
+            onChange={setSearch}
+            placeholder="搜索规则编号、去重键或详情…"
+          />
+          <button
+            type="button"
+            aria-pressed={abnormalOnly}
+            onClick={() => setAbnormalOnly((v) => !v)}
+            className={cn(
+              "oc-btn-tactile rounded-full px-3.5 py-1.5 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              "[@media(hover:none)]:min-h-11 [@media(hover:none)]:px-4",
+              abnormalOnly
+                ? "oc-surface-card font-semibold text-accent"
+                : "bg-surface/60 font-medium text-muted hover:bg-hover hover:text-fg",
+            )}
+          >
+            仅看异常/触发中{abnormalCount > 0 ? `（${abnormalCount}）` : ""}
+          </button>
+          <span className="px-1 text-meta tabular-nums text-faint">
+            显示 {filteredRows.length} / {rows.length} 条
+          </span>
+        </FilterBar>
+      </div>
+
       {error ? (
-        <div className="p-4">
+        <div className="px-4 pb-4">
           <div className="oc-callout oc-callout-danger flex items-center gap-2 rounded-xl px-4 py-3 text-body text-danger">
             <AlertTriangle size={15} className="shrink-0" />
             加载规则状态失败: {errText(error)}
@@ -148,15 +273,80 @@ function RuleStatesSection({ query }: { query: Reloadable<{ rows: RuleStateRow[]
         </div>
       ) : (
         <DataTable
-          className="rounded-none border-0 shadow-none"
+          variant="embedded"
           columns={columns}
-          rows={rows}
+          rows={filteredRows}
           rowKey={(r) => r.rule_id}
           loading={loading}
-          emptyTitle="尚无规则状态"
-          emptyHint="scheduler 还没跑过一轮,或没有 polled 规则。"
+          emptyTitle={activeFilterCount > 0 ? "没有匹配的规则" : "尚无规则状态"}
+          emptyHint={
+            activeFilterCount > 0
+              ? "尝试清空搜索词或关闭「仅看异常/触发中」筛选。"
+              : "定时巡检尚未完成首轮评估，或暂无轮询规则。"
+          }
         />
       )}
+
+      <Sheet
+        open={payloadTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setPayloadTarget(null);
+        }}
+        side="right"
+        srTitle={payloadTarget ? `规则详情 ${payloadTarget.rule_id}` : "规则载荷详情"}
+        className="oc-surface-popover w-[36rem] max-w-[94vw] bg-surface"
+      >
+        {payloadTarget && payloadStatus && (
+          <>
+            <div className="flex items-center justify-between gap-3 border-b border-border/80 bg-sidebar/45 px-5 py-4 dark:bg-elevated/45">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="truncate font-mono text-title font-semibold text-fg">
+                    {payloadTarget.rule_id}
+                  </h2>
+                  <Badge tone={payloadStatus.tone}>{payloadStatus.label}</Badge>
+                </div>
+                <p className="mt-0.5 text-caption text-muted">规则最近一次评估上报的完整 JSON 载荷</p>
+              </div>
+              <IconButton
+                size="sm"
+                aria-label="关闭"
+                onClick={() => setPayloadTarget(null)}
+                className="oc-icon-btn-tactile max-sm:size-11"
+              >
+                <X size={16} />
+              </IconButton>
+            </div>
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+              <div className="oc-surface-recessed rounded-xl px-4 py-2">
+                <KeyValue label="规则编号" value={<CopyChip value={payloadTarget.rule_id} />} />
+                <KeyValue
+                  label="去重键"
+                  value={<span className="font-mono text-meta text-muted">{payloadTarget.dedupe_key ?? "—"}</span>}
+                />
+                <KeyValue
+                  label="最近翻转"
+                  value={payloadTarget.last_transition_at ? <TimeAgo value={payloadTarget.last_transition_at} /> : "—"}
+                />
+                <KeyValue
+                  label="最近评估"
+                  value={payloadTarget.last_evaluated_at ? <TimeAgo value={payloadTarget.last_evaluated_at} /> : "—"}
+                />
+              </div>
+
+              <div className="oc-code-shell">
+                <div className="oc-code-shell-header flex items-center justify-between px-3.5 py-1.5 text-caption font-medium text-faint">
+                  <span>last_payload.json</span>
+                  <span>{Object.keys(payloadTarget.last_payload ?? {}).length} 个字段</span>
+                </div>
+                <pre className="max-h-[60vh] overflow-auto p-3.5 font-mono text-caption leading-relaxed text-fg">
+                  {JSON.stringify(payloadTarget.last_payload ?? {}, null, 2)}
+                </pre>
+              </div>
+            </div>
+          </>
+        )}
+      </Sheet>
     </SectionCard>
   );
 }
@@ -199,7 +389,7 @@ function CoverageSection() {
       ) : loading && rows.length === 0 ? (
         <div className="text-body text-faint">加载中…</div>
       ) : rows.length === 0 ? (
-        <div className="text-body text-faint">暂无事件(EVENT_META 为空?)</div>
+        <div className="text-body text-faint">暂无事件目录数据</div>
       ) : (
         <div className="flex flex-col gap-5">
           {orphanCount > 0 && (
@@ -235,8 +425,8 @@ function CoverageGroup({ group, rows }: { group: string; rows: CoverageRow[] }) 
     { key: "severity", title: "严重度", width: 84, render: (r) => <LevelBadge level={r.severity} /> },
     {
       key: "trigger",
-      title: "触发",
-      width: 72,
+      title: "触发方式",
+      width: 84,
       render: (r) => (
         <Badge tone="neutral" title={TRIGGER_HINT[r.trigger]}>
           {TRIGGER_LABEL[r.trigger] ?? r.trigger}
@@ -245,8 +435,8 @@ function CoverageGroup({ group, rows }: { group: string; rows: CoverageRow[] }) 
     },
     {
       key: "subscriber_count",
-      title: "订阅",
-      width: 68,
+      title: "订阅通道",
+      width: 80,
       align: "right",
       render: (r) =>
         r.subscriber_count === 0 ? (
@@ -265,7 +455,7 @@ function CoverageGroup({ group, rows }: { group: string; rows: CoverageRow[] }) 
       render: (r) => {
         if (r.subscriber_count > 0 && r.deliverable_count === 0) {
           return (
-            <Badge tone="warning" title="有通道订阅但 severity_min 卡住 / iLink 未激活,当前投递不出去">
+            <Badge tone="warning" title="有通道订阅但最低严重度未命中或通道未激活，当前无法投递">
               0
             </Badge>
           );
@@ -279,7 +469,10 @@ function CoverageGroup({ group, rows }: { group: string; rows: CoverageRow[] }) 
       width: 96,
       render: (r) =>
         r.last_fired_at ? (
-          <span title={r.last_severity ? `最近 severity: ${r.last_severity}` : undefined} className="tabular-nums">
+          <span
+            title={r.last_severity ? `最近严重度：${SEVERITY_LABEL[r.last_severity] ?? r.last_severity}` : undefined}
+            className="tabular-nums"
+          >
             <TimeAgo value={r.last_fired_at} />
           </span>
         ) : (

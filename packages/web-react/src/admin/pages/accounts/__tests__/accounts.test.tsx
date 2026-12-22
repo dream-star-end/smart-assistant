@@ -212,4 +212,20 @@ describe("AccountsPage", () => {
     expect(await screen.findByRole("menuitem", { name: "立即刷新 Grok 额度" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Grok 额度 / 用量" })).toBeTruthy();
   });
+
+  test("冷却中账号行内直出「释放冷却」按钮，点击确认调用 reset-cooldown", async () => {
+    adminSend.mockResolvedValue({ ok: true });
+    renderPage(<AccountsPage />);
+    await screen.findByText("acct-tokyo");
+    // 状态构成与调度策略默认折叠，释放首屏空间
+    expect(screen.getByText(/状态构成与统一调度策略/)).toBeTruthy();
+    expect(screen.queryByText("订阅账号状态构成")).toBeNull();
+    // 冷却中账号直接露出「释放冷却」按钮
+    fireEvent.click(screen.getByRole("button", { name: "释放冷却" }));
+    expect(await screen.findByText("释放账号冷却 #7")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "确定" }));
+    await waitFor(() =>
+      expect(adminSend).toHaveBeenCalledWith("POST", "/accounts/7/reset-cooldown"),
+    );
+  });
 });

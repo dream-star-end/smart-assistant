@@ -9,7 +9,9 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Badge, Button, EmptyState, Input, useToast } from "../../../components/ui";
+import { cn } from "../../../lib/utils";
 import {
+  AdvancedDetailsSection,
   ChartCard,
   type Column,
   DataTable,
@@ -45,6 +47,18 @@ const LEDGER_REASON_LABELS: Record<string, string> = {
   admin_adjust: "管理员调整",
   promotion: "活动赠送",
 };
+const QUICK_REASON_PILLS: readonly { value: LedgerReason | ""; label: string }[] = [
+  { value: "", label: "全部" },
+  { value: "topup", label: "充值" },
+  { value: "admin_adjust", label: "管理员调整" },
+  { value: "refund", label: "退款" },
+];
+type TimePresetKey = "today" | "7d" | "30d";
+const QUICK_TIME_PRESETS: readonly { key: TimePresetKey; label: string }[] = [
+  { key: "today", label: "今天" },
+  { key: "7d", label: "近 7 天" },
+  { key: "30d", label: "近 30 天" },
+];
 const LEDGER_CHANNEL_LABELS: Record<string, string> = { web: "网页", wechat: "微信" };
 const PAGE_SIZE = 50;
 
@@ -99,6 +113,16 @@ function fmtDateTime(iso: string): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+function presetStartIso(key: TimePresetKey): string {
+  const now = new Date();
+  if (key === "today") {
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+    return start.toISOString();
+  }
+  const days = key === "7d" ? 7 : 30;
+  return new Date(now.getTime() - days * 86_400_000).toISOString();
+}
+
 function triggerCsvDownload(text: string, filename: string): void {
   const blob = new Blob([text], { type: "text/csv;charset=utf-8" });
   const url = URL.createObjectURL(blob);
@@ -111,27 +135,68 @@ function triggerCsvDownload(text: string, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
+function LedgerDonutChart({ entries }: { entries: Array<[string, number]> }) {
+  const donutRef = useRef<HTMLCanvasElement>(null);
+  useChart(
+    donutRef,
+    (theme) =>
+      donutConfig(theme, {
+        labels: entries.map(([k]) => LEDGER_REASON_LABELS[k] ?? k),
+        data: entries.map(([, v]) => Number((v / 100).toFixed(2))),
+      }),
+    [entries],
+  );
+  return (
+    <ChartCard title="流水构成" hint="按变动原因汇总当前视图金额占比" height={220}>
+      {entries.length === 0 ? (
+        <div className="flex h-full items-center justify-center text-body text-faint">无记录</div>
+      ) : (
+        <canvas ref={donutRef} />
+      )}
+    </ChartCard>
+  );
+}
+
 export default function LedgerPage() {
   const meta = getAdminPage("ledger");
-  const { params } = useAdminRoute();
+  const { params, navigate } = useAdminRoute();
   const toast = useToast();
 
-  // 深链初值(#tab=ledger&user=&reason=&from=&to=)。仅首挂载取一次。
-  const initial = useRef<Filter>({
-    userId: params.user ?? "",
-    reason: (LEDGER_REASONS as readonly string[]).includes(params.reason ?? "")
-      ? (params.reason as LedgerReason)
+  // 深链初值(#tab=ledger&user=&reason=&from=&to=)。
+  const parseParams = (p: Record<string, string>): Filter => ({
+    userId: p.user ?? "",
+    reason: (LEDGER_REASONS as readonly string[]).includes(p.reason ?? "")
+      ? (p.reason as LedgerReason)
       : "",
-    from: params.from ?? "",
-    to: params.to ?? "",
-  }).current;
+    from: p.from ?? "",
+    to: p.to ?? "",
+  });
 
-  // 已提交的过滤(驱动拉取);草稿在工具栏输入,点「查询」提交。
+  const initial = useRef<Filter>(parseParams(params)).current;
+
+  // 已提交的过滤(驱动拉取);快捷胶囊与下拉即时生效，输入框支持回车或点「查询」提交。
   const [filter, setFilter] = useState<Filter>(initial);
   const [dUser, setDUser] = useState(initial.userId);
   const [dReason, setDReason] = useState<LedgerReason | "">(initial.reason);
   const [dFrom, setDFrom] = useState(isoToLocal(initial.from));
   const [dTo, setDTo] = useState(isoToLocal(initial.to));
+  const [activeTimePreset, setActiveTimePreset] = useState<TimePresetKey | null>(null);
+
+  const lastParamsKey = useRef(
+    `${params.user ?? ""}|${params.reason ?? ""}|${params.from ?? ""}|${params.to ?? ""}`,
+  );
+  useEffect(() => {
+    const nextKey = `${params.user ?? ""}|${params.reason ?? ""}|${params.from ?? ""}|${params.to ?? ""}`;
+    if (nextKey === lastParamsKey.current) return;
+    lastParamsKey.current = nextKey;
+    const next = parseParams(params);
+    setFilter(next);
+    setDUser(next.userId);
+    setDReason(next.reason);
+    setDFrom(isoToLocal(next.from));
+    setDTo(isoToLocal(next.to));
+    setActiveTimePreset(null);
+  }, [params]);
 
   const [rows, setRows] = useState<LedgerRow[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -172,7 +237,6 @@ export default function LedgerPage() {
     return () => {
       alive = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filter, reloadTick]);
 
   const loadMore = async () => {
@@ -197,16 +261,47 @@ export default function LedgerPage() {
     }
   };
 
+  const selectReason = (next: LedgerReason | "") => {
+    setDReason(next);
+    setFilter((prev) => ({ ...prev, userId: dUser.trim(), reason: next }));
+  };
+
+  const applyTimePreset = (key: TimePresetKey) => {
+    if (activeTimePreset === key) {
+      setActiveTimePreset(null);
+      setDFrom("");
+      setDTo("");
+      setFilter((prev) => ({ ...prev, userId: dUser.trim(), from: "", to: "" }));
+      return;
+    }
+    const fromIso = presetStartIso(key);
+    setActiveTimePreset(key);
+    setDFrom(isoToLocal(fromIso));
+    setDTo("");
+    setFilter((prev) => ({ ...prev, userId: dUser.trim(), from: fromIso, to: "" }));
+  };
+
   const apply = () => {
-    setFilter({ userId: dUser.trim(), reason: dReason, from: localToIso(dFrom), to: localToIso(dTo) });
+    setFilter({
+      userId: dUser.trim(),
+      reason: dReason,
+      from: localToIso(dFrom),
+      to: localToIso(dTo),
+    });
   };
   const clear = () => {
     setDUser("");
     setDReason("");
     setDFrom("");
     setDTo("");
+    setActiveTimePreset(null);
     setFilter({ userId: "", reason: "", from: "", to: "" });
   };
+
+  const activeFilterCount =
+    Number(Boolean(filter.userId)) +
+    Number(Boolean(filter.reason)) +
+    Number(Boolean(filter.from || filter.to));
 
   const exportCsv = async () => {
     setExporting(true);
@@ -244,56 +339,66 @@ export default function LedgerPage() {
     return { totalIn, totalOut, net: totalIn - totalOut, entries };
   }, [rows]);
 
-  const donutRef = useRef<HTMLCanvasElement>(null);
-  useChart(
-    donutRef,
-    (theme) =>
-      donutConfig(theme, {
-        labels: agg.entries.map(([k]) => LEDGER_REASON_LABELS[k] ?? k),
-        data: agg.entries.map(([, v]) => Number((v / 100).toFixed(2))),
-      }),
-    [agg.entries],
-  );
-
   const reasonOptions = [
-    { label: "全部 reason", value: "" as const },
+    { label: "全部原因", value: "" as const },
     ...LEDGER_REASONS.map((r) => ({ label: LEDGER_REASON_LABELS[r], value: r })),
   ];
 
   const columns: Column<LedgerRow>[] = [
-    { key: "id", title: "id", cellClassName: "font-mono text-meta text-muted", render: (r) => r.id },
-    { key: "user_id", title: "用户", cellClassName: "font-mono text-meta", render: (r) => r.user_id },
+    {
+      key: "id",
+      title: "编号",
+      cellClassName: "whitespace-nowrap font-mono text-meta text-muted",
+      render: (r) => r.id,
+    },
+    {
+      key: "user_id",
+      title: "用户",
+      cellClassName: "whitespace-nowrap font-mono text-meta",
+      render: (r) => (
+        <button
+          type="button"
+          onClick={() => navigate("users", { q: r.user_id })}
+          className="text-accent transition-colors hover:underline"
+          title="在用户管理中查看该用户"
+        >
+          #{r.user_id}
+        </button>
+      ),
+    },
     {
       key: "delta",
-      title: "delta",
+      title: "变动金额",
       align: "right",
-      cellClassName: "tabular-nums",
+      cellClassName: "whitespace-nowrap font-medium tabular-nums",
       render: (r) => (
         <span className={String(r.delta).startsWith("-") ? "text-danger" : "text-success"}>
-          {fmtCents(r.delta)}
+          {String(r.delta).startsWith("-") ? fmtCents(r.delta) : `+${fmtCents(r.delta)}`}
         </span>
       ),
     },
     {
       key: "balance_after",
-      title: "余额",
+      title: "变动后余额",
       align: "right",
-      cellClassName: "tabular-nums text-muted",
+      cellClassName: "whitespace-nowrap tabular-nums text-muted",
       render: (r) => fmtCents(r.balance_after),
     },
     {
       key: "reason",
-      title: "reason",
+      title: "变动原因",
+      cellClassName: "whitespace-nowrap",
       render: (r) => (
-        <>
+        <span className="inline-flex items-center gap-1">
           <Badge tone="neutral">{LEDGER_REASON_LABELS[r.reason] ?? r.reason}</Badge>
           {r.workload === "auto_dream" ? <Badge tone="neutral">记忆整理</Badge> : null}
-        </>
+        </span>
       ),
     },
     {
       key: "channel",
       title: "渠道",
+      cellClassName: "whitespace-nowrap",
       render: (r) => {
         const label = r.channel ? LEDGER_CHANNEL_LABELS[r.channel] : null;
         return label ? (
@@ -309,11 +414,11 @@ export default function LedgerPage() {
       cellClassName: "font-mono text-meta text-muted",
       render: (r) => r.model || "—",
     },
-    { key: "memo", title: "memo", render: (r) => r.memo || "—" },
+    { key: "memo", title: "备注", render: (r) => r.memo || "—" },
     {
       key: "created_at",
       title: "时间",
-      cellClassName: "font-mono text-meta tabular-nums text-muted",
+      cellClassName: "whitespace-nowrap font-mono text-meta tabular-nums text-muted",
       render: (r) => fmtDateTime(r.created_at),
     },
   ];
@@ -365,16 +470,62 @@ export default function LedgerPage() {
         />
       </StatCardRow>
 
-      <ChartCard title="流水构成" hint="按 reason · 金额(当前视图)">
-        {agg.entries.length === 0 ? (
-          <div className="flex h-full items-center justify-center text-body text-faint">无记录</div>
-        ) : (
-          <canvas ref={donutRef} />
-        )}
-      </ChartCard>
+      <div className="flex flex-col gap-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <fieldset
+            aria-label="快捷原因筛选"
+            className="m-0 flex min-w-0 flex-wrap items-center gap-1.5 border-0 p-0"
+          >
+            {QUICK_REASON_PILLS.map((pill) => {
+              const active = filter.reason === pill.value;
+              return (
+                <button
+                  key={pill.value || "all"}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => selectReason(pill.value)}
+                  className={cn(
+                    "oc-btn-tactile rounded-full px-3.5 py-1.5 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "[@media(hover:none)]:min-h-11 [@media(hover:none)]:px-4",
+                    active
+                      ? "oc-surface-card font-semibold text-accent"
+                      : "oc-surface-recessed font-medium text-muted hover:bg-hover hover:text-fg",
+                  )}
+                >
+                  {pill.label}
+                </button>
+              );
+            })}
+          </fieldset>
 
-      <div className="flex flex-col gap-3">
-        <FilterBar>
+          <fieldset
+            aria-label="快捷时间预设"
+            className="m-0 flex min-w-0 flex-wrap items-center gap-1.5 border-0 p-0"
+          >
+            {QUICK_TIME_PRESETS.map((preset) => {
+              const active = activeTimePreset === preset.key;
+              return (
+                <button
+                  key={preset.key}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => applyTimePreset(preset.key)}
+                  className={cn(
+                    "oc-btn-tactile rounded-full px-3 py-1.5 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "[@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3.5",
+                    active
+                      ? "oc-surface-card font-semibold text-accent"
+                      : "oc-surface-recessed font-medium text-muted hover:bg-hover hover:text-fg",
+                  )}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </fieldset>
+        </div>
+
+        <FilterBar activeCount={activeFilterCount} onReset={clear}>
           <Input
             value={dUser}
             onChange={(e) => setDUser(e.target.value)}
@@ -385,17 +536,20 @@ export default function LedgerPage() {
             }}
           />
           <SelectFilter
-            label="reason"
+            label="变动原因"
             value={dReason}
             options={reasonOptions}
-            onChange={(v) => setDReason(v as LedgerReason | "")}
+            onChange={(v) => selectReason(v as LedgerReason | "")}
           />
           <label className="flex items-center gap-1.5 text-meta text-muted">
             从
             <Input
               type="datetime-local"
               value={dFrom}
-              onChange={(e) => setDFrom(e.target.value)}
+              onChange={(e) => {
+                setActiveTimePreset(null);
+                setDFrom(e.target.value);
+              }}
               className="oc-field-control h-9 w-auto tabular-nums"
             />
           </label>
@@ -404,15 +558,15 @@ export default function LedgerPage() {
             <Input
               type="datetime-local"
               value={dTo}
-              onChange={(e) => setDTo(e.target.value)}
+              onChange={(e) => {
+                setActiveTimePreset(null);
+                setDTo(e.target.value);
+              }}
               className="oc-field-control h-9 w-auto tabular-nums"
             />
           </label>
-          <Button variant="primary" size="sm" onClick={apply}>
+          <Button variant="primary" size="sm" onClick={apply} className="max-sm:min-h-11">
             查询
-          </Button>
-          <Button variant="ghost" size="sm" onClick={clear}>
-            清空
           </Button>
         </FilterBar>
 
@@ -449,6 +603,13 @@ export default function LedgerPage() {
           </>
         )}
       </div>
+
+      <AdvancedDetailsSection
+        title="流水构成分布"
+        hint="按变动原因汇总当前视图金额占比，按需展开"
+      >
+        <LedgerDonutChart entries={agg.entries} />
+      </AdvancedDetailsSection>
     </div>
   );
 }

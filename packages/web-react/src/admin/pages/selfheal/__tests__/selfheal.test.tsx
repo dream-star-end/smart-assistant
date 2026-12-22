@@ -326,6 +326,21 @@ describe("repair 待放行卡（detail.phase 判定）", () => {
     expect(screen.queryByText("修复已就绪，待放行部署")).toBeNull();
     expect(screen.queryByRole("button", { name: "一键放行" })).toBeNull();
   });
+
+  test("详情抽屉移除死 TODO 按钮并中文化修复状态与技术字段", async () => {
+    detail = detailWith([PLAIN_EVENT], "verification_inconclusive");
+    renderPage(<SelfhealPage />);
+    await openDetail();
+    const drawer = await screen.findByRole("dialog", { name: "服务不可用" });
+    expect(await within(drawer).findByText("验证未决")).toBeTruthy();
+    expect(within(drawer).getByText("检测项")).toBeTruthy();
+    expect(within(drawer).getByText("版本号")).toBeTruthy();
+    expect(within(drawer).getByText("v3")).toBeTruthy();
+    expect(within(drawer).getByText("进度")).toBeTruthy();
+    // 生产界面不再出现置灰 TODO 按钮
+    expect(within(drawer).queryByRole("button", { name: "重试" })).toBeNull();
+    expect(within(drawer).queryByRole("button", { name: "取消" })).toBeNull();
+  });
 });
 
 describe("待放行卡富化（human gate）", () => {

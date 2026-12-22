@@ -50,13 +50,22 @@ afterEach(() => {
 });
 
 describe("OrgPage", () => {
-  test("渲染组织卡片 + 开票申请", async () => {
+  test("渲染顶部概览 KPI、中文状态组织卡片、搜索框与开票申请", async () => {
     render(<OrgPage />);
     // org 卡片 + 发票行都含 Acme;orgs 与 org-invoices 是两个独立 fetch,
     // 金额断言各自 findBy(await),不假设两份数据同帧渲染。
     expect((await screen.findAllByText(/Acme/)).length).toBeGreaterThan(0);
     expect(await screen.findByText("¥100.00")).toBeTruthy(); // 组织余额 10000 分
-    expect(await screen.findByText("¥50.00")).toBeTruthy(); // 开票金额 5000 分
+    expect((await screen.findAllByText("¥50.00")).length).toBeGreaterThan(0); // 待开票总额 & 开票金额 5000 分
+    expect(screen.getByText("组织总数")).toBeTruthy();
+    expect(screen.getByText("待开票总额")).toBeTruthy();
+    expect(screen.getByText("正常")).toBeTruthy();
+    expect(screen.queryByText("active")).toBeNull();
+
+    // 组织关键词搜索过滤
+    const searchInput = screen.getByPlaceholderText("搜索组织名称或编号…");
+    fireEvent.change(searchInput, { target: { value: "不存在的组织" } });
+    expect(await screen.findByText("无匹配组织")).toBeTruthy();
   });
 
   test("开票走确认 → PATCH { status:issued }", async () => {

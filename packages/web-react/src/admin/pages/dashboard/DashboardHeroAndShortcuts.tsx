@@ -240,34 +240,47 @@ const SHORTCUTS: readonly ShortcutItem[] = [
   },
 ]
 
-export function QuickShortcutsRow({ onNavigate }: { onNavigate: (tab: string) => void }) {
+export function QuickShortcutsRow({
+  onNavigate,
+  className,
+}: {
+  onNavigate: (tab: string) => void;
+  className?: string;
+}) {
   return (
-    <section aria-label="高频快捷操作" className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+    <section
+      aria-label="高频快捷操作"
+      className={cn("grid grid-cols-2 gap-2.5 sm:gap-3 xl:grid-cols-4", className)}
+    >
       {SHORTCUTS.map((item) => {
-        const Icon = item.icon
+        const Icon = item.icon;
         return (
           <button
             key={item.tab}
             type="button"
             onClick={() => onNavigate(item.tab)}
-            className="oc-surface-card oc-surface-card-hover oc-btn-tactile group flex min-h-14 w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-4 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="oc-surface-card oc-surface-card-hover oc-btn-tactile group flex min-h-11 w-full cursor-pointer items-center justify-between gap-2.5 rounded-xl px-3 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-14 sm:gap-3 sm:px-4 sm:py-3"
           >
-            <div className="flex min-w-0 items-center gap-3">
-              <span className={cn('oc-icon-badge size-9 shrink-0 rounded-lg', item.badgeClass)}>
-                <Icon size={16} strokeWidth={1.9} />
+            <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+              <span className={cn("oc-icon-badge size-8 shrink-0 rounded-lg sm:size-9", item.badgeClass)}>
+                <Icon size={15} strokeWidth={1.9} />
               </span>
               <div className="min-w-0">
-                <div className="truncate text-body font-semibold text-fg">{item.title}</div>
-                <div className="mt-0.5 truncate text-caption text-muted">{item.hint}</div>
+                <div className="truncate text-meta font-semibold text-fg sm:text-body">
+                  {item.title}
+                </div>
+                <div className="mt-0.5 hidden truncate text-caption text-muted sm:block">
+                  {item.hint}
+                </div>
               </div>
             </div>
             <ArrowRight
               size={15}
-              className="shrink-0 text-faint transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-accent"
+              className="hidden shrink-0 text-faint transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-accent sm:block"
             />
           </button>
-        )
+        );
       })}
     </section>
-  )
+  );
 }

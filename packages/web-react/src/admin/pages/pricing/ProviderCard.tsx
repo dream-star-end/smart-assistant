@@ -1,7 +1,8 @@
 import type { ChartConfiguration } from "chart.js";
-import { Server } from "lucide-react";
+import { ChevronDown, Server, SlidersHorizontal } from "lucide-react";
 import { useRef, useState } from "react";
 import { Badge, Button, Card, Input, useToast } from "../../../components/ui";
+import { cn } from "../../../lib/utils";
 import { TimeAgo, useChart } from "../../components";
 import { isoToDateInput, providerUsageLine, subCountdown, utilTone } from "./helpers";
 import type { HealthMode, ProviderData } from "./types";
@@ -114,11 +115,14 @@ export function ProviderCard({
   const [notes, setNotes] = useState(provider.notes ?? "");
   const [saving, setSaving] = useState(false);
   const [switching, setSwitching] = useState<HealthMode | null>(null);
+  const [configOpen, setConfigOpen] = useState(false);
 
   const countdown = subCountdown(provider.subscription_expires_at);
   const limit = provider.concurrency_limit;
   const hasLimit = limit != null && Number(limit) > 0;
   const util = hasLimit ? utilTone(inflightCurrent, Number(limit)) : null;
+  const hasSubAlert = countdown.tone === "danger" || countdown.tone === "warning";
+  const egressLabel = provider.egress === "proxy" ? "代理" : "直连";
 
   const save = async () => {
     const climitRaw = climit.trim();
@@ -174,46 +178,53 @@ export function ProviderCard({
   const isHealthy = provider.keyConfigured && provider.health.effective !== "degraded";
 
   return (
-    <Card className="oc-surface-card-hover flex flex-col gap-3 rounded-xl p-4">
+    <Card className="oc-surface-card-hover flex flex-col gap-2.5 rounded-xl p-3.5">
+      {/* ── 第一层：紧凑健康态势与降级策略 ── */}
       <div className="flex items-start justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex min-w-0 items-center gap-2">
           <span
-            className={`oc-icon-badge size-9 rounded-lg ${
+            className={`oc-icon-badge size-8 rounded-lg ${
               isHealthy ? "oc-icon-badge-accent" : "oc-icon-badge-danger"
             }`}
           >
-            <Server size={16} strokeWidth={1.9} />
+            <Server size={15} strokeWidth={1.9} />
           </span>
           <div className="min-w-0">
-            <h3 className="truncate text-body font-semibold tracking-tight text-fg">
-              {provider.display_name || provider.id}
-            </h3>
-            <span className="font-mono text-caption text-faint">{provider.id}</span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <h3 className="truncate text-body font-semibold tracking-tight text-fg">
+                {provider.display_name || provider.id}
+              </h3>
+              <span className="font-mono text-caption text-faint">{provider.id}</span>
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+              <HealthBadge provider={provider} />
+            </div>
           </div>
         </div>
         {provider.keyConfigured ? (
-          <Badge tone="success">已配置</Badge>
+          <Badge tone="success" className="shrink-0">
+            已配置
+          </Badge>
         ) : (
-          <Badge tone="danger">缺 key</Badge>
+          <Badge tone="danger" className="shrink-0">
+            缺 key
+          </Badge>
         )}
       </div>
 
-      <div className="oc-surface-recessed flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-meta text-muted">
-        <span className="truncate font-mono text-caption">{provider.endpoint || "—"}</span>
-        <Badge tone={provider.egress === "proxy" ? "success" : "neutral"} className="shrink-0">
-          {provider.egress || "direct"}
-        </Badge>
-      </div>
-
-      <div className="flex flex-col gap-2">
-        <div className={row}>
-          <span className={rowLabel}>延迟</span>
+      {/* 延迟 + 出口 + 实时并发紧凑摘要条 */}
+      <div className="oc-surface-recessed flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 rounded-lg px-2.5 py-1.5 text-caption text-muted">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <Badge tone={provider.egress === "proxy" ? "success" : "neutral"} size="sm" className="shrink-0">
+            {egressLabel}
+          </Badge>
           {provider.probeEnabled === false ? (
-            <Badge tone="neutral">不探测(经账号代理)</Badge>
+            <span className="text-caption text-faint">经账号代理</span>
           ) : provider.latest ? (
-            <span className="inline-flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-1">
               <Badge
                 tone={provider.latest.ok ? "success" : "danger"}
+                size="sm"
                 className="tabular-nums"
                 title={
                   provider.latest.ok
@@ -226,120 +237,131 @@ export function ProviderCard({
               <TimeAgo value={provider.latest.probed_at} className="text-caption text-faint" />
             </span>
           ) : (
-            <Badge tone="neutral">未探测</Badge>
+            <span className="text-caption text-faint">未探测</span>
           )}
         </div>
-
-        <div className={row}>
-          <span className={rowLabel}>健康</span>
-          <HealthBadge provider={provider} />
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          <span className={rowLabel}>降级策略</span>
-          <div className="flex flex-wrap gap-1">
-            {(["auto", "forced_degraded", "forced_healthy"] as HealthMode[]).map((m) => {
-              const active = provider.health.mode === m;
-              return (
-                <Button
-                  key={m}
-                  variant={active ? "subtle" : "secondary"}
-                  size="sm"
-                  disabled={active || switching !== null}
-                  onClick={() => switchMode(m)}
-                >
-                  {active ? "✓ " : ""}
-                  {HEALTH_MODE_LABELS[m]}
-                </Button>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-
-      {provider.probeEnabled !== false &&
-        (provider.samples?.length ? (
-          <div className="oc-surface-recessed rounded-lg px-2 py-1">
-            <LatencySparkline provider={provider} />
-          </div>
-        ) : (
-          <div className="oc-surface-recessed flex h-10 items-center justify-center rounded-lg text-caption text-faint">
-            暂无探测样本
-          </div>
-        ))}
-
-      <div className="flex flex-col gap-1">
-        <div className={row}>
-          <span className={rowLabel}>并发</span>
+        <div className="flex items-center gap-1.5 tabular-nums">
+          <span className="text-caption text-faint">并发</span>
+          <b className="text-meta text-fg">{inflightCurrent}</b>
           {hasLimit && util ? (
-            <span className="flex-1">
-              当前并发 <b className="tabular-nums">{inflightCurrent}</b> / 上限 {String(limit)}
-              <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-hover" title={`利用率 ${util.pct}%`}>
-                <div
-                  className={`oc-progress-fill h-full rounded-full ${util.tone === "danger" ? "bg-danger" : util.tone === "warning" ? "bg-warning" : "bg-success"}`}
+            <>
+              <span className="text-caption text-faint">/ {String(limit)}</span>
+              <span className="h-1.5 w-10 overflow-hidden rounded-full bg-hover" title={`利用率 ${util.pct}%`}>
+                <span
+                  className={`oc-progress-fill block h-full rounded-full ${util.tone === "danger" ? "bg-danger" : util.tone === "warning" ? "bg-warning" : "bg-success"}`}
                   style={{ width: `${util.pct}%` }}
                 />
-              </div>
-            </span>
+              </span>
+            </>
           ) : (
-            <span className="inline-flex items-center gap-1.5">
-              当前并发 <b className="tabular-nums">{inflightCurrent}</b>
-              <Badge tone="neutral">无上限</Badge>
-            </span>
+            <span className="text-caption text-faint">不限</span>
           )}
         </div>
       </div>
 
-      <div className="flex flex-col gap-2 border-t border-border/70 pt-2.5">
-        <div className={row}>
-          <span className={rowLabel}>并发上限</span>
-          <Input
-            type="number"
-            min={1}
-            step={1}
-            value={climit}
-            onChange={(e) => setClimit(e.target.value)}
-            placeholder="空=不限"
-            className="oc-field-control h-8 w-28 text-body tabular-nums"
-          />
+      {/* 降级策略 + 配置展开开关 */}
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex flex-wrap items-center gap-1">
+          {(["auto", "forced_degraded", "forced_healthy"] as HealthMode[]).map((m) => {
+            const active = provider.health.mode === m;
+            return (
+              <Button
+                key={m}
+                variant={active ? "subtle" : "secondary"}
+                size="sm"
+                disabled={active || switching !== null}
+                onClick={() => switchMode(m)}
+              >
+                {active ? "✓ " : ""}
+                {HEALTH_MODE_LABELS[m]}
+              </Button>
+            );
+          })}
         </div>
-
-        <div className="text-caption text-faint tabular-nums">{providerUsageLine(provider.usage_d1)}</div>
-
-        <div className={row}>
-          <span className={rowLabel}>订阅到期</span>
-          <Input
-            type="date"
-            value={subDate}
-            onChange={(e) => setSubDate(e.target.value)}
-            className="oc-field-control h-8 w-40 text-body tabular-nums"
-          />
-          <Badge
-            tone={
-              countdown.tone as "neutral" | "success" | "warning" | "danger" | "info" | "accent"
-            }
-          >
-            {countdown.label}
-          </Badge>
-        </div>
-
-        <div className={row}>
-          <span className={rowLabel}>备注</span>
-          <Input
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            maxLength={500}
-            placeholder="账号归属 / 续费渠道等"
-            className="oc-field-control h-8 flex-1 text-body"
-          />
-        </div>
-      </div>
-
-      <div className="flex justify-end border-t border-border/70 pt-2.5">
-        <Button variant="secondary" size="sm" onClick={save} disabled={saving}>
-          {saving ? "保存中…" : "保存"}
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-expanded={configOpen}
+          onClick={() => setConfigOpen((o) => !o)}
+          className="gap-1 text-muted"
+        >
+          <SlidersHorizontal size={13} />
+          配置
+          {hasSubAlert && <span aria-hidden="true" className="size-1.5 rounded-full bg-warning" />}
+          <ChevronDown size={13} className={cn("transition-transform duration-150", configOpen && "rotate-180")} />
         </Button>
       </div>
+
+      {/* ── 第二层：按需展开的低频配置与走势 ── */}
+      {configOpen && (
+        <div className="flex flex-col gap-2.5 border-t border-border/70 pt-2.5">
+          {provider.endpoint && (
+            <div className="truncate font-mono text-caption text-faint" title={provider.endpoint}>
+              接入点：{provider.endpoint}
+            </div>
+          )}
+
+          {provider.probeEnabled !== false &&
+            (provider.samples?.length ? (
+              <div className="oc-surface-recessed rounded-lg px-2 py-1">
+                <LatencySparkline provider={provider} />
+              </div>
+            ) : (
+              <div className="oc-surface-recessed flex h-10 items-center justify-center rounded-lg text-caption text-faint">
+                暂无探测样本
+              </div>
+            ))}
+
+          <div className="text-caption text-faint tabular-nums">{providerUsageLine(provider.usage_d1)}</div>
+
+          <div className={row}>
+            <span className={rowLabel}>并发上限</span>
+            <Input
+              type="number"
+              min={1}
+              step={1}
+              value={climit}
+              onChange={(e) => setClimit(e.target.value)}
+              placeholder="空=不限"
+              className="oc-field-control h-8 w-28 text-body tabular-nums"
+            />
+          </div>
+
+          <div className={row}>
+            <span className={rowLabel}>订阅到期</span>
+            <Input
+              type="date"
+              value={subDate}
+              onChange={(e) => setSubDate(e.target.value)}
+              className="oc-field-control h-8 w-40 text-body tabular-nums"
+            />
+            <Badge
+              tone={
+                countdown.tone as "neutral" | "success" | "warning" | "danger" | "info" | "accent"
+              }
+            >
+              {countdown.label}
+            </Badge>
+          </div>
+
+          <div className={row}>
+            <span className={rowLabel}>备注</span>
+            <Input
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              maxLength={500}
+              placeholder="账号归属 / 续费渠道等"
+              className="oc-field-control h-8 flex-1 text-body"
+            />
+          </div>
+
+          <div className="flex justify-end pt-1">
+            <Button variant="secondary" size="sm" onClick={save} disabled={saving}>
+              {saving ? "保存中…" : "保存"}
+            </Button>
+          </div>
+        </div>
+      )}
     </Card>
   );
 }

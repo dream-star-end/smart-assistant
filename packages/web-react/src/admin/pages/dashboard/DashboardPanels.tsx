@@ -32,22 +32,24 @@ export function ChartPanel({
   loading,
   error,
   empty,
+  emptyText = "暂无数据",
   data,
   build,
 }: {
-  title: string
-  hint?: string
-  action?: ReactNode
-  height?: number
-  loading?: boolean
-  error?: boolean
-  empty?: boolean
-  data: unknown
-  build: (theme: ChartTheme) => ChartConfiguration
+  title: string;
+  hint?: string;
+  action?: ReactNode;
+  height?: number;
+  loading?: boolean;
+  error?: boolean;
+  empty?: boolean;
+  emptyText?: string;
+  data: unknown;
+  build: (theme: ChartTheme) => ChartConfiguration;
 }) {
-  const ref = useRef<HTMLCanvasElement>(null)
+  const ref = useRef<HTMLCanvasElement>(null);
   // canvas 未挂载（loading/error/empty）时 useChart 内部会因 ref 为空 no-op。
-  useChart(ref, build, [data, loading, error, empty])
+  useChart(ref, build, [data, loading, error, empty]);
   return (
     <ChartCard title={title} hint={hint} action={action} height={height}>
       {loading ? (
@@ -57,12 +59,12 @@ export function ChartPanel({
       ) : error ? (
         <CenterMsg tone="danger">加载失败</CenterMsg>
       ) : empty ? (
-        <CenterMsg>暂无数据</CenterMsg>
+        <CenterMsg>{emptyText}</CenterMsg>
       ) : (
         <canvas ref={ref} />
       )}
     </ChartCard>
-  )
+  );
 }
 
 function CenterMsg({ children, tone }: { children: ReactNode; tone?: 'danger' }) {

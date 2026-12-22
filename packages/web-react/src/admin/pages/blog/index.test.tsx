@@ -116,4 +116,18 @@ describe('BlogAdminPage', () => {
     expect(screen.queryByRole('tab', { name: 'AI 审核记录' })).not.toBeInTheDocument()
     expect(screen.queryByText('AI 判定（置信度）')).not.toBeInTheDocument()
   })
+
+  it('使用语义进度条渲染四维置信度，并支持关键词过滤', async () => {
+    render(<BlogAdminPage />)
+    await screen.findByText(post.title)
+    const adBar = screen.getByRole('progressbar', { name: '广告置信度' })
+    expect(adBar).toHaveAttribute('aria-valuenow', '71')
+    expect(adBar).toHaveAttribute('data-tone', 'warning')
+
+    fireEvent.change(screen.getByPlaceholderText('搜索标题、作者或摘要…'), {
+      target: { value: '不存在的关键词' },
+    })
+    await waitFor(() => expect(screen.queryByText(post.title)).not.toBeInTheDocument())
+    expect(screen.getByText('未找到匹配的经验分享')).toBeInTheDocument()
+  })
 })

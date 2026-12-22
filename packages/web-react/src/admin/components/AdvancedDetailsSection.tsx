@@ -40,11 +40,17 @@ export function AdvancedDetailsSection({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-section font-semibold tracking-tight text-fg">{title}</span>
-              <Badge tone="neutral" size="sm">
-                {badgeText ?? (open ? "已展开" : "按需展开")}
-              </Badge>
+              {badgeText && (
+                <Badge tone="neutral" size="sm">
+                  {badgeText}
+                </Badge>
+              )}
             </div>
-            {hint && <p className="mt-0.5 truncate text-meta text-muted">{hint}</p>}
+            {hint && (
+              <p className="mt-0.5 truncate text-meta text-muted" title={hint}>
+                {hint}
+              </p>
+            )}
           </div>
         </div>
         <span className="flex shrink-0 items-center gap-1.5 text-meta font-medium text-muted">

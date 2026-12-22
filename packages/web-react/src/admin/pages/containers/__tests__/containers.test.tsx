@@ -151,23 +151,43 @@ describe('ContainersPage', () => {
     )
   })
 
-  test('删除动作二次确认后才调用端点', async () => {
+  test('删除动作通过单次强确认弹窗展示完整信息后调用端点', async () => {
     renderPage()
     await screen.findByText('alice@example.com')
     fireEvent.click(screen.getAllByRole('button', { name: '删除' })[0])
-    // 第一次确认
-    let dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByText('删除容器 #123')).toBeTruthy()
-    fireEvent.click(within(dialog).getByRole('button', { name: '删除' }))
-    // 二次确认
-    dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByText('再次确认删除')).toBeTruthy()
-    // 尚未调用端点
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('确认删除容器 #123')).toBeTruthy()
+    expect(within(dialog).getByText(/alice@example.com/)).toBeTruthy()
+    expect(within(dialog).getByText(/此操作不可撤销/)).toBeTruthy()
     expect(adminSend).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: '确认删除' }))
     await waitFor(() =>
       expect(adminSend).toHaveBeenCalledWith('POST', '/agent-containers/123/remove'),
     )
+  })
+
+  test('中文化表头状态 + 多选批量重启与批量清理异常容器', async () => {
+    renderPage()
+    await screen.findByText('alice@example.com')
+    expect(screen.getByText('编号')).toBeTruthy()
+    expect(screen.getByText('容器 ID')).toBeTruthy()
+    expect(screen.getByText('异常')).toBeTruthy()
+
+    // 全选两台容器（1 运行中 + 1 异常）
+    fireEvent.click(screen.getByLabelText('全选当前容器'))
+    const batchBar = await screen.findByRole('region', { name: '容器批量操作' })
+    expect(within(batchBar).getByText('已选 2 台容器')).toBeTruthy()
+    expect(within(batchBar).getByText('1 台异常')).toBeTruthy()
+
+    // 批量清理异常容器（仅作用于 #200）
+    fireEvent.click(within(batchBar).getByRole('button', { name: '批量清理异常容器（1）' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('批量清理 1 台异常容器？')).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认批量清理' }))
+    await waitFor(() =>
+      expect(adminSend).toHaveBeenCalledWith('POST', '/agent-containers/200/remove'),
+    )
+    expect(adminSend).not.toHaveBeenCalledWith('POST', '/agent-containers/123/remove')
   })
 
   test('host_uuid 深链 → 服务端过滤参数生效', async () => {

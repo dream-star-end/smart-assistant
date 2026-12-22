@@ -60,7 +60,7 @@ export default function SettingsPage() {
   const firstLoad = loading && rows.length === 0;
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex flex-col gap-4">
       <PageHeader
         icon={Settings}
         title={meta.title}
@@ -100,19 +100,18 @@ export default function SettingsPage() {
         <ConfigRegistryTab onConfigMutated={reload} />
       ) : (
         <>
-          <div className="oc-callout oc-callout-info flex items-start gap-2.5 rounded-xl px-4 py-3 text-meta leading-relaxed text-muted">
-            <Info size={15} className="mt-0.5 shrink-0 text-info" />
-            <div>
-              标有
-              <Badge tone="neutral" className="mx-1 align-middle">
+          <div className="oc-callout oc-callout-info flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl px-3.5 py-2 text-caption text-muted">
+            <Info size={14} className="shrink-0 text-info" />
+            <span>
+              <Badge tone="neutral" size="sm" className="mr-1 align-middle">
                 默认
               </Badge>
-              的设置项当前使用平台推荐默认值；修改后点击「保存」即刻生效，状态会自动变为
-              <Badge tone="info" className="mx-1 align-middle">
+              使用平台推荐值；保存后自动切换为
+              <Badge tone="info" size="sm" className="mx-1 align-middle">
                 已覆盖
               </Badge>
-              ，并自动记入操作审计记录。重要改动前可先点「Diff 预览」，需要恢复默认也可随时一键「回滚」。
-            </div>
+              并写入审计，支持 Diff 预览与一键回滚。
+            </span>
           </div>
 
           {error ? (

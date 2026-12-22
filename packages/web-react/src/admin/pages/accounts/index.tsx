@@ -8,7 +8,7 @@ import {
   RefreshCw,
   ShieldAlert,
 } from "lucide-react";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   Button,
   DropdownMenu,
@@ -19,12 +19,15 @@ import {
   useConfirm,
   useToast,
 } from "../../../components/ui";
+import { cn } from "../../../lib/utils";
 import {
+  AdvancedDetailsSection,
   ChartCard,
   type Column,
   DataTable,
   FilterBar,
   PageHeader,
+  SearchInput,
   SelectFilter,
   StatCard,
   StatCardRow,
@@ -41,20 +44,18 @@ import { AccountFormModal } from "./AccountFormModal";
 import { BoxClaudeProfilesModal } from "./BoxClaudeProfilesModal";
 import { CursorUsageModal, GrokUsageModal, RecentUsersModal, RefreshHistoryModal } from "./AccountInfoModals";
 import {
+  ACCOUNT_STATUS_LABELS,
   AccountWarningChips,
   CooldownCell,
   CursorPlanCell,
   CursorPoolCell,
-  CursorSandUsageCell,
-  GrokCreditUsageCell,
   GrokPlanCell,
   LastUsed,
   LifetimeCell,
-  QuotaCell,
-  ResetCell,
   StatusBadge,
   TodayCell,
   fmtDateTime,
+  isAccountCooling,
 } from "./cells";
 import {
   ACCOUNT_STATUSES,
@@ -67,16 +68,22 @@ const STATUS_KEY = "admin_acc_status";
 const PROVIDER_KEY = "admin_acc_provider";
 
 const PROVIDER_SECTIONS = [
-  { id: "claude", title: "Claude", desc: "Claude Code 订阅账号" },
-  { id: "codex", title: "Codex", desc: "Codex 订阅账号" },
-  { id: "grok", title: "Grok", desc: "Grok Build 订阅账号" },
-  { id: "cursor", title: "Cursor(Box)", desc: "Cursor 订阅账号" },
+  { id: "claude", title: "Claude", shortLabel: "Claude", desc: "Claude Code 订阅账号" },
+  { id: "codex", title: "Codex", shortLabel: "Codex", desc: "Codex 订阅账号" },
+  { id: "grok", title: "Grok", shortLabel: "Grok", desc: "Grok Build 订阅账号" },
+  { id: "cursor", title: "Cursor(Box)", shortLabel: "Cursor", desc: "Cursor 订阅账号" },
 ] as const;
 
-/** 0262/0276 — 按 provider 段切换的列:Cursor 段隐藏 Anthropic 配额与 Grok 列,Grok 段隐藏 Sand 与 5h/7d 配额(保留 oauth_exp),其余段隐藏 Sand 与 Grok 列。 */
-const CCB_ONLY_COLUMNS = new Set(["oauth_exp"]);
-const CURSOR_ONLY_COLUMNS = new Set(["cursor_plan", "usage_upd", "cursor_pool"]);
-const GROK_ONLY_COLUMNS = new Set(["grok_plan", "grok_usage_upd"]);
+const STATUS_QUICK_PILLS = [
+  { value: "", label: "全部" },
+  { value: "active", label: "可用" },
+  { value: "cooldown", label: "冷却中" },
+  { value: "issue", label: "异常或停用" },
+] as const;
+
+/** 0262/0276 — 按 provider 段切换的列:Cursor 段隐藏 Grok 列,Grok 段隐藏通用 plan 与 Cursor 列,其余段隐藏 Cursor 与 Grok 列。 */
+const CURSOR_ONLY_COLUMNS = new Set(["cursor_plan", "cursor_pool"]);
+const GROK_ONLY_COLUMNS = new Set(["grok_plan"]);
 
 function unionSets(...sets: Array<ReadonlySet<string>>): Set<string> {
   const out = new Set<string>();
@@ -85,10 +92,10 @@ function unionSets(...sets: Array<ReadonlySet<string>>): Set<string> {
 }
 
 function hiddenColumnsForSection(sectionId: string): Set<string> {
-  if (sectionId === "cursor") return unionSets(CCB_ONLY_COLUMNS, GROK_ONLY_COLUMNS);
+  if (sectionId === "cursor") return new Set(GROK_ONLY_COLUMNS);
   if (sectionId === "grok") {
-    const hidden = unionSets(CCB_ONLY_COLUMNS, CURSOR_ONLY_COLUMNS);
-    hidden.delete("oauth_exp");
+    const hidden = new Set(CURSOR_ONLY_COLUMNS);
+    hidden.add("plan");
     return hidden;
   }
   return unionSets(CURSOR_ONLY_COLUMNS, GROK_ONLY_COLUMNS);
@@ -128,13 +135,15 @@ export default function AccountsPage() {
 
   const [status, setStatus] = useState<string>(() => sessionStorage.getItem(STATUS_KEY) || "");
   const [provider, setProvider] = useState<string>(() => sessionStorage.getItem(PROVIDER_KEY) || "");
+  const [searchQuery, setSearchQuery] = useState("");
+  const apiStatus = status === "issue" ? undefined : status || undefined;
 
   const { data, error, loading, refresh } = useAdminPoll<AccountsData>(
     async () => {
       const rowsP = adminGet<{ rows: AccountRow[] }>("/accounts", {
         with_stats: 1,
         limit: 500,
-        status: status || undefined,
+        status: apiStatus,
         provider: provider || undefined,
       });
       const statsP = adminGet<AccountsPoolStats>("/accounts/stats").catch(() => null);
@@ -144,13 +153,48 @@ export default function AccountsPage() {
       const [rowsR, stats, snapshot, pools] = await Promise.all([rowsP, statsP, snapP, poolsP]);
       return { rows: Array.isArray(rowsR.rows) ? rowsR.rows : [], stats, snapshot, pools };
     },
-    { intervalMs: 30_000, deps: [status, provider] },
+    { intervalMs: 30_000, deps: [apiStatus, provider] },
   );
 
   const rows = data?.rows ?? [];
   const stats = data?.stats ?? null;
   const snapshot = data?.snapshot ?? null;
   const pools = data?.pools ?? null;
+
+  const visibleRows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const now = Date.now();
+    return rows.filter((a) => {
+      if (status === "issue") {
+        const oauthExp = a.oauth_expires_at ? new Date(a.oauth_expires_at).getTime() : Number.NaN;
+        const oauthRisk = Number.isFinite(oauthExp) && oauthExp - now < 24 * 3600 * 1000;
+        const isIssue =
+          a.status === "disabled" || a.status === "banned" || Boolean(a.last_error) || oauthRisk;
+        if (!isIssue) return false;
+      }
+      if (!q) return true;
+      return (
+        a.label.toLowerCase().includes(q) ||
+        a.id.toLowerCase().includes(q) ||
+        (a.egress_proxy_pool_label ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [rows, searchQuery, status]);
+
+  const providerCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const r of visibleRows) counts[r.provider] = (counts[r.provider] ?? 0) + 1;
+    return counts;
+  }, [visibleRows]);
+
+  const activeFilterCount = (searchQuery.trim() ? 1 : 0) + (status ? 1 : 0) + (provider ? 1 : 0);
+  const resetFilters = useCallback(() => {
+    setSearchQuery("");
+    setStatus("");
+    setProvider("");
+    sessionStorage.setItem(STATUS_KEY, "");
+    sessionStorage.setItem(PROVIDER_KEY, "");
+  }, []);
   const keyServices = (pools?.pools ?? []).filter((p) => p.accepts_api_keys).map((p) => p.service);
   const audioPool = keyMembersOf(pools, "google-audio");
   const otherPools = (pools?.pools ?? []).filter(
@@ -286,118 +330,177 @@ export default function AccountsPage() {
   );
 
   const columns: Column<AccountRow>[] = [
-    { key: "id", title: "id", width: 60, render: (a) => <span className="font-mono text-meta">{a.id}</span> },
+    { key: "id", title: "编号", width: 56, render: (a) => <span className="font-mono text-meta">{a.id}</span> },
     {
       key: "label",
-      title: "label",
+      title: "账号名",
       render: (a) => (
-        <div className="min-w-[9rem]">
+        <div className="min-w-[8.5rem]">
           <span className="font-medium">{a.label}</span>
           <AccountWarningChips a={a} />
         </div>
       ),
     },
-    { key: "plan", title: "plan", width: 64, render: (a) => a.plan },
-    { key: "status", title: "状态", width: 90, render: (a) => <StatusBadge status={a.status} /> },
-    { key: "health", title: "health", align: "right", cellClassName: "tabular-nums", render: (a) => a.health_score ?? "—" },
-    { key: "today", title: "今日 / 错误率", align: "right", render: (a) => <TodayCell a={a} /> },
-    { key: "lifetime", title: "累计 ok/fail", align: "right", render: (a) => <LifetimeCell a={a} /> },
-    { key: "oauth_exp", title: "OAuth 到期", width: 140, render: (a) => <span className="font-mono text-meta">{fmtDateTime(a.oauth_expires_at)}</span> },
+    { key: "plan", title: "订阅档", width: 68, render: (a) => a.plan || "—" },
     {
-      key: "sub_end",
-      title: "订阅到期",
-      width: 140,
-      render: (a) =>
-        a.subscription_end_at ? (
-          <span className="font-mono text-meta">{fmtDateTime(a.subscription_end_at)}</span>
-        ) : (
-          <span className="text-faint">—</span>
-        ),
+      key: "status",
+      title: "状态",
+      width: 96,
+      render: (a) => (
+        <div className="flex flex-col items-start gap-1">
+          <StatusBadge status={a.status} />
+          {a.cooldown_until && <CooldownCell cooldownUntil={a.cooldown_until} />}
+        </div>
+      ),
     },
-    { key: "group", title: "分组", width: 70, render: (a) => (a.group_id ? <span className="font-mono text-meta">#{a.group_id}</span> : <span className="text-faint">—</span>) },
-    { key: "cursor_pool", title: "Cursor 池", width: 120, render: (a) => <CursorPoolCell a={a} /> },
-    // 0262 — Cursor 段专用:Sand(Grok Bot)池已用 % / 周重置 / 套餐与账期 / 用量刷新时间。
-    // CCB 段专用:Anthropic 5h/7d 滚动配额。两组列语义不同,按 provider 段切换(见 sectionColumns)。
-    { key: "cursor_plan", title: "套餐 / 账期", width: 110, render: (a) => <CursorPlanCell a={a} /> },
-    { key: "usage_upd", title: "用量更新", width: 100, render: (a) => <LastUsed iso={a.cursor_usage_updated_at ?? null} /> },
-    { key: "grok_plan", title: "订阅档", width: 110, render: (a) => <GrokPlanCell a={a} /> },
-    { key: "grok_usage_upd", title: "用量更新", width: 100, render: (a) => <LastUsed iso={a.grok_usage_updated_at ?? null} /> },
+    { key: "health", title: "健康分", width: 68, align: "right", cellClassName: "tabular-nums", render: (a) => a.health_score ?? "—" },
+    {
+      key: "usage_stats",
+      title: "今日 / 累计",
+      align: "right",
+      render: (a) => (
+        <div className="flex flex-col items-end gap-0.5 whitespace-nowrap leading-tight">
+          <TodayCell a={a} />
+          <span className="text-caption text-faint">
+            累计 <LifetimeCell a={a} />
+          </span>
+        </div>
+      ),
+    },
+    {
+      key: "expiry",
+      title: "到期时间",
+      width: 148,
+      render: (a) => {
+        const showOauth = a.provider !== "cursor" && Boolean(a.oauth_expires_at);
+        const showSub = Boolean(a.subscription_end_at);
+        if (!showOauth && !showSub) return <span className="text-faint">—</span>;
+        return (
+          <div className="flex flex-col gap-0.5 font-mono text-caption leading-tight text-muted">
+            {showOauth && <span title="OAuth 到期">OAuth {fmtDateTime(a.oauth_expires_at)}</span>}
+            {showSub && <span title="订阅到期">订阅 {fmtDateTime(a.subscription_end_at)}</span>}
+          </div>
+        );
+      },
+    },
+    { key: "cursor_pool", title: "Cursor 池", width: 118, render: (a) => <CursorPoolCell a={a} /> },
+    // 0262 — Cursor 段专用:套餐与账期 + 用量更新时间。
+    {
+      key: "cursor_plan",
+      title: "套餐 / 账期",
+      width: 112,
+      render: (a) => (
+        <div className="flex flex-col gap-0.5">
+          <CursorPlanCell a={a} />
+          {a.cursor_usage_updated_at && (
+            <span className="text-caption text-faint">
+              更新 <LastUsed iso={a.cursor_usage_updated_at} />
+            </span>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: "grok_plan",
+      title: "订阅档",
+      width: 112,
+      render: (a) => (
+        <div className="flex flex-col gap-0.5">
+          {a.grok_subscription_tier || a.grok_credit_period_end ? <GrokPlanCell a={a} /> : <span>{a.plan || "—"}</span>}
+          {a.grok_usage_updated_at && (
+            <span className="text-caption text-faint">
+              更新 <LastUsed iso={a.grok_usage_updated_at} />
+            </span>
+          )}
+        </div>
+      ),
+    },
     // OCV5-424 merged tab: one 使用额度 column for every provider (window · used % · reset), with
     // the reason when the upstream gives nothing (no blank cells).
     { key: "quota", title: "使用额度", render: (a) => <QuotaWindowsCell quota={accountQuota(a)} /> },
-    { key: "cooldown", title: "冷却至", align: "right", render: (a) => <CooldownCell cooldownUntil={a.cooldown_until} /> },
-    { key: "last_used", title: "最近使用", width: 110, render: (a) => <LastUsed iso={a.last_used_at} /> },
+    { key: "last_used", title: "最近使用", width: 100, render: (a) => <LastUsed iso={a.last_used_at} /> },
     {
       key: "egress",
-      title: "egress",
+      title: "出口代理",
       render: (a) => (
-        <span className="max-w-[10rem] truncate text-meta" title={a.egress_proxy_pool_label || ""}>
-          {a.egress_proxy_pool_label || "—"}
-        </span>
+        <div className="flex flex-col gap-0.5 leading-tight">
+          <span className="max-w-36 truncate text-meta" title={a.egress_proxy_pool_label || ""}>
+            {a.egress_proxy_pool_label || "—"}
+          </span>
+          {a.group_id && <span className="font-mono text-caption text-faint">分组 #{a.group_id}</span>}
+        </div>
       ),
     },
     {
       key: "actions",
       title: "操作",
       align: "right",
-      render: (a) => (
-        <div className="flex items-center justify-end gap-1">
-          <Button size="sm" variant="ghost" onClick={() => setFormModal({ mode: "edit", account: a })}>
-            编辑
-          </Button>
-          <Button size="sm" variant="ghost" className="text-danger" onClick={() => doDelete(a)}>
-            删除
-          </Button>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <IconButton size="sm" shape="square" aria-label="更多操作">
-                <MoreHorizontal size={16} />
-              </IconButton>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {a.cooldown_until && (
-                <DropdownMenuItem onSelect={() => doReset(a)}>释放冷却</DropdownMenuItem>
-              )}
-              {a.provider === "cursor" && a.cursor_quota_class !== "unknown" && (
-                <DropdownMenuItem onSelect={() => doResetQuotaClass(a)}>
-                  重置配额分类 (解除 {a.cursor_quota_class})
+      render: (a) => {
+        const cooling = isAccountCooling(a);
+        return (
+          <div className="flex items-center justify-end gap-1 whitespace-nowrap">
+            {cooling && (
+              <Button size="sm" variant="secondary" onClick={() => doReset(a)}>
+                释放冷却
+              </Button>
+            )}
+            <Button size="sm" variant="ghost" onClick={() => setFormModal({ mode: "edit", account: a })}>
+              编辑
+            </Button>
+            <Button size="sm" variant="ghost" className="text-danger" onClick={() => doDelete(a)}>
+              删除
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <IconButton size="sm" shape="square" aria-label="更多操作">
+                  <MoreHorizontal size={16} />
+                </IconButton>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {!cooling && a.cooldown_until && (
+                  <DropdownMenuItem onSelect={() => doReset(a)}>释放冷却</DropdownMenuItem>
+                )}
+                {a.provider === "cursor" && a.cursor_quota_class !== "unknown" && (
+                  <DropdownMenuItem onSelect={() => doResetQuotaClass(a)}>
+                    重置配额分类 (解除 {a.cursor_quota_class})
+                  </DropdownMenuItem>
+                )}
+                {a.provider === "cursor" && a.cursor_credential_kind === "session" && (
+                  <DropdownMenuItem onSelect={() => setCursorUsageAcc({ id: a.id, label: a.label })}>
+                    Cursor 额度 / 用量
+                  </DropdownMenuItem>
+                )}
+                {a.provider === "cursor" && a.cursor_credential_kind === "session" && (
+                  <DropdownMenuItem onSelect={() => setBoxClaudeAcc({ id: a.id, label: a.label })}>
+                    Box 内的 Claude Code 账号
+                  </DropdownMenuItem>
+                )}
+                {a.provider === "cursor" && a.cursor_credential_kind === "session" && (
+                  <DropdownMenuItem onSelect={() => doRefreshCursorUsage(a)}>
+                    立即刷新 Sand 用量
+                  </DropdownMenuItem>
+                )}
+                {a.provider === "grok" && (
+                  <DropdownMenuItem onSelect={() => setGrokUsageAcc({ id: a.id, label: a.label })}>
+                    Grok 额度 / 用量
+                  </DropdownMenuItem>
+                )}
+                {a.provider === "grok" && (
+                  <DropdownMenuItem onSelect={() => doRefreshGrokUsage(a)}>
+                    立即刷新 Grok 额度
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuItem onSelect={() => setRecentAcc({ id: a.id, label: a.label })}>
+                  查看使用方
                 </DropdownMenuItem>
-              )}
-              {a.provider === "cursor" && a.cursor_credential_kind === "session" && (
-                <DropdownMenuItem onSelect={() => setCursorUsageAcc({ id: a.id, label: a.label })}>
-                  Cursor 额度 / 用量
+                <DropdownMenuItem onSelect={() => setHistoryAcc({ id: a.id, label: a.label })}>
+                  刷新历史
                 </DropdownMenuItem>
-              )}
-              {a.provider === "cursor" && a.cursor_credential_kind === "session" && (
-                <DropdownMenuItem onSelect={() => setBoxClaudeAcc({ id: a.id, label: a.label })}>
-                  Box 内的 Claude Code 账号
-                </DropdownMenuItem>
-              )}
-              {a.provider === "cursor" && a.cursor_credential_kind === "session" && (
-                <DropdownMenuItem onSelect={() => doRefreshCursorUsage(a)}>
-                  立即刷新 Sand 用量
-                </DropdownMenuItem>
-              )}
-              {a.provider === "grok" && (
-                <DropdownMenuItem onSelect={() => setGrokUsageAcc({ id: a.id, label: a.label })}>
-                  Grok 额度 / 用量
-                </DropdownMenuItem>
-              )}
-              {a.provider === "grok" && (
-                <DropdownMenuItem onSelect={() => doRefreshGrokUsage(a)}>
-                  立即刷新 Grok 额度
-                </DropdownMenuItem>
-              )}
-              <DropdownMenuItem onSelect={() => setRecentAcc({ id: a.id, label: a.label })}>
-                查看使用方
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => setHistoryAcc({ id: a.id, label: a.label })}>
-                刷新历史
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      ),
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        );
+      },
     },
   ];
 
@@ -430,7 +533,7 @@ export default function AccountsPage() {
         <StatCard
           label="总账号"
           value={stats ? stats.total.toLocaleString() : "—"}
-          hint={stats ? `disabled ${stats.disabled} · banned ${stats.banned}` : "加载中…"}
+          hint={stats ? `已停用 ${stats.disabled} · 已封禁 ${stats.banned}` : "加载中…"}
           tone={stats && stats.banned > 0 ? "warning" : "accent"}
           icon={KeyRound}
           loading={loading && !stats}
@@ -484,21 +587,69 @@ export default function AccountsPage() {
         />
       </StatCardRow>
 
-      {pools?.policy ? <PolicyNote policy={pools.policy} /> : null}
+      <AdvancedDetailsSection
+        title={
+          snapshot
+            ? `状态构成与统一调度策略 · 平均健康 ${snapshot.avg_health.toFixed(1)}/100`
+            : "状态构成与统一调度策略"
+        }
+        hint={
+          snapshot
+            ? `今日成功率 ${(snapshot.today_success_rate * 100).toFixed(1)}% · 可用 ${snapshot.active} · 冷却中 ${snapshot.cooldown} · 已停用 ${snapshot.disabled} · 已封禁 ${snapshot.banned}`
+            : "展开查看账号状态分布与 429 / 配额 / 认证退避调度规则"
+        }
+      >
+        <div className="flex flex-col gap-4">
+          {pools?.policy ? <PolicyNote policy={pools.policy} /> : null}
+          <PoolDonut snapshot={snapshot} />
+        </div>
+      </AdvancedDetailsSection>
 
-      <PoolDonut snapshot={snapshot} />
-
-      <FilterBar>
+      <FilterBar activeCount={activeFilterCount} onReset={resetFilters}>
+        <SearchInput
+          value={searchQuery}
+          onChange={setSearchQuery}
+          debounceMs={0}
+          placeholder="搜索账号名、编号或出口代理…"
+        />
+        <fieldset
+          aria-label="状态快捷筛选"
+          className="m-0 flex min-w-0 flex-wrap items-center gap-1 border-0 p-0"
+        >
+          {STATUS_QUICK_PILLS.map((pill) => {
+            const active =
+              pill.value === "issue"
+                ? status === "issue" || status === "disabled" || status === "banned"
+                : status === pill.value;
+            return (
+              <button
+                key={pill.value || "all"}
+                type="button"
+                aria-pressed={active}
+                onClick={() => onStatusChange(pill.value)}
+                className={cn(
+                  "oc-btn-tactile rounded-full px-3 py-1 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "[@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3.5",
+                  active
+                    ? "oc-surface-card font-semibold text-accent"
+                    : "font-medium text-muted hover:bg-hover hover:text-fg",
+                )}
+              >
+                {pill.label}
+              </button>
+            );
+          })}
+        </fieldset>
         <SelectFilter
-          label="provider"
+          label="服务商"
           value={provider}
           onChange={onProviderChange}
           options={[
             { label: "全部", value: "" },
-            { label: "Cursor", value: "cursor" },
             { label: "Claude", value: "claude" },
             { label: "Codex", value: "codex" },
             { label: "Grok", value: "grok" },
+            { label: "Cursor(Box)", value: "cursor" },
           ]}
         />
         <SelectFilter
@@ -507,10 +658,52 @@ export default function AccountsPage() {
           onChange={onStatusChange}
           options={[
             { label: "全部", value: "" },
-            ...ACCOUNT_STATUSES.map((s) => ({ label: s, value: s })),
+            ...ACCOUNT_STATUSES.map((s) => ({ label: ACCOUNT_STATUS_LABELS[s] ?? s, value: s })),
+            { label: "异常或停用", value: "issue" },
           ]}
         />
       </FilterBar>
+
+      <nav
+        aria-label="服务商快捷跳转"
+        className="flex flex-wrap items-center gap-1.5"
+      >
+        <button
+          type="button"
+          aria-pressed={provider === ""}
+          onClick={() => onProviderChange("")}
+          className={cn(
+            "oc-btn-tactile rounded-full border px-3 py-1 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            "[@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3.5",
+            provider === ""
+              ? "border-accent/40 bg-accent-soft/60 font-semibold text-accent"
+              : "border-border bg-surface/60 font-medium text-muted hover:bg-hover hover:text-fg",
+          )}
+        >
+          全部服务商 ({visibleRows.length})
+        </button>
+        {PROVIDER_SECTIONS.map((sec) => {
+          const active = provider === sec.id;
+          const cnt = providerCounts[sec.id] ?? 0;
+          return (
+            <button
+              key={sec.id}
+              type="button"
+              aria-pressed={active}
+              onClick={() => onProviderChange(active ? "" : sec.id)}
+              className={cn(
+                "oc-btn-tactile rounded-full border px-3 py-1 text-meta tabular-nums transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "[@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3.5",
+                active
+                  ? "border-accent/40 bg-accent-soft/60 font-semibold text-accent"
+                  : "border-border bg-surface/60 font-medium text-muted hover:bg-hover hover:text-fg",
+              )}
+            >
+              {sec.shortLabel} ({cnt})
+            </button>
+          );
+        })}
+      </nav>
 
       {error ? (
         <div className="oc-callout oc-callout-danger rounded-xl px-4 py-6 text-center text-sm text-danger">
@@ -523,11 +716,11 @@ export default function AccountsPage() {
             <PoolSection pool={audioPool} loading={loading && !data} onAdd={setAddKeyFor} onToggle={togglePoolMember} />
           )}
           {PROVIDER_SECTIONS.filter((section) => !provider || provider === section.id).map((section) => {
-            const sectionRows = rows.filter((row) => row.provider === section.id);
+            const sectionRows = visibleRows.filter((row) => row.provider === section.id);
             const hidden = hiddenColumnsForSection(section.id);
             const sectionColumns = columns.filter((c) => !hidden.has(c.key));
             return (
-              <section key={section.id} className="flex flex-col gap-3">
+              <section key={section.id} id={`pool-section-${section.id}`} className="flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5">
                     <span className="oc-icon-badge oc-icon-badge-accent size-8 rounded-lg">
@@ -544,7 +737,7 @@ export default function AccountsPage() {
                   rows={sectionRows}
                   rowKey={(a) => a.id}
                   loading={loading && !data}
-                  emptyTitle={`${section.title} 暂无订阅账号`}
+                  emptyTitle={searchQuery.trim() || status ? `${section.title} 无匹配筛选条件的账号` : `${section.title} 暂无订阅账号`}
                 />
                 {(() => {
                   const keys = keyMembersOf(pools, POOL_SERVICE_OF[section.id] ?? section.id);
@@ -633,10 +826,10 @@ function PoolDonut({ snapshot }: { snapshot: AccountPoolSnapshot | null }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const segs = snapshot
     ? [
-        { label: "可用 active", value: snapshot.active, token: "success" },
-        { label: "冷却 cooldown", value: snapshot.cooldown, token: "warning" },
-        { label: "停用 disabled", value: snapshot.disabled, token: "muted" },
-        { label: "封禁 banned", value: snapshot.banned, token: "danger" },
+        { label: "可用", value: snapshot.active, token: "success" },
+        { label: "冷却中", value: snapshot.cooldown, token: "warning" },
+        { label: "已停用", value: snapshot.disabled, token: "muted" },
+        { label: "已封禁", value: snapshot.banned, token: "danger" },
       ].filter((x) => x.value > 0)
     : [];
   useChart(

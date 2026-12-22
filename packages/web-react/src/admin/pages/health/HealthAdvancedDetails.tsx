@@ -123,7 +123,7 @@ function KpiRow({ view, loading }: { view: HealthView | null; loading: boolean }
         loading={loading}
       />
       <StatCard
-        label="计费 success（自本进程启动）"
+        label="计费成功（自本进程启动）"
         value={view ? fmtInt(debit.success || 0) : "—"}
         hint={`余额不足 ${fmtInt(debitInsuf)} · 错误 ${fmtInt(debitErr)}`}
         tone={debitTone}
@@ -131,7 +131,7 @@ function KpiRow({ view, loading }: { view: HealthView | null; loading: boolean }
         loading={loading}
       />
       <StatCard
-        label="Claude success（自本进程启动）"
+        label="Claude 调用成功（自本进程启动）"
         value={view ? fmtInt(claude.success || 0) : "—"}
         hint={`错误 ${fmtInt(claudeErr)}`}
         tone={claudeErr > 0 ? "danger" : "success"}
@@ -242,20 +242,20 @@ function TablesSection({ view, loading }: { view: HealthView | null; loading: bo
   return (
     <div className="flex flex-col gap-4">
       <SectionCard title="HTTP 请求按状态码" hint="自本进程启动累计" bodyClassName="p-0">
-        <KvTable obj={view?.reqByStatus ?? {}} keyHeader="status" valHeader="count" loading={loading} />
+        <KvTable obj={view?.reqByStatus ?? {}} keyHeader="状态码" valHeader="次数" loading={loading} />
       </SectionCard>
 
       <SectionCard
-        title="Anthropic 代理 settle / reject"
+        title="Anthropic 代理结算与拒绝"
         bodyClassName="grid grid-cols-1 gap-4 lg:grid-cols-2"
       >
         <div className="flex flex-col gap-2">
-          <h3 className="text-meta font-medium text-muted">settle（成功收尾种类）</h3>
-          <KvTable obj={view?.settleByKind ?? {}} keyHeader="kind" valHeader="count" loading={loading} />
+          <h3 className="text-meta font-medium text-muted">成功收尾种类</h3>
+          <KvTable obj={view?.settleByKind ?? {}} keyHeader="类型" valHeader="次数" loading={loading} />
         </div>
         <div className="flex flex-col gap-2">
-          <h3 className="text-meta font-medium text-muted">reject（拒绝原因）</h3>
-          <KvTable obj={view?.rejectByReason ?? {}} keyHeader="reason" valHeader="count" loading={loading} />
+          <h3 className="text-meta font-medium text-muted">拒绝原因</h3>
+          <KvTable obj={view?.rejectByReason ?? {}} keyHeader="原因" valHeader="次数" loading={loading} />
         </div>
       </SectionCard>
 
@@ -320,7 +320,7 @@ function TablesSection({ view, loading }: { view: HealthView | null; loading: bo
           className="border-warning/40"
           bodyClassName="p-0"
         >
-          <KvTable obj={auditFail} keyHeader="action" valHeader="count" loading={loading} />
+          <KvTable obj={auditFail} keyHeader="操作类型" valHeader="次数" loading={loading} />
         </SectionCard>
       )}
     </div>
@@ -361,12 +361,12 @@ function KvTable({
   ];
   return (
     <DataTable
+      variant="embedded"
       columns={columns}
       rows={rows}
       rowKey={(r) => r.k}
       loading={loading}
       emptyTitle="无数据"
-      className="rounded-none border-0 shadow-none"
     />
   );
 }
@@ -424,21 +424,32 @@ const ACCT_TONE: Record<string, "neutral" | "success" | "warning" | "danger"> = 
   banned: "danger",
 };
 
+const ACCT_LABEL: Record<string, string> = {
+  active: "正常",
+  cooldown: "冷却中",
+  disabled: "已禁用",
+  banned: "已封禁",
+};
+
 function AccountPoolTable({ rows, loading }: { rows: AcctRow[]; loading?: boolean }) {
   const columns: Column<AcctRow>[] = [
     {
       key: "account_id",
-      title: "account_id",
+      title: "账号 ID",
       render: (r) => <code className="font-mono text-meta text-fg">{r.account_id}</code>,
     },
     {
       key: "status",
-      title: "status",
-      render: (r) => <Badge tone={ACCT_TONE[r.status] ?? "neutral"}>{r.status}</Badge>,
+      title: "状态",
+      render: (r) => (
+        <Badge tone={ACCT_TONE[r.status] ?? "neutral"} title={r.status}>
+          {ACCT_LABEL[r.status] ?? r.status}
+        </Badge>
+      ),
     },
     {
       key: "health",
-      title: "health_score",
+      title: "健康分",
       align: "right",
       cellClassName: cn("tabular-nums"),
       render: (r) => r.health.toFixed(0),
@@ -446,12 +457,12 @@ function AccountPoolTable({ rows, loading }: { rows: AcctRow[]; loading?: boolea
   ];
   return (
     <DataTable
+      variant="embedded"
       columns={columns}
       rows={rows}
       rowKey={(r) => r.account_id}
       loading={loading}
       emptyTitle="无数据"
-      className="rounded-none border-0 shadow-none"
     />
   );
 }

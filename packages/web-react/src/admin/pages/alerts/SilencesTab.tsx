@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Badge, Button, Input, Modal, useConfirm, useToast } from "../../../components/ui";
 import { type Column, DataTable, FilterBar, TimeAgo } from "../../components";
 import { adminGet, adminSend } from "../../lib/adminApi";
-import { SEVERITY_MIN_OPTIONS } from "./constants";
+import { SEVERITY_LABEL, SEVERITY_MIN_OPTIONS } from "./constants";
 import { Field, NativeSelect } from "./formBits";
 import { useReloadable } from "./useReloadable";
 import type { EventMeta, Severity, SilenceRow } from "./types";
@@ -13,32 +13,27 @@ const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 function matcherSummary(m: SilenceRow["matcher"]): { text: string; empty: boolean } {
   const parts: string[] = [];
-  if (m.event_type) parts.push(`event=${m.event_type}`);
-  if (m.severity) parts.push(`severity=${m.severity}`);
-  if (m.rule_id) parts.push(`rule=${m.rule_id}`);
+  if (m.event_type) parts.push(`事件=${m.event_type}`);
+  if (m.severity) parts.push(`级别=${SEVERITY_LABEL[m.severity] ?? m.severity}`);
+  if (m.rule_id) parts.push(`规则=${m.rule_id}`);
   return { text: parts.join("  ·  "), empty: parts.length === 0 };
 }
 
 export function SilencesTab({
   events,
-  requestedRule,
-  onRequestHandled,
+  refreshKey = 0,
 }: {
   events: EventMeta[];
-  requestedRule?: string | null;
-  onRequestHandled?: () => void;
+  refreshKey?: number;
 }) {
   const toast = useToast();
   const [confirm, confirmEl] = useConfirm();
-  const [creating, setCreating] = useState(() => !!requestedRule);
+  const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<Set<string>>(new Set());
 
-  useEffect(() => {
-    if (requestedRule) setCreating(true);
-  }, [requestedRule]);
-
-  const { data, loading, error, reload } = useReloadable<{ rows: SilenceRow[] }>(() =>
-    adminGet("/alerts/silences"),
+  const { data, loading, error, reload } = useReloadable<{ rows: SilenceRow[] }>(
+    () => adminGet("/alerts/silences"),
+    [refreshKey],
   );
   const rows = data?.rows ?? [];
 
@@ -168,27 +163,24 @@ export function SilencesTab({
         onOpenChange={setCreating}
         events={events}
         onCreated={reload}
-        initialRuleId={requestedRule ?? ""}
-        onInitialRuleApplied={onRequestHandled}
+        initialRuleId=""
       />
     </div>
   );
 }
 
-function CreateSilenceModal({
+export function CreateSilenceModal({
   open,
   onOpenChange,
   events,
   onCreated,
-  initialRuleId,
-  onInitialRuleApplied,
+  initialRuleId = "",
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   events: EventMeta[];
   onCreated: () => void;
-  initialRuleId: string;
-  onInitialRuleApplied?: () => void;
+  initialRuleId?: string;
 }) {
   const toast = useToast();
   const [eventType, setEventType] = useState("");
@@ -199,10 +191,10 @@ function CreateSilenceModal({
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    if (!open || !initialRuleId) return;
+    if (!open) return;
     setRuleId(initialRuleId);
-    onInitialRuleApplied?.();
-  }, [initialRuleId, onInitialRuleApplied, open]);
+    setEndsAt(toLocalDatetimeInput(new Date(Date.now() + 60 * 60 * 1000)));
+  }, [initialRuleId, open]);
 
   const reset = () => {
     setEventType("");
@@ -273,17 +265,17 @@ function CreateSilenceModal({
             ))}
           </NativeSelect>
         </Field>
-        <Field label="严重度(可选)">
+        <Field label="严重度（可选）">
           <NativeSelect value={severity} onChange={(e) => setSeverity(e.target.value)}>
             <option value="">—</option>
             {SEVERITY_MIN_OPTIONS.map((o) => (
               <option key={o.value} value={o.value}>
-                {o.value}
+                {SEVERITY_LABEL[o.value]}
               </option>
             ))}
           </NativeSelect>
         </Field>
-        <Field label="rule_id(可选,用于静默 polled 规则)">
+        <Field label="规则编号（可选，用于静默轮询规则）">
           <Input value={ruleId} maxLength={64} placeholder="如 account_pool.all_down" onChange={(e) => setRuleId(e.target.value)} />
         </Field>
         <Field label="结束时间">

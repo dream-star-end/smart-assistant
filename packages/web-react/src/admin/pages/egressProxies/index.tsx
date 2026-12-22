@@ -1,18 +1,16 @@
 import { CheckCircle2, CircleSlash, Network, Plus, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Button, useConfirm, useToast } from "../../../components/ui";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Badge, Button, Switch, useConfirm, useToast } from "../../../components/ui";
 import {
-  ChartCard,
   type Column,
   DataTable,
   FilterBar,
   PageHeader,
+  SearchInput,
   SelectFilter,
   StatCard,
   StatCardRow,
   TimeAgo,
-  donutConfig,
-  useChart,
 } from "../../components";
 import { ApiError, adminGet, adminSend, apiErrorMessage } from "../../lib/adminApi";
 import { getAdminPage } from "../../routesMeta";
@@ -20,6 +18,10 @@ import { EgressProxyFormModal } from "./EgressProxyFormModal";
 import { type EgressProxyRow, EGRESS_STATUSES } from "./types";
 
 const STATUS_KEY = "admin_ep_status";
+const EGRESS_STATUS_LABELS: Record<string, string> = {
+  active: "可用",
+  disabled: "已停用",
+};
 
 function errMsg(e: unknown): string {
   return apiErrorMessage(e, "请求失败");
@@ -34,6 +36,8 @@ export default function EgressProxiesPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string>(() => sessionStorage.getItem(STATUS_KEY) || "");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [togglingId, setTogglingId] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   const refresh = useCallback(() => setTick((t) => t + 1), []);
 
@@ -70,7 +74,42 @@ export default function EgressProxiesPage() {
   const total = rows.length;
   const activeN = rows.filter((r) => r.status === "active").length;
   const disabledN = rows.filter((r) => r.status === "disabled").length;
-  const filtered = status ? rows.filter((r) => r.status === status) : rows;
+  const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return rows.filter((r) => {
+      if (status && r.status !== status) return false;
+      if (!q) return true;
+      return (
+        r.label.toLowerCase().includes(q) ||
+        r.url_masked.toLowerCase().includes(q) ||
+        (r.notes ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [rows, status, searchQuery]);
+
+  const activeFilterCount = (searchQuery.trim() ? 1 : 0) + (status ? 1 : 0);
+  const resetFilters = useCallback(() => {
+    setSearchQuery("");
+    setStatus("");
+    sessionStorage.setItem(STATUS_KEY, "");
+  }, []);
+
+  const toggleStatus = useCallback(
+    async (r: EgressProxyRow) => {
+      const next = r.status === "active" ? "disabled" : "active";
+      setTogglingId(r.id);
+      try {
+        await adminSend("PATCH", `/egress-proxies/${encodeURIComponent(r.id)}`, { status: next });
+        toast(`${r.label} ${next === "active" ? "已启用" : "已停用"}`, "success");
+        refresh();
+      } catch (e) {
+        toast(`切换状态失败：${errMsg(e)}`, "error");
+      } finally {
+        setTogglingId(null);
+      }
+    },
+    [toast, refresh],
+  );
 
   const doDelete = useCallback(
     async (r: EgressProxyRow) => {
@@ -95,24 +134,34 @@ export default function EgressProxiesPage() {
   );
 
   const columns: Column<EgressProxyRow>[] = [
-    { key: "label", title: "label", render: (r) => <span className="font-medium">{r.label}</span> },
-    { key: "url_masked", title: "URL(已遮蔽)", render: (r) => <span className="font-mono text-meta break-all">{r.url_masked}</span> },
+    { key: "label", title: "代理名称", render: (r) => <span className="font-medium">{r.label}</span> },
+    {
+      key: "url_masked",
+      title: "出口地址（已遮蔽）",
+      render: (r) => <span className="font-mono text-meta break-all">{r.url_masked}</span>,
+    },
     {
       key: "status",
-      title: "status",
-      width: 96,
-      render: (r) =>
-        r.status === "active" ? (
-          <span className="oc-badge-craft inline-flex items-center gap-1 rounded-full bg-success-soft px-2 py-0.5 text-xs font-medium text-success">
-            active
-          </span>
-        ) : (
-          <span className="oc-badge-craft inline-flex items-center gap-1 rounded-full bg-hover px-2 py-0.5 text-xs font-medium text-muted">
-            disabled
-          </span>
-        ),
+      title: "状态",
+      width: 148,
+      render: (r) => {
+        const isActive = r.status === "active";
+        return (
+          <div className="inline-flex items-center gap-2 whitespace-nowrap">
+            <Switch
+              checked={isActive}
+              disabled={togglingId === r.id}
+              onCheckedChange={() => void toggleStatus(r)}
+              aria-label={`切换代理 ${r.label} 状态`}
+            />
+            <Badge tone={isActive ? "success" : "neutral"}>
+              {EGRESS_STATUS_LABELS[r.status] ?? r.status}
+            </Badge>
+          </div>
+        );
+      },
     },
-    { key: "notes", title: "notes", render: (r) => r.notes || <span className="text-faint">—</span> },
+    { key: "notes", title: "备注", render: (r) => r.notes || <span className="text-faint">—</span> },
     { key: "updated_at", title: "更新时间", width: 120, render: (r) => <TimeAgo value={r.updated_at} className="text-meta" /> },
     {
       key: "actions",
@@ -151,10 +200,10 @@ export default function EgressProxiesPage() {
       />
 
       <StatCardRow cols={3}>
-        <StatCard label="总数" value={total.toLocaleString()} icon={Network} tone="accent" loading={loading} />
-        <StatCard label="active" value={activeN.toLocaleString()} icon={CheckCircle2} tone="success" loading={loading} />
+        <StatCard label="代理总数" value={total.toLocaleString()} icon={Network} tone="accent" loading={loading} />
+        <StatCard label="可用" value={activeN.toLocaleString()} icon={CheckCircle2} tone="success" loading={loading} />
         <StatCard
-          label="disabled"
+          label="已停用"
           value={disabledN.toLocaleString()}
           tone={disabledN > 0 ? "warning" : "neutral"}
           icon={CircleSlash}
@@ -162,16 +211,20 @@ export default function EgressProxiesPage() {
         />
       </StatCardRow>
 
-      <StatusDonut total={total} active={activeN} disabled={disabledN} />
-
-      <FilterBar>
+      <FilterBar activeCount={activeFilterCount} onReset={resetFilters}>
+        <SearchInput
+          value={searchQuery}
+          onChange={setSearchQuery}
+          debounceMs={0}
+          placeholder="搜索代理名称、地址或备注…"
+        />
         <SelectFilter
           label="状态"
           value={status}
           onChange={onStatusChange}
           options={[
             { label: "全部", value: "" },
-            ...EGRESS_STATUSES.map((s) => ({ label: s, value: s })),
+            ...EGRESS_STATUSES.map((s) => ({ label: EGRESS_STATUS_LABELS[s] ?? s, value: s })),
           ]}
         />
       </FilterBar>
@@ -186,7 +239,7 @@ export default function EgressProxiesPage() {
           rows={filtered}
           rowKey={(r) => r.id}
           loading={loading}
-          emptyTitle="尚无代理"
+          emptyTitle={activeFilterCount > 0 ? "没有匹配的出口代理" : "尚无代理"}
         />
       )}
 
@@ -198,33 +251,5 @@ export default function EgressProxiesPage() {
       />
       {confirmEl}
     </div>
-  );
-}
-
-/** 状态构成 donut(active vs disabled)。 */
-function StatusDonut({ total, active, disabled }: { total: number; active: number; disabled: number }) {
-  const ref = useRef<HTMLCanvasElement>(null);
-  const segs = [
-    { label: "active", value: active, token: "success" },
-    { label: "disabled", value: disabled, token: "muted" },
-  ].filter((s) => s.value > 0);
-  useChart(
-    ref,
-    (theme) =>
-      donutConfig(theme, {
-        labels: segs.map((s) => s.label),
-        data: segs.map((s) => s.value),
-        colorTokens: segs.map((s) => s.token),
-      }),
-    [segs.map((s) => `${s.label}:${s.value}`).join("|")],
-  );
-  return (
-    <ChartCard title="状态构成" hint={`共 ${total} 条`} height={220}>
-      {segs.length > 0 ? (
-        <canvas ref={ref} />
-      ) : (
-        <div className="flex h-full items-center justify-center text-sm text-faint">尚无代理</div>
-      )}
-    </ChartCard>
   );
 }

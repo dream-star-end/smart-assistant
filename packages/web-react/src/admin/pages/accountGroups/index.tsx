@@ -1,14 +1,9 @@
-import { CheckCircle2, KeyRound, Layers, MoreHorizontal, Plus, RefreshCw, Server } from "lucide-react";
+import { CheckCircle2, KeyRound, Layers, Plus, RefreshCw, Server } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import {
   Badge,
   Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
   EmptyState,
-  IconButton,
   Switch,
   useConfirm,
   useToast,
@@ -143,7 +138,7 @@ export default function AccountGroupsPage() {
           <EmptyState
             icon={Layers}
             title="暂无分组"
-            hint="新建账号分组以定义容量、权重和 provider / 模型路由边界。"
+            hint="新建账号分组以定义容量、权重和服务商 / 模型路由边界。"
             action={
               <Button size="sm" variant="primary" onClick={() => setFormGroup(null)}>
                 <Plus size={15} /> 新建分组
@@ -204,34 +199,16 @@ function GroupCard({
       icon={isRelay ? Server : KeyRound}
       iconTone={isRelay ? "info" : "accent"}
       className="oc-surface-card-hover"
-      action={
-        <div className="flex items-center gap-2">
-          <Switch checked={g.enabled} onCheckedChange={onToggle} aria-label="启用分组" />
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <IconButton size="sm" shape="square" aria-label="分组操作">
-                <MoreHorizontal size={16} />
-              </IconButton>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={onEdit}>编辑</DropdownMenuItem>
-              {isRelay && <DropdownMenuItem onSelect={onCreds}>中转站凭据</DropdownMenuItem>}
-              <DropdownMenuItem onSelect={onDelete} className="text-danger">
-                删除
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      }
+      action={<Switch checked={g.enabled} onCheckedChange={onToggle} aria-label="启用分组" />}
       bodyClassName="flex flex-col gap-3"
     >
       <div>
-        <KeyValue label="provider" value={<span className="font-mono">{g.provider}</span>} />
+        <KeyValue label="服务商" value={<span className="font-mono">{g.provider}</span>} />
         <KeyValue label="类型" value={ACCOUNT_GROUP_KIND_LABEL[g.kind] ?? g.kind} />
         <KeyValue label="优先级" value={<span className="tabular-nums">{g.priority}</span>} />
         <KeyValue
-          label="启用"
-          value={<Badge tone={g.enabled ? "success" : "neutral"}>{g.enabled ? "enabled" : "disabled"}</Badge>}
+          label="状态"
+          value={<Badge tone={g.enabled ? "success" : "neutral"}>{g.enabled ? "已启用" : "已停用"}</Badge>}
         />
       </div>
       <div className="oc-surface-recessed rounded-xl p-3">

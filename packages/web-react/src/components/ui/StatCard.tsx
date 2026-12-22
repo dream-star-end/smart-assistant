@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, type LucideIcon, Minus } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronRight, type LucideIcon, Minus } from "lucide-react";
 import type { KeyboardEvent, ReactNode } from "react";
 import { Card } from "./Card";
 import { Skeleton } from "./Skeleton";
@@ -84,10 +84,23 @@ export function StatCard({
       tabIndex={onClick ? 0 : undefined}
       onClick={onClick}
       onKeyDown={onKeyDown}
-      className={cn("flex items-start justify-between gap-3", onClick && "text-left", className)}
+      className={cn(
+        "flex items-start justify-between gap-3",
+        onClick && "group text-left hover:border-accent/40",
+        className,
+      )}
     >
       <div className="min-w-0">
-        <p className="truncate text-meta font-medium text-muted">{label}</p>
+        <p className={cn("text-meta font-medium text-muted", onClick ? "flex items-center gap-1" : "truncate")}>
+          {label}
+          {onClick && (
+            <ChevronRight
+              size={13}
+              aria-hidden="true"
+              className="shrink-0 text-faint transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-accent"
+            />
+          )}
+        </p>
         <p className="mt-2 text-xl font-semibold leading-none tracking-tight text-fg tabular-nums">{value}</p>
         {(hint || delta) && (
           <div className="mt-2.5 flex items-center gap-2 text-meta">

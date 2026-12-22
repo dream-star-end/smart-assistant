@@ -1,6 +1,6 @@
 import { AlertTriangle, Info, RotateCw, ShieldAlert } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Badge, Button, Modal, useToast } from "../../../components/ui";
+import { Badge, Button, useToast } from "../../../components/ui";
 import { cn } from "../../../lib/utils";
 import {
   type Column,
@@ -14,6 +14,7 @@ import {
   TimeAgo,
 } from "../../components";
 import { adminGet, apiErrorMessage } from "../../lib/adminApi";
+import { AuditDetailSheet, summarizeDetail } from "./detailHelpers";
 import { PayloadShell } from "./diff";
 import {
   SECURITY_EVENT_TYPE_LABELS,
@@ -62,7 +63,7 @@ function severityMeta(type: string): {
   return {
     callout: "oc-callout-info",
     badge: "oc-icon-badge-info",
-    summary: "安全审计事件记录，点击右侧按钮可复制原始 detail 载荷。",
+    summary: "安全审计事件记录，点击右侧按钮可复制原始详情载荷。",
   };
 }
 
@@ -101,11 +102,7 @@ function EventDetail({ row }: { row: SecurityEventRow }) {
         <KeyValue
           label="对象"
           value={
-            row.target ? (
-              <CopyChip value={row.target} />
-            ) : (
-              <span className="text-faint">—</span>
-            )
+            row.target ? <CopyChip value={row.target} /> : <span className="text-faint">—</span>
           }
         />
         <KeyValue
@@ -113,7 +110,7 @@ function EventDetail({ row }: { row: SecurityEventRow }) {
           value={<span className="font-mono text-meta tabular-nums">{row.ip ?? "—"}</span>}
         />
         <KeyValue
-          label="User-Agent"
+          label="客户端标识"
           value={<span className="break-all text-meta text-muted">{row.user_agent ?? "—"}</span>}
         />
         <KeyValue
@@ -126,25 +123,14 @@ function EventDetail({ row }: { row: SecurityEventRow }) {
         />
       </div>
 
-      <PayloadShell title="detail" value={row.detail} />
+      <PayloadShell title="原始详情载荷" value={row.detail} />
     </div>
   );
 }
 
-/** detail 单行截断展示（点行看全 JSON）。 */
-function detailPreview(detail: unknown): string {
-  if (detail == null) return "—";
-  try {
-    const s = JSON.stringify(detail);
-    return s === "{}" ? "—" : s;
-  } catch {
-    return String(detail);
-  }
-}
-
 /**
- * 安全事件（语义三分层第二层）：管理员在被拦路由上的放行等安全相关记录。
- * type 下拉过滤 + keyset「加载更多」；行点开看完整 detail JSON（沿用 diff Modal 模式）。
+ * 安全事件（语义三分层第二层）：管理员在被拦路由上的放行与策略阻断记录。
+ * 列表展示语义摘要，点击行在右侧抽屉连续翻阅完整详情。
  */
 export function SecurityEventsTab() {
   const toast = useToast();
@@ -156,7 +142,7 @@ export function SecurityEventsTab() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
-  const [selected, setSelected] = useState<SecurityEventRow | null>(null);
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
 
   // type / 刷新 变化 → 废弃在飞、重拉第一页。
   useEffect(() => {
@@ -165,6 +151,7 @@ export function SecurityEventsTab() {
     setError(null);
     setRows([]);
     setCursor(null);
+    setSelectedIndex(null);
     (async () => {
       try {
         const data = await adminGet<SecurityEventsResp>("/security-events", {
@@ -203,6 +190,14 @@ export function SecurityEventsTab() {
     }
   };
 
+  const selected =
+    selectedIndex !== null && selectedIndex >= 0 && selectedIndex < rows.length
+      ? rows[selectedIndex]!
+      : null;
+
+  const blockedCount = rows.filter((r) => r.type === "route_blocked").length;
+  const bypassCount = rows.filter((r) => r.type === "route_bypass").length;
+
   const columns: Column<SecurityEventRow>[] = [
     {
       key: "created_at",
@@ -239,11 +234,11 @@ export function SecurityEventsTab() {
     },
     {
       key: "detail",
-      title: "detail",
+      title: "详情摘要",
       render: (r) => {
-        const s = detailPreview(r.detail);
+        const s = summarizeDetail(r.detail);
         return (
-          <span className="block max-w-[18rem] truncate font-mono text-meta text-muted" title={s}>
+          <span className="block max-w-xs truncate text-meta text-muted" title={s}>
             {s}
           </span>
         );
@@ -253,7 +248,7 @@ export function SecurityEventsTab() {
 
   return (
     <div className="flex flex-col gap-4">
-      <FilterBar>
+      <FilterBar activeCount={type ? 1 : 0} onReset={() => setType("")}>
         <SelectFilter label="类型" value={type} options={TYPE_OPTIONS} onChange={setType} />
         <Button
           variant="ghost"
@@ -261,19 +256,31 @@ export function SecurityEventsTab() {
           onClick={() => setReloadTick((t) => t + 1)}
           title="刷新"
           aria-label="刷新"
-          className="oc-icon-btn-tactile"
+          className="oc-icon-btn-tactile max-sm:min-h-11"
         >
           <RotateCw size={15} className={loading ? "animate-spin" : undefined} />
         </Button>
       </FilterBar>
 
-      <div className="oc-callout oc-callout-info flex items-start gap-3 rounded-xl px-4 py-3 text-body leading-relaxed">
-        <span className="oc-icon-badge oc-icon-badge-info mt-0.5 size-7 rounded-lg">
-          <Info size={14} />
-        </span>
-        <p className="min-w-0 flex-1 text-muted">
-          记录管理策略放行与防火墙阻断的安全审计事件；点击任意行展开上下文与完整 detail 载荷。
-        </p>
+      <div className="oc-callout oc-callout-info flex flex-wrap items-center justify-between gap-2 rounded-xl px-4 py-2.5 text-meta text-muted">
+        <div className="flex items-center gap-2">
+          <Info size={14} className="shrink-0 text-info" />
+          <span>记录策略放行与防火墙阻断事件；点击任意行在右侧抽屉连续翻阅完整详情。</span>
+        </div>
+        {!loading && rows.length > 0 && (
+          <div className="flex items-center gap-1.5">
+            {blockedCount > 0 && (
+              <Badge tone="danger" size="sm">
+                阻断 {blockedCount}
+              </Badge>
+            )}
+            {bypassCount > 0 && (
+              <Badge tone="warning" size="sm">
+                放行 {bypassCount}
+              </Badge>
+            )}
+          </div>
+        )}
       </div>
 
       {error && (
@@ -297,7 +304,7 @@ export function SecurityEventsTab() {
         iconTone="danger"
         action={
           !loading && (
-            <span className="oc-badge-craft rounded-full bg-hover px-2.5 py-0.5 font-mono text-caption text-muted tabular-nums">
+            <span className="oc-badge-craft rounded-full bg-hover px-2.5 py-0.5 font-mono text-caption tabular-nums text-muted">
               已加载 {rows.length.toLocaleString("zh-CN")} 条
             </span>
           )
@@ -305,14 +312,14 @@ export function SecurityEventsTab() {
         bodyClassName="p-0"
       >
         <DataTable
+          variant="embedded"
           columns={columns}
           rows={rows}
           rowKey={(r) => r.id}
           loading={loading}
-          onRowClick={(r) => setSelected(r)}
+          onRowClick={(_r, idx) => setSelectedIndex(idx)}
           emptyTitle="暂无安全事件"
           emptyHint="调整过滤条件或稍后再试。"
-          className="rounded-none border-0 shadow-none"
           footer={
             cursor ? (
               <div className="flex justify-center">
@@ -325,19 +332,22 @@ export function SecurityEventsTab() {
         />
       </SectionCard>
 
-      <Modal
+      <AuditDetailSheet
         open={selected !== null}
-        onOpenChange={(o) => !o && setSelected(null)}
+        onClose={() => setSelectedIndex(null)}
         title="安全事件详情"
-        className="max-w-2xl"
-        footer={
-          <Button variant="ghost" onClick={() => setSelected(null)}>
-            关闭
-          </Button>
+        description="支持键盘 ← / → 或底部按钮快捷切换上一条、下一条"
+        icon={ShieldAlert}
+        iconTone="danger"
+        index={selectedIndex ?? -1}
+        total={rows.length}
+        onPrev={() => setSelectedIndex((i) => (i !== null && i > 0 ? i - 1 : i))}
+        onNext={() =>
+          setSelectedIndex((i) => (i !== null && i < rows.length - 1 ? i + 1 : i))
         }
       >
         {selected && <EventDetail row={selected} />}
-      </Modal>
+      </AuditDetailSheet>
     </div>
   );
 }

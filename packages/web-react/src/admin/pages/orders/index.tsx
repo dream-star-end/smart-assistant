@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  ExternalLink,
   Inbox,
   RotateCw,
   ShoppingCart,
@@ -18,7 +19,9 @@ import {
   Spinner,
   useToast,
 } from "../../../components/ui";
+import { cn } from "../../../lib/utils";
 import {
+  AdvancedDetailsSection,
   ChartCard,
   type Column,
   CopyChip,
@@ -45,6 +48,12 @@ const ORDER_STATUS_LABELS: Record<string, string> = {
   refunded: "已退款",
   canceled: "已取消",
 };
+const QUICK_STATUS_PILLS: readonly { value: OrderStatus | ""; label: string }[] = [
+  { value: "", label: "全部" },
+  { value: "pending", label: "待支付" },
+  { value: "paid", label: "已支付" },
+  { value: "refunded", label: "已退款" },
+];
 type BadgeTone = "neutral" | "success" | "warning" | "danger" | "info" | "accent";
 const ORDER_STATUS_TONE: Record<string, BadgeTone> = {
   paid: "success",
@@ -132,12 +141,37 @@ function triggerCsvDownload(text: string, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
+function OrderStatusDonutChart({ statusAgg }: { statusAgg: Array<[string, number]> }) {
+  const donutRef = useRef<HTMLCanvasElement>(null);
+  useChart(
+    donutRef,
+    (theme) =>
+      donutConfig(theme, {
+        labels: statusAgg.map(([k]) => ORDER_STATUS_LABELS[k] ?? k),
+        data: statusAgg.map(([, v]) => v),
+        colorTokens: statusAgg.map(([k]) => ORDER_STATUS_DONUT_TOKEN[k] ?? "muted"),
+      }),
+    [statusAgg],
+  );
+  return (
+    <ChartCard title="支付状态构成" hint="基于当前已加载订单 · 按支付状态分布" height={220}>
+      {statusAgg.length === 0 ? (
+        <div className="flex h-full items-center justify-center text-body text-faint">无订单</div>
+      ) : (
+        <canvas ref={donutRef} />
+      )}
+    </ChartCard>
+  );
+}
+
 function OrderDetailModal({
   orderNo,
   onClose,
+  onNavigate,
 }: {
   orderNo: string | null;
   onClose: () => void;
+  onNavigate: (tab: string, params: Record<string, string>) => void;
 }) {
   const [order, setOrder] = useState<OrderDetail | null>(null);
   const [loading, setLoading] = useState(false);
@@ -168,7 +202,12 @@ function OrderDetailModal({
 
   const payloadText = order?.callback_payload
     ? JSON.stringify(order.callback_payload, null, 2)
-    : "(无 callback,可能未到账或还在 pending)";
+    : "（暂无回调报文，可能尚未到账或仍待支付）";
+
+  const go = (tab: string, params: Record<string, string>) => {
+    onClose();
+    onNavigate(tab, params);
+  };
 
   return (
     <Modal
@@ -178,6 +217,24 @@ function OrderDetailModal({
       }}
       title={orderNo ? `订单 · ${orderNo}` : "订单"}
       className="max-w-xl"
+      footer={
+        order ? (
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="gap-1.5 max-sm:min-h-11"
+              onClick={() => go("ledger", { user: order.user_id })}
+            >
+              <ExternalLink size={14} />
+              查看该用户流水
+            </Button>
+            <Button variant="ghost" size="sm" onClick={onClose} className="max-sm:min-h-11">
+              关闭
+            </Button>
+          </>
+        ) : undefined
+      }
     >
       {loading ? (
         <div className="flex items-center justify-center py-10">
@@ -201,10 +258,15 @@ function OrderDetailModal({
             <KeyValue
               label="用户"
               value={
-                <span>
-                  {order.username ? `${order.username} ` : ""}
-                  <span className="font-mono text-muted">#{order.user_id}</span>
-                </span>
+                <button
+                  type="button"
+                  onClick={() => go("users", { q: order.user_id })}
+                  className="inline-flex items-center gap-1 text-accent hover:underline"
+                  title="在用户管理中查看该用户"
+                >
+                  <span>{order.username ? `${order.username} ` : ""}</span>
+                  <span className="font-mono">#{order.user_id}</span>
+                </button>
               }
             />
             <KeyValue
@@ -224,10 +286,22 @@ function OrderDetailModal({
                 </span>
               }
             />
-            <KeyValue label="创建时间" value={<span className="font-mono tabular-nums">{fmtDateTime(order.created_at)}</span>} />
-            <KeyValue label="支付时间" value={<span className="font-mono tabular-nums">{fmtDateTime(order.paid_at)}</span>} />
-            <KeyValue label="过期时间" value={<span className="font-mono tabular-nums">{fmtDateTime(order.expires_at)}</span>} />
-            <KeyValue label="更新时间" value={<span className="font-mono tabular-nums">{fmtDateTime(order.updated_at)}</span>} />
+            <KeyValue
+              label="创建时间"
+              value={<span className="font-mono tabular-nums">{fmtDateTime(order.created_at)}</span>}
+            />
+            <KeyValue
+              label="支付时间"
+              value={<span className="font-mono tabular-nums">{fmtDateTime(order.paid_at)}</span>}
+            />
+            <KeyValue
+              label="过期时间"
+              value={<span className="font-mono tabular-nums">{fmtDateTime(order.expires_at)}</span>}
+            />
+            <KeyValue
+              label="更新时间"
+              value={<span className="font-mono tabular-nums">{fmtDateTime(order.updated_at)}</span>}
+            />
             {order.ledger_id && (
               <KeyValue
                 label="积分流水"
@@ -242,7 +316,9 @@ function OrderDetailModal({
           </div>
           <div className="oc-code-shell">
             <div className="oc-code-shell-header flex items-center justify-between px-3.5 py-2">
-              <span className="text-caption font-medium text-muted">callback_payload(支付方原始回调)</span>
+              <span className="text-caption font-medium text-muted">
+                支付方原始回调（callback_payload）
+              </span>
               <span className="oc-badge-craft rounded-md bg-surface px-1.5 py-0.5 font-mono text-micro text-faint">
                 JSON
               </span>
@@ -261,7 +337,7 @@ function OrderDetailModal({
 
 export default function OrdersPage() {
   const meta = getAdminPage("orders");
-  const { params } = useAdminRoute();
+  const { params, navigate } = useAdminRoute();
   const toast = useToast();
 
   const initStatus = (ORDER_STATUSES as readonly string[]).includes(params.status ?? "")
@@ -271,6 +347,21 @@ export default function OrdersPage() {
   const [userId, setUserId] = useState(params.user ?? "");
   const [dStatus, setDStatus] = useState<OrderStatus | "">(initStatus);
   const [dUser, setDUser] = useState(params.user ?? "");
+
+  const lastParamsKey = useRef(`${params.status ?? ""}|${params.user ?? ""}`);
+  useEffect(() => {
+    const nextKey = `${params.status ?? ""}|${params.user ?? ""}`;
+    if (nextKey === lastParamsKey.current) return;
+    lastParamsKey.current = nextKey;
+    const nextStatus = (ORDER_STATUSES as readonly string[]).includes(params.status ?? "")
+      ? (params.status as OrderStatus)
+      : "";
+    const nextUser = params.user ?? "";
+    setStatus(nextStatus);
+    setDStatus(nextStatus);
+    setUserId(nextUser);
+    setDUser(nextUser);
+  }, [params.status, params.user]);
 
   const [rows, setRows] = useState<OrderRow[]>([]);
   const [cursor, setCursor] = useState<{ createdAt: string | null; id: string | null }>({
@@ -313,10 +404,9 @@ export default function OrdersPage() {
     return () => {
       alive = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status, userId, reloadTick]);
 
-  // KPI 独立失败,不阻塞列表。
+  // KPI 独立失败，不阻塞列表。
   useEffect(() => {
     let alive = true;
     adminGet<{ kpi: OrdersKpi }>("/orders/kpi")
@@ -352,16 +442,24 @@ export default function OrdersPage() {
     }
   };
 
+  const selectStatus = (next: OrderStatus | "") => {
+    setDStatus(next);
+    setStatus(next);
+  };
+
   const apply = () => {
     setStatus(dStatus);
     setUserId(dUser.trim());
   };
+
   const clear = () => {
     setDStatus("");
     setDUser("");
     setStatus("");
     setUserId("");
   };
+
+  const activeFilterCount = Number(Boolean(status)) + Number(Boolean(userId.trim()));
 
   const exportCsv = async () => {
     setExporting(true);
@@ -385,18 +483,6 @@ export default function OrdersPage() {
     return [...by.entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
   }, [rows]);
 
-  const donutRef = useRef<HTMLCanvasElement>(null);
-  useChart(
-    donutRef,
-    (theme) =>
-      donutConfig(theme, {
-        labels: statusAgg.map(([k]) => ORDER_STATUS_LABELS[k] ?? k),
-        data: statusAgg.map(([, v]) => v),
-        colorTokens: statusAgg.map(([k]) => ORDER_STATUS_DONUT_TOKEN[k] ?? "muted"),
-      }),
-    [statusAgg],
-  );
-
   const statusOptions = [
     { label: "全部状态", value: "" as const },
     ...ORDER_STATUSES.map((s) => ({ label: ORDER_STATUS_LABELS[s], value: s })),
@@ -405,36 +491,53 @@ export default function OrdersPage() {
   const columns: Column<OrderRow>[] = [
     {
       key: "order_no",
-      title: "order_no",
-      cellClassName: "font-mono text-meta",
-      render: (r) => r.order_no,
+      title: "订单号",
+      cellClassName: "whitespace-nowrap",
+      render: (r) => <CopyChip value={r.order_no} />,
     },
     {
       key: "user_id",
       title: "用户",
+      cellClassName: "whitespace-nowrap",
       render: (r) => (
-        <span>
-          {r.username ? `${r.username} ` : ""}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            navigate("users", { q: r.user_id });
+          }}
+          className="inline-flex items-center gap-1 text-left transition-colors hover:text-accent hover:underline"
+          title="在用户管理中查看该用户"
+        >
+          {r.username && <span className="max-w-[120px] truncate">{r.username}</span>}
           <span className="font-mono text-meta text-muted">#{r.user_id}</span>
-        </span>
+        </button>
       ),
     },
     {
       key: "provider",
       title: "支付通道",
+      cellClassName: "whitespace-nowrap",
       render: (r) => <Badge tone="neutral">{formatOrderProvider(r.provider)}</Badge>,
     },
     {
       key: "amount_cents",
       title: "金额",
       align: "right",
-      cellClassName: "tabular-nums",
+      cellClassName: "whitespace-nowrap font-medium tabular-nums",
       render: (r) => fmtCents(r.amount_cents),
     },
-    { key: "credits", title: "积分", align: "right", cellClassName: "tabular-nums text-muted", render: (r) => r.credits },
+    {
+      key: "credits",
+      title: "积分",
+      align: "right",
+      cellClassName: "whitespace-nowrap tabular-nums text-muted",
+      render: (r) => r.credits,
+    },
     {
       key: "status",
       title: "状态",
+      cellClassName: "whitespace-nowrap",
       render: (r) => (
         <Badge tone={ORDER_STATUS_TONE[r.status] ?? "neutral"}>
           {ORDER_STATUS_LABELS[r.status] ?? r.status}
@@ -443,20 +546,21 @@ export default function OrdersPage() {
     },
     {
       key: "paid_at",
-      title: "paid_at",
-      cellClassName: "font-mono text-meta tabular-nums text-muted",
+      title: "支付时间",
+      cellClassName: "whitespace-nowrap font-mono text-meta tabular-nums text-muted",
       render: (r) => fmtDateTime(r.paid_at),
     },
     {
       key: "created_at",
-      title: "created_at",
-      cellClassName: "font-mono text-meta tabular-nums text-muted",
+      title: "创建时间",
+      cellClassName: "whitespace-nowrap font-mono text-meta tabular-nums text-muted",
       render: (r) => fmtDateTime(r.created_at),
     },
     {
       key: "actions",
       title: "操作",
       align: "right",
+      cellClassName: "whitespace-nowrap",
       render: (r) => (
         <Button
           variant="ghost"
@@ -497,15 +601,17 @@ export default function OrdersPage() {
           icon={Clock}
           label="24h 卡单"
           value={kpi ? kpi.pending_overdue_24h : "—"}
-          hint="超时未支付"
+          hint="点击筛选待支付订单"
           tone={kpi && kpi.pending_overdue_24h > 0 ? "warning" : "success"}
+          onClick={() => selectStatus("pending")}
         />
         <StatCard
           icon={AlertCircle}
           label="累计卡单"
           value={kpi ? kpi.pending_overdue : "—"}
-          hint="pending 超时"
+          hint="超时未支付累计"
           tone={kpi && kpi.pending_overdue > 0 ? "warning" : "success"}
+          onClick={() => selectStatus("pending")}
         />
         <StatCard
           icon={TriangleAlert}
@@ -520,24 +626,43 @@ export default function OrdersPage() {
           value={kpi ? kpi.paid_24h_count : "—"}
           hint={kpi ? fmtCents(kpi.paid_24h_amount_cents) : undefined}
           tone="success"
+          onClick={() => selectStatus("paid")}
         />
       </StatCardRow>
 
-      <ChartCard title="支付状态构成" hint="当前视图 · 按 status">
-        {statusAgg.length === 0 ? (
-          <div className="flex h-full items-center justify-center text-body text-faint">无订单</div>
-        ) : (
-          <canvas ref={donutRef} />
-        )}
-      </ChartCard>
+      <div className="flex flex-col gap-2.5">
+        <fieldset
+          aria-label="快捷订单状态筛选"
+          className="m-0 flex min-w-0 flex-wrap items-center gap-1.5 border-0 p-0"
+        >
+          {QUICK_STATUS_PILLS.map((pill) => {
+            const active = status === pill.value;
+            return (
+              <button
+                key={pill.value || "all"}
+                type="button"
+                aria-pressed={active}
+                onClick={() => selectStatus(pill.value)}
+                className={cn(
+                  "oc-btn-tactile rounded-full px-3.5 py-1.5 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "[@media(hover:none)]:min-h-11 [@media(hover:none)]:px-4",
+                  active
+                    ? "oc-surface-card font-semibold text-accent"
+                    : "oc-surface-recessed font-medium text-muted hover:bg-hover hover:text-fg",
+                )}
+              >
+                {pill.label}
+              </button>
+            );
+          })}
+        </fieldset>
 
-      <div className="flex flex-col gap-3">
-        <FilterBar>
+        <FilterBar activeCount={activeFilterCount} onReset={clear}>
           <SelectFilter
             label="状态"
             value={dStatus}
             options={statusOptions}
-            onChange={(v) => setDStatus(v as OrderStatus | "")}
+            onChange={(v) => selectStatus(v as OrderStatus | "")}
           />
           <Input
             value={dUser}
@@ -548,12 +673,17 @@ export default function OrdersPage() {
               if (e.key === "Enter") apply();
             }}
           />
-          <Button variant="primary" size="sm" onClick={apply}>
+          <Button variant="primary" size="sm" onClick={apply} className="max-sm:min-h-11">
             查询
           </Button>
-          <Button variant="ghost" size="sm" onClick={clear}>
-            清空过滤
-          </Button>
+          <span
+            className={cn(
+              "text-meta text-faint tabular-nums",
+              activeFilterCount === 0 && "ml-auto",
+            )}
+          >
+            {!loading ? `已加载 ${rows.length}${done ? "" : "+"} 条` : ""}
+          </span>
         </FilterBar>
 
         {error ? (
@@ -591,7 +721,18 @@ export default function OrdersPage() {
         )}
       </div>
 
-      <OrderDetailModal orderNo={detailOrderNo} onClose={() => setDetailOrderNo(null)} />
+      <AdvancedDetailsSection
+        title="支付状态构成分析"
+        hint="按当前视图已加载订单汇总各支付状态占比，按需展开"
+      >
+        <OrderStatusDonutChart statusAgg={statusAgg} />
+      </AdvancedDetailsSection>
+
+      <OrderDetailModal
+        orderNo={detailOrderNo}
+        onClose={() => setDetailOrderNo(null)}
+        onNavigate={(tab, p) => navigate(tab, p)}
+      />
     </div>
   );
 }

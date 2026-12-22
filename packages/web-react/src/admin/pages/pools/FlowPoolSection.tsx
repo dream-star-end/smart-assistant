@@ -3,6 +3,7 @@ import { useState, useRef } from "react";
 import { LazyBoundary } from "../../../components/ChunkErrorBoundary";
 import { Button, useToast } from "../../../components/ui";
 import { createRetryableLazy } from "../../../components/ui/retryableLazy";
+import { TimeAgo } from "../../components";
 import { adminSend, apiErrorMessage } from "../../lib/adminApi";
 import type { FlowPoolView } from "./types";
 
@@ -73,7 +74,7 @@ export function FlowPoolSection({ view, refresh }: { view: FlowPoolView; refresh
     }
   };
   return (
-    <section aria-label="Google Flow 服务池" className="flex flex-col gap-3 rounded-xl border border-border p-4">
+    <section aria-label="Google Flow 服务池" className="oc-surface-card flex flex-col gap-3 rounded-xl p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <span className="oc-icon-badge oc-icon-badge-accent size-8 rounded-lg"><Clapperboard size={16} /></span>
@@ -99,7 +100,11 @@ export function FlowPoolSection({ view, refresh }: { view: FlowPoolView; refresh
                 自动清理 · 待处理 {m.retention.pending} · 已清理 {m.retention.cleaned} · 待核查 {m.retention.review}
               </p>
             )}
-            {m.checkedAt && <p className="text-meta text-muted">上次验证 {new Date(m.checkedAt).toLocaleString()}</p>}
+            {m.checkedAt && (
+              <p className="text-meta text-muted">
+                上次验证 <TimeAgo value={m.checkedAt} className="text-meta" />
+              </p>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
           {verified?.slot === m.slot && !m.music && (
