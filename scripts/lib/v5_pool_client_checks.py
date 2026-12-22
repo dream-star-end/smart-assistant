@@ -139,6 +139,11 @@ class Client(unittest.TestCase):
             self.assertEqual(args[0][0], pool.HOST)
             self.assertTrue(args[0][1].endswith('&& npm run typecheck --workspace packages/web-react'))
             self.assertFalse(any(k.startswith('OC_HOST_') for k in kw['env']))
+            # This spelling is shared with the host's cold sibling lock and
+            # managed-worktree heap selection. No prefix or guest argv change.
+            self.assertEqual(tree.local('root-ts'), 18)
+            self.assertEqual(cmd.call_args.args[0], [
+                pool.HOST, f'cd {tree.path} && node_modules/.bin/tsc -b'])
 
     def test_unix_socket_and_bound_metadata(self):
         req = dict(v=1, nonce='a' * 32, profile='kernel', snapshot=PIN)

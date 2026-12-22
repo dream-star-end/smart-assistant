@@ -5,7 +5,7 @@
 //
 // Node ESM requires a file extension on relative imports; tsx does not.
 // After emit, rewrite extension-less relative specifiers to `.js`.
-import { buildTurnGeneration } from "./build-turn-generation.mjs";
+import { buildTurnGeneration, checkTurnImports } from "./build-turn-generation.mjs";
 import { createRequire } from "node:module";
 import {
   existsSync,
@@ -162,11 +162,13 @@ async function compilePkg(pkg) {
     platform: "node",
     target: "node20",
     logLevel: "warning",
+    metafile: true,
     write: true,
   });
   if (result.errors.length) {
     throw new Error(`esbuild failed for ${pkg}`);
   }
+  checkTurnImports(repoRoot, result.metafile.outputs);
   for (const f of walkAssets(src)) {
     const rel = relative(src, f);
     const dest = join(out, rel);

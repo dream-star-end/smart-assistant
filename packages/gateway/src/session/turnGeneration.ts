@@ -7,12 +7,14 @@ import { createHash } from 'node:crypto'
 import { lstat, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { peekProjection, type PeekProjection } from '../assistant/peekProjection.js'
 
 // Defined only by the selfhost daemon bundler. A shared gateway import must
 // never give a host daemon the container's hot-code loader.
 declare const __OC_SELFHOST_DAEMON__: boolean
 
 export interface TurnCore {
+  peekProjection: PeekProjection
   submit: typeof import('../sessionSubmit.js').submit
   runOneTurnWithRetry: typeof import('../sessionTurnRunner.js').runOneTurnWithRetry
   _runOneTurn: typeof import('../sessionTurnRunner.js')._runOneTurn
@@ -38,6 +40,7 @@ export function isTurnCore(value: unknown): value is TurnCore {
   const mod = value as Partial<TurnCore> | null
   return typeof mod?.submit === 'function' && typeof mod.runOneTurnWithRetry === 'function'
     && typeof mod._runOneTurn === 'function'
+    && typeof mod.peekProjection?.select === 'function' && typeof mod.peekProjection.project === 'function'
 }
 
 async function readSealed(path: string, max: number): Promise<Buffer> {
@@ -160,6 +163,12 @@ export class TurnGenerations {
     return this.scope.getStore()?.core
   }
 
+  // Snapshot once per independent read, not once per await. A boot pin has
+  // no core; do not accidentally advance such a pin to the current module.
+  peekProjection(): PeekProjection {
+    return (this.scope.getStore() ?? this.current).core?.peekProjection ?? peekProjection
+  }
+
   serves(target: string): boolean {
     return this.state === 'ready' && this.current.release === target
   }
@@ -180,6 +189,10 @@ export class TurnGenerations {
 let runtime: TurnGenerations | undefined
 
 export function turnRuntime(): TurnGenerations | undefined { return runtime }
+
+export function snapshotPeekProjection(): PeekProjection {
+  return runtime?.peekProjection() ?? peekProjection
+}
 
 export function startTurnRuntime(): void {
   if (typeof __OC_SELFHOST_DAEMON__ !== 'undefined' && __OC_SELFHOST_DAEMON__) return

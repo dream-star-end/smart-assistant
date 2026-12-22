@@ -1,12 +1,86 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import * as esbuild from 'esbuild'
+import { buildTurnGeneration, checkTurnImports } from '../../packages/cli/scripts/build-turn-generation.mjs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 const repo = fileURLToPath(new URL('../../', import.meta.url))
+
+test('resident consumers cannot call a generation helper outside the dispatch points', () => {
+  const edge = (from, to) => checkTurnImports(repo, {
+    ['packages/gateway/dist/' + from + '.js']: { imports: [{ path: to }] },
+  })
+  edge('sessionManager', './sessionSubmit.js')
+  edge('session/turnGeneration', '../assistant/peekProjection.js')
+  edge('session/submitContextPrep', '../inbound/appDevelopmentMode.js')
+  assert.throws(() => edge('inbound/finalizeInbound', './appDevelopmentMode.js'), /Unpinned/)
+  assert.throws(() => edge('routes/assistant', '../assistant/peekProjection'), /Unpinned/)
+  assert.throws(() => edge('sessionManager', './session/submitLifecycle.js'), /Unpinned/)
+})
+
+test('hot edits change the artifact; session creation, admission and error identity remain ABI inputs', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'oc-turn-abi-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const dist = join(root, 'packages/gateway/dist')
+  for (const dir of ['inbound', 'session', 'assistant']) mkdirSync(join(dist, dir), { recursive: true })
+  const put = (name, body) => writeFileSync(join(dist, name + '.js'), body)
+  const resident = n => `
+    export const getOrCreate = () => ${n}, _getOrCreateExclusive = getOrCreate,
+      finishIdleUnderLock = getOrCreate, recordExternalTurn = getOrCreate,
+      beginExternalTurn = getOrCreate, _resumeIdFor = getOrCreate, _resolveDurableResumeId = getOrCreate;
+    export { submit } from './session/submitContextPrep.js';`
+  put('sessionSubmit', resident(1))
+  put('sessionTurnRunner', `
+    export const runOneTurnWithRetry = () => 1, _runOneTurn = runOneTurnWithRetry,
+      isNativeEngineTransientContinuationSafe = () => true, LogicalTurnInterruptError = Error;
+  `)
+  const helpers = ['turnEvents', 'turnTerminal', 'turnFinalizer', 'turnCompletedPersist',
+    'turnRetryLoop', 'runnerFailure', 'submitLifecycle']
+  for (const name of helpers) put('session/' + name, 'export const ' + name + ' = () => 1')
+  put('session/submitContextPrep', helpers.map(x => `import { ${x} } from './${x}.js';`).join('\n') +
+    `import { prompt } from '../inbound/appDevelopmentMode.js';
+    export const submit = () => [${helpers.join(',')}, prompt()];`)
+  put('inbound/appDevelopmentMode', `import { skill } from './buildModeSkills.js';
+    import { context } from './buildModeContext.js'; export const prompt = () => skill() + context();`)
+  put('inbound/buildModeContext', 'export const context = () => "cwd"')
+  put('inbound/buildModeSkills', 'export const skill = () => "app"')
+  put('assistant/peekProjection', 'export const peekProjection = { select: () => 1, project: () => 1 }')
+  put('inbound/buildModeAdmission', 'export const admit = () => false')
+  put('session/turnIdleTimeoutError', 'export class TurnIdleTimeoutError extends Error {}')
+  const walk = dir => readdirSync(dir, { withFileTypes: true })
+    .flatMap(e => e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)])
+  async function compile() {
+    const file = await buildTurnGeneration({ root, esbuild, walk })
+    return { abi: readFileSync(join(dist, 'turn-core.abi'), 'utf8'), code: readFileSync(file, 'utf8') }
+  }
+  let old = await compile()
+  assert.deepEqual(await compile(), old)
+  for (const [name, body] of [
+    ['inbound/buildModeSkills', 'export const skill = () => "website"'],
+    ['assistant/peekProjection', 'export const peekProjection = { select: () => 2, project: () => 1 }'],
+    ['session/submitLifecycle', 'export const submitLifecycle = () => 2'],
+  ]) {
+    put(name, body)
+    const next = await compile()
+    assert.equal(next.abi, old.abi, name)
+    assert.notEqual(next.code, old.code, name)
+    old = next
+  }
+  for (const [name, body] of [
+    ['sessionSubmit', resident(2)],
+    ['inbound/buildModeAdmission', 'export const admit = () => true'],
+    ['session/turnIdleTimeoutError', 'export class TurnIdleTimeoutError extends TypeError {}'],
+  ]) {
+    put(name, body)
+    const next = await compile()
+    assert.notEqual(next.abi, old.abi, name)
+    old = next
+  }
+})
 const deploy = readFileSync(join(repo, 'scripts/deploy-v5-selfhost.sh'), 'utf8')
 const build = deploy.match(/^build_platform_bundle\(\) \{[\s\S]*?^\}/m)?.[0]
 assert.ok(build)

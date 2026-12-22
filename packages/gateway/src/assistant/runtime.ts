@@ -609,7 +609,7 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
           audit: event => gw.log.info('personal session coordination', event),
           owner: (uid, id) => ownerWithMasterBridge(strictBridge, gw, inbox, uid, id),
           list: (uid, archived, limit) => listSessionsWithMasterBridge(strictBridge, uid, archived, limit),
-          peek: (uid, id, limit) => peekWithMasterBridge(strictBridge, uid, id, limit),
+          peek: (uid, id, limit, projection) => peekWithMasterBridge(strictBridge, uid, id, limit, projection),
           send: createAssistantSendFn(strictBridge, ports),
         }
       : undefined
@@ -776,7 +776,7 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     sendJson: (res, status, result) => gw.sendJson(res, status, result),
     getUserId: req => normalizeUserId(gw.getUserId(req)),
     list: (userId, includeArchived, limit) => listSessionsWithMasterBridge(masterBridge, userId, includeArchived, limit),
-    peek: (userId, id, limit) => peekWithMasterBridge(masterBridge, userId, id, limit),
+    peek: (userId, id, limit, projection) => peekWithMasterBridge(masterBridge, userId, id, limit, projection),
     archive: (userId, id, archived) => archiveWithMasterBridge(masterBridge, userId, id, archived),
     async create(userId, id, title, agentId) {
       const now = Date.now()

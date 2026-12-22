@@ -59,8 +59,8 @@ export function scopePersonalCoordination(
       port.audit(event)
       return rows.map(row => ({ ...row, runningHere: activity(row) }))
     },
-    async peek(uid, id, limit) {
-      const messages = await port.peek(uid, id, limit)
+    async peek(uid, id, limit, projection) {
+      const messages = await port.peek(uid, id, limit, projection)
       recheck()
       port.audit(event)
       return messages

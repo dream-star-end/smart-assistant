@@ -2,22 +2,48 @@
 // dispatch inbox, model policy, cancellation/error classes or any storage handle.
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
-import { join, relative, resolve, sep } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const modules = [
   'sessionSubmit', 'sessionTurnRunner', 'session/submitContextPrep',
   'session/turnEvents', 'session/turnTerminal', 'session/turnFinalizer',
   'session/turnCompletedPersist', 'session/turnRetryLoop', 'session/runnerFailure',
+  'session/submitLifecycle', 'inbound/appDevelopmentMode', 'inbound/buildModeSkills',
+  'inbound/buildModeContext', 'assistant/peekProjection',
 ]
+
+// A host importing a hot helper directly would silently keep using its boot
+// copy. Only these explicit dispatch points may cross into the closed set.
+const bootEdges = new Map([
+  ['sessionManager', new Set(['sessionSubmit', 'sessionTurnRunner'])],
+  ['session/turnGeneration', new Set(['assistant/peekProjection'])],
+])
+
+export function checkTurnImports(root, outputs) {
+  const dist = join(root, 'packages/gateway/dist')
+  const hot = new Set(modules.map(name => name + '.js'))
+  for (const [output, { imports }] of Object.entries(outputs)) {
+    const file = resolve(root, output)
+    const from = relative(dist, file).split(sep).join('/')
+    if (hot.has(from)) continue
+    for (const entry of imports) {
+      if (!entry.path.startsWith('.')) continue
+      const resolved = relative(dist, resolve(dirname(file), entry.path)).split(sep).join('/')
+      const to = resolved.replace(/\.(?:js|ts)$/, '')
+      if (hot.has(to + '.js') && !bootEdges.get(from.replace(/\.js$/, ''))?.has(to)) {
+        throw new Error('Unpinned turn import: ' + from + ' -> ' + to)
+      }
+    }
+  }
+}
 
 export async function buildTurnGeneration({ root, esbuild, walk }) {
   const dist = join(root, 'packages/gateway/dist')
   const allowed = new Set(modules.map(name => join(dist, name + '.js')))
-  const build = await esbuild.build({
+  const bundle = contents => esbuild.build({
     stdin: {
-      contents: 'export { submit } from "./sessionSubmit.js";' +
-        'export { runOneTurnWithRetry, _runOneTurn } from "./sessionTurnRunner.js";',
+      contents,
       resolveDir: dist, sourcefile: 'turn-entry.js',
     },
     absWorkingDir: root, bundle: true, write: false, platform: 'node',
@@ -47,13 +73,27 @@ export async function buildTurnGeneration({ root, esbuild, walk }) {
       },
     }],
   })
+  const build = await bundle(
+    'export { submit } from "./sessionSubmit.js";' +
+    'export { runOneTurnWithRetry, _runOneTurn } from "./sessionTurnRunner.js";' +
+    'export { peekProjection } from "./assistant/peekProjection.js";',
+  )
   const inputs = new Set(Object.keys(build.metafile.inputs).map(p => resolve(root, p)))
   for (const path of allowed) {
     if (!inputs.has(path)) throw new Error('Unreachable turn module: ' + path)
   }
   // Any change to the host ABI or installed dependencies requires the normal
   // container drain. No "compatible" flag supplied by the candidate is trusted.
-  const hash = createHash('sha256').update('turn-core-v1\0')
+  // The two entry modules also export helpers still called directly by
+  // SessionManager. Hash their tree-shaken closure, not just the filenames:
+  // a change to session creation must not masquerade as a hot submit edit.
+  const resident = await bundle(
+    'export { _getOrCreateExclusive, getOrCreate, finishIdleUnderLock, recordExternalTurn,' +
+    ' beginExternalTurn, _resumeIdFor, _resolveDurableResumeId } from "./sessionSubmit.js";' +
+    'export { LogicalTurnInterruptError, isNativeEngineTransientContinuationSafe } from "./sessionTurnRunner.js";',
+  )
+  const hash = createHash('sha256').update('turn-core-v2\0')
+    .update(createHash('sha256').update(resident.outputFiles[0].contents).digest())
   // A repeat build must not feed its previous output into the host ABI.
   const artifact = join(dist, 'turn-core.mjs')
   const abiFile = join(dist, 'turn-core.abi')

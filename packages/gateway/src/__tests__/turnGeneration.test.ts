@@ -1,10 +1,12 @@
 import * as assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { TurnGenerations, isTurnCore, type TurnCore } from '../session/turnGeneration.js'
+import { peekProjection } from '../assistant/peekProjection.js'
 
 const host = { release: 'rel-111111111111', abi: 'a'.repeat(64), boot: '3'.repeat(12), image: 'sha256:' + '4'.repeat(64) }
 const green = { ...host, version: 1, release: 'rel-222222222222', sha256: 'b'.repeat(64) }
 const core: TurnCore = {
+  peekProjection: Object.freeze({ ...peekProjection }),
   submit: async () => {},
   runOneTurnWithRetry: async () => {},
   _runOneTurn: async () => {},
@@ -63,6 +65,32 @@ test('old turn, same-session overlap and retries are pinned; unrelated work swit
   assert.deepEqual(calls, ['a:start', 'b:start', 'a:finish', 'b:retry'])
   assert.equal(lane.health().pinnedSessions, 0)
   assert.equal(lane.pinned(), undefined)
+})
+
+test('peek reads keep a single projection across refresh, boot overlap and rollback', async () => {
+  const { lane, set } = fixture()
+  const before = lane.peekProjection()
+  const first = latch()
+  const a = lane.run('long', async () => {
+    await first.hold
+    assert.equal(lane.peekProjection(), peekProjection)
+  })
+  await lane.refresh()
+  const candidate = lane.peekProjection()
+  assert.equal(candidate, core.peekProjection)
+  assert.equal(before, peekProjection)
+  await lane.run('long', async () => { assert.equal(lane.peekProjection(), before) })
+  first.open()
+  await a
+  await lane.run('new', async () => {
+    set({ disabled: true })
+    await lane.refresh()
+    assert.equal(lane.peekProjection(), candidate)
+  })
+  assert.equal(lane.peekProjection(), before)
+  assert.equal(lane.health().pinnedSessions, 0)
+  assert.equal(isTurnCore({ ...core, peekProjection: undefined }), false)
+  assert.equal(isTurnCore({ ...core, peekProjection: { select() {} } }), false)
 })
 
 test('fail closed for incompatible or malformed pointers, never import by an arbitrary name', async () => {
