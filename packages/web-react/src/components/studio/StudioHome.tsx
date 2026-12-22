@@ -417,7 +417,7 @@ export function StudioHome(props: {
               <label className="inline-flex max-w-full items-center gap-2 shrink-0">
                 <span>导演</span>
                 <select
-                  className="min-w-0 max-w-full rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[var(--st-stage-fg)] outline-none focus:border-[var(--st-agent)] [&>option]:bg-[var(--st-stage)] [&>option]:text-[var(--st-stage-fg)]"
+                  className="min-w-0 max-w-full rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[var(--st-stage-fg)] max-md:text-base outline-none focus:border-[var(--st-agent)] [&>option]:bg-[var(--st-stage)] [&>option]:text-[var(--st-stage-fg)]"
                   value={chosen}
                   onChange={(e) => setChosen(e.target.value)}
                   disabled={creating || !choices.length}

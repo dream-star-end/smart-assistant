@@ -144,6 +144,10 @@ export function ComposerPlusMenuContent({
     // 菜单打开时预加载技能/资料库二级面板 chunk，点击子面板零感知延迟
     void import("./ComposerPlusAsyncPanels").catch(() => {});
     if (panel !== "root") {
+      // 触屏设备打开二级面板不自动聚焦搜索框，避免立刻弹起虚拟键盘挤压菜单列表
+      if (typeof window.matchMedia === "function" && window.matchMedia("(hover: none)").matches) {
+        return;
+      }
       const raf = window.requestAnimationFrame(() => {
         searchInputRef.current?.focus();
       });
@@ -253,7 +257,7 @@ export function ComposerPlusMenuContent({
           </button>
           <span className="text-body font-semibold text-fg">{title}</span>
         </div>
-        <div className="flex h-8 items-center gap-1.5 rounded-lg border border-border/70 bg-bg/70 px-2 text-meta focus-within:border-border-strong focus-within:bg-surface">
+        <div className="flex min-h-8 items-center gap-1.5 rounded-lg border border-border/70 bg-bg/70 px-2 text-meta focus-within:border-border-strong focus-within:bg-surface max-sm:min-h-10">
           <Search size={13} strokeWidth={1.65} aria-hidden className="shrink-0 text-faint" />
           <input
             ref={searchInputRef}
@@ -269,7 +273,7 @@ export function ComposerPlusMenuContent({
               }
               e.stopPropagation();
             }}
-            className="h-full w-full min-w-0 bg-transparent text-meta text-fg outline-none placeholder:text-faint"
+            className="h-full w-full min-w-0 bg-transparent text-meta text-fg outline-none placeholder:text-faint max-sm:text-base"
           />
         </div>
       </div>
@@ -294,7 +298,9 @@ export function ComposerPlusMenuContent({
         data-testid="composer-plus-menu-content"
         className={cn(
           "oc-surface-popover rounded-2xl p-1.5",
-          panel === "root" ? "w-64" : "w-72",
+          panel === "root"
+            ? "w-64 max-sm:w-[min(calc(100vw-24px),20rem)]"
+            : "w-72 max-sm:w-[min(calc(100vw-24px),22rem)]",
         )}
         // The shared oc-pop-out rule can outrank animate-none. Do not leave
         // items mounted to handle pointerleave after focus has moved away.

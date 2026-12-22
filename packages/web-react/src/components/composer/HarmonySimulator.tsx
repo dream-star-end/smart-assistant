@@ -672,7 +672,7 @@ export function DeviceSimulator({
       >
         {screenNode}
         {notice && hasVisualFrame && (
-          <p role="alert" className="text-center text-caption text-warning-fg">
+          <p role="alert" className="text-center text-caption text-warning">
             {notice}
           </p>
         )}

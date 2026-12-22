@@ -295,7 +295,7 @@ function AppChatModelSelectorSlot(
     <>
     {cloudOnly && (
       <output data-testid="composer-model-cloud-only" title="该模型仅在云端可用"
-        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-caption text-warning-fg">
+        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-caption text-warning">
         <AlertCircle size={13} aria-hidden />
         <span className="max-sm:sr-only">该模型仅在云端可用</span>
       </output>
@@ -531,6 +531,7 @@ export function AppChatComposerSection(
       text: `接着「${title}」继续：\n`,
       nonce: Date.now(),
       mode: "append",
+      ...(from ? { mountedTasks: [{ id: from, title }] } : {}),
       ...(inheritedMode === "app"
         ? { appMode: true }
         : inheritedMode === "website"

@@ -485,7 +485,7 @@ export function SimulatorDock({
             )}
           </div>
           {diagnostics?.lastError && (
-            <p className="mb-1 break-words font-medium text-warning-fg">{diagnostics.lastError}</p>
+            <p className="mb-1 break-words font-medium text-warning">{diagnostics.lastError}</p>
           )}
           {effectiveLogs.length > 0 ? (
             <ol className="max-h-36 space-y-0.5 overflow-y-auto font-mono text-micro">

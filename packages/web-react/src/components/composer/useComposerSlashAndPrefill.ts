@@ -19,6 +19,7 @@ import type { SkillSummary } from "../../lib/types";
 import type {
   ComposerAuthInput,
   ComposerLibraryFileRef,
+  ComposerRecentSession,
   ComposerSkillRef,
 } from "../ComposerPlusMenu";
 import { availableSlashCommands, isImeComposing } from "../chat/composerSteeringHelper";
@@ -37,6 +38,7 @@ export type ComposerPrefill = {
   appMode?: boolean;
   websiteMode?: boolean;
   libraryFiles?: ComposerLibraryFileRef[];
+  mountedTasks?: ComposerRecentSession[];
   media?: MediaRef[];
   editingInfo?: ComposerEditingInfo;
   roundtableHandoff?: RoundtableHandoffPayload;

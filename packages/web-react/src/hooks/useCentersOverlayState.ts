@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { isAssistantPrimarySessionId, type MessageReplyQuote, type RoundtableHandoffPayload } from "@openclaude/protocol/browser";
 import type { MediaRef } from "../lib/chat/frames";
-import type { ComposerLibraryFileRef } from "../components/ComposerPlusMenu";
+import type { ComposerLibraryFileRef, ComposerRecentSession } from "../components/ComposerPlusMenu";
 import type { ImageAnnotationSource } from "../components/ImageAnnotationEditor";
 import type { OrgSection } from "../components/org/orgShared";
 import type { SettingsSection } from "../components/SettingsCenter";
@@ -75,6 +75,7 @@ export type ComposerPrefillState = {
   appMode?: boolean;
   websiteMode?: boolean;
   libraryFiles?: ComposerLibraryFileRef[];
+  mountedTasks?: ComposerRecentSession[];
   media?: MediaRef[];
   editingInfo?: ComposerEditingInfo;
   roundtableHandoff?: RoundtableHandoffPayload;

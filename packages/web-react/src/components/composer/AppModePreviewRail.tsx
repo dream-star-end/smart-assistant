@@ -403,7 +403,7 @@ function Preview({ onDraft, onQuickSend, onSendToAiFix, paneShown = false }: Pro
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-bg/40 px-3 py-1.5 text-caption">
         <div className="flex min-w-0 items-center gap-1.5">
           {platform === "ios" ? (
-            <span className="inline-flex items-center rounded-full bg-warning/15 px-2 py-0.5 text-micro font-medium text-warning-fg">
+            <span className="inline-flex items-center rounded-full bg-warning/15 px-2 py-0.5 text-micro font-medium text-warning">
               需配置 Mac 节点
             </span>
           ) : isProjectBuild ? (

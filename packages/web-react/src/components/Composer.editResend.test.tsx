@@ -103,4 +103,38 @@ describe("Composer 编辑重发", () => {
     expect(screen.queryByRole("button", { name: "取消编辑" })).not.toBeInTheDocument();
     expect(onSend).not.toHaveBeenCalled();
   });
+
+  it("跨环境新建对话预填挂载原会话引用胶囊时，不因 draftKey 切换被清空且发送时携带上下文", async () => {
+    const onSend = vi.fn().mockReturnValue(true);
+    const { rerender } = render(
+      <ToastProvider>
+        <Composer draftKey="u1:sess-origin" onSend={onSend} prefill={null} />
+      </ToastProvider>,
+    );
+
+    const handoffPrefill: ComposerPrefill = {
+      text: "接着「产品评审」继续：\n",
+      nonce: 2001,
+      mode: "append",
+      mountedTasks: [{ id: "sess-origin", title: "产品评审" }],
+    };
+
+    rerender(
+      <ToastProvider>
+        <Composer draftKey="u1:new" onSend={onSend} prefill={handoffPrefill} />
+      </ToastProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("产品评审")).toBeInTheDocument();
+    });
+    const textarea = screen.getByRole("textbox", { name: "消息输入框" }) as HTMLTextAreaElement;
+    expect(textarea.value).toBe("接着「产品评审」继续：\n");
+
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    expect(onSend).toHaveBeenCalledTimes(1);
+    const sentText = String(onSend.mock.calls[0]?.[0] ?? "");
+    expect(sentText).toContain("sess-origin");
+    expect(sentText).toContain("接着「产品评审」继续：");
+  });
 });
