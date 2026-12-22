@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import AppWorkbench from "./AppWorkbench";
+import { DeviceSimulator } from "./HarmonySimulator";
 
 const { post, auth, videoFetch } = vi.hoisted(() => ({ videoFetch: vi.fn(), post: vi.fn(), auth: { snapshot: () => ({ epoch: 3 }) } }));
 vi.mock("../../hooks/useProjectScope", () => ({ useOptionalAuth: () => auth }));
@@ -117,4 +118,153 @@ test("视频只在解码绘制后启控，跨帧手势沿用按下序号，失�
     expect(calls.at(-1)?.op).toBe("stop");
     expect(screen.queryByLabelText("鸿蒙设备实时视频")).toBeNull();
   } finally { ctx.mockRestore(); }
+});
+
+test("卸载时清理 tapRipple 与轮询/超时定时器，卸载后延迟响应不再调度或 setState", async () => {
+  const realSetTimeout = window.setTimeout.bind(window);
+  const realClearTimeout = window.clearTimeout.bind(window);
+  const realSetInterval = window.setInterval.bind(window);
+  const realClearInterval = window.clearInterval.bind(window);
+
+  const pendingTimeouts = new Map<unknown, number | undefined>();
+  const pendingIntervals = new Set<unknown>();
+  const rippleTimerIds: unknown[] = [];
+
+  const setTimeoutSpy = vi.spyOn(window, "setTimeout").mockImplementation(((
+    handler: TimerHandler,
+    timeout?: number,
+    ...args: unknown[]
+  ) => {
+    const holder: { id?: unknown } = {};
+    const wrapped =
+      typeof handler === "function"
+        ? (...cbArgs: unknown[]) => {
+            pendingTimeouts.delete(holder.id);
+            handler(...cbArgs);
+          }
+        : handler;
+    holder.id = realSetTimeout(wrapped, timeout, ...args);
+    pendingTimeouts.set(holder.id, timeout);
+    if (timeout === 320) rippleTimerIds.push(holder.id);
+    return holder.id as number;
+  }) as typeof window.setTimeout);
+
+  const clearTimeoutSpy = vi.spyOn(window, "clearTimeout").mockImplementation((id?: number) => {
+    if (id !== undefined) pendingTimeouts.delete(id);
+    realClearTimeout(id);
+  });
+
+  const setIntervalSpy = vi.spyOn(window, "setInterval").mockImplementation(((
+    handler: TimerHandler,
+    timeout?: number,
+    ...args: unknown[]
+  ) => {
+    const id = realSetInterval(handler, timeout, ...args);
+    pendingIntervals.add(id);
+    return id;
+  }) as typeof window.setInterval);
+
+  const clearIntervalSpy = vi.spyOn(window, "clearInterval").mockImplementation((id?: number) => {
+    if (id !== undefined) pendingIntervals.delete(id);
+    realClearInterval(id);
+  });
+
+  const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+  let enabled = false;
+  let resolveDeferredPoll: ((value: unknown) => void) | null = null;
+  let pollCount = 0;
+  const ops: string[] = [];
+
+  post.mockImplementation((_auth, _path, init) => {
+    const body = JSON.parse(init.body) as { op: string; seq?: number };
+    ops.push(body.op);
+    if (body.op === "availability") return Promise.resolve({ available: true });
+    if (body.op === "enable") {
+      enabled = true;
+      return Promise.resolve({});
+    }
+    if (body.op === "poll") {
+      pollCount += 1;
+      if (pollCount === 1) {
+        return Promise.resolve({
+          stage: "ready",
+          fresh: true,
+          enabled,
+          seq: 1,
+          remaining: 880000,
+          png: "aQ==",
+        });
+      }
+      return new Promise((resolve) => {
+        resolveDeferredPoll = resolve;
+      });
+    }
+    return Promise.resolve({});
+  });
+
+  try {
+    const { unmount } = render(<DeviceSimulator />);
+    const startBtn = screen.getByRole("button", { name: "启动模拟器" });
+    await waitFor(() => expect(startBtn).toBeEnabled());
+    fireEvent.click(startBtn);
+
+    const image = await screen.findByAltText("鸿蒙设备实时画面");
+    fireEvent.load(image);
+
+    fireEvent.click(screen.getByRole("button", { name: "启用操作" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "返回" })).toBeEnabled());
+
+    Object.assign(image, {
+      setPointerCapture: vi.fn(),
+      getBoundingClientRect: () => ({ width: 360, height: 780, top: 20, left: 30 }),
+    });
+    const pointer = (kind: string) =>
+      fireEvent(
+        image,
+        Object.assign(new MouseEvent(kind, { bubbles: true, clientX: 130, clientY: 320 }), {
+          pointerId: 5,
+          isPrimary: true,
+        }),
+      );
+
+    pointer("pointerdown");
+    pointer("pointerup");
+
+    expect(rippleTimerIds).toHaveLength(1);
+    const rippleTimerId = rippleTimerIds[0];
+    expect(pendingTimeouts.has(rippleTimerId)).toBe(true);
+
+    unmount();
+
+    expect(clearTimeoutSpy).toHaveBeenCalledWith(rippleTimerId);
+    expect(pendingTimeouts.size).toBe(0);
+    expect(pendingIntervals.size).toBe(0);
+    expect(ops.at(-1)).toBe("stop");
+
+    const opsAfterUnmount = ops.length;
+    if (resolveDeferredPoll) {
+      resolveDeferredPoll({
+        stage: "ready",
+        fresh: true,
+        enabled: true,
+        seq: 2,
+        remaining: 870000,
+        png: "aQ==",
+      });
+    }
+
+    await new Promise((resolve) => realSetTimeout(resolve, 400));
+
+    expect(pendingTimeouts.size).toBe(0);
+    expect(pendingIntervals.size).toBe(0);
+    expect(ops.length).toBe(opsAfterUnmount);
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
+  } finally {
+    setTimeoutSpy.mockRestore();
+    clearTimeoutSpy.mockRestore();
+    setIntervalSpy.mockRestore();
+    clearIntervalSpy.mockRestore();
+    consoleErrorSpy.mockRestore();
+  }
 });

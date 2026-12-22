@@ -166,6 +166,8 @@ export function DeviceSimulator({
   const handled = useRef<string | undefined>(undefined);
   const canvas = useRef<HTMLCanvasElement>(null);
   const rippleId = useRef(0);
+  const rippleTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
   const loadedSrcRef = useRef("");
   const autoStartedKeyRef = useRef<string | null>(null);
 
@@ -252,19 +254,55 @@ export function DeviceSimulator({
     });
   }
 
+  function clearRippleTimer() {
+    if (rippleTimerRef.current !== null) {
+      window.clearTimeout(rippleTimerRef.current);
+      rippleTimerRef.current = null;
+    }
+  }
+
+  function scheduleSessionTimer(s: Session, fn: () => void, delayMs: number) {
+    if (s.timer !== undefined) {
+      window.clearTimeout(s.timer);
+      s.timer = undefined;
+    }
+    if (!mountedRef.current || job.current !== s) return;
+    s.timer = window.setTimeout(() => {
+      s.timer = undefined;
+      if (!mountedRef.current || job.current !== s) return;
+      fn();
+    }, delayMs);
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (rippleTimerRef.current !== null) {
+        window.clearTimeout(rippleTimerRef.current);
+        rippleTimerRef.current = null;
+      }
+    };
+  }, []);
+
   function stop(s: Session, reason = "", userInitiated = false) {
     if (job.current !== s) return;
     job.current = null;
     onActive?.(false);
-    record("已请求释放");
     s.stream?.abort();
+    if (s.timer !== undefined) {
+      window.clearTimeout(s.timer);
+      s.timer = undefined;
+    }
+    clearRippleTimer();
+    void send(s, "stop").catch(() => undefined);
+    loadedSrcRef.current = "";
+    if (!mountedRef.current) return;
+    record("已请求释放");
     setStreaming(false);
     setHasVideoFrame(false);
-    window.clearTimeout(s.timer);
-    void send(s, "stop").catch(() => undefined);
     setPicture(undefined);
     setDisplayed(0);
-    loadedSrcRef.current = "";
     setState(undefined);
     setActive(false);
     setBusy(false);
@@ -296,7 +334,10 @@ export function DeviceSimulator({
       // Returning to an embedded preview tab after background timer throttling:
       // immediately refresh heartbeat & frame instead of waiting for a throttled timer.
       if (embedded && next && job.current && !job.current.stream) {
-        window.clearTimeout(job.current.timer);
+        if (job.current.timer !== undefined) {
+          window.clearTimeout(job.current.timer);
+          job.current.timer = undefined;
+        }
         void refresh(job.current);
       }
     };
@@ -363,15 +404,15 @@ export function DeviceSimulator({
   async function stream(s: Session) {
     if (!s.stream || !auth) return;
     const renew = async () => {
-      if (job.current !== s) return;
+      if (!mountedRef.current || job.current !== s) return;
       try {
         await send(s, "renew", { seq: s.seq });
-        if (job.current === s) s.timer = window.setTimeout(renew, 12000);
+        scheduleSessionTimer(s, () => void renew(), 12000);
       } catch (e) {
         stop(s, message(e));
       }
     };
-    s.timer = window.setTimeout(renew, 12000);
+    scheduleSessionTimer(s, () => void renew(), 12000);
     try {
       await playVideo(
         auth,
@@ -421,14 +462,14 @@ export function DeviceSimulator({
           }
         }
       }
-      s.timer = window.setTimeout(() => void refresh(s), s.seq ? 500 : 1400);
+      scheduleSessionTimer(s, () => void refresh(s), s.seq ? 500 : 1400);
     } catch (e) {
       if (job.current !== s) return;
       if (isTransientPollError(e) && s.pollErrors < 3) {
         s.pollErrors += 1;
         setNotice("网络波动，正在重连…");
         const backoff = s.pollErrors === 1 ? 1000 : s.pollErrors === 2 ? 2000 : 3500;
-        s.timer = window.setTimeout(() => void refresh(s), backoff);
+        scheduleSessionTimer(s, () => void refresh(s), backoff);
         return;
       }
       stop(s, message(e));
@@ -567,8 +608,11 @@ export function DeviceSimulator({
     const xPct = Math.max(0, Math.min(100, ((e.clientX - b.left) / b.width) * 100));
     const yPct = Math.max(0, Math.min(100, ((e.clientY - b.top) / b.height) * 100));
     const id = ++rippleId.current;
+    clearRippleTimer();
     setTapRipple({ id, xPct, yPct });
-    window.setTimeout(() => {
+    rippleTimerRef.current = window.setTimeout(() => {
+      rippleTimerRef.current = null;
+      if (!mountedRef.current) return;
       setTapRipple((cur) => (cur?.id === id ? null : cur));
     }, 320);
   }

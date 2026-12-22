@@ -17,6 +17,8 @@ export {
   leadingContinuationUtf8Count,
   parseProcStatStartTimeTicks,
   readProcStartTimeTicks,
+  readProcStartTimeTicksAsync,
+  sendVerifiedGroupSignalAsync,
   trailingIncompleteUtf8Count,
 } from './jobRegistry.js'
 export type {
@@ -86,6 +88,7 @@ export type {
 } from './capabilityToken.js'
 
 export {
+  TOOL_BROKER_DEFAULT_ABORT_SETTLE_GRACE_MS,
   TOOL_BROKER_DEFAULT_DETACHED_FALLBACK_MS,
   TOOL_BROKER_DEFAULT_MAX_CONCURRENCY,
   TOOL_BROKER_DEFAULT_MAX_INLINE_PAYLOAD_BYTES,
