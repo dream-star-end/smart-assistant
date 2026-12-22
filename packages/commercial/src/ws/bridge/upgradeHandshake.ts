@@ -226,6 +226,15 @@ async function runUpgradePipeline(
       : undefined, deviceId, proofHash);
 }
 
+function sendFrontendBuildFrame(ws: WebSocket, shared: BridgeSharedState): void {
+  try {
+    const feBuild = shared.deps.getFrontendBuildId?.();
+    if (feBuild) sendJsonSafely(ws, { type: "sys.frontend_build", build: feBuild });
+  } catch (err) {
+    void err;
+  }
+}
+
 function browserReattach(
   ws: WebSocket, shared: BridgeSharedState, uid: bigint,
   role: AccessClaims["role"], telemetry: ClientTelemetryContext, previousContainerId: number,
@@ -321,7 +330,10 @@ export async function attachAuthenticatedPeer(
   containerWs.off("error", onEarlyContainerWsError);
   // Positive acknowledgement before accepting any scoped chat from the new UI.
   // An older gateway that ignores the query string cannot produce this frame.
-  if (deviceId) sendJsonSafely(ws, { type: "sys.desktop_bound", deviceId });
+  if (deviceId) {
+    sendJsonSafely(ws, { type: "sys.desktop_bound", deviceId });
+    sendFrontendBuildFrame(ws, shared);
+  }
   shared.startBridge({
     userWs: ws,
     uid,
@@ -372,13 +384,9 @@ export function createHandleUpgrade(
       return true;
     }
     if (url.pathname !== BRIDGE_WS_PATH) return false;
+    const deferFrontendBuild = url.searchParams.has("device");
     const direct = () => shared.wss.handleUpgrade(req, socket, head, (ws) => {
-      try {
-        const feBuild = shared.deps.getFrontendBuildId?.();
-        if (feBuild) sendJsonSafely(ws, { type: "sys.frontend_build", build: feBuild });
-      } catch (err) {
-        void err;
-      }
+      if (!deferFrontendBuild) sendFrontendBuildFrame(ws, shared);
       const pendingMessages: EarlyMessage[] = [];
       const earlyState: { closed: { code: number; reason: Buffer } | null } = { closed: null };
       const onEarlyMessage = (data: RawData, isBinary: boolean): void => {

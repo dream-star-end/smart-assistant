@@ -96,3 +96,52 @@ test.each(["dev-1", "another-device", null])("require a positive matching device
     socket.stop();
   }
 });
+
+test.each(["dev-1", "another-device", null])(
+  "allow sys.frontend_build before sys.desktop_bound without breaking fail-closed verification (%s)",
+  ack => {
+    vi.useFakeTimers();
+    const wires: string[] = [];
+    const close = vi.fn();
+    let deliver!: (packet: unknown) => void;
+    vi.stubGlobal("WebSocket", class {
+      readyState = 1;
+      onmessage?: (e: { data: string }) => void;
+      constructor() { deliver = packet => this.onmessage?.({ data: JSON.stringify(packet) }); }
+      send(data: string) { wires.push(data); }
+      close() { this.readyState = 3; close(); }
+    });
+    const socket = new ChatSocket({
+      getToken: () => "tok", getAuthEpoch: () => 0,
+      silentRefresh: async epoch => ({ kind: "transient", epoch, retryAfterMs: 500 }),
+      onAuthExpired: () => {}, defaultAgentId: "main",
+    });
+    try {
+      selectSessionDevice("42", "A", "dev-1");
+      socket.selectExecution("42", "dev-1");
+      socket.start();
+      socket.ensureSession("A", "main");
+      socket.setGateReady(true);
+      const frame = JSON.stringify({ type: "inbound.message", peer: { id: "A" } });
+
+      // Server pre-auth build announcement arrives before sys.desktop_bound.
+      deliver({ type: "sys.frontend_build", build: "b54e6b72fae6fafb" });
+      expect(close).not.toHaveBeenCalled();
+      expect(socket.safeWsSend(frame)).toBe(false);
+      expect(wires).toEqual([]);
+
+      deliver(ack ? { type: "sys.desktop_bound", deviceId: ack } : { type: "sys.relay_ready" });
+      if (ack !== "dev-1") {
+        expect(close).toHaveBeenCalledOnce();
+        expect(wires).toEqual([]);
+        return;
+      }
+      expect(close).not.toHaveBeenCalled();
+      const hello = wires.map(raw => JSON.parse(raw)).find(f => f.type === "inbound.hello");
+      expect(hello.peers.map((p: { peerId: string }) => p.peerId)).toEqual(["A"]);
+      expect(socket.safeWsSend(frame)).toBe(true);
+    } finally {
+      socket.stop();
+    }
+  },
+);
