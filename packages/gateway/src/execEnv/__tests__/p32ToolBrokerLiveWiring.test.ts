@@ -1287,7 +1287,7 @@ test('B07: Expired lease replaced with brainGen+1 (old fenced) and read_only tur
   }
 })
 
-test('B08: Disconnect during Gate 4 approval prevents execution on late allow & RemoteLaneToolBroker isolates aborted stuck Cc5ToolHost', async () => {
+test('B08: Disconnect during Gate 4 approval prevents execution on late allow & RemoteLaneToolBroker isolates aborted stuck Cc5ToolHost', { timeout: 15_000 }, async () => {
   const workDir = await mkdtemp(join(tmpdir(), 'oc-p32-b08-'))
   let openedReqId: ((id: string) => void) | null = null
   const runtime = new GatewayToolBrokerRuntime({
@@ -1331,10 +1331,13 @@ test('B08: Disconnect during Gate 4 approval prevents execution on late allow & 
     let stuckClosed = false
     let resetCalls = 0
     let activeHost: LaneToolHostLike
+    let markExecuting!: () => void
+    const executing = new Promise<void>((resolve) => { markExecuting = resolve })
     const stuckHost: LaneToolHostLike = {
       tools: async () => [],
       execute: async () => {
         if (stuckClosed) throw new Error('CC5_TOOLHOST_CLOSED_OR_BUSY')
+        markExecuting()
         return await new Promise(() => {})
       },
       close: async () => { stuckClosed = true },
@@ -1358,7 +1361,9 @@ test('B08: Disconnect during Gate 4 approval prevents execution on late allow & 
       const hangP = laneBroker.executeHostTool({
         host: activeHost, clientToolName: 'Read', arguments: {}, callId: 'b08-hang', authorityTurnId: 't1', turnKey: 'tk1', nativeSessionUuid: 'ns1', readOnly: false,
       })
-      await new Promise<void>((r) => setTimeout(r, 30))
+      // Cancellation during async admission/WAL must not reset a host that
+      // never started. Exercise the stuck-host path only after execute entered.
+      await Promise.race([executing, hangP.then(() => assert.fail('stuck call settled before entering host'))])
       await laneBroker.cancelActive('user_abort')
       const cancelled = await hangP
       assert.equal(cancelled.isError, true)

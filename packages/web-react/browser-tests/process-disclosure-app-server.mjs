@@ -58,7 +58,7 @@ function stamp(messages, startSeq) {
   });
 }
 
-function sessionListRow(id, title, clock, messageCount) {
+function sessionListRow(id, title, clock, messageCount, modelId) {
   return {
     id,
     agentId: "main",
@@ -68,7 +68,7 @@ function sessionListRow(id, title, clock, messageCount) {
     lastAt: clock.updatedAt,
     messageCount,
     updatedAt: clock.updatedAt,
-    modelId: "glm-5.2",
+    modelId,
   };
 }
 
@@ -241,12 +241,13 @@ export function oldMetaMessages() {
   ];
 }
 
-function createStore() {
+function createStore(modelId) {
   const end = Date.now();
   const boardClock = { createdAt: end - 50 * 60_000, updatedAt: end };
   const waitClock = { createdAt: end - 25 * 60_000, updatedAt: end - 30_000 };
   const oldClock = { createdAt: OLD_TS - 120_000, updatedAt: OLD_TS + 5_000 };
   return {
+    modelId,
     board: stamp(boardMessages(boardClock), 100),
     older: stamp(olderMessages(boardClock), 1),
     wait: stamp(waitMessages(waitClock), 1),
@@ -281,16 +282,16 @@ function detail(id, title, messages, store, hasMore, cursor) {
     isPartial: false,
     totalMessageCount: messages.length + (hasMore ? store.older.length : 0),
     maxSeq,
-    modelId: "glm-5.2",
+    modelId: store.modelId,
   };
 }
 
 function listBody(store) {
   return {
     sessions: [
-      sessionListRow(BOARD_SESSION, "库存看板", store.clocks[BOARD_SESSION], store.board.length + store.older.length),
-      sessionListRow(WAIT_SESSION, "待你确认", store.clocks[WAIT_SESSION], store.wait.length),
-      sessionListRow(OLD_SESSION, "旧日期对照", store.clocks[OLD_SESSION], store.old.length),
+      sessionListRow(BOARD_SESSION, "库存看板", store.clocks[BOARD_SESSION], store.board.length + store.older.length, store.modelId),
+      sessionListRow(WAIT_SESSION, "待你确认", store.clocks[WAIT_SESSION], store.wait.length, store.modelId),
+      sessionListRow(OLD_SESSION, "旧日期对照", store.clocks[OLD_SESSION], store.old.length, store.modelId),
       // Perf scripts (ui-lag/run-lag.mjs) fill a realistic sidebar.
       ...(store.extraSessions ?? []),
     ],
@@ -373,7 +374,10 @@ function warningChunks() {
 }
 
 export function startPreviewServer(assetDir, options = {}) {
-  const store = createStore();
+  // Serve one consistent model directly, including on reload. No second
+  // Playwright request to proxy the session list or the real fixture history.
+  const model = options.sessionModel ?? { id: "glm-5.2", display_name: "GLM-5.2", engine: "ccb" };
+  const store = createStore(model.id);
   const unknown = [];
   const stats = {
     hellos: 0,
@@ -449,7 +453,7 @@ export function startPreviewServer(assetDir, options = {}) {
         const data=await readJson(req);
         const sid=decodeURIComponent(path.split('/')[4]);
         const previous=[...stats.inboundMessages].reverse().find(frame=>frame.peer?.id===sid);
-        sendJson(res,200,fixtureSwitchQuote(data,{sourceModel:fixtureExecutionModel(previous)??'glm-5.2'}));return;
+        sendJson(res,200,fixtureSwitchQuote(data,{sourceModel:fixtureExecutionModel(previous)??model.id}));return;
       }
       if (path.startsWith("/api/")) {
         const method = req.method || "GET";
@@ -465,8 +469,8 @@ export function startPreviewServer(assetDir, options = {}) {
         if (path === "/api/public/config") body = { turnstile_bypass: true, require_email_verified: false, allow_registration: true };
         else if (path === "/api/auth/refresh") body = { access_token: "test-token", access_exp: Date.now() / 1000 + 3600, remember: true };
         else if (path === "/api/me") body = { user };
-        else if (path === "/api/public/models") body = { models: [{ id: "glm-5.2", display_name: "GLM-5.2", engine: "ccb" }] };
-        else if (path === "/api/me/preferences") body = { prefs: { default_model: "glm-5.2" } };
+        else if (path === "/api/public/models") body = { models: [model] };
+        else if (path === "/api/me/preferences") body = { prefs: { default_model: model.id } };
         else if (path === "/api/agent/status") body = { runtime_ready: true, container: { id: "c1", status: "running" }, subscription: { status: "active" } };
         else if (path === "/api/sessions/list") body = listBody(store);
         else if (path === "/api/marketplace/my-agents") body = { agents: [{ id: "main", slug: "main", name: "全能助手", installed: true, isDefault: true }] };

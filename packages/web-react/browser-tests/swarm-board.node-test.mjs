@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { resolveBrowserExecutable } from "../../../scripts/lib/resolve-browser.mjs";
-import { fixtureSwitchQuote } from "./model-switch-cost-fixture.mjs";
 import { clickSend, waitUntil } from "../../../scripts/lib/user-contract-browser.mjs";
 import { BOARD_SESSION } from "./process-disclosure-story.mjs";
 import { buildHarnessPage } from "./harness-page.mjs";
@@ -113,35 +112,20 @@ test("swarm: the picker restores cross-family opt-in per session and sends the r
   let browser;
   try {
     await buildHarnessPage({ harness: "goal-start-harness.tsx", assetDir: dir });
-    preview = await startPreviewServer(dir, { async playTurn() {} });
+    const model = "antigravity-gemini-4-neon";
+    preview = await startPreviewServer(dir, {
+      sessionModel: { id: model, display_name: "Gemini 4 Neon", engine: "antigravity" },
+      async playTurn() {},
+    });
     preview.store.older = [];
     browser = await chromium.launch({ executablePath: resolveBrowserExecutable(), headless: true, args: ["--no-sandbox"] });
     const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
     page.setDefaultTimeout(10_000);
-    const model = "antigravity-gemini-4-neon";
-    await page.route("**/api/public/models", route => route.fulfill({ json: {
-      models: [{ id: model, display_name: "Gemini 4 Neon", engine: "antigravity" }],
-    } }));
-    await page.route("**/api/me/preferences", route => route.fulfill({ json: { prefs: { default_model: model } } }));
-    // Keep the server's real session history and change only the fixture's model.
-    await page.route(url => ["/api/sessions/list", `/api/sessions/${BOARD_SESSION}`].includes(url.pathname), async route => {
-      const response = await route.fetch();
-      const data = await response.json();
-      if (data.sessions) {
-        for (const item of data.sessions) item.modelId = model;
-      } else if (data.modelId) {
-        data.modelId = model;
-      }
-      await route.fulfill({ json: data });
-    });
     await page.route(url => url.pathname === "/api/collaboration-config", route => route.fulfill({ json: {
       rev: 1, defaultMode: "swarm", defaultAdvisorModel: null, advisorModels: [],
       session: { mode: "swarm", advisorModel: null, configVersion: "v1:swarm:",
         source: route.request().url().includes("sessionId=") ? "session" : "default" },
     } }));
-    await page.route("**/api/me/sessions/*/model-switch-estimate", route => route.fulfill({
-      json: fixtureSwitchQuote(route.request().postDataJSON(), { sourceModel: model }),
-    }));
     const toggle = page.getByRole("switch", { name: "多模型深度协作" });
     const open = async (expected) => {
       await page.getByRole("button", { name: "选择对话模型" }).click();
