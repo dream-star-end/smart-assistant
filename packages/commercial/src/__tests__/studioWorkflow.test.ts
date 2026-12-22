@@ -1790,6 +1790,8 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
           model: 'model-quote-cap3',
           costCredits: 50n,
           charged: true,
+          overReservation: false,
+          providerRef: null,
         }
       },
     } as unknown as MediaProvider
@@ -1913,7 +1915,13 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
         return {
           text: JSON.stringify({ passed: true, score: 0.94, issues: [], summary: '角色与光影高度连贯' }),
           model: 'grok-build',
-          usage: { inputTokens: 200, outputTokens: 30, totalTokens: 230 },
+          usage: {
+            input_tokens: 200,
+            output_tokens: 30,
+            reasoning_output_tokens: 0,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 0,
+          },
           requestId: inp.requestId,
         }
       }
