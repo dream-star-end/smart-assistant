@@ -1019,7 +1019,7 @@ function StartBox({
               className={cn(
                 "inline-flex max-w-[220px] items-center gap-1.5 rounded-xl border px-2 py-1 text-caption",
                 item.error
-                  ? "border-danger/40 bg-danger-soft text-danger"
+                  ? "border-border-strong bg-surface text-danger"
                   : "border-border bg-bg/70 text-fg",
               )}
             >

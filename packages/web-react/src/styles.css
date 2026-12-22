@@ -84,7 +84,7 @@
   --color-status-idle: var(--status-idle);
 }
 
-/* Platform identities are intentionally theme-independent like the product mark. */
+/* Theme-independent platform identities */
 @theme static {
   --color-chat-wechat: #07c160;
   --color-chat-qq: #ffba20;
@@ -269,8 +269,7 @@ body{background:var(--bg);color:var(--fg);font-family:var(--font-sans);font-feat
 .dark .oc-sb-solar-skills{color:#ffa94d}
 .dark .oc-sb-solar-sites{color:#4dabf7}
 .dark .oc-sb-solar-experts{color:#ff6b6b}
-/* Chat process · Prism B. Scope the artwork tokens and the 75% treatment
-   to the glyph, never the label, terminal warnings or sidebar icons. */
+/* Prism B */
 .oc-process-prism {
   --oc-prism-sky: rgb(96 205 254);
   --oc-prism-blue: rgb(45 109 244);
@@ -720,18 +719,18 @@ to{background-position:0 0}
 .blog-chip-warn{background:var(--warning-soft);color:var(--warning)}
 .blog-chip-bad{background:var(--danger-soft);color:var(--danger)}
 .blog-chip-info{background:var(--info-soft);color:var(--info)}
-.blog-cover{position:relative;aspect-ratio:16 / 9;background:#07111f center / cover no-repeat;display:grid;place-items:center;color:rgba(255,255,255,0.8);overflow:hidden}
-.blog-cover>.blog-chip{position:absolute;left:12px;top:12px;background:rgba(255,255,255,0.9);color:#15151b}
+.blog-cover{position:relative;aspect-ratio:16/9;background:#07111f center/cover no-repeat;display:grid;place-items:center;color:rgba(255,255,255,.8);overflow:hidden}
+.blog-cover>.blog-chip{position:absolute;left:12px;top:12px;background:rgba(255,255,255,.9);color:#15151b}
 .blog-figure{margin:22px 0;display:block}
-.oc-composer-expert-pill{box-shadow:0 1px 2px rgba(0,0,0,0.03)}
-.dark .oc-composer-expert-pill{background-color:rgba(255,255,255,0.08);border-color:rgba(255,255,255,0.12)}
-.dark .oc-composer-expert-pill:hover{background-color:rgba(255,255,255,0.12)}
+.oc-composer-expert-pill{box-shadow:0 1px 2px rgba(0,0,0,.03)}
+.dark .oc-composer-expert-pill{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.12)}
+.dark .oc-composer-expert-pill:hover{background:rgba(255,255,255,.12)}
 .oc-composer-expert-pill-close{transition:background-color 140ms var(--ease-standard),transform 140ms var(--ease-standard)}
-.oc-composer-expert-pill-close:active{transform:scale(0.92)}
-@media (prefers-reduced-motion:reduce){.oc-composer-expert-pill-close{transition:none}
-}
+.oc-composer-expert-pill-close:active{transform:scale(.92)}
+@media (prefers-reduced-motion:reduce){.oc-composer-expert-pill-close{transition:none}}
 .oc-surface-desktop *{scrollbar-width:thin}
 .oc-surface-desktop *::-webkit-scrollbar{width:6px;height:6px}
+.oc-theme-light{--bg:#f8f8f7;--surface:#fff;--sidebar:#f0f0f0;--fg:#1a1a1a;--faint:#595957;--border:rgba(0,0,0,.07);--border-strong:rgba(0,0,0,.125)}
 @media (min-width:768px){:root{--text-micro:11px}}
-.dark .oc-composer-dock button[aria-label="发送"]:disabled{color:rgba(255,255,255,0.38);background-color:rgba(255,255,255,0.08)}
+.dark .oc-composer-dock button[aria-label="发送"]:disabled{color:rgba(255,255,255,.38);background:rgba(255,255,255,.08)}
 @media (min-width:420px) and (max-width:767.98px){.oc-surface-desktop header[data-product-entry-scope]>div{min-height:44px;height:44px;padding:4px 12px}.oc-surface-desktop .composer-safe-b{padding-bottom:8px}}

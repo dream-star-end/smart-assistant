@@ -342,6 +342,7 @@ export function useChatScroll({
 
   useVisualViewportVars({
     enabled: inWorkspace,
+    resetWindowScroll: true,
     onSync: scheduleRealignScroll,
   });
 

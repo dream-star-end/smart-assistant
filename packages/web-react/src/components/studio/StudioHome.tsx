@@ -270,11 +270,11 @@ export function StudioHome(props: {
 
   return (
     <div style={{ flex: 1, overflowY: 'auto' }}>
-      <section className="st-stage st-home-hero max-md:pt-[max(16px,calc(12px+env(safe-area-inset-top,0px)))] bg-[linear-gradient(180deg,#f1f3f7_0%,var(--bg)_100%)] text-fg dark:bg-none dark:text-[var(--st-stage-fg)]">
+      <section className="st-stage st-home-hero max-md:pt-[max(16px,calc(12px+env(safe-area-inset-top,0px)))] bg-[linear-gradient(180deg,var(--hover)_0%,var(--bg)_100%)] text-fg dark:bg-none dark:text-[var(--st-stage-fg)]">
         <div>
           <div className="st-mobile-head st-only-sm">
             <a
-              className="inline-flex min-h-9 flex-none items-center gap-1 whitespace-nowrap rounded-full border border-border-strong bg-surface px-2.5 text-[13px] font-medium text-fg no-underline dark:border-white/20 dark:bg-white/10 dark:text-[var(--st-stage-fg)]"
+              className="inline-flex min-h-9 flex-none items-center gap-1 whitespace-nowrap rounded-full border border-border-strong bg-surface px-2.5 text-body font-medium text-fg no-underline dark:border-white/20 dark:bg-white/10 dark:text-[var(--st-stage-fg)]"
               href="/"
               onClick={onBackToChat}
               aria-label="返回对话"
@@ -319,7 +319,7 @@ export function StudioHome(props: {
             说出你想要的画面，导演助手会写分镜、定角色、逐镜头生成、配音配乐，最后剪成成片。只有拿不准的时候才来问你。
           </p>
           <form
-            className="st-home-brief bg-surface border-border-strong shadow-[0_16px_36px_-18px_rgba(15,23,42,0.12),0_2px_6px_rgba(15,23,42,0.04)] dark:bg-white/[0.06] dark:border-white/[0.12]"
+            className="st-home-brief bg-surface border-border-strong shadow-pop dark:bg-white/[0.06] dark:border-white/[0.12]"
             onSubmit={(e) => {
               e.preventDefault()
               void start()
@@ -640,9 +640,9 @@ function ProjectCard({
           ...(coverUrl
             ? undefined
             : {
-                backgroundColor: '#191b22',
+                backgroundColor: 'var(--st-stage-2)',
                 backgroundImage:
-                  'linear-gradient(to right,rgba(255,255,255,0.045) 1px,transparent 1px),linear-gradient(to bottom,rgba(255,255,255,0.045) 1px,transparent 1px),radial-gradient(90% 80% at 50% 0%,rgba(44,132,236,0.14),rgba(19,21,27,0.92) 72%)',
+                  'linear-gradient(to right,color-mix(in srgb,var(--st-stage-fg) 6%,transparent) 1px,transparent 1px),linear-gradient(to bottom,color-mix(in srgb,var(--st-stage-fg) 6%,transparent) 1px,transparent 1px),radial-gradient(90% 80% at 50% 0%,color-mix(in srgb,var(--accent) 16%,transparent),var(--st-stage) 72%)',
                 backgroundSize: '20px 20px,20px 20px,100% 100%',
               }),
         }}
@@ -657,7 +657,7 @@ function ProjectCard({
           />
         ) : (
           <div
-            className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 text-[11px] font-semibold tracking-[0.06em] text-zinc-100/45"
+            className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 text-caption font-semibold tracking-[0.06em] text-[var(--st-stage-faint)]"
             aria-hidden="true"
           >
             <Clapperboard size={20} strokeWidth={1.6} />

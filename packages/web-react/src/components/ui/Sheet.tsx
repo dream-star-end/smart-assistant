@@ -23,7 +23,7 @@ const sheetVariants = cva(
         right:
           "inset-y-0 right-0 w-[19rem] max-w-[84vw] border-l border-border pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] [--oc-sheet-safe-t:0px] data-[state=open]:oc-sheet-in-right data-[state=closed]:oc-sheet-out-right",
         bottom:
-          "oc-surface-popover inset-x-0 bottom-0 max-h-[calc(var(--oc-visual-height,100dvh)-24px)] w-full overflow-y-auto overscroll-contain rounded-t-2xl border-t border-border bg-elevated pb-[env(safe-area-inset-bottom)] [--oc-sheet-safe-b:0px] data-[state=open]:oc-sheet-in-bottom data-[state=closed]:oc-sheet-out-bottom",
+          "oc-surface-popover inset-x-0 bottom-0 max-h-[85dvh] w-full overflow-y-auto overscroll-contain rounded-t-2xl border-t border-border bg-elevated pb-[env(safe-area-inset-bottom)] [--oc-sheet-safe-b:0px] data-[state=open]:oc-sheet-in-bottom data-[state=closed]:oc-sheet-out-bottom",
       },
     },
     defaultVariants: { side: "left" },

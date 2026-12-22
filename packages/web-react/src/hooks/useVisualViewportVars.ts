@@ -18,7 +18,7 @@ function isEditableElement(el: Element | null): boolean {
  * 仅当软键盘确实弹起（输入控件聚焦且可视高度相对布局视口收缩 ≥100px，非双指缩放）时才跟踪
  * visualViewport.offsetTop；非键盘态强制归零并复位残留 window.scrollY（OCV5-1063）。
  */
-export function syncVisualViewportVars(): boolean {
+export function syncVisualViewportVars(options?: { resetWindowScroll?: boolean }): boolean {
   if (typeof window === "undefined" || typeof document === "undefined") return false;
   const vv = window.visualViewport;
   const h = vv?.height || window.innerHeight;
@@ -34,7 +34,12 @@ export function syncVisualViewportVars(): boolean {
   const top =
     trackVisualOffset && Number.isFinite(rawTop) ? Math.max(0, Math.round(rawTop)) : 0;
   document.documentElement.style.setProperty("--oc-visual-offset-top", `${top}px`);
-  if (!trackVisualOffset && scale <= 1.01 && (window.scrollY !== 0 || window.scrollX !== 0)) {
+  if (
+    options?.resetWindowScroll &&
+    !trackVisualOffset &&
+    scale <= 1.01 &&
+    (window.scrollY !== 0 || window.scrollX !== 0)
+  ) {
     window.scrollTo(0, 0);
   }
   return trackVisualOffset;
@@ -42,11 +47,15 @@ export function syncVisualViewportVars(): boolean {
 
 export function useVisualViewportVars(options?: {
   enabled?: boolean;
+  resetWindowScroll?: boolean;
   onSync?: () => void;
 }): void {
   const enabled = options?.enabled ?? true;
+  const resetWindowScrollRef = useRef(options?.resetWindowScroll ?? false);
+  resetWindowScrollRef.current = options?.resetWindowScroll ?? false;
   const onSyncRef = useRef(options?.onSync);
   onSyncRef.current = options?.onSync;
+  const wasTrackingKeyboardRef = useRef(false);
 
   useEffect(() => {
     if (!enabled || typeof window === "undefined" || typeof document === "undefined") return;
@@ -54,7 +63,10 @@ export function useVisualViewportVars(options?: {
     let blurTimer: ReturnType<typeof setTimeout> | null = null;
 
     const realign = () => {
-      syncVisualViewportVars();
+      const tracking = syncVisualViewportVars({
+        resetWindowScroll: resetWindowScrollRef.current || wasTrackingKeyboardRef.current,
+      });
+      wasTrackingKeyboardRef.current = tracking;
       onSyncRef.current?.();
     };
     const onFocusOut = () => {

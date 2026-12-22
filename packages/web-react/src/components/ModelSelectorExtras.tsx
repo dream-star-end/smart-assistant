@@ -1085,7 +1085,7 @@ function CollaborationExtrasSection({
               data-product-control
               label="同时设为新对话的默认协作方式"
               className="items-center text-caption text-muted"
-              controlClassName="[&_.oc-checkbox-box:not(:checked)]:border-zinc-400 dark:[&_.oc-checkbox-box:not(:checked)]:border-zinc-500"
+              controlClassName="[&_.oc-checkbox-box:not(:checked)]:border-border-control"
             />
           </div>
         )}

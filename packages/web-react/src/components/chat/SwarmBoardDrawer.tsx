@@ -196,7 +196,7 @@ export function SwarmBoardDrawer(props: SwarmDrawerProps) {
           style={sheetDragStyle}
           className={cn(
             "oc-surface-popover oc-swarm-studio-card fixed inset-x-0 bottom-0 top-auto z-[var(--z-drawer)] flex translate-x-0 translate-y-0 flex-col overflow-hidden text-fg outline-none",
-            "h-[min(92dvh,calc(var(--oc-visual-height,100dvh)-24px))] max-h-[min(92dvh,calc(var(--oc-visual-height,100dvh)-24px))] w-full rounded-t-2xl rounded-b-none pb-[env(safe-area-inset-bottom,0px)] oc-sheet-in-bottom",
+            "h-[92dvh] max-h-[min(92dvh,calc(var(--oc-visual-height,100dvh)-24px))] w-full rounded-t-2xl rounded-b-none pb-[env(safe-area-inset-bottom,0px)] oc-sheet-in-bottom",
             "sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2",
             "sm:h-[84dvh] sm:max-h-[min(84dvh,calc(var(--oc-visual-height,100dvh)-2rem))] sm:w-[calc(100vw-2.5rem)] sm:max-w-5xl sm:rounded-2xl sm:animate-in",
           )}

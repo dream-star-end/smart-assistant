@@ -33,26 +33,26 @@ const NOTIF_FIELDS: { key: keyof PrefsView; label: string; hint?: string }[] = [
   { key: 'notify_email', label: '邮件通知', hint: '支付到账、订阅到期等重要事件发送到账号邮箱' },
 ]
 
-/** 迷你界面线框预览示意（浅色 / 深色 / 跟随系统左右双拼，使用固定预览色值不随全局主题变白）。 */
+/** 迷你界面线框预览示意（浅色 / 深色 / 跟随系统左右双拼，通过 .oc-theme-light / .dark 语义作用域固定预览效果）。 */
 function ThemeMiniPreview({ variant }: { variant: Theme }) {
   if (variant === 'light') {
     return (
       <div
         aria-hidden="true"
         data-theme-preview="light"
-        className="flex h-12 w-full overflow-hidden rounded-md border border-black/10 bg-[#F8F8F7] shadow-soft"
+        className="oc-theme-light flex h-12 w-full overflow-hidden rounded-md border border-border-strong bg-bg shadow-soft"
       >
-        <div className="flex w-[30%] flex-col gap-1 border-r border-black/10 bg-[#F0F0EE] p-1.5">
-          <span className="h-1.5 w-4 rounded-full bg-[#B4B4B0]" />
-          <span className="h-1 w-full rounded-full bg-[#D8D8D4]" />
-          <span className="h-1 w-3/4 rounded-full bg-[#D8D8D4]" />
+        <div className="flex w-[30%] flex-col gap-1 border-r border-border bg-sidebar p-1.5">
+          <span className="h-1.5 w-4 rounded-sm bg-faint/55" />
+          <span className="h-1 w-full rounded-sm bg-border-strong" />
+          <span className="h-1 w-3/4 rounded-sm bg-border-strong" />
         </div>
-        <div className="flex flex-1 flex-col justify-between bg-[#F8F8F7] p-1.5">
+        <div className="flex flex-1 flex-col justify-between bg-bg p-1.5">
           <div className="space-y-1">
-            <span className="block h-1.5 w-1/2 rounded-full bg-[#1A1A1A]/70" />
-            <span className="block h-1 w-4/5 rounded-full bg-[#C8C8C4]" />
+            <span className="block h-1.5 w-1/2 rounded-sm bg-fg/70" />
+            <span className="block h-1 w-4/5 rounded-sm bg-border-strong" />
           </div>
-          <div className="h-3 w-full rounded-sm border border-black/10 bg-[#FFFFFF]" />
+          <div className="h-3 w-full rounded-sm border border-border bg-surface" />
         </div>
       </div>
     )
@@ -62,19 +62,19 @@ function ThemeMiniPreview({ variant }: { variant: Theme }) {
       <div
         aria-hidden="true"
         data-theme-preview="dark"
-        className="flex h-12 w-full overflow-hidden rounded-md border border-white/12 bg-[#18181B] shadow-soft"
+        className="dark flex h-12 w-full overflow-hidden rounded-md border border-border-strong bg-bg shadow-soft"
       >
-        <div className="flex w-[30%] flex-col gap-1 border-r border-white/10 bg-[#1F1F23] p-1.5">
-          <span className="h-1.5 w-4 rounded-full bg-[#52525B]" />
-          <span className="h-1 w-full rounded-full bg-[#3F3F46]" />
-          <span className="h-1 w-3/4 rounded-full bg-[#3F3F46]" />
+        <div className="flex w-[30%] flex-col gap-1 border-r border-border bg-sidebar p-1.5">
+          <span className="h-1.5 w-4 rounded-sm bg-faint/60" />
+          <span className="h-1 w-full rounded-sm bg-border-strong" />
+          <span className="h-1 w-3/4 rounded-sm bg-border-strong" />
         </div>
-        <div className="flex flex-1 flex-col justify-between bg-[#18181B] p-1.5">
+        <div className="flex flex-1 flex-col justify-between bg-bg p-1.5">
           <div className="space-y-1">
-            <span className="block h-1.5 w-1/2 rounded-full bg-[#F4F4F5]/80" />
-            <span className="block h-1 w-4/5 rounded-full bg-[#52525B]" />
+            <span className="block h-1.5 w-1/2 rounded-sm bg-fg/80" />
+            <span className="block h-1 w-4/5 rounded-sm bg-faint/55" />
           </div>
-          <div className="h-3 w-full rounded-sm border border-white/12 bg-[#27272A]" />
+          <div className="h-3 w-full rounded-sm border border-border-strong bg-surface" />
         </div>
       </div>
     )
@@ -84,21 +84,21 @@ function ThemeMiniPreview({ variant }: { variant: Theme }) {
     <div
       aria-hidden="true"
       data-theme-preview="system"
-      className="relative flex h-12 w-full overflow-hidden rounded-md border border-black/15 shadow-soft dark:border-white/15"
+      className="relative flex h-12 w-full overflow-hidden rounded-md border border-border-strong shadow-soft"
     >
-      <div className="flex w-1/2 flex-col justify-between bg-[#F8F8F7] p-1.5">
+      <div className="oc-theme-light flex w-1/2 flex-col justify-between bg-bg p-1.5">
         <div className="space-y-1">
-          <span className="block h-1.5 w-3/4 rounded-full bg-[#1A1A1A]/70" />
-          <span className="block h-1 w-full rounded-full bg-[#C8C8C4]" />
+          <span className="block h-1.5 w-3/4 rounded-sm bg-fg/70" />
+          <span className="block h-1 w-full rounded-sm bg-border-strong" />
         </div>
-        <div className="h-3 w-full rounded-l-sm border border-r-0 border-black/10 bg-[#FFFFFF]" />
+        <div className="h-3 w-full rounded-l-sm border border-r-0 border-border bg-surface" />
       </div>
-      <div className="flex w-1/2 flex-col justify-between border-l border-white/12 bg-[#18181B] p-1.5">
+      <div className="dark flex w-1/2 flex-col justify-between border-l border-border-strong bg-bg p-1.5">
         <div className="space-y-1">
-          <span className="block h-1.5 w-3/4 rounded-full bg-[#F4F4F5]/80" />
-          <span className="block h-1 w-full rounded-full bg-[#52525B]" />
+          <span className="block h-1.5 w-3/4 rounded-sm bg-fg/80" />
+          <span className="block h-1 w-full rounded-sm bg-faint/55" />
         </div>
-        <div className="h-3 w-full rounded-r-sm border border-l-0 border-white/12 bg-[#27272A]" />
+        <div className="h-3 w-full rounded-r-sm border border-l-0 border-border-strong bg-surface" />
       </div>
     </div>
   )

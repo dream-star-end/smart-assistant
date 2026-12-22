@@ -366,10 +366,10 @@ describe('PreferencesTab · 主题同步与无障碍锚点', () => {
     const lightPreview = container.querySelector('[data-theme-preview="light"]')
     const darkPreview = container.querySelector('[data-theme-preview="dark"]')
     const systemPreview = container.querySelector('[data-theme-preview="system"]')
-    expect(lightPreview?.className).toContain('bg-[#F8F8F7]')
-    expect(darkPreview?.className).toContain('bg-[#18181B]')
-    expect(systemPreview?.innerHTML).toContain('bg-[#F8F8F7]')
-    expect(systemPreview?.innerHTML).toContain('bg-[#18181B]')
+    expect(lightPreview?.className).toContain('oc-theme-light')
+    expect(darkPreview?.className).toContain('dark')
+    expect(systemPreview?.innerHTML).toContain('oc-theme-light')
+    expect(systemPreview?.innerHTML).toContain('class="dark ')
   })
 
   test('思考深度使用药丸圆点滑块渲染并写入 default_effort', async () => {

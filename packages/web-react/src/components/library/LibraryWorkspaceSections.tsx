@@ -136,7 +136,7 @@ export function LibraryToolbar(p: {
         {activeFilterCount > 0 && (
           <span
             data-testid="library-mobile-filter-count"
-            className="inline-flex min-w-4 items-center justify-center rounded-full bg-fg px-1 text-[11px] font-medium tabular-nums text-bg"
+            className="inline-flex min-w-4 items-center justify-center rounded-full bg-fg px-1 text-caption font-medium tabular-nums text-bg"
           >
             {activeFilterCount}
           </span>
