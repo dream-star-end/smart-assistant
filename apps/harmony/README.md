@@ -1,6 +1,6 @@
 # 从简 Clarvy HarmonyOS NEXT 原生客户端（`com.clarvy.harmony`）
 
-面向从简（Clarvy）V5 平台的原生 HarmonyOS NEXT（ArkTS / ArkUI Stage 模型，API 12–20）手机客户端，零第三方 OHPM 依赖，直接兼容平台离线 CLT 编译与 HAP 结构校验。
+面向从简（Clarvy）V5 平台的原生 HarmonyOS NEXT（ArkTS / ArkUI Stage 模型，API 12–20）手机客户端，采用「单对话主画布 + 左滑抽屉 + 全屏二级页」极简消费级架构，零第三方 OHPM 依赖，直接兼容平台离线 CLT 编译与 HAP 结构校验。
 
 ## 目录结构
 
@@ -13,23 +13,23 @@ apps/harmony/
     ├── build-profile.json5 / hvigorfile.ts / oh-package.json5
     └── src/main/
         ├── module.json5                 # 单 entry 手机模块，最小权限白名单（INTERNET / GET_NETWORK_INFO / VIBRATE）
-        ├── resources/                   # 页面路由、色彩、文案与分层图标资源
+        ├── resources/                   # 页面路由、色彩、文案、分层图标与 18 枚矢量 SVG 图标
         └── ets/
             ├── entryability/EntryAbility.ets
             ├── model/                   # Models.ets / MarkdownParser.ets
-            ├── utils/                   # HumanCopy.ets（去工程化人话层） / Haptics.ets（微触感）
-            ├── storage/ClarvyStore.ets  # Preferences 持久化与 500ms 防抖异步落盘
+            ├── utils/                   # HumanCopy.ets（消费级中文文案层） / Haptics.ets（微触感）
+            ├── storage/ClarvyStore.ets  # @kit.AssetStoreKit 凭据安全托管与 500ms 防抖异步落盘
             ├── net/                     # ClarvyApiClient.ets / ChatStreamController.ets
             ├── theme/ThemePalette.ets   # 暖纸浅色 & 炭黑暗色设计系统 Token
             ├── components/              # LoginView / SidebarDrawer / ChatView / TasksView / WorkbenchView / SettingsView
-            └── pages/Index.ets          # 主框架、系统栏深浅联动、键盘避让与 onBackPress 分层拦截
+            └── pages/Index.ets          # 单主画布、状态栏深浅联动、键盘避让、PanGesture 抽屉与 onBackPress 分层拦截
 ```
 
-## 核心特性
+## 核心体验与能力
 
-- **原生鸿蒙适配**：沉浸式全屏与 `setWindowSystemBarProperties` 深浅色状态栏联动、`TYPE_KEYBOARD` 软键盘动态避让、核心面板全面采用 `.bindSheet` 半模态、`PanGesture` 双向跟手抽屉、`onBackPress()` 分层拦截、`EdgeEffect.Spring` 弹性回弹与 `@kit.SensorServiceKit` 微触感。
-- **零闪烁流式对话**：基于 `@kit.NetworkKit` 直连 `/ws/user-chat-bridge`，50ms 节流合帧 + 稳定 `msg.id` 键与独立 `ChatMessageItem` 局部刷新 + 按 ID 缓存 Markdown 解析 + 智能滚底与「回到底部」按钮。
-- **任务、提醒与场景化 ArkWeb 工作台**：自然频率 + 原生 `TimePicker` 定时提醒、待审批与任务看板、2 列中文场景卡片工作台主页并通过 `POST /api/auth/native/web-session` 注入免密 Cookie。
+- **鸿蒙原生适配**：沉浸式全屏与 `setWindowSystemBarProperties` 深浅色状态栏联动、`TYPE_KEYBOARD` 软键盘动态避让、核心弹窗全量原生 `.bindSheet` 半模态、`PanGesture` 双向跟手抽屉、`onBackPress()` 分层拦截、`EdgeEffect.Spring` 弹性回弹、18 枚统一矢量 SVG 图标与微触感。
+- **零闪烁实时与富交互**：基于 `@kit.NetworkKit` 直连 `/ws/user-chat-bridge`（含 `onForeground` 与 `connection` 切网秒级探活、在飞水合与 50ms 合帧精准 `revision` 局部刷新），支持 ArkUI `Text/Span` 行内富文本、表格/分割线/有序列表、原生交互卡片、`PhotoViewPicker`/`DocumentViewPicker` 真实选图选文件、`/api/media-sign` 图片缩略图与全屏大图预览、工具步骤柔和收敛、复制全文/重新生成/失败重发。
+- **清晰二级页**：左滑抽屉直达「待确认与提醒」（待你确认 + 自然日期/时间日程提醒）、「探索」（媒体工坊、专家与技能、网页版从简，`Stack` 保活 ArkWeb 与同源安全拦截）、「设置」（账号剩余额度、外观、触感、清理缓存、关于与隐藏开发者彩蛋）。
 
 ## 离线构建与结构校验
 

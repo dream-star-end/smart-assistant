@@ -9,31 +9,19 @@ import { ClarvyStore } from '../storage/ClarvyStore';
 import { resolveThemeColors, ThemeColors } from '../theme/ThemePalette';
 import { triggerConfirmTap, triggerLightTap } from '../utils/Haptics';
 
-class SceneCardItem {
+class ExploreCardItem {
   id: string = '';
-  glyph: string = '';
+  icon: Resource = $r('app.media.ic_nav_compass');
   title: string = '';
   desc: string = '';
   route: string = '';
 
-  constructor(id: string, glyph: string, title: string, desc: string, route: string) {
+  constructor(id: string, icon: Resource, title: string, desc: string, route: string) {
     this.id = id;
-    this.glyph = glyph;
+    this.icon = icon;
     this.title = title;
     this.desc = desc;
     this.route = route;
-  }
-}
-
-class SceneCardPair {
-  id: string = '';
-  left: SceneCardItem;
-  right: SceneCardItem;
-
-  constructor(id: string, left: SceneCardItem, right: SceneCardItem) {
-    this.id = id;
-    this.left = left;
-    this.right = right;
   }
 }
 
@@ -41,71 +29,67 @@ class SceneCardPair {
 export struct WorkbenchView {
   api: ClarvyApiClient = new ClarvyApiClient(new ClarvyStore());
   @Prop colors: ThemeColors = resolveThemeColors('light', false);
-  @Prop @Watch('onTargetRouteChange') targetRoute: string = '/studio';
+  @Prop topInsetVp: number = 0;
+  @Prop bottomInsetVp: number = 0;
+  @Prop targetRoute: string = '';
+  @Prop targetTitle: string = '';
+  @Prop @Watch('onOpenRouteTickChange') openRouteTick: number = 0;
   @Prop @Watch('onReloadTickChange') reloadTick: number = 0;
   @Prop @Watch('onBackTickChange') backTick: number = 0;
-  @Prop @Watch('onOpenRouteTickChange') openRouteTick: number = 0;
+  onBack: () => void = () => {};
   onCanGoBackChange: (canGoBack: boolean) => void = () => {};
 
   @State inWebMode: boolean = false;
-  @State activeRoute: string = '/studio';
+  @State activeRoute: string = '/';
   @State currentUrl: string = '';
-  @State pageTitle: string = '工作台';
+  @State pageTitle: string = '探索';
   @State loadProgress: number = 0;
   @State isLoading: boolean = false;
   @State isPreparingSession: boolean = false;
   @State webMounted: boolean = false;
   @State hasError: boolean = false;
-  @State errorCode: number = 0;
-  @State errorDetail: string = '';
-  @State showTechDetails: boolean = false;
-  @State sessionBridgeWarning: string = '';
 
   private webController: webview.WebviewController = new webview.WebviewController();
   private downloadDelegate: webview.WebDownloadDelegate = new webview.WebDownloadDelegate();
   private cookieInjectedBaseUrl: string = '';
   private requestSeq: number = 0;
+  private openedFromHub: boolean = false;
   private lastOpenRouteAt: number = 0;
   private lastOpenRouteValue: string = '';
   private externalPromptingUrl: string = '';
 
-  private readonly sceneCards: SceneCardItem[] = [
-    new SceneCardItem('studio', '✦', '媒体工坊', '生成海报、配图与创意视觉内容', '/studio'),
-    new SceneCardItem('sites', '◈', '站点托管', '一键发布与管理你的专属网页', '/sites'),
-    new SceneCardItem('board', '▤', '任务看板', '按阶段追踪项目进度与协作事项', '/board'),
-    new SceneCardItem('experts', '❖', '专家技能', '挑选各领域专家协助处理工作', '/experts'),
-    new SceneCardItem('automations', '⟳', '自动化流程', '编排定时与条件触发的自动流程', '/automations'),
-    new SceneCardItem('home', '⊞', '完整工作台', '进入桌面级完整协作空间', '/')
-  ];
-
-  private readonly scenePairs: SceneCardPair[] = [
-    new SceneCardPair(
-      'row_0',
-      new SceneCardItem('studio', '✦', '媒体工坊', '生成海报、配图与创意视觉内容', '/studio'),
-      new SceneCardItem('sites', '◈', '站点托管', '一键发布与管理你的专属网页', '/sites')
+  private readonly exploreCards: ExploreCardItem[] = [
+    new ExploreCardItem(
+      'studio',
+      $r('app.media.ic_nav_image'),
+      '媒体工坊',
+      'AI 生图、视频剪辑与配音创作',
+      '/studio'
     ),
-    new SceneCardPair(
-      'row_1',
-      new SceneCardItem('board', '▤', '任务看板', '按阶段追踪项目进度与协作事项', '/board'),
-      new SceneCardItem('experts', '❖', '专家技能', '挑选各领域专家协助处理工作', '/experts')
+    new ExploreCardItem(
+      'experts',
+      $r('app.media.ic_nav_spark'),
+      '专家与技能',
+      '按场景挑选专属智能助手',
+      '/experts'
     ),
-    new SceneCardPair(
-      'row_2',
-      new SceneCardItem('automations', '⟳', '自动化流程', '编排定时与条件触发的自动流程', '/automations'),
-      new SceneCardItem('home', '⊞', '完整工作台', '进入桌面级完整协作空间', '/')
+    new ExploreCardItem(
+      'web',
+      $r('app.media.ic_nav_compass'),
+      '网页版从简',
+      '打开完整网页端，管理全部文件与项目',
+      '/'
     )
   ];
 
   aboutToAppear(): void {
     this.webMounted = false;
     this.hasError = false;
-    this.showTechDetails = false;
-    this.sessionBridgeWarning = '';
-    if (this.openRouteTick > 0 && this.targetRoute.length > 0) {
-      this.inWebMode = true;
-      this.openSceneRoute(this.targetRoute);
+    if (this.openRouteTick > 0 && this.targetRoute.trim().length > 0) {
+      this.openWebRoute(this.targetRoute, this.targetTitle, false);
     } else {
       this.inWebMode = false;
+      this.openedFromHub = false;
       this.onCanGoBackChange(false);
     }
   }
@@ -114,28 +98,30 @@ export struct WorkbenchView {
     this.onCanGoBackChange(false);
   }
 
-  onTargetRouteChange(): void {
-    const nextRoute: string = this.normalizeRoute(this.targetRoute);
-    this.openSceneRoute(nextRoute);
-  }
-
   onOpenRouteTickChange(): void {
-    if (this.openRouteTick > 0 && this.targetRoute.length > 0) {
-      const nextRoute: string = this.normalizeRoute(this.targetRoute);
-      this.openSceneRoute(nextRoute);
+    const trimmedRoute: string = this.targetRoute.trim();
+    if (trimmedRoute.length === 0) {
+      this.exitWebToHome();
+      return;
     }
+    this.openWebRoute(trimmedRoute, this.targetTitle, false);
   }
 
   onReloadTickChange(): void {
     this.cookieInjectedBaseUrl = '';
     if (this.inWebMode) {
-      this.prepareAndLoad(this.activeRoute, true);
+      this.prepareAndLoad(this.activeRoute, this.pageTitle, true);
     }
   }
 
   onBackTickChange(): void {
+    this.handleBackAction();
+  }
+
+  private handleBackAction(): void {
     if (!this.inWebMode) {
       this.onCanGoBackChange(false);
+      this.onBack();
       return;
     }
     if (this.webMounted) {
@@ -149,55 +135,68 @@ export struct WorkbenchView {
       if (canStepBack) {
         try {
           this.hasError = false;
-          this.showTechDetails = false;
           this.webController.backward();
           this.onCanGoBackChange(true);
           return;
         } catch (backErr) {
           const be: BusinessError = backErr as BusinessError;
-          if (be.message !== undefined && be.message.length > 0) {
-            this.errorDetail = be.message;
+          if (be.code !== 0) {
+            // Fall through to exit web view
           }
         }
       }
     }
-    this.exitWebToHome();
+    if (this.openedFromHub) {
+      this.exitWebToHome();
+    } else {
+      this.exitWebToHome();
+      this.onBack();
+    }
   }
 
-  private openSceneCard(item: SceneCardItem): void {
+  private openExploreCard(item: ExploreCardItem): void {
     triggerLightTap();
-    this.openSceneRoute(item.route);
+    this.openWebRoute(item.route, item.title, true);
   }
 
-  private openSceneRoute(route: string): void {
+  private openWebRoute(route: string, customTitle: string, fromHub: boolean): void {
     const normalized: string = this.normalizeRoute(route);
     const now: number = Date.now();
-    if (this.inWebMode && this.lastOpenRouteValue === normalized && (now - this.lastOpenRouteAt) < 120) {
+    if (
+      this.inWebMode &&
+      this.lastOpenRouteValue === normalized &&
+      this.openedFromHub === fromHub &&
+      (now - this.lastOpenRouteAt) < 120
+    ) {
       return;
     }
     this.lastOpenRouteAt = now;
     this.lastOpenRouteValue = normalized;
+    this.openedFromHub = fromHub;
     if (!this.webMounted) {
       this.webController = new webview.WebviewController();
     }
     this.inWebMode = true;
-    this.showTechDetails = false;
     this.onCanGoBackChange(true);
-    this.prepareAndLoad(normalized, false);
+    const trimmedTitle: string = customTitle.trim();
+    const resolvedTitle: string = trimmedTitle.length > 0
+      ? trimmedTitle
+      : this.getRouteDisplayName(normalized);
+    this.prepareAndLoad(normalized, resolvedTitle, false);
   }
 
   private exitWebToHome(): void {
     this.requestSeq += 1;
     this.lastOpenRouteAt = 0;
     this.lastOpenRouteValue = '';
+    this.openedFromHub = false;
     this.inWebMode = false;
     this.webMounted = false;
     this.isLoading = false;
     this.isPreparingSession = false;
     this.hasError = false;
-    this.showTechDetails = false;
-    this.sessionBridgeWarning = '';
     this.loadProgress = 0;
+    this.pageTitle = '探索';
     this.webController = new webview.WebviewController();
     this.onCanGoBackChange(false);
   }
@@ -210,7 +209,7 @@ export struct WorkbenchView {
   private normalizeRoute(raw: string): string {
     const trimmed: string = raw.trim();
     if (trimmed.length === 0) {
-      return '/studio';
+      return '/';
     }
     if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
       return trimmed;
@@ -233,24 +232,24 @@ export struct WorkbenchView {
   }
 
   private getRouteDisplayName(route: string): string {
-    for (let i: number = 0; i < this.sceneCards.length; i++) {
-      if (this.sceneCards[i].route === route) {
-        return this.sceneCards[i].title;
+    for (let i: number = 0; i < this.exploreCards.length; i++) {
+      if (this.exploreCards[i].route === route) {
+        return this.exploreCards[i].title;
       }
     }
-    return '工作台';
+    if (route.startsWith('/s/')) {
+      return '交互视图';
+    }
+    return '网页版从简';
   }
 
-  private async prepareAndLoad(route: string, forceSessionBridge: boolean): Promise<void> {
+  private async prepareAndLoad(route: string, title: string, forceSessionBridge: boolean): Promise<void> {
     this.requestSeq += 1;
     const seq: number = this.requestSeq;
     const normalized: string = this.normalizeRoute(route);
     this.activeRoute = normalized;
-    this.pageTitle = this.getRouteDisplayName(normalized);
+    this.pageTitle = title.length > 0 ? title : this.getRouteDisplayName(normalized);
     this.hasError = false;
-    this.showTechDetails = false;
-    this.errorCode = 0;
-    this.errorDetail = '';
     this.isLoading = true;
     this.loadProgress = 12;
 
@@ -259,11 +258,10 @@ export struct WorkbenchView {
 
     if (needBridge) {
       this.isPreparingSession = !this.webMounted;
-      const bridgeResult: string = await this.injectWebSessionCookies(effectiveBase);
+      await this.injectWebSessionCookiesSilent(effectiveBase);
       if (seq !== this.requestSeq || !this.inWebMode) {
         return;
       }
-      this.sessionBridgeWarning = bridgeResult;
     }
 
     if (seq !== this.requestSeq || !this.inWebMode) {
@@ -279,17 +277,18 @@ export struct WorkbenchView {
         this.webController.loadUrl(fullUrl);
       } catch (err) {
         const e: BusinessError = err as BusinessError;
+        if (e.code !== 0) {
+          // Mark page load error
+        }
         this.hasError = true;
         this.isLoading = false;
-        this.errorCode = e.code !== undefined ? e.code : -1;
-        this.errorDetail = e.message !== undefined && e.message.length > 0 ? e.message : '页面加载失败';
       }
     } else {
       this.webMounted = true;
     }
   }
 
-  private async injectWebSessionCookies(baseUrl: string): Promise<string> {
+  private async injectWebSessionCookiesSilent(baseUrl: string): Promise<void> {
     try {
       const res: ApiResult<WebSessionCookies> = await this.api.createWebSession();
       if (res.ok && res.data !== null && res.data.setCookies.length > 0) {
@@ -303,8 +302,8 @@ export struct WorkbenchView {
               injectedCount += 1;
             } catch (cookieErr) {
               const ce: BusinessError = cookieErr as BusinessError;
-              if (ce.message !== undefined && ce.message.length > 0) {
-                // Continue injecting remaining cookies
+              if (ce.code !== 0) {
+                // Continue with remaining cookies
               }
             }
           }
@@ -314,22 +313,18 @@ export struct WorkbenchView {
             await webview.WebCookieManager.saveCookieAsync();
           } catch (saveErr) {
             const se: BusinessError = saveErr as BusinessError;
-            if (se.message !== undefined && se.message.length > 0) {
-              // Cookie flush fallback: cookies are already set in memory
+            if (se.code !== 0) {
+              // Cookies remain available in memory
             }
           }
           this.cookieInjectedBaseUrl = baseUrl;
-          return '';
         }
-        return '免登凭证写入未完成，若页面提示登录可点右侧重试';
       }
-      return '免登状态同步失败，若页面提示登录可点右侧重试';
     } catch (err) {
       const e: BusinessError = err as BusinessError;
-      if (e.message !== undefined && e.message.length > 0) {
-        return '免登同步暂时不可用，若页面提示登录可点右侧重试';
+      if (e.code !== 0) {
+        // Silent fallback: proceed to load target page
       }
-      return '免登同步暂时不可用，若页面提示登录可点右侧重试';
     }
   }
 
@@ -372,7 +367,13 @@ export struct WorkbenchView {
 
   private isDangerousScheme(rawUrl: string): boolean {
     const scheme: string = this.extractScheme(rawUrl);
-    if (scheme === 'file' || scheme === 'javascript' || scheme === 'vbscript' || scheme === 'data' || scheme === 'content') {
+    if (
+      scheme === 'file' ||
+      scheme === 'javascript' ||
+      scheme === 'vbscript' ||
+      scheme === 'data' ||
+      scheme === 'content'
+    ) {
       return true;
     }
     return false;
@@ -474,7 +475,7 @@ export struct WorkbenchView {
     }
     if (this.isDangerousScheme(trimmed)) {
       if (event.data.isMainFrame() && event.data.isRequestGesture()) {
-        this.showToastSafe('已拦截不安全的链接协议', 2000);
+        this.showToastSafe('已拦截不安全的链接', 2000);
       }
       return true;
     }
@@ -488,7 +489,7 @@ export struct WorkbenchView {
       return true;
     }
     if (event.data.isMainFrame() && event.data.isRequestGesture()) {
-      this.showToastSafe('已拦截不受支持的链接协议', 2000);
+      this.showToastSafe('暂不支持打开此类链接', 2000);
     }
     return true;
   }
@@ -514,26 +515,26 @@ export struct WorkbenchView {
       return;
     }
     if (this.isDangerousScheme(targetUrl)) {
-      this.showToastSafe('已拦截不安全的链接协议', 2000);
+      this.showToastSafe('已拦截不安全的链接', 2000);
       return;
     }
     if (this.isHttpOrHttps(targetUrl)) {
       if (this.isSameOriginUrl(targetUrl)) {
         try {
           this.hasError = false;
-          this.showTechDetails = false;
           this.webController.loadUrl(targetUrl);
         } catch (err) {
           const e: BusinessError = err as BusinessError;
-          const msg: string = e.message !== undefined && e.message.length > 0 ? e.message : '页面打开失败';
-          this.showToastSafe(msg, 2000);
+          if (e.code !== 0) {
+            this.showToastSafe('页面打开失败', 2000);
+          }
         }
       } else {
         this.confirmAndOpenExternalUrl(targetUrl);
       }
       return;
     }
-    this.showToastSafe('已拦截不受支持的链接协议', 2000);
+    this.showToastSafe('暂不支持打开此类链接', 2000);
   }
 
   private confirmAndOpenExternalUrl(url: string): void {
@@ -541,10 +542,9 @@ export struct WorkbenchView {
       return;
     }
     this.externalPromptingUrl = url;
-    const displayUrl: string = url.length > 120 ? url.substring(0, 120) + '…' : url;
     const dialogOptions: promptAction.ShowDialogOptions = {
-      title: '即将前往外部网站',
-      message: '该链接不属于当前从简服务域名，是否使用系统浏览器打开？\n\n' + displayUrl,
+      title: '前往外部网页',
+      message: '即将使用系统浏览器打开外部链接，是否继续？',
       buttons: [
         { text: '取消', color: this.colors.muted },
         { text: '在浏览器打开', color: this.colors.accent }
@@ -558,17 +558,26 @@ export struct WorkbenchView {
         }
       }).catch((err: BusinessError) => {
         this.externalPromptingUrl = '';
-        const e: BusinessError = err;
-        if (e.code !== 0) {
-          // Dialog cancelled or dismissed
+        if (err.code !== 0) {
+          // Dialog dismissed
         }
       });
     } catch (err) {
       this.externalPromptingUrl = '';
       const e: BusinessError = err as BusinessError;
-      if (e.message !== undefined && e.message.length > 0) {
-        this.showToastSafe('无法弹出外链确认框', 1800);
+      if (e.code !== 0) {
+        this.showToastSafe('无法打开外部链接', 1800);
       }
+    }
+  }
+
+  private handleOpenCurrentExternal(): void {
+    triggerLightTap();
+    const target: string = this.currentUrl.length > 0
+      ? this.currentUrl
+      : this.buildFullUrl(this.activeRoute);
+    if (this.isHttpOrHttps(target)) {
+      this.openExternalInSystemBrowser(target);
     }
   }
 
@@ -581,19 +590,17 @@ export struct WorkbenchView {
         uri: url
       };
       ctx.startAbility(want).then(() => {
-        // External browser launched
+        // Launched external browser
       }).catch((err: BusinessError) => {
-        const msg: string = err.message !== undefined && err.message.length > 0
-          ? '无法打开外部浏览器：' + err.message
-          : '无法打开外部浏览器';
-        this.showToastSafe(msg, 2200);
+        if (err.code !== 0) {
+          this.showToastSafe('无法打开系统浏览器', 2000);
+        }
       });
     } catch (err) {
       const e: BusinessError = err as BusinessError;
-      const msg: string = e.message !== undefined && e.message.length > 0
-        ? '无法打开外部浏览器：' + e.message
-        : '无法打开外部浏览器';
-      this.showToastSafe(msg, 2200);
+      if (e.code !== 0) {
+        this.showToastSafe('无法打开系统浏览器', 2000);
+      }
     }
   }
 
@@ -634,8 +641,8 @@ export struct WorkbenchView {
     };
     try {
       const dialogOptions: promptAction.ShowDialogOptions = {
-        title: '页面提示',
-        message: msg.length > 0 ? msg : '来自工作台页面的提示',
+        title: '提示',
+        message: msg.length > 0 ? msg : '页面消息提示',
         buttons: [
           { text: '知道了', color: this.colors.accent }
         ]
@@ -647,8 +654,7 @@ export struct WorkbenchView {
           settleCancel();
         }
       }).catch((err: BusinessError) => {
-        const e: BusinessError = err;
-        if (e.code !== 0) {
+        if (err.code !== 0) {
           // Dismissed
         }
         settleCancel();
@@ -715,8 +721,7 @@ export struct WorkbenchView {
           settleCancel();
         }
       }).catch((err: BusinessError) => {
-        const e: BusinessError = err;
-        if (e.code !== 0) {
+        if (err.code !== 0) {
           // Dismissed
         }
         settleCancel();
@@ -796,16 +801,15 @@ export struct WorkbenchView {
           finishWithFiles([]);
         }
       }).catch((err: BusinessError) => {
-        const e: BusinessError = err;
-        if (e.message !== undefined && e.message.length > 0) {
-          this.showToastSafe('文件选择已取消', 1600);
+        if (err.code !== 0) {
+          // Cancelled or unavailable
         }
         finishWithFiles([]);
       });
       return true;
     } catch (err) {
       const e: BusinessError = err as BusinessError;
-      if (e.message !== undefined && e.message.length > 0) {
+      if (e.code !== 0) {
         this.showToastSafe('无法打开系统文件选择器', 1800);
       }
       finishWithFiles([]);
@@ -822,8 +826,10 @@ export struct WorkbenchView {
     for (let i: number = 0; i < trimmed.length; i++) {
       const ch: string = trimmed.charAt(i);
       const code: number = trimmed.charCodeAt(i);
-      if (ch === '/' || ch === '\\' || ch === ':' || ch === '*' || ch === '?' ||
-        ch === '"' || ch === '<' || ch === '>' || ch === '|' || code < 32) {
+      if (
+        ch === '/' || ch === '\\' || ch === ':' || ch === '*' || ch === '?' ||
+        ch === '"' || ch === '<' || ch === '>' || ch === '|' || code < 32
+      ) {
         out += '_';
       } else {
         out += ch;
@@ -846,7 +852,7 @@ export struct WorkbenchView {
           const url: string = item.getUrl();
           if (!this.isHttpOrHttps(url) && !this.isSafeSameOriginBlob(url)) {
             item.cancel();
-            this.showToastSafe('已拦截不安全的下载链接', 2000);
+            this.showToastSafe('已拦截不安全的下载', 2000);
             return;
           }
           const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
@@ -875,7 +881,7 @@ export struct WorkbenchView {
         } catch (dlErr) {
           const e: BusinessError = dlErr as BusinessError;
           if (e.code !== 0) {
-            // Cancel download on failure
+            // Cancel on failure
           }
           try {
             item.cancel();
@@ -900,14 +906,14 @@ export struct WorkbenchView {
     } catch (err) {
       const e: BusinessError = err as BusinessError;
       if (e.code !== 0) {
-        // Download delegate unavailable on current platform
+        // Download delegate unavailable
       }
     }
   }
 
   private handleReload(): void {
     triggerLightTap();
-    this.prepareAndLoad(this.activeRoute, true);
+    this.prepareAndLoad(this.activeRoute, this.pageTitle, true);
   }
 
   private handlePageBegin(url: string): void {
@@ -936,47 +942,86 @@ export struct WorkbenchView {
   }
 
   private handleTitleReceive(title: string): void {
-    if (title.length > 0 && !title.startsWith('http://') && !title.startsWith('https://')) {
-      this.pageTitle = title;
+    const trimmed: string = title.trim();
+    if (
+      trimmed.length > 0 &&
+      !trimmed.startsWith('http://') &&
+      !trimmed.startsWith('https://') &&
+      trimmed !== 'about:blank'
+    ) {
+      this.pageTitle = trimmed;
     }
   }
 
-  private handleMainFrameError(code: number, info: string): void {
+  private handleMainFrameError(): void {
     this.hasError = true;
     this.isLoading = false;
-    this.errorCode = code;
-    this.errorDetail = info.length > 0 ? info : '无法连接至服务页面';
   }
 
   @Builder
-  private buildSceneCard(item: SceneCardItem) {
-    Column({ space: 10 }) {
+  private buildExploreTopBar() {
+    Column() {
       Row() {
-        Column() {
-          Text(item.glyph)
-            .fontSize(17)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.colors.accent)
+        Row() {
+          Image($r('app.media.ic_nav_back'))
+            .width(20)
+            .height(20)
+            .fillColor(this.colors.fg)
         }
-        .width(38)
-        .height(38)
-        .borderRadius(11)
+        .width(40)
+        .height(40)
+        .borderRadius(10)
         .justifyContent(FlexAlign.Center)
-        .alignItems(HorizontalAlign.Center)
-        .backgroundColor(this.colors.accentSoft)
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          triggerLightTap();
+          this.onBack();
+        })
 
-        Blank()
+        Text('探索')
+          .fontSize(16)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.colors.fg)
+          .textAlign(TextAlign.Center)
+          .layoutWeight(1)
 
-        Text('›')
-          .fontSize(18)
-          .fontColor(this.colors.faint)
+        Row()
+          .width(40)
+          .height(40)
       }
       .width('100%')
+      .height(52)
+      .padding({ left: 10, right: 10 })
       .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .padding({ top: this.topInsetVp })
+    .backgroundColor(this.colors.bg)
+    .border({
+      width: { bottom: 1 },
+      color: { bottom: this.colors.border }
+    })
+  }
+
+  @Builder
+  private buildExploreCard(item: ExploreCardItem) {
+    Row({ space: 14 }) {
+      Row() {
+        Image(item.icon)
+          .width(22)
+          .height(22)
+          .fillColor(this.colors.accent)
+      }
+      .width(46)
+      .height(46)
+      .borderRadius(13)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .backgroundColor(this.colors.accentSoft)
 
       Column({ space: 4 }) {
         Text(item.title)
-          .fontSize(15)
+          .fontSize(16)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.colors.fg)
           .maxLines(1)
@@ -984,336 +1029,206 @@ export struct WorkbenchView {
           .width('100%')
 
         Text(item.desc)
-          .fontSize(12.5)
-          .lineHeight(18)
+          .fontSize(13)
+          .lineHeight(19)
           .fontColor(this.colors.muted)
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
       }
-      .width('100%')
+      .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
+
+      Image($r('app.media.ic_nav_chevron_right'))
+        .width(18)
+        .height(18)
+        .fillColor(this.colors.faint)
     }
-    .layoutWeight(1)
-    .constraintSize({ minHeight: 136 })
-    .padding(14)
-    .justifyContent(FlexAlign.SpaceBetween)
-    .alignItems(HorizontalAlign.Start)
+    .width('100%')
+    .padding(18)
+    .alignItems(VerticalAlign.Center)
     .backgroundColor(this.colors.surface)
-    .borderRadius(14)
+    .borderRadius(16)
     .border({ width: 1, color: this.colors.border })
     .onClick(() => {
-      this.openSceneCard(item);
+      this.openExploreCard(item);
     })
   }
 
   @Builder
-  private buildSceneHub() {
-    Scroll() {
-      Column({ space: 14 }) {
-        Column({ space: 5 }) {
-          Text('选择工作场景')
-            .fontSize(19)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.colors.fg)
-            .width('100%')
+  private buildExploreHome() {
+    Column() {
+      this.buildExploreTopBar()
 
-          Text('轻点卡片即可进入对应协作空间，随时可返回切换。')
-            .fontSize(13)
-            .lineHeight(19)
-            .fontColor(this.colors.faint)
-            .width('100%')
+      Scroll() {
+        Column({ space: 12 }) {
+          ForEach(this.exploreCards, (item: ExploreCardItem) => {
+            this.buildExploreCard(item)
+          }, (item: ExploreCardItem) => item.id)
         }
         .width('100%')
-        .padding({ top: 6, bottom: 4 })
-
-        ForEach(this.scenePairs, (pair: SceneCardPair) => {
-          Row({ space: 12 }) {
-            this.buildSceneCard(pair.left)
-            this.buildSceneCard(pair.right)
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Top)
-        }, (pair: SceneCardPair) => pair.id)
+        .padding({ left: 16, right: 16, top: 18, bottom: this.bottomInsetVp + 28 })
       }
+      .layoutWeight(1)
       .width('100%')
-      .padding({ left: 16, right: 16, top: 10, bottom: 28 })
+      .scrollable(ScrollDirection.Vertical)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .align(Alignment.Top)
     }
     .width('100%')
     .height('100%')
-    .scrollable(ScrollDirection.Vertical)
-    .scrollBar(BarState.Off)
-    .edgeEffect(EdgeEffect.Spring)
-    .align(Alignment.Top)
     .backgroundColor(this.colors.bg)
   }
 
   @Builder
   private buildWebTopBar() {
-    Row({ space: 10 }) {
+    Column() {
       Row({ space: 4 }) {
-        Text('← 工作台')
-          .fontSize(13)
+        Row() {
+          Image($r('app.media.ic_nav_back'))
+            .width(20)
+            .height(20)
+            .fillColor(this.colors.fg)
+        }
+        .width(40)
+        .height(40)
+        .borderRadius(10)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          triggerLightTap();
+          this.handleBackAction();
+        })
+
+        Text(this.pageTitle)
+          .fontSize(15.5)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.colors.fg)
           .maxLines(1)
-      }
-      .height(34)
-      .padding({ left: 11, right: 12 })
-      .justifyContent(FlexAlign.Center)
-      .alignItems(VerticalAlign.Center)
-      .backgroundColor(this.colors.surface)
-      .borderRadius(9)
-      .border({ width: 1, color: this.colors.border })
-      .onClick(() => {
-        triggerLightTap();
-        this.exitWebToHome();
-      })
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .textAlign(TextAlign.Center)
+          .layoutWeight(1)
 
-      Text(this.pageTitle)
-        .fontSize(14.5)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.colors.fg)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .textAlign(TextAlign.Center)
-        .layoutWeight(1)
+        Row({ space: 2 }) {
+          Row() {
+            if (this.isLoading) {
+              LoadingProgress()
+                .width(17)
+                .height(17)
+                .color(this.colors.accent)
+            } else {
+              Image($r('app.media.ic_nav_refresh'))
+                .width(19)
+                .height(19)
+                .fillColor(this.colors.fg)
+            }
+          }
+          .width(38)
+          .height(38)
+          .borderRadius(10)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.handleReload();
+          })
 
-      Row() {
-        if (this.isLoading) {
-          LoadingProgress()
-            .width(15)
-            .height(15)
-            .color(this.colors.accent)
-        } else {
-          Text('↻')
-            .fontSize(15)
-            .fontColor(this.colors.fg)
+          Row() {
+            Image($r('app.media.ic_nav_external'))
+              .width(19)
+              .height(19)
+              .fillColor(this.colors.fg)
+          }
+          .width(38)
+          .height(38)
+          .borderRadius(10)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.handleOpenCurrentExternal();
+          })
         }
       }
-      .width(36)
-      .height(34)
-      .justifyContent(FlexAlign.Center)
+      .width('100%')
+      .height(52)
+      .padding({ left: 10, right: 10 })
       .alignItems(VerticalAlign.Center)
-      .backgroundColor(this.colors.surface)
-      .borderRadius(9)
-      .border({ width: 1, color: this.colors.border })
-      .onClick(() => {
-        this.handleReload();
-      })
     }
     .width('100%')
-    .padding({ left: 16, right: 16, top: 10, bottom: 10 })
-    .alignItems(VerticalAlign.Center)
+    .padding({ top: this.topInsetVp })
     .backgroundColor(this.colors.bg)
     .border({
       width: { bottom: 1 },
       color: { bottom: this.colors.border }
     })
-  }
-
-  @Builder
-  private buildOfflineCard() {
-    Column() {
-      Column({ space: 14 }) {
-        Row({ space: 8 }) {
-          Column()
-            .width(8)
-            .height(8)
-            .borderRadius(4)
-            .backgroundColor(this.colors.warning)
-          Text('工作台暂时无法打开')
-            .fontSize(16)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.colors.fg)
-        }
-        .alignItems(VerticalAlign.Center)
-
-        Text('当前网络可能不太稳定，或服务正在维护中。你可以稍后重试，或先返回工作台选择其他场景。')
-          .fontSize(13.5)
-          .lineHeight(21)
-          .fontColor(this.colors.muted)
-          .width('100%')
-
-        Row({ space: 10 }) {
-          Row() {
-            Text('重新加载')
-              .fontSize(13.5)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.colors.primaryFg)
-          }
-          .layoutWeight(1)
-          .height(42)
-          .justifyContent(FlexAlign.Center)
-          .backgroundColor(this.colors.primary)
-          .borderRadius(10)
-          .onClick(() => {
-            triggerConfirmTap();
-            this.prepareAndLoad(this.activeRoute, true);
-          })
-
-          Row() {
-            Text('返回工作台')
-              .fontSize(13.5)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.colors.fg)
-          }
-          .height(42)
-          .padding({ left: 16, right: 16 })
-          .justifyContent(FlexAlign.Center)
-          .backgroundColor(this.colors.surface)
-          .borderRadius(10)
-          .border({ width: 1, color: this.colors.borderStrong })
-          .onClick(() => {
-            triggerLightTap();
-            this.exitWebToHome();
-          })
-        }
-        .width('100%')
-        .margin({ top: 2 })
-
-        Column({ space: 8 }) {
-          Row() {
-            Text('查看技术详情')
-              .fontSize(12)
-              .fontColor(this.colors.faint)
-            Blank()
-            Text(this.showTechDetails ? '收起 ▴' : '展开 ▾')
-              .fontSize(12)
-              .fontColor(this.colors.faint)
-          }
-          .width('100%')
-          .padding({ top: 4, bottom: 2 })
-          .onClick(() => {
-            triggerLightTap();
-            this.showTechDetails = !this.showTechDetails;
-          })
-
-          if (this.showTechDetails) {
-            Column({ space: 4 }) {
-              Text(this.currentUrl.length > 0 ? this.currentUrl : this.buildFullUrl(this.activeRoute))
-                .fontSize(11.5)
-                .fontColor(this.colors.muted)
-                .maxLines(2)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-              if (this.errorCode !== 0) {
-                Text('代码：' + this.errorCode.toString())
-                  .fontSize(11.5)
-                  .fontColor(this.colors.faint)
-              }
-              if (this.errorDetail.length > 0) {
-                Text(this.errorDetail)
-                  .fontSize(11.5)
-                  .fontColor(this.colors.faint)
-                  .maxLines(3)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-              }
-            }
-            .width('100%')
-            .alignItems(HorizontalAlign.Start)
-            .padding(10)
-            .backgroundColor(this.colors.code)
-            .borderRadius(8)
-            .border({ width: 1, color: this.colors.border })
-          }
-        }
-        .width('100%')
-      }
-      .width('100%')
-      .padding(18)
-      .alignItems(HorizontalAlign.Start)
-      .backgroundColor(this.colors.surface)
-      .borderRadius(14)
-      .border({ width: 1, color: this.colors.border })
-    }
-    .width('100%')
-    .height('100%')
-    .padding(20)
-    .justifyContent(FlexAlign.Center)
-    .backgroundColor(this.colors.bg)
   }
 
   @Builder
   private buildPreparingCard() {
     Column({ space: 12 }) {
       LoadingProgress()
-        .width(28)
-        .height(28)
+        .width(26)
+        .height(26)
         .color(this.colors.accent)
-      Text('正在打开工作台…')
-        .fontSize(14.5)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.colors.fg)
-      Text('正在为你准备协作空间，请稍候')
-        .fontSize(12.5)
-        .fontColor(this.colors.faint)
+      Text('正在打开…')
+        .fontSize(14)
+        .fontColor(this.colors.muted)
     }
     .width('100%')
     .height('100%')
-    .padding(24)
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
     .backgroundColor(this.colors.bg)
   }
 
   @Builder
-  private buildSessionWarningBar() {
-    Row({ space: 8 }) {
-      Column()
-        .width(6)
-        .height(6)
-        .borderRadius(3)
-        .backgroundColor(this.colors.warning)
+  private buildErrorCard() {
+    Column() {
+      Column({ space: 14 }) {
+        Text('页面加载失败，请检查网络后重试')
+          .fontSize(14.5)
+          .lineHeight(22)
+          .fontColor(this.colors.fg)
+          .textAlign(TextAlign.Center)
+          .width('100%')
 
-      Text(this.sessionBridgeWarning)
-        .fontSize(12)
-        .lineHeight(17)
-        .fontColor(this.colors.warning)
-        .maxLines(2)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .layoutWeight(1)
-
-      Text('重试免登')
-        .fontSize(12)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.colors.accent)
-        .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-        .borderRadius(7)
-        .backgroundColor(this.colors.surface)
-        .border({ width: 1, color: this.colors.border })
+        Row() {
+          Text('重试')
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.colors.primaryFg)
+        }
+        .width(128)
+        .height(42)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .backgroundColor(this.colors.primary)
+        .borderRadius(10)
         .onClick(() => {
-          triggerLightTap();
-          this.prepareAndLoad(this.activeRoute, true);
+          triggerConfirmTap();
+          this.prepareAndLoad(this.activeRoute, this.pageTitle, true);
         })
-
-      Text('✕')
-        .fontSize(12)
-        .fontColor(this.colors.faint)
-        .padding({ left: 4, right: 4, top: 4, bottom: 4 })
-        .onClick(() => {
-          this.sessionBridgeWarning = '';
-        })
+      }
+      .width('100%')
+      .padding(24)
+      .alignItems(HorizontalAlign.Center)
+      .backgroundColor(this.colors.surface)
+      .borderRadius(16)
+      .border({ width: 1, color: this.colors.border })
     }
     .width('100%')
-    .padding({ left: 14, right: 12, top: 8, bottom: 8 })
-    .alignItems(VerticalAlign.Center)
-    .backgroundColor(this.colors.warningSoft)
-    .border({
-      width: { bottom: 1 },
-      color: { bottom: this.colors.border }
-    })
+    .height('100%')
+    .padding(24)
+    .justifyContent(FlexAlign.Center)
+    .backgroundColor(this.colors.bg)
   }
 
   build() {
     Column() {
       if (!this.inWebMode) {
-        this.buildSceneHub()
+        this.buildExploreHome()
       } else {
         this.buildWebTopBar()
-
-        if (this.sessionBridgeWarning.length > 0) {
-          this.buildSessionWarningBar()
-        }
 
         if (this.isLoading && this.loadProgress > 0 && this.loadProgress < 100) {
           Progress({ value: this.loadProgress, total: 100, type: ProgressType.Linear })
@@ -1374,14 +1289,16 @@ export struct WorkbenchView {
                 }
               })
               .onErrorReceive((event) => {
-                if (event !== undefined && event !== null &&
-                  event.request !== undefined && event.request !== null &&
-                  event.error !== undefined && event.error !== null) {
+                if (
+                  event !== undefined &&
+                  event !== null &&
+                  event.request !== undefined &&
+                  event.request !== null &&
+                  event.error !== undefined &&
+                  event.error !== null
+                ) {
                   if (event.request.isMainFrame()) {
-                    this.handleMainFrameError(
-                      event.error.getErrorCode(),
-                      event.error.getErrorInfo()
-                    );
+                    this.handleMainFrameError();
                   }
                 }
               })
@@ -1390,11 +1307,12 @@ export struct WorkbenchView {
           if (this.isPreparingSession) {
             this.buildPreparingCard()
           } else if (this.hasError) {
-            this.buildOfflineCard()
+            this.buildErrorCard()
           }
         }
         .layoutWeight(1)
         .width('100%')
+        .padding({ bottom: this.bottomInsetVp })
         .backgroundColor(this.colors.bg)
       }
     }

@@ -85,13 +85,14 @@ public final class ChatScreen extends FrameLayout {
     public interface Host {
         void onSendMessage(String text, List<Models.MediaAttachment> attachments);
         void onStopGeneration();
-        void onRequestAttachFile();
+        void onRequestPickImage();
+        void onRequestPickFile();
         void onModelEffortChanged(String modelId, String effort);
         void onRespondPermission(String requestId, boolean allow, String message, Map<String, String> answers);
         void onOpenUrl(String url);
         void onRegenerateMessage(Models.ChatMessage assistantMsg);
         void onRetryUserMessage(Models.ChatMessage failedUserMsg);
-        void onOpenInWorkbench(String path);
+        void onOpenInWorkbench(String path, String title);
     }
 
     private static final class InlineParseResult {
@@ -262,10 +263,9 @@ public final class ChatScreen extends FrameLayout {
     private EditText composerInput;
     private FrameLayout attachBtn;
     private ImageView attachIcon;
-    private LinearLayout modelPillBtn;
-    private ImageView modelPillIcon;
-    private TextView modelPillText;
-    private ImageView modelPillArrow;
+    private LinearLayout deepThinkBtn;
+    private ImageView deepThinkIcon;
+    private TextView deepThinkText;
     private FrameLayout sendStopBtn;
     private ImageView sendStopIcon;
 
@@ -287,6 +287,7 @@ public final class ChatScreen extends FrameLayout {
     private boolean userNearBottom = true;
     private boolean scrollBottomVisible = false;
     private int bottomNavInset = 0;
+    private String activeSessionId = "";
     private String selectedModelId = "";
     private String selectedEffort = "";
     private String currentStageDetail = "";
@@ -299,11 +300,18 @@ public final class ChatScreen extends FrameLayout {
         buildUi(ctx);
         applyTheme(palette);
         updateSendButtonState();
-        updateModelPillLabel();
+        updateDeepThinkButtonStyle();
+    }
+
+    public void setActiveSessionId(String sessionId) {
+        this.activeSessionId = sessionId == null ? "" : sessionId.trim();
     }
 
     public void setBottomNavInset(int navBottom) {
         this.bottomNavInset = Math.max(0, navBottom);
+        if (rootColumn != null) {
+            rootColumn.setPadding(0, 0, 0, this.bottomNavInset);
+        }
     }
 
     public void setImageLoader(AuthImageLoader loader) {
@@ -561,12 +569,12 @@ public final class ChatScreen extends FrameLayout {
         composerCard.addView(composerInput, new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-        // Composer Bottom Action Row (40dp)
+        // Composer Bottom Action Row (38dp): left '+' -> spacer -> right '深度思考' toggle + circular Send/Stop
         LinearLayout bottomRow = new LinearLayout(ctx);
         bottomRow.setOrientation(LinearLayout.HORIZONTAL);
         bottomRow.setGravity(Gravity.CENTER_VERTICAL);
         composerCard.addView(bottomRow, new LinearLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, ThemePalette.dp(ctx, 40)));
+                LayoutParams.MATCH_PARENT, ThemePalette.dp(ctx, 38)));
 
         attachBtn = new FrameLayout(ctx);
         attachBtn.setClickable(true);
@@ -574,9 +582,7 @@ public final class ChatScreen extends FrameLayout {
             @Override
             public void onClick(View v) {
                 ThemePalette.hapticLight(v);
-                if (host != null) {
-                    host.onRequestAttachFile();
-                }
+                showAttachmentActionSheet();
             }
         });
         LinearLayout.LayoutParams abLp = new LinearLayout.LayoutParams(
@@ -585,54 +591,51 @@ public final class ChatScreen extends FrameLayout {
         bottomRow.addView(attachBtn, abLp);
 
         attachIcon = new ImageView(ctx);
-        attachIcon.setImageResource(R.drawable.ic_attach);
+        attachIcon.setImageResource(R.drawable.ic_new_chat);
         FrameLayout.LayoutParams aiLp = new FrameLayout.LayoutParams(
                 ThemePalette.dp(ctx, 19), ThemePalette.dp(ctx, 19));
         aiLp.gravity = Gravity.CENTER;
         attachBtn.addView(attachIcon, aiLp);
 
-        // Model & Effort Capsule Button
-        modelPillBtn = new LinearLayout(ctx);
-        modelPillBtn.setOrientation(LinearLayout.HORIZONTAL);
-        modelPillBtn.setGravity(Gravity.CENTER_VERTICAL);
-        modelPillBtn.setClickable(true);
-        modelPillBtn.setPadding(ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 6),
-                ThemePalette.dp(ctx, 8), ThemePalette.dp(ctx, 6));
-        modelPillBtn.setOnClickListener(new OnClickListener() {
+        // Flexible Spacer
+        View spacer = new View(ctx);
+        bottomRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        // Single-Toggle Deep Think Pill (ON = "high", OFF = "")
+        deepThinkBtn = new LinearLayout(ctx);
+        deepThinkBtn.setOrientation(LinearLayout.HORIZONTAL);
+        deepThinkBtn.setGravity(Gravity.CENTER_VERTICAL);
+        deepThinkBtn.setClickable(true);
+        deepThinkBtn.setPadding(ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 5),
+                ThemePalette.dp(ctx, 11), ThemePalette.dp(ctx, 5));
+        deepThinkBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
                 ThemePalette.hapticLight(v);
-                showModelEffortBottomSheet();
+                selectedEffort = isDeepThinkEnabled() ? "" : "high";
+                updateDeepThinkButtonStyle();
+                if (host != null) {
+                    host.onModelEffortChanged(selectedModelId, selectedEffort);
+                }
             }
         });
-        bottomRow.addView(modelPillBtn, new LinearLayout.LayoutParams(
-                LayoutParams.WRAP_CONTENT, ThemePalette.dp(ctx, 32)));
+        LinearLayout.LayoutParams dtLp = new LinearLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, ThemePalette.dp(ctx, 32));
+        dtLp.rightMargin = ThemePalette.dp(ctx, 8);
+        bottomRow.addView(deepThinkBtn, dtLp);
 
-        modelPillIcon = new ImageView(ctx);
-        modelPillIcon.setImageResource(R.drawable.ic_sparkle);
-        LinearLayout.LayoutParams mpiLp = new LinearLayout.LayoutParams(
+        deepThinkIcon = new ImageView(ctx);
+        deepThinkIcon.setImageResource(R.drawable.ic_sparkle);
+        LinearLayout.LayoutParams dtiLp = new LinearLayout.LayoutParams(
                 ThemePalette.dp(ctx, 13), ThemePalette.dp(ctx, 13));
-        mpiLp.rightMargin = ThemePalette.dp(ctx, 5);
-        modelPillBtn.addView(modelPillIcon, mpiLp);
+        dtiLp.rightMargin = ThemePalette.dp(ctx, 5);
+        deepThinkBtn.addView(deepThinkIcon, dtiLp);
 
-        modelPillText = new TextView(ctx);
-        modelPillText.setText("默认模型");
-        modelPillText.setSingleLine(true);
-        modelPillText.setMaxWidth(ThemePalette.dp(ctx, 175));
-        modelPillText.setEllipsize(TextUtils.TruncateAt.END);
-        modelPillText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        modelPillBtn.addView(modelPillText);
-
-        modelPillArrow = new ImageView(ctx);
-        modelPillArrow.setImageResource(R.drawable.ic_chevron_down);
-        LinearLayout.LayoutParams mpaLp = new LinearLayout.LayoutParams(
-                ThemePalette.dp(ctx, 13), ThemePalette.dp(ctx, 13));
-        mpaLp.leftMargin = ThemePalette.dp(ctx, 3);
-        modelPillBtn.addView(modelPillArrow, mpaLp);
-
-        // Spacer
-        View spacer = new View(ctx);
-        bottomRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        deepThinkText = new TextView(ctx);
+        deepThinkText.setText(R.string.chat_deep_think);
+        deepThinkText.setSingleLine(true);
+        deepThinkText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        deepThinkBtn.addView(deepThinkText);
 
         // Send / Stop Circular Button (34x34dp)
         sendStopBtn = new FrameLayout(ctx);
@@ -696,10 +699,10 @@ public final class ChatScreen extends FrameLayout {
         emptyStateContainer.addView(slogan, slLp);
 
         final String[][] prompts = new String[][] {
-                { "制定项目推进方案", "帮我把目标拆解为清晰的阶段里程碑与本周行动项" },
-                { "深度调研与对比分析", "梳理关键方案的优劣权衡，给出可执行推荐结论" },
-                { "整理会议纪要与待办", "提炼讨论核心结论，自动拆解负责人与截止节点" },
-                { "起草专业汇报与摘要", "将零散要点整理为重点突出、逻辑严谨的文档" }
+                { "帮我规划周末行程", "安排两天轻松不绕路的城市漫游与美食推荐" },
+                { "梳理思路与要点", "把零散想法整理成清晰有条理的提纲和步骤" },
+                { "润色一段文字", "让表达更自然得体，适合日常沟通或邮件" },
+                { "通俗解答一个问题", "用简单直白的方式拆解复杂概念并给出建议" }
         };
 
         for (int i = 0; i < prompts.length; i++) {
@@ -715,9 +718,15 @@ public final class ChatScreen extends FrameLayout {
                 @Override
                 public void onClick(View v) {
                     ThemePalette.hapticLight(v);
-                    composerInput.setText(title + "：" + desc);
-                    composerInput.setSelection(composerInput.getText().length());
-                    composerInput.requestFocus();
+                    String fullPrompt = title + "：" + desc;
+                    if (!isStreaming && host != null) {
+                        userNearBottom = true;
+                        host.onSendMessage(fullPrompt, new ArrayList<Models.MediaAttachment>());
+                    } else {
+                        composerInput.setText(fullPrompt);
+                        composerInput.setSelection(composerInput.getText().length());
+                        composerInput.requestFocus();
+                    }
                 }
             });
             LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
@@ -768,10 +777,7 @@ public final class ChatScreen extends FrameLayout {
         attachBtn.setBackground(ThemePalette.rippleRounded(0x00000000, 0, 0, rFull, p.active));
         attachIcon.setColorFilter(p.muted, PorterDuff.Mode.SRC_IN);
 
-        modelPillBtn.setBackground(ThemePalette.rippleRounded(p.hover, p.border, stroke1, rFull, p.active));
-        modelPillIcon.setColorFilter(p.accent, PorterDuff.Mode.SRC_IN);
-        modelPillText.setTextColor(p.muted);
-        modelPillArrow.setColorFilter(p.faint, PorterDuff.Mode.SRC_IN);
+        updateDeepThinkButtonStyle();
 
         updateSendButtonState();
         rebuildEmptyState();
@@ -791,27 +797,54 @@ public final class ChatScreen extends FrameLayout {
             availableModels.addAll(models);
         }
         this.selectedModelId = currentModelId == null ? "" : currentModelId;
-        this.selectedEffort = currentEffort == null ? "" : currentEffort;
-        updateModelPillLabel();
+        this.selectedEffort = normalizeBinaryEffort(currentEffort);
+        updateDeepThinkButtonStyle();
     }
 
     public void setModelAndEffort(String modelId, String effort) {
         this.selectedModelId = modelId == null ? "" : modelId;
-        this.selectedEffort = effort == null ? "" : effort;
-        updateModelPillLabel();
+        this.selectedEffort = normalizeBinaryEffort(effort);
+        updateDeepThinkButtonStyle();
+    }
+
+    private static String normalizeBinaryEffort(String effort) {
+        if (effort == null) {
+            return "";
+        }
+        String e = effort.trim().toLowerCase(Locale.US);
+        if ("high".equals(e) || "xhigh".equals(e) || "max".equals(e)) {
+            return "high";
+        }
+        return "";
+    }
+
+    private boolean isDeepThinkEnabled() {
+        return "high".equals(selectedEffort);
+    }
+
+    private void updateDeepThinkButtonStyle() {
+        if (deepThinkBtn == null || palette == null) {
+            return;
+        }
+        Context ctx = getContext();
+        int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
+        float rFull = ThemePalette.dp(ctx, 999);
+        boolean active = isDeepThinkEnabled();
+        deepThinkBtn.setBackground(ThemePalette.rippleRounded(
+                active ? palette.accentSoft : palette.hover,
+                active ? palette.accent : palette.border,
+                stroke1, rFull, palette.active));
+        deepThinkIcon.setColorFilter(active ? palette.accent : palette.faint, PorterDuff.Mode.SRC_IN);
+        deepThinkText.setTextColor(active ? palette.accent : palette.muted);
+        deepThinkText.setTypeface(Typeface.create("sans-serif-medium", active ? Typeface.BOLD : Typeface.NORMAL));
+    }
+
+    public String getCurrentModelDisplayName() {
+        return findModelDisplayName(selectedModelId);
     }
 
     public String getModelPillSummary() {
-        String name = findModelDisplayName(selectedModelId);
-        String eff = formatEffortShort(selectedEffort);
-        if (!eff.isEmpty()) {
-            return name + " · " + eff;
-        }
-        return name;
-    }
-
-    private void updateModelPillLabel() {
-        modelPillText.setText(getModelPillSummary());
+        return findModelDisplayName(selectedModelId);
     }
 
     private String findModelDisplayName(String modelId) {
@@ -819,32 +852,25 @@ public final class ChatScreen extends FrameLayout {
             for (int i = 0; i < availableModels.size(); i++) {
                 Models.ModelInfo m = availableModels.get(i);
                 if (modelId.equals(m.id)) {
-                    return (m.displayName != null && !m.displayName.isEmpty()) ? m.displayName : m.id;
+                    return (m.displayName != null && !m.displayName.trim().isEmpty())
+                            ? m.displayName.trim() : "智能模型";
                 }
             }
-            return modelId;
         }
         if (!availableModels.isEmpty()) {
             Models.ModelInfo first = availableModels.get(0);
-            return (first.displayName != null && !first.displayName.isEmpty()) ? first.displayName : first.id;
+            return (first.displayName != null && !first.displayName.trim().isEmpty())
+                    ? first.displayName.trim() : "智能模型";
         }
         return "默认模型";
     }
 
-    private String formatEffortShort(String effort) {
-        if (effort == null || effort.trim().isEmpty()) {
-            return "";
-        }
-        if ("low".equals(effort)) return "低";
-        if ("medium".equals(effort)) return "中";
-        if ("high".equals(effort)) return "高";
-        if ("xhigh".equals(effort)) return "极高";
-        if ("max".equals(effort)) return "最大";
-        return effort;
+    public void openModelPicker() {
+        showModelPickerBottomSheet();
     }
 
     public void openModelSelector() {
-        showModelEffortBottomSheet();
+        openModelPicker();
     }
 
     public void addAttachment(Models.MediaAttachment attachment) {
@@ -1180,16 +1206,15 @@ public final class ChatScreen extends FrameLayout {
             }
             sb.append('|');
         }
-        if (m.tools != null) {
-            sb.append('T').append(m.tools.size());
+        if (m.tools != null && !m.tools.isEmpty()) {
+            String toolsKey = key + "_tools";
+            sb.append('T').append(m.tools.size())
+                    .append(expandedToolKeys.contains(toolsKey) ? 'E' : 'C');
             for (int i = 0; i < m.tools.size(); i++) {
                 Models.ToolItem t = m.tools.get(i);
-                String tk = key + "_tool_" + i + "_" + (t.blockId == null ? "" : t.blockId);
                 sb.append(',').append(t.running ? 'r' : 'd')
                         .append(t.isError ? 'e' : 'o')
-                        .append(t.durationMs)
-                        .append(t.output == null ? 0 : t.output.length())
-                        .append(expandedToolKeys.contains(tk) ? 'E' : 'C');
+                        .append(t.toolName == null ? 0 : t.toolName.hashCode());
             }
             sb.append('|');
         }
@@ -1343,16 +1368,12 @@ public final class ChatScreen extends FrameLayout {
         holder.thinkingBodyTv = bodyTv;
         holder.thinkingPreviewTv = previewTv;
 
-        // 2. Tools container
+        // 2. Consolidated minimalist tools capsule
         LinearLayout toolsContainer = new LinearLayout(ctx);
         toolsContainer.setOrientation(LinearLayout.VERTICAL);
         holder.toolsContainer = toolsContainer;
         if (msg.tools != null && !msg.tools.isEmpty()) {
-            for (int i = 0; i < msg.tools.size(); i++) {
-                Models.ToolItem tool = msg.tools.get(i);
-                String toolKey = holder.key + "_tool_" + i + "_" + (tool.blockId == null ? "" : tool.blockId);
-                toolsContainer.addView(buildToolPill(holder, msg, tool, toolKey));
-            }
+            toolsContainer.addView(buildConsolidatedToolsCard(holder, msg));
         } else {
             toolsContainer.setVisibility(GONE);
         }
@@ -1752,13 +1773,9 @@ public final class ChatScreen extends FrameLayout {
             holder.container.addView(buildThinkingCard(holder, msg));
         }
 
-        // 2. Neutral, Restrained Tool Call Pills
+        // 2. Consolidated minimalist tools capsule (zero raw JSON / logs / English toolName)
         if (msg.tools != null && !msg.tools.isEmpty()) {
-            for (int i = 0; i < msg.tools.size(); i++) {
-                Models.ToolItem tool = msg.tools.get(i);
-                String toolKey = holder.key + "_tool_" + i + "_" + (tool.blockId == null ? "" : tool.blockId);
-                holder.container.addView(buildToolPill(holder, msg, tool, toolKey));
-            }
+            holder.container.addView(buildConsolidatedToolsCard(holder, msg));
         }
 
         // 3. Full Markdown Prose, Tables, UI Cards & Code Blocks (via LRU cache)
@@ -2337,22 +2354,62 @@ public final class ChatScreen extends FrameLayout {
 
     /**
      * Neutral, restrained tool call pill using HumanCopy labels.
-     * PLATFORM RULE: Non-zero exits / tool exceptions MUST stay neutral gray (surface + border + muted),
-     * NEVER loud red danger cards.
+     * Minimalist consumer-grade tool progress capsule:
+     * Consolidates all tool calls in a turn into one soft summary pill (e.g. "已完成 · 联网搜索、查阅资料").
+     * Expanding reveals ONLY a clean natural Chinese step list (icon + action label + status)
+     * with ZERO raw JSON parameters, terminal logs, millisecond timings, or English tool names.
      */
-    private View buildToolPill(final MessageHolder holder, final Models.ChatMessage msg,
-                               final Models.ToolItem tool, final String toolKey) {
+    private View buildConsolidatedToolsCard(final MessageHolder holder, final Models.ChatMessage msg) {
         Context ctx = getContext();
         int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
-        float rMd = ThemePalette.dp(ctx, 8);
-        final boolean expanded = expandedToolKeys.contains(toolKey);
+        float rMd = ThemePalette.dp(ctx, 10);
+        final String toolsKey = holder.key + "_tools";
+        final boolean expanded = expandedToolKeys.contains(toolsKey);
+
+        List<Models.ToolItem> tools = msg.tools;
+        boolean anyRunning = false;
+        String runningLabel = "";
+        List<String> uniqueLabels = new ArrayList<String>();
+        for (int i = 0; i < tools.size(); i++) {
+            Models.ToolItem t = tools.get(i);
+            String label = HumanCopy.toolLabel(t.toolName);
+            if (!uniqueLabels.contains(label)) {
+                uniqueLabels.add(label);
+            }
+            if (t.running) {
+                anyRunning = true;
+                runningLabel = label;
+            }
+        }
+
+        String headerSummary;
+        if (anyRunning) {
+            if (!runningLabel.isEmpty() && !"处理请求".equals(runningLabel)) {
+                headerSummary = "正在" + runningLabel + "…";
+            } else {
+                headerSummary = "正在处理你的请求…";
+            }
+        } else {
+            StringBuilder joined = new StringBuilder();
+            int limit = Math.min(3, uniqueLabels.size());
+            for (int i = 0; i < limit; i++) {
+                if (i > 0) {
+                    joined.append("、");
+                }
+                joined.append(uniqueLabels.get(i));
+            }
+            if (uniqueLabels.size() > 3) {
+                joined.append("等");
+            }
+            headerSummary = joined.length() > 0 ? ("已完成 · " + joined.toString()) : "已完成处理";
+        }
 
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(ThemePalette.rounded(palette.surface, palette.border, stroke1, rMd));
         LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        cardLp.bottomMargin = ThemePalette.dp(ctx, 6);
+        cardLp.bottomMargin = ThemePalette.dp(ctx, 8);
         card.setLayoutParams(cardLp);
 
         LinearLayout pillRow = new LinearLayout(ctx);
@@ -2366,10 +2423,10 @@ public final class ChatScreen extends FrameLayout {
             @Override
             public void onClick(View v) {
                 ThemePalette.hapticLight(v);
-                if (expandedToolKeys.contains(toolKey)) {
-                    expandedToolKeys.remove(toolKey);
+                if (expandedToolKeys.contains(toolsKey)) {
+                    expandedToolKeys.remove(toolsKey);
                 } else {
-                    expandedToolKeys.add(toolKey);
+                    expandedToolKeys.add(toolsKey);
                 }
                 holder.fingerprint = "";
                 bindMessageHolder(holder, msg);
@@ -2378,8 +2435,7 @@ public final class ChatScreen extends FrameLayout {
         card.addView(pillRow, new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-        // Status micro-icon (running -> spinner, error -> neutral muted info icon, done -> neutral muted check)
-        if (tool.running) {
+        if (anyRunning) {
             ProgressBar pb = new ProgressBar(ctx, null, android.R.attr.progressBarStyleSmall);
             LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
                     ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 14));
@@ -2387,7 +2443,7 @@ public final class ChatScreen extends FrameLayout {
             pillRow.addView(pb, pbLp);
         } else {
             ImageView icon = new ImageView(ctx);
-            icon.setImageResource(tool.isError ? R.drawable.ic_info : R.drawable.ic_check);
+            icon.setImageResource(R.drawable.ic_check);
             icon.setColorFilter(palette.muted, PorterDuff.Mode.SRC_IN);
             LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(
                     ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 14));
@@ -2395,86 +2451,81 @@ public final class ChatScreen extends FrameLayout {
             pillRow.addView(icon, icLp);
         }
 
-        String humanToolName = HumanCopy.toolLabel(tool.toolName);
-        String rawSum = tool.summary == null ? "" : tool.summary.trim();
-        String summary;
-        if (!rawSum.isEmpty() && (tool.toolName == null || !rawSum.equalsIgnoreCase(tool.toolName.trim()))) {
-            summary = rawSum;
-        } else {
-            summary = humanToolName;
-        }
         TextView sumTv = new TextView(ctx);
-        sumTv.setText(summary);
+        sumTv.setText(headerSummary);
         sumTv.setSingleLine(true);
         sumTv.setEllipsize(TextUtils.TruncateAt.END);
         sumTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         sumTv.setTextColor(palette.muted);
         pillRow.addView(sumTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
-        String statusText = HumanCopy.toolStatus(tool.running, tool.isError);
-        if (tool.durationMs > 0) {
-            TextView durTv = new TextView(ctx);
-            durTv.setText(formatDurationMs(tool.durationMs));
-            durTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-            durTv.setTextColor(palette.faint);
-            ThemePalette.applyTnum(durTv);
-            LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
-                    LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-            dLp.leftMargin = ThemePalette.dp(ctx, 8);
-            dLp.rightMargin = ThemePalette.dp(ctx, 4);
-            pillRow.addView(durTv, dLp);
-        } else if (!statusText.isEmpty()) {
-            TextView stTv = new TextView(ctx);
-            stTv.setText(statusText);
-            stTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-            stTv.setTextColor(palette.faint);
-            LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
-                    LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-            dLp.leftMargin = ThemePalette.dp(ctx, 8);
-            dLp.rightMargin = ThemePalette.dp(ctx, 4);
-            pillRow.addView(stTv, dLp);
-        }
-
         ImageView chev = new ImageView(ctx);
         chev.setImageResource(expanded ? R.drawable.ic_chevron_down : R.drawable.ic_chevron_right);
         chev.setColorFilter(palette.faint, PorterDuff.Mode.SRC_IN);
-        pillRow.addView(chev, new LinearLayout.LayoutParams(
-                ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 14)));
+        LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(
+                ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 14));
+        chLp.leftMargin = ThemePalette.dp(ctx, 6);
+        pillRow.addView(chev, chLp);
 
         if (expanded) {
-            LinearLayout details = new LinearLayout(ctx);
-            details.setOrientation(LinearLayout.VERTICAL);
-            details.setPadding(ThemePalette.dp(ctx, 10), 0, ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 10));
-            card.addView(details, new LinearLayout.LayoutParams(
+            View divider = new View(ctx);
+            divider.setBackgroundColor(palette.border);
+            LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, stroke1);
+            divLp.leftMargin = ThemePalette.dp(ctx, 10);
+            divLp.rightMargin = ThemePalette.dp(ctx, 10);
+            card.addView(divider, divLp);
+
+            LinearLayout stepsList = new LinearLayout(ctx);
+            stepsList.setOrientation(LinearLayout.VERTICAL);
+            stepsList.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 6),
+                    ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 8));
+            card.addView(stepsList, new LinearLayout.LayoutParams(
                     LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-            StringBuilder detailBuf = new StringBuilder();
-            detailBuf.append("操作：").append(humanToolName);
-            if (!statusText.isEmpty()) {
-                detailBuf.append("（").append(statusText).append("）");
-            }
-            if (tool.inputPreview != null && !tool.inputPreview.trim().isEmpty()) {
-                detailBuf.append("\n内容：").append(truncateLines(tool.inputPreview.trim(), 4, 320));
-            }
-            String outStr = (tool.output != null && !tool.output.trim().isEmpty())
-                    ? tool.output.trim()
-                    : (tool.preview != null ? tool.preview.trim() : "");
-            if (!outStr.isEmpty()) {
-                detailBuf.append("\n").append(truncateLines(outStr, 8, 600));
-            }
+            for (int i = 0; i < tools.size(); i++) {
+                Models.ToolItem t = tools.get(i);
+                LinearLayout stepRow = new LinearLayout(ctx);
+                stepRow.setOrientation(LinearLayout.HORIZONTAL);
+                stepRow.setGravity(Gravity.CENTER_VERTICAL);
+                stepRow.setPadding(0, ThemePalette.dp(ctx, 4), 0, ThemePalette.dp(ctx, 4));
+                stepsList.addView(stepRow, new LinearLayout.LayoutParams(
+                        LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-            final String finalOutput = detailBuf.toString();
-            TextView codeTv = new TextView(ctx);
-            codeTv.setText(finalOutput);
-            codeTv.setTypeface(Typeface.MONOSPACE);
-            codeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-            codeTv.setTextColor(palette.muted);
-            codeTv.setLineSpacing(0f, 1.4f);
-            codeTv.setPadding(ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 8),
-                    ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 8));
-            codeTv.setBackground(ThemePalette.rounded(palette.code, palette.border, stroke1, ThemePalette.dp(ctx, 6)));
-            details.addView(codeTv, new LinearLayout.LayoutParams(
-                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+                if (t.running) {
+                    ProgressBar sp = new ProgressBar(ctx, null, android.R.attr.progressBarStyleSmall);
+                    LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
+                            ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 12));
+                    spLp.rightMargin = ThemePalette.dp(ctx, 8);
+                    stepRow.addView(sp, spLp);
+                } else {
+                    ImageView stIc = new ImageView(ctx);
+                    stIc.setImageResource(t.isError ? R.drawable.ic_info : R.drawable.ic_check);
+                    stIc.setColorFilter(palette.faint, PorterDuff.Mode.SRC_IN);
+                    LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                            ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 12));
+                    stLp.rightMargin = ThemePalette.dp(ctx, 8);
+                    stepRow.addView(stIc, stLp);
+                }
+
+                TextView actionTv = new TextView(ctx);
+                actionTv.setText(HumanCopy.toolLabel(t.toolName));
+                actionTv.setSingleLine(true);
+                actionTv.setEllipsize(TextUtils.TruncateAt.END);
+                actionTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                actionTv.setTextColor(palette.muted);
+                stepRow.addView(actionTv, new LinearLayout.LayoutParams(
+                        0, LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView statusTv = new TextView(ctx);
+                statusTv.setText(HumanCopy.toolStatus(t.running, t.isError));
+                statusTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                statusTv.setTextColor(palette.faint);
+                LinearLayout.LayoutParams stvLp = new LinearLayout.LayoutParams(
+                        LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+                stvLp.leftMargin = ThemePalette.dp(ctx, 8);
+                stepRow.addView(statusTv, stvLp);
+            }
         }
 
         return card;
@@ -2636,7 +2687,7 @@ public final class ChatScreen extends FrameLayout {
             String raw = (block.uiPayloadJson != null && !block.uiPayloadJson.trim().isEmpty())
                     ? block.uiPayloadJson
                     : block.text;
-            return buildWorkbenchSummaryCard(extractOpenUiTitle(raw), extractOpenUiSummary(raw), "/");
+            return buildInteractiveViewCard(extractInteractiveViewTitle(raw), extractInteractiveViewSummary(raw));
         }
 
         if ("code".equals(block.type)) {
@@ -2645,7 +2696,7 @@ public final class ChatScreen extends FrameLayout {
                 return buildUiCardView("", block.text, block.text);
             }
             if ("openui".equals(langLower)) {
-                return buildWorkbenchSummaryCard(extractOpenUiTitle(block.text), extractOpenUiSummary(block.text), "/");
+                return buildInteractiveViewCard(extractInteractiveViewTitle(block.text), extractInteractiveViewSummary(block.text));
             }
             return buildCodeCardView(block.language, block.text);
         }
@@ -2799,7 +2850,7 @@ public final class ChatScreen extends FrameLayout {
                 : (obj != null ? obj.optString("type", "").trim().toLowerCase(Locale.US) : "");
 
         if (obj == null) {
-            return buildWorkbenchSummaryCard("交互视图", "此内容包含结构化交互视图，可在工作台完整查看。", "/");
+            return buildInteractiveViewCard("交互视图", "包含交互式内容，点击前往查看完整体验。");
         }
 
         if ("callout".equals(type)) {
@@ -2821,7 +2872,7 @@ public final class ChatScreen extends FrameLayout {
             return buildUiTableCard(obj);
         }
 
-        // Complex interactive cards (chart, calculator, tabs, unknown) -> summary card + Open in Workbench
+        // Complex interactive cards (chart, calculator, tabs, unknown) -> clean Interactive View card
         String title = firstNonEmpty(obj.optString("title", ""), obj.optString("name", ""));
         if (title.isEmpty()) {
             if ("chart".equals(type)) {
@@ -2835,7 +2886,7 @@ public final class ChatScreen extends FrameLayout {
             }
         }
         String summary = buildComplexUiCardSummary(type, obj);
-        return buildWorkbenchSummaryCard(title, summary, "/");
+        return buildInteractiveViewCard(title, summary);
     }
 
     private View buildUiCalloutCard(JSONObject obj) {
@@ -2955,7 +3006,7 @@ public final class ChatScreen extends FrameLayout {
         }
 
         if (pairs.isEmpty()) {
-            return buildWorkbenchSummaryCard(title.isEmpty() ? "参数详情" : title, "点击前往工作台查看完整信息。", "/");
+            return buildInteractiveViewCard(title.isEmpty() ? "交互视图" : title, "点击前往查看完整信息。");
         }
 
         LinearLayout card = new LinearLayout(ctx);
@@ -3029,7 +3080,7 @@ public final class ChatScreen extends FrameLayout {
         if (items == null) items = obj.optJSONArray("stats");
         if (items == null) items = obj.optJSONArray("metrics");
         if (items == null || items.length() == 0) {
-            return buildWorkbenchSummaryCard(title.isEmpty() ? "指标概览" : title, "点击前往工作台查看完整数据。", "/");
+            return buildInteractiveViewCard(title.isEmpty() ? "数据概览" : title, "点击前往查看完整数据。");
         }
 
         LinearLayout wrap = new LinearLayout(ctx);
@@ -3169,7 +3220,7 @@ public final class ChatScreen extends FrameLayout {
         JSONArray items = obj.optJSONArray("items");
         if (items == null) items = obj.optJSONArray("steps");
         if (items == null || items.length() == 0) {
-            return buildWorkbenchSummaryCard(title.isEmpty() ? "步骤清单" : title, "点击前往工作台查看完整流程。", "/");
+            return buildInteractiveViewCard(title.isEmpty() ? "步骤清单" : title, "点击前往查看完整内容。");
         }
 
         LinearLayout card = new LinearLayout(ctx);
@@ -3301,7 +3352,7 @@ public final class ChatScreen extends FrameLayout {
         JSONArray items = obj.optJSONArray("items");
         if (items == null) items = obj.optJSONArray("cards");
         if (items == null || items.length() == 0) {
-            return buildWorkbenchSummaryCard(title.isEmpty() ? "卡片视图" : title, "点击前往工作台查看详情。", "/");
+            return buildInteractiveViewCard(title.isEmpty() ? "交互视图" : title, "点击前往查看详情。");
         }
 
         LinearLayout wrap = new LinearLayout(ctx);
@@ -3477,16 +3528,24 @@ public final class ChatScreen extends FrameLayout {
         }
 
         if (headers.isEmpty() && rows.isEmpty()) {
-            return buildWorkbenchSummaryCard(title.isEmpty() ? "结构化表格" : title, "点击前往工作台查看完整表格。", "/");
+            return buildInteractiveViewCard(title.isEmpty() ? "交互视图" : title, "点击前往查看完整表格。");
         }
         return buildTableView(title, headers, rows, source, note);
     }
 
-    private View buildWorkbenchSummaryCard(String title, String summary, final String routePath) {
+    private String resolveActiveSessionWebPath() {
+        if (activeSessionId != null && !activeSessionId.trim().isEmpty()) {
+            return "/s/" + activeSessionId.trim();
+        }
+        return "/";
+    }
+
+    private View buildInteractiveViewCard(String title, String summary) {
         Context ctx = getContext();
         int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
         float rLg = ThemePalette.dp(ctx, 12);
         float rMd = ThemePalette.dp(ctx, 8);
+        final String displayTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "交互视图";
 
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -3513,7 +3572,7 @@ public final class ChatScreen extends FrameLayout {
         topRow.addView(iconBox, ibLp);
 
         ImageView iv = new ImageView(ctx);
-        iv.setImageResource(R.drawable.ic_tab_workbench);
+        iv.setImageResource(R.drawable.ic_compass);
         iv.setColorFilter(palette.accent, PorterDuff.Mode.SRC_IN);
         FrameLayout.LayoutParams ivLp = new FrameLayout.LayoutParams(
                 ThemePalette.dp(ctx, 17), ThemePalette.dp(ctx, 17));
@@ -3525,7 +3584,7 @@ public final class ChatScreen extends FrameLayout {
         topRow.addView(textCol, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
         TextView titleTv = new TextView(ctx);
-        titleTv.setText((title != null && !title.trim().isEmpty()) ? title.trim() : "交互视图");
+        titleTv.setText(displayTitle);
         titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         titleTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         titleTv.setTextColor(palette.fg);
@@ -3545,7 +3604,7 @@ public final class ChatScreen extends FrameLayout {
         }
 
         TextView openBtn = new TextView(ctx);
-        openBtn.setText("在工作台交互查看");
+        openBtn.setText("前往查看");
         openBtn.setGravity(Gravity.CENTER);
         openBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         openBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
@@ -3558,10 +3617,11 @@ public final class ChatScreen extends FrameLayout {
             @Override
             public void onClick(View v) {
                 ThemePalette.hapticLight(v);
+                String targetPath = resolveActiveSessionWebPath();
                 if (host != null) {
-                    host.onOpenInWorkbench(routePath);
+                    host.onOpenInWorkbench(targetPath, displayTitle);
                 } else {
-                    openExternalOrWorkbenchUrl(routePath);
+                    openExternalOrWorkbenchUrl(targetPath);
                 }
             }
         });
@@ -3594,7 +3654,7 @@ public final class ChatScreen extends FrameLayout {
         if ("calculator".equals(type)) {
             JSONArray inputs = obj.optJSONArray("inputs");
             JSONArray outputs = obj.optJSONArray("outputs");
-            return "交互计算器 · " + (inputs != null ? inputs.length() : 0) + " 项参数 / "
+            return "交互计算器 · " + (inputs != null ? inputs.length() : 0) + " 项输入 / "
                     + (outputs != null ? outputs.length() : 0) + " 项结果";
         }
         if ("tabs".equals(type)) {
@@ -3617,19 +3677,19 @@ public final class ChatScreen extends FrameLayout {
             }
         }
         String desc = firstNonEmpty(obj.optString("subtitle", ""), obj.optString("summary", ""), obj.optString("note", ""));
-        return desc.isEmpty() ? "包含交互式内容，可在工作台完整浏览与操作。" : desc;
+        return desc.isEmpty() ? "包含交互式内容，点击前往查看完整体验。" : desc;
     }
 
-    private static String extractOpenUiTitle(String raw) {
+    private static String extractInteractiveViewTitle(String raw) {
         if (raw == null || raw.trim().isEmpty()) {
-            return "OpenUI 交互视图";
+            return "交互视图";
         }
         String trimmed = raw.trim();
         try {
             if (trimmed.startsWith("{")) {
                 JSONObject obj = new JSONObject(trimmed);
                 String t = firstNonEmpty(obj.optString("title", ""), obj.optString("name", ""));
-                if (!t.isEmpty()) {
+                if (!t.isEmpty() && !t.toLowerCase(Locale.US).contains("openui")) {
                     return t;
                 }
             }
@@ -3641,15 +3701,15 @@ public final class ChatScreen extends FrameLayout {
             int end = trimmed.indexOf('\n', start);
             String line = (end > start ? trimmed.substring(start, end) : trimmed.substring(start)).trim();
             line = line.replace("\"", "").replace("'", "").replace(",", "").trim();
-            if (!line.isEmpty() && line.length() <= 40) {
+            if (!line.isEmpty() && line.length() <= 40 && !line.toLowerCase(Locale.US).contains("openui")) {
                 return line;
             }
         }
-        return "OpenUI 交互视图";
+        return "交互视图";
     }
 
-    private static String extractOpenUiSummary(String raw) {
-        return "该消息包含自定义交互视图组件，可在从简工作台体验完整交互。";
+    private static String extractInteractiveViewSummary(String raw) {
+        return "包含交互式内容，点击前往查看完整体验。";
     }
 
     private static String combineSourceAndNote(String source, String note) {
@@ -4109,20 +4169,15 @@ public final class ChatScreen extends FrameLayout {
                 btnRow.addView(okBtn, new LinearLayout.LayoutParams(0, ThemePalette.dp(ctx, 40), 1f));
             }
         } else {
-            if (perm.inputPreview != null && !perm.inputPreview.trim().isEmpty()) {
-                TextView prevTv = new TextView(ctx);
-                prevTv.setText(truncateLines(perm.inputPreview.trim(), 6, 400));
-                prevTv.setTypeface(Typeface.MONOSPACE);
-                prevTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                prevTv.setTextColor(palette.muted);
-                prevTv.setPadding(ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 8),
-                        ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 8));
-                prevTv.setBackground(ThemePalette.rounded(palette.code, palette.border, stroke1, rMd));
-                LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
-                        LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-                pLp.topMargin = ThemePalette.dp(ctx, 10);
-                inner.addView(prevTv, pLp);
-            }
+            TextView summaryTv = new TextView(ctx);
+            summaryTv.setText(buildHumanPermissionSummary(perm));
+            summaryTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            summaryTv.setTextColor(palette.muted);
+            summaryTv.setLineSpacing(0f, 1.5f);
+            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            pLp.topMargin = ThemePalette.dp(ctx, 8);
+            inner.addView(summaryTv, pLp);
 
             if (!perm.settled) {
                 LinearLayout btnRow = new LinearLayout(ctx);
@@ -4171,7 +4226,7 @@ public final class ChatScreen extends FrameLayout {
         if (perm.settled) {
             boolean allowed = "allow".equalsIgnoreCase(perm.behavior);
             TextView settledTv = new TextView(ctx);
-            settledTv.setText(allowed ? "✓ 已批准执行" : "已拒绝此操作");
+            settledTv.setText(allowed ? "✓ 已同意" : "已拒绝");
             settledTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
             settledTv.setTextColor(allowed ? palette.success : palette.faint);
             LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
@@ -4181,6 +4236,32 @@ public final class ChatScreen extends FrameLayout {
         }
 
         return outer;
+    }
+
+    private static String buildHumanPermissionSummary(Models.PermissionRequestItem perm) {
+        String actionName = HumanCopy.toolLabel(perm.toolName);
+        String preview = perm.inputPreview == null ? "" : perm.inputPreview.trim();
+        if (!preview.isEmpty() && preview.length() <= 120 && isCleanNaturalSummary(preview)) {
+            return preview;
+        }
+        return "助手请求执行「" + actionName + "」操作，确认后将继续为你处理。";
+    }
+
+    private static boolean isCleanNaturalSummary(String text) {
+        if (text.startsWith("{") || text.startsWith("[")) {
+            return false;
+        }
+        if (text.contains("\":") || text.contains("{\n") || text.contains("\\n")
+                || text.contains("sudo ") || text.contains("rm ") || text.contains("--")) {
+            return false;
+        }
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c >= '\u4e00' && c <= '\u9fff') {
+                return true;
+            }
+        }
+        return false;
     }
 
     private TextView makeActionButton(Context ctx, String text, boolean primary) {
@@ -4641,12 +4722,15 @@ public final class ChatScreen extends FrameLayout {
         }
     }
 
-    private void showModelEffortBottomSheet() {
+    /**
+     * Minimalist 2-item attachment action sheet: "相册图片" + "选择文件".
+     */
+    private void showAttachmentActionSheet() {
         final Context ctx = getContext();
         final Dialog dialog = new Dialog(ctx, R.style.ClarvyBottomSheetDialog);
         int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
         float r20 = ThemePalette.dp(ctx, 20);
-        float rMd = ThemePalette.dp(ctx, 8);
+        float rMd = ThemePalette.dp(ctx, 12);
         float rFull = ThemePalette.dp(ctx, 999);
         final int dp16 = ThemePalette.dp(ctx, 16);
         final int dp12 = ThemePalette.dp(ctx, 12);
@@ -4683,7 +4767,169 @@ public final class ChatScreen extends FrameLayout {
             public void run() {
                 if (dismissing) return;
                 dismissing = true;
-                float dy = sheet.getHeight() > 0 ? sheet.getHeight() : ThemePalette.dp(ctx, 360);
+                float dy = sheet.getHeight() > 0 ? sheet.getHeight() : ThemePalette.dp(ctx, 240);
+                sheet.animate()
+                        .translationY(dy)
+                        .setDuration(160)
+                        .setInterpolator(ThemePalette.FAST_OUT_SLOW_IN)
+                        .withEndAction(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (dialog.isShowing()) {
+                                    dialog.dismiss();
+                                }
+                            }
+                        })
+                        .start();
+            }
+        };
+
+        outer.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dismissWithAnim.run();
+            }
+        });
+
+        View handle = new View(ctx);
+        handle.setBackground(ThemePalette.rounded(palette.borderStrong, 0, 0, rFull));
+        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
+                ThemePalette.dp(ctx, 36), ThemePalette.dp(ctx, 4));
+        hLp.gravity = Gravity.CENTER_HORIZONTAL;
+        hLp.bottomMargin = ThemePalette.dp(ctx, 14);
+        sheet.addView(handle, hLp);
+
+        LinearLayout actionRow = new LinearLayout(ctx);
+        actionRow.setOrientation(LinearLayout.HORIZONTAL);
+        sheet.addView(actionRow, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        LinearLayout photoTile = buildAttachTile(ctx, R.drawable.ic_image, "相册图片", stroke1, rMd, new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                dialog.dismiss();
+                if (host != null) {
+                    host.onRequestPickImage();
+                }
+            }
+        });
+        LinearLayout.LayoutParams ptLp = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+        ptLp.rightMargin = ThemePalette.dp(ctx, 10);
+        actionRow.addView(photoTile, ptLp);
+
+        LinearLayout fileTile = buildAttachTile(ctx, R.drawable.ic_file, "选择文件", stroke1, rMd, new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                dialog.dismiss();
+                if (host != null) {
+                    host.onRequestPickFile();
+                }
+            }
+        });
+        actionRow.addView(fileTile, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+
+        dialog.setContentView(outer);
+        Window w = dialog.getWindow();
+        if (w != null) {
+            w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
+        }
+        dialog.show();
+
+        sheet.setAlpha(0f);
+        sheet.post(new Runnable() {
+            @Override
+            public void run() {
+                float startY = sheet.getHeight() > 0 ? sheet.getHeight() : ThemePalette.dp(ctx, 220);
+                sheet.setTranslationY(startY);
+                sheet.setAlpha(1f);
+                sheet.animate()
+                        .translationY(0f)
+                        .setDuration(200)
+                        .setInterpolator(ThemePalette.FAST_OUT_SLOW_IN)
+                        .start();
+            }
+        });
+    }
+
+    private LinearLayout buildAttachTile(Context ctx, int iconRes, String label, int stroke1, float radius,
+                                         OnClickListener listener) {
+        LinearLayout tile = new LinearLayout(ctx);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setGravity(Gravity.CENTER);
+        tile.setClickable(true);
+        tile.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 18),
+                ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 16));
+        tile.setBackground(ThemePalette.rippleRounded(palette.bg, palette.border, stroke1, radius, palette.active));
+        tile.setOnClickListener(listener);
+
+        ImageView iv = new ImageView(ctx);
+        iv.setImageResource(iconRes);
+        iv.setColorFilter(palette.fg, PorterDuff.Mode.SRC_IN);
+        LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(
+                ThemePalette.dp(ctx, 24), ThemePalette.dp(ctx, 24));
+        ivLp.bottomMargin = ThemePalette.dp(ctx, 8);
+        tile.addView(iv, ivLp);
+
+        TextView tv = new TextView(ctx);
+        tv.setText(label);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        tv.setTextColor(palette.fg);
+        tile.addView(tv);
+
+        return tile;
+    }
+
+    /**
+     * Minimalist model picker BottomSheet (sole model entry in the entire app, invoked from top bar).
+     * Displays ONLY clean model display names + concise Chinese capability tags + checkmark.
+     * Hides underlying engine names, 6-level effort toggles, cost multipliers, and technical IDs.
+     */
+    private void showModelPickerBottomSheet() {
+        final Context ctx = getContext();
+        final Dialog dialog = new Dialog(ctx, R.style.ClarvyBottomSheetDialog);
+        int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
+        float r20 = ThemePalette.dp(ctx, 20);
+        float rMd = ThemePalette.dp(ctx, 10);
+        float rFull = ThemePalette.dp(ctx, 999);
+        final int dp16 = ThemePalette.dp(ctx, 16);
+        final int dp12 = ThemePalette.dp(ctx, 12);
+        final int dp20 = ThemePalette.dp(ctx, 20);
+
+        FrameLayout outer = new FrameLayout(ctx);
+
+        final LinearLayout sheet = new LinearLayout(ctx);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setClickable(true);
+        sheet.setPadding(dp16, dp12, dp16, dp20 + bottomNavInset);
+        sheet.setBackground(ThemePalette.roundedRadii(
+                palette.elevated, palette.border, stroke1,
+                new float[] { r20, r20, r20, r20, 0, 0, 0, 0 }));
+        FrameLayout.LayoutParams sLp = new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        sLp.gravity = Gravity.BOTTOM;
+        outer.addView(sheet, sLp);
+
+        outer.setOnApplyWindowInsetsListener(new OnApplyWindowInsetsListener() {
+            @Override
+            public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                int navBottom = extractBottomInset(insets);
+                int effectiveBottom = Math.max(bottomNavInset, navBottom);
+                sheet.setPadding(dp16, dp12, dp16, dp20 + effectiveBottom);
+                return insets;
+            }
+        });
+
+        final Runnable dismissWithAnim = new Runnable() {
+            private boolean dismissing = false;
+
+            @Override
+            public void run() {
+                if (dismissing) return;
+                dismissing = true;
+                float dy = sheet.getHeight() > 0 ? sheet.getHeight() : ThemePalette.dp(ctx, 320);
                 sheet.animate()
                         .translationY(dy)
                         .setDuration(180)
@@ -4707,7 +4953,6 @@ public final class ChatScreen extends FrameLayout {
             }
         });
 
-        // Drag handle bar
         View handle = new View(ctx);
         handle.setBackground(ThemePalette.rounded(palette.borderStrong, 0, 0, rFull));
         LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
@@ -4717,99 +4962,22 @@ public final class ChatScreen extends FrameLayout {
         sheet.addView(handle, hLp);
 
         TextView header = new TextView(ctx);
-        header.setText("选择模型与思考强度");
+        header.setText("选择模型");
         header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         header.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         header.setTextColor(palette.fg);
         LinearLayout.LayoutParams hdrLp = new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        hdrLp.bottomMargin = ThemePalette.dp(ctx, 12);
+        hdrLp.bottomMargin = ThemePalette.dp(ctx, 14);
         sheet.addView(header, hdrLp);
 
-        // Effort Selector Row
-        final String[] tempSelection = new String[] { selectedModelId, selectedEffort };
-
-        TextView effLabel = new TextView(ctx);
-        effLabel.setText("思考强度");
-        effLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        effLabel.setTextColor(palette.faint);
-        sheet.addView(effLabel);
-
-        final LinearLayout effortRow = new LinearLayout(ctx);
-        effortRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams erLp = new LinearLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        erLp.topMargin = ThemePalette.dp(ctx, 8);
-        erLp.bottomMargin = ThemePalette.dp(ctx, 14);
-        sheet.addView(effortRow, erLp);
-
-        final Runnable[] refreshEffortsRef = new Runnable[1];
-        refreshEffortsRef[0] = new Runnable() {
-            @Override
-            public void run() {
-                effortRow.removeAllViews();
-                List<String> efforts = getSupportedEffortsForModel(tempSelection[0]);
-                List<String> displayEfforts = new ArrayList<String>();
-                displayEfforts.add("");
-                for (int i = 0; i < efforts.size(); i++) {
-                    String e = efforts.get(i);
-                    if (e != null && !e.trim().isEmpty() && !displayEfforts.contains(e.trim())) {
-                        displayEfforts.add(e.trim());
-                    }
-                }
-                for (int i = 0; i < displayEfforts.size(); i++) {
-                    final String eff = displayEfforts.get(i);
-                    boolean active = eff.equals(tempSelection[1]);
-                    TextView pill = new TextView(ctx);
-                    pill.setText(eff.isEmpty() ? "默认" : formatEffortShort(eff));
-                    pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-                    pill.setGravity(Gravity.CENTER);
-                    pill.setTextColor(active ? palette.accent : palette.muted);
-                    pill.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 7),
-                            ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 7));
-                    pill.setBackground(ThemePalette.rippleRounded(
-                            active ? palette.accentSoft : palette.bg,
-                            active ? palette.accent : palette.border,
-                            stroke1, rFull, palette.active));
-                    pill.setOnClickListener(new OnClickListener() {
-                        @Override
-                        public void onClick(View v) {
-                            ThemePalette.hapticLight(v);
-                            tempSelection[1] = eff;
-                            selectedModelId = tempSelection[0];
-                            selectedEffort = tempSelection[1];
-                            updateModelPillLabel();
-                            if (host != null) {
-                                host.onModelEffortChanged(selectedModelId, selectedEffort);
-                            }
-                            refreshEffortsRef[0].run();
-                        }
-                    });
-                    LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
-                            LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-                    pLp.rightMargin = ThemePalette.dp(ctx, 8);
-                    effortRow.addView(pill, pLp);
-                }
-            }
-        };
-        refreshEffortsRef[0].run();
-
-        // Model List
-        TextView modelLabel = new TextView(ctx);
-        modelLabel.setText("可用模型");
-        modelLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        modelLabel.setTextColor(palette.faint);
-        LinearLayout.LayoutParams mlLp = new LinearLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        mlLp.bottomMargin = ThemePalette.dp(ctx, 8);
-        sheet.addView(modelLabel, mlLp);
-
         ScrollView listScroll = new ScrollView(ctx);
+        listScroll.setVerticalScrollBarEnabled(false);
         LinearLayout modelCol = new LinearLayout(ctx);
         modelCol.setOrientation(LinearLayout.VERTICAL);
         listScroll.addView(modelCol);
 
-        int maxListHeight = ThemePalette.dp(ctx, 280);
+        int maxListHeight = ThemePalette.dp(ctx, 320);
         LinearLayout.LayoutParams lsLp = new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         if (availableModels.size() > 5) {
@@ -4827,12 +4995,12 @@ public final class ChatScreen extends FrameLayout {
         } else {
             for (int i = 0; i < availableModels.size(); i++) {
                 final Models.ModelInfo m = availableModels.get(i);
-                boolean active = m.id != null && m.id.equals(tempSelection[0]);
+                boolean active = m.id != null && m.id.equals(selectedModelId);
 
                 LinearLayout row = new LinearLayout(ctx);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setMinimumHeight(ThemePalette.dp(ctx, 48));
+                row.setMinimumHeight(ThemePalette.dp(ctx, 50));
                 row.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10),
                         ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10));
                 row.setBackground(ThemePalette.rippleRounded(
@@ -4849,35 +5017,39 @@ public final class ChatScreen extends FrameLayout {
                 row.addView(textCol, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
                 TextView nameTv = new TextView(ctx);
-                String name = (m.displayName != null && !m.displayName.isEmpty()) ? m.displayName : m.id;
+                String name = (m.displayName != null && !m.displayName.trim().isEmpty())
+                        ? m.displayName.trim() : "智能模型";
                 nameTv.setText(name);
-                nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
                 nameTv.setTextColor(active ? palette.accent : (m.locked ? palette.faint : palette.fg));
                 nameTv.setTypeface(Typeface.create("sans-serif-medium", active ? Typeface.BOLD : Typeface.NORMAL));
                 textCol.addView(nameTv);
 
-                StringBuilder meta = new StringBuilder();
-                if (m.contextWindow > 0) {
-                    meta.append(m.contextWindow >= 1000 ? (m.contextWindow / 1000) + "K 上下文" : String.valueOf(m.contextWindow));
-                }
+                StringBuilder tags = new StringBuilder();
                 if (m.supportsVision) {
-                    if (meta.length() > 0) meta.append(" · ");
-                    meta.append("支持识图");
+                    tags.append("支持识图");
                 }
-                if (m.promoLabel != null && !m.promoLabel.isEmpty()) {
-                    if (meta.length() > 0) meta.append(" · ");
-                    meta.append(m.promoLabel);
+                if (m.contextWindow >= 100000) {
+                    if (tags.length() > 0) tags.append(" · ");
+                    tags.append("长文本");
                 }
-                if (m.locked && m.minPlanName != null && !m.minPlanName.isEmpty()) {
-                    if (meta.length() > 0) meta.append(" · ");
-                    meta.append("需 ").append(m.minPlanName);
+                if (m.promoLabel != null && !m.promoLabel.trim().isEmpty()) {
+                    if (tags.length() > 0) tags.append(" · ");
+                    tags.append(m.promoLabel.trim());
                 }
-                if (meta.length() > 0) {
+                if (m.locked && m.minPlanName != null && !m.minPlanName.trim().isEmpty()) {
+                    if (tags.length() > 0) tags.append(" · ");
+                    tags.append("需 ").append(m.minPlanName.trim());
+                }
+                if (tags.length() > 0) {
                     TextView metaTv = new TextView(ctx);
-                    metaTv.setText(meta.toString());
+                    metaTv.setText(tags.toString());
                     metaTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
                     metaTv.setTextColor(palette.faint);
-                    textCol.addView(metaTv);
+                    LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(
+                            LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+                    mLp.topMargin = ThemePalette.dp(ctx, 2);
+                    textCol.addView(metaTv, mLp);
                 }
 
                 if (active) {
@@ -4896,14 +5068,7 @@ public final class ChatScreen extends FrameLayout {
                             return;
                         }
                         ThemePalette.hapticLight(v);
-                        tempSelection[0] = m.id == null ? "" : m.id;
-                        List<String> sup = getSupportedEffortsForModel(tempSelection[0]);
-                        if (!tempSelection[1].isEmpty() && !sup.contains(tempSelection[1])) {
-                            tempSelection[1] = "";
-                        }
-                        selectedModelId = tempSelection[0];
-                        selectedEffort = tempSelection[1];
-                        updateModelPillLabel();
+                        selectedModelId = m.id == null ? "" : m.id;
                         if (host != null) {
                             host.onModelEffortChanged(selectedModelId, selectedEffort);
                         }
@@ -4920,12 +5085,11 @@ public final class ChatScreen extends FrameLayout {
         }
         dialog.show();
 
-        // 240ms slide-up enter animation
         sheet.setAlpha(0f);
         sheet.post(new Runnable() {
             @Override
             public void run() {
-                float startY = sheet.getHeight() > 0 ? sheet.getHeight() : ThemePalette.dp(ctx, 360);
+                float startY = sheet.getHeight() > 0 ? sheet.getHeight() : ThemePalette.dp(ctx, 320);
                 sheet.setTranslationY(startY);
                 sheet.setAlpha(1f);
                 sheet.animate()
@@ -4935,20 +5099,6 @@ public final class ChatScreen extends FrameLayout {
                         .start();
             }
         });
-    }
-
-    private List<String> getSupportedEffortsForModel(String modelId) {
-        for (int i = 0; i < availableModels.size(); i++) {
-            Models.ModelInfo m = availableModels.get(i);
-            if (modelId != null && modelId.equals(m.id) && m.supportedEfforts != null && !m.supportedEfforts.isEmpty()) {
-                return m.supportedEfforts;
-            }
-        }
-        List<String> defaults = new ArrayList<String>();
-        defaults.add("low");
-        defaults.add("medium");
-        defaults.add("high");
-        return defaults;
     }
 
     private void checkScrollNearBottom() {

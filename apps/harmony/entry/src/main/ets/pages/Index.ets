@@ -3,7 +3,6 @@ import { promptAction, window } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import {
   ChatMessage,
-  ChatProject,
   LiveUnitsResult,
   MediaAttachment,
   ModelInfo,
@@ -17,7 +16,7 @@ import { ClarvyStore } from '../storage/ClarvyStore';
 import { ApiResult, ClarvyApiClient } from '../net/ClarvyApiClient';
 import { ChatStreamController, StreamListener } from '../net/ChatStreamController';
 import { resolveThemeColors, ThemeColors } from '../theme/ThemePalette';
-import { setHapticsEnabled, triggerConfirmTap, triggerLightTap } from '../utils/Haptics';
+import { setHapticsEnabled, triggerLightTap } from '../utils/Haptics';
 import { LoginView } from '../components/LoginView';
 import { SidebarDrawer } from '../components/SidebarDrawer';
 import { ChatView, clearAssistantParseCache } from '../components/ChatView';
@@ -40,36 +39,35 @@ struct Index {
   @State colors: ThemeColors = resolveThemeColors('system', false);
   @State animatedKbPaddingVp: number = 0;
 
-  @State activeTab: number = 0; // 0: Chat, 1: Tasks, 2: Workbench, 3: Settings
+  // Single main canvas (0: Chat) + fullscreen secondary pages (1: Reminders, 2: Explore, 3: Settings)
+  @State page: number = 0;
   @State drawerVisible: boolean = false;
-  @State moreMenuVisible: boolean = false;
 
   @State userDisplayName: string = '从简用户';
   @State userEmail: string = '';
-  @State userCredits: string = '0.00';
 
   @State sessions: SessionMeta[] = [];
   @State hasMoreSessions: boolean = false;
   @State loadingMoreSessions: boolean = false;
   @State remoteSearchSessions: SessionMeta[] = [];
   @State isRemoteSearchActive: boolean = false;
-  @State projects: ChatProject[] = [];
   @State models: ModelInfo[] = [];
   @State activeSessionId: string = '';
   @State messages: ChatMessage[] = [];
   @State messageTick: number = 0;
   @State changedMsgId: string = '';
   @State streaming: boolean = false;
-  @State connectionState: string = 'DISCONNECTED';
   @State turnStatus: string = '';
   @State turnDetail: string = '';
   @State selectedModelId: string = '';
   @State selectedEffort: string = '';
-  @State openModelPickerTick: number = 0;
+  @State modelPickerTick: number = 0;
 
   @State pendingApprovalCount: number = 0;
   @State tasksRefreshTick: number = 0;
-  @State workbenchRoute: string = '/';
+  @State tasksInitialTab: number = 0;
+  @State workbenchRoute: string = '';
+  @State workbenchTitle: string = '探索';
   @State workbenchReloadTick: number = 0;
   @State workbenchBackTick: number = 0;
   @State workbenchOpenRouteTick: number = 0;
@@ -109,18 +107,13 @@ struct Index {
       triggerLightTap();
       return true;
     }
-    if (this.moreMenuVisible) {
-      this.moreMenuVisible = false;
-      triggerLightTap();
-      return true;
-    }
-    if (this.activeTab === 2 && this.workbenchCanGoBack) {
+    if (this.page === 2 && this.workbenchCanGoBack) {
       this.workbenchBackTick += 1;
       triggerLightTap();
       return true;
     }
-    if (this.activeTab !== 0) {
-      this.activeTab = 0;
+    if (this.page !== 0) {
+      this.page = 0;
       triggerLightTap();
       return true;
     }
@@ -149,6 +142,7 @@ struct Index {
   onForegroundTickChange(): void {
     if (this.loggedIn && this.foregroundTick > 0) {
       this.stream.onAppForeground();
+      this.refreshPendingCountSilent();
     }
   }
 
@@ -201,7 +195,6 @@ struct Index {
   private setupStreamListener(): void {
     const listener: StreamListener = {
       onConnectionStateChanged: (state: string, detail: string) => {
-        this.connectionState = state;
         if (state === 'COLD_START' && detail.length > 0) {
           this.turnDetail = detail;
         } else if (state === 'READY' && !this.streaming) {
@@ -242,12 +235,14 @@ struct Index {
             duration: 2000
           });
         }
+        this.refreshPendingCountSilent();
       },
-      onPermissionSettled: (sessionId: string, requestId: string, behavior: string) => {
+      onPermissionSettled: (sessionId: string, requestId: string, _behavior: string) => {
         if (sessionId === this.activeSessionId && requestId.length > 0) {
           this.changedMsgId = '';
           this.messageTick += 1;
         }
+        this.refreshPendingCountSilent();
       },
       onErrorNotice: (sessionId: string, title: string, message: string) => {
         if (sessionId.length === 0 || sessionId === this.activeSessionId) {
@@ -259,7 +254,6 @@ struct Index {
       },
       onCostCharged: (balanceAfter: string) => {
         if (balanceAfter.length > 0) {
-          this.userCredits = balanceAfter;
           const cachedUser: UserProfile | null = this.store.getUser();
           if (cachedUser !== null) {
             cachedUser.credits = balanceAfter;
@@ -307,7 +301,14 @@ struct Index {
       ? user.displayName.trim()
       : (user.email.trim().length > 0 ? user.email.trim() : '从简用户');
     this.userEmail = user.email;
-    this.userCredits = user.credits.length > 0 ? user.credits : '0.00';
+  }
+
+  private refreshPendingCountSilent(): void {
+    this.api.listPendingDecisions().then((res: ApiResult<PendingDecision[]>) => {
+      if (res.ok && res.data !== null) {
+        this.pendingApprovalCount = res.data.length;
+      }
+    }).catch(() => {});
   }
 
   private syncWorkspaceData(): void {
@@ -330,12 +331,6 @@ struct Index {
       }
     }).catch(() => {});
 
-    this.api.listProjects().then((res: ApiResult<ChatProject[]>) => {
-      if (res.ok && res.data !== null) {
-        this.projects = res.data;
-      }
-    }).catch(() => {});
-
     this.api.listSessionsPage(60, 0).then((res: ApiResult<SessionPage>) => {
       if (res.ok && res.data !== null) {
         const page: SessionPage = res.data;
@@ -353,11 +348,7 @@ struct Index {
       }
     }).catch(() => {});
 
-    this.api.listPendingDecisions().then((res: ApiResult<PendingDecision[]>) => {
-      if (res.ok && res.data !== null) {
-        this.pendingApprovalCount = res.data.length;
-      }
-    }).catch(() => {});
+    this.refreshPendingCountSilent();
   }
 
   private findSessionById(sessionId: string): SessionMeta | null {
@@ -439,7 +430,7 @@ struct Index {
 
   private createNewSession(): void {
     this.loadSessionSeq += 1;
-    this.activeTab = 0;
+    this.page = 0;
     this.activeSessionId = '';
     this.messages = [];
     this.streaming = false;
@@ -488,7 +479,7 @@ struct Index {
 
   private selectSession(session: SessionMeta): void {
     this.loadSessionSeq += 1;
-    this.activeTab = 0;
+    this.page = 0;
     this.activeSessionId = session.id;
     this.store.setActiveSessionId(session.id);
     if (session.modelId.length > 0) {
@@ -767,7 +758,7 @@ struct Index {
     this.store.setBaseUrl(baseUrl);
     this.store.saveUser(user);
     this.loggedIn = true;
-    this.activeTab = 0;
+    this.page = 0;
     this.syncWorkspaceData();
   }
 
@@ -777,10 +768,11 @@ struct Index {
     clearAssistantParseCache();
     this.loggedIn = false;
     this.drawerVisible = false;
-    this.moreMenuVisible = false;
     this.workbenchCanGoBack = false;
     this.workbenchMounted = false;
     this.workbenchOpenRouteTick = 0;
+    this.workbenchRoute = '';
+    this.workbenchTitle = '探索';
     this.sessions = [];
     this.hasMoreSessions = false;
     this.loadingMoreSessions = false;
@@ -790,7 +782,10 @@ struct Index {
     this.messages = [];
     this.activeSessionId = '';
     this.changedMsgId = '';
-    const msg: string = reason.length > 0 ? reason : '登录状态已过期，请重新登录';
+    this.streaming = false;
+    this.pendingApprovalCount = 0;
+    this.page = 0;
+    const msg: string = reason.length > 0 ? reason : '登录状态已失效，请重新登录';
     promptAction.showToast({ message: msg, duration: 2400 });
   }
 
@@ -815,111 +810,104 @@ struct Index {
     this.stream.disconnect();
     clearAssistantParseCache();
     this.drawerVisible = false;
-    this.moreMenuVisible = false;
     this.workbenchCanGoBack = false;
     this.workbenchMounted = false;
     this.workbenchOpenRouteTick = 0;
+    this.workbenchRoute = '';
+    this.workbenchTitle = '探索';
     this.sessions = [];
     this.hasMoreSessions = false;
     this.loadingMoreSessions = false;
     this.sessionsNextCursor = 0;
     this.remoteSearchSessions = [];
     this.isRemoteSearchActive = false;
-    this.projects = [];
     this.messages = [];
     this.activeSessionId = '';
     this.changedMsgId = '';
     this.streaming = false;
     this.pendingApprovalCount = 0;
-    this.activeTab = 0;
+    this.page = 0;
     this.loggedIn = false;
   }
 
-  private openWorkbenchAt(path: string): void {
-    this.workbenchRoute = path.length > 0 ? path : '/';
+  private openRemindersPage(initialTab: number): void {
+    this.tasksInitialTab = initialTab;
+    this.tasksRefreshTick += 1;
+    this.page = 1;
+  }
+
+  private openExploreHome(): void {
+    this.workbenchRoute = '';
+    this.workbenchTitle = '探索';
     this.workbenchMounted = true;
-    this.activeTab = 2;
+    this.page = 2;
     this.workbenchOpenRouteTick += 1;
   }
 
-  private refreshCurrentSession(): void {
-    if (this.activeSessionId.length === 0) {
-      return;
-    }
-    const activeMeta: SessionMeta | null = this.findSessionById(this.activeSessionId);
-    const isRunning: boolean = (activeMeta !== null && activeMeta.runState === 'running') || this.streaming;
-    this.loadSessionMessages(this.activeSessionId, isRunning);
-    promptAction.showToast({ message: '正在同步对话记录...', duration: 1400 });
+  private openExploreRoute(path: string, title: string): void {
+    this.workbenchRoute = path.length > 0 ? path : '/';
+    this.workbenchTitle = title.length > 0 ? title : '探索';
+    this.workbenchMounted = true;
+    this.page = 2;
+    this.workbenchOpenRouteTick += 1;
   }
 
-  private getTopBarTitle(): string {
-    if (this.activeTab === 1) {
-      return '任务与提醒';
-    }
-    if (this.activeTab === 2) {
-      return '工作台';
-    }
-    if (this.activeTab === 3) {
-      return '设置';
-    }
+  private openSettingsPage(): void {
+    this.page = 3;
+  }
+
+  private getChatHeaderTitle(): string {
     const current: SessionMeta | null = this.findSessionById(this.activeSessionId);
     if (current !== null && current.title.trim().length > 0) {
       return current.title.trim();
     }
-    return '新对话';
+    return '从简';
   }
 
-  private getCompactModelBadge(): string {
+  private getCompactModelName(): string {
     for (let i: number = 0; i < this.models.length; i++) {
       if (this.models[i].id === this.selectedModelId) {
-        const name: string = this.models[i].displayName.length > 0
-          ? this.models[i].displayName
-          : this.models[i].id;
-        return name.length > 16 ? name.substring(0, 16) + '…' : name;
+        const name: string = this.models[i].displayName.trim().length > 0
+          ? this.models[i].displayName.trim()
+          : '智能模型';
+        return name.length > 18 ? name.substring(0, 18) + '…' : name;
       }
     }
-    if (this.selectedModelId.length > 0) {
-      return this.selectedModelId.length > 16
-        ? this.selectedModelId.substring(0, 16) + '…'
-        : this.selectedModelId;
+    if (this.models.length > 0 && this.models[0].displayName.trim().length > 0) {
+      const first: string = this.models[0].displayName.trim();
+      return first.length > 18 ? first.substring(0, 18) + '…' : first;
     }
-    return '选择模型';
+    return '智能模型';
   }
 
-  private hasDrawerIndicator(): boolean {
-    return this.pendingApprovalCount > 0 || this.streaming;
-  }
-
-  private buildMoreMenuSheetOptions(): SheetOptions {
-    const opts: SheetOptions = {
-      detents: [300, SheetSize.MEDIUM],
-      dragBar: true,
-      backgroundColor: this.colors.elevated,
-      preferType: SheetType.BOTTOM,
-      onDisappear: () => {
-        this.moreMenuVisible = false;
+  private hasRunningSessionIndicator(): boolean {
+    if (this.streaming) {
+      return true;
+    }
+    for (let i: number = 0; i < this.sessions.length; i++) {
+      if (this.sessions[i].runState === 'running') {
+        return true;
       }
-    };
-    return opts;
+    }
+    return false;
   }
 
   @Builder
-  TopAppBarBuilder() {
+  ChatTopBarBuilder() {
     Column() {
       Row({ space: 6 }) {
+        // Left: Drawer Menu Icon (blue dot ONLY for running sessions, NEVER pending approvals)
         Stack({ alignContent: Alignment.Center }) {
-          Column({ space: 4 }) {
-            Column().width(18).height(1.8).backgroundColor(this.colors.fg).borderRadius(1)
-            Column().width(14).height(1.8).backgroundColor(this.colors.fg).borderRadius(1)
-            Column().width(18).height(1.8).backgroundColor(this.colors.fg).borderRadius(1)
-          }
-          .alignItems(HorizontalAlign.Start)
+          Image($r('app.media.ic_nav_menu'))
+            .width(22)
+            .height(22)
+            .fillColor(this.colors.fg)
 
-          if (this.hasDrawerIndicator()) {
+          if (this.hasRunningSessionIndicator()) {
             Circle()
-              .width(6)
-              .height(6)
-              .fill(this.pendingApprovalCount > 0 ? this.colors.warning : this.colors.accent)
+              .width(6.5)
+              .height(6.5)
+              .fill(this.colors.accent)
               .position({ x: 30, y: 10 })
           }
         }
@@ -931,100 +919,54 @@ struct Index {
           this.drawerVisible = true;
         })
 
-        Column({ space: 2 }) {
-          Text(this.getTopBarTitle())
+        // Center: Session Title + Micro Model Selector (sole model entry in entire app)
+        Column({ space: 1 }) {
+          Text(this.getChatHeaderTitle())
             .fontSize(15.5)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.colors.fg)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
 
-          if (this.activeTab === 0) {
-            Row({ space: 4 }) {
-              Circle()
-                .width(5.5)
-                .height(5.5)
-                .fill(this.connectionState === 'READY'
-                  ? this.colors.success
-                  : (this.connectionState === 'DISCONNECTED' ? this.colors.statusIdle : this.colors.warning))
-              Text(this.getCompactModelBadge())
-                .fontSize(11)
-                .fontColor(this.colors.faint)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text('▾')
-                .fontSize(9.5)
-                .fontColor(this.colors.faint)
-            }
-            .padding({ left: 7, right: 7, top: 1.5, bottom: 1.5 })
-            .borderRadius(999)
-            .backgroundColor(this.colors.bg)
-            .border({ width: 0.5, color: this.colors.border })
-            .onClick(() => {
-              this.openModelPickerTick += 1;
-            })
+          Row({ space: 3 }) {
+            Text(this.getCompactModelName())
+              .fontSize(11.5)
+              .fontColor(this.colors.faint)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Image($r('app.media.ic_nav_chevron_down'))
+              .width(12)
+              .height(12)
+              .fillColor(this.colors.faint)
           }
+          .alignItems(VerticalAlign.Center)
         }
         .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
+        .height(44)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .onClick(() => {
+          this.modelPickerTick += 1;
+        })
 
-        if (this.activeTab === 0) {
-          Row({ space: 2 }) {
-            Text('+')
-              .fontSize(22)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.colors.fg)
-              .width(40)
-              .height(44)
-              .textAlign(TextAlign.Center)
-              .borderRadius(10)
-              .onClick(() => {
-                triggerLightTap();
-                this.createNewSession();
-              })
-
-            Text('⋯')
-              .fontSize(19)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.colors.muted)
-              .width(40)
-              .height(44)
-              .textAlign(TextAlign.Center)
-              .borderRadius(10)
-              .onClick(() => {
-                triggerLightTap();
-                this.moreMenuVisible = true;
-              })
-          }
-        } else if (this.activeTab === 1) {
-          Text('刷新')
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.colors.accent)
-            .padding({ left: 10, right: 10 })
-            .height(44)
-            .textAlign(TextAlign.Center)
-            .onClick(() => {
-              triggerLightTap();
-              this.tasksRefreshTick += 1;
-            })
-        } else if (this.activeTab === 2) {
-          Text('刷新')
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.colors.accent)
-            .padding({ left: 10, right: 10 })
-            .height(44)
-            .textAlign(TextAlign.Center)
-            .onClick(() => {
-              triggerLightTap();
-              this.workbenchReloadTick += 1;
-            })
+        // Right: New Chat Icon Button
+        Stack({ alignContent: Alignment.Center }) {
+          Image($r('app.media.ic_nav_plus'))
+            .width(22)
+            .height(22)
+            .fillColor(this.colors.fg)
         }
+        .width(44)
+        .height(44)
+        .borderRadius(10)
+        .onClick(() => {
+          triggerLightTap();
+          this.createNewSession();
+        })
       }
       .width('100%')
       .height(52)
-      .padding({ left: 6, right: 8 })
+      .padding({ left: 6, right: 6 })
       .alignItems(VerticalAlign.Center)
     }
     .width('100%')
@@ -1034,138 +976,32 @@ struct Index {
   }
 
   @Builder
-  BottomTabItemBuilder(tabIndex: number, glyph: string, label: string, badgeCount: number) {
-    Column({ space: 3 }) {
-      Column()
-        .width(20)
-        .height(2)
-        .borderRadius(1)
-        .backgroundColor(this.activeTab === tabIndex ? this.colors.accent : Color.Transparent)
-        .margin({ bottom: 2 })
-
-      Stack({ alignContent: Alignment.TopEnd }) {
-        Text(glyph)
-          .fontSize(18)
-          .fontWeight(this.activeTab === tabIndex ? FontWeight.Bold : FontWeight.Regular)
-          .fontColor(this.activeTab === tabIndex ? this.colors.accent : this.colors.faint)
-          .padding({ left: 10, right: 10 })
-
-        if (badgeCount > 0) {
-          Text(badgeCount > 99 ? '99+' : badgeCount.toString())
-            .fontSize(9.5)
-            .fontWeight(FontWeight.Bold)
-            .fontColor('#FFFFFF')
-            .padding({ left: 4.5, right: 4.5, top: 1, bottom: 1 })
-            .borderRadius(999)
-            .backgroundColor(this.colors.warning)
-        }
-      }
-
-      Text(label)
-        .fontSize(11)
-        .fontWeight(this.activeTab === tabIndex ? FontWeight.Medium : FontWeight.Regular)
-        .fontColor(this.activeTab === tabIndex ? this.colors.fg : this.colors.faint)
-    }
-    .layoutWeight(1)
-    .height(56)
-    .justifyContent(FlexAlign.Center)
-    .alignItems(HorizontalAlign.Center)
-    .onClick(() => {
-      if (this.activeTab !== tabIndex) {
-        triggerLightTap();
-        if (tabIndex === 2) {
-          this.workbenchMounted = true;
-        }
-        this.activeTab = tabIndex;
-        if (tabIndex === 1) {
-          this.tasksRefreshTick += 1;
-        }
-      }
-    })
-  }
-
-  @Builder
-  BottomNavBarBuilder() {
-    Column() {
-      Row() {
-        this.BottomTabItemBuilder(0, '◈', '对话', 0)
-        this.BottomTabItemBuilder(1, '☑', '任务', this.pendingApprovalCount)
-        this.BottomTabItemBuilder(2, '⊞', '工作台', 0)
-        this.BottomTabItemBuilder(3, '⚙', '设置', 0)
+  PendingBannerBuilder() {
+    if (this.pendingApprovalCount > 0) {
+      Row({ space: 8 }) {
+        Image($r('app.media.ic_nav_bell'))
+          .width(15)
+          .height(15)
+          .fillColor(this.colors.warning)
+        Text('有 ' + this.pendingApprovalCount.toString() + ' 项操作等你确认 · 去查看 →')
+          .fontSize(12.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.colors.warning)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
       }
       .width('100%')
-      .height(56)
+      .height(38)
+      .padding({ left: 16, right: 16 })
+      .backgroundColor(this.colors.warningSoft)
+      .border({ width: { bottom: 0.5 }, color: this.colors.border })
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        triggerLightTap();
+        this.openRemindersPage(0);
+      })
     }
-    .width('100%')
-    .padding({ bottom: this.bottomInsetVp })
-    .backgroundColor(this.colors.surface)
-    .border({ width: { top: 0.5 }, color: this.colors.border })
-  }
-
-  @Builder
-  MoreMenuSheetBuilder() {
-    Column({ space: 10 }) {
-      Text('对话操作')
-        .fontSize(15)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.colors.fg)
-        .width('100%')
-        .padding({ left: 4, bottom: 4 })
-
-      Text('刷新当前对话')
-        .width('100%')
-        .height(46)
-        .fontSize(14.5)
-        .fontColor(this.colors.fg)
-        .padding({ left: 14, right: 14 })
-        .borderRadius(12)
-        .backgroundColor(this.colors.bg)
-        .onClick(() => {
-          triggerLightTap();
-          this.moreMenuVisible = false;
-          this.refreshCurrentSession();
-        })
-
-      Text('整理并精简对话记录')
-        .width('100%')
-        .height(46)
-        .fontSize(14.5)
-        .fontColor(this.colors.fg)
-        .padding({ left: 14, right: 14 })
-        .borderRadius(12)
-        .backgroundColor(this.colors.bg)
-        .onClick(() => {
-          triggerConfirmTap();
-          this.moreMenuVisible = false;
-          if (this.activeSessionId.length > 0) {
-            this.stream.compactSession(this.activeSessionId);
-            promptAction.showToast({ message: '正在整理当前对话...', duration: 1600 });
-          } else {
-            promptAction.showToast({ message: '当前还没有可整理的对话', duration: 1500 });
-          }
-        })
-
-      Text('在工作台中打开')
-        .width('100%')
-        .height(46)
-        .fontSize(14.5)
-        .fontColor(this.colors.fg)
-        .padding({ left: 14, right: 14 })
-        .borderRadius(12)
-        .backgroundColor(this.colors.bg)
-        .onClick(() => {
-          triggerLightTap();
-          this.moreMenuVisible = false;
-          this.openWorkbenchAt('/');
-        })
-    }
-    .width('100%')
-    .padding({
-      left: 18,
-      right: 18,
-      top: 8,
-      bottom: this.bottomInsetVp + 20
-    })
   }
 
   build() {
@@ -1215,134 +1051,144 @@ struct Index {
         })
       } else {
         Stack({ alignContent: Alignment.TopStart }) {
+          // Page 0: Main Chat Canvas (kept alive with Visibility)
           Column({ space: 0 }) {
-            this.TopAppBarBuilder()
+            this.ChatTopBarBuilder()
+            this.PendingBannerBuilder()
 
-            Stack() {
-              Column() {
-                ChatView({
-                  api: this.api,
-                  colors: this.colors,
-                  messages: this.messages,
-                  messageTick: this.messageTick,
-                  changedMsgId: this.changedMsgId,
-                  streaming: this.streaming,
-                  turnStatus: this.turnStatus,
-                  turnDetail: this.turnDetail,
-                  connectionState: this.connectionState,
-                  models: this.models,
-                  selectedModelId: this.selectedModelId,
-                  selectedEffort: this.selectedEffort,
-                  openModelPickerTick: this.openModelPickerTick,
-                  onSendMessage: (text: string, media: MediaAttachment[]) => {
-                    this.handleSendMessage(text, media);
-                  },
-                  onStopGeneration: () => {
-                    this.handleStopGeneration();
-                  },
-                  onSelectModel: (modelId: string, effort: string) => {
-                    this.handleSelectModel(modelId, effort);
-                  },
-                  onRetryUserMessage: (failedMsg: ChatMessage) => {
-                    this.handleRetryUserMessage(failedMsg);
-                  },
-                  onRegenerateMessage: (asstMsg: ChatMessage) => {
-                    this.handleRegenerateMessage(asstMsg);
-                  },
-                  onOpenWorkbench: (path: string) => {
-                    this.openWorkbenchAt(path);
-                  },
-                  onRespondPermission: (
-                    requestId: string,
-                    allow: boolean,
-                    message: string,
-                    answers: Map<string, string>
-                  ) => {
-                    this.handleRespondPermission(requestId, allow, message, answers);
-                  }
-                })
-              }
-              .width('100%')
-              .height('100%')
-              .visibility(this.activeTab === 0 ? Visibility.Visible : Visibility.None)
-
-              if (this.activeTab === 1) {
-                TasksView({
-                  api: this.api,
-                  colors: this.colors,
-                  refreshTick: this.tasksRefreshTick,
-                  onPendingCountChange: (count: number) => {
-                    this.pendingApprovalCount = count;
-                  },
-                  onOpenInWorkbench: (path: string) => {
-                    this.openWorkbenchAt(path);
-                  }
-                })
-              }
-
-              if (this.workbenchMounted || this.activeTab === 2) {
-                Column() {
-                  WorkbenchView({
-                    api: this.api,
-                    colors: this.colors,
-                    targetRoute: this.workbenchRoute,
-                    reloadTick: this.workbenchReloadTick,
-                    backTick: this.workbenchBackTick,
-                    openRouteTick: this.workbenchOpenRouteTick,
-                    onCanGoBackChange: (canGoBack: boolean) => {
-                      this.workbenchCanGoBack = canGoBack;
-                    }
-                  })
+            Column() {
+              ChatView({
+                api: this.api,
+                colors: this.colors,
+                activeSessionId: this.activeSessionId,
+                bottomInsetVp: this.keyboardHeightVp > 0 ? 0 : this.bottomInsetVp,
+                messages: this.messages,
+                messageTick: this.messageTick,
+                changedMsgId: this.changedMsgId,
+                streaming: this.streaming,
+                turnStatus: this.turnStatus,
+                turnDetail: this.turnDetail,
+                models: this.models,
+                selectedModelId: this.selectedModelId,
+                selectedEffort: this.selectedEffort,
+                modelPickerTick: this.modelPickerTick,
+                onSendMessage: (text: string, media: MediaAttachment[]) => {
+                  this.handleSendMessage(text, media);
+                },
+                onStopGeneration: () => {
+                  this.handleStopGeneration();
+                },
+                onSelectModel: (modelId: string, effort: string) => {
+                  this.handleSelectModel(modelId, effort);
+                },
+                onRetryUserMessage: (failedMsg: ChatMessage) => {
+                  this.handleRetryUserMessage(failedMsg);
+                },
+                onRegenerateMessage: (asstMsg: ChatMessage) => {
+                  this.handleRegenerateMessage(asstMsg);
+                },
+                onOpenExploreRoute: (path: string, title: string) => {
+                  this.openExploreRoute(path, title);
+                },
+                onRespondPermission: (
+                  requestId: string,
+                  allow: boolean,
+                  message: string,
+                  answers: Map<string, string>
+                ) => {
+                  this.handleRespondPermission(requestId, allow, message, answers);
                 }
-                .width('100%')
-                .height('100%')
-                .visibility(this.activeTab === 2 ? Visibility.Visible : Visibility.None)
-              }
-
-              if (this.activeTab === 3) {
-                SettingsView({
-                  api: this.api,
-                  store: this.store,
-                  stream: this.stream,
-                  colors: this.colors,
-                  themeMode: this.themeMode,
-                  onThemeModeChange: (mode: string) => {
-                    this.handleThemeModeChange(mode);
-                  },
-                  onServerChange: (url: string) => {
-                    this.handleServerChange(url);
-                  },
-                  onLogout: () => {
-                    this.handleLogoutComplete();
-                  }
-                })
-              }
+              })
             }
             .width('100%')
             .layoutWeight(1)
-
-            if (this.keyboardHeightVp <= 0) {
-              this.BottomNavBarBuilder()
-            }
           }
           .width('100%')
           .height('100%')
           .padding({ bottom: this.animatedKbPaddingVp })
           .backgroundColor(this.colors.bg)
-          .bindSheet(this.moreMenuVisible, this.MoreMenuSheetBuilder(), this.buildMoreMenuSheetOptions())
+          .visibility(this.page === 0 ? Visibility.Visible : Visibility.None)
 
+          // Page 1: Fullscreen Reminders & Pending Decisions
+          if (this.page === 1) {
+            TasksView({
+              api: this.api,
+              colors: this.colors,
+              topInsetVp: this.topInsetVp,
+              bottomInsetVp: this.bottomInsetVp,
+              refreshTick: this.tasksRefreshTick,
+              initialTab: this.tasksInitialTab,
+              onBack: () => {
+                this.page = 0;
+              },
+              onPendingCountChange: (count: number) => {
+                this.pendingApprovalCount = count;
+              }
+            })
+          }
+
+          // Page 2: Fullscreen Explore (kept alive with Visibility so WebView survives back-to-chat)
+          if (this.workbenchMounted || this.page === 2) {
+            Column() {
+              WorkbenchView({
+                api: this.api,
+                colors: this.colors,
+                topInsetVp: this.topInsetVp,
+                bottomInsetVp: this.bottomInsetVp,
+                targetRoute: this.workbenchRoute,
+                targetTitle: this.workbenchTitle,
+                openRouteTick: this.workbenchOpenRouteTick,
+                reloadTick: this.workbenchReloadTick,
+                backTick: this.workbenchBackTick,
+                onBack: () => {
+                  this.page = 0;
+                },
+                onCanGoBackChange: (canGoBack: boolean) => {
+                  this.workbenchCanGoBack = canGoBack;
+                }
+              })
+            }
+            .width('100%')
+            .height('100%')
+            .visibility(this.page === 2 ? Visibility.Visible : Visibility.None)
+          }
+
+          // Page 3: Fullscreen Settings
+          if (this.page === 3) {
+            SettingsView({
+              api: this.api,
+              store: this.store,
+              stream: this.stream,
+              colors: this.colors,
+              topInsetVp: this.topInsetVp,
+              bottomInsetVp: this.bottomInsetVp,
+              themeMode: this.themeMode,
+              onBack: () => {
+                this.page = 0;
+              },
+              onThemeModeChange: (mode: string) => {
+                this.handleThemeModeChange(mode);
+              },
+              onServerChange: (url: string) => {
+                this.handleServerChange(url);
+              },
+              onLogout: () => {
+                this.handleLogoutComplete();
+              }
+            })
+          }
+
+          // Left Interactive Slide-Out Drawer
           SidebarDrawer({
             visible: this.drawerVisible,
             colors: this.colors,
             topInsetVp: this.topInsetVp,
             bottomInsetVp: this.bottomInsetVp,
             sessions: this.isRemoteSearchActive ? this.remoteSearchSessions : this.sessions,
-            projects: this.projects,
             activeSessionId: this.activeSessionId,
+            pendingCount: this.pendingApprovalCount,
             userDisplayName: this.userDisplayName,
             userEmail: this.userEmail,
-            userCredits: this.userCredits,
-            connectionState: this.connectionState,
             hasMoreSessions: this.isRemoteSearchActive ? false : this.hasMoreSessions,
             loadingMoreSessions: this.loadingMoreSessions,
             isRemoteSearchResult: this.isRemoteSearchActive,
@@ -1370,11 +1216,14 @@ struct Index {
             onLoadMoreSessions: () => {
               this.handleLoadMoreSessions();
             },
-            onOpenWorkbench: () => {
-              this.openWorkbenchAt('/');
+            onOpenReminders: () => {
+              this.openRemindersPage(0);
+            },
+            onOpenExplore: () => {
+              this.openExploreHome();
             },
             onOpenSettings: () => {
-              this.activeTab = 3;
+              this.openSettingsPage();
             }
           })
         }
@@ -1384,9 +1233,8 @@ struct Index {
           PanGesture({ direction: PanDirection.Horizontal, distance: 12 })
             .onActionStart((event: GestureEvent) => {
               if (
-                this.activeTab === 0 &&
+                this.page === 0 &&
                 !this.drawerVisible &&
-                !this.moreMenuVisible &&
                 event.fingerList.length > 0 &&
                 event.fingerList[0].localX < 44
               ) {

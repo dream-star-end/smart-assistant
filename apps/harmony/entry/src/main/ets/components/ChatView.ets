@@ -20,7 +20,9 @@ import { ApiResult, ClarvyApiClient } from '../net/ClarvyApiClient';
 import { resolveThemeColors, ThemeColors } from '../theme/ThemePalette';
 import {
   humanizeError,
+  humanizePermissionSummary,
   humanizeStageStatus,
+  humanizeToolActionLabel,
   humanizeToolName,
   humanizeToolStatus
 } from '../utils/HumanCopy';
@@ -211,7 +213,6 @@ class ParsedUiCard {
   cardItems: UiSubCardItem[] = [];
   tableHeaders: string[] = [];
   tableRows: string[][] = [];
-  workbenchPath: string = '/';
 }
 
 function safeStr(v: string | undefined): string {
@@ -244,6 +245,17 @@ function firstNonEmpty(a: string, b: string, c: string = ''): string {
   return c;
 }
 
+function sanitizeInteractiveTitle(raw: string): string {
+  const trimmed: string = raw.trim();
+  if (trimmed.length === 0) {
+    return '交互视图';
+  }
+  if (trimmed.toLowerCase().indexOf('openui') >= 0) {
+    return '交互视图';
+  }
+  return trimmed;
+}
+
 function parseUiCardBlock(block: MarkdownBlock): ParsedUiCard {
   const card: ParsedUiCard = new ParsedUiCard();
   const blockUiType: string = block.uiType.trim().toLowerCase();
@@ -263,23 +275,19 @@ function parseUiCardBlock(block: MarkdownBlock): ParsedUiCard {
 
   if (block.type === 'openui' || block.language.toLowerCase() === 'openui') {
     card.kind = 'summary';
-    card.rawType = 'openui';
+    card.rawType = 'interactive';
     card.title = '交互视图';
-    card.subtitle = '该视图包含丰富的交互式布局，可在工作台中获得完整体验';
+    card.subtitle = '包含交互式布局，可在完整网页中查看全部内容';
     if (rawJson.startsWith('{')) {
       try {
         const obj: UiPayloadJson = JSON.parse(rawJson) as UiPayloadJson;
         const t: string = firstNonEmpty(safeStr(obj.title), safeStr(obj.name));
         if (t.length > 0) {
-          card.title = t;
+          card.title = sanitizeInteractiveTitle(t);
         }
         const sub: string = firstNonEmpty(safeStr(obj.subtitle), safeStr(obj.summary));
-        if (sub.length > 0) {
+        if (sub.length > 0 && sub.toLowerCase().indexOf('openui') < 0) {
           card.subtitle = sub;
-        }
-        const p: string = firstNonEmpty(safeStr(obj.route), safeStr(obj.path));
-        if (p.length > 0 && p.startsWith('/')) {
-          card.workbenchPath = p;
         }
       } catch (_err) {
         // Ignore parse failures and keep clean summary fallback
@@ -291,7 +299,7 @@ function parseUiCardBlock(block: MarkdownBlock): ParsedUiCard {
   if (rawJson.length === 0 || !rawJson.startsWith('{')) {
     card.kind = 'summary';
     card.title = '交互视图';
-    card.subtitle = '可在工作台中查看完整交互内容';
+    card.subtitle = '可在完整网页中查看全部交互内容';
     return card;
   }
 
@@ -301,10 +309,6 @@ function parseUiCardBlock(block: MarkdownBlock): ParsedUiCard {
     card.rawType = resolvedType;
     card.title = firstNonEmpty(safeStr(obj.title), safeStr(obj.name));
     card.subtitle = firstNonEmpty(safeStr(obj.subtitle), safeStr(obj.summary));
-    const routePath: string = firstNonEmpty(safeStr(obj.route), safeStr(obj.path));
-    if (routePath.length > 0 && routePath.startsWith('/')) {
-      card.workbenchPath = routePath;
-    }
 
     if (resolvedType === 'callout' || resolvedType === 'alert' || resolvedType === 'notice') {
       card.kind = 'callout';
@@ -360,7 +364,11 @@ function parseUiCardBlock(block: MarkdownBlock): ParsedUiCard {
         const val: string = firstNonEmpty(safeValStr(s.value), safeValStr(s.number));
         const unit: string = safeStr(s.unit);
         item.value = unit.length > 0 ? val + ' ' + unit : val;
-        item.delta = firstNonEmpty(safeValStr(s.delta), safeValStr(s.change), firstNonEmpty(safeStr(s.trend), safeStr(s.desc)));
+        item.delta = firstNonEmpty(
+          safeValStr(s.delta),
+          safeValStr(s.change),
+          firstNonEmpty(safeStr(s.trend), safeStr(s.desc))
+        );
         if (item.label.length > 0 || item.value.length > 0) {
           card.statItems.push(item);
         }
@@ -380,7 +388,11 @@ function parseUiCardBlock(block: MarkdownBlock): ParsedUiCard {
         const st: UiStepEntryJson = src[i];
         const item: UiStepItem = new UiStepItem();
         item.title = firstNonEmpty(safeStr(st.title), safeStr(st.label), safeStr(st.name));
-        item.desc = firstNonEmpty(safeStr(st.desc), safeStr(st.description), firstNonEmpty(safeStr(st.detail), safeStr(st.text)));
+        item.desc = firstNonEmpty(
+          safeStr(st.desc),
+          safeStr(st.description),
+          firstNonEmpty(safeStr(st.detail), safeStr(st.text))
+        );
         item.status = safeStr(st.status).toLowerCase();
         if (item.title.length > 0 || item.desc.length > 0) {
           card.stepItems.push(item);
@@ -401,8 +413,16 @@ function parseUiCardBlock(block: MarkdownBlock): ParsedUiCard {
         const sc: UiCardEntryJson = src[i];
         const item: UiSubCardItem = new UiSubCardItem();
         item.title = firstNonEmpty(safeStr(sc.title), safeStr(sc.label), safeStr(sc.name));
-        item.desc = firstNonEmpty(safeStr(sc.desc), safeStr(sc.description), firstNonEmpty(safeStr(sc.subtitle), safeStr(sc.text)));
-        item.badge = firstNonEmpty(safeStr(sc.badge), safeStr(sc.tag), firstNonEmpty(safeStr(sc.meta), safeValStr(sc.value)));
+        item.desc = firstNonEmpty(
+          safeStr(sc.desc),
+          safeStr(sc.description),
+          firstNonEmpty(safeStr(sc.subtitle), safeStr(sc.text))
+        );
+        item.badge = firstNonEmpty(
+          safeStr(sc.badge),
+          safeStr(sc.tag),
+          firstNonEmpty(safeStr(sc.meta), safeValStr(sc.value))
+        );
         if (item.title.length > 0 || item.desc.length > 0) {
           card.cardItems.push(item);
         }
@@ -427,7 +447,11 @@ function parseUiCardBlock(block: MarkdownBlock): ParsedUiCard {
             headers.push(colVal.trim());
           } else if (colObjAlt.columns !== undefined && i < colObjAlt.columns.length) {
             const co: UiTableColObjJson = colObjAlt.columns[i];
-            headers.push(firstNonEmpty(safeStr(co.label), safeStr(co.title), firstNonEmpty(safeStr(co.name), safeStr(co.key))));
+            headers.push(firstNonEmpty(
+              safeStr(co.label),
+              safeStr(co.title),
+              firstNonEmpty(safeStr(co.name), safeStr(co.key))
+            ));
           }
         }
       }
@@ -449,21 +473,19 @@ function parseUiCardBlock(block: MarkdownBlock): ParsedUiCard {
       }
     }
 
-    // Fallback: chart or unknown ui_card type -> clean summary card
+    // Fallback: chart or complex interactive view -> clean summary card
     card.kind = 'summary';
-    if (card.title.length === 0) {
-      card.title = resolvedType === 'chart' ? '数据图表' : '交互视图';
-    }
-    if (card.subtitle.length === 0) {
+    card.title = card.title.length > 0 ? sanitizeInteractiveTitle(card.title) : '交互视图';
+    if (card.subtitle.length === 0 || card.subtitle.toLowerCase().indexOf('openui') >= 0) {
       card.subtitle = resolvedType === 'chart'
-        ? '该图表支持交互缩放与筛选，可在工作台中查看完整效果'
-        : '点击下方按钮在工作台中查看完整交互内容';
+        ? '包含交互式图表，可前往查看完整效果'
+        : '包含交互式视图，可前往查看完整内容';
     }
     return card;
   } catch (_err) {
     card.kind = 'summary';
-    card.title = blockUiType === 'chart' ? '数据图表' : '交互视图';
-    card.subtitle = '点击下方按钮在工作台中查看完整交互内容';
+    card.title = '交互视图';
+    card.subtitle = '包含交互式视图，可前往查看完整内容';
     return card;
   }
 }
@@ -648,40 +670,6 @@ function createQuickPrompts(): QuickPromptCard[] {
   return [c1, c2, c3, c4];
 }
 
-function encodeUtf8Bytes(input: string): ArrayBuffer {
-  const bytes: number[] = [];
-  for (let i: number = 0; i < input.length; i++) {
-    let code: number = input.charCodeAt(i);
-    if (code < 0x80) {
-      bytes.push(code);
-    } else if (code < 0x800) {
-      bytes.push(0xC0 | (code >> 6));
-      bytes.push(0x80 | (code & 0x3F));
-    } else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < input.length) {
-      const next: number = input.charCodeAt(i + 1);
-      if (next >= 0xDC00 && next <= 0xDFFF) {
-        const cp: number = ((code - 0xD800) << 10) + (next - 0xDC00) + 0x10000;
-        bytes.push(0xF0 | (cp >> 18));
-        bytes.push(0x80 | ((cp >> 12) & 0x3F));
-        bytes.push(0x80 | ((cp >> 6) & 0x3F));
-        bytes.push(0x80 | (cp & 0x3F));
-        i += 1;
-      } else {
-        bytes.push(0xEF, 0xBF, 0xBD);
-      }
-    } else {
-      bytes.push(0xE0 | (code >> 12));
-      bytes.push(0x80 | ((code >> 6) & 0x3F));
-      bytes.push(0x80 | (code & 0x3F));
-    }
-  }
-  const view: Uint8Array = new Uint8Array(bytes.length);
-  for (let j: number = 0; j < bytes.length; j++) {
-    view[j] = bytes[j];
-  }
-  return view.buffer;
-}
-
 class UiStatPair {
   index: number = 0;
   left: UiStatItem = new UiStatItem();
@@ -697,7 +685,7 @@ struct ChatMessageItem {
   onSendMessage: (text: string, media: MediaAttachment[]) => void = () => {};
   onRetryUserMessage: (msg: ChatMessage) => void = () => {};
   onRegenerateMessage: (msg: ChatMessage) => void = () => {};
-  onOpenWorkbench: (path: string) => void = () => {};
+  onOpenExploreRoute: (path: string, title: string) => void = () => {};
   onPreviewImage: (signedUrl: string, title: string) => void = () => {};
   onRespondPermission: (
     requestId: string,
@@ -710,6 +698,7 @@ struct ChatMessageItem {
   @Consume('clarvy_msg_signal') @Watch('onMsgSignal') msgSignal: string;
   @Consume('clarvy_last_assistant_key') lastAssistantKey: string;
   @Consume('clarvy_chat_streaming') chatStreaming: boolean;
+  @Consume('clarvy_active_session_id') activeSessionId: string;
 
   @State itemMsg: ChatMessage = new ChatMessage();
   @State parsed: ParsedAssistant = new ParsedAssistant();
@@ -717,7 +706,7 @@ struct ChatMessageItem {
   @State signedMediaTick: number = 0;
 
   @State thinkingToggled: boolean = false;
-  @State expandedToolKeys: string[] = [];
+  @State toolsExpanded: boolean = false;
   @State copiedBlockKey: string = '';
   @State selectedOptionKeys: string[] = [];
   @State submittedOptionGroupKeys: string[] = [];
@@ -864,7 +853,7 @@ struct ChatMessageItem {
     }
     triggerLightTap();
     if (trimmed.startsWith('/')) {
-      this.onOpenWorkbench(trimmed);
+      this.onOpenExploreRoute(trimmed, '网页详情');
       return;
     }
     const lower: string = trimmed.toLowerCase();
@@ -875,14 +864,14 @@ struct ChatMessageItem {
     const baseUrl: string = this.api.getBaseUrl().trim();
     if (baseUrl.length > 0 && trimmed.startsWith(baseUrl)) {
       const rel: string = trimmed.substring(baseUrl.length);
-      this.onOpenWorkbench(rel.length > 0 && rel.startsWith('/') ? rel : '/');
+      this.onOpenExploreRoute(rel.length > 0 && rel.startsWith('/') ? rel : '/', '网页详情');
       return;
     }
     const cancelBtn: promptAction.Button = { text: '取消', color: this.colors.muted };
     const openBtn: promptAction.Button = { text: '在浏览器打开', color: this.colors.accent };
     const opts: promptAction.ShowDialogOptions = {
-      title: '打开外部链接',
-      message: trimmed,
+      title: '即将离开从简',
+      message: '将在系统浏览器中打开外部网页，是否继续？',
       buttons: [cancelBtn, openBtn]
     };
     promptAction.showDialog(opts).then((res: promptAction.ShowDialogSuccessResponse) => {
@@ -909,6 +898,14 @@ struct ChatMessageItem {
         promptAction.showToast({ message: '无法唤起系统浏览器', duration: 1600 });
       }
     }
+  }
+
+  private getInteractiveViewRoute(): string {
+    const sid: string = this.activeSessionId.trim();
+    if (sid.length > 0) {
+      return '/s/' + sid;
+    }
+    return '/';
   }
 
   private getBlockListMarker(blockIdx: number, liIdx: number): string {
@@ -1032,31 +1029,29 @@ struct ChatMessageItem {
     return row[colIdx];
   }
 
-  private getStepStatusBadge(status: string): string {
-    if (status === 'done' || status === 'completed' || status === 'success') {
-      return '✓';
-    }
-    if (status === 'running' || status === 'active' || status === 'in_progress') {
-      return '●';
-    }
-    return '';
+  private isStepDone(status: string): boolean {
+    return status === 'done' || status === 'completed' || status === 'success';
+  }
+
+  private isStepRunning(status: string): boolean {
+    return status === 'running' || status === 'active' || status === 'in_progress';
   }
 
   private getStepCircleBg(status: string): string {
-    if (status === 'done' || status === 'completed' || status === 'success') {
+    if (this.isStepDone(status)) {
       return this.colors.successSoft;
     }
-    if (status === 'running' || status === 'active' || status === 'in_progress') {
+    if (this.isStepRunning(status)) {
       return this.colors.accentSoft;
     }
     return this.colors.bg;
   }
 
   private getStepCircleFg(status: string): string {
-    if (status === 'done' || status === 'completed' || status === 'success') {
+    if (this.isStepDone(status)) {
       return this.colors.success;
     }
-    if (status === 'running' || status === 'active' || status === 'in_progress') {
+    if (this.isStepRunning(status)) {
       return this.colors.accent;
     }
     return this.colors.faint;
@@ -1070,7 +1065,7 @@ struct ChatMessageItem {
   }
 
   private getBlockType(idx: number): string {
-    const b: MarkdownBlock | null = this.getBlock(idx);
+    const b: MarkdownBlock | null = this.getBlock(blockIdxOrZero(idx));
     return b !== null ? b.type : 'paragraph';
   }
 
@@ -1117,127 +1112,75 @@ struct ChatMessageItem {
 
   private getThinkingHeaderTitle(): string {
     if (this.itemMsg.streaming && this.itemMsg.text.trim().length === 0) {
-      return '正在思考...';
+      return '正在思考…';
     }
     if (this.itemMsg.thinkingDurationMs > 0) {
       const sec: string = (this.itemMsg.thinkingDurationMs / 1000).toFixed(1);
-      return '思考过程（' + sec + ' 秒）';
+      return '已深度思考（' + sec + ' 秒）';
     }
     return '思考过程';
   }
 
-  private getTool(idx: number): ToolItem | null {
-    if (idx < 0 || idx >= this.itemMsg.tools.length) {
-      return null;
-    }
-    return this.itemMsg.tools[idx];
-  }
-
-  private getToolKey(tool: ToolItem, idx: number): string {
-    const bid: string = tool.blockId.length > 0 ? tool.blockId : idx.toString();
-    return this.msgKey + '_tool_' + bid;
-  }
-
-  private getToolKeyByIdx(idx: number): string {
-    const t: ToolItem | null = this.getTool(idx);
-    if (t === null) {
-      return this.msgKey + '_tool_' + idx.toString();
-    }
-    return this.getToolKey(t, idx);
-  }
-
-  private isToolRunningByIdx(idx: number): boolean {
-    const t: ToolItem | null = this.getTool(idx);
-    return t !== null && t.running;
-  }
-
-  private isToolErrorByIdx(idx: number): boolean {
-    const t: ToolItem | null = this.getTool(idx);
-    return t !== null && t.isError;
-  }
-
-  private getToolSummaryByIdx(idx: number): string {
-    const t: ToolItem | null = this.getTool(idx);
-    if (t === null) {
-      return '辅助处理';
-    }
-    if (t.summary.trim().length > 0) {
-      return t.summary.trim();
-    }
-    return humanizeToolName(t.toolName);
-  }
-
-  private getToolStatusByIdx(idx: number): string {
-    const t: ToolItem | null = this.getTool(idx);
-    if (t === null) {
-      return '';
-    }
-    return humanizeToolStatus(t.running, t.isError);
-  }
-
-  private getToolInputByIdx(idx: number): string {
-    const t: ToolItem | null = this.getTool(idx);
-    return t !== null ? t.inputPreview.trim() : '';
-  }
-
-  private getToolFullOutputByIdx(idx: number): string {
-    const t: ToolItem | null = this.getTool(idx);
-    if (t === null) {
-      return '';
-    }
-    return t.output.length > 0 ? t.output : t.preview;
-  }
-
-  private getToolTruncatedOutputByIdx(idx: number): string {
-    const t: ToolItem | null = this.getTool(idx);
-    if (t === null) {
-      return '';
-    }
-    const src: string = t.output.trim().length > 0 ? t.output.trim() : t.preview.trim();
-    if (src.length === 0) {
-      return '';
-    }
-    const lines: string[] = src.split('\n');
-    const maxLines: number = 8;
-    if (lines.length <= maxLines && src.length <= 600) {
-      return src;
-    }
-    const sliced: string[] = [];
-    const limit: number = lines.length < maxLines ? lines.length : maxLines;
-    for (let i: number = 0; i < limit; i++) {
-      sliced.push(lines[i]);
-    }
-    let joined: string = sliced.join('\n');
-    if (joined.length > 600) {
-      joined = joined.substring(0, 600);
-    }
-    return joined + '\n… 内容较长，可点击右上角复制查看完整内容';
-  }
-
-  private isToolExpanded(key: string): boolean {
-    for (let i: number = 0; i < this.expandedToolKeys.length; i++) {
-      if (this.expandedToolKeys[i] === key) {
+  private hasAnyRunningTool(): boolean {
+    for (let i: number = 0; i < this.itemMsg.tools.length; i++) {
+      if (this.itemMsg.tools[i].running) {
         return true;
       }
     }
     return false;
   }
 
-  private toggleTool(key: string): void {
-    triggerLightTap();
-    const next: string[] = [];
-    let found: boolean = false;
-    for (let i: number = 0; i < this.expandedToolKeys.length; i++) {
-      if (this.expandedToolKeys[i] === key) {
-        found = true;
-      } else {
-        next.push(this.expandedToolKeys[i]);
+  private getMergedToolsHeadline(): string {
+    const tools: ToolItem[] = this.itemMsg.tools;
+    if (tools.length === 0) {
+      return '';
+    }
+    if (this.hasAnyRunningTool()) {
+      for (let i: number = tools.length - 1; i >= 0; i--) {
+        if (tools[i].running) {
+          const action: string = humanizeToolActionLabel(tools[i].toolName, tools[i].summary);
+          if (action.length > 0 && action !== '辅助处理') {
+            return '正在' + action + '…';
+          }
+        }
+      }
+      return '正在处理你的请求…';
+    }
+
+    const uniqueNames: string[] = [];
+    for (let i: number = 0; i < tools.length; i++) {
+      const label: string = humanizeToolActionLabel(tools[i].toolName, tools[i].summary);
+      let exists: boolean = false;
+      for (let j: number = 0; j < uniqueNames.length; j++) {
+        if (uniqueNames[j] === label) {
+          exists = true;
+          break;
+        }
+      }
+      if (!exists) {
+        uniqueNames.push(label);
       }
     }
-    if (!found) {
-      next.push(key);
+    if (uniqueNames.length === 0) {
+      return '已完成辅助处理';
     }
-    this.expandedToolKeys = next;
+    if (uniqueNames.length <= 3) {
+      return '已完成 · ' + uniqueNames.join('、');
+    }
+    return '已完成 · ' + uniqueNames[0] + '、' + uniqueNames[1] + '、' + uniqueNames[2] + '等';
+  }
+
+  private getToolStepLabel(t: ToolItem): string {
+    return humanizeToolActionLabel(t.toolName, t.summary);
+  }
+
+  private getToolStepStatus(t: ToolItem): string {
+    return humanizeToolStatus(t.running, t.isError);
+  }
+
+  private getToolItemKey(tool: ToolItem, idx: number): string {
+    const bid: string = tool.blockId.length > 0 ? tool.blockId : idx.toString();
+    return this.msgKey + '_t_' + bid + '_' + (tool.running ? '1' : '0') + '_' + (tool.isError ? 'e' : 'o');
   }
 
   private copyTextToPasteboard(blockKey: string, text: string): void {
@@ -1409,6 +1352,41 @@ struct ChatMessageItem {
   }
 
   @Builder
+  ChoiceIndicatorBuilder(selected: boolean, multi: boolean) {
+    Stack({ alignContent: Alignment.Center }) {
+      if (multi) {
+        Column()
+          .width(18)
+          .height(18)
+          .borderRadius(5)
+          .backgroundColor(selected ? this.colors.accent : Color.Transparent)
+          .border({ width: 1.5, color: selected ? this.colors.accent : this.colors.borderControl })
+        if (selected) {
+          Image($r('app.media.ic_nav_check'))
+            .width(12)
+            .height(12)
+            .fillColor('#FFFFFF')
+        }
+      } else {
+        Circle()
+          .width(18)
+          .height(18)
+          .fill(Color.Transparent)
+          .stroke(selected ? this.colors.accent : this.colors.borderControl)
+          .strokeWidth(1.5)
+        if (selected) {
+          Circle()
+            .width(9)
+            .height(9)
+            .fill(this.colors.accent)
+        }
+      }
+    }
+    .width(18)
+    .height(18)
+  }
+
+  @Builder
   MediaAttachmentsBuilder(alignEnd: boolean) {
     Scroll() {
       Row({ space: 8 }) {
@@ -1431,7 +1409,7 @@ struct ChatMessageItem {
                     .width(20)
                     .height(20)
                     .color(this.colors.accent)
-                  Text(att.filename.length > 0 ? att.filename : '加载图片...')
+                  Text(att.filename.length > 0 ? att.filename : '加载图片…')
                     .fontSize(11)
                     .fontColor(this.colors.faint)
                     .maxLines(1)
@@ -1451,16 +1429,20 @@ struct ChatMessageItem {
             .border({ width: 1, color: this.colors.border })
             .clip(true)
           } else {
-            Row({ space: 6 }) {
-              Text('文')
-                .fontSize(11)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.colors.accent)
-                .padding({ left: 5, right: 5, top: 2, bottom: 2 })
-                .backgroundColor(this.colors.accentSoft)
-                .borderRadius(5)
+            Row({ space: 8 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                Image($r('app.media.ic_nav_file'))
+                  .width(15)
+                  .height(15)
+                  .fillColor(this.colors.accent)
+              }
+              .width(28)
+              .height(28)
+              .borderRadius(7)
+              .backgroundColor(this.colors.accentSoft)
+
               Column({ space: 1 }) {
-                Text(att.filename.length > 0 ? att.filename : '资料')
+                Text(att.filename.length > 0 ? att.filename : '附件')
                   .fontSize(12.5)
                   .fontColor(this.colors.fg)
                   .maxLines(1)
@@ -1766,12 +1748,22 @@ struct ChatMessageItem {
                   .fill(this.getStepCircleBg(st.status))
                   .stroke(this.colors.border)
                   .strokeWidth(1)
-                Text(this.getStepStatusBadge(st.status).length > 0
-                  ? this.getStepStatusBadge(st.status)
-                  : (stIdx + 1).toString())
-                  .fontSize(11)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(this.getStepCircleFg(st.status))
+                if (this.isStepDone(st.status)) {
+                  Image($r('app.media.ic_nav_check'))
+                    .width(12)
+                    .height(12)
+                    .fillColor(this.colors.success)
+                } else if (this.isStepRunning(st.status)) {
+                  Circle()
+                    .width(7)
+                    .height(7)
+                    .fill(this.colors.accent)
+                } else {
+                  Text((stIdx + 1).toString())
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Bold)
+                    .fontColor(this.getStepCircleFg(st.status))
+                }
               }
               .width(22)
               .height(22)
@@ -1873,10 +1865,18 @@ struct ChatMessageItem {
       .width('100%')
     } else {
       Column({ space: 10 }) {
-        Row({ space: 8 }) {
-          Text('⊞')
-            .fontSize(16)
-            .fontColor(this.colors.accent)
+        Row({ space: 10 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            Image($r('app.media.ic_nav_compass'))
+              .width(18)
+              .height(18)
+              .fillColor(this.colors.accent)
+          }
+          .width(34)
+          .height(34)
+          .borderRadius(10)
+          .backgroundColor(this.colors.accentSoft)
+
           Column({ space: 2 }) {
             Text(this.getUiCard(blockIdx).title.length > 0 ? this.getUiCard(blockIdx).title : '交互视图')
               .fontSize(14)
@@ -1899,19 +1899,29 @@ struct ChatMessageItem {
         .width('100%')
         .alignItems(VerticalAlign.Center)
 
-        Text('在工作台查看')
-          .width('100%')
-          .height(38)
-          .textAlign(TextAlign.Center)
-          .fontSize(13)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.colors.accent)
-          .backgroundColor(this.colors.accentSoft)
-          .borderRadius(8)
-          .onClick(() => {
-            triggerLightTap();
-            this.onOpenWorkbench(this.getUiCard(blockIdx).workbenchPath);
-          })
+        Row({ space: 4 }) {
+          Text('前往查看')
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.colors.accent)
+          Image($r('app.media.ic_nav_chevron_right'))
+            .width(14)
+            .height(14)
+            .fillColor(this.colors.accent)
+        }
+        .width('100%')
+        .height(38)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .backgroundColor(this.colors.accentSoft)
+        .borderRadius(9)
+        .onClick(() => {
+          triggerLightTap();
+          this.onOpenExploreRoute(
+            this.getInteractiveViewRoute(),
+            this.getUiCard(blockIdx).title.length > 0 ? this.getUiCard(blockIdx).title : '交互视图'
+          );
+        })
       }
       .width('100%')
       .padding(13)
@@ -1950,12 +1960,12 @@ struct ChatMessageItem {
       }
 
       if (this.itemMsg.status === 'sending') {
-        Text('发送中...')
+        Text('发送中…')
           .fontSize(11)
           .fontColor(this.colors.faint)
           .padding({ right: 4 })
       } else if (this.itemMsg.status === 'error') {
-        Text('发送失败 · 重试')
+        Text('发送失败 · 点击重发')
           .fontSize(11.5)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.colors.danger)
@@ -1979,28 +1989,31 @@ struct ChatMessageItem {
   @Builder
   ThinkingDisclosureBuilder() {
     Column({ space: 8 }) {
-      Row({ space: 8 }) {
+      Row({ space: 7 }) {
         if (this.itemMsg.streaming && this.itemMsg.text.trim().length === 0) {
           LoadingProgress()
             .width(14)
             .height(14)
             .color(this.colors.accent)
         } else {
-          Text('◈')
-            .fontSize(12)
-            .fontColor(this.colors.muted)
+          Image($r('app.media.ic_nav_spark'))
+            .width(14)
+            .height(14)
+            .fillColor(this.colors.muted)
         }
 
         Text(this.getThinkingHeaderTitle())
           .fontSize(12.5)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.colors.muted)
-          .fontFamily('HarmonyOS Sans SC')
           .layoutWeight(1)
 
-        Text(this.isThinkingExpanded() ? '▾' : '▸')
-          .fontSize(12)
-          .fontColor(this.colors.faint)
+        Image(this.isThinkingExpanded()
+          ? $r('app.media.ic_nav_chevron_down')
+          : $r('app.media.ic_nav_chevron_right'))
+          .width(14)
+          .height(14)
+          .fillColor(this.colors.faint)
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
@@ -2013,7 +2026,6 @@ struct ChatMessageItem {
           Text(this.itemMsg.thinkingText)
             .fontSize(13)
             .fontColor(this.colors.muted)
-            .fontFamily('HarmonyOS Sans SC')
             .lineHeight(20)
             .width('100%')
         }
@@ -2023,122 +2035,98 @@ struct ChatMessageItem {
       }
     }
     .width('100%')
-    .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+    .padding({ left: 12, right: 12, top: 9, bottom: 9 })
     .backgroundColor(this.colors.surface)
     .borderRadius(12)
-    .border({ width: 1, color: this.colors.border })
+    .border({ width: 0.5, color: this.colors.border })
   }
 
   @Builder
-  ToolCallPillByIndexBuilder(idx: number) {
-    // Platform Iron Rule: tool failures strictly stay neutral gray, never red danger cards.
+  ToolsSummaryCapsuleBuilder() {
+    // Minimal consumer tool summary: single soft capsule, expanding only to natural Chinese steps (zero raw JSON/stdout/code blocks)
     Column({ space: 0 }) {
       Row({ space: 8 }) {
-        if (this.isToolRunningByIdx(idx)) {
+        if (this.hasAnyRunningTool()) {
           LoadingProgress()
             .width(14)
             .height(14)
             .color(this.colors.accent)
-        } else if (this.isToolErrorByIdx(idx)) {
-          Text('ⓘ')
-            .fontSize(12.5)
-            .fontColor(this.colors.muted)
         } else {
-          Text('✓')
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.colors.muted)
+          Image($r('app.media.ic_nav_check'))
+            .width(14)
+            .height(14)
+            .fillColor(this.colors.muted)
         }
 
-        Text(this.getToolSummaryByIdx(idx))
+        Text(this.getMergedToolsHeadline())
           .fontSize(12.5)
           .fontColor(this.colors.muted)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
 
-        if (this.getToolStatusByIdx(idx).length > 0) {
-          Text(this.getToolStatusByIdx(idx))
-            .fontSize(11.5)
-            .fontColor(this.colors.faint)
-        }
-
-        Text(this.isToolExpanded(this.getToolKeyByIdx(idx)) ? '▾' : '▸')
-          .fontSize(11)
-          .fontColor(this.colors.faint)
+        Image(this.toolsExpanded
+          ? $r('app.media.ic_nav_chevron_down')
+          : $r('app.media.ic_nav_chevron_right'))
+          .width(14)
+          .height(14)
+          .fillColor(this.colors.faint)
       }
       .width('100%')
-      .constraintSize({ minHeight: 38 })
-      .padding({ left: 11, right: 11, top: 6, bottom: 6 })
+      .constraintSize({ minHeight: 36 })
+      .padding({ left: 12, right: 10, top: 6, bottom: 6 })
       .alignItems(VerticalAlign.Center)
       .onClick(() => {
-        this.toggleTool(this.getToolKeyByIdx(idx));
+        triggerLightTap();
+        this.toolsExpanded = !this.toolsExpanded;
       })
 
-      if (this.isToolExpanded(this.getToolKeyByIdx(idx))) {
+      if (this.toolsExpanded) {
         Column({ space: 8 }) {
-          if (this.getToolInputByIdx(idx).length > 0) {
-            Column({ space: 4 }) {
-              Text('操作内容')
+          ForEach(this.itemMsg.tools, (tool: ToolItem) => {
+            Row({ space: 8 }) {
+              if (tool.running) {
+                LoadingProgress()
+                  .width(12)
+                  .height(12)
+                  .color(this.colors.accent)
+              } else if (tool.isError) {
+                Circle()
+                  .width(6)
+                  .height(6)
+                  .fill(this.colors.faint)
+                  .margin({ left: 3, right: 3 })
+              } else {
+                Image($r('app.media.ic_nav_check'))
+                  .width(12)
+                  .height(12)
+                  .fillColor(this.colors.muted)
+              }
+
+              Text(this.getToolStepLabel(tool))
+                .fontSize(12.5)
+                .fontColor(this.colors.fg)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+
+              Text(this.getToolStepStatus(tool))
                 .fontSize(11.5)
                 .fontColor(this.colors.faint)
-              Text(this.getToolInputByIdx(idx))
-                .fontSize(12)
-                .fontColor(this.colors.muted)
-                .lineHeight(18)
-                .width('100%')
-                .padding(8)
-                .backgroundColor(this.colors.code)
-                .borderRadius(6)
             }
             .width('100%')
-            .alignItems(HorizontalAlign.Start)
-          }
-
-          if (this.getToolTruncatedOutputByIdx(idx).length > 0) {
-            Column({ space: 4 }) {
-              Row() {
-                Text(this.isToolErrorByIdx(idx) ? '执行反馈' : '执行结果')
-                  .fontSize(11.5)
-                  .fontColor(this.colors.faint)
-                Blank()
-                Text(this.copiedBlockKey === this.getToolKeyByIdx(idx) ? '已复制 ✓' : '复制')
-                  .fontSize(11.5)
-                  .fontColor(this.copiedBlockKey === this.getToolKeyByIdx(idx)
-                    ? this.colors.success
-                    : this.colors.muted)
-                  .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                  .onClick(() => {
-                    this.copyTextToPasteboard(
-                      this.getToolKeyByIdx(idx),
-                      this.getToolFullOutputByIdx(idx)
-                    );
-                  })
-              }
-              .width('100%')
-
-              Text(this.getToolTruncatedOutputByIdx(idx))
-                .fontSize(12)
-                .fontColor(this.colors.muted)
-                .lineHeight(18)
-                .width('100%')
-                .padding(8)
-                .backgroundColor(this.colors.code)
-                .borderRadius(6)
-            }
-            .width('100%')
-            .alignItems(HorizontalAlign.Start)
-          }
+            .alignItems(VerticalAlign.Center)
+          }, (tool: ToolItem, idx: number) => this.getToolItemKey(tool, idx))
         }
         .width('100%')
-        .padding({ left: 11, right: 11, top: 4, bottom: 10 })
+        .padding({ left: 12, right: 12, top: 8, bottom: 10 })
         .border({ width: { top: 0.5 }, color: this.colors.border })
       }
     }
     .width('100%')
     .backgroundColor(this.colors.surface)
-    .borderRadius(10)
-    .border({ width: 1, color: this.colors.border })
+    .borderRadius(12)
+    .border({ width: 0.5, color: this.colors.border })
   }
 
   @Builder
@@ -2218,20 +2206,31 @@ struct ChatMessageItem {
             .fontWeight(FontWeight.Medium)
             .fontColor(this.colors.faint)
           Blank()
-          Text(this.copiedBlockKey === this.msgKey + '_code_' + blockIdx.toString() ? '已复制 ✓' : '复制')
-            .fontSize(11.5)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.copiedBlockKey === this.msgKey + '_code_' + blockIdx.toString()
-              ? this.colors.success
-              : this.colors.muted)
-            .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-            .borderRadius(6)
-            .backgroundColor(this.copiedBlockKey === this.msgKey + '_code_' + blockIdx.toString()
-              ? this.colors.successSoft
-              : Color.Transparent)
-            .onClick(() => {
-              this.copyTextToPasteboard(this.msgKey + '_code_' + blockIdx.toString(), this.getBlockText(blockIdx));
-            })
+          Row({ space: 4 }) {
+            Image(this.copiedBlockKey === this.msgKey + '_code_' + blockIdx.toString()
+              ? $r('app.media.ic_nav_check')
+              : $r('app.media.ic_nav_copy'))
+              .width(12)
+              .height(12)
+              .fillColor(this.copiedBlockKey === this.msgKey + '_code_' + blockIdx.toString()
+                ? this.colors.success
+                : this.colors.muted)
+            Text(this.copiedBlockKey === this.msgKey + '_code_' + blockIdx.toString() ? '已复制' : '复制')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.copiedBlockKey === this.msgKey + '_code_' + blockIdx.toString()
+                ? this.colors.success
+                : this.colors.muted)
+          }
+          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+          .borderRadius(6)
+          .backgroundColor(this.copiedBlockKey === this.msgKey + '_code_' + blockIdx.toString()
+            ? this.colors.successSoft
+            : Color.Transparent)
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.copyTextToPasteboard(this.msgKey + '_code_' + blockIdx.toString(), this.getBlockText(blockIdx));
+          })
         }
         .width('100%')
         .height(34)
@@ -2295,13 +2294,10 @@ struct ChatMessageItem {
       Column({ space: 8 }) {
         ForEach(group.options, (opt: OptionItem, optIdx: number) => {
           Row({ space: 10 }) {
-            Text(this.isOptionSelected(this.getOptionGroupKey(groupIdx), opt.label)
-              ? (group.multi ? '☑' : '●')
-              : (group.multi ? '☐' : '○'))
-              .fontSize(15)
-              .fontColor(this.isOptionSelected(this.getOptionGroupKey(groupIdx), opt.label)
-                ? this.colors.accent
-                : this.colors.faint)
+            this.ChoiceIndicatorBuilder(
+              this.isOptionSelected(this.getOptionGroupKey(groupIdx), opt.label),
+              group.multi
+            )
 
             Column({ space: 2 }) {
               Text(opt.label)
@@ -2321,7 +2317,7 @@ struct ChatMessageItem {
           .width('100%')
           .constraintSize({ minHeight: 44 })
           .padding({ left: 12, right: 12, top: 9, bottom: 9 })
-          .borderRadius(8)
+          .borderRadius(9)
           .backgroundColor(this.isOptionSelected(this.getOptionGroupKey(groupIdx), opt.label)
             ? this.colors.accentSoft
             : this.colors.bg)
@@ -2331,6 +2327,7 @@ struct ChatMessageItem {
               ? this.colors.accent
               : this.colors.border
           })
+          .alignItems(VerticalAlign.Center)
           .onClick(() => {
             this.toggleOptionChoice(this.getOptionGroupKey(groupIdx), group.multi, opt.label);
           })
@@ -2378,7 +2375,6 @@ struct ChatMessageItem {
           if (perm.toolName.length > 0) {
             Text(humanizeToolName(perm.toolName))
               .fontSize(11.5)
-              .fontFamily('HarmonyOS Sans SC')
               .fontColor(this.colors.warning)
               .padding({ left: 7, right: 7, top: 2, bottom: 2 })
               .borderRadius(4)
@@ -2386,7 +2382,7 @@ struct ChatMessageItem {
           }
           Blank()
           if (perm.settled) {
-            Text(perm.behavior === 'allow' ? '已批准' : '已拒绝')
+            Text(perm.behavior === 'allow' ? '已同意' : '已拒绝')
               .fontSize(11.5)
               .fontWeight(FontWeight.Medium)
               .fontColor(perm.behavior === 'allow' ? this.colors.success : this.colors.muted)
@@ -2409,14 +2405,11 @@ struct ChatMessageItem {
                   .width('100%')
 
                 ForEach(q.options, (opt: OptionItem, optIdx: number) => {
-                  Row({ space: 8 }) {
-                    Text(this.isPermAnswerSelected(perm.requestId, q.question, opt.label)
-                      ? (q.multi ? '☑' : '●')
-                      : (q.multi ? '☐' : '○'))
-                      .fontSize(14)
-                      .fontColor(this.isPermAnswerSelected(perm.requestId, q.question, opt.label)
-                        ? this.colors.accent
-                        : this.colors.faint)
+                  Row({ space: 10 }) {
+                    this.ChoiceIndicatorBuilder(
+                      this.isPermAnswerSelected(perm.requestId, q.question, opt.label),
+                      q.multi
+                    )
                     Column({ space: 2 }) {
                       Text(opt.label)
                         .fontSize(13.5)
@@ -2433,7 +2426,7 @@ struct ChatMessageItem {
                   .width('100%')
                   .constraintSize({ minHeight: 40 })
                   .padding({ left: 10, right: 10, top: 7, bottom: 7 })
-                  .borderRadius(8)
+                  .borderRadius(9)
                   .backgroundColor(this.isPermAnswerSelected(perm.requestId, q.question, opt.label)
                     ? this.colors.accentSoft
                     : this.colors.bg)
@@ -2443,6 +2436,7 @@ struct ChatMessageItem {
                       ? this.colors.accent
                       : this.colors.border
                   })
+                  .alignItems(VerticalAlign.Center)
                   .onClick(() => {
                     if (!perm.settled) {
                       this.togglePermAnswer(perm.requestId, q.question, q.multi, opt.label);
@@ -2454,15 +2448,13 @@ struct ChatMessageItem {
             }, (q: OptionGroup, qIdx: number) => perm.requestId + '_q_' + qIdx.toString())
           }
           .width('100%')
-        } else if (perm.inputPreview.trim().length > 0) {
-          Text(perm.inputPreview.trim())
-            .fontSize(12.5)
+        } else {
+          // Natural human Chinese summary only — never dump raw JSON parameters
+          Text(humanizePermissionSummary(perm.toolName, perm.inputPreview))
+            .fontSize(13.5)
             .fontColor(this.colors.muted)
-            .lineHeight(19)
+            .lineHeight(20)
             .width('100%')
-            .padding(10)
-            .backgroundColor(this.colors.code)
-            .borderRadius(8)
         }
 
         if (!perm.settled) {
@@ -2482,7 +2474,7 @@ struct ChatMessageItem {
                 this.onRespondPermission(perm.requestId, false, '用户拒绝', new Map<string, string>());
               })
 
-            Text(perm.isAskUserQuestion ? '提交回答' : '批准执行')
+            Text(perm.isAskUserQuestion ? '提交回答' : '同意')
               .layoutWeight(1)
               .height(40)
               .textAlign(TextAlign.Center)
@@ -2502,11 +2494,6 @@ struct ChatMessageItem {
           }
           .width('100%')
           .margin({ top: 2 })
-        } else if (perm.settledReason.length > 0) {
-          Text(perm.settledReason)
-            .fontSize(12)
-            .fontColor(this.colors.faint)
-            .width('100%')
         }
       }
       .width('100%')
@@ -2528,12 +2515,7 @@ struct ChatMessageItem {
       }
 
       if (this.itemMsg.tools.length > 0) {
-        Column({ space: 6 }) {
-          ForEach(this.itemMsg.tools, (tool: ToolItem, idx: number) => {
-            this.ToolCallPillByIndexBuilder(idx)
-          }, (tool: ToolItem, idx: number) => this.getToolKey(tool, idx))
-        }
-        .width('100%')
+        this.ToolsSummaryCapsuleBuilder()
       }
 
       if (this.itemMsg.media.length > 0) {
@@ -2553,7 +2535,7 @@ struct ChatMessageItem {
             .width(15)
             .height(15)
             .color(this.colors.accent)
-          Text('正在组织回复...')
+          Text('正在组织回复…')
             .fontSize(13.5)
             .fontColor(this.colors.faint)
         }
@@ -2617,32 +2599,48 @@ struct ChatMessageItem {
       }
 
       if (!this.itemMsg.streaming && (this.itemMsg.text.trim().length > 0 || (this.isLastAssistantMessage() && !this.chatStreaming))) {
-        Row({ space: 10 }) {
+        Row({ space: 8 }) {
           if (this.itemMsg.text.trim().length > 0) {
-            Text(this.copiedBlockKey === this.msgKey + '_full' ? '已复制 ✓' : '复制全文')
-              .fontSize(12)
-              .fontColor(this.copiedBlockKey === this.msgKey + '_full' ? this.colors.success : this.colors.faint)
-              .padding({ left: 9, right: 9, top: 4, bottom: 4 })
-              .borderRadius(6)
-              .backgroundColor(this.copiedBlockKey === this.msgKey + '_full' ? this.colors.successSoft : this.colors.surface)
-              .border({ width: 0.5, color: this.colors.border })
-              .onClick(() => {
-                this.copyTextToPasteboard(this.msgKey + '_full', this.itemMsg.text);
-              })
+            Row({ space: 4 }) {
+              Image(this.copiedBlockKey === this.msgKey + '_full'
+                ? $r('app.media.ic_nav_check')
+                : $r('app.media.ic_nav_copy'))
+                .width(13)
+                .height(13)
+                .fillColor(this.copiedBlockKey === this.msgKey + '_full' ? this.colors.success : this.colors.faint)
+              Text(this.copiedBlockKey === this.msgKey + '_full' ? '已复制' : '复制全文')
+                .fontSize(12)
+                .fontColor(this.copiedBlockKey === this.msgKey + '_full' ? this.colors.success : this.colors.faint)
+            }
+            .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+            .borderRadius(7)
+            .backgroundColor(this.copiedBlockKey === this.msgKey + '_full' ? this.colors.successSoft : this.colors.surface)
+            .border({ width: 0.5, color: this.colors.border })
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              this.copyTextToPasteboard(this.msgKey + '_full', this.itemMsg.text);
+            })
           }
 
           if (this.isLastAssistantMessage() && !this.chatStreaming) {
-            Text('重新生成')
-              .fontSize(12)
-              .fontColor(this.colors.muted)
-              .padding({ left: 9, right: 9, top: 4, bottom: 4 })
-              .borderRadius(6)
-              .backgroundColor(this.colors.surface)
-              .border({ width: 0.5, color: this.colors.border })
-              .onClick(() => {
-                triggerConfirmTap();
-                this.onRegenerateMessage(this.itemMsg);
-              })
+            Row({ space: 4 }) {
+              Image($r('app.media.ic_nav_refresh'))
+                .width(13)
+                .height(13)
+                .fillColor(this.colors.muted)
+              Text('重新生成')
+                .fontSize(12)
+                .fontColor(this.colors.muted)
+            }
+            .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+            .borderRadius(7)
+            .backgroundColor(this.colors.surface)
+            .border({ width: 0.5, color: this.colors.border })
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              triggerConfirmTap();
+              this.onRegenerateMessage(this.itemMsg);
+            })
           }
         }
         .width('100%')
@@ -2686,28 +2684,33 @@ struct ChatMessageItem {
   }
 }
 
+function blockIdxOrZero(idx: number): number {
+  return idx >= 0 ? idx : 0;
+}
+
 @Component
 export struct ChatView {
   api: ClarvyApiClient = new ClarvyApiClient(new ClarvyStore());
   @Prop @Watch('onColorsChanged') colors: ThemeColors = resolveThemeColors('light', false);
+  @Prop @Watch('onActiveSessionChanged') activeSessionId: string = '';
+  @Prop bottomInsetVp: number = 0;
   @Prop messages: ChatMessage[] = [];
   @Prop @Watch('onMessageTickUpdated') messageTick: number = 0;
   @Prop changedMsgId: string = '';
   @Prop @Watch('onStreamingChanged') streaming: boolean = false;
   @Prop turnStatus: string = '';
   @Prop turnDetail: string = '';
-  @Prop connectionState: string = 'DISCONNECTED';
   @Prop models: ModelInfo[] = [];
   @Prop selectedModelId: string = '';
   @Prop selectedEffort: string = '';
-  @Prop @Watch('onExternalModelPickerTrigger') openModelPickerTick: number = 0;
+  @Prop @Watch('onExternalModelPickerTrigger') modelPickerTick: number = 0;
 
   onSendMessage: (text: string, media: MediaAttachment[]) => void = () => {};
   onStopGeneration: () => void = () => {};
   onSelectModel: (modelId: string, effort: string) => void = () => {};
   onRetryUserMessage: (msg: ChatMessage) => void = () => {};
   onRegenerateMessage: (msg: ChatMessage) => void = () => {};
-  onOpenWorkbench: (path: string) => void = () => {};
+  onOpenExploreRoute: (path: string, title: string) => void = () => {};
   onRespondPermission: (
     requestId: string,
     allow: boolean,
@@ -2719,6 +2722,7 @@ export struct ChatView {
   @Provide('clarvy_msg_signal') msgSignal: string = '';
   @Provide('clarvy_last_assistant_key') lastAssistantKey: string = '';
   @Provide('clarvy_chat_streaming') chatStreaming: boolean = false;
+  @Provide('clarvy_active_session_id') providedSessionId: string = '';
 
   @State draftText: string = '';
   @State pendingMedia: MediaAttachment[] = [];
@@ -2727,13 +2731,6 @@ export struct ChatView {
 
   @State activeSheet: string = ''; // '' | 'model' | 'attach'
   @State sheetVisible: boolean = false;
-
-  @State pickerModelId: string = '';
-  @State pickerEffort: string = '';
-
-  @State attachMode: number = 0; // 0: note/text, 1: link
-  @State attachTitleInput: string = '';
-  @State attachBodyInput: string = '';
   @State attachUploading: boolean = false;
 
   @State previewImageUrl: string = '';
@@ -2748,6 +2745,7 @@ export struct ChatView {
   aboutToAppear(): void {
     this.providedColors = this.colors;
     this.chatStreaming = this.streaming;
+    this.providedSessionId = this.activeSessionId;
     this.rebuildMessageIndex();
     this.refreshNextSuggestions();
   }
@@ -2761,6 +2759,10 @@ export struct ChatView {
 
   onColorsChanged(): void {
     this.providedColors = this.colors;
+  }
+
+  onActiveSessionChanged(): void {
+    this.providedSessionId = this.activeSessionId;
   }
 
   onStreamingChanged(): void {
@@ -2842,7 +2844,7 @@ export struct ChatView {
     }, 45);
   }
 
-  private handleListScrollIndex(start: number, end: number): void {
+  private handleListScrollIndex(_start: number, end: number): void {
     if (this.messages.length === 0) {
       this.isAtBottom = true;
       return;
@@ -2910,27 +2912,19 @@ export struct ChatView {
   }
 
   onExternalModelPickerTrigger(): void {
-    if (this.openModelPickerTick > 0) {
+    if (this.modelPickerTick > 0) {
       this.openModelPicker();
     }
   }
 
   private openModelPicker(): void {
     triggerLightTap();
-    this.pickerModelId = this.selectedModelId;
-    if (this.pickerModelId.length === 0 && this.models.length > 0) {
-      this.pickerModelId = this.models[0].id;
-    }
-    this.pickerEffort = this.selectedEffort;
     this.activeSheet = 'model';
     this.sheetVisible = true;
   }
 
   private openAttachSheet(): void {
     triggerLightTap();
-    this.attachMode = 0;
-    this.attachTitleInput = '';
-    this.attachBodyInput = '';
     this.activeSheet = 'attach';
     this.sheetVisible = true;
   }
@@ -2941,6 +2935,19 @@ export struct ChatView {
   }
 
   private buildSheetOptions(): SheetOptions {
+    if (this.activeSheet === 'attach') {
+      const attachOpts: SheetOptions = {
+        detents: [230],
+        dragBar: true,
+        backgroundColor: this.colors.elevated,
+        preferType: SheetType.BOTTOM,
+        onDisappear: () => {
+          this.sheetVisible = false;
+          this.activeSheet = '';
+        }
+      };
+      return attachOpts;
+    }
     const opts: SheetOptions = {
       detents: [SheetSize.MEDIUM, SheetSize.LARGE],
       dragBar: true,
@@ -2954,90 +2961,32 @@ export struct ChatView {
     return opts;
   }
 
-  private getModelDisplayLabel(): string {
-    let name: string = '默认模型';
-    for (let i: number = 0; i < this.models.length; i++) {
-      if (this.models[i].id === this.selectedModelId) {
-        name = this.models[i].displayName.length > 0 ? this.models[i].displayName : this.models[i].id;
-        break;
-      }
-    }
-    if (name === '默认模型' && this.selectedModelId.length > 0) {
-      name = this.selectedModelId;
-    }
-    if (name.length > 18) {
-      name = name.substring(0, 18) + '…';
-    }
-    const effortLabel: string = this.formatEffortShort(this.selectedEffort);
-    if (effortLabel.length > 0) {
-      return name + ' · ' + effortLabel;
-    }
-    return name;
+  private isDeepThinkingEnabled(): boolean {
+    return this.selectedEffort === 'high' || this.selectedEffort === 'xhigh' || this.selectedEffort === 'max';
   }
 
-  private formatEffortShort(effort: string): string {
-    if (effort === 'low') {
-      return '快捷';
-    }
-    if (effort === 'medium') {
-      return '均衡';
-    }
-    if (effort === 'high') {
-      return '深度';
-    }
-    if (effort === 'xhigh') {
-      return '极深';
-    }
-    if (effort === 'max') {
-      return '最大';
-    }
-    return '';
-  }
-
-  private formatEffortFull(effort: string): string {
-    if (effort === '') {
-      return '默认';
-    }
-    if (effort === 'low') {
-      return '快捷响应';
-    }
-    if (effort === 'medium') {
-      return '均衡思考';
-    }
-    if (effort === 'high') {
-      return '深度思考';
-    }
-    if (effort === 'xhigh') {
-      return '极深思考';
-    }
-    if (effort === 'max') {
-      return '最大深度';
-    }
-    return effort;
-  }
-
-  private getPickerSupportedEfforts(): string[] {
-    for (let i: number = 0; i < this.models.length; i++) {
-      if (this.models[i].id === this.pickerModelId) {
-        const list: string[] = [''];
-        for (let j: number = 0; j < this.models[i].supportedEfforts.length; j++) {
-          list.push(this.models[i].supportedEfforts[j]);
-        }
-        return list;
-      }
-    }
-    return ['', 'low', 'medium', 'high'];
+  private toggleDeepThinking(): void {
+    triggerLightTap();
+    const nextEffort: string = this.isDeepThinkingEnabled() ? '' : 'high';
+    this.onSelectModel(this.selectedModelId, nextEffort);
   }
 
   private getModelFeatureHint(m: ModelInfo): string {
     const hints: string[] = [];
+    if (m.supportsVision) {
+      hints.push('支持识图');
+    }
     if (m.contextWindow >= 100000) {
       hints.push('长文本');
     }
-    if (m.supportsVision) {
-      hints.push('支持图片');
-    }
     return hints.join(' · ');
+  }
+
+  private getModelDisplayName(m: ModelInfo): string {
+    if (m.displayName.trim().length > 0) {
+      return m.displayName.trim();
+    }
+    return '智能模型';
   }
 
   private getPhaseStatusLabel(): string {
@@ -3046,13 +2995,23 @@ export struct ChatView {
       return label;
     }
     if (this.streaming) {
-      return '正在处理你的请求...';
+      return '正在处理你的请求…';
     }
     return '';
   }
 
   private shouldShowStatusStrip(): boolean {
-    return this.streaming || this.getPhaseStatusLabel().length > 0;
+    if (!this.streaming) {
+      return false;
+    }
+    // Avoid duplicating spinner when the active streaming message is already visible
+    if (this.messages.length > 0) {
+      const last: ChatMessage = this.messages[this.messages.length - 1];
+      if (last.role === 'assistant' && last.streaming) {
+        return false;
+      }
+    }
+    return this.getPhaseStatusLabel().length > 0;
   }
 
   private canSendNow(): boolean {
@@ -3097,63 +3056,6 @@ export struct ChatView {
       }
     }
     this.pendingMedia = next;
-  }
-
-  private confirmAddAttachment(): void {
-    if (this.attachUploading) {
-      return;
-    }
-    const body: string = this.attachBodyInput.trim();
-    if (body.length === 0) {
-      promptAction.showToast({ message: '请输入需要参考的内容或链接', duration: 1500 });
-      return;
-    }
-    triggerConfirmTap();
-    if (this.attachMode === 1) {
-      const att: MediaAttachment = new MediaAttachment();
-      att.kind = 'file';
-      att.filename = this.attachTitleInput.trim().length > 0 ? this.attachTitleInput.trim() : body;
-      att.url = body;
-      att.mimeType = 'text/plain';
-      att.size = body.length;
-      const next: MediaAttachment[] = this.pendingMedia.slice();
-      next.push(att);
-      this.pendingMedia = next;
-      this.closeActiveSheet();
-      return;
-    }
-
-    const rawName: string = this.attachTitleInput.trim().length > 0
-      ? this.attachTitleInput.trim()
-      : '参考资料-' + (Date.now() % 10000).toString() + '.md';
-    const filename: string = rawName.indexOf('.') >= 0 ? rawName : rawName + '.md';
-    const buf: ArrayBuffer = encodeUtf8Bytes(body);
-    this.attachUploading = true;
-
-    this.api.uploadFile(filename, 'text/markdown', buf).then((res: ApiResult<MediaAttachment>) => {
-      this.attachUploading = false;
-      if (res.ok && res.data !== null) {
-        const next: MediaAttachment[] = this.pendingMedia.slice();
-        next.push(res.data);
-        this.pendingMedia = next;
-        this.closeActiveSheet();
-        promptAction.showToast({ message: '资料已添加', duration: 1500 });
-      } else {
-        this.fallbackAttachNote(filename, body);
-      }
-    }).catch(() => {
-      this.attachUploading = false;
-      this.fallbackAttachNote(filename, body);
-    });
-  }
-
-  private fallbackAttachNote(filename: string, body: string): void {
-    const snippet: string = '[' + filename + ']\n' + body;
-    this.draftText = this.draftText.trim().length > 0
-      ? this.draftText.trim() + '\n\n' + snippet
-      : snippet;
-    this.closeActiveSheet();
-    promptAction.showToast({ message: '已插入到输入框', duration: 1500 });
   }
 
   private async pickAndUploadImages(): Promise<void> {
@@ -3247,13 +3149,13 @@ export struct ChatView {
   @Builder
   EmptyWelcomeBuilder() {
     Scroll() {
-      Column({ space: 18 }) {
+      Column({ space: 20 }) {
         Column({ space: 10 }) {
           Stack({ alignContent: Alignment.Center }) {
             Column()
-              .width(46)
-              .height(46)
-              .borderRadius(13)
+              .width(48)
+              .height(48)
+              .borderRadius(14)
               .linearGradient({
                 angle: 135,
                 colors: [
@@ -3262,12 +3164,12 @@ export struct ChatView {
                 ]
               })
             Text('C')
-              .fontSize(23)
+              .fontSize(24)
               .fontWeight(FontWeight.Bold)
               .fontColor('#F7F8FA')
           }
-          .width(46)
-          .height(46)
+          .width(48)
+          .height(48)
 
           Text('你好，今天想推进什么？')
             .fontSize(20)
@@ -3279,7 +3181,7 @@ export struct ChatView {
         }
         .width('100%')
         .alignItems(HorizontalAlign.Center)
-        .margin({ top: 36, bottom: 8 })
+        .margin({ top: 44, bottom: 8 })
 
         Column({ space: 10 }) {
           Row({ space: 10 }) {
@@ -3345,22 +3247,22 @@ export struct ChatView {
 
   @Builder
   ModelPickerSheetBuilder() {
+    // Clean model selector: model display name + concise Chinese capability tags + check icon only
+    // Zero engine name, zero 6-tier effort buttons, zero cost multiplier, zero technical ID
     Column({ space: 14 }) {
       Row() {
-        Text('模型与思考深度')
+        Text('选择模型')
           .fontSize(16.5)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.colors.fg)
         Blank()
-        Text('完成')
+        Text('关闭')
           .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.colors.accent)
+          .fontColor(this.colors.muted)
           .padding({ left: 10, right: 4, top: 4, bottom: 4 })
           .onClick(() => {
-            triggerConfirmTap();
+            triggerLightTap();
             this.closeActiveSheet();
-            this.onSelectModel(this.pickerModelId, this.pickerEffort);
           })
       }
       .width('100%')
@@ -3370,28 +3272,20 @@ export struct ChatView {
         Column({ space: 8 }) {
           if (this.models.length === 0) {
             Text('当前将使用默认智能模型为你服务。')
-              .fontSize(13)
+              .fontSize(13.5)
               .fontColor(this.colors.faint)
-              .padding({ top: 12, bottom: 12 })
+              .padding({ top: 16, bottom: 16 })
           } else {
             ForEach(this.models, (m: ModelInfo) => {
               Row({ space: 10 }) {
                 Column({ space: 4 }) {
                   Row({ space: 6 }) {
-                    Text(m.displayName.length > 0 ? m.displayName : m.id)
-                      .fontSize(14.5)
+                    Text(this.getModelDisplayName(m))
+                      .fontSize(15)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(m.locked ? this.colors.faint : this.colors.fg)
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    if (m.promoLabel.length > 0) {
-                      Text(m.promoLabel)
-                        .fontSize(10.5)
-                        .fontColor(this.colors.accent)
-                        .padding({ left: 6, right: 6, top: 1, bottom: 1 })
-                        .backgroundColor(this.colors.accentSoft)
-                        .borderRadius(4)
-                    }
                     if (m.degraded) {
                       Text('当前较繁忙')
                         .fontSize(10.5)
@@ -3405,36 +3299,37 @@ export struct ChatView {
 
                   if (this.getModelFeatureHint(m).length > 0) {
                     Text(this.getModelFeatureHint(m))
-                      .fontSize(11.5)
+                      .fontSize(12)
                       .fontColor(this.colors.faint)
                   }
                 }
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)
 
-                if (this.pickerModelId === m.id) {
-                  Text('✓')
-                    .fontSize(16)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(this.colors.accent)
+                if (this.selectedModelId === m.id) {
+                  Image($r('app.media.ic_nav_check'))
+                    .width(18)
+                    .height(18)
+                    .fillColor(this.colors.accent)
                 } else if (m.locked) {
                   Text(m.minPlanName.length > 0 ? m.minPlanName : '未解锁')
-                    .fontSize(11)
+                    .fontSize(11.5)
                     .fontColor(this.colors.faint)
                 }
               }
               .width('100%')
-              .padding({ left: 12, right: 12, top: 11, bottom: 11 })
+              .padding({ left: 14, right: 14, top: 12, bottom: 12 })
               .borderRadius(12)
-              .backgroundColor(this.pickerModelId === m.id ? this.colors.accentSoft : this.colors.bg)
+              .backgroundColor(this.selectedModelId === m.id ? this.colors.accentSoft : this.colors.bg)
               .border({
                 width: 1,
-                color: this.pickerModelId === m.id ? this.colors.accent : this.colors.border
+                color: this.selectedModelId === m.id ? this.colors.accent : this.colors.border
               })
               .onClick(() => {
                 if (!m.locked) {
-                  triggerLightTap();
-                  this.pickerModelId = m.id;
+                  triggerConfirmTap();
+                  this.closeActiveSheet();
+                  this.onSelectModel(m.id, this.selectedEffort);
                 }
               })
             }, (m: ModelInfo) => m.id)
@@ -3443,43 +3338,9 @@ export struct ChatView {
         .width('100%')
       }
       .width('100%')
-      .constraintSize({ maxHeight: 260 })
+      .constraintSize({ maxHeight: 360 })
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
-
-      Column({ space: 8 }) {
-        Text('思考深度')
-          .fontSize(13)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.colors.muted)
-          .width('100%')
-
-        Scroll() {
-          Row({ space: 8 }) {
-            ForEach(this.getPickerSupportedEfforts(), (eff: string) => {
-              Text(this.formatEffortFull(eff))
-                .fontSize(12.5)
-                .fontWeight(this.pickerEffort === eff ? FontWeight.Medium : FontWeight.Regular)
-                .fontColor(this.pickerEffort === eff ? this.colors.accent : this.colors.muted)
-                .padding({ left: 13, right: 13, top: 8, bottom: 8 })
-                .borderRadius(999)
-                .backgroundColor(this.pickerEffort === eff ? this.colors.accentSoft : this.colors.bg)
-                .border({
-                  width: 1,
-                  color: this.pickerEffort === eff ? this.colors.accent : this.colors.border
-                })
-                .onClick(() => {
-                  triggerLightTap();
-                  this.pickerEffort = eff;
-                })
-            }, (eff: string) => 'eff_' + eff)
-          }
-        }
-        .width('100%')
-        .scrollable(ScrollDirection.Horizontal)
-        .scrollBar(BarState.Off)
-      }
-      .width('100%')
     }
     .width('100%')
     .padding({ left: 18, right: 18, top: 8, bottom: 28 })
@@ -3487,158 +3348,90 @@ export struct ChatView {
 
   @Builder
   AttachmentSheetBuilder() {
-    Column({ space: 12 }) {
+    // Strictly 2 native actions only: 相册图片 + 选择文件
+    Column({ space: 14 }) {
       Row() {
-        Text('添加资料')
-          .fontSize(16.5)
+        Text('添加附件')
+          .fontSize(16)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.colors.fg)
         Blank()
-        Text('关闭')
-          .fontSize(13.5)
-          .fontColor(this.colors.muted)
-          .onClick(() => {
-            if (!this.attachUploading) {
-              triggerLightTap();
-              this.closeActiveSheet();
-            }
-          })
+        if (this.attachUploading) {
+          Row({ space: 6 }) {
+            LoadingProgress()
+              .width(14)
+              .height(14)
+              .color(this.colors.accent)
+            Text('正在上传…')
+              .fontSize(12.5)
+              .fontColor(this.colors.faint)
+          }
+        }
       }
       .width('100%')
+      .alignItems(VerticalAlign.Center)
 
-      Row({ space: 10 }) {
-        Row({ space: 6 }) {
-          Text('🖼')
-            .fontSize(15)
-          Text('选择图片')
-            .fontSize(13.5)
+      Row({ space: 12 }) {
+        Column({ space: 10 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            Image($r('app.media.ic_nav_image'))
+              .width(24)
+              .height(24)
+              .fillColor(this.colors.accent)
+          }
+          .width(46)
+          .height(46)
+          .borderRadius(13)
+          .backgroundColor(this.colors.accentSoft)
+
+          Text('相册图片')
+            .fontSize(14)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.colors.fg)
         }
         .layoutWeight(1)
-        .height(44)
-        .justifyContent(FlexAlign.Center)
-        .alignItems(VerticalAlign.Center)
-        .backgroundColor(this.colors.surface)
-        .borderRadius(10)
-        .border({ width: 1, color: this.colors.borderStrong })
+        .padding({ top: 18, bottom: 18 })
+        .backgroundColor(this.colors.bg)
+        .borderRadius(14)
+        .border({ width: 1, color: this.colors.border })
+        .alignItems(HorizontalAlign.Center)
+        .opacity(this.attachUploading ? 0.55 : 1.0)
         .onClick(() => {
           this.pickAndUploadImages();
         })
 
-        Row({ space: 6 }) {
-          Text('📎')
-            .fontSize(15)
+        Column({ space: 10 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            Image($r('app.media.ic_nav_file'))
+              .width(24)
+              .height(24)
+              .fillColor(this.colors.accent)
+          }
+          .width(46)
+          .height(46)
+          .borderRadius(13)
+          .backgroundColor(this.colors.accentSoft)
+
           Text('选择文件')
-            .fontSize(13.5)
+            .fontSize(14)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.colors.fg)
         }
         .layoutWeight(1)
-        .height(44)
-        .justifyContent(FlexAlign.Center)
-        .alignItems(VerticalAlign.Center)
-        .backgroundColor(this.colors.surface)
-        .borderRadius(10)
-        .border({ width: 1, color: this.colors.borderStrong })
+        .padding({ top: 18, bottom: 18 })
+        .backgroundColor(this.colors.bg)
+        .borderRadius(14)
+        .border({ width: 1, color: this.colors.border })
+        .alignItems(HorizontalAlign.Center)
+        .opacity(this.attachUploading ? 0.55 : 1.0)
         .onClick(() => {
           this.pickAndUploadFiles();
         })
       }
       .width('100%')
-
-      Row({ space: 6 }) {
-        Text('粘贴文字或笔记')
-          .layoutWeight(1)
-          .height(36)
-          .textAlign(TextAlign.Center)
-          .fontSize(13)
-          .fontWeight(this.attachMode === 0 ? FontWeight.Medium : FontWeight.Regular)
-          .fontColor(this.attachMode === 0 ? this.colors.fg : this.colors.muted)
-          .backgroundColor(this.attachMode === 0 ? this.colors.surface : Color.Transparent)
-          .borderRadius(8)
-          .onClick(() => {
-            triggerLightTap();
-            this.attachMode = 0;
-          })
-
-        Text('添加链接')
-          .layoutWeight(1)
-          .height(36)
-          .textAlign(TextAlign.Center)
-          .fontSize(13)
-          .fontWeight(this.attachMode === 1 ? FontWeight.Medium : FontWeight.Regular)
-          .fontColor(this.attachMode === 1 ? this.colors.fg : this.colors.muted)
-          .backgroundColor(this.attachMode === 1 ? this.colors.surface : Color.Transparent)
-          .borderRadius(8)
-          .onClick(() => {
-            triggerLightTap();
-            this.attachMode = 1;
-          })
-      }
-      .width('100%')
-      .padding(3)
-      .backgroundColor(this.colors.sidebar)
-      .borderRadius(10)
-
-      TextInput({
-        text: this.attachTitleInput,
-        placeholder: '标题（可选）'
-      })
-        .width('100%')
-        .height(44)
-        .fontSize(14)
-        .fontColor(this.colors.fg)
-        .placeholderColor(this.colors.faint)
-        .backgroundColor(this.colors.bg)
-        .borderRadius(10)
-        .border({ width: 1, color: this.colors.borderStrong })
-        .padding({ left: 12, right: 12 })
-        .onChange((val: string) => {
-          this.attachTitleInput = val;
-        })
-
-      TextArea({
-        text: this.attachBodyInput,
-        placeholder: this.attachMode === 0 ? '粘贴需要参考的内容...' : '输入网页链接...'
-      })
-        .width('100%')
-        .height(104)
-        .fontSize(14)
-        .fontColor(this.colors.fg)
-        .placeholderColor(this.colors.faint)
-        .backgroundColor(this.colors.bg)
-        .borderRadius(10)
-        .border({ width: 1, color: this.colors.borderStrong })
-        .padding(12)
-        .onChange((val: string) => {
-          this.attachBodyInput = val;
-        })
-
-      Row({ space: 8 }) {
-        if (this.attachUploading) {
-          LoadingProgress()
-            .width(16)
-            .height(16)
-            .color(this.colors.primaryFg)
-        }
-        Text(this.attachUploading ? '正在添加...' : '添加到对话')
-          .fontSize(14.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.colors.primaryFg)
-      }
-      .width('100%')
-      .height(46)
-      .justifyContent(FlexAlign.Center)
-      .alignItems(VerticalAlign.Center)
-      .backgroundColor(this.colors.primary)
-      .borderRadius(12)
-      .onClick(() => {
-        this.confirmAddAttachment();
-      })
     }
     .width('100%')
-    .padding({ left: 18, right: 18, top: 8, bottom: 28 })
+    .padding({ left: 18, right: 18, top: 8, bottom: 24 })
   }
 
   @Builder
@@ -3738,8 +3531,8 @@ export struct ChatView {
                     onRegenerateMessage: (asstMsg: ChatMessage) => {
                       this.onRegenerateMessage(asstMsg);
                     },
-                    onOpenWorkbench: (path: string) => {
-                      this.onOpenWorkbench(path);
+                    onOpenExploreRoute: (path: string, title: string) => {
+                      this.onOpenExploreRoute(path, title);
                     },
                     onPreviewImage: (signedUrl: string, title: string) => {
                       this.previewImageUrl = signedUrl;
@@ -3794,7 +3587,7 @@ export struct ChatView {
           .layoutWeight(1)
         }
 
-        // Live Phase Status Bar
+        // Subtle Live Phase Status Strip (only when no active streaming message bubble is visible yet)
         if (this.shouldShowStatusStrip()) {
           Row({ space: 8 }) {
             LoadingProgress()
@@ -3813,7 +3606,7 @@ export struct ChatView {
           .alignItems(VerticalAlign.Center)
         }
 
-        // Cached Next Prediction Chips (computed once per non-streaming update)
+        // Next Prediction Chips
         if (this.nextSuggestions.length > 0) {
           Scroll() {
             Row({ space: 8 }) {
@@ -3842,7 +3635,7 @@ export struct ChatView {
           .margin({ bottom: 8 })
         }
 
-        // Floating Composite Input Box
+        // Minimal Floating Input Box: [+] + TextArea + [深度思考] + [Send/Stop]
         Column() {
           Column({ space: 4 }) {
             if (this.pendingMedia.length > 0) {
@@ -3850,11 +3643,13 @@ export struct ChatView {
                 Row({ space: 8 }) {
                   ForEach(this.pendingMedia, (att: MediaAttachment, idx: number) => {
                     Row({ space: 6 }) {
-                      Text(isImageAttachment(att) ? '图' : '文')
-                        .fontSize(10.5)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(this.colors.accent)
-                      Text(att.filename.length > 0 ? att.filename : '资料')
+                      Image(isImageAttachment(att)
+                        ? $r('app.media.ic_nav_image')
+                        : $r('app.media.ic_nav_file'))
+                        .width(13)
+                        .height(13)
+                        .fillColor(this.colors.accent)
+                      Text(att.filename.length > 0 ? att.filename : '附件')
                         .fontSize(12)
                         .fontColor(this.colors.fg)
                         .maxLines(1)
@@ -3868,10 +3663,11 @@ export struct ChatView {
                           this.removePendingMedia(idx);
                         })
                     }
-                    .padding({ left: 10, right: 8, top: 5, bottom: 5 })
+                    .padding({ left: 9, right: 8, top: 5, bottom: 5 })
                     .backgroundColor(this.colors.bg)
                     .borderRadius(8)
                     .border({ width: 1, color: this.colors.border })
+                    .alignItems(VerticalAlign.Center)
                   }, (att: MediaAttachment, idx: number) => 'pm_' + idx.toString() + '_' + att.filename + '_' + att.url)
                 }
                 .padding({ left: 12, right: 12, top: 10, bottom: 2 })
@@ -3881,7 +3677,7 @@ export struct ChatView {
               .scrollBar(BarState.Off)
             }
 
-            TextArea({ text: this.draftText, placeholder: '发消息给从简...' })
+            TextArea({ text: this.draftText, placeholder: '给从简发消息…' })
               .width('100%')
               .constraintSize({ minHeight: 44, maxHeight: 118 })
               .fontSize(15)
@@ -3895,55 +3691,59 @@ export struct ChatView {
               })
 
             Row({ space: 8 }) {
+              // Left: Attachment + button (opens 2-option sheet)
               Stack({ alignContent: Alignment.Center }) {
-                Text('+')
-                  .fontSize(20)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.colors.muted)
+                Image($r('app.media.ic_nav_plus'))
+                  .width(18)
+                  .height(18)
+                  .fillColor(this.colors.muted)
               }
-              .width(36)
-              .height(36)
+              .width(34)
+              .height(34)
               .borderRadius(999)
               .backgroundColor(this.colors.hover)
               .onClick(() => {
                 this.openAttachSheet();
               })
 
-              Row({ space: 4 }) {
-                Text(this.getModelDisplayLabel())
-                  .fontSize(12)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.colors.muted)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .constraintSize({ maxWidth: 180 })
-                Text('▾')
-                  .fontSize(10.5)
-                  .fontColor(this.colors.faint)
-              }
-              .height(32)
-              .padding({ left: 11, right: 10 })
-              .borderRadius(999)
-              .backgroundColor(this.colors.hover)
-              .alignItems(VerticalAlign.Center)
-              .onClick(() => {
-                this.openModelPicker();
-              })
-
               Blank()
 
+              // Right: Single Deep Thinking toggle capsule (on = 'high', off = '')
+              Row({ space: 5 }) {
+                Image($r('app.media.ic_nav_spark'))
+                  .width(14)
+                  .height(14)
+                  .fillColor(this.isDeepThinkingEnabled() ? this.colors.accent : this.colors.muted)
+                Text('深度思考')
+                  .fontSize(12.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.isDeepThinkingEnabled() ? this.colors.accent : this.colors.muted)
+              }
+              .height(32)
+              .padding({ left: 11, right: 12 })
+              .borderRadius(999)
+              .backgroundColor(this.isDeepThinkingEnabled() ? this.colors.accentSoft : this.colors.hover)
+              .border({
+                width: 1,
+                color: this.isDeepThinkingEnabled() ? this.colors.accent : Color.Transparent
+              })
+              .alignItems(VerticalAlign.Center)
+              .onClick(() => {
+                this.toggleDeepThinking();
+              })
+
+              // Far right: Circular Send / Stop button
               Stack({ alignContent: Alignment.Center }) {
                 if (this.streaming) {
-                  Column()
-                    .width(10)
-                    .height(10)
-                    .borderRadius(2.5)
-                    .backgroundColor(this.colors.primaryFg)
+                  Image($r('app.media.ic_nav_stop'))
+                    .width(15)
+                    .height(15)
+                    .fillColor(this.colors.primaryFg)
                 } else {
-                  Text('↑')
-                    .fontSize(17)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(this.canSendNow() ? this.colors.primaryFg : this.colors.faint)
+                  Image($r('app.media.ic_nav_send'))
+                    .width(17)
+                    .height(17)
+                    .fillColor(this.canSendNow() ? this.colors.primaryFg : this.colors.faint)
                 }
               }
               .width(34)
@@ -3961,7 +3761,7 @@ export struct ChatView {
           }
           .width('100%')
           .backgroundColor(this.colors.surface)
-          .borderRadius(16)
+          .borderRadius(18)
           .border({ width: 1, color: this.colors.borderStrong })
           .shadow({
             radius: 14,
@@ -3971,7 +3771,7 @@ export struct ChatView {
           })
         }
         .width('100%')
-        .padding({ left: 12, right: 12, bottom: 8 })
+        .padding({ left: 12, right: 12, bottom: this.bottomInsetVp + 10 })
       }
       .width('100%')
       .height('100%')

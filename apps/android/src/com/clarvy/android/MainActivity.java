@@ -1,11 +1,9 @@
 package com.clarvy.android;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.Context;
-import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.database.Cursor;
@@ -64,20 +62,22 @@ import java.util.UUID;
 
 /**
  * Top-level single-Activity orchestrator for Clarvy (从简) Android app.
- * Coordinates Edge-to-Edge WindowInsets + IME keyboard adaptation, left-edge swipe drawer,
- * double-back exit guard, 60fps streaming deltas, async cache persistence, and 4 native tabs.
+ * Architecture: Single Chat Main Canvas (PAGE_CHAT) + Left Slide-out Drawer
+ * + 3 Fullscreen Secondary Pages (PAGE_REMINDERS / PAGE_EXPLORE / PAGE_SETTINGS).
+ * Zero bottom 4-Tab bar, zero double top bars, zero engineering menus.
  */
 public class MainActivity extends Activity {
 
     private static final int REQ_PICK_FILE = 1001;
     private static final int REQ_WEBVIEW_FILE_CHOOSER = 1002;
+    private static final int REQ_PICK_IMAGE = 1003;
     private static final int MAX_UPLOAD_BYTES = 20 * 1024 * 1024; // 20 MiB mobile safety cap
     private static final int SESSION_PAGE_SIZE = 60;
 
-    private static final int TAB_CHAT = 0;
-    private static final int TAB_TASKS = 1;
-    private static final int TAB_WORKBENCH = 2;
-    private static final int TAB_SETTINGS = 3;
+    private static final int PAGE_CHAT = 0;
+    private static final int PAGE_REMINDERS = 1;
+    private static final int PAGE_EXPLORE = 2;
+    private static final int PAGE_SETTINGS = 3;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -95,38 +95,33 @@ public class MainActivity extends Activity {
     private FrameLayout rootContainer;
     private LoginView loginView;
 
-    // Main Workspace Shell (EdgeSwipeFrameLayout for 24dp left-edge drawer gesture)
+    // Main Workspace Shell (EdgeSwipeFrameLayout for 24dp left-edge drawer gesture on PAGE_CHAT)
     private EdgeSwipeFrameLayout workspaceRoot;
     private LinearLayout workspaceColumn;
 
-    // 52dp Compact Top Bar (+ status bar inset)
+    // 52dp Minimalist PAGE_CHAT Top Bar (+ status bar inset) — strictly 3 elements
     private LinearLayout topBar;
     private View topBarDivider;
     private FrameLayout menuBtn;
     private ImageView menuIcon;
-    private View menuBadgeDot;
+    private View menuRunningDot;
     private LinearLayout titleCluster;
     private TextView topTitleView;
-    private TextView topModelPillView;
+    private TextView topModelLabelView;
     private FrameLayout newChatBtn;
     private ImageView newChatIcon;
-    private FrameLayout moreBtn;
-    private ImageView moreIcon;
 
-    // Content Screens
+    // Warm Pending Approval Banner directly below PAGE_CHAT top bar (visible only when pendingCount > 0)
+    private LinearLayout pendingBanner;
+    private View pendingBannerDot;
+    private TextView pendingBannerText;
+
+    // Content Screens (PAGE_CHAT + 3 Fullscreen Secondary Pages)
     private FrameLayout contentContainer;
     private ChatScreen chatScreen;
     private TasksScreen tasksScreen;
     private WorkbenchScreen workbenchScreen;
     private SettingsScreen settingsScreen;
-
-    // 56dp Bottom 4-Tab Bar (+ navigation bar inset)
-    private View bottomBarDivider;
-    private LinearLayout bottomBar;
-    private final LinearLayout[] tabItems = new LinearLayout[4];
-    private final ImageView[] tabIcons = new ImageView[4];
-    private final TextView[] tabLabels = new TextView[4];
-    private TextView tasksBadgeView;
 
     // Left Slide-out Drawer
     private DrawerController drawer;
@@ -143,7 +138,7 @@ public class MainActivity extends Activity {
     private long lastDeltaCacheScheduleMs = 0L;
 
     // App State
-    private int activeTab = TAB_CHAT;
+    private int activePage = PAGE_CHAT;
     private int pendingApprovalCount = 0;
     private String activeSessionId = "";
     private long sessionLoadSeq = 0L;
@@ -322,7 +317,7 @@ public class MainActivity extends Activity {
             return;
         }
 
-        // Top bar seamlessly extends into status bar
+        // Top bar seamlessly extends into status bar (shown only on PAGE_CHAT)
         if (topBar != null) {
             int dp6 = ThemePalette.dp(this, 6);
             int targetH = ThemePalette.dp(this, 52) + lastTopInset;
@@ -334,36 +329,27 @@ public class MainActivity extends Activity {
             topBar.setPadding(dp6, lastTopInset, dp6, 0);
         }
 
+        // IME pushes workspaceColumn up smoothly; gesture bar clearance applied by each screen when IME is closed
+        int targetImePad = keyboardVisible ? lastImeBottomInset : 0;
+        if (workspaceColumn.getPaddingBottom() != targetImePad) {
+            workspaceColumn.setPadding(0, 0, 0, targetImePad);
+        }
+
+        int screenBottomInset = keyboardVisible ? 0 : lastNavBottomInset;
         if (drawer != null) {
             drawer.applyWindowInsets(lastTopInset, lastNavBottomInset);
         }
-
         if (chatScreen != null) {
-            chatScreen.setBottomNavInset(lastNavBottomInset);
+            chatScreen.setBottomNavInset(screenBottomInset);
         }
-
-        // Bottom bar vs Soft Keyboard (IME): hide bottomBar when keyboard opens so composer sits flush above IME
-        if (bottomBar != null && bottomBarDivider != null) {
-            if (keyboardVisible) {
-                bottomBar.setVisibility(View.GONE);
-                bottomBarDivider.setVisibility(View.GONE);
-                if (workspaceColumn.getPaddingBottom() != lastImeBottomInset) {
-                    workspaceColumn.setPadding(0, 0, 0, lastImeBottomInset);
-                }
-            } else {
-                bottomBar.setVisibility(View.VISIBLE);
-                bottomBarDivider.setVisibility(View.VISIBLE);
-                if (workspaceColumn.getPaddingBottom() != 0) {
-                    workspaceColumn.setPadding(0, 0, 0, 0);
-                }
-                int targetBottomH = ThemePalette.dp(this, 56) + lastNavBottomInset;
-                ViewGroup.LayoutParams blp = bottomBar.getLayoutParams();
-                if (blp != null && blp.height != targetBottomH) {
-                    blp.height = targetBottomH;
-                    bottomBar.setLayoutParams(blp);
-                }
-                bottomBar.setPadding(0, 0, 0, lastNavBottomInset);
-            }
+        if (tasksScreen != null) {
+            tasksScreen.applyWindowInsets(lastTopInset, screenBottomInset);
+        }
+        if (workbenchScreen != null) {
+            workbenchScreen.applyWindowInsets(lastTopInset, screenBottomInset);
+        }
+        if (settingsScreen != null) {
+            settingsScreen.applyWindowInsets(lastTopInset, screenBottomInset);
         }
     }
 
@@ -429,14 +415,14 @@ public class MainActivity extends Activity {
             startFreshLocalSession();
         }
 
-        switchTab(TAB_CHAT);
+        navigateToPage(PAGE_CHAT);
         stream.connect();
         bootstrapRemoteData();
     }
 
     /**
      * Workspace root container with 24dp left-edge horizontal swipe detection
-     * that drives DrawerController follow-finger opening.
+     * that drives DrawerController follow-finger opening on PAGE_CHAT.
      */
     private final class EdgeSwipeFrameLayout extends FrameLayout {
         private final int edgeWidthPx;
@@ -455,7 +441,7 @@ public class MainActivity extends Activity {
 
         @Override
         public boolean onInterceptTouchEvent(MotionEvent ev) {
-            if (drawer == null || drawer.isOpen()) {
+            if (activePage != PAGE_CHAT || drawer == null || drawer.isOpen()) {
                 return false;
             }
             int action = ev.getActionMasked();
@@ -542,10 +528,10 @@ public class MainActivity extends Activity {
         workspaceRoot.addView(workspaceColumn, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // 1. 52dp Compact Top Bar
-        buildTopBar();
+        // 1. Minimalist PAGE_CHAT Top Bar + Pending Approval Light Banner
+        buildChatTopBarAndBanner();
 
-        // 2. Content Container (4 screens)
+        // 2. Content Container (PAGE_CHAT + 3 Fullscreen Secondary Pages)
         contentContainer = new FrameLayout(this);
         workspaceColumn.addView(contentContainer, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -564,7 +550,12 @@ public class MainActivity extends Activity {
             }
 
             @Override
-            public void onRequestAttachFile() {
+            public void onRequestPickImage() {
+                openSystemImagePicker();
+            }
+
+            @Override
+            public void onRequestPickFile() {
                 openSystemFilePicker();
             }
 
@@ -572,7 +563,7 @@ public class MainActivity extends Activity {
             public void onModelEffortChanged(String modelId, String effort) {
                 store.setSelectedModelId(modelId);
                 store.setSelectedEffort(effort);
-                updateTopBarForCurrentState();
+                updateChatTopBarState();
                 if (!activeSessionId.isEmpty() && knownServerSessionIds.contains(activeSessionId)) {
                     api.patchSession(activeSessionId, null, modelId, null, null, null);
                 }
@@ -601,8 +592,10 @@ public class MainActivity extends Activity {
             }
 
             @Override
-            public void onOpenInWorkbench(String path) {
-                openWorkbenchRoute(path != null && !path.isEmpty() ? path : "/");
+            public void onOpenInWorkbench(String path, String title) {
+                String safePath = (path != null && !path.trim().isEmpty()) ? path.trim() : "/";
+                String safeTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "交互视图";
+                openExploreRoute(safePath, safeTitle);
             }
         });
         chatScreen.setImageLoader(authImageLoader);
@@ -612,21 +605,26 @@ public class MainActivity extends Activity {
 
         tasksScreen = new TasksScreen(this, api, palette, new TasksScreen.Host() {
             @Override
-            public void onPendingCountChanged(int count) {
-                pendingApprovalCount = Math.max(0, count);
-                updatePendingBadges();
+            public void onBack() {
+                navigateToPage(PAGE_CHAT);
             }
 
             @Override
-            public void onOpenInWorkbench(String path) {
-                openWorkbenchRoute(path);
+            public void onPendingCountChanged(int count) {
+                pendingApprovalCount = Math.max(0, count);
+                updatePendingIndicators();
             }
         });
         tasksScreen.setVisibility(View.GONE);
         contentContainer.addView(tasksScreen, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        workbenchScreen = new WorkbenchScreen(this, api, palette);
+        workbenchScreen = new WorkbenchScreen(this, api, palette, new WorkbenchScreen.Host() {
+            @Override
+            public void onBack() {
+                navigateToPage(PAGE_CHAT);
+            }
+        });
         workbenchScreen.setFileChooserHandler(new WorkbenchScreen.FileChooserHandler() {
             @Override
             public boolean onShowFileChooser(ValueCallback<Uri[]> callback,
@@ -639,6 +637,11 @@ public class MainActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         settingsScreen = new SettingsScreen(this, api, store, stream, palette, new SettingsScreen.Host() {
+            @Override
+            public void onBack() {
+                navigateToPage(PAGE_CHAT);
+            }
+
             @Override
             public void onThemeChanged(String newMode) {
                 store.setThemeMode(newMode);
@@ -665,20 +668,17 @@ public class MainActivity extends Activity {
         contentContainer.addView(settingsScreen, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // 3. 56dp Bottom 4-Tab Bar
-        buildBottomBar();
-
-        // 4. Slide-out Drawer Overlay
+        // 3. Slide-out Drawer Overlay (Zero Bottom 4-Tab Bar!)
         drawer = new DrawerController(this, palette, new DrawerController.Host() {
             @Override
             public void onSelectSession(Models.SessionMeta session) {
-                switchTab(TAB_CHAT);
+                navigateToPage(PAGE_CHAT);
                 selectSession(session, true);
             }
 
             @Override
             public void onNewChat() {
-                switchTab(TAB_CHAT);
+                navigateToPage(PAGE_CHAT);
                 startFreshLocalSession();
             }
 
@@ -724,7 +724,7 @@ public class MainActivity extends Activity {
                         session.title = newTitle;
                         store.saveCachedSessions(sessions);
                         drawer.setData(sessions, projects, activeSessionId);
-                        updateTopBarForCurrentState();
+                        updateChatTopBarState();
                     }
 
                     @Override
@@ -769,20 +769,25 @@ public class MainActivity extends Activity {
             }
 
             @Override
-            public void onOpenWorkbench() {
-                switchTab(TAB_WORKBENCH);
+            public void onOpenReminders() {
+                openRemindersPage(pendingApprovalCount > 0 ? 0 : 1);
+            }
+
+            @Override
+            public void onOpenExplore() {
+                openExploreHome();
             }
 
             @Override
             public void onOpenSettings() {
-                switchTab(TAB_SETTINGS);
+                navigateToPage(PAGE_SETTINGS);
             }
         });
         workspaceRoot.addView(drawer.getOverlayView(), new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
     }
 
-    private void buildTopBar() {
+    private void buildChatTopBarAndBanner() {
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -790,13 +795,16 @@ public class MainActivity extends Activity {
         workspaceColumn.addView(topBar, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, ThemePalette.dp(this, 52)));
 
-        // Left: Hamburger Drawer Button (44x44dp touch area)
+        // Element 1 (Left): Hamburger Drawer Button (only running blue dot, NEVER pending approval dot)
         menuBtn = new FrameLayout(this);
         menuBtn.setClickable(true);
         menuBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 ThemePalette.hapticLight(v);
+                if (chatScreen != null) {
+                    chatScreen.hideKeyboard();
+                }
                 if (drawer != null) {
                     drawer.open();
                 }
@@ -812,59 +820,61 @@ public class MainActivity extends Activity {
         miLp.gravity = Gravity.CENTER;
         menuBtn.addView(menuIcon, miLp);
 
-        menuBadgeDot = new View(this);
-        menuBadgeDot.setVisibility(View.GONE);
+        menuRunningDot = new View(this);
+        menuRunningDot.setVisibility(View.GONE);
         FrameLayout.LayoutParams mbLp = new FrameLayout.LayoutParams(
                 ThemePalette.dp(this, 7), ThemePalette.dp(this, 7));
         mbLp.gravity = Gravity.TOP | Gravity.END;
         mbLp.topMargin = ThemePalette.dp(this, 10);
         mbLp.rightMargin = ThemePalette.dp(this, 9);
-        menuBtn.addView(menuBadgeDot, mbLp);
+        menuBtn.addView(menuRunningDot, mbLp);
 
-        // Center: Session Title + Micro Model Capsule
+        // Element 2 (Center): Session Title + Micro Model Selector ("当前模型名 ▾") — Sole Model Entry
         titleCluster = new LinearLayout(this);
         titleCluster.setOrientation(LinearLayout.VERTICAL);
-        titleCluster.setGravity(Gravity.CENTER_VERTICAL);
-        titleCluster.setPadding(ThemePalette.dp(this, 4), 0, ThemePalette.dp(this, 4), 0);
+        titleCluster.setGravity(Gravity.CENTER);
+        titleCluster.setClickable(true);
+        titleCluster.setPadding(ThemePalette.dp(this, 8), ThemePalette.dp(this, 2),
+                ThemePalette.dp(this, 8), ThemePalette.dp(this, 2));
+        titleCluster.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                if (activePage == PAGE_CHAT && chatScreen != null) {
+                    chatScreen.openModelPicker();
+                }
+            }
+        });
         topBar.addView(titleCluster, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
 
         topTitleView = new TextView(this);
-        topTitleView.setText(R.string.chat_new_session);
+        topTitleView.setText(R.string.app_name);
         topTitleView.setSingleLine(true);
         topTitleView.setEllipsize(TextUtils.TruncateAt.END);
+        topTitleView.setGravity(Gravity.CENTER);
         topTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
         topTitleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        titleCluster.addView(topTitleView);
+        titleCluster.addView(topTitleView, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        topModelPillView = new TextView(this);
-        topModelPillView.setSingleLine(true);
-        topModelPillView.setEllipsize(TextUtils.TruncateAt.END);
-        topModelPillView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        topModelPillView.setPadding(ThemePalette.dp(this, 6), ThemePalette.dp(this, 1),
-                ThemePalette.dp(this, 6), ThemePalette.dp(this, 1));
-        topModelPillView.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                ThemePalette.hapticLight(v);
-                if (activeTab == TAB_CHAT && chatScreen != null) {
-                    chatScreen.openModelSelector();
-                }
-            }
-        });
+        topModelLabelView = new TextView(this);
+        topModelLabelView.setSingleLine(true);
+        topModelLabelView.setEllipsize(TextUtils.TruncateAt.END);
+        topModelLabelView.setGravity(Gravity.CENTER);
+        topModelLabelView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         LinearLayout.LayoutParams tmpLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         tmpLp.topMargin = ThemePalette.dp(this, 1);
-        titleCluster.addView(topModelPillView, tmpLp);
+        titleCluster.addView(topModelLabelView, tmpLp);
 
-        // Right: New Chat Button + More Button
+        // Element 3 (Right): New Chat Icon Button
         newChatBtn = new FrameLayout(this);
         newChatBtn.setClickable(true);
         newChatBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 ThemePalette.hapticLight(v);
-                switchTab(TAB_CHAT);
                 startFreshLocalSession();
             }
         });
@@ -878,113 +888,46 @@ public class MainActivity extends Activity {
         nciLp.gravity = Gravity.CENTER;
         newChatBtn.addView(newChatIcon, nciLp);
 
-        moreBtn = new FrameLayout(this);
-        moreBtn.setClickable(true);
-        moreBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                ThemePalette.hapticLight(v);
-                showMoreActionsMenu();
-            }
-        });
-        topBar.addView(moreBtn, new LinearLayout.LayoutParams(
-                ThemePalette.dp(this, 44), ThemePalette.dp(this, 44)));
-
-        moreIcon = new ImageView(this);
-        moreIcon.setImageResource(R.drawable.ic_more);
-        FrameLayout.LayoutParams moiLp = new FrameLayout.LayoutParams(
-                ThemePalette.dp(this, 20), ThemePalette.dp(this, 20));
-        moiLp.gravity = Gravity.CENTER;
-        moreBtn.addView(moreIcon, moiLp);
-
         topBarDivider = new View(this);
         workspaceColumn.addView(topBarDivider, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, ThemePalette.dp(this, 1))));
-    }
 
-    private void buildBottomBar() {
-        bottomBarDivider = new View(this);
-        workspaceColumn.addView(bottomBarDivider, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, ThemePalette.dp(this, 1))));
-
-        bottomBar = new LinearLayout(this);
-        bottomBar.setOrientation(LinearLayout.HORIZONTAL);
-        bottomBar.setGravity(Gravity.CENTER_VERTICAL);
-        workspaceColumn.addView(bottomBar, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, ThemePalette.dp(this, 56)));
-
-        int[] iconRes = new int[] {
-                R.drawable.ic_tab_chat,
-                R.drawable.ic_tab_tasks,
-                R.drawable.ic_tab_workbench,
-                R.drawable.ic_tab_settings
-        };
-        int[] labelRes = new int[] {
-                R.string.tab_chat,
-                R.string.tab_tasks,
-                R.string.tab_workbench,
-                R.string.tab_settings
-        };
-
-        for (int i = 0; i < 4; i++) {
-            final int tabIndex = i;
-            LinearLayout item = new LinearLayout(this);
-            item.setOrientation(LinearLayout.VERTICAL);
-            item.setGravity(Gravity.CENTER);
-            item.setClickable(true);
-            item.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    if (activeTab != tabIndex) {
-                        ThemePalette.hapticLight(v);
-                    }
-                    switchTab(tabIndex);
-                }
-            });
-            bottomBar.addView(item, new LinearLayout.LayoutParams(
-                    0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
-
-            FrameLayout iconHost = new FrameLayout(this);
-            item.addView(iconHost, new LinearLayout.LayoutParams(
-                    ThemePalette.dp(this, 44), ThemePalette.dp(this, 26)));
-
-            ImageView iv = new ImageView(this);
-            iv.setImageResource(iconRes[i]);
-            FrameLayout.LayoutParams ivLp = new FrameLayout.LayoutParams(
-                    ThemePalette.dp(this, 21), ThemePalette.dp(this, 21));
-            ivLp.gravity = Gravity.CENTER;
-            iconHost.addView(iv, ivLp);
-
-            if (i == TAB_TASKS) {
-                tasksBadgeView = new TextView(this);
-                tasksBadgeView.setVisibility(View.GONE);
-                tasksBadgeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
-                tasksBadgeView.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-                tasksBadgeView.setTextColor(0xFFFFFFFF);
-                tasksBadgeView.setGravity(Gravity.CENTER);
-                tasksBadgeView.setMinWidth(ThemePalette.dp(this, 16));
-                tasksBadgeView.setPadding(ThemePalette.dp(this, 4), 0, ThemePalette.dp(this, 4), 0);
-                ThemePalette.applyTnum(tasksBadgeView);
-                FrameLayout.LayoutParams bLp = new FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.WRAP_CONTENT, ThemePalette.dp(this, 16));
-                bLp.gravity = Gravity.TOP | Gravity.END;
-                bLp.rightMargin = ThemePalette.dp(this, 2);
-                iconHost.addView(tasksBadgeView, bLp);
+        // Warm Pending Approval Light Banner (visible only on PAGE_CHAT when pendingApprovalCount > 0)
+        pendingBanner = new LinearLayout(this);
+        pendingBanner.setOrientation(LinearLayout.HORIZONTAL);
+        pendingBanner.setGravity(Gravity.CENTER_VERTICAL);
+        pendingBanner.setClickable(true);
+        pendingBanner.setVisibility(View.GONE);
+        pendingBanner.setPadding(ThemePalette.dp(this, 14), ThemePalette.dp(this, 9),
+                ThemePalette.dp(this, 14), ThemePalette.dp(this, 9));
+        pendingBanner.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                openRemindersPage(0);
             }
+        });
+        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        pbLp.leftMargin = ThemePalette.dp(this, 12);
+        pbLp.rightMargin = ThemePalette.dp(this, 12);
+        pbLp.topMargin = ThemePalette.dp(this, 8);
+        pbLp.bottomMargin = ThemePalette.dp(this, 2);
+        workspaceColumn.addView(pendingBanner, pbLp);
 
-            TextView tv = new TextView(this);
-            tv.setText(labelRes[i]);
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-            tv.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams tvLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            tvLp.topMargin = ThemePalette.dp(this, 2);
-            item.addView(tv, tvLp);
+        pendingBannerDot = new View(this);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(
+                ThemePalette.dp(this, 7), ThemePalette.dp(this, 7));
+        dotLp.rightMargin = ThemePalette.dp(this, 8);
+        pendingBanner.addView(pendingBannerDot, dotLp);
 
-            tabItems[i] = item;
-            tabIcons[i] = iv;
-            tabLabels[i] = tv;
-        }
+        pendingBannerText = new TextView(this);
+        pendingBannerText.setSingleLine(true);
+        pendingBannerText.setEllipsize(TextUtils.TruncateAt.END);
+        pendingBannerText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        pendingBannerText.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        pendingBanner.addView(pendingBannerText, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
     }
 
     private void applyCurrentTheme() {
@@ -1001,6 +944,7 @@ public class MainActivity extends Activity {
         }
         int stroke1 = Math.max(1, ThemePalette.dp(this, 1));
         float rFull = ThemePalette.dp(this, 999);
+        float rMd = ThemePalette.dp(this, 10);
 
         workspaceColumn.setBackgroundColor(palette.bg);
         topBar.setBackgroundColor(palette.bg);
@@ -1009,18 +953,18 @@ public class MainActivity extends Activity {
         menuIcon.setColorFilter(palette.fg, PorterDuff.Mode.SRC_IN);
         newChatBtn.setBackground(ThemePalette.rippleRounded(0x00000000, 0, 0, rFull, palette.active));
         newChatIcon.setColorFilter(palette.fg, PorterDuff.Mode.SRC_IN);
-        moreBtn.setBackground(ThemePalette.rippleRounded(0x00000000, 0, 0, rFull, palette.active));
-        moreIcon.setColorFilter(palette.muted, PorterDuff.Mode.SRC_IN);
+        titleCluster.setBackground(ThemePalette.rippleRounded(0x00000000, 0, 0, rMd, palette.active));
 
         topTitleView.setTextColor(palette.fg);
-        topModelPillView.setTextColor(palette.faint);
-        topModelPillView.setBackground(ThemePalette.rounded(palette.hover, palette.border, stroke1, rFull));
+        topModelLabelView.setTextColor(palette.faint);
 
-        bottomBarDivider.setBackgroundColor(palette.border);
-        bottomBar.setBackgroundColor(palette.surface);
+        pendingBanner.setBackground(ThemePalette.rippleRounded(
+                palette.warningSoft, ThemePalette.withAlpha(palette.warning, 72), stroke1, rMd, palette.active));
+        pendingBannerDot.setBackground(ThemePalette.circle(palette.warning, 0, 0));
+        pendingBannerText.setTextColor(palette.warning);
 
-        updateTabStyles();
-        updatePendingBadges();
+        updateMenuRunningDot();
+        updatePendingIndicators();
 
         if (chatScreen != null) chatScreen.applyTheme(palette);
         if (tasksScreen != null) tasksScreen.applyTheme(palette);
@@ -1029,144 +973,112 @@ public class MainActivity extends Activity {
         if (drawer != null) drawer.applyTheme(palette);
     }
 
-    private void switchTab(int tab) {
-        activeTab = tab;
-        if (chatScreen != null) chatScreen.setVisibility(tab == TAB_CHAT ? View.VISIBLE : View.GONE);
-        if (tasksScreen != null) tasksScreen.setVisibility(tab == TAB_TASKS ? View.VISIBLE : View.GONE);
-        if (workbenchScreen != null) workbenchScreen.setVisibility(tab == TAB_WORKBENCH ? View.VISIBLE : View.GONE);
-        if (settingsScreen != null) settingsScreen.setVisibility(tab == TAB_SETTINGS ? View.VISIBLE : View.GONE);
+    private void navigateToPage(int page) {
+        if (activePage == PAGE_CHAT && page != PAGE_CHAT && chatScreen != null) {
+            chatScreen.hideKeyboard();
+        }
+        activePage = page;
 
-        updateTabStyles();
-        updateTopBarForCurrentState();
+        boolean isChat = (page == PAGE_CHAT);
+        if (topBar != null) topBar.setVisibility(isChat ? View.VISIBLE : View.GONE);
+        if (topBarDivider != null) topBarDivider.setVisibility(isChat ? View.VISIBLE : View.GONE);
+
+        if (chatScreen != null) chatScreen.setVisibility(page == PAGE_CHAT ? View.VISIBLE : View.GONE);
+        if (tasksScreen != null) tasksScreen.setVisibility(page == PAGE_REMINDERS ? View.VISIBLE : View.GONE);
+        if (workbenchScreen != null) workbenchScreen.setVisibility(page == PAGE_EXPLORE ? View.VISIBLE : View.GONE);
+        if (settingsScreen != null) settingsScreen.setVisibility(page == PAGE_SETTINGS ? View.VISIBLE : View.GONE);
+
+        updateChatTopBarState();
+        updatePendingIndicators();
         applyWindowInsetsToCurrentUi(lastTopInset, lastNavBottomInset, lastImeBottomInset);
 
-        if (tab == TAB_TASKS && tasksScreen != null) {
+        if (page == PAGE_REMINDERS && tasksScreen != null) {
             tasksScreen.refreshAll();
-        } else if (tab == TAB_WORKBENCH && workbenchScreen != null && !workbenchInitialized) {
-            workbenchInitialized = true;
-            workbenchScreen.reloadWithAuth();
-        } else if (tab == TAB_SETTINGS && settingsScreen != null) {
+        } else if (page == PAGE_SETTINGS && settingsScreen != null) {
             settingsScreen.refreshStatus();
         }
     }
 
-    private void openWorkbenchRoute(String path) {
-        switchTab(TAB_WORKBENCH);
+    private void openRemindersPage(int sectionIndex) {
+        navigateToPage(PAGE_REMINDERS);
+        if (tasksScreen != null) {
+            tasksScreen.openSection(sectionIndex);
+        }
+    }
+
+    private void openExploreHome() {
+        navigateToPage(PAGE_EXPLORE);
         if (workbenchScreen != null) {
-            if (!workbenchInitialized) {
-                workbenchInitialized = true;
-                workbenchScreen.reloadWithAuth();
-            }
-            if (path != null && !path.isEmpty()) {
-                workbenchScreen.openRoute(path);
-            }
+            workbenchInitialized = true;
+            workbenchScreen.showExploreHome();
         }
     }
 
-    private void updateTabStyles() {
-        for (int i = 0; i < 4; i++) {
-            if (tabItems[i] == null) continue;
-            boolean active = (i == activeTab);
-            tabItems[i].setBackground(ThemePalette.rippleRounded(
-                    0x00000000, 0, 0, ThemePalette.dp(this, 8), palette.active));
-            tabIcons[i].setColorFilter(active ? palette.accent : palette.faint, PorterDuff.Mode.SRC_IN);
-            tabLabels[i].setTextColor(active ? palette.fg : palette.faint);
-            tabLabels[i].setTypeface(Typeface.create("sans-serif-medium", active ? Typeface.BOLD : Typeface.NORMAL));
+    private void openExploreRoute(String path, String title) {
+        navigateToPage(PAGE_EXPLORE);
+        if (workbenchScreen != null) {
+            workbenchInitialized = true;
+            workbenchScreen.openRoute(path, title);
         }
     }
 
-    private void updateTopBarForCurrentState() {
-        if (topTitleView == null) return;
-        if (activeTab == TAB_CHAT) {
-            String title = getString(R.string.chat_new_session);
+    private void updateChatTopBarState() {
+        if (topTitleView == null || topModelLabelView == null) {
+            return;
+        }
+        String title = getString(R.string.app_name);
+        for (int i = 0; i < sessions.size(); i++) {
+            Models.SessionMeta s = sessions.get(i);
+            if (activeSessionId.equals(s.id) && s.title != null && !s.title.trim().isEmpty()) {
+                title = s.title.trim();
+                break;
+            }
+        }
+        topTitleView.setText(title);
+        String modelName = chatScreen != null ? chatScreen.getCurrentModelDisplayName() : "默认模型";
+        topModelLabelView.setText(modelName + " ▾");
+    }
+
+    private void updateMenuRunningDot() {
+        if (menuRunningDot == null || palette == null) {
+            return;
+        }
+        boolean anyRunning = (!activeSessionId.isEmpty() && stream != null && stream.isStreaming(activeSessionId));
+        if (!anyRunning) {
             for (int i = 0; i < sessions.size(); i++) {
                 Models.SessionMeta s = sessions.get(i);
-                if (activeSessionId.equals(s.id) && s.title != null && !s.title.trim().isEmpty()) {
-                    title = s.title.trim();
+                if (s != null && "running".equalsIgnoreCase(s.runState)) {
+                    anyRunning = true;
                     break;
                 }
             }
-            topTitleView.setText(title);
-            topModelPillView.setVisibility(View.VISIBLE);
-            topModelPillView.setText(chatScreen != null ? chatScreen.getModelPillSummary() : "默认模型");
-            newChatBtn.setVisibility(View.VISIBLE);
-        } else if (activeTab == TAB_TASKS) {
-            topTitleView.setText("任务与提醒");
-            topModelPillView.setVisibility(View.GONE);
-            newChatBtn.setVisibility(View.GONE);
-        } else if (activeTab == TAB_WORKBENCH) {
-            topTitleView.setText("从简工作台");
-            topModelPillView.setVisibility(View.GONE);
-            newChatBtn.setVisibility(View.GONE);
+        }
+        if (anyRunning) {
+            menuRunningDot.setVisibility(View.VISIBLE);
+            menuRunningDot.setBackground(ThemePalette.circle(palette.accent, 0, 0));
         } else {
-            topTitleView.setText("设置");
-            topModelPillView.setVisibility(View.GONE);
-            newChatBtn.setVisibility(View.GONE);
+            menuRunningDot.setVisibility(View.GONE);
         }
     }
 
-    private void updatePendingBadges() {
-        if (tasksBadgeView != null) {
-            if (pendingApprovalCount > 0) {
-                tasksBadgeView.setVisibility(View.VISIBLE);
-                tasksBadgeView.setText(pendingApprovalCount > 99 ? "99+" : String.valueOf(pendingApprovalCount));
-                tasksBadgeView.setBackground(ThemePalette.rounded(palette.warning, 0, 0, ThemePalette.dp(this, 999)));
+    private void updatePendingIndicators() {
+        if (drawer != null) {
+            drawer.setPendingCount(pendingApprovalCount);
+        }
+        if (pendingBanner != null && pendingBannerText != null) {
+            if (activePage == PAGE_CHAT && pendingApprovalCount > 0) {
+                pendingBannerText.setText("有 " + pendingApprovalCount + " 项操作等你确认 · 去查看 →");
+                pendingBanner.setVisibility(View.VISIBLE);
             } else {
-                tasksBadgeView.setVisibility(View.GONE);
+                pendingBanner.setVisibility(View.GONE);
             }
         }
-        if (menuBadgeDot != null) {
-            boolean streamingAny = !activeSessionId.isEmpty() && stream.isStreaming(activeSessionId);
-            if (pendingApprovalCount > 0) {
-                menuBadgeDot.setVisibility(View.VISIBLE);
-                menuBadgeDot.setBackground(ThemePalette.circle(palette.warning, 0, 0));
-            } else if (streamingAny) {
-                menuBadgeDot.setVisibility(View.VISIBLE);
-                menuBadgeDot.setBackground(ThemePalette.circle(palette.accent, 0, 0));
-            } else {
-                menuBadgeDot.setVisibility(View.GONE);
-            }
-        }
-    }
-
-    private void showMoreActionsMenu() {
-        String[] items = new String[] {
-                "选择模型与思考强度",
-                "精简对话记忆",
-                "刷新当前对话消息",
-                "在工作台打开"
-        };
-        new AlertDialog.Builder(this)
-                .setTitle("更多操作")
-                .setItems(items, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        if (which == 0) {
-                            if (chatScreen != null) chatScreen.openModelSelector();
-                        } else if (which == 1) {
-                            if (!activeSessionId.isEmpty()) {
-                                stream.compactSession(activeSessionId);
-                                Toast.makeText(MainActivity.this, "正在整理历史对话，让回复更流畅…", Toast.LENGTH_SHORT).show();
-                            }
-                        } else if (which == 2) {
-                            if (!activeSessionId.isEmpty()) {
-                                loadSessionHistoryFromServer(activeSessionId);
-                            }
-                        } else if (which == 3) {
-                            openWorkbenchRoute("/");
-                        }
-                    }
-                })
-                .show();
     }
 
     private void setupStreamListener() {
         stream.setListener(new ChatStreamController.Listener() {
             @Override
             public void onConnectionStateChanged(ChatStreamController.ConnectionState state, String detail) {
-                if (drawer != null) {
-                    drawer.setConnectionState(state);
-                }
                 if (chatScreen != null) {
                     if (state == ChatStreamController.ConnectionState.COLD_START) {
                         chatScreen.setStageStatus("cold_start", HumanCopy.stageStatus("cold_start", detail));
@@ -1176,7 +1088,7 @@ public class MainActivity extends Activity {
                         chatScreen.setStageStatus("", "");
                     }
                 }
-                if (settingsScreen != null && activeTab == TAB_SETTINGS) {
+                if (settingsScreen != null && activePage == PAGE_SETTINGS) {
                     settingsScreen.refreshStatus();
                 }
             }
@@ -1186,7 +1098,7 @@ public class MainActivity extends Activity {
                 if (activeSessionId.equals(sessionId) && chatScreen != null) {
                     chatScreen.setStageStatus(status, detail);
                 }
-                updatePendingBadges();
+                updateMenuRunningDot();
             }
 
             @Override
@@ -1212,7 +1124,7 @@ public class MainActivity extends Activity {
                         chatScreen.setStageStatus("", "");
                     }
                 }
-                updatePendingBadges();
+                updateMenuRunningDot();
                 if (!streaming) {
                     refreshSessionListSilently();
                 }
@@ -1290,7 +1202,7 @@ public class MainActivity extends Activity {
                 if (chatScreen != null) {
                     chatScreen.setModels(models, selModel, store.getSelectedEffort());
                 }
-                updateTopBarForCurrentState();
+                updateChatTopBarState();
             }
 
             @Override
@@ -1319,7 +1231,7 @@ public class MainActivity extends Activity {
             @Override
             public void onSuccess(List<Models.PendingDecision> data) {
                 pendingApprovalCount = data == null ? 0 : data.size();
-                updatePendingBadges();
+                updatePendingIndicators();
             }
 
             @Override
@@ -1349,7 +1261,8 @@ public class MainActivity extends Activity {
                     drawer.setData(sessions, projects, activeSessionId);
                     drawer.setPaginationState(sessionsHasMore, false);
                 }
-                updateTopBarForCurrentState();
+                updateChatTopBarState();
+                updateMenuRunningDot();
                 // Cold-start running session hydration if metadata arrived after initial selection
                 if (activeSessionId != null && !activeSessionId.isEmpty()
                         && isSessionRunning(activeSessionId)
@@ -1444,12 +1357,14 @@ public class MainActivity extends Activity {
         List<Models.ChatMessage> empty = new ArrayList<Models.ChatMessage>();
         stream.setActiveSession(activeSessionId, empty);
         if (chatScreen != null) {
+            chatScreen.setActiveSessionId(activeSessionId);
             chatScreen.resetSessionUi();
         }
         if (drawer != null) {
             drawer.setActiveSessionId(activeSessionId);
         }
-        updateTopBarForCurrentState();
+        updateChatTopBarState();
+        updateMenuRunningDot();
     }
 
     private void selectSession(Models.SessionMeta session, boolean fetchRemote) {
@@ -1477,10 +1392,11 @@ public class MainActivity extends Activity {
             drawer.setActiveSessionId(sessionId);
         }
         if (chatScreen != null) {
+            chatScreen.setActiveSessionId(sessionId);
             chatScreen.resetSessionUi();
         }
 
-        // P0-2: Always inspect in-memory live stream snapshot first before disk cache
+        // Always inspect in-memory live stream snapshot first before disk cache
         boolean currentlyStreaming = stream.isStreaming(sessionId);
         List<Models.ChatMessage> memSnapshot = stream.getSessionMessagesSnapshot(sessionId);
         if (currentlyStreaming && memSnapshot != null && !memSnapshot.isEmpty()) {
@@ -1488,9 +1404,9 @@ public class MainActivity extends Activity {
             if (chatScreen != null) {
                 chatScreen.setMessages(memSnapshot, true);
             }
-            updateTopBarForCurrentState();
-            updatePendingBadges();
-            // Do NOT let stale REST history overwrite an active live stream!
+            updateChatTopBarState();
+            updateMenuRunningDot();
+            // Do NOT let stale REST history overwrite an active live stream
             return;
         }
 
@@ -1505,8 +1421,8 @@ public class MainActivity extends Activity {
         if (chatScreen != null) {
             chatScreen.setMessages(initial, stream.isStreaming(sessionId));
         }
-        updateTopBarForCurrentState();
-        updatePendingBadges();
+        updateChatTopBarState();
+        updateMenuRunningDot();
 
         if (fetchRemote || knownServerSessionIds.contains(sessionId)) {
             loadSessionHistoryFromServer(sessionId, seq);
@@ -1528,7 +1444,7 @@ public class MainActivity extends Activity {
             @Override
             public void onSuccess(List<Models.ChatMessage> data) {
                 if (data == null) return;
-                // P1-6 & P0-2: Strict ABA sequence check and active-stream protection
+                // Strict ABA sequence check and active-stream protection
                 if (seq != sessionLoadSeq || !activeSessionId.equals(sessionId)) {
                     return;
                 }
@@ -1540,7 +1456,7 @@ public class MainActivity extends Activity {
                 if (chatScreen != null) {
                     chatScreen.setMessages(data, false);
                 }
-                // P0-3: Auto-hydrate live units for in-flight running sessions
+                // Auto-hydrate live units for in-flight running sessions
                 if (isSessionRunning(sessionId)) {
                     hydrateRunningSessionFromServer(sessionId, seq);
                 }
@@ -1572,7 +1488,7 @@ public class MainActivity extends Activity {
                     if (hydrated != null && !hydrated.isEmpty() && chatScreen != null) {
                         chatScreen.setMessages(hydrated, stream.isStreaming(sessionId));
                     }
-                    updatePendingBadges();
+                    updateMenuRunningDot();
                 }
             }
 
@@ -1590,7 +1506,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (url.startsWith("/")) {
-            openWorkbenchRoute(url);
+            openExploreRoute(url, "网页版从简");
             return;
         }
         Uri uri;
@@ -1690,7 +1606,7 @@ public class MainActivity extends Activity {
             if (drawer != null) {
                 drawer.setData(sessions, projects, activeSessionId);
             }
-            updateTopBarForCurrentState();
+            updateChatTopBarState();
 
             api.createSession(targetSessionId, initialTitle, modelId, "", new ClarvyApiClient.Callback<Boolean>() {
                 @Override
@@ -1735,7 +1651,19 @@ public class MainActivity extends Activity {
         if (drawer != null) {
             drawer.setData(sessions, projects, activeSessionId);
         }
-        updateTopBarForCurrentState();
+        updateChatTopBarState();
+        updateMenuRunningDot();
+    }
+
+    private void openSystemImagePicker() {
+        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+        intent.setType("image/*");
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        try {
+            startActivityForResult(Intent.createChooser(intent, "选择图片"), REQ_PICK_IMAGE);
+        } catch (Exception e) {
+            Toast.makeText(this, "无法打开相册", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void openSystemFilePicker() {
@@ -1743,7 +1671,7 @@ public class MainActivity extends Activity {
         intent.setType("*/*");
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         try {
-            startActivityForResult(Intent.createChooser(intent, "选择附件"), REQ_PICK_FILE);
+            startActivityForResult(Intent.createChooser(intent, "选择文件"), REQ_PICK_FILE);
         } catch (Exception e) {
             Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show();
         }
@@ -1846,7 +1774,8 @@ public class MainActivity extends Activity {
             }
             return;
         }
-        if (requestCode == REQ_PICK_FILE && resultCode == RESULT_OK && data != null) {
+        if ((requestCode == REQ_PICK_FILE || requestCode == REQ_PICK_IMAGE)
+                && resultCode == RESULT_OK && data != null) {
             final Uri uri = data.getData();
             if (uri != null) {
                 uploadPickedFile(uri);
@@ -1885,14 +1814,14 @@ public class MainActivity extends Activity {
                                     att.filename = filename;
                                 }
                                 chatScreen.addAttachment(att);
-                                Toast.makeText(MainActivity.this, "已添加附件：" + att.filename, Toast.LENGTH_SHORT).show();
+                                Toast.makeText(MainActivity.this, "已添加：" + att.filename, Toast.LENGTH_SHORT).show();
                             }
                         }
 
                         @Override
                         public void onError(int statusCode, String code, String message) {
                             Toast.makeText(MainActivity.this,
-                                    "附件上传失败：" + HumanCopy.friendlyError(statusCode, code, message),
+                                    "上传失败：" + HumanCopy.friendlyError(statusCode, code, message),
                                     Toast.LENGTH_LONG).show();
                         }
                     });
@@ -1900,7 +1829,7 @@ public class MainActivity extends Activity {
                     mainHandler.post(new Runnable() {
                         @Override
                         public void run() {
-                            Toast.makeText(MainActivity.this, "读取附件失败", Toast.LENGTH_SHORT).show();
+                            Toast.makeText(MainActivity.this, "读取文件失败", Toast.LENGTH_SHORT).show();
                         }
                     });
                 }
@@ -2020,14 +1949,18 @@ public class MainActivity extends Activity {
             drawer.close();
             return;
         }
-        if (activeTab == TAB_WORKBENCH && workbenchScreen != null && workbenchScreen.handleBack()) {
+        if (activePage == PAGE_EXPLORE) {
+            if (workbenchScreen != null && workbenchScreen.handleBack()) {
+                return;
+            }
+            navigateToPage(PAGE_CHAT);
             return;
         }
-        if (workspaceRoot != null && activeTab != TAB_CHAT) {
-            switchTab(TAB_CHAT);
+        if (workspaceRoot != null && activePage != PAGE_CHAT) {
+            navigateToPage(PAGE_CHAT);
             return;
         }
-        if (workspaceRoot != null && activeTab == TAB_CHAT) {
+        if (workspaceRoot != null && activePage == PAGE_CHAT) {
             if (keyboardVisible && chatScreen != null) {
                 chatScreen.hideKeyboard();
                 return;

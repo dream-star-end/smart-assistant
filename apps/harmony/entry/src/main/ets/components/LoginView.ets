@@ -3,7 +3,6 @@ import { promptAction } from '@kit.ArkUI';
 import {
   defaultServerPresets,
   HealthResult,
-  PublicConfig,
   ServerPreset,
   UserProfile
 } from '../model/Models';
@@ -27,7 +26,6 @@ export struct LoginView {
   @State serverUrl: string = 'https://38.55.252.217';
   @State customServerExpanded: boolean = false;
   @State healthState: string = 'idle'; // 'idle' | 'checking' | 'ok' | 'fail'
-  @State turnstileRequired: boolean = false;
 
   @State emailInput: string = '';
   @State passwordInput: string = '';
@@ -37,10 +35,11 @@ export struct LoginView {
   @State errorMessage: string = '';
   @State tokenErrorMessage: string = '';
 
-  @State optionsSheetVisible: boolean = false;
+  @State devSheetVisible: boolean = false;
   @State tokenSectionExpanded: boolean = false;
 
   private healthSeq: number = 0;
+  private logoTapTimes: number[] = [];
 
   aboutToAppear(): void {
     const savedUrl: string = this.store.getBaseUrl();
@@ -48,7 +47,6 @@ export struct LoginView {
       this.serverUrl = savedUrl;
     }
     this.customServerExpanded = !this.isPresetUrl(this.serverUrl);
-    this.probeServer(this.serverUrl);
   }
 
   private isPresetUrl(url: string): boolean {
@@ -72,10 +70,6 @@ export struct LoginView {
     return serverDisplayName(preset.baseUrl);
   }
 
-  private getCurrentServerName(): string {
-    return serverDisplayName(this.serverUrl);
-  }
-
   private selectPreset(preset: ServerPreset): void {
     triggerLightTap();
     this.customServerExpanded = false;
@@ -90,6 +84,30 @@ export struct LoginView {
     this.customServerExpanded = true;
     this.errorMessage = '';
     this.tokenErrorMessage = '';
+  }
+
+  private handleLogoTap(): void {
+    const now: number = Date.now();
+    const recent: number[] = [];
+    for (let i: number = 0; i < this.logoTapTimes.length; i++) {
+      if (now - this.logoTapTimes[i] <= 1500) {
+        recent.push(this.logoTapTimes[i]);
+      }
+    }
+    recent.push(now);
+    if (recent.length >= 5) {
+      this.logoTapTimes = [];
+      this.openDevSheet();
+    } else {
+      this.logoTapTimes = recent;
+    }
+  }
+
+  private openDevSheet(): void {
+    triggerConfirmTap();
+    this.tokenErrorMessage = '';
+    this.devSheetVisible = true;
+    this.probeServer(this.serverUrl);
   }
 
   private probeServer(rawUrl: string): void {
@@ -116,21 +134,6 @@ export struct LoginView {
         return;
       }
       this.healthState = 'fail';
-    });
-
-    this.api.fetchPublicConfig(target).then((cfgRes: ApiResult<PublicConfig>) => {
-      if (mySeq !== this.healthSeq) {
-        return;
-      }
-      if (cfgRes.ok && cfgRes.data !== null) {
-        this.turnstileRequired = !cfgRes.data.turnstileBypass;
-      } else {
-        this.turnstileRequired = false;
-      }
-    }).catch(() => {
-      if (mySeq === this.healthSeq) {
-        this.turnstileRequired = false;
-      }
     });
   }
 
@@ -201,13 +204,19 @@ export struct LoginView {
   }
 
   private formatLoginError(code: string, message: string, statusCode: number): string {
-    if (code === 'INVALID_CREDENTIALS') {
-      return '账号或登录信息有误，请核对后重试';
+    const upper: string = code.trim().toUpperCase();
+    if (upper === 'INVALID_CREDENTIALS' || upper === 'WRONG_PASSWORD' || upper === 'LOGIN_FAILED') {
+      return '账号或密码有误，请核对后重试';
     }
-    if (code === 'TURNSTILE_FAILED') {
-      return '当前服务需验证身份，请在底部切换「访问令牌」登录';
+    if (
+      upper === 'TURNSTILE_FAILED' ||
+      upper === 'TURNSTILE_REQUIRED' ||
+      upper === 'CAPTCHA_REQUIRED' ||
+      upper === 'VERIFICATION_REQUIRED'
+    ) {
+      return '请在网页端完成安全验证后重试';
     }
-    if (code === 'EMAIL_NOT_VERIFIED') {
+    if (upper === 'EMAIL_NOT_VERIFIED') {
       return '账号邮箱尚未验证，请先完成邮件验证';
     }
     return humanizeError(statusCode, code, message);
@@ -219,13 +228,13 @@ export struct LoginView {
     }
     const targetUrl: string = this.api.normalizeOrigin(this.serverUrl);
     if (targetUrl.length === 0) {
-      this.errorMessage = '请输入有效的服务地址';
+      this.errorMessage = '服务配置无效，请稍后重试';
       return;
     }
     const email: string = this.emailInput.trim();
     const password: string = this.passwordInput;
     if (email.length === 0 || password.length === 0) {
-      this.errorMessage = '请填写邮箱账号与登录密码';
+      this.errorMessage = '请填写邮箱地址与密码';
       return;
     }
     triggerConfirmTap();
@@ -266,7 +275,7 @@ export struct LoginView {
     this.api.loginWithToken(targetUrl, token).then((res: ApiResult<UserProfile>) => {
       this.tokenSubmitting = false;
       if (res.ok && res.data !== null) {
-        this.optionsSheetVisible = false;
+        this.devSheetVisible = false;
         this.onLoginSuccess(res.data, targetUrl);
       } else {
         this.tokenErrorMessage = this.formatLoginError(res.errorCode, res.errorMessage, res.statusCode);
@@ -280,37 +289,30 @@ export struct LoginView {
     });
   }
 
-  private openOptionsSheet(expandToken: boolean): void {
-    triggerLightTap();
-    this.tokenSectionExpanded = expandToken;
-    this.tokenErrorMessage = '';
-    this.optionsSheetVisible = true;
-  }
-
-  private buildOptionsSheetOptions(): SheetOptions {
+  private buildDevSheetOptions(): SheetOptions {
     const opts: SheetOptions = {
       detents: [SheetSize.MEDIUM, SheetSize.LARGE],
       dragBar: true,
       backgroundColor: this.colors.elevated,
       preferType: SheetType.BOTTOM,
       onDisappear: () => {
-        this.optionsSheetVisible = false;
+        this.devSheetVisible = false;
       }
     };
     return opts;
   }
 
   private getEffectiveBottomPadding(): number {
-    return (this.keyboardHeightVp > 0 ? this.keyboardHeightVp : this.bottomInsetVp) + 24;
+    return (this.keyboardHeightVp > 0 ? this.keyboardHeightVp : this.bottomInsetVp) + 28;
   }
 
   @Builder
   BrandLogoBuilder() {
     Stack({ alignContent: Alignment.Center }) {
       Column()
-        .width(56)
-        .height(56)
-        .borderRadius(16)
+        .width(60)
+        .height(60)
+        .borderRadius(17)
         .linearGradient({
           angle: 135,
           colors: [
@@ -319,19 +321,22 @@ export struct LoginView {
           ]
         })
         .shadow({
-          radius: 16,
+          radius: 18,
           color: '#332C84EC',
           offsetX: 0,
           offsetY: 6
         })
       Text('C')
-        .fontSize(27)
+        .fontSize(29)
         .fontWeight(FontWeight.Bold)
         .fontColor('#F7F8FA')
         .fontFamily('HarmonyOS Sans SC')
     }
-    .width(56)
-    .height(56)
+    .width(60)
+    .height(60)
+    .onClick(() => {
+      this.handleLogoTap();
+    })
   }
 
   @Builder
@@ -393,17 +398,6 @@ export struct LoginView {
       .width('100%')
       .alignItems(HorizontalAlign.Start)
 
-      if (this.turnstileRequired) {
-        Text('当前服务需验证身份，可点底部「使用访问令牌登录」')
-          .fontSize(12)
-          .fontColor(this.colors.warning)
-          .lineHeight(18)
-          .width('100%')
-          .onClick(() => {
-            this.openOptionsSheet(true);
-          })
-      }
-
       if (this.errorMessage.length > 0) {
         Row({ space: 8 }) {
           Circle()
@@ -464,11 +458,11 @@ export struct LoginView {
   }
 
   @Builder
-  OptionsSheetBuilder() {
+  DevOptionsSheetBuilder() {
     Scroll() {
       Column({ space: 18 }) {
         Row() {
-          Text('服务与更多方式')
+          Text('开发者选项')
             .fontSize(17)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.colors.fg)
@@ -480,13 +474,12 @@ export struct LoginView {
             .padding({ left: 10, right: 4, top: 4, bottom: 4 })
             .onClick(() => {
               triggerLightTap();
-              this.optionsSheetVisible = false;
+              this.devSheetVisible = false;
             })
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)
 
-        // Section 1: Service Selection (no raw IP or ms latency)
         Column({ space: 10 }) {
           Row() {
             Text('选择服务')
@@ -516,10 +509,10 @@ export struct LoginView {
                   .fontColor(this.colors.fg)
                   .layoutWeight(1)
                 if (this.isPresetSelected(preset)) {
-                  Text('✓')
-                    .fontSize(15)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(this.colors.accent)
+                  Image($r('app.media.ic_nav_check'))
+                    .width(18)
+                    .height(18)
+                    .fillColor(this.colors.accent)
                 }
               }
               .width('100%')
@@ -543,10 +536,10 @@ export struct LoginView {
                 .fontColor(this.colors.fg)
                 .layoutWeight(1)
               if (this.customServerExpanded) {
-                Text('✓')
-                  .fontSize(15)
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(this.colors.accent)
+                Image($r('app.media.ic_nav_check'))
+                  .width(18)
+                  .height(18)
+                  .fillColor(this.colors.accent)
               }
             }
             .width('100%')
@@ -603,7 +596,6 @@ export struct LoginView {
         }
         .width('100%')
 
-        // Section 2: Collapsible Access Token Login
         Column({ space: 10 }) {
           Row() {
             Text('使用访问令牌登录')
@@ -611,9 +603,12 @@ export struct LoginView {
               .fontWeight(FontWeight.Medium)
               .fontColor(this.colors.fg)
               .layoutWeight(1)
-            Text(this.tokenSectionExpanded ? '收起 ▾' : '展开 ▸')
-              .fontSize(12.5)
-              .fontColor(this.colors.faint)
+            Image(this.tokenSectionExpanded
+              ? $r('app.media.ic_nav_chevron_down')
+              : $r('app.media.ic_nav_chevron_right'))
+              .width(16)
+              .height(16)
+              .fillColor(this.colors.faint)
           }
           .width('100%')
           .height(44)
@@ -717,8 +712,8 @@ export struct LoginView {
 
   build() {
     Scroll() {
-      Column({ space: 22 }) {
-        // Brand Header
+      Column({ space: 24 }) {
+        // Minimal Consumer Brand Header (tap Logo 5x within 1.5s for hidden developer options)
         Column({ space: 10 }) {
           this.BrandLogoBuilder()
           Text('从简')
@@ -730,28 +725,18 @@ export struct LoginView {
             .fontSize(15)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.colors.muted)
-          Text('懂思考、会执行、帮你交付成果的智能伙伴')
-            .fontSize(12.5)
-            .fontColor(this.colors.faint)
-            .textAlign(TextAlign.Center)
-            .padding({ left: 16, right: 16 })
         }
         .width('100%')
         .alignItems(HorizontalAlign.Center)
-        .margin({ top: 32, bottom: 6 })
+        .margin({ top: 44, bottom: 8 })
 
         this.AuthCardBuilder()
 
-        // Gentle bottom link for Service Switch / Access Token
-        Text('当前服务：' + this.getCurrentServerName() + ' · 切换服务 / 更多方式')
+        Text('请使用你的从简账号登录')
           .fontSize(12.5)
           .fontColor(this.colors.faint)
           .textAlign(TextAlign.Center)
-          .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-          .borderRadius(999)
-          .onClick(() => {
-            this.openOptionsSheet(false);
-          })
+          .padding({ top: 4, bottom: 4 })
       }
       .width('100%')
       .constraintSize({ maxWidth: 440 })
@@ -768,6 +753,6 @@ export struct LoginView {
     .backgroundColor(this.colors.bg)
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring)
-    .bindSheet(this.optionsSheetVisible, this.OptionsSheetBuilder(), this.buildOptionsSheetOptions())
+    .bindSheet(this.devSheetVisible, this.DevOptionsSheetBuilder(), this.buildDevSheetOptions())
   }
 }
