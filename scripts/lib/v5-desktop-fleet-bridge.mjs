@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 
-const BASE = '7095d83c37b4253e31c6e4cc697b23d1a2391169'
+const BASE = '0e7322a041c8a0a06313fefad5d4ff7946662342'
 const PREVIOUS = '0652508cb096eeea317772e0eba8df1127a7af39'
 const CONTRACT = '20261215095530_desktop_fleet_contract'
 const PROFILE = 'deploy/v5/desktop-fleet-bridge.json'
@@ -26,18 +26,18 @@ assert.equal(profile.requiresAbsent, CONTRACT)
 const tree = git('-c', 'core.quotePath=true', 'ls-tree', '-r', '--full-tree', pin)
   .split('\n').filter(row => !row.endsWith('\t' + PROFILE)).join('\n')
 assert.equal(hash(tree), profile.sourceTreeSha256, 'unsealed or different release tree')
-assert.equal(git('rev-parse', pin + ':' + DIR).trim(), 'fdc5282d2af922bdabb9689ab0ed73286cc6aa3f')
-assert.equal(git('rev-parse', pin + ':' + METADATA).trim(), '28174cfa43f11e7dc477cdc10c75561b19273212')
+assert.equal(git('rev-parse', pin + ':' + DIR).trim(), '07aa810c4e1ac1c04cd9e618bc0800a89c7baca7')
+assert.equal(git('rev-parse', pin + ':' + METADATA).trim(), '2fc62b072e662ed7cf07fb2124cef306e1e74f76')
 const full = JSON.parse(git('show', pin + ':' + METADATA)).requiredMigrations
 assert.equal(csv, full.join(','), 'full metadata must match the pin')
 const previous = JSON.parse(git('show', PREVIOUS + ':' + METADATA)).requiredMigrations
 const required = [...previous, ...profile.requiredAfterPrevious]
 assert.equal(previous.length, 247)
-assert.equal(required.length, 267)
+assert.equal(required.length, 271)
 assert.deepEqual(required, full.filter(name => name !== CONTRACT))
 const ledger = git('ls-tree', '-r', '--name-only', pin + ':' + DIR).trim().split('\n')
   .filter(name => name.endsWith('.sql')).map(name => name.slice(0, -4)).filter(name => name !== CONTRACT).sort()
-assert.equal(ledger.length, 389)
+assert.equal(ledger.length, 393)
 assert.deepEqual(ledger.slice(-required.length), required)
 assert.equal(hash(ledger.join(',')), profile.ledgerSha256)
 process.stdout.write(ledger.join(','))

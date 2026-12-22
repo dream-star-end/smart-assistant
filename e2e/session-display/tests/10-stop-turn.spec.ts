@@ -203,8 +203,9 @@ test('停止:3s 内进终态 + 不再有增量帧 + 不额外计费不复活', a
     },
     { timeoutMs: 60_000, intervalMs: 1_000, label: '停止后 durable dispatch 与 finalized tape 收敛到终态' },
   );
-  // 允许前端消费完终态落盘后的那一次历史对齐（至多 1s），再取静默基线。
-  await sleep(500);
+  // 服务端 durable dispatch 与 finalized tape 均已落终态；等待前端完成一次性的终态历史对齐
+  // （跨地域 SSH 隧道下防抖 + `GET /api/sessions/<sid>?since=...` 约 1.0–1.5s 落盘），再进入完整 3s 静默观察窗。
+  await sleep(2_500);
   const baseline = await streamSnapshot(page);
   expect(baseline.carets, '停止后不得残留流式光标(视觉上仍在打字 = 用户以为没停)').toBe(0);
   const samples = Math.ceil(QUIET_WINDOW_MS / QUIET_SAMPLE_MS);
