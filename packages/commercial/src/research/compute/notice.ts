@@ -9,7 +9,7 @@ type NoticeStorage = {
 const storage: NoticeStorage = { classify: classifyClientSessions, append: appendServerAuthoredMessage };
 type Broadcast = (uid: bigint, frame: Record<string, unknown>) => void;
 
-function origin(userId: number, key: string | null) {
+export function origin(userId: number, key: string | null) {
   if (!Number.isSafeInteger(userId) || userId <= 0 || !key) return null;
   let sessionId = key;
   // ChatInteractionContext supplies a peer id; the container supplies an OC_SESSION_KEY.
@@ -44,9 +44,9 @@ function messageText(job: Job): string | null {
     case "completed":
       return prefix + " 已完成。\n\n```openui\nroot = Col([v])\n" +
         `v = ScienceBoard("计算结果","linked",[],[],[],"","","","","${job.id}")\n` + "```";
-    case "cancelled": return prefix + " 已取消。";
-    case "timed_out": return prefix + " 已达到 3 小时运行上限，已停止。";
-    case "failed": return prefix + " 未完成，可在科研工作台的计算池中查看原因。";
+    case "cancelled": return prefix + " 已取消。需要继续时，直接在这里告诉我。";
+    case "timed_out": return prefix + " 已达到 3 小时运行上限。可以在这里让我检查并拆分计算。";
+    case "failed": return prefix + " 未完成。直接在这里说「帮我检查这次计算」即可。";
     default: return null;
   }
 }

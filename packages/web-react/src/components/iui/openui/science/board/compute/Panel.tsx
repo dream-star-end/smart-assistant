@@ -1,156 +1,103 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { button, row } from "../../Controls";
-import { csvText } from "../../csv";
-import { save } from "../../export";
-import type { Data } from "../../types";
-import type { Ledger, State } from "../state";
-import { api, denied, describeError, type Owner } from "./client";
-import { active, editJob, example, resultData, resultState, submission, suffix, type Job } from "./model";
-import { Editor } from "./Editor";
-import { Jobs, type Action } from "./Jobs";
+import { useEffect, useState } from "react";
+import type { AuthSession } from "../../../../../../lib/types";
+import { fetchAuthenticatedJson } from "../../../../../../lib/api/http";
+import { DataPreview } from "../../Controls";
+import { clean, parseCsv } from "../../csv";
+import { camera, type Session } from "../../experiment";
+import { Chart } from "../chart";
+import { Inspect } from "../Inspect";
+import { initialize } from "../state";
+import { mainPanel, raw } from "../process";
 
-type Props = Owner & {
-  open: boolean; pending: boolean; jobId?: string; book: Ledger; data: Data; load: (state: State) => void;
+type Props = { auth: AuthSession; epoch: number; sessionKey: string; jobId: string };
+type Receipt = {
+  id: string; status: "queued" | "running" | "completed" | "failed" | "timed_out" | "cancelled";
+  title: string; engine: "python" | "octave"; resultCsv?: string; progress: number;
 };
+type Result = { message: string } | { session: Session };
+const unavailable = "暂时看不到这次结果，直接在对话里让我检查即可。";
 
-function saveScript(job:Job) {
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([job.spec.script], {type:"text/plain;charset=utf-8"}));
-  link.download = "science-" + job.id + suffix[job.spec.engine];
-  try { link.click(); }
-  finally { setTimeout(() => URL.revokeObjectURL(link.href), 30000); }
+function result(job: Receipt, id: string): Result {
+  if (job.id !== id) return { message: unavailable };
+  switch (job.status) {
+    case "queued": return { message: "计算已排队，可以继续对话。" };
+    case "running": return { message: "正在计算，可以继续对话。" };
+    case "cancelled": return { message: "这次计算已取消。" };
+    case "timed_out": return { message: "计算已到 3 小时上限，可以让我拆分后再算。" };
+    case "failed": return { message: "这次计算未完成，可以直接让我检查原因。" };
+    case "completed": break;
+    default: return { message: unavailable };
+  }
+  if (!job.resultCsv || !["python","octave"].includes(job.engine)) return { message: unavailable };
+  const input = parseCsv(job.resultCsv);
+  if (input.columns.length > 4) return { message: unavailable };
+  const ordered = input.rows.every((r,i) => !i || r[0] > input.rows[i-1][0]);
+  return { session: {
+    mode: ordered ? "line" : "scatter", input, title: clean(job.title,48),
+    source: job.engine === "python" ? "Python" : "Octave", view: camera, labels: [], values: [],
+  } };
 }
 
-export function Panel({ auth, epoch, sessionKey, open, pending, jobId, book, data, load }: Props) {
-  const [draft, change] = useState(() => example("python"));
-  const [jobs, setJobs] = useState<Job[]>();
-  const [busy, lock] = useState(false);
-  const [error, warn] = useState("");
-  const [info, notify] = useState("");
-  const [focus, pin] = useState(jobId);
-  const [refresh, reload] = useState(0);
-  const action = useRef<AbortController | null>(null);
-  const latest = useRef(book);
-  const retry = useRef<{ key: string; id: string } | null>(null);
-  const { first, last } = book.now;
-
-  useLayoutEffect(() => { latest.current = book; }, [book]);
-  useLayoutEffect(() => {
-    if (open) lock(false);
-    return () => {
-      action.current?.abort();
-      action.current = null;
-    };
-  }, [open]);
-
-  // Nothing is fetched on render, in a collapsed card or for read-only shares.
-  // Only watch the queue when there is actually a pending job.
+// Board keys this subtree by account, auth epoch, project, conversation and receipt.
+// This is a read of a single answer, not a subscription or a task dispatcher.
+export function Panel({auth, epoch, sessionKey, jobId}: Props) {
+  const [view, show] = useState<Result>();
   useEffect(() => {
-    if (!open || busy) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const view = new AbortController();
-    const current = () => !view.signal.aborted && auth.snapshot().epoch === epoch && !action.current;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const current = () => !signal.aborted && auth.snapshot().epoch === epoch;
+    const id = jobId.toLowerCase();
+    const query = new URLSearchParams({view:"result", sessionId:sessionKey});
     async function read() {
-      if (!current()) return;
-      if (document.hidden) { timer = setTimeout(read, 5000); return; }
       try {
-        if (pending && focus) {
-          const { job } = await api.job(auth, view.signal, focus);
-          if (!current()) return;
-          if (job.id !== focus) throw new Error("收到的任务不匹配。");
-          setJobs([job]);
-          if (active(job)) timer = setTimeout(read,5000);
-          return;
-        }
-        const result = await api.list(auth, view.signal);
         if (!current()) return;
-        const list = result.jobs;
-        if (focus) {
-          const selected = list.find(j => j.id === focus);
-          if (selected) setJobs([selected, ...list.filter(j => j !== selected)]);
-          else {
-            // A linked job can be older than the 12 recent summaries.
-            const { job } = await api.job(auth, view.signal, focus);
-            if (!current()) return;
-            setJobs([job, ...list]);
-            if (active(job)) { timer = setTimeout(read,5000); return; }
-          }
-        } else setJobs(list);
-        if (list.some(active)) timer = setTimeout(read,5000);
-      } catch (e) {
-        if (!current()) return;
-        if (denied(e)) {
-          setJobs(undefined);
-          if (pending) warn("此任务不可用，请核对当前登录账号与任务。");
-          else if (focus) { pin(undefined); warn("指定任务不可用，请查看自己的最近任务。"); }
-          else warn("当前环境未开放科研计算。");
-        } else warn(describeError(e));
+        const { job } = await fetchAuthenticatedJson<{job:Receipt}>(auth,
+          "/api/science-compute/jobs/" + encodeURIComponent(id) + "?" + query, { signal, cache:"no-store" });
+        if (current()) show(result(job, id));
+      } catch {
+        if (current()) show({ message: unavailable });
       }
     }
     void read();
-    return () => { view.abort(); clearTimeout(timer); };
-  }, [auth, epoch, open, busy, focus, refresh, pending]);
+    return () => controller.abort();
+  }, [auth, epoch, sessionKey, jobId]);
+  if (!view || "message" in view) return <span role="status" className="text-muted">
+    {view?.message ?? "正在读取计算结果…"}
+  </span>;
+  return <Figure session={view.session} />;
+}
 
-  async function run(work:(signal: AbortSignal) => Promise<() => void>) {
-    if (!open || action.current || auth.snapshot().epoch !== epoch) return;
-    const request = new AbortController();
-    action.current = request;
-    const current = () => action.current === request && auth.snapshot().epoch === epoch;
-    lock(true); warn(""); notify("");
-    try {
-      const commit = await work(request.signal);
-      if (current()) commit();
-    } catch (e) { if (current()) warn(describeError(e)); }
-    finally { if (current()) { action.current = null; lock(false); } }
+function Figure({session}: {session: Session}) {
+  const [state, set] = useState(() => initialize(session,"linked"));
+  const data = session.input!;
+  const count = data.rows.length;
+  let main;
+  try {
+    main = count > 1 ? mainPanel(state, raw(state,data), state.zoom) : null;
+  } catch {
+    // A valid table can exceed the scatter/drawing budget. Keep the numbers.
+    return <section className="grid min-w-0 grid-cols-1 gap-2 text-meta" aria-label={session.title}>
+      <strong>{session.title}</strong>
+      <span className="text-muted">这组数据不适合直接画图。可以在对话里让我整理成图。</span>
+      <DataPreview data={data} />
+    </section>;
   }
-
-  function rememberStatus(job:Job) {
-    setJobs(list => [job, ...(list ?? []).filter(j => j.id !== job.id)]);
-    pin(job.id);
-  }
-  function submit() {
-    void run(async signal => {
-      if (pending && draft.input === "selection") throw new Error("请先载入计算结果。");
-      const spec = submission(draft, { columns:data.columns, rows:data.rows.slice(first,last+1) });
-      const key = JSON.stringify([spec,draft.parentId]);
-      const requestId = retry.current?.key === key ? retry.current.id : crypto.randomUUID();
-      retry.current = { key,id:requestId };
-      const { job } = await api.submit(auth,signal,{ requestId,sessionKey,spec,parentId:draft.parentId });
-      return () => { retry.current = null; rememberStatus(job); notify("任务已提交，可离开此页面。"); };
-    });
-  }
-  function act(selected: Job, what: Action) {
-    void run(async signal => {
-      const { job } = await (what === "cancel" ? api.cancel : api.job)(auth,signal,selected.id);
-      return () => {
-        if (job.id !== selected.id) throw new Error("收到的任务不匹配，请刷新。");
-        if (what === "cancel") rememberStatus(job);
-        if (what === "script") saveScript(job);
-        if (what === "csv") save(new Blob([csvText(resultData(job))],{type:"text/csv;charset=utf-8"}),"csv");
-        if (what === "edit") { change(editJob(job)); notify("已载入原脚本与参数，修改后提交重算。"); }
-        if (what === "open") {
-          if (book !== latest.current) throw new Error("图表刚刚有变化，请再次载入。");
-          load(resultState(job));
-        }
-      };
-    });
-  }
-
-  if (!open) return null;
-  return <section data-science-compute="" aria-label="科研计算池" className="grid min-w-0 grid-cols-1 gap-2 rounded-lg border border-border p-3">
-    <div className={row}>
-      <strong className="font-medium">{pending ? "我的计算任务" : "我的最近任务"}</strong>
-      <button type="button" disabled={busy} className={button}
-        onClick={() => { warn(""); notify(""); reload(n => n+1); }}>刷新任务</button>
+  return <section data-science-board="" data-count={count} aria-label={session.title}
+    className="grid min-w-0 grid-cols-1 gap-2 text-meta">
+    {main ? <Chart panel={main} data={data} state={state} zoom={state.zoom} compact
+      update={patch => set(s => ({ ...s, ...patch }))} magnify={zoom => set(s => ({ ...s, zoom }))} />
+    : <>
+      <strong className="text-section wrap-anywhere">{session.title}</strong>
+      <dl className="grid grid-cols-2 gap-2">
+        {data.columns.map((name,i) => <div className="min-w-0 wrap-anywhere" key={name}>
+          <dt className="text-muted">{name}</dt>
+          <dd className="text-section font-semibold tabular-nums">{data.rows[0][i]}</dd>
+        </div>)}
+      </dl>
+    </>}
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <span data-source="" className="text-muted">{session.source} · {count} 行</span>
+      {main && <Inspect panels={[main]} />}
     </div>
-    <span className="text-muted">每次运行最长 3 小时，排队不计时。{!pending && "载入结果前会保存当前版本。"}</span>
-    {busy && <span role="status">正在处理…</span>}
-    {info && <span role="status">{info}</span>}
-    {error && <span role="alert" className="text-danger-fg wrap-anywhere">{error}</span>}
-    {jobs ? <>
-      <Jobs jobs={jobs} disabled={busy} act={act} />
-      {(!pending || draft.parentId) && <Editor disabled={busy} rows={pending ? 0 : last-first+1} columns={data.columns.length}
-        draft={draft} change={change} submit={submit} />}
-    </> : !error && <span role="status">正在读取任务…</span>}
   </section>;
 }

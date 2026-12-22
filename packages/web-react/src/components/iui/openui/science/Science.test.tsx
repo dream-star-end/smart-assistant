@@ -36,6 +36,9 @@ it("rejects incompatible analyses without mutating data or rendering input as ma
   const plot = container.querySelector("[data-science-plot]")!;
   expect(plot.querySelector("svg,script,foreignObject")).toBeNull();
   const before = plot.innerHTML;
+  expect(screen.queryByRole("combobox", { name: "图形类型" })).toBeNull();
+  expect(container.querySelector('input[type="file"]')).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "数据与说明" }));
   const kind = screen.getByRole("combobox", { name: "图形类型" });
   fireEvent.change(kind, { target: { value: "spectrum" } });
   expect(screen.getByRole("alert")).toHaveTextContent("已保留原图");
@@ -68,10 +71,16 @@ it("auto-loads signed container CSV, verifies SHA-256, exposes script download, 
   expect(container.querySelector("[data-source]")?.textContent).toContain("fit.csv");
   expect(container.querySelector('[data-sha256-status="matched"]')).toHaveTextContent("实算数据已核验 · SHA-256 匹配");
 
+  expect(container.querySelector('input[type="file"], [data-script-download], [data-provenance]')).toBeNull();
+  expect(screen.queryByRole("button", { name: "科研工作台" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "导出" })).toBeNull();
+  expect(sign).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "数据与说明" }));
+  expect(container.querySelector('input[type="file"]')).toBeNull();
+  expect(screen.getByRole("button", { name: "科研工作台" })).toBeVisible();
   await waitFor(() => expect(container.querySelector("[data-script-download]")).toHaveAttribute("href", "/signed/fit.py"));
   expect(container.querySelector("[data-script-download]")).toHaveAttribute("download", "fit.py");
 
-  fireEvent.click(screen.getByRole("button", { name: "数据与说明" }));
   const prov = container.querySelector("[data-provenance]")!;
   expect(prov.textContent).toContain("generated/fit.csv");
   expect(prov.textContent).toContain("generated/fit.py");
@@ -151,7 +160,9 @@ it.each([
     </MediaSignProvider>,
   );
   expect(screen.getByRole("alert")).toHaveTextContent("数据路径不受支持");
-  expect(screen.getByRole("button", { name: "导入本地数据" })).toBeVisible();
+  expect(screen.getByRole("alert")).toHaveTextContent("在对话里");
+  expect(container.querySelector('input[type="file"]')).toBeNull();
+  expect(screen.queryByRole("button", { name: /导入|打开文件/ })).toBeNull();
   expect(container.querySelector("[data-science-plot]")).toBeNull();
   expect(sign).not.toHaveBeenCalled();
   expect(fetchSpy).not.toHaveBeenCalled();
@@ -169,6 +180,7 @@ it("ignores invalid scriptPath without failing valid dataPath", async () => {
     </MediaSignProvider>,
   );
   await waitFor(() => expect(container.querySelector("[data-science-plot]")).not.toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "数据与说明" }));
   expect(container.querySelector("[data-script-download]")).toBeNull();
   expect(sign).toHaveBeenCalledTimes(1);
   expect(sign).toHaveBeenCalledWith(["/home/agent/.openclaude/generated/ok.csv"]);
@@ -192,6 +204,8 @@ it("recovers via retry after fetch error and aborts in-flight fetch on unmount",
     </MediaSignProvider>,
   );
   await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("HTTP 500"));
+  expect(screen.getByRole("alert")).toHaveTextContent("在对话里");
+  expect(view.container.querySelector('input[type="file"], [data-science-plot]')).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "重试" }));
   await waitFor(() => expect(view.container.querySelector("[data-science-plot]")).not.toBeNull());
   expect(attempt).toBe(2);
@@ -210,6 +224,7 @@ it("recovers via retry after fetch error and aborts in-flight fetch on unmount",
     </MediaSignProvider>,
   );
   await waitFor(() => expect(capturedSignal).toBeDefined());
+  expect(pending.container.querySelector('input[type="file"], [data-science-plot]')).toBeNull();
   expect(capturedSignal!.aborted).toBe(false);
   pending.unmount();
   expect(capturedSignal!.aborted).toBe(true);

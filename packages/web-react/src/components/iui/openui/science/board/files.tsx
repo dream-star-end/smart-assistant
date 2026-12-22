@@ -4,7 +4,7 @@ import { csvText } from "../csv";
 import { artifact, save } from "../export";
 import { type Mark } from "../types";
 import { compose, message, printed, type Panel } from "./process";
-import { dataFor, encode, importBoard, type Ledger } from "./state";
+import { dataFor, encode, type Ledger } from "./state";
 
 const formats = {
   svg: "SVG 矢量图", vector: "PDF 矢量图", tiff: "TIFF 600 dpi", tex: "LaTeX 插图包",
@@ -56,44 +56,31 @@ async function output(kind: Kind, book: Ledger, panels: Panel[], choice: number)
   return artifact(kind, s.session, marks, panel.data, kind === "svg" ? vector(marks) : undefined);
 }
 
-export function Files({ book, panels, restore }: { book: Ledger; panels: Panel[]; restore: (l: Ledger) => void }) {
+export function Files({ book, panels }: { book: Ledger; panels: Panel[] }) {
   const [kind, choose] = useState<Kind>("svg");
   const [target, select] = useState(0);
   const [busy, lock] = useState(false);
   const [error, warn] = useState("");
   const [notice, info] = useState("");
-  const file = useRef<HTMLInputElement>(null);
   const active = useRef(0);
   useLayoutEffect(() => () => { active.current++; }, []);
   const exporting = book.now.tab === "analysis";
   const format = exporting ? kind : "json";
   const i = target >= panels.length || panels.length < 2 ? 0 : target;
-  async function run(item?: File) {
+  async function run() {
     const id = ++active.current;
     lock(true); warn(""); info("");
     try {
-      if (item) {
-        const next = await importBoard(item, book.now, book.versions);
-        if (id !== active.current) return;
-        restore(next); select(0);
-        info("已读取文件 · 来源说明由文件提供");
-      } else {
-        const blob = await output(format, book, panels, i);
-        if (id !== active.current) return;
-        const ext = format === "vector" ? "pdf" : format === "tex" ? "zip" : format === "raw" ? "csv" : format;
-        save(blob, ext); info("已生成 " + formats[format]);
-      }
+      const blob = await output(format, book, panels, i);
+      if (id !== active.current) return;
+      const ext = format === "vector" ? "pdf" : format === "tex" ? "zip" : format === "raw" ? "csv" : format;
+      save(blob, ext); info("已生成 " + formats[format]);
     } catch (e) {
       if (id === active.current) warn(message(e));
     } finally { if (id === active.current) lock(false); }
   }
   return <div className="grid min-w-0 grid-cols-1 gap-2">
     <div className={row}>
-      <input ref={file} type="file" hidden accept=".csv,.tsv,.json" aria-label="打开工作台文件" onChange={e => {
-        const f = e.currentTarget.files?.[0]; e.currentTarget.value = "";
-        if (f) void run(f);
-      }} />
-      <button type="button" disabled={busy} className={button} onClick={() => file.current?.click()}>打开文件</button>
       <div className="flex flex-wrap items-center gap-2">
         {exporting && !["json","raw","csv"].includes(kind) && <select aria-label="导出范围" value={i}
           className={button} onChange={e => select(+e.target.value)}>
@@ -108,7 +95,7 @@ export function Files({ book, panels, restore }: { book: Ledger; panels: Panel[]
           onClick={() => void run()}>导出工作台</button>
       </div>
     </div>
-    <span className="text-muted">打开 CSV、TSV 或实验 JSON。{format === "json" ? "JSON 含输入与版本，分享前请脱敏。" :
+    <span className="text-muted">{format === "json" ? "JSON 含输入与版本，分享前请脱敏。" :
       "导出工作台 JSON 可保存数据、参数和版本。"}</span>
     {busy && <span role="status">正在处理…</span>}
     {notice && <span role="status">{notice}</span>}
