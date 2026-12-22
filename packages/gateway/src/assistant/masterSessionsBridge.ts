@@ -260,6 +260,14 @@ export interface MasterSessionsBridge {
   readConfig: () => V3WechatOutboundConfig | null
   fetchImpl: typeof fetch
   warn: (error: unknown) => void
+  readTimelinePage?: typeof readClientTimelinePage
+}
+
+function isPeekConversationalRecord(msg: unknown): boolean {
+  if (!msg || typeof msg !== 'object') return false
+  const m = msg as { role?: unknown; _hiddenRuntimeEvent?: unknown }
+  if (m._hiddenRuntimeEvent === true) return false
+  return m.role === 'user' || m.role === 'assistant' || m.role === 'system'
 }
 
 export async function listSessionsWithMasterBridge(
@@ -353,9 +361,12 @@ export async function peekWithMasterBridge(
     }
   }
   if (bridge.masterOnly) throw new AssistantError(503, 'SESSION_PEEK_UNAVAILABLE')
-  const page = await readClientTimelinePage(id, userId, null, limit)
+  const boundedLimit = Number.isFinite(limit) ? Math.max(1, Math.floor(limit)) : 30
+  const fetchLimit = Math.min(120, Math.max(boundedLimit * 6, 30))
+  const readTimeline = bridge.readTimelinePage ?? readClientTimelinePage
+  const page = await readTimeline(id, userId, null, fetchLimit)
   if (!page) throw new AssistantError(404, 'SESSION_NOT_FOUND')
-  return page.messages
+  return page.messages.filter(isPeekConversationalRecord).slice(-boundedLimit)
 }
 
 export async function archiveWithMasterBridge(

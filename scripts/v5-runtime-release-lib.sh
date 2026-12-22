@@ -1806,7 +1806,10 @@ oc_hotcfg_activate_saga() {
   case "$transition_kind" in joint|master-only|tuple-only) : ;; *) oc_hotcfg__die "activate_saga: 非法 transition_kind=$transition_kind"; return 1 ;; esac
 
   # 上一次外部权威提交若处于 unknown，禁止覆盖现场证据或开始另一轮激活。
+  export HOTCFG_SAGA_RESTART_ATTEMPTED=0
+  export HOTCFG_SAGA_ROLLBACK_STATE=""
   if [ -n "$recovery_marker" ] && [ -e "$recovery_marker" ]; then
+    export HOTCFG_SAGA_ROLLBACK_STATE="manual_recovery"
     oc_hotcfg__die "activate_saga: 存在人工恢复标记，拒绝新激活: $recovery_marker"
     return 1
   fi
@@ -1857,7 +1860,9 @@ oc_hotcfg_activate_saga() {
   fi
 
   # 已完成阶段的进度旗标,回滚只逆做已生效者。这些是本函数的局部状态,rollback 闭包内引用。
-  local extra_done=0 env_done=0 current_done=0 runtime_current_done=0 commit_state=none
+  local extra_done=0 env_done=0 current_done=0 runtime_current_done=0 restart_attempted=0 commit_state=none
+  export HOTCFG_SAGA_RESTART_ATTEMPTED=0
+  export HOTCFG_SAGA_ROLLBACK_STATE=""
   local lossless_writer_candidate=0 lossless_writer_may_have_served=0 lossless_writer_probe_rc=0
   # A capable master can accept v2 tapes. Arm conservatively even if the actual
   # runtime tuple later proves incapable; that only makes rollback stricter.
@@ -1903,6 +1908,7 @@ oc_hotcfg_activate_saga() {
       if ! oc_hotcfg_assert_master_lossless_capability "$prev_master_release" \
           || ! oc_hotcfg_assert_tuple_lossless_capability "$old_image_id" "$old_release"; then
         _hotcfg_mark_manual_recovery "lossless writer 已可能对外服务,旧 master/runtime 未证明 $OC_HOTCFG_LOSSLESS_TURN_TAPE_CAP,禁止自动补偿"
+        export HOTCFG_SAGA_ROLLBACK_STATE="manual_recovery"
         return 1
       fi
     fi
@@ -1912,11 +1918,16 @@ oc_hotcfg_activate_saga() {
       _hotcfg_policy_owner || return 86
       if [ -z "$commit_revert" ] || ! eval "$commit_revert"; then
         _hotcfg_mark_manual_recovery "deploy_state commit/revert 无法确认(old 未证实,commit_state=$commit_state)"
+        export HOTCFG_SAGA_ROLLBACK_STATE="manual_recovery"
         return 1
       fi
       commit_state=old
     fi
-    echo "⚠ [hotcfg] 激活 saga 失败且 deploy_state=old 已确认 → 回滚运行面并 restart 旧 master" >&2
+    if [ "$restart_attempted" = 1 ]; then
+      echo "⚠ [hotcfg] 激活 saga 失败且 deploy_state=old 已确认 → 回滚运行面并 restart 旧 master" >&2
+    else
+      echo "⚠ [hotcfg] 激活 saga 失败且未执行 restart_cmd (restart_attempted=0) → 仅回滚已触及现场并做只读 smoke" >&2
+    fi
     export HOTCFG_SAGA_ROLLING_BACK=1
     _hotcfg_policy_owner || return 86
     if [ "$current_done" = 1 ]; then
@@ -1940,17 +1951,43 @@ oc_hotcfg_activate_saga() {
     _hotcfg_policy_owner || return 86
     if [ "$env_done" = 1 ]; then oc_hotcfg_env_restore_tuple "$env_file" "$snap" || rb_failed=1; fi
     _hotcfg_policy_owner || return 86
-    if [ "$extra_done" = 1 ] && [ -n "$extra_revert" ]; then eval "$extra_revert" || rb_failed=1; fi
+    if [ "$extra_done" = 1 ] && [ -n "$extra_revert" ]; then
+      local _rb_extra_rc=0
+      eval "$extra_revert" || _rb_extra_rc=$?
+      if [ "$_rb_extra_rc" = 79 ]; then
+        export HOTCFG_SAGA_ROLLBACK_STATE="manual_recovery"
+        rm -f "$snap"
+        echo "✗ [hotcfg] extra_revert 返回 recovery_required(rc=79);停止补偿并透传 79" >&2
+        return 79
+      fi
+      [ "$_rb_extra_rc" = 0 ] || rb_failed=1
+    fi
     _hotcfg_policy_owner || return 86
-    eval "$restart_cmd" || rb_failed=1
+    if [ "$restart_attempted" = 1 ]; then
+      local _rb_restart_rc=0
+      eval "$restart_cmd" || _rb_restart_rc=$?
+      if [ "$_rb_restart_rc" = 79 ]; then
+        export HOTCFG_SAGA_ROLLBACK_STATE="manual_recovery"
+        rm -f "$snap"
+        echo "✗ [hotcfg] 回滚 restart_cmd 返回 recovery_required(rc=79);停止补偿并透传 79" >&2
+        return 79
+      fi
+      [ "$_rb_restart_rc" = 0 ] || rb_failed=1
+    fi
     # 回滚后的旧现场也必须过与新现场同强度 smoke；否则不能把“命令跑过”当作已收敛。
     eval "$smoke_cmd" || rb_failed=1
     if [ "$rb_failed" != 0 ]; then
       _hotcfg_mark_manual_recovery "deploy_state 已恢复 old，但 env/current/master/restart/smoke 至少一项补偿失败"
+      if [ -n "$recovery_marker" ]; then
+        export HOTCFG_SAGA_ROLLBACK_STATE="manual_recovery"
+      else
+        export HOTCFG_SAGA_ROLLBACK_STATE="failed"
+      fi
       return 1
     fi
     _hotcfg_policy_owner || return 86
     rm -f "$snap"
+    export HOTCFG_SAGA_ROLLBACK_STATE="recovered"
     return 0
   }
 
@@ -1967,6 +2004,7 @@ oc_hotcfg_activate_saga() {
     local rollback_rc=0
     _hotcfg_saga_rollback || rollback_rc=$?
     [ "$rollback_rc" = 86 ] && return 86
+    [ "$rollback_rc" = 79 ] && return 79
     if [ -n "$policy_adapter" ] && [ "$rollback_rc" != 0 ]; then return 79; fi
     return 1
   }
@@ -1994,7 +2032,15 @@ oc_hotcfg_activate_saga() {
     # apply 可能在多条命令中途失败；先标记 attempted，让补偿钩子也覆盖“部分生效”现场。
     _hotcfg_policy_owner || return 86
     extra_done=1
-    if ! eval "$extra_apply"; then _hotcfg_saga_failed source; return $?; fi
+    local _hotcfg_extra_rc=0
+    eval "$extra_apply" || _hotcfg_extra_rc=$?
+    if [ "$_hotcfg_extra_rc" = 79 ]; then
+      export HOTCFG_SAGA_ROLLBACK_STATE="manual_recovery"
+      rm -f "$snap"
+      echo "✗ [hotcfg] extra_apply 返回 recovery_required(rc=79);禁止自动补偿,原样透传 79" >&2
+      return 79
+    fi
+    if [ "$_hotcfg_extra_rc" != 0 ]; then _hotcfg_saga_failed source; return $?; fi
   fi
   # 3) 写 env tuple
   _hotcfg_policy_owner || return 86
@@ -2021,9 +2067,13 @@ oc_hotcfg_activate_saga() {
   # 5) restart 新 master
   _hotcfg_policy_owner || return 86
   [ "$lossless_writer_candidate" = 1 ] && lossless_writer_may_have_served=1
+  restart_attempted=1
+  export HOTCFG_SAGA_RESTART_ATTEMPTED=1
   local _hotcfg_restart_rc=0
   eval "$restart_cmd" || _hotcfg_restart_rc=$?
   if [ "$_hotcfg_restart_rc" = 79 ]; then
+    export HOTCFG_SAGA_ROLLBACK_STATE="manual_recovery"
+    rm -f "$snap"
     echo "✗ [hotcfg] restart_cmd 返回 recovery_required(rc=79);禁止自动补偿翻槽,原样透传 79" >&2
     return 79
   fi

@@ -31,6 +31,7 @@ import {
 import { admitVerificationTurnBudget } from '../account-pool/remotePool/verificationBudget.js'
 import { createRemoteRelayClient } from '../agent-sandbox/remoteRelayClient.js'
 import { hashSecret } from '../auth/containerIdentity.js'
+import { atImageBoundary, imageBoundaryEdge, writerWaitMs } from '../dispatch/imageHandoffGate.js'
 import { flushOcpProcessHooksForTest } from '../dispatch/ocpProcessLifecycleHook.js'
 import {
   DELEGATE_REMOTE_LANE_ENSURE_PATH,
@@ -103,6 +104,7 @@ function makeHarness(overrides: {
   engine?: 'ccb' | 'codex' | 'antigravity'
   failAdmit?: boolean
   failBind?: boolean
+  releaseCas?: 'lost' | 'error'
   laneReleaseState?: 'released' | 'not_found' | 'mismatch' | 'unknown'
   currentOperationId?: string
   activeParentDispatches?: Array<{
@@ -283,6 +285,8 @@ function makeHarness(overrides: {
       return { rows: [storedBinding], rowCount: 1 }
     }
     if (sql.includes('delegate-remote-lane:release-owned')) {
+      if (overrides.releaseCas === 'lost') return { rows: [], rowCount: 0 }
+      if (overrides.releaseCas === 'error') throw new Error('DB_RELEASE_FAILED')
       const [dispatchId, uid, containerId, sessionId, ownerId, leaseEpoch, outcome, clientNotified] = params
       const matches =
         storedDispatch !== null &&
@@ -1228,6 +1232,65 @@ describe('internalDelegateRemoteLane (OCV5-835)', () => {
         /REMOTE_VERIFICATION_TURN_CAP_EXCEEDED/,
       )
     } finally {
+      h.restore()
+    }
+  })
+
+  it('OCV5-1543: only a winning child terminal CAS wakes its writer, retaining a busy cleanup retry', async () => {
+    const ctx = { hostUuid: 'host-1', boundIp: '172.18.0.5' }
+    const options: { releaseCas?: 'lost' | 'error' } = {}
+    const h = makeHarness(options)
+    try {
+      const ensured = makeRes()
+      await h.handler(makeReq('POST', {
+        sessionKey: VALID_SWARM_KEY, model: 'antigravity-gemini-4-neon-remote',
+        delegateAgentId: 'swarm:worker1', parentTurnKey: OWNED_PARENT_TURN_KEY,
+      }), ensured.res, ctx, DELEGATE_REMOTE_LANE_ENSURE_PATH)
+      assert.equal(ensured.status, 200)
+      const { dispatchId, ownerId, leaseEpoch } = ensured.json()
+      const release = async (overrides: Record<string, unknown> = {}) => {
+        const r = makeRes()
+        await h.handler(makeReq('POST', {
+          sessionKey: VALID_SWARM_KEY, dispatchId, ownerId, leaseEpoch, releaseLane: false, ...overrides,
+        }), r.res, ctx, DELEGATE_REMOTE_LANE_RELEASE_PATH)
+        return r
+      }
+      let checks = 0
+      let finish!: () => void
+      const retried = new Promise<void>(resolve => { finish = resolve })
+      atImageBoundary(TEST_CONTAINER_ID, () => {
+        if (++checks === 1) return // Gateway has not finished detaching the child yet.
+        atImageBoundary(TEST_CONTAINER_ID)
+        finish()
+      })
+      const original = imageBoundaryEdge(TEST_CONTAINER_ID)
+      assert.equal((await release({ ownerId: 'wrong' })).status, 403)
+      assert.equal((await release({ leaseEpoch: Number(leaseEpoch) + 1 })).status, 403)
+      options.releaseCas = 'lost'
+      assert.equal((await release()).json().dispatchUpdated, false)
+      options.releaseCas = 'error'
+      assert.equal((await release()).status, 503)
+      assert.equal(writerWaitMs(TEST_CONTAINER_ID), 0)
+      assert.equal(checks, 0)
+      assert.equal(imageBoundaryEdge(TEST_CONTAINER_ID), original)
+
+      delete options.releaseCas
+      assert.equal((await release()).json().dispatchUpdated, true)
+      assert.notEqual(imageBoundaryEdge(TEST_CONTAINER_ID), original)
+      assert.equal(writerWaitMs(TEST_CONTAINER_ID), 0, 'a child completion cannot freeze an active parent')
+      const deadline = setTimeout(finish, 3000)
+      await retried
+      clearTimeout(deadline)
+      assert.equal(checks, 2)
+
+      atImageBoundary(TEST_CONTAINER_ID, () => { checks++ })
+      const next = imageBoundaryEdge(TEST_CONTAINER_ID)
+      assert.equal((await release()).json().dispatchUpdated, false)
+      assert.equal(imageBoundaryEdge(TEST_CONTAINER_ID), next)
+      assert.equal(writerWaitMs(TEST_CONTAINER_ID), 0)
+      assert.equal(h.releasedCalls.length, 0)
+    } finally {
+      atImageBoundary(TEST_CONTAINER_ID)
       h.restore()
     }
   })

@@ -1,5 +1,5 @@
 // OCV5-1326. This is a seed, not type-check evidence. Never import dist-types
-// from the donor. A web delta still must pass a fresh SolutionBuilder run.
+// from the donor. A delta still must pass a fresh SolutionBuilder run.
 // The last good snapshot is private to this UID, sibling directory and compiler.
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
@@ -47,12 +47,12 @@ function replay(ts, probes, delta) {
     // distinguishes an absent exclude list from null (which has no .length).
     const actual = ts.sys[method](...absoluteNames(args).map(v => v === null ? undefined : v))
     if (stamp(method, actual) === expected) continue
-    // Only an already present regular Web source may differ. Declarations,
+    // Only an already present regular solution source may differ. Declarations,
     // directory listings, resolution (including negative lookups), lockfiles
     // and compiler config must still match. Never use this for direct restore.
     const file = args[0]
     if (delta && method === 'readFile' && typeof actual === 'string' &&
-        typeof expected === 'string' && /^\.\/packages\/web-react\/src\/.+\.tsx?$/.test(file) &&
+        typeof expected === 'string' && delta.pattern.test(file) &&
         !file.endsWith('.d.ts') && !file.includes('/node_modules/') &&
         delta.sources.has(file) && fs.realpathSync(file) === path.resolve(file) &&
         fs.statSync(file).isFile()) {
@@ -61,6 +61,67 @@ function replay(ts, probes, delta) {
     }
     throw new Error('input changed: ' + method + ' ' + file)
   }
+}
+
+function deltaCandidate(ts, web, data) {
+  if (typeof ts.readBuilderProgram !== 'function') return
+  const sources = new Set()
+  if (web) {
+    for (const name of JSON.parse(data.files[0][1]).fileNames) {
+      sources.add(relativeNames(path.resolve(path.dirname(webInfo), name)))
+    }
+    return { sources, changed: new Set(), pattern: /^\.\/packages\/web-react\/src\/.+\.tsx?$/ }
+  }
+  if (typeof ts.getAllProjectOutputs !== 'function') return
+  for (const [key, text] of data.files) {
+    if (!key.endsWith('/.tsbuildinfo')) continue
+    const info = JSON.parse(text)
+    const o = info.options
+    if (!o?.composite || !o.emitDeclarationOnly || o.noCheck || o.assumeChangesOnlyAffectDirectDependencies ||
+        o.outFile || info.checkPending || info.fileInfos?.length !== info.fileNames.length) return
+    for (const name of info.fileNames) sources.add(relativeNames(path.resolve(path.dirname(key), name)))
+  }
+  return { sources, changed: new Set(), pattern: /^\.\/packages\/(?:channels\/)?[\w-]+\/src\/.+\.tsx?$/ }
+}
+
+// SolutionBuilder still visits every project in dependency order.
+// Offer TypeScript only its own previous incremental state. A downstream
+// project sees no prior declaration until the producer has completed its
+// diagnostics and emit. Reuse only the outputs the compiler chose NOT to
+// re-emit, by exact project output name (the operator shares an outDir).
+function incrementalRoot(ts, host, baseline, files, record) {
+  const oldFiles = new Map(baseline.files)
+  const outputs = new Set()
+  // An unchanged project normally touches its build info, and a map-only
+  // change preserves a declaration's mtime. There are no real timestamps in
+  // this virtual tree. Only allow these hints for known solution artifacts.
+  host.setModifiedTime = name => {
+    const key = rel(name)
+    check(oldFiles.has(key) && (key.endsWith('/.tsbuildinfo') || files.has(key)),
+      'unexpected timestamp target: ' + key)
+  }
+  const create = host.createProgram
+  host.createProgram = (names, options, compilerHost, old, diagnostics, refs) => {
+    const text = oldFiles.get(rel(options.tsBuildInfoFile))
+    check(text && !old && options.composite && options.emitDeclarationOnly && !options.noCheck &&
+      !options.assumeChangesOnlyAffectDirectDependencies, 'unexpected root incremental project')
+    const prior = ts.readBuilderProgram(options, {
+      ...compilerHost, getBuildInfo: () => JSON.parse(text),
+    })
+    check(prior, 'incompatible root incremental state')
+    return create(names, options, compilerHost, prior, diagnostics, refs)
+  }
+  host.afterProgramEmitAndDiagnostics = program => {
+    const options = program.getCompilerOptions()
+    const config = { options, fileNames: program.getProgram().getRootFileNames() }
+    for (const name of ts.getAllProjectOutputs(config, false)) {
+      const key = rel(name)
+      check(oldFiles.has(key) && !outputs.has(key), 'project output changed: ' + key)
+      outputs.add(key)
+      if (!files.has(key)) record(name, oldFiles.get(key), false)
+    }
+  }
+  return () => check(outputs.size === oldFiles.size && files.size === outputs.size, 'incomplete root delta')
 }
 
 // Compile into a virtual output tree. This also masks old or half-written
@@ -104,11 +165,13 @@ function build(ts, web, baseline) {
     }
   }
   for (const f of ['package.json', 'package-lock.json', 'node_modules/.package-lock.json']) sys.readFile(f)
-  // force:true forbids skipping the solution on timestamps. Feed the prior
-  // noEmit state to TypeScript *in memory* for dependency-aware invalidation;
-  // never write old buildinfo into the checkout, even transiently.
+  // Feed previous state to TypeScript *in memory* only. An incremental root
+  // starts with every output missing. Use TS's missing-output path so it
+  // initializes its internal timestamp records even for unchanged projects;
+  // force:true skips that bookkeeping. finish rejects any skipped project.
   const host = ts.createSolutionBuilderHost(sys)
-  if (baseline) {
+  const finish = baseline && !web ? incrementalRoot(ts, host, baseline, files, sys.writeFile) : undefined
+  if (baseline && web) {
     const create = host.createProgram
     host.createProgram = (names, options, compilerHost, old, diagnostics, refs) => {
       check(web && !old && options.noEmit && options.incremental && !options.noCheck &&
@@ -121,8 +184,9 @@ function build(ts, web, baseline) {
       return create(names, options, compilerHost, prior, diagnostics, refs)
     }
   }
-  const builder = ts.createSolutionBuilder(host, [web ? webProject : 'tsconfig.json'], { force: true })
+  const builder = ts.createSolutionBuilder(host, [web ? webProject : 'tsconfig.json'], { force: !finish })
   check(builder.build() === ts.ExitStatus.Success, 'solution build failed')
+  finish?.()
   return { probes: [...probes.values()], files: [...files] }
 }
 
@@ -283,7 +347,7 @@ function main(mode, web, installHere = false, plan) {
   const ts = local('typescript')
   if (mode === 'publish') {
     const baseline = plan?.baseline
-    if (baseline) check(baseline.identity === identity && web && installHere, 'stale incremental plan')
+    if (baseline) check(baseline.identity === identity && installHere, 'stale incremental plan')
     const data = build(ts, web, baseline)
     const groups = web ? validateWeb(ts, data) : validate(ts, data)
     if (installHere) {
@@ -304,7 +368,8 @@ function main(mode, web, installHere = false, plan) {
     replaceSnapshot(slot, next)
     if (web) return 'published web: ' + data.probes.length + ' probes' +
       (baseline ? ', rechecked delta: ' + baseline.count + ' source(s)' : '')
-    return 'published: ' + groups.size + ' packages, ' + data.files.length + ' files, ' + data.probes.length + ' probes'
+    return 'published: ' + groups.size + ' packages, ' + data.files.length + ' files, ' + data.probes.length + ' probes' +
+      (baseline ? ', rechecked root delta: ' + baseline.count + ' source(s)' : '')
   }
   let groups, data, miss, hit
   for (const file of [slot, slot + '.previous']) {
@@ -315,18 +380,15 @@ function main(mode, web, installHere = false, plan) {
       data = JSON.parse(gunzipSync(payload, { maxOutputLength: 256 * 1024 * 1024 }))
       check(data.identity === identity, 'compiler or helper changed')
       groups = web ? validateWeb(ts, data) : validate(ts, data)
-      const delta = plan && web && typeof ts.readBuilderProgram === 'function'
-        ? { changed: new Set(), sources: new Set(JSON.parse(data.files[0][1]).fileNames
-          .map(f => relativeNames(path.resolve(path.dirname(webInfo), f)))) }
-        : undefined
+      const delta = plan && deltaCandidate(ts, web, data)
       replay(ts, data.probes, delta)
       if (delta?.changed.size) {
         const count = delta.changed.size
         if (!plan.baseline || plan.baseline.count > count) {
-          plan.baseline = { text: data.files[0][1], count, identity }
+          plan.baseline = web ? { text: data.files[0][1], count, identity } : { files: data.files, count, identity }
         }
         // Still prefer an exact previous generation over incremental work.
-        throw new Error('input changed: Web source text')
+        throw new Error('input changed: solution source text')
       }
       break
     } catch (e) {
@@ -364,11 +426,12 @@ function warmRoot() {
   if (process.platform !== 'linux' || process.env.CI || process.env.GITHUB_ACTIONS ||
       process.env.OC_V5_WORKTREE_AUTO_ROOT === '0' || !privateTree('OC_V5_WORKTREE_AUTO_ROOT') ||
       !fs.existsSync('tsconfig.json') || !rootOutputsAbsent()) return
-  const restored = main('restore', false)
+  const plan = {}
+  const restored = main('restore', false, false, plan)
   // A missing or stale snapshot is never evidence. The cold SolutionBuilder
   // both produces the declarations for this tree and publishes the snapshot.
   // The CLI still runs, so edits after installation are typechecked too.
-  console.log('  · root tsc ' + (restored.startsWith('cold:') ? main('publish', false, true) : restored))
+  console.log('  · root tsc ' + (restored.startsWith('cold:') ? main('publish', false, true, plan) : restored))
 }
 
 function privateTree(flag) {

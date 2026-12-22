@@ -767,6 +767,7 @@ test('managed tsc CLI: one cold publisher, isolated delayed restores, A/B/A repl
     const changed = run(c)
     assert.equal(changed.status, 0, changed.stdout + changed.stderr)
     assert.match(changed.stdout, /root tsc published:/)
+    assert.match(changed.stdout, /rechecked root delta: 1 source/)
     const delayed = run(d)
     assert.equal(delayed.status, 0, delayed.stdout + delayed.stderr)
     assert.match(delayed.stdout, /verified private seed: 2 packages/)
@@ -902,6 +903,79 @@ test('Web delta: recheck changed TS in memory, invalidate consumers, prefer exac
     assert.doesNotMatch(warm(b), /delta:|verified private/)
   } finally {
     rmSync(home, {recursive: true, force: true})
+    donor.cleanup()
+  }
+})
+
+test('root delta: type changes cross references, bad consumers never install, exact and cold paths stay distinct', () => {
+  const donor = fakeDonor()
+  const home = mkdtempSync(path.join(tmpdir(), 'v5-root-delta-'))
+  const env = { ...process.env, HOME: home, CI: '', GITHUB_ACTIONS: '', OC_V5_WORKTREE_AUTO_ROOT: '1',
+    OC_V5_CANONICAL: donor.dir, OC_V5_WORKTREE_BASE_DIR: home }
+  try {
+    const put = project(donor.dir)
+    put('packages/client/src/unchanged.ts', 'export const unchanged = 42\n')
+    put('packages/client/src/index.ts', 'import { getFenceState } from "../../protocol/src/index"; export const n = getFenceState()\n')
+    put('packages/client/src/consumer.ts', 'import { n } from "./index"; export const checked: number = n\n')
+    const cfg = path.join(donor.dir, 'tsconfig.base.json')
+    const opts = JSON.parse(readFileSync(cfg, 'utf8'))
+    opts.compilerOptions.declarationMap = true
+    put('tsconfig.base.json', opts)
+    execFileSync('git', ['add', 'packages/client/src', 'tsconfig.base.json'], {cwd: donor.dir})
+    execFileSync('git', ['commit', '-m', 'cross-project delta'], {cwd: donor.dir})
+    const make = (name: string) => {
+      const r = sh([name, 'HEAD'], env)
+      assert.equal(r.status, 0, r.stdout + r.stderr)
+      return path.join(home, 'openclaude-v5-' + name)
+    }
+    const a = make('baseline'), b = make('candidate'), c = make('cold')
+    const run = (cwd: string, mode = 'warm-root') =>
+      spawnSync(process.execPath, [seedScript, mode], { cwd, env, encoding: 'utf8' })
+    const warm = (cwd: string) => {
+      const r = run(cwd)
+      assert.equal(r.status, 0, r.stdout + r.stderr)
+      return r.stdout
+    }
+    assert.match(warm(a), /published: 2 packages/)
+    const vault = path.join(home, '.cache/oc-v5-worktree-tsc-v1')
+    const slot = path.join(vault, readdirSync(vault).find(n => n.endsWith('.gz'))!)
+    const original = readFileSync(slot)
+    const src = 'packages/protocol/src/index.ts'
+    writeFileSync(path.join(b, src), 'export const getFenceState = (): string => "x"\n')
+    assert.match(run(b, 'restore').stdout, /cold: input changed/)
+    const failed = run(b)
+    assert.notEqual(failed.status, 0)
+    assert.match(failed.stdout + failed.stderr, /consumer\.ts.*TS2322/)
+    for (const pkg of ['protocol', 'client']) assert.equal(existsSync(path.join(b, 'packages', pkg, 'dist-types')), false)
+    assert.deepEqual(readFileSync(slot), original)
+    const consumer = 'packages/client/src/consumer.ts'
+    writeFileSync(path.join(b, consumer), 'import { n } from "./index"; export const checked: string = n\n')
+    assert.match(warm(b), /rechecked root delta: 2 source/)
+    for (const file of [src, consumer]) writeFileSync(path.join(c, file), readFileSync(path.join(b, file)))
+    const cold = spawnSync(process.execPath, [tsc, '-b', '--force'], { cwd: c, env, encoding: 'utf8' })
+    assert.equal(cold.status, 0, cold.stdout + cold.stderr)
+    for (const name of ['protocol/index', 'client/consumer', 'client/index', 'client/unchanged']) {
+      for (const suffix of ['.d.ts', '.d.ts.map']) {
+        const f = 'packages/' + name.replace('/', '/dist-types/src/') + suffix
+        assert.deepEqual(readFileSync(path.join(b, f)), readFileSync(path.join(c, f)), f)
+      }
+    }
+    for (const pkg of ['protocol', 'client']) rmSync(path.join(b, 'packages', pkg, 'dist-types'), { recursive: true })
+    assert.match(warm(b), /verified private seed/)
+    for (const pkg of ['protocol', 'client']) rmSync(path.join(b, 'packages', pkg, 'dist-types'), { recursive: true })
+    // Unchanged upstream: TS requests a timestamp update on its build info.
+    // Downstream: move a declaration without changing its public signature.
+    writeFileSync(path.join(b, consumer), '\nimport { n } from "./index"; export const checked: string = n\n')
+    assert.match(warm(b), /rechecked root delta: 1 source/)
+    assert.deepEqual(readFileSync(path.join(b, 'packages/protocol/dist-types/src/index.d.ts')),
+      readFileSync(path.join(c, 'packages/protocol/dist-types/src/index.d.ts')))
+    assert.notDeepEqual(readFileSync(path.join(b, 'packages/client/dist-types/src/consumer.d.ts.map')),
+      readFileSync(path.join(c, 'packages/client/dist-types/src/consumer.d.ts.map')))
+    for (const pkg of ['protocol', 'client']) rmSync(path.join(b, 'packages', pkg, 'dist-types'), { recursive: true })
+    writeFileSync(path.join(b, 'packages/client/src/new.ts'), 'export const added = 1\n')
+    assert.doesNotMatch(warm(b), /delta:|verified private/)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
     donor.cleanup()
   }
 })

@@ -36,8 +36,11 @@ test('actual saga policy ablation fails the healthy-candidate contract', () => {
 
 test('actual outer caller preserves holds and dry-run boundaries', () => {
   const out = focused('bash', 'v5-selfhost-outer-policy.test.sh')
-  assert.equal((out.match(/^PASS /gm) ?? []).length, 7)
+  assert.equal((out.match(/^PASS /gm) ?? []).length, 14)
   for (const rc of [78, 79, 86]) assert.match(out, new RegExp(`PASS actual-outer rc=${rc} no-compensation`))
+  assert.match(out, /PASS r4b-env restart_attempted=0 zero-slot-flips live-restored/)
+  assert.match(out, /PASS r4b-valid-prev keeps-healthy-A zero-outer-reflip zero-stop-draining-B/)
+  assert.match(out, /PASS r4b-lock-mid mid-cutover-lock blocks-rollback-flip rc=79 no-tier2 no-disarm/)
 })
 
 test('real SQLite exact archive acceptance and ride binding', () => {

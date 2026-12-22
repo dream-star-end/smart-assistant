@@ -1228,11 +1228,195 @@ egress_slot_flip_then_master_restart
 """
 subprocess.run(['bash', '-c', script], check=True)
 assert open(f"{sys.argv[2]}/order.trace").read().splitlines() == ['guard', 'unified']
+
+# Gap 4 lock penetration checks inside egress_slot_flip_then_master_restart
+lock_script = f"""
+set -Eeuo pipefail
+TRACE="{sys.argv[2]}/lock-order.trace"
+: >"$TRACE"
+V5_DUAL_SLOT_RECOVERY_LOCK="{sys.argv[2]}/dual.lock"
+MASTER_RELEASES_ROOT="{sys.argv[2]}/mrel"
+mkdir -p "$MASTER_RELEASES_ROOT"
+cc5_activation_restart_guard() {{ echo guard >>"$TRACE"; }}
+selfhost_flip_egress_relay_and_master() {{ echo unified >>"$TRACE"; }}
+{fn}
+: >"$V5_DUAL_SLOT_RECOVERY_LOCK"
+rc=0; egress_slot_flip_then_master_restart || rc=$?
+[[ "$rc" == "79" ]]
+rm -f "$V5_DUAL_SLOT_RECOVERY_LOCK"
+: >"$MASTER_RELEASES_ROOT/.manual-recovery-required"
+rc=0; egress_slot_flip_then_master_restart || rc=$?
+[[ "$rc" == "79" ]]
+"""
+subprocess.run(['bash', '-c', lock_script], check=True)
+assert open(f"{sys.argv[2]}/lock-order.trace").read().splitlines() == ['guard', 'guard']
 PY
 then
-  pass "deploy-v5-selfhost.sh delegates egress_slot_flip_then_master_restart to selfhost_flip_egress_relay_and_master"
+  pass "deploy-v5-selfhost.sh delegates egress_slot_flip_then_master_restart and blocks rc=79 on recovery lock / manual marker"
 else
-  fail "deploy-v5-selfhost.sh delegation check failed"
+  fail "deploy-v5-selfhost.sh delegation or lock guard check failed"
+fi
+
+# ── 11. OCV5-1241 R4b: after-flip (1817), race (1814), shared wait budget & contradiction guard ──
+if bash -c '
+  set -Eeuo pipefail
+  TMPD="$1"; ROOTD="$2"
+  export V5_REMOTE_RELAY_SOCK_PREFIX="$TMPD/r4b/remote-relay"
+  export V5_REMOTE_RELAY_ACTIVE_SOCK="$TMPD/r4b/remote-relay-active.sock"
+  export V5_REMOTE_RELAY_STATE_FILE="$TMPD/r4b/remote-relay-state.json"
+  export OC_SELFHOST_DUAL_SLOT_RECOVERY_LOCK="$TMPD/r4b/recovery.lock"
+  export V5_DUAL_SLOT_RECOVERY_LOCK="$TMPD/r4b/recovery.lock"
+  export MASTER_LIVE_LINK="$TMPD/r4b/live"
+  export OC_REMOTE_RELAY_READY_TIMEOUT_SEC=1
+  export OC_REMOTE_RELAY_READY_POLL_SEC=0.05
+  mkdir -p "$TMPD/r4b/rel/deploy/v5-selfhost" "$TMPD/r4b/st"
+  : >"$TMPD/r4b/rel/deploy/v5-selfhost/openclaude-v5-selfhost-remote-relay@.service"
+  ln -sfn "$TMPD/r4b/rel" "$MASTER_LIVE_LINK"
+  source "$ROOTD/scripts/v5-selfhost-dual-slot-lib.sh"
+  source "$ROOTD/scripts/v5-selfhost-remote-relay-lib.sh"
+  TRACE="$TMPD/r4b/trace"
+
+  systemctl() {
+    local cmd="$1"; shift || true
+    echo "SYS:$cmd $*" >>"$TRACE"
+    case "$cmd" in
+      is-active)
+        local u="$1" st="inactive"
+        [[ "$u" == *"@A.service" ]] && st="$(cat "$TMPD/r4b/st/A")"
+        [[ "$u" == *"@B.service" ]] && st="$(cat "$TMPD/r4b/st/B")"
+        printf "%s\n" "$st"; [[ "$st" == "active" ]] && return 0 || return 3 ;;
+      is-enabled)
+        local u="$1" en="disabled"
+        [[ "$u" == *"@A.service" ]] && en="$(cat "$TMPD/r4b/st/enA")"
+        [[ "$u" == *"@B.service" ]] && en="$(cat "$TMPD/r4b/st/enB")"
+        printf "%s\n" "$en"; [[ "$en" == "enabled" ]] && return 0 || return 1 ;;
+      start)
+        [[ "$1" == *"@A.service" ]] && echo active >"$TMPD/r4b/st/A"
+        [[ "$1" == *"@B.service" ]] && echo active >"$TMPD/r4b/st/B"
+        return 0 ;;
+      stop)
+        local u="${@: -1}"
+        [[ "$u" == *"@A.service" ]] && echo inactive >"$TMPD/r4b/st/A"
+        [[ "$u" == *"@B.service" ]] && echo inactive >"$TMPD/r4b/st/B"
+        return 0 ;;
+      enable)
+        local u="${@: -1}"
+        [[ "$u" == *"@A.service" ]] && echo enabled >"$TMPD/r4b/st/enA"
+        [[ "$u" == *"@B.service" ]] && echo enabled >"$TMPD/r4b/st/enB"
+        return 0 ;;
+      disable)
+        local u="${@: -1}"
+        [[ "$u" == *"@A.service" ]] && echo disabled >"$TMPD/r4b/st/enA"
+        [[ "$u" == *"@B.service" ]] && echo disabled >"$TMPD/r4b/st/enB"
+        return 0 ;;
+      *) return 0 ;;
+    esac
+  }
+
+  R4B_MODE="normal"
+  mock_http() {
+    local sock="$1" method="$2" path="$3" slot=""
+    if [[ "$sock" == "$V5_REMOTE_RELAY_ACTIVE_SOCK" ]]; then
+      case "$(readlink -- "$sock" 2>/dev/null || true)" in
+        *remote-relay-A.sock) slot="A" ;;
+        *remote-relay-B.sock) slot="B" ;;
+      esac
+    elif [[ "$sock" == *"remote-relay-A.sock" ]]; then slot="A"
+    elif [[ "$sock" == *"remote-relay-B.sock" ]]; then slot="B"; fi
+    if [[ "$method" == "POST" && "$path" == "/drain-begin" ]]; then
+      echo "DRAIN_BEGIN:$slot" >>"$TRACE"
+      printf "200\n{\"ok\":true,\"draining\":true,\"slot\":\"%s\"}\n" "$slot"; return 0
+    fi
+    if [[ "$R4B_MODE" == "b-draining" && "$slot" == "B" ]]; then
+      printf "200\n{\"ok\":true,\"role\":\"remote-relay\",\"slot\":\"B\",\"instanceId\":\"rr-B-old\",\"runtimeState\":\"ready\",\"remoteRuntimeReady\":true,\"accepting\":false,\"draining\":true}\n"; return 0
+    fi
+    if [[ "$R4B_MODE" == "a-draining" && "$slot" == "A" ]]; then
+      printf "200\n{\"ok\":true,\"role\":\"remote-relay\",\"slot\":\"A\",\"instanceId\":\"rr-A-old\",\"runtimeState\":\"ready\",\"remoteRuntimeReady\":true,\"accepting\":false,\"draining\":true}\n"; return 0
+    fi
+    if [[ "$R4B_MODE" == "a-unhealthy" && "$slot" == "A" ]]; then
+      printf "503\n{\"ok\":false,\"role\":\"remote-relay\",\"slot\":\"A\",\"runtimeState\":\"error\"}\n"; return 0
+    fi
+    printf "200\n{\"ok\":true,\"role\":\"remote-relay\",\"slot\":\"%s\",\"instanceId\":\"rr-%s-ok\",\"runtimeState\":\"ready\",\"remoteRuntimeReady\":true,\"accepting\":true,\"draining\":false}\n" "$slot" "$slot"
+  }
+  export OC_SELFHOST_REMOTE_RELAY_HTTP_CMD=mock_http
+
+  # Case A: after-flip (1817) — forward flipped B->A, B is active(draining), A is healthy.
+  # Compensation with huge 1900s default wait MUST keep A, return 0 immediately, zero stop B, zero start B!
+  echo inactive >"$TMPD/r4b/st/A"; echo active >"$TMPD/r4b/st/B"
+  echo disabled >"$TMPD/r4b/st/enA"; echo enabled >"$TMPD/r4b/st/enB"
+  remote_relay_atomic_switch_symlink B
+  remote_relay_write_state_atomic B "rr-B-ok"
+  CUTOVER_RELAY_FLIPPED_FROM=""; CUTOVER_RELAY_FLIPPED_TO=""
+  CUTOVER_RELAY_WAIT_DEADLINE=$((SECONDS + 1900))
+  HOTCFG_SAGA_ROLLING_BACK=0; CUTOVER_COMPENSATING=0
+  : >"$TRACE"
+  remote_relay_slot_flip
+  [[ "$CUTOVER_RELAY_FLIPPED_FROM" == "B" && "$CUTOVER_RELAY_FLIPPED_TO" == "A" ]]
+  # B stays active+draining
+  R4B_MODE="b-draining"
+  : >"$TRACE"
+  t0=$SECONDS
+  HOTCFG_SAGA_ROLLING_BACK=1 OC_REMOTE_RELAY_DEACTIVATING_WAIT_SEC=1900 remote_relay_slot_flip
+  (( SECONDS - t0 < 10 ))
+  [[ "$(readlink "$V5_REMOTE_RELAY_ACTIVE_SOCK")" == "remote-relay-A.sock" ]]
+  [[ "$(jq -r .activeSlot "$V5_REMOTE_RELAY_STATE_FILE")" == "A" ]]
+  ! grep -q "^SYS:stop openclaude-v5-selfhost-remote-relay@B\.service$" "$TRACE"
+  ! grep -q "^SYS:start openclaude-v5-selfhost-remote-relay@B\.service$" "$TRACE"
+  # Also verify when B is deactivating under CUTOVER_COMPENSATING=1
+  echo deactivating >"$TMPD/r4b/st/B"
+  : >"$TRACE"
+  t0=$SECONDS
+  HOTCFG_SAGA_ROLLING_BACK=0 CUTOVER_COMPENSATING=1 OC_REMOTE_RELAY_DEACTIVATING_WAIT_SEC=1900 remote_relay_slot_flip
+  (( SECONDS - t0 < 10 ))
+  [[ "$(readlink "$V5_REMOTE_RELAY_ACTIVE_SOCK")" == "remote-relay-A.sock" ]]
+  ! grep -q "^SYS:stop " "$TRACE"
+  ! grep -q "^SYS:start " "$TRACE"
+
+  # Case B: race (1814) — forward did NOT flip (CUTOVER_RELAY_FLIPPED_FROM=""), timed out on draining A.
+  # Even after A exits inactive, compensation MUST skip flipping B->A!
+  echo active >"$TMPD/r4b/st/A"; echo active >"$TMPD/r4b/st/B"
+  remote_relay_atomic_switch_symlink B
+  remote_relay_write_state_atomic B "rr-B-ok"
+  R4B_MODE="a-draining"
+  CUTOVER_RELAY_FLIPPED_FROM=""; CUTOVER_RELAY_FLIPPED_TO=""
+  CUTOVER_RELAY_WAIT_DEADLINE=$((SECONDS + 1))
+  OC_REMOTE_RELAY_DEACTIVATING_POLL_SEC=0.05
+  rc=0; HOTCFG_SAGA_ROLLING_BACK=0 CUTOVER_COMPENSATING=0 remote_relay_slot_flip || rc=$?
+  [[ "$rc" == "1" && -z "$CUTOVER_RELAY_FLIPPED_FROM" ]]
+  # A finishes draining before compensation runs
+  echo inactive >"$TMPD/r4b/st/A"; R4B_MODE="normal"
+  : >"$TRACE"
+  HOTCFG_SAGA_ROLLING_BACK=1 remote_relay_slot_flip
+  [[ "$(readlink "$V5_REMOTE_RELAY_ACTIVE_SOCK")" == "remote-relay-B.sock" ]]
+  ! grep -q "^SYS:start openclaude-v5-selfhost-remote-relay@A\.service$" "$TRACE"
+
+  # Case C: exhausted shared deadline in compensation MUST NOT grant a second 1900s wait!
+  echo active >"$TMPD/r4b/st/A"; echo deactivating >"$TMPD/r4b/st/B"
+  remote_relay_atomic_switch_symlink A
+  remote_relay_write_state_atomic A "rr-A-ok"
+  R4B_MODE="a-unhealthy"
+  CUTOVER_RELAY_FLIPPED_FROM="B"; CUTOVER_RELAY_FLIPPED_TO="A"
+  CUTOVER_RELAY_WAIT_DEADLINE=$((SECONDS - 1))
+  t0=$SECONDS
+  rc=0; HOTCFG_SAGA_ROLLING_BACK=1 OC_REMOTE_RELAY_DEACTIVATING_WAIT_SEC=1900 remote_relay_slot_flip || rc=$?
+  (( SECONDS - t0 < 10 ))
+  [[ "$rc" == "1" ]]
+
+  # Case D: ownership contradiction in compensation MUST still fail closed rc=79 + recovery lock!
+  rm -f -- "$V5_DUAL_SLOT_RECOVERY_LOCK"
+  echo active >"$TMPD/r4b/st/A"; echo deactivating >"$TMPD/r4b/st/B"
+  remote_relay_atomic_switch_symlink A
+  remote_relay_write_state_atomic B "rr-B-ok"
+  R4B_MODE="normal"
+  CUTOVER_RELAY_FLIPPED_FROM="B"; CUTOVER_RELAY_FLIPPED_TO="A"
+  : >"$TRACE"
+  rc=0; HOTCFG_SAGA_ROLLING_BACK=1 remote_relay_slot_flip || rc=$?
+  [[ "$rc" == "79" && -f "$V5_DUAL_SLOT_RECOVERY_LOCK" ]]
+  ! grep -q "^SYS:stop " "$TRACE"
+' _ "$TMP" "$ROOT"; then
+  pass "OCV5-1241 R4b: after-flip (1817) keeps healthy A, race (1814) skips unflipped relay, shared wait deadline & rc=79 contradiction guard"
+else
+  fail "OCV5-1241 R4b: remote_relay_slot_flip compensation regression failed"
 fi
 
 printf '\nSummary: %d passed, %d failed\n' "$PASS" "$FAIL"

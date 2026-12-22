@@ -19,6 +19,8 @@ type Entry = { peers: Set<ImagePeer>; held: boolean };
 const connections = new Map<number, Entry>();
 interface Writer {
   resume: () => void | Promise<void>;
+  edge: symbol;
+  retryUntil: number;
   timer?: ReturnType<typeof setTimeout>;
   due?: number;
   until: number;
@@ -49,6 +51,7 @@ export const BROWSER_YIELD_MS = YIELD_MS;
 const QUIET_MS = budget("quiet_ms", 2_000, "Guarantee a send opportunity even if another terminal edge arrives.");
 const INTENT_TTL_MS = budget("intent_ttl_ms", 120_000, "Forget a stale handoff intent without renewed evidence for two supervisor sweeps.");
 const RESERVE_MS = budget("reserve_ms", 1_500, "Bound early peer hold before the confirmed two-phase transfer takes ownership.");
+export const IMAGE_VERIFY_BURST_MS = budget("verify_burst_ms", 1_500, "Coalesce only overlapping verification denials, never readiness.");
 
 function publish(id: number, waitMs: number) {
   for (const p of connections.get(id)?.peers ?? []) p.yieldTurns?.(waitMs);
@@ -58,6 +61,20 @@ export function writerWaitMs(id: number): number {
   const entry = pending.get(id);
   if (!entry || entry.expires <= Date.now()) return 0;
   return Math.max(0, entry.until - Date.now());
+}
+
+// Any new terminal or reservation invalidates an older PG observation, even
+// if no browser yield was sent (quiet period, live preview, previous hold).
+export function imageBoundaryEdge(id: number): symbol | undefined {
+  return pending.get(id)?.edge;
+}
+
+export function withdrawImageYield(id: number, edge: symbol | undefined): void {
+  const w = pending.get(id);
+  if (!w || w.edge !== edge || connections.get(id)?.held || !writerWaitMs(id)) return;
+  w.until = 0;
+  w.next = Math.min(w.next, Date.now() + QUIET_MS);
+  publish(id, 0);
 }
 
 function yieldNextBatch(id: number, w: Writer) {
@@ -70,6 +87,12 @@ function yieldNextBatch(id: number, w: Writer) {
   w.next = w.until + QUIET_MS;
   w.retries = 0;
   publish(id, YIELD_MS);
+}
+
+// Only the actual bounded peer hold, not a long-lived stale-generation
+// intent, disqualifies this carrier for a *new* outbox delivery.
+export function imageTransferHeld(id: number): boolean {
+  return connections.get(id)?.held === true;
 }
 
 export function hasGenerationClients(id: number): boolean {
@@ -129,7 +152,7 @@ export function atImageBoundary(id: number, resume?: Writer["resume"]): void {
     return;
   }
   if (pending.size >= 512) atImageBoundary(pending.keys().next().value!);
-  pending.set(id, { resume, until: 0, next: 0, expires: Date.now() + INTENT_TTL_MS,
+  pending.set(id, { resume, edge: Symbol(), until: 0, retryUntil: 0, next: 0, expires: Date.now() + INTENT_TTL_MS,
     dirty: false, checking: false, retries: 0 });
 }
 
@@ -163,7 +186,7 @@ export function signalImageBoundary(id: number, delayMs = 100): void {
         // Only follow an actual terminal edge, not every busy container.
         // The last PG commit or stream detach can land after the first check.
         const retry = 400 * 2 ** w.retries;
-        if (Date.now() + retry < w.until) {
+        if (Date.now() + retry < w.retryUntil) {
           w.retries++;
           signalImageBoundary(id, retry);
         }
@@ -175,11 +198,19 @@ export function signalImageBoundary(id: number, delayMs = 100): void {
 
 // Synchronous to get ahead of the next prompt pump, never an authority
 // for retiring the container. A rolled-back CAS can only cost one short yield.
-export function noteImageTurnEnd(id: number): void {
+export function noteImageTurnEnd(id: number, source: "turn" | "headless" = "turn"): void {
   const w = pending.get(id);
   if (!w) return;
   if (Date.now() >= w.expires) return atImageBoundary(id);
-  yieldNextBatch(id, w);
+  w.edge = Symbol();
+  // PG may still see multiple unfinished transactions. A short browser
+  // yield can be withdrawn without losing the last asynchronous CAS edge.
+  w.retryUntil = Date.now() + YIELD_MS;
+  w.retries = 0;
+  // A child or pre-send cancellation has no browser final to outrun.
+  // Keep its recheck and invalidate stale observations without pausing
+  // a parent that may still run for hours.
+  if (source === "turn") yieldNextBatch(id, w);
   signalImageBoundary(id);
 }
 
@@ -192,6 +223,7 @@ export function reserveImageBoundary(id: number, isBusinessTurn: () => boolean):
   if (!w || w.reservation || w.expires <= Date.now() || !isBusinessTurn()) return;
   const gate = holdImagePeers(id);
   if (!gate) return;
+  w.edge = Symbol();
   const timer = setTimeout(() => cancelImageReservation(id), RESERVE_MS);
   timer.unref();
   w.reservation = { gate, timer };

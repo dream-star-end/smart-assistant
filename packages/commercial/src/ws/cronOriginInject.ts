@@ -7,6 +7,7 @@ import {
   assessDispatchBilling,
   type BillingAssessment,
 } from "../dispatch/turnDispatchReconciler.js";
+import { imageTransferHeld } from "../dispatch/imageHandoffGate.js";
 import { markContainerStopTainted } from "../dispatch/containerStopFence.js";
 import { casToTerminal, type TurnDispatchRow } from "../dispatch/turnDispatchStore.js";
 import type { Logger } from "../logging/logger.js";
@@ -235,6 +236,16 @@ export async function executeCronOriginInject(opts: {
     },
   };
   const initialCarrier = executor ?? (getExecutors ? [...getExecutors()][0] : undefined);
+  // The bridge checked for a carrier before model lookup / authorization.
+  // A long turn can finish and retire that generation during either await.
+  // Leave the original outbox in charge, never admit an unbound callback.
+  if (getExecutors && !initialCarrier) return { kind: "no_transport" };
+  // A bridge can still be registered while it is held for replacement.
+  // Only durable retryable outboxes may stand down. Never veto a previously
+  // admitted claim, interactive input, or an arbitrary system call.
+  if (initialCarrier?.runtimeKind === "docker" && initialCarrier.agentContainerId &&
+      /^(?:lsc-|cron-origin-)/.test(input.clientMessageId) &&
+      imageTransferHeld(initialCarrier.agentContainerId)) return { kind: "no_transport" };
   let admit;
   try {
     admit = await admitUserTurn({

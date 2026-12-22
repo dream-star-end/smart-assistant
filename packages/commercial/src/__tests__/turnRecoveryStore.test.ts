@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import type { Pool } from 'pg'
+import { atImageBoundary, imageBoundaryEdge, writerWaitMs } from '../dispatch/imageHandoffGate.js'
 
 import {
   claimDueRecoveryJobs,
@@ -9,6 +10,7 @@ import {
   isRemoteCarrierDispatch,
   markRecoveryContainerReceipt,
   pauseRecoveryForRefusal,
+  pauseRecoveryPreReceipt,
   pauseSilentRecoveryLineage,
   releaseRecoveryForTransportWait,
   settleRecoveryJobForTape,
@@ -34,6 +36,33 @@ function fakePool(
 }
 
 describe('Master automatic recovery scheduler store', () => {
+  test('OCV5-1543: only the fenced pre-receipt refusal rechecks the bound writer', async () => {
+    const id = 9154308
+    atImageBoundary(id, () => {})
+    const initial = imageBoundaryEdge(id)
+    try {
+      const args = {
+        job: { jobId: 'job-1', leaseOwner: 'job-owner', leaseEpoch: 2 },
+        dispatchId: '38d54a47-2d6c-436f-9d8a-9e601d89ffca',
+        dispatchOwner: 'dispatch-owner', dispatchLeaseEpoch: 3, reason: 'MODEL_ROUTE_REJECTED',
+      }
+      const pool = fakePool((sql, params) => {
+        if (!sql.includes('WITH ended AS')) return { rows: [] }
+        assert.match(sql, /RETURNING dispatch_id,agent_container_id/)
+        assert.match(sql, /RETURNING \(SELECT agent_container_id FROM ended\)/)
+        assert.equal(params[2], 3)
+        return { rows: params[5] === 2 ? [{ agent_container_id: String(id) }] : [] }
+      })
+      assert.equal(await pauseRecoveryPreReceipt(pool, { ...args, job: { ...args.job, leaseEpoch: 1 } }), false)
+      assert.equal(imageBoundaryEdge(id), initial)
+      assert.equal(await pauseRecoveryPreReceipt(pool, args), true)
+      assert.notEqual(imageBoundaryEdge(id), initial)
+      assert.equal(writerWaitMs(id), 0)
+    } finally {
+      atImageBoundary(id)
+    }
+  })
+
   test('claims a fenced semantic attempt without incrementing it', async () => {
     const pool = fakePool((sql) => {
       assert.match(sql, /UPDATE turn_recovery_jobs/)
