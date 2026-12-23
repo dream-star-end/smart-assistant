@@ -40,6 +40,7 @@ import { type ExecuteDeps, projectOf } from '../orchestrator/executeHelpers.js'
 import { reserveAudio } from '../orchestrator/googleAudio.js'
 import { LeaseLostError, withLease } from '../orchestrator/lease.js'
 import { selectProjectMedia } from '../orchestrator/mediaSelection.js'
+import { providerIssue } from '../orchestrator/providerFailure.js'
 import { CLIP_POINTS, contactSheet } from '../orchestrator/qa.js'
 import { speechParts } from '../orchestrator/speech.js'
 import { gptImageAdapter } from '../providers/adapters/gptImage.js'
@@ -68,6 +69,7 @@ import {
   type WorkflowNodeStatus,
   type WorkflowTimeline,
   collectDownstream,
+  orderCompositionEdges,
   validateWorkflowDag,
 } from './types.js'
 
@@ -137,6 +139,8 @@ export interface EnqueueWorkflowRunInput {
   userId: string
   projectId: string
   mode: WorkflowRunMode
+  /** A card only confirms work in the displayed group. */
+  restrictToNodeIds?: boolean
   nodeId?: string
   nodeIds?: string[]
   kick?: (projectId: string) => void
@@ -690,17 +694,11 @@ async function markQueuedNode(
   })
 }
 
-/**
- * Enqueue a workflow DAG run (`single` | `downstream` | `dirty`).
- * Zero-cost source / branch nodes with ready inputs resolve synchronously in topological order;
- * async nodes are scheduled in true DAG waves so downstream tasks wait until all upstream
- * dependencies in the batch succeed.
- */
-export async function enqueueWorkflowRun(
+function planRun(
+  graph: Awaited<ReturnType<StudioWorkflowStore['loadRunGraphTx']>>,
   input: EnqueueWorkflowRunInput,
-): Promise<EnqueueWorkflowRunResult> {
-  const { pool, store, providers, userId, projectId, mode } = input
-  const graph = await store.getGraph(userId, projectId)
+) {
+  const { mode } = input
   const dag = validateWorkflowDag(graph.nodes, graph.edges)
   if (!dag.ok) throw new HttpError(400, 'STUDIO_WORKFLOW_INVALID', dag.error)
 
@@ -739,27 +737,31 @@ export async function enqueueWorkflowRun(
     for (const ds of collectDownstream(dirtySeeds, graph.edges)) targetSet.add(ds)
   }
 
-  const orderedNodeIds = dag.order.filter((id) => targetSet.has(id))
-  const runId = randomUUID()
-  if (orderedNodeIds.length === 0) {
-    return {
-      runId,
-      orderedNodeIds: [],
-      immediateNodeIds: [],
-      queuedNodeIds: [],
-      waitingNodeIds: [],
-      taskIds: [],
-    }
-  }
+  return { nodeById, orderedNodeIds: dag.order.filter((id) => targetSet.has(id)) }
+}
 
+/**
+ * Enqueue a workflow DAG run (`single` | `downstream` | `dirty`).
+ * Zero-cost source / branch nodes with ready inputs resolve synchronously in topological order;
+ * async nodes are scheduled in true DAG waves so downstream tasks wait until all upstream
+ * dependencies in the batch succeed.
+ */
+export async function enqueueWorkflowRun(
+  input: EnqueueWorkflowRunInput,
+): Promise<EnqueueWorkflowRunResult> {
+  const { pool, store, providers, userId, projectId, mode } = input
+  const runId = randomUUID()
+  let orderedNodeIds: string[] = []
   const immediateNodeIds: string[] = []
   const queuedNodeIds: string[] = []
   const waitingNodeIds: string[] = []
   const taskIds: string[] = []
 
   await inTx(pool, async (c) => {
-    const projRes = await c.query<{ id: string; status?: string; settings: Record<string, unknown> }>(
-      'SELECT id::text AS id, status, settings FROM studio_projects WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE',
+    const projRes = await c.query<{
+      id: string; status: string; settings: Record<string, unknown>; brief: string; aspect: string
+    }>(
+      'SELECT id::text AS id, status, settings, brief, aspect FROM studio_projects WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE',
       [projectId, userId],
     )
     const project = projRes.rows[0]
@@ -770,6 +772,37 @@ export async function enqueueWorkflowRun(
         'STUDIO_BAD_TRANSITION',
         `项目当前状态（${project.status}）不允许执行工作流`,
       )
+    }
+
+    // Plan only after acquiring the lock: another tab may have completed
+    // the exact take while we were waiting, or changed its dependencies.
+    const graph = await store.loadRunGraphTx(c, project)
+    const plan = planRun(graph, input)
+    const nodeById = plan.nodeById
+    orderedNodeIds = plan.orderedNodeIds
+    if (orderedNodeIds.length === 0) return
+    // An ambiguous provider acknowledgement is not a retry signal. Only
+    // a deliberate single-node rerun after checking the result may proceed.
+    if (mode !== 'single' && orderedNodeIds.some(id =>
+      /^(FLOW_(POOL|STUDIO_BROWSER)_UNCERTAIN|FLOW_CLI_EXIT_23):/.test(nodeById.get(id)?.lastError ?? ''),
+    )) throw new HttpError(409, 'STUDIO_RESULT_UNCERTAIN', '有生成结果待核实。请先查看作品和积分记录，确认后单独重试该节点。')
+    if (mode === 'dirty') {
+      if (orderedNodeIds.some(id => {
+        const status = nodeById.get(id)?.status
+        return status === 'queued' || status === 'running'
+      })) throw new HttpError(409, 'STUDIO_WORKFLOW_ACTIVE', '这组节点正在生成，无需重复启动。')
+      if (input.restrictToNodeIds) {
+        const allowed = new Set([...(input.nodeIds ?? []), ...(input.nodeId ? [input.nodeId] : [])])
+        const outside = orderedNodeIds.some(id => !allowed.has(id))
+        const missingParent = graph.edges.some(edge => {
+          if (!allowed.has(edge.targetNodeId) || allowed.has(edge.sourceNodeId)) return false
+          const parent = nodeById.get(edge.sourceNodeId)
+          return !parent || parent.stale || parent.status !== 'succeeded'
+        })
+        if (outside || missingParent) {
+          throw new HttpError(409, 'STUDIO_GRAPH_CHANGED', '当前连线还涉及其他待运行节点，请在画布核对范围后再启动。')
+        }
+      }
     }
 
     for (const id of orderedNodeIds) {
@@ -908,7 +941,8 @@ export async function collectUpstreamInputs(
   edges: readonly WorkflowEdge[],
 ): Promise<CollectedInputs> {
   const nodeById = new Map(nodes.map((n) => [n.id, n]))
-  const incoming = edges.filter((e) => e.targetNodeId === nodeId)
+  const links = edges.filter((e) => e.targetNodeId === nodeId)
+  const incoming = nodeById.get(nodeId)?.kind === 'compose_cut' ? orderCompositionEdges(nodes, links) : links
   const takeIds = [
     ...new Set(
       incoming
@@ -1724,7 +1758,9 @@ async function runComposeCutNode(
     )
   }
 
-  const rawTimeline = (input.projectSettings.workflowTimeline ?? DEFAULT_TIMELINE) as Partial<WorkflowTimeline>
+  const saved = (input.projectSettings.workflowTimeline ?? DEFAULT_TIMELINE) as Partial<WorkflowTimeline>
+  // A new branch must not render a previous branch's saved clips/voice.
+  const rawTimeline = saved.composeNodeId && saved.composeNodeId !== input.node.id ? DEFAULT_TIMELINE : saved
   const timelineClips = Array.isArray(rawTimeline.clips) ? rawTimeline.clips : []
   const timelineAudio = Array.isArray(rawTimeline.audioTracks) ? rawTimeline.audioTracks : []
   const nodeById = new Map(input.nodes.map((n) => [n.id, n]))
@@ -3093,7 +3129,8 @@ export async function failWorkflowNodeTask(
         ? String((err as { code: string }).code)
         : 'WORKFLOW_NODE_FAILED'
   const rawMessage = err instanceof Error ? err.message : String(err ?? '节点执行失败')
-  const errorMessage = `${errCode}: ${rawMessage}`.slice(0, 500)
+  const advice = providerIssue(errCode) ?? rawMessage
+  const errorMessage = `${errCode}: ${advice}`.slice(0, 500)
 
   let charged = BigInt(String(pl.booked ?? '0'))
   if (typeof pl.providerId === 'string' && pl.providerId) {

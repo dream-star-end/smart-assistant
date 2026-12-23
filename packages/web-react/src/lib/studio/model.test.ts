@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { eventText, rulerTicks, shotCard, timeline } from './model'
+import { eventText, rulerTicks, shotCard, takeMediaKind, timeline } from './model'
 import type { StudioProjectView, StudioShot, StudioTake } from './types'
 
 const shot = (i: number, over: Partial<StudioShot> = {}): StudioShot => ({
@@ -35,6 +35,18 @@ const view = (over: Partial<StudioProjectView>): StudioProjectView => ({
   takes: [],
   events: [],
   ...over,
+})
+
+test('OCV5-1572: workflow media render by output operation, not a shared owner kind', () => {
+  const kind = (op: string) => takeMediaKind({ ownerKind: 'bible', op })
+  expect(kind('video.from_image')).toBe('video')
+  expect(kind('video.upscale')).toBe('video')
+  expect(kind('video.extract_frame')).toBe('image')
+  expect(kind('image.generate')).toBe('image')
+  expect(kind('voice.tts')).toBe('audio')
+  expect(kind('audio.sfx')).toBe('audio')
+  expect(takeMediaKind({ ownerKind: 'final', op: 'compose' })).toBe('video')
+  expect(takeMediaKind({ ownerKind: 'shot_frame', op: 'video.from_image' })).toBe('image')
 })
 
 describe('shotCard (OCV5-593)', () => {

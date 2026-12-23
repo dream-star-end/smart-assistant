@@ -122,6 +122,19 @@ function applyOptimisticGraphPatch(
   return { nodes: nextNodes, edges: nextEdges, timeline: nextTimeline };
 }
 
+// Aggregate snapshots also arrive via optimistic canvas updates. A snapshot
+// from before turn_done must not erase the just-committed director reply.
+function mergeDirectorTurns(current: DirectorTurnRecord[], incoming: DirectorTurnRecord[]) {
+  const last = current.at(-1);
+  if (!last || last.projectId !== incoming[0]?.projectId && incoming.length) return incoming;
+  if (last.id.startsWith("temp-")) return incoming;
+  const next = incoming.at(-1);
+  if (!next || (next.id !== last.id && !incoming.some(t => t.id === last.id) &&
+    Date.parse(next.createdAt) <= Date.parse(last.createdAt))) return current;
+  if (next.id === last.id && last.status !== "streaming" && next.status === "streaming") return current;
+  return incoming;
+}
+
 export function useStudioWorkflow(
   auth: AuthSession,
   projectId: string,
@@ -156,7 +169,6 @@ export function useStudioWorkflow(
   const queuedRefresh = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const streamingRef = useRef(false);
-  streamingRef.current = streaming;
   const mutationSeqRef = useRef(0);
   const inFlightMutationsRef = useRef(0);
   const nodesRef = useRef(nodes);
@@ -174,7 +186,7 @@ export function useStudioWorkflow(
     setNodes(initialWorkflow.nodes);
     setEdges(initialWorkflow.edges);
     setTimeline(initialWorkflow.timeline);
-    if (!streamingRef.current) setDirectorTurns(initialWorkflow.directorTurns);
+    if (!streamingRef.current) setDirectorTurns(prev => mergeDirectorTurns(prev, initialWorkflow.directorTurns));
     setLoading(false);
   }, [initialWorkflow]);
 
@@ -191,7 +203,7 @@ export function useStudioWorkflow(
       setNodes(data.nodes);
       setEdges(data.edges);
       setTimeline(data.timeline);
-      if (!streamingRef.current) setDirectorTurns(data.directorTurns);
+      if (!streamingRef.current) setDirectorTurns(prev => mergeDirectorTurns(prev, data.directorTurns));
       setError("");
       setLoading(false);
     } catch (err) {
@@ -230,6 +242,8 @@ export function useStudioWorkflow(
     return () => {
       ++seq.current;
       abortRef.current?.abort();
+      abortRef.current = null;
+      streamingRef.current = false;
     };
     // Run only when projectId or auth identity changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -275,6 +289,8 @@ export function useStudioWorkflow(
       try {
         const res = await studioWorkflowApi.patchWorkflow(auth, projectId, patch);
         if (mine === mutationSeqRef.current) {
+          nodesRef.current = res.nodes;
+          edgesRef.current = res.edges;
           setNodes(res.nodes);
           setEdges(res.edges);
           setTimeline(res.timeline);
@@ -305,17 +321,22 @@ export function useStudioWorkflow(
   );
 
   const runNodes = useCallback(
-    async (mode: "single" | "downstream" | "dirty", nodeIds?: string[]) => {
+    async (mode: "single" | "downstream" | "dirty", nodeIds?: string[], restrictToNodeIds = false) => {
       const res = await studioWorkflowApi.runWorkflow(auth, projectId, {
         mode,
+        ...(restrictToNodeIds ? { restrictToNodeIds: true } : {}),
         ...(nodeIds && nodeIds.length === 1 ? { nodeId: nodeIds[0] } : {}),
         ...(nodeIds && nodeIds.length > 0 ? { nodeIds } : {}),
       });
-      if (res.queuedNodeIds?.length) {
-        const queued = new Set(res.queuedNodeIds);
-        const nextNodes = nodesRef.current.map((n) =>
-          queued.has(n.id) ? { ...n, status: "queued" as const, lastError: null } : n,
-        );
+      const queued = new Set([...(res.queuedNodeIds ?? []), ...(res.waitingNodeIds ?? [])]);
+      const ready = new Set(res.immediateNodeIds ?? []);
+      if (queued.size || ready.size) {
+        const nextNodes = nodesRef.current.map(n => {
+          if (ready.has(n.id)) return { ...n, status: "succeeded" as const, stale: false, progress: 100, lastError: null };
+          if (!queued.has(n.id) || n.status === "running") return n;
+          return { ...n, status: "queued" as const, lastError: null, progress: 0, progressLabel: "" };
+        });
+        nodesRef.current = nextNodes;
         setNodes(nextNodes);
         onWorkflowSync?.({ nodes: nextNodes });
       }
@@ -387,6 +408,8 @@ export function useStudioWorkflow(
       autoExecute?: boolean;
     }) => {
       if (streamingRef.current) return;
+      streamingRef.current = true;
+      const epoch = auth.snapshot().epoch;
       abortRef.current?.abort();
       const ac = new AbortController();
       abortRef.current = ac;
@@ -430,8 +453,9 @@ export function useStudioWorkflow(
       ]);
 
       const updateAssistant = (updater: (cur: DirectorTurnRecord) => DirectorTurnRecord) => {
+        const id = activeAssistantId;
         setDirectorTurns((prev) =>
-          prev.map((t) => (t.id === activeAssistantId ? updater(t) : t)),
+          prev.map((t) => (t.id === id ? updater(t) : t)),
         );
       };
 
@@ -450,7 +474,10 @@ export function useStudioWorkflow(
         }
         if (ev.type === "thinking_delta") {
           updateAssistant((cur) => {
-            const idx = cur.steps.findIndex((s) => s.id === ev.stepId);
+            const last = cur.steps.at(-1);
+            const stepId = ev.stepId || (last?.kind === "thinking" && last.status === "running"
+              ? last.id : cur.id + ":thinking:" + cur.steps.length);
+            const idx = cur.steps.findIndex((s) => s.id === stepId);
             const nextSteps: DirectorStep[] = [...cur.steps];
             if (idx >= 0) {
               const prevStep = nextSteps[idx]!;
@@ -460,12 +487,13 @@ export function useStudioWorkflow(
               };
             } else {
               nextSteps.push({
-                id: ev.stepId,
+                id: stepId,
+                textOffset: ev.textOffset,
                 kind: "thinking",
                 title: "导演思考与构思",
                 status: "running",
                 detail: ev.delta,
-                startedAt: Date.now(),
+                startedAt: ev.startedAt ?? Date.now(),
               });
             }
             return { ...cur, steps: nextSteps };
@@ -485,12 +513,13 @@ export function useStudioWorkflow(
               {
                 id: ev.stepId,
                 kind: "tool",
+                textOffset: ev.textOffset,
                 tool: ev.tool,
                 title: ev.title,
                 summary: ev.summary,
                 targetNodeIds: ev.targetNodeIds,
                 status: "running",
-                startedAt: Date.now(),
+                startedAt: ev.startedAt ?? Date.now(),
               },
             ],
           }));
@@ -498,22 +527,25 @@ export function useStudioWorkflow(
         }
         if (ev.type === "tool_result") {
           if (ev.targetNodeIds?.length) setDirectorFocusNodeIds(ev.targetNodeIds);
-          updateAssistant((cur) => ({
-            ...cur,
-            steps: cur.steps.map((s) =>
-              s.id === ev.stepId
-                ? {
-                    ...s,
-                    status: ev.ok ? "done" : "failed",
-                    summary: ev.summary,
-                    detail: ev.error ?? s.detail,
-                    durationMs: ev.durationMs,
-                    targetNodeIds: ev.targetNodeIds ?? s.targetNodeIds,
-                    finishedAt: Date.now(),
-                  }
-                : s,
-            ),
-          }));
+          updateAssistant(cur => {
+            const index = cur.steps.findIndex(s => s.id === ev.stepId);
+            const prior = cur.steps[index];
+            const finishedAt = ev.finishedAt ?? Date.now();
+            const result: DirectorStep = {
+              id: ev.stepId, kind: "tool", tool: ev.tool,
+              title: prior?.title ?? ev.title ?? "导演工具",
+              textOffset: prior?.textOffset ?? ev.textOffset,
+              startedAt: prior?.startedAt ?? finishedAt - (ev.durationMs ?? 0),
+              finishedAt,
+              status: ev.status ?? (ev.ok ? "done" : "failed"),
+              summary: ev.summary, detail: ev.error ?? ev.detail,
+              durationMs: ev.durationMs,
+              targetNodeIds: ev.targetNodeIds ?? prior?.targetNodeIds,
+            };
+            const steps = [...cur.steps];
+            steps[index < 0 ? steps.length : index] = result;
+            return { ...cur, steps };
+          });
           return;
         }
         if (ev.type === "graph_updated") {
@@ -538,7 +570,7 @@ export function useStudioWorkflow(
           updateAssistant((cur) => ({
             ...cur,
             status: ev.status,
-            text: ev.text || cur.text,
+            text: ev.text || cur.text || ev.error || "",
             steps: ev.steps.length > 0 ? ev.steps : cur.steps,
             costCredits: ev.costCredits ?? cur.costCredits,
             updatedAt: new Date().toISOString(),
@@ -555,12 +587,18 @@ export function useStudioWorkflow(
           projectId,
           input,
           (ev) => {
+            if (receivedTurnDone || ac.signal.aborted || abortRef.current !== ac || auth.snapshot().epoch !== epoch) return;
             if (ev.type === "turn_done") receivedTurnDone = true;
             handleEvent(ev);
           },
           ac.signal,
         );
+        if (!receivedTurnDone) {
+          if (ac.signal.aborted) throw new DOMException("已停止", "AbortError");
+          throw new Error("导演连接中断，请核对画布后再试。");
+        }
       } catch (err) {
+        if (receivedTurnDone || abortRef.current !== ac || auth.snapshot().epoch !== epoch) return;
         if (!ac.signal.aborted) {
           const msg = err instanceof Error ? err.message : "导演连接中断";
           setStreamError(msg);
@@ -574,13 +612,16 @@ export function useStudioWorkflow(
         }
         throw err;
       } finally {
-        setStreaming(false);
-        setDirectorFocusNodeIds([]);
-        if (abortRef.current === ac) abortRef.current = null;
-        if (managedByProject) {
-          if (!receivedTurnDone) onProjectRefresh?.();
-        } else {
-          void loadGraph();
+        if (abortRef.current === ac) {
+          streamingRef.current = false;
+          setStreaming(false);
+          setDirectorFocusNodeIds([]);
+          abortRef.current = null;
+          if (managedByProject) {
+            if (!receivedTurnDone) onProjectRefresh?.();
+          } else {
+            void loadGraph();
+          }
         }
       }
     },

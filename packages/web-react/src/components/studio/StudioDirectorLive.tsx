@@ -1,40 +1,24 @@
-// OCV5-1378 Live Director Copilot panel with real-time ProcessDisclosure timeline,
-// canvas focus sync, and interactive Studio Intelligent UI blocks.
-
+// The panel owns only Studio controls. Responses use the application MessageList.
 import { DEFAULT_CODEX_ENGINE_MODEL } from "@openclaude/protocol/engineModels";
-import {
-  ArrowUp,
-  AtSign,
-  Brain,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Crosshair,
-  Loader2,
-  PanelRightClose,
-  Sparkles,
-  Square,
-  Wrench,
-  X,
-  XCircle,
-} from "lucide-react";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUp, AtSign, Crosshair, PanelRightClose, Square, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
+import { MessageList } from "../../hooks/sharedRenderers";
+import { createStickToBottomController } from "../../lib/chat/stickToBottom";
+import { attachWheelFence, isScrollNavigationKey } from "../../lib/chat/wheelFence";
+import type { ChatMessage } from "../../lib/chat/model";
 import { ChatInteractionContext } from "../../lib/chat/tool/context";
 import { budgetPercent, formatCredits } from "../../lib/studio/format";
 import { type StudioIuiActions, StudioIuiContext } from "../../lib/studio/iuiContext";
 import type { ProvidersView, StudioProjectView } from "../../lib/studio/types";
 import {
   type DirectorReference,
-  type DirectorStep,
   type DirectorTurnRecord,
   WORKFLOW_NODE_SPECS,
   type WorkflowNode,
 } from "../../lib/studio/workflowTypes";
-import { Markdown, prefetchMarkdownImpl } from "../Markdown";
 import { AtelierIcon } from "../ui/AtelierIcons";
-
-const NODE_CHIP_CLS =
-  "inline-flex items-center gap-1 px-[7px] py-[2px] rounded-full text-caption border border-border bg-surface text-fg cursor-pointer hover:border-accent hover:text-accent";
+import { cacheDraft } from "./directorDraft";
+import { StudioDirectorMessages } from "./StudioDirectorMessages";
 
 export interface StudioDirectorLiveProps {
   view: StudioProjectView;
@@ -57,187 +41,14 @@ export interface StudioDirectorLiveProps {
   onClose: () => void;
   onOpenSettings?: () => void;
   focusSeq: number;
-  draftSeed?: { seq: number; text: string } | null;
+  draftRef: { current: string; key: string | null; restored: boolean };
 }
 
 const QUICK_STARTERS = [
-  "帮我搭一条 3 镜电影感短视频工作流，并给出分镜卡片",
-  "检查当前工作流的连线和提示词，优化参数并标出改进点",
-  "给当前画面增加一路双模型 A/B 对比分支，方便挑最好的一版",
-  "为已生成的视频配上情绪旁白、原创配乐和自动字幕后合成",
+  "先设计 3 个连贯分镜，等我确认再搭建",
+  "在现有画布上检查连线和提示词，只给建议",
+  "给当前视频增加旁白、配乐和字幕",
 ];
-
-function stripIncompleteToolTags(text: string): string {
-  return text
-    .replace(/<studio_tool>[\s\S]*?<\/studio_tool>/g, "")
-    .replace(/<studio_tool>[\s\S]*$/g, "")
-    .trimStart();
-}
-
-function useElapsedSeconds(active: boolean, startedAt: number | null): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active || !startedAt) return;
-    setNow(Date.now());
-    const id = window.setInterval(() => setNow(Date.now()), 500);
-    return () => window.clearInterval(id);
-  }, [active, startedAt]);
-  if (!startedAt) return 0;
-  return Math.max(0, (now - startedAt) / 1000);
-}
-
-const ProcessTimeline = memo(function ProcessTimeline({
-  steps,
-  streaming,
-  status,
-  costCredits,
-  nodesById,
-  onFocusNode,
-}: {
-  steps: readonly DirectorStep[];
-  streaming: boolean;
-  status: DirectorTurnRecord["status"];
-  costCredits: string;
-  nodesById: ReadonlyMap<string, WorkflowNode>;
-  onFocusNode: (id: string) => void;
-}) {
-  const [open, setOpen] = useState(streaming);
-  const prevStreaming = useRef(streaming);
-  useEffect(() => {
-    if (streaming && !prevStreaming.current) setOpen(true);
-    prevStreaming.current = streaming;
-  }, [streaming]);
-
-  const fallbackStartRef = useRef<number | null>(null);
-  if (streaming && fallbackStartRef.current === null) {
-    fallbackStartRef.current = Date.now();
-  } else if (!streaming && fallbackStartRef.current !== null) {
-    fallbackStartRef.current = null;
-  }
-  const firstStart = steps[0]?.startedAt ?? fallbackStartRef.current;
-  const lastEnd = steps.reduce((acc, s) => Math.max(acc, s.finishedAt ?? 0), 0);
-  const liveSec = useElapsedSeconds(streaming, firstStart);
-  const totalSec = streaming
-    ? liveSec
-    : firstStart && lastEnd > firstStart
-      ? (lastEnd - firstStart) / 1000
-      : steps.reduce((sum, s) => sum + (s.durationMs ?? 0) / 1000, 0);
-
-  const runningStep = [...steps].reverse().find((s) => s.status === "running");
-  const toolCount = steps.filter((s) => s.kind === "tool").length;
-  const headerLabel = streaming
-    ? runningStep
-      ? runningStep.kind === "thinking"
-        ? "导演正在思考规划…"
-        : runningStep.title
-      : "正在连接导演模型…"
-    : status === "failed"
-      ? "调用未完成"
-      : toolCount > 0
-        ? `已完成 ${toolCount} 步工具调用`
-        : "导演思考过程";
-
-  const creditsNum = Number(costCredits) || 0;
-
-  return (
-    <div
-      className="border border-border rounded-lg bg-bg/65 overflow-hidden data-[streaming=true]:border-accent/45"
-      data-streaming={streaming}
-      data-status={status}
-    >
-      <button
-        type="button"
-        className="w-full flex items-center gap-[7px] px-2.5 py-2 border-0 bg-transparent text-fg text-meta font-medium cursor-pointer text-left"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-      >
-        <span className="inline-flex items-center text-accent" aria-hidden="true">
-          {streaming ? (
-            <Loader2 size={14} className="animate-spin motion-reduce:animate-none" />
-          ) : status === "failed" ? (
-            <XCircle size={14} className="text-danger" />
-          ) : (
-            <CheckCircle2 size={14} className="text-success" />
-          )}
-        </span>
-        <span className="flex-1 min-w-0 truncate">{headerLabel}</span>
-        <span className="text-caption text-muted tabular-nums whitespace-nowrap">
-          {totalSec > 0 ? `${totalSec.toFixed(1)}s` : ""}
-          {creditsNum > 0 ? ` · ${formatCredits(costCredits)} 积分` : ""}
-        </span>
-        {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-      </button>
-
-      {open && (
-        <ol className="list-none m-0 px-2.5 py-2 flex flex-col gap-2 border-t border-border">
-          {steps.length === 0 && streaming && (
-            <li className="flex items-start gap-2 text-meta">
-              <span className="mt-0.5 text-accent shrink-0">
-                <Brain size={13} />
-              </span>
-              <div className="flex-1 min-w-0 flex flex-col gap-1">
-                <div className="flex items-center justify-between gap-1.5">
-                  <strong className="font-medium text-meta">分析当前画布与需求…</strong>
-                </div>
-              </div>
-            </li>
-          )}
-          {steps.map((step) => (
-            <li key={step.id} className="flex items-start gap-2 text-meta" data-kind={step.kind}>
-              <span className={`mt-0.5 shrink-0 ${step.status === "running" ? "text-accent" : "text-muted"}`}>
-                {step.status === "running" ? (
-                  <Loader2 size={13} className="animate-spin motion-reduce:animate-none" />
-                ) : step.status === "failed" ? (
-                  <XCircle size={13} className="text-danger" />
-                ) : step.kind === "thinking" ? (
-                  <Brain size={13} />
-                ) : (
-                  <Wrench size={13} />
-                )}
-              </span>
-              <div className="flex-1 min-w-0 flex flex-col gap-1">
-                <div className="flex items-center justify-between gap-1.5">
-                  <strong className="font-medium text-meta">{step.title}</strong>
-                  {step.durationMs !== undefined && step.durationMs > 0 && (
-                    <span className="text-caption text-muted tabular-nums">{(step.durationMs / 1000).toFixed(1)}s</span>
-                  )}
-                </div>
-                {step.summary && <p className="m-0 text-meta text-muted leading-[1.45]">{step.summary}</p>}
-                {step.kind === "thinking" && step.detail && (
-                  <p className="m-0 text-caption leading-[1.45] text-muted bg-surface border-l-2 border-border px-2 py-[5px] rounded-sm whitespace-pre-wrap max-h-24 overflow-y-auto">
-                    {step.detail.slice(-420)}
-                  </p>
-                )}
-                {step.kind === "tool" && step.status === "failed" && step.detail && (
-                  <p className="m-0 text-meta text-danger">{step.detail}</p>
-                )}
-                {step.targetNodeIds && step.targetNodeIds.length > 0 && (
-                  <div className="flex flex-wrap gap-1 mt-0.5">
-                    {step.targetNodeIds.slice(0, 6).map((nid) => {
-                      const n = nodesById.get(nid);
-                      return (
-                        <button
-                          key={nid}
-                          type="button"
-                          className={NODE_CHIP_CLS}
-                          onClick={() => onFocusNode(nid)}
-                          title="定位到画布节点"
-                        >
-                          <Crosshair size={11} />
-                          {n ? n.label : nid.slice(0, 8)}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </li>
-          ))}
-        </ol>
-      )}
-    </div>
-  );
-});
 
 export function StudioDirectorLive(props: StudioDirectorLiveProps) {
   const {
@@ -256,14 +67,35 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
     onClose,
     onOpenSettings,
     focusSeq,
-    draftSeed,
+    draftRef,
   } = props;
 
   const { project } = view;
-  const [draft, setDraft] = useState("");
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const feedRef = useRef<HTMLDivElement>(null);
-  const stickToBottomRef = useRef(true);
+  // Persist across drawer unmounts without rerendering the graph on every keystroke.
+  const [draft, showDraft] = useState(() => draftRef.current);
+  const setDraft = useCallback((edit: SetStateAction<string>) => {
+    const next = typeof edit === "function" ? edit(draftRef.current) : edit;
+    draftRef.current = next;
+    draftRef.restored = false;
+    cacheDraft(draftRef.key, next);
+    showDraft(next);
+  }, [draftRef]);
+  const [showReferences, setShowReferences] = useState(false);
+  const [feed, setFeed] = useState<HTMLDivElement | null>(null);
+  const sending = useRef(false);
+  const stick = useMemo(createStickToBottomController, []);
+  const follow = useMemo(() => ({
+    get current() { return stick.following.current; },
+    set current(value: boolean) { stick.following.current = value; },
+    scrollToBottom: stick.scrollToBottom,
+    jumpToBottom: stick.jumpToBottom,
+    correctTo: stick.correctTo,
+    isInteracting: stick.canRestick.isInteracting,
+    onInputIdle: stick.canRestick.onInputIdle,
+    releaseUserIntent: stick.releaseUserIntent,
+  }), [stick]);
+  useEffect(() => feed ? attachWheelFence(feed, stick) : undefined, [feed, stick]);
 
   const nodesById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const selectedNodes = useMemo(
@@ -276,31 +108,25 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
   );
 
   useEffect(() => {
-    void prefetchMarkdownImpl();
+    void MessageList.preload();
   }, []);
 
   useEffect(() => {
-    if (focusSeq > 0) inputRef.current?.focus({ preventScroll: true });
-  }, [focusSeq]);
+    if (focusSeq > 0) {
+      showDraft(draftRef.current);
+      inputRef.current?.focus({ preventScroll: true });
+    }
+  }, [draftRef, focusSeq]);
 
-  useEffect(() => {
-    if (!draftSeed?.seq) return;
-    setDraft(draftSeed.text);
+  const edit = useCallback((message: ChatMessage) => {
+    setDraft(cur => cur ? cur + "\n" + message.text : message.text);
     inputRef.current?.focus({ preventScroll: true });
-  }, [draftSeed]);
-
-  useEffect(() => {
-    const el = feedRef.current;
-    if (!el || !stickToBottomRef.current) return;
-    el.scrollTop = el.scrollHeight;
-  }, [turns.length, streaming, turns.at(-1)?.text.length, turns.at(-1)?.steps.length]);
-
-  const handleFeedScroll = () => {
-    const el = feedRef.current;
-    if (!el) return;
-    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    stickToBottomRef.current = distFromBottom <= 48;
-  };
+  }, [setDraft]);
+  const quote = useCallback((message: ChatMessage) => {
+    const text = message.text.trim().split("\n").map(line => "> " + line).join("\n");
+    setDraft(cur => (cur ? cur + "\n" : "") + text + "\n");
+    inputRef.current?.focus({ preventScroll: true });
+  }, [setDraft]);
 
   const modelId =
     typeof project.settings?.directorModel === "string" && project.settings.directorModel
@@ -313,17 +139,18 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
   const pct = budgetPercent(project.spentCredits, project.reservedCredits, project.budgetCredits);
   const closed = project.status === "canceled";
 
-  const dispatchText = async (rawText: string) => {
+  const dispatchText = useCallback(async (rawText: string, fromComposer = false) => {
     const trimmed = rawText.trim();
-    if (!trimmed || streaming || closed) return;
+    if (!trimmed || trimmed.length > 8000 || streaming || closed || studioIui.actionsPending || sending.current) return false;
+    sending.current = true;
     const references: DirectorReference[] = selectedNodes.map((n) => ({
       key: `node:${n.id}`,
       kind: n.kind,
       label: n.label,
       nodeId: n.id,
     }));
-    stickToBottomRef.current = true;
-    setDraft("");
+    if (fromComposer) setDraft("");
+    if (feed) stick.jumpToBottom(feed);
     try {
       await onSend({
         text: trimmed,
@@ -331,23 +158,21 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
         references,
         autoExecute: project.autonomy === "max",
       });
+      return true;
     } catch (err) {
       const aborted = err instanceof DOMException && err.name === "AbortError";
-      if (!aborted) {
-        setDraft((cur) => (cur ? cur : trimmed));
-      }
+      if (fromComposer && !aborted) setDraft(cur => cur || trimmed);
+      return false;
+    } finally {
+      sending.current = false;
     }
-  };
+  }, [streaming, closed, studioIui.actionsPending, selectedNodes, setDraft, feed, onSend, project.autonomy, stick]);
 
-  const chatInteraction = useMemo(
-    () => ({
-      sendUserText: (text: string) => void dispatchText(text),
-      busy: streaming,
-      sessionId: `studio:${project.id}`,
-    }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [streaming, project.id, selectedNodes, project.autonomy],
-  );
+  const chatInteraction = useMemo(() => ({
+    sendUserText: (text: string) => dispatchText(text),
+    busy: streaming || closed || !!studioIui.actionsPending,
+    sessionId: "studio:" + project.id,
+  }), [dispatchText, streaming, closed, studioIui.actionsPending, project.id]);
 
   return (
     <aside
@@ -355,7 +180,7 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
       aria-label="AI 导演副驾驶"
       data-testid="studio-director-live"
     >
-      <header className="flex items-center gap-2 px-3 py-2.5 border-b border-border shrink-0">
+      <header className="flex items-center gap-2 px-3 py-2.5 border-b border-border shrink-0 pt-[max(10px,env(safe-area-inset-top,0px))]">
         <AtelierIcon name="sparkles" size={20} className="text-accent shrink-0" />
         <div className="flex flex-col min-w-0 flex-1">
           <strong className="text-body font-semibold leading-tight">导演 Copilot</strong>
@@ -371,9 +196,9 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
         </div>
         <span
           className="text-caption px-[7px] py-[2px] rounded-full bg-hover text-muted whitespace-nowrap"
-          title="全自动模式下导演可直接更新并启动节点；确认模式会先给预览卡片"
+          title="导演可以调整画布。开拍前确认模式下，生成任务由你点击启动。"
         >
-          {project.autonomy === "max" ? "自动执行" : "先确认"}
+          {project.autonomy === "max" ? "自动执行" : "开拍前确认"}
         </span>
         <button
           type="button"
@@ -387,96 +212,49 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
       </header>
 
       <div
-        ref={feedRef}
-        onScroll={handleFeedScroll}
-        className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-3.5"
+        ref={setFeed}
+        onScroll={event => stick.onScroll(event.currentTarget)}
+        onWheel={() => stick.markUserIntent()}
+        onTouchStart={() => stick.beginDirectManipulation()}
+        onTouchEnd={() => stick.endDirectManipulation()}
+        onTouchCancel={() => stick.endDirectManipulation()}
+        onKeyDown={event => { if (isScrollNavigationKey(event)) stick.markUserIntent(); }}
+        className="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain [&_[data-testid=timeline-short-list]]:space-y-3 [&_[data-testid=timeline-short-list]]:px-3 [&_[data-testid=timeline-short-list]]:py-3 [&_[data-testid=timeline-footer]]:pb-2"
       >
-        {turns.length === 0 && (
-          <section className="flex flex-col gap-2.5 p-3.5 rounded-xl border border-border bg-bg/65">
-            <div className="inline-flex items-center gap-[5px] text-caption font-semibold text-accent">
-              <Sparkles size={14} /> 实时联动画布 · 专属交互卡片
-            </div>
-            <h3 className="m-0 text-section font-semibold leading-[1.4]">
-              告诉我你想拍什么，或点选画布节点让我直接改
-            </h3>
-            <p className="m-0 text-meta leading-[1.55] text-muted">
-              导演会实时展示思考与每一步工具调用过程，在画布上同步高亮操作节点，并用交互卡片让你一键调参、对比采纳或展开工作流。
-            </p>
-            <div className="flex flex-col gap-1.5">
-              {QUICK_STARTERS.map((prompt) => (
-                <button
-                  key={prompt}
-                  type="button"
-                  className="text-left px-2.5 py-2 text-meta leading-[1.4] rounded-lg border border-border bg-surface text-fg cursor-pointer transition-colors hover:enabled:border-accent"
-                  disabled={streaming || closed}
-                  onClick={() => void dispatchText(prompt)}
-                >
-                  {prompt}
-                </button>
-              ))}
-            </div>
+        {turns.length === 0 ? (
+          <section className="flex flex-col gap-2 p-4">
+            <h3 className="m-0 text-section font-semibold">想拍什么？</h3>
+            <p className="mb-2 text-meta leading-relaxed text-muted">描述你的想法，或在画布上选中要调整的节点。点下方示例可先修改再发送。</p>
+            {QUICK_STARTERS.map(prompt => (
+              <button
+                type="button"
+                key={prompt}
+                className="text-left px-3 py-2 text-meta leading-relaxed rounded-lg border border-border bg-surface text-fg hover:enabled:border-accent"
+                disabled={streaming || closed}
+                onClick={() => {
+                  setDraft(cur => cur ? cur + " " + prompt : prompt);
+                  inputRef.current?.focus({ preventScroll: true });
+                }}
+              >{prompt}</button>
+            ))}
           </section>
+        ) : (
+          <StudioIuiContext.Provider value={studioIui}>
+            <ChatInteractionContext.Provider value={chatInteraction}>
+              <StudioDirectorMessages
+                turns={turns}
+                streaming={streaming}
+                scroller={feed}
+                follow={follow}
+                edit={edit}
+                quote={quote}
+              />
+            </ChatInteractionContext.Provider>
+          </StudioIuiContext.Provider>
         )}
-
-        <StudioIuiContext.Provider value={studioIui}>
-          <ChatInteractionContext.Provider value={chatInteraction}>
-            {turns.map((turn) => {
-              if (turn.role === "user") {
-                return (
-                  <article key={turn.id} className="flex flex-col gap-2 items-end">
-                    {turn.references.length > 0 && (
-                      <div className="flex flex-wrap justify-end gap-1">
-                        {turn.references.map((r) => (
-                          <button
-                            key={r.key}
-                            type="button"
-                            className={NODE_CHIP_CLS}
-                            onClick={() => r.nodeId && onFocusNode(r.nodeId)}
-                          >
-                            <Crosshair size={11} />
-                            {r.label}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    <div className="max-w-[92%] px-3 py-[9px] rounded-xl rounded-br-xs bg-accent text-accent-fg text-body leading-[1.5] whitespace-pre-wrap break-words">
-                      {turn.text}
-                    </div>
-                  </article>
-                );
-              }
-              const isTurnStreaming = turn.status === "streaming";
-              const cleanText = stripIncompleteToolTags(turn.text);
-              return (
-                <article key={turn.id} className="flex flex-col gap-2" data-status={turn.status}>
-                  {(turn.steps.length > 0 || isTurnStreaming) && (
-                    <ProcessTimeline
-                      steps={turn.steps}
-                      streaming={isTurnStreaming}
-                      status={turn.status}
-                      costCredits={turn.costCredits}
-                      nodesById={nodesById}
-                      onFocusNode={onFocusNode}
-                    />
-                  )}
-                  {cleanText && (
-                    <div className="text-body leading-[1.55] min-w-0">
-                      <Markdown live={isTurnStreaming} caret={isTurnStreaming}>
-                        {cleanText}
-                      </Markdown>
-                    </div>
-                  )}
-                  {!cleanText && isTurnStreaming && turn.steps.length === 0 && (
-                    <div className="text-meta text-muted px-0.5 py-1">正在等待导演响应…</div>
-                  )}
-                </article>
-              );
-            })}
-          </ChatInteractionContext.Provider>
-        </StudioIuiContext.Provider>
       </div>
 
-      <footer className="border-t border-border px-3 pt-2.5 pb-3 flex flex-col gap-2 shrink-0">
+      <footer className="border-t border-border px-3 pt-2.5 pb-[max(12px,env(safe-area-inset-bottom,0px))] flex flex-col gap-2 shrink-0">
         <div className="flex items-center gap-2 text-caption text-muted">
           <span>已用 {formatCredits(project.spentCredits)}</span>
           <span
@@ -488,28 +266,40 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
           <span>预算 {formatCredits(project.budgetCredits)}</span>
         </div>
 
-        {streamError && (
+        {draftRef.restored && !closed && (
+          <p role="status" className="text-caption text-muted">已恢复文字草稿，发送前请核对节点引用。</p>
+        )}
+        {studioIui.actionsPending && !streaming && !closed && (
+          <p role="status" className="text-meta text-muted">正在同步导演进度，你可以先写下一条指令。</p>
+        )}
+        {streamError && turns.at(-1)?.status !== "failed" && (
           <div className="text-meta text-danger px-2 py-1.5 rounded-md oc-callout-danger" role="alert">
             {streamError}
           </div>
         )}
 
         <div className="flex flex-col gap-1.5 px-2.5 py-2 border border-border rounded-lg bg-bg/60 focus-within:border-accent">
-          {selectedNodes.length > 0 && (
-            <div className="flex flex-wrap gap-1">
+          {selectedNodes.length > 3 && (
+            <button type="button" className="self-start text-meta text-muted hover:text-fg"
+              aria-expanded={showReferences} onClick={() => setShowReferences(open => !open)}>
+              已引用 {selectedNodes.length} 个节点 · {showReferences ? "收起" : "查看"}
+            </button>
+          )}
+          {selectedNodes.length > 0 && (showReferences || selectedNodes.length <= 3) && (
+            <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
               {selectedNodes.map((n) => (
                 <span
                   key={n.id}
-                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full border border-border bg-surface text-caption"
+                  className="inline-flex min-w-0 max-w-full items-center gap-0.5 px-1.5 py-0.5 rounded-full border border-border bg-surface text-caption"
                 >
                   <button
                     type="button"
-                    className="inline-flex items-center gap-[3px] border-0 bg-transparent text-fg cursor-pointer p-0 text-caption"
+                    className="inline-flex min-w-0 items-center gap-[3px] border-0 bg-transparent text-fg cursor-pointer p-0 text-caption"
                     onClick={() => onFocusNode(n.id)}
                     title={`${WORKFLOW_NODE_SPECS[n.kind].label} · 点击定位`}
                   >
-                    <Crosshair size={11} />
-                    {n.label}
+                    <Crosshair size={11} className="shrink-0" />
+                    <span className="truncate">{n.label}</span>
                   </button>
                   <button
                     type="button"
@@ -526,10 +316,10 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
 
           <textarea
             ref={inputRef}
-            className="w-full border-0 bg-transparent text-fg resize-none outline-none text-body leading-[1.45] font-sans"
+            className="w-full border-0 bg-transparent text-fg resize-none outline-none text-body leading-[1.45] font-sans [field-sizing:content] min-h-10 max-h-36 max-md:text-base"
             aria-label="导演指令"
             rows={2}
-            maxLength={4000}
+            maxLength={8000}
             disabled={closed}
             placeholder={
               closed
@@ -543,7 +333,7 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
             onKeyDown={(e) => {
               if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return;
               e.preventDefault();
-              if (!e.repeat && !streaming) void dispatchText(draft);
+              if (!e.repeat && !streaming) void dispatchText(draft, true);
             }}
           />
 
@@ -589,6 +379,7 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
             )}
 
             <div className="flex-1" />
+            {draft.length > 7600 && <span className="text-caption text-muted" role="status">{draft.length} / 8000</span>}
 
             {streaming ? (
               <button
@@ -603,8 +394,8 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
               <button
                 type="button"
                 className="inline-flex items-center justify-center size-[30px] rounded-md border-0 bg-accent text-accent-fg cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                disabled={!draft.trim() || closed}
-                onClick={() => void dispatchText(draft)}
+                disabled={!draft.trim() || draft.length > 8000 || closed || studioIui.actionsPending}
+                onClick={() => void dispatchText(draft, true)}
                 aria-label="发送给导演"
                 title="Enter 发送，Shift+Enter 换行"
               >

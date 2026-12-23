@@ -20,7 +20,10 @@ import { useBlobUrl } from "../../hooks/useBlobUrl";
 import { useSignedSrc } from "../../hooks/useSignedMedia";
 import { needsSignedSrc } from "../../lib/chat/media";
 import { studioErrorText } from "../../lib/studio/api";
+import { workflowResultUncertain } from "../../lib/studio/format";
+import { isActiveNode, needsRun, legacyStoryboardCopies } from "../../lib/studio/workflowProposal";
 import { finalFilms } from "../../lib/studio/final";
+import { takeMediaKind } from "../../lib/studio/model";
 import { studioHref } from "../../lib/studio/path";
 import { ACTIVE_STATUSES, type StudioStatus, type StudioTake } from "../../lib/studio/types";
 import type { AuthSession } from "../../lib/types";
@@ -63,12 +66,7 @@ function defaultOutputLabel(kind: StudioProjectCardOutput["kind"]): string {
 }
 
 function takeToOutput(take: StudioTake, label?: string): StudioProjectCardOutput {
-  const kind: StudioProjectCardOutput["kind"] =
-    take.ownerKind === "final" || take.ownerKind === "shot_video"
-      ? "video"
-      : take.ownerKind === "line" || take.ownerKind === "music"
-        ? "audio"
-        : "image";
+  const kind = takeMediaKind(take);
   return {
     kind,
     label: label ?? (take.ownerKind === "final" ? "成片" : defaultOutputLabel(kind)),
@@ -326,10 +324,15 @@ export function StudioProjectCardBlock({
     });
   }, [outputs]);
 
-  const nodes = liveView?.workflow?.nodes ?? [];
-  const doneNodes = nodes.filter((n) => n.status === "succeeded").length;
-  const runningNodes = nodes.filter((n) => n.status === "queued" || n.status === "running");
-  const dirtyNodes = nodes.filter((n) => n.stale || n.status === "idle" || n.status === "failed");
+  const nodes = useMemo(() => {
+    if (!liveView?.workflow) return [];
+    const { nodes, edges } = liveView.workflow;
+    const { hidden: copies } = legacyStoryboardCopies(nodes, edges, liveView.takes);
+    return copies.size ? nodes.filter(n => !copies.has(n.id)) : nodes;
+  }, [liveView]);
+  const doneNodes = nodes.filter(n => n.status === "succeeded" && !n.stale).length;
+  const runningNodes = nodes.filter(isActiveNode);
+  const dirtyNodes = nodes.filter(needsRun);
   const overallPct =
     nodes.length > 0
       ? Math.round(
@@ -356,7 +359,7 @@ export function StudioProjectCardBlock({
   const allowAction = (name: "open_canvas" | "open_timeline" | "export" | "run_dirty") =>
     !hasExplicitActions || spec.actions!.includes(name);
 
-  const canWrite = !readOnly && !streaming && Boolean(effectiveProjectId) && !bridge.unavailableNote;
+  const canWrite = !readOnly && !streaming && Boolean(effectiveProjectId) && !bridge.unavailableNote && !bridge.actions?.actionsPending;
   const canNavigateStudio = !readOnly && !streaming && Boolean(effectiveProjectId) && (bridge.inStudio || Boolean(bridge.auth));
 
   const showExportBtn =
@@ -369,8 +372,8 @@ export function StudioProjectCardBlock({
     canWrite &&
     Boolean(bridge.actions) &&
     allowAction("run_dirty") &&
-    !isRunning &&
-    (hasExplicitActions ? spec.actions!.includes("run_dirty") : dirtyNodes.length > 0);
+    !isRunning && rawStatus !== "paused" && rawStatus !== "canceled" &&
+    dirtyNodes.length > 0 && !dirtyNodes.some(n => workflowResultUncertain(n.lastError));
 
   const handleExport = async () => {
     if (!bridge.requestExport || busyAction) return;
@@ -388,12 +391,12 @@ export function StudioProjectCardBlock({
   };
 
   const handleRunDirty = async () => {
-    if (!bridge.actions || busyAction) return;
+    if (!bridge.actions || busyAction || !showRunDirtyBtn) return;
     setBusyAction("run");
     setActionError(null);
     setActionNotice(null);
     try {
-      await bridge.actions.runNodes("dirty");
+      await bridge.actions.runNodes("dirty", dirtyNodes.map(n => n.id));
       setActionNotice("已启动待生成节点");
     } catch (err) {
       setActionError(studioErrorText(err));

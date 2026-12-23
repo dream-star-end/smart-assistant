@@ -515,7 +515,7 @@ export function fitWorkflowCamera(
   const availH = Math.max(120, viewport.height - padding.top - padding.bottom);
   const spanW = Math.max(1, maxX - minX);
   const spanH = Math.max(1, maxY - minY);
-  const k = Math.max(0.25, Math.min(1.15, availW / spanW, availH / spanH));
+  const k = Math.max(0.08, Math.min(1.08, availW / spanW, availH / spanH));
   const x = padding.left + (availW - (minX + maxX) * k) / 2;
   const y = padding.top + (availH - (minY + maxY) * k) / 2;
   return { x, y, k };
@@ -526,7 +526,7 @@ export function zoomWorkflowCamera(
   cam: WorkflowCamera,
   screenPoint: Point2D,
   nextScale: number,
-  minScale = 0.2,
+  minScale = 0.08,
   maxScale = 2.4,
 ): WorkflowCamera {
   const k = Math.max(minScale, Math.min(maxScale, nextScale));

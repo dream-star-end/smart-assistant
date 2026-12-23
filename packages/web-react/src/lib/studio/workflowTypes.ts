@@ -303,6 +303,7 @@ export interface TimelineAudioTrack {
 }
 
 export interface WorkflowTimeline {
+  composeNodeId?: string;
   clips: TimelineClip[];
   audioTracks: TimelineAudioTrack[];
   subtitles: "burn" | "srt" | "none";
@@ -341,6 +342,7 @@ export interface WorkflowTemplate {
 export interface DirectorStep {
   id: string;
   kind: "thinking" | "tool" | "node";
+  textOffset?: number;
   title: string;
   tool?: string;
   status: "running" | "done" | "failed";
@@ -406,17 +408,23 @@ export interface WorkflowGraphPatch {
   deleteEdgeIds?: string[];
   timeline?: WorkflowTimeline;
   autoStale?: boolean;
+  expectedNodeIds?: string[];
 }
 
 export type DirectorSseEvent =
   | { type: "turn_start"; userTurnId: string; assistantTurnId: string; model: string }
-  | { type: "thinking_delta"; stepId: string; delta: string }
-  | { type: "tool_start"; stepId: string; tool: string; title: string; targetNodeIds?: string[]; summary?: string }
+  | { type: "thinking_delta"; stepId: string; delta: string; textOffset?: number; startedAt?: number }
+  | { type: "tool_start"; stepId: string; textOffset?: number; startedAt?: number; tool: string; title: string; targetNodeIds?: string[]; summary?: string }
   | {
       type: "tool_result";
       stepId: string;
       tool: string;
-      ok: boolean;
+      ok?: boolean;
+      status?: "done" | "failed";
+      title?: string;
+      textOffset?: number;
+      finishedAt?: number;
+      detail?: string;
       summary: string;
       targetNodeIds?: string[];
       durationMs?: number;
@@ -427,7 +435,9 @@ export type DirectorSseEvent =
   | { type: "text_delta"; delta: string }
   | {
       type: "turn_done";
-      assistantTurnId: string;
+      turnId?: string;
+      assistantTurnId?: string;
+      error?: string;
       status: "done" | "failed" | "canceled";
       costCredits: string;
       steps: DirectorStep[];

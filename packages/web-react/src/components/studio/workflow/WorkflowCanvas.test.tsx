@@ -311,6 +311,27 @@ describe("WorkflowCanvas", () => {
     expect(onAskDirector).toHaveBeenCalledTimes(1);
   });
 
+  test("OCV5-1572: renders model-only storyboard defaults and the actual duration without writing the node", () => {
+    const patch = vi.fn();
+    render(
+      <WorkflowCanvas
+        auth={makeAuth()}
+        view={makeView()}
+        providers={SAMPLE_PROVIDERS}
+        nodes={[makeNode("video", "gen_video", { config: { model: "veo-3", durationSec: 4 } })]}
+        edges={[]}
+        selectedNodeIds={[]}
+        onSelectNodes={vi.fn()}
+        onPatchGraph={patch}
+        onRunNodes={vi.fn()}
+      />,
+    );
+    expect(screen.getByLabelText("生视频模型")).toHaveValue("flow-video::veo-3");
+    expect(screen.getByRole("button", { name: "4s" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText(/已离线/)).toBeNull();
+    expect(patch).not.toHaveBeenCalled();
+  });
+
   test("renders nodes, director highlight, run triggers, error banner, and compare slot switch", () => {
     const onRunNodes = vi.fn();
     const onPatchGraph = vi.fn();
@@ -1090,6 +1111,56 @@ describe("WorkflowCanvas", () => {
 });
 
 describe("StudioTimelineEditor", () => {
+  test("OCV5-1572: initial track contains only this cut's inputs; other versions remain opt-in", async () => {
+    const renderCut = (preferredComposeId?: string, saved?: WorkflowTimeline) => {
+      const onExportCompose = vi.fn();
+      const ui = render(
+        <StudioTimelineEditor
+          auth={makeAuth()}
+          view={makeView()}
+          nodes={[
+            makeNode("other", "gen_video", { label: "另一版", config: { durationSec: 8 } }),
+            makeNode("a", "gen_video", { label: "穿云", config: { durationSec: 5 } }),
+            makeNode("b", "gen_video", { label: "天宫", config: { durationSec: 5 } }),
+            makeNode("other-voice", "gen_tts", { label: "另一段旁白" }),
+            makeNode("draft", "compose_cut", { label: "草稿合成" }),
+            makeNode("done", "compose_cut", { label: "本片合成", activeTakeId: "movie", status: "succeeded" }),
+          ]}
+          edges={[
+            makeEdge("e1", "other", "video", "draft", "video"),
+            makeEdge("e2", "a", "video", "done", "video"),
+            makeEdge("e3", "b", "video", "done", "video"),
+            makeEdge("e4", "other-voice", "audio", "draft", "audio"),
+          ]}
+          preferredComposeId={preferredComposeId}
+          timeline={saved ?? { clips: [], audioTracks: [], subtitles: "burn", resolution: "1080p" }}
+          onSaveTimeline={vi.fn()}
+          onExportCompose={onExportCompose}
+        />,
+      );
+      return { ui, onExportCompose };
+    };
+    const film = renderCut();
+    expect(screen.getByText(/总时长 0:10/)).toBeInTheDocument();
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "另一版" })).toBeVisible();
+    fireEvent.click(screen.getByText("合成导出成片"));
+    await waitFor(() => expect(film.onExportCompose).toHaveBeenCalledTimes(1));
+    const [id, cut] = film.onExportCompose.mock.calls[0] as [string, WorkflowTimeline];
+    expect(id).toBe("done");
+    expect(cut.composeNodeId).toBe("done");
+    expect(cut.clips.map(c => c.nodeId)).toEqual(["a", "b"]);
+    expect(cut.audioTracks).toHaveLength(0);
+    film.ui.unmount();
+    const draft = renderCut("draft", cut);
+    expect(screen.getByText(/总时长 0:08/)).toBeInTheDocument();
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    fireEvent.click(screen.getByText("合成导出成片"));
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(draft.onExportCompose).not.toHaveBeenCalled();
+  });
+
   test("supports clip reordering, in/out trimming, transition change, audio gain/ducking, and save/export", async () => {
     const onSaveTimeline = vi.fn();
     const onExportCompose = vi.fn();

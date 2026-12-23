@@ -41,7 +41,8 @@ import {
   UPLOAD_AUDIO_TYPES,
   UPLOAD_IMAGE_TYPES,
 } from "../../lib/studio/api";
-import { buildStoryboardWorkflowPatch, materializeWorkflowPatch } from "../../lib/studio/storyboardExpand";
+import { directorInProgress } from "../../lib/studio/directorMessages";
+import { buildStoryboardWorkflowPatch, saveWorkflowProposal } from "../../lib/studio/storyboardExpand";
 import type {
   StudioAssetBindPayload,
   StudioIuiActions,
@@ -50,11 +51,14 @@ import type {
 } from "../../lib/studio/iuiContext";
 import type { StudioPage, StudioRoute } from "../../lib/studio/path";
 import type { ProviderInfo, ProvidersView, StudioProject, StudioProjectView } from "../../lib/studio/types";
+import { isActiveNode, legacyStoryboardCopies, needsRun } from "../../lib/studio/workflowProposal";
 import type { WorkflowGraphView } from "../../lib/studio/workflowTypes";
 import type { AuthSession } from "../../lib/types";
 import { StudioTakeCompareBlock } from "../iui/StudioWorkflowBlocks";
 import { StudioIuiContext } from "../../lib/studio/iuiContext";
-import { StudioDirectorLive } from "./StudioDirectorLive";
+import { cacheDraft, readDraft } from "./directorDraft";
+import { layoutKey } from "./StudioCanvasLayout";
+import { StudioDirectorLive, type StudioDirectorLiveProps } from "./StudioDirectorLive";
 import { BriefPage } from "./pages/Brief";
 import { FinalPage } from "./pages/Final";
 import { StudioTimelineEditor } from "./workflow/StudioTimelineEditor";
@@ -370,15 +374,25 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
   );
   const [healthOpen, setHealthOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [showDraftCopies, setShowDraftCopies] = useState(false);
+  const [startingBatch, setStartingBatch] = useState(false);
   const [directorOpen, setDirectorOpen] = useState(!compact);
   const [directorWidth, setDirectorWidth] = useState<number>(() =>
-    typeof window !== "undefined" && window.innerWidth <= 1360 ? 330 : 390,
+    typeof window !== "undefined" && window.innerWidth <= 1200 ? 340 : 390,
   );
   const [timelineDirty, setTimelineDirty] = useState(false);
+  const [timelineTarget, setTimelineTarget] = useState<string>();
   const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
   const [focusReq, setFocusReq] = useState<WorkflowFocusRequest | null>(null);
   const [directorFocusSeq, setDirectorFocusSeq] = useState(0);
-  const [draftSeed, setDraftSeed] = useState<{ seq: number; text: string } | null>(null);
+  const draftStore = useRef<StudioDirectorLiveProps["draftRef"] | null>(null);
+  if (!draftStore.current) {
+    const scope = layoutKey(auth.snapshot().token, projectId);
+    const key = scope ? scope + ":workflow-director-text" : null;
+    const current = readDraft(key, 8000);
+    draftStore.current = { key, current, restored: !!current };
+  }
+  const directorDraft = draftStore.current;
   const [compareNodeId, setCompareNodeId] = useState<string | null>(null);
   const [toast, setToast] = useState<string>("");
   const directorRef = useRef<HTMLDivElement>(null);
@@ -410,9 +424,9 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
 
   // Escape closes any open modal, popover, or narrow-screen menu.
   useEffect(() => {
-    if (!overlay && !compareNodeId && !moreMenuOpen) return;
+    if (!overlay && !compareNodeId && !moreMenuOpen && !(compact && directorOpen)) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.defaultPrevented) return;
       if (compareNodeId) {
         setCompareNodeId(null);
       } else if (overlay) {
@@ -423,11 +437,13 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
         );
       } else if (moreMenuOpen) {
         setMoreMenuOpen(false);
+      } else if (compact) {
+        setDirectorOpen(false);
       }
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [overlay, compareNodeId, moreMenuOpen, mode, navigate, projectId]);
+  }, [overlay, compareNodeId, moreMenuOpen, mode, navigate, projectId, compact, directorOpen]);
 
   // Outside click closes narrow-screen "更多" dropdown.
   useEffect(() => {
@@ -495,26 +511,53 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
     [wf.templates],
   );
 
-  const dirtyCount = useMemo(
-    () => wf.nodes.filter((n) => n.stale || n.status === "idle" || n.status === "failed").length,
-    [wf.nodes],
+  const { hidden: copies, results } = useMemo(
+    () => legacyStoryboardCopies(wf.nodes, wf.edges, view.takes),
+    [wf.nodes, wf.edges, view.takes],
   );
-  const runningCount = useMemo(
-    () => wf.nodes.filter((n) => n.status === "queued" || n.status === "running").length,
-    [wf.nodes],
-  );
+  const hideCopies = !showDraftCopies && copies.size > 0;
+  const canvasNodes = useMemo(() => hideCopies ? wf.nodes.filter(n => !copies.has(n.id)) : wf.nodes,
+    [copies, hideCopies, wf.nodes]);
+  const canvasEdges = useMemo(() => hideCopies
+    ? wf.edges.filter(e => !copies.has(e.sourceNodeId) && !copies.has(e.targetNodeId)) : wf.edges,
+    [copies, hideCopies, wf.edges]);
+  const directing = wf.streaming || directorInProgress(wf.directorTurns);
+  const dirtyIds = wf.nodes.filter(n => needsRun(n) && !copies.has(n.id)).map(n => n.id);
+  const dirtyCount = dirtyIds.length;
+  const runningCount = wf.nodes.filter(isActiveNode).length;
+  const runPending = async () => {
+    if (startingBatch || runningCount || !dirtyCount || directing) return;
+    if (copies.size && !window.confirm(
+      "已有成片不会重做，重复草稿也会跳过。要运行其他 " + dirtyCount + " 个待更新节点吗？生成可能消耗积分。",
+    )) return;
+    setStartingBatch(true);
+    try {
+      // Never pass an empty scope; it means the whole project on the server.
+      await wf.runNodes("dirty", dirtyIds, true);
+    } catch (err) {
+      handleActionError(err);
+    } finally {
+      setStartingBatch(false);
+    }
+  };
 
-  const focusNode = useCallback(
-    (nodeId: string) => {
+  const focusNodes = useCallback(
+    (nodeIds: string[], reveal = true) => {
+      if (!nodeIds.length) return;
       if (mode !== "workflow") {
+        if (timelineDirty && !window.confirm("时间轴有未保存的剪辑，确定返回工作流画布吗？")) return;
+        setTimelineDirty(false);
         setMode("workflow");
         navigate({ kind: "project", id: projectId, page: "board" }, true);
       }
-      setSelectedNodeIds([nodeId]);
-      setFocusReq((prev) => ({ nodeId, seq: (prev?.seq ?? 0) + 1 }));
+      if (nodeIds.some(id => copies.has(id))) setShowDraftCopies(true);
+      setSelectedNodeIds(nodeIds);
+      setFocusReq(prev => ({ nodeIds, seq: (prev?.seq ?? 0) + 1 }));
+      if (compact && reveal) setDirectorOpen(false);
     },
-    [mode, navigate, projectId],
+    [mode, navigate, projectId, compact, timelineDirty, copies],
   );
+  const focusNode = useCallback((id: string) => focusNodes([id]), [focusNodes]);
 
   const handleUploadAsset = useCallback(
     async (file: File) => {
@@ -553,29 +596,17 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
 
   const applyWorkflowPatchAction = useCallback(
     async (patch: StudioWorkflowPatchPayload) => {
-      const { deleteNodeIds, upsertNodes, upsertEdges, nodeIds } = materializeWorkflowPatch(
-        patch,
-        wf.nodes,
-        nextId,
-      );
-
-      await wf.patchGraph({
-        deleteNodeIds,
-        upsertNodes,
-        upsertEdges,
-      });
-
-      if (nodeIds.length > 0) {
-        setMode("workflow");
-        setSelectedNodeIds(nodeIds);
-        setFocusReq((prev) => ({ nodeIds, seq: (prev?.seq ?? 0) + 1 }));
+      try {
+        const saved = await saveWorkflowProposal(patch, wf.nodes, wf.edges, wf.patchGraph);
+        focusNodes(saved.nodeIds, false);
+        return saved;
+      } catch (err) {
+        // Includes a lost PATCH acknowledgement. Reconcile before offering another write.
+        refresh();
+        throw err;
       }
-      if (patch.autoRun && nodeIds.length > 0) {
-        await wf.runNodes("dirty", nodeIds);
-      }
-      return { nodeIds };
     },
-    [wf],
+    [wf, focusNodes, refresh],
   );
 
   const expandStoryboardAction = useCallback(
@@ -583,7 +614,7 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
       title?: string;
       aspect?: string;
       shots: StudioStoryboardExpandShot[];
-      autoRun?: boolean;
+      proposalKey?: string;
     }) =>
       applyWorkflowPatchAction(
         buildStoryboardWorkflowPatch({
@@ -591,7 +622,7 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
           aspect: input.aspect,
           defaultAspect: project.aspect,
           shots: input.shots,
-          autoRun: input.autoRun,
+          proposalKey: input.proposalKey,
         }),
       ),
     [project.aspect, applyWorkflowPatchAction],
@@ -669,13 +700,20 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
       nodes: wf.nodes,
       edges: wf.edges,
       focusNode,
+      focusNodes,
+      actionsPending: directing || project.status === "canceled",
       applyWorkflowPatch: applyWorkflowPatchAction,
       updateNodeParams: async (nodeId, configPatch, runAfter) => {
         await wf.patchGraph({ upsertNodes: [{ id: nodeId, config: configPatch }] });
         if (runAfter) await wf.runNodes("single", [nodeId]);
       },
       runNodes: async (runMode, nodeIds) => {
-        await wf.runNodes(runMode, nodeIds);
+        try {
+          await wf.runNodes(runMode, nodeIds, runMode === "dirty" && !!nodeIds?.length);
+        } catch (err) {
+          refresh();
+          throw err;
+        }
       },
       selectTake: async (nodeId, takeId) => {
         await wf.selectTake(nodeId, takeId);
@@ -689,7 +727,11 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
       view,
       providers,
       wf,
+      directing,
+      project.status,
+      refresh,
       focusNode,
+      focusNodes,
       applyWorkflowPatchAction,
       expandStoryboardAction,
       bindAssetAction,
@@ -721,7 +763,7 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
   const handleResizePointerMove = (e: PointerEvent<HTMLDivElement>) => {
     if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
     const right = directorRef.current?.getBoundingClientRect().right;
-    if (right) setDirectorWidth(Math.min(560, Math.max(320, right - e.clientX)));
+    if (right) setDirectorWidth(Math.min(560, Math.max(320, Math.round(right - e.clientX))));
   };
 
   return (
@@ -772,7 +814,10 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
             type="button"
             className={`${SWS_MODE_BTN} max-[640px]:px-2 max-[640px]:text-meta`}
             aria-pressed={mode === "timeline"}
-            onClick={() => switchMode("timeline")}
+            onClick={() => {
+              setTimelineTarget(selectedNodeIds.length === 1 ? selectedNodeIds[0] : undefined);
+              switchMode("timeline");
+            }}
           >
             <Film size={15} className="shrink-0" />
             <span className="max-[520px]:hidden">时间轴精剪</span>
@@ -803,11 +848,9 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
           <button
             type="button"
             className="inline-flex items-center gap-[5px] h-[30px] px-3 max-[640px]:px-2 rounded-md border-0 bg-accent text-accent-fg text-meta font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-default shrink-0"
-            disabled={wf.nodes.length === 0 || runningCount > 0}
-            onClick={() => {
-              void wf.runNodes("dirty").catch(handleActionError);
-            }}
-            title="按依赖顺序运行全部待更新或未生成的节点"
+            disabled={!dirtyCount || runningCount > 0 || startingBatch || directing || project.status === "canceled" || project.status === "paused"}
+            onClick={() => void runPending()}
+            title={copies.size ? "按依赖顺序运行待更新节点，跳过已完成分镜的重复草稿" : "按依赖顺序运行全部待更新或未生成的节点"}
           >
             <Play size={14} className="shrink-0" />
             <span className="max-[520px]:hidden">
@@ -934,6 +977,33 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
         </div>
       </header>
 
+      {copies.size > 0 && mode === "workflow" && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-surface px-3 py-1.5 text-meta text-muted">
+          <span>{hideCopies ? "已收起" : "已显示"} {copies.size} 个重复草稿节点，批量运行会跳过。</span>
+          <div className="flex shrink-0 flex-wrap justify-end gap-3 max-md:flex-col max-md:gap-1">
+            {dirtyCount > 0 && (
+              <button type="button" className="text-accent hover:underline" onClick={() => focusNodes(dirtyIds)}>
+                查看待更新 ({dirtyCount})
+              </button>
+            )}
+            <button type="button" className="text-accent hover:underline" onClick={() => focusNodes(results)}>
+              定位成片组
+            </button>
+            <button type="button" className="text-accent hover:underline" aria-expanded={!hideCopies}
+              onClick={() => {
+                if (hideCopies) focusNodes([...copies]);
+                else {
+                  setShowDraftCopies(false);
+                  setSelectedNodeIds(prev => prev.filter(id => !copies.has(id)));
+                  setFocusReq(prev => ({ nodeIds: results, seq: (prev?.seq ?? 0) + 1 }));
+                }
+              }}>
+              {hideCopies ? "查看草稿" : "收起草稿"}
+            </button>
+          </div>
+        </div>
+      )}
+
       {pollDegraded && (
         <div
           className="px-3 py-1.5 border-b border-warning/30 bg-warning-soft text-warning text-meta flex items-center justify-between gap-2 shrink-0"
@@ -966,12 +1036,13 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
                 auth={auth}
                 view={view}
                 providers={providers}
-                nodes={wf.nodes}
-                edges={wf.edges}
+                nodes={canvasNodes}
+                edges={canvasEdges}
                 templates={allTemplates}
                 selectedNodeIds={selectedNodeIds}
                 directorFocusNodeIds={wf.directorFocusNodeIds}
                 focusRequest={focusReq}
+                initialFocusIds={hideCopies ? results : undefined}
                 onSelectNodes={setSelectedNodeIds}
                 onPatchGraph={wf.patchGraph}
                 onRunNodes={wf.runNodes}
@@ -984,9 +1055,15 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
                   if (nodeId) setSelectedNodeIds([nodeId]);
                   setDirectorOpen(true);
                   setDirectorFocusSeq((s) => s + 1);
-                  if (prompt) setDraftSeed((prev) => ({ seq: (prev?.seq ?? 0) + 1, text: prompt }));
+                  if (prompt) {
+                    directorDraft.current += (directorDraft.current ? "\n" : "") + prompt;
+                    cacheDraft(directorDraft.key, directorDraft.current);
+                  }
                 }}
-                onOpenTimeline={() => switchMode("timeline")}
+                onOpenTimeline={id => {
+                  setTimelineTarget(id);
+                  switchMode("timeline");
+                }}
                 onOpenCompare={(nid) => setCompareNodeId(nid)}
                 onError={handleActionError}
               />
@@ -996,8 +1073,9 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
               <StudioTimelineEditor
                 auth={auth}
                 view={view}
-                nodes={wf.nodes}
-                edges={wf.edges}
+                nodes={canvasNodes}
+                edges={canvasEdges}
+                preferredComposeId={timelineTarget}
                 timeline={wf.timeline}
                 onSaveTimeline={async (nextTimeline) => {
                   try {
@@ -1140,12 +1218,12 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
         {directorOpen && (
           <>
             <div
-              className="hidden max-[900px]:block fixed inset-0 bg-black/40 z-30"
+              className="hidden max-lg:block fixed inset-0 bg-black/40 z-30"
               aria-hidden="true"
               onClick={() => setDirectorOpen(false)}
             />
             <div
-              className="w-[var(--sws-director-w,390px)] min-[901px]:max-w-[30vw] shrink-0 min-h-0 relative flex [&>aside]:flex-1 [&>aside]:min-w-0 max-[900px]:fixed max-[900px]:inset-y-0 max-[900px]:right-0 max-[900px]:w-[min(360px,88vw)] max-[900px]:z-40 max-[900px]:shadow-float"
+              className="w-[var(--sws-director-w,390px)] lg:max-w-[min(42vw,560px)] shrink-0 min-h-0 relative flex [&>aside]:flex-1 [&>aside]:min-w-0 max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:w-[min(420px,calc(100vw-24px))] max-lg:z-40 max-lg:shadow-float"
               ref={directorRef}
             >
               {!compact && (
@@ -1154,6 +1232,16 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
                   role="separator"
                   aria-orientation="vertical"
                   aria-label="调整导演面板宽度"
+                  tabIndex={0}
+                  aria-valuemin={320}
+                  aria-valuemax={560}
+                  aria-valuenow={directorWidth}
+                  onKeyDown={event => {
+                    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                    event.preventDefault();
+                    const delta = event.key === "ArrowLeft" ? 20 : -20;
+                    setDirectorWidth(w => Math.min(560, Math.max(320, w + delta)));
+                  }}
                   onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
                   onPointerMove={handleResizePointerMove}
                 />
@@ -1161,7 +1249,7 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
               <StudioDirectorLive
                 view={view}
                 providers={providers}
-                nodes={wf.nodes}
+                nodes={canvasNodes}
                 selectedNodeIds={selectedNodeIds}
                 turns={wf.directorTurns}
                 streaming={wf.streaming}
@@ -1174,7 +1262,7 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
                 onClose={() => setDirectorOpen(false)}
                 onOpenSettings={() => toggleOverlay("settings")}
                 focusSeq={directorFocusSeq}
-                draftSeed={draftSeed}
+                draftRef={directorDraft}
               />
             </div>
           </>

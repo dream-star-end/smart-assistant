@@ -39,6 +39,7 @@ import {
 } from '../media-studio/workflow/directorStream.js'
 import {
   StudioWorkflowRunner,
+  collectUpstreamInputs,
   enqueueWorkflowRun,
   executeWorkflowNodeTask,
   failWorkflowNodeTask,
@@ -665,7 +666,8 @@ function createMemoryWorkflowDb(initial?: {
       const list = [...turns.values()].sort(
         (a, b) => a.created_at.getTime() - b.created_at.getTime(),
       )
-      return { rows: list, rowCount: list.length }
+      const rows = (sql.includes('created_at DESC') ? list.reverse() : list).slice(0, 80)
+      return { rows, rowCount: rows.length }
     }
     if (sql.startsWith('INSERT INTO studio_director_turns(')) {
       const now = new Date()
@@ -1167,6 +1169,230 @@ describe('Media Studio live director SSE stream & tool loop', () => {
     assert.equal(parser.toolCalls[0]?.call?.tool, 'inspect_workspace')
   })
 
+  it('OCV5-1572: repeated director patch reuses the graph, preserves edits and rejects a stale card snapshot', async () => {
+    const db = createMemoryWorkflowDb()
+    const store = new StudioWorkflowStore(db.pool)
+    db.project.brief = ''
+    const ctx = { pool: db.pool, store, userId: USER_ID, projectId: PROJECT_ID }
+    const proposal = {
+      tool: 'apply_workflow_patch' as const,
+      args: {
+        nodes: [
+          { refId: 'p', kind: 'source_prompt', label: '开场', config: { text: '日出' } },
+          { refId: 'i', kind: 'gen_image', label: '云海' },
+        ],
+        edges: [{ sourceRef: 'p', sourcePort: 'text', targetRef: 'i', targetPort: 'text' }],
+      },
+    }
+    const first = await executeDirectorTool(proposal, ctx)
+    assert.ok(first.ok)
+    const repeat = await executeDirectorTool(proposal, ctx)
+    assert.ok(repeat.ok)
+    assert.deepEqual(repeat.targetNodeIds, first.targetNodeIds)
+    assert.equal(db.nodes.size, 2)
+    assert.equal(db.edges.size, 1)
+    const snapshot = { expectedNodeIds: [], upsertNodes: [{ kind: 'gen_image' as const, label: '迟到的副本' }] }
+    await assert.rejects(store.patchGraph(USER_ID, PROJECT_ID, snapshot), /画布已变化/)
+    assert.equal(db.nodes.size, 2)
+    const [pid] = first.targetNodeIds!
+    await store.patchGraph(USER_ID, PROJECT_ID, { upsertNodes: [{ id: pid!, config: { text: '手工改过' } }] })
+    const changed = await executeDirectorTool(proposal, ctx)
+    assert.equal(changed.ok, false)
+    assert.equal(db.nodes.get(pid!)?.config.text, '手工改过')
+    assert.equal(db.nodes.size, 2)
+    const branch = await executeDirectorTool({
+      ...proposal, args: { ...proposal.args, nodes: proposal.args.nodes.map(n => ({ ...n, label: n.label + ' B' })) },
+    }, ctx)
+    assert.ok(branch.ok)
+    assert.equal(db.nodes.size, 4)
+    assert.equal(db.edges.size, 2)
+  })
+
+  it('OCV5-1572: composition uses proposal order even when persisted edges arrive backwards', async () => {
+    const secondId = 'aaaaaaaa-0006-4000-8000-000000000006'
+    const db = createMemoryWorkflowDb()
+    db.project.brief = ''
+    const store = new StudioWorkflowStore(db.pool)
+    const saved = await store.patchGraph(USER_ID, PROJECT_ID, {
+      upsertNodes: [
+        { id: VID1_ID, kind: 'gen_video', label: '远景' },
+        { id: secondId, kind: 'gen_video', label: '特写' },
+        { id: CMP_ID, kind: 'compose_cut', label: '成片' },
+      ],
+      upsertEdges: [VID1_ID, secondId].map(sourceNodeId => ({
+        sourceNodeId, sourcePort: 'video', targetNodeId: CMP_ID, targetPort: 'video',
+      })),
+      timeline: { composeNodeId: CMP_ID, clips: [], audioTracks: [], resolution: '1080p', subtitles: 'burn' },
+    })
+    assert.equal(saved.timeline.composeNodeId, CMP_ID)
+    const graph = await store.getGraph(USER_ID, PROJECT_ID)
+    const cut = graph.nodes.find(n => n.id === CMP_ID)!
+    assert.deepEqual(cut.config.videoOrder, [VID1_ID, secondId])
+    const primary = graph.nodes.find(n => n.id === VID1_ID)!
+    const second = graph.nodes.find(n => n.id === secondId)!
+    primary.outputData = { blobSha: 'a'.repeat(64), mediaKind: 'video' }
+    second.outputData = { blobSha: 'b'.repeat(64), mediaKind: 'video' }
+    const reverse = graph.edges.slice().reverse()
+    const order = async () => (await collectUpstreamInputs(db.pool, PROJECT_ID, CMP_ID, graph.nodes, reverse))
+      .videos.map(v => v.nodeId)
+    assert.deepEqual(await order(), [VID1_ID, secondId])
+    delete cut.config.videoOrder
+    primary.label = '镜1 · 穿云入天门 视频'
+    second.label = '镜2 · 凌空见天阙 视频'
+    assert.deepEqual(await order(), [VID1_ID, secondId])
+    second.label = '另一分支'
+    assert.deepEqual(await order(), [secondId, VID1_ID])
+  })
+
+  it('OCV5-1572: rewiring invalidates the old output, but replaying exactly that wire is a no-op', async () => {
+    const db = createMemoryWorkflowDb({
+      nodes: [
+        makeNodeRow(P1_ID, 'source_prompt', '提示词', {}, 'succeeded'),
+        makeNodeRow(IMGA_ID, 'gen_image', '首帧', {}, 'succeeded'),
+        makeNodeRow(VID1_ID, 'gen_video', '镜头', {}, 'succeeded'),
+      ],
+      edges: [makeEdgeRow('e1', IMGA_ID, 'image', VID1_ID, 'image')],
+    })
+    const store = new StudioWorkflowStore(db.pool)
+    const change = { upsertEdges: [{ sourceNodeId: P1_ID, sourcePort: 'text', targetNodeId: IMGA_ID, targetPort: 'text' }] }
+    const saved = await store.patchGraph(USER_ID, PROJECT_ID, change)
+    assert.deepEqual(new Set(saved.staleNodeIds), new Set([IMGA_ID, VID1_ID]))
+    assert.equal(saved.nodes.find(n => n.id === IMGA_ID)?.stale, true)
+    assert.deepEqual((await store.patchGraph(USER_ID, PROJECT_ID, change)).staleNodeIds, [])
+  })
+
+  it('OCV5-1572: concurrent director requests cannot bill or append duplicate turns, later sends still work', async () => {
+    const db = createMemoryWorkflowDb()
+    const store = new StudioWorkflowStore(db.pool)
+    const send = () => streamStudioDirector({
+      res: makeFakeSseResponse().res, pool: db.pool, store, userId: USER_ID, projectId: PROJECT_ID, text: '只看画布',
+    })
+    const first = send()
+    await assert.rejects(send(), { code: 'STUDIO_DIRECTOR_BUSY' })
+    await first
+    assert.equal(db.turns.size, 2)
+    await send()
+    assert.equal(db.turns.size, 4)
+  })
+
+  it('OCV5-1572: ambiguous submissions never start a batch or claim the whole project was paused', async () => {
+    const db = createMemoryWorkflowDb({
+      nodes: [makeNodeRow(IMGA_ID, 'gen_image', '图片', { prompt: '朝阳' }, 'idle')],
+    })
+    const store = new StudioWorkflowStore(db.pool)
+    const providers = makeFakeRegistry([makeFakeImageProvider('mock-a', 12n)])
+    const ctx = { pool: db.pool, store, userId: USER_ID, projectId: PROJECT_ID, providers, mode: 'dirty' as const }
+    const first = await enqueueWorkflowRun(ctx)
+    const deps: ExecuteDeps = { pool: db.pool, providers, blobs: db.blobStore, systemVoices: async () => [] }
+    await failWorkflowNodeTask(deps, db.leaseTask(first.taskIds[0]!), Object.assign(new Error('provider detail'), {
+      code: 'FLOW_POOL_UNCERTAIN',
+    }))
+    assert.match(db.nodes.get(IMGA_ID)!.last_error!, /待核实/)
+    assert.doesNotMatch(db.nodes.get(IMGA_ID)!.last_error!, /制作已暂停|provider detail/)
+    await assert.rejects(enqueueWorkflowRun(ctx), { code: 'STUDIO_RESULT_UNCERTAIN' })
+    assert.equal(db.tasks.size, 1)
+  })
+
+  it('OCV5-1572: template replay only links its own nodes, not unrelated work; ambiguous runs are refused', async () => {
+    const db = createMemoryWorkflowDb({ nodes: [makeNodeRow(CMP_ID, 'compose_cut', '原片', {}, 'idle')] })
+    const store = new StudioWorkflowStore(db.pool)
+    const ctx = { pool: db.pool, store, userId: USER_ID, projectId: PROJECT_ID }
+    const template = { tool: 'apply_template' as const, args: { templateId: 'builtin-short-film', replace: false } }
+    const first = await executeDirectorTool(template, ctx)
+    assert.ok(first.ok, first.summary)
+    assert.equal(first.targetNodeIds!.length, db.nodes.size - 1)
+    assert.ok(!first.targetNodeIds!.includes(CMP_ID))
+    const before = [...db.nodes.keys()]
+    const replay = await executeDirectorTool(template, ctx)
+    assert.deepEqual(replay.targetNodeIds, first.targetNodeIds)
+    assert.deepEqual([...db.nodes.keys()], before)
+    assert.equal((await executeDirectorTool({ tool: 'run_workflow_nodes', args: {} }, ctx)).ok, false)
+    assert.equal(db.tasks.size, 0)
+    const repeated = { kind: 'gen_image', label: '第一帧', config: { prompt: '晴天' } }
+    const conflict = await executeDirectorTool({
+      tool: 'apply_workflow_patch', args: { nodes: [repeated, repeated] },
+    }, ctx)
+    assert.equal(conflict.ok, false)
+    assert.deepEqual([...db.nodes.keys()], before)
+  })
+
+  it('OCV5-1572: confirm mode cannot start a job, replace, or delete; ordinary parameter updates remain possible', async () => {
+    const db = createMemoryWorkflowDb({ nodes: [makeNodeRow(P1_ID, 'source_prompt', '原稿', { text: '旧文案' }, 'succeeded')] })
+    const store = new StudioWorkflowStore(db.pool)
+    const ctx = { pool: db.pool, store, userId: USER_ID, projectId: PROJECT_ID, confirmBeforeRun: true }
+    const denied = await executeDirectorTool({ tool: 'run_workflow_nodes', args: { nodeId: P1_ID } }, ctx)
+    assert.equal(denied.ok, false)
+    assert.match(denied.summary, /确认/)
+    for (const args of [{ replace: true }, { deleteNodeIds: [P1_ID] }]) {
+      assert.equal((await executeDirectorTool({ tool: 'apply_workflow_patch', args }, ctx)).ok, false)
+    }
+    const edited = await executeDirectorTool({
+      tool: 'apply_workflow_patch',
+      args: { autoRun: true, nodes: [{ id: P1_ID, kind: 'source_prompt', config: { text: '改好' } }] },
+    }, ctx)
+    assert.equal(edited.ok, true)
+    assert.equal(db.nodes.get(P1_ID)?.config.text, '改好')
+    assert.equal(db.nodes.get(P1_ID)?.stale, true)
+    assert.equal(db.nodes.size, 1)
+    assert.equal(db.tasks.size, 0)
+    assert.equal(db.project.spent_credits, 0n)
+  })
+
+  it('OCV5-1572: partial no-op config changes and stale dirty-run replays never schedule an extra take', async () => {
+    const db = createMemoryWorkflowDb({
+      nodes: [
+        makeNodeRow(P1_ID, 'source_prompt', '开场', { text: '起风', role: 'prompt' }, 'succeeded'),
+        makeNodeRow(IMGA_ID, 'gen_image', '首帧', { prompt: '起风' }, 'succeeded'),
+      ],
+      edges: [makeEdgeRow('e1', P1_ID, 'text', IMGA_ID, 'text')],
+    })
+    const store = new StudioWorkflowStore(db.pool)
+    const providers = makeFakeRegistry([makeFakeImageProvider('mock-a', 12n)])
+    const ctx = { pool: db.pool, store, userId: USER_ID, projectId: PROJECT_ID, providers, mode: 'dirty' as const }
+    const noChange = await store.patchGraph(USER_ID, PROJECT_ID, { upsertNodes: [{ id: P1_ID, config: { text: '起风' } }] })
+    assert.deepEqual(noChange.staleNodeIds, [])
+    const clean = await enqueueWorkflowRun(ctx)
+    assert.deepEqual(clean.orderedNodeIds, [])
+    assert.equal(db.tasks.size, 0)
+    await store.patchGraph(USER_ID, PROJECT_ID, { upsertNodes: [{ id: P1_ID, config: { text: '落雨' } }] })
+    for (const nodeIds of [[P1_ID], [IMGA_ID]]) {
+      await assert.rejects(enqueueWorkflowRun({ ...ctx, nodeIds, restrictToNodeIds: true }), { code: 'STUDIO_GRAPH_CHANGED' })
+    }
+    assert.equal(db.tasks.size, 0)
+    const scope = { ...ctx, nodeIds: [P1_ID, IMGA_ID], restrictToNodeIds: true }
+    const first = await enqueueWorkflowRun(scope)
+    assert.equal(first.taskIds.length, 1)
+    await assert.rejects(enqueueWorkflowRun(scope), { code: 'STUDIO_WORKFLOW_ACTIVE' })
+    assert.equal(db.tasks.size, 1)
+    const stale = await store.getGraph(USER_ID, PROJECT_ID)
+    const deps: ExecuteDeps = { pool: db.pool, providers, blobs: db.blobStore, systemVoices: async () => [] }
+    await executeWorkflowNodeTask(deps, db.leaseTask(first.taskIds[0]!), new AbortController().signal)
+    // An unlocked getGraph would still report an active task. Enqueue must
+    // instead read the finished graph inside the project lock.
+    store.getGraph = async () => stale
+    const replay = await enqueueWorkflowRun(scope)
+    assert.deepEqual(replay.orderedNodeIds, [])
+    assert.equal(db.tasks.size, 1)
+    assert.equal(db.takes.size, 1)
+    assert.equal(db.project.spent_credits, 12n)
+  })
+
+  it('OCV5-1572: graph and director history both keep the newest 80 records in chat order', async () => {
+    const db = createMemoryWorkflowDb()
+    const store = new StudioWorkflowStore(db.pool)
+    for (let i = 0; i < 84; i++) {
+      const row = await store.createDirectorTurn({ userId: USER_ID, projectId: PROJECT_ID,
+        role: i % 2 ? 'assistant' : 'user', text: 'row-' + i })
+      db.turns.get(row.id)!.created_at = new Date(1700000000000 + i * 1000)
+    }
+    const graph = await store.getGraph(USER_ID, PROJECT_ID)
+    const history = await store.listDirectorTurns(USER_ID, PROJECT_ID)
+    assert.equal(history.length, 80)
+    assert.equal(history.at(0)?.text, 'row-4')
+    assert.equal(history.at(-1)?.text, 'row-83')
+    assert.deepEqual(history, graph.directorTurns)
+  })
+
   it('executes multi-round tool loop (apply_workflow_patch -> UI block), streams ordered SSE frames, and persists turns', async () => {
     const db = createMemoryWorkflowDb()
     const store = new StudioWorkflowStore(db.pool)
@@ -1256,6 +1482,10 @@ describe('Media Studio live director SSE stream & tool loop', () => {
     assert.ok(idxToolRes < idxGraph, 'graph_updated must follow tool_result')
     assert.ok(idxGraph < idxTextAfterGraph, 'round-2 text_delta must follow graph_updated')
     assert.equal(idxDone, eventNames.length - 1, 'last SSE frame must be turn_done')
+
+    assert.equal(typeof frames[idxThink]!.data.stepId, 'string')
+    assert.equal(frames[idxToolRes]!.data.ok, true)
+    assert.equal(frames[idxToolStart]!.data.textOffset, '好的，我来为你搭建生图工作流。'.length)
 
     // Graph actually mutated with 2 nodes + 1 edge
     assert.equal(db.nodes.size, 2)

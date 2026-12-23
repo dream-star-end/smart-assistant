@@ -62,6 +62,26 @@ describe('useStudioProject polling (OCV5-593 code r1 P1)', () => {
 })
 
 describe('director activity in a paused project', () => {
+  test('polls only a recent, unfinished last director reply and ignores orphaned older turns', async () => {
+    const turn = { role: 'assistant', status: 'streaming', updatedAt: new Date().toISOString() }
+    const projectWith = (...directorTurns: unknown[]) => ({
+      ...view('draft'), workflow: { nodes: [], edges: [], directorTurns },
+    })
+    project.mockResolvedValueOnce(projectWith(turn))
+      .mockResolvedValueOnce(projectWith(turn, { ...turn, status: 'done' }))
+      .mockResolvedValue(projectWith({ ...turn, updatedAt: '2020-01-01T00:00:00Z' }))
+    const auth = {} as never
+    const { result } = renderHook(() => useStudioProject(auth, 'p'))
+    await act(async () => {})
+    await act(async () => { await vi.advanceTimersByTimeAsync(STUDIO_POLL_MS) })
+    expect(project).toHaveBeenCalledTimes(2)
+    await act(async () => { await vi.advanceTimersByTimeAsync(STUDIO_POLL_MS) })
+    expect(project).toHaveBeenCalledTimes(2)
+    await act(async () => { result.current.refresh() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(STUDIO_POLL_MS) })
+    expect(project).toHaveBeenCalledTimes(3)
+  })
+
   test('refreshes a submitted instruction until it is interpreted, then stops', async () => {
     project.mockResolvedValueOnce({ ...view('paused'), annotations: [{status:'sent', interpretation:null}] })
       .mockResolvedValue({ ...view('paused'), annotations: [{status:'sent', interpretation:{op:'retime_shot',state:null}}] })

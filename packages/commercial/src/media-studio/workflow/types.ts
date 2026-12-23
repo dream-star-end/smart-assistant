@@ -271,6 +271,7 @@ export interface TimelineAudioTrack {
 }
 
 export interface WorkflowTimeline {
+  composeNodeId?: string
   clips: TimelineClip[]
   audioTracks: TimelineAudioTrack[]
   subtitles: 'burn' | 'srt' | 'none'
@@ -309,6 +310,8 @@ export interface WorkflowTemplate {
 export interface DirectorStep {
   id: string
   kind: 'thinking' | 'tool' | 'node'
+  /** UTF-16 offset in visible reply; older rows keep all text in the final answer. */
+  textOffset?: number
   title: string
   tool?: string
   status: 'running' | 'done' | 'failed'
@@ -437,6 +440,35 @@ export function collectDownstream(
     }
   }
   return [...visited]
+}
+
+// A transaction gives all new edges the same timestamp. Random UUID order
+// is not edit order. Keep other ports untouched (notably first/end frames).
+export function orderCompositionEdges(nodes: readonly WorkflowNode[], edges: readonly WorkflowEdge[]): WorkflowEdge[] {
+  const ordered = [...edges]
+  const byId = new Map(nodes.map(n => [n.id, n]))
+  for (const cut of nodes) {
+    if (cut.kind !== 'compose_cut') continue
+    const indexes = edges.flatMap((e, i) => e.targetNodeId === cut.id && e.targetPort === 'video' ? [i] : [])
+    if (indexes.length < 2) continue
+    const clips = indexes.map(i => edges[i]!)
+    const ids = Array.isArray(cut.config.videoOrder) ? cut.config.videoOrder : []
+    const ranks = new Map(ids.map((id, i) => [id, i]))
+    if (!ranks.size) {
+      // Legacy storyboard expansions use numbered shot labels. Never infer
+      // an order for arbitrary manual or mixed branches.
+      for (const edge of clips) {
+        const source = byId.get(edge.sourceNodeId)
+        const match = source?.kind === 'gen_video' && /^镜(?:头\s*)?(\d+)(?: · .+)? 视频$/.exec(source.label)
+        if (match) ranks.set(edge.sourceNodeId, Number(match[1]))
+      }
+      if (new Set(ranks.values()).size !== clips.length) continue
+    }
+    const rank = (e: WorkflowEdge) => ranks.get(e.sourceNodeId) ?? Number.MAX_SAFE_INTEGER
+    clips.sort((a, b) => rank(a) - rank(b))
+    indexes.forEach((at, i) => { ordered[at] = clips[i]! })
+  }
+  return ordered
 }
 
 export const DEFAULT_TIMELINE: WorkflowTimeline = {

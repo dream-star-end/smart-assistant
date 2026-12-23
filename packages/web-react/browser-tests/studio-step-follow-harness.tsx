@@ -2,6 +2,8 @@ import { registerDomainViews } from '../src/hooks/domainViews'
 import { Markdown } from '../src/components/Markdown'
 registerDomainViews({
   Markdown,
+  iui: () => import('../src/components/iui/IuiBlock'),
+  messages: () => import('../src/components/MessageRenderer'),
   cards: () => import('../src/components/chat/cards'),
   agentGroup: () => import('../src/components/chat/AgentGroupCard'),
   processList: () => import('../src/components/chat/delegateProcessList'),

@@ -36,7 +36,7 @@ import {
   useState,
 } from "react";
 import { useBlobUrl } from "../../../hooks/useBlobUrl";
-import { formatModelPricing } from "../../../lib/studio/format";
+import { formatModelPricing, workflowFailureText, workflowResultUncertain } from "../../../lib/studio/format";
 import type {
   ProviderInfo,
   ProviderState,
@@ -134,7 +134,7 @@ export interface WorkflowNodeProps {
   onDuplicateNode: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
   onAskDirector?: (node: WorkflowNodeModel) => void;
-  onOpenTimeline?: () => void;
+  onOpenTimeline?: (composeNodeId: string) => void;
   onOpenCompare?: (nodeId: string) => void;
   onContinueFromLastFrame?: (videoNodeId: string) => void;
 }
@@ -786,6 +786,13 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
   };
 
   const handleRunAction = (mode: "single" | "downstream") => {
+    if (workflowResultUncertain(node.lastError)) {
+      if (mode !== "single") {
+        setValidationError("请先核对生成结果，确认后单独重试该节点。");
+        return;
+      }
+      if (!window.confirm("上次生成可能已经提交。请先查看作品和积分记录，确认要再次生成并可能再次扣费吗？")) return;
+    }
     // Local pre-run check: prevent empty-prompt 202 round trips when no upstream text wire exists
     const trimmedText = textDraft.trim();
     if (!trimmedText && !hasUpstreamTextEdge) {
@@ -915,10 +922,17 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
     [node.kind, providers],
   );
 
-  const selectedModelVal =
-    asString(node.config.provider) || asString(node.config.model)
-      ? `${asString(node.config.provider)}::${asString(node.config.model)}`
-      : "auto";
+  // Storyboards can specify the model without pinning a provider. Display
+  // its unique catalog entry rather than marking a working model offline.
+  const provider = asString(node.config.provider);
+  const model = asString(node.config.model);
+  const matches = !provider && model ? modelCatalog?.options.filter(o => o.model === model) : undefined;
+  const selectedModelVal = matches?.length === 1
+    ? matches[0]!.value
+    : provider || model ? `${provider}::${model}` : "auto";
+  const duration = asNumber(node.config.durationSec, 5);
+  const durationOptions = DURATION_OPTIONS.some(sec => sec === duration) || duration <= 0
+    ? DURATION_OPTIONS : [duration, ...DURATION_OPTIONS].sort((a, b) => a - b);
   const selectedModelInCatalog =
     selectedModelVal === "auto" ||
     Boolean(modelCatalog?.options.some((opt) => opt.value === selectedModelVal));
@@ -1210,7 +1224,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
             ) : (
               <div className={WF_THUMB_STAGE}>
                 {previewTake ? (
-                  <MediaThumb auth={auth} take={previewTake} className="h-full w-full" />
+                  <MediaThumb auth={auth} take={previewTake} className="h-full w-full" playbackLabel={node.label} />
                 ) : (
                   <div className={WF_THUMB_EMPTY}>
                     <ImagePlus size={18} />
@@ -1252,7 +1266,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
           <div className="space-y-2">
             <div className={WF_THUMB_STAGE}>
               {previewTake ? (
-                <MediaThumb auth={auth} take={previewTake} className="h-full w-full" />
+                <MediaThumb auth={auth} take={previewTake} className="h-full w-full" playbackLabel={node.label} />
               ) : (
                 <div className={WF_THUMB_EMPTY}>
                   <Icon size={18} />
@@ -1334,8 +1348,8 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
               {node.kind === "gen_video" && (
                 <>
                   <span className="mx-0.5 h-3 w-px bg-border-strong" aria-hidden="true" />
-                  {DURATION_OPTIONS.map((sec) => {
-                    const active = asNumber(node.config.durationSec, 5) === sec;
+                  {durationOptions.map((sec) => {
+                    const active = duration === sec;
                     return (
                       <button
                         key={sec}
@@ -1631,7 +1645,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
           <div className="space-y-2">
             <div className={WF_THUMB_STAGE}>
               {previewTake ? (
-                <MediaThumb auth={auth} take={previewTake} className="h-full w-full" />
+                <MediaThumb auth={auth} take={previewTake} className="h-full w-full" playbackLabel={node.label} />
               ) : (
                 <div className={WF_THUMB_EMPTY}>
                   <Scissors size={18} />
@@ -1732,7 +1746,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
             <div className="space-y-2">
               {previewTake && (
                 <div className={`${WF_THUMB_STAGE} h-[96px]`}>
-                  <MediaThumb auth={auth} take={previewTake} className="h-full w-full" />
+                  <MediaThumb auth={auth} take={previewTake} className="h-full w-full" playbackLabel={node.label} />
                 </div>
               )}
               <div className="space-y-1">
@@ -1930,7 +1944,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
           <div className="space-y-2">
             <div className={WF_THUMB_STAGE}>
               {previewTake ? (
-                <MediaThumb auth={auth} take={previewTake} className="h-full w-full" />
+                <MediaThumb auth={auth} take={previewTake} className="h-full w-full" playbackLabel={node.label} />
               ) : (
                 <div className={WF_THUMB_EMPTY}>
                   <Clapperboard size={18} />
@@ -1996,7 +2010,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
             {onOpenTimeline && (
               <button
                 type="button"
-                onClick={onOpenTimeline}
+                onClick={() => onOpenTimeline(node.id)}
                 className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent-soft px-2.5 py-1.5 text-meta font-semibold text-accent transition-colors hover:bg-accent hover:text-accent-fg"
               >
                 <Scissors size={13} />
@@ -2016,7 +2030,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
         >
           <AlertCircle size={13} className="flex-none text-danger mt-0.5" />
           <span className="min-w-0 flex-1 break-words text-caption leading-snug text-danger">
-            {node.lastError || "节点运行失败，请检查模型通道或上游输入"}
+            {workflowFailureText(node.lastError)}
           </span>
           <button
             type="button"

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { AuthEpochStaleError } from '../lib/api'
 import { StudioApiError, studioApi } from '../lib/studio/api'
+import { directorInProgress } from '../lib/studio/directorMessages'
 import { onStudioPush } from '../lib/studio/push'
 import { ACTIVE_STATUSES, type StudioProject, type StudioProjectView } from '../lib/studio/types'
 import type { WorkflowGraphView } from '../lib/studio/workflowTypes'
@@ -134,6 +135,7 @@ export function useStudioProject(auth: AuthSession, id: string) {
     state.state === 'ready' &&
     (ACTIVE_STATUSES.has(state.view.project.status) ||
       state.view.takes.some((t) => t.status === 'queued' || t.status === 'running') ||
+      directorInProgress(state.view.workflow?.directorTurns ?? []) ||
       state.view.workflow?.nodes.some((n) => n.status === 'queued' || n.status === 'running') ||
       // A paused project can have an in-flight director interpretation but no active take.
       state.view.annotations?.some(

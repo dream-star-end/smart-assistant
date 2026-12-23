@@ -7,6 +7,7 @@
  * - `partial = true` 允许流式半截先渲染已有部分。
  */
 
+import { STORYBOARD_MAX_SHOTS } from "../../lib/studio/storyboardExpand";
 import { WORKFLOW_NODE_KINDS, WORKFLOW_NODE_SPECS, type WorkflowNodeKind } from "../../lib/studio/workflowTypes";
 import {
   type StudioProjectCardAction,
@@ -184,8 +185,8 @@ const STUDIO_WORKFLOW_LIMITS = {
   patchEdges: 48,
   inspectorFields: 16,
   takes: 8,
-  shots: 24,
-  runNodeIds: 40,
+  shots: STORYBOARD_MAX_SHOTS,
+  runNodeIds: 80,
   assets: 24,
   short: 300,
   prompt: 4000,

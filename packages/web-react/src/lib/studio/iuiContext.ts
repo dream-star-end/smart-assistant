@@ -5,11 +5,12 @@
 import { createContext, useContext } from "react";
 import type { AuthSession } from "../types";
 import type { ProvidersView, StudioProjectView } from "./types";
-import type { WorkflowEdge, WorkflowNode, WorkflowNodeKind } from "./workflowTypes";
+import type { DirectorTurnRecord, WorkflowEdge, WorkflowNode, WorkflowNodeKind } from "./workflowTypes";
 
 export interface StudioWorkflowPatchPayload {
   replace?: boolean;
-  autoRun?: boolean;
+  /** Opaque provenance of the original proposal, before a user edits its prompts. */
+  proposalKey?: string;
   nodes: Array<{
     refId?: string;
     id?: string;
@@ -60,6 +61,10 @@ export interface StudioIuiActions {
   edges: readonly WorkflowEdge[];
   /** Highlight & pan the workflow canvas to a specific node. */
   focusNode: (nodeId: string) => void;
+  focusNodes?: (nodeIds: string[]) => void;
+  /** Only inside the director response that owns a card, never supplied by model JSON. */
+  directorTurn?: DirectorTurnRecord;
+  actionsPending?: boolean;
   /** Apply a proposed workflow node/edge patch directly onto the live canvas. */
   applyWorkflowPatch: (patch: StudioWorkflowPatchPayload) => Promise<{ nodeIds: string[] }>;
   /** Update a node's config parameters and optionally trigger execution immediately. */
@@ -73,7 +78,7 @@ export interface StudioIuiActions {
     title?: string;
     aspect?: string;
     shots: StudioStoryboardExpandShot[];
-    autoRun?: boolean;
+    proposalKey?: string;
   }) => Promise<{ nodeIds: string[] }>;
   /** Bind or drop an asset/voice/music item onto a target node or as a new source node. */
   bindAsset: (payload: StudioAssetBindPayload) => Promise<void>;

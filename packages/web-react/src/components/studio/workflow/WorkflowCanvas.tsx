@@ -71,6 +71,7 @@ export interface WorkflowCanvasProps {
   selectedNodeIds: readonly string[];
   directorFocusNodeIds?: readonly string[];
   focusRequest?: WorkflowFocusRequest | null;
+  initialFocusIds?: readonly string[];
   onSelectNodes: (nodeIds: string[]) => void;
   onPatchGraph: (patch: WorkflowGraphPatch) => Promise<unknown> | void;
   onRunNodes: (
@@ -83,7 +84,7 @@ export interface WorkflowCanvasProps {
   onDeleteTemplate?: (templateId: string) => Promise<unknown> | void;
   onUploadAsset?: (file: File) => Promise<unknown> | void;
   onAskDirector?: (input: { nodeId?: string; label?: string; prompt?: string }) => void;
-  onOpenTimeline?: () => void;
+  onOpenTimeline?: (composeNodeId: string) => void;
   onOpenCompare?: (nodeId: string) => void;
   onError?: (err: unknown) => void;
 }
@@ -152,7 +153,7 @@ function nextUuid(): string {
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "VIDEO" || tag === "AUDIO") return true;
   return target.isContentEditable;
 }
 
@@ -167,6 +168,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
     selectedNodeIds,
     directorFocusNodeIds = [],
     focusRequest,
+    initialFocusIds,
     onSelectNodes,
     onPatchGraph,
     onRunNodes,
@@ -184,7 +186,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
 
-  const [viewport, setViewport] = useState({ width: 1080, height: 680 });
+  const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [camera, setCamera] = useState<WorkflowCamera>({ x: 64, y: 56, k: 0.92 });
   const [animateCamera, setAnimateCamera] = useState(false);
   const [paletteCollapsed, setPaletteCollapsed] = useState(false);
@@ -419,30 +421,36 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
 
   // Initial auto-fit once when nodes first appear
   useEffect(() => {
-    if (initialFitDoneRef.current || nodes.length === 0) return;
+    // The director and palette can leave much less than the desktop width.
+    // Wait for the actual canvas measurement before consuming the first fit.
+    if (!viewport.width || initialFitDoneRef.current || nodes.length === 0) return;
     initialFitDoneRef.current = true;
-    const fitted = fitWorkflowCamera(nodes, viewport, undefined, effectiveOffsetsRef.current);
+    const initial = initialFocusIds?.length ? nodes.filter(n => initialFocusIds.includes(n.id)) : nodes;
+    const fitted = fitWorkflowCamera(initial.length ? initial : nodes, viewport, undefined, effectiveOffsetsRef.current);
     setCamera(fitted);
-  }, [nodes, viewport]);
+  }, [initialFocusIds, nodes, viewport]);
 
   // Smooth camera focus when directorFocusNodeIds changes
   const directorFocusKey = directorFocusNodeIds.join(",");
   const prevDirectorKeyRef = useRef("");
   useEffect(() => {
-    if (!directorFocusKey || directorFocusKey === prevDirectorKeyRef.current) return;
-    prevDirectorKeyRef.current = directorFocusKey;
+    if (!directorFocusKey) {
+      prevDirectorKeyRef.current = "";
+      return;
+    }
+    if (!viewport.width || directorFocusKey === prevDirectorKeyRef.current) return;
     const focusSet = new Set(directorFocusNodeIds);
     const targets = nodesRef.current.filter((n) => focusSet.has(n.id));
     if (targets.length === 0) return;
+    prevDirectorKeyRef.current = directorFocusKey;
     const fitted = fitWorkflowCamera(targets, viewport, undefined, effectiveOffsetsRef.current);
-    triggerAnimatedCamera({ ...fitted, k: Math.min(1.05, fitted.k) });
-  }, [directorFocusKey, directorFocusNodeIds, viewport, triggerAnimatedCamera]);
+    triggerAnimatedCamera(fitted);
+  }, [directorFocusKey, directorFocusNodeIds, viewport, triggerAnimatedCamera, nodes]);
 
   // Smooth camera focus on explicit focusRequest
   const lastFocusSeqRef = useRef<number>(-1);
   useEffect(() => {
-    if (!focusRequest || focusRequest.seq === lastFocusSeqRef.current) return;
-    lastFocusSeqRef.current = focusRequest.seq;
+    if (!viewport.width || !focusRequest || focusRequest.seq === lastFocusSeqRef.current) return;
     const ids = focusRequest.nodeIds?.length
       ? focusRequest.nodeIds
       : focusRequest.nodeId
@@ -452,9 +460,10 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
     const idSet = new Set(ids);
     const targets = nodesRef.current.filter((n) => idSet.has(n.id));
     if (targets.length === 0) return;
+    lastFocusSeqRef.current = focusRequest.seq;
     const fitted = fitWorkflowCamera(targets, viewport, undefined, effectiveOffsetsRef.current);
-    triggerAnimatedCamera({ ...fitted, k: Math.min(1.08, fitted.k) });
-  }, [focusRequest, viewport, triggerAnimatedCamera]);
+    triggerAnimatedCamera(fitted);
+  }, [focusRequest, viewport, triggerAnimatedCamera, nodes]);
 
   const pushHistory = useCallback((entry: HistoryEntry) => {
     setHistory((prev) => ({
@@ -629,7 +638,10 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
   // Global keyboard shortcuts (Delete, Cmd/Ctrl+A, Cmd/Ctrl+Z, Shift+Z, Space hand mode, Escape)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isEditableTarget(e.target)) return;
+      if (e.defaultPrevented || isEditableTarget(e.target)) return;
+      // Space, undo and Delete in the director or a modal must not mutate the canvas.
+      if (e.target instanceof Element && e.target !== document.body && !rootRef.current?.contains(e.target)) return;
+      if (e.key === " " && e.target instanceof Element && e.target.closest("button, a, [role=button]")) return;
       const mod = e.metaKey || e.ctrlKey;
       const lower = e.key.toLowerCase();
       if (mod && lower === "a") {
@@ -1229,7 +1241,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
         ],
         viewport,
       );
-      triggerAnimatedCamera({ ...fitted, k: Math.min(1.05, fitted.k) });
+      triggerAnimatedCamera(fitted);
       showToast(
         inheritedRefEdges.length > 0
           ? `已创建尾帧续拍链路，并继承 ${inheritedRefEdges.length} 个角色/场景锚点`
