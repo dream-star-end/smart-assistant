@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
+import { AccountMenuContent } from "../src/components/sidebar/AccountMenuContent";
 import { ProjectRow } from "../src/components/sidebar/ProjectRow";
 import {
   DropdownMenu,
@@ -116,8 +117,41 @@ function Harness() {
             />
           </div>
 
-          <div className="mt-auto pt-1 text-caption text-faint" data-testid="last-action">
-            {lastAction}
+          <div className="mt-auto flex flex-col gap-2 pt-1">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  data-testid="account-menu-trigger"
+                  className="flex w-full items-center gap-2 rounded-lg border border-border/70 px-2.5 py-2 text-left text-body font-medium text-fg"
+                >
+                  1193355375@qq.com
+                </button>
+              </DropdownMenuTrigger>
+              <AccountMenuContent
+                displayName="1193355375@qq.com"
+                email="1193355375@qq.com"
+                showSecondaryEmail={false}
+                credits="9726304"
+                theme="light"
+                onSetTheme={() => setLastAction("theme")}
+                showAdmin={true}
+                onOpenOrg={() => setLastAction("org")}
+                orgName="dx-team"
+                orgRole="owner"
+                onOpenAccount={() => setLastAction("account")}
+                onOpenPreferences={() => setLastAction("preferences")}
+                onOpenTutorial={() => setLastAction("tutorial")}
+                onOpenFeedback={() => setLastAction("feedback")}
+                onOpenChangelog={() => setLastAction("changelog")}
+                changelogVersion="1.0.2.3"
+                changelogHasUnread={true}
+                onLogout={() => setLastAction("logout")}
+              />
+            </DropdownMenu>
+            <div className="text-caption text-faint" data-testid="last-action">
+              {lastAction}
+            </div>
           </div>
         </aside>
       </div>
