@@ -42,6 +42,7 @@
  */
 
 import {
+  type FileHandle,
   mkdir,
   open,
   readdir,
@@ -199,6 +200,23 @@ interface BackoffCacheEntry extends FileFingerprint {
 
 function sameFingerprint(a: FileFingerprint, b: FileFingerprint): boolean {
   return a.ino === b.ino && a.mtimeMs === b.mtimeMs && a.size === b.size
+}
+
+/** Windows can open a directory for reading but rejects FlushFileBuffers
+ * on that handle. Keep the file flush before rename mandatory everywhere.
+ * Inspect the actual open handle, not the path, and never mask I/O errors
+ * from opening, inspecting or closing it. */
+export async function syncRetryDirectoryHandle(
+  handle: FileHandle,
+  platform: NodeJS.Platform = process.platform,
+): Promise<void> {
+  try {
+    await handle.sync()
+  } catch (error) {
+    const err = error as NodeJS.ErrnoException
+    if (platform !== 'win32' || err?.code !== 'EPERM' || err.syscall !== 'fsync') throw error
+    if (!(await handle.stat()).isDirectory()) throw error
+  }
 }
 
 export function makeV3MasterRetryQueue(deps: MakeV3MasterRetryQueueDeps): V3MasterRetryQueue {
@@ -360,7 +378,7 @@ export function makeV3MasterRetryQueue(deps: MakeV3MasterRetryQueueDeps): V3Mast
   async function fsyncDir(): Promise<void> {
     const fh = await open(dir, 'r')
     try {
-      await fh.sync()
+      await syncRetryDirectoryHandle(fh)
     } finally {
       await fh.close()
     }

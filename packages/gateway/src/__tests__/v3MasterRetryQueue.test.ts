@@ -16,7 +16,7 @@
 
 import { describe, test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -31,6 +31,7 @@ import {
   entryRetryBackoffMs,
   FINALIZE_RETRY_CAP_AFTER_HANDOFF,
   makeV3MasterRetryQueue,
+  syncRetryDirectoryHandle,
   RETRY_BACKOFF_MAX_MS,
   STALE_TMP_TTL_MS,
   type V3MasterRetryEntry,
@@ -97,6 +98,33 @@ async function listJsonFiles(): Promise<string[]> {
   const names = await readdir(dir);
   return names.filter((n) => n.endsWith(".json") && !n.includes(".tmp-"));
 }
+
+describe("Windows retry queue durability", () => {
+  test("only EPERM from fsync on a verified Windows directory is unsupported", async t => {
+    const directory = await open(dir, "r");
+    const file = await open(join(dir, "regular"), "w");
+    t.after(async () => { await Promise.all([directory.close(), file.close()]); });
+    const denied = Object.assign(new Error("operation not permitted"), { code: "EPERM", syscall: "fsync" });
+    const fail = async () => { throw denied; };
+    const sync = t.mock.method(directory, "sync", fail);
+    t.mock.method(file, "sync", fail);
+    await syncRetryDirectoryHandle(directory, "win32");
+    assert.equal(sync.mock.callCount(), 1);
+    await assert.rejects(syncRetryDirectoryHandle(file, "win32"), denied);
+    for (const platform of ["linux", "darwin"] as const) {
+      await assert.rejects(syncRetryDirectoryHandle(directory, platform), denied);
+    }
+    for (const [code, syscall] of [["EIO", "fsync"], ["ENOSPC", "fsync"], ["EPERM", "open"]]) {
+      const error = Object.assign(new Error(code), { code, syscall });
+      sync.mock.mockImplementation(async () => { throw error; });
+      await assert.rejects(syncRetryDirectoryHandle(directory, "win32"), error);
+    }
+    sync.mock.mockImplementation(fail);
+    const statError = Object.assign(new Error("stat failed"), { code: "EIO" });
+    t.mock.method(directory, "stat", async () => { throw statError; });
+    await assert.rejects(syncRetryDirectoryHandle(directory, "win32"), statError);
+  });
+});
 
 describe("OCV5-1409 recovery lookup", () => {
   test("cold drain and recovery share a single decode; warm misses retain no send authority", async () => {

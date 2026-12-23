@@ -11,6 +11,8 @@ import {
 import { REMOTE_DRIVER_BACKEND } from '../../../../packages/protocol/src/remotePool/backend.ts'
 import { remoteCanonicalSha256 } from '../../../../packages/protocol/src/remotePool/canonical.ts'
 import { REMOTE_DRIVER_PROTOCOL_VERSION } from '../../../../packages/protocol/src/remotePool/events.ts'
+import { SERVER_AUTHORED_PATH } from '../../../../packages/protocol/src/internalRoutes.ts'
+import { LOSSLESS_TURN_TAPE_VERSION } from '../../../../packages/protocol/src/losslessTurnTape.ts'
 
 const model = 'antigravity-gemini-helium-remote'
 const nativeSessionId = 'desktop-smoke'
@@ -18,7 +20,7 @@ const engine = 'antigravity'
 const digest = 'a'.repeat(64)
 const id = () => randomUUID().replaceAll('-', '')
 
-export function createTurnRelay({ sessionId, calls, replyText }) {
+export function createTurnRelay({ sessionId, calls, replyText, verifyStaged }) {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519')
   const authorityKeyring = 'fixture:' + publicKey.export({ format: 'jwk' }).x
   const requestId = id()
@@ -101,7 +103,41 @@ export function createTurnRelay({ sessionId, calls, replyText }) {
     pending = { rpcId: seq, nativeSessionId, server: 'ocbridge', ...call }
   }
 
+  // A tool result is not a delivered turn. Check the master-facing upload
+  // separately, including its disk-backed receipt before acknowledging it.
+  let tape, parts = 0, finalized = false
+  function acknowledgeTape(body) {
+    assert.equal(body.sessionId, sessionId)
+    assert.equal(body.status, 'completed')
+    assert.ok(!finalized, 'unexpected second upload after finalize')
+    if (!tape) {
+      assert.equal(body.action, 'visible')
+      assert.ok(body.tapeId && Number.isInteger(body.partCount) && body.partCount > 0)
+      assert.ok(body.settlement.text.includes(replyText))
+      verifyStaged()
+      tape = { id: body.tapeId, count: body.partCount }
+      return { ok: true, visible: true, settlementHandoff: true }
+    }
+    assert.equal(body.tapeId, tape.id)
+    assert.equal(body.partCount, tape.count)
+    if (body.action === 'part') {
+      assert.equal(body.partIndex, parts)
+      assert.ok(parts < tape.count && body.data)
+      parts++
+      return { ok: true }
+    }
+    assert.equal(body.action, 'finalize')
+    assert.equal(parts, tape.count)
+    assert.ok(body.settlement.text.includes(replyText))
+    verifyStaged()
+    finalized = true
+    return { ok: true, recordCount: 1, settlementHandoff: true }
+  }
+
   async function handle(url, body) {
+    if (url === SERVER_AUTHORED_PATH && body.protocolVersion === LOSSLESS_TURN_TAPE_VERSION) {
+      return acknowledgeTape(body)
+    }
     if (url.endsWith('/binding')) return { ok: true, binding, authorityKeyring: { version: 1, keyring: authorityKeyring } }
     if (url.endsWith('/baseline')) return { ok: true, seq: 0 }
     if (url.endsWith('/admit')) {
@@ -152,10 +188,12 @@ export function createTurnRelay({ sessionId, calls, replyText }) {
 
   return {
     authorityKeyring, message, handle,
-    progress: () => ({ admitted: Boolean(admitted), started, completed, pending: pending?.name }),
+    progress: () => ({ admitted: Boolean(admitted), started, completed, pending: pending?.name,
+      visible: Boolean(tape), parts, finalized }),
     verify() {
       assert.ok(admitted && started)
       assert.equal(completed, calls.length)
+      assert.ok(finalized, 'missing durable finalization before final')
     },
   }
 }

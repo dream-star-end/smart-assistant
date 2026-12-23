@@ -70,7 +70,7 @@ BaseWindow
 
 ## 开发与验证
 
-仓库根目录，Node.js 22.12.0 或更高兼容版本、OpenSSL。根依赖用于构建网关和跨包测试，Electron 依赖单独安装：
+仓库根目录，使用与桌面打包 CI 相同的 Node.js 22.23.5 和 OpenSSL。首轮测试要求内置 SQLite 支持 `DatabaseSync.function`（Node.js 22.13 起），仅开启实验开关不够。根依赖用于构建网关和跨包测试，Electron 依赖单独安装：
 
 ```bash
 npm ci

@@ -16,6 +16,12 @@ import { createIdentityBridge } from '../src/host/identityBridge.mjs'
 import { spkiSha256Base64FromPem } from '../src/tunnel/bootstrap.mjs'
 import { generateTlsFixtures } from '../test/fixtures/tls/generate.mjs'
 
+// Check the runner separately from the app. A missing SQLite API must not
+// masquerade as a desktop profile or gateway health failure.
+const sqlite = await import('node:sqlite').catch(() => null)
+assert.equal(typeof sqlite?.DatabaseSync?.prototype?.function, 'function',
+  `Desktop first-turn smoke requires node:sqlite DatabaseSync.function (Node >=22.13; runner ${process.version})`)
+
 const gatewayEntry = path.resolve(process.argv[2])
 assert.ok(fs.statSync(gatewayEntry).isFile(), 'expected a packaged gateway file')
 // Load the launch, proxy, WS and approval code that shipped beside this bundle.
@@ -76,7 +82,18 @@ async function smoke(root, bound, pem) {
       },
     })),
   ]
-  const relay = createTurnRelay({ sessionId, calls, replyText })
+  const queue = path.join(profile, 'v3-master-retry.d')
+  const pending = () => fs.readdirSync(queue).filter(name => name.endsWith('.json'))
+  const relay = createTurnRelay({
+    sessionId, calls, replyText,
+    verifyStaged() {
+      const names = pending()
+      assert.equal(names.length, 1, 'expected one staged reply before master acknowledgement')
+      const { payload } = JSON.parse(fs.readFileSync(path.join(queue, names[0]), 'utf8'))
+      assert.equal(payload.sessionId, sessionId)
+      assert.ok(payload.text.includes(replyText))
+    },
+  })
   const identity = createIdentityBridge({
     deviceId: '00000000-0000-4000-8000-000000000001', containerId: 7,
     device_cert: pem('device.crt'), device_key: pem('device.key'),
@@ -160,13 +177,12 @@ async function smoke(root, bound, pem) {
     const gatewayPort = await listen(reservation)
     await new Promise(resolve => reservation.close(resolve))
     gateway = createGatewayProcess({
-      // Node 22.12 (CI) still gates node:sqlite; Electron ships it enabled.
       // Exercise resolution of the installed entry, not the development
       // override (which is deliberately ignored by the installed Host).
       broker: {
         spawn({ entryPath, env, cwd }) {
           assert.equal(path.normalize(entryPath), gatewayEntry)
-          const child = spawn(process.execPath, ['--experimental-sqlite', entryPath], {
+          const child = spawn(process.execPath, [entryPath], {
             env, cwd, stdio: ['ignore', 'ignore', 'inherit'], windowsHide: true,
           })
           return {
@@ -191,11 +207,12 @@ async function smoke(root, bound, pem) {
     assert.ok(check.ok, check.code)
     await Promise.race([firstTurn(gatewayPort), failure])
     relay.verify()
+    assert.deepEqual(pending(), [], 'retry queue not cleared after acknowledged delivery')
     assert.equal(approvalCount, 2)
     assert.equal(gateway.spawnLog.length, 1)
     assert.equal(fs.existsSync(isolated), !bound)
     assert.equal(fs.existsSync(path.join(deviceDefault, 'note.txt')), false)
-    console.log('[desktop-turn] PASS', sessionId, 'boot verified, newTurn, approved and denied writes, readback, outside read/write denied, text and final')
+    console.log('[desktop-turn] PASS', sessionId, 'boot verified, newTurn, approved and denied writes, readback, outside read/write denied, staged reply, master ACK, empty retry queue, text and final')
   } finally {
     clearTimeout(timeout)
     ws?.terminate()
