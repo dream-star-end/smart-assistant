@@ -117,6 +117,33 @@ _visionLimits.register({
   value: 64_000,
 });
 export const GROK_RUNNER_MAX_PROMPT_CHARS = _visionLimits.resolve("grok_runner.master_prompt_chars");
+_visionLimits.register({
+  id: "grok_runner.hard_max_prompt_chars",
+  domain: "commercial.grok_vision",
+  tier: "L0_physical",
+  unit: "chars",
+  rationale:
+    "Physical upper bound preventing unbounded memory amplification on master-side runner prompts before model catalog resolution.",
+  onHit: "fail_loud",
+  owner: "commercial-studio",
+  value: 1_500_000,
+});
+export const GROK_RUNNER_HARD_MAX_PROMPT_CHARS = _visionLimits.resolve(
+  "grok_runner.hard_max_prompt_chars",
+);
+
+export function masterMaxPromptCharsForContextWindow(contextWindow?: number | null): number {
+  const windowTokens =
+    typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0
+      ? Math.trunc(contextWindow)
+      : 128_000;
+  const reservedOutput = Math.min(32_000, Math.floor(windowTokens * 0.2));
+  const computed = Math.floor(Math.max(8_000, windowTokens - reservedOutput) * 1.6);
+  return Math.min(
+    GROK_RUNNER_HARD_MAX_PROMPT_CHARS,
+    Math.max(GROK_RUNNER_MAX_PROMPT_CHARS, computed),
+  );
+}
 const UPSTREAM_TIMEOUT_MS = 90_000;
 // Reasoning tokens count against the output cap, so leave room above the
 // 1024-token answer the previous backend allowed.
@@ -215,6 +242,7 @@ export interface AntigravityDirectorInput {
   canonicalModel: string;
   upstreamModel: string;
   prompt: string;
+  system?: string;
   image?: { mediaType: VisionMediaType; data: string };
   onDelta?: (delta: string) => Promise<void>;
   onThinking?: (delta: string) => Promise<void>;
@@ -284,11 +312,14 @@ export function grokVisionBody(input: {
   mediaType: string;
   data: string;
   prompt: string;
+  system?: string;
   /** Responses API `text.format` (e.g. a strict json_schema) for callers that need structured output. */
   textFormat?: Record<string, unknown>;
 }): string {
+  const instructions = input.system?.trim();
   return JSON.stringify({
     model: input.upstreamModel,
+    ...(instructions ? { instructions } : {}),
     input: [
       {
         role: "user",
@@ -412,6 +443,7 @@ function anthropicVisionBody(input: {
   upstreamModel: string;
   spec: StaticKeyProviderSpec;
   prompt: string;
+  system?: string;
   image?: { mediaType: VisionMediaType; data: string };
 }): string {
   const content: Array<Record<string, unknown>> = [];
@@ -433,9 +465,11 @@ function anthropicVisionBody(input: {
     effortAllowlist && effortAllowlist.includes("low")
       ? { output_config: { effort: "low" } }
       : {};
+  const system = input.system?.trim();
   return JSON.stringify({
     model: input.upstreamModel,
     max_tokens: ANTHROPIC_VISION_MAX_OUTPUT_TOKENS,
+    ...(system ? { system } : {}),
     ...outputConfig,
     messages: [{ role: "user", content }],
   });
@@ -768,6 +802,7 @@ export interface GrokRunInput {
    */
   attempt?: number;
   prompt: string;
+  system?: string;
   image?: { mediaType: VisionMediaType; data: string };
   /**
    * Director model for plan, interpret, and visual QA. Absent means grok-build.
@@ -1008,6 +1043,7 @@ async function executeStaticVisionFallback(input: {
   canonical: string;
   upstreamModel: string;
   prompt: string;
+  system?: string;
   image?: { mediaType: VisionMediaType; data: string };
   signal?: AbortSignal;
   reqLog: Logger;
@@ -1024,6 +1060,7 @@ async function executeStaticVisionFallback(input: {
       upstreamModel: input.upstreamModel,
       spec: input.target.spec,
       prompt: input.prompt,
+      system: input.system,
       image: input.image,
     }),
   });
@@ -1104,10 +1141,17 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
     if (billingRequestId.length < 1 || billingRequestId.length > 128) {
       throw new GrokRunError(400, "BAD_BODY", "request id must be 1..128 chars");
     }
-    const maxPromptChars =
-      containerId === null ? GROK_RUNNER_MAX_PROMPT_CHARS : MAX_PROMPT_CHARS;
-    if (input.prompt.length < 1 || input.prompt.length > maxPromptChars) {
-      throw new GrokRunError(400, "BAD_BODY", `prompt must be 1..${maxPromptChars} chars`);
+    const totalChars = input.prompt.length + (input.system?.length ?? 0);
+    if (containerId !== null) {
+      if (input.prompt.length < 1 || input.prompt.length > MAX_PROMPT_CHARS) {
+        throw new GrokRunError(400, "BAD_BODY", `prompt must be 1..${MAX_PROMPT_CHARS} chars`);
+      }
+    } else if (input.prompt.length < 1 || totalChars > GROK_RUNNER_HARD_MAX_PROMPT_CHARS) {
+      throw new GrokRunError(
+        400,
+        "BAD_BODY",
+        `prompt must be 1..${GROK_RUNNER_HARD_MAX_PROMPT_CHARS} chars`,
+      );
     }
     if (input.image) {
       const bytes = Buffer.from(input.image.data, "base64");
@@ -1149,6 +1193,19 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
         pickAccountId,
         deps,
       });
+
+    if (containerId === null) {
+      let descriptorContextWindow: number | null | undefined;
+      try {
+        descriptorContextWindow = snapshot.resolve(canonical)?.contextWindow;
+      } catch {
+        /* ignore */
+      }
+      const modelMaxChars = masterMaxPromptCharsForContextWindow(descriptorContextWindow);
+      if (totalChars > modelMaxChars) {
+        throw new GrokRunError(400, "BAD_BODY", `prompt must be 1..${modelMaxChars} chars`);
+      }
+    }
 
     const reservation = { userId: userId.toString(), requestId: billingRequestId };
     const engineSessionId = deriveEngineSessionId(
@@ -1254,6 +1311,7 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
           canonicalModel: canonical,
           upstreamModel,
           prompt: input.prompt,
+          system: input.system,
           image: input.image,
           onDelta: !input.image ? input.onDelta : undefined,
           onThinking: input.onThinking,
@@ -1269,6 +1327,7 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
           canonical,
           upstreamModel,
           prompt: input.prompt,
+          system: input.system,
           image: input.image,
           signal: input.signal,
           reqLog,
@@ -1292,8 +1351,8 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
           signal: input.signal,
           headers: { ...grokVisionHeaders(accessToken, canonical), ...(streaming ? { accept: "text/event-stream" } : {}) },
           body: input.image
-            ? grokVisionBody({ upstreamModel, mediaType: input.image.mediaType, data: input.image.data, prompt: input.prompt })
-            : grokTextBody({ upstreamModel, prompt: input.prompt, stream: streaming }),
+            ? grokVisionBody({ upstreamModel, mediaType: input.image.mediaType, data: input.image.data, prompt: input.prompt, system: input.system })
+            : grokTextBody({ upstreamModel, prompt: input.prompt, system: input.system, stream: streaming }),
         });
         void recordStatus(accountId, upstream.statusCode).catch(() => {});
         if (upstream.statusCode >= 400) {
@@ -1412,9 +1471,16 @@ export async function resettleGrokRun(
 }
 
 /** Text-only Responses body (studio planning / prompt / interpret steps). */
-export function grokTextBody(input: { upstreamModel: string; prompt: string; stream?: boolean }): string {
+export function grokTextBody(input: {
+  upstreamModel: string;
+  prompt: string;
+  system?: string;
+  stream?: boolean;
+}): string {
+  const instructions = input.system?.trim();
   return JSON.stringify({
     model: input.upstreamModel,
+    ...(instructions ? { instructions } : {}),
     input: [{ role: "user", content: [{ type: "input_text", text: input.prompt }] }],
     reasoning: { effort: "low" },
     max_output_tokens: MAX_OUTPUT_TOKENS,

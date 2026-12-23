@@ -36,7 +36,9 @@ export function createStudioDirector(deps: CodexDriverDeps = {}): Required<
         inboundProtocol: 'openai_responses', stream: true, signal: input.signal,
         rawBody: {}, logger: input.logger,
         canonicalRequest: {
-          model: input.canonicalModel, system: [directorRole], tools: [], stream: true,
+          model: input.canonicalModel,
+          system: input.system?.trim() ? [directorRole, input.system.trim()] : [directorRole],
+          tools: [], stream: true,
           thinking: { enabled: true, effort: 'xhigh' },
           messages: [{role: 'user', content: [
             ...(input.image ? [{ type: 'image' as const, ...input.image }] : []),

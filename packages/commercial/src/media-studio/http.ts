@@ -39,7 +39,7 @@ import {
   verifyBlobTicket,
 } from './access.js'
 import type { Pool } from 'pg'
-import type { GrokRunner } from '../grok/visionProxy.js'
+import type { GrokRunner, GrokVisionCatalog } from '../grok/visionProxy.js'
 import { type StudioBlobStore, StudioBlobTooLargeError, StudioQuotaError } from './blobs.js'
 import { audioDurationMs } from './music/audioLength.js'
 import type { ComposeRunnerLike } from './orchestrator/compose.js'
@@ -66,6 +66,7 @@ export interface StudioHttpDeps {
   store: StudioStore
   workflowStore?: StudioWorkflowStore
   grok?: GrokRunner
+  catalog?: GrokVisionCatalog
   blobs: StudioBlobStore
   /** OCV5-591 A2-0; absent → every media kind reads as not configured. */
   providers?: ProviderRegistry
@@ -474,6 +475,7 @@ export async function dispatchStudioRoute(
           providers: studio.providers,
           creative: studio.creative,
           grok: studio.grok,
+          catalog: studio.catalog,
           userId: uid,
           userRole: user.role,
           projectId: dirProjectId!,

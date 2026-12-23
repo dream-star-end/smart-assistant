@@ -3,13 +3,19 @@ import { beforeEach, describe, it } from 'node:test'
 
 import type { Pool } from 'pg'
 
+import {
+  CAPABILITY_SCHEMA_VERSION,
+  ModelCatalogSnapshot,
+} from '../billing/modelCatalog.js'
 import { InMemoryPreCheckRedis } from '../billing/preCheck.js'
 import { PricingCache } from '../billing/pricing.js'
 import {
+  GROK_RUNNER_HARD_MAX_PROMPT_CHARS,
   GROK_RUNNER_MAX_PROMPT_CHARS,
   GrokRunError,
   __resetGrokVisionRateState,
   makeGrokRunner,
+  masterMaxPromptCharsForContextWindow,
   resettleGrokRun,
 } from '../grok/visionProxy.js'
 import {
@@ -24,6 +30,7 @@ import {
 
 function harness(
   opts: {
+    snapshot?: ModelCatalogSnapshot
     upstream?: { statusCode: number; text: string }
     upstreams?: Array<{ statusCode: number; text: string }>
     admit?: (requestId: string) => boolean
@@ -39,7 +46,7 @@ function harness(
     getPool: () => ({}) as Pool,
     preCheckRedis: new InMemoryPreCheckRedis(),
     pricing: new PricingCache(),
-    catalog: { assertFresh: async () => grokVisionSnapshot() },
+    catalog: { assertFresh: async () => opts.snapshot ?? grokVisionSnapshot() },
     loadUserModelAuthz: async () => PUBLIC_VISION_AUTHZ,
     pickAccountId: async () => 24n,
     freshToken: async () => Buffer.from(GROK_TOKEN_BYTES),
@@ -360,41 +367,151 @@ describe('director model selection', () => {
     assert.deepEqual(h.events, [])
   })
 
-  it('OCV5-1558: allows master-side prompts > 8000 chars up to GROK_RUNNER_MAX_PROMPT_CHARS while keeping container vision capped at 8000', async () => {
-    const h = harness()
-    const directorPrompt = '仙侠巨构场景工作流说明：'.repeat(1000)
-    assert.ok(directorPrompt.length > 8_000 && directorPrompt.length <= GROK_RUNNER_MAX_PROMPT_CHARS)
+  it('OCV5-1559: masterMaxPromptCharsForContextWindow scales by context window with floor and hard cap', () => {
+    assert.equal(GROK_RUNNER_MAX_PROMPT_CHARS, 64_000)
+    assert.equal(GROK_RUNNER_HARD_MAX_PROMPT_CHARS, 1_500_000)
+    assert.equal(masterMaxPromptCharsForContextWindow(undefined), 163_840)
+    assert.equal(masterMaxPromptCharsForContextWindow(0), 163_840)
+    assert.equal(masterMaxPromptCharsForContextWindow(Number.NaN), 163_840)
+    assert.equal(masterMaxPromptCharsForContextWindow(32_000), GROK_RUNNER_MAX_PROMPT_CHARS)
+    assert.equal(masterMaxPromptCharsForContextWindow(128_000), 163_840)
+    assert.equal(masterMaxPromptCharsForContextWindow(256_000), 358_400)
+    assert.equal(masterMaxPromptCharsForContextWindow(1_000_000), GROK_RUNNER_HARD_MAX_PROMPT_CHARS)
+  })
 
-    const ok = await h.run({
+  it('OCV5-1558/1559: scales master prompt budget across 128k/256k/1M windows, counts system+prompt, enforces hard cap, and keeps container capped at 8000', async () => {
+    const makeWindowSnapshot = (contextWindow: number) =>
+      new ModelCatalogSnapshot({
+        entries: [{
+          entryId: 1,
+          modelId: 'grok-build',
+          engine: 'grok',
+          providerId: 'grok',
+          upstreamModelId: 'grok-4.7',
+          contextWindow,
+          capabilityProfile: {
+            supportsVision: false,
+            reasoning: { supported: ['medium'] as const, codexModelDefault: null },
+            ccb: { capabilityZero: false, supportsThinking: false },
+          },
+          capabilitySchemaVersion: CAPABILITY_SCHEMA_VERSION,
+          state: 'active',
+          lockVersion: 1,
+        }],
+        aliases: new Map(),
+        pricing: new Map([['grok-build', {
+          modelId: 'grok-build',
+          displayName: 'Grok 4.7',
+          inputPerMtok: 250n,
+          outputPerMtok: 1500n,
+          cacheReadPerMtok: 25n,
+          cacheWritePerMtok: 0n,
+          multiplier: '1.000',
+          visibility: 'public',
+          sortOrder: 0,
+          defaultEffort: null,
+        }]]),
+        securityEpoch: 7n,
+      })
+
+    // 1) 256k model accepts > 200k chars and rejects system + prompt over 358_400 before precheck
+    const h256 = harness({ snapshot: makeWindowSnapshot(256_000) })
+    const longPrompt256 = 'a'.repeat(210_000)
+    const ok256 = await h256.run({
       userId: 7n,
       containerId: null,
-      requestId: 'director-long-prompt',
-      prompt: directorPrompt,
+      requestId: 'director-256k-ok',
+      prompt: longPrompt256,
       billTo: 'platform',
     })
-    assert.equal(ok.text, '785941')
-    assert.equal(h.bodies.length, 1)
-    assert.ok(h.bodies[0]!.includes(directorPrompt))
+    assert.equal(ok256.text, '785941')
+    assert.equal(h256.bodies.length, 1)
 
+    const h256Reject = harness({ snapshot: makeWindowSnapshot(256_000) })
     await assert.rejects(
       () =>
-        h.run({
+        h256Reject.run({
           userId: 7n,
           containerId: null,
-          requestId: 'director-too-long',
-          prompt: 'x'.repeat(GROK_RUNNER_MAX_PROMPT_CHARS + 1),
-          billTo: 'platform',
+          requestId: 'director-256k-too-long',
+          system: 's'.repeat(100_000),
+          prompt: 'p'.repeat(258_401),
+          billTo: 'user',
         }),
       (err: unknown) =>
         err instanceof GrokRunError &&
         err.status === 400 &&
         err.code === 'BAD_BODY' &&
-        err.message === `prompt must be 1..${GROK_RUNNER_MAX_PROMPT_CHARS} chars`,
+        err.message === 'prompt must be 1..358400 chars',
     )
+    assert.deepEqual(h256Reject.events, [])
 
+    // 2) 128k model accepts 163_840 chars total and rejects 163_841 chars (including system+prompt) before precheck
+    const h128 = harness({ snapshot: makeWindowSnapshot(128_000) })
+    const ok128 = await h128.run({
+      userId: 7n,
+      containerId: null,
+      requestId: 'director-128k-ok',
+      system: 's'.repeat(63_840),
+      prompt: 'p'.repeat(100_000),
+      billTo: 'platform',
+    })
+    assert.equal(ok128.text, '785941')
+
+    const h128Reject = harness({ snapshot: makeWindowSnapshot(128_000) })
     await assert.rejects(
       () =>
-        h.run({
+        h128Reject.run({
+          userId: 7n,
+          containerId: null,
+          requestId: 'director-128k-over',
+          system: 's'.repeat(63_841),
+          prompt: 'p'.repeat(100_000),
+          billTo: 'user',
+        }),
+      (err: unknown) =>
+        err instanceof GrokRunError &&
+        err.status === 400 &&
+        err.code === 'BAD_BODY' &&
+        err.message === 'prompt must be 1..163840 chars',
+    )
+    assert.deepEqual(h128Reject.events, [])
+
+    // 3) 1M model accepts > 400k chars and rejects > GROK_RUNNER_HARD_MAX_PROMPT_CHARS before precheck
+    const h1m = harness({ snapshot: makeWindowSnapshot(1_000_000) })
+    const ok1m = await h1m.run({
+      userId: 7n,
+      containerId: null,
+      requestId: 'director-1m-ok',
+      system: 's'.repeat(100_000),
+      prompt: 'p'.repeat(400_000),
+      billTo: 'platform',
+    })
+    assert.equal(ok1m.text, '785941')
+
+    const hHardReject = harness({ snapshot: makeWindowSnapshot(1_000_000) })
+    await assert.rejects(
+      () =>
+        hHardReject.run({
+          userId: 7n,
+          containerId: null,
+          requestId: 'director-hard-over',
+          system: 's'.repeat(500_000),
+          prompt: 'p'.repeat(GROK_RUNNER_HARD_MAX_PROMPT_CHARS - 500_000 + 1),
+          billTo: 'user',
+        }),
+      (err: unknown) =>
+        err instanceof GrokRunError &&
+        err.status === 400 &&
+        err.code === 'BAD_BODY' &&
+        err.message === `prompt must be 1..${GROK_RUNNER_HARD_MAX_PROMPT_CHARS} chars`,
+    )
+    assert.deepEqual(hHardReject.events, [])
+
+    // 4) Container callers remain capped at 8000 chars
+    await assert.rejects(
+      () =>
+        h256.run({
           userId: 7n,
           containerId: 42n,
           requestId: 'container-too-long',
@@ -407,5 +524,40 @@ describe('director model selection', () => {
         err.code === 'BAD_BODY' &&
         err.message === 'prompt must be 1..8000 chars',
     )
+  })
+
+  it('OCV5-1559: forwards trimmed system into Grok text and vision Responses instructions', async () => {
+    const h = harness()
+    await h.run({
+      userId: 7n,
+      containerId: null,
+      requestId: 'grok-text-sys',
+      system: '  GROK_TEXT_PROTOCOL  ',
+      prompt: 'plan shots',
+      billTo: 'platform',
+    })
+    await h.run({
+      userId: 7n,
+      containerId: null,
+      requestId: 'grok-vision-sys',
+      system: '  GROK_VISION_PROTOCOL  ',
+      prompt: 'review frame',
+      image: { mediaType: 'image/png', data: PNG_BASE64 },
+      billTo: 'platform',
+    })
+    await h.run({
+      userId: 7n,
+      containerId: null,
+      requestId: 'grok-text-blank-sys',
+      system: '   ',
+      prompt: 'no system',
+      billTo: 'platform',
+    })
+    const textBody = JSON.parse(h.bodies[0]!)
+    const visionBody = JSON.parse(h.bodies[1]!)
+    const blankBody = JSON.parse(h.bodies[2]!)
+    assert.equal(textBody.instructions, 'GROK_TEXT_PROTOCOL')
+    assert.equal(visionBody.instructions, 'GROK_VISION_PROTOCOL')
+    assert.equal('instructions' in blankBody, false)
   })
 })

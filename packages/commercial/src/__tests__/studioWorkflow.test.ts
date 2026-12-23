@@ -15,6 +15,7 @@ import {
   GROK_RUNNER_MAX_PROMPT_CHARS,
   STUDIO_CODEX_DIRECTOR,
   makeGrokRunner,
+  masterMaxPromptCharsForContextWindow,
   type GrokRunInput,
   type GrokRunner,
 } from '../grok/visionProxy.js'
@@ -29,6 +30,11 @@ import type { StudioTask } from '../media-studio/queue.js'
 import {
   DirectorTagStreamParser,
   buildDirectorPrompt,
+  buildDirectorRequest,
+  buildDirectorSystemPrompt,
+  buildNodeAliasMap,
+  executeDirectorTool,
+  serializeConfigLossless,
   streamStudioDirector,
 } from '../media-studio/workflow/directorStream.js'
 import {
@@ -579,17 +585,27 @@ function createMemoryWorkflowDb(initial?: {
       return { rows, rowCount: rows.length }
     }
     if (sql.startsWith('SELECT id::text AS id, owner_id::text AS owner_id, version')) {
-      const rows = [...takes.values()].map((t) => ({
-        id: t.id,
-        owner_id: t.owner_id,
-        version: t.version,
-        status: t.status,
-        provider: t.provider,
-        model: t.model,
-        blob_sha: t.blob_sha,
-        qa: t.qa,
-        meta: t.meta,
-      }))
+      const ownerFilter =
+        sql.includes('owner_id = ANY($2') && Array.isArray(params[1])
+          ? new Set((params[1] as string[]).map((x) => String(x)))
+          : null
+      const rows = [...takes.values()]
+        .filter(
+          (t) =>
+            t.project_id === String(params[0]) && (!ownerFilter || ownerFilter.has(t.owner_id)),
+        )
+        .sort((a, b) => b.created_at.getTime() - a.created_at.getTime())
+        .map((t) => ({
+          id: t.id,
+          owner_id: t.owner_id,
+          version: t.version,
+          status: t.status,
+          provider: t.provider,
+          model: t.model,
+          blob_sha: t.blob_sha,
+          qa: t.qa,
+          meta: t.meta,
+        }))
       return { rows, rowCount: rows.length }
     }
 
@@ -2448,6 +2464,7 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
       securityEpoch: 1n,
     })
 
+    let seenSystemLen = 0
     let seenPromptLen = 0
     const realRunner = makeGrokRunner({
       getPool: () => db.pool,
@@ -2468,6 +2485,7 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
       abortInflightJournalFn: (async () => true) as any,
       releasePreCheckFn: (async () => {}) as any,
       runCodexDirector: async (inp) => {
+        seenSystemLen = inp.system?.length ?? 0
         seenPromptLen = inp.prompt.length
         const reply = '好的，已规划仙侠巨构场景制作工作流。'
         await inp.onDelta?.(reply)
@@ -2491,14 +2509,19 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
       store,
       providers: makeFakeRegistry([makeFakeImageProvider('gpt-image')]),
       grok: realRunner,
+      catalog: { assertFresh: async () => snapshot },
       userId: USER_ID,
       projectId: PROJECT_ID,
       model: modelId,
       text: '把当前工作流改成仙侠巨构场景制作',
     })
 
-    assert.ok(seenPromptLen > 8_000, `expected built director prompt > 8000 chars, got ${seenPromptLen}`)
-    assert.ok(seenPromptLen <= GROK_RUNNER_MAX_PROMPT_CHARS)
+    assert.ok(seenSystemLen > 1_000, `expected non-empty director system prompt, got ${seenSystemLen}`)
+    assert.ok(
+      seenSystemLen + seenPromptLen > 8_000,
+      `expected built director system+prompt > 8000 chars, got ${seenSystemLen + seenPromptLen}`,
+    )
+    assert.ok(seenSystemLen + seenPromptLen <= masterMaxPromptCharsForContextWindow(256_000))
     const frames = sse.parseEvents()
     const done = frames.at(-1)
     assert.equal(done?.event, 'turn_done')
@@ -2548,5 +2571,467 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
     assert.ok(prompt.includes(userMessage), 'must preserve current user instruction intact')
     assert.ok(prompt.includes('工具步骤 12 完成'), 'must preserve latest tool trace result')
     assert.ok(prompt.includes('画布状态较长已截断'), 'must mark truncated workspace summary')
+  })
+
+  it('OCV5-1559 (a): 100-node canvas with >1000-char prompts and >1200-char brief passes Level 0 100% losslessly with nK edge aliases and inline base64 placeholder', () => {
+    const makeId = (i: number) => `bbbbbbbb-0000-4000-8000-${String(i + 1).padStart(12, '0')}`
+    const longBriefTail = 'BRIEF_END_MARKER_OCV5_1559_LOSSLESS'
+    const longBrief = `${'仙侠巨构世界观总纲与分集美术指导说明。'.repeat(70)}${longBriefTail}`
+    assert.ok(longBrief.length > 1_200)
+
+    const inlineB64 = `data:image/png;base64,${'A'.repeat(400)}`
+    const nodes: WorkflowNode[] = Array.from({ length: 100 }, (_, i) => {
+      const tailMarker = `NODE_${i + 1}_PROMPT_TAIL_MARKER`
+      const longPrompt = `${`镜头 ${i + 1} 详尽电影构图、镜头运动、光影色彩与人物微表情指令：`.repeat(40)}${tailMarker}`
+      assert.ok(longPrompt.length > 1_000)
+      return {
+        id: makeId(i),
+        projectId: PROJECT_ID,
+        kind: i === 0 ? 'source_prompt' : 'gen_image',
+        label: `巨构镜头 ${i + 1}`,
+        position: { x: (i % 10) * 320, y: Math.floor(i / 10) * 240 },
+        config: {
+          prompt: longPrompt,
+          ...(i === 0 ? { previewDataUrl: inlineB64 } : {}),
+        },
+        status: 'succeeded',
+        stale: false,
+        activeTakeId: null,
+        outputData: null,
+        lastError: null,
+        progress: 100,
+        progressLabel: '',
+        groupId: i % 25 === 0 ? `act-${Math.floor(i / 25) + 1}` : null,
+        createdAt: new Date(1_700_000_000_000 + i * 1000).toISOString(),
+        updatedAt: new Date(1_700_000_000_000 + i * 1000).toISOString(),
+      }
+    })
+    const edges: WorkflowEdge[] = Array.from({ length: 99 }, (_, i) => ({
+      id: `edge-${i + 1}`,
+      projectId: PROJECT_ID,
+      sourceNodeId: makeId(i),
+      sourcePort: i === 0 ? 'text' : 'image',
+      targetNodeId: makeId(i + 1),
+      targetPort: i === 0 ? 'text' : 'image',
+    }))
+
+    const maxChars = masterMaxPromptCharsForContextWindow(256_000)
+    const req = buildDirectorRequest({
+      workspace: {
+        project: {
+          title: '百镜仙侠巨构',
+          brief: longBrief,
+          aspect: '16:9',
+          budget_credits: '50000',
+          spent_credits: '1200',
+          reserved_credits: '0',
+        },
+        graph: {
+          nodes,
+          edges,
+          timeline: { clips: [], audioTracks: [], subtitles: 'none', resolution: '1080p' },
+          directorTurns: [],
+        },
+        takes: [],
+        userId: USER_ID,
+        references: [],
+      },
+      recentTurns: [],
+      userMessage: '检查全部 100 个镜头的提示词一致性',
+      toolTrace: [],
+      round: 0,
+      maxChars,
+    })
+
+    assert.equal(req.system, buildDirectorSystemPrompt())
+    assert.ok(req.system.length + req.prompt.length <= maxChars)
+    assert.ok(req.prompt.includes(longBriefTail), 'must keep full >1200-char brief losslessly')
+    assert.ok(req.prompt.includes('NODE_1_PROMPT_TAIL_MARKER'), 'must not truncate node 1 >1000-char config at 260 chars')
+    assert.ok(req.prompt.includes('NODE_50_PROMPT_TAIL_MARKER'), 'must preserve middle node >1000-char config losslessly')
+    assert.ok(req.prompt.includes('NODE_100_PROMPT_TAIL_MARKER'), 'must preserve last node >1000-char config losslessly')
+    assert.ok(req.prompt.includes('- n1.text -> n2.text'), 'must compress edges using nK short aliases')
+    assert.ok(req.prompt.includes('- n99.image -> n100.image'), 'must compress last edge using nK short aliases')
+    assert.equal(req.prompt.includes('activeTake=null'), false, 'must omit zero-info activeTake=null noise')
+    assert.ok(req.prompt.includes('group=act-1'), 'must include group when groupId is set')
+    assert.ok(req.prompt.includes('<inline-data:image/png;'), 'must replace >256-char inline base64 with placeholder')
+    assert.equal(req.prompt.includes('A'.repeat(260)), false, 'raw >256-char base64 payload must not appear')
+    assert.equal(
+      serializeConfigLossless({ text: '保留全文'.repeat(300), img: inlineB64 }).includes('保留全文'.repeat(300)),
+      true,
+    )
+  })
+
+  it('OCV5-1559 (b): 400 nodes + 400 edges triggering Level 1 preserves 100% node headers, 100% edges, and 100% focus configs while folding non-focus configs with drill-down hint', () => {
+    const makeId = (i: number) => `cccccccc-0000-4000-8000-${String(i + 1).padStart(12, '0')}`
+    const selectedIdx = 17
+    const failedIdx = 203
+    const staleIdx = 311
+    const touchedIdx = 388
+
+    const nodes: WorkflowNode[] = Array.from({ length: 400 }, (_, i) => {
+      const isSpecial =
+        i === selectedIdx || i === failedIdx || i === staleIdx || i === touchedIdx
+      const tail = `TAIL_N${i + 1}_${isSpecial ? 'FOCUS_MUST_STAY' : 'FOLDABLE_NON_FOCUS'}`
+      const prompt = isSpecial
+        ? `${`焦点镜头 ${i + 1} 完整细节指令：`.repeat(65)}${tail}`
+        : `${`常规镜头 ${i + 1} 画面描述说明：`.repeat(35)}${tail}`
+      return {
+        id: makeId(i),
+        projectId: PROJECT_ID,
+        kind: i === 0 ? 'source_prompt' : 'gen_image',
+        label: `分镜 ${i + 1}`,
+        position: { x: (i % 20) * 300, y: Math.floor(i / 20) * 240 },
+        config: { prompt },
+        status: i === failedIdx ? 'failed' : 'succeeded',
+        stale: i === staleIdx,
+        activeTakeId: null,
+        outputData: null,
+        lastError: i === failedIdx ? 'PROVIDER_TIMEOUT: upstream image render timed out' : null,
+        progress: 100,
+        progressLabel: '',
+        groupId: null,
+        createdAt: new Date(1_700_000_000_000 + i * 1000).toISOString(),
+        updatedAt: new Date(1_700_000_000_000 + i * 1000).toISOString(),
+      }
+    })
+    const edges: WorkflowEdge[] = Array.from({ length: 400 }, (_, i) => ({
+      id: `e400-${i + 1}`,
+      projectId: PROJECT_ID,
+      sourceNodeId: i < 399 ? makeId(i) : makeId(0),
+      sourcePort: i === 0 || i === 399 ? 'text' : 'image',
+      targetNodeId: i < 399 ? makeId(i + 1) : makeId(399),
+      targetPort: i === 0 || i === 399 ? 'text' : 'image',
+    }))
+
+    const focusTakes = [
+      {
+        id: 'dddddddd-0001-4000-8000-000000000001',
+        ownerId: makeId(selectedIdx),
+        version: 3,
+        status: 'succeeded',
+        provider: 'gpt-image',
+        model: 'gpt-image-1',
+        blobSha: 'abcdef1234567890',
+        qa: null,
+        meta: null,
+      },
+    ]
+
+    // Level 0 would be ~260k chars; budget at 128k context window (~163,840 chars) forces Level 1.
+    const maxChars = masterMaxPromptCharsForContextWindow(128_000)
+    const userMessage = '修复失败节点并优化我选中的 18 号镜头，同时保持全局 400 镜拓扑不变'
+    const req = buildDirectorRequest({
+      workspace: {
+        project: {
+          title: '四百镜长篇巨制',
+          brief: '超大规模长篇分镜画布测试',
+          aspect: '16:9',
+          budget_credits: '90000',
+          spent_credits: '5000',
+          reserved_credits: '0',
+        },
+        graph: {
+          nodes,
+          edges,
+          timeline: { clips: [], audioTracks: [], subtitles: 'none', resolution: '1080p' },
+          directorTurns: [],
+        },
+        takes: focusTakes,
+        userId: USER_ID,
+        references: [{ key: `node:${makeId(selectedIdx)}`, kind: 'node', label: '分镜 18', nodeId: makeId(selectedIdx) }],
+      },
+      recentTurns: [],
+      userMessage,
+      toolTrace: [
+        {
+          call: { tool: 'update_node_params', args: { nodeId: `n${touchedIdx + 1}`, aspect: '21:9' } },
+          result: { ok: true, summary: '已更新节点参数', targetNodeIds: [makeId(touchedIdx)] },
+        },
+      ],
+      round: 1,
+      maxChars,
+    })
+
+    assert.ok(
+      req.system.length + req.prompt.length <= maxChars,
+      `expected Level 1 system+prompt <= ${maxChars}, got ${req.system.length + req.prompt.length}`,
+    )
+    // 100% of all 400 node base headers preserved
+    for (let i = 0; i < 400; i++) {
+      assert.ok(
+        req.prompt.includes(`- n${i + 1} [${makeId(i)}]`),
+        `missing node header for n${i + 1}`,
+      )
+    }
+    // 100% of all 400 edges preserved
+    assert.ok(req.prompt.includes('- n1.text -> n2.text'))
+    assert.ok(req.prompt.includes('- n200.image -> n201.image'))
+    assert.ok(req.prompt.includes('- n399.image -> n400.image'))
+    assert.ok(req.prompt.includes('- n1.text -> n400.text'))
+
+    // 100% of focus nodes' full configs & takes preserved
+    assert.ok(req.prompt.includes(`TAIL_N${selectedIdx + 1}_FOCUS_MUST_STAY`), 'selected focus config must be lossless')
+    assert.ok(req.prompt.includes('v3:dddddddd(succeeded,sha:abcdef1234)'), 'selected focus takes must be preserved')
+    assert.ok(req.prompt.includes(`TAIL_N${failedIdx + 1}_FOCUS_MUST_STAY`), 'failed focus config must be lossless')
+    assert.ok(req.prompt.includes('PROVIDER_TIMEOUT'), 'failed node error must be preserved')
+    assert.ok(req.prompt.includes(`TAIL_N${staleIdx + 1}_FOCUS_MUST_STAY`), 'stale focus config must be lossless')
+    assert.ok(req.prompt.includes(`TAIL_N${touchedIdx + 1}_FOCUS_MUST_STAY`), 'tool-touched focus config must be lossless')
+
+    // Non-focus long configs folded with inspect_workspace drill-down hint
+    assert.equal(req.prompt.includes('TAIL_N50_FOLDABLE_NON_FOCUS'), false, 'non-focus long config should be folded')
+    assert.ok(req.prompt.includes('inspect_workspace'), 'must include inspect_workspace drill-down hint')
+    assert.ok(req.prompt.includes(userMessage), 'must preserve current user instruction intact')
+  })
+
+  it('OCV5-1559 (c): inspect_workspace drills down losslessly by nK alias, query, kind, and offset/limit with all takes (>4) and edges, and tools accept nK aliases', async () => {
+    const db = createMemoryWorkflowDb()
+    const store = new StudioWorkflowStore(db.pool)
+    const longConfigTail = 'DEEP_DRILLDOWN_TAIL_SENTINEL_1559'
+    const longPrompt = `${'超长镜头美术与运镜提示词正文：'.repeat(100)}${longConfigTail}`
+    assert.ok(longPrompt.length > 1_500)
+
+    await store.patchGraph(USER_ID, PROJECT_ID, {
+      upsertNodes: [
+        { id: P1_ID, kind: 'source_prompt', label: '总剧本', position: { x: 40, y: 60 }, config: { text: '开场旁白' }, groupId: 'act-1' },
+        { id: IMGA_ID, kind: 'gen_image', label: '定妆主图', position: { x: 360, y: 60 }, config: { prompt: longPrompt, aspect: '16:9' }, groupId: 'act-1' },
+        { id: IMGB_ID, kind: 'gen_image', label: '备选场景图', position: { x: 360, y: 280 }, config: { prompt: '雪山古寺远景' }, groupId: 'act-2' },
+        { id: VID1_ID, kind: 'gen_video', label: '主动态镜头', position: { x: 700, y: 60 }, config: { prompt: '缓慢拉远' }, groupId: 'act-1' },
+      ],
+      upsertEdges: [
+        { sourceNodeId: P1_ID, sourcePort: 'text', targetNodeId: IMGA_ID, targetPort: 'text' },
+        { sourceNodeId: IMGA_ID, sourcePort: 'image', targetNodeId: VID1_ID, targetPort: 'image' },
+      ],
+    })
+
+    // Seed 6 takes (> 4!) on IMGA_ID to verify inspect_workspace returns ALL takes without the 4-take cap.
+    for (let v = 1; v <= 6; v++) {
+      const tid = `eeeeeeee-0000-4000-8000-${String(v).padStart(12, '0')}`
+      db.takes.set(tid, {
+        id: tid,
+        project_id: PROJECT_ID,
+        owner_kind: 'node',
+        owner_id: IMGA_ID,
+        version: v,
+        provider: 'gpt-image',
+        model: 'gpt-image-1',
+        op: 'image',
+        status: 'succeeded',
+        blob_sha: `sha_${v}_1234567890`,
+        cost_credits: '10',
+        provider_ref: null,
+        qa: { score: 0.8 + v * 0.02 },
+        meta: { seed: v },
+        error_code: null,
+        created_at: new Date(1_700_000_000_000 + v * 1000),
+      })
+    }
+
+    const graph = await store.getGraph(USER_ID, PROJECT_ID)
+    const aliases = buildNodeAliasMap(graph.nodes)
+    const imgaAlias = aliases.idToAlias.get(IMGA_ID)!
+    const imgbAlias = aliases.idToAlias.get(IMGB_ID)!
+
+    // 1. Drill-down by short alias nodeIds: ['n2']
+    const byAlias = await executeDirectorTool(
+      { tool: 'inspect_workspace', args: { nodeIds: [imgaAlias] } },
+      { pool: db.pool, store, userId: USER_ID, projectId: PROJECT_ID, aliasToId: aliases.aliasToId, idToAlias: aliases.idToAlias },
+    )
+    assert.equal(byAlias.ok, true)
+    assert.ok(byAlias.detail)
+    const parsedAlias = JSON.parse(byAlias.detail) as {
+      totalMatched: number
+      offset: number
+      nodes: Array<{
+        id: string
+        alias: string
+        config: { prompt: string }
+        takesCount: number
+        takes: Array<{ version: number }>
+        incomingEdges: Array<{ edge: string }>
+        outgoingEdges: Array<{ edge: string }>
+      }>
+    }
+    assert.equal(parsedAlias.totalMatched, 1)
+    assert.equal(parsedAlias.offset, 0)
+    assert.equal(parsedAlias.nodes.length, 1)
+    assert.equal(parsedAlias.nodes[0]!.id, IMGA_ID)
+    assert.equal(parsedAlias.nodes[0]!.config.prompt, longPrompt, 'config must be 100% untruncated')
+    assert.equal(parsedAlias.nodes[0]!.takesCount, 6, 'must return all 6 takes without 4-take cap')
+    assert.equal(parsedAlias.nodes[0]!.takes.length, 6)
+    assert.equal(parsedAlias.nodes[0]!.incomingEdges.length, 1)
+    assert.equal(parsedAlias.nodes[0]!.outgoingEdges.length, 1)
+
+    // 2. Drill-down by query matching deep tail inside >1500-char config
+    const byQuery = await executeDirectorTool(
+      { tool: 'inspect_workspace', args: { query: longConfigTail } },
+      { pool: db.pool, store, userId: USER_ID, projectId: PROJECT_ID },
+    )
+    assert.equal(byQuery.ok, true)
+    const parsedQuery = JSON.parse(byQuery.detail!) as { totalMatched: number; nodes: Array<{ id: string }> }
+    assert.equal(parsedQuery.totalMatched, 1)
+    assert.equal(parsedQuery.nodes[0]!.id, IMGA_ID)
+
+    // 3. Drill-down by kind + offset/limit pagination
+    const byKindPage = await executeDirectorTool(
+      { tool: 'inspect_workspace', args: { kind: 'gen_image', offset: 1, limit: 1 } },
+      { pool: db.pool, store, userId: USER_ID, projectId: PROJECT_ID },
+    )
+    assert.equal(byKindPage.ok, true)
+    const parsedPage = JSON.parse(byKindPage.detail!) as {
+      totalMatched: number
+      offset: number
+      limit: number
+      hasMore: boolean
+      nodes: Array<{ id: string }>
+    }
+    assert.equal(parsedPage.totalMatched, 2)
+    assert.equal(parsedPage.offset, 1)
+    assert.equal(parsedPage.limit, 1)
+    assert.equal(parsedPage.hasMore, false)
+    assert.equal(parsedPage.nodes.length, 1)
+
+    // 4. update_node_params & apply_workflow_patch seamlessly resolve nK aliases
+    const updated = await executeDirectorTool(
+      { tool: 'update_node_params', args: { nodeId: imgaAlias, aspect: '21:9' } },
+      { pool: db.pool, store, userId: USER_ID, projectId: PROJECT_ID, aliasToId: aliases.aliasToId },
+    )
+    assert.equal(updated.ok, true)
+    assert.equal(db.nodes.get(IMGA_ID)?.config.aspect, '21:9')
+
+    const deleted = await executeDirectorTool(
+      { tool: 'apply_workflow_patch', args: { deleteNodeIds: [imgbAlias] } },
+      { pool: db.pool, store, userId: USER_ID, projectId: PROJECT_ID, aliasToId: aliases.aliasToId },
+    )
+    assert.equal(deleted.ok, true)
+    assert.equal(db.nodes.has(IMGB_ID), false, 'deleteNodeIds must resolve nK short alias to real UUID')
+  })
+
+  it('OCV5-1559 (d): streamStudioDirector runs a full 80-node (>100k chars) canvas losslessly via real makeGrokRunner with 256k contextWindow and separated system/prompt', async () => {
+    const db = createMemoryWorkflowDb()
+    const store = new StudioWorkflowStore(db.pool)
+    const makeId = (i: number) => `ffffffff-0000-4000-8000-${String(i + 1).padStart(12, '0')}`
+    const lastTailMarker = 'LARGE_CANVAS_80TH_NODE_LOSSLESS_TAIL'
+
+    await store.patchGraph(USER_ID, PROJECT_ID, {
+      upsertNodes: Array.from({ length: 80 }, (_, i) => ({
+        id: makeId(i),
+        kind: i === 0 ? ('source_prompt' as const) : ('gen_image' as const),
+        label: `大画布分镜 ${i + 1}`,
+        position: { x: (i % 10) * 320, y: Math.floor(i / 10) * 240 },
+        config: {
+          prompt: `${`第 ${i + 1} 镜电影级光影构图、镜头调度与连贯性参考：`.repeat(55)}${i === 79 ? lastTailMarker : ''}`,
+        },
+      })),
+      upsertEdges: Array.from({ length: 79 }, (_, i) => ({
+        sourceNodeId: makeId(i),
+        sourcePort: i === 0 ? 'text' : 'image',
+        targetNodeId: makeId(i + 1),
+        targetPort: i === 0 ? 'text' : 'image',
+      })),
+    })
+
+    const modelId = STUDIO_CODEX_DIRECTOR
+    const snapshot = new ModelCatalogSnapshot({
+      entries: [
+        {
+          entryId: 1,
+          modelId,
+          engine: 'codex',
+          providerId: 'codex',
+          upstreamModelId: null,
+          contextWindow: 256_000,
+          state: 'active',
+          lockVersion: 1,
+          capabilityProfile: {
+            supportsVision: true,
+            reasoning: { supported: ['xhigh'], codexModelDefault: 'xhigh' },
+            ccb: { capabilityZero: false, supportsThinking: false },
+          },
+          capabilitySchemaVersion: CAPABILITY_SCHEMA_VERSION,
+        },
+      ],
+      aliases: new Map(),
+      pricing: new Map([
+        [
+          modelId,
+          {
+            modelId,
+            displayName: 'Astra',
+            inputPerMtok: 250n,
+            outputPerMtok: 1500n,
+            cacheReadPerMtok: 25n,
+            cacheWritePerMtok: 0n,
+            multiplier: '1.000',
+            visibility: 'public',
+            sortOrder: 0,
+            defaultEffort: 'xhigh',
+          },
+        ],
+      ]),
+      securityEpoch: 1n,
+    })
+
+    let seenSystem = ''
+    let seenPrompt = ''
+    const realRunner = makeGrokRunner({
+      getPool: () => db.pool,
+      preCheckRedis: new InMemoryPreCheckRedis(),
+      pricing: new PricingCache(),
+      catalog: { assertFresh: async () => snapshot },
+      loadUserModelAuthz: async () => PUBLIC_VISION_AUTHZ,
+      hasCodexDirectorAccount: async () => true,
+      preCheckWithCostFn: (async (_r: unknown, input: { maxCost: bigint; userId: bigint; requestId: string }) => ({
+        maxCost: input.maxCost,
+        balance: 10_000n,
+        capped: false,
+        originalMaxCost: input.maxCost,
+        reservation: { userId: String(input.userId), requestId: input.requestId },
+      })) as any,
+      startInflightJournalFn: (async () => true) as any,
+      settleDurableCodexBillingFn: (async () => 'committed') as any,
+      abortInflightJournalFn: (async () => true) as any,
+      releasePreCheckFn: (async () => {}) as any,
+      runCodexDirector: async (inp) => {
+        seenSystem = inp.system ?? ''
+        seenPrompt = inp.prompt
+        const reply = '已完成 80 镜大画布的无损审查。'
+        await inp.onDelta?.(reply)
+        return {
+          text: reply,
+          usage: {
+            input_tokens: 45_000,
+            output_tokens: 60,
+            reasoning_output_tokens: 20,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 0,
+          },
+        }
+      },
+    })
+
+    const sse = makeFakeSseResponse()
+    await streamStudioDirector({
+      res: sse.res,
+      pool: db.pool,
+      store,
+      providers: makeFakeRegistry([makeFakeImageProvider('gpt-image')]),
+      grok: realRunner,
+      catalog: { assertFresh: async () => snapshot },
+      userId: USER_ID,
+      projectId: PROJECT_ID,
+      model: modelId,
+      text: '完整审阅 80 镜大画布的连贯性',
+    })
+
+    assert.equal(seenSystem, buildDirectorSystemPrompt(), 'must send static director protocol via system channel')
+    assert.ok(seenPrompt.length > 100_000, `expected >100k-char lossless prompt past legacy 64k cap, got ${seenPrompt.length}`)
+    assert.ok(seenSystem.length + seenPrompt.length <= masterMaxPromptCharsForContextWindow(256_000))
+    assert.ok(seenPrompt.includes(lastTailMarker), 'must deliver 80th node full prompt losslessly to real makeGrokRunner')
+    assert.ok(seenPrompt.includes('- n79.image -> n80.image'), 'must include compressed edge aliases')
+    const frames = sse.parseEvents()
+    const done = frames.at(-1)
+    assert.equal(done?.event, 'turn_done')
+    assert.equal(done?.data.status, 'done')
+    assert.equal(done?.data.error, undefined)
   })
 })
