@@ -426,7 +426,7 @@ build_master_release() {
             master_web_vite &
             _web_vite_pid=$!
           fi
-          "${_web_proof[@]}" --overlap || _web_proof_rc=$?
+          "${_web_proof[@]}" --overlap "$MASTER_GATE_TMPDIR/web-push-pending" || _web_proof_rc=$?
           if [[ "$_web_proof_rc" == 75 && -n "$_web_vite_pid" ]]; then
             # No CI credit until a fresh complete proof after Vite. A
             # still-pending/failed run must compile locally, never retry Vite.
@@ -444,33 +444,29 @@ build_master_release() {
       fi
       if [[ "$_web_skip_local_tsc" == 1 ]]; then
         mlog "  web-react: ${SELFHOST_EFFECTIVE_LANE^} Lane CI 已验证目标代码树 (${full_sha:0:12}) 的 typecheck，跳过本地重复 tsc -b，仅执行 vite build"
-        if ! master_web_join_vite; then
-          mlog "staging web-react vite build 失败"
-          return 1
-        fi
-        MASTER_FRONTEND_TSC_S=0
+        master_web_join_vite || { mlog "staging web-react vite build 失败"; return 1; }
       elif [[ "${OC_V5_SERIAL_WEB_BUILD:-0}" != 1 && -x "$staging/node_modules/.bin/tsc" && -x "$staging/node_modules/.bin/vite" ]]; then
         mlog "  web-react official build @ staging(tsc -b + vite build, 不碰工作树 dist)"
-        local _tsc_rc=0 _vite_rc=0 _tsc_pid=""
+        local _tsc_rc=0 _vite_rc=0 _tsc_pid="" _push_id=""
+        local -a _tsc=("$staging/node_modules/.bin/tsc" -b)
+        if [[ "$_web_proof_rc" == 76 && -f "$MASTER_GATE_TMPDIR/web-push-pending" ]] &&
+           read -r _push_id <"$MASTER_GATE_TMPDIR/web-push-pending" && [[ "$_push_id" =~ ^[1-9][0-9]*$ ]] &&
+           [[ "${_tsc[0]}" -ef "$staging/node_modules/typescript/bin/tsc" ]]; then
+          _tsc=(python3 -I -B "$SCRIPT_DIR/lib/v5-selfhost-tsc-tail.py" "${_tsc[0]}" "${_web_proof[@]}" --late-push "$_push_id")
+        fi
         ( umask 022 && cd "$staging/packages/web-react" && TMPDIR="$MASTER_GATE_TMPDIR" \
             OC_V5_SELFHOST_TSC_TIMER_FILE="$MASTER_GATE_TMPDIR/frontend-tsc-sec" \
             NODE_OPTIONS="--max-old-space-size=4096 --require=\"$SCRIPT_DIR/lib/v5-selfhost-tsc-timer.cjs\"" \
-            "$staging/node_modules/.bin/tsc" -b ) &
+            "${_tsc[@]}" ) &
         _tsc_pid=$!
         master_web_join_vite || _vite_rc=$?
         wait "$_tsc_pid" || _tsc_rc=$?
-        if [[ "$_tsc_rc" == 0 ]] && declare -F master_save_frontend_buildinfo >/dev/null; then
+        if [[ "$_tsc_rc" == 0 && ! -f "$MASTER_GATE_TMPDIR/frontend-late-push" ]] && declare -F master_save_frontend_buildinfo >/dev/null; then
           master_save_frontend_buildinfo "$staging"
         fi
         if [[ "$_tsc_rc" != 0 || "$_vite_rc" != 0 ]]; then
           mlog "staging web-react 并行构建失败 (tsc=$_tsc_rc vite=$_vite_rc)"
           return 1
-        fi
-        MASTER_FRONTEND_TSC_S=unknown
-        if [[ -f "$MASTER_GATE_TMPDIR/frontend-tsc-sec" ]] \
-          && read -r tsc_sec <"$MASTER_GATE_TMPDIR/frontend-tsc-sec" \
-          && [[ "$tsc_sec" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
-          MASTER_FRONTEND_TSC_S="$tsc_sec"
         fi
       else
         mlog "  web-react official build @ staging(不碰工作树 dist)"
@@ -484,6 +480,8 @@ build_master_release() {
         if declare -F master_save_frontend_buildinfo >/dev/null; then
           master_save_frontend_buildinfo "$staging"
         fi
+      fi
+      if [[ "$_web_skip_local_tsc" != 1 ]]; then
         MASTER_FRONTEND_TSC_S=unknown
         if [[ -f "$MASTER_GATE_TMPDIR/frontend-tsc-sec" ]] \
           && read -r tsc_sec <"$MASTER_GATE_TMPDIR/frontend-tsc-sec" \
@@ -588,6 +586,7 @@ build_master_release() {
   [[ "$MASTER_FRONTEND_TSC_S" =~ ^[0-9]+([.][0-9]+)?$ ]] || MASTER_FRONTEND_TSC_S=unknown
   tsum_note frontendElapsedSec "$MASTER_FRONTEND_ELAPSED_S" 2>/dev/null || :
   tsum_note frontendTscSec "$MASTER_FRONTEND_TSC_S" 2>/dev/null || :
+  [[ ! -f "$MASTER_GATE_TMPDIR/D/frontend-late-push" ]] || tsum_note frontendProof late-full-push 2>/dev/null || :
   if [[ "$full_gates" == 1 ]]; then
     master_note_architecture "$MASTER_GATE_TMPDIR/C.architecture/architecture.json"
   fi

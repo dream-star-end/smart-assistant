@@ -83,6 +83,73 @@ function donorState(p) {
   return { bytes: readFileSync(p.info, 'utf8'), ino: s.ino, mtimeMs: s.mtimeMs };
 }
 
+// Drive the production parent with its budget already expired. The FIFO
+// synchronizes the child and verifier; no wall-clock races or CI network.
+test('late push only retires its own silent compiler, discarding partial buildinfo', t => {
+  const f = fixture(t);
+  const owner = join(root, 'scripts/lib/v5-selfhost-tsc-tail.py');
+  for (const mode of ['green', 'red', 'diagnostic', 'failure', 'unsupported']) {
+    const dir = join(f.dir, mode);
+    mkdirSync(dir);
+    const child = join(dir, 'compiler');
+    const metric = join(dir, 'frontend-tsc-sec');
+    const mark = join(dir, 'frontend-late-push');
+    writeFileSync(child, `#!/usr/bin/python3
+import os, signal, sys
+from pathlib import Path
+signal.alarm(6)
+assert sys.argv[1:] == ['-b']
+mode=os.environ['TEST_MODE']
+Path("tsconfig.tsbuildinfo").write_text("staging only")
+if mode == "unsupported": sys.exit(33)
+with open("ready", "w") as info: info.write("ready")
+with open("release") as decision: decision.read()
+if mode == "diagnostic": print("TS2322", flush=True)
+if mode == "red": sys.exit(31)
+with open("issued", "w") as info:
+    info.write("issued")
+    info.flush()
+    if mode == "failure": os._exit(42)
+if mode == "diagnostic": sys.exit(2)
+signal.pause()
+`, { mode: 0o755 });
+    const driver = `
+import os, runpy, sys
+for name in ['ready', 'release', 'issued']: os.mkfifo(name)
+if os.environ['TEST_MODE'] == 'unsupported' and hasattr(os, 'pidfd_open'): del os.pidfd_open
+impl=runpy.run_path(sys.argv[1])
+sys.exit(impl['compile_web'](sys.argv[2], sys.argv[3:], budget=0))
+`;
+    const verifier = `
+import os, signal, sys
+signal.alarm(5)
+mode=os.environ['TEST_MODE']
+assert 'NODE_OPTIONS' not in os.environ
+assert 'OC_V5_SELFHOST_TSC_TIMER_FILE' not in os.environ
+assert sys.argv[1] == '607'
+with open('ready') as f: assert f.read() == 'ready'
+with open('release','w') as f: f.write('go')
+if mode == 'red': sys.exit(1)
+with open('issued') as f: assert f.read() == 'issued'
+`;
+    const r = spawnSync('python3', ['-I', '-B', '-c', driver, owner, child, 'python3', '-c', verifier, '607'], {
+      cwd: dir, encoding: 'utf8', timeout: 10_000,
+      env: { ...f.env, TEST_MODE: mode, OC_V5_SELFHOST_TSC_TIMER_FILE: metric },
+    });
+    if (mode === 'green') {
+      assertPass(r);
+      assert.equal(readFileSync(mark, 'utf8'), '607\n');
+      assert.ok(Number(readFileSync(metric, 'utf8')) > 0);
+      assert.equal(existsSync(join(dir, 'tsconfig.tsbuildinfo')), false);
+    } else {
+      assert.notEqual(r.status, 0);
+      assert.equal(existsSync(mark), false);
+      if (mode === 'diagnostic') assert.match(r.stdout, /TS2322/);
+      assert.equal(r.status, { red: 31, failure: 42, unsupported: 33, diagnostic: 2 }[mode], r.stderr);
+    }
+  }
+});
+
 test('epoch seed catches an older-mtime type error that tsc -b otherwise skips, without modifying the donor', (t) => {
   const f = fixture(t);
   const donor = project(f, 'donor');

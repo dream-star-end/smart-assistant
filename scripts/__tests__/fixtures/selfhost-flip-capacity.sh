@@ -541,6 +541,37 @@ if [[ "${1:-}" == --batch ]]; then
   batch_case
   exit 0
 fi
+init_cutover_fixture() {
+  # Exercise the real cutover prefix. Redirect the log directory, never touch host units.
+  source <(awk -v dir="$t" '/^cmd_cutover\(\)/ {p=1} p{gsub("/opt/openclaude/tmp",dir);print} /^}/{p=0}' "$SCRIPT_DIR/deploy-v5-selfhost.sh")
+  cutover_clog() { :; }
+  cutover_expected_source_commit() { echo "$sha"; }
+  assert_master_release_static_gate() { echo sealed >>"$t/gates"; }
+  assert_master_release_tsx_selfcheck() { :; }
+  model_policy_require_forward_release() { :; }
+  ensure_selfhost_env_keys() { echo mutated >>"$t/bad"; exit 44; }
+  DEPLOY_BUILT_RELEASE="$t/candidate"
+  SELFHOST_SPLIT_PREPARED=1
+  LEASE_TRAIN_ACTIVE=1
+  states[remote-relay@B.service]=active
+  exec 8>"$SELFHOST_DEPLOY_LOCK"
+  flock -n 8
+  lease_sql "INSERT INTO train(id,resource,target_sha,status,owner,executor_pid,created_at,updated_at)
+   VALUES('$LEASE_TRAIN_ID','deploy:selfhost','$sha','building','worker:99',$$,'now','now');"
+  # These notices are observational: exact frozen members, never a future
+  # registration for the same commit or a different owner. No callback write.
+  lease_sql "UPDATE train SET evidence_json=json_object('failureRidesV1',json_array('ride'))
+    WHERE id='$LEASE_TRAIN_ID';"
+}
+
+# Keep each matrix independently bounded by its original 30s deadline.
+if [[ "${1:-}" == --master ]]; then
+  # The real ownership check inspects /proc/$$/fd/8, not a subshell.
+  source "$SCRIPT_DIR/__tests__/fixtures/selfhost-master-inflight.sh"
+  exit 0
+elif [[ -z "${1:-}" ]]; then
+  bash "$0" --master
+fi
 bash "$SCRIPT_DIR/__tests__/fixtures/selfhost-prepare-controller.sh"
 dispatch_train
 dispatch_train
@@ -761,26 +792,7 @@ flock -xn "$MASTER_GATE_TEST_LOCK_DIR/oc-test-web-react.lock" true
 unset -f df
 echo 'worker deferred on drain and disk, changed tip; same ride eligible at exact L0 floor'
 
-# Exercise the real cutover prefix. Redirect the log directory, never touch host units.
-source <(awk -v dir="$t" '/^cmd_cutover\(\)/ {p=1} p{gsub("/opt/openclaude/tmp",dir);print} /^}/{p=0}' "$SCRIPT_DIR/deploy-v5-selfhost.sh")
-cutover_clog() { :; }
-cutover_expected_source_commit() { echo "$sha"; }
-assert_master_release_static_gate() { echo sealed >>"$t/gates"; }
-assert_master_release_tsx_selfcheck() { :; }
-model_policy_require_forward_release() { :; }
-ensure_selfhost_env_keys() { echo mutated >>"$t/bad"; exit 44; }
-DEPLOY_BUILT_RELEASE="$t/candidate"
-SELFHOST_SPLIT_PREPARED=1
-LEASE_TRAIN_ACTIVE=1
-states[remote-relay@B.service]=active
-exec 8>"$SELFHOST_DEPLOY_LOCK"
-flock -n 8
-lease_sql "INSERT INTO train(id,resource,target_sha,status,owner,executor_pid,created_at,updated_at)
- VALUES('$LEASE_TRAIN_ID','deploy:selfhost','$sha','building','worker:99',$$,'now','now');"
-# These notices are observational: exact frozen members, never a future
-# registration for the same commit or a different owner. No callback write.
-lease_sql "UPDATE train SET evidence_json=json_object('failureRidesV1',json_array('ride'))
-  WHERE id='$LEASE_TRAIN_ID';"
+init_cutover_fixture
 (
   lease_sql ".backup '$t/notices.db'"
   LEASE_DB="$t/notices.db"

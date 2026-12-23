@@ -2,7 +2,8 @@
 # OCV5-1265. Read-only admission under deploy.lock. 75 = proven draining,
 # 79 = recovery fence, ambiguous or unreadable. Never stop a unit here.
 # 81 = strict journal, 82 = strict remote binding (worker/forward train
-# only). Neither is evidence of a relay drain.
+# only). 83 = active master has requests that cannot move to the new
+# slot. None of these is evidence of a relay drain.
 # The worker is only an early filter: prepare releases the lock.
 selfhost_capacity_state() {
   local data
@@ -99,6 +100,40 @@ selfhost_capacity_journal() (
   return 0
 )
 
+# OCV5-1570: a session may survive while a master-local request cannot.
+# Probe only for an already prepared candidate, under deploy.lock. Never
+# delay a cold build for short requests. This negative-only hint cannot
+# replace the later readiness check, fence, or fenced recheck.
+selfhost_capacity_master_requests() (
+  local PG_DB=openclaude_v5_selfhost slot row raw count
+  if ! declare -F selfhost_master_dual_slot_active >/dev/null; then
+    source "$SCRIPT_DIR/v5-selfhost-dual-slot-lib.sh" || return 79
+  fi
+  if ! selfhost_master_dual_slot_active; then
+    # No master slots on legacy hosts. A migrated installation whose
+    # frontdoor is down is not a legacy host.
+    [[ ! -e "$V5_FRONTDOOR_STATE_FILE" && ! -L "$V5_FRONTDOOR_STATE_FILE" &&
+       ! -e "$V5_FRONTDOOR_CONTROL_SOCKET" && ! -L "$V5_FRONTDOOR_CONTROL_SOCKET" ]] || return 79
+    return 0
+  fi
+  slot="$(selfhost_frontdoor_read_slot)" || return 79
+  [[ "$slot" == A || "$slot" == B ]] || return 79
+  if ! declare -F psql_as_postgres >/dev/null; then
+    psql_as_postgres() { sudo -u postgres psql -X -v ON_ERROR_STOP=1 "$@"; }
+  fi
+  row="$(selfhost_deploy_state_read)" || return 79
+  [[ "$row" != *$'\n'* && "$row" == "$slot|$slot|$slot|stable|"* ]] || return 79
+  raw="$(selfhost_priv_control_call "$slot" GET /internal/v5/cutover-readiness)" || return 79
+  [[ "$raw" == 200$'\n'* ]] || return 79
+  count="$(jq -ser --arg slot "$slot" '
+    select(length==1) | .[0] | select(.ok==true and .slot==$slot and .role=="leader"
+      and .vipOwner==true and .fencing==false) | .nonSurvivableInFlight
+    | select(type=="number" and isfinite and .>=0 and floor==.)' <<<"${raw#*$'\n'}")" || return 79
+  [[ "$count" == 0 ]] && return 0
+  echo "capacity: master=$slot nonSurvivableInFlight=$count; keep prepared candidate before live setup" >&2
+  return 83
+)
+
 selfhost_flip_capacity() {
   local lock="${V5_DUAL_SLOT_RECOVERY_LOCK:-${OC_SELFHOST_DUAL_SLOT_RECOVERY_LOCK:-/var/lib/openclaude-v5-selfhost/dual-slot-recovery-required.json}}"
   local root="${MASTER_LIVE_LINK:-/opt/openclaude/openclaude-v5-selfhost-live}" e=0 r=0
@@ -177,6 +212,7 @@ selfhost_capacity_defer() {
   local sha="$1" now written owner_guard reason='deferred: auxiliary slot draining'
   if [[ "${2:-}" == 81 ]]; then reason='deferred: strict journal pending'; fi
   if [[ "${2:-}" == 82 ]]; then reason='deferred: strict remote binding pending'; fi
+  if [[ "${2:-}" == 83 ]]; then reason='deferred: master requests in flight'; fi
   [[ "${SELFHOST_SPLIT_PREPARED:-0}" == 1 && "${CUTOVER_MUTATED:-0}" == 0 &&
      "${LEASE_TRAIN_ACTIVE:-0}" == 1 && "$sha" == "$LEASE_TARGET_SHA" ]] || return 79
   lease_valid_sha "$sha" && lease_valid_train_id "$LEASE_TRAIN_ID" || return 79
@@ -220,7 +256,10 @@ selfhost_require_flip_capacity() {
     check=check-journal
   fi
   selfhost_flip_capacity "$check" || rc=$?
-  if [[ ( "$rc" == 75 || "$rc" == 81 || "$rc" == 82 ) && "${SELFHOST_SPLIT_PREPARED:-0}" == 1 && "${LEASE_TRAIN_ACTIVE:-0}" == 1 ]]; then
+  if [[ "$rc" == 0 && "$check" == check-journal ]]; then
+    selfhost_capacity_master_requests || rc=$?
+  fi
+  if [[ "$rc" =~ ^(75|81|82|83)$ && "${SELFHOST_SPLIT_PREPARED:-0}" == 1 && "${LEASE_TRAIN_ACTIVE:-0}" == 1 ]]; then
     selfhost_capacity_defer "$1" "$rc" || return $?
     # Only the owned SQLite CAS above may mark this a temporary deferral.
     return 75

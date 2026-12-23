@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -868,6 +868,7 @@ case "$*" in
 esac`)
   const run = (options: Record<string, string> = {}, badStep = '') => {
     rmSync(join(repo, 'reads'), { force: true })
+    rmSync(join(repo, 'web-push-pending'), { force: true })
     const done = (name: string) => ({ name, status: 'completed', conclusion: name === badStep ? 'skipped' : 'success' })
     const jobs = ['typecheck', 'tested-tree', 'web-react', 'lint', 'changes', 'ci-classify'].map((name, id) => ({
       ...done(name), id: id + 1, run_id: 405, run_attempt: 1, head_sha: 'a'.repeat(40),
@@ -964,7 +965,32 @@ esac`)
   assert.equal(fastPush.status, 0, fastPush.stderr)
   assert.match(fastPush.stdout, /verified full push run=607/)
   assert.doesNotMatch(fastPush.stdout, /local-tsc/)
+  // An in-progress run never skips compilation. Launch through the actual
+  // owner wrapper, including a compiler that fails before the deadline.
+  mkdirSync(join(repo, 'node_modules/typescript/bin'), { recursive: true })
+  linkSync(join(bin, 'tsc'), join(repo, 'node_modules/typescript/bin/tsc'))
+  const active = { status: 'in_progress', conclusion: null }
+  const running = run({ ...fast, ...payload(active), TSC_RC: '42' })
+  assert.equal(running.status, 1, running.stderr)
+  assert.match(running.stdout, /local-tsc/)
+  assert.match(running.stderr, /tsc=42 vite=0/)
+  const hint = readFileSync(join(repo, 'web-push-pending'), 'utf8').trim()
+  assert.equal(hint, '607')
+  const late = (options: Record<string, string>, pinned = hint) => spawnSync('bash', [
+    join(ROOT, 'scripts/lib/v5-selfhost-web-typecheck.sh'), repo, baseSha, repo, '--late-push', pinned,
+  ], { cwd: repo, encoding: 'utf8', timeout: 15_000, env: {
+    PATH: bin + ':' + process.env.PATH, HOME: repo, TARGET: baseSha, ...options,
+  } })
+  const complete = late(payload())
+  assert.equal(complete.status, 0, complete.stderr)
+  assert.match(complete.stdout, /verified full push run=607/)
+  assert.notEqual(late(payload(), '608').status, 0)
+  for (const item of [payload(active), payload({ run_attempt: 2 }), payload({ conclusion: 'failure' }),
+    payload({}, pushJobs.slice(1)), payload({}, pushJobs.slice(0, -1))]) {
+    assert.notEqual(late(item).status, 0)
+  }
   writeRel(repo, 'node_modules/typescript/lib/_tsc.js', 'different compiler')
+  assert.notEqual(late(payload()).status, 0)
   assert.match(run(fast).stdout, /local-tsc/)
   assert.match(run({ ...fast, ...payload() }).stdout, /local-tsc/)
   writeRel(repo, 'node_modules/typescript/lib/_tsc.js', 'compiler')

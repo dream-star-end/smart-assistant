@@ -113,6 +113,59 @@ class DiagnoseTest(unittest.TestCase):
         self.assertNotIn("严格账务检查", text)
         self.assertNotIn("排空", text)
 
+    def test_master_inflight_names_the_actual_blocker(self):
+        self.db.executescript("""
+          INSERT INTO lease(id,resource,mode,status,owner,owner_uid,created_at,updated_at)
+            VALUES('r','deploy:selfhost','ride','registered','SECRET','3',datetime('now'),datetime('now'));
+          INSERT INTO event(subject_id,event,actor,detail,created_at)
+            VALUES('r','capacity-held','SECRET','master-inflight',datetime('now'));
+        """)
+        self.assertEqual(self.snapshot()["outstandingRides"]["oldestLastHold"], "master-inflight")
+        self.assertIn("主服务上不可迁移的请求", self.run_cli())
+
+    def test_pr_times_keep_missing_evidence_out_of_successes(self):
+        # All three eligible master receipts count. One has no valid split,
+        # one callback is pending, and only one reached the session by 300s.
+        for i, end, delivered, start, policy in [
+            (1, 250, 300, '-1 hour', 'verify'), (2, 280, 301, '-1 hour', 'verify'),
+            (3, 800, None, '-1 hour', 'verify'), (4, 90, 100, '-25 hours', 'verify'),
+            (5, 240, 245, '-1 hour', 'notice'),
+        ]:
+            k = f'SECRET{i}'
+            self.db.execute("""
+              INSERT INTO pr_lease(id,resource,mode,status,owner,owner_uid,want_pr,created_at,updated_at,
+                                   promoted_lease_id,promoted_sha)
+              VALUES(?,'deploy:selfhost','ride','promoted','test','3',?,datetime('now',?),datetime('now'),?,'sha')
+            """, (k, i, start, k))
+            self.db.execute("""
+              INSERT INTO lease(id,resource,mode,status,owner,owner_uid,want_sha,callback_session_key,
+                                created_at,updated_at,result_json)
+              SELECT id,resource,mode,'satisfied',owner,owner_uid,promoted_sha,'session',created_at,
+                     datetime(created_at,?),
+                     CASE WHEN want_pr=3 THEN 'malformed' ELSE json_object('prResolution',
+                       json_object('prNumber',want_pr,'mergeCommitSha',promoted_sha,
+                                   'mergedAt',datetime(created_at,'+120 seconds'))) END
+              FROM pr_lease WHERE id=?
+            """, (f'+{end} seconds', k))
+            self.db.execute("INSERT INTO release_subscription_v1 VALUES(?,'3','session','p',?)", (k, policy))
+            self.db.execute("""
+              INSERT INTO outbox(id,transport_id,lease_id,kind,target_kind,target,body,status,created_at,delivered_at)
+              SELECT id,id,id,'satisfied','session','session','SECRET',?,updated_at,datetime(created_at,?)
+              FROM lease WHERE id=?
+            """, ('delivered' if delivered else 'pending', f'+{delivered} seconds' if delivered else None, k))
+        self.db.commit()
+        self.assertEqual(self.snapshot()['verifyRides24h'], dict(
+            total=3, timed=3, splitTimed=2, registerToMergeP50Sec=120, mergeToSatisfiedP50Sec=130,
+            registerToSatisfiedP50Sec=280, deliveredTimed=2, registerToDeliveryP50Sec=300, within300Sec=1))
+        self.db.executescript("""
+          UPDATE outbox SET status='fallback_ticket' WHERE id='SECRET1';
+          UPDATE outbox SET target='different' WHERE id='SECRET2';
+          UPDATE lease SET result_json=replace(result_json,'sha','other') WHERE id='SECRET2';
+        """)
+        data = self.snapshot()['verifyRides24h']
+        self.assertEqual((data['splitTimed'], data['deliveredTimed'], data['within300Sec']), (1, 0, 0))
+        self.assertIsNone(data['registerToDeliveryP50Sec'])
+
     def test_recent_excludes_other_environments_and_separates_retained_rides(self):
         self.db.executemany("""
           INSERT INTO train(id,resource,target_sha,status,owner,created_at,updated_at,finished_at)

@@ -72,15 +72,23 @@ describe("EgressProxiesPage", () => {
     renderPage(<EgressProxiesPage />);
     await screen.findByText("tokyo-1");
     // 行内 Switch 一键切换状态
-    fireEvent.click(screen.getByLabelText("切换代理 tokyo-1 状态"));
+    const toggle = () => screen.getByLabelText("切换代理 tokyo-1 状态");
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    adminGet.mockResolvedValueOnce({
+      rows: ROWS.map((row) => (row.id === "1" ? { ...row, status: "disabled" } : row)),
+    });
+    fireEvent.click(toggle());
     await waitFor(() =>
       expect(adminSend).toHaveBeenCalledWith("PATCH", "/egress-proxies/1", { status: "disabled" }),
     );
-    // 搜索框实时过滤
+    // PATCH 完成后会重新取数。骨架屏上两行都不在，不能用第一行消失判断过滤完成。
+    await waitFor(() => expect(toggle().getAttribute("aria-checked")).toBe("false"));
     fireEvent.change(screen.getByPlaceholderText("搜索代理名称、地址或备注…"), {
       target: { value: "osaka" },
     });
-    await waitFor(() => expect(screen.queryByText("tokyo-1")).toBeNull());
-    expect(screen.getByText("osaka-2")).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByText("osaka-2")).toBeTruthy();
+      expect(screen.queryByText("tokyo-1")).toBeNull();
+    });
   });
 });

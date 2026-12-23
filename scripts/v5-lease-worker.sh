@@ -1178,13 +1178,15 @@ SQL
 
 # Persist only transitions, not one event per 30s tick. No outbox/model wake.
 worker_capacity_hold() {
-  local now detail
+  local now detail notice
   now="$(lease_now)" || return 1
   case "$1" in
     75) detail=draining ;; 76) detail=test-batch ;; 77) detail=test-mutex ;;
     78) detail=build-disk ;; 80) detail=host-budget ;; 81) detail=strict-journal ;;
-    82) detail=strict-binding ;; *) detail=unverified ;;
+    82) detail=strict-binding ;; 83) detail=master-inflight ;; *) detail=unverified ;;
   esac
+  notice="$detail"
+  [[ "$detail" != master-inflight ]] || notice=draining  # existing UI: 等待在途请求完成
   lease_tx <<SQL
 .bail on
 BEGIN IMMEDIATE;
@@ -1197,7 +1199,7 @@ CREATE TEMP TABLE _held AS
 INSERT INTO event(subject_id,event,actor,detail,created_at)
  SELECT id,'capacity-held','worker:$$','$detail','$now' FROM _held;
 INSERT INTO release_notice_v1(lease_id,phase)
- SELECT id,'blocked:$detail' FROM _held JOIN release_subscription_v1 ON lease_id=id;
+ SELECT id,'blocked:$notice' FROM _held JOIN release_subscription_v1 ON lease_id=id;
 COMMIT;
 SQL
 }
@@ -1567,6 +1569,12 @@ dispatch_train() {
         [[ "$rc" == 79 ]] && selfhost_capacity_egress && remote_relay_reconcile_boot_identity || exit "$rc"
         selfhost_flip_capacity check-journal || exit "$?"
       }
+      # Receipt existence can only trigger an additional read-only hold.
+      # A cold build may overlap requests; a sealed retry should not start
+      # another executor while the master cannot yet change slots.
+      if [[ -f "${OC_V5_SELFHOST_PREPARED_ROOT:-/var/lib/openclaude-v5-selfhost/prepared}/$tip.json" ]]; then
+        selfhost_capacity_master_requests || exit "$?"
+      fi
       selfhost_build_space "$tip"
     ) || capacity_rc=$?
     if (( capacity_rc != 0 )); then
