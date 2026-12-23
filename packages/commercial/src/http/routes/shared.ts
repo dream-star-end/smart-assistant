@@ -111,6 +111,7 @@ export interface CommercialHttpDeps {
   flowBridgeHttp?: FlowBridgeHttpHandler;
   flowHub?: FlowBridgeHub;
   studio?: StudioHttpDeps;
+  studioCreativeEnabled?: boolean;
   goalStateService?: GoalStateService;
   pendingDecisionsService?: PendingDecisionsService;
   researchLibraryRouteDeps?: Omit<ResearchLibraryRouteDeps, "jwtSecret">;
@@ -126,6 +127,8 @@ export interface CommercialHttpDeps {
   directContainerPreview?: DirectContainerPreviewService;
   changelogPath?: string;
   isSelfhostV5?: boolean;
+  /** Optional kill-switch for Desktop Pilot visual decision route; enabled by default in both editions. */
+  pilotEnabled?: boolean;
   scienceComputeEnabled?: boolean;
   chatApps?: import("../../chatApps/hub.js").ChatHub;
   pluginRuntime?: PluginRuntimeFacade;

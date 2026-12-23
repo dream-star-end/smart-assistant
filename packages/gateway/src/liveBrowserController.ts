@@ -552,6 +552,9 @@ export function ocBrowserAgentKey(agentId: string): string {
 
 // Reserved browser workspace only; grants no agent identity, turn or tool privileges.
 export function isPersonalStudioBrowser(id: string, env: NodeJS.ProcessEnv): boolean {
+  if (/^flow-(?:pool|music)-[1-4]$/.test(id) && env.OC_FLOW_POOL_BROWSER_ENABLED === '1') {
+    return true
+  }
   return (id === 'studio-flow' || /^flow-(?:pool|music)-[1-4]$/.test(id)) && env.OC_USER_ID === '3' && env.OC_SELFHOST_ENGINE_LOCAL_TURNS === '1'
 }
 

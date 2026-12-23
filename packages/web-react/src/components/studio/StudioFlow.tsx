@@ -113,7 +113,7 @@ export function StudioFlow({
   const [highlight, setHighlight] = useState<string | null>(null)
   const [seed, setSeed] = useState<{ seq: number; draft: Partial<FlowDraft> } | null>(null)
   const [catalog, setCatalog] = useState(providers)
-  const personalBrowser = catalog.creative && !catalog.creative.pooled
+  const personalBrowser = catalog.creative && !catalog.creative.pooled && !catalog.creative.audioOnly
   const [revision, setRevision] = useState(0)
   const [probe, setProbe] = useState<'ready' | 'busy' | 'failed'>('busy')
   const scroll = useRef<HTMLDivElement>(null)

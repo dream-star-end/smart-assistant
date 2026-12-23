@@ -23,7 +23,12 @@ import {
   isLoopbackAddress,
   isSelfhealWebhookPath,
 } from '../../selfheal/webhookReceiver.js'
-import { containerApiProxy, matchContainerApiProxyRoute } from '../containerApiProxy.js'
+import { isFlowPoolAgentId } from '../../flow/poolContainer.js'
+import {
+  containerApiProxy,
+  extractAgentBrowserAgentId,
+  matchContainerApiProxyRoute,
+} from '../containerApiProxy.js'
 import { containerFileProxy } from '../containerFileProxy.js'
 import { handleCommercialSwarmCommand } from '../containerSwarmCommandProxy.js'
 import { observeHttpRestPreRoute, resolveContractStrictMode } from '../contractValidator.js'
@@ -435,26 +440,67 @@ export async function tryHandleContainerApiProxy(input: {
     // Let BLOCKED_FOR_USER_RULES / gateway auth produce the canonical 401.
     return false
   }
-  if (claims.role === 'admin' && req.headers['x-oc-host-scope'] === '1') {
+  const browserAgentId = extractAgentBrowserAgentId(path)
+  const isFlowPoolBrowser = browserAgentId !== null && isFlowPoolAgentId(browserAgentId)
+  if (claims.role === 'admin' && req.headers['x-oc-host-scope'] === '1' && !isFlowPoolBrowser) {
     // Explicit host-scope debugging for admin; fall through to admin bypass.
     return false
   }
 
-  const verified = await requireActiveAccountVerifyDb(
-    claims.sub,
-    ['user', 'admin'],
-    deps.v3Supervisor.pool,
-  )
-  if (!verified) {
-    apiProxyLog.warn('container_api_proxy_user_inactive', { sub: claims.sub })
-    sendError(res, 403, 'FORBIDDEN', 'user account not active', requestId)
-    incrGatewayRequest('__container_api_proxy__', method, res.statusCode)
-    return true
+  let targetUid: bigint
+  if (isFlowPoolBrowser) {
+    if (claims.role !== 'admin') {
+      apiProxyLog.warn('flow_pool_browser_proxy_non_admin', {
+        sub: claims.sub,
+        agentId: browserAgentId,
+      })
+      sendError(res, 403, 'FORBIDDEN', 'admin role required for Flow pool browser', requestId)
+      incrGatewayRequest('__container_api_proxy__', method, res.statusCode)
+      return true
+    }
+    const verifiedAdmin = await requireActiveAccountVerifyDb(
+      claims.sub,
+      ['admin'],
+      deps.v3Supervisor.pool,
+    )
+    if (!verifiedAdmin) {
+      apiProxyLog.warn('flow_pool_browser_proxy_admin_inactive', {
+        sub: claims.sub,
+        agentId: browserAgentId,
+      })
+      sendError(res, 403, 'FORBIDDEN', 'active admin account required', requestId)
+      incrGatewayRequest('__container_api_proxy__', method, res.statusCode)
+      return true
+    }
+    const poolUid = deps.flowHub?.poolUid
+    if (typeof poolUid !== 'number' || !Number.isSafeInteger(poolUid) || poolUid <= 0) {
+      apiProxyLog.warn('flow_pool_browser_proxy_unconfigured', {
+        sub: claims.sub,
+        agentId: browserAgentId,
+      })
+      sendError(res, 403, 'FORBIDDEN', 'Flow pool container is not configured', requestId)
+      incrGatewayRequest('__container_api_proxy__', method, res.statusCode)
+      return true
+    }
+    targetUid = BigInt(poolUid)
+  } else {
+    const verified = await requireActiveAccountVerifyDb(
+      claims.sub,
+      ['user', 'admin'],
+      deps.v3Supervisor.pool,
+    )
+    if (!verified) {
+      apiProxyLog.warn('container_api_proxy_user_inactive', { sub: claims.sub })
+      sendError(res, 403, 'FORBIDDEN', 'user account not active', requestId)
+      incrGatewayRequest('__container_api_proxy__', method, res.statusCode)
+      return true
+    }
+    targetUid = BigInt(claims.sub)
   }
 
   if (deps.ensureContainerReady) {
     try {
-      await deps.ensureContainerReady(BigInt(claims.sub))
+      await deps.ensureContainerReady(targetUid)
     } catch (err) {
       const unready = extractContainerUnready(err)
       if (unready) {
@@ -522,7 +568,7 @@ export async function tryHandleContainerApiProxy(input: {
           )
         },
       },
-      BigInt(claims.sub),
+      targetUid,
     )
   } catch (err) {
     handleCommercialHttpError(err, res, requestId, apiProxyLog)

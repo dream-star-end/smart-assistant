@@ -1,4 +1,4 @@
-// No new unauthenticated surface. This adapter is private to the personal edition.
+// No new unauthenticated surface. Enabled for both commercial and personal editions (opt-out via deps.pilotEnabled === false).
 // Reuse the catalog/precheck/journal/settlement path, never a free proxy lane.
 import { createHash } from 'node:crypto'
 import { loadConfig } from '../../config.js'
@@ -107,7 +107,7 @@ export async function decide(uid:bigint,input:Decision,run:GrokRunner,signal:Abo
 }
 export function pilotRoute(authorize=authenticateActiveCommercialUser,bind=metered):RouteHandler {
   return async(req,res,_ctx,deps)=>{
-    if(!deps.isSelfhostV5)throw new HttpError(404,'NOT_FOUND','未开放')
+    if(deps.pilotEnabled===false)throw new HttpError(404,'NOT_FOUND','未开放')
     if(!extractBearer(req))throw new HttpError(401,'UNAUTHORIZED','请重新登录')
     const uid=BigInt((await authorize(req,deps.jwtSecret)).id)
     res.setHeader('Cache-Control','private, no-store')

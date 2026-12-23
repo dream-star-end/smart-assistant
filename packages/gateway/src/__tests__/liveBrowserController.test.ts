@@ -43,6 +43,18 @@ it('reserves only the personal owner’s isolated studio browser, never a genera
   for (const name of ['main', 'studio-flow-2', 'studio-flow/..', '']) {
     assert.equal(isPersonalStudioBrowser(name, owner), false)
   }
+
+  // Dedicated commercial Flow pool container unlocks only flow-pool-1..4 and flow-music-1..4
+  const poolEnv = { OC_FLOW_POOL_BROWSER_ENABLED: '1', OC_USER_ID: '900001' }
+  for (const n of [1, 2, 3, 4]) {
+    assert.equal(isPersonalStudioBrowser(`flow-pool-${n}`, poolEnv), true)
+    assert.equal(isPersonalStudioBrowser(`flow-music-${n}`, poolEnv), true)
+  }
+  assert.equal(isPersonalStudioBrowser('studio-flow', poolEnv), false)
+  assert.equal(isPersonalStudioBrowser('flow-pool-5', poolEnv), false)
+  assert.equal(isPersonalStudioBrowser('flow-music-0', poolEnv), false)
+  assert.equal(isPersonalStudioBrowser('main', poolEnv), false)
+  assert.equal(isPersonalStudioBrowser('flow-pool-1', { OC_USER_ID: '900001' }), false)
 })
 
 async function acquireTestTakeover(ctrl: LiveBrowserController, agentId = 'main'): Promise<string> {

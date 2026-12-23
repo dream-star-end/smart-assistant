@@ -757,6 +757,10 @@ async function gate(deps: ExecuteDeps, task: StudioTask): Promise<boolean> {
           "UPDATE studio_takes SET status='canceled',finished_at=NOW() WHERE id=$1 AND project_id=$2 AND status IN ('queued','running')",
           [task.payload.takeId, task.projectId],
         )
+        if (task.reservedCredits > 0n) {
+          const booked = BigInt(String((task.payload as { booked?: unknown }).booked ?? '0'))
+          await bookTaskCharge(c, task, booked, { release: true })
+        }
       }
       if (task.kind === 'gen') {
         const takeId = (task.payload as { takeId?: unknown }).takeId

@@ -359,7 +359,8 @@ it('service pool requires verified login; isolates user files and bills once acr
   assert.equal(restored.managed, true)
   assert.equal(restored.online, false)
   assert.equal(restored.list(new Set())[1]?.status, 'login')
-  assert.equal(bridge(dir, false, restored).hub.poolView(), null)
+  assert.equal(bridge(dir, false).hub.poolView(), null)
+  assert.equal(bridge(dir, false, restored).hub.poolView()?.managed, true)
 })
 
 const other: AdapterFactory<BuiltinAdapterDeps> = {

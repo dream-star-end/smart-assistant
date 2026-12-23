@@ -29,6 +29,7 @@ import { taskboardContainerEnv } from "./taskboardEnv.js";
 import { SupervisorError } from "./types.js";
 import type { V3RuntimeTuple } from "./v3RuntimeTupleTypes.js";
 import {
+  FLOW_POOL_BROWSER_ENABLED_ENV_KEY,
   HOT_STRIPPABLE_CONTAINER_ENV_KEYS,
   HOT_STRIPPABLE_CONTAINER_ENV_KEY_SET,
   STRIP_HOT_CONTAINER_ENV_FLAG,
@@ -37,6 +38,7 @@ import {
   appendPlatformTupleAndOverlayEnv,
   buildCodexRelayContainerEnvWithDeps,
   buildDelegateKnobContainerEnvFromEnv,
+  flowPoolBrowserContainerEnv,
   isCodexLocalRelayEnabledFromEnv,
   isStripHotContainerEnvEnabledFromEnv,
   resolveUserTimeZoneEnv,
@@ -145,7 +147,7 @@ export { DEFAULT_V3_CODEX_CONTAINER_DIR };
 export type { V3RuntimeTuple };
 export {
   DEFAULT_V3_CCB_BASELINE_DIR, DEFAULT_V3_CPUS, DEFAULT_V3_MEMORY_MB, DEFAULT_V3_PIDS_LIMIT,
-  DELEGATE_KNOB_CONTAINER_ENV_KEYS, HOT_STRIPPABLE_CONTAINER_ENV_KEYS,
+  DELEGATE_KNOB_CONTAINER_ENV_KEYS, FLOW_POOL_BROWSER_ENABLED_ENV_KEY, HOT_STRIPPABLE_CONTAINER_ENV_KEYS,
   HOT_STRIPPABLE_CONTAINER_ENV_KEY_SET, HOST_CAP_LOCK_NS, PROVISION_INFLIGHT_GRACE_MS,
   STRIP_HOT_CONTAINER_ENV_FLAG,
   USER_LIFECYCLE_LOCK_NS, V3_ADMIN_PIDS_LIMIT, V3_CCB_BASELINE_AGENTS_ADMIN_MD_REL,
@@ -155,7 +157,7 @@ export {
   V3_INTERNAL_PROXY_URL, V3_MANAGED_LABEL_KEY, V3_NETWORK_NAME, V3_PROJECTS_MOUNT, V3_SUBNET_CIDR,
   V3_UID_LABEL_KEY, V3_USER_CONFIG_MOUNT, V3_USER_LOCAL_MOUNT, V3_VOLUME_MOUNT, V3_VOLUME_ROLES,
   V5_CURSOR_AUTH_RO_MOUNT, acquireHostCapLock, acquireUserLifecycleLock, advisorOpenEnginesEnv,
-  beginCc5Release, gatewayIpFromV3Cidr, getV3ContainerStatus, isStripHotContainerEnvEnabledFromEnv,
+  beginCc5Release, flowPoolBrowserContainerEnv, gatewayIpFromV3Cidr, getV3ContainerStatus, isStripHotContainerEnvEnabledFromEnv,
   lookupContainerUserRole, markV3ContainerActivity,
   ocGatewayIpForChannel, ocInternalProxyPortForChannel, preheatV3Image, removeV3Volume,
   resolveUserTimeZoneEnv, resolveV5LocalCcbTransportEnv, stripHotContainerEnv,
@@ -376,6 +378,7 @@ async function assembleMasterContainerEnv(opts: {
     ...resolveUserTimeZoneEnv(process.env.OC_USER_TZ),
   );
   env.push(boxGptWebContainerEnv(uid));
+  env.push(...flowPoolBrowserContainerEnv(uid, opts.deps.flowPoolUid));
 
   const promptQueueEnabled = runtimeChannel === "v5" && isPromptQueueV1Enabled();
   if (promptQueueEnabled) {

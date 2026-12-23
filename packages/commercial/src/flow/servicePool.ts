@@ -5,6 +5,10 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { FlowError } from './protocol.js'
+import {
+  DEFAULT_FLOW_POOL_CONTAINER,
+  assertFlowPoolContainerName,
+} from './poolContainer.js'
 
 export const POOL_VERSION = '1.2-flow-pool'
 export const SLOTS = [1, 2, 3, 4] as const
@@ -67,24 +71,48 @@ export const MUSIC_SESSION_CHECK = `async page => {
   return page.url().startsWith('https://www.flowmusic.app/') && { musicLogin: true, direct }
 }`
 
-export async function verifyMusicLogin(slot: Slot): Promise<false | null | { musicLogin: true; direct: boolean }> {
+export type FlowPoolVerifyFn = (slot: Slot, wakeIfIdle?: boolean) => Promise<boolean>
+
+export interface FlowServicePoolOptions {
+  container?: string
+  verify?: FlowPoolVerifyFn
+}
+
+export async function verifyMusicLogin(
+  slot: Slot,
+  container = DEFAULT_FLOW_POOL_CONTAINER,
+): Promise<false | null | { musicLogin: true; direct: boolean }> {
   if (!validSlot(slot)) return false
-  const result = await probeBrowser('flow-music-' + slot, MUSIC_SESSION_CHECK)
+  const safeContainer = assertFlowPoolContainerName(container)
+  const result = await probeBrowser('flow-music-' + slot, MUSIC_SESSION_CHECK, false, safeContainer)
   if (result === false) return false
   if (!result || typeof result !== 'object' || !('musicLogin' in result) || result.musicLogin !== true ||
       !('direct' in result) || typeof result.direct !== 'boolean') return null
   return { musicLogin: true, direct: result.direct }
 }
 
-async function verifyLogin(slot: Slot, wakeIfIdle = false): Promise<boolean> {
-  return validSlot(slot) && (await probeBrowser('flow-pool-' + slot, FLOW_WORKSPACE_CHECK, wakeIfIdle)) === true
+async function verifyLogin(
+  slot: Slot,
+  wakeIfIdle = false,
+  container = DEFAULT_FLOW_POOL_CONTAINER,
+): Promise<boolean> {
+  return (
+    validSlot(slot) &&
+    (await probeBrowser('flow-pool-' + slot, FLOW_WORKSPACE_CHECK, wakeIfIdle, container)) === true
+  )
 }
 
-async function probeBrowser(name: string, check: string, wakeIfIdle = false): Promise<unknown> {
+async function probeBrowser(
+  name: string,
+  check: string,
+  wakeIfIdle = false,
+  container = DEFAULT_FLOW_POOL_CONTAINER,
+): Promise<unknown> {
   try {
+    const safeContainer = assertFlowPoolContainerName(container)
     const args = ['exec', '--user', '1000', '-e', 'OPENCLAUDE_AGENT_ID=' + name, '-e', 'OC_AGENT_ID=' + name,
       '-e', 'OPENCLAUDE_LIVE_BROWSER_INTERNAL=0']
-    const cli = ['oc-v5-u3', '/usr/local/bin/oc-browser']
+    const cli = [safeContainer, '/usr/local/bin/oc-browser']
     if (wakeIfIdle) {
       // Same atomic idle-only open as studio_runner.restore: no navigation of a live editor,
       // project creation, sign-in, forced takeover, fallback profile or generation.
@@ -139,7 +167,24 @@ export class FlowServicePool {
   private revisions = new WeakMap<Member, string>()
   private snapshot?: string
 
-  constructor(root: string, private readonly verify = verifyLogin) {
+  readonly container: string
+  private readonly verify: FlowPoolVerifyFn
+
+  constructor(root: string, verifyOrContainer?: FlowPoolVerifyFn | string | FlowServicePoolOptions) {
+    if (typeof verifyOrContainer === 'function') {
+      this.container = DEFAULT_FLOW_POOL_CONTAINER
+      this.verify = verifyOrContainer
+    } else if (typeof verifyOrContainer === 'string') {
+      this.container = assertFlowPoolContainerName(verifyOrContainer)
+      this.verify = (slot, wakeIfIdle = false) => verifyLogin(slot, wakeIfIdle, this.container)
+    } else {
+      this.container = assertFlowPoolContainerName(
+        verifyOrContainer?.container ?? DEFAULT_FLOW_POOL_CONTAINER,
+      )
+      this.verify =
+        verifyOrContainer?.verify ??
+        ((slot, wakeIfIdle = false) => verifyLogin(slot, wakeIfIdle, this.container))
+    }
     this.path = join(root, 'service-pool.json')
     let rows: Member[]
     try {

@@ -119,15 +119,20 @@ function policySummary() {
   };
 }
 
+function isGoogleAudioPoolEnabled(deps: CommercialHttpDeps): boolean {
+  return Boolean(deps.flowHub?.poolView() || deps.studioCreativeEnabled || deps.studio?.creative);
+}
+
 export async function handleAdminPoolsList(
   req: IncomingMessage,
   res: ServerResponse,
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdmin(req, deps.jwtSecret);
-  const flow = String(admin.id) === "3" ? deps.flowHub?.poolView() : null;
-  const [pools, boxClaude] = await Promise.all([collectPools(!!flow), collectBoxClaude().catch(() => null)]);
+  await requireAdmin(req, deps.jwtSecret);
+  const flow = deps.flowHub?.poolView() ?? null;
+  const audioEnabled = Boolean(flow || deps.studioCreativeEnabled || deps.studio?.creative);
+  const [pools, boxClaude] = await Promise.all([collectPools(audioEnabled), collectBoxClaude().catch(() => null)]);
   sendJson(res, 200, { pools, policy: policySummary(), box_claude: boxClaude, ...(flow ? { google_flow: flow } : {}) });
 }
 
@@ -138,8 +143,8 @@ export async function handleAdminFlowPoolPatch(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
-  if (String(admin.id) !== "3" || !deps.flowHub?.poolView()) {
-    throw new HttpError(403, "FORBIDDEN", "仅限当前实例的服务账号管理员");
+  if (!deps.flowHub?.poolView()) {
+    throw new HttpError(403, "FORBIDDEN", "当前实例未启用 Flow 服务账号池");
   }
   const body = (await readJsonBody(req)) as { slot?: unknown; active?: unknown; channel?: unknown; action?: unknown } | null;
   // Read-only, even when the matching video slot is busy. No configurePool,
@@ -150,7 +155,7 @@ export async function handleAdminFlowPoolPatch(
     }
     const member = deps.flowHub.poolView()?.members.find(m => m.slot === body.slot);
     if (!member || member.status === "empty") throw new HttpError(404, "FLOW_SLOT_MISSING", "服务账号不存在");
-    const result = await verifyMusicLogin(body.slot);
+    const result = await verifyMusicLogin(body.slot, deps.flowHub.poolContainer);
     if (result === null) {
       throw new HttpError(409, "FLOW_MUSIC_WINDOW", "暂时无法读取音乐专窗。若其他标签页正在接管，请在该页点「仅交还」后重试，无需退出账号。");
     }
@@ -167,8 +172,9 @@ export async function handleAdminFlowPoolPatch(
   }
   try {
     const before = deps.flowHub.poolView()?.members.find((m) => m.slot === body.slot);
+    const poolContainer = deps.flowHub.poolContainer;
     const view = body.channel === "music"
-      ? await deps.flowHub.configureMusic(body.slot, body.active, verifyMusic)
+      ? await deps.flowHub.configureMusic(body.slot, body.active, (slot) => verifyMusic(slot, poolContainer))
       : await deps.flowHub.configurePool(body.slot, body.active);
     await writeAdminAuditBestEffort(
       { adminId: admin.id, ip: ctx.clientIp, userAgent: ctx.userAgent },
@@ -196,7 +202,7 @@ export async function handleAdminPoolKeyCreate(
     weight?: unknown;
   } | null;
   const service = typeof body?.service === "string" ? body.service.trim() : "";
-  if (!API_KEY_SERVICE_RE.test(service) || !apiKeyServices(String(admin.id) === "3" && !!deps.flowHub?.poolView()).includes(service)) {
+  if (!API_KEY_SERVICE_RE.test(service) || !apiKeyServices(isGoogleAudioPoolEnabled(deps)).includes(service)) {
     throw new HttpError(400, "VALIDATION", "service does not take API keys");
   }
   if (typeof body?.api_key !== "string") throw new HttpError(400, "VALIDATION", "api_key required");
@@ -240,7 +246,7 @@ export async function handleAdminPoolKeyPatch(
   if (body?.status !== "active" && body?.status !== "disabled") {
     throw new HttpError(400, "VALIDATION", "status must be active or disabled");
   }
-  const row = await setApiKeyAdminStatus(m[1], body.status, String(admin.id) === "3" && deps.flowHub?.poolView() ? undefined : AUDIO_POOL);
+  const row = await setApiKeyAdminStatus(m[1], body.status, isGoogleAudioPoolEnabled(deps) ? undefined : AUDIO_POOL);
   if (!row) throw new HttpError(404, "NOT_FOUND", "key not found");
   await writeAdminAuditBestEffort(
     { adminId: admin.id, ip: ctx.clientIp, userAgent: ctx.userAgent },

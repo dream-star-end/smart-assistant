@@ -32,6 +32,8 @@ export interface CreativeRunner {
     subscriptionMusic?: boolean
     sharedEdge?: boolean
     sharedUpscale?: boolean
+    sharedAmbient?: boolean
+    sharedSfx?: boolean
     sfx: boolean
     engine: boolean
     upscale: boolean
@@ -219,11 +221,37 @@ export async function edgeSpeech(job: Extract<CreativeJob, { kind: 'edge' }>, si
     await rm(dir, { recursive: true, force: true })
   }
 }
+// ElevenLabs SFX via pinned flow-bridge CLI; independent of personal gcli container.
+export async function generateSfx(
+  job: Extract<CreativeJob, { kind: 'sfx' }>,
+  sfxKey: string,
+  signal: AbortSignal,
+): Promise<CreativeOutput> {
+  const dir = await mkdtemp(join(tmpdir(), 'studio-sfx-'))
+  try {
+    const path = join(dir, 'sound.toml')
+    await writeFile(
+      path,
+      `out = ${JSON.stringify(dir)}\n[[sounds]]\nid = "sound"\nprompt = ${JSON.stringify(job.prompt)}\nseconds = ${job.seconds}\n`,
+      { mode: 0o600 },
+    )
+    await runFile(FLOW, ['audio', 'generate', path, '--json'], signal, undefined, sfxKey)
+    const f = (await readdir(dir)).find((x) => /^sound\.(mp3|wav)$/.test(x))
+    if (!f) throw new Error('SFX_MISSING')
+    return audioOutput(await boundedFile(join(dir, f), AUDIO_LIMIT))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}
 export async function makePersonalRunner(
-  hub: Pick<FlowBridgeHub, 'isAllowed' | 'bridgeOnline' | 'view'> &
-    Partial<Pick<FlowBridgeHub, 'poolView' | 'poolUpscaleOnline' | 'upscalePooled'>>,
+  hub?:
+    | (Pick<FlowBridgeHub, 'isAllowed' | 'bridgeOnline' | 'view'> &
+        Partial<Pick<FlowBridgeHub, 'poolView' | 'poolUpscaleOnline' | 'upscalePooled'>>)
+    | null,
   sfxKey?: string,
+  opts?: { personalStudio?: boolean },
 ): Promise<CreativeRunner> {
+  const personalStudio = opts?.personalStudio ?? true
   const canRun = (path: string) =>
     access(path, constants.X_OK).then(
       () => true,
@@ -234,13 +262,16 @@ export async function makePersonalRunner(
     canRun('/usr/bin/docker'),
     canRun('/opt/openclaude/flow-bridge/.venv/bin/edge-tts'),
   ])
-  const allowed = (uid: string) => uid === '3' && hub.isAllowed(uid)
+  const allowed = (uid: string) =>
+    personalStudio && Boolean(hub) && uid === '3' && hub!.isAllowed(uid)
   const capabilities = () => {
-    const pooled = hub.poolView?.()?.managed === true
+    const pooled = hub?.poolView?.()?.managed === true
     return {
-      engine: docker,
+      engine: personalStudio && docker,
       edge: flow && edgeInstalled,
-      upscale: pooled ? Boolean(hub.poolUpscaleOnline?.()) : flow && hub.bridgeOnline(),
+      upscale: pooled
+        ? Boolean(hub?.poolUpscaleOnline?.())
+        : personalStudio && flow && Boolean(hub?.bridgeOnline()),
       sfx: flow && !!sfxKey,
       ...(pooled ? { pooled: true } : {}),
     }
@@ -286,29 +317,20 @@ export async function makePersonalRunner(
         }
         return audioOutput(out)
       }
-      if (job.kind === 'upscale' && hub.poolView?.()?.managed === true && hub.upscalePooled) {
+      if (job.kind === 'upscale' && hub?.poolView?.()?.managed === true && hub.upscalePooled) {
         if (!source.flowJob || !capabilities().upscale) throw new Error('MISSING_VIDEO')
         const out = await hub.upscalePooled(uid, source.flowJob, job.scale, signal)
         return out.durationMs !== undefined || source.durationMs === undefined
           ? out
           : { ...out, durationMs: source.durationMs }
       }
+      if (job.kind === 'sfx') {
+        if (!capabilities().sfx || !sfxKey) throw new Error('SFX_DISABLED')
+        return generateSfx(job, sfxKey, signal)
+      }
       const dir = await mkdtemp(join(tmpdir(), 'studio-tool-'))
       try {
-        if (job.kind === 'sfx') {
-          if (!capabilities().sfx) throw new Error('SFX_DISABLED')
-          const path = join(dir, 'sound.toml')
-          await writeFile(
-            path,
-            `out = ${JSON.stringify(dir)}\n[[sounds]]\nid = "sound"\nprompt = ${JSON.stringify(job.prompt)}\nseconds = ${job.seconds}\n`,
-            { mode: 0o600 },
-          )
-          await runFile(FLOW, ['audio', 'generate', path, '--json'], signal, undefined, sfxKey)
-          const f = (await readdir(dir)).find((x) => /^sound\.(mp3|wav)$/.test(x))
-          if (!f) throw new Error('SFX_MISSING')
-          return audioOutput(await boundedFile(join(dir, f), AUDIO_LIMIT))
-        }
-        if (!source.flowJob || !capabilities().upscale) throw new Error('MISSING_VIDEO')
+        if (!hub || !source.flowJob || !capabilities().upscale) throw new Error('MISSING_VIDEO')
         // Only the owning Hub can resolve the opaque Flow identifiers, never the browser/LLM.
         const v = await hub.view(uid, source.flowJob, 0)
         const media = v?.flow_media_ids[0]

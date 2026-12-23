@@ -164,6 +164,8 @@ export interface V3SupervisorDeps {
     discover(limit: number): Promise<number>;
     beforeVerify?(uid: bigint): Promise<boolean>;
   };
+  /** Dedicated Google Flow service-pool container uid; ONLY this uid receives `OC_FLOW_POOL_BROWSER_ENABLED=1`. */
+  flowPoolUid?: number;
   /** Personal test-only fresh container lane; omitted entirely while OFF. */
   cc5?: RemoteLaneRuntimePort;
   docker: Docker;

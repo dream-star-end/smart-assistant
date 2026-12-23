@@ -38,6 +38,12 @@ import {
 } from './poolUpscale.js'
 import type { FlowFileRecord, FlowStore } from './store.js'
 import { FlowRetention, type SongReceipt } from './retention.js'
+import { cleanRemote } from './retentionBrowser.js'
+import {
+  DEFAULT_FLOW_POOL_CONTAINER,
+  assertFlowPoolContainerName,
+  flowPoolContainerName,
+} from './poolContainer.js'
 import { validateSanitizedSvg } from './svgSanitize.js'
 
 const SESSION_STALE_MS = 60_000
@@ -131,6 +137,8 @@ export interface FlowOwnerApproval {
 
 export interface FlowBridgeHubOptions {
   personalStudio?: boolean
+  poolUid?: number
+  poolContainer?: string
   servicePool?: FlowServicePool
   upscaleRunner?: FlowPoolUpscaleRunner
   store: FlowStore
@@ -207,6 +215,8 @@ export function deterministicFlowJobId(executionKey: string): string {
 }
 
 export class FlowBridgeHub {
+  readonly poolUid?: number
+  readonly poolContainer?: string
   private readonly personalStudio: boolean
   private readonly pool?: FlowServicePool
   private readonly retention?: FlowRetention
@@ -237,12 +247,33 @@ export class FlowBridgeHub {
 
   constructor(opts: FlowBridgeHubOptions) {
     this.personalStudio = opts.personalStudio === true
-    this.pool = this.personalStudio ? opts.servicePool : undefined
+    this.pool = opts.servicePool
+    if (opts.poolUid !== undefined) flowPoolContainerName(opts.poolUid)
+    this.poolUid =
+      opts.poolUid ??
+      (this.personalStudio &&
+      this.pool &&
+      opts.poolContainer === undefined &&
+      this.pool.container === DEFAULT_FLOW_POOL_CONTAINER
+        ? 3
+        : undefined)
+    this.poolContainer =
+      opts.poolContainer !== undefined
+        ? assertFlowPoolContainerName(opts.poolContainer)
+        : opts.poolUid !== undefined
+          ? flowPoolContainerName(opts.poolUid)
+          : this.pool?.container
     if (this.pool) {
-      this.retention = new FlowRetention(opts.stateRoot)
+      const retentionContainer = this.poolContainer ?? DEFAULT_FLOW_POOL_CONTAINER
+      this.retention = new FlowRetention(opts.stateRoot, (slot, target) =>
+        cleanRemote(slot, target, retentionContainer),
+      )
       this.upscaleOrigins = new FlowPoolUpscaleStore(opts.stateRoot)
     }
-    this.upscaleRunner = opts.upscaleRunner ?? upscalePooledAsset
+    this.upscaleRunner =
+      opts.upscaleRunner ??
+      ((input) =>
+        upscalePooledAsset({ ...input, container: input.container ?? this.poolContainer }))
     this.store = opts.store
     this.billing = opts.billing
     this.stateRoot = opts.stateRoot
@@ -438,6 +469,9 @@ export class FlowBridgeHub {
         scale,
         ...(rec.mediaId ? { mediaId: rec.mediaId } : {}),
         maxFlowCredits: 0,
+        ...(this.poolContainer && this.poolContainer !== DEFAULT_FLOW_POOL_CONTAINER
+          ? { container: this.poolContainer }
+          : {}),
         signal,
       })
       return {
@@ -460,8 +494,12 @@ export class FlowBridgeHub {
     return this.poolView()
   }
 
+  private get poolOnly(): boolean {
+    return Boolean(this.pool && !this.personalStudio)
+  }
+
   private usesStudioBrowser(userId: string): boolean {
-    return this.personalStudio && userId === '3'
+    return this.pool?.managed === true || (this.personalStudio && userId === '3')
   }
 
   studioBrowserOnline(userId: string): boolean {
@@ -481,7 +519,7 @@ export class FlowBridgeHub {
   }
 
   bridgeOnline(): boolean {
-    if (this.pool?.managed) return this.pool.online && this.poolWorkerOnline()
+    if (this.pool?.managed || this.poolOnly) return Boolean(this.pool?.online) && this.poolWorkerOnline()
     return this.hasAnyActiveSession()
   }
 
@@ -599,7 +637,7 @@ export class FlowBridgeHub {
       if (pending?.status === 'queued') {
         const directCli = isDirectFlowCliMode(pending.spec.mode)
         if (!directCli) {
-          if (this.pool?.managed) pending.pooled = true
+          if (this.pool?.managed || this.poolOnly) pending.pooled = true
           if (pending.pooled) {
             const slot = sess.bridgeVersion === POOL_VERSION ? this.pool?.pick(this.occupiedSlots()) : undefined
             if (!slot) { i++; continue }
@@ -1049,6 +1087,13 @@ export class FlowBridgeHub {
       throw new FlowError(403, 'FLOW_NOT_ENABLED', 'Google Flow is not enabled for this account')
     }
     const directCli = isDirectFlowCliMode(spec.mode)
+    if (!directCli && this.poolOnly && !this.pool?.managed) {
+      throw new FlowError(
+        503,
+        'FLOW_POOL_PAUSED',
+        'Google Flow 服务池尚未启用任何账号，请在后台「服务池 → Google Flow」接入并启用服务账号',
+      )
+    }
     const pooled = !directCli && this.pool?.managed === true
     if (pooled && !this.bridgeOnline()) {
       throw new FlowError(503, 'FLOW_POOL_UNAVAILABLE', 'Google Flow 暂不可用，请联系管理员')

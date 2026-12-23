@@ -12,6 +12,8 @@ import type { StudioQaDeps } from './qa.js'
 
 export interface ExecuteDeps {
   creative?: import('./creativeRunner.js').CreativeRunner
+  /** Enable fixed-credit billing for Creative tasks (default true). */
+  creativeBilling?: boolean
   pool: Pool
   blobs: StudioBlobStore
   providers: ProviderRegistry

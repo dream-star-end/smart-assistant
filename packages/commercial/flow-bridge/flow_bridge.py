@@ -31,6 +31,13 @@ LIMITS = dict(chunk_max_bytes=4*MIB, result_max_bytes=120*MIB, source_max_bytes=
 IMAGES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
 TOKEN = re.compile(r"fbr_[A-Za-z0-9_-]{20,200}")
 JOB = re.compile(r"fj_[0-9a-f-]{36}")
+DEFAULT_POOL_CONTAINER = "oc-v5-u3"
+POOL_CONTAINER_RE = re.compile(r"^oc-v5-u[1-9][0-9]{0,9}$")
+HOST_HEADER_RE = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*"
+    r"(?::[1-9][0-9]{0,4})?$"
+)
 IO_ERRORS = (OSError, http.client.HTTPException)
 LOG = logging.getLogger("flow-bridge")
 
@@ -116,20 +123,76 @@ class NoRedirect(request.HTTPRedirectHandler):
         return None
 
 
+def resolve_pool_container(value=None):
+    if value is None:
+        raw = os.environ.get("OC_FLOW_POOL_CONTAINER", "")
+        container = raw.strip() if isinstance(raw, str) else ""
+        if not container:
+            return DEFAULT_POOL_CONTAINER
+    else:
+        if not isinstance(value, str):
+            raise Failure("invalid pool container name")
+        container = value.strip()
+    if not POOL_CONTAINER_RE.fullmatch(container):
+        raise Failure("invalid pool container name")
+    return container
+
+
+def validate_host_header(value):
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise Failure("invalid host header")
+    trimmed = value.strip()
+    if not trimmed:
+        return None
+    if len(trimmed) > 255 or not HOST_HEADER_RE.fullmatch(trimmed):
+        raise Failure("invalid host header")
+    if ":" in trimmed:
+        port = int(trimmed.rsplit(":", 1)[1])
+        if not 1 <= port <= 65535:
+            raise Failure("invalid host header")
+    return trimmed
+
+
+def _is_local_loopback_http(server):
+    if not isinstance(server, str):
+        return False
+    u = parse.urlsplit(server)
+    try:
+        port = u.port
+    except ValueError:
+        return False
+    return (
+        u.scheme == "http"
+        and u.hostname == "127.0.0.1"
+        and port is not None
+        and 1 <= port <= 65535
+        and u.netloc == f"127.0.0.1:{port}"
+        and u.username is None
+        and u.password is None
+        and u.path in ("", "/")
+        and not u.query
+        and not u.fragment
+    )
+
+
 # Never offer host execution on general-purpose bridges or on the strength of
 # a remote job flag alone. Pin both programs to this worker's immutable release.
 def studio_programs(server):
     if os.environ.get("OC_FLOW_STUDIO_BROWSER") != "1":
         return None
-    if server != "http://127.0.0.1:18790":
-        raise Failure("studio browser requires the personal local master")
+    if not _is_local_loopback_http(server):
+        raise Failure("studio browser requires a local http://127.0.0.1:<port> master")
     here = Path(__file__).resolve().parent
     return (here.joinpath("studio_runner.py").read_text(), here.joinpath("project_seal.js").read_text() + "\n" + here.joinpath("studio_browser.js").read_text())
 
 
 class Client:
-    def __init__(self, server, token):
+    def __init__(self, server, token, *, pool_container=None, host_header=None):
         self.studio = studio_programs(server)
+        self.pool_container = resolve_pool_container(pool_container)
+        self.host_header = validate_host_header(host_header)
         self.base = server + API
         self.token = token
         self.session = None
@@ -137,6 +200,8 @@ class Client:
 
     def open(self, method, path, data=None, headers=None, timeout=25):
         h = {"Authorization": "Bearer " + self.token}
+        if self.host_header:
+            h["Host"] = self.host_header
         if self.session:
             h["X-Flow-Bridge-Session"] = self.session
         if isinstance(data, dict):
@@ -453,9 +518,13 @@ class Assignment:
         runner, program = self.client.studio
         cap = self.limits["result_max_bytes"]
         req = dict(job=params, program=program, maxBytes=cap)
+        raw_container = getattr(self.client, "pool_container", None)
+        container = resolve_pool_container(
+            raw_container if isinstance(raw_container, str) else DEFAULT_POOL_CONTAINER
+        )
         # Binary sources follow the bounded JSON header. No nonce, token, user-selected
         # paths, executable, agent id or URL cross this boundary.
-        cmd = ["/usr/bin/docker", "exec", "-i", "--user", "1000", "oc-v5-u3",
+        cmd = ["/usr/bin/docker", "exec", "-i", "--user", "1000", container,
                "/usr/bin/python3", "-I", "-B", "-c", runner]
         self.guard()
         # Repeated communicate(None, timeout=...) does not keep a partially
@@ -935,6 +1004,10 @@ def main():
     parser.add_argument("--state-dir", type=Path, default=Path.home() / ".flow-bridge")
     parser.add_argument("--profiles", default="default", help="comma-separated gflow profiles")
     parser.add_argument("--flow-cli", default=str(LOCAL_CLI) if LOCAL_CLI.is_file() else "gflow")
+    parser.add_argument("--pool-container", default=None,
+                        help="docker container name for Flow service pool (default: env OC_FLOW_POOL_CONTAINER or oc-v5-u3)")
+    parser.add_argument("--host-header", default=None,
+                        help="optional HTTP Host header for local reverse-proxy routing, e.g. claudeai.chat")
     ns = parser.parse_args()
     os.umask(0o077)
     state = ns.state_dir.expanduser().resolve()
@@ -984,6 +1057,8 @@ def main():
     if not 1 <= len(profiles) <= 32 or not all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}", s)
                                                for s in profiles) or len(set(profiles)) != len(profiles):
         raise Failure("invalid or duplicate profiles")
+    pool_container = resolve_pool_container(ns.pool_container)
+    host_header = validate_host_header(ns.host_header)
     cli = shutil.which(ns.flow_cli)
     if not cli:
         raise Failure("upstream flow CLI not executable (use --flow-cli)")
@@ -994,9 +1069,14 @@ def main():
     if ns.command == "start":
         if pid_of(state):
             raise Failure("already running")
+        child_cmd = [sys.executable, str(Path(__file__).resolve()), "run",
+                     "--state-dir", str(state), "--profiles", ns.profiles, "--flow-cli", cli]
+        if ns.pool_container is not None:
+            child_cmd += ["--pool-container", pool_container]
+        if host_header is not None:
+            child_cmd += ["--host-header", host_header]
         with (state / "bridge.log").open("ab") as log:
-            child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "run",
-                                      "--state-dir", str(state), "--profiles", ns.profiles, "--flow-cli", cli],
+            child = subprocess.Popen(child_cmd,
                                      stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
         for _ in range(50):
             if child.poll() is not None:
@@ -1016,7 +1096,7 @@ def main():
             signal.signal(sig, lambda *_: stop.set())
         private_file(state / "pid", "%d %s" % (os.getpid(), start_ticks(os.getpid())))
         try:
-            work(Client(server, token), cli, profiles, stop)
+            work(Client(server, token, pool_container=pool_container, host_header=host_header), cli, profiles, stop)
         finally:
             (state / "pid").unlink(missing_ok=True)
     return 0
