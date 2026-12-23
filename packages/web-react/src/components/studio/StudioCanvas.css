@@ -39,13 +39,9 @@
 .sc-shot .sc-play:hover{background:var(--sc-key);color:var(--sc-ink)}
 .sc-viewport[data-hand="true"] .sc-hit,.sc-viewport[data-hand="true"]{cursor:grab}
 .sc-viewport[data-grabbing="true"],.sc-viewport[data-grabbing="true"] .sc-hit{cursor:grabbing}
-
-@media (hover:hover){
-.sc-shot:not(:hover,:focus-within,[data-selected="true"]) .sc-review{opacity:0}
-}
+@media (hover:hover){.sc-shot:not(:hover,:focus-within,[data-selected="true"]) .sc-review{opacity:0}}
 .sc-heading,.sc-canvas .sc-panel{position:absolute;display:flex;align-items:center;white-space:nowrap;gap:2px}
 .sc-heading{top:16px;left:18px;gap:3px;height:34px;font-size:var(--text-body)}
-
 .sc-heading button,.sc-panel button{width:29px;height:28px}
 .sc-heading svg,.sc-panel svg,.sc-context svg,.sc-add svg{width:16px;height:16px}
 .sc-panel i{width:1px;height:17px;margin:0 4px;background:var(--border-strong)}
@@ -62,11 +58,7 @@
 .sc-zoom button:nth-child(2){width:45px;color:var(--fg)}
 .sc-canvas[data-compact="true"] .sc-follow{top:10px;right:8px;height:44px;padding:0 9px}
 .sc-canvas[data-compact=true] :is(.sc-play,.sc-review){width:calc(44px * var(--sc-ui));height:calc(44px * var(--sc-ui))}
-
-@media (prefers-reduced-motion:reduce){
-.sc-follow span::before{transition:none}
-}
-
+@media (prefers-reduced-motion:reduce){.sc-follow span::before{transition:none}}
 .sc-canvas .sc-dock{bottom:16px;left:16px;gap:4px}
 .sc-dock button{width:34px;height:34px}
 .sc-dock button[aria-pressed=true]{background:var(--active);color:var(--fg)}
@@ -101,14 +93,15 @@
 .sc-canvas[data-compact=true] .sc-zoom button{min-height:44px}
 .sc-canvas[data-compact=true] .sc-dock{left:6px;bottom:10px;gap:1px}
 @media (forced-colors:active){.sc-shot[data-selected=true] .sc-frame{outline:2px solid Highlight}}
-
 .sc-quick{display:flex;justify-content:center;gap:8px;flex-wrap:wrap;max-width:100%;margin-top:8px}
 .sc-quick button{background:var(--surface);border:1px solid var(--border);border-radius:12px;display:flex;align-items:center;gap:7px;color:var(--fg);box-shadow:var(--shadow-soft);min-height:44px}
 .sc-quick svg{color:var(--sc-key)}
-/* Keep the entire scaled badge row clear of text, even at minimum zoom. */
 .sc-frame:has(.sc-scene-copy) .sc-time{top:10px;bottom:auto}
 .sc-empty:has(.sc-scene-copy){justify-content:flex-start;padding:calc(18px + 1.8em) 0 8px;overflow:hidden}
 .sc-scene-copy{width:100%;display:grid;gap:.3em;padding-inline:1.2em;text-align:left;color:var(--muted);line-height:1.45;font-size:min(1em,16px)}
 .sc-scene-copy b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500;color:var(--sc-key)}
 .sc-scene-copy>span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere}
-@media(max-height:480px){.sc-intro>span,.sc-intro>svg{display:none}.sc-intro{gap:3px}}
+@media (max-height:480px){
+.sc-intro>span,.sc-intro>svg{display:none}
+.sc-intro{gap:3px}
+}

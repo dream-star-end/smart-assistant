@@ -79,22 +79,31 @@ function loadWebBudgets(): WebBudgets {
   };
 }
 
-function measureCssRawBytes(srcDir: string): { totalBytes: number; fileCount: number } {
+function measureCssRawBytes(srcDir: string): {
+  totalBytes: number;
+  entryBytes: number;
+  lazyBytes: number;
+  fileCount: number;
+} {
   let totalBytes = 0;
+  let entryBytes = 0;
   let fileCount = 0;
+  const entryCssPath = join(srcDir, "styles.css");
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = join(dir, entry.name);
       if (entry.isDirectory()) {
         walk(full);
       } else if (entry.name.endsWith(".css")) {
-        totalBytes += statSync(full).size;
+        const size = statSync(full).size;
+        totalBytes += size;
+        if (full === entryCssPath) entryBytes += size;
         fileCount += 1;
       }
     }
   };
   walk(srcDir);
-  return { totalBytes, fileCount };
+  return { totalBytes, entryBytes, lazyBytes: totalBytes - entryBytes, fileCount };
 }
 
 /**
@@ -261,19 +270,25 @@ function firstScreenBudget(): Plugin {
 
       const cssDir = fileURLToPath(new URL("./src", import.meta.url));
       const cssMeasure = measureCssRawBytes(cssDir);
+      const cssMargin = CSS_TOTAL_RAW_BUDGET - cssMeasure.totalBytes;
       if (cssMeasure.totalBytes > CSS_TOTAL_RAW_BUDGET) {
         throw new Error(
           [
             "[GATE-ERROR] UI-CSS-RAW-BUDGET at packages/web-react/budgets.json",
-            `  Violation : src/**/*.css raw total ${cssMeasure.totalBytes} bytes (${cssMeasure.fileCount} files) > budget ${CSS_TOTAL_RAW_BUDGET} bytes`,
+            `  Violation : src/**/*.css raw total ${cssMeasure.totalBytes} bytes (${cssMeasure.fileCount} files; entry ${cssMeasure.entryBytes}, lazy ${cssMeasure.lazyBytes}) > budget ${CSS_TOTAL_RAW_BUDGET} bytes`,
             "  Why       : 全包 CSS 总原始字节受只降不升棘轮保护（OCV5-847）",
             "  How to Fix: 复用 styles.css 既有 Atelier 原语与语义 Token，清理冗余样式规则，勿上调 budgets.json",
             "  Re-verify : npm run build:web-react",
           ].join("\n"),
         );
       }
+      if (cssMargin < 4096) {
+        console.warn(
+          `[GATE-WARN] css-raw-budget approaching cap: ${cssMeasure.totalBytes} / ${CSS_TOTAL_RAW_BUDGET} bytes raw (remaining ${cssMargin} bytes < 4096; entry ${cssMeasure.entryBytes}, lazy ${cssMeasure.lazyBytes})`,
+        );
+      }
       console.log(
-        `css-raw-budget: ${cssMeasure.totalBytes} / ${CSS_TOTAL_RAW_BUDGET} bytes raw (${cssMeasure.fileCount} files), margin ${CSS_TOTAL_RAW_BUDGET - cssMeasure.totalBytes}`,
+        `css-raw-budget: ${cssMeasure.totalBytes} / ${CSS_TOTAL_RAW_BUDGET} bytes raw (${cssMeasure.fileCount} files; entry ${cssMeasure.entryBytes}, lazy ${cssMeasure.lazyBytes}), margin ${cssMargin}`,
       );
     },
   };

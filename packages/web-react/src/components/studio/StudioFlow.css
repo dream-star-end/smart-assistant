@@ -17,8 +17,7 @@
 .sf-last>span{min-width:0;flex:1;display:grid;gap:3px}
 .sf-last small{font-size:var(--text-meta);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sf-body>header button:hover,.sf-last:hover,.sd-flow:hover{background:var(--hover);color:var(--fg)}
-
-@media(max-width:639px){
+@media (max-width:639px){
 .sf-scroll{padding-inline:13px}
 .sf-body>header button,.sd-flow{min-width:44px;min-height:44px}
 }

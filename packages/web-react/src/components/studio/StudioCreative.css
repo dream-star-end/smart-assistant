@@ -15,4 +15,4 @@
 .sw-cut-lanes[data-layers=true] .sw-cut-rail{min-height:100%;height:auto}
 .smx fieldset{padding:0;margin:0;border:0}
 .smx .sfc-footer{z-index:1}
-@media(max-width:640px){.smx :is(input,select,textarea){font-size:var(--text-title);min-height:44px}}
+@media (max-width:640px){.smx :is(input,select,textarea){font-size:var(--text-title);min-height:44px}}

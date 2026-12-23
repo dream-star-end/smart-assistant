@@ -183,7 +183,7 @@ async function bundleAssets(assetDir) {
     entryCss,
     [
       `@import ${JSON.stringify(resolve(here, "../src/styles.css"))};`,
-      `@import ${JSON.stringify(resolve(here, "../src/components/chat/liveBrowser.css"))};`,
+      `@import ${JSON.stringify(resolve(here, "../src/components/ui/liveBrowser.css"))};`,
       `@source ${JSON.stringify(join(assetDir, "app.js"))};`,
       "",
     ].join("\n"),
