@@ -236,7 +236,6 @@ export async function handleCommercialSessionBackgroundTasks(
   const overrides = deps.sessionBackgroundTasksRouteDeps
 
   const ultra = SESSION_ULTRA_RE.exec(pathname)
-  if (ultra && deps.isSelfhostV5 !== true) throw new HttpError(404, 'NOT_FOUND', 'not found')
   const bgTasksMatch = SESSION_BG_TASKS_ROUTE_RE.exec(pathname)
   const inflightMatch = SESSION_INFLIGHT_DELEGATES_ROUTE_RE.exec(pathname)
   const delegateCancelMatch = SESSION_DELEGATE_CANCEL_ROUTE_RE.exec(pathname)

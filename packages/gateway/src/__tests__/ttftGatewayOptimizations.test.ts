@@ -550,9 +550,23 @@ describe('5. Codex app-server avoids process restart on per-turn parameters', ()
         prevEffort: 'high',
         nextEffort: 'high',
         prevModel: 'gpt-6-luna',
-        nextModel: 'gpt-6.2-sol',
+        nextModel: 'gpt-6.1-sol',
       }),
       false,
+    )
+
+    // Crossing the local Ultra cohort boundary changes spawn-time multi-agent flags -> MUST restart
+    assert.equal(
+      codexProcessConfigRequiresRestart({
+        effortChanged: false,
+        modelChanged: true,
+        toolsetsChanged: false,
+        prevEffort: 'high',
+        nextEffort: 'high',
+        prevModel: 'gpt-6-luna',
+        nextModel: 'gpt-6.2-sol',
+      }),
+      true,
     )
 
     // Toolsets changes have no Codex CLI flag and never require restart
@@ -738,14 +752,14 @@ describe('5. Codex app-server avoids process restart on per-turn parameters', ()
     writeFileSync(join(idleCandDir, `${encodeURIComponent(session.sessionKey)}.json`), '{corrupt-json')
 
     try {
-      // Turn 1: change effort medium -> high AND model gpt-6-luna -> gpt-6.2-sol -> NO shutdown!
-      await sm.submit(session, 'turn 1', () => {}, 'high', 'gpt-6.2-sol')
+      // Turn 1: change effort medium -> high AND same-cohort model gpt-6-luna -> gpt-6.1-sol -> NO shutdown!
+      await sm.submit(session, 'turn 1', () => {}, 'high', 'gpt-6.1-sol')
       assert.equal(kernelShutdowns.length, 0, 'per-turn effort+model change must not restart Codex app-server')
       assert.equal(fakeKernel.effortLevel, 'high')
-      assert.equal(fakeKernel.model, 'gpt-6.2-sol')
+      assert.equal(fakeKernel.model, 'gpt-6.1-sol')
 
       // Turn 2: enter max research mode -> MUST restart app-server
-      await sm.submit(session, 'turn 2', () => {}, 'max', 'gpt-6.2-sol')
+      await sm.submit(session, 'turn 2', () => {}, 'max', 'gpt-6.1-sol')
       assert.equal(kernelShutdowns.length, 1, 'entering effort=max must restart Codex app-server')
       assert.equal(fakeKernel.effortLevel, 'max')
     } finally {

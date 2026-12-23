@@ -561,7 +561,7 @@ function classifyInboundMessage(args: {
         terminalizeEnrichmentDispatch(ctx, args.pretrackedEnrichment, "invalid_persistent_turn");
       } else {
         sendErrorFrame(ctx.userWs, "INVALID_REQUEST",
-          "持续模式仅支持个人版本地 GPT-6.3 Astra 的标准速度对话，请检查模型和模式。",
+          "持续模式仅支持云端本地 GPT-6.3 Astra 的标准速度对话，请检查模型和模式。",
           { ...agentInfo.turnIdentity, retryable: false });
       }
       return null;

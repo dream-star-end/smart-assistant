@@ -558,7 +558,7 @@ export function createCommercialUserChatBridge(deps: {
       modelCatalogCache: deps.modelCatalogCache,
     }),
     containerLinkEnabled: deps.containerLinkOn,
-    codexPersistentEnabled: isSelfhostV5,
+    codexPersistentEnabled: true,
     imageHandoffEnabled: isSelfhostV5 && !!deps.v3Deps?.imageHandoff,
     chatIngress: selfhostChatIngress(isSelfhostV5, deps.env.OC_SLOT),
     containerLinkToolBrokerEnabled: isSelfhostV5,

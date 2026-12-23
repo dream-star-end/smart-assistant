@@ -6,6 +6,7 @@ import {
   permanentCodexWaiverReason,
   type CodexFinalizeHandle,
 } from "../../billing/codexFinalizer.js";
+import { clearOrDeductCodexInflightOnSettle } from "../../billing/codexInflightBudget.js";
 import {
   applyAdmittedServiceTierToFrame,
   composeCodexTurnPricing,
@@ -308,6 +309,15 @@ export function createCodexTurnSnapshot(args: {
         } catch (err) {
           log.warn("user-chat-bridge: abortInflightJournal failed during abandon", { ...logFields, err });
         } finally {
+          if (preCheckRedis.codexInflightBudget) {
+            await clearOrDeductCodexInflightOnSettle({
+              store: preCheckRedis.codexInflightBudget,
+              pgPool,
+              userId: ctx.uid,
+              settledRequestId: requestId,
+              settledCostCredits: 0n,
+            });
+          }
           await releasePreCheckWithWarn(
             ctx, undefined, reservation, "user-chat-bridge: releasePreCheck failed during abandon", logFields,
           );

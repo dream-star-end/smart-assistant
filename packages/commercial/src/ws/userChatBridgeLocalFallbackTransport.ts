@@ -17,6 +17,7 @@ import {
   type JournalFailureCode,
 } from "../billing/billingContracts.js";
 import { makeCodexFinalizer, type CodexFinalizeHandle } from "../billing/codexFinalizer.js";
+import { clearOrDeductCodexInflightOnSettle } from "../billing/codexInflightBudget.js";
 import {
   composeCodexTurnPricing,
   extractInboundPromptText,
@@ -654,6 +655,15 @@ async function prepareCodexLocalFallbackTransport(
           } catch {
             // Reconciler fallback handles residual inflight row if abort fails transiently.
           } finally {
+            if (preCheckRedis.codexInflightBudget) {
+              await clearOrDeductCodexInflightOnSettle({
+                store: preCheckRedis.codexInflightBudget,
+                pgPool,
+                userId: ctx.uid,
+                settledRequestId: requestId,
+                settledCostCredits: 0n,
+              });
+            }
             await releasePreCheck(preCheckRedis, reservationForTurn).catch(() => {});
           }
         })();

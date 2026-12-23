@@ -25,7 +25,7 @@ import { isHiddenSystemAgentId } from './agentVisibility.js'
 import type { HandlePermissionResponseFrame } from './askUserPermissions.js'
 import { checkLocalBridge } from './localBridgeAuth.js'
 import { wsConnectionsTotal } from './metrics.js'
-import { buildContainerAttestFrame, isEngineLocalTurnExempt } from './modelAuthority.js'
+import { buildContainerAttestFrame } from './modelAuthority.js'
 import {
   PROMPT_QUEUE_DISPATCH_RESULT_TYPE,
   PROMPT_QUEUE_GRANT_FIELD,
@@ -326,7 +326,7 @@ export function initializeWsConnection(
         ...attestFrame.capabilities,
         CODEX_SPEED_TIERS_CAPABILITY,
         CODEX_CONTEXT_TIER_CAPABILITY,
-        ...(isEngineLocalTurnExempt() ? [CODEX_PERSISTENT_CAPABILITY] : []),
+        CODEX_PERSISTENT_CAPABILITY,
         ...durableTurnDispatchCapabilities(
           host._dispatchAuthority.enabled,
           host._durableTurnDispatchReady,

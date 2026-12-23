@@ -52,9 +52,9 @@ test('personal leaf restrictions override native toggles, retain platform MCP an
   }
   assert.match(unavailableNativeEffort('ultra')!, /Ultra 暂未开放/)
   assert.equal(unavailableNativeEffort('max'), undefined)
-  delete process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
+  Reflect.deleteProperty(process.env, 'OC_SELFHOST_ENGINE_LOCAL_TURNS')
   assert.deepEqual(codexLeafRestrictions(3), [])
-  assert.equal(unavailableNativeEffort('ultra'), undefined)
+  assert.match(unavailableNativeEffort('ultra')!, /Ultra 暂未开放/)
 })
 
 test('depth rejects malformed values and honors signed depth, including invalid bindings', () => {

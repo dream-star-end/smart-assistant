@@ -177,7 +177,7 @@ export function availableSlashCommands(opts: {
         cmd: "/persistent",
         title: "单轮持续执行",
         label: "/persistent",
-        desc: "仅本轮持续执行（无时长/额度上限），可随时停止",
+        desc: "仅本轮持续执行，余额用完自动停止，可随时停止",
       });
     }
   }

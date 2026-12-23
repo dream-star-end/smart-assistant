@@ -128,6 +128,8 @@ export function codexRequestTiming(
             toolsTokensEstimate: tokens(request.tools),
             toolCount: Array.isArray(request.tools) ? request.tools.length : 0,
             inputItemCount: input.length,
+            requestModel: typeof request.model === 'string' && request.model.trim()
+              ? request.model.trim().slice(0, 128) : null,
             requestedServiceTier: observedServiceTier(request.service_tier),
           }
           for (const role of ['system', 'developer', 'user', 'assistant', 'tool', 'other']) {
@@ -149,6 +151,77 @@ export function codexRequestTiming(
   })
 }
 
+/** Bounded rolling tail window kept while skipping an oversized SSE event so
+ *  trailing `"usage":{...}` (with arbitrary nesting) in large `response.completed`
+ *  payloads is still parsed without unbounded buffering. */
+const SKIPPED_USAGE_TAIL_CHARS = 16_384
+
+/** Extract a balanced JSON object literal starting at `openBraceIdx` (string-aware). */
+function sliceBalancedJsonObject(text: string, openBraceIdx: number): string | null {
+  if (text[openBraceIdx] !== '{') return null
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let i = openBraceIdx; i < text.length; i++) {
+    const ch = text[i]
+    if (inString) {
+      if (escaped) { escaped = false; continue }
+      if (ch === '\\') { escaped = true; continue }
+      if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') { inString = true; continue }
+    if (ch === '{') depth++
+    else if (ch === '}') {
+      depth--
+      if (depth === 0) return text.slice(openBraceIdx, i + 1)
+    }
+  }
+  return null
+}
+
+function extractSkippedEventUsage(tail: string): {
+  inputTokens: number | null
+  outputTokens: number | null
+  cachedInputTokens: number | null
+  cacheWriteTokens: number | null
+  reasoningTokens: number | null
+  responseModel: string | null
+  responseServiceTier: string | null
+} | null {
+  // Scan from the last occurrence of `"usage":` (top-level response.usage sits near the tail).
+  const keyRe = /"usage"\s*:\s*\{/g
+  let lastBraceIdx = -1
+  let m: RegExpExecArray | null
+  while ((m = keyRe.exec(tail))) {
+    lastBraceIdx = m.index + m[0].length - 1
+  }
+  if (lastBraceIdx < 0) return null
+  const usageJson = sliceBalancedJsonObject(tail, lastBraceIdx)
+  if (!usageJson) return null
+  try {
+    const usage = obj(JSON.parse(usageJson))
+    const inputTokens = count(usage.input_tokens)
+    const outputTokens = count(usage.output_tokens)
+    if (inputTokens === null && outputTokens === null) return null
+    const input = obj(usage.input_tokens_details)
+    const output = obj(usage.output_tokens_details)
+    const tierMatch = /"service_tier"\s*:\s*"([^"]{1,32})"/.exec(tail)
+    const modelMatch = /"model"\s*:\s*"([^"]{1,128})"/.exec(tail)
+    return {
+      inputTokens,
+      outputTokens,
+      cachedInputTokens: count(input.cached_tokens),
+      cacheWriteTokens: count(input.cache_write_tokens),
+      reasoningTokens: count(output.reasoning_tokens),
+      responseModel: modelMatch?.[1]?.trim() || null,
+      responseServiceTier: observedServiceTier(tierMatch?.[1]),
+    }
+  } catch {
+    return null
+  }
+}
+
 /** Passive SSE tap. Headers/keepalive/items are never counted as content deltas. */
 export function codexResponseTiming(
   observe: TimingObserver,
@@ -156,10 +229,12 @@ export function codexResponseTiming(
   startedAt = now(),
   limit = EVENT_LIMIT,
   nativeEvidence: boolean | 'framed' = false,
+  beforeChunkForward?: (flushing: boolean) => Promise<void> | undefined,
 ): Transform {
   const decoder = new StringDecoder('utf8')
   let buffer = ''
   let skipping = false
+  let skippedTail = ''
   const seen = new Set<string>()
   // This is the upstream's stream state, NOT a cancellation acknowledgement
   // from a billing system. Never promote a disconnect or a CLI interrupt.
@@ -229,6 +304,8 @@ export function codexResponseTiming(
           reasoningTokens: count(output.reasoning_tokens),
           instructionsTokens: count(obj(fields.instructions).input_tokens),
           toolsTokens: count(obj(fields.tools).input_tokens),
+          responseModel: typeof response.model === 'string' && response.model.trim()
+            ? response.model.trim().slice(0, 128) : null,
           responseServiceTier: observedServiceTier(response.service_tier),
         })
       }
@@ -240,12 +317,38 @@ export function codexResponseTiming(
     while ((separator = /\r?\n\r?\n/.exec(buffer))) {
       const block = buffer.slice(0, separator.index)
       if (!skipping && Buffer.byteLength(block) <= limit) event(block)
-      else if (framed) ambiguous = true
+      else {
+        if (framed) ambiguous = true
+        const tail = (skippedTail + block).slice(-SKIPPED_USAGE_TAIL_CHARS)
+        const extracted = extractSkippedEventUsage(tail)
+        if (extracted) {
+          emit(observe, {
+            stage: 'usage',
+            elapsedMs: now() - startedAt,
+            inputTokens: extracted.inputTokens,
+            outputTokens: extracted.outputTokens,
+            cachedInputTokens: extracted.cachedInputTokens,
+            cacheWriteTokens: extracted.cacheWriteTokens,
+            reasoningTokens: extracted.reasoningTokens,
+            instructionsTokens: null,
+            toolsTokens: null,
+            responseModel: extracted.responseModel,
+            responseServiceTier: extracted.responseServiceTier,
+          })
+        } else {
+          once('sse_observation_skipped')
+          if (/(?:"type"\s*:\s*"response\.(?:completed|incomplete|cancelled)"|^event:\s*response\.(?:completed|incomplete|cancelled))/m.test(block.slice(0, 512))) {
+            emit(observe, { stage: 'usage_unobserved', elapsedMs: now() - startedAt })
+          }
+        }
+      }
       buffer = buffer.slice(separator.index + separator[0].length)
       skipping = false
+      skippedTail = ''
     }
     if (Buffer.byteLength(buffer) > limit) {
       if (framed) ambiguous = true
+      skippedTail = (skippedTail + buffer).slice(-SKIPPED_USAGE_TAIL_CHARS)
       // Retain separator lookbehind, never a partial content event.
       buffer = buffer.slice(-3)
       skipping = true
@@ -256,12 +359,52 @@ export function codexResponseTiming(
     transform(chunk: Buffer, _encoding, callback) {
       if (chunk.length) once('first_body')
       try { consume(decoder.write(chunk)) } catch { once('sse_observation_unavailable') }
+      const pending = beforeChunkForward?.(false)
+      if (pending) {
+        pending.then(
+          () => callback(null, chunk),
+          (err) => callback(err instanceof Error ? err : new Error(String(err))),
+        )
+        return
+      }
       callback(null, chunk)
     },
     flush(callback) {
-      try { consume(decoder.end()); if (buffer && !skipping) event(buffer, false) }
-      catch { once('sse_observation_unavailable') }
+      try {
+        consume(decoder.end())
+        if (buffer) {
+          if (!skipping) event(buffer, false)
+          else {
+            const tail = (skippedTail + buffer).slice(-SKIPPED_USAGE_TAIL_CHARS)
+            const extracted = extractSkippedEventUsage(tail)
+            if (extracted) {
+              emit(observe, {
+                stage: 'usage',
+                elapsedMs: now() - startedAt,
+                inputTokens: extracted.inputTokens,
+                outputTokens: extracted.outputTokens,
+                cachedInputTokens: extracted.cachedInputTokens,
+                cacheWriteTokens: extracted.cacheWriteTokens,
+                reasoningTokens: extracted.reasoningTokens,
+                instructionsTokens: null,
+                toolsTokens: null,
+                responseModel: extracted.responseModel,
+                responseServiceTier: extracted.responseServiceTier,
+              })
+            }
+          }
+        }
+      } catch { once('sse_observation_unavailable') }
       buffer = ''
+      skippedTail = ''
+      const pending = beforeChunkForward?.(true)
+      if (pending) {
+        pending.then(
+          () => callback(),
+          (err) => callback(err instanceof Error ? err : new Error(String(err))),
+        )
+        return
+      }
       callback()
     },
   })

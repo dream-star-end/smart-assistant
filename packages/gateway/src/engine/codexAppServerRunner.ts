@@ -591,7 +591,7 @@ export class CodexAppServerRunner extends EventEmitter {
    *  the spawning tool_use id. Keep a small per-turn reverse index so later
    *  wait/join control items can close the original Agent card when every
    *  receiver thread reaches a terminal state. */
-  private nativeDelegation = observeNativeDelegation() ? new CodexNativeDelegation() : undefined
+  private nativeDelegation: CodexNativeDelegation | undefined
   private collabReceiverToSpawnId = new Map<string, string>()
   private collabSpawnReceivers = new Map<string, Set<string>>()
   private completedCollabSpawnResults = new Set<string>()
@@ -711,7 +711,13 @@ export class CodexAppServerRunner extends EventEmitter {
   }
 
   setModel(model: string | undefined): void {
-    if (this.opts.model !== model) this.nativeContext.reset()
+    if (this.opts.model !== model) {
+      this.nativeContext.reset()
+      this.nativeDelegation =
+        observeNativeDelegation() || supportsLocalUltra(model)
+          ? (this.nativeDelegation ?? new CodexNativeDelegation())
+          : undefined
+    }
     this.opts.model = model
     this._serviceTier = normalizeServiceTierForModel(model, this._serviceTier)
   }
@@ -997,6 +1003,10 @@ export class CodexAppServerRunner extends EventEmitter {
     this.threadId = opts.resumeSessionId ?? null
     this.effortLevel = opts.effortLevel
     this.setConversationMode(opts.conversationMode)
+    this.nativeDelegation =
+      observeNativeDelegation() || supportsLocalUltra(opts.model)
+        ? new CodexNativeDelegation()
+        : undefined
     this.relayDeniedTracker = new CodexRelayPathDeniedTracker(
       shouldOmitPlatformMcp(opts.agentId, opts.sessionKey),
     )

@@ -25,7 +25,8 @@ import { getRuntimeChannel } from "../runtimeChannel.js";
 import type { ContainerIdentityRepo } from "../auth/containerIdentity.js";
 import type { AccountHealthTracker } from "../account-pool/health.js";
 import type { RateLimitRedis } from "../middleware/rateLimit.js";
-import type { PreCheckRedis } from "../billing/preCheck.js";
+import { readTotalSpendableBalance, type PreCheckRedis } from "../billing/preCheck.js";
+import type { PricingCache } from "../billing/pricing.js";
 import type { Pool } from "pg";
 import { writeCodexContainerAuthFile } from "../codex-auth/codexAuthFile.js";
 import {
@@ -204,6 +205,8 @@ export function buildCodexRelayHandler(deps: {
   settleOnClientClose?: boolean;
   preCheckRedis: PreCheckRedis;
   pgPool: Pool;
+  pricing?: Pick<PricingCache, "get">;
+  readBalance?: (uid: bigint) => Promise<bigint>;
   healthTracker?: Pick<AccountHealthTracker, "onSuccess" | "applyOutcome">;
   triggerCodexDisableFanout?: (accountId: bigint) => void;
   onImageCharge?: (userId: bigint, payload: { costCredits: string; balanceAfter: string | null }) => void;
@@ -214,6 +217,8 @@ export function buildCodexRelayHandler(deps: {
     db: makeDefaultCodexRelayDb(),
     preCheckRedis: deps.preCheckRedis,
     pgPool: deps.pgPool,
+    pricing: deps.pricing,
+    readBalance: deps.readBalance ?? readTotalSpendableBalance,
     healthTracker: deps.healthTracker,
     triggerCodexDisableFanout: deps.triggerCodexDisableFanout,
     onImageCharge: deps.onImageCharge,

@@ -69,6 +69,7 @@ export function assembleInternalRelayRoutes(
     identityRepo,
     preCheckRedis: deps.preCheckRedis,
     pgPool: getPool(),
+    pricing: deps.pricing,
     healthTracker: deps.healthTracker,
     triggerCodexDisableFanout: deps.triggerCodexDisableFanout,
     onImageCharge: (uid, charge) => {

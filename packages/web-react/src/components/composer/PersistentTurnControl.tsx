@@ -13,7 +13,7 @@ export function PersistentTurnControl() {
         <span className="text-caption">{stale ? "已失效 · 清除" : active ? "已开启 · 仅本页下一条" : "仅本页下一条"}</span>
       </button>
       {active && !stale && (
-        <p className="text-caption text-muted">自动持续迭代，无时长和 Token 上限，可随时停止；按实际用量结算，持续模式不能与会话目标同时开启。</p>
+        <p className="text-caption text-muted">自动持续迭代，余额用完时自动停止，按实际用量结算，可随时停止。</p>
       )}
     </div>
   );

@@ -66,6 +66,13 @@ import { getCodexTokenSnapshot } from '../account-pool/store.js'
 import { zeroBuffer } from '../crypto/keys.js'
 import type { PreCheckRedis, ReservationHandle } from '../billing/preCheck.js'
 import { preCheckExactCost, releasePreCheck, InsufficientCreditsError as PreCheckInsufficientCreditsError } from '../billing/preCheck.js'
+import type { PricingCache } from '../billing/pricing.js'
+import {
+  computeCodexStepCostDetailed,
+  loadActiveCodexJournalPricings,
+  type ActiveCodexJournalPricing,
+  type CodexInflightBudgetStore,
+} from '../billing/codexInflightBudget.js'
 import {
   IMAGE2_UNIT_COST,
   ImageDailyLimitError,
@@ -187,6 +194,12 @@ export interface CodexRelayDeps {
   logger?: Logger
   pgPool?: Pool
   preCheckRedis?: PreCheckRedis
+  /** OCV5-1561: Pricing cache used to price each completed `/responses` step. */
+  pricing?: Pick<PricingCache, 'get'>
+  /** OCV5-1561: Reads total spendable credits (org + user buckets) before each `/responses` step. */
+  readBalance?: (uid: bigint) => Promise<bigint>
+  /** OCV5-1561: Optional explicit inflight step cost store (defaults to `preCheckRedis.codexInflightBudget`). */
+  codexInflightBudget?: CodexInflightBudgetStore
   healthTracker?: Pick<AccountHealthTracker, 'onSuccess' | 'applyOutcome'> & {
     halfOpen?: () => Promise<unknown>
   }
@@ -1755,6 +1768,50 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
     }
 
     const mappedSuffix = routeReq.route === false && mapped && !('error' in mapped) ? mapped.suffix : routeReq.route === true ? routeReq.suffix : ''
+    const isResponsesPost = method === 'POST' && mappedSuffix === '/responses'
+    const stepBudgetStore = deps.codexInflightBudget ?? deps.preCheckRedis?.codexInflightBudget
+    const stepReadBalance = deps.readBalance
+    let activeFrozenPricings: ActiveCodexJournalPricing[] = []
+    if (isResponsesPost && stepBudgetStore && stepReadBalance) {
+      const uid = BigInt(identity.userId)
+      const frozenPromise = deps.pgPool
+        ? loadActiveCodexJournalPricings(deps.pgPool, uid)
+        : Promise.resolve<ActiveCodexJournalPricing[]>([])
+      let spendable: bigint
+      let inflight: bigint
+      try {
+        ;[spendable, inflight, activeFrozenPricings] = await Promise.all([
+          stepReadBalance(uid),
+          stepBudgetStore.getInflightCost(uid),
+          frozenPromise,
+        ])
+      } catch (err) {
+        userLog.error('codex_step_budget_check_failed', {
+          err: err instanceof Error ? err.message : String(err),
+        })
+        sendJsonError(res, 503, 'CODEX_BILLING_UNAVAILABLE', 'codex billing balance check unavailable', requestId)
+        return
+      }
+      if (spendable - inflight <= 0n) {
+        userLog.warn('codex_step_budget_exhausted', {
+          spendable: spendable.toString(),
+          inflight: inflight.toString(),
+        })
+        sendJsonError(
+          res,
+          402,
+          'ERR_INSUFFICIENT_CREDITS',
+          'INSUFFICIENT_CREDITS: 积分已用完，本次运行已自动停止',
+          requestId,
+          {
+            type: 'insufficient_credits',
+            spendable: spendable.toString(),
+            inflight: inflight.toString(),
+          },
+        )
+        return
+      }
+    }
     const preflightAnnotated = method === 'POST' && mappedSuffix === '/images/annotated-edits'
     const preflightImage = method === 'POST' && (
       mappedSuffix === '/images/generations' || mappedSuffix === '/images/edits' || preflightAnnotated
@@ -2228,13 +2285,76 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
 
     let upstreamStartedAt = 0
     const observeResponses = method === 'POST' && mappedSuffix === '/responses' && !needsBailianVisionCompat
+    const trackStepBudget = isResponsesPost && Boolean(stepBudgetStore && deps.pricing)
+    const tapResponsesSse = observeResponses || trackStepBudget
     const observeModels = method === 'GET' && mappedSuffix === '/models'
     const observeRequest = observeResponses || observeModels
     // Personal route only, with bound account, trace and server-issued request id.
     const nativeHint = observeResponses && deps.settleOnClientClose === true && egress &&
       egressTraceFields(req).traceId && req.headers[REQUEST_ID_HEADER] === undefined
       ? codexNativeDispatchHint(req.headers) : undefined
+    let observedRequestModel: string | null = routeContext?.modelId ?? null
+    let observedRequestServiceTier: string | null = null
+    // Server-owned per-invocation step id (never derived from caller x-request-id,
+    // preventing duplicate header collisions from overwriting prior steps in Redis).
+    const stepBudgetId = randomBytes(16).toString('hex')
+    const pendingStepBudgetRecords: Array<Promise<unknown>> = []
+    let sawSseObservationSkipped = false
+    let sawStepUsage = false
     const observeTiming = (fields: Record<string, number | string | null>): void => {
+      if (fields.stage === 'request_context') {
+        if (!observedRequestModel && typeof fields.requestModel === 'string' && fields.requestModel) {
+          observedRequestModel = fields.requestModel
+        }
+        if (typeof fields.requestedServiceTier === 'string' && fields.requestedServiceTier) {
+          observedRequestServiceTier = fields.requestedServiceTier
+        }
+      } else if (fields.stage === 'sse_observation_skipped') {
+        sawSseObservationSkipped = true
+      } else if (fields.stage === 'usage_unobserved' && trackStepBudget) {
+        relayLog.error('codex_step_usage_unobserved_on_terminal_chunk', {})
+        pendingStepBudgetRecords.push(
+          Promise.reject(new Error('CODEX_STEP_USAGE_UNOBSERVED')),
+        )
+      } else if (
+        trackStepBudget
+        && stepBudgetStore
+        && deps.pricing
+        && (fields.stage === 'usage' || fields.stage === 'native_terminal')
+      ) {
+        sawStepUsage = true
+        const computed = computeCodexStepCostDetailed({
+          pricing: deps.pricing,
+          frozenPricings: activeFrozenPricings,
+          modelId: observedRequestModel,
+          responseModel: typeof fields.responseModel === 'string' ? fields.responseModel : null,
+          serviceTier:
+            (typeof fields.responseServiceTier === 'string' ? fields.responseServiceTier : null)
+            ?? observedRequestServiceTier,
+          inputTokens: typeof fields.inputTokens === 'number' ? fields.inputTokens : null,
+          outputTokens: typeof fields.outputTokens === 'number' ? fields.outputTokens : null,
+          cachedInputTokens: typeof fields.cachedInputTokens === 'number' ? fields.cachedInputTokens : null,
+          cacheWriteTokens: typeof fields.cacheWriteTokens === 'number' ? fields.cacheWriteTokens : null,
+          reasoningTokens: typeof fields.reasoningTokens === 'number' ? fields.reasoningTokens : null,
+        })
+        if (computed.hasTokens && !computed.pricingResolved) {
+          relayLog.error('codex_step_pricing_unavailable', {
+            modelId: observedRequestModel,
+            responseModel: typeof fields.responseModel === 'string' ? fields.responseModel : null,
+          })
+          pendingStepBudgetRecords.push(
+            Promise.reject(new Error('CODEX_STEP_PRICING_UNAVAILABLE')),
+          )
+        } else if (computed.costCredits > 0n) {
+          pendingStepBudgetRecords.push(
+            stepBudgetStore.recordStepCost({
+              userId: BigInt(identity.userId),
+              stepId: stepBudgetId,
+              costCredits: computed.costCredits,
+            }),
+          )
+        }
+      }
       try {
         relayLog.info('codex_relay_timing', {
           operation: observeModels ? 'models' : 'responses',
@@ -2761,16 +2881,44 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
           signal.addEventListener('abort', stop, { once: true })
           detachBodyAbort = () => signal.removeEventListener('abort', stop)
         }
-        if (observeResponses) {
+        if (tapResponsesSse) {
           // Some personal upstreams omit Content-Type on valid Responses
           // streams. Require independent SSE framing in that case. Explicit
           // non-SSE media types remain ineligible. Never rewrite the headers.
           const contentType = upstream.headers.get('content-type')
-          const nativeEvidence = !!(nativeHint?.nativeMemberHint || nativeHint?.nativeRootHint) &&
+          const nativeEvidence = observeResponses && !!(nativeHint?.nativeMemberHint || nativeHint?.nativeRootHint) &&
             upstream.status === 200 && (contentType === null ? 'framed' :
               /^text\/event-stream(?:\s*;|$)/i.test(contentType))
-          const tap = codexResponseTiming(observeTiming, () => performance.now(), upstreamStartedAt, undefined, nativeEvidence)
-          tap.on('error', reject)
+          // Hold the terminal SSE chunk until Redis commits step cost so Codex CLI
+          // cannot receive `response.completed` and dispatch step N+1 before Redis
+          // reflects step N. Fail closed (abort stream) on Redis write/pricing error
+          // or when an oversized skipped 200 SSE stream yields no parseable usage.
+          const beforeChunkForward = trackStepBudget
+            ? (flushing: boolean) => {
+                const batch = pendingStepBudgetRecords.splice(0, pendingStepBudgetRecords.length)
+                const unobservedSkippedUsage =
+                  flushing && upstream.status === 200 && sawSseObservationSkipped && !sawStepUsage
+                if (batch.length === 0 && !unobservedSkippedUsage) return undefined
+                return Promise.all(batch).then(() => {
+                  if (unobservedSkippedUsage) {
+                    relayLog.error('codex_step_usage_unobserved_after_skip', {})
+                    throw new Error('CODEX_STEP_USAGE_UNOBSERVED')
+                  }
+                })
+              }
+            : undefined
+          const tap = codexResponseTiming(
+            observeTiming,
+            () => performance.now(),
+            upstreamStartedAt,
+            undefined,
+            nativeEvidence,
+            beforeChunkForward,
+          )
+          tap.on('error', (err) => {
+            body.destroy()
+            reject(err)
+          })
           body.pipe(tap).pipe(res)
         } else if (observeModels) {
           const tap = codexBodyTiming(observeTiming, () => performance.now(), upstreamStartedAt)

@@ -35,13 +35,14 @@ test('Persistent is not a saved effort, works without persistentLimits, and pres
   }
 })
 
-test('personal local Astra requests opt in without persistentLimits, ignore valid legacy limits, and reject malformed/mismatched ones', () => {
+test('local Astra requests opt in on both commercial and personal without persistentLimits, ignore valid legacy limits, and reject malformed/mismatched ones', () => {
   const prior = process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
   const ok = (patch = {}, authority?: unknown, selected = model) =>
     allowsPersistentTurn({ ...frame, ...patch }, selected, authority as never, 'main', sessionKey)
   try {
     Reflect.deleteProperty(process.env, 'OC_SELFHOST_ENGINE_LOCAL_TURNS')
-    assert.equal(ok(), false)
+    assert.equal(ok({}, { engine: 'codex' }), true)
+    assert.equal(ok({ model: 'gpt-6.2-sol' }, { engine: 'codex' }, 'gpt-6.2-sol'), false)
     process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = '1'
     for (const m of [model, `${model}-400k`, `${model}-1m`]) {
       for (const collabMode of ['solo', 'team', 'swarm']) {

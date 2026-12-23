@@ -387,7 +387,7 @@ describe('sessionBackgroundTasksProxy HTTP routes (OCV5-844)', () => {
     verifyActiveAccount: async () => true,
   })
 
-  it('Ultra consent is personal, owner-only, bounded, never wakes a container or accepts a client grant', async () => {
+  it('Ultra consent is owner-only, bounded, enabled for both personal and commercial, and never wakes a container or accepts a client grant', async () => {
     const token = await makeJwt('101')
     const request = { action: 'prepare', model: 'gpt-6.3-astra', agentId: 'main', mode: 'team' }
     const url = '/api/sessions/sess-run-01/codex-ultra'
@@ -408,17 +408,20 @@ describe('sessionBackgroundTasksProxy HTTP routes (OCV5-844)', () => {
       assert.equal(await handler(req, r.res), true)
       return r.read()
     }
-    assert.equal((await post(request, false)).status, 404)
     assert.equal((await post(request, true, true, '')).status, 401)
+    assert.equal((await post(request, false, true, '')).status, 401)
     assert.equal((await post(request, true, false)).status, 403)
+    assert.equal((await post(request, false, false)).status, 403)
     assert.equal((await post(request, true, true, token, true)).status, 400)
     for (const extra of [{ actor: '101' }, { text: 'x' }, { mode: 'solo' }, { model: 'gpt-6.3-astra-400k' },
       { effort: 'ultra' }, { agentId: 'main:tool' }, { authorized: true }, { action: 'authorize' }]) {
       assert.equal((await post({ ...request, ...extra })).status, 400)
     }
     assert.equal(statusChecks, 0)
-    assert.deepEqual((await post(request)).json, { state: 'blocked', reason: 'container' })
+    assert.deepEqual((await post(request, true)).json, { state: 'blocked', reason: 'container' })
     assert.equal(statusChecks, 1)
+    assert.deepEqual((await post(request, false)).json, { state: 'blocked', reason: 'container' })
+    assert.equal(statusChecks, 2)
   })
 
   it('enforces 401/403/404 isolation and NEVER wakes a sleeping container', async () => {
