@@ -44,7 +44,7 @@ import {
   summarizeSwarmCounts,
 } from "../../lib/chat/swarmUtils";
 import type { TodoItem } from "../../lib/chat/todoExtract";
-import "./liveActivity.css";
+import "../ui/liveActivity.css";
 
 export type HudKind = "swarm" | "delegate" | "media" | "bg_cmd" | "schedule" | "task";
 
