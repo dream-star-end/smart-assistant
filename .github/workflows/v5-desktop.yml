@@ -8,6 +8,11 @@ on:
       - 'packages/client-core/**'
       - 'packages/protocol/**'
       - 'packages/gateway/**'
+      - 'packages/commercial/src/http/desktop*.ts'
+      - 'packages/commercial/src/http/internalMarketplaceSync.ts'
+      - 'packages/commercial/src/http/internalPlatformPromptSlots.ts'
+      - 'packages/commercial/src/__tests__/desktopRouteContract.test.ts'
+      - 'packages/commercial/src/__tests__/desktopDevicesAndRouting.test.ts'
       - 'packages/cli/**'
       - 'packages/shared/**'
       - 'docs/V5_WINDOWS_DESKTOP.md'
@@ -19,6 +24,11 @@ on:
       - 'packages/client-core/**'
       - 'packages/protocol/**'
       - 'packages/gateway/**'
+      - 'packages/commercial/src/http/desktop*.ts'
+      - 'packages/commercial/src/http/internalMarketplaceSync.ts'
+      - 'packages/commercial/src/http/internalPlatformPromptSlots.ts'
+      - 'packages/commercial/src/__tests__/desktopRouteContract.test.ts'
+      - 'packages/commercial/src/__tests__/desktopDevicesAndRouting.test.ts'
       - 'packages/cli/**'
       - 'packages/shared/**'
       - 'docs/V5_WINDOWS_DESKTOP.md'
@@ -78,7 +88,7 @@ jobs:
           git cat-file -e "${from}^{commit}"
           git cat-file -e "${HEAD_SHA}^{commit}"
           changed_files="$(git diff --name-only --no-renames "$from" "$HEAD_SHA")"
-          if grep -Eq '^(apps/desktop/|packages/client-core/|packages/protocol/|packages/gateway/|packages/cli/|packages/shared/|docs/V5_WINDOWS_DESKTOP\.md$|\.github/workflows/v5-desktop\.yml$)' <<< "$changed_files"; then
+          if grep -Eq '^(apps/desktop/|packages/client-core/|packages/protocol/|packages/gateway/|packages/commercial/src/(http/(desktop[^/]*|internalMarketplaceSync|internalPlatformPromptSlots)\.ts|__tests__/desktop(RouteContract|DevicesAndRouting)\.test\.ts)$|packages/cli/|packages/shared/|docs/V5_WINDOWS_DESKTOP\.md$|\.github/workflows/v5-desktop\.yml$)' <<< "$changed_files"; then
             echo "build=true" >> "$GITHUB_OUTPUT"
           else
             echo "build=false" >> "$GITHUB_OUTPUT"
@@ -112,6 +122,9 @@ jobs:
       - name: Run desktop client-core conformance tests
         run: npm --prefix apps/desktop run test:conformance
 
+      - name: Verify desktop proxy / mTLS route contract
+        run: node_modules/.bin/tsx --test packages/commercial/src/__tests__/desktop{RouteContract,DevicesAndRouting}.test.ts
+
   build-gateway:
     needs: scope
     if: needs.scope.outputs.build == 'true'
@@ -141,6 +154,21 @@ jobs:
         run: |
           test -s apps/desktop/dist/desktop-gateway/index.mjs
           node --check apps/desktop/dist/desktop-gateway/index.mjs
+
+      - name: Exercise standalone gateway first turns against a loopback mTLS relay
+        timeout-minutes: 4
+        run: |
+          node_modules/.bin/esbuild apps/desktop/test/fixtures/desktop-turn-relay.mjs --bundle --platform=node --format=esm --outfile="$RUNNER_TEMP/desktop-turn-relay.mjs"
+          node apps/desktop/scripts/smoke-installed-turn.mjs apps/desktop/dist/desktop-gateway/index.mjs "$RUNNER_TEMP/desktop-turn-relay.mjs"
+
+      # Separate CI-only bundle; never copy the simulated upstream into the app.
+      - name: Upload desktop turn fixture
+        uses: actions/upload-artifact@v4
+        with:
+          name: clarvy-turn-fixture-${{ github.sha }}
+          path: ${{ runner.temp }}/desktop-turn-relay.mjs
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Upload bundled desktop gateway
         uses: actions/upload-artifact@v4
@@ -287,7 +315,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Smoke silent install and uninstall
+      - name: Download desktop turn fixture outside the installation
+        uses: actions/download-artifact@v4
+        with:
+          name: clarvy-turn-fixture-${{ github.sha }}
+          path: ${{ runner.temp }}/desktop-turn-fixture
+
+      - name: Smoke silent install, installed local turns and uninstall
+        timeout-minutes: 8
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -330,6 +365,13 @@ jobs:
               'No installed application smoke report was produced.'
             }
             throw "installed Clarvy.exe --smoke-test exited with code $($smoke.ExitCode)`n$detail"
+          }
+
+          $installedGateway = Join-Path $installDir 'resources/app.asar.unpacked/dist/desktop-gateway/index.mjs'
+          $relayFixture = Join-Path $env:RUNNER_TEMP 'desktop-turn-fixture/desktop-turn-relay.mjs'
+          & node apps/desktop/scripts/smoke-installed-turn.mjs "$installedGateway" "$relayFixture"
+          if ($LASTEXITCODE -ne 0) {
+            throw "installed gateway first-turn check exited with code $LASTEXITCODE"
           }
 
           $uninstallers = @(Get-ChildItem -LiteralPath $installDir -Filter 'Uninstall*.exe' -File)

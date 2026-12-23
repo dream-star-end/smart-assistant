@@ -202,6 +202,32 @@ describe("GET /api/desktop/devices (OCV5-1274)", () => {
 });
 
 describe("POST /api/desktop/routing-mode (OCV5-1274)", () => {
+  test("contract mismatch cannot change routing; v1 echoes the selected device and legacy clients still work", async () => {
+    process.env.OC_DESKTOP_VIRTUAL_CONTAINER = "1";
+    setDesktopSettingsLoader(async () => ({ settingsOn: true, allowlist: [7] }));
+    const id = "11111111-1111-4111-8111-111111111111";
+    let writes = 0;
+    const runner: QueryRunner = { async query() {
+      writes++;
+      return { rows: [{ id, container_id: "51" }], rowCount: 1 } as never;
+    } };
+    const select = async (contract?: unknown, mode = "desktop") => {
+      const response = makeRes();
+      const body = { mode, device_id: id, route_contract: contract };
+      await handleDesktopRoutingMode(makeReq("POST", "/api/desktop/routing-mode", body),
+        response.res, makeCtx(), makeDeps(), { loadUser: async () => ({ uid: 7, role: "user" }), runner });
+      return response.json();
+    };
+    for (const version of [null, 0, "1", 2]) {
+      await assert.rejects(select(version), { code: "DESKTOP_ROUTE_VERSION_MISMATCH" });
+    }
+    assert.equal(writes, 0);
+    const ack = { ok: true, mode: "desktop", has_device: true, device_id: id };
+    assert.deepEqual(await select(1), { ...ack, route_contract: 1 });
+    assert.deepEqual(await select(), ack);
+    assert.deepEqual(await select(2, "cloud"), { ...ack, mode: "cloud" });
+  });
+
   test("two devices: a scoped change drops only the target, ambiguous legacy requests fail closed", async () => {
     process.env.OC_DESKTOP_VIRTUAL_CONTAINER = "1";
     setDesktopSettingsLoader(async () => ({ settingsOn: true, allowlist: [7] }));

@@ -21,6 +21,11 @@ export type LiveRunnerSessionView = {
 export interface GatewayDeps {
   config: OpenClaudeConfig
   agentsConfig: AgentsConfig
+  /** Only installed by the desktop bootstrap after non-billable, local capability tests. */
+  desktopExecution?: Readonly<{
+    version: 1; routes: number; bootId: string
+    workspace: true; nativeTools: true; authority: true
+  }>
   webRoot?: string
   staticMode?: 'vanilla' | 'spa'
   webAssetsPool?: string

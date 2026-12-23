@@ -17,7 +17,7 @@ test('tray stays streamlined and keeps 我的电脑 unified in a single entry', 
 
 test('tray reflects 我的电脑 status from localMode and tunnelState', () => {
   assert.equal(tunnelStateLabel('connecting'), '我的电脑：正在连接')
-  assert.equal(tunnelStateLabel('registered'), '我的电脑：已就绪')
+  assert.equal(tunnelStateLabel('registered'), '我的电脑：已连接')
   assert.equal(tunnelStateLabel('degraded'), '我的电脑：连接异常')
   assert.equal(tunnelStateLabel('offline'), '我的电脑：未开启')
   const menu = buildTrayMenuTemplate({
@@ -27,7 +27,7 @@ test('tray reflects 我的电脑 status from localMode and tunnelState', () => {
     localMode: 'local',
   })
   assert.equal(menu[0].label, '隐藏从简')
-  assert.equal(menu[2].label, '我的电脑：已就绪')
+  assert.equal(menu[2].label, '我的电脑：正在连接')
   assert.equal(menu.filter((item) => item.type !== 'separator').length <= 7, true)
   assert.equal(menu.at(-1).label, '退出从简')
 })

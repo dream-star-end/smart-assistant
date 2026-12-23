@@ -82,6 +82,9 @@ test('E2 full Gateway class + Host + fake-ccb one turn (Linux CI)', {
   const proc = createGatewayProcess({
     command: process.execPath,
     args: [entry],
+    authorityKeyring: 'fixture:' + Buffer.alloc(32, 7).toString('base64url'),
+    containerId: 7,
+    userId: 42,
     localBridgeToken,
     lahGwToken,
     lahToken,
@@ -116,6 +119,10 @@ test('E2 full Gateway class + Host + fake-ccb one turn (Linux CI)', {
       }).on('error', reject)
     })
     assert.equal(healthz.status, 200)
+    const receipt = JSON.parse(healthz.raw).desktopExecution
+    assert.equal(receipt.bootId, proc.lastEnv.OC_DESKTOP_BOOT_ID)
+    assert.equal(receipt.nativeTools, true)
+    assert.equal(receipt.authority, true)
     assert.equal(healthz.raw.includes('file-proxy-v1'), false)
 
     const ws = connectLoopbackWs({ port, path: '/ws', localBridgeToken, timeoutMs: 5_000 })

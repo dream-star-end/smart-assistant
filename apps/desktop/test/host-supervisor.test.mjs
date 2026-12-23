@@ -262,7 +262,7 @@ test('supervisor gatewayBroker spawns gateway on START_GATEWAY and kills it on s
     type: HostToElectron.START_GATEWAY,
     requestId: 'req-gw-1',
     entryPath: '/app/dist/desktop-gateway/index.mjs',
-    env: { OPENCLAUDE_GATEWAY_PORT: '18789' },
+    env: { OPENCLAUDE_GATEWAY_PORT: '18789', OC_DESKTOP_BOOT_ID: 'a'.repeat(32) },
     cwd: '/w/proj',
   })
   assert.equal(spawnedGateways.length, 1)
@@ -272,10 +272,26 @@ test('supervisor gatewayBroker spawns gateway on START_GATEWAY and kills it on s
   assert.equal(startedEv.pid, 9000)
   assert.equal(gwStates.some((s) => s.running === true && s.port === 18789), true)
 
+  assert.equal(gwStates.at(-1).executionReady, false)
+  hostChild.emit('message', { type: HostToElectron.GATEWAY_STATE, running: true, executionReady: true, bootId: 'b'.repeat(32) })
+  assert.equal(gwStates.at(-1).executionReady, false)
+  hostChild.emit('message', { type: HostToElectron.GATEWAY_STATE, running: true, executionReady: true, bootId: 'a'.repeat(32) })
+  const confirmed = gwStates.at(-1)
+  assert.equal(confirmed.executionReady, true)
+  hostChild.emit('message', { type: HostToElectron.STARTED, started: true, ports: { gateway: 18789 } })
+  assert.equal(gwStates.at(-1), confirmed)
+  hostChild.emit('message', { type: HostToElectron.STOP_GATEWAY, requestId: 'stale' })
+  assert.equal(spawnedGateways[0].killed, false)
+  hostChild.emit('message', { type: HostToElectron.START_GATEWAY, requestId: 'req-gw-2', entryPath: '/app/gw.mjs' })
+  assert.equal(spawnedGateways[0].killed, true)
+  assert.equal(gwStates.at(-1).executionReady, false)
+  hostChild.emit('message', { type: HostToElectron.STOP_GATEWAY, requestId: 'req-gw-1' })
+  assert.equal(spawnedGateways[1].killed, false)
+
   // Stop supervisor -> active gateway must be killed to prevent orphan
   hostChild.exitCode = 0
   await supervisor.stop()
-  assert.equal(spawnedGateways[0].killed, true)
+  assert.equal(spawnedGateways[1].killed, true)
 })
 
 test('utilityProcess without Node exit fields receives HELLO, a single START and shutdown waits for exit', async () => {

@@ -11,8 +11,8 @@ export const LocalMode = Object.freeze({
 
 export const DEFAULT_KILL_SWITCH_COOLDOWN_MS = 30_000
 
-export function localModeTrayLabel(mode, { desired } = {}) {
-  if (mode === LocalMode.LOCAL) return '我的电脑：已就绪'
+export function localModeTrayLabel(mode, { desired, executionReady } = {}) {
+  if (mode === LocalMode.LOCAL) return executionReady === true ? '我的电脑：已就绪' : '我的电脑：正在连接'
   if (mode === LocalMode.FALLBACK) return '我的电脑：连接异常'
   if (desired === true) return '我的电脑：正在连接'
   return '我的电脑：未开启'
@@ -73,14 +73,14 @@ export function createLocalModeController({
       return enableAttempts
     },
     inCooldown,
-    status() {
+    status({ executionReady = false } = {}) {
       return {
         mode,
         desired,
         lastBlockReason,
         lastBlockAt,
         cooldownRemainingMs: inCooldown() ? Math.max(0, cooldownMs - (now() - lastBlockAt)) : 0,
-        label: localModeTrayLabel(mode, { desired }),
+        label: localModeTrayLabel(mode, { desired, executionReady }),
       }
     },
     enableLocal({ force = false } = {}) {
@@ -118,21 +118,6 @@ export function createLocalModeController({
     },
     noteFlagOff() {
       return enterFallback('flag_off')
-    },
-  }
-}
-
-/** A user request is single-use. Startup and automatic reconnect must never
- * undo a later cloud selection, even if the two ready events arrive twice. */
-export function createLocalRouteIntent() {
-  let pending = false
-  return {
-    request() { pending = true },
-    cancel() { pending = false },
-    takeIfReady(tunnel, gateway) {
-      if (!pending || tunnel !== 'registered' || !gateway?.running || gateway.degraded || gateway.error) return false
-      pending = false
-      return true
     },
   }
 }

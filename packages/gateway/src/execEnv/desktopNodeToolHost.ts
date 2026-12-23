@@ -14,6 +14,7 @@ import {
   DESKTOP_EXEC_ENV_FLAG,
   DESKTOP_NODE_TOOL_NAMES,
   DESKTOP_TOOL_SCHEMAS,
+  desktopShellEnvironment,
   globToRegExp,
   isDesktopExecEnvEnabled,
   isPathWithinAnyRoot,
@@ -474,8 +475,7 @@ export class DesktopNodeToolHost {
     const shell = await resolveShellInvocation(command, this.env, this.platform)
     if (inflight.controller.signal.aborted) throw new Error('CC5_TOOLHOST_CALL_CANCELLED')
 
-    const childEnv: NodeJS.ProcessEnv = { ...this.env }
-    delete childEnv.NODE_OPTIONS
+    const childEnv = desktopShellEnvironment(this.env)
     const maxOutputBytes = Math.min(DEFAULT_MAX_BASH_OUTPUT_BYTES, this.maxResultBytes)
 
     return await new Promise<Cc5ToolResult>((resolveExec, rejectExec) => {

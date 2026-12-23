@@ -10,9 +10,7 @@
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-
-import { prepareDesktopGatewayProfile } from '../src/host/desktopGatewayProfile.mjs'
+import { fileURLToPath } from 'node:url'
 
 const self = fileURLToPath(import.meta.url)
 const windowsRoot = path.resolve(path.dirname(self), '..')
@@ -66,27 +64,5 @@ if (!process.env.OC_DESKTOP_GATEWAY_LOADER) {
     process.exit(code ?? 1)
   })
 } else {
-  void main()
-}
-
-async function main() {
-  const config = prepareDesktopGatewayProfile(process.env)
-
-  const gatewayIndex = pathToFileURL(path.join(repoRoot, 'packages/gateway/src/index.ts')).href
-  const storageIndex = pathToFileURL(path.join(repoRoot, 'packages/storage/src/index.ts')).href
-  const [{ createGateway }, storage] = await Promise.all([
-    import(gatewayIndex),
-    import(storageIndex),
-  ])
-  if (typeof storage.writeConfig === 'function') {
-    await storage.writeConfig(config)
-  }
-  const gw = await createGateway()
-  await gw.start()
-  const shutdown = async () => {
-    try { await gw.shutdown?.(false) } catch { /* */ }
-    process.exit(0)
-  }
-  process.on('SIGTERM', () => { void shutdown() })
-  process.on('SIGINT', () => { void shutdown() })
+  await import('./start-desktop-gateway.mjs')
 }

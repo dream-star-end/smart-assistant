@@ -7,7 +7,7 @@
  * ~/.openclaude/projects is never a cwd (enforced by resolveProjectCwd).
  *
  * Desktop Host may inject OPENCLAUDE_ENGINE_CWD / OPENCLAUDE_ADD_DIRS; when
- * set and there is no ready session-repo overlay, those win over agentBaseDir.
+ * set, they provide a fallback for legacy sessions, not a turn-specific cwd.
  * Unset → existing container/personal behavior.
  *
  * Desktop project folders: OPENCLAUDE_PROJECT_ROOTS_FILE points at
@@ -18,7 +18,7 @@
  * agentBaseDir wins over the device-wide OPENCLAUDE_ENGINE_CWD.
  */
 import { readFile } from 'node:fs/promises'
-import { isAbsolute } from 'node:path'
+import { isAbsolute, posix, win32 } from 'node:path'
 
 export type EngineCwdSource = 'project_workspace' | 'session_repo' | 'default'
 
@@ -87,16 +87,29 @@ export function isDesktopProjectRoot(dir: string | null | undefined, env: NodeJS
   return Object.values(lastProjectRoots.roots).includes(target)
 }
 
-/**
- * Desktop engine cwd. `agentBaseDir` that is a bound project folder wins over
- * the device-wide OPENCLAUDE_ENGINE_CWD / OPENCLAUDE_ADD_DIRS default.
- */
+/** Keep engine and native tools on the same turn root. Only recognize the
+ * exact isolated_v1 layout produced by resolveDefaultWorkspaceCwd. */
+export function isDesktopTurnWorkspace(
+  dir: string | null | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (isDesktopProjectRoot(dir, env)) return true
+  const root = env.OPENCLAUDE_DEFAULT_WORKSPACE?.trim()
+  if (!dir || !root || env.OPENCLAUDE_DESKTOP_EXEC_ENV !== '1') return false
+  const paths = platform === 'win32' ? win32 : posix
+  if (!paths.isAbsolute(root) || !paths.isAbsolute(dir)) return false
+  const id = paths.basename(dir)
+  return /^[A-Za-z0-9_-]{8,50}$/.test(id) && dir === paths.join(root, 'sessions', id)
+}
+
+/** A turn-specific root takes precedence over the device-wide default. */
 export function resolveDesktopWorkspaceDir(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
   agentBaseDir?: string,
 ): string {
-  if (agentBaseDir && isDesktopProjectRoot(agentBaseDir, env)) return agentBaseDir.trim()
+  if (agentBaseDir && isDesktopTurnWorkspace(agentBaseDir, env, platform)) return agentBaseDir.trim()
   const cwd = env.OPENCLAUDE_ENGINE_CWD?.trim() || ''
   if (cwd) return cwd
   const delim = platform === 'win32' ? ';' : ':'

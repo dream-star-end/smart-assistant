@@ -143,7 +143,7 @@ export function tunnelStateLabel(state) {
     case 'connecting':
       return '我的电脑：正在连接'
     case 'registered':
-      return '我的电脑：已就绪'
+      return '我的电脑：已连接'
     case 'degraded':
       return '我的电脑：连接异常'
     case 'offline':
@@ -153,17 +153,12 @@ export function tunnelStateLabel(state) {
   }
 }
 
-function resolveMyComputerTrayLabel({ localMode, localModeEnabled, tunnelState } = {}) {
-  if (localMode === 'local' || (localModeEnabled === true && tunnelState === 'registered')) {
-    return '我的电脑：已就绪'
-  }
-  if (localMode === 'fallback' || tunnelState === 'degraded') {
+function resolveMyComputerTrayLabel({ localMode, localModeEnabled, tunnelState, executionReady, localPhase } = {}) {
+  if (localPhase === 'folder') return '我的电脑：待选择文件夹'
+  if (localPhase === 'failed' || localMode === 'fallback' || tunnelState === 'degraded') {
     return '我的电脑：连接异常'
   }
-  if (tunnelState === 'connecting' || localModeEnabled === true) {
-    return '我的电脑：正在连接'
-  }
-  return localModeTrayLabel(localMode, { desired: localModeEnabled === true })
+  return localModeTrayLabel(localMode, { desired: localModeEnabled === true, executionReady })
 }
 
 export function buildTrayMenuTemplate({
@@ -171,6 +166,8 @@ export function buildTrayMenuTemplate({
   tunnelState,
   localModeEnabled,
   localMode,
+  executionReady,
+  localPhase,
   recentWorkspaces,
   update,
   updateDownload,
@@ -208,7 +205,7 @@ export function buildTrayMenuTemplate({
     },
     { type: 'separator' },
     {
-      label: resolveMyComputerTrayLabel({ localMode, localModeEnabled, tunnelState }),
+      label: resolveMyComputerTrayLabel({ localMode, localModeEnabled, tunnelState, executionReady, localPhase }),
       click: () => {
         if (typeof onOpenLocalSettings === 'function') onOpenLocalSettings()
         else onToggleLocalMode?.(!(localModeEnabled === true))
@@ -296,6 +293,8 @@ export function createDesktopTray({
           tunnelState: state.tunnelState,
           localModeEnabled: state.localModeEnabled === true,
           localMode: state.localMode,
+          executionReady: state.executionReady,
+          localPhase: state.localPhase,
           recentWorkspaces: state.recentWorkspaces,
           update: state.update,
           updateDownload: state.updateDownload,
@@ -327,12 +326,14 @@ export function createDesktopTray({
     )
     if (typeof tray.setToolTip === 'function') {
       const mode = resolveMyComputerTrayLabel({
+        executionReady: state.executionReady,
+        localPhase: state.localPhase,
         localMode: state.localMode,
         localModeEnabled: state.localModeEnabled === true,
         tunnelState: state.tunnelState,
       })
       const base = typeof tooltip === 'string' ? tooltip : ''
-      const remoteHint = state.remoteAccess === true ? '跨设备访问在线' : ''
+      const remoteHint = state.remoteAccess === true && state.executionReady === true ? '跨设备访问在线' : ''
       const bits = [base, mode, remoteHint].filter(Boolean)
       const next = bits.join(' · ')
       if (next) tray.setToolTip(next)

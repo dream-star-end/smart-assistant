@@ -107,6 +107,16 @@ export function isDesktopExecEnvEnabled(env?: NodeJS.ProcessEnv): boolean {
   return env?.[DESKTOP_EXEC_ENV_FLAG]?.trim() === '1'
 }
 
+// Lane startup merges the host environment back in after prompt construction.
+// Never pass local IPC credentials, the egress proxy or Electron launch controls
+// through to an approved user command. Windows environment names ignore case.
+const PRIVATE_SHELL_ENV =
+  /^(?:OC_|OPENCLAUDE_|CLARVY_|ANTHROPIC_AUTH_TOKEN$|ANTHROPIC_BASE_URL$|NODE_OPTIONS$|ELECTRON_RUN_AS_NODE$)/i
+
+export function desktopShellEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(source).filter(([key]) => !PRIVATE_SHELL_ENV.test(key)))
+}
+
 export function resolveDesktopExecutionRoot(env?: NodeJS.ProcessEnv): string {
   const home = env?.OPENCLAUDE_HOME?.trim()
   return home ? join(home, '.cc5-native-tools') : join(tmpdir(), 'openclaude-desktop-tools')

@@ -11,6 +11,27 @@ import assert from 'node:assert/strict'
 import { decideEngineCwd, resolveDesktopWorkspaceDir } from '../engineCwd.js'
 
 describe('desktop workspace env overlay', () => {
+  test('only the device profile’s exact isolated session wins over the last open folder', () => {
+    const env = {
+      OPENCLAUDE_DESKTOP_EXEC_ENV: '1',
+      OPENCLAUDE_DEFAULT_WORKSPACE: '/my profile/workspace',
+      OPENCLAUDE_ENGINE_CWD: '/last-opened',
+    }
+    const root = env.OPENCLAUDE_DEFAULT_WORKSPACE
+    const session = root + '/sessions/webdesk-001'
+    assert.equal(resolveDesktopWorkspaceDir(env, 'linux', session), session)
+    for (const dir of [
+      root, root + '/sessions', root + '/sessions/short', root + '/sessions/a.b.c.d.e',
+      session + '/subfolder', session + '/../webdesk-002', root + '2/sessions/webdesk-001',
+    ]) assert.equal(resolveDesktopWorkspaceDir(env, 'linux', dir), env.OPENCLAUDE_ENGINE_CWD)
+    assert.equal(resolveDesktopWorkspaceDir({ ...env, OPENCLAUDE_DESKTOP_EXEC_ENV: '' }, 'linux', session), env.OPENCLAUDE_ENGINE_CWD)
+    const windows = { ...env, OPENCLAUDE_DEFAULT_WORKSPACE: 'D:\\本机 工作区', OPENCLAUDE_ENGINE_CWD: 'D:\\old' }
+    const winDir = 'D:\\本机 工作区\\sessions\\webdesk_001'
+    assert.equal(resolveDesktopWorkspaceDir(windows, 'win32', winDir), winDir)
+    assert.equal(resolveDesktopWorkspaceDir(windows, 'win32', winDir.replace('D:', 'E:')), 'D:\\old')
+    assert.equal(resolveDesktopWorkspaceDir(windows, 'win32', winDir + '\\nested'), 'D:\\old')
+  })
+
   test('unset env returns empty and decideEngineCwd keeps agentBaseDir', () => {
     assert.equal(resolveDesktopWorkspaceDir({}, 'linux'), '')
     const decided = decideEngineCwd({ agentBaseDir: '/agents/main', projectBound: true })

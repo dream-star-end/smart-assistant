@@ -159,7 +159,7 @@ export function installLocalRequests(ses, { origin, current, observe, logout, ge
           headers[header('origin')] === pinned) {
         const view = getView()
         if (
-          view?.id &&
+          view?.state === 'ready' && view.id &&
           view.proof &&
           url.searchParams.get('device') === view.id &&
           url.searchParams.getAll('device').length === 1

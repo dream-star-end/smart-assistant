@@ -581,8 +581,7 @@ const repairButton = document.getElementById('repair-device')
 
 function showConnection(st) {
   const paired = st.hasIdentity === true
-  const online = paired && st.tunnelState === 'registered' && st.gatewayState?.running === true &&
-    !st.gatewayState.degraded && !st.gatewayState.error && !st.hostError && !st.bootstrapDisabled
+  const online = paired && st.executionReady === true && !st.bootstrapDisabled
   const folder = Boolean(st.workspaces?.length)
   const waiting = st.phase === 'awaiting-callback' && !st.lastEnrollError
   const connecting = paired && !st.hostError && !st.gatewayState?.degraded && !st.gatewayState?.error &&
@@ -627,7 +626,7 @@ function showConnection(st) {
     detail = '已暂停使用我的电脑，随时可以恢复连接。'
   }
   if (st.nativeState) {
-    const state = st.nativeState
+    const state = st.nativeState === 'ready' && !online ? 'starting' : st.nativeState
     if (pinChanged) {
       title = '连接异常'
       detail = st.bootstrapMessage || '安全配置已更新，请重新绑定这台电脑后继续使用。'
@@ -637,21 +636,24 @@ function showConnection(st) {
       title = !st.signedIn ? '未开启'
         : (state === 'failed' && hostCode === 'PROJECT_MOVED') ? '连接异常'
         : ({
-          starting: '正在连接', ready: '已就绪', folder: '已就绪', paused: '已暂停',
+          starting: '正在连接', ready: '已就绪', folder: '待选择文件夹', paused: '已暂停',
           failed: '连接异常', limit: '连接异常', revoked: '连接异常', unavailable: '连接异常',
         })[state] || '连接异常'
       detail = !st.signedIn ? '请先在主窗口登录账号，登录后即可使用我的电脑。'
         : state === 'ready'
           ? (st.remoteEnabled ? '已就绪，并允许同账号跨设备访问这台电脑。' : '已就绪，仅限在这台电脑上访问已授权文件夹。')
         : state === 'folder' ? '请在下方添加项目文件夹，从简只会在授权目录内工作。'
-        : state === 'starting' ? '正在启动并连接这台电脑…'
+        : state === 'starting' ? (st.executionStage === 'routing' ? '正在确认这台电脑的执行连接…'
+          : st.gatewayState?.executionReady ? '本机自检通过，正在连接服务…' : '正在检查本机工作区和文件工具…')
         : state === 'paused' ? '已暂停使用我的电脑，重新开启即可恢复。'
         : state === 'limit' ? '当前账号绑定电脑已达上限，请在「设置 → 我的电脑与渠道」中移除不常用的本机电脑后重试。'
         : state === 'revoked' ? '这台电脑的授权已撤销，点击下方「重新授权」即可恢复。'
         : state === 'unavailable' ? (st.bootstrapMessage || '当前服务暂未开放「我的电脑」功能。')
+        : st.routingError ? '未收到本机执行确认，请重试连接。'
         : st.hostError ? friendlyHostError(st.hostError)
+        : st.gatewayState?.error ? friendlyHostError({ code: st.gatewayState.code, message: st.gatewayState.error })
         : '暂时无法连接，请重试。'
-      tone = state === 'ready' || state === 'folder' ? 'ok' : (!st.signedIn || state === 'starting' || state === 'paused') ? '' : 'warn'
+      tone = state === 'ready' ? 'ok' : (state === 'folder' || !st.signedIn || state === 'starting' || state === 'paused') ? '' : 'warn'
     }
   }
   const showProfileName = st.activeProfileId && st.activeProfileId !== 'prod' && st.activeProfileName

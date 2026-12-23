@@ -24,11 +24,12 @@ Clarvy（从简）Desktop（`@openclaude/desktop`）是 OpenClaude V5 的跨平�
 ```text
 BaseWindow
 ├─ app://aurora-shell (本地 Fluent shell，窄 preload IPC)
-└─ https://claudeai.chat/ (sandboxed product WebContentsView，无 preload/Node/IPC)
+├─ 所选站点的产品页（沙箱 WebContentsView，无 preload/Node/IPC）
+└─ 本机模式：主进程通过 utilityProcess 启动 Host 与随包 Gateway；Host 管理隧道、代理和审批
 ```
 
 - shell 使用受控 `app://` handler、非持久 session 和严格 CSP；不能传任意 URL/path。
-- product view 使用持久 product partition，保持固定生产 origin；登录、Service Worker 和本地
+- product view 使用持久 product partition，按当前服务器配置锁定 origin；登录、Service Worker 和本地
   Web 存储与 Chromium 一致。
 - OAuth/connector 窗与 product 共用 session，但没有 shell preload；外链、权限、blob 预览和
   危险下载继续 fail-closed。
@@ -36,13 +37,16 @@ BaseWindow
 
 ## 本机工作区与网页隔离
 
-- 普通浏览器、手机和内部联系通道始终走云端。桌面产品页单独声明连接来源，是否能连接本机仍由服务端校验登录、配对、开关和设备隧道。配对不会把同账号网页引流到本机。
+- 普通浏览器与手机默认走云端。桌面产品页单独声明连接来源，是否能连接本机仍由服务端校验登录、配对、开关和设备隧道。配对不会把同账号网页引流到本机。
 - 支持 ClarvyLocal/1 的桌面端：登录后由主进程完成当前电脑的设备认证，不打开二次确认网页。首次选择「打开项目文件夹」（Ctrl/Cmd + O），仅授权所选目录；以后登录自动恢复。没有工作目录时不启动任意 cwd 的网关。系统安全存储不可用、证书撤销或设备数量超限时显示原因，不静默替换设备。
-- 新会话仅在本机连接、网关和服务器均确认后使用该设备。等待/故障期间不向云端代发；主动选择云端会保留在该会话。网页登录、其他电脑、既有的明确选择和在途任务不受默认策略影响。
+- 首次启用需至少一个可用的设备授权目录，**不等于每个项目都要绑定目录**。绑定的项目在对应目录工作；未绑定的 `isolated_v1` 会话在实例、账号、设备各自的 `gateway/workspace/sessions/<id>` 工作，相对路径不落到上次打开的目录。
+- 设备在线不是执行就绪。只有 Host 验过本次网关启动回执（可写工作区、授权配置、原生工具）、隧道注册且服务端确认当前设备路由，才进入 `ready`。这不保证远端模型可用。等待/故障期间不向云端代发；主动选择云端会保留在该会话。网页登录、其他电脑、既有的明确选择和在途任务不受默认策略影响。
 - 主进程在每次本机启动时随机生成仅本次使用的连接凭据。注册只传摘要；产品视图仅在当前实例的绑定 WebSocket 握手时由网络层补入凭据，无 preload。其他客户端默认不能访问。本机原生菜单「跨设备访问…」须明确同意才开放同账号使用，退出账号或更换实例即结束。
 - 换服务器会停止原本机进程。设备凭证及授权目录按服务器实例隔离；旧版的全局设备凭证须与当前登录账号的设备列表匹配才迁移，旧目录需要重新授权。移除目录授权不会删除用户文件。
 
 ### 回归检查
+
+[状态、错误码和新旧版本兼容](../../docs/V5_WINDOWS_DESKTOP.md#2-架构与权威源) · [Windows 真机验收](docs/desktop-local-mode-manual-test.md)
 
 在装有 Playwright Chromium 的仓库根目录运行 `node apps/desktop/scripts/check-workspace-ui.mjs [截图目录]`。
 该脚本使用真实壳层页面和模拟原生 IPC；不能代替 Win/macOS 安装包验证。发包前需用同一账号同时打开浏览器与桌面端，
@@ -66,15 +70,19 @@ BaseWindow
 
 ## 开发与验证
 
-要求 Node.js 22.12.0 或更高兼容版本：
+仓库根目录，Node.js 22.12.0 或更高兼容版本、OpenSSL。根依赖用于构建网关和跨包测试，Electron 依赖单独安装：
 
 ```bash
+npm ci
 npm --prefix apps/desktop ci
+npm --prefix apps/desktop run build:gateway
 npm --prefix apps/desktop run check
 npm --prefix apps/desktop start
 ```
 
-离线行为型 smoke：
+开发入口和安装包共用 `scripts/start-desktop-gateway.mjs`。修改共享 Gateway 后重新构建；安装包只加载随包入口，不接受开发机的入口覆盖。执行[跨包契约和打包首轮测试](../../docs/V5_WINDOWS_DESKTOP.md#4-本地开发与验证)后，再做真实账号验收。
+
+离线窗口 smoke：
 
 ```bash
 npm --prefix apps/desktop run smoke
@@ -100,19 +108,18 @@ npm --prefix apps/desktop run dist:win
 主要产物是 `release/win-unpacked/Clarvy.exe`、`release/Clarvy-Setup-<version>-x64.exe` 和 CI
 生成的 `release/SHA256SUMS.txt`。
 
-## 0.5.3 候选版 · 升级检查
+## 升级检查
 
 - 启动时先显示窗口，服务器策略和本机服务并行准备。仅当停留在断网页、网络真实恢复时自动重连一次，不刷新正常聊天或设置页。
 - 在「桌面设置」点击当前版本可定位到更新区域。只接受内置服务器发布的更高版本、匹配本机架构的 HTTPS 文件和 SHA-256；自定义服务器只显示发布页。取消下载或切换服务器后不继承旧的安装操作。
 - Windows 在启动安装程序前要求确认；保存工作并等待本机任务完成再继续。macOS 打开 DMG 后退出旧版，将 Clarvy 拖到「应用程序」替换，再重新打开。
-- 从 0.5.2 覆盖升级，不要先清空数据。真机核对同一服务器的登录、设置和配对恢复，旧版全局目录需重新授权；换服务器确认不会复用原授权。同步验证网页端仍独立使用云端。
+- 从上一版覆盖升级，不要先清空数据。真机核对同一服务器的登录、设置和配对恢复，旧版全局目录需重新授权；换服务器确认不会复用原授权。同步验证网页端仍独立使用云端。
 - `dist:win` 核 Windows x64 NSIS，`dist:mac` 同时核 Apple 芯片及 Intel 各一份 DMG 和 ZIP。脚本检查版本文件集合、格式标记和解包目录中程序的 CPU 类型。CI 另生成 SHA-256 清单；下载后核对全部五个文件，不能用文件名或校验值替代系统签名、安装和升级测试。
 - PR 构建仅供内测。正式分发前另核 macOS Developer ID 签名、公证、Gatekeeper 和两种芯片真机升级；当前 CI 只冒烟运行与构建机器匹配的 Mac 程序。
 
 ## 发布边界
 
-`Windows app gate` 是 Windows canonical 的 required check：执行独立 `npm ci`、策略/合同测试、
-unsigned NSIS 构建、packaged 双-view smoke 和 SHA-256。当前产物明确是 **unsigned 内测包**；
+`Desktop app gate` 汇总契约测试、随包网关、Windows NSIS 与 macOS 构建。Windows 安装后还会以模拟上游跑首轮；这不是登录实测。当前产物明确是 **unsigned 内测包**；
 Windows 可能显示未知发布者/SmartScreen 警告，不能伪装成公开正式版，也不能指导用户关闭系统
 保护。公开分发前必须完成组织代码签名、可信时间戳、`signtool verify`、不可变产物与 Win10/11
 安装/升级/卸载真机矩阵。

@@ -937,9 +937,9 @@ export function hasContainerCatalogEnv(env: NodeJS.ProcessEnv = process.env): bo
 
 export { shouldServeInline }
 
-export async function createGateway(opts?: { webRoot?: string }): Promise<Gateway> {
+export async function createGateway(opts?: Pick<GatewayDeps, 'webRoot' | 'desktopExecution'>): Promise<Gateway> {
   const config = await readConfig()
   if (!config) throw new Error('Run `openclaude onboard` first to create config.')
   const agentsConfig = await readAgentsConfig()
-  return new Gateway({ config, agentsConfig, webRoot: opts?.webRoot })
+  return new Gateway({ config, agentsConfig, webRoot: opts?.webRoot, desktopExecution: opts?.desktopExecution })
 }

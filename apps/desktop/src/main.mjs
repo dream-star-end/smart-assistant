@@ -114,7 +114,8 @@ import {
   createProjectRootsStore,
   folderNameForPath,
 } from './host/workspace/projectRoots.mjs'
-import { createLocalModeController, createLocalRouteIntent } from './localMode.mjs'
+import { createLocalModeController } from './localMode.mjs'
+import { confirmsRoute, createLocalExecution, hasExecutionChannel, routingRequest } from './localExecution.mjs'
 import { createPowerEventBridge } from './powerEvents.mjs'
 import {
   IPC_CHANNELS,
@@ -303,13 +304,8 @@ function isRemoteAccessActive() {
 }
 
 function isLocalBridgeOnline() {
-  return (
-    tunnelState === 'registered' &&
-    lastGatewayState?.running === true &&
-    !lastGatewayState.degraded &&
-    !lastGatewayState.error &&
-    !lastHostError
-  )
+  return localPhase === 'ready' && execution?.stage === 'ready' &&
+    hasExecutionChannel(tunnelState, lastGatewayState) && !lastHostError && !routingError
 }
 
 function shouldAllowRemoteApproval() {
@@ -855,6 +851,8 @@ function notifyLocalChange() {
 function localStatus(state) {
   if (localPhase === state) return
   localPhase = state
+  desktopTrayApi?.rebuild()
+  pushShellState()
   notifyLocalChange()
 }
 
@@ -1487,6 +1485,7 @@ function buildDiagnosticsReport() {
       },
       local: {
         phase: localPhase,
+        executionStage: execution?.stage ?? null,
         tunnelState,
         localMode: ensureLocalMode().mode,
         desiredLocal: ensureLocalMode().desired,
@@ -1561,7 +1560,8 @@ async function applyWorkspaceRoot(rootPath, { hotOnly = false } = {}) {
     if (!hostSupervisor) {
       if (localPhase !== 'paused') await toggleLocalMode(true, true)
     } else {
-      connectionWatch(enrollmentController)
+      // No-op/hot changes do not restart the gateway. Only actual process
+      // transitions should arm the connection watchdog.
       hostSupervisor.setWorkspace?.(inspected.validRoots, { hotOnly })
     }
     if (result.path) {
@@ -1680,7 +1680,7 @@ let appIdentityStore = null
 let hostSupervisor = null
 let profileSwitching = false
 let restoringIdentity = false
-const localRouteIntent = createLocalRouteIntent()
+let execution = null
 let routingError = false
 let tunnelState = 'offline'
 let hostStopStarted = false
@@ -2253,7 +2253,7 @@ function configureProductSession(desktopSession, appOrigin) {
     current: () => productWebContents,
     observe: auth => { void localLogin.observe(auth) },
     logout: () => { void handleWebLogout(appOrigin) },
-    getView: () => ({ state: localPhase, id: localLogin.current?.id, proof: localScope?.proof }),
+    getView: () => ({ state: localPhase, id: localLogin.current?.id, proof: isLocalBridgeOnline() ? localScope?.proof : null }),
     onRoutingMode: (change) => { void handleWebRoutingMode(change) },
   })
   installPermissionPolicy(desktopSession, appOrigin)
@@ -2310,8 +2310,7 @@ function shellStateSnapshot() {
         ? localLogin.current.remote === true
         : desktopSettingsStore?.getRemoteAccessForProfile(profileOriginRegistry.activeProfileId) === true,
       localModeEnabled: ensureLocalMode().desired,
-      localConnected: tunnelState === 'registered' && lastGatewayState?.running === true &&
-        !lastGatewayState.degraded && !lastGatewayState.error && !lastHostError,
+      localConnected: isLocalBridgeOnline(),
     },
     oauthFeedback: lastOAuthFeedback,
     update: latestUpdateState,
@@ -3178,6 +3177,8 @@ async function buildLocalHostStatusSnapshot() {
     tunnelState,
     desiredLocal: ensureLocalMode().desired,
     nativeState: localPhase,
+    executionStage: execution?.stage ?? null,
+    executionReady: isLocalBridgeOnline(),
     signedIn: !!localLogin.current,
     remoteEnabled: localLogin.current
       ? localLogin.current.remote === true
@@ -3609,13 +3610,18 @@ async function syncDesktopRoutingMode(mode) {
     const response = await sessionFetch(`${origin}/api/desktop/routing-mode`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ mode, device_id: deviceId }),
+      body: JSON.stringify(routingRequest(mode, deviceId)),
+      redirect: 'error',
       signal: AbortSignal.timeout(8000),
     })
+    if (!response.ok) return { ok: false, status: response.status }
+    const reply = await response.json()
+    if (!confirmsRoute(reply, mode, deviceId) || owner !== enrollmentController ||
+        owner.getStatus().deviceId !== deviceId) return { ok: false, error: 'routing-not-confirmed' }
     // A constant, non-privileged invalidation only. The product re-reads the
     // authenticated device API; no device details are injected into the page.
     const target = productWebContents
-    if (response.ok && owner === enrollmentController && target && !target.isDestroyed() &&
+    if (target && !target.isDestroyed() &&
         isPinnedOrigin(target.getURL(), origin)) {
       void target.executeJavaScript("window.dispatchEvent(new Event('clarvy:devices-changed'))").catch(() => {})
     }
@@ -3632,11 +3638,13 @@ async function syncDesktopRoutingMode(mode) {
 // User requests can overlap a late tunnel registration. Apply in order, never
 // write a previous instance's choice to the new active profile.
 let routingTail = Promise.resolve()
-function syncRequestedRoute(mode, controller) {
+function syncRequestedRoute(mode, controller, canSend = () => true) {
   const write = routingTail.then(async () => {
     if (controller !== enrollmentController || !controller) return false
+    if (!canSend()) return null
+    const active = execution
     const result = await syncDesktopRoutingMode(mode)
-    if (controller !== enrollmentController) return false
+    if (controller !== enrollmentController || active !== execution) return false
     routingError = !result.ok
     void pushLocalHostStatus()
     return result.ok
@@ -3651,7 +3659,8 @@ async function stopLocalAgentHost() {
   powerBridge?.setPollingActive?.(false)
   const sup = hostSupervisor
   hostSupervisor = null
-  localRouteIntent.cancel()
+  execution?.cancel()
+  execution = null
   routingError = false
   for (const item of pendingApprovals.list()) {
     pendingApprovals.take(item.opId)
@@ -3735,7 +3744,6 @@ async function toggleLocalMode(enabled, quiet = false, { syncRemote = true, reas
     lastHostError = null
     routingError = false
     localScope = localLogin.current.remote ? null : newLocalScope()
-    localRouteIntent.request()
     connectionWatch(owner)
     tunnelState = 'connecting'
     installLocalAgentHost(inspected.validRoots)
@@ -3769,7 +3777,8 @@ async function handleWebRoutingMode({ mode, deviceId } = {}) {
 function applyHostFallback(reason) {
   clearLocalTimers()
   localStatus('failed')
-  localRouteIntent.cancel()
+  execution?.cancel()
+  execution = null
   if (reason === 'UPDATE_REQUIRED' || reason === 'update_required') {
     hostUpdateRequired = true
     void checkUpdatesQuietly()
@@ -4138,6 +4147,8 @@ async function installDesktopTray() {
       tunnelState,
       localModeEnabled: ensureLocalMode().desired,
       localMode: ensureLocalMode().mode,
+      executionReady: isLocalBridgeOnline(),
+      localPhase,
       remoteAccess: isRemoteAccessActive(),
       recentWorkspaces: desktopSettingsStore?.recentWorkspaces || [],
       update: latestUpdateState,
@@ -4553,6 +4564,26 @@ function installLocalAgentHost(prevalidatedRoots = null) {
   const wsStore = ensureWorkspaceStore()
   const projRootsStore = ensureProjectRootsStore()
   powerBridge?.setPollingActive?.(true)
+  const owner = enrollmentController
+  const account = localLogin.current
+  const readiness = createLocalExecution({
+    current: () => hostSupervisor === supervisor && owner === enrollmentController &&
+      account === localLogin.current && !profileSwitching && !isQuitting && ensureLocalMode().desired,
+    activate: canSend => syncRequestedRoute('desktop', owner, canSend),
+    onChange: stage => {
+      if (stage === 'starting' || stage === 'routing') {
+        connectionWatch(owner)
+        return
+      }
+      clearLocalTimers()
+      localStatus(stage)
+      if (stage === 'ready') {
+        restartCount = 0
+        void syncProjectRootsToServer()
+      }
+    },
+  })
+  const refreshExecution = () => readiness.update(tunnelState, lastGatewayState, lastHostError)
   const handleHostError = (err) => {
     if (hostSupervisor !== supervisor) return
     const normalized =
@@ -4560,29 +4591,9 @@ function installLocalAgentHost(prevalidatedRoots = null) {
         ? { code: String(err.code || 'HOST_ERROR'), message: String(err.message || err) }
         : { code: 'HOST_ERROR', message: String(err || 'unknown host error') }
     lastHostError = normalized
+    refreshExecution()
     ensureAppLogger().warn('host_error', { errCode: normalized.code, message: normalized.message })
     void pushLocalHostStatus()
-  }
-  const requestRouteIfReady = () => {
-    if (!ensureLocalMode().desired) return
-    const owner = enrollmentController
-    if (tunnelState !== 'registered' || !lastGatewayState?.running || lastGatewayState.degraded || lastGatewayState.error) {
-      connectionWatch(owner)
-      return
-    }
-    const ready = (ok) => {
-      if (supervisor !== hostSupervisor || owner !== enrollmentController || tunnelState !== 'registered' ||
-          !lastGatewayState?.running || lastGatewayState.error || lastGatewayState.degraded) return
-      clearLocalTimers()
-      restartCount = 0
-      localStatus(ok ? 'ready' : 'failed')
-      if (ok) void syncProjectRootsToServer()
-    }
-    if (localRouteIntent.takeIfReady(tunnelState, lastGatewayState)) {
-      void syncRequestedRoute('desktop', owner).then(ready)
-    } else if (!routingError && localPhase !== 'ready') {
-      void routingTail.then(ready)
-    }
   }
   const identityStore = appIdentityStore
   const supervisor = createHostSupervisor({
@@ -4609,8 +4620,8 @@ function installLocalAgentHost(prevalidatedRoots = null) {
     onState: (state) => {
       if (hostSupervisor !== supervisor) return
       tunnelState = state
-      if (state === 'registered') lastHostError = null
-      requestRouteIfReady()
+      if (state === 'registered' && lastHostError?.code === 'LOCAL_TIMEOUT') lastHostError = null
+      refreshExecution()
       desktopTrayApi?.rebuild()
       pushShellState()
       void pushLocalHostStatus()
@@ -4620,7 +4631,8 @@ function installLocalAgentHost(prevalidatedRoots = null) {
     onGatewayState: (gwState) => {
       if (hostSupervisor !== supervisor) return
       lastGatewayState = gwState && typeof gwState === 'object' ? { ...gwState } : null
-      requestRouteIfReady()
+      if (lastGatewayState?.executionReady) lastHostError = null
+      refreshExecution()
       pushShellState()
       void pushLocalHostStatus()
     },
@@ -4678,7 +4690,9 @@ function installLocalAgentHost(prevalidatedRoots = null) {
       ensureAppLogger().info('approval_request', { id: info?.id, kind: info?.kind })
     },
   })
+  execution = readiness
   hostSupervisor = supervisor
+  refreshExecution()
   void (async () => {
     const sup = hostSupervisor
     if (!sup) return

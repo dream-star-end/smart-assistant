@@ -234,6 +234,7 @@ test('buildTrayMenuTemplate exposes slim 6-7 item tray menu without low-frequenc
     windowVisible: true,
     localModeEnabled: true,
     localMode: 'local',
+    executionReady: true,
     onHide: () => calls.push('hide'),
   })
   assert.equal(visible[0].label, '隐藏从简')
@@ -323,4 +324,13 @@ test('buildTrayMenuTemplate dynamically adapts update label and click action to 
   dlItem.click()
 
   assert.deepEqual(calls, ['install', 'settings'])
+})
+
+test('a selected computer or registered tunnel alone does not advertise readiness', () => {
+  const state = { localMode: 'local', localModeEnabled: true, tunnelState: 'registered' }
+  const label = extra => buildTrayMenuTemplate({ ...state, ...extra }).find(item => item.label?.startsWith('我的电脑：')).label
+  assert.equal(label({}), '我的电脑：正在连接')
+  assert.equal(label({ localPhase: 'folder' }), '我的电脑：待选择文件夹')
+  assert.equal(label({ localPhase: 'failed' }), '我的电脑：连接异常')
+  assert.equal(label({ executionReady: true }), '我的电脑：已就绪')
 })

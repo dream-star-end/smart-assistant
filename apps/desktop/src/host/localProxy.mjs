@@ -1,6 +1,13 @@
 import http from 'node:http'
 import https from 'node:https'
 import { Transform } from 'node:stream'
+import {
+  DESKTOP_ROUTE_CONTRACT_VERSION,
+  DESKTOP_ROUTE_VERSION_HEADER,
+  MASTER_PATH_ALLOWLIST,
+  REMOTE_RELAY_LANE_PREFIX,
+  REMOTE_RELAY_POST_SUFFIXES,
+} from './desktopRouteContract.mjs'
 import { createOutboundTlsOptions, parseHttpsOrigin } from '../tunnel/bootstrap.mjs'
 import {
   checkBearerToken,
@@ -19,37 +26,8 @@ export const MASTER_PROXY_PORT = 18792
 /** Design draft does not specify a body cap; 8 MiB fail-closed. */
 export const MAX_PROXY_BODY_BYTES = 8 * 1024 * 1024
 
-export const MASTER_PATH_ALLOWLIST = Object.freeze([
-  { method: 'POST', path: '/v1/messages' },
-  { method: 'POST', path: '/internal/v3/server-authored-message' },
-  { method: 'POST', path: '/internal/v3/turn-cancel-if-queued' },
-  { method: 'GET', path: '/internal/v3/turn-tape-state' },
-  { method: 'POST', path: '/internal/v3/turn-lease/renew' },
-  { method: 'GET', path: '/internal/v3/model-catalog' },
-  { method: 'GET', path: '/internal/v3/model-catalog-epoch' },
-  { method: 'GET', path: '/internal/v3/marketplace/sync' },
-  { method: 'GET', path: '/internal/v3/platform-prompt-slots' },
-  { method: 'POST', path: '/internal/v3/delegate/remote-lane/ensure' },
-  { method: 'POST', path: '/internal/v3/delegate/remote-lane/release' },
-])
-
-export const REMOTE_RELAY_LANE_PREFIX = '/internal/v3/remote-relay/lanes/'
+export { DESKTOP_ROUTE_CONTRACT_VERSION, MASTER_PATH_ALLOWLIST, REMOTE_RELAY_LANE_PREFIX, REMOTE_RELAY_POST_SUFFIXES }
 export const REMOTE_RELAY_UUID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
-export const REMOTE_RELAY_POST_SUFFIXES = Object.freeze([
-  'admit',
-  'command',
-  'poll',
-  'stream',
-  'baseline',
-  'tool/next',
-  'tool/result',
-  'tool/ack',
-  'tool/stopped',
-  'renew',
-  'abandon',
-  'recycle',
-  'stop',
-])
 
 const REMOTE_RELAY_POST_SUFFIX_SET = new Set(REMOTE_RELAY_POST_SUFFIXES)
 
@@ -87,6 +65,7 @@ const HOP_BY_HOP = new Set([
   'upgrade',
   'host',
   LOCAL_BRIDGE_HEADER,
+  DESKTOP_ROUTE_VERSION_HEADER,
 ])
 
 function pathnameOf(url) {
@@ -100,11 +79,8 @@ function pathnameOf(url) {
 function rawPathnameOf(url) {
   if (typeof url !== 'string' || !url.startsWith('/')) return null
   const q = url.indexOf('?')
-  const hash = url.indexOf('#')
-  let end = url.length
-  if (q >= 0 && q < end) end = q
-  if (hash >= 0 && hash < end) end = hash
-  const raw = url.slice(0, end)
+  if (url.includes('#')) return null
+  const raw = q < 0 ? url : url.slice(0, q)
   if (raw.includes('..') || raw.includes('\\') || raw.includes('//') || raw.includes('%')) {
     return null
   }
@@ -190,6 +166,7 @@ function createBodyLimiter(maxBytes, onTooLarge) {
 }
 
 function proxyHttps({
+  kind,
   origin,
   tls,
   req,
@@ -219,6 +196,7 @@ function proxyHttps({
   onOutbound?.({ method: req.method, path, origin: url.origin })
   const headers = copyHeaders(req.headers)
   headers.host = url.host
+  if (kind === 'master') headers[DESKTOP_ROUTE_VERSION_HEADER] = String(DESKTOP_ROUTE_CONTRACT_VERSION)
   headers.authorization = `Bearer ${token}`
   let tooLarge = false
   let clientClosed = false
@@ -375,6 +353,7 @@ export function createLocalProxy({
     }
     stats.allowed += 1
     proxyHttps({
+      kind,
       origin: outboundOrigin,
       tls: tlsFor(),
       req,
