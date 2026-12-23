@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api, apiErrorMessage, retryTransientRead } from "../lib/api";
+import { fetchAgentStatus } from "../lib/api/agentStatus";
 import type { AgentStatus, AuthSession } from "../lib/types";
 
 /**
@@ -123,8 +124,9 @@ export function useAgentGate(auth: AuthSession | null, enabled: boolean): AgentG
     void (async () => {
       try {
         // 首屏状态查询遇到断网 / 5xx 先静默重试(期间保持「检查中」),仍失败才整块报错(OCV5-421)。
+        // 直调 fetchAgentStatus 避免 /s/<id> 首屏被 secondaryAccountApiImpl 懒分块阻塞。
         const status = await retryTransientRead(
-          () => api.getAgentStatus(a),
+          () => fetchAgentStatus(a),
           () => runId === runIdRef.current && !ac.signal.aborted,
         );
         if (runId !== runIdRef.current) return;
