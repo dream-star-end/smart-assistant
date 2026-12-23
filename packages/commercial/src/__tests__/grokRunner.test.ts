@@ -12,6 +12,7 @@ import { PricingCache } from '../billing/pricing.js'
 import {
   GROK_RUNNER_HARD_MAX_PROMPT_CHARS,
   GROK_RUNNER_MAX_PROMPT_CHARS,
+  GROK_VISION_HTTP_MAX_PROMPT_CHARS,
   GrokRunError,
   __resetGrokVisionRateState,
   makeGrokRunner,
@@ -379,7 +380,7 @@ describe('director model selection', () => {
     assert.equal(masterMaxPromptCharsForContextWindow(1_000_000), GROK_RUNNER_HARD_MAX_PROMPT_CHARS)
   })
 
-  it('OCV5-1558/1559: scales master prompt budget across 128k/256k/1M windows, counts system+prompt, enforces hard cap, and keeps container capped at 8000', async () => {
+  it('OCV5-1558/1559/1560: scales master prompt budget across 128k/256k/1M windows, counts system+prompt, enforces hard cap, and relaxes container vision to 128k bounded by model window', async () => {
     const makeWindowSnapshot = (contextWindow: number) =>
       new ModelCatalogSnapshot({
         entries: [{
@@ -508,22 +509,60 @@ describe('director model selection', () => {
     )
     assert.deepEqual(hHardReject.events, [])
 
-    // 4) Container callers remain capped at 8000 chars
+    // 4) Container vision callers (OCV5-1560) accept > 8000 up to min(GROK_VISION_HTTP_MAX_PROMPT_CHARS, modelMaxChars)
+    assert.equal(GROK_VISION_HTTP_MAX_PROMPT_CHARS, 128_000)
+    const okContainerLong = await h256.run({
+      userId: 7n,
+      containerId: 42n,
+      requestId: 'container-long-ok',
+      prompt: '审图检查项：'.repeat(10_000),
+      billTo: 'platform',
+    })
+    assert.equal(okContainerLong.text, '785941')
+
+    const okContainerMax = await h256.run({
+      userId: 7n,
+      containerId: 42n,
+      requestId: 'container-max-ok',
+      prompt: 'x'.repeat(GROK_VISION_HTTP_MAX_PROMPT_CHARS),
+      billTo: 'platform',
+    })
+    assert.equal(okContainerMax.text, '785941')
+
     await assert.rejects(
       () =>
         h256.run({
           userId: 7n,
           containerId: 42n,
           requestId: 'container-too-long',
-          prompt: 'x'.repeat(8_001),
+          prompt: 'x'.repeat(GROK_VISION_HTTP_MAX_PROMPT_CHARS + 1),
           billTo: 'platform',
         }),
       (err: unknown) =>
         err instanceof GrokRunError &&
         err.status === 400 &&
         err.code === 'BAD_BODY' &&
-        err.message === 'prompt must be 1..8000 chars',
+        err.message === `prompt must be 1..${GROK_VISION_HTTP_MAX_PROMPT_CHARS} chars`,
     )
+
+    // Smaller model window (e.g. 32k -> 64_000 floor) still caps container callers before precheck
+    const h32Reject = harness({ snapshot: makeWindowSnapshot(32_000) })
+    await assert.rejects(
+      () =>
+        h32Reject.run({
+          userId: 7n,
+          containerId: 42n,
+          requestId: 'container-small-window-over',
+          prompt: 'x'.repeat(GROK_RUNNER_MAX_PROMPT_CHARS + 1),
+          billTo: 'user',
+        }),
+      (err: unknown) =>
+        err instanceof GrokRunError &&
+        err.status === 400 &&
+        err.code === 'BAD_BODY' &&
+        err.message === `prompt must be 1..${GROK_RUNNER_MAX_PROMPT_CHARS} chars`,
+    )
+    assert.deepEqual(h32Reject.events, [])
   })
 
   it('OCV5-1559: forwards trimmed system into Grok text and vision Responses instructions', async () => {

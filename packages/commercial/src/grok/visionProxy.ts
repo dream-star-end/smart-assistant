@@ -103,8 +103,21 @@ export const GROK_VISION_JOURNAL_SOURCE = "vision_grok";
 // grows it by 4/3, plus the prompt and JSON framing.
 export const GROK_VISION_MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 const MAX_BODY_BYTES = 9 * 1024 * 1024;
-const MAX_PROMPT_CHARS = 8_000;
 const _visionLimits = createLimitRegistry();
+_visionLimits.register({
+  id: "grok_vision.http_prompt_chars",
+  domain: "commercial.grok_vision",
+  tier: "L2_budget",
+  unit: "chars",
+  rationale:
+    "Container HTTP vision endpoint (/internal/v3/grok-vision) accepts long figure-audit checklists and specs while staying well within MAX_BODY_BYTES alongside a 6MB base64 image and minimum 128k model context.",
+  onHit: "fail_loud",
+  owner: "commercial-studio",
+  value: 128_000,
+});
+export const GROK_VISION_HTTP_MAX_PROMPT_CHARS = _visionLimits.resolve(
+  "grok_vision.http_prompt_chars",
+);
 _visionLimits.register({
   id: "grok_runner.master_prompt_chars",
   domain: "commercial.grok_vision",
@@ -170,7 +183,7 @@ const VisionRequestSchema = z
         data: z.string().min(1).regex(/^[A-Za-z0-9+/]+={0,2}$/),
       })
       .strict(),
-    prompt: z.string().min(1).max(MAX_PROMPT_CHARS),
+    prompt: z.string().min(1).max(GROK_VISION_HTTP_MAX_PROMPT_CHARS),
   })
   .strict();
 
@@ -1143,8 +1156,12 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
     }
     const totalChars = input.prompt.length + (input.system?.length ?? 0);
     if (containerId !== null) {
-      if (input.prompt.length < 1 || input.prompt.length > MAX_PROMPT_CHARS) {
-        throw new GrokRunError(400, "BAD_BODY", `prompt must be 1..${MAX_PROMPT_CHARS} chars`);
+      if (input.prompt.length < 1 || totalChars > GROK_VISION_HTTP_MAX_PROMPT_CHARS) {
+        throw new GrokRunError(
+          400,
+          "BAD_BODY",
+          `prompt must be 1..${GROK_VISION_HTTP_MAX_PROMPT_CHARS} chars`,
+        );
       }
     } else if (input.prompt.length < 1 || totalChars > GROK_RUNNER_HARD_MAX_PROMPT_CHARS) {
       throw new GrokRunError(
@@ -1194,7 +1211,7 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
         deps,
       });
 
-    if (containerId === null) {
+    {
       let descriptorContextWindow: number | null | undefined;
       try {
         descriptorContextWindow = snapshot.resolve(canonical)?.contextWindow;
@@ -1202,8 +1219,12 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
         /* ignore */
       }
       const modelMaxChars = masterMaxPromptCharsForContextWindow(descriptorContextWindow);
-      if (totalChars > modelMaxChars) {
-        throw new GrokRunError(400, "BAD_BODY", `prompt must be 1..${modelMaxChars} chars`);
+      const effectiveMaxChars =
+        containerId !== null
+          ? Math.min(GROK_VISION_HTTP_MAX_PROMPT_CHARS, modelMaxChars)
+          : modelMaxChars;
+      if (totalChars > effectiveMaxChars) {
+        throw new GrokRunError(400, "BAD_BODY", `prompt must be 1..${effectiveMaxChars} chars`);
       }
     }
 
