@@ -12,12 +12,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import {
-  DESKTOP_EXEC_ENV_ENGINES,
-  buildDesktopGatewayConfig,
-  resolveGatewayProfileDir,
-  writeDesktopGatewayProfile,
-} from '../src/host/desktopGatewayProfile.mjs'
+import { prepareDesktopGatewayProfile } from '../src/host/desktopGatewayProfile.mjs'
 
 const self = fileURLToPath(import.meta.url)
 const windowsRoot = path.resolve(path.dirname(self), '..')
@@ -75,22 +70,7 @@ if (!process.env.OC_DESKTOP_GATEWAY_LOADER) {
 }
 
 async function main() {
-  const profileDir = resolveGatewayProfileDir({ env: process.env })
-  const gatewayPort = Number(process.env.OPENCLAUDE_GATEWAY_PORT) || 18789
-  const config = buildDesktopGatewayConfig({
-    gatewayPort,
-    claudeCodePath: process.env.OPENCLAUDE_CLAUDE_CODE_PATH || '',
-    claudeCodeEntry: process.env.OPENCLAUDE_CLAUDE_CODE_ENTRY || '',
-    claudeCodeRuntime: process.env.OPENCLAUDE_CLAUDE_CODE_RUNTIME || 'node',
-    accessToken: process.env.OPENCLAUDE_GATEWAY_TOKEN || undefined,
-  })
-  writeDesktopGatewayProfile(profileDir, config)
-  process.env.OPENCLAUDE_HOME = profileDir
-  process.env.OPENCLAUDE_DESKTOP_EXEC_ENV = process.env.OPENCLAUDE_DESKTOP_EXEC_ENV || '1'
-  process.env.OPENCLAUDE_ENGINES = process.env.OPENCLAUDE_ENGINES || DESKTOP_EXEC_ENV_ENGINES
-  Reflect.deleteProperty(process.env, 'OPENCLAUDE_TRUST_BRIDGE_IP')
-  Reflect.deleteProperty(process.env, 'OC_BRIDGE_NONCE')
-  Reflect.deleteProperty(process.env, 'COMMERCIAL_ENABLED')
+  const config = prepareDesktopGatewayProfile(process.env)
 
   const gatewayIndex = pathToFileURL(path.join(repoRoot, 'packages/gateway/src/index.ts')).href
   const storageIndex = pathToFileURL(path.join(repoRoot, 'packages/storage/src/index.ts')).href

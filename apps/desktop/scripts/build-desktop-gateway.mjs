@@ -99,32 +99,12 @@ function desktopGatewayEntrySource() {
   const gatewayIndex = JSON.stringify(path.join(REPO_ROOT, 'packages', 'gateway', 'src', 'index.ts'))
   const storageIndex = JSON.stringify(path.join(REPO_ROOT, 'packages', 'storage', 'src', 'index.ts'))
   return `
-import {
-  DESKTOP_EXEC_ENV_ENGINES,
-  buildDesktopGatewayConfig,
-  resolveGatewayProfileDir,
-  writeDesktopGatewayProfile,
-} from ${profilePath}
+import { prepareDesktopGatewayProfile } from ${profilePath}
 import { createGateway } from ${gatewayIndex}
 import { writeConfig } from ${storageIndex}
 
 async function main() {
-  const profileDir = resolveGatewayProfileDir({ env: process.env })
-  const gatewayPort = Number(process.env.OPENCLAUDE_GATEWAY_PORT) || 18789
-  const config = buildDesktopGatewayConfig({
-    gatewayPort,
-    claudeCodePath: process.env.OPENCLAUDE_CLAUDE_CODE_PATH || '',
-    claudeCodeEntry: process.env.OPENCLAUDE_CLAUDE_CODE_ENTRY || '',
-    claudeCodeRuntime: process.env.OPENCLAUDE_CLAUDE_CODE_RUNTIME || 'node',
-    accessToken: process.env.OPENCLAUDE_GATEWAY_TOKEN || undefined,
-  })
-  writeDesktopGatewayProfile(profileDir, config)
-  process.env.OPENCLAUDE_HOME = profileDir
-  process.env.OPENCLAUDE_DESKTOP_EXEC_ENV = process.env.OPENCLAUDE_DESKTOP_EXEC_ENV || '1'
-  process.env.OPENCLAUDE_ENGINES = process.env.OPENCLAUDE_ENGINES || DESKTOP_EXEC_ENV_ENGINES
-  Reflect.deleteProperty(process.env, 'OPENCLAUDE_TRUST_BRIDGE_IP')
-  Reflect.deleteProperty(process.env, 'OC_BRIDGE_NONCE')
-  Reflect.deleteProperty(process.env, 'COMMERCIAL_ENABLED')
+  const config = prepareDesktopGatewayProfile(process.env)
 
   if (typeof writeConfig === 'function') {
     await writeConfig(config)

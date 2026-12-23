@@ -26,6 +26,7 @@ import {
   resolveActiveEfficiencyBrokerHook,
 } from './efficiencyHookConfig.js'
 import { decideEngineCwd, resolveDesktopWorkspaceDir } from './engineCwd.js'
+import { isDesktopExecEnvEnabled } from './execEnv/desktopNodeToolHelpers.js'
 import { renderCcbGoalPrompt } from './goalPrompt.js'
 import type { resolveMcpMemoryLaunch } from './mcpMemoryEntry.js'
 import {
@@ -560,7 +561,9 @@ export function writeLearningMcpConfig(input: {
     mcpServers[srv.id] = toMcpConfigEntry(srv)
   }
 
-  if (Object.keys(mcpServers).length > 0) {
+  // DesktopNodeToolHost supplies native tools without an installed MCP sidecar.
+  // Give prepareRemoteToolContext a real manifest even when the server list is empty.
+  if (Object.keys(mcpServers).length > 0 || (input.toolOnly && isDesktopExecEnvEnabled(process.env))) {
     const mcpPath = resolve(sessionDir, 'mcp-config.json')
     writeFileSync(mcpPath, JSON.stringify({ mcpServers }, null, 2))
     return { mcpConfigFile: mcpPath, delegateContextFile }
