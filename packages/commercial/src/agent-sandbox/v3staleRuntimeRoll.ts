@@ -201,7 +201,12 @@ async function selectQuietActiveCandidates(
   quietMin: number,
   scanLimit: number,
   afterId: number,
+  excludeUid?: number,
 ): Promise<StaleRollCandidateRef[]> {
+  const excludeParam =
+    typeof excludeUid === "number" && Number.isSafeInteger(excludeUid) && excludeUid > 0
+      ? String(excludeUid)
+      : null;
   const r = await pool.query<{
     id: string;
     user_id: string;
@@ -215,6 +220,7 @@ async function selectQuietActiveCandidates(
         AND c.runtime_kind = 'docker'
         AND c.container_internal_id IS NOT NULL
         AND c.id > $4::bigint
+        AND ($5::bigint IS NULL OR c.user_id <> $5::bigint)
         AND (
           c.update_required = true
           OR c.created_at < NOW() - ($1::int * interval '1 minute')
@@ -238,7 +244,7 @@ async function selectQuietActiveCandidates(
             )
       ORDER BY c.id ASC
       LIMIT $2::int`,
-    [quietMin, scanLimit, getRuntimeChannel(), String(afterId)],
+    [quietMin, scanLimit, getRuntimeChannel(), String(afterId), excludeParam],
   );
   return r.rows.map((row) => ({
     id: Number.parseInt(row.id, 10),
@@ -634,15 +640,31 @@ export async function runStaleRuntimeRollPass(
   const scanLimit = Math.max(1, options.scanPageSize ?? DEFAULT_STALE_SCAN_PAGE_SIZE);
 
   const startedFromZero = cursor.afterId <= 0;
-  let candidates = await selectQuietActiveCandidates(deps.pool, options.quietMin, scanLimit, cursor.afterId);
+  let candidates = await selectQuietActiveCandidates(
+    deps.pool,
+    options.quietMin,
+    scanLimit,
+    cursor.afterId,
+    deps.flowPoolUid,
+  );
   if (candidates.length === 0 && !startedFromZero) {
     cursor.afterId = 0;
-    candidates = await selectQuietActiveCandidates(deps.pool, options.quietMin, scanLimit, 0);
+    candidates = await selectQuietActiveCandidates(
+      deps.pool,
+      options.quietMin,
+      scanLimit,
+      0,
+      deps.flowPoolUid,
+    );
   }
 
   let lastVisitedId = cursor.afterId;
   let stoppedEarly = false;
   for (const row of candidates) {
+    if (deps.flowPoolUid !== undefined && row.userId === deps.flowPoolUid) {
+      lastVisitedId = row.id;
+      continue;
+    }
     if (summary.budgetConsumed >= options.remainingBudget) {
       stoppedEarly = true;
       break;

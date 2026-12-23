@@ -1,4 +1,6 @@
+import { getBalanceBreakdown, spendTwoBucket } from '../../billing/spend.js'
 import { musicCommit } from '../../flow/music.js'
+import { getOrgSpendableForUser, resolveOrgBillingContext } from '../../org/orgBilling.js'
 import { speechParts } from './speech.js'
 import { reserveAudio } from './googleAudio.js'
 import { randomUUID } from 'node:crypto'
@@ -10,6 +12,7 @@ import { audioDurationMs } from '../music/audioLength.js'
 import { type StudioTask, enqueueStudioTask, finishStudioTask } from '../queue.js'
 import { appendStudioEvent } from '../store.js'
 import type { AdvanceDeps } from './advance.js'
+import { bookTaskCharge, reserveBudget } from './budget.js'
 import {
   type CreativeInputs,
   type CreativeJob,
@@ -29,6 +32,124 @@ import { parseStudioFlow, queueStudioFlow } from './flowStudio.js'
 import { withLease } from './lease.js'
 import { selectProjectMedia } from './mediaSelection.js'
 
+export const CREATIVE_CREDIT_PRICES = {
+  voice: 10n,
+  dialogue: 10n,
+  edge: 10n,
+  sfx: 10n,
+  music: 20n,
+  upscale: 20n,
+  ambient: 0n,
+  captions: 0n,
+} as const satisfies Record<CreativeJob['kind'], bigint>
+
+export function creativeJobCreditPrice(job: CreativeJob): bigint {
+  return CREATIVE_CREDIT_PRICES[job.kind]
+}
+
+export async function ensureCreativeSpendableBalance(
+  c: PoolClient,
+  uid: string,
+  price: bigint,
+): Promise<void> {
+  if (price <= 0n) return
+  const orgCtx = await resolveOrgBillingContext(c, BigInt(uid))
+  const lockKey = orgCtx?.billingEnabled ? `org:${orgCtx.orgId}` : `user:${uid}`
+  await c.query("SELECT pg_advisory_xact_lock(hashtext('studio.creative-billing:' || $1))", [
+    lockKey,
+  ])
+  const personal = (await getBalanceBreakdown(uid, c)).total
+  const ownInflight = await c.query<{ reserved: string }>(
+    `SELECT COALESCE(SUM(t.reserved_credits), 0)::text AS reserved
+       FROM studio_tasks t
+       JOIN studio_projects p ON p.id = t.project_id
+      WHERE p.user_id = $1
+        AND t.status IN ('queued', 'leased')
+        AND t.reserved_credits > 0`,
+    [uid],
+  )
+  const ownReserved = BigInt(ownInflight.rows[0]?.reserved ?? '0')
+  let orgAfterOthers = 0n
+  if (orgCtx?.billingEnabled) {
+    const org = await getOrgSpendableForUser(uid, c)
+    const otherOrgInflight = await c.query<{ reserved: string }>(
+      `SELECT COALESCE(SUM(t.reserved_credits), 0)::text AS reserved
+         FROM studio_tasks t
+         JOIN studio_projects p ON p.id = t.project_id
+         JOIN org_memberships m
+           ON m.user_id = p.user_id
+          AND m.org_id = $1::bigint
+          AND m.status = 'active'
+          AND m.billing_enabled = TRUE
+        WHERE p.user_id <> $2::bigint
+          AND t.status IN ('queued', 'leased')
+          AND t.reserved_credits > 0`,
+      [orgCtx.orgId, uid],
+    )
+    const otherOrgReserved = BigInt(otherOrgInflight.rows[0]?.reserved ?? '0')
+    orgAfterOthers = org > otherOrgReserved ? org - otherOrgReserved : 0n
+  }
+  const total = personal + orgAfterOthers
+  const available = total > ownReserved ? total - ownReserved : 0n
+  if (available < price) {
+    throw new HttpError(
+      402,
+      'ERR_INSUFFICIENT_CREDITS',
+      `积分不足，当前可用 ${available} 积分，需要 ${price} 积分`,
+    )
+  }
+}
+
+export async function settleCreativeChargeInTx(
+  c: PoolClient,
+  input: {
+    uid: string
+    projectId: string
+    takeId: string
+    price: bigint
+    jobKind: CreativeJob['kind']
+    provider: string
+  },
+): Promise<bigint> {
+  if (input.price <= 0n) return 0n
+  const chargeRequestId = `creative:${input.takeId}`
+  const priorCharge = await c.query<{ cost_credits: string }>(
+    'SELECT cost_credits::text AS cost_credits FROM studio_charges WHERE user_id=$1 AND request_id=$2',
+    [input.uid, chargeRequestId],
+  )
+  if (priorCharge.rows[0]) {
+    return BigInt(priorCharge.rows[0].cost_credits)
+  }
+  const orgCtx = await resolveOrgBillingContext(c, BigInt(input.uid))
+  const spend = await spendTwoBucket(c, {
+    userId: input.uid,
+    amount: input.price,
+    reason: 'media_studio',
+    ref: { type: 'studio_creative', id: String(input.takeId) },
+    memo: `studio creative ${input.jobKind} provider=${input.provider}`,
+    orgId: orgCtx?.billingEnabled ? orgCtx.orgId : undefined,
+    monthlyOrgBudget: orgCtx?.billingEnabled ? orgCtx.monthlyOrgBudget : undefined,
+  })
+  const chargedCredits = spend.debited
+  const recorded = await c.query<{ id: string }>(
+    `INSERT INTO studio_charges(user_id, project_id, request_id, kind, cost_credits, ledger_id)
+     VALUES ($1, $2, $3, 'music', $4, $5)
+     ON CONFLICT (user_id, request_id) DO NOTHING
+     RETURNING id::text AS id`,
+    [
+      input.uid,
+      input.projectId,
+      chargeRequestId,
+      chargedCredits.toString(),
+      spend.primaryLedgerId?.toString() ?? null,
+    ],
+  )
+  if (recorded.rowCount !== 1) {
+    throw new Error('CREATIVE_CHARGE_CONFLICT')
+  }
+  return chargedCredits
+}
+
 const invalid = () => new HttpError(400, 'STUDIO_TOOL_INPUT', 'invalid creative input')
 const unavailable = () => new HttpError(503, 'STUDIO_TOOL_OFF', 'creative tool not configured')
 const gone = () => new HttpError(404, 'STUDIO_FLOW_GONE', 'media not found')
@@ -46,6 +167,8 @@ function requireRunner(runner: CreativeRunner | undefined, uid: string, job?: Cr
   }
   if (job?.kind === 'edge' && cap.sharedEdge && cap.edge) return runner
   if (job?.kind === 'upscale' && cap.sharedUpscale && cap.upscale) return runner
+  if (job?.kind === 'ambient' && cap.sharedAmbient) return runner
+  if (job?.kind === 'sfx' && cap.sharedSfx && cap.sfx) return runner
   if (job && cap.sharedAudio && googleJob(job)) {
     const ready =
       job.kind === 'voice' && job.channel === 'openai'
@@ -161,6 +284,8 @@ export async function creativeInputs(
     openaiReady: cap.openaiReady,
     subscriptionMusic: cap.subscriptionMusic,
     sharedEdge: cap.sharedEdge ?? cap.edge,
+    sharedAmbient: cap.sharedAmbient,
+    sharedSfx: cap.sharedSfx,
     audio: cap.audioOnly
       ? []
       : rows
@@ -231,9 +356,20 @@ export async function queueCreative(
   const sharedAudio =
     (googleJob(job) && cap.sharedAudio === true) || (job.kind === 'edge' && cap.sharedEdge === true)
   if (sharedAudio !== (parsed.data.sharedAudio === true)) throw unavailable()
+  await sourceFor(c, project, uid, job)
+  const billingEnabled = deps?.creativeBilling !== false
+  const price = billingEnabled ? creativeJobCreditPrice(job) : 0n
+  if (price > 0n) {
+    await ensureCreativeSpendableBalance(c, uid, price)
+  }
   if (sharedAudio)
     await reserveAudio(c, uid, job.kind === 'voice' ? speechParts(job.prompt).length : 1)
-  await sourceFor(c, project, uid, job)
+  if (price > 0n) {
+    const ok = await reserveBudget(c, project, price)
+    if (!ok) {
+      throw new HttpError(409, 'STUDIO_BUDGET_EXCEEDED', '项目剩余积分预算不足，请调高预算后再试')
+    }
+  }
   const assetId = randomUUID()
   const takeId = randomUUID()
   const meta = { source: 'director_tools', requestId, job }
@@ -249,9 +385,15 @@ export async function queueCreative(
   await enqueueStudioTask(c, {
     projectId: project,
     kind: 'creative',
-    payload: { assetId, takeId, ...(sharedAudio ? { sharedAudio: true } : {}) },
+    payload: {
+      assetId,
+      takeId,
+      booked: '0',
+      ...(price > 0n ? { priceCredits: price.toString() } : {}),
+      ...(sharedAudio ? { sharedAudio: true } : {}),
+    },
     idempotencyKey: `creative:${takeId}`,
-    reservedCredits: 0n,
+    reservedCredits: price,
   })
   await appendStudioEvent(c, project, 'take.queued', {
     ownerId: assetId,
@@ -306,6 +448,8 @@ export async function runCreative(deps: ExecuteDeps, task: StudioTask, signal: A
       })
     : null
   if (!blob && !out.cues?.length) throw invalid()
+  const billingEnabled = deps.creativeBilling !== false
+  const price = billingEnabled ? creativeJobCreditPrice(job) : 0n
   await withLease(deps.pool, task, async (c) => {
     signal.throwIfAborted()
     const current = await c.query(
@@ -314,17 +458,49 @@ export async function runCreative(deps: ExecuteDeps, task: StudioTask, signal: A
     )
     if (!current.rowCount) throw gone()
     const info = JSON.stringify({ mime: out.mime, durationMs: out.durationMs, cues: out.cues })
+    const updatedTake = await c.query<{ id: string }>(
+      `UPDATE studio_takes SET status='succeeded',blob_sha=$2,cost_credits=$3,meta=meta||$4::jsonb,finished_at=NOW()
+        WHERE id=$1 AND project_id=$5 AND status='running'
+        RETURNING id::text AS id`,
+      [takeId, blob?.sha ?? null, price.toString(), info, project],
+    )
+    if (updatedTake.rowCount !== 1) {
+      if (task.reservedCredits > 0n) {
+        const booked = BigInt(String((task.payload as { booked?: unknown }).booked ?? '0'))
+        await bookTaskCharge(c, task, booked, { release: true })
+      }
+      await finishStudioTask(c, task, { status: 'done' })
+      return
+    }
     await c.query(
       'UPDATE studio_assets SET blob_sha=$2,meta=meta||$3::jsonb WHERE id=$1 AND project_id=$4',
       [assetId, blob?.sha ?? null, info, project],
     )
-    await c.query(
-      `UPDATE studio_takes SET status='succeeded',blob_sha=$2,meta=meta||$3::jsonb,finished_at=NOW() WHERE id=$1 AND project_id=$4`,
-      [takeId, blob?.sha ?? null, info, project],
-    )
+    let chargedCredits = 0n
+    if (price > 0n) {
+      chargedCredits = await settleCreativeChargeInTx(c, {
+        uid,
+        projectId: project,
+        takeId: String(takeId),
+        price,
+        jobKind: job.kind,
+        provider: providerFor(job),
+      })
+      if (chargedCredits !== price) {
+        await c.query('UPDATE studio_takes SET cost_credits=$2 WHERE id=$1 AND project_id=$3', [
+          takeId,
+          chargedCredits.toString(),
+          project,
+        ])
+      }
+    }
+    if (task.reservedCredits > 0n || chargedCredits > 0n) {
+      await bookTaskCharge(c, task, chargedCredits, { release: true })
+    }
     await appendStudioEvent(c, project, 'take.succeeded', {
       ownerId: assetId,
       takeId,
+      costCredits: chargedCredits.toString(),
       message: `${providerFor(job)} 已生成，可在「创作」中预览和采用。`,
     })
     await finishStudioTask(c, task, { status: 'done' })
@@ -342,6 +518,10 @@ export async function failCreative(deps: ExecuteDeps, task: StudioTask) {
       `UPDATE studio_takes SET status='failed',error_code='CREATIVE_FAILED',finished_at=NOW() WHERE id=$1 AND project_id=$2 AND status IN ('queued','running')`,
       [task.payload.takeId, task.projectId],
     )
+    if (task.reservedCredits > 0n) {
+      const booked = BigInt(String((task.payload as { booked?: unknown }).booked ?? '0'))
+      await bookTaskCharge(c, task, booked, { release: true })
+    }
     await appendStudioEvent(c, task.projectId, 'take.failed', {
       ownerId: task.payload.assetId,
       message: '创作未完成。未自动重发，请先核对外部服务用量。',
@@ -368,7 +548,7 @@ export function directorQuotes(deps: ExecuteDeps, uid: string, jobs: CreativePla
   return jobs.map((j) => {
     if (j.kind !== 'flow') {
       requireRunner(deps.creative, uid, j)
-      return 0
+      return Number(creativeJobCreditPrice(j))
     }
     const { providerId } = parseStudioFlow(requestFor(j, 0))
     const op =

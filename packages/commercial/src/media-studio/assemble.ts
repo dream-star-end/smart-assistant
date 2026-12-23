@@ -8,7 +8,7 @@ import { GEMINI_PLATFORM_POOL_SERVICE } from '../gemini/geminiPlatformKey.js'
 import { OPENAI_PLATFORM_POOL_SERVICE } from '../openai/openAiPlatformKey.js'
 import { classifyHttpOutcome } from '../account-pool/policy/outcome.js'
 import { AUDIO_POOL, withGoogleAudio, type AudioPool } from './orchestrator/googleAudio.js'
-import { makePersonalRunner } from './orchestrator/creativeRunner.js'
+import { generateSfx, makePersonalRunner } from './orchestrator/creativeRunner.js'
 // OCV5-591 media studio — build the browser API deps and the GC tick from config (kept out of
 // index.ts). Off unless OC_STUDIO_ENABLED=1; a failed start leaves the feature off instead of
 // failing master boot.
@@ -72,6 +72,7 @@ export interface StudioProviderServices {
   preCheckRedis?: PreCheckRedis
   museHub?: MuseBridgeHub
   flowHub?: FlowBridgeHub
+  audioPool?: AudioPool
 }
 
 function providerDeps(
@@ -164,23 +165,43 @@ export async function createStudioFromConfig(
     void compose
       .sweepStale()
       .catch((err) => log.warn('studio_compose_sweep_failed', { err: err as Error }))
-  const hub = services.personalStudio && services.flowHub
-  const creative = hub
-    ? withGoogleAudio(
-        await makePersonalRunner(hub, cfg.ELEVENLABS_API_KEY),
-        (uid) => hub.isAllowed(uid),
-        studioAudioPool,
-        fetch,
-        {
-          ready: () => hub.musicReady(),
-          music: (uid, input, signal) =>
-            hub.withMusic(uid, (slot) => generateMusic(slot, input, signal, hub.musicDelivery(slot))),
-          upscaleReady: () => hub.poolUpscaleOnline(),
-          upscale: (uid, flowJob, scale, signal) =>
-            hub.upscalePooled(uid, flowJob, scale, signal),
-        },
-      )
-    : undefined
+  const personalStudio = services.personalStudio === true
+  const hub = services.flowHub
+  const audioPool = services.audioPool ?? studioAudioPool
+  const sfxKey = cfg.ELEVENLABS_API_KEY
+  const creative =
+    audioPool || hub
+      ? withGoogleAudio(
+          await makePersonalRunner(hub, sfxKey, { personalStudio }),
+          (uid) => (hub ? hub.isAllowed(uid) : true),
+          audioPool,
+          fetch,
+          hub
+            ? {
+                ready: () => hub.musicReady(),
+                music: (uid, input, signal) =>
+                  hub.withMusic(uid, (slot) =>
+                    generateMusic(
+                      slot,
+                      input,
+                      signal,
+                      hub.musicDelivery(slot),
+                      hub.poolContainer,
+                    ),
+                  ),
+                upscaleReady: () => hub.poolUpscaleOnline(),
+                upscale: (uid, flowJob, scale, signal) =>
+                  hub.upscalePooled(uid, flowJob, scale, signal),
+              }
+            : undefined,
+          {
+            sharedAmbient: true,
+            sharedSfx: Boolean(sfxKey),
+            sharedEdge: true,
+            ...(sfxKey ? { runSfx: (job, signal) => generateSfx(job, sfxKey, signal) } : {}),
+          },
+        )
+      : undefined
   const workflowStore = new StudioWorkflowStore(pool)
   void workflowStore
     .recoverStaleDirectorTurns(0)

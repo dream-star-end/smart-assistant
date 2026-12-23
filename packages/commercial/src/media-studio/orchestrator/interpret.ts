@@ -219,7 +219,7 @@ function fitInterpretPrompt(ctx: InterpretContext, withImage: boolean, depth: nu
           '{kind:"music",prompt:"风格及场景",instrumental:true}（歌曲为 false，可带 lyrics、bpm）。',
         (ctx.creative.sharedEdge ?? !ctx.creative.audioOnly) &&
           '仅用户指定 Edge 时推荐微软 Edge 朗读（不是 Flow 配音）：{kind:"edge",prompt:"朗读原文",voice:"zh-CN-XiaoxiaoNeural"}。',
-        !ctx.creative.audioOnly &&
+        (ctx.creative.sharedAmbient || !ctx.creative.audioOnly) &&
           '{kind:"ambient",sound:"rain",seconds:5}（本地可选 rain/wind/sea/chime/impact，1-15秒）。',
         ctx.creative.sfx && '其它音效 {kind:"sfx",prompt:"音效描述",seconds:5}。',
         ctx.creative.audio.length &&
@@ -333,7 +333,10 @@ export function parseInterpretation(answer: string, ctx: InterpretContext): Inte
         (sources.audioOnly &&
           j.kind !== 'flow' &&
           !googleJob(j) &&
-          !(j.kind === 'edge' && sources.sharedEdge)) ||
+          !(j.kind === 'edge' && sources.sharedEdge) &&
+          !(j.kind === 'ambient' && sources.sharedAmbient) &&
+          !(j.kind === 'sfx' && sources.sfx) &&
+          !(j.kind === 'upscale' && sources.video.includes(j.sourceId))) ||
         (j.kind === 'music' && (j.channel || sources.subscriptionMusic === false)) ||
         (j.kind === 'music' &&
           !sources.subscriptionMusic &&

@@ -893,6 +893,19 @@ export const commercialConfigSchema = z
       ),
     /** Google Flow staging root; default instanceStatePath('flow-media'). */
     OC_FLOW_STATE_ROOT: absolutePath("OC_FLOW_STATE_ROOT"),
+    /** Optional positive integer uid for the dedicated Flow service-pool container (`oc-v5-u<uid>`). */
+    OC_FLOW_POOL_UID: z
+      .string()
+      .optional()
+      .transform((value) => {
+        const trimmed = (value ?? "").trim()
+        return trimmed === "" ? undefined : trimmed
+      })
+      .refine(
+        (value) => value === undefined || /^[1-9]\d{0,9}$/.test(value),
+        "OC_FLOW_POOL_UID must be a positive decimal uid",
+      )
+      .transform((value) => (value === undefined ? undefined : Number(value))),
     /** Site-wide concurrent Flow jobs across connected bridge workers (default 1, max 32). */
     OC_FLOW_CONCURRENCY: positiveInt(32),
     /** Site-wide queued Flow jobs cap (default 20, max 1000). */

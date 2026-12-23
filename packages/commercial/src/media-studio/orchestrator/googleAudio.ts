@@ -5,7 +5,13 @@ import { joinSpeech, speechParts, waveSamples } from './speech.js'
 import { STUDIO_GOOGLE_AUDIO_MODELS, STUDIO_OPENAI_SPEECH_MODEL } from '../../platformDefaults.js'
 import { HttpError } from '../../http/util.js'
 import { type CreativeJob, creativeJob, googleJob } from './creativeContract.js'
-import { type CreativeRunner, audioOutput, edgeSpeech } from './creativeRunner.js'
+import {
+  type CreativeOutput,
+  type CreativeRunner,
+  audioOutput,
+  edgeSpeech,
+  localSound,
+} from './creativeRunner.js'
 
 // Legacy Lyria only. Speech uses the existing platform API-key pools.
 export const AUDIO_POOL = 'google-audio'
@@ -133,23 +139,48 @@ export interface SubscriptionAudio {
     signal: AbortSignal,
   ): Promise<{ bytes: Buffer; mime: string; durationMs?: number }>
 }
+export interface SharedCreativeOptions {
+  /** Allow non-owner users to synthesize local PCM ambient audio (zero upstream cost, no gcli). */
+  sharedAmbient?: boolean
+  /** Allow non-owner users to run ElevenLabs SFX when configured (no gcli). */
+  sharedSfx?: boolean
+  /** Allow non-owner users to run Edge TTS when installed, even without a managed Flow Music pool. */
+  sharedEdge?: boolean
+  /** ElevenLabs SFX executor for shared commercial/non-owner users. */
+  runSfx?: (
+    job: Extract<CreativeJob, { kind: 'sfx' }>,
+    signal: AbortSignal,
+  ) => Promise<CreativeOutput>
+}
 export function withGoogleAudio(
   privateRunner: CreativeRunner,
   allowed: (uid: string) => boolean,
   pool: AudioPool,
   send: typeof fetch = fetch,
   subscription?: SubscriptionAudio,
+  opts?: SharedCreativeOptions,
 ): CreativeRunner {
   const configured = () =>
     pool.state('music') !== 'empty' ||
     pool.state('gemini') !== 'empty' ||
     pool.state('openai') !== 'empty'
+  const hasSharedAmbient = opts?.sharedAmbient === true
+  const hasSharedSfx = (uid: string) =>
+    Boolean(opts?.sharedSfx && opts?.runSfx && privateRunner.capabilities(uid).sfx)
+  const hasSharedEdge = (uid: string) =>
+    Boolean(
+      (opts?.sharedEdge || subscription?.ready() !== undefined) &&
+        privateRunner.capabilities(uid).edge,
+    )
   const permitted = (uid: string) =>
     allowed(uid) &&
     (privateRunner.allowed(uid) ||
       configured() ||
       subscription?.ready() !== undefined ||
-      subscription?.upscaleReady?.() === true)
+      subscription?.upscaleReady?.() === true ||
+      hasSharedAmbient ||
+      hasSharedSfx(uid) ||
+      hasSharedEdge(uid))
   return {
     allowed: permitted,
     capabilities(uid) {
@@ -169,21 +200,30 @@ export function withGoogleAudio(
       const upscalePatch = subscription?.upscaleReady
         ? { upscale: poolUp || base.upscale, ...(poolUp ? { sharedUpscale: true } : {}) }
         : {}
+      const sharedSfxOn = Boolean(opts?.sharedSfx && allowed(uid) && hasSharedSfx(uid))
+      const sfxPatch = opts?.sharedSfx
+        ? { sfx: sharedSfxOn || base.sfx, ...(sharedSfxOn ? { sharedSfx: true } : {}) }
+        : {}
+      const ambientPatch =
+        hasSharedAmbient && allowed(uid) ? { sharedAmbient: true } : {}
       const music = subscription?.ready()
+      const exposeEdge = music !== undefined || opts?.sharedEdge === true
+      const edge = exposeEdge ? allowed(uid) && privateRunner.capabilities(uid).edge : false
+      const edgePatch = exposeEdge ? { sharedEdge: edge, edge } : {}
       if (music !== undefined) {
-        const edge = allowed(uid) && privateRunner.capabilities(uid).edge
         return {
           ...base,
           ...available,
-          sharedEdge: edge,
-          edge,
+          ...edgePatch,
           subscriptionMusic: music && allowed(uid),
+          ...sfxPatch,
+          ...ambientPatch,
           ...upscalePatch,
         }
       }
       return configured()
-        ? { ...base, ...available, ...upscalePatch }
-        : { ...base, ...upscalePatch }
+        ? { ...base, ...available, ...edgePatch, ...sfxPatch, ...ambientPatch, ...upscalePatch }
+        : { ...base, ...edgePatch, ...sfxPatch, ...ambientPatch, ...upscalePatch }
     },
     async run(uid, raw, source, signal, shared = false) {
       signal.throwIfAborted()
@@ -195,6 +235,12 @@ export function withGoogleAudio(
         return out.durationMs !== undefined || source.durationMs === undefined
           ? out
           : { ...out, durationMs: source.durationMs }
+      }
+      if (job.kind === 'ambient' && !shared && hasSharedAmbient) {
+        return audioOutput(localSound(job))
+      }
+      if (job.kind === 'sfx' && !shared && hasSharedSfx(uid)) {
+        return opts!.runSfx!(job, signal)
       }
       const managed = subscription?.ready() !== undefined
       if (job.kind === 'music') {
@@ -210,7 +256,7 @@ export function withGoogleAudio(
         if ((managed && job.channel !== 'api') || (job.channel && !shared))
           throw new Error('CREATIVE_DISABLED')
       }
-      if (managed && job.kind === 'edge') {
+      if ((managed || opts?.sharedEdge) && job.kind === 'edge') {
         if (!shared || !privateRunner.capabilities(uid).edge) throw new Error('CREATIVE_DISABLED')
         return edgeSpeech(job, signal)
       }

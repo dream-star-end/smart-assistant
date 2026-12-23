@@ -235,7 +235,12 @@ export async function selectStaleRows(
   pool: Pool,
   idleCutoffMin: number,
   batchLimit: number,
+  excludeUid?: number,
 ): Promise<StaleRow[]> {
+  const excludeParam =
+    typeof excludeUid === "number" && Number.isSafeInteger(excludeUid) && excludeUid > 0
+      ? String(excludeUid)
+      : null;
   const r = await pool.query<{
     id: string;
     user_id: string;
@@ -248,6 +253,7 @@ export async function selectStaleRows(
         AND c.runtime_channel = $3::text
         AND c.runtime_kind = 'docker'
         AND c.update_required = false
+        AND ($4::bigint IS NULL OR c.user_id <> $4::bigint)
         AND last_ws_activity IS NOT NULL
         AND last_ws_activity < NOW() - ($1::int * interval '1 minute')
         AND NOT EXISTS (
@@ -266,7 +272,7 @@ export async function selectStaleRows(
             )
       ORDER BY last_ws_activity ASC
       LIMIT $2::int`,
-    [idleCutoffMin, batchLimit, getRuntimeChannel()],
+    [idleCutoffMin, batchLimit, getRuntimeChannel(), excludeParam],
   );
   return r.rows.map((row) => ({
     id: Number.parseInt(row.id, 10),
@@ -530,7 +536,13 @@ export async function runIdleSweepTick(
   const log = options.logger;
   const startedAt = Date.now();
 
-  const stale = options.imageHandoffOnly ? [] : await selectStaleRows(deps.pool, idleCutoffMin, batchLimit);
+  const rawStale = options.imageHandoffOnly
+    ? []
+    : await selectStaleRows(deps.pool, idleCutoffMin, batchLimit, deps.flowPoolUid);
+  const stale =
+    deps.flowPoolUid !== undefined
+      ? rawStale.filter((row) => row.userId !== deps.flowPoolUid)
+      : rawStale;
   log?.debug?.("[v3/idleSweep] scan", {
     scanned: stale.length,
     cutoffMin: idleCutoffMin,

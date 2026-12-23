@@ -284,6 +284,8 @@ export const L0_NON_SECRET_SPECS: readonly ConfigKeySpec<string | undefined>[] =
   l0AnchorSpec('OC_RUN_DIR', 'Infra/Boot', 'platform-config', 'Instance runtime socket directory root (default /run/openclaude-v5-selfhost)', 'T2'),
   l0AnchorSpec('OC_MUSE_STATE_ROOT', 'Media/Studio/Muse', 'muse', 'Muse staging state root directory', 'T2'),
   l0AnchorSpec('OC_FLOW_STATE_ROOT', 'Media/Studio/Muse', 'flow', 'Google Flow staging state root directory', 'T2'),
+  l0AnchorSpec('OC_FLOW_POOL_UID', 'Media/Studio/Muse', 'flow', 'Dedicated service user id hosting the Google Flow browser pool container', 'T2'),
+  l0AnchorSpec('OC_FLOW_POOL_BROWSER_ENABLED', 'Media/Studio/Muse', 'flow', 'Container boot flag enabling dedicated Flow pool Studio browser inside the pool container', 'T2'),
   l0AnchorSpec('MEDIA_GENERATION_STATE_ROOT', 'Media/Studio/Muse', 'media', 'Media generation state root directory', 'T2'),
   l0AnchorSpec('OC_ARTIFACT_CAS_ROOT', 'Infra/Boot', 'platform-pg', 'Host Artifact CAS root directory', 'T2'),
   l0AnchorSpec('OPENCLAUDE_WEB_CONTEXT_SAFE_ROOTS', 'Auth/Security/Secrets', 'gateway-mcp', 'Allowed filesystem roots for web-context MCP server', 'T2'),

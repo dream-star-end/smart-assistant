@@ -387,6 +387,8 @@ export function assembleV3SupervisorCore(deps: {
     };
   }
 
+  const flowPoolUid = deps.cfg.OC_FLOW_POOL_UID ?? (isSelfhostV5 ? 3 : undefined);
+
   const v3Deps: V3SupervisorDeps = {
     ...(isSelfhostV5 ? {
       protectLocalAdminChat: true,
@@ -394,6 +396,7 @@ export function assembleV3SupervisorCore(deps: {
       localTurnRollout: deps.env.OC_SELFHOST_TURN_ROLLOUT !== "0",
       enableImageHandoff: deps.env.OC_SELFHOST_IMAGE_HANDOFF !== "0",
     } : {}),
+    ...(flowPoolUid !== undefined ? { flowPoolUid } : {}),
     ...(cc5Runtime ? { cc5: cc5Runtime } : {}),
     docker: v3Docker,
     pool: getPool(),

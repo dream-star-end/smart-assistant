@@ -22,6 +22,8 @@ import { type StudioQaDeps, qaGates } from './qa.js'
 
 export interface AdvanceDeps {
   creative?: import('./creativeRunner.js').CreativeRunner
+  /** Enable fixed-credit billing for Creative tasks (default true). */
+  creativeBilling?: boolean
   pool: Pool
   providers: ProviderRegistry
   /** OCV5-591 A2-1c: the compose sandbox; absent or unconfigured → compose_pending. */

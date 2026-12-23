@@ -205,6 +205,8 @@ export interface CreativeInputs {
   apiMusicReady?: boolean
   subscriptionMusic?: boolean
   sharedEdge?: boolean
+  sharedAmbient?: boolean
+  sharedSfx?: boolean
   labels?: Record<string, string>
   // Read-only canvas facts. These do not grant transcription/upscale capabilities.
   timings?: Record<string, { kind: string; durationMs: number }>

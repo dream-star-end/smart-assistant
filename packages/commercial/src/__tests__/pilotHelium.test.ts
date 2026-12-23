@@ -111,7 +111,10 @@ test('HTTP v1 negotiates the selected model; old clients keep Astra and mismatch
   await assert.rejects(decide(7n,frame,async()=>({model:astra,text,usage,requestId:'x'}),new AbortController().signal),
     {code:'PILOT_UNAVAILABLE'})
   deps.isSelfhostV5=false
-  assert.equal((await get('?model='+helium)).status,404)
+  assert.equal((await get(`?model=${helium}`)).status,200)
+  assert.equal((await post({task:randomUUID()})).status,200)
+  deps.pilotEnabled=false
+  assert.equal((await get(`?model=${helium}`)).status,404)
   assert.equal((await post({})).status,404)
 })
 

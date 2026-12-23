@@ -36,12 +36,94 @@ class StudioTest(unittest.TestCase):
         with patch.dict(bridge.os.environ, {}, clear=True):
             self.assertIsNone(bridge.studio_programs("http://127.0.0.1:18790"))
             bridge.os.environ["OC_FLOW_STUDIO_BROWSER"] = "1"
-            with self.assertRaises(bridge.Failure):
-                bridge.studio_programs("https://example.org")
-            self.assertTrue(bridge.studio_programs("http://127.0.0.1:18790"))
+            for bad in (
+                "https://example.org",
+                "https://127.0.0.1:443",
+                "http://10.0.0.1:80",
+                "http://localhost:18790",
+                "http://127.0.0.1",
+                "http://127.0.0.1:0",
+                "http://127.0.0.1:70000",
+                "http://127.0.0.1:80/extra",
+                "http://user@127.0.0.1:80",
+            ):
+                with self.subTest(bad=bad):
+                    with self.assertRaises(bridge.Failure):
+                        bridge.studio_programs(bad)
+            for good in ("http://127.0.0.1:18790", "http://127.0.0.1:80", "http://127.0.0.1:18792"):
+                with self.subTest(good=good):
+                    self.assertTrue(bridge.studio_programs(good))
         self.client.studio = None
         with self.assertRaisesRegex(bridge.Failure, "OFFLINE"):
             self.run_job()
+
+    def test_pool_container_validation_and_host_header(self):
+        with patch.dict(bridge.os.environ, {}, clear=True):
+            self.assertEqual(bridge.resolve_pool_container(), "oc-v5-u3")
+            bridge.os.environ["OC_FLOW_POOL_CONTAINER"] = "oc-v5-u900001"
+            self.assertEqual(bridge.resolve_pool_container(), "oc-v5-u900001")
+            self.assertEqual(bridge.resolve_pool_container("oc-v5-u42"), "oc-v5-u42")
+            for bad in ("", "oc-v5-u0", "oc-v5-u01", "oc-v5-u3;id", "oc-v5-u12345678901", "other"):
+                with self.subTest(bad=bad):
+                    with self.assertRaises(bridge.Failure):
+                        bridge.resolve_pool_container(bad)
+
+        # studio_action uses custom client.pool_container
+        self.client.pool_container = "oc-v5-u900001"
+        self.client.studio = ("import json; print(json.dumps({'code': 'READY'}))", "program")
+        seen_cmds = []
+        popen = subprocess.Popen
+
+        def launch(cmd, **kwargs):
+            seen_cmds.append(cmd)
+            return popen(cmd[6:], **kwargs)
+
+        with patch.object(bridge.subprocess, "Popen", launch):
+            res = self.a.studio_action({"step": "prepare"}, [], self.root / "out.png")
+        self.assertEqual(res["code"], "READY")
+        self.assertEqual(seen_cmds[0][:6], ["/usr/bin/docker", "exec", "-i", "--user", "1000", "oc-v5-u900001"])
+
+        # Host header validation & transmission over loopback HTTP
+        self.assertEqual(bridge.validate_host_header("claudeai.chat"), "claudeai.chat")
+        self.assertEqual(bridge.validate_host_header("claudeai.chat:443"), "claudeai.chat:443")
+        self.assertIsNone(bridge.validate_host_header(None))
+        for bad_host in ("bad host", "a\r\nb", "http://claudeai.chat", "claudeai.chat:99999", "-bad.com"):
+            with self.subTest(bad_host=bad_host):
+                with self.assertRaises(bridge.Failure):
+                    bridge.validate_host_header(bad_host)
+
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        received_hosts = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                received_hosts.append(self.headers.get("Host"))
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        srv = HTTPServer(("127.0.0.1", 0), Handler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.handle_request, daemon=True)
+        t.start()
+        try:
+            with patch.dict(bridge.os.environ, {"OC_FLOW_STUDIO_BROWSER": "1"}, clear=True):
+                c = bridge.Client(
+                    f"http://127.0.0.1:{port}",
+                    "fbr_" + "a" * 30,
+                    pool_container="oc-v5-u900001",
+                    host_header="claudeai.chat",
+                )
+                self.assertEqual(c.pool_container, "oc-v5-u900001")
+                self.assertEqual(c.host_header, "claudeai.chat")
+                self.assertIsNotNone(c.studio)
+                c.call("POST", "/poll", {})
+        finally:
+            t.join(timeout=5)
+            srv.server_close()
+        self.assertEqual(received_hosts, ["claudeai.chat"])
 
     def test_only_sealed_empty_pool_preflight_is_reported(self):
         self.job['pool_slot'] = 2

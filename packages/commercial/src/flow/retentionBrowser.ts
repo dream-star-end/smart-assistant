@@ -4,6 +4,10 @@ import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import type { Target } from './retention.js'
 import type { Slot } from './servicePool.js'
+import {
+  DEFAULT_FLOW_POOL_CONTAINER,
+  assertFlowPoolContainerName,
+} from './poolContainer.js'
 
 export const CLEAN_BROWSER = String.raw`
 const music = job.kind==='music'
@@ -138,7 +142,12 @@ with tempfile.TemporaryDirectory(dir=base) as work:
     print(answer.decode() if not result.returncode and answer in (b'done',b'busy') else 'review')
 `
 
-export async function cleanRemote(slot: Slot, job: Target): Promise<'busy' | 'done' | 'review'> {
+export async function cleanRemote(
+  slot: Slot,
+  job: Target,
+  container = DEFAULT_FLOW_POOL_CONTAINER,
+): Promise<'busy' | 'done' | 'review'> {
+  const safeContainer = assertFlowPoolContainerName(container)
   const seal =
     job.kind === 'music'
       ? ''
@@ -146,7 +155,7 @@ export async function cleanRemote(slot: Slot, job: Target): Promise<'busy' | 'do
   return new Promise((resolve) => {
     const p = execFile(
       '/usr/bin/docker',
-      ['exec', '-i', '--user', '1000', 'oc-v5-u3', '/usr/bin/python3', '-I', '-B', '-c', DRIVER],
+      ['exec', '-i', '--user', '1000', safeContainer, '/usr/bin/python3', '-I', '-B', '-c', DRIVER],
       { timeout: 165000, maxBuffer: 2048 },
       (err, out) => {
         const result = out.trim()

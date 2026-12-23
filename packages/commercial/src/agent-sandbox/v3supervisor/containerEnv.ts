@@ -41,6 +41,27 @@ const LOCAL_RELAY_CODEX_CONTAINER_ENV_KEYS = [
   "OC_CODEX_DISABLE_RESPONSE_STORAGE",
 ] as const;
 
+export const FLOW_POOL_BROWSER_ENABLED_ENV_KEY = "OC_FLOW_POOL_BROWSER_ENABLED" as const;
+
+/**
+ * Returns `["OC_FLOW_POOL_BROWSER_ENABLED=1"]` ONLY when `flowPoolUid` is a positive
+ * safe integer and matches `uid` exactly. Never injected into any other tenant container.
+ */
+export function flowPoolBrowserContainerEnv(
+  uid: number,
+  flowPoolUid: number | undefined,
+): string[] {
+  if (
+    typeof flowPoolUid === "number" &&
+    Number.isSafeInteger(flowPoolUid) &&
+    flowPoolUid > 0 &&
+    uid === flowPoolUid
+  ) {
+    return [`${FLOW_POOL_BROWSER_ENABLED_ENV_KEY}=1`];
+  }
+  return [];
+}
+
 /**
  * Phase 3.2 container env stripping switch (OCV5-1155 Wave 3 §4.3).
  * - Phase 3.1 (default, unset/'0'): dual-compat keeps the 44 hot-syncable keys in Docker Env

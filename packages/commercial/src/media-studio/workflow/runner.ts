@@ -26,8 +26,14 @@ import {
   type CreativeJob,
   type Cue,
   voices as GEMINI_VOICES,
+  providerFor,
 } from '../orchestrator/creativeContract.js'
 import { type CreativeRunner, audioOutput, localSound } from '../orchestrator/creativeRunner.js'
+import {
+  creativeJobCreditPrice,
+  ensureCreativeSpendableBalance,
+  settleCreativeChargeInTx,
+} from '../orchestrator/creativeStudio.js'
 import { reserveDirectorStep } from '../orchestrator/directorBudget.js'
 import { directorModelOf } from '../orchestrator/directorModel.js'
 import { type ExecuteDeps, projectOf } from '../orchestrator/executeHelpers.js'
@@ -224,6 +230,12 @@ interface NodeExecutionOutcome {
   takeMeta?: Record<string, unknown>
   overReservation?: boolean
   progressLabel?: string
+  creativeCharge?: {
+    uid: string
+    price: bigint
+    jobKind: CreativeJob['kind']
+    provider: string
+  }
 }
 
 async function inTx<T>(pool: Pool, fn: (c: PoolClient) => Promise<T>): Promise<T> {
@@ -1238,6 +1250,40 @@ async function runProviderMediaNode(
   }
 }
 
+async function releaseFailedCreativeAttempt(
+  deps: ExecuteDeps,
+  task: StudioTask,
+  errCode: string,
+): Promise<void> {
+  const existingTakeId =
+    typeof task.payload.takeId === 'string' && UUID_RE.test(task.payload.takeId)
+      ? task.payload.takeId
+      : null
+  if (!existingTakeId && task.reservedCredits <= 0n) return
+  const safeCode = errCode.replace(/[^A-Z0-9_]/g, '_').slice(0, 64) || 'FAILED'
+  await withLease(deps.pool, task, async (c) => {
+    await c.query('SELECT 1 FROM studio_projects WHERE id = $1 FOR UPDATE', [task.projectId])
+    if (existingTakeId) {
+      await c.query(
+        `UPDATE studio_takes
+         SET status = 'failed', error_code = $2, cost_credits = 0, finished_at = NOW()
+         WHERE id = $1 AND status IN ('queued','running')`,
+        [existingTakeId, safeCode],
+      )
+    }
+    if (task.reservedCredits > 0n) {
+      await bookTaskCharge(c, task, 0n, { release: true })
+    }
+    await c.query(
+      "UPDATE studio_tasks SET payload = payload - 'takeId' - 'providerId' WHERE id = $1",
+      [task.id],
+    )
+  })
+  const { takeId: _dropTake, providerId: _dropProvider, ...nextPayload } = task.payload
+  task.payload = nextPayload
+  task.reservedCredits = 0n
+}
+
 async function runCreativeNode(
   deps: ExecuteDeps,
   task: StudioTask,
@@ -1265,18 +1311,84 @@ async function runCreativeNode(
       '当前实例未开通 Creative 媒体生成服务',
     )
   }
-  // P0-3: enforce shared audio quota/concurrency limits for DAG creative nodes (aligned with creativeStudio.ts).
-  if (input.sharedAudio === true && task.payload.audioReserved !== true) {
+  const billingEnabled = deps.creativeBilling !== false
+  const price = billingEnabled ? creativeJobCreditPrice(input.job) : 0n
+  const existingTakeId =
+    typeof task.payload.takeId === 'string' && UUID_RE.test(task.payload.takeId)
+      ? task.payload.takeId
+      : null
+  const needReserveTake =
+    input.mediaKind !== 'cues' && price > 0n && !(existingTakeId && task.reservedCredits > 0n)
+  const needAudio = input.sharedAudio === true && task.payload.audioReserved !== true
+  let reservedTakeId: string | null = existingTakeId
+  // Atomically verify user/org balance, reserve shared audio quota, and reserve project budget
+  // + create the running take before hitting any upstream provider.
+  if (needReserveTake || needAudio) {
     const audioCount = input.job.kind === 'voice' ? speechParts(input.job.prompt).length : 1
     try {
-      await withLease(deps.pool, task, async (c) => {
-        await reserveAudio(c, input.uid, audioCount)
+      const prepared = await withLease(deps.pool, task, async (c) => {
+        await c.query('SELECT 1 FROM studio_projects WHERE id = $1 FOR UPDATE', [task.projectId])
+        if (needReserveTake) {
+          await ensureCreativeSpendableBalance(c, input.uid, price)
+        }
+        if (needAudio) {
+          await reserveAudio(c, input.uid, audioCount)
+        }
+        const payloadPatch: Record<string, unknown> = {}
+        let createdTakeId: string | null = null
+        if (needReserveTake) {
+          const ok = await reserveBudget(c, task.projectId, price)
+          if (!ok) {
+            throw new MediaProviderError(
+              'BUDGET_EXCEEDED',
+              false,
+              '项目剩余积分预算不足，请调高预算后再运行此节点',
+            )
+          }
+          await c.query(
+            'UPDATE studio_tasks SET reserved_credits = $2, updated_at = NOW() WHERE id = $1',
+            [task.id, price.toString()],
+          )
+          const verRes = await c.query<{ next: number }>(
+            'SELECT COALESCE(MAX(version), 0) + 1 AS next FROM studio_takes WHERE owner_kind = $1 AND owner_id = $2',
+            ['bible', input.node.id],
+          )
+          createdTakeId = randomUUID()
+          await c.query(
+            `INSERT INTO studio_takes(id, project_id, owner_kind, owner_id, version, provider, model, op, inputs, prompt, status, meta)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, 'running', $11::jsonb)`,
+            [
+              createdTakeId,
+              task.projectId,
+              'bible',
+              input.node.id,
+              verRes.rows[0]?.next ?? 1,
+              'studio-creative',
+              input.job.kind.slice(0, 64),
+              input.op.slice(0, 32),
+              JSON.stringify(input.job),
+              'prompt' in input.job ? input.job.prompt.slice(0, 8000) : null,
+              JSON.stringify({ workflowNodeId: input.node.id, runId: input.runId }),
+            ],
+          )
+          payloadPatch.takeId = createdTakeId
+          payloadPatch.providerId = 'studio-creative'
+        }
+        if (needAudio) {
+          payloadPatch.audioReserved = true
+          payloadPatch.sharedAudio = true
+        }
         await c.query('UPDATE studio_tasks SET payload = payload || $2::jsonb WHERE id = $1', [
           task.id,
-          JSON.stringify({ audioReserved: true, sharedAudio: true }),
+          JSON.stringify(payloadPatch),
         ])
+        return { payloadPatch, createdTakeId }
       })
-      task.payload = { ...task.payload, audioReserved: true, sharedAudio: true }
+      task.payload = { ...task.payload, ...prepared.payloadPatch }
+      if (needReserveTake) {
+        task.reservedCredits = price
+        if (prepared.createdTakeId) reservedTakeId = prepared.createdTakeId
+      }
     } catch (err) {
       if (err instanceof HttpError) {
         throw new MediaProviderError(err.code, err.code === 'STUDIO_AUDIO_BUSY', err.message)
@@ -1313,17 +1425,19 @@ async function runCreativeNode(
   if (!out.bytes) {
     throw new MediaProviderError('NO_OUTPUT', false, '创作服务未返回媒体数据')
   }
-  const takeId = await createNodeTakeAndReserve(deps, task, {
-    ownerKind: 'bible',
-    nodeId: input.node.id,
-    runId: input.runId,
-    provider: 'studio-creative',
-    model: input.job.kind,
-    op: input.op,
-    request: input.job as unknown as Record<string, unknown>,
-    prompt: 'prompt' in input.job ? input.job.prompt : null,
-    estCredits: 0n,
-  })
+  const takeId =
+    reservedTakeId ??
+    (await createNodeTakeAndReserve(deps, task, {
+      ownerKind: 'bible',
+      nodeId: input.node.id,
+      runId: input.runId,
+      provider: 'studio-creative',
+      model: input.job.kind,
+      op: input.op,
+      request: input.job as unknown as Record<string, unknown>,
+      prompt: 'prompt' in input.job ? input.job.prompt : null,
+      estCredits: 0n,
+    }))
   const stored = await deps.blobs.put({
     userId: input.userId,
     mime: out.mime,
@@ -1331,7 +1445,7 @@ async function runCreativeNode(
     source: out.bytes,
     ref: { kind: 'take', id: takeId },
   })
-  const commit=musicCommit(out.bytes)
+  const commit = musicCommit(out.bytes)
   const durationMs =
     out.durationMs ??
     (input.mediaKind === 'audio' ? (audioDurationMs(out.mime, out.bytes) ?? undefined) : undefined)
@@ -1339,12 +1453,24 @@ async function runCreativeNode(
     activeTakeId: takeId,
     takeId,
     blobSha: stored.sha,
-    costCredits: 0n,
+    costCredits: price,
     model: input.job.kind,
-    afterCommit:commit ? async ()=>{
-      const saved=await deps.blobs.open(input.userId,stored.sha).catch(()=>null)
-      if(saved)await commit(saved.path,saved.sha)
-    } : undefined,
+    ...(price > 0n
+      ? {
+          creativeCharge: {
+            uid: input.uid,
+            price,
+            jobKind: input.job.kind,
+            provider: providerFor(input.job),
+          },
+        }
+      : {}),
+    afterCommit: commit
+      ? async () => {
+          const saved = await deps.blobs.open(input.userId, stored.sha).catch(() => null)
+          if (saved) await commit(saved.path, saved.sha)
+        }
+      : undefined,
     takeMeta: {
       workflowNodeId: input.node.id,
       runId: input.runId,
@@ -2654,6 +2780,7 @@ async function dispatchWorkflowNode(
       } catch (err) {
         const fallbackReason = !signal.aborted ? flowUpscaleFallbackCode(err) : null
         if (fallbackReason && deps.compose?.configured()) {
+          await releaseFailedCreativeAttempt(deps, task, fallbackReason)
           return runLocalUpscaleNode(deps, task, signal, {
             node,
             runId,
@@ -2858,6 +2985,18 @@ export async function executeWorkflowNodeTask(
   await withLease(deps.pool, task, async (c) => {
     await c.query('SELECT 1 FROM studio_projects WHERE id = $1 FOR UPDATE', [task.projectId])
 
+    let finalCostCredits = outcome.costCredits
+    if (outcome.creativeCharge && outcome.creativeCharge.price > 0n && outcome.takeId) {
+      finalCostCredits = await settleCreativeChargeInTx(c, {
+        uid: outcome.creativeCharge.uid,
+        projectId: task.projectId,
+        takeId: outcome.takeId,
+        price: outcome.creativeCharge.price,
+        jobKind: outcome.creativeCharge.jobKind,
+        provider: outcome.creativeCharge.provider,
+      })
+    }
+
     if (outcome.takeId) {
       await c.query(
         `UPDATE studio_takes
@@ -2869,7 +3008,7 @@ export async function executeWorkflowNodeTask(
         [
           outcome.takeId,
           outcome.blobSha ?? null,
-          outcome.costCredits.toString(),
+          finalCostCredits.toString(),
           outcome.providerRef ? JSON.stringify(outcome.providerRef) : null,
           outcome.model ? outcome.model.slice(0, 64) : null,
           JSON.stringify(outcome.takeMeta ?? { workflowNodeId: nodeId, runId }),
@@ -2877,8 +3016,8 @@ export async function executeWorkflowNodeTask(
       )
     }
 
-    if (outcome.costCredits > 0n || task.reservedCredits > 0n) {
-      await bookTaskCharge(c, task, outcome.costCredits, { release: true })
+    if (finalCostCredits > 0n || task.reservedCredits > 0n) {
+      await bookTaskCharge(c, task, finalCostCredits, { release: true })
     }
 
     const doneLabel = outcome.progressLabel ?? '已完成'
@@ -2905,11 +3044,11 @@ export async function executeWorkflowNodeTask(
       progress: 100,
       progressLabel: doneLabel,
       activeTakeId: outcome.activeTakeId,
-      costCredits: outcome.costCredits.toString(),
+      costCredits: finalCostCredits.toString(),
       runId,
     })
 
-    if (outcome.overReservation || (outcome.costCredits > 0n && (await overBudget(c, task.projectId)))) {
+    if (outcome.overReservation || (finalCostCredits > 0n && (await overBudget(c, task.projectId)))) {
       await appendStudioEvent(c, task.projectId, 'budget.exceeded', {
         nodeId,
         message: '工作流节点实际费用超出了项目预算。',

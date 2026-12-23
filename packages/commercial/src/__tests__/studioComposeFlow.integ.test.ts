@@ -909,6 +909,7 @@ test('Google audio: ordinary user, encrypted pool, idempotent queue, leased gene
   assert.ok(apiKeyServices(true).includes(AUDIO_POOL))
   assert.ok(!apiKeyServices().includes(AUDIO_POOL))
   const { exec, advanceDeps, p, uid, blobs, shots } = await setup([])
+  await query('UPDATE users SET credits = 500 WHERE id = $1', [uid])
   const pool = getPool()
   const privateRunner = await makePersonalRunner({
     isAllowed: () => true,
@@ -1046,6 +1047,7 @@ test('Flow Music: subscription-only queue, no API fallback on pause, isolated au
     '../media-studio/orchestrator/creativeRunner.js'
   )
   const { exec, advanceDeps, p, uid, blobs } = await setup([])
+  await query('UPDATE users SET credits = 500 WHERE id = $1', [uid])
   const pool = getPool()
   const local = await makePersonalRunner({
     isAllowed: () => true,

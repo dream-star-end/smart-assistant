@@ -73,6 +73,13 @@ export interface ContainerApiProxyDeps {
   }) => Promise<void>
 }
 
+const AGENT_BROWSER_API_PATH_RE = /^\/api\/agents\/([A-Za-z0-9._-]{1,64})\/browser(?:\/|$)/
+
+export function extractAgentBrowserAgentId(pathname: string): string | null {
+  const m = AGENT_BROWSER_API_PATH_RE.exec(pathname)
+  return m ? m[1]! : null
+}
+
 export function matchContainerApiProxyRoute(path: string, method: string): boolean {
   return Boolean(matchCommercialContainerApiProxy(path, method))
 }

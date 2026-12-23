@@ -5,6 +5,10 @@ import { randomUUID } from 'node:crypto'
 import { type SongReceipt, parseSongReceipt } from './retention.js'
 import { PRODUCER_BROWSER } from './producer.js'
 import { validSlot, type Slot } from './servicePool.js'
+import {
+  DEFAULT_FLOW_POOL_CONTAINER,
+  assertFlowPoolContainerName,
+} from './poolContainer.js'
 
 const DRIVER = String.raw`
 import os, sys, json, tempfile, subprocess, stat, fcntl
@@ -111,15 +115,22 @@ export interface MusicInput {
   lyrics?: string
 }
 
-function invoke(slot: Slot, input?: MusicInput, signal?: AbortSignal, title = `CJ${randomUUID().replaceAll('-', '')}`): Promise<Buffer> {
+function invoke(
+  slot: Slot,
+  input?: MusicInput,
+  signal?: AbortSignal,
+  title = `CJ${randomUUID().replaceAll('-', '')}`,
+  container = DEFAULT_FLOW_POOL_CONTAINER,
+): Promise<Buffer> {
   if (!validSlot(slot) || (input !== undefined && (!input.sound.trim() || input.sound.length > 2200 ||
     typeof input.instrumental !== 'boolean' || (input.lyrics?.length ?? 0) > 2000)))
     throw new Error('FLOW_MUSIC_INVALID')
+  const safeContainer = assertFlowPoolContainerName(container)
   signal?.throwIfAborted()
   return new Promise((resolve, reject) => {
     const p = execFile(
       '/usr/bin/docker',
-      ['exec', '-i', '--user', '1000', 'oc-v5-u3', '/usr/bin/python3', '-I', '-B', '-c', DRIVER],
+      ['exec', '-i', '--user', '1000', safeContainer, '/usr/bin/python3', '-I', '-B', '-c', DRIVER],
       { encoding: 'buffer', timeout: 300000, maxBuffer: 32 * 1024 * 1024 + 1024, killSignal: 'SIGKILL' },
       (error, bytes) => {
         if (error || signal?.aborted || !bytes.length) reject(new Error('FLOW_MUSIC_UNAVAILABLE'))
@@ -139,9 +150,9 @@ function invoke(slot: Slot, input?: MusicInput, signal?: AbortSignal, title = `C
   })
 }
 
-export async function verifyMusic(slot: Slot) {
+export async function verifyMusic(slot: Slot, container = DEFAULT_FLOW_POOL_CONTAINER) {
   try {
-    return (await invoke(slot)).toString() === 'ok'
+    return (await invoke(slot, undefined, undefined, undefined, container)).toString() === 'ok'
   } catch {
     return false
   }
@@ -156,10 +167,15 @@ export function musicCommit(bytes: Buffer): Commit | undefined {
   return fn
 }
 
-export async function generateMusic(slot: Slot, input: MusicInput, signal: AbortSignal,
-  delivered?: (receipt: SongReceipt, path: string, sha: string) => Promise<void>) {
+export async function generateMusic(
+  slot: Slot,
+  input: MusicInput,
+  signal: AbortSignal,
+  delivered?: (receipt: SongReceipt, path: string, sha: string) => Promise<void>,
+  container = DEFAULT_FLOW_POOL_CONTAINER,
+) {
   const request = `CJ${randomUUID().replaceAll('-', '')}`
-  const bytes = await invoke(slot, input, signal, request)
+  const bytes = await invoke(slot, input, signal, request, container)
   const split = bytes.indexOf(10)
   if (split < 0 || split > 512) throw new Error('FLOW_MUSIC_FORMAT')
   const audio = stripMusicTags(bytes.subarray(split+1))

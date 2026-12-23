@@ -11,6 +11,10 @@ import { createLimitRegistry } from '@openclaude/kernel'
 import { z } from 'zod'
 import { FLOW_JOB_ID_RE, FlowError, type FlowKind, sniffFlowMime } from './protocol.js'
 import { validSlot, type Slot } from './servicePool.js'
+import {
+  DEFAULT_FLOW_POOL_CONTAINER,
+  assertFlowPoolContainerName,
+} from './poolContainer.js'
 
 const _lim = createLimitRegistry()
 _lim.register({
@@ -55,6 +59,7 @@ export type FlowPoolUpscaleRunner = (input: {
   scale: FlowPoolUpscaleScale
   mediaId?: string
   maxFlowCredits?: number
+  container?: string
   signal: AbortSignal
 }) => Promise<{ bytes: Buffer; mime: string }>
 
@@ -468,6 +473,12 @@ export const upscalePooledAsset: FlowPoolUpscaleRunner = async (input) => {
   if (input.signal.aborted) {
     throw new FlowError(409, 'FLOW_UPSCALE_UNAVAILABLE', '超分请求已取消')
   }
+  let container: string
+  try {
+    container = assertFlowPoolContainerName(input.container ?? DEFAULT_FLOW_POOL_CONTAINER)
+  } catch {
+    throw new FlowError(409, 'FLOW_UPSCALE_UNAVAILABLE', '无效的超分容器参数')
+  }
 
   const sealCode = await readFile(
     new URL('../../flow-bridge/project_seal.js', import.meta.url),
@@ -480,7 +491,7 @@ export const upscalePooledAsset: FlowPoolUpscaleRunner = async (input) => {
   const raw = await new Promise<Buffer>((resolve, reject) => {
     const child = spawn(
       '/usr/bin/docker',
-      ['exec', '-i', '--user', '1000', 'oc-v5-u3', '/usr/bin/python3', '-I', '-B', '-c', DRIVER],
+      ['exec', '-i', '--user', '1000', container, '/usr/bin/python3', '-I', '-B', '-c', DRIVER],
       { stdio: ['pipe', 'pipe', 'ignore'] },
     )
 

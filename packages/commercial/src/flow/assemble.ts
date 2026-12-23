@@ -8,6 +8,7 @@ import { rootLogger } from '../logging/logger.js'
 import { createFlowBilling } from './billing.js'
 import { type FlowBridgeHttpHandler, makeFlowBridgeHttpHandler } from './bridgeHttp.js'
 import { FlowServicePool } from './servicePool.js'
+import { flowPoolContainerName } from './poolContainer.js'
 import { FlowBridgeHub } from './hub.js'
 import { parseFlowAllowedUids, resolveFlowPricingConfig } from './protocol.js'
 import { createPgFlowStore } from './store.js'
@@ -35,9 +36,11 @@ export async function createFlowFromConfig(
   })
   const billing = createFlowBilling(pool, pricing)
   const stateRoot = cfg.OC_FLOW_STATE_ROOT ?? FLOW_DEFAULT_STATE_ROOT
+  const poolUid = cfg.OC_FLOW_POOL_UID ?? (personalStudio ? 3 : undefined)
+  const poolContainer = poolUid !== undefined ? flowPoolContainerName(poolUid) : undefined
   let servicePool: FlowServicePool | undefined
   try {
-    if (personalStudio) servicePool = new FlowServicePool(stateRoot)
+    if (poolContainer) servicePool = new FlowServicePool(stateRoot, poolContainer)
   } catch {
     log.error('flow_service_pool_invalid', {})
     return {}
@@ -46,6 +49,8 @@ export async function createFlowFromConfig(
     store,
     billing,
     personalStudio,
+    ...(poolUid !== undefined ? { poolUid } : {}),
+    ...(poolContainer ? { poolContainer } : {}),
     stateRoot,
     servicePool,
     allowedUids: parseFlowAllowedUids(cfg.OC_FLOW_ALLOWED_UIDS),

@@ -150,6 +150,8 @@ function createMemoryWorkflowDb(initial?: {
   projectStatus?: string
   audioUsage?: { mine: number; total: number; pending: number }
   grokDebited?: bigint
+  userCredits?: bigint
+  budgetCredits?: bigint
   legacyShots?: Array<{ id: string; ordinal: number; spec: Record<string, unknown>; status: string; active_take_id: string | null }>
 }) {
   const project = {
@@ -161,11 +163,15 @@ function createMemoryWorkflowDb(initial?: {
     status: initial?.projectStatus ?? 'draft',
     target_sec: 15,
     autonomy: 'max' as const,
-    budget_credits: 5000n,
+    budget_credits: initial?.budgetCredits ?? 5000n,
     spent_credits: 0n,
     reserved_credits: 0n,
     settings: {} as Record<string, unknown>,
   }
+  const wallet = { credits: initial?.userCredits ?? 5000n }
+  const charges = new Map<string, { id: number; costCredits: bigint }>()
+  let nextChargeId = 1
+  let nextLedgerId = 1n
   const nodes = new Map<string, MemNodeRow>((initial?.nodes ?? []).map((n) => [n.id, { ...n }]))
   const edges = new Map<string, MemEdgeRow>((initial?.edges ?? []).map((e) => [e.id, { ...e }]))
   const tasks = new Map<string, MemTaskRow>()
@@ -191,6 +197,43 @@ function createMemoryWorkflowDb(initial?: {
     }
     if (sql.startsWith('SELECT pg_advisory_xact_lock')) {
       return { rows: [], rowCount: 0 }
+    }
+    if (sql.includes('FROM org_memberships m JOIN orgs o') || sql.startsWith('SELECT id::text AS id, period_credits::text AS period_credits FROM user_subscriptions')) {
+      return { rows: [], rowCount: 0 }
+    }
+    if (sql.startsWith('SELECT u.credits::text AS wallet, COALESCE(us.period_credits, 0)::text AS period FROM users u')) {
+      return { rows: [{ wallet: wallet.credits.toString(), period: '0' }], rowCount: 1 }
+    }
+    if (sql.startsWith('SELECT credits::text AS credits FROM users WHERE id = $1 FOR UPDATE')) {
+      return { rows: [{ credits: wallet.credits.toString() }], rowCount: 1 }
+    }
+    if (sql.startsWith('UPDATE users SET credits = $1 WHERE id = $2')) {
+      wallet.credits = BigInt(String(params[0]))
+      return { rows: [], rowCount: 1 }
+    }
+    if (sql.startsWith('INSERT INTO credit_ledger')) {
+      const id = nextLedgerId++
+      return { rows: [{ id: id.toString() }], rowCount: 1 }
+    }
+    if (sql.startsWith('SELECT cost_credits::text AS cost_credits FROM studio_charges WHERE user_id=$1 AND request_id=$2')) {
+      const hit = charges.get(`${params[0]}:${params[1]}`)
+      return hit ? { rows: [{ cost_credits: hit.costCredits.toString() }], rowCount: 1 } : { rows: [], rowCount: 0 }
+    }
+    if (sql.startsWith('INSERT INTO studio_charges(')) {
+      const key = `${params[0]}:${params[2]}`
+      if (charges.has(key)) return { rows: [], rowCount: 0 }
+      const id = nextChargeId++
+      charges.set(key, { id, costCredits: BigInt(String(params[3])) })
+      return { rows: [{ id: String(id) }], rowCount: 1 }
+    }
+    if (sql.startsWith('SELECT COALESCE(SUM(t.reserved_credits), 0)::text AS reserved FROM studio_tasks t JOIN studio_projects p')) {
+      let sum = 0n
+      for (const t of tasks.values()) {
+        if ((t.status === 'queued' || t.status === 'leased') && t.reserved_credits > 0n) {
+          sum += t.reserved_credits
+        }
+      }
+      return { rows: [{ reserved: sum.toString() }], rowCount: 1 }
     }
     if (sql.includes('FROM rate_limit_events')) {
       return { rows: [{ ...audioUsage }], rowCount: 1 }
@@ -470,6 +513,14 @@ function createMemoryWorkflowDb(initial?: {
       if (t) t.payload = { ...t.payload, ...JSON.parse(String(params[1])) }
       return { rows: [], rowCount: t ? 1 : 0 }
     }
+    if (sql.startsWith("UPDATE studio_tasks SET payload = payload - 'takeId' - 'providerId'")) {
+      const t = tasks.get(String(params[0]))
+      if (t) {
+        const { takeId: _dropTake, providerId: _dropProvider, ...next } = t.payload
+        t.payload = next
+      }
+      return { rows: [], rowCount: t ? 1 : 0 }
+    }
     if (sql.startsWith('UPDATE studio_tasks SET status=$4, last_error=$5')) {
       const t = tasks.get(String(params[0]))
       if (t && t.lease_owner === params[1] && t.lease_epoch === params[2] && t.status === 'leased') {
@@ -724,7 +775,7 @@ function createMemoryWorkflowDb(initial?: {
     openCatalog: async () => null,
   } as unknown as StudioBlobStore
 
-  return { pool, project, nodes, edges, tasks, takes, blobs, turns, events, sqlLog, audioUsage, leaseTask, blobStore }
+  return { pool, project, wallet, charges, nodes, edges, tasks, takes, blobs, turns, events, sqlLog, audioUsage, leaseTask, blobStore }
 }
 
 function makeFakeImageProvider(id: string, costCredits = 10n): MediaProvider {
@@ -2325,6 +2376,10 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
         assert.equal(out?.scale, '4k')
         assert.equal(out?.mediaKind, 'image')
         assert.equal(db.audioUsage.mine, 0)
+        assert.equal(db.project.spent_credits, 20n, 'Flow AI upscale charges 20 credits')
+        assert.equal(db.project.reserved_credits, 0n)
+        assert.equal(db.wallet.credits, 4980n)
+        assert.equal(db.charges.size, 1)
       }
 
       // 2. Flow pool returns FLOW_UPSCALE_EXPIRED -> seamless fallback to local FFmpeg with fallbackReason
@@ -3033,5 +3088,189 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
     assert.equal(done?.event, 'turn_done')
     assert.equal(done?.data.status, 'done')
     assert.equal(done?.data.error, undefined)
+  })
+
+  it('OCV5-1564: DAG runCreativeNode enforces balance pre-check, project budget, fixed-credit settlement, and 0-debit release on failure', async () => {
+    const emptyProviders = makeFakeRegistry([])
+    const ttsId = 'ffffffff-0001-4000-8000-000000000001'
+    const musicId = 'ffffffff-0002-4000-8000-000000000002'
+
+    // 1. Insufficient balance (< 10 credits) -> ERR_INSUFFICIENT_CREDITS before upstream creative.run & reserveAudio
+    {
+      const db = createMemoryWorkflowDb({ userCredits: 5n })
+      const store = new StudioWorkflowStore(db.pool)
+      await store.patchGraph(USER_ID, PROJECT_ID, {
+        upsertNodes: [
+          { id: ttsId, kind: 'gen_tts', label: '配音', position: { x: 0, y: 0 }, config: { text: '穷人配音', channel: 'gemini' } },
+        ],
+        upsertEdges: [],
+      })
+      let runCalls = 0
+      const runRes = await enqueueWorkflowRun({
+        pool: db.pool,
+        store,
+        providers: emptyProviders,
+        userId: USER_ID,
+        projectId: PROJECT_ID,
+        mode: 'single',
+        nodeId: ttsId,
+      })
+      const task = db.leaseTask(runRes.taskIds[0]!)
+      await assert.rejects(
+        executeWorkflowNodeTask(
+          {
+            pool: db.pool,
+            providers: emptyProviders,
+            blobs: db.blobStore,
+            creative: {
+              allowed: () => true,
+              capabilities: () => ({ sharedAudio: true, audioReady: true, engine: false, edge: true, sfx: false, upscale: false }),
+              run: async () => {
+                runCalls++
+                return { bytes: Buffer.from('wav'), mime: 'audio/wav', durationMs: 1000 }
+              },
+            },
+            systemVoices: async () => [],
+          },
+          task,
+          new AbortController().signal,
+        ),
+        { code: 'ERR_INSUFFICIENT_CREDITS', retryable: false },
+      )
+      assert.equal(runCalls, 0, 'must not call upstream creative.run when balance is insufficient')
+      assert.equal(db.audioUsage.mine, 0, 'must not burn sharedAudio quota when balance is insufficient')
+      assert.equal(db.project.reserved_credits, 0n)
+      assert.equal(db.wallet.credits, 5n)
+    }
+
+    // 2. Project budget < price (20n for music) -> BUDGET_EXCEEDED before upstream call
+    {
+      const db = createMemoryWorkflowDb({ userCredits: 500n, budgetCredits: 15n })
+      const store = new StudioWorkflowStore(db.pool)
+      await store.patchGraph(USER_ID, PROJECT_ID, {
+        upsertNodes: [
+          { id: musicId, kind: 'gen_music', label: '配乐', position: { x: 0, y: 0 }, config: { prompt: '雨夜钢琴', channel: 'flow-music' } },
+        ],
+        upsertEdges: [],
+      })
+      let runCalls = 0
+      const runRes = await enqueueWorkflowRun({
+        pool: db.pool,
+        store,
+        providers: emptyProviders,
+        userId: USER_ID,
+        projectId: PROJECT_ID,
+        mode: 'single',
+        nodeId: musicId,
+      })
+      const task = db.leaseTask(runRes.taskIds[0]!)
+      await assert.rejects(
+        executeWorkflowNodeTask(
+          {
+            pool: db.pool,
+            providers: emptyProviders,
+            blobs: db.blobStore,
+            creative: {
+              allowed: () => true,
+              capabilities: () => ({
+                sharedAudio: true,
+                audioReady: true,
+                subscriptionMusic: true,
+                engine: false,
+                edge: true,
+                sfx: false,
+                upscale: false,
+              }),
+              run: async () => {
+                runCalls++
+                return { bytes: Buffer.from('mp3'), mime: 'audio/mpeg', durationMs: 30000 }
+              },
+            },
+            systemVoices: async () => [],
+          },
+          task,
+          new AbortController().signal,
+        ),
+        { code: 'BUDGET_EXCEEDED', retryable: false },
+      )
+      assert.equal(runCalls, 0)
+      assert.equal(db.project.reserved_credits, 0n)
+    }
+
+    // 3. Successful gen_tts (10n) debits wallet, records studio_charges, and books project spent_credits;
+    //    Failed gen_music (20n) via failWorkflowNodeTask releases reservation with 0 debit.
+    {
+      const db = createMemoryWorkflowDb({ userCredits: 50n })
+      const store = new StudioWorkflowStore(db.pool)
+      await store.patchGraph(USER_ID, PROJECT_ID, {
+        upsertNodes: [
+          { id: ttsId, kind: 'gen_tts', label: '配音', position: { x: 0, y: 0 }, config: { text: '测试收费配音', channel: 'gemini' } },
+          { id: musicId, kind: 'gen_music', label: '配乐', position: { x: 200, y: 0 }, config: { prompt: '失败配乐', channel: 'flow-music' } },
+        ],
+        upsertEdges: [],
+      })
+      const deps: ExecuteDeps = {
+        pool: db.pool,
+        providers: emptyProviders,
+        blobs: db.blobStore,
+        creative: {
+          allowed: () => true,
+          capabilities: () => ({
+            sharedAudio: true,
+            audioReady: true,
+            subscriptionMusic: true,
+            engine: false,
+            edge: true,
+            sfx: false,
+            upscale: false,
+          }),
+          run: async (_uid, job) => {
+            if (job.kind === 'music') throw new Error('UPSTREAM_MUSIC_BOOM')
+            return { bytes: Buffer.from('wav'), mime: 'audio/wav', durationMs: 1500 }
+          },
+        },
+        systemVoices: async () => [],
+      }
+
+      const okRun = await enqueueWorkflowRun({
+        pool: db.pool,
+        store,
+        providers: emptyProviders,
+        userId: USER_ID,
+        projectId: PROJECT_ID,
+        mode: 'single',
+        nodeId: ttsId,
+      })
+      const okTask = db.leaseTask(okRun.taskIds[0]!)
+      await executeWorkflowNodeTask(deps, okTask, new AbortController().signal)
+      assert.equal(db.wallet.credits, 40n)
+      assert.equal(db.project.spent_credits, 10n)
+      assert.equal(db.project.reserved_credits, 0n)
+      assert.equal(db.charges.size, 1)
+
+      const failRun = await enqueueWorkflowRun({
+        pool: db.pool,
+        store,
+        providers: emptyProviders,
+        userId: USER_ID,
+        projectId: PROJECT_ID,
+        mode: 'single',
+        nodeId: musicId,
+      })
+      const failTask = db.leaseTask(failRun.taskIds[0]!)
+      let caught: unknown
+      try {
+        await executeWorkflowNodeTask(deps, failTask, new AbortController().signal)
+      } catch (err) {
+        caught = err
+      }
+      assert.ok(caught instanceof Error && caught.message === 'UPSTREAM_MUSIC_BOOM')
+      assert.equal(db.project.reserved_credits, 20n, 'reserved before failure cleanup')
+      await failWorkflowNodeTask(deps, failTask, caught)
+      assert.equal(db.project.reserved_credits, 0n, 'reservation released on failure')
+      assert.equal(db.wallet.credits, 40n, '0 debit on failure')
+      assert.equal(db.project.spent_credits, 10n)
+      assert.equal(db.charges.size, 1)
+    }
   })
 })

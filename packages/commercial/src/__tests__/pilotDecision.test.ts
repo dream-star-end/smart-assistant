@@ -112,8 +112,10 @@ test('real HTTP bearer, active account, capability negotiation and POST; no prod
   const r=await post(sample);assert.equal(r.status,200)
   const data=await r.json() as {proposal:unknown};assert.deepEqual(data.proposal,proposal)
   deps.isSelfhostV5=false
+  const commercialRes=await post(sample);assert.equal(commercialRes.status,200)
+  deps.pilotEnabled=false
   assert.equal((await post(sample)).status,404)
-  assert.equal(calls,1)
+  assert.equal(calls,2)
 })
 
 test('invalid/truncated proposal abandons billing without charging and preserves per-task step quota; output budget >= 3072',async t=>{
