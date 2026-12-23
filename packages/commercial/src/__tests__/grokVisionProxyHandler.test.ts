@@ -13,6 +13,7 @@ import {
 import type { UserModelAuthz } from "../auth/userModelAuthz.js";
 import type { StaticProviderKeys } from "@openclaude/protocol";
 import {
+  GROK_VISION_HTTP_MAX_PROMPT_CHARS,
   GROK_VISION_JOURNAL_SOURCE,
   GROK_VISION_MAX_IMAGE_BYTES,
   GROK_VISION_UPSTREAM,
@@ -1361,5 +1362,26 @@ describe("grok vision handler", () => {
     });
     assert.equal(staticBodies.length, 2);
     assert.equal("system" in staticBodies[1]!, false);
+  });
+
+  it("OCV5-1560: container HTTP vision handler accepts long audit prompts (>8000 chars) up to GROK_VISION_HTTP_MAX_PROMPT_CHARS and rejects above cap", async () => {
+    const h = harness();
+    const longAuditPrompt = "科研图表审稿核验清单：检查坐标轴刻度、误差棒与图注一致性。".repeat(1_200);
+    assert.ok(longAuditPrompt.length > 8_000 && longAuditPrompt.length <= GROK_VISION_HTTP_MAX_PROMPT_CHARS);
+
+    const ok = await h.run({ image: BODY.image, prompt: longAuditPrompt });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(ok.json, { text: "785941", model: "grok-build" });
+    const sent = JSON.parse(h.calls.upstream[0]!.init.body);
+    assert.equal(sent.input[0].content[1].text, longAuditPrompt);
+
+    const hOver = harness();
+    const over = await hOver.run({
+      image: BODY.image,
+      prompt: "x".repeat(GROK_VISION_HTTP_MAX_PROMPT_CHARS + 1),
+    });
+    assert.equal(over.status, 400);
+    assert.equal(over.json.error.code, "BAD_BODY");
+    assert.deepEqual(hOver.events, []);
   });
 });
