@@ -6,6 +6,7 @@ import type { Pool } from 'pg'
 import { InMemoryPreCheckRedis } from '../billing/preCheck.js'
 import { PricingCache } from '../billing/pricing.js'
 import {
+  GROK_RUNNER_MAX_PROMPT_CHARS,
   GrokRunError,
   __resetGrokVisionRateState,
   makeGrokRunner,
@@ -357,5 +358,54 @@ describe('director model selection', () => {
       (err: unknown) => err instanceof GrokRunError && err.code === 'BAD_BODY',
     )
     assert.deepEqual(h.events, [])
+  })
+
+  it('OCV5-1558: allows master-side prompts > 8000 chars up to GROK_RUNNER_MAX_PROMPT_CHARS while keeping container vision capped at 8000', async () => {
+    const h = harness()
+    const directorPrompt = '仙侠巨构场景工作流说明：'.repeat(1000)
+    assert.ok(directorPrompt.length > 8_000 && directorPrompt.length <= GROK_RUNNER_MAX_PROMPT_CHARS)
+
+    const ok = await h.run({
+      userId: 7n,
+      containerId: null,
+      requestId: 'director-long-prompt',
+      prompt: directorPrompt,
+      billTo: 'platform',
+    })
+    assert.equal(ok.text, '785941')
+    assert.equal(h.bodies.length, 1)
+    assert.ok(h.bodies[0]!.includes(directorPrompt))
+
+    await assert.rejects(
+      () =>
+        h.run({
+          userId: 7n,
+          containerId: null,
+          requestId: 'director-too-long',
+          prompt: 'x'.repeat(GROK_RUNNER_MAX_PROMPT_CHARS + 1),
+          billTo: 'platform',
+        }),
+      (err: unknown) =>
+        err instanceof GrokRunError &&
+        err.status === 400 &&
+        err.code === 'BAD_BODY' &&
+        err.message === `prompt must be 1..${GROK_RUNNER_MAX_PROMPT_CHARS} chars`,
+    )
+
+    await assert.rejects(
+      () =>
+        h.run({
+          userId: 7n,
+          containerId: 42n,
+          requestId: 'container-too-long',
+          prompt: 'x'.repeat(8_001),
+          billTo: 'platform',
+        }),
+      (err: unknown) =>
+        err instanceof GrokRunError &&
+        err.status === 400 &&
+        err.code === 'BAD_BODY' &&
+        err.message === 'prompt must be 1..8000 chars',
+    )
   })
 })

@@ -22,6 +22,7 @@
 
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { createLimitRegistry } from "@openclaude/kernel";
 import {
   ANTIGRAVITY_DEFAULT_STRONG_MODEL,
   antigravityCliModelId,
@@ -103,6 +104,19 @@ export const GROK_VISION_JOURNAL_SOURCE = "vision_grok";
 export const GROK_VISION_MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 const MAX_BODY_BYTES = 9 * 1024 * 1024;
 const MAX_PROMPT_CHARS = 8_000;
+const _visionLimits = createLimitRegistry();
+_visionLimits.register({
+  id: "grok_runner.master_prompt_chars",
+  domain: "commercial.grok_vision",
+  tier: "L2_budget",
+  unit: "chars",
+  rationale:
+    "Master-side callers (Media Studio director/orchestrator, Desktop Pilot) bundle system protocol, DAG workspace state, history, and tool traces into one prompt.",
+  onHit: "fail_loud",
+  owner: "commercial-studio",
+  value: 64_000,
+});
+export const GROK_RUNNER_MAX_PROMPT_CHARS = _visionLimits.resolve("grok_runner.master_prompt_chars");
 const UPSTREAM_TIMEOUT_MS = 90_000;
 // Reasoning tokens count against the output cap, so leave room above the
 // 1024-token answer the previous backend allowed.
@@ -1090,8 +1104,10 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
     if (billingRequestId.length < 1 || billingRequestId.length > 128) {
       throw new GrokRunError(400, "BAD_BODY", "request id must be 1..128 chars");
     }
-    if (input.prompt.length < 1 || input.prompt.length > MAX_PROMPT_CHARS) {
-      throw new GrokRunError(400, "BAD_BODY", "prompt must be 1..8000 chars");
+    const maxPromptChars =
+      containerId === null ? GROK_RUNNER_MAX_PROMPT_CHARS : MAX_PROMPT_CHARS;
+    if (input.prompt.length < 1 || input.prompt.length > maxPromptChars) {
+      throw new GrokRunError(400, "BAD_BODY", `prompt must be 1..${maxPromptChars} chars`);
     }
     if (input.image) {
       const bytes = Buffer.from(input.image.data, "base64");

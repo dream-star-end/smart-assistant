@@ -8,7 +8,17 @@ import { describe, it } from 'node:test'
 import type { Pool, PoolClient } from 'pg'
 import sharp from 'sharp'
 
-import type { GrokRunInput, GrokRunner } from '../grok/visionProxy.js'
+import { CAPABILITY_SCHEMA_VERSION, ModelCatalogSnapshot } from '../billing/modelCatalog.js'
+import { InMemoryPreCheckRedis } from '../billing/preCheck.js'
+import { PricingCache } from '../billing/pricing.js'
+import {
+  GROK_RUNNER_MAX_PROMPT_CHARS,
+  STUDIO_CODEX_DIRECTOR,
+  makeGrokRunner,
+  type GrokRunInput,
+  type GrokRunner,
+} from '../grok/visionProxy.js'
+import { PUBLIC_VISION_AUTHZ } from './helpers/grokVisionFixtures.js'
 import type { StudioBlobStore } from '../media-studio/blobs.js'
 import type { ComposeOp, ComposeSpec } from '../media-studio/compose/spec.js'
 import type { ComposeRunnerLike } from '../media-studio/orchestrator/compose.js'
@@ -18,6 +28,7 @@ import type { MediaProvider, MediaRequest, MediaResult } from '../media-studio/p
 import type { StudioTask } from '../media-studio/queue.js'
 import {
   DirectorTagStreamParser,
+  buildDirectorPrompt,
   streamStudioDirector,
 } from '../media-studio/workflow/directorStream.js'
 import {
@@ -2377,5 +2388,165 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
     } finally {
       await rm(tmp, { recursive: true, force: true })
     }
+  })
+
+  it('OCV5-1558: streamStudioDirector succeeds through real makeGrokRunner when templated DAG canvas pushes prompt past 8000 chars', async () => {
+    const db = createMemoryWorkflowDb()
+    const store = new StudioWorkflowStore(db.pool)
+    // Apply built-in multi-shot continuity template (10+ nodes & edges) so workspaceSummary + protocol > 8000 chars.
+    await store.applyTemplate(USER_ID, PROJECT_ID, 'builtin-short-film', true)
+    // Enrich node configs slightly like a real edited project to guarantee > 8000 chars on round 0.
+    const existing = await store.getGraph(USER_ID, PROJECT_ID)
+    await store.patchGraph(USER_ID, PROJECT_ID, {
+      upsertNodes: existing.nodes.map((n, i) => ({
+        id: n.id,
+        config: {
+          ...n.config,
+          prompt: `镜头 ${i + 1}：电影级构图、细腻光影层次与大气透视，超高清细节参考说明`,
+        },
+      })),
+    })
+
+    const modelId = STUDIO_CODEX_DIRECTOR
+    const snapshot = new ModelCatalogSnapshot({
+      entries: [
+        {
+          entryId: 1,
+          modelId,
+          engine: 'codex',
+          providerId: 'codex',
+          upstreamModelId: null,
+          contextWindow: 256_000,
+          state: 'active',
+          lockVersion: 1,
+          capabilityProfile: {
+            supportsVision: true,
+            reasoning: { supported: ['xhigh'], codexModelDefault: 'xhigh' },
+            ccb: { capabilityZero: false, supportsThinking: false },
+          },
+          capabilitySchemaVersion: CAPABILITY_SCHEMA_VERSION,
+        },
+      ],
+      aliases: new Map(),
+      pricing: new Map([
+        [
+          modelId,
+          {
+            modelId,
+            displayName: 'Astra',
+            inputPerMtok: 250n,
+            outputPerMtok: 1500n,
+            cacheReadPerMtok: 25n,
+            cacheWritePerMtok: 0n,
+            multiplier: '1.000',
+            visibility: 'public',
+            sortOrder: 0,
+            defaultEffort: 'xhigh',
+          },
+        ],
+      ]),
+      securityEpoch: 1n,
+    })
+
+    let seenPromptLen = 0
+    const realRunner = makeGrokRunner({
+      getPool: () => db.pool,
+      preCheckRedis: new InMemoryPreCheckRedis(),
+      pricing: new PricingCache(),
+      catalog: { assertFresh: async () => snapshot },
+      loadUserModelAuthz: async () => PUBLIC_VISION_AUTHZ,
+      hasCodexDirectorAccount: async () => true,
+      preCheckWithCostFn: (async (_r: unknown, input: { maxCost: bigint; userId: bigint; requestId: string }) => ({
+        maxCost: input.maxCost,
+        balance: 10_000n,
+        capped: false,
+        originalMaxCost: input.maxCost,
+        reservation: { userId: String(input.userId), requestId: input.requestId },
+      })) as any,
+      startInflightJournalFn: (async () => true) as any,
+      settleDurableCodexBillingFn: (async () => 'committed') as any,
+      abortInflightJournalFn: (async () => true) as any,
+      releasePreCheckFn: (async () => {}) as any,
+      runCodexDirector: async (inp) => {
+        seenPromptLen = inp.prompt.length
+        const reply = '好的，已规划仙侠巨构场景制作工作流。'
+        await inp.onDelta?.(reply)
+        return {
+          text: reply,
+          usage: {
+            input_tokens: 2400,
+            output_tokens: 40,
+            reasoning_output_tokens: 10,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 0,
+          },
+        }
+      },
+    })
+
+    const sse = makeFakeSseResponse()
+    await streamStudioDirector({
+      res: sse.res,
+      pool: db.pool,
+      store,
+      providers: makeFakeRegistry([makeFakeImageProvider('gpt-image')]),
+      grok: realRunner,
+      userId: USER_ID,
+      projectId: PROJECT_ID,
+      model: modelId,
+      text: '把当前工作流改成仙侠巨构场景制作',
+    })
+
+    assert.ok(seenPromptLen > 8_000, `expected built director prompt > 8000 chars, got ${seenPromptLen}`)
+    assert.ok(seenPromptLen <= GROK_RUNNER_MAX_PROMPT_CHARS)
+    const frames = sse.parseEvents()
+    const done = frames.at(-1)
+    assert.equal(done?.event, 'turn_done')
+    assert.equal(done?.data.status, 'done')
+    assert.equal(done?.data.error, undefined)
+    assert.match(String(done?.data.text), /仙侠巨构场景制作/)
+  })
+
+  it('OCV5-1558: buildDirectorPrompt bounds extreme canvases, history, and tool traces within GROK_RUNNER_MAX_PROMPT_CHARS while preserving current instruction and latest tool result', () => {
+    const hugeWorkspace = Array.from(
+      { length: 220 },
+      (_, i) =>
+        `- [aaaaaaaa-0000-4000-8000-${String(i).padStart(12, '0')}] (gen_image) 「巨构镜头 ${i + 1}」 status=succeeded config=${JSON.stringify({ prompt: '云海仙山悬浮巨构青铜古殿'.repeat(12) })}`,
+    ).join('\n')
+    const recentTurns = Array.from({ length: 6 }, (_, i) => ({
+      id: `turn-${i}`,
+      projectId: PROJECT_ID,
+      role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+      text: `第 ${i + 1} 轮历史记录：${'细节调整说明'.repeat(120)}`,
+      references: [],
+      steps: [],
+      status: 'done' as const,
+      model: STUDIO_CODEX_DIRECTOR,
+      costCredits: '0',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    }))
+    const toolTrace = Array.from({ length: 12 }, (_, i) => ({
+      call: { tool: 'inspect_workspace' as const, args: { step: i + 1, note: 'x'.repeat(200) } },
+      result: {
+        ok: true,
+        summary: `工具步骤 ${i + 1} 完成`,
+        detail: `工具详情 ${i + 1}：${'画布返回数据'.repeat(180)}`,
+      },
+    }))
+
+    const userMessage = '把当前工作流改成仙侠巨构场景制作，保留主角锚点并统一电影影调'
+    const prompt = buildDirectorPrompt({
+      workspaceSummary: hugeWorkspace,
+      recentTurns,
+      userMessage,
+      toolTrace,
+      round: 3,
+    })
+
+    assert.ok(prompt.length <= GROK_RUNNER_MAX_PROMPT_CHARS, `prompt length ${prompt.length} exceeded cap`)
+    assert.ok(prompt.includes(userMessage), 'must preserve current user instruction intact')
+    assert.ok(prompt.includes('工具步骤 12 完成'), 'must preserve latest tool trace result')
+    assert.ok(prompt.includes('画布状态较长已截断'), 'must mark truncated workspace summary')
   })
 })
