@@ -24,14 +24,14 @@ import {
   hasProjectedDelegatesForParent,
   mergeProjectedDelegatesIntoSwarmSnapshot,
   subscribeProjectedDelegatesForParent,
-} from '../delegate/swarmProjection.js'
+} from '../execEnv/swarmProjection.js'
 import type { TurnParams } from '../engine/engineAdapter.js'
 import type { TurnToolEntry } from '../engine/engineEvents.js'
 import {
   lookupRemoteSwarmMcpContext,
   lookupRemoteSwarmRuntimeForSession,
   remoteSwarmLocationForSession,
-} from '../remoteSwarmRuntime.js'
+} from './swarmMcpContext.js'
 import { isContractRemoteSwarmToolName } from './driverContract.js'
 
 export function isRemoteSwarmToolName(toolName: string): boolean {

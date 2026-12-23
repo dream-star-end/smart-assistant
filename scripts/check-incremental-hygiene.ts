@@ -1,20 +1,26 @@
 #!/usr/bin/env -S npx tsx
 /**
- * Fast (<1s) Incremental Anti-Rot Hygiene Gate (W3-2).
+ * Fast (<2s) Incremental Anti-Rot Hygiene Gate (W3-2 + OCV5-1562).
  *
  * Strictly incremental — ONLY checks files/lines introduced in the current diff
  * relative to `--base <ref>` (auto-detecting `origin/feat/v5-aurora-rewrite`, fallback `HEAD~1`).
  * Never penalizes untouched legacy files or pre-existing lines.
  *
+ * Production scope: `packages/<pkg>/src/**`, `packages/channels/<ch>/src/**`,
+ * `apps/<app>/src/**`, and `apps/<app>/entry/src/**` (`.ts/.tsx/.mts/.mjs`, excluding tests/d.ts/generated).
+ *
  * Rules:
- *   1. `INC-UNMAPPED-MODULE`: Every newly added production TS/TSX file under
- *      `packages/<pkg>/src/**` (or `packages/channels/<ch>/src/**`) must match
- *      at least one module in `arch/modules.json` (0 new `R1-unmapped`).
- *      When unmapped, prints the closest suggested module(s) by path prefix.
- *   2. `INC-EMPTY-CATCH`: Every newly added (`+`) line in modified/added production
- *      TS/TSX files must not introduce an uncommented empty `catch {}` block.
- *      Explicitly commented swallows (e.g. `catch { /* ignore *\/ }`,
- *      `catch { /* best-effort *\/ }`, `catch { // intentionally ignored }`) are allowed.
+ *   1. `INC-UNMAPPED-MODULE`: Every newly added production file must match at least one
+ *      module in `arch/modules.json` (0 new `R1-unmapped`).
+ *   2. `INC-NEW-FILE-SIZE`: Every newly added (`A`) production file must not exceed 800 lines.
+ *   3. `INC-EMPTY-CATCH`: Every newly added (`+`) line in modified/added production files
+ *      must not introduce an uncommented empty `catch {}` block.
+ *   4. `INC-BILLING-SQL`: Newly added lines outside modules carrying the `billing-sql`
+ *      authority must not introduce raw billing-table DML (`R3-billing-sql`).
+ *   5. `INC-INTRAMODULE-BOUNDARY`: Modified/added production files must not introduce
+ *      subdomain boundary violations (`R2-intramodule-boundary`).
+ *   6. `INC-FILE-CYCLE`: Modified/added production files must not introduce file-level
+ *      circular value imports (`R2-file-cycle`).
  *
  * Usage:
  *   npx tsx scripts/check-incremental-hygiene.ts [--root <repo>] [--base <ref>]
@@ -27,11 +33,39 @@ import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import ts from 'typescript'
-import { globToRegExp, specificity } from './lib/archMapUpgrades.js'
+import {
+  CachedImportResolver,
+  MODULES_PATH,
+  type ModuleRule,
+  NEW_FILE_MAX_LINES,
+  type ValueImportEdge,
+  countSourceLines,
+  extractValueImports,
+  findIntramoduleViolationsInFile,
+  findNewBillingSqlInSource,
+  findNewFileCycles,
+  isProductionSourceFile,
+  loadArchModel,
+  matchModule,
+  parseSourceFile,
+} from './lib/incrementalHygieneArch.js'
 
-export const MODULES_PATH = 'arch/modules.json'
+export {
+  MODULES_PATH,
+  NEW_FILE_MAX_LINES,
+  countSourceLines,
+  findNewBillingSqlInSource,
+  isProductionSourceFile,
+  matchModule,
+}
 
-export type HygieneRuleId = 'INC-UNMAPPED-MODULE' | 'INC-EMPTY-CATCH'
+export type HygieneRuleId =
+  | 'INC-UNMAPPED-MODULE'
+  | 'INC-NEW-FILE-SIZE'
+  | 'INC-EMPTY-CATCH'
+  | 'INC-BILLING-SQL'
+  | 'INC-INTRAMODULE-BOUNDARY'
+  | 'INC-FILE-CYCLE'
 
 export interface HygieneViolation {
   rule: HygieneRuleId
@@ -49,67 +83,13 @@ export interface IncrementalHygieneResult {
   violations: HygieneViolation[]
 }
 
-interface ModuleRule {
-  id: string
-  glob: string
-  re: RegExp
-  score: number
-  prefix: string
-}
-
-interface ModulesJson {
-  schema: number
-  modules: Record<string, { layer: string; match: string[]; scope?: string[] }>
-}
-
-const EXCLUDE_RE = [
-  /(^|\/)(node_modules|dist|dist-types|build|coverage|generated|__fixtures__|fixtures|__snapshots__|__tests__|__smoke__|test|tests|browser-tests|vendor)\//,
-  /\.d\.[cm]?ts$/,
-  /\.(test|spec|integ\.test|node-test)\.[cm]?tsx?$/,
-]
-
+/** Backward-compatible alias for `isProductionSourceFile` (now also covers `apps/<app>/src/**` & `.mjs`). */
 export function isPackageProductionTsFile(relPath: string): boolean {
-  const norm = relPath.replace(/\\/g, '/').replace(/^\.\//, '')
-  if (!/^packages\/(?:channels\/[^/]+|[^/]+)\/src\/.+\.(?:ts|tsx|mts)$/.test(norm)) {
-    return false
-  }
-  return !EXCLUDE_RE.some((re) => re.test(norm))
+  return isProductionSourceFile(relPath)
 }
 
 export function loadModuleRules(root: string): ModuleRule[] {
-  const abs = path.join(root, MODULES_PATH)
-  if (!existsSync(abs)) {
-    throw new Error(`missing ${MODULES_PATH}`)
-  }
-  const raw = JSON.parse(readFileSync(abs, 'utf8')) as ModulesJson
-  if (!raw || raw.schema !== 1 || !raw.modules || typeof raw.modules !== 'object') {
-    throw new Error(`invalid ${MODULES_PATH}: expected { schema: 1, modules: {...} }`)
-  }
-  const rules: ModuleRule[] = []
-  for (const [id, def] of Object.entries(raw.modules)) {
-    if (!Array.isArray(def.match)) continue
-    for (const glob of def.match) {
-      const star = glob.indexOf('*')
-      const prefix = star >= 0 ? glob.slice(0, star) : glob
-      rules.push({
-        id,
-        glob,
-        re: globToRegExp(glob),
-        score: specificity(glob),
-        prefix,
-      })
-    }
-  }
-  return rules
-}
-
-export function matchModule(rules: readonly ModuleRule[], file: string): string | null {
-  let best: { id: string; score: number } | null = null
-  for (const r of rules) {
-    if (!r.re.test(file)) continue
-    if (!best || r.score > best.score) best = { id: r.id, score: r.score }
-  }
-  return best?.id ?? null
+  return loadArchModel(root).rules
 }
 
 function commonPathPrefixLen(a: string, b: string): number {
@@ -211,15 +191,11 @@ export function findNewEmptyCatchesInSource(
   filePath: string,
   sourceText: string,
   addedLines: ReadonlySet<number> | null,
+  parsedSf?: ts.SourceFile,
 ): Array<{ line: number; snippet: string }> {
+  if (!/\bcatch\b/.test(sourceText)) return []
   const isTsx = /\.tsx$/i.test(filePath)
-  const sf = ts.createSourceFile(
-    filePath,
-    sourceText,
-    ts.ScriptTarget.Latest,
-    true,
-    isTsx ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-  )
+  const sf = parsedSf ?? parseSourceFile(filePath, sourceText)
   const hits: Array<{ line: number; snippet: string }> = []
   const lines = sourceText.split('\n')
 
@@ -242,9 +218,7 @@ export function findNewEmptyCatchesInSource(
       }
 
       if (touchesAdded) {
-        // Slice strictly inside `{ ... }`
         const inner = sourceText.slice(blockStart + 1, Math.max(blockStart + 1, blockEnd - 1))
-        // Also check trailing comment on the closing `}` line (e.g. `} // best-effort`)
         const endLineText = lines[endLine - 1] ?? ''
         const endCol = sf.getLineAndCharacterOfPosition(blockEnd).character
         const trailing = endLineText.slice(endCol)
@@ -334,17 +308,26 @@ export function checkIncrementalHygiene(opts: {
   }
 
   const compareBase = resolveMergeBase(root, baseRef, headRef ?? 'HEAD')
-  const rules = loadModuleRules(root)
+  const model = loadArchModel(root)
+  const rules = model.rules
+
+  const scopeDirs: string[] = []
+  if (existsSync(path.join(root, 'packages'))) scopeDirs.push('packages')
+  if (existsSync(path.join(root, 'apps'))) scopeDirs.push('apps')
+  if (scopeDirs.length === 0) {
+    return { baseRef, headRef, checkedAddedFiles: 0, checkedDiffFiles: 0, violations: [] }
+  }
 
   const nameStatusArgs = headRef
-    ? ['diff', '--name-status', '--diff-filter=AM', `${compareBase}..${headRef}`, '--', 'packages']
-    : ['diff', '--name-status', '--diff-filter=AM', compareBase, '--', 'packages']
+    ? ['diff', '--name-status', '--diff-filter=AMR', `${compareBase}..${headRef}`, '--', ...scopeDirs]
+    : ['diff', '--name-status', '--diff-filter=AMR', compareBase, '--', ...scopeDirs]
   const nsRes = runGit(root, nameStatusArgs)
   if (nsRes.status !== 0) {
     throw new Error(`git diff --name-status failed: ${nsRes.stderr.trim()}`)
   }
 
   const addedFiles = new Set<string>()
+  const renamedFiles = new Map<string, string>() // newPath -> oldPath
   const modifiedFiles = new Set<string>()
   for (const line of nsRes.stdout.split('\n')) {
     const trimmed = line.trim()
@@ -352,26 +335,62 @@ export function checkIncrementalHygiene(opts: {
     const parts = trimmed.split('\t')
     const status = parts[0] ?? ''
     const filePath = parts[parts.length - 1] ?? ''
-    if (!filePath || !isPackageProductionTsFile(filePath)) continue
-    if (status.startsWith('A')) addedFiles.add(filePath)
-    else if (status.startsWith('M')) modifiedFiles.add(filePath)
+    if (!filePath || !isProductionSourceFile(filePath)) continue
+    if (status.startsWith('A')) {
+      addedFiles.add(filePath)
+    } else if (status.startsWith('R')) {
+      const oldPath = parts[1] ?? filePath
+      renamedFiles.set(filePath, oldPath)
+      modifiedFiles.add(filePath)
+    } else if (status.startsWith('M')) {
+      modifiedFiles.add(filePath)
+    }
   }
 
   // Include untracked files when checking the working tree (no explicit --head)
   if (!headRef) {
-    const untrackedRes = runGit(root, ['ls-files', '--others', '--exclude-standard', '--', 'packages'])
+    const untrackedRes = runGit(root, [
+      'ls-files',
+      '--others',
+      '--exclude-standard',
+      '--',
+      ...scopeDirs,
+    ])
     if (untrackedRes.status === 0) {
       for (const line of untrackedRes.stdout.split('\n')) {
         const rel = line.trim()
-        if (rel && isPackageProductionTsFile(rel)) addedFiles.add(rel)
+        if (rel && isProductionSourceFile(rel)) addedFiles.add(rel)
       }
     }
   }
 
   const violations: HygieneViolation[] = []
+  const headTextCache = new Map<string, string | null>()
+  const readHeadFile = (relPath: string): string | null => {
+    if (headTextCache.has(relPath)) return headTextCache.get(relPath) ?? null
+    let text: string | null = null
+    if (headRef) {
+      text = readFileAtRef(root, headRef, relPath)
+    } else {
+      const abs = path.join(root, relPath)
+      if (existsSync(abs)) text = readFileSync(abs, 'utf8')
+    }
+    headTextCache.set(relPath, text)
+    return text
+  }
 
-  // Rule 1: Newly added production files must map to arch/modules.json (0 new R1-unmapped)
-  for (const file of [...addedFiles].sort()) {
+  const baseTextCache = new Map<string, string | null>()
+  const readBaseFile = (relPath: string): string | null => {
+    const baseLookup = renamedFiles.get(relPath) ?? relPath
+    if (baseTextCache.has(baseLookup)) return baseTextCache.get(baseLookup) ?? null
+    const text = readFileAtRef(root, compareBase, baseLookup)
+    baseTextCache.set(baseLookup, text)
+    return text
+  }
+
+  // Rule 1: Newly added (or renamed into new path) production files must map to arch/modules.json
+  const filesForMappingCheck = new Set<string>([...addedFiles, ...renamedFiles.keys()])
+  for (const file of [...filesForMappingCheck].sort()) {
     const mod = matchModule(rules, file)
     if (!mod) {
       const suggestions = suggestModulesForFile(rules, file)
@@ -388,7 +407,21 @@ export function checkIncrementalHygiene(opts: {
     }
   }
 
-  // Rule 2: Newly added lines in added/modified production files must not add uncommented empty catch {}
+  // Rule 2: Newly added (`A`) production files must not exceed 800 lines
+  for (const file of [...addedFiles].sort()) {
+    const sourceText = readHeadFile(file)
+    if (sourceText === null) continue
+    const lineCount = countSourceLines(sourceText)
+    if (lineCount > NEW_FILE_MAX_LINES) {
+      violations.push({
+        rule: 'INC-NEW-FILE-SIZE',
+        file,
+        detail: `Newly added production file has ${lineCount} lines (limit: ${NEW_FILE_MAX_LINES}).`,
+        suggestion: `Split ${file} into smaller cohesive modules (<= ${NEW_FILE_MAX_LINES} lines per new production file).`,
+      })
+    }
+  }
+
   const diffFiles = new Set<string>([...addedFiles, ...modifiedFiles])
   let addedLinesByFile = new Map<string, Set<number>>()
   if (modifiedFiles.size > 0) {
@@ -402,28 +435,130 @@ export function checkIncrementalHygiene(opts: {
     addedLinesByFile = parseAddedLinesByFile(diffRes.stdout)
   }
 
+  const resolver = new CachedImportResolver(root)
+  const precomputedImports = new Map<string, ValueImportEdge[]>()
+
+  // Rules 3, 4, 5: Per-file diff-scoped checks (empty catch, billing SQL, intramodule boundary)
   for (const file of [...diffFiles].sort()) {
-    let sourceText: string | null = null
-    if (headRef) {
-      sourceText = readFileAtRef(root, headRef, file)
-    } else {
-      const abs = path.join(root, file)
-      if (existsSync(abs)) sourceText = readFileSync(abs, 'utf8')
-    }
+    const sourceText = readHeadFile(file)
     if (sourceText === null) continue
 
-    const lineFilter = addedFiles.has(file) ? null : (addedLinesByFile.get(file) ?? new Set<number>())
-    const emptyCatches = findNewEmptyCatchesInSource(file, sourceText, lineFilter)
-    for (const hit of emptyCatches) {
-      violations.push({
-        rule: 'INC-EMPTY-CATCH',
-        file,
-        line: hit.line,
-        detail: `Newly added uncommented empty catch block: \`${hit.snippet}\``,
-        suggestion:
-          'Handle/log the error, or add an explicit rationale comment inside the catch block (e.g. `/* ignore: ... */` or `/* best-effort */`).',
-      })
+    const isAdded = addedFiles.has(file)
+    const isRenamed = renamedFiles.has(file)
+    const lineFilter = isAdded ? null : (addedLinesByFile.get(file) ?? new Set<number>())
+
+    let cachedSf: ts.SourceFile | undefined
+    const getSf = () => {
+      if (!cachedSf) cachedSf = parseSourceFile(file, sourceText)
+      return cachedSf
     }
+
+    // Rule 3: INC-EMPTY-CATCH
+    if (/\bcatch\b/.test(sourceText)) {
+      for (const hit of findNewEmptyCatchesInSource(file, sourceText, lineFilter, getSf())) {
+        violations.push({
+          rule: 'INC-EMPTY-CATCH',
+          file,
+          line: hit.line,
+          detail: `Newly added uncommented empty catch block: \`${hit.snippet}\``,
+          suggestion:
+            'Handle/log the error, or add an explicit rationale comment inside the catch block (e.g. `/* ignore: ... */` or `/* best-effort */`).',
+        })
+      }
+    }
+
+    // Rule 4: INC-BILLING-SQL (R3-billing-sql)
+    const modId = matchModule(rules, file)
+    const hasBillingAuthority = Boolean(
+      modId && model.modules[modId]?.authorities?.includes('billing-sql'),
+    )
+    if (
+      !hasBillingAuthority &&
+      /credit_ledger|usage_records|request_finalize_journal|orders|topup_orders|refund|credits/i.test(
+        sourceText,
+      )
+    ) {
+      for (const hit of findNewBillingSqlInSource(file, sourceText, lineFilter, getSf())) {
+        violations.push({
+          rule: 'INC-BILLING-SQL',
+          file,
+          line: hit.line,
+          detail: `Raw billing/ledger DML outside \`billing-sql\` authority module (${modId ?? 'unmapped'}): \`${hit.snippet}\``,
+          suggestion:
+            'Delegate writes to credit_ledger, usage_records, orders, or users.credits through billing/payment service APIs instead of raw SQL DML.',
+        })
+      }
+    }
+
+    // Rule 5: INC-INTRAMODULE-BOUNDARY (R2-intramodule-boundary)
+    const hasSubdomains = Boolean(modId && model.subdomainRules.has(modId))
+    if (/\b(?:import|export|require)\b/.test(sourceText)) {
+      let mayTouchImport = isAdded || isRenamed
+      if (!mayTouchImport && lineFilter && lineFilter.size > 0) {
+        const linesArr = sourceText.split('\n')
+        let lastStaticImportLine = 0
+        for (let idx = linesArr.length - 1; idx >= 0; idx--) {
+          if (/\bfrom\s+['"]|^\s*import\s+['"]/.test(linesArr[idx]!)) {
+            lastStaticImportLine = idx + 1
+            break
+          }
+        }
+        mayTouchImport = [...lineFilter].some(
+          (ln) =>
+            ln <= lastStaticImportLine ||
+            /\b(?:import|export|from|require)\b/.test(linesArr[ln - 1] ?? ''),
+        )
+      }
+      if (mayTouchImport) {
+        const fileImports = extractValueImports(file, sourceText, getSf())
+        precomputedImports.set(file, fileImports)
+        if (hasSubdomains) {
+          const intramoduleLineFilter = isAdded || isRenamed ? null : lineFilter
+          const boundaryHits = findIntramoduleViolationsInFile({
+            file,
+            sourceText,
+            model,
+            resolver,
+            addedLines: intramoduleLineFilter,
+            readBaseFile: isAdded ? undefined : () => readBaseFile(file),
+            parsedSf: getSf(),
+            precomputedImports: fileImports,
+          })
+          for (const hit of boundaryHits) {
+            violations.push({
+              rule: 'INC-INTRAMODULE-BOUNDARY',
+              file,
+              line: hit.line,
+              detail: `Intramodule subdomain boundary violation (${hit.edgeLabel}) importing \`${hit.targetFile}\`.`,
+              suggestion:
+                'Keep lower-rank subdomains free of imports from higher-rank orchestrators; extract shared helpers to a lower-rank subdomain or use `import type`.',
+            })
+          }
+        }
+      }
+    }
+  }
+
+  // Rule 6: INC-FILE-CYCLE (R2-file-cycle)
+  const newCycles = findNewFileCycles({
+    changedFiles: diffFiles,
+    addedFiles,
+    renamedFiles: new Set(renamedFiles.keys()),
+    addedLinesByFile,
+    resolver,
+    readHeadFile,
+    readBaseFile,
+    precomputedImports,
+  })
+  for (const cyc of newCycles) {
+    const primaryFile = cyc.files.find((f) => diffFiles.has(f)) ?? cyc.files[0]!
+    violations.push({
+      rule: 'INC-FILE-CYCLE',
+      file: primaryFile,
+      detail: `Introduced file-level circular value import (${cyc.size} files): ${cyc.files.join(' <-> ')}`,
+      suggestion:
+        'Break the cycle by extracting shared types/helpers into a leaf file, converting type-only imports to `import type`, or inverting dependency via DI.',
+    })
   }
 
   return {

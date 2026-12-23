@@ -676,7 +676,7 @@ describe('check-debt-ttl: decay ratchet & auto Debt-First freeze', () => {
     }
   })
 
-  it('M2 truth fix: tags baseline-only source, supports live metrics, and marks onTrack=false when 14d rework > 40%', () => {
+  it('M2 + OCV5-1562 truth fix: never reports baselineOnTrack=true on baseline-only, verifies live metrics, and marks onTrack=false when rework > 40% or expired >= threshold', () => {
     const fx = makeFixtureRepo({ violationsTotal: 3200, r2Total: 1100, redFiles: 9 })
     try {
       const highRework = makeCommitsForTwoWeeks('2026-12-06', { rework: 6, feat: 4 }, { rework: 6, feat: 4 })
@@ -687,22 +687,61 @@ describe('check-debt-ttl: decay ratchet & auto Debt-First freeze', () => {
         commits: highRework,
       })
       assert.equal(evBaseline.decay.source, 'baseline-only')
-      assert.equal(evBaseline.decay.baselineOnTrack, true)
+      // Without --live-*, baselineOnTrack MUST NOT falsely claim true.
+      assert.equal(evBaseline.decay.baselineOnTrack, null)
       assert.equal(evBaseline.decay.reworkOnTrack, false)
+      assert.equal(evBaseline.decay.ttlOnTrack, true)
       assert.equal(evBaseline.decay.allOnTrack, false)
 
-      const evLive = evaluateDebtTtlPolicy({
+      const evLiveBad = evaluateDebtTtlPolicy({
         root: fx.dir,
         policy: fx.policy,
         today: '2026-12-06',
         commits: [],
         liveMetrics: { violationsTotal: 3600 },
       })
-      assert.equal(evLive.decay.source, 'live')
-      assert.equal(evLive.decay.baselineOnTrack, false)
-      assert.equal(evLive.decay.allOnTrack, false)
+      assert.equal(evLiveBad.decay.source, 'live')
+      assert.equal(evLiveBad.decay.baselineOnTrack, false)
+      assert.equal(evLiveBad.decay.allOnTrack, false)
+
+      const evLiveOk = evaluateDebtTtlPolicy({
+        root: fx.dir,
+        policy: fx.policy,
+        today: '2026-12-06',
+        commits: [],
+        liveMetrics: { violationsTotal: 3200, r2Total: 1100, redFilesCount: 9 },
+      })
+      assert.equal(evLiveOk.decay.source, 'live')
+      assert.equal(evLiveOk.decay.baselineOnTrack, true)
+      assert.equal(evLiveOk.decay.ttlOnTrack, true)
+      assert.equal(evLiveOk.decay.allOnTrack, true)
     } finally {
       fx.cleanup()
+    }
+
+    // Expired TTL >= threshold MUST force ttlOnTrack=false and allOnTrack=false even with low rework & live OK!
+    const fxExpired = makeFixtureRepo({
+      violationsTotal: 3200,
+      r2Total: 1100,
+      redFiles: 9,
+      expiredFileSizeException: true,
+    })
+    try {
+      const lowRework = makeCommitsForTwoWeeks('2026-12-10', { rework: 1, feat: 9 }, { rework: 1, feat: 9 })
+      const evExpired = evaluateDebtTtlPolicy({
+        root: fxExpired.dir,
+        policy: fxExpired.policy,
+        today: '2026-12-10',
+        commits: lowRework,
+        liveMetrics: { violationsTotal: 3200, r2Total: 1100, redFilesCount: 9 },
+      })
+      assert.equal(evExpired.ttl.expiredCount, 3)
+      assert.equal(evExpired.decay.baselineOnTrack, true)
+      assert.equal(evExpired.decay.reworkOnTrack, true)
+      assert.equal(evExpired.decay.ttlOnTrack, false)
+      assert.equal(evExpired.decay.allOnTrack, false)
+    } finally {
+      fxExpired.cleanup()
     }
   })
 })

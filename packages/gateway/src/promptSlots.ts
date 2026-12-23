@@ -30,7 +30,7 @@ import {
   buildSkillsSlotWithBudget,
   resetPromptSlotAssetCachesForTests,
   truncateCollaboratorSummary,
-} from './promptSlots/agentsAndSkillsSlots.js'
+} from './promptSlotAgentsAndSkills.js'
 import {
   _memoryInternals,
   _platformPromptFallbacks,
@@ -41,12 +41,12 @@ import {
   buildUserSlot,
   memoryInstructionsFingerprint,
   renderProjectWorldStateProjection,
-} from './promptSlots/identityAndMemorySlots.js'
+} from './promptSlotIdentityAndMemory.js'
 import {
   buildProjectAssetsSectionWithBudget,
   buildProjectSlotWithBudget,
-} from './promptSlots/projectSlot.js'
-import { fetchPlatformSlotsFromMasterDetailedWithTimeout } from './promptSlots/remotePlatformSlots.js'
+} from './promptSlotProject.js'
+import { fetchPlatformSlotsFromMasterDetailedWithTimeout } from './promptSlotRemotePlatform.js'
 import {
   type AssistantPromptProjection,
   type AssistantPromptProjector,
@@ -100,7 +100,7 @@ import {
   staticFirstSlots,
   stripBaselineRestrictions,
   summarizePromptSlotBreakdown,
-} from './promptSlots/typesAndBudget.js'
+} from './promptSlotTypesAndBudget.js'
 import {
   type LiteratureSkillProvider,
   type ModelHintProvider,

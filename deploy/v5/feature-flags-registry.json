@@ -23,46 +23,6 @@
       "description": "Local selfhost turn generation switch; 0 pins boot generation without cancelling work"
     },
     {
-      "name": "OC_P5_CHIPS",
-      "owner": "@dream-star-end",
-      "createdAt": "2026-11-22",
-      "expireAt": "2026-12-22",
-      "permanent": false,
-      "ticket": "OCV5-630",
-      "scope": "packages/protocol/src/serverFeatures.ts",
-      "description": "P5b finish-message memory and project-skill action chips toggle"
-    },
-    {
-      "name": "OC_P5_RECIPE_SCHEDULE",
-      "owner": "@dream-star-end",
-      "createdAt": "2026-11-22",
-      "expireAt": "2026-12-22",
-      "permanent": false,
-      "ticket": "OCV5-630",
-      "scope": "packages/protocol/src/serverFeatures.ts",
-      "description": "P5c one-click scheduled recipes on the project home"
-    },
-    {
-      "name": "OC_P5_UNFILED_SUGGEST",
-      "owner": "@dream-star-end",
-      "createdAt": "2026-11-22",
-      "expireAt": "2026-12-22",
-      "permanent": false,
-      "ticket": "OCV5-630",
-      "scope": "packages/protocol/src/serverFeatures.ts",
-      "description": "P5 suggest a project for unfiled chats"
-    },
-    {
-      "name": "OC_TIMELINE_LIFECYCLE_SHADOW",
-      "owner": "@dream-star-end",
-      "createdAt": "2026-11-22",
-      "expireAt": "2026-12-22",
-      "permanent": false,
-      "ticket": "OCV5-630",
-      "scope": "packages/protocol/src/serverFeatures.ts",
-      "description": "Timeline lifecycle shadow projector comparison toggle"
-    },
-    {
       "name": "OC_STUDIO_ENABLED",
       "owner": "@dream-star-end",
       "createdAt": "2026-11-22",

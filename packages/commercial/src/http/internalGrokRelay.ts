@@ -9,7 +9,7 @@ import { request, type Dispatcher } from 'undici'
 import { Readable } from 'node:stream'
 import { moveGrokRoute, type GrokHandoffScheduler } from '../account-pool/grokRouteHandoff.js'
 import { canHandoffRequest, isSelfContainedRequest, readHandoffError } from '../account-pool/policy/requestHandoff.js'
-import { createCodexReplayBody } from './codexReplayBody.js'
+import { createCodexReplayBody } from '../middleware/codexReplayBody.js'
 import {
   ContainerIdentityError,
   verifyContainerIdentity,

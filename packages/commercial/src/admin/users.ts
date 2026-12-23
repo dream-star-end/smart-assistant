@@ -588,7 +588,7 @@ export async function patchUser(
     );
     if (before.rows.length === 0) throw new UserNotFoundError(id);
 
-    const after = await client.query<AdminUserRowView>(
+    const after = await client.query<Omit<AdminUserRowView, "credits">>(
       `UPDATE users
           SET status = CASE WHEN $2::boolean THEN $3::text ELSE status END,
               role = CASE WHEN $4::boolean THEN $5::text ELSE role END,
@@ -596,7 +596,7 @@ export async function patchUser(
               updated_at = NOW()
         WHERE id = $1
        RETURNING id::text AS id, email, email_verified, display_name, avatar_url, role,
-                 credits::text AS credits, status, deleted_at, created_at, updated_at`,
+                 status, deleted_at, created_at, updated_at`,
       [
         idStr,
         patch.status !== undefined,
@@ -609,7 +609,7 @@ export async function patchUser(
     );
 
     const b = before.rows[0];
-    const a = after.rows[0];
+    const a: AdminUserRowView = { ...after.rows[0], credits: b.credits };
     const roleChanged = patch.role !== undefined && b.role !== a.role;
     const statusChanged = patch.status !== undefined && b.status !== a.status;
 

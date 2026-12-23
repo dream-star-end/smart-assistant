@@ -25,7 +25,7 @@
 - **`dogfood` 轨道（个人版 `v3-dev-sg`，单主干 `feat/v5-aurora-rewrite`，2026-12-10 OCV5-1194 零 LLM 门禁）**：
   - 仅守 **3 条纯机械物理保命底线（0 阻断 LLM）**：① 不丢数据（`check-pg-migration-safety` + `oc-governor` 确定性破坏性 DDL 黑名单，仅拦自动执行 `migrations/*.sql` 真破坏语句，常规 `CREATE OR REPLACE FUNCTION`/`GRANT`/`REVOKE`/`DROP CONSTRAINT`/安全 `DO $$` 与 `db/rollbacks/` 直接放行）；② 不打死网关（切流确定性 `/healthz`+`oc-build`+15s 0-5xx 探针失败 0.1s 自动秒退旧槽，默认跳过外部 LLM 金丝雀与 LLM 保留集）；③ 不破产/不漏密/禁越界生产机 `kl-mirror`（SAST + 日成本熔断 + `PROD_HOST_HARD_LOCK`）。
   - `dogfood` 日常默认 **0 `auditor`**、**0 自动 LLM 门禁**、普通修复不强制建事故（`fix(v5):` 的共享主干约定见 `docs/V5_SELFHOST_PLAYBOOK.md` §5.1）、**不强制**仓库级人工 `CODEOWNERS` 审签；跨家族 `auditor` 仅用于 **`prod`（`kl-mirror`）高危红线**或用户显式点名（上限 1 轮非阻断核查）。
-  - 本地默认阻断快门统一跑 `npm run check:governance:fast`（默认 **8 项纯机械 `core` 门**，权威清单见 `scripts/run-governance-fast.ts`）；提 PR 后按 `docs/V5_SELFHOST_PLAYBOOK.md` §5.3 登记锁 SHA 自动代合搭车。
+  - 本地默认阻断快门统一跑 `npm run check:governance:fast`（默认 **10 项纯机械 `core` 门**，权威清单见 `scripts/run-governance-fast.ts`）；提 PR 后按 `docs/V5_SELFHOST_PLAYBOOK.md` §5.3 登记锁 SHA 自动代合搭车。
 - **`prod` 轨道（商业版 `kl-mirror`，单主干 `feat/v5-aurora-rewrite`）**：
   - 严守 `scripts/v5-release-queue.sh` + PR/CI `same-tree-evidence` 绿门 + `scripts/deploy-v5.sh`（`--env=prod` / 缺省）L0 预热 / L1 蓝绿切流、4 条生产红线（破坏性 DDL、计费/扣费/套餐、鉴权/多租户/密钥、回退熔断解锁）与独立审查关账流程，开工前**必须先读 `docs/V5_DEV_PLAYBOOK.md`**。
   - 容器源码走 runtime source release 轴（仅 Dockerfile/镜像工具链改动才重建 runtime image）；前端须 `vite build` + 同步 dist + 重启；egress 改动须 `--egress`；env overrides 须手动同步；迁移须人工 apply 并登记 `schema_migrations`。

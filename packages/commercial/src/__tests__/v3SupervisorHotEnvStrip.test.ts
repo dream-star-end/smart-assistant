@@ -65,10 +65,10 @@ const PERMANENT_L0_CONTAINER_ENV_KEYS = [
 ] as const;
 
 describe("v3supervisor containerEnv Wave 3 hot-env stripping & retirement", () => {
-  test("HOT_STRIPPABLE_CONTAINER_ENV_KEYS contains exactly 44 unique keys and zero overlap with 43 L0 anchors", () => {
+  test("HOT_STRIPPABLE_CONTAINER_ENV_KEYS contains exactly 40 unique keys and zero overlap with 43 L0 anchors", () => {
     assert.equal(PERMANENT_L0_CONTAINER_ENV_KEYS.length, 43);
-    assert.equal(HOT_STRIPPABLE_CONTAINER_ENV_KEYS.length, 44);
-    assert.equal(HOT_STRIPPABLE_CONTAINER_ENV_KEY_SET.size, 44);
+    assert.equal(HOT_STRIPPABLE_CONTAINER_ENV_KEYS.length, 40);
+    assert.equal(HOT_STRIPPABLE_CONTAINER_ENV_KEY_SET.size, 40);
 
     for (const l0Key of PERMANENT_L0_CONTAINER_ENV_KEYS) {
       assert.equal(
@@ -79,7 +79,7 @@ describe("v3supervisor containerEnv Wave 3 hot-env stripping & retirement", () =
     }
   });
 
-  test("Phase 3.1 default preserves all 44 hot keys; Phase 3.2 (OC_V3_STRIP_HOT_CONTAINER_ENV=1) strips only the 44 hot keys and preserves all 43 L0 anchors", () => {
+  test("Phase 3.1 default preserves all 40 hot keys; Phase 3.2 (OC_V3_STRIP_HOT_CONTAINER_ENV=1) strips only the 40 hot keys and preserves all 43 L0 anchors", () => {
     const assembled = [
       ...PERMANENT_L0_CONTAINER_ENV_KEYS.map((k) => `${k}=keep`),
       ...HOT_STRIPPABLE_CONTAINER_ENV_KEYS.map((k) => `${k}=1`),
@@ -93,7 +93,7 @@ describe("v3supervisor containerEnv Wave 3 hot-env stripping & retirement", () =
     // Phase 3.1 (default): dual-compat retains all entries
     const phase31 = stripHotContainerEnv(assembled, {});
     assert.equal(phase31.length, assembled.length);
-    assert.ok(phase31.includes("OC_P5_CHIPS=1"));
+    assert.ok(phase31.includes("OC_PROMPT_QUEUE_V1=1"));
     assert.ok(phase31.includes("OPENCLAUDE_DELEGATE_MAX_CONCURRENT=1"));
     assert.ok(phase31.includes("LOSSLESS_TURN_TAPE_RUNTIME_BATCHING=1"));
 

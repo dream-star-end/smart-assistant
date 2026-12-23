@@ -16,34 +16,35 @@ test('isEnvFlagOn accepts 1/true/yes/on only', () => {
   }
 })
 
-test('readServerFeatures maps each env flag', () => {
+test('readServerFeatures returns graduated/retired defaults after OCV5-630 flag retirement', () => {
   assert.deepEqual(readServerFeatures({}), {
-    chips: false,
-    recipeSchedule: false,
+    chips: true,
+    recipeSchedule: true,
     unfiledSuggest: false,
     timelineShadow: false,
   })
+  // Retired OCV5-630 env vars no longer flip the feature flags.
   assert.deepEqual(
     readServerFeatures({
-      OC_P5_CHIPS: 'yes',
+      OC_P5_CHIPS: '0',
       OC_P5_RECIPE_SCHEDULE: '0',
       OC_P5_UNFILED_SUGGEST: 'on',
       OC_TIMELINE_LIFECYCLE_SHADOW: '1',
     }),
-    { chips: true, recipeSchedule: false, unfiledSuggest: true, timelineShadow: true },
+    { chips: true, recipeSchedule: true, unfiledSuggest: false, timelineShadow: false },
   )
 })
 
-test('serverFeatureContainerEnv forwards only flags that are on, normalised to =1', () => {
+test('serverFeatureContainerEnv does not forward retired OCV5-630 env flags', () => {
   assert.deepEqual(serverFeatureContainerEnv({}), [])
   assert.deepEqual(
     serverFeatureContainerEnv({
       OC_P5_CHIPS: 'true',
-      OC_P5_RECIPE_SCHEDULE: 'nope',
+      OC_P5_RECIPE_SCHEDULE: '1',
       OC_P5_UNFILED_SUGGEST: '1',
       OC_TIMELINE_LIFECYCLE_SHADOW: 'on',
     }),
-    ['OC_P5_CHIPS=1', 'OC_P5_UNFILED_SUGGEST=1', 'OC_TIMELINE_LIFECYCLE_SHADOW=1'],
+    [],
   )
 })
 

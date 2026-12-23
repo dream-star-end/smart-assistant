@@ -127,8 +127,10 @@ export interface BaselineDecayStatus {
   totalTrackedLines: number
   totalTrackedLinesAllowedMax: number
   totalTrackedLinesOnTrack: boolean
-  baselineOnTrack: boolean
+  /** `null` when `source === 'baseline-only'` and frozen JSON has not exceeded targets (live scan unverified). */
+  baselineOnTrack: boolean | null
   reworkOnTrack: boolean
+  ttlOnTrack: boolean
   allOnTrack: boolean
 }
 
@@ -433,8 +435,16 @@ export function computeBaselineDecayStatus(
   const r2OnTrack = r2Total <= r2AllowedMax
   const redFilesOnTrack = redFilesCount <= redFilesAllowedMax
   const totalTrackedLinesOnTrack = totalTrackedLines <= totalTrackedLinesAllowedMax
-  const baselineOnTrack =
+  const budgetWithinTargets =
     violationsOnTrack && r2OnTrack && redFilesOnTrack && totalTrackedLinesOnTrack
+  // Without `--live-*`, frozen baseline JSON cannot prove live compliance; report `null`
+  // (unverified) when budgets pass against the frozen snapshot, and `false` if even the
+  // frozen snapshot is already behind schedule.
+  const baselineOnTrack: boolean | null = hasLive
+    ? budgetWithinTargets
+    : budgetWithinTargets
+      ? null
+      : false
 
   return {
     source: hasLive ? 'live' : 'baseline-only',
@@ -453,7 +463,8 @@ export function computeBaselineDecayStatus(
     totalTrackedLinesOnTrack,
     baselineOnTrack,
     reworkOnTrack: true,
-    allOnTrack: baselineOnTrack,
+    ttlOnTrack: true,
+    allOnTrack: baselineOnTrack !== false,
   }
 }
 
@@ -490,8 +501,10 @@ export function evaluateDebtTtlPolicy(opts: {
       rework.twoWeekTotal > 0 &&
       rework.twoWeekRatio > opts.policy.debtFirstPolicy.triggerReworkRatio
     )
+  const ttlOnTrack = ttl.expiredCount < opts.policy.ttlPolicy.debtFirstExpiredThreshold
   decay.reworkOnTrack = reworkOnTrack
-  decay.allOnTrack = decay.baselineOnTrack && reworkOnTrack
+  decay.ttlOnTrack = ttlOnTrack
+  decay.allOnTrack = decay.baselineOnTrack !== false && reworkOnTrack && ttlOnTrack
 
   const triggerReasons: string[] = []
   if (rework.consecutiveTwoWeeksOverTrigger) {
@@ -582,7 +595,7 @@ function formatHumanReport(ev: DebtTtlEvaluation): string {
     `[debt-ttl] mode: external=${ev.externalMode ?? 'none'} recommended=${ev.recommendedMode} effective=${ev.effectiveMode}`,
     `[debt-ttl] rework(14d): week1=${ev.rework.week1.rework}/${ev.rework.week1.total} (${pct(ev.rework.week1.ratio)}) week2=${ev.rework.week2.rework}/${ev.rework.week2.total} (${pct(ev.rework.week2.ratio)}) total=${ev.rework.twoWeekRework}/${ev.rework.twoWeekTotal} (${pct(ev.rework.twoWeekRatio)})`,
     `[debt-ttl] ttl: tracked=${ev.ttl.totalTracked} expired=${ev.ttl.expiredCount}`,
-    `[debt-ttl] decay(months=${ev.decay.monthsElapsed}, source=${ev.decay.source}): violations=${ev.decay.violationsTotal}/${ev.decay.violationsAllowedMax} r2=${ev.decay.r2Total}/${ev.decay.r2AllowedMax} redFiles=${ev.decay.redFilesCount}/${ev.decay.redFilesAllowedMax} trackedLines=${ev.decay.totalTrackedLines}/${ev.decay.totalTrackedLinesAllowedMax} baselineOnTrack=${ev.decay.baselineOnTrack} reworkOnTrack=${ev.decay.reworkOnTrack} onTrack=${ev.decay.allOnTrack}`,
+    `[debt-ttl] decay(months=${ev.decay.monthsElapsed}, source=${ev.decay.source}): violations=${ev.decay.violationsTotal}/${ev.decay.violationsAllowedMax} r2=${ev.decay.r2Total}/${ev.decay.r2AllowedMax} redFiles=${ev.decay.redFilesCount}/${ev.decay.redFilesAllowedMax} trackedLines=${ev.decay.totalTrackedLines}/${ev.decay.totalTrackedLinesAllowedMax} baselineOnTrack=${ev.decay.baselineOnTrack === null ? 'unverified' : String(ev.decay.baselineOnTrack)} reworkOnTrack=${ev.decay.reworkOnTrack} ttlOnTrack=${ev.decay.ttlOnTrack} onTrack=${ev.decay.allOnTrack}`,
   ]
   if (ev.decay.source === 'baseline-only') {
     lines.push(

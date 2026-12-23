@@ -26,6 +26,12 @@ import { invalidateRuntimeFlagsCache } from '../admin/runtimeFlags.js'
 import { applyLogLevelSetting, type LogLevelSetting } from '../logging/logLevelSync.js'
 import { getPool } from '../db/index.js'
 import { query, type QueryRunner } from '../db/queries.js'
+import {
+  adminAdjustCreditsInTx,
+  AdminAdjustUserNotFoundError,
+  AdminAdjustUserUnavailableError,
+  InsufficientCreditsError,
+} from '../billing/ledger.js'
 import { type PgActionReceiptTxOptions, withPgActionReceipt } from './pgReceipts.js'
 import {
   type SystemActionExecutionContext,
@@ -618,18 +624,24 @@ export function adminOperations(deps: AdminOperationDeps): SystemOperation[] {
         defaultChangesFromPreview: execution.preview,
       }
       return runEffect(actor, execution, async tx => {
-        const cur = (await query<Row>('SELECT status, credits::text AS credits FROM users WHERE id = $1::bigint AND deleted_at IS NULL FOR UPDATE', [input.userId], tx)).rows[0]
-        if (!cur) throw new SystemOperationRejected('NOT_FOUND')
-        if (cur.status === 'deleting' || cur.status === 'deleted') throw new SystemOperationRejected('CONFLICT')
-        const balance = BigInt(String(cur.credits))
         const delta = BigInt(input.deltaCents)
-        const next = balance + delta
-        if (next < 0n) throw new SystemOperationRejected('CONFLICT')
-        await query('UPDATE users SET credits = $1 WHERE id = $2::bigint', [next.toString(), input.userId], tx)
-        const ledger = (await query<Row>(`INSERT INTO credit_ledger (user_id, delta, balance_after, reason, ref_type, ref_id, memo)
-        VALUES ($1::bigint, $2, $3, 'admin_adjust', 'oc_system_action', $4, $5) RETURNING id::text AS id`,
-        [input.userId, delta.toString(), next.toString(), execution.id, input.memo], tx)).rows[0]
-        const ledgerId = String(ledger?.id ?? '')
+        let adjusted: Awaited<ReturnType<typeof adminAdjustCreditsInTx>>
+        try {
+          adjusted = await adminAdjustCreditsInTx(tx, {
+            userId: input.userId,
+            delta,
+            memo: input.memo,
+            refType: 'oc_system_action',
+            refId: execution.id,
+          })
+        } catch (err) {
+          if (err instanceof AdminAdjustUserNotFoundError) throw new SystemOperationRejected('NOT_FOUND')
+          if (err instanceof AdminAdjustUserUnavailableError || err instanceof InsufficientCreditsError) {
+            throw new SystemOperationRejected('CONFLICT')
+          }
+          throw err
+        }
+        const { balance_before: balance, balance_after: next, ledger_id: ledgerId } = adjusted
         await writeAdminAudit(tx, {
           adminId: actor.userId, action: 'user.credits.adjust', target: `user:${input.userId}`,
           before: { credits: balance.toString() },

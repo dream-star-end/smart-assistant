@@ -7,17 +7,17 @@ import {
   type ProjectAsset,
 } from '@openclaude/storage'
 import type { request as undiciRequest } from 'undici'
-import { matchTopic } from '../assistant/contextPolicy.js'
-import type { DelegateModelSectionInput } from '../delegateModelCatalogPrompt.js'
+import { matchTopic } from './execEnv/contextPolicy.js'
+import type { DelegateModelSectionInput } from './promptDelegateModelCatalog.js'
 import {
   type EngineCapabilities,
   type PromptSlotProfile,
   matchesPromptEngineBlock,
   resolvePromptSlotProfile,
-} from '../engine/engineAdapter.js'
-import type { ResolvedTurnProjectContext } from '../projectContextRuntime.js'
-import type { FrozenProjectContextDigests } from '../runContextPersist.js'
-import type { RepoSnapshot } from '../sessionRepoWorkspace.js'
+} from './engine/engineAdapter.js'
+import type { ResolvedTurnProjectContext } from './projectContextRuntime.js'
+import type { FrozenProjectContextDigests } from './runContextPersist.js'
+import type { RepoSnapshot } from './sessionRepoWorkspace.js'
 
 export const BASELINE_RESTRICT_START = '<!-- oc-baseline-restrict:start -->'
 export const BASELINE_RESTRICT_END = '<!-- oc-baseline-restrict:end -->'

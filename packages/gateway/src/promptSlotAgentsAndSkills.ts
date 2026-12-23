@@ -9,20 +9,20 @@ import {
   paths,
   readAgentsConfig,
 } from '@openclaude/storage'
-import { listCollaboratorAgents } from '../collaboratorAgents.js'
+import { listCollaboratorAgents } from './collaboratorAgents.js'
 import {
   DELEGATE_MODEL_SECTION_UNAVAILABLE,
   renderDelegateModelSection,
-} from '../delegateModelCatalogPrompt.js'
-import { isMinimaxPromptProvider } from '../engine/engineAdapter.js'
-import { getModelCatalogClient } from '../modelCatalogClient.js'
-import { getPlatformPrompt } from '../promptPlatformBundle.js'
-import { createMcpClaimSanitizer, hasMcpTool } from '../promptSupplementalSlots.js'
+} from './promptDelegateModelCatalog.js'
+import { isMinimaxPromptProvider } from './engine/engineAdapter.js'
+import { getModelCatalogClient } from './modelCatalogClient.js'
+import { getPlatformPrompt } from './promptPlatformBundle.js'
+import { createMcpClaimSanitizer, hasMcpTool } from './promptSupplementalSlots.js'
 import {
   PLATFORM_CAPABILITIES_FALLBACK,
   WECHAT_VISION_HINT_NATIVE,
   WECHAT_VISION_HINT_PLACEHOLDER,
-} from './identityAndMemorySlots.js'
+} from './promptSlotIdentityAndMemory.js'
 import {
   type PromptSlot,
   type PromptSlotContext,
@@ -32,7 +32,7 @@ import {
   promptEngineOf,
   selectPromptBlocks,
   utf8Head,
-} from './typesAndBudget.js'
+} from './promptSlotTypesAndBudget.js'
 
 const COLLAB_SUMMARY_MAX_CHARS = 80
 const COLLAB_DANGLING_TAIL_RE = /(?:[\s,，、:：;；→\-—]|->)+$/u

@@ -51,16 +51,11 @@ const LOCAL_RELAY_CODEX_CONTAINER_ENV_KEYS = [
 export const STRIP_HOT_CONTAINER_ENV_FLAG = "OC_V3_STRIP_HOT_CONTAINER_ENV" as const;
 
 /**
- * Exact 44 non-secret container env keys migrated to `/internal/v3/runtime-config` hot sync
- * (4 UI features + 18 delegate/engine knobs + 22 workspace/capability/swarm/observability keys).
+ * Exact 40 non-secret container env keys migrated to `/internal/v3/runtime-config` hot sync
+ * (18 delegate/engine knobs + 22 workspace/capability/swarm/observability keys; 4 retired OCV5-630 UI env flags removed in OCV5-1562).
  * All 43 L0 boot/identity/secret/path/tuple anchors are strictly excluded and permanently preserved.
  */
 export const HOT_STRIPPABLE_CONTAINER_ENV_KEYS = [
-  // UI feature flags (4)
-  "OC_P5_CHIPS",
-  "OC_P5_RECIPE_SCHEDULE",
-  "OC_P5_UNFILED_SUGGEST",
-  "OC_TIMELINE_LIFECYCLE_SHADOW",
   // Delegate / engine policy knobs (18)
   ...DELEGATE_KNOB_CONTAINER_ENV_KEYS,
   // Workspace / capability / swarm / observability (22)

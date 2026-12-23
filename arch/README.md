@@ -2,7 +2,7 @@
 
 > **状态声明（2026-12-01 OCV5-955 个人版脱重甲）**：
 > 在个人版 `feat/v5-selfhost` 上，本目录下的架构护栏（`scripts/check-architecture.ts`）、门禁耦合（`scripts/check-gate-couplings.ts`）、A0/A1 单调裁判（`arch/a0-protected-paths.json` / `scripts/check-a0-monotonic.ts`）、单调基线与 4 项质量棘轮（`file-size` / `ai-smells` / `complexity` / `clones`）均已降级为 **legacy advisory（非阻断）**，不再阻断开发、PR CI（已设 `continue-on-error: true`）或发车列车。
-> 个人版默认阻断门以 `scripts/run-governance-fast.ts`（6 项 `core` 门）与 `.github/workflows/v5-selfhost-gates.yml` 阻断面为准，详见 `docs/V5_SELFHOST_PLAYBOOK.md`；需要按需全量体检可使用 `npm run check:governance:fast -- --legacy-all` 或在列车侧设 `V5_SELFHOST_FULL_GOVERNANCE_GATES=1`。商业版 `feat/v5-aurora-rewrite` 独立维护其治理策略。
+> 个人版默认阻断门以 `scripts/run-governance-fast.ts`（10 项纯机械 `core` 门：`security-sast`、`pg-migration-safety`、`agent-containers-sql`、`scheduler-wiring`、`no-weak-downgrade`、`context-static`、`incremental-hygiene`、`config-registry`、`hard-limits`、`ocp-protocol`）与 `.github/workflows/v5-ci.yml` 阻断面为准，详见 `docs/V5_SELFHOST_PLAYBOOK.md`；需要按需全量体检可使用 `npm run check:governance:fast -- --legacy-all` 或在列车侧设 `V5_SELFHOST_FULL_GOVERNANCE_GATES=1`。商业版 `feat/v5-aurora-rewrite` 独立维护其治理策略。
 
 | 文件 | 是什么 | 维护约定 |
 |---|---|---|

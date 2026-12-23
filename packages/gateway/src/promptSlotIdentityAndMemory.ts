@@ -14,8 +14,8 @@ import {
   paths,
   scanMemoryContent,
 } from '@openclaude/storage'
-import { createLogger } from '../logger.js'
-import { getPlatformPrompt } from '../promptPlatformBundle.js'
+import { createLogger } from './logger.js'
+import { getPlatformPrompt } from './promptPlatformBundle.js'
 import {
   MEMORY_INDEX_INJECT_MAX_CHARS,
   MEMORY_INDEX_INJECT_MAX_LINES,
@@ -36,7 +36,7 @@ import {
   isWebchatSessionKey,
   rankAndTrimMemoryIndex,
   utf8Head,
-} from './typesAndBudget.js'
+} from './promptSlotTypesAndBudget.js'
 
 const slotsLog = createLogger({ module: 'promptSlots' })
 
@@ -488,7 +488,7 @@ export async function buildProjectMemorySlot(ctx: PromptSlotContext): Promise<Pr
   } else {
     if (!boardId) return null
     try {
-      const { getTaskboardDb } = await import('../taskboard/db/index.js')
+      const { getTaskboardDb } = await import('./taskboard/db/index.js')
       const ledger = new ProjectMemoryLedger(getTaskboardDb())
       const official = ledger.listOfficial(boardId)
       index = await new ProjectMemoryDir(boardId).renderOfficialIndex(

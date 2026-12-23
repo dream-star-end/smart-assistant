@@ -60,8 +60,11 @@ import {
   shutdownSessionOp,
 } from './remoteSwarm/operatorControl.js'
 
-import { activeMcpContexts } from './remotePool/swarmMcpContext.js'
-export { lookupRemoteSwarmMcpContext } from './remotePool/swarmMcpContext.js'
+import { activeMcpContexts, activeRuntimeBySession } from './remotePool/swarmMcpContext.js'
+export {
+  lookupRemoteSwarmMcpContext,
+  lookupRemoteSwarmRuntimeForSession,
+} from './remotePool/swarmMcpContext.js'
 
 export type {
   BoardPostRecord,
@@ -92,7 +95,6 @@ export {
   resolveRemoteSwarmMemberModel,
 }
 
-const activeRuntimeBySession = new Map<string, RemoteSwarmRuntime>()
 let defaultRuntimeFactory: (() => RemoteSwarmRuntime) | null = null
 
 export function setDefaultRemoteSwarmRuntimeFactory(
@@ -116,12 +118,6 @@ export function disableRemoteSwarmCoordinatorMcp(sessionKey: string): void {
   if (existing && existing.memberName === 'coordinator') {
     activeMcpContexts.delete(key)
   }
-}
-
-export function lookupRemoteSwarmRuntimeForSession(
-  sessionKey: string,
-): RemoteSwarmRuntime | undefined {
-  return activeRuntimeBySession.get(sessionKey.trim())
 }
 
 registerTrustedSwarmLeaseScopeResolver((sessionKey) => {

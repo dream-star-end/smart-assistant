@@ -243,7 +243,7 @@ export function l1NumberSpec(opts: {
 
 export function l2FeatureSpec(opts: {
   id: string
-  envKey: string
+  envKey?: string
   wireKey: string
   description: string
   defaultValue: boolean
@@ -252,7 +252,7 @@ export function l2FeatureSpec(opts: {
   return {
     id: opts.id,
     settingKey: opts.id,
-    envKey: opts.envKey,
+    ...(opts.envKey ? { envKey: opts.envKey } : {}),
     tier: 'L2',
     sensitivity: 'public',
     riskTier: 'T0',

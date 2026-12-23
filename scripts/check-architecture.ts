@@ -28,6 +28,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import {
+  BILLING_SQL_RE,
   type BaselineDelta,
   type CompiledSubdomainRule,
   FILE_CYCLES_BASELINE_REL,
@@ -159,14 +160,24 @@ function walk(root: string, rel: string, out: string[]): void {
   }
 }
 
-/** Production files: every package's source tree (packages/<p>/src and packages/channels/<c>/src). */
+/** Production files: every package's and app's source tree (packages/<p>/src, packages/channels/<c>/src, apps/<a>/src, apps/<a>/entry/src). */
 export function productionFiles(root: string): string[] {
   const out: string[] = []
-  for (const p of readdirSync(path.join(root, 'packages'))) {
-    if (p === 'channels') {
-      for (const c of readdirSync(path.join(root, 'packages/channels')))
-        walk(root, `packages/channels/${c}/src`, out)
-    } else walk(root, `packages/${p}/src`, out)
+  const pkgsDir = path.join(root, 'packages')
+  if (existsSync(pkgsDir)) {
+    for (const p of readdirSync(pkgsDir)) {
+      if (p === 'channels') {
+        for (const c of readdirSync(path.join(root, 'packages/channels')))
+          walk(root, `packages/channels/${c}/src`, out)
+      } else walk(root, `packages/${p}/src`, out)
+    }
+  }
+  const appsDir = path.join(root, 'apps')
+  if (existsSync(appsDir)) {
+    for (const a of readdirSync(appsDir)) {
+      walk(root, `apps/${a}/src`, out)
+      walk(root, `apps/${a}/entry/src`, out)
+    }
   }
   return out.sort()
 }
@@ -260,11 +271,18 @@ function packages(root: string): Pkg[] {
       out.push({ name: j.name, dir, exports: j.exports })
     }
   }
-  for (const p of readdirSync(path.join(root, 'packages'))) {
-    if (p === 'channels')
-      for (const c of readdirSync(path.join(root, 'packages/channels')))
-        add(`packages/channels/${c}`)
-    else add(`packages/${p}`)
+  const pkgsDir = path.join(root, 'packages')
+  if (existsSync(pkgsDir)) {
+    for (const p of readdirSync(pkgsDir)) {
+      if (p === 'channels')
+        for (const c of readdirSync(path.join(root, 'packages/channels')))
+          add(`packages/channels/${c}`)
+      else add(`packages/${p}`)
+    }
+  }
+  const appsDir = path.join(root, 'apps')
+  if (existsSync(appsDir)) {
+    for (const a of readdirSync(appsDir)) add(`apps/${a}`)
   }
   return out
 }
@@ -395,8 +413,7 @@ const AUTH_FNS = new Set([
   'verifyContainerIdentity',
 ])
 const SPECIAL_NAMES = /^(engineId|engine|provider|providerId|upstreamProvider)$/
-const BILLING_SQL =
-  /\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+"?(?:credit_ledger|usage_records|request_finalize_journal|orders|topup_orders|refunds?)\b|\bUPDATE\s+"?users"?\s+SET\s+[^;]*\bcredits\b/i
+export const BILLING_SQL = BILLING_SQL_RE
 
 export function factsOf(fileName: string, text: string): FileFacts {
   const sf = ts.createSourceFile(

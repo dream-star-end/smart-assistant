@@ -756,33 +756,29 @@ export const RUNTIME_KNOB_L1_SPECS: readonly ConfigKeySpec<any>[] = [
 // ─── Wave 3 L2 Cross-Process Keys (Projected to Containers & Browser) ─────────
 
 export const RUNTIME_KNOB_L2_SPECS: readonly ConfigKeySpec<any>[] = [
-  // 6 UI feature flags -> `features.*`
+  // 6 UI feature flags -> `features.*` (OCV5-1562: 4 OCV5-630 rollout env vars retired; DB/runtime settings retained for wire compatibility)
   l2FeatureSpec({
     id: 'feature_chips',
-    envKey: 'OC_P5_CHIPS',
     wireKey: 'chips',
-    description: 'P5b remember/save-as-skill chips on finished assistant messages',
-    defaultValue: false,
+    description: 'P5b remember/save-as-skill chips on finished assistant messages (graduated ON)',
+    defaultValue: true,
   }),
   l2FeatureSpec({
     id: 'feature_recipe_schedule',
-    envKey: 'OC_P5_RECIPE_SCHEDULE',
     wireKey: 'recipeSchedule',
-    description: 'P5c one-click scheduled recipes on project home',
-    defaultValue: false,
+    description: 'P5c one-click scheduled recipes on project home (graduated ON)',
+    defaultValue: true,
   }),
   l2FeatureSpec({
     id: 'feature_unfiled_suggest',
-    envKey: 'OC_P5_UNFILED_SUGGEST',
     wireKey: 'unfiledSuggest',
-    description: 'P5 project suggestion for unfiled chats',
+    description: 'P5 project suggestion for unfiled chats (retired OFF)',
     defaultValue: false,
   }),
   l2FeatureSpec({
     id: 'feature_timeline_shadow',
-    envKey: 'OC_TIMELINE_LIFECYCLE_SHADOW',
     wireKey: 'timelineShadow',
-    description: 'OCV5-630 timeline lifecycle projector shadow comparison',
+    description: 'OCV5-630 timeline lifecycle projector shadow comparison (retired OFF)',
     defaultValue: false,
   }),
   l2FeatureSpec({

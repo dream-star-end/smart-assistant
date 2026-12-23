@@ -5,7 +5,7 @@ import {
   listPinnedProjectAssetsForSession,
   stripProjectAssetControlChars,
 } from '@openclaude/storage'
-import { hasMcpTool } from '../promptSupplementalSlots.js'
+import { hasMcpTool } from './promptSupplementalSlots.js'
 import {
   PROJECT_ASSETS_ADAPTIVE_MAX_CHARS,
   PROJECT_ASSETS_END,
@@ -17,7 +17,7 @@ import {
   type ProjectAssetsSectionOpts,
   type PromptSlot,
   type PromptSlotContext,
-} from './typesAndBudget.js'
+} from './promptSlotTypesAndBudget.js'
 
 function sanitizeProjectInstructionText(raw: string): string {
   const cleaned = raw

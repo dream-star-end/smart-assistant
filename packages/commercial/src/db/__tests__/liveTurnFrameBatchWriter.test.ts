@@ -18,7 +18,7 @@ import {
 import {
   LiveFrameBatchFallbackError,
   persistGatewayLiveFrameBatch,
-} from "../liveTurnFrameBatchWriter.js";
+} from "../liveFrameBatchWriter.js";
 import { resetLiveUnitCheckpointScheduler } from "../liveUnitCheckpoints.js";
 
 afterEach(() => {

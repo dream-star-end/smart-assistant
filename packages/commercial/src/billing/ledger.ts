@@ -29,7 +29,7 @@
  */
 
 import type { PoolClient } from "pg";
-import { tx, query as rootQuery } from "../db/queries.js";
+import { tx, query as rootQuery, type QueryRunner } from "../db/queries.js";
 import { writeAdminAudit } from "../admin/audit.js";
 
 /** credit_ledger.reason 的 CHECK 白名单,和 0002 / 0077 / 0096 / 0131 / 0319 迁移保持同步。 */
@@ -325,6 +325,91 @@ export async function creditWalletFromSiteEarningsTx(
   return {
     ledger_id: BigInt(ledgerRow.rows[0].id),
     balance_after: newBalance,
+  };
+}
+
+export class AdminAdjustUserNotFoundError extends Error {
+  readonly code = "ERR_USER_NOT_FOUND" as const;
+  constructor(userId: string) {
+    super(`user not found: ${userId}`);
+    this.name = "AdminAdjustUserNotFoundError";
+  }
+}
+
+export class AdminAdjustUserUnavailableError extends Error {
+  readonly code = "ERR_USER_UNAVAILABLE" as const;
+  constructor(userId: string, status: string) {
+    super(`user ${userId} status ${status} cannot be adjusted`);
+    this.name = "AdminAdjustUserUnavailableError";
+  }
+}
+
+export interface AdminAdjustTxResult {
+  balance_before: bigint;
+  balance_after: bigint;
+  ledger_id: string;
+}
+
+/**
+ * 管理员在外部已开启事务（如 withPgActionReceipt）内原子调整用户积分余额并追加流水。
+ * 保持与 adminAdjust 相同的锁序、余额非负不变量与 credit_ledger append-only 约束，
+ * 将所有 billing 表写操作收口于 billing 单一权威模块（R3-billing-sql）。
+ */
+export async function adminAdjustCreditsInTx(
+  runner: QueryRunner,
+  input: {
+    userId: bigint | number | string;
+    delta: bigint;
+    memo: string;
+    refType?: string | null;
+    refId?: string | null;
+  },
+): Promise<AdminAdjustTxResult> {
+  assertNonZero("delta", input.delta);
+  if (!input.memo || input.memo.trim().length === 0) {
+    throw new TypeError("adminAdjustCreditsInTx: memo is required (non-empty)");
+  }
+  const uid = normalizeUserId(input.userId);
+  const cur = (
+    await rootQuery<{ status: string; credits: string }>(
+      "SELECT status, credits::text AS credits FROM users WHERE id = $1::bigint AND deleted_at IS NULL FOR UPDATE",
+      [uid],
+      runner,
+    )
+  ).rows[0];
+  if (!cur) throw new AdminAdjustUserNotFoundError(uid);
+  if (cur.status === "deleting" || cur.status === "deleted") {
+    throw new AdminAdjustUserUnavailableError(uid, cur.status);
+  }
+  const balance = BigInt(String(cur.credits));
+  const next = balance + input.delta;
+  if (next < 0n) {
+    throw new InsufficientCreditsError(balance, -input.delta);
+  }
+  await rootQuery(
+    "UPDATE users SET credits = $1 WHERE id = $2::bigint",
+    [next.toString(), uid],
+    runner,
+  );
+  const ledger = (
+    await rootQuery<{ id: string }>(
+      `INSERT INTO credit_ledger (user_id, delta, balance_after, reason, ref_type, ref_id, memo)
+       VALUES ($1::bigint, $2, $3, 'admin_adjust', $4, $5, $6) RETURNING id::text AS id`,
+      [
+        uid,
+        input.delta.toString(),
+        next.toString(),
+        input.refType ?? null,
+        input.refId ?? null,
+        input.memo,
+      ],
+      runner,
+    )
+  ).rows[0];
+  return {
+    balance_before: balance,
+    balance_after: next,
+    ledger_id: String(ledger?.id ?? ""),
   };
 }
 

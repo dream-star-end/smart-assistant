@@ -9,7 +9,7 @@ import { pipeline } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
 import { request } from "undici";
 import type { Dispatcher } from "undici";
-import { sendPoolRequest, type KeyMember } from "./keyHandoff.js";
+import { sendPoolRequest, type KeyMember } from "../middleware/keyHandoff.js";
 import { apiKeyPoolHasMembers, apiKeyPoolShouldQuery, reportApiKeyOutcome, selectApiKey } from "../account-pool/apiKeyPool.js";
 import { classifyHttpOutcome } from "../account-pool/policy/outcome.js";
 import { directEgressDispatcher } from "../account-pool/egressDispatcher.js";
