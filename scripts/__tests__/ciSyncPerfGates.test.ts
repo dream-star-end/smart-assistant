@@ -147,6 +147,30 @@ test("CI queue: metadata waits outside the initial burst without becoming a succ
   }
 });
 
+test("only a push proof queues behind its merged PR; no runner sleep or cancelled PR", () => {
+  const workflow = parseYaml(readFileSync(V5_CI_YML, "utf8"));
+  const { changes, "same-tree": proof } = workflow.jobs;
+  assert.equal(workflow.concurrency.group, "v5-ci-${{ github.event.pull_request.number || github.ref }}");
+  assert.equal(changes.needs, undefined, "changes must not depend on its consumer");
+  assert.equal(changes.outputs.preview_pr, "${{ steps.preview.outputs.preview_pr }}");
+  assert.equal(changes.outputs.preview_run, "${{ steps.preview.outputs.preview_run }}");
+  const plan = changes.steps.find((s: { id?: string }) => s.id === "preview");
+  assert.equal(plan.if, "github.event_name == 'push'");
+  assert.equal(plan.run, "bash .github/scripts/ci-same-tree-evidence.sh '${{ github.sha }}' --queue");
+  assert.equal(changes.outputs.skip, undefined);
+  assert.deepEqual(proof.needs, ["changes"]);
+  assert.equal(proof.if, "${{ github.event_name == 'push' && needs.changes.result == 'success' }}");
+  assert.deepEqual(proof.concurrency, {
+    group: "v5-ci-${{ needs.changes.outputs.preview_pr || format('proof-{0}', github.run_id) }}",
+    "cancel-in-progress": false,
+  });
+  assert.equal(proof.outputs.skip, "${{ steps.decide.outputs.skip }}");
+  const decision = proof.steps.find((s: { id?: string }) => s.id === "decide");
+  assert.equal(decision.env.CI_QUEUED_RUN, "${{ needs.changes.outputs.preview_run }}");
+  assert.equal(decision.run, "bash .github/scripts/ci-same-tree-evidence.sh '${{ github.sha }}'");
+  assert.doesNotMatch(readFileSync(SAME_TREE_SH, "utf8"), /\bsleep\s|\bgh run watch\b/);
+});
+
 test("changes uses the complete commit graph; integration jobs keep full installs and their budgets", () => {
   const { jobs } = parseYaml(readFileSync(V5_CI_YML, "utf8"));
   const steps = jobs.changes.steps;
