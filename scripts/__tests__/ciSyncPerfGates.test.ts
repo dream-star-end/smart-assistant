@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -256,7 +256,10 @@ test("required jobs: real parallel installer waits for both sides and cannot hid
   assert.match(install, /npm ci --prefer-offline/);
   const browser = step("web-react-browser", "Install dependencies");
   const integration = step("commercial-integ", "Install dependencies");
-  assert.match(browser, /apt-get install -y --no-install-recommends fonts-noto-cjk/);
+  assert.equal(browser, "bash .github/scripts/run-parallel.sh 'npm ci --prefer-offline' 'bash .github/scripts/install-cjk-fonts.sh'");
+  const fontStep = jobs["web-react-browser"].steps.find((s: { name: string }) => s.name === "Install dependencies");
+  assert.equal(fontStep.if, undefined);
+  assert.equal(fontStep["continue-on-error"], undefined);
   assert.match(integration, /apt-get install -y --no-install-recommends redis-server/);
   assert.equal(jobs["commercial-integ"].steps.find((s: { name: string }) => s.name === "Install dependencies").env.SHARD,
     "${{ matrix.shard }}");
@@ -264,9 +267,19 @@ test("required jobs: real parallel installer waits for both sides and cannot hid
   for (const [command, shard] of [[install, ""], [browser, ""], [integration, "pr-2"], [integration, "pr-9"]] as const) {
     const unit = command === install;
     const slow = ["slow", "unsupported", "bad-index", "slow-alt", "alt-install", "fallback-install"];
-    for (const fail of unit ? ["none", "npm", "sudo", "install", ...slow] : ["none", "npm", "sudo"]) {
+    const cases = unit ? ["none", "npm", "sudo", "install", ...slow] : ["none", "npm", "sudo"];
+    if (command === browser) cases.push("font");
+    for (const fail of cases) {
       const dir = mkdtempSync(join(tmpdir(), "ci-install-"));
       t.after(() => rmSync(dir, { recursive: true, force: true }));
+      if (command === browser) {
+        // Keep the real workflow and helper. Stub only the runner's package/font tools.
+        for (const [name, response] of Object.entries({
+          "apt-cache": "echo '  Candidate: 1:20240730+repack1-1build1'",
+          "dpkg-query": 'if [[ "$*" == *Version* ]]; then echo 1:20240730+repack1-1build1; else echo installed; fi',
+          "fc-match": 'if [[ "$FAIL" == font ]]; then echo DejaVu; else echo "Noto Sans CJK SC"; fi',
+        })) writeFileSync(join(dir, name), "#!/bin/bash\n" + response + "\n", { mode: 0o755 });
+      }
       writeFileSync(join(dir, "lsb_release"), [
         "#!/bin/bash", 'if [[ "$FAIL" == unsupported ]]; then echo unknown',
         'elif [[ "$1" == -is ]]; then echo Ubuntu; else echo noble; fi', "",
@@ -279,6 +292,7 @@ test("required jobs: real parallel installer waits for both sides and cannot hid
           '[[ -f "$FIXTURE/' + other + '.started" ]] || exit 24',
           'if [[ "$0" == "$FIXTURE/sudo" ]]; then',
           '  echo "$*" >> "$FIXTURE/apt.trace"',
+          '  if [[ "$BROWSER" == 1 && "$*" != *--no-download* ]]; then exit 0; fi',
           '  case "$*" in',
           '    "timeout -k 5s 45s "*) [[ "$SLOW" == 0 ]] || exit 124 ;;',
           '    "timeout -k 5s 60s "*) [[ "$FAIL" != bad-index ]] || exit 100 ;;',
@@ -290,9 +304,10 @@ test("required jobs: real parallel installer waits for both sides and cannot hid
         ].join("\n"));
         chmodSync(path, 0o755);
       }
-      const env = {
+      const env: Record<string, string> = {
         PATH: dir + ":/usr/bin:/bin", FAIL: fail, FIXTURE: dir, SHARD: shard, SLOW: slow.includes(fail) ? "1" : "0",
         RUNNER_TEMP: dir, GITHUB_OUTPUT: join(dir, "output"), UNIT_APT_DIR: "",
+        BROWSER: command === browser ? "1" : "0", GITHUB_ACTIONS: "true",
       };
       if (unit) {
         // Run the two steps in separate shells. No checkout exists at launch.
@@ -304,13 +319,21 @@ test("required jobs: real parallel installer waits for both sides and cannot hid
         assert.ok(output.startsWith("state=" + dir + "/unit-apt."));
         env.UNIT_APT_DIR = output.slice("state=".length);
       }
-      const r = spawnSync("bash", ["-eo", "pipefail", "-c", command], {
+      const r: SpawnSyncReturns<string> = spawnSync("bash", ["-eo", "pipefail", "-c", command], {
         cwd: ROOT, encoding: "utf8", timeout: 10_000, env,
       });
-      const shouldFail = fail === "npm" || fail === "sudo" || fail.endsWith("install");
+      const shouldFail = fail === "npm" || fail === "sudo" || fail.endsWith("install") || fail === "font";
       assert.equal(r.status, shouldFail ? 1 : 0, r.stdout + r.stderr);
       assert.doesNotMatch(r.stdout, /rc=24/);
-      if (shouldFail) assert.match(r.stdout, /rc=41/);
+      if (fail === "font") assert.match(r.stdout, /group=2 seconds=\d+ rc=1\b/);
+      else if (shouldFail) assert.match(r.stdout, /rc=41/);
+      if (command === browser) {
+        const apt = readFileSync(join(dir, "apt.trace"), "utf8").trim().split("\n");
+        assert.equal(apt.length, 3);
+        assert.match(apt[0], /60s apt-get .*update --error-on=any/);
+        assert.match(apt[1], /45s apt-get .*--download-only fonts-noto-cjk=1:20240730\+repack1-1build1/);
+        assert.match(apt[2], /--no-download fonts-noto-cjk=1:20240730\+repack1-1build1/);
+      }
       if (unit) {
         const calls = readFileSync(join(dir, "apt.trace"), "utf8").trim().split("\n");
         assert.equal(calls[0], "apt-get update -qq");
@@ -341,7 +364,7 @@ test("required jobs: real parallel installer waits for both sides and cannot hid
         for (const incomplete of [undefined, "0", "0\n1\n"]) {
           if (incomplete === undefined) rmSync(status);
           else writeFileSync(status, incomplete);
-          const missing = spawnSync("bash", ["-eo", "pipefail", "-c", command], {
+          const missing: SpawnSyncReturns<string> = spawnSync("bash", ["-eo", "pipefail", "-c", command], {
             cwd: ROOT, encoding: "utf8", timeout: 5_000, env,
           });
           assert.equal(missing.status, 1, missing.stdout + missing.stderr);
