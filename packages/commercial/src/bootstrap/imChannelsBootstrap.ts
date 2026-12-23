@@ -138,9 +138,9 @@ export async function bootstrapMediaAndGoalServices(args: {
     personalStudio: args.runtimeChannel === "v5" && isSelfhostFlavor(args.flavorIdentity),
   });
   const sitesService = createSitesFromConfig(args.cfg, getPool());
-  // Personal chat no longer has session goals. Keep prior rows as history only;
+  // V5 chat (both selfhost and commercial) no longer has session goals. Keep prior rows as history only;
   // the same service presence drives public capabilities, HTTP and chat dispatch.
-  const retired = args.runtimeChannel === "v5" && isSelfhostFlavor(args.flavorIdentity);
+  const retired = args.runtimeChannel === "v5";
   const goalStateService = retired ? undefined : new GoalStateService({
     pool: getPool(),
     broadcast: (uid, snapshot) =>
@@ -462,7 +462,7 @@ export function startEagerDomainSchedulers(args: {
     const intervalMs = parseInterval(env.COMMERCIAL_RESEARCH_JOBS_INTERVAL_MS, 2000, 5_000);
     // Pin the V5 release image; AGENT_IMAGE belongs to the legacy agent stack.
     const image = cfg.OC_RUNTIME_IMAGE_ID || cfg.OC_RUNTIME_IMAGE;
-    const science = runtimeChannel === "v5" && isSelfhostFlavor(flavorIdentity) && image ?
+    const science = runtimeChannel === "v5" && flavorIdentity.status === "ok" && image ?
       computeTick(createScienceRunner({
         dispose: scienceRemover(),
         docker: new Docker({ socketPath: cfg.AGENT_DOCKER_SOCKET || "/var/run/docker.sock", timeout: 30_000 }),

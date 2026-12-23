@@ -7,7 +7,7 @@ import { MAX_BODY, UUID } from "../../research/compute/validate.js";
 const JOBS = "/api/science-compute/jobs";
 export const scienceHttp: RouteHandler = async (req, res, _ctx, deps) => {
   const missing = () => new HttpError(404, "NOT_FOUND", "未开放计算池");
-  if (deps.isSelfhostV5 !== true) throw missing();
+  if (deps.scienceComputeEnabled !== true && deps.isSelfhostV5 !== true) throw missing();
   if (req.headers["sec-fetch-site"] === "cross-site") throw new HttpError(403, "FORBIDDEN", "请在会话中操作");
   const user = await authenticateActiveCommercialUser(req, deps.jwtSecret, {
     pool: deps.v3Supervisor?.pool, verifyActiveAccount: deps.verifyActiveAccount,

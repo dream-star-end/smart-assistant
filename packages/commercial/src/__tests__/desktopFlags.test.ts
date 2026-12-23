@@ -42,10 +42,29 @@ describe("desktop flags", () => {
     resetDesktopFlagCache();
   });
 
-  test("admin always entitled; allowlist otherwise", () => {
+  test("admin always entitled; allowlist or wildcard otherwise", () => {
     assert.equal(isDesktopEntitled(9, "admin", []), true);
     assert.equal(isDesktopEntitled(9, "user", []), false);
     assert.equal(isDesktopEntitled(9, "user", [9]), true);
+    assert.equal(isDesktopEntitled(9, "user", [], true), true);
+  });
+
+  test("env off keeps allowAll fail-closed even when settings loader returns allowAll", async () => {
+    const prev = process.env.OC_DESKTOP_VIRTUAL_CONTAINER;
+    Reflect.deleteProperty(process.env, "OC_DESKTOP_VIRTUAL_CONTAINER");
+    resetDesktopFlagCache();
+    setDesktopSettingsLoader(async () => ({ settingsOn: true, allowlist: [], allowAll: true }));
+    const snap = await getDesktopFlagSnapshot();
+    assert.equal(snap.assembled, false);
+    assert.equal(snap.allowAll, false);
+    process.env.OC_DESKTOP_VIRTUAL_CONTAINER = "1";
+    const snapOn = await getDesktopFlagSnapshot();
+    assert.equal(snapOn.assembled, true);
+    assert.equal(snapOn.allowAll, true);
+    if (prev === undefined) Reflect.deleteProperty(process.env, "OC_DESKTOP_VIRTUAL_CONTAINER");
+    else process.env.OC_DESKTOP_VIRTUAL_CONTAINER = prev;
+    setDesktopSettingsLoader(null);
+    resetDesktopFlagCache();
   });
 
   test("sim enroll gated", () => {

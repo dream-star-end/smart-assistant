@@ -225,6 +225,7 @@ const context = await browser.newContext({ viewport: { width: 1280, height: 900 
 const page = await context.newPage();
 // Turnstile 装载探针:只看"有没有去拉 api.js",不看 DOM —— 理由见 J1 里的长注释。
 let turnstileScriptRequested = false;
+let sessionGoalsEnabled = false;
 page.on("request", (req) => {
   if (req.url().includes("challenges.cloudflare.com/turnstile")) turnstileScriptRequested = true;
 });
@@ -258,6 +259,7 @@ try {
       return r.ok ? await r.json() : null;
     });
     if (!publicConfig) fatal(1, "J1 读 /api/public/config 失败");
+    sessionGoalsEnabled = publicConfig.feature_session_goals === true;
     // 人机验证的**强制与否是产品配置**(TURNSTILE_ENFORCE),两种状态都合法,所以断言
     // 必须先读服务端真相再决定断什么 —— 无条件断言会在关闭态让部署门恒红。
     if (publicConfig.turnstile_bypass === true) {
@@ -343,30 +345,47 @@ try {
   // submits through the main composer: keeping attachments empty during J3 avoids
   // sending J2's probe attachment with the goal turn and ensures a single composer
   // Stop/Send control while settling the goal turn.
-  await step("J3 目标全链:菜单→创建→active 可见→清除", async () => {
-    await page.getByRole("button", { name: "更多选项" }).click({ timeout: STEP_TIMEOUT });
-    // ComposerPlusMenuContent: inline goal trigger is menuitem「会话目标」(data-testid="composer-menu-goal").
-    const goalItem = page.getByRole("menuitem", { name: "会话目标", exact: true });
-    await goalItem.waitFor({ state: "visible", timeout: STEP_TIMEOUT });
-    await goalItem.click({ timeout: STEP_TIMEOUT });
-    await page.getByTestId("composer-goal-draft-chip").waitFor({ state: "visible", timeout: STEP_TIMEOUT });
-    const goalMarker = `e2e-goal-${Date.now().toString(36)}`;
-    const input = page.locator("textarea").first();
-    await input.fill(goalMarker);
-    await page.getByRole("button", { name: "发送" }).click();
+  // When session goals are retired (feature_session_goals !== true), assert the
+  // menu item is absent instead of trying to create a retired goal.
+  if (sessionGoalsEnabled) {
+    await step("J3 目标全链:菜单→创建→active 可见→清除", async () => {
+      await page.getByRole("button", { name: "更多选项" }).click({ timeout: STEP_TIMEOUT });
+      // ComposerPlusMenuContent: inline goal trigger is menuitem「会话目标」(data-testid="composer-menu-goal").
+      const goalItem = page.getByRole("menuitem", { name: "会话目标", exact: true });
+      await goalItem.waitFor({ state: "visible", timeout: STEP_TIMEOUT });
+      await goalItem.click({ timeout: STEP_TIMEOUT });
+      await page.getByTestId("composer-goal-draft-chip").waitFor({ state: "visible", timeout: STEP_TIMEOUT });
+      const goalMarker = `e2e-goal-${Date.now().toString(36)}`;
+      const input = page.locator("textarea").first();
+      await input.fill(goalMarker);
+      await page.getByRole("button", { name: "发送" }).click();
 
-    const goalCardToggle = page.getByTestId("composer-goal-card-toggle");
-    await goalCardToggle.waitFor({ state: "visible", timeout: STEP_TIMEOUT });
-    await page.getByTestId("composer-goal-status-dot").waitFor({ state: "visible", timeout: STEP_TIMEOUT });
-    const toggleLabel = (await goalCardToggle.getAttribute("aria-label")) ?? "";
-    if (!toggleLabel.includes(goalMarker)) {
-      throw new Error(`J3 active goal card label mismatch: expected=${goalMarker} actual=${toggleLabel}`);
-    }
-    await page.getByTestId("composer-goal-delete-btn").click();
-    await page.getByTestId("composer-goal-delete-confirm-btn").click();
-    await goalCardToggle.waitFor({ state: "hidden", timeout: STEP_TIMEOUT });
-    await settleJourneyGoalTurn(page, { goalMarker, timeout: GOAL_SETTLE_TIMEOUT, allowEmptySend: true });
-  });
+      const goalCardToggle = page.getByTestId("composer-goal-card-toggle");
+      await goalCardToggle.waitFor({ state: "visible", timeout: STEP_TIMEOUT });
+      await page.getByTestId("composer-goal-status-dot").waitFor({ state: "visible", timeout: STEP_TIMEOUT });
+      const toggleLabel = (await goalCardToggle.getAttribute("aria-label")) ?? "";
+      if (!toggleLabel.includes(goalMarker)) {
+        throw new Error(`J3 active goal card label mismatch: expected=${goalMarker} actual=${toggleLabel}`);
+      }
+      await page.getByTestId("composer-goal-delete-btn").click();
+      await page.getByTestId("composer-goal-delete-confirm-btn").click();
+      await goalCardToggle.waitFor({ state: "hidden", timeout: STEP_TIMEOUT });
+      await settleJourneyGoalTurn(page, { goalMarker, timeout: GOAL_SETTLE_TIMEOUT, allowEmptySend: true });
+    });
+  } else {
+    await step("J3 目标已退役:「+」菜单不展示会话目标", async () => {
+      const moreBtn = page.getByRole("button", { name: "更多选项" });
+      await moreBtn.click({ timeout: STEP_TIMEOUT });
+      const menu = page.getByRole("menu").first();
+      await menu.waitFor({ state: "visible", timeout: STEP_TIMEOUT });
+      const goalCount = await page.getByRole("menuitem", { name: "会话目标", exact: true }).count();
+      if (goalCount > 0) {
+        throw new Error("J3 feature_session_goals=false 但「会话目标」菜单项仍可见");
+      }
+      await page.keyboard.press("Escape");
+      await menu.waitFor({ state: "hidden", timeout: STEP_TIMEOUT });
+    });
+  }
 
   const probeName = `e2e-journey-${Date.now().toString(36)}.txt`;
   const probeToken = `OC_ATTACH_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
@@ -439,7 +458,7 @@ try {
     });
   });
 
-  console.log(`e2e-journey: 旅程全过(登录/附件读取/目标创建清除/发送/送达)${journeyModelLog}`);
+  console.log(`e2e-journey: 旅程全过(登录/附件读取/${sessionGoalsEnabled ? "目标创建清除" : "目标已退役"}/发送/送达)${journeyModelLog}`);
   await browser.close();
   cleanupTunnel();
   process.exit(0);

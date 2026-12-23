@@ -105,7 +105,7 @@ export async function makeDesktopEnsureAttached(
 
   const now = deps.now ?? Date.now;
   const uidNum = Number(uid);
-  if (target && !isDesktopEntitled(uidNum, target.role, flags.allowlist)) return null;
+  if (target && !isDesktopEntitled(uidNum, target.role, flags.allowlist, flags.allowAll)) return null;
   if (!target && shouldSkipDesktopRowLookup(uidNum, now())) return null;
 
   const find = deps.findDesktopContainerId ?? defaultFindDesktopContainerId;

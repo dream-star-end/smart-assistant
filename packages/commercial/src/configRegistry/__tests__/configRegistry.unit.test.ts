@@ -568,6 +568,12 @@ describe('ConfigRegistry — precedence, l0GateEnvKey & invalid DB row fail-soft
     assert.equal(reg.get('desktop_virtual_container'), true)
     assert.equal(reg.resolve('desktop_allowlist').provenance, 'db_override')
     assert.deepEqual(reg.get('desktop_allowlist'), ['42', '100'])
+
+    // Wildcard "*" is accepted by schema for all-user rollout when L0 gate is open
+    const spec = reg.getSpec('desktop_allowlist')
+    assert.ok(spec)
+    assert.deepEqual(spec.schema.parse(['*']), ['*'])
+    assert.throws(() => spec.schema.parse(['all']))
   })
 })
 

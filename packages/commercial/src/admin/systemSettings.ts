@@ -160,9 +160,9 @@ export const KEY_SCHEMAS = {
    * Ignored unless OC_DESKTOP_VIRTUAL_CONTAINER=1 (env fail-closed).
    */
   desktop_virtual_container: z.boolean(),
-  /** User ids allowed to enroll (admins always allowed). One uid per line in admin UI. */
+  /** User ids allowed to enroll (admins always allowed; "*" opens to all active users). One entry per line in admin UI. */
   desktop_allowlist: z
-    .array(z.string().trim().regex(/^[1-9][0-9]{0,18}$/))
+    .array(z.string().trim().regex(/^(?:\*|[1-9][0-9]{0,18})$/))
     .max(10_000),
   /**
    * 第三阶段 P1(OCV5-559):master 进程日志级别热改。"env" = 用启动时的 env 值
@@ -357,7 +357,7 @@ export const KEY_META: Record<
   desktop_allowlist: {
     kind: "string_array",
     max: 10_000,
-    description: "允许 enrollment 的用户 uid 列表(admin 默认有权;一行一个)",
+    description: '允许 enrollment 的用户 uid 列表(admin 默认有权;填 "*" 对全体用户开放;一行一个)',
   },
   log_level: {
     kind: "enum",
