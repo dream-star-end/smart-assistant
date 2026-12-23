@@ -54,7 +54,7 @@ function makePricingLookup(entries: ModelPricing[]) {
 }
 
 function makeSseResponse(events: unknown[], status = 200): Response {
-  const body = events.map((ev) => `data: ${JSON.stringify(ev)}\n\n`).join("") + "data: [DONE]\n\n";
+  const body = `${events.map((ev) => `data: ${JSON.stringify(ev)}\n\n`).join("")}data: [DONE]\n\n`;
   return new Response(body, {
     status,
     headers: { "content-type": "text/event-stream; charset=utf-8" },
