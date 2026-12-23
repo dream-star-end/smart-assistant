@@ -2,6 +2,7 @@
 // stale propagation, reusable templates, and live director turns persistence.
 
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
 import { HttpError } from '../../http/util.js'
 import { appendStudioEvent } from '../store.js'
@@ -21,6 +22,7 @@ import {
   type WorkflowTimeline,
   collectDownstream,
   isWorkflowNodeKind,
+  orderCompositionEdges,
   validateWorkflowDag,
 } from './types.js'
 
@@ -33,6 +35,7 @@ const ALLOWED_PATCH_KEYS = new Set([
   'deleteEdgeIds',
   'timeline',
   'autoStale',
+  'expectedNodeIds',
 ])
 
 export function validateWorkflowPatchKeys(raw: unknown): WorkflowGraphPatch {
@@ -42,6 +45,11 @@ export function validateWorkflowPatchKeys(raw: unknown): WorkflowGraphPatch {
   const unknown = Object.keys(raw as Record<string, unknown>).filter((k) => !ALLOWED_PATCH_KEYS.has(k))
   if (unknown.length > 0) {
     throw new HttpError(400, 'INVALID_PATCH', `包含未知的 workflow patch 字段: ${unknown.join(', ')}`)
+  }
+  const expected = (raw as WorkflowGraphPatch).expectedNodeIds
+  if (expected !== undefined && (!Array.isArray(expected) || expected.length > WORKFLOW_BOUNDS.nodes ||
+    expected.some(id => typeof id !== 'string' || !UUID_RE.test(id)) || new Set(expected).size !== expected.length)) {
+    throw new HttpError(400, 'INVALID_PATCH', '画布快照无效，请刷新后再试')
   }
   return raw as WorkflowGraphPatch
 }
@@ -207,7 +215,8 @@ function normalizeTimeline(raw: unknown): WorkflowTimeline {
     : []
   const subtitles = obj.subtitles === 'srt' || obj.subtitles === 'none' ? obj.subtitles : 'burn'
   const resolution = obj.resolution === '720p' || obj.resolution === 'vertical' ? obj.resolution : '1080p'
-  return { clips, audioTracks, subtitles, resolution }
+  const composeNodeId = typeof obj.composeNodeId === 'string' && UUID_RE.test(obj.composeNodeId) ? obj.composeNodeId : undefined
+  return { clips, audioTracks, subtitles, resolution, ...(composeNodeId ? { composeNodeId } : {}) }
 }
 
 export interface WorkflowNodeUpsert {
@@ -235,6 +244,8 @@ export interface WorkflowGraphPatch {
   deleteEdgeIds?: string[]
   timeline?: WorkflowTimeline
   autoStale?: boolean
+  /** Card snapshot: compare under the project lock before any graph mutation. */
+  expectedNodeIds?: string[]
 }
 
 export class StudioWorkflowStore {
@@ -494,12 +505,8 @@ export class StudioWorkflowStore {
     })
   }
 
-  async loadGraphTx(
-    db: Pool | PoolClient,
-    projectId: string,
-    projectSettings?: Record<string, unknown>,
-  ): Promise<WorkflowGraphView> {
-    const [nodesRes, edgesRes, turnsRes, projRes] = await Promise.all([
+  private async loadTopology(db: Pool | PoolClient, projectId: string) {
+    const [nodes, edges] = await Promise.all([
       db.query<NodeDbRow>(
         'SELECT * FROM studio_workflow_nodes WHERE project_id = $1 ORDER BY created_at, id',
         [projectId],
@@ -508,8 +515,32 @@ export class StudioWorkflowStore {
         'SELECT * FROM studio_workflow_edges WHERE project_id = $1 ORDER BY created_at, id',
         [projectId],
       ),
+    ])
+    const loaded = nodes.rows.map(mapNode)
+    return { nodes: loaded, edges: orderCompositionEdges(loaded, edges.rows.map(mapEdge)) }
+  }
+
+  /** The caller holds the owned project's FOR UPDATE lock. Scheduling needs
+   * only the current graph, not the timeline or up to 80 director messages. */
+  async loadRunGraphTx(
+    db: PoolClient,
+    project: { id: string; brief: string; aspect: string; settings: Record<string, unknown> },
+  ) {
+    const graph = await this.loadTopology(db, project.id)
+    if (graph.nodes.length || project.settings.workflowMaterialized === true) return graph
+    await this.materializeLegacyIfNeeded(db, project.id, project)
+    return this.loadTopology(db, project.id)
+  }
+
+  async loadGraphTx(
+    db: Pool | PoolClient,
+    projectId: string,
+    projectSettings?: Record<string, unknown>,
+  ): Promise<WorkflowGraphView> {
+    const [graph, turnsRes, projRes] = await Promise.all([
+      this.loadTopology(db, projectId),
       db.query<TurnDbRow>(
-        'SELECT * FROM studio_director_turns WHERE project_id = $1 ORDER BY created_at ASC LIMIT 80',
+        'SELECT * FROM studio_director_turns WHERE project_id = $1 ORDER BY created_at DESC, id DESC LIMIT 80',
         [projectId],
       ),
       projectSettings
@@ -521,10 +552,9 @@ export class StudioWorkflowStore {
     ])
     const settings = projRes.rows[0]?.settings ?? {}
     return {
-      nodes: nodesRes.rows.map(mapNode),
-      edges: edgesRes.rows.map(mapEdge),
+      ...graph,
       timeline: normalizeTimeline(settings.workflowTimeline),
-      directorTurns: turnsRes.rows.map(mapTurn),
+      directorTurns: turnsRes.rows.map(mapTurn).reverse(),
     }
   }
 
@@ -548,7 +578,12 @@ export class StudioWorkflowStore {
       )
       const nodeMap = new Map(currentNodesRes.rows.map((r) => [r.id, mapNode(r)]))
       const edgeMap = new Map(currentEdgesRes.rows.map((r) => [r.id, mapEdge(r)]))
+      if (patch.expectedNodeIds && (patch.expectedNodeIds.length !== nodeMap.size ||
+        patch.expectedNodeIds.some(id => !nodeMap.has(id)))) {
+        throw new HttpError(409, 'STUDIO_GRAPH_CHANGED', '画布已变化，请核对最新节点后再操作，没有重复添加')
+      }
       const dirtySeeds = new Set<string>()
+      const changedInputs = new Set<string>()
 
       // 1. Delete nodes first
       for (const delId of patch.deleteNodeIds ?? []) {
@@ -556,7 +591,7 @@ export class StudioWorkflowStore {
         if (nodeMap.has(delId)) {
           for (const e of [...edgeMap.values()]) {
             if (e.sourceNodeId === delId) {
-              dirtySeeds.add(e.targetNodeId)
+              changedInputs.add(e.targetNodeId)
               edgeMap.delete(e.id)
             } else if (e.targetNodeId === delId) {
               edgeMap.delete(e.id)
@@ -571,7 +606,7 @@ export class StudioWorkflowStore {
         if (typeof delEdgeId !== 'string' || !UUID_RE.test(delEdgeId)) continue
         const existing = edgeMap.get(delEdgeId)
         if (existing) {
-          dirtySeeds.add(existing.targetNodeId)
+          changedInputs.add(existing.targetNodeId)
           edgeMap.delete(delEdgeId)
         }
       }
@@ -608,8 +643,9 @@ export class StudioWorkflowStore {
           nodeMap.set(id, created)
           upsertedNodes.push(created)
         } else {
-          const configChanged =
-            item.config !== undefined && JSON.stringify(item.config) !== JSON.stringify(prev.config)
+          const config = item.config && typeof item.config === 'object' ? { ...prev.config, ...item.config } : prev.config
+          // Compare the effective config. A partial patch or different JSONB key order is not a change.
+          const configChanged = !isDeepStrictEqual(config, prev.config)
           const takeChanged =
             item.activeTakeId !== undefined && item.activeTakeId !== prev.activeTakeId
           const updated: WorkflowNode = {
@@ -619,7 +655,7 @@ export class StudioWorkflowStore {
             position: item.position
               ? { x: Number(item.position.x) || 0, y: Number(item.position.y) || 0 }
               : prev.position,
-            config: item.config && typeof item.config === 'object' ? { ...prev.config, ...item.config } : prev.config,
+            config,
             groupId: item.groupId !== undefined ? (item.groupId ? item.groupId.slice(0, 64) : null) : prev.groupId,
             activeTakeId: item.activeTakeId !== undefined ? item.activeTakeId : prev.activeTakeId,
             stale: configChanged && prev.status === 'succeeded' ? true : prev.stale,
@@ -669,7 +705,7 @@ export class StudioWorkflowStore {
           targetNodeId: item.targetNodeId,
           targetPort: item.targetPort,
         })
-        dirtySeeds.add(item.targetNodeId)
+        changedInputs.add(item.targetNodeId)
       }
 
       if (edgeMap.size > WORKFLOW_BOUNDS.edges) {
@@ -682,11 +718,22 @@ export class StudioWorkflowStore {
       const check = validateWorkflowDag(allNodes, allEdges)
       if (!check.ok) throw badReq(check.error)
 
+      // Keep input order from this proposal, not the random edge IDs used
+      // by storage. Never rewrite an existing composition's manual order.
+      const existingIds = new Set(currentNodesRes.rows.map(n => n.id))
+      for (const n of upsertedNodes) {
+        if (n.kind !== 'compose_cut' || existingIds.has(n.id)) continue
+        const videoOrder = allEdges.filter(e => e.targetNodeId === n.id && e.targetPort === 'video').map(e => e.sourceNodeId)
+        if (videoOrder.length > 1) n.config = { ...n.config, videoOrder }
+      }
+
       // 6. Compute downstream stale propagation
-      const staleNodeIds =
-        patch.autoStale !== false && dirtySeeds.size > 0
-          ? collectDownstream([...dirtySeeds], allEdges).filter((id) => nodeMap.has(id))
-          : []
+      // A rewire invalidates the receiving node itself as well as its
+      // dependents. Otherwise the director can display a stale film as done.
+      const staleNodeIds = patch.autoStale === false ? [] : [...new Set([
+        ...[...changedInputs].filter(id => nodeMap.get(id)?.status === 'succeeded'),
+        ...collectDownstream([...dirtySeeds, ...changedInputs], allEdges).filter(id => nodeMap.has(id)),
+      ])]
       const staleSet = new Set(staleNodeIds)
       for (const id of staleSet) {
         const n = nodeMap.get(id)
@@ -768,6 +815,9 @@ export class StudioWorkflowStore {
       let timeline = normalizeTimeline(project.settings.workflowTimeline)
       if (patch.timeline) {
         timeline = normalizeTimeline(patch.timeline)
+        if (timeline.composeNodeId && nodeMap.get(timeline.composeNodeId)?.kind !== 'compose_cut') {
+          throw badReq('合成节点已更改，请重新打开精剪时间轴。')
+        }
         await c.query(
           `UPDATE studio_projects
            SET settings = settings || jsonb_build_object('workflowTimeline', $2::jsonb),
@@ -984,6 +1034,14 @@ export class StudioWorkflowStore {
     templateId: string,
     replace = true,
   ): Promise<{ nodes: WorkflowNode[]; edges: WorkflowEdge[] }> {
+    const { patch } = await this.prepareTemplate(userId, projectId, templateId, replace)
+    const out = await this.patchGraph(userId, projectId, patch)
+    return { nodes: out.nodes, edges: out.edges }
+  }
+
+  /** Let the director check for an already applied template before writing.
+   * A concurrent edit invalidates this plan under the normal patch lock. */
+  async prepareTemplate(userId: string, projectId: string, templateId: string, replace: boolean) {
     const builtin = BUILTIN_WORKFLOW_TEMPLATES.find((t) => t.id === templateId)
     let tpl: WorkflowTemplate | undefined = builtin
     if (!tpl && UUID_RE.test(templateId)) {
@@ -1025,22 +1083,26 @@ export class StudioWorkflowStore {
         targetPort: e.targetPort,
       }))
 
-    const out = await this.patchGraph(userId, projectId, {
-      deleteNodeIds: replace ? current.nodes.map((n) => n.id) : [],
-      upsertNodes,
-      upsertEdges,
-      autoStale: false,
-    })
-    return { nodes: out.nodes, edges: out.edges }
+    const expectedNodeIds = current.nodes.map(n => n.id)
+    return {
+      current,
+      patch: {
+        expectedNodeIds,
+        deleteNodeIds: replace ? expectedNodeIds : [],
+        upsertNodes,
+        upsertEdges,
+        autoStale: false,
+      },
+    }
   }
 
   async listDirectorTurns(userId: string, projectId: string): Promise<DirectorTurnRecord[]> {
     await this.ensureOwned(this.pool, userId, projectId)
     const r = await this.pool.query<TurnDbRow>(
-      'SELECT * FROM studio_director_turns WHERE project_id = $1 ORDER BY created_at ASC LIMIT 80',
+      'SELECT * FROM studio_director_turns WHERE project_id = $1 ORDER BY created_at DESC, id DESC LIMIT 80',
       [projectId],
     )
-    return r.rows.map(mapTurn)
+    return r.rows.map(mapTurn).reverse()
   }
 
   async createDirectorTurn(input: {

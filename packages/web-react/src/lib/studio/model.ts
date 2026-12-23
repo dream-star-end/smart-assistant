@@ -4,6 +4,18 @@ import { type CueLayer, placedLayers } from './creative'
 
 import type { StudioEvent, StudioLine, StudioProjectView, StudioShot, StudioTake } from './types'
 
+// Workflow takes share the legacy "bible" owner kind. Their operation,
+// not the owner, distinguishes clips and narration from stills.
+export function takeMediaKind(take: Pick<StudioTake, 'ownerKind' | 'op'>): 'video' | 'image' | 'audio' {
+  if (take.ownerKind === 'shot_video' || take.ownerKind === 'final') return 'video'
+  if (take.ownerKind === 'line' || take.ownerKind === 'music') return 'audio'
+  if (take.ownerKind === 'bible') {
+    if (['video.from_image', 'video.from_text', 'video.extend', 'video.upscale'].includes(take.op)) return 'video'
+    if (['voice.tts', 'music.generate', 'music.fetch', 'audio.sfx'].includes(take.op)) return 'audio'
+  }
+  return 'image'
+}
+
 /** Fields the director agent (A2-1) writes into studio_shots.spec; all optional. */
 export interface ShotSpec {
   title?: string

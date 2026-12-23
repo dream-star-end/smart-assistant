@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 
 import { studioApi, studioErrorText } from '../../lib/studio/api'
 import { studioPause } from '../../lib/studio/pause'
+import { cacheDraft, readDraft } from './directorDraft'
 import { layoutKey } from './StudioCanvasLayout'
 import type { StudioDirectorProps } from './StudioDirector'
 import { directorReferences } from './StudioDirectorReferences'
@@ -11,26 +12,6 @@ interface Receipt {
   references: string
   accepted: string[]
   errors: string[]
-}
-
-// Only unsent text, never selection IDs, receipts or credentials. Opaque identity stays in memory.
-function readDraft(key: string | null) {
-  try {
-    const text = key && sessionStorage.getItem(key)
-    return text && text.length <= 2000 ? text : ''
-  } catch {
-    return ''
-  }
-}
-
-function cacheDraft(key: string | null, value: string) {
-  if (!key) return
-  try {
-    if (value) sessionStorage.setItem(key, value)
-    else sessionStorage.removeItem(key)
-  } catch {
-    // Private mode or a full tab store must not disable editing.
-  }
 }
 
 export function useDirectorActions(props: StudioDirectorProps, epoch: number, closed: boolean) {

@@ -9,7 +9,7 @@ import { type StudioIuiActions, StudioIuiContext } from "../../lib/studio/iuiCon
 import { emitStudioPush } from "../../lib/studio/push";
 import { buildStoryboardWorkflowPatch, materializeWorkflowPatch } from "../../lib/studio/storyboardExpand";
 import type { StudioProjectView } from "../../lib/studio/types";
-import type { WorkflowNode } from "../../lib/studio/workflowTypes";
+import type { DirectorTurnRecord, WorkflowNode } from "../../lib/studio/workflowTypes";
 import { __resetBlobTickets } from "../../hooks/useBlobUrl";
 import { __resetStudioChatBridgeCache } from "./StudioChatBridge";
 import { StudioProjectCardBlock } from "./StudioProjectCardBlock";
@@ -251,8 +251,14 @@ describe("studioWorkflowSchema validation & aliases", () => {
 });
 
 describe("StudioWorkflowBlocks interactive callbacks", () => {
-  it("StudioWorkflowPatchBlock renders topology and triggers applyWorkflowPatch(autoRun=false/true)", async () => {
+  it("StudioWorkflowPatchBlock applies once and runs those same nodes, not a new copy", async () => {
     const ctx = makeStudioIui();
+    ctx.applyWorkflowPatch = vi.fn(async () => {
+      const nodes = [makeNode({ id: "n-new-1", kind: "source_prompt", label: "开场文案" }),
+        makeNode({ id: "n-new-2", kind: "gen_image", label: "关键帧" })];
+      ctx.nodes = nodes;
+      return { nodeIds: nodes.map(n => n.id) };
+    });
     const spec: StudioWorkflowIuiSpec = {
       type: "studio_workflow_patch",
       title: "扩建图生视频链",
@@ -274,22 +280,18 @@ describe("StudioWorkflowBlocks interactive callbacks", () => {
     });
     expect(ctx.applyWorkflowPatch).toHaveBeenCalledWith({
       replace: undefined,
-      autoRun: false,
       nodes: spec.nodes,
       edges: spec.edges,
     });
     expect(screen.getByText("已应用到画布")).toBeInTheDocument();
 
+    expect(screen.queryByRole("button", { name: /一键落画布|落画布并运行/ })).not.toBeInTheDocument();
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /落画布并运行/ }));
+      fireEvent.click(screen.getByRole("button", { name: /运行已添加节点/ }));
     });
-    expect(ctx.applyWorkflowPatch).toHaveBeenLastCalledWith({
-      replace: undefined,
-      autoRun: true,
-      nodes: spec.nodes,
-      edges: spec.edges,
-    });
-    expect(screen.getByText("已落画布并启动运行")).toBeInTheDocument();
+    expect(ctx.applyWorkflowPatch).toHaveBeenCalledTimes(1);
+    expect(ctx.runNodes).toHaveBeenCalledWith("dirty", ["n-new-1", "n-new-2"]);
+    expect(screen.queryByRole("button", { name: /运行已添加节点/ })).not.toBeInTheDocument();
   });
 
   it("StudioNodeInspectorBlock edits prompt & dynamic fields, focuses, and saves with rerun", async () => {
@@ -379,6 +381,7 @@ describe("StudioWorkflowBlocks interactive callbacks", () => {
     render(wrapStudio(<StudioStoryboardProBlock spec={spec} notes={[]} streaming={false} />, ctx));
     expect(screen.getByText(/预计总长 00:04/)).toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole("button", { name: "编辑分镜" }));
     fireEvent.click(screen.getByRole("radio", { name: "沉稳 4字/s" }));
     expect(screen.getByText(/预计 5 秒/)).toBeInTheDocument();
 
@@ -386,12 +389,13 @@ describe("StudioWorkflowBlocks interactive callbacks", () => {
     fireEvent.change(screen.getByLabelText("镜 01 口播台词"), { target: { value: "全新一代智能工作台正式登场。" } });
 
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /展开并直接开拍/ }));
+      fireEvent.click(screen.getByRole("button", { name: /加入并开拍/ }));
     });
+    expect(ctx.runNodes).toHaveBeenCalledWith("dirty", ["s1", "s2", "s3"]);
     expect(ctx.expandStoryboardToWorkflow).toHaveBeenCalledWith({
       title: "产品发布片",
       aspect: "16:9",
-      autoRun: true,
+      proposalKey: expect.stringMatching(/^iui:/),
       shots: [
         expect.objectContaining({
           no: "01",
@@ -401,6 +405,106 @@ describe("StudioWorkflowBlocks interactive callbacks", () => {
         }),
       ],
     });
+  });
+
+  it("OCV5-1572: edited storyboard survives remount, retries only the run after an unconfirmed launch", async () => {
+    const ctx = makeStudioIui({ nodes: [] });
+    const spec: StudioWorkflowIuiSpec = {
+      type: "studio_storyboard_pro", title: "黎明", cps: 4.5,
+      shots: [{ no: "01", line: "早安", prompt: "山", duration: 5 }],
+    };
+    const card = () => wrapStudio(<StudioStoryboardProBlock spec={spec} notes={[]} streaming={false} />, { ...ctx });
+    ctx.expandStoryboardToWorkflow = vi.fn(async input => {
+      const { upsertNodes, upsertEdges, nodeIds } = materializeWorkflowPatch(buildStoryboardWorkflowPatch(input), []);
+      ctx.nodes = upsertNodes.map(n => makeNode({
+        ...n, id: n.id!, kind: n.kind!, label: n.label!, createdAt: "draft", updatedAt: "draft",
+      }));
+      ctx.edges = upsertEdges.map((e, i) => ({ ...e, id: "edge-" + i, projectId: ctx.projectId }));
+      return { nodeIds };
+    });
+    const run = vi.fn<StudioIuiActions["runNodes"]>()
+      .mockRejectedValueOnce(new Error("暂时离线")).mockResolvedValue(undefined);
+    ctx.runNodes = run;
+    const rendered = render(card());
+    fireEvent.click(screen.getByRole("button", { name: "编辑分镜" }));
+    fireEvent.change(screen.getByLabelText("镜 01 画面 Prompt"), { target: { value: "蓝色的山" } });
+    fireEvent.change(screen.getByLabelText("镜 01 口播台词"), { target: { value: "风吹过山谷" } });
+    const add = screen.getByRole("button", { name: "加入并开拍" });
+    await act(async () => { add.click(); add.click(); });
+    rendered.rerender(card());
+    expect(screen.getByRole("alert")).toHaveTextContent("暂时离线");
+    expect(screen.queryByRole("button", { name: /加入/ })).toBeNull();
+    const ids = ctx.nodes.map(n => n.id);
+    expect(ids).toHaveLength(5);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "运行已添加节点" })); });
+    expect(ctx.expandStoryboardToWorkflow).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls).toEqual([["dirty", ids], ["dirty", ids]]);
+    expect(screen.queryByRole("button", { name: "运行已添加节点" })).toBeNull();
+    // No intermediate queued frame: the next push already contains a failure.
+    ctx.nodes = ctx.nodes.map(n => n.kind === "gen_image" ? {
+      ...n, status: "failed" as const, lastError: "FLOW_POOL_PREFLIGHT: provider debug",
+    } : n);
+    rendered.rerender(card());
+    expect(await screen.findByRole("button", { name: "继续未完成节点" })).toBeEnabled();
+    expect(screen.getByText(/未提交生成/)).toBeInTheDocument();
+    rendered.unmount();
+    ctx.nodes = ctx.nodes.map(n => ({
+      ...n, status: "succeeded" as const, lastError: null, activeTakeId: n.kind === "compose_cut" ? "film" : null,
+    }));
+    render(card());
+    expect(screen.getByText("蓝色的山")).toBeInTheDocument();
+    expect(screen.getByText(/风吹过山谷/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /加入|运行|继续未完成/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "定位成片" }));
+    expect(ctx.focusNode).toHaveBeenCalledWith(ctx.nodes.at(-1)?.id);
+    expect(ctx.expandStoryboardToWorkflow).toHaveBeenCalledTimes(1);
+  });
+
+  it("OCV5-1572: direct tool changes attach to the original canvas, not a second graph or a foreign project", async () => {
+    const directorTurn = {
+      id: "turn", role: "assistant", status: "done", steps: [
+        { id: "step", kind: "tool", tool: "update_node_params", status: "done", targetNodeIds: ["n-img"] },
+      ],
+    } as DirectorTurnRecord;
+    const ctx = makeStudioIui({ directorTurn });
+    const spec: StudioWorkflowIuiSpec = {
+      type: "studio_storyboard_pro", title: "天门", cps: 4.5,
+      shots: [{ no: "1", line: "云海翻涌", prompt: "日出", duration: 4 }],
+    };
+    const card = (projectId: string) => wrapStudio(
+      <StudioStoryboardProBlock spec={{ ...spec, projectId }} notes={[]} streaming={false} />, ctx,
+    );
+    const r = render(card("proj-1"));
+    expect(screen.getByText("导演已更新画布")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /加入|另建|编辑分镜/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "定位节点" }));
+    expect(ctx.focusNode).toHaveBeenCalledWith("n-img");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "运行本组待更新节点" })); });
+    expect(ctx.runNodes).toHaveBeenCalledWith("dirty", ["n-img"]);
+    r.rerender(card("foreign"));
+    expect(screen.getByText(/另一个项目/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /加入|另建|运行|定位节点/ })).toBeNull();
+    expect(ctx.expandStoryboardToWorkflow).not.toHaveBeenCalled();
+  });
+
+  it("OCV5-1572: project cards do not offer another paid run for a completed or uncertain result", async () => {
+    const ctx = makeStudioIui();
+    ctx.view.project.status = "done";
+    const spec: StudioWorkflowIuiSpec = { type: "studio_project_card", title: "结果", projectId: ctx.projectId,
+      actions: ["run_dirty"], outputs: [] };
+    const card = (node: WorkflowNode) => {
+      const view = { ...ctx.view, workflow: { nodes: [node], edges: [], directorTurns: [],
+        timeline: { clips: [], audioTracks: [], resolution: "1080p" as const, subtitles: "burn" as const } } };
+      return wrapStudio(<StudioProjectCardBlock spec={spec} notes={[]} streaming={false} />, { ...ctx, view });
+    };
+    const node = makeNode({ id: "v", kind: "gen_video", label: "日落", status: "succeeded" });
+    const r = render(card(node));
+    expect(screen.queryByRole("button", { name: /继续运行/ })).toBeNull();
+    r.rerender(card({ ...node, status: "failed", lastError: "FLOW_POOL_UNCERTAIN: check result" }));
+    expect(screen.queryByRole("button", { name: /继续运行/ })).toBeNull();
+    r.rerender(card({ ...node, stale: true }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /继续运行/ })); });
+    expect(ctx.runNodes).toHaveBeenCalledWith("dirty", ["v"]);
   });
 
   it("StudioRunConsoleBlock filters active nodes, displays errors, focuses, and retries failed nodes", async () => {
@@ -603,7 +707,6 @@ describe("OCV5-1392 studio_project_card, storyboardExpand, chat bridge & oc-stud
         { no: "01", title: "特写", shotType: "特写", line: "清晨第一杯", prompt: "Warm latte art pour", duration: 4 },
         { no: "02", title: "拉远", line: "唤醒一整天", prompt: "Sunny cafe table", duration: 6 },
       ],
-      autoRun: true,
     });
     // 2 shots * 3 nodes (prompt+image+video) + 1 tts + 1 compose = 8 nodes
     expect(patch.nodes).toHaveLength(8);

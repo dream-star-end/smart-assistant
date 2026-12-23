@@ -55,9 +55,9 @@ export const studioWorkflowApi = {
   runWorkflow: (
     auth: AuthSession,
     projectId: string,
-    input: { mode: "single" | "downstream" | "dirty"; nodeId?: string; nodeIds?: string[] },
+    input: { mode: "single" | "downstream" | "dirty"; nodeId?: string; nodeIds?: string[]; restrictToNodeIds?: boolean },
   ) =>
-    wfCall<{ runId: string; queuedNodeIds: string[]; immediateNodeIds: string[] }>(
+    wfCall<{ runId: string; queuedNodeIds: string[]; waitingNodeIds?: string[]; immediateNodeIds: string[] }>(
       auth,
       `/projects/${encodeURIComponent(projectId)}/workflow/run`,
       {
@@ -143,7 +143,7 @@ export const studioWorkflowApi = {
         typeof value.error?.message === "string" ? value.error.message : `HTTP ${response.status}`,
       );
     }
-    if (!response.body) return;
+    if (!response.body) throw new Error("导演连接中断，请检查画布后再试。");
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
@@ -155,13 +155,14 @@ export const studioWorkflowApi = {
         else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
       }
       if (dataLines.length === 0) return;
+      let parsed: Record<string, unknown>;
       try {
-        const parsed = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
-        const type = typeof parsed.type === "string" ? parsed.type : eventName;
-        if (type) onEvent({ ...parsed, type } as DirectorSseEvent);
+        parsed = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
       } catch {
-        // Ignore malformed partial heartbeat frames.
+        return; // Ignore malformed heartbeat frames, not exceptions in application code.
       }
+      const type = typeof parsed?.type === "string" ? parsed.type : eventName;
+      if (type) onEvent({ ...parsed, type } as DirectorSseEvent);
     };
     try {
       for (;;) {
@@ -169,10 +170,10 @@ export const studioWorkflowApi = {
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         for (;;) {
-          const split = buffer.indexOf("\n\n");
-          if (split === -1) break;
-          const chunk = buffer.slice(0, split);
-          buffer = buffer.slice(split + 2);
+          const split = /\r?\n\r?\n/.exec(buffer);
+          if (!split) break;
+          const chunk = buffer.slice(0, split.index);
+          buffer = buffer.slice(split.index + split[0].length);
           if (chunk.trim()) emitBlock(chunk);
         }
       }

@@ -51,6 +51,7 @@ export function StudioWorkspace(props: StudioWorkspaceProps) {
   if (surface === "workflow") {
     return (
       <StudioWorkflowShell
+        key={props.projectId}
         auth={props.auth}
         projectId={props.projectId}
         view={props.view}

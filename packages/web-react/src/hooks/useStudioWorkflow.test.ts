@@ -1,0 +1,100 @@
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createMemoryAuthSession } from "../lib/authSession";
+import { projectDirectorTurns } from "../lib/studio/directorMessages";
+import type { StudioProjectView } from "../lib/studio/types";
+import { studioWorkflowApi } from "../lib/studio/workflowApi";
+import type { DirectorTurnRecord, DirectorSseEvent } from "../lib/studio/workflowTypes";
+import { useStudioWorkflow } from "./useStudioWorkflow";
+
+const auth = createMemoryAuthSession(() => {}, "test");
+const view = {
+  workflow: {
+    nodes: [], edges: [], timeline: { clips: [], audioTracks: [], subtitles: "burn", resolution: "1080p" },
+    directorTurns: [],
+  },
+  workflowTemplates: { builtins: [], mine: [] },
+} as unknown as StudioProjectView;
+const noop = () => {};
+const start = { type: "turn_start", userTurnId: "u1", assistantTurnId: "a1", model: "director" } as const;
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("Director chat projection and stream fencing", () => {
+  it("keeps intermediate prose with its steps; old replies and code fences stay whole", () => {
+    const intro = "先检查画布。";
+    const body = "已改好。\n\n" + "\x60\x60\x60ui\n{\"type\":\"studio_run_console\"}\n\x60\x60\x60";
+    const turn: DirectorTurnRecord = {
+      id: "a1", role: "assistant", projectId: "p", references: [], status: "done",
+      createdAt: "2026-01-01T01:00:00Z", updatedAt: "2026-01-01T01:00:03Z",
+      model: "director", costCredits: "18", text: intro + "\n\n" + body,
+      steps: [{ id: "s", kind: "tool", status: "done", title: "改参数", startedAt: 100, textOffset: intro.length }],
+    };
+    const rows = projectDirectorTurns([turn]).messages;
+    expect(rows.map(m => [m.role, m.text])).toEqual([["assistant", intro], ["tool", ""], ["assistant", body]]);
+    expect(rows.filter(m => m.usage)).toHaveLength(1);
+    expect(rows.at(-1)?.usage?.costCredits).toBe("18");
+    const legacy = projectDirectorTurns([{ ...turn, steps: [{ ...turn.steps[0]!, textOffset: undefined }] }]);
+    expect(legacy.messages.at(-1)?.text).toBe(turn.text);
+  });
+
+  it("projects real server status, ignores late/duplicate terminal frames, and survives a stale aggregate", async () => {
+    let receive!: (event: DirectorSseEvent) => void;
+    let finish!: () => void;
+    const transport = vi.spyOn(studioWorkflowApi, "streamDirector").mockImplementation(
+      async (_auth, _pid, _payload, accept) => {
+        receive = accept;
+        await new Promise<void>(resolve => { finish = resolve; });
+      },
+    );
+    const { result, rerender } = renderHook((v: StudioProjectView) => useStudioWorkflow(auth, "p", v, noop), { initialProps: view });
+    let promise!: Promise<void>;
+    act(() => {
+      promise = result.current.sendDirectorStream({ text: "检查" });
+      void result.current.sendDirectorStream({ text: "检查" });
+      receive(start);
+      receive({ type: "tool_start", stepId: "t", tool: "inspect_workspace", title: "读画布" });
+      receive({ type: "tool_result", stepId: "t", tool: "inspect_workspace", status: "done", summary: "已读取" });
+      receive({ type: "tool_result", stepId: "bad", tool: "invalid", status: "failed", summary: "参数无效" });
+    });
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(result.current.directorTurns.at(-1)?.steps.map(s => s.status)).toEqual(["done", "failed"]);
+    await act(async () => {
+      receive({ type: "turn_done", turnId: "a1", text: "检查完成", steps: [], status: "done", costCredits: "9" });
+      receive({ type: "text_delta", delta: "迟到" });
+      receive({ type: "turn_done", turnId: "a1", text: "丢失", steps: [], status: "failed", costCredits: "0" });
+      finish();
+      await promise;
+    });
+    rerender({ ...view, workflow: { ...view.workflow!, directorTurns: [] } });
+    expect(result.current.directorTurns).toHaveLength(2);
+    expect(result.current.directorTurns.at(-1)).toMatchObject({ status: "done", costCredits: "9", text: "检查完成" });
+  });
+
+  it("marks a truncated stream failed and releases the send latch; Stop cannot be undone by a late answer", async () => {
+    const transport = vi.spyOn(studioWorkflowApi, "streamDirector")
+      .mockImplementationOnce(async (_a, _p, _i, emit) => { emit(start); })
+      .mockImplementationOnce(async (_a, _p, _i, emit, signal) => {
+        await new Promise<void>(resolve => signal?.addEventListener("abort", () => resolve(), { once: true }));
+        emit({ type: "text_delta", delta: "不应出现" });
+      });
+    const { result } = renderHook(() => useStudioWorkflow(auth, "p", view, noop));
+    await act(async () => {
+      await expect(result.current.sendDirectorStream({ text: "检查" })).rejects.toThrow("中断");
+    });
+    expect(result.current.streaming).toBe(false);
+    expect(result.current.directorTurns.at(-1)?.status).toBe("failed");
+    await act(async () => {
+      const attempt = result.current.sendDirectorStream({ text: "继续" });
+      result.current.stopDirectorStream();
+      await expect(attempt).rejects.toMatchObject({ name: "AbortError" });
+    });
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(result.current.directorTurns.at(-1)).toMatchObject({ status: "canceled", text: "" });
+    expect(result.current.streaming).toBe(false);
+  });
+});

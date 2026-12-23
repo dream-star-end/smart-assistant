@@ -19,9 +19,16 @@ vi.mock("../../lib/api", async (importOriginal) => {
 });
 
 import "../../appLazyViews";
+import { loadBeforeAll } from "../../test/moduleLoad";
+import { MessageList } from "../../hooks/sharedRenderers";
 import { prefetchMarkdownImpl } from "../Markdown";
 import type { ProvidersView, StudioProjectView } from "../../lib/studio/types";
 import { StudioWorkspace } from "./StudioWorkspace";
+
+loadBeforeAll(prefetchMarkdownImpl);
+loadBeforeAll(MessageList.preload);
+loadBeforeAll(() => import("../iui/IuiBlock"));
+loadBeforeAll(async () => (await import("../chat/lazyProcessStages")).preloadProcessStages());
 
 const PROJ_ID = "11111111-2222-4333-8444-555555555555";
 const NODE_P = "aaaaaaaa-1111-4111-8111-111111111111";
@@ -147,7 +154,6 @@ describe("StudioWorkflowShell + StudioDirectorLive (OCV5-1378)", () => {
   let patchCalls: unknown[];
 
   beforeEach(async () => {
-    await prefetchMarkdownImpl();
     patchCalls = [];
     Object.defineProperty(window, "matchMedia", {
       configurable: true,
@@ -237,8 +243,8 @@ describe("StudioWorkflowShell + StudioDirectorLive (OCV5-1378)", () => {
           patchCalls.push(body);
           return new Response(
             JSON.stringify({
-              nodes: view.workflow!.nodes,
-              edges: view.workflow!.edges,
+              nodes: [...view.workflow!.nodes, ...body.upsertNodes.map((n: object) => ({ ...view.workflow!.nodes[1]!, ...n }))],
+              edges: [...view.workflow!.edges, ...body.upsertEdges],
               timeline: view.workflow!.timeline,
               staleNodeIds: [],
             }),
@@ -335,17 +341,25 @@ describe("StudioWorkflowShell + StudioDirectorLive (OCV5-1378)", () => {
     // Verifies real-time tool process disclosure + interactive Studio IUI card rendered
     await waitFor(
       () => {
-        expect(screen.getByText("已完成 1 步工具调用")).toBeInTheDocument();
+        expect(screen.getByTestId("user-row")).toHaveTextContent("帮我加一个图生视频节点");
+        expect(screen.getByTestId("process-disclosure")).toHaveAttribute("data-process-active", "false");
+        expect(screen.getByTestId("process-round-credits")).toHaveTextContent("8 积分");
+        expect(screen.getByTestId("process-toggle")).toHaveAttribute("aria-expanded", "false");
         expect(screen.getByText("追加图生视频节点")).toBeInTheDocument();
       },
       { timeout: 10000 },
     );
 
+    fireEvent.click(screen.getByTestId("process-toggle"));
+    expect(await screen.findByText("读取工作流画布", {}, { timeout: 5000 })).toBeVisible();
+    fireEvent.click(screen.getByTestId("process-toggle"));
+
     // Click "一键落画布" directly inside the Director's Intelligent UI card (after lazy IuiBlock mounts)
     const applyBtn = await screen.findByRole("button", { name: /一键落画布/ }, { timeout: 10000 });
     fireEvent.click(applyBtn);
     await waitFor(() => {
-      expect(patchCalls.length).toBeGreaterThanOrEqual(1);
+      expect(patchCalls).toHaveLength(1);
+      expect(screen.getByText("已应用到画布")).toBeVisible();
     });
 
     // Switch to editable Timeline Cut mode cleanly

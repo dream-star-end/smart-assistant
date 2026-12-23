@@ -431,6 +431,7 @@ export async function dispatchStudioRoute(
         mode,
         nodeId,
         nodeIds,
+        restrictToNodeIds: body.restrictToNodeIds === true,
       })
       studio.orchestrator?.kick(wfProjectId!)
       sendJson(res, 202, result)

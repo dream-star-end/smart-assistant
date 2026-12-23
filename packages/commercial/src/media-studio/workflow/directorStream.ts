@@ -2,6 +2,7 @@
 // zero-leak <studio_tool> tag interception, and Intelligent UI block guidance.
 
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createLimitRegistry } from '@openclaude/kernel'
 import type { Pool } from 'pg'
@@ -354,12 +355,13 @@ async function loadProjectSummary(pool: Pool, projectId: string, userId: string)
     title: string
     brief: string
     aspect: string
+    autonomy: 'max' | 'confirm'
     budget_credits: string
     spent_credits: string
     reserved_credits: string
     settings: Record<string, unknown>
   }>(
-    `SELECT id::text AS id, title, brief, aspect,
+    `SELECT id::text AS id, title, brief, aspect, autonomy,
             budget_credits::text AS budget_credits,
             spent_credits::text AS spent_credits,
             reserved_credits::text AS reserved_credits,
@@ -438,6 +440,7 @@ export interface DirectorWorkspaceSnapshot {
     title: string
     brief: string
     aspect: string
+    autonomy?: 'max' | 'confirm'
     budget_credits: string
     spent_credits: string
     reserved_credits: string
@@ -595,6 +598,7 @@ function renderWorkspace(
 
   return [
     `项目：「${project.title || '未命名项目'}」 | 画幅=${project.aspect} | 预算=${project.budget_credits}（已用 ${project.spent_credits}，冻结 ${project.reserved_credits}，剩余 ${remaining.toString()}）`,
+    project.autonomy === 'max' ? '全自动模式：仅按用户要求启动生成。' : '开拍前确认模式：允许调整画布，但禁止直接启动生成、删除或覆盖原画布。由用户点击确认运行。',
     briefLine,
     `内置模板：${templatesLine}`,
     `当前画布节点（共 ${graph.nodes.length} 个）：`,
@@ -654,6 +658,10 @@ export function buildDirectorSystemPrompt(): string {
   return [
     '你是从简（Clarvy）媒体工坊的「首席实时导演」，正在与用户一起通过可视化 DAG 节点工作流画布协同创作影像、图像、配音、配乐与成片。请始终使用简洁、专业、自然的中文回复。',
     '',
+    '优先复用当前画布。修改、优化或继续制作时按现有 id 原位更新，保留连线、候选版本和已完成成果。不要重复新增同一套节点；确需新增分支时用不同名称。',
+    '先区分方案和执行：用户只要建议或分镜时，不写画布，只给一张可编辑分镜或变更卡。已经通过工具改好画布后，不要再输出可新建的分镜或工作流变更卡；用简短结果、下一步建议和必要的节点调参或运行卡即可。',
+    '开拍前确认模式不要调用运行工具。不要把待确认说成已开拍。不要重复列整套拓扑、配置表、工具过程或猜测积分。多项同类改动优先用一次 apply_workflow_patch 批量提交。',
+    '',
     '## 一、可用节点类型与端口规范',
     nodeCatalog,
     '关键节点能力补充：',
@@ -677,7 +685,7 @@ export function buildDirectorSystemPrompt(): string {
     '1. `inspect_workspace` — 读取最新画布或按需无损钻取节点完整配置、全部 takes 与关联入/出边。args: { nodeIds?: string[], kind?: string, groupId?: string, query?: string, offset?: number, limit?: number, includeEdges?: boolean, includeTakes?: boolean }（nodeIds 支持完整 UUID 或画布短别名如 "n1"；传任一过滤/分页参数即返回匹配节点的 100% 完整未截断 config、全部 takes 与关联边；不传参数则返回画布摘要）',
     '2. `apply_workflow_patch` — 增删改节点与连线（自动校验 DAG 并实时推送到画布）。args: { replace?: boolean, autoRun?: boolean, deleteNodeIds?: string[], deleteEdgeIds?: string[], nodes?: Array<{ refId?: string, id?: string, kind, label, position?: {x,y}, config?: {} }>, edges?: Array<{ sourceRef?: string, sourceNodeId?: string, sourcePort, targetRef?: string, targetNodeId?: string, targetPort }> }',
     '3. `update_node_params` — 修改指定节点参数。args: { nodeId, label?, prompt?, text?, provider?, model?, aspect?, durationSec?, channel?, voice?, scale?, selectedSlot?, config?: {} }',
-    '4. `run_workflow_nodes` — 触发节点执行。args: { mode?: "single"|"downstream"|"dirty", nodeId?: string, nodeIds?: string[] }',
+    '4. `run_workflow_nodes` — 仅在自动执行模式按用户要求触发。默认 dirty 复用结果，指定本次范围。只有用户要求重做时才用 single 或 downstream。args: { mode?: "single"|"downstream"|"dirty", nodeId?: string, nodeIds?: string[] }',
     '5. `select_node_take` — 采纳指定节点的候选 take。args: { nodeId, takeId }',
     '6. `apply_template` — 套用内置或用户模板。args: { templateId, replace?: boolean }',
     '别名说明：工作区节点均附带稳定短别名 `n1`..`nK`（连线亦采用 `n1.text -> n4.text` 无损表达）。所有工具参数中的 `nodeId`/`nodeIds`/`sourceNodeId`/`targetNodeId`/`deleteNodeIds` 均同时支持完整 UUID 与 `nK` 短别名；但输出给前端的 ```ui 卡片仍请填写节点完整 UUID。',
@@ -689,7 +697,7 @@ export function buildDirectorSystemPrompt(): string {
     '2. `studio_node_inspector`（快速调节某个节点参数）: {"type":"studio_node_inspector","title":"...","nodeId":"<真实UUID>","nodeLabel":"...","nodeKind":"gen_image","model":"...","aspect":"16:9","durationSec":5,"prompt":"...","fields":[{"id":"prompt","label":"画面提示词","kind":"textarea","value":"..."}]}',
     '3. `studio_take_compare`（并排对比同一节点的多个候选版本）: {"type":"studio_take_compare","title":"...","nodeId":"<真实UUID>","nodeLabel":"...","takes":[{"takeId":"<真实UUID>","version":1,"label":"v1","model":"...","blobSha":"...","mediaKind":"image","qaScore":0.9,"recommended":true}]}',
     '4. `studio_storyboard_pro`（多镜头专业分镜脚本）: {"type":"studio_storyboard_pro","title":"...","cps":4.2,"aspect":"16:9","shots":[{"no":1,"shotType":"特写","title":"...","line":"...","prompt":"...","duration":5}]}',
-    '5. `studio_run_console`（展示已触发运行的节点实时监控卡）: {"type":"studio_run_console","title":"...","nodeIds":["<真实UUID>"],"summary":"..."}',
+    '5. `studio_run_console`（已有节点的开拍确认或运行进度，填本组全部真实节点 UUID）: {"type":"studio_run_console","title":"...","nodeIds":["<真实UUID>"],"summary":"..."}',
     '6. `studio_asset_picker`（推荐音色/配乐/素材绑定到目标节点）: {"type":"studio_asset_picker","title":"...","targetNodeId":"<真实UUID>","targetPort":"image","kind":"image","items":[{"id":"...","name":"...","kind":"image","subtitle":"...","blobSha":"..."}]}',
   ].join('\n')
 }
@@ -898,6 +906,42 @@ export function buildDirectorPrompt(input: BuildDirectorRequestInput): string {
   return `${req.system}\n${req.prompt}`
 }
 
+// A tool retry must not manufacture another branch. An ambiguous match is a
+// request for explicit ids, never permission to overwrite the user's version.
+function matchDirectorProposal(
+  graph: WorkflowGraphView,
+  proposed: WorkflowNodeUpsert[],
+  edges: WorkflowEdgeUpsert[],
+): ToolExecutionResult | null {
+  const byId = new Map(graph.nodes.map(n => [n.id, n]))
+  const mapped = new Map<string, string>()
+  const conflict = { ok: false, summary: '画布已有同名节点，请先检查现有节点并按 id 修改；另建分支请使用不同名称。' }
+  const newLabels = new Set<string>()
+  for (const node of proposed) {
+    if (!node.id || byId.has(node.id) || !node.kind) continue
+    const label = node.label?.trim().slice(0, 120) || WORKFLOW_NODE_SPECS[node.kind].label
+    const name = node.kind + ':' + label
+    if (newLabels.has(name)) return { ok: false, summary: '新增节点重名，请为不同镜头或分支使用不同名称。' }
+    newLabels.add(name)
+    const matches = graph.nodes.filter(n => n.kind === node.kind && n.label === label)
+    if (!matches.length) continue
+    const existing = matches[0]!
+    if (matches.length !== 1 || Object.entries(node.config ?? {}).some(
+      ([key, value]) => !isDeepStrictEqual(existing.config[key], value),
+    )) return conflict
+    mapped.set(node.id, existing.id)
+  }
+  if (!mapped.size) return null
+  // Never silently discard a new node, an explicit update or new wiring.
+  if (mapped.size !== proposed.length || new Set(mapped.values()).size !== proposed.length) return conflict
+  for (const edge of edges) {
+    if (!graph.edges.some(e => e.sourceNodeId === (mapped.get(edge.sourceNodeId) ?? edge.sourceNodeId) &&
+      e.targetNodeId === (mapped.get(edge.targetNodeId) ?? edge.targetNodeId) &&
+      e.sourcePort === edge.sourcePort && e.targetPort === edge.targetPort)) return conflict
+  }
+  return { ok: true, summary: '已复用画布上的相同节点和连线，没有重复创建或启动。', targetNodeIds: [...mapped.values()] }
+}
+
 export async function executeDirectorTool(
   call: DirectorToolCall,
   ctx: {
@@ -909,6 +953,7 @@ export async function executeDirectorTool(
     userRole?: string
     projectId: string
     kick?: (projectId: string) => void
+    confirmBeforeRun?: boolean
     aliasToId?: ReadonlyMap<string, string>
     idToAlias?: ReadonlyMap<string, string>
   },
@@ -922,6 +967,9 @@ export async function executeDirectorTool(
   }
 
   try {
+    if (ctx.confirmBeforeRun && call.tool === 'run_workflow_nodes') {
+      return { ok: false, summary: '尚未开拍：本项目需用户确认，请给出现有节点的运行卡，不能再次调用运行工具。' }
+    }
     if (call.tool === 'inspect_workspace') {
       const args = call.args ?? {}
       const rawNodeIds: unknown[] = [
@@ -1132,6 +1180,11 @@ export async function executeDirectorTool(
       const current = await store.getGraph(userId, projectId)
       const aliasToId = ctx.aliasToId ?? buildNodeAliasMap(current.nodes).aliasToId
       const existingIds = new Set(current.nodes.map((n) => n.id))
+      if (ctx.confirmBeforeRun && existingIds.size && (replace ||
+        (Array.isArray(args.deleteNodeIds) && args.deleteNodeIds.length) ||
+        (Array.isArray(args.deleteEdgeIds) && args.deleteEdgeIds.length))) {
+        return { ok: false, summary: '本项目需要确认，不能直接替换或删除已有画布。请改用原节点 id 更新参数，或提供替换预览卡。' }
+      }
       const idByRef = new Map<string, string>()
 
       const upsertNodes: WorkflowNodeUpsert[] = []
@@ -1146,6 +1199,10 @@ export async function executeDirectorTool(
         const rec = item as Record<string, unknown>
         const refId = typeof rec.refId === 'string' && rec.refId.trim() ? rec.refId.trim() : undefined
         const explicitId = resolveAliasOrUuid(rec.id, aliasToId)
+        if (rec.id && (!explicitId || !existingIds.has(explicitId))) {
+          return { ok: false, summary: '未找到要修改的画布节点，请先检查最新节点 id。新节点使用 refId。' }
+        }
+        if (refId && idByRef.has(refId)) return { ok: false, summary: '节点 refId 重复，请为每个节点指定唯一的 refId。' }
         const id = explicitId ?? randomUUID()
         if (refId) idByRef.set(refId, id)
         if (explicitId) idByRef.set(explicitId, id)
@@ -1193,7 +1250,9 @@ export async function executeDirectorTool(
         const targetNodeId = resolveNodeRef(rec.targetNodeId, rec.targetRef)
         const sourcePort = typeof rec.sourcePort === 'string' ? rec.sourcePort.trim() : ''
         const targetPort = typeof rec.targetPort === 'string' ? rec.targetPort.trim() : ''
-        if (!sourceNodeId || !targetNodeId || !sourcePort || !targetPort) continue
+        if (!sourceNodeId || !targetNodeId || !sourcePort || !targetPort) {
+          return { ok: false, summary: '连线缺少有效节点或端口，未写入画布。请用已有节点 id 或本批次 refId。' }
+        }
         upsertEdges.push({ sourceNodeId, sourcePort, targetNodeId, targetPort })
       }
 
@@ -1210,7 +1269,15 @@ export async function executeDirectorTool(
         ? args.deleteEdgeIds.filter((x): x is string => typeof x === 'string')
         : []
 
+      if (!deleteNodeIds.length && !deleteEdgeIds.length) {
+        const replay = matchDirectorProposal(current, upsertNodes, upsertEdges)
+        if (replay && args.timeline && replay.ok) {
+          return { ok: false, summary: '这组节点已存在，请直接用原节点 id 单独调整时间轴。' }
+        }
+        if (replay) return replay
+      }
       const patched = await store.patchGraph(userId, projectId, {
+        expectedNodeIds: [...existingIds],
         upsertNodes,
         upsertEdges,
         deleteNodeIds,
@@ -1221,14 +1288,14 @@ export async function executeDirectorTool(
       })
 
       let queuedNodeIds: string[] = []
-      if (args.autoRun === true && focusNodeIds.length > 0) {
+      if (!ctx.confirmBeforeRun && args.autoRun === true && focusNodeIds.length > 0) {
         const runRes = await enqueueWorkflowRun({
           pool,
           store,
           providers,
           userId,
           projectId,
-          mode: 'downstream',
+          mode: 'dirty',
           nodeIds: focusNodeIds,
           kick,
         })
@@ -1331,9 +1398,7 @@ export async function executeDirectorTool(
       const mode: WorkflowRunMode =
         rawMode === 'single' || rawMode === 'downstream' || rawMode === 'dirty'
           ? rawMode
-          : args.nodeId || (Array.isArray(args.nodeIds) && args.nodeIds.length > 0)
-            ? 'downstream'
-            : 'dirty'
+          : 'dirty'
       const rawSingle = typeof args.nodeId === 'string' ? args.nodeId.trim() : undefined
       const rawMany = Array.isArray(args.nodeIds)
         ? args.nodeIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
@@ -1346,6 +1411,12 @@ export async function executeDirectorTool(
       const nodeIds = rawMany
         ? rawMany.map((id) => resolveAliasOrUuid(id, aliasMap) ?? id.trim())
         : undefined
+      if (!nodeId && !nodeIds?.length) {
+        const graph = await store.getGraph(userId, projectId)
+        if (graph.nodes.filter(n => n.kind === 'compose_cut').length > 1) {
+          return { ok: false, summary: '画布包含多组成片，请明确选择要运行的节点，避免启动其他版本。' }
+        }
+      }
       const res = await enqueueWorkflowRun({
         pool,
         store,
@@ -1410,17 +1481,23 @@ export async function executeDirectorTool(
       const byName = BUILTIN_WORKFLOW_TEMPLATES.find((t) => t.id === rawId || t.name === rawId)
       const templateId = byName ? byName.id : rawId
       if (!templateId) return { ok: false, summary: '请提供要套用的 templateId' }
-      await store.applyTemplate(userId, projectId, templateId, replace)
-      const fresh = await store.getGraph(userId, projectId)
+      const { current, patch } = await store.prepareTemplate(userId, projectId, templateId, replace)
+      const replay = matchDirectorProposal(current, patch.upsertNodes, patch.upsertEdges)
+      if (replay) return replay
+      if (ctx.confirmBeforeRun && replace && current.nodes.length) {
+        return { ok: false, summary: '需用户确认后才能替换当前画布，请改用已有节点进行调整。' }
+      }
+      const fresh = await store.patchGraph(userId, projectId, patch)
+      const targetNodeIds = patch.upsertNodes.map(n => n.id!)
       return {
         ok: true,
         summary: `已套用工作流模板「${byName?.name ?? templateId}」，当前画布共 ${fresh.nodes.length} 个节点`,
-        targetNodeIds: fresh.nodes.map((n) => n.id),
+        targetNodeIds,
         graphUpdate: {
           nodes: fresh.nodes,
           edges: fresh.edges,
           timeline: fresh.timeline,
-          focusNodeIds: fresh.nodes.map((n) => n.id),
+          focusNodeIds: targetNodeIds,
         },
       }
     }
@@ -1434,12 +1511,27 @@ export async function executeDirectorTool(
   }
 }
 
+// A second tab can still submit before the first tab receives turn_start.
+// Do not charge for a second overlapping turn or interleave their tool loops.
+const activeDirectors = new Set<string>()
+
 /**
  * Stream a live Media Studio director turn over SSE (`POST /api/studio/projects/:id/director/stream`),
  * supporting real-time thinking deltas, multi-step `<studio_tool>` execution with live `graph_updated`
  * pushes, zero tag leakage into visible text, and persistent `studio_director_turns` audit trail.
  */
 export async function streamStudioDirector(input: StreamStudioDirectorInput): Promise<void> {
+  const key = input.userId + ':' + input.projectId
+  if (activeDirectors.has(key)) throw new HttpError(409, 'STUDIO_DIRECTOR_BUSY', '导演还在处理上一条指令，请稍后再发送。')
+  activeDirectors.add(key)
+  try {
+    await streamDirectorTurn(input)
+  } finally {
+    activeDirectors.delete(key)
+  }
+}
+
+async function streamDirectorTurn(input: StreamStudioDirectorInput): Promise<void> {
   const {
     req,
     res,
@@ -1542,6 +1634,7 @@ export async function streamStudioDirector(input: StreamStudioDirectorInput): Pr
     })
     writeSse('turn_done', {
       turnId: assistantTurn.id,
+      assistantTurnId: assistantTurn.id,
       status: 'done',
       text: fallbackText,
       steps: [],
@@ -1636,6 +1729,7 @@ export async function streamStudioDirector(input: StreamStudioDirectorInput): Pr
             thinkingStep = {
               id: randomUUID(),
               kind: 'thinking',
+              textOffset: finalVisibleText.length,
               title: round === 0 ? '导演思考与规划' : `第 ${round + 1} 轮分析`,
               status: 'running',
               startedAt: Date.now(),
@@ -1643,7 +1737,10 @@ export async function streamStudioDirector(input: StreamStudioDirectorInput): Pr
             steps.push(thinkingStep)
           }
           thinkingBuf += delta
-          writeSse('thinking_delta', { turnId: assistantTurn.id, delta })
+          writeSse('thinking_delta', {
+            turnId: assistantTurn.id, stepId: thinkingStep.id, delta,
+            textOffset: thinkingStep.textOffset, startedAt: thinkingStep.startedAt,
+          })
         },
         onDelta: async (delta) => {
           if (!delta || controller.signal.aborted) return
@@ -1688,6 +1785,7 @@ export async function streamStudioDirector(input: StreamStudioDirectorInput): Pr
             id: randomUUID(),
             kind: 'tool',
             title: '工具调用格式校验',
+            textOffset: finalVisibleText.length,
             tool: 'invalid',
             status: 'failed',
             summary: entry.parseError ?? '工具调用 JSON 无效',
@@ -1699,6 +1797,8 @@ export async function streamStudioDirector(input: StreamStudioDirectorInput): Pr
           writeSse('tool_result', {
             turnId: assistantTurn.id,
             stepId: badStep.id,
+            textOffset: badStep.textOffset,
+            ok: false,
             tool: badStep.tool,
             title: badStep.title,
             status: 'failed',
@@ -1716,6 +1816,7 @@ export async function streamStudioDirector(input: StreamStudioDirectorInput): Pr
         const step: DirectorStep = {
           id: randomUUID(),
           kind: 'tool',
+          textOffset: finalVisibleText.length,
           title: entry.call.title ?? TOOL_DEFAULT_TITLES[entry.call.tool],
           tool: entry.call.tool,
           status: 'running',
@@ -1727,7 +1828,7 @@ export async function streamStudioDirector(input: StreamStudioDirectorInput): Pr
           stepId: step.id,
           tool: entry.call.tool,
           title: step.title,
-          args: entry.call.args,
+          textOffset: step.textOffset,
           startedAt,
         })
 
@@ -1740,6 +1841,7 @@ export async function streamStudioDirector(input: StreamStudioDirectorInput): Pr
           userRole,
           projectId,
           kick,
+          confirmBeforeRun: project.autonomy !== 'max',
           aliasToId: roundAliases.aliasToId,
           idToAlias: roundAliases.idToAlias,
         })
@@ -1757,6 +1859,8 @@ export async function streamStudioDirector(input: StreamStudioDirectorInput): Pr
           tool: entry.call.tool,
           title: step.title,
           status: step.status,
+          textOffset: step.textOffset,
+          ok: result.ok,
           summary: step.summary,
           ...(step.detail ? { detail: step.detail } : {}),
           ...(step.targetNodeIds ? { targetNodeIds: step.targetNodeIds } : {}),
@@ -1817,6 +1921,7 @@ export async function streamStudioDirector(input: StreamStudioDirectorInput): Pr
 
   writeSse('turn_done', {
     turnId: assistantTurn.id,
+    assistantTurnId: assistantTurn.id,
     status: finalStatus,
     text: finalVisibleText,
     steps,

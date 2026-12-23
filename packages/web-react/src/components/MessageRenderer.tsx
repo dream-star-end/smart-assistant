@@ -57,12 +57,16 @@ export function MessageRenderer(props: RendererProps) {
 }
 
 export function MessageList(props: MessageListProps) {
+  const Frame = props.messageFrame;
+  const renderRecord = useMemo(() => Frame
+    ? (record: RendererProps) => <Frame message={record.message}><MessageRenderer {...record} /></Frame>
+    : MessageRenderer, [Frame]);
   const local = useMemo(() => props.sessionId && !props.readOnly ? createOpenUiSession() : null,
     [props.sessionId, props.readOnly]);
   return (
     <ReadOnlySystemActionsBoundary readOnly={props.readOnly ?? false}>
       <OpenUiSession.Provider value={local}>
-        <MessageListView props={props} renderRecord={MessageRenderer} />
+        <MessageListView props={props} renderRecord={renderRecord} />
       </OpenUiSession.Provider>
     </ReadOnlySystemActionsBoundary>
   );

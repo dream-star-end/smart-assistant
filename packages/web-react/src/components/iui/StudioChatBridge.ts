@@ -20,7 +20,7 @@ import { onStudioPush } from "../../lib/studio/push";
 import {
   buildStoryboardWorkflowPatch,
   createWorkflowNodeId,
-  materializeWorkflowPatch,
+  saveWorkflowProposal,
   normalizeStudioAspect,
 } from "../../lib/studio/storyboardExpand";
 import {
@@ -416,18 +416,15 @@ export function useEffectiveStudioIui(
 
     const applyPatch = async (patch: StudioWorkflowPatchPayload, projectMeta?: { title?: string; aspect?: string }) => {
       const pid = await ensureProject(projectMeta);
-      const { deleteNodeIds, upsertNodes, upsertEdges, nodeIds } = materializeWorkflowPatch(patch, currentNodes());
-      const res = await studioWorkflowApi.patchWorkflow(chatAuth, pid, {
-        deleteNodeIds,
-        upsertNodes,
-        upsertEdges,
-      });
-      applyLocalGraph(pid, res.nodes, res.edges);
-      if (patch.autoRun && nodeIds.length > 0) {
-        await studioWorkflowApi.runWorkflow(chatAuth, pid, { mode: "dirty", nodeIds });
+      try {
+        return await saveWorkflowProposal(patch, currentNodes(), viewRef.current?.workflow?.edges ?? [], async updates => {
+          const res = await studioWorkflowApi.patchWorkflow(chatAuth, pid, updates);
+          applyLocalGraph(pid, res.nodes, res.edges);
+          return res;
+        });
+      } finally {
+        triggerSharedReload(chatAuth, pid);
       }
-      triggerSharedReload(chatAuth, pid);
-      return { nodeIds };
     };
 
     const resolvedView = view ?? emptyProjectView(effectiveProjectId ?? "");
@@ -462,6 +459,7 @@ export function useEffectiveStudioIui(
         if (!pid) throw new Error("缺少项目 ID，无法启动运行");
         await studioWorkflowApi.runWorkflow(chatAuth, pid, {
           mode,
+          ...(mode === "dirty" && nodeIds?.length ? { restrictToNodeIds: true } : {}),
           ...(nodeIds?.length === 1 ? { nodeId: nodeIds[0] } : {}),
           ...(nodeIds?.length ? { nodeIds } : {}),
         });
@@ -477,14 +475,14 @@ export function useEffectiveStudioIui(
         title?: string;
         aspect?: string;
         shots: StudioStoryboardExpandShot[];
-        autoRun?: boolean;
+        proposalKey?: string;
       }) => {
         const patch = buildStoryboardWorkflowPatch({
           title: input.title,
           aspect: input.aspect,
           defaultAspect: viewRef.current?.project.aspect,
           shots: input.shots,
-          autoRun: input.autoRun,
+          proposalKey: input.proposalKey,
         });
         return applyPatch(patch, { title: input.title, aspect: input.aspect });
       },
@@ -563,6 +561,12 @@ export function useEffectiveStudioIui(
   }, [readOnly, streaming, studioCtx, chatAuth, effectiveProjectId, unavailableNote, triggerSharedReload]);
 
   if (studioCtx) {
+    // Never retarget a foreign project card onto the currently open canvas.
+    const wrongProject = !!specProjectId && specProjectId !== studioCtx.projectId;
+    if (wrongProject) return {
+      actions: null, auth: null, inStudio: true, projectId: null, view: null,
+      loading: false, unavailableNote: "这是另一个项目的卡片，仅供预览。", refresh: NOOP,
+    };
     return {
       actions: studioCtx,
       auth: studioCtx.auth,
@@ -572,7 +576,7 @@ export function useEffectiveStudioIui(
       loading: false,
       unavailableNote: null,
       refresh: NOOP,
-      requestExport,
+      requestExport: studioCtx.actionsPending ? undefined : requestExport,
     };
   }
 

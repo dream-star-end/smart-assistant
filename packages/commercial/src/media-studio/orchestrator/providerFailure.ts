@@ -45,10 +45,15 @@ export function pausesProvider(code: string | null | undefined): boolean {
 
 export const waitsForProvider = (code: string) => code === 'IMAGE_REQUEST_IN_PROGRESS'
 
+// Workflow DAG failures cancel only dependent nodes, not the whole project.
+export function providerIssue(code: string): string | undefined {
+  if (code === 'IMAGE_DAILY_LIMIT') return '图片服务今天的额度已用完。'
+  if (code === 'MUSE_SOURCE_TOO_LARGE') return '视频服务无法接收这张首帧。'
+  if (code === 'MUSE_BRIDGE_LOST' || code === 'MUSE_SOURCE_FETCH_FAILED') return '视频服务暂时无法接收首帧。'
+  return flowIssues.get(code)
+}
+
 export function providerPauseMessage(code: string): string {
-  const advice = flowIssues.get(code)
-  if (advice) return `${advice}制作已暂停，已有结果会保留。`
-  if (code === 'IMAGE_DAILY_LIMIT') return '图片服务今天的额度已用完，制作已暂停，已有结果会保留。'
-  if (code === 'MUSE_SOURCE_TOO_LARGE') return '视频服务无法接收这张首帧，制作已暂停，已有结果会保留。'
-  return '视频服务暂时无法接收首帧，制作已暂停，已有结果会保留。'
+  const advice = providerIssue(code) ?? '视频服务暂时无法接收首帧。'
+  return `${advice}制作已暂停，已有结果会保留。`
 }

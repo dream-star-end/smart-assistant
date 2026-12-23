@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ComponentType, ReactNode } from "react";
 import type { ChatMessage, LiveTurnTokenUsageSnapshot } from "../../../lib/chat/model";
 import type { processSwarmSnapshot } from "../../../lib/chat/swarmBoardEvidence";
 import type { UserUpwardPagingController } from "../../../lib/chat/tapePaging";
@@ -205,6 +205,8 @@ export type MessageListArchive = {
 };
 
 export type MessageListProps = {
+  /** Optional domain context/attachments. Message rendering always stays in MessageRenderer. */
+  messageFrame?: ComponentType<{ message: ChatMessage; children: ReactNode }>;
   /** Main chat uses result-first presentation; diagnostics may retain raw rows. */
   processDisclosure?: boolean;
   messages: ChatMessage[];

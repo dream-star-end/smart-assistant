@@ -25,6 +25,9 @@ import {
   Workflow,
 } from "lucide-react";
 import { type CSSProperties, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { workflowFailureText, workflowResultUncertain } from "../../lib/studio/format";
+import { buildStoryboardWorkflowPatch, savedStoryboardShots } from "../../lib/studio/storyboardExpand";
+import { proposalGroup } from "../../lib/studio/workflowProposal";
 import { useBlobUrl } from "../../hooks/useBlobUrl";
 import { studioHref } from "../../lib/studio/path";
 import "./iui.css";
@@ -35,6 +38,7 @@ import { cn } from "../../lib/utils";
 import { MediaThumb } from "../studio/MediaThumb";
 import { Select } from "../ui/Select";
 import { useEffectiveStudioIui } from "./StudioChatBridge";
+import { StudioProposalControls, useProposalBinding } from "./StudioProposalControls";
 import { StudioProjectCardBlock } from "./StudioProjectCardBlock";
 import { Frame, Segmented } from "./shell";
 import { studioWorkflowToMarkdown } from "./studioWorkflowMarkdown";
@@ -180,11 +184,9 @@ export function StudioWorkflowPatchBlock({
 }: StudioWorkflowBlockProps<StudioWorkflowPatchSpec>) {
   const bridge = useEffectiveStudioIui(spec.projectId, { readOnly, streaming, allowAutoCreate: true });
   const studioIui = bridge.actions;
-  const canAct = !readOnly && !streaming && !!studioIui;
+  const canAct = !readOnly && !streaming && !!studioIui && !studioIui.actionsPending;
   const canOpenStudio = !readOnly && !streaming && Boolean(bridge.auth);
-  const [applying, setApplying] = useState<"apply" | "run" | null>(null);
-  const [applied, setApplied] = useState<{ mode: "apply" | "run"; nodeIds: string[] } | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const binding = useProposalBinding(studioIui, spec);
 
   const nodeLabelMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -194,26 +196,6 @@ export function StudioWorkflowPatchBlock({
     }
     return map;
   }, [spec.nodes]);
-
-  const handleApply = async (autoRun: boolean) => {
-    if (!canAct || !studioIui || applying) return;
-    const mode = autoRun ? "run" : "apply";
-    setApplying(mode);
-    setError(null);
-    try {
-      const res = await studioIui.applyWorkflowPatch({
-        replace: spec.replace,
-        autoRun,
-        nodes: spec.nodes,
-        edges: spec.edges,
-      });
-      setApplied({ mode, nodeIds: res?.nodeIds ?? [] });
-    } catch (err) {
-      setError(fmtError(err, "应用工作流方案失败"));
-    } finally {
-      setApplying(null);
-    }
-  };
 
   const subtitle =
     spec.subtitle ??
@@ -297,52 +279,16 @@ export function StudioWorkflowPatchBlock({
           </div>
         </div>
 
-        {error && (
-          <div className={SWI_ERROR} role="alert">
-            {error}
-          </div>
-        )}
-
-        {applied && (
-          <div className="flex flex-wrap items-center gap-2 text-meta">
-            <span className={swiPillClass("ok")} data-tone="ok">
-              <CheckCircle2 size={12} aria-hidden />
-              {applied.mode === "run" ? "已落画布并启动运行" : "已应用到画布"}
-            </span>
-            {canAct && applied.nodeIds.length > 0 && (
-              <button
-                type="button"
-                className="oc-iui-text-btn"
-                onClick={() => studioIui?.focusNode(applied.nodeIds[0]!)}
-              >
-                <Crosshair size={13} aria-hidden />
-                定位首个节点
-              </button>
-            )}
-          </div>
-        )}
-
-        {canAct && (
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              className="oc-iui-btn"
-              disabled={applying !== null}
-              onClick={() => void handleApply(false)}
-            >
-              {applying === "apply" ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Workflow size={14} aria-hidden />}
-              {applying === "apply" ? "应用中…" : "一键落画布"}
-            </button>
-            <button
-              type="button"
-              className="oc-iui-btn is-primary"
-              disabled={applying !== null}
-              onClick={() => void handleApply(true)}
-            >
-              {applying === "run" ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Play size={14} aria-hidden />}
-              {applying === "run" ? "启动中…" : "落画布并运行"}
-            </button>
-          </div>
+        {canAct && studioIui && (
+          <StudioProposalControls
+            key={studioIui.directorTurn?.id ?? spec.projectId}
+            studio={studioIui}
+            binding={binding}
+            disabled={bridge.loading || !!notes.length}
+            replace={spec.replace}
+            runAllowed={spec.nodes.length > 0}
+            save={() => studioIui.applyWorkflowPatch({ replace: spec.replace, nodes: spec.nodes, edges: spec.edges })}
+          />
         )}
       </div>
     </Frame>
@@ -370,9 +316,9 @@ export function StudioNodeInspectorBlock({
   const bridge = useEffectiveStudioIui(spec.projectId, { readOnly, streaming });
   const studioIui = bridge.actions;
   const baseId = useId();
-  const canAct = !readOnly && !streaming && !!studioIui;
+  const canAct = !readOnly && !streaming && !!studioIui && !studioIui.actionsPending;
   const canOpenStudio = !readOnly && !streaming && Boolean(bridge.auth);
-  const locked = !!readOnly || streaming;
+  const locked = !!readOnly || streaming || !!studioIui?.actionsPending;
 
   const liveNode = studioIui?.nodes.find((n) => n.id === spec.nodeId);
   const nodeKind = spec.nodeKind ?? liveNode?.kind;
@@ -944,7 +890,7 @@ export function StudioTakeCompareBlock({
 }: StudioWorkflowBlockProps<StudioTakeCompareSpec>) {
   const bridge = useEffectiveStudioIui(spec.projectId, { readOnly, streaming });
   const studioIui = bridge.actions;
-  const canAct = !readOnly && !streaming && !!studioIui;
+  const canAct = !readOnly && !streaming && !!studioIui && !studioIui.actionsPending;
   const canOpenStudio = !readOnly && !streaming && Boolean(bridge.auth);
   const liveNode = studioIui?.nodes.find((n) => n.id === spec.nodeId);
 
@@ -1097,32 +1043,31 @@ export function StudioStoryboardProBlock({
 }: StudioWorkflowBlockProps<StudioStoryboardProSpec>) {
   const bridge = useEffectiveStudioIui(spec.projectId, { readOnly, streaming, allowAutoCreate: true });
   const studioIui = bridge.actions;
-  const canAct = !readOnly && !streaming && !!studioIui;
+  const canAct = !readOnly && !streaming && !!studioIui && !studioIui.actionsPending;
   const canOpenStudio = !readOnly && !streaming && Boolean(bridge.auth);
-  const locked = !!readOnly || streaming;
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [showAll, setShowAll] = useState(false);
 
-  const [speedIdx, setSpeedIdx] = useState<number>(() => {
-    let best = 1;
-    let diff = Number.POSITIVE_INFINITY;
-    SPEEDS.forEach((v, i) => {
-      if (Math.abs(v - spec.cps) < diff) {
-        diff = Math.abs(v - spec.cps);
-        best = i;
-      }
-    });
-    return best;
-  });
+  const initialSpeed = SPEEDS.reduce<number>((best, speed, i) =>
+    Math.abs(speed - spec.cps) < Math.abs(SPEEDS[best]! - spec.cps) ? i : best, 0);
+  const [speedIdx, setSpeedIdx] = useState(initialSpeed);
   const [speedDirty, setSpeedDirty] = useState(false);
   const [editedLines, setEditedLines] = useState<Record<number, string>>({});
   const [editedPrompts, setEditedPrompts] = useState<Record<number, string>>({});
-  const [expanding, setExpanding] = useState<"expand" | "run" | null>(null);
-  const [expanded, setExpanded] = useState<{ mode: "expand" | "run"; nodeIds: string[] } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
   const cps = SPEEDS[speedIdx]!;
-  const lines = spec.shots.map((sh, i) => editedLines[i] ?? sh.line);
-  const prompts = spec.shots.map((sh, i) => editedPrompts[i] ?? sh.prompt);
-  const durations = spec.shots.map((sh, i) => {
+  const proposalKey = useMemo(() => proposalGroup(buildStoryboardWorkflowPatch({
+    title: spec.title, aspect: spec.aspect, defaultAspect: studioIui?.view.project.aspect,
+    shots: spec.shots.map(sh => ({
+      ...sh, duration: sh.duration ?? Math.round(sh.line.replace(/\s+/g, "").length / SPEEDS[initialSpeed]!),
+    })),
+  })), [spec, studioIui?.view.project.aspect, initialSpeed]);
+  const baseShots = useMemo(() => savedStoryboardShots(proposalKey, spec.shots, studioIui?.nodes ?? []) ?? spec.shots,
+    [proposalKey, spec.shots, studioIui?.nodes]);
+  const lines = baseShots.map((sh, i) => editedLines[i] ?? sh.line);
+  const prompts = baseShots.map((sh, i) => editedPrompts[i] ?? sh.prompt);
+  const estimates = baseShots.map((sh, i) => {
     const text = lines[i] ?? sh.line;
     const charCount = text.replace(/\s+/g, "").length;
     if ((!speedDirty && editedLines[i] === undefined && sh.duration !== undefined) || (charCount === 0 && sh.duration !== undefined)) {
@@ -1131,10 +1076,11 @@ export function StudioStoryboardProBlock({
     return Math.max(2, Math.round((charCount || 1) / cps));
   });
 
+  const durations = estimates.map(sec => Math.max(3, Math.min(10, Math.round(sec))));
   const totalChars = lines.reduce((sum, l) => sum + l.replace(/\s+/g, "").length, 0);
   const totalSec = durations.reduce((sum, d) => sum + d, 0);
 
-  const currentShots = spec.shots.map((sh, i) => ({
+  const currentShots = baseShots.map((sh, i) => ({
     no: sh.no,
     ...(sh.title ? { title: sh.title } : {}),
     ...(sh.shotType ? { shotType: sh.shotType } : {}),
@@ -1145,31 +1091,20 @@ export function StudioStoryboardProBlock({
     ...(sh.videoModel ? { videoModel: sh.videoModel } : {}),
   }));
 
-  const handleExpand = async (autoRun: boolean) => {
-    if (!canAct || !studioIui || expanding) return;
-    const mode = autoRun ? "run" : "expand";
-    setExpanding(mode);
-    setError(null);
-    try {
-      const res = await studioIui.expandStoryboardToWorkflow({
-        title: spec.title,
-        aspect: spec.aspect,
-        shots: currentShots,
-        autoRun,
-      });
-      setExpanded({ mode, nodeIds: res?.nodeIds ?? [] });
-    } catch (err) {
-      setError(fmtError(err, "展开分镜到画布失败"));
-    } finally {
-      setExpanding(null);
-    }
-  };
+  const patch = buildStoryboardWorkflowPatch({
+    title: spec.title, aspect: spec.aspect, defaultAspect: studioIui?.view.project.aspect,
+    shots: currentShots, proposalKey,
+  });
+  const binding = useProposalBinding(studioIui, patch);
+  const editable = canAct && (!binding || saving) && !saved && !bridge.loading;
+  const inEditor = editing && editable;
+  const invalid = currentShots.some(sh => !sh.prompt.trim() && !sh.line.trim());
 
   const subtitle =
     spec.subtitle ??
     [
       `共 ${spec.shots.length} 镜`,
-      `口播 ${totalChars} 字`,
+      ...(totalChars ? [`口播 ${totalChars} 字`] : []),
       `预计总长 ${fmtClock(totalSec)}`,
       ...(spec.aspect ? [spec.aspect] : []),
     ].join(" · ");
@@ -1190,120 +1125,94 @@ export function StudioStoryboardProBlock({
         })
       }
       actions={
-        !streaming ? (
-          <>
+        <>
+          {editable && (
+            <button type="button" className="oc-iui-text-btn" disabled={saving}
+              onClick={() => setEditing(v => !v)}>{inEditor ? "预览分镜" : "编辑分镜"}</button>
+          )}
+          <OpenInStudioLink projectId={bridge.projectId} inStudio={bridge.inStudio} canOpen={canOpenStudio} />
+        </>
+      }
+    >
+      <div className="oc-iui-shot-list oc-iui-studio-shots">
+        {bridge.unavailableNote && <p className="text-meta text-muted">{bridge.unavailableNote}</p>}
+        {inEditor && (
+          <div className="flex flex-wrap items-center justify-between gap-1 text-caption text-muted">
+            按语速估算镜头时长
             <Segmented
               role="radiogroup"
               items={SPEED_LABELS}
               value={speedIdx}
-              onChange={(i) => {
+              onChange={i => {
                 setSpeedIdx(i);
                 setSpeedDirty(true);
               }}
               label="语速"
               className="is-compact"
             />
-            <OpenInStudioLink projectId={bridge.projectId} inStudio={bridge.inStudio} canOpen={canOpenStudio} />
-          </>
-        ) : undefined
-      }
-    >
-      <div className="oc-iui-shot-list">
-        {bridge.unavailableNote && <p className="text-meta text-muted px-3.5 pt-2">{bridge.unavailableNote}</p>}
-        {spec.shots.map((sh, i) => {
-          const text = lines[i] ?? sh.line;
-          const prompt = prompts[i] ?? sh.prompt;
+          </div>
+        )}
+        {currentShots.slice(0, inEditor || showAll ? undefined : 3).map((sh, i) => {
+          const chars = sh.line.replace(/\s+/g, "").length;
           const sec = durations[i]!;
-          const chars = text.replace(/\s+/g, "").length;
           return (
-            <div key={`${sh.no}:${i}`} className="oc-iui-shot-row">
-              <div className="oc-iui-shot-thumb">
-                <div className={cn("oc-iui-shot-clapper", `is-tone-${i % 6}`)}>
-                  <span>镜 {sh.no}</span>
-                  <span>~{sec}s</span>
-                </div>
-                {sh.shotType && <div className="oc-iui-shot-type">{sh.shotType}</div>}
-                {(sh.imageModel || sh.videoModel) && (
-                  <div className="text-caption text-faint text-center truncate">
-                    {sh.videoModel ?? sh.imageModel}
-                  </div>
-                )}
+            <section key={sh.no + ":" + i} className="oc-iui-studio-shot">
+              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+                <span className="shrink-0 text-caption font-medium text-accent">镜 {sh.no}</span>
+                <strong className="min-w-0 flex-1 text-body font-semibold text-fg">{sh.title || sh.shotType || "镜头"}</strong>
+                <span className="shrink-0 text-caption text-muted tabular-nums">{sec} 秒</span>
               </div>
-
-              <div className="min-w-0 flex-1 flex flex-col gap-2">
-                {sh.title && <div className="text-section font-semibold text-fg">{sh.title}</div>}
-
-                <label className="flex flex-col gap-1">
-                  <span className="text-caption text-muted">画面 Prompt</span>
-                  <textarea
-                    className="oc-iui-textarea"
-                    aria-label={`镜 ${sh.no} 画面 Prompt`}
-                    rows={2}
-                    disabled={locked}
-                    value={prompt}
-                    onChange={(e) => setEditedPrompts((prev) => ({ ...prev, [i]: e.target.value }))}
-                  />
-                </label>
-
-                <label className="flex flex-col gap-1">
-                  <span className="text-caption text-muted">口播台词</span>
-                  <textarea
-                    className="oc-iui-textarea oc-iui-shot-line"
-                    aria-label={`镜 ${sh.no} 口播台词`}
-                    rows={2}
-                    disabled={locked}
-                    value={text}
-                    onChange={(e) => setEditedLines((prev) => ({ ...prev, [i]: e.target.value }))}
-                  />
-                </label>
-
-                <div className="oc-iui-shot-foot">
-                  <span>
-                    {chars} 字 · 预计 {sec} 秒
-                  </span>
-                </div>
-              </div>
-            </div>
+              {sh.title && sh.shotType && <div className="text-caption text-muted">{sh.shotType}</div>}
+              {inEditor ? (
+                <>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-caption text-muted">画面提示词</span>
+                    <textarea className="oc-iui-textarea" aria-label={'镜 ' + sh.no + ' 画面 Prompt'}
+                      rows={3} value={sh.prompt} disabled={saving} maxLength={1500}
+                      onChange={e => setEditedPrompts(prev => ({ ...prev, [i]: e.target.value }))} />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-caption text-muted">口播台词 · {chars} 字 · 预计 {sec} 秒</span>
+                    <textarea className="oc-iui-textarea oc-iui-shot-line" aria-label={'镜 ' + sh.no + ' 口播台词'}
+                      rows={2} value={sh.line} disabled={saving} maxLength={1000} placeholder="不需要口播可留空"
+                      onChange={e => setEditedLines(prev => ({ ...prev, [i]: e.target.value }))} />
+                  </label>
+                  {estimates[i] !== sec && <span className="text-caption text-muted">单镜支持 3–10 秒，已调整时长。</span>}
+                </>
+              ) : (
+                <>
+                  {sh.prompt && sh.prompt !== sh.line && <p className="m-0 text-body leading-relaxed">{sh.prompt}</p>}
+                  {sh.line && <p className="m-0 border-l-2 border-border pl-2 text-meta leading-relaxed text-muted">旁白 · {sh.line}</p>}
+                </>
+              )}
+              {(sh.imageModel || sh.videoModel) && (
+                <div className="text-caption text-muted">{[sh.imageModel, sh.videoModel].filter(Boolean).join(" · ")}</div>
+              )}
+            </section>
           );
         })}
-
-        {error && (
-          <div className={SWI_ERROR} role="alert">
-            {error}
-          </div>
+        {!inEditor && currentShots.length > 3 && (
+          <button type="button" className="oc-iui-text-btn" onClick={() => setShowAll(prev => !prev)}>
+            {showAll ? "收起分镜" : "查看其余 " + (currentShots.length - 3) + " 镜"}
+          </button>
         )}
-
-        {expanded && (
-          <div className="flex flex-wrap items-center gap-2 text-meta">
-            <span className={swiPillClass("ok")} data-tone="ok">
-              <CheckCircle2 size={12} aria-hidden />
-              {expanded.mode === "run" ? "已展开并开始生成" : "已展开到工作流画布"}
-              {expanded.nodeIds.length > 0 ? `（${expanded.nodeIds.length} 个节点）` : ""}
-            </span>
-          </div>
+        {!binding && !saved && totalChars / cps > totalSec + 1 && (
+          <span className="text-caption text-muted">旁白约需 {Math.ceil(totalChars / cps)} 秒，比画面长。可精简台词或按语速调整时长。</span>
         )}
-
-        {canAct && (
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <button
-              type="button"
-              className="oc-iui-btn"
-              disabled={expanding !== null}
-              onClick={() => void handleExpand(false)}
-            >
-              {expanding === "expand" ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Workflow size={14} aria-hidden />}
-              {expanding === "expand" ? "展开中…" : "展开为工作流画布"}
-            </button>
-            <button
-              type="button"
-              className="oc-iui-btn is-primary"
-              disabled={expanding !== null}
-              onClick={() => void handleExpand(true)}
-            >
-              {expanding === "run" ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Play size={14} aria-hidden />}
-              {expanding === "run" ? "开拍中…" : "展开并直接开拍"}
-            </button>
-          </div>
+        {invalid && <span role="alert" className="text-meta text-danger">请为每个镜头填写画面或口播。</span>}
+        {canAct && studioIui && (
+          <StudioProposalControls
+            key={studioIui.directorTurn?.id ?? spec.projectId}
+            studio={studioIui}
+            binding={binding}
+            disabled={invalid || bridge.loading || !!notes.length}
+            storyboard
+            onBusy={setSaving}
+            onSaved={() => setSaved(true)}
+            save={() => studioIui.expandStoryboardToWorkflow({
+              title: spec.title, aspect: spec.aspect, shots: currentShots, proposalKey,
+            })}
+          />
         )}
       </div>
     </Frame>
@@ -1322,7 +1231,7 @@ const STATUS_META: Record<WorkflowNode["status"], { label: string; tone: "ok" | 
 };
 
 function nodePercent(n: WorkflowNode): number {
-  if (n.status === "succeeded") return 100;
+  if (n.status === "succeeded") return n.stale ? 0 : 100;
   if (n.status === "failed" || n.status === "canceled" || n.status === "idle") return 0;
   return Math.max(0, Math.min(100, Math.round(n.progress)));
 }
@@ -1336,7 +1245,7 @@ export function StudioRunConsoleBlock({
 }: StudioWorkflowBlockProps<StudioRunConsoleSpec>) {
   const bridge = useEffectiveStudioIui(spec.projectId, { readOnly, streaming });
   const studioIui = bridge.actions;
-  const canAct = !readOnly && !streaming && !!studioIui;
+  const canAct = !readOnly && !streaming && !!studioIui && !studioIui.actionsPending;
   const canOpenStudio = !readOnly && !streaming && Boolean(bridge.auth);
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1350,7 +1259,7 @@ export function StudioRunConsoleBlock({
     return studioIui.nodes.filter((n) => n.status !== "idle");
   }, [studioIui, spec.nodeIds]);
 
-  const doneCount = targetNodes.filter((n) => n.status === "succeeded").length;
+  const doneCount = targetNodes.filter((n) => n.status === "succeeded" && !n.stale).length;
   const failedCount = targetNodes.filter((n) => n.status === "failed").length;
   const overallPct =
     targetNodes.length > 0
@@ -1421,7 +1330,8 @@ export function StudioRunConsoleBlock({
               const st = STATUS_META[n.status];
               const pct = nodePercent(n);
               const kindInfo = WORKFLOW_NODE_SPECS[n.kind];
-              const canRetry = n.status === "failed" || n.status === "canceled";
+              const canRetry = (n.status === "failed" || n.status === "canceled") &&
+                !workflowResultUncertain(n.lastError) && studioIui.view.project.status !== "paused";
               const barTone = n.status === "succeeded" ? "ok" : n.status === "failed" ? "bad" : "run";
               return (
                 <div key={n.id} className={SWI_CARD}>
@@ -1432,7 +1342,7 @@ export function StudioRunConsoleBlock({
                     <span className="min-w-0 flex-1 truncate text-section font-semibold text-fg">{n.label}</span>
                     <span className={swiPillClass(st.tone)} data-tone={st.tone}>
                       {n.status === "running" && <Loader2 size={11} className="animate-spin" aria-hidden />}
-                      {n.progressLabel || st.label}
+                      {n.stale && n.status === "succeeded" ? "待更新" : n.progressLabel || st.label}
                     </span>
                     <span className="text-caption text-faint tabular-nums">{pct}%</span>
                   </div>
@@ -1444,7 +1354,7 @@ export function StudioRunConsoleBlock({
                     <span className={swiBarFillClass(barTone)} style={{ width: `${pct}%` }} />
                   </div>
 
-                  {n.lastError && <div className={SWI_ERROR}>{n.lastError}</div>}
+                  {n.lastError && <div className={SWI_ERROR}>{workflowFailureText(n.lastError)}</div>}
 
                   {canAct && (
                     <div className="flex flex-wrap items-center gap-2">
@@ -1487,6 +1397,9 @@ export function StudioRunConsoleBlock({
           </div>
         )}
 
+        {canAct && studioIui && spec.nodeIds.length > 0 && targetNodes.some(n => n.status === "idle" || n.stale || n.status === "failed" || n.status === "canceled") && (
+          <StudioProposalControls studio={studioIui} binding={{ ids: spec.nodeIds, director: true }} />
+        )}
         {studioIui && targetNodes.length > 0 && (
           <div className="p-2.5 rounded-xl border border-border bg-hover flex flex-col gap-1.5">
             <div className="flex items-center justify-between text-meta tabular-nums">
@@ -1560,7 +1473,7 @@ export function StudioAssetPickerBlock({
     allowAutoCreate: !spec.targetNodeId,
   });
   const studioIui = bridge.actions;
-  const canAct = !readOnly && !streaming && !!studioIui;
+  const canAct = !readOnly && !streaming && !!studioIui && !studioIui.actionsPending;
   const canOpenStudio = !readOnly && !streaming && Boolean(bridge.auth);
   const targetNode = spec.targetNodeId
     ? studioIui?.nodes.find((n) => n.id === spec.targetNodeId)

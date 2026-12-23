@@ -92,6 +92,9 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
       new URL(`../src/components/studio/${sheet}.css`, import.meta.url), 'utf8',
     )}`)
   }
+  for (const sheet of ['components/studio/workflow/WorkflowCanvas', 'components/iui/iui', 'styles/prose']) {
+    appendFileSync(join(dir, 'styles.css'), '\n' + readFileSync(new URL(`../src/${sheet}.css`, import.meta.url), 'utf8'))
+  }
   const server = await serveHarnessPage(dir)
   t.after(() => server.close())
   const browser = await chromium.launch({
@@ -120,6 +123,31 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
       aggregate.project.status = 'draft'
       aggregate.project.brief = ''
       aggregate.shots = []
+    }
+    if (stage === 'workflow') {
+      const at = '2026-12-20T00:00:00Z'
+      const node = {
+        id: 'aaaaaaaa-0001-4000-8000-000000000001', projectId: ID, kind: 'source_prompt', label: '世界观',
+        status: 'idle', position: {x: 40, y: 40}, config: {text:'晨雾'}, createdAt: at, updatedAt: at,
+        stale: false, activeTakeId: null, groupId: null, outputData: null, lastError: null, progress: 0, progressLabel: '',
+      }
+      const card = {type:'studio_storyboard_pro', title:'晨雾', shots:[
+        {no:1, title:'日出', line:'清晨的森林醒来了', prompt:'薄雾升起，清晨的第一缕光穿过树林。', duration:5},
+      ]}
+      const base = {projectId:ID, references:[], status:'done', model:'director', costCredits:'0', createdAt:at, updatedAt:at}
+      aggregate.shots = []
+      aggregate.project.status = 'draft'
+      aggregate.workflow = {
+        nodes:[node], edges:[], timeline:{clips:[], audioTracks:[], subtitles:'burn', resolution:'1080p'},
+        directorTurns:[
+          {...base, id:'user', role:'user', text:'把当前工作流改成晨雾', steps:[]},
+          {...base, id:'reply', role:'assistant', costCredits:'7', steps:[
+            {id:'step', kind:'tool', tool:'update_node_params', title:'调整世界观', status:'done',
+              targetNodeIds:[node.id], durationMs:50, startedAt:Date.parse(at), finishedAt:Date.parse(at)+50},
+          ], text:['**已经改好**','', '```ui', JSON.stringify(card), '```'].join('\n')},
+        ],
+      }
+      aggregate.workflowTemplates = {builtins:[], mine:[]}
     }
     const writes = []
     const unexpectedApi = []
@@ -176,6 +204,43 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
       await context.close()
     }
   }
+
+  await t.test('OCV5-1572: the normal chat timeline links already-applied work without recreating it', async () => {
+    await scenario('workflow', 'board', async page => {
+      const panel = page.getByTestId('studio-director-live')
+      await panel.getByTestId('user-row').waitFor()
+      await panel.getByTestId('process-disclosure').waitFor()
+      await panel.getByText('导演已更新画布', {exact:true}).waitFor()
+      assert.match(await panel.getByTestId('process-round-credits').innerText(), /7 积分/)
+      await panel.getByTestId('process-toggle').click()
+      await panel.getByText('调整世界观', {exact:true}).waitFor()
+      // In a short window the timeline has its own scrollbar. Absolutely
+      // positioned screen-reader hints must not expand the canvas scroller.
+      await page.setViewportSize({width:1440,height:390})
+      await panel.getByTestId('process-toggle').evaluate(el => el.scrollIntoView({block:'start'}))
+      const workspace = page.getByTestId('studio-workspace')
+      assert.equal(await workspace.evaluate(el => el.getBoundingClientRect().top), 0, 'tool navigation must not scroll the canvas header away')
+      await page.setViewportSize({width:1440,height:1000})
+      await panel.getByTestId('process-toggle').click()
+      await panel.getByRole('button', {name:'定位节点'}).click()
+      assert.equal(await page.locator('[data-node-id][data-selected=true]').count(), 1)
+      const input = panel.getByLabel('导演指令')
+      await input.fill('下一镜慢慢推近')
+      await page.setViewportSize({width:390,height:844})
+      await page.getByRole('button', {name:'展开导演副驾驶'}).click()
+      assert.equal(await input.inputValue(), '下一镜慢慢推近')
+      const card = panel.locator('[data-iui="studio_storyboard_pro"]')
+      await card.waitFor()
+      assert.equal(await card.getByRole('button', {name:/加入|展开|另建/}).count(), 0)
+      assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+      await shot(page,'director-workflow')
+      await page.goto(server.url + '?page=board')
+      await page.getByRole('button', {name:'展开导演副驾驶'}).click()
+      await panel.getByText(/已恢复文字草稿/).waitFor()
+      assert.equal(await input.inputValue(), '下一镜慢慢推近')
+      assert.equal(await panel.getByRole('button', {name:/移除节点引用/}).count(), 0)
+    })
+  })
 
   await t.test('studio director: recovery is truthful, mobile preserves draft and original music link', async () => {
     await scenario('recovery', 'board', async page => {

@@ -70,6 +70,7 @@ export interface StudioTimelineEditorProps {
   nodes: readonly WorkflowNode[];
   edges: readonly WorkflowEdge[];
   timeline: WorkflowTimeline;
+  preferredComposeId?: string;
   onSaveTimeline: (timeline: WorkflowTimeline) => unknown;
   onExportCompose: (
     composeNodeId?: string,
@@ -291,6 +292,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
     nodes,
     edges,
     timeline,
+    preferredComposeId,
     onSaveTimeline,
     onExportCompose,
     onFocusNode,
@@ -299,14 +301,23 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
     onDirtyChange,
   } = props;
 
-  const composeNode = useMemo(
-    () => nodes.find((n) => n.kind === "compose_cut") ?? null,
-    [nodes],
-  );
+  // Pin the composition when the editor opens; a push completing another
+  // branch must never silently redirect an in-progress edit or export.
+  const [composeId] = useState(() => {
+    const cuts = nodes.filter(n => n.kind === "compose_cut");
+    return (cuts.find(n => n.id === preferredComposeId) ??
+      cuts.find(n => n.id === timeline.composeNodeId) ??
+      cuts.slice().reverse().find(n => n.status === "succeeded" && !n.stale && n.activeTakeId) ??
+      cuts[0])?.id;
+  });
+  const composeNode = nodes.find(n => n.kind === "compose_cut" && n.id === composeId);
+  const differentCut = !!timeline.composeNodeId && timeline.composeNodeId !== composeId;
+  const confirmOverwrite = () => !differentCut || (!timeline.clips.length && !timeline.audioTracks.length) ||
+    window.confirm("项目已保存另一组成片的剪辑。这次保存会替换项目时间轴，但不会删除已生成的成片。继续吗？");
   const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
 
   // Discover video, ready image, and audio source nodes from compose_cut incoming edges first, then graph-wide
-  const { candidateVideoNodes, candidateImageNodes, candidateAudioNodes } = useMemo(() => {
+  const { candidateVideoNodes, candidateImageNodes, candidateAudioNodes, initialVideos, initialAudio } = useMemo(() => {
     const wiredVideoIds = new Set<string>();
     const wiredAudioIds = new Set<string>();
     const videoList: WorkflowNode[] = [];
@@ -330,6 +341,12 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
       }
     }
 
+    // Keep other branches available to add manually, never splice all of
+    // them into the default cut. This includes soundtracks and voice-overs.
+    const scoped = !!composeNode && (videoList.length > 0 || audioList.length > 0 ||
+      nodes.some(n => n.kind === "compose_cut" && n.id !== composeNode.id));
+    const initialVideos = scoped ? videoList.slice() : videoList;
+    const initialAudio = scoped ? audioList.slice() : audioList;
     const sortedNodes = [...nodes].sort(
       (a, b) => a.position.y - b.position.y || a.position.x - b.position.x,
     );
@@ -351,27 +368,30 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
       candidateVideoNodes: videoList,
       candidateImageNodes: imageList,
       candidateAudioNodes: audioList,
+      initialVideos,
+      initialAudio,
     };
   }, [composeNode, edges, nodeById, nodes, view.takes]);
 
   const buildInitialTimeline = useCallback((): WorkflowTimeline => {
     const clips =
-      timeline.clips.length > 0
+      !differentCut && timeline.clips.length > 0
         ? timeline.clips
-        : candidateVideoNodes.map((n) => buildClipFromNode(n, resolveTakeForNode(n, view.takes)));
+        : initialVideos.map((n) => buildClipFromNode(n, resolveTakeForNode(n, view.takes)));
     const audioTracks =
-      timeline.audioTracks.length > 0
+      !differentCut && timeline.audioTracks.length > 0
         ? timeline.audioTracks
-        : candidateAudioNodes.map(({ node, kind }) =>
+        : initialAudio.map(({ node, kind }) =>
             buildAudioTrackFromNode(node, kind, resolveTakeForNode(node, view.takes)),
           );
     return {
       clips,
       audioTracks,
+      ...(composeId ? { composeNodeId: composeId } : {}),
       resolution: timeline.resolution ?? "1080p",
       subtitles: timeline.subtitles ?? "burn",
     };
-  }, [candidateAudioNodes, candidateVideoNodes, timeline, view.takes]);
+  }, [initialAudio, initialVideos, composeId, differentCut, timeline, view.takes]);
 
   const [draft, setDraft] = useState<WorkflowTimeline>(buildInitialTimeline);
   const [dirty, setDirty] = useState(false);
@@ -419,12 +439,13 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
     if (composeNode) {
       const t = resolveTakeForNode(composeNode, view.takes);
       if (t?.blobSha) return t;
+      if (nodes.some(n => n.kind === "compose_cut" && n.id !== composeNode.id)) return null;
     }
     const finals = view.takes
       .filter((t) => t.ownerKind === "final" && t.status === "succeeded" && t.blobSha)
       .sort((a, b) => b.version - a.version);
     return finals[0] ?? null;
-  }, [composeNode, view.takes]);
+  }, [composeNode, nodes, view.takes]);
 
   // Compute clip timeline spans and total duration
   const clipSpans = useMemo(() => {
@@ -713,6 +734,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
 
   const handleSave = async (): Promise<boolean> => {
     if (saving) return false;
+    if (!confirmOverwrite()) return false;
     setSaving(true);
     setErrorMsg(null);
     try {
@@ -731,6 +753,7 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
 
   const handleExport = async () => {
     if (exporting) return;
+    if (!confirmOverwrite()) return;
     setExporting(true);
     setErrorMsg(null);
     try {
@@ -834,7 +857,12 @@ export function StudioTimelineEditor(props: StudioTimelineEditorProps) {
                 返回画布
               </button>
             )}
-            <span className="text-body font-semibold text-fg">多轨精剪时间轴</span>
+            <span className="text-body font-semibold text-fg max-md:hidden">多轨精剪时间轴</span>
+            {composeNode && nodes.some(n => n.kind === "compose_cut" && n.id !== composeNode.id) && (
+              <span className="max-w-[16vw] truncate text-meta text-muted max-lg:hidden" title={composeNode.label}>
+                {composeNode.label}
+              </span>
+            )}
             {dirty && (
               <span className="rounded-full bg-warning-soft px-2 py-0.5 text-caption font-medium text-warning">
                 未保存
