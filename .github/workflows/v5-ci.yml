@@ -27,11 +27,16 @@ jobs:
   # 合并后 push 去重(2026-10-08):push 的 commit 的 tree 已被某次全绿 pull_request 运行原样测过
   # (该运行 tested-tree 产物记录的被测 tree 与之逐字节相同)→ 下面所有 job 跳过。tree 不同(base
   # 前进,即 strict=false 下 push CI 要抓的语义冲突)、产物缺失或任何查询失败 → 全量跑。
-  # 只在 push 上跑;pull_request 上本 job 为 skipped,不占 runner、不加延迟。
+  # 只在 push 上跑。排在同仓、同树、已合并的 PR 后面，不占用等待 runner。
+  # 队列仅控制顺序，是否复用仍由下面的独立检查决定。绝不能取消 PR。
   # 发布门不依赖本结论:deploy-v5.sh 的 CI 绿门不把 skipped 当绿,自己按 same-tree 规则核对父提交。
   same-tree:
     name: same-tree-evidence
-    if: github.event_name == 'push'
+    needs: [changes]
+    if: ${{ github.event_name == 'push' && needs.changes.result == 'success' }}
+    concurrency:
+      group: v5-ci-${{ needs.changes.outputs.preview_pr || format('proof-{0}', github.run_id) }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -51,7 +56,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          CI_COALESCE_EXACT_PUSH: '1'
+          CI_QUEUED_RUN: ${{ needs.changes.outputs.preview_run }}
         run: bash .github/scripts/ci-same-tree-evidence.sh '${{ github.sha }}'
 
   # PR 运行记下自己真正测的那棵 tree(checkout 的是 refs/pull/N/merge,不是 PR head)与覆盖模式
@@ -118,11 +123,15 @@ jobs:
   # PR 时仅当 changes.result == 'success' 且显式输出 'false' 才裁剪(changes 失败/缺输出必全跑)。
   changes:
     name: changes
-    needs: [same-tree]
-    if: ${{ always() && !cancelled() && !(needs.same-tree.result == 'success' && needs.same-tree.outputs.skip == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     outputs:
+      preview_pr: ${{ steps.preview.outputs.preview_pr }}
+      preview_run: ${{ steps.preview.outputs.preview_run }}
       gateway: ${{ steps.filter.outputs.gateway }}
       storage: ${{ steps.filter.outputs.storage }}
       web_react: ${{ steps.filter.outputs.web_react }}
@@ -140,6 +149,7 @@ jobs:
         with:
           # Full ancestry for base...head and merge parents; the filter reads names, not blobs.
           fetch-depth: 0
+          persist-credentials: false
           sparse-checkout: .github/scripts
 
       - name: Detect changed areas (fail-closed git diff)
@@ -149,6 +159,14 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: bash .github/scripts/ci-commercial-paths-filter.sh
+
+      - name: Identify an active matching PR for push scheduling only
+        id: preview
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash .github/scripts/ci-same-tree-evidence.sh '${{ github.sha }}' --queue
 
       - name: Timestamp first-wave dispatch
         id: dispatch

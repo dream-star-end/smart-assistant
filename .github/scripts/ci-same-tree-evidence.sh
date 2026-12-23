@@ -21,6 +21,7 @@
 set -uo pipefail
 
 sha="${1:-}"
+mode="${2:-verify}"
 repo="${GH_REPO:-}"
 workflow="${CI_WORKFLOW_FILE:-v5-ci.yml}"
 out="${GITHUB_OUTPUT:-/dev/null}"
@@ -31,6 +32,10 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 emit() { # <true|false> <why>
+  if [[ "$mode" == --queue ]]; then
+    echo "same-tree: no scheduling hint — $2"
+    exit 0
+  fi
   printf 'skip=%s\n' "$1" >>"$out"
   echo "same-tree-evidence: skip=$1 — $2"
   exit 0
@@ -99,12 +104,15 @@ preview_jobs() { # pending = only eligibility for coalescing; never permission t
 }
 
 preview_proof() {
-  local rid status verdict latest rev delay
+  local rid status verdict latest rev number
   latest="$(preview_latest)" || return 1
   IFS=$'\t' read -r rid status verdict <<<"$latest"
   [[ "$rid" =~ ^[1-9][0-9]*$ ]] || return 1
-  [[ "$status:$verdict" == completed:success ||
-     ( "$status:$verdict" == in_progress:none && "${CI_COALESCE_EXACT_PUSH:-}" == 1 ) ]] || return 1
+  if [[ "$mode" == --queue ]]; then
+    [[ "$status:$verdict" == in_progress:none ]] || return 1
+  else
+    [[ "$status:$verdict" == completed:success && "${CI_QUEUED_RUN:-$rid}" == "$rid" ]] || return 1
+  fi
   gh run download "$rid" -R "$repo" -n ci-tested-tree -D "$work/preview" >/dev/null 2>&1 || return 1
   local key
   for key in tree coverage run_id run_attempt commit; do
@@ -117,16 +125,16 @@ preview_proof() {
   gh api "repos/$repo/git/commits/$rev" |
     jq -e --arg rev "$rev" --arg base "$parents" --arg head "$preview_head" --arg tree "$tree" \
       '.sha==$rev and .tree.sha==$tree and [.parents[].sha]==[$base,$head]' >/dev/null || return 1
-  if [[ "$status" == in_progress ]]; then
+  if [[ "$mode" == --queue ]]; then
     preview_jobs pending || return 1
-    # Push only: a single bounded debounce for the non-required tail.
-    # Leave room in the existing 3-minute job. No loop, PR or deploy wait.
-    delay=$((155 - SECONDS))
-    (( delay > 0 )) || return 1
-    echo "same-tree: verified merge preview; coalesce push for ${delay}s (run=$rid)"
-    sleep "$delay" || return 1
-    latest="$(preview_latest)" || return 1
-    [[ "$latest" == "$rid"$'\tcompleted\tsuccess' ]] || return 1
+    number="$(jq -er '.[0].number | select(type=="number" and .>0 and floor==.)' <<<"$pulls")" || return 1
+    [[ "$number" =~ ^[1-9][0-9]*$ ]] || return 1
+    # Join the active workflow's concurrency group. This output can never
+    # grant a skip: the downstream job starts with a fresh checkout and
+    # independently re-reads the exact run, artifact, parents and all jobs.
+    printf 'preview_pr=%s\npreview_run=%s\n' "$number" "$rid" >> "$out" || return 1
+    echo "same-tree: queue proof behind PR #$number (run=$rid)"
+    exit 0
   fi
   preview_jobs final || return 1
   emit true "PR run=$rid attempt=1 full, verified merge preview=$rev tree=$tree"
@@ -137,6 +145,15 @@ preview_head="$(jq -er --arg sha "$sha" --arg repo "$repo" '
   select(.state=="closed" and .merged_at!=null and .merge_commit_sha==$sha and
     .base.ref=="feat/v5-aurora-rewrite" and .base.repo.full_name==$repo and .head.repo.full_name==$repo) |
   .head.sha' <<<"$pulls" 2>/dev/null)" || preview_head=""
+
+if [[ "$mode" == --queue || -n "${CI_QUEUED_RUN:-}" ]]; then
+  # Never fall through to a different candidate if the queued run was
+  # replaced, cancelled, retried, or if its evidence is now unavailable.
+  if [[ "$parents" =~ ^[0-9a-f]{40}$ && "$preview_head" =~ ^[0-9a-f]{40}$ && "$parents" != "$preview_head" ]]; then
+    preview_proof
+  fi
+  emit false "no matching complete proof for the scheduled run"
+fi
 
 while IFS= read -r p; do
   [[ "$p" =~ ^[0-9a-f]{40}$ ]] || continue
@@ -153,11 +170,6 @@ while IFS= read -r p; do
   latest="$(gh api "repos/$repo/actions/workflows/$workflow/runs?head_sha=$p&event=pull_request&per_page=50" \
     --jq '[.workflow_runs[]] | sort_by(.created_at) | last | if . == null then "" else "\(.status) \(.conclusion // "none") \(.id) \(.run_attempt // "missing")" end' 2>/dev/null)" || continue
   read -r st concl rid attempt <<<"$latest"
-  if [[ "$is_squash" == true && "$st:$concl:$attempt" == in_progress:none:1 &&
-        "${CI_COALESCE_EXACT_PUSH:-}" == 1 ]]; then
-    preview_proof
-    continue
-  fi
   if [[ "$st" != completed || "$concl" != success || ! "$rid" =~ ^[0-9]+$ || ! "${attempt:-}" =~ ^[1-9][0-9]*$ ]]; then
     echo "  · 候选 ${p:0:12}:tree 相同但最近的 pull_request 运行不是全绿或缺少合法 run_attempt(${latest:-无运行})"
     continue

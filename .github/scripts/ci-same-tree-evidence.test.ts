@@ -60,23 +60,23 @@ while [[ $# -gt 0 ]]; do
     *) url="$1"; shift ;;
   esac
 done
-[[ ! -f "${dir}/delayed" ]] || url="after:$url"
+if [[ -n "\${CI_QUEUED_RUN:-}" ]]; then url="after:$url"; fi
 body="$(jq -c --arg u "$url" '.[$u] // empty' "${dir}/responses.json")"
 [[ -n "$body" ]] || exit 1
 if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" <<<"$body"; else printf '%s\\n' "$body"; fi
 `,
   )
   chmodSync(path.join(bin, 'gh'), 0o755)
-  writeFileSync(path.join(bin, 'sleep'),
-    '#!/bin/bash\n[[ ! -e "' + dir + '/delayed" && "$1" -gt 0 && "$1" -le 155 ]] || exit 1\ntouch "' + dir + '/delayed"\n',
-    { mode: 0o755 })
   const out = path.join(dir, 'gh-output')
   writeFileSync(out, '')
-  const run = (sha = SHA) =>
-    spawnSync('bash', [script, sha], {
+  const run = (sha = SHA, mode = '', queuedRun = '') => {
+    writeFileSync(out, '')
+    return spawnSync('bash', [script, sha, ...(mode ? [mode] : [])], {
       encoding: 'utf8',
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_REPO: 'o/r', GITHUB_OUTPUT: out, ...extraEnv },
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GH_REPO: 'o/r', GITHUB_OUTPUT: out,
+        CI_QUEUED_RUN: queuedRun, ...extraEnv },
     })
+  }
   return { run, output: () => readFileSync(out, 'utf8'), cleanup: () => rmSync(dir, { recursive: true, force: true }) }
 }
 
@@ -160,34 +160,46 @@ test('squash preview binds the actual GitHub commit and all jobs; pending is nev
   const pr = { number: 2110, state: 'closed', merged_at: '2026-12-23T00:46:34Z', merge_commit_sha: SHA,
     base: { ref: 'feat/v5-aurora-rewrite', repo: identity }, head: { sha: P2, repo: identity } }
   const prUrl = 'repos/o/r/commits/' + SHA + '/pulls'
-  const check = (expected: boolean, override: Record<string, unknown>, artifact = receipt) => {
+  const check = (expected: boolean, override: Record<string, unknown>, artifact = receipt, shouldQueue = false) => {
+    const commit = mergeOf([P1], { [P1]: OTHER, [P2]: OTHER })
+    const base = { ...commit, [prUrl]: [pr], [previewUrl]: preview }
     const fx = fixture({
-      ...mergeOf([P1], { [P1]: OTHER, [P2]: OTHER }),
-      [prUrl]: [pr], [previewUrl]: preview, [runsUrl]: pending, [jobsUrl]: pendingJobs,
+      ...base, [runsUrl]: pending, [jobsUrl]: pendingJobs,
+      ...Object.fromEntries(Object.entries(base).map(([k, v]) => ['after:' + k, v])),
       ['after:' + runsUrl]: done, ['after:' + jobsUrl]: final, ...override,
-    }, { '45': artifact }, { CI_COALESCE_EXACT_PUSH: '1' })
+    }, { '45': artifact })
     try {
-      const r = fx.run()
+      const hint = fx.run(SHA, '--queue')
+      assert.equal(hint.status, 0, hint.stderr)
+      assert.equal(fx.output(), shouldQueue ? 'preview_pr=2110\npreview_run=45\n' : '', hint.stdout)
+      const r = fx.run(SHA, '', shouldQueue ? '45' : '')
       assert.equal(r.status, 0, r.stderr)
       assert.equal(fx.output(), 'skip=' + expected + '\n', r.stdout)
     } finally { fx.cleanup() }
   }
-  check(true, {}) // #2110: head differs, tested merge tree exactly matches
-  check(true, mergeOf([P1], { [P1]: OTHER, [P2]: TREE }))
+  check(true, {}, receipt, true) // #2110: head differs, tested merge tree exactly matches
+  check(true, mergeOf([P1], { [P1]: OTHER, [P2]: TREE }), receipt, true) // #2111
   check(true, { [runsUrl]: done, [jobsUrl]: final })
   for (const change of [
+    { [prUrl]: [{ ...pr, number: '2110\nskip=true' }] },
+    { [jobsUrl]: { ...pendingJobs, jobs: pendingJobs.jobs.filter(j => j.name !== 'lint') } },
+    { [jobsUrl]: { ...pendingJobs, jobs: pendingJobs.jobs.map(j => j.name === 'gateway' ? { ...j, ...started } : j) } },
     { [previewUrl]: { ...preview, tree: { sha: OTHER } } },
     { [previewUrl]: { ...preview, parents: [{ sha: P2 }, { sha: P1 }] } },
     { [prUrl]: [pr, pr] }, { [prUrl]: [{ ...pr, merge_commit_sha: OTHER }] },
     { [prUrl]: [{ ...pr, head: { ...pr.head, repo: { full_name: 'fork/r' } } }] },
     { [runsUrl]: { ...pending, total_count: 2 } },
+  ]) check(false, change)
+  for (const change of [
+    { ['after:' + prUrl]: [] }, { ['after:' + previewUrl]: { ...preview, parents: [] } },
+    { ['after:' + previewUrl]: { ...preview, tree: { sha: OTHER } } },
     { ['after:' + runsUrl]: pending }, { ['after:' + jobsUrl]: pendingJobs },
     { ['after:' + jobsUrl]: { ...final, total_count: jobs.length + 1 } },
     ...[{ conclusion: 'failure' }, { id: 46 }, { run_attempt: 2 }, { head_sha: OTHER }].map(patch =>
       ({ ['after:' + runsUrl]: { ...done, workflow_runs: [{ ...run, ...patch }] } })),
     ...[{ name: 'unknown' }, { id: 1 }, { conclusion: 'skipped' }, { run_id: 46 }].map(patch =>
       ({ ['after:' + jobsUrl]: { ...final, jobs: jobs.map(j => j.name === 'lint' ? { ...j, ...patch } : j) } })),
-  ]) check(false, change)
+  ]) check(false, change, receipt, true)
   for (const patch of [{ coverage: 'filtered' }, { run_attempt: '2' }, { run_id: '46' }, { tree: OTHER }, { commit: '' }]) {
     check(false, {}, { ...receipt, ...patch })
   }
