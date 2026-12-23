@@ -82,7 +82,18 @@ async function smoke(root, bound, pem) {
       },
     })),
   ]
-  const relay = createTurnRelay({ sessionId, calls, replyText })
+  const queue = path.join(profile, 'v3-master-retry.d')
+  const pending = () => fs.readdirSync(queue).filter(name => name.endsWith('.json'))
+  const relay = createTurnRelay({
+    sessionId, calls, replyText,
+    verifyStaged() {
+      const names = pending()
+      assert.equal(names.length, 1, 'expected one staged reply before master acknowledgement')
+      const { payload } = JSON.parse(fs.readFileSync(path.join(queue, names[0]), 'utf8'))
+      assert.equal(payload.sessionId, sessionId)
+      assert.ok(payload.text.includes(replyText))
+    },
+  })
   const identity = createIdentityBridge({
     deviceId: '00000000-0000-4000-8000-000000000001', containerId: 7,
     device_cert: pem('device.crt'), device_key: pem('device.key'),
@@ -196,11 +207,12 @@ async function smoke(root, bound, pem) {
     assert.ok(check.ok, check.code)
     await Promise.race([firstTurn(gatewayPort), failure])
     relay.verify()
+    assert.deepEqual(pending(), [], 'retry queue not cleared after acknowledged delivery')
     assert.equal(approvalCount, 2)
     assert.equal(gateway.spawnLog.length, 1)
     assert.equal(fs.existsSync(isolated), !bound)
     assert.equal(fs.existsSync(path.join(deviceDefault, 'note.txt')), false)
-    console.log('[desktop-turn] PASS', sessionId, 'boot verified, newTurn, approved and denied writes, readback, outside read/write denied, text and final')
+    console.log('[desktop-turn] PASS', sessionId, 'boot verified, newTurn, approved and denied writes, readback, outside read/write denied, staged reply, master ACK, empty retry queue, text and final')
   } finally {
     clearTimeout(timeout)
     ws?.terminate()
