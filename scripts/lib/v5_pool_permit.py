@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""OCV5-1470. Commercial-host 1-second real-probe permit daemon (oc-v5-pool-permit.service).
+"""OCV5-1470 / OCV5-1563. Host-side 1-second real-probe permit daemon (oc-v5-pool-permit.service).
 
-Runs as root on the commercial host. Every second executes fresh, uncached probes
-of commercial deploy state, active-slot and egress health/latency, monitor state,
-production mutation lock (via /proc/locks only -- NEVER flock), release queue DB,
-disk usage, memory headroom, PSI pressure, mount isolation, and kill switch.
+Runs as root on the build-pool host. Supports three host modes via OC_POOL_HOST_MODE:
+- commercial (default): probes commercial deploy state, active-slot and egress health/latency,
+  monitor state, production mutation lock (/proc/locks only -- NEVER flock), release queue DB,
+  disk usage, memory headroom (20/12 GiB), PSI pressure, mount isolation, and kill switch.
+- standalone: skips commercial probes; enforces /dev/kvm, dedicated mount, kill switch,
+  disk <85%, PSI, and configurable memory headroom (default 7/2 GiB).
+- site_db_shared: standalone probes plus live Site DB escort probes (local PostgreSQL
+  SELECT 1 health/latency <= OC_POOL_PG_MAX_MS, openclaude-site-db-agent active, and
+  oc-site-db-backup / pg_dump admission pause).
 
 Exposes a root-only control socket (/run/oc-v5-pool/permit-ctl.sock) so the
 restricted ingress daemon can acquire/release a single 32-hex job permit, and
@@ -15,6 +20,7 @@ from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import select
 import signal
@@ -34,6 +40,14 @@ HEX32_RE = re.compile(r'^[a-f0-9]{32}$')
 CTL_LIMIT = 512
 HTTP_BODY_LIMIT = 65536
 MONITOR_SIZE_LIMIT = 1024 * 1024
+HOST_MODES = frozenset({'commercial', 'standalone', 'site_db_shared'})
+BACKUP_PROC_NAMES = frozenset({
+    'oc-site-db-backup',
+    'oc-site-db-backup.sh',
+    'pg_dump',
+    'pg_dumpall',
+    'pg_basebackup',
+})
 # Non-host repo/process warning checks allowed to be bad without blocking the build pool.
 NON_HOST_MONITOR_CHECKS = frozenset({'ci_base_red', 'gate_waivers', 'friction_pipeline'})
 DEFAULT_DEPLOY_MARKERS = (
@@ -45,6 +59,7 @@ DEFAULT_DEPLOY_MARKERS = (
 
 @dataclass
 class PermitConfig:
+    host_mode: str = 'commercial'
     proc: Path = Path('/proc')
     disk: Path = Path('/var/lib/oc-v5-pool')
     disk_paths: tuple = (Path('/'), Path('/var'), Path('/var/lib/oc-v5-pool'))
@@ -69,12 +84,32 @@ class PermitConfig:
     http_timeout_sec: float = 1.0
     monitor_max_age_sec: int = 300
     disk_max_pct: int = 85
+    mem_admit_gib: int = None
+    mem_run_gib: int = None
+    psi_cpu_max: float = 10.0
+    psi_mem_max: float = 1.0
+    psi_io_max: float = 3.0
+    site_db_pg_max_ms: int = 150
+    site_db_pg_user: str = 'postgres'
+    site_db_agent_unit: str = 'openclaude-site-db-agent.service'
+    systemctl_bin: str = 'systemctl'
     job_ttl_sec: int = 930
     tick_sec: float = 1.0
     psql_bin: str = 'psql'
     pg_timeout_sec: float = 1.5
     deploy_state_probe: object = None
     http_probe: object = None
+    site_db_pg_probe: object = None
+    site_db_agent_probe: object = None
+    site_db_backup_probe: object = None
+
+    def __post_init__(self):
+        if self.host_mode not in HOST_MODES:
+            raise ValueError(f'invalid host_mode: {self.host_mode}')
+        if self.mem_admit_gib is None:
+            self.mem_admit_gib = 20 if self.host_mode == 'commercial' else 7
+        if self.mem_run_gib is None:
+            self.mem_run_gib = 12 if self.host_mode == 'commercial' else 2
 
 
 @dataclass
@@ -378,14 +413,132 @@ def probe_disks(cfg):
         return False, f'disk error: {type(exc).__name__}'
 
 
+def _resolve_psql_bin(psql_bin):
+    if psql_bin != 'psql':
+        return psql_bin
+    pg_base = Path('/usr/lib/postgresql')
+    if pg_base.is_dir():
+        for cand in sorted(pg_base.glob('*/bin/psql'), reverse=True):
+            if cand.is_file() and os.access(cand, os.X_OK):
+                return str(cand)
+    return psql_bin
+
+
+def probe_site_db_pg(cfg):
+    """Non-blocking local PostgreSQL SELECT 1 liveness and latency probe for site_db_shared hosts."""
+    if cfg.site_db_pg_probe is not None:
+        return cfg.site_db_pg_probe(cfg)
+    try:
+        if type(cfg.site_db_pg_max_ms) is not int or cfg.site_db_pg_max_ms <= 0:
+            return False, False, 'invalid site_db_pg_max_ms'
+        psql_bin = _resolve_psql_bin(cfg.psql_bin)
+        stmt_timeout_ms = max(500, cfg.site_db_pg_max_ms * 2)
+        env = {
+            'PATH': '/usr/local/bin:/usr/bin:/bin',
+            'PGCONNECT_TIMEOUT': '1',
+            'PGOPTIONS': f'-c statement_timeout={stmt_timeout_ms}',
+        }
+        cmd = [psql_bin]
+        popen_kwargs = {}
+        if cfg.database_url:
+            cmd.append(cfg.database_url)
+        elif os.geteuid() == 0 and cfg.site_db_pg_user:
+            pw = pwd.getpwnam(cfg.site_db_pg_user)
+            popen_kwargs['user'] = pw.pw_uid
+            popen_kwargs['group'] = pw.pw_gid
+            popen_kwargs['extra_groups'] = []
+        cmd.extend(['-X', '-v', 'ON_ERROR_STOP=1', '-tAq', '-c', 'SELECT 1;'])
+        timeout = min(cfg.pg_timeout_sec, max(0.5, cfg.site_db_pg_max_ms / 1000.0 + 0.35))
+        start = time.monotonic()
+        proc = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            timeout=timeout,
+            check=False,
+            **popen_kwargs,
+        )
+        elapsed_ms = int((time.monotonic() - start) * 1000)
+        if proc.returncode != 0:
+            return False, False, f'site_db pg rc={proc.returncode}'
+        out = proc.stdout.decode('utf-8', 'strict').strip()
+        if out != '1':
+            return False, False, 'site_db pg unexpected result'
+        if elapsed_ms > cfg.site_db_pg_max_ms:
+            return True, False, f'site_db pg slow: {elapsed_ms}ms>{cfg.site_db_pg_max_ms}ms'
+        return True, True, 'ok'
+    except subprocess.TimeoutExpired:
+        return False, False, 'site_db pg timeout'
+    except Exception as exc:
+        return False, False, f'site_db pg error: {type(exc).__name__}'
+
+
+def probe_site_db_agent(cfg):
+    """Verify openclaude-site-db-agent.service is active on site_db_shared hosts."""
+    if cfg.site_db_agent_probe is not None:
+        return cfg.site_db_agent_probe(cfg)
+    try:
+        proc = subprocess.run(
+            [cfg.systemctl_bin, 'is-active', '--quiet', cfg.site_db_agent_unit],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=1.0,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return False, f'site_db agent inactive: {cfg.site_db_agent_unit}'
+        return True, 'ok'
+    except Exception as exc:
+        return False, f'site_db agent error: {type(exc).__name__}'
+
+
+def probe_site_db_backup_idle(cfg):
+    """Scan /proc for active oc-site-db-backup or pg_dump processes to pause new admission."""
+    if cfg.site_db_backup_probe is not None:
+        return cfg.site_db_backup_probe(cfg)
+    try:
+        self_pid = str(os.getpid())
+        for entry in cfg.proc.iterdir():
+            name = entry.name
+            if not name.isdigit() or name == self_pid:
+                continue
+            try:
+                raw = (entry / 'cmdline').read_bytes()
+            except OSError:
+                continue
+            if not raw:
+                continue
+            for token in raw.split(b'\x00'):
+                if not token:
+                    continue
+                base = os.path.basename(token.decode('utf-8', 'replace'))
+                if base in BACKUP_PROC_NAMES:
+                    return False, f'site_db backup active: {base}'
+        return True, 'ok'
+    except Exception as exc:
+        return False, f'site_db backup probe error: {type(exc).__name__}'
+
+
 def probe_headroom(cfg, starting):
     try:
+        if (type(cfg.mem_admit_gib) is not int or type(cfg.mem_run_gib) is not int
+                or cfg.mem_run_gib < 1 or cfg.mem_admit_gib < cfg.mem_run_gib):
+            return False, 'invalid memory threshold'
         info = (cfg.proc / 'meminfo').read_text(encoding='ascii')
         free = re.search(r'^MemAvailable:\s+([0-9]+) kB$', info, re.M)
-        min_gib = 20 if starting else 12
+        min_gib = cfg.mem_admit_gib if starting else cfg.mem_run_gib
         if not free or int(free[1]) * 1024 < min_gib * GIB:
             return False, f'MemAvailable < {min_gib} GiB'
-        for name, ceiling in (('cpu', 10), ('memory', 1), ('io', 3)):
+        for name, ceiling in (
+            ('cpu', cfg.psi_cpu_max),
+            ('memory', cfg.psi_mem_max),
+            ('io', cfg.psi_io_max),
+        ):
+            if ceiling <= 0:
+                return False, f'invalid psi {name} ceiling'
             data = (cfg.proc / 'pressure' / name).read_text(encoding='ascii')
             metric = re.search(r'^some avg10=([0-9]+\.[0-9]+) ', data, re.M)
             if not metric or not (0 <= float(metric[1]) < ceiling):
@@ -397,6 +550,17 @@ def probe_headroom(cfg, starting):
 
 def run_probes(cfg, starting=True, now_wall=None):
     reasons = []
+    if cfg.host_mode not in HOST_MODES:
+        return ProbeResult(
+            boot='',
+            sample_ms=boottime_ms(),
+            healthy=False,
+            latency_ok=False,
+            isolated=False,
+            deploy_pending=True,
+            enabled=False,
+            reasons=[f'invalid host_mode: {cfg.host_mode}'],
+        )
     try:
         host_boot = boot_id(cfg.proc)
     except Exception as exc:
@@ -411,29 +575,6 @@ def run_probes(cfg, starting=True, now_wall=None):
     if not isolated:
         reasons.append(iso_why)
 
-    ds_ok, active_slot, ds_why = probe_deploy_state(cfg)
-    if not ds_ok:
-        reasons.append(ds_why)
-
-    mut_ok, mut_why = probe_no_mutation_lock(cfg)
-    if not mut_ok:
-        reasons.append(mut_why)
-
-    rq_ok, rq_why = probe_release_queue(cfg)
-    if not rq_ok:
-        reasons.append(rq_why)
-
-    mk_ok, mk_why = probe_deploy_markers(cfg)
-    if not mk_ok:
-        reasons.append(mk_why)
-
-    mon_ok, mon_planned, mon_why = probe_monitor_state(cfg, now_wall=now_wall)
-    if not mon_ok or mon_planned:
-        reasons.append(mon_why)
-
-    http_ok, lat_ok, http_reasons = probe_slot_and_egress(cfg, active_slot)
-    reasons.extend(http_reasons)
-
     disks_ok, disk_why = probe_disks(cfg)
     if not disks_ok:
         reasons.append(disk_why)
@@ -442,8 +583,53 @@ def run_probes(cfg, starting=True, now_wall=None):
     if not headroom_ok:
         reasons.append(hr_why)
 
-    deploy_pending = not (ds_ok and mut_ok and rq_ok and mk_ok and not mon_planned)
-    healthy = bool(host_boot) and mon_ok and http_ok and disks_ok and headroom_ok
+    if cfg.host_mode == 'commercial':
+        ds_ok, active_slot, ds_why = probe_deploy_state(cfg)
+        if not ds_ok:
+            reasons.append(ds_why)
+
+        mut_ok, mut_why = probe_no_mutation_lock(cfg)
+        if not mut_ok:
+            reasons.append(mut_why)
+
+        rq_ok, rq_why = probe_release_queue(cfg)
+        if not rq_ok:
+            reasons.append(rq_why)
+
+        mk_ok, mk_why = probe_deploy_markers(cfg)
+        if not mk_ok:
+            reasons.append(mk_why)
+
+        mon_ok, mon_planned, mon_why = probe_monitor_state(cfg, now_wall=now_wall)
+        if not mon_ok or mon_planned:
+            reasons.append(mon_why)
+
+        http_ok, lat_ok, http_reasons = probe_slot_and_egress(cfg, active_slot)
+        reasons.extend(http_reasons)
+
+        deploy_pending = not (ds_ok and mut_ok and rq_ok and mk_ok and not mon_planned)
+        healthy = bool(host_boot) and mon_ok and http_ok and disks_ok and headroom_ok
+    elif cfg.host_mode == 'standalone':
+        deploy_pending = False
+        lat_ok = True
+        healthy = bool(host_boot) and disks_ok and headroom_ok
+    else:  # site_db_shared
+        pg_ok, pg_lat_ok, pg_why = probe_site_db_pg(cfg)
+        if not pg_ok or not pg_lat_ok:
+            reasons.append(pg_why)
+
+        agent_ok, agent_why = probe_site_db_agent(cfg)
+        if not agent_ok:
+            reasons.append(agent_why)
+
+        backup_idle, backup_why = probe_site_db_backup_idle(cfg)
+        if starting and not backup_idle:
+            reasons.append(backup_why)
+
+        deploy_pending = (not backup_idle) if starting else False
+        lat_ok = pg_lat_ok
+        healthy = bool(host_boot) and pg_ok and agent_ok and disks_ok and headroom_ok
+
     return ProbeResult(
         boot=host_boot,
         sample_ms=boottime_ms(),
@@ -666,8 +852,43 @@ class PermitDaemon:
         self._stop.set()
 
 
+def _parse_env_int(name, lo, hi):
+    raw = os.environ.get(name, '').strip()
+    if not raw:
+        return None
+    if not re.fullmatch(r'[0-9]+', raw):
+        raise ValueError(f'invalid {name}')
+    val = int(raw)
+    if not (lo <= val <= hi):
+        raise ValueError(f'{name} out of bounds [{lo}, {hi}]')
+    return val
+
+
+def _parse_env_float(name, lo, hi):
+    raw = os.environ.get(name, '').strip()
+    if not raw:
+        return None
+    if not re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', raw):
+        raise ValueError(f'invalid {name}')
+    val = float(raw)
+    if not (lo < val <= hi):
+        raise ValueError(f'{name} out of bounds ({lo}, {hi}]')
+    return val
+
+
 def config_from_env():
-    cfg = PermitConfig()
+    host_mode = os.environ.get('OC_POOL_HOST_MODE', 'commercial').strip() or 'commercial'
+    if host_mode not in HOST_MODES:
+        raise ValueError(f'invalid OC_POOL_HOST_MODE: {host_mode}')
+    mem_admit = _parse_env_int('OC_POOL_MEM_ADMIT_GIB', 1, 512)
+    mem_run = _parse_env_int('OC_POOL_MEM_RUN_GIB', 1, 512)
+    cfg = PermitConfig(
+        host_mode=host_mode,
+        mem_admit_gib=mem_admit,
+        mem_run_gib=mem_run,
+    )
+    if cfg.mem_admit_gib < cfg.mem_run_gib:
+        raise ValueError('OC_POOL_MEM_ADMIT_GIB must be >= OC_POOL_MEM_RUN_GIB')
     if os.environ.get('OC_POOL_DATABASE_URL'):
         cfg.database_url = os.environ['OC_POOL_DATABASE_URL']
     if os.environ.get('OC_POOL_ENV_FILE'):
@@ -682,6 +903,27 @@ def config_from_env():
         cfg.release_queue_db = Path(os.environ['OC_POOL_RELEASE_QUEUE_DB'])
     if os.environ.get('OC_POOL_REQUIRE_RELEASE_QUEUE_DB') == '1':
         cfg.require_release_queue_db = True
+    disk_max = _parse_env_int('OC_POOL_DISK_MAX_PCT', 1, 95)
+    if disk_max is not None:
+        cfg.disk_max_pct = disk_max
+    psi_cpu = _parse_env_float('OC_POOL_PSI_CPU', 0.0, 50.0)
+    if psi_cpu is not None:
+        cfg.psi_cpu_max = psi_cpu
+    psi_mem = _parse_env_float('OC_POOL_PSI_MEM', 0.0, 20.0)
+    if psi_mem is not None:
+        cfg.psi_mem_max = psi_mem
+    psi_io = _parse_env_float('OC_POOL_PSI_IO', 0.0, 50.0)
+    if psi_io is not None:
+        cfg.psi_io_max = psi_io
+    pg_max_ms = _parse_env_int('OC_POOL_PG_MAX_MS', 10, 5000)
+    if pg_max_ms is not None:
+        cfg.site_db_pg_max_ms = pg_max_ms
+    if os.environ.get('OC_POOL_PSQL_BIN'):
+        cfg.psql_bin = os.environ['OC_POOL_PSQL_BIN']
+    if os.environ.get('OC_POOL_SITE_DB_PG_USER'):
+        cfg.site_db_pg_user = os.environ['OC_POOL_SITE_DB_PG_USER']
+    if os.environ.get('OC_POOL_SITE_DB_AGENT_UNIT'):
+        cfg.site_db_agent_unit = os.environ['OC_POOL_SITE_DB_AGENT_UNIT']
     return cfg
 
 

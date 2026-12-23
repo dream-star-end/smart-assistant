@@ -101,13 +101,23 @@ def log(message):
     print('[build-pool] ' + message, file=sys.stderr, flush=True)
 
 
-def local_fence():
+def _load_broker_cfg():
+    from v5_pool_broker import BrokerConfig, config_from_env
+    try:
+        return config_from_env()
+    except OSError:
+        return BrokerConfig()
+
+
+def local_fence(cfg=None):
     # Diagnostics only, not authorization. Never contact the remote machine
     # or release a lease to service a build.
-    from v5_pool_broker import BrokerConfig, release_queue_idle
-    cfg = BrokerConfig()
+    from v5_pool_broker import release_queue_idle
+    cfg = _load_broker_cfg() if cfg is None else cfg
     if os.path.lexists(cfg.disabled_flag):
         return 'disabled'
+    if cfg.skip_commercial_queue_check:
+        return 'clear-queue-check-skipped'
     if not release_queue_idle(cfg.release_queue_db):
         return 'release-queue-active-or-unverified'
     return 'clear-local-only'
@@ -135,6 +145,11 @@ def host_status():
                                       (SOCK.lstat(), stat.S_ISSOCK)])
     except OSError:
         trusted = False
+    cfg = _load_broker_cfg()
+    fence = local_fence(cfg)
+    remote_configured = bool(
+        cfg.remote_host and os.path.isfile(cfg.ssh_key) and os.path.isfile(cfg.known_hosts)
+    )
     stats = None
     try:
         r = subprocess.run(['journalctl', '-u', 'oc-v5-pool-broker.service', '-o', 'cat',
@@ -143,8 +158,16 @@ def host_status():
         stats = pool_stats(r.stdout.decode('utf-8', 'replace').splitlines())
     except (OSError, subprocess.SubprocessError):
         pass
-    print(encode(dict(socket_trusted=trusted, fence=local_fence(),
-                      broker_decisions_24h_last_1000_lines=stats, remote='not-probed')))
+    print(encode(dict(
+        socket_trusted=trusted,
+        available=bool(trusted and remote_configured and fence.startswith('clear-')),
+        mode='standalone-remote' if cfg.skip_commercial_queue_check else 'commercial-remote',
+        queue_check='skipped' if cfg.skip_commercial_queue_check else 'enforced',
+        remote_configured=remote_configured,
+        fence=fence,
+        broker_decisions_24h_last_1000_lines=stats,
+        remote='not-probed',
+    )))
     return 0
 
 
