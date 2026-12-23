@@ -51,6 +51,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          CI_COALESCE_EXACT_PUSH: '1'
         run: bash .github/scripts/ci-same-tree-evidence.sh '${{ github.sha }}'
 
   # PR 运行记下自己真正测的那棵 tree(checkout 的是 refs/pull/N/merge,不是 PR head)与覆盖模式
@@ -889,7 +890,39 @@ jobs:
             cd "$state"
             SECONDS=0
             rc=0
-            sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends redis-server python3-docx python3-pil python3-fonttools python3-brotli fonts-noto-cjk pandoc libreoffice-writer libreoffice-math poppler-utils || rc=$?
+            packages=(redis-server python3-docx python3-pil python3-fonttools python3-brotli fonts-noto-cjk pandoc libreoffice-writer libreoffice-math poppler-utils)
+            alternate=(-o "Dir::Etc::sourcelist=$state/ubuntu.list" -o Dir::Etc::sourceparts=- -o "Dir::State::lists=$state/lists" -o "Dir::Cache::archives=$state/archives")
+            fetch_alternate() {
+              local suite pocket host
+              suite=$(lsb_release -cs) || return $?
+              [[ $(lsb_release -is) == Ubuntu && $suite =~ ^[a-z]+$ ]] || return 1
+              mkdir -p lists/partial archives/partial || return $?
+              chmod 755 "$state" || return $?
+              for pocket in "$suite" "$suite-updates" "$suite-security"; do
+                host=archive.ubuntu.com
+                if [[ $pocket == *-security ]]; then host=security.ubuntu.com; fi
+                echo "deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://$host/ubuntu $pocket main universe restricted multiverse"
+              done > ubuntu.list || return $?
+              sudo timeout -k 5s 60s apt-get update --error-on=any -qq "${alternate[@]}" || return $?
+              sudo timeout -k 5s 90s apt-get install -y --no-install-recommends --download-only "${packages[@]}" "${alternate[@]}"
+            }
+            install_unit_deps() {
+              local download_rc=0
+              sudo apt-get update -qq || return $?
+              # A dribbling mirror took 320s for 212 MB. Bound fetches only,
+              # keep the runner's normal installation path, never retry dpkg.
+              sudo timeout -k 5s 45s apt-get install -y --no-install-recommends --download-only "${packages[@]}" || download_rc=$?
+              if [[ $download_rc == 124 || $download_rc == 137 ]]; then
+                echo "[unit-apt] slow download; try signed Ubuntu archive once"
+                if fetch_alternate; then
+                  sudo apt-get install -y --no-install-recommends --no-download "${packages[@]}" "${alternate[@]}"
+                  return $?
+                fi
+                echo "[unit-apt] alternate unavailable; resume original source"
+              fi
+              sudo apt-get install -y --no-install-recommends "${packages[@]}"
+            }
+            install_unit_deps || rc=$?
             echo "[unit-apt] seconds=$SECONDS rc=$rc"
             printf '%s\n' "$rc" > status
           ) </dev/null >"$state/install.log" 2>&1 &

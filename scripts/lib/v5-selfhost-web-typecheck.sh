@@ -99,6 +99,39 @@ verified_push() {
 }
 if verified_push; then exit 0; fi
 
+# Scheduling hint only. If the only unfinished job is the observer, let
+# the already-running Vite finish before deciding whether to start tsc.
+# 75 is never a green result. No sleeping, polling or artifact reuse here.
+only_classifier_left() {
+  local rid="$1"
+  gh api "repos/$GH_REPO/actions/runs/$rid/attempts/1/jobs?per_page=100" |
+    jq -e --argjson run "$rid" --arg head "$head" --arg required "$required" --arg stamp "$stamp" '
+      def passed($name): [.[] | select(.name==$name)] |
+        length==1 and .[0].status=="completed" and .[0].conclusion=="success";
+      .total_count as $n | .jobs as $jobs |
+      ($jobs | type=="array" and length==$n) and
+      ([$jobs[].name] | unique | length==$n) and ([$jobs[].id] | unique | length==$n) and
+      any($jobs[]; .name=="ci-classify" and (.status=="queued" or .status=="in_progress")) and
+      all($jobs[]; .run_id==$run and .run_attempt==1 and .head_sha==$head and
+        (if .name=="ci-classify" then .conclusion==null
+         elif .name=="same-tree-evidence" then .status=="completed" and .conclusion=="skipped"
+         else .status=="completed" and .conclusion=="success" end)) and
+      all(($required | split("\n") + ["changes","tested-tree"])[]; . as $ctx | $jobs | passed($ctx)) and
+      ([$jobs[] | select(.name=="typecheck") | .steps[]] | passed($stamp) and passed("Run typecheck"))' >/dev/null
+}
+
+# Read latest once per proof invocation. Reuse its response only for this
+# exact read inside the shared verifier. No advisory result crosses builds.
+phase=latest-pr
+run_path="repos/{owner}/{repo}/actions/workflows/$CI_WORKFLOW_FILE/runs?head_sha=$head&event=pull_request&per_page=50"
+pr_row="$(gh api "$run_path" --jq '[.workflow_runs[]] | sort_by(.created_at) | last |
+  if .==null then "" else [(.status // ""), (.conclusion // "none"), ((.id // 0)|tostring), ((.run_attempt // "missing")|tostring)] | @tsv end')" || exit 1
+if [[ "${4:-}" == --overlap && "$pr_row" =~ ^in_progress$'\t'none$'\t'([1-9][0-9]*)$'\t'1$ ]] &&
+    only_classifier_left "${BASH_REMATCH[1]}"; then
+  phase=classifier-tail
+  exit 75
+fi
+
 # Reuse the existing full-coverage, exact-tree, run/attempt and required
 # context verifier. Its API adapter makes one request per resource (no
 # retries) and requires actual successful typecheck steps, not neutral,
@@ -106,7 +139,8 @@ if verified_push; then exit 0; fi
 source "$here/v5-commercial-gate-cache.sh"
 _ci_gh_api_retry() {
   if [[ "$1" != --paginate ]]; then
-    gh api "$@"
+    [[ "$1" == "$run_path" && "$2" == --jq ]] || return 1
+    printf '%s\n' "$pr_row"
     return
   fi
   local path="$2" run

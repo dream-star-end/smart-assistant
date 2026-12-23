@@ -390,6 +390,24 @@ build_master_release() {
       [[ -n "$web_key" ]] || mlog "  web dist key 取不到 → 照常构建"
       master_seed_frontend_buildinfo "${donor:-}" "$staging" 1 || return 1
       local _web_skip_local_tsc=0
+      local _web_vite_pid="" _web_vite_done=0 _web_proof_rc=0
+      # Always build the local bundle on a dist miss. Only the order of
+      # proof and compilation changes; join exactly once, including errors.
+      master_web_vite() (
+        umask 022
+        cd "$staging/packages/web-react" || exit 1
+        TMPDIR="$MASTER_GATE_TMPDIR" NODE_OPTIONS="--max-old-space-size=4096" \
+          "$staging/node_modules/.bin/vite" build
+      )
+      master_web_join_vite() {
+        if [[ "$_web_vite_done" == 1 ]]; then return 0; fi
+        if [[ -n "$_web_vite_pid" ]]; then
+          wait "$_web_vite_pid" || return $?
+        else
+          master_web_vite || return $?
+        fi
+        _web_vite_done=1
+      }
       # Fast trains cannot inherit a generic CI green flag. Only the real
       # worker's matching train may try the same bounded proof as full.
       if [[ "${OC_V5_FORCE_LOCAL_WEB_TSC:-0}" != 1 &&
@@ -403,33 +421,43 @@ build_master_release() {
         elif [[ -z "${OC_V5_CI_GREEN_SHA:-}" && "${LEASE_TRAIN_ACTIVE:-0}" == 1 &&
                 "${LEASE_CAPACITY_OWNER:-}" =~ ^worker:[0-9]+$ && "${LEASE_TARGET_SHA:-}" == "$full_sha" &&
                 "${OC_V5_FORCE_WEB_BUILD:-0}" != 1 && "${OC_V5_ALLOW_WORKTREE_DONOR:-0}" != 1 ]]; then
-          if timeout -k 2s 15s bash "$SCRIPT_DIR/lib/v5-selfhost-web-typecheck.sh" "$REPO_ROOT" "$full_sha" "$staging"; then
+          local -a _web_proof=(timeout -k 2s 15s bash "$SCRIPT_DIR/lib/v5-selfhost-web-typecheck.sh" "$REPO_ROOT" "$full_sha" "$staging")
+          if [[ -x "$staging/node_modules/.bin/tsc" ]]; then
+            master_web_vite &
+            _web_vite_pid=$!
+          fi
+          "${_web_proof[@]}" --overlap || _web_proof_rc=$?
+          if [[ "$_web_proof_rc" == 75 && -n "$_web_vite_pid" ]]; then
+            # No CI credit until a fresh complete proof after Vite. A
+            # still-pending/failed run must compile locally, never retry Vite.
+            mlog "  web-react: CI 仅余归类，先完成本地 Vite，再核验完整证据"
+            master_web_join_vite || { mlog "staging web-react vite build 失败"; return 1; }
+            _web_proof_rc=0
+            "${_web_proof[@]}" || _web_proof_rc=$?
+          fi
+          if (( _web_proof_rc == 0 )); then
             _web_skip_local_tsc=1
           else
-            mlog "  web-react: 同树 CI 证据不足，执行本地 tsc -b (lane=$SELFHOST_EFFECTIVE_LANE proof_rc=$?)"
+            mlog "  web-react: 同树 CI 证据不足，执行本地 tsc -b (lane=$SELFHOST_EFFECTIVE_LANE proof_rc=$_web_proof_rc)"
           fi
         fi
       fi
       if [[ "$_web_skip_local_tsc" == 1 ]]; then
         mlog "  web-react: ${SELFHOST_EFFECTIVE_LANE^} Lane CI 已验证目标代码树 (${full_sha:0:12}) 的 typecheck，跳过本地重复 tsc -b，仅执行 vite build"
-        if ! ( umask 022 && cd "$staging/packages/web-react" && TMPDIR="$MASTER_GATE_TMPDIR" \
-            NODE_OPTIONS="--max-old-space-size=4096" \
-            "$staging/node_modules/.bin/vite" build ); then
+        if ! master_web_join_vite; then
           mlog "staging web-react vite build 失败"
           return 1
         fi
         MASTER_FRONTEND_TSC_S=0
       elif [[ "${OC_V5_SERIAL_WEB_BUILD:-0}" != 1 && -x "$staging/node_modules/.bin/tsc" && -x "$staging/node_modules/.bin/vite" ]]; then
-        mlog "  web-react official build @ staging(tsc -b ∥ vite build 并行, 不碰工作树 dist)"
+        mlog "  web-react official build @ staging(tsc -b + vite build, 不碰工作树 dist)"
         local _tsc_rc=0 _vite_rc=0 _tsc_pid=""
         ( umask 022 && cd "$staging/packages/web-react" && TMPDIR="$MASTER_GATE_TMPDIR" \
             OC_V5_SELFHOST_TSC_TIMER_FILE="$MASTER_GATE_TMPDIR/frontend-tsc-sec" \
             NODE_OPTIONS="--max-old-space-size=4096 --require=\"$SCRIPT_DIR/lib/v5-selfhost-tsc-timer.cjs\"" \
             "$staging/node_modules/.bin/tsc" -b ) &
         _tsc_pid=$!
-        ( umask 022 && cd "$staging/packages/web-react" && TMPDIR="$MASTER_GATE_TMPDIR" \
-            NODE_OPTIONS="--max-old-space-size=4096" \
-            "$staging/node_modules/.bin/vite" build ) || _vite_rc=$?
+        master_web_join_vite || _vite_rc=$?
         wait "$_tsc_pid" || _tsc_rc=$?
         if [[ "$_tsc_rc" == 0 ]] && declare -F master_save_frontend_buildinfo >/dev/null; then
           master_save_frontend_buildinfo "$staging"

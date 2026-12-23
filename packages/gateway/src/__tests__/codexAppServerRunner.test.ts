@@ -167,6 +167,26 @@ function feed(runner: CodexAppServerRunner, frame: unknown): void {
   ;(runner as any).handleLine(JSON.stringify(frame))
 }
 
+// item/completed registers its async write synchronously. Join the same
+// work the turn finalizer joins, without losing the final observation if
+// a busy CI event loop delivers the polling timer after the deadline.
+async function finishImageItem(runner: CodexAppServerRunner): Promise<void> {
+  const handlers = (runner as any).inflightItemHandlers as Set<Promise<void>>
+  assert.equal(handlers.size, 1, 'expected one registered image handler')
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      Promise.all([...handlers]),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('image handler did not settle in 2000ms')), 2000)
+      }),
+    ])
+    assert.equal(handlers.size, 0, 'image handler must have been retired')
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** Poll until predicate is true or timeout. Async copies (fs work) can take
  *  >100ms on slow hosts so a fixed sleep is flaky; this is the robust pattern. */
 async function waitFor(pred: () => boolean, timeoutMs = 2000): Promise<void> {
@@ -1305,13 +1325,7 @@ describe('handleNotification — item/completed', () => {
         },
       },
     })
-    // handleItemCompleted is async — wait for the tool_result to land (the
-    // text_delta + tool_result are emitted in the same turn, but emit order is
-    // text_delta first then tool_result, so awaiting tool_result guarantees
-    // the delta has already been emitted).
-    await waitFor(() =>
-      h.messages.some((m) => m.type === 'user' && m.message.content[0]?.type === 'tool_result'),
-    )
+    await finishImageItem(h.runner)
 
     // Should emit a text_delta containing a path that ends with the basename
     const deltas = h.messages.filter((m) => m.type === 'stream_event')
@@ -1359,11 +1373,7 @@ describe('handleNotification — item/completed', () => {
         },
       },
     })
-    // Wait for tool_result (always emitted, with or without dedupe) so we
-    // know the async handler has completed before asserting on deltas.
-    await waitFor(() =>
-      h.messages.some((m) => m.type === 'user' && m.message.content[0]?.type === 'tool_result'),
-    )
+    await finishImageItem(h.runner)
 
     // No text_delta because the path is already in assistantBuf
     const deltas = h.messages.filter((m) => m.type === 'stream_event')
