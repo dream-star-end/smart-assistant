@@ -65,6 +65,7 @@ class BrokerConfig:
     status_timeout_sec: float = 10.0
     sync_timeout_sec: float = 300.0
     run_timeout_sec: float = 890.0
+    skip_commercial_queue_check: bool = False
     transport: object = None
     deps_builder: object = None
 
@@ -557,7 +558,7 @@ class BrokerServer:
         if os.path.lexists(self.cfg.disabled_flag):
             event.code = 'admission.disabled'
             return None
-        if not release_queue_idle(self.cfg.release_queue_db):
+        if not self.cfg.skip_commercial_queue_check and not release_queue_idle(self.cfg.release_queue_db):
             event.code = 'admission.release_queue'
             return None
 
@@ -741,6 +742,8 @@ def config_from_env():
         cfg.deps_cache_dir = Path(merged['OC_POOL_DEPS_CACHE_DIR'])
     if merged.get('OC_POOL_IMAGE_BUILDER'):
         cfg.image_builder = Path(merged['OC_POOL_IMAGE_BUILDER'])
+    if merged.get('OC_POOL_SKIP_COMMERCIAL_QUEUE_CHECK') == '1':
+        cfg.skip_commercial_queue_check = True
     return cfg
 
 

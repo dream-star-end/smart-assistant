@@ -117,7 +117,11 @@ class Client(unittest.TestCase):
 
     def test_local_diagnostics_and_cold_deadline(self):
         self.assertGreater(pool.RELAY_SEC, 10 + 300 + 300 + 90 + 890)
-        with patch('v5_pool_broker.release_queue_idle', return_value=False), \
+        with patch.dict(os.environ, {
+            'OC_POOL_BROKER_ENV': '/nonexistent/oc-v5-pool-broker.env',
+            'OC_POOL_SKIP_COMMERCIAL_QUEUE_CHECK': '',
+        }, clear=False), \
+                patch('v5_pool_broker.release_queue_idle', return_value=False), \
                 patch('os.path.lexists', return_value=False), \
                 patch.object(pool.socket, 'socket', side_effect=AssertionError('no remote probe')):
             self.assertEqual(pool.local_fence(), 'release-queue-active-or-unverified')
@@ -127,6 +131,41 @@ class Client(unittest.TestCase):
             'pool_dispatch_v1 profile=root-ts route=unavailable stage=admission reason=release_queue elapsed_ms=1 rc=-',
             'untrusted log text', 'pool_dispatch_v1 profile=raw route=guest stage=x reason=x elapsed_ms=1 rc=0',
         ]), {'guest-ok': 1, 'guest-failed': 1, 'declined-admission': 1})
+
+    def test_skip_commercial_queue_check_and_host_status_redaction(self):
+        env_file = self.cache.parent / 'broker.env'
+        key_file = self.cache.parent / 'id_ed25519'
+        kh_file = self.cache.parent / 'known_hosts'
+        key_file.write_text('PRIVATE_KEY_SECRET', encoding='ascii')
+        kh_file.write_text('64.90.11.24 ssh-ed25519 AAAA\n', encoding='ascii')
+        env_file.write_text(
+            f'OC_POOL_REMOTE_HOST=64.90.11.24\n'
+            f'OC_POOL_SSH_KEY={key_file}\n'
+            f'OC_POOL_KNOWN_HOSTS={kh_file}\n'
+            f'OC_POOL_SKIP_COMMERCIAL_QUEUE_CHECK=1\n',
+            encoding='ascii',
+        )
+        sock_path = self.cache.parent / 'guest.sock'
+        with socket.socket(socket.AF_UNIX) as srv:
+            srv.bind(str(sock_path))
+            sock_path.chmod(0o600)
+            with patch.dict(os.environ, {'OC_POOL_BROKER_ENV': str(env_file)}, clear=False), \
+                    patch.multiple(pool, SOCK=sock_path, BROKER_UID=os.getuid()), \
+                    patch('v5_pool_broker.release_queue_idle', return_value=False), \
+                    patch.object(pool.subprocess, 'run', side_effect=OSError('no journalctl')), \
+                    redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(pool.local_fence(), 'clear-queue-check-skipped')
+                self.assertEqual(pool.host_status(), 0)
+        raw = out.getvalue()
+        doc = json.loads(raw)
+        self.assertEqual(doc['mode'], 'standalone-remote')
+        self.assertEqual(doc['queue_check'], 'skipped')
+        self.assertEqual(doc['fence'], 'clear-queue-check-skipped')
+        self.assertTrue(doc['remote_configured'])
+        self.assertTrue(doc['available'])
+        self.assertNotIn('64.90.11.24', raw)
+        self.assertNotIn('PRIVATE_KEY_SECRET', raw)
+        self.assertNotIn(str(key_file), raw)
 
     def test_host_fallback_visible_to_gate(self):
         tree = object.__new__(pool.Worktree)

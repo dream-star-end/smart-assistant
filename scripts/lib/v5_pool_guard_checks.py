@@ -167,6 +167,94 @@ class Guard(unittest.TestCase):
                 self.assertEqual(guard.supervise(Mock()), expected)
                 vm.kill.assert_not_called()
 
+    def test_configurable_limits_and_bounds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = {'memory.max': 8 * guard.GIB, 'memory.swap.max': 0, 'cpu.max': '800000 100000',
+                   'cpu.weight': 10, 'pids.max': 256,
+                   'io.max': '7:0 rbps=67108864 wbps=67108864 riops=1000 wiops=1000'}
+            for key, value in cfg.items():
+                (root / key).write_text(str(value))
+            # Default commercial caps reject 800% CPU and 64MiB/s I/O
+            with self.assertRaises(guard.Denied):
+                guard.limits(root, '7:0')
+            with patch.dict(os.environ, {
+                'OC_POOL_CPU_QUOTA_MAX_PCT': '800',
+                'OC_POOL_IO_BPS_MAX': str(64 * 1024 ** 2),
+                'OC_POOL_IO_IOPS_MAX': '1000',
+            }, clear=False):
+                guard.limits(root, '7:0')
+                (root / 'cpu.max').write_text('900000 100000')
+                with self.assertRaises(guard.Denied):
+                    guard.limits(root, '7:0')
+                (root / 'cpu.max').write_text('800000 100000')
+            # Safety upper bounds rejected
+            for bad_env in (
+                {'OC_POOL_CPU_QUOTA_MAX_PCT': '2000'},
+                {'OC_POOL_CPU_QUOTA_MAX_PCT': '50'},
+                {'OC_POOL_IO_BPS_MAX': str(1024 ** 3)},
+                {'OC_POOL_IO_IOPS_MAX': '99999'},
+            ):
+                with patch.dict(os.environ, bad_env, clear=False), self.assertRaises(guard.Denied):
+                    guard.limits(root, '7:0')
+
+    def test_non_commercial_headroom_and_env_forwarding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            (proc / 'pressure').mkdir()
+            for name in ('cpu', 'memory', 'io'):
+                (proc / 'pressure' / name).write_text('some avg10=0.50 avg60=0.00\n')
+            # 8 GiB available: fails commercial (20 GiB) but passes site_db_shared/standalone (7 GiB)
+            (proc / 'meminfo').write_text(f'MemAvailable: {8 * 1024 * 1024} kB\n')
+            with self.assertRaises(guard.Denied):
+                guard.headroom(proc, True)
+            with patch.dict(os.environ, {'OC_POOL_HOST_MODE': 'site_db_shared'}, clear=False):
+                guard.headroom(proc, True)
+                # 5 GiB fails starting (7 GiB) but passes running (2 GiB)
+                (proc / 'meminfo').write_text(f'MemAvailable: {5 * 1024 * 1024} kB\n')
+                with self.assertRaises(guard.Denied):
+                    guard.headroom(proc, True)
+                guard.headroom(proc, False)
+                # 1 GiB fails running (2 GiB)
+                (proc / 'meminfo').write_text(f'MemAvailable: {1 * 1024 * 1024} kB\n')
+                with self.assertRaises(guard.Denied):
+                    guard.headroom(proc, False)
+            # Custom PSI and invalid host_mode / bounds
+            (proc / 'meminfo').write_text(f'MemAvailable: {8 * 1024 * 1024} kB\n')
+            (proc / 'pressure/io').write_text('some avg10=4.50 avg60=0.00\n')
+            with patch.dict(os.environ, {'OC_POOL_HOST_MODE': 'standalone', 'OC_POOL_PSI_IO': '5.0'}, clear=False):
+                guard.headroom(proc, True)
+            with patch.dict(os.environ, {'OC_POOL_HOST_MODE': 'invalid_mode'}, clear=False), self.assertRaises(guard.Denied):
+                guard.headroom(proc, True)
+            with patch.dict(os.environ, {'OC_POOL_MEM_ADMIT_GIB': '3', 'OC_POOL_MEM_RUN_GIB': '5'}, clear=False), \
+                    self.assertRaises(guard.Denied):
+                guard.headroom(proc, True)
+
+        # launch() forwards only validated OC_POOL_VM_VCPUS / OC_POOL_VM_MEMORY_MIB, never secrets
+        with patch.object(guard, 'trusted'), \
+                patch.object(guard.pwd, 'getpwnam', return_value=SimpleNamespace(pw_uid=732)), \
+                patch.object(guard.grp, 'getgrnam', return_value=SimpleNamespace(gr_gid=751)), \
+                patch.object(guard.subprocess, 'Popen') as popen, \
+                patch.dict(os.environ, {
+                    'OC_POOL_VM_VCPUS': '6',
+                    'OC_POOL_VM_MEMORY_MIB': '6144',
+                    'SECRET_TOKEN': 'do-not-leak',
+                }, clear=False):
+            guard.launch(JOB)
+            _, params = popen.call_args
+            self.assertEqual(params['env'], {
+                'PATH': '/usr/bin:/bin',
+                'OC_POOL_JOB': JOB,
+                'OC_POOL_VM_VCPUS': '6',
+                'OC_POOL_VM_MEMORY_MIB': '6144',
+            })
+        with patch.object(guard, 'trusted'), \
+                patch.object(guard.pwd, 'getpwnam', return_value=SimpleNamespace(pw_uid=732)), \
+                patch.object(guard.grp, 'getgrnam', return_value=SimpleNamespace(gr_gid=751)), \
+                patch.dict(os.environ, {'OC_POOL_VM_VCPUS': '9'}, clear=False), \
+                self.assertRaises(guard.Denied):
+            guard.launch(JOB)
+
 
 if __name__ == '__main__':
     unittest.main()

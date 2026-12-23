@@ -29,6 +29,7 @@ PERMIT = Path('/run/oc-v5-pool/permit.json')
 LAUNCHER = Path('/usr/local/libexec/oc-v5-pool-vm-once')
 GIB = 1024 ** 3
 TTL = 900
+HOST_MODES = frozenset({'commercial', 'standalone', 'site_db_shared'})
 
 
 class Denied(Exception):
@@ -38,6 +39,32 @@ class Denied(Exception):
 def require(ok, why):
     if not ok:
         raise Denied(why)
+
+
+def host_mode():
+    mode = os.environ.get('OC_POOL_HOST_MODE', 'commercial').strip() or 'commercial'
+    require(mode in HOST_MODES, 'host mode')
+    return mode
+
+
+def _env_int(name, default, lo, hi):
+    raw = os.environ.get(name, '').strip()
+    if not raw:
+        return default
+    require(bool(re.fullmatch(r'[0-9]+', raw)), name)
+    val = int(raw)
+    require(lo <= val <= hi, name)
+    return val
+
+
+def _env_float(name, default, lo, hi):
+    raw = os.environ.get(name, '').strip()
+    if not raw:
+        return default
+    require(bool(re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', raw)), name)
+    val = float(raw)
+    require(lo < val <= hi, name)
+    return val
 
 
 def trusted(path):
@@ -86,8 +113,11 @@ def no_mutation(st, locks):
 
 
 def limits(group, device):
+    cpu_quota_max_pct = _env_int('OC_POOL_CPU_QUOTA_MAX_PCT', 400, 100, 1600)
+    io_bps_max = _env_int('OC_POOL_IO_BPS_MAX', 32 * 1024 ** 2, 1024 ** 2, 512 * 1024 ** 2)
+    io_iops_max = _env_int('OC_POOL_IO_IOPS_MAX', 500, 50, 10000)
     quota, period = map(int, (group / 'cpu.max').read_text().split())
-    require(0 < period and 0 < quota <= 4 * period, 'CPU cap')
+    require(0 < period and 0 < quota * 100 <= cpu_quota_max_pct * period, 'CPU cap')
     for name, cap in [('cpu.weight', 10), ('memory.max', 8 * GIB),
                       ('memory.swap.max', 0), ('pids.max', 256)]:
         require(0 <= int((group / name).read_text()) <= cap, name)
@@ -96,17 +126,28 @@ def limits(group, device):
         if dev == device:
             caps = dict(pair.split('=') for pair in fields)
             for key in ('rbps', 'wbps', 'riops', 'wiops'):
-                require(0 < int(caps[key]) <= (32 * 1024 ** 2 if key.endswith('bps') else 500), 'I/O')
+                require(0 < int(caps[key]) <= (io_bps_max if key.endswith('bps') else io_iops_max), 'I/O')
             return
     raise Denied('missing pool I/O limits')
 
 
 def headroom(proc, starting):
+    mode = host_mode()
+    default_admit = 20 if mode == 'commercial' else 7
+    default_run = 12 if mode == 'commercial' else 2
+    mem_admit = _env_int('OC_POOL_MEM_ADMIT_GIB', default_admit, 1, 512)
+    mem_run = _env_int('OC_POOL_MEM_RUN_GIB', default_run, 1, 512)
+    require(mem_admit >= mem_run, 'memory bounds')
     info = (proc / 'meminfo').read_text()
     free = re.search(r'^MemAvailable:\s+([0-9]+) kB$', info, re.M)
-    # Reserve 12 GiB for production even with a fully populated guest.
-    require(free and int(free[1]) * 1024 >= (20 if starting else 12) * GIB, 'memory')
-    for name, ceiling in [('cpu', 10), ('memory', 1), ('io', 3)]:
+    # Reserve production headroom (default 20/12 GiB on commercial, 7/2 GiB on non-commercial).
+    require(free and int(free[1]) * 1024 >= (mem_admit if starting else mem_run) * GIB, 'memory')
+    psi_caps = [
+        ('cpu', _env_float('OC_POOL_PSI_CPU', 10.0, 0.0, 50.0)),
+        ('memory', _env_float('OC_POOL_PSI_MEM', 1.0, 0.0, 20.0)),
+        ('io', _env_float('OC_POOL_PSI_IO', 3.0, 0.0, 50.0)),
+    ]
+    for name, ceiling in psi_caps:
         data = (proc / 'pressure' / name).read_text()
         metric = re.search(r'^some avg10=([0-9]+\.[0-9]+) ', data, re.M)
         require(metric and 0 <= float(metric[1]) < ceiling, 'pressure: ' + name)
@@ -120,6 +161,7 @@ def disk_ok(path):
 
 
 def admit(starting):
+    mode = host_mode()
     require((PROC / 'self/cgroup').read_text().strip() == '0::' + UNIT
             and (PROC / '1/comm').read_text().strip() == 'systemd', 'host service')
     require(DISK.resolve(strict=True) == DISK and DISK.is_mount(), 'dedicated volume')
@@ -132,7 +174,8 @@ def admit(starting):
     require(trusted(PERMIT).st_size <= 1024, 'permit too large')
     doc = json.loads(PERMIT.read_bytes(), object_pairs_hook=unique_keys)
     boot = (PROC / 'sys/kernel/random/boot_id').read_text().strip()
-    no_mutation(trusted(MUTATION), (PROC / 'locks').read_text())
+    if mode == 'commercial':
+        no_mutation(trusted(MUTATION), (PROC / 'locks').read_text())
     return permission(doc, boot, time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1000000)
 
 
@@ -142,9 +185,14 @@ def launch(job):
     gid = grp.getgrnam('oc-pool-vm').gr_gid
     kvm = grp.getgrnam('kvm').gr_gid
     require(min(uid, gid, kvm) > 0, 'VM account')
+    child_env = {'PATH': '/usr/bin:/bin', 'OC_POOL_JOB': job}
+    if os.environ.get('OC_POOL_VM_VCPUS', '').strip():
+        child_env['OC_POOL_VM_VCPUS'] = str(_env_int('OC_POOL_VM_VCPUS', 4, 1, 8))
+    if os.environ.get('OC_POOL_VM_MEMORY_MIB', '').strip():
+        child_env['OC_POOL_VM_MEMORY_MIB'] = str(_env_int('OC_POOL_VM_MEMORY_MIB', 6144, 2048, 8192))
     return subprocess.Popen([str(LAUNCHER)], cwd='/', stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            env={'PATH': '/usr/bin:/bin', 'OC_POOL_JOB': job},
+                            env=child_env,
                             user=uid, group=gid, extra_groups=[kvm],
                             umask=0o077, start_new_session=True)
 

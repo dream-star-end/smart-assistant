@@ -141,3 +141,23 @@ gateway（容器网关打包）、protocol / kernel（各自完整包单测）�
     python3 -I -B scripts/lib/v5_pool_runtime_checks.py
 
 上述用例已接入 `scripts/__tests__/v5WorktreeNew.test.ts`。它们验证协议、探针矩阵、入站/代理编排、镜像构建脚本与状态变化，不是生产机开通验收。
+
+## 非商业共享宿主模式（`standalone` / `site_db_shared`，OCV5-1563）
+
+商业机（`OC_POOL_HOST_MODE=commercial`，默认）全部行为与门槛保持零改动；当构建池部署在独立或共享非商业宿主机（如 `hk-bohe-01` / `site-db-hk-01`，16C / 15.6 GiB / 97G SSD）时，通过环境变量启用对应模式：
+
+- **`OC_POOL_HOST_MODE=standalone`**：跳过商业机专有探针（`commercial-v5.env`、`deploy_state`、活跃槽与 egress HTTP、`monitor-state.json`、`production-mutation.lock`、`development-release-queue.db`），保留 `/dev/kvm`、`/var/lib/oc-v5-pool` 独立环回卷挂载隔离、急停文件 `/etc/openclaude/oc-v5-pool.disabled`、磁盘 `<85%`、PSI 与可配置内存门槛（默认准入 `7 GiB` / 运行 `2 GiB`）。
+- **`OC_POOL_HOST_MODE=site_db_shared`**：在 `standalone` 基础上叠加 Site DB 实时护航探针：
+  1. 本地 PostgreSQL `SELECT 1` 探活与延迟上限（`OC_POOL_PG_MAX_MS`，默认 `150` ms，超限立刻将 `latency_ok=false` 撤许可，≤1s 停 VM）；
+  2. `openclaude-site-db-agent.service` 活跃检查；
+  3. 备份避让（检测到 `oc-site-db-backup` / `pg_dump` 进程运行即暂停新作业准入）。
+- **可配置资源边界（保留安全上限校验）**：
+  - `v5_pool_guard.py`：`OC_POOL_HOST_MODE`、`OC_POOL_MEM_ADMIT_GIB` / `OC_POOL_MEM_RUN_GIB`、`OC_POOL_CPU_QUOTA_MAX_PCT`（默认 `400`，上限 `1600`，16C 宿主推荐 `800`）、`OC_POOL_IO_BPS_MAX`、`OC_POOL_IO_IOPS_MAX`、`OC_POOL_PSI_{CPU,MEM,IO}`；
+  - `v5_pool_vm_once.py`：`OC_POOL_VM_VCPUS`（`1..8`，默认 `4`，16C 宿主推荐 `6`）、`OC_POOL_VM_MEMORY_MIB`（`2048..8192`，默认 `6144`）；
+  - `v5_pool_broker.py` & `v5-build-pool.py`：`OC_POOL_SKIP_COMMERCIAL_QUEUE_CHECK=1`（个人机对接非商业构建宿主机时跳过商业发布队列门禁，`--status` 显示 `mode=standalone-remote`、`queue_check=skipped` 与 `available`，不输出任何密钥/IP）。
+- **Site DB 共存隔离（`hk-bohe-01`）**：
+  - `postgresql@16-main.service` 配置高优 systemd drop-in（`CPUWeight=500`、`IOWeight=500`、`MemoryLow=1G`、`MemoryHigh=3500M`、`MemoryMax=4G`、`OOMScoreAdjust=-500`）；
+  - `oc-v5-pool.service` 处于最低调度权重（`CPUWeight=10`、`CPUQuota=800%`、`MemoryMax=8G`、`MemorySwapMax=0`、`TasksMax=256` + 环回卷与底层块设备 I/O 限流）。
+- **共享宿主急停与回退**：
+  - 宿主机 1 秒急停：`touch /etc/openclaude/oc-v5-pool.disabled && systemctl stop oc-v5-pool.service`（恢复：`rm -f /etc/openclaude/oc-v5-pool.disabled`）；
+  - 个人机回退本机：`touch /etc/openclaude/oc-v5-pool-broker.disabled` 或 `systemctl stop oc-v5-pool-broker.service`，或恢复 `/etc/openclaude/oc-v5-pool-broker.env.kl-mirror.bak`。

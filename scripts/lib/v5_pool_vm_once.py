@@ -134,9 +134,26 @@ def resolve_job_inputs(job, cfg):
     }
 
 
+def config_from_env(base=None):
+    cfg = base if base is not None else LauncherConfig()
+    raw_vcpus = os.environ.get('OC_POOL_VM_VCPUS', '').strip()
+    if raw_vcpus:
+        _require(bool(re.fullmatch(r'[0-9]+', raw_vcpus)), 'invalid OC_POOL_VM_VCPUS')
+        vcpus = int(raw_vcpus)
+        _require(1 <= vcpus <= 8, 'vcpus out of bounds')
+        cfg.vcpus = vcpus
+    raw_mem = os.environ.get('OC_POOL_VM_MEMORY_MIB', '').strip()
+    if raw_mem:
+        _require(bool(re.fullmatch(r'[0-9]+', raw_mem)), 'invalid OC_POOL_VM_MEMORY_MIB')
+        mem_mib = int(raw_mem)
+        _require(2048 <= mem_mib <= 8192, 'memory_mib out of bounds')
+        cfg.memory_mib = mem_mib
+    return cfg
+
+
 def build_qemu_argv(inputs, cfg):
-    _require(1 <= cfg.vcpus <= 4, 'vcpus out of bounds')
-    _require(512 <= cfg.memory_mib <= 6144, 'memory_mib out of bounds')
+    _require(1 <= cfg.vcpus <= 8, 'vcpus out of bounds')
+    _require(2048 <= cfg.memory_mib <= 8192, 'memory_mib out of bounds')
     chardev_mode = 'server=on,wait=off' if cfg.chardev_server else 'server=off'
     return [
         str(cfg.qemu_bin),
@@ -188,8 +205,8 @@ def disable_host_thp():
 
 
 def main(cfg=None):
-    cfg = cfg or LauncherConfig()
     try:
+        cfg = cfg if cfg is not None else config_from_env()
         _require(len(sys.argv) == 1, 'no CLI arguments allowed')
         if cfg.require_non_root:
             _require(min(os.getuid(), os.geteuid(), os.getgid(), os.getegid()) > 0, 'must run unprivileged')

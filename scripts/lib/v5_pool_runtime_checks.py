@@ -296,6 +296,108 @@ class PermitDaemonTests(unittest.TestCase):
         released = json.loads(cfg.permit_path.read_text(encoding='ascii'))
         self.assertEqual(released['job'], '')
 
+    def test_standalone_and_site_db_shared_modes(self):
+        # Missing all commercial files/probes must still pass in standalone and site_db_shared
+        missing = self.root / 'does-not-exist'
+        proc16 = _make_proc(self.root / 'host16', mem_kb=9 * 1024 * 1024)
+
+        def make_non_commercial(mode, pg_probe=None, agent_probe=None, backup_probe=None):
+            return permit_mod.PermitConfig(
+                host_mode=mode,
+                proc=proc16,
+                disk=self.disk,
+                disk_paths=(self.disk,),
+                mutation_lock=missing,
+                monitor_state=missing,
+                release_queue_db=missing,
+                require_release_queue_db=True,
+                disabled_flag=self.disabled,
+                env_file=missing,
+                deploy_markers=(missing,),
+                permit_path=self.run_dir / 'permit-shared.json',
+                ctl_sock=self.run_dir / 'permit-shared-ctl.sock',
+                allowed_uid=os.getuid(),
+                deploy_state_probe=lambda _c: (_ for _ in ()).throw(AssertionError('commercial probe called')),
+                http_probe=lambda *_a: (_ for _ in ()).throw(AssertionError('commercial http probe called')),
+                site_db_pg_probe=pg_probe or (lambda _c: (True, True, 'ok')),
+                site_db_agent_probe=agent_probe or (lambda _c: (True, 'ok')),
+                site_db_backup_probe=backup_probe,
+                tick_sec=0.1,
+            )
+
+        # Standalone passes on 16G host with 9 GiB available (default 7/2 GiB)
+        cfg_sa = make_non_commercial('standalone')
+        self.assertEqual((cfg_sa.mem_admit_gib, cfg_sa.mem_run_gib), (7, 2))
+        res_sa = self._run_probes_isolated(cfg_sa, starting=True)
+        self.assertTrue(res_sa.admissible, res_sa.reasons)
+        doc_sa = permit_mod.build_permit_doc(res_sa, job=JOB_A)
+        self.assertEqual(guard.permission(doc_sa, 'boot-test-1470', doc_sa['sample_ms'] + 100), JOB_A)
+
+        # 16G memory threshold: 5 GiB fails starting (>=7 GiB) but passes running (>=2 GiB); 1 GiB fails running
+        (proc16 / 'meminfo').write_text(f'MemAvailable:   {5 * 1024 * 1024} kB\n', encoding='ascii')
+        self.assertFalse(self._run_probes_isolated(cfg_sa, starting=True).healthy)
+        self.assertTrue(self._run_probes_isolated(cfg_sa, starting=False).healthy)
+        (proc16 / 'meminfo').write_text(f'MemAvailable:   {1 * 1024 * 1024} kB\n', encoding='ascii')
+        self.assertFalse(self._run_probes_isolated(cfg_sa, starting=False).healthy)
+        (proc16 / 'meminfo').write_text(f'MemAvailable:   {9 * 1024 * 1024} kB\n', encoding='ascii')
+
+        # site_db_shared green path
+        cfg_sd = make_non_commercial('site_db_shared')
+        res_sd = self._run_probes_isolated(cfg_sd, starting=True)
+        self.assertTrue(res_sd.admissible, res_sd.reasons)
+
+        # PG latency over OC_POOL_PG_MAX_MS revokes permit via latency_ok=False
+        cfg_slow_pg = make_non_commercial(
+            'site_db_shared',
+            pg_probe=lambda _c: (True, False, 'site_db pg slow: 210ms>150ms'),
+        )
+        res_slow = self._run_probes_isolated(cfg_slow_pg, starting=False)
+        self.assertTrue(res_slow.healthy)
+        self.assertFalse(res_slow.latency_ok)
+        self.assertFalse(res_slow.admissible)
+
+        # PG unhealthy or agent inactive fails closed
+        cfg_dead_pg = make_non_commercial('site_db_shared', pg_probe=lambda _c: (False, False, 'site_db pg rc=2'))
+        self.assertFalse(self._run_probes_isolated(cfg_dead_pg).healthy)
+        cfg_dead_agent = make_non_commercial('site_db_shared', agent_probe=lambda _c: (False, 'site_db agent inactive'))
+        self.assertFalse(self._run_probes_isolated(cfg_dead_agent).healthy)
+
+        # Backup process present in /proc/<pid>/cmdline pauses new admission (starting=True)
+        for cmdline in (b'/bin/bash\x00/usr/local/bin/oc-site-db-backup.sh\x00', b'/usr/bin/pg_dump\x00-Fc\x00site_1\x00'):
+            pid_dir = proc16 / '424242'
+            pid_dir.mkdir(exist_ok=True)
+            (pid_dir / 'cmdline').write_bytes(cmdline)
+            res_bk_start = self._run_probes_isolated(cfg_sd, starting=True)
+            self.assertTrue(res_bk_start.deploy_pending)
+            self.assertFalse(res_bk_start.admissible)
+            # Already-running job is not aborted solely by backup start unless PG/PSI/mem degrades
+            res_bk_run = self._run_probes_isolated(cfg_sd, starting=False)
+            self.assertFalse(res_bk_run.deploy_pending)
+            self.assertTrue(res_bk_run.admissible)
+            (pid_dir / 'cmdline').unlink()
+            pid_dir.rmdir()
+
+        # config_from_env defaults and overrides
+        with patch.dict(os.environ, {}, clear=True):
+            c_def = permit_mod.config_from_env()
+            self.assertEqual(c_def.host_mode, 'commercial')
+            self.assertEqual((c_def.mem_admit_gib, c_def.mem_run_gib), (20, 12))
+        with patch.dict(os.environ, {
+            'OC_POOL_HOST_MODE': 'site_db_shared',
+            'OC_POOL_PG_MAX_MS': '120',
+            'OC_POOL_MEM_ADMIT_GIB': '6',
+            'OC_POOL_MEM_RUN_GIB': '2',
+        }, clear=True):
+            c_sd = permit_mod.config_from_env()
+            self.assertEqual(c_sd.host_mode, 'site_db_shared')
+            self.assertEqual(c_sd.site_db_pg_max_ms, 120)
+            self.assertEqual((c_sd.mem_admit_gib, c_sd.mem_run_gib), (6, 2))
+        with patch.dict(os.environ, {'OC_POOL_HOST_MODE': 'bogus'}, clear=True), self.assertRaises(ValueError):
+            permit_mod.config_from_env()
+        with patch.dict(os.environ, {'OC_POOL_MEM_ADMIT_GIB': '2', 'OC_POOL_MEM_RUN_GIB': '4'}, clear=True), \
+                self.assertRaises(ValueError):
+            permit_mod.config_from_env()
+
 
 class VmLauncherTests(unittest.TestCase):
     def test_validates_inputs_and_builds_foreground_offline_qemu_argv(self):
@@ -391,6 +493,27 @@ class VmLauncherTests(unittest.TestCase):
                     )
                     self.assertIn('THP_enabled:\t0', probe)
 
+    def test_configurable_vcpus_and_memory_bounds(self):
+        with patch.dict(os.environ, {}, clear=True):
+            cfg_def = vm_once.config_from_env()
+            self.assertEqual((cfg_def.vcpus, cfg_def.memory_mib), (4, 6144))
+        with patch.dict(os.environ, {'OC_POOL_VM_VCPUS': '6', 'OC_POOL_VM_MEMORY_MIB': '8192'}, clear=True):
+            cfg_hi = vm_once.config_from_env()
+            self.assertEqual((cfg_hi.vcpus, cfg_hi.memory_mib), (6, 8192))
+            inputs = {k: Path('/tmp/x') for k in ('kernel', 'initrd', 'rootfs', 'deps', 'job_img', 'peer_sock')}
+            argv = vm_once.build_qemu_argv(inputs, cfg_hi)
+            self.assertEqual(argv[argv.index('-smp') + 1], '6')
+            self.assertEqual(argv[argv.index('-m') + 1], '8192')
+        for bad_env in (
+            {'OC_POOL_VM_VCPUS': '0'},
+            {'OC_POOL_VM_VCPUS': '9'},
+            {'OC_POOL_VM_VCPUS': 'six'},
+            {'OC_POOL_VM_MEMORY_MIB': '1024'},
+            {'OC_POOL_VM_MEMORY_MIB': '16384'},
+        ):
+            with patch.dict(os.environ, bad_env, clear=True), self.assertRaises(vm_once.LaunchError):
+                vm_once.config_from_env()
+
 
 class EndToEndBrokerIngressTests(unittest.TestCase):
     def setUp(self):
@@ -435,6 +558,10 @@ class EndToEndBrokerIngressTests(unittest.TestCase):
         cfg.disabled_flag.unlink()
         _make_release_queue_db(cfg.release_queue_db, statuses=('queued',))
         check('admission', 'release_queue')
+        # OC_POOL_SKIP_COMMERCIAL_QUEUE_CHECK=1 bypasses release_queue gate on non-commercial pool hosts
+        cfg.skip_commercial_queue_check = True
+        check('snapshot', 'unverified')
+        cfg.skip_commercial_queue_check = False
         cfg.release_queue_db = self.root / 'empty-queue'
         with cfg.dispatch_lock_path.open('w') as held:
             broker_mod.fcntl.flock(held, broker_mod.fcntl.LOCK_EX)
