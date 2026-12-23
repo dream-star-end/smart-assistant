@@ -10,13 +10,15 @@ font_tmp=''
 trap 'if [[ -n "$font_tmp" ]]; then rm -rf -- "$font_tmp"; fi' EXIT
 
 download_fonts() {
-  timeout --kill-after=5s 60s sudo -n apt-get "${apt_common[@]}" "${apt_source[@]}" update --error-on=any -qq || return $?
+  local budget="$1"
+  sudo -n timeout --kill-after=5s 60s apt-get "${apt_common[@]}" "${apt_source[@]}" update --error-on=any -qq || return $?
   font_version=$(apt-cache "${apt_source[@]}" policy fonts-noto-cjk | awk '/Candidate:/ {print $2; exit}') || return $?
   [[ -n "$font_version" && "$font_version" != '(none)' ]] || return 1
-  timeout --kill-after=5s 120s sudo -n apt-get "${apt_common[@]}" "${apt_source[@]}" install -y --no-install-recommends --download-only "fonts-noto-cjk=$font_version" || return $?
+  sudo -n timeout --kill-after=5s "$budget" apt-get "${apt_common[@]}" "${apt_source[@]}" install -y --no-install-recommends --download-only "fonts-noto-cjk=$font_version" || return $?
 }
 
-if ! download_fonts; then
+# HTTP inactivity limits alone do not stop a mirror delivering a few kB/s.
+if ! download_fonts 45s; then
   echo 'CJK fonts: primary download failed; retry once with official Ubuntu sources' >&2
   font_tmp=$(mktemp -d "${RUNNER_TEMP:?}/oc-cjk-fonts.XXXXXX")
   chmod 755 "$font_tmp"
@@ -44,10 +46,11 @@ if not converted:
 Path(sys.argv[1]).write_text('\n\n'.join(converted) + '\n')
 PY_SOURCES
   apt_source=(-o "Dir::Etc::sourcelist=$font_tmp/ubuntu.sources" -o Dir::Etc::sourceparts=-)
-  download_fonts
+  download_fonts 90s
 fi
 
-timeout --kill-after=5s 60s sudo -n apt-get "${apt_common[@]}" "${apt_source[@]}" install -y --no-install-recommends --no-download "fonts-noto-cjk=$font_version"
+# No network or retry during dpkg. Only index and download can select a mirror.
+sudo -n apt-get "${apt_common[@]}" "${apt_source[@]}" install -y --no-install-recommends --no-download "fonts-noto-cjk=$font_version"
 [[ $(dpkg-query -W -f='${db:Status-Status}' fonts-noto-cjk) == installed ]]
 [[ $(dpkg-query -W -f='${Version}' fonts-noto-cjk) == "$font_version" ]]
 family=$(fc-match --format '%{family}' 'Noto Sans CJK SC:lang=zh-cn')

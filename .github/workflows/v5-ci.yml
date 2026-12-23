@@ -647,9 +647,10 @@ jobs:
           node-version: '20'
           cache: npm
 
-      # Chinese glyphs affect line breaks and screenshots. Install fonts while npm runs.
+      # A trickling font mirror can consume all 20 minutes before Chromium starts.
+      # Bound the download, verify the installed font, and still join both installers.
       - name: Install dependencies
-        run: bash .github/scripts/run-parallel.sh 'npm ci --prefer-offline' 'sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends fonts-noto-cjk'
+        run: bash .github/scripts/run-parallel.sh 'npm ci --prefer-offline' 'bash .github/scripts/install-cjk-fonts.sh'
 
       - name: Wait for test fixtures
         shell: bash
