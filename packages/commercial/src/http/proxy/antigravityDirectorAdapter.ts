@@ -116,7 +116,7 @@ export function createAntigravityDirectorAdapter(
 
     const canonicalRequest: CanonicalRequest = {
       model: input.canonicalModel,
-      system: [],
+      system: input.system?.trim() ? [input.system.trim()] : [],
       messages: [{ role: 'user', content }],
       tools: [],
       stream: true,

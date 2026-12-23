@@ -1157,4 +1157,209 @@ describe("grok vision handler", () => {
     assert.ok(neonCost !== null && neonCost > 0n);
     assert.equal(defaultFallbackCost, neonCost);
   });
+
+  it("OCV5-1559: forwards system prompt through Antigravity, Static Anthropic, and Codex director channels", async () => {
+    const multiChannelSnapshot = new ModelCatalogSnapshot({
+      entries: [
+        {
+          entryId: 50,
+          modelId: "gpt-6.3-astra",
+          engine: "codex",
+          providerId: "codex",
+          upstreamModelId: null,
+          contextWindow: 256_000,
+          capabilityProfile: {
+            supportsVision: true,
+            reasoning: { supported: ["xhigh"] as const, codexModelDefault: "xhigh" },
+            ccb: { capabilityZero: false, supportsThinking: false },
+          },
+          capabilitySchemaVersion: CAPABILITY_SCHEMA_VERSION,
+          state: "active",
+          lockVersion: 1,
+        },
+        {
+          entryId: 51,
+          modelId: "antigravity-gemini-4-neon",
+          engine: "antigravity",
+          providerId: "antigravity",
+          upstreamModelId: "gemini-4-neon-high",
+          contextWindow: 1_000_000,
+          capabilityProfile: {
+            supportsVision: true,
+            reasoning: { supported: ["low", "medium", "high", "xhigh"] as const, codexModelDefault: null },
+            ccb: { capabilityZero: false, supportsThinking: false },
+          },
+          capabilitySchemaVersion: CAPABILITY_SCHEMA_VERSION,
+          state: "active",
+          lockVersion: 1,
+        },
+        {
+          entryId: 52,
+          modelId: "k3.1-pro",
+          engine: "ccb",
+          providerId: "moonshot",
+          upstreamModelId: "k3.1-pro",
+          contextWindow: 256_000,
+          capabilityProfile: {
+            supportsVision: true,
+            reasoning: { supported: ["low", "high", "max"] as const, codexModelDefault: null },
+            ccb: { capabilityZero: true, supportsThinking: true },
+          },
+          capabilitySchemaVersion: CAPABILITY_SCHEMA_VERSION,
+          state: "active",
+          lockVersion: 1,
+        },
+      ],
+      aliases: new Map(),
+      pricing: new Map([
+        [
+          "gpt-6.3-astra",
+          {
+            modelId: "gpt-6.3-astra",
+            displayName: "Astra",
+            inputPerMtok: 250n,
+            outputPerMtok: 1500n,
+            cacheReadPerMtok: 25n,
+            cacheWritePerMtok: 0n,
+            multiplier: "1.000",
+            visibility: "public",
+            sortOrder: 0,
+            defaultEffort: "xhigh",
+          },
+        ],
+        [
+          "antigravity-gemini-4-neon",
+          {
+            modelId: "antigravity-gemini-4-neon",
+            displayName: "Gemini 4 Neon (Antigravity)",
+            inputPerMtok: 600n,
+            outputPerMtok: 3_000n,
+            cacheReadPerMtok: 15n,
+            cacheWritePerMtok: 0n,
+            multiplier: "1.000",
+            visibility: "public",
+            sortOrder: 10,
+            defaultEffort: "high",
+          },
+        ],
+        [
+          "k3.1-pro",
+          {
+            modelId: "k3.1-pro",
+            displayName: "Kimi K3.1 Pro",
+            inputPerMtok: 609n,
+            outputPerMtok: 3_046n,
+            cacheReadPerMtok: 61n,
+            cacheWritePerMtok: 0n,
+            multiplier: "1.000",
+            visibility: "public",
+            sortOrder: 20,
+            defaultEffort: "max",
+          },
+        ],
+      ]),
+      securityEpoch: 19n,
+    });
+
+    const codexSystems: Array<string | undefined> = [];
+    const agSystems: Array<string | undefined> = [];
+    const staticBodies: Array<Record<string, unknown>> = [];
+
+    const runner = makeGrokRunner({
+      getPool: () => ({}) as Pool,
+      preCheckRedis: new InMemoryPreCheckRedis(),
+      pricing: new PricingCache(),
+      catalog: { assertFresh: async () => multiChannelSnapshot },
+      loadUserModelAuthz: async () => PUBLIC_VISION_AUTHZ,
+      pickAccountId: async () => null,
+      staticProviderKeys: { moonshot: "ms-studio-key" },
+      hasCodexDirectorAccount: async () => true,
+      runCodexDirector: async (input) => {
+        codexSystems.push(input.system);
+        return {
+          text: "codex-ok",
+          usage: {
+            input_tokens: 10,
+            output_tokens: 5,
+            reasoning_output_tokens: 0,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 0,
+          },
+        };
+      },
+      hasAntigravityDirectorAccount: async () => true,
+      runAntigravityDirector: async (input) => {
+        agSystems.push(input.system);
+        return {
+          text: "ag-ok",
+          usage: {
+            input_tokens: 10,
+            output_tokens: 5,
+            reasoning_output_tokens: 0,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 0,
+          },
+        };
+      },
+      requestFn: async (_url, init) => {
+        staticBodies.push(JSON.parse(init.body));
+        return {
+          statusCode: 200,
+          body: {
+            text: async () =>
+              JSON.stringify({
+                content: [{ type: "text", text: "static-ok" }],
+                usage: { input_tokens: 20, output_tokens: 8 },
+              }),
+          },
+        };
+      },
+    });
+
+    await runner({
+      userId: 3n,
+      containerId: null,
+      requestId: "sys-codex-1",
+      model: "gpt-6.3-astra",
+      system: "CODEX_PROTOCOL",
+      prompt: "plan codex",
+      billTo: "platform",
+    });
+    assert.deepEqual(codexSystems, ["CODEX_PROTOCOL"]);
+
+    await runner({
+      userId: 3n,
+      containerId: null,
+      requestId: "sys-ag-1",
+      model: "antigravity-gemini-4-neon",
+      system: "AG_PROTOCOL",
+      prompt: "plan neon",
+      billTo: "platform",
+    });
+    assert.deepEqual(agSystems, ["AG_PROTOCOL"]);
+
+    await runner({
+      userId: 3n,
+      containerId: null,
+      requestId: "sys-static-1",
+      model: "k3.1-pro",
+      system: "  STATIC_PROTOCOL  ",
+      prompt: "plan kimi",
+      billTo: "platform",
+    });
+    assert.equal(staticBodies.length, 1);
+    assert.equal(staticBodies[0]?.system, "STATIC_PROTOCOL");
+
+    await runner({
+      userId: 3n,
+      containerId: null,
+      requestId: "sys-static-blank",
+      model: "k3.1-pro",
+      system: "   ",
+      prompt: "plan kimi no sys",
+      billTo: "platform",
+    });
+    assert.equal(staticBodies.length, 2);
+    assert.equal("system" in staticBodies[1]!, false);
+  });
 });

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { it } from 'node:test'
 import { Readable } from 'node:stream'
+import { createAntigravityDirectorAdapter } from '../http/proxy/antigravityDirectorAdapter.js'
+import type { CanonicalRequest } from '../http/proxy/canonicalIr/index.js'
 import { createStudioDirector } from '../http/proxy/studioDirectorAdapter.js'
 import { directorModelOf } from '../media-studio/orchestrator/directorModel.js'
 import { PNG_BASE64 } from './helpers/grokVisionFixtures.js'
@@ -53,4 +55,66 @@ it('no account means unavailable, not a switch to official OpenAI or another mod
   await assert.rejects(adapter.runCodexDirector({
     canonicalModel:'gpt-6.3-astra',upstreamModel:'gpt-6.3-astra',userId:1n,requestId:'test',prompt:'hello',
   }), { code: 'GROK_VISION_MODEL_UNAVAILABLE' })
+})
+
+it('OCV5-1559: forwards system prompt into Codex instructions and Antigravity canonicalRequest.system', async () => {
+  const model = directorModelOf({})
+  let codexBody: Record<string, unknown> = {}
+  const director = createStudioDirector({
+    pickAccount: async () => 7n,
+    getTokenSnapshot: async () => ({token: Buffer.from('fixture'), refresh: null, expires_at: null}) as never,
+    resolveEgress: async () => ({dispatcher: undefined}) as never,
+    selectOpenAiApiKey: async () => null,
+    requestFn: (async (_url: unknown, options: {body: string}) => {
+      codexBody = JSON.parse(options.body)
+      const events = [
+        {type:'response.created', response:{id:'sys-test',model}},
+        {type:'response.output_text.delta',delta:'OK'},
+        {type:'response.completed', response:{status:'completed',usage:{
+          input_tokens:20,output_tokens:5,output_tokens_details:{reasoning_tokens:0},
+        }}},
+      ]
+      return {statusCode:200,body:Readable.from(events.map(ev=>Buffer.from(`data: ${JSON.stringify(ev)}\n\n`)))}
+    }) as never,
+  })
+  await director.runCodexDirector({
+    canonicalModel:model,upstreamModel:model,userId:1n,requestId:'sys-codex',
+    system:'  自定义导演协议  ',prompt:'检查分镜',
+  })
+  assert.match(String(codexBody.instructions),/导演专家/)
+  assert.match(String(codexBody.instructions),/自定义导演协议/)
+
+  const capturedAgRequests: CanonicalRequest[] = []
+  const agAdapter = createAntigravityDirectorAdapter({
+    clientSecret: () => 'secret',
+    driver: (async (req: { canonicalRequest: CanonicalRequest }) => {
+      capturedAgRequests.push(req.canonicalRequest)
+      return {
+        ok: true,
+        mode: 'canonical_response',
+        response: {
+          content: [{ type: 'text', text: 'AG_OK' }],
+          usage: { inputTokens: 10, outputTokens: 5, thoughtsTokens: 0 },
+        },
+      }
+    }) as never,
+  })
+  await agAdapter.runAntigravityDirector({
+    userId: 1n,
+    requestId: 'sys-ag-1',
+    canonicalModel: 'antigravity-gemini-4-neon',
+    upstreamModel: 'gemini-4-neon-high',
+    system: '  AG导演系统提示  ',
+    prompt: '写分镜',
+  })
+  await agAdapter.runAntigravityDirector({
+    userId: 1n,
+    requestId: 'sys-ag-2',
+    canonicalModel: 'antigravity-gemini-4-neon',
+    upstreamModel: 'gemini-4-neon-high',
+    system: '   ',
+    prompt: '无系统提示',
+  })
+  assert.deepEqual(capturedAgRequests[0]?.system, ['AG导演系统提示'])
+  assert.deepEqual(capturedAgRequests[1]?.system, [])
 })

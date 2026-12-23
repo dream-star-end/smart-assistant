@@ -3,9 +3,15 @@
 
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { createLimitRegistry } from '@openclaude/kernel'
 import type { Pool } from 'pg'
 
-import { GROK_RUNNER_MAX_PROMPT_CHARS, type GrokRunner } from '../../grok/visionProxy.js'
+import {
+  GROK_RUNNER_MAX_PROMPT_CHARS,
+  masterMaxPromptCharsForContextWindow,
+  type GrokRunner,
+  type GrokVisionCatalog,
+} from '../../grok/visionProxy.js'
 import { HttpError } from '../../http/util.js'
 import type { CreativeRunner } from '../orchestrator/creativeRunner.js'
 import { directorModelOf } from '../orchestrator/directorModel.js'
@@ -31,6 +37,26 @@ const CLOSE_TOOL_TAG = '</studio_tool>'
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const DIRECTOR_ROUND_COUNT = 5
 const TOOL_CALLS_PER_ROUND = 6
+const DEFAULT_DIRECTOR_CONTEXT_WINDOW = 256_000
+const _directorLimits = createLimitRegistry()
+_directorLimits.register({
+  id: 'studio_director.recent_turns_limit',
+  domain: 'commercial.media_studio',
+  tier: 'L2_budget',
+  unit: 'turns',
+  rationale:
+    'Number of most recent director conversation turns included by default before model-window folding.',
+  onHit: 'truncate_with_ref',
+  owner: 'commercial-studio',
+  value: 12,
+})
+const RECENT_TURNS_LIMIT = _directorLimits.resolve('studio_director.recent_turns_limit')
+const TRACE_ARGS_MAX_CHARS = 4_000
+const TRACE_COMPACT_ARGS_MAX_CHARS = 400
+const TRACE_DETAIL_MAX_CHARS = 32_000
+const INLINE_DATA_THRESHOLD = 256
+const FOLD_CONFIG_PREVIEW_CHARS = 120
+const INLINE_DATA_URI_GLOBAL_RE = /data:([^;,\s"']+)(?:;[^,\s"']*)?;base64,[A-Za-z0-9+/=_-]+/g
 
 export type DirectorSseEventType =
   | 'turn_start'
@@ -63,6 +89,7 @@ export interface StreamStudioDirectorInput {
   providers?: ProviderRegistry
   creative?: CreativeRunner
   grok?: GrokRunner
+  catalog?: GrokVisionCatalog
   userId: string
   userRole?: string
   projectId: string
@@ -246,7 +273,7 @@ async function loadRecentTakes(pool: Pool, projectId: string): Promise<TakeBrief
      FROM studio_takes
      WHERE project_id = $1
      ORDER BY created_at DESC
-     LIMIT 60`,
+     LIMIT 400`,
     [projectId],
   )
   return res.rows.map((r) => ({
@@ -260,6 +287,65 @@ async function loadRecentTakes(pool: Pool, projectId: string): Promise<TakeBrief
     qa: r.qa,
     meta: r.meta,
   }))
+}
+
+async function loadTakesForOwners(
+  pool: Pool,
+  projectId: string,
+  ownerIds: readonly string[],
+): Promise<TakeBrief[]> {
+  if (ownerIds.length === 0) return []
+  const res = await pool.query<{
+    id: string
+    owner_id: string
+    version: number
+    status: string
+    provider: string
+    model: string
+    blob_sha: string | null
+    qa: Record<string, unknown> | null
+    meta: Record<string, unknown> | null
+  }>(
+    `SELECT id::text AS id, owner_id::text AS owner_id, version, status, provider, model, blob_sha, qa, meta
+     FROM studio_takes
+     WHERE project_id = $1 AND owner_id = ANY($2::uuid[])
+     ORDER BY created_at DESC`,
+    [projectId, ownerIds],
+  )
+  return res.rows.map((r) => ({
+    id: r.id,
+    ownerId: r.owner_id,
+    version: Number(r.version) || 1,
+    status: r.status,
+    provider: r.provider,
+    model: r.model,
+    blobSha: r.blob_sha,
+    qa: r.qa,
+    meta: r.meta,
+  }))
+}
+
+async function resolveDirectorContextWindow(
+  catalog: GrokVisionCatalog | undefined,
+  model: string,
+): Promise<number> {
+  if (!catalog) return DEFAULT_DIRECTOR_CONTEXT_WINDOW
+  try {
+    const snapshot = await catalog.assertFresh()
+    const canonical = snapshot.aliasToCanonical(model)
+    const desc = snapshot.resolve(canonical)
+    if (
+      desc &&
+      typeof desc.contextWindow === 'number' &&
+      Number.isFinite(desc.contextWindow) &&
+      desc.contextWindow > 0
+    ) {
+      return desc.contextWindow
+    }
+  } catch {
+    /* best-effort catalog lookup; fall back safely */
+  }
+  return DEFAULT_DIRECTOR_CONTEXT_WINDOW
 }
 
 async function loadProjectSummary(pool: Pool, projectId: string, userId: string) {
@@ -285,7 +371,69 @@ async function loadProjectSummary(pool: Pool, projectId: string, userId: string)
   return r.rows[0] ?? null
 }
 
-function summarizeWorkspace(input: {
+function sanitizeInlineDataString(s: string): string {
+  if (s.length <= INLINE_DATA_THRESHOLD || !s.includes(';base64,')) return s
+  return s.replace(INLINE_DATA_URI_GLOBAL_RE, (match, mime: string) => {
+    if (match.length <= INLINE_DATA_THRESHOLD) return match
+    return `<inline-data:${mime || 'application/octet-stream'};${match.length}chars>`
+  })
+}
+
+function sanitizeInlineDataValue(value: unknown): unknown {
+  if (typeof value === 'string') return sanitizeInlineDataString(value)
+  if (Array.isArray(value)) return value.map((item) => sanitizeInlineDataValue(item))
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = sanitizeInlineDataValue(v)
+    }
+    return out
+  }
+  return value
+}
+
+export function serializeConfigLossless(config: unknown): string {
+  try {
+    return JSON.stringify(sanitizeInlineDataValue(config ?? {}))
+  } catch {
+    return '{}'
+  }
+}
+
+export interface NodeAliasMap {
+  aliasToId: Map<string, string>
+  idToAlias: Map<string, string>
+}
+
+export function buildNodeAliasMap(nodes: readonly Pick<WorkflowNode, 'id'>[]): NodeAliasMap {
+  const aliasToId = new Map<string, string>()
+  const idToAlias = new Map<string, string>()
+  for (let i = 0; i < nodes.length; i++) {
+    const id = nodes[i]!.id
+    const alias = `n${i + 1}`
+    aliasToId.set(alias, id)
+    idToAlias.set(id, alias)
+  }
+  return { aliasToId, idToAlias }
+}
+
+function resolveAliasOrUuid(
+  raw: unknown,
+  aliasToId: ReadonlyMap<string, string>,
+  idByRef?: ReadonlyMap<string, string>,
+): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  const fromRef = idByRef?.get(trimmed)
+  if (fromRef) return fromRef
+  const fromAlias = aliasToId.get(trimmed) ?? aliasToId.get(trimmed.toLowerCase())
+  if (fromAlias) return fromAlias
+  if (UUID_RE.test(trimmed)) return trimmed.toLowerCase()
+  return undefined
+}
+
+export interface DirectorWorkspaceSnapshot {
   project: {
     title: string
     brief: string
@@ -301,38 +449,113 @@ function summarizeWorkspace(input: {
   userId: string
   userRole?: string
   references: DirectorReference[]
-}): string {
+}
+
+interface WorkspaceRenderOptions {
+  mode: 'full' | 'folded'
+  focusNodeIds?: ReadonlySet<string>
+  foldPreviewChars?: number
+  omitNonFocusTakes?: boolean
+  maxBriefChars?: number
+}
+
+function collectFocusNodeIds(
+  workspace: DirectorWorkspaceSnapshot,
+  toolTrace: ReadonlyArray<{ call: DirectorToolCall; result: ToolExecutionResult }>,
+  aliasToId: ReadonlyMap<string, string>,
+): Set<string> {
+  const focus = new Set<string>()
+  for (const ref of workspace.references) {
+    if (ref.nodeId) {
+      focus.add(resolveAliasOrUuid(ref.nodeId, aliasToId) ?? ref.nodeId)
+    }
+  }
+  for (const n of workspace.graph.nodes) {
+    if (n.stale || n.status === 'failed' || n.status === 'running' || n.status === 'queued') {
+      focus.add(n.id)
+    }
+  }
+  for (const item of toolTrace) {
+    if (item.result.targetNodeIds) {
+      for (const id of item.result.targetNodeIds) {
+        focus.add(id)
+      }
+    }
+  }
+  return focus
+}
+
+function renderWorkspace(
+  input: DirectorWorkspaceSnapshot,
+  options: WorkspaceRenderOptions = { mode: 'full' },
+): string {
   const { project, graph, takes, providers, creative, userId, userRole, references } = input
+  const { idToAlias } = buildNodeAliasMap(graph.nodes)
   const takesByOwner = new Map<string, TakeBrief[]>()
   for (const t of takes) {
     const list = takesByOwner.get(t.ownerId) ?? []
-    if (list.length < 4) list.push(t)
+    list.push(t)
     takesByOwner.set(t.ownerId, list)
   }
 
+  let foldedCount = 0
   const nodeLines = graph.nodes.map((n) => {
-    const nodeTakes = takesByOwner.get(n.id) ?? []
+    const alias = idToAlias.get(n.id) ?? n.id
+    const isFocus = options.mode === 'full' || (options.focusNodeIds?.has(n.id) ?? false)
+    const ownerTakes = takesByOwner.get(n.id) ?? []
+    const visibleTakes =
+      !isFocus && options.omitNonFocusTakes
+        ? []
+        : ownerTakes.slice(0, isFocus ? 8 : 4)
     const takeInfo =
-      nodeTakes.length > 0
-        ? ` | takes=[${nodeTakes.map((t) => `v${t.version}:${t.id.slice(0, 8)}(${t.status}${t.blobSha ? `,sha:${t.blobSha.slice(0, 10)}` : ''})`).join(', ')}]`
+      visibleTakes.length > 0
+        ? ` | takes=[${visibleTakes.map((t) => `v${t.version}:${t.id.slice(0, 8)}(${t.status}${t.blobSha ? `,sha:${t.blobSha.slice(0, 10)}` : ''})`).join(', ')}${ownerTakes.length > visibleTakes.length ? `, +${ownerTakes.length - visibleTakes.length}more` : ''}]`
         : ''
-    const errInfo = n.lastError ? ` | error=${JSON.stringify(n.lastError.slice(0, 120))}` : ''
-    const cfgSummary = JSON.stringify(n.config).slice(0, 260)
-    return `- [${n.id}] (${n.kind}) 「${n.label}」 status=${n.status}${n.stale ? ' [stale]' : ''} pos=(${Math.round(n.position.x)},${Math.round(n.position.y)}) activeTake=${n.activeTakeId ?? 'null'} config=${cfgSummary}${takeInfo}${errInfo}`
+    const errInfo = n.lastError
+      ? ` | error=${JSON.stringify(sanitizeInlineDataString(n.lastError))}`
+      : ''
+
+    const fullCfg = serializeConfigLossless(n.config)
+    let cfgPart: string
+    if (isFocus) {
+      cfgPart = ` config=${fullCfg}`
+    } else {
+      const previewChars = options.foldPreviewChars ?? FOLD_CONFIG_PREVIEW_CHARS
+      if (previewChars > 0) {
+        const folded = `${fullCfg.slice(0, previewChars)}…(共${fullCfg.length}字,调用 inspect_workspace({nodeIds:["${alias}"]}) 查看完整)`
+        if (fullCfg.length > folded.length) {
+          foldedCount++
+          cfgPart = ` config=${folded}`
+        } else {
+          cfgPart = ` config=${fullCfg}`
+        }
+      } else {
+        const folded = `<已折叠,共${fullCfg.length}字>`
+        if (fullCfg.length > folded.length) {
+          foldedCount++
+          cfgPart = ` config=${folded}`
+        } else {
+          cfgPart = ` config=${fullCfg}`
+        }
+      }
+    }
+
+    const groupPart = n.groupId ? ` group=${n.groupId}` : ''
+    const takePart = n.activeTakeId ? ` activeTake=${n.activeTakeId}` : ''
+    return `- ${alias} [${n.id}] (${n.kind}) 「${n.label}」 status=${n.status}${n.stale ? ' [stale]' : ''} pos=(${Math.round(n.position.x)},${Math.round(n.position.y)})${groupPart}${takePart}${cfgPart}${takeInfo}${errInfo}`
   })
 
-  const edgeLines = graph.edges.map(
-    (e) => `- ${e.sourceNodeId}.${e.sourcePort} -> ${e.targetNodeId}.${e.targetPort}`,
-  )
+  const edgeLines = graph.edges.map((e) => {
+    const src = idToAlias.get(e.sourceNodeId) ?? e.sourceNodeId
+    const tgt = idToAlias.get(e.targetNodeId) ?? e.targetNodeId
+    return `- ${src}.${e.sourcePort} -> ${tgt}.${e.targetPort}`
+  })
 
   const provDesc = providers?.describe({ id: userId, role: userRole })
   const providerLines = provDesc
     ? provDesc.kinds.map((k) => {
         const list = k.providers
-          .map(
-            (p) =>
-              `${p.id}(${p.state}: ${p.models.map((m) => m.id).join('/')})`,
-          )
+          .map((p) => `${p.id}(${p.state}: ${p.models.map((m) => m.id).join('/')})`)
           .join(', ')
         return `- ${k.kind} [${k.state}]: ${list || '无'}`
       })
@@ -345,7 +568,10 @@ function summarizeWorkspace(input: {
 
   const refLines =
     references.length > 0
-      ? references.map((r) => `- ${r.kind}:${r.label}${r.nodeId ? ` (nodeId=${r.nodeId})` : ''}${r.assetId ? ` (assetId=${r.assetId})` : ''}`)
+      ? references.map((r) => {
+          const refAlias = r.nodeId ? idToAlias.get(r.nodeId) : undefined
+          return `- ${r.kind}:${r.label}${r.nodeId ? ` (${refAlias ? `${refAlias} ` : ''}nodeId=${r.nodeId})` : ''}${r.assetId ? ` (assetId=${r.assetId})` : ''}`
+        })
       : ['（无显式选中节点）']
 
   const templatesLine = BUILTIN_WORKFLOW_TEMPLATES.map((t) => `${t.id}(${t.name})`).join('、')
@@ -355,11 +581,24 @@ function summarizeWorkspace(input: {
     BigInt(project.spent_credits || '0') -
     BigInt(project.reserved_credits || '0')
 
+  const rawBrief = project.brief ? sanitizeInlineDataString(project.brief) : ''
+  const briefLine = rawBrief
+    ? options.maxBriefChars && rawBrief.length > options.maxBriefChars
+      ? `项目简介：${rawBrief.slice(0, options.maxBriefChars)}…(共${rawBrief.length}字)`
+      : `项目简介：${rawBrief}`
+    : ''
+
+  const foldBanner =
+    foldedCount > 0
+      ? `（注：当前画布已触发拓扑无损折叠，已折叠 ${foldedCount} 个非焦点节点的长 config；全部节点头、连线与焦点节点 100% 完整保留，需查看任意节点完整配置请调用 inspect_workspace({ nodeIds: ["n1", ...] })）`
+      : ''
+
   return [
     `项目：「${project.title || '未命名项目'}」 | 画幅=${project.aspect} | 预算=${project.budget_credits}（已用 ${project.spent_credits}，冻结 ${project.reserved_credits}，剩余 ${remaining.toString()}）`,
-    project.brief ? `项目简介：${project.brief.slice(0, 600)}` : '',
+    briefLine,
     `内置模板：${templatesLine}`,
     `当前画布节点（共 ${graph.nodes.length} 个）：`,
+    foldBanner,
     nodeLines.length > 0 ? nodeLines.join('\n') : '（当前画布为空）',
     `当前连线（共 ${graph.edges.length} 条）：`,
     edgeLines.length > 0 ? edgeLines.join('\n') : '（暂无连线）',
@@ -404,15 +643,7 @@ function fitTailItems(items: readonly string[], sep: string, maxChars: number): 
   return kept.reverse().join(sep)
 }
 
-export function buildDirectorPrompt(input: {
-  workspaceSummary: string
-  recentTurns: readonly DirectorTurnRecord[]
-  userMessage: string
-  toolTrace: ReadonlyArray<{ call: DirectorToolCall; result: ToolExecutionResult }>
-  round: number
-  maxChars?: number
-}): string {
-  const maxChars = Math.max(1, input.maxChars ?? GROK_RUNNER_MAX_PROMPT_CHARS)
+export function buildDirectorSystemPrompt(): string {
   const nodeCatalog = Object.values(WORKFLOW_NODE_SPECS)
     .map(
       (s) =>
@@ -420,21 +651,7 @@ export function buildDirectorPrompt(input: {
     )
     .join('\n')
 
-  const historyItems = input.recentTurns
-    .slice(-6)
-    .map((t) => `${t.role === 'user' ? '用户' : '导演'}：${t.text.slice(0, 800)}`)
-  const history = historyItems.join('\n')
-
-  const formatTraceItem = (
-    item: { call: DirectorToolCall; result: ToolExecutionResult },
-    idx: number,
-    includeDetail: boolean,
-  ) =>
-    `第 ${idx + 1} 次工具调用 ${item.call.tool}(${JSON.stringify(item.call.args).slice(0, includeDetail ? 500 : 200)}) => ${item.result.ok ? '成功' : '失败'}：${item.result.summary}${includeDetail && item.result.detail ? `\n详情：${item.result.detail.slice(0, 1200)}` : ''}`
-
-  const fullTrace = input.toolTrace.map((item, idx) => formatTraceItem(item, idx, true)).join('\n\n')
-
-  const staticHead = [
+  return [
     '你是从简（Clarvy）媒体工坊的「首席实时导演」，正在与用户一起通过可视化 DAG 节点工作流画布协同创作影像、图像、配音、配乐与成片。请始终使用简洁、专业、自然的中文回复。',
     '',
     '## 一、可用节点类型与端口规范',
@@ -454,15 +671,16 @@ export function buildDirectorPrompt(input: {
     '4. 统一影调与接力微裁：成片合成在 `compose_cut` 开启统一 `grade`（如 `"film"`）与 `seamTrimSec: 0.08`，避免多段色调跳变与接力处停顿。',
     '',
     '## 二、工具调用协议（支持多步操作）',
-    '当你需要查看最新画布、直接修改画布节点/连线、调参、触发节点运行、采纳候选版本或套用模板时，输出一个或多个如下格式的标签（系统会立即执行并把结果反馈给你；标签不会暴露给用户）：',
+    '当你需要查看最新画布、按需无损钻取节点配置、直接修改画布节点/连线、调参、触发节点运行、采纳候选版本或套用模板时，输出一个或多个如下格式的标签（系统会立即执行并把结果反馈给你；标签不会暴露给用户）：',
     '<studio_tool>{"tool":"工具名","title":"给用户看的简短步骤标题","args":{...}}</studio_tool>',
     '可用工具清单：',
-    '1. `inspect_workspace` — 读取最新节点/连线/takes/模型通道。args: {}',
+    '1. `inspect_workspace` — 读取最新画布或按需无损钻取节点完整配置、全部 takes 与关联入/出边。args: { nodeIds?: string[], kind?: string, groupId?: string, query?: string, offset?: number, limit?: number, includeEdges?: boolean, includeTakes?: boolean }（nodeIds 支持完整 UUID 或画布短别名如 "n1"；传任一过滤/分页参数即返回匹配节点的 100% 完整未截断 config、全部 takes 与关联边；不传参数则返回画布摘要）',
     '2. `apply_workflow_patch` — 增删改节点与连线（自动校验 DAG 并实时推送到画布）。args: { replace?: boolean, autoRun?: boolean, deleteNodeIds?: string[], deleteEdgeIds?: string[], nodes?: Array<{ refId?: string, id?: string, kind, label, position?: {x,y}, config?: {} }>, edges?: Array<{ sourceRef?: string, sourceNodeId?: string, sourcePort, targetRef?: string, targetNodeId?: string, targetPort }> }',
     '3. `update_node_params` — 修改指定节点参数。args: { nodeId, label?, prompt?, text?, provider?, model?, aspect?, durationSec?, channel?, voice?, scale?, selectedSlot?, config?: {} }',
     '4. `run_workflow_nodes` — 触发节点执行。args: { mode?: "single"|"downstream"|"dirty", nodeId?: string, nodeIds?: string[] }',
     '5. `select_node_take` — 采纳指定节点的候选 take。args: { nodeId, takeId }',
     '6. `apply_template` — 套用内置或用户模板。args: { templateId, replace?: boolean }',
+    '别名说明：工作区节点均附带稳定短别名 `n1`..`nK`（连线亦采用 `n1.text -> n4.text` 无损表达）。所有工具参数中的 `nodeId`/`nodeIds`/`sourceNodeId`/`targetNodeId`/`deleteNodeIds` 均同时支持完整 UUID 与 `nK` 短别名；但输出给前端的 ```ui 卡片仍请填写节点完整 UUID。',
     '注意：若你要调用工具，本轮只做简短说明并输出 `<studio_tool>`，等系统返回工具执行结果后再在下一轮给出完整总结与交互卡片。若本轮不需要调用工具，则直接输出最终回复。',
     '',
     '## 三、媒体工坊专属 Intelligent UI 卡片（使用 ```ui 代码块输出合法 JSON）',
@@ -473,17 +691,58 @@ export function buildDirectorPrompt(input: {
     '4. `studio_storyboard_pro`（多镜头专业分镜脚本）: {"type":"studio_storyboard_pro","title":"...","cps":4.2,"aspect":"16:9","shots":[{"no":1,"shotType":"特写","title":"...","line":"...","prompt":"...","duration":5}]}',
     '5. `studio_run_console`（展示已触发运行的节点实时监控卡）: {"type":"studio_run_console","title":"...","nodeIds":["<真实UUID>"],"summary":"..."}',
     '6. `studio_asset_picker`（推荐音色/配乐/素材绑定到目标节点）: {"type":"studio_asset_picker","title":"...","targetNodeId":"<真实UUID>","targetPort":"image","kind":"image","items":[{"id":"...","name":"...","kind":"image","subtitle":"...","blobSha":"..."}]}',
-    '',
   ].join('\n')
+}
+
+export interface BuildDirectorRequestInput {
+  workspace?: DirectorWorkspaceSnapshot
+  workspaceSummary?: string
+  recentTurns: readonly DirectorTurnRecord[]
+  userMessage: string
+  toolTrace: ReadonlyArray<{ call: DirectorToolCall; result: ToolExecutionResult }>
+  round: number
+  /** Total character budget for `system + prompt` (defaults to GROK_RUNNER_MAX_PROMPT_CHARS). */
+  maxChars?: number
+}
+
+export function buildDirectorRequest(input: BuildDirectorRequestInput): {
+  system: string
+  prompt: string
+} {
+  const system = buildDirectorSystemPrompt()
+  const maxTotalChars = Math.max(1, input.maxChars ?? GROK_RUNNER_MAX_PROMPT_CHARS)
+  // Reserve 1 char so buildDirectorPrompt (`${system}\n${prompt}`) also respects maxTotalChars.
+  const promptBudget = Math.max(0, maxTotalChars - system.length - 1)
+
+  const recentTurns = input.recentTurns.slice(-RECENT_TURNS_LIMIT)
+  const fullHistoryItems = recentTurns.map(
+    (t) => `${t.role === 'user' ? '用户' : '导演'}：${t.text}`,
+  )
+  const fullHistory = fullHistoryItems.join('\n')
+
+  const formatTraceItem = (
+    item: { call: DirectorToolCall; result: ToolExecutionResult },
+    idx: number,
+    includeDetail: boolean,
+  ) => {
+    const argsCap = includeDetail ? TRACE_ARGS_MAX_CHARS : TRACE_COMPACT_ARGS_MAX_CHARS
+    const argsStr = serializeConfigLossless(item.call.args).slice(0, argsCap)
+    const detailStr =
+      includeDetail && item.result.detail
+        ? `\n详情：${sanitizeInlineDataString(item.result.detail).slice(0, TRACE_DETAIL_MAX_CHARS)}`
+        : ''
+    return `第 ${idx + 1} 次工具调用 ${item.call.tool}(${argsStr}) => ${item.result.ok ? '成功' : '失败'}：${item.result.summary}${detailStr}`
+  }
+
+  const fullTrace = input.toolTrace.map((item, idx) => formatTraceItem(item, idx, true)).join('\n\n')
 
   const historyHeader = '\n## 五、近期对话记录\n'
   const userSection = `\n## 六、本轮用户指令\n${input.userMessage}`
   const traceHeader = `\n## 七、本轮已执行的工具结果（当前第 ${input.round + 1}/${DIRECTOR_ROUND_COUNT} 轮）\n`
   const traceFooter = '\n请根据工具执行结果继续操作或向用户清晰汇报（必要时附带 ```ui 卡片）。'
 
-  const assemble = (ws: string, hist: string, tr: string) =>
+  const assemblePrompt = (ws: string, hist: string, tr: string) =>
     [
-      staticHead,
       '## 四、当前工作区实时状态',
       ws,
       hist ? `${historyHeader}${hist}` : '',
@@ -491,45 +750,155 @@ export function buildDirectorPrompt(input: {
       tr ? `${traceHeader}${tr}${traceFooter}` : '',
     ].join('\n')
 
-  const fullPrompt = assemble(input.workspaceSummary, history, fullTrace)
-  if (fullPrompt.length <= maxChars) return fullPrompt
+  // Level 0: 100% lossless pass-through when system + fullPrompt fits within current model's window.
+  const fullWorkspace = input.workspace
+    ? renderWorkspace(input.workspace, { mode: 'full' })
+    : (input.workspaceSummary ?? '')
+  const fullPrompt = assemblePrompt(fullWorkspace, fullHistory, fullTrace)
+  if (fullPrompt.length <= promptBudget) {
+    return { system, prompt: fullPrompt }
+  }
 
-  // Over budget on large canvases or long multi-round tool loops:
-  // preserve system protocol and current user instruction intact, then trim
-  // older tool details -> older history -> older tool calls -> trailing workspace lines.
+  // Level 1a: Compress early toolTrace details (keep latest 2 full details), workspace still 100% lossless.
   const compactTraceItems = input.toolTrace.map((item, idx) =>
     formatTraceItem(item, idx, idx >= input.toolTrace.length - 2),
   )
   const compactTrace = compactTraceItems.join('\n\n')
-  const withCompactTrace = assemble(input.workspaceSummary, history, compactTrace)
-  if (withCompactTrace.length <= maxChars) return withCompactTrace
+  const withCompactTrace = assemblePrompt(fullWorkspace, fullHistory, compactTrace)
+  if (withCompactTrace.length <= promptBudget) {
+    return { system, prompt: withCompactTrace }
+  }
 
-  const baseLen = assemble('', '', '').length
-  const sectionOverhead =
-    (historyItems.length > 0 ? historyHeader.length : 0) +
-    (compactTraceItems.length > 0 ? traceHeader.length + traceFooter.length : 0)
-  const dynamicBudget = Math.max(0, maxChars - baseLen - sectionOverhead)
+  // Level 1b: Compress earlier conversation history (keep latest turns), workspace still 100% lossless.
+  const compactHistoryItems = recentTurns.map((t, i) => {
+    const text = i >= recentTurns.length - 2 ? t.text : t.text.slice(0, 800)
+    return `${t.role === 'user' ? '用户' : '导演'}：${text}`
+  })
+  const histOverhead = compactHistoryItems.length > 0 ? historyHeader.length : 0
+  const traceOverhead = compactTraceItems.length > 0 ? traceHeader.length + traceFooter.length : 0
 
-  const histBudget = Math.min(history.length, Math.floor(dynamicBudget * 0.2))
-  const clippedHistory = fitTailItems(historyItems, '\n', histBudget)
-  const afterHistory = assemble(input.workspaceSummary, clippedHistory, compactTrace)
-  if (afterHistory.length <= maxChars) return afterHistory
+  const baseFullWsWithTrace = assemblePrompt(fullWorkspace, '', compactTrace).length
+  if (baseFullWsWithTrace <= promptBudget) {
+    const histAvail = Math.max(0, promptBudget - baseFullWsWithTrace - histOverhead)
+    const trimmedHist = fitTailItems(compactHistoryItems, '\n', histAvail)
+    const afterHist = assemblePrompt(fullWorkspace, trimmedHist, compactTrace)
+    if (afterHist.length <= promptBudget) {
+      return { system, prompt: afterHist }
+    }
+  }
 
-  const remainingForWsAndTrace = Math.max(0, dynamicBudget - clippedHistory.length)
-  const traceBudget = Math.min(compactTrace.length, Math.floor(remainingForWsAndTrace * 0.35))
-  const clippedTrace = fitTailItems(compactTraceItems, '\n\n', traceBudget)
-  const wsBudget = Math.max(0, remainingForWsAndTrace - clippedTrace.length)
+  const tryFitWithWorkspace = (ws: string): string | null => {
+    const wsOnlyLen = assemblePrompt(ws, '', '').length
+    if (wsOnlyLen > promptBudget) return null
+
+    const fullCompactHist = compactHistoryItems.join('\n')
+    const cand1 = assemblePrompt(ws, fullCompactHist, compactTrace)
+    if (cand1.length <= promptBudget) return cand1
+
+    const withTraceLen = assemblePrompt(ws, '', compactTrace).length
+    if (withTraceLen <= promptBudget) {
+      const histSpace = Math.max(0, promptBudget - withTraceLen - histOverhead)
+      const clippedHist = fitTailItems(compactHistoryItems, '\n', histSpace)
+      const cand2 = assemblePrompt(ws, clippedHist, compactTrace)
+      if (cand2.length <= promptBudget) return cand2
+    }
+
+    const remaining = Math.max(0, promptBudget - wsOnlyLen)
+    const traceAvail = Math.max(0, remaining - traceOverhead)
+    const clippedTrace = fitTailItems(compactTraceItems, '\n\n', traceAvail)
+    const afterTraceLen = assemblePrompt(ws, '', clippedTrace).length
+    const histAvail2 = Math.max(0, promptBudget - afterTraceLen - histOverhead)
+    const clippedHist = fitTailItems(compactHistoryItems, '\n', histAvail2)
+    const cand3 = assemblePrompt(ws, clippedHist, clippedTrace)
+    return cand3.length <= promptBudget ? cand3 : null
+  }
+
+  // Level 1c: Topology-lossless folding (100% node headers + 100% edges + 100% focus config & takes;
+  // fold only non-focus long configs with 120-char preview + inspect_workspace drill-down hint).
+  let lastFoldedWorkspace: string | null = null
+  if (input.workspace) {
+    const { aliasToId } = buildNodeAliasMap(input.workspace.graph.nodes)
+    const focusNodeIds = collectFocusNodeIds(input.workspace, input.toolTrace, aliasToId)
+    const foldStages: WorkspaceRenderOptions[] = [
+      { mode: 'folded', focusNodeIds, foldPreviewChars: FOLD_CONFIG_PREVIEW_CHARS },
+      {
+        mode: 'folded',
+        focusNodeIds,
+        foldPreviewChars: FOLD_CONFIG_PREVIEW_CHARS,
+        omitNonFocusTakes: true,
+        maxBriefChars: 600,
+      },
+      {
+        mode: 'folded',
+        focusNodeIds,
+        foldPreviewChars: 40,
+        omitNonFocusTakes: true,
+        maxBriefChars: 600,
+      },
+      {
+        mode: 'folded',
+        focusNodeIds,
+        foldPreviewChars: 0,
+        omitNonFocusTakes: true,
+        maxBriefChars: 400,
+      },
+    ]
+    for (const stage of foldStages) {
+      const foldedWs = renderWorkspace(input.workspace, stage)
+      lastFoldedWorkspace = foldedWs
+      const fitted = tryFitWithWorkspace(foldedWs)
+      if (fitted !== null) {
+        return { system, prompt: fitted }
+      }
+    }
+  }
+
+  // Pathological mega-graph / legacy flat workspaceSummary safety net:
+  // never truncate `## 六、本轮用户指令`.
+  const sourceWs = lastFoldedWorkspace ?? fullWorkspace
+  const baseLen = assemblePrompt('', '', '').length
+  if (promptBudget <= baseLen) {
+    return { system, prompt: userSection }
+  }
+  const dynamicBudget = Math.max(0, promptBudget - baseLen)
+
+  const histMax = Math.min(
+    compactHistoryItems.join('\n').length,
+    Math.max(0, Math.floor(dynamicBudget * 0.2) - histOverhead),
+  )
+  const clippedHistory =
+    dynamicBudget > histOverhead && histMax > 0
+      ? fitTailItems(compactHistoryItems, '\n', histMax)
+      : ''
+  const afterHistUsed = clippedHistory ? clippedHistory.length + histOverhead : 0
+
+  const remForWsAndTrace = Math.max(0, dynamicBudget - afterHistUsed)
+  const traceMax = Math.min(
+    compactTrace.length,
+    Math.max(0, Math.floor(remForWsAndTrace * 0.35) - traceOverhead),
+  )
+  const clippedTrace =
+    remForWsAndTrace > traceOverhead && traceMax > 0
+      ? fitTailItems(compactTraceItems, '\n\n', traceMax)
+      : ''
+  const afterTraceUsed = clippedTrace ? clippedTrace.length + traceOverhead : 0
+
+  const wsBudget = Math.max(0, dynamicBudget - afterHistUsed - afterTraceUsed)
   const clippedWorkspace = fitSectionByLines(
-    input.workspaceSummary,
+    sourceWs,
     wsBudget,
     '…（画布状态较长已截断，其余节点可调用 inspect_workspace 查看）',
   )
 
-  const bounded = assemble(clippedWorkspace, clippedHistory, clippedTrace)
-  return bounded.length <= maxChars ? bounded : bounded.slice(0, maxChars)
+  return { system, prompt: assemblePrompt(clippedWorkspace, clippedHistory, clippedTrace) }
 }
 
-async function executeDirectorTool(
+export function buildDirectorPrompt(input: BuildDirectorRequestInput): string {
+  const req = buildDirectorRequest(input)
+  return `${req.system}\n${req.prompt}`
+}
+
+export async function executeDirectorTool(
   call: DirectorToolCall,
   ctx: {
     pool: Pool
@@ -540,12 +909,182 @@ async function executeDirectorTool(
     userRole?: string
     projectId: string
     kick?: (projectId: string) => void
+    aliasToId?: ReadonlyMap<string, string>
+    idToAlias?: ReadonlyMap<string, string>
   },
 ): Promise<ToolExecutionResult> {
   const { pool, store, providers, creative, userId, userRole, projectId, kick } = ctx
 
+  const resolveInputAliasMap = async (): Promise<ReadonlyMap<string, string>> => {
+    if (ctx.aliasToId) return ctx.aliasToId
+    const g = await store.getGraph(userId, projectId)
+    return buildNodeAliasMap(g.nodes).aliasToId
+  }
+
   try {
     if (call.tool === 'inspect_workspace') {
+      const args = call.args ?? {}
+      const rawNodeIds: unknown[] = [
+        ...(Array.isArray(args.nodeIds) ? args.nodeIds : []),
+        ...(typeof args.nodeId === 'string' && args.nodeId.trim() ? [args.nodeId] : []),
+      ]
+      const hasNodeIds = rawNodeIds.length > 0
+      const kindFilter =
+        typeof args.kind === 'string' && args.kind.trim() ? args.kind.trim() : undefined
+      const groupFilter =
+        typeof args.groupId === 'string' && args.groupId.trim() ? args.groupId.trim() : undefined
+      const queryFilter =
+        typeof args.query === 'string' && args.query.trim() ? args.query.trim() : undefined
+      const hasOffset = args.offset !== undefined && args.offset !== null && args.offset !== ''
+      const hasLimit = args.limit !== undefined && args.limit !== null && args.limit !== ''
+      const hasDrilldown =
+        hasNodeIds ||
+        Boolean(kindFilter) ||
+        Boolean(groupFilter) ||
+        Boolean(queryFilter) ||
+        hasOffset ||
+        hasLimit ||
+        args.includeEdges !== undefined ||
+        args.includeTakes !== undefined
+
+      if (hasDrilldown) {
+        const graph = await store.getGraph(userId, projectId)
+        const freshAliases = buildNodeAliasMap(graph.nodes)
+        const inputAliasToId = ctx.aliasToId ?? freshAliases.aliasToId
+        const idToAlias = freshAliases.idToAlias
+
+        const wantedIds = new Set<string>()
+        if (hasNodeIds) {
+          for (const raw of rawNodeIds) {
+            const resolved = resolveAliasOrUuid(raw, inputAliasToId)
+            if (resolved) wantedIds.add(resolved)
+          }
+        }
+        const qLower = queryFilter?.toLowerCase()
+        const matched = graph.nodes.filter((n) => {
+          if (hasNodeIds && !wantedIds.has(n.id)) return false
+          if (kindFilter && n.kind !== kindFilter) return false
+          if (groupFilter && n.groupId !== groupFilter) return false
+          if (qLower) {
+            const alias = idToAlias.get(n.id) ?? ''
+            const hay = [
+              alias,
+              n.id,
+              n.kind,
+              n.label,
+              n.groupId ?? '',
+              serializeConfigLossless(n.config),
+              n.lastError ?? '',
+            ]
+              .join('\n')
+              .toLowerCase()
+            if (!hay.includes(qLower)) return false
+          }
+          return true
+        })
+
+        const totalMatched = matched.length
+        const parsedOffset = hasOffset ? Number(args.offset) : 0
+        const offset = Number.isFinite(parsedOffset) ? Math.max(0, Math.trunc(parsedOffset)) : 0
+        const defaultLimit = hasNodeIds ? Math.min(100, Math.max(20, wantedIds.size)) : 20
+        const parsedLimit = hasLimit ? Number(args.limit) : defaultLimit
+        const limit = Number.isFinite(parsedLimit)
+          ? Math.max(1, Math.min(100, Math.trunc(parsedLimit)))
+          : defaultLimit
+
+        const includeEdges = args.includeEdges !== false
+        const includeTakes = args.includeTakes !== false
+        const pageNodes = matched.slice(offset, offset + limit)
+        const pageNodeIds = pageNodes.map((n) => n.id)
+
+        const takesByOwner = new Map<string, TakeBrief[]>()
+        if (includeTakes && pageNodeIds.length > 0) {
+          const allTakes = await loadTakesForOwners(pool, projectId, pageNodeIds)
+          for (const t of allTakes) {
+            const list = takesByOwner.get(t.ownerId) ?? []
+            list.push(t)
+            takesByOwner.set(t.ownerId, list)
+          }
+        }
+
+        const nodeDetails = pageNodes.map((n) => {
+          const alias = idToAlias.get(n.id) ?? n.id
+          const nodeTakes = includeTakes ? (takesByOwner.get(n.id) ?? []) : undefined
+          const incomingEdges = includeEdges
+            ? graph.edges
+                .filter((e) => e.targetNodeId === n.id)
+                .map((e) => ({
+                  id: e.id,
+                  edge: `${idToAlias.get(e.sourceNodeId) ?? e.sourceNodeId}.${e.sourcePort} -> ${alias}.${e.targetPort}`,
+                  sourceNodeId: e.sourceNodeId,
+                  sourcePort: e.sourcePort,
+                  targetNodeId: e.targetNodeId,
+                  targetPort: e.targetPort,
+                }))
+            : undefined
+          const outgoingEdges = includeEdges
+            ? graph.edges
+                .filter((e) => e.sourceNodeId === n.id)
+                .map((e) => ({
+                  id: e.id,
+                  edge: `${alias}.${e.sourcePort} -> ${idToAlias.get(e.targetNodeId) ?? e.targetNodeId}.${e.targetPort}`,
+                  sourceNodeId: e.sourceNodeId,
+                  sourcePort: e.sourcePort,
+                  targetNodeId: e.targetNodeId,
+                  targetPort: e.targetPort,
+                }))
+            : undefined
+          return {
+            alias,
+            id: n.id,
+            kind: n.kind,
+            label: n.label,
+            status: n.status,
+            stale: n.stale,
+            position: n.position,
+            ...(n.groupId ? { groupId: n.groupId } : {}),
+            ...(n.activeTakeId ? { activeTakeId: n.activeTakeId } : {}),
+            ...(n.lastError ? { lastError: sanitizeInlineDataString(n.lastError) } : {}),
+            config: sanitizeInlineDataValue(n.config),
+            ...(n.outputData ? { outputData: sanitizeInlineDataValue(n.outputData) } : {}),
+            ...(includeEdges ? { incomingEdges, outgoingEdges } : {}),
+            ...(includeTakes
+              ? {
+                  takesCount: nodeTakes!.length,
+                  takes: nodeTakes!.map((t) => ({
+                    id: t.id,
+                    version: t.version,
+                    status: t.status,
+                    provider: t.provider,
+                    model: t.model,
+                    blobSha: t.blobSha,
+                    ...(t.qa ? { qa: sanitizeInlineDataValue(t.qa) } : {}),
+                    ...(t.meta ? { meta: sanitizeInlineDataValue(t.meta) } : {}),
+                  })),
+                }
+              : {}),
+          }
+        })
+
+        const payload = {
+          totalNodes: graph.nodes.length,
+          totalEdges: graph.edges.length,
+          totalMatched,
+          offset,
+          limit,
+          returned: pageNodes.length,
+          hasMore: offset + pageNodes.length < totalMatched,
+          nodes: nodeDetails,
+        }
+        return {
+          ok: true,
+          summary: `已钻取 ${pageNodes.length}/${totalMatched} 个匹配节点（offset=${offset}, limit=${limit}，画布共 ${graph.nodes.length} 节点/${graph.edges.length} 连线）`,
+          detail: JSON.stringify(payload),
+          targetNodeIds: pageNodeIds,
+          data: payload,
+        }
+      }
+
       const [graph, takes, project] = await Promise.all([
         store.getGraph(userId, projectId),
         loadRecentTakes(pool, projectId),
@@ -553,22 +1092,27 @@ async function executeDirectorTool(
       ])
       const summary = `已检查画布：${graph.nodes.length} 个节点、${graph.edges.length} 条连线、${takes.length} 条候选记录`
       const detail = project
-        ? summarizeWorkspace({
-            project,
-            graph,
-            takes,
-            providers,
-            creative,
-            userId,
-            userRole,
-            references: [],
-          })
+        ? renderWorkspace(
+            {
+              project,
+              graph,
+              takes,
+              providers,
+              creative,
+              userId,
+              userRole,
+              references: [],
+            },
+            {
+              mode: graph.nodes.length > 40 ? 'folded' : 'full',
+              foldPreviewChars: FOLD_CONFIG_PREVIEW_CHARS,
+            },
+          )
         : summary
       return {
         ok: true,
         summary,
         detail,
-        targetNodeIds: graph.nodes.map((n) => n.id),
       }
     }
 
@@ -586,6 +1130,7 @@ async function executeDirectorTool(
           ? args.upsertEdges
           : []
       const current = await store.getGraph(userId, projectId)
+      const aliasToId = ctx.aliasToId ?? buildNodeAliasMap(current.nodes).aliasToId
       const existingIds = new Set(current.nodes.map((n) => n.id))
       const idByRef = new Map<string, string>()
 
@@ -600,8 +1145,7 @@ async function executeDirectorTool(
         if (!item || typeof item !== 'object') continue
         const rec = item as Record<string, unknown>
         const refId = typeof rec.refId === 'string' && rec.refId.trim() ? rec.refId.trim() : undefined
-        const explicitId =
-          typeof rec.id === 'string' && UUID_RE.test(rec.id) ? rec.id.toLowerCase() : undefined
+        const explicitId = resolveAliasOrUuid(rec.id, aliasToId)
         const id = explicitId ?? randomUUID()
         if (refId) idByRef.set(refId, id)
         if (explicitId) idByRef.set(explicitId, id)
@@ -634,14 +1178,10 @@ async function executeDirectorTool(
       }
 
       const resolveNodeRef = (nodeIdVal: unknown, refVal: unknown): string => {
-        if (typeof refVal === 'string' && idByRef.has(refVal.trim())) {
-          return idByRef.get(refVal.trim())!
-        }
-        if (typeof nodeIdVal === 'string') {
-          const trimmed = nodeIdVal.trim()
-          if (idByRef.has(trimmed)) return idByRef.get(trimmed)!
-          if (UUID_RE.test(trimmed)) return trimmed.toLowerCase()
-        }
+        const fromRef = resolveAliasOrUuid(refVal, aliasToId, idByRef)
+        if (fromRef) return fromRef
+        const fromId = resolveAliasOrUuid(nodeIdVal, aliasToId, idByRef)
+        if (fromId) return fromId
         return ''
       }
 
@@ -657,11 +1197,14 @@ async function executeDirectorTool(
         upsertEdges.push({ sourceNodeId, sourcePort, targetNodeId, targetPort })
       }
 
+      const explicitDeleteNodeIds = Array.isArray(args.deleteNodeIds)
+        ? args.deleteNodeIds
+            .map((x) => resolveAliasOrUuid(x, aliasToId))
+            .filter((x): x is string => Boolean(x))
+        : []
       const deleteNodeIds = [
         ...(replace ? current.nodes.map((n) => n.id) : []),
-        ...(Array.isArray(args.deleteNodeIds)
-          ? args.deleteNodeIds.filter((x): x is string => typeof x === 'string')
-          : []),
+        ...explicitDeleteNodeIds,
       ]
       const deleteEdgeIds = Array.isArray(args.deleteEdgeIds)
         ? args.deleteEdgeIds.filter((x): x is string => typeof x === 'string')
@@ -714,9 +1257,12 @@ async function executeDirectorTool(
 
     if (call.tool === 'update_node_params') {
       const args = call.args
-      const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : ''
-      if (!UUID_RE.test(nodeId)) {
-        return { ok: false, summary: '缺少有效的 nodeId（必须为 UUID）' }
+      const rawNodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : ''
+      const nodeId = UUID_RE.test(rawNodeId)
+        ? rawNodeId.toLowerCase()
+        : resolveAliasOrUuid(rawNodeId, await resolveInputAliasMap())
+      if (!nodeId) {
+        return { ok: false, summary: '缺少有效的 nodeId（必须为 UUID 或画布短别名 nK）' }
       }
       const configPatch: Record<string, unknown> =
         args.config && typeof args.config === 'object' && !Array.isArray(args.config)
@@ -788,9 +1334,17 @@ async function executeDirectorTool(
           : args.nodeId || (Array.isArray(args.nodeIds) && args.nodeIds.length > 0)
             ? 'downstream'
             : 'dirty'
-      const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : undefined
-      const nodeIds = Array.isArray(args.nodeIds)
+      const rawSingle = typeof args.nodeId === 'string' ? args.nodeId.trim() : undefined
+      const rawMany = Array.isArray(args.nodeIds)
         ? args.nodeIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        : undefined
+      const needAliasLookup =
+        (rawSingle !== undefined && !UUID_RE.test(rawSingle)) ||
+        Boolean(rawMany?.some((id) => !UUID_RE.test(id.trim())))
+      const aliasMap = needAliasLookup ? await resolveInputAliasMap() : new Map<string, string>()
+      const nodeId = rawSingle ? (resolveAliasOrUuid(rawSingle, aliasMap) ?? rawSingle) : undefined
+      const nodeIds = rawMany
+        ? rawMany.map((id) => resolveAliasOrUuid(id, aliasMap) ?? id.trim())
         : undefined
       const res = await enqueueWorkflowRun({
         pool,
@@ -826,9 +1380,12 @@ async function executeDirectorTool(
     }
 
     if (call.tool === 'select_node_take') {
-      const nodeId = typeof call.args.nodeId === 'string' ? call.args.nodeId.trim() : ''
+      const rawNodeId = typeof call.args.nodeId === 'string' ? call.args.nodeId.trim() : ''
+      const nodeId = UUID_RE.test(rawNodeId)
+        ? rawNodeId.toLowerCase()
+        : resolveAliasOrUuid(rawNodeId, await resolveInputAliasMap())
       const takeId = typeof call.args.takeId === 'string' ? call.args.takeId.trim() : ''
-      if (!UUID_RE.test(nodeId) || !UUID_RE.test(takeId)) {
+      if (!nodeId || !UUID_RE.test(takeId)) {
         return { ok: false, summary: 'select_node_take 需要有效的 nodeId 与 takeId' }
       }
       const res = await store.selectNodeTake(userId, projectId, nodeId, takeId)
@@ -1005,6 +1562,9 @@ export async function streamStudioDirector(input: StreamStudioDirectorInput): Pr
   let finalStatus: 'done' | 'failed' | 'canceled' = 'done'
   let errorMessage: string | undefined
 
+  const contextWindow = await resolveDirectorContextWindow(input.catalog, directorModel)
+  const maxTotalChars = masterMaxPromptCharsForContextWindow(contextWindow)
+
   try {
     for (let round = 0; round < DIRECTOR_ROUND_COUNT; round++) {
       if (controller.signal.aborted) {
@@ -1016,25 +1576,25 @@ export async function streamStudioDirector(input: StreamStudioDirectorInput): Pr
         graph = await store.getGraph(userId, projectId)
       }
       const takes = await loadRecentTakes(pool, projectId)
-      const workspaceSummary = summarizeWorkspace({
-        project,
-        graph,
-        takes,
-        providers,
-        creative,
-        userId,
-        userRole,
-        references,
-      })
-
-      const prompt = buildDirectorPrompt({
-        workspaceSummary,
+      const roundAliases = buildNodeAliasMap(graph.nodes)
+      const { system, prompt } = buildDirectorRequest({
+        workspace: {
+          project,
+          graph,
+          takes,
+          providers,
+          creative,
+          userId,
+          userRole,
+          references,
+        },
         recentTurns: graph.directorTurns.filter(
           (t) => t.id !== userTurn.id && t.id !== assistantTurn.id,
         ),
         userMessage: trimmedText,
         toolTrace,
         round,
+        maxChars: maxTotalChars,
       })
 
       const parser = new DirectorTagStreamParser()
@@ -1066,6 +1626,7 @@ export async function streamStudioDirector(input: StreamStudioDirectorInput): Pr
         containerId: null,
         requestId,
         model: directorModel,
+        system,
         prompt,
         billTo: 'user',
         signal: controller.signal,
@@ -1179,6 +1740,8 @@ export async function streamStudioDirector(input: StreamStudioDirectorInput): Pr
           userRole,
           projectId,
           kick,
+          aliasToId: roundAliases.aliasToId,
+          idToAlias: roundAliases.idToAlias,
         })
         const finishedAt = Date.now()
         step.status = result.ok ? 'done' : 'failed'

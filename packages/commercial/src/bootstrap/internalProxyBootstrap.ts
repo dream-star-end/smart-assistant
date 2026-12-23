@@ -136,6 +136,7 @@ function wireStudioOrchestrator(
       apiKeyPoolHasMembers(providerId),
     ...antigravityDirector,
   };
+  deps.studioHttp.catalog = studioGrokCatalog;
   deps.studioHttp.directorModels = (user) =>
     listAvailableDirectorModels(
       {
