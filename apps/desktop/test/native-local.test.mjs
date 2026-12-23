@@ -99,10 +99,11 @@ test('proof is private to top level, pinned native WebSocket, never in the API, 
   const scope = newLocalScope()
   assert.equal(scope.hash, createHash('sha256').update(scope.proof).digest('hex'))
   let handle, login, exited
+  let state = 'ready'
   const ses = { webRequest: { onBeforeSendHeaders(_filter, fn) { handle = fn } } }
   const wc = { session: ses, id: 5, isDestroyed: () => false, getURL: () => origin + '/' }
   installLocalRequests(ses, { origin, current: () => wc, observe: v => { login = v }, logout: () => { exited = true },
-    getView: () => ({ id: deviceId, state: 'ready', proof: scope.proof }) })
+    getView: () => ({ id: deviceId, state, proof: scope.proof }) })
   const request = (url, override) => {
     let result
     handle({ webContentsId: 5, url, method: 'GET', requestHeaders: { origin, authorization: auth },
@@ -115,6 +116,10 @@ test('proof is private to top level, pinned native WebSocket, never in the API, 
   assert.ok(!JSON.stringify(list).includes(scope.proof))
   const socket = 'wss://local.test/ws/user-chat-bridge?device=' + deviceId
   assert.equal(request(socket)['X-Clarvy-Local-Proof'], scope.proof)
+  for (state of ['starting', 'folder', 'paused', 'failed']) {
+    assert.equal(request(socket)['X-Clarvy-Local-Proof'], undefined)
+  }
+  state = 'ready'
   // P1-11: allow extra benign query params while still rejecting duplicate/mismatched device params.
   assert.equal(request(socket + '&resume=1')['X-Clarvy-Local-Proof'], scope.proof)
   assert.equal(

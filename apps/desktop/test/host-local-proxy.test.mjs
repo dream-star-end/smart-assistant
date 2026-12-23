@@ -6,6 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
+import { classifyMuxHttp } from '../src/host/muxForward.mjs'
 import { createIdentityBridge } from '../src/host/identityBridge.mjs'
 import { createLahToken, createLahGwToken, createLocalBridgeToken, LOCAL_BRIDGE_HEADER } from '../src/host/tokens.mjs'
 import {
@@ -229,11 +230,10 @@ test('bind-all test variant rejects non-loopback remote addresses', async () => 
   }
 })
 
-test('MASTER_PATH_ALLOWLIST includes POST /internal/v3/turn-cancel-if-queued', () => {
-  assert.equal(
-    MASTER_PATH_ALLOWLIST.some((r) => r.method === 'POST' && r.path === '/internal/v3/turn-cancel-if-queued'),
-    true,
-  )
+test('queued cancellation is a reverse mux command, not a master proxy operation', () => {
+  const path = '/internal/v3/turn-cancel-if-queued'
+  assert.equal(classifyMuxHttp('POST', path), 'forward')
+  assert.equal(MASTER_PATH_ALLOWLIST.some(rule => rule.path === path), false)
 })
 
 test('MASTER_PATH_ALLOWLIST includes marketplace sync, platform prompt slots, and delegate remote-lane routes', () => {

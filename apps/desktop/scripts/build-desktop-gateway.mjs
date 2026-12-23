@@ -94,50 +94,6 @@ async function loadEsbuild() {
   return mod.default || mod
 }
 
-function desktopGatewayEntrySource() {
-  const profilePath = JSON.stringify(path.join(DESKTOP_ROOT, 'src', 'host', 'desktopGatewayProfile.mjs'))
-  const gatewayIndex = JSON.stringify(path.join(REPO_ROOT, 'packages', 'gateway', 'src', 'index.ts'))
-  const storageIndex = JSON.stringify(path.join(REPO_ROOT, 'packages', 'storage', 'src', 'index.ts'))
-  return `
-import { prepareDesktopGatewayProfile } from ${profilePath}
-import { createGateway } from ${gatewayIndex}
-import { writeConfig } from ${storageIndex}
-
-async function main() {
-  const config = prepareDesktopGatewayProfile(process.env)
-
-  if (typeof writeConfig === 'function') {
-    await writeConfig(config)
-  }
-  const gw = await createGateway()
-  await gw.start()
-
-  let shuttingDown = false
-  const shutdown = async () => {
-    if (shuttingDown) return
-    shuttingDown = true
-    try {
-      await gw.shutdown?.(false)
-    } catch {
-      /* ignore shutdown errors */
-    }
-    process.exit(0)
-  }
-
-  process.on('SIGTERM', () => { void shutdown() })
-  process.on('SIGINT', () => { void shutdown() })
-  if (process.parentPort && typeof process.parentPort.on === 'function') {
-    process.parentPort.on('close', () => { void shutdown() })
-  }
-}
-
-main().catch((err) => {
-  console.error('[clarvy-desktop-gateway] fatal startup error:', err?.stack || err)
-  process.exit(1)
-})
-`
-}
-
 export async function buildDesktopGateway({ outFile = OUT_FILE, minify = false } = {}) {
   const esbuild = await loadEsbuild()
   fs.mkdirSync(path.dirname(outFile), { recursive: true })
@@ -192,12 +148,7 @@ export async function buildDesktopGateway({ outFile = OUT_FILE, minify = false }
   ].join('\n')
 
   const result = await esbuild.build({
-    stdin: {
-      contents: desktopGatewayEntrySource(),
-      resolveDir: REPO_ROOT,
-      sourcefile: 'desktop-gateway-virtual-entry.mjs',
-      loader: 'js',
-    },
+    entryPoints: [path.join(HERE, 'start-desktop-gateway.mjs')],
     bundle: true,
     platform: 'node',
     format: 'esm',

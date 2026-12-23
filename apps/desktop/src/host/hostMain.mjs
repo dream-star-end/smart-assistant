@@ -4,6 +4,7 @@
  */
 import crypto from 'node:crypto'
 import { createHostRuntime } from './runtime.mjs'
+import { desktopStartupFailure } from './desktopExecution.mjs'
 import { ElectronToHost, HostToElectron, HOST_IPC_VERSION, isIpcRecord } from './ipc.mjs'
 import { announceHostReady, detectHostIpcChannel } from './ipcChannel.mjs'
 import { createHostLogger, resolveLogsDirectory } from './log.mjs'
@@ -56,7 +57,7 @@ async function main() {
 
   function createIpcGatewayBroker() {
     return {
-      spawn({ entryPath, env, cwd }) {
+      spawn({ entryPath, env, cwd, signal }) {
         const requestId = `gw-${crypto.randomBytes(8).toString('hex')}`
         const session = {
           requestId,
@@ -69,17 +70,22 @@ async function main() {
           timer: null,
         }
         brokerSessions.set(requestId, session)
+        // A cancelled startup may have already created a utilityProcess in
+        // Electron. Only stop this request, never its replacement.
+        function cancelStart() {
+          if (!session.rejectStart) return
+          clearTimeout(session.timer)
+          brokerSessions.delete(requestId)
+          send({ type: HostToElectron.STOP_GATEWAY, requestId })
+          session.rejectStart(signal?.reason || Object.assign(new Error('本机服务启动超时，请重试'), {
+            code: 'GATEWAY_BROKER_TIMEOUT',
+          }))
+        }
         const startedPromise = new Promise((resolve, reject) => {
           session.resolveStart = resolve
           session.rejectStart = reject
-          session.timer = setTimeout(() => {
-            session.timer = null
-            brokerSessions.delete(requestId)
-            const err = new Error('本机服务启动超时，请重试')
-            err.code = 'GATEWAY_BROKER_TIMEOUT'
-            err.detail = 'gateway broker start timeout'
-            reject(err)
-          }, 15_000)
+          session.timer = setTimeout(cancelStart, 15_000)
+          signal?.addEventListener('abort', cancelStart, { once: true })
           session.timer.unref?.()
         })
         send({
@@ -89,7 +95,7 @@ async function main() {
           env,
           ...(cwd ? { cwd } : {}),
         })
-        return startedPromise.then(() => ({
+        return startedPromise.finally(() => signal?.removeEventListener('abort', cancelStart)).then(() => ({
           get pid() {
             return session.pid
           },
@@ -160,7 +166,10 @@ async function main() {
         const reject = session.rejectStart
         session.resolveStart = null
         session.rejectStart = null
-        reject(new Error(`gateway exited before ready (code=${info.code})`))
+        const failure = desktopStartupFailure(info.code)
+        reject(failure
+          ? Object.assign(new Error(failure.message), { code: failure.code })
+          : new Error(`gateway exited before ready (code=${info.code})`))
       }
       if (!session.exited) {
         session.exited = true
@@ -302,6 +311,8 @@ async function main() {
         return
       }
     } catch (err) {
+      // A superseded workspace/identity startup cannot fail its replacement.
+      if (err?.code === 'GATEWAY_STOPPED') return
       send({
         type: HostToElectron.ERROR,
         code: err.code || 'HOST_ERROR',

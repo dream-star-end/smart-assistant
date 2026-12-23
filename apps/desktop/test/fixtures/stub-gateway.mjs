@@ -17,7 +17,14 @@ const crashAfter = Number(process.env.STUB_CRASH_AFTER_MS || 0)
 const server = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://127.0.0.1')
   if (url.pathname === '/healthz') {
-    const body = JSON.stringify({ ok: true, capabilities: caps })
+    const body = JSON.stringify({
+      ok: true,
+      capabilities: caps,
+      desktopExecution: {
+        version: 1, routes: 1, bootId: process.env.OC_DESKTOP_BOOT_ID,
+        workspace: true, nativeTools: true, authority: true,
+      },
+    })
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(body)
     return

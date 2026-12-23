@@ -1,63 +1,60 @@
-# Aurora V5 Windows Desktop
+# 从简 Clarvy · V5 Windows 桌面端
 
-本文是 Aurora Windows PC 客户端的架构、开发、CI、安全与发布验收说明。桌面端是
-V5 Web 产品的受限原生外壳，不建立第二套聊天、认证、会话或计费实现。
+本文说明源码和验证要求，不代表某版本已发布或已通过真机验收。代码在单主干
+`feat/v5-aurora-rewrite` 的 `apps/desktop/`，Windows x64 使用 NSIS，macOS 共用桌面代码。
 
-> 分支权威：桌面端（`apps/desktop/**`，Windows + macOS）已合流至 V5 单主干 `feat/v5-aurora-rewrite`，
-> 通过独立发布 Tag `desktop-v*` 与路径过滤工作流 `.github/workflows/v5-desktop.yml` 独立构建发布；
-> app-only 改动不进入 V5 server release queue，也不得运行 `scripts/deploy-v5.sh`。
+## 1. 运行边界
 
-## 1. 目标与非目标
-
-目标：
-
-- 提供可安装、可卸载、带开始菜单和桌面快捷方式的 Windows x64 NSIS 包。
-- 完整复用 `https://claudeai.chat/` 的登录、会话、WebSocket、附件、语音和更新握手。
-- 保留 Electron 的持久 cookie、IndexedDB、localStorage 与 Service Worker，使登录恢复、
-  会话续接和 Web 前端 cache-bust 语义与普通 Chromium 一致。
-- 用很小的桌面代码面提供窗口生命周期、外链、权限和下载安全边界。
-
-非目标：
-
-- 不把 gateway、PostgreSQL/Redis、用户容器、CCB/Codex runtime 或模型凭据装进 PC。
-- 不复制或 fork `packages/web-react`，不维护桌面专属业务 UI。
-- 首版不提供自动更新、自定义协议、托盘常驻或离线聊天。
-- 首版不复活历史 V3 Desktop 的本地 PTY/CCB enrollment 与 `:18792` ingress 协议。
+桌面端不只是网页薄壳。云端模式复用 Web 会话；本机模式多了一条执行路径，随包网关在这台电脑上运行原生工具。
+认证、调度、计费和模型推理仍依赖服务端；“本机”不是离线推理，也不要求用户配置模型密钥。
+默认未开跨设备访问时，同账号普通浏览器不会因为桌面配对而获得本机能力。
 
 ## 2. 架构与权威源
 
 ```text
-Windows NSIS
-  └─ Aurora.exe (Electron main，仅原生边界)
-       └─ sandboxed BrowserWindow
-            └─ https://claudeai.chat/ (V5 React SPA)
-                 ├─ 同源 REST / Cookie refresh
-                 ├─ wss://claudeai.chat/... / bearer subprotocol
-                 ├─ IndexedDB / localStorage / Service Worker
-                 └─ V5 master → egress → 用户容器
+Clarvy.exe（Electron main / BaseWindow）
+├─ 本地 app://aurora-shell · 受限 preload IPC
+├─ 产品 WebContentsView · 当前站点 V5 Web → 服务端会话与路由
+└─ 本机执行（utilityProcess）
+   ├─ Host · 设备隧道、回环代理、审批桥、网关生命周期
+   └─ Gateway · 会话工作区、工具上下文、DesktopNodeToolHost
 ```
 
-业务单一权威仍在 V5 服务端与 `packages/web-react`。桌面主进程不得解释聊天帧、保存
-access token、代扣积分或代理模型请求。网页更新随 V5 dist 发布生效，不需要重新出安装包；
-只有 Electron 壳、原生权限或安装器变化才发布新的 Desktop 版本。
+主进程代 Host 创建网关进程，不依赖 `ELECTRON_RUN_AS_NODE`。Host 接收经设备隧道派发的消息，转交回环 Gateway；
+网关经 Host 代理访问云端，Master 内部路由与 egress 分开限制。产品页不直接控制进程、读写磁盘或持有设备密钥。
 
-### 2.1 独立依赖与锁文件
+### 2.1 打包与目录
 
-`packages/desktop` 使用独立 `package.json` 与 `package-lock.json`，不加入根
-`package.json#workspaces`。原因：V5 主 CI 固定 Node 20，并在多个 Linux job 中重复执行根
-`npm ci`；Electron 当前工具链要求 Node 22.12。把桌面依赖加入根 lock 会让所有服务端 job
-下载 Electron，并无谓扩大生产安装和供应链审计面。
+- `apps/desktop/scripts/build-desktop-gateway.mjs` 将共享网关及依赖打为独立 ESM。安装时 Host、隧道和网关等由 `electron-builder.yml` 解包，Windows 网关入口为 `resources/app.asar.unpacked/dist/desktop-gateway/index.mjs`。安装包不使用开发入口覆盖，也不依赖本机源码、tsx 或测试中继。
+- 开发与打包共用 `scripts/start-desktop-gateway.mjs`。Host 过滤继承的运行配置，再注入本次设备与账号的配置。网关先初始化 profile，再加载依赖路径的模块。不应拿服务端容器环境变量或安装目录当工作区。
+- 启用本机前先授权至少一个有效设备目录；**项目绑定是另一层选择**。项目绑定目录与未绑定 `isolated_v1` 的 `<设备 profile>/gateway/workspace/sessions/<会话 ID>` 分别作为当轮工作目录，优先于设备默认目录。审批和目录边界检查仍生效。
+- 仅桌面原生工具上下文允许在无 MCP 服务时生成显式空清单；仍须有可读的 MCP 配置及 settings。原生工具不是通过安装容器版 MCP 服务获得的。
 
-桌面命令统一使用：
+### 2.2 就绪与失败诊断
 
-```bash
-npm --prefix packages/desktop ci
-npm --prefix packages/desktop run check
-npm --prefix packages/desktop run dist:win
-```
+`apps/desktop/src/localExecution.mjs` 按一次 Host 生命周期判断状态。设备心跳、进程存在或 HTTP 200 均不能单独证明可以接单。
 
-V5 的 release/rollback rsync 已排除 `packages/desktop`，因此本包变化不要求 runtime image、
-master、dist 或 egress 部署。安装包通过 GitHub Actions artifact；正式发布渠道另行受控。
+1. **starting**：网关检查私有目录可写、授权配置已启用且必需，用临时目录生成上下文，核对工具清单并真实写入、读回探针文件。自检不触碰用户项目、不发模型请求。
+2. **routing**：Host 校验本机 `/healthz` 的 `desktopExecution`（回执和路由版本、本次 `bootId`、三项能力），拒绝云端文件代理。网关运行、`executionReady`、无降级或错误且隧道已注册后，主进程请求 `POST /api/desktop/routing-mode`。
+3. **ready**：当前账号、设备和 Host 未换，服务端明确确认成功、设备存在、设备 ID、模式与兼容版本。断线失去就绪；同一 Host 重连可复用已确认的路由，不重发原消息。主动切云端、退出或换实例后，旧回执不得恢复本机。
+4. **failed**：检查 Host 错误和路由响应；未通过就绪检查不能把本轮偷偷交给云端。设备就绪后仍可能有单轮失败，须按请求 ID 另查派发、工具和远端服务。
+
+| 阶段 / 诊断码（来自不同层，不一定显示在界面） | 首查项 |
+| --- | --- |
+| `folder` / `PROJECT_MOVED` | 未选设备目录，或全部授权目录已不可访问；重新选择有效目录，不要扩大权限。 |
+| `DESKTOP_WORKSPACE_UNAVAILABLE` (71) / `DESKTOP_TOOLS_UNAVAILABLE` (72) | 分别查应用数据目录、磁盘空间，或临时目录、工具上下文与读写自检。 |
+| `DESKTOP_AUTHORITY_UNAVAILABLE` (73) | 核对站点、登录和设备授权配置，重新连接；不要手填密钥。 |
+| `GATEWAY_ENTRY_MISSING` / `DESKTOP_PROTOCOL_MISMATCH` / `GATEWAY_FILE_PROXY` | 核对同一安装包内的 Host、网关入口及回执版本；不要混装或回退到开发脚本。 |
+| `DESKTOP_BOOT_MISMATCH` / `GATEWAY_HEALTH_TIMEOUT` / `LOCAL_TIMEOUT` | 退出其他实例，区分旧进程占用端口、网关未响应、隧道或路由超时。 |
+| HTTP 409 `DESKTOP_ROUTE_VERSION_MISMATCH` | 对齐客户端和服务端路由版本，勿通过放宽代理白名单排障。 |
+
+### 2.3 路由兼容
+
+代理路径和方法以 `packages/commercial/src/http/desktopInternalDispatch.ts` 为准。变更后用
+`node_modules/.bin/tsx apps/desktop/scripts/sync-desktop-routes.ts` 生成 `apps/desktop/src/host/desktopRouteContract.mjs`，勿手改两份。
+切本机时请求携带 `route_contract`；Master 代理另送 `x-openclaude-desktop-route-version`。服务端允许旧客户端省略版本；
+当前客户端仅把旧服务端**缺省**的路由版本当作 v1，不接受显式冲突、空值或其他设备的确认。切回云端不要求本机版本协商。
+该兼容规则不适用于本机健康回执：缺失或过期的回执不能就绪。
 
 ## 3. Electron 安全模型
 
@@ -65,7 +62,7 @@ master、dist 或 egress 部署。安装包通过 GitHub Actions artifact；正�
 
 主窗口必须同时满足：
 
-- packaged app 固定加载 `https://claudeai.chat/`，不接受环境变量、argv 或配置文件改写。
+- 产品页锁定当前受信服务器配置的 origin；更换实例重建产品视图，不从任意启动参数切站。
 - `contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`、
   `webSecurity: true`、`allowRunningInsecureContent: false`。
 - 不注入通用 preload，不把文件系统、shell、进程或任意 IPC 暴露给远端 renderer。
@@ -100,61 +97,50 @@ master、dist 或 egress 部署。安装包通过 GitHub Actions artifact；正�
 不能每次启动清空 cookie、IndexedDB、localStorage 或 Service Worker；这样会破坏登录恢复、
 长会话镜像和 V5 自带前端更新握手。桌面壳升级与 Web dist 更新是两条独立版本轴。
 
-首版不接 `electron-updater`。正式接入时必须要求 HTTPS、签名校验、不可变版本产物和受保护发布
-权限，且更新失败不能删除用户 profile。
+桌面端支持检查更新；仅接受匹配受信站点、平台与架构的升级，核验下载哈希并由用户确认安装。
+升级失败不得删除用户 profile。下载哈希不能代替发行者签名。
 
-## 4. 本地开发与 macOS 验证
+## 4. 本地开发与验证
 
-要求 Node.js `22.12.0` 或更高兼容版本：
-
-```bash
-npm --prefix packages/desktop ci
-npm --prefix packages/desktop run check
-npm --prefix packages/desktop start
-```
-
-离线主进程 smoke：
+仓库根目录，Node.js 22.12.0 或更高兼容版本，OpenSSL。根依赖用于构建和跨包验证，Electron 使用独立 lockfile。以下示例为 Bash：
 
 ```bash
-npm --prefix packages/desktop start -- --smoke-test
+npm ci
+npm --prefix apps/desktop ci
+npm --prefix apps/desktop run build:gateway
+node --check apps/desktop/dist/desktop-gateway/index.mjs
+npm --prefix apps/desktop run typecheck
+npm --prefix apps/desktop run test:conformance
+npm --prefix apps/desktop run check
+node_modules/.bin/tsx --test packages/commercial/src/__tests__/desktopRouteContract.test.ts
+node_modules/.bin/tsx --test packages/gateway/src/__tests__/{desktopNativeContext,desktopWorkspaceEnv,desktopProjectRoots}.test.ts
 ```
 
-`--smoke-test` 的契约是 Electron `app.whenReady()` 后创建一个隐藏的沙箱窗口，只加载本地
-`about:blank`，收到 `did-finish-load` 后退出 0。因此它不依赖公网、DNS 或生产服务可用性；
-应用内另有 10 秒兜底，CI 再施加 30 秒硬超时。
-
-macOS 还可验证当前平台 unpacked 打包结构：
+独立网关首轮（测试夹具必须留在安装包外）：
 
 ```bash
-npm --prefix packages/desktop run pack
+fixture="$(mktemp -d)/desktop-turn-relay.mjs"
+node_modules/.bin/esbuild apps/desktop/test/fixtures/desktop-turn-relay.mjs --bundle --platform=node --format=esm --outfile="$fixture"
+node apps/desktop/scripts/smoke-installed-turn.mjs apps/desktop/dist/desktop-gateway/index.mjs "$fixture"
 ```
 
-macOS 能证明纯策略单测、主进程语法、Electron 生命周期与 asar/files 配置；不能证明 NSIS、
-Windows 快捷方式、安装目录权限、卸载、代码签名或 SmartScreen。
+Windows 安装后，将首个脚本参数换成安装目录内 `resources/app.asar.unpacked/dist/desktop-gateway/index.mjs` 的绝对路径。
+脚本使用相邻的 Host 模块、实际网关、回环 WebSocket、双向 TLS 和临时文件，模拟身份、上游模型与审批选择；验证未绑定和绑定两种首轮、允许与拒绝写入、读回、越界拒绝、文本及结束帧。
+它由 Node 启动，不覆盖 Electron 登录、真实设备隧道、真人审批或线上推理。
 
-## 5. Windows CI
+有图形环境时运行 `npm --prefix apps/desktop run smoke` 检查离线双视图；
+`npm --prefix apps/desktop start` 启动开发客户端。构建目标平台安装包用 `dist:win` 或 `dist:mac`。
 
-Workflow：`.github/workflows/v5-desktop.yml`（同时覆盖 Windows NSIS 与 macOS DMG/ZIP，支持 `desktop-v*` Tag 发布轨）。
+## 5. 构建与发布范围
 
-触发与门禁：
+`.github/workflows/v5-desktop.yml` 对命中路径的主干 PR、push 及 `desktop-v*` 标签运行；`Desktop app gate` 汇总以下检查：
 
-- PR/push 目标为 V5 server canonical 或 Windows app canonical 时，稳定产出唯一的
-  `Windows app gate` context，避免 branch/path filter 让 required check 永久 pending。
-- Windows app canonical 的每个 PR/push 都构建 installer；V5 server canonical 只有命中桌面包、
-  本文或 workflow 时才构建，其余改动由 scope job 明确跳过 installer 后让 gate 通过。
-- workflow 不声明 `workflow_dispatch`：它不在仓库默认分支，不能把不可用的手动入口写成承诺。
+- 契约与构建：类型、客户端一致性、桌面代理与服务端 mTLS 路由矩阵；打包网关语法和模拟首轮。
+- Windows：独立安装依赖、测试、NSIS、解包后双视图和 Host IPC 冒烟、静默安装、已安装程序冒烟及上述首轮、卸载、SHA-256。
+- macOS：DMG/ZIP，匹配构建机架构的冒烟及哈希。不能据此推断 Windows 真机已验收。
 
-需要构建时，流水线在 `windows-latest`、Node `22.12.0` 上执行：
-
-1. 用桌面独立 lockfile 执行 `npm ci`。
-2. 执行纯策略/语法检查 `npm run check`。
-3. 以 electron-builder 构建 Windows x64 NSIS。
-4. 启动 `release/win-unpacked/Aurora.exe --smoke-test`，30 秒未退出即强杀并判红。
-5. 对唯一的 `Aurora-Setup-*.exe` 生成 `SHA256SUMS.txt`。
-6. 上传 installer、blockmap/metadata（若生成）和 SHA-256，保留 14 天。
-
-该 workflow 当前在所有触发方式下都设置 `CSC_IDENTITY_AUTO_DISCOVERY=false`，产物名含
-`unsigned`，只用于内测。它不读取任何签名 secret，也不会发布 GitHub Release。
+仅标签在门禁通过后进入 Release；个人版使用站点专属预发布标签，不接管 Latest，详见[安装包与默认站点](../apps/desktop/README.md#安装包与默认站点)。
+纯桌面改动不部署服务端。共享网关或服务端也有变动时，须分别验证对应交付：服务端上线不会替换用户已安装的本机网关。
 
 ## 6. 验收矩阵
 
@@ -162,8 +148,9 @@ Workflow：`.github/workflows/v5-desktop.yml`（同时覆盖 Windows NSIS 与 ma
 | --- | --- | --- |
 | 纯策略 | URL、外链、OAuth、权限、下载文件名 | 正反例单测均通过，未知输入 fail-closed |
 | macOS 本地 | `check`、离线 `--smoke-test`、当前平台 `pack` | 零公网依赖，进程退出 0，包结构完整 |
-| Windows CI | 独立 `npm ci`、check、NSIS、unpacked smoke、SHA-256 | 30 分钟 job 内全部通过，installer 恰好一个 |
+| Windows CI | 独立 `npm ci`、check、NSIS、unpacked smoke、SHA-256 | 安装后模拟首轮通过，installer 恰好一个 |
 | Windows 10/11 真机 | 安装、启动、快捷方式、卸载 | 普通用户可安装；卸载不误删浏览器/其他应用数据 |
+| 本机执行 | [真实账号验收清单](../apps/desktop/docs/desktop-local-mode-manual-test.md) | 绑定与未绑定首轮、读写、拒绝、隔离、重连和升级分别留证 |
 | 登录 | 密码登录、刷新恢复、退出、LinuxDo OAuth | callback 回到同一 Electron session，重启仍保持预期登录态 |
 | 连接器 | GitHub 与至少一个动态 OAuth connector | 隔离授权窗完成往返，主窗口不获得跨源桌面能力 |
 | 核心聊天 | 新建会话、流式回复、停止、重连、长会话恢复 | REST/WS 正常，无空白回复或重复 turn |
@@ -180,7 +167,8 @@ CI 当前生成的是未签名内测包。Windows 会显示“未知发布者”
 内测人员必须从受控 CI run 下载，并对照同一 artifact 内 `SHA256SUMS.txt`：
 
 ```powershell
-Get-FileHash .\Aurora-Setup-<version>-x64.exe -Algorithm SHA256
+# 将路径替换为本次下载的安装包
+Get-FileHash -LiteralPath '.\Clarvy-Setup-<version>-x64.exe' -Algorithm SHA256
 ```
 
 ## 8. 正式签名前置条件

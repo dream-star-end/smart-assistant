@@ -1,10 +1,12 @@
 import { spawn } from 'node:child_process'
+import { setTimeout as delay } from 'node:timers/promises'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { FORBIDDEN_GATEWAY_ENV, LOCAL_BRIDGE_HEADER_CANON, createLahToken, stripForbiddenGatewayEnv } from './tokens.mjs'
+import { FORBIDDEN_GATEWAY_ENV, randomHex, createLahToken, stripForbiddenGatewayEnv } from './tokens.mjs'
 import { DESKTOP_EXEC_ENV_ENGINES, buildDesktopExecGatewayEnv } from './desktopGatewayProfile.mjs'
+import { desktopBaseEnvironment, desktopStartupFailure, verifyGatewayHealth } from './desktopExecution.mjs'
 
 export const GATEWAY_PORT = 18789
 export const FILE_PROXY_CAP = 'file-proxy-v1'
@@ -13,6 +15,7 @@ export const BUNDLED_GATEWAY_REL_PATH = path.join('dist', 'desktop-gateway', 'in
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const DEFAULT_DESKTOP_ROOT = path.resolve(HERE, '../..')
+const PACKAGED_ROOT = /(?:^|[\\/])app\.asar(?:\.unpacked)?(?:[\\/]|$)/i
 
 export function resolveBundledGatewayEntry({
   baseDir = DEFAULT_DESKTOP_ROOT,
@@ -22,7 +25,8 @@ export function resolveBundledGatewayEntry({
 } = {}) {
   const searched = []
   const explicit = typeof env?.OPENCLAUDE_GATEWAY_ENTRY === 'string' ? env.OPENCLAUDE_GATEWAY_ENTRY.trim() : ''
-  if (explicit) {
+  // A developer override is not a replacement for the gateway in an installer.
+  if (explicit && !PACKAGED_ROOT.test(baseDir)) {
     searched.push(explicit)
     if (existsSync(explicit)) {
       return { entryPath: explicit, source: 'env', searched }
@@ -56,6 +60,7 @@ function killProcessTree(pid, signal = 'SIGTERM') {
   if (process.platform === 'win32') {
     try {
       const killer = spawn('taskkill', ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true })
+      killer.once('error', () => { try { process.kill(pid) } catch { /* exited */ } })
       killer.unref?.()
     } catch { /* */ }
     return
@@ -107,7 +112,7 @@ export function buildGatewayEnv({
 }) {
   const resolvedMasterPort = Number(masterProxyPort) || 18792
   const env = stripForbiddenGatewayEnv({
-    ...baseEnv,
+    ...desktopBaseEnvironment(baseEnv),
     ...extraEnv,
     OPENCLAUDE_LOCAL_BRIDGE_TOKEN: localBridgeToken,
     OPENCLAUDE_GATEWAY_BIND: gatewayBind,
@@ -181,19 +186,22 @@ export function assertGatewayEnvSafe(env, { allowTrustedAuthority = false } = {}
   }
 }
 
-function getJson(url, headers = {}, timeoutMs = 2_000) {
+function getJson(url, signal, deadline) {
   return new Promise((resolve, reject) => {
-    const req = http.get(url, { headers }, (res) => {
+    // An idle timeout alone never fires on a trickling or oversized response.
+    const timeout = AbortSignal.timeout(Math.max(1, Math.min(2_000, deadline - Date.now())))
+    const req = http.get(url, { agent: false, signal: AbortSignal.any([signal, timeout]) }, (res) => {
       const chunks = []
-      res.on('data', (c) => chunks.push(c))
-      res.on('end', () => {
-        const raw = Buffer.concat(chunks).toString('utf8')
-        resolve({ status: res.statusCode, raw, headers: res.headers })
+      let size = 0
+      res.on('error', reject)
+      res.on('data', c => {
+        size += c.length
+        if (size > 256 * 1024) return req.destroy(new Error('healthz too large'))
+        chunks.push(c)
       })
-    })
-    req.setTimeout(timeoutMs, () => {
-      req.destroy()
-      reject(new Error('healthz timeout'))
+      res.on('end', () => {
+        resolve({ status: res.statusCode, raw: Buffer.concat(chunks).toString('utf8'), headers: res.headers })
+      })
     })
     req.on('error', reject)
   })
@@ -244,11 +252,15 @@ export function createGatewayProcess({
   onGatewayState,
 }) {
   const effectiveBroker = broker || gatewayBroker || null
-  let child = null
-  let brokerHandle = null
-  let brokerExited = false
-  let brokerExitWaiters = []
-  let stopped = true
+  // The bootstrap overlay also exposes OPENCLAUDE_GATEWAY_ENTRY as a command.
+  // In an installed app neither representation can bypass the embedded bundle.
+  const packaged = PACKAGED_ROOT.test(DEFAULT_DESKTOP_ROOT)
+  const launchCommand = packaged ? undefined : command
+  // Each process owns its boot proof, cancellation, and exit promise. A late
+  // exit (or health response) must never mutate the state of a replacement.
+  let active = null
+  let draining = Promise.resolve()
+  let generation = 0
   let degraded = false
   let degradedReason = null
   let restartTimer = null
@@ -259,7 +271,7 @@ export function createGatewayProcess({
   const spawnLog = []
 
   function resolveEntryPath() {
-    if (typeof gatewayEntry === 'string' && gatewayEntry.trim()) {
+    if (!packaged && typeof gatewayEntry === 'string' && gatewayEntry.trim()) {
       return gatewayEntry.trim()
     }
     const resolved = resolveEntry({ env: baseEnv })
@@ -270,55 +282,102 @@ export function createGatewayProcess({
     throw err
   }
 
-  function scheduleRestart() {
-    if (stopped || restartTimer) return
+  function unavailable(error) {
+    onGatewayState?.({
+      running: false, executionReady: false, port: gatewayPort, degraded,
+      ...(error ? { code: error.code || 'GATEWAY_UNAVAILABLE', error: error.message } : {}),
+    })
+  }
+
+  function scheduleRestart(owner) {
+    if (generation !== owner || restartTimer) return
     restartTimer = setTimeout(() => {
       restartTimer = null
-      if (stopped) return
+      if (generation !== owner) return
       backoff = Math.min(maxBackoffMs, backoff * 2)
-      void Promise.resolve()
-        .then(() => spawnChild())
-        .then(() => waitHealthy())
-        .catch((err) => {
-          onGatewayState?.({ running: false, port: gatewayPort, error: err?.message || String(err) })
-        })
+      // Only an unexpected exit *after* readiness may initiate recovery.
+      // Failed preflight is terminal: retrying a broken profile won't fix it.
+      void launch().catch(() => {})
     }, backoff)
     restartTimer.unref?.()
   }
 
-  async function waitHealthy() {
-    const deadline = Date.now() + healthzTimeoutMs
-    let lastErr = null
-    while (Date.now() < deadline) {
-      if (stopped) throw new Error('gateway stopped')
-      try {
-        const result = await getJson(`http://127.0.0.1:${gatewayPort}${healthzPath}`, {
-          [LOCAL_BRIDGE_HEADER_CANON]: localBridgeToken,
-        })
-        if (result.status === 200) {
-          if (healthzHasFileProxy(result.raw)) {
-            degraded = true
-            degradedReason = 'file-proxy-v1'
-            onDegraded?.({ reason: 'file-proxy-v1', body: result.raw.slice(0, 200) })
-          } else {
-            degraded = false
-            degradedReason = null
-          }
-          onGatewayState?.({ running: true, port: gatewayPort, degraded })
-          return result
-        }
-        lastErr = new Error(`healthz HTTP ${result.status}`)
-      } catch (err) {
-        lastErr = err
-      }
-      await new Promise((r) => setTimeout(r, 80))
+  function exited(run, code, signal, spawnError) {
+    if (run.finished) return
+    run.finished = true
+    run.resolveExit()
+    if (active !== run) return
+    const failure = desktopStartupFailure(code)
+    const err = failure
+      ? Object.assign(new Error(failure.message), { code: failure.code })
+      : spawnError || Object.assign(new Error(`本机服务意外退出（${code ?? signal ?? 'unknown'}）`), { code: 'GATEWAY_EXITED' })
+    run.abort.abort(err)
+    onExit?.({ code, signal, pid: run.handle?.pid })
+    if (run.ready && active === run) {
+      active = null
+      unavailable(err)
+      if (!failure) scheduleRestart(run.id)
     }
-    const err = lastErr || new Error('gateway healthz failed')
-    onGatewayState?.({ running: false, port: gatewayPort, error: err.message })
-    throw err
   }
 
-  async function spawnChild() {
+  async function terminate(run) {
+    if (run.finished || !run.handle) return
+    if (run.broker) {
+      try { Promise.resolve(run.handle.kill()).catch(() => {}) } catch { /* already exited */ }
+      await waitForExit(run, 600)
+    } else if (run.handle.pid) {
+      killProcessTree(run.handle.pid)
+      await waitForExit(run, 400)
+      // ChildProcess.killed means a signal was sent, not that it exited.
+      if (!run.finished) {
+        killProcessTree(run.handle.pid, 'SIGKILL')
+        await waitForExit(run, 200)
+      }
+    }
+  }
+
+  async function waitForExit(run, ms) {
+    let timer
+    try {
+      await Promise.race([run.exited, new Promise(resolve => { timer = setTimeout(resolve, ms) })])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  async function waitHealthy(run) {
+    const signal = run.abort.signal
+    const deadline = Date.now() + healthzTimeoutMs
+    while (Date.now() < deadline) {
+      signal.throwIfAborted()
+      let result
+      try {
+        // Do not send bridge credentials to an unverified listener.
+        result = await getJson(`http://127.0.0.1:${gatewayPort}${healthzPath}`, signal, deadline)
+      } catch {
+        signal.throwIfAborted()
+      }
+      signal.throwIfAborted()
+      if (result?.status === 200) {
+        if (healthzHasFileProxy(result.raw)) {
+          degraded = true
+          degradedReason = FILE_PROXY_CAP
+          onDegraded?.({ reason: FILE_PROXY_CAP })
+          throw Object.assign(new Error('本机网关错误启用了云端文件代理，请重启客户端。'), { code: 'GATEWAY_FILE_PROXY' })
+        }
+        const check = verifyGatewayHealth(result.raw, run.bootId)
+        if (!check.ok) throw Object.assign(new Error(check.message), { code: check.code })
+        run.ready = true
+        onGatewayState?.({ running: true, executionReady: true, bootId: run.bootId, port: gatewayPort, degraded: false })
+        return result
+      }
+      const remaining = deadline - Date.now()
+      if (remaining > 0) await delay(Math.min(80, remaining), undefined, { signal }).catch(() => signal.throwIfAborted())
+    }
+    throw Object.assign(new Error('本机网关自检超时，请重试。'), { code: 'GATEWAY_HEALTH_TIMEOUT' })
+  }
+
+  async function spawnChild(run) {
     const env = buildGatewayEnv({
       baseEnv,
       localBridgeToken,
@@ -335,44 +394,38 @@ export function createGatewayProcess({
       userId,
       extraEnv: currentExtraEnv,
     })
+    // Windows de-duplicates env keys case-insensitively at spawn.
+    for (const key of Object.keys(env)) {
+      if (key.toUpperCase() === 'OC_DESKTOP_BOOT_ID') delete env[key]
+    }
+    env.OC_DESKTOP_BOOT_ID = run.bootId
     assertGatewayEnvSafe(env, { allowTrustedAuthority: true })
     lastEnv = env
 
-    if (!command && effectiveBroker && typeof effectiveBroker.spawn === 'function') {
+    if (!launchCommand && effectiveBroker && typeof effectiveBroker.spawn === 'function') {
       const entryPath = resolveEntryPath()
-      brokerExited = false
-      brokerExitWaiters = []
-      const handle = await effectiveBroker.spawn({
-        entryPath,
-        env,
-        cwd: currentCwd || undefined,
+      const signal = run.abort.signal
+      run.broker = true
+      const pending = Promise.resolve(effectiveBroker.spawn({
+        entryPath, env, cwd: currentCwd || undefined, signal,
+      })).then(async handle => {
+        if (signal.aborted) {
+          // Custom brokers may ignore cancellation and still return a process.
+          await handle.kill()
+          return
+        }
+        run.handle = handle
+        handle.onExit(info => exited(run, info?.code ?? null, info?.signal ?? null))
       })
-      brokerHandle = handle
-      const pid = handle?.pid ?? null
+      await Promise.race([pending, run.cancelled])
+      signal.throwIfAborted()
+      const pid = run.handle.pid ?? null
       spawnLog.push({ pid, at: Date.now(), mode: 'broker', entryPath, envKeys: Object.keys(env).sort() })
       onSpawn?.({ pid, env, mode: 'broker', entryPath })
-      handle?.onExit?.((info = {}) => {
-        const code = info.code ?? null
-        const signal = info.signal ?? null
-        if (brokerHandle === handle) {
-          brokerExited = true
-          brokerHandle = null
-        }
-        const waiters = brokerExitWaiters
-        brokerExitWaiters = []
-        for (const resolve of waiters) resolve()
-        onExit?.({ code, signal, pid })
-        onGatewayState?.({
-          running: false,
-          port: gatewayPort,
-          ...(code && code !== 0 ? { error: `gateway exited (${code})` } : {}),
-        })
-        scheduleRestart()
-      })
-      return handle
+      return
     }
 
-    let cmd = command || execPath
+    let cmd = packaged ? undefined : launchCommand || execPath
     let childArgs = args
     if (!cmd) {
       const entryPath = resolveEntryPath()
@@ -388,87 +441,71 @@ export function createGatewayProcess({
     const spawned = spawn(cmd, childArgs, {
       env,
       cwd: currentCwd || undefined,
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: 'ignore',
       windowsHide: true,
       detached: process.platform !== 'win32',
     })
-    child = spawned
+    run.handle = spawned
+    spawned.once('error', err => exited(run, null, null, err))
+    spawned.once('exit', (code, signal) => exited(run, code, signal))
     spawnLog.push({ pid: spawned.pid, at: Date.now(), mode: 'spawn', envKeys: Object.keys(env).sort() })
     onSpawn?.({ pid: spawned.pid, env, mode: 'spawn' })
-    spawned.on('exit', (code, signal) => {
-      onExit?.({ code, signal, pid: spawned.pid })
-      if (child === spawned) child = null
-      onGatewayState?.({
-        running: false,
-        port: gatewayPort,
-        ...(code && code !== 0 ? { error: `gateway exited (${code})` } : {}),
-      })
-      scheduleRestart()
-    })
-    spawned.stderr?.on('data', () => {})
-    spawned.stdout?.on('data', () => {})
-    return spawned
   }
 
-  async function stop() {
-    stopped = true
-    if (restartTimer) {
-      clearTimeout(restartTimer)
-      restartTimer = null
+  async function failRun(run, err) {
+    if (active === run) {
+      active = null
+      run.abort.abort(err)
+      draining = terminate(run)
+      unavailable(err)
+      await draining
     }
-    if (brokerHandle) {
-      const currentHandle = brokerHandle
-      const exited = brokerExited
-        ? Promise.resolve()
-        : new Promise((resolve) => {
-            brokerExitWaiters.push(resolve)
-          })
-      try { await currentHandle.kill?.() } catch { /* */ }
-      await Promise.race([exited, new Promise((r) => setTimeout(r, 600))])
-      brokerHandle = null
-      brokerExited = true
-      brokerExitWaiters = []
-    }
-    const current = child
-    const pid = current?.pid
-    if (pid) {
-      const exited = new Promise((resolve) => {
-        if (!current.exitCode && current.exitCode !== 0 && current.killed !== true) {
-          current.once('exit', () => resolve())
-        } else resolve()
-      })
-      if (process.platform === 'win32') {
-        killProcessTree(pid)
-        try { current.kill() } catch { /* */ }
-      } else {
-        try { process.kill(-pid, 'SIGTERM') } catch { /* */ }
-        try { current.kill('SIGTERM') } catch { /* */ }
-      }
-      const timer = new Promise((r) => setTimeout(r, 400))
-      await Promise.race([exited, timer])
-      if (current.exitCode == null && !current.killed) {
-        if (process.platform === 'win32') killProcessTree(pid)
-        else {
-          try { process.kill(-pid, 'SIGKILL') } catch { /* */ }
-          try { current.kill('SIGKILL') } catch { /* */ }
-        }
-        await Promise.race([exited, new Promise((r) => setTimeout(r, 200))])
-      }
-    }
-    child = null
-    onGatewayState?.({ running: false, port: gatewayPort })
+    throw err
   }
 
-  async function start() {
-    stopped = false
+  function launch() {
+    const run = { id: ++generation, abort: new AbortController(), bootId: randomHex(16) }
+    run.exited = new Promise(resolve => { run.resolveExit = resolve })
+    run.cancelled = new Promise(resolve => run.abort.signal.addEventListener('abort', resolve, { once: true }))
+    active = run
+    degraded = false
+    degradedReason = null
+    run.starting = draining.then(async () => {
+      run.abort.signal.throwIfAborted()
+      const timer = setTimeout(() => {
+        const error = Object.assign(new Error('本机服务启动超时，请重试。'), { code: 'GATEWAY_BROKER_TIMEOUT' })
+        run.abort.abort(error)
+      }, healthzTimeoutMs)
+      try {
+        await spawnChild(run)
+      } finally {
+        clearTimeout(timer)
+      }
+      return waitHealthy(run)
+    }).catch(err => failRun(run, err))
+    return run.starting
+  }
+
+  function stop() {
+    generation++
+    clearTimeout(restartTimer)
+    restartTimer = null
+    const run = active
+    if (run) {
+      active = null
+      run.abort.abort(Object.assign(new Error('本机服务已停止'), { code: 'GATEWAY_STOPPED' }))
+      if (run.handle) draining = terminate(run)
+      unavailable()
+    }
+    return draining
+  }
+
+  function start() {
+    if (active) return active.starting
+    clearTimeout(restartTimer)
+    restartTimer = null
     backoff = restartBackoffMs
-    try {
-      await spawnChild()
-      await waitHealthy()
-    } catch (err) {
-      onGatewayState?.({ running: false, port: gatewayPort, error: err?.message || String(err) })
-      throw err
-    }
+    return launch()
   }
 
   function updateSpawnOptions({ cwd: nextCwd, extraEnv: nextExtraEnv } = {}) {
@@ -478,14 +515,14 @@ export function createGatewayProcess({
     }
   }
 
-  async function restart() {
-    await stop()
-    await start()
+  function restart() {
+    stop()
+    return start()
   }
 
   return {
     get pid() {
-      return brokerHandle?.pid ?? child?.pid ?? null
+      return active?.handle?.pid ?? null
     },
     get degraded() {
       return degraded
@@ -503,7 +540,11 @@ export function createGatewayProcess({
     stop,
     restart,
     updateSpawnOptions,
-    waitHealthy,
+    waitHealthy() {
+      const run = active
+      if (!run) return Promise.reject(new Error('gateway stopped'))
+      return run.ready ? waitHealthy(run).catch(err => failRun(run, err)) : run.starting
+    },
     killProcessTree,
   }
 }

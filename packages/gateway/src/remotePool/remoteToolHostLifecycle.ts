@@ -22,7 +22,7 @@ import type { Cc5FinanceTerminalOutcome } from '../cc5Finance.js'
 import type { TurnParams } from '../engine/engineAdapter.js'
 import type { PermissionRequest } from '../engine/engineEvents.js'
 import { resolveEngineRemoteContextBuilder, type EngineCreateOpts } from '../engine/registry.js'
-import { isDesktopProjectRoot } from '../engineCwd.js'
+import { isDesktopTurnWorkspace } from '../engineCwd.js'
 import {
   DesktopNodeToolHost,
   isDesktopExecEnvEnabled,
@@ -414,12 +414,12 @@ export async function spawnOrClaimLaneToolHost(input: {
     const root = join(input.executionRoot, `remotev4-${input.driverId}-${lifecycleId}`)
     await mkdir(root, { recursive: true })
     const desktopEnv: NodeJS.ProcessEnv = { ...input.baseEnv, ...input.env }
-    // A bound local project folder (the turn's engine cwd) is this lane's
-    // primary root, over the device-wide OPENCLAUDE_ENGINE_CWD.
-    const projectCwd = isDesktopProjectRoot(input.profile.cwd, desktopEnv) ? input.profile.cwd : undefined
+    // Never redirect an isolated session's relative writes to the first
+    // authorized folder just because the device also has a legacy default.
+    const turnCwd = isDesktopTurnWorkspace(input.profile.cwd, desktopEnv) ? input.profile.cwd : undefined
     const host = new DesktopNodeToolHost(input.profile, input.onPermission, desktopEnv, {
       maxResultBytes: REMOTE_V4_TOOL_RESULT_MAX_BYTES,
-      ...(projectCwd ? { cwd: projectCwd } : {}),
+      ...(turnCwd ? { cwd: turnCwd } : {}),
     })
     return { root, host }
   }

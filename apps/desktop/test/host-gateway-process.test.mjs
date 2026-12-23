@@ -165,8 +165,9 @@ test('healthz advertising file-proxy-v1 marks the gateway degraded', { timeout: 
     extraEnv: { STUB_HEALTHZ_CAPS: 'durable-turn-dispatch-v1,file-proxy-v1' },
     onDegraded: (info) => alarms.push(info),
   })
-  await proc.start()
+  await assert.rejects(proc.start(), { code: 'GATEWAY_FILE_PROXY' })
   try {
+    assert.equal(proc.pid, null)
     assert.equal(proc.degraded, true)
     assert.equal(proc.degradedReason, 'file-proxy-v1')
     assert.ok(alarms.length >= 1)
@@ -175,7 +176,7 @@ test('healthz advertising file-proxy-v1 marks the gateway degraded', { timeout: 
   }
 })
 
-test('resolveBundledGatewayEntry prefers OPENCLAUDE_GATEWAY_ENTRY, then app.asar.unpacked, then dist', () => {
+test('resolveBundledGatewayEntry keeps overrides for development but pins installed apps to their bundle', () => {
   const customGw = path.join('/opt', 'custom', 'gw.mjs')
   const unpackedGw = path.join('/app', 'resources', 'app.asar.unpacked', 'dist', 'desktop-gateway', 'index.mjs')
   const distGw = path.join('/repo', 'apps', 'desktop', 'dist', 'desktop-gateway', 'index.mjs')
@@ -192,11 +193,16 @@ test('resolveBundledGatewayEntry prefers OPENCLAUDE_GATEWAY_ENTRY, then app.asar
 
   const fromAsar = resolveBundledGatewayEntry({
     baseDir: path.join('/app', 'resources', 'app.asar'),
-    env: {},
+    env: { OPENCLAUDE_GATEWAY_ENTRY: customGw },
     existsSync: exists,
   })
   assert.equal(fromAsar.entryPath, unpackedGw)
   assert.equal(fromAsar.source, 'bundled')
+  assert.equal(resolveBundledGatewayEntry({
+    baseDir: path.join('/app', 'resources', 'app.asar.unpacked'),
+    env: { OPENCLAUDE_GATEWAY_ENTRY: customGw },
+    existsSync: candidate => candidate === customGw,
+  }).entryPath, null)
 
   const missing = resolveBundledGatewayEntry({
     baseDir: '/nope',
@@ -263,4 +269,185 @@ test('createGatewayProcess broker mode launches via broker, reaches healthz, sup
     await proc.stop()
     try { activeChild?.kill('SIGKILL') } catch { /* */ }
   }
+})
+
+function latch() {
+  let release
+  const promise = new Promise(resolve => { release = resolve })
+  return { promise, release }
+}
+
+// Use an actual listener so the tests cover the health transport as well as
+// cancellation and broker ownership. No provider calls or native dependencies.
+async function brokerFixture(t, respond, options = {}) {
+  const attempts = []
+  const states = []
+  const headers = []
+  const server = http.createServer((req, res) => {
+    headers.push(req.headers)
+    const body = {
+      ok: true,
+      desktopExecution: {
+        version: 1, routes: 1, bootId: attempts.at(-1).bootId,
+        workspace: true, nativeTools: true, authority: true,
+      },
+    }
+    if (respond) respond(body, res)
+    else res.end(JSON.stringify(body))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const proc = createGatewayProcess({
+    gatewayEntry: stubGateway,
+    gatewayPort: server.address().port,
+    localBridgeToken: createLocalBridgeToken(),
+    lahGwToken: createLahGwToken(),
+    lahToken: createLahToken(),
+    restartBackoffMs: 1,
+    extraEnv: { OC_DESKTOP_BOOT_ID: 'spoof', oc_desktop_boot_id: 'spoof' },
+    onGatewayState: state => states.push(state),
+    broker: {
+      spawn({ env }) {
+        assert.equal(Object.hasOwn(env, 'oc_desktop_boot_id'), false)
+        assert.match(env.OC_DESKTOP_BOOT_ID, /^[0-9a-f]{32}$/)
+        const handle = {
+          pid: attempts.length + 1, bootId: env.OC_DESKTOP_BOOT_ID, killed: false,
+          kill() { this.killed = true; this.exit({ code: 0 }) },
+          onExit(cb) { this.exit = cb },
+        }
+        attempts.push(handle)
+        return handle
+      },
+    },
+    ...options,
+  })
+  t.after(async () => {
+    await proc.stop()
+    server.closeAllConnections()
+    server.close()
+  })
+  return { attempts, states, headers, proc }
+}
+
+test('foreign or incomplete health responses fail closed without disclosing a bridge credential', async t => {
+  const cases = [
+    [body => { body.ok = false }, 'DESKTOP_HEALTH_FAILED'],
+    [body => { delete body.desktopExecution }, 'DESKTOP_PROTOCOL_MISMATCH'],
+    [body => { body.desktopExecution.bootId = 'stale' }, 'DESKTOP_BOOT_MISMATCH'],
+    [body => { body.desktopExecution.routes++ }, 'DESKTOP_PROTOCOL_MISMATCH'],
+    [body => { body.desktopExecution.nativeTools = false }, 'DESKTOP_TOOLS_UNAVAILABLE'],
+  ]
+  let mutate
+  const { attempts, states, headers, proc } = await brokerFixture(t, (body, res) => {
+    mutate(body)
+    res.end(JSON.stringify(body))
+  })
+  for (const [change, code] of cases) {
+    mutate = change
+    await assert.rejects(proc.start(), { code })
+    assert.equal(proc.pid, null)
+    assert.equal(states.at(-1).code, code)
+  }
+  assert.equal(attempts.length, cases.length)
+  assert.ok(attempts.every(a => a.killed))
+  assert.ok(states.every(s => !s.running && s.executionReady === false))
+  assert.ok(headers.every(h => !h['x-openclaude-local-bridge'] && !h.authorization))
+})
+
+test('stop cancels a probe; delayed exit and response cannot publish over a successor', async t => {
+  const firstResponse = latch()
+  const { attempts, states, proc } = await brokerFixture(t, (body, res) => {
+    if (attempts.length === 1) firstResponse.release(() => res.end(JSON.stringify(body)))
+    else res.end(JSON.stringify(body))
+  })
+  const old = assert.rejects(proc.start(), { code: 'GATEWAY_STOPPED' })
+  const flush = await firstResponse.promise
+  // Simulate a broker accepting termination but missing the exit notification.
+  attempts[0].kill = () => { attempts[0].killed = true }
+  const replacement = proc.restart()
+  await Promise.all([old, replacement, proc.start()])
+  assert.equal(attempts.length, 2)
+  assert.notEqual(attempts[0].bootId, attempts[1].bootId)
+  const count = states.length
+  flush()
+  attempts[0].exit({ code: 71 })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(proc.pid, attempts[1].pid)
+  assert.equal(attempts.length, 2)
+  assert.equal(states.length, count)
+  assert.equal(states.filter(s => s.executionReady).length, 1)
+  assert.deepEqual(states.at(-1), { running: true, executionReady: true, bootId: attempts[1].bootId, port: states.at(-1).port, degraded: false })
+})
+
+test('a late broker spawn after cancellation is disposed, never adopted', async () => {
+  const started = latch()
+  const handle = latch()
+  const killed = latch()
+  const proc = createGatewayProcess({
+    gatewayEntry: stubGateway,
+    broker: { spawn() { started.release(); return handle.promise } },
+  })
+  const stopped = assert.rejects(proc.start(), { code: 'GATEWAY_STOPPED' })
+  await started.promise
+  await proc.stop()
+  await stopped
+  handle.release({ pid: 1, kill: killed.release })
+  await killed.promise
+  assert.equal(proc.pid, null)
+})
+
+test('a stalled probe times out and disposes its owner', async t => {
+  const { proc, attempts, states } = await brokerFixture(t, (_body, res) => {
+    res.write('{"ok":')
+  }, { healthzTimeoutMs: 200 })
+  await assert.rejects(proc.start(), { code: 'GATEWAY_HEALTH_TIMEOUT' })
+  assert.equal(attempts[0].killed, true)
+  assert.equal(states.at(-1).executionReady, false)
+})
+
+test('unexpected exit recovers under a fresh boot; preflight errors do not loop', async t => {
+  const recovered = latch()
+  const failures = []
+  let ready = 0
+  const { proc, attempts } = await brokerFixture(t, null, {
+    onGatewayState(state) {
+      if (state.executionReady && ++ready === 2) recovered.release()
+      if (state.code) failures.push(state.code)
+    },
+  })
+  await proc.start()
+  attempts[0].exit({ code: 1 })
+  await recovered.promise
+  assert.notEqual(attempts[0].bootId, attempts[1].bootId)
+  attempts[1].exit({ code: 72 })
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(proc.pid, null)
+  assert.deepEqual(failures, ['GATEWAY_EXITED', 'DESKTOP_TOOLS_UNAVAILABLE'])
+  assert.equal(attempts.length, 2)
+})
+
+test('startup exit reports the actual workspace, tools or authority failure and does not retry', async t => {
+  const { proc, states, attempts } = await brokerFixture(t, () => {
+    attempts.at(-1).exit({ code: 70 + attempts.length })
+  })
+  for (const code of ['DESKTOP_WORKSPACE_UNAVAILABLE', 'DESKTOP_TOOLS_UNAVAILABLE', 'DESKTOP_AUTHORITY_UNAVAILABLE']) {
+    await assert.rejects(proc.start(), { code })
+    assert.equal(states.at(-1).code, code)
+    assert.equal(states.at(-1).executionReady, false)
+  }
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(attempts.length, 3)
+})
+
+test('revalidation cannot reuse a cached success after the listener changes', async t => {
+  let swapped = false
+  const { proc, states, attempts } = await brokerFixture(t, (body, res) => {
+    if (swapped) body.desktopExecution.bootId = 'another process'
+    res.end(JSON.stringify(body))
+  })
+  const health = await proc.start()
+  assert.equal(JSON.parse(health.raw).desktopExecution.bootId, attempts[0].bootId)
+  swapped = true
+  await assert.rejects(proc.waitHealthy(), { code: 'DESKTOP_BOOT_MISMATCH' })
+  assert.equal(attempts[0].killed, true)
+  assert.equal(states.at(-1).executionReady, false)
 })

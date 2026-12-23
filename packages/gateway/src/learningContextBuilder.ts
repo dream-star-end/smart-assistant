@@ -26,6 +26,7 @@ import {
   resolveActiveEfficiencyBrokerHook,
 } from './efficiencyHookConfig.js'
 import { decideEngineCwd, resolveDesktopWorkspaceDir } from './engineCwd.js'
+import { probeDesktopNativeContext } from './execEnv/desktopNativeContext.js'
 import { isDesktopExecEnvEnabled } from './execEnv/desktopNodeToolHelpers.js'
 import { renderCcbGoalPrompt } from './goalPrompt.js'
 import type { resolveMcpMemoryLaunch } from './mcpMemoryEntry.js'
@@ -47,17 +48,15 @@ import {
 import { type buildPromptContext, isRegisteredAssistantOrchestrator } from './promptSlots.js'
 import { persistRunContextSnapshot } from './runContextPersist.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
+import { buildCcbSessionSettings } from './subprocess/spawnEnvBuilder.js'
 import {
+  CCB_PLATFORM_DISALLOWED_TOOLS,
   type SubprocessRunnerOpts,
   assertOfficialCcSpawnPreconditions,
   resolveClaudeCodeLaunch,
   usesStaticFirstPromptLayout,
 } from './subprocessSpawnConfig.js'
-import { systemHelpEnvironment } from './systemHelpEnvironment.js'
-
-/** Never handed to a remote lane's container tool host: it makes no model calls. */
-const CC5_LANE_CREDENTIAL_ENV =
-  /^(?:ANTHROPIC_|CLAUDE_CODE_OAUTH|OPENAI_|GEMINI_|GOOGLE_API|NODE_OPTIONS$)|(?:_API_KEY|_AUTH_TOKEN|_SECRET)$/
+export { buildRemoteToolLaneEnv } from './subprocess/remoteToolContext.js'
 
 export interface LearningContextLogger {
   info(msg: string, meta?: Record<string, unknown>): void
@@ -446,6 +445,11 @@ function toMcpConfigEntry(srv: McpServerConfig): McpConfigEntry {
   }
 }
 
+/** Only remote tool lanes on the desktop have a built-in Node host instead of container MCPs. */
+export function isDesktopNativeToolContext(toolOnly: boolean): boolean {
+  return toolOnly && isDesktopExecEnvEnabled(process.env)
+}
+
 /**
  * Write `mcp-config.json` with built-in `openclaude-memory`, optional
  * credential-isolated `openclaude-remote-mcp`, and 3-layer merged user MCPs.
@@ -462,7 +466,9 @@ export function writeLearningMcpConfig(input: {
   engineEnv: Record<string, string>
   log: LearningContextLogger
 }): { mcpConfigFile?: string; delegateContextFile: string | null } {
-  const { sessionDir, opts, mcpLaunch } = input
+  const { sessionDir, opts } = input
+  const nativeDesktop = isDesktopNativeToolContext(input.toolOnly)
+  const mcpLaunch = nativeDesktop ? null : input.mcpLaunch
   const assistantOrchestrator =
     input.assistantOrchestrator ?? isRegisteredAssistantOrchestrator(opts.sessionKey)
   let delegateContextFile: string | null = null
@@ -518,14 +524,14 @@ export function writeLearningMcpConfig(input: {
         ...(opts.skillTrainRunId ? { OPENCLAUDE_SKILL_TRAIN_RUN_ID: opts.skillTrainRunId } : {}),
       },
     }
-  } else {
+  } else if (!nativeDesktop) {
     input.log.warn('mcp-memory entry not found, skipping built-in MCP', {
       sessionKey: opts.sessionKey,
     })
   }
 
   // Built-in: openclaude-remote-mcp (credential-isolated Remote MCP bridge)
-  if (!input.readOnly && !assistantOrchestrator && !opts.skillEvalMode && hasRemoteMcpBridgeEndpoint(process.env)) {
+  if (!nativeDesktop && !input.readOnly && !assistantOrchestrator && !opts.skillEvalMode && hasRemoteMcpBridgeEndpoint(process.env)) {
     try {
       const remoteMcpLaunch = resolveMcpRemoteBridgeLaunch(opts.config.auth.claudeCodePath, {
         fallback: input.toolOnly ? 'node-tsx' : 'npx-tsx',
@@ -563,61 +569,48 @@ export function writeLearningMcpConfig(input: {
 
   // DesktopNodeToolHost supplies native tools without an installed MCP sidecar.
   // Give prepareRemoteToolContext a real manifest even when the server list is empty.
-  if (Object.keys(mcpServers).length > 0 || (input.toolOnly && isDesktopExecEnvEnabled(process.env))) {
+  if (Object.keys(mcpServers).length > 0 || nativeDesktop) {
     const mcpPath = resolve(sessionDir, 'mcp-config.json')
-    writeFileSync(mcpPath, JSON.stringify({ mcpServers }, null, 2))
+    writeFileSync(mcpPath, JSON.stringify({ mcpServers }, null, 2), { mode: 0o600 })
     return { mcpConfigFile: mcpPath, delegateContextFile }
   }
   return { delegateContextFile }
 }
 
-export function buildRemoteToolLaneEnv(input: {
-  opts: SubprocessRunnerOpts
-  workingDir: string
-  mcpConfigFile: string
-  settingsFile: string
-  disallowedTools: readonly string[]
-}): {
-  env: Record<string, string>
-  profile: {
-    cwd: string
-    mcpConfigPath: string
-    settingsPath: string
-    disallowedTools: string[]
-  }
-} {
-  const laneEnv: Record<string, string> = {}
-  for (const [key, value] of Object.entries(process.env)) {
-    if (
-      value !== undefined &&
-      !CC5_LANE_CREDENTIAL_ENV.test(key) &&
-      !key.startsWith('OPENCLAUDE_TOOL_BROKER_') &&
-      !key.startsWith('OC_TOOL_BROKER_')
-    ) {
-      laneEnv[key] = value
-    }
-  }
-  Object.assign(laneEnv, {
-    OC_SESSION_KEY: input.opts.sessionKey,
-    OPENCLAUDE_SESSION_KEY: input.opts.sessionKey,
-    OPENCLAUDE_AGENT_ID: input.opts.agentId,
-    OC_AGENT_ID: input.opts.agentId,
-    OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE: input.opts.systemHelpContextFile ?? '',
-    ...systemHelpEnvironment(input.opts.systemHelpContextFile, input.opts.config.gateway?.port),
-    ...identityCompatEnvironment(input.opts.identityCompat),
-    IS_SANDBOX: '1',
-    CLAUDE_CODE_DISABLE_CRON: '1',
-    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
-  })
-  return {
-    env: laneEnv,
-    profile: {
-      cwd: input.workingDir,
-      mcpConfigPath: input.mcpConfigFile,
-      settingsPath: input.settingsFile,
-      disallowedTools: [...input.disallowedTools],
+/**
+ * Desktop entrypoint only, before createGateway. Exercise the same manifest and settings
+ * writers as a turn, without creating a session, issuing credentials, or contacting a model.
+ * A read-only manifest excludes private MCP configuration from the disposable probe.
+ */
+export async function verifyDesktopNativeToolContext(input: {
+  workspaceDir: string
+  config: OpenClaudeConfig
+}): Promise<void> {
+  await probeDesktopNativeContext({
+    env: process.env,
+    workspaceDir: input.workspaceDir,
+    disallowedTools: CCB_PLATFORM_DISALLOWED_TOOLS,
+    prepare: async (sessionDir, cwd) => {
+      const log = { info() {}, warn() {} }
+      const sessionKey = 'desktop:local:preflight'
+      const agentId = 'main'
+      const { config } = input
+      const manifest = writeLearningMcpConfig({
+        sessionDir, opts: { config, agentId, sessionKey, agentBaseDir: cwd },
+        effectiveProvider: config.provider, allowedMcpIds: null, mcpLaunch: null,
+        readOnly: true, toolOnly: true, engineEnv: {}, log,
+      })
+      // No registered session broker may be invoked for this synthetic context.
+      if (isEfficiencyBrokerHookRequired()) throw new Error('DESKTOP_PREFLIGHT_AFTER_START')
+      const settings = await setupCcbBrokerHookAndSettings({
+        sessionDir, sessionKey, agentId, getGatewayPort: () => config.gateway.port,
+        readOnly: true, hermeticNoTools: false, workspaceCwd: cwd,
+        prevSlotPath: null, revokePrev() {}, buildSessionSettings: buildCcbSessionSettings, log,
+      })
+      if (!manifest.mcpConfigFile || !settings.settingsFile) throw new Error('CC5_TOOL_CONTEXT_UNAVAILABLE')
+      return { mcpConfigPath: manifest.mcpConfigFile, settingsPath: settings.settingsFile }
     },
-  }
+  })
 }
 
 export async function setupCcbBrokerHookAndSettings(input: {

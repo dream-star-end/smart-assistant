@@ -186,10 +186,10 @@ export function createHostSupervisor({
         env: raw.env && typeof raw.env === 'object' ? raw.env : {},
         cwd: typeof raw.cwd === 'string' && raw.cwd ? raw.cwd : undefined,
       })
-      const entry = { requestId, handle }
+      const entry = { requestId, handle, bootId: raw.env?.OC_DESKTOP_BOOT_ID, stopping: false }
       activeGateway = entry
       const port = Number(raw.env?.OPENCLAUDE_GATEWAY_PORT) || undefined
-      onGatewayState?.({ running: true, port })
+      onGatewayState?.({ running: true, executionReady: false, port })
       send({
         type: ElectronToHost.GATEWAY_EVENT,
         event: 'started',
@@ -198,7 +198,8 @@ export function createHostSupervisor({
       })
       if (typeof handle?.onExit === 'function') {
         handle.onExit((info = {}) => {
-          if (activeGateway === entry) activeGateway = null
+          if (activeGateway !== entry) return
+          activeGateway = null
           const code = typeof info.code === 'number' ? info.code : null
           const signal = typeof info.signal === 'string' ? info.signal : null
           onGatewayState?.({
@@ -230,7 +231,15 @@ export function createHostSupervisor({
 
   function handleStopGateway(raw) {
     const requestId = typeof raw.requestId === 'string' ? raw.requestId : ''
-    killActiveGateway('stop')
+    if (activeGateway?.requestId === requestId) {
+      if (activeGateway.stopping) return
+      activeGateway.stopping = true
+      onGatewayState?.({ running: false, executionReady: false })
+      // Wait for the actual OS exit notification instead of allowing a new
+      // process to race a live listener on the same port.
+      try { activeGateway.handle.kill() } catch { /* Host has a bounded drain */ }
+      return
+    }
     send({
       type: ElectronToHost.GATEWAY_EVENT,
       event: 'exited',
@@ -251,6 +260,10 @@ export function createHostSupervisor({
       // The initial HELLO and the reply to READY can both be acknowledged.
       // Starting twice races two gateways against the same local ports.
       if (handshakeComplete) return
+      if (raw.v !== HOST_IPC_VERSION) {
+        onHostError?.({ code: 'DESKTOP_IPC_VERSION', message: '本机组件版本不一致，请更新并重启桌面端。' })
+        return
+      }
       handshakeComplete = true
       if (pendingIdentity && pendingConfig) {
         send({
@@ -275,8 +288,12 @@ export function createHostSupervisor({
       return
     }
     if (raw.type === HostToElectron.GATEWAY_STATE) {
+      if (raw.executionReady && effectiveGatewayBroker &&
+          (!activeGateway || activeGateway.stopping || !activeGateway.bootId || activeGateway.bootId !== raw.bootId)) return
       onGatewayState?.({
-        running: Boolean(raw.running),
+        running: raw.running === true,
+        executionReady: raw.executionReady === true && raw.running === true && !raw.degraded && !raw.error,
+        code: raw.code,
         port: raw.port,
         degraded: raw.degraded,
         error: raw.error,
@@ -295,13 +312,11 @@ export function createHostSupervisor({
         tunnelState = raw.tunnelState
         onState?.(tunnelState)
       }
-      if (raw.ports?.gateway != null || raw.degraded != null) {
-        onGatewayState?.({
-          running: Boolean(raw.started),
-          port: raw.ports?.gateway,
-          degraded: Boolean(raw.degraded),
-          ...(raw.lastError ? { error: raw.lastError } : {}),
-        })
+      // STARTED/STATUS describe the Host, not the boot receipt. A positive
+      // snapshot can neither promote nor overwrite a verified gateway.
+      if (raw.started === false || raw.degraded || raw.lastError) {
+        onGatewayState?.({ running: false, executionReady: false, port: raw.ports?.gateway,
+          degraded: Boolean(raw.degraded), error: raw.lastError || undefined })
       }
       return
     }
@@ -354,7 +369,7 @@ export function createHostSupervisor({
     child.stderr?.on?.('data', () => {})
     child.stdout?.on?.('data', () => {})
     child.on?.('error', (err) => {
-      if (isIgnorableIpcError(err)) return
+      if (isIgnorableIpcError(err) || stopped || child !== spawned.child) return
       const normalizedError = {
         code: err?.code || 'HOST_CHILD_ERROR',
         message: err?.message || String(err),
@@ -371,6 +386,8 @@ export function createHostSupervisor({
       child = null
       killActiveGateway('host_exit')
       if (stopped) return
+      tunnelState = TunnelState.OFFLINE
+      onState?.(tunnelState)
       const t = now()
       restartTimes.push(t)
       while (restartTimes.length && t - restartTimes[0] > restartWindowMs) restartTimes.shift()

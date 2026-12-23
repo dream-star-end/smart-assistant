@@ -25,6 +25,7 @@ import {
   shutdownTimeoutMs as runnerShutdownTimeoutMs,
 } from './processGroupShutdown.js'
 import { relocateCcbJsonlToCwd, relocateCcbJsonlToCwdManaged } from './engine/ccbTranscriptRelocate.js'
+import { prepareLaneToolContext, type RemoteToolContext } from './subprocess/remoteToolContext.js'
 import { projectCcbMcpAvailability } from './ccbMcpAvailability.js'
 import { buildPromptContext, type IntelligentUiApplied } from './promptSlots.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
@@ -37,9 +38,9 @@ import { type SpawnOpts, type TerminalBackend, createBackend } from './terminalB
 import {
   type LearningContextPaths,
   buildHermeticNoToolsContext,
-  buildRemoteToolLaneEnv,
   collectConfiguredMcpTools,
   finalizeExtraPromptArtifact,
+  isDesktopNativeToolContext,
   readSessionRepoSnapshot,
   refreshCcbBrokerHookSettings,
   resolveHarnessBinaryLaunch,
@@ -78,7 +79,6 @@ import {
   officialCcProxySpawnFingerprint,
   MAX_STDERR_BUF_BYTES,
   redactCrashStderrTail,
-  CCB_PLATFORM_DISALLOWED_TOOLS as CCB_LANE_DISALLOWED_TOOLS,
 } from './subprocessSpawnConfig.js'
 import {
   CCB_TRANSCRIPT_RETENTION_DAYS,
@@ -1280,80 +1280,24 @@ export class SubprocessRunner extends EventEmitter {
     return isLiveInlinePushProcess(proc, this.proc, this.closed)
   }
 
-  // ─── Build per-session learning-loop context files ───
-  /** Shared container-only tool context. This does not spawn a model or contact the remote node.
-   * Keep it alive until the host's process group has a verified stop proof. */
-  async prepareRemoteToolContext(remoteOpts?: { supportsVision?: boolean; promptOnly?: boolean }): Promise<{
-    learning: LearningContextPaths
-    profile: {
-      cwd: string
-      mcpConfigPath: string | null
-      settingsPath: string | null
-      disallowedTools: string[]
-    }
-    env: Record<string, string>
-    refreshMcpCaller: (traceId?: string) => void
-    refreshBrokerHook?: (opts?: { readonly force?: boolean; readonly readOnly?: boolean }) => Promise<void>
-    revokeBrokerHook?: () => void
-    cleanup: () => void
-  }> {
-    const prevDescriptor = this.currentExecutionDescriptor
-    if (remoteOpts?.supportsVision !== undefined) {
-      this.currentExecutionDescriptor = {
-        ...(prevDescriptor ?? ({} as CcbExecutionDescriptor)),
-        supportsVision: remoteOpts.supportsVision,
-      }
-    }
+  async prepareRemoteToolContext(remoteOpts?: { supportsVision?: boolean; promptOnly?: boolean }): Promise<RemoteToolContext> {
     const promptOnly = Boolean(remoteOpts?.promptOnly)
-    let learning: LearningContextPaths
-    try {
-      learning = await this.buildLearningContext(null, true, promptOnly)
-    } finally {
-      if (remoteOpts?.supportsVision !== undefined) {
-        this.currentExecutionDescriptor = prevDescriptor
-      }
-    }
-    if (promptOnly) {
-      return {
-        learning,
-        profile: {
-          cwd: learning.workingDir ?? this.opts.agentBaseDir,
-          mcpConfigPath: learning.mcpConfigFile ?? null,
-          settingsPath: null,
-          disallowedTools: [...CCB_LANE_DISALLOWED_TOOLS],
-        },
-        env: {},
-        refreshMcpCaller: (traceId?: string) => this.refreshDelegateContext(traceId),
-        cleanup: () => this.cleanupSessionDir(),
-      }
-    }
-    if (!learning.mcpConfigFile || !learning.settingsFile) {
-      this.cleanupSessionDir()
-      throw new Error('CC5_TOOL_CONTEXT_UNAVAILABLE')
-    }
-    const { env: laneEnv, profile } = buildRemoteToolLaneEnv({
+    return prepareLaneToolContext({
       opts: this.opts,
-      workingDir: learning.workingDir ?? this.opts.agentBaseDir,
-      mcpConfigFile: learning.mcpConfigFile,
-      settingsFile: learning.settingsFile,
-      disallowedTools: CCB_LANE_DISALLOWED_TOOLS,
-    })
-    return {
-      learning,
-      profile,
-      env: laneEnv,
-      refreshMcpCaller: (traceId?: string) => this.refreshDelegateContext(traceId),
-      refreshBrokerHook: (opts?: { readonly force?: boolean; readonly readOnly?: boolean }) =>
-        this.refreshRemoteTurnBrokerHook(opts),
+      promptOnly,
+      build: () => this.buildLearningContext(null, true, promptOnly, remoteOpts?.supportsVision),
+      refreshMcpCaller: traceId => this.refreshDelegateContext(traceId),
+      refreshBrokerHook: opts => this.refreshRemoteTurnBrokerHook(opts),
       revokeBrokerHook: () => this.revokeTurnBrokerHook(),
       cleanup: () => this.cleanupSessionDir(),
-    }
+    })
   }
 
   private async buildLearningContext(
     repoSnapshot: RepoSnapshot | null = null,
     toolOnly = false,
     promptOnly = false,
+    modelSupportsVision = this.currentExecutionDescriptor?.supportsVision,
   ): Promise<LearningContextPaths> {
     const out: LearningContextPaths = {}
     this.cleanupSessionDir()
@@ -1384,12 +1328,15 @@ export class SubprocessRunner extends EventEmitter {
       assistantOrchestrator,
     })
 
-    // Built-in openclaude-memory launch resolved once before prompt projection.
+    // Native desktop tools never discover container helpers from the launch cwd.
+    // Keep prompt projection and the written manifest on the same side of this boundary.
     let mcpLaunch: ReturnType<typeof resolveMcpMemoryLaunch> = null
     try {
-      mcpLaunch = resolveMcpMemoryLaunch(this.opts.config.auth.claudeCodePath, {
-        fallback: toolOnly ? 'node-tsx' : 'npx-tsx',
-      })
+      if (!isDesktopNativeToolContext(toolOnly)) {
+        mcpLaunch = resolveMcpMemoryLaunch(this.opts.config.auth.claudeCodePath, {
+          fallback: toolOnly ? 'node-tsx' : 'npx-tsx',
+        })
+      }
     } catch (err) {
       runnerLog.warn(
         'failed to resolve built-in mcp-memory launch',
@@ -1421,7 +1368,7 @@ export class SubprocessRunner extends EventEmitter {
         identityCompat: this.opts.identityCompat?.assets,
         provider: effectiveProvider === 'claude-subscription' ? 'claude-subscription' : 'ccb',
         model: this.opts.model,
-        modelSupportsVision: this.currentExecutionDescriptor?.supportsVision,
+        modelSupportsVision,
         availableMcpTools: projectedMcpTools,
         effortLevel: this.opts.effortLevel,
         repoSnapshot,
@@ -1440,7 +1387,7 @@ export class SubprocessRunner extends EventEmitter {
         harness,
         projectedMcpTools,
         repoSnapshot,
-        modelSupportsVision: this.currentExecutionDescriptor?.supportsVision,
+        modelSupportsVision,
         platformGoal: this.platformGoal,
         promptResult,
         log: runnerLog,

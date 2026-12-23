@@ -134,6 +134,10 @@ async function main() {
         ok: true,
         containerId: process.env.OC_CONTAINER_ID || null,
         capabilities: caps,
+        desktopExecution: {
+          version: 1, routes: 1, bootId: process.env.OC_DESKTOP_BOOT_ID,
+          workspace: true, nativeTools: true, authority: true,
+        },
         channel: process.env.OC_RUNTIME_CHANNEL?.trim() || 'v3',
       }
       const raw = Buffer.from(JSON.stringify(body), 'utf8')

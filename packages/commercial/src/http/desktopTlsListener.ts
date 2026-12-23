@@ -18,6 +18,8 @@ import { createPgDesktopIdentityRepo } from "./desktopEnroll.js";
 import { liveKeyringFp } from "./desktopBootstrap.js";
 import { DESKTOP_REGISTER_PATH, handleDesktopRegisterUpgrade } from "../ws/desktopRegister.js";
 import {
+  DESKTOP_ROUTE_CONTRACT_VERSION,
+  DESKTOP_ROUTE_VERSION_HEADER,
   classifyDesktopPath,
   desktopMasterInternalAction,
   desktopRemoteRelayAction,
@@ -438,6 +440,14 @@ async function handleHttps(
     return;
   }
   const role: DesktopTlsRole = opts.role ?? "master";
+  // Legacy proxies did not send a version. A declared incompatible major
+  // must fail before invoking a handler, never reroute or retry the turn.
+  const version = req.headers[DESKTOP_ROUTE_VERSION_HEADER];
+  delete req.headers[DESKTOP_ROUTE_VERSION_HEADER];
+  if (role === "master" && version !== undefined && version !== String(DESKTOP_ROUTE_CONTRACT_VERSION)) {
+    sendJson(res, 409, { error: { code: "DESKTOP_ROUTE_VERSION_MISMATCH", message: "incompatible desktop route contract" } });
+    return;
+  }
   if (kind === "tokenMint" || kind === "tokenRefresh") {
     if (desktopTokenAction(role, kind) !== "handle") {
       sendDesktopNotFound(res);

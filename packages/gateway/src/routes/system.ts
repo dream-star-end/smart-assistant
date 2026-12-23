@@ -115,6 +115,12 @@ export const SYSTEM_ROUTES: readonly HttpRoute<SystemRoutesIo>[] = [
           }
         : { ok: true }
       body.containerId = OC_CONTAINER_ID || null
+      // Allow only non-sensitive startup evidence. The boot ID correlates a
+      // child process, never grants access and is never a bridge credential.
+      if (!c && io.deps.desktopExecution) {
+        const { version, routes, bootId, workspace, nativeTools, authority } = io.deps.desktopExecution
+        body.desktopExecution = { version, routes, bootId, workspace, nativeTools, authority }
+      }
       const lane = turnRuntime()
       if (lane) body.turnRuntime = lane.health()
       // RFC-v5-durable-turn-dispatch §3/§B5 — durable-turn-dispatch-v1 runtime capability

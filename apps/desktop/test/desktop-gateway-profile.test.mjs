@@ -96,6 +96,19 @@ test('a blocked private workspace never falls back to the installation or projec
   assert.throws(() => prepareDesktopGatewayProfile({ OPENCLAUDE_HOME: dir }))
 })
 
+test('profile setup never follows a dangling configuration link', { skip: process.platform === 'win32' }, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clarvy-link-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const outside = path.join(dir, 'unexpected')
+  for (const filename of ['openclaude.json', 'agents.yaml']) {
+    const file = path.join(dir, filename)
+    fs.symlinkSync(outside, file)
+    assert.throws(() => prepareDesktopGatewayProfile({ OPENCLAUDE_HOME: dir }), /Invalid desktop configuration/)
+    assert.equal(fs.existsSync(outside), false)
+    fs.unlinkSync(file)
+  }
+})
+
 test('electron-builder unpacks Host modules, bakes runtime-manifest, and does not pack fake-ccb', () => {
   const yaml = fs.readFileSync(path.join(here, '../electron-builder.yml'), 'utf8')
   const policy = packPolicyFromBuilderYaml(yaml)

@@ -121,11 +121,16 @@ export function writeDesktopGatewayProfile(profileDir, config) {
     throw new TypeError('profileDir required')
   }
   fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 })
+  if (!fs.lstatSync(profileDir).isDirectory()) throw new Error('Invalid desktop profile')
   const configPath = path.join(profileDir, 'openclaude.json')
-  fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 })
   const agentsPath = path.join(profileDir, 'agents.yaml')
-  if (!fs.existsSync(agentsPath)) {
-    fs.writeFileSync(agentsPath, 'agents:\n  - id: main\nroutes: []\ndefault: main\n', { mode: 0o600 })
+  // existsSync follows links and reports a dangling link as an unused name.
+  const previous = fs.lstatSync(configPath, { throwIfNoEntry: false })
+  const agents = fs.lstatSync(agentsPath, { throwIfNoEntry: false })
+  if ((previous && !previous.isFile()) || (agents && !agents.isFile())) throw new Error('Invalid desktop configuration')
+  fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600, flag: previous ? 'w' : 'wx' })
+  if (!agents) {
+    fs.writeFileSync(agentsPath, 'agents:\n  - id: main\nroutes: []\ndefault: main\n', { mode: 0o600, flag: 'wx' })
   }
   return { configPath, agentsPath, profileDir }
 }

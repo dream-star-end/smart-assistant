@@ -46,6 +46,7 @@ import {
   requireAssembled,
   requireNotKilled,
 } from "./desktopEnrollHelpers.js";
+import { DESKTOP_ROUTE_CONTRACT_VERSION } from "./desktopInternalDispatch.js";
 
 const _lim = createLimitRegistry();
 const reg = (
@@ -881,6 +882,12 @@ export async function handleDesktopRoutingMode(
     throw new HttpError(400, "VALIDATION", "mode must be 'desktop' or 'cloud'");
   }
 
+  // New desktop agents negotiate before changing the route. A legacy client
+  // may omit the version; returning to cloud must always remain possible.
+  const negotiating = mode === "desktop" && body.route_contract !== undefined;
+  if (negotiating && body.route_contract !== DESKTOP_ROUTE_CONTRACT_VERSION) {
+    throw new HttpError(409, "DESKTOP_ROUTE_VERSION_MISMATCH", "incompatible desktop route contract");
+  }
   const deviceId = requestedDevice(body);
   // Legacy clients omit device_id. Only a singleton is unambiguous. Resolve
   // and update in one statement, never switch every device and drop only one.
@@ -924,6 +931,7 @@ export async function handleDesktopRoutingMode(
     ok: true,
     mode,
     has_device: true,
+    ...(negotiating ? { route_contract: DESKTOP_ROUTE_CONTRACT_VERSION } : {}),
     device_id: device.id,
   });
 }

@@ -88,7 +88,12 @@ export function parseDesktopRemoteRelayPath(
   return null;
 }
 
-export const DESKTOP_ALLOWED_PATHS = {
+// This is the source for the standalone desktop proxy. Only entries in this
+// group are projected by apps/desktop/scripts/sync-desktop-routes.ts. Device
+// bootstrap paths and reverse mux commands must never enter the proxy.
+export const DESKTOP_ROUTE_CONTRACT_VERSION = 1;
+export const DESKTOP_ROUTE_VERSION_HEADER = "x-openclaude-desktop-route-version";
+export const DESKTOP_PROXY_PATHS = {
   messages: { method: "POST", path: "/v1/messages" },
   serverAuthored: { method: "POST", path: SERVER_AUTHORED_PATH },
   turnTape: { method: "GET", path: TURN_TAPE_STATE_PATH },
@@ -99,9 +104,17 @@ export const DESKTOP_ALLOWED_PATHS = {
   platformPromptSlots: { method: "GET", path: PLATFORM_PROMPT_SLOTS_PATH },
   delegateRemoteLaneEnsure: { method: "POST", path: DELEGATE_REMOTE_LANE_ENSURE_PATH },
   delegateRemoteLaneRelease: { method: "POST", path: DELEGATE_REMOTE_LANE_RELEASE_PATH },
+} as const;
+
+const fixedPaths = {
+  ...DESKTOP_PROXY_PATHS,
   tokenMint: { method: "POST", path: DESKTOP_TOKEN_MINT_PATH },
   tokenRefresh: { method: "POST", path: DESKTOP_TOKEN_REFRESH_PATH },
   runtimeManifest: { method: "GET", path: DESKTOP_RUNTIME_MANIFEST_PATH },
+} as const;
+
+export const DESKTOP_ALLOWED_PATHS = {
+  ...fixedPaths,
   remoteRelayBinding: {
     method: "GET",
     path: `${DESKTOP_REMOTE_RELAY_LANES_PREFIX}:operationId/binding`,
@@ -112,41 +125,16 @@ export const DESKTOP_ALLOWED_PATHS = {
   },
 } as const;
 
-export type DesktopDispatchTarget =
-  | "messages"
-  | "serverAuthored"
-  | "turnTape"
-  | "turnLease"
-  | "catalog"
-  | "catalogEpoch"
-  | "marketplaceSync"
-  | "platformPromptSlots"
-  | "delegateRemoteLaneEnsure"
-  | "delegateRemoteLaneRelease"
-  | "tokenMint"
-  | "tokenRefresh"
-  | "runtimeManifest"
-  | "remoteRelayBinding"
-  | "remoteRelayRpc";
+export type DesktopDispatchTarget = keyof typeof DESKTOP_ALLOWED_PATHS;
+const fixedRoutes = new Map<string, keyof typeof fixedPaths>();
+for (const name of Object.keys(fixedPaths) as (keyof typeof fixedPaths)[]) {
+  const { method, path } = fixedPaths[name];
+  fixedRoutes.set(`${method} ${path}`, name);
+}
 
 export function classifyDesktopPath(method: string, pathname: string): DesktopDispatchTarget | "engine_disabled" | "not_found" {
   const m = method.toUpperCase();
-  if (m === "POST" && pathname === "/v1/messages") return "messages";
-  if (m === "POST" && pathname === SERVER_AUTHORED_PATH) return "serverAuthored";
-  if (m === "GET" && pathname === TURN_TAPE_STATE_PATH) return "turnTape";
-  if (m === "POST" && pathname === TURN_LEASE_RENEW_PATH) return "turnLease";
-  if (m === "GET" && pathname === MODEL_CATALOG_PATH) return "catalog";
-  if (m === "GET" && pathname === MODEL_CATALOG_EPOCH_PATH) return "catalogEpoch";
-  if (m === "GET" && pathname === MARKETPLACE_SYNC_PATH) return "marketplaceSync";
-  if (m === "GET" && pathname === PLATFORM_PROMPT_SLOTS_PATH) return "platformPromptSlots";
-  if (m === "POST" && pathname === DELEGATE_REMOTE_LANE_ENSURE_PATH) return "delegateRemoteLaneEnsure";
-  if (m === "POST" && pathname === DELEGATE_REMOTE_LANE_RELEASE_PATH) return "delegateRemoteLaneRelease";
-  if (m === "POST" && pathname === DESKTOP_TOKEN_MINT_PATH) return "tokenMint";
-  if (m === "POST" && pathname === DESKTOP_TOKEN_REFRESH_PATH) return "tokenRefresh";
-  if (m === "GET" && pathname === DESKTOP_RUNTIME_MANIFEST_PATH) return "runtimeManifest";
-  const remoteRelay = parseDesktopRemoteRelayPath(m, pathname);
-  if (remoteRelay) return remoteRelay.kind;
-  return "not_found";
+  return fixedRoutes.get(`${m} ${pathname}`) ?? parseDesktopRemoteRelayPath(m, pathname)?.kind ?? "not_found";
 }
 
 export function sendDesktopEngineDisabled(res: ServerResponse): void {
@@ -166,7 +154,11 @@ export function assertDesktopWhitelisted(method: string, pathname: string): Desk
 
 export function pathnameOf(req: IncomingMessage): string {
   try {
-    return new URL(req.url ?? "/", "http://desktop.invalid").pathname;
+    // Do not normalize an unlisted request target into an allowed path.
+    const url = req.url ?? "/";
+    if (!url.startsWith("/") || url.includes("#")) return "/";
+    const raw = url.split("?", 1)[0]!;
+    return raw === new URL(url, "http://desktop.invalid").pathname ? raw : "/";
   } catch {
     return "/";
   }
