@@ -24,7 +24,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const errorClassifyPath = join(here, '..', '..', 'errorClassify.ts')
+const errorClassifyPath = join(here, '..', '..', 'execEnv', 'errorClassify.ts')
 
 /** 解析失败时的统一报错(带修复指引,禁止静默返回空集)。 */
 function anchorFailure(what: string): never {

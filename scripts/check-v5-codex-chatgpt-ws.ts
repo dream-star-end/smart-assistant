@@ -15,7 +15,7 @@ const root = process.cwd()
 const shared = readFileSync(join(root, 'packages/gateway/src/engine/codexShared.ts'), 'utf8')
 const guard = readFileSync(join(root, 'packages/gateway/src/engine/codexRelayPathGuard.ts'), 'utf8')
 const runner = readFileSync(join(root, 'packages/gateway/src/engine/codexAppServerRunner.ts'), 'utf8')
-const classify = readFileSync(join(root, 'packages/gateway/src/errorClassify.ts'), 'utf8')
+const classify = readFileSync(join(root, 'packages/gateway/src/execEnv/errorClassify.ts'), 'utf8')
 
 function must(cond: boolean, msg: string): void {
   if (!cond) throw new Error(`[codex-chatgpt-ws] ${msg}`)

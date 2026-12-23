@@ -3142,7 +3142,7 @@
    "packages/gateway/src/engine/codexAppServerRunner.ts",
    "packages/gateway/src/engine/codexRelayPathGuard.ts",
    "packages/gateway/src/engine/codexShared.ts",
-   "packages/gateway/src/errorClassify.ts"
+   "packages/gateway/src/execEnv/errorClassify.ts"
   ],
   "scripts/check-v5-codex-late-stop-proof.sh": [
    "packages/gateway/src/__tests__/codexRemoteAdapterE2E.test.ts",
