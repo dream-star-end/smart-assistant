@@ -342,6 +342,8 @@ export function DeveloperPlaygroundPanel({
   const [curlCopied, setCurlCopied] = useState(false);
   const [run, setRun] = useState<PlaygroundRunState>(INITIAL_RUN);
   const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  const copyTimerRef = useRef<number | null>(null);
   const lastPresetNonceRef = useRef<number | null>(preset?.nonce ?? null);
   const keyInputId = useId();
   const sysInputId = useId();
@@ -366,8 +368,14 @@ export function DeveloperPlaygroundPanel({
   }, [modelId, models]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       abortRef.current?.abort();
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -409,10 +417,17 @@ export function DeveloperPlaygroundPanel({
   async function copyCurl() {
     try {
       await navigator.clipboard.writeText(curlCommand);
+      if (!mountedRef.current) return;
       setCurlCopied(true);
-      window.setTimeout(() => setCurlCopied(false), 1800);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCurlCopied(false);
+      }, 1800);
     } catch {
-      setCurlCopied(false);
+      if (mountedRef.current) setCurlCopied(false);
     }
   }
 

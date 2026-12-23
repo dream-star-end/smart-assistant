@@ -1,5 +1,5 @@
 import { Check, Copy, KeyRound, Terminal, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { DeveloperApiModel, DeveloperApiModelsResponse } from "../../../lib/types";
 import { Button, Input, SegmentedControl } from "../../ui";
 import {
@@ -38,6 +38,19 @@ export function ProtocolQuickStartCard({
   const [lang, setLang] = useState<SnippetLanguage>("curl");
   const [showKeyInput, setShowKeyInput] = useState(false);
   const [copiedTarget, setCopiedTarget] = useState<"url" | "snippet" | null>(null);
+  const mountedRef = useRef(true);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const origin = typeof window === "undefined" ? "" : window.location.origin;
   const resolved = useMemo(() => resolveEndpoints(endpoints), [endpoints]);
@@ -88,12 +101,17 @@ export function ProtocolQuickStartCard({
   async function copyText(target: "url" | "snippet", text: string) {
     try {
       await navigator.clipboard.writeText(text);
+      if (!mountedRef.current) return;
       setCopiedTarget(target);
-      window.setTimeout(() => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
         setCopiedTarget((curr) => (curr === target ? null : curr));
       }, 1800);
     } catch {
-      setCopiedTarget(null);
+      if (mountedRef.current) setCopiedTarget(null);
     }
   }
 
