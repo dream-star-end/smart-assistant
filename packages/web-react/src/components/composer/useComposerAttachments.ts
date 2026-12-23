@@ -23,29 +23,17 @@ import {
 } from "../../lib/composerAttachments";
 import { finiteAttachmentBytes, mediaKindOf } from "../chat/composerSteeringHelper";
 import { useToast } from "../ui";
+import {
+  CLARVY_DROP_FILES_EVENT,
+  dispatchComposerDropFiles,
+  hasActiveComposerDropTarget,
+  registerComposerDropTarget,
+} from "./composerDropBus";
+
+export { CLARVY_DROP_FILES_EVENT, dispatchComposerDropFiles, hasActiveComposerDropTarget };
 
 type AttachState = { key: string | undefined; items: OwnedAttach[] };
 type UploadFn = (file: File, onProgress?: (sent: number, total: number) => void) => Promise<MediaRef>;
-
-export const CLARVY_DROP_FILES_EVENT = "clarvy:drop-files";
-
-let activeComposerDropTargets = 0;
-
-export function hasActiveComposerDropTarget(): boolean {
-  return activeComposerDropTargets > 0;
-}
-
-export function dispatchComposerDropFiles(files: File[]): boolean {
-  if (typeof window === "undefined" || files.length === 0 || !hasActiveComposerDropTarget()) {
-    return false;
-  }
-  const event = new CustomEvent<{ files: File[] }>(CLARVY_DROP_FILES_EVENT, {
-    detail: { files },
-    cancelable: true,
-  });
-  window.dispatchEvent(event);
-  return true;
-}
 
 const isFileDrag = (e: { dataTransfer: DataTransfer | null }) =>
   Array.from(e.dataTransfer?.types ?? []).includes("Files");
@@ -251,7 +239,7 @@ export function useComposerAttachments(
   onFilesRef.current = onFiles;
   useEffect(() => {
     if (!canAcceptDrop || typeof window === "undefined") return;
-    activeComposerDropTargets += 1;
+    const unregisterTarget = registerComposerDropTarget();
     const handleGlobalDrop = (e: Event) => {
       const files = (e as CustomEvent<{ files?: File[] }>).detail?.files;
       if (files && files.length > 0) {
@@ -260,7 +248,7 @@ export function useComposerAttachments(
     };
     window.addEventListener(CLARVY_DROP_FILES_EVENT, handleGlobalDrop);
     return () => {
-      activeComposerDropTargets = Math.max(0, activeComposerDropTargets - 1);
+      unregisterTarget();
       window.removeEventListener(CLARVY_DROP_FILES_EVENT, handleGlobalDrop);
     };
   }, [canAcceptDrop]);

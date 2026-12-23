@@ -10,7 +10,7 @@ import { useSiteReferralAndSsoAuth } from "./hooks/useSiteReferralAndSsoAuth";
 import { useTheme } from "./hooks/useTheme";
 import { useVisualViewportVars } from "./hooks/useVisualViewportVars";
 import { api } from "./lib/api";
-import { isRunningInDesktopApp } from "./lib/desktopClientEnv";
+import { isRunningInDesktopApp } from "./lib/desktopClientDetect";
 import { isStudioPath } from "./lib/studio/path";
 import type { PublicConfig } from "./lib/types";
 

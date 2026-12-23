@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   dispatchComposerDropFiles,
   hasActiveComposerDropTarget,
-} from "./composer/useComposerAttachments";
+} from "./composer/composerDropBus";
 
 function isFileDragEvent(e: DragEvent): boolean {
   return Array.from(e.dataTransfer?.types ?? []).includes("Files");

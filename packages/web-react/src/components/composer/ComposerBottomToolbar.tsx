@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import type { VoiceState } from "../../hooks/useVoiceInput";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import { cn } from "../../lib/utils";
-import { VOICE_CANCEL_EVENT } from "../ComposerVoiceController";
+import { VOICE_CANCEL_EVENT } from "./voiceEvents";
 import { IconButton } from "../ui";
 import type { ComposerAttachmentsState } from "./useComposerAttachments";
 import type { ComposerPredictionState } from "./useComposerSlashAndPrefill";
