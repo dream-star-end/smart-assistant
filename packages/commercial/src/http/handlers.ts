@@ -143,7 +143,7 @@ export async function handleGetPublicConfig(
     feature_session_goals: Boolean(deps.goalStateService),
     ...(deps.isSelfhostV5 ? { feature_codex_ultra_once: true, feature_codex_persistent: true } : {}),
     feature_developer_api_public: isDeveloperApiPublic({ isSelfhost: deps.isSelfhostV5 }),
-    ...(deps.isSelfhostV5 && deps.chatApps ? { feature_chat_apps: true } : {}),
+    ...(deps.chatApps ? { feature_chat_apps: true } : {}),
     feature_assistant_mode: assistantModeEnabled({ isSelfhost: deps.isSelfhostV5 }),
     allow_registration,
   });

@@ -126,6 +126,7 @@ export interface CommercialHttpDeps {
   directContainerPreview?: DirectContainerPreviewService;
   changelogPath?: string;
   isSelfhostV5?: boolean;
+  scienceComputeEnabled?: boolean;
   chatApps?: import("../../chatApps/hub.js").ChatHub;
   pluginRuntime?: PluginRuntimeFacade;
   knowledgePlanetSetup?: KnowledgePlanetSetupManager;

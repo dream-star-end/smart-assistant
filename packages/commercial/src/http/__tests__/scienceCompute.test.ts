@@ -25,7 +25,8 @@ test("result projection cannot downgrade to list, full details or a write on amb
   const call = (url: string, method = "GET", options = deps) => scienceHttp({
     method, url, headers: { authorization: "Bearer " + token, "content-type": "application/json" },
   } as IncomingMessage, res, {} as RequestContext, options);
-  await assert.rejects(call(detail + view, "GET", { ...deps, isSelfhostV5: false }), { status: 404 });
+  await assert.rejects(call(detail + view, "GET", { ...deps, isSelfhostV5: false, scienceComputeEnabled: false }), { status: 404 });
+  await assert.rejects(call(detail + view, "GET", { ...deps, isSelfhostV5: false, scienceComputeEnabled: true, verifyActiveAccount: async () => false }), { status: 403 });
   await assert.rejects(call(detail + view, "GET", { ...deps, verifyActiveAccount: async () => false }), { status: 403 });
   for (const url of [collection + view, detail + "?view=result", detail + "?sessionId=origin",
     detail + view + "&view=full", detail + view + "&sessionId=other"]) {

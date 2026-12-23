@@ -13,6 +13,7 @@ import {
   requestUserContainerInternal,
   type ContainerInternalResponse,
 } from '../http/containerInternalClient.js'
+import { assistantModeEnabled } from '../http/routes/shared.js'
 import type { PairedTurn } from '../ws/bridge/pairedTurn.js'
 import type { CommercialBootstrapContext } from './modules/context.js'
 
@@ -25,12 +26,16 @@ export function createPersonalChatDispatch(deps: {
   assistantBridge: Pick<AssistantChatBridge, 'handleInbound' | 'invalidate'>
   storage: PersonalChatSessionStorage
   getBridge: () => { pairedTurn?: (turn: PairedTurn) => Promise<string> } | undefined
+  assistantModeEnabled?: (uid: string) => boolean
 }): (input: ChatRequest) => Promise<string> {
   return async (input) => {
     if (!(await input.current())) return '助手暂时无法连接，请稍后重试。'
-    const outcome = await deps.assistantBridge.handleInbound(input)
-    if (outcome.kind === 'reply') return outcome.text
-    const routed = outcome.request
+    let routed = input
+    if (!deps.assistantModeEnabled || deps.assistantModeEnabled(input.uid)) {
+      const outcome = await deps.assistantBridge.handleInbound(input)
+      if (outcome.kind === 'reply') return outcome.text
+      routed = outcome.request
+    }
     const bridge = deps.getBridge()
     if (!bridge?.pairedTurn || !(await routed.current())) {
       return '助手暂时无法连接，请稍后重试。'
@@ -145,10 +150,10 @@ export async function requestUserAssistantContainer(
 export function personalChatApps(ctx: CommercialBootstrapContext) {
   if (
     ctx.runtimeChannel !== 'v5' ||
-    ctx.flavorIdentity.status !== 'ok' ||
-    ctx.flavorIdentity.flavor !== 'selfhost'
+    ctx.flavorIdentity.status !== 'ok'
   )
     return
+  const isSelfhost = ctx.flavorIdentity.flavor === 'selfhost'
   const assistantBridge = createAssistantChatBridge({
     requestContainer: (input) => requestUserAssistantContainer(ctx, input),
   })
@@ -158,6 +163,7 @@ export function personalChatApps(ctx: CommercialBootstrapContext) {
       assistantBridge,
       storage: { upsertClientSession, verifyClientSessionOwnership },
       getBridge: () => ctx.userChatBridge,
+      assistantModeEnabled: (uid) => assistantModeEnabled({ isSelfhost, userId: uid }),
     }),
   )
   const assistantHooks = {

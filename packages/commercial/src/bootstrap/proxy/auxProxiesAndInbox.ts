@@ -228,8 +228,7 @@ export function assembleAuxAndInboxHandlers(
     pluginEnablement: PREFS_PLUGIN_ENABLEMENT,
   });
   const researchProxyHandler: ResearchProxyHandler = makeResearchProxyHandler({
-    scienceEnabled: deps.runtimeChannel === "v5" && deps.flavorIdentity.status === "ok" &&
-      deps.flavorIdentity.flavor === "selfhost",
+    scienceEnabled: deps.runtimeChannel === "v5" && deps.flavorIdentity.status === "ok",
     identityRepo,
     redis: deps.redis,
     platformFlashApiKey: deps.cfg.OPENCODE_GO_API_KEY,

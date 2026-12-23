@@ -857,3 +857,44 @@ test('requestUserAssistantContainer wakes sleeping container via dockerEnsureRun
   assert.equal(r2.kind, 'reply')
   if (r2.kind === 'reply') assert.match(r2.text, /已过期/)
 })
+
+test('createPersonalChatDispatch skips assistantBridge when assistantModeEnabled returns false', async () => {
+  let bridgeCalled = false
+  const turns: Array<{ uid: bigint; peer: string; text: string }> = []
+  const dispatch = createPersonalChatDispatch({
+    assistantBridge: {
+      handleInbound: async () => {
+        bridgeCalled = true
+        return { kind: 'reply', text: 'should-not-intercept' }
+      },
+      invalidate: () => {},
+    },
+    storage: {
+      verifyClientSessionOwnership: async () => 'owner',
+      upsertClientSession: (async () => 'applied') as any,
+    },
+    getBridge: () => ({
+      pairedTurn: async (turn) => {
+        turns.push({ uid: turn.uid, peer: turn.peer, text: turn.text })
+        return 'commercial-ok'
+      },
+    }),
+    assistantModeEnabled: () => false,
+  })
+
+  const reply = await dispatch({
+    uid: '42',
+    peer: 'chatapp:wecom:42',
+    message: 'm-comm-1',
+    agent: 'main',
+    model: 'deepseek-v4-flash',
+    text: '确认',
+    title: '企业微信',
+    group: false,
+    signal: new AbortController().signal,
+    current: async () => true,
+  })
+  assert.equal(bridgeCalled, false)
+  assert.equal(reply, 'commercial-ok')
+  assert.deepEqual(turns, [{ uid: 42n, peer: 'chatapp:wecom:42', text: '确认' }])
+})

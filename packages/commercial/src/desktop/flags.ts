@@ -23,11 +23,17 @@ export interface DesktopFlagSnapshot {
   /** system_settings.desktop_virtual_container */
   settingsOn: boolean;
   allowlist: readonly number[];
+  /** True when desktop_allowlist contains "*" (all active users entitled). */
+  allowAll?: boolean;
   /** env on AND settings on */
   assembled: boolean;
 }
 
-type SettingsLoader = () => Promise<{ settingsOn: boolean; allowlist: readonly number[] }>;
+type SettingsLoader = () => Promise<{
+  settingsOn: boolean;
+  allowlist: readonly number[];
+  allowAll?: boolean;
+}>;
 
 let loader: SettingsLoader | null = null;
 
@@ -60,28 +66,35 @@ export function resetDesktopFlagCache(): void {
   // No-op: production reads directly from ConfigRegistry + ConfigSyncBus in-memory snapshot.
 }
 
-async function loadSettings(): Promise<{ settingsOn: boolean; allowlist: readonly number[] }> {
+async function loadSettings(): Promise<{
+  settingsOn: boolean;
+  allowlist: readonly number[];
+  allowAll: boolean;
+}> {
   if (loader) {
-    return await loader();
+    const loaded = await loader();
+    return { ...loaded, allowAll: loaded.allowAll === true };
   }
   const settingsOn = configRegistry.get<boolean>("desktop_virtual_container") === true;
   const rawList = configRegistry.get<string[]>("desktop_allowlist");
+  const allowAll = Array.isArray(rawList) && rawList.some((v) => typeof v === "string" && v.trim() === "*");
   const allowlist = Array.isArray(rawList)
     ? rawList.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0)
     : [];
-  return { settingsOn, allowlist };
+  return { settingsOn, allowlist, allowAll };
 }
 
 export async function getDesktopFlagSnapshot(_now = Date.now()): Promise<DesktopFlagSnapshot> {
   const env = readDesktopEnvFlags();
   const settings = env.envEnabled
     ? await loadSettings()
-    : { settingsOn: false, allowlist: [] as const };
+    : { settingsOn: false, allowlist: [] as const, allowAll: false };
   return {
     envEnabled: env.envEnabled,
     killSwitch: env.killSwitch,
     settingsOn: settings.settingsOn,
     allowlist: settings.allowlist,
+    allowAll: settings.allowAll,
     assembled: env.envEnabled && settings.settingsOn,
   };
 }
@@ -95,7 +108,9 @@ export function isDesktopEntitled(
   uid: number,
   role: string,
   allowlist: readonly number[],
+  allowAll = false,
 ): boolean {
   if (role === "admin") return true;
+  if (allowAll === true) return true;
   return allowlist.includes(uid);
 }

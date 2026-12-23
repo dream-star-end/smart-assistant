@@ -91,6 +91,8 @@ export function createChannelsAndConnectorsModule(args: {
           runtimeChannel === "v5" &&
           flavorIdentity.status === "ok" &&
           flavorIdentity.flavor === "selfhost",
+        scienceComputeEnabled:
+          runtimeChannel === "v5" && flavorIdentity.status === "ok",
         pluginRuntime: pluginsRuntime.pluginFacade,
         knowledgePlanetSetup: pluginsRuntime.knowledgePlanetSetup,
         weiboSetup: pluginsRuntime.weiboSetup,

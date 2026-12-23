@@ -22,7 +22,7 @@ async function sharedQq(uid: string) {
 }
 
 export const handleChatApps: RouteHandler = async (req, res, _ctx, deps) => {
-  if (!deps.isSelfhostV5 || !deps.chatApps) throw new HttpError(404, 'NOT_FOUND', '未开放聊天应用')
+  if (!deps.chatApps) throw new HttpError(404, 'NOT_FOUND', '未开放聊天应用')
   if (!extractBearer(req)) throw new HttpError(401, 'UNAUTHORIZED', '请重新登录。')
   const user = await authenticateActiveCommercialUser(req, deps.jwtSecret)
   res.setHeader('Cache-Control', 'private, no-store')

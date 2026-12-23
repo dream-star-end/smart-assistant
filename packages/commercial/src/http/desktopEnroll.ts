@@ -224,7 +224,7 @@ export async function handleDesktopEnrollConfirm(
   const user = await loadDesktopUser(deps, req);
   await enforceRateLimit(deps, DESKTOP_RATE_LIMITS.enrollConfirmIp, ctx.clientIp);
   await enforceRateLimit(deps, DESKTOP_RATE_LIMITS.enrollConfirmUid, `u:${user.uid}`);
-  if (!isDesktopEntitled(user.uid, user.role, flags.allowlist)) {
+  if (!isDesktopEntitled(user.uid, user.role, flags.allowlist, flags.allowAll)) {
     throw new HttpError(403, "DESKTOP_NOT_ENTITLED", "not entitled");
   }
   const body = ((await readJsonBody(req)) ?? {}) as Record<string, unknown>;
@@ -318,7 +318,7 @@ export async function handleDesktopEnrollFinish(
       "SELECT role FROM users WHERE id = $1 AND status = 'active' AND role IN ('admin','user') FOR NO KEY UPDATE", [uid],
     );
     const current = account.rows[0];
-    if (!current || !isDesktopEntitled(uid, current.role, flags.allowlist)) {
+    if (!current || !isDesktopEntitled(uid, current.role, flags.allowlist, flags.allowAll)) {
       throw new HttpError(403, "DESKTOP_NOT_ENTITLED", "not entitled");
     }
     if (row.expires_at.getTime() <= Date.now()) throw new HttpError(409, "ENROLL_EXPIRED", "enrollment expired");
