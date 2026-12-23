@@ -425,6 +425,19 @@ async function bootPage(context, origin, sessionId) {
   const page = await context.newPage();
   page.setDefaultTimeout(20_000);
   const errors = [];
+  // Page-local receive evidence: the old tab's socket cannot satisfy a
+  // reloaded composer's readiness check. Never intercept or replay a frame.
+  const readyBridges = new Set();
+  page.on("websocket", socket => {
+    if (new URL(socket.url()).pathname !== "/ws/user-chat-bridge") return;
+    socket.on("framereceived", ({ payload }) => {
+      if (!String(payload).includes("sys.relay_ready")) return;
+      try {
+        if (JSON.parse(String(payload)).type === "sys.relay_ready") readyBridges.add(socket);
+      } catch { /* malformed frames are not evidence */ }
+    });
+    socket.on("close", () => readyBridges.delete(socket));
+  });
   page.on("pageerror", (error) => errors.push(error.message));
   await page.addInitScript(() => {
     localStorage.setItem("oc_auth_hint", "1");
@@ -433,7 +446,7 @@ async function bootPage(context, origin, sessionId) {
   await page.addScriptTag({ url: `${origin}/__fixture/app.js` });
   try { await page.getByRole("button", { name: "选择对话模型" }).waitFor(); }
   catch (error) { throw new Error(`${error.message}; page errors=${JSON.stringify(errors)}; body=${await page.locator("body").innerText()}`); }
-  return { page, errors };
+  return { page, errors, readyBridges };
 }
 
 async function dumpPage(page, inbounds, label) {
@@ -860,6 +873,7 @@ for (const entry of ["header", "picker", "goal", "github"]) test(`team close per
     assert.equal(await reopened.page.locator('[data-testid="model-picker-collab-section"] [data-collab-mode="solo"]').getAttribute("aria-pressed"), "true");
     await reopened.page.keyboard.press("Escape");
     await reopened.page.getByTestId("model-picker-collab-section").waitFor({ state: "hidden" });
+    await waitUntil(() => reopened.readyBridges.size > 0, 20_000, "reloaded page never received relay_ready");
     const second = await sendFixtureTurn(reopened.page, inbounds, "关闭团队第二轮回归");
     assert.deepEqual(inbounds, [first, second], "exactly one real inbound per turn, including after reload");
     assert.equal(inbounds.at(-1).peer.id, first.peer.id);

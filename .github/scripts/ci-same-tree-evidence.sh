@@ -7,7 +7,7 @@
 # merge commit 的 tree 与 PR head 完全相同。
 #
 # 证据链(全部满足才 skip):
-#   1. push commit 的某个父提交 p 与 push commit 同 tree(候选:合并进来的 PR head);
+#   1. 原同树父提交/PR head，或唯一已合入 PR 的合并预览（由 GitHub 验两父及 tree）；
 #   2. 本 workflow 对 head_sha=p 的**最近一次** pull_request 运行 completed/success;
 #   3. 该运行的 tested-tree job 上传的 ci-tested-tree 产物里记录的 tree(= 它 checkout 的
 #      refs/pull/N/merge 的 tree,即真正被测的内容)与 push commit 的 tree 逐字节相同。
@@ -24,9 +24,9 @@ sha="${1:-}"
 repo="${GH_REPO:-}"
 workflow="${CI_WORKFLOW_FILE:-v5-ci.yml}"
 out="${GITHUB_OUTPUT:-/dev/null}"
-# 与 .github/workflows/v5-ci.yml 的 required 6 check 对齐(由单测静态断言防漂移)。
+# 与 .github/workflows/v5-ci.yml 的 required 7 check 对齐(由单测静态断言防漂移)。
 # 不依赖需 administration:read 的 branches/.../protection/required_status_checks API,兼容默认 GITHUB_TOKEN。
-DEFAULT_REQUIRED_CHECKS=$'typecheck\ngateway\nstorage\nweb-react\ncommercial-unit (known-failures diff gate)\nv5-ops'
+DEFAULT_REQUIRED_CHECKS=$'typecheck\ngateway\nstorage\nweb-react\ncommercial-unit (known-failures diff gate)\nv5-ops\nlint'
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -64,21 +64,100 @@ commit="$(gh api "repos/$repo/git/commits/$sha" 2>/dev/null)" || emit false "查
 tree="$(jq -r '.tree.sha // empty' <<<"$commit" 2>/dev/null)"
 [[ "$tree" =~ ^[0-9a-f]{40}$ ]] || emit false "取不到 tree"
 parents="$(jq -r '.parents[]?.sha // empty' <<<"$commit" 2>/dev/null || true)"
-pr_heads="$(gh api "repos/$repo/commits/$sha/pulls" 2>/dev/null \
-  | jq -r --arg sha "$sha" '.[]? | select(.merged_at != null and (.merge_commit_sha == null or .merge_commit_sha == "" or .merge_commit_sha == $sha)) | .head.sha // empty' 2>/dev/null || true)"
+pulls="$(gh api "repos/$repo/commits/$sha/pulls" 2>/dev/null)" || pulls='[]'
+pr_heads="$(jq -r --arg sha "$sha" '.[]? | select(.merged_at != null and (.merge_commit_sha == null or .merge_commit_sha == "" or .merge_commit_sha == $sha)) | .head.sha // empty' <<<"$pulls" 2>/dev/null || true)"
 candidates="$(printf '%s\n%s\n' "$parents" "$pr_heads" | awk 'length($0) == 40 && $0 ~ /^[0-9a-f]+$/ && !seen[$0]++')"
 [[ -n "$candidates" ]] || emit false "没有父提交或关联已合并 PR"
+
+# OCV5-1556. The branch head may lack an unrelated change already present in
+# the tested merge preview. Only GitHub's actual two-parent commit, not an
+# artifact claiming an arbitrary tree, can bridge this difference.
+preview_latest() {
+  gh api "repos/$repo/actions/workflows/$workflow/runs?head_sha=$preview_head&event=pull_request&per_page=50" |
+    jq -er --arg repo "$repo" --arg head "$preview_head" --arg path ".github/workflows/$workflow" '
+      select(.total_count == 1 and (.workflow_runs|length) == 1) | .workflow_runs[0]
+      | select(.event=="pull_request" and .head_sha==$head and .path==$path and
+          .repository.full_name==$repo and .head_repository.full_name==$repo and
+          .run_attempt==1 and (.id|type=="number" and .>0 and floor==.))
+      | [.id,.status,(.conclusion // "none")] | @tsv'
+}
+
+preview_jobs() { # pending = only eligibility for coalescing; never permission to skip
+  gh api "repos/$repo/actions/runs/$rid/attempts/1/jobs?per_page=100" |
+    jq -e --argjson run "$rid" --arg head "$preview_head" --arg mode "$1" --arg required "$DEFAULT_REQUIRED_CHECKS" '
+      .total_count as $n | .jobs as $jobs |
+      ($jobs|type=="array" and length==$n) and
+      ([$jobs[].id]|unique|length==$n) and ([$jobs[].name]|unique|length==$n) and
+      all(($required|split("\n") + ["changes","tested-tree"])[]; . as $name |
+        any($jobs[]; .name==$name and .status=="completed" and .conclusion=="success")) and
+      ($mode=="pending" or any($jobs[]; .name=="ci-classify")) and
+      all($jobs[]; .run_id==$run and .run_attempt==1 and .head_sha==$head and
+        (.id|type=="number" and floor==. and .>0) and
+        (if .name=="same-tree-evidence" then .status=="completed" and .conclusion=="skipped"
+         elif .status=="completed" then .conclusion=="success"
+         else $mode=="pending" and .conclusion==null and (.status=="queued" or .status=="in_progress") end))' >/dev/null
+}
+
+preview_proof() {
+  local rid status verdict latest rev delay
+  latest="$(preview_latest)" || return 1
+  IFS=$'\t' read -r rid status verdict <<<"$latest"
+  [[ "$rid" =~ ^[1-9][0-9]*$ ]] || return 1
+  [[ "$status:$verdict" == completed:success ||
+     ( "$status:$verdict" == in_progress:none && "${CI_COALESCE_EXACT_PUSH:-}" == 1 ) ]] || return 1
+  gh run download "$rid" -R "$repo" -n ci-tested-tree -D "$work/preview" >/dev/null 2>&1 || return 1
+  local key
+  for key in tree coverage run_id run_attempt commit; do
+    [[ -f "$work/preview/$key" && ! -L "$work/preview/$key" ]] || return 1
+  done
+  [[ "$(<"$work/preview/tree")" == "$tree" && "$(<"$work/preview/coverage")" == full &&
+     "$(<"$work/preview/run_id")" == "$rid" && "$(<"$work/preview/run_attempt")" == 1 ]] || return 1
+  rev="$(<"$work/preview/commit")"
+  [[ "$rev" =~ ^[0-9a-f]{40}$ ]] || return 1
+  gh api "repos/$repo/git/commits/$rev" |
+    jq -e --arg rev "$rev" --arg base "$parents" --arg head "$preview_head" --arg tree "$tree" \
+      '.sha==$rev and .tree.sha==$tree and [.parents[].sha]==[$base,$head]' >/dev/null || return 1
+  if [[ "$status" == in_progress ]]; then
+    preview_jobs pending || return 1
+    # Push only: a single bounded debounce for the non-required tail.
+    # Leave room in the existing 3-minute job. No loop, PR or deploy wait.
+    delay=$((155 - SECONDS))
+    (( delay > 0 )) || return 1
+    echo "same-tree: verified merge preview; coalesce push for ${delay}s (run=$rid)"
+    sleep "$delay" || return 1
+    latest="$(preview_latest)" || return 1
+    [[ "$latest" == "$rid"$'\tcompleted\tsuccess' ]] || return 1
+  fi
+  preview_jobs final || return 1
+  emit true "PR run=$rid attempt=1 full, verified merge preview=$rev tree=$tree"
+}
+
+preview_head="$(jq -er --arg sha "$sha" --arg repo "$repo" '
+  select(type=="array" and length==1) | .[0] |
+  select(.state=="closed" and .merged_at!=null and .merge_commit_sha==$sha and
+    .base.ref=="feat/v5-aurora-rewrite" and .base.repo.full_name==$repo and .head.repo.full_name==$repo) |
+  .head.sha' <<<"$pulls" 2>/dev/null)" || preview_head=""
 
 while IFS= read -r p; do
   [[ "$p" =~ ^[0-9a-f]{40}$ ]] || continue
   ptree="$(gh api "repos/$repo/git/commits/$p" --jq '.tree.sha' 2>/dev/null)" || continue
+  [[ "$ptree" =~ ^[0-9a-f]{40}$ ]] || continue
+  is_squash=false
+  if [[ "$p" == "$preview_head" && "$parents" =~ ^[0-9a-f]{40}$ && "$p" != "$parents" ]]; then
+    is_squash=true
+  fi
   if [[ "$ptree" != "$tree" ]]; then
-    echo "  · 候选 ${p:0:12}:tree 不同,不复用"
+    [[ "$is_squash" == true ]] && preview_proof
     continue
   fi
   latest="$(gh api "repos/$repo/actions/workflows/$workflow/runs?head_sha=$p&event=pull_request&per_page=50" \
     --jq '[.workflow_runs[]] | sort_by(.created_at) | last | if . == null then "" else "\(.status) \(.conclusion // "none") \(.id) \(.run_attempt // "missing")" end' 2>/dev/null)" || continue
   read -r st concl rid attempt <<<"$latest"
+  if [[ "$is_squash" == true && "$st:$concl:$attempt" == in_progress:none:1 &&
+        "${CI_COALESCE_EXACT_PUSH:-}" == 1 ]]; then
+    preview_proof
+    continue
+  fi
   if [[ "$st" != completed || "$concl" != success || ! "$rid" =~ ^[0-9]+$ || ! "${attempt:-}" =~ ^[1-9][0-9]*$ ]]; then
     echo "  · 候选 ${p:0:12}:tree 相同但最近的 pull_request 运行不是全绿或缺少合法 run_attempt(${latest:-无运行})"
     continue

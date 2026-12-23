@@ -843,21 +843,39 @@ case "$*" in
   *"/protection/required_status_checks") echo '{"contexts":["typecheck","web-react","lint"]}' ;;
   *"/actions/workflows/v5-ci.yml/runs?head_sha=$TARGET&event=push&branch=feat%2Fv5-aurora-rewrite&per_page=2") echo "$PUSH" ;;
   *"/actions/runs/607/attempts/1/jobs?per_page=100") echo "$PUSH_JOBS" ;;
-  *"/actions/workflows/v5-ci.yml/runs?"*) printf 'completed\\tsuccess\\t405\\t1\\n' ;;
+  *"/actions/workflows/v5-ci.yml/runs?"*)
+    if [[ -n "\${TAIL:-}" ]]; then
+      echo probe >> "$HOME/reads"
+      case "$(wc -l < "$HOME/reads")" in
+        1) printf 'in_progress\\tnone\\t405\\t1\\n'; exit ;;
+        2) [[ "$TAIL" != pending ]] || { printf 'in_progress\\tnone\\t405\\t1\\n'; exit; }
+           [[ "$TAIL" != failure ]] || { printf 'completed\\tfailure\\t405\\t1\\n'; exit; } ;;
+        *) exit 52 ;;
+      esac
+    fi
+    printf 'completed\\tsuccess\\t405\\t1\\n' ;;
   "run download 405 "*)
     dir="$#"; dir="\${!dir}"; mkdir -p "$dir"
     echo "$TREE" > "$dir/tree"; echo "$SCOPE" > "$dir/coverage"
     echo 405 > "$dir/run_id"; echo 1 > "$dir/run_attempt" ;;
-  *"/actions/runs/405/attempts/1/jobs?per_page=100") echo "$JOBS" ;;
+  *"/actions/runs/405/attempts/1/jobs?per_page=100")
+    if [[ -n "\${TAIL:-}" && "$(wc -l < "$HOME/reads")" == 1 ]]; then
+      echo "$PENDING_JOBS"
+    else
+      echo "$JOBS"
+    fi ;;
   *) exit 1 ;;
 esac`)
   const run = (options: Record<string, string> = {}, badStep = '') => {
+    rmSync(join(repo, 'reads'), { force: true })
     const done = (name: string) => ({ name, status: 'completed', conclusion: name === badStep ? 'skipped' : 'success' })
-    const jobs = ['typecheck', 'tested-tree', 'web-react', 'lint'].map((name, id) => ({
+    const jobs = ['typecheck', 'tested-tree', 'web-react', 'lint', 'changes', 'ci-classify'].map((name, id) => ({
       ...done(name), id: id + 1, run_id: 405, run_attempt: 1, head_sha: 'a'.repeat(40),
       steps: name === 'typecheck' ? ['Checkout', 'Setup Node', 'Install dependencies', 'Run typecheck', stamp,
         'Bind web typecheck to this run and checkout'].map(done) : [],
     }))
+    const pending = jobs.map(j => j.name === 'ci-classify' || j.name === options.ALSO_PENDING
+      ? { ...j, status: 'queued', conclusion: null } : j)
     return spawnSync('bash', ['-euo', 'pipefail', '-c', `
       REPO_ROOT=$PWD; staging=$PWD; MASTER_GATE_TMPDIR=$PWD
       full_sha=$TARGET; donor=""; WEB_DIST_REUSE_RECORD=.web-dist-reuse.json
@@ -869,6 +887,7 @@ esac`)
       PATH: bin + ':' + process.env.PATH, HOME: repo, SCRIPT_DIR: join(ROOT, 'scripts'),
       TARGET: baseSha, TREE: git(repo, 'rev-parse', 'HEAD^{tree}'), SCOPE: 'full',
       PUSH: '{"total_count":0,"workflow_runs":[]}', PUSH_JOBS: '{}',
+      PENDING_JOBS: JSON.stringify({ jobs: pending, total_count: pending.length }),
       JOBS: JSON.stringify({ jobs, total_count: jobs.length }), LEASE_TRAIN_ACTIVE: '1',
       LEASE_TARGET_SHA: baseSha, LEASE_CAPACITY_OWNER: 'worker:12', SELFHOST_EFFECTIVE_LANE: 'full',
       VITE_RC: '0', TSC_RC: '0', ...options,
@@ -879,6 +898,20 @@ esac`)
   assert.match(hit.stdout, /verified full same-tree/)
   assert.match(hit.stdout, /local-vite/)
   assert.doesNotMatch(hit.stdout, /local-tsc/)
+  const tailCase = (options: Record<string, string>, reads: number, tsc: number, status: number) => {
+    const res = run({ ...fast, TAIL: 'ready', ...options })
+    assert.equal(res.status, status, res.stderr)
+    assert.equal((res.stdout.match(/local-vite/g) ?? []).length, 1, 'Vite must run exactly once')
+    assert.equal((res.stdout.match(/local-tsc/g) ?? []).length, tsc, res.stderr)
+    assert.equal(readFileSync(join(repo, 'reads'), 'utf8'), 'probe\n'.repeat(reads))
+  }
+  tailCase({ TSC_RC: '42' }, 2, 0, 0)
+  tailCase({ TAIL: 'pending' }, 2, 1, 0)
+  tailCase({ TAIL: 'failure', TSC_RC: '42' }, 2, 1, 1)
+  tailCase({ SCOPE: 'filtered' }, 2, 1, 0)
+  tailCase({ TREE: 'f'.repeat(40) }, 2, 1, 0)
+  tailCase({ ALSO_PENDING: 'lint' }, 1, 1, 0)
+  tailCase({ VITE_RC: '51' }, 1, 0, 1)
   const fastHit = run({ ...fast, TSC_RC: '44' })
   assert.equal(fastHit.status, 0, fastHit.stderr)
   assert.match(fastHit.stdout, /verified full same-tree/)

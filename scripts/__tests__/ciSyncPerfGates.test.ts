@@ -224,7 +224,9 @@ test("required jobs: real parallel installer waits for both sides and cannot hid
     assert.equal(s["continue-on-error"], undefined);
   }
   const packages = "redis-server python3-docx python3-pil python3-fonttools python3-brotli fonts-noto-cjk pandoc libreoffice-writer libreoffice-math poppler-utils";
-  assert.ok(start.run.includes("sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends " + packages));
+  assert.ok(start.run.includes("packages=(" + packages + ")"));
+  assert.ok(start.run.includes("sudo apt-get update -qq || return $?"));
+  assert.doesNotMatch(start.run, /allow-unauthenticated|trusted=yes|AllowInsecureRepositories/i);
   assert.ok(unitSteps[4].run.includes("dpkg-query -W " + packages));
   assert.match(unitSteps[4].run, /import docx, PIL, fontTools, brotli/);
   assert.match(install, /npm ci --prefer-offline/);
@@ -237,22 +239,35 @@ test("required jobs: real parallel installer waits for both sides and cannot hid
   assert.match(step("commercial-integ", "Verify isolated Redis proof runtime"), /redis-server --version\s+dpkg-query -W redis-server/);
   for (const [command, shard] of [[install, ""], [browser, ""], [integration, "pr-2"], [integration, "pr-9"]] as const) {
     const unit = command === install;
-    for (const fail of unit ? ["none", "npm", "sudo", "install"] : ["none", "npm", "sudo"]) {
+    const slow = ["slow", "unsupported", "bad-index", "slow-alt", "alt-install", "fallback-install"];
+    for (const fail of unit ? ["none", "npm", "sudo", "install", ...slow] : ["none", "npm", "sudo"]) {
       const dir = mkdtempSync(join(tmpdir(), "ci-install-"));
       t.after(() => rmSync(dir, { recursive: true, force: true }));
+      writeFileSync(join(dir, "lsb_release"), [
+        "#!/bin/bash", 'if [[ "$FAIL" == unsupported ]]; then echo unknown',
+        'elif [[ "$1" == -is ]]; then echo Ubuntu; else echo noble; fi', "",
+      ].join("\n"), { mode: 0o755 });
       for (const [name, other] of [["npm", "sudo"], ["sudo", "npm"]] as const) {
         const path = join(dir, name);
         writeFileSync(path, [
           "#!/bin/bash", "set -eu", 'touch "$FIXTURE/' + name + '.started"',
           'for i in {1..100}; do [[ ! -f "$FIXTURE/' + other + '.started" ]] || break; sleep .02; done',
           '[[ -f "$FIXTURE/' + other + '.started" ]] || exit 24',
-          'if [[ "$FAIL" == install && "$1 ${2:-}" == "apt-get install" ]]; then exit 41; fi',
+          'if [[ "$0" == "$FIXTURE/sudo" ]]; then',
+          '  echo "$*" >> "$FIXTURE/apt.trace"',
+          '  case "$*" in',
+          '    "timeout -k 5s 45s "*) [[ "$SLOW" == 0 ]] || exit 124 ;;',
+          '    "timeout -k 5s 60s "*) [[ "$FAIL" != bad-index ]] || exit 100 ;;',
+          '    "timeout -k 5s 90s "*) [[ "$FAIL" != slow-alt && "$FAIL" != fallback-install ]] || exit 124 ;;',
+          '    "apt-get install "*) [[ "$FAIL" != *install ]] || exit 41 ;;',
+          '  esac',
+          'fi',
           '[[ "$FAIL" != ' + name + ' ]] || exit 41', "",
         ].join("\n"));
         chmodSync(path, 0o755);
       }
       const env = {
-        PATH: dir + ":/usr/bin:/bin", FAIL: fail, FIXTURE: dir, SHARD: shard,
+        PATH: dir + ":/usr/bin:/bin", FAIL: fail, FIXTURE: dir, SHARD: shard, SLOW: slow.includes(fail) ? "1" : "0",
         RUNNER_TEMP: dir, GITHUB_OUTPUT: join(dir, "output"), UNIT_APT_DIR: "",
       };
       if (unit) {
@@ -268,9 +283,34 @@ test("required jobs: real parallel installer waits for both sides and cannot hid
       const r = spawnSync("bash", ["-eo", "pipefail", "-c", command], {
         cwd: ROOT, encoding: "utf8", timeout: 10_000, env,
       });
-      assert.equal(r.status, fail === "none" ? 0 : 1, r.stdout + r.stderr);
+      const shouldFail = fail === "npm" || fail === "sudo" || fail.endsWith("install");
+      assert.equal(r.status, shouldFail ? 1 : 0, r.stdout + r.stderr);
       assert.doesNotMatch(r.stdout, /rc=24/);
-      if (fail !== "none") assert.match(r.stdout, /rc=41/);
+      if (shouldFail) assert.match(r.stdout, /rc=41/);
+      if (unit) {
+        const calls = readFileSync(join(dir, "apt.trace"), "utf8").trim().split("\n");
+        assert.equal(calls[0], "apt-get update -qq");
+        if (fail === "sudo") {
+          assert.equal(calls.length, 1, "a failed primary index refresh is terminal");
+          continue;
+        }
+        const installArgs = "apt-get install -y --no-install-recommends ";
+        assert.equal(calls[1], "timeout -k 5s 45s " + installArgs + "--download-only " + packages);
+        const opts = `-o Dir::Etc::sourcelist=${env.UNIT_APT_DIR}/ubuntu.list -o Dir::Etc::sourceparts=- -o Dir::State::lists=${env.UNIT_APT_DIR}/lists -o Dir::Cache::archives=${env.UNIT_APT_DIR}/archives`;
+        const alternate = slow.includes(fail) && fail !== "unsupported";
+        const fetches = [];
+        if (alternate) {
+          const source = readFileSync(join(env.UNIT_APT_DIR, "ubuntu.list"), "utf8").trim().split("\n");
+          assert.deepEqual(source, ["noble", "noble-updates", "noble-security"].map(pocket =>
+            `deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://${pocket.endsWith("-security") ? "security" : "archive"}.ubuntu.com/ubuntu ${pocket} main universe restricted multiverse`));
+          fetches.push("timeout -k 5s 60s apt-get update --error-on=any -qq " + opts);
+          if (fail !== "bad-index") fetches.push("timeout -k 5s 90s " + installArgs + "--download-only " + packages + " " + opts);
+        }
+        const verified = fail === "slow" || fail === "alt-install";
+        assert.deepEqual(calls.slice(2), [...fetches,
+          installArgs + (verified ? "--no-download " + packages + " " + opts : packages)],
+        "only the completed alternate fetch may select alternate lists and archives; install once");
+      }
       if (unit && fail === "none") {
         // A terminated writer releases its lock too. Only a complete success counts.
         const status = join(env.UNIT_APT_DIR, "status");
@@ -389,6 +429,7 @@ if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" <<<"$body"; else printf '%s\\n' "$bo
     { id: idBase + 4, name: "web-react", status: "completed", conclusion: "success", run_attempt: attempt },
     { id: idBase + 5, name: "commercial-unit (known-failures diff gate)", status: "completed", conclusion: "success", run_attempt: attempt },
     { id: idBase + 6, name: "v5-ops", status: "completed", conclusion: "success", run_attempt: attempt },
+    { id: idBase + 7, name: "lint", status: "completed", conclusion: "success", run_attempt: attempt },
   ];
   const jobsPage = (jobs: Array<Record<string, unknown>>, totalCount = jobs.length, idStart = 1) => ({
     total_count: totalCount,
@@ -396,7 +437,7 @@ if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" <<<"$body"; else printf '%s\\n' "$bo
   });
 
   // Static drift guard: expand matrix templates from v5-ci.yml (full template expansion, not raw entry.name or substring)
-  // and verify DEFAULT_REQUIRED_CHECKS has no duplicates and matches the exact authoritative required 6 set.
+  // and verify DEFAULT_REQUIRED_CHECKS has no duplicates and matches the protected 7.
   const sameTreeSrc = readFileSync(SAME_TREE_SH, "utf8");
   const wf = parseYaml(readFileSync(V5_CI_YML, "utf8")) as {
     jobs: Record<string, { name?: string; strategy?: { matrix?: { include?: Array<{ name?: string }> } } }>;
@@ -422,7 +463,7 @@ if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" <<<"$body"; else printf '%s\\n' "$bo
   assert.equal(new Set(defaultRequired).size, defaultRequired.length, "DEFAULT_REQUIRED_CHECKS must not contain duplicates");
   assert.deepEqual(
     [...defaultRequired].sort(),
-    ["commercial-unit (known-failures diff gate)", "gateway", "storage", "typecheck", "v5-ops", "web-react"],
+    ["commercial-unit (known-failures diff gate)", "gateway", "lint", "storage", "typecheck", "v5-ops", "web-react"],
   );
   for (const ctx of defaultRequired) {
     assert.ok(workflowJobNames.has(ctx), `default required check "${ctx}" must be an actual job in v5-ci.yml`);
@@ -456,9 +497,9 @@ if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" <<<"$body"; else printf '%s\\n' "$bo
               { id: 5502, name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 2, started_at: T_START, completed_at: T_END },
               ...core55.slice(0, 3),
             ],
-            8,
+            9,
           ),
-          jobsPage(core55.slice(3), 8),
+          jobsPage(core55.slice(3), 9),
         ],
       },
     },
@@ -667,7 +708,7 @@ if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" <<<"$body"; else printf '%s\\n' "$bo
       68,
       {
         __pages: [
-          jobsPage([{ name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 2, started_at: T_START, completed_at: T_END }, ...defaultCoreJobs(2)], 7),
+          jobsPage([{ name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 2, started_at: T_START, completed_at: T_END }, ...defaultCoreJobs(2)], 8),
         ],
         __failAfterPage: true,
       },
@@ -682,10 +723,10 @@ if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" <<<"$body"; else printf '%s\\n' "$bo
               { id: 6900, name: "tested-tree", status: "completed", conclusion: "success", run_attempt: 2, started_at: T_START, completed_at: T_END },
               ...defaultCoreJobs(2, 6900),
             ],
-            8,
+            9,
           ),
-          // Overlapping duplicate job id=6901 makes total items == total_count (8) while hiding a missing job -> MUST reject!
-          jobsPage([defaultCoreJobs(2, 6900)[0]], 8),
+          // Overlapping duplicate job id=6901 makes total items == total_count (9) while hiding a missing job -> MUST reject!
+          jobsPage([defaultCoreJobs(2, 6900)[0]], 9),
         ],
       },
       "overlapping duplicate job id across pages",

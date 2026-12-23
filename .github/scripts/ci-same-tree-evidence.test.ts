@@ -17,7 +17,7 @@ const OTHER = '2'.repeat(40)
 // `gh run download <id> -R r -n ci-tested-tree -D dir` 按 artifacts[id] 写 dir/tree(+ 可选 dir/coverage)。FAKE_GH_FAIL=1 → 一律失败。
 type ArtifactFixture =
   | string
-  | { tree: string; coverage?: string | null; run_id?: string | null; run_attempt?: string | null }
+  | { tree: string; commit?: string; coverage?: string | null; run_id?: string | null; run_attempt?: string | null }
 function fixture(responses: Record<string, unknown>, artifacts: Record<string, ArtifactFixture> = {}, extraEnv: Record<string, string> = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'same-tree-'))
   const bin = path.join(dir, 'bin')
@@ -45,6 +45,7 @@ if [[ "$1" == run && "$2" == download ]]; then
   art_rid="$(jq -r --arg r "$rid" '.[$r].run_id // empty' "${dir}/artifacts.json")"
   art_att="$(jq -r --arg r "$rid" '.[$r].run_attempt // empty' "${dir}/artifacts.json")"
   mkdir -p "$dest"; printf '%s\\n' "$tree" > "$dest/tree"
+  jq -r --arg r "$rid" '.[$r].commit // empty' "${dir}/artifacts.json" > "$dest/commit"
   if [[ -n "$cov" ]]; then printf '%s\\n' "$cov" > "$dest/coverage"; fi
   if [[ -n "$art_rid" ]]; then printf '%s\\n' "$art_rid" > "$dest/run_id"; fi
   if [[ -n "$art_att" ]]; then printf '%s\\n' "$art_att" > "$dest/run_attempt"; fi
@@ -59,12 +60,16 @@ while [[ $# -gt 0 ]]; do
     *) url="$1"; shift ;;
   esac
 done
+[[ ! -f "${dir}/delayed" ]] || url="after:$url"
 body="$(jq -c --arg u "$url" '.[$u] // empty' "${dir}/responses.json")"
 [[ -n "$body" ]] || exit 1
 if [[ -n "$jqexpr" ]]; then jq -r "$jqexpr" <<<"$body"; else printf '%s\\n' "$body"; fi
 `,
   )
   chmodSync(path.join(bin, 'gh'), 0o755)
+  writeFileSync(path.join(bin, 'sleep'),
+    '#!/bin/bash\n[[ ! -e "' + dir + '/delayed" && "$1" -gt 0 && "$1" -le 155 ]] || exit 1\ntouch "' + dir + '/delayed"\n',
+    { mode: 0o755 })
   const out = path.join(dir, 'gh-output')
   writeFileSync(out, '')
   const run = (sha = SHA) =>
@@ -128,6 +133,63 @@ test('green PR run without a ci-tested-tree artifact (runs from before this mech
     assert.equal(fx.output(), 'skip=false\n')
   } finally {
     fx.cleanup()
+  }
+})
+
+test('squash preview binds the actual GitHub commit and all jobs; pending is never proof', () => {
+  const rev = 'd'.repeat(40)
+  const runsUrl = 'repos/o/r/actions/workflows/v5-ci.yml/runs?head_sha=' + P2 + '&event=pull_request&per_page=50'
+  const jobsUrl = 'repos/o/r/actions/runs/45/attempts/1/jobs?per_page=100'
+  const identity = { full_name: 'o/r' }
+  const run = {
+    id: 45, head_sha: P2, event: 'pull_request', path: '.github/workflows/v5-ci.yml',
+    run_attempt: 1, status: 'completed', conclusion: 'success', repository: identity, head_repository: identity,
+  }
+  const started = { status: 'in_progress', conclusion: null }
+  const receipt = { tree: TREE, commit: rev, coverage: 'full', run_id: '45', run_attempt: '1' }
+  const names = ['typecheck', 'web-react', 'gateway', 'storage', 'lint', 'commercial-unit (known-failures diff gate)',
+    'v5-ops', 'changes', 'tested-tree', 'ci-classify', 'web-react-browser', 'same-tree-evidence']
+  const jobs = names.map((name, i) => ({ name, id: i + 1, head_sha: P2, run_id: 45, run_attempt: 1,
+    status: 'completed', conclusion: name === 'same-tree-evidence' ? 'skipped' : 'success' }))
+  const done = { workflow_runs: [run], total_count: 1 }
+  const final = { jobs, total_count: jobs.length }
+  const pending = { ...done, workflow_runs: [{ ...run, ...started }] }
+  const pendingJobs = { ...final, jobs: jobs.map(j => j.name === 'ci-classify' ? { ...j, ...started } : j) }
+  const previewUrl = 'repos/o/r/git/commits/' + rev
+  const preview = { sha: rev, tree: { sha: TREE }, parents: [{ sha: P1 }, { sha: P2 }] }
+  const pr = { number: 2110, state: 'closed', merged_at: '2026-12-23T00:46:34Z', merge_commit_sha: SHA,
+    base: { ref: 'feat/v5-aurora-rewrite', repo: identity }, head: { sha: P2, repo: identity } }
+  const prUrl = 'repos/o/r/commits/' + SHA + '/pulls'
+  const check = (expected: boolean, override: Record<string, unknown>, artifact = receipt) => {
+    const fx = fixture({
+      ...mergeOf([P1], { [P1]: OTHER, [P2]: OTHER }),
+      [prUrl]: [pr], [previewUrl]: preview, [runsUrl]: pending, [jobsUrl]: pendingJobs,
+      ['after:' + runsUrl]: done, ['after:' + jobsUrl]: final, ...override,
+    }, { '45': artifact }, { CI_COALESCE_EXACT_PUSH: '1' })
+    try {
+      const r = fx.run()
+      assert.equal(r.status, 0, r.stderr)
+      assert.equal(fx.output(), 'skip=' + expected + '\n', r.stdout)
+    } finally { fx.cleanup() }
+  }
+  check(true, {}) // #2110: head differs, tested merge tree exactly matches
+  check(true, mergeOf([P1], { [P1]: OTHER, [P2]: TREE }))
+  check(true, { [runsUrl]: done, [jobsUrl]: final })
+  for (const change of [
+    { [previewUrl]: { ...preview, tree: { sha: OTHER } } },
+    { [previewUrl]: { ...preview, parents: [{ sha: P2 }, { sha: P1 }] } },
+    { [prUrl]: [pr, pr] }, { [prUrl]: [{ ...pr, merge_commit_sha: OTHER }] },
+    { [prUrl]: [{ ...pr, head: { ...pr.head, repo: { full_name: 'fork/r' } } }] },
+    { [runsUrl]: { ...pending, total_count: 2 } },
+    { ['after:' + runsUrl]: pending }, { ['after:' + jobsUrl]: pendingJobs },
+    { ['after:' + jobsUrl]: { ...final, total_count: jobs.length + 1 } },
+    ...[{ conclusion: 'failure' }, { id: 46 }, { run_attempt: 2 }, { head_sha: OTHER }].map(patch =>
+      ({ ['after:' + runsUrl]: { ...done, workflow_runs: [{ ...run, ...patch }] } })),
+    ...[{ name: 'unknown' }, { id: 1 }, { conclusion: 'skipped' }, { run_id: 46 }].map(patch =>
+      ({ ['after:' + jobsUrl]: { ...final, jobs: jobs.map(j => j.name === 'lint' ? { ...j, ...patch } : j) } })),
+  ]) check(false, change)
+  for (const patch of [{ coverage: 'filtered' }, { run_attempt: '2' }, { run_id: '46' }, { tree: OTHER }, { commit: '' }]) {
+    check(false, {}, { ...receipt, ...patch })
   }
 })
 
