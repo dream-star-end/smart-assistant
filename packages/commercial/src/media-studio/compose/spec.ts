@@ -419,6 +419,7 @@ function buildUnbounded(op: ComposeOp): BuiltCommand {
       const w = Math.trunc(inRange(op.width, 64, 3840, 'width'))
       const h = Math.trunc(inRange(op.height, 64, 2160, 'height'))
       if (op.mediaKind === 'video') {
+        const is4k = w > 1920 || h > 1080
         const vf = `scale=w=${w}:h=${h}:force_original_aspect_ratio=decrease:flags=lanczos,pad=ceil(iw/2)*2:ceil(ih/2)*2,unsharp=5:5:0.75:5:5:0.0`
         return {
           argv: [
@@ -437,9 +438,9 @@ function buildUnbounded(op: ComposeOp): BuiltCommand {
             '-c:v',
             'libx264',
             '-preset',
-            'medium',
+            is4k ? 'superfast' : 'veryfast',
             '-crf',
-            '18',
+            '19',
             '-pix_fmt',
             'yuv420p',
             '-c:a',
@@ -450,7 +451,7 @@ function buildUnbounded(op: ComposeOp): BuiltCommand {
             '+faststart',
             outPath('upscaled.mp4'),
           ],
-          timeoutMs: 300_000,
+          timeoutMs: is4k ? 600_000 : 300_000,
           maxOutputBytes: OUTPUT_CAP.final,
           perFileCapBytes: OUTPUT_CAP.final,
           outputs: ['upscaled.mp4'],
