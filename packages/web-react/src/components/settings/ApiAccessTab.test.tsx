@@ -12,7 +12,7 @@
  */
 
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type {
   ApiKeySummary,
@@ -64,6 +64,10 @@ import { createMemoryAuthSession } from "../../lib/authSession";
 import { ApiAccessTab, ApiKeyAuditPanel, ApiKeyUsagePanel } from "./ApiAccessTab";
 import type { ApiKeyMessageAuditEntry } from "./ApiAccessTab";
 import { limitPercent } from "./ApiKeysSection";
+import { ClientConfigGuides } from "./developer/ClientConfigGuides";
+import { DeveloperModelsPanel } from "./developer/DeveloperModelsPanel";
+import { DeveloperPlaygroundPanel } from "./developer/DeveloperPlaygroundPanel";
+import { ProtocolQuickStartCard } from "./developer/ProtocolQuickStartCard";
 import {
   buildQuickStartSnippet,
   DEFAULT_DEVELOPER_ENDPOINTS,
@@ -874,5 +878,120 @@ describe("ApiKeysSection · 密钥列表分页", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "密钥列表·下一页" }));
     await waitFor(() => expect(within(list).getByText("key-10")).toBeInTheDocument());
+  });
+});
+
+describe("Developer panels · 复制定时器卸载清理 (OCV5-1571)", () => {
+  test("4 个开发者面板复制后立即卸载均清理 setTimeout，不会在测试卸载后触发残留回调", async () => {
+    vi.useFakeTimers();
+    try {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText },
+        configurable: true,
+      });
+
+      const quickStart = render(
+        <ProtocolQuickStartCard
+          models={DEV_MODELS_RESPONSE.models}
+          endpoints={DEV_MODELS_RESPONSE.endpoints}
+          sessionKey={COMPLETE_KEY}
+        />,
+      );
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "复制 Base URL" }));
+        await Promise.resolve();
+      });
+      expect(vi.getTimerCount()).toBe(1);
+      quickStart.unmount();
+      expect(vi.getTimerCount()).toBe(0);
+
+      const guides = render(
+        <ClientConfigGuides
+          models={DEV_MODELS_RESPONSE.models}
+          endpoints={DEV_MODELS_RESPONSE.endpoints}
+          sessionKey={COMPLETE_KEY}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: /常见客户端配置参考/ }));
+      await act(async () => {
+        fireEvent.click(within(screen.getByTestId("client-config-guides")).getByRole("button", { name: "复制" }));
+        await Promise.resolve();
+      });
+      expect(vi.getTimerCount()).toBe(1);
+      guides.unmount();
+      expect(vi.getTimerCount()).toBe(0);
+
+      const modelsView = render(
+        <DeveloperModelsPanel
+          models={DEV_MODELS_RESPONSE.models}
+          loading={false}
+          error={null}
+          onRetry={() => {}}
+          onTryInPlayground={() => {}}
+        />,
+      );
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "复制模型 ID gpt-6.2-astra" }));
+        await Promise.resolve();
+      });
+      expect(vi.getTimerCount()).toBe(1);
+      modelsView.unmount();
+      expect(vi.getTimerCount()).toBe(0);
+
+      const playground = render(
+        <DeveloperPlaygroundPanel
+          models={DEV_MODELS_RESPONSE.models}
+          endpoints={DEV_MODELS_RESPONSE.endpoints}
+          sessionKey={COMPLETE_KEY}
+          onSessionKeyChange={() => {}}
+        />,
+      );
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("playground-copy-curl"));
+        await Promise.resolve();
+      });
+      expect(vi.getTimerCount()).toBe(1);
+      playground.unmount();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("clipboard.writeText 在组件卸载后才 resolve 时不再写状态或注册新定时器", async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveCopy!: () => void;
+      const writeText = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveCopy = resolve;
+          }),
+      );
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText },
+        configurable: true,
+      });
+
+      const view = render(
+        <ProtocolQuickStartCard
+          models={DEV_MODELS_RESPONSE.models}
+          endpoints={DEV_MODELS_RESPONSE.endpoints}
+          sessionKey={COMPLETE_KEY}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "复制 Base URL" }));
+      expect(writeText).toHaveBeenCalledTimes(1);
+      view.unmount();
+
+      await act(async () => {
+        resolveCopy();
+        await Promise.resolve();
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

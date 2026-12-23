@@ -1,5 +1,5 @@
 import { Check, ChevronDown, Copy } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { BRAND } from "../../../lib/brand";
 import type { DeveloperApiModel, DeveloperApiModelsResponse } from "../../../lib/types";
 import { cn } from "../../../lib/utils";
@@ -35,6 +35,19 @@ export function ClientConfigGuides({
   const [open, setOpen] = useState(false);
   const [activeClient, setActiveClient] = useState<ClientGuideId>("claude-code");
   const [copied, setCopied] = useState(false);
+  const mountedRef = useRef(true);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const origin = typeof window === "undefined" ? "" : window.location.origin;
   const resolved = useMemo(() => resolveEndpoints(endpoints), [endpoints]);
@@ -154,10 +167,17 @@ export function ClientConfigGuides({
   async function handleCopy() {
     try {
       await navigator.clipboard.writeText(guide.snippet);
+      if (!mountedRef.current) return;
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
     } catch {
-      setCopied(false);
+      if (mountedRef.current) setCopied(false);
     }
   }
 

@@ -1,5 +1,5 @@
 import { Brain, Check, Copy, Eye, Play, RefreshCw, Search, Wrench, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { DeveloperApiModel, DeveloperApiModelFamily } from "../../../lib/types";
 import { cn } from "../../../lib/utils";
 import { Alert, Badge, Button, Skeleton } from "../../ui";
@@ -31,6 +31,19 @@ export function DeveloperModelsPanel({
   const [query, setQuery] = useState("");
   const [family, setFamily] = useState<FamilyFilter>("all");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const familyCounts = useMemo(() => {
     const counts: Record<FamilyFilter, number> = {
@@ -63,12 +76,17 @@ export function DeveloperModelsPanel({
   async function copyModelId(id: string) {
     try {
       await navigator.clipboard.writeText(id);
+      if (!mountedRef.current) return;
       setCopiedId(id);
-      window.setTimeout(() => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
         setCopiedId((curr) => (curr === id ? null : curr));
       }, 1600);
     } catch {
-      setCopiedId(null);
+      if (mountedRef.current) setCopiedId(null);
     }
   }
 
