@@ -270,7 +270,21 @@ describe('compose spec → argv (OCV5-588)', () => {
       vidVf,
       'scale=w=1920:h=1080:force_original_aspect_ratio=decrease:flags=lanczos,pad=ceil(iw/2)*2:ceil(ih/2)*2,unsharp=5:5:0.75:5:5:0.0',
     )
+    assert.equal(vid.argv[vid.argv.indexOf('-preset') + 1], 'veryfast')
+    assert.equal(vid.argv[vid.argv.indexOf('-crf') + 1], '19')
+    assert.equal(vid.timeoutMs, 300_000)
     assert.equal(vid.argv.at(-1), '/work/out/upscaled.mp4')
+
+    const vid4k = buildCommand({
+      op: 'upscale',
+      file: 'in.mp4',
+      mediaKind: 'video',
+      width: 3840,
+      height: 2160,
+    })
+    assert.equal(vid4k.argv[vid4k.argv.indexOf('-preset') + 1], 'superfast')
+    assert.equal(vid4k.argv[vid4k.argv.indexOf('-crf') + 1], '19')
+    assert.equal(vid4k.timeoutMs, 600_000)
 
     const img = buildCommand({
       op: 'upscale',
