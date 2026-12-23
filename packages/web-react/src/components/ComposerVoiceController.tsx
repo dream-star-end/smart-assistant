@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
 import { useVoiceInput, type VoiceState } from "../hooks/useVoiceInput";
+import { VOICE_CANCEL_EVENT } from "./composer/voiceEvents";
 
-export const VOICE_CANCEL_EVENT = "clarvy:voice-cancel";
+export { VOICE_CANCEL_EVENT };
 
 export default function ComposerVoiceController({
   toggleNonce,

@@ -6,7 +6,7 @@ import { ToastProvider } from "./components/ui/Toast";
 import { createRetryableLazy } from './components/ui/retryableLazy'
 import { registerServiceWorker } from './registerSW'
 import { installGlobalClientFrictionHandlers } from './lib/clientFriction'
-import { applyClientEnvRootClasses } from './lib/desktopClientEnv'
+import { applyClientEnvRootClasses } from './lib/desktopClientDetect'
 import { waitForEntryStyles } from './lib/nonBlockingCss'
 import './styles.css'
 
