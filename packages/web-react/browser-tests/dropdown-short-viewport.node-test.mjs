@@ -106,7 +106,7 @@ test(
       if (file === null) {
         res.setHeader("Content-Type", "text/html; charset=utf-8");
         res.end(
-          '<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><link rel="stylesheet" href="/styles.css"><body class="bg-bg"><div id="root"></div><script src="/app.js"></script>',
+          '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><link rel="icon" href="data:,"><link rel="stylesheet" href="/styles.css"><body class="bg-bg"><div id="root"></div><script src="/app.js"></script>',
         );
         return;
       }
@@ -384,6 +384,113 @@ test(
 
           await page.mouse.click(geom.cx, geom.cy);
           assert.equal(await page.getByTestId("last-action").textContent(), "move:group-1");
+          assert.deepEqual(errors, []);
+        } finally {
+          await context.close();
+        }
+      },
+    );
+
+    await t.test(
+      "mobile portrait 390x844: AccountMenu「帮助与反馈」expands inline inside parent menu with zero right-edge clipping (OCV5-1565)",
+      async () => {
+        const context = await browser.newContext({
+          viewport: { width: 390, height: 844 },
+          isMobile: true,
+          hasTouch: true,
+          deviceScaleFactor: 2,
+        });
+        const page = await context.newPage();
+        const errors = [];
+        page.on("pageerror", (e) => errors.push(e.message));
+        try {
+          await page.goto(url);
+          await page.getByTestId("account-menu-trigger").tap();
+          const helpTrigger = page.getByTestId("account-menu-help-feedback");
+          await helpTrigger.waitFor();
+          assert.equal(await helpTrigger.getAttribute("aria-expanded"), "false");
+
+          await helpTrigger.tap();
+          const changelogItem = page.getByRole("menuitem", { name: /更新日志/ });
+          await changelogItem.waitFor();
+          await page.waitForTimeout(180);
+          await saveShot(page, "mobile-account-help-inline");
+
+          const geom = await page.evaluate(() => {
+            const menus = [...document.querySelectorAll("[role='menu']")];
+            const mainEl = menus[0];
+            const mainRect = mainEl.getBoundingClientRect();
+            const trigger = document.querySelector("[data-testid='account-menu-help-feedback']");
+            const inlineGroup = document.querySelector("[data-submenu-inline='true']");
+            const items = [...document.querySelectorAll("[role='menuitem']")];
+            const targets = ["帮助与案例", "意见反馈", "更新日志"].map((label) => {
+              const el = items.find((node) => node.textContent?.includes(label)) ?? null;
+              if (!el) return { label, found: false };
+              const r = el.getBoundingClientRect();
+              const cx = r.left + r.width / 2;
+              const cy = r.top + r.height / 2;
+              const hit = document.elementFromPoint(cx, cy);
+              return {
+                label,
+                found: true,
+                containedInMain: mainEl.contains(el),
+                left: r.left,
+                right: r.right,
+                top: r.top,
+                bottom: r.bottom,
+                height: r.height,
+                hittable: hit !== null && el.contains(hit),
+              };
+            });
+            const versionEl = document.querySelector("[data-testid='account-menu-changelog-version']");
+            const vr = versionEl ? versionEl.getBoundingClientRect() : null;
+            return {
+              viewportWidth: window.innerWidth,
+              viewportHeight: window.innerHeight,
+              menuCount: menus.length,
+              expanded: trigger?.getAttribute("aria-expanded"),
+              hasInlineGroup: Boolean(inlineGroup && mainEl.contains(inlineGroup)),
+              mainLeft: mainRect.left,
+              mainRight: mainRect.right,
+              mainTop: mainRect.top,
+              mainBottom: mainRect.bottom,
+              targets,
+              versionRect: vr ? { left: vr.left, right: vr.right } : null,
+            };
+          });
+
+          assert.equal(geom.menuCount, 1, "mobile submenu renders inline inside single parent menu");
+          assert.equal(geom.expanded, "true", "help trigger reports aria-expanded=true");
+          assert.equal(geom.hasInlineGroup, true, "inline submenu group lives inside parent menu");
+          assert.ok(
+            geom.mainLeft >= 0 && geom.mainRight <= geom.viewportWidth,
+            `account menu (${geom.mainLeft}..${geom.mainRight}) stays inside mobile viewport (0..${geom.viewportWidth})`,
+          );
+          assert.ok(
+            geom.mainTop >= 0 && geom.mainBottom <= geom.viewportHeight,
+            `account menu (${geom.mainTop}..${geom.mainBottom}) stays inside mobile height (0..${geom.viewportHeight})`,
+          );
+          for (const item of geom.targets) {
+            assert.equal(item.found, true, `${item.label} is rendered`);
+            assert.equal(item.containedInMain, true, `${item.label} is contained inside parent menu`);
+            assert.ok(
+              item.left >= 0 && item.right <= geom.viewportWidth,
+              `${item.label} (${item.left}..${item.right}) has zero right-edge clipping in 390px viewport`,
+            );
+            assert.ok(
+              item.top >= 0 && item.bottom <= geom.viewportHeight,
+              `${item.label} (${item.top}..${item.bottom}) stays inside mobile height`,
+            );
+            assert.ok(item.height >= 43.5, `${item.label} keeps 44px touch target (${item.height})`);
+            assert.equal(item.hittable, true, `${item.label} is directly hittable via elementFromPoint`);
+          }
+          assert.ok(
+            geom.versionRect && geom.versionRect.right <= geom.viewportWidth,
+            `changelog version badge (${geom.versionRect?.left}..${geom.versionRect?.right}) is fully inside viewport`,
+          );
+
+          await changelogItem.tap();
+          assert.equal(await page.getByTestId("last-action").textContent(), "changelog");
           assert.deepEqual(errors, []);
         } finally {
           await context.close();

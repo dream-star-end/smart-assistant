@@ -553,6 +553,58 @@ describe("Sidebar 会话列表", () => {
     expect(within(helpTrigger).getByRole("img", { name: "有新版本更新" })).toBeInTheDocument();
   });
 
+  it("移动端（<640px）点击「帮助与反馈」在账号菜单内联展开，不再向右弹出裁切，且可正常触发子项（OCV5-1565）", () => {
+    const originalMatchMedia = window.matchMedia;
+    const onOpenTutorial = vi.fn();
+    const onOpenFeedback = vi.fn();
+    const onOpenChangelog = vi.fn();
+    window.matchMedia = vi.fn((query: string) => ({
+      matches: query === "(max-width: 639px)" || query === "(max-width: 639.98px)",
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+
+    try {
+      renderSidebar({
+        onOpenAccount: () => {},
+        onOpenTutorial,
+        onOpenFeedback,
+        onOpenChangelog,
+        changelogVersion: "1.0.0.1",
+        changelogHasUnread: true,
+      });
+      openAccountMenu();
+
+      const accountMenu = screen.getByRole("menu");
+      const helpTrigger = screen.getByTestId("account-menu-help-feedback");
+      expect(helpTrigger).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByRole("menuitem", { name: /帮助与案例/ })).toBeNull();
+
+      fireEvent.click(helpTrigger);
+      expect(helpTrigger).toHaveAttribute("aria-expanded", "true");
+
+      const tutorialItem = screen.getByRole("menuitem", { name: /帮助与案例/ });
+      const feedbackItem = screen.getByRole("menuitem", { name: /意见反馈/ });
+      const changelogItem = screen.getByRole("menuitem", { name: /更新日志/ });
+      expect(accountMenu.contains(tutorialItem)).toBe(true);
+      expect(accountMenu.contains(feedbackItem)).toBe(true);
+      expect(accountMenu.contains(changelogItem)).toBe(true);
+      expect(within(changelogItem).getByTestId("account-menu-changelog-version")).toHaveTextContent(
+        "v1.0.0.1",
+      );
+
+      fireEvent.click(changelogItem);
+      expect(onOpenChangelog).toHaveBeenCalledTimes(1);
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
   it("「API 接入」已收敛至设置中心，账号菜单不再重复外置（即使传入兼容 prop onOpenApiAccess）", () => {
     const onOpenApiAccess = vi.fn();
     renderSidebar({ onOpenAccount: () => {}, onOpenApiAccess });
@@ -858,6 +910,47 @@ describe("Sidebar 项目分组", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "新建项目并移入…" }));
     expect(onCreateProjectFromSession).toHaveBeenCalledTimes(1);
     expect(onCreateProjectFromSession.mock.calls[0][0].id).toBe("s-out");
+  });
+
+  it("移动端（<640px）会话更多菜单点击「移动到项目」改为内联展开并正常移动会话（OCV5-1565）", () => {
+    const originalMatchMedia = window.matchMedia;
+    const onMoveToProject = vi.fn();
+    window.matchMedia = vi.fn((query: string) => ({
+      matches: query === "(max-width: 639px)" || query === "(max-width: 639.98px)",
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+
+    try {
+      renderSidebar({
+        sessions: projectSessions,
+        projects,
+        collapsedProjectIds: new Set(),
+        onToggleProjectCollapsed: () => {},
+        onCreateProject: () => {},
+        onMoveToProject,
+        defaultViewMode: "projects",
+      });
+      openSessionMenu("未分组会话");
+      const rowMenu = screen.getByRole("menu");
+      const sub = screen.getByRole("menuitem", { name: "移动到项目" });
+      expect(sub).toHaveAttribute("aria-expanded", "false");
+      fireEvent.click(sub);
+      expect(sub).toHaveAttribute("aria-expanded", "true");
+      const workItem = screen.getByRole("menuitem", { name: "工作" });
+      expect(rowMenu.contains(workItem)).toBe(true);
+      fireEvent.click(workItem);
+      expect(onMoveToProject).toHaveBeenCalledTimes(1);
+      expect(onMoveToProject.mock.calls[0][0].id).toBe("s-out");
+      expect(onMoveToProject.mock.calls[0][1]).toBe("p-work");
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 
   it("传入 onOpenProject 时：点项目名打开主页，箭头只展开/折叠；未分类组仍整行折叠", () => {
