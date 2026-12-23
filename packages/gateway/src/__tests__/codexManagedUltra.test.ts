@@ -187,8 +187,9 @@ test('the personal chat frame scopes Ultra to one eligible local turn only', () 
   for (const model of ['gpt-6.2-sol-1m', 'gpt-6.2-sol-remote', 'gpt-6-luna']) {
     assert.ok(!eligible(model))
   }
-  delete process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
-  assert.ok(!eligible('gpt-6.3-astra'))
+  Reflect.deleteProperty(process.env, 'OC_SELFHOST_ENGINE_LOCAL_TURNS')
+  assert.ok(eligible('gpt-6.3-astra', {}, { engine: 'codex' }))
+  assert.ok(!eligible('gpt-6.3-astra', {}, { engine: 'codex', executionBackend: { kind: 'remote' } }))
 }))
 
 test('personal local Ultra opts into native multi-agent v2 only on eligible Ultra turns and recycles across transitions', () => personal(async () => {
@@ -309,5 +310,94 @@ test('personal local Ultra opts into native multi-agent v2 only on eligible Ultr
   }
 
   Reflect.deleteProperty(process.env, 'OC_SELFHOST_ENGINE_LOCAL_TURNS')
-  assert.equal(allowsLocalUltraNativeMultiAgent({ model: 'gpt-6.3-astra', ultra: true }), false)
+  assert.equal(allowsLocalUltraNativeMultiAgent({ model: 'gpt-6.3-astra', ultra: true }), true)
+  assert.equal(allowsLocalUltraNativeMultiAgent({ model: 'gpt-6.3-astra', ultra: true, delegationDepth: 1 }), false)
+  assert.equal(allowsLocalUltraNativeMultiAgent({ model: 'gpt-6.3-astra', ultra: false }), false)
 }))
+
+test('Ultra child thread usage folds into billed turn delta exactly once without contaminating parent baseline', () => {
+  const prior = process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
+  Reflect.deleteProperty(process.env, 'OC_SELFHOST_ENGINE_LOCAL_TURNS')
+  try {
+    const runner = new CodexAppServerRunner({
+      sessionKey: `agent:main:webchat:dm:${randomUUID()}`,
+      agentId: 'main',
+      cwd: '/tmp',
+      model: 'gpt-6.3-astra',
+      effortLevel: 'max',
+    })
+    const host = runner as unknown as {
+      threadId: string | null
+      activeTurnId: string | null
+      activeTurnTotal: { totalTokens: number } | null
+      priorTurnTotal: { totalTokens: number } | null
+      handleLine: (line: string) => void
+      consumeActiveTurnUsage: () => {
+        inputTokens: number
+        cachedInputTokens: number
+        outputTokens: number
+        reasoningOutputTokens: number
+        totalTokens: number
+      } | null
+    }
+    host.threadId = 'parent-thread'
+    host.activeTurnId = 'parent-turn'
+    const notify = (method: string, params: object) =>
+      host.handleLine(JSON.stringify({ jsonrpc: '2.0', method, params }))
+
+    // Parent emits 100 input / 20 output
+    notify('thread/tokenUsage/updated', {
+      threadId: 'parent-thread',
+      turnId: 'parent-turn',
+      tokenUsage: {
+        total: { inputTokens: 100, cachedInputTokens: 20, outputTokens: 20, reasoningOutputTokens: 5, totalTokens: 120 },
+        last: { inputTokens: 100, cachedInputTokens: 20, outputTokens: 20, reasoningOutputTokens: 5, totalTokens: 120 },
+      },
+    })
+    // Child thread starts and emits 500 input / 150 output (including duplicate replay)
+    notify('turn/started', { threadId: 'child-1', turn: { id: 'child-turn-1', status: 'inProgress' } })
+    notify('thread/tokenUsage/updated', {
+      threadId: 'child-1',
+      turnId: 'child-turn-1',
+      tokenUsage: {
+        total: { inputTokens: 500, cachedInputTokens: 100, outputTokens: 150, reasoningOutputTokens: 40, totalTokens: 650 },
+      },
+    })
+    notify('thread/tokenUsage/updated', {
+      threadId: 'child-1',
+      turnId: 'child-turn-1',
+      tokenUsage: {
+        total: { inputTokens: 500, cachedInputTokens: 100, outputTokens: 150, reasoningOutputTokens: 40, totalTokens: 650 },
+      },
+    })
+    // Child thread finishes turn 1, then receives a follow-up sendInput turn 2 on the SAME thread
+    notify('turn/completed', { threadId: 'child-1', turn: { id: 'child-turn-1', status: 'completed' } })
+    notify('turn/started', { threadId: 'child-1', turn: { id: 'child-turn-2', status: 'inProgress' } })
+    notify('thread/tokenUsage/updated', {
+      threadId: 'child-1',
+      turnId: 'child-turn-2',
+      tokenUsage: {
+        total: { inputTokens: 800, cachedInputTokens: 200, outputTokens: 250, reasoningOutputTokens: 60, totalTokens: 1050 },
+      },
+    })
+    notify('turn/completed', { threadId: 'child-1', turn: { id: 'child-turn-2', status: 'completed' } })
+    // Parent cumulative total stays parent-only during the turn
+    assert.equal(host.activeTurnTotal?.totalTokens, 120)
+
+    const billed = host.consumeActiveTurnUsage()
+    assert.deepEqual(billed, {
+      inputTokens: 900,
+      cachedInputTokens: 220,
+      outputTokens: 270,
+      reasoningOutputTokens: 65,
+      totalTokens: 1170,
+    })
+    // Parent baseline stays strictly parent-only for the next turn
+    assert.equal(host.priorTurnTotal?.totalTokens, 120)
+    // Repeated consume never double-counts already-billed child tokens
+    assert.equal(host.consumeActiveTurnUsage(), null)
+  } finally {
+    if (prior === undefined) Reflect.deleteProperty(process.env, 'OC_SELFHOST_ENGINE_LOCAL_TURNS')
+    else process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = prior
+  }
+})

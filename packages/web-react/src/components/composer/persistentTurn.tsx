@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import type { ToastFn } from "../ui/Toast";
 
 const COMMAND = /^\/persistent(?:\s+|$)/i;
-const UNAVAILABLE = "持续模式仅支持个人版云端容器的本地 Astra、标准速度和非顾问对话。未发送。";
+const UNAVAILABLE = "持续模式仅支持云端容器的本地 Astra、标准速度和非顾问对话。未发送。";
 
 type Selection = { owner: string; model: string; active: boolean };
 type Control = {
@@ -40,7 +40,7 @@ export function usePersistentTurn(owner: string, model: string, available: boole
     if (!task && !hasMedia) {
       select(true);
       clear();
-      toast("已开启下一条消息的持续模式，无时长和额度上限，按实际用量结算，可随时停止。", "info");
+      toast("已开启下一条消息的持续模式，余额用完时自动停止，按实际用量结算，可随时停止。", "info");
       return;
     }
     return { text: task, persistent: true as const };

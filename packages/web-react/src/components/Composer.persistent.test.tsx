@@ -18,7 +18,7 @@ test("persistent slash is one single-turn request without budget limits, not an 
   fireEvent.click(screen.getByRole("button", { name: /∞ 持续模式/ }));
   expect(screen.queryByLabelText("最长用时")).not.toBeInTheDocument();
   expect(screen.queryByLabelText("Token 预算")).not.toBeInTheDocument();
-  expect(screen.getByText("自动持续迭代，无时长和 Token 上限，可随时停止；按实际用量结算，持续模式不能与会话目标同时开启。")).toBeInTheDocument();
+  expect(screen.getByText("自动持续迭代，余额用完时自动停止，按实际用量结算，可随时停止。")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: /∞ 持续模式/ }));
   submit("/persistent 验证后修复\n保留日志");
   await waitFor(() => expect(send).toHaveBeenCalledWith("验证后修复\n保留日志", undefined, undefined,

@@ -411,7 +411,7 @@ export class CcbMessageParser {
     nextDurableEventOrdinal?: () => number
   }) {
     this.toolUseIdToName = opts.toolUseIdToName
-    if (observeNativeDelegation()) this.nativeTasks = new NativeTaskProjection(
+    this.nativeTasks = new NativeTaskProjection(
       id => this.pendingToolUses.get(id) ?? this.completedTools.find(t => t.toolUseId === id),
       // A delayed task patch belongs to its original tool, never to the
       // unrelated model call currently emitting usage. Bypass target capture.
@@ -480,7 +480,7 @@ export class CcbMessageParser {
     if (rawEarly?.type === 'system' && rawEarly?.subtype === 'task_notification') {
       try {
         const event = taskNotificationEvent(rawEarly)
-        if (!this.finalized && event) this.nativeTasks?.ccb(rawEarly)
+        if (!this.finalized && event && observeNativeDelegation()) this.nativeTasks?.ccb(rawEarly)
         if (event) this.onEvent(event)
       } catch (err) {
         this.onEvent({ kind: 'error', error: String(err) })
@@ -540,7 +540,7 @@ export class CcbMessageParser {
       }
       this.captureRuntimeEvent(msg)
       if (rawEarly?.type === 'system' && ['task_started', 'task_progress'].includes(rawEarly.subtype)) {
-        this.nativeTasks?.ccb(rawEarly)
+        if (observeNativeDelegation()) this.nativeTasks?.ccb(rawEarly)
         return
       }
       this._parseInner(msg)
@@ -1205,9 +1205,9 @@ export class CcbMessageParser {
           this._markToolBoundary(c.id)
         }
         const agentCall = !parentToolUseId && (c.name === 'Agent' || c.name === 'Task')
-        if (agentCall && this.nativeTasks) parsedAgentCalls.add(block)
+        if (agentCall && observeNativeDelegation()) parsedAgentCalls.add(block)
         this.onEvent({ kind: 'block', block: block as any })
-        if (agentCall) this.nativeTasks?.observed(c.id)
+        if (agentCall && observeNativeDelegation()) this.nativeTasks?.observed(c.id)
         if (streamed) streamed.done = true
       } else if (
         isSyntheticError &&

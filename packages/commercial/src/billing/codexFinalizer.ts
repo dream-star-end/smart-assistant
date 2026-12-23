@@ -89,6 +89,7 @@ import {
   type ReservationHandle,
   releasePreCheck,
 } from "./preCheck.js";
+import { clearOrDeductCodexInflightOnSettle } from "./codexInflightBudget.js";
 import type { VerificationSponsorshipSnapshot } from "./verificationSponsorship.js";
 
 /** Re-exported from `./billingContracts.ts` for backward compatibility. */
@@ -348,6 +349,15 @@ export function makeCodexFinalizer(ctx: CodexFinalizeContext): CodexFinalizeHand
           usageId: settled.usageId,
           settlementClaimId,
         });
+        if (ctx.preCheckRedis.codexInflightBudget) {
+          await clearOrDeductCodexInflightOnSettle({
+            store: ctx.preCheckRedis.codexInflightBudget,
+            pgPool: ctx.pgPool,
+            userId: ctx.userId,
+            settledRequestId: ctx.requestId,
+            settledCostCredits: cost_credits,
+          });
+        }
       } catch (err) {
         // A DB/network failure is not a waiver decision. Keep the journal
         // recoverable so the immutable billing frame can retry after restart.
@@ -382,6 +392,16 @@ export function makeCodexFinalizer(ctx: CodexFinalizeContext): CodexFinalizeHand
       // journal abort 失败 — 数据库瞬断；durable tape 会继续重试，若始终没有
       // billing/usage evidence，reconciler 最早在独立 24h SLA 后兜底免单。
       // 这里不 rethrow,让 cleanup 路径继续走完(Map 必须清空)。
+    } finally {
+      if (ctx.preCheckRedis.codexInflightBudget) {
+        await clearOrDeductCodexInflightOnSettle({
+          store: ctx.preCheckRedis.codexInflightBudget,
+          pgPool: ctx.pgPool,
+          userId: ctx.userId,
+          settledRequestId: ctx.requestId,
+          settledCostCredits: 0n,
+        });
+      }
     }
   }
 

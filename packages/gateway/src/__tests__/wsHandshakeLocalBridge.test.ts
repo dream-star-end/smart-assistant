@@ -101,7 +101,7 @@ describe('wsHandshake local-bridge attestation (OCV5-1274)', () => {
     }
   })
 
-  test('Persistent attestation comes only from the personal local engine runtime', () => {
+  test('Persistent attestation is advertised for both personal and commercial local engine runtimes', () => {
     const prior = process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS
     const token = process.env[LOCAL_BRIDGE_TOKEN_ENV]
     process.env[LOCAL_BRIDGE_TOKEN_ENV] = TOKEN
@@ -112,7 +112,7 @@ describe('wsHandshake local-bridge attestation (OCV5-1274)', () => {
         const { ws, sent } = makeMockWs()
         initializeWsConnection(makeHost(), ws, makeReq('127.0.0.1', { [LOCAL_BRIDGE_HEADER]: TOKEN }))
         const capabilities = JSON.parse(sent[0]!).capabilities as unknown[]
-        assert.equal(capabilities.includes(CODEX_PERSISTENT_CAPABILITY), mode === '1')
+        assert.equal(capabilities.includes(CODEX_PERSISTENT_CAPABILITY), true)
         assert.equal(capabilities.includes('codex-persistent-v1'), false)
         ws.emit('close')
       }

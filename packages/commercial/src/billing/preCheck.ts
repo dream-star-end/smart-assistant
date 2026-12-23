@@ -31,6 +31,11 @@ import type Redis from "ioredis";
 import type { PricingCache, ModelPricing } from "./pricing.js";
 import { getSpendableBalance } from "./spend.js";
 import { getOrgSpendableForUser } from "../org/orgBilling.js";
+import {
+  InMemoryCodexInflightBudgetStore,
+  wrapIoredisForCodexInflightBudget,
+  type CodexInflightBudgetStore,
+} from "./codexInflightBudget.js";
 
 /** Lua 及 JS 侧共同的 bigint 精度上限(2^53 - 1)。 */
 const SAFE_INT_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
@@ -122,6 +127,9 @@ export interface PreCheckRedis {
     userId: bigint | number | string;
     requestId: string;
   }): Promise<boolean>;
+
+  /** OCV5-1561: Optional per-step Codex inflight cost store sharing the same Redis. */
+  readonly codexInflightBudget?: CodexInflightBudgetStore;
 }
 
 export type AtomicReserveResult =
@@ -459,7 +467,9 @@ return removed
  * 会让代码复杂度上去但 benefit 几乎为零。
  */
 export function wrapIoredisForPreCheck(client: Redis): PreCheckRedis {
+  const codexInflightBudget = wrapIoredisForCodexInflightBudget(client);
   return {
+    codexInflightBudget,
     async atomicReserve({ userId, requestId, balance, maxCost, ttlSeconds }) {
       assertRequestId(requestId);
       assertSafeBigInt("balance", balance);
@@ -517,10 +527,12 @@ interface MemLock {
 }
 
 export class InMemoryPreCheckRedis implements PreCheckRedis {
+  readonly codexInflightBudget = new InMemoryCodexInflightBudgetStore();
   private buckets = new Map<string, Map<string, MemLock>>();
   private now: () => number = () => Date.now();
   setNowFn(fn: () => number): void {
     this.now = fn;
+    this.codexInflightBudget.setNowFn(fn);
   }
 
   private getBucket(uid: string): Map<string, MemLock> {

@@ -54,7 +54,7 @@ test('persistent: reject non-root, non-standard and restricted turns at executio
   assert.throws(build, /持续模式/)
   registerAssistantOrchestratorChecker(null)
   Reflect.deleteProperty(process.env, 'OC_SELFHOST_ENGINE_LOCAL_TURNS')
-  assert.throws(build, /持续模式/)
+  assert.equal(build().effort, 'persistent')
 })
 
 test('persistent: reject hidden, incomplete, ambiguous, sibling or looping runtime catalogs', async () => {

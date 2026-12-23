@@ -184,13 +184,13 @@ export async function resolveAgentAndModelRoute(
         : undefined
   if ((frame.effortLevel === 'persistent' || frame.persistentLimits !== undefined) &&
       !allowsPersistentTurn(frame, safeModelForRouting, turnAuthority, agent.id, sessionKey)) {
-    const message = '持续模式需要个人版标准速度的本地 Astra 主对话，请重新选择后发送。'
+    const message = '持续模式需要标准速度的本地 Astra 主对话，请重新选择后发送。'
     deps.deliverEarlyReject({ sessionKey, userId: readFrameUserId(frame), code: 'upstream_failed',
       message, legacyErrorText: `[error] ${message}` })
     return null
   }
   if (frame.effortLevel === 'ultra' && !allowsUltraTurn(frame, safeModelForRouting, turnAuthority, agent.id, sessionKey)) {
-    const message = unavailableNativeEffort('ultra') ?? 'Ultra 仅支持个人版的本地 Codex。'
+    const message = unavailableNativeEffort('ultra') ?? 'Ultra 仅支持标准速度的本地 Codex。'
     deps.deliverEarlyReject({ sessionKey, userId: readFrameUserId(frame), code: 'upstream_failed',
       message, legacyErrorText: '[error] ' + message })
     return null

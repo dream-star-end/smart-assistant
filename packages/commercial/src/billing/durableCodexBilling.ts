@@ -33,6 +33,7 @@ import {
   type ReservationHandle,
   releasePreCheck,
 } from "./preCheck.js";
+import { clearOrDeductCodexInflightOnSettle } from "./codexInflightBudget.js";
 import { abortInflightJournal } from "./proxyBilling.js";
 import { transitionProductFrictionEventIfPresent } from "../productFriction/events.js";
 
@@ -247,6 +248,15 @@ export async function settleDurableCodexBilling(
     if (decided?.state === "committed") return finishRecovery("already_committed");
     if (decided?.state !== "aborted" || decided.error_msg !== markedReason) {
       throw new Error(`durable codex billing permanent waiver was not durably recorded for ${requestId}`);
+    }
+    if (deps.preCheckRedis.codexInflightBudget) {
+      await clearOrDeductCodexInflightOnSettle({
+        store: deps.preCheckRedis.codexInflightBudget,
+        pgPool: deps.pgPool,
+        userId,
+        settledRequestId: requestId,
+        settledCostCredits: 0n,
+      });
     }
     await releasePreCheck(deps.preCheckRedis, reservation).catch(() => {});
     log?.error("durable codex billing waived because journal evidence is permanently invalid", { reason });

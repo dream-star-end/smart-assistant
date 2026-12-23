@@ -10,14 +10,15 @@ export function denyNativeAtDepth(depth?: number): boolean {
 
 // Codex 0.177 still exposes spawn_agent with only multi_agent_v2 disabled.
 // Keep all three switches disabled for non-Ultra/leaf local runners. Eligible
-// personal Ultra turns opt into Codex's native multi-agent v2 runtime with
-// depth=1 and bounded concurrency; commercial runs stay unaffected.
+// local Ultra turns opt into Codex's native multi-agent v2 runtime with
+// depth=1 and bounded concurrency; per-step relay balance checks stop runs
+// immediately if credits reach zero (OCV5-1561).
 export function supportsLocalUltra(model: unknown) {
-  return isEngineLocalTurnExempt() && isCodexLocalUltraModel(model)
+  return isCodexLocalUltraModel(model)
 }
 
 export function supportsLocalPersistent(model: unknown) {
-  return isEngineLocalTurnExempt() && isCodexLocalPersistentModel(model)
+  return isCodexLocalPersistentModel(model)
 }
 
 export interface LocalUltraNativeMultiAgentContext {
@@ -55,9 +56,9 @@ export function codexLeafRestrictions(depth?: number, platformOnly = false): str
 }
 
 /** The CLI accepts Ultra but its spawn schema also exists at Max, independently
- * of multi_agent_v2. Until a hard pre-launch quota and usage/stop evidence
- * exist, refuse stale or forged requests. Never downgrade to a paid default. */
+ * of multi_agent_v2. Refuse stale or forged requests on ineligible sessions.
+ * Never downgrade to a paid default. */
 export function unavailableNativeEffort(effort: unknown): string | undefined {
-  if (!isEngineLocalTurnExempt() || effort !== 'ultra') return
+  if (effort !== 'ultra') return
   return 'Ultra 暂未开放给当前会话。请使用标准速度的本地 Astra 或 Sol，退出顾问模式后再发送。'
 }

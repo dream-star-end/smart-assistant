@@ -135,3 +135,34 @@ test('allowlisted service_tier observation strips non-allowlisted strings withou
   assert.equal(usageEv?.responseServiceTier, null)
   assert.doesNotMatch(JSON.stringify(respEvents), /PRIVATE/)
 })
+
+test('oversize response.completed still extracts trailing deeply-nested usage without altering bytes', async () => {
+  const payload = JSON.stringify({
+    type: 'response.completed',
+    response: {
+      model: 'gpt-6.3-astra',
+      service_tier: 'priority',
+      output: [{ type: 'message', text: 'A'.repeat(240) }],
+      usage: {
+        input_tokens: 500,
+        input_tokens_details: { cached_tokens: 100 },
+        output_tokens: 80,
+        output_tokens_details: { reasoning_tokens: 30 },
+        attribution: { request_fields: { instructions: { input_tokens: 400 } } },
+      },
+    },
+  })
+  const source = Buffer.from(`data: ${payload}\n\n`)
+  const events: TimingFields[] = []
+  const result = await through([source.subarray(0, 120), source.subarray(120)],
+    codexResponseTiming(e => events.push(e), () => 1, 0, 100))
+  assert.deepEqual(result, source)
+  const usageEv = events.find(e => e.stage === 'usage')
+  assert.ok(usageEv, 'expected trailing usage extracted from oversize response.completed')
+  assert.equal(usageEv.inputTokens, 500)
+  assert.equal(usageEv.cachedInputTokens, 100)
+  assert.equal(usageEv.outputTokens, 80)
+  assert.equal(usageEv.reasoningTokens, 30)
+  assert.equal(usageEv.responseModel, 'gpt-6.3-astra')
+  assert.equal(usageEv.responseServiceTier, 'priority')
+})

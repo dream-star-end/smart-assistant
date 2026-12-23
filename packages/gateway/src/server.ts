@@ -573,7 +573,7 @@ export class Gateway extends GatewayRuntimeState {
   private readonly preAuthRoutesIo: PreAuthRoutesIo = buildPreAuthRoutesIo(
     this,
     {
-      ultraOwner: () => isEngineLocalTurnExempt() ? this.containerOwnerId() : undefined,
+      ultraOwner: () => this.containerOwnerId(),
       handleSystemHelp: (req, res) => handleSystemHelpLocal(req, res, getSystemHelpRelay(this.sessions)),
       handleRemoteSwarmLocal: (req, res, url) =>
         handleGatewayRemoteSwarmHttp({

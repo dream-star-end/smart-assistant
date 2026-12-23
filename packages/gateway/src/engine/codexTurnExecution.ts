@@ -28,6 +28,7 @@ import {
   type JsonRpcCallError,
 } from './codexAppServerProtocol.js'
 import { allowsLocalUltraNativeMultiAgent, supportsLocalUltra } from './nativeAdmission.js'
+import { observeNativeDelegation } from './nativeDelegation.js'
 import { managedProcessFor } from './codexManagedTurn.js'
 import { ultraTurnParams } from './codexManagedUltra.js'
 import { assertPersistentContext, persistentTurnParams, verifyPersistentCatalog } from './codexPersistentTurn.js'
@@ -177,13 +178,84 @@ export function emitForcedShutdownResult(this: CodexTurnExecutionHost, reason: s
 }
 
 export function consumeActiveTurnUsage(this: CodexTurnExecutionHost): CodexTokenBreakdown | null {
-  if (this.activeTurnTotal === null) return null
-  const baseline = this.priorTurnTotal ?? _EMPTY_TOKEN_BREAKDOWN
-  const delta = _subtractTokenBreakdown(this.activeTurnTotal, baseline)
+  const childDelta = this.nativeDelegation?.children.consumeBilledUsage() ?? null
+  const hasChild = childDelta !== null && (
+    childDelta.totalTokens > 0 ||
+    childDelta.inputTokens > 0 ||
+    childDelta.outputTokens > 0 ||
+    childDelta.cachedInputTokens > 0 ||
+    childDelta.reasoningOutputTokens > 0
+  )
+  if (this.activeTurnTotal === null && !hasChild) return null
+  let delta: CodexTokenBreakdown
+  if (this.activeTurnTotal !== null) {
+    const baseline = this.priorTurnTotal ?? _EMPTY_TOKEN_BREAKDOWN
+    delta = _subtractTokenBreakdown(this.activeTurnTotal, baseline)
+    this.priorTurnTotal = this.activeTurnTotal
+    this.activeTurnTotal = null
+  } else {
+    delta = { ..._EMPTY_TOKEN_BREAKDOWN }
+  }
+  if (hasChild && childDelta) {
+    delta = {
+      inputTokens: delta.inputTokens + childDelta.inputTokens,
+      cachedInputTokens: delta.cachedInputTokens + childDelta.cachedInputTokens,
+      outputTokens: delta.outputTokens + childDelta.outputTokens,
+      reasoningOutputTokens: delta.reasoningOutputTokens + childDelta.reasoningOutputTokens,
+      totalTokens: delta.totalTokens + childDelta.totalTokens,
+    }
+  }
   this.currentTurnUsage = delta
-  this.priorTurnTotal = this.activeTurnTotal
-  this.activeTurnTotal = null
   return delta
+}
+
+/** Reconcile Ultra child threads on every turn exit (completed, failed/402,
+ *  interrupted, or thrown error). If any child cannot confirm terminal stop,
+ *  recycle the app-server process so OS SIGTERM/SIGKILL guarantees no orphan
+ *  child thread keeps spending credits (OCV5-1561). */
+async function reconcileUltraChildrenOnExit(
+  host: CodexTurnExecutionHost,
+  wantNativeMultiAgent: boolean,
+  completedNormally: boolean,
+): Promise<void> {
+  if (!wantNativeMultiAgent || !host.nativeDelegation) return
+  const children = host.nativeDelegation.children
+  let allTerminal: boolean
+  if (completedNormally) {
+    allTerminal = (await children.waitForTerminals()) && !children.hasUnsettledChildren
+    if (!allTerminal) {
+      allTerminal = (await children.stopAndDrain(
+        target => host.sendRequest('turn/interrupt', target),
+        children.boundCount,
+      )) && !children.hasUnsettledChildren
+    }
+  } else {
+    allTerminal = (await children.stopAndDrain(
+      target => host.sendRequest('turn/interrupt', target),
+      children.boundCount,
+    )) && !children.hasUnsettledChildren
+  }
+  if (!allTerminal && !host.shuttingDown && host.proc && !host.proc.killed) {
+    log.warn('codex ultra child threads did not confirm stop — recycling app-server', {
+      sessionKey: host.opts.sessionKey,
+      completedNormally,
+    })
+    // Preserve parent `activeTurnTotal` across `recycleProcKeepQueue` (`shutdown()` clears it),
+    // otherwise the subsequent `consumeActiveTurnUsage()` would lose the parent's billed tokens.
+    const savedActiveTotal = host.activeTurnTotal
+    try {
+      await host.recycleProcKeepQueue('ultra-children-unconfirmed-stop').catch((err: unknown) => {
+        log.warn('codex ultra child stop recycle failed', {
+          sessionKey: host.opts.sessionKey,
+          err: err instanceof Error ? err.message : String(err),
+        })
+      })
+    } finally {
+      if (savedActiveTotal !== null && host.activeTurnTotal === null) {
+        host.activeTurnTotal = savedActiveTotal
+      }
+    }
+  }
 }
 
 export function buildTurnStartParams(
@@ -286,7 +358,11 @@ export function resetAttemptState(this: CodexTurnExecutionHost): void {
   this.reasoningItemState.clear()
   this.emittedToolUseIds.clear()
   this.inflightItemHandlers.clear()
-  if (this.nativeDelegation) this.nativeDelegation = new CodexNativeDelegation()
+  if (observeNativeDelegation() || supportsLocalUltra(this.opts.model)) {
+    this.nativeDelegation = new CodexNativeDelegation()
+  } else {
+    this.nativeDelegation = undefined
+  }
   this.collabReceiverToSpawnId.clear()
   this.collabSpawnReceivers.clear()
   this.completedCollabSpawnResults.clear()
@@ -621,6 +697,8 @@ export async function runTurn(
   this.on('message', observeFirstDelta)
   let stopDelegateContextRefresh: () => Promise<void> = async () => {}
   let acceptedTurnId: string | null = null
+  let activeWantNativeMultiAgent = false
+  let ultraChildrenReconciled = false
   this.activeRequestId = requestId
   this.forcedShutdownResultEmitted = false
   this.turnInterrupted = false
@@ -659,6 +737,7 @@ export async function runTurn(
       assistantOrchestrator,
       delegationDepth: this.opts.delegationDepth,
     })
+    activeWantNativeMultiAgent = wantNativeMultiAgent
     const prevAssistantOrchestrator =
       this.cachedOverrides !== null
         ? Boolean(this.cachedOverrides.assistantOrchestrator)
@@ -884,15 +963,13 @@ export async function runTurn(
       if (this.inflightItemHandlers.size > 0) {
         await Promise.allSettled([...this.inflightItemHandlers])
       }
-      // Keep the parent identity and the current parser until the last
-      // bound child can report. finish() still marks an unresolved child
-      // as unconfirmed, and the next turn cannot inherit its late cards.
-      if (wantNativeMultiAgent && turn?.status === 'completed' && this.nativeDelegation) {
-        await this.nativeDelegation.children.waitForTerminals()
-      }
-
+      // Clear active turn ownership BEFORE reconciling/recycling Ultra children
+      // so a forced process recycle in `reconcileUltraChildrenOnExit` cannot
+      // trigger a duplicate forced `emitResult` inside `handleProcClose`.
       this.activeTurnId = null
       this.currentTurnCompleter = null
+      ultraChildrenReconciled = true
+      await reconcileUltraChildrenOnExit(this, wantNativeMultiAgent, turn?.status === 'completed')
 
       const relayReplayed = settleRelayReplay(this, turnId)
       const authRetry = await tryAuthRotationRetryOnUsageLimit({
@@ -1018,14 +1095,19 @@ export async function runTurn(
     }
   } catch (err) {
     if (this.recycleInflight) await this.recycleInflight
+    const replayTurnId = this.activeTurnId ?? acceptedTurnId
+    this.activeTurnId = null
+    this.currentTurnCompleter = null
+    if (!ultraChildrenReconciled) {
+      ultraChildrenReconciled = true
+      await reconcileUltraChildrenOnExit(this, activeWantNativeMultiAgent, false)
+    }
     if (this.inflightItemHandlers.size > 0) {
       await Promise.allSettled([...this.inflightItemHandlers])
     }
     const failedTurnUsage = this.consumeActiveTurnUsage()
-    settleRelayReplay(this, this.activeTurnId ?? acceptedTurnId)
+    settleRelayReplay(this, replayTurnId)
     this.settleAllPendingUserInputs('turn failed')
-    this.activeTurnId = null
-    this.currentTurnCompleter = null
     const durationMs = Date.now() - startedAt
     if (this.pendingStartInterrupt) {
       this.pendingStartInterrupt = false
