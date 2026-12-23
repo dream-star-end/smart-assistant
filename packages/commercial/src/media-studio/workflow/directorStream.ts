@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
 
-import type { GrokRunner } from '../../grok/visionProxy.js'
+import { GROK_RUNNER_MAX_PROMPT_CHARS, type GrokRunner } from '../../grok/visionProxy.js'
 import { HttpError } from '../../http/util.js'
 import type { CreativeRunner } from '../orchestrator/creativeRunner.js'
 import { directorModelOf } from '../orchestrator/directorModel.js'
@@ -373,13 +373,46 @@ function summarizeWorkspace(input: {
     .join('\n')
 }
 
-function buildDirectorPrompt(input: {
+function fitSectionByLines(text: string, maxChars: number, notice: string): string {
+  if (maxChars <= 0) return ''
+  if (text.length <= maxChars) return text
+  const suffix = `\n${notice}`
+  if (maxChars <= suffix.length) return text.slice(0, maxChars)
+  const cut = text.slice(0, maxChars - suffix.length)
+  const lastNl = cut.lastIndexOf('\n')
+  const trimmed = lastNl > Math.floor(cut.length * 0.5) ? cut.slice(0, lastNl) : cut
+  return `${trimmed}${suffix}`
+}
+
+function fitTailItems(items: readonly string[], sep: string, maxChars: number): string {
+  if (maxChars <= 0 || items.length === 0) return ''
+  const kept: string[] = []
+  let used = 0
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!
+    const extra = kept.length > 0 ? sep.length : 0
+    if (used + extra + item.length <= maxChars) {
+      kept.push(item)
+      used += extra + item.length
+      continue
+    }
+    if (kept.length === 0) {
+      kept.push(item.slice(0, maxChars))
+    }
+    break
+  }
+  return kept.reverse().join(sep)
+}
+
+export function buildDirectorPrompt(input: {
   workspaceSummary: string
   recentTurns: readonly DirectorTurnRecord[]
   userMessage: string
   toolTrace: ReadonlyArray<{ call: DirectorToolCall; result: ToolExecutionResult }>
   round: number
+  maxChars?: number
 }): string {
+  const maxChars = Math.max(1, input.maxChars ?? GROK_RUNNER_MAX_PROMPT_CHARS)
   const nodeCatalog = Object.values(WORKFLOW_NODE_SPECS)
     .map(
       (s) =>
@@ -387,22 +420,21 @@ function buildDirectorPrompt(input: {
     )
     .join('\n')
 
-  const history = input.recentTurns
+  const historyItems = input.recentTurns
     .slice(-6)
     .map((t) => `${t.role === 'user' ? '用户' : '导演'}：${t.text.slice(0, 800)}`)
-    .join('\n')
+  const history = historyItems.join('\n')
 
-  const trace =
-    input.toolTrace.length > 0
-      ? input.toolTrace
-          .map(
-            (item, idx) =>
-              `第 ${idx + 1} 次工具调用 ${item.call.tool}(${JSON.stringify(item.call.args).slice(0, 500)}) => ${item.result.ok ? '成功' : '失败'}：${item.result.summary}${item.result.detail ? `\n详情：${item.result.detail.slice(0, 1200)}` : ''}`,
-          )
-          .join('\n\n')
-      : ''
+  const formatTraceItem = (
+    item: { call: DirectorToolCall; result: ToolExecutionResult },
+    idx: number,
+    includeDetail: boolean,
+  ) =>
+    `第 ${idx + 1} 次工具调用 ${item.call.tool}(${JSON.stringify(item.call.args).slice(0, includeDetail ? 500 : 200)}) => ${item.result.ok ? '成功' : '失败'}：${item.result.summary}${includeDetail && item.result.detail ? `\n详情：${item.result.detail.slice(0, 1200)}` : ''}`
 
-  return [
+  const fullTrace = input.toolTrace.map((item, idx) => formatTraceItem(item, idx, true)).join('\n\n')
+
+  const staticHead = [
     '你是从简（Clarvy）媒体工坊的「首席实时导演」，正在与用户一起通过可视化 DAG 节点工作流画布协同创作影像、图像、配音、配乐与成片。请始终使用简洁、专业、自然的中文回复。',
     '',
     '## 一、可用节点类型与端口规范',
@@ -442,16 +474,59 @@ function buildDirectorPrompt(input: {
     '5. `studio_run_console`（展示已触发运行的节点实时监控卡）: {"type":"studio_run_console","title":"...","nodeIds":["<真实UUID>"],"summary":"..."}',
     '6. `studio_asset_picker`（推荐音色/配乐/素材绑定到目标节点）: {"type":"studio_asset_picker","title":"...","targetNodeId":"<真实UUID>","targetPort":"image","kind":"image","items":[{"id":"...","name":"...","kind":"image","subtitle":"...","blobSha":"..."}]}',
     '',
-    '## 四、当前工作区实时状态',
+  ].join('\n')
+
+  const historyHeader = '\n## 五、近期对话记录\n'
+  const userSection = `\n## 六、本轮用户指令\n${input.userMessage}`
+  const traceHeader = `\n## 七、本轮已执行的工具结果（当前第 ${input.round + 1}/${DIRECTOR_ROUND_COUNT} 轮）\n`
+  const traceFooter = '\n请根据工具执行结果继续操作或向用户清晰汇报（必要时附带 ```ui 卡片）。'
+
+  const assemble = (ws: string, hist: string, tr: string) =>
+    [
+      staticHead,
+      '## 四、当前工作区实时状态',
+      ws,
+      hist ? `${historyHeader}${hist}` : '',
+      userSection,
+      tr ? `${traceHeader}${tr}${traceFooter}` : '',
+    ].join('\n')
+
+  const fullPrompt = assemble(input.workspaceSummary, history, fullTrace)
+  if (fullPrompt.length <= maxChars) return fullPrompt
+
+  // Over budget on large canvases or long multi-round tool loops:
+  // preserve system protocol and current user instruction intact, then trim
+  // older tool details -> older history -> older tool calls -> trailing workspace lines.
+  const compactTraceItems = input.toolTrace.map((item, idx) =>
+    formatTraceItem(item, idx, idx >= input.toolTrace.length - 2),
+  )
+  const compactTrace = compactTraceItems.join('\n\n')
+  const withCompactTrace = assemble(input.workspaceSummary, history, compactTrace)
+  if (withCompactTrace.length <= maxChars) return withCompactTrace
+
+  const baseLen = assemble('', '', '').length
+  const sectionOverhead =
+    (historyItems.length > 0 ? historyHeader.length : 0) +
+    (compactTraceItems.length > 0 ? traceHeader.length + traceFooter.length : 0)
+  const dynamicBudget = Math.max(0, maxChars - baseLen - sectionOverhead)
+
+  const histBudget = Math.min(history.length, Math.floor(dynamicBudget * 0.2))
+  const clippedHistory = fitTailItems(historyItems, '\n', histBudget)
+  const afterHistory = assemble(input.workspaceSummary, clippedHistory, compactTrace)
+  if (afterHistory.length <= maxChars) return afterHistory
+
+  const remainingForWsAndTrace = Math.max(0, dynamicBudget - clippedHistory.length)
+  const traceBudget = Math.min(compactTrace.length, Math.floor(remainingForWsAndTrace * 0.35))
+  const clippedTrace = fitTailItems(compactTraceItems, '\n\n', traceBudget)
+  const wsBudget = Math.max(0, remainingForWsAndTrace - clippedTrace.length)
+  const clippedWorkspace = fitSectionByLines(
     input.workspaceSummary,
-    history ? `\n## 五、近期对话记录\n${history}` : '',
-    `\n## 六、本轮用户指令\n${input.userMessage}`,
-    trace
-      ? `\n## 七、本轮已执行的工具结果（当前第 ${input.round + 1}/${DIRECTOR_ROUND_COUNT} 轮）\n${trace}\n请根据工具执行结果继续操作或向用户清晰汇报（必要时附带 \`\`\`ui 卡片）。`
-      : '',
-  ]
-    .filter((line) => line !== undefined)
-    .join('\n')
+    wsBudget,
+    '…（画布状态较长已截断，其余节点可调用 inspect_workspace 查看）',
+  )
+
+  const bounded = assemble(clippedWorkspace, clippedHistory, clippedTrace)
+  return bounded.length <= maxChars ? bounded : bounded.slice(0, maxChars)
 }
 
 async function executeDirectorTool(
