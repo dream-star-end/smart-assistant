@@ -12,6 +12,7 @@ HOLDS = {
     "host-budget": "宿主资源预算", "test-batch": "开发测试批次", "test-mutex": "测试互斥",
     "build-disk": "构建磁盘", "strict-journal": "严格账务检查", "draining": "排空",
     "strict-binding": "等待远端绑定安全释放",
+    "master-inflight": "等待主服务上不可迁移的请求结束",
     "unverified": "容量未确认", "unknown": "其他原因",
 }
 
@@ -55,6 +56,49 @@ def recent_trains(db, now):
             "p90Sec": elapsed[(len(elapsed)*9-1)//10] if elapsed else None}
 
 
+def pr_latency(db, now):
+    # One observation per promoted verification intent, including outstanding
+    # callbacks. Never equate a train finish, ticket fallback or expired
+    # notification with delivery to the original session.
+    rows = db.execute("""
+      SELECT unixepoch(p.created_at), unixepoch(l.updated_at),
+             CASE WHEN json_valid(l.result_json) THEN
+               CASE WHEN json_extract(l.result_json,'$.prResolution.prNumber')=p.want_pr
+                     AND json_extract(l.result_json,'$.prResolution.mergeCommitSha')=l.want_sha
+                    THEN unixepoch(json_extract(l.result_json,'$.prResolution.mergedAt')) END
+             END,
+             CASE WHEN count(o.id)=1 AND min(o.status)='delivered'
+                  THEN unixepoch(min(o.delivered_at)) END
+        FROM pr_lease p JOIN lease l ON l.id=p.promoted_lease_id AND l.id=p.id
+        JOIN release_subscription_v1 s ON s.lease_id=l.id AND s.uid=l.owner_uid
+           AND s.session_key=l.callback_session_key AND s.on_success='verify'
+        LEFT JOIN outbox o ON o.lease_id=l.id AND o.kind='satisfied'
+           AND o.target_kind='session' AND o.target=s.session_key
+       WHERE p.resource='deploy:selfhost' AND l.resource=p.resource
+         AND p.status='promoted' AND l.status='satisfied' AND p.promoted_sha=l.want_sha
+         AND unixepoch(p.created_at) BETWEEN ? AND ?
+       GROUP BY p.id""", (now - 86400, now)).fetchall()
+    before, after, service, delivery = [], [], [], []
+    for start, end, merge, sent in rows:
+        if end is None or not start <= end <= now:
+            continue
+        service.append(end - start)
+        if sent is not None and end <= sent <= now:
+            delivery.append(sent - start)
+        # Missing/mismatched merge evidence leaves that split unmeasured.
+        if merge is not None and start <= merge <= end:
+            before.append(merge - start)
+            after.append(end - merge)
+
+    def p50(values):
+        return sorted(values)[(len(values)-1)//2] if values else None
+
+    return {"total": len(rows), "timed": len(service), "splitTimed": len(before),
+            "registerToMergeP50Sec": p50(before), "mergeToSatisfiedP50Sec": p50(after),
+            "registerToSatisfiedP50Sec": p50(service), "deliveredTimed": len(delivery),
+            "registerToDeliveryP50Sec": p50(delivery), "within300Sec": sum(t <= 300 for t in delivery)}
+
+
 def snapshot(path):
     # Keep this host-only command local to the owner of the private lease ledger.
     info = path.lstat()
@@ -70,6 +114,7 @@ def snapshot(path):
         now, stamp = one("SELECT unixepoch(), strftime('%Y-%m-%dT%H:%M:%SZ','now')")
 
         recent = recent_trains(db, now)
+        latency = pr_latency(db, now)
 
         def age(start):
             return now - start if start is not None and start <= now else None
@@ -112,7 +157,7 @@ def snapshot(path):
           WHERE l.resource=:resource AND o.kind='satisfied' AND o.status='pending'
                 AND o.target_kind='session'""")
     return {
-        "schema": 1, "observedAt": stamp, "trains72h": recent,
+        "schema": 1, "observedAt": stamp, "trains72h": recent, "verifyRides24h": latency,
         "waitingPr": {"count": prs, "oldestSec": age(pr_since), "ciFailed": red},
         "outstandingRides": {"count": count, "oldestSec": age(since),
                              "oldestLastHold": (hold if hold in HOLDS else "unknown") if hold else None,
@@ -148,6 +193,14 @@ def display(data):
     print(f"近72小时发车 {recent['total']} 班，提交 {recent['committed']}，"
           f"失败 {recent['failed']}，延期 {recent['deferred']}；成功班次耗时"
           f"（{recent['timed']} 班）P50 {duration(recent['p50Sec'])} / P90 {duration(recent['p90Sec'])}")
+    times = data["verifyRides24h"]
+    if times["total"]:
+        print(f"近24小时登记且主服务已上线的验收票 {times['total']} 张："
+              f"登记→上线 P50 {duration(times['registerToSatisfiedP50Sec'])}（可计时 {times['timed']} 张）；"
+              f"登记→合入 / 合入→上线 P50 {duration(times['registerToMergeP50Sec'])} / "
+              f"{duration(times['mergeToSatisfiedP50Sec'])}（可拆分 {times['splitTimed']} 张）")
+        print(f"  原会话回调可计时 {times['deliveredTimed']} 张，登记→送达 P50 "
+              f"{duration(times['registerToDeliveryP50Sec'])}；已证实 5 分钟内送达 {times['within300Sec']} 张")
     meaning = {"disabled": "已禁用", "advertised": "已发布候选", "unknown": "无法确认"}
     print(f"回合指针 {pointer}（{meaning[pointer]}），容器是否生效仍需核对")
     print(f"待投递的上线回调 {cb['pending']}（in_flight {cb['inFlight']}，"

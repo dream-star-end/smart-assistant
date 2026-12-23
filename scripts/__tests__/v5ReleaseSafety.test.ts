@@ -11659,6 +11659,15 @@ test('R4a: prepare exactly once on the same proved drain or strict hold, never d
   assert.match(r.stdout, /one independent pinned preparation/)
 })
 
+test('R4a: master-local requests delay only prepared candidates before live writes', () => {
+  const r = spawnSync('bash', ['scripts/__tests__/fixtures/selfhost-flip-capacity.sh', '--master'], {
+    cwd: root, encoding: 'utf8', timeout: 30000,
+  })
+  assert.equal(r.status, 0, [r.error, r.stderr, r.stdout].join('\n'))
+  assert.match(r.stdout, /sealed retry yields to in-flight master requests without blocking a cold build/)
+  assert.match(r.stdout, /late master request retained the ride before any live setup/)
+})
+
 test('R4a: old relay drains before any cutover write, without losing the pending ride', () => {
   const r = spawnSync('bash', ['scripts/__tests__/fixtures/selfhost-flip-capacity.sh', '--cutover'], {
     cwd: root, encoding: 'utf8', timeout: 30000,

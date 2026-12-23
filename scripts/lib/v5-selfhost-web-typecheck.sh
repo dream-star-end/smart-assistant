@@ -36,7 +36,10 @@ sha="${2:?source commit}"
 staging="${3:?staging directory}"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
 phase=origin
-trap 'rc=$?; if (( rc != 0 )); then printf "web-typecheck: miss stage=%s rc=%s\n" "$phase" "$rc" >&2; fi' EXIT
+log_miss() {
+  if (( $1 != 0 )); then printf "web-typecheck: miss stage=%s rc=%s\n" "$phase" "$1" >&2; fi
+}
+trap 'log_miss "$?"' EXIT
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$REPO_ROOT"
 export GH_HOST=github.com GH_REPO=dream-star-end/smart-assistant GH_PROMPT_DISABLED=1
@@ -66,6 +69,9 @@ required="$(gh api "repos/$GH_REPO/branches/feat%2Fv5-aurora-rewrite/protection/
 # A filtered PR cannot attest a full tree. Its protected-branch push can,
 # independently: it checks out the target SHA itself. A deduplicated push
 # has skipped jobs and must NOT count. Never pool results across attempts.
+pending_push=""
+proof_mode="${4:-}"
+proof_arg="${5:-}"
 verified_push() {
   local branch=feat/v5-aurora-rewrite run
   run="$(gh api "repos/$GH_REPO/actions/workflows/$CI_WORKFLOW_FILE/runs?head_sha=$sha&event=push&branch=feat%2Fv5-aurora-rewrite&per_page=2" |
@@ -74,8 +80,16 @@ verified_push() {
       | select(.event == "push" and .head_sha == $sha and .head_branch == $branch
           and .repository.full_name == $repo and .head_repository.full_name == $repo
           and .path == ".github/workflows/v5-ci.yml" and .run_attempt == 1
-          and .status == "completed" and .conclusion == "success") | .id')" || return 1
+          and (.id | type == "number" and . > 0 and floor == .))
+      | if .status == "completed" and .conclusion == "success" then .id
+        elif .status == "in_progress" and .conclusion == null then "pending:\(.id)"
+        else empty end')" || return 1
+  if [[ "$run" =~ ^pending:([1-9][0-9]*)$ ]]; then
+    pending_push="${BASH_REMATCH[1]}"
+    return 1
+  fi
   [[ "$run" =~ ^[1-9][0-9]*$ ]] || return 1
+  [[ "$proof_mode" != --late-push || "$run" == "$proof_arg" ]] || return 1
   # One complete page or a miss. tested-tree is the only PR-only job.
   gh api "repos/$GH_REPO/actions/runs/$run/attempts/1/jobs?per_page=100" |
     jq -e --argjson run "$run" --arg sha "$sha" --arg branch "$branch" --arg required "$required" --arg stamp "$stamp" '
@@ -98,6 +112,9 @@ verified_push() {
   printf 'web-typecheck: verified full push run=%s target=%.12s\n' "$run" "$sha"
 }
 if verified_push; then exit 0; fi
+# The slow local compiler can only be superseded by this one exact push.
+# No PR fallback, merged results from other attempts, or polling.
+if [[ "$proof_mode" == --late-push ]]; then phase=late-push; exit 1; fi
 
 # Scheduling hint only. If the only unfinished job is the observer, let
 # the already-running Vite finish before deciding whether to start tsc.
@@ -126,7 +143,8 @@ phase=latest-pr
 run_path="repos/{owner}/{repo}/actions/workflows/$CI_WORKFLOW_FILE/runs?head_sha=$head&event=pull_request&per_page=50"
 pr_row="$(gh api "$run_path" --jq '[.workflow_runs[]] | sort_by(.created_at) | last |
   if .==null then "" else [(.status // ""), (.conclusion // "none"), ((.id // 0)|tostring), ((.run_attempt // "missing")|tostring)] | @tsv end')" || exit 1
-if [[ "${4:-}" == --overlap && "$pr_row" =~ ^in_progress$'\t'none$'\t'([1-9][0-9]*)$'\t'1$ ]] &&
+pending_pr=$'^in_progress\tnone\t([1-9][0-9]*)\t1$'
+if [[ "$proof_mode" == --overlap && "$pr_row" =~ $pending_pr ]] &&
     only_classifier_left "${BASH_REMATCH[1]}"; then
   phase=classifier-tail
   exit 75
@@ -159,5 +177,13 @@ _ci_gh_api_retry() {
         and ([.[] | select(.name | startswith("Web compiler v1="))] | length == 1 and passed($stamp)))) | .[]'
 }
 phase=push-or-same-tree-proof
-commercial_verify_same_tree_ci_evidence "$sha" "$head" "$required" || exit 1
+if ! commercial_verify_same_tree_ci_evidence "$sha" "$head" "$required"; then
+  # A private scheduling hint, never authority. 76 still STARTS local tsc.
+  if [[ "$proof_mode" == --overlap && -n "$pending_push" && -n "$proof_arg" ]] &&
+     ( set -C; printf '%s\n' "$pending_push" >"$proof_arg" ); then
+    phase=push-in-progress
+    exit 76
+  fi
+  exit 1
+fi
 printf 'web-typecheck: verified full same-tree PR head=%.12s target=%.12s\n' "$head" "$sha"
