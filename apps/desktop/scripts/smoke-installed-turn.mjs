@@ -16,6 +16,12 @@ import { createIdentityBridge } from '../src/host/identityBridge.mjs'
 import { spkiSha256Base64FromPem } from '../src/tunnel/bootstrap.mjs'
 import { generateTlsFixtures } from '../test/fixtures/tls/generate.mjs'
 
+// Check the runner separately from the app. A missing SQLite API must not
+// masquerade as a desktop profile or gateway health failure.
+const sqlite = await import('node:sqlite').catch(() => null)
+assert.equal(typeof sqlite?.DatabaseSync?.prototype?.function, 'function',
+  `Desktop first-turn smoke requires node:sqlite DatabaseSync.function (Node >=22.13; runner ${process.version})`)
+
 const gatewayEntry = path.resolve(process.argv[2])
 assert.ok(fs.statSync(gatewayEntry).isFile(), 'expected a packaged gateway file')
 // Load the launch, proxy, WS and approval code that shipped beside this bundle.
@@ -160,13 +166,12 @@ async function smoke(root, bound, pem) {
     const gatewayPort = await listen(reservation)
     await new Promise(resolve => reservation.close(resolve))
     gateway = createGatewayProcess({
-      // Node 22.12 (CI) still gates node:sqlite; Electron ships it enabled.
       // Exercise resolution of the installed entry, not the development
       // override (which is deliberately ignored by the installed Host).
       broker: {
         spawn({ entryPath, env, cwd }) {
           assert.equal(path.normalize(entryPath), gatewayEntry)
-          const child = spawn(process.execPath, ['--experimental-sqlite', entryPath], {
+          const child = spawn(process.execPath, [entryPath], {
             env, cwd, stdio: ['ignore', 'ignore', 'inherit'], windowsHide: true,
           })
           return {

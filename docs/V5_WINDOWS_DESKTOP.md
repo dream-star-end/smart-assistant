@@ -102,7 +102,7 @@ Clarvy.exe（Electron main / BaseWindow）
 
 ## 4. 本地开发与验证
 
-仓库根目录，Node.js 22.12.0 或更高兼容版本，OpenSSL。根依赖用于构建和跨包验证，Electron 使用独立 lockfile。以下示例为 Bash：
+仓库根目录，使用 `.github/workflows/v5-desktop.yml` 的 `DESKTOP_NODE_VERSION` 和 OpenSSL。模拟首轮需内置 SQLite 支持 `DatabaseSync.function`（Node.js 22.13 起）；这是验收机要求，用户无需安装 Node.js。根依赖用于构建和跨包验证，Electron 使用独立 lockfile。以下示例为 Bash：
 
 ```bash
 npm ci
