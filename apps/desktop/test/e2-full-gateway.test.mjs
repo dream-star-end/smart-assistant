@@ -102,6 +102,7 @@ test('E2 full Gateway class + Host + fake-ccb one turn (Linux CI)', {
     await proc.start()
     started = true
     assert.equal(proc.degraded, false)
+    assert.ok(fs.statSync(path.join(profileDir, 'workspace')).isDirectory())
     const healthz = await new Promise((resolve, reject) => {
       http.get({
         host: '127.0.0.1',

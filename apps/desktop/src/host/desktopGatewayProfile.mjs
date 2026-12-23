@@ -130,6 +130,33 @@ export function writeDesktopGatewayProfile(profileDir, config) {
   return { configPath, agentsPath, profileDir }
 }
 
+/** Shared startup for the packaged gateway and the development entry. */
+export function prepareDesktopGatewayProfile(env) {
+  const profileDir = resolveGatewayProfileDir({ env })
+  const config = buildDesktopGatewayConfig({
+    gatewayPort: Number(env.OPENCLAUDE_GATEWAY_PORT) || 18789,
+    claudeCodePath: env.OPENCLAUDE_CLAUDE_CODE_PATH || '',
+    claudeCodeEntry: env.OPENCLAUDE_CLAUDE_CODE_ENTRY || '',
+    claudeCodeRuntime: env.OPENCLAUDE_CLAUDE_CODE_RUNTIME || 'node',
+    accessToken: env.OPENCLAUDE_GATEWAY_TOKEN || undefined,
+  })
+  writeDesktopGatewayProfile(profileDir, config)
+
+  // isolated_v1 needs an existing base before the gateway can create sessions/<id>.
+  // Keep it account-local, distinct from user-authorized folders and the shell cwd.
+  const workspace = path.join(profileDir, 'workspace')
+  fs.mkdirSync(workspace, { recursive: true, mode: 0o700 })
+  if (!fs.lstatSync(workspace).isDirectory()) throw new Error('Invalid desktop gateway workspace')
+  env.OPENCLAUDE_HOME = profileDir
+  env.OPENCLAUDE_DEFAULT_WORKSPACE = workspace
+  env.OPENCLAUDE_DESKTOP_EXEC_ENV ||= '1'
+  env.OPENCLAUDE_ENGINES ||= DESKTOP_EXEC_ENV_ENGINES
+  Reflect.deleteProperty(env, 'OPENCLAUDE_TRUST_BRIDGE_IP')
+  Reflect.deleteProperty(env, 'OC_BRIDGE_NONCE')
+  Reflect.deleteProperty(env, 'COMMERCIAL_ENABLED')
+  return config
+}
+
 export function packPolicyFromBuilderYaml(yamlText) {
   const text = String(yamlText || '').replace(/#.*$/gm, '')
   const hasAsarTrue = /^\s*asar:\s*true\s*$/m.test(text)

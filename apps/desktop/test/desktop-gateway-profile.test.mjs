@@ -11,6 +11,7 @@ import {
   buildDesktopGatewayConfig,
   buildDesktopRemoteRelayUrl,
   packPolicyFromBuilderYaml,
+  prepareDesktopGatewayProfile,
   resolveGatewayProfileDir,
   writeDesktopGatewayProfile,
 } from '../src/host/desktopGatewayProfile.mjs'
@@ -52,6 +53,47 @@ test('writeDesktopGatewayProfile writes openclaude.json with loopback bind and c
   assert.equal(raw.auth.claudeCodeRuntime, 'node')
   assert.equal(raw.auth.mode, 'custom_platform')
   assert.equal(fs.existsSync(written.agentsPath), true)
+})
+
+test('unbound isolated sessions start with an existing private workspace per desktop account', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'clarvy-account-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const env = { OPENCLAUDE_HOME: path.join(root, 'first', 'gateway') }
+  prepareDesktopGatewayProfile(env)
+  const first = path.join(env.OPENCLAUDE_HOME, 'workspace')
+  assert.equal(env.OPENCLAUDE_DEFAULT_WORKSPACE, first)
+  assert.ok(fs.statSync(first).isDirectory())
+  if (process.platform !== 'win32') assert.equal(fs.statSync(first).mode & 0o077, 0)
+  assert.equal(env.OPENCLAUDE_ENGINE_CWD, undefined)
+  assert.equal(env.OPENCLAUDE_ADD_DIRS, undefined)
+
+  const file = path.join(first, 'keep')
+  fs.writeFileSync(file, 'preserved')
+  prepareDesktopGatewayProfile(env)
+  assert.equal(fs.readFileSync(file, 'utf8'), 'preserved')
+
+  const project = path.join(root, 'my project')
+  const other = {
+    ...env,
+    OPENCLAUDE_HOME: path.join(root, 'second', 'gateway'),
+    OPENCLAUDE_ENGINE_CWD: project,
+    OPENCLAUDE_ADD_DIRS: project,
+    OPENCLAUDE_PROJECT_ROOTS_FILE: path.join(root, 'projects.json'),
+  }
+  prepareDesktopGatewayProfile(other)
+  assert.equal(other.OPENCLAUDE_DEFAULT_WORKSPACE, path.join(other.OPENCLAUDE_HOME, 'workspace'))
+  assert.ok(!fs.existsSync(path.join(other.OPENCLAUDE_DEFAULT_WORKSPACE, 'keep')))
+  assert.equal(other.OPENCLAUDE_ENGINE_CWD, project)
+  assert.equal(other.OPENCLAUDE_ADD_DIRS, project)
+  assert.equal(other.OPENCLAUDE_PROJECT_ROOTS_FILE, path.join(root, 'projects.json'))
+  assert.ok(!fs.existsSync(project))
+})
+
+test('a blocked private workspace never falls back to the installation or project directory', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clarvy-blocked-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  fs.writeFileSync(path.join(dir, 'workspace'), 'not a directory')
+  assert.throws(() => prepareDesktopGatewayProfile({ OPENCLAUDE_HOME: dir }))
 })
 
 test('electron-builder unpacks Host modules, bakes runtime-manifest, and does not pack fake-ccb', () => {
