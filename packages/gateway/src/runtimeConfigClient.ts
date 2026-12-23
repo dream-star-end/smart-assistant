@@ -26,7 +26,7 @@ import { dirname, join } from 'node:path'
 import {
   RUNTIME_CONFIG_PATH,
   RUNTIME_CONFIG_SCHEMA_VERSION,
-  SERVER_FEATURE_ENV,
+  SERVER_FEATURE_KEYS,
   isEnvFlagOn,
   readServerFeatures,
   type OptionalServerFeatureKey,
@@ -49,7 +49,7 @@ export const DEFAULT_RUNTIME_CONFIG_TIMEOUT_MS = 3_000
 export const DEFAULT_RUNTIME_CONFIG_REFRESH_DEBOUNCE_MS = 1_000
 const MAX_BODY_BYTES = 512 * 1024
 
-const CORE_FEATURE_KEYS = Object.keys(SERVER_FEATURE_ENV) as ServerFeatureKey[]
+const CORE_FEATURE_KEYS: readonly ServerFeatureKey[] = SERVER_FEATURE_KEYS
 const OPTIONAL_FEATURE_KEYS: readonly OptionalServerFeatureKey[] = ['taskboard', 'filecardSniff']
 
 export type RuntimeConfigChangeListener = (snapshot: RuntimeConfigWirePayload) => void

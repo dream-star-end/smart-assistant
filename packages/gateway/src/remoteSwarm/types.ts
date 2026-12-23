@@ -2,12 +2,9 @@
  * Shared types, constants, location helpers, mention matchers, and worker prompt
  * builders for RemoteSwarmRuntime.
  */
-import { createHash } from 'node:crypto'
-import { join } from 'node:path'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { extractSwarmMentions } from '@openclaude/protocol'
 import type { SwarmMemoryGateOptions } from '../cgroupMemoryGuard.js'
-import { antigravityRoot } from '../engine/antigravityPlatform.js'
 import { GATEWAY_STALL_MONITOR_AGENT } from '../engine/swarmStallMonitor.js'
 import {
   enforceCanonicalPlaybookPolicyFloor,
@@ -230,27 +227,10 @@ export interface RemoteSwarmOpsHost {
   ) => Promise<KillMemberResult>
 }
 
-export function deterministicSwarmUuid(seed: string): string {
-  const hex = createHash('sha256').update(`remote-swarm-v1:${seed}`, 'utf8').digest('hex')
-  const p1 = hex.slice(0, 8)
-  const p2 = hex.slice(8, 12)
-  const p3 = `4${hex.slice(13, 16)}`
-  const variant = ((Number.parseInt(hex.slice(16, 18), 16) & 0x3f) | 0x80).toString(16).padStart(2, '0')
-  const p4 = `${variant}${hex.slice(18, 20)}`
-  const p5 = hex.slice(20, 32)
-  return `${p1}-${p2}-${p3}-${p4}-${p5}`
-}
-
-export function remoteSwarmLocationForSession(
-  sessionKey: string,
-  rootBase: string = antigravityRoot(),
-): RemoteSwarmLocation {
-  const slot = `s-${createHash('sha256').update(sessionKey.trim(), 'utf8').digest('hex').slice(0, 16)}`
-  const brainDir = join(rootBase, 'remote-swarm', slot, 'brain')
-  const swarmId = deterministicSwarmUuid(sessionKey.trim())
-  const swarmDir = join(brainDir, swarmId, '.system_generated', 'swarm')
-  return { brainDir, swarmId, swarmDir }
-}
+export {
+  deterministicSwarmUuid,
+  remoteSwarmLocationForSession,
+} from '../remotePool/swarmMcpContext.js'
 
 export function trustedStallAlertTarget(post: BoardPostRecord): string | null {
   if (

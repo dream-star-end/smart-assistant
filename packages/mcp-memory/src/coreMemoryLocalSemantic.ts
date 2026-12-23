@@ -24,7 +24,7 @@ import {
   type CoreMemorySemanticFile,
   type CoreMemorySemanticOptions,
   selectSemanticFiles,
-} from './coreMemorySemantic.js'
+} from './coreMemorySemanticShared.js'
 import {
   chunkMarkdownDocument,
   loadLocalOnnxEmbedder,

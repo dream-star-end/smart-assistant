@@ -1616,6 +1616,47 @@
     "egress"
    ],
    "note": "provider health/quota gates, proxy counters and user-impact records: admin-owned, but the proxy calls them in egress (P3 pilot S1)"
+  },
+  "app-desktop": {
+   "layer": "F5",
+   "match": [
+    "apps/desktop/src/**"
+   ],
+   "scope": [
+    "desktop"
+   ],
+   "note": "Electron/Node desktop host shell, local proxy, tunnel & pilot runtime (OCV5-1562)"
+  },
+  "app-mobile": {
+   "layer": "F5",
+   "match": [
+    "apps/mobile/src/**"
+   ],
+   "scope": [
+    "mobile"
+   ],
+   "note": "Capacitor mobile host adapters & runtime bridge (OCV5-1562)"
+  },
+  "app-harmony": {
+   "layer": "F5",
+   "match": [
+    "apps/harmony/entry/src/**",
+    "apps/harmony/src/**"
+   ],
+   "scope": [
+    "harmony"
+   ],
+   "note": "HarmonyOS ArkTS client shell & native bridges (OCV5-1562)"
+  },
+  "app-android": {
+   "layer": "F5",
+   "match": [
+    "apps/android/src/**"
+   ],
+   "scope": [
+    "android"
+   ],
+   "note": "Android native host client & WebView bridges (OCV5-1562)"
   }
  }
 }

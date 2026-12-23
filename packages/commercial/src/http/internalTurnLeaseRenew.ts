@@ -24,7 +24,7 @@ import { lockTurnBillingKeys } from '../billing/turnLock.js'
 import { hasExtendableHeadlessLease, resolveDispatchRowExecutionSpan } from '../dispatch/executionSpanRegistry.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
 import type { AuthoritySigner } from '../ws/authoritySigner.js'
-import { proveUnrelatedActiveTurnEpochs, proveUnrelatedRemoteEpochs } from './remoteLeaseScope.js'
+import { proveUnrelatedActiveTurnEpochs, proveUnrelatedRemoteEpochs } from '../middleware/remoteLeaseScope.js'
 import { REQUEST_ID_HEADER, ensureRequestId, isObj, setSecurityHeaders } from './util.js'
 
 export { TURN_LEASE_RENEW_PATH } from '@openclaude/protocol'

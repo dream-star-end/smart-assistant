@@ -83,7 +83,7 @@ import {
   type PgTransactionPool,
 } from "../db/threeLayerStateStore.js";
 import { persistGatewayLiveFrame } from "../db/liveTurnFrames.js";
-import { persistGatewayLiveFrameBatch } from "../db/liveTurnFrameBatchWriter.js";
+import { persistGatewayLiveFrameBatch } from "../db/liveFrameBatchWriter.js";
 import type {
   AutomaticRecoveryDecision,
   DispatchAdmissionBackend,

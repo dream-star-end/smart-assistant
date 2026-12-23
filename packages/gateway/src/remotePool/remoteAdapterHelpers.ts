@@ -19,7 +19,7 @@ export {
   parseOrthogonalResumeToken,
   type ParsedOrthogonalResumeToken,
 } from '@openclaude/protocol/collaboration'
-import { CREDIT_EXHAUSTED_DETAIL, type CreditBudgetGuard } from '../creditExhaustion.js'
+import { CREDIT_EXHAUSTED_DETAIL, type CreditBudgetGuard } from '../execEnv/creditBudget.js'
 import { buildCodexBillingEvent } from '../engine/codexAdapter.js'
 import type { EngineCapabilities, TurnParams } from '../engine/engineAdapter.js'
 import type {
@@ -31,7 +31,7 @@ import type {
   TurnToolEntry,
 } from '../engine/engineEvents.js'
 import type { EngineCreateOpts } from '../engine/registry.js'
-import { classifyRunError, type ClassifiedErrorCode } from '../errorClassify.js'
+import { classifyRunError, type ClassifiedErrorCode } from '../execEnv/errorClassify.js'
 import { lookupRemoteDriverErrorSpec, lookupUsagePolicyBySemanticsId } from './driverContract.js'
 import {
   applyCompletedToolResultEntry,

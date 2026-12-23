@@ -17,6 +17,14 @@ import { scc } from '../arch-measure/lib.mjs'
 export const FILE_CYCLES_BASELINE_REL = 'arch/file-cycles-baseline.json'
 export const SUBDOMAIN_BASELINE_REL = 'arch/subdomain-violations-baseline.json'
 
+/**
+ * Single source of truth for R3-billing-sql / INC-BILLING-SQL detection:
+ * flags raw DML mutations against billing/ledger/order tables or `users.credits`
+ * outside modules carrying the `billing-sql` authority.
+ */
+export const BILLING_SQL_RE =
+  /\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+"?(?:credit_ledger|usage_records|request_finalize_journal|orders|topup_orders|refunds?)\b|\bUPDATE\s+"?users"?\s+SET\s+[^;]*\bcredits\b/i
+
 export interface SubdomainDef {
   /** Relative rank inside the module (0 = lowest/foundation, higher = orchestration). Defaults to 0. */
   rank?: number

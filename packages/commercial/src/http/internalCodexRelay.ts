@@ -114,11 +114,11 @@ export {
   readCodexUpstreamBaseUrl,
 }
 import { egressTraceFields } from './egressTrace.js'
-import { createCodexReplayBody } from './codexReplayBody.js'
+import { createCodexReplayBody } from '../middleware/codexReplayBody.js'
 import {
   CODEX_REPLAYED_HEADER, CodexHandoffs, hasCodexTurnId,
   projectReplacement, waitForCodexReplacement,
-} from './codexRelayHandoff.js'
+} from '../middleware/codexRelayHandoff.js'
 
 export { CODEX_RELAY_PREFIX }
 

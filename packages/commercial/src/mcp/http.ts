@@ -24,7 +24,7 @@ import {
   type ContainerIdentityRepo,
   verifyContainerIdentity,
 } from '../auth/containerIdentity.js'
-import { requireAuth } from '../http/auth.js'
+import { requireAuth } from '../middleware/auth.js'
 import type { CommercialHttpDeps, RequestContext } from '../http/handlers.js'
 import {
   HttpError,

@@ -1,38 +1,48 @@
 /**
  * Server-side feature flags that the web UI needs to see.
  *
- * Flags are env predicates on the selfhost master. The master forwards each one
- * that is on into the user container (`serverFeatureContainerEnv`), and the
- * container gateway serves them at `GET /api/features` (proxied by the master
- * like the other per-user container routes). The web reads them once per login
- * and treats anything it cannot read as off.
+ * The 4 OCV5-630 temporary rollout env vars (chips / recipeSchedule / unfiledSuggest /
+ * timelineShadow) expired on 2026-12-22 and were retired in OCV5-1562:
+ *   - `chips` and `recipeSchedule` graduated to always-on (`true`)
+ *   - `unfiledSuggest` and `timelineShadow` retired as off (`false`)
  *
- * Adding a flag: add it to SERVER_FEATURE_ENV. The master forwarding, the
- * container route and the web parser all derive from this table.
+ * Their boolean wire fields remain on `ServerFeatures` for REST contract backward
+ * compatibility with existing web, desktop, and mobile clients.
+ *
+ * Adding a new active env-driven flag: register it in `SERVER_FEATURE_ENV` and
+ * `deploy/v5/feature-flags-registry.json`.
  */
 
-export const SERVER_FEATURE_ENV = {
-  /** P5b: 「记住这条 / 存为项目技能」 on finished assistant messages. */
-  chips: 'OC_P5_CHIPS',
-  /** P5c: one-click scheduled recipes on the project home. */
-  recipeSchedule: 'OC_P5_RECIPE_SCHEDULE',
-  /** P5: suggest a project for unfiled chats (used by a later change). */
-  unfiledSuggest: 'OC_P5_UNFILED_SUGGEST',
-  /**
-   * OCV5-630: run the timeline lifecycle projector in shadow next to the old
-   * merge path and report content-free mismatch summaries (web-react
-   * lib/timeline/shadowLifecycle). An explicit browser override still wins.
-   */
-  timelineShadow: 'OC_TIMELINE_LIFECYCLE_SHADOW',
-} as const
+export const SERVER_FEATURE_KEYS = [
+  /** P5b: 「记住这条 / 存为项目技能」 on finished assistant messages (graduated ON). */
+  'chips',
+  /** P5c: one-click scheduled recipes on the project home (graduated ON). */
+  'recipeSchedule',
+  /** P5: suggest a project for unfiled chats (retired OFF). */
+  'unfiledSuggest',
+  /** OCV5-630 timeline lifecycle shadow projector toggle (retired OFF; explicit local override still works). */
+  'timelineShadow',
+] as const
 
-export type ServerFeatureKey = keyof typeof SERVER_FEATURE_ENV
+export type ServerFeatureKey = (typeof SERVER_FEATURE_KEYS)[number]
+
+/** Active env-var-driven server feature flags (empty after OCV5-1562 retirement of OCV5-630 flags). */
+export const SERVER_FEATURE_ENV: Readonly<Partial<Record<ServerFeatureKey, string>>> = Object.freeze({})
+
+/** Graduated/retired default states for wire-compatibility keys without active env switches. */
+export const RETIRED_SERVER_FEATURE_DEFAULTS: Readonly<Record<ServerFeatureKey, boolean>> = Object.freeze({
+  chips: true,
+  recipeSchedule: true,
+  unfiledSuggest: false,
+  timelineShadow: false,
+})
+
 export type OptionalServerFeatureKey = 'taskboard' | 'filecardSniff'
 export type ServerFeatures = Readonly<
   Record<ServerFeatureKey, boolean> & Partial<Record<OptionalServerFeatureKey, boolean>>
 >
 
-const KEYS = Object.keys(SERVER_FEATURE_ENV) as ServerFeatureKey[]
+const KEYS = SERVER_FEATURE_KEYS
 const OPTIONAL_KEYS: readonly OptionalServerFeatureKey[] = ['taskboard', 'filecardSniff']
 
 export const SERVER_FEATURES_OFF: ServerFeatures = Object.freeze(
@@ -49,17 +59,25 @@ export function readServerFeatures(
   env: Readonly<Record<string, string | undefined>>,
 ): ServerFeatures {
   return Object.fromEntries(
-    KEYS.map((k) => [k, isEnvFlagOn(env[SERVER_FEATURE_ENV[k]])]),
+    KEYS.map((k) => {
+      const envName = SERVER_FEATURE_ENV[k]
+      return [k, envName ? isEnvFlagOn(env[envName]) : RETIRED_SERVER_FEATURE_DEFAULTS[k]]
+    }),
   ) as Record<ServerFeatureKey, boolean>
 }
 
-/** Container env entries the master adds for flags that are on (`OC_P5_CHIPS=1`, …). */
+/** Container env entries the master adds for active env-driven flags that are on (`<FLAG>=1`). */
 export function serverFeatureContainerEnv(
   env: Readonly<Record<string, string | undefined>>,
 ): string[] {
-  return KEYS.filter((k) => isEnvFlagOn(env[SERVER_FEATURE_ENV[k]])).map(
-    (k) => `${SERVER_FEATURE_ENV[k]}=1`,
-  )
+  const out: string[] = []
+  for (const k of KEYS) {
+    const envName = SERVER_FEATURE_ENV[k]
+    if (envName && isEnvFlagOn(env[envName])) {
+      out.push(`${envName}=1`)
+    }
+  }
+  return out
 }
 
 /**

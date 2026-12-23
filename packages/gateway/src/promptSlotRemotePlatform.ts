@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { PLATFORM_PROMPT_SLOTS_PATH, parsePromptPrivacyPolicy } from '@openclaude/protocol'
 import { request as undiciRequest } from 'undici'
-import { createLogger } from '../logger.js'
+import { createLogger } from './logger.js'
 import {
   type FetchPlatformSlotsDeps,
   INTELLIGENT_UI_SLOT,
@@ -10,7 +10,7 @@ import {
   type RemotePlatformSlot,
   isWebRenderedIuiSessionKey,
   isWebchatSessionKey,
-} from './typesAndBudget.js'
+} from './promptSlotTypesAndBudget.js'
 
 const slotsLog = createLogger({ module: 'promptSlots' })
 

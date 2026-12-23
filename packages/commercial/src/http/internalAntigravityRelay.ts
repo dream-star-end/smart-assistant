@@ -45,7 +45,7 @@ import {
   extractSanitizedAntigravityReason,
   loadAntigravityRelayProject,
 } from '../account-pool/antigravityQuota.js'
-import { createAntigravitySpill, inspectAntigravityRefusal, type AntigravitySpill } from './antigravityHandoff.js'
+import { createAntigravitySpill, inspectAntigravityRefusal, type AntigravitySpill } from '../middleware/antigravityHandoff.js'
 import { directEgressDispatcher } from '../account-pool/egressDispatcher.js'
 import { renewInflight } from '../account-pool/policy/affinity.js'
 import {
