@@ -234,6 +234,10 @@ cutover_smoke_against_release() {
 }
 cutover_smoke_healthz_only() {
   fixture_event rollback-smoke
+  if [[ "${FAIL_FIRST_ROLLBACK_SMOKE:-0}" == 1 && ! -e "$T/first-rollback-smoke" ]]; then
+    touch "$T/first-rollback-smoke"
+    return 1
+  fi
   [[ "${FAIL_ROLLBACK_SMOKE:-0}" == 0 ]]
 }
 cutover_tier2_restore() {
@@ -371,12 +375,28 @@ DEPLOY_BUILT_RELEASE="$BUILT_MASTER_RELEASE"; DEPLOY_BUILT_SOURCE_COMMIT="$SHA"
 
     def test_failed_forward_smoke_restores_old_master_and_tuple_keeps_receipt(self):
         result = self.cutover('FAIL_SMOKE=1')
+        # R4b: a verified inner rollback must not trigger another flip/drain.
+        self.assertIn('rollback_state=recovered', result.stdout)
+        self.assertIn('跳过外层重复翻槽', result.stdout)
+        events = self.events()
+        self.assertEqual(events.count('restart'), 2)  # forward + one rollback
+        self.assertEqual(events.count('rollback-smoke'), 1)
+        self.assertLess(events.index('rollback-smoke'), events.index('X.compensate'))
+        self.assertNotIn('tier2-restore', events)
+        self.assert_rollback_and_retry()
+
+    def test_failed_inner_smoke_requires_verified_outer_rollback(self):
+        result = self.cutover('FAIL_SMOKE=1; FAIL_FIRST_ROLLBACK_SMOKE=1')
+        self.assertIn('rollback_state=failed', result.stdout)
         self.assertIn('一级回滚后复合健康通过', result.stdout)
+        self.assertGreaterEqual(self.events().count('rollback-smoke'), 2)
+        self.assert_rollback_and_retry()
+
+    def assert_rollback_and_retry(self):
         self.assert_old_runtime()
         self.assertEqual((self.t / 'survivor.state').read_text(), 'committed\n')
         self.assertFalse((self.t / 'master/.manual-recovery-required').exists())
         self.assertIn('X.compensate', self.events())
-        self.assertGreaterEqual(self.events().count('rollback-smoke'), 2)
         self.assertFalse(any(event.startswith('gc') for event in self.events()))
         history = [json.loads(line) for line in (self.t / 'history').read_text().splitlines()]
         self.assertEqual([row['transitionKind'] for row in history], ['prestate'])

@@ -10,6 +10,7 @@
 #      and target release's hash both exist, are valid 64-char hex sha256, and match.
 #   3. `/etc/openclaude/commercial-v5-selfhost.env` mtime is strictly older than the
 #      running slot unit's `ActiveEnterTimestamp`, or relay-only launch proof below.
+#      A relay excluding the platform mount ALWAYS requires a v2 launch proof.
 #   4. Force-restart env (`OC_V5_FORCE_RESTART_EGRESS=1` / `OC_V5_FORCE_RESTART_RELAY=1`)
 #      is not set, and we are not inside a saga rollback (`HOTCFG_SAGA_ROLLING_BACK=1`).
 
@@ -97,13 +98,23 @@ v5_skip_env_mtime_older_than_unit() { # <unit> [env_file]
 }
 
 # A joint saga atomically rewrites the environment on *every* release. The
-# app-container mount path isn't a relay input. Do not normalize credentials,
-# quoting, whitespace, image/bundle identity, or any other env bytes. Only
-# recognize the one unambiguous physical line written by the tuple writer.
+# app-container runtime mount isn't a relay input. The platform mount can
+# also be omitted ONLY when explicitly removed by systemd (v2). Leave image,
+# credentials and all other bytes intact; reject ambiguous physical lines.
 # Never export or log env contents. The stat suffix detects edits during start.
 v5_relay_env_stamp() {
-  python3 -B - "${V5_ENV:-/etc/openclaude/commercial-v5-selfhost.env}" <<'PY'
+  local unit="${1:-}" version=v1 unset_keys
+  if [[ -n "$unit" ]]; then
+    unset_keys="$(systemctl show -p UnsetEnvironment --value "$unit" 2>/dev/null)" || return 1
+    case "$unset_keys" in
+      OC_PLATFORM_BUNDLE) version=v2 ;;
+      "") ;;
+      *) return 1 ;;
+    esac
+  fi
+  python3 -IB - "${V5_ENV:-/etc/openclaude/commercial-v5-selfhost.env}" "$version" <<'PY'
 import hashlib, os, re, sys
+version = sys.argv[2]
 with open(sys.argv[1], "rb") as f:
     st = os.fstat(f.fileno())
     raw = f.read()
@@ -129,25 +140,54 @@ for idx, row in enumerate(rows):
             sys.exit(1)
         rows[idx] = key + b"="
         found = True
-if not found:
+    elif key == b"OC_PLATFORM_BUNDLE" and version == "v2":
+        if not re.fullmatch(rb"/var/lib/openclaude-v5-selfhost/platform/bundles/[0-9a-f]{12}", val):
+            sys.exit(1)
+        rows[idx] = key + b"="
+if not found or (version == "v2" and b"OC_PLATFORM_BUNDLE" not in seen):
     sys.exit(1)
-print(hashlib.sha256(b"\n".join(rows)).hexdigest(), st.st_dev, st.st_ino, st.st_ctime_ns)
+print(hashlib.sha256(b"\n".join(rows)).hexdigest(), st.st_dev, st.st_ino, st.st_ctime_ns, version)
 PY
+}
+
+# systemctl show describes current policy, not necessarily the process that
+# was launched. Check the actual invocation, without passing env bytes to bash.
+v5_relay_platform_excluded() {
+  local unit="$1" id="$2" pid
+  pid="$(v5_skip_read_unit_main_pid "$unit")" || return 1
+  python3 -IB - "${V5_SKIP_PROC_ROOT:-/proc}/$pid/environ" "$id" 2>/dev/null <<'PY' || return 1
+import sys
+with open(sys.argv[1], "rb") as f:
+    entries = f.read().split(b"\0")
+ids = [e for e in entries if e.startswith(b"INVOCATION_ID=")]
+if (entries[-1] or ids != [b"INVOCATION_ID=" + sys.argv[2].encode()]
+        or any(e.startswith(b"OC_PLATFORM_BUNDLE=") for e in entries)):
+    sys.exit(1)
+PY
+  [[ "$(v5_skip_read_unit_main_pid "$unit")" == "$pid" &&
+     "$(systemctl show -p InvocationID --value "$unit" 2>/dev/null)" == "$id" ]]
 }
 
 # One private, disposable receipt next to the state file. Write only after a
 # verified inactive -> healthy transition with identical before/after stamps.
 # A service restart (even a recycled PID) invalidates the systemd invocation.
 v5_relay_env_proof() {
-  local mode="$1" unit="$2" before="${3:-}" id stamp proof file tmp
+  local mode="$1" unit="$2" before="${3:-}" id stamp proof file tmp version
   [[ -n "${V5_REMOTE_RELAY_STATE_FILE:-}" ]] || return 1
   file="$V5_REMOTE_RELAY_STATE_FILE.env-proof"
   id="$(systemctl show -p InvocationID --value "$unit" 2>/dev/null)" || return 1
   [[ "$id" =~ ^[a-f0-9]{32}$ && "$id" != 00000000000000000000000000000000 ]] || return 1
-  stamp="$(v5_relay_env_stamp 2>/dev/null)" || return 1
+  stamp="$(v5_relay_env_stamp "$unit" 2>/dev/null)" || return 1
   [[ "${stamp%% *}" =~ ^[0-9a-f]{64}$ ]] || return 1
-  proof="v1 $unit $id ${stamp%% *}"
+  version="${stamp##* }"
+  if [[ "$version" == v2 ]]; then
+    v5_relay_platform_excluded "$unit" "$id" || return 1
+  elif [[ "$version" != v1 ]]; then
+    return 1
+  fi
+  proof="$version $unit $id ${stamp%% *}"
   if [[ "$mode" == verify ]]; then
+    [[ "$version" == "${3:-v1}" ]] || return 1
     [[ -f "$file" && ! -L "$file" ]] && cmp -s -- "$file" - <<<"$proof"
     return $?
   fi
@@ -284,10 +324,16 @@ v5_selfhost_should_skip_remote_relay_flip() {
   target_hash="$(v5_skip_read_hash_file "$target_rel" ".remote-relay-hash")" || return 1
   [[ "$running_hash" == "$target_hash" ]] || return 1
 
-  if ! v5_skip_env_mtime_older_than_unit "$active_unit" "${V5_ENV:-/etc/openclaude/commercial-v5-selfhost.env}"; then
-    v5_relay_env_proof verify "$active_unit" || return 1
-    [[ "$(v5_skip_read_unit_main_pid "$active_unit")" == "$active_pid" ]] || return 1
+  local policy_rc=0
+  grep -Fxq 'UnsetEnvironment=OC_PLATFORM_BUNDLE' "${target_rel}/deploy/v5-selfhost/${svc_tpl}" || policy_rc=$?
+  if [[ "$policy_rc" == 0 ]]; then
+    v5_relay_env_proof verify "$active_unit" v2 || return 1
+  elif [[ "$policy_rc" != 1 ]]; then
+    return 1
+  elif ! v5_skip_env_mtime_older_than_unit "$active_unit" "${V5_ENV:-/etc/openclaude/commercial-v5-selfhost.env}"; then
+    v5_relay_env_proof verify "$active_unit" v1 || return 1
   fi
+  [[ "$(v5_skip_read_unit_main_pid "$active_unit")" == "$active_pid" ]] || return 1
 
   v5_skip_log "  · remote-relay: skip-unchanged reason=hash_match active_slot=${active_slot} hash=${running_hash:0:12} running_rel=$(basename -- "$running_rel") target_rel=$(basename -- "$target_rel")"
   return 0

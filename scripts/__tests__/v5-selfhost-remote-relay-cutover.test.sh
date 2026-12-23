@@ -41,6 +41,7 @@ UNIT_FILE="$ROOT/deploy/v5-selfhost/openclaude-v5-selfhost-remote-relay@.service
 [[ -f "$UNIT_FILE" ]] \
   && grep -qx 'WorkingDirectory=/opt/openclaude/openclaude-v5-selfhost-live' "$UNIT_FILE" \
   && grep -qx 'EnvironmentFile=/etc/openclaude/commercial-v5-selfhost.env' "$UNIT_FILE" \
+  && grep -Fxq 'UnsetEnvironment=OC_PLATFORM_BUNDLE' "$UNIT_FILE" \
   && grep -qx 'Environment="OC_REMOTE_RELAY_SLOT=%i"' "$UNIT_FILE" \
   && grep -qx 'Environment="OC_REMOTE_RELAY_SLOT_SOCK_PREFIX=/run/openclaude-v5-selfhost/remote-relay"' "$UNIT_FILE" \
   && grep -qx 'Environment="OC_REMOTE_RELAY_SOCKET=/run/openclaude-v5-selfhost/remote-relay-active.sock"' "$UNIT_FILE" \
@@ -233,8 +234,13 @@ export OC_REMOTE_RELAY_READY_POLL_SEC=0.05
 
 export V5_ENV="$TMP/test.env"
 RR_INVOCATION=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+RR_UNSET=OC_PLATFORM_BUNDLE
+export V5_SKIP_PROC_ROOT="$TMP/proc"
+mkdir -p "$TMP/proc/123"
+printf 'INVOCATION_ID=%s\0' "$RR_INVOCATION" >"$TMP/proc/123/environ"
 rr_fixture_env() {
   printf 'OC_RUNTIME_RELEASE=/var/lib/openclaude-v5-selfhost/runtime-releases/rel-%s\nOTHER=%s\n' "$1" "$2" >"$V5_ENV"
+  printf 'OC_PLATFORM_BUNDLE=/var/lib/openclaude-v5-selfhost/platform/bundles/%s\n' "${3-6b9162bf0b16}" >>"$V5_ENV"
 }
 rr_fixture_env 111111111111 initial
 RR_STATE_DIR="$TMP/rr-state"
@@ -254,6 +260,7 @@ systemctl() {
     show)
       case "$2" in
         InvocationID) echo "$RR_INVOCATION" ;;
+        UnsetEnvironment) echo "$RR_UNSET" ;;
         MainPID) echo 123 ;;
         ActiveEnterTimestamp) echo @1700000000 ;;
       esac ;;
@@ -378,8 +385,6 @@ fi
 
 # Real none -> A promotion above must have attested this exact invocation.
 # Simulate the next joint write, with an env mtime newer than slot startup.
-export V5_SKIP_PROC_ROOT="$TMP/proc"
-mkdir -p "$TMP/proc/123"
 ln -s "$TMP/rel-rr" "$TMP/proc/123/cwd"
 printf '%064d\n' 1 >"$TMP/rel-rr/.remote-relay-hash"
 rr_fixture_env 222222222222 initial
@@ -391,13 +396,38 @@ fi
 if grep -q initial "$V5_REMOTE_RELAY_STATE_FILE.env-proof" || [[ "$(stat -c %a "$V5_REMOTE_RELAY_STATE_FILE.env-proof")" != 600 ]]; then
   fail "receipt leaked env or has unsafe mode"
 fi
+rr_fixture_env 111111111111 initial b4bdadadcdc6
+if grep -q '^v2 ' "$V5_REMOTE_RELAY_STATE_FILE.env-proof" && v5_selfhost_should_skip_remote_relay_flip; then
+  pass "1555: platform-only change reuses same proved relay invocation"
+else
+  fail "platform-only rewrite caused a second drain"
+fi
+if RR_UNSET='' v5_selfhost_should_skip_remote_relay_flip; then fail "missing systemd exclusion accepted"; fi
+if RR_UNSET='OC_PLATFORM_BUNDLE OTHER' v5_selfhost_should_skip_remote_relay_flip; then fail "changed systemd exclusion accepted"; fi
+printf 'OC_PLATFORM_BUNDLE=unexpected\0' >>"$TMP/proc/123/environ"
+if v5_selfhost_should_skip_remote_relay_flip; then fail "live process inherited platform bundle"; fi
+printf 'INVOCATION_ID=stale\0' >"$TMP/proc/123/environ"
+if v5_selfhost_should_skip_remote_relay_flip; then fail "wrong PID invocation accepted"; fi
+rm "$TMP/proc/123/environ"
+if v5_selfhost_should_skip_remote_relay_flip; then fail "missing process evidence accepted"; fi
+printf 'INVOCATION_ID=%s\0' "$RR_INVOCATION" >"$TMP/proc/123/environ"
+printf 'active\n' >"$RR_STATE_DIR/B"
+if v5_selfhost_should_skip_remote_relay_flip; then fail "dual active relay skipped"; fi
+printf 'inactive\n' >"$RR_STATE_DIR/B"
+printf 'OC_IMAGE_ID=changed\n' >>"$V5_ENV"
+if v5_selfhost_should_skip_remote_relay_flip; then fail "image drift skipped"; fi
+rr_fixture_env 111111111111 initial ../invalid
+if v5_selfhost_should_skip_remote_relay_flip; then fail "invalid platform path accepted"; fi
+rr_fixture_env 111111111111 initial
+printf 'OC_PLATFORM_BUNDLE=/var/lib/openclaude-v5-selfhost/platform/bundles/6b9162bf0b16\n' >>"$V5_ENV"
+if v5_selfhost_should_skip_remote_relay_flip; then fail "duplicate platform accepted"; fi
 rr_fixture_env 222222222222 changed
 if v5_selfhost_should_skip_remote_relay_flip; then fail "real env change skipped"; fi
 rr_fixture_env 222222222222 initial
 if RR_INVOCATION=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb v5_selfhost_should_skip_remote_relay_flip; then fail "restarted service reused old attestation"; fi
 if OC_V5_FORCE_RESTART_RELAY=1 v5_selfhost_should_skip_remote_relay_flip; then fail "forced restart was skipped"; fi
 if HOTCFG_SAGA_ROLLING_BACK=1 v5_selfhost_should_skip_remote_relay_flip; then fail "rollback was skipped"; fi
-stamp="$(v5_relay_env_stamp)"
+stamp="$(v5_relay_env_stamp "$(remote_relay_slot_unit A)")"
 rr_fixture_env 333333333333 initial
 if v5_relay_env_proof record "$(remote_relay_slot_unit A)" "$stamp"; then fail "env changed while starting"; fi
 printf 'OTHER=additional\n' >>"$V5_ENV"
@@ -407,6 +437,17 @@ if v5_relay_env_stamp >/dev/null; then fail "unexpected runtime path accepted"; 
 rr_fixture_env 111111111111 initial
 rm -f "$V5_REMOTE_RELAY_STATE_FILE.env-proof"
 if v5_selfhost_should_skip_remote_relay_flip; then fail "missing receipt accepted after env rewrite"; fi
+touch -d @1600000000 "$V5_ENV"
+if v5_selfhost_should_skip_remote_relay_flip; then fail "v2 missing proof bypassed by mtime"; fi
+# During upgrade the previous unit can only attest v1. Neither an older
+# env timestamp nor the new exclusion can upgrade a v1 receipt to v2.
+old_stamp="$(RR_UNSET='' v5_relay_env_stamp "$(remote_relay_slot_unit A)")"
+RR_UNSET='' v5_relay_env_proof record "$(remote_relay_slot_unit A)" "$old_stamp" || fail "legacy proof not recorded"
+if v5_selfhost_should_skip_remote_relay_flip; then fail "v1 receipt accepted on new target"; fi
+RR_UNSET='' v5_relay_env_proof verify "$(remote_relay_slot_unit A)" v1 || fail "legacy proof not verified"
+rr_fixture_env 111111111111 initial b4bdadadcdc6
+if RR_UNSET='' v5_relay_env_proof verify "$(remote_relay_slot_unit A)" v1; then fail "legacy proof ignored bundle"; fi
+rm -f "$V5_REMOTE_RELAY_STATE_FILE.env-proof"
 rm -f "$TMP/rel-rr/.remote-relay-hash"
 unset V5_SKIP_PROC_ROOT
 

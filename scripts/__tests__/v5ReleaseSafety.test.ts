@@ -11649,11 +11649,23 @@ test('artifact helper definitions are loaded by the real deploy source-only entr
   for (const row of rows) assert.equal(row.split(' ').slice(2).join(' '), artifactHelpers, row)
 })
 
-test('R4a: old relay drains before any cutover write, without losing the pending ride', () => {
-  const r = spawnSync('bash', ['scripts/__tests__/fixtures/selfhost-flip-capacity.sh'], {
+test('R4a: prepare exactly once on the same proved drain or strict hold, never deploy', () => {
+  const r = spawnSync('bash', ['scripts/__tests__/fixtures/selfhost-flip-capacity.sh', '--overlap'], {
     cwd: root, encoding: 'utf8', timeout: 30000,
   })
   assert.equal(r.status, 0, [r.error, r.stderr, r.stdout].join('\n'))
+  assert.match(r.stdout, /strict-journal independently verified/)
+  assert.match(r.stdout, /strict-binding independently verified/)
+  assert.match(r.stdout, /one independent pinned preparation/)
+})
+
+test('R4a: old relay drains before any cutover write, without losing the pending ride', () => {
+  const r = spawnSync('bash', ['scripts/__tests__/fixtures/selfhost-flip-capacity.sh', '--cutover'], {
+    cwd: root, encoding: 'utf8', timeout: 30000,
+  })
+  assert.equal(r.status, 0, [r.error, r.stderr, r.stdout].join('\n'))
+  assert.match(r.stdout, /strict binding holds the same ride outside planning/)
+  assert.match(r.stdout, /new binding after prepare defers only the owned, unmutated train/)
   assert.match(r.stdout, /sealed candidate deferred without setup or same-tip failure/)
 })
 
