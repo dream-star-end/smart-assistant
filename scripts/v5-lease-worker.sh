@@ -1180,7 +1180,11 @@ SQL
 worker_capacity_hold() {
   local now detail
   now="$(lease_now)" || return 1
-  case "$1" in 75) detail=draining ;; 76) detail=test-batch ;; 77) detail=test-mutex ;; 78) detail=build-disk ;; 80) detail=host-budget ;; 81) detail=strict-journal ;; *) detail=unverified ;; esac
+  case "$1" in
+    75) detail=draining ;; 76) detail=test-batch ;; 77) detail=test-mutex ;;
+    78) detail=build-disk ;; 80) detail=host-budget ;; 81) detail=strict-journal ;;
+    82) detail=strict-binding ;; *) detail=unverified ;;
+  esac
   lease_tx <<SQL
 .bail on
 BEGIN IMMEDIATE;
@@ -1198,34 +1202,43 @@ COMMIT;
 SQL
 }
 
-# OCV5-1292: only the official systemd worker may overlap a *proved* drain
+# Only the official systemd worker may overlap a *proved* drain or strict hold
 # with P4. This is not a train: no checkout, live mutation, ride consumption,
 # lock inheritance or cutover permission. Keep one named unit per deploy lock.
 worker_drain_unit() {
   printf 'oc-v5-drain-prepare-%s.service' "$(printf '%s' "$LEASE_DEPLOY_LOCK" | sha256sum | cut -c1-16)"
 }
 
-worker_prepare_during_drain() { # <tip> <lane>; caller has already released fd 8
+worker_prepare_during_drain() { # <tip> <lane> [hold rc]; caller already released fd 8
   local tip="$1" lane="$2" unit claimed receipts peer="" consume=0
+  local hold="${3-75}" reason probe observation
+  case "$hold" in
+    75) reason=draining;       probe=slots ;;
+    81) reason=strict-journal; probe=check-journal ;;
+    82) reason=strict-binding; probe=check-journal ;;
+    *) return 0 ;;
+  esac
   [[ "$DRY" == 0 && -n "${INVOCATION_ID:-}" && "$tip" =~ ^[a-f0-9]{40}$ &&
      "$LEASE_BRANCH" == feat/v5-aurora-rewrite && "$DEPLOY_BIN" == "$LEASE_REPO_ROOT/scripts/deploy-v5-selfhost.sh" &&
      ( "$lane" == fast || "$lane" == full ) ]] || return 0
   receipts="${OC_V5_SELFHOST_PREPARED_ROOT:-/var/lib/openclaude-v5-selfhost/prepared}"
   unit="$(worker_drain_unit)" || return 1
   systemctl is-active --quiet "$unit" && return 0
-  # A budget hold prevents us from probing the relay; it is not proof that
-  # draining stopped. Keep the 30s observation on the SAME registered ride
+  # A budget hold prevents us from probing; it is not proof that the
+  # blocker cleared. Keep the 30s observation on the SAME registered ride
   # across those blind ticks only. Any other hold resets the window. Require
   # the latest observation and the independent, locked probe below to agree.
-  [[ "$(lease_sql "SELECT EXISTS(SELECT 1 FROM event e JOIN lease l ON l.id=e.subject_id
+  observation="$(lease_sql "SELECT MAX(e.seq) FROM event e JOIN lease l ON l.id=e.subject_id
     WHERE e.event='capacity-held' AND l.status='registered'
     AND l.resource='deploy:selfhost' AND l.mode='ride'
+    AND NOT EXISTS(SELECT 1 FROM event WHERE event='drain-prepare' AND subject_id='$tip')
     GROUP BY e.subject_id
-    HAVING MAX(e.seq)=MAX(CASE WHEN e.detail='draining' THEN e.seq END)
-       AND MAX(CASE WHEN e.detail='draining' AND unixepoch(e.created_at)<=unixepoch('now')-30
+    HAVING MAX(e.seq)=MAX(CASE WHEN e.detail='$reason' THEN e.seq END)
+       AND MAX(CASE WHEN e.detail='$reason' AND unixepoch(e.created_at)<=unixepoch('now')-30
                     THEN e.seq END) >
-           MAX(CASE WHEN e.detail IN ('draining','host-budget') THEN 0 ELSE e.seq END))
-    AND NOT EXISTS(SELECT 1 FROM event WHERE event='drain-prepare' AND subject_id='$tip');")" == 1 ]] || return 0
+           MAX(CASE WHEN e.detail IN ('$reason','host-budget') THEN 0 ELSE e.seq END)
+    ORDER BY MAX(e.seq) DESC LIMIT 1;")" || return 0
+  [[ "$observation" =~ ^[1-9][0-9]*$ ]] || return 0
   if ! (
     source "$SCRIPT_DIR/lib/v5-selfhost-prepare.sh" || exit 1
     REPO_ROOT="$LEASE_REPO_ROOT" selfhost_prepare_controller_matches "$tip"
@@ -1244,7 +1257,8 @@ worker_prepare_during_drain() { # <tip> <lane>; caller has already released fd 8
     [[ "$peer" =~ ^[0-9a-f]{64}$ ]] || return 0
   fi
   # Same L0 disk floor, under the same short lock as the normal worker filter.
-  # Probe again after reacquisition: a stale 75 must never override a fence.
+  # Probe again after reacquisition. A changed blocker, a cleared hold
+  # or an unreadable PG result cannot authorize speculative preparation.
   (
     exec 8>"$LEASE_DEPLOY_LOCK" || exit 1
     source "$SCRIPT_DIR/lib/v5-selfhost-batch-admission.sh" || exit 1
@@ -1253,8 +1267,8 @@ worker_prepare_during_drain() { # <tip> <lane>; caller has already released fd 8
     source "$SCRIPT_DIR/lib/v5-selfhost-flip-capacity.sh" || exit 1
     MASTER_LIVE_LINK="$LEASE_LIVE_LINK"
     local rc=0
-    selfhost_flip_capacity || rc=$?
-    [[ "$rc" == 75 ]] || exit 1
+    selfhost_flip_capacity "$probe" || rc=$?
+    [[ "$rc" == "$hold" ]] || exit 1
     selfhost_build_space "$tip" || exit 1
   ) || return 0
   # Planning can fit beside one medium holder; a speculative build cannot.
@@ -1270,7 +1284,11 @@ INSERT INTO event(subject_id,event,actor,detail,created_at)
  WHERE NOT EXISTS(SELECT 1 FROM event WHERE event='drain-prepare' AND subject_id='$tip')
  AND NOT EXISTS(SELECT 1 FROM train WHERE resource='deploy:selfhost' AND status NOT IN ('committed','failed'))
  AND NOT EXISTS(SELECT 1 FROM lease WHERE resource='deploy:selfhost' AND status='granted')
- AND EXISTS(SELECT 1 FROM lease WHERE resource='deploy:selfhost' AND status='registered' AND mode='ride');
+ AND EXISTS(SELECT 1 FROM event e JOIN lease l ON l.id=e.subject_id
+    WHERE e.seq=$observation AND e.event='capacity-held' AND e.detail='$reason'
+    AND l.resource='deploy:selfhost' AND l.status='registered' AND l.mode='ride'
+    AND NOT EXISTS(SELECT 1 FROM event newer WHERE newer.subject_id=l.id
+                   AND newer.event='capacity-held' AND newer.seq>e.seq));
 SELECT changes();
 COMMIT;
 SQL
@@ -1285,7 +1303,7 @@ SQL
     --setenv=OC_V5_LEASE_DB="$LEASE_DB" \
     --setenv=OC_V5_SELFHOST_LANE="$lane" --setenv=V5_SELFHOST_GATE_RECEIPT_CONSUME="$consume" \
     "$DEPLOY_BIN" --prepare --target-sha="$tip" --lane="$lane" </dev/null || return 1
-  wlog "drain: preparing ${tip:0:12} without checkout or flip; rides stay registered"
+  wlog "$reason: preparing ${tip:0:12} without checkout or flip; rides stay registered"
 }
 
 # Only an independently mapped, single import at the immutable train SHA can
@@ -1555,8 +1573,8 @@ dispatch_train() {
       worker_capacity_hold "$capacity_rc" || wlog "capacity hold receipt unavailable"
       exec 8>&-
       wlog "capacity hold rc=$capacity_rc tip=${tip:0:12}; keep registered rides, no train"
-      if [[ "$capacity_rc" == 75 ]] && declare -F worker_prepare_during_drain >/dev/null; then
-        worker_prepare_during_drain "$tip" "$TRAIN_LANE" || wlog "drain prepare unavailable; keep ordinary train path"
+      if [[ "$capacity_rc" =~ ^(75|81|82)$ ]] && declare -F worker_prepare_during_drain >/dev/null; then
+        worker_prepare_during_drain "$tip" "$TRAIN_LANE" "$capacity_rc" || wlog "hold prepare unavailable; keep ordinary train path"
       fi
       return 0
     fi

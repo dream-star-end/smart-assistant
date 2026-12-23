@@ -11,6 +11,7 @@ import sys
 HOLDS = {
     "host-budget": "宿主资源预算", "test-batch": "开发测试批次", "test-mutex": "测试互斥",
     "build-disk": "构建磁盘", "strict-journal": "严格账务检查", "draining": "排空",
+    "strict-binding": "等待远端绑定安全释放",
     "unverified": "容量未确认", "unknown": "其他原因",
 }
 

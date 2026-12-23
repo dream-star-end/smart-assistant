@@ -60,7 +60,7 @@ psql_as_postgres() {
   case "${JOURNAL:-0}" in
     error) return 1 ;;
     invalid) echo '0|2|2|0|0'; return 0 ;;
-    *) echo "0|2|2|0|${JOURNAL:-0}|abc,def|1|1|def|0|" ;;
+    *) echo "0|2|2|${BIND-0}|${JOURNAL:-0}|abc,def|1|1|def|0|" ;;
   esac
 }
 expect 0 selfhost_flip_capacity
@@ -551,7 +551,7 @@ dispatch_train
 [[ ! -e "$t/df-called" ]]
 # A long, proved drain can do P4 build work, never a deploy. Only the
 # transient service boundary is substituted; exercise real dispatch+SQL.
-(
+overlap_case() (
   lease_sql ".backup '$t/drain.db'"
   LEASE_DB="$t/drain.db"
   INVOCATION_ID=fixture
@@ -563,10 +563,68 @@ dispatch_train
   systemd-run() {
     [[ ! -e "/proc/$BASHPID/fd/8" ]] || exit 31
     flock -xn "$LEASE_DEPLOY_LOCK" true || exit 32
-    printf '%s\n' "$*" >>"$t/prepare-calls"
+    printf '%s\n' "$*" >>"$prepare_calls"
   }
   git() { [[ "$*" != *" diff --quiet "* || "${DRIFT:-0}" == 0 ]]; }
   free_kb=12000000
+  prepare_calls="$t/prepare-calls"
+  # OCV5-1555: strict PG holds may overlap only a pinned P4 build. Keep
+  # separate ledgers so neither the old drain nor the other reason qualifies.
+  for hold_rc in 81 82; do (
+    lease_sql ".backup '$t/strict-$hold_rc.db'"
+    LEASE_DB="$t/strict-$hold_rc.db"
+    prepare_calls="$t/prepare-$hold_rc"
+    states[remote-relay@B.service]=inactive
+    JOURNAL=$((hold_rc == 81)); BIND=$((hold_rc == 82))
+    reason=strict-binding
+    if [[ "$hold_rc" == 81 ]]; then reason=strict-journal; fi
+    lease_sql "INSERT INTO event(subject_id,event,actor,detail,created_at)
+      VALUES('other','capacity-held','worker:1','$reason',datetime('now','-31 seconds'));"
+    dispatch_train
+    [[ ! -f "$prepare_calls" ]]
+    age_strict_hold() {
+      lease_sql "UPDATE event SET created_at=datetime('now','-31 seconds')
+        WHERE subject_id='ride' AND event='capacity-held' AND detail='$reason';"
+    }
+    age_strict_hold
+    worker_capacity_hold 79
+    dispatch_train
+    [[ ! -f "$prepare_calls" ]]
+    age_strict_hold
+    # Recheck under deploy.lock: cleared, unreadable, opposite strict reason,
+    # or a non-eligible hold must not use the sole prepare opportunity.
+    JOURNAL=0 BIND=0 worker_prepare_during_drain "$sha" full "$hold_rc"
+    JOURNAL=error worker_prepare_during_drain "$sha" full "$hold_rc"
+    JOURNAL="$BIND" BIND="$((hold_rc == 81))" worker_prepare_during_drain "$sha" full "$hold_rc"
+    worker_prepare_during_drain "$sha" full 79
+    touch "$OC_HOST_GATE_SLOTS_DIR/heavy.wait.1"
+    dispatch_train
+    rm "$OC_HOST_GATE_SLOTS_DIR/heavy.wait.1"
+    [[ ! -f "$prepare_calls" && "$(lease_sql "SELECT count(*) FROM event WHERE event='drain-prepare';")" == 0 ]]
+    # A different registered ride cannot inherit the original observation
+    # if the observing ride leaves between the capacity probe and claim.
+    (
+      lease_sql ".backup '$t/race-$hold_rc.db'"
+      LEASE_DB="$t/race-$hold_rc.db"
+      prewarm_host_idle() {
+        lease_sql "UPDATE lease SET status='satisfied' WHERE id='ride';
+          INSERT INTO lease(id,resource,mode,status,owner,owner_uid,want_sha,created_at,updated_at)
+          VALUES('new','deploy:selfhost','ride','registered','test','3','$sha','now','now');"
+      }
+      worker_prepare_during_drain "$sha" full "$hold_rc"
+      [[ "$(lease_sql "SELECT status FROM lease WHERE id='new';")" == registered ]]
+      [[ ! -f "$prepare_calls" && "$(lease_sql "SELECT count(*) FROM event WHERE event='drain-prepare';")" == 0 ]]
+    )
+    dispatch_train
+    dispatch_train
+    [[ "$(wc -l <"$prepare_calls")" == 1 ]]
+    grep -qF -- " $DEPLOY_BIN --prepare --target-sha=$sha --lane=full" "$prepare_calls"
+    [[ "$(<"$prepare_calls")" != *" --deploy"* && ! -e "$t/prewarm" && ! -e "$t/bad" ]]
+    [[ "$(lease_sql "SELECT count(*) FROM event WHERE event='drain-prepare' AND subject_id='$sha';")" == 1 ]]
+    [[ "$(lease_sql "SELECT status FROM lease WHERE id='ride';")" == registered ]]
+    [[ "$(lease_sql 'SELECT count(*) FROM train;')" == 0 && "$(lease_sql 'SELECT count(*) FROM outbox;')" == 0 ]]
+    echo "capacity overlap: $reason independently verified, prepare once without consuming ride"
+  ); done
   dispatch_train
   [[ ! -f "$t/prepare-calls" ]]
   lease_sql "UPDATE event SET created_at='2020-01-01T00:00:00Z' WHERE event='capacity-held';"
@@ -626,6 +684,14 @@ dispatch_train
   [[ "$(lease_sql "SELECT status FROM lease WHERE id='ride';")" == registered ]]
   echo 'capacity overlap: one independent pinned preparation; no checkout, train or live write'
 )
+# Separate bounded CI processes for the overlap and cutover matrices. A
+# direct invocation still exercises both, with the original private ledger.
+case "${1:-}" in
+  --overlap) overlap_case; exit 0 ;;
+  --cutover) ;;
+  "") overlap_case ;;
+  *) exit 2 ;;
+esac
 states[remote-relay@B.service]=inactive
 # Replay 1845. Multiple ticks and a moving remote tip must not create
 # train-failed, consume the subscription, or turn old evidence into a hit.
@@ -653,6 +719,31 @@ JOURNAL=invalid expect 79 selfhost_flip_capacity check-journal
 JOURNAL=error expect 79 selfhost_flip_capacity check-journal
 JOURNAL=0 expect 0 selfhost_flip_capacity check-journal
 echo '1930: strict journal defers planning without consuming ride'
+# OCV5-1555: a strict binding without a journal used to reach live setup.
+# The other two remote-v4 candidates in this row are not strict blockers.
+(
+  lease_sql ".backup '$t/binding-plan.db'"
+  LEASE_DB="$t/binding-plan.db"
+  BIND=1 expect 82 selfhost_flip_capacity check-journal
+  BIND=1 JOURNAL=1 expect 81 selfhost_flip_capacity check-journal
+  BIND=1 JOURNAL=error expect 79 selfhost_flip_capacity check-journal
+  for bad in '' -1 malformed '1|0' $'0\n0'; do
+    BIND="$bad" expect 79 selfhost_flip_capacity check-journal
+  done
+  BIND=1 dispatch_train
+  BIND=2 dispatch_train
+  flock -xn "$LEASE_DEPLOY_LOCK" true
+  [[ ! -e "$t/prewarm" && ! -e "$t/bad" && "$(lease_sql 'SELECT count(*) FROM train;')" == 0 ]]
+  [[ "$(lease_sql "SELECT count(*) FROM event WHERE event='capacity-held' AND detail='strict-binding';")" == 1 ]]
+  [[ "$(lease_sql "SELECT count(*) FROM release_notice_v1 WHERE lease_id='ride' AND phase='blocked:strict-binding';")" == 1 ]]
+  [[ "$(lease_sql "SELECT status FROM lease WHERE id='ride';")" == registered ]]
+  [[ "$(lease_sql 'SELECT count(*) FROM outbox;')" == 0 ]]
+  BIND=0 expect 0 selfhost_flip_capacity check-journal
+  prewarm_quiesce() { echo ready >"$t/binding-cleared"; return 1; }
+  BIND=0 dispatch_train
+  [[ -s "$t/binding-cleared" ]]
+  echo '1555: strict binding holds the same ride outside planning until it clears'
+)
 # 1874: a cold train with a live test lock stays in the queue, never
 # consuming the ride. An unlocked leftover file does not block the next tick.
 exec 6>"$MASTER_GATE_TEST_LOCK_DIR/oc-test-web-react.lock"
@@ -743,6 +834,31 @@ DRAIN=false expect 79 cmd_cutover
   [[ "$(lease_sql "SELECT count(*) FROM event WHERE event='train-failed';")" == 0 ]]
   [[ "$(lease_sql "SELECT status FROM lease WHERE id='ride';")" == registered ]]
   echo '1930: post-build journal stops before live setup and keeps the ride'
+)
+(
+  lease_sql ".backup '$t/binding-flip.db'"
+  LEASE_DB="$t/binding-flip.db"
+  states[remote-relay@B.service]=inactive
+  BIND=1
+  # A manual deployment or rollback retains its existing slot-only check.
+  CUTOVER_ROLLBACK=1 expect 0 selfhost_require_flip_capacity "$sha"
+  SELFHOST_SPLIT_PREPARED=0 expect 0 selfhost_require_flip_capacity "$sha"
+  LEASE_TRAIN_ACTIVE=0 expect 0 selfhost_require_flip_capacity "$sha"
+  CUTOVER_MUTATED=1 expect 79 selfhost_require_flip_capacity "$sha"
+  BIND=invalid expect 79 cmd_cutover
+  LEASE_CAPACITY_OWNER=worker:98 expect 86 cmd_cutover
+  [[ "$(train_field "$LEASE_TRAIN_ID" status)" == building ]]
+  expect 75 cmd_cutover
+  lease_train_on_exit 75
+  [[ ! -e "$t/bad" && "$LEASE_TRAIN_ACTIVE" == 0 ]]
+  [[ "$(train_field "$LEASE_TRAIN_ID" reason)" == 'deferred: strict remote binding pending' ]]
+  [[ "$(lease_sql "SELECT count(*) FROM train WHERE status='failed' AND json_extract(evidence_json,'$.capacityDeferred')=1;")" == 1 ]]
+  [[ "$(lease_sql "SELECT count(*) FROM event WHERE event='train-capacity-deferred';")" == 1 ]]
+  [[ "$(lease_sql "SELECT count(*) FROM event WHERE event='train-failed';")" == 0 ]]
+  [[ "$(lease_sql "SELECT status FROM lease WHERE id='ride';")" == registered ]]
+  [[ "$(lease_sql "SELECT phase FROM release_notice_v1 WHERE lease_id='ride' ORDER BY revision DESC LIMIT 1;")" == train-deferred ]]
+  [[ "$(lease_sql 'SELECT count(*) FROM outbox;')" == 0 ]]
+  echo '1555: new binding after prepare defers only the owned, unmutated train'
 )
 expect 75 cmd_cutover
 lease_train_on_exit 75

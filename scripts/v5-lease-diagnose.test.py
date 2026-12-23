@@ -99,6 +99,20 @@ class DiagnoseTest(unittest.TestCase):
         self.assertEqual(data["latestTrain"]["status"], "deferred")
         self.assertEqual(data["outstandingRides"]["oldestLastHold"], "unknown")
 
+    def test_strict_binding_hold_is_not_a_journal_or_relay_drain(self):
+        self.db.executescript("""
+          INSERT INTO lease(id,resource,mode,status,owner,owner_uid,created_at,updated_at)
+            VALUES('ride-SECRET','deploy:selfhost','ride','registered','SECRET','3',
+                   datetime('now','-10 minutes'),datetime('now'));
+          INSERT INTO event(subject_id,event,actor,detail,created_at)
+            VALUES('ride-SECRET','capacity-held','SECRET','strict-binding',datetime('now'));
+        """)
+        self.assertEqual(self.snapshot()["outstandingRides"]["oldestLastHold"], "strict-binding")
+        text = self.run_cli()
+        self.assertIn("远端绑定", text)
+        self.assertNotIn("严格账务检查", text)
+        self.assertNotIn("排空", text)
+
     def test_recent_excludes_other_environments_and_separates_retained_rides(self):
         self.db.executemany("""
           INSERT INTO train(id,resource,target_sha,status,owner,created_at,updated_at,finished_at)

@@ -65,6 +65,17 @@ test("older verification receipts cannot replace a newer blocked or deferred rel
   expect(document.querySelectorAll("li")).toHaveLength(5);
 });
 
+test("an unresolved remote binding keeps the release queued even after a late callback", async () => {
+  vi.useFakeTimers();
+  vi.mocked(readReleaseNotices)
+    .mockResolvedValueOnce([{ ...row, phase: "blocked:strict-binding" }, { ...row, revision: 20, phase: "accepted" }])
+    .mockResolvedValueOnce([{ ...row, revision: 21, phase: "train-started" }]);
+  await act(async () => { render(<ReleaseNoticeCard {...props} />); });
+  expect(screen.getByText("远端任务绑定待核实，发布仍在排队", { selector: "summary span" })).toBeVisible();
+  await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+  expect(screen.getByText("正在构建和检查，尚未切换", { selector: "summary span" })).toBeVisible();
+});
+
 test("a CI alert callback after relock is not an acceptance receipt", async () => {
   vi.mocked(readReleaseNotices).mockResolvedValueOnce([
     { ...row, phase: "ci-failed" }, { ...row, revision: 20, phase: "pr-automerge-relocked" },

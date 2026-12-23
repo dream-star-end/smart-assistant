@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # OCV5-1265. Read-only admission under deploy.lock. 75 = proven draining,
 # 79 = recovery fence, ambiguous or unreadable. Never stop a unit here.
-# 81 = strict journal pending (worker/forward train only), not a relay drain.
+# 81 = strict journal, 82 = strict remote binding (worker/forward train
+# only). Neither is evidence of a relay drain.
 # The worker is only an early filter: prepare releases the lock.
 selfhost_capacity_state() {
   local data
@@ -73,13 +74,12 @@ selfhost_capacity_relay() {
   return 79
 }
 
-# Train 1930: a delegated request appeared during the build. Ask the existing
-# cutover query for its strict-journal count, without consuming a dispatch or
-# inferring survivability from a parent. This is a negative hint only: a zero
-# can never substitute for the normal preflight and fenced recheck.
+# Use the cutover query's strict counts only: an unstarted desktop binding
+# can block the flip even without a journal. Never release a binding here.
+# A zero cannot replace the normal preflight and fenced recheck.
 selfhost_capacity_journal() (
-  local PG_DB=openclaude_v5_selfhost row
-  local shape='^([0-9]+\|){4}([0-9]+)\|[^|]*\|[0-9]+\|[0-9]+\|[^|]*\|[0-9]+$'
+  local PG_DB=openclaude_v5_selfhost row binding journal
+  local shape='^([0-9]+\|){3}([0-9]+)\|([0-9]+)\|[^|]*\|[0-9]+\|[0-9]+\|[^|]*\|[0-9]+$'
   if ! declare -F selfhost_query_tiered_idle_pg >/dev/null; then
     source "$SCRIPT_DIR/v5-selfhost-dual-slot-lib.sh" || return 79
   fi
@@ -89,9 +89,12 @@ selfhost_capacity_journal() (
   fi
   row="$(selfhost_query_tiered_idle_pg)" || return 79
   [[ "$row" != *$'\n'* && "$row" =~ $shape ]] || return 79
-  if [[ "${BASH_REMATCH[2]}" != 0 ]]; then
-    echo "capacity: block_journal_strict=${BASH_REMATCH[2]}; retain ride before live setup" >&2
-    return 81
+  binding="${BASH_REMATCH[2]}"
+  journal="${BASH_REMATCH[3]}"
+  if [[ "$journal" != 0 || "$binding" != 0 ]]; then
+    echo "capacity: block_journal_strict=$journal remote_bind_strict=$binding; retain ride before live setup" >&2
+    [[ "$journal" == 0 ]] || return 81
+    return 82
   fi
   return 0
 )
@@ -173,6 +176,7 @@ selfhost_build_space() (
 selfhost_capacity_defer() {
   local sha="$1" now written owner_guard reason='deferred: auxiliary slot draining'
   if [[ "${2:-}" == 81 ]]; then reason='deferred: strict journal pending'; fi
+  if [[ "${2:-}" == 82 ]]; then reason='deferred: strict remote binding pending'; fi
   [[ "${SELFHOST_SPLIT_PREPARED:-0}" == 1 && "${CUTOVER_MUTATED:-0}" == 0 &&
      "${LEASE_TRAIN_ACTIVE:-0}" == 1 && "$sha" == "$LEASE_TARGET_SHA" ]] || return 79
   lease_valid_sha "$sha" && lease_valid_train_id "$LEASE_TRAIN_ID" || return 79
@@ -216,7 +220,7 @@ selfhost_require_flip_capacity() {
     check=check-journal
   fi
   selfhost_flip_capacity "$check" || rc=$?
-  if [[ ( "$rc" == 75 || "$rc" == 81 ) && "${SELFHOST_SPLIT_PREPARED:-0}" == 1 && "${LEASE_TRAIN_ACTIVE:-0}" == 1 ]]; then
+  if [[ ( "$rc" == 75 || "$rc" == 81 || "$rc" == 82 ) && "${SELFHOST_SPLIT_PREPARED:-0}" == 1 && "${LEASE_TRAIN_ACTIVE:-0}" == 1 ]]; then
     selfhost_capacity_defer "$1" "$rc" || return $?
     # Only the owned SQLite CAS above may mark this a temporary deferral.
     return 75

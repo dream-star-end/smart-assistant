@@ -14,6 +14,7 @@ const phases: Record<string, string> = {
   "blocked:test-mutex": "等待测试释放互斥锁",
   "blocked:build-disk": "构建磁盘空间不足",
   "blocked:strict-journal": "等待账务记录核对完成",
+  "blocked:strict-binding": "远端任务绑定待核实，发布仍在排队",
   "blocked:draining": "等待在途请求完成",
   "blocked:unverified": "正在核实发布条件",
   "ci-failed": "代码检查未通过", blocked: "发布暂缓", cancelled: "已取消", "pr-cancelled": "已取消",
