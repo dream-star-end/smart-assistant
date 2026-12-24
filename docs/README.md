@@ -54,7 +54,7 @@
 
 ## 3. 前端与 UI 设计规范
 
-> **提醒**：现行视觉色板以 [`packages/web-react/src/styles.css`](../packages/web-react/src/styles.css) 的**中性灰白 / 深石墨 + 蓝强调色**为准；`docs/DESIGN.md` 与 `docs/UI_DESIGN_SYSTEM.md` 同步校准由独立工单推进。
+> **提醒**：现行视觉色板以 [`packages/web-react/src/styles.css`](../packages/web-react/src/styles.css) 的**中性灰白 / 深石墨 + 蓝强调色**为准（`docs/DESIGN.md` 与 `docs/UI_DESIGN_SYSTEM.md` 已同步校准）。
 
 | 文档 / 目录 | 说明 |
 |---|---|

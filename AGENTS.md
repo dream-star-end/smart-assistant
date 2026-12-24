@@ -1,6 +1,6 @@
 # OpenClaude 源码工程导航地图（Map, Not Manual）
 
-> **定位声明**：本文是**代码仓库改码 30 秒薄路由卡**，服务于所有在源码库开发/审查的 Coding Agent（**不是**容器运行时助手提示词 `/opt/openclaude/AGENTS.md` 或持久卷 `/home/agent/.openclaude/agents/main/CLAUDE.md`）。全系统自 2026-12-09 起统一为单主干 `feat/v5-aurora-rewrite`（原 `feat/v5-selfhost` 已归档退役）：`dogfood`（个人版 `v3-dev-sg`）研发与快发手册见 `docs/V5_SELFHOST_PLAYBOOK.md`，`prod`（商业版 `kl-mirror`）发布手册见 `docs/V5_DEV_PLAYBOOK.md`，单主干双环境与 Worktree 隔离路由见 `CLAUDE.md`。
+> **定位声明**：本文是**代码仓库改码 30 秒薄路由卡**，服务于所有在源码库开发/审查的 Coding Agent（**不是**容器运行时助手提示词 `/opt/openclaude/AGENTS.md` 或持久卷 `/home/agent/.openclaude/agents/main/CLAUDE.md`）。全系统自 2026-12-09 起统一为单主干 `feat/v5-aurora-rewrite`（原 `feat/v5-selfhost` 已归档退役）：`dogfood`（个人版 `v3-dev-sg`）研发与快发手册见 `docs/V5_SELFHOST_PLAYBOOK.md`，`prod`（商业版 `kl-mirror`）发布手册见 `docs/V5_DEV_PLAYBOOK.md`，单主干双环境与 Worktree 隔离路由见 `CLAUDE.md`，全仓文档总导航与架构总览见 `docs/README.md` 与 `docs/ARCHITECTURE.md`。
 
 ## 1. 30 秒极速执行路由卡（单主干 `feat/v5-aurora-rewrite`）
 
@@ -34,6 +34,7 @@
 - **UI/UX 设计与门禁宪章**：`docs/UI_DESIGN_SYSTEM.md`（Clarvy Atelier、`--z-*` 11 档、5+1 字号、交互铁律、6 层 UI 门禁）
 - **`prod`（商业版 `kl-mirror`）发布权威手册**：`docs/V5_DEV_PLAYBOOK.md` 与 `docs/V5_ROADMAP_2026H2.md`（涉 `prod` 发布轨开工必读）
 - **单主干路由与双环境隔离铁律**：`CLAUDE.md`（`dogfood`/`prod`/客户端 Tag 轨隔离、Worktree、只读诊断边界与商业版 dx P0 紧急通道）
+- **全仓文档总导航与架构总览**：`docs/README.md` | `docs/ARCHITECTURE.md`（历史文档归档见 `docs/archive/README.md`）
 - **包级高频技术不变量**：`packages/web-react/AGENTS.md` | `packages/commercial/AGENTS.md` | `packages/gateway/AGENTS.md`
 - **本地默认保命快门**：`npm run check:governance:fast` — 默认执行 **10 项纯机械 `core` 保命门（0 LLM 调用）**（`security-sast`、`pg-migration-safety`、`agent-containers-sql`、`scheduler-wiring`、`no-weak-downgrade`、`context-static`、`incremental-hygiene`、`config-registry`、`hard-limits`、`ocp-protocol`；权威清单以 `scripts/run-governance-fast.ts` 为准，`ddl-audit-premerge` 及原治理/棘轮/A0/Steward/trailer 门已移入 `--legacy-all` 异步体检）；主干 CI 权威清单见 `.github/workflows/v5-ci.yml`（`docs/V5_CI.md`）。
 
