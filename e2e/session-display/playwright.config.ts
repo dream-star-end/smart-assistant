@@ -33,7 +33,9 @@ export default defineConfig({
     headless: true,
     actionTimeout: 15_000,
     navigationTimeout: 30_000,
-    trace: 'retain-on-failure',
+    // 全局关闭 trace 逐帧截屏与 DOM 快照录制（消除 ~1.2s 主线程观测开销，同时避免单文件 test.use 拆分冷 worker），
+    // 保留失败网络/动作 trace 与 screenshot: 'only-on-failure'。
+    trace: { mode: 'retain-on-failure', screenshots: false, snapshots: false },
     screenshot: 'only-on-failure',
     video: 'off',
     launchOptions: {
