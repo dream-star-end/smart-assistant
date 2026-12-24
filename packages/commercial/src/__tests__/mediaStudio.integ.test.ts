@@ -39,6 +39,8 @@ import {
   retryStudioTask,
 } from '../media-studio/queue.js'
 import { StudioStore } from '../media-studio/store.js'
+import { StudioWorkflowStore } from '../media-studio/workflow/store.js'
+import { prepareDirectorReferences } from '../media-studio/workflow/directorAttachments.js'
 import { resetTestSchemaForTest } from './helpers/db.js'
 
 const TEST_DB_URL =
@@ -142,6 +144,84 @@ async function liveHolds(): Promise<number> {
 }
 
 describe('media studio store (0324)', () => {
+  test('OCV5-1581: director references and complete paged node videos are scoped to the owning project', async (t) => {
+    if (skip(t)) return
+    const store = new StudioStore(getPool())
+    const workflow = new StudioWorkflowStore(getPool())
+    const uid = await user()
+    const other = await user()
+    const p = await store.createProject(uid, {})
+    const id = randomUUID()
+    const shot = randomUUID()
+    const root = await mkdtemp(path.join(tmpdir(), 'oc-studio-director-'))
+    try {
+      const blobs = blobStore(root)
+      const assetId = randomUUID()
+      const result = await blobs.put({ userId: BigInt(uid), mime: 'audio/wav', source: Buffer.from('sample'),
+        maxBytes: 80, ref: { kind: 'upload', id: assetId } })
+      await store.addUploadAsset(uid, p.id, { assetId, blobSha: result.sha, name: '现场声.wav', mime: 'audio/wav', bytes: 6 })
+      const attached = { pool: getPool(), projectId: p.id, userId: uid, blobs,
+        references: [{ assetId, key: 'attachment', label: 'override', kind: 'image' }] }
+      assert.equal((await workflow.getGraph(uid, p.id)).nodes.length, 0, 'upload should not materialize a video pipeline')
+      const prepared = await prepareDirectorReferences(attached, [])
+      assert.equal(prepared.references[0]?.kind, 'audio')
+      assert.equal(prepared.references[0]?.label, '现场声.wav')
+      await assert.rejects(prepareDirectorReferences({ ...attached, userId: other }, []), { code: 'STUDIO_DIRECTOR_ATTACHMENT' })
+      const otherProject = await store.createProject(uid, {})
+      await assert.rejects(prepareDirectorReferences({ ...attached, projectId: otherProject.id }, []), { code: 'STUDIO_DIRECTOR_ATTACHMENT' })
+      await workflow.patchGraph(uid, p.id, {
+        upsertNodes: [{ id, kind: 'gen_video', label: '分镜视频', config: { shotId: shot } }],
+      })
+      await query(
+        `INSERT INTO studio_takes(id,project_id,owner_kind,owner_id,version,provider,model,op,status,blob_sha)
+         SELECT gen_random_uuid(),$1,'bible',$2,n,'flow-video','omni-1.2-flash','video.from_text','succeeded',repeat('a',64)
+           FROM generate_series(1,53) n`, [p.id, id],
+      )
+      await query(
+        `INSERT INTO studio_takes(id,project_id,owner_kind,owner_id,version,provider,model,op,status,blob_sha) VALUES
+         (gen_random_uuid(),$1,'shot_frame',$2,1,'flow-image','nano3','image.generate','succeeded',repeat('b',64)),
+         (gen_random_uuid(),$1,'shot_video',$2,1,'flow-video','veo-lite','video.from_image','succeeded',repeat('c',64)),
+         (gen_random_uuid(),$1,'bible',$3,54,'flow-video','veo-lite','video.from_image','failed',NULL)`,
+        [p.id, shot, id],
+      )
+      const old = (await query<{ id: string }>(
+        'SELECT id FROM studio_takes WHERE owner_id=$1 AND version=3', [id],
+      )).rows[0]!.id
+      const otherMedium = (await query<{ id: string }>(
+        "SELECT id FROM studio_takes WHERE owner_id=$1 AND owner_kind='shot_frame'", [shot],
+      )).rows[0]!.id
+      await assert.rejects(workflow.selectNodeTake(uid, p.id, id, otherMedium), { code: 'STUDIO_WORKFLOW_INVALID' })
+      await workflow.selectNodeTake(uid, p.id, id, old)
+      const first = await workflow.listNodeTakes(uid, p.id, id)
+      assert.ok(first.takes.some(take => take.id === old), 'active v3 should not default to v53')
+      assert.equal(first.takes.length, 48)
+      assert.ok(first.next)
+      const second = await workflow.listNodeTakes(uid, p.id, id, first.next)
+      assert.equal(second.next, null)
+      const all = [...first.takes, ...second.takes]
+      assert.equal(all.length, 54)
+      assert.equal(new Set(all.map(r => r.id)).size, 54)
+      assert.ok(all.every(r => !('inputs' in r) && !('meta' in r) && !('prompt' in r)))
+      assert.equal((await workflow.listNodeTakes(other, p.id, id)).takes.length, 0)
+      assert.equal((await workflow.listNodeTakes(uid, otherProject.id, id)).takes.length, 0)
+      await assert.rejects(workflow.listNodeTakes(uid, p.id, id, 'bad-cursor'), { code: 'STUDIO_WORKFLOW_INVALID' })
+
+      const [base, ref, edit] = [randomUUID(), randomUUID(), randomUUID()] as const
+      const links = [randomUUID(), randomUUID()].sort().reverse()
+      await workflow.patchGraph(uid, p.id, {
+        upsertNodes: [{ id: base, kind: 'source_asset' }, { id: ref, kind: 'source_asset' },
+          { id: edit, kind: 'gen_image', config: { mode: 'edit' } }],
+        upsertEdges: [base, ref].map((sourceNodeId, i) => ({
+          id: links[i], sourceNodeId, sourcePort: 'image', targetNodeId: edit, targetPort: 'image',
+        })),
+      })
+      const reloaded = await workflow.getGraph(uid, p.id)
+      assert.deepEqual(reloaded.edges.map(e => e.sourceNodeId), [base, ref], 'edit original must precede style references')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test('projects are user-scoped with optimistic edits and status rules', async (t) => {
     if (skip(t)) return
     const store = new StudioStore(getPool())

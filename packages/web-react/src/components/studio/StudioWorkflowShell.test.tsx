@@ -176,6 +176,75 @@ describe("StudioWorkflowShell + StudioDirectorLive (OCV5-1378)", () => {
     vi.unstubAllGlobals();
   });
 
+  test("OCV5-1581: attach an image and a script, remove a failed file, preview nodes before graph commit", async () => {
+    const view = makeWorkflowView();
+    view.workflow!.nodes = [];
+    view.workflow!.edges = [];
+    const payloads: Array<{ text: string; references: Array<Record<string, unknown>> }> = [];
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const feed = (type: string, data: object) => stream.enqueue(
+      new TextEncoder().encode("event: " + type + "\ndata: " + JSON.stringify(data) + "\n\n"),
+    );
+    vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+      if (path.endsWith("/uploads")) return Response.json({ asset: { id: "img1", name: "海岸.png", blobSha: "photo" } });
+      if (path.endsWith("/ticket")) return Response.json({ url: "/photo", expiresInSeconds: 900 });
+      if (path.endsWith("/director/stream")) {
+        payloads.push(JSON.parse(String(init?.body)));
+        return new Response(new ReadableStream({ start(c) { stream = c; } }));
+      }
+      return Response.json({ ok: true });
+    }));
+    render(<StudioWorkspace auth={auth} projectId={PROJ_ID} view={view} page="board" providers={PROVIDERS}
+      navigate={vi.fn()} onEdit={vi.fn()} onProject={vi.fn()} onCycleTheme={vi.fn()} dark={false}
+      reload={async () => {}} refresh={vi.fn()} />);
+    const composer = screen.getByLabelText("导演指令");
+    const send = screen.getByLabelText("发送给导演");
+    const script = new File(["海浪缓缓涌来"], "镜头.md", { type: "text/markdown" });
+    const pic = new File(["PNG"], "海岸.png", { type: "image/png" });
+    fireEvent.change(composer, { target: { value: "参考图片和剧本" } });
+    fireEvent.paste(composer, { clipboardData: { files: [pic] } });
+    fireEvent.change(screen.getByLabelText("导演附件"), { target: { files: [script] } });
+    fireEvent.drop(screen.getByTestId("studio-director-live"), {
+      dataTransfer: { files: [new File(["?"], "错误.zip", { type: "application/zip" })] },
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("不支持该格式");
+    expect(send).toBeDisabled();
+    fireEvent.click(screen.getByLabelText("移除附件 错误.zip"));
+    await waitFor(() => expect(send).toBeEnabled());
+    expect(screen.getByText("镜头.md")).toBeVisible();
+    fireEvent.click(send);
+    await waitFor(() => expect(payloads).toHaveLength(1));
+    expect(payloads[0]?.references).toMatchObject([
+      { kind: "image", label: "海岸.png", assetId: "img1" },
+      { kind: "document", label: "镜头.md", documentText: "海浪缓缓涌来" },
+    ]);
+    expect(JSON.stringify(payloads[0])).not.toContain("blobSha");
+    feed("turn_start", { userTurnId: "user", assistantTurnId: "bot", model: "director" });
+    feed("graph_preview", { previewId: "p1", stage: "begin" });
+    const draft = { kind: "source_prompt", label: "远景", id: "draft1", position: { x: 40, y: 60 } };
+    feed("graph_preview", { previewId: "p1", stage: "node", node: draft });
+    expect(await screen.findByTestId("workflow-draft-node")).toHaveTextContent("远景");
+    expect(document.querySelectorAll(".wf-node")).toHaveLength(0);
+    expect(screen.queryByText("开始搭建你的 AI 创作工作流")).toBeNull();
+    feed("graph_preview", { previewId: "p1", stage: "node", node: { ...draft, id: "draft2", label: "特写" } });
+    await waitFor(() => expect(screen.getAllByTestId("workflow-draft-node")).toHaveLength(2));
+    feed("graph_updated", { nodes: makeWorkflowView().workflow!.nodes, edges: makeWorkflowView().workflow!.edges });
+    feed("graph_preview", { previewId: "p1", stage: "end" });
+    feed("turn_done", { status: "done", steps: [], text: "完成", costCredits: "0" });
+    stream.close();
+    await waitFor(() => expect(document.querySelectorAll(".wf-node")).toHaveLength(2));
+    expect(screen.queryByTestId("workflow-draft-node")).toBeNull();
+    expect(screen.queryByLabelText("待发送附件")).toBeNull();
+    const reuse = await screen.findByRole("button", { name: "再次引用 海岸.png" });
+    fireEvent.click(reuse);
+    fireEvent.click(reuse);
+    fireEvent.click(screen.getByRole("button", { name: "再次引用 镜头.md" }));
+    expect(screen.getAllByLabelText("移除附件 海岸.png")).toHaveLength(1);
+    expect(screen.getByLabelText("移除附件 镜头.md")).toBeVisible();
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/uploads"))).toHaveLength(1);
+    expect(screen.getByLabelText("发送给导演")).toBeEnabled();
+  });
+
   test("renders WorkflowCanvas + Live Director Copilot, streams tool steps and applies Studio IUI patch card", async () => {
     const view = makeWorkflowView();
     const uiCardJson = JSON.stringify({

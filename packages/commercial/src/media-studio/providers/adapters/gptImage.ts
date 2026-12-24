@@ -34,6 +34,7 @@ export const gptImageAdapter: AdapterFactory<BuiltinAdapterDeps> = {
         id,
         label: id,
         ops: ['image.generate', 'image.edit'],
+        maxSources: MAX_REFERENCE_IMAGES,
         isDefault: id === policy.editDefault,
         pricing: { mode: 'fixed', credits: Number(IMAGE2_UNIT_COST) },
       }),

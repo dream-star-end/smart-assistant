@@ -263,8 +263,7 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
     return modelId ? picked ?? null : pickDefaultModel(readyModels, mode)
   }, [readyModels, modelId, mode])
 
-  const durationSpec = durationSpecFor(selectedModel)
-  if (mode === 'i2v' && sources.length > 1) durationSpec.max = Math.min(durationSpec.max, 10)
+  const durationSpec = durationSpecFor(selectedModel, mode === 'i2v' && sources.length > 1)
   const supportedSeconds = isVeoModel(selectedModel?.id ?? '')
     ? Math.ceil(durationSec / 2) * 2
     : durationSec

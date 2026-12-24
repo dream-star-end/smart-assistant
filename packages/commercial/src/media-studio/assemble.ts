@@ -148,6 +148,7 @@ export async function createStudioFromConfig(
   const providers = createProviderRegistry({
     entries: parseProviderConfig(cfg.OC_STUDIO_PROVIDERS, warn),
     factories: BUILTIN_ADAPTERS,
+    studioCatalog: true,
     deps,
     warn,
   })

@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { __resetBlobTickets } from "../../../hooks/useBlobUrl";
 import { createMemoryAuthSession } from "../../../lib/authSession";
+import { studioWorkflowApi } from "../../../lib/studio/workflowApi";
 import { studioApi } from "../../../lib/studio/api";
 import type { ProvidersView, StudioProjectView } from "../../../lib/studio/types";
 import type {
@@ -26,6 +27,7 @@ import {
 } from "./graphLayout";
 import { StudioTimelineEditor } from "./StudioTimelineEditor";
 import { WorkflowCanvas } from "./WorkflowCanvas";
+import { directorCamera, layoutDraft } from "./WorkflowDraft";
 
 const TEST_TOKEN = `header.${btoa(JSON.stringify({ sub: "42" }))}.sig`;
 
@@ -309,6 +311,116 @@ describe("WorkflowCanvas", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /让导演生成工作流/ }));
     expect(onAskDirector).toHaveBeenCalledTimes(1);
+  });
+
+  test("OCV5-1581: a long board follows the newest draft, with the real positions unchanged", () => {
+    const viewport = { width: 810, height: 884 };
+    const nodes = Array.from({ length: 21 }, (_, i) => makeNode("shot" + i, "gen_video", {
+      position: { x: 40 + (i % 3) * 370, y: 70 + Math.floor(i / 3) * 620 },
+    }));
+    const preview = layoutDraft({ nodes, edges: [], previewId: "batch" }, []);
+    const latest = preview.nodes.at(-1)!.position;
+    const frame = directorCamera(preview.nodes, viewport);
+    expect(frame.k).toBeGreaterThan(0.7);
+    expect(frame.x + (latest.x + NODE_WIDTH) * frame.k).toBeLessThan(viewport.width);
+    expect(frame.y + (latest.y + 160) * frame.k).toBeLessThan(viewport.height);
+    expect(nodes.at(-1)!.position.y).toBe(70 + 6 * 620);
+    expect(latest.y).toBeLessThan(nodes.at(-1)!.position.y);
+    expect(directorCamera(nodes, viewport, {}).k).toBeGreaterThan(0.7);
+  });
+
+  test("OCV5-1581: an old image-only mode can be changed to text without running or inventing a reference", () => {
+    const patch = vi.fn();
+    const run = vi.fn();
+    render(<WorkflowCanvas auth={makeAuth()} view={makeView()} selectedNodeIds={[]}
+      nodes={[makeNode("v", "gen_video", { config: { mode: "i2v" } }),
+        makeNode("i", "gen_image", { config: { mode: "edit" } })]}
+      edges={[]} onSelectNodes={vi.fn()} onPatchGraph={patch} onRunNodes={run} />);
+    fireEvent.click(screen.getByRole("button", { name: "改为文生视频" }));
+    fireEvent.click(screen.getByRole("button", { name: "改为文生图" }));
+    expect(patch.mock.calls.map(([p]) => p.upsertNodes[0].config.mode)).toEqual(["auto", "auto"]);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  test("OCV5-1581: Omni 15s and exact seconds are selectable, Veo and end frames have their own limits", () => {
+    const patch = vi.fn();
+    const providers: ProvidersView = { kinds: [{ kind: "video", state: "ready", providers: [{
+      id: "flow-video", label: "Flow", state: "ready", models: [
+        { id: "omni-1.2-flash", label: "Omni", ops: ["video.from_text"], isDefault: true, maxEndFrameSec: 10 },
+        { id: "veo-lite", label: "Veo", ops: ["video.from_text"], durationStep: 2 },
+      ],
+    }] }] };
+    const auth = makeAuth();
+    const view = makeView();
+    const canvas = (model: string, end = false) => (
+      <WorkflowCanvas auth={auth} view={view} providers={providers} selectedNodeIds={[]}
+        nodes={[makeNode("video", "gen_video", { config: { model, durationSec: model === "veo-lite" ? 6 : 5 } })]}
+        edges={end ? [makeEdge("tail", "img", "image", "video", "image_end")] : []}
+        onSelectNodes={vi.fn()} onPatchGraph={patch} onRunNodes={vi.fn()} />
+    );
+    const { rerender } = render(canvas("omni-1.2-flash"));
+    const seconds = () => Array.from((screen.getByLabelText("视频时长") as HTMLSelectElement).options).map(o => +o.value);
+    expect(seconds()).toHaveLength(13);
+    fireEvent.click(screen.getByRole("button", { name: "15s" }));
+    expect(patch.mock.calls[0]?.[0].upsertNodes[0].config.durationSec).toBe(15);
+    rerender(canvas("veo-lite"));
+    expect(seconds()).toEqual([4, 6, 8]);
+    rerender(canvas("omni-1.2-flash", true));
+    expect(seconds().at(-1)).toBe(10);
+  });
+
+  test("OCV5-1581: large preview, video playback, old versions and explicit adoption remain separate", async () => {
+    const onSelectTake = vi.fn();
+    const shotId = "old-shot";
+    const t = (v: number) => ({
+      ownerKind: "shot_video" as const, ownerId: shotId, id: "take" + v, version: v,
+      model: "omni-1.2-flash", op: "video.from_text", provider: "flow-video", status: "succeeded" as const,
+      costCredits: "90", createdAt: "2026-12-01", finishedAt: null, qa: null, errorCode: null, blobSha: "video-" + v,
+    });
+    const archive = vi.spyOn(studioWorkflowApi, "nodeTakes").mockResolvedValue({ takes: [t(1), t(2)], next: null });
+    const view = makeView({ moreTakesPossible: true, takes: [
+      ...[3, 4, 5, 6].map(t), { ...t(7), status: "failed", blobSha: null },
+      { ...t(8), ownerKind: "shot_frame", blobSha: "not-video" },
+    ] });
+    render(<WorkflowCanvas auth={makeAuth()} view={view}
+      nodes={[makeNode("v", "gen_video", { label: "视频预览", activeTakeId: "take2", config: { shotId },
+        outputData: { blobSha: "video-2" } })]}
+      selectedNodeIds={[]} edges={[]} onSelectNodes={vi.fn()} onPatchGraph={vi.fn()} onRunNodes={vi.fn()}
+      onSelectTake={onSelectTake} />);
+    fireEvent.click(screen.getByRole("button", { name: "放大预览 视频预览" }));
+    const dialog = screen.getByRole("dialog", { name: "视频预览 · 版本预览" });
+    expect(archive).toHaveBeenCalledTimes(1);
+    const versions = await screen.findByLabelText("浏览全部版本") as HTMLSelectElement;
+    expect(versions.options).toHaveLength(6);
+    expect(versions.value).toBe("take2");
+    expect(dialog.querySelector("video")).toHaveAttribute("controls");
+    fireEvent.change(versions, { target: { value: "take1" } });
+    await waitFor(() => expect(dialog.querySelector("video")).toHaveAttribute("src", "/media/video-1"));
+    fireEvent.click(screen.getByRole("button", { name: "下一版本" }));
+    await waitFor(() => expect(dialog.querySelector("video")).toHaveAttribute("src", "/media/video-2"));
+    expect(onSelectTake).not.toHaveBeenCalled();
+    expect(screen.getByText("已采纳")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "下一版本" }));
+    fireEvent.click(screen.getByRole("button", { name: "采纳 v3" }));
+    await waitFor(() => expect(onSelectTake).toHaveBeenCalledWith("v", "take3"));
+    fireEvent.click(screen.getByRole("button", { name: "关闭预览" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  test("OCV5-1581: generated image opens a zoomable preview, no Run or Patch on browse", async () => {
+    const patch = vi.fn();
+    const run = vi.fn();
+    render(<WorkflowCanvas auth={makeAuth()} view={makeView()} selectedNodeIds={[]}
+      nodes={[makeNode("img", "gen_image", { label: "主视觉", outputData: { blobSha: "picture" } })]}
+      edges={[]} onSelectNodes={vi.fn()} onPatchGraph={patch} onRunNodes={run} />);
+    fireEvent.click(screen.getByRole("button", { name: "放大预览 主视觉" }));
+    const image = await screen.findByAltText("主视觉 · v1");
+    fireEvent.click(screen.getByRole("button", { name: "放大图片" }));
+    expect(image.style.transform).toContain("scale(1.5)");
+    fireEvent.click(screen.getByRole("button", { name: "适应窗口" }));
+    expect(image.style.transform).toContain("scale(1)");
+    expect(patch).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
   });
 
   test("OCV5-1572: renders model-only storyboard defaults and the actual duration without writing the node", () => {
@@ -672,7 +784,10 @@ describe("WorkflowCanvas", () => {
     fireEvent.click(v2Btn);
     expect(onSelectTake).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "v1" }));
-    expect(onSelectTake).toHaveBeenCalledWith("n-img", "t1");
+    // OCV5-1581: browsing an output no longer adopts it or invalidates downstream work.
+    expect(screen.getByRole("dialog", { name: "生图 · 版本预览" })).toBeVisible();
+    expect(onSelectTake).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "关闭预览" }));
 
     // 5. Empty prompt without upstream text wire is blocked locally
     const imgCard = document.querySelector('[data-node-id="n-img"]')!;

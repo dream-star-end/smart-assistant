@@ -303,7 +303,8 @@ export class StudioWorkflowStore {
     ])
 
     // Nothing in legacy tables either: seed a clean 3-node starter chain if brief exists, else stay ready for template pick
-    if (shots.rows.length === 0 && assets.rows.length === 0 && !project.brief.trim()) return
+    // Uploading a reference in an empty director conversation is not a request for a starter DAG.
+    if (shots.rows.length === 0 && assets.rows.every(a => a.kind === 'upload') && !project.brief.trim()) return
 
     const insertNode = async (n: {
       id?: string
@@ -388,7 +389,9 @@ export class StudioWorkflowStore {
           label: a.name || '项目素材',
           x: 60,
           y: assetY,
-          config: { assetId: a.id, blobSha: a.blob_sha, mediaKind: a.kind === 'voice' ? 'audio' : 'image', name: a.name },
+          config: { assetId: a.id, blobSha: a.blob_sha, name: a.name,
+            mediaKind: a.kind === 'voice' || String(a.meta?.mime).startsWith('audio/') ? 'audio'
+              : String(a.meta?.mime).startsWith('video/') ? 'video' : 'image' },
           status: 'succeeded',
         })
         assetY += 220
@@ -562,6 +565,7 @@ export class StudioWorkflowStore {
     userId: string,
     projectId: string,
     patch: WorkflowGraphPatch,
+    validateChanged?: (node: WorkflowNode, edges: WorkflowEdge[], settings: Record<string, unknown>) => void,
   ): Promise<{ nodes: WorkflowNode[]; edges: WorkflowEdge[]; timeline: WorkflowTimeline; staleNodeIds: string[] }> {
     validateWorkflowPatchKeys(patch)
     return inTx(this.pool, async (c) => {
@@ -573,7 +577,7 @@ export class StudioWorkflowStore {
         [projectId],
       )
       const currentEdgesRes = await c.query<EdgeDbRow>(
-        'SELECT * FROM studio_workflow_edges WHERE project_id = $1',
+        'SELECT * FROM studio_workflow_edges WHERE project_id = $1 ORDER BY created_at, id',
         [projectId],
       )
       const nodeMap = new Map(currentNodesRes.rows.map((r) => [r.id, mapNode(r)]))
@@ -717,6 +721,13 @@ export class StudioWorkflowStore {
       const allEdges = [...edgeMap.values()]
       const check = validateWorkflowDag(allNodes, allEdges)
       if (!check.ok) throw badReq(check.error)
+      if (validateChanged) {
+        const changed = new Set([...changedInputs, ...upsertedNodes.map(n => n.id)])
+        for (const edge of patch.upsertEdges ?? []) {
+          if (nodeMap.get(edge.sourceNodeId)?.kind === 'source_asset') changed.add(edge.sourceNodeId)
+        }
+        for (const node of allNodes) if (changed.has(node.id)) validateChanged(node, allEdges, project.settings ?? {})
+      }
 
       // Keep input order from this proposal, not the random edge IDs used
       // by storage. Never rewrite an existing composition's manual order.
@@ -801,12 +812,14 @@ export class StudioWorkflowStore {
         )
       }
       await Promise.all(
-        allEdges.map((e) =>
+        // NOW() is constant for the whole transaction. Preserve input order inside
+        // a multi-image edit too: the first image, not the lowest UUID, is the original.
+        allEdges.map((e, index) =>
           c.query(
-            `INSERT INTO studio_workflow_edges(id, project_id, source_node_id, source_port, target_node_id, target_port)
-             VALUES ($1,$2,$3,$4,$5,$6)
+            `INSERT INTO studio_workflow_edges(id, project_id, source_node_id, source_port, target_node_id, target_port, created_at)
+             VALUES ($1,$2,$3,$4,$5,$6,NOW() + $7::int * INTERVAL '1 microsecond')
              ON CONFLICT (project_id, source_node_id, source_port, target_node_id, target_port) DO NOTHING`,
-            [e.id, projectId, e.sourceNodeId, e.sourcePort, e.targetNodeId, e.targetPort],
+            [e.id, projectId, e.sourceNodeId, e.sourcePort, e.targetNodeId, e.targetPort, index],
           ),
         ),
       )
@@ -846,6 +859,37 @@ export class StudioWorkflowStore {
     })
   }
 
+  /** The normal project snapshot is capped across all nodes. Page this node's playable
+   * outputs only, never expose another shot's frames or provider inputs/metadata. */
+  async listNodeTakes(userId: string, projectId: string, nodeId: string, before?: string) {
+    if (before && !UUID_RE.test(before)) throw badReq('无效的版本游标')
+    const pageSize = 48
+    const result = await this.pool.query<{ id: string }>(
+      `SELECT t.id::text AS id, t.owner_kind AS "ownerKind", t.owner_id::text AS "ownerId",
+              t.version, t.provider, t.model, t.op, t.status, t.blob_sha AS "blobSha",
+              t.created_at AS "createdAt", t.finished_at AS "finishedAt", t.cost_credits::text AS "costCredits",
+              t.error_code AS "errorCode", t.qa,
+              CASE WHEN jsonb_typeof(t.meta->'durationMs') = 'number'
+                   THEN (t.meta->>'durationMs')::float8 END AS "durationMs"
+         FROM studio_workflow_nodes n
+         JOIN studio_projects p ON p.id = n.project_id
+         JOIN studio_takes t ON t.project_id = p.id
+        WHERE p.user_id = $1 AND p.id = $2 AND p.deleted_at IS NULL AND n.id = $3
+          AND (t.owner_id = n.id OR
+            (t.owner_id::text = n.config->>'shotId' AND
+              ((n.kind = 'gen_image' AND t.owner_kind = 'shot_frame') OR
+               (n.kind = 'gen_video' AND t.owner_kind = 'shot_video'))))
+          AND t.status = 'succeeded' AND t.blob_sha IS NOT NULL
+          AND ($4::uuid IS NULL OR (t.id IS DISTINCT FROM n.active_take_id AND (t.version,t.id) < (
+            SELECT a.version,a.id FROM studio_takes a WHERE a.id = $4 AND a.project_id = p.id)))
+        -- Always include the adopted take on page one even if it is hundreds of versions old.
+        ORDER BY (t.id = n.active_take_id) DESC NULLS LAST, t.version DESC, t.id DESC LIMIT $5`,
+      [userId, projectId, nodeId, before || null, pageSize + 1],
+    )
+    const takes = result.rows.slice(0, pageSize)
+    return { takes, next: result.rows.length > pageSize ? takes.at(-1)!.id : null }
+  }
+
   async selectNodeTake(
     userId: string,
     projectId: string,
@@ -865,13 +909,14 @@ export class StudioWorkflowStore {
         id: string
         status: string
         owner_id: string
+        owner_kind: string
         blob_sha: string | null
         mime: string | null
         provider: string
         model: string
         meta: Record<string, unknown> | null
       }>(
-        `SELECT t.id::text AS id, t.status, t.owner_id::text AS owner_id, t.blob_sha, b.mime,
+        `SELECT t.id::text AS id, t.status, t.owner_id::text AS owner_id, t.owner_kind, t.blob_sha, b.mime,
                 t.provider, t.model, t.meta
            FROM studio_takes t LEFT JOIN studio_blobs b ON b.sha256 = t.blob_sha
           WHERE t.id = $1 AND t.project_id = $2`,
@@ -885,7 +930,11 @@ export class StudioWorkflowStore {
         existingNode.config && typeof existingNode.config.shotId === 'string'
           ? existingNode.config.shotId
           : null
-      if (take.owner_id !== nodeId && (!legacyShotId || take.owner_id !== legacyShotId)) {
+      const legacyMatch = legacyShotId && take.owner_id === legacyShotId && (
+        (existingNode.kind === 'gen_image' && take.owner_kind === 'shot_frame') ||
+        (existingNode.kind === 'gen_video' && take.owner_kind === 'shot_video')
+      )
+      if (take.owner_id !== nodeId && !legacyMatch) {
         throw badReq('目标候选版本不属于当前节点')
       }
       const durationMs =

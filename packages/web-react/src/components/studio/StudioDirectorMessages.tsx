@@ -6,10 +6,12 @@ import { ReadOnlySystemActionsBoundary } from "../../lib/chat/ReadOnlySystemActi
 import { projectDirectorTurns } from "../../lib/studio/directorMessages";
 import { StudioIuiContext, useStudioIui } from "../../lib/studio/iuiContext";
 import { directorNodeIds } from "../../lib/studio/workflowProposal";
-import type { DirectorTurnRecord } from "../../lib/studio/workflowTypes";
+import type { DirectorReference, DirectorTurnRecord } from "../../lib/studio/workflowTypes";
+import { DirectorFileLabel } from "./StudioDirectorAttachments";
 import { StudioProposalControls } from "../iui/StudioProposalControls";
 
-const Attachments = createContext<ReturnType<typeof projectDirectorTurns> | null>(null);
+type ReuseFile = (file: DirectorReference, sha?: string) => void;
+const Attachments = createContext<(ReturnType<typeof projectDirectorTurns> & { onReuseFile?: ReuseFile }) | null>(null);
 const noPermissionPrompts = () => {};
 
 // This is the only addition to the shared timeline: verified canvas references
@@ -39,14 +41,25 @@ function DirectorFrame({ message, children }: { message: ChatMessage; children: 
     );
   }
   const ids = data.targets.get(message.id);
-  if (!ids?.length) return children;
+  const files = data.files.get(message.id) ?? [];
+  if (!ids?.length && !files.length) return children;
   const targets = new Set(ids);
   const nodes = studio.nodes.filter(n => targets.has(n.id));
-  if (!nodes.length) return children;
+  if (!nodes.length && !files.length) return children;
   return (
     <>
       {children}
       <div className={"mt-1 flex min-w-0 flex-wrap gap-1 " + (message.role === "user" ? "justify-end" : "")}>
+        {files.map(file => {
+          const sha = studio.view.assets.find(a => a.id === file.assetId)?.blobSha ?? undefined;
+          return (
+            <button key={file.key} type="button" title="再次引用此附件" aria-label={"再次引用 " + file.label}
+              disabled={!data.onReuseFile} onClick={() => data.onReuseFile?.(file, sha)}
+              className="inline-flex min-w-0 max-w-full items-center rounded-md border border-border px-1.5 py-1 text-caption hover:enabled:border-accent hover:enabled:bg-hover">
+              <DirectorFileLabel auth={studio.auth} file={file} sha={sha} />
+            </button>
+          );
+        })}
         {nodes.slice(0, 3).map(n => (
           <button
             type="button"
@@ -68,7 +81,8 @@ function DirectorFrame({ message, children }: { message: ChatMessage; children: 
   );
 }
 
-export const StudioDirectorMessages = memo(function StudioDirectorMessages({ turns, streaming, scroller, follow, edit, quote }: {
+export const StudioDirectorMessages = memo(function StudioDirectorMessages({ turns, streaming, scroller, follow, edit, quote, onReuseFile }: {
+  onReuseFile?: ReuseFile;
   turns: readonly DirectorTurnRecord[];
   streaming: boolean;
   scroller: HTMLDivElement | null;
@@ -77,7 +91,7 @@ export const StudioDirectorMessages = memo(function StudioDirectorMessages({ tur
   quote: (message: ChatMessage) => void;
 }) {
   const studio = useStudioIui();
-  const data = useMemo(() => projectDirectorTurns(turns), [turns]);
+  const data = useMemo(() => ({ ...projectDirectorTurns(turns), onReuseFile }), [turns, onReuseFile]);
   const cb = useMemo(() => ({ onEditResend: edit, onQuote: quote }), [edit, quote]);
   const last = turns.at(-1);
   const activity = useMemo(() => streaming && last ? {

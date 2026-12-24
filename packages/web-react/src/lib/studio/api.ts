@@ -118,6 +118,7 @@ export const studioApi = {
     projectId: string,
     file: File,
     allowed: readonly string[] = UPLOAD_IMAGE_TYPES,
+    signal?: AbortSignal,
   ) => {
     if (!allowed.includes(file.type)) {
       throw new StudioApiError(415, 'STUDIO_UNSUPPORTED_MEDIA', 'unsupported upload type')
@@ -132,6 +133,7 @@ export const studioApi = {
         {
           method: 'POST',
           body: file,
+          signal,
           headers: {
             'content-type': file.type,
             'x-filename': encodeURIComponent(file.name.slice(0, 200)),

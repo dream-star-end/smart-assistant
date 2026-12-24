@@ -47,6 +47,7 @@ import type { OrchestratorApi } from './orchestrator/service.js'
 import type { ProviderRegistry } from './providers/registry.js'
 import { MEDIA_KINDS, MEDIA_SELECTION_KEYS, type MusicQuery } from './providers/types.js'
 import type { StudioStore } from './store.js'
+import { DIRECTOR_BODY_BYTES } from './workflow/directorAttachments.js'
 import { streamStudioDirector } from './workflow/directorStream.js'
 import { enqueueWorkflowRun } from './workflow/runner.js'
 import {
@@ -149,6 +150,9 @@ async function describeProvidersResponse(
 }
 
 const UPLOAD_TYPES: Record<string, (b: Buffer) => boolean> = {
+  'video/mp4': (b) => b.length >= 16 && b.toString('ascii', 4, 8) === 'ftyp' &&
+    /^(?:isom|iso[2-9]|mp4[12]|avc1|M4V |MSNV)$/.test(b.toString('ascii', 8, 12)),
+  'video/webm': (b) => b.length >= 12 && b.readUInt32BE(0) === 0x1a45dfa3 && b.subarray(0, 128).includes('webm'),
   'image/png': (b) => b.length >= 8 && b.readUInt32BE(0) === 0x89504e47,
   'image/jpeg': (b) => b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
   'image/webp': (b) =>
@@ -173,6 +177,7 @@ const ANNOTATION_RE = new RegExp(`^/annotations/(${UUID})(?:/(send|apply|reject)
 const WORKFLOW_RE = new RegExp(
   `^/projects/(${UUID})/workflow(?:/(run|apply-template))?$`,
 )
+const WORKFLOW_NODE_TAKES_RE = new RegExp(`^/projects/(${UUID})/workflow/nodes/(${UUID})/takes$`)
 const WORKFLOW_NODE_SELECT_RE = new RegExp(
   `^/projects/(${UUID})/workflow/nodes/(${UUID})/select-take$`,
 )
@@ -374,6 +379,15 @@ export async function dispatchStudioRoute(
   }
 
   // OCV5-1378: Media Studio DAG workflow graph & execution endpoints
+  const wfTakes = WORKFLOW_NODE_TAKES_RE.exec(path)
+  if (wfTakes && method === 'GET') {
+    if (!studio.workflowStore)
+      throw new HttpError(503, 'STUDIO_WORKFLOW_OFF', 'workflow store is not available')
+    sendJson(res, 200, await studio.workflowStore.listNodeTakes(
+      uid, wfTakes[1]!, wfTakes[2]!, url.searchParams.get('before') || undefined,
+    ))
+    return
+  }
   const wfSelect = WORKFLOW_NODE_SELECT_RE.exec(path)
   if (wfSelect && method === 'POST') {
     if (!studio.workflowStore)
@@ -451,7 +465,9 @@ export async function dispatchStudioRoute(
       return
     }
     if (dirAction === 'stream' && method === 'POST') {
-      const body = bodyRecord(await readJsonBody(req))
+      // Up to 24k document characters + 8k instruction + canvas references (UTF-8).
+      // Media bytes still go exclusively through the bounded project upload route.
+      const body = bodyRecord(await readJsonBody(req, DIRECTOR_BODY_BYTES))
       const text = typeof body.text === 'string' ? body.text.trim() : ''
       if (!text) throw new HttpError(400, 'BAD_REQUEST', 'text is required')
       const references = Array.isArray(body.references)
@@ -473,6 +489,7 @@ export async function dispatchStudioRoute(
           res,
           pool: studio.pool,
           store: studio.workflowStore,
+          blobs: studio.blobs,
           providers: studio.providers,
           creative: studio.creative,
           grok: studio.grok,

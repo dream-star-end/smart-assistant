@@ -52,6 +52,8 @@ export interface ModelInfo {
   isDefault?: boolean
   pricing?: ModelPricing
   maxSources?: number
+  durationStep?: number
+  maxEndFrameSec?: number
 }
 
 export interface StudioUser {

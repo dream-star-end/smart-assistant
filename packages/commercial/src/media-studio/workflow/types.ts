@@ -77,7 +77,7 @@ export const WORKFLOW_NODE_SPECS: Record<WorkflowNodeKind, WorkflowNodeSpec> = {
     kind: 'gen_image',
     label: '图像生成',
     category: 'generate',
-    description: '文生图或接参考图做图生图，支持 GPT Image / Muse / Flow',
+    description: '文生图、参考图生图与图片编辑，支持 GPT Image / Nano Banana 3',
     inputs: [
       { id: 'text', label: '提示词', type: 'text' },
       { id: 'image', label: '参考图', type: 'image', multiple: true },
@@ -98,7 +98,7 @@ export const WORKFLOW_NODE_SPECS: Record<WorkflowNodeKind, WorkflowNodeSpec> = {
       { id: 'video', label: '延长源视频', type: 'video' },
     ],
     outputs: [{ id: 'video', label: '视频', type: 'video', multiple: true }],
-    defaultConfig: { prompt: '', provider: '', model: '', aspect: '16:9', durationSec: 5, mode: 'i2v' },
+    defaultConfig: { prompt: '', provider: '', model: '', aspect: '16:9', durationSec: 5, mode: 'auto' },
   },
   gen_tts: {
     kind: 'gen_tts',
@@ -329,6 +329,7 @@ export interface DirectorReference {
   label: string
   nodeId?: string
   assetId?: string
+  documentText?: string
 }
 
 export interface DirectorTurnRecord {

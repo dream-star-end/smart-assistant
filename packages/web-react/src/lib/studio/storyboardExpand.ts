@@ -4,6 +4,7 @@
 
 import type { StudioStoryboardExpandShot, StudioWorkflowPatchPayload } from "./iuiContext";
 import type { StudioAspect } from "./types";
+import { videoRange } from "./videoOptions";
 import { bindProposal, isActiveNode, proposalGroup } from "./workflowProposal";
 import type { WorkflowEdge, WorkflowEdgeUpsert, WorkflowGraphPatch, WorkflowNode, WorkflowNodeUpsert } from "./workflowTypes";
 
@@ -70,7 +71,7 @@ export function buildStoryboardWorkflowPatch(input: {
         config: {
           prompt: sh.prompt,
           aspect,
-          durationSec: Math.max(3, Math.min(10, Math.round(sh.duration ?? 5))),
+          durationSec: videoRange({ id: sh.videoModel ?? "" }).nearest(sh.duration ?? 5),
           model: sh.videoModel ?? "",
           mode: "i2v",
         },

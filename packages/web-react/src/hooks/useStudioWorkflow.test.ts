@@ -75,6 +75,43 @@ describe("Director chat projection and stream fencing", () => {
     expect(result.current.directorTurns.at(-1)).toMatchObject({ status: "done", costCredits: "9", text: "检查完成" });
   });
 
+  it("OCV5-1581: drafts arrive before commit and never enter the editable graph or survive Stop", async () => {
+    let receive!: (event: DirectorSseEvent) => void;
+    vi.spyOn(studioWorkflowApi, "streamDirector").mockImplementation(async (_a, _p, _i, emit, signal) => {
+      receive = emit;
+      await new Promise<void>(resolve => signal?.addEventListener("abort", () => resolve(), { once: true }));
+    });
+    const sync = vi.fn();
+    const { result } = renderHook(() => useStudioWorkflow(auth, "p", view, noop, sync));
+    let attempt!: Promise<void>;
+    const draft = { type: "graph_preview", previewId: "p1", stage: "node",
+      node: { id: "preview-1", kind: "gen_video", label: "开场", position: { x: 30, y: 60 } } } as const;
+    act(() => {
+      attempt = result.current.sendDirectorStream({ text: "制作分镜" });
+      receive(start);
+      receive({ type: "graph_preview", previewId: "p1", stage: "begin" });
+      receive(draft);
+    });
+    expect(result.current.directorPreview?.nodes).toHaveLength(1);
+    act(() => {
+      receive({ type: "graph_preview", previewId: "p2", stage: "begin" });
+      receive({ ...draft, previewId: "p2", node: { ...draft.node, label: "结尾" } });
+    });
+    expect(result.current.directorPreview?.nodes.map(n => n.label)).toEqual(["开场", "结尾"]);
+    expect(new Set(result.current.directorPreview?.nodes.map(n => n.id)).size).toBe(2);
+    act(() => receive({ type: "graph_preview", previewId: "p1", stage: "end" }));
+    expect(result.current.directorPreview?.nodes.map(n => n.label)).toEqual(["结尾"]);
+    expect(result.current.nodes).toEqual([]);
+    expect(sync).not.toHaveBeenCalled();
+    await act(async () => {
+      result.current.stopDirectorStream();
+      receive(draft);
+      await expect(attempt).rejects.toMatchObject({ name: "AbortError" });
+    });
+    expect(result.current.directorPreview).toBeNull();
+    expect(result.current.nodes).toEqual([]);
+  });
+
   it("marks a truncated stream failed and releases the send latch; Stop cannot be undone by a late answer", async () => {
     const transport = vi.spyOn(studioWorkflowApi, "streamDirector")
       .mockImplementationOnce(async (_a, _p, _i, emit) => { emit(start); })

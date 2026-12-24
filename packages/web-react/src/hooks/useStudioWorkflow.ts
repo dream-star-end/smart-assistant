@@ -9,6 +9,7 @@ import { studioWorkflowApi } from "../lib/studio/workflowApi";
 import type { StudioProjectView } from "../lib/studio/types";
 import {
   WORKFLOW_NODE_SPECS,
+  type DirectorPreview,
   type DirectorReference,
   type DirectorSseEvent,
   type DirectorStep,
@@ -162,6 +163,7 @@ export function useStudioWorkflow(
   }>(() => initialTemplates ?? { builtins: [], mine: [] });
   const [streaming, setStreaming] = useState(false);
   const [directorFocusNodeIds, setDirectorFocusNodeIds] = useState<string[]>([]);
+  const [directorPreview, setDirectorPreview] = useState<DirectorPreview | null>(null);
   const [streamError, setStreamError] = useState<string>("");
 
   const seq = useRef(0);
@@ -234,6 +236,9 @@ export function useStudioWorkflow(
   }, [auth]);
 
   useEffect(() => {
+    setDirectorPreview(null);
+    setStreaming(false);
+    setDirectorFocusNodeIds([]);
     if (!initialWorkflow) {
       setLoading(true);
       void loadGraph();
@@ -413,6 +418,7 @@ export function useStudioWorkflow(
       abortRef.current?.abort();
       const ac = new AbortController();
       abortRef.current = ac;
+      setDirectorPreview(null);
       setStreaming(true);
       setStreamError("");
       setDirectorFocusNodeIds(input.selectedNodeIds ?? []);
@@ -459,6 +465,9 @@ export function useStudioWorkflow(
         );
       };
 
+      // One model round can contain several patches. Until they each commit or fail,
+      // keep every batch visible; local refIds such as "img1" may repeat between tools.
+      const batches = new Map<string, DirectorPreview>();
       const handleEvent = (ev: DirectorSseEvent) => {
         if (ev.type === "turn_start") {
           const oldAssist = activeAssistantId;
@@ -548,10 +557,34 @@ export function useStudioWorkflow(
           });
           return;
         }
+        if (ev.type === "graph_preview") {
+          const batch = batches.get(ev.previewId);
+          const scoped = (name: string) => ev.previewId + ":" + name;
+          if (ev.stage === "begin") {
+            if (!batch) batches.set(ev.previewId, { previewId: ev.previewId, nodes: [], edges: [] });
+          } else if (!batch) return;
+          else if (ev.stage === "end") batches.delete(ev.previewId);
+          else if (ev.stage === "edge") {
+            batch.edges.push({ sourceRef: scoped(ev.edge.sourceRef), targetRef: scoped(ev.edge.targetRef) });
+          } else if (ev.stage === "node" && WORKFLOW_NODE_SPECS[ev.node.kind]) {
+            const id = scoped(ev.node.id);
+            if (batch.nodes.some(n => n.id === id)) return;
+            batch.nodes.push({ ...ev.node, id, refId: ev.node.refId ? scoped(ev.node.refId) : undefined });
+          }
+          const pending = [...batches.values()];
+          setDirectorPreview(pending.length ? {
+            previewId: activeAssistantId,
+            nodes: pending.flatMap(p => p.nodes),
+            edges: pending.flatMap(p => p.edges),
+          } : null);
+          return;
+        }
         if (ev.type === "graph_updated") {
           setNodes(ev.nodes);
           setEdges(ev.edges);
-          onWorkflowSync?.({ nodes: ev.nodes, edges: ev.edges });
+          if (ev.focusNodeIds?.length) setDirectorFocusNodeIds(ev.focusNodeIds);
+          if (ev.timeline) setTimeline(ev.timeline);
+          onWorkflowSync?.({ nodes: ev.nodes, edges: ev.edges, ...(ev.timeline ? { timeline: ev.timeline } : {}) });
           return;
         }
         if (ev.type === "text_delta") {
@@ -567,6 +600,7 @@ export function useStudioWorkflow(
           return;
         }
         if (ev.type === "turn_done") {
+          setDirectorPreview(null);
           updateAssistant((cur) => ({
             ...cur,
             status: ev.status,
@@ -615,6 +649,7 @@ export function useStudioWorkflow(
         if (abortRef.current === ac) {
           streamingRef.current = false;
           setStreaming(false);
+          setDirectorPreview(null);
           setDirectorFocusNodeIds([]);
           abortRef.current = null;
           if (managedByProject) {
@@ -629,6 +664,7 @@ export function useStudioWorkflow(
   );
 
   const stopDirectorStream = useCallback(() => {
+    setDirectorPreview(null);
     abortRef.current?.abort();
   }, []);
 
@@ -643,6 +679,7 @@ export function useStudioWorkflow(
     streaming,
     streamError,
     directorFocusNodeIds,
+    directorPreview,
     refresh,
     patchGraph,
     runNodes,

@@ -77,7 +77,9 @@ function flowFactory(kind: FlowKind): AdapterFactory<BuiltinAdapterDeps> {
         label: r.label,
         isDefault: i === 0,
         pricing: pricing(r, deps),
-        ...(r.maxSources !== undefined ? { maxSources: r.maxSources } : {}),
+        maxSources: r.maxSources ?? FLOW_LIMITS.standard_max_source_images,
+        ...(r.id === 'veo-lite' ? { durationStep: 2 } : {}),
+        ...(r.id === 'omni-1.2-flash' ? { maxEndFrameSec: 10 } : {}),
         ops:
           kind === 'image'
             ? ['image.generate', 'image.edit']

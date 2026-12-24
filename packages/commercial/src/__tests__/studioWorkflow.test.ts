@@ -610,6 +610,7 @@ function createMemoryWorkflowDb(initial?: {
             id: t.id,
             status: t.status,
             owner_id: t.owner_id,
+            owner_kind: t.owner_kind,
             blob_sha: t.blob_sha,
             mime: t.blob_sha ? (blobs.get(t.blob_sha)?.mime ?? null) : null,
             provider: t.provider,
@@ -1167,6 +1168,212 @@ describe('Media Studio live director SSE stream & tool loop', () => {
     assert.equal(emitted.includes('</studio_tool>'), false)
     assert.equal(parser.toolCalls.length, 1)
     assert.equal(parser.toolCalls[0]?.call?.tool, 'inspect_workspace')
+  })
+
+  it('OCV5-1581: completed patch items reach SSE while the answer is still open, without partial writes', async () => {
+    const db = createMemoryWorkflowDb()
+    db.project.brief = ''
+    const store = new StudioWorkflowStore(db.pool)
+    const sse = makeFakeSseResponse()
+    const observed: unknown[] = []
+    const events = () => sse.parseEvents().filter(e => e.event === 'graph_preview')
+    let count = 0
+    const grok: GrokRunner = async input => {
+      const pieces = [
+        '先搭画布。<studio_tool>{"tool":"apply_workflow_patch","args":{"nodes":[',
+        JSON.stringify({ refId: 'p', kind: 'source_prompt', label: '开场「}]"」', config: {
+          text: '不可显示的参数', nested: { nodes: [{ kind: 'gen_image' }] },
+        } }),
+        ',{"kind":"gen_video","refId":"v","label":"接近视界","config":{"durationSec":15}}',
+        '],"edges":[{"sourceRef":"p","sourcePort":"text","targetRef":"v","targetPort":"text"}]',
+        '}}</studio_tool>',
+      ]
+      const text = count++ === 0 ? pieces.join('') : '完成'
+      if (count === 1) {
+        for (const part of pieces) {
+          for (const ch of part) await input.onDelta?.(ch)
+          observed.push([events().length, db.nodes.size])
+        }
+      }
+      return { text, requestId: input.requestId, model: 'gpt-6.3-astra', usage: {
+        input_tokens: 20, output_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, reasoning_output_tokens: 0,
+      } }
+    }
+    await streamStudioDirector({ res: sse.res, pool: db.pool, store, userId: USER_ID, projectId: PROJECT_ID,
+      text: '搭画布，不开拍', grok })
+    assert.deepEqual(observed, [[1, 0], [2, 0], [3, 0], [4, 0], [4, 0]])
+    assert.deepEqual(events().map(e => e.data.stage), ['begin', 'node', 'node', 'edge', 'end'])
+    assert.equal((events()[1]!.data.node as {label: string}).label, '开场「}]"」')
+    assert.doesNotMatch(JSON.stringify(events()), /不可显示的参数|<studio_tool>|nested/)
+    assert.equal(sse.parseEvents().filter(e => e.event === 'graph_updated').length, 1)
+    assert.equal(db.nodes.size, 2)
+    assert.equal(db.edges.size, 1)
+  })
+
+  it('OCV5-1581: interrupted streams never persist tentative nodes or start a generation', async () => {
+    const db = createMemoryWorkflowDb()
+    db.project.brief = ''
+    const store = new StudioWorkflowStore(db.pool)
+    const sse = makeFakeSseResponse()
+    const abort = new AbortController()
+    const grok: GrokRunner = async input => {
+      const text = '<studio_tool>{"tool":"apply_workflow_patch","args":{"autoRun":true,"nodes":[{"refId":"a","kind":"gen_image"}'
+      await input.onDelta?.(text)
+      abort.abort()
+      return { text, model: input.model!, requestId: input.requestId, usage: {
+        input_tokens: 10, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, reasoning_output_tokens: 0,
+      } }
+    }
+    await streamStudioDirector({ res: sse.res, pool: db.pool, store, userId: USER_ID, projectId: PROJECT_ID,
+      text: '搭建', grok, signal: abort.signal })
+    assert.ok(sse.parseEvents().some(e => e.event === 'graph_preview' && e.data.stage === 'node'))
+    assert.equal(db.nodes.size, 0)
+    assert.equal(db.tasks.size, 0)
+    assert.equal([...db.turns.values()].find(t => t.role === 'assistant')?.status, 'canceled')
+  })
+
+  it('OCV5-1581: director rejects incompatible routes before writing, Omni 15s reaches the provider unchanged', async () => {
+    const db = createMemoryWorkflowDb()
+    db.project.brief = ''
+    const store = new StudioWorkflowStore(db.pool)
+    const requests: MediaRequest[] = []
+    const video: MediaProvider = {
+      ...makeFakeImageProvider('flow-video'), kind: 'video',
+      models: () => [
+        { id: 'omni-1.2-flash', label: 'Omni', isDefault: true, ops: ['video.from_image', 'video.from_text'],
+          pricing: { mode: 'per_second', creditsPerSec: 30, minSec: 3, maxSec: 15 }, maxEndFrameSec: 10, maxSources: 6 },
+        { id: 'veo-lite', label: 'Veo', ops: ['video.from_image', 'video.from_text'],
+          pricing: { mode: 'quote', maxCredits: 100, minSec: 4, maxSec: 8 }, durationStep: 2, maxSources: 3 },
+      ],
+      run: async (_ctx, req) => {
+        requests.push(req)
+        return { outputs: [{ bytes: Buffer.from('video'), mime: 'video/mp4', durationMs: 15000 }],
+          model: req.model!, costCredits: 10n, charged: true, overReservation: false, providerRef: null }
+      },
+    }
+    const providers = makeFakeRegistry([video, makeFakeImageProvider('gpt-image')])
+    const ctx = { pool: db.pool, store, userId: USER_ID, projectId: PROJECT_ID, providers }
+    const add = (kind: string, config: Record<string, unknown>) => executeDirectorTool({
+      tool: 'apply_workflow_patch', args: { nodes: [{ kind, refId: 'one', label: '视界', config: { prompt: '慢推', ...config } }] },
+    }, ctx)
+    for (const bad of [
+      await add('gen_image', { mode: 'edit' }),
+      await add('gen_image', { provider: 'gpt-image', model: 'nano3' }),
+      await add('gen_video', { mode: 'r2v' }),
+      await add('gen_video', { model: 'veo-lite', durationSec: 5 }),
+      await add('gen_video', { model: 'omni-1.2-flash', durationSec: 16 }),
+      await add('gen_video', { model: 'omni-1.2-flash', aspect: '1:1' }),
+    ]) assert.equal(bad.ok, false, bad.summary)
+    assert.equal(db.nodes.size, 0)
+    const saved = await add('gen_video', { mode: 't2v', model: 'omni-1.2-flash', durationSec: 15 })
+    assert.equal(saved.ok, true, saved.summary)
+    const nodeId = saved.targetNodeIds![0]!
+    const invalid = await executeDirectorTool({ tool: 'update_node_params', args: { nodeId, model: 'veo-lite' } }, ctx)
+    assert.equal(invalid.ok, false)
+    assert.equal(db.nodes.get(nodeId)?.config.model, 'omni-1.2-flash')
+    const run = await enqueueWorkflowRun({ ...ctx, mode: 'single', nodeId })
+    await executeWorkflowNodeTask({ pool: db.pool, providers, blobs: db.blobStore, systemVoices: async () => [] },
+      db.leaseTask(run.taskIds[0]!), new AbortController().signal)
+    assert.deepEqual(requests.map(r => [r.op, r.model, r.durationSec]), [['video.from_text', 'omni-1.2-flash', 15]])
+    const videoWithSource = (mode: string, ports: string[], durationSec: number) => executeDirectorTool({
+      tool: 'apply_workflow_patch', args: { nodes: [
+        { refId: 'src', kind: 'source_asset', label: '参考-' + mode, config: { mediaKind: 'image', blobSha: '9'.repeat(64) } },
+        { refId: 'clip', kind: 'gen_video', label: '片段-' + mode, config: { mode, prompt: '推进', durationSec, model: 'omni-1.2-flash' } },
+      ], edges: ports.map(targetPort => ({ sourceRef: 'src', sourcePort: 'image', targetRef: 'clip', targetPort })) },
+    }, ctx)
+    for (const invalid of [
+      await videoWithSource('i2v', ['image_end'], 8),
+      await videoWithSource('i2v', ['image', 'image_end'], 15),
+      await videoWithSource('t2v', ['image'], 6),
+    ]) assert.equal(invalid.ok, false, invalid.summary)
+    assert.equal(db.nodes.size, 1)
+    for (const [mode, port, role] of [['i2v', 'image', 'first_frame'], ['r2v', 'image_ref', 'reference']] as const) {
+      const valid = await videoWithSource(mode, [port], 15)
+      assert.ok(valid.ok, valid.summary)
+      const queued = await enqueueWorkflowRun({ ...ctx, mode: 'dirty', nodeIds: valid.targetNodeIds })
+      await executeWorkflowNodeTask({ pool: db.pool, providers, blobs: db.blobStore, systemVoices: async () => [] },
+        db.leaseTask(queued.taskIds[0]!), new AbortController().signal)
+      assert.equal(requests.at(-1)?.op, 'video.from_image')
+      assert.equal(requests.at(-1)?.durationSec, 15)
+      assert.deepEqual(requests.at(-1)?.inputs, [{ role, blobSha: '9'.repeat(64) }])
+    }
+    const system = buildDirectorSystemPrompt()
+    for (const key of ['nano3', 'GPT Image', 'mode=edit', 'mode=t2i', 'mode=i2i', 'mode=t2v', 'mode=i2v', 'mode=r2v', 'image_end', '15 秒', 'ready']) {
+      assert.ok(system.includes(key), key)
+    }
+  })
+
+  it('OCV5-1581: only owned media reach vision and the attached original reaches image.edit; document text is real context', async () => {
+    const db = createMemoryWorkflowDb()
+    db.project.brief = ''
+    const store = new StudioWorkflowStore(db.pool)
+    const dir = await mkdtemp(join(tmpdir(), 'studio-dir-ref-'))
+    const original = join(dir, 'reference.png')
+    const sha = '7'.repeat(64)
+    const assetId = '00aaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+    const refs = [
+      { key: 'a', kind: 'image', label: 'not the server name', assetId, blobSha: 'spoofed' },
+      { key: 'b', kind: 'document', label: '分镜.md', documentText: '第一场：冬日的海岸。' },
+    ]
+    const pool = {
+      ...db.pool,
+      query: async (sql: string, params: unknown[]) => {
+        if (!sql.includes('FROM studio_assets a JOIN studio_blobs b')) return db.pool.query(sql, params)
+        assert.match(sql, /a\.project_id = \$1 AND a\.user_id = \$2/)
+        assert.deepEqual(params.slice(0, 2), [PROJECT_ID, USER_ID])
+        return { rows: (params[2] as string[]).includes(assetId)
+          ? [{ id: assetId, name: '海岸.png', mime: 'image/png', blob_sha: sha }] : [] }
+      },
+    } as unknown as Pool
+    const blobs = { open: async (uid: bigint, hash: string) => {
+      assert.equal(uid, BigInt(USER_ID))
+      assert.equal(hash, sha)
+      return { path: original, mime: 'image/png' }
+    } } as unknown as StudioBlobStore
+    const captured: MediaRequest[] = []
+    const provider = makeFakeImageProvider('gpt-image')
+    const run = provider.run
+    provider.run = async (context, request) => { captured.push(request); return run(context, request) }
+    const providers = makeFakeRegistry([provider])
+    const ctx = { pool, store, userId: USER_ID, projectId: PROJECT_ID, text: '只改天空', blobs, providers }
+    try {
+      await assert.rejects(streamStudioDirector({ ...ctx, res: makeFakeSseResponse().res,
+        references: [{ ...refs[0]!, assetId: IMGA_ID }] }), { code: 'STUDIO_DIRECTOR_ATTACHMENT' })
+      await assert.rejects(streamStudioDirector({ ...ctx, res: makeFakeSseResponse().res,
+        references: [{ ...refs[1]!, documentText: '甲'.repeat(24001) }] }), { code: 'STUDIO_DIRECTOR_ATTACHMENT' })
+      assert.equal(db.turns.size, 0)
+      await sharp({ create: { width: 24, height: 32, channels: 3, background: 'white' } }).png().toFile(original)
+      const seen: GrokRunInput[] = []
+      const grok: GrokRunner = async input => {
+        seen.push(input)
+        const text = seen.length === 1 ? '<studio_tool>' + JSON.stringify({
+          tool: 'apply_workflow_patch', args: { nodes: [
+            { refId: 'ref', kind: 'source_asset', label: '海岸', config: { assetId, blobSha: 'spoofed' } },
+            { refId: 'im', kind: 'gen_image', label: '改天空', config: { mode: 'edit', prompt: '只改天空' } },
+          ], edges: [{ sourceRef: 'ref', sourcePort: 'image', targetRef: 'im', targetPort: 'image' }] },
+        }) + '</studio_tool>' : '已搭建'
+        await input.onDelta?.(text)
+        return { text, model: 'gpt-6.3-astra', requestId: input.requestId, usage: {
+          input_tokens: 20, output_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, reasoning_output_tokens: 0,
+        } }
+      }
+      await streamStudioDirector({ ...ctx, res: makeFakeSseResponse().res, references: refs, grok })
+      assert.equal(seen.length, 2)
+      assert.equal(seen[0]!.image?.mediaType, 'image/jpeg')
+      assert.equal((await sharp(Buffer.from(seen[0]!.image!.data, 'base64')).metadata()).width, 24)
+      assert.match(seen[0]!.prompt, /海岸.png/)
+      assert.match(seen[0]!.prompt, /第一场：冬日的海岸/)
+      assert.doesNotMatch(seen[0]!.prompt, /spoofed|not the server name|data:image/)
+      const graph = await store.getGraph(USER_ID, PROJECT_ID)
+      assert.equal(graph.nodes.find(n => n.kind === 'source_asset')?.config.blobSha, sha)
+      const queue = await enqueueWorkflowRun({ ...ctx, mode: 'dirty' })
+      await executeWorkflowNodeTask({ pool: db.pool, providers, blobs: db.blobStore, systemVoices: async () => [] },
+        db.leaseTask(queue.taskIds[0]!), new AbortController().signal)
+      assert.equal(captured[0]?.op, 'image.edit')
+      assert.deepEqual(captured[0]?.inputs, [{ role: 'source', blobSha: sha }])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('OCV5-1572: repeated director patch reuses the graph, preserves edits and rejects a stale card snapshot', async () => {
@@ -3176,12 +3383,20 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
     assert.equal(parsedPage.nodes.length, 1)
 
     // 4. update_node_params & apply_workflow_patch seamlessly resolve nK aliases
-    const updated = await executeDirectorTool(
+    // A valid alias does not make an unsupported aspect valid; the old runner silently
+    // changed 21:9 to the project aspect. Verify rejection, then a real supported edit.
+    const unsupported = await executeDirectorTool(
       { tool: 'update_node_params', args: { nodeId: imgaAlias, aspect: '21:9' } },
       { pool: db.pool, store, userId: USER_ID, projectId: PROJECT_ID, aliasToId: aliases.aliasToId },
     )
+    assert.equal(unsupported.ok, false)
+    assert.match(unsupported.summary, /画幅/)
+    const updated = await executeDirectorTool(
+      { tool: 'update_node_params', args: { nodeId: imgaAlias, aspect: '9:16' } },
+      { pool: db.pool, store, userId: USER_ID, projectId: PROJECT_ID, aliasToId: aliases.aliasToId },
+    )
     assert.equal(updated.ok, true)
-    assert.equal(db.nodes.get(IMGA_ID)?.config.aspect, '21:9')
+    assert.equal(db.nodes.get(IMGA_ID)?.config.aspect, '9:16')
 
     const deleted = await executeDirectorTool(
       { tool: 'apply_workflow_patch', args: { deleteNodeIds: [imgbAlias] } },
