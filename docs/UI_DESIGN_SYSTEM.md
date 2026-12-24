@@ -9,23 +9,23 @@
 - **品牌资产**：中文品牌 **从简**（全称「从简 AI」），英文品牌 **Clarvy**，中英文口号 **「让复杂，从简。」 / "From complex, to clear."**；法定主体「江西启序智能科技有限公司」仅出现于协议、备案、支付、发票与页脚。
 - **产品定位**：以代码与科研为主战场、通吃深度知识交付（调研 / 文档 / PPT / Excel / 站点）的强模型 **Personal Agent OS**。
 - **Clarvy Atelier 视觉人格（Editorial Tactile Craftsmanship）**：
-  - 吸收极简降噪的倒 L 形 Chrome 与清晰信息层级，坚持 Clarvy 独有的 **Warm-Neutral 暖纸 / 深炭墨气质**。
-  - **组件级设计感铁律（功能可用 ≠ 体验合格）**：按钮、图标、卡片、胶囊、弹窗、提示、表单、空态都必须有工艺与克制的层次感；严禁“仅换暖色调”的浅层换肤、全屏白底灰框扁平化、AI 赛博霓虹紫渐变与廉价厚重模糊阴影。
+  - 吸收极简降噪的倒 L 形 Chrome 与清晰信息层级，坚持 Clarvy 现行的**中性极简灰白 / 深石墨 + 克制蓝强调色**气质（以 `packages/web-react/src/styles.css` 为色板 SSoT，严禁擅自将色板改回旧版偏暖米黄底或棕橙强调色系）。
+  - **组件级设计感铁律（功能可用 ≠ 体验合格）**：按钮、图标、卡片、胶囊、弹窗、提示、表单、空态都必须有工艺与克制的层次感；严禁“仅换背景底色”的浅层换肤、全屏白底灰框扁平化、AI 赛博霓虹紫渐变与廉价厚重模糊阴影。
   - **全中心视觉一致**：聊天主页、管理中心、市场、组织、管理后台（`packages/web-react/src/admin/`）、设置、任务看板、站点托管、Studio、账户菜单、IUI 卡片，以及独立桌面壳 `apps/desktop/src/shell/shell.css`，必须全面同步同一套 Clarvy Atelier 语言，消灭“主聊精致、二级页廉价”的断层。
 
 ---
 
 ## 2. Clarvy Atelier 色彩、材质、层级、字号、图标与动效
 
-### 2.1 暖中性双主题色彩与单一权威源
+### 2.1 中性极简双主题色彩与单一权威源
 
-以 `packages/web-react/src/styles.css` 为全前端**唯一语义 Token 权威源**：
+以 `packages/web-react/src/styles.css` 为全前端**唯一语义 Token 与色板权威源（SSoT）**（严禁擅自改回旧版偏暖米黄底或棕橙强调色系）：
 
 | 主题 | 画布与层级表面 | 强调色与语义前景色 | 工艺红线 |
 |---|---|---|---|
-| **浅色（`:root`）** | 暖纸画布 `--bg: #faf9f6` → 暖灰侧栏 `--sidebar: #f3f2ed` → 纯白表面 `--surface: #ffffff` → 浮层 `--elevated`；三阶文字 `#18181b` / `#4a4843` / `#716e67` | 暖陶土主强调 `--accent: #a5421c`（AA ≥ 4.5:1） | 控件边界用 `--border-control`，分隔线用 `--border`，骨架屏用 `--skeleton`；哑光触感按钮与收紧圆角（`4–20px`），禁止塑料高光渐变、隐形输入框或聚焦呼吸光圈 |
-| **深色（`.dark`）** | 四阶深炭墨：`--sidebar: #111114` < `--bg: #151518` < `--surface: #1c1c21` < `--elevated: #26262c`；三阶文字 `#f3f1ed` / `#b8b5ae` / `#928f89` | 亮陶土 `--accent: #e2825d` + 深墨 `--accent-fg: #151518`；成功/警告/危险填充前景分别走 `--success-fg`/`--warning-fg`/`--danger-fg` | 4 级清晰炭墨景深 + 顶部 1px 微弱内高光 rim + 1px 发丝边框；深色 Tooltip 走 `--elevated` / `--fg`，禁止暗色跳白反色或死黑糊成一团 |
-| **品牌标识色** | `--color-brand: #c7ff64` / `--color-brand-fg: #0a0b09` | 仅限 `BrandMark` 与营销品牌时刻 | 日常工作台强调色全屏占比严格 `<5%` |
+| **浅色（`:root`）** | 中性极简灰白画布 `--bg: #f8f8f7` → 浅灰侧栏 `--sidebar: #f0f0f0`（选中 `--sidebar-active: #e6e6e4`）→ 纯白表面 `--surface: #ffffff` → 浮层 `--elevated: #ffffff`；三阶文字 `#1a1a1a` / `#3d3d3c` / `#595957` | 克制蓝主强调 `--accent: #0b66c3`（加深 `--accent-strong: #0853a1`，前景 `--accent-fg: #ffffff`，AA ≥ 4.5:1）；主填充 `--primary: #1a1a1a` / `--primary-fg: #ffffff` | 控件边界用 `--border-control`（`#82827f`），分隔线用 `--border`，骨架屏用 `--skeleton`（`#e6e6e4`），代码底用 `--code`（`#f4f4f2`）；哑光触感按钮与收紧圆角（`4–20px`），禁止塑料高光渐变、隐形输入框或聚焦呼吸光圈 |
+| **深色（`.dark`）** | 四阶深石墨：`--sidebar: #111112` < `--bg: #161618` < `--surface: #1e1e21` < `--elevated: #28282c`（气泡 `--bubble: #242428`，代码底 `--code: #121214`）；三阶文字 `#f5f5f4` / `#c6c6c4` / `#929290` | 克制澄蓝 `--accent: #66b0ff`（加深 `--accent-strong: #84c1ff`）+ 深石墨 `--accent-fg: #111112`；主填充 `--primary: #f5f5f4` / `--primary-fg: #111112`；成功/警告/危险填充前景分别走 `--success-fg`/`--warning-fg`/`--danger-fg` | 4 级清晰深石墨景深 + 顶部 1px 微弱内高光 rim + 1px 发丝边框；深色 Tooltip 走 `--elevated` / `--fg`，禁止暗色跳白反色或死黑糊成一团 |
+| **品牌标识色** | `--color-brand: #2c84ec` / `--color-brand-fg: #f7f8fa`（及 `BrandMark`「曜石澄蓝」`--brand-obsidian-*` / `--brand-cobalt-*`） | 仅限 `BrandMark` 与品牌标识时刻 | 日常工作台强调色全屏占比严格 `<5%` |
 
 - **数学化衍生与碎片收敛**：hover/soft/border 衍生色优先使用 `color-mix(in oklch, ...)`；Tailwind v4 `@theme` 局部覆写必须同步重绑对应别名；禁止新增硬编码 hex，持续收敛 `packages/web-react/src/components/iui/iui.css`、`packages/web-react/src/components/studio/studio.css`、`packages/web-react/src/styles/landing.css`、`packages/web-react/src/styles/containerWebPreview.css` 中的私设变量与硬编码色值。
 - **6 种核心 Atelier 材质原语**：全站统一复用 `.oc-surface-card`、`.oc-surface-card-hover`、`.oc-surface-glass`、`.oc-surface-recessed`、`.oc-surface-popover`、`.oc-icon-badge*`（含 `-accent`/`-success`/`-warning`/`-danger`/`-info`）及 `packages/web-react/src/components/ui/` 的 Radix + CVA 原语。
@@ -75,7 +75,7 @@
 - **双色调图标体系**：统一使用 `packages/web-react/src/components/ui/AtelierIcons.tsx`、`packages/web-react/src/components/ui/ModelFamilyIcons.tsx` 与校准线宽/光学对齐的 `lucide-react` 图标；模型家族用专属几何徽标，蜂群用星轨连接徽标；**严禁**古老 CPU 芯片图标、粗糙空心线框或突兀纯黑实心大圆。
 - **克制的微动效纪律**：
   - 仅采用 Material 3 曲线 `--ease-standard`、`--ease-emphasized`、`--ease-emphasized-decel`、`--ease-emphasized-accel`、`--ease-spring`（空间因果动效 `120ms–200ms`）。
-  - 暖陶土呼吸光标、双层 `.oc-alive-dot`、轻弹簧按压、Tabs 滑动底板、弹层退场必须服务于状态因果反馈；**同一轮次最多一处流光**，正文书写与终态禁止重复动效。
+  - 克制蓝流式光标、双层 `.oc-alive-dot`、轻弹簧按压、Tabs 滑动底板、弹层退场必须服务于状态因果反馈；**同一轮次最多一处流光**，正文书写与终态禁止重复动效。
   - **强制无障碍降级**：所有含 `@keyframes` / `animation:` 的 CSS 文件必须具备同文件或全局 `prefers-reduced-motion` 覆盖，并兼顾 `forced-colors` 兜底（由 `scripts/check-ui-hard-gates.ts` 机械检查）。
 
 ---
