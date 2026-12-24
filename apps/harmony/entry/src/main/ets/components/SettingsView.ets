@@ -7,9 +7,9 @@ import {
   ServerPreset,
   UserProfile
 } from '../model/Models';
-import { ChatStreamController } from '../net/ChatStreamController';
-import { ApiResult, ClarvyApiClient } from '../net/ClarvyApiClient';
-import { ClarvyStore } from '../storage/ClarvyStore';
+import { ChatStreamController, getSharedStreamController } from '../net/ChatStreamController';
+import { ApiResult, ClarvyApiClient, getSharedApiClient } from '../net/ClarvyApiClient';
+import { ClarvyStore, getSharedStore } from '../storage/ClarvyStore';
 import { resolveThemeColors, ThemeColors } from '../theme/ThemePalette';
 import { humanizeError, serverDisplayName } from '../utils/HumanCopy';
 import { setHapticsEnabled, triggerConfirmTap, triggerLightTap } from '../utils/Haptics';
@@ -26,9 +26,9 @@ class ThemeOption {
 
 @Component
 export struct SettingsView {
-  api: ClarvyApiClient = new ClarvyApiClient(new ClarvyStore());
-  store: ClarvyStore = new ClarvyStore();
-  stream: ChatStreamController = new ChatStreamController(new ClarvyApiClient(new ClarvyStore()));
+  api: ClarvyApiClient = getSharedApiClient();
+  store: ClarvyStore = getSharedStore();
+  stream: ChatStreamController = getSharedStreamController();
   @Prop colors: ThemeColors = resolveThemeColors('light', false);
   @Prop topInsetVp: number = 0;
   @Prop bottomInsetVp: number = 0;

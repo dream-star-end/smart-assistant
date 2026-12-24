@@ -1,11 +1,29 @@
-import { InlineSpan, MarkdownBlock, OptionGroup, OptionItem } from './Models';
+import { InlineSpan, MarkdownBlock, OptionGroup, OptionItem, ParsedAssistant } from './Models';
 
-export class ParsedAssistant {
-  cleanedMarkdown: string = '';
-  copyableMarkdown: string = '';
+export { ParsedAssistant } from './Models';
+
+const MAX_INLINE_SPAN_CACHE_SIZE: number = 512;
+const inlineSpanCache: Map<string, InlineSpan[]> = new Map<string, InlineSpan[]>();
+
+class StreamParseCheckpoint {
+  prefix: string = '';
+  lastFullLen: number = 0;
   blocks: MarkdownBlock[] = [];
   optionGroups: OptionGroup[] = [];
   nextSuggestion: string = '';
+  cleanedPrefix: string = '';
+  hasCleanedPrefix: boolean = false;
+  copyPrefix: string = '';
+  hasCopyPrefix: boolean = false;
+  emittedMediaUrls: string[] = [];
+}
+
+const STREAM_CHECKPOINT_SLOTS: number = 2;
+const streamCheckpoints: StreamParseCheckpoint[] = [];
+
+export function clearInlineSpanCache(): void {
+  inlineSpanCache.clear();
+  streamCheckpoints.length = 0;
 }
 
 class MediaEmbedCandidate {
@@ -266,8 +284,22 @@ function tryParseStandaloneMarkdownImage(trimmed: string): MediaEmbedCandidate |
   return candidate;
 }
 
+function mayContainInlineMedia(text: string): boolean {
+  return (
+    text.indexOf('![') >= 0 ||
+    text.indexOf('`') >= 0 ||
+    text.indexOf('/home/') >= 0 ||
+    text.indexOf('/root/') >= 0 ||
+    text.indexOf('/api/media') >= 0 ||
+    text.indexOf('file:///') >= 0
+  );
+}
+
 function extractInlineMediaCandidates(text: string): MediaEmbedCandidate[] {
   const out: MediaEmbedCandidate[] = [];
+  if (!mayContainInlineMedia(text)) {
+    return out;
+  }
   const seen: Map<string, boolean> = new Map<string, boolean>();
   const addUnique = (c: MediaEmbedCandidate | null): void => {
     if (c === null || c.url.length === 0 || seen.get(c.url) === true) {
@@ -364,12 +396,25 @@ interface RawUiJson {
   text?: string;
   suggestion?: string;
   prompt?: string;
+  next?: string;
   question?: string;
   title?: string;
   multi?: boolean;
   multiSelect?: boolean;
   options?: Array<RawOptionEntry | string>;
   questions?: RawOptionGroupJson[];
+}
+
+function isNextPredictionType(rawType: string): boolean {
+  const t: string = rawType.trim().toLowerCase();
+  return (
+    t === 'next' ||
+    t === 'prediction' ||
+    t === 'input-prediction' ||
+    t === 'input_prediction' ||
+    t === 'next-input' ||
+    t === 'next_input'
+  );
 }
 
 function startsWithAt(s: string, pos: number, needle: string): boolean {
@@ -558,6 +603,21 @@ function pushInlineSpan(
   out.push(span);
 }
 
+function isInlineTriggerCode(code: number): boolean {
+  // \ (92), ` (96), ! (33), / (47), f (102), [ (91), h (104), * (42), ~ (126)
+  return (
+    code === 92 ||
+    code === 96 ||
+    code === 33 ||
+    code === 47 ||
+    code === 102 ||
+    code === 91 ||
+    code === 104 ||
+    code === 42 ||
+    code === 126
+  );
+}
+
 function scanInlineSpans(
   text: string,
   bold: boolean,
@@ -569,21 +629,36 @@ function scanInlineSpans(
 ): void {
   const len: number = text.length;
   let i: number = 0;
+  let plainStart: number = 0;
 
   while (i < len) {
-    const ch: string = text.charAt(i);
+    const code: number = text.charCodeAt(i);
+    if (!isInlineTriggerCode(code)) {
+      i += 1;
+      while (i < len && !isInlineTriggerCode(text.charCodeAt(i))) {
+        i += 1;
+      }
+      continue;
+    }
 
     // Backslash escape for markdown punctuation
-    if (ch === '\\' && i + 1 < len && isEscapableMarkdownChar(text.charAt(i + 1))) {
+    if (code === 92 && i + 1 < len && isEscapableMarkdownChar(text.charAt(i + 1))) {
+      if (i > plainStart) {
+        pushInlineSpan(out, text.substring(plainStart, i), bold, italic, strike, false, linkUrl);
+      }
       pushInlineSpan(out, text.charAt(i + 1), bold, italic, strike, false, linkUrl);
       i += 2;
+      plainStart = i;
       continue;
     }
 
     // Inline code `code` (upgrade artifact container paths to clickable media links)
-    if (ch === '`') {
+    if (code === 96) {
       const closeTick: number = text.indexOf('`', i + 1);
       if (closeTick > i + 1) {
+        if (i > plainStart) {
+          pushInlineSpan(out, text.substring(plainStart, i), bold, italic, strike, false, linkUrl);
+        }
         const codeText: string = text.substring(i + 1, closeTick);
         const mediaCand: MediaEmbedCandidate | null = linkUrl.length === 0 ? classifyMediaPath(codeText, true) : null;
         if (mediaCand !== null) {
@@ -592,21 +667,26 @@ function scanInlineSpans(
           pushInlineSpan(out, codeText, bold, italic, strike, true, linkUrl);
         }
         i = closeTick + 1;
+        plainStart = i;
         continue;
       }
     }
 
     // Inline markdown image ![alt](url) -> concise clickable label (visual image block rendered below)
-    if (ch === '!' && i + 1 < len && text.charAt(i + 1) === '[' && linkUrl.length === 0) {
+    if (code === 33 && i + 1 < len && text.charCodeAt(i + 1) === 91 && linkUrl.length === 0) {
       const closeBracket: number = findClosingBracket(text, i + 1);
-      if (closeBracket > i + 1 && closeBracket + 1 < len && text.charAt(closeBracket + 1) === '(') {
+      if (closeBracket > i + 1 && closeBracket + 1 < len && text.charCodeAt(closeBracket + 1) === 40) {
         const closeParen: number = findClosingParen(text, closeBracket + 1);
         if (closeParen > closeBracket + 2) {
           const imgCand: MediaEmbedCandidate | null = tryParseStandaloneMarkdownImage(text.substring(i, closeParen + 1));
           if (imgCand !== null) {
+            if (i > plainStart) {
+              pushInlineSpan(out, text.substring(plainStart, i), bold, italic, strike, false, linkUrl);
+            }
             const label: string = imgCand.alt.length > 0 ? imgCand.alt : imgCand.filename;
             pushInlineSpan(out, label, bold, italic, strike, false, 'clarvy-media://' + imgCand.url);
             i = closeParen + 1;
+            plainStart = i;
             continue;
           }
         }
@@ -614,7 +694,7 @@ function scanInlineSpans(
     }
 
     // Bare artifact container path /home/agent/.openclaude/{generated,uploads}/...
-    if (linkUrl.length === 0 && (ch === '/' || ch === 'f') && matchArtifactPrefixAt(text, i)) {
+    if (linkUrl.length === 0 && (code === 47 || code === 102) && matchArtifactPrefixAt(text, i)) {
       let end: number = i;
       while (end < len && !isMediaPathStopChar(text.charAt(end))) {
         end++;
@@ -622,27 +702,35 @@ function scanInlineSpans(
       const cleanToken: string = trimTrailingUrlPunct(text.substring(i, end));
       const mediaCand: MediaEmbedCandidate | null = classifyMediaPath(cleanToken, true);
       if (mediaCand !== null) {
+        if (i > plainStart) {
+          pushInlineSpan(out, text.substring(plainStart, i), bold, italic, strike, false, linkUrl);
+        }
         pushInlineSpan(out, mediaCand.filename, bold, italic, strike, false, 'clarvy-media://' + mediaCand.url);
         i += cleanToken.length;
+        plainStart = i;
         continue;
       }
     }
 
     // Markdown link [label](url)
-    if (ch === '[' && linkUrl.length === 0) {
+    if (code === 91 && linkUrl.length === 0) {
       const closeBracket: number = findClosingBracket(text, i);
-      if (closeBracket > i + 1 && closeBracket + 1 < len && text.charAt(closeBracket + 1) === '(') {
+      if (closeBracket > i + 1 && closeBracket + 1 < len && text.charCodeAt(closeBracket + 1) === 40) {
         const closeParen: number = findClosingParen(text, closeBracket + 1);
         if (closeParen > closeBracket + 2) {
           const label: string = text.substring(i + 1, closeBracket);
           const targetUrl: string = text.substring(closeBracket + 2, closeParen).trim();
           if (targetUrl.length > 0) {
+            if (i > plainStart) {
+              pushInlineSpan(out, text.substring(plainStart, i), bold, italic, strike, false, linkUrl);
+            }
             if (depth < 3) {
               scanInlineSpans(label, bold, italic, strike, targetUrl, depth + 1, out);
             } else {
               pushInlineSpan(out, label, bold, italic, strike, false, targetUrl);
             }
             i = closeParen + 1;
+            plainStart = i;
             continue;
           }
         }
@@ -652,7 +740,7 @@ function scanInlineSpans(
     // Bare https:// or http:// link
     if (
       linkUrl.length === 0 &&
-      ch === 'h' &&
+      code === 104 &&
       (startsWithAt(text, i, 'https://') || startsWithAt(text, i, 'http://'))
     ) {
       let end: number = i;
@@ -661,22 +749,30 @@ function scanInlineSpans(
       }
       const cleanUrl: string = trimTrailingUrlPunct(text.substring(i, end));
       if (cleanUrl.length > 8) {
+        if (i > plainStart) {
+          pushInlineSpan(out, text.substring(plainStart, i), bold, italic, strike, false, linkUrl);
+        }
         pushInlineSpan(out, cleanUrl, bold, italic, strike, false, cleanUrl);
         i += cleanUrl.length;
+        plainStart = i;
         continue;
       }
     }
 
     // Bold + italic ***text***
     if (
-      ch === '*' &&
-      startsWithAt(text, i, '***') &&
+      code === 42 &&
       i + 3 < len &&
-      text.charAt(i + 3) !== ' ' &&
-      text.charAt(i + 3) !== '\n'
+      text.charCodeAt(i + 1) === 42 &&
+      text.charCodeAt(i + 2) === 42 &&
+      text.charCodeAt(i + 3) !== 32 &&
+      text.charCodeAt(i + 3) !== 10
     ) {
       const closeTriple: number = text.indexOf('***', i + 3);
       if (closeTriple > i + 3) {
+        if (i > plainStart) {
+          pushInlineSpan(out, text.substring(plainStart, i), bold, italic, strike, false, linkUrl);
+        }
         const inner: string = text.substring(i + 3, closeTriple);
         if (depth < 3) {
           scanInlineSpans(inner, true, true, strike, linkUrl, depth + 1, out);
@@ -684,21 +780,25 @@ function scanInlineSpans(
           pushInlineSpan(out, inner, true, true, strike, false, linkUrl);
         }
         i = closeTriple + 3;
+        plainStart = i;
         continue;
       }
     }
 
     // Bold **text**
     if (
-      ch === '*' &&
-      startsWithAt(text, i, '**') &&
+      code === 42 &&
       i + 2 < len &&
-      text.charAt(i + 2) !== ' ' &&
-      text.charAt(i + 2) !== '\n' &&
-      text.charAt(i + 2) !== '*'
+      text.charCodeAt(i + 1) === 42 &&
+      text.charCodeAt(i + 2) !== 32 &&
+      text.charCodeAt(i + 2) !== 10 &&
+      text.charCodeAt(i + 2) !== 42
     ) {
       const closeBold: number = text.indexOf('**', i + 2);
       if (closeBold > i + 2) {
+        if (i > plainStart) {
+          pushInlineSpan(out, text.substring(plainStart, i), bold, italic, strike, false, linkUrl);
+        }
         const inner: string = text.substring(i + 2, closeBold);
         if (depth < 3) {
           scanInlineSpans(inner, true, italic, strike, linkUrl, depth + 1, out);
@@ -706,20 +806,24 @@ function scanInlineSpans(
           pushInlineSpan(out, inner, true, italic, strike, false, linkUrl);
         }
         i = closeBold + 2;
+        plainStart = i;
         continue;
       }
     }
 
     // Strikethrough ~~text~~
     if (
-      ch === '~' &&
-      startsWithAt(text, i, '~~') &&
+      code === 126 &&
       i + 2 < len &&
-      text.charAt(i + 2) !== ' ' &&
-      text.charAt(i + 2) !== '\n'
+      text.charCodeAt(i + 1) === 126 &&
+      text.charCodeAt(i + 2) !== 32 &&
+      text.charCodeAt(i + 2) !== 10
     ) {
       const closeStrike: number = text.indexOf('~~', i + 2);
       if (closeStrike > i + 2) {
+        if (i > plainStart) {
+          pushInlineSpan(out, text.substring(plainStart, i), bold, italic, strike, false, linkUrl);
+        }
         const inner: string = text.substring(i + 2, closeStrike);
         if (depth < 3) {
           scanInlineSpans(inner, bold, italic, true, linkUrl, depth + 1, out);
@@ -727,21 +831,25 @@ function scanInlineSpans(
           pushInlineSpan(out, inner, bold, italic, true, false, linkUrl);
         }
         i = closeStrike + 2;
+        plainStart = i;
         continue;
       }
     }
 
     // Italic *text*
     if (
-      ch === '*' &&
+      code === 42 &&
       i + 1 < len &&
-      text.charAt(i + 1) !== '*' &&
-      text.charAt(i + 1) !== ' ' &&
-      text.charAt(i + 1) !== '\t' &&
-      text.charAt(i + 1) !== '\n'
+      text.charCodeAt(i + 1) !== 42 &&
+      text.charCodeAt(i + 1) !== 32 &&
+      text.charCodeAt(i + 1) !== 9 &&
+      text.charCodeAt(i + 1) !== 10
     ) {
       const closeStar: number = findSingleStarClose(text, i + 1);
       if (closeStar > i + 1) {
+        if (i > plainStart) {
+          pushInlineSpan(out, text.substring(plainStart, i), bold, italic, strike, false, linkUrl);
+        }
         const inner: string = text.substring(i + 1, closeStar);
         if (depth < 3) {
           scanInlineSpans(inner, bold, true, strike, linkUrl, depth + 1, out);
@@ -749,21 +857,46 @@ function scanInlineSpans(
           pushInlineSpan(out, inner, bold, true, strike, false, linkUrl);
         }
         i = closeStar + 1;
+        plainStart = i;
         continue;
       }
     }
 
-    pushInlineSpan(out, ch, bold, italic, strike, false, linkUrl);
     i += 1;
+  }
+
+  if (len > plainStart) {
+    pushInlineSpan(out, text.substring(plainStart, len), bold, italic, strike, false, linkUrl);
   }
 }
 
 export function parseInlineSpans(text: string): InlineSpan[] {
-  const out: InlineSpan[] = [];
   if (text.length === 0) {
-    return out;
+    return [];
   }
+  const cached: InlineSpan[] | undefined = inlineSpanCache.get(text);
+  if (cached !== undefined) {
+    // True LRU touch
+    inlineSpanCache.delete(text);
+    inlineSpanCache.set(text, cached);
+    return cached;
+  }
+  const out: InlineSpan[] = [];
   scanInlineSpans(text, false, false, false, '', 0, out);
+  if (text.length <= 2048) {
+    if (inlineSpanCache.size >= MAX_INLINE_SPAN_CACHE_SIZE) {
+      let evictKey: string = '';
+      inlineSpanCache.forEach((_v: InlineSpan[], k: string) => {
+        if (evictKey.length === 0) {
+          evictKey = k;
+        }
+      });
+      if (evictKey.length > 0) {
+        inlineSpanCache.delete(evictKey);
+      }
+    }
+    inlineSpanCache.set(text, out);
+  }
   return out;
 }
 
@@ -896,6 +1029,9 @@ function parseNextBlock(content: string): string {
       if (obj.prompt !== undefined && obj.prompt.trim().length > 0) {
         return obj.prompt.trim();
       }
+      if (obj.next !== undefined && obj.next.trim().length > 0) {
+        return obj.next.trim();
+      }
     } catch (err) {
       return '';
     }
@@ -997,17 +1133,28 @@ function countHeadingLevel(trimmed: string): number {
 
 function splitTableRow(line: string): string[] {
   const trimmed: string = line.trim();
-  if (!trimmed.includes('|')) {
+  if (trimmed.indexOf('|') < 0) {
     return [];
   }
   let work: string = trimmed;
-  if (work.startsWith('|')) {
+  if (work.charCodeAt(0) === 124) {
     work = work.substring(1);
   }
-  if (work.endsWith('|') && (work.length < 2 || work.charAt(work.length - 2) !== '\\')) {
+  if (work.length > 0 && work.charCodeAt(work.length - 1) === 124 && (work.length < 2 || work.charCodeAt(work.length - 2) !== 92)) {
     work = work.substring(0, work.length - 1);
   }
   const cells: string[] = [];
+  if (work.indexOf('\\|') < 0) {
+    let start: number = 0;
+    let barIdx: number = work.indexOf('|');
+    while (barIdx >= 0) {
+      cells.push(work.substring(start, barIdx).trim());
+      start = barIdx + 1;
+      barIdx = work.indexOf('|', start);
+    }
+    cells.push(work.substring(start).trim());
+    return cells;
+  }
   let cur: string = '';
   for (let i: number = 0; i < work.length; i++) {
     const ch: string = work.charAt(i);
@@ -1116,23 +1263,139 @@ function buildStreamingPlaceholder(langLower: string): MarkdownBlock {
   return placeholder;
 }
 
+function extractPrimaryFenceLang(rawInfo: string): string {
+  const trimmed: string = rawInfo.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  for (let i: number = 0; i < trimmed.length; i++) {
+    const c: number = trimmed.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 123) {
+      return trimmed.substring(0, i).trim();
+    }
+  }
+  return trimmed;
+}
+
+function countLeadingFenceChars(trimmed: string, fenceCode: number): number {
+  let count: number = 0;
+  while (count < trimmed.length && trimmed.charCodeAt(count) === fenceCode) {
+    count++;
+  }
+  return count;
+}
+
+function isClosingFenceLine(trimmed: string, fenceChar: string, minLen: number): boolean {
+  if (trimmed.length < minLen) {
+    return false;
+  }
+  const fenceCode: number = fenceChar.charCodeAt(0);
+  for (let i: number = 0; i < trimmed.length; i++) {
+    if (trimmed.charCodeAt(i) !== fenceCode) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function findGluedTrailingSpecialFence(line: string): number {
+  const idx: number = line.lastIndexOf('```');
+  if (idx <= 0) {
+    return -1;
+  }
+  // Ensure there is non-whitespace prose before the glued fence
+  const before: string = line.substring(0, idx).trim();
+  if (before.length === 0) {
+    return -1;
+  }
+  // Check the trailing tag after ``` (or ````)
+  let tagStart: number = idx;
+  while (tagStart < line.length && line.charCodeAt(tagStart) === 96) {
+    tagStart++;
+  }
+  const primaryLang: string = extractPrimaryFenceLang(line.substring(tagStart)).toLowerCase();
+  if (
+    primaryLang === 'ui' ||
+    primaryLang === 'openui' ||
+    primaryLang === 'options' ||
+    primaryLang === 'next'
+  ) {
+    return idx;
+  }
+  return -1;
+}
+
 export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
   const result: ParsedAssistant = new ParsedAssistant();
   if (rawText.length === 0) {
     return result;
   }
 
-  const normalized: string = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const lines: string[] = normalized.split('\n');
+  const normalized: string = rawText.indexOf('\r') >= 0
+    ? rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+    : rawText;
+
+  // Incremental streaming fast-path: only activates when text strictly grew past a prior
+  // safe blank-line block boundary (never bypasses cold parsing of identical static text).
+  let resumeOffset: number = 0;
+  let matchedCpIdx: number = -1;
+  let baseCleanedPrefix: string = '';
+  let hasBaseCleanedPrefix: boolean = false;
+  let baseCopyPrefix: string = '';
+  let hasBaseCopyPrefix: boolean = false;
   const cleanedLines: string[] = [];
   const copyLines: string[] = [];
   const emittedMediaUrls: Map<string, boolean> = new Map<string, boolean>();
+  const emittedMediaOrder: string[] = [];
+
+  for (let s: number = streamCheckpoints.length - 1; s >= 0; s--) {
+    const cp: StreamParseCheckpoint = streamCheckpoints[s];
+    if (
+      cp.prefix.length > 0 &&
+      normalized.length > cp.lastFullLen &&
+      normalized.length > cp.prefix.length &&
+      normalized.startsWith(cp.prefix)
+    ) {
+      resumeOffset = cp.prefix.length;
+      matchedCpIdx = s;
+      baseCleanedPrefix = cp.cleanedPrefix;
+      hasBaseCleanedPrefix = cp.hasCleanedPrefix;
+      baseCopyPrefix = cp.copyPrefix;
+      hasBaseCopyPrefix = cp.hasCopyPrefix;
+      for (let b: number = 0; b < cp.blocks.length; b++) {
+        result.blocks.push(cp.blocks[b]);
+      }
+      for (let g: number = 0; g < cp.optionGroups.length; g++) {
+        result.optionGroups.push(cp.optionGroups[g]);
+      }
+      result.nextSuggestion = cp.nextSuggestion;
+      for (let m: number = 0; m < cp.emittedMediaUrls.length; m++) {
+        const u: string = cp.emittedMediaUrls[m];
+        emittedMediaUrls.set(u, true);
+        emittedMediaOrder.push(u);
+      }
+      break;
+    }
+  }
+
+  const tailText: string = resumeOffset > 0 ? normalized.substring(resumeOffset) : normalized;
+  const lines: string[] = tailText.split('\n');
+
+  let lastSafeEndOffset: number = resumeOffset;
+  let lastSafeBlocksLen: number = result.blocks.length;
+  let lastSafeOptionGroupsLen: number = result.optionGroups.length;
+  let lastSafeNextSuggestion: string = result.nextSuggestion;
+  let lastSafeCleanedLen: number = 0;
+  let lastSafeCopyLen: number = 0;
+  let lastSafeMediaLen: number = emittedMediaOrder.length;
+  let curCharOffset: number = resumeOffset;
 
   const emitMediaBlockIfNew = (cand: MediaEmbedCandidate): void => {
     if (cand.url.length === 0 || emittedMediaUrls.get(cand.url) === true) {
       return;
     }
     emittedMediaUrls.set(cand.url, true);
+    emittedMediaOrder.push(cand.url);
     result.blocks.push(buildMediaMarkdownBlock(cand));
   };
 
@@ -1142,7 +1405,7 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
     }
     const rawPara: string = paragraphBuf.join('\n').trim();
     flushParagraph(paragraphBuf, result.blocks);
-    if (rawPara.length > 0) {
+    if (rawPara.length > 0 && mayContainInlineMedia(rawPara)) {
       const embeds: MediaEmbedCandidate[] = extractInlineMediaCandidates(rawPara);
       for (let e: number = 0; e < embeds.length; e++) {
         emitMediaBlockIfNew(embeds[e]);
@@ -1156,7 +1419,7 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
     }
     const joinedList: string = listBuf.join('\n');
     flushList(listBuf, listOrdered, listStartNumber, result.blocks);
-    if (joinedList.length > 0) {
+    if (joinedList.length > 0 && mayContainInlineMedia(joinedList)) {
       const embeds: MediaEmbedCandidate[] = extractInlineMediaCandidates(joinedList);
       for (let e: number = 0; e < embeds.length; e++) {
         emitMediaBlockIfNew(embeds[e]);
@@ -1172,6 +1435,7 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
 
   let inFence: boolean = false;
   let fenceChar: string = '';
+  let openFenceLen: number = 3;
   let fenceLang: string = '';
   let fenceLines: string[] = [];
 
@@ -1179,11 +1443,13 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
     fenceLines = [];
     inFence = false;
     fenceChar = '';
+    openFenceLen = 3;
     fenceLang = '';
   };
 
   const finalizeFence = (closed: boolean): void => {
-    const langLower: string = fenceLang.trim().toLowerCase();
+    const primaryLang: string = extractPrimaryFenceLang(fenceLang);
+    const langLower: string = primaryLang.toLowerCase();
     const content: string = fenceLines.join('\n');
     const trimmedContent: string = content.trim();
 
@@ -1226,7 +1492,11 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
       let resolvedTitle: string = '';
       try {
         const uiObj: RawUiJson = JSON.parse(trimmedContent) as RawUiJson;
-        if (uiObj.type === 'next') {
+        const rawUiType: string = uiObj.type !== undefined ? uiObj.type : '';
+        if (
+          isNextPredictionType(rawUiType) ||
+          (rawUiType.trim().length === 0 && uiObj.next !== undefined && uiObj.next.trim().length > 0)
+        ) {
           const nextVal: string = parseNextBlock(content);
           if (nextVal.length > 0) {
             result.nextSuggestion = nextVal;
@@ -1234,7 +1504,7 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
           resetFenceState();
           return;
         }
-        if (uiObj.type === 'options') {
+        if (rawUiType.trim().toLowerCase() === 'options') {
           const parsedGroups: OptionGroup[] = parseOptionsJson(content);
           for (let g: number = 0; g < parsedGroups.length; g++) {
             result.optionGroups.push(parsedGroups[g]);
@@ -1242,8 +1512,8 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
           resetFenceState();
           return;
         }
-        if (uiObj.type !== undefined && uiObj.type.trim().length > 0) {
-          resolvedUiType = uiObj.type.trim().toLowerCase();
+        if (rawUiType.trim().length > 0) {
+          resolvedUiType = rawUiType.trim().toLowerCase();
         }
         if (uiObj.title !== undefined && uiObj.title.trim().length > 0) {
           resolvedTitle = uiObj.title.trim();
@@ -1303,21 +1573,22 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
       return;
     }
 
+    const fenceDelim: string = openFenceLen > 3 ? '`'.repeat(openFenceLen) : '```';
     const codeBlock: MarkdownBlock = new MarkdownBlock();
     codeBlock.type = 'code';
-    codeBlock.language = fenceLang.trim();
+    codeBlock.language = primaryLang;
     codeBlock.text = content;
     result.blocks.push(codeBlock);
 
-    cleanedLines.push('```' + fenceLang.trim());
-    copyLines.push('```' + fenceLang.trim());
+    cleanedLines.push(fenceDelim + fenceLang.trim());
+    copyLines.push(fenceDelim + fenceLang.trim());
     for (let k: number = 0; k < fenceLines.length; k++) {
       cleanedLines.push(fenceLines[k]);
       copyLines.push(fenceLines[k]);
     }
     if (closed) {
-      cleanedLines.push('```');
-      copyLines.push('```');
+      cleanedLines.push(fenceDelim);
+      copyLines.push(fenceDelim);
     }
 
     resetFenceState();
@@ -1325,28 +1596,16 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
 
   for (let i: number = 0; i < lines.length; i++) {
     const line: string = lines[i];
+    const lineEndOffset: number = curCharOffset + line.length + (i + 1 < lines.length ? 1 : 0);
+    curCharOffset = lineEndOffset;
     const trimmed: string = line.trim();
 
     if (inFence) {
-      if (
-        (fenceChar === '`' && trimmed.startsWith('```') && trimmed.replace(/`/g, '').length === 0) ||
-        (fenceChar === '~' && trimmed.startsWith('~~~') && trimmed.replace(/~/g, '').length === 0)
-      ) {
+      if (isClosingFenceLine(trimmed, fenceChar, openFenceLen)) {
         finalizeFence(true);
       } else {
         fenceLines.push(line);
       }
-      continue;
-    }
-
-    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
-      flushParagraphWithMedia();
-      flushQuote(quoteBuf, result.blocks);
-      flushListWithMedia();
-      inFence = true;
-      fenceChar = trimmed.charAt(0);
-      fenceLang = trimmed.substring(3).trim();
-      fenceLines = [];
       continue;
     }
 
@@ -1356,34 +1615,90 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
       flushListWithMedia();
       cleanedLines.push('');
       copyLines.push('');
+      if (i + 1 < lines.length) {
+        lastSafeEndOffset = lineEndOffset;
+        lastSafeBlocksLen = result.blocks.length;
+        lastSafeOptionGroupsLen = result.optionGroups.length;
+        lastSafeNextSuggestion = result.nextSuggestion;
+        lastSafeCleanedLen = cleanedLines.length;
+        lastSafeCopyLen = copyLines.length;
+        lastSafeMediaLen = emittedMediaOrder.length;
+      }
       continue;
+    }
+
+    const firstCode: number = trimmed.charCodeAt(0);
+
+    // Fenced block opening: ``` or ~~~ (including 4+ char nested fences)
+    if ((firstCode === 96 && trimmed.startsWith('```')) || (firstCode === 126 && trimmed.startsWith('~~~'))) {
+      flushParagraphWithMedia();
+      flushQuote(quoteBuf, result.blocks);
+      flushListWithMedia();
+      inFence = true;
+      fenceChar = trimmed.charAt(0);
+      openFenceLen = countLeadingFenceChars(trimmed, firstCode);
+      fenceLang = trimmed.substring(openFenceLen).trim();
+      fenceLines = [];
+      continue;
+    }
+
+    // Glued trailing special fence at end of prose line (e.g. "正文结尾```ui")
+    if (line.indexOf('```') > 0) {
+      const gluedIdx: number = findGluedTrailingSpecialFence(line);
+      if (gluedIdx > 0) {
+        const prefixLine: string = line.substring(0, gluedIdx);
+        const fencePart: string = line.substring(gluedIdx).trim();
+        flushQuote(quoteBuf, result.blocks);
+        flushListWithMedia();
+        paragraphBuf.push(prefixLine);
+        cleanedLines.push(prefixLine);
+        copyLines.push(prefixLine);
+        flushParagraphWithMedia();
+        inFence = true;
+        fenceChar = '`';
+        openFenceLen = countLeadingFenceChars(fencePart, 96);
+        fenceLang = fencePart.substring(openFenceLen).trim();
+        fenceLines = [];
+        continue;
+      }
     }
 
     // Standalone markdown image ![alt](url)
-    const standaloneImg: MediaEmbedCandidate | null = tryParseStandaloneMarkdownImage(trimmed);
-    if (standaloneImg !== null) {
-      flushParagraphWithMedia();
-      flushQuote(quoteBuf, result.blocks);
-      flushListWithMedia();
-      emitMediaBlockIfNew(standaloneImg);
-      cleanedLines.push(line);
-      copyLines.push(standaloneImg.alt.length > 0 ? standaloneImg.alt : standaloneImg.filename);
-      continue;
+    if (firstCode === 33 && trimmed.length > 4 && trimmed.charCodeAt(1) === 91) {
+      const standaloneImg: MediaEmbedCandidate | null = tryParseStandaloneMarkdownImage(trimmed);
+      if (standaloneImg !== null) {
+        flushParagraphWithMedia();
+        flushQuote(quoteBuf, result.blocks);
+        flushListWithMedia();
+        emitMediaBlockIfNew(standaloneImg);
+        cleanedLines.push(line);
+        copyLines.push(standaloneImg.alt.length > 0 ? standaloneImg.alt : standaloneImg.filename);
+        continue;
+      }
     }
 
     // Standalone container artifact path (bare or inline-code wrapped)
-    const standalonePath: MediaEmbedCandidate | null = classifyMediaPath(trimmed, true);
-    if (standalonePath !== null) {
-      flushParagraphWithMedia();
-      flushQuote(quoteBuf, result.blocks);
-      flushListWithMedia();
-      emitMediaBlockIfNew(standalonePath);
-      cleanedLines.push(line);
-      copyLines.push(standalonePath.filename);
-      continue;
+    if (
+      firstCode === 47 ||
+      firstCode === 96 ||
+      firstCode === 34 ||
+      firstCode === 39 ||
+      firstCode === 102 ||
+      firstCode === 70
+    ) {
+      const standalonePath: MediaEmbedCandidate | null = classifyMediaPath(trimmed, true);
+      if (standalonePath !== null) {
+        flushParagraphWithMedia();
+        flushQuote(quoteBuf, result.blocks);
+        flushListWithMedia();
+        emitMediaBlockIfNew(standalonePath);
+        cleanedLines.push(line);
+        copyLines.push(standalonePath.filename);
+        continue;
+      }
     }
 
-    if (isHorizontalRule(trimmed)) {
+    if ((firstCode === 45 || firstCode === 42 || firstCode === 95) && isHorizontalRule(trimmed)) {
       flushParagraphWithMedia();
       flushQuote(quoteBuf, result.blocks);
       flushListWithMedia();
@@ -1395,23 +1710,25 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
       continue;
     }
 
-    const headingLevel: number = countHeadingLevel(trimmed);
-    if (headingLevel > 0) {
-      flushParagraphWithMedia();
-      flushQuote(quoteBuf, result.blocks);
-      flushListWithMedia();
-      const hBlock: MarkdownBlock = new MarkdownBlock();
-      hBlock.type = 'heading';
-      hBlock.level = headingLevel > 3 ? 3 : headingLevel;
-      hBlock.text = trimmed.substring(headingLevel + 1).trim();
-      result.blocks.push(hBlock);
-      cleanedLines.push(line);
-      copyLines.push(line);
-      continue;
+    if (firstCode === 35) {
+      const headingLevel: number = countHeadingLevel(trimmed);
+      if (headingLevel > 0) {
+        flushParagraphWithMedia();
+        flushQuote(quoteBuf, result.blocks);
+        flushListWithMedia();
+        const hBlock: MarkdownBlock = new MarkdownBlock();
+        hBlock.type = 'heading';
+        hBlock.level = headingLevel > 3 ? 3 : headingLevel;
+        hBlock.text = trimmed.substring(headingLevel + 1).trim();
+        result.blocks.push(hBlock);
+        cleanedLines.push(line);
+        copyLines.push(line);
+        continue;
+      }
     }
 
     // GFM table detection: header line with '|' followed by separator line |---|---|
-    if (i + 1 < lines.length && trimmed.includes('|') && isTableSeparatorLine(lines[i + 1])) {
+    if (i + 1 < lines.length && trimmed.indexOf('|') >= 0 && isTableSeparatorLine(lines[i + 1])) {
       const headers: string[] = splitTableRow(line);
       if (headers.length > 0) {
         flushParagraphWithMedia();
@@ -1420,6 +1737,7 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
         cleanedLines.push(line);
         copyLines.push(line);
         i += 1;
+        curCharOffset += lines[i].length + (i + 1 < lines.length ? 1 : 0);
         cleanedLines.push(lines[i]);
         copyLines.push(lines[i]);
 
@@ -1429,7 +1747,7 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
           const nextTrimmed: string = nextLine.trim();
           if (
             nextTrimmed.length === 0 ||
-            !nextTrimmed.includes('|') ||
+            nextTrimmed.indexOf('|') < 0 ||
             nextTrimmed.startsWith('```') ||
             nextTrimmed.startsWith('~~~') ||
             countHeadingLevel(nextTrimmed) > 0 ||
@@ -1438,6 +1756,7 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
             break;
           }
           i += 1;
+          curCharOffset += nextLine.length + (i + 1 < lines.length ? 1 : 0);
           cleanedLines.push(nextLine);
           copyLines.push(nextLine);
           const rawCells: string[] = splitTableRow(nextLine);
@@ -1458,7 +1777,7 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
       }
     }
 
-    if (trimmed.startsWith('>')) {
+    if (firstCode === 62) {
       flushParagraphWithMedia();
       flushListWithMedia();
       let qText: string = trimmed.substring(1);
@@ -1471,7 +1790,7 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
       continue;
     }
 
-    if (isUnorderedListLine(trimmed)) {
+    if ((firstCode === 45 || firstCode === 42 || firstCode === 43) && isUnorderedListLine(trimmed)) {
       flushParagraphWithMedia();
       flushQuote(quoteBuf, result.blocks);
       if (listBuf.length > 0 && listOrdered) {
@@ -1485,7 +1804,7 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
       continue;
     }
 
-    if (isOrderedListLine(trimmed)) {
+    if (firstCode >= 48 && firstCode <= 57 && isOrderedListLine(trimmed)) {
       flushParagraphWithMedia();
       flushQuote(quoteBuf, result.blocks);
       if (listBuf.length > 0 && !listOrdered) {
@@ -1515,7 +1834,51 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
   flushQuote(quoteBuf, result.blocks);
   flushListWithMedia();
 
-  result.cleanedMarkdown = cleanedLines.join('\n').trim();
-  result.copyableMarkdown = copyLines.join('\n').trim();
+  const tailCleaned: string = cleanedLines.join('\n');
+  const fullCleaned: string = hasBaseCleanedPrefix
+    ? (cleanedLines.length > 0 ? (baseCleanedPrefix + '\n' + tailCleaned) : baseCleanedPrefix)
+    : tailCleaned;
+  const tailCopy: string = copyLines.join('\n');
+  const fullCopy: string = hasBaseCopyPrefix
+    ? (copyLines.length > 0 ? (baseCopyPrefix + '\n' + tailCopy) : baseCopyPrefix)
+    : tailCopy;
+
+  result.cleanedMarkdown = fullCleaned.trim();
+  result.copyableMarkdown = fullCopy.trim();
+
+  if (lastSafeEndOffset > 0 && lastSafeEndOffset < normalized.length) {
+    const nextCp: StreamParseCheckpoint = new StreamParseCheckpoint();
+    nextCp.prefix = normalized.substring(0, lastSafeEndOffset);
+    nextCp.lastFullLen = normalized.length;
+    nextCp.blocks = result.blocks.slice(0, lastSafeBlocksLen);
+    nextCp.optionGroups = result.optionGroups.slice(0, lastSafeOptionGroupsLen);
+    nextCp.nextSuggestion = lastSafeNextSuggestion;
+    if (lastSafeCleanedLen > 0) {
+      const segCleaned: string = cleanedLines.slice(0, lastSafeCleanedLen).join('\n');
+      nextCp.cleanedPrefix = hasBaseCleanedPrefix ? (baseCleanedPrefix + '\n' + segCleaned) : segCleaned;
+      nextCp.hasCleanedPrefix = true;
+    } else {
+      nextCp.cleanedPrefix = baseCleanedPrefix;
+      nextCp.hasCleanedPrefix = hasBaseCleanedPrefix;
+    }
+    if (lastSafeCopyLen > 0) {
+      const segCopy: string = copyLines.slice(0, lastSafeCopyLen).join('\n');
+      nextCp.copyPrefix = hasBaseCopyPrefix ? (baseCopyPrefix + '\n' + segCopy) : segCopy;
+      nextCp.hasCopyPrefix = true;
+    } else {
+      nextCp.copyPrefix = baseCopyPrefix;
+      nextCp.hasCopyPrefix = hasBaseCopyPrefix;
+    }
+    nextCp.emittedMediaUrls = emittedMediaOrder.slice(0, lastSafeMediaLen);
+    if (matchedCpIdx >= 0 && matchedCpIdx < streamCheckpoints.length) {
+      streamCheckpoints[matchedCpIdx] = nextCp;
+    } else {
+      streamCheckpoints.push(nextCp);
+      if (streamCheckpoints.length > STREAM_CHECKPOINT_SLOTS) {
+        streamCheckpoints.shift();
+      }
+    }
+  }
+
   return result;
 }

@@ -34,13 +34,61 @@ const SHA256_K: number[] = [
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
 ];
 
-function randomBytesSimple(count: number): Uint8Array {
+export type SecureRandomBytesProvider = (count: number) => Uint8Array;
+
+let secureRandomProvider: SecureRandomBytesProvider | null = null;
+let fallbackEntropyCounter: number = 1;
+let fallbackEntropyState: Uint8Array = new Uint8Array(32);
+let fallbackEntropySeeded: boolean = false;
+
+export function setSecureRandomProvider(provider: SecureRandomBytesProvider | null): void {
+  secureRandomProvider = provider;
+}
+
+function mixFallbackSeed(): void {
+  const seedStr: string = Date.now().toString(16) + ':' + (++fallbackEntropyCounter).toString(16) + ':clarvy_pkce_v1';
+  fallbackEntropyState = sha256Bytes(asciiToBytes(seedStr));
+  fallbackEntropySeeded = true;
+}
+
+function randomBytesSecure(count: number): Uint8Array {
+  if (secureRandomProvider !== null) {
+    try {
+      const provided: Uint8Array = secureRandomProvider(count);
+      if (provided !== undefined && provided !== null && provided.length >= count) {
+        return provided.length === count ? provided : provided.slice(0, count);
+      }
+    } catch (_err) {
+      // Fallback to SHA-256 DRBG if platform CSPRNG throws in restricted environment
+    }
+  }
+  if (!fallbackEntropySeeded) {
+    mixFallbackSeed();
+  }
   const out: Uint8Array = new Uint8Array(count);
-  const seed: number = Date.now() & 0xffffffff;
-  for (let i: number = 0; i < count; i++) {
-    const r1: number = Math.floor(Math.random() * 256);
-    const r2: number = ((seed >> ((i % 4) * 8)) ^ (i * 37)) & 0xff;
-    out[i] = (r1 ^ r2) & 0xff;
+  let written: number = 0;
+  while (written < count) {
+    const now: number = Date.now();
+    const ctr: number = ++fallbackEntropyCounter;
+    const blockInput: Uint8Array = new Uint8Array(40);
+    for (let i: number = 0; i < 32; i++) {
+      blockInput[i] = fallbackEntropyState[i];
+    }
+    blockInput[32] = (now >>> 24) & 0xff;
+    blockInput[33] = (now >>> 16) & 0xff;
+    blockInput[34] = (now >>> 8) & 0xff;
+    blockInput[35] = now & 0xff;
+    blockInput[36] = (ctr >>> 24) & 0xff;
+    blockInput[37] = (ctr >>> 16) & 0xff;
+    blockInput[38] = (ctr >>> 8) & 0xff;
+    blockInput[39] = ctr & 0xff;
+    const digest: Uint8Array = sha256Bytes(blockInput);
+    fallbackEntropyState = digest;
+    const take: number = (count - written) < 32 ? (count - written) : 32;
+    for (let i: number = 0; i < take; i++) {
+      out[written + i] = digest[i];
+    }
+    written += take;
   }
   return out;
 }
@@ -186,8 +234,8 @@ function sha256Bytes(data: Uint8Array): Uint8Array {
 
 export function generatePkcePair(origin: string): PkcePair {
   const pair: PkcePair = new PkcePair();
-  const stateBytes: Uint8Array = randomBytesSimple(16);
-  const verifierBytes: Uint8Array = randomBytesSimple(32);
+  const stateBytes: Uint8Array = randomBytesSecure(16);
+  const verifierBytes: Uint8Array = randomBytesSecure(32);
   pair.state = 'nat_' + bytesToHex(stateBytes);
   pair.codeVerifier = bytesToBase64Url(verifierBytes);
   pair.codeChallenge = bytesToBase64Url(sha256Bytes(asciiToBytes(pair.codeVerifier)));

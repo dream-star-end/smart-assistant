@@ -8,20 +8,66 @@ class DrawerSessionGroup {
   sessions: SessionMeta[] = [];
 }
 
+class DrawerFlatRow {
+  kind: string = 'session'; // 'header' | 'session'
+  key: string = '';
+  headerTitle: string = '';
+  isFirstGroup: boolean = false;
+  session: SessionMeta | null = null;
+}
+
+class DrawerRowDataSource implements IDataSource {
+  private items: DrawerFlatRow[] = [];
+  private listeners: DataChangeListener[] = [];
+
+  totalCount(): number {
+    return this.items.length;
+  }
+
+  getData(index: number): DrawerFlatRow {
+    return this.items[index];
+  }
+
+  registerDataChangeListener(listener: DataChangeListener): void {
+    for (let i: number = 0; i < this.listeners.length; i++) {
+      if (this.listeners[i] === listener) {
+        return;
+      }
+    }
+    this.listeners.push(listener);
+  }
+
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    for (let i: number = 0; i < this.listeners.length; i++) {
+      if (this.listeners[i] === listener) {
+        this.listeners.splice(i, 1);
+        return;
+      }
+    }
+  }
+
+  replaceAll(next: DrawerFlatRow[]): void {
+    this.items = next;
+    for (let i: number = 0; i < this.listeners.length; i++) {
+      this.listeners[i].onDataReloaded();
+    }
+  }
+}
+
 @Component
 export struct SidebarDrawer {
   @Prop @Watch('onVisibleChanged') visible: boolean = false;
-  @Prop @Watch('rebuildGroups') colors: ThemeColors = resolveThemeColors('light', false);
+  @Prop @Watch('onInputsChanged') colors: ThemeColors = resolveThemeColors('light', false);
   @Prop topInsetVp: number = 0;
   @Prop bottomInsetVp: number = 0;
-  @Prop @Watch('rebuildGroups') sessions: SessionMeta[] = [];
+  @Prop @Watch('onInputsChanged') sessions: SessionMeta[] = [];
   @Prop activeSessionId: string = '';
   @Prop pendingCount: number = 0;
   @Prop userDisplayName: string = '从简用户';
   @Prop userEmail: string = '';
   @Prop hasMoreSessions: boolean = false;
   @Prop loadingMoreSessions: boolean = false;
-  @Prop @Watch('rebuildGroups') isRemoteSearchResult: boolean = false;
+  @Prop @Watch('onInputsChanged') isRemoteSearchResult: boolean = false;
 
   onClose: () => void = () => {};
   onNewSession: () => void = () => {};
@@ -35,8 +81,8 @@ export struct SidebarDrawer {
   onOpenExplore: () => void = () => {};
   onOpenSettings: () => void = () => {};
 
-  @State @Watch('rebuildGroups') searchText: string = '';
-  @State cachedGroups: DrawerSessionGroup[] = [];
+  @State @Watch('onInputsChanged') searchText: string = '';
+  @State hasVisibleRows: boolean = false;
   @State menuSession: SessionMeta | null = null;
   @State renameDialogSession: SessionMeta | null = null;
   @State renameDraft: string = '';
@@ -45,8 +91,15 @@ export struct SidebarDrawer {
   @State dragOffsetX: number = 0;
   @State isDragging: boolean = false;
 
+  private rowDataSource: DrawerRowDataSource = new DrawerRowDataSource();
+  private groupsDirty: boolean = true;
+
   aboutToAppear(): void {
-    this.rebuildGroups();
+    if (this.visible) {
+      this.rebuildGroups();
+    } else {
+      this.groupsDirty = true;
+    }
   }
 
   onVisibleChanged(): void {
@@ -54,11 +107,42 @@ export struct SidebarDrawer {
     this.isDragging = false;
     if (!this.visible) {
       this.closeAllModals();
+    } else if (this.groupsDirty) {
+      this.rebuildGroups();
     }
   }
 
+  onInputsChanged(): void {
+    if (!this.visible) {
+      this.groupsDirty = true;
+      return;
+    }
+    this.rebuildGroups();
+  }
+
   rebuildGroups(): void {
-    this.cachedGroups = this.buildSessionGroups();
+    this.groupsDirty = false;
+    const groups: DrawerSessionGroup[] = this.buildSessionGroups();
+    const flat: DrawerFlatRow[] = [];
+    for (let gIdx: number = 0; gIdx < groups.length; gIdx++) {
+      const grp: DrawerSessionGroup = groups[gIdx];
+      const hdr: DrawerFlatRow = new DrawerFlatRow();
+      hdr.kind = 'header';
+      hdr.key = 'hdr_' + grp.key + '_' + grp.title;
+      hdr.headerTitle = grp.title;
+      hdr.isFirstGroup = gIdx === 0;
+      flat.push(hdr);
+      for (let sIdx: number = 0; sIdx < grp.sessions.length; sIdx++) {
+        const s: SessionMeta = grp.sessions[sIdx];
+        const row: DrawerFlatRow = new DrawerFlatRow();
+        row.kind = 'session';
+        row.key = s.id + '_' + s.updatedAt.toString() + '_' + s.title + '_' + s.runState + '_' + (s.pinned ? '1' : '0') + '_' + (s.unread ? 'u' : 'r');
+        row.session = s;
+        flat.push(row);
+      }
+    }
+    this.hasVisibleRows = flat.length > 0;
+    this.rowDataSource.replaceAll(flat);
   }
 
   private getPanelTranslateX(): number {
@@ -623,89 +707,95 @@ export struct SidebarDrawer {
         })
         .alignItems(VerticalAlign.Center)
 
-        // 2. Single-line History Session List (Pinned + Time Groups)
-        Scroll() {
-          Column({ space: 12 }) {
-            if (this.cachedGroups.length === 0) {
-              Column({ space: 6 }) {
-                Text(this.searchText.trim().length > 0 ? '未找到匹配对话' : '暂无历史对话')
-                  .fontSize(13.5)
-                  .fontColor(this.colors.faint)
-                Text('点右上角新建对话')
-                  .fontSize(12)
-                  .fontColor(this.colors.faint)
-              }
-              .width('100%')
-              .padding({ top: 48, bottom: 24 })
-              .alignItems(HorizontalAlign.Center)
-            } else {
-              ForEach(this.cachedGroups, (group: DrawerSessionGroup) => {
-                Column({ space: 2 }) {
-                  Text(group.title)
+        // 2. Single-line History Session List (Pinned + Time Groups, LazyForEach virtualized)
+        if (!this.hasVisibleRows) {
+          Scroll() {
+            Column({ space: 6 }) {
+              Text(this.searchText.trim().length > 0 ? '未找到匹配对话' : '暂无历史对话')
+                .fontSize(13.5)
+                .fontColor(this.colors.faint)
+              Text('点右上角新建对话')
+                .fontSize(12)
+                .fontColor(this.colors.faint)
+            }
+            .width('100%')
+            .padding({ left: 8, right: 8, top: 48, bottom: 24 })
+            .alignItems(HorizontalAlign.Center)
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
+        } else {
+          List({ space: 2 }) {
+            LazyForEach(this.rowDataSource, (row: DrawerFlatRow) => {
+              ListItem() {
+                if (row.kind === 'header') {
+                  Text(row.headerTitle)
                     .fontSize(11.5)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.colors.faint)
                     .width('100%')
-                    .padding({ left: 10, right: 10, top: 2, bottom: 4 })
-
-                  ForEach(group.sessions, (session: SessionMeta) => {
-                    this.SessionRowBuilder(session)
-                  }, (session: SessionMeta) => session.id + '_' + session.updatedAt.toString() + '_' + session.title + '_' + session.runState + '_' + (session.pinned ? '1' : '0') + '_' + (session.unread ? 'u' : 'r'))
-                }
-                .width('100%')
-              }, (group: DrawerSessionGroup) => group.key + '_' + group.sessions.length.toString() + '_' + (group.sessions.length > 0 ? group.sessions[0].id : ''))
-            }
-
-            if (this.searchText.trim().length === 0 && (this.hasMoreSessions || this.loadingMoreSessions)) {
-              Row({ space: 6 }) {
-                if (this.loadingMoreSessions) {
-                  LoadingProgress()
-                    .width(14)
-                    .height(14)
-                    .color(this.colors.accent)
-                  Text('正在加载更多...')
-                    .fontSize(12.5)
-                    .fontColor(this.colors.faint)
-                } else {
-                  Text('加载更多对话')
-                    .fontSize(12.5)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.colors.accent)
+                    .padding({ left: 10, right: 10, top: row.isFirstGroup ? 2 : 12, bottom: 4 })
+                } else if (row.session !== null) {
+                  this.SessionRowBuilder(row.session)
                 }
               }
               .width('100%')
-              .height(38)
-              .justifyContent(FlexAlign.Center)
-              .alignItems(VerticalAlign.Center)
-              .borderRadius(9)
-              .backgroundColor(this.colors.surface)
-              .border({ width: 1, color: this.colors.border })
-              .margin({ top: 4 })
-              .onClick(() => {
-                if (this.hasMoreSessions && !this.loadingMoreSessions) {
-                  triggerLightTap();
-                  this.onLoadMoreSessions();
+            }, (row: DrawerFlatRow) => row.key)
+
+            if (this.searchText.trim().length === 0 && (this.hasMoreSessions || this.loadingMoreSessions)) {
+              ListItem() {
+                Row({ space: 6 }) {
+                  if (this.loadingMoreSessions) {
+                    LoadingProgress()
+                      .width(14)
+                      .height(14)
+                      .color(this.colors.accent)
+                    Text('正在加载更多...')
+                      .fontSize(12.5)
+                      .fontColor(this.colors.faint)
+                  } else {
+                    Text('加载更多对话')
+                      .fontSize(12.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.colors.accent)
+                  }
                 }
-              })
+                .width('100%')
+                .height(38)
+                .justifyContent(FlexAlign.Center)
+                .alignItems(VerticalAlign.Center)
+                .borderRadius(9)
+                .backgroundColor(this.colors.surface)
+                .border({ width: 1, color: this.colors.border })
+                .margin({ top: 10 })
+                .onClick(() => {
+                  if (this.hasMoreSessions && !this.loadingMoreSessions) {
+                    triggerLightTap();
+                    this.onLoadMoreSessions();
+                  }
+                })
+              }
+              .width('100%')
             }
           }
+          .cachedCount(8)
+          .layoutWeight(1)
           .width('100%')
           .padding({ left: 8, right: 8, bottom: 16 })
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
+          .onReachEnd(() => {
+            if (
+              this.searchText.trim().length === 0 &&
+              this.hasMoreSessions &&
+              !this.loadingMoreSessions
+            ) {
+              this.onLoadMoreSessions();
+            }
+          })
         }
-        .layoutWeight(1)
-        .width('100%')
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
-        .onScrollEdge((side: Edge) => {
-          if (
-            side === Edge.Bottom &&
-            this.searchText.trim().length === 0 &&
-            this.hasMoreSessions &&
-            !this.loadingMoreSessions
-          ) {
-            this.onLoadMoreSessions();
-          }
-        })
 
         // 3. Fixed Bottom Section (Strictly 3 items: Reminders, Explore, Account -> Settings)
         Column({ space: 2 }) {

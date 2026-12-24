@@ -41,6 +41,7 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -71,6 +72,7 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -80,6 +82,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
 
 /**
  * Core streaming chat experience for Clarvy (从简).
@@ -107,6 +112,8 @@ public final class ChatScreen extends FrameLayout {
         void onRespondPermission(String requestId, boolean allow, String message, Map<String, String> answers);
         void onOpenUrl(String url);
         void onSignMediaUrl(String path, MediaSignCallback cb);
+        default void onInvalidateSignedMediaUrl(String path) {
+        }
         void onOpenOrDownloadMedia(Models.MediaAttachment att, String resolvedUrl);
         void onRegenerateMessage(Models.ChatMessage assistantMsg);
         void onContinueFromRestart(Models.ChatMessage assistantMsg);
@@ -140,7 +147,7 @@ public final class ChatScreen extends FrameLayout {
      */
     private static final class LinkTouchMovementMethod extends ArrowKeyMovementMethod {
         private static LinkTouchMovementMethod instance;
-        private ClickableSpan pendingSpan;
+        private WeakReference<ClickableSpan> pendingSpanRef;
         private float downX;
         private float downY;
 
@@ -179,12 +186,13 @@ public final class ChatScreen extends FrameLayout {
             if (action == MotionEvent.ACTION_DOWN) {
                 downX = event.getX();
                 downY = event.getY();
-                pendingSpan = findHitSpan(widget, buffer, event);
+                ClickableSpan hit = findHitSpan(widget, buffer, event);
+                pendingSpanRef = hit != null ? new WeakReference<ClickableSpan>(hit) : null;
                 return super.onTouchEvent(widget, buffer, event);
             }
             if (action == MotionEvent.ACTION_UP) {
-                ClickableSpan hit = pendingSpan;
-                pendingSpan = null;
+                ClickableSpan hit = pendingSpanRef != null ? pendingSpanRef.get() : null;
+                pendingSpanRef = null;
                 if (hit != null && !widget.hasSelection()) {
                     int slop = ViewConfiguration.get(widget.getContext()).getScaledTouchSlop();
                     float dx = Math.abs(event.getX() - downX);
@@ -200,11 +208,25 @@ public final class ChatScreen extends FrameLayout {
                 return super.onTouchEvent(widget, buffer, event);
             }
             if (action == MotionEvent.ACTION_CANCEL) {
-                pendingSpan = null;
+                pendingSpanRef = null;
             }
             return super.onTouchEvent(widget, buffer, event);
         }
     }
+
+    private static final class SignedMediaEntry {
+        final String signedUrl;
+        final long expiresAtMs;
+
+        SignedMediaEntry(String signedUrl, long expiresAtMs) {
+            this.signedUrl = signedUrl;
+            this.expiresAtMs = expiresAtMs;
+        }
+    }
+
+    private static final String[] SPECIAL_FENCE_KEYWORDS = new String[] {
+            "options", "next", "openui", "ui"
+    };
 
     private static final class MessageHolder {
         final String key;
@@ -222,10 +244,11 @@ public final class ChatScreen extends FrameLayout {
         LinearLayout thinkingBodyWrap;
         TextView thinkingBodyTv;
         TextView thinkingPreviewTv;
+        String lastThinkingRendered = "";
         LinearLayout toolsContainer;
         LinearLayout proseContainer;
         LinearLayout streamingBlocksContainer;
-        int lastStreamingCommittedHash = 0;
+        String lastCommittedText = "";
         TextView streamingPlaceholderTv;
         TextView streamingTailTv;
         TextView streamingInteractiveHintTv;
@@ -245,10 +268,11 @@ public final class ChatScreen extends FrameLayout {
             thinkingBodyWrap = null;
             thinkingBodyTv = null;
             thinkingPreviewTv = null;
+            lastThinkingRendered = "";
             toolsContainer = null;
             proseContainer = null;
             streamingBlocksContainer = null;
-            lastStreamingCommittedHash = 0;
+            lastCommittedText = "";
             streamingPlaceholderTv = null;
             streamingTailTv = null;
             streamingInteractiveHintTv = null;
@@ -260,10 +284,52 @@ public final class ChatScreen extends FrameLayout {
 
     private final Host host;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService mediaExportExecutor = Executors.newSingleThreadExecutor(new ThreadFactory() {
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "clarvy-media-export");
+            t.setDaemon(true);
+            return t;
+        }
+    });
     private final LruCache<String, MarkdownParser.ParsedAssistant> parsedCache =
             new LruCache<String, MarkdownParser.ParsedAssistant>(120);
-    private final LruCache<String, String> signedMediaCache =
-            new LruCache<String, String>(120);
+    private final LruCache<String, SignedMediaEntry> signedMediaCache =
+            new LruCache<String, SignedMediaEntry>(120);
+    private boolean scrollBottomPending = false;
+    private boolean pendingScrollSmooth = false;
+    private final Runnable scrollBottomRunnable = new Runnable() {
+        @Override
+        public void run() {
+            scrollBottomPending = false;
+            boolean smooth = pendingScrollSmooth;
+            pendingScrollSmooth = false;
+            if (feedScroll == null) {
+                return;
+            }
+            View child = feedScroll.getChildAt(0);
+            if (child == null) {
+                return;
+            }
+            int target = Math.max(0, child.getBottom() - feedScroll.getHeight());
+            if (smooth) {
+                feedScroll.smoothScrollTo(0, target);
+            } else {
+                feedScroll.scrollTo(0, target);
+            }
+        }
+    };
+
+    public void clearTransientCaches() {
+        parsedCache.evictAll();
+        signedMediaCache.evictAll();
+    }
+
+    public void shutdown() {
+        mainHandler.removeCallbacksAndMessages(null);
+        clearTransientCaches();
+        mediaExportExecutor.shutdownNow();
+    }
     private final Map<String, Map<String, Set<String>>> pendingMultiPermissionAnswers =
             new HashMap<String, Map<String, Set<String>>>();
     private final Map<String, Map<String, String>> pendingOtherPermissionAnswers =
@@ -480,15 +546,38 @@ public final class ChatScreen extends FrameLayout {
         loadEarlierBtn.setVisibility(GONE);
         loadEarlierBtn.setGravity(Gravity.CENTER);
         loadEarlierBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        loadEarlierBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        loadEarlierBtn.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
         loadEarlierBtn.setPadding(ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 7),
                 ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 7));
         loadEarlierBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
                 ThemePalette.hapticLight(v);
+                final View scrollChild = feedScroll != null ? feedScroll.getChildAt(0) : null;
+                final int oldContentH = scrollChild != null ? scrollChild.getHeight() : 0;
+                final int oldScrollY = feedScroll != null ? feedScroll.getScrollY() : 0;
                 visibleTailLimit += MESSAGE_WINDOW_STEP;
                 renderMessages(false);
+                if (feedScroll != null && scrollChild != null && oldContentH > 0) {
+                    final ViewTreeObserver vto = feedScroll.getViewTreeObserver();
+                    if (vto != null && vto.isAlive()) {
+                        vto.addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                            @Override
+                            public boolean onPreDraw() {
+                                ViewTreeObserver curVto = feedScroll.getViewTreeObserver();
+                                if (curVto != null && curVto.isAlive()) {
+                                    curVto.removeOnPreDrawListener(this);
+                                }
+                                int newContentH = scrollChild.getHeight();
+                                int deltaH = newContentH - oldContentH;
+                                if (deltaH > 0) {
+                                    feedScroll.scrollTo(0, oldScrollY + deltaH);
+                                }
+                                return true;
+                            }
+                        });
+                    }
+                }
             }
         });
         LinearLayout.LayoutParams leLp = new LinearLayout.LayoutParams(
@@ -738,7 +827,7 @@ public final class ChatScreen extends FrameLayout {
         TextView welcome = new TextView(ctx);
         welcome.setText(R.string.chat_empty_title);
         welcome.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
-        welcome.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        welcome.setTypeface(ThemePalette.FONT_SANS_BOLD);
         welcome.setTextColor(palette.fg);
         welcome.setGravity(Gravity.CENTER);
         emptyStateContainer.addView(welcome);
@@ -792,7 +881,7 @@ public final class ChatScreen extends FrameLayout {
             TextView t = new TextView(ctx);
             t.setText(title);
             t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-            t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            t.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
             t.setTextColor(palette.fg);
             card.addView(t);
 
@@ -891,7 +980,7 @@ public final class ChatScreen extends FrameLayout {
                 stroke1, rFull, palette.active));
         deepThinkIcon.setColorFilter(active ? palette.accent : palette.faint, PorterDuff.Mode.SRC_IN);
         deepThinkText.setTextColor(active ? palette.accent : palette.muted);
-        deepThinkText.setTypeface(Typeface.create("sans-serif-medium", active ? Typeface.BOLD : Typeface.NORMAL));
+        deepThinkText.setTypeface(active ? ThemePalette.FONT_SANS_BOLD : ThemePalette.FONT_SANS_MEDIUM);
     }
 
     public String getCurrentModelDisplayName() {
@@ -1453,6 +1542,7 @@ public final class ChatScreen extends FrameLayout {
         bodyTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         bodyTv.setTextColor(palette.muted);
         bodyTv.setLineSpacing(0f, 1.55f);
+        bodyTv.setText("", TextView.BufferType.EDITABLE);
         bodyWrap.addView(bodyTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
         TextView previewTv = new TextView(ctx);
@@ -1505,7 +1595,8 @@ public final class ChatScreen extends FrameLayout {
         proseContainer.addView(committedBlocks, new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         holder.streamingBlocksContainer = committedBlocks;
-        holder.lastStreamingCommittedHash = 0;
+        holder.lastCommittedText = "";
+        holder.lastThinkingRendered = "";
 
         TextView tailTv = new TextView(ctx);
         tailTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
@@ -1581,7 +1672,18 @@ public final class ChatScreen extends FrameLayout {
                 holder.thinkingChevIv.setImageResource(expanded ? R.drawable.ic_chevron_down : R.drawable.ic_chevron_right);
                 if (expanded) {
                     holder.thinkingBodyWrap.setVisibility(VISIBLE);
-                    holder.thinkingBodyTv.setText(cleanThinking);
+                    if (!cleanThinking.equals(holder.lastThinkingRendered)) {
+                        Editable ed = holder.thinkingBodyTv.getEditableText();
+                        if (ed != null
+                                && holder.lastThinkingRendered.length() > 0
+                                && cleanThinking.length() > holder.lastThinkingRendered.length()
+                                && cleanThinking.startsWith(holder.lastThinkingRendered)) {
+                            ed.append(cleanThinking, holder.lastThinkingRendered.length(), cleanThinking.length());
+                        } else {
+                            holder.thinkingBodyTv.setText(cleanThinking, TextView.BufferType.EDITABLE);
+                        }
+                        holder.lastThinkingRendered = cleanThinking;
+                    }
                     holder.thinkingPreviewTv.setVisibility(GONE);
                 } else {
                     holder.thinkingBodyWrap.setVisibility(GONE);
@@ -1608,23 +1710,39 @@ public final class ChatScreen extends FrameLayout {
                 if (holder.streamingBlocksContainer != null) {
                     if (!committed.isEmpty()) {
                         holder.streamingBlocksContainer.setVisibility(VISIBLE);
-                        int hCode = committed.length() * 31 + committed.hashCode();
-                        if (hCode != holder.lastStreamingCommittedHash) {
-                            holder.lastStreamingCommittedHash = hCode;
-                            MarkdownParser.ParsedAssistant partialParsed = MarkdownParser.parse(committed);
-                            holder.streamingBlocksContainer.removeAllViews();
-                            if (partialParsed != null && partialParsed.blocks != null) {
-                                for (int bi = 0; bi < partialParsed.blocks.size(); bi++) {
-                                    View bv = buildMarkdownBlockView(partialParsed.blocks.get(bi));
-                                    if (bv != null) {
-                                        holder.streamingBlocksContainer.addView(bv);
+                        if (!committed.equals(holder.lastCommittedText)) {
+                            String prevCommitted = holder.lastCommittedText;
+                            if (!prevCommitted.isEmpty()
+                                    && committed.length() > prevCommitted.length()
+                                    && committed.startsWith(prevCommitted)) {
+                                // Monotonic block-boundary delta: append ONLY newly completed blocks (zero removeAllViews / image flicker)
+                                String deltaSlice = committed.substring(prevCommitted.length());
+                                MarkdownParser.ParsedAssistant deltaParsed = MarkdownParser.parse(deltaSlice);
+                                if (deltaParsed != null && deltaParsed.blocks != null) {
+                                    for (int bi = 0; bi < deltaParsed.blocks.size(); bi++) {
+                                        View bv = buildMarkdownBlockView(deltaParsed.blocks.get(bi));
+                                        if (bv != null) {
+                                            holder.streamingBlocksContainer.addView(bv);
+                                        }
+                                    }
+                                }
+                            } else {
+                                MarkdownParser.ParsedAssistant partialParsed = MarkdownParser.parse(committed);
+                                holder.streamingBlocksContainer.removeAllViews();
+                                if (partialParsed != null && partialParsed.blocks != null) {
+                                    for (int bi = 0; bi < partialParsed.blocks.size(); bi++) {
+                                        View bv = buildMarkdownBlockView(partialParsed.blocks.get(bi));
+                                        if (bv != null) {
+                                            holder.streamingBlocksContainer.addView(bv);
+                                        }
                                     }
                                 }
                             }
+                            holder.lastCommittedText = committed;
                         }
                     } else {
-                        if (holder.lastStreamingCommittedHash != 0) {
-                            holder.lastStreamingCommittedHash = 0;
+                        if (!holder.lastCommittedText.isEmpty()) {
+                            holder.lastCommittedText = "";
                             holder.streamingBlocksContainer.removeAllViews();
                         }
                         holder.streamingBlocksContainer.setVisibility(GONE);
@@ -1659,14 +1777,20 @@ public final class ChatScreen extends FrameLayout {
         if (displayProse == null || displayProse.isEmpty()) {
             return new String[] { "", "" };
         }
-        String[] lines = displayProse.split("\n", -1);
+        int totalLen = displayProse.length();
         boolean inFence = false;
         char fenceChar = '`';
         int fenceLen = 3;
-        int lastSplitLineIdx = -1;
+        int lastSplitOffset = -1;
 
-        for (int i = 0; i < lines.length; i++) {
-            String line = lines[i];
+        int pos = 0;
+        int lineIdx = 0;
+        while (pos <= totalLen) {
+            int nl = displayProse.indexOf('\n', pos);
+            int lineEnd = nl >= 0 ? nl : totalLen;
+            boolean hasMoreLines = nl >= 0;
+            String line = displayProse.substring(pos, lineEnd);
+
             if (!inFence) {
                 int p = 0;
                 int len = line.length();
@@ -1679,38 +1803,48 @@ public final class ChatScreen extends FrameLayout {
                     while (p + run < len && line.charAt(p + run) == ch) {
                         run++;
                     }
-                    if (run >= 3) {
+                    if (run >= 3 && (ch != '`' || line.indexOf('`', p + run) < 0)) {
                         inFence = true;
                         fenceChar = ch;
                         fenceLen = run;
+                        if (!hasMoreLines) break;
+                        pos = nl + 1;
+                        lineIdx++;
                         continue;
                     }
                 }
-                if (line.trim().isEmpty() && i > 0 && i < lines.length - 1) {
-                    lastSplitLineIdx = i;
+                if (isWhitespaceOnly(line) && lineIdx > 0 && hasMoreLines) {
+                    lastSplitOffset = lineEnd;
                 }
             } else if (isFenceCloseLine(line, fenceChar, fenceLen)) {
                 inFence = false;
-                if (i < lines.length - 1) {
-                    lastSplitLineIdx = i;
+                if (hasMoreLines) {
+                    lastSplitOffset = lineEnd;
                 }
             }
+            if (!hasMoreLines) {
+                break;
+            }
+            pos = nl + 1;
+            lineIdx++;
         }
 
-        if (lastSplitLineIdx < 0) {
+        if (lastSplitOffset < 0) {
             return new String[] { "", displayProse };
         }
-        StringBuilder committed = new StringBuilder();
-        for (int i = 0; i <= lastSplitLineIdx; i++) {
-            if (i > 0) committed.append('\n');
-            committed.append(lines[i]);
+        String committed = displayProse.substring(0, lastSplitOffset).trim();
+        String tail = (lastSplitOffset + 1 <= totalLen) ? displayProse.substring(lastSplitOffset + 1).trim() : "";
+        return new String[] { committed, tail };
+    }
+
+    private static boolean isWhitespaceOnly(String line) {
+        int len = line.length();
+        for (int i = 0; i < len; i++) {
+            if (line.charAt(i) > ' ') {
+                return false;
+            }
         }
-        StringBuilder tail = new StringBuilder();
-        for (int i = lastSplitLineIdx + 1; i < lines.length; i++) {
-            if (tail.length() > 0) tail.append('\n');
-            tail.append(lines[i]);
-        }
-        return new String[] { committed.toString().trim(), tail.toString().trim() };
+        return true;
     }
 
     /**
@@ -1720,17 +1854,24 @@ public final class ChatScreen extends FrameLayout {
         if (tail == null || tail.isEmpty()) {
             return "";
         }
-        String[] lines = tail.split("\n", -1);
         SpannableStringBuilder out = new SpannableStringBuilder();
         boolean inCode = false;
-        for (int i = 0; i < lines.length; i++) {
-            if (i > 0) {
+        int totalLen = tail.length();
+        int pos = 0;
+        int lineIdx = 0;
+        while (pos <= totalLen) {
+            int nl = tail.indexOf('\n', pos);
+            int lineEnd = nl >= 0 ? nl : totalLen;
+            String line = tail.substring(pos, lineEnd);
+            if (lineIdx > 0) {
                 out.append('\n');
             }
-            String line = lines[i];
             String trimmed = line.trim();
             if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
                 inCode = !inCode;
+                if (nl < 0) break;
+                pos = nl + 1;
+                lineIdx++;
                 continue;
             }
             if (inCode) {
@@ -1738,6 +1879,9 @@ public final class ChatScreen extends FrameLayout {
                 out.append(line);
                 out.setSpan(new TypefaceSpan("monospace"), s, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 out.setSpan(new RelativeSizeSpan(0.88f), s, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if (nl < 0) break;
+                pos = nl + 1;
+                lineIdx++;
                 continue;
             }
             // Heading line: ### Title
@@ -1752,6 +1896,9 @@ public final class ChatScreen extends FrameLayout {
                 float rel = hashes == 1 ? 1.28f : (hashes == 2 ? 1.16f : 1.07f);
                 out.setSpan(new StyleSpan(Typeface.BOLD), s, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 out.setSpan(new RelativeSizeSpan(rel), s, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if (nl < 0) break;
+                pos = nl + 1;
+                lineIdx++;
                 continue;
             }
             // Bullet list line: - item or * item
@@ -1759,6 +1906,9 @@ public final class ChatScreen extends FrameLayout {
                 out.append("• ");
                 String itemText = stripDanglingInlineMarkers(trimmed.substring(2));
                 out.append(parseInlineMarkdown(itemText).text);
+                if (nl < 0) break;
+                pos = nl + 1;
+                lineIdx++;
                 continue;
             }
             // Blockquote line
@@ -1766,9 +1916,17 @@ public final class ChatScreen extends FrameLayout {
                 int s = out.length();
                 out.append(parseInlineMarkdown(stripDanglingInlineMarkers(trimmed.substring(2))).text);
                 out.setSpan(new StyleSpan(Typeface.ITALIC), s, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if (nl < 0) break;
+                pos = nl + 1;
+                lineIdx++;
                 continue;
             }
             out.append(parseInlineMarkdown(stripDanglingInlineMarkers(line)).text);
+            if (nl < 0) {
+                break;
+            }
+            pos = nl + 1;
+            lineIdx++;
         }
         return out;
     }
@@ -1801,17 +1959,69 @@ public final class ChatScreen extends FrameLayout {
         if (raw == null || raw.isEmpty()) {
             return new StreamingSanitizeResult("", false);
         }
-        String normalized = raw.replace("\r\n", "\n").replace("\r", "\n");
-        String[] lines = normalized.split("\n", -1);
-        StringBuilder out = new StringBuilder(normalized.length());
+        int totalLen = raw.length();
+        StringBuilder out = new StringBuilder(totalLen);
         boolean inFence = false;
         char fenceChar = '`';
         int fenceLen = 3;
         boolean inSpecialFence = false;
         boolean suppressedInteractive = false;
 
-        for (int i = 0; i < lines.length; i++) {
-            String line = lines[i];
+        boolean hasCr = raw.indexOf('\r') >= 0;
+        int pos = 0;
+        boolean endedWithNewline = false;
+
+        while (pos <= totalLen) {
+            final String line;
+            final boolean isLastLine;
+            if (pos == totalLen) {
+                if (!endedWithNewline) {
+                    break;
+                }
+                line = "";
+                isLastLine = true;
+                pos = totalLen + 1;
+                endedWithNewline = false;
+            } else if (!hasCr) {
+                int nl = raw.indexOf('\n', pos);
+                if (nl < 0) {
+                    line = raw.substring(pos, totalLen);
+                    isLastLine = true;
+                    pos = totalLen + 1;
+                    endedWithNewline = false;
+                } else {
+                    line = raw.substring(pos, nl);
+                    isLastLine = false;
+                    pos = nl + 1;
+                    endedWithNewline = true;
+                }
+            } else {
+                int lineEnd = pos;
+                while (lineEnd < totalLen) {
+                    char ch = raw.charAt(lineEnd);
+                    if (ch == '\n' || ch == '\r') {
+                        break;
+                    }
+                    lineEnd++;
+                }
+                line = raw.substring(pos, lineEnd);
+                if (lineEnd >= totalLen) {
+                    isLastLine = true;
+                    pos = totalLen + 1;
+                    endedWithNewline = false;
+                } else if (raw.charAt(lineEnd) == '\r'
+                        && lineEnd + 1 < totalLen
+                        && raw.charAt(lineEnd + 1) == '\n') {
+                    isLastLine = false;
+                    pos = lineEnd + 2;
+                    endedWithNewline = true;
+                } else {
+                    isLastLine = false;
+                    pos = lineEnd + 1;
+                    endedWithNewline = true;
+                }
+            }
+
             if (!inFence) {
                 int p = 0;
                 int len = line.length();
@@ -1824,7 +2034,7 @@ public final class ChatScreen extends FrameLayout {
                     while (p + run < len && line.charAt(p + run) == ch) {
                         run++;
                     }
-                    if (run >= 3) {
+                    if (run >= 3 && (ch != '`' || line.indexOf('`', p + run) < 0)) {
                         String rest = line.substring(p + run).trim();
                         if (isSpecialStreamingFenceInfo(rest)) {
                             inFence = true;
@@ -1837,8 +2047,6 @@ public final class ChatScreen extends FrameLayout {
                             }
                             continue;
                         } else {
-                            // Check if it's an incomplete prefix like "```u", "```op", "```n" on the very last streaming line
-                            boolean isLastLine = (i == lines.length - 1);
                             String lowerRest = rest.toLowerCase(Locale.US);
                             if (isLastLine && !lowerRest.isEmpty()
                                     && ("ui".startsWith(lowerRest) || "openui".startsWith(lowerRest)
@@ -1886,7 +2094,7 @@ public final class ChatScreen extends FrameLayout {
             return false;
         }
         String lower = trimmedInfo.toLowerCase(Locale.US);
-        String[] keywords = new String[] { "options", "next", "openui", "ui" };
+        String[] keywords = SPECIAL_FENCE_KEYWORDS;
         for (int i = 0; i < keywords.length; i++) {
             String kw = keywords[i];
             if (lower.startsWith(kw)) {
@@ -2498,10 +2706,15 @@ public final class ChatScreen extends FrameLayout {
             cb.onSigned(trimmed);
             return;
         }
-        String cached = signedMediaCache.get(trimmed);
-        if (cached != null && !cached.isEmpty()) {
-            cb.onSigned(cached);
+        SignedMediaEntry cached = signedMediaCache.get(trimmed);
+        long now = System.currentTimeMillis();
+        if (cached != null && cached.signedUrl != null && !cached.signedUrl.isEmpty()
+                && now < cached.expiresAtMs - 30000L) {
+            cb.onSigned(cached.signedUrl);
             return;
+        }
+        if (cached != null) {
+            signedMediaCache.remove(trimmed);
         }
         if (host == null) {
             cb.onFailed();
@@ -2511,8 +2724,10 @@ public final class ChatScreen extends FrameLayout {
             @Override
             public void onSigned(String signedUrl) {
                 if (signedUrl != null && !signedUrl.trim().isEmpty()) {
-                    signedMediaCache.put(trimmed, signedUrl.trim());
-                    cb.onSigned(signedUrl.trim());
+                    String cleanUrl = signedUrl.trim();
+                    long expMs = inferSignedUrlExpiryMs(trimmed, cleanUrl);
+                    signedMediaCache.put(trimmed, new SignedMediaEntry(cleanUrl, expMs));
+                    cb.onSigned(cleanUrl);
                 } else {
                     cb.onFailed();
                 }
@@ -2523,6 +2738,45 @@ public final class ChatScreen extends FrameLayout {
                 cb.onFailed();
             }
         });
+    }
+
+    private static long inferSignedUrlExpiryMs(String rawPath, String signedUrl) {
+        long now = System.currentTimeMillis();
+        int q = signedUrl.indexOf('?');
+        if (q >= 0) {
+            String query = signedUrl.substring(q + 1);
+            int start = 0;
+            int n = query.length();
+            while (start <= n) {
+                int amp = query.indexOf('&', start);
+                int end = amp >= 0 ? amp : n;
+                int eq = query.indexOf('=', start);
+                if (eq > start && eq < end) {
+                    String k = query.substring(start, eq);
+                    if ("exp".equalsIgnoreCase(k) || "expires".equalsIgnoreCase(k)) {
+                        try {
+                            long v = Long.parseLong(query.substring(eq + 1, end).trim());
+                            if (v > 0L) {
+                                long ms = v < 100000000000L ? (v * 1000L) : v;
+                                if (ms > now + 35000L) {
+                                    return ms;
+                                }
+                            }
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                }
+                if (amp < 0) {
+                    break;
+                }
+                start = amp + 1;
+            }
+        }
+        String lower = rawPath.toLowerCase(Locale.US);
+        boolean streaming = lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".mov")
+                || lower.endsWith(".mp3") || lower.endsWith(".wav") || lower.endsWith(".m4a")
+                || lower.endsWith(".ogg") || lower.endsWith(".aac");
+        return now + (streaming ? (2L * 60L * 60L * 1000L) : (4L * 60L * 1000L));
     }
 
     private View buildImageThumbnailCard(final Models.MediaAttachment att, int maxW) {
@@ -2597,8 +2851,12 @@ public final class ChatScreen extends FrameLayout {
                                             Math.min(ThemePalette.dp(ctx, 240), computedH));
                                     ViewGroup.LayoutParams lp = frame.getLayoutParams();
                                     if (lp != null && lp.height != clampedH) {
+                                        boolean wasNearBottom = userNearBottom;
                                         lp.height = clampedH;
                                         frame.setLayoutParams(lp);
+                                        if (wasNearBottom) {
+                                            scrollToBottom(false);
+                                        }
                                     }
                                 }
                             } else {
@@ -2608,6 +2866,13 @@ public final class ChatScreen extends FrameLayout {
 
                         @Override
                         public void onFailed() {
+                            String rawKey = att.url != null ? att.url.trim() : "";
+                            if (!rawKey.isEmpty()) {
+                                signedMediaCache.remove(rawKey);
+                                if (host != null) {
+                                    host.onInvalidateSignedMediaUrl(rawKey);
+                                }
+                            }
                             spinner.setVisibility(GONE);
                             fallbackTv.setText("图片加载失败 · " + ((att.filename != null && !att.filename.isEmpty()) ? att.filename : "点击重试"));
                             fallbackTv.setVisibility(VISIBLE);
@@ -2670,7 +2935,7 @@ public final class ChatScreen extends FrameLayout {
         badgeTv.setText(badgeLabel);
         badgeTv.setGravity(Gravity.CENTER);
         badgeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        badgeTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        badgeTv.setTypeface(ThemePalette.FONT_SANS_BOLD);
         badgeTv.setTextColor(badgeColor);
         badgeTv.setBackground(ThemePalette.rounded(badgeBg, 0, 0, ThemePalette.dp(ctx, 8)));
         LinearLayout.LayoutParams ibLp = new LinearLayout.LayoutParams(
@@ -2686,7 +2951,7 @@ public final class ChatScreen extends FrameLayout {
         TextView nameTv = new TextView(ctx);
         nameTv.setText(fname);
         nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        nameTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        nameTv.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
         nameTv.setTextColor(palette.fg);
         nameTv.setSingleLine(true);
         nameTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
@@ -2997,7 +3262,7 @@ public final class ChatScreen extends FrameLayout {
         tv.setText(label);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         tv.setTextColor(0xFFFFFFFF);
-        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        tv.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
         pill.addView(tv);
         return pill;
     }
@@ -3005,7 +3270,10 @@ public final class ChatScreen extends FrameLayout {
     @SuppressWarnings("deprecation")
     private void saveBitmapToGallery(final Context ctx, final Bitmap bitmap, final String rawName) {
         final String safeName = sanitizeExportImageName(rawName);
-        new Thread(new Runnable() {
+        if (mediaExportExecutor.isShutdown()) {
+            return;
+        }
+        mediaExportExecutor.execute(new Runnable() {
             @Override
             public void run() {
                 boolean ok = false;
@@ -3047,12 +3315,15 @@ public final class ChatScreen extends FrameLayout {
                     }
                 });
             }
-        }).start();
+        });
     }
 
     private void shareBitmapViaProvider(final Context ctx, final Bitmap bitmap, final String rawName) {
         final String safeName = sanitizeExportImageName(rawName);
-        new Thread(new Runnable() {
+        if (mediaExportExecutor.isShutdown()) {
+            return;
+        }
+        mediaExportExecutor.execute(new Runnable() {
             @Override
             public void run() {
                 try {
@@ -3089,16 +3360,25 @@ public final class ChatScreen extends FrameLayout {
                     });
                 }
             }
-        }).start();
+        });
     }
 
     private static String sanitizeExportImageName(String raw) {
-        String base = (raw == null || raw.trim().isEmpty()) ? ("clarvy_" + System.currentTimeMillis()) : raw.trim();
-        base = base.replaceAll("[^A-Za-z0-9._-]", "_");
-        if (base.length() > 64) {
-            base = base.substring(0, 64);
+        String src = (raw == null || raw.trim().isEmpty()) ? ("clarvy_" + System.currentTimeMillis()) : raw.trim();
+        int max = Math.min(src.length(), 64);
+        StringBuilder sb = new StringBuilder(max + 4);
+        for (int i = 0; i < max; i++) {
+            char c = src.charAt(i);
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+                sb.append(c);
+            } else {
+                sb.append('_');
+            }
         }
-        if (!base.toLowerCase(Locale.US).endsWith(".jpg") && !base.toLowerCase(Locale.US).endsWith(".jpeg")) {
+        String base = sb.toString();
+        String lower = base.toLowerCase(Locale.US);
+        if (!lower.endsWith(".jpg") && !lower.endsWith(".jpeg")) {
             base = base + ".jpg";
         }
         return base;
@@ -3400,7 +3680,7 @@ public final class ChatScreen extends FrameLayout {
             TextView tv = new TextView(ctx);
             applyInlineText(tv, block.text);
             tv.setTextColor(palette.fg);
-            tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            tv.setTypeface(ThemePalette.FONT_SANS_BOLD);
             float sizeSp = block.level == 1 ? 20f : (block.level == 2 ? 18f : 16f);
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp);
             tv.setLineSpacing(0f, 1.32f);
@@ -3454,14 +3734,7 @@ public final class ChatScreen extends FrameLayout {
 
             List<String> items = block.items;
             if ((items == null || items.isEmpty()) && block.text != null && !block.text.isEmpty()) {
-                items = new ArrayList<String>();
-                String[] lines = block.text.split("\n");
-                for (int i = 0; i < lines.length; i++) {
-                    String ln = lines[i].trim();
-                    if (!ln.isEmpty()) {
-                        items.add(ln);
-                    }
-                }
+                items = splitNonEmptyTrimmed(block.text, '\n');
             }
             if (items != null) {
                 int startNum = block.startNumber > 0 ? block.startNumber : 1;
@@ -3598,7 +3871,7 @@ public final class ChatScreen extends FrameLayout {
             TextView titleTv = new TextView(ctx);
             titleTv.setText(title.trim());
             titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            titleTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            titleTv.setTypeface(ThemePalette.FONT_SANS_BOLD);
             titleTv.setTextColor(palette.fg);
             titleTv.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10),
                     ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 8));
@@ -3642,7 +3915,7 @@ public final class ChatScreen extends FrameLayout {
                 TextView cell = new TextView(ctx);
                 applyInlineText(cell, val);
                 cell.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-                cell.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                cell.setTypeface(ThemePalette.FONT_SANS_BOLD);
                 cell.setTextColor(palette.fg);
                 cell.setMaxWidth(maxCellW);
                 cell.setPadding(padH, padV, padH, padV);
@@ -3816,7 +4089,7 @@ public final class ChatScreen extends FrameLayout {
             TextView tTv = new TextView(ctx);
             applyInlineText(tTv, title);
             tTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            tTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            tTv.setTypeface(ThemePalette.FONT_SANS_BOLD);
             tTv.setTextColor(titleColor);
             inner.addView(tTv);
         }
@@ -3894,7 +4167,7 @@ public final class ChatScreen extends FrameLayout {
             TextView tTv = new TextView(ctx);
             tTv.setText(title);
             tTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            tTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            tTv.setTypeface(ThemePalette.FONT_SANS_BOLD);
             tTv.setTextColor(palette.fg);
             tTv.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10),
                     ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 8));
@@ -3967,7 +4240,7 @@ public final class ChatScreen extends FrameLayout {
             TextView tTv = new TextView(ctx);
             tTv.setText(title);
             tTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            tTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            tTv.setTypeface(ThemePalette.FONT_SANS_BOLD);
             tTv.setTextColor(palette.fg);
             LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
                     LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
@@ -4030,7 +4303,7 @@ public final class ChatScreen extends FrameLayout {
                 TextView vTv = new TextView(ctx);
                 vTv.setText(unit.isEmpty() ? valStr : (valStr + " " + unit));
                 vTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
-                vTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                vTv.setTypeface(ThemePalette.FONT_SANS_BOLD);
                 vTv.setTextColor(palette.fg);
                 ThemePalette.applyTnum(vTv);
                 LinearLayout.LayoutParams vLp = new LinearLayout.LayoutParams(
@@ -4110,7 +4383,7 @@ public final class ChatScreen extends FrameLayout {
             TextView tTv = new TextView(ctx);
             tTv.setText(title);
             tTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
-            tTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            tTv.setTypeface(ThemePalette.FONT_SANS_BOLD);
             tTv.setTextColor(palette.fg);
             LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
                     LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
@@ -4154,7 +4427,7 @@ public final class ChatScreen extends FrameLayout {
             badge.setText(done ? "✓" : String.valueOf(i + 1));
             badge.setGravity(Gravity.CENTER);
             badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-            badge.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            badge.setTypeface(ThemePalette.FONT_SANS_BOLD);
             ThemePalette.applyTnum(badge);
             badge.setTextColor(done ? 0xFFFFFFFF : palette.accent);
             badge.setBackground(ThemePalette.circle(
@@ -4193,7 +4466,7 @@ public final class ChatScreen extends FrameLayout {
                 TextView stTv = new TextView(ctx);
                 applyInlineText(stTv, stepTitle);
                 stTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-                stTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+                stTv.setTypeface(ThemePalette.FONT_SANS_BOLD);
                 stTv.setTextColor(palette.fg);
                 rightCol.addView(stTv);
             }
@@ -4239,7 +4512,7 @@ public final class ChatScreen extends FrameLayout {
             TextView tTv = new TextView(ctx);
             tTv.setText(title);
             tTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
-            tTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            tTv.setTypeface(ThemePalette.FONT_SANS_BOLD);
             tTv.setTextColor(palette.fg);
             LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
                     LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
@@ -4280,7 +4553,7 @@ public final class ChatScreen extends FrameLayout {
             TextView ctTv = new TextView(ctx);
             applyInlineText(ctTv, cTitle);
             ctTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
-            ctTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            ctTv.setTypeface(ThemePalette.FONT_SANS_BOLD);
             ctTv.setTextColor(palette.fg);
             headRow.addView(ctTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
@@ -4458,7 +4731,7 @@ public final class ChatScreen extends FrameLayout {
         TextView titleTv = new TextView(ctx);
         titleTv.setText(displayTitle);
         titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        titleTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        titleTv.setTypeface(ThemePalette.FONT_SANS_BOLD);
         titleTv.setTextColor(palette.fg);
         textCol.addView(titleTv);
 
@@ -4479,7 +4752,7 @@ public final class ChatScreen extends FrameLayout {
         openBtn.setText("前往查看");
         openBtn.setGravity(Gravity.CENTER);
         openBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        openBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        openBtn.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
         openBtn.setTextColor(palette.accent);
         openBtn.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 9),
                 ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 9));
@@ -4756,7 +5029,7 @@ public final class ChatScreen extends FrameLayout {
             TextView qTv = new TextView(ctx);
             qTv.setText(group.question.trim());
             qTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            qTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            qTv.setTypeface(ThemePalette.FONT_SANS_BOLD);
             qTv.setTextColor(palette.fg);
             LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(
                     LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
@@ -4836,7 +5109,7 @@ public final class ChatScreen extends FrameLayout {
             submitBtn.setText(R.string.action_submit);
             submitBtn.setGravity(Gravity.CENTER);
             submitBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-            submitBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            submitBtn.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
             boolean enabled = !activeSelections.isEmpty();
             submitBtn.setTextColor(enabled ? palette.primaryFg : palette.faint);
             submitBtn.setBackground(ThemePalette.rippleRounded(
@@ -4923,7 +5196,7 @@ public final class ChatScreen extends FrameLayout {
         TextView titleTv = new TextView(ctx);
         titleTv.setText(perm.isAskUserQuestion ? "需要你做出选择" : "需要你的确认");
         titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        titleTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        titleTv.setTypeface(ThemePalette.FONT_SANS_BOLD);
         titleTv.setTextColor(palette.fg);
         titleRow.addView(titleTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
@@ -4985,12 +5258,9 @@ public final class ChatScreen extends FrameLayout {
                     pickedSet = new LinkedHashSet<String>();
                     String existing = currentAnswers.get(qKey);
                     if (isMulti && existing != null && !existing.trim().isEmpty()) {
-                        String[] parts = existing.split(",");
-                        for (int pi = 0; pi < parts.length; pi++) {
-                            String trimmedPart = parts[pi].trim();
-                            if (!trimmedPart.isEmpty()) {
-                                pickedSet.add(trimmedPart);
-                            }
+                        List<String> parts = splitNonEmptyTrimmed(existing, ',');
+                        for (int pi = 0; pi < parts.size(); pi++) {
+                            pickedSet.add(parts.get(pi));
                         }
                     }
                     currentMulti.put(qKey, pickedSet);
@@ -5269,7 +5539,7 @@ public final class ChatScreen extends FrameLayout {
         btn.setText(text);
         btn.setGravity(Gravity.CENTER);
         btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        btn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        btn.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
         if (primary) {
             btn.setTextColor(palette.primaryFg);
             btn.setBackground(ThemePalette.rippleRounded(
@@ -5324,14 +5594,15 @@ public final class ChatScreen extends FrameLayout {
             TextView t = new TextView(ctx);
             t.setText(displayTitle);
             t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-            t.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            t.setTypeface(ThemePalette.FONT_SANS_BOLD);
             t.setTextColor(accentColor);
             card.addView(t);
         }
         TextView m = new TextView(ctx);
+        String errCode = msg != null ? msg.errorCode : "";
         m.setText(isRestart
                 ? ((message != null && !message.trim().isEmpty()) ? message.trim() : "已有进度已保留，可点按下方继续完成剩余内容。")
-                : HumanCopy.friendlyError(0, "", message));
+                : HumanCopy.friendlyError(0, errCode, message));
         m.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         m.setTextColor(palette.fg);
         LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(
@@ -5343,7 +5614,7 @@ public final class ChatScreen extends FrameLayout {
             TextView retryBtn = new TextView(ctx);
             retryBtn.setText(isRestart ? "从断点继续" : "重试");
             retryBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-            retryBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            retryBtn.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
             retryBtn.setTextColor(accentColor);
             retryBtn.setGravity(Gravity.CENTER);
             retryBtn.setPadding(ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 6),
@@ -5446,7 +5717,7 @@ public final class ChatScreen extends FrameLayout {
             if (c == '[') {
                 int closeBracket = src.indexOf(']', i + 1);
                 if (closeBracket > i + 1 && closeBracket + 1 < n && src.charAt(closeBracket + 1) == '(') {
-                    int closeParen = src.indexOf(')', closeBracket + 2);
+                    int closeParen = findBalancedCloseParen(src, closeBracket + 2);
                     if (closeParen > closeBracket + 2) {
                         String label = src.substring(i + 1, closeBracket);
                         final String url = src.substring(closeBracket + 2, closeParen).trim();
@@ -5588,13 +5859,10 @@ public final class ChatScreen extends FrameLayout {
         Context ctx = getContext();
         int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
         float rFull = ThemePalette.dp(ctx, 999);
-        String[] parts = rawSuggestion.trim().split("\n");
+        List<String> parts = splitNonEmptyTrimmed(rawSuggestion.trim(), '\n');
         int added = 0;
-        for (int i = 0; i < parts.length; i++) {
-            final String chipText = parts[i].trim();
-            if (chipText.isEmpty()) {
-                continue;
-            }
+        for (int i = 0; i < parts.size(); i++) {
+            final String chipText = parts.get(i);
             TextView chip = new TextView(ctx);
             chip.setText("↳ " + chipText);
             chip.setSingleLine(true);
@@ -5918,7 +6186,7 @@ public final class ChatScreen extends FrameLayout {
         TextView tv = new TextView(ctx);
         tv.setText(label);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        tv.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
         tv.setTextColor(palette.fg);
         tile.addView(tv);
 
@@ -6007,7 +6275,7 @@ public final class ChatScreen extends FrameLayout {
         TextView header = new TextView(ctx);
         header.setText("选择模型");
         header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        header.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        header.setTypeface(ThemePalette.FONT_SANS_BOLD);
         header.setTextColor(palette.fg);
         LinearLayout.LayoutParams hdrLp = new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
@@ -6065,7 +6333,7 @@ public final class ChatScreen extends FrameLayout {
                 nameTv.setText(name);
                 nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
                 nameTv.setTextColor(active ? palette.accent : (m.locked ? palette.faint : palette.fg));
-                nameTv.setTypeface(Typeface.create("sans-serif-medium", active ? Typeface.BOLD : Typeface.NORMAL));
+                nameTv.setTypeface(active ? ThemePalette.FONT_SANS_BOLD : ThemePalette.FONT_SANS_MEDIUM);
                 textCol.addView(nameTv);
 
                 StringBuilder tags = new StringBuilder();
@@ -6196,21 +6464,16 @@ public final class ChatScreen extends FrameLayout {
     }
 
     public void scrollToBottom(final boolean smooth) {
-        feedScroll.post(new Runnable() {
-            @Override
-            public void run() {
-                View child = feedScroll.getChildAt(0);
-                if (child == null) {
-                    return;
-                }
-                int target = Math.max(0, child.getBottom() - feedScroll.getHeight());
-                if (smooth) {
-                    feedScroll.smoothScrollTo(0, target);
-                } else {
-                    feedScroll.scrollTo(0, target);
-                }
-            }
-        });
+        if (feedScroll == null) {
+            return;
+        }
+        if (smooth) {
+            pendingScrollSmooth = true;
+        }
+        if (!scrollBottomPending) {
+            scrollBottomPending = true;
+            feedScroll.post(scrollBottomRunnable);
+        }
     }
 
     private void copyTextToClipboard(String text) {
@@ -6244,20 +6507,70 @@ public final class ChatScreen extends FrameLayout {
         return idx >= 0 ? trimmed.substring(idx + 1).trim() : trimmed;
     }
 
+    private static int findBalancedCloseParen(String src, int start) {
+        int n = src.length();
+        int depth = 1;
+        for (int i = start; i < n; i++) {
+            char ch = src.charAt(i);
+            if (ch == '\n' || ch == '\r') {
+                return -1;
+            }
+            if (ch == '\\' && i + 1 < n) {
+                i++;
+                continue;
+            }
+            if (ch == '(') {
+                depth++;
+            } else if (ch == ')') {
+                depth--;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static List<String> splitNonEmptyTrimmed(String src, char sep) {
+        List<String> out = new ArrayList<String>();
+        if (src == null || src.isEmpty()) {
+            return out;
+        }
+        int n = src.length();
+        int pos = 0;
+        while (pos <= n) {
+            int idx = src.indexOf(sep, pos);
+            int end = idx >= 0 ? idx : n;
+            String part = src.substring(pos, end).trim();
+            if (!part.isEmpty()) {
+                out.add(part);
+            }
+            if (idx < 0) {
+                break;
+            }
+            pos = idx + 1;
+        }
+        return out;
+    }
+
     private static String truncateLines(String src, int maxLines, int maxChars) {
         if (src == null) return "";
         String s = src.length() > maxChars ? src.substring(0, maxChars) + "..." : src;
-        String[] lines = s.split("\n");
-        if (lines.length <= maxLines) {
-            return s;
+        int len = s.length();
+        int lineCount = 1;
+        int pos = 0;
+        while (pos < len) {
+            int nl = s.indexOf('\n', pos);
+            if (nl < 0) {
+                return s;
+            }
+            if (lineCount >= maxLines) {
+                return s.substring(0, nl) + "\n...";
+            }
+            lineCount++;
+            pos = nl + 1;
         }
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < maxLines; i++) {
-            if (i > 0) sb.append("\n");
-            sb.append(lines[i]);
-        }
-        sb.append("\n...");
-        return sb.toString();
+        return s;
     }
 
     private static String formatDurationMs(long ms) {

@@ -7,17 +7,19 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.LruCache;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.nio.charset.Charset;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 public final class AuthImageLoader {
@@ -32,6 +34,7 @@ public final class AuthImageLoader {
     private static final int DEFAULT_MAX_DIMENSION_PX = 1080;
     private static final long MAX_DISK_CACHE_BYTES = 32L * 1024L * 1024L;
     private static final int MAX_DISK_CACHE_FILES = 240;
+    private static final int PRUNE_EVERY_N_WRITES = 16;
 
     private final ClarvyApiClient api;
     private final File diskCacheDir;
@@ -39,7 +42,12 @@ public final class AuthImageLoader {
     private final ExecutorService executor;
     private final Handler mainHandler;
     private final Object diskLock = new Object();
+    private final Object inFlightLock = new Object();
+    private final Map<String, List<ImageCallback>> inFlight = new HashMap<String, List<ImageCallback>>();
     private final AtomicLong cacheGeneration = new AtomicLong(0L);
+    private final AtomicInteger writesSincePrune = new AtomicInteger(0);
+    private final AtomicLong tmpSeq = new AtomicLong(0L);
+    private volatile boolean shutdownCalled = false;
 
     public AuthImageLoader(Context ctx, ClarvyApiClient api) {
         this.api = api;
@@ -77,14 +85,16 @@ public final class AuthImageLoader {
         if (cb == null) {
             return;
         }
-        if (urlOrPath == null || urlOrPath.trim().length() == 0 || api == null) {
+        if (shutdownCalled || urlOrPath == null || urlOrPath.trim().length() == 0 || api == null) {
             dispatchFailed(cb);
             return;
         }
 
         final String trimmed = urlOrPath.trim();
         final int targetMaxDim = maxDimensionPx > 0 ? maxDimensionPx : DEFAULT_MAX_DIMENSION_PX;
-        final String memKey = trimmed + "@" + targetMaxDim;
+        final String origin = api.getBaseUrl();
+        final String diskKey = origin + "|" + trimmed;
+        final String memKey = diskKey + "@" + targetMaxDim;
 
         Bitmap cached = memoryCache.get(memKey);
         if (cached != null && !cached.isRecycled()) {
@@ -92,72 +102,154 @@ public final class AuthImageLoader {
             return;
         }
 
-        final long gen = cacheGeneration.get();
-        executor.execute(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    Bitmap memAgain = memoryCache.get(memKey);
-                    if (memAgain != null && !memAgain.isRecycled()) {
-                        dispatchLoaded(cb, memAgain);
-                        return;
-                    }
-
-                    byte[] rawBytes = readFromDiskCache(trimmed);
-                    boolean fromNetwork = false;
-                    if (rawBytes == null || rawBytes.length == 0) {
-                        rawBytes = api.fetchBytesAuthenticated(trimmed);
-                        fromNetwork = true;
-                    }
-                    if (rawBytes == null || rawBytes.length == 0) {
-                        dispatchFailed(cb);
-                        return;
-                    }
-
-                    Bitmap decoded = decodeSampledBitmap(rawBytes, targetMaxDim);
-                    if (decoded == null) {
-                        if (!fromNetwork) {
-                            deleteDiskCacheEntry(trimmed);
-                        }
-                        dispatchFailed(cb);
-                        return;
-                    }
-
-                    if (cacheGeneration.get() == gen) {
-                        if (fromNetwork) {
-                            writeToDiskCache(trimmed, rawBytes);
-                        }
-                        memoryCache.put(memKey, decoded);
-                    }
-                    dispatchLoaded(cb, decoded);
-                } catch (Throwable t) {
-                    dispatchFailed(cb);
-                }
+        synchronized (inFlightLock) {
+            List<ImageCallback> waiters = inFlight.get(memKey);
+            if (waiters != null) {
+                waiters.add(cb);
+                return;
             }
-        });
-    }
+            waiters = new ArrayList<ImageCallback>(2);
+            waiters.add(cb);
+            inFlight.put(memKey, waiters);
+        }
 
-    public void clearCache() {
-        cacheGeneration.incrementAndGet();
-        memoryCache.evictAll();
-        executor.execute(new Runnable() {
-            @Override
-            public void run() {
-                synchronized (diskLock) {
-                    if (diskCacheDir != null && diskCacheDir.isDirectory()) {
-                        File[] files = diskCacheDir.listFiles();
-                        if (files != null) {
-                            for (int i = 0; i < files.length; i++) {
-                                File f = files[i];
-                                if (f != null && f.isFile()) {
-                                    f.delete();
+        final long gen = cacheGeneration.get();
+        try {
+            executor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    Bitmap resultBitmap = null;
+                    try {
+                        Bitmap memAgain = memoryCache.get(memKey);
+                        if (memAgain != null && !memAgain.isRecycled()) {
+                            resultBitmap = memAgain;
+                        } else {
+                            File diskFile = getDiskCacheFile(diskKey);
+                            boolean fromNetwork = false;
+                            if (diskFile != null) {
+                                boolean diskHit = false;
+                                synchronized (diskLock) {
+                                    if (diskFile.isFile() && diskFile.length() > 0L) {
+                                        diskHit = true;
+                                        diskFile.setLastModified(System.currentTimeMillis());
+                                    }
+                                }
+                                if (diskHit) {
+                                    resultBitmap = decodeSampledBitmapFromFile(diskFile, targetMaxDim);
+                                    if (resultBitmap == null) {
+                                        deleteDiskCacheEntry(diskKey);
+                                    }
+                                }
+                                if (resultBitmap == null) {
+                                    fromNetwork = true;
+                                    if (diskCacheDir != null && !diskCacheDir.exists()) {
+                                        synchronized (diskLock) {
+                                            if (!diskCacheDir.exists()) {
+                                                diskCacheDir.mkdirs();
+                                            }
+                                        }
+                                    }
+                                    File tmpFile = new File(diskCacheDir,
+                                            diskFile.getName() + "." + tmpSeq.incrementAndGet() + ".tmp");
+                                    boolean ok = api.downloadToFileAuthenticated(trimmed, tmpFile);
+                                    if (ok && tmpFile.isFile() && tmpFile.length() > 0L) {
+                                        File committed = commitTempFile(tmpFile, diskFile, gen);
+                                        if (committed != null && committed.isFile()) {
+                                            resultBitmap = decodeSampledBitmapFromFile(committed, targetMaxDim);
+                                            if (resultBitmap == null) {
+                                                deleteDiskCacheEntry(diskKey);
+                                            }
+                                        } else {
+                                            resultBitmap = decodeSampledBitmapFromFile(tmpFile, targetMaxDim);
+                                            tmpFile.delete();
+                                        }
+                                    } else {
+                                        tmpFile.delete();
+                                    }
+                                }
+                            } else {
+                                byte[] rawBytes = api.fetchBytesAuthenticated(trimmed);
+                                if (rawBytes != null && rawBytes.length > 0) {
+                                    resultBitmap = decodeSampledBitmap(rawBytes, targetMaxDim);
+                                }
+                            }
+
+                            if (resultBitmap != null && cacheGeneration.get() == gen) {
+                                memoryCache.put(memKey, resultBitmap);
+                            } else if (fromNetwork && resultBitmap == null) {
+                                deleteDiskCacheEntry(diskKey);
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                        resultBitmap = null;
+                    } finally {
+                        List<ImageCallback> callbacks;
+                        synchronized (inFlightLock) {
+                            callbacks = inFlight.remove(memKey);
+                        }
+                        if (callbacks != null) {
+                            for (int i = 0; i < callbacks.size(); i++) {
+                                ImageCallback waiter = callbacks.get(i);
+                                if (resultBitmap != null && !resultBitmap.isRecycled()) {
+                                    dispatchLoaded(waiter, resultBitmap);
+                                } else {
+                                    dispatchFailed(waiter);
                                 }
                             }
                         }
                     }
                 }
+            });
+        } catch (Throwable rejected) {
+            List<ImageCallback> callbacks;
+            synchronized (inFlightLock) {
+                callbacks = inFlight.remove(memKey);
             }
-        });
+            if (callbacks != null) {
+                for (int i = 0; i < callbacks.size(); i++) {
+                    dispatchFailed(callbacks.get(i));
+                }
+            }
+        }
+    }
+
+    public void clearCache() {
+        cacheGeneration.incrementAndGet();
+        memoryCache.evictAll();
+        if (shutdownCalled) {
+            return;
+        }
+        try {
+            executor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    synchronized (diskLock) {
+                        if (diskCacheDir != null && diskCacheDir.isDirectory()) {
+                            File[] files = diskCacheDir.listFiles();
+                            if (files != null) {
+                                for (int i = 0; i < files.length; i++) {
+                                    File f = files[i];
+                                    if (f != null && f.isFile()) {
+                                        f.delete();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public void shutdown() {
+        shutdownCalled = true;
+        cacheGeneration.incrementAndGet();
+        memoryCache.evictAll();
+        synchronized (inFlightLock) {
+            inFlight.clear();
+        }
+        executor.shutdownNow();
     }
 
     private void dispatchLoaded(final ImageCallback cb, final Bitmap bitmap) {
@@ -183,6 +275,40 @@ public final class AuthImageLoader {
                     cb.onFailed();
                 }
             });
+        }
+    }
+
+    private static Bitmap decodeSampledBitmapFromFile(File file, int maxDimensionPx) {
+        if (file == null || !file.isFile()) {
+            return null;
+        }
+        String path = file.getAbsolutePath();
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(path, bounds);
+
+        int rawW = bounds.outWidth;
+        int rawH = bounds.outHeight;
+        if (rawW <= 0 || rawH <= 0) {
+            return null;
+        }
+
+        int sampleSize = computeInSampleSize(rawW, rawH, maxDimensionPx);
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inJustDecodeBounds = false;
+        opts.inSampleSize = sampleSize;
+        opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+
+        try {
+            return BitmapFactory.decodeFile(path, opts);
+        } catch (OutOfMemoryError oom) {
+            try {
+                opts.inSampleSize = Math.max(2, sampleSize * 2);
+                opts.inPreferredConfig = Bitmap.Config.RGB_565;
+                return BitmapFactory.decodeFile(path, opts);
+            } catch (OutOfMemoryError ignored) {
+                return null;
+            }
         }
     }
 
@@ -238,73 +364,34 @@ public final class AuthImageLoader {
         return new File(diskCacheDir, sha256Hex(key) + ".img");
     }
 
-    private byte[] readFromDiskCache(String key) {
-        File file = getDiskCacheFile(key);
-        if (file == null) {
+    private File commitTempFile(File tmp, File target, long gen) {
+        if (tmp == null || target == null || cacheGeneration.get() != gen) {
+            if (tmp != null) {
+                tmp.delete();
+            }
             return null;
         }
         synchronized (diskLock) {
-            if (!file.isFile()) {
+            if (cacheGeneration.get() != gen) {
+                tmp.delete();
                 return null;
             }
-            FileInputStream fis = null;
             try {
-                fis = new FileInputStream(file);
-                ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = fis.read(buf)) != -1) {
-                    baos.write(buf, 0, n);
-                }
-                file.setLastModified(System.currentTimeMillis());
-                return baos.toByteArray();
-            } catch (Exception e) {
-                return null;
-            } finally {
-                if (fis != null) {
-                    try {
-                        fis.close();
-                    } catch (Exception ignored) {
-                    }
-                }
-            }
-        }
-    }
-
-    private void writeToDiskCache(String key, byte[] data) {
-        File target = getDiskCacheFile(key);
-        if (target == null || data == null || data.length == 0) {
-            return;
-        }
-        synchronized (diskLock) {
-            try {
-                if (!diskCacheDir.exists()) {
-                    diskCacheDir.mkdirs();
-                }
-                File tmp = new File(diskCacheDir, target.getName() + ".tmp");
-                FileOutputStream fos = null;
-                try {
-                    fos = new FileOutputStream(tmp);
-                    fos.write(data);
-                    fos.flush();
-                } finally {
-                    if (fos != null) {
-                        try {
-                            fos.close();
-                        } catch (Exception ignored) {
-                        }
-                    }
-                }
                 if (!tmp.renameTo(target)) {
                     if (target.exists()) {
                         target.delete();
                     }
                     if (!tmp.renameTo(target)) {
-                        tmp.delete();
+                        return null;
                     }
                 }
-                pruneDiskCacheLocked();
+                int writes = writesSincePrune.incrementAndGet();
+                if (writes == 1 || writes % PRUNE_EVERY_N_WRITES == 0) {
+                    pruneDiskCacheLocked();
+                }
+                return target;
             } catch (Exception ignored) {
+                return null;
             }
         }
     }

@@ -8,6 +8,7 @@ import android.app.Dialog;
 import android.content.Context;
 import android.graphics.PorterDuff;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -25,12 +26,14 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.widget.AbsListView;
+import android.widget.BaseAdapter;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.ProgressBar;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.clarvy.android.R;
@@ -89,9 +92,9 @@ public final class DrawerController {
     private FrameLayout newChatBtn;
     private ImageView newChatIcon;
 
-    // Session list container
-    private ScrollView listScroll;
-    private LinearLayout listColumn;
+    // Session list container (virtualized ListView)
+    private ListView sessionListView;
+    private DrawerListAdapter drawerAdapter;
     private LinearLayout paginationFooter;
 
     // Bottom fixed area (strictly 3 entries)
@@ -136,10 +139,58 @@ public final class DrawerController {
     private final List<Models.SessionMeta> allSessions = new ArrayList<Models.SessionMeta>();
     private final List<Models.ChatProject> allProjects = new ArrayList<Models.ChatProject>();
     private final Set<String> expandedProjectIds = new HashSet<String>();
-    private final Map<String, SessionRowHolder> sessionRowPool = new HashMap<String, SessionRowHolder>();
+    private final List<DrawerListItem> flatItems = new ArrayList<DrawerListItem>();
     private final List<ObjectAnimator> runningPulseAnimators = new ArrayList<ObjectAnimator>();
+    private boolean animationsPaused = false;
+
+    private static final class DrawerListItem {
+        static final int TYPE_EMPTY = 0;
+        static final int TYPE_HEADER = 1;
+        static final int TYPE_PROJECT = 2;
+        static final int TYPE_SESSION = 3;
+
+        final int viewType;
+        final String text;
+        final Models.ChatProject project;
+        final int projectCount;
+        final boolean projectExpanded;
+        final Models.SessionMeta session;
+        final boolean indented;
+
+        DrawerListItem(int viewType, String text, Models.ChatProject project,
+                       int projectCount, boolean projectExpanded,
+                       Models.SessionMeta session, boolean indented) {
+            this.viewType = viewType;
+            this.text = text;
+            this.project = project;
+            this.projectCount = projectCount;
+            this.projectExpanded = projectExpanded;
+            this.session = session;
+            this.indented = indented;
+        }
+    }
+
+    private static final class ProjectRowHolder {
+        final FrameLayout wrapper;
+        final LinearLayout root;
+        final ImageView folderIv;
+        final TextView nameTv;
+        final TextView countTv;
+        final ImageView chev;
+        String boundProjectId = "";
+
+        ProjectRowHolder(FrameLayout wrapper, LinearLayout root, ImageView folderIv, TextView nameTv, TextView countTv, ImageView chev) {
+            this.wrapper = wrapper;
+            this.root = root;
+            this.folderIv = folderIv;
+            this.nameTv = nameTv;
+            this.countTv = countTv;
+            this.chev = chev;
+        }
+    }
 
     private static final class SessionRowHolder {
+        final FrameLayout wrapper;
         final LinearLayout root;
         final View dot;
         final TextView titleTv;
@@ -147,7 +198,8 @@ public final class DrawerController {
         Models.SessionMeta boundSession;
         ObjectAnimator pulseAnim;
 
-        SessionRowHolder(LinearLayout root, View dot, TextView titleTv, ImageView moreBtn) {
+        SessionRowHolder(FrameLayout wrapper, LinearLayout root, View dot, TextView titleTv, ImageView moreBtn) {
+            this.wrapper = wrapper;
             this.root = root;
             this.dot = dot;
             this.titleTv = titleTv;
@@ -568,25 +620,39 @@ public final class DrawerController {
         nciLp.gravity = Gravity.CENTER;
         newChatBtn.addView(newChatIcon, nciLp);
 
-        // 2. Scrollable Simplified Session List
-        listScroll = new ScrollView(ctx);
-        listScroll.setVerticalScrollBarEnabled(false);
-        if (Build.VERSION.SDK_INT >= 23) {
-            listScroll.setOnScrollChangeListener(new View.OnScrollChangeListener() {
-                @Override
-                public void onScrollChange(View v, int scrollX, int scrollY, int oldScrollX, int oldScrollY) {
+        // 2. Virtualized Scrollable Session List (ListView + BaseAdapter)
+        sessionListView = new ListView(ctx);
+        sessionListView.setDivider(null);
+        sessionListView.setDividerHeight(0);
+        sessionListView.setSelector(new ColorDrawable(0x00000000));
+        sessionListView.setVerticalScrollBarEnabled(false);
+        sessionListView.setPadding(dp8, ThemePalette.dp(ctx, 4), dp8, dp12);
+        sessionListView.setClipToPadding(false);
+        sessionListView.setOnScrollListener(new AbsListView.OnScrollListener() {
+            @Override
+            public void onScrollStateChanged(AbsListView view, int scrollState) {
+            }
+
+            @Override
+            public void onScroll(AbsListView view, int firstVisibleItem, int visibleItemCount, int totalItemCount) {
+                if (totalItemCount > 0 && (firstVisibleItem + visibleItemCount) >= (totalItemCount - 2)) {
                     maybeTriggerLoadMoreOnScroll();
                 }
-            });
-        }
-        drawerPanel.addView(listScroll, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+            }
+        });
 
-        listColumn = new LinearLayout(ctx);
-        listColumn.setOrientation(LinearLayout.VERTICAL);
-        listColumn.setPadding(dp8, ThemePalette.dp(ctx, 4), dp8, dp12);
-        listScroll.addView(listColumn, new ScrollView.LayoutParams(
-                ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
+        paginationFooter = new LinearLayout(ctx);
+        paginationFooter.setOrientation(LinearLayout.HORIZONTAL);
+        paginationFooter.setGravity(Gravity.CENTER);
+        paginationFooter.setPadding(0, ThemePalette.dp(ctx, 6), 0, ThemePalette.dp(ctx, 6));
+        paginationFooter.setLayoutParams(new AbsListView.LayoutParams(
+                AbsListView.LayoutParams.MATCH_PARENT, AbsListView.LayoutParams.WRAP_CONTENT));
+        sessionListView.addFooterView(paginationFooter, null, false);
+
+        drawerAdapter = new DrawerListAdapter();
+        sessionListView.setAdapter(drawerAdapter);
+        drawerPanel.addView(sessionListView, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         // 3. Bottom Fixed Area (strictly 3 items: Reminders, Explore, Account -> Settings)
         bottomDivider = new View(ctx);
@@ -630,14 +696,14 @@ public final class DrawerController {
         remindersLabel = new TextView(ctx);
         remindersLabel.setText(R.string.drawer_reminders);
         remindersLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        remindersLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        remindersLabel.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
         remindersRow.addView(remindersLabel, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         remindersBadge = new TextView(ctx);
         remindersBadge.setVisibility(View.GONE);
         remindersBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        remindersBadge.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        remindersBadge.setTypeface(ThemePalette.FONT_SANS_BOLD);
         remindersBadge.setTextColor(0xFFFFFFFF);
         remindersBadge.setGravity(Gravity.CENTER);
         remindersBadge.setMinWidth(ThemePalette.dp(ctx, 20));
@@ -678,7 +744,7 @@ public final class DrawerController {
         exploreLabel = new TextView(ctx);
         exploreLabel.setText(R.string.drawer_explore);
         exploreLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        exploreLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        exploreLabel.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
         exploreRow.addView(exploreLabel, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -719,7 +785,7 @@ public final class DrawerController {
         avatarView.setGravity(Gravity.CENTER);
         avatarView.setText("简");
         avatarView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        avatarView.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        avatarView.setTypeface(ThemePalette.FONT_SANS_BOLD);
         LinearLayout.LayoutParams avLp = new LinearLayout.LayoutParams(
                 ThemePalette.dp(ctx, 32), ThemePalette.dp(ctx, 32));
         avLp.rightMargin = dp10;
@@ -730,7 +796,7 @@ public final class DrawerController {
         userNameView.setSingleLine(true);
         userNameView.setEllipsize(TextUtils.TruncateAt.END);
         userNameView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        userNameView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        userNameView.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
         accountRow.addView(userNameView, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -881,23 +947,25 @@ public final class DrawerController {
         }
     }
 
+    public void setAnimationsPaused(boolean paused) {
+        this.animationsPaused = paused;
+        if (paused) {
+            stopPulseAnimators();
+        } else if (isVisible() && drawerAdapter != null) {
+            drawerAdapter.notifyDataSetChanged();
+        }
+    }
+
     public void setActiveSessionId(String sessionId) {
         String prevActive = this.activeSessionId;
         this.activeSessionId = sessionId == null ? "" : sessionId;
+        if (this.activeSessionId.equals(prevActive)) {
+            return;
+        }
         if (isVisible() && !listDirty) {
-            // Fast in-place update when only selection changed and both rows are mounted
-            SessionRowHolder prevHolder = prevActive.isEmpty() ? null : sessionRowPool.get(prevActive);
-            SessionRowHolder nextHolder = this.activeSessionId.isEmpty() ? null : sessionRowPool.get(this.activeSessionId);
-            if ((prevHolder != null || prevActive.isEmpty()) && nextHolder != null) {
-                if (prevHolder != null && prevHolder.boundSession != null) {
-                    bindSessionRowHolder(prevHolder, prevHolder.boundSession, false);
-                }
-                if (nextHolder.boundSession != null) {
-                    bindSessionRowHolder(nextHolder, nextHolder.boundSession, true);
-                }
-                return;
+            if (drawerAdapter != null) {
+                drawerAdapter.notifyDataSetChanged();
             }
-            renderSessionList();
         } else {
             listDirty = true;
             stopPulseAnimators();
@@ -941,16 +1009,9 @@ public final class DrawerController {
         if (!searchQuery.isEmpty() || !hasMoreSessions || loadingMoreSessions || host == null) {
             return;
         }
-        View child = listScroll != null ? listScroll.getChildAt(0) : null;
-        if (child == null) {
-            return;
-        }
-        int diff = child.getBottom() - (listScroll.getHeight() + listScroll.getScrollY());
-        if (diff <= ThemePalette.dp(ctx, 48)) {
-            loadingMoreSessions = true;
-            updatePaginationFooter();
-            host.onLoadMoreSessions();
-        }
+        loadingMoreSessions = true;
+        updatePaginationFooter();
+        host.onLoadMoreSessions();
     }
 
     public void setUser(Models.UserProfile user) {
@@ -964,7 +1025,8 @@ public final class DrawerController {
                 ? user.displayName.trim()
                 : (user.email != null && !user.email.trim().isEmpty() ? user.email.trim() : "从简用户");
         userNameView.setText(name);
-        avatarView.setText(name.substring(0, 1).toUpperCase(Locale.US));
+        int end = name.offsetByCodePoints(0, 1);
+        avatarView.setText(name.substring(0, end).toUpperCase(Locale.US));
     }
 
     private void stopPulseAnimators() {
@@ -976,8 +1038,7 @@ public final class DrawerController {
 
     private void renderSessionList() {
         stopPulseAnimators();
-        listColumn.removeAllViews();
-        paginationFooter = null;
+        flatItems.clear();
 
         String qLower = searchQuery.toLowerCase(Locale.US);
         boolean useRemoteSearch = !qLower.isEmpty()
@@ -986,7 +1047,6 @@ public final class DrawerController {
 
         List<Models.SessionMeta> filtered = new ArrayList<Models.SessionMeta>();
         if (useRemoteSearch) {
-            // Render backend search results directly without secondary local filtering
             for (int i = 0; i < remoteSearchResults.size(); i++) {
                 Models.SessionMeta s = remoteSearchResults.get(i);
                 if (s == null || s.archived) {
@@ -1012,22 +1072,24 @@ public final class DrawerController {
         }
 
         if (filtered.isEmpty()) {
-            TextView empty = new TextView(ctx);
-            empty.setText(qLower.isEmpty() ? ctx.getString(R.string.drawer_empty) : "未找到匹配的对话");
-            empty.setTextColor(palette.faint);
-            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-            empty.setGravity(Gravity.CENTER);
-            empty.setPadding(0, ThemePalette.dp(ctx, 36), 0, ThemePalette.dp(ctx, 36));
-            listColumn.addView(empty, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            String emptyMsg = qLower.isEmpty() ? ctx.getString(R.string.drawer_empty) : "未找到匹配的对话";
+            flatItems.add(new DrawerListItem(DrawerListItem.TYPE_EMPTY, emptyMsg, null, 0, false, null, false));
+            if (drawerAdapter != null) {
+                drawerAdapter.notifyDataSetChanged();
+            }
+            updatePaginationFooter();
             return;
         }
 
         // In search mode, render a clean flat list
         if (!qLower.isEmpty()) {
             for (int i = 0; i < filtered.size(); i++) {
-                listColumn.addView(buildSessionRow(filtered.get(i)));
+                flatItems.add(new DrawerListItem(DrawerListItem.TYPE_SESSION, "", null, 0, false, filtered.get(i), false));
             }
+            if (drawerAdapter != null) {
+                drawerAdapter.notifyDataSetChanged();
+            }
+            updatePaginationFooter();
             return;
         }
 
@@ -1071,7 +1133,6 @@ public final class DrawerController {
             }
         }
 
-        // Render collapsible Project Groups section when any project exists
         if (!allProjects.isEmpty()) {
             addProjectGroupsSection(projectSessions);
         }
@@ -1088,14 +1149,9 @@ public final class DrawerController {
             addSection("更早", earlier);
         }
 
-        paginationFooter = new LinearLayout(ctx);
-        paginationFooter.setOrientation(LinearLayout.HORIZONTAL);
-        paginationFooter.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        fLp.topMargin = ThemePalette.dp(ctx, 6);
-        fLp.bottomMargin = ThemePalette.dp(ctx, 6);
-        listColumn.addView(paginationFooter, fLp);
+        if (drawerAdapter != null) {
+            drawerAdapter.notifyDataSetChanged();
+        }
         updatePaginationFooter();
     }
 
@@ -1117,111 +1173,29 @@ public final class DrawerController {
     }
 
     private void addProjectGroupsSection(Map<String, List<Models.SessionMeta>> projectSessions) {
-        TextView sectionHeader = new TextView(ctx);
-        sectionHeader.setText("项目");
-        sectionHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        sectionHeader.setTextColor(palette.faint);
-        sectionHeader.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        sectionHeader.setPadding(ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 10),
-                ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 4));
-        listColumn.addView(sectionHeader, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        float rMd = ThemePalette.dp(ctx, 9);
+        flatItems.add(new DrawerListItem(DrawerListItem.TYPE_HEADER, "项目", null, 0, false, null, false));
         for (int i = 0; i < allProjects.size(); i++) {
-            final Models.ChatProject proj = allProjects.get(i);
+            Models.ChatProject proj = allProjects.get(i);
             if (proj == null || proj.id == null || proj.id.trim().isEmpty()) {
                 continue;
             }
-            final String pid = proj.id.trim();
-            final List<Models.SessionMeta> children = projectSessions.get(pid);
+            String pid = proj.id.trim();
+            List<Models.SessionMeta> children = projectSessions.get(pid);
             int count = children != null ? children.size() : Math.max(0, proj.sessionCount);
-            final boolean expanded = expandedProjectIds.contains(pid);
-
-            LinearLayout projRow = new LinearLayout(ctx);
-            projRow.setOrientation(LinearLayout.HORIZONTAL);
-            projRow.setGravity(Gravity.CENTER_VERTICAL);
-            projRow.setPadding(ThemePalette.dp(ctx, 10), 0, ThemePalette.dp(ctx, 8), 0);
-            projRow.setBackground(ThemePalette.rippleRounded(0x00000000, 0, 0, rMd, palette.active));
-            LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, ThemePalette.dp(ctx, 40));
-            prLp.bottomMargin = ThemePalette.dp(ctx, 2);
-            projRow.setLayoutParams(prLp);
-
-            ImageView folderIv = new ImageView(ctx);
-            folderIv.setImageResource(R.drawable.ic_folder);
-            folderIv.setColorFilter(palette.muted, PorterDuff.Mode.SRC_IN);
-            LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
-                    ThemePalette.dp(ctx, 15), ThemePalette.dp(ctx, 15));
-            fLp.rightMargin = ThemePalette.dp(ctx, 8);
-            projRow.addView(folderIv, fLp);
-
-            TextView nameTv = new TextView(ctx);
-            nameTv.setText((proj.name != null && !proj.name.trim().isEmpty()) ? proj.name.trim() : "未命名项目");
-            nameTv.setSingleLine(true);
-            nameTv.setEllipsize(TextUtils.TruncateAt.END);
-            nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-            nameTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            nameTv.setTextColor(palette.fg);
-            projRow.addView(nameTv, new LinearLayout.LayoutParams(
-                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-            if (count > 0) {
-                TextView countTv = new TextView(ctx);
-                countTv.setText(String.valueOf(count));
-                countTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-                countTv.setTextColor(palette.faint);
-                ThemePalette.applyTnum(countTv);
-                LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                cLp.rightMargin = ThemePalette.dp(ctx, 4);
-                projRow.addView(countTv, cLp);
-            }
-
-            ImageView chev = new ImageView(ctx);
-            chev.setImageResource(expanded ? R.drawable.ic_chevron_down : R.drawable.ic_chevron_right);
-            chev.setColorFilter(palette.faint, PorterDuff.Mode.SRC_IN);
-            projRow.addView(chev, new LinearLayout.LayoutParams(
-                    ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 14)));
-
-            projRow.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    ThemePalette.hapticLight(v);
-                    if (expandedProjectIds.contains(pid)) {
-                        expandedProjectIds.remove(pid);
-                    } else {
-                        expandedProjectIds.add(pid);
-                    }
-                    renderSessionList();
-                }
-            });
-
-            listColumn.addView(projRow);
-
+            boolean expanded = expandedProjectIds.contains(pid);
+            flatItems.add(new DrawerListItem(DrawerListItem.TYPE_PROJECT, "", proj, count, expanded, null, false));
             if (expanded && children != null && !children.isEmpty()) {
                 for (int c = 0; c < children.size(); c++) {
-                    View childRow = buildSessionRow(children.get(c));
-                    childRow.setPadding(ThemePalette.dp(ctx, 22), 0, ThemePalette.dp(ctx, 6), 0);
-                    listColumn.addView(childRow);
+                    flatItems.add(new DrawerListItem(DrawerListItem.TYPE_SESSION, "", null, 0, false, children.get(c), true));
                 }
             }
         }
     }
 
     private void addSection(String title, List<Models.SessionMeta> sessions) {
-        TextView header = new TextView(ctx);
-        header.setText(title);
-        header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        header.setTextColor(palette.faint);
-        header.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        header.setPadding(ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 10),
-                ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 4));
-        listColumn.addView(header, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
+        flatItems.add(new DrawerListItem(DrawerListItem.TYPE_HEADER, title, null, 0, false, null, false));
         for (int i = 0; i < sessions.size(); i++) {
-            listColumn.addView(buildSessionRow(sessions.get(i)));
+            flatItems.add(new DrawerListItem(DrawerListItem.TYPE_SESSION, "", null, 0, false, sessions.get(i), false));
         }
     }
 
@@ -1285,33 +1259,186 @@ public final class DrawerController {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
     }
 
-    private View buildSessionRow(final Models.SessionMeta s) {
-        String sid = s.id != null ? s.id : "";
-        SessionRowHolder holder = !sid.isEmpty() ? sessionRowPool.get(sid) : null;
-        if (holder == null) {
-            holder = createSessionRowHolder();
-            if (!sid.isEmpty()) {
-                sessionRowPool.put(sid, holder);
-            }
-        } else if (holder.root.getParent() instanceof ViewGroup) {
-            ((ViewGroup) holder.root.getParent()).removeView(holder.root);
+    private final class DrawerListAdapter extends BaseAdapter {
+        @Override
+        public int getCount() {
+            return flatItems.size();
         }
-        // Reset default padding in case previously indented under a project
-        holder.root.setPadding(ThemePalette.dp(ctx, 10), 0, ThemePalette.dp(ctx, 6), 0);
-        boolean selected = !sid.isEmpty() && sid.equals(activeSessionId);
-        bindSessionRowHolder(holder, s, selected);
-        return holder.root;
+
+        @Override
+        public DrawerListItem getItem(int position) {
+            return flatItems.get(position);
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return position;
+        }
+
+        @Override
+        public int getViewTypeCount() {
+            return 4;
+        }
+
+        @Override
+        public int getItemViewType(int position) {
+            return flatItems.get(position).viewType;
+        }
+
+        @Override
+        public boolean isEnabled(int position) {
+            return false;
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            DrawerListItem item = flatItems.get(position);
+            if (item.viewType == DrawerListItem.TYPE_EMPTY) {
+                TextView empty = (convertView instanceof TextView) ? (TextView) convertView : new TextView(ctx);
+                empty.setText(item.text);
+                empty.setTextColor(palette.faint);
+                empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                empty.setGravity(Gravity.CENTER);
+                empty.setPadding(0, ThemePalette.dp(ctx, 36), 0, ThemePalette.dp(ctx, 36));
+                empty.setLayoutParams(new AbsListView.LayoutParams(
+                        AbsListView.LayoutParams.MATCH_PARENT, AbsListView.LayoutParams.WRAP_CONTENT));
+                return empty;
+            }
+            if (item.viewType == DrawerListItem.TYPE_HEADER) {
+                TextView header = (convertView instanceof TextView) ? (TextView) convertView : null;
+                if (header == null) {
+                    header = new TextView(ctx);
+                    header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                    header.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
+                    header.setPadding(ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 10),
+                            ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 4));
+                    header.setLayoutParams(new AbsListView.LayoutParams(
+                            AbsListView.LayoutParams.MATCH_PARENT, AbsListView.LayoutParams.WRAP_CONTENT));
+                }
+                header.setText(item.text);
+                header.setTextColor(palette.faint);
+                return header;
+            }
+            if (item.viewType == DrawerListItem.TYPE_PROJECT) {
+                ProjectRowHolder holder;
+                if (convertView != null && convertView.getTag() instanceof ProjectRowHolder) {
+                    holder = (ProjectRowHolder) convertView.getTag();
+                } else {
+                    holder = createProjectRowHolder();
+                }
+                bindProjectRowHolder(holder, item.project, item.projectCount, item.projectExpanded);
+                return holder.wrapper;
+            }
+            SessionRowHolder holder;
+            if (convertView != null && convertView.getTag() instanceof SessionRowHolder) {
+                holder = (SessionRowHolder) convertView.getTag();
+            } else {
+                holder = createSessionRowHolder();
+            }
+            Models.SessionMeta s = item.session;
+            String sid = (s != null && s.id != null) ? s.id : "";
+            boolean selected = !sid.isEmpty() && sid.equals(activeSessionId);
+            holder.root.setPadding(
+                    ThemePalette.dp(ctx, item.indented ? 22 : 10), 0, ThemePalette.dp(ctx, 6), 0);
+            bindSessionRowHolder(holder, s, selected);
+            return holder.wrapper;
+        }
+    }
+
+    private ProjectRowHolder createProjectRowHolder() {
+        FrameLayout wrapper = new FrameLayout(ctx);
+        wrapper.setLayoutParams(new AbsListView.LayoutParams(
+                AbsListView.LayoutParams.MATCH_PARENT, AbsListView.LayoutParams.WRAP_CONTENT));
+        wrapper.setPadding(0, 0, 0, ThemePalette.dp(ctx, 2));
+
+        LinearLayout projRow = new LinearLayout(ctx);
+        projRow.setOrientation(LinearLayout.HORIZONTAL);
+        projRow.setGravity(Gravity.CENTER_VERTICAL);
+        projRow.setPadding(ThemePalette.dp(ctx, 10), 0, ThemePalette.dp(ctx, 8), 0);
+        wrapper.addView(projRow, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, ThemePalette.dp(ctx, 40)));
+
+        ImageView folderIv = new ImageView(ctx);
+        folderIv.setImageResource(R.drawable.ic_folder);
+        LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
+                ThemePalette.dp(ctx, 15), ThemePalette.dp(ctx, 15));
+        fLp.rightMargin = ThemePalette.dp(ctx, 8);
+        projRow.addView(folderIv, fLp);
+
+        TextView nameTv = new TextView(ctx);
+        nameTv.setSingleLine(true);
+        nameTv.setEllipsize(TextUtils.TruncateAt.END);
+        nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        nameTv.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
+        projRow.addView(nameTv, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView countTv = new TextView(ctx);
+        countTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        ThemePalette.applyTnum(countTv);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cLp.rightMargin = ThemePalette.dp(ctx, 4);
+        projRow.addView(countTv, cLp);
+
+        ImageView chev = new ImageView(ctx);
+        projRow.addView(chev, new LinearLayout.LayoutParams(
+                ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 14)));
+
+        final ProjectRowHolder holder = new ProjectRowHolder(wrapper, projRow, folderIv, nameTv, countTv, chev);
+        wrapper.setTag(holder);
+        projRow.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String pid = holder.boundProjectId;
+                if (pid == null || pid.isEmpty()) {
+                    return;
+                }
+                ThemePalette.hapticLight(v);
+                if (expandedProjectIds.contains(pid)) {
+                    expandedProjectIds.remove(pid);
+                } else {
+                    expandedProjectIds.add(pid);
+                }
+                renderSessionList();
+            }
+        });
+        // Reuse wrapper as view while holder.root points to inner row — return wrapper via tag lookup
+        return holder;
+    }
+
+    private void bindProjectRowHolder(ProjectRowHolder holder, Models.ChatProject proj, int count, boolean expanded) {
+        String pid = (proj != null && proj.id != null) ? proj.id.trim() : "";
+        holder.boundProjectId = pid;
+        float rMd = ThemePalette.dp(ctx, 9);
+        holder.root.setBackground(ThemePalette.rippleRounded(0x00000000, 0, 0, rMd, palette.active));
+        holder.folderIv.setColorFilter(palette.muted, PorterDuff.Mode.SRC_IN);
+        holder.nameTv.setText((proj != null && proj.name != null && !proj.name.trim().isEmpty())
+                ? proj.name.trim() : "未命名项目");
+        holder.nameTv.setTextColor(palette.fg);
+        if (count > 0) {
+            holder.countTv.setVisibility(View.VISIBLE);
+            holder.countTv.setText(String.valueOf(count));
+            holder.countTv.setTextColor(palette.faint);
+        } else {
+            holder.countTv.setVisibility(View.GONE);
+        }
+        holder.chev.setImageResource(expanded ? R.drawable.ic_chevron_down : R.drawable.ic_chevron_right);
+        holder.chev.setColorFilter(palette.faint, PorterDuff.Mode.SRC_IN);
     }
 
     private SessionRowHolder createSessionRowHolder() {
+        FrameLayout wrapper = new FrameLayout(ctx);
+        wrapper.setLayoutParams(new AbsListView.LayoutParams(
+                AbsListView.LayoutParams.MATCH_PARENT, AbsListView.LayoutParams.WRAP_CONTENT));
+        wrapper.setPadding(0, 0, 0, ThemePalette.dp(ctx, 2));
+
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(ThemePalette.dp(ctx, 10), 0, ThemePalette.dp(ctx, 6), 0);
-        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, ThemePalette.dp(ctx, 42));
-        rowLp.bottomMargin = ThemePalette.dp(ctx, 2);
-        row.setLayoutParams(rowLp);
+        wrapper.addView(row, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, ThemePalette.dp(ctx, 42)));
 
         View dot = new View(ctx);
         LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(
@@ -1334,7 +1461,8 @@ public final class DrawerController {
         row.addView(moreBtn, new LinearLayout.LayoutParams(
                 ThemePalette.dp(ctx, 30), ThemePalette.dp(ctx, 30)));
 
-        final SessionRowHolder holder = new SessionRowHolder(row, dot, titleTv, moreBtn);
+        final SessionRowHolder holder = new SessionRowHolder(wrapper, row, dot, titleTv, moreBtn);
+        wrapper.setTag(holder);
         row.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1391,7 +1519,7 @@ public final class DrawerController {
         if ("running".equals(dotKind)) {
             holder.dot.setVisibility(View.VISIBLE);
             holder.dot.setBackground(ThemePalette.circle(palette.accent, 0, 0));
-            if (isVisible()) {
+            if (isVisible() && !animationsPaused) {
                 ObjectAnimator pulse = ObjectAnimator.ofFloat(holder.dot, "alpha", 1.0f, 0.35f);
                 pulse.setDuration(1200);
                 pulse.setRepeatMode(ValueAnimator.REVERSE);
@@ -1416,7 +1544,7 @@ public final class DrawerController {
         holder.titleTv.setText(displayTitle);
         holder.titleTv.setTextColor(selected ? palette.fg : palette.muted);
         holder.titleTv.setTypeface(selected
-                ? Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                ? ThemePalette.FONT_SANS_MEDIUM
                 : Typeface.DEFAULT);
 
         holder.moreBtn.setVisibility(selected ? View.VISIBLE : View.GONE);
@@ -1479,7 +1607,7 @@ public final class DrawerController {
         titleTv.setSingleLine(true);
         titleTv.setEllipsize(TextUtils.TruncateAt.END);
         titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        titleTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        titleTv.setTypeface(ThemePalette.FONT_SANS_BOLD);
         titleTv.setTextColor(palette.fg);
         LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);

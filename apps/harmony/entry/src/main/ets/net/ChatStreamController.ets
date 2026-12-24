@@ -1,9 +1,11 @@
 import { connection, webSocket } from '@kit.NetworkKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { ClarvyApiClient } from './ClarvyApiClient';
+import { ClarvyApiClient, getSharedApiClient } from './ClarvyApiClient';
+import { ClarvyStore } from '../storage/ClarvyStore';
 import {
   ChatMessage,
+  isServiceRestartCode,
   LiveUnitsResult,
   MediaAttachment,
   OptionGroup,
@@ -23,6 +25,8 @@ const EMIT_THROTTLE_MS: number = 50;
 const FG_PROBE_STALE_MS: number = 10000;
 const FG_PROBE_TIMEOUT_MS: number = 4000;
 const ACK_TIMEOUT_MS: number = 15000;
+const HANDSHAKE_TIMEOUT_MS: number = 12000;
+const STREAM_CHECKPOINT_SAVE_MS: number = 3000;
 
 export interface StreamListener {
   onConnectionStateChanged: (state: string, detail: string) => void;
@@ -72,6 +76,8 @@ interface MediaPayload {
 interface OutboundMediaJson {
   kind?: string;
   url?: string;
+  src?: string;
+  path?: string;
   mimeType?: string;
   filename?: string;
   size?: number;
@@ -154,11 +160,15 @@ interface OutboundBlockJson {
   phase?: string;
   goal?: string;
   url?: string;
+  src?: string;
+  path?: string;
   mimeType?: string;
   filename?: string;
   size?: number;
   mediaKind?: string;
   media?: OutboundMediaJson[];
+  items?: OutboundMediaJson[];
+  hidden?: boolean;
 }
 
 interface OutboundMetaJson {
@@ -220,6 +230,11 @@ interface ServerFrameJson {
   message?: string;
   userError?: UserErrorJson;
   balanceAfter?: string | number;
+  media?: OutboundMediaJson[];
+  _media?: OutboundMediaJson[];
+  ok?: boolean;
+  compacted?: boolean;
+  summary?: string;
 }
 
 function safeStr(v: string | number | null | undefined): string {
@@ -276,6 +291,48 @@ function appendUniqueMedia(target: MediaAttachment[], item: MediaAttachment): bo
   return true;
 }
 
+function inferStreamMediaKind(rawKind: string, mimeType: string, fallbackKind: string): string {
+  const rk: string = rawKind.trim().toLowerCase();
+  if (rk.length > 0) {
+    return rk;
+  }
+  const lowerMime: string = mimeType.trim().toLowerCase();
+  if (lowerMime.startsWith('image/')) {
+    return 'image';
+  }
+  if (lowerMime.startsWith('video/')) {
+    return 'video';
+  }
+  if (lowerMime.startsWith('audio/')) {
+    return 'audio';
+  }
+  if (fallbackKind === 'image' || fallbackKind === 'video' || fallbackKind === 'audio' || fallbackKind === 'file') {
+    return fallbackKind;
+  }
+  return 'file';
+}
+
+function buildMediaAttachmentFromJson(rawMed: OutboundMediaJson, fallbackKind: string): MediaAttachment {
+  const att: MediaAttachment = new MediaAttachment();
+  const u: string = safeStr(rawMed.url).length > 0
+    ? safeStr(rawMed.url)
+    : (safeStr(rawMed.src).length > 0 ? safeStr(rawMed.src) : safeStr(rawMed.path));
+  att.url = u;
+  att.mimeType = safeStr(rawMed.mimeType);
+  att.filename = safeStr(rawMed.filename);
+  att.size = rawMed.size !== undefined ? rawMed.size : 0;
+  att.kind = inferStreamMediaKind(safeStr(rawMed.kind), att.mimeType, fallbackKind);
+  return att;
+}
+
+function isAccessTokenExpiringSoon(accessExp: number): boolean {
+  if (accessExp <= 0) {
+    return false;
+  }
+  const expMs: number = accessExp < 10000000000 ? accessExp * 1000 : accessExp;
+  return Date.now() + 10000 >= expMs;
+}
+
 export class ChatStreamController {
   private apiClient: ClarvyApiClient;
   private listener: StreamListener | null = null;
@@ -289,11 +346,16 @@ export class ChatStreamController {
   private reconnectTimer: number = -1;
   private heartbeatTimer: number = -1;
   private fgProbeTimer: number = -1;
+  private handshakeTimer: number = -1;
+  private refreshConnecting: boolean = false;
+  private consecutiveHandshakeErrors: number = 0;
+  private jitterSeq: number = 1;
   private pingCounter: number = 0;
   private lastPingId: number = 0;
   private lastPingSentAt: number = 0;
   private lastPongAt: number = 0;
   private msgCounter: number = 0;
+  private lastStreamCheckpointAt: Map<string, number> = new Map<string, number>();
 
   private netCon: connection.NetConnection | null = null;
   private netListenerRegistered: boolean = false;
@@ -393,7 +455,8 @@ export class ChatStreamController {
   }
 
   private handleNetAvailable(): void {
-    if (this.manualDisconnect || this.apiClient.getStore().getAccessToken().length === 0) {
+    const store: ClarvyStore = this.apiClient.getStore();
+    if (this.manualDisconnect || (store.getAccessToken().length === 0 && store.getRefreshToken().length === 0)) {
       return;
     }
     if (!this.hadNetAvailable) {
@@ -416,6 +479,23 @@ export class ChatStreamController {
       return;
     }
     this.sendProbePingWithTimeout();
+  }
+
+  private hasAnyStreamingSession(): boolean {
+    let active: boolean = false;
+    this.streamingSessions.forEach((isStream: boolean, _sid: string) => {
+      if (isStream) {
+        active = true;
+      }
+    });
+    return active;
+  }
+
+  private clearHandshakeTimer(): void {
+    if (this.handshakeTimer !== -1) {
+      clearTimeout(this.handshakeTimer);
+      this.handshakeTimer = -1;
+    }
   }
 
   private clearFgProbeTimer(): void {
@@ -463,12 +543,19 @@ export class ChatStreamController {
     }, FG_PROBE_TIMEOUT_MS);
   }
 
+  onAppBackground(): void {
+    this.clearFgProbeTimer();
+    if (!this.hasAnyStreamingSession()) {
+      this.stopHeartbeat();
+    }
+  }
+
   onAppForeground(): void {
     if (this.manualDisconnect) {
       return;
     }
-    const token: string = this.apiClient.getStore().getAccessToken();
-    if (token.length === 0) {
+    const store: ClarvyStore = this.apiClient.getStore();
+    if (store.getAccessToken().length === 0 && store.getRefreshToken().length === 0) {
       return;
     }
     if (this.state !== 'READY' || this.ws === null) {
@@ -479,10 +566,56 @@ export class ChatStreamController {
       this.connect();
       return;
     }
+    if (this.heartbeatTimer === -1) {
+      this.startHeartbeat();
+    }
     const now: number = Date.now();
     if (this.lastPongAt === 0 || now - this.lastPongAt > FG_PROBE_STALE_MS) {
       this.sendProbePingWithTimeout();
     }
+  }
+
+  private handleHandshakeFailure(usedToken: string, baseBackoffMs: number): void {
+    this.clearHandshakeTimer();
+    this.stopHeartbeat();
+    this.clearFgProbeTimer();
+    this.destroySocketQuietly();
+    if (this.manualDisconnect) {
+      return;
+    }
+    this.consecutiveHandshakeErrors += 1;
+    const store: ClarvyStore = this.apiClient.getStore();
+    const hasRefresh: boolean = store.getRefreshToken().length > 0;
+    const shouldRefresh: boolean = hasRefresh && (
+      isAccessTokenExpiringSoon(store.getAccessExp()) ||
+      this.consecutiveHandshakeErrors === 1
+    );
+    if (shouldRefresh && !this.refreshConnecting) {
+      this.refreshConnecting = true;
+      this.setState('RECONNECTING', '正在刷新登录状态...');
+      this.apiClient.refreshTokenSingleFlight(usedToken).then((refreshed: boolean): void => {
+        this.refreshConnecting = false;
+        if (this.manualDisconnect) {
+          return;
+        }
+        if (refreshed) {
+          this.reconnectAttempt = 0;
+          this.scheduleReconnect(300);
+        } else {
+          this.setState('RECONNECTING', '网络短暂波动，正在重连...');
+          this.scheduleBackoffReconnect(baseBackoffMs, 30000);
+        }
+      }).catch((_err: BusinessError): void => {
+        this.refreshConnecting = false;
+        if (!this.manualDisconnect) {
+          this.setState('RECONNECTING', '网络短暂波动，正在重连...');
+          this.scheduleBackoffReconnect(baseBackoffMs, 30000);
+        }
+      });
+      return;
+    }
+    this.setState('RECONNECTING', '网络短暂波动，正在重连...');
+    this.scheduleBackoffReconnect(baseBackoffMs, 30000);
   }
 
   connect(): void {
@@ -490,8 +623,10 @@ export class ChatStreamController {
     this.clearReconnectTimer();
     this.registerNetMonitor();
 
-    const token: string = this.apiClient.getStore().getAccessToken();
-    if (token.length === 0) {
+    const store: ClarvyStore = this.apiClient.getStore();
+    const token: string = store.getAccessToken();
+    const hasRefresh: boolean = store.getRefreshToken().length > 0;
+    if (token.length === 0 && !hasRefresh) {
       this.setState('DISCONNECTED', '未登录');
       return;
     }
@@ -499,6 +634,42 @@ export class ChatStreamController {
       return;
     }
 
+    if ((token.length === 0 || isAccessTokenExpiringSoon(store.getAccessExp())) && hasRefresh) {
+      if (this.refreshConnecting) {
+        return;
+      }
+      this.refreshConnecting = true;
+      this.setState('CONNECTING', '正在刷新登录状态...');
+      this.apiClient.refreshTokenSingleFlight(token).then((refreshed: boolean): void => {
+        this.refreshConnecting = false;
+        if (this.manualDisconnect) {
+          return;
+        }
+        const nextToken: string = this.apiClient.getStore().getAccessToken();
+        if (refreshed && nextToken.length > 0) {
+          this.openWebSocketWithToken(nextToken);
+        } else if (nextToken.length > 0) {
+          this.openWebSocketWithToken(nextToken);
+        } else {
+          this.setState('DISCONNECTED', '登录状态已过期，请重新登录');
+        }
+      }).catch((_err: BusinessError): void => {
+        this.refreshConnecting = false;
+        if (!this.manualDisconnect) {
+          this.setState('RECONNECTING', '网络短暂波动，正在重连...');
+          this.scheduleBackoffReconnect(2000, 30000);
+        }
+      });
+      return;
+    }
+
+    this.openWebSocketWithToken(token);
+  }
+
+  private openWebSocketWithToken(token: string): void {
+    if (this.manualDisconnect || token.length === 0) {
+      return;
+    }
     this.destroySocketQuietly();
     this.setState('CONNECTING', '正在连接...');
 
@@ -506,14 +677,27 @@ export class ChatStreamController {
     const socket: webSocket.WebSocket = webSocket.createWebSocket();
     this.ws = socket;
 
+    this.clearHandshakeTimer();
+    this.handshakeTimer = setTimeout((): void => {
+      this.handshakeTimer = -1;
+      if (this.ws !== socket || this.manualDisconnect || this.state !== 'CONNECTING') {
+        return;
+      }
+      hilog.warn(DOMAIN, TAG, 'WS handshake timeout after %{public}d ms', HANDSHAKE_TIMEOUT_MS);
+      this.handleHandshakeFailure(token, 1500);
+    }, HANDSHAKE_TIMEOUT_MS);
+
     socket.on('open', (err: BusinessError, _value: Object): void => {
       if (this.ws !== socket) {
         return;
       }
+      this.clearHandshakeTimer();
       if (err && err.code !== 0) {
         hilog.warn(DOMAIN, TAG, 'WS open callback error: %{public}s', err.message);
+        this.handleHandshakeFailure(token, 1500);
         return;
       }
+      this.consecutiveHandshakeErrors = 0;
       this.reconnectAttempt = 0;
       this.lastPongAt = Date.now();
       this.clearFgProbeTimer();
@@ -540,13 +724,19 @@ export class ChatStreamController {
       if (this.ws !== socket) {
         return;
       }
+      const wasConnecting: boolean = this.state === 'CONNECTING';
+      this.clearHandshakeTimer();
       this.stopHeartbeat();
       this.clearFgProbeTimer();
-      this.ws = null;
+      this.destroySocketQuietly();
       const code: number = value !== undefined && value !== null ? value.code : 1006;
       const reason: string = value !== undefined && value !== null ? safeStr(value.reason) : '';
       if (err && err.code !== 0) {
         hilog.warn(DOMAIN, TAG, 'WS close err: %{public}s', err.message);
+      }
+      if (wasConnecting && code === 1006 && !this.manualDisconnect) {
+        this.handleHandshakeFailure(token, 1500);
+        return;
       }
       this.handleClose(code, reason);
     });
@@ -558,11 +748,7 @@ export class ChatStreamController {
       const msg: string = err !== undefined && err !== null ? safeStr(err.message) : '连接波动';
       hilog.warn(DOMAIN, TAG, 'WS error: %{public}s', msg);
       if (!this.manualDisconnect && this.state === 'CONNECTING') {
-        this.stopHeartbeat();
-        this.clearFgProbeTimer();
-        this.destroySocketQuietly();
-        this.setState('RECONNECTING', '网络短暂波动，正在重连...');
-        this.scheduleBackoffReconnect(1500, 30000);
+        this.handleHandshakeFailure(token, 1500);
       }
     });
 
@@ -580,29 +766,22 @@ export class ChatStreamController {
         }
         if (err && err.code !== 0) {
           hilog.warn(DOMAIN, TAG, 'WS connect failed: %{public}s', err.message);
-          this.stopHeartbeat();
-          this.clearFgProbeTimer();
-          this.destroySocketQuietly();
-          if (!this.manualDisconnect) {
-            this.setState('RECONNECTING', '网络短暂波动，正在重连...');
-            this.scheduleBackoffReconnect(2000, 30000);
-          }
+          this.handleHandshakeFailure(token, 2000);
         }
       });
     } catch (err) {
       const e: BusinessError = err as BusinessError;
       hilog.error(DOMAIN, TAG, 'WS connect threw: %{public}s', e.message);
-      this.destroySocketQuietly();
-      if (!this.manualDisconnect) {
-        this.setState('RECONNECTING', '网络短暂波动，正在重连...');
-        this.scheduleBackoffReconnect(2000, 30000);
-      }
+      this.handleHandshakeFailure(token, 2000);
     }
   }
 
   disconnect(): void {
     this.manualDisconnect = true;
+    this.refreshConnecting = false;
+    this.consecutiveHandshakeErrors = 0;
     this.clearReconnectTimer();
+    this.clearHandshakeTimer();
     this.clearFgProbeTimer();
     this.clearAllAckTimers();
     this.clearEmitTimer();
@@ -616,12 +795,21 @@ export class ChatStreamController {
   }
 
   private destroySocketQuietly(): void {
+    this.clearHandshakeTimer();
     this.clearFgProbeTimer();
     if (this.ws === null) {
       return;
     }
     const old: webSocket.WebSocket = this.ws;
     this.ws = null;
+    try {
+      old.off('open');
+      old.off('message');
+      old.off('close');
+      old.off('error');
+    } catch (_offErr) {
+      // Ignore off errors
+    }
     try {
       const closeOpts: webSocket.WebSocketCloseOptions = {
         code: 1000,
@@ -692,8 +880,10 @@ export class ChatStreamController {
     if (delay > maxMs) {
       delay = maxMs;
     }
+    const mix: number = ((Date.now() & 0xffff) * 1103515245 + (++this.jitterSeq) * 12345) >>> 0;
+    const jitterMs: number = mix % 500;
     this.reconnectAttempt++;
-    this.scheduleReconnect(delay);
+    this.scheduleReconnect(delay + jitterMs);
   }
 
   private handleClose(code: number, reason: string): void {
@@ -735,10 +925,8 @@ export class ChatStreamController {
     }
 
     if (code === 4505) {
-      this.setState('DISCONNECTED', '当前账号在线设备过多，请稍后重试');
-      if (this.listener !== null) {
-        this.listener.onErrorNotice(this.activeSessionId, '连接受限', '当前账号在过多设备同时在线，请稍后点击重连。');
-      }
+      this.setState('RECONNECTING', '当前账号在线设备过多，稍候自动重试...');
+      this.scheduleBackoffReconnect(10000, 30000);
       return;
     }
 
@@ -1028,6 +1216,37 @@ export class ChatStreamController {
     this.ackTimers.clear();
   }
 
+  removeSessionCache(sessionId: string): void {
+    if (sessionId.length === 0) {
+      return;
+    }
+    const oldCm: string | undefined = this.inFlightClientMsgIds.get(sessionId);
+    if (oldCm !== undefined) {
+      this.clearAckTimer(oldCm);
+    }
+    const list: ChatMessage[] | undefined = this.sessionMessages.get(sessionId);
+    if (list !== undefined) {
+      for (let i: number = 0; i < list.length; i++) {
+        const mid: string = list[i].id;
+        this.pendingParseMsgIds.delete(mid);
+        this.rawAssistantTextMap.delete(mid);
+        this.thinkingStartMap.delete(mid);
+      }
+    }
+    this.sessionMessages.delete(sessionId);
+    this.streamingSessions.delete(sessionId);
+    this.inFlightClientMsgIds.delete(sessionId);
+    this.sessionAgentIds.delete(sessionId);
+    this.sessionLastFrameSeq.delete(sessionId);
+    this.sessionFrameClientMsgId.delete(sessionId);
+    this.dirtySessions.delete(sessionId);
+    this.dirtyMessageIds.delete(sessionId);
+    this.lastStreamCheckpointAt.delete(sessionId);
+    if (this.activeSessionId === sessionId) {
+      this.activeSessionId = '';
+    }
+  }
+
   private applyPendingParseAndReplace(sessionId: string, changedMsgId: string): void {
     if (changedMsgId.length === 0) {
       return;
@@ -1048,6 +1267,10 @@ export class ChatStreamController {
             target.text = hasStructuredExtract ? parsed.cleanedMarkdown : raw;
             target.optionGroups = parsed.optionGroups;
             target.nextSuggestion = parsed.nextSuggestion;
+            target.parsedCache = parsed;
+            target.parsedCacheRev = target.revision + 1;
+            target.parsedCacheText = target.text;
+            target.parsedCacheStreaming = target.streaming;
           }
         }
         target.revision += 1;
@@ -1353,14 +1576,30 @@ export class ChatStreamController {
       return;
     }
 
-    if (type === 'outbound.cost_charged') {
+    if (type === 'outbound.cost_charged' || type === 'outbound.cost_waived') {
       if (this.listener !== null) {
-        this.listener.onCostCharged(safeStr(frame.balanceAfter));
+        const bal: string = safeStr(frame.balanceAfter);
+        if (bal.length > 0) {
+          this.listener.onCostCharged(bal);
+        }
       }
       return;
     }
 
     const sessionId: string = this.resolveSessionId(frame);
+
+    if (type === 'outbound.session_compact_result' || type === 'sys.context_compacted') {
+      if (this.listener !== null) {
+        this.listener.onTurnStatusChanged(sessionId, '', '');
+        if (type === 'outbound.session_compact_result' && frame.ok === false) {
+          const errMsg: string = humanizeError(0, safeStr(frame.code), safeStr(frame.message));
+          this.listener.onErrorNotice(sessionId, '整理对话', errMsg);
+        } else {
+          this.listener.onErrorNotice(sessionId, '', '对话上下文已整理完成');
+        }
+      }
+      return;
+    }
 
     if (type === 'outbound.ack') {
       this.handleAck(sessionId, safeStr(frame.clientMessageId));
@@ -1395,7 +1634,28 @@ export class ChatStreamController {
     if (type === 'outbound.resume_failed') {
       if (sessionId.length > 0) {
         this.sessionLastFrameSeq.delete(sessionId);
+        const oldCm: string | undefined = this.inFlightClientMsgIds.get(sessionId);
+        if (oldCm !== undefined) {
+          this.clearAckTimer(oldCm);
+        }
+        this.inFlightClientMsgIds.delete(sessionId);
+        this.streamingSessions.set(sessionId, false);
+        this.dirtySessions.delete(sessionId);
+        this.dirtyMessageIds.delete(sessionId);
+        this.lastStreamCheckpointAt.delete(sessionId);
+        const list: ChatMessage[] = this.getSessionList(sessionId);
+        for (let i: number = list.length - 1; i >= 0; i--) {
+          if (list[i].streaming) {
+            this.pendingParseMsgIds.delete(list[i].id);
+            list[i].streaming = false;
+            list[i].thinkingExpanded = false;
+            list[i].revision += 1;
+            list[i] = list[i].clone();
+          }
+        }
+        this.emitImmediately(sessionId, '');
         if (this.listener !== null) {
+          this.listener.onTurnStatusChanged(sessionId, '', '');
           this.listener.onNeedFullHistoryReload(sessionId);
         }
       }
@@ -1544,9 +1804,14 @@ export class ChatStreamController {
       }
     }
 
+    const topLevelMedia: OutboundMediaJson[] | undefined = frame.media !== undefined && Array.isArray(frame.media)
+      ? frame.media
+      : (frame._media !== undefined && Array.isArray(frame._media) ? frame._media : undefined);
+    const hasTopLevelMedia: boolean = topLevelMedia !== undefined && topLevelMedia.length > 0;
+
     let assistantMsg: ChatMessage | null = null;
     let hasStructuralChange: boolean = false;
-    if (!duplicateFrame && blocks.length > 0) {
+    if (!duplicateFrame && (blocks.length > 0 || hasTopLevelMedia)) {
       this.streamingSessions.set(sessionId, !isFinal);
       const prevListLen: number = this.getSessionList(sessionId).length;
       assistantMsg = this.findOrCreateAssistantMessage(sessionId, cmId);
@@ -1555,8 +1820,45 @@ export class ChatStreamController {
       }
       assistantMsg.streaming = !isFinal;
 
+      if (hasTopLevelMedia && topLevelMedia !== undefined) {
+        for (let mIdx: number = 0; mIdx < topLevelMedia.length; mIdx++) {
+          const att: MediaAttachment = buildMediaAttachmentFromJson(topLevelMedia[mIdx], '');
+          if (appendUniqueMedia(assistantMsg.media, att)) {
+            hasStructuralChange = true;
+          }
+        }
+      }
+
       for (let i: number = 0; i < blocks.length; i++) {
         const blk: OutboundBlockJson = blocks[i];
+        if (blk.hidden === true) {
+          continue;
+        }
+        const serverMsgId: string = safeStr(blk.messageId);
+        if (serverMsgId.length > 0 && serverMsgId !== assistantMsg.id) {
+          const oldId: string = assistantMsg.id;
+          if (assistantMsg.localKey.length === 0) {
+            assistantMsg.localKey = oldId;
+          }
+          assistantMsg.id = serverMsgId;
+          const prevRawText: string | undefined = this.rawAssistantTextMap.get(oldId);
+          if (prevRawText !== undefined) {
+            this.rawAssistantTextMap.delete(oldId);
+            this.rawAssistantTextMap.set(serverMsgId, prevRawText);
+          }
+          if (this.pendingParseMsgIds.get(oldId) === true) {
+            this.pendingParseMsgIds.delete(oldId);
+            this.pendingParseMsgIds.set(serverMsgId, true);
+          }
+          const prevThinkTs: number | undefined = this.thinkingStartMap.get(oldId);
+          if (prevThinkTs !== undefined) {
+            this.thinkingStartMap.delete(oldId);
+            this.thinkingStartMap.set(serverMsgId, prevThinkTs);
+          }
+          if (this.dirtyMessageIds.get(sessionId) === oldId) {
+            this.dirtyMessageIds.set(sessionId, serverMsgId);
+          }
+        }
         const kind: string = safeStr(blk.kind);
 
         if (kind === 'thinking') {
@@ -1586,38 +1888,30 @@ export class ChatStreamController {
             this.pendingParseMsgIds.set(assistantMsg.id, true);
           }
         } else if (kind === 'media' || kind === 'image' || kind === 'file' || kind === 'audio' || kind === 'video') {
-          if (blk.media !== undefined && Array.isArray(blk.media)) {
-            for (let mIdx: number = 0; mIdx < blk.media.length; mIdx++) {
-              const rawMed: OutboundMediaJson = blk.media[mIdx];
-              const att: MediaAttachment = new MediaAttachment();
-              att.url = safeStr(rawMed.url);
-              att.mimeType = safeStr(rawMed.mimeType);
-              att.filename = safeStr(rawMed.filename);
-              att.size = rawMed.size !== undefined ? rawMed.size : 0;
-              const rawKind: string = safeStr(rawMed.kind);
-              att.kind = rawKind.length > 0
-                ? rawKind
-                : (att.mimeType.startsWith('image/') ? 'image' : 'file');
+          const mediaArr: OutboundMediaJson[] | undefined = blk.media !== undefined && Array.isArray(blk.media)
+            ? blk.media
+            : (blk.items !== undefined && Array.isArray(blk.items) ? blk.items : undefined);
+          if (mediaArr !== undefined) {
+            for (let mIdx: number = 0; mIdx < mediaArr.length; mIdx++) {
+              const att: MediaAttachment = buildMediaAttachmentFromJson(mediaArr[mIdx], kind);
               if (appendUniqueMedia(assistantMsg.media, att)) {
                 hasStructuralChange = true;
               }
             }
-          } else if (safeStr(blk.url).length > 0) {
-            const att: MediaAttachment = new MediaAttachment();
-            att.url = safeStr(blk.url);
-            att.mimeType = safeStr(blk.mimeType);
-            att.filename = safeStr(blk.filename);
-            att.size = blk.size !== undefined ? blk.size : 0;
-            const rawKind: string = safeStr(blk.mediaKind);
-            if (rawKind.length > 0) {
-              att.kind = rawKind;
-            } else if (kind === 'image' || kind === 'file' || kind === 'audio' || kind === 'video') {
-              att.kind = kind;
-            } else {
-              att.kind = att.mimeType.startsWith('image/') ? 'image' : 'file';
-            }
-            if (appendUniqueMedia(assistantMsg.media, att)) {
-              hasStructuralChange = true;
+          } else {
+            const directUrl: string = safeStr(blk.url).length > 0
+              ? safeStr(blk.url)
+              : (safeStr(blk.src).length > 0 ? safeStr(blk.src) : safeStr(blk.path));
+            if (directUrl.length > 0) {
+              const att: MediaAttachment = new MediaAttachment();
+              att.url = directUrl;
+              att.mimeType = safeStr(blk.mimeType);
+              att.filename = safeStr(blk.filename);
+              att.size = blk.size !== undefined ? blk.size : 0;
+              att.kind = inferStreamMediaKind(safeStr(blk.mediaKind), att.mimeType, kind);
+              if (appendUniqueMedia(assistantMsg.media, att)) {
+                hasStructuralChange = true;
+              }
             }
           }
         } else if (kind === 'tool_use') {
@@ -1725,6 +2019,13 @@ export class ChatStreamController {
             m.text = hasStructuredExtract ? parsed.cleanedMarkdown : finalRaw;
             m.optionGroups = parsed.optionGroups;
             m.nextSuggestion = parsed.nextSuggestion;
+            m.parsedCache = parsed;
+            m.parsedCacheRev = m.revision + 1;
+            m.parsedCacheText = m.text;
+            m.parsedCacheStreaming = false;
+          } else if (m.parsedCache !== null) {
+            m.parsedCacheRev = m.revision + 1;
+            m.parsedCacheStreaming = false;
           }
           this.pendingParseMsgIds.delete(m.id);
           this.thinkingStartMap.delete(m.id);
@@ -1736,6 +2037,7 @@ export class ChatStreamController {
           list[i] = m.clone();
         }
       }
+      this.lastStreamCheckpointAt.delete(sessionId);
       if (this.listener !== null) {
         this.listener.onTurnStatusChanged(sessionId, '', '');
       }
@@ -1745,6 +2047,12 @@ export class ChatStreamController {
     }
 
     if (!duplicateFrame && assistantMsg !== null) {
+      const nowMs: number = Date.now();
+      const lastCpAt: number | undefined = this.lastStreamCheckpointAt.get(sessionId);
+      if (lastCpAt === undefined || (nowMs - lastCpAt) >= STREAM_CHECKPOINT_SAVE_MS) {
+        this.lastStreamCheckpointAt.set(sessionId, nowMs);
+        this.apiClient.getStore().scheduleSaveMessages(sessionId, this.getSessionList(sessionId));
+      }
       if (userStatusChanged) {
         this.applyPendingParseAndReplace(sessionId, assistantMsg.id);
         this.emitImmediately(sessionId, '');
@@ -1853,7 +2161,7 @@ export class ChatStreamController {
     const code: string = frame.userError !== undefined && safeStr(frame.userError.code).length > 0
       ? safeStr(frame.userError.code)
       : safeStr(frame.code);
-    const isServiceRestart: boolean = code.trim().toUpperCase() === 'SERVICE_RESTART';
+    const isServiceRestart: boolean = isServiceRestartCode(code);
     const rawTitle: string = frame.userError !== undefined ? safeStr(frame.userError.title) : '';
     const title: string = isServiceRestart
       ? '服务刚刚完成更新'
@@ -1909,4 +2217,13 @@ export class ChatStreamController {
       this.listener.onErrorNotice(sessionId, title, message);
     }
   }
+}
+
+let sharedStreamSingleton: ChatStreamController | null = null;
+
+export function getSharedStreamController(): ChatStreamController {
+  if (sharedStreamSingleton === null) {
+    sharedStreamSingleton = new ChatStreamController(getSharedApiClient());
+  }
+  return sharedStreamSingleton;
 }

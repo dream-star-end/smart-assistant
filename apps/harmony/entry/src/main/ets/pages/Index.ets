@@ -12,12 +12,17 @@ import {
   SessionPage,
   UserProfile
 } from '../model/Models';
-import { ClarvyStore } from '../storage/ClarvyStore';
-import { ApiResult, ClarvyApiClient } from '../net/ClarvyApiClient';
-import { ChatStreamController, StreamListener } from '../net/ChatStreamController';
+import { ClarvyStore, getSharedStore } from '../storage/ClarvyStore';
+import { ApiResult, ClarvyApiClient, getSharedApiClient } from '../net/ClarvyApiClient';
+import { ChatStreamController, getSharedStreamController, StreamListener } from '../net/ChatStreamController';
 import { resolveThemeColors, ThemeColors } from '../theme/ThemePalette';
 import { setHapticsEnabled, triggerLightTap } from '../utils/Haptics';
-import { ensureNotificationPermission, publishBackgroundNotice } from '../utils/LocalNotifier';
+import {
+  cancelAllClarvyNotifications,
+  cancelSessionNotifications,
+  ensureNotificationPermission,
+  publishBackgroundNotice
+} from '../utils/LocalNotifier';
 import { LoginView } from '../components/LoginView';
 import { SidebarDrawer } from '../components/SidebarDrawer';
 import { ChatView, clearAssistantParseCache } from '../components/ChatView';
@@ -33,7 +38,8 @@ struct Index {
   @StorageProp('clarvy_bottom_inset_vp') bottomInsetVp: number = 0;
   @StorageProp('clarvy_keyboard_height_vp') @Watch('onKeyboardHeightChanged') keyboardHeightVp: number = 0;
   @StorageProp('clarvy_foreground_tick') @Watch('onForegroundTickChange') foregroundTick: number = 0;
-  @StorageProp('clarvy_in_background') inBackground: boolean = false;
+  @StorageProp('clarvy_in_background') @Watch('onInBackgroundChanged') inBackground: boolean = false;
+  @StorageProp('clarvy_open_session_tick') @Watch('onOpenSessionTick') openSessionTick: number = 0;
 
   @State ready: boolean = false;
   @State loggedIn: boolean = false;
@@ -75,12 +81,13 @@ struct Index {
   @State workbenchOpenRouteTick: number = 0;
   @State workbenchMounted: boolean = false;
 
-  private store: ClarvyStore = new ClarvyStore();
-  private api: ClarvyApiClient = new ClarvyApiClient(this.store);
-  private stream: ChatStreamController = new ChatStreamController(this.api);
+  private store: ClarvyStore = getSharedStore();
+  private api: ClarvyApiClient = getSharedApiClient();
+  private stream: ChatStreamController = getSharedStreamController();
   private searchTimerId: number = -1;
   private searchSeq: number = 0;
   private loadSessionSeq: number = 0;
+  private sessionIdSeq: number = 1;
   private sessionsNextCursor: number = 0;
   private workbenchCanGoBack: boolean = false;
   private lastBackPressMs: number = 0;
@@ -88,6 +95,11 @@ struct Index {
   private prevStreamingBySession: Map<string, boolean> = new Map<string, boolean>();
 
   aboutToAppear(): void {
+    const preloadedMode: string | undefined = AppStorage.get<string>('clarvy_theme_mode');
+    if (preloadedMode === 'light' || preloadedMode === 'dark' || preloadedMode === 'system') {
+      this.themeMode = preloadedMode;
+    }
+    this.colors = resolveThemeColors(this.themeMode, this.systemDark);
     const context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
     this.bootstrapApp(context);
   }
@@ -116,6 +128,9 @@ struct Index {
       return true;
     }
     if (this.page !== 0) {
+      if (this.page === 2 && !this.workbenchCanGoBack) {
+        this.workbenchMounted = false;
+      }
       this.page = 0;
       triggerLightTap();
       return true;
@@ -144,9 +159,48 @@ struct Index {
 
   onForegroundTickChange(): void {
     if (this.loggedIn && this.foregroundTick > 0) {
+      cancelAllClarvyNotifications();
       this.stream.onAppForeground();
       this.refreshPendingCountSilent();
+      this.consumePendingOpenSession();
     }
+  }
+
+  onInBackgroundChanged(): void {
+    if (this.inBackground) {
+      this.store.flushScheduledMessages();
+      if (this.loggedIn) {
+        this.stream.onAppBackground();
+      }
+    }
+  }
+
+  onOpenSessionTick(): void {
+    if (this.loggedIn && this.openSessionTick > 0) {
+      this.consumePendingOpenSession();
+    }
+  }
+
+  private consumePendingOpenSession(): void {
+    const targetSid: string | undefined = AppStorage.get<string>('clarvy_open_session_id');
+    if (targetSid === undefined || targetSid.trim().length === 0) {
+      return;
+    }
+    const cleanSid: string = targetSid.trim();
+    AppStorage.setOrCreate<string>('clarvy_open_session_id', '');
+    cancelSessionNotifications(cleanSid);
+    const existing: SessionMeta | null = this.findSessionById(cleanSid);
+    if (existing !== null) {
+      this.drawerVisible = false;
+      this.selectSession(existing);
+      return;
+    }
+    const stub: SessionMeta = new SessionMeta();
+    stub.id = cleanSid;
+    stub.agentId = 'main';
+    stub.title = '对话';
+    this.drawerVisible = false;
+    this.selectSession(stub);
   }
 
   private syncSystemBarTheme(): void {
@@ -191,6 +245,7 @@ struct Index {
       this.loggedIn = true;
       this.ready = true;
       ensureNotificationPermission(context);
+      this.consumePendingOpenSession();
       this.syncWorkspaceData();
     } else {
       this.loggedIn = false;
@@ -237,7 +292,7 @@ struct Index {
             const titleText: string = meta !== null && meta.title.trim().length > 0
               ? '「' + meta.title.trim() + '」已生成新回复'
               : '你的对话已生成新回复，点击查看';
-            publishBackgroundNotice('从简回复已完成', titleText);
+            publishBackgroundNotice('从简回复已完成', titleText, sessionId, 'reply');
           }
         }
       },
@@ -256,7 +311,7 @@ struct Index {
           const body: string = meta !== null && meta.title.trim().length > 0
             ? '「' + meta.title.trim() + '」等待你确认'
             : '请打开从简查看并确认';
-          publishBackgroundNotice(noticeTitle, body);
+          publishBackgroundNotice(noticeTitle, body, sessionId, 'permission');
         }
         this.refreshPendingCountSilent();
       },
@@ -470,8 +525,11 @@ struct Index {
   }
 
   private generateSessionId(): string {
-    const tsPart: string = Date.now().toString(36);
-    const randPart: string = Math.floor(Math.random() * 1679615).toString(36);
+    const now: number = Date.now();
+    const tsPart: string = now.toString(36);
+    const seq: number = ++this.sessionIdSeq;
+    const mix: number = ((now & 0xfffff) ^ (seq * 2654435761)) >>> 0;
+    const randPart: string = (mix % 1679615).toString(36);
     return 'hm-' + tsPart + '-' + randPart;
   }
 
@@ -529,6 +587,7 @@ struct Index {
     this.loadSessionSeq += 1;
     this.page = 0;
     this.activeSessionId = session.id;
+    cancelSessionNotifications(session.id);
     this.store.setActiveSessionId(session.id);
     this.stream.setSessionAgentId(session.id, session.agentId);
     if (session.modelId.length > 0) {
@@ -646,7 +705,7 @@ struct Index {
     this.selectedEffort = effort;
     this.store.setSelectedModelId(modelId);
     this.store.setSelectedEffort(effort);
-    if (this.activeSessionId.length > 0 && modelId.length > 0) {
+    if (this.activeSessionId.length > 0 && modelId.length > 0 && this.findSessionById(this.activeSessionId) !== null) {
       this.api.patchSession(this.activeSessionId, null, modelId, null, null).catch(() => {});
     }
   }
@@ -726,6 +785,8 @@ struct Index {
   }
 
   private handleRenameSession(session: SessionMeta, newTitle: string): void {
+    const prevTitle: string = session.title;
+    const prevUpdatedAt: number = session.updatedAt;
     const next: SessionMeta[] = [];
     for (let i: number = 0; i < this.sessions.length; i++) {
       const item: SessionMeta = this.sessions[i];
@@ -749,11 +810,40 @@ struct Index {
       this.remoteSearchSessions = nextSearch;
     }
     this.store.saveCachedSessions(next);
-    this.api.patchSession(session.id, newTitle, null, null, null).catch(() => {});
+    this.api.patchSession(session.id, newTitle, null, null, null).then((res: ApiResult<boolean>) => {
+      if (!res.ok) {
+        const rolled: SessionMeta[] = [];
+        for (let i: number = 0; i < this.sessions.length; i++) {
+          const item: SessionMeta = this.sessions[i];
+          if (item.id === session.id) {
+            item.title = prevTitle;
+            item.updatedAt = prevUpdatedAt;
+          }
+          rolled.push(item);
+        }
+        this.sessions = rolled;
+        if (this.isRemoteSearchActive) {
+          const rolledSearch: SessionMeta[] = [];
+          for (let i: number = 0; i < this.remoteSearchSessions.length; i++) {
+            const sItem: SessionMeta = this.remoteSearchSessions[i];
+            if (sItem.id === session.id) {
+              sItem.title = prevTitle;
+              sItem.updatedAt = prevUpdatedAt;
+            }
+            rolledSearch.push(sItem);
+          }
+          this.remoteSearchSessions = rolledSearch;
+        }
+        this.store.saveCachedSessions(rolled);
+        const msg: string = res.errorMessage.length > 0 ? res.errorMessage : '重命名失败，请稍后重试';
+        promptAction.showToast({ message: msg, duration: 2000 });
+      }
+    }).catch(() => {});
   }
 
   private handleTogglePinSession(session: SessionMeta): void {
-    const targetPinned: boolean = !session.pinned;
+    const prevPinned: boolean = session.pinned;
+    const targetPinned: boolean = !prevPinned;
     const next: SessionMeta[] = [];
     for (let i: number = 0; i < this.sessions.length; i++) {
       const item: SessionMeta = this.sessions[i];
@@ -775,10 +865,39 @@ struct Index {
       this.remoteSearchSessions = nextSearch;
     }
     this.store.saveCachedSessions(next);
-    this.api.patchSession(session.id, null, null, targetPinned, null).catch(() => {});
+    this.api.patchSession(session.id, null, null, targetPinned, null).then((res: ApiResult<boolean>) => {
+      if (!res.ok) {
+        const rolled: SessionMeta[] = [];
+        for (let i: number = 0; i < this.sessions.length; i++) {
+          const item: SessionMeta = this.sessions[i];
+          if (item.id === session.id) {
+            item.pinned = prevPinned;
+          }
+          rolled.push(item);
+        }
+        this.sessions = rolled;
+        if (this.isRemoteSearchActive) {
+          const rolledSearch: SessionMeta[] = [];
+          for (let i: number = 0; i < this.remoteSearchSessions.length; i++) {
+            const sItem: SessionMeta = this.remoteSearchSessions[i];
+            if (sItem.id === session.id) {
+              sItem.pinned = prevPinned;
+            }
+            rolledSearch.push(sItem);
+          }
+          this.remoteSearchSessions = rolledSearch;
+        }
+        this.store.saveCachedSessions(rolled);
+        const msg: string = res.errorMessage.length > 0 ? res.errorMessage : '更新置顶状态失败，请稍后重试';
+        promptAction.showToast({ message: msg, duration: 2000 });
+      }
+    }).catch(() => {});
   }
 
   private handleDeleteSession(session: SessionMeta): void {
+    const prevSessions: SessionMeta[] = this.sessions.slice();
+    const prevSearchSessions: SessionMeta[] = this.remoteSearchSessions.slice();
+    const wasActive: boolean = this.activeSessionId === session.id;
     const next: SessionMeta[] = [];
     for (let i: number = 0; i < this.sessions.length; i++) {
       if (this.sessions[i].id !== session.id) {
@@ -796,15 +915,32 @@ struct Index {
       this.remoteSearchSessions = nextSearch;
     }
     this.store.saveCachedSessions(next);
-    this.api.deleteSession(session.id).catch(() => {});
-    if (this.activeSessionId === session.id) {
+    if (wasActive) {
       if (next.length > 0) {
         this.selectSession(next[0]);
       } else {
         this.createNewSession();
       }
     }
-    promptAction.showToast({ message: '对话已删除', duration: 1500 });
+    this.api.deleteSession(session.id).then((res: ApiResult<boolean>) => {
+      if (res.ok) {
+        this.store.deleteCachedMessages(session.id).catch(() => {});
+        this.stream.removeSessionCache(session.id);
+        cancelSessionNotifications(session.id);
+        promptAction.showToast({ message: '对话已删除', duration: 1500 });
+      } else {
+        this.sessions = prevSessions;
+        if (this.isRemoteSearchActive) {
+          this.remoteSearchSessions = prevSearchSessions;
+        }
+        this.store.saveCachedSessions(prevSessions);
+        if (wasActive) {
+          this.selectSession(session);
+        }
+        const msg: string = res.errorMessage.length > 0 ? res.errorMessage : '删除对话失败，请稍后重试';
+        promptAction.showToast({ message: msg, duration: 2000 });
+      }
+    }).catch(() => {});
   }
 
   private handleLoginSuccess(user: UserProfile, baseUrl: string): void {
@@ -857,6 +993,7 @@ struct Index {
   }
 
   private handleServerChange(newBaseUrl: string): void {
+    this.api.abortAllRequests();
     this.store.setBaseUrl(newBaseUrl);
     this.stream.disconnect();
     this.workbenchReloadTick += 1;
@@ -1188,6 +1325,9 @@ struct Index {
                 backTick: this.workbenchBackTick,
                 onBack: () => {
                   this.page = 0;
+                  if (!this.workbenchCanGoBack) {
+                    this.workbenchMounted = false;
+                  }
                 },
                 onCanGoBackChange: (canGoBack: boolean) => {
                   this.workbenchCanGoBack = canGoBack;

@@ -4,8 +4,7 @@ import {
   CronJob,
   PendingDecision
 } from '../model/Models';
-import { ApiResult, ClarvyApiClient } from '../net/ClarvyApiClient';
-import { ClarvyStore } from '../storage/ClarvyStore';
+import { ApiResult, ClarvyApiClient, getSharedApiClient } from '../net/ClarvyApiClient';
 import { resolveThemeColors, ThemeColors } from '../theme/ThemePalette';
 import {
   formatChineseRelativeTime,
@@ -37,7 +36,7 @@ class WeekdayOption {
 
 @Component
 export struct TasksView {
-  api: ClarvyApiClient = new ClarvyApiClient(new ClarvyStore());
+  api: ClarvyApiClient = getSharedApiClient();
   @Prop colors: ThemeColors = resolveThemeColors('light', false);
   @Prop topInsetVp: number = 0;
   @Prop bottomInsetVp: number = 0;

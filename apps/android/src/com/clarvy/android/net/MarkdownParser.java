@@ -22,6 +22,52 @@ public final class MarkdownParser {
     private static final int FENCE_HANDLED_STRIP = 1;
     private static final int FENCE_HANDLED_KEEP_IN_CLEANED = 2;
 
+    private static final String[] SCRIPT_EXTS = new String[] {
+            ".sh ", ".bash ", ".py ", ".js ", ".mjs ", ".ts ", ".rb ", ".pl "
+    };
+
+    private static final Object SNAPSHOT_LOCK = new Object();
+    private static final StreamingSnapshot[] STREAM_SNAPSHOTS = new StreamingSnapshot[2];
+    private static int streamSnapshotCursor = 0;
+
+    private static final int BLOCK_CACHE_MAX = 192;
+    private static final java.util.LinkedHashMap<String, List<Models.MarkdownBlock>> PROSE_BLOCK_CACHE =
+            new java.util.LinkedHashMap<String, List<Models.MarkdownBlock>>(256, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<String, List<Models.MarkdownBlock>> eldest) {
+                    return size() > BLOCK_CACHE_MAX;
+                }
+            };
+
+    private static final class StreamingSnapshot {
+        final int sourceLen;
+        final String sourceRef;
+        final int committedEndOffset;
+        final String cleanedRef;
+        final int cleanedPrefixLen;
+        final List<Models.MarkdownBlock> blocks;
+        final List<Models.OptionGroup> optionGroups;
+        final String nextSuggestion;
+
+        StreamingSnapshot(int sourceLen,
+                          String sourceRef,
+                          int committedEndOffset,
+                          String cleanedRef,
+                          int cleanedPrefixLen,
+                          List<Models.MarkdownBlock> blocks,
+                          List<Models.OptionGroup> optionGroups,
+                          String nextSuggestion) {
+            this.sourceLen = sourceLen;
+            this.sourceRef = sourceRef;
+            this.committedEndOffset = committedEndOffset;
+            this.cleanedRef = cleanedRef;
+            this.cleanedPrefixLen = cleanedPrefixLen;
+            this.blocks = blocks;
+            this.optionGroups = optionGroups;
+            this.nextSuggestion = nextSuggestion;
+        }
+    }
+
     private MarkdownParser() {
     }
 
@@ -31,21 +77,88 @@ public final class MarkdownParser {
             return result;
         }
 
-        String normalized = rawText.replace("\r\n", "\n").replace("\r", "\n");
-        String[] lines = normalized.split("\n", -1);
+        final int totalLen = rawText.length();
+        StringBuilder cleaned = new StringBuilder(totalLen);
+        int startPos = 0;
 
-        StringBuilder cleaned = new StringBuilder();
-        List<String> proseLines = new ArrayList<String>();
+        // Incremental prefix reuse for strictly growing streaming text (zero full-doc memoization).
+        if (totalLen >= 256) {
+            StreamingSnapshot matched = findStreamingSnapshot(rawText, totalLen);
+            if (matched != null) {
+                result.blocks.addAll(matched.blocks);
+                result.optionGroups.addAll(matched.optionGroups);
+                result.nextSuggestion = matched.nextSuggestion;
+                cleaned.append(matched.cleanedRef, 0, matched.cleanedPrefixLen);
+                startPos = matched.committedEndOffset;
+            }
+        }
+
+        List<String> proseLines = new ArrayList<String>(16);
 
         boolean inFence = false;
         char fenceChar = '`';
         int fenceLen = 3;
         String fenceLang = "";
-        StringBuilder fenceBody = new StringBuilder();
+        StringBuilder fenceBody = new StringBuilder(128);
+        int fenceLineCount = 0;
         String fenceOpenLine = "";
 
-        for (int i = 0; i < lines.length; i++) {
-            String line = lines[i];
+        int safeEndOffset = startPos;
+        int safeBlockCount = result.blocks.size();
+        int safeOptionCount = result.optionGroups.size();
+        int safeCleanedLen = cleaned.length();
+        String safeNextSuggestion = result.nextSuggestion;
+
+        final boolean hasCr = rawText.indexOf('\r', startPos) >= 0;
+        int pos = startPos;
+        boolean endedWithNewline = false;
+
+        while (pos <= totalLen) {
+            final String line;
+            final int nextPos;
+            if (pos == totalLen) {
+                if (!endedWithNewline) {
+                    break;
+                }
+                line = "";
+                nextPos = totalLen + 1;
+                endedWithNewline = false;
+            } else if (!hasCr) {
+                int nl = rawText.indexOf('\n', pos);
+                if (nl < 0) {
+                    line = rawText.substring(pos, totalLen);
+                    nextPos = totalLen + 1;
+                    endedWithNewline = false;
+                } else {
+                    line = rawText.substring(pos, nl);
+                    nextPos = nl + 1;
+                    endedWithNewline = true;
+                }
+            } else {
+                int lineEnd = pos;
+                while (lineEnd < totalLen) {
+                    char ch = rawText.charAt(lineEnd);
+                    if (ch == '\n' || ch == '\r') {
+                        break;
+                    }
+                    lineEnd++;
+                }
+                line = rawText.substring(pos, lineEnd);
+                if (lineEnd >= totalLen) {
+                    nextPos = totalLen + 1;
+                    endedWithNewline = false;
+                } else if (rawText.charAt(lineEnd) == '\r'
+                        && lineEnd + 1 < totalLen
+                        && rawText.charAt(lineEnd + 1) == '\n') {
+                    nextPos = lineEnd + 2;
+                    endedWithNewline = true;
+                } else {
+                    nextPos = lineEnd + 1;
+                    endedWithNewline = true;
+                }
+            }
+            pos = nextPos;
+
             if (!inFence) {
                 FenceHeader header = parseFenceOpen(line);
                 if (header != null) {
@@ -56,10 +169,42 @@ public final class MarkdownParser {
                     fenceLang = header.lang;
                     fenceOpenLine = line;
                     fenceBody.setLength(0);
+                    fenceLineCount = 0;
                     continue;
                 }
-                proseLines.add(line);
-                appendLine(cleaned, line);
+                StickyFenceMatch sticky = parseStickySpecialFence(line);
+                if (sticky != null) {
+                    String prefix = line.substring(0, sticky.prefixEnd);
+                    if (prefix.length() > 0) {
+                        proseLines.add(prefix);
+                        appendLine(cleaned, prefix);
+                    }
+                    flushProse(proseLines, result.blocks);
+                    inFence = true;
+                    fenceChar = '`';
+                    fenceLen = sticky.len;
+                    fenceLang = sticky.lang;
+                    fenceOpenLine = line.substring(sticky.prefixEnd);
+                    fenceBody.setLength(0);
+                    fenceLineCount = 0;
+                    continue;
+                }
+                if (isBlankLine(line)) {
+                    if (!proseLines.isEmpty()) {
+                        flushProse(proseLines, result.blocks);
+                    }
+                    appendLine(cleaned, line);
+                    if (nextPos <= totalLen) {
+                        safeEndOffset = nextPos;
+                        safeBlockCount = result.blocks.size();
+                        safeOptionCount = result.optionGroups.size();
+                        safeCleanedLen = cleaned.length();
+                        safeNextSuggestion = result.nextSuggestion;
+                    }
+                } else {
+                    proseLines.add(line);
+                    appendLine(cleaned, line);
+                }
             } else {
                 if (isFenceClose(line, fenceChar, fenceLen)) {
                     String payload = fenceBody.toString();
@@ -87,21 +232,30 @@ public final class MarkdownParser {
                     fenceLang = "";
                     fenceOpenLine = "";
                     fenceBody.setLength(0);
+                    fenceLineCount = 0;
+                    if (nextPos <= totalLen) {
+                        safeEndOffset = nextPos;
+                        safeBlockCount = result.blocks.size();
+                        safeOptionCount = result.optionGroups.size();
+                        safeCleanedLen = cleaned.length();
+                        safeNextSuggestion = result.nextSuggestion;
+                    }
                 } else {
-                    if (fenceBody.length() > 0) {
+                    if (fenceLineCount > 0) {
                         fenceBody.append('\n');
                     }
                     fenceBody.append(line);
+                    fenceLineCount++;
                 }
             }
         }
 
         if (inFence) {
-            // Unclosed streaming fence: suppress special metadata blocks until complete,
-            // but render regular code blocks immediately so streaming code displays cleanly.
+            // Unclosed streaming fence: suppress incomplete special metadata blocks until complete,
+            // render regular code blocks immediately, and recover non-JSON prose if a stray ```ui was never closed.
             String langLower = fenceLang.toLowerCase(Locale.US);
+            String payload = fenceBody.toString();
             if (!isSpecialFenceLang(langLower)) {
-                String payload = fenceBody.toString();
                 Models.MarkdownBlock codeBlock = new Models.MarkdownBlock();
                 codeBlock.type = "code";
                 codeBlock.language = fenceLang;
@@ -112,13 +266,97 @@ public final class MarkdownParser {
                 if (payload.length() > 0) {
                     appendLine(cleaned, payload);
                 }
+            } else {
+                String trimmedPayload = payload.trim();
+                boolean looksLikeJson = trimmedPayload.length() == 0
+                        || trimmedPayload.charAt(0) == '{'
+                        || trimmedPayload.charAt(0) == '[';
+                if (!looksLikeJson && !"next".equals(langLower) && fenceLineCount >= 2) {
+                    // Stray unclosed ```ui/```options/```openui followed by normal prose: do not swallow prose.
+                    appendProseLinesFromString(payload, proseLines, cleaned);
+                    flushProse(proseLines, result.blocks);
+                }
             }
         } else {
             flushProse(proseLines, result.blocks);
         }
 
-        result.cleanedMarkdown = trimBlankEdges(cleaned.toString());
+        String cleanedStr = cleaned.toString();
+        if (safeEndOffset >= 128 && safeEndOffset < totalLen) {
+            saveStreamingSnapshot(
+                    totalLen,
+                    rawText,
+                    safeEndOffset,
+                    cleanedStr,
+                    Math.min(safeCleanedLen, cleanedStr.length()),
+                    new ArrayList<Models.MarkdownBlock>(result.blocks.subList(0, safeBlockCount)),
+                    new ArrayList<Models.OptionGroup>(result.optionGroups.subList(0, safeOptionCount)),
+                    safeNextSuggestion);
+        }
+
+        result.cleanedMarkdown = trimBlankEdges(cleanedStr);
         return result;
+    }
+
+    private static StreamingSnapshot findStreamingSnapshot(String rawText, int totalLen) {
+        synchronized (SNAPSHOT_LOCK) {
+            StreamingSnapshot best = null;
+            for (int i = 0; i < STREAM_SNAPSHOTS.length; i++) {
+                StreamingSnapshot snap = STREAM_SNAPSHOTS[i];
+                if (snap != null
+                        && totalLen > snap.sourceLen
+                        && snap.committedEndOffset < totalLen
+                        && (best == null || snap.committedEndOffset > best.committedEndOffset)
+                        && rawText.regionMatches(0, snap.sourceRef, 0, snap.committedEndOffset)) {
+                    best = snap;
+                }
+            }
+            return best;
+        }
+    }
+
+    private static void saveStreamingSnapshot(int sourceLen,
+                                              String sourceRef,
+                                              int committedEndOffset,
+                                              String cleanedRef,
+                                              int cleanedPrefixLen,
+                                              List<Models.MarkdownBlock> blocks,
+                                              List<Models.OptionGroup> optionGroups,
+                                              String nextSuggestion) {
+        StreamingSnapshot snap = new StreamingSnapshot(
+                sourceLen, sourceRef, committedEndOffset, cleanedRef, cleanedPrefixLen,
+                blocks, optionGroups, nextSuggestion);
+        synchronized (SNAPSHOT_LOCK) {
+            STREAM_SNAPSHOTS[streamSnapshotCursor] = snap;
+            streamSnapshotCursor = (streamSnapshotCursor + 1) % STREAM_SNAPSHOTS.length;
+        }
+    }
+
+    private static boolean isBlankLine(String line) {
+        int len = line.length();
+        for (int i = 0; i < len; i++) {
+            if (line.charAt(i) > ' ') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void appendProseLinesFromString(String text,
+                                                   List<String> proseLines,
+                                                   StringBuilder cleaned) {
+        int pos = 0;
+        int len = text.length();
+        while (pos <= len) {
+            int nl = text.indexOf('\n', pos);
+            String ln = nl < 0 ? text.substring(pos) : text.substring(pos, nl);
+            proseLines.add(ln);
+            appendLine(cleaned, ln);
+            if (nl < 0) {
+                break;
+            }
+            pos = nl + 1;
+        }
     }
 
     private static boolean isSpecialFenceLang(String langLower) {
@@ -152,11 +390,8 @@ public final class MarkdownParser {
             try {
                 JSONObject obj = new JSONObject(trimmed);
                 String type = obj.optString("type", "").trim().toLowerCase(Locale.US);
-                if ("next".equals(type)) {
-                    String text = obj.optString("text", "").trim();
-                    if (text.length() == 0) {
-                        text = obj.optString("prompt", "").trim();
-                    }
+                if (isNextPredictionType(type) || (type.length() == 0 && obj.has("next"))) {
+                    String text = extractNextSuggestionFromJson(obj);
                     if (text.length() > 0) {
                         out.nextSuggestion = text;
                     }
@@ -202,6 +437,45 @@ public final class MarkdownParser {
         return FENCE_NOT_HANDLED;
     }
 
+    private static boolean isNextPredictionType(String typeLower) {
+        return "next".equals(typeLower)
+                || "prediction".equals(typeLower)
+                || "input-prediction".equals(typeLower)
+                || "input_prediction".equals(typeLower)
+                || "next-input".equals(typeLower)
+                || "next_input".equals(typeLower);
+    }
+
+    private static String extractNextSuggestionFromJson(JSONObject obj) {
+        if (obj == null) {
+            return "";
+        }
+        String text = obj.optString("text", "").trim();
+        if (text.length() > 0) {
+            return text;
+        }
+        text = obj.optString("prompt", "").trim();
+        if (text.length() > 0) {
+            return text;
+        }
+        Object nextVal = obj.opt("next");
+        if (nextVal instanceof String) {
+            return ((String) nextVal).trim();
+        }
+        if (nextVal instanceof JSONObject) {
+            JSONObject nested = (JSONObject) nextVal;
+            String nt = nested.optString("text", "").trim();
+            if (nt.length() > 0) {
+                return nt;
+            }
+            nt = nested.optString("prompt", "").trim();
+            if (nt.length() > 0) {
+                return nt;
+            }
+        }
+        return "";
+    }
+
     private static String parseNextPayload(String trimmed) {
         if (trimmed.length() == 0) {
             return "";
@@ -209,13 +483,9 @@ public final class MarkdownParser {
         if (trimmed.startsWith("{")) {
             try {
                 JSONObject obj = new JSONObject(trimmed);
-                String text = obj.optString("text", "").trim();
-                if (text.length() > 0) {
-                    return text;
-                }
-                String prompt = obj.optString("prompt", "").trim();
-                if (prompt.length() > 0) {
-                    return prompt;
+                String extracted = extractNextSuggestionFromJson(obj);
+                if (extracted.length() > 0) {
+                    return extracted;
                 }
             } catch (Exception ignored) {
             }
@@ -337,8 +607,45 @@ public final class MarkdownParser {
         if (proseLines.isEmpty()) {
             return;
         }
-        int idx = 0;
         int n = proseLines.size();
+        String cacheKey = null;
+        if (n == 1) {
+            String single = proseLines.get(0);
+            if (single.length() >= 32 && single.length() <= 2048) {
+                cacheKey = single;
+            }
+        } else if (n <= 24) {
+            int estLen = n;
+            for (int i = 0; i < n; i++) {
+                estLen += proseLines.get(i).length();
+                if (estLen > 2048) {
+                    break;
+                }
+            }
+            if (estLen >= 48 && estLen <= 2048) {
+                StringBuilder kb = new StringBuilder(estLen);
+                for (int i = 0; i < n; i++) {
+                    if (i > 0) {
+                        kb.append('\n');
+                    }
+                    kb.append(proseLines.get(i));
+                }
+                cacheKey = kb.toString();
+            }
+        }
+        if (cacheKey != null) {
+            List<Models.MarkdownBlock> cached;
+            synchronized (PROSE_BLOCK_CACHE) {
+                cached = PROSE_BLOCK_CACHE.get(cacheKey);
+            }
+            if (cached != null) {
+                blocks.addAll(cached);
+                proseLines.clear();
+                return;
+            }
+        }
+        int beforeSize = blocks.size();
+        int idx = 0;
         StringBuilder paragraph = new StringBuilder();
 
         while (idx < n) {
@@ -362,38 +669,42 @@ public final class MarkdownParser {
             }
 
             // GFM Table (header row + separator row + 0..N data rows)
-            if (idx + 1 < n && isTableHeaderAndSeparator(line, proseLines.get(idx + 1))) {
-                flushParagraph(paragraph, blocks);
-                List<String> headers = splitTableRow(line);
-                int colCount = headers.size();
-                Models.MarkdownBlock tableBlock = new Models.MarkdownBlock();
-                tableBlock.type = "table";
-                tableBlock.tableHeaders.addAll(headers);
-                StringBuilder fallbackText = new StringBuilder();
-                appendTableFallbackRow(fallbackText, headers);
-                idx += 2;
-                while (idx < n) {
-                    String rowLine = proseLines.get(idx);
-                    String rowTrim = rowLine.trim();
-                    if (rowTrim.length() == 0
-                            || rowTrim.indexOf('|') < 0
-                            || isHorizontalRule(rowTrim)
-                            || parseHeadingLevel(rowTrim) > 0
-                            || rowTrim.startsWith(">")) {
-                        break;
+            if (idx + 1 < n && line.indexOf('|') >= 0) {
+                List<String> headers = matchTableHeaderAndSeparator(line, proseLines.get(idx + 1));
+                if (headers != null) {
+                    flushParagraph(paragraph, blocks);
+                    int colCount = headers.size();
+                    Models.MarkdownBlock tableBlock = new Models.MarkdownBlock();
+                    tableBlock.type = "table";
+                    tableBlock.tableHeaders.addAll(headers);
+                    StringBuilder fallbackText = new StringBuilder();
+                    appendTableFallbackRow(fallbackText, headers);
+                    idx += 2;
+                    while (idx < n) {
+                        String rowLine = proseLines.get(idx);
+                        if (rowLine.indexOf('|') < 0) {
+                            break;
+                        }
+                        String rowTrim = rowLine.trim();
+                        if (rowTrim.length() == 0
+                                || isHorizontalRule(rowTrim)
+                                || parseHeadingLevel(rowTrim) > 0
+                                || rowTrim.startsWith(">")) {
+                            break;
+                        }
+                        List<String> rawCells = splitTableRow(rowLine);
+                        List<String> normCells = new ArrayList<String>(colCount);
+                        for (int c = 0; c < colCount; c++) {
+                            normCells.add(c < rawCells.size() ? rawCells.get(c) : "");
+                        }
+                        tableBlock.tableRows.add(normCells);
+                        appendTableFallbackRow(fallbackText, normCells);
+                        idx++;
                     }
-                    List<String> rawCells = splitTableRow(rowLine);
-                    List<String> normCells = new ArrayList<String>(colCount);
-                    for (int c = 0; c < colCount; c++) {
-                        normCells.add(c < rawCells.size() ? rawCells.get(c) : "");
-                    }
-                    tableBlock.tableRows.add(normCells);
-                    appendTableFallbackRow(fallbackText, normCells);
-                    idx++;
+                    tableBlock.text = fallbackText.toString();
+                    blocks.add(tableBlock);
+                    continue;
                 }
-                tableBlock.text = fallbackText.toString();
-                blocks.add(tableBlock);
-                continue;
             }
 
             // Heading (# .. ###)
@@ -488,6 +799,13 @@ public final class MarkdownParser {
         }
 
         flushParagraph(paragraph, blocks);
+        if (cacheKey != null && blocks.size() > beforeSize) {
+            List<Models.MarkdownBlock> produced = new ArrayList<Models.MarkdownBlock>(
+                    blocks.subList(beforeSize, blocks.size()));
+            synchronized (PROSE_BLOCK_CACHE) {
+                PROSE_BLOCK_CACHE.put(cacheKey, produced);
+            }
+        }
         proseLines.clear();
     }
 
@@ -561,11 +879,15 @@ public final class MarkdownParser {
         if (trimmed == null || trimmed.length() < 4) {
             return null;
         }
+        char c0 = trimmed.charAt(0);
+        if (c0 != '!' && c0 != '/' && c0 != '`' && c0 != '"' && c0 != '\'' && c0 != 'f' && c0 != 'F') {
+            return null;
+        }
         // 1. Standalone Markdown image: ![alt](url)
-        if (trimmed.startsWith("![")) {
+        if (c0 == '!' && trimmed.charAt(1) == '[') {
             int closeBracket = trimmed.indexOf("](");
             if (closeBracket > 1 && trimmed.endsWith(")")) {
-                int closeParen = trimmed.indexOf(')', closeBracket + 2);
+                int closeParen = findBalancedCloseParen(trimmed, closeBracket + 2);
                 if (closeParen == trimmed.length() - 1) {
                     String alt = trimmed.substring(2, closeBracket).trim();
                     String url = normalizePathCandidate(trimmed.substring(closeBracket + 2, closeParen));
@@ -576,7 +898,11 @@ public final class MarkdownParser {
                         mb.mediaKind = kind.length() > 0 ? kind : "image";
                         mb.mediaUrl = url;
                         mb.mediaAlt = alt;
-                        mb.filename = extractBasename(url, alt.length() > 0 ? alt : "图片");
+                        String base = extractBasename(url, "");
+                        if (base.length() == 0 || "media-signed".equals(base)) {
+                            base = alt.length() > 0 ? alt : "图片";
+                        }
+                        mb.filename = base;
                         mb.text = mb.filename;
                         return mb;
                     }
@@ -600,9 +926,46 @@ public final class MarkdownParser {
         return null;
     }
 
+    private static int findBalancedCloseParen(String src, int start) {
+        int n = src.length();
+        int depth = 1;
+        for (int i = start; i < n; i++) {
+            char ch = src.charAt(i);
+            if (ch == '\n' || ch == '\r') {
+                return -1;
+            }
+            if (ch == '\\' && i + 1 < n) {
+                i++;
+                continue;
+            }
+            if (ch == '(') {
+                depth++;
+            } else if (ch == ')') {
+                depth--;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static boolean containsInlineMediaTrigger(String src) {
+        if (src.indexOf('/') < 0 && src.indexOf('!') < 0) {
+            return false;
+        }
+        return src.indexOf("![") >= 0
+                || src.indexOf("/home/") >= 0
+                || src.indexOf("/root/") >= 0
+                || src.indexOf("/api/media") >= 0;
+    }
+
     private static String extractInlineMediaFromText(String src, List<Models.MediaAttachment> outMedia) {
         if (src == null || src.length() == 0) {
             return "";
+        }
+        if (!containsInlineMediaTrigger(src)) {
+            return src;
         }
         StringBuilder sb = new StringBuilder(src.length());
         int n = src.length();
@@ -613,7 +976,7 @@ public final class MarkdownParser {
             if (c == '!' && i + 1 < n && src.charAt(i + 1) == '[') {
                 int closeBracket = src.indexOf("](", i + 2);
                 if (closeBracket > i + 1) {
-                    int closeParen = src.indexOf(')', closeBracket + 2);
+                    int closeParen = findBalancedCloseParen(src, closeBracket + 2);
                     if (closeParen > closeBracket + 2) {
                         String alt = src.substring(i + 2, closeBracket).trim();
                         String url = normalizePathCandidate(src.substring(closeBracket + 2, closeParen));
@@ -622,7 +985,11 @@ public final class MarkdownParser {
                             String kind = classifyExtensionKind(url);
                             att.kind = kind.length() > 0 ? kind : "image";
                             att.url = url;
-                            att.filename = extractBasename(url, alt.length() > 0 ? alt : "图片");
+                            String base = extractBasename(url, "");
+                            if (base.length() == 0 || "media-signed".equals(base)) {
+                                base = alt.length() > 0 ? alt : "图片";
+                            }
+                            att.filename = base;
                             att.mimeType = inferMimeType(att.filename, att.kind);
                             addUniqueMedia(outMedia, att);
                             i = closeParen + 1;
@@ -647,8 +1014,8 @@ public final class MarkdownParser {
                 }
             }
 
-            // Bare artifact path in prose: /home/agent/.openclaude/(generated|uploads)/...
-            if (c == '/' && isArtifactPrefixAt(src, i) && isPathStartBoundary(src, i)) {
+            // Bare artifact path or signed media path in prose
+            if (c == '/' && (isArtifactPrefixAt(src, i) || isSignedMediaPrefixAt(src, i)) && isPathStartBoundary(src, i)) {
                 int end = scanArtifactPathEnd(src, i);
                 if (end > i) {
                     String rawPath = src.substring(i, end);
@@ -682,6 +1049,10 @@ public final class MarkdownParser {
             i++;
         }
         return sb.toString();
+    }
+
+    private static boolean isSignedMediaPrefixAt(String src, int idx) {
+        return src.startsWith("/api/media-signed?", idx);
     }
 
     private static boolean isArtifactPrefixAt(String src, int idx) {
@@ -770,7 +1141,8 @@ public final class MarkdownParser {
         }
         String basename = extractBasename(s, "");
         String ext = extractValidExtension(basename);
-        if (ext.length() == 0) {
+        boolean isOpaqueSignedMedia = s.startsWith("/api/media-signed?") && s.indexOf("t=") > 0;
+        if (ext.length() == 0 && !isOpaqueSignedMedia) {
             return null;
         }
         String kind = classifyExtension(ext);
@@ -780,7 +1152,11 @@ public final class MarkdownParser {
         Models.MediaAttachment att = new Models.MediaAttachment();
         att.kind = kind;
         att.url = s;
-        att.filename = (basename.length() > 0) ? basename : (alt != null && alt.length() > 0 ? alt : "文件");
+        if (isOpaqueSignedMedia && (basename.length() == 0 || "media-signed".equals(basename))) {
+            att.filename = (alt != null && alt.length() > 0) ? alt : "媒体文件";
+        } else {
+            att.filename = (basename.length() > 0) ? basename : (alt != null && alt.length() > 0 ? alt : "文件");
+        }
         att.mimeType = inferMimeType(att.filename, kind);
         return att;
     }
@@ -821,9 +1197,8 @@ public final class MarkdownParser {
         if (lower.contains(" -") || lower.contains(" --")) {
             return true;
         }
-        String[] scriptExts = new String[] { ".sh ", ".bash ", ".py ", ".js ", ".mjs ", ".ts ", ".rb ", ".pl " };
-        for (int i = 0; i < scriptExts.length; i++) {
-            if (lower.contains(scriptExts[i])) {
+        for (int i = 0; i < SCRIPT_EXTS.length; i++) {
+            if (lower.contains(SCRIPT_EXTS[i])) {
                 return true;
             }
         }
@@ -831,16 +1206,27 @@ public final class MarkdownParser {
     }
 
     private static boolean hasPathTraversal(String s) {
-        String noQuery = s;
-        int q = s.indexOf('?');
-        if (q >= 0) {
-            noQuery = s.substring(0, q);
+        int end = s.indexOf('?');
+        if (end < 0) {
+            end = s.length();
         }
-        String[] parts = noQuery.split("/");
-        for (int i = 0; i < parts.length; i++) {
-            if (".".equals(parts[i]) || "..".equals(parts[i])) {
+        int pos = 0;
+        while (pos <= end) {
+            int slash = s.indexOf('/', pos);
+            if (slash < 0 || slash > end) {
+                slash = end;
+            }
+            int segLen = slash - pos;
+            if (segLen == 1 && s.charAt(pos) == '.') {
                 return true;
             }
+            if (segLen == 2 && s.charAt(pos) == '.' && s.charAt(pos + 1) == '.') {
+                return true;
+            }
+            if (slash >= end) {
+                break;
+            }
+            pos = slash + 1;
         }
         return false;
     }
@@ -1021,26 +1407,24 @@ public final class MarkdownParser {
         return null;
     }
 
-    private static boolean isTableHeaderAndSeparator(String headerLine, String sepLine) {
+    private static List<String> matchTableHeaderAndSeparator(String headerLine, String sepLine) {
         if (headerLine == null || sepLine == null) {
-            return false;
+            return null;
         }
-        String hTrim = headerLine.trim();
-        String sTrim = sepLine.trim();
-        if (hTrim.indexOf('|') < 0 || sTrim.indexOf('|') < 0 || sTrim.indexOf('-') < 0) {
-            return false;
+        if (headerLine.indexOf('|') < 0 || sepLine.indexOf('|') < 0 || sepLine.indexOf('-') < 0) {
+            return null;
         }
         List<String> headers = splitTableRow(headerLine);
         List<String> seps = splitTableRow(sepLine);
         if (headers.isEmpty() || seps.isEmpty() || headers.size() != seps.size()) {
-            return false;
+            return null;
         }
         for (int i = 0; i < seps.size(); i++) {
             if (!isTableDelimiterCell(seps.get(i))) {
-                return false;
+                return null;
             }
         }
-        return true;
+        return headers;
     }
 
     private static boolean isTableDelimiterCell(String cell) {
@@ -1122,6 +1506,65 @@ public final class MarkdownParser {
             }
             sb.append(cells.get(i));
         }
+    }
+
+    private static final class StickyFenceMatch {
+        final int prefixEnd;
+        final int len;
+        final String lang;
+
+        StickyFenceMatch(int prefixEnd, int len, String lang) {
+            this.prefixEnd = prefixEnd;
+            this.len = len;
+            this.lang = lang;
+        }
+    }
+
+    private static StickyFenceMatch parseStickySpecialFence(String line) {
+        if (line == null || line.length() < 6) {
+            return null;
+        }
+        int end = line.length();
+        while (end > 0 && (line.charAt(end - 1) == ' ' || line.charAt(end - 1) == '\t')) {
+            end--;
+        }
+        if (end < 6) {
+            return null;
+        }
+        char lastCh = line.charAt(end - 1);
+        if (lastCh != 'i' && lastCh != 'I'
+                && lastCh != 's' && lastCh != 'S'
+                && lastCh != 't' && lastCh != 'T') {
+            return null;
+        }
+        int langEnd = end;
+        int langStart = langEnd;
+        while (langStart > 0) {
+            char c = line.charAt(langStart - 1);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+                langStart--;
+            } else {
+                break;
+            }
+        }
+        if (langStart == langEnd) {
+            return null;
+        }
+        String lang = line.substring(langStart, langEnd);
+        String langLower = lang.toLowerCase(Locale.US);
+        if (!isSpecialFenceLang(langLower)) {
+            return null;
+        }
+        int tickEnd = langStart;
+        int tickStart = tickEnd;
+        while (tickStart > 0 && line.charAt(tickStart - 1) == '`') {
+            tickStart--;
+        }
+        int tickLen = tickEnd - tickStart;
+        if (tickLen < 3 || tickStart <= 0) {
+            return null;
+        }
+        return new StickyFenceMatch(tickStart, tickLen, lang);
     }
 
     private static final class FenceHeader {

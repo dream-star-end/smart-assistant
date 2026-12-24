@@ -49,6 +49,7 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Consumer-grade "探索" full-screen secondary page.
@@ -88,7 +89,7 @@ public final class WorkbenchScreen extends FrameLayout {
             VectorIconDrawable.ICON_GLOBE
     };
 
-    private static final ExecutorService COOKIE_IO_EXECUTOR = Executors.newSingleThreadExecutor(new ThreadFactory() {
+    private final ExecutorService cookieIoExecutor = Executors.newSingleThreadExecutor(new ThreadFactory() {
         @Override
         public Thread newThread(Runnable r) {
             Thread t = new Thread(r, "clarvy-cookie-io");
@@ -743,6 +744,7 @@ public final class WorkbenchScreen extends FrameLayout {
         if (webView != null && !destroyed) {
             try {
                 webView.stopLoading();
+                webView.onPause();
             } catch (Exception ignored) {
             }
         }
@@ -751,6 +753,24 @@ public final class WorkbenchScreen extends FrameLayout {
         progressBar.setVisibility(View.GONE);
         webModeRoot.setVisibility(View.GONE);
         exploreHomeRoot.setVisibility(View.VISIBLE);
+    }
+
+    public void onHostPause() {
+        if (webView != null && !destroyed) {
+            try {
+                webView.onPause();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    public void onHostResume() {
+        if (webView != null && !destroyed && inWebMode && getVisibility() == View.VISIBLE) {
+            try {
+                webView.onResume();
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     public void openRoute(String relativePath, String title) {
@@ -792,8 +812,11 @@ public final class WorkbenchScreen extends FrameLayout {
         pageLoaded = false;
         fileChooserHandler = null;
         loadToken++;
+        mainHandler.removeCallbacksAndMessages(null);
+        cookieIoExecutor.shutdownNow();
         if (webView != null) {
             try {
+                webView.onPause();
                 webView.stopLoading();
                 webView.loadUrl("about:blank");
                 ViewGroup parent = (ViewGroup) webView.getParent();
@@ -871,10 +894,21 @@ public final class WorkbenchScreen extends FrameLayout {
                         if (destroyed || webView == null || token != loadToken) {
                             return;
                         }
-                        injectCookies(baseUrl, data);
                         sessionBridged = true;
                         bridgedBaseUrl = baseUrl;
-                        webView.loadUrl(targetUrl);
+                        injectCookiesThenRun(baseUrl, data, new Runnable() {
+                            @Override
+                            public void run() {
+                                if (destroyed || webView == null || token != loadToken) {
+                                    return;
+                                }
+                                try {
+                                    webView.onResume();
+                                } catch (Exception ignored) {
+                                }
+                                webView.loadUrl(targetUrl);
+                            }
+                        });
                     }
                 });
             }
@@ -887,6 +921,10 @@ public final class WorkbenchScreen extends FrameLayout {
                         if (destroyed || webView == null || token != loadToken) {
                             return;
                         }
+                        try {
+                            webView.onResume();
+                        } catch (Exception ignored) {
+                        }
                         // Silent graceful load without showing auth-bridge jargon
                         webView.loadUrl(targetUrl);
                     }
@@ -895,8 +933,11 @@ public final class WorkbenchScreen extends FrameLayout {
         });
     }
 
-    private void injectCookies(String baseUrl, Models.WebSessionCookies data) {
+    private void injectCookiesThenRun(String baseUrl, Models.WebSessionCookies data, final Runnable onReady) {
         if (data == null || data.setCookies == null || data.setCookies.isEmpty()) {
+            if (onReady != null) {
+                onReady.run();
+            }
             return;
         }
         try {
@@ -905,22 +946,53 @@ public final class WorkbenchScreen extends FrameLayout {
             if (webView != null) {
                 cm.setAcceptThirdPartyCookies(webView, false);
             }
+            int validCount = 0;
             for (int i = 0; i < data.setCookies.size(); i++) {
                 String cookie = data.setCookies.get(i);
                 if (cookie != null && !cookie.trim().isEmpty()) {
-                    cm.setCookie(baseUrl, cookie);
+                    validCount++;
                 }
             }
-            COOKIE_IO_EXECUTOR.execute(new Runnable() {
+            if (validCount == 0) {
+                if (onReady != null) {
+                    onReady.run();
+                }
+                return;
+            }
+            final AtomicInteger remaining = new AtomicInteger(validCount);
+            final ValueCallback<Boolean> doneCb = new ValueCallback<Boolean>() {
                 @Override
-                public void run() {
-                    try {
-                        cm.flush();
-                    } catch (Exception ignored) {
+                public void onReceiveValue(Boolean value) {
+                    if (remaining.decrementAndGet() == 0) {
+                        if (!cookieIoExecutor.isShutdown()) {
+                            cookieIoExecutor.execute(new Runnable() {
+                                @Override
+                                public void run() {
+                                    try {
+                                        cm.flush();
+                                    } catch (Exception ignored) {
+                                    }
+                                    if (onReady != null) {
+                                        runOnUi(onReady);
+                                    }
+                                }
+                            });
+                        } else if (onReady != null) {
+                            runOnUi(onReady);
+                        }
                     }
                 }
-            });
+            };
+            for (int i = 0; i < data.setCookies.size(); i++) {
+                String cookie = data.setCookies.get(i);
+                if (cookie != null && !cookie.trim().isEmpty()) {
+                    cm.setCookie(baseUrl, cookie, doneCb);
+                }
+            }
         } catch (Exception ignored) {
+            if (onReady != null) {
+                onReady.run();
+            }
         }
     }
 
@@ -1281,6 +1353,9 @@ public final class WorkbenchScreen extends FrameLayout {
             this.paint.setStrokeJoin(Paint.Join.ROUND);
         }
 
+        private final Path path = new Path();
+        private final RectF tempRect = new RectF();
+
         @Override
         public void draw(Canvas canvas) {
             Rect b = getBounds();
@@ -1294,7 +1369,7 @@ public final class WorkbenchScreen extends FrameLayout {
             float ox = b.left;
             float oy = b.top;
 
-            Path path = new Path();
+            path.rewind();
             if (kind == ICON_BACK) {
                 path.moveTo(ox + 11.2f * sx, oy + 6f * sy);
                 path.lineTo(ox + 5.2f * sx, oy + 12f * sy);
@@ -1308,8 +1383,8 @@ public final class WorkbenchScreen extends FrameLayout {
                 path.lineTo(ox + 9.5f * sx, oy + 17.5f * sy);
                 canvas.drawPath(path, paint);
             } else if (kind == ICON_REFRESH) {
-                RectF arc = new RectF(ox + 4.8f * sx, oy + 4.8f * sy, ox + 19.2f * sx, oy + 19.2f * sy);
-                canvas.drawArc(arc, -45f, 290f, false, paint);
+                tempRect.set(ox + 4.8f * sx, oy + 4.8f * sy, ox + 19.2f * sx, oy + 19.2f * sy);
+                canvas.drawArc(tempRect, -45f, 290f, false, paint);
                 path.moveTo(ox + 16.5f * sx, oy + 4.5f * sy);
                 path.lineTo(ox + 18.6f * sx, oy + 7.8f * sy);
                 path.lineTo(ox + 14.8f * sx, oy + 8.4f * sy);
@@ -1351,7 +1426,8 @@ public final class WorkbenchScreen extends FrameLayout {
                 // Globe outline + meridian + equator
                 float r = 8.5f * Math.min(sx, sy);
                 canvas.drawCircle(ox + 12f * sx, oy + 12f * sy, r, paint);
-                canvas.drawOval(new RectF(ox + 8.2f * sx, oy + 3.5f * sy, ox + 15.8f * sx, oy + 20.5f * sy), paint);
+                tempRect.set(ox + 8.2f * sx, oy + 3.5f * sy, ox + 15.8f * sx, oy + 20.5f * sy);
+                canvas.drawOval(tempRect, paint);
                 path.moveTo(ox + 3.8f * sx, oy + 12f * sy);
                 path.lineTo(ox + 20.2f * sx, oy + 12f * sy);
                 canvas.drawPath(path, paint);

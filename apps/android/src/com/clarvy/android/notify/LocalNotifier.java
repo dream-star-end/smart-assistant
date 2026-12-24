@@ -146,11 +146,35 @@ public final class LocalNotifier {
     }
 
     private static String compactPreview(String raw, int maxLen) {
-        String single = raw.replace('\n', ' ').replace('\r', ' ').replaceAll("\\s+", " ").trim();
-        if (single.length() <= maxLen) {
-            return single;
+        if (raw == null || raw.length() == 0) {
+            return "";
         }
-        return single.substring(0, maxLen) + "…";
+        StringBuilder sb = new StringBuilder(Math.min(raw.length(), maxLen + 2));
+        boolean prevSpace = true;
+        int len = raw.length();
+        for (int i = 0; i < len; i++) {
+            char c = raw.charAt(i);
+            if (Character.isWhitespace(c)) {
+                if (!prevSpace) {
+                    sb.append(' ');
+                    prevSpace = true;
+                }
+            } else {
+                sb.append(c);
+                prevSpace = false;
+                if (sb.length() > maxLen) {
+                    break;
+                }
+            }
+        }
+        int outLen = sb.length();
+        while (outLen > 0 && sb.charAt(outLen - 1) == ' ') {
+            outLen--;
+        }
+        if (outLen <= maxLen) {
+            return sb.substring(0, outLen);
+        }
+        return sb.substring(0, maxLen) + "…";
     }
 
     private static final class Api26Channels {

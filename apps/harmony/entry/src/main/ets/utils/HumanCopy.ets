@@ -29,6 +29,33 @@ function containsIpPattern(text: string): boolean {
   return false;
 }
 
+const FORBIDDEN_USER_CHINESE: string[] = [
+  'http://',
+  'https://',
+  'http ',
+  'http_',
+  'error',
+  'exception',
+  'stack',
+  'token',
+  'bearer',
+  'websocket',
+  'json',
+  'undefined',
+  'null',
+  'ping',
+  'openui',
+  'sandbox',
+  'stdout',
+  'stderr',
+  'shell',
+  'bash',
+  '__',
+  '/home/',
+  '.ts:',
+  '.js:'
+];
+
 function isCleanUserChinese(text: string): boolean {
   const trimmed: string = text.trim();
   if (trimmed.length === 0 || trimmed.length > 120) {
@@ -41,34 +68,8 @@ function isCleanUserChinese(text: string): boolean {
     return false;
   }
   const lower: string = trimmed.toLowerCase();
-  const forbidden: string[] = [
-    'http://',
-    'https://',
-    'http ',
-    'http_',
-    'error',
-    'exception',
-    'stack',
-    'token',
-    'bearer',
-    'websocket',
-    'cron',
-    'agent',
-    'json',
-    'undefined',
-    'null',
-    'ready',
-    'ping',
-    'openui',
-    'sandbox',
-    'stdout',
-    'stderr',
-    'shell',
-    'bash',
-    '_'
-  ];
-  for (let i: number = 0; i < forbidden.length; i++) {
-    if (lower.indexOf(forbidden[i]) >= 0) {
+  for (let i: number = 0; i < FORBIDDEN_USER_CHINESE.length; i++) {
+    if (lower.indexOf(FORBIDDEN_USER_CHINESE[i]) >= 0) {
       return false;
     }
   }
@@ -96,24 +97,25 @@ function padTwo(n: number): string {
 
 function splitWhitespace(raw: string): string[] {
   const trimmed: string = raw.trim();
-  if (trimmed.length === 0) {
+  const len: number = trimmed.length;
+  if (len === 0) {
     return [];
   }
   const parts: string[] = [];
-  let cur: string = '';
-  for (let i: number = 0; i < trimmed.length; i++) {
-    const ch: string = trimmed.charAt(i);
-    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
-      if (cur.length > 0) {
-        parts.push(cur);
-        cur = '';
+  let start: number = -1;
+  for (let i: number = 0; i < len; i++) {
+    const code: number = trimmed.charCodeAt(i);
+    if (code === 32 || code === 9 || code === 10 || code === 13) {
+      if (start >= 0) {
+        parts.push(trimmed.substring(start, i));
+        start = -1;
       }
-    } else {
-      cur = cur + ch;
+    } else if (start < 0) {
+      start = i;
     }
   }
-  if (cur.length > 0) {
-    parts.push(cur);
+  if (start >= 0) {
+    parts.push(trimmed.substring(start, len));
   }
   return parts;
 }
@@ -414,8 +416,11 @@ export function humanizeError(statusCode: number, code: string, rawMessage: stri
   const raw: string = rawMessage.trim();
   const lowerRaw: string = raw.toLowerCase();
 
-  if (upperCode === 'SERVICE_RESTART' || upperCode === 'SERVER_RESTART') {
+  if (upperCode === 'SERVICE_RESTART' || upperCode === 'ENGINE_RESTART' || upperCode === 'SERVER_RESTART') {
     return '服务刚刚完成更新，回复已暂停在断点，点击下方按钮可从断点继续。';
+  }
+  if (upperCode === 'SESSION_COMPACT_IN_PROGRESS') {
+    return '当前对话正在整理上下文，请稍候片刻再发送';
   }
   if (
     upperCode === 'TURNSTILE_FAILED' ||
@@ -612,6 +617,9 @@ export function humanizeTaskStatus(status: string): string {
   ) {
     return '进行中';
   }
+  if (s === 'ready') {
+    return '就绪';
+  }
   if (
     s === 'awaiting_approval' ||
     s === 'waiting_approval' ||
@@ -620,6 +628,7 @@ export function humanizeTaskStatus(status: string): string {
     s === 'review' ||
     s === 'in_review' ||
     s === 'waiting_user' ||
+    s === 'waiting_human' ||
     s === 'pending_decision'
   ) {
     return '待你确认';

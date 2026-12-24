@@ -865,8 +865,27 @@ public final class TasksScreen extends FrameLayout {
         if (cron == null || cron.isEmpty()) {
             return "";
         }
-        String[] parts = cron.split("\\s+");
-        if (parts.length != 5) {
+        String[] parts = new String[5];
+        int count = 0;
+        int n = cron.length();
+        int i = 0;
+        while (i < n) {
+            while (i < n && cron.charAt(i) <= ' ') {
+                i++;
+            }
+            if (i >= n) {
+                break;
+            }
+            int start = i;
+            while (i < n && cron.charAt(i) > ' ') {
+                i++;
+            }
+            if (count >= 5) {
+                return "";
+            }
+            parts[count++] = cron.substring(start, i);
+        }
+        if (count != 5) {
             return "";
         }
         int min = parseStrictInt(parts[0]);
@@ -1733,6 +1752,9 @@ public final class TasksScreen extends FrameLayout {
             this.paint.setStrokeJoin(Paint.Join.ROUND);
         }
 
+        private final Path path = new Path();
+        private final RectF tempRect = new RectF();
+
         @Override
         public void draw(Canvas canvas) {
             Rect b = getBounds();
@@ -1746,7 +1768,7 @@ public final class TasksScreen extends FrameLayout {
             float ox = b.left;
             float oy = b.top;
 
-            Path path = new Path();
+            path.rewind();
             if (kind == ICON_BACK) {
                 path.moveTo(ox + 11.2f * sx, oy + 6f * sy);
                 path.lineTo(ox + 5.2f * sx, oy + 12f * sy);
@@ -1772,17 +1794,16 @@ public final class TasksScreen extends FrameLayout {
                 path.lineTo(ox + 16f * sx, oy + 9.5f * sy);
                 canvas.drawPath(path, paint);
             } else if (kind == ICON_BELL) {
-                RectF bellArc = new RectF(ox + 6.5f * sx, oy + 4.5f * sy, ox + 17.5f * sx, oy + 15.5f * sy);
-                path.arcTo(bellArc, 180f, 180f, true);
+                tempRect.set(ox + 6.5f * sx, oy + 4.5f * sy, ox + 17.5f * sx, oy + 15.5f * sy);
+                path.arcTo(tempRect, 180f, 180f, true);
                 path.lineTo(ox + 17.5f * sx, oy + 14.5f * sy);
                 path.lineTo(ox + 19.2f * sx, oy + 16.8f * sy);
                 path.lineTo(ox + 4.8f * sx, oy + 16.8f * sy);
                 path.lineTo(ox + 6.5f * sx, oy + 14.5f * sy);
                 path.close();
                 canvas.drawPath(path, paint);
-                canvas.drawArc(
-                        new RectF(ox + 9.8f * sx, oy + 17.2f * sy, ox + 14.2f * sx, oy + 20.4f * sy),
-                        0f, 180f, false, paint);
+                tempRect.set(ox + 9.8f * sx, oy + 17.2f * sy, ox + 14.2f * sx, oy + 20.4f * sy);
+                canvas.drawArc(tempRect, 0f, 180f, false, paint);
             }
         }
 

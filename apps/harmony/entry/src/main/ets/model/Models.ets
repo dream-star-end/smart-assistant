@@ -61,6 +61,11 @@ export class ChatProject {
   pinned: boolean = false;
 }
 
+export function isServiceRestartCode(code: string): boolean {
+  const upper: string = code.trim().toUpperCase();
+  return upper === 'SERVICE_RESTART' || upper === 'ENGINE_RESTART' || upper === 'SERVER_RESTART';
+}
+
 export class SessionMeta {
   id: string = '';
   agentId: string = 'main';
@@ -83,7 +88,7 @@ export class SessionMeta {
     if (s.runState === 'running') {
       return 'running';
     }
-    if (s.lastErrorCode.trim().toUpperCase() === 'SERVICE_RESTART') {
+    if (isServiceRestartCode(s.lastErrorCode)) {
       return s.unread ? 'unread' : 'idle';
     }
     if (
@@ -220,6 +225,14 @@ export class PermissionRequestItem {
   }
 }
 
+export class ParsedAssistant {
+  cleanedMarkdown: string = '';
+  copyableMarkdown: string = '';
+  blocks: MarkdownBlock[] = [];
+  optionGroups: OptionGroup[] = [];
+  nextSuggestion: string = '';
+}
+
 export class ChatMessage {
   id: string = '';
   clientMessageId: string = '';
@@ -241,6 +254,10 @@ export class ChatMessage {
   tools: ToolItem[] = [];
   optionGroups: OptionGroup[] = [];
   permission: PermissionRequestItem | null = null;
+  parsedCache: ParsedAssistant | null = null;
+  parsedCacheRev: number = -1;
+  parsedCacheText: string = '';
+  parsedCacheStreaming: boolean = false;
 
   clone(): ChatMessage {
     const copy: ChatMessage = new ChatMessage();
@@ -273,6 +290,10 @@ export class ChatMessage {
       copy.optionGroups.push(this.optionGroups[i].clone());
     }
     copy.permission = this.permission !== null ? this.permission.clone() : null;
+    copy.parsedCache = this.parsedCache;
+    copy.parsedCacheRev = this.parsedCacheRev;
+    copy.parsedCacheText = this.parsedCacheText;
+    copy.parsedCacheStreaming = this.parsedCacheStreaming;
     return copy;
   }
 }
@@ -323,12 +344,15 @@ export class BoardTicket {
 export class PendingDecision {
   id: string = '';
   source: string = '';
+  sourceId: string = '';
   title: string = '';
   summary: string = '';
   detail: string = '';
   status: string = '';
+  riskLevel: string = '';
   targetId: string = '';
   createdAt: number = 0;
+  expiresAt: number = 0;
 }
 
 export class CronJob {

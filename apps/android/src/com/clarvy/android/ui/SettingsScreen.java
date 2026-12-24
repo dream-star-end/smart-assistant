@@ -67,6 +67,8 @@ public final class SettingsScreen extends FrameLayout {
         void onThemeChanged(String newMode);
         void onServerChanged(String newBaseUrl);
         void onLoggedOut();
+        default void onClearImageCache() {
+        }
     }
 
     private static final String APP_VERSION = "1.0.0";
@@ -75,7 +77,7 @@ public final class SettingsScreen extends FrameLayout {
     private static final int DEV_EASTER_EGG_TAPS = 5;
     private static final long DEV_EASTER_EGG_WINDOW_MS = 1500L;
 
-    private static final ExecutorService SETTINGS_IO_EXECUTOR = Executors.newSingleThreadExecutor(new ThreadFactory() {
+    private final ExecutorService settingsIoExecutor = Executors.newSingleThreadExecutor(new ThreadFactory() {
         @Override
         public Thread newThread(Runnable r) {
             Thread t = new Thread(r, "clarvy-settings-io");
@@ -83,6 +85,11 @@ public final class SettingsScreen extends FrameLayout {
             return t;
         }
     });
+
+    public void shutdown() {
+        mainHandler.removeCallbacksAndMessages(null);
+        settingsIoExecutor.shutdownNow();
+    }
 
     private final ClarvyApiClient api;
     private final ClarvyStore store;
@@ -1093,42 +1100,42 @@ public final class SettingsScreen extends FrameLayout {
                     @Override
                     public void run() {
                         final Context appCtx = getContext().getApplicationContext();
-                        SETTINGS_IO_EXECUTOR.execute(new Runnable() {
-                            @Override
-                            public void run() {
-                                if (store != null) {
-                                    store.clearCaches();
-                                }
-                                clearImageCacheDir(appCtx);
-                                runOnUi(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        showToast("已清理本地缓存");
+                        if (host != null) {
+                            host.onClearImageCache();
+                        }
+                        if (!settingsIoExecutor.isShutdown()) {
+                            settingsIoExecutor.execute(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (store != null) {
+                                        store.clearCaches();
                                     }
-                                });
-                            }
-                        });
+                                    clearSharedMediaDir(appCtx);
+                                    runOnUi(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            showToast("已清理本地缓存");
+                                        }
+                                    });
+                                }
+                            });
+                        }
                     }
                 });
     }
 
-    private static File getImageCacheDir(Context ctx) {
+    private static void clearSharedMediaDir(Context ctx) {
         if (ctx == null) {
-            return null;
-        }
-        File filesDir = ctx.getFilesDir();
-        if (filesDir == null) {
-            return null;
-        }
-        return new File(filesDir, "img_cache");
-    }
-
-    private static void clearImageCacheDir(Context ctx) {
-        File dir = getImageCacheDir(ctx);
-        if (dir == null || !dir.isDirectory()) {
             return;
         }
-        deleteChildrenRecursively(dir);
+        File cacheDir = ctx.getCacheDir();
+        if (cacheDir == null) {
+            return;
+        }
+        File sharedDir = new File(cacheDir, "shared_media");
+        if (sharedDir.isDirectory()) {
+            deleteChildrenRecursively(sharedDir);
+        }
     }
 
     private static void deleteChildrenRecursively(File dir) {
@@ -1184,19 +1191,21 @@ public final class SettingsScreen extends FrameLayout {
                 try {
                     final CookieManager cm = CookieManager.getInstance();
                     cm.removeAllCookies(null);
-                    SETTINGS_IO_EXECUTOR.execute(new Runnable() {
-                        @Override
-                        public void run() {
-                            try {
-                                cm.flush();
-                            } catch (Exception ignored) {
+                    if (!settingsIoExecutor.isShutdown()) {
+                        settingsIoExecutor.execute(new Runnable() {
+                            @Override
+                            public void run() {
+                                try {
+                                    cm.flush();
+                                } catch (Exception ignored) {
+                                }
                             }
-                        }
-                    });
+                        });
+                    }
                 } catch (Exception ignored) {
                 }
                 if (stream != null) {
-                    stream.disconnect();
+                    stream.resetAll();
                 }
                 if (store != null) {
                     store.clearAuth();
@@ -1308,7 +1317,8 @@ public final class SettingsScreen extends FrameLayout {
             return "C";
         }
         String trimmed = name.trim();
-        return trimmed.substring(0, 1).toUpperCase(Locale.US);
+        int end = trimmed.offsetByCodePoints(0, 1);
+        return trimmed.substring(0, end).toUpperCase(Locale.US);
     }
 
     private int dialogThemeRes() {
@@ -1350,6 +1360,7 @@ public final class SettingsScreen extends FrameLayout {
 
         private final int kind;
         private final Paint paint;
+        private final Path path = new Path();
 
         VectorIconDrawable(int kind, int color, float strokePx) {
             this.kind = kind;
@@ -1374,7 +1385,7 @@ public final class SettingsScreen extends FrameLayout {
             float ox = b.left;
             float oy = b.top;
 
-            Path path = new Path();
+            path.rewind();
             if (kind == ICON_BACK) {
                 path.moveTo(ox + 11.2f * sx, oy + 6f * sy);
                 path.lineTo(ox + 5.2f * sx, oy + 12f * sy);
