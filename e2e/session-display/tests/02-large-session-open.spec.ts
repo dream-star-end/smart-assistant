@@ -10,6 +10,12 @@ import { loginViaUi, SEL } from '../lib/ui';
 
 const TTI_BUDGET = Number(process.env.OC_E2E_TTI_BUDGET_MS ?? 3000);
 
+// 消除 Playwright DOM 快照/逐帧截屏录制器在本 TTI 计时用例引入的 ~1.2s 主线程观测开销，
+// 保持 3s TTI 预算、失败截屏（screenshot: only-on-failure）与失败网络/动作 trace 完整不变。
+test.use({
+  trace: { mode: 'retain-on-failure', screenshots: false, snapshots: false },
+});
+
 // 只取 { page, api }:不依赖会强制登录的 token/track fixture,能力缺失时纯 env 门 skip、零登录。
 test('@smoke 大会话打开 < 3s 可交互 + 真实答复直出 + 工具记录惰性水合', async ({ page, api }) => {
   const cfg = config();
