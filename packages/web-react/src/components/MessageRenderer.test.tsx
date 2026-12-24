@@ -4433,6 +4433,9 @@ describe("OCV5-390: one action row per turn, on its final answer", () => {
 });
 
 describe('system action authority in actual message history', () => {
+  // Like MarkdownImpl above, the first UI fence loads a separate chunk (including
+  // StudioWorkflowBlocks). Test the read-only DOM, not Vite's cold transform time.
+  loadBeforeAll(() => import('./iui/IuiBlock'))
   const id = 'b5be0795-e604-45ee-bd8b-a519324b5cf4'
   const text = ['```ui', JSON.stringify({ type: 'system_action', proposalId: id }), '```'].join('\n')
   function actionFixture() {

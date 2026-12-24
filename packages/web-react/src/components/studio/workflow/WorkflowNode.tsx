@@ -55,6 +55,9 @@ import {
   type WorkflowPortType,
 } from "../../../lib/studio/workflowTypes";
 import type { AuthSession } from "../../../lib/types";
+import { isFlowVideo, selectedVideo, videoRange } from "../../../lib/studio/videoOptions";
+import { resolveNodeTakes, resolvePreviewTake } from "../../../lib/studio/workflowMedia";
+import { NodeThumbnail } from "./WorkflowTakeViewer";
 import { MediaThumb } from "../MediaThumb";
 import {
   NODE_HEADER_HEIGHT,
@@ -109,8 +112,10 @@ export interface WorkflowNodeProps {
   allNodes: readonly WorkflowNodeModel[];
   allEdges: readonly WorkflowEdge[];
   takes: readonly StudioTake[];
+  moreTakesPossible?: boolean;
   assets?: readonly StudioAsset[];
   providers?: ProvidersView;
+  projectSettings?: Record<string, unknown>;
   dragOffset?: Point2D;
   selected: boolean;
   directorActive: boolean;
@@ -131,7 +136,7 @@ export interface WorkflowNodeProps {
     patch: { label?: string; config?: Record<string, unknown> },
   ) => unknown;
   onRunNode: (nodeId: string, mode: "single" | "downstream") => void;
-  onSelectTake?: (nodeId: string, takeId: string) => void;
+  onOpenPreview: (nodeId: string, takeId?: string) => void;
   onDuplicateNode: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
   onAskDirector?: (node: WorkflowNodeModel) => void;
@@ -341,7 +346,6 @@ export function getNodeKindAvailability(
 }
 
 const ASPECT_OPTIONS = ["16:9", "9:16", "1:1"] as const;
-const DURATION_OPTIONS = [5, 8, 10] as const;
 const AMBIENT_PRESETS = [
   { id: "rain", label: "雨声" },
   { id: "wind", label: "微风" },
@@ -402,58 +406,6 @@ function asString(v: unknown, fallback = ""): string {
 
 function asNumber(v: unknown, fallback: number): number {
   return typeof v === "number" && Number.isFinite(v) ? v : fallback;
-}
-
-function resolveNodeTakes(node: WorkflowNodeModel, takes: readonly StudioTake[]): StudioTake[] {
-  const shotId = typeof node.config.shotId === "string" ? node.config.shotId : null;
-  const matched = takes.filter(
-    (t) =>
-      t.ownerId === node.id ||
-      t.id === node.activeTakeId ||
-      (shotId !== null && t.ownerId === shotId),
-  );
-  matched.sort((a, b) => a.version - b.version || a.createdAt.localeCompare(b.createdAt));
-  return matched;
-}
-
-function resolvePreviewTake(
-  node: WorkflowNodeModel,
-  nodeTakes: readonly StudioTake[],
-): StudioTake | null {
-  if (node.activeTakeId) {
-    const active = nodeTakes.find((t) => t.id === node.activeTakeId);
-    if (active) return active;
-  }
-  const latestSucceeded = [...nodeTakes].reverse().find((t) => t.status === "succeeded" && t.blobSha);
-  if (latestSucceeded) return latestSucceeded;
-
-  const fallbackSha =
-    asString(node.outputData?.blobSha) ||
-    asString(node.config.blobSha);
-  if (!fallbackSha) return null;
-
-  const isVideo =
-    node.kind === "gen_video" ||
-    node.kind === "compose_cut" ||
-    (node.kind === "source_asset" && node.config.mediaKind === "video") ||
-    (node.kind === "proc_upscale" && node.outputData?.mediaKind === "video");
-
-  return {
-    id: node.activeTakeId ?? `synthetic-${node.id}`,
-    ownerKind: isVideo ? (node.kind === "compose_cut" ? "final" : "shot_video") : "shot_frame",
-    ownerId: node.id,
-    version: 1,
-    provider: asString(node.config.provider),
-    model: asString(node.config.model),
-    op: node.kind,
-    status: "succeeded",
-    errorCode: null,
-    costCredits: "0",
-    qa: null,
-    blobSha: fallbackSha,
-    createdAt: node.updatedAt,
-    finishedAt: node.updatedAt,
-  };
 }
 
 function InlineAudioStrip(props: {
@@ -626,7 +578,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
     onCompleteConnect,
     onUpdateNode,
     onRunNode,
-    onSelectTake,
+    onOpenPreview,
     onDuplicateNode,
     onDeleteNode,
     onAskDirector,
@@ -702,7 +654,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
   const hasUpstreamMediaEdge = useMemo(
     () =>
       allEdges.some(
-        (e) => e.targetNodeId === node.id && (e.targetPort === "image" || e.targetPort === "video"),
+        (e) => e.targetNodeId === node.id && ["image", "image_ref", "video"].includes(e.targetPort),
       ),
     [allEdges, node.id],
   );
@@ -888,6 +840,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
 
   const nodeTakes = useMemo(() => resolveNodeTakes(node, takes), [node, takes]);
   const previewTake = useMemo(() => resolvePreviewTake(node, nodeTakes), [node, nodeTakes]);
+  const archived = props.moreTakesPossible && (node.status !== "idle" || node.activeTakeId || node.outputData);
 
   // Resolve A/B/C/D inputs for compare_select
   const compareSlots = useMemo(() => {
@@ -931,9 +884,31 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
   const selectedModelVal = matches?.length === 1
     ? matches[0]!.value
     : provider || model ? `${provider}::${model}` : "auto";
-  const duration = asNumber(node.config.durationSec, 5);
-  const durationOptions = DURATION_OPTIONS.some(sec => sec === duration) || duration <= 0
-    ? DURATION_OPTIONS : [duration, ...DURATION_OPTIONS].sort((a, b) => a - b);
+  const video = node.kind === "gen_video";
+  const ports = video || node.kind === "gen_image"
+    ? allEdges.filter(e => e.targetNodeId === node.id).map(e => e.targetPort) : [];
+  const endFrame = ports.includes("image_end");
+  const needsOriginal = node.kind === "gen_image"
+    ? !ports.includes("image") && (node.config.mode === "edit" || node.config.mode === "i2i")
+    : video && !endFrame && !ports.includes("image_ref") &&
+      (node.config.mode === "r2v" || (node.config.mode === "i2v" && !ports.includes("image")) ||
+        (node.config.mode === "extend" && !ports.includes("video")));
+  const videoModel = video ? selectedVideo(providers, props.projectSettings, provider, model) : undefined;
+  const range = videoRange(videoModel, endFrame);
+  const duration = asNumber(node.config.durationSec, range.defaultSec);
+  const durationOptions = range.seconds.length <= 5 ? range.seconds :
+    range.seconds.filter(sec => [5, 8, 10, range.max, duration].includes(sec));
+  const chooseModel = (value: string) => {
+    const [nextProvider = "", nextModel = ""] = value === "auto" ? [] : value.split("::");
+    const patch: Record<string, unknown> = { provider: nextProvider, model: nextModel };
+    if (video) {
+      const next = selectedVideo(providers, props.projectSettings, nextProvider, nextModel);
+      const nextRange = videoRange(next, endFrame);
+      if (!nextRange.seconds.includes(duration)) patch.durationSec = nextRange.nearest(duration);
+      if (isFlowVideo(next, nextProvider) && node.config.aspect === "1:1") patch.aspect = "16:9";
+    }
+    patchConfig(patch);
+  };
   const selectedModelInCatalog =
     selectedModelVal === "auto" ||
     Boolean(modelCatalog?.options.some((opt) => opt.value === selectedModelVal));
@@ -960,7 +935,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
   }, [ttsChannel, assets]);
 
   const succeededTakesCount = useMemo(
-    () => nodeTakes.filter((t) => t.status === "succeeded").length,
+    () => nodeTakes.filter(t => t.status === "succeeded" && t.blobSha).length,
     [nodeTakes],
   );
 
@@ -1226,7 +1201,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
             ) : (
               <div className={WF_THUMB_STAGE}>
                 {previewTake ? (
-                  <MediaThumb auth={auth} take={previewTake} className="h-full w-full" playbackLabel={node.label} />
+                  <NodeThumbnail auth={auth} take={previewTake} label={node.label} onOpen={() => onOpenPreview(node.id, previewTake.id)} />
                 ) : (
                   <div className={WF_THUMB_EMPTY}>
                     <ImagePlus size={18} />
@@ -1268,7 +1243,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
           <div className="space-y-2">
             <div className={WF_THUMB_STAGE}>
               {previewTake ? (
-                <MediaThumb auth={auth} take={previewTake} className="h-full w-full" playbackLabel={node.label} />
+                <NodeThumbnail auth={auth} take={previewTake} label={node.label} onOpen={() => onOpenPreview(node.id, previewTake.id)} />
               ) : (
                 <div className={WF_THUMB_EMPTY}>
                   <Icon size={18} />
@@ -1305,15 +1280,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                 aria-label={node.kind === "gen_image" ? "生图模型" : "生视频模型"}
                 className={`${WF_SELECT} flex-1 min-w-0`}
                 value={selectedModelVal}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  if (val === "auto") {
-                    patchConfig({ provider: "", model: "" });
-                  } else {
-                    const [provider, model] = val.split("::");
-                    patchConfig({ provider: provider ?? "", model: model ?? "" });
-                  }
-                }}
+                onChange={e => chooseModel(e.target.value)}
               >
                 <option value="auto">
                   自动选择推荐模型 ({STATE_LABEL[modelCatalog?.defaultState ?? "unconfigured"]})
@@ -1333,7 +1300,8 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
 
             {/* Aspect & Duration chips */}
             <div className="flex flex-wrap items-center gap-1">
-              {ASPECT_OPTIONS.map((ar) => {
+              {ASPECT_OPTIONS.filter(ar => !video || ar !== "1:1" ||
+                !isFlowVideo(videoModel, provider)).map((ar) => {
                 const active = asString(node.config.aspect, "16:9") === ar;
                 return (
                   <button
@@ -1349,7 +1317,16 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
               })}
               {node.kind === "gen_video" && (
                 <>
-                  <span className="mx-0.5 h-3 w-px bg-border-strong" aria-hidden="true" />
+                  <select
+                    aria-label="视频时长"
+                    className={`${WF_SELECT} ml-auto max-w-24`}
+                    value={duration}
+                    onChange={e => patchConfig({ durationSec: Number(e.target.value) })}
+                  >
+                    {!range.seconds.includes(duration) && <option value={duration} disabled>{duration}s · 请调整</option>}
+                    {range.seconds.map(sec => <option key={sec} value={sec}>{sec} 秒</option>)}
+                  </select>
+                  <div className="flex w-full items-center gap-1">
                   {durationOptions.map((sec) => {
                     const active = duration === sec;
                     return (
@@ -1364,9 +1341,37 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                       </button>
                     );
                   })}
+                  <span className="ml-auto truncate text-caption text-muted">
+                    {needsOriginal ? "缺少输入" : node.config.mode === "extend" ? "延长视频" : endFrame ? "首尾帧" :
+                      ports.includes("image_ref") ? "参考图生视频" : ports.includes("image") ? "图生视频" : "文生视频"}
+                  </span>
+                  </div>
                 </>
               )}
+              {node.kind === "gen_image" && (ports.includes("image") ? (
+                <select aria-label="参考图用法" className={`${WF_SELECT} ml-auto`}
+                  value={node.config.mode === "edit" ? "edit" : "i2i"}
+                  onChange={e => patchConfig({ mode: e.target.value })}>
+                  <option value="i2i">图生图</option>
+                  <option value="edit">编辑原图</option>
+                </select>
+              ) : <span className="ml-auto text-caption text-muted">{needsOriginal ? "缺少原图" : "文生图"}</span>)}
             </div>
+
+            {needsOriginal && (
+              <div className="flex flex-wrap items-center justify-between gap-1 text-caption">
+                <span className="text-muted">{node.config.mode === "extend" ? "请连接源视频" :
+                  node.config.mode === "r2v" ? "请连接参考图" : video ? "请连接首帧" : "请连接原图"}</span>
+                <button type="button" className="rounded px-1.5 py-1 text-accent hover:bg-accent-soft"
+                  onClick={() => patchConfig({ mode: "auto" })}>
+                  {video ? (ports.includes("image") ? "改用首帧" : "改为文生视频") : "改为文生图"}
+                </button>
+              </div>
+            )}
+            {video && endFrame && (
+              <p className="text-caption text-muted">{ports.includes("image")
+                ? `首尾帧插值最长 ${range.max} 秒` : "使用尾帧还需要连接首帧"}</p>
+            )}
 
             {/* Compact prompt box */}
             <textarea
@@ -1391,18 +1396,24 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
             )}
 
             {/* Version takes switcher + Compare button */}
-            {nodeTakes.length > 0 && (
+            {(nodeTakes.length > 0 || node.activeTakeId || archived) && (
               <div className="flex items-center justify-between gap-1 pt-0.5">
                 <div className="flex flex-wrap items-center gap-1">
-                  {nodeTakes.slice(-4).map((t) => {
+                  {(archived || nodeTakes.length > 4 || (!previewTake && node.activeTakeId)) && (
+                    <button type="button" className="rounded px-1 py-0.5 text-caption text-accent hover:bg-accent-soft"
+                      onClick={() => onOpenPreview(node.id, previewTake?.id ?? node.activeTakeId ?? undefined)}>
+                      全部版本
+                    </button>
+                  )}
+                  {nodeTakes.slice(nodeTakes.length > 4 ? -3 : -4).map((t) => {
                     const isCurrent = t.id === (node.activeTakeId ?? previewTake?.id);
-                    const selectable = t.status === "succeeded";
+                    const selectable = t.status === "succeeded" && !!t.blobSha;
                     const titleText =
-                      t.status === "succeeded"
-                        ? `切换到版本 v${t.version}`
-                        : t.status === "failed"
-                          ? `v${t.version} 生成失败，无法切换`
-                          : `v${t.version} 正在生成中，完成后可切换`;
+                      selectable
+                        ? `预览版本 v${t.version}，不会自动采纳`
+                        : t.status === "queued" || t.status === "running"
+                          ? `v${t.version} 正在生成中，完成后可预览`
+                          : `v${t.version} 没有可预览的资源`;
                     return (
                       <button
                         key={t.id}
@@ -1410,7 +1421,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                         disabled={!selectable}
                         title={titleText}
                         onClick={() => {
-                          if (selectable) onSelectTake?.(node.id, t.id);
+                          if (selectable) onOpenPreview(node.id, t.id);
                         }}
                         className={`rounded px-1.5 py-0.5 text-caption font-mono font-medium transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
                           isCurrent
@@ -1647,7 +1658,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
           <div className="space-y-2">
             <div className={WF_THUMB_STAGE}>
               {previewTake ? (
-                <MediaThumb auth={auth} take={previewTake} className="h-full w-full" playbackLabel={node.label} />
+                <NodeThumbnail auth={auth} take={previewTake} label={node.label} onOpen={() => onOpenPreview(node.id, previewTake.id)} />
               ) : (
                 <div className={WF_THUMB_EMPTY}>
                   <Scissors size={18} />
@@ -1748,7 +1759,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
             <div className="space-y-2">
               {previewTake && (
                 <div className={`${WF_THUMB_STAGE} h-[96px]`}>
-                  <MediaThumb auth={auth} take={previewTake} className="h-full w-full" playbackLabel={node.label} />
+                  <NodeThumbnail auth={auth} take={previewTake} label={node.label} onOpen={() => onOpenPreview(node.id, previewTake.id)} />
                 </div>
               )}
               <div className="space-y-1">
@@ -1946,7 +1957,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
           <div className="space-y-2">
             <div className={WF_THUMB_STAGE}>
               {previewTake ? (
-                <MediaThumb auth={auth} take={previewTake} className="h-full w-full" playbackLabel={node.label} />
+                <NodeThumbnail auth={auth} take={previewTake} label={node.label} onOpen={() => onOpenPreview(node.id, previewTake.id)} />
               ) : (
                 <div className={WF_THUMB_EMPTY}>
                   <Clapperboard size={18} />

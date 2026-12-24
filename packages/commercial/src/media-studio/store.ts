@@ -369,6 +369,7 @@ export class StudioStore {
       lines: lines.rows,
       assets: assets.rows,
       takes: takes.rows,
+      ...(takes.rows.length === 500 ? { moreTakesPossible: true } : {}),
       events: events.rows,
       annotations: annotations.rows,
     }

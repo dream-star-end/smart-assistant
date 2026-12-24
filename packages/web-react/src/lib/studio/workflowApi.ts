@@ -2,6 +2,7 @@
 
 import { assertAuthResponseCurrent, bearerHeaders, callWithRefresh } from "../api";
 import type { AuthSession } from "../types";
+import type { StudioTake } from "./types";
 import { STUDIO_API, StudioApiError } from "./api";
 import type {
   DirectorReference,
@@ -64,6 +65,14 @@ export const studioWorkflowApi = {
         method: "POST",
         body: JSON.stringify(input),
       },
+    ),
+
+  nodeTakes: (auth: AuthSession, projectId: string, nodeId: string, before?: string, signal?: AbortSignal) =>
+    wfCall<{ takes: StudioTake[]; next: string | null }>(
+      auth,
+      `/projects/${encodeURIComponent(projectId)}/workflow/nodes/${encodeURIComponent(nodeId)}/takes` +
+        (before ? "?before=" + encodeURIComponent(before) : ""),
+      { signal },
     ),
 
   selectNodeTake: (auth: AuthSession, projectId: string, nodeId: string, takeId: string) =>

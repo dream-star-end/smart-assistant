@@ -99,7 +99,7 @@ export const WORKFLOW_NODE_SPECS: Record<WorkflowNodeKind, WorkflowNodeSpec> = {
     label: "图像生成",
     shortLabel: "生图",
     category: "generate",
-    description: "文生图 / 参考图生图（GPT Image / Muse / Flow）",
+    description: "文生图、参考图生图与图片编辑（GPT Image / Nano Banana 3）",
     inputs: [
       { id: "text", label: "提示词", type: "text" },
       { id: "image", label: "参考图", type: "image", multiple: true },
@@ -112,7 +112,7 @@ export const WORKFLOW_NODE_SPECS: Record<WorkflowNodeKind, WorkflowNodeSpec> = {
     label: "视频生成",
     shortLabel: "生视频",
     category: "generate",
-    description: "图生视频 / 首尾帧 / 视频延长（Muse / Flow Veo）",
+    description: "文生视频、首尾帧、参考图生视频或延长（Omni / Veo / Muse）",
     inputs: [
       { id: "text", label: "动作提示词", type: "text" },
       { id: "image", label: "首帧", type: "image" },
@@ -121,7 +121,7 @@ export const WORKFLOW_NODE_SPECS: Record<WorkflowNodeKind, WorkflowNodeSpec> = {
       { id: "video", label: "延长源视频", type: "video" },
     ],
     outputs: [{ id: "video", label: "视频", type: "video", multiple: true }],
-    defaultConfig: { prompt: "", provider: "", model: "", aspect: "16:9", durationSec: 5, mode: "i2v" },
+    defaultConfig: { prompt: "", provider: "", model: "", aspect: "16:9", durationSec: 5, mode: "auto" },
   },
   gen_tts: {
     kind: "gen_tts",
@@ -360,6 +360,7 @@ export interface DirectorReference {
   label: string;
   nodeId?: string;
   assetId?: string;
+  documentText?: string;
 }
 
 export interface DirectorTurnRecord {
@@ -411,7 +412,25 @@ export interface WorkflowGraphPatch {
   expectedNodeIds?: string[];
 }
 
+/** Read-only drafts are never graph nodes: no config, handles, run or persistence. */
+export interface DirectorPreviewNode {
+  id: string;
+  refId?: string;
+  label: string;
+  kind: WorkflowNodeKind;
+  position: { x: number; y: number };
+  detail?: string;
+}
+export interface DirectorPreview {
+  previewId: string;
+  nodes: DirectorPreviewNode[];
+  edges: Array<{ sourceRef: string; targetRef: string }>;
+}
+
 export type DirectorSseEvent =
+  | { type: "graph_preview"; previewId: string; stage: "begin" | "end" }
+  | { type: "graph_preview"; previewId: string; stage: "node"; node: DirectorPreviewNode }
+  | { type: "graph_preview"; previewId: string; stage: "edge"; edge: DirectorPreview["edges"][number] }
   | { type: "turn_start"; userTurnId: string; assistantTurnId: string; model: string }
   | { type: "thinking_delta"; stepId: string; delta: string; textOffset?: number; startedAt?: number }
   | { type: "tool_start"; stepId: string; textOffset?: number; startedAt?: number; tool: string; title: string; targetNodeIds?: string[]; summary?: string }
@@ -431,7 +450,7 @@ export type DirectorSseEvent =
       queuedNodeIds?: string[];
       error?: string;
     }
-  | { type: "graph_updated"; nodes: WorkflowNode[]; edges: WorkflowEdge[]; staleNodeIds?: string[] }
+  | { type: "graph_updated"; nodes: WorkflowNode[]; edges: WorkflowEdge[]; timeline?: WorkflowTimeline; focusNodeIds?: string[]; staleNodeIds?: string[] }
   | { type: "text_delta"; delta: string }
   | {
       type: "turn_done";

@@ -21,6 +21,7 @@ import {
 import type { ProvidersView, StudioProjectView } from "../../../lib/studio/types";
 import {
   WORKFLOW_NODE_SPECS,
+  type DirectorPreview,
   type WorkflowEdge,
   type WorkflowGraphPatch,
   type WorkflowNode as WorkflowNodeModel,
@@ -40,6 +41,8 @@ import {
   type Point2D,
   type WorkflowCamera,
 } from "./graphLayout";
+import { WorkflowTakeViewer } from "./WorkflowTakeViewer";
+import { WorkflowDraft, directorCamera, layoutDraft } from "./WorkflowDraft";
 import { WorkflowEdges, type DraftEdgePreview } from "./WorkflowEdges";
 import { WorkflowMiniMap } from "./WorkflowMiniMap";
 import { WorkflowNode, type ConnectingWireState, type WorkflowNodeProps } from "./WorkflowNode";
@@ -70,6 +73,7 @@ export interface WorkflowCanvasProps {
   templates?: readonly WorkflowTemplate[];
   selectedNodeIds: readonly string[];
   directorFocusNodeIds?: readonly string[];
+  directorPreview?: DirectorPreview | null;
   focusRequest?: WorkflowFocusRequest | null;
   initialFocusIds?: readonly string[];
   onSelectNodes: (nodeIds: string[]) => void;
@@ -167,6 +171,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
     templates = [],
     selectedNodeIds,
     directorFocusNodeIds = [],
+    directorPreview,
     focusRequest,
     initialFocusIds,
     onSelectNodes,
@@ -291,12 +296,14 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
     [onRunNodes, runSafe],
   );
 
-  const safeSelectTake = useCallback(
-    (nodeId: string, takeId: string) => {
-      if (onSelectTake) runSafe(() => onSelectTake(nodeId, takeId));
-    },
-    [onSelectTake, runSafe],
-  );
+  const [preview, setPreview] = useState<{ nodeId: string; takeId?: string; opener: HTMLElement | null } | null>(null);
+  const previewNode = preview ? nodes.find(n => n.id === preview.nodeId) : undefined;
+  const openPreview = useCallback((nodeId: string, takeId?: string) => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const playing = opener?.closest(".wf-node")?.querySelector("video");
+    if (playing && !playing.paused) playing.pause();
+    setPreview({ nodeId, takeId, opener });
+  }, []);
 
   const safeApplyTemplate = useCallback(
     (templateId: string, replace?: boolean) => {
@@ -419,6 +426,37 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
     return () => window.clearTimeout(t);
   }, [animateCamera, camera]);
 
+  // The draft is just a camera target. Never put tentative IDs in graph/history/minimap.
+  const draft = useMemo(() => directorPreview ? layoutDraft(directorPreview, nodes) : null,
+    [directorPreview, nodes]);
+  const draftCamera = useRef<{
+    id: string; prior: WorkflowCamera; count: number; seen: number; manual: boolean;
+  } | null>(null);
+  const skipDirectorFocus = useRef(false);
+  const pauseDraftFollow = () => {
+    if (draftCamera.current) {
+      draftCamera.current.manual = true;
+      skipDirectorFocus.current = true;
+    }
+  };
+  useEffect(() => {
+    const prior = draftCamera.current;
+    if (!draft) {
+      if (prior && !prior.manual && prior.seen && prior.count === nodes.length) triggerAnimatedCamera(prior.prior);
+      if (prior?.manual && nodes.length > prior.count) initialFitDoneRef.current = true;
+      draftCamera.current = null;
+      return;
+    }
+    if (!prior || prior.id !== draft.previewId) {
+      skipDirectorFocus.current = false;
+      draftCamera.current = { id: draft.previewId, prior: cameraRef.current, count: nodes.length, seen: 0, manual: false };
+    }
+    const follow = draftCamera.current!;
+    if (!viewport.width || follow.manual || follow.seen === draft.nodes.length) return;
+    follow.seen = draft.nodes.length;
+    if (draft.nodes.length) triggerAnimatedCamera(directorCamera(draft.nodes, viewport));
+  }, [draft, nodes.length, viewport, triggerAnimatedCamera]);
+
   // Initial auto-fit once when nodes first appear
   useEffect(() => {
     // The director and palette can leave much less than the desktop width.
@@ -426,7 +464,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
     if (!viewport.width || initialFitDoneRef.current || nodes.length === 0) return;
     initialFitDoneRef.current = true;
     const initial = initialFocusIds?.length ? nodes.filter(n => initialFocusIds.includes(n.id)) : nodes;
-    const fitted = fitWorkflowCamera(initial.length ? initial : nodes, viewport, undefined, effectiveOffsetsRef.current);
+    const fitted = directorCamera(initial.length ? initial : nodes, viewport, effectiveOffsetsRef.current);
     setCamera(fitted);
   }, [initialFocusIds, nodes, viewport]);
 
@@ -436,16 +474,17 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
   useEffect(() => {
     if (!directorFocusKey) {
       prevDirectorKeyRef.current = "";
+      if (!draftCamera.current) skipDirectorFocus.current = false;
       return;
     }
-    if (!viewport.width || directorFocusKey === prevDirectorKeyRef.current) return;
+    if (!viewport.width || directorFocusKey === prevDirectorKeyRef.current || skipDirectorFocus.current || draft?.nodes.length) return;
     const focusSet = new Set(directorFocusNodeIds);
     const targets = nodesRef.current.filter((n) => focusSet.has(n.id));
     if (targets.length === 0) return;
     prevDirectorKeyRef.current = directorFocusKey;
-    const fitted = fitWorkflowCamera(targets, viewport, undefined, effectiveOffsetsRef.current);
+    const fitted = directorCamera(targets, viewport, effectiveOffsetsRef.current);
     triggerAnimatedCamera(fitted);
-  }, [directorFocusKey, directorFocusNodeIds, viewport, triggerAnimatedCamera, nodes]);
+  }, [directorFocusKey, directorFocusNodeIds, viewport, triggerAnimatedCamera, nodes, draft]);
 
   // Smooth camera focus on explicit focusRequest
   const lastFocusSeqRef = useRef<number>(-1);
@@ -1280,9 +1319,9 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
 
   const handleFitView = useCallback(() => {
     triggerAnimatedCamera(
-      fitWorkflowCamera(nodesRef.current, viewport, undefined, effectiveOffsetsRef.current),
+      fitWorkflowCamera([...nodesRef.current, ...(draft?.nodes ?? [])], viewport, undefined, effectiveOffsetsRef.current),
     );
-  }, [triggerAnimatedCamera, viewport]);
+  }, [triggerAnimatedCamera, viewport, draft]);
 
   const handleZoomBy = useCallback(
     (factor: number) => {
@@ -1430,6 +1469,10 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
       data-grabbing={grabbing ? "true" : "false"}
       data-connecting={connectingSource ? "true" : "false"}
     >
+      {preview && previewNode && (
+        <WorkflowTakeViewer key={previewNode.id} auth={auth} view={view} node={previewNode}
+          initialId={preview.takeId} opener={preview.opener} onClose={() => setPreview(null)} onAdopt={onSelectTake} />
+      )}
       {/* Left Collapsible Palette Drawer (Nodes / Assets / Templates) */}
       <WorkflowPaletteSidebar
         auth={auth}
@@ -1454,6 +1497,8 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
           backgroundSize: `${gridSize}px ${gridSize}px`,
           backgroundPosition: `${camera.x}px ${camera.y}px`,
         }}
+        onPointerDownCapture={pauseDraftFollow}
+        onWheelCapture={pauseDraftFollow}
         onPointerDown={handleViewportPointerDown}
         onDragOver={handleCanvasDragOver}
         onDragLeave={handleCanvasDragLeave}
@@ -1465,6 +1510,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
             transform: `translate3d(${camera.x}px, ${camera.y}px, 0) scale(${camera.k})`,
           }}
         >
+          {draft && <WorkflowDraft preview={draft} />}
           {/* SVG Bézier Connections */}
           <WorkflowEdges
             nodes={nodes}
@@ -1482,8 +1528,10 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
             nodes={nodes}
             edges={edges}
             takes={view.takes}
+            moreTakesPossible={view.moreTakesPossible}
             assets={view.assets}
             providers={providers}
+            projectSettings={view.project.settings}
             dragOffsets={effectiveOffsets}
             selectedSet={selectedSet}
             directorSet={directorSet}
@@ -1496,7 +1544,7 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
             onCompleteConnect={completeConnect}
             onUpdateNode={handleUpdateNode}
             onRunNode={handleRunNode}
-            onSelectTake={onSelectTake ? safeSelectTake : undefined}
+            onOpenPreview={openPreview}
             onDuplicateNode={handleDuplicateNode}
             onDeleteNode={handleDeleteNode}
             onAskDirector={onAskDirector ? handleAskDirectorNode : undefined}
@@ -1515,8 +1563,15 @@ export function WorkflowCanvas(props: WorkflowCanvasProps) {
           </div>
         )}
 
+        {draft && (
+          <div role="status" className="pointer-events-none absolute left-1/2 top-3 z-20 flex max-w-[92%] -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full border border-border bg-elevated px-3 py-1.5 text-meta text-fg shadow-soft">
+            <Sparkles size={14} className="text-accent" />
+            {draft.nodes.length ? `编排预览 · ${draft.nodes.length} 个节点` : "导演正在搭建画布…"}
+            {draft.edges.length > 0 && ` · ${draft.edges.length} 条连线`}
+          </div>
+        )}
         {/* Empty Canvas Onboarding Guide Card */}
-        {nodes.length === 0 && (
+        {nodes.length === 0 && !draft && (
           <div
             className="absolute inset-0 z-10 grid place-items-center p-6 pointer-events-none"
             onPointerDown={(e) => e.stopPropagation()}

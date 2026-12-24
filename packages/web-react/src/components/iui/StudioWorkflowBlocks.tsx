@@ -27,6 +27,7 @@ import {
 import { type CSSProperties, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { workflowFailureText, workflowResultUncertain } from "../../lib/studio/format";
 import { buildStoryboardWorkflowPatch, savedStoryboardShots } from "../../lib/studio/storyboardExpand";
+import { isFlowVideo, selectedVideo, videoRange } from "../../lib/studio/videoOptions";
 import { proposalGroup } from "../../lib/studio/workflowProposal";
 import { useBlobUrl } from "../../hooks/useBlobUrl";
 import { studioHref } from "../../lib/studio/path";
@@ -388,16 +389,17 @@ export function StudioNodeInspectorBlock({
       })),
     );
     if (model && !opts.some((o) => o.value === model)) {
-      opts.unshift({ value: model, label: model, disabled: false });
+      opts.unshift({ value: model, label: model + "（不可用）", disabled: true });
     }
     return opts;
   }, [nodeKind, studioIui?.providers, model]);
 
-  const aspectChoices = useMemo(() => {
-    const base: string[] = [...ASPECT_PRESETS];
-    if (aspect && !base.includes(aspect)) base.unshift(aspect);
-    return base;
-  }, [aspect]);
+  const videoModel = nodeKind === "gen_video"
+    ? selectedVideo(studioIui?.providers, studioIui?.view.project.settings, "", model)
+    : undefined;
+  const aspectChoices: readonly string[] = nodeKind === "gen_video" && isFlowVideo(videoModel)
+    ? ["16:9", "9:16"]
+    : nodeKind === "gen_video" || nodeKind === "gen_image" ? ["16:9", "9:16", "1:1"] : ASPECT_PRESETS;
 
   const setField = (id: string, val: string | number | boolean) => {
     dirtyRef.current = true;
@@ -405,9 +407,19 @@ export function StudioNodeInspectorBlock({
     setSavedMode(null);
   };
 
+  const clipRange = nodeKind === "gen_video" ? videoRange(
+    videoModel,
+    studioIui?.edges.some(edge => edge.targetNodeId === spec.nodeId && edge.targetPort === "image_end"),
+  ) : null;
+
   const buildPatch = (): Record<string, unknown> => {
     const patch: Record<string, unknown> = { ...fieldValues };
-    if (showModel) patch.model = model;
+    if (showModel) {
+      patch.model = model;
+      const owner = studioIui?.providers?.kinds.find(k => k.kind === (nodeKind && KIND_TO_MEDIA[nodeKind]))
+        ?.providers.find(p => p.models.some(m => m.id === model));
+      if (owner && model !== liveNode?.config.model) patch.provider = owner.id;
+    }
     if (showAspect) patch.aspect = aspect;
     if (showDuration) {
       const n = Number(durationText);
@@ -424,6 +436,14 @@ export function StudioNodeInspectorBlock({
 
   const handleSave = async (runAfter: boolean) => {
     if (!canAct || !studioIui || saving) return;
+    if (showAspect && !aspectChoices.includes(aspect)) {
+      setError("请选择支持的画幅：" + aspectChoices.join("、"));
+      return;
+    }
+    if (showDuration && clipRange && !clipRange.seconds.includes(Number(durationText))) {
+      setError("请选择支持的秒数：" + clipRange.seconds.join("、"));
+      return;
+    }
     const mode = runAfter ? "rerun" : "sync";
     setSaving(mode);
     setError(null);
@@ -563,9 +583,9 @@ export function StudioNodeInspectorBlock({
                   type="number"
                   inputMode="decimal"
                   aria-label="时长"
-                  min={1}
-                  max={120}
-                  step={1}
+                  min={clipRange?.min ?? 1}
+                  max={clipRange?.max ?? 120}
+                  step={clipRange?.step ?? 1}
                   className="oc-iui-input"
                   value={durationText}
                   disabled={locked}
@@ -1076,7 +1096,10 @@ export function StudioStoryboardProBlock({
     return Math.max(2, Math.round((charCount || 1) / cps));
   });
 
-  const durations = estimates.map(sec => Math.max(3, Math.min(10, Math.round(sec))));
+  const ranges = baseShots.map(sh => videoRange(selectedVideo(
+    studioIui?.providers, studioIui?.view.project.settings, "", sh.videoModel ?? "",
+  )));
+  const durations = estimates.map((sec, i) => ranges[i]!.nearest(sec));
   const totalChars = lines.reduce((sum, l) => sum + l.replace(/\s+/g, "").length, 0);
   const totalSec = durations.reduce((sum, d) => sum + d, 0);
 
@@ -1177,7 +1200,7 @@ export function StudioStoryboardProBlock({
                       rows={2} value={sh.line} disabled={saving} maxLength={1000} placeholder="不需要口播可留空"
                       onChange={e => setEditedLines(prev => ({ ...prev, [i]: e.target.value }))} />
                   </label>
-                  {estimates[i] !== sec && <span className="text-caption text-muted">单镜支持 3–10 秒，已调整时长。</span>}
+                  {estimates[i] !== sec && <span className="text-caption text-muted">单镜支持 {ranges[i]!.step > 1 ? ranges[i]!.seconds.join("、") : `${ranges[i]!.min}–${ranges[i]!.max}`} 秒，已调整时长。</span>}
                 </>
               ) : (
                 <>

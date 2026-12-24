@@ -14,10 +14,14 @@ export class ResponsesDeltaError extends Error {
   }
 }
 
-export async function readResponses(
+type Frame = Record<string, unknown>
+type Handler = (value: Frame) => Promise<{ response: unknown } | null>
+
+async function readJsonEvents(
   source: ResponsesSource,
-  onDelta?: (delta: string) => Promise<void>,
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined,
+  handle: Handler,
+  terminal: string,
 ): Promise<unknown> {
   signal?.throwIfAborted()
   const contentType = source.headers?.['content-type']
@@ -45,20 +49,9 @@ export async function readResponses(
       throw new ResponsesStreamError('invalid SSE data')
     }
     if (!value || typeof value !== 'object') throw new ResponsesStreamError('invalid SSE event')
-    if (value.type === 'response.output_text.delta' && typeof value.delta === 'string') {
-      signal?.throwIfAborted()
-      if (onDelta && value.delta) {
-        try {
-          await onDelta(value.delta)
-        } catch (err) {
-          throw new ResponsesDeltaError(err)
-        }
-      }
-    }
-    if (value.type === 'response.completed') return { response: value.response }
-    if (value.type === 'response.failed' || value.type === 'response.incomplete' || value.type === 'error')
-      throw new ResponsesStreamError('upstream did not complete')
-    return null
+    signal?.throwIfAborted()
+    if (value.type === 'error') throw new ResponsesStreamError('upstream did not complete')
+    return handle(value)
   }
   const body = source.body as AsyncIterable<Uint8Array>
   for await (const chunk of body) {
@@ -78,5 +71,58 @@ export async function readResponses(
     const done = await event(buffered)
     if (done) return done.response
   }
-  throw new ResponsesStreamError('stream ended without response.completed')
+  throw new ResponsesStreamError('stream ended without ' + terminal)
+}
+
+type Delta = (delta: string) => Promise<void>
+
+async function deliver(onDelta: Delta | undefined, text: unknown) {
+  if (onDelta && typeof text === 'string' && text.length) {
+    try {
+      await onDelta(text)
+    } catch (err) {
+      throw new ResponsesDeltaError(err)
+    }
+  }
+}
+
+export function readResponses(source: ResponsesSource, onDelta?: Delta, signal?: AbortSignal) {
+  return readJsonEvents(source, signal, async value => {
+    if (value.type === 'response.output_text.delta') await deliver(onDelta, value.delta)
+    if (value.type === 'response.completed') return { response: value.response }
+    if (value.type === 'response.failed' || value.type === 'response.incomplete')
+      throw new ResponsesStreamError('upstream did not complete')
+    return null
+  }, 'response.completed')
+}
+
+// Kimi speaks Messages, not Responses. Preserve the exact upstream counters and require a
+// real terminal event before accepting its draft. Never include thinking or tool input as text.
+export function readDirectorMessages(source: ResponsesSource, onDelta?: Delta, signal?: AbortSignal) {
+  let text = ''
+  let started = false
+  let ended = false
+  const usage: Frame = {}
+  return readJsonEvents(source, signal, async value => {
+    if (value.type === 'message_start') {
+      if (started) throw new ResponsesStreamError('duplicate message_start')
+      started = true
+      Object.assign(usage, (value.message as Frame | undefined)?.usage)
+    } else if (value.type === 'content_block_start' || value.type === 'content_block_delta') {
+      const block = (value.content_block ?? value.delta) as Frame | undefined
+      if ((block?.type === 'text' || block?.type === 'text_delta') && typeof block.text === 'string') {
+        text += block.text
+        await deliver(onDelta, block.text)
+      }
+    } else if (value.type === 'message_delta') {
+      Object.assign(usage, value.usage)
+      const reason = (value.delta as Frame | undefined)?.stop_reason
+      if (reason) ended = reason === 'end_turn' || reason === 'stop_sequence'
+    } else if (value.type === 'message_stop') {
+      if (!started || !ended || typeof usage.output_tokens !== 'number' || usage.output_tokens <= 0)
+        throw new ResponsesStreamError('incomplete director message')
+      return { response: { content: [{ type: 'text', text }], usage } }
+    }
+    return null
+  }, 'message_stop')
 }

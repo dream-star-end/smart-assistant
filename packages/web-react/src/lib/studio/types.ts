@@ -124,6 +124,7 @@ export interface StudioProjectView {
   lines: StudioLine[]
   assets: StudioAsset[]
   takes: StudioTake[]
+  moreTakesPossible?: boolean
   events: StudioEvent[]
   /** OCV5-591 A2-1b-2: annotations the user sent (drafts stay in the tab until sent). */
   annotations?: StudioAnnotation[]
@@ -174,7 +175,7 @@ export type ProviderState = 'ready' | 'unconfigured' | 'disabled' | 'offline'
 export type ProviderModelPricing =
   | { mode: 'fixed'; credits: number }
   | { mode: 'per_second'; creditsPerSec: number; minSec?: number; maxSec?: number }
-  | { mode: 'quote'; maxCredits: number; note?: string }
+  | { mode: 'quote'; maxCredits: number; minSec?: number; maxSec?: number; note?: string }
 
 export interface ProviderModel {
   id: string
@@ -182,6 +183,9 @@ export interface ProviderModel {
   ops: string[]
   isDefault?: boolean
   pricing?: ProviderModelPricing
+  maxSources?: number
+  durationStep?: number
+  maxEndFrameSec?: number
 }
 
 export interface ProviderInfo {

@@ -14,6 +14,7 @@ import { useId } from 'react'
 
 import type { FlowAspect, FlowDraft, FlowMode } from '../../lib/studio/flow'
 import { formatCredits, formatModelPricing } from '../../lib/studio/format'
+import { videoRange } from '../../lib/studio/videoOptions'
 import { shotLabel } from '../../lib/studio/model'
 import type {
   ProviderInfo,
@@ -198,17 +199,9 @@ export interface DurationSpec {
   defaultSec: number
 }
 
-export function durationSpecFor(model: ProviderModel | null): DurationSpec {
-  if (!model) return { min: 3, max: 15, defaultSec: 5 }
-  if (model.pricing?.mode === 'per_second') {
-    const min = model.pricing.minSec ?? 3
-    const max = model.pricing.maxSec ?? 15
-    return { min, max, defaultSec: clampInt(5, min, max) }
-  }
-  if (model.pricing?.mode === 'quote' || isVeoModel(model.id)) {
-    return { min: 4, max: 8, defaultSec: 6 }
-  }
-  return { min: 3, max: 15, defaultSec: 5 }
+export function durationSpecFor(model: ProviderModel | null, endFrame = false): DurationSpec {
+  const { min, max, defaultSec } = videoRange(model, endFrame)
+  return { min, max, defaultSec }
 }
 
 export function computeMaxCredits(

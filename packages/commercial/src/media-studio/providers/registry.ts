@@ -53,12 +53,17 @@ const EntrySchema = z
 
 export type ProviderEntry = z.infer<typeof EntrySchema>
 
+// The default instance IDs and the curated view share adapter identifiers. A configured
+// instance can have a different ID; selection must still follow its adapter.
+const GPT_IMAGE_ADAPTER = 'gpt-image'
+const FLOW_IMAGE_ADAPTER = 'flow-image'
+
 /** Without OC_STUDIO_PROVIDERS: today's switches decide (OC_IMAGE2_ENABLED, Muse bridge, MiniMax key). */
 export const DEFAULT_PROVIDER_ENTRIES: readonly ProviderEntry[] = [
-  { id: 'gpt-image', adapter: 'gpt-image', enabled: true, priority: 10 },
+  { id: GPT_IMAGE_ADAPTER, adapter: GPT_IMAGE_ADAPTER, enabled: true, priority: 10 },
   { id: 'muse-image', adapter: 'muse-image', enabled: true, priority: 20 },
   { id: 'muse-video', adapter: 'muse-video', enabled: true, priority: 10 },
-  { id: 'flow-image', adapter: 'flow-image', enabled: true, priority: 30 },
+  { id: FLOW_IMAGE_ADAPTER, adapter: FLOW_IMAGE_ADAPTER, enabled: true, priority: 30 },
   { id: 'flow-video', adapter: 'flow-video', enabled: true, priority: 20 },
   { id: 'minimax-speech', adapter: 'minimax-speech', enabled: true, priority: 10 },
   // Music: no default *generation* provider (user decision 2026-10-23 09:44). The curated catalog and
@@ -358,7 +363,35 @@ function narrowModels(
   return models
 }
 
+// Only creation is curated. Keep get(id) intact for queued jobs, reconciliation and historical takes.
+// Narrow after the configured allowlist, never re-enable a disabled model or pick another on failure.
+function studioChoice(provider: MediaProvider): MediaProvider[] {
+  if (provider.kind !== 'image') return [provider]
+  const models = provider.models()
+  const choice = provider.adapter === GPT_IMAGE_ADAPTER
+    ? models.find(m => m.isDefault) ?? models[0]
+    : provider.adapter === FLOW_IMAGE_ADAPTER ? models.find(m => m.id === 'nano3') : undefined
+  if (!choice) return []
+  const pin = (req: MediaRequest) => {
+    if (req.model && req.model !== choice.id) {
+      throw new MediaProviderError('UNSUPPORTED_OP', false, '请重新选择 GPT Image 或 Nano Banana 3')
+    }
+    return { ...req, model: choice.id }
+  }
+  const { id, label, adapter, kind, priority } = provider
+  return [{
+    id, label, adapter, kind, priority,
+    models: () => [{ ...choice, isDefault: true }],
+    status: user => provider.status(user),
+    affinity: () => provider.affinity(),
+    estimateMaxCost: req => provider.estimateMaxCost(pin(req)),
+    run: (ctx, req) => provider.run(ctx, pin(req)),
+    chargedFor: (uid, requestId) => provider.chargedFor(uid, requestId),
+  }]
+}
+
 export function createProviderRegistry<D>(input: {
+  studioCatalog?: boolean
   /** null → DEFAULT_PROVIDER_ENTRIES. */
   entries: Array<ProviderEntry | { invalid: string }> | null
   factories: readonly AdapterFactory<D>[]
@@ -436,6 +469,7 @@ export function createProviderRegistry<D>(input: {
     }
   }
 
+  const catalog = input.studioCatalog ? providers.flatMap(studioChoice) : providers
   const ordered = (list: MediaProvider[], prefer?: string) =>
     [...list].sort(
       (a, b) =>
@@ -445,11 +479,11 @@ export function createProviderRegistry<D>(input: {
     )
 
   return {
-    list: () => [...providers],
+    list: () => [...catalog],
     get: (id) => providers.find((p) => p.id === id),
     candidates(kind, op, user, opts) {
       const exclude = new Set(opts?.exclude ?? [])
-      const usable = providers.filter(
+      const usable = catalog.filter(
         (p) => p.kind === kind && !exclude.has(p.id) && supportsOp(p, op),
       )
       const inState = (state: ProviderStatus['state']) =>
@@ -462,7 +496,7 @@ export function createProviderRegistry<D>(input: {
     describe(user) {
       return {
         kinds: MEDIA_KINDS.map((kind) => {
-          const list = ordered(providers.filter((p) => p.kind === kind)).map((p) => {
+          const list = ordered(catalog.filter((p) => p.kind === kind)).map((p) => {
             const st = p.status(user)
             return {
               id: p.id,

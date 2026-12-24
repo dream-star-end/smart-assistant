@@ -21,12 +21,13 @@ export function selectProjectMedia(
       exclude: opts?.exclude,
     })
     .filter((p) => !opts?.only || p.id === opts.only)
-  // A pinned subscription is not consent to use a paid API on outage,
-  // unsupported edit mode, a provider exclusion, or a removed model.
-  if (prefer === 'flow-image' || prefer === 'flow-video') {
-    const pinned = candidates.find((p) => p.id === prefer)
-    if (!pinned || (typeof model === 'string' && !supportsOp(pinned, op, model))) return undefined
-    return { provider: pinned, model: typeof model === 'string' ? model : undefined }
+  // An explicit model is a constraint even if its provider ID was omitted.
+  // In particular a ready GPT channel must not replace an offline Banana 3 selection.
+  // Automatic video retries may carry the previous attempt's model (not a user pin).
+  if (kind === 'image' || (kind === 'video' && (prefer || settings?.videoModel))) {
+    const requested = typeof model === 'string' && model ? model : undefined
+    const pinned = candidates.find(p => (!prefer || p.id === prefer) && supportsOp(p, op, requested))
+    return pinned ? { provider: pinned, model: requested } : undefined
   }
   let provider = candidates[0]
   if (!provider) return undefined

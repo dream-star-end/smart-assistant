@@ -78,7 +78,7 @@ import {
   setSecurityHeaders,
 } from "../http/util.js";
 import { rootLogger, type Logger } from "../logging/logger.js";
-import { readResponses, ResponsesDeltaError, ResponsesStreamError, type ResponsesSource } from "./responsesStream.js";
+import { readDirectorMessages, readResponses, ResponsesDeltaError, ResponsesStreamError, type ResponsesSource } from "./responsesStream.js";
 
 export { GROK_VISION_PATH };
 export const GROK_VISION_UPSTREAM = "https://cli-chat-proxy.grok.com/v1/responses";
@@ -328,6 +328,7 @@ export function grokVisionBody(input: {
   system?: string;
   /** Responses API `text.format` (e.g. a strict json_schema) for callers that need structured output. */
   textFormat?: Record<string, unknown>;
+  stream?: boolean;
 }): string {
   const instructions = input.system?.trim();
   return JSON.stringify({
@@ -346,6 +347,7 @@ export function grokVisionBody(input: {
     max_output_tokens: MAX_OUTPUT_TOKENS,
     store: false,
     ...(input.textFormat ? { text: { format: input.textFormat } } : {}),
+    ...(input.stream ? { stream: true } : {}),
   });
 }
 
@@ -458,6 +460,7 @@ function anthropicVisionBody(input: {
   prompt: string;
   system?: string;
   image?: { mediaType: VisionMediaType; data: string };
+  stream?: boolean;
 }): string {
   const content: Array<Record<string, unknown>> = [];
   if (input.image) {
@@ -482,6 +485,7 @@ function anthropicVisionBody(input: {
   return JSON.stringify({
     model: input.upstreamModel,
     max_tokens: ANTHROPIC_VISION_MAX_OUTPUT_TOKENS,
+    ...(input.stream ? { stream: true } : {}),
     ...(system ? { system } : {}),
     ...outputConfig,
     messages: [{ role: "user", content }],
@@ -829,7 +833,7 @@ export interface GrokRunInput {
    * always uses "user".
    */
   billTo?: "user" | "platform";
-  /** Text-only callers may persist incremental previews; callbacks are awaited in stream order. */
+  /** Streaming directors can preview text even with image input. Callbacks are awaited in stream order. */
   onDelta?: (delta: string) => Promise<void>;
   onThinking?: (delta: string) => Promise<void>;
   signal?: AbortSignal;
@@ -1059,6 +1063,7 @@ async function executeStaticVisionFallback(input: {
   system?: string;
   image?: { mediaType: VisionMediaType; data: string };
   signal?: AbortSignal;
+  onDelta?: GrokRunInput["onDelta"];
   reqLog: Logger;
 }): Promise<{ text: string; usage: GrokVisionUsage }> {
   input.signal?.throwIfAborted();
@@ -1068,29 +1073,28 @@ async function executeStaticVisionFallback(input: {
     headersTimeout: UPSTREAM_TIMEOUT_MS,
     bodyTimeout: UPSTREAM_TIMEOUT_MS,
     signal: input.signal,
-    headers: anthropicVisionHeaders(input.target.spec, input.target.apiKey),
+    headers: {
+      ...anthropicVisionHeaders(input.target.spec, input.target.apiKey),
+      ...(input.onDelta ? { accept: "text/event-stream" } : {}),
+    },
     body: anthropicVisionBody({
       upstreamModel: input.upstreamModel,
       spec: input.target.spec,
       prompt: input.prompt,
       system: input.system,
       image: input.image,
+      stream: !!input.onDelta,
     }),
   });
-  const rawText = await upstream.body.text();
   if (upstream.statusCode >= 400) {
+    await upstream.body.text();
     input.reqLog.warn("grok_vision_fallback_upstream_status", {
       model: input.canonical,
       status: upstream.statusCode,
     });
     throw new GrokRunError(502, "GROK_UPSTREAM_ERROR", "vision fallback upstream rejected the request");
   }
-  let json: unknown;
-  try {
-    json = JSON.parse(rawText);
-  } catch {
-    throw new GrokRunError(502, "GROK_BAD_RESPONSE", "vision fallback returned invalid JSON");
-  }
+  const json = await readDirectorMessages(upstream, input.onDelta, input.signal);
   input.signal?.throwIfAborted();
   const answer = textFromAnthropicVisionResponse(json);
   if (!answer) {
@@ -1334,7 +1338,7 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
           prompt: input.prompt,
           system: input.system,
           image: input.image,
-          onDelta: !input.image ? input.onDelta : undefined,
+          onDelta: input.onDelta,
           onThinking: input.onThinking,
           signal: input.signal,
           logger: reqLog,
@@ -1350,6 +1354,7 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
           prompt: input.prompt,
           system: input.system,
           image: input.image,
+          onDelta: input.onDelta,
           signal: input.signal,
           reqLog,
         });
@@ -1363,7 +1368,7 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
         }
         accessToken = await freshToken(accountId);
         input.signal?.throwIfAborted();
-        const streaming = !input.image && !!input.onDelta;
+        const streaming = !!input.onDelta;
         const upstream = await requestFn(GROK_VISION_UPSTREAM, {
           method: "POST",
           dispatcher: directEgressDispatcher(),
@@ -1372,7 +1377,7 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
           signal: input.signal,
           headers: { ...grokVisionHeaders(accessToken, canonical), ...(streaming ? { accept: "text/event-stream" } : {}) },
           body: input.image
-            ? grokVisionBody({ upstreamModel, mediaType: input.image.mediaType, data: input.image.data, prompt: input.prompt, system: input.system })
+            ? grokVisionBody({ upstreamModel, mediaType: input.image.mediaType, data: input.image.data, prompt: input.prompt, system: input.system, stream: streaming })
             : grokTextBody({ upstreamModel, prompt: input.prompt, system: input.system, stream: streaming }),
         });
         void recordStatus(accountId, upstream.statusCode).catch(() => {});

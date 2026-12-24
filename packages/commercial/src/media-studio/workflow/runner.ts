@@ -61,6 +61,7 @@ import {
 import { type StudioTask, enqueueStudioTask, finishStudioTask } from '../queue.js'
 import { appendStudioEvent } from '../store.js'
 import type { StudioWorkflowStore } from './store.js'
+import { clipDuration, pickVisual, validateVisual } from './visualRequest.js'
 import {
   DEFAULT_TIMELINE,
   type WorkflowEdge,
@@ -311,6 +312,7 @@ function selectWorkflowProvider(
   config: Record<string, unknown>,
 ): { provider: MediaProvider; model?: string } | null {
   if (!providers) return null
+  if (kindOf(op) === 'image' || kindOf(op) === 'video') return pickVisual(providers, user, op, settings, config)
   const explicitProvider = str(config.provider)
   const explicitModel = str(config.model)
   if (explicitProvider) {
@@ -356,7 +358,7 @@ function resolveNodeAffinity(
 ): 'muse' | undefined {
   if (!providers) return undefined
   let op: MediaOp | null = null
-  if (node.kind === 'gen_image') op = node.config.mode === 'i2i' ? 'image.edit' : 'image.generate'
+  if (node.kind === 'gen_image') op = node.config.mode === 'i2i' || node.config.mode === 'edit' ? 'image.edit' : 'image.generate'
   else if (node.kind === 'gen_video')
     op =
       node.config.mode === 'extend'
@@ -367,36 +369,6 @@ function resolveNodeAffinity(
   if (!op) return undefined
   const picked = selectWorkflowProvider(providers, { id: userId }, op, settings, node.config)
   return picked?.provider.affinity() === 'muse' ? 'muse' : undefined
-}
-
-function videoDurationBounds(
-  provider: MediaProvider | undefined,
-  modelId: string | undefined,
-): { minSec: number; maxSec: number } {
-  const model = provider?.models().find((m) => (modelId ? m.id === modelId : m.isDefault))
-  const p = model?.pricing
-  const minSec = p && 'minSec' in p && typeof p.minSec === 'number' ? p.minSec : 1
-  const maxSec = p && 'maxSec' in p && typeof p.maxSec === 'number' ? p.maxSec : 15
-  return { minSec, maxSec }
-}
-
-function parseValidatedVideoDuration(
-  rawDuration: unknown,
-  provider: MediaProvider | undefined,
-  modelId: string | undefined,
-  asHttp: boolean,
-): number {
-  const { minSec, maxSec } = videoDurationBounds(provider, modelId)
-  if (rawDuration === undefined || rawDuration === null || rawDuration === '') {
-    return Math.max(minSec, Math.min(maxSec, 5))
-  }
-  const n = Number(rawDuration)
-  if (!Number.isFinite(n) || n < minSec || n > maxSec) {
-    const msg = `视频时长 ${String(rawDuration)}s 超出所选模型允许范围 [${minSec}s, ${maxSec}s]`
-    if (asHttp) throw new HttpError(400, 'INVALID_INPUT', msg)
-    throw new MediaProviderError('INVALID_INPUT', false, msg)
-  }
-  return Math.round(n)
 }
 
 function validateNodeBeforeEnqueue(
@@ -411,25 +383,14 @@ function validateNodeBeforeEnqueue(
     (e) => e.targetNodeId === node.id && (e.targetPort === 'text' || e.sourcePort === 'text'),
   )
   if (node.kind === 'gen_image') {
+    validateVisual(node, edges, providers, { id: userId }, settings)
     if (!str(node.config.prompt) && !hasTextEdge) {
       throw new HttpError(400, 'INVALID_INPUT', '请填写生图提示词或连接上游提示词节点')
     }
     return
   }
   if (node.kind === 'gen_video') {
-    const hasImageEdge = edges.some(
-      (e) =>
-        e.targetNodeId === node.id &&
-        (e.targetPort === 'image' || e.targetPort === 'image_ref' || e.sourcePort === 'image'),
-    )
-    const op: MediaOp =
-      node.config.mode === 'extend'
-        ? 'video.extend'
-        : hasImageEdge || node.config.mode === 'i2v'
-          ? 'video.from_image'
-          : 'video.from_text'
-    const picked = selectWorkflowProvider(providers, { id: userId }, op, settings, node.config)
-    parseValidatedVideoDuration(node.config.durationSec, picked?.provider, picked?.model, true)
+    validateVisual(node, edges, providers, { id: userId }, settings)
     return
   }
   if (node.kind === 'gen_tts') {
@@ -2376,13 +2337,12 @@ async function dispatchWorkflowNode(
     if (!prompt) {
       throw new MediaProviderError('INVALID_INPUT', false, '请填写生图提示词或连接上游提示词节点')
     }
-    const wantEdit = inputs.images.length > 0 || node.config.mode === 'i2i'
-    let op: MediaOp = wantEdit && inputs.images.length > 0 ? 'image.edit' : 'image.generate'
-    let picked = selectWorkflowProvider(deps.providers, { id: uid }, op, projectSettings, node.config)
-    if (!picked && op === 'image.edit') {
-      op = 'image.generate'
-      picked = selectWorkflowProvider(deps.providers, { id: uid }, op, projectSettings, node.config)
+    if (inputs.byPort.get('image')?.some(item => !item.media) ||
+        (!inputs.images.length && (node.config.mode === 'i2i' || node.config.mode === 'edit'))) {
+      throw new MediaProviderError('INVALID_INPUT', false, '参考图未就绪，无法执行图生图或编辑')
     }
+    const op = inputs.images.length ? 'image.edit' : 'image.generate'
+    const picked = selectWorkflowProvider(deps.providers, { id: uid }, op, projectSettings, node.config)
     if (!picked) {
       throw new MediaProviderError(
         'STUDIO_PROVIDER_UNCONFIGURED',
@@ -2395,9 +2355,12 @@ async function dispatchWorkflowNode(
       picked.provider.id === gptImageAdapter.adapter ||
       picked.provider.adapter === gptImageAdapter.adapter
         ? MAX_REFERENCE_IMAGES
-        : 6
-    const mediaInputs: MediaInput[] = inputs.images.slice(0, maxRefs).map((img) => ({
-      role: 'reference',
+        : picked.provider.models().find(m => m.id === picked.model)?.maxSources ?? 6
+    if (inputs.images.length > maxRefs) {
+      throw new MediaProviderError('INVALID_INPUT', false, '参考图过多，当前模型最多支持 ' + maxRefs + ' 张')
+    }
+    const mediaInputs: MediaInput[] = inputs.images.map((img, index) => ({
+      role: node.config.mode === 'edit' && index === 0 ? 'source' : 'reference',
       blobSha: img.blobSha,
     }))
     const req: MediaRequest = {
@@ -2429,6 +2392,13 @@ async function dispatchWorkflowNode(
     let op: MediaOp
     let resumeSnapshotId: string | undefined
 
+    if ((!inputs.firstFrame && (inputs.lastFrame || inputs.byPort.has('image'))) ||
+        (!inputs.firstFrame && !inputs.refImages.length && (node.config.mode === 'i2v' || node.config.mode === 'r2v')) ||
+        inputs.byPort.get('image_ref')?.some(item => !item.media) ||
+        (inputs.byPort.has('image_end') && !inputs.lastFrame) ||
+        (!wantExtend && node.config.mode === 'extend')) {
+      throw new MediaProviderError('INVALID_INPUT', false, '上游视频、首尾帧或参考图未就绪，请核对连线')
+    }
     if (wantExtend) {
       op = 'video.extend'
       resumeSnapshotId = inputs.videos[0]!.resumeSnapshotId
@@ -2471,12 +2441,7 @@ async function dispatchWorkflowNode(
         mediaInputs.push({ role: 'reference', blobSha: ref.blobSha })
       }
     }
-    const durationSec = parseValidatedVideoDuration(
-      node.config.durationSec,
-      picked.provider,
-      picked.model,
-      false,
-    )
+    const durationSec = clipDuration(node.config.durationSec, modelSpec, !!inputs.lastFrame)
 
     const req: MediaRequest = {
       op,
@@ -2989,7 +2954,7 @@ export async function executeWorkflowNodeTask(
     deps.pool.query<NodeDbRow>('SELECT * FROM studio_workflow_nodes WHERE project_id = $1', [
       task.projectId,
     ]),
-    deps.pool.query<EdgeDbRow>('SELECT * FROM studio_workflow_edges WHERE project_id = $1', [
+    deps.pool.query<EdgeDbRow>('SELECT * FROM studio_workflow_edges WHERE project_id = $1 ORDER BY created_at, id', [
       task.projectId,
     ]),
   ])

@@ -12,6 +12,7 @@ import {
   BUILTIN_ADAPTERS,
   type BuiltinAdapterDeps,
 } from '../media-studio/providers/adapters/index.js'
+import { selectProjectMedia } from '../media-studio/orchestrator/mediaSelection.js'
 import { speechCharBound } from '../media-studio/providers/adapters/minimaxSpeech.js'
 import {
   MUSE_JOBS_PER_EXECUTION,
@@ -166,6 +167,43 @@ describe('default providers (no OC_STUDIO_PROVIDERS)', () => {
     assert.equal(image.state, 'offline')
     deps.muse!.hub.isAllowed = (uid: string) => uid !== '247'
     assert.equal(kindView(registry, 'video').providers[0]!.reason, 'NOT_ALLOWED_FOR_USER')
+  })
+
+  it('OCV5-1581: only GPT and Banana 3 for new Studio work, archived adapter still reconciles', () => {
+    const deps = fakeDeps({
+      flowHub: { bridgeOnline: () => true, isAllowed: () => true, pricingSummary: () => undefined } as never,
+    })
+    const registry = createProviderRegistry({
+      entries: null, studioCatalog: true, factories: BUILTIN_ADAPTERS, deps, warn: () => {},
+    })
+    const expected = ['gpt-image-2', 'nano3']
+    assert.deepEqual(kindView(registry, 'image').providers.flatMap(p => p.models.map(m => m.id)), expected)
+    for (const op of ['image.generate', 'image.edit'] as const) {
+      const choices = registry.candidates('image', op, USER, { includeOffline: true })
+      assert.deepEqual(choices.flatMap(p => p.models().map(m => m.id)), expected)
+      assert.throws(() => choices[1]!.estimateMaxCost({ op, model: 'nano-pro' }), { code: 'UNSUPPORTED_OP' })
+    }
+    assert.equal(selectProjectMedia(registry, USER, 'image.generate', { imageModel: 'nano-pro' }), undefined)
+    assert.equal(selectProjectMedia(registry, USER, 'image.edit', { imageProvider: 'muse-image' }), undefined)
+    deps.flowHub!.bridgeOnline = () => false
+    assert.equal(selectProjectMedia(registry, USER, 'image.generate', { imageModel: 'nano3' })?.provider.id, 'flow-image')
+    assert.equal(selectProjectMedia(registry, USER, 'image.generate', { imageModel: 'nano3' }, { exclude: ['flow-image'] }), undefined)
+    assert.equal(selectProjectMedia(registry, USER, 'image.generate', { imageProvider: 'flow-image' }, { only: 'gpt-image' }), undefined)
+    assert.equal(selectProjectMedia(registry, USER, 'video.from_text', { videoModel: 'omni-1.2-flash' })?.provider.id, 'flow-video')
+    assert.equal(selectProjectMedia(registry, USER, 'image.generate')?.provider.id, 'gpt-image')
+    assert.ok(registry.get('muse-image'))
+    assert.equal(registry.get('flow-image')!.estimateMaxCost({ op: 'image.generate', model: 'nano-pro' }), 10n)
+
+    const custom = createProviderRegistry({
+      entries: [
+        { id: 'preferred', adapter: 'gpt-image', priority: 1, enabled: true, defaultModel: 'gpt-image-2.5-flare' },
+        { id: 'office-flow', adapter: 'flow-image', priority: 2, enabled: true, models: ['nano2'] },
+      ],
+      studioCatalog: true, factories: BUILTIN_ADAPTERS, deps, warn: () => {},
+    })
+    assert.deepEqual(kindView(custom, 'image').providers.map(p => [p.id, p.models.map(m => m.id)]), [
+      ['preferred', ['gpt-image-2.5-flare']],
+    ], 'use the configured GPT default and never re-enable a disallowed Banana 3')
   })
 
   it('uses the Image 2 allowlist as the GPT model list, default = edit model', () => {

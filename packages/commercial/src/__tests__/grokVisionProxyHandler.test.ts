@@ -810,6 +810,26 @@ describe("grok vision handler", () => {
       staticProviderKeys: { moonshot: "ms-studio-key", opencodego: "go-key" },
       requestFn: async (url, init) => {
         calls.push({ url, body: JSON.parse(init.body) });
+        if (JSON.parse(init.body).stream) {
+          const events = [
+            { type: "message_start", message: { usage: { input_tokens: 80, cache_read_input_tokens: 3 } } },
+            { type: "content_block_delta", delta: { type: "thinking_delta", thinking: "private" } },
+            { type: "content_block_delta", delta: { type: "text_delta", text: "分镜" } },
+            { type: "content_block_delta", delta: { type: "text_delta", text: "完成" } },
+            { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 35 } },
+            { type: "message_stop" },
+          ];
+          if (init.body.includes("truncated")) events.pop();
+          return { statusCode: 200, headers: { "content-type": "text/event-stream" }, body: {
+            text: async () => assert.fail("expected streaming read"),
+            async *[Symbol.asyncIterator]() {
+              for (const event of events) {
+                const bytes = Buffer.from("data: " + JSON.stringify(event) + "\r\n\r\n");
+                for (const byte of bytes) yield Uint8Array.of(byte);
+              }
+            },
+          } };
+        }
         return {
           statusCode: 200,
           body: {
@@ -863,6 +883,21 @@ describe("grok vision handler", () => {
     });
     assert.equal(explicitRes.model, "k3.1-pro");
     assert.equal(journalModels[1], "k3.1-pro");
+
+    // OCV5-1581: images and Kimi must not force the Studio director to buffer the whole round.
+    const deltas: string[] = [];
+    const live = {
+      userId: 3n, containerId: null, requestId: "studio-dir-live", prompt: "分镜",
+      model: "k3.1-pro", image: { mediaType: "image/png" as const, data: PNG_BASE64 },
+      onDelta: async (delta: string) => { deltas.push(delta); },
+    };
+    const streamed = await runner(live);
+    assert.deepEqual(deltas, ["分镜", "完成"]);
+    assert.equal(streamed.text, "分镜完成");
+    assert.equal(streamed.usage.input_tokens, 80);
+    assert.equal(streamed.usage.output_tokens, 35);
+    assert.equal(streamed.usage.cache_read_input_tokens, 3);
+    await assert.rejects(runner({ ...live, requestId: "studio-dir-drop", prompt: "truncated" }), { code: "GROK_BAD_RESPONSE" });
 
     // 3) Explicit weak/flash model is still refused
     await assert.rejects(

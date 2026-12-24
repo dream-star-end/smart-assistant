@@ -57,7 +57,9 @@ import type { AuthSession } from "../../lib/types";
 import { StudioTakeCompareBlock } from "../iui/StudioWorkflowBlocks";
 import { StudioIuiContext } from "../../lib/studio/iuiContext";
 import { cacheDraft, readDraft } from "./directorDraft";
+import { resolveNodeTakes } from "../../lib/studio/workflowMedia";
 import { layoutKey } from "./StudioCanvasLayout";
+import { useDirectorFiles } from "./StudioDirectorAttachments";
 import { StudioDirectorLive, type StudioDirectorLiveProps } from "./StudioDirectorLive";
 import { BriefPage } from "./pages/Brief";
 import { FinalPage } from "./pages/Final";
@@ -365,6 +367,7 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
   const compact = size === "compact" || size === "medium";
 
   const wf = useStudioWorkflow(auth, projectId, view, refresh, onWorkflowSync);
+  const directorFiles = useDirectorFiles(auth, projectId, refresh);
 
   const [mode, setMode] = useState<"workflow" | "timeline">(() =>
     page === "timeline" ? "timeline" : "workflow",
@@ -741,8 +744,8 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
   const compareNode = compareNodeId ? wf.nodes.find((n) => n.id === compareNodeId) : null;
   const compareTakes = useMemo(() => {
     if (!compareNode) return [];
-    return view.takes
-      .filter((t) => t.ownerId === compareNode.id && t.status === "succeeded" && t.blobSha)
+    return resolveNodeTakes(compareNode, view.takes)
+      .filter(t => t.status === "succeeded" && t.blobSha)
       .sort((a, b) => b.version - a.version)
       .slice(0, 4)
       .map((t) => ({
@@ -1041,6 +1044,7 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
                 templates={allTemplates}
                 selectedNodeIds={selectedNodeIds}
                 directorFocusNodeIds={wf.directorFocusNodeIds}
+                directorPreview={wf.directorPreview}
                 focusRequest={focusReq}
                 initialFocusIds={hideCopies ? results : undefined}
                 onSelectNodes={setSelectedNodeIds}
@@ -1257,6 +1261,8 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
                 studioIui={studioIui}
                 onSelectNodes={setSelectedNodeIds}
                 onFocusNode={focusNode}
+                preview={wf.directorPreview}
+                files={directorFiles}
                 onSend={wf.sendDirectorStream}
                 onStop={wf.stopDirectorStream}
                 onClose={() => setDirectorOpen(false)}

@@ -54,6 +54,7 @@ export function projectDirectorTurns(turns: readonly DirectorTurnRecord[]) {
   const messages: ChatMessage[] = [];
   const owners = new Map<string, DirectorTurnRecord>();
   const targets = new Map<string, string[]>();
+  const files = new Map<string, DirectorTurnRecord["references"]>();
   let ownerId: string | undefined;
   for (const turn of turns) {
     const start = Date.parse(turn.createdAt) || 0;
@@ -61,6 +62,7 @@ export function projectDirectorTurns(turns: readonly DirectorTurnRecord[]) {
     if (turn.role === "user") {
       ownerId = turn.id;
       messages.push({ role: "user", id: turn.id, text: turn.text, ts: start, _clientMessageId: ownerId });
+      files.set(turn.id, turn.references.filter(r => !!r.assetId || r.kind === "document"));
       targets.set(turn.id, turn.references.flatMap(r => r.nodeId ? [r.nodeId] : []));
       continue;
     }
@@ -100,5 +102,5 @@ export function projectDirectorTurns(turns: readonly DirectorTurnRecord[]) {
         ? { _errorCode: "studio_director_failed", _isError: true, _errorDetail: text } : {}),
     });
   }
-  return { messages, owners, targets };
+  return { messages, owners, targets, files };
 }

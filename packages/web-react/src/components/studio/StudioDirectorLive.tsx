@@ -1,6 +1,6 @@
 // The panel owns only Studio controls. Responses use the application MessageList.
 import { DEFAULT_CODEX_ENGINE_MODEL } from "@openclaude/protocol/engineModels";
-import { ArrowUp, AtSign, Crosshair, PanelRightClose, Square, X } from "lucide-react";
+import { ArrowUp, AtSign, Crosshair, PanelRightClose, Paperclip, Square, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import { MessageList } from "../../hooks/sharedRenderers";
 import { createStickToBottomController } from "../../lib/chat/stickToBottom";
@@ -11,6 +11,7 @@ import { budgetPercent, formatCredits } from "../../lib/studio/format";
 import { type StudioIuiActions, StudioIuiContext } from "../../lib/studio/iuiContext";
 import type { ProvidersView, StudioProjectView } from "../../lib/studio/types";
 import {
+  type DirectorPreview,
   type DirectorReference,
   type DirectorTurnRecord,
   WORKFLOW_NODE_SPECS,
@@ -18,6 +19,8 @@ import {
 } from "../../lib/studio/workflowTypes";
 import { AtelierIcon } from "../ui/AtelierIcons";
 import { cacheDraft } from "./directorDraft";
+import { DIRECTOR_FILE_HINT, DIRECTOR_FILE_TYPES } from "../../lib/studio/directorFiles";
+import { type DirectorFiles, StudioDirectorAttachments } from "./StudioDirectorAttachments";
 import { StudioDirectorMessages } from "./StudioDirectorMessages";
 
 export interface StudioDirectorLiveProps {
@@ -28,6 +31,8 @@ export interface StudioDirectorLiveProps {
   turns: readonly DirectorTurnRecord[];
   streaming: boolean;
   streamError?: string;
+  preview?: DirectorPreview | null;
+  files: DirectorFiles;
   studioIui: StudioIuiActions;
   onSelectNodes: (ids: string[]) => void;
   onFocusNode: (nodeId: string) => void;
@@ -59,6 +64,7 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
     turns,
     streaming,
     streamError,
+    files,
     studioIui,
     onSelectNodes,
     onFocusNode,
@@ -72,6 +78,8 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
 
   const { project } = view;
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [fileDrag, setFileDrag] = useState(false);
   // Persist across drawer unmounts without rerendering the graph on every keystroke.
   const [draft, showDraft] = useState(() => draftRef.current);
   const setDraft = useCallback((edit: SetStateAction<string>) => {
@@ -140,7 +148,9 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
   const closed = project.status === "canceled";
 
   const dispatchText = useCallback(async (rawText: string, fromComposer = false) => {
-    const trimmed = rawText.trim();
+    if (fromComposer && files.blocked) return false;
+    const attached = fromComposer ? files.refs : [];
+    const trimmed = rawText.trim() || (attached.length ? "请先查看附件，概括内容并询问我的创作需求，暂不搭建或生成。" : "");
     if (!trimmed || trimmed.length > 8000 || streaming || closed || studioIui.actionsPending || sending.current) return false;
     sending.current = true;
     const references: DirectorReference[] = selectedNodes.map((n) => ({
@@ -149,6 +159,7 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
       label: n.label,
       nodeId: n.id,
     }));
+    references.push(...attached);
     if (fromComposer) setDraft("");
     if (feed) stick.jumpToBottom(feed);
     try {
@@ -158,15 +169,22 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
         references,
         autoExecute: project.autonomy === "max",
       });
+      if (attached.length) files.remove(attached.map(file => file.key));
       return true;
     } catch (err) {
       const aborted = err instanceof DOMException && err.name === "AbortError";
-      if (fromComposer && !aborted) setDraft(cur => cur || trimmed);
+      if (fromComposer && !aborted) setDraft(cur => cur || rawText);
       return false;
     } finally {
       sending.current = false;
     }
-  }, [streaming, closed, studioIui.actionsPending, selectedNodes, setDraft, feed, onSend, project.autonomy, stick]);
+  }, [streaming, closed, studioIui.actionsPending, selectedNodes, setDraft, feed, onSend, project.autonomy, stick, files]);
+
+  const reuse = files.reuse;
+  const reuseFile = useCallback((file: DirectorReference, sha?: string) => {
+    reuse(file, sha);
+    inputRef.current?.focus({ preventScroll: true });
+  }, [reuse]);
 
   const chatInteraction = useMemo(() => ({
     sendUserText: (text: string) => dispatchText(text),
@@ -179,6 +197,22 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
       className="flex flex-col h-full min-h-0 bg-surface text-fg border-l border-border"
       aria-label="AI 导演副驾驶"
       data-testid="studio-director-live"
+      onDragOver={e => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = closed || streaming ? "none" : "copy";
+        if (!closed && !streaming) setFileDrag(true);
+      }}
+      onDragLeave={e => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFileDrag(false);
+      }}
+      onDrop={e => {
+        if (!e.dataTransfer.files.length) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setFileDrag(false);
+        if (!closed && !streaming) files.add(e.dataTransfer.files);
+      }}
     >
       <header className="flex items-center gap-2 px-3 py-2.5 border-b border-border shrink-0 pt-[max(10px,env(safe-area-inset-top,0px))]">
         <AtelierIcon name="sparkles" size={20} className="text-accent shrink-0" />
@@ -243,6 +277,7 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
             <ChatInteractionContext.Provider value={chatInteraction}>
               <StudioDirectorMessages
                 turns={turns}
+                onReuseFile={closed || streaming ? undefined : reuseFile}
                 streaming={streaming}
                 scroller={feed}
                 follow={follow}
@@ -266,6 +301,16 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
           <span>预算 {formatCredits(project.budgetCredits)}</span>
         </div>
 
+        {props.preview && (
+          <div className="flex min-w-0 items-center gap-1.5 text-meta text-muted" role="status">
+            <span className="shrink-0 text-accent">
+              {props.preview.nodes.length ? `编排中 · ${props.preview.nodes.length} 个节点` : "正在编排"}
+            </span>
+            <span className="truncate">{props.preview.edges.length
+              ? `已连接 ${props.preview.edges.length} 条线`
+              : props.preview.nodes.at(-1)?.label || "正在规划布局…"}</span>
+          </div>
+        )}
         {draftRef.restored && !closed && (
           <p role="status" className="text-caption text-muted">已恢复文字草稿，发送前请核对节点引用。</p>
         )}
@@ -279,6 +324,8 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
         )}
 
         <div className="flex flex-col gap-1.5 px-2.5 py-2 border border-border rounded-lg bg-bg/60 focus-within:border-accent">
+          {fileDrag && <p role="status" className="rounded-md border border-dashed border-accent bg-accent-soft p-3 text-center text-meta text-accent">松开以添加附件</p>}
+          {!streaming && <StudioDirectorAttachments files={files} auth={studioIui.auth} />}
           {selectedNodes.length > 3 && (
             <button type="button" className="self-start text-meta text-muted hover:text-fg"
               aria-expanded={showReferences} onClick={() => setShowReferences(open => !open)}>
@@ -326,9 +373,14 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
                 ? "项目已取消"
                 : selectedNodes.length > 0
                   ? `针对选中的 ${selectedNodes.length} 个节点下达指令…`
-                  : "描述创意、让导演搭建工作流，或点选画布节点微调…"
+                  : "描述创意，粘贴图片或拖入剧本、参考素材…"
             }
             value={draft}
+            onPaste={e => {
+              if (closed || streaming || !e.clipboardData.files.length) return;
+              e.preventDefault();
+              files.add(e.clipboardData.files);
+            }}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
               if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -338,6 +390,18 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
           />
 
           <div className="flex items-center gap-1.5">
+            <input type="file" multiple hidden accept={DIRECTOR_FILE_TYPES}
+              ref={fileInput} aria-label="导演附件" disabled={streaming || closed}
+              onChange={e => {
+                if (e.target.files) files.add(e.target.files);
+                e.target.value = "";
+                inputRef.current?.focus({ preventScroll: true });
+              }} />
+            <button type="button" aria-label="上传图片和文件" title={DIRECTOR_FILE_HINT}
+              className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted hover:bg-surface hover:text-fg disabled:opacity-50 max-sm:size-11"
+              disabled={streaming || closed} onClick={() => fileInput.current?.click()}>
+              <Paperclip size={16} />
+            </button>
             <label
               className="relative inline-flex items-center justify-center size-7 rounded-md text-muted cursor-pointer hover:bg-surface hover:text-fg"
               title="引用画布上的节点"
@@ -393,8 +457,8 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
             ) : (
               <button
                 type="button"
-                className="inline-flex items-center justify-center size-[30px] rounded-md border-0 bg-accent text-accent-fg cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                disabled={!draft.trim() || draft.length > 8000 || closed || studioIui.actionsPending}
+                className="inline-flex items-center justify-center size-[30px] max-sm:size-11 rounded-md border-0 bg-accent text-accent-fg cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                disabled={files.blocked || (!draft.trim() && !files.refs.length) || draft.length > 8000 || closed || studioIui.actionsPending}
                 onClick={() => void dispatchText(draft, true)}
                 aria-label="发送给导演"
                 title="Enter 发送，Shift+Enter 换行"

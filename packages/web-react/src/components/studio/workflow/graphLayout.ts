@@ -491,11 +491,12 @@ export function recommendedNodesForPort(portType: WorkflowPortType): Recommended
 
 /** Fit camera to show all target nodes cleanly inside the viewport. */
 export function fitWorkflowCamera(
-  nodes: readonly (Pick<WorkflowNode, "kind" | "position" | "lastError" | "status"> &
-    Partial<Pick<WorkflowNode, "activeTakeId" | "outputData">>)[],
+  nodes: readonly (Pick<WorkflowNode, "kind" | "position"> &
+    Partial<Pick<WorkflowNode, "lastError" | "status" | "activeTakeId" | "outputData">>)[],
   viewport: { width: number; height: number },
   padding = { top: 56, right: 56, bottom: 96, left: 56 },
   offsets?: Readonly<Record<string, Point2D>>,
+  cardHeight?: number,
 ): WorkflowCamera {
   if (nodes.length === 0 || viewport.width <= 0 || viewport.height <= 0) {
     return { x: 40, y: 40, k: 1 };
@@ -509,7 +510,7 @@ export function fitWorkflowCamera(
     minX = Math.min(minX, b.x);
     minY = Math.min(minY, b.y);
     maxX = Math.max(maxX, b.x + b.width);
-    maxY = Math.max(maxY, b.y + b.height);
+    maxY = Math.max(maxY, b.y + (cardHeight ?? b.height));
   }
   const availW = Math.max(120, viewport.width - padding.left - padding.right);
   const availH = Math.max(120, viewport.height - padding.top - padding.bottom);
