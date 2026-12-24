@@ -1,7 +1,7 @@
 import { http } from '@kit.NetworkKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { ClarvyStore } from '../storage/ClarvyStore';
+import { ClarvyStore, getSharedStore } from '../storage/ClarvyStore';
 import {
   AgentInfo,
   AuthTokens,
@@ -11,6 +11,7 @@ import {
   ChatProject,
   CronJob,
   HealthResult,
+  isServiceRestartCode,
   LiveUnitsResult,
   MediaAttachment,
   ModelInfo,
@@ -44,6 +45,7 @@ class RawHttpResult {
   statusCode: number = 0;
   body: string = '';
   setCookies: string[] = [];
+  retryAfterSec: number = 0;
   networkError: string = '';
 }
 
@@ -163,6 +165,13 @@ interface PermissionInputJson {
   command?: string;
   path?: string;
   file_path?: string;
+  description?: string;
+  summary?: string;
+  prompt?: string;
+  title?: string;
+  message?: string;
+  query?: string;
+  url?: string;
 }
 
 interface RawHistoryMsgJson {
@@ -191,9 +200,38 @@ interface RawHistoryMsgJson {
   answers?: Record<string, string>;
 }
 
+interface PermissionPromptJson {
+  requestId?: string;
+  clientMessageId?: string | null;
+  toolUseId?: string | null;
+  toolName?: string;
+  inputPreview?: string | null;
+  description?: string | null;
+  inputJson?: PermissionInputJson | null;
+  toolInput?: PermissionInputJson | null;
+  questions?: AskQuestionJson[];
+  status?: string | null;
+  settled?: boolean;
+  behavior?: string | null;
+  reason?: string | null;
+  answers?: Record<string, string> | null;
+  expiresAt?: number | string | null;
+  ts?: number | string | null;
+  createdAt?: number | string | null;
+  updatedAt?: number | string | null;
+}
+
+interface PermissionPromptSnapshotPayloadJson {
+  items?: PermissionPromptJson[];
+  completeness?: string;
+  source?: string;
+  lookups?: PermissionPromptJson[];
+}
+
 interface SessionDetailResponseJson {
   id?: string;
   messages?: RawHistoryMsgJson[];
+  permissionPrompts?: PermissionPromptSnapshotPayloadJson | PermissionPromptJson[] | null;
 }
 
 interface LiveUnitJson {
@@ -320,12 +358,21 @@ interface BoardTicketsResponseJson {
 interface PendingDecisionJson {
   id?: string;
   source?: string;
+  sourceId?: string | null;
+  source_id?: string | null;
   title?: string;
   summary?: string | null;
   detail?: string | null;
+  description?: string | null;
   status?: string;
+  riskLevel?: string | null;
+  risk_level?: string | null;
   targetId?: string | null;
-  createdAt?: number;
+  target_id?: string | null;
+  createdAt?: number | string | null;
+  created_at?: number | string | null;
+  expiresAt?: number | string | null;
+  expires_at?: number | string | null;
 }
 
 interface PendingDecisionsResponseJson {
@@ -351,6 +398,19 @@ interface CronJobJson {
 interface CronJobsResponseJson {
   jobs?: CronJobJson[];
   job?: CronJobJson;
+  id?: string;
+  label?: string;
+  schedule?: string;
+  prompt?: string;
+  agent?: string;
+  deliver?: string;
+  model?: string | null;
+  effort?: string | null;
+  enabled?: boolean;
+  oneshot?: boolean;
+  nextRunAt?: number | null;
+  lastRunAt?: number | null;
+  lastStatus?: string | null;
 }
 
 interface UploadResponseJson {
@@ -399,8 +459,7 @@ interface PatchSessionPayload {
 
 interface BatchSessionPayload {
   ids: string[];
-  pinned?: boolean;
-  archived?: boolean;
+  action: string;
 }
 
 interface CreateProjectPayload {
@@ -423,6 +482,7 @@ interface ApproveTicketPayload {
 interface ResolveDecisionPayload {
   decision: string;
   reason: string;
+  idempotencyKey: string;
 }
 
 interface CreateCronPayload {
@@ -432,6 +492,8 @@ interface CreateCronPayload {
   oneshot: boolean;
   agent: string;
   deliver: string;
+  model?: string;
+  effort?: string;
 }
 
 interface ToggleCronPayload {
@@ -446,10 +508,81 @@ function strVal(v: string | number | null | undefined): string {
 }
 
 function numVal(v: number | null | undefined): number {
-  if (v === undefined || v === null) {
+  if (v === undefined || v === null || isNaN(v)) {
     return 0;
   }
   return v;
+}
+
+function parseTimestampMs(v: number | string | null | undefined): number {
+  if (v === undefined || v === null) {
+    return 0;
+  }
+  if (typeof v === 'number') {
+    if (isNaN(v) || v <= 0) {
+      return 0;
+    }
+    return v < 10000000000 ? v * 1000 : v;
+  }
+  const s: string = v.trim();
+  if (s.length === 0) {
+    return 0;
+  }
+  const asNum: number = Number(s);
+  if (!isNaN(asNum) && asNum > 0) {
+    return asNum < 10000000000 ? asNum * 1000 : asNum;
+  }
+  const parsed: number = Date.parse(s);
+  if (!isNaN(parsed) && parsed > 0) {
+    return parsed;
+  }
+  return 0;
+}
+
+function extractRetryAfterSec(headerObj: Object | undefined): number {
+  if (headerObj === undefined || headerObj === null) {
+    return 0;
+  }
+  try {
+    const hdr: Record<string, string | string[] | undefined> =
+      headerObj as Record<string, string | string[] | undefined>;
+    const raw: string | string[] | undefined = hdr['retry-after'] !== undefined
+      ? hdr['retry-after']
+      : hdr['Retry-After'];
+    if (raw === undefined) {
+      return 0;
+    }
+    const text: string = Array.isArray(raw) ? (raw.length > 0 ? raw[0] : '') : raw;
+    const sec: number = parseInt(text.trim(), 10);
+    if (!isNaN(sec) && sec > 0) {
+      return sec;
+    }
+  } catch (_err) {
+    // Ignore parse error
+  }
+  return 0;
+}
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise<void>((resolve: () => void) => {
+    setTimeout((): void => {
+      resolve();
+    }, ms);
+  });
+}
+
+function inferMediaKindFromMime(mimeType: string): string {
+  const lower: string = mimeType.trim().toLowerCase();
+  if (lower.startsWith('image/')) {
+    return 'image';
+  }
+  if (lower.startsWith('video/')) {
+    return 'video';
+  }
+  if (lower.startsWith('audio/')) {
+    return 'audio';
+  }
+  return 'file';
 }
 
 function mapUserJson(raw: UserJson | undefined): UserProfile {
@@ -804,13 +937,17 @@ function parseHistoryMessages(rawList: RawHistoryMsgJson[]): ChatMessage[] {
       msg.text = hasStructuredExtract ? parsed.cleanedMarkdown : rawText;
       msg.optionGroups = parsed.optionGroups;
       msg.nextSuggestion = parsed.nextSuggestion;
+      msg.parsedCache = parsed;
+      msg.parsedCacheRev = msg.revision;
+      msg.parsedCacheText = msg.text;
+      msg.parsedCacheStreaming = false;
 
       const assistMediaArr: MediaRefJson[] | undefined = raw._media !== undefined ? raw._media : raw.media;
       msg.media = parseMediaRefs(assistMediaArr);
 
       if (raw._userError !== undefined) {
         msg.errorCode = strVal(raw._userError.code);
-        const isServiceRestart: boolean = msg.errorCode.trim().toUpperCase() === 'SERVICE_RESTART';
+        const isServiceRestart: boolean = isServiceRestartCode(msg.errorCode);
         const rawTitle: string = strVal(raw._userError.title);
         msg.errorTitle = isServiceRestart
           ? '服务刚刚完成更新'
@@ -818,7 +955,7 @@ function parseHistoryMessages(rawList: RawHistoryMsgJson[]): ChatMessage[] {
         msg.errorMessage = humanizeError(0, msg.errorCode, strVal(raw._userError.message));
       } else if (raw._errorCode !== undefined && raw._errorCode.length > 0) {
         msg.errorCode = raw._errorCode;
-        const isServiceRestart: boolean = msg.errorCode.trim().toUpperCase() === 'SERVICE_RESTART';
+        const isServiceRestart: boolean = isServiceRestartCode(msg.errorCode);
         msg.errorTitle = isServiceRestart ? '服务刚刚完成更新' : '本次回复未能完成';
         msg.errorMessage = humanizeError(0, raw._errorCode, strVal(raw._errorDetail));
       }
@@ -855,9 +992,28 @@ export class ClarvyApiClient {
   private authExpiredHandler: ((reason: string) => void) | null = null;
   private refreshPromise: Promise<boolean> | null = null;
   private signedUrlCache: Map<string, SignedUrlCacheEntry> = new Map<string, SignedUrlCacheEntry>();
+  private inFlightSignMap: Map<string, Promise<ApiResult<string>>> = new Map<string, Promise<ApiResult<string>>>();
+  private activeRequests: Map<number, http.HttpRequest> = new Map<number, http.HttpRequest>();
+  private nextReqId: number = 1;
 
   constructor(store: ClarvyStore) {
     this.store = store;
+  }
+
+  abortAllRequests(): void {
+    const reqs: http.HttpRequest[] = [];
+    this.activeRequests.forEach((req: http.HttpRequest, _id: number) => {
+      reqs.push(req);
+    });
+    this.activeRequests.clear();
+    for (let i: number = 0; i < reqs.length; i++) {
+      try {
+        reqs[i].destroy();
+      } catch (_err) {
+        // Ignore destroy error
+      }
+    }
+    this.inFlightSignMap.clear();
   }
 
   setAuthExpiredHandler(handler: (reason: string) => void): void {
@@ -895,6 +1051,8 @@ export class ClarvyApiClient {
   ): Promise<RawHttpResult> {
     const out: RawHttpResult = new RawHttpResult();
     const req: http.HttpRequest = http.createHttp();
+    const reqId: number = this.nextReqId++;
+    this.activeRequests.set(reqId, req);
     try {
       const options: http.HttpRequestOptions = {
         method: method,
@@ -910,12 +1068,14 @@ export class ClarvyApiClient {
       out.statusCode = resp.responseCode;
       out.body = typeof resp.result === 'string' ? resp.result : '';
       out.setCookies = extractSetCookies(resp.header, resp.cookies);
+      out.retryAfterSec = extractRetryAfterSec(resp.header);
     } catch (err) {
       const e: BusinessError = err as BusinessError;
       out.statusCode = 0;
       out.networkError = e.message !== undefined && e.message.length > 0 ? e.message : '网络请求失败';
       hilog.warn(DOMAIN, TAG, 'HTTP %{public}s failed: %{public}s', url, out.networkError);
     } finally {
+      this.activeRequests.delete(reqId);
       try {
         req.destroy();
       } catch (destroyErr) {
@@ -948,11 +1108,12 @@ export class ClarvyApiClient {
   ): Promise<RawHttpResult> {
     const url: string = this.getBaseUrl() + path;
     const contentType: string = jsonBody !== null ? 'application/json' : '';
-    const firstHeaders: Record<string, string> = this.buildAuthHeaders(contentType, '');
+    const usedToken: string = this.store.getAccessToken();
+    const firstHeaders: Record<string, string> = this.buildAuthHeaders(contentType, usedToken);
     const firstResp: RawHttpResult = await this.executeRaw(url, method, firstHeaders, jsonBody, timeoutMs);
 
     if (firstResp.statusCode === 401 && this.store.getRefreshToken().length > 0) {
-      const refreshed: boolean = await this.refreshTokenSingleFlight();
+      const refreshed: boolean = await this.refreshTokenSingleFlight(usedToken);
       if (refreshed) {
         const retryHeaders: Record<string, string> = this.buildAuthHeaders(contentType, '');
         return await this.executeRaw(url, method, retryHeaders, jsonBody, timeoutMs);
@@ -1184,11 +1345,19 @@ export class ClarvyApiClient {
     }
   }
 
-  async refreshTokenSingleFlight(): Promise<boolean> {
+  async refreshTokenSingleFlight(failedAccessToken: string = ''): Promise<boolean> {
+    const currentAccess: string = this.store.getAccessToken();
+    if (
+      failedAccessToken.length > 0 &&
+      currentAccess.length > 0 &&
+      currentAccess !== failedAccessToken
+    ) {
+      return true;
+    }
     if (this.refreshPromise !== null) {
       return await this.refreshPromise;
     }
-    const task: Promise<boolean> = this.doRefreshToken();
+    const task: Promise<boolean> = this.doRefreshToken(failedAccessToken);
     this.refreshPromise = task;
     try {
       return await task;
@@ -1197,7 +1366,15 @@ export class ClarvyApiClient {
     }
   }
 
-  private async doRefreshToken(): Promise<boolean> {
+  private async doRefreshToken(failedAccessToken: string): Promise<boolean> {
+    const currentAccessBefore: string = this.store.getAccessToken();
+    if (
+      failedAccessToken.length > 0 &&
+      currentAccessBefore.length > 0 &&
+      currentAccessBefore !== failedAccessToken
+    ) {
+      return true;
+    }
     const currentRefresh: string = this.store.getRefreshToken();
     if (currentRefresh.length === 0) {
       return false;
@@ -1241,8 +1418,9 @@ export class ClarvyApiClient {
     if (raw.statusCode === 401) {
       const errInfo: ErrorDetailJson = parseErrorBody(raw.statusCode, raw.body, '登录已过期');
       if (errInfo.code === 'REFRESH_RACE') {
-        // Do not clear auth on concurrent refresh grace race
-        return this.store.getAccessToken().length > 0;
+        await delayMs(250);
+        const latestAccess: string = this.store.getAccessToken();
+        return latestAccess.length > 0 && (failedAccessToken.length === 0 || latestAccess !== failedAccessToken);
       }
       await this.store.clearAuth();
       if (this.authExpiredHandler !== null) {
@@ -1255,6 +1433,7 @@ export class ClarvyApiClient {
   }
 
   async logout(): Promise<ApiResult<boolean>> {
+    this.abortAllRequests();
     const refreshToken: string = this.store.getRefreshToken();
     const headers: Record<string, string> = {
       'X-OpenClaude-Client-Mode': 'native',
@@ -1287,19 +1466,20 @@ export class ClarvyApiClient {
 
   async createWebSession(): Promise<ApiResult<WebSessionCookies>> {
     const url: string = this.getBaseUrl() + '/api/auth/native/web-session';
-    const buildHeaders = (): Record<string, string> => {
-      const h: Record<string, string> = this.buildAuthHeaders('application/json', '');
+    const buildHeaders = (tok: string): Record<string, string> => {
+      const h: Record<string, string> = this.buildAuthHeaders('application/json', tok);
       const rt: string = this.store.getRefreshToken();
       if (rt.length > 0) {
         h['X-OpenClaude-Refresh-Token'] = rt;
       }
       return h;
     };
-    let raw: RawHttpResult = await this.executeRaw(url, http.RequestMethod.POST, buildHeaders(), '{}', 15000);
+    const usedToken: string = this.store.getAccessToken();
+    let raw: RawHttpResult = await this.executeRaw(url, http.RequestMethod.POST, buildHeaders(usedToken), '{}', 15000);
     if (raw.statusCode === 401 && this.store.getRefreshToken().length > 0) {
-      const refreshed: boolean = await this.refreshTokenSingleFlight();
+      const refreshed: boolean = await this.refreshTokenSingleFlight(usedToken);
       if (refreshed) {
-        raw = await this.executeRaw(url, http.RequestMethod.POST, buildHeaders(), '{}', 15000);
+        raw = await this.executeRaw(url, http.RequestMethod.POST, buildHeaders(''), '{}', 15000);
       }
     }
     if (raw.statusCode < 200 || raw.statusCode >= 300) {
@@ -1349,10 +1529,11 @@ export class ClarvyApiClient {
         await this.store.saveCachedSessions(list);
       }
       const nextCursor: number = numVal(json.nextCursor);
+      const cursorAdvanced: boolean = nextCursor > 0 && nextCursor !== beforeCursor && list.length > 0;
       const page: SessionPage = new SessionPage();
       page.sessions = list;
-      page.nextCursor = nextCursor;
-      page.hasMore = json.hasMore === true || nextCursor > 0;
+      page.nextCursor = cursorAdvanced ? nextCursor : 0;
+      page.hasMore = (json.hasMore === true || nextCursor > 0) && cursorAdvanced;
       const res: ApiResult<SessionPage> = new ApiResult<SessionPage>();
       res.ok = true;
       res.statusCode = raw.statusCode;
@@ -1419,6 +1600,139 @@ export class ClarvyApiClient {
       const list: ChatMessage[] = (json.messages !== undefined && Array.isArray(json.messages))
         ? parseHistoryMessages(json.messages)
         : [];
+      let promptItems: PermissionPromptJson[] = [];
+      if (json.permissionPrompts !== undefined && json.permissionPrompts !== null) {
+        if (Array.isArray(json.permissionPrompts)) {
+          promptItems = json.permissionPrompts;
+        } else {
+          const snap: PermissionPromptSnapshotPayloadJson =
+            json.permissionPrompts as PermissionPromptSnapshotPayloadJson;
+          if (snap.items !== undefined && Array.isArray(snap.items)) {
+            promptItems = snap.items;
+          }
+        }
+      }
+      if (promptItems.length > 0) {
+        const existingPermMap: Map<string, PermissionRequestItem> = new Map<string, PermissionRequestItem>();
+        for (let i: number = 0; i < list.length; i++) {
+          const ep: PermissionRequestItem | null = list[i].permission;
+          if (ep !== null && ep.requestId.length > 0) {
+            existingPermMap.set(ep.requestId, ep);
+          }
+        }
+        const nowMs: number = Date.now();
+        for (let i: number = 0; i < promptItems.length; i++) {
+          const pp: PermissionPromptJson = promptItems[i];
+          const reqId: string = strVal(pp.requestId);
+          if (reqId.length === 0) {
+            continue;
+          }
+          const statusLower: string = strVal(pp.status).trim().toLowerCase();
+          const expiresMs: number = parseTimestampMs(pp.expiresAt);
+          const isExpired: boolean = expiresMs > 0 && expiresMs <= nowMs;
+          const isPending: boolean = statusLower.length > 0
+            ? (statusLower === 'pending' && !isExpired && pp.settled !== true)
+            : (pp.settled !== true && !isExpired);
+
+          const existingPerm: PermissionRequestItem | undefined = existingPermMap.get(reqId);
+          if (existingPerm !== undefined) {
+            if (!isPending && !existingPerm.settled) {
+              existingPerm.settled = true;
+              const beh: string = strVal(pp.behavior);
+              if (beh.length > 0) {
+                existingPerm.behavior = beh;
+              }
+              const rsn: string = strVal(pp.reason);
+              if (rsn.length > 0) {
+                existingPerm.settledReason = rsn;
+              }
+            }
+            continue;
+          }
+
+          if (!isPending) {
+            continue;
+          }
+
+          const inputObj: PermissionInputJson | null = (pp.inputJson !== undefined && pp.inputJson !== null)
+            ? pp.inputJson
+            : ((pp.toolInput !== undefined && pp.toolInput !== null) ? pp.toolInput : null);
+
+          let previewText: string = strVal(pp.inputPreview).trim();
+          if (previewText.length === 0) {
+            previewText = strVal(pp.description).trim();
+          }
+          if (previewText.length === 0 && inputObj !== null) {
+            const candidates: string[] = [
+              strVal(inputObj.description),
+              strVal(inputObj.summary),
+              strVal(inputObj.command),
+              strVal(inputObj.file_path),
+              strVal(inputObj.path),
+              strVal(inputObj.url),
+              strVal(inputObj.query),
+              strVal(inputObj.prompt),
+              strVal(inputObj.message),
+              strVal(inputObj.title)
+            ];
+            for (let c: number = 0; c < candidates.length; c++) {
+              const cand: string = candidates[c].trim();
+              if (cand.length > 0) {
+                previewText = cand;
+                break;
+              }
+            }
+          }
+
+          const perm: PermissionRequestItem = new PermissionRequestItem();
+          perm.requestId = reqId;
+          perm.peerId = sessionId;
+          perm.toolName = strVal(pp.toolName);
+          perm.inputPreview = previewText;
+          perm.settled = false;
+          perm.behavior = strVal(pp.behavior);
+          perm.settledReason = strVal(pp.reason);
+          perm.isAskUserQuestion = perm.toolName === 'AskUserQuestion';
+
+          const rawQuestions: AskQuestionJson[] | undefined =
+            (inputObj !== null && inputObj.questions !== undefined && Array.isArray(inputObj.questions))
+              ? inputObj.questions
+              : ((pp.questions !== undefined && Array.isArray(pp.questions)) ? pp.questions : undefined);
+          if (rawQuestions !== undefined) {
+            for (let q: number = 0; q < rawQuestions.length; q++) {
+              const rq: AskQuestionJson = rawQuestions[q];
+              const g: OptionGroup = new OptionGroup();
+              g.question = strVal(rq.question);
+              g.multi = rq.multiSelect === true || rq.multi === true;
+              if (rq.options !== undefined && Array.isArray(rq.options)) {
+                for (let o: number = 0; o < rq.options.length; o++) {
+                  const ro: AskOptionJson = rq.options[o];
+                  const oi: OptionItem = new OptionItem();
+                  oi.label = strVal(ro.label);
+                  oi.desc = strVal(ro.description).length > 0 ? strVal(ro.description) : strVal(ro.desc);
+                  if (oi.label.length > 0) {
+                    g.options.push(oi);
+                  }
+                }
+              }
+              perm.questions.push(g);
+            }
+          }
+
+          const permMsg: ChatMessage = new ChatMessage();
+          permMsg.id = 'perm_' + reqId;
+          permMsg.clientMessageId = strVal(pp.clientMessageId);
+          permMsg.localKey = permMsg.id;
+          permMsg.revision = 1;
+          permMsg.role = 'permission';
+          permMsg.text = perm.inputPreview;
+          const ppTs: number = parseTimestampMs(pp.createdAt !== undefined && pp.createdAt !== null ? pp.createdAt : pp.ts);
+          permMsg.ts = ppTs > 0 ? ppTs : nowMs;
+          permMsg.permission = perm;
+          list.push(permMsg);
+          existingPermMap.set(reqId, perm);
+        }
+      }
       await this.store.saveCachedMessages(sessionId, list);
       const res: ApiResult<ChatMessage[]> = new ApiResult<ChatMessage[]>();
       res.ok = true;
@@ -1489,6 +1803,10 @@ export class ClarvyApiClient {
         }
         msg.optionGroups = parsed.optionGroups;
         msg.nextSuggestion = parsed.nextSuggestion;
+        msg.parsedCache = parsed;
+        msg.parsedCacheRev = msg.revision;
+        msg.parsedCacheText = msg.text;
+        msg.parsedCacheStreaming = msg.streaming;
         detail.messages.push(msg);
       }
       detail.resumeFrameSeq = resumeSeq > 0 ? resumeSeq : maxUnitSeq;
@@ -1511,6 +1829,62 @@ export class ClarvyApiClient {
     res.errorMessage = detailRes.errorMessage;
     res.data = detailRes.data !== null ? detailRes.data.messages : null;
     return res;
+  }
+
+  private normalizeSignPath(rawPath: string): string {
+    const trimmed: string = rawPath.trim();
+    if (trimmed.length === 0) {
+      return '';
+    }
+    const base: string = this.getBaseUrl();
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      if (trimmed.startsWith(base + '/')) {
+        return trimmed.substring(base.length);
+      }
+      return '';
+    }
+    return trimmed;
+  }
+
+  peekCachedSignedUrl(path: string): string {
+    const trimmed: string = path.trim();
+    if (trimmed.length === 0) {
+      return '';
+    }
+    const base: string = this.getBaseUrl();
+    if (trimmed.startsWith('/api/media-signed')) {
+      return base + trimmed;
+    }
+    if (trimmed.startsWith(base + '/api/media-signed')) {
+      return trimmed;
+    }
+    if ((trimmed.startsWith('http://') || trimmed.startsWith('https://')) && !trimmed.startsWith(base + '/')) {
+      return trimmed;
+    }
+    const signPath: string = this.normalizeSignPath(trimmed);
+    if (signPath.length === 0) {
+      return '';
+    }
+    const cacheKey: string = base + '|' + signPath;
+    const cached: SignedUrlCacheEntry | undefined = this.signedUrlCache.get(cacheKey);
+    if (cached !== undefined && cached.expiresAt > Date.now() + 15000 && cached.url.length > 0) {
+      return cached.url;
+    }
+    return '';
+  }
+
+  invalidateSignedUrl(path: string): void {
+    const trimmed: string = path.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    const base: string = this.getBaseUrl();
+    const signPath: string = this.normalizeSignPath(trimmed);
+    if (signPath.length > 0) {
+      const cacheKey: string = base + '|' + signPath;
+      this.signedUrlCache.delete(cacheKey);
+      this.inFlightSignMap.delete(cacheKey);
+    }
   }
 
   async signMediaUrl(path: string): Promise<ApiResult<string>> {
@@ -1563,6 +1937,23 @@ export class ClarvyApiClient {
       return hitRes;
     }
 
+    const existingInFlight: Promise<ApiResult<string>> | undefined = this.inFlightSignMap.get(cacheKey);
+    if (existingInFlight !== undefined) {
+      return await existingInFlight;
+    }
+
+    const reqPromise: Promise<ApiResult<string>> = this.doSignMediaUrl(base, signPath, cacheKey);
+    this.inFlightSignMap.set(cacheKey, reqPromise);
+    try {
+      return await reqPromise;
+    } finally {
+      if (this.inFlightSignMap.get(cacheKey) === reqPromise) {
+        this.inFlightSignMap.delete(cacheKey);
+      }
+    }
+  }
+
+  private async doSignMediaUrl(base: string, signPath: string, cacheKey: string): Promise<ApiResult<string>> {
     const payload: MediaSignPayload = { paths: [signPath] };
     const raw: RawHttpResult = await this.requestAuthenticated(
       '/api/media-sign',
@@ -1594,10 +1985,11 @@ export class ClarvyApiClient {
       if (this.signedUrlCache.size > 200) {
         this.signedUrlCache.clear();
       }
+      const now: number = Date.now();
       const entry: SignedUrlCacheEntry = new SignedUrlCacheEntry();
       entry.url = fullUrl;
       const respExpMs: number = numVal(json.expMs);
-      const maxLocalTtl: number = now + 240000;
+      const maxLocalTtl: number = now + 7200000;
       entry.expiresAt = (respExpMs > now) ? (respExpMs < maxLocalTtl ? respExpMs : maxLocalTtl) : (now + 180000);
       this.signedUrlCache.set(cacheKey, entry);
 
@@ -1674,14 +2066,11 @@ export class ClarvyApiClient {
       patchMethod,
       JSON.stringify(payload)
     );
-    if ((raw.statusCode < 200 || raw.statusCode >= 300) && (pinned !== null || archived !== null) && title === null && modelId === null) {
-      const batchPayload: BatchSessionPayload = { ids: [sessionId] };
-      if (pinned !== null) {
-        batchPayload.pinned = pinned;
-      }
-      if (archived !== null) {
-        batchPayload.archived = archived;
-      }
+    if ((raw.statusCode < 200 || raw.statusCode >= 300) && archived !== null && pinned === null && title === null && modelId === null) {
+      const batchPayload: BatchSessionPayload = {
+        ids: [sessionId],
+        action: archived ? 'archive' : 'unarchive'
+      };
       raw = await this.requestAuthenticated(
         '/api/sessions/batch',
         http.RequestMethod.POST,
@@ -1965,12 +2354,15 @@ export class ClarvyApiClient {
           const d: PendingDecision = new PendingDecision();
           d.id = strVal(item.id);
           d.source = strVal(item.source);
+          d.sourceId = strVal(item.sourceId).length > 0 ? strVal(item.sourceId) : strVal(item.source_id);
           d.title = strVal(item.title);
           d.summary = strVal(item.summary);
-          d.detail = strVal(item.detail);
+          d.detail = strVal(item.detail).length > 0 ? strVal(item.detail) : strVal(item.description);
           d.status = strVal(item.status);
-          d.targetId = strVal(item.targetId);
-          d.createdAt = numVal(item.createdAt);
+          d.riskLevel = strVal(item.riskLevel).length > 0 ? strVal(item.riskLevel) : strVal(item.risk_level);
+          d.targetId = strVal(item.targetId).length > 0 ? strVal(item.targetId) : strVal(item.target_id);
+          d.createdAt = parseTimestampMs(item.createdAt !== undefined && item.createdAt !== null ? item.createdAt : item.created_at);
+          d.expiresAt = parseTimestampMs(item.expiresAt !== undefined && item.expiresAt !== null ? item.expiresAt : item.expires_at);
           list.push(d);
         }
       }
@@ -1987,7 +2379,8 @@ export class ClarvyApiClient {
   async resolvePendingDecision(decisionId: string, approve: boolean, reason: string): Promise<ApiResult<boolean>> {
     const payload: ResolveDecisionPayload = {
       decision: approve ? 'approve' : 'deny',
-      reason: reason
+      reason: reason,
+      idempotencyKey: 'dec_' + decisionId + '_' + Date.now().toString(36)
     };
     const raw: RawHttpResult = await this.requestAuthenticated(
       '/api/me/pending-decisions/' + encodeURIComponent(decisionId) + '/resolve',
@@ -2036,6 +2429,14 @@ export class ClarvyApiClient {
       agent: 'main',
       deliver: 'webchat'
     };
+    const selectedModel: string = this.store.getSelectedModelId().trim();
+    if (selectedModel.length > 0) {
+      payload.model = selectedModel;
+    }
+    const selectedEffort: string = this.store.getSelectedEffort().trim();
+    if (selectedEffort.length > 0) {
+      payload.effort = selectedEffort;
+    }
     const raw: RawHttpResult = await this.requestAuthenticated(
       '/api/cron',
       http.RequestMethod.POST,
@@ -2046,7 +2447,9 @@ export class ClarvyApiClient {
     }
     try {
       const json: CronJobsResponseJson = JSON.parse(raw.body) as CronJobsResponseJson;
-      const job: CronJob = json.job !== undefined ? mapCronJson(json.job) : new CronJob();
+      const job: CronJob = json.job !== undefined
+        ? mapCronJson(json.job)
+        : (json.id !== undefined ? mapCronJson(json as CronJobJson) : new CronJob());
       const res: ApiResult<CronJob> = new ApiResult<CronJob>();
       res.ok = true;
       res.statusCode = raw.statusCode;
@@ -2115,19 +2518,32 @@ export class ClarvyApiClient {
   async uploadFile(filename: string, mimeType: string, data: ArrayBuffer): Promise<ApiResult<MediaAttachment>> {
     const safeMime: string = mimeType.length > 0 ? mimeType : 'application/octet-stream';
     const url: string = this.getBaseUrl() + '/api/uploads';
-    const buildHeaders = (): Record<string, string> => {
-      const h: Record<string, string> = this.buildAuthHeaders(safeMime, '');
+    const buildHeaders = (tok: string): Record<string, string> => {
+      const h: Record<string, string> = this.buildAuthHeaders(safeMime, tok);
       if (filename.length > 0) {
         h['X-Filename'] = encodeURIComponent(filename);
       }
       return h;
     };
-    let raw: RawHttpResult = await this.executeRaw(url, http.RequestMethod.POST, buildHeaders(), data, 60000);
-    if (raw.statusCode === 401 && this.store.getRefreshToken().length > 0) {
-      const refreshed: boolean = await this.refreshTokenSingleFlight();
-      if (refreshed) {
-        raw = await this.executeRaw(url, http.RequestMethod.POST, buildHeaders(), data, 60000);
+    let raw: RawHttpResult = new RawHttpResult();
+    let refreshedOnce: boolean = false;
+    for (let attempt: number = 0; attempt <= 5; attempt++) {
+      const usedToken: string = this.store.getAccessToken();
+      raw = await this.executeRaw(url, http.RequestMethod.POST, buildHeaders(usedToken), data, 60000);
+      if (raw.statusCode === 401 && !refreshedOnce && this.store.getRefreshToken().length > 0) {
+        refreshedOnce = true;
+        const refreshed: boolean = await this.refreshTokenSingleFlight(usedToken);
+        if (refreshed) {
+          raw = await this.executeRaw(url, http.RequestMethod.POST, buildHeaders(''), data, 60000);
+        }
       }
+      if (raw.statusCode === 503 && attempt < 5) {
+        const waitSec: number = raw.retryAfterSec > 0 ? raw.retryAfterSec : (attempt + 1);
+        const waitMs: number = waitSec * 1000 > 8000 ? 8000 : waitSec * 1000;
+        await delayMs(waitMs);
+        continue;
+      }
+      break;
     }
     if (raw.statusCode < 200 || raw.statusCode >= 300) {
       return this.failResult<MediaAttachment>(raw, '上传文件失败');
@@ -2139,7 +2555,7 @@ export class ClarvyApiClient {
       att.mimeType = strVal(json.mimeType).length > 0 ? strVal(json.mimeType) : safeMime;
       att.size = numVal(json.size) > 0 ? numVal(json.size) : data.byteLength;
       att.filename = filename;
-      att.kind = att.mimeType.startsWith('image/') ? 'image' : 'file';
+      att.kind = inferMediaKindFromMime(att.mimeType);
       const res: ApiResult<MediaAttachment> = new ApiResult<MediaAttachment>();
       res.ok = true;
       res.statusCode = raw.statusCode;
@@ -2149,4 +2565,13 @@ export class ClarvyApiClient {
       return this.failResult<MediaAttachment>(raw, '解析上传响应失败');
     }
   }
+}
+
+let sharedApiSingleton: ClarvyApiClient | null = null;
+
+export function getSharedApiClient(): ClarvyApiClient {
+  if (sharedApiSingleton === null) {
+    sharedApiSingleton = new ClarvyApiClient(getSharedStore());
+  }
+  return sharedApiSingleton;
 }

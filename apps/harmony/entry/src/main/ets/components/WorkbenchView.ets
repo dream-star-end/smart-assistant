@@ -4,8 +4,7 @@ import { common, Want } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import { WebSessionCookies } from '../model/Models';
-import { ApiResult, ClarvyApiClient } from '../net/ClarvyApiClient';
-import { ClarvyStore } from '../storage/ClarvyStore';
+import { ApiResult, ClarvyApiClient, getSharedApiClient } from '../net/ClarvyApiClient';
 import { resolveThemeColors, ThemeColors } from '../theme/ThemePalette';
 import { triggerConfirmTap, triggerLightTap } from '../utils/Haptics';
 
@@ -27,7 +26,7 @@ class ExploreCardItem {
 
 @Component
 export struct WorkbenchView {
-  api: ClarvyApiClient = new ClarvyApiClient(new ClarvyStore());
+  api: ClarvyApiClient = getSharedApiClient();
   @Prop @Watch('onColorsChanged') colors: ThemeColors = resolveThemeColors('light', false);
   @Prop topInsetVp: number = 0;
   @Prop bottomInsetVp: number = 0;
@@ -95,7 +94,24 @@ export struct WorkbenchView {
   }
 
   aboutToDisappear(): void {
+    this.releaseWebContextQuietly();
     this.onCanGoBackChange(false);
+  }
+
+  private releaseWebContextQuietly(): void {
+    if (!this.webMounted) {
+      return;
+    }
+    try {
+      this.webController.stop();
+    } catch (_stopErr) {
+      // Ignore stop error
+    }
+    try {
+      this.webController.loadUrl('about:blank');
+    } catch (_blankErr) {
+      // Ignore blank load error
+    }
   }
 
   onOpenRouteTickChange(): void {
@@ -220,6 +236,7 @@ export struct WorkbenchView {
     this.lastOpenRouteAt = 0;
     this.lastOpenRouteValue = '';
     this.openedFromHub = false;
+    this.releaseWebContextQuietly();
     this.inWebMode = false;
     this.webMounted = false;
     this.isLoading = false;
@@ -227,7 +244,6 @@ export struct WorkbenchView {
     this.hasError = false;
     this.loadProgress = 0;
     this.pageTitle = '探索';
-    this.webController = new webview.WebviewController();
     this.onCanGoBackChange(false);
   }
 

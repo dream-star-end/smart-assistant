@@ -12,6 +12,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -22,13 +25,17 @@ import java.nio.charset.Charset;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.GregorianCalendar;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TimeZone;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
 
 public final class ClarvyApiClient {
 
@@ -46,18 +53,59 @@ public final class ClarvyApiClient {
     private static final int READ_TIMEOUT_MS = 30000;
     private static final int UPLOAD_TIMEOUT_MS = 120000;
     private static final int MAX_MEDIA_DOWNLOAD_BYTES = 20 * 1024 * 1024;
+    private static final int MAX_REDIRECT_HOPS = 5;
+    private static final int MAX_ERROR_DRAIN_BYTES = 4096;
+    private static final long MEDIA_SIGN_DEFAULT_TTL_MS = 4L * 60L * 1000L;
+    private static final long MEDIA_SIGN_STREAMING_TTL_MS = 2L * 60L * 60L * 1000L;
+    private static final long MEDIA_SIGN_REFRESH_MARGIN_MS = 30L * 1000L;
+    private static final int MAX_UPLOAD_503_RETRIES = 5;
 
     private final ClarvyStore store;
     private final ExecutorService executor;
+    private final ExecutorService mediaExecutor;
     private final Handler mainHandler;
     private final Object refreshLock = new Object();
+    private final Object mediaSignLock = new Object();
+    private final Map<String, SignedUrlEntry> signedUrlCache = new HashMap<String, SignedUrlEntry>();
+    private final Map<String, List<Callback<String>>> inFlightSign = new HashMap<String, List<Callback<String>>>();
 
     private volatile AuthExpiredListener authExpiredListener;
 
     public ClarvyApiClient(ClarvyStore store) {
         this.store = store;
-        this.executor = Executors.newFixedThreadPool(4);
+        this.executor = Executors.newFixedThreadPool(4, new ThreadFactory() {
+            @Override
+            public Thread newThread(Runnable r) {
+                Thread t = new Thread(r, "clarvy-api-ctrl");
+                t.setDaemon(true);
+                return t;
+            }
+        });
+        this.mediaExecutor = Executors.newFixedThreadPool(2, new ThreadFactory() {
+            @Override
+            public Thread newThread(Runnable r) {
+                Thread t = new Thread(r, "clarvy-api-media");
+                t.setDaemon(true);
+                return t;
+            }
+        });
         this.mainHandler = new Handler(Looper.getMainLooper());
+    }
+
+    public void clearSignedMediaCache() {
+        synchronized (mediaSignLock) {
+            signedUrlCache.clear();
+        }
+    }
+
+    public void invalidateSignedMediaCache(String path) {
+        if (path == null || path.trim().length() == 0) {
+            return;
+        }
+        String cacheKey = getBaseUrl() + "|" + path.trim();
+        synchronized (mediaSignLock) {
+            signedUrlCache.remove(cacheKey);
+        }
     }
 
     public void setAuthExpiredListener(AuthExpiredListener listener) {
@@ -310,7 +358,12 @@ public final class ClarvyApiClient {
     }
 
     public boolean refreshTokenBlocking() {
-        return refreshTokenBlockingInternal(null);
+        String current = store.getAccessToken();
+        return refreshTokenBlockingInternal(current.length() > 0 ? current : null);
+    }
+
+    public boolean refreshTokenBlocking(String failedAccessToken) {
+        return refreshTokenBlockingInternal(failedAccessToken);
     }
 
     private boolean refreshTokenBlockingInternal(String failedAccessToken) {
@@ -532,6 +585,7 @@ public final class ClarvyApiClient {
                     if (resp.is2xx()) {
                         JSONObject o = new JSONObject(resp.body);
                         List<Models.ChatMessage> list = parseAndMergeHistoryMessages(o.optJSONArray("messages"), sessionId);
+                        mergeTopLevelPermissionPrompts(o, sessionId, list);
                         postSuccess(cb, list);
                     } else {
                         dispatchHttpError(resp, cb);
@@ -575,6 +629,7 @@ public final class ClarvyApiClient {
                         JSONObject o = new JSONObject(resp.body);
                         Models.LiveUnitsResult result = new Models.LiveUnitsResult();
                         result.messages = parseLiveUnits(o);
+                        parsePendingPermissionPromptsInto(o, sessionId, result.permissionPrompts);
                         result.openDispatch = o.optBoolean("openDispatch", false);
                         JSONObject resume = o.optJSONObject("resume");
                         if (resume != null) {
@@ -603,14 +658,42 @@ public final class ClarvyApiClient {
     }
 
     public void signMediaUrl(final String path, final Callback<String> cb) {
+        if (path == null || path.trim().length() == 0) {
+            postError(cb, 400, "EMPTY_PATH", HumanCopy.friendlyError(400, "EMPTY_PATH", ""));
+            return;
+        }
+        final String trimmed = path.trim();
+        final String origin = getBaseUrl();
+        final String cacheKey = origin + "|" + trimmed;
+        final long now = System.currentTimeMillis();
+
+        synchronized (mediaSignLock) {
+            SignedUrlEntry cached = signedUrlCache.get(cacheKey);
+            if (cached != null && now < cached.expiresAtMs - MEDIA_SIGN_REFRESH_MARGIN_MS) {
+                postSuccess(cb, cached.signedUrl);
+                return;
+            }
+            List<Callback<String>> waiters = inFlightSign.get(cacheKey);
+            if (waiters != null) {
+                if (cb != null) {
+                    waiters.add(cb);
+                }
+                return;
+            }
+            waiters = new ArrayList<Callback<String>>(2);
+            if (cb != null) {
+                waiters.add(cb);
+            }
+            inFlightSign.put(cacheKey, waiters);
+        }
+
         executor.execute(new Runnable() {
             @Override
             public void run() {
-                if (path == null || path.trim().length() == 0) {
-                    postError(cb, 400, "EMPTY_PATH", HumanCopy.friendlyError(400, "EMPTY_PATH", ""));
-                    return;
-                }
-                String trimmed = path.trim();
+                String resolvedUrl = null;
+                int errStatus = 0;
+                String errCode = "NETWORK_ERROR";
+                String errMsg = "";
                 try {
                     JSONObject body = new JSONObject();
                     JSONArray paths = new JSONArray();
@@ -640,19 +723,162 @@ public final class ClarvyApiClient {
                             signed = optStr(o, "url");
                         }
                         if (signed.length() == 0) {
-                            postError(cb, resp.statusCode, "MEDIA_SIGN_FAILED", HumanCopy.friendlyError(resp.statusCode, "MEDIA_SIGN_FAILED", ""));
-                            return;
+                            errStatus = resp.statusCode;
+                            errCode = "MEDIA_SIGN_FAILED";
+                            errMsg = HumanCopy.friendlyError(resp.statusCode, "MEDIA_SIGN_FAILED", "");
+                        } else {
+                            resolvedUrl = resolveAbsoluteUrl(signed);
+                            long expiresAtMs = resolveSignedUrlExpiryMs(trimmed, resolvedUrl, o);
+                            synchronized (mediaSignLock) {
+                                if (signedUrlCache.size() > 512) {
+                                    pruneExpiredSignedUrlsLocked(System.currentTimeMillis());
+                                }
+                                signedUrlCache.put(cacheKey, new SignedUrlEntry(resolvedUrl, expiresAtMs));
+                            }
                         }
-                        String absoluteUrl = resolveAbsoluteUrl(signed);
-                        postSuccess(cb, absoluteUrl);
                     } else {
-                        dispatchHttpError(resp, cb);
+                        ParsedError pe = parseError(resp);
+                        errStatus = resp.statusCode;
+                        errCode = pe.code;
+                        errMsg = pe.message;
                     }
                 } catch (Exception e) {
-                    postError(cb, 0, "NETWORK_ERROR", safeExceptionMessage(e));
+                    errStatus = 0;
+                    errCode = "NETWORK_ERROR";
+                    errMsg = safeExceptionMessage(e);
+                }
+
+                List<Callback<String>> callbacks;
+                synchronized (mediaSignLock) {
+                    callbacks = inFlightSign.remove(cacheKey);
+                }
+                if (callbacks != null) {
+                    for (int i = 0; i < callbacks.size(); i++) {
+                        Callback<String> waiter = callbacks.get(i);
+                        if (resolvedUrl != null) {
+                            postSuccess(waiter, resolvedUrl);
+                        } else {
+                            postError(waiter, errStatus, errCode, errMsg);
+                        }
+                    }
                 }
             }
         });
+    }
+
+    private static long resolveSignedUrlExpiryMs(String path, String signedUrl, JSONObject respObj) {
+        long now = System.currentTimeMillis();
+        if (respObj != null) {
+            long expAt = parseTimestamp(respObj, "expiresAt", "expires_at");
+            if (expAt > now + 35000L) {
+                return expAt;
+            }
+            long ttlMs = respObj.optLong("ttlMs", 0L);
+            if (ttlMs > 35000L) {
+                return now + ttlMs;
+            }
+            long expiresInSec = respObj.optLong("expiresIn", respObj.optLong("expires_in", 0L));
+            if (expiresInSec > 35L) {
+                return now + expiresInSec * 1000L;
+            }
+        }
+        long urlExp = extractExpParamMs(signedUrl);
+        if (urlExp > now + 35000L) {
+            return urlExp;
+        }
+        return isStreamingMediaPath(path) ? (now + MEDIA_SIGN_STREAMING_TTL_MS) : (now + MEDIA_SIGN_DEFAULT_TTL_MS);
+    }
+
+    private static boolean isStreamingMediaPath(String path) {
+        if (path == null) {
+            return false;
+        }
+        String lower = path.toLowerCase(Locale.US);
+        int q = lower.indexOf('?');
+        if (q >= 0) {
+            lower = lower.substring(0, q);
+        }
+        return lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".mov")
+                || lower.endsWith(".m4v") || lower.endsWith(".mkv")
+                || lower.endsWith(".mp3") || lower.endsWith(".wav") || lower.endsWith(".ogg")
+                || lower.endsWith(".oga") || lower.endsWith(".m4a") || lower.endsWith(".flac")
+                || lower.endsWith(".aac");
+    }
+
+    private static long extractExpParamMs(String url) {
+        if (url == null) {
+            return 0L;
+        }
+        int q = url.indexOf('?');
+        if (q < 0) {
+            return 0L;
+        }
+        String query = url.substring(q + 1);
+        int start = 0;
+        int n = query.length();
+        while (start <= n) {
+            int amp = query.indexOf('&', start);
+            int end = amp >= 0 ? amp : n;
+            int eq = query.indexOf('=', start);
+            if (eq > start && eq < end) {
+                String k = query.substring(start, eq);
+                if ("exp".equalsIgnoreCase(k) || "expires".equalsIgnoreCase(k) || "expiresAt".equalsIgnoreCase(k)) {
+                    String val = query.substring(eq + 1, end).trim();
+                    try {
+                        long v = Long.parseLong(val);
+                        if (v > 0L) {
+                            return v < 100000000000L ? (v * 1000L) : v;
+                        }
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+            if (amp < 0) {
+                break;
+            }
+            start = amp + 1;
+        }
+        return 0L;
+    }
+
+    private void pruneExpiredSignedUrlsLocked(long now) {
+        Iterator<Map.Entry<String, SignedUrlEntry>> it = signedUrlCache.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, SignedUrlEntry> entry = it.next();
+            if (entry.getValue() == null || now >= entry.getValue().expiresAtMs - MEDIA_SIGN_REFRESH_MARGIN_MS) {
+                it.remove();
+            }
+        }
+    }
+
+    public boolean downloadToFileAuthenticated(String urlOrPath, File targetFile) {
+        if (urlOrPath == null || urlOrPath.trim().length() == 0 || targetFile == null) {
+            return false;
+        }
+        String trimmed = urlOrPath.trim();
+        String fullUrl;
+        boolean attachAuth;
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            fullUrl = trimmed;
+            attachAuth = isSameOriginAsBase(trimmed);
+        } else {
+            String rel = trimmed.startsWith("/") ? trimmed : ("/" + trimmed);
+            fullUrl = getBaseUrl() + rel;
+            attachAuth = true;
+        }
+        try {
+            String usedToken = attachAuth ? store.getAccessToken() : "";
+            int status = executeRawToFile(fullUrl, attachAuth, READ_TIMEOUT_MS, targetFile);
+            if (status == 401 && attachAuth && store.getRefreshToken().length() > 0) {
+                boolean refreshed = refreshTokenBlockingInternal(usedToken);
+                if (refreshed) {
+                    status = executeRawToFile(fullUrl, true, READ_TIMEOUT_MS, targetFile);
+                }
+            }
+            return status >= 200 && status < 300;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     public byte[] fetchBytesAuthenticated(String urlOrPath) {
@@ -1079,18 +1305,46 @@ public final class ClarvyApiClient {
                                 Models.PendingDecision d = new Models.PendingDecision();
                                 d.id = optStr(dObj, "id");
                                 d.source = optStr(dObj, "source");
+                                d.sourceId = optStr(dObj, "sourceId");
+                                if (d.sourceId.length() == 0) {
+                                    d.sourceId = optStr(dObj, "source_id");
+                                }
+                                d.sessionId = optStr(dObj, "sessionId");
+                                if (d.sessionId.length() == 0) {
+                                    d.sessionId = optStr(dObj, "session_id");
+                                }
                                 d.title = optStr(dObj, "title");
                                 d.summary = optStr(dObj, "summary");
                                 d.detail = optStr(dObj, "detail");
                                 if (d.detail.length() == 0) {
                                     d.detail = optStr(dObj, "description");
                                 }
+                                d.riskLevel = optStr(dObj, "riskLevel");
+                                if (d.riskLevel.length() == 0) {
+                                    d.riskLevel = optStr(dObj, "risk_level");
+                                }
                                 d.status = optStr(dObj, "status");
                                 d.targetId = optStr(dObj, "targetId");
                                 if (d.targetId.length() == 0) {
                                     d.targetId = optStr(dObj, "target_id");
                                 }
+                                if (d.targetId.length() == 0 && d.sourceId.length() > 0) {
+                                    d.targetId = d.sourceId;
+                                }
                                 d.createdAt = parseTimestamp(dObj, "createdAt", "created_at");
+                                d.expiresAt = parseTimestamp(dObj, "expiresAt", "expires_at");
+                                JSONArray actionsArr = dObj.optJSONArray("allowedActions");
+                                if (actionsArr == null) {
+                                    actionsArr = dObj.optJSONArray("allowed_actions");
+                                }
+                                if (actionsArr != null) {
+                                    for (int ai = 0; ai < actionsArr.length(); ai++) {
+                                        String act = actionsArr.optString(ai, "").trim();
+                                        if (act.length() > 0) {
+                                            d.allowedActions.add(act);
+                                        }
+                                    }
+                                }
                                 list.add(d);
                             }
                         }
@@ -1116,6 +1370,7 @@ public final class ClarvyApiClient {
                         body.put("reason", reason.trim());
                     }
                     body.put("idempotencyKey", "dec-" + System.currentTimeMillis());
+                    body.put("originChannel", "mobile");
                     String path = "/api/me/pending-decisions/" + urlEncodePathSegment(decisionId) + "/resolve";
                     HttpResp resp = executeAuthed("POST", path, null, body.toString().getBytes(UTF8), READ_TIMEOUT_MS);
                     if (resp.is2xx()) {
@@ -1257,7 +1512,7 @@ public final class ClarvyApiClient {
     }
 
     public void uploadFile(final String filename, final String mimeType, final byte[] bytes, final Callback<Models.MediaAttachment> cb) {
-        executor.execute(new Runnable() {
+        mediaExecutor.execute(new Runnable() {
             @Override
             public void run() {
                 if (bytes == null || bytes.length == 0) {
@@ -1276,19 +1531,9 @@ public final class ClarvyApiClient {
                     headers.put("Content-Type", safeMime);
                     headers.put("X-Filename", urlEncodeFilename(safeName));
 
-                    HttpResp resp = executeAuthedRawBody("POST", "/api/uploads", headers, bytes, UPLOAD_TIMEOUT_MS);
+                    HttpResp resp = executeAuthedRawBodyWith503Retry("POST", "/api/uploads", headers, bytes, UPLOAD_TIMEOUT_MS);
                     if (resp.is2xx()) {
-                        JSONObject o = new JSONObject(resp.body);
-                        Models.MediaAttachment media = new Models.MediaAttachment();
-                        media.url = optStr(o, "url");
-                        media.mimeType = optStr(o, "mimeType");
-                        if (media.mimeType.length() == 0) {
-                            media.mimeType = safeMime;
-                        }
-                        media.filename = safeName;
-                        media.size = o.optLong("size", bytes.length);
-                        media.kind = media.mimeType.toLowerCase(Locale.US).startsWith("image/") ? "image" : "file";
-                        postSuccess(cb, media);
+                        postSuccess(cb, buildUploadedMediaAttachment(resp.body, safeName, safeMime, bytes.length));
                     } else {
                         dispatchHttpError(resp, cb);
                     }
@@ -1299,8 +1544,74 @@ public final class ClarvyApiClient {
         });
     }
 
+    public void uploadFileFromFile(final File sourceFile, final String filename, final String mimeType, final Callback<Models.MediaAttachment> cb) {
+        mediaExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                if (sourceFile == null || !sourceFile.isFile() || sourceFile.length() <= 0L) {
+                    postError(cb, 400, "EMPTY_FILE", HumanCopy.friendlyError(400, "EMPTY_FILE", ""));
+                    return;
+                }
+                try {
+                    String safeMime = (mimeType != null && mimeType.trim().length() > 0)
+                            ? mimeType.trim()
+                            : "application/octet-stream";
+                    String safeName = (filename != null && filename.trim().length() > 0)
+                            ? filename.trim()
+                            : "upload.bin";
+
+                    Map<String, String> headers = new HashMap<String, String>();
+                    headers.put("Content-Type", safeMime);
+                    headers.put("X-Filename", urlEncodeFilename(safeName));
+
+                    HttpResp resp = executeAuthedFileUploadWith503Retry("/api/uploads", headers, sourceFile, UPLOAD_TIMEOUT_MS);
+                    if (resp.is2xx()) {
+                        postSuccess(cb, buildUploadedMediaAttachment(resp.body, safeName, safeMime, sourceFile.length()));
+                    } else {
+                        dispatchHttpError(resp, cb);
+                    }
+                } catch (Exception e) {
+                    postError(cb, 0, "NETWORK_ERROR", safeExceptionMessage(e));
+                }
+            }
+        });
+    }
+
+    private static Models.MediaAttachment buildUploadedMediaAttachment(String respBody, String safeName, String safeMime, long fallbackSize) throws Exception {
+        JSONObject o = new JSONObject(respBody);
+        Models.MediaAttachment media = new Models.MediaAttachment();
+        media.url = optStr(o, "url");
+        media.mimeType = optStr(o, "mimeType");
+        if (media.mimeType.length() == 0) {
+            media.mimeType = safeMime;
+        }
+        media.filename = safeName;
+        media.size = o.optLong("size", fallbackSize);
+        media.kind = inferMediaKindFromMime(media.mimeType);
+        return media;
+    }
+
+    private static String inferMediaKindFromMime(String mime) {
+        if (mime == null) {
+            return "file";
+        }
+        String lower = mime.trim().toLowerCase(Locale.US);
+        if (lower.startsWith("image/")) {
+            return "image";
+        }
+        if (lower.startsWith("video/")) {
+            return "video";
+        }
+        if (lower.startsWith("audio/")) {
+            return "audio";
+        }
+        return "file";
+    }
+
     public void shutdown() {
+        clearSignedMediaCache();
         executor.shutdownNow();
+        mediaExecutor.shutdownNow();
     }
 
     // --- HTTP core with Single-Flight 401 refresh retry ---
@@ -1330,116 +1641,438 @@ public final class ClarvyApiClient {
         return resp;
     }
 
-    private HttpResp executeRaw(String method, String fullUrl, Map<String, String> extraHeaders, byte[] body, boolean attachAuth, int readTimeoutMs) throws IOException {
-        HttpURLConnection conn = null;
-        try {
-            URL url = new URL(fullUrl);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-            conn.setReadTimeout(readTimeoutMs);
-            conn.setUseCaches(false);
-            conn.setInstanceFollowRedirects(true);
-            conn.setRequestMethod(method);
-
-            conn.setRequestProperty("X-OpenClaude-Client-Mode", "native");
-            conn.setRequestProperty("Accept", "application/json");
-
-            if (attachAuth) {
-                String token = store.getAccessToken();
-                if (token.length() > 0) {
-                    conn.setRequestProperty("Authorization", "Bearer " + token);
-                }
+    private HttpResp executeAuthedRawBodyWith503Retry(String method, String path, Map<String, String> headers, byte[] body, int readTimeoutMs) throws IOException {
+        HttpResp resp = executeAuthedRawBody(method, path, headers, body, readTimeoutMs);
+        for (int attempt = 0; attempt < MAX_UPLOAD_503_RETRIES && resp.statusCode == 503; attempt++) {
+            long delayMs = resp.retryAfterMs > 0L
+                    ? resp.retryAfterMs
+                    : Math.min(1000L * (1L << Math.min(attempt, 3)), 8000L);
+            try {
+                Thread.sleep(delayMs);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                break;
             }
+            resp = executeAuthedRawBody(method, path, headers, body, readTimeoutMs);
+        }
+        return resp;
+    }
 
-            boolean hasContentType = false;
-            if (extraHeaders != null) {
-                for (Map.Entry<String, String> e : extraHeaders.entrySet()) {
-                    if (e.getKey() != null && e.getValue() != null) {
-                        conn.setRequestProperty(e.getKey(), e.getValue());
-                        if ("Content-Type".equalsIgnoreCase(e.getKey())) {
-                            hasContentType = true;
+    private HttpResp executeAuthedFileUploadWith503Retry(String path, Map<String, String> headers, File sourceFile, int readTimeoutMs) throws IOException {
+        HttpResp resp = executeAuthedFileUpload(path, headers, sourceFile, readTimeoutMs);
+        for (int attempt = 0; attempt < MAX_UPLOAD_503_RETRIES && resp.statusCode == 503; attempt++) {
+            long delayMs = resp.retryAfterMs > 0L
+                    ? resp.retryAfterMs
+                    : Math.min(1000L * (1L << Math.min(attempt, 3)), 8000L);
+            try {
+                Thread.sleep(delayMs);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            resp = executeAuthedFileUpload(path, headers, sourceFile, readTimeoutMs);
+        }
+        return resp;
+    }
+
+    private HttpResp executeAuthedFileUpload(String path, Map<String, String> headers, File sourceFile, int readTimeoutMs) throws IOException {
+        String fullUrl = getBaseUrl() + path;
+        String usedToken = store.getAccessToken();
+        HttpResp resp = executeRawFileUpload(fullUrl, headers, sourceFile, true, readTimeoutMs);
+        if (resp.statusCode == 401 && store.getRefreshToken().length() > 0) {
+            boolean refreshed = refreshTokenBlockingInternal(usedToken);
+            if (refreshed) {
+                resp = executeRawFileUpload(fullUrl, headers, sourceFile, true, readTimeoutMs);
+            }
+        }
+        return resp;
+    }
+
+    private HttpResp executeRawFileUpload(String fullUrl, Map<String, String> extraHeaders, File sourceFile, boolean attachAuth, int readTimeoutMs) throws IOException {
+        String currentUrl = fullUrl;
+        String currentMethod = "POST";
+        boolean currentAttachAuth = attachAuth;
+        File currentFile = sourceFile;
+
+        for (int hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+            HttpURLConnection conn = null;
+            boolean keepAliveEligible = false;
+            try {
+                URL url = new URL(currentUrl);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+                conn.setReadTimeout(readTimeoutMs);
+                conn.setUseCaches(false);
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestMethod(currentMethod);
+
+                conn.setRequestProperty("X-OpenClaude-Client-Mode", "native");
+                conn.setRequestProperty("Accept", "application/json");
+
+                if (currentAttachAuth) {
+                    String token = store.getAccessToken();
+                    if (token.length() > 0) {
+                        conn.setRequestProperty("Authorization", "Bearer " + token);
+                    }
+                }
+
+                if (extraHeaders != null) {
+                    for (Map.Entry<String, String> e : extraHeaders.entrySet()) {
+                        if (e.getKey() != null && e.getValue() != null) {
+                            conn.setRequestProperty(e.getKey(), e.getValue());
                         }
                     }
                 }
-            }
 
-            if (body != null) {
-                if (!hasContentType) {
-                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                }
-                conn.setDoOutput(true);
-                conn.setFixedLengthStreamingMode(body.length);
-                OutputStream os = conn.getOutputStream();
-                try {
-                    os.write(body);
-                    os.flush();
-                } finally {
-                    os.close();
-                }
-            }
-
-            int status = conn.getResponseCode();
-            InputStream is = (status >= 200 && status < 400) ? conn.getInputStream() : conn.getErrorStream();
-            String respBody = readStreamToString(is);
-
-            List<String> cookies = new ArrayList<String>();
-            Map<String, List<String>> respHeaders = conn.getHeaderFields();
-            if (respHeaders != null) {
-                for (Map.Entry<String, List<String>> entry : respHeaders.entrySet()) {
-                    if (entry.getKey() != null && "Set-Cookie".equalsIgnoreCase(entry.getKey()) && entry.getValue() != null) {
-                        cookies.addAll(entry.getValue());
+                if (currentFile != null && "POST".equals(currentMethod)) {
+                    long fileLen = currentFile.length();
+                    conn.setDoOutput(true);
+                    if (fileLen > 0L && fileLen <= Integer.MAX_VALUE) {
+                        conn.setFixedLengthStreamingMode((int) fileLen);
+                    } else {
+                        conn.setChunkedStreamingMode(16384);
+                    }
+                    FileInputStream fis = null;
+                    OutputStream os = conn.getOutputStream();
+                    try {
+                        fis = new FileInputStream(currentFile);
+                        byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = fis.read(buf)) != -1) {
+                            os.write(buf, 0, n);
+                        }
+                        os.flush();
+                    } finally {
+                        if (fis != null) {
+                            try {
+                                fis.close();
+                            } catch (Exception ignored) {
+                            }
+                        }
+                        try {
+                            os.close();
+                        } catch (Exception ignored) {
+                        }
                     }
                 }
-            }
 
-            return new HttpResp(status, respBody, cookies);
+                int status = conn.getResponseCode();
+                if (isRedirectStatus(status) && hop < MAX_REDIRECT_HOPS) {
+                    String loc = conn.getHeaderField("Location");
+                    keepAliveEligible = drainAndCloseQuietly((status >= 200 && status < 400) ? conn.getInputStream() : conn.getErrorStream(), MAX_ERROR_DRAIN_BYTES);
+                    if (loc != null && loc.trim().length() > 0) {
+                        String nextUrl = new URL(url, loc.trim()).toString();
+                        currentAttachAuth = currentAttachAuth && isSameOriginAsBase(nextUrl);
+                        if (status == 301 || status == 302 || status == 303) {
+                            currentMethod = "GET";
+                            currentFile = null;
+                        }
+                        currentUrl = nextUrl;
+                        continue;
+                    }
+                }
+
+                InputStream is = (status >= 200 && status < 400) ? conn.getInputStream() : conn.getErrorStream();
+                String respBody = readStreamToString(is);
+                keepAliveEligible = true;
+                long retryAfterMs = parseRetryAfterMs(conn.getHeaderField("Retry-After"));
+                return new HttpResp(status, respBody, extractSetCookies(conn), retryAfterMs);
+            } finally {
+                if (conn != null && !keepAliveEligible) {
+                    conn.disconnect();
+                }
+            }
+        }
+        throw new IOException("Too many redirects");
+    }
+
+    private HttpResp executeRaw(String method, String fullUrl, Map<String, String> extraHeaders, byte[] body, boolean attachAuth, int readTimeoutMs) throws IOException {
+        String currentUrl = fullUrl;
+        String currentMethod = method;
+        byte[] currentBody = body;
+        boolean currentAttachAuth = attachAuth;
+
+        for (int hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+            HttpURLConnection conn = null;
+            boolean keepAliveEligible = false;
+            try {
+                URL url = new URL(currentUrl);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+                conn.setReadTimeout(readTimeoutMs);
+                conn.setUseCaches(false);
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestMethod(currentMethod);
+
+                conn.setRequestProperty("X-OpenClaude-Client-Mode", "native");
+                conn.setRequestProperty("Accept", "application/json");
+
+                if (currentAttachAuth) {
+                    String token = store.getAccessToken();
+                    if (token.length() > 0) {
+                        conn.setRequestProperty("Authorization", "Bearer " + token);
+                    }
+                }
+
+                boolean hasContentType = false;
+                if (extraHeaders != null) {
+                    for (Map.Entry<String, String> e : extraHeaders.entrySet()) {
+                        if (e.getKey() != null && e.getValue() != null) {
+                            conn.setRequestProperty(e.getKey(), e.getValue());
+                            if ("Content-Type".equalsIgnoreCase(e.getKey())) {
+                                hasContentType = true;
+                            }
+                        }
+                    }
+                }
+
+                if (currentBody != null) {
+                    if (!hasContentType) {
+                        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                    }
+                    conn.setDoOutput(true);
+                    conn.setFixedLengthStreamingMode(currentBody.length);
+                    OutputStream os = conn.getOutputStream();
+                    try {
+                        os.write(currentBody);
+                        os.flush();
+                    } finally {
+                        os.close();
+                    }
+                }
+
+                int status = conn.getResponseCode();
+                if (isRedirectStatus(status) && hop < MAX_REDIRECT_HOPS) {
+                    String loc = conn.getHeaderField("Location");
+                    keepAliveEligible = drainAndCloseQuietly((status >= 200 && status < 400) ? conn.getInputStream() : conn.getErrorStream(), MAX_ERROR_DRAIN_BYTES);
+                    if (loc != null && loc.trim().length() > 0) {
+                        String nextUrl = new URL(url, loc.trim()).toString();
+                        currentAttachAuth = currentAttachAuth && isSameOriginAsBase(nextUrl);
+                        if (status == 303 || ((status == 301 || status == 302) && "POST".equalsIgnoreCase(currentMethod))) {
+                            currentMethod = "GET";
+                            currentBody = null;
+                        }
+                        currentUrl = nextUrl;
+                        continue;
+                    }
+                }
+
+                InputStream is = (status >= 200 && status < 400) ? conn.getInputStream() : conn.getErrorStream();
+                String respBody = readStreamToString(is);
+                keepAliveEligible = true;
+                long retryAfterMs = parseRetryAfterMs(conn.getHeaderField("Retry-After"));
+                return new HttpResp(status, respBody, extractSetCookies(conn), retryAfterMs);
+            } finally {
+                if (conn != null && !keepAliveEligible) {
+                    conn.disconnect();
+                }
+            }
+        }
+        throw new IOException("Too many redirects");
+    }
+
+    private BytesResp executeRawBytes(String fullUrl, boolean attachAuth, int readTimeoutMs) throws IOException {
+        String currentUrl = fullUrl;
+        boolean currentAttachAuth = attachAuth;
+
+        for (int hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+            HttpURLConnection conn = null;
+            boolean keepAliveEligible = false;
+            try {
+                URL url = new URL(currentUrl);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+                conn.setReadTimeout(readTimeoutMs);
+                conn.setUseCaches(false);
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestMethod("GET");
+
+                conn.setRequestProperty("X-OpenClaude-Client-Mode", "native");
+                conn.setRequestProperty("Accept", "*/*");
+
+                if (currentAttachAuth) {
+                    String token = store.getAccessToken();
+                    if (token.length() > 0) {
+                        conn.setRequestProperty("Authorization", "Bearer " + token);
+                    }
+                }
+
+                int status = conn.getResponseCode();
+                if (isRedirectStatus(status) && hop < MAX_REDIRECT_HOPS) {
+                    String loc = conn.getHeaderField("Location");
+                    keepAliveEligible = drainAndCloseQuietly((status >= 200 && status < 400) ? conn.getInputStream() : conn.getErrorStream(), MAX_ERROR_DRAIN_BYTES);
+                    if (loc != null && loc.trim().length() > 0) {
+                        String nextUrl = new URL(url, loc.trim()).toString();
+                        currentAttachAuth = currentAttachAuth && isSameOriginAsBase(nextUrl);
+                        currentUrl = nextUrl;
+                        continue;
+                    }
+                }
+                if (status < 200 || status >= 300) {
+                    keepAliveEligible = drainAndCloseQuietly(conn.getErrorStream(), MAX_ERROR_DRAIN_BYTES);
+                    return new BytesResp(status, null);
+                }
+                InputStream is = conn.getInputStream();
+                byte[] data = readStreamToBytesBounded(is, MAX_MEDIA_DOWNLOAD_BYTES);
+                keepAliveEligible = (data != null);
+                return new BytesResp(status, data);
+            } finally {
+                if (conn != null && !keepAliveEligible) {
+                    conn.disconnect();
+                }
+            }
+        }
+        throw new IOException("Too many redirects");
+    }
+
+    private int executeRawToFile(String fullUrl, boolean attachAuth, int readTimeoutMs, File targetFile) throws IOException {
+        String currentUrl = fullUrl;
+        boolean currentAttachAuth = attachAuth;
+
+        for (int hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+            HttpURLConnection conn = null;
+            boolean keepAliveEligible = false;
+            try {
+                URL url = new URL(currentUrl);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+                conn.setReadTimeout(readTimeoutMs);
+                conn.setUseCaches(false);
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestMethod("GET");
+
+                conn.setRequestProperty("X-OpenClaude-Client-Mode", "native");
+                conn.setRequestProperty("Accept", "*/*");
+
+                if (currentAttachAuth) {
+                    String token = store.getAccessToken();
+                    if (token.length() > 0) {
+                        conn.setRequestProperty("Authorization", "Bearer " + token);
+                    }
+                }
+
+                int status = conn.getResponseCode();
+                if (isRedirectStatus(status) && hop < MAX_REDIRECT_HOPS) {
+                    String loc = conn.getHeaderField("Location");
+                    keepAliveEligible = drainAndCloseQuietly((status >= 200 && status < 400) ? conn.getInputStream() : conn.getErrorStream(), MAX_ERROR_DRAIN_BYTES);
+                    if (loc != null && loc.trim().length() > 0) {
+                        String nextUrl = new URL(url, loc.trim()).toString();
+                        currentAttachAuth = currentAttachAuth && isSameOriginAsBase(nextUrl);
+                        currentUrl = nextUrl;
+                        continue;
+                    }
+                }
+                if (status < 200 || status >= 300) {
+                    keepAliveEligible = drainAndCloseQuietly(conn.getErrorStream(), MAX_ERROR_DRAIN_BYTES);
+                    return status;
+                }
+                InputStream is = conn.getInputStream();
+                boolean ok = streamToFileBounded(is, targetFile, MAX_MEDIA_DOWNLOAD_BYTES);
+                keepAliveEligible = ok;
+                return ok ? status : 0;
+            } finally {
+                if (conn != null && !keepAliveEligible) {
+                    conn.disconnect();
+                }
+            }
+        }
+        throw new IOException("Too many redirects");
+    }
+
+    private static boolean streamToFileBounded(InputStream is, File targetFile, int maxBytes) throws IOException {
+        if (is == null || targetFile == null) {
+            return false;
+        }
+        FileOutputStream fos = null;
+        boolean ok = false;
+        try {
+            fos = new FileOutputStream(targetFile);
+            byte[] buf = new byte[8192];
+            int total = 0;
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                total += n;
+                if (total > maxBytes) {
+                    return false;
+                }
+                fos.write(buf, 0, n);
+            }
+            fos.flush();
+            ok = total > 0;
+            return ok;
         } finally {
-            if (conn != null) {
-                conn.disconnect();
+            if (fos != null) {
+                try {
+                    fos.close();
+                } catch (Exception ignored) {
+                }
+            }
+            try {
+                is.close();
+            } catch (Exception ignored) {
+            }
+            if (!ok && targetFile.exists()) {
+                targetFile.delete();
             }
         }
     }
 
-    private BytesResp executeRawBytes(String fullUrl, boolean attachAuth, int readTimeoutMs) throws IOException {
-        HttpURLConnection conn = null;
+    private static boolean isRedirectStatus(int status) {
+        return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+    }
+
+    private static boolean drainAndCloseQuietly(InputStream is, int maxDrainBytes) {
+        if (is == null) {
+            return true;
+        }
+        boolean fullyDrained = false;
         try {
-            URL url = new URL(fullUrl);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-            conn.setReadTimeout(readTimeoutMs);
-            conn.setUseCaches(false);
-            conn.setInstanceFollowRedirects(true);
-            conn.setRequestMethod("GET");
-
-            conn.setRequestProperty("X-OpenClaude-Client-Mode", "native");
-            conn.setRequestProperty("Accept", "*/*");
-
-            if (attachAuth) {
-                String token = store.getAccessToken();
-                if (token.length() > 0) {
-                    conn.setRequestProperty("Authorization", "Bearer " + token);
+            byte[] buf = new byte[1024];
+            int total = 0;
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                total += n;
+                if (total > maxDrainBytes) {
+                    return false;
                 }
             }
-
-            int status = conn.getResponseCode();
-            if (status < 200 || status >= 300) {
-                InputStream errIs = conn.getErrorStream();
-                if (errIs != null) {
-                    try {
-                        errIs.close();
-                    } catch (Exception ignored) {
-                    }
-                }
-                return new BytesResp(status, null);
-            }
-            InputStream is = conn.getInputStream();
-            byte[] data = readStreamToBytesBounded(is, MAX_MEDIA_DOWNLOAD_BYTES);
-            return new BytesResp(status, data);
+            fullyDrained = true;
+            return true;
+        } catch (Exception ignored) {
+            return false;
         } finally {
-            if (conn != null) {
-                conn.disconnect();
+            try {
+                is.close();
+            } catch (Exception ignored) {
             }
         }
+    }
+
+    private static List<String> extractSetCookies(HttpURLConnection conn) {
+        List<String> cookies = new ArrayList<String>();
+        Map<String, List<String>> respHeaders = conn.getHeaderFields();
+        if (respHeaders != null) {
+            for (Map.Entry<String, List<String>> entry : respHeaders.entrySet()) {
+                if (entry.getKey() != null && "Set-Cookie".equalsIgnoreCase(entry.getKey()) && entry.getValue() != null) {
+                    cookies.addAll(entry.getValue());
+                }
+            }
+        }
+        return cookies;
+    }
+
+    private static long parseRetryAfterMs(String rawHeader) {
+        if (rawHeader == null || rawHeader.trim().length() == 0) {
+            return 0L;
+        }
+        try {
+            long sec = Long.parseLong(rawHeader.trim());
+            if (sec > 0L) {
+                return Math.min(Math.max(sec * 1000L, 500L), 15000L);
+            }
+        } catch (NumberFormatException ignored) {
+        }
+        return 0L;
     }
 
     private static byte[] readStreamToBytesBounded(InputStream is, int maxBytes) throws IOException {
@@ -1580,9 +2213,9 @@ public final class ClarvyApiClient {
             s.pinned = src.optBoolean("pinned", false);
             s.archived = src.optBoolean("archived", false);
             s.unread = src.optBoolean("unread", false);
-            s.createdAt = src.optLong("createdAt", 0L);
-            s.lastAt = src.optLong("lastAt", 0L);
-            s.updatedAt = src.optLong("updatedAt", 0L);
+            s.createdAt = parseTimestamp(src, "createdAt", "created_at");
+            s.lastAt = parseTimestamp(src, "lastAt", "last_at");
+            s.updatedAt = parseTimestamp(src, "updatedAt", "updated_at");
             s.messageCount = src.optInt("messageCount", 0);
             if (s.id.length() > 0) {
                 list.add(s);
@@ -1853,12 +2486,15 @@ public final class ClarvyApiClient {
             }
         }
 
-        MarkdownParser.ParsedAssistant parsed = MarkdownParser.parse(rawText.toString());
+        String rawMarkdown = rawText.toString();
+        assistant.rawText = rawMarkdown;
+        MarkdownParser.ParsedAssistant parsed = MarkdownParser.parse(rawMarkdown);
         assistant.text = parsed.cleanedMarkdown;
         assistant.optionGroups = parsed.optionGroups;
         assistant.nextSuggestion = parsed.nextSuggestion;
 
         if (assistant.text.length() > 0
+                || assistant.rawText.length() > 0
                 || assistant.thinkingText.length() > 0
                 || !assistant.tools.isEmpty()
                 || !assistant.media.isEmpty()) {
@@ -1969,14 +2605,15 @@ public final class ClarvyApiClient {
                 t.inputPreview = truncate(ij.toString(), 400);
             }
         }
-        t.output = optStr(o, "output");
-        if (t.output.length() == 0 && !o.isNull("outputJson")) {
+        String rawOut = optStr(o, "output");
+        if (rawOut.length() == 0 && !o.isNull("outputJson")) {
             Object oj = o.opt("outputJson");
             if (oj != null) {
-                t.output = oj.toString();
+                rawOut = oj.toString();
             }
         }
-        t.preview = optStr(o, "preview");
+        t.output = truncate(rawOut, 512);
+        t.preview = truncate(optStr(o, "preview"), 256);
         t.isError = o.optBoolean("isError", false);
         t.running = false;
         t.durationMs = o.optLong("durationMs", 0L);
@@ -2030,49 +2667,69 @@ public final class ClarvyApiClient {
         }
         p.toolName = optStr(o, "toolName");
         p.inputPreview = optStr(o, "inputPreview");
+        if (p.inputPreview.length() == 0) {
+            p.inputPreview = optStr(o, "description");
+        }
         p.behavior = optStr(o, "behavior");
         p.settledReason = optStr(o, "reason");
         if (p.settledReason.length() == 0) {
             p.settledReason = optStr(o, "settledReason");
         }
-        p.isAskUserQuestion = "AskUserQuestion".equals(p.toolName);
-        p.settled = p.behavior.length() > 0 || o.optBoolean("settled", false);
+        String status = optStr(o, "status").trim().toLowerCase(Locale.US);
+        boolean statusSettled = "responded".equals(status)
+                || "cancelled".equals(status)
+                || "canceled".equals(status)
+                || "expired".equals(status);
+        p.settled = statusSettled || p.behavior.length() > 0 || o.optBoolean("settled", false);
+        if (p.settledReason.length() == 0
+                && ("cancelled".equals(status) || "canceled".equals(status) || "expired".equals(status))) {
+            p.settledReason = status;
+        }
 
         JSONObject inputJson = o.optJSONObject("inputJson");
-        if (inputJson != null) {
-            if (p.inputPreview.length() == 0) {
-                p.inputPreview = truncate(inputJson.toString(), 400);
-            }
-            JSONArray questions = inputJson.optJSONArray("questions");
-            if (questions != null) {
-                for (int i = 0; i < questions.length(); i++) {
-                    JSONObject qObj = questions.optJSONObject(i);
-                    if (qObj == null) {
-                        continue;
-                    }
-                    Models.OptionGroup g = new Models.OptionGroup();
-                    g.question = optStr(qObj, "question");
-                    g.multi = qObj.optBoolean("multiSelect", qObj.optBoolean("multi", false));
-                    JSONArray opts = qObj.optJSONArray("options");
-                    if (opts != null) {
-                        for (int j = 0; j < opts.length(); j++) {
-                            JSONObject optObj = opts.optJSONObject(j);
-                            if (optObj != null) {
-                                String label = optStr(optObj, "label");
-                                String desc = optStr(optObj, "description");
-                                if (desc.length() == 0) {
-                                    desc = optStr(optObj, "desc");
-                                }
-                                if (label.length() > 0) {
-                                    g.options.add(new Models.OptionItem(label, desc));
-                                }
+        if (inputJson == null) {
+            inputJson = o.optJSONObject("toolInput");
+        }
+        if (inputJson != null && p.inputPreview.length() == 0) {
+            p.inputPreview = truncate(inputJson.toString(), 400);
+        }
+        JSONArray questions = inputJson != null ? inputJson.optJSONArray("questions") : null;
+        if (questions == null) {
+            questions = o.optJSONArray("questions");
+        }
+        if (questions != null) {
+            for (int i = 0; i < questions.length(); i++) {
+                JSONObject qObj = questions.optJSONObject(i);
+                if (qObj == null) {
+                    continue;
+                }
+                Models.OptionGroup g = new Models.OptionGroup();
+                g.question = optStr(qObj, "question");
+                g.multi = qObj.optBoolean("multiSelect", qObj.optBoolean("multi", false));
+                JSONArray opts = qObj.optJSONArray("options");
+                if (opts != null) {
+                    for (int j = 0; j < opts.length(); j++) {
+                        JSONObject optObj = opts.optJSONObject(j);
+                        if (optObj != null) {
+                            String label = optStr(optObj, "label");
+                            String desc = optStr(optObj, "description");
+                            if (desc.length() == 0) {
+                                desc = optStr(optObj, "desc");
+                            }
+                            if (label.length() > 0) {
+                                g.options.add(new Models.OptionItem(label, desc));
                             }
                         }
                     }
-                    p.questions.add(g);
                 }
+                p.questions.add(g);
             }
         }
+        p.isAskUserQuestion = "AskUserQuestion".equals(p.toolName)
+                || "ask_user_question".equalsIgnoreCase(p.toolName)
+                || "ask_question".equalsIgnoreCase(p.toolName)
+                || (p.toolName != null && p.toolName.endsWith("__AskUserQuestion"))
+                || !p.questions.isEmpty();
 
         JSONObject answersObj = o.optJSONObject("answers");
         if (answersObj != null) {
@@ -2178,12 +2835,221 @@ public final class ClarvyApiClient {
         return j;
     }
 
+    private static JSONArray extractPermissionPromptsArray(JSONObject root) {
+        if (root == null) {
+            return null;
+        }
+        Object raw = root.opt("permissionPrompts");
+        if (raw == null || raw == JSONObject.NULL) {
+            JSONObject snap = root.optJSONObject("snapshot");
+            if (snap != null) {
+                raw = snap.opt("permissionPrompts");
+            }
+        }
+        if (raw instanceof JSONObject) {
+            return ((JSONObject) raw).optJSONArray("items");
+        }
+        if (raw instanceof JSONArray) {
+            return (JSONArray) raw;
+        }
+        return null;
+    }
+
+    private static void parsePendingPermissionPromptsInto(JSONObject root, String sessionId, List<Models.PermissionRequestItem> out) {
+        JSONArray promptsArr = extractPermissionPromptsArray(root);
+        if (promptsArr == null || out == null) {
+            return;
+        }
+        for (int i = 0; i < promptsArr.length(); i++) {
+            JSONObject po = promptsArr.optJSONObject(i);
+            if (po == null) {
+                continue;
+            }
+            Models.PermissionRequestItem item = parsePermissionItem(po, sessionId);
+            if (item.requestId.length() > 0 && !item.settled) {
+                out.add(item);
+            }
+        }
+    }
+
+    private static void mergeTopLevelPermissionPrompts(JSONObject root, String sessionId, List<Models.ChatMessage> list) {
+        JSONArray promptsArr = extractPermissionPromptsArray(root);
+        if (promptsArr == null || promptsArr.length() == 0 || list == null) {
+            return;
+        }
+        for (int i = 0; i < promptsArr.length(); i++) {
+            JSONObject po = promptsArr.optJSONObject(i);
+            if (po == null) {
+                continue;
+            }
+            Models.PermissionRequestItem req = parsePermissionItem(po, sessionId);
+            if (req.requestId.length() == 0) {
+                continue;
+            }
+            Models.PermissionRequestItem existing = null;
+            for (int j = list.size() - 1; j >= 0; j--) {
+                Models.ChatMessage m = list.get(j);
+                if (m.permission != null && req.requestId.equals(m.permission.requestId)) {
+                    existing = m.permission;
+                    break;
+                }
+            }
+            if (existing != null) {
+                if (req.settled) {
+                    existing.settled = true;
+                    if (req.behavior.length() > 0) {
+                        existing.behavior = req.behavior;
+                    }
+                    if (req.settledReason.length() > 0) {
+                        existing.settledReason = req.settledReason;
+                    }
+                    if (!req.selectedAnswers.isEmpty()) {
+                        existing.selectedAnswers.putAll(req.selectedAnswers);
+                    }
+                }
+            } else if (!req.settled) {
+                Models.ChatMessage permMsg = new Models.ChatMessage();
+                permMsg.id = "perm_" + req.requestId;
+                permMsg.localKey = permMsg.id;
+                permMsg.role = "permission";
+                long createdTs = parseTimestamp(po, "createdAt", "created_at");
+                permMsg.ts = createdTs > 0L ? createdTs : System.currentTimeMillis();
+                permMsg.permission = req;
+                list.add(permMsg);
+            }
+        }
+    }
+
     private static long parseTimestamp(JSONObject o, String key1, String key2) {
-        long v = o.optLong(key1, 0L);
+        long v = parseSingleTimestamp(o, key1);
         if (v > 0L) {
             return v;
         }
-        return o.optLong(key2, 0L);
+        return parseSingleTimestamp(o, key2);
+    }
+
+    private static long parseSingleTimestamp(JSONObject o, String key) {
+        if (o == null || key == null || o.isNull(key)) {
+            return 0L;
+        }
+        Object raw = o.opt(key);
+        if (raw == null || raw == JSONObject.NULL) {
+            return 0L;
+        }
+        if (raw instanceof Number) {
+            long val = ((Number) raw).longValue();
+            if (val <= 0L) {
+                return 0L;
+            }
+            return val < 100000000000L ? (val * 1000L) : val;
+        }
+        if (raw instanceof String) {
+            return parseTimestampString((String) raw);
+        }
+        return 0L;
+    }
+
+    public static long parseTimestampString(String raw) {
+        if (raw == null) {
+            return 0L;
+        }
+        String s = raw.trim();
+        int len = s.length();
+        if (len == 0) {
+            return 0L;
+        }
+        boolean allDigits = true;
+        for (int i = 0; i < len; i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') {
+                allDigits = false;
+                break;
+            }
+        }
+        if (allDigits) {
+            try {
+                long v = Long.parseLong(s);
+                if (v <= 0L) {
+                    return 0L;
+                }
+                return v < 100000000000L ? (v * 1000L) : v;
+            } catch (NumberFormatException ignored) {
+                return 0L;
+            }
+        }
+        // Pure Java 8 lock-free ISO-8601 parser: YYYY-MM-DD[T ]HH:mm:ss(.sss)?(Z|+HH:MM|-HH:MM)
+        if (len < 19 || s.charAt(4) != '-' || s.charAt(7) != '-'
+                || (s.charAt(10) != 'T' && s.charAt(10) != 't' && s.charAt(10) != ' ')
+                || s.charAt(13) != ':' || s.charAt(16) != ':') {
+            return 0L;
+        }
+        int year = parseFixedInt(s, 0, 4);
+        int month = parseFixedInt(s, 5, 2);
+        int day = parseFixedInt(s, 8, 2);
+        int hour = parseFixedInt(s, 11, 2);
+        int minute = parseFixedInt(s, 14, 2);
+        int second = parseFixedInt(s, 17, 2);
+        if (year < 1970 || month < 1 || month > 12 || day < 1 || day > 31
+                || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 60) {
+            return 0L;
+        }
+        int p = 19;
+        int millis = 0;
+        if (p < len && s.charAt(p) == '.') {
+            p++;
+            int fracDigits = 0;
+            while (p < len && s.charAt(p) >= '0' && s.charAt(p) <= '9') {
+                if (fracDigits < 3) {
+                    millis = millis * 10 + (s.charAt(p) - '0');
+                }
+                fracDigits++;
+                p++;
+            }
+            while (fracDigits < 3) {
+                millis *= 10;
+                fracDigits++;
+            }
+        }
+        long tzOffsetMs = 0L;
+        if (p < len) {
+            char tz = s.charAt(p);
+            if (tz == 'Z' || tz == 'z') {
+                tzOffsetMs = 0L;
+            } else if (tz == '+' || tz == '-') {
+                int sign = (tz == '+') ? 1 : -1;
+                int tzHour = parseFixedInt(s, p + 1, 2);
+                int tzMin = 0;
+                if (p + 3 < len && s.charAt(p + 3) == ':') {
+                    tzMin = parseFixedInt(s, p + 4, 2);
+                } else if (p + 4 < len) {
+                    tzMin = parseFixedInt(s, p + 3, 2);
+                }
+                if (tzHour < 0 || tzMin < 0) {
+                    return 0L;
+                }
+                tzOffsetMs = sign * ((tzHour * 60L + tzMin) * 60000L);
+            }
+        }
+        GregorianCalendar cal = new GregorianCalendar(TimeZone.getTimeZone("UTC"), Locale.US);
+        cal.clear();
+        cal.set(year, month - 1, day, hour, minute, Math.min(second, 59));
+        cal.set(Calendar.MILLISECOND, millis);
+        return cal.getTimeInMillis() - tzOffsetMs;
+    }
+
+    private static int parseFixedInt(String s, int offset, int count) {
+        if (offset < 0 || offset + count > s.length()) {
+            return -1;
+        }
+        int val = 0;
+        for (int i = 0; i < count; i++) {
+            char c = s.charAt(offset + i);
+            if (c < '0' || c > '9') {
+                return -1;
+            }
+            val = val * 10 + (c - '0');
+        }
+        return val;
     }
 
     // --- Helpers & Main Thread Dispatch ---
@@ -2326,15 +3192,27 @@ public final class ClarvyApiClient {
         final int statusCode;
         final String body;
         final List<String> setCookies;
+        final long retryAfterMs;
 
-        HttpResp(int statusCode, String body, List<String> setCookies) {
+        HttpResp(int statusCode, String body, List<String> setCookies, long retryAfterMs) {
             this.statusCode = statusCode;
             this.body = body != null ? body : "";
             this.setCookies = setCookies != null ? setCookies : new ArrayList<String>();
+            this.retryAfterMs = retryAfterMs;
         }
 
         boolean is2xx() {
             return statusCode >= 200 && statusCode < 300;
+        }
+    }
+
+    private static final class SignedUrlEntry {
+        final String signedUrl;
+        final long expiresAtMs;
+
+        SignedUrlEntry(String signedUrl, long expiresAtMs) {
+            this.signedUrl = signedUrl;
+            this.expiresAtMs = expiresAtMs;
         }
     }
 

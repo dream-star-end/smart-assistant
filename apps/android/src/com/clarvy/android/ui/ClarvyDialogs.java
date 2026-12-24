@@ -66,7 +66,7 @@ public final class ClarvyDialogs {
             TextView titleTv = new TextView(ctx);
             titleTv.setText(title.trim());
             titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
-            titleTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            titleTv.setTypeface(ThemePalette.FONT_SANS_BOLD);
             titleTv.setTextColor(palette.fg);
             card.addView(titleTv);
         }
@@ -94,7 +94,7 @@ public final class ClarvyDialogs {
         cancelBtn.setText(cancelLabel != null ? cancelLabel : "取消");
         cancelBtn.setGravity(Gravity.CENTER);
         cancelBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        cancelBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        cancelBtn.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
         cancelBtn.setTextColor(palette.fg);
         cancelBtn.setBackground(ThemePalette.rippleRounded(
                 palette.surface, palette.borderStrong, stroke1, r11, palette.active));
@@ -113,7 +113,7 @@ public final class ClarvyDialogs {
         okBtn.setText(confirmLabel != null ? confirmLabel : "确定");
         okBtn.setGravity(Gravity.CENTER);
         okBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        okBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        okBtn.setTypeface(ThemePalette.FONT_SANS_BOLD);
         int fillColor = destructive ? palette.danger : palette.primary;
         int textColor = destructive ? 0xFFFFFFFF : palette.primaryFg;
         okBtn.setTextColor(textColor);
@@ -172,7 +172,7 @@ public final class ClarvyDialogs {
             TextView titleTv = new TextView(ctx);
             titleTv.setText(title.trim());
             titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
-            titleTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            titleTv.setTypeface(ThemePalette.FONT_SANS_BOLD);
             titleTv.setTextColor(palette.fg);
             card.addView(titleTv);
         }
@@ -203,7 +203,7 @@ public final class ClarvyDialogs {
         cancelBtn.setText("取消");
         cancelBtn.setGravity(Gravity.CENTER);
         cancelBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        cancelBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        cancelBtn.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
         cancelBtn.setTextColor(palette.fg);
         cancelBtn.setBackground(ThemePalette.rippleRounded(
                 palette.surface, palette.borderStrong, stroke1, r11, palette.active));
@@ -222,7 +222,7 @@ public final class ClarvyDialogs {
         okBtn.setText(confirmLabel != null ? confirmLabel : "确定");
         okBtn.setGravity(Gravity.CENTER);
         okBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        okBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        okBtn.setTypeface(ThemePalette.FONT_SANS_BOLD);
         okBtn.setTextColor(palette.primaryFg);
         okBtn.setBackground(ThemePalette.rippleRounded(
                 palette.primary, 0, 0, r11, ThemePalette.withAlpha(palette.primaryFg, 48)));

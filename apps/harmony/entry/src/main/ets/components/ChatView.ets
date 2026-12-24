@@ -7,6 +7,7 @@ import photoAccessHelper from '@ohos.file.photoAccessHelper';
 import {
   ChatMessage,
   InlineSpan,
+  isServiceRestartCode,
   MarkdownBlock,
   MediaAttachment,
   ModelInfo,
@@ -15,9 +16,13 @@ import {
   PermissionRequestItem,
   ToolItem
 } from '../model/Models';
-import { parseAssistantMarkdown, ParsedAssistant, parseInlineSpans } from '../model/MarkdownParser';
-import { ClarvyStore } from '../storage/ClarvyStore';
-import { ApiResult, ClarvyApiClient } from '../net/ClarvyApiClient';
+import {
+  clearInlineSpanCache,
+  parseAssistantMarkdown,
+  ParsedAssistant,
+  parseInlineSpans
+} from '../model/MarkdownParser';
+import { ApiResult, ClarvyApiClient, getSharedApiClient } from '../net/ClarvyApiClient';
 import { resolveThemeColors, ThemeColors } from '../theme/ThemePalette';
 import {
   humanizeError,
@@ -40,6 +45,7 @@ class QuickPromptCard {
 }
 
 class ParsedCacheEntry {
+  revision: number = -1;
   text: string = '';
   streaming: boolean = false;
   parsed: ParsedAssistant = new ParsedAssistant();
@@ -51,22 +57,47 @@ const assistantParseCacheOrder: string[] = [];
 export function clearAssistantParseCache(): void {
   assistantParseCache.clear();
   assistantParseCacheOrder.length = 0;
+  clearInlineSpanCache();
 }
 
 function getCachedParsedAssistant(msg: ChatMessage): ParsedAssistant {
-  const cacheKey: string = msg.id + '_' + msg.revision.toString();
+  // Fast path 1: reuse pre-parsed result attached by ChatStreamController / ClarvyApiClient (zero double parse)
+  if (
+    msg.parsedCache !== null &&
+    msg.parsedCacheText === msg.text &&
+    msg.parsedCacheStreaming === msg.streaming
+  ) {
+    return msg.parsedCache;
+  }
+
+  // Fast path 2: per-message-id cache slot (in-place overwrite during streaming prevents cache avalanche)
+  const cacheKey: string = msg.id.length > 0 ? msg.id : (msg.localKey.length > 0 ? msg.localKey : ('anon_' + msg.ts.toString()));
   const existing: ParsedCacheEntry | undefined = assistantParseCache.get(cacheKey);
   if (existing !== undefined && existing.text === msg.text && existing.streaming === msg.streaming) {
+    existing.revision = msg.revision;
     return existing.parsed;
   }
+
   const parsed: ParsedAssistant = parseAssistantMarkdown(msg.text);
+  msg.parsedCache = parsed;
+  msg.parsedCacheRev = msg.revision;
+  msg.parsedCacheText = msg.text;
+  msg.parsedCacheStreaming = msg.streaming;
+
+  if (existing !== undefined) {
+    existing.revision = msg.revision;
+    existing.text = msg.text;
+    existing.streaming = msg.streaming;
+    existing.parsed = parsed;
+    return parsed;
+  }
+
   const entry: ParsedCacheEntry = new ParsedCacheEntry();
+  entry.revision = msg.revision;
   entry.text = msg.text;
   entry.streaming = msg.streaming;
   entry.parsed = parsed;
-  if (!assistantParseCache.has(cacheKey)) {
-    assistantParseCacheOrder.push(cacheKey);
-  }
+  assistantParseCacheOrder.push(cacheKey);
   assistantParseCache.set(cacheKey, entry);
   while (assistantParseCacheOrder.length > MAX_PARSE_CACHE_SIZE) {
     const oldestKey: string | undefined = assistantParseCacheOrder.shift();
@@ -176,6 +207,10 @@ interface UiPayloadKvRowsAltJson {
 
 interface UiPayloadColObjAltJson {
   columns?: UiTableColObjJson[];
+}
+
+interface UiPayloadObjRowsAltJson {
+  rows?: Array<string[] | Record<string, string | number | boolean | null | undefined>>;
 }
 
 class UiKvItem {
@@ -305,7 +340,8 @@ function parseUiCardBlock(block: MarkdownBlock): ParsedUiCard {
   }
 
   try {
-    const obj: UiPayloadJson = JSON.parse(rawJson) as UiPayloadJson;
+    const rawParsed: Object = JSON.parse(rawJson) as Object;
+    const obj: UiPayloadJson = rawParsed as UiPayloadJson;
     const resolvedType: string = firstNonEmpty(blockUiType, safeStr(obj.type).toLowerCase());
     card.rawType = resolvedType;
     card.title = firstNonEmpty(safeStr(obj.title), safeStr(obj.name));
@@ -330,7 +366,7 @@ function parseUiCardBlock(block: MarkdownBlock): ParsedUiCard {
 
     if (resolvedType === 'kv' || resolvedType === 'key_value' || resolvedType === 'keyvalue') {
       card.kind = 'kv';
-      const rowsAlt: UiPayloadKvRowsAltJson = JSON.parse(rawJson) as UiPayloadKvRowsAltJson;
+      const rowsAlt: UiPayloadKvRowsAltJson = rawParsed as UiPayloadKvRowsAltJson;
       const src: UiKvEntryJson[] = obj.items !== undefined && Array.isArray(obj.items)
         ? obj.items
         : (obj.pairs !== undefined && Array.isArray(obj.pairs)
@@ -352,7 +388,7 @@ function parseUiCardBlock(block: MarkdownBlock): ParsedUiCard {
 
     if (resolvedType === 'stats' || resolvedType === 'metrics' || resolvedType === 'kpi') {
       card.kind = 'stats';
-      const statAlt: UiPayloadStatAltJson = JSON.parse(rawJson) as UiPayloadStatAltJson;
+      const statAlt: UiPayloadStatAltJson = rawParsed as UiPayloadStatAltJson;
       const src: UiStatEntryJson[] = obj.stats !== undefined && Array.isArray(obj.stats)
         ? obj.stats
         : (obj.metrics !== undefined && Array.isArray(obj.metrics)
@@ -381,7 +417,7 @@ function parseUiCardBlock(block: MarkdownBlock): ParsedUiCard {
 
     if (resolvedType === 'steps' || resolvedType === 'timeline') {
       card.kind = 'steps';
-      const stepAlt: UiPayloadStepAltJson = JSON.parse(rawJson) as UiPayloadStepAltJson;
+      const stepAlt: UiPayloadStepAltJson = rawParsed as UiPayloadStepAltJson;
       const src: UiStepEntryJson[] = obj.steps !== undefined && Array.isArray(obj.steps)
         ? obj.steps
         : (stepAlt.items !== undefined && Array.isArray(stepAlt.items) ? stepAlt.items : []);
@@ -406,7 +442,7 @@ function parseUiCardBlock(block: MarkdownBlock): ParsedUiCard {
 
     if (resolvedType === 'cards' || resolvedType === 'grid' || resolvedType === 'list') {
       card.kind = 'cards';
-      const cardAlt: UiPayloadCardAltJson = JSON.parse(rawJson) as UiPayloadCardAltJson;
+      const cardAlt: UiPayloadCardAltJson = rawParsed as UiPayloadCardAltJson;
       const src: UiCardEntryJson[] = obj.cards !== undefined && Array.isArray(obj.cards)
         ? obj.cards
         : (cardAlt.items !== undefined && Array.isArray(cardAlt.items) ? cardAlt.items : []);
@@ -436,34 +472,56 @@ function parseUiCardBlock(block: MarkdownBlock): ParsedUiCard {
     if (resolvedType === 'table') {
       card.kind = 'table';
       const headers: string[] = [];
+      const colKeys: string[] = [];
       if (obj.headers !== undefined && Array.isArray(obj.headers)) {
         for (let i: number = 0; i < obj.headers.length; i++) {
-          headers.push(safeValStr(obj.headers[i]));
+          const h: string = safeValStr(obj.headers[i]);
+          headers.push(h);
+          colKeys.push(h);
         }
       } else if (obj.columns !== undefined && Array.isArray(obj.columns)) {
-        const colObjAlt: UiPayloadColObjAltJson = JSON.parse(rawJson) as UiPayloadColObjAltJson;
+        const colObjAlt: UiPayloadColObjAltJson = rawParsed as UiPayloadColObjAltJson;
         for (let i: number = 0; i < obj.columns.length; i++) {
           const colVal: string = obj.columns[i];
           if (typeof colVal === 'string') {
-            headers.push(colVal.trim());
+            const h: string = colVal.trim();
+            headers.push(h);
+            colKeys.push(h);
           } else if (colObjAlt.columns !== undefined && i < colObjAlt.columns.length) {
             const co: UiTableColObjJson = colObjAlt.columns[i];
-            headers.push(firstNonEmpty(
+            const label: string = firstNonEmpty(
               safeStr(co.label),
               safeStr(co.title),
               firstNonEmpty(safeStr(co.name), safeStr(co.key))
-            ));
+            );
+            const key: string = firstNonEmpty(safeStr(co.key), safeStr(co.name), label);
+            headers.push(label);
+            colKeys.push(key);
           }
         }
       }
       card.tableHeaders = headers;
-      if (obj.rows !== undefined && Array.isArray(obj.rows)) {
-        for (let r: number = 0; r < obj.rows.length; r++) {
-          const rowArr: string[] = obj.rows[r];
-          if (Array.isArray(rowArr)) {
+      const objRowsAlt: UiPayloadObjRowsAltJson = rawParsed as UiPayloadObjRowsAltJson;
+      if (objRowsAlt.rows !== undefined && Array.isArray(objRowsAlt.rows)) {
+        for (let r: number = 0; r < objRowsAlt.rows.length; r++) {
+          const rawRow: string[] | Record<string, string | number | boolean | null | undefined> = objRowsAlt.rows[r];
+          if (Array.isArray(rawRow)) {
             const cleanRow: string[] = [];
-            for (let c: number = 0; c < rowArr.length; c++) {
-              cleanRow.push(safeValStr(rowArr[c]));
+            for (let c: number = 0; c < rawRow.length; c++) {
+              cleanRow.push(safeValStr(rawRow[c]));
+            }
+            card.tableRows.push(cleanRow);
+          } else if (rawRow !== undefined && rawRow !== null && typeof rawRow === 'object' && colKeys.length > 0) {
+            const rec: Record<string, string | number | boolean | null | undefined> =
+              rawRow as Record<string, string | number | boolean | null | undefined>;
+            const cleanRow: string[] = [];
+            for (let c: number = 0; c < colKeys.length; c++) {
+              const cellKey: string = colKeys[c];
+              let cellVal: string | number | boolean | null | undefined = rec[cellKey];
+              if (cellVal === undefined && c < headers.length && headers[c] !== cellKey) {
+                cellVal = rec[headers[c]];
+              }
+              cleanRow.push(cellVal !== undefined && cellVal !== null ? safeValStr(cellVal) : '');
             }
             card.tableRows.push(cleanRow);
           }
@@ -628,12 +686,12 @@ class UriReadResult {
   errorMsg: string = '';
 }
 
-function readUriToArrayBuffer(uri: string): UriReadResult {
+async function readUriToArrayBufferAsync(uri: string): Promise<UriReadResult> {
   const result: UriReadResult = new UriReadResult();
   let openedFile: fileIo.File | null = null;
   try {
-    openedFile = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
-    const stat: fileIo.Stat = fileIo.statSync(openedFile.fd);
+    openedFile = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
+    const stat: fileIo.Stat = await fileIo.stat(openedFile.fd);
     const size: number = stat.size;
     if (size <= 0) {
       result.errorMsg = '文件内容为空';
@@ -651,7 +709,7 @@ function readUriToArrayBuffer(uri: string): UriReadResult {
     const chunkView: Uint8Array = new Uint8Array(chunkBuf);
     let totalRead: number = 0;
     while (totalRead < size) {
-      const bytesRead: number = fileIo.readSync(openedFile.fd, chunkBuf);
+      const bytesRead: number = await fileIo.read(openedFile.fd, chunkBuf);
       if (bytesRead <= 0) {
         break;
       }
@@ -673,7 +731,7 @@ function readUriToArrayBuffer(uri: string): UriReadResult {
   } finally {
     if (openedFile !== null) {
       try {
-        fileIo.closeSync(openedFile);
+        await fileIo.close(openedFile);
       } catch (_closeErr) {
         // Ignore close errors
       }
@@ -717,7 +775,7 @@ class UiStatPair {
 
 @Component
 struct ChatMessageItem {
-  api: ClarvyApiClient = new ClarvyApiClient(new ClarvyStore());
+  api: ClarvyApiClient = getSharedApiClient();
   msgKey: string = '';
   initialMsg: ChatMessage = new ChatMessage();
   getMessageByKey: (key: string) => ChatMessage | null = () => null;
@@ -761,6 +819,7 @@ struct ChatMessageItem {
   private parsedUiCards: Map<number, ParsedUiCard> = new Map<number, ParsedUiCard>();
   private signedUrlMap: Map<string, string> = new Map<string, string>();
   private signingInFlight: Map<string, boolean> = new Map<string, boolean>();
+  private imageErrorRetried: Map<string, boolean> = new Map<string, boolean>();
   private permCustomInputs: Map<string, string> = new Map<string, string>();
   private isDisposed: boolean = false;
 
@@ -844,6 +903,11 @@ struct ChatMessageItem {
     if (this.signedUrlMap.has(trimmed) || this.signingInFlight.has(trimmed)) {
       return;
     }
+    const fastCached: string = this.api.peekCachedSignedUrl(trimmed);
+    if (fastCached.length > 0) {
+      this.signedUrlMap.set(trimmed, fastCached);
+      return;
+    }
     this.signingInFlight.set(trimmed, true);
     this.api.signMediaUrl(trimmed).then((res: ApiResult<string>) => {
       this.signingInFlight.delete(trimmed);
@@ -867,6 +931,18 @@ struct ChatMessageItem {
         this.signedMediaTick += 1;
       }
     });
+  }
+
+  private handleSignedImageLoadError(rawUrl: string): void {
+    const trimmed: string = rawUrl.trim();
+    if (trimmed.length === 0 || this.imageErrorRetried.get(trimmed) === true) {
+      return;
+    }
+    this.imageErrorRetried.set(trimmed, true);
+    this.signedUrlMap.delete(trimmed);
+    this.api.invalidateSignedUrl(trimmed);
+    this.signedMediaTick += 1;
+    this.ensureUrlSigned(trimmed);
   }
 
   private ensureMediaSigned(media: MediaAttachment[]): void {
@@ -949,8 +1025,19 @@ struct ChatMessageItem {
       return '';
     }
     const trimmed: string = rawUrl.trim();
+    if (trimmed.length === 0) {
+      return '';
+    }
     const signed: string | undefined = this.signedUrlMap.get(trimmed);
-    return signed !== undefined ? signed : '';
+    if (signed !== undefined && signed.length > 0) {
+      return signed;
+    }
+    const fastCached: string = this.api.peekCachedSignedUrl(trimmed);
+    if (fastCached.length > 0) {
+      this.signedUrlMap.set(trimmed, fastCached);
+      return fastCached;
+    }
+    return '';
   }
 
   private isLastAssistantMessage(): boolean {
@@ -1256,7 +1343,7 @@ struct ChatMessageItem {
   }
 
   private isServiceRestartError(): boolean {
-    return this.itemMsg.errorCode.trim().toUpperCase() === 'SERVICE_RESTART';
+    return isServiceRestartCode(this.itemMsg.errorCode);
   }
 
   private isThinkingExpanded(): boolean {
@@ -1631,6 +1718,9 @@ struct ChatMessageItem {
                   .height(144)
                   .objectFit(ImageFit.Cover)
                   .borderRadius(12)
+                  .onError(() => {
+                    this.handleSignedImageLoadError(att.url);
+                  })
                   .onClick(() => {
                     triggerLightTap();
                     this.onPreviewImage(this.getSignedImageUrl(att.url), att.filename);
@@ -2395,6 +2485,9 @@ struct ChatMessageItem {
               .constraintSize({ minHeight: 120, maxHeight: 280 })
               .objectFit(ImageFit.Cover)
               .borderRadius(12)
+              .onError(() => {
+                this.handleSignedImageLoadError(this.getBlockMediaUrl(blockIdx));
+              })
               .onClick(() => {
                 triggerLightTap();
                 this.onPreviewImage(
@@ -3251,18 +3344,204 @@ class ChatMessageDataSource implements IDataSource {
 }
 
 @Component
+struct ChatComposerBar {
+  @Prop colors: ThemeColors = resolveThemeColors('light', false);
+  @Prop bottomInsetVp: number = 0;
+  @Prop streaming: boolean = false;
+  @Prop deepThinkingEnabled: boolean = false;
+  @Prop pendingMedia: MediaAttachment[] = [];
+  @Prop externalDraftText: string = '';
+  @Prop @Watch('onExternalDraftTick') externalDraftTick: number = 0;
+
+  onOpenAttach: () => void = () => {};
+  onToggleDeepThinking: () => void = () => {};
+  onRemovePendingMedia: (idx: number) => void = () => {};
+  onSubmitDraft: (text: string) => void = () => {};
+  onStopGeneration: () => void = () => {};
+
+  @State draftText: string = '';
+
+  onExternalDraftTick(): void {
+    if (this.externalDraftTick > 0) {
+      this.draftText = this.externalDraftText;
+    }
+  }
+
+  private canSendNow(): boolean {
+    if (this.streaming) {
+      return false;
+    }
+    return this.draftText.trim().length > 0 || this.pendingMedia.length > 0;
+  }
+
+  private handlePrimaryAction(): void {
+    if (this.streaming) {
+      triggerConfirmTap();
+      this.onStopGeneration();
+      return;
+    }
+    if (!this.canSendNow()) {
+      return;
+    }
+    triggerConfirmTap();
+    const textToSend: string = this.draftText.trim();
+    this.draftText = '';
+    this.onSubmitDraft(textToSend);
+  }
+
+  build() {
+    Column() {
+      Column({ space: 4 }) {
+        if (this.pendingMedia.length > 0) {
+          Scroll() {
+            Row({ space: 8 }) {
+              ForEach(this.pendingMedia, (att: MediaAttachment, idx: number) => {
+                Row({ space: 6 }) {
+                  Image(isImageAttachment(att)
+                    ? $r('app.media.ic_nav_image')
+                    : $r('app.media.ic_nav_file'))
+                    .width(13)
+                    .height(13)
+                    .fillColor(this.colors.accent)
+                  Text(att.filename.length > 0 ? att.filename : '附件')
+                    .fontSize(12)
+                    .fontColor(this.colors.fg)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .constraintSize({ maxWidth: 140 })
+                  Text('×')
+                    .fontSize(14)
+                    .fontColor(this.colors.faint)
+                    .padding({ left: 2, right: 2 })
+                    .onClick(() => {
+                      this.onRemovePendingMedia(idx);
+                    })
+                }
+                .padding({ left: 9, right: 8, top: 5, bottom: 5 })
+                .backgroundColor(this.colors.bg)
+                .borderRadius(8)
+                .border({ width: 1, color: this.colors.border })
+                .alignItems(VerticalAlign.Center)
+              }, (att: MediaAttachment, idx: number) => 'pm_' + idx.toString() + '_' + att.filename + '_' + att.url)
+            }
+            .padding({ left: 12, right: 12, top: 10, bottom: 2 })
+          }
+          .width('100%')
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+        }
+
+        TextArea({ text: this.draftText, placeholder: '给从简发消息…' })
+          .width('100%')
+          .constraintSize({ minHeight: 44, maxHeight: 118 })
+          .fontSize(15)
+          .fontColor(this.colors.fg)
+          .placeholderColor(this.colors.faint)
+          .caretColor(this.colors.accent)
+          .backgroundColor(Color.Transparent)
+          .padding({ left: 14, right: 14, top: 10, bottom: 4 })
+          .onChange((val: string) => {
+            this.draftText = val;
+          })
+
+        Row({ space: 8 }) {
+          // Left: Attachment + button (opens 2-option sheet)
+          Stack({ alignContent: Alignment.Center }) {
+            Image($r('app.media.ic_nav_plus'))
+              .width(18)
+              .height(18)
+              .fillColor(this.colors.muted)
+          }
+          .width(34)
+          .height(34)
+          .borderRadius(999)
+          .backgroundColor(this.colors.hover)
+          .onClick(() => {
+            this.onOpenAttach();
+          })
+
+          Blank()
+
+          // Right: Single Deep Thinking toggle capsule (on = 'high', off = '')
+          Row({ space: 5 }) {
+            Image($r('app.media.ic_nav_spark'))
+              .width(14)
+              .height(14)
+              .fillColor(this.deepThinkingEnabled ? this.colors.accent : this.colors.muted)
+            Text('深度思考')
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.deepThinkingEnabled ? this.colors.accent : this.colors.muted)
+          }
+          .height(32)
+          .padding({ left: 11, right: 12 })
+          .borderRadius(999)
+          .backgroundColor(this.deepThinkingEnabled ? this.colors.accentSoft : this.colors.hover)
+          .border({
+            width: 1,
+            color: this.deepThinkingEnabled ? this.colors.accent : Color.Transparent
+          })
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.onToggleDeepThinking();
+          })
+
+          // Far right: Circular Send / Stop button
+          Stack({ alignContent: Alignment.Center }) {
+            if (this.streaming) {
+              Image($r('app.media.ic_nav_stop'))
+                .width(15)
+                .height(15)
+                .fillColor(this.colors.primaryFg)
+            } else {
+              Image($r('app.media.ic_nav_send'))
+                .width(17)
+                .height(17)
+                .fillColor(this.canSendNow() ? this.colors.primaryFg : this.colors.faint)
+            }
+          }
+          .width(34)
+          .height(34)
+          .borderRadius(999)
+          .backgroundColor(this.streaming || this.canSendNow() ? this.colors.primary : this.colors.skeleton)
+          .onClick(() => {
+            this.handlePrimaryAction();
+          })
+        }
+        .width('100%')
+        .height(44)
+        .padding({ left: 10, right: 10, bottom: 6 })
+        .alignItems(VerticalAlign.Center)
+      }
+      .width('100%')
+      .backgroundColor(this.colors.surface)
+      .borderRadius(18)
+      .border({ width: 1, color: this.colors.borderStrong })
+      .shadow({
+        radius: 14,
+        color: this.colors.shadowPop,
+        offsetX: 0,
+        offsetY: 3
+      })
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, bottom: this.bottomInsetVp + 10 })
+  }
+}
+
+@Component
 export struct ChatView {
-  api: ClarvyApiClient = new ClarvyApiClient(new ClarvyStore());
+  api: ClarvyApiClient = getSharedApiClient();
   @Prop @Watch('onColorsChanged') colors: ThemeColors = resolveThemeColors('light', false);
   @Prop @Watch('onActiveSessionChanged') activeSessionId: string = '';
   @Prop bottomInsetVp: number = 0;
-  @Prop messages: ChatMessage[] = [];
+  @Link messages: ChatMessage[];
   @Prop @Watch('onMessageTickUpdated') messageTick: number = 0;
   @Prop changedMsgId: string = '';
   @Prop @Watch('onStreamingChanged') streaming: boolean = false;
   @Prop turnStatus: string = '';
   @Prop turnDetail: string = '';
-  @Prop models: ModelInfo[] = [];
+  @Link models: ModelInfo[];
   @Prop selectedModelId: string = '';
   @Prop selectedEffort: string = '';
   @Prop @Watch('onExternalModelPickerTrigger') modelPickerTick: number = 0;
@@ -3286,7 +3565,8 @@ export struct ChatView {
   @Provide('clarvy_chat_streaming') chatStreaming: boolean = false;
   @Provide('clarvy_active_session_id') providedSessionId: string = '';
 
-  @State draftText: string = '';
+  @State draftFillText: string = '';
+  @State draftFillTick: number = 0;
   @State pendingMedia: MediaAttachment[] = [];
   @State nextSuggestions: string[] = [];
   @State isAtBottom: boolean = true;
@@ -3307,6 +3587,7 @@ export struct ChatView {
   private messageDataSource: ChatMessageDataSource = new ChatMessageDataSource();
   private quickPrompts: QuickPromptCard[] = createQuickPrompts();
   private scrollTimer: number = -1;
+  private userScrolledUp: boolean = false;
   private prevFirstMsgKey: string = '';
   private messageMap: Map<string, ChatMessage> = new Map<string, ChatMessage>();
   private previewPinchBase: number = 1.0;
@@ -3397,22 +3678,28 @@ export struct ChatView {
     this.msgSignal = targetKey + '|' + this.messageTick.toString();
 
     if (switchedSession) {
+      this.userScrolledUp = false;
       this.isAtBottom = true;
     }
 
     this.refreshNextSuggestions();
-    if (this.isAtBottom) {
+    if (this.isAtBottom && !this.userScrolledUp) {
       this.scheduleScrollToBottom();
     }
   }
 
-  private scheduleScrollToBottom(): void {
+  private cancelPendingAutoScroll(): void {
     if (this.scrollTimer !== -1) {
       clearTimeout(this.scrollTimer);
+      this.scrollTimer = -1;
     }
+  }
+
+  private scheduleScrollToBottom(): void {
+    this.cancelPendingAutoScroll();
     this.scrollTimer = setTimeout(() => {
       this.scrollTimer = -1;
-      if (this.isAtBottom && this.messages.length > 0) {
+      if (this.isAtBottom && !this.userScrolledUp && this.messages.length > 0) {
         this.listScroller.scrollEdge(Edge.Bottom);
       }
     }, 45);
@@ -3420,14 +3707,30 @@ export struct ChatView {
 
   private handleListScrollIndex(_start: number, end: number): void {
     if (this.messages.length === 0) {
+      this.userScrolledUp = false;
       this.isAtBottom = true;
       return;
     }
-    this.isAtBottom = end >= this.messages.length - 1;
+    if (end < this.messages.length - 1) {
+      this.isAtBottom = false;
+    } else if (!this.userScrolledUp) {
+      this.isAtBottom = true;
+    }
+  }
+
+  private handleListWillScroll(scrollOffset: number, scrollState: ScrollState): void {
+    if ((scrollState === ScrollState.Scroll || scrollState === ScrollState.Fling) && scrollOffset < -2) {
+      this.userScrolledUp = true;
+      if (this.isAtBottom) {
+        this.isAtBottom = false;
+      }
+      this.cancelPendingAutoScroll();
+    }
   }
 
   private scrollToBottomNow(): void {
     triggerLightTap();
+    this.userScrolledUp = false;
     this.isAtBottom = true;
     this.listScroller.scrollEdge(Edge.Bottom);
   }
@@ -3681,27 +3984,21 @@ export struct ChatView {
     return this.getPhaseStatusLabel().length > 0;
   }
 
-  private canSendNow(): boolean {
-    if (this.streaming) {
-      return false;
-    }
-    return this.draftText.trim().length > 0 || this.pendingMedia.length > 0;
+  private fillComposerDraft(text: string): void {
+    this.draftFillText = text;
+    this.draftFillTick += 1;
   }
 
-  private handlePrimaryAction(): void {
+  private handleComposerSubmit(textToSend: string): void {
     if (this.streaming) {
-      triggerConfirmTap();
-      this.onStopGeneration();
       return;
     }
-    if (!this.canSendNow()) {
+    if (textToSend.length === 0 && this.pendingMedia.length === 0) {
       return;
     }
-    triggerConfirmTap();
+    this.userScrolledUp = false;
     this.isAtBottom = true;
-    const textToSend: string = this.draftText.trim();
     const mediaToSend: MediaAttachment[] = this.pendingMedia.slice();
-    this.draftText = '';
     this.pendingMedia = [];
     this.onSendMessage(textToSend, mediaToSend);
   }
@@ -3710,6 +4007,7 @@ export struct ChatView {
     if (this.streaming) {
       return;
     }
+    this.userScrolledUp = false;
     this.isAtBottom = true;
     this.onSendMessage(text, media);
   }
@@ -3807,7 +4105,7 @@ export struct ChatView {
       const uri: string = uris[i];
       const filename: string = extractFilenameFromUri(uri, forceImage);
       const mimeType: string = guessMimeTypeFromName(filename, forceImage);
-      const readRes: UriReadResult = readUriToArrayBuffer(uri);
+      const readRes: UriReadResult = await readUriToArrayBufferAsync(uri);
       if (!readRes.ok) {
         if (readRes.oversized) {
           oversizedCount += 1;
@@ -3920,7 +4218,7 @@ export struct ChatView {
     .border({ width: 1, color: this.colors.border })
     .onClick(() => {
       triggerLightTap();
-      this.draftText = card.prompt;
+      this.fillComposerDraft(card.prompt);
     })
   }
 
@@ -4396,7 +4694,11 @@ export struct ChatView {
             .onScrollIndex((start: number, end: number) => {
               this.handleListScrollIndex(start, end);
             })
+            .onWillScroll((scrollOffset: number, scrollState: ScrollState) => {
+              this.handleListWillScroll(scrollOffset, scrollState);
+            })
             .onReachEnd(() => {
+              this.userScrolledUp = false;
               this.isAtBottom = true;
             })
 
@@ -4461,7 +4763,7 @@ export struct ChatView {
                   .border({ width: 1, color: this.colors.border })
                   .onClick(() => {
                     triggerLightTap();
-                    this.draftText = chip;
+                    this.fillComposerDraft(chip);
                   })
               }, (chip: string, chipIdx: number) => 'next_' + chipIdx.toString() + '_' + chip)
             }
@@ -4474,142 +4776,30 @@ export struct ChatView {
         }
 
         // Minimal Floating Input Box: [+] + TextArea + [深度思考] + [Send/Stop]
-        Column() {
-          Column({ space: 4 }) {
-            if (this.pendingMedia.length > 0) {
-              Scroll() {
-                Row({ space: 8 }) {
-                  ForEach(this.pendingMedia, (att: MediaAttachment, idx: number) => {
-                    Row({ space: 6 }) {
-                      Image(isImageAttachment(att)
-                        ? $r('app.media.ic_nav_image')
-                        : $r('app.media.ic_nav_file'))
-                        .width(13)
-                        .height(13)
-                        .fillColor(this.colors.accent)
-                      Text(att.filename.length > 0 ? att.filename : '附件')
-                        .fontSize(12)
-                        .fontColor(this.colors.fg)
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .constraintSize({ maxWidth: 140 })
-                      Text('×')
-                        .fontSize(14)
-                        .fontColor(this.colors.faint)
-                        .padding({ left: 2, right: 2 })
-                        .onClick(() => {
-                          this.removePendingMedia(idx);
-                        })
-                    }
-                    .padding({ left: 9, right: 8, top: 5, bottom: 5 })
-                    .backgroundColor(this.colors.bg)
-                    .borderRadius(8)
-                    .border({ width: 1, color: this.colors.border })
-                    .alignItems(VerticalAlign.Center)
-                  }, (att: MediaAttachment, idx: number) => 'pm_' + idx.toString() + '_' + att.filename + '_' + att.url)
-                }
-                .padding({ left: 12, right: 12, top: 10, bottom: 2 })
-              }
-              .width('100%')
-              .scrollable(ScrollDirection.Horizontal)
-              .scrollBar(BarState.Off)
-            }
-
-            TextArea({ text: this.draftText, placeholder: '给从简发消息…' })
-              .width('100%')
-              .constraintSize({ minHeight: 44, maxHeight: 118 })
-              .fontSize(15)
-              .fontColor(this.colors.fg)
-              .placeholderColor(this.colors.faint)
-              .caretColor(this.colors.accent)
-              .backgroundColor(Color.Transparent)
-              .padding({ left: 14, right: 14, top: 10, bottom: 4 })
-              .onChange((val: string) => {
-                this.draftText = val;
-              })
-
-            Row({ space: 8 }) {
-              // Left: Attachment + button (opens 2-option sheet)
-              Stack({ alignContent: Alignment.Center }) {
-                Image($r('app.media.ic_nav_plus'))
-                  .width(18)
-                  .height(18)
-                  .fillColor(this.colors.muted)
-              }
-              .width(34)
-              .height(34)
-              .borderRadius(999)
-              .backgroundColor(this.colors.hover)
-              .onClick(() => {
-                this.openAttachSheet();
-              })
-
-              Blank()
-
-              // Right: Single Deep Thinking toggle capsule (on = 'high', off = '')
-              Row({ space: 5 }) {
-                Image($r('app.media.ic_nav_spark'))
-                  .width(14)
-                  .height(14)
-                  .fillColor(this.isDeepThinkingEnabled() ? this.colors.accent : this.colors.muted)
-                Text('深度思考')
-                  .fontSize(12.5)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.isDeepThinkingEnabled() ? this.colors.accent : this.colors.muted)
-              }
-              .height(32)
-              .padding({ left: 11, right: 12 })
-              .borderRadius(999)
-              .backgroundColor(this.isDeepThinkingEnabled() ? this.colors.accentSoft : this.colors.hover)
-              .border({
-                width: 1,
-                color: this.isDeepThinkingEnabled() ? this.colors.accent : Color.Transparent
-              })
-              .alignItems(VerticalAlign.Center)
-              .onClick(() => {
-                this.toggleDeepThinking();
-              })
-
-              // Far right: Circular Send / Stop button
-              Stack({ alignContent: Alignment.Center }) {
-                if (this.streaming) {
-                  Image($r('app.media.ic_nav_stop'))
-                    .width(15)
-                    .height(15)
-                    .fillColor(this.colors.primaryFg)
-                } else {
-                  Image($r('app.media.ic_nav_send'))
-                    .width(17)
-                    .height(17)
-                    .fillColor(this.canSendNow() ? this.colors.primaryFg : this.colors.faint)
-                }
-              }
-              .width(34)
-              .height(34)
-              .borderRadius(999)
-              .backgroundColor(this.streaming || this.canSendNow() ? this.colors.primary : this.colors.skeleton)
-              .onClick(() => {
-                this.handlePrimaryAction();
-              })
-            }
-            .width('100%')
-            .height(44)
-            .padding({ left: 10, right: 10, bottom: 6 })
-            .alignItems(VerticalAlign.Center)
+        ChatComposerBar({
+          colors: this.colors,
+          bottomInsetVp: this.bottomInsetVp,
+          streaming: this.streaming,
+          deepThinkingEnabled: this.isDeepThinkingEnabled(),
+          pendingMedia: this.pendingMedia,
+          externalDraftText: this.draftFillText,
+          externalDraftTick: this.draftFillTick,
+          onOpenAttach: () => {
+            this.openAttachSheet();
+          },
+          onToggleDeepThinking: () => {
+            this.toggleDeepThinking();
+          },
+          onRemovePendingMedia: (idx: number) => {
+            this.removePendingMedia(idx);
+          },
+          onSubmitDraft: (text: string) => {
+            this.handleComposerSubmit(text);
+          },
+          onStopGeneration: () => {
+            this.onStopGeneration();
           }
-          .width('100%')
-          .backgroundColor(this.colors.surface)
-          .borderRadius(18)
-          .border({ width: 1, color: this.colors.borderStrong })
-          .shadow({
-            radius: 14,
-            color: this.colors.shadowPop,
-            offsetX: 0,
-            offsetY: 3
-          })
-        }
-        .width('100%')
-        .padding({ left: 12, right: 12, bottom: this.bottomInsetVp + 10 })
+        })
       }
       .width('100%')
       .height('100%')

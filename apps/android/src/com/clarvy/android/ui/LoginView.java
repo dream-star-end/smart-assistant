@@ -174,7 +174,7 @@ public final class LoginView extends FrameLayout {
         brandTitleView = new TextView(ctx);
         brandTitleView.setText(R.string.app_name);
         brandTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
-        brandTitleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        brandTitleView.setTypeface(ThemePalette.FONT_SANS_BOLD);
         brandTitleView.setGravity(Gravity.CENTER);
         rootColumn.addView(brandTitleView);
 
@@ -275,7 +275,7 @@ public final class LoginView extends FrameLayout {
         errorWebActionBtn.setText("改用网页安全登录完成验证 →");
         errorWebActionBtn.setGravity(Gravity.CENTER);
         errorWebActionBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        errorWebActionBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        errorWebActionBtn.setTypeface(ThemePalette.FONT_SANS_BOLD);
         errorWebActionBtn.setPadding(dp12, ThemePalette.dp(ctx, 10), dp12, ThemePalette.dp(ctx, 10));
         errorWebActionBtn.setOnClickListener(new OnClickListener() {
             @Override
@@ -321,7 +321,7 @@ public final class LoginView extends FrameLayout {
         submitBtnLabel = new TextView(ctx);
         submitBtnLabel.setText(R.string.login_btn_submit);
         submitBtnLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
-        submitBtnLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        submitBtnLabel.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
         btnInner.addView(submitBtnLabel);
 
         // Secondary Browser OAuth / Turnstile Login Button
@@ -329,7 +329,7 @@ public final class LoginView extends FrameLayout {
         webLoginBtn.setText("网页安全登录 / 一键授权");
         webLoginBtn.setGravity(Gravity.CENTER);
         webLoginBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        webLoginBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        webLoginBtn.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
         webLoginBtn.setClickable(true);
         webLoginBtn.setOnClickListener(new OnClickListener() {
             @Override
@@ -724,7 +724,7 @@ public final class LoginView extends FrameLayout {
         TextView titleTv = new TextView(ctx);
         titleTv.setText("开发者选项");
         titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
-        titleTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        titleTv.setTypeface(ThemePalette.FONT_SANS_BOLD);
         titleTv.setTextColor(palette.fg);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
@@ -1047,7 +1047,7 @@ public final class LoginView extends FrameLayout {
         final TextView tokenSubmitLabel = new TextView(ctx);
         tokenSubmitLabel.setText(R.string.login_btn_token);
         tokenSubmitLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
-        tokenSubmitLabel.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        tokenSubmitLabel.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
         tokenSubmitLabel.setTextColor(palette.primaryFg);
         tokenBtnInner.addView(tokenSubmitLabel);
 
@@ -1162,7 +1162,7 @@ public final class LoginView extends FrameLayout {
         tv.setText(label);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         tv.setTextColor(active ? palette.accent : palette.fg);
-        tv.setTypeface(Typeface.create("sans-serif-medium", active ? Typeface.BOLD : Typeface.NORMAL));
+        tv.setTypeface(active ? ThemePalette.FONT_SANS_BOLD : ThemePalette.FONT_SANS_MEDIUM);
         row.addView(tv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
         if (active) {

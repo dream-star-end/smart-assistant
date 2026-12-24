@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { asset } from '@kit.AssetStoreKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { fileIo } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   AuthTokens,
@@ -34,10 +35,45 @@ const KEY_ACTIVE_SESSION: string = 'active_session_id';
 const KEY_CACHED_SESSIONS: string = 'cached_sessions_json';
 const KEY_CACHED_MSG_INDEX: string = 'cached_msg_index_json';
 const PREFIX_CACHED_MSG: string = 'cached_msg_';
+const KEY_PKCE_STATE: string = 'pending_pkce_state';
+const KEY_PKCE_VERIFIER: string = 'pending_pkce_verifier';
+const KEY_PKCE_ORIGIN: string = 'pending_pkce_origin';
+const KEY_PKCE_CREATED_AT: string = 'pending_pkce_created_at';
+const ASSET_ALIAS_PKCE_VERIFIER: string = 'clarvy_pkce_verifier_v1';
+const PKCE_TTL_MS: number = 15 * 60 * 1000;
 const MESSAGE_SAVE_DEBOUNCE_MS: number = 500;
 const ASSET_ALIAS_ACCESS: string = 'clarvy_access_token_v1';
 const ASSET_ALIAS_REFRESH: string = 'clarvy_refresh_token_v1';
 const ASSET_MAX_SECRET_BYTES: number = 1024;
+
+export class PendingPkceState {
+  state: string = '';
+  codeVerifier: string = '';
+  origin: string = '';
+  createdAt: number = 0;
+}
+
+function safeCacheFileId(sessionId: string): string {
+  let out: string = '';
+  let hash: number = 2166136261;
+  for (let i: number = 0; i < sessionId.length; i++) {
+    const c: number = sessionId.charCodeAt(i);
+    hash = ((hash ^ c) * 16777619) >>> 0;
+    const isSafe: boolean =
+      (c >= 48 && c <= 57) ||
+      (c >= 65 && c <= 90) ||
+      (c >= 97 && c <= 122) ||
+      c === 45 ||
+      c === 95;
+    if (out.length < 64) {
+      out += isSafe ? sessionId.charAt(i) : '_';
+    }
+  }
+  if (out.length === 0) {
+    return 's_' + hash.toString(16);
+  }
+  return out + '_' + hash.toString(16);
+}
 
 function stringToUtf8Bytes(input: string): Uint8Array {
   const bytes: number[] = [];
@@ -488,6 +524,8 @@ function dtoToMessage(dto: ChatMessageDto): ChatMessage {
 
 export class ClarvyStore {
   private prefs: preferences.Preferences | null = null;
+  private filesDir: string = '';
+  private msgCacheDirReady: boolean = false;
   private baseUrl: string = DEFAULT_BASE_URL;
   private accessToken: string = '';
   private refreshToken: string = '';
@@ -505,17 +543,110 @@ export class ClarvyStore {
   private pendingSavePayloads: Map<string, ChatMessage[]> = new Map<string, ChatMessage[]>();
   private pendingSaveTimerId: number = -1;
 
+  private getMsgCacheDir(): string {
+    return this.filesDir.length > 0 ? (this.filesDir + '/msg_cache') : '';
+  }
+
+  private getMsgCacheFilePath(sessionId: string): string {
+    const dir: string = this.getMsgCacheDir();
+    if (dir.length === 0 || sessionId.length === 0) {
+      return '';
+    }
+    return dir + '/msg_' + safeCacheFileId(sessionId) + '.json';
+  }
+
+  private async ensureMsgCacheDir(): Promise<boolean> {
+    const dir: string = this.getMsgCacheDir();
+    if (dir.length === 0) {
+      return false;
+    }
+    if (this.msgCacheDirReady) {
+      return true;
+    }
+    try {
+      await fileIo.mkdir(dir);
+      this.msgCacheDirReady = true;
+      return true;
+    } catch (_err) {
+      try {
+        if (fileIo.accessSync(dir)) {
+          this.msgCacheDirReady = true;
+          return true;
+        }
+      } catch (_accessErr) {
+        // Ignore access error
+      }
+      return false;
+    }
+  }
+
+  private async writeJsonFileAsync(filePath: string, content: string): Promise<boolean> {
+    if (filePath.length === 0) {
+      return false;
+    }
+    let f: fileIo.File | null = null;
+    try {
+      const mode: number = fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.WRITE_ONLY;
+      f = await fileIo.open(filePath, mode);
+      await fileIo.write(f.fd, content);
+      return true;
+    } catch (err) {
+      const e: BusinessError = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'writeJsonFileAsync failed: %{public}s', e.message);
+      return false;
+    } finally {
+      if (f !== null) {
+        try {
+          await fileIo.close(f);
+        } catch (_closeErr) {
+          // Ignore close errors
+        }
+      }
+    }
+  }
+
+  private async unlinkFileQuietly(filePath: string): Promise<void> {
+    if (filePath.length === 0) {
+      return;
+    }
+    try {
+      await fileIo.unlink(filePath);
+    } catch (_err) {
+      // Ignore missing file
+    }
+  }
+
+  private async clearDirFilesQuietly(dirPath: string): Promise<void> {
+    if (dirPath.length === 0) {
+      return;
+    }
+    try {
+      const entries: string[] = await fileIo.listFile(dirPath);
+      for (let i: number = 0; i < entries.length; i++) {
+        await this.unlinkFileQuietly(dirPath + '/' + entries[i]);
+      }
+    } catch (_err) {
+      // Ignore missing directory
+    }
+  }
+
   async init(context: common.UIAbilityContext): Promise<void> {
     try {
+      this.filesDir = context.filesDir !== undefined ? context.filesDir : '';
       const opts: preferences.Options = { name: PREF_NAME };
       this.prefs = await preferences.getPreferences(context, opts);
       this.baseUrl = normalizeUrl(this.readString(KEY_BASE_URL, DEFAULT_BASE_URL));
 
       const prefAccess: string = this.readString(KEY_ACCESS_TOKEN, '');
       const prefRefresh: string = this.readString(KEY_REFRESH_TOKEN, '');
-      const assetAccess: string = await this.readAssetSecret(ASSET_ALIAS_ACCESS);
-      const assetRefresh: string = await this.readAssetSecret(ASSET_ALIAS_REFRESH);
+      const assetSecrets: string[] = await Promise.all<string>([
+        this.readAssetSecret(ASSET_ALIAS_ACCESS),
+        this.readAssetSecret(ASSET_ALIAS_REFRESH)
+      ]);
+      const assetAccess: string = assetSecrets[0];
+      const assetRefresh: string = assetSecrets[1];
 
+      let prefsDirty: boolean = false;
       if (assetAccess.length > 0) {
         this.accessToken = assetAccess;
       } else {
@@ -525,8 +656,8 @@ export class ClarvyStore {
           if (migrated && this.prefs !== null) {
             try {
               await this.prefs.delete(KEY_ACCESS_TOKEN);
-              await this.prefs.flush();
-            } catch (migErr) {
+              prefsDirty = true;
+            } catch (_migErr) {
               // Ignore cleanup error
             }
           }
@@ -542,8 +673,8 @@ export class ClarvyStore {
           if (migrated && this.prefs !== null) {
             try {
               await this.prefs.delete(KEY_REFRESH_TOKEN);
-              await this.prefs.flush();
-            } catch (migErr) {
+              prefsDirty = true;
+            } catch (_migErr) {
               // Ignore cleanup error
             }
           }
@@ -595,9 +726,91 @@ export class ClarvyStore {
           this.cachedMsgIndex = [];
         }
       }
+
+      // One-time silent migration of legacy inline Preferences message payloads into filesDir/msg_cache/
+      if (this.prefs !== null && this.cachedMsgIndex.length > 0 && this.filesDir.length > 0) {
+        let migratedAny: boolean = false;
+        const dirOk: boolean = await this.ensureMsgCacheDir();
+        if (dirOk) {
+          for (let i: number = 0; i < this.cachedMsgIndex.length; i++) {
+            const sid: string = this.cachedMsgIndex[i];
+            const legacyKey: string = PREFIX_CACHED_MSG + sid;
+            const legacyJson: string = this.readString(legacyKey, '');
+            if (legacyJson.length > 0) {
+              const targetPath: string = this.getMsgCacheFilePath(sid);
+              const wrote: boolean = await this.writeJsonFileAsync(targetPath, legacyJson);
+              if (wrote) {
+                try {
+                  await this.prefs.delete(legacyKey);
+                  migratedAny = true;
+                } catch (_delErr) {
+                  // Ignore delete error
+                }
+              }
+            }
+          }
+        }
+        if (migratedAny) {
+          prefsDirty = true;
+        }
+      }
+
+      if (prefsDirty && this.prefs !== null) {
+        try {
+          await this.prefs.flush();
+        } catch (_flushErr) {
+          // Ignore flush error
+        }
+      }
+
+      // Warm active session messages asynchronously so first paint avoids sync disk read
+      const warmSid: string = this.activeSessionId.length > 0
+        ? this.activeSessionId
+        : (this.cachedSessions.length > 0 ? this.cachedSessions[0].id : '');
+      if (warmSid.length > 0) {
+        await this.preloadCachedMessagesAsync(warmSid);
+      }
     } catch (err) {
       const e: BusinessError = err as BusinessError;
       hilog.error(DOMAIN, TAG, 'init preferences failed: %{public}s', e.message);
+    }
+  }
+
+  private parseCachedMessagesJson(raw: string): ChatMessage[] {
+    if (raw.length === 0) {
+      return [];
+    }
+    try {
+      const dtos: ChatMessageDto[] = JSON.parse(raw) as ChatMessageDto[];
+      if (Array.isArray(dtos)) {
+        const list: ChatMessage[] = [];
+        for (let i: number = 0; i < dtos.length; i++) {
+          list.push(dtoToMessage(dtos[i]));
+        }
+        return list;
+      }
+    } catch (_err) {
+      return [];
+    }
+    return [];
+  }
+
+  async preloadCachedMessagesAsync(sessionId: string): Promise<void> {
+    if (sessionId.length === 0 || this.cachedMessagesMap.has(sessionId)) {
+      return;
+    }
+    const filePath: string = this.getMsgCacheFilePath(sessionId);
+    if (filePath.length > 0) {
+      try {
+        const raw: string = await fileIo.readText(filePath);
+        if (raw.length > 0) {
+          const parsed: ChatMessage[] = this.parseCachedMessagesJson(raw);
+          this.cachedMessagesMap.set(sessionId, parsed);
+          return;
+        }
+      } catch (_err) {
+        // File may not exist yet; fall through
+      }
     }
   }
 
@@ -926,6 +1139,68 @@ export class ClarvyStore {
     await this.putAndFlushString(KEY_CACHED_SESSIONS, json);
   }
 
+  async savePendingPkce(state: string, codeVerifier: string, origin: string): Promise<void> {
+    const now: number = Date.now();
+    const verifierInAsset: boolean = await this.writeAssetSecret(ASSET_ALIAS_PKCE_VERIFIER, codeVerifier);
+    if (this.prefs === null) {
+      return;
+    }
+    try {
+      await this.prefs.put(KEY_PKCE_STATE, state);
+      await this.prefs.put(KEY_PKCE_ORIGIN, origin);
+      await this.prefs.put(KEY_PKCE_CREATED_AT, now);
+      if (verifierInAsset) {
+        await this.prefs.delete(KEY_PKCE_VERIFIER);
+      } else {
+        await this.prefs.put(KEY_PKCE_VERIFIER, codeVerifier);
+      }
+      await this.prefs.flush();
+    } catch (err) {
+      const e: BusinessError = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'savePendingPkce failed: %{public}s', e.message);
+    }
+  }
+
+  async consumePendingPkce(): Promise<PendingPkceState | null> {
+    const state: string = this.readString(KEY_PKCE_STATE, '');
+    const origin: string = this.readString(KEY_PKCE_ORIGIN, '');
+    const createdAt: number = this.readNumber(KEY_PKCE_CREATED_AT, 0);
+    const prefVerifier: string = this.readString(KEY_PKCE_VERIFIER, '');
+    const assetVerifier: string = await this.readAssetSecret(ASSET_ALIAS_PKCE_VERIFIER);
+    const verifier: string = assetVerifier.length > 0 ? assetVerifier : prefVerifier;
+
+    await this.clearPendingPkce();
+
+    if (state.length === 0 || verifier.length === 0) {
+      return null;
+    }
+    if (createdAt > 0 && (Date.now() - createdAt) > PKCE_TTL_MS) {
+      return null;
+    }
+    const out: PendingPkceState = new PendingPkceState();
+    out.state = state;
+    out.codeVerifier = verifier;
+    out.origin = origin;
+    out.createdAt = createdAt;
+    return out;
+  }
+
+  async clearPendingPkce(): Promise<void> {
+    await this.removeAssetSecret(ASSET_ALIAS_PKCE_VERIFIER);
+    if (this.prefs === null) {
+      return;
+    }
+    try {
+      await this.prefs.delete(KEY_PKCE_STATE);
+      await this.prefs.delete(KEY_PKCE_VERIFIER);
+      await this.prefs.delete(KEY_PKCE_ORIGIN);
+      await this.prefs.delete(KEY_PKCE_CREATED_AT);
+      await this.prefs.flush();
+    } catch (_err) {
+      // Ignore cleanup errors
+    }
+  }
+
   getCachedMessages(sessionId: string): ChatMessage[] {
     if (sessionId.length === 0) {
       return [];
@@ -938,26 +1213,37 @@ export class ClarvyStore {
       }
       return cloned;
     }
+    const filePath: string = this.getMsgCacheFilePath(sessionId);
+    if (filePath.length > 0) {
+      try {
+        if (fileIo.accessSync(filePath)) {
+          const fileRaw: string = fileIo.readTextSync(filePath);
+          if (fileRaw.length > 0) {
+            const list: ChatMessage[] = this.parseCachedMessagesJson(fileRaw);
+            this.cachedMessagesMap.set(sessionId, list);
+            const cloned: ChatMessage[] = [];
+            for (let i: number = 0; i < list.length; i++) {
+              cloned.push(list[i].clone());
+            }
+            return cloned;
+          }
+        }
+      } catch (_fileErr) {
+        // Fallback to legacy preferences key if file read fails
+      }
+    }
     const raw: string = this.readString(PREFIX_CACHED_MSG + sessionId, '');
     if (raw.length === 0) {
       return [];
     }
-    try {
-      const dtos: ChatMessageDto[] = JSON.parse(raw) as ChatMessageDto[];
-      if (Array.isArray(dtos)) {
-        const list: ChatMessage[] = [];
-        for (let i: number = 0; i < dtos.length; i++) {
-          list.push(dtoToMessage(dtos[i]));
-        }
-        this.cachedMessagesMap.set(sessionId, list);
-        const cloned: ChatMessage[] = [];
-        for (let i: number = 0; i < list.length; i++) {
-          cloned.push(list[i].clone());
-        }
-        return cloned;
+    const list: ChatMessage[] = this.parseCachedMessagesJson(raw);
+    if (list.length > 0) {
+      this.cachedMessagesMap.set(sessionId, list);
+      const cloned: ChatMessage[] = [];
+      for (let i: number = 0; i < list.length; i++) {
+        cloned.push(list[i].clone());
       }
-    } catch (err) {
-      return [];
+      return cloned;
     }
     return [];
   }
@@ -980,7 +1266,11 @@ export class ClarvyStore {
     }, MESSAGE_SAVE_DEBOUNCE_MS);
   }
 
-  private flushScheduledMessages(): void {
+  flushScheduledMessages(): void {
+    if (this.pendingSaveTimerId !== -1) {
+      clearTimeout(this.pendingSaveTimerId);
+      this.pendingSaveTimerId = -1;
+    }
     if (this.pendingSavePayloads.size === 0) {
       return;
     }
@@ -995,6 +1285,33 @@ export class ClarvyStore {
       this.saveCachedMessages(sessionIds[i], lists[i]).catch((_err: BusinessError): void => {
         // Logged inside saveCachedMessages
       });
+    }
+  }
+
+  async deleteCachedMessages(sessionId: string): Promise<void> {
+    if (sessionId.length === 0) {
+      return;
+    }
+    this.pendingSavePayloads.delete(sessionId);
+    this.cachedMessagesMap.delete(sessionId);
+    let idxChanged: boolean = false;
+    for (let i: number = this.cachedMsgIndex.length - 1; i >= 0; i--) {
+      if (this.cachedMsgIndex[i] === sessionId) {
+        this.cachedMsgIndex.splice(i, 1);
+        idxChanged = true;
+      }
+    }
+    await this.unlinkFileQuietly(this.getMsgCacheFilePath(sessionId));
+    if (this.prefs !== null) {
+      try {
+        await this.prefs.delete(PREFIX_CACHED_MSG + sessionId);
+        if (idxChanged) {
+          await this.prefs.put(KEY_CACHED_MSG_INDEX, JSON.stringify(this.cachedMsgIndex));
+        }
+        await this.prefs.flush();
+      } catch (_err) {
+        // Ignore cleanup error
+      }
     }
   }
 
@@ -1013,35 +1330,58 @@ export class ClarvyStore {
     }
     this.cachedMessagesMap.set(sessionId, copyList);
 
-    let exists: boolean = false;
+    // True LRU: move existing sessionId to tail
+    let existingIdx: number = -1;
     for (let i: number = 0; i < this.cachedMsgIndex.length; i++) {
       if (this.cachedMsgIndex[i] === sessionId) {
-        exists = true;
+        existingIdx = i;
         break;
       }
     }
-    if (!exists) {
+    let indexChanged: boolean = false;
+    if (existingIdx >= 0) {
+      if (existingIdx !== this.cachedMsgIndex.length - 1) {
+        this.cachedMsgIndex.splice(existingIdx, 1);
+        this.cachedMsgIndex.push(sessionId);
+        indexChanged = true;
+      }
+    } else {
       this.cachedMsgIndex.push(sessionId);
+      indexChanged = true;
       while (this.cachedMsgIndex.length > 30) {
         const evicted: string | undefined = this.cachedMsgIndex.shift();
-        if (evicted !== undefined && this.prefs !== null) {
+        if (evicted !== undefined) {
           this.cachedMessagesMap.delete(evicted);
-          try {
-            await this.prefs.delete(PREFIX_CACHED_MSG + evicted);
-          } catch (err) {
-            // Ignore eviction error
+          await this.unlinkFileQuietly(this.getMsgCacheFilePath(evicted));
+          if (this.prefs !== null) {
+            try {
+              await this.prefs.delete(PREFIX_CACHED_MSG + evicted);
+            } catch (_err) {
+              // Ignore eviction error
+            }
           }
         }
       }
+    }
+
+    const payloadJson: string = JSON.stringify(dtoList);
+    let wroteToFile: boolean = false;
+    if (await this.ensureMsgCacheDir()) {
+      wroteToFile = await this.writeJsonFileAsync(this.getMsgCacheFilePath(sessionId), payloadJson);
     }
 
     if (this.prefs === null) {
       return;
     }
     try {
-      await this.prefs.put(PREFIX_CACHED_MSG + sessionId, JSON.stringify(dtoList));
-      await this.prefs.put(KEY_CACHED_MSG_INDEX, JSON.stringify(this.cachedMsgIndex));
-      await this.prefs.flush();
+      if (!wroteToFile) {
+        await this.prefs.put(PREFIX_CACHED_MSG + sessionId, payloadJson);
+        indexChanged = true;
+      }
+      if (indexChanged) {
+        await this.prefs.put(KEY_CACHED_MSG_INDEX, JSON.stringify(this.cachedMsgIndex));
+        await this.prefs.flush();
+      }
     } catch (err) {
       const e: BusinessError = err as BusinessError;
       hilog.warn(DOMAIN, TAG, 'saveCachedMessages failed: %{public}s', e.message);
@@ -1075,6 +1415,12 @@ export class ClarvyStore {
     this.cachedMessagesMap.clear();
     const oldKeys: string[] = this.cachedMsgIndex.slice();
     this.cachedMsgIndex = [];
+
+    await this.clearDirFilesQuietly(this.getMsgCacheDir());
+    if (this.filesDir.length > 0) {
+      await this.clearDirFilesQuietly(this.filesDir + '/downloads');
+    }
+
     if (this.prefs === null) {
       return;
     }
@@ -1090,4 +1436,13 @@ export class ClarvyStore {
       hilog.warn(DOMAIN, TAG, 'clearCaches failed: %{public}s', e.message);
     }
   }
+}
+
+let sharedStoreSingleton: ClarvyStore | null = null;
+
+export function getSharedStore(): ClarvyStore {
+  if (sharedStoreSingleton === null) {
+    sharedStoreSingleton = new ClarvyStore();
+  }
+  return sharedStoreSingleton;
 }

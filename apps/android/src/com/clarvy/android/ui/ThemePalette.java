@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -27,6 +28,12 @@ import android.widget.TextView;
 public final class ThemePalette {
 
     public static final Interpolator FAST_OUT_SLOW_IN = new PathInterpolator(0.22f, 1f, 0.36f, 1f);
+
+    public static final Typeface FONT_SANS_REGULAR = Typeface.create("sans-serif", Typeface.NORMAL);
+    public static final Typeface FONT_SANS_MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    public static final Typeface FONT_SANS_BOLD = Typeface.create("sans-serif-medium", Typeface.BOLD);
+    public static final Typeface FONT_MONO_REGULAR = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL);
+    public static final Typeface FONT_MONO_MEDIUM = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD);
 
     private static volatile boolean hapticEnabled = true;
 

@@ -117,7 +117,10 @@ public final class Models {
             if ("crashed".equals(lastOutcome)
                     || "executed_error".equals(lastOutcome)
                     || "not_accepted".equals(lastOutcome)) {
-                return "error";
+                if (!"SERVICE_RESTART".equalsIgnoreCase(lastErrorCode)
+                        && !"ENGINE_RESTART".equalsIgnoreCase(lastErrorCode)) {
+                    return "error";
+                }
             }
             if (unread) {
                 return "unread";
@@ -201,6 +204,7 @@ public final class Models {
         public String clientMessageId = "";
         public String role = "";
         public String text = "";
+        public String rawText = "";
         public String thinkingText = "";
         public String status = "";
         public String errorCode = "";
@@ -278,12 +282,17 @@ public final class Models {
     public static class PendingDecision {
         public String id = "";
         public String source = "";
+        public String sourceId = "";
+        public String sessionId = "";
         public String title = "";
         public String summary = "";
         public String detail = "";
+        public String riskLevel = "";
         public String status = "";
         public String targetId = "";
         public long createdAt = 0L;
+        public long expiresAt = 0L;
+        public List<String> allowedActions = new ArrayList<String>();
 
         public PendingDecision() {
         }
@@ -350,6 +359,7 @@ public final class Models {
 
     public static class LiveUnitsResult {
         public List<ChatMessage> messages = new ArrayList<ChatMessage>();
+        public List<PermissionRequestItem> permissionPrompts = new ArrayList<PermissionRequestItem>();
         public boolean openDispatch = false;
         public long resumeFrameSeq = 0L;
 

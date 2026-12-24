@@ -51,26 +51,48 @@ public final class ClarvyWebSocket {
     private static final int MAX_HTTP_HEADER_BYTES = 65536;
     private static final int MAX_HTTP_HEADER_LINES = 128;
 
-    private static final ExecutorService PONG_EXECUTOR = createPongExecutor();
+    private static final Object PONG_POOL_LOCK = new Object();
+    private static volatile ExecutorService pongExecutor;
 
-    private static ExecutorService createPongExecutor() {
-        ThreadPoolExecutor exec = new ThreadPoolExecutor(
-                0,
-                4,
-                30L,
-                TimeUnit.SECONDS,
-                new LinkedBlockingQueue<Runnable>(32),
-                new ThreadFactory() {
-                    @Override
-                    public Thread newThread(Runnable r) {
-                        Thread t = new Thread(r, "clarvy-ws-pong");
-                        t.setDaemon(true);
-                        return t;
-                    }
-                },
-                new ThreadPoolExecutor.DiscardOldestPolicy()
-        );
-        return exec;
+    private static ExecutorService getPongExecutor() {
+        ExecutorService exec = pongExecutor;
+        if (exec != null && !exec.isShutdown()) {
+            return exec;
+        }
+        synchronized (PONG_POOL_LOCK) {
+            exec = pongExecutor;
+            if (exec == null || exec.isShutdown()) {
+                exec = new ThreadPoolExecutor(
+                        0,
+                        4,
+                        30L,
+                        TimeUnit.SECONDS,
+                        new LinkedBlockingQueue<Runnable>(32),
+                        new ThreadFactory() {
+                            @Override
+                            public Thread newThread(Runnable r) {
+                                Thread t = new Thread(r, "clarvy-ws-pong");
+                                t.setDaemon(true);
+                                return t;
+                            }
+                        },
+                        new ThreadPoolExecutor.DiscardOldestPolicy()
+                );
+                pongExecutor = exec;
+            }
+            return exec;
+        }
+    }
+
+    public static void shutdownSharedPool() {
+        ExecutorService exec;
+        synchronized (PONG_POOL_LOCK) {
+            exec = pongExecutor;
+            pongExecutor = null;
+        }
+        if (exec != null) {
+            exec.shutdownNow();
+        }
     }
 
     private static final int OPCODE_CONTINUATION = 0x0;
@@ -84,6 +106,8 @@ public final class ClarvyWebSocket {
     private final Map<String, String> headers;
     private final Listener listener;
     private final SecureRandom random = new SecureRandom();
+    private final byte[] maskPool = new byte[256];
+    private int maskPoolPos = 256;
     private final Object writeLock = new Object();
     private final AtomicBoolean terminalNotified = new AtomicBoolean(false);
 
@@ -399,7 +423,7 @@ public final class ClarvyWebSocket {
                     return;
                 } else if (opcode == OPCODE_PING) {
                     final byte[] pongPayload = payload;
-                    PONG_EXECUTOR.execute(new Runnable() {
+                    getPongExecutor().execute(new Runnable() {
                         @Override
                         public void run() {
                             if (!closed && opened) {
@@ -462,8 +486,14 @@ public final class ClarvyWebSocket {
         try {
             byte[] reasonBytes = (reason != null && reason.length() > 0) ? reason.getBytes(UTF8) : new byte[0];
             if (reasonBytes.length > 123) {
-                byte[] truncated = new byte[123];
-                System.arraycopy(reasonBytes, 0, truncated, 0, 123);
+                int limit = 123;
+                while (limit > 0 && (reasonBytes[limit] & 0xC0) == 0x80) {
+                    limit--;
+                }
+                byte[] truncated = new byte[limit];
+                if (limit > 0) {
+                    System.arraycopy(reasonBytes, 0, truncated, 0, limit);
+                }
                 reasonBytes = truncated;
             }
             byte[] payload = new byte[2 + reasonBytes.length];
@@ -503,36 +533,61 @@ public final class ClarvyWebSocket {
                 return false;
             }
             try {
-                ByteArrayOutputStream header = new ByteArrayOutputStream(14);
-                header.write(0x80 | (opcode & 0x0F)); // FIN=1
+                int headerLen;
+                if (length < 126) {
+                    headerLen = 6;
+                } else if (length <= 65535) {
+                    headerLen = 8;
+                } else {
+                    headerLen = 14;
+                }
+                byte[] frame = new byte[headerLen + length];
+                int p = 0;
+                frame[p++] = (byte) (0x80 | (opcode & 0x0F)); // FIN=1
 
                 if (length < 126) {
-                    header.write(0x80 | length);
+                    frame[p++] = (byte) (0x80 | length);
                 } else if (length <= 65535) {
-                    header.write(0x80 | 126);
-                    header.write((length >> 8) & 0xFF);
-                    header.write(length & 0xFF);
+                    frame[p++] = (byte) (0x80 | 126);
+                    frame[p++] = (byte) ((length >> 8) & 0xFF);
+                    frame[p++] = (byte) (length & 0xFF);
                 } else {
-                    header.write(0x80 | 127);
+                    frame[p++] = (byte) (0x80 | 127);
                     long len64 = length & 0xFFFFFFFFL;
                     for (int shift = 56; shift >= 0; shift -= 8) {
-                        header.write((int) ((len64 >> shift) & 0xFF));
+                        frame[p++] = (byte) ((len64 >> shift) & 0xFF);
                     }
                 }
 
-                byte[] maskKey = new byte[4];
-                random.nextBytes(maskKey);
-                header.write(maskKey);
-
-                currentOut.write(header.toByteArray());
-
-                if (length > 0) {
-                    byte[] masked = new byte[length];
-                    for (int i = 0; i < length; i++) {
-                        masked[i] = (byte) (payload[offset + i] ^ maskKey[i & 3]);
-                    }
-                    currentOut.write(masked);
+                if (maskPoolPos + 4 > maskPool.length) {
+                    random.nextBytes(maskPool);
+                    maskPoolPos = 0;
                 }
+                byte m0 = maskPool[maskPoolPos++];
+                byte m1 = maskPool[maskPoolPos++];
+                byte m2 = maskPool[maskPoolPos++];
+                byte m3 = maskPool[maskPoolPos++];
+                frame[p++] = m0;
+                frame[p++] = m1;
+                frame[p++] = m2;
+                frame[p++] = m3;
+
+                int i = 0;
+                int limit4 = length & ~3;
+                while (i < limit4) {
+                    frame[p + i] = (byte) (payload[offset + i] ^ m0);
+                    frame[p + i + 1] = (byte) (payload[offset + i + 1] ^ m1);
+                    frame[p + i + 2] = (byte) (payload[offset + i + 2] ^ m2);
+                    frame[p + i + 3] = (byte) (payload[offset + i + 3] ^ m3);
+                    i += 4;
+                }
+                while (i < length) {
+                    byte mk = (i & 3) == 0 ? m0 : ((i & 3) == 1 ? m1 : ((i & 3) == 2 ? m2 : m3));
+                    frame[p + i] = (byte) (payload[offset + i] ^ mk);
+                    i++;
+                }
+
+                currentOut.write(frame);
                 currentOut.flush();
                 return true;
             } catch (IOException e) {
@@ -606,25 +661,50 @@ public final class ClarvyWebSocket {
         if (statusLine == null) {
             return 0;
         }
-        String[] parts = statusLine.trim().split("\\s+");
-        if (parts.length >= 2 && parts[0].toUpperCase(Locale.US).startsWith("HTTP/")) {
-            try {
-                return Integer.parseInt(parts[1]);
-            } catch (NumberFormatException ignored) {
-            }
+        String trimmed = statusLine.trim();
+        int n = trimmed.length();
+        int sp1 = 0;
+        while (sp1 < n && trimmed.charAt(sp1) > ' ') {
+            sp1++;
         }
-        return 0;
+        if (sp1 < 5 || !trimmed.regionMatches(true, 0, "HTTP/", 0, 5)) {
+            return 0;
+        }
+        int p = sp1;
+        while (p < n && trimmed.charAt(p) <= ' ') {
+            p++;
+        }
+        int start = p;
+        while (p < n && trimmed.charAt(p) > ' ') {
+            p++;
+        }
+        if (p <= start) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(trimmed.substring(start, p));
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
     }
 
     private static boolean headerContainsToken(String headerVal, String expectedTokenLower) {
         if (headerVal == null || headerVal.length() == 0) {
             return false;
         }
-        String[] parts = headerVal.split(",");
-        for (int i = 0; i < parts.length; i++) {
-            if (expectedTokenLower.equals(parts[i].trim().toLowerCase(Locale.US))) {
+        int n = headerVal.length();
+        int start = 0;
+        while (start <= n) {
+            int comma = headerVal.indexOf(',', start);
+            int end = comma >= 0 ? comma : n;
+            String tok = headerVal.substring(start, end).trim();
+            if (expectedTokenLower.equalsIgnoreCase(tok)) {
                 return true;
             }
+            if (comma < 0) {
+                break;
+            }
+            start = comma + 1;
         }
         return false;
     }

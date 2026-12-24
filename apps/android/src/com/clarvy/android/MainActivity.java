@@ -45,6 +45,7 @@ import com.clarvy.android.model.Models;
 import com.clarvy.android.net.AuthImageLoader;
 import com.clarvy.android.net.ChatStreamController;
 import com.clarvy.android.net.ClarvyApiClient;
+import com.clarvy.android.net.ClarvyWebSocket;
 import com.clarvy.android.notify.LocalNotifier;
 import com.clarvy.android.storage.ClarvyShareProvider;
 import com.clarvy.android.storage.ClarvyStore;
@@ -67,6 +68,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
 
 /**
  * Top-level single-Activity orchestrator for Clarvy (从简) Android app.
@@ -90,7 +94,19 @@ public class MainActivity extends Activity {
     private static final int PAGE_EXPLORE = 2;
     private static final int PAGE_SETTINGS = 3;
 
+    private static final String STATE_ACTIVE_SESSION_ID = "clarvy_state_active_session_id";
+    private static final String STATE_ACTIVE_PAGE = "clarvy_state_active_page";
+    private static final String STATE_PENDING_CAMERA_PATH = "clarvy_state_pending_camera_path";
+
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService uploadExecutor = Executors.newSingleThreadExecutor(new ThreadFactory() {
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "clarvy-upload-seq");
+            t.setDaemon(true);
+            return t;
+        }
+    });
 
     private ClarvyStore store;
     private ClarvyApiClient api;
@@ -204,13 +220,71 @@ public class MainActivity extends Activity {
         setContentView(rootContainer);
         installWindowInsetsController();
 
+        int restoredPage = PAGE_CHAT;
+        if (savedInstanceState != null) {
+            String savedSid = savedInstanceState.getString(STATE_ACTIVE_SESSION_ID, "");
+            if (savedSid != null && !savedSid.trim().isEmpty()) {
+                activeSessionId = savedSid.trim();
+            }
+            restoredPage = savedInstanceState.getInt(STATE_ACTIVE_PAGE, PAGE_CHAT);
+            String savedCamPath = savedInstanceState.getString(STATE_PENDING_CAMERA_PATH, "");
+            if (savedCamPath != null && !savedCamPath.trim().isEmpty()) {
+                pendingCameraFile = new File(savedCamPath);
+            }
+        }
+
         if (store.hasSession()) {
             showMainWorkspace();
+            if (restoredPage != PAGE_CHAT && restoredPage >= PAGE_CHAT && restoredPage <= PAGE_SETTINGS) {
+                navigateToPage(restoredPage);
+            }
         } else {
             showLoginView();
         }
         LocalNotifier.ensureChannels(this);
+        pruneStaleSharedMediaAsync();
         handleIncomingIntent(getIntent());
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (outState != null) {
+            if (activeSessionId != null && !activeSessionId.isEmpty()) {
+                outState.putString(STATE_ACTIVE_SESSION_ID, activeSessionId);
+            }
+            outState.putInt(STATE_ACTIVE_PAGE, activePage);
+            if (pendingCameraFile != null) {
+                outState.putString(STATE_PENDING_CAMERA_PATH, pendingCameraFile.getAbsolutePath());
+            }
+        }
+    }
+
+    private void pruneStaleSharedMediaAsync() {
+        final Context appCtx = getApplicationContext();
+        uploadExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    File cacheDir = appCtx.getCacheDir();
+                    if (cacheDir == null) return;
+                    File sharedDir = new File(cacheDir, "shared_media");
+                    if (!sharedDir.isDirectory()) return;
+                    File[] files = sharedDir.listFiles();
+                    if (files == null) return;
+                    long cutoff = System.currentTimeMillis() - (24L * 60L * 60L * 1000L);
+                    String activeCamPath = pendingCameraFile != null ? pendingCameraFile.getAbsolutePath() : "";
+                    for (int i = 0; i < files.length; i++) {
+                        File f = files[i];
+                        if (f != null && f.isFile() && f.lastModified() < cutoff
+                                && !f.getAbsolutePath().equals(activeCamPath)) {
+                            f.delete();
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        });
     }
 
     @Override
@@ -218,6 +292,14 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleIncomingIntent(intent);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (drawer != null) {
+            drawer.setAnimationsPaused(false);
+        }
     }
 
     @Override
@@ -230,11 +312,17 @@ public class MainActivity extends Activity {
         if (stream != null && store != null && store.hasSession()) {
             stream.onAppForeground();
         }
+        if (workbenchScreen != null) {
+            workbenchScreen.onHostResume();
+        }
     }
 
     @Override
     protected void onPause() {
         isAppInForeground = false;
+        if (workbenchScreen != null) {
+            workbenchScreen.onHostPause();
+        }
         super.onPause();
     }
 
@@ -768,6 +856,13 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onInvalidateSignedMediaUrl(String path) {
+                if (api != null) {
+                    api.invalidateSignedMediaCache(path);
+                }
+            }
+
+            @Override
             public void onOpenOrDownloadMedia(Models.MediaAttachment att, String resolvedUrl) {
                 openOrDownloadMediaFile(att, resolvedUrl);
             }
@@ -846,12 +941,54 @@ public class MainActivity extends Activity {
 
             @Override
             public void onServerChanged(String newBaseUrl) {
+                sessionLoadSeq++;
+                sessionSearchSeq++;
+                stream.resetAll();
+                store.clearCaches();
+                api.clearSignedMediaCache();
+                if (authImageLoader != null) {
+                    authImageLoader.clearCache();
+                }
+                if (chatScreen != null) {
+                    chatScreen.clearTransientCaches();
+                    chatScreen.setMessages(new ArrayList<Models.ChatMessage>(), false);
+                }
+                try {
+                    CookieManager cm = CookieManager.getInstance();
+                    cm.removeAllCookies(null);
+                    cm.flush();
+                } catch (Exception ignored) {
+                }
+                sessions.clear();
+                projects.clear();
+                knownServerSessionIds.clear();
+                streamingSessionIds.clear();
+                sessionsNextCursor = 0L;
+                sessionsHasMore = false;
+                sessionsLoadingMore = false;
+                activeSessionId = "";
+                pendingApprovalCount = 0;
                 store.setBaseUrl(newBaseUrl);
-                stream.disconnect();
+                if (drawer != null) {
+                    drawer.setData(sessions, projects, activeSessionId);
+                }
                 stream.connect();
                 bootstrapRemoteData();
                 if (workbenchInitialized && workbenchScreen != null) {
                     workbenchScreen.reloadWithAuth();
+                }
+            }
+
+            @Override
+            public void onClearImageCache() {
+                if (api != null) {
+                    api.clearSignedMediaCache();
+                }
+                if (authImageLoader != null) {
+                    authImageLoader.clearCache();
+                }
+                if (chatScreen != null) {
+                    chatScreen.clearTransientCaches();
                 }
             }
 
@@ -1050,7 +1187,7 @@ public class MainActivity extends Activity {
         topTitleView.setEllipsize(TextUtils.TruncateAt.END);
         topTitleView.setGravity(Gravity.CENTER);
         topTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
-        topTitleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        topTitleView.setTypeface(ThemePalette.FONT_SANS_BOLD);
         titleCluster.addView(topTitleView, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
@@ -1121,7 +1258,7 @@ public class MainActivity extends Activity {
         pendingBannerText.setSingleLine(true);
         pendingBannerText.setEllipsize(TextUtils.TruncateAt.END);
         pendingBannerText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        pendingBannerText.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        pendingBannerText.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
         pendingBanner.addView(pendingBannerText, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
     }
@@ -1181,7 +1318,14 @@ public class MainActivity extends Activity {
 
         if (chatScreen != null) chatScreen.setVisibility(page == PAGE_CHAT ? View.VISIBLE : View.GONE);
         if (tasksScreen != null) tasksScreen.setVisibility(page == PAGE_REMINDERS ? View.VISIBLE : View.GONE);
-        if (workbenchScreen != null) workbenchScreen.setVisibility(page == PAGE_EXPLORE ? View.VISIBLE : View.GONE);
+        if (workbenchScreen != null) {
+            workbenchScreen.setVisibility(page == PAGE_EXPLORE ? View.VISIBLE : View.GONE);
+            if (page == PAGE_EXPLORE) {
+                workbenchScreen.onHostResume();
+            } else {
+                workbenchScreen.onHostPause();
+            }
+        }
         if (settingsScreen != null) settingsScreen.setVisibility(page == PAGE_SETTINGS ? View.VISIBLE : View.GONE);
 
         updateChatTopBarState();
@@ -1301,11 +1445,6 @@ public class MainActivity extends Activity {
             public void onStreamingTextDelta(String sessionId, String msgId, String thinkingText, String rawText) {
                 if (activeSessionId.equals(sessionId) && chatScreen != null) {
                     chatScreen.updateStreamingMessage(msgId, thinkingText, rawText);
-                    long now = System.currentTimeMillis();
-                    if (now - lastDeltaCacheScheduleMs >= 1500L) {
-                        lastDeltaCacheScheduleMs = now;
-                        store.saveCachedMessagesAsync(sessionId, chatScreen.getMessagesSnapshot(), false);
-                    }
                 }
             }
 
@@ -1361,7 +1500,7 @@ public class MainActivity extends Activity {
                 String raw = (message != null && !message.trim().isEmpty())
                         ? message.trim()
                         : ((title != null && !title.trim().isEmpty()) ? title.trim() : "");
-                Toast.makeText(MainActivity.this, HumanCopy.friendlyError(0, "", raw), Toast.LENGTH_LONG).show();
+                Toast.makeText(MainActivity.this, HumanCopy.friendlyError(0, "NOTICE", raw), Toast.LENGTH_LONG).show();
             }
 
             @Override
@@ -1632,19 +1771,52 @@ public class MainActivity extends Activity {
             return;
         }
 
-        List<Models.ChatMessage> initial;
         if (memSnapshot != null && !memSnapshot.isEmpty()) {
-            initial = memSnapshot;
+            stream.setActiveSession(sessionId, memSnapshot);
+            if (chatScreen != null) {
+                chatScreen.setMessages(memSnapshot, stream.isStreaming(sessionId));
+            }
+            updateChatTopBarState();
+            updateMenuRunningDot();
         } else {
-            List<Models.ChatMessage> cached = store.getCachedMessages(sessionId);
-            initial = cached != null ? cached : new ArrayList<Models.ChatMessage>();
+            List<Models.ChatMessage> memCached = store.getCachedMessagesFromMemory(sessionId);
+            if (memCached != null) {
+                stream.setActiveSession(sessionId, memCached);
+                if (chatScreen != null) {
+                    chatScreen.setMessages(memCached, stream.isStreaming(sessionId));
+                }
+                updateChatTopBarState();
+                updateMenuRunningDot();
+            } else {
+                // Zero main-thread disk JSON stall during drawer close animation
+                stream.setActiveSession(sessionId, new ArrayList<Models.ChatMessage>());
+                if (chatScreen != null) {
+                    chatScreen.setMessages(new ArrayList<Models.ChatMessage>(), false);
+                }
+                updateChatTopBarState();
+                updateMenuRunningDot();
+                store.getCachedMessagesAsync(sessionId, mainHandler, new ClarvyStore.MessagesCallback() {
+                    @Override
+                    public void onLoaded(List<Models.ChatMessage> cached) {
+                        if (seq != sessionLoadSeq || !activeSessionId.equals(sessionId)) {
+                            return;
+                        }
+                        if (stream.isStreaming(sessionId)) {
+                            return;
+                        }
+                        if (cached != null && !cached.isEmpty()) {
+                            List<Models.ChatMessage> cur = chatScreen != null ? chatScreen.getMessagesSnapshot() : null;
+                            if (cur == null || cur.isEmpty()) {
+                                stream.setActiveSession(sessionId, cached);
+                                if (chatScreen != null) {
+                                    chatScreen.setMessages(cached, false);
+                                }
+                            }
+                        }
+                    }
+                });
+            }
         }
-        stream.setActiveSession(sessionId, initial);
-        if (chatScreen != null) {
-            chatScreen.setMessages(initial, stream.isStreaming(sessionId));
-        }
-        updateChatTopBarState();
-        updateMenuRunningDot();
 
         if (fetchRemote || knownServerSessionIds.contains(sessionId)) {
             loadSessionHistoryFromServer(sessionId, seq);
@@ -1676,7 +1848,10 @@ public class MainActivity extends Activity {
                 store.saveCachedMessagesAsync(sessionId, data, true);
                 stream.setActiveSession(sessionId, data);
                 if (chatScreen != null) {
-                    chatScreen.setMessages(data, false);
+                    List<Models.ChatMessage> cur = chatScreen.getMessagesSnapshot();
+                    if (!isMessageListEquivalent(cur, data)) {
+                        chatScreen.setMessages(data, false);
+                    }
                 }
                 // Auto-hydrate live units for in-flight running sessions
                 if (isSessionRunning(sessionId)) {
@@ -1692,6 +1867,44 @@ public class MainActivity extends Activity {
                 }
             }
         });
+    }
+
+    private static boolean isMessageListEquivalent(List<Models.ChatMessage> a, List<Models.ChatMessage> b) {
+        if (a == b) {
+            return true;
+        }
+        if (a == null || b == null || a.size() != b.size()) {
+            return false;
+        }
+        if (a.isEmpty()) {
+            return true;
+        }
+        Models.ChatMessage aFirst = a.get(0);
+        Models.ChatMessage bFirst = b.get(0);
+        Models.ChatMessage aLast = a.get(a.size() - 1);
+        Models.ChatMessage bLast = b.get(b.size() - 1);
+        if (aFirst == null || bFirst == null || aLast == null || bLast == null) {
+            return false;
+        }
+        return safeEq(aFirst.id, bFirst.id)
+                && safeEq(aLast.id, bLast.id)
+                && safeEq(aLast.status, bLast.status)
+                && safeEq(aLast.errorCode, bLast.errorCode)
+                && safeLen(aLast.text) == safeLen(bLast.text)
+                && safeLen(aLast.thinkingText) == safeLen(bLast.thinkingText)
+                && aLast.tools.size() == bLast.tools.size()
+                && aLast.media.size() == bLast.media.size()
+                && (aLast.permission == null) == (bLast.permission == null);
+    }
+
+    private static boolean safeEq(String x, String y) {
+        String sx = x != null ? x : "";
+        String sy = y != null ? y : "";
+        return sx.equals(sy);
+    }
+
+    private static int safeLen(String x) {
+        return x != null ? x.length() : 0;
     }
 
     private void hydrateRunningSessionFromServer(final String sessionId, final long seq) {
@@ -2111,12 +2324,24 @@ public class MainActivity extends Activity {
 
     private void uploadLocalFile(final File file, final String mime) {
         Toast.makeText(this, "正在上传照片…", Toast.LENGTH_SHORT).show();
-        new Thread(new Runnable() {
+        if (uploadExecutor.isShutdown()) {
+            return;
+        }
+        uploadExecutor.execute(new Runnable() {
             @Override
             public void run() {
-                FileInputStream fis = null;
                 try {
+                    if (file == null || !file.isFile() || file.length() <= 0L) {
+                        mainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                Toast.makeText(MainActivity.this, "读取照片失败", Toast.LENGTH_SHORT).show();
+                            }
+                        });
+                        return;
+                    }
                     if (file.length() > MAX_UPLOAD_BYTES) {
+                        file.delete();
                         mainHandler.post(new Runnable() {
                             @Override
                             public void run() {
@@ -2125,18 +2350,11 @@ public class MainActivity extends Activity {
                         });
                         return;
                     }
-                    fis = new FileInputStream(file);
-                    ByteArrayOutputStream out = new ByteArrayOutputStream();
-                    byte[] buf = new byte[8192];
-                    int read;
-                    while ((read = fis.read(buf)) != -1) {
-                        out.write(buf, 0, read);
-                    }
-                    final byte[] bytes = out.toByteArray();
                     final String fname = file.getName();
-                    api.uploadFile(fname, mime, bytes, new ClarvyApiClient.Callback<Models.MediaAttachment>() {
+                    api.uploadFileFromFile(file, fname, mime, new ClarvyApiClient.Callback<Models.MediaAttachment>() {
                         @Override
                         public void onSuccess(Models.MediaAttachment att) {
+                            file.delete();
                             if (att != null && chatScreen != null) {
                                 if (att.filename == null || att.filename.isEmpty()) {
                                     att.filename = fname;
@@ -2148,33 +2366,33 @@ public class MainActivity extends Activity {
 
                         @Override
                         public void onError(int statusCode, String code, String message) {
+                            file.delete();
                             Toast.makeText(MainActivity.this,
                                     "上传失败：" + HumanCopy.friendlyError(statusCode, code, message),
                                     Toast.LENGTH_LONG).show();
                         }
                     });
                 } catch (Exception e) {
+                    if (file != null) {
+                        file.delete();
+                    }
                     mainHandler.post(new Runnable() {
                         @Override
                         public void run() {
                             Toast.makeText(MainActivity.this, "读取照片失败", Toast.LENGTH_SHORT).show();
                         }
                     });
-                } finally {
-                    if (fis != null) {
-                        try {
-                            fis.close();
-                        } catch (Exception ignored) {
-                        }
-                    }
                 }
             }
-        }).start();
+        });
     }
 
     private void uploadCapturedBitmap(final Bitmap bitmap) {
         Toast.makeText(this, "正在上传照片…", Toast.LENGTH_SHORT).show();
-        new Thread(new Runnable() {
+        if (uploadExecutor.isShutdown()) {
+            return;
+        }
+        uploadExecutor.execute(new Runnable() {
             @Override
             public void run() {
                 try {
@@ -2210,14 +2428,18 @@ public class MainActivity extends Activity {
                     });
                 }
             }
-        }).start();
+        });
     }
 
     private void uploadPickedFile(final Uri uri) {
         Toast.makeText(this, "正在上传附件…", Toast.LENGTH_SHORT).show();
-        new Thread(new Runnable() {
+        if (uploadExecutor.isShutdown()) {
+            return;
+        }
+        uploadExecutor.execute(new Runnable() {
             @Override
             public void run() {
+                File stagedFile = null;
                 try {
                     ContentResolver cr = getContentResolver();
                     final String filename = resolveDisplayName(cr, uri);
@@ -2225,8 +2447,11 @@ public class MainActivity extends Activity {
                     if (mime == null || mime.trim().isEmpty()) {
                         mime = "application/octet-stream";
                     }
-                    final byte[] bytes = readUriBytesJava8(cr, uri, MAX_UPLOAD_BYTES);
-                    if (bytes == null) {
+                    File sharedDir = ClarvyShareProvider.getSharedDir(MainActivity.this);
+                    stagedFile = new File(sharedDir, "upload_" + System.currentTimeMillis() + "_" + UUID.randomUUID().toString().substring(0, 8) + ".tmp");
+                    boolean copied = copyUriToFileBounded(cr, uri, stagedFile, MAX_UPLOAD_BYTES);
+                    if (!copied) {
+                        stagedFile.delete();
                         mainHandler.post(new Runnable() {
                             @Override
                             public void run() {
@@ -2235,10 +2460,12 @@ public class MainActivity extends Activity {
                         });
                         return;
                     }
+                    final File fileToDelete = stagedFile;
                     final String finalMime = mime;
-                    api.uploadFile(filename, finalMime, bytes, new ClarvyApiClient.Callback<Models.MediaAttachment>() {
+                    api.uploadFileFromFile(stagedFile, filename, finalMime, new ClarvyApiClient.Callback<Models.MediaAttachment>() {
                         @Override
                         public void onSuccess(Models.MediaAttachment att) {
+                            fileToDelete.delete();
                             if (att != null && chatScreen != null) {
                                 if (att.filename == null || att.filename.isEmpty()) {
                                     att.filename = filename;
@@ -2250,12 +2477,16 @@ public class MainActivity extends Activity {
 
                         @Override
                         public void onError(int statusCode, String code, String message) {
+                            fileToDelete.delete();
                             Toast.makeText(MainActivity.this,
                                     "上传失败：" + HumanCopy.friendlyError(statusCode, code, message),
                                     Toast.LENGTH_LONG).show();
                         }
                     });
                 } catch (final Exception e) {
+                    if (stagedFile != null) {
+                        stagedFile.delete();
+                    }
                     mainHandler.post(new Runnable() {
                         @Override
                         public void run() {
@@ -2264,7 +2495,51 @@ public class MainActivity extends Activity {
                     });
                 }
             }
-        }).start();
+        });
+    }
+
+    private static boolean copyUriToFileBounded(ContentResolver cr, Uri uri, File dst, int maxBytes) {
+        InputStream in = null;
+        FileOutputStream fos = null;
+        boolean ok = false;
+        try {
+            in = cr.openInputStream(uri);
+            if (in == null) {
+                return false;
+            }
+            fos = new FileOutputStream(dst);
+            byte[] buf = new byte[16384];
+            int total = 0;
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                total += n;
+                if (total > maxBytes) {
+                    return false;
+                }
+                fos.write(buf, 0, n);
+            }
+            fos.flush();
+            ok = total > 0;
+            return ok;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (fos != null) {
+                try {
+                    fos.close();
+                } catch (Exception ignored) {
+                }
+            }
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (Exception ignored) {
+                }
+            }
+            if (!ok && dst != null && dst.exists()) {
+                dst.delete();
+            }
+        }
     }
 
     private String resolveDisplayName(ContentResolver cr, Uri uri) {
@@ -2323,8 +2598,10 @@ public class MainActivity extends Activity {
         sessionLoadSeq++;
         sessionSearchSeq++;
         cancelPendingWebFileChooser();
-        stream.disconnect();
+        stream.resetAll();
         store.clearAuth();
+        store.clearCaches();
+        api.clearSignedMediaCache();
         try {
             CookieManager cm = CookieManager.getInstance();
             cm.removeAllCookies(null);
@@ -2334,9 +2611,14 @@ public class MainActivity extends Activity {
         if (authImageLoader != null) {
             authImageLoader.clearCache();
         }
+        if (chatScreen != null) {
+            chatScreen.clearTransientCaches();
+            chatScreen.setMessages(new ArrayList<Models.ChatMessage>(), false);
+        }
         sessions.clear();
         projects.clear();
         knownServerSessionIds.clear();
+        streamingSessionIds.clear();
         sessionsNextCursor = 0L;
         sessionsHasMore = false;
         sessionsLoadingMore = false;
@@ -2355,15 +2637,24 @@ public class MainActivity extends Activity {
             workbenchScreen.destroyWebView();
             workbenchScreen = null;
         }
-        chatScreen = null;
+        if (chatScreen != null) {
+            chatScreen.shutdown();
+            chatScreen = null;
+        }
+        if (settingsScreen != null) {
+            settingsScreen.shutdown();
+            settingsScreen = null;
+        }
         tasksScreen = null;
-        settingsScreen = null;
         workspaceRoot = null;
     }
 
     @Override
     protected void onStop() {
         super.onStop();
+        if (drawer != null) {
+            drawer.setAnimationsPaused(true);
+        }
         if (store != null && chatScreen != null && activeSessionId != null && !activeSessionId.isEmpty()) {
             List<Models.ChatMessage> snap = chatScreen.getMessagesSnapshot();
             if (!snap.isEmpty()) {
@@ -2409,13 +2700,22 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         unregisterNetworkCallbackSafe();
         cancelPendingWebFileChooser();
+        mainHandler.removeCallbacksAndMessages(null);
+        uploadExecutor.shutdownNow();
         if (stream != null) {
-            stream.disconnect();
+            stream.shutdown();
         }
         teardownWorkspaceViews();
+        if (authImageLoader != null) {
+            authImageLoader.shutdown();
+        }
         if (api != null) {
             api.shutdown();
         }
+        if (store != null) {
+            store.shutdown();
+        }
+        ClarvyWebSocket.shutdownSharedPool();
         super.onDestroy();
     }
 

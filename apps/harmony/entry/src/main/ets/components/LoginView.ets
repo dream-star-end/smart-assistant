@@ -1,14 +1,16 @@
 import { common, Want } from '@kit.AbilityKit';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { promptAction } from '@kit.ArkUI';
 import {
   defaultServerPresets,
   HealthResult,
+  PublicConfig,
   ServerPreset,
   UserProfile
 } from '../model/Models';
-import { ClarvyStore } from '../storage/ClarvyStore';
-import { ApiResult, ClarvyApiClient } from '../net/ClarvyApiClient';
+import { ClarvyStore, getSharedStore, PendingPkceState } from '../storage/ClarvyStore';
+import { ApiResult, ClarvyApiClient, getSharedApiClient } from '../net/ClarvyApiClient';
 import { resolveThemeColors, ThemeColors } from '../theme/ThemePalette';
 import { humanizeError, serverDisplayName } from '../utils/HumanCopy';
 import { triggerConfirmTap, triggerLightTap } from '../utils/Haptics';
@@ -18,13 +20,22 @@ import {
   NATIVE_AUTH_REDIRECT_URI,
   parseAuthCallbackUri,
   ParsedAuthCallback,
-  PkcePair
+  PkcePair,
+  setSecureRandomProvider
 } from '../utils/PkceAuth';
+
+function ensureLoginCsprng(): void {
+  setSecureRandomProvider((count: number): Uint8Array => {
+    const rand: cryptoFramework.Random = cryptoFramework.createRandom();
+    const blob: cryptoFramework.DataBlob = rand.generateRandomSync(count);
+    return blob.data;
+  });
+}
 
 @Component
 export struct LoginView {
-  api: ClarvyApiClient = new ClarvyApiClient(new ClarvyStore());
-  store: ClarvyStore = new ClarvyStore();
+  api: ClarvyApiClient = getSharedApiClient();
+  store: ClarvyStore = getSharedStore();
   @Prop colors: ThemeColors = resolveThemeColors('light', false);
   @Prop topInsetVp: number = 0;
   @Prop bottomInsetVp: number = 0;
@@ -52,14 +63,29 @@ export struct LoginView {
 
   private healthSeq: number = 0;
   private logoTapTimes: number[] = [];
+  private publicConfigCache: PublicConfig | null = null;
 
   aboutToAppear(): void {
+    ensureLoginCsprng();
     const savedUrl: string = this.store.getBaseUrl();
     if (savedUrl.length > 0) {
       this.serverUrl = savedUrl;
     }
     this.customServerExpanded = !this.isPresetUrl(this.serverUrl);
+    this.fetchPublicConfigSilent(this.serverUrl);
     this.consumePendingAuthCallback();
+  }
+
+  private fetchPublicConfigSilent(rawUrl: string): void {
+    const target: string = this.api.normalizeOrigin(rawUrl);
+    if (target.length === 0) {
+      return;
+    }
+    this.api.fetchPublicConfig(target).then((res: ApiResult<PublicConfig>) => {
+      if (res.ok && res.data !== null) {
+        this.publicConfigCache = res.data;
+      }
+    }).catch(() => {});
   }
 
   onAuthCallbackTick(): void {
@@ -101,16 +127,24 @@ export struct LoginView {
       return;
     }
     triggerConfirmTap();
+    ensureLoginCsprng();
     this.errorMessage = '';
     this.errorNeedsWebAuth = false;
     const pkce: PkcePair = generatePkcePair(targetUrl);
     AppStorage.setOrCreate<string>('clarvy_pkce_state', pkce.state);
     AppStorage.setOrCreate<string>('clarvy_pkce_verifier', pkce.codeVerifier);
     AppStorage.setOrCreate<string>('clarvy_pkce_origin', targetUrl);
-    const authorizeUrl: string = buildNativeAuthorizeUrl(targetUrl, pkce);
-    if (this.openExternalUrl(authorizeUrl)) {
-      promptAction.showToast({ message: '已在浏览器中打开网页安全登录，完成后将自动返回', duration: 2400 });
-    }
+    this.store.savePendingPkce(pkce.state, pkce.codeVerifier, targetUrl).then((): void => {
+      const authorizeUrl: string = buildNativeAuthorizeUrl(targetUrl, pkce);
+      if (this.openExternalUrl(authorizeUrl)) {
+        promptAction.showToast({ message: '已在浏览器中打开网页安全登录，完成后将自动返回', duration: 2400 });
+      }
+    }).catch((): void => {
+      const authorizeUrl: string = buildNativeAuthorizeUrl(targetUrl, pkce);
+      if (this.openExternalUrl(authorizeUrl)) {
+        promptAction.showToast({ message: '已在浏览器中打开网页安全登录，完成后将自动返回', duration: 2400 });
+      }
+    });
   }
 
   private handleOpenWebRegisterOrReset(mode: string): void {
@@ -127,7 +161,7 @@ export struct LoginView {
     this.openExternalUrl(targetUrl + '/');
   }
 
-  private consumePendingAuthCallback(): void {
+  private async consumePendingAuthCallback(): Promise<void> {
     const rawUri: string | undefined = AppStorage.get<string>('clarvy_auth_callback_uri');
     if (rawUri === undefined || rawUri.trim().length === 0) {
       return;
@@ -138,14 +172,28 @@ export struct LoginView {
       this.errorMessage = '网页登录回调参数无效，请重新尝试网页登录';
       return;
     }
-    const expectedState: string | undefined = AppStorage.get<string>('clarvy_pkce_state');
-    const codeVerifier: string | undefined = AppStorage.get<string>('clarvy_pkce_verifier');
-    const savedOrigin: string | undefined = AppStorage.get<string>('clarvy_pkce_origin');
+    const memState: string | undefined = AppStorage.get<string>('clarvy_pkce_state');
+    const memVerifier: string | undefined = AppStorage.get<string>('clarvy_pkce_verifier');
+    const memOrigin: string | undefined = AppStorage.get<string>('clarvy_pkce_origin');
+    let expectedState: string = memState !== undefined ? memState : '';
+    let codeVerifier: string = memVerifier !== undefined ? memVerifier : '';
+    let savedOrigin: string = memOrigin !== undefined ? memOrigin : '';
     AppStorage.setOrCreate<string>('clarvy_pkce_state', '');
     AppStorage.setOrCreate<string>('clarvy_pkce_verifier', '');
     AppStorage.setOrCreate<string>('clarvy_pkce_origin', '');
 
-    if (expectedState === undefined || expectedState.length === 0 || parsed.state !== expectedState) {
+    if (expectedState.length === 0 || codeVerifier.length === 0) {
+      const persisted: PendingPkceState | null = await this.store.consumePendingPkce();
+      if (persisted !== null) {
+        expectedState = persisted.state;
+        codeVerifier = persisted.codeVerifier;
+        savedOrigin = persisted.origin;
+      }
+    } else {
+      this.store.clearPendingPkce().catch(() => {});
+    }
+
+    if (expectedState.length === 0 || parsed.state !== expectedState) {
       this.errorMessage = '登录会话已过期或状态不匹配，请重新发起网页登录';
       return;
     }
@@ -155,11 +203,11 @@ export struct LoginView {
         : '网页登录未完成，请重试';
       return;
     }
-    if (codeVerifier === undefined || codeVerifier.length < 32) {
+    if (codeVerifier.length < 32) {
       this.errorMessage = '本地授权校验信息已失效，请重新发起网页登录';
       return;
     }
-    const originCandidate: string = (savedOrigin !== undefined && savedOrigin.length > 0)
+    const originCandidate: string = savedOrigin.length > 0
       ? savedOrigin
       : this.api.normalizeOrigin(this.serverUrl);
     if (parsed.profileHint.length > 0) {
@@ -217,6 +265,7 @@ export struct LoginView {
     this.errorMessage = '';
     this.tokenErrorMessage = '';
     this.probeServer(preset.baseUrl);
+    this.fetchPublicConfigSilent(preset.baseUrl);
   }
 
   private selectCustomServer(): void {

@@ -76,6 +76,7 @@ public final class ClarvyStore {
     private final ScheduledExecutorService ioExecutor;
 
     private final Object cryptoLock = new Object();
+    private SecretKey cachedAuthKey = null;
     private boolean accessTokenLoaded = false;
     private boolean refreshTokenLoaded = false;
     private String cachedAccessToken = "";
@@ -84,6 +85,12 @@ public final class ClarvyStore {
     private final Object saveLock = new Object();
     private final Map<String, ScheduledFuture<?>> pendingMessageFutures = new HashMap<String, ScheduledFuture<?>>();
     private final Map<String, PendingMessageSave> pendingMessageSaves = new HashMap<String, PendingMessageSave>();
+    private final android.util.LruCache<String, List<Models.ChatMessage>> recentMessagesCache =
+            new android.util.LruCache<String, List<Models.ChatMessage>>(4);
+
+    public interface MessagesCallback {
+        void onLoaded(List<Models.ChatMessage> messages);
+    }
 
     private volatile int cachedSessionCount;
     private volatile boolean clearingInProgress = false;
@@ -115,7 +122,9 @@ public final class ClarvyStore {
     }
 
     public void setBaseUrl(String baseUrl) {
-        prefs.edit().putString(KEY_BASE_URL, normalizeBaseUrl(baseUrl)).apply();
+        String normalized = normalizeBaseUrl(baseUrl);
+        prefs.edit().putString(KEY_BASE_URL, normalized).apply();
+        recentMessagesCache.evictAll();
     }
 
     private static String normalizeBaseUrl(String raw) {
@@ -247,6 +256,7 @@ public final class ClarvyStore {
         synchronized (cryptoLock) {
             cachedAccessToken = "";
             cachedRefreshToken = "";
+            cachedAuthKey = null;
             accessTokenLoaded = true;
             refreshTokenLoaded = true;
 
@@ -262,6 +272,9 @@ public final class ClarvyStore {
     }
 
     private SecretKey getOrCreateAuthKeyLocked() throws Exception {
+        if (cachedAuthKey != null) {
+            return cachedAuthKey;
+        }
         KeyStore ks = KeyStore.getInstance(ANDROID_KEYSTORE);
         ks.load(null);
         if (ks.containsAlias(KEYSTORE_ALIAS)) {
@@ -269,6 +282,7 @@ public final class ClarvyStore {
             if (entry instanceof KeyStore.SecretKeyEntry) {
                 SecretKey existing = ((KeyStore.SecretKeyEntry) entry).getSecretKey();
                 if (existing != null) {
+                    cachedAuthKey = existing;
                     return existing;
                 }
             }
@@ -283,7 +297,9 @@ public final class ClarvyStore {
                 .setKeySize(256)
                 .build();
         keyGenerator.init(spec);
-        return keyGenerator.generateKey();
+        SecretKey generated = keyGenerator.generateKey();
+        cachedAuthKey = generated;
+        return generated;
     }
 
     private String encryptTokenOrFallbackLocked(String plain) {
@@ -331,6 +347,7 @@ public final class ClarvyStore {
                 return new String(plainBytes, UTF8);
             } catch (Throwable ignored) {
                 // Corrupted ciphertext or invalidated keystore entry: clean up safely without crashing
+                cachedAuthKey = null;
                 prefs.edit().remove(prefKey).apply();
                 return "";
             }
@@ -536,6 +553,59 @@ public final class ClarvyStore {
         });
     }
 
+    public List<Models.ChatMessage> getCachedMessagesFromMemory(String sessionId) {
+        if (sessionId == null || sessionId.trim().length() == 0) {
+            return null;
+        }
+        String key = sessionId.trim();
+        synchronized (saveLock) {
+            PendingMessageSave pending = pendingMessageSaves.get(key);
+            if (pending != null) {
+                if (pending.delete || pending.messages == null) {
+                    return new ArrayList<Models.ChatMessage>();
+                }
+                return copyMessagesTail(pending.messages);
+            }
+        }
+        String memKey = getBaseUrl() + "|" + key;
+        List<Models.ChatMessage> cached = recentMessagesCache.get(memKey);
+        return cached != null ? copyMessagesTail(cached) : null;
+    }
+
+    public void getCachedMessagesAsync(final String sessionId,
+                                       final android.os.Handler callbackHandler,
+                                       final MessagesCallback cb) {
+        if (cb == null) {
+            return;
+        }
+        if (sessionId == null || sessionId.trim().length() == 0) {
+            cb.onLoaded(new ArrayList<Models.ChatMessage>());
+            return;
+        }
+        List<Models.ChatMessage> memHit = getCachedMessagesFromMemory(sessionId);
+        if (memHit != null) {
+            cb.onLoaded(memHit);
+            return;
+        }
+        final String key = sessionId.trim();
+        ioExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final List<Models.ChatMessage> loaded = getCachedMessages(key);
+                if (callbackHandler != null) {
+                    callbackHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            cb.onLoaded(loaded);
+                        }
+                    });
+                } else {
+                    cb.onLoaded(loaded);
+                }
+            }
+        });
+    }
+
     public List<Models.ChatMessage> getCachedMessages(String sessionId) {
         List<Models.ChatMessage> list = new ArrayList<Models.ChatMessage>();
         if (sessionId == null || sessionId.trim().length() == 0) {
@@ -553,12 +623,19 @@ public final class ClarvyStore {
             }
         }
 
-        // 1. Prefer independent file in filesDir/msg_cache/<safeId>.json
+        String memKey = getBaseUrl() + "|" + key;
+        List<Models.ChatMessage> memCached = recentMessagesCache.get(memKey);
+        if (memCached != null) {
+            return copyMessagesTail(memCached);
+        }
+
+        // 1. Prefer independent file in filesDir/msg_cache/<originHash>_<safeId>.json
         File cacheFile = getMessageCacheFile(key);
         if (cacheFile != null && cacheFile.isFile()) {
             String raw = readFileUtf8(cacheFile);
             if (raw != null && raw.trim().length() > 0) {
                 parseMessagesJsonInto(raw, list);
+                recentMessagesCache.put(memKey, copyMessagesTail(list));
                 return list;
             }
         }
@@ -584,10 +661,24 @@ public final class ClarvyStore {
         if (sessionId == null || sessionId.trim().length() == 0) {
             return;
         }
+        List<Models.ChatMessage> preCopied = (messages == null) ? null : copyMessagesTail(messages);
+        savePreCopiedMessagesAsync(sessionId, preCopied, immediate);
+    }
+
+    public void savePreCopiedMessagesAsync(String sessionId, List<Models.ChatMessage> preCopiedMessages, boolean immediate) {
+        if (sessionId == null || sessionId.trim().length() == 0) {
+            return;
+        }
         final String key = sessionId.trim();
-        final PendingMessageSave saveItem = (messages == null)
+        final String memKey = getBaseUrl() + "|" + key;
+        if (preCopiedMessages == null) {
+            recentMessagesCache.remove(memKey);
+        } else {
+            recentMessagesCache.put(memKey, preCopiedMessages);
+        }
+        final PendingMessageSave saveItem = (preCopiedMessages == null)
                 ? new PendingMessageSave(null, true)
-                : new PendingMessageSave(copyMessagesTail(messages), false);
+                : new PendingMessageSave(preCopiedMessages, false);
 
         synchronized (saveLock) {
             ScheduledFuture<?> existing = pendingMessageFutures.remove(key);
@@ -596,13 +687,15 @@ public final class ClarvyStore {
             }
             pendingMessageSaves.put(key, saveItem);
             long delayMs = immediate ? 0L : MSG_SAVE_DEBOUNCE_MS;
-            ScheduledFuture<?> future = ioExecutor.schedule(new Runnable() {
-                @Override
-                public void run() {
-                    flushPendingMessageSave(key);
-                }
-            }, delayMs, TimeUnit.MILLISECONDS);
-            pendingMessageFutures.put(key, future);
+            if (!ioExecutor.isShutdown()) {
+                ScheduledFuture<?> future = ioExecutor.schedule(new Runnable() {
+                    @Override
+                    public void run() {
+                        flushPendingMessageSave(key);
+                    }
+                }, delayMs, TimeUnit.MILLISECONDS);
+                pendingMessageFutures.put(key, future);
+            }
         }
     }
 
@@ -701,6 +794,7 @@ public final class ClarvyStore {
     }
 
     public void clearCaches() {
+        recentMessagesCache.evictAll();
         synchronized (saveLock) {
             for (ScheduledFuture<?> f : pendingMessageFutures.values()) {
                 if (f != null) {
@@ -721,29 +815,47 @@ public final class ClarvyStore {
                 .apply();
         msgPrefs.edit().clear().apply();
 
-        ioExecutor.execute(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    if (msgCacheDir != null && msgCacheDir.isDirectory()) {
-                        File[] files = msgCacheDir.listFiles();
-                        if (files != null) {
-                            for (int i = 0; i < files.length; i++) {
-                                File f = files[i];
-                                if (f != null) {
-                                    f.delete();
+        if (!ioExecutor.isShutdown()) {
+            ioExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (msgCacheDir != null && msgCacheDir.isDirectory()) {
+                            File[] files = msgCacheDir.listFiles();
+                            if (files != null) {
+                                for (int i = 0; i < files.length; i++) {
+                                    File f = files[i];
+                                    if (f != null) {
+                                        f.delete();
+                                    }
                                 }
                             }
                         }
-                    }
-                } catch (Exception ignored) {
-                } finally {
-                    if (clearGeneration == gen) {
-                        clearingInProgress = false;
+                    } catch (Exception ignored) {
+                    } finally {
+                        if (clearGeneration == gen) {
+                            clearingInProgress = false;
+                        }
                     }
                 }
+            });
+        } else {
+            clearingInProgress = false;
+        }
+    }
+
+    public void shutdown() {
+        recentMessagesCache.evictAll();
+        synchronized (saveLock) {
+            for (ScheduledFuture<?> f : pendingMessageFutures.values()) {
+                if (f != null) {
+                    f.cancel(false);
+                }
             }
-        });
+            pendingMessageFutures.clear();
+            pendingMessageSaves.clear();
+        }
+        ioExecutor.shutdown();
     }
 
     // --- File I/O Helpers (Java 8 & API 24 compatible) ---
@@ -752,7 +864,8 @@ public final class ClarvyStore {
         if (msgCacheDir == null || sessionId == null || sessionId.length() == 0) {
             return null;
         }
-        return new File(msgCacheDir, safeFileId(sessionId) + ".json");
+        String originTag = Integer.toHexString(getBaseUrl().hashCode());
+        return new File(msgCacheDir, originTag + "_" + safeFileId(sessionId) + ".json");
     }
 
     private static String safeFileId(String sessionId) {
@@ -930,10 +1043,10 @@ public final class ClarvyStore {
                     Models.ToolItem ct = new Models.ToolItem();
                     ct.blockId = t.blockId;
                     ct.toolName = t.toolName;
-                    ct.summary = t.summary;
-                    ct.inputPreview = t.inputPreview;
-                    ct.output = t.output;
-                    ct.preview = t.preview;
+                    ct.summary = capStr(t.summary, 256);
+                    ct.inputPreview = capStr(t.inputPreview, 256);
+                    ct.output = capStr(t.output, 512);
+                    ct.preview = capStr(t.preview, 256);
                     ct.isError = t.isError;
                     ct.running = false;
                     ct.durationMs = t.durationMs;
@@ -1038,10 +1151,10 @@ public final class ClarvyStore {
                 JSONObject to = new JSONObject();
                 to.put("blockId", safeStr(t.blockId));
                 to.put("toolName", safeStr(t.toolName));
-                to.put("summary", safeStr(t.summary));
-                to.put("inputPreview", safeStr(t.inputPreview));
-                to.put("output", safeStr(t.output));
-                to.put("preview", safeStr(t.preview));
+                to.put("summary", capStr(t.summary, 256));
+                to.put("inputPreview", capStr(t.inputPreview, 256));
+                to.put("output", capStr(t.output, 512));
+                to.put("preview", capStr(t.preview, 256));
                 to.put("isError", t.isError);
                 to.put("running", false);
                 to.put("durationMs", t.durationMs);
@@ -1226,6 +1339,13 @@ public final class ClarvyStore {
 
     private static String safeStr(String s) {
         return s != null ? s : "";
+    }
+
+    private static String capStr(String s, int maxLen) {
+        if (s == null || s.length() == 0) {
+            return "";
+        }
+        return s.length() <= maxLen ? s : s.substring(0, maxLen);
     }
 
     private static final class PendingMessageSave {
