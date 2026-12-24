@@ -1296,6 +1296,7 @@
     "packages/web-react/src/components/LongContextCostWarning.tsx",
     "packages/web-react/src/components/Markdown.tsx",
     "packages/web-react/src/components/MarkdownImpl.tsx",
+    "packages/web-react/src/components/markdownMathPlugins.ts",
     "packages/web-react/src/components/CodeBlock.tsx",
     "packages/web-react/src/components/RichBlocks.tsx",
     "packages/web-react/src/components/HtmlEmbed.tsx",

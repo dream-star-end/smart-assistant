@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../../lib/api";
+import { isImeComposingKeyEvent } from "../../lib/ime";
 import type {
   AuthSession,
   OrgAvatarColor,
@@ -664,6 +665,7 @@ export function SettingsTab({
                     if (domainErr) setDomainErr(null);
                   }}
                   onKeyDown={(e) => {
+                    if (isImeComposingKeyEvent(e)) return;
                     if (e.key === "Enter" || e.key === ",") {
                       e.preventDefault();
                       addDomainFromDraft();

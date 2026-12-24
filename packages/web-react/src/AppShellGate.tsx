@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { StudioApp } from "./appLazyViews";
 import type { AuthMode } from "./components/AuthGate";
 import { BootSplash } from "./components/BootSplash";
 import { LazyBoundary } from "./components/ChunkErrorBoundary";
@@ -49,7 +48,14 @@ const AuthGate = createRetryableLazy(() =>
   import("./components/AuthGate").then((m) => ({ default: m.AuthGate })),
 );
 const Landing = createRetryableLazy(() =>
-  import("./components/Landing").then((m) => ({ default: m.Landing })),
+  Promise.all([import("./components/Landing"), import("./appLazyViews")]).then(([m]) => ({
+    default: m.Landing,
+  })),
+);
+const StudioApp = createRetryableLazy(() =>
+  Promise.all([import("./components/studio/StudioApp"), import("./appLazyViews")]).then(([m]) => ({
+    default: m.StudioApp,
+  })),
 );
 const DesktopEnrollPage = createRetryableLazy(() =>
   import("./components/DesktopEnrollPage").then((m) => ({ default: m.DesktopEnrollPage })),

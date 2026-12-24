@@ -13,6 +13,9 @@ export const MAX_CUSTOM_PROFILES = 24
 export const MAX_PROFILE_NAME_LENGTH = 64
 export const MAX_DEPLOY_ENV_LENGTH = 32
 export const MAX_RECENT_WORKSPACES = 10 // limit-registered: desktop.settings.max_recent_workspaces
+export const ZOOM_FACTOR_MIN = 0.5
+export const ZOOM_FACTOR_MAX = 3 // limit-registered: desktop.settings.zoom_factor_max
+export const DEFAULT_ZOOM_FACTOR = 1
 
 export const DEFAULT_DESKTOP_SETTINGS = Object.freeze({
   closeToTray: false,
@@ -23,6 +26,7 @@ export const DEFAULT_DESKTOP_SETTINGS = Object.freeze({
   profileBindings: Object.freeze([]),
   localModeByProfile: Object.freeze({}),
   remoteAccessByProfile: Object.freeze({}),
+  zoomFactorByProfile: Object.freeze({}),
   recentWorkspaces: Object.freeze([]),
 })
 
@@ -95,6 +99,23 @@ function normalizeProfileBoolMap(value, validProfileIds) {
   return out
 }
 
+export function normalizeZoomFactor(value, fallback = DEFAULT_ZOOM_FACTOR) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return Math.max(ZOOM_FACTOR_MIN, Math.min(ZOOM_FACTOR_MAX, Number(value.toFixed(2))))
+}
+
+function normalizeProfileZoomMap(value, validProfileIds) {
+  const out = {}
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return out
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof key !== 'string' || (validProfileIds && !validProfileIds.has(key))) continue
+    if (typeof entry !== 'number' || !Number.isFinite(entry)) continue
+    const normalized = normalizeZoomFactor(entry)
+    if (normalized !== DEFAULT_ZOOM_FACTOR) out[key] = normalized
+  }
+  return out
+}
+
 export function normalizeRecentWorkspaces(value) {
   if (!Array.isArray(value)) return []
   const seen = new Set()
@@ -132,6 +153,7 @@ export function normalizeDesktopSettings(value) {
   const activeProfileId = validProfileIds.has(rawActiveId) ? rawActiveId : DEFAULT_PROFILE_ID
   const localModeByProfile = normalizeProfileBoolMap(src.localModeByProfile, validProfileIds)
   const remoteAccessByProfile = normalizeProfileBoolMap(src.remoteAccessByProfile, validProfileIds)
+  const zoomFactorByProfile = normalizeProfileZoomMap(src.zoomFactorByProfile, validProfileIds)
   const recentWorkspaces = normalizeRecentWorkspaces(src.recentWorkspaces)
 
   return {
@@ -145,6 +167,7 @@ export function normalizeDesktopSettings(value) {
     profileBindings,
     localModeByProfile,
     remoteAccessByProfile,
+    zoomFactorByProfile,
     recentWorkspaces,
   }
 }
@@ -161,6 +184,7 @@ function cloneSettings(settings) {
     profileBindings: settings.profileBindings.map((binding) => ({ ...binding })),
     localModeByProfile: { ...(settings.localModeByProfile || {}) },
     remoteAccessByProfile: { ...(settings.remoteAccessByProfile || {}) },
+    zoomFactorByProfile: { ...(settings.zoomFactorByProfile || {}) },
     recentWorkspaces: (settings.recentWorkspaces || []).map((item) => ({ ...item })),
   }
 }
@@ -284,10 +308,28 @@ export class DesktopSettingsStore {
     return this.settings.remoteAccessByProfile?.[profileId] === true
   }
 
+  getZoomFactorForProfile(profileId = this.settings.activeProfileId) {
+    if (Object.hasOwn(this.settings.zoomFactorByProfile || {}, profileId)) {
+      return normalizeZoomFactor(this.settings.zoomFactorByProfile[profileId])
+    }
+    return DEFAULT_ZOOM_FACTOR
+  }
+
   async update(patch = {}) {
     this.settings = normalizeDesktopSettings({ ...this.settings, ...patch })
     await this.#persist()
     return cloneSettings(this.settings)
+  }
+
+  async setZoomFactor(value, profileId = this.settings.activeProfileId) {
+    const normalized = normalizeZoomFactor(value)
+    const nextMap = { ...(this.settings.zoomFactorByProfile || {}) }
+    if (normalized === DEFAULT_ZOOM_FACTOR) {
+      delete nextMap[profileId]
+    } else {
+      nextMap[profileId] = normalized
+    }
+    return this.update({ zoomFactorByProfile: nextMap })
   }
 
   async setCloseToTray(value) {

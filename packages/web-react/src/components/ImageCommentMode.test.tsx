@@ -188,4 +188,24 @@ describe('ImageCommentMode', () => {
     expect(await screen.findByText(/读取图片失败/)).toBeInTheDocument()
     expect(onSubmit).not.toHaveBeenCalled()
   })
+
+  test('A4: IME 组词期按 Enter 不提前提交锚点，按 Escape 不丢弃正在输入的批注', () => {
+    render(<ImageCommentMode {...baseProps} canSubmit onSubmit={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: '点按图片添加评论' }))
+    const input = screen.getByLabelText('描述编辑')
+    fireEvent.change(input, { target: { value: 'zhongwen' } })
+
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+    expect(screen.getByLabelText('描述编辑')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '评论 1' })).not.toBeInTheDocument()
+
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true })
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 })
+    expect(screen.getByLabelText('描述编辑')).toHaveValue('zhongwen')
+
+    // 非组词态按 Enter 正常提交锚点
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(screen.getByRole('button', { name: '评论 1' })).toBeInTheDocument()
+  })
 })

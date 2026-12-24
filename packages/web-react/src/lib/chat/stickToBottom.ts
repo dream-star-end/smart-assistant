@@ -13,12 +13,20 @@ export type StickScroller = {
   clientHeight: number;
 };
 
+function distanceFromBottomValues(scrollTop: number, scrollHeight: number, clientHeight: number): number {
+  return scrollHeight - scrollTop - clientHeight;
+}
+
+function maxScrollTopValues(scrollHeight: number, clientHeight: number): number {
+  return Math.max(0, scrollHeight - clientHeight);
+}
+
 function distanceFromBottom(el: StickScroller): number {
-  return el.scrollHeight - el.scrollTop - el.clientHeight;
+  return distanceFromBottomValues(el.scrollTop, el.scrollHeight, el.clientHeight);
 }
 
 function maxScrollTop(el: StickScroller): number {
-  return Math.max(0, el.scrollHeight - el.clientHeight);
+  return maxScrollTopValues(el.scrollHeight, el.clientHeight);
 }
 
 export function isNearBottom(el: StickScroller, px: number = STICK_TO_BOTTOM_PX): boolean {
@@ -74,20 +82,21 @@ export function createStickToBottomController() {
     if (!fenced()) for (const listener of idleListeners) listener();
   };
 
-  const expectedWrittenTop = (el: StickScroller): number | null => {
+  const expectedWrittenTopFromMax = (maxTop: number): number | null => {
     if (lastWrittenTop.current === null) return null;
-    return Math.min(lastWrittenTop.current, maxScrollTop(el));
+    return Math.min(lastWrittenTop.current, maxTop);
   };
 
   const recordWrite = (el: StickScroller) => {
-    lastWrittenTop.current = el.scrollTop;
-    lastObservedTop.current = el.scrollTop;
+    const writtenTop = el.scrollTop;
+    lastWrittenTop.current = writtenTop;
+    lastObservedTop.current = writtenTop;
   };
 
-  const userMovedAboveWrite = (el: StickScroller): boolean => {
-    const expected = expectedWrittenTop(el);
+  const userMovedAboveWriteFromSnapshot = (scrollTop: number, maxTop: number): boolean => {
+    const expected = expectedWrittenTopFromMax(maxTop);
     if (expected === null) return false;
-    return el.scrollTop < expected - WRITE_TOLERANCE_PX;
+    return scrollTop < expected - WRITE_TOLERANCE_PX;
   };
 
   const reset = () => {
@@ -135,12 +144,19 @@ export function createStickToBottomController() {
 
   const scrollToBottom = (el: StickScroller) => {
     if (!following.current || writeSuspended.current || fenced()) return;
-    if (userMovedAboveWrite(el)) {
+    const scrollTop = el.scrollTop;
+    const maxTop = maxScrollTopValues(el.scrollHeight, el.clientHeight);
+    if (userMovedAboveWriteFromSnapshot(scrollTop, maxTop)) {
       following.current = false;
       return;
     }
-    el.scrollTop = maxScrollTop(el);
-    recordWrite(el);
+    if (scrollTop !== maxTop) {
+      el.scrollTop = maxTop;
+      recordWrite(el);
+    } else {
+      lastWrittenTop.current = scrollTop;
+      lastObservedTop.current = scrollTop;
+    }
   };
 
   // An explicit user command is not an automatic pin. It supersedes the old
@@ -169,9 +185,12 @@ export function createStickToBottomController() {
     const hadUserIntent = writeSuspended.current || fenced();
     writeSuspended.current = false;
     const current = el.scrollTop;
-    const maxTop = maxScrollTop(el);
+    const scrollHeight = el.scrollHeight;
+    const clientHeight = el.clientHeight;
+    const maxTop = maxScrollTopValues(scrollHeight, clientHeight);
+    const nearBottom = distanceFromBottomValues(current, scrollHeight, clientHeight) < STICK_TO_BOTTOM_PX;
     const prevObserved = lastObservedTop.current;
-    const expected = expectedWrittenTop(el);
+    const expected = expectedWrittenTopFromMax(maxTop);
     const leaveTolerance = hadUserIntent ? 0 : WRITE_TOLERANCE_PX;
 
     // Browser clamped our last position after maxScrollTop dropped (content
@@ -205,10 +224,10 @@ export function createStickToBottomController() {
     } else if (
       prevObserved !== null &&
       current > prevObserved + WRITE_TOLERANCE_PX &&
-      isNearBottom(el)
+      nearBottom
     ) {
       following.current = true;
-    } else if (expected === null && prevObserved === null && !isNearBottom(el)) {
+    } else if (expected === null && prevObserved === null && !nearBottom) {
       following.current = false;
     }
 

@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
+import { isImeComposingKeyEvent } from "../../lib/ime";
 import { type SiteEnvVarItem, type SiteItem, sitesApi } from "../../lib/sitesApi";
 import type { AuthSession, UserSiteVisibility } from "../../lib/types";
 import { cn } from "../../lib/utils";
@@ -483,6 +484,7 @@ export function SiteSettingsTab({
                 }}
                 onBlur={() => void saveTitle()}
                 onKeyDown={(e) => {
+                  if (isImeComposingKeyEvent(e)) return;
                   if (e.key === "Enter") {
                     e.preventDefault();
                     void saveTitle();

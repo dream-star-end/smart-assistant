@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ComponentType } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ComponentType } from "react";
 import {
   APP_MODE_MARKER,
   isAssistantPrimarySessionId,
@@ -506,7 +506,7 @@ function AppChatHeaderBar(
   );
 }
 
-export function AppChatViewport(props: AppChatViewportProps) {
+export const AppChatViewport = memo(function AppChatViewport(props: AppChatViewportProps) {
   const { views, demo, auth, repo } = props;
   useEffect(() => prefetchMarkdownOnIdle(), []);
   const wsConnected = !demo && props.chat.status.cls === "connected";
@@ -738,37 +738,41 @@ export function AppChatViewport(props: AppChatViewportProps) {
           </div>
         )}
       </div>
-      <AssistantArtifactModal
-        artifact={props.assistant.enabled && !demo ? activeArtifact : null}
-        auth={demo ? null : auth}
-        onClose={() => setActiveArtifact(null)}
-        onContinueWithArtifact={(draft) =>
-          props.setComposerPrefill({ text: draft, nonce: Date.now() })
-        }
-      />
-      <AssistantBrowserTakeoverModal
-        target={props.assistant.enabled && !demo ? activeBrowserTakeover : null}
-        auth={demo ? null : auth}
-        defaultAgentId={props.agent.id}
-        running={props.sending}
-        onClose={() => setActiveBrowserTakeover(null)}
-        onHandBackToComposer={(draft) =>
-          props.setComposerPrefill({ text: draft, nonce: Date.now() })
-        }
-        onHandbackComplete={(completed) => {
-          if (completed.decisionId) {
-            void assistantPendingDecisions.resolvePendingDecision(completed.decisionId, "approve");
-          } else {
-            assistantPendingDecisions.refresh();
+      {props.assistant.enabled && !demo && activeArtifact && (
+        <AssistantArtifactModal
+          artifact={activeArtifact}
+          auth={auth}
+          onClose={() => setActiveArtifact(null)}
+          onContinueWithArtifact={(draft) =>
+            props.setComposerPrefill({ text: draft, nonce: Date.now() })
           }
-          assistantInflight.refresh();
-        }}
-        onDismiss={() => {
-          assistantInflight.refresh();
-          assistantPendingDecisions.refresh();
-        }}
-        onStopTurn={props.stopTurn}
-      />
+        />
+      )}
+      {props.assistant.enabled && !demo && activeBrowserTakeover && (
+        <AssistantBrowserTakeoverModal
+          target={activeBrowserTakeover}
+          auth={auth}
+          defaultAgentId={props.agent.id}
+          running={props.sending}
+          onClose={() => setActiveBrowserTakeover(null)}
+          onHandBackToComposer={(draft) =>
+            props.setComposerPrefill({ text: draft, nonce: Date.now() })
+          }
+          onHandbackComplete={(completed) => {
+            if (completed.decisionId) {
+              void assistantPendingDecisions.resolvePendingDecision(completed.decisionId, "approve");
+            } else {
+              assistantPendingDecisions.refresh();
+            }
+            assistantInflight.refresh();
+          }}
+          onDismiss={() => {
+            assistantInflight.refresh();
+            assistantPendingDecisions.refresh();
+          }}
+          onStopTurn={props.stopTurn}
+        />
+      )}
     </>
   );
-}
+});

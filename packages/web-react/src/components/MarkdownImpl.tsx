@@ -8,10 +8,7 @@
  */
 import ReactMarkdown, { type Components, defaultUrlTransform } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
-import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
-import "katex/dist/katex.min.css";
 import "../styles/prose.css";
 import {
   Children,
@@ -42,6 +39,12 @@ import { isNextBlockCode } from "../lib/nextBlock";
 import { normalizeInlineUiFences } from "../lib/uiFence";
 import { useIntelligentUiEnabled } from "../lib/intelligentUi";
 import type { MarkdownProps } from "./Markdown";
+import {
+  getLoadedMathPlugins,
+  loadMathPlugins,
+  mayContainMath,
+  type MarkdownMathPlugins,
+} from "./markdownMathPlugins";
 import { normalizeMathDelimiters, unclosedDisplayMathStart } from "./mathDelimiters";
 import { MarkdownDetails, MarkdownSummary, prepareDetailsMarkdown, rehypeBareBreaks, rehypeDetails } from "./chat/markdownDetails";
 import {
@@ -423,7 +426,7 @@ function hasMarkdownImage(children: ReactNode): boolean {
   });
 }
 
-const REMARK_PLUGINS = [remarkGfm, remarkMath];
+const REMARK_PLUGINS_BASE = [remarkGfm];
 const REHYPE_KATEX_OPTIONS = { strict: false, throwOnError: false, errorColor: "var(--danger)" } as const;
 
 function buildMediaComponents({
@@ -656,6 +659,31 @@ export default function MarkdownImpl({
     }),
     [signMedia, blockImages, readOnly, tutorialImage, getLive, iuiEnabled, answerId, answerOffset],
   );
+  const prepared = prepareMarkdownRenderSource(children, { live, tutorialImage, iuiEnabled, readOnly });
+  detailsTokenRef.current = prepared.token;
+  const needsMath = typeof children === "string" && (prepared.heldMath >= 0 || mayContainMath(prepared.rendered));
+  const [mathPlugins, setMathPlugins] = useState<MarkdownMathPlugins | null>(() => getLoadedMathPlugins());
+  const activeMathPlugins = mathPlugins ?? getLoadedMathPlugins();
+  useEffect(() => {
+    if (!needsMath || activeMathPlugins) return;
+    let cancelled = false;
+    void loadMathPlugins().then(
+      (loaded) => {
+        if (!cancelled) setMathPlugins(loaded);
+      },
+      () => {
+        // 数学插件 chunk 拉取失败时静默降级为原文展示，下次含公式渲染可自动重试。
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [needsMath, activeMathPlugins]);
+  const useMath = needsMath && activeMathPlugins !== null;
+  const remarkPlugins = useMemo(
+    () => (useMath ? [remarkGfm, activeMathPlugins.remarkMath] : REMARK_PLUGINS_BASE),
+    [useMath, activeMathPlugins],
+  );
   const skipRichHighlight: SkipRichHighlightMode = tutorialImage ? false : readOnly ? "non-html" : "all";
   const rehypePlugins = useMemo(
     () => [
@@ -668,18 +696,16 @@ export default function MarkdownImpl({
         prefetchDetect: live && !autoDetectCode ? prefetchDetect : undefined,
         skipRichBlocks: skipRichHighlight,
       }],
-      [rehypeKatex, REHYPE_KATEX_OPTIONS],
+      ...(useMath ? [[activeMathPlugins.rehypeKatex, REHYPE_KATEX_OPTIONS]] : []),
       ...(signMedia && !readOnly ? [rehypeEmbedMedia] : []),
       ...(caret ? [rehypeLiveCaret] : []),
     ] as ComponentProps<typeof ReactMarkdown>["rehypePlugins"],
-    [autoDetectCode, getDetailsToken, onPendingDetect, knownLanguage, live, prefetchDetect, skipRichHighlight, signMedia, readOnly, caret],
+    [autoDetectCode, getDetailsToken, onPendingDetect, knownLanguage, live, prefetchDetect, skipRichHighlight, useMath, activeMathPlugins, signMedia, readOnly, caret],
   );
-  const prepared = prepareMarkdownRenderSource(children, { live, tutorialImage, iuiEnabled, readOnly });
-  detailsTokenRef.current = prepared.token;
   const body = (
     <>
       <ReactMarkdown
-        remarkPlugins={REMARK_PLUGINS}
+        remarkPlugins={remarkPlugins}
         rehypePlugins={rehypePlugins}
         components={components}
         urlTransform={tutorialImage ? tutorialUrlTransform : undefined}

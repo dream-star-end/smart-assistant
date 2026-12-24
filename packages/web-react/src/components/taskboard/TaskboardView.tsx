@@ -1,6 +1,7 @@
 import { TaskboardMenu } from "./TaskboardMenu";
 import { ArrowLeft, CircleHelp, Clock, FolderKanban, FolderPlus, Kanban, Plus, Search, X, Zap } from "lucide-react";
 import { useCallback } from "react";
+import { isImeComposingKeyEvent } from "../../lib/ime";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import { TICKET_PRIORITIES, writeLastProjectId } from "../../lib/taskboard";
 import { cn } from "../../lib/utils";
@@ -514,6 +515,7 @@ export function TaskboardView(props: TaskboardViewProps) {
                 value={draftTitle}
                 onChange={(e) => setDraftTitle(e.target.value)}
                 onKeyDown={(e) => {
+                  if (isImeComposingKeyEvent(e)) return;
                   if (e.key === "Enter" && !board.createBusy) void submitCreate();
                 }}
               />

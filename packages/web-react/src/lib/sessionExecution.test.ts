@@ -55,6 +55,29 @@ describe("reconcileSessionExecution", () => {
     expect(uploads).toEqual([{ id: "legacy", deviceId: "dev-1" }]);
     expect(sessionDevice("u", "legacy")).toBe("dev-1");
   });
+
+  it("sessionPreference 命中内存缓存避免重复读取 localStorage，且在 clear / storage 事件 / stubGlobal 后失效", () => {
+    selectSessionDevice("u", "cached", "dev-1");
+    const getItemSpy = vi.spyOn(Storage.prototype, "getItem");
+    expect(sessionPreference("u", "cached")).toBe("dev-1");
+    expect(sessionPreference("u", "cached")).toBe("dev-1");
+    expect(getItemSpy).not.toHaveBeenCalled();
+
+    // Uncached key reads once then caches null
+    expect(sessionPreference("u", "missing")).toBeNull();
+    expect(sessionPreference("u", "missing")).toBeNull();
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+    // localStorage.clear() invalidates cache automatically
+    localStorage.clear();
+    expect(sessionPreference("u", "cached")).toBeNull();
+
+    // Cross-tab storage event invalidates cache
+    selectSessionDevice("u", "cross", "dev-2");
+    window.dispatchEvent(new Event("storage"));
+    expect(sessionPreference("u", "cross")).toBe("dev-2");
+    expect(getItemSpy).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe("电脑显示名与消歧", () => {

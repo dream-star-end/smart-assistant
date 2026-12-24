@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, type ComponentProps } from "react";
 import {
   AccountSwitchNotice, AgentGate, AppDialogs, AuthGate, AutomationsWorkspaceView,
   ContainerWebPreview, DesktopEnrollPage, ErrorBanner, ExpertsWorkspaceView, IdentityRecoveryNotice,
@@ -135,18 +135,47 @@ export function renderAuthenticatedWorkspace(
     ratingCtx, archiveScroll, stopShortcutDialog,
   } = interactions;
 
-  const tutorialProps = {
-    open: overlays.tutorialOpen, topic: overlays.tutorialTopic, caseId: overlays.tutorialCase,
-    community: overlays.tutorialCommunity, tab: overlays.tutorialTab, work: overlays.tutorialWork,
-    step: overlays.tutorialStep, sessionGoalsEnabled, blogEnabled: publicFlags.communityBlogEnabled,
-    blogRequest: overlays.blogRequest, setOpen: overlays.setTutorialOpen,
-    setTopic: overlays.setTutorialTopic, setCase: overlays.setTutorialCase,
-    setCommunity: overlays.setTutorialCommunity, setTab: overlays.setTutorialTab,
-    setWork: overlays.setTutorialWork, setStep: overlays.setTutorialStep,
-    onRunCase: navActions.runTutorialCase, userId: user?.id ?? null, auth, activeId, activeSess,
-    sessions, wsMessages, sending, setAuthMode, setView,
-    tutorialActionContext: navActions.tutorialActionContext, runTutorialAction: navActions.runTutorialAction,
-  };
+  const tutorialProps = useMemo(
+    () => ({
+      open: overlays.tutorialOpen, topic: overlays.tutorialTopic, caseId: overlays.tutorialCase,
+      community: overlays.tutorialCommunity, tab: overlays.tutorialTab, work: overlays.tutorialWork,
+      step: overlays.tutorialStep, sessionGoalsEnabled, blogEnabled: publicFlags.communityBlogEnabled,
+      blogRequest: overlays.blogRequest, setOpen: overlays.setTutorialOpen,
+      setTopic: overlays.setTutorialTopic, setCase: overlays.setTutorialCase,
+      setCommunity: overlays.setTutorialCommunity, setTab: overlays.setTutorialTab,
+      setWork: overlays.setTutorialWork, setStep: overlays.setTutorialStep,
+      onRunCase: navActions.runTutorialCase, userId: user?.id ?? null, auth, activeId, activeSess,
+      sessions, wsMessages, sending, setAuthMode, setView,
+      tutorialActionContext: navActions.tutorialActionContext, runTutorialAction: navActions.runTutorialAction,
+    }),
+    [
+      overlays.tutorialOpen, overlays.tutorialTopic, overlays.tutorialCase,
+      overlays.tutorialCommunity, overlays.tutorialTab, overlays.tutorialWork,
+      overlays.tutorialStep, sessionGoalsEnabled, publicFlags.communityBlogEnabled,
+      overlays.blogRequest, overlays.setTutorialOpen, overlays.setTutorialTopic,
+      overlays.setTutorialCase, overlays.setTutorialCommunity, overlays.setTutorialTab,
+      overlays.setTutorialWork, overlays.setTutorialStep, navActions.runTutorialCase,
+      user?.id, auth, activeId, activeSess, sessions, wsMessages, sending, setAuthMode,
+      setView, navActions.tutorialActionContext, navActions.runTutorialAction,
+    ],
+  );
+
+  const guardAndSend = useCallback<ComponentProps<typeof AppChatViewport>["guardAndSend"]>(
+    (text, media, replyTo, target, roundtableHandoff, persistentTurn) => {
+      siteAuth.flushActiveReferral(authRef);
+      return backgroundTurn.guardSend(text, media, () =>
+        composerSend.send(text, media, undefined, undefined, replyTo, target, roundtableHandoff, persistentTurn),
+      );
+    },
+    [siteAuth.flushActiveReferral, authRef, backgroundTurn.guardSend, composerSend.send],
+  );
+
+  const retryErrorSend = useCallback(
+    (t: string) => {
+      if (activeId) void composerSend.send(t, undefined, undefined, undefined, undefined, { sessionId: activeId });
+    },
+    [activeId, composerSend.send],
+  );
 
   const openChatApps = useMemo(
     () =>
@@ -336,14 +365,8 @@ export function renderAuthenticatedWorkspace(
       canRetryConnect={derivedChat.canRetryConnect} isMdViewport={isMdViewport}
       updateBannerVisible={updateBannerVisible} bannersExpanded={overlays.bannersExpanded}
       setBannersExpanded={overlays.setBannersExpanded}
-      guardAndSend={(text, media, replyTo, target, roundtableHandoff, persistentTurn) => {
-        siteAuth.flushActiveReferral(authRef);
-        return backgroundTurn.guardSend(text, media, () =>
-          composerSend.send(text, media, undefined, undefined, replyTo, target, roundtableHandoff, persistentTurn));
-      }}
-      retryErrorSend={(t) => {
-        if (activeId) void composerSend.send(t, undefined, undefined, undefined, undefined, { sessionId: activeId });
-      }}
+      guardAndSend={guardAndSend}
+      retryErrorSend={retryErrorSend}
       uploadMedia={composerSend.uploadMedia} composerPrefill={overlays.composerPrefill}
       setComposerPrefill={overlays.setComposerPrefill} lastUserText={lastUserText}
       inputPrediction={inputPrediction} composerReplyTo={derivedChat.composerReplyTo}

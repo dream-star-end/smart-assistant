@@ -17,6 +17,7 @@ const BASE_DEFAULTS = {
   profileBindings: [],
   localModeByProfile: {},
   remoteAccessByProfile: {},
+  zoomFactorByProfile: {},
   recentWorkspaces: [],
 }
 

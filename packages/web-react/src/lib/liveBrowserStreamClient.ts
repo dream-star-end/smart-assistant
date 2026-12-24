@@ -83,6 +83,10 @@ function errorReason(err: unknown): string {
   return "实时流连接不可用";
 }
 
+function isBrowserOffline(): boolean {
+  return typeof navigator !== "undefined" && navigator.onLine === false;
+}
+
 export class LiveBrowserStreamClient {
   private readonly agentId: string;
   private readonly getAuth: () => AuthSession;
@@ -112,6 +116,7 @@ export class LiveBrowserStreamClient {
   private rttMs: number | null = null;
   private lastStatsEmittedAt = 0;
   private visibilityBound = false;
+  private networkBound = false;
 
   constructor(opts: LiveBrowserStreamClientOptions) {
     this.agentId = opts.agentId;
@@ -140,6 +145,7 @@ export class LiveBrowserStreamClient {
       return;
     }
     this.bindVisibility();
+    this.bindNetworkListeners();
     void this.connect();
   }
 
@@ -176,6 +182,7 @@ export class LiveBrowserStreamClient {
     this.connGen += 1;
     this.clearAllTimers();
     this.unbindVisibility();
+    this.unbindNetworkListeners();
     this.abortTicket();
     this.closeSocket();
     this.setStatus("closed");
@@ -243,7 +250,27 @@ export class LiveBrowserStreamClient {
 
   private readonly onVisibilityChange = (): void => {
     if (this.disposed || typeof document === "undefined") return;
-    if (!document.hidden && this.status === "reconnecting") {
+    if (!document.hidden && !isBrowserOffline() && this.status === "reconnecting") {
+      this.clearReconnectTimer();
+      void this.connect();
+    }
+  };
+
+  private readonly onOffline = (): void => {
+    if (this.disposed) return;
+    if (this.status === "replaced" || this.status === "closed") return;
+    this.clearReconnectTimer();
+    if (this.status === "connecting" || this.status === "reconnecting") {
+      this.abortTicket();
+      this.setStatus("reconnecting", "网络已断开，等待恢复…");
+    }
+  };
+
+  private readonly onOnline = (): void => {
+    if (this.disposed) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    if (this.status === "reconnecting" || this.status === "fallback") {
+      this.consecutiveFailures = 0;
       this.clearReconnectTimer();
       void this.connect();
     }
@@ -259,6 +286,20 @@ export class LiveBrowserStreamClient {
     if (!this.visibilityBound || typeof document === "undefined") return;
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
     this.visibilityBound = false;
+  }
+
+  private bindNetworkListeners(): void {
+    if (this.networkBound || typeof window === "undefined") return;
+    window.addEventListener("online", this.onOnline);
+    window.addEventListener("offline", this.onOffline);
+    this.networkBound = true;
+  }
+
+  private unbindNetworkListeners(): void {
+    if (!this.networkBound || typeof window === "undefined") return;
+    window.removeEventListener("online", this.onOnline);
+    window.removeEventListener("offline", this.onOffline);
+    this.networkBound = false;
   }
 
   private async connect(): Promise<void> {
@@ -352,6 +393,11 @@ export class LiveBrowserStreamClient {
         this.handleConnectFailure(reason, gen);
       } else {
         this.readyThisGen = false;
+        if (isBrowserOffline()) {
+          this.clearReconnectTimer();
+          this.setStatus("reconnecting", reason);
+          return;
+        }
         this.consecutiveFailures += 1;
         this.scheduleReconnect(reason, gen);
       }
@@ -507,6 +553,12 @@ export class LiveBrowserStreamClient {
   }
 
   private handleConnectFailure(reason: string, gen: number): void {
+    if (this.disposed || gen !== this.connGen) return;
+    if (isBrowserOffline()) {
+      this.clearReconnectTimer();
+      this.setStatus("reconnecting", reason);
+      return;
+    }
     this.consecutiveFailures += 1;
     if (this.consecutiveFailures >= this.maxFailuresBeforeFallback) {
       this.enterFallback(reason);
@@ -517,6 +569,11 @@ export class LiveBrowserStreamClient {
 
   private scheduleReconnect(reason: string, gen: number): void {
     if (this.disposed || gen !== this.connGen) return;
+    if (isBrowserOffline()) {
+      this.clearReconnectTimer();
+      this.setStatus("reconnecting", reason);
+      return;
+    }
     if (this.consecutiveFailures >= this.maxFailuresBeforeFallback + 1) {
       this.enterFallback(reason);
       return;
@@ -530,6 +587,7 @@ export class LiveBrowserStreamClient {
     this.reconnectTimer = globalThis.setTimeout(() => {
       this.reconnectTimer = null;
       if (this.disposed || gen !== this.connGen) return;
+      if (isBrowserOffline()) return;
       if (typeof document !== "undefined" && document.hidden) return;
       void this.connect();
     }, delay);
@@ -543,6 +601,7 @@ export class LiveBrowserStreamClient {
     this.reconnectTimer = globalThis.setTimeout(() => {
       this.reconnectTimer = null;
       if (this.disposed || gen !== this.connGen) return;
+      if (isBrowserOffline()) return;
       if (typeof document !== "undefined" && document.hidden) return;
       this.consecutiveFailures = 0;
       void this.connect();

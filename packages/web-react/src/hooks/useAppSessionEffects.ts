@@ -306,6 +306,16 @@ export function useGlobalAppHotkeys(input: {
   }, []);
 
   useEffect(() => {
+    const onOpenSettingsEvent = (e: Event) => {
+      if (!inWorkspace || !onOpenSettings) return;
+      e.preventDefault();
+      onOpenSettings();
+    };
+    window.addEventListener("clarvy:open-settings", onOpenSettingsEvent);
+    return () => window.removeEventListener("clarvy:open-settings", onOpenSettingsEvent);
+  }, [inWorkspace, onOpenSettings]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const action = resolveGlobalHotkey(e, liveHotkeys);
       if (action === "search") {

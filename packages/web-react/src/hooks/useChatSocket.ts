@@ -295,20 +295,39 @@ export function computeShellSnapshotSignature(
   let queuedSig = "";
   let hasTool = 0;
   let delegateCount = 0;
+  let lastDelegateSig = "";
+  let lastUserId = "";
+  let pendingPromptSig = "";
   for (let i = 0; i < msgs.length; i += 1) {
     const m = msgs[i]!;
-    if (m.role === "user" && m.status === "queued") {
-      queuedSig += `${m.id},`;
+    if (m.role === "user") {
+      if (m.status === "queued") {
+        queuedSig += `${m.id},`;
+      } else {
+        lastUserId = `${m.id}:${m.status ?? ""}`;
+      }
     } else if (m.role === "tool") {
       hasTool = 1;
     } else if (m.role === "agent-group" || m.role === "delegate-progress") {
       delegateCount += 1;
+      lastDelegateSig = `${m.id}:${m.status ?? ""}:${m._completed ? 1 : 0}`;
+    } else if (m.role === "permission" && !m._resolved) {
+      pendingPromptSig += `${m.id}:${m._controlPending ? 1 : 0},`;
     }
   }
   const last = msgs.length > 0 ? msgs[msgs.length - 1] : undefined;
-  const lastSig = last
-    ? `${last.id}:${last.role}:${typeof last._orderSeq === "number" ? last._orderSeq : ""}:${last._errorCode ?? ""}:${last.status ?? ""}`
-    : "";
+  const isPromptOrError = Boolean(
+    last &&
+      (last._errorCode ||
+        last._userError ||
+        last.role === "permission" ||
+        last.role === "plan" ||
+        last.role === "goal"),
+  );
+  const terminalOrPromptSig =
+    last && (!s._sendingInFlight || isPromptOrError)
+      ? `${last.id}:${last.role}:${typeof last._orderSeq === "number" ? last._orderSeq : ""}:${last._errorCode ?? ""}:${last._userError?.code ?? ""}:${last.status ?? ""}:${last._resolved ? 1 : 0}`
+      : "";
   const swarm = latestSwarmCard(msgs);
   const swarmSig = swarm
     ? `${swarm.messageId}:${swarm.blockId ?? ""}:${swarm.snapshot.swarmId}:${swarm.snapshot.phase}`
@@ -319,7 +338,8 @@ export function computeShellSnapshotSignature(
   const pressureSig = s._contextPressure
     ? `${s._contextPressure.level}:${s._contextPressure.usedTokens ?? ""}`
     : "";
-  return `${base}|1|${msgs.length}|${queuedSig}|${hasTool}|${delegateCount}|${lastSig}|${swarmSig}|${s._dispatchPaused ? 1 : 0}|${s._compactingManual ? 1 : 0}|${s._turnCostReminderCredits ?? ""}|${pressureSig}|${goalSig}|${s._timelineHasMore ? 1 : 0}|${s._timelineGeneration ?? ""}|${s._liveUnitsHasMoreBefore ? 1 : 0}|${s._liveUnitsBeforeCursor ?? ""}|${s._swarmSyncStale ? 1 : 0}|${s._activeClientMessageId ?? ""}|${noticeSig}|${dispatchSig}`;
+  const hasMessages = msgs.length > 0 ? 1 : 0;
+  return `${base}|1|${hasMessages}|${s._sendingInFlight ? 1 : 0}|${s.agentId}|${queuedSig}|${hasTool}|${delegateCount}:${lastDelegateSig}|${lastUserId}|${pendingPromptSig}|${terminalOrPromptSig}|${swarmSig}|${s._dispatchPaused ? 1 : 0}|${s._compactingManual ? 1 : 0}|${s._turnCostReminderCredits ?? ""}|${pressureSig}|${goalSig}|${s._timelineHasMore ? 1 : 0}|${s._timelineGeneration ?? ""}|${s._liveUnitsHasMoreBefore ? 1 : 0}|${s._liveUnitsBeforeCursor ?? ""}|${s._swarmSyncStale ? 1 : 0}|${s._activeClientMessageId ?? ""}|${noticeSig}|${dispatchSig}`;
 }
 
 function tapePayloadCacheKey(
@@ -852,21 +872,48 @@ export function useChatSocket(opts: {
     storeRef.current = store;
     const tabSync = createSessionTabSync(userId);
     tabSyncRef.current = tabSync;
-    const unsubTabSync = tabSync.subscribe((msg) => {
-      if (cancelled || storeRef.current !== store) return;
-      if (msg.type === "session_deleted") {
-        sigRef.current.delete(msg.sessionId);
-        socket.read(msg.sessionId).removeSession(msg.sessionId);
-        return;
-      }
-      const localEpoch = socket.read(msg.sessionId).sessions.get(msg.sessionId)?._writeEpoch ?? 0;
-      if (!shouldApplyRemoteEpoch(localEpoch, msg.writeEpoch)) return;
-      void store.getSession(msg.sessionId).then((remote) => {
+    const pendingRemoteSyncOnIdle = new Map<string, number>();
+    const applyRemotePersistedFromStore = (sessionId: string, expectedEpoch: number) => {
+      const localEpoch = socket.read(sessionId).sessions.get(sessionId)?._writeEpoch ?? 0;
+      if (!shouldApplyRemoteEpoch(localEpoch, expectedEpoch)) return;
+      void store.getSession(sessionId).then((remote) => {
         if (cancelled || storeRef.current !== store || !remote) return;
         if (socket.forSession(remote.id).applyRemotePersistedSession(remote)) {
           sigRef.current.set(remote.id, persistSignature(remote));
         }
       });
+    };
+    const unsubTabSync = tabSync.subscribe((msg) => {
+      if (cancelled || storeRef.current !== store) return;
+      if (msg.type === "session_deleted") {
+        pendingRemoteSyncOnIdle.delete(msg.sessionId);
+        sigRef.current.delete(msg.sessionId);
+        socket.read(msg.sessionId).removeSession(msg.sessionId);
+        return;
+      }
+      const link = socket.read(msg.sessionId);
+      const localEpoch = link.sessions.get(msg.sessionId)?._writeEpoch ?? 0;
+      if (!shouldApplyRemoteEpoch(localEpoch, msg.writeEpoch)) return;
+      // 双 Tab 同看一条流式回复时，本 Tab 主 WS 健康且正在流式接收则跳过途中 IDB 反读，
+      // 记录目标 epoch 待本 Tab 流式结束或 WS 断线后再单次对齐，避免跨 Tab IDB 乒乓。
+      if (link.relayReady && link.isSessionBusy(msg.sessionId)) {
+        const prevPending = pendingRemoteSyncOnIdle.get(msg.sessionId) ?? 0;
+        if (msg.writeEpoch > prevPending) {
+          pendingRemoteSyncOnIdle.set(msg.sessionId, msg.writeEpoch);
+        }
+        return;
+      }
+      pendingRemoteSyncOnIdle.delete(msg.sessionId);
+      applyRemotePersistedFromStore(msg.sessionId, msg.writeEpoch);
+    });
+    const unsubPendingRemoteSync = socket.subscribe(() => {
+      if (cancelled || storeRef.current !== store || pendingRemoteSyncOnIdle.size === 0) return;
+      for (const [sid, writeEpoch] of [...pendingRemoteSyncOnIdle]) {
+        const link = socket.read(sid);
+        if (link.relayReady && link.isSessionBusy(sid)) continue;
+        pendingRemoteSyncOnIdle.delete(sid);
+        applyRemotePersistedFromStore(sid, writeEpoch);
+      }
     });
     sigRef.current = new Map();
     setHydrationDone(false);
@@ -943,6 +990,8 @@ export function useChatSocket(opts: {
       // teardown 仅发生在登出/换号（enabled/userId 变）：先 final flush（wipe 后 dead→no-op），
       // 再清内存会话（隐私收尾，防换号后旧会话残留单例），最后关 tabSync 与 store。
       flushAll();
+      pendingRemoteSyncOnIdle.clear();
+      unsubPendingRemoteSync();
       unsubTabSync();
       tabSync.close();
       if (tabSyncRef.current === tabSync) tabSyncRef.current = null;

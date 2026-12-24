@@ -4,6 +4,8 @@ import type { AuthSession } from "../lib/types";
 
 /** Cooldown window per (user, session, agent, model, effort) to avoid redundant preheat calls. */
 export const SESSION_PREHEAT_COOLDOWN_MS = 50_000;
+/** Debounce delay for sidebar session-open preheat so rapid clicks don't fire redundant requests. */
+export const SESSION_PREHEAT_OPEN_DEBOUNCE_MS = 350;
 const PREHEAT_CACHE_MAX_ENTRIES = 64;
 
 export function buildSessionKeyForPreheat(agentId: string, sessionId: string): string {
@@ -117,7 +119,8 @@ export function useSessionPreheat(args: UseSessionPreheatArgs): {
     [],
   );
 
-  // Opening / switching to an existing active session triggers preheat once per cooldown window.
+  // Opening / switching to an existing active session triggers preheat after a short
+  // debounce window so rapidly skimming sessions in the sidebar doesn't burst requests.
   const authenticated = args.auth !== null;
   useEffect(() => {
     void args.agentId;
@@ -125,7 +128,13 @@ export function useSessionPreheat(args: UseSessionPreheatArgs): {
     if (!args.enabled || !authenticated || !args.userId || !args.activeId || !args.modelId || args.sending) {
       return;
     }
-    triggerPreheat("session_open", { sessionId: args.activeId });
+    const targetSessionId = args.activeId;
+    const timer = setTimeout(() => {
+      triggerPreheat("session_open", { sessionId: targetSessionId });
+    }, SESSION_PREHEAT_OPEN_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+    };
   }, [
     args.enabled,
     authenticated,

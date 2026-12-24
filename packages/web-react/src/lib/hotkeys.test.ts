@@ -98,6 +98,39 @@ describe("resolveGlobalHotkey", () => {
     expect(resolveGlobalHotkey(key({ key: "f", metaKey: true, shiftKey: true }))).toBeNull();
     const input = document.createElement("input");
     expect(resolveGlobalHotkey(key({ key: "f", metaKey: true, target: input }))).toBeNull();
+    const plainTextarea = document.createElement("textarea");
+    expect(resolveGlobalHotkey(key({ key: "f", metaKey: true, target: plainTextarea }))).toBeNull();
+  });
+
+  test("A5: ⌘/Ctrl+F 在 Composer 输入框与 Electron 桌面壳内聚焦可编辑元素时可直接唤起会话内查找", () => {
+    const composerHost = document.createElement("div");
+    composerHost.setAttribute("data-product-entry-scope", "composer-primary");
+    const composerTextarea = document.createElement("textarea");
+    composerHost.appendChild(composerTextarea);
+    document.body.appendChild(composerHost);
+    try {
+      expect(resolveGlobalHotkey(key({ key: "f", metaKey: true, target: composerTextarea }))).toBe("find");
+      expect(resolveGlobalHotkey(key({ key: "F", ctrlKey: true, target: composerTextarea }))).toBe("find");
+      // 非 find 动作（如 copyLink）仍尊重 allowInEditable: false
+      expect(
+        resolveGlobalHotkey(key({ key: "l", metaKey: true, shiftKey: true, target: composerTextarea })),
+      ).toBeNull();
+    } finally {
+      composerHost.remove();
+    }
+
+    // 桌面端无浏览器原生 Ctrl+F，普通输入框聚焦时也允许触发 find
+    const prevUa = navigator.userAgent;
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 ClarvyDesktop/0.6.0 (win32; x64)",
+      configurable: true,
+    });
+    try {
+      const input = document.createElement("input");
+      expect(resolveGlobalHotkey(key({ key: "f", ctrlKey: true, target: input }))).toBe("find");
+    } finally {
+      Object.defineProperty(navigator, "userAgent", { value: prevUa, configurable: true });
+    }
   });
 
   test("⌘/Ctrl+\\ 开合详情面板:输入框内也生效;中文标点模式按物理键认;Shift 不触发", () => {

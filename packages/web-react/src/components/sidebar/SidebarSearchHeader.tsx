@@ -1,6 +1,7 @@
 import { Command, ListChecks, PanelLeftClose, Search, X } from "lucide-react";
 import { useRef } from "react";
 import { BRAND } from "../../lib/brand";
+import { isImeComposingKeyEvent } from "../../lib/ime";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
 import { cn } from "../../lib/utils";
 import { BrandMark } from "../BrandMark";
@@ -136,6 +137,7 @@ function SidebarInlineSearchBar({
         value={q}
         onChange={(e) => setQ(e.target.value)}
         onKeyDown={(e) => {
+          if (isImeComposingKeyEvent(e)) return;
           // Escape 有字先清空，已空再按收起搜索条并把焦点还给放大镜按钮（S-07）。
           if (e.key === "Escape") {
             e.preventDefault();

@@ -11,6 +11,8 @@ import {
   useState,
 } from "react";
 import { overscanPx, PAINT_MIN_ITEMS } from "../../../lib/chat/timelinePaint";
+import { isDialogLayerOpen } from "../../../lib/hotkeys";
+import { isImeComposingKeyEvent } from "../../../lib/ime";
 import { IconButton, Input, SegmentedControl, Spinner } from "../../ui";
 import { captureVisibleVirtualRowAnchor, type VisibleVirtualRowAnchor } from "../../../lib/chat/archivePaging";
 import type { ChatMessage } from "../../../lib/chat/model";
@@ -516,14 +518,32 @@ export function SessionFindBar({
   onSearchOlder,
   goFind,
 }: SessionFindBarProps) {
+  const findOnCloseRef = useRef(find.onClose);
+  findOnCloseRef.current = find.onClose;
+
+  useEffect(() => {
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.repeat) return;
+      if (isImeComposingKeyEvent(event)) return;
+      // 上方若有更高优先级的弹层（Dialog/AlertDialog/Menu/Listbox），不抢占 Esc。
+      if (isDialogLayerOpen()) return;
+      event.preventDefault();
+      findOnCloseRef.current();
+    };
+    window.addEventListener("keydown", onWindowKeyDown);
+    return () => window.removeEventListener("keydown", onWindowKeyDown);
+  }, []);
+
   const stopFindKeys = (event: { stopPropagation: () => void }) => {
     event.stopPropagation();
   };
   return (
     <div
+      data-oc-escape-layer="session-find"
       className="oc-surface-glass sticky top-0 z-10 mx-auto flex max-w-3xl flex-wrap items-center gap-1.5 rounded-b-xl px-5 py-2 shadow-soft"
       onKeyDown={(event) => {
         stopFindKeys(event);
+        if (isImeComposingKeyEvent(event)) return;
         if (event.key === "Escape") {
           event.preventDefault();
           find.onClose();
@@ -552,6 +572,7 @@ export function SessionFindBar({
           value={findQuery}
           onChange={(e) => setFindQuery(e.target.value)}
           onKeyDown={(e) => {
+            if (isImeComposingKeyEvent(e)) return;
             if (e.key === "Enter") {
               e.preventDefault();
               goFind(e.shiftKey ? -1 : 1);

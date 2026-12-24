@@ -125,7 +125,15 @@ export function useWorkspaceSession({
     overlays.setSettingsSection,
     overlays.setSettingsOpen,
   ]);
-  const pane = useDetailPaneState({ isWideViewport, readInitialOpen: readDetailPaneOpen, writeOpen: writeDetailPaneOpen, widthConfig: DETAIL_PANE_WIDTH });
+  const sidebarWidth = useSidebarWidth();
+  const pane = useDetailPaneState({
+    isWideViewport,
+    readInitialOpen: readDetailPaneOpen,
+    writeOpen: writeDetailPaneOpen,
+    widthConfig: DETAIL_PANE_WIDTH,
+    sidebarWidth: overlays.collapsed ? 0 : sidebarWidth.width,
+    sidebarCollapsed: overlays.collapsed,
+  });
   const { liveMediaJobs, liveMediaJob, mediaJobVersion, onMediaJob, clearLiveMediaJobs } = useLiveMediaJobStore();
   const catalog = useModelCatalogState({ demo, activeIdRef: pane.activeIdRef, setMessages });
   const stopRef = useRef(false);
@@ -396,7 +404,6 @@ export function useWorkspaceSession({
     demo, auth, authRef, userId: user?.id, homeProjectId: homeProject?.id ?? null,
     chatViewActiveId, searchSessionMessages: sessionList.searchSessionMessages,
   });
-  const sidebarWidth = useSidebarWidth();
   const authorizeSwitch = useModelSwitchCost({ authRef, confirmDialog, toast });
   const switchOptionsRef = useRef<Partial<Pick<ModelSwitchCostRequest, "teamMode" | "collabMode" | "advisorModel" | "contextTier" | "serviceTier">>>({});
   const getSwitchOptions = useCallback(() => switchOptionsRef.current, []);

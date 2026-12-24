@@ -313,4 +313,49 @@ describe("useGlobalAppHotkeys（导航 A-P0-3）", () => {
     expect(copyChatEv.defaultPrevented).toBe(true);
     expect(onCopyLink).toHaveBeenCalledTimes(1);
   });
+
+  it("A5: 监听桌面端 clarvy:open-settings 事件直达设置中心，不受自定义清空或菜单弹层影响", () => {
+    const onOpenSettings = vi.fn();
+    const clearedOverrides = { openSettings: "" };
+    const paneToggleRef = { current: null };
+    const noop = vi.fn();
+    const { rerender } = renderHook(
+      ({ inWorkspace }: { inWorkspace: boolean }) =>
+        useGlobalAppHotkeys({
+          inWorkspace,
+          demo: false,
+          gateAccess: true,
+          wsMessageCount: 1,
+          paneToggleRef,
+          handleNew: noop,
+          setBoardOpen: noop,
+          setPaletteOpen: noop,
+          setFindOpen: noop,
+          setQuickAsk: noop,
+          hotkeyOverrides: clearedOverrides,
+          onOpenSettings,
+        }),
+      { initialProps: { inWorkspace: false } },
+    );
+
+    // 非工作区不吞事件也不误开设置
+    const outsideEv = new CustomEvent("clarvy:open-settings", { cancelable: true });
+    expect(window.dispatchEvent(outsideEv)).toBe(true);
+    expect(outsideEv.defaultPrevented).toBe(false);
+    expect(onOpenSettings).not.toHaveBeenCalled();
+
+    // 进入工作区且即使存在菜单弹层，桌面菜单 Ctrl/Cmd+, 依然直达设置并 preventDefault
+    rerender({ inWorkspace: true });
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    document.body.appendChild(menu);
+    try {
+      const insideEv = new CustomEvent("clarvy:open-settings", { cancelable: true });
+      expect(window.dispatchEvent(insideEv)).toBe(false);
+      expect(insideEv.defaultPrevented).toBe(true);
+      expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    } finally {
+      menu.remove();
+    }
+  });
 });

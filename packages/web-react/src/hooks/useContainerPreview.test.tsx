@@ -132,7 +132,7 @@ describe('useContainerPreview native transport', () => {
     expect(apiMock.createContainerPreviewTicket).toHaveBeenCalledTimes(2)
   })
 
-  test.each([[1000, 'preview replaced'], [1001, 'server restart'], [1006, ''], [1008, restart], [1012, 'other']] as const)(
+  test.each([[1000, 'preview replaced'], [1001, 'server restart'], [1008, restart], [1012, 'other']] as const)(
     'does not recover an unconfirmed close %s', async (code, reason) => {
       const { first, result } = await begin()
       act(() => first.close(code, reason))
@@ -140,6 +140,113 @@ describe('useContainerPreview native transport', () => {
       expect(apiMock.createContainerPreviewTicket).toHaveBeenCalledTimes(1)
     },
   )
+
+  test('A7: 已建连后非主动 1006 断连按 1s / 2.5s 指数退避最多重连 2 次，耗尽后落入 closed', async () => {
+    const { first, result } = await begin()
+    vi.useFakeTimers()
+    try {
+      apiMock.createContainerPreviewTicket
+        .mockResolvedValueOnce({ ...original, ticket: 'retry-1' })
+        .mockResolvedValueOnce({ ...original, ticket: 'retry-2' })
+
+      // 首次 1006 断连：立即进入 connecting，1000ms 后发起第 1 次重连
+      act(() => {
+        first.onerror?.()
+        first.close(1006, '')
+      })
+      expect(result.current.phase).toBe('connecting')
+      expect(result.current.error).toBeNull()
+      expect(apiMock.createContainerPreviewTicket).toHaveBeenCalledTimes(1)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(999)
+      })
+      expect(apiMock.createContainerPreviewTicket).toHaveBeenCalledTimes(1)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+      expect(apiMock.createContainerPreviewTicket).toHaveBeenCalledTimes(2)
+      expect(FakeWebSocket.instances).toHaveLength(2)
+
+      // 第 1 次重连再次 1006：2500ms 后发起第 2 次重连
+      act(() => FakeWebSocket.instances[1]!.close(1006, ''))
+      expect(result.current.phase).toBe('connecting')
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2499)
+      })
+      expect(apiMock.createContainerPreviewTicket).toHaveBeenCalledTimes(2)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+      expect(apiMock.createContainerPreviewTicket).toHaveBeenCalledTimes(3)
+      expect(FakeWebSocket.instances).toHaveLength(3)
+
+      // 第 2 次重连再失败：2 次配额耗尽，落入 closed
+      act(() => FakeWebSocket.instances[2]!.close(1006, ''))
+      expect(result.current.phase).toBe('closed')
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000)
+      })
+      expect(apiMock.createContainerPreviewTicket).toHaveBeenCalledTimes(3)
+
+      // 若后续网络恢复 online，瞬断耗尽态可自动唤醒重连
+      apiMock.createContainerPreviewTicket.mockResolvedValueOnce({ ...original, ticket: 'online-retry' })
+      await act(async () => {
+        window.dispatchEvent(new Event('online'))
+        await Promise.resolve()
+      })
+      expect(apiMock.createContainerPreviewTicket).toHaveBeenCalledTimes(4)
+      expect(FakeWebSocket.instances).toHaveLength(4)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('A7: 离线 1006 暂停等待 online 立即恢复；未建连或主动关闭的 1006 不自动重连', async () => {
+    const onLineDescriptor = Object.getOwnPropertyDescriptor(navigator, 'onLine')
+    const setOnLine = (online: boolean) => {
+      Object.defineProperty(navigator, 'onLine', { value: online, configurable: true })
+    }
+    try {
+      setOnLine(true)
+      const { first, result, unmount } = await begin()
+
+      // 离线 1006：不耗配额、等待 online 立即重连
+      setOnLine(false)
+      act(() => first.close(1006, ''))
+      expect(result.current.phase).toBe('connecting')
+      expect(apiMock.createContainerPreviewTicket).toHaveBeenCalledTimes(1)
+
+      apiMock.createContainerPreviewTicket.mockResolvedValueOnce({ ...original, ticket: 'after-online' })
+      setOnLine(true)
+      act(() => {
+        window.dispatchEvent(new Event('online'))
+      })
+      await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2))
+      expect(apiMock.createContainerPreviewTicket).toHaveBeenCalledTimes(2)
+
+      // 主动 preview.close 后 1006 不自动重连
+      const second = FakeWebSocket.instances[1]!
+      act(() => {
+        second.readyState = FakeWebSocket.OPEN
+        second.onopen?.()
+        second.onmessage?.({ data: ready } as MessageEvent)
+        result.current.send({ type: 'preview.close' })
+        second.close(1006, '')
+      })
+      expect(result.current.phase).toBe('closed')
+      expect(apiMock.createContainerPreviewTicket).toHaveBeenCalledTimes(2)
+      unmount()
+    } finally {
+      if (onLineDescriptor) {
+        Object.defineProperty(navigator, 'onLine', onLineDescriptor)
+      } else {
+        Object.defineProperty(navigator, 'onLine', { value: true, configurable: true })
+      }
+    }
+  })
 
   test('never redials after closure while the replacement ticket is in flight', async () => {
     const { first, unmount } = await begin()

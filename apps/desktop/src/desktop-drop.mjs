@@ -130,6 +130,14 @@ export function buildProductDropBridgeScript() {
           else fileCount += 1;
         }
         if (dirCount > 0 && fileCount === 0) {
+          // Reset page-level drop overlays (e.g. GlobalFileDropOverlay listening on window dragend)
+          // before stopping propagation so the fullscreen blur backdrop never gets stuck.
+          try {
+            window.dispatchEvent(new Event('dragend'));
+            document?.dispatchEvent?.(new Event('dragend'));
+          } catch {
+            /* ignore */
+          }
           // Stop page listeners without preventDefault so Chromium fires will-navigate(file://)
           // and main.mjs can prompt "设为当前本机工作目录" with the real OS path.
           event.stopImmediatePropagation();
@@ -166,12 +174,27 @@ export function buildProductDropBridgeScript() {
 }
 
 export function buildForwardDroppedFileScript({ name, mimeType, base64 }) {
-  return `(() => {
+  return `(async () => {
     try {
-      const bin = atob(${JSON.stringify(base64)});
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-      const file = new File([bytes], ${JSON.stringify(name)}, { type: ${JSON.stringify(mimeType)} });
+      const payload = ${JSON.stringify(base64)};
+      const type = ${JSON.stringify(mimeType)};
+      const fileName = ${JSON.stringify(name)};
+      let part = null;
+      if (typeof fetch === 'function') {
+        try {
+          const response = await fetch('data:' + type + ';base64,' + payload);
+          if (response && response.ok) part = await response.blob();
+        } catch {
+          /* fall back to Uint8Array decoding */
+        }
+      }
+      if (!part) {
+        part =
+          typeof Uint8Array.fromBase64 === 'function'
+            ? Uint8Array.fromBase64(payload)
+            : Uint8Array.from(atob(payload), (ch) => ch.charCodeAt(0));
+      }
+      const file = new File([part], fileName, { type });
       if (typeof window.__clarvyDeliverDroppedFiles === 'function') {
         return window.__clarvyDeliverDroppedFiles([file]);
       }
@@ -190,6 +213,34 @@ export function buildForwardDroppedFileScript({ name, mimeType, base64 }) {
   })();`
 }
 
+export function describeDroppedFileError(result) {
+  if (!result || result.ok === true) return null
+  const label = typeof result.name === 'string' && result.name ? `「${result.name}」` : '该文件'
+  if (result.reason === 'too-large') {
+    const limitMb = Math.max(
+      1,
+      Math.round((Number(result.maxBytes) || MAX_FORWARDED_DROP_BYTES) / (1024 * 1024)),
+    )
+    const sizeMb =
+      typeof result.size === 'number' && Number.isFinite(result.size) && result.size > 0
+        ? `（约 ${(result.size / (1024 * 1024)).toFixed(1)} MB）`
+        : ''
+    return {
+      title: '无法通过拖拽直接导入该文件',
+      message: `${label}${sizeMb}超出桌面拖拽回退上限（${limitMb} MB）`,
+      detail: '请点击聊天输入框左下角「＋」按钮选择该文件上传。',
+    }
+  }
+  if (result.reason === 'read-failed') {
+    return {
+      title: '无法读取拖入的文件',
+      message: `无法读取 ${label}`,
+      detail: '请检查文件权限后重试，或通过聊天输入框左下角「＋」按钮选择文件。',
+    }
+  }
+  return null
+}
+
 export async function forwardDroppedLocalFile(
   localPath,
   webContents,
@@ -204,9 +255,19 @@ export async function forwardDroppedLocalFile(
   }
   const info = await classifyDroppedLocalPath(localPath, { statImpl })
   if (info.kind !== 'file') return { ok: false, reason: 'not-file' }
-  if (info.size > maxBytes) return { ok: false, reason: 'too-large', size: info.size }
-  const data = await readFileImpl(localPath)
   const name = path.basename(localPath) || 'file'
+  if (info.size > maxBytes) {
+    return { ok: false, reason: 'too-large', name, size: info.size, maxBytes }
+  }
+  let data
+  try {
+    data = await readFileImpl(localPath)
+  } catch {
+    return { ok: false, reason: 'read-failed', name }
+  }
+  if (data.length > maxBytes) {
+    return { ok: false, reason: 'too-large', name, size: data.length, maxBytes }
+  }
   const mimeType = mimeTypeForFilename(name)
   const script = buildForwardDroppedFileScript({
     name,
@@ -214,5 +275,11 @@ export async function forwardDroppedLocalFile(
     base64: Buffer.from(data).toString('base64'),
   })
   const delivered = await webContents.executeJavaScript(script)
-  return { ok: delivered === true, name, mimeType, size: data.length }
+  return {
+    ok: delivered === true,
+    ...(delivered === true ? {} : { reason: 'delivery-failed' }),
+    name,
+    mimeType,
+    size: data.length,
+  }
 }

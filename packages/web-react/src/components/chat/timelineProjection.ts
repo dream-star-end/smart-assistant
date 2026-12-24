@@ -19,6 +19,7 @@ import {
   messageKind,
 } from "../../lib/chat/render";
 import {
+  isRenderableChatMessage,
   isSyntheticEmptyTurnNotice,
   sanitizeChatMessages,
 } from "../../lib/chat/sanitizeChatMessages";
@@ -255,6 +256,257 @@ function isRenderableProjectedRow(
   );
 }
 
+const PROJECTION_CACHE_MAX_SESSIONS = 4;
+
+type CachedTailProjection = {
+  inputLen: number;
+  refs: (ChatMessage | undefined)[];
+  stamps: string[];
+  tailId: string;
+  tailRole: ChatMessage["role"];
+  tailStatus: ChatMessage["status"];
+  tailCompleted: boolean | undefined;
+  tailClientMessageId: string | undefined;
+  tailTurnOwnerId: string | undefined;
+  tailOrderSeq: number | undefined;
+  tailUsage: ChatMessage["usage"];
+  tailInputJson: ChatMessage["inputJson"];
+  tailHasVisibleContent: boolean;
+  tailSafeAtEnd: boolean;
+  tailRenderableAtEnd: boolean;
+  lastTurnOwnerId: string | undefined;
+  lastTurnHasNoStopRow: boolean;
+  lastTurnHasNoSyntheticEmpty: boolean;
+  lastTurnHasNoErrorRow: boolean;
+  projection: TimelineProjection;
+};
+
+const projectionTailCache = new Map<string, CachedTailProjection>();
+
+function isCleanStreamingTailRow(m: ChatMessage | undefined): m is ChatMessage {
+  if (!m || !isRenderableChatMessage(m)) return false;
+  if (m.role !== "assistant" && m.role !== "thinking" && m.role !== "tool") return false;
+  if (typeof m.id !== "string" || m.id.length === 0) return false;
+  if (m.id.startsWith("projection-") || m.id.startsWith("oc-dispatch-err:") || m.id.startsWith("visible-fallback:")) {
+    return false;
+  }
+  if ((m as ChatMessage & { _historyProjection?: unknown })._historyProjection) return false;
+  if (
+    m._errorCode ||
+    m._userError ||
+    m._emptyTurn ||
+    m._errorHeldForRecovery ||
+    m._hideUnpublishedFallback ||
+    m._turnStatusRecord ||
+    m._payloadDeferred ||
+    m._timelineAuxiliary !== undefined ||
+    m._turnTapeProcess ||
+    m.cronPush ||
+    m._truncated ||
+    m._recoverySkippedNotice ||
+    m._errorCardSnapshot
+  ) {
+    return false;
+  }
+  if (m.role === "assistant" && isSyntheticEmptyTurnNotice(m)) return false;
+  return true;
+}
+
+function analyzeLastTurnSegment(safeMessages: readonly ChatMessage[]): {
+  lastTurnOwnerId: string | undefined;
+  lastTurnHasNoStopRow: boolean;
+  lastTurnHasNoSyntheticEmpty: boolean;
+  lastTurnHasNoErrorRow: boolean;
+} {
+  let start = safeMessages.length;
+  for (let i = safeMessages.length - 1; i >= 0; i -= 1) {
+    if (safeMessages[i]?.role === "user") {
+      start = i;
+      break;
+    }
+  }
+  const owner = start < safeMessages.length ? safeMessages[start]?.id : undefined;
+  let hasStop = false;
+  let hasSyntheticEmpty = false;
+  let hasError = false;
+  for (let i = start < safeMessages.length ? start : 0; i < safeMessages.length; i += 1) {
+    const m = safeMessages[i];
+    if (!m) continue;
+    if (m._errorCode) {
+      hasError = true;
+      const norm = normalizeTurnErrorCode(m._errorCode);
+      if (norm === "stopped" || norm === "user_cancelled") hasStop = true;
+    }
+    if (m._userError || m._turnStatusRecord) hasError = true;
+    if (isSyntheticEmptyTurnNotice(m)) hasSyntheticEmpty = true;
+  }
+  return {
+    lastTurnOwnerId: owner,
+    lastTurnHasNoStopRow: !hasStop,
+    lastTurnHasNoSyntheticEmpty: !hasSyntheticEmpty,
+    lastTurnHasNoErrorRow: !hasError,
+  };
+}
+
+function prefixStampsMatch(
+  messages: readonly ChatMessage[],
+  refs: readonly (ChatMessage | undefined)[],
+  stamps: readonly string[],
+  count: number,
+): boolean {
+  for (let i = 0; i < count; i += 1) {
+    const m = messages[i];
+    if (m !== refs[i]) return false;
+    const fp = m ? fingerprintSingleMessage(m) : "null";
+    if (fp !== stamps[i]) return false;
+  }
+  return true;
+}
+
+function tryProjectTailFastPath(
+  messages: readonly ChatMessage[],
+  sessionId: string | undefined,
+): TimelineProjection | null {
+  const cacheKey = sessionId ?? "";
+  const cached = projectionTailCache.get(cacheKey);
+  const len = messages.length;
+  if (!cached || len === 0) return null;
+
+  // Case 1: In-place streaming delta on the final active assistant/thinking/tool row.
+  if (len === cached.inputLen && cached.tailSafeAtEnd && cached.tailRenderableAtEnd) {
+    const tail = messages[len - 1];
+    if (
+      isCleanStreamingTailRow(tail) &&
+      tail.id === cached.tailId &&
+      tail.role === cached.tailRole &&
+      tail.status === cached.tailStatus &&
+      tail._completed === cached.tailCompleted &&
+      tail._clientMessageId === cached.tailClientMessageId &&
+      tail._turnOwnerId === cached.tailTurnOwnerId &&
+      tail._orderSeq === cached.tailOrderSeq &&
+      tail.usage === cached.tailUsage &&
+      tail.inputJson === cached.tailInputJson &&
+      (tail.role !== "assistant" ||
+        (cached.lastTurnHasNoStopRow &&
+          cached.tailHasVisibleContent &&
+          Boolean(tail.text && hasVisibleAssistantContent(tail.text)))) &&
+      prefixStampsMatch(messages, cached.refs, cached.stamps, len - 1)
+    ) {
+      const nextSafe = cached.projection.safeMessages.slice();
+      nextSafe[nextSafe.length - 1] = tail;
+      const nextRenderable = cached.projection.renderableMessages.slice();
+      nextRenderable[nextRenderable.length - 1] = tail;
+      const nextProjection: TimelineProjection = {
+        safeMessages: nextSafe,
+        renderableMessages: nextRenderable,
+        turnLineageParents: cached.projection.turnLineageParents,
+        failureIsPresentedBelow: cached.projection.failureIsPresentedBelow,
+      };
+      cached.refs[len - 1] = tail;
+      cached.stamps[len - 1] = fingerprintSingleMessage(tail);
+      cached.projection = nextProjection;
+      return nextProjection;
+    }
+  }
+
+  // Case 2: Clean streaming tail append of a new thinking/tool step in the same active turn.
+  if (
+    len === cached.inputLen + 1 &&
+    cached.lastTurnHasNoStopRow &&
+    cached.lastTurnHasNoSyntheticEmpty &&
+    cached.lastTurnHasNoErrorRow
+  ) {
+    const tail = messages[len - 1];
+    if (
+      isCleanStreamingTailRow(tail) &&
+      (tail.role === "thinking" || tail.role === "tool") &&
+      tail._turnOwnerId === undefined &&
+      (!tail._clientMessageId || tail._clientMessageId === cached.lastTurnOwnerId) &&
+      prefixStampsMatch(messages, cached.refs, cached.stamps, cached.inputLen)
+    ) {
+      const nextSafe = [...cached.projection.safeMessages, tail];
+      const nextRenderable = [...cached.projection.renderableMessages, tail];
+      const nextProjection: TimelineProjection = {
+        safeMessages: nextSafe,
+        renderableMessages: nextRenderable,
+        turnLineageParents: cached.projection.turnLineageParents,
+        failureIsPresentedBelow: cached.projection.failureIsPresentedBelow,
+      };
+      cached.inputLen = len;
+      cached.refs.push(tail);
+      cached.stamps.push(fingerprintSingleMessage(tail));
+      cached.tailId = tail.id;
+      cached.tailRole = tail.role;
+      cached.tailStatus = tail.status;
+      cached.tailCompleted = tail._completed;
+      cached.tailClientMessageId = tail._clientMessageId;
+      cached.tailTurnOwnerId = tail._turnOwnerId;
+      cached.tailOrderSeq = tail._orderSeq;
+      cached.tailUsage = tail.usage;
+      cached.tailInputJson = tail.inputJson;
+      cached.tailHasVisibleContent = false;
+      cached.tailSafeAtEnd = true;
+      cached.tailRenderableAtEnd = true;
+      cached.projection = nextProjection;
+      return nextProjection;
+    }
+  }
+
+  return null;
+}
+
+function storeTailProjectionCache(
+  messages: readonly ChatMessage[],
+  sessionId: string | undefined,
+  projection: TimelineProjection,
+): void {
+  const cacheKey = sessionId ?? "";
+  if (messages.length === 0) {
+    projectionTailCache.delete(cacheKey);
+    return;
+  }
+  const tail = messages[messages.length - 1];
+  const refs = new Array<ChatMessage | undefined>(messages.length);
+  const stamps = new Array<string>(messages.length);
+  for (let i = 0; i < messages.length; i += 1) {
+    const m = messages[i];
+    refs[i] = m;
+    stamps[i] = m ? fingerprintSingleMessage(m) : "null";
+  }
+  const safeLast = projection.safeMessages[projection.safeMessages.length - 1];
+  const renderableLast = projection.renderableMessages[projection.renderableMessages.length - 1];
+  const lastTurn = analyzeLastTurnSegment(projection.safeMessages);
+  if (projectionTailCache.has(cacheKey)) {
+    projectionTailCache.delete(cacheKey);
+  } else if (projectionTailCache.size >= PROJECTION_CACHE_MAX_SESSIONS) {
+    const oldest = projectionTailCache.keys().next().value;
+    if (oldest !== undefined) projectionTailCache.delete(oldest);
+  }
+  projectionTailCache.set(cacheKey, {
+    inputLen: messages.length,
+    refs,
+    stamps,
+    tailId: tail?.id ?? "",
+    tailRole: tail?.role ?? "system",
+    tailStatus: tail?.status,
+    tailCompleted: tail?._completed,
+    tailClientMessageId: tail?._clientMessageId,
+    tailTurnOwnerId: tail?._turnOwnerId,
+    tailOrderSeq: tail?._orderSeq,
+    tailUsage: tail?.usage,
+    tailInputJson: tail?.inputJson,
+    tailHasVisibleContent:
+      tail?.role === "assistant" && Boolean(tail.text && hasVisibleAssistantContent(tail.text)),
+    tailSafeAtEnd: Boolean(tail && safeLast && safeLast.id === tail.id),
+    tailRenderableAtEnd: Boolean(tail && renderableLast && renderableLast.id === tail.id),
+    lastTurnOwnerId: lastTurn.lastTurnOwnerId,
+    lastTurnHasNoStopRow: lastTurn.lastTurnHasNoStopRow,
+    lastTurnHasNoSyntheticEmpty: lastTurn.lastTurnHasNoSyntheticEmpty,
+    lastTurnHasNoErrorRow: lastTurn.lastTurnHasNoErrorRow,
+    projection,
+  });
+}
+
 /**
  * Pure sanitization, recovery-lineage resolution, and renderable-row projection
  * for MessageList. Extracted from MessageRenderer.tsx so it can be cleanly
@@ -264,6 +516,9 @@ export function projectTimelineMessages(
   messages: ChatMessage[],
   sessionId: string | undefined,
 ): TimelineProjection {
+  const fastHit = tryProjectTailFastPath(messages, sessionId);
+  if (fastHit) return fastHit;
+
   const safeMessages = sanitizeChatMessages(messages, sessionId);
   const resolvedDispatchTurnIds = collectResolvedDispatchTurnIds(safeMessages);
   const statusRecordTurnIds = collectTurnStatusRecordTurnIds(safeMessages, resolvedDispatchTurnIds);
@@ -382,10 +637,12 @@ export function projectTimelineMessages(
     (presentedErrorTurnIds.has(message.id) ||
       (automaticRecoveredSourceIds.has(message.id) && !unpresented.has(message.id)));
 
-  return {
+  const projection: TimelineProjection = {
     safeMessages,
     renderableMessages,
     turnLineageParents,
     failureIsPresentedBelow,
   };
+  storeTailProjectionCache(messages, sessionId, projection);
+  return projection;
 }

@@ -1,3 +1,4 @@
+import "./appLazyViews";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RoundtableHandoffPayload, SwarmSnapshot } from "@openclaude/protocol/browser";
 import { mergeSyncedSidebarSessions } from "./lib/assistantMode";

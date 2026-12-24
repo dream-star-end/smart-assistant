@@ -36,6 +36,7 @@ import {
   useState,
 } from "react";
 import { useBlobUrl } from "../../../hooks/useBlobUrl";
+import { isImeComposingKeyEvent } from "../../../lib/ime";
 import { formatModelPricing, workflowFailureText, workflowResultUncertain } from "../../../lib/studio/format";
 import type {
   ProviderInfo,
@@ -1015,6 +1016,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
             onChange={(e) => setTitleDraft(e.target.value)}
             onBlur={commitTitle}
             onKeyDown={(e) => {
+              if (isImeComposingKeyEvent(e)) return;
               if (e.key === "Enter") commitTitle();
               if (e.key === "Escape") {
                 setTitleDraft(node.label);

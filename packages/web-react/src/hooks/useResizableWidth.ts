@@ -31,9 +31,9 @@ export type ResizableWidth = {
   onResizeStart: (e: ReactPointerEvent) => void;
   /** 把手的键盘处理（separator 模式要求键盘可调）。 */
   onResizeKeyDown: (e: ReactKeyboardEvent) => void;
+  /** 可选：关联侧栏当前有效宽度（由 useDetailPaneState 透传，供 InspectorPanel 零回流消费）。 */
+  sidebarWidth?: number;
 };
-
-const PERSIST_THROTTLE_MS = 80;
 
 // 轻量实时宽度订阅表（按 storageKey 索引）：允许右侧面板同步感知左侧栏实时拖宽，
 // 无需在 App.tsx 额外透传胶水，卸载自动清理避免测试串态。
@@ -136,7 +136,9 @@ export function useResizableWidth(options: ResizableWidthOptions): ResizableWidt
     startWidth: number;
     target: HTMLElement | null;
   } | null>(null);
-  const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingClientXRef = useRef<number | null>(null);
+  const rafIdRef = useRef<number | null>(null);
+  const unmountedRef = useRef(false);
   const prevBodyRef = useRef<{ cursor: string; userSelect: string } | null>(null);
   const listenersRef = useRef<{
     move: (ev: PointerEvent) => void;
@@ -144,11 +146,24 @@ export function useResizableWidth(options: ResizableWidthOptions): ResizableWidt
     cancel: (ev: PointerEvent) => void;
   } | null>(null);
 
-  const clearPersistTimer = () => {
-    if (persistTimerRef.current != null) {
-      clearTimeout(persistTimerRef.current);
-      persistTimerRef.current = null;
+  const cancelDragRaf = () => {
+    if (rafIdRef.current !== null) {
+      if (typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafIdRef.current);
+      }
+      rafIdRef.current = null;
     }
+  };
+
+  const computeDragWidth = (
+    drag: { startX: number; startWidth: number },
+    clientX: number,
+  ): number => {
+    const delta = clientX - drag.startX;
+    return clampWidth(
+      optsRef.current,
+      drag.startWidth + (optsRef.current.edge === "right" ? delta : -delta),
+    );
   };
 
   const restoreBody = () => {
@@ -169,7 +184,10 @@ export function useResizableWidth(options: ResizableWidthOptions): ResizableWidt
   };
 
   const endDrag = (persist: boolean) => {
+    cancelDragRaf();
     const drag = dragRef.current;
+    const pendingX = pendingClientXRef.current;
+    pendingClientXRef.current = null;
     if (drag) {
       dragRef.current = null;
       if (drag.target) {
@@ -179,32 +197,31 @@ export function useResizableWidth(options: ResizableWidthOptions): ResizableWidt
           /* jsdom / already released */
         }
       }
+      if (persist && pendingX !== null) {
+        const finalWidth = computeDragWidth(drag, pendingX);
+        widthRef.current = finalWidth;
+        if (!unmountedRef.current) {
+          setRawWidth((prev) => (prev === finalWidth ? prev : finalWidth));
+        }
+      }
     }
     detachListeners();
     restoreBody();
-    setResizing(false);
+    if (!unmountedRef.current) {
+      setResizing(false);
+    }
     if (persist) {
-      clearPersistTimer();
       writeStoredWidth(optsRef.current, widthRef.current);
-    } else {
-      clearPersistTimer();
     }
   };
 
-  const applyWidth = (next: number, persist: "throttle" | "flush") => {
+  const applyWidth = (next: number, persist: "defer" | "flush") => {
     const clamped = clampWidth(optsRef.current, next);
     widthRef.current = clamped;
-    setRawWidth(clamped);
+    setRawWidth((prev) => (prev === clamped ? prev : clamped));
     if (persist === "flush") {
-      clearPersistTimer();
       writeStoredWidth(optsRef.current, clamped);
-      return;
     }
-    clearPersistTimer();
-    persistTimerRef.current = setTimeout(() => {
-      persistTimerRef.current = null;
-      writeStoredWidth(optsRef.current, widthRef.current);
-    }, PERSIST_THROTTLE_MS);
   };
 
   const onResizeStart = useCallback((e: ReactPointerEvent) => {
@@ -224,6 +241,8 @@ export function useResizableWidth(options: ResizableWidthOptions): ResizableWidt
       /* jsdom */
     }
 
+    cancelDragRaf();
+    pendingClientXRef.current = null;
     dragRef.current = {
       pointerId: e.pointerId,
       startX: e.clientX,
@@ -245,8 +264,22 @@ export function useResizableWidth(options: ResizableWidthOptions): ResizableWidt
     const move = (ev: PointerEvent) => {
       const drag = dragRef.current;
       if (!drag || ev.pointerId !== drag.pointerId) return;
-      const delta = ev.clientX - drag.startX;
-      applyWidth(drag.startWidth + (optsRef.current.edge === "right" ? delta : -delta), "throttle");
+      pendingClientXRef.current = ev.clientX;
+      if (rafIdRef.current !== null) return;
+      if (typeof requestAnimationFrame === "function") {
+        rafIdRef.current = requestAnimationFrame(() => {
+          rafIdRef.current = null;
+          const activeDrag = dragRef.current;
+          const clientX = pendingClientXRef.current;
+          pendingClientXRef.current = null;
+          if (!activeDrag || clientX === null) return;
+          applyWidth(computeDragWidth(activeDrag, clientX), "defer");
+        });
+      } else {
+        const clientX = pendingClientXRef.current;
+        pendingClientXRef.current = null;
+        applyWidth(computeDragWidth(drag, clientX), "defer");
+      }
     };
     const up = (ev: PointerEvent) => {
       const drag = dragRef.current;
@@ -294,12 +327,34 @@ export function useResizableWidth(options: ResizableWidthOptions): ResizableWidt
     applyWidth(next, "flush");
   }, []);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onStorage = (e: StorageEvent) => {
+      if (dragRef.current !== null) return;
+      if (e.key !== null && e.key !== optsRef.current.storageKey) return;
+      if (e.key === null || e.newValue === null || e.newValue === "") {
+        const nextRaw = optsRef.current.defaultWidth;
+        widthRef.current = clampWidth(optsRef.current, nextRaw);
+        setRawWidth((prev) => (prev === nextRaw ? prev : nextRaw));
+        return;
+      }
+      const parsed = Number(e.newValue);
+      if (!Number.isFinite(parsed)) return;
+      const nextRaw = Math.round(parsed);
+      widthRef.current = clampWidth(optsRef.current, nextRaw);
+      setRawWidth((prev) => (prev === nextRaw ? prev : nextRaw));
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
       endDrag(dragRef.current !== null);
-    },
-    [],
-  );
+    };
+  }, []);
 
   return { width, min, max, resizing, onResizeStart, onResizeKeyDown };
 }

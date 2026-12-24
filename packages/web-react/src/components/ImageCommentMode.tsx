@@ -11,6 +11,7 @@ import { ArrowUp, Check, Trash2, X } from 'lucide-react'
 import { apiErrorMessage } from '../lib/api'
 import { fetchImageBlobWithResign } from '../lib/chat/media'
 import { useProgressiveImage } from '../lib/chat/useProgressiveImage'
+import { isImeComposingKeyEvent } from '../lib/ime'
 import { cn } from '../lib/utils'
 import type { ImageCommentSubmit } from '../lib/imageViewerUtils'
 import { Alert } from './ui'
@@ -353,6 +354,7 @@ export function ImageCommentMode({
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
               onKeyDown={(e) => {
+                if (isImeComposingKeyEvent(e)) return
                 if (e.key === 'Enter') {
                   e.preventDefault()
                   confirmInput()

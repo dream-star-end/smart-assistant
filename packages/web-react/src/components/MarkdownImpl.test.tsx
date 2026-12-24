@@ -2,6 +2,7 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import MarkdownImpl from './MarkdownImpl'
+import { getLoadedMathPlugins } from './markdownMathPlugins'
 import { cachedCodeLanguage } from '../lib/codeLanguageDetect'
 
 afterEach(cleanup)
@@ -107,7 +108,13 @@ const TABLE_SOURCE = [
   '$$',
 ].join('\n')
 
-test('GFM 长表格使用可聚焦滚动区，且同段代码块与公式保持真实渲染', () => {
+test('无公式消息不触发 KaTeX 懒加载', () => {
+  const { container } = render(<MarkdownImpl>{'普通段落 **加粗** 与 `npm test` 代码。'}</MarkdownImpl>)
+  expect(container.querySelector('strong')).toHaveTextContent('加粗')
+  expect(getLoadedMathPlugins()).toBeNull()
+})
+
+test('GFM 长表格使用可聚焦滚动区，且同段代码块与公式保持真实渲染', async () => {
   // 表格真的溢出容器(scrollWidth > clientWidth)→ 才出「可左右滑动」提示,滑过一次即消失。
   const restore = mockRegionGeometry(900, 360)
   try {
@@ -122,10 +129,18 @@ test('GFM 长表格使用可聚焦滚动区，且同段代码块与公式保持�
     expect(screen.queryByText('表格可左右滑动查看更多')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '复制' })).toBeInTheDocument()
     expect(container.querySelector('pre code')).toHaveTextContent('const answer = 42')
-    expect(container.querySelector('.katex-display .katex')).not.toBeNull()
+    await waitFor(() => expect(container.querySelector('.katex-display .katex')).not.toBeNull())
+    expect(getLoadedMathPlugins()).not.toBeNull()
   } finally {
     restore()
   }
+})
+
+test('KaTeX 加载完成后行内/LaTeX 定界符公式首帧同步渲染', () => {
+  const { container } = render(
+    <MarkdownImpl>{'行内 $E=mc^2$ 与 LaTeX 行间：\\[a^2 + b^2 = c^2\\]'}</MarkdownImpl>,
+  )
+  expect(container.querySelectorAll('.katex').length).toBeGreaterThanOrEqual(2)
 })
 
 // M-02:此前提示在表格并未溢出时也常显(文案与实际不符);单元格在 .prose{word-break:break-word} 下

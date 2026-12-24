@@ -150,6 +150,49 @@ describe("OCV5-1484 streaming render isolation (P0)", () => {
     expect(completedSig).not.toBe(queuedSig);
   });
 
+  it("computeShellSnapshotSignature ignores mid-stream thinking/tool/narration appends but reacts to first tool, permission, delegate, and error", () => {
+    const pool = makeFakePool();
+    const snap = pool.getSnapshot();
+    const sess = snap.sessions.get("s1")!;
+    const sigOf = () =>
+      computeShellSnapshotSignature(
+        pool as unknown as Parameters<typeof computeShellSnapshotSignature>[0],
+        snap,
+        "s1",
+      );
+
+    // First tool flips hasTool 0 -> 1
+    const baseSig = sigOf();
+    sess.messages.push({ id: "t1", role: "tool", text: "Read", ts: 1002 });
+    const afterFirstTool = sigOf();
+    expect(afterFirstTool).not.toBe(baseSig);
+
+    // Subsequent mid-stream thinking, tools, and intermediate assistant narration stay quiescent
+    sess.messages.push({ id: "th1", role: "thinking", text: "analyzing", ts: 1003 });
+    sess.messages.push({ id: "t2", role: "tool", text: "Grep", ts: 1004 });
+    sess.messages.push({ id: "a2", role: "assistant", text: "mid narration", ts: 1005 });
+    expect(sigOf()).toBe(afterFirstTool);
+
+    // Permission card must wake shell immediately even during streaming
+    sess.messages.push({ id: "p1", role: "permission", text: "allow?", ts: 1006 });
+    const afterPerm = sigOf();
+    expect(afterPerm).not.toBe(afterFirstTool);
+
+    // Resolving permission updates shell immediately
+    sess.messages[sess.messages.length - 1]!._resolved = true;
+    const afterResolved = sigOf();
+    expect(afterResolved).not.toBe(afterPerm);
+
+    // Delegate progress wakes shell immediately
+    sess.messages.push({ id: "d1", role: "delegate-progress", text: "sub", ts: 1007 });
+    const afterDelegate = sigOf();
+    expect(afterDelegate).not.toBe(afterResolved);
+
+    // Mid-stream error wakes shell immediately
+    sess.messages.push({ id: "err1", role: "assistant", text: "", _errorCode: "RATE_LIMIT", ts: 1008 });
+    expect(sigOf()).not.toBe(afterDelegate);
+  });
+
   it("React Profiler proves Sidebar, ChatHeader, and Composer do NOT re-render during streaming deltas while LiveTimeline updates every frame", () => {
     const pool = makeFakePool();
     let sidebarRenders = 0;

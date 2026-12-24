@@ -7,7 +7,7 @@ import { mcpOpName, normalizeSingleUnderscoreMcp } from "./processToolName";
  * (first-screen-budget)。
  */
 import { ChevronRight } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { isServerAuthoredRow, type ChatMessage } from "../../lib/chat/model";
 import { agentTerminalStatus } from "../../lib/chat/render";
 import type { CardCallbacks } from "./cards";
@@ -396,29 +396,111 @@ function groupNode(messages: readonly ChatMessage[], current: boolean): { kind: 
   return { kind: top, tone: live ? "live" : "idle" };
 }
 
-function StageText({ message, live = false, onFirstTextPaint }: {
-  message: ChatMessage; live?: boolean; onFirstTextPaint?: CardCallbacks["onFirstTextPaint"];
-}) {
-  // Same suppression as AssistantCard: an unpublished fallback must not
-  // reappear just because the row was grouped into the process. The body
-  // itself is ProgressiveMarkdown, the final answer's renderer, with no
-  // extra size or color on the wrapper. Only the current live stage keeps
-  // the streaming tail; a finished or reopened stage uses the normal pager.
-  if (message._payloadDeferred || message._hideUnpublishedFallback === true) return null;
-  if (message.error || message._isError || message._errorCode) return null;
-  const text = message.text ?? "";
-  if (!text.trim()) return null;
+type StageTextProps = {
+  message: ChatMessage;
+  text: string;
+  live?: boolean;
+  deferred: boolean;
+  hideUnpublished: boolean;
+  hasError: boolean;
+  findMemberKey: string;
+  onFirstTextPaint?: CardCallbacks["onFirstTextPaint"];
+};
+
+const StageText = memo(
+  function StageText({
+    message,
+    text,
+    live = false,
+    deferred,
+    hideUnpublished,
+    hasError,
+    findMemberKey,
+    onFirstTextPaint,
+  }: StageTextProps) {
+    // Same suppression as AssistantCard: an unpublished fallback must not
+    // reappear just because the row was grouped into the process. The body
+    // itself is ProgressiveMarkdown, the final answer's renderer, with no
+    // extra size or color on the wrapper. Only the current live stage keeps
+    // the streaming tail; a finished or reopened stage uses the normal pager.
+    if (deferred || hideUnpublished || hasError) return null;
+    if (!text.trim()) return null;
+    return (
+      <div
+        data-testid="process-stage"
+        data-find-member={findMemberKey}
+        className="min-w-0"
+      >
+        <FirstTextPaintCommitProbe message={message} onFirstTextPaint={onFirstTextPaint} />
+        <ProgressiveMarkdown text={text} live={live} />
+      </div>
+    );
+  },
+  (prev, next) =>
+    prev.text === next.text &&
+    prev.live === next.live &&
+    prev.deferred === next.deferred &&
+    prev.hideUnpublished === next.hideUnpublished &&
+    prev.hasError === next.hasError &&
+    prev.findMemberKey === next.findMemberKey &&
+    prev.message.id === next.message.id &&
+    prev.message._firstTextPaintProbe === next.message._firstTextPaintProbe &&
+    prev.onFirstTextPaint === next.onFirstTextPaint,
+);
+
+function renderStageText(
+  message: ChatMessage,
+  live: boolean,
+  onFirstTextPaint?: CardCallbacks["onFirstTextPaint"],
+) {
   return (
-    <div
-      data-testid="process-stage"
-      data-find-member={timelineMessageKey(message)}
-      className="min-w-0"
-    >
-      <FirstTextPaintCommitProbe message={message} onFirstTextPaint={onFirstTextPaint} />
-      <ProgressiveMarkdown text={text} live={live} />
-    </div>
+    <StageText
+      key={message.id}
+      message={message}
+      text={message.text ?? ""}
+      live={live}
+      deferred={Boolean(message._payloadDeferred)}
+      hideUnpublished={message._hideUnpublishedFallback === true}
+      hasError={Boolean(message.error || message._isError || message._errorCode)}
+      findMemberKey={timelineMessageKey(message)}
+      onFirstTextPaint={onFirstTextPaint}
+    />
   );
 }
+
+function completedSectionSignature<T>(
+  section: ProcessSection<T>,
+  stepTimings: Parameters<typeof combineStepTimings>[0],
+  details: boolean,
+): string {
+  const parts: string[] = [
+    section.key,
+    section.narrative ? "n" : section.card ? "c" : section.goal ? "g" : "s",
+    details ? "1" : "0",
+    String(section.messages.length),
+  ];
+  for (let i = 0; i < section.messages.length; i += 1) {
+    const m = section.messages[i]!;
+    const t = stepTimings?.get(m.id);
+    const execMs = t && "executionMs" in t ? (t.executionMs ?? "") : "";
+    parts.push(
+      `${m.id}:${m.role}:${m.text?.length ?? 0}:${m.output?.length ?? 0}:${m.partialJson?.length ?? 0}:${m._completed ? 1 : 0}:${m.status ?? ""}:${m._payloadDeferred ? 1 : 0}:${m._hideUnpublishedFallback ? 1 : 0}:${m._errorCode ?? ""}:${m.error ? 1 : 0}:${m._isError ? 1 : 0}:${m._resolved ? 1 : 0}:${t?.ms ?? ""}:${execMs}`,
+    );
+  }
+  return parts.join("\u0001");
+}
+
+type CompletedProcessSectionProps = {
+  sectionSig: string;
+  renderContent: () => ReactNode;
+};
+
+const CompletedProcessSection = memo(
+  function CompletedProcessSection({ renderContent }: CompletedProcessSectionProps) {
+    return <>{renderContent()}</>;
+  },
+  (prev, next) => prev.sectionSig === next.sectionSig,
+);
 
 function ProcessWaitTail({ live, waitingMs }: { live: ProcessLiveStatus; waitingMs: number }) {
   return (
@@ -482,9 +564,7 @@ export function ProcessStageList<T>({
         }
         return (
           <div key={keyOf(item)} className="space-y-1">
-            {rows.map((message) => (
-              <StageText key={message.id} message={message} live={isLive} onFirstTextPaint={onFirstTextPaint} />
-            ))}
+            {rows.map((message) => renderStageText(message, isLive, onFirstTextPaint))}
           </div>
         );
       })}
@@ -647,111 +727,126 @@ export function ProcessStageList<T>({
     );
   };
 
+  const renderSection = (section: ProcessSection<T>, index: number, isLastSection: boolean, details: boolean) => {
+    if (section.card) {
+      // 已恢复的轮中错误静默隐藏，只保留已回答的问答/审批卡片。
+      if (section.messages.every((m) => isErroredAssistant(m) && !(m.text && m.text.trim()))) {
+        return null;
+      }
+      return (
+        <div key={section.key} data-testid="process-card" className="min-w-0 space-y-1.5 py-1">
+          <RecoveredStepContext.Provider value>
+            {section.items.map((item) => (
+              <div key={keyOf(item)}>{renderItem(item)}</div>
+            ))}
+          </RecoveredStepContext.Provider>
+        </div>
+      );
+    }
+    if (section.goal) {
+      return (
+        <div key={section.key} data-testid="process-goal" className="min-w-0 py-1">
+          {section.items.map((item) => (
+            <div key={keyOf(item)}>{renderItem(item)}</div>
+          ))}
+        </div>
+      );
+    }
+    if (section.narrative) {
+      const current = active && index === currentIndex;
+      // Intermediate replies stay fully readable for the whole turn,
+      // styled naturally like Codex editorial commentary without extra dots.
+      return (
+        <div key={section.key} className="oc-codex-commentary min-w-0">
+          {narrativeBody(section, current)}
+        </div>
+      );
+    }
+    const current = active && index === currentIndex;
+    const group = groupNode(section.messages, current);
+    // OCV5-817: 整轮已完成且仅有一个工具步骤组时,外层 ProcessDisclosure 标题已给足汇总,
+    // 直接平铺步骤行省去冗余的第二层分组折叠(4 击压至 2 击)。
+    if (!active && sections.length === 1) {
+      return (
+        <div key={section.key} className="space-y-0.5" data-testid="process-details">
+          {stepRows(section.items, isLastSection)}
+        </div>
+      );
+    }
+    const working = !!live && index === currentIndex && !toolsSettled;
+    const groupTiming = working ? undefined : combineStepTimings(stepTimings, section.messages.map((message) => message.id));
+    return (
+      <div key={section.key} className="space-y-0.5" data-testid="process-step-group">
+        <button
+          type="button"
+          className="group/sum -mx-1.5 flex min-h-8 w-[calc(100%+0.75rem)] items-center gap-2 rounded-md px-1.5 py-1.5 text-left transition-colors duration-150 hover:bg-hover/65 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [@media(hover:none)]:min-h-10"
+          aria-expanded={details}
+          data-testid="process-detail-toggle"
+          onClick={() => setDetailOpen(section.key, !details)}
+        >
+          <StepIcon kind={group.kind} tone={group.tone} />
+          <span
+            data-testid="process-group-summary"
+            data-live-working={working ? "true" : "false"}
+            className={`min-w-0 truncate text-body ${working ? "oc-live-status-shine text-muted" : "text-faint"}`}
+          >
+            {working && live ? (
+              <span key={live.text} data-testid="process-step-live" data-live-pending={live.pending ? "true" : "false"} className="oc-swap-in">
+                {live.text}
+              </span>
+            ) : (
+              groupSummary(section.messages)
+            )}
+          </span>
+          {working && runningFor ? (
+            <span
+              aria-hidden
+              data-testid="process-step-running-for"
+              className="shrink-0 whitespace-nowrap text-caption tabular-nums text-faint"
+            >
+              {`已运行 ${runningFor}`}
+            </span>
+          ) : groupTiming?.ms !== undefined ? (
+            <span
+              data-testid="process-group-duration"
+              className="shrink-0 whitespace-nowrap text-caption tabular-nums text-faint"
+              title={`这一组步骤共用时 ${formatStepDuration(groupTiming.ms)}`}
+            >
+              {formatStepDuration(groupTiming.ms)}
+            </span>
+          ) : null}
+          <ChevronRight
+            size={13}
+            aria-hidden
+            className={`ml-auto shrink-0 text-faint/80 transition-transform duration-200 ease-[var(--ease-spring)] group-hover/sum:text-muted ${details ? "rotate-90" : ""}`}
+          />
+        </button>
+        {details ? (
+          <div className="ml-2 mt-0.5 space-y-0.5 border-l border-border/55 pl-3" data-testid="process-details">
+            {stepRows(section.items, isLastSection)}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-0.5">
             {sections.map((section, index) => {
               const isLastSection = index === sections.length - 1;
-              if (section.card) {
-                // 已恢复的轮中错误静默隐藏，只保留已回答的问答/审批卡片。
-                if (section.messages.every((m) => isErroredAssistant(m) && !(m.text && m.text.trim()))) {
-                  return null;
-                }
+              const isCurrent = active && index === currentIndex;
+              const details = section.card || section.goal || section.narrative ? false : detailOpen(section.key);
+              if (!isCurrent && !isLastSection) {
+                const sectionSig = completedSectionSignature(section, stepTimings, details);
                 return (
-                  <div key={section.key} data-testid="process-card" className="min-w-0 space-y-1.5 py-1">
-                    <RecoveredStepContext.Provider value>
-                      {section.items.map((item) => (
-                        <div key={keyOf(item)}>{renderItem(item)}</div>
-                      ))}
-                    </RecoveredStepContext.Provider>
-                  </div>
+                  <CompletedProcessSection
+                    key={section.key}
+                    sectionSig={sectionSig}
+                    renderContent={() => renderSection(section, index, false, details)}
+                  />
                 );
               }
-              if (section.goal) {
-                return (
-                  <div key={section.key} data-testid="process-goal" className="min-w-0 py-1">
-                    {section.items.map((item) => (
-                      <div key={keyOf(item)}>{renderItem(item)}</div>
-                    ))}
-                  </div>
-                );
-              }
-              if (section.narrative) {
-                const current = active && index === currentIndex;
-                // Intermediate replies stay fully readable for the whole turn,
-                // styled naturally like Codex editorial commentary without extra dots.
-                return (
-                  <div key={section.key} className="oc-codex-commentary min-w-0">
-                    {narrativeBody(section, current)}
-                  </div>
-                );
-              }
-              const details = detailOpen(section.key);
-              const current = active && index === currentIndex;
-              const group = groupNode(section.messages, current);
-              // OCV5-817: 整轮已完成且仅有一个工具步骤组时,外层 ProcessDisclosure 标题已给足汇总,
-              // 直接平铺步骤行省去冗余的第二层分组折叠(4 击压至 2 击)。
-              if (!active && sections.length === 1) {
-                return (
-                  <div key={section.key} className="space-y-0.5" data-testid="process-details">
-                    {stepRows(section.items, isLastSection)}
-                  </div>
-                );
-              }
-              const working = !!live && index === currentIndex && !toolsSettled;
-              const groupTiming = working ? undefined : combineStepTimings(stepTimings, section.messages.map((message) => message.id));
-              return (
-                <div key={section.key} className="space-y-0.5" data-testid="process-step-group">
-                  <button
-                    type="button"
-                    className="group/sum -mx-1.5 flex min-h-8 w-[calc(100%+0.75rem)] items-center gap-2 rounded-md px-1.5 py-1.5 text-left transition-colors duration-150 hover:bg-hover/65 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [@media(hover:none)]:min-h-10"
-                    aria-expanded={details}
-                    data-testid="process-detail-toggle"
-                    onClick={() => setDetailOpen(section.key, !details)}
-                  >
-                    <StepIcon kind={group.kind} tone={group.tone} />
-                    <span
-                      data-testid="process-group-summary"
-                      data-live-working={working ? "true" : "false"}
-                      className={`min-w-0 truncate text-body ${working ? "oc-live-status-shine text-muted" : "text-faint"}`}
-                    >
-                      {working && live ? (
-                        <span key={live.text} data-testid="process-step-live" data-live-pending={live.pending ? "true" : "false"} className="oc-swap-in">
-                          {live.text}
-                        </span>
-                      ) : (
-                        groupSummary(section.messages)
-                      )}
-                    </span>
-                    {working && runningFor ? (
-                      <span
-                        aria-hidden
-                        data-testid="process-step-running-for"
-                        className="shrink-0 whitespace-nowrap text-caption tabular-nums text-faint"
-                      >
-                        {`已运行 ${runningFor}`}
-                      </span>
-                    ) : groupTiming?.ms !== undefined ? (
-                      <span
-                        data-testid="process-group-duration"
-                        className="shrink-0 whitespace-nowrap text-caption tabular-nums text-faint"
-                        title={`这一组步骤共用时 ${formatStepDuration(groupTiming.ms)}`}
-                      >
-                        {formatStepDuration(groupTiming.ms)}
-                      </span>
-                    ) : null}
-                    <ChevronRight
-                      size={13}
-                      aria-hidden
-                      className={`ml-auto shrink-0 text-faint/80 transition-transform duration-200 ease-[var(--ease-spring)] group-hover/sum:text-muted ${details ? "rotate-90" : ""}`}
-                    />
-                  </button>
-                  {details ? (
-                    <div className="ml-2 mt-0.5 space-y-0.5 border-l border-border/55 pl-3" data-testid="process-details">
-                      {stepRows(section.items, isLastSection)}
-                    </div>
-                  ) : null}
-                </div>
-              );
+              return renderSection(section, index, isLastSection, details);
             })}
             {waiting && live ? (
               <ProcessWaitTail key="__live-tail" live={live} waitingMs={waitingMs} />

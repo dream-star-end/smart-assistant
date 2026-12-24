@@ -230,7 +230,9 @@ function firstScreenBudget(): Plugin {
   return {
     name: "first-screen-budget",
     apply: "build",
-    generateBundle(_opts, bundle) {
+    generateBundle: {
+      order: "post",
+      handler(_opts, bundle) {
       const chunks = Object.values(bundle).flatMap((item) => {
         if (item.type !== "chunk") return [];
         return [
@@ -290,6 +292,7 @@ function firstScreenBudget(): Plugin {
       console.log(
         `css-raw-budget: ${cssMeasure.totalBytes} / ${CSS_TOTAL_RAW_BUDGET} bytes raw (${cssMeasure.fileCount} files; entry ${cssMeasure.entryBytes}, lazy ${cssMeasure.lazyBytes}), margin ${cssMargin}`,
       );
+      },
     },
   };
 }
@@ -297,6 +300,7 @@ function firstScreenBudget(): Plugin {
 export default defineConfig(() => {
   return {
     resolve: {
+      dedupe: ["katex"],
       alias: [
         {
           find: /^@openclaude\/client-core\/(.+)$/,
@@ -396,9 +400,11 @@ export default defineConfig(() => {
                 priority: 25,
               },
               {
+                // 仅收口 index.html 静态入口实际使用的 lucide 核心运行时与少量图标，
+                // 避免双入口 $initial 将 admin.html 独有的 60+ 管理图标混入用户端首屏，
+                // 同时保证入口与 TaskboardView 等懒块共用图标独立成块（满足 forbidTaskboardEntryImport）。
                 name: "lucide-vendor",
-                tags: ["$initial"],
-                test: /node_modules[\\/]lucide-react[\\/]/,
+                test: /node_modules[\\/]lucide-react[\\/]dist[\\/]esm[\\/](?:(?:shared[\\/]|Icon\.mjs|context\.mjs|createLucideIcon\.mjs|defaultAttributes\.mjs)|icons[\\/](?:circle-check|info|loader-circle|refresh-cw|triangle-alert|upload|x)\.mjs$)/,
                 priority: 15,
               },
               // Group only icons already needed together on the authenticated path.
