@@ -904,6 +904,7 @@ export function initializeShell() {
 
   const downloadItemNodes = new Map()
   let lastRenderedDownloadIds = []
+  let lastHiddenDownloadStructureKey = ''
 
   function validDownloadEntry(download) {
     return (
@@ -912,6 +913,23 @@ export function initializeShell() {
       typeof download.id === 'string' &&
       /^[A-Za-z0-9_-]{1,128}$/.test(download.id)
     )
+  }
+
+  function downloadsStructureKey(downloads) {
+    if (!Array.isArray(downloads) || downloads.length === 0) return ''
+    const parts = []
+    for (const download of downloads) {
+      if (!validDownloadEntry(download)) continue
+      const nextState = typeof download.state === 'string' ? download.state : 'progressing'
+      const nextName =
+        typeof download.name === 'string' && download.name ? download.name.slice(0, 240) : '下载文件'
+      const hasFiniteProgress =
+        typeof download.progress === 'number' && Number.isFinite(download.progress) ? '1' : '0'
+      parts.push(
+        `${download.id}:${nextState}:${download.canShow === true ? 1 : 0}:${hasFiniteProgress}:${nextName}`,
+      )
+    }
+    return parts.join('\u0001')
   }
 
   function updateDownloadItemRecord(record, download) {
@@ -1013,7 +1031,11 @@ export function initializeShell() {
   }
 
   function renderDownloads() {
-    if (state.shellMode !== 'downloads') return
+    const nextStructureKey = downloadsStructureKey(state.downloads)
+    if (state.shellMode !== 'downloads' && nextStructureKey === lastHiddenDownloadStructureKey) {
+      return
+    }
+    lastHiddenDownloadStructureKey = nextStructureKey
 
     const focusedElement = document.activeElement
     const focusedDownloadId = focusedElement

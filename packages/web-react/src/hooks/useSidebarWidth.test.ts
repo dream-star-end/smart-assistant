@@ -87,6 +87,13 @@ describe("useSidebarWidth", () => {
 
   test("拖拽后落盘", () => {
     ensurePointerCapture();
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+
     const { result } = renderHook(() => useSidebarWidth());
     act(() => {
       result.current.onResizeStart(fakePointerDown({ clientX: 268, pointerId: 1 }));
@@ -97,6 +104,9 @@ describe("useSidebarWidth", () => {
 
     act(() => {
       dispatchPointer("pointermove", { clientX: 300, pointerId: 1 });
+      while (rafQueue.length > 0) {
+        rafQueue.shift()?.(16);
+      }
     });
     expect(result.current.width).toBe(300);
 

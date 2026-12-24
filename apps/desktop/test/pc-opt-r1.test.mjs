@@ -374,9 +374,24 @@ test('A2: hidden shell skips downloadsList DOM rebuild; visible shell updates do
 
     const downloadsList = elements.get('downloads-list')
 
-    // 1. Hidden shellMode ('toolbar'): 20 rapid download progress pushes cause 0 DOM rebuilds in downloadsList
+    // 1. Hidden shellMode ('toolbar'): initial entry inserts once; 19 rapid progress ticks cause 0 DOM work
     createdTags.length = 0
-    for (let i = 1; i <= 20; i += 1) {
+    onStateListener({
+      shellMode: 'toolbar',
+      downloads: [
+        { id: 'dl-1', name: 'report.pdf', state: 'progressing', progress: 0.05, canShow: false },
+      ],
+    })
+    assert.equal(downloadsList.children.length, 1)
+    assert.equal(downloadsList.replaceChildrenCalls, 0)
+    const hiddenLi = downloadsList.children[0]
+    const hiddenProgress = hiddenLi.children[1].children[1].children.find((c) => c.tagName === 'PROGRESS')
+    assert.equal(hiddenProgress.value, 0.05)
+
+    const tagsAfterFirst = createdTags.length
+    const insertsAfterFirst = downloadsList.insertBeforeCalls
+    const appendsAfterFirst = downloadsList.appendCalls
+    for (let i = 2; i <= 20; i += 1) {
       onStateListener({
         shellMode: 'toolbar',
         downloads: [
@@ -384,11 +399,27 @@ test('A2: hidden shell skips downloadsList DOM rebuild; visible shell updates do
         ],
       })
     }
-    assert.equal(downloadsList.children.length, 0)
+    assert.equal(downloadsList.children.length, 1)
+    assert.equal(downloadsList.children[0], hiddenLi)
     assert.equal(downloadsList.replaceChildrenCalls, 0)
-    assert.equal(downloadsList.insertBeforeCalls, 0)
-    assert.equal(downloadsList.appendCalls, 0)
-    assert.equal(createdTags.filter((t) => t === 'li' || t === 'progress').length, 0)
+    assert.equal(downloadsList.insertBeforeCalls, insertsAfterFirst)
+    assert.equal(downloadsList.appendCalls, appendsAfterFirst)
+    assert.equal(createdTags.length, tagsAfterFirst)
+    assert.equal(hiddenProgress.value, 0.05, 'hidden toolbar mode skips progress DOM churn until visible')
+
+    // 1b. Sanitized download state changes in hidden toolbar mode still render (smokeRunner contract)
+    onStateListener({
+      shellMode: 'toolbar',
+      downloads: [
+        { id: 'smoke-progressing', name: 'unknown-size.zip', state: 'progressing', progress: null, canShow: false },
+        { id: 'smoke-failed', name: 'moved.txt', state: 'failed', progress: null, canShow: false },
+      ],
+    })
+    assert.equal(downloadsList.children.length, 2)
+    assert.equal(downloadsList.children[0].dataset.downloadId, 'smoke-progressing')
+    assert.equal(downloadsList.children[1].dataset.downloadId, 'smoke-failed')
+    assert.equal(downloadsList.children[0].children[1].children[1].children[1].textContent, '正在下载')
+    assert.equal(downloadsList.children[1].children[1].children[1].children[0].textContent, '文件不可用')
 
     // 2. Switch to visible 'downloads' mode with 1 completed + 1 active download
     onStateListener({
