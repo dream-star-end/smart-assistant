@@ -56,7 +56,7 @@ npm run tutorials:accept -- --retire <稳定-id> --note "说明下线原因与�
 ## 媒体更新
 
 `npm run tutorials:media` 会先构建正常的 production `index.html → main.tsx → App`，再由无痕
-Chromium 自动操作真实 v5 界面，为 23 个稳定能力 ID 各生成一组独立 WebP + VP8 WebM。禁止
+Chromium 自动操作真实 v5 界面，为 26 个稳定能力 ID 各生成一组独立 WebP + VP8 WebM（配套 MP4 优先播放、WebM 兜底）。禁止
 `page.setContent`、替换 React root、隐藏产品 DOM，仓库也不保留教程专用伪 UI/构建入口。
 
 录制使用全新的浏览器上下文，不读取真实账号、Cookie、浏览器 profile、环境密钥或生产数据。
@@ -80,7 +80,7 @@ npm run tutorials:media -- --accept-toolchain
 3. 运行 `npm run check:tutorials`；
 4. 用普通 `tutorials:accept` 接受。
 
-门禁会核验 23 个能力与 23 组媒体严格一一对应、本地路径、WebP/WebM 文件头、VP8、
+门禁会核验 26 个能力与 26 组媒体严格一一对应（另覆盖 12 个场景案例）、本地路径、WebP/WebM 文件头、VP8、
 `960×540`、`2–12 s` 时长、单组和总大小预算、媒体字节不重复、产品区感知哈希不过近、阶段/
 动作轨迹不重复、provenance 与文件哈希一致、真实 App 入口和网络边界声明，以及能力注册表
 （标题、分类、别名、CTA、权限）、正文、真实入口与媒体哈希及版本同步。线上教程视频不自动播放，

@@ -1,6 +1,6 @@
 # `oc-system` 全量操作与风险分层速查
 
-> 运行时请以 `oc-system catalog` 返回的本人当前可用目录为准。`--request-id` 每次新提议使用唯一标识（如 UUID）；断流重试复用同一 `--request-id`，先用 `oc-system result <proposalId>` 查询状态。
+> 运行时请以 `oc-system catalog` 返回的本人当前可用目录为准（当前后端共注册 **53 项全环境操作 + 2 项个人版 Google Flow 专属管理员操作 = 55 项**）。`--request-id` 每次新提议使用唯一标识（如 UUID）；断流重试复用同一 `--request-id`，先用 `oc-system result <proposalId>` 或 `--request-id <key>` 查询状态。
 
 ## 1. CLI 命令模式
 
@@ -11,27 +11,30 @@ oc-system catalog --limit 50
 # 2) 只读查询
 oc-system read <operationId> --args '{"...":"..."}'
 
-# 3) 低风险直通执行（仅服务端评估 riskTier === 'low' 时放行；自动落盘审计账本）
-oc-system apply <operationId> --args '{"...":"..."}' --request-id <唯一ID>
-# 返回 {"action": {...}, "reference": {"type": "system_action", "proposalId": "<uuid>"}}
-# 回复中贴出 ```ui {"type":"system_action","proposalId":"<uuid>"} ``` 渲染已生效回执卡并同步前端，再简述改了什么。
-
-# 4) 中/高风险提议（冻结快照，绝不直接执行）
+# 3) 中/高风险提议（冻结快照，绝不直接执行；当前 P0 策略下全部写操作均走此路径）
 oc-system prepare <operationId> --args '{"...":"..."}' --request-id <唯一ID>
 # 返回 {"proposal": {...}, "reference": {"type": "system_action", "proposalId": "<uuid>"}}
 # 回复中贴出 ```ui {"type":"system_action","proposalId":"<uuid>"} ``` 请用户点确认。
 
+# 4) 低风险直通执行（仅当未来某操作经服务端动态准入评估为 riskTier === 'low' 时放行）
+oc-system apply <operationId> --args '{"...":"..."}' --request-id <唯一ID>
+# 注意：当前 P0 策略下无开放的 low 直通写操作，调用 apply 会被服务端 fail-closed 拒绝（CONFIRMATION_REQUIRED），请一律改用 prepare。
+
 # 5) 查询本人提议/操作结果
 oc-system result <proposalId>
+oc-system result --request-id <原request-id>
 ```
 
 ---
 
-## 2. 只读操作清单（`oc-system read`，共 24 项）
+## 2. 只读操作清单（`oc-system read`，共 30 项全环境 + 1 项个人版 Flow 专属）
+
+### 2.1 普通用户与管理员通用只读（`user` / `admin`，共 25 项）
 
 | 领域 | `operationId` | 常用参数 | 返回摘要（脱敏） |
 |---|---|---|---|
 | 账户与容器 | `account.profile.get` | `{}` | 邮箱、昵称、角色、注册时间、组织、OAuth/GitHub/微信/QQ 绑定状态（零密钥） |
+| 账户与容器 | `org.self.permissions` | `{}` | 本人在当前活跃组织中的最小权限边界（仅 `orgRole`/`canManageBilling`/`billingEnabled`） |
 | 账户与容器 | `agent.status.get` | `{}` | 当前容器观测状态与最后活跃时间（不启动容器、不暴露宿主机/镜像信息） |
 | 开发者 API | `devapi.keys.list` | `{}` | 本人 API Key 列表（`id`/`label`/`key_prefix`/配额/过期，零明文与哈希） |
 | 偏好设置 | `preferences.read` | `{}` | 本人服务端偏好快照（主题、默认模型、思考深度、交互开关、通知、Auto-Dream 等） |
@@ -56,39 +59,60 @@ oc-system result <proposalId>
 | 用量与计费 | `billing.subscription.get` | `{}` | 本人订阅与双钱包（套餐期内 + 钱包）余额 |
 | 用量与计费 | `billing.order.get` | `{"orderNo":"..."}` | 本人订单状态与金额积分（不含支付凭据） |
 
+### 2.2 平台管理员专属只读（仅实时 `admin` 角色，共 5 项全环境 + 1 项个人版 Flow 专属）
+
+| `operationId` | 常用参数 | 返回摘要（脱敏） |
+|---|---|---|
+| `admin.ops.overview` | `{}` | 平台一键体检（活跃/营收/请求/告警/账号池/容器/待审） |
+| `admin.users.lookup` | `{"query":"...","limit"?:5}` | 按邮箱/ID/昵称查用户余额与状态（零敏感字段） |
+| `admin.pools.summary` | `{"onlyDegraded"?:false}` | 订阅账号池统计与脱敏异常账号摘要 |
+| `admin.models.list` | `{"query"?:"...","onlyEnabled"?:true}` | 模型上架开关、仅管理员可见与输入/输出定价 |
+| `admin.settings.list` | `{"onlyOverridden"?:false}` | 白名单可配置系统设置项当前值与默认值（零密钥） |
+| `admin.pools.flow-status` *(个人版 Flow 专属)* | `{}` | 查看个人版 Google Flow 共享接单与配乐状态（限实例所有者 `main` 会话） |
+
 ---
 
-## 3. 低风险直通写操作（`riskTier: "low"`，支持 `apply` 与 `prepare`）
+## 3. 低风险直通写操作（`riskTier: "low"`）
 
-| `operationId` | 参数结构 | 说明 |
-|---|---|---|
-| `preferences.update` *(动态 low)* | `{"patch":{...}}` | **仅含** `theme`、`intelligent_ui`、`input_prediction`、`hotkeys`、`notify_email`、`notify_telegram`、`qq_proactive_push`、`wechat_show_tool_calls`、`wechat_proactive_push`、`system_assistant_recommendations` 时判 `low` |
-| `notifications.mark-read` | `{"messageId":"..."}` | 将单条站内通知标为已读 |
-| `notifications.read-all` | `{}` | 将当前可见未读通知全部标为已读 |
-| `sessions.metadata.update` | `{"sessionId":"...","patch":{"title"?:"...","pinned"?:true}}` | 修改本人会话标题或置顶状态 |
-| `sessions.archive.update` | `{"sessionId":"...","archived":true|false}` | 归档或取消归档本人会话 |
-| `sessions.project.move` | `{"sessionId":"...","projectId":"..."|null}` | 将本人会话移入项目或移回未分类（`null`） |
-| `projects.create` | `{"name":"...","color"?:"...","instructions"?:"..."}` | 新建项目 |
-| `projects.update` | `{"projectId":"...","patch":{"name"?:"...","color"?:"...","instructions"?:"...","pinned"?:true,"archived"?:false}}` | 修改项目名称、颜色、指令、置顶或归档状态 |
-| `projects.restore` | `{"projectId":"..."}` | 恢复 30 日内软删的项目 |
-| `feedback.submit` | `{"description":"...","category"?:"...","sessionId"?:"..."}` | 提交产品问题或功能建议 |
+- **当前 P0 策略下无开放的 `low` 直通写操作**：后端安全闸门（`legacyWriteAdapter` + `preferenceOperations`）将全部 23 项全环境写操作及 1 项个人版 Flow 专属写操作统一约束为不低于 `medium`，对任一写操作调用 `oc-system apply` 均会被服务端拒绝并返回 `CONFIRMATION_REQUIRED`。
+- 所有写操作现阶段一律使用 `oc-system prepare` 生成确认卡交由本人在浏览器确认。未来仅当服务端对特定可逆操作动态放开 L1 准入时，才按 `catalog` 返回的实时 `riskTier` 使用 `apply`。
 
 ---
 
 ## 4. 中风险需确认写操作（`riskTier: "medium"`，仅 `prepare` + 确认卡）
 
+### 4.1 普通用户与管理员通用中风险（`user` / `admin`，共 15 项）
+
 | `operationId` | 参数结构 | 说明 |
 |---|---|---|
-| `preferences.update` *(动态 medium)* | `{"patch":{...}}` | 凡含 `default_model`、`default_effort`、`auto_dream_enabled`、`auto_optimizer_enabled`、`disabled_plugins`、`enabled_plugins`、`system_assistant_profile`、`default_swarm_mode`、`running_send_behavior` 任意一项即判 `medium` |
+| `preferences.update` | `{"patch":{...}}` | 修改本人跨端偏好（`theme`、`default_model`、`default_effort`、`default_swarm_mode`、`running_send_behavior`、`intelligent_ui`、`input_prediction`、`hotkeys`、`notify_email`、`notify_telegram`、`qq_proactive_push`、`wechat_show_tool_calls`、`wechat_proactive_push`、`auto_dream_enabled`、`auto_optimizer_enabled`、`enabled_plugins`、`disabled_plugins`、`system_assistant_profile`、`system_assistant_recommendations`），P0 全字段均为 `medium` |
+| `notifications.mark-read` | `{"messageId":"..."}` | 将单条站内通知标为已读 |
+| `notifications.read-all` | `{}` | 快照冻结当前未读通知并全部标为已读（无未读时返回 `CONFLICT`） |
+| `sessions.metadata.update` | `{"sessionId":"...","patch":{"title"?:"...","pinned"?:true}}` | 修改本人会话标题或置顶状态 |
+| `sessions.archive.update` | `{"sessionId":"...","archived":true|false}` | 归档或取消归档本人会话 |
+| `sessions.project.move` | `{"sessionId":"...","projectId":"..."|null}` | 将本人会话移入项目或移回未分类（`null`） |
 | `sessions.model.update` | `{"sessionId":"...","modelId":"..."}` | 切换本人指定会话的模型（不改全局默认模型） |
+| `projects.create` | `{"name":"...","color"?:"...","instructions"?:"..."}` | 新建项目 |
+| `projects.update` | `{"projectId":"...","patch":{"name"?:"...","color"?:"...","instructions"?:"...","pinned"?:true,"archived"?:false}}` | 修改项目名称、颜色、指令、置顶或归档状态 |
+| `projects.restore` | `{"projectId":"..."}` | 恢复 30 日内软删的项目 |
+| `feedback.submit` | `{"description":"...","category"?:"...","sessionId"?:"..."}` | 提交产品问题或功能建议 |
 | `plugins.toggle` | `{"slug":"...","enabled":true|false}` | 启用或停用插件 |
-| `mcp.remote.create` | `{"name":"...","url":"https://...","slug"?:"...","transport"?:"...","enabled"?:true}` | 新增**免鉴权**远程 MCP（仅 `authType: "none"`；带密钥服务走浏览器页粘贴配置） |
+| `mcp.remote.create` | `{"name":"...","url":"https://...","slug"?:"...","transport"?:"...","enabled"?:false}` | 新增**免鉴权**远程 MCP（服务端强制 `auth_type: "none"` 且 `enabled: false`；带密钥服务走浏览器页粘贴配置） |
 | `mcp.remote.update` | `{"serverId":"...","patch":{"name"?:"...","url"?:"...","transport"?:"...","enabled"?:true}}` | 编辑远程 MCP 基础信息（不含密钥字段） |
 | `mcp.remote.toggle` | `{"serverId":"...","enabled":true|false}` | 启用或停用远程 MCP |
+
+### 4.2 平台管理员专属中风险（仅实时 `admin` 角色，共 2 项）
+
+| `operationId` | 参数结构 | 说明 |
+|---|---|---|
+| `admin.alerts.ack` | `{"ruleId":"..."}` | 确认（认领）正在触发的告警规则（冻结触发代次，冲突报 `CONFLICT`） |
+| `admin.pools.reset-cooldown` | `{"accountId":"..."}` | 解除订阅账号冷却并恢复调度 |
 
 ---
 
 ## 5. 高风险强确认写操作（`riskTier: "high"`, `destructive: true`，仅 `prepare` + 强确认卡）
+
+### 5.1 普通用户与管理员通用高风险（`user` / `admin`，共 4 项）
 
 | `operationId` | 参数结构 | 风险提示要点 |
 |---|---|---|
@@ -97,8 +121,16 @@ oc-system result <proposalId>
 | `mcp.remote.delete` | `{"serverId":"..."}` | 永久移除远程 MCP 服务器配置 |
 | `devapi.keys.revoke` | `{"keyId":"..."}` | 立即吊销该开发者 API Key，使用该 Key 的外部调用将立刻失效 |
 
+### 5.2 平台管理员专属高风险（仅实时 `admin` 角色，共 2 项全环境 + 1 项个人版 Flow 专属）
+
+| `operationId` | 参数结构 | 风险提示要点 |
+|---|---|---|
+| `admin.users.adjust-credits` | `{"userId":"...","deltaCents":1000,"memo":"..."}` | 调整用户积分余额（单次不超过 ±¥100,000，不可扣成负数，详见 `oc-system skill admin-ops`） |
+| `admin.settings.update` | `{"key":"...","value":...,"reason":"..."}` | 修改白名单非密钥标量系统设置，须明确全站影响范围 |
+| `admin.pools.flow-enable` *(个人版 Flow 专属)* | `{"slot":1,"music":true,"recoverOnce":false}` | 验证并恢复已登记的 Google Flow 服务专窗（限实例所有者 `main` 会话） |
+
 ## 6. 安全刻意不代办项（仅指引浏览器亲自操作）
 
-- **创建开发者 API Key**（明文仅创建瞬间展示一次，不可经 LLM 或回执账本存储）→ `设置 → 开发者 API → 密钥与快速接入`
-- **含认证密钥/Token 的远程 MCP** → 整理带占位符的 `mcpServers` JSON，引导至 `插件 → 添加插件 → 粘贴 MCP 地址或配置`
-- **付款/充值/订阅/加量包、改密码、第三方 OAuth 绑定解绑、注销账号、管理员高危操作** → 给出对应安全界面路径，绝不索要凭据。
+- **创建开发者 API Key**（明文仅创建瞬间展示一次，不可经 LLM 或回执账本存储）→ `设置 → 开发者 → 密钥与快速接入`
+- **含认证密钥/Token 的远程 MCP** → 整理带占位符的 `mcpServers` JSON，引导至 `更多工具 → 插件 → + 添加插件 → 粘贴 MCP 地址或配置`
+- **付款/充值/订阅/加量包、改密码、第三方 OAuth 绑定解绑、注销账号、上游凭证录入/模型改价/封禁用户等后台高危操作** → 给出对应安全界面路径，绝不索要凭据。
