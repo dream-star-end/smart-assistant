@@ -18,7 +18,7 @@
 ## 2. 十大北极星红线（一句话钩子）
 
 - **P1 强模型主权**：主脑、`/btw`、Cron、`ai_review` 严禁黑盒降级弱模型，不写死思考深度（`npm run check:no-weak-downgrade`）。
-- **P2 Clarvy Atelier 设计感**：组件级精雕暖中性双主题，拒绝仅换暖色与主聊/二级页断层（`docs/UI_DESIGN_SYSTEM.md`）。
+- **P2 Clarvy Atelier 设计感**：组件级精雕中性极简灰白 / 深石墨 + 克制蓝双主题（以 `packages/web-react/src/styles.css` 为色板 SSoT，严禁擅自改回旧版偏暖米黄底或棕橙色系），拒绝浅层换肤与主聊/二级页断层（`docs/UI_DESIGN_SYSTEM.md`）。
 - **P3 零学习成本无限续聊**：后台静默压缩/合并/可逆归档，禁向用户暴露 `checkpoint_reset`、80% 催压缩横幅。
 - **P4 结果先于过程与红卡不可变**：单过程区线性流 + 极简完成单行；「厨房 ≠ 上桌」；计划重启不出红，真故障红卡不可变，工具报错中性折叠。
 - **P5 空间工作台与对话内闭环**：左指挥右 Workbench（移动 2-Bar）+ `present_task_approval` 对话内审批，禁割裂跳页。
