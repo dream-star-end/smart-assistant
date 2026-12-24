@@ -408,7 +408,7 @@ describe("Sidebar 会话列表", () => {
     expect(onOpenInbox).toHaveBeenCalledTimes(1);
 
     openAccountMenu();
-    // 顶部计费卡可点击直达账户与账单，并展示完整千分位积分
+    // 顶部计费卡可点击直达账户，并展示完整千分位积分
     const billingCard = screen.getByTestId("account-menu-billing-card");
     expect(billingCard.tagName).toBe("BUTTON");
     expect(billingCard).toHaveTextContent("1,696,777 积分");
@@ -432,7 +432,7 @@ describe("Sidebar 会话列表", () => {
     expect(screen.getByRole("menuitem", { name: /^组织/ })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: /管理后台/ })).toHaveAttribute("href", "/admin.html");
 
-    // 点顶部计费卡直达账户与账单并关闭菜单
+    // 点顶部计费卡直达账户并关闭菜单
     fireEvent.click(billingCard);
     expect(onOpenAccount).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("menu")).toBeNull();
@@ -450,7 +450,7 @@ describe("Sidebar 会话列表", () => {
     expect(onLogout).toHaveBeenCalledTimes(1);
   });
 
-  it("聊天应用已迁入设置「我的电脑与渠道」，账号菜单不再重复展示", () => {
+  it("聊天应用已迁入设置「消息渠道」，账号菜单不再重复展示", () => {
     const onOpenChatApps = vi.fn();
     renderSidebar({ onOpenAccount: () => {}, onOpenChatApps, showAdmin: false, user: { ...user, role: "user" } });
     openAccountMenu();

@@ -202,7 +202,7 @@ details.card { background: transparent; border: 0; padding: 4px; }
 
   <section id="device-limit-card" class="card card-warn" hidden>
     <h2>已达到设备绑定上限</h2>
-    <p id="device-limit-message" class="status-line">当前账号绑定的电脑数量已达上限。请在「设置 → 我的电脑与渠道」中移除不常用的本机电脑后再重试。</p>
+    <p id="device-limit-message" class="status-line">当前账号绑定的电脑数量已达上限。请在「设置 → 我的电脑」中移除不常用的本机电脑后再重试。</p>
   </section>
 
   <section id="approval" class="card card-warn" hidden>
@@ -646,7 +646,7 @@ function showConnection(st) {
         : state === 'starting' ? (st.executionStage === 'routing' ? '正在确认这台电脑的执行连接…'
           : st.gatewayState?.executionReady ? '本机自检通过，正在连接服务…' : '正在检查本机工作区和文件工具…')
         : state === 'paused' ? '已暂停使用我的电脑，重新开启即可恢复。'
-        : state === 'limit' ? '当前账号绑定电脑已达上限，请在「设置 → 我的电脑与渠道」中移除不常用的本机电脑后重试。'
+        : state === 'limit' ? '当前账号绑定电脑已达上限，请在「设置 → 我的电脑」中移除不常用的本机电脑后重试。'
         : state === 'revoked' ? '这台电脑的授权已撤销，点击下方「重新授权」即可恢复。'
         : state === 'unavailable' ? (st.bootstrapMessage || '当前服务暂未开放「我的电脑」功能。')
         : st.routingError ? '未收到本机执行确认，请重试连接。'

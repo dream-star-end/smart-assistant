@@ -20,6 +20,7 @@ export type SettingsDestinationSection =
   | "memory"
   | "hotkeys"
   | "devices"
+  | "channels"
   | "feedback"
   | "about";
 export type MarketplaceDestinationTab = "browse" | "installed" | "publish";

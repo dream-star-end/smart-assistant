@@ -78,9 +78,15 @@ const errorText = (e: unknown) =>
   e instanceof ApiError && e.code?.startsWith("CHAT_APP_")
     ? e.message
     : "未能连接，请检查网络后重试。";
-type Props = { auth: AuthSession; agents: Agent[]; model?: string; onClose: () => void };
+type Props = {
+  auth: AuthSession;
+  agents: Agent[];
+  model?: string;
+  onClose?: () => void;
+  embedded?: boolean;
+};
 
-export default function ChatAppsDialog({ auth, agents, model, onClose }: Props) {
+export default function ChatAppsDialog({ auth, agents, model, onClose, embedded = false }: Props) {
   const [rows, setRows] = useState<AppBinding[]>();
   const [shared, setShared] = useState<ChatAppList["qqShared"]>();
   const [useShared, setUseShared] = useState(false);
@@ -98,7 +104,9 @@ export default function ChatAppsDialog({ auth, agents, model, onClose }: Props) 
   const [retry, setRetry] = useState(0);
   const generation = useRef(0);
   const lock = useRef(false);
+  const activeScanRef = useRef<{ platform: ChatPlatform; id: string } | null>(null);
   const epoch = auth.snapshot().epoch;
+  activeScanRef.current = scan?.id && p ? { platform: p, id: scan.id } : null;
   const row = rows?.find((r) => r.platform === p);
   const app = p ? apps[p] : undefined;
   const current = useCallback(
@@ -193,8 +201,13 @@ export default function ChatAppsDialog({ auth, agents, model, onClose }: Props) 
   useEffect(
     () => () => {
       generation.current++;
+      const activeScan = activeScanRef.current;
+      if (activeScan && auth.snapshot().epoch === epoch) {
+        activeScanRef.current = null;
+        void chatAppsApi.change(auth, activeScan.platform, "cancel", { id: activeScan.id }).catch(() => {});
+      }
     },
-    [auth],
+    [auth, epoch],
   );
   function navigate(next?: ChatPlatform) {
     generation.current++;
@@ -260,7 +273,7 @@ export default function ChatAppsDialog({ auth, agents, model, onClose }: Props) 
   }
   const close = () => {
     navigate();
-    onClose();
+    onClose?.();
   };
   const head =
     p && app ? (
@@ -269,7 +282,7 @@ export default function ChatAppsDialog({ auth, agents, model, onClose }: Props) 
           size="sm"
           variant="ghost"
           disabled={busy}
-          aria-label="返回聊天应用"
+          aria-label={embedded ? "返回消息渠道" : "返回聊天应用"}
           onClick={() => navigate()}
         >
           <ArrowLeft size={17} />
@@ -282,18 +295,26 @@ export default function ChatAppsDialog({ auth, agents, model, onClose }: Props) 
     );
   const keyName = p === "wecom" ? "Bot ID" : p === "dingtalk" ? "Client ID" : "App ID";
   const secretName = p === "wecom" ? "Secret" : p === "dingtalk" ? "Client Secret" : "App Secret";
-  return (
-    <Modal
-      open
-      onOpenChange={(open) => {
-        if (!open) close();
-      }}
-      title={head}
-      size="md"
-      mobile="center"
-      description={p ? undefined : "用你常用的聊天应用，直接找从简办事。"}
-    >
-      <div className="space-y-5 text-body text-fg">
+  const body = (
+    <div className="space-y-5 text-body text-fg">
+        {embedded && p && app && (
+          <div className="flex items-center gap-3 border-b border-border/80 pb-3">
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              aria-label="返回消息渠道"
+              onClick={() => navigate()}
+            >
+              <ArrowLeft size={17} />
+            </Button>
+            <ChatAppLogo platform={p} />
+            <span className="text-section font-semibold text-fg">{app.name}</span>
+          </div>
+        )}
+        {embedded && !p && (
+          <p className="text-meta text-muted">用你常用的聊天应用，直接找从简办事。</p>
+        )}
         {error && (
           <div
             role="alert"
@@ -762,7 +783,23 @@ export default function ChatAppsDialog({ auth, agents, model, onClose }: Props) 
               </div>
             </>
           ))}
-      </div>
+    </div>
+  );
+
+  if (embedded) return body;
+
+  return (
+    <Modal
+      open
+      onOpenChange={(open) => {
+        if (!open) close();
+      }}
+      title={head}
+      size="md"
+      mobile="center"
+      description={p ? undefined : "用你常用的聊天应用，直接找从简办事。"}
+    >
+      {body}
     </Modal>
   );
 }
