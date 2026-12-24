@@ -343,7 +343,7 @@ assert_target_runtime_image_ready() {
     return 1
   }
   if [[ "$DRY" == 1 ]]; then
-    echo "  [dry-run] 核验 target runtime image ID/slim label/source ancestor/codex 0.177.3/grok 1.0.106，随后以该 ID 构建 release 并由 joint saga 原子激活"
+    echo "  [dry-run] 核验 target runtime image ID/slim label/source ancestor/codex 0.180.0/grok 1.0.106，随后以该 ID 构建 release 并由 joint saga 原子激活"
     return 0
   fi
   hotcfg_release_axis_on || {
@@ -363,8 +363,8 @@ assert_target_runtime_image_ready() {
     echo "✗ --runtime-image 在线切换只接受 slim image(oc.runtime.embed_source=0)" >&2
     return 1
   }
-  [[ "$codex_version" == "0.177.3" ]] || {
-    echo "✗ target runtime image codex label=${codex_version:-<none>},expected=0.177.3" >&2
+  [[ "$codex_version" == "0.180.0" ]] || {
+    echo "✗ target runtime image codex label=${codex_version:-<none>},expected=0.180.0" >&2
     return 1
   }
   [[ "$include_grok" == 1 ]] || {
@@ -375,8 +375,8 @@ assert_target_runtime_image_ready() {
     echo "✗ target runtime image codex --version failed" >&2
     return 1
   }
-  [[ "$actual_codex" == "codex-cli 0.177.3" ]] || {
-    echo "✗ target runtime image codex binary=${actual_codex:-<none>},expected='codex-cli 0.177.3'" >&2
+  [[ "$actual_codex" == "codex-cli 0.180.0" ]] || {
+    echo "✗ target runtime image codex binary=${actual_codex:-<none>},expected='codex-cli 0.180.0'" >&2
     return 1
   }
   actual_grok="$(ssh "$KL_HOST" "docker run --rm --entrypoint grok-native '$TARGET_RUNTIME_IMAGE_ID' --version")" || {

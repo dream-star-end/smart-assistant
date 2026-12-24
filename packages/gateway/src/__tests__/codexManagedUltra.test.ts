@@ -251,7 +251,7 @@ test('personal local Ultra opts into native multi-agent v2 only on eligible Ultr
           if (msg.method) methods.push(msg.method)
           if (msg.id !== undefined) {
             if (msg.method === 'initialize') {
-              proc.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'codex/0.177.3' } })}\n`)
+              proc.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'codex/0.180.0' } })}\n`)
             } else if (msg.method === 'thread/start') {
               proc.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: activeThread } } })}\n`)
             } else if (msg.method === 'thread/resume') {

@@ -33,10 +33,11 @@ const hook = { ...rule, handlerType: 'command', eventName: 'preToolUse', source:
   enabled: true, isManaged: true, trustStatus: 'managed', sourcePath: '/etc/codex/requirements.toml' }
 const requirements = { hooks: { PreToolUse: [{ matcher, hooks: [rule] }] } }
 const listing = { data: [{ cwd, hooks: [hook] }] }
-const version = '0.177.3'
+const version = '0.180.0'
 
 test('effective managed config, no ignored snake_case, missing, async, mismatched or user-hook substitute', () => {
   assert.ok(managedSpawnVerified(version, command, cwd, requirements, listing))
+  assert.ok(managedSpawnVerified('0.177.3', command, cwd, requirements, listing))
   for (const delta of [{ onFailure: undefined, on_failure: 'block' }, { async: true }, { timeoutSec: 4 }]) {
     const config = { hooks: { PreToolUse: [{ matcher, hooks: [{ ...rule, ...delta }] }] } }
     assert.equal(managedSpawnVerified(version, command, cwd, config, listing), false)

@@ -73,10 +73,10 @@ image_commit="$(docker image inspect --format '{{ index .Config.Labels "oc.runti
 image_codex="$(docker image inspect --format '{{ index .Config.Labels "oc.runtime.codex_version" }}' "$target_image_id")"
 image_grok="$(docker image inspect --format '{{ index .Config.Labels "oc.runtime.include_grok" }}' "$target_image_id")"
 [[ "$image_commit" =~ ^[0-9a-f]{7,40}$ && "$target_commit" == "$image_commit"* ]] || { echo "FATAL: image source_commit is not a prefix of target commit" >&2; exit 1; }
-[[ "$image_codex" == "0.177.3" ]] || { echo "FATAL: image codex label mismatch (expected 0.177.3, got ${image_codex:-<none>})" >&2; exit 1; }
+[[ "$image_codex" == "0.180.0" ]] || { echo "FATAL: image codex label mismatch (expected 0.180.0, got ${image_codex:-<none>})" >&2; exit 1; }
 [[ "$image_grok" == 1 ]] || { echo 'FATAL: image missing official Grok runtime (oc.runtime.include_grok=1)' >&2; exit 1; }
 actual_codex="$(docker run --rm --entrypoint codex "$target_image_id" --version)" || { echo 'FATAL: image codex --version failed' >&2; exit 1; }
-[[ "$actual_codex" == "codex-cli 0.177.3" ]] || { echo "FATAL: image codex binary mismatch (expected codex-cli 0.177.3, got ${actual_codex:-<none>})" >&2; exit 1; }
+[[ "$actual_codex" == "codex-cli 0.180.0" ]] || { echo "FATAL: image codex binary mismatch (expected codex-cli 0.180.0, got ${actual_codex:-<none>})" >&2; exit 1; }
 actual_grok="$(docker run --rm --entrypoint grok-native "$target_image_id" --version)" || { echo 'FATAL: image grok-native --version failed' >&2; exit 1; }
 [[ "$actual_grok" == grok\ 1.0.106\ * ]] || { echo 'FATAL: image Grok binary mismatch (expected grok 1.0.106 (...))' >&2; exit 1; }
 

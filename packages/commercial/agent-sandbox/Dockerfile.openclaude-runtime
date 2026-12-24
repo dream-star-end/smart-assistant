@@ -290,7 +290,7 @@ RUN printf '%s\n' 'deb http://deb.debian.org/debian bookworm-backports main' \
 # P1d / v5 ccb 单底座:OC_INCLUDE_CODEX=0 → 不装 codex CLI(镜像更小、冷启更快;v5 runner
 # seam 永不走 codex、模型面无 gpt-*,故 codex 二进制对 v5 是纯死重)。v3 默认 1,行为不变。
 ARG OC_INCLUDE_CODEX=1
-ARG OC_CODEX_VERSION=0.177.3
+ARG OC_CODEX_VERSION=0.180.0
 RUN if [ "$OC_INCLUDE_CODEX" = "1" ]; then \
       npm install -g "@openai/codex@${OC_CODEX_VERSION}" --no-audit --no-fund \
       && test "$(codex --version)" = "codex-cli ${OC_CODEX_VERSION}" \
@@ -883,9 +883,9 @@ RUN set -eux; \
 # 1.5.0 (docs/antigravity-large-history-resume.md). No Node dependency. Auto-update
 # is disabled at runtime by the adapter (AGY_CLI_DISABLE_AUTO_UPDATE=true).
 ARG OC_INCLUDE_ANTIGRAVITY=0
-ARG OC_ANTIGRAVITY_CLI_VERSION=1.5.29
-ARG OC_ANTIGRAVITY_CLI_BUILD=1.5.29-4984632496750592
-ARG OC_ANTIGRAVITY_CLI_SHA512=c1a8daa2fba8a7e03d2281c524bf48ff8f76d83d8f91b8dda24d9638b913eed3c98a83bc7b2d3e46ca285ce908bc363ac0d04332a37b53ffa24bab989f892c26
+ARG OC_ANTIGRAVITY_CLI_VERSION=1.6.4
+ARG OC_ANTIGRAVITY_CLI_BUILD=1.6.4-4620199824064512
+ARG OC_ANTIGRAVITY_CLI_SHA512=ec5844c3130cd78b9ccdb10ec9bf6f6ec960933b4cc3efe7c23c6a80b4635591d2a4b3cc9d8e25c5afe0b60adddca3452cbea67112bade42f09240ad5e1d3272
 RUN if [ "$OC_INCLUDE_ANTIGRAVITY" = "1" ]; then set -eux; \
       test "$(dpkg --print-architecture)" = amd64; \
       archive=/tmp/antigravity-cli-${OC_ANTIGRAVITY_CLI_VERSION}.tar.gz; \

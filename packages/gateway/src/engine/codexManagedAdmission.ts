@@ -6,7 +6,12 @@ import { observeNativeDelegation } from './nativeDelegation.js'
 import { spawnCall } from './codexManagedWire.js'
 
 type Fields = Record<string, unknown>
-export const CODEX_CONTROL_CLI = '0.177.3'
+export const CODEX_CONTROL_CLI = '0.180.0'
+/** Verified Codex CLI versions for managed spawn hooks (keeps 0.177.3 for un-recycled containers). */
+export const CODEX_CONTROL_CLI_ALLOWLIST: ReadonlySet<string> = new Set([
+  '0.177.3',
+  CODEX_CONTROL_CLI,
+])
 const systemPath = '/etc/codex/requirements.toml'
 
 // Only delegation can start or wake another worker. Execution permissions,
@@ -14,11 +19,11 @@ const systemPath = '/etc/codex/requirements.toml'
 const delegationMatcher = '^collaboration(spawn_agent|followup_task|send_message)$'
 
 /** Check the app-server's effective requirements AND its loaded hooks, not the
- * TOML text. In 0.177.3 on_failure is silently ignored. A failing command
+ * TOML text. In 0.177.3+ on_failure is silently ignored. A failing command
  * without onFailure:block will let the native tool run. */
 export function managedSpawnVerified(version: string, command: string, cwd: string,
                                      requirements: unknown, listing: unknown): boolean {
-  if (version !== CODEX_CONTROL_CLI || !command || !cwd) return false
+  if (!CODEX_CONTROL_CLI_ALLOWLIST.has(version) || !command || !cwd) return false
   const raw = (requirements as { hooks?: { PreToolUse?: unknown } })?.hooks?.PreToolUse
   if (!Array.isArray(raw) || raw.length !== 1 || raw[0]?.matcher !== delegationMatcher ||
       !Array.isArray(raw[0].hooks) || raw[0].hooks.length !== 1) return false
