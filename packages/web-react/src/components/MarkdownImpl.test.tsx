@@ -552,3 +552,34 @@ test('OCV5-508 artifact anchors reuse signing and retain their label', async () 
   expect(screen.getByRole('link', { name: '普通站内链接' })).toHaveAttribute('href', '/help/report.csv');
   expect(container.querySelector('a a')).toBeNull();
 });
+
+test('OCV5-1577 glob shorthands and paths containing .. never enter media-sign batch or poison valid sibling images', async () => {
+  const { MediaSignProvider } = await import('./chat/media');
+  const sign = vi.fn(async (paths: string[]) => {
+    if (paths.some((p) => p.includes('..') || p.includes('*'))) {
+      throw Object.assign(new Error('paths must not contain ..'), { status: 400, code: 'VALIDATION' });
+    }
+    return Object.fromEntries(paths.map((p) => [p, `/api/media-signed?t=${encodeURIComponent(p)}`]));
+  });
+  const md = [
+    '详见 `/home/agent/.openclaude/generated/pc-ui-u1..u6-*.png` 与 /home/agent/.openclaude/generated/pc-ui-u1..u6-*.png',
+    '',
+    '/home/agent/.openclaude/generated/pc-ui-u1-atelier-palette-header.png',
+    '',
+    '/home/agent/.openclaude/generated/pc-ui-u2-wide-editorial-canvas.png',
+  ].join('\n');
+
+  render(
+    <MediaSignProvider sign={sign} authKey="ocv5-1577">
+      <MarkdownImpl signMedia>{md}</MarkdownImpl>
+    </MediaSignProvider>,
+  );
+
+  await waitFor(() => expect(sign).toHaveBeenCalledTimes(1));
+  expect(sign.mock.calls[0]?.[0]).toEqual([
+    '/home/agent/.openclaude/generated/pc-ui-u1-atelier-palette-header.png',
+    '/home/agent/.openclaude/generated/pc-ui-u2-wide-editorial-canvas.png',
+  ]);
+  expect(screen.getAllByText(/pc-ui-u1\.\.u6-\*\.png/).length).toBeGreaterThanOrEqual(2);
+  expect(screen.queryByText('媒体加载中…')).not.toBeInTheDocument();
+});

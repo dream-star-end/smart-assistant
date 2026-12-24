@@ -192,6 +192,83 @@ describe("MediaSignProvider 批签", () => {
     expect(await screen.findByRole("link", { name: /a\.pdf/ })).toBeInTheDocument();
     expect(await screen.findByRole("link", { name: /b\.docx/ })).toBeInTheDocument();
   });
+
+  test("OCV5-1577 含 .. 的非法路径在本地预筛拦截，不连坐同批正常图片", async () => {
+    const sign = vi.fn(async (paths: string[]) => {
+      if (paths.some((p) => p.includes(".."))) {
+        throw Object.assign(new Error("paths must not contain .."), { status: 400, code: "VALIDATION" });
+      }
+      return Object.fromEntries(paths.map((p) => [p, `/api/media-signed?t=${encodeURIComponent(p)}`]));
+    });
+    const good1 = "/home/agent/.openclaude/generated/u1.png";
+    const bad = "/home/agent/.openclaude/generated/u1..u6-*.png";
+    const good2 = "/home/agent/.openclaude/generated/u2.png";
+
+    render(
+      <MediaSignProvider sign={sign} authKey="u3">
+        <SignedImg src={good1} alt="示例1" />
+        <SignedImg src={bad} alt="" />
+        <SignedImg src={good2} alt="示例2" />
+      </MediaSignProvider>,
+    );
+
+    await waitFor(() => expect(sign).toHaveBeenCalledTimes(1));
+    expect(new Set(sign.mock.calls[0][0])).toEqual(new Set([good1, good2]));
+    expect(await screen.findByAltText("示例1")).toBeInTheDocument();
+    expect(await screen.findByAltText("示例2")).toBeInTheDocument();
+    expect(await screen.findByText("媒体暂不可用")).toBeInTheDocument();
+    expect(screen.queryByText("媒体加载中…")).not.toBeInTheDocument();
+  });
+
+  test("OCV5-1577 服务端对单条路径返回 400 时二分隔离坏路径，其余正常图片照常渲染", async () => {
+    const poisoned = "/home/agent/.openclaude/generated/poisoned-item.png";
+    const good1 = "/home/agent/.openclaude/generated/ok-1.png";
+    const good2 = "/home/agent/.openclaude/generated/ok-2.png";
+    const sign = vi.fn(async (paths: string[]) => {
+      if (paths.includes(poisoned)) {
+        throw Object.assign(new Error("invalid path"), { status: 400, code: "VALIDATION" });
+      }
+      return Object.fromEntries(paths.map((p) => [p, `/api/media-signed?t=${encodeURIComponent(p)}`]));
+    });
+
+    render(
+      <MediaSignProvider sign={sign} authKey="u3">
+        <SignedImg src={good1} alt="正常图A" />
+        <SignedImg src={poisoned} alt="" />
+        <SignedImg src={good2} alt="正常图B" />
+      </MediaSignProvider>,
+    );
+
+    expect(await screen.findByAltText("正常图A")).toBeInTheDocument();
+    expect(await screen.findByAltText("正常图B")).toBeInTheDocument();
+    expect(await screen.findByText("媒体暂不可用")).toBeInTheDocument();
+  });
+
+  test("OCV5-1577 非 400 错误（如 500）不拆批放大请求，且 SignedImg 展示失败态与可点击重试", async () => {
+    let fail = true;
+    const sign = vi.fn(async (paths: string[]) => {
+      if (fail) throw Object.assign(new Error("server error"), { status: 500 });
+      return Object.fromEntries(paths.map((p) => [p, `/api/media-signed?t=${encodeURIComponent(p)}`]));
+    });
+    const p1 = "/home/agent/.openclaude/generated/retry-1.png";
+    const p2 = "/home/agent/.openclaude/generated/retry-2.png";
+
+    render(
+      <MediaSignProvider sign={sign} authKey="u3">
+        <SignedImg src={p1} alt="" />
+        <SignedImg src={p2} alt="" />
+      </MediaSignProvider>,
+    );
+
+    await waitFor(() => expect(screen.getAllByText("媒体暂不可用")).toHaveLength(2));
+    // 500 错误只打 1 次批次请求，不触发二分重试放大
+    expect(sign).toHaveBeenCalledTimes(1);
+
+    fail = false;
+    fireEvent.click(screen.getAllByRole("button", { name: "重试" })[0]);
+    await waitFor(() => expect(sign).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole("button", { name: "放大查看图片" })).toBeInTheDocument();
+  });
 });
 
 describe("SignedFileCard 点击时签名(410 死循环根因)", () => {

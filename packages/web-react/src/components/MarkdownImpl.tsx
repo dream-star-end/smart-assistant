@@ -130,7 +130,15 @@ function classifyEmbed(raw: string): { tag: EmbedTag; src: string } | null {
   if (isContainerPath) {
     if (s.endsWith("/")) return null;
     const withoutQuery = s.split("?")[0] ?? s;
-    if (withoutQuery.split("/").some((seg) => seg === "." || seg === "..")) return null;
+    // 对齐后端 /api/media-sign 路径校验：拒绝路径穿越段、任何 `..` 子串及通配简写（如 pc-ui-u1..u6-*.png），
+    // 避免把文档/回复中的范围通配符误当真实图片送入批签导致整批 400。
+    if (
+      withoutQuery.includes("..") ||
+      /[*?]/.test(withoutQuery) ||
+      withoutQuery.split("/").some((seg) => seg === "." || seg === "..")
+    ) {
+      return null;
+    }
   }
   const basename = (s.split("?")[0] ?? s).split("/").pop() ?? "";
   // 有效文件扩展名必须以字母开头(排除目录版本号如 v1.0 / run.2026),且前面有非空文件名。
