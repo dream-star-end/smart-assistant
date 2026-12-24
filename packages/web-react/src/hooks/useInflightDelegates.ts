@@ -11,6 +11,8 @@ import type { AuthSession } from "../lib/types";
 
 const POLL_MS = 15_000;
 const REFRESH_THROTTLE_MS = 2_000;
+/** Debounce delay when rapidly switching sidebar sessions so transient clicks don't burst inflight-delegates requests. */
+export const SESSION_DELEGATES_SWITCH_DEBOUNCE_MS = 150;
 /**
  * Terminal rows persist server-side (≤32/session). Without a recency gate an
  * old session would pin a stale "completed" pill on open. Show a terminal item
@@ -125,6 +127,9 @@ export function useInflightDelegates(opts: {
   const genRef = useRef(0);
   const lastPullAtRef = useRef(0);
   const refreshTimerRef = useRef<number | null>(null);
+  const switchDebounceTimerRef = useRef<number | null>(null);
+  const switchAbortRef = useRef<AbortController | null>(null);
+  const prevSessionIdRef = useRef<string | null>(null);
   const prevRefreshTriggerRef = useRef(refreshTrigger);
 
   const sessionIdRef = useRef(sessionId);
@@ -140,22 +145,32 @@ export function useInflightDelegates(opts: {
     });
   }, []);
 
-  const pull = useCallback(async (sid: string, myGen: number) => {
+  const pull = useCallback(async (sid: string, myGen: number, signal?: AbortSignal) => {
     const a = authRef.current;
-    if (!a) return;
+    if (!a || signal?.aborted) return;
     if (notFoundRef.current.has(sid)) return;
     const epoch = a.snapshot().epoch;
     lastPullAtRef.current = Date.now();
-    const result = await fetchInflightDelegatesResult(sid, a);
-    if (genRef.current !== myGen || authRef.current !== a || a.snapshot().epoch !== epoch) return;
+    const result = await fetchInflightDelegatesResult(sid, a, signal);
+    if (
+      signal?.aborted ||
+      genRef.current !== myGen ||
+      authRef.current !== a ||
+      a.snapshot().epoch !== epoch
+    ) {
+      return;
+    }
     if (result.ok) {
       for (const item of result.items) {
         if (!isTerminalDelegateState(item.state)) seenLiveRef.current.add(item.jobId);
       }
-      setRawItems(result.items);
-      setFailures(0);
+      setRawItems((prev) =>
+        prev !== null && prev.length === 0 && result.items.length === 0 ? prev : result.items,
+      );
+      setFailures((n) => (n === 0 ? n : 0));
       return;
     }
+    if (result.aborted) return;
     if (result.notFound) notFoundRef.current.add(sid);
     setFailures((n) => Math.min(n + 1, 2));
   }, []);
@@ -182,23 +197,52 @@ export function useInflightDelegates(opts: {
       window.clearTimeout(refreshTimerRef.current);
       refreshTimerRef.current = null;
     }
+    if (switchDebounceTimerRef.current !== null) {
+      window.clearTimeout(switchDebounceTimerRef.current);
+      switchDebounceTimerRef.current = null;
+    }
+    switchAbortRef.current?.abort();
+    switchAbortRef.current = null;
     prevRefreshTriggerRef.current = refreshTrigger;
     if (!enabled || !sessionId || !auth) {
+      prevSessionIdRef.current = null;
       genRef.current += 1;
-      setRawItems(null);
-      setFailures(0);
-      setDismissed(new Set());
+      setRawItems((prev) => (prev === null ? prev : null));
+      setFailures((n) => (n === 0 ? n : 0));
+      setDismissed((prev) => (prev.size === 0 ? prev : new Set()));
       return;
     }
+    const isSessionSwitch =
+      prevSessionIdRef.current !== null && prevSessionIdRef.current !== sessionId;
+    prevSessionIdRef.current = sessionId;
     const myGen = ++genRef.current;
-    setRawItems(null);
-    setFailures(0);
+    setRawItems((prev) => (prev === null ? prev : null));
+    setFailures((n) => (n === 0 ? n : 0));
     // 会话内已「知道了」的终态项从 sessionStorage 回灌(H-14),不再随重挂载清零。
     setDismissed(readDismissedDelegates(sessionId));
     seenLiveRef.current = new Set();
-    void pull(sessionId, myGen);
+    const controller = new AbortController();
+    switchAbortRef.current = controller;
+    if (isSessionSwitch) {
+      switchDebounceTimerRef.current = window.setTimeout(() => {
+        switchDebounceTimerRef.current = null;
+        if (genRef.current === myGen && !controller.signal.aborted) {
+          void pull(sessionId, myGen, controller.signal);
+        }
+      }, SESSION_DELEGATES_SWITCH_DEBOUNCE_MS);
+    } else {
+      void pull(sessionId, myGen, controller.signal);
+    }
     return () => {
       genRef.current += 1;
+      controller.abort();
+      if (switchAbortRef.current === controller) {
+        switchAbortRef.current = null;
+      }
+      if (switchDebounceTimerRef.current !== null) {
+        window.clearTimeout(switchDebounceTimerRef.current);
+        switchDebounceTimerRef.current = null;
+      }
       if (refreshTimerRef.current !== null) {
         window.clearTimeout(refreshTimerRef.current);
         refreshTimerRef.current = null;
@@ -266,5 +310,9 @@ export function useInflightDelegates(opts: {
     });
   }, [rawItems, messages, dismissed]);
 
-  return { items, degraded: failures > 0, dismiss, cancel };
+  const degraded = failures > 0;
+  return useMemo(
+    () => ({ items, degraded, dismiss, cancel }),
+    [items, degraded, dismiss, cancel],
+  );
 }

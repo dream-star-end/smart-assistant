@@ -12,12 +12,14 @@ import {
   GraduationCap,
   Hand,
   Mic,
+  Moon,
   Music,
   PenLine,
   Plus,
   Ratio,
   ShoppingBag,
   Sparkles,
+  Sun,
   Timer,
   WandSparkles,
   X,
@@ -129,24 +131,37 @@ const STATUS_CHIP: Record<StudioStatus, { label: string; tone: string; icon?: Re
   canceled: { label: '已取消', tone: '' },
 }
 
-export function StatusChip({ status }: { status: StudioStatus }) {
+export function StatusChip({ status, onMedia = false }: { status: StudioStatus; onMedia?: boolean }) {
   const s = STATUS_CHIP[status]
   return (
-    <span className={`st-chip st-chip-dark ${s.tone}`}>
+    <span className={`st-chip ${onMedia ? 'st-chip-dark' : ''} ${s.tone}`}>
       {s.icon ?? <span className="st-dot" />}
       {s.label}
     </span>
   )
 }
 
+const GALLERY_HIGHLIGHTS: ReadonlyArray<{
+  k: string
+  v: string
+  tag: string
+}> = [
+  { k: '16:9 横屏', v: '知识科普与纪录片', tag: '智能分镜' },
+  { k: '9:16 竖屏', v: '产品广告与预告片', tag: '节奏配乐' },
+  { k: 'DAG 画布', v: '镜头与角色可控编辑', tag: '随时微调' },
+  { k: '审片导出', v: '配音字幕一键精剪', tag: '高清成片' },
+]
+
 export function StudioHome(props: {
   auth: AuthSession
   providers: ProvidersView
   navigate: (r: StudioRoute) => void
   userCredits?: string | null
+  dark?: boolean
+  onToggleTheme?: () => void
   onBackToChat?: (event?: MouseEvent<HTMLAnchorElement>) => void
 }) {
-  const { auth, navigate, userCredits, onBackToChat } = props
+  const { auth, navigate, userCredits, dark, onToggleTheme, onBackToChat } = props
   const toast = useToast()
   const [brief, setBrief] = useState('')
   const [aspect, setAspect] = useState<StudioAspect>('16:9')
@@ -270,56 +285,65 @@ export function StudioHome(props: {
 
   return (
     <div style={{ flex: 1, overflowY: 'auto' }}>
-      <section className="st-stage st-home-hero max-md:pt-[max(16px,calc(12px+env(safe-area-inset-top,0px)))] bg-[linear-gradient(180deg,var(--hover)_0%,var(--bg)_100%)] text-fg dark:bg-none dark:text-[var(--st-stage-fg)]">
+      <header className="st-home-topbar" data-testid="studio-home-topbar">
+        <a
+          className="st-home-back"
+          href="/"
+          onClick={onBackToChat}
+          aria-label="返回对话"
+          data-testid="studio-mobile-back-to-chat"
+        >
+          <ArrowLeft size={15} aria-hidden="true" />
+          <span>返回对话</span>
+        </a>
+        <span className="st-row" style={{ gap: 8 }}>
+          <BrandMark className="size-6" rounded="rounded-md" flat />
+          <span style={{ fontWeight: 600, fontSize: 14 }}>媒体工坊</span>
+        </span>
+        <span style={{ flex: 1 }} />
+        {userCredits != null && (
+          <span
+            className="st-chip tnum border border-border bg-surface text-muted"
+            data-testid="studio-home-credits"
+            title="当前可用账户积分余额"
+          >
+            <Coins size={13} />
+            <span className="st-hide-sm">余额 </span>
+            {formatCredits(userCredits)}
+            <span className="st-hide-sm"> 积分</span>
+          </span>
+        )}
+        {onToggleTheme && (
+          <button
+            type="button"
+            className="st-iconbtn st-only-sm"
+            onClick={onToggleTheme}
+            title={dark ? '切换至浅色主题' : '切换至深色主题'}
+            aria-label={dark ? '切换至浅色主题' : '切换至深色主题'}
+          >
+            {dark ? <Sun size={16} /> : <Moon size={16} />}
+          </button>
+        )}
+      </header>
+
+      <section className="st-home-hero" data-testid="studio-home-hero">
         <div>
-          <div className="st-mobile-head st-only-sm">
-            <a
-              className="inline-flex min-h-9 flex-none items-center gap-1 whitespace-nowrap rounded-full border border-border-strong bg-surface px-2.5 text-body font-medium text-fg no-underline dark:border-white/20 dark:bg-white/10 dark:text-[var(--st-stage-fg)]"
-              href="/"
-              onClick={onBackToChat}
-              aria-label="返回对话"
-              data-testid="studio-mobile-back-to-chat"
-            >
-              <ArrowLeft size={15} aria-hidden="true" />
-              <span>返回对话</span>
-            </a>
-            <BrandMark className="size-7" rounded="rounded-lg" flat />
-            <span style={{ fontWeight: 650, fontSize: 15 }}>媒体工坊</span>
-            <span style={{ flex: 1 }} />
-            {userCredits != null && (
-              <span className="st-chip st-chip-dark tnum" data-testid="studio-home-credits-mobile">
-                <Coins size={12} />
-                {formatCredits(userCredits)}
-              </span>
-            )}
-          </div>
-          <div className="st-row st-hide-sm" style={{ color: 'var(--st-agent)', gap: 8 }}>
+          <div className="st-row st-hide-sm" style={{ color: 'var(--accent)', gap: 8 }}>
             <Sparkles size={15} />
-            <span style={{ fontSize: 12.5, fontWeight: 650, letterSpacing: '.02em' }}>
+            <span style={{ fontSize: 12.5, fontWeight: 600, letterSpacing: '.02em' }}>
               导演助手 · 生图 · 视频 · 配音 · 音乐 · 成片
             </span>
-            <span style={{ flex: 1 }} />
-            {userCredits != null && (
-              <span
-                className="st-chip st-chip-dark tnum"
-                data-testid="studio-home-credits"
-                title="当前可用账户积分余额"
-              >
-                <Coins size={13} />
-                余额 {formatCredits(userCredits)} 积分
-              </span>
-            )}
           </div>
-          <h1 className="st-display st-home-title text-fg dark:text-[var(--st-stage-fg)]">
+          <h1 className="st-display st-home-title">
             一句话，
             <br className="st-only-sm" />
             拍一支片。
           </h1>
-          <p className="st-home-lede st-hide-sm text-muted dark:text-[var(--st-stage-muted)]">
+          <p className="st-home-lede st-hide-sm">
             说出你想要的画面，导演助手会写分镜、定角色、逐镜头生成、配音配乐，最后剪成成片。只有拿不准的时候才来问你。
           </p>
           <form
-            className="st-home-brief bg-surface border-border-strong shadow-pop dark:bg-white/[0.06] dark:border-white/[0.12]"
+            className="st-home-brief"
             onSubmit={(e) => {
               e.preventDefault()
               void start()
@@ -333,7 +357,7 @@ export function StudioHome(props: {
               value={brief}
               maxLength={BRIEF_MAX}
               rows={2}
-              className="text-fg placeholder:text-faint max-md:text-base dark:text-[var(--st-stage-fg)] dark:placeholder:text-[var(--st-stage-muted)]"
+              className="max-md:text-base"
               placeholder="拍一条 30 秒的冬日红狐短片，纪录片质感，旁白沉稳，结尾出片名"
               onChange={(e) => setBrief(e.target.value)}
               onKeyDown={(e) => {
@@ -346,7 +370,7 @@ export function StudioHome(props: {
             <div className="st-row" style={{ marginTop: 14, gap: 6, flexWrap: 'wrap' }}>
               <button
                 type="button"
-                className="st-chip st-chip-dark st-chip-action bg-hover text-fg shadow-[inset_0_0_0_1px_var(--border-strong)] hover:bg-active dark:bg-white/[0.08] dark:text-[var(--st-stage-fg)] dark:hover:bg-white/[0.14]"
+                className="st-chip st-home-chip"
                 aria-label={`画幅 ${aspect}，点击切换`}
                 onClick={() => setAspect(ASPECTS[(ASPECTS.indexOf(aspect) + 1) % ASPECTS.length]!)}
               >
@@ -355,7 +379,7 @@ export function StudioHome(props: {
               </button>
               <button
                 type="button"
-                className="st-chip st-chip-dark st-chip-action bg-hover text-fg shadow-[inset_0_0_0_1px_var(--border-strong)] hover:bg-active dark:bg-white/[0.08] dark:text-[var(--st-stage-fg)] dark:hover:bg-white/[0.14]"
+                className="st-chip st-home-chip"
                 aria-label={`时长 ${sec} 秒，点击切换`}
                 onClick={() =>
                   setSec(DURATIONS[(DURATIONS.indexOf(sec) + 1) % DURATIONS.length] ?? 30)
@@ -364,13 +388,13 @@ export function StudioHome(props: {
                 <Timer />
                 {sec} 秒
               </button>
-              <span className="st-chip st-chip-static text-muted shadow-[inset_0_0_0_1px_var(--border)] dark:text-[var(--st-stage-muted)]" aria-label="默认包含旁白">
+              <span className="st-chip st-home-chip-static" aria-label="默认包含旁白">
                 <Mic />
                 <span className="st-hide-sm">默认旁白</span>
               </span>
               <button
                 type="button"
-                className="st-chip st-chip-dark st-chip-action bg-hover text-fg shadow-[inset_0_0_0_1px_var(--border-strong)] hover:bg-active dark:bg-white/[0.08] dark:text-[var(--st-stage-fg)] dark:hover:bg-white/[0.14]"
+                className="st-chip st-home-chip"
                 title="自动精剪：片头、分句字幕、按分镜本地配乐。点击切换"
                 aria-label={`${label}，点击切换成片模式`}
                 onClick={() =>
@@ -385,7 +409,7 @@ export function StudioHome(props: {
               <div style={{ flex: 1 }} />
               <button
                 type="button"
-                className="st-btn st-btn-lg bg-surface border-border-strong text-fg hover:bg-hover dark:bg-white/[0.09] dark:border-white/20 dark:text-[var(--st-stage-fg)] dark:hover:bg-white/[0.15]"
+                className="st-btn st-btn-lg"
                 disabled={creating}
                 onClick={() => void blank()}
               >
@@ -410,14 +434,14 @@ export function StudioHome(props: {
             </div>
           </form>
           <div
-            className="st-cap flex flex-wrap items-center gap-x-3 gap-y-1.5"
-            style={{ marginTop: 10, color: 'var(--st-stage-muted)' }}
+            className="st-cap flex flex-wrap items-center gap-x-3 gap-y-1.5 text-muted"
+            style={{ marginTop: 10 }}
           >
             {choices && (
               <label className="inline-flex max-w-full items-center gap-2 shrink-0">
                 <span>导演</span>
                 <select
-                  className="min-w-0 max-w-full rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[var(--st-stage-fg)] max-md:text-base outline-none focus:border-[var(--st-agent)] [&>option]:bg-[var(--st-stage)] [&>option]:text-[var(--st-stage-fg)]"
+                  className="min-w-0 max-w-full rounded-lg border border-border-strong bg-surface px-2.5 py-1 text-fg max-md:text-base outline-none focus:border-accent"
                   value={chosen}
                   onChange={(e) => setChosen(e.target.value)}
                   disabled={creating || !choices.length}
@@ -441,37 +465,21 @@ export function StudioHome(props: {
             </span>
           </div>
           <div
-            className="st-row st-cap st-hide-sm"
-            style={{ marginTop: 14, color: 'var(--st-stage-faint)', gap: 6 }}
+            className="st-row st-cap st-hide-sm text-faint"
+            style={{ marginTop: 12, gap: 6 }}
           >
             <Coins size={13} />
             按实际生成扣积分；导演写好分镜后先算出预估，超出预算会暂停问你
           </div>
         </div>
         <div className="st-home-collage" aria-hidden="true">
-          <div
-            className="st-media st-placeholder"
-            style={{ right: 20, top: 6, width: '78%', height: 242, transform: 'rotate(2deg)' }}
-          />
-          <div
-            className="st-media st-placeholder"
-            style={{ left: 0, top: 70, width: '55%', height: 169, transform: 'rotate(-4deg)' }}
-          />
-          <div
-            className="st-media st-placeholder shade"
-            style={{ right: 70, bottom: 0, width: '66%', height: 202 }}
-          >
-            <Clapperboard
-              size={28}
-              style={{
-                position: 'absolute',
-                left: '50%',
-                top: '50%',
-                translate: '-50% -50%',
-                color: 'var(--st-stage-faint)',
-              }}
-            />
-          </div>
+          {GALLERY_HIGHLIGHTS.map((item) => (
+            <div key={item.k} className="st-home-tile">
+              <span className="st-home-tile-k">{item.k}</span>
+              <span className="st-home-tile-v">{item.v}</span>
+              <span className="st-home-tile-tag">{item.tag}</span>
+            </div>
+          ))}
         </div>
       </section>
 
@@ -506,7 +514,7 @@ export function StudioHome(props: {
           <div className="st-grid">
             {[0, 1, 2, 3].map((i) => (
               <div key={i}>
-                <div className="st-stage" style={{ borderRadius: 12, aspectRatio: '16 / 9' }}>
+                <div className="st-home-thumb" style={{ borderRadius: 12 }}>
                   <div
                     className="st-sk"
                     style={{ position: 'absolute', inset: 0, borderRadius: 12 }}
@@ -586,7 +594,7 @@ export function StudioHome(props: {
                 {t.icon}
               </span>
               <span style={{ flex: 1, minWidth: 0 }}>
-                <span style={{ display: 'block', fontWeight: 620 }}>{t.name}</span>
+                <span style={{ display: 'block', fontWeight: 600 }}>{t.name}</span>
                 <span className="st-cap">{t.meta}</span>
               </span>
               <ArrowUpRight size={16} style={{ color: 'var(--faint)' }} />
@@ -633,18 +641,10 @@ function ProjectCard({
       data-testid="studio-project-card"
     >
       <div
-        className="st-media st-placeholder shade"
+        className={coverUrl ? 'st-media shade' : 'st-home-thumb'}
         style={{
           aspectRatio: '16 / 9',
           borderRadius: 0,
-          ...(coverUrl
-            ? undefined
-            : {
-                backgroundColor: 'var(--st-stage-2)',
-                backgroundImage:
-                  'linear-gradient(to right,color-mix(in srgb,var(--st-stage-fg) 6%,transparent) 1px,transparent 1px),linear-gradient(to bottom,color-mix(in srgb,var(--st-stage-fg) 6%,transparent) 1px,transparent 1px),radial-gradient(90% 80% at 50% 0%,color-mix(in srgb,var(--accent) 16%,transparent),var(--st-stage) 72%)',
-                backgroundSize: '20px 20px,20px 20px,100% 100%',
-              }),
         }}
       >
         {coverUrl ? (
@@ -657,7 +657,7 @@ function ProjectCard({
           />
         ) : (
           <div
-            className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 text-caption font-semibold tracking-[0.06em] text-[var(--st-stage-faint)]"
+            className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1 text-caption font-semibold tracking-[0.06em] text-faint"
             aria-hidden="true"
           >
             <Clapperboard size={20} strokeWidth={1.6} />
@@ -665,7 +665,7 @@ function ProjectCard({
           </div>
         )}
         <div style={{ position: 'absolute', left: 10, top: 10 }}>
-          <StatusChip status={p.status} />
+          <StatusChip status={p.status} onMedia={Boolean(coverUrl)} />
         </div>
         <div className="st-pcard-overlay st-only-sm" aria-hidden="true">
           {p.title || '未命名影片'}

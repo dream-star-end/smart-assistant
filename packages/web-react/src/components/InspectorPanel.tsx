@@ -15,7 +15,23 @@
  * 数据:消息对象由 ChatSocket 就地 mutate,App 随 version 重渲时面板自然读到最新流式内容。
  * 状态徽标与卡片共用 {@link resolveToolStatus}(T-05):卡片「受阻/未成功」面板就不会是「完成/已结束」。
  */
-import { ArrowDownToLine, ChevronDown, ChevronLeft, ChevronUp, Maximize2, Minimize2, X } from "lucide-react";
+import {
+  ArrowDownToLine,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronUp,
+  Code2,
+  Copy,
+  Inbox,
+  Maximize2,
+  Minimize2,
+  PanelRightOpen,
+  Table2,
+  Terminal,
+  WrapText,
+  X,
+} from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -33,12 +49,17 @@ import {
   InspectorStopTurnContext,
   PANE_TAB_STORAGE_KEY,
   computeDynamicPaneMaxWidth,
+  formatTableAsTsv,
   measureDesktopSidebarWidth,
+  publishSessionWorkbenchProjection,
+  subscribeWorkbenchProjection,
+  summarizeSessionWorkbenchContent,
   type DeferredPayloadLoader,
   type PaneRequest,
   type PaneTab,
   type PrimaryPaneTab,
   type TargetOutputRequest,
+  type WorkbenchProjection,
 } from "../lib/chat/inspectorState";
 export {
   DETAIL_PANE_WIDTH,
@@ -55,6 +76,7 @@ export {
   type PaneTab,
   type PrimaryPaneTab,
   type TargetOutputRequest,
+  type WorkbenchProjection,
 } from "../lib/chat/inspectorState";
 import { subscribeResizableWidth } from "../hooks/useResizableWidth";
 import { SIDEBAR_WIDTH_STORAGE_KEY } from "../hooks/useSidebarWidth";
@@ -76,12 +98,13 @@ import { latestBrowserLink } from "../lib/chat/browserIntent";
 import { collectPaneSteps } from "./chat/workPane";
 import { type ToolLike, normalizeToolForDisplay } from "../lib/chat/tool/format";
 import { resolveToolStatus } from "../lib/chat/tool/status";
-import { IconButton, Spinner, StatusPill, Tabs } from "./ui";
+import { IconButton, Spinner, StatusPill, Tabs, useToast } from "./ui";
 import { createRetryableLazy } from "./ui/retryableLazy";
 import { LazyBoundary } from "./ChunkErrorBoundary";
 import { SolarIcon } from "./ui/SolarIcons";
 import { AtelierLazyIcon } from "./ui/AtelierLazyIcons";
 import { WorkbenchSheetContext } from "./chat/WorkbenchBottomBar";
+import "./ui/workbenchPreview.css";
 
 // 产出页(含主产物渲染)只在面板打开且停在产出时才需要:懒加载,不进首屏(first-screen-budget)。
 const OutputsView = createRetryableLazy(() => import("./chat/OutputsView").then((m) => ({ default: m.OutputsView })));
@@ -353,6 +376,380 @@ function StepDetail({
   );
 }
 
+type HljsCommonApi = {
+  getLanguage(name: string): unknown;
+  highlight(code: string, options: { language: string; ignoreIllegals?: boolean }): { value: string };
+};
+
+let projectionHljs: HljsCommonApi | null = null;
+let projectionHljsLoading = false;
+const projectionHljsListeners = new Set<() => void>();
+
+const PROJECTION_LANG_ALIAS: Record<string, string> = {
+  ts: "typescript",
+  tsx: "typescript",
+  mts: "typescript",
+  cts: "typescript",
+  js: "javascript",
+  jsx: "javascript",
+  mjs: "javascript",
+  cjs: "javascript",
+  py: "python",
+  rb: "ruby",
+  rs: "rust",
+  sh: "bash",
+  zsh: "bash",
+  shell: "bash",
+  console: "bash",
+  yml: "yaml",
+  md: "markdown",
+  html: "xml",
+  htm: "xml",
+  svg: "xml",
+  cs: "csharp",
+  kt: "kotlin",
+  cc: "cpp",
+  hpp: "cpp",
+  h: "c",
+};
+
+const PROJECTION_MAX_HIGHLIGHT_CHARS = 60_000;
+const PROJECTION_CODE_WRAP_KEY = "oc_v5_code_wrap";
+
+function normalizeProjectionLanguage(lang?: string): string | null {
+  if (!lang) return null;
+  const cleaned = lang.trim().toLowerCase();
+  if (!cleaned || cleaned === "text" || cleaned === "plaintext" || cleaned === "code") return null;
+  return PROJECTION_LANG_ALIAS[cleaned] ?? cleaned;
+}
+
+function loadProjectionHljs(): void {
+  if (projectionHljs || projectionHljsLoading) return;
+  projectionHljsLoading = true;
+  void import("highlight.js/lib/common")
+    .then((mod) => {
+      projectionHljs = mod.default as unknown as HljsCommonApi;
+      for (const listener of projectionHljsListeners) listener();
+    })
+    .catch(() => {
+      /* graceful plaintext fallback */
+    });
+}
+
+function useProjectionHighlightedHtml(code: string, language?: string): string | null {
+  const normalized = normalizeProjectionLanguage(language);
+  const [hljsTick, setTick] = useState(0);
+  useEffect(() => {
+    if (!normalized || projectionHljs || code.length > PROJECTION_MAX_HIGHLIGHT_CHARS) return;
+    const listener = () => setTick((v) => v + 1);
+    projectionHljsListeners.add(listener);
+    loadProjectionHljs();
+    return () => {
+      projectionHljsListeners.delete(listener);
+    };
+  }, [normalized, code.length]);
+
+  return useMemo(() => {
+    void hljsTick;
+    if (!normalized || !projectionHljs || code.length > PROJECTION_MAX_HIGHLIGHT_CHARS) return null;
+    try {
+      if (!projectionHljs.getLanguage(normalized)) return null;
+      return projectionHljs.highlight(code, { language: normalized, ignoreIllegals: true }).value;
+    } catch {
+      return null;
+    }
+  }, [code, normalized, hljsTick]);
+}
+
+function WorkbenchProjectionView({
+  projection,
+  backLabel,
+  onDismiss,
+}: {
+  projection: WorkbenchProjection;
+  backLabel: string;
+  onDismiss: () => void;
+}) {
+  const toast = useToast();
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  const [wrap, setWrap] = useState(() => {
+    try {
+      return localStorage.getItem(PROJECTION_CODE_WRAP_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [filter, setFilter] = useState("");
+
+  useEffect(() => {
+    setFilter("");
+    setCopied(false);
+  }, [projection.nonce]);
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
+
+  const codeText = projection.kind === "code" ? projection.code : "";
+  const codeLang = projection.kind === "code" ? projection.language : undefined;
+  const highlightedHtml = useProjectionHighlightedHtml(codeText, codeLang);
+
+  const copyPayload = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1500);
+    } catch {
+      toast("复制失败，请手动选中文本复制", "error");
+    }
+  };
+
+  if (projection.kind === "code") {
+    const isShell = /^(?:sh|bash|zsh|shell|console|terminal|powershell|cmd)$/i.test(projection.language || "");
+    const LangIcon = isShell ? Terminal : Code2;
+    const lineCount = Math.max(1, projection.lineCount || projection.code.split("\n").length);
+    const showLineNumbers = !wrap && lineCount > 1 && lineCount <= 2000;
+    return (
+      <div className="wb-projection-shell" data-testid="workbench-projection-code">
+        <div className="wb-action-bar">
+          <div className="wb-action-meta">
+            <button
+              type="button"
+              onClick={onDismiss}
+              data-testid="projection-back"
+              className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <ChevronLeft size={14} strokeWidth={1.75} aria-hidden />
+              <span>返回{backLabel}</span>
+            </button>
+            <span className="h-3.5 w-px shrink-0 bg-border" aria-hidden />
+            <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-caption font-medium text-fg">
+              <LangIcon size={13} strokeWidth={1.7} aria-hidden className="shrink-0 text-muted" />
+              <span className="truncate">{projection.title || projection.language || "code"}</span>
+            </span>
+            <span className="shrink-0 font-mono text-micro tabular-nums text-faint">
+              {lineCount} 行
+            </span>
+          </div>
+          <div className="wb-action-controls">
+            <button
+              type="button"
+              onClick={() => setWrap((prev) => !prev)}
+              aria-label="换行"
+              aria-pressed={wrap}
+              data-testid="projection-code-wrap"
+              className={cn(
+                "oc-btn-tactile inline-flex items-center gap-1 rounded-md border px-2 py-1 text-caption font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                wrap
+                  ? "border-accent/30 bg-accent-soft text-accent"
+                  : "border-transparent text-muted hover:bg-hover hover:text-fg",
+              )}
+            >
+              <WrapText size={13} strokeWidth={1.7} aria-hidden />
+              <span>换行</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void copyPayload(projection.code)}
+              aria-label="复制"
+              data-testid="projection-code-copy"
+              className={cn(
+                "oc-btn-tactile inline-flex min-w-[4.25rem] items-center justify-center gap-1 rounded-md border px-2 py-1 text-caption font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                copied
+                  ? "border-success/30 bg-success-soft text-success"
+                  : "border-transparent text-muted hover:bg-hover hover:text-fg",
+              )}
+            >
+              {copied ? <Check size={13} strokeWidth={2} className="oc-check-pop" aria-hidden /> : <Copy size={13} strokeWidth={1.7} aria-hidden />}
+              <span>{copied ? "已复制" : "复制"}</span>
+            </button>
+            <IconButton
+              aria-label="关闭投射预览"
+              title="关闭投射预览"
+              size="sm"
+              shape="square"
+              data-testid="projection-close"
+              onClick={onDismiss}
+            >
+              <X size={14} strokeWidth={1.7} />
+            </IconButton>
+          </div>
+        </div>
+        <div className="wb-projection-code-scroll">
+          <pre
+            className={cn(
+              "wb-projection-code-pre",
+              showLineNumbers && "flex items-start",
+              wrap && "whitespace-pre-wrap break-words",
+            )}
+          >
+            {showLineNumbers && (
+              <span aria-hidden className="wb-projection-gutter" data-testid="projection-code-gutter">
+                {Array.from({ length: lineCount }, (_, i) => (
+                  <span key={i + 1} className="block">
+                    {i + 1}
+                  </span>
+                ))}
+              </span>
+            )}
+            {highlightedHtml ? (
+              <code
+                className="hljs min-w-0 flex-1 font-mono"
+                // biome-ignore lint/security/noDangerouslySetInnerHtml: highlight.js escapes all source HTML entities
+                dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+              />
+            ) : (
+              <code className="min-w-0 flex-1 font-mono">{projection.code}</code>
+            )}
+          </pre>
+        </div>
+      </div>
+    );
+  }
+
+  const colCount = projection.headers.length || projection.rows[0]?.length || 0;
+  const query = filter.trim().toLowerCase();
+  const indexedRows = projection.rows.map((cells, idx) => ({ idx, cells }));
+  const visibleRows = query
+    ? indexedRows.filter(({ cells }) => cells.some((c) => c.toLowerCase().includes(query)))
+    : indexedRows;
+  const tsvText = projection.copyText ?? formatTableAsTsv(projection.headers, projection.rows);
+
+  return (
+    <div className="wb-projection-shell" data-testid="workbench-projection-table">
+      <div className="wb-action-bar">
+        <div className="wb-action-meta">
+          <button
+            type="button"
+            onClick={onDismiss}
+            data-testid="projection-back"
+            className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-caption font-medium text-muted transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ChevronLeft size={14} strokeWidth={1.75} aria-hidden />
+            <span>返回{backLabel}</span>
+          </button>
+          <span className="h-3.5 w-px shrink-0 bg-border" aria-hidden />
+          <span className="inline-flex min-w-0 items-center gap-1.5 text-caption font-medium text-fg">
+            <Table2 size={13} strokeWidth={1.7} aria-hidden className="shrink-0 text-muted" />
+            <span className="truncate">{projection.title || "表格预览"}</span>
+          </span>
+          <span className="shrink-0 font-mono text-micro tabular-nums text-faint" data-testid="projection-table-stats">
+            {query
+              ? `${visibleRows.length} / ${projection.rows.length} 行 · ${colCount} 列`
+              : `${projection.rows.length} 行 · ${colCount} 列`}
+          </span>
+        </div>
+        <div className="wb-action-controls">
+          {projection.rows.length > 3 && (
+            <input
+              type="search"
+              aria-label="筛选表格行"
+              placeholder="筛选行…"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              data-testid="projection-table-filter"
+              className="wb-projection-filter-input"
+            />
+          )}
+          <button
+            type="button"
+            onClick={() => void copyPayload(tsvText)}
+            aria-label="复制表格"
+            data-testid="projection-table-copy"
+            className={cn(
+              "oc-btn-tactile inline-flex items-center gap-1 rounded-md border px-2 py-1 text-caption font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              copied
+                ? "border-success/30 bg-success-soft text-success"
+                : "border-transparent text-muted hover:bg-hover hover:text-fg",
+            )}
+          >
+            {copied ? <Check size={13} strokeWidth={2} className="oc-check-pop" aria-hidden /> : <Copy size={13} strokeWidth={1.7} aria-hidden />}
+            <span>{copied ? "已复制" : "复制表格"}</span>
+          </button>
+          <IconButton
+            aria-label="关闭投射预览"
+            title="关闭投射预览"
+            size="sm"
+            shape="square"
+            data-testid="projection-close"
+            onClick={onDismiss}
+          >
+            <X size={14} strokeWidth={1.7} />
+          </IconButton>
+        </div>
+      </div>
+      <div className="wb-projection-table-scroll">
+        <table className="wb-data-table" data-testid="projection-data-table">
+          <thead>
+            <tr>
+              <th className="wb-row-gutter px-2 py-2 text-caption font-medium text-faint" aria-label="行号">
+                #
+              </th>
+              {projection.headers.map((header, i) => (
+                <th key={`h-${i}`} className="px-3 py-2 text-caption font-semibold text-fg">
+                  {header}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {visibleRows.length === 0 ? (
+              <tr>
+                <td colSpan={colCount + 1} className="py-8 text-center text-meta text-muted">
+                  没有匹配的行
+                </td>
+              </tr>
+            ) : (
+              visibleRows.map(({ idx, cells }) => (
+                <tr key={`r-${idx}`}>
+                  <td className="wb-row-gutter">{idx + 1}</td>
+                  {Array.from({ length: colCount }, (_, colIdx) => (
+                    <td key={`c-${colIdx}`}>{cells[colIdx] ?? ""}</td>
+                  ))}
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function WorkbenchEmptyStage() {
+  return (
+    <div
+      className="wb-empty-stage"
+      data-testid="outputs-empty"
+      data-workbench-empty-card="true"
+    >
+      <div className="wb-empty-card">
+        <span className="oc-icon-badge flex size-10 items-center justify-center rounded-xl text-faint" aria-hidden>
+          <Inbox size={19} strokeWidth={1.75} />
+        </span>
+        <p className="text-body font-semibold text-fg">还没有产出</p>
+        <p className="text-meta leading-relaxed text-muted">
+          助手写的文件、生成的图片、查过的网页会按轮汇总在这里。
+        </p>
+        <div className="wb-empty-tip">
+          <PanelRightOpen size={14} strokeWidth={1.7} aria-hidden className="shrink-0 text-accent" />
+          <span>点击对话中代码块或宽表格顶栏的「在工作台展开」，可在此全宽检视。</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+type InspectorViewTab = PrimaryPaneTab | "projection";
+
 /** 面板内容(分区 + 当前视图)。桌面 aside 与窄屏 Sheet 共用。`titleId` 供外层容器 aria-labelledby。 */
 export const InspectorPanelContent = memo(function InspectorPanelContent({
   messages,
@@ -598,19 +995,56 @@ export const InspectorPanelContent = memo(function InspectorPanelContent({
   const { sessionId: chatSessionId } = useChatInteraction();
   const browserSessionKey = chatSessionId ?? "__default__";
 
+  const [projection, setProjection] = useState<WorkbenchProjection | null>(
+    () => request?.projection ?? null,
+  );
+  const [projectionFocused, setProjectionFocused] = useState<boolean>(
+    () => Boolean(request?.projection),
+  );
+  const prevProjectionSessionRef = useRef(browserSessionKey);
+  useEffect(() => {
+    if (prevProjectionSessionRef.current === browserSessionKey) return;
+    prevProjectionSessionRef.current = browserSessionKey;
+    setProjection(request?.projection ?? null);
+    setProjectionFocused(Boolean(request?.projection));
+  }, [browserSessionKey, request?.projection]);
+
+  // 独立挂载 InspectorPanelContent（如单测或无外层状态桥）时也支持响应代码块/宽表格一键投射事件。
+  useEffect(() => {
+    return subscribeWorkbenchProjection((input) => {
+      setProjection((prev) => ({
+        ...input,
+        nonce: Math.max(Date.now(), (prev?.nonce ?? 0) + 1),
+        sessionId: chatSessionId ?? null,
+      }));
+      setProjectionFocused(true);
+      setSelected(null);
+      setFollow(false);
+    });
+  }, [chatSessionId]);
+
+  useEffect(() => {
+    const sid = chatSessionId ?? null;
+    publishSessionWorkbenchProjection(sid, Boolean(projection));
+    return () => {
+      publishSessionWorkbenchProjection(sid, false);
+    };
+  }, [chatSessionId, projection]);
+
   const view: PrimaryPaneTab =
     (tab === "plan" && todos.length === 0) ||
     (tab === "browser" && browserCount === 0 && !browserPending && !liveBrowserAvailable)
       ? "outputs"
       : tab;
   const shown: ToolLike | null = stepShown;
+  const activeView: InspectorViewTab = !shown && projection && projectionFocused ? "projection" : view;
   const index = shown ? steps.findIndex((s) => sameMessage(s.message, shown)) : -1;
   const following = follow && running && !!latest;
 
   // B-P0-4: 实时浏览器保活 —— 只要当前会话挂载过 BrowserView 且具备实时浏览器能力，
-  // 切去「产出 / 计划」Tab 或下钻 StepDetail 时仅用 CSS hidden 隐藏，不卸载 BrowserView，
+  // 切去「产出 / 计划 / 投射」Tab 或下钻 StepDetail 时仅用 CSS hidden 隐藏，不卸载 BrowserView，
   // 仅在切换会话（sessionId 变化）或关闭工作台时才卸载。
-  const browserVisible = !shown && view === "browser" && !browserPending;
+  const browserVisible = !shown && activeView === "browser" && !browserPending;
   const [browserMountedFor, setBrowserMountedFor] = useState<string | null>(() =>
     liveBrowserAvailable && browserVisible ? browserSessionKey : null,
   );
@@ -636,8 +1070,16 @@ export const InspectorPanelContent = memo(function InspectorPanelContent({
   useEffect(() => {
     if (!request || request.nonce === handledNonce.current) return;
     handledNonce.current = request.nonce;
+    if (request.projection) {
+      setProjection(request.projection);
+      setProjectionFocused(true);
+      setSelected(null);
+      setFollow(false);
+      return;
+    }
     const resolved = resolveRequest(request);
     if (!resolved) return;
+    setProjectionFocused(false);
     if (resolved.kind === "step") {
       setSelected(resolved.message);
       // 运行中从最新那张卡点开 = 想看它往下走:直接跟随。
@@ -677,26 +1119,32 @@ export const InspectorPanelContent = memo(function InspectorPanelContent({
 
   const detailPaneRef = useRef<HTMLDivElement>(null);
 
-  // B-P1-5: 在捕获阶段拦截单步下钻态的 Escape，确保优先于 Radix Sheet(DismissableLayer)
+  // B-P1-5: 在捕获阶段拦截单步下钻态 / 投射预览态的 Escape，确保优先于 Radix Sheet(DismissableLayer)
   // 与外层 InspectorPanel 顶层关闭监听器，逐级退回所属分区而非直接关闭整个右侧工作台或抽屉；
-  // 全屏影院阅读模式仍优先退出全屏（保留下钻上下文），再按一次 Esc 退出下钻。
+  // 全屏影院阅读模式仍优先退出全屏（保留下钻/投射上下文），再按一次 Esc 退出下钻/投射。
+  const inSubView = Boolean(shown || (projection && projectionFocused));
   useEffect(() => {
-    if (!shown || fullscreen) return;
+    if (!inSubView || fullscreen) return;
     const onEscapeCapture = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       if (e.altKey || e.ctrlKey || e.metaKey) return;
       if (!(e.target instanceof Node) || !detailPaneRef.current?.contains(e.target)) return;
       e.preventDefault();
       e.stopPropagation();
-      setSelected(null);
-      setFollow(false);
+      if (shown) {
+        setSelected(null);
+        setFollow(false);
+      } else {
+        setProjectionFocused(false);
+        setProjection(null);
+      }
       requestAnimationFrame(() => {
         detailPaneRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
       });
     };
     window.addEventListener("keydown", onEscapeCapture, true);
     return () => window.removeEventListener("keydown", onEscapeCapture, true);
-  }, [shown, fullscreen]);
+  }, [inSubView, shown, fullscreen]);
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (!shown || index < 0) return;
@@ -716,7 +1164,24 @@ export const InspectorPanelContent = memo(function InspectorPanelContent({
 
   const subtleCount = (n: number) =>
     n > 0 ? <span className="ml-1 text-caption font-normal tabular-nums text-faint">{n}</span> : null;
-  const tabItems: { value: PrimaryPaneTab; label: ReactNode }[] = [
+  const tabItems: { value: InspectorViewTab; label: ReactNode }[] = [
+    ...(projection
+      ? [
+          {
+            value: "projection" as const,
+            label: (
+              <span className="inline-flex items-center gap-1.5" data-testid="pane-projection-tab">
+                {projection.kind === "code" ? (
+                  <Code2 size={14} strokeWidth={1.65} aria-hidden />
+                ) : (
+                  <Table2 size={14} strokeWidth={1.65} aria-hidden />
+                )}
+                <span>{projection.kind === "code" ? "代码预览" : "表格预览"}</span>
+              </span>
+            ),
+          },
+        ]
+      : []),
     {
       value: "outputs",
       label: (
@@ -754,14 +1219,38 @@ export const InspectorPanelContent = memo(function InspectorPanelContent({
       : []),
   ];
 
+  const hasSessionContent = useMemo(() => {
+    if (projection || steps.length > 0 || todos.length > 0 || browserCount > 0 || browserPending) {
+      return true;
+    }
+    if (targetOutput?.path || targetOutput?.manifestSrc || targetOutput?.previewUrl) {
+      return true;
+    }
+    return summarizeSessionWorkbenchContent(turnsMessages).hasAnyContent;
+  }, [projection, steps.length, todos.length, browserCount, browserPending, targetOutput, turnsMessages]);
+  const isWorkbenchEmpty = !hasSessionContent && !shown && activeView === "outputs";
+  const showRecessedEmptyCard =
+    activeView === "outputs" &&
+    !shown &&
+    workTurns.length === 0 &&
+    !targetOutput?.path &&
+    !targetOutput?.manifestSrc;
+
   return (
     <WorkbenchSheetContext.Provider value={sheet}>
     <InspectorStopTurnContext.Provider value={onStopTurn}>
-    <div ref={detailPaneRef} className="flex min-h-0 flex-1 flex-col bg-surface" onKeyDown={onKeyDown} data-testid="detail-pane">
+    <div
+      ref={detailPaneRef}
+      className={cn("flex min-h-0 flex-1 flex-col", isWorkbenchEmpty ? "wb-panel-empty-shell" : "bg-surface")}
+      onKeyDown={onKeyDown}
+      data-testid="detail-pane"
+      data-workbench-empty={isWorkbenchEmpty ? "true" : undefined}
+    >
       <header
         data-testid="pane-header"
         className={cn(
-          "flex min-h-12 shrink-0 items-center gap-1.5 border-b border-border bg-surface px-4",
+          "flex min-h-12 shrink-0 items-center gap-1.5 border-b border-border px-4",
+          isWorkbenchEmpty ? "wb-panel-empty-shell" : "bg-surface",
           (!sheet || fullscreen) && "header-safe-t",
         )}
       >
@@ -773,15 +1262,24 @@ export const InspectorPanelContent = memo(function InspectorPanelContent({
             variant="underline"
             size="sm"
             bordered={false}
-            value={view}
-            onValueChange={(v) => setTab(v as PrimaryPaneTab)}
+            value={activeView}
+            onValueChange={(v) => {
+              if (v === "projection") {
+                setProjectionFocused(true);
+                setSelected(null);
+                setFollow(false);
+                return;
+              }
+              setProjectionFocused(false);
+              setTab(v as PrimaryPaneTab);
+            }}
             items={tabItems}
             idBase={idBase}
             aria-label="会话工作区分区"
             className="h-12 [&_[role=tab]]:h-full [&_[role=tab]]:pb-0"
           />
         </div>
-        {onToggleFullscreen && (fullscreen || !(view === "browser" && liveBrowserAvailable && !shown)) && (
+        {onToggleFullscreen && (fullscreen || !(activeView === "browser" && liveBrowserAvailable && !shown)) && (
           <IconButton
             aria-label={fullscreen ? "退出全屏阅读" : "全屏阅读"}
             title={fullscreen ? "恢复默认高度 (Esc)" : "全屏沉浸阅读"}
@@ -807,9 +1305,9 @@ export const InspectorPanelContent = memo(function InspectorPanelContent({
         </IconButton>
       </header>
       <div
-        id={`${idBase}-panel-${view}`}
+        id={`${idBase}-panel-${activeView}`}
         role="tabpanel"
-        aria-labelledby={`${idBase}-tab-${view}`}
+        aria-labelledby={`${idBase}-tab-${activeView}`}
         className="flex min-h-0 flex-1 flex-col"
       >
         {renderBrowserView && (
@@ -860,12 +1358,23 @@ export const InspectorPanelContent = memo(function InspectorPanelContent({
             onNext={() => goTo(index + 1)}
             onLatest={() => setFollow(true)}
           />
-        ) : view === "browser" && browserPending ? (
+        ) : activeView === "projection" && projection ? (
+          <WorkbenchProjectionView
+            projection={projection}
+            backLabel={primaryTabLabel(view)}
+            onDismiss={() => {
+              setProjectionFocused(false);
+              setProjection(null);
+            }}
+          />
+        ) : activeView === "browser" && browserPending ? (
           <div className="flex items-center gap-2 px-4 py-4 text-meta text-muted" data-testid="browser-hydrating">
             <Spinner size={13} className="text-accent" />
             正在读取这一轮的浏览器记录…
           </div>
-        ) : view === "outputs" ? (
+        ) : showRecessedEmptyCard ? (
+          <WorkbenchEmptyStage />
+        ) : activeView === "outputs" ? (
           <LazyBoundary fallback={<OutputsFallback />}>
             <OutputsView
               messages={turnsMessages}
@@ -882,7 +1391,7 @@ export const InspectorPanelContent = memo(function InspectorPanelContent({
               onAnnotateToComposer={onAnnotateToComposer}
             />
           </LazyBoundary>
-        ) : view === "plan" ? (
+        ) : activeView === "plan" ? (
           <PlanView todos={todos} />
         ) : null}
       </div>
@@ -1083,15 +1592,25 @@ export const InspectorPanel = memo(function InspectorPanel({
     setFullscreen((prev) => !prev);
   }, []);
 
+  const asideEmpty =
+    !content.request?.projection &&
+    !content.request?.message &&
+    !content.request?.targetPath &&
+    !content.request?.manifestSrc &&
+    !content.request?.previewUrl &&
+    !summarizeSessionWorkbenchContent(content.messages).hasAnyContent;
+
   // B-P0-1: 始终保持单一 <InspectorPanelContent> 挂载实例；切全屏时仅将外层容器切换为
   // fixed 全屏影院浮层并在原位保留轻占位卡片，避免卸载重建子树导致轮次/文件/页码/批注草稿/StepDetail 丢失。
   return (
     <aside
       ref={asideRef}
       aria-labelledby={titleId}
+      data-workbench-empty={asideEmpty ? "true" : undefined}
       style={effectiveWidth !== undefined ? { width: effectiveWidth, maxWidth: effectiveMax } : { maxWidth: effectiveMax }}
       className={cn(
-        "relative flex min-h-0 max-w-[62vw] shrink-0 flex-col border-l border-border bg-surface",
+        "relative flex min-h-0 max-w-[62vw] shrink-0 flex-col border-l border-border",
+        asideEmpty ? "wb-panel-empty-shell" : "bg-surface",
         effectiveWidth === undefined && "w-[clamp(20rem,36vw,34rem)]",
         resizing && "select-none",
       )}

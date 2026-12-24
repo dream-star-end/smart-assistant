@@ -9,8 +9,12 @@ import {
   Share2,
   Smartphone,
 } from "lucide-react";
-import { memo } from "react";
+import { memo, useSyncExternalStore } from "react";
 import { useClientEnv } from "../hooks/useClientEnv";
+import {
+  getSessionWorkbenchContentState,
+  subscribeSessionWorkbenchContent,
+} from "../lib/chat/inspectorState";
 import type { SubscriptionSummary } from "../hooks/useSubscriptionSummary";
 import type { SessionExecution } from "../hooks/useSessionExecution";
 import type { Agent } from "../lib/agents";
@@ -230,6 +234,8 @@ export type ChatHeaderProps = {
   /** 开合详情面板(右侧第三栏 / 移动端 Workbench 入口)。省略则不渲染(demo / 空会话 / 任务看板)。 */
   onTogglePane?: () => void;
   paneOpen?: boolean;
+  /** 可选：当前会话是否存在工作台产出或投射内容；缺省自动订阅会话内容摘要。 */
+  paneHasContent?: boolean;
   /** 应用开发模式或已有设备预览回执时，在顶栏显示简洁的「手机预览」开关。 */
   onToggleAppPreview?: () => void;
   appPreviewOpen?: boolean;
@@ -296,6 +302,7 @@ export const ChatHeader = memo(function ChatHeader({
   quickAskSending = false,
   onTogglePane,
   paneOpen = false,
+  paneHasContent,
   onToggleAppPreview,
   appPreviewOpen = false,
   sessionUnreadCount,
@@ -342,6 +349,17 @@ export const ChatHeader = memo(function ChatHeader({
   void teamModeActive;
   void onDisableTeamMode;
   const clientEnv = useClientEnv();
+  const reportedPaneHasContent = useSyncExternalStore(
+    paneHasContent !== undefined ? () => () => {} : subscribeSessionWorkbenchContent,
+    () => (paneHasContent !== undefined ? paneHasContent : getSessionWorkbenchContentState(sessionId ?? null)),
+    () => paneHasContent,
+  );
+  // 当前会话明确无产出/投射内容（或新空会话无 sessionId 且无外部显式声明）时，未展开态呈现静默弱化态。
+  const paneQuietEmpty =
+    !paneOpen &&
+    (paneHasContent !== undefined
+      ? !paneHasContent
+      : reportedPaneHasContent === false || (!sessionId && reportedPaneHasContent !== true));
   const trimmedSessionTitle = typeof sessionTitle === "string" ? sessionTitle.trim() : "";
   const showSessionTitle = Boolean(trimmedSessionTitle && trimmedSessionTitle !== "新对话");
   const hasWorkspaceToggles = Boolean(onToggleAppPreview || onToggleQuickAsk || onTogglePane);
@@ -479,19 +497,32 @@ export const ChatHeader = memo(function ChatHeader({
               <IconButton
                 data-product-control
                 data-testid="detail-pane-toggle"
+                data-pane-empty={paneQuietEmpty ? "true" : "false"}
                 onClick={onTogglePane}
                 aria-label="会话工作区（产出、浏览器、计划）"
                 aria-pressed={paneOpen}
-                title={`${paneOpen ? "收起" : "打开"}会话工作区（产出、浏览器、计划） (${modKeyLabel()}\\)`}
+                title={
+                  paneOpen
+                    ? `收起会话工作区（产出、浏览器、计划） (${modKeyLabel()}\\` + ")"
+                    : paneQuietEmpty
+                      ? `打开会话工作区（当前无产出；可从代码块或表格一键投射） (${modKeyLabel()}\\` + ")"
+                      : `打开会话工作区（产出、浏览器、计划） (${modKeyLabel()}\\` + ")"
+                }
                 shape="square"
                 className={cn(
                   "oc-btn-tactile oc-spring-press oc-icon-nudge size-8 rounded-lg [@media(hover:none)]:size-11",
                   paneOpen
                     ? "oc-badge-craft bg-accent-soft text-accent"
-                    : "text-muted hover:bg-hover hover:text-fg",
+                    : paneQuietEmpty
+                      ? "text-faint opacity-55 hover:bg-hover hover:text-fg hover:opacity-100"
+                      : "text-muted hover:bg-hover hover:text-fg",
                 )}
               >
-                <SolarIcon name="workbench" size={17} tone={paneOpen ? "inherit" : "semantic"} />
+                <SolarIcon
+                  name="workbench"
+                  size={17}
+                  tone={paneOpen || paneQuietEmpty ? "inherit" : "semantic"}
+                />
               </IconButton>
             )}
           </div>

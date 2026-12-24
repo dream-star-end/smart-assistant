@@ -2,6 +2,25 @@ import type { BrowserHandoffResumeWhen } from "@openclaude/protocol/browser";
 import { createContext, useContext } from "react";
 import type { ToolLike } from "../../components/tool/format";
 import type { ChatMessage } from "./model";
+import type { WorkbenchProjection } from "./workbenchProjection";
+
+export {
+  dispatchWorkbenchProjection,
+  formatTableAsTsv,
+  getSessionWorkbenchContentState,
+  publishSessionWorkbenchEmpty,
+  publishSessionWorkbenchMessages,
+  publishSessionWorkbenchProjection,
+  resetSessionWorkbenchContentStore,
+  subscribeSessionWorkbenchContent,
+  subscribeWorkbenchProjection,
+  summarizeSessionWorkbenchContent,
+  type SessionWorkbenchSummary,
+  type WorkbenchCodeProjection,
+  type WorkbenchProjection,
+  type WorkbenchProjectionInput,
+  type WorkbenchTableProjection,
+} from "./workbenchProjection";
 
 /** 右栏顶栏主分区（OCV5-844:「过程」降级为按需下钻的单步全文视图，不再作为顶栏常驻 Tab）。 */
 export type PrimaryPaneTab = "outputs" | "plan" | "browser";
@@ -55,6 +74,8 @@ export type PaneRequest = {
   manifestSrc?: string;
   /** 兜底预览 URL（如签名预览链接）。 */
   previewUrl?: string;
+  /** 从对话代码块/宽表格一键投射到工作台的临时预览内容（与产出/浏览器/计划和平共存）。 */
+  projection?: WorkbenchProjection | null;
 };
 
 /** 供 LiveBrowserStage 在不修改 BrowserView 签名的情况下读取 InspectorPanel 透传的停回合回调。 */

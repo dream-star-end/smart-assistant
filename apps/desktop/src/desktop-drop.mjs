@@ -115,12 +115,66 @@ export function buildProductDropBridgeScript() {
 
     window.__clarvyDeliverDroppedFiles = deliverFiles;
 
+    const classifyDragIntent = (dataTransfer) => {
+      const items = dataTransfer && dataTransfer.items ? Array.from(dataTransfer.items) : [];
+      if (items.length === 0) return null;
+      let dirCount = 0;
+      let fileCount = 0;
+      let resolved = 0;
+      for (const item of items) {
+        if (item.kind !== 'file') continue;
+        const entry = typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null;
+        if (entry) {
+          resolved += 1;
+          if (entry.isDirectory) dirCount += 1;
+          else fileCount += 1;
+        }
+      }
+      if (resolved === 0) return null;
+      if (dirCount > 0 && fileCount === 0) return 'directory';
+      return 'file';
+    };
+
+    const publishDragIntent = (kind) => {
+      const normalized = kind === 'directory' || kind === 'file' ? kind : null;
+      if (window.__clarvyDesktopDragIntent === normalized) return;
+      window.__clarvyDesktopDragIntent = normalized;
+      try {
+        window.dispatchEvent(new CustomEvent('clarvy:desktop-drag-intent', { detail: { kind: normalized } }));
+      } catch {
+        /* ignore */
+      }
+    };
+
+    const syncDragIntentFromEvent = (event) => {
+      if (event.__clarvySyntheticDrop) return;
+      const types = event.dataTransfer && event.dataTransfer.types ? Array.from(event.dataTransfer.types) : [];
+      if (!types.includes('Files')) return;
+      const intent = classifyDragIntent(event.dataTransfer);
+      if (intent) publishDragIntent(intent);
+    };
+
+    window.addEventListener('dragenter', syncDragIntentFromEvent, true);
+    window.addEventListener('dragover', syncDragIntentFromEvent, true);
+    window.addEventListener(
+      'dragleave',
+      (event) => {
+        if (event.relatedTarget === null) publishDragIntent(null);
+      },
+      true
+    );
+    window.addEventListener('dragend', () => publishDragIntent(null), true);
+    window.addEventListener('blur', () => publishDragIntent(null), true);
+
     window.addEventListener(
       'drop',
       (event) => {
         if (event.__clarvySyntheticDrop) return;
         const items = event.dataTransfer && event.dataTransfer.items ? Array.from(event.dataTransfer.items) : [];
-        if (items.length === 0) return;
+        if (items.length === 0) {
+          publishDragIntent(null);
+          return;
+        }
         let dirCount = 0;
         let fileCount = 0;
         for (const item of items) {
@@ -129,6 +183,7 @@ export function buildProductDropBridgeScript() {
           if (entry && entry.isDirectory) dirCount += 1;
           else fileCount += 1;
         }
+        publishDragIntent(null);
         if (dirCount > 0 && fileCount === 0) {
           // Reset page-level drop overlays (e.g. GlobalFileDropOverlay listening on window dragend)
           // before stopping propagation so the fullscreen blur backdrop never gets stuck.

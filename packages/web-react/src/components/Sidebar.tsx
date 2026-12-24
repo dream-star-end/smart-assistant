@@ -659,7 +659,7 @@ export const Sidebar = memo(function Sidebar({
           threshold={virtualizeThreshold}
           onEndReached={hasMore && !searching ? sessionActions.onLoadMore : undefined}
           renderItem={renderFlat}
-          className="no-scrollbar sidebar-scroll-fade flex-1 overflow-x-hidden overflow-y-auto overscroll-contain touch-pan-y px-2.5 pb-3"
+          className="no-scrollbar sidebar-scroll-fade flex-1 overflow-x-hidden overflow-y-auto overscroll-contain touch-pan-y px-1.5 pb-3"
         />
       </nav>
       <SidebarLoadMoreFooter

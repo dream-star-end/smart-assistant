@@ -1,6 +1,11 @@
 import { act, renderHook } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
-import { paneRequestForSession } from "../lib/chat/inspectorState";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  dispatchWorkbenchProjection,
+  paneRequestForSession,
+  resetSessionWorkbenchContentStore,
+} from "../lib/chat/inspectorState";
+import { shouldAutoYieldSidebar } from "./useSidebarWidth";
 import {
   type AppUrlRouteInit,
   createCentersOverlayController,
@@ -219,3 +224,221 @@ describe("useCentersOverlayState（导航 A-P0-1）", () => {
     expect(result.current.saveToProjectMounted).toBe(true);
   });
 });
+
+describe("U3: 智能工作台零白墙恢复抑制 + 1100px–1360px 笔记本三栏智能避让", () => {
+  afterEach(() => {
+    resetSessionWorkbenchContentStore();
+  });
+
+  it("空会话 / 纯文字无产出会话不自动恢复空展开状态；点击开关或一键投射代码块立即展开", () => {
+    const setCollapsed = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ wsMessageCount, sessionHasContent }: { wsMessageCount: number; sessionHasContent?: boolean }) => {
+        const pane = useDetailPaneState({
+          isWideViewport: true,
+          readInitialOpen: () => true, // 模拟上次退出时 localStorage 记着打开
+          writeOpen: () => {},
+          widthConfig: { storageKey: "test-u3-empty", min: 320, max: 1120, defaultWidth: 440, edge: "left" },
+        });
+        pane.activeIdRef.current = "sess-plain";
+        const sync = useDetailPaneSync({
+          activeId: "sess-plain",
+          boardOpen: false,
+          sitesOpen: false,
+          projectHome: null,
+          demo: false,
+          auth: null,
+          agentId: "main",
+          wsMessageCount,
+          viewportClass: "wide",
+          isWideViewport: true,
+          viewportWidth: 1440,
+          sessionHasContent,
+          paneOpen: pane.paneOpen,
+          paneSheetOpen: pane.paneSheetOpen,
+          paneRequest: pane.paneRequest,
+          setPaneRequest: pane.setPaneRequest,
+          setPaneActive: pane.setPaneActive,
+          setPaneSheetOpen: pane.setPaneSheetOpen,
+          setPaneOpen: pane.setPaneOpen,
+          setCollapsed,
+          closePaneSheet: pane.closePaneSheet,
+          openPane: pane.openPane,
+          paneToggleRef: pane.paneToggleRef,
+          resolveRequestForSession: paneRequestForSession,
+        });
+        return { pane, sync };
+      },
+      { initialProps: { wsMessageCount: 0, sessionHasContent: undefined as boolean | undefined } },
+    );
+
+    // 1. 空会话（0 消息）禁止自动恢复 440px 空白墙
+    expect(result.current.sync.paneInline).toBe(false);
+
+    // 2. 纯文字对话（无工具/文件/计划/浏览器）同样禁止自动恢复空展开
+    rerender({ wsMessageCount: 4, sessionHasContent: false });
+    expect(result.current.sync.paneInline).toBe(false);
+
+    // 3. 点击代码块「在工作台展开」投射事件 → 立即打开并挂载 projection
+    act(() => {
+      dispatchWorkbenchProjection({
+        kind: "code",
+        language: "ts",
+        code: "const ok = true;",
+        lineCount: 1,
+      });
+    });
+    expect(result.current.sync.paneInline).toBe(true);
+    expect(result.current.sync.paneRequestHere?.projection?.kind).toBe("code");
+  });
+
+  it("1280px 笔记本三栏避让：开工作台自动收侧栏、关工作台自动还原、手动再展开后尊重用户选择不再强收", () => {
+    expect(shouldAutoYieldSidebar(1099)).toBe(false);
+    expect(shouldAutoYieldSidebar(1100)).toBe(true);
+    expect(shouldAutoYieldSidebar(1280)).toBe(true);
+    expect(shouldAutoYieldSidebar(1359)).toBe(true);
+    expect(shouldAutoYieldSidebar(1360)).toBe(false);
+
+    const { result, rerender } = renderHook(
+      ({ viewportWidth }: { viewportWidth: number }) => {
+        const overlays = useCentersOverlayState(makeUrlRoute(), true, false);
+        const pane = useDetailPaneState({
+          isWideViewport: true,
+          readInitialOpen: () => false,
+          writeOpen: () => {},
+          widthConfig: { storageKey: "test-u3-yield", min: 320, max: 1120, defaultWidth: 440, edge: "left" },
+          sidebarCollapsed: overlays.collapsed,
+          sidebarWidth: overlays.collapsed ? 0 : 268,
+        });
+        pane.activeIdRef.current = "sess-1280";
+        const sync = useDetailPaneSync({
+          activeId: "sess-1280",
+          boardOpen: false,
+          sitesOpen: false,
+          projectHome: null,
+          demo: false,
+          auth: null,
+          agentId: "main",
+          wsMessageCount: 2,
+          viewportClass: "wide",
+          isWideViewport: true,
+          viewportWidth,
+          collapsed: overlays.collapsed,
+          sessionHasContent: true,
+          paneOpen: pane.paneOpen,
+          paneSheetOpen: pane.paneSheetOpen,
+          paneRequest: pane.paneRequest,
+          setPaneRequest: pane.setPaneRequest,
+          setPaneActive: pane.setPaneActive,
+          setPaneSheetOpen: pane.setPaneSheetOpen,
+          setPaneOpen: pane.setPaneOpen,
+          setCollapsed: overlays.setCollapsed,
+          closePaneSheet: pane.closePaneSheet,
+          openPane: pane.openPane,
+          paneToggleRef: pane.paneToggleRef,
+          resolveRequestForSession: paneRequestForSession,
+        });
+        return { overlays, pane, sync };
+      },
+      { initialProps: { viewportWidth: 1280 } },
+    );
+
+    // 初始：左侧栏展开，右侧工作台关闭
+    expect(result.current.overlays.collapsed).toBe(false);
+    expect(result.current.sync.paneInline).toBe(false);
+
+    // 1. 1280px 下打开右侧工作台 → 自动收起左侧栏释放 268px
+    act(() => {
+      result.current.sync.togglePane();
+    });
+    expect(result.current.sync.paneInline).toBe(true);
+    expect(result.current.overlays.collapsed).toBe(true);
+
+    // 2. 关闭右侧工作台 → 自动还原左侧栏
+    act(() => {
+      result.current.sync.togglePane();
+    });
+    expect(result.current.sync.paneInline).toBe(false);
+    expect(result.current.overlays.collapsed).toBe(false);
+
+    // 3. 再次打开右侧工作台自动收起侧栏，然后用户在三栏下手动点开左侧栏 → 尊重用户选择不再强收
+    act(() => {
+      result.current.sync.togglePane();
+    });
+    expect(result.current.overlays.collapsed).toBe(true);
+    act(() => {
+      result.current.overlays.setCollapsed(false);
+    });
+    expect(result.current.overlays.collapsed).toBe(false);
+    expect(result.current.sync.paneInline).toBe(true);
+
+    // 即使重新开关工作台，也尊重用户的三栏显式选择
+    act(() => {
+      result.current.sync.togglePane();
+    });
+    act(() => {
+      result.current.sync.togglePane();
+    });
+    expect(result.current.overlays.collapsed).toBe(false);
+
+    // 4. 切到 1440px 宽屏：不触发自动收侧栏
+    rerender({ viewportWidth: 1440 });
+    expect(result.current.overlays.collapsed).toBe(false);
+  });
+
+  it("1280px 下原本就由用户手动收起左侧栏时，关闭工作台不会误弹开左侧栏", () => {
+    const { result } = renderHook(() => {
+      const overlays = useCentersOverlayState(makeUrlRoute(), true, false);
+      const pane = useDetailPaneState({
+        isWideViewport: true,
+        readInitialOpen: () => false,
+        writeOpen: () => {},
+        widthConfig: { storageKey: "test-u3-precollapsed", min: 320, max: 1120, defaultWidth: 440, edge: "left" },
+        sidebarCollapsed: overlays.collapsed,
+      });
+      pane.activeIdRef.current = "sess-pre";
+      const sync = useDetailPaneSync({
+        activeId: "sess-pre",
+        boardOpen: false,
+        sitesOpen: false,
+        projectHome: null,
+        demo: false,
+        auth: null,
+        agentId: "main",
+        wsMessageCount: 2,
+        viewportClass: "wide",
+        isWideViewport: true,
+        viewportWidth: 1280,
+        collapsed: overlays.collapsed,
+        sessionHasContent: true,
+        paneOpen: pane.paneOpen,
+        paneSheetOpen: pane.paneSheetOpen,
+        paneRequest: pane.paneRequest,
+        setPaneRequest: pane.setPaneRequest,
+        setPaneActive: pane.setPaneActive,
+        setPaneSheetOpen: pane.setPaneSheetOpen,
+        setPaneOpen: pane.setPaneOpen,
+        setCollapsed: overlays.setCollapsed,
+        closePaneSheet: pane.closePaneSheet,
+        openPane: pane.openPane,
+        paneToggleRef: pane.paneToggleRef,
+        resolveRequestForSession: paneRequestForSession,
+      });
+      return { overlays, sync };
+    });
+
+    // 先手动收起左侧栏
+    act(() => {
+      result.current.overlays.setCollapsed(true);
+    });
+    // 打开再关闭工作台 → 左侧栏仍保持收起，不被错误还原
+    act(() => {
+      result.current.sync.togglePane();
+    });
+    act(() => {
+      result.current.sync.togglePane();
+    });
+    expect(result.current.overlays.collapsed).toBe(true);
+  });
+});
+

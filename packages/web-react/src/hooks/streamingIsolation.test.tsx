@@ -524,4 +524,111 @@ describe("OCV5-1484 streaming render isolation (P0)", () => {
     expect(screen.getByTestId("mock-composer")).toHaveTextContent("idle");
     expect(composerBodyRenders).toBe(2);
   });
+
+  it("R2 tightened computeShellSnapshotSignature ignores dispatch phases, user ack status flips, and same-level pressure ticks while reacting to structural transitions", () => {
+    let dispatchState: { clientMessageId: string; status: string } | null = {
+      clientMessageId: "u1",
+      status: "sending",
+    };
+    const session: ChatSession = {
+      id: "s1",
+      title: "紧缩签名测试",
+      agentId: "main",
+      createdAt: 1000,
+      lastAt: 1000,
+      _sendingInFlight: true,
+      _contextPressure: {
+        engine: "antigravity",
+        scope: "native_context",
+        dimension: "tokens",
+        level: "warning",
+        usedRatio: 0.72,
+        usedTokens: 144_000,
+        windowTokens: 200_000,
+        updatedAt: 1000,
+      },
+      messages: [
+        { id: "u1", role: "user", text: "你好", ts: 1000, status: "sending" },
+        { id: "a1", role: "assistant", text: "开始", ts: 1001 },
+      ],
+    };
+    const snap: ChatSnapshot = {
+      status: { cls: "connected", label: "已连接" },
+      restoreBannerSessionIds: null,
+      transportPendingSessionIds: new Set(),
+      provisioning: false,
+      browserOnline: true,
+      version: 1,
+      metaVersion: 1,
+      sessions: new Map([["s1", session]]),
+    };
+    const pool = {
+      read: () => ({
+        sessions: snap.sessions,
+        getTransientNotice: () => null,
+        getDispatchStatus: () => dispatchState,
+      }),
+    } as unknown as Parameters<typeof computeShellSnapshotSignature>[0];
+
+    const baseSig = computeShellSnapshotSignature(pool, snap, "s1");
+
+    // 1. Dispatch phase sending -> accepted -> running must NOT invalidate shell
+    dispatchState = { clientMessageId: "u1", status: "accepted" };
+    expect(computeShellSnapshotSignature(pool, snap, "s1")).toBe(baseSig);
+    dispatchState = { clientMessageId: "u1", status: "running" };
+    expect(computeShellSnapshotSignature(pool, snap, "s1")).toBe(baseSig);
+
+    // 2. User message ack status sending -> sent -> replied must NOT invalidate shell
+    session.messages[0] = { ...session.messages[0]!, status: "sent" };
+    expect(computeShellSnapshotSignature(pool, snap, "s1")).toBe(baseSig);
+    session.messages[0] = { ...session.messages[0]!, status: "replied" };
+    expect(computeShellSnapshotSignature(pool, snap, "s1")).toBe(baseSig);
+
+    // 3. Context pressure usedTokens / usedRatio ticks within the same level must NOT invalidate shell
+    session._contextPressure = {
+      engine: "antigravity",
+      scope: "native_context",
+      dimension: "tokens",
+      level: "warning",
+      usedRatio: 0.78,
+      usedTokens: 156_000,
+      windowTokens: 200_000,
+      updatedAt: 1005,
+    };
+    expect(computeShellSnapshotSignature(pool, snap, "s1")).toBe(baseSig);
+
+    // 4. Context pressure level crossing (warning -> critical) MUST invalidate shell
+    session._contextPressure = {
+      engine: "antigravity",
+      scope: "native_context",
+      dimension: "tokens",
+      level: "critical",
+      usedRatio: 0.92,
+      usedTokens: 184_000,
+      windowTokens: 200_000,
+      updatedAt: 1010,
+    };
+    const warnSig = computeShellSnapshotSignature(pool, snap, "s1");
+    expect(warnSig).not.toBe(baseSig);
+
+    // 5. Closing active dispatch (active -> null) MUST invalidate shell
+    dispatchState = null;
+    const closedSig = computeShellSnapshotSignature(pool, snap, "s1");
+    expect(closedSig).not.toBe(warnSig);
+
+    // 6. Delegate card start and completion MUST each invalidate shell
+    session.messages = [
+      ...session.messages,
+      { id: "dg-1", role: "agent-group", text: "", ts: 1002, _completed: false } as ChatMessage,
+    ];
+    const dgStartSig = computeShellSnapshotSignature(pool, snap, "s1");
+    expect(dgStartSig).not.toBe(closedSig);
+
+    session.messages = [
+      ...session.messages.slice(0, -1),
+      { id: "dg-1", role: "agent-group", text: "", ts: 1002, _completed: true } as ChatMessage,
+    ];
+    const dgDoneSig = computeShellSnapshotSignature(pool, snap, "s1");
+    expect(dgDoneSig).not.toBe(dgStartSig);
+  });
 });

@@ -9,6 +9,7 @@
   --canvas: #f8f8f7;
   --sidebar-tint: #f0f0f0;
   --surface: #ffffff;
+  --elevated: #ffffff;
   --surface-subtle: #f4f4f2;
   --surface-hover: #ecece9;
   --surface-pressed: #e3e3df;
@@ -35,9 +36,10 @@
   --canvas: #161618;
   --sidebar-tint: #111112;
   --surface: #1e1e21;
+  --elevated: #28282c;
   --surface-subtle: #242428;
-  --surface-hover: #2c2c31;
-  --surface-pressed: #34343a;
+  --surface-hover: #28282c;
+  --surface-pressed: #323237;
   --text: #f5f5f4;
   --text-muted: #c6c6c4;
   --text-faint: #929290;
@@ -53,6 +55,27 @@
 
 * {
   box-sizing: border-box;
+  scrollbar-color: color-mix(in srgb, var(--text) 18%, transparent) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text) 16%, transparent);
+  border-radius: 999px;
+  border: 1.5px solid transparent;
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text) 28%, transparent);
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 html,
@@ -238,7 +261,7 @@ button:focus-visible,
   margin: 1px 0 0;
   font-family: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Display", "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
   font-size: 17px;
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: -0.01em;
 }
 
@@ -246,7 +269,7 @@ button:focus-visible,
   margin: 0;
   color: var(--text-muted);
   font-size: 10px;
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: 0.07em;
   text-transform: uppercase;
 }
@@ -257,7 +280,7 @@ button:focus-visible,
   padding: 0 9px;
   color: var(--text-muted);
   font-size: 12px;
-  font-weight: 550;
+  font-weight: 500;
 }
 
 .text-button .fluent-icon {
@@ -322,7 +345,7 @@ button:focus-visible,
 .download-name {
   margin: 0;
   overflow: hidden;
-  font-weight: 550;
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -381,7 +404,7 @@ button:focus-visible,
 .empty-state p {
   margin: 0;
   color: var(--text);
-  font-weight: 550;
+  font-weight: 500;
 }
 
 .empty-state > span:last-child {
@@ -435,7 +458,7 @@ button:focus-visible,
   margin: 5px 0 7px;
   font-family: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Display", "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
   font-size: 23px;
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: -0.025em;
 }
 
@@ -448,31 +471,22 @@ button:focus-visible,
   min-height: 38px;
   gap: 7px;
   padding: 0 16px;
-  border-color: var(--text);
-  color: var(--canvas);
-  background-color: var(--text);
-  background-image: linear-gradient(180deg, color-mix(in srgb, #ffffff 10%, var(--text)) 0%, var(--text) 100%);
-  box-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.2),
-    0 4px 12px -3px rgba(0, 0, 0, 0.22),
-    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  border-color: transparent;
+  color: var(--accent-fg);
+  background-color: var(--accent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
   font-weight: 600;
 }
 
 .primary-button:hover {
-  border-color: var(--accent-hover);
+  border-color: transparent;
   background-color: var(--accent-hover);
-  background-image: linear-gradient(180deg, color-mix(in srgb, #ffffff 12%, var(--accent-hover)) 0%, var(--accent-hover) 100%);
-  box-shadow:
-    0 2px 5px color-mix(in srgb, var(--accent) 32%, transparent),
-    0 8px 18px -4px color-mix(in srgb, var(--accent) 28%, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--accent) 26%, transparent);
 }
 
 .primary-button:active {
-  border-color: var(--accent-pressed);
+  border-color: transparent;
   background-color: var(--accent-pressed);
-  background-image: none;
   transform: scale(0.97);
 }
 
@@ -597,7 +611,7 @@ body[data-shell-mode="settings"] .settings-layer {
 .settings-section h2 {
   margin: 0 0 6px;
   font-size: 13px;
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .section-head {
@@ -722,7 +736,7 @@ body[data-shell-mode="settings"] .settings-layer {
 .field-label {
   font-size: 11.5px;
   color: var(--text-muted);
-  font-weight: 550;
+  font-weight: 500;
 }
 
 .form-row {
@@ -765,7 +779,7 @@ body[data-shell-mode="settings"] .settings-layer {
   background: var(--surface-subtle);
   color: var(--text);
   font-size: 12px;
-  font-weight: 550;
+  font-weight: 500;
   white-space: nowrap;
   transition: background-color 120ms ease;
 }
@@ -898,7 +912,7 @@ body[data-shell-mode="settings"] .settings-layer {
 .toggle-row strong {
   display: block;
   font-size: 12.5px;
-  font-weight: 550;
+  font-weight: 500;
 }
 
 .toggle-row small {
@@ -922,10 +936,11 @@ body[data-shell-mode="settings"] .settings-layer {
     width: 34px;
     height: 20px;
     padding: 2px;
-    border-radius: 10px;
-    border: 1px solid var(--text-muted);
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
     background: var(--surface-subtle);
     cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease;
   }
   .toggle-row input::before {
     content: "";
@@ -933,6 +948,7 @@ body[data-shell-mode="settings"] .settings-layer {
     height: 14px;
     border-radius: 50%;
     background: var(--text-muted);
+    transition: transform 140ms ease, background-color 140ms ease;
   }
   .toggle-row input[type="checkbox"]:checked { border-color: var(--accent); background: var(--accent); }
   .toggle-row input:checked::before { background: var(--accent-fg); transform: translateX(14px); }
@@ -1065,6 +1081,7 @@ body[data-shell-mode="settings"] .settings-layer {
     --canvas: Canvas;
     --sidebar-tint: Canvas;
     --surface: Canvas;
+    --elevated: Canvas;
     --surface-subtle: Canvas;
     --surface-hover: Canvas;
     --surface-pressed: Canvas;
@@ -1150,7 +1167,7 @@ body.smoke-product {
 
 .probe dd {
   margin: 4px 0 0;
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .probe output[data-safe="true"] {

@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
+import { subscribeWorkbenchProjection, type WorkbenchProjectionInput } from '../lib/chat/inspectorState'
 import { CodeBlock } from './CodeBlock'
 import { ToastProvider } from './ui'
 
@@ -165,3 +166,48 @@ test('A6: 跨 Tab storage 事件同步 oc_v5_code_wrap 换行状态', () => {
   expect(pre.className).not.toContain('whitespace-pre-wrap')
   expect(toggle).toHaveAttribute('aria-pressed', 'false')
 })
+
+test('U3 + U5: Sticky 顶栏使用 --z-sticky、行号列带 --fg-6 分隔线，点击「在工作台展开」投射完整代码（即使处于折叠态）', () => {
+  const received: WorkbenchProjectionInput[] = []
+  const unsub = subscribeWorkbenchProjection((input) => received.push(input))
+  try {
+    const code = Array.from({ length: 60 }, (_, i) => `const row_${i + 1} = ${i + 1};`).join('\n')
+    render(
+      <CodeBlock language="ts" lineCount={60}>
+        {code}
+      </CodeBlock>,
+    )
+
+    // 顶栏使用 --z-sticky（低于 --z-header），外壳强制 overflow: clip
+    const header = screen.getByRole('button', { name: '复制' }).closest('div.sticky')!
+    expect(header).toHaveClass('z-[var(--z-sticky)]')
+    expect(header.parentElement).toHaveStyle({ overflow: 'clip' })
+
+    // 行号列带 1px --fg-6 细腻分隔线
+    const gutter = screen.getByTestId('codeblock-line-numbers')
+    expect(gutter).toHaveClass('oc-code-line-numbers', 'border-[var(--fg-6)]')
+
+    // 处于折叠态点击「在工作台展开」，仍投射全部 60 行代码
+    expect(document.querySelector('pre')).toHaveAttribute('data-code-collapsed', 'true')
+    fireEvent.click(screen.getByTestId('codeblock-dock-workbench'))
+    expect(received).toHaveLength(1)
+    expect(received[0]).toEqual({
+      kind: 'code',
+      language: 'ts',
+      code,
+      lineCount: 60,
+    })
+
+    // dockable=false 时隐藏投射按钮
+    cleanup()
+    render(
+      <CodeBlock language="ts" lineCount={3} dockable={false}>
+        {'const x = 1;\nconst y = 2;\nconst z = 3;'}
+      </CodeBlock>,
+    )
+    expect(screen.queryByTestId('codeblock-dock-workbench')).toBeNull()
+  } finally {
+    unsub()
+  }
+})
+

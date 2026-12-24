@@ -421,6 +421,7 @@ describe("AccountTab 积分收支卡", () => {
 
     const toggle = screen.getByTestId("account-tech-details-toggle");
     expect(toggle).toHaveTextContent("查看技术明细");
+    expect(toggle).toHaveClass("oc-mobile-target", "max-sm:min-h-11", "[@media(hover:none)]:min-h-11");
     fireEvent.click(toggle);
     expect(screen.getByTestId("account-user-id")).toHaveTextContent("u1");
     expect(toggle).toHaveTextContent("收起技术明细");

@@ -9,8 +9,14 @@ import type { FeedbackContext } from "../components/chat/cards";
 import {
   type PaneRequest,
   type PaneTab,
+  type WorkbenchProjection,
   computeDynamicPaneMaxWidth,
+  getSessionWorkbenchContentState,
   measureDesktopSidebarWidth,
+  publishSessionWorkbenchEmpty,
+  publishSessionWorkbenchProjection,
+  subscribeSessionWorkbenchContent,
+  subscribeWorkbenchProjection,
 } from "../lib/chat/inspectorState";
 import type { SaveToProjectRequest } from "../components/project/SaveToProjectDialog";
 import type { ToolLike } from "../components/tool/format";
@@ -44,7 +50,7 @@ import {
   subscribeResizableWidth,
   useResizableWidth,
 } from "./useResizableWidth";
-import { SIDEBAR_WIDTH_STORAGE_KEY } from "./useSidebarWidth";
+import { SIDEBAR_WIDTH_STORAGE_KEY, shouldAutoYieldSidebar } from "./useSidebarWidth";
 
 export type AppUrlRouteInit = {
   panel: PanelParam | null;
@@ -606,6 +612,33 @@ export function useDetailPaneState({
     },
     [paneBag],
   );
+
+  // U3: 监听对话代码块 / 宽表格的一键「在工作台展开」事件，直接投射到右侧工作台（免改 App 接线）。
+  useEffect(() => {
+    return subscribeWorkbenchProjection((input) => {
+      const targetSessionId = activeIdRef.current;
+      paneBag.store.patch((prev) => {
+        const nextNonce = Math.max(Date.now(), (prev.paneRequest?.nonce ?? 0) + 1);
+        const projection: WorkbenchProjection = {
+          ...input,
+          nonce: nextNonce,
+          sessionId: targetSessionId,
+        };
+        return {
+          paneRequest: {
+            tab: "outputs",
+            projection,
+            nonce: nextNonce,
+            sessionId: targetSessionId,
+          },
+          ...(isWideRef.current ? { paneOpen: true } : { paneSheetOpen: true }),
+        };
+      });
+      publishSessionWorkbenchProjection(targetSessionId, true);
+      if (isWideRef.current) writeOpenRef.current(true);
+    });
+  }, [paneBag]);
+
   const closePaneSheet = useCallback(() => paneBag.store.patch({ paneSheetOpen: false, paneSheetFull: false }), [paneBag]);
 
   return {
@@ -653,16 +686,54 @@ export function useDetailPaneSync(input: {
   ) => void;
   paneToggleRef: React.MutableRefObject<(() => void) | null>;
   resolveRequestForSession: (req: PaneRequest | null, sid: string | undefined) => PaneRequest | null;
+  /** 可选：显式传入左侧栏折叠态（缺省自动订阅 useCentersOverlayState 发布的实时状态）。 */
+  collapsed?: boolean;
+  /** 可选：显式传入视口宽度（缺省自动订阅 window.innerWidth，便于单测确定性验证）。 */
+  viewportWidth?: number;
+  /** 可选：显式传入当前会话是否存在工作台产出/投射内容（缺省自动订阅会话内容摘要）。 */
+  sessionHasContent?: boolean;
 }) {
   const {
     activeId, boardOpen, sitesOpen, libraryOpen, expertsOpen, pluginsSkillsOpen, automationsOpen, memoryOpen, orgOpen,
     projectHome, demo, auth, agentId, wsMessageCount, viewportClass, isWideViewport, paneOpen, paneSheetOpen,
     paneRequest, setPaneRequest, setPaneActive, setPaneSheetOpen, setPaneOpen, setCollapsed, closePaneSheet,
     openPane, paneToggleRef, resolveRequestForSession,
+    collapsed: explicitCollapsed,
+    viewportWidth: explicitViewportWidth,
+    sessionHasContent: explicitSessionHasContent,
   } = input;
 
   const paneRequestRef = useRef(paneRequest);
   paneRequestRef.current = paneRequest;
+
+  const liveViewportWidth = useSyncExternalStore(
+    explicitViewportWidth !== undefined ? noopSubscribe : subscribeViewportWidth,
+    explicitViewportWidth !== undefined ? () => explicitViewportWidth : getViewportWidthSnapshot,
+    () => 1440,
+  );
+  const effectiveViewportWidth = explicitViewportWidth ?? liveViewportWidth;
+
+  const liveCollapsed = useSyncExternalStore(
+    explicitCollapsed !== undefined ? noopSubscribe : subscribeDesktopSidebarCollapsed,
+    explicitCollapsed !== undefined ? getUndefinedSnapshot : getDesktopSidebarCollapsedSnapshot,
+    getUndefinedSnapshot,
+  );
+  const effectiveCollapsed = explicitCollapsed !== undefined ? explicitCollapsed : liveCollapsed;
+
+  const reportedSessionHasContent = useSyncExternalStore(
+    explicitSessionHasContent !== undefined ? noopSubscribe : subscribeSessionWorkbenchContent,
+    explicitSessionHasContent !== undefined
+      ? getUndefinedSnapshot
+      : () => getSessionWorkbenchContentState(activeId ?? null),
+    getUndefinedSnapshot,
+  );
+
+  // 空会话同步发布到共享内容摘要，确保顶栏工作台开关在无消息时也即时呈现静默弱化态。
+  useEffect(() => {
+    if (wsMessageCount === 0) {
+      publishSessionWorkbenchEmpty(activeId ?? null);
+    }
+  }, [activeId, wsMessageCount]);
 
   useEffect(() => {
     const inOtherWorkspace = Boolean(
@@ -681,15 +752,84 @@ export function useDetailPaneSync(input: {
     projectHome, setPaneRequest, setPaneActive, setPaneSheetOpen,
   ]);
 
+  // 跟踪用户在本会话中是否显式打开过工作台，防止刷新或切到空会话时自动恢复 440px 空面板纯白墙。
+  const explicitOpenSessionRef = useRef<{ sessionKey: string; open: boolean }>({
+    sessionKey: activeId ?? "",
+    open: false,
+  });
+  const prevPaneOpenRef = useRef(paneOpen);
+  const activeSessionKey = activeId ?? "";
+  if (explicitOpenSessionRef.current.sessionKey !== activeSessionKey) {
+    explicitOpenSessionRef.current = { sessionKey: activeSessionKey, open: false };
+  }
+  if (!prevPaneOpenRef.current && paneOpen) {
+    explicitOpenSessionRef.current = { sessionKey: activeSessionKey, open: true };
+  } else if (!paneOpen && explicitOpenSessionRef.current.open) {
+    explicitOpenSessionRef.current = { sessionKey: activeSessionKey, open: false };
+  }
+  prevPaneOpenRef.current = paneOpen;
+
   const paneAvailable =
     !boardOpen && !sitesOpen && !libraryOpen && !expertsOpen && !pluginsSkillsOpen && !automationsOpen && !memoryOpen && !orgOpen && !projectHome &&
-    (demo ? Boolean(paneRequest?.message) : (Boolean(activeId) && wsMessageCount > 0) || Boolean(auth && agentId));
+    (demo
+      ? Boolean(paneRequest?.message || paneRequest?.projection)
+      : (Boolean(activeId) && wsMessageCount > 0) || Boolean(auth && agentId));
   const paneRequestHere = resolveRequestForSession(paneRequest, activeId);
-  const paneInline = paneAvailable && isWideViewport && paneOpen;
+
+  const hasExplicitOpenHere = Boolean(paneRequestHere) || explicitOpenSessionRef.current.open;
+  const sessionKnownEmpty =
+    explicitSessionHasContent !== undefined
+      ? !explicitSessionHasContent
+      : wsMessageCount === 0
+        ? reportedSessionHasContent !== true
+        : reportedSessionHasContent === false;
+  const suppressEmptyAutoRestore = !hasExplicitOpenHere && sessionKnownEmpty;
+  const paneInline = paneAvailable && isWideViewport && paneOpen && !suppressEmptyAutoRestore;
+
+  // U3: 1100px–1360px 笔记本三栏智能避让 —— 打开右侧工作台时若左侧栏展开且未被用户显式钉住，
+  // 自动平滑收起左侧栏（释放 268px 给主对话列），关闭工作台或拉宽视口后自动还原；
+  // 若用户在三栏区间手动再次展开左侧栏，则尊重用户选择不再强收。
+  const inYieldBand =
+    viewportClass === "expanded" || (isWideViewport && shouldAutoYieldSidebar(effectiveViewportWidth));
+  const autoCollapsedRef = useRef(false);
+  const userPinnedThreeColRef = useRef(false);
+  const lastIssuedCollapseRef = useRef<boolean | null>(null);
+  const prevCollapsedRef = useRef<boolean | undefined>(effectiveCollapsed);
 
   useEffect(() => {
-    if (viewportClass === "expanded" && paneInline) setCollapsed(true);
-  }, [viewportClass, paneInline, setCollapsed]);
+    const prevCollapsed = prevCollapsedRef.current;
+    prevCollapsedRef.current = effectiveCollapsed;
+
+    if (
+      effectiveCollapsed !== undefined &&
+      prevCollapsed !== undefined &&
+      effectiveCollapsed !== prevCollapsed
+    ) {
+      if (lastIssuedCollapseRef.current === effectiveCollapsed) {
+        lastIssuedCollapseRef.current = null;
+      } else if (effectiveCollapsed === false && paneInline && inYieldBand) {
+        userPinnedThreeColRef.current = true;
+        autoCollapsedRef.current = false;
+      } else if (effectiveCollapsed === true) {
+        userPinnedThreeColRef.current = false;
+        autoCollapsedRef.current = false;
+      }
+    }
+
+    if (paneInline && inYieldBand) {
+      if (!userPinnedThreeColRef.current && effectiveCollapsed !== true && !autoCollapsedRef.current) {
+        autoCollapsedRef.current = true;
+        lastIssuedCollapseRef.current = true;
+        setCollapsed(true);
+      }
+    } else if (autoCollapsedRef.current) {
+      autoCollapsedRef.current = false;
+      if (effectiveCollapsed !== false) {
+        lastIssuedCollapseRef.current = false;
+        setCollapsed(false);
+      }
+    }
+  }, [effectiveCollapsed, inYieldBand, paneInline, setCollapsed]);
 
   const paneShown = paneInline || (paneAvailable && !isWideViewport && paneSheetOpen);
   const togglePane = () => {

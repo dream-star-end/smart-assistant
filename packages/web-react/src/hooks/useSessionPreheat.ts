@@ -56,12 +56,23 @@ export function useSessionPreheat(args: UseSessionPreheatArgs): {
 
   const lastSentAtRef = useRef(new Map<string, number>());
   const inFlightRef = useRef(new Set<string>());
+  const openTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const openTimerSessionIdRef = useRef<string | null>(null);
+
+  const clearPendingOpenTimer = useCallback(() => {
+    if (openTimerRef.current !== null) {
+      clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    openTimerSessionIdRef.current = null;
+  }, []);
 
   useEffect(() => {
     void args.userId;
+    clearPendingOpenTimer();
     lastSentAtRef.current.clear();
     inFlightRef.current.clear();
-  }, [args.userId]);
+  }, [args.userId, clearPendingOpenTimer]);
 
   const triggerPreheat = useCallback(
     (reason: SessionPreheatReason, opts?: { sessionId?: string }): boolean => {
@@ -73,6 +84,10 @@ export function useSessionPreheat(args: UseSessionPreheatArgs): {
       const sessionId = (opts?.sessionId ?? cur.activeId ?? cur.draftSessionId)?.trim();
       const modelId = cur.modelId?.trim();
       if (!sessionId || !modelId) return false;
+
+      if (reason !== "session_open" && openTimerSessionIdRef.current === sessionId) {
+        clearPendingOpenTimer();
+      }
 
       const agentId = cur.agentId?.trim() || "main";
       const cooldownMs = cur.cooldownMs ?? SESSION_PREHEAT_COOLDOWN_MS;
@@ -116,7 +131,7 @@ export function useSessionPreheat(args: UseSessionPreheatArgs): {
       }
       return true;
     },
-    [],
+    [clearPendingOpenTimer],
   );
 
   // Opening / switching to an existing active session triggers preheat after a short
@@ -126,14 +141,19 @@ export function useSessionPreheat(args: UseSessionPreheatArgs): {
     void args.agentId;
     void args.effortLevel;
     if (!args.enabled || !authenticated || !args.userId || !args.activeId || !args.modelId || args.sending) {
+      clearPendingOpenTimer();
       return;
     }
-    const targetSessionId = args.activeId;
-    const timer = setTimeout(() => {
+    const targetSessionId = args.activeId.trim();
+    clearPendingOpenTimer();
+    openTimerSessionIdRef.current = targetSessionId;
+    openTimerRef.current = setTimeout(() => {
+      openTimerRef.current = null;
+      openTimerSessionIdRef.current = null;
       triggerPreheat("session_open", { sessionId: targetSessionId });
     }, SESSION_PREHEAT_OPEN_DEBOUNCE_MS);
     return () => {
-      clearTimeout(timer);
+      clearPendingOpenTimer();
     };
   }, [
     args.enabled,
@@ -144,6 +164,7 @@ export function useSessionPreheat(args: UseSessionPreheatArgs): {
     args.modelId,
     args.effortLevel,
     args.sending,
+    clearPendingOpenTimer,
     triggerPreheat,
   ]);
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import type { RepoBindErrorWire, RepoStatusWire } from "../lib/chat/frames";
 import {
@@ -9,6 +9,9 @@ import {
 } from "../lib/github";
 import type { AuthSession, RepoSelection, RepoStatus } from "../lib/types";
 import type { ToastTone } from "../components/ui";
+
+/** Debounce delay when rapidly switching sidebar sessions so transient clicks don't burst github-selection requests. */
+export const SESSION_REPO_SWITCH_DEBOUNCE_MS = 150;
 
 /**
  * GitHub 仓库绑定的状态归属（v5 React 版的 v3 github.js）。单一权威：当前活动会话的
@@ -91,37 +94,61 @@ export function useRepoBinding(opts: {
     readyHideRef.current = window.setTimeout(() => setBannerDismissed(true), 3000);
   }, [clearReadyHide]);
 
-  // 切会话 / boot：GET 权威化当前会话 selection + 版本。
+  const prevActiveIdRef = useRef<string | undefined>(undefined);
+
+  // 切会话 / boot：GET 权威化当前会话 selection + 版本（切会话防抖 150ms + AbortController 取消中途请求）。
   useEffect(() => {
     stopProgressTimer();
     clearReadyHide();
-    setProgressPct(0);
-    setBannerDismissed(false);
+    setProgressPct((prev) => (prev === 0 ? prev : 0));
+    setBannerDismissed((prev) => (prev ? false : prev));
     if (!enabled || !auth || !activeId) {
-      setSelection(null);
+      prevActiveIdRef.current = undefined;
+      setSelection((prev) => (prev === null ? prev : null));
       return;
     }
+    const isSwitch =
+      prevActiveIdRef.current !== undefined && prevActiveIdRef.current !== activeId;
+    prevActiveIdRef.current = activeId;
     let alive = true;
-    api
-      .getRepoSelection(auth, activeId)
-      .then((sel) => {
-        if (!alive) return;
-        if (sel.selected) {
-          knownVersionRef.current.set(activeId, sel.selection_version);
-          // 初次/切回已是 ready：不显示"已就绪" banner（对齐 v3 suppressReadyShow）。
-          if (sel.status === "ready") setBannerDismissed(true);
-          if (sel.status === "cloning") startProgressTimer();
-        } else {
-          knownVersionRef.current.set(activeId, VERSION_SENTINEL_CLEARED);
-        }
-        setSelection(sel);
-      })
-      .catch(() => {
-        // 401/404 等都视为未绑定，不打扰用户。
-        if (alive) setSelection({ selected: false });
-      });
+    const controller = new AbortController();
+    let timer: number | null = null;
+    const runFetch = () => {
+      if (!alive || controller.signal.aborted) return;
+      api
+        .getRepoSelection(auth, activeId, { signal: controller.signal })
+        .then((sel) => {
+          if (!alive || controller.signal.aborted) return;
+          if (sel.selected) {
+            knownVersionRef.current.set(activeId, sel.selection_version);
+            // 初次/切回已是 ready：不显示"已就绪" banner（对齐 v3 suppressReadyShow）。
+            if (sel.status === "ready") setBannerDismissed(true);
+            if (sel.status === "cloning") startProgressTimer();
+          } else {
+            knownVersionRef.current.set(activeId, VERSION_SENTINEL_CLEARED);
+          }
+          setSelection(sel);
+        })
+        .catch(() => {
+          // 401/404 等都视为未绑定，不打扰用户；主动取消不污染新会话态。
+          if (alive && !controller.signal.aborted) setSelection({ selected: false });
+        });
+    };
+    if (isSwitch) {
+      timer = window.setTimeout(() => {
+        timer = null;
+        runFetch();
+      }, SESSION_REPO_SWITCH_DEBOUNCE_MS);
+    } else {
+      runFetch();
+    }
     return () => {
       alive = false;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      controller.abort();
     };
   }, [enabled, auth, activeId, startProgressTimer, stopProgressTimer, clearReadyHide]);
 
@@ -269,15 +296,28 @@ export function useRepoBinding(opts: {
   const showBanner =
     !!selection && selection.selected && !bannerDismissed && selection.status != null;
 
-  return {
-    selection,
-    progressPct,
-    showBanner,
-    confirm,
-    unbind,
-    refresh,
-    dismissBanner,
-    onRepoStatus,
-    onRepoBindError,
-  };
+  return useMemo(
+    () => ({
+      selection,
+      progressPct,
+      showBanner,
+      confirm,
+      unbind,
+      refresh,
+      dismissBanner,
+      onRepoStatus,
+      onRepoBindError,
+    }),
+    [
+      selection,
+      progressPct,
+      showBanner,
+      confirm,
+      unbind,
+      refresh,
+      dismissBanner,
+      onRepoStatus,
+      onRepoBindError,
+    ],
+  );
 }

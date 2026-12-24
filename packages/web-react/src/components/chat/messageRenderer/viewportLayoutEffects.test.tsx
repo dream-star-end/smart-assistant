@@ -2,8 +2,12 @@ import { render } from '@testing-library/react'
 import { useRef } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import type { VisibleVirtualRowAnchor } from '../../../lib/chat/archivePaging'
+import { createPaintGeometry } from './paintGeometry'
 import type { FindPinState, FollowBottomControllerRef, SyncPaintRangeFn } from './types'
-import { useRowMeasureAndSpanAnchorLayoutEffect } from './viewportLayoutEffects'
+import {
+  useListResizeFollowLayoutEffect,
+  useRowMeasureAndSpanAnchorLayoutEffect,
+} from './viewportLayoutEffects'
 
 function Harness({
   paintStart,
@@ -226,5 +230,85 @@ describe('useRowMeasureAndSpanAnchorLayoutEffect', () => {
     )
     expect(cache.get('process:turn-1')).toBe(3200)
     expect(onSyncPaintRange).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('useListResizeFollowLayoutEffect (R2 reflow reduction)', () => {
+  it('reuses ResizeObserver across messagesLength increments and skips full row checkVisibility scan while sticky-following <80 rows', () => {
+    let roConstructed = 0
+    let roCallback: ResizeObserverCallback | null = null
+    class FakeResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        roConstructed += 1
+        roCallback = cb
+      }
+      observe() {}
+      disconnect() {}
+    }
+    const origRO = globalThis.ResizeObserver
+    globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver
+    try {
+      const scrollParent = document.createElement('div')
+      const scrollToBottom = vi.fn()
+      const followBottomRef: FollowBottomControllerRef = {
+        current: true,
+        scrollToBottom,
+        isInteracting: () => false,
+      }
+      const cache = new Map<string, number>()
+      const paintGeometry = createPaintGeometry(cache)
+      const checkVis = vi.fn(() => true)
+
+      function ResizeHarness({ messagesLength }: { messagesLength: number }) {
+        const listRootRef = useRef<HTMLDivElement | null>(null)
+        const viewportPreserveLockRef = useRef(false)
+        const findPinRef = useRef<FindPinState | null>(null)
+        const lastViewportAnchorRef = useRef<VisibleVirtualRowAnchor | null>(null)
+        const rowHeightCacheRef = useRef(cache)
+        const syncPaintRangeRef = useRef<SyncPaintRangeFn | null>(null)
+
+        useListResizeFollowLayoutEffect({
+          paintGeometry,
+          scrollParent,
+          followBottomRef,
+          windowVersion: 0,
+          messagesLength,
+          listRootRef,
+          viewportPreserveLockRef,
+          findPinRef,
+          lastViewportAnchorRef,
+          rowHeightCacheRef,
+          syncPaintRangeRef,
+        })
+
+        return (
+          <div ref={listRootRef} data-timeline-window-count="12">
+            <div
+              data-chat-virtual-key="tape:r1"
+              ref={(el) => {
+                if (!el) return
+                ;(el as HTMLElement & { checkVisibility: () => boolean }).checkVisibility = checkVis
+                Object.defineProperty(el, 'offsetHeight', { configurable: true, value: 120 })
+              }}
+            />
+          </div>
+        )
+      }
+
+      const { rerender } = render(<ResizeHarness messagesLength={5} />)
+      expect(roConstructed).toBe(1)
+
+      // Streaming block additions increment messagesLength (5 -> 6 -> 7) without recreating ResizeObserver
+      rerender(<ResizeHarness messagesLength={6} />)
+      rerender(<ResizeHarness messagesLength={7} />)
+      expect(roConstructed).toBe(1)
+
+      // Trigger resize tick while sticky auto-following <80 rows: pins bottom, skips row checkVisibility scan
+      ;(roCallback as ResizeObserverCallback | null)?.([], {} as ResizeObserver)
+      expect(scrollToBottom).toHaveBeenCalledWith(scrollParent)
+      expect(checkVis).not.toHaveBeenCalled()
+    } finally {
+      globalThis.ResizeObserver = origRO
+    }
   })
 })

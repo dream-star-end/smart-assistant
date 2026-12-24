@@ -145,7 +145,9 @@ export function createStickToBottomController() {
   const scrollToBottom = (el: StickScroller) => {
     if (!following.current || writeSuspended.current || fenced()) return;
     const scrollTop = el.scrollTop;
-    const maxTop = maxScrollTopValues(el.scrollHeight, el.clientHeight);
+    const scrollHeight = el.scrollHeight;
+    const clientHeight = el.clientHeight;
+    const maxTop = maxScrollTopValues(scrollHeight, clientHeight);
     if (userMovedAboveWriteFromSnapshot(scrollTop, maxTop)) {
       following.current = false;
       return;
@@ -165,8 +167,15 @@ export function createStickToBottomController() {
   const jumpToBottom = (el: StickScroller) => {
     const interrupted = fenced();
     reset();
-    el.scrollTop = maxScrollTop(el);
-    recordWrite(el);
+    const scrollTop = el.scrollTop;
+    const maxTop = maxScrollTopValues(el.scrollHeight, el.clientHeight);
+    if (scrollTop !== maxTop) {
+      el.scrollTop = maxTop;
+      recordWrite(el);
+    } else {
+      lastWrittenTop.current = scrollTop;
+      lastObservedTop.current = scrollTop;
+    }
     if (interrupted) notifyIdle();
   };
 

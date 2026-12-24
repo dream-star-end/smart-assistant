@@ -385,6 +385,10 @@ test('classifyDesktopShellTrigger allows only exact-origin main-window /__deskto
     { action: 'open-settings' },
   )
   assert.deepEqual(
+    classifyDesktopShellTrigger({ ...base, targetUrl: `${PINNED_APP_ORIGIN}/__desktop/downloads` }),
+    { action: 'open-downloads' },
+  )
+  assert.deepEqual(
     classifyDesktopShellTrigger({ ...base, targetUrl: `${PINNED_APP_ORIGIN}/__desktop/local-host` }),
     { action: 'open-local-host' },
   )
@@ -415,6 +419,9 @@ test('classifyDesktopShellTrigger allows only exact-origin main-window /__deskto
     { ...base, targetUrl: `${PINNED_APP_ORIGIN}/__desktop/open-in-browser?path=/a%0ab` },
     { ...base, targetUrl: `${PINNED_APP_ORIGIN}/__desktop/open-in-browser?path=/a&path=/b` },
     { ...base, targetUrl: `${PINNED_APP_ORIGIN}/__desktop/open-in-browser?path=/__desktop/settings` },
+    { ...base, targetUrl: `${PINNED_APP_ORIGIN}/__desktop/open-in-browser?path=/__desktop/downloads` },
+    { ...base, windowKind: 'viewer', targetUrl: `${PINNED_APP_ORIGIN}/__desktop/downloads` },
+    { ...base, targetUrl: 'https://evil.example/__desktop/downloads' },
   ]) {
     assert.equal(classifyDesktopShellTrigger(denied), null, JSON.stringify(denied))
   }

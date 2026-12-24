@@ -602,8 +602,61 @@ export const AppChatViewport = memo(function AppChatViewport(props: AppChatViewp
       onCloseInspectorPane();
     });
   }, [onCloseInspectorPane, props.assistant.enabled, demo, props.activeId]);
+  const onRetryRepo = useCallback(() => {
+    const sel = repo.selection;
+    if (sel?.selected) void repo.confirm(sel.owner, sel.repo, sel.branch);
+  }, [repo]);
+  const onScrollPointerCancel = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (event.pointerType !== "touch") props.endDirectUserChatScroll();
+    },
+    [props.endDirectUserChatScroll],
+  );
+  const onScrollLostPointerCapture = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (event.pointerType !== "touch") props.endDirectUserChatScroll();
+    },
+    [props.endDirectUserChatScroll],
+  );
+  const onAppModeDraft = useCallback(
+    (brief: string) => {
+      props.setComposerPrefill({
+        text: brief,
+        nonce: Date.now(),
+        mode: "append",
+        appMode: true,
+      });
+    },
+    [props.setComposerPrefill],
+  );
+  const onCloseArtifact = useCallback(() => setActiveArtifact(null), [setActiveArtifact]);
+  const onContinueArtifact = useCallback(
+    (draft: string) => props.setComposerPrefill({ text: draft, nonce: Date.now() }),
+    [props.setComposerPrefill],
+  );
+  const onCloseBrowserTakeover = useCallback(
+    () => setActiveBrowserTakeover(null),
+    [setActiveBrowserTakeover],
+  );
+  const onHandbackCompleteBrowserTakeover = useCallback(
+    (completed: { decisionId?: string }) => {
+      if (completed.decisionId) {
+        void assistantPendingDecisions.resolvePendingDecision(completed.decisionId, "approve");
+      } else {
+        assistantPendingDecisions.refresh();
+      }
+      assistantInflight.refresh();
+    },
+    [assistantPendingDecisions.resolvePendingDecision, assistantPendingDecisions.refresh, assistantInflight.refresh],
+  );
+  const onDismissBrowserTakeover = useCallback(() => {
+    assistantInflight.refresh();
+    assistantPendingDecisions.refresh();
+  }, [assistantInflight.refresh, assistantPendingDecisions.refresh]);
+
   useEffect(() => {
     if (!onCloseInspectorPane || props.assistant.enabled || demo || props.wsMessages.length < 0) return;
+    if (!props.paneShown && !appPreviewWasOpenRef.current) return;
     const isOpen = Boolean(
       appPreviewHostRef.current?.querySelector('[data-testid="composer-app-preview-rail"]'),
     );
@@ -636,10 +689,7 @@ export const AppChatViewport = memo(function AppChatViewport(props: AppChatViewp
           selection={repo.selection}
           progressPct={repo.progressPct}
           onDismiss={repo.dismissBanner}
-          onRetry={() => {
-            const sel = repo.selection;
-            if (sel?.selected) void repo.confirm(sel.owner, sel.repo, sel.branch);
-          }}
+          onRetry={onRetryRepo}
         />
       )}
       <div className="flex min-h-0 min-w-0 flex-1">
@@ -667,12 +717,8 @@ export const AppChatViewport = memo(function AppChatViewport(props: AppChatViewp
             onTouchCancel={props.endDirectUserChatScroll}
             onPointerDown={props.beginDirectUserChatScroll}
             onPointerUp={props.endDirectUserChatScroll}
-            onPointerCancel={(event) => {
-              if (event.pointerType !== "touch") props.endDirectUserChatScroll();
-            }}
-            onLostPointerCapture={(event) => {
-              if (event.pointerType !== "touch") props.endDirectUserChatScroll();
-            }}
+            onPointerCancel={onScrollPointerCancel}
+            onLostPointerCapture={onScrollLostPointerCapture}
             onKeyDown={props.markUserChatScroll}
             className={cn(
               "chat-scroll-area min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain",
@@ -721,17 +767,7 @@ export const AppChatViewport = memo(function AppChatViewport(props: AppChatViewp
           <div ref={appPreviewHostRef} className="contents">
             <AppModePreviewRail
               paneShown={props.paneShown}
-              onDraft={
-                props.gated
-                  ? undefined
-                  : (brief) =>
-                      props.setComposerPrefill({
-                        text: brief,
-                        nonce: Date.now(),
-                        mode: "append",
-                        appMode: true,
-                      })
-              }
+              onDraft={props.gated ? undefined : onAppModeDraft}
               onQuickSend={props.gated ? undefined : onAppQuickSend}
               onSendToAiFix={props.gated ? undefined : onAppSendToAiFix}
             />
@@ -742,10 +778,8 @@ export const AppChatViewport = memo(function AppChatViewport(props: AppChatViewp
         <AssistantArtifactModal
           artifact={activeArtifact}
           auth={auth}
-          onClose={() => setActiveArtifact(null)}
-          onContinueWithArtifact={(draft) =>
-            props.setComposerPrefill({ text: draft, nonce: Date.now() })
-          }
+          onClose={onCloseArtifact}
+          onContinueWithArtifact={onContinueArtifact}
         />
       )}
       {props.assistant.enabled && !demo && activeBrowserTakeover && (
@@ -754,22 +788,10 @@ export const AppChatViewport = memo(function AppChatViewport(props: AppChatViewp
           auth={auth}
           defaultAgentId={props.agent.id}
           running={props.sending}
-          onClose={() => setActiveBrowserTakeover(null)}
-          onHandBackToComposer={(draft) =>
-            props.setComposerPrefill({ text: draft, nonce: Date.now() })
-          }
-          onHandbackComplete={(completed) => {
-            if (completed.decisionId) {
-              void assistantPendingDecisions.resolvePendingDecision(completed.decisionId, "approve");
-            } else {
-              assistantPendingDecisions.refresh();
-            }
-            assistantInflight.refresh();
-          }}
-          onDismiss={() => {
-            assistantInflight.refresh();
-            assistantPendingDecisions.refresh();
-          }}
+          onClose={onCloseBrowserTakeover}
+          onHandBackToComposer={onContinueArtifact}
+          onHandbackComplete={onHandbackCompleteBrowserTakeover}
+          onDismiss={onDismissBrowserTakeover}
           onStopTurn={props.stopTurn}
         />
       )}

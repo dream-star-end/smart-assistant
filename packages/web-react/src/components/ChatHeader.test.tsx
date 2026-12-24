@@ -1,7 +1,12 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import { type Agent, MAIN_AGENT } from "../lib/agents";
+import {
+  publishSessionWorkbenchEmpty,
+  publishSessionWorkbenchMessages,
+  resetSessionWorkbenchContentStore,
+} from "../lib/chat/inspectorState";
 import type { PublicModel } from "../lib/types";
 import {
   ChatHeader,
@@ -660,3 +665,32 @@ describe("ChatHeader 运行位置", () => {
     expect(screen.getByTestId("chat-header-execution")).toHaveTextContent("离线");
   });
 });
+
+describe("U3: ChatHeader 工作台按钮空态静默弱化", () => {
+  afterEach(() => {
+    resetSessionWorkbenchContentStore();
+  });
+
+  it("当前会话无产出且未展开时工作台按钮呈静默弱化态；出现产出后恢复清晰可见态", () => {
+    publishSessionWorkbenchEmpty("sess-empty");
+    renderHeader({
+      sessionId: "sess-empty",
+      onTogglePane: vi.fn(),
+      paneOpen: false,
+    });
+    const btn = screen.getByTestId("detail-pane-toggle");
+    expect(btn).toHaveAttribute("data-pane-empty", "true");
+    expect(btn).toHaveClass("text-faint", "opacity-55");
+
+    // 会话出现工具产出后自动切为清晰态
+    act(() => {
+      publishSessionWorkbenchMessages("sess-empty", [
+        { id: "t1", role: "tool", text: "Write", toolName: "Write", ts: 1, _completed: true },
+      ]);
+    });
+    expect(btn).toHaveAttribute("data-pane-empty", "false");
+    expect(btn).toHaveClass("text-muted");
+    expect(btn).not.toHaveClass("opacity-55");
+  });
+});
+

@@ -594,7 +594,12 @@ test('A3: folder drop dispatches dragend on window/document before stopping prop
   assert.equal(stoppedImmediate, true)
   assert.equal(defaultPrevented, false, 'must not preventDefault so Chromium emits will-navigate file://')
   assert.equal(bubbleDropRan, false)
-  assert.deepEqual(eventsLog, ['window:dragend', 'document:dragend', 'stopImmediatePropagation'])
+  assert.deepEqual(eventsLog, [
+    'window:clarvy:desktop-drag-intent',
+    'window:dragend',
+    'document:dragend',
+    'stopImmediatePropagation',
+  ])
 })
 
 test('A3: file:// fallback gives clear guidance for >25MB/unreadable files and uses async fetch/Uint8Array decoding', async () => {

@@ -19,6 +19,7 @@ import {
   computePaintRange,
   computeSpacerRecoveryRange,
   createRowGeometryWarmup,
+  PAINT_ENABLE_ITEMS,
   paintWindowEnabled,
   restoreWarmupReveal,
   ROW_GAP_PX,
@@ -410,7 +411,12 @@ export function useScrollPaintRangeEffect(params: ScrollPaintRangeParams): void 
       if (!isStickyAutoFollow()) {
         lastViewportAnchorRef.current = captureVisibleVirtualRowAnchor(el);
       }
-      scheduleUpdate();
+      if (
+        visibleCountRef.current >= PAINT_ENABLE_ITEMS ||
+        forcedPaintRangeRef.current !== null
+      ) {
+        scheduleUpdate();
+      }
     };
     el.addEventListener("scroll", onScroll, { passive: true });
     if (!isStickyAutoFollow()) {
@@ -474,7 +480,7 @@ function revealSkippedViewportRows(
 ): HTMLElement[] {
   if (!root) return [];
   const sr = scroller.getBoundingClientRect();
-  const revealed: HTMLElement[] = [];
+  const toReveal: HTMLElement[] = [];
   for (const row of root.querySelectorAll<HTMLElement>("[data-chat-virtual-key]")) {
     const r = row.getBoundingClientRect();
     if (r.bottom <= sr.top || r.top >= sr.bottom) continue;
@@ -486,12 +492,17 @@ function revealSkippedViewportRows(
         skipped = false;
       }
     }
-    if (!skipped) continue;
-    row.style.contentVisibility = "visible";
-    void row.offsetHeight;
-    revealed.push(row);
+    if (skipped) toReveal.push(row);
   }
-  return revealed;
+  if (toReveal.length === 0) return [];
+  for (const row of toReveal) {
+    row.style.contentVisibility = "visible";
+  }
+  // Force layout settlement once after batching all style writes (avoids read-write interleaving per row).
+  for (const row of toReveal) {
+    void row.offsetHeight;
+  }
+  return toReveal;
 }
 
 export function useTimelineBlankProbeEffect(params: TimelineBlankProbeParams): void {

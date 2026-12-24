@@ -514,12 +514,17 @@ export const integrationsLazyImpl = {
     ).then((b) => b.items ?? []),
 
   /** 读某会话的仓库选择（GET /api/me/sessions/:sid/github-selection，Bearer）。 */
-  getRepoSelection: (a: AuthSession, sid: string): Promise<RepoSelection> =>
+  getRepoSelection: (
+    a: AuthSession,
+    sid: string,
+    opts?: { signal?: AbortSignal },
+  ): Promise<RepoSelection> =>
     jsonOrThrow<RepoSelection>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard(`/api/me/sessions/${encodeURIComponent(sid)}/github-selection`, {
           credentials: "include",
           headers: bearerHeaders(t),
+          ...(opts?.signal ? { signal: opts.signal } : {}),
         }),
       ),
     ),

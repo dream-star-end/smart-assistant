@@ -17,14 +17,59 @@ import type { InboundMessage, MediaJobWire, RepoBindErrorWire, RepoStatusWire } 
 import { type StoredSession } from "../lib/persist";
 import type { SessionStorageAdapter } from "@openclaude/client-core/adapters";
 import { nextWriteEpoch, shouldApplyRemoteEpoch } from "@openclaude/client-core/chat/sessionPersistencePolicy";
-import { createWebSessionStorage } from "../lib/adapters/webSessionStorage";
+import {
+  createWebSessionStorage,
+  STARTUP_RECENT_HYDRATION_MAX,
+  type WebSessionStorageAdapter,
+} from "../lib/adapters/webSessionStorage";
 import { createSessionTabSync, type SessionTabSync } from "../lib/chat/tabSync";
+import { deriveSessionNeedsYou } from "../lib/sessionStatus";
 import { EMPTY_SESSION_TITLE } from "../lib/sessionTitle";
 import type { AuthSession, DurableLiveFrame, DurableLiveFramePage } from "../lib/types";
 import { setPermissionFullInputFetcher } from "../lib/chat/permissionPopupCoordinator";
 
 /** 流式期防 IDB 写抖：尾沿 debounce 后落盘一次（isFinal/resume_failed 走立即写，不等它）。*/
 const PERSIST_DEBOUNCE_MS = 900;
+/**
+ * 内存中保留完整 `messages[]` 的纯历史会话 LRU 容量上限：超限时仅释放非活跃、非运行、
+ * 无未决队列且已落盘的历史会话消息体，再次切入时自动从 IndexedDB / 服务端按需恢复。
+ */
+// limit-registered: web.chat_socket.session_memory_lru_max
+export const SESSION_MEMORY_LRU_MAX = 20;
+
+const URL_SESSION_PATH_RE = /^\/s\/([A-Za-z0-9_-]{8,50})(?:\/|$)/;
+
+function readInitialUrlSessionId(): string | null {
+  if (typeof window === "undefined") return null;
+  const match = URL_SESSION_PATH_RE.exec(window.location.pathname);
+  return match?.[1] ?? null;
+}
+
+/**
+ * Pure LRU selector for idle historical session message eviction.
+ * Protected sessions (active, draft, busy, pending controls/dispatches/needs-you, or unpersisted)
+ * are never returned for eviction.
+ */
+export function selectIdleLruEvictionIds(input: {
+  entries: Iterable<[string, ChatSession]>;
+  lruOrder: ReadonlyMap<string, number>;
+  isProtected: (sessId: string, session: ChatSession) => boolean;
+  maxRetained?: number;
+}): string[] {
+  const maxRetained = Math.max(1, input.maxRetained ?? SESSION_MEMORY_LRU_MAX);
+  let populatedCount = 0;
+  const evictable: Array<{ id: string; rank: number }> = [];
+  for (const [id, session] of input.entries) {
+    if (!Array.isArray(session.messages) || session.messages.length === 0) continue;
+    populatedCount += 1;
+    if (input.isProtected(id, session)) continue;
+    evictable.push({ id, rank: input.lruOrder.get(id) ?? 0 });
+  }
+  const excess = populatedCount - maxRetained;
+  if (excess <= 0 || evictable.length === 0) return [];
+  evictable.sort((a, b) => a.rank - b.rank);
+  return evictable.slice(0, excess).map((item) => item.id);
+}
 
 export function isArchiveHistoryRevisionCompatible(
   currentRevision: number | undefined,
@@ -251,6 +296,8 @@ export type UseChatSocket = {
   ) => ChatMessage[] | null;
   /** 删除某会话的本地持久副本（与 removeSession 配套）。*/
   removePersisted: (sessId: string) => void;
+  /** 按需从 IndexedDB 补水单个历史会话（用于冷启动分阶段注水或 LRU 淘汰后的恢复）。 */
+  hydrateSessionFromStorage?: (sessId: string) => Promise<boolean>;
   /** 清空当前 user 命名空间（登出隐私收尾）。*/
   wipePersistence: () => Promise<void>;
   /** GitHub：发仓库绑定帧（PUT /github-selection 成功后）。peer/agentId/channel 由 socket 按 v3 形状构造。*/
@@ -288,14 +335,14 @@ export function computeShellSnapshotSignature(
   const notice = link.getTransientNotice(activeId);
   const dispatch = link.getDispatchStatus(activeId);
   const noticeSig = notice ? `${notice.reason ?? ""}:${notice.text}:${notice.ts}` : "";
-  const dispatchSig = dispatch ? dispatch.phase : "";
+  const dispatchSig = dispatch ? 1 : 0;
   if (!s) return `${base}|0|${noticeSig}|${dispatchSig}`;
 
   const msgs = s.messages;
   let queuedSig = "";
   let hasTool = 0;
   let delegateCount = 0;
-  let lastDelegateSig = "";
+  let completedDelegateCount = 0;
   let lastUserId = "";
   let pendingPromptSig = "";
   for (let i = 0; i < msgs.length; i += 1) {
@@ -304,13 +351,13 @@ export function computeShellSnapshotSignature(
       if (m.status === "queued") {
         queuedSig += `${m.id},`;
       } else {
-        lastUserId = `${m.id}:${m.status ?? ""}`;
+        lastUserId = m.id;
       }
     } else if (m.role === "tool") {
       hasTool = 1;
     } else if (m.role === "agent-group" || m.role === "delegate-progress") {
       delegateCount += 1;
-      lastDelegateSig = `${m.id}:${m.status ?? ""}:${m._completed ? 1 : 0}`;
+      if (m._completed) completedDelegateCount += 1;
     } else if (m.role === "permission" && !m._resolved) {
       pendingPromptSig += `${m.id}:${m._controlPending ? 1 : 0},`;
     }
@@ -335,11 +382,9 @@ export function computeShellSnapshotSignature(
   const goalSig = s.goalState
     ? `${s.goalState.status}:${s.goalState.stateRevision ?? ""}:${s.goalState.objective ?? ""}`
     : "";
-  const pressureSig = s._contextPressure
-    ? `${s._contextPressure.level}:${s._contextPressure.usedTokens ?? ""}`
-    : "";
+  const pressureSig = s._contextPressure ? s._contextPressure.level : "";
   const hasMessages = msgs.length > 0 ? 1 : 0;
-  return `${base}|1|${hasMessages}|${s._sendingInFlight ? 1 : 0}|${s.agentId}|${queuedSig}|${hasTool}|${delegateCount}:${lastDelegateSig}|${lastUserId}|${pendingPromptSig}|${terminalOrPromptSig}|${swarmSig}|${s._dispatchPaused ? 1 : 0}|${s._compactingManual ? 1 : 0}|${s._turnCostReminderCredits ?? ""}|${pressureSig}|${goalSig}|${s._timelineHasMore ? 1 : 0}|${s._timelineGeneration ?? ""}|${s._liveUnitsHasMoreBefore ? 1 : 0}|${s._liveUnitsBeforeCursor ?? ""}|${s._swarmSyncStale ? 1 : 0}|${s._activeClientMessageId ?? ""}|${noticeSig}|${dispatchSig}`;
+  return `${base}|1|${hasMessages}|${s._sendingInFlight ? 1 : 0}|${s.agentId}|${queuedSig}|${hasTool}|${delegateCount}:${completedDelegateCount}|${lastUserId}|${pendingPromptSig}|${terminalOrPromptSig}|${swarmSig}|${s._dispatchPaused ? 1 : 0}|${s._compactingManual ? 1 : 0}|${s._turnCostReminderCredits ?? ""}|${pressureSig}|${goalSig}|${s._timelineHasMore ? 1 : 0}|${s._timelineGeneration ?? ""}|${s._liveUnitsHasMoreBefore ? 1 : 0}|${s._liveUnitsBeforeCursor ?? ""}|${s._swarmSyncStale ? 1 : 0}|${s._activeClientMessageId ?? ""}|${noticeSig}|${dispatchSig}`;
 }
 
 function tapePayloadCacheKey(
@@ -450,10 +495,13 @@ export function useChatSocket(opts: {
   const permissionLookupInflightRef = useRef(new Map<string, Promise<void>>());
 
   // 持久存储（按 user 命名空间）+ 跨标签页同步总线 + 立即落盘句柄 + 写盘签名（防无谓 IDB 写）。
-  const storeRef = useRef<SessionStorageAdapter | null>(null);
+  const storeRef = useRef<WebSessionStorageAdapter | null>(null);
   const tabSyncRef = useRef<SessionTabSync | null>(null);
   const persistRef = useRef<(sessId: string) => unknown>(() => {});
   const sigRef = useRef<Map<string, string>>(new Map());
+  const sessionLruOrderRef = useRef<Map<string, number>>(new Map());
+  const sessionLruTickRef = useRef(0);
+  const idbHydratingRef = useRef<Map<string, Promise<boolean>>>(new Map());
   // IndexedDB 注水是否完成：持久启用时，connect 须等注水完成，否则首个 hello 不带恢复的
   // 断点续传游标（restored 会话无法 auto-resume，要等下次重连才补）。
   const [hydrationDone, setHydrationDone] = useState(false);
@@ -943,16 +991,26 @@ export function useChatSocket(opts: {
       setHydrationDone(true);
     };
     const hydrationTimer = setTimeout(releaseHydration, 3000); // IDB 卡住兜底,不无限等
-    void store
-      .getAllForHydration()
-      .then((all) => {
+    const startupActiveId = activeSessionIdRef.current ?? readInitialUrlSessionId();
+    const readStartup = store.getStartupHydration
+      ? store
+          .getStartupHydration({
+            activeSessionId: startupActiveId,
+            recentLimit: STARTUP_RECENT_HYDRATION_MAX,
+          })
+          .then((res) => res.sessions)
+      : store.getAllForHydration();
+    void readStartup
+      .then((hydrated) => {
         if (cancelled) return;
-        for (const stored of all) {
+        for (const stored of hydrated) {
           socket.loadStored(stored);
           sigRef.current.set(stored.id, persistSignature(stored));
           socket.read(stored.id).markPersisted(stored.id);
+          sessionLruOrderRef.current.delete(stored.id);
+          sessionLruOrderRef.current.set(stored.id, ++sessionLruTickRef.current);
         }
-        onHydratedRef.current?.(all);
+        onHydratedRef.current?.(hydrated);
       })
       .catch(() => {
         /* IndexedDB 不可用 → 降级无持久,聊天仍可用 */
@@ -999,6 +1057,8 @@ export function useChatSocket(opts: {
       store.close();
       if (storeRef.current === store) storeRef.current = null;
       sigRef.current = new Map();
+      sessionLruOrderRef.current.clear();
+      idbHydratingRef.current.clear();
       setHydrationDone(false);
     };
   }, [enabled, userId, socket, persistSessionSnapshot]);
@@ -1086,10 +1146,16 @@ export function useChatSocket(opts: {
     [socket],
   );
   const switchAgent = useCallback((sessId: string, agentId: string) => socket.read(sessId).switchAgent(sessId, agentId), [socket]);
+  const touchSessionLru = useCallback((sessId: string | undefined) => {
+    if (!sessId) return;
+    sessionLruOrderRef.current.delete(sessId);
+    sessionLruOrderRef.current.set(sessId, ++sessionLruTickRef.current);
+  }, []);
   const send = useCallback<UseChatSocket["send"]>(async ({ onLocalUser, ...p }) => {
     if (!socket.read(p.sessId).matchesExecution(p.sessId)) return false;
     const link = socket.forSession(p.sessId);
     const sent = await link.sendMessage(p);
+    if (sent) touchSessionLru(p.sessId);
     // The accepted local echo precedes the next published React snapshot. An
     // image generation placeholder may follow it, so don't assume it is last.
     const rows = link.sessions.get(p.sessId)?.messages;
@@ -1102,7 +1168,7 @@ export function useChatSocket(opts: {
       }
     }
     return sent;
-  }, [socket]);
+  }, [socket, touchSessionLru]);
   const stop = useCallback<UseChatSocket["stop"]>((sessId, expectedClientMessageId) => socket.read(sessId).stopTurn(sessId, expectedClientMessageId), [socket]);
   const retryMessage = useCallback<UseChatSocket["retryMessage"]>((p) => socket.read(p.sessId).retryMessage(p), [socket]);
   const continueInterruptedTurn = useCallback<UseChatSocket["continueInterruptedTurn"]>(
@@ -1113,7 +1179,83 @@ export function useChatSocket(opts: {
   const discardQueuedMessage = useCallback<UseChatSocket["discardQueuedMessage"]>((sessId, msgId) => socket.read(sessId).discardQueuedMessage(sessId, msgId), [socket]);
   const claimQueuedSteer = useCallback<UseChatSocket["claimQueuedSteer"]>((sessId, msgId) => socket.read(sessId).claimQueuedSteer(sessId, msgId), [socket]);
   const sendQueuedNow = useCallback<UseChatSocket["sendQueuedNow"]>((sessId, msgId) => socket.read(sessId).sendQueuedNow(sessId, msgId), [socket]);
-  const setActiveSession = useCallback((sessId: string | undefined) => socket.setActiveSession(sessId), [socket]);
+
+  const evictIdleSessionsOverLruLimit = useCallback(() => {
+    const activeId = activeSessionIdRef.current ?? socket.getActiveSessionId();
+    const draftId = draftIdRef.current;
+    const toEvict = selectIdleLruEvictionIds({
+      entries: socket.entries(),
+      lruOrder: sessionLruOrderRef.current,
+      maxRetained: SESSION_MEMORY_LRU_MAX,
+      isProtected: (id, session) => {
+        if (id === activeId || id === draftId) return true;
+        const link = socket.read(id);
+        if (link.isSessionBusy(id) || !link.canChangeExecution(id)) return true;
+        if (deriveSessionNeedsYou(session) !== null) return true;
+        // 尚未落盘或存在本地脏变更的会话不淘汰，避免切出即丢未持久化消息。
+        const persistedSig = sigRef.current.get(id);
+        if (!persistedSig) return true;
+        const stored = link.toStored(id);
+        if (stored && persistSignature(stored) !== persistedSig) return true;
+        return false;
+      },
+    });
+    for (const id of toEvict) {
+      socket.read(id).removeSession(id);
+      sessionLruOrderRef.current.delete(id);
+      sigRef.current.delete(id);
+    }
+  }, [socket]);
+
+  const hydrateSessionFromStorage = useCallback(
+    async (sessId: string): Promise<boolean> => {
+      if (!sessId) return false;
+      if (socket.read(sessId).sessions.has(sessId)) {
+        touchSessionLru(sessId);
+        return true;
+      }
+      const existing = idbHydratingRef.current.get(sessId);
+      if (existing) return existing;
+      const store = storeRef.current;
+      if (!store) return false;
+      const task = store
+        .getSession(sessId)
+        .then((stored) => {
+          if (!stored || storeRef.current !== store) return false;
+          if (!socket.read(sessId).sessions.has(sessId)) {
+            socket.loadStored(stored);
+            sigRef.current.set(stored.id, persistSignature(stored));
+            socket.read(stored.id).markPersisted(stored.id);
+          }
+          touchSessionLru(sessId);
+          evictIdleSessionsOverLruLimit();
+          return true;
+        })
+        .catch(() => false)
+        .finally(() => {
+          if (idbHydratingRef.current.get(sessId) === task) {
+            idbHydratingRef.current.delete(sessId);
+          }
+        });
+      idbHydratingRef.current.set(sessId, task);
+      return task;
+    },
+    [socket, touchSessionLru, evictIdleSessionsOverLruLimit],
+  );
+
+  const setActiveSession = useCallback(
+    (sessId: string | undefined) => {
+      socket.setActiveSession(sessId);
+      if (sessId) {
+        touchSessionLru(sessId);
+        if (!socket.read(sessId).sessions.has(sessId)) {
+          void hydrateSessionFromStorage(sessId);
+        }
+        evictIdleSessionsOverLruLimit();
+      }
+    },
+    [socket, touchSessionLru, hydrateSessionFromStorage, evictIdleSessionsOverLruLimit],
+  );
   const setGoalState = useCallback<UseChatSocket["setGoalState"]>(
     (sessId, goal) => socket.read(sessId).setGoalState(sessId, goal),
     [socket],
@@ -1145,8 +1287,10 @@ export function useChatSocket(opts: {
         permissionPrompts: p.permissionPrompts,
       });
       persistRef.current(p.sessId); // 合并后落地（含推进的 _maxSeq 游标 + 归档水位/计数）
+      touchSessionLru(p.sessId);
+      evictIdleSessionsOverLruLimit();
     },
-    [socket],
+    [socket, touchSessionLru, evictIdleSessionsOverLruLimit],
   );
   const applyDurableLiveFrames = useCallback<UseChatSocket["applyDurableLiveFrames"]>(
     (sessId, frames, resetClientMessageIds) => {
@@ -1421,6 +1565,7 @@ export function useChatSocket(opts: {
   );
   const removePersisted = useCallback((sessId: string) => {
     sigRef.current.delete(sessId);
+    sessionLruOrderRef.current.delete(sessId);
     const st = storeRef.current;
     if (st) {
       void st.deleteSession(sessId).then(() => {
@@ -1430,6 +1575,8 @@ export function useChatSocket(opts: {
   }, []);
   const wipePersistence = useCallback(async () => {
     sigRef.current.clear();
+    sessionLruOrderRef.current.clear();
+    idbHydratingRef.current.clear();
     deferredPayloadQueueRef.current?.cancelAll();
     const st = storeRef.current;
     if (st) await st.wipe();
@@ -1498,6 +1645,7 @@ export function useChatSocket(opts: {
       fetchUserMessagePayload,
       peekUserMessagePayload,
       removePersisted,
+      hydrateSessionFromStorage,
       wipePersistence,
       sendRepoBind,
       sendRepoUnbind,
@@ -1542,6 +1690,7 @@ export function useChatSocket(opts: {
       fetchUserMessagePayload,
       peekUserMessagePayload,
       removePersisted,
+      hydrateSessionFromStorage,
       wipePersistence,
       sendRepoBind,
       sendRepoUnbind,

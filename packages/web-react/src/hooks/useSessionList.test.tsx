@@ -9,7 +9,15 @@ import { addMessage } from "../lib/chat/model";
 import { ChatSocket } from "../lib/chat/socket";
 import { deriveLiveTerminalEndedAt, deriveLiveTerminalFromMessages } from "../lib/sessionStatus";
 import { formatCompactDuration, sessionDurationWindow } from "../components/sidebar/compactDuration";
-import { useSessionList } from "./useSessionList";
+import {
+  SESSION_HISTORY_SWITCH_DEBOUNCE_MS,
+  shouldHydrateLiveJournalForHistory,
+  useSessionList,
+} from "./useSessionList";
+import { SESSION_PREHEAT_OPEN_DEBOUNCE_MS, useSessionPreheat } from "./useSessionPreheat";
+import { SESSION_BG_TASKS_SWITCH_DEBOUNCE_MS, useSessionBackgroundTasks } from "./useSessionBackgroundTasks";
+import { SESSION_DELEGATES_SWITCH_DEBOUNCE_MS, useInflightDelegates } from "./useInflightDelegates";
+import { SESSION_REPO_SWITCH_DEBOUNCE_MS, useRepoBinding } from "./useRepoBinding";
 
 // OCV5-421: 历史读取的瞬时失败会静默重试;本文件用真实重试逻辑、零间隔,免得每条用例等 12 秒。
 vi.mock("../lib/api", async (importOriginal) => {
@@ -1420,5 +1428,372 @@ describe("useSessionList 会话运行位置", () => {
     } finally {
       localStorage.clear();
     }
+  });
+});
+
+describe("R2 切会话请求风暴治理（5 连切历史会话 <=7 请求，运行中会话保留 live-units）", () => {
+  test("shouldHydrateLiveJournalForHistory 精确区分已结束历史会话与运行中/未决会话", () => {
+    const settledIdle = detail("s-idle");
+    const idleListEntry = {
+      id: "s-idle",
+      title: "Idle",
+      agentId: "main",
+      ownerUserId: "u1",
+      createdAt: 1,
+      lastAt: 1,
+      updatedAt: new Date(1).toISOString(),
+      messageCount: 2,
+      runState: "idle" as const,
+    };
+
+    // Settled idle historical session: skips redundant live-units
+    expect(
+      shouldHydrateLiveJournalForHistory({
+        detail: settledIdle,
+        messagesLength: settledIdle.messages.length,
+        listEntry: idleListEntry,
+        localHasPendingTurn: false,
+      }),
+    ).toBe(false);
+
+    // Running session in list -> must hydrate live-units
+    expect(
+      shouldHydrateLiveJournalForHistory({
+        detail: settledIdle,
+        messagesLength: settledIdle.messages.length,
+        listEntry: { ...idleListEntry, runState: "running" },
+        localHasPendingTurn: false,
+      }),
+    ).toBe(true);
+
+    // Server openDispatch -> must hydrate live-units
+    expect(
+      shouldHydrateLiveJournalForHistory({
+        detail: {
+          ...settledIdle,
+          openDispatch: {
+            clientMessageId: "cm-1",
+            status: "running",
+            createdAt: 100,
+            updatedAt: 200,
+          },
+        },
+        messagesLength: settledIdle.messages.length,
+        listEntry: idleListEntry,
+        localHasPendingTurn: false,
+      }),
+    ).toBe(true);
+
+    // Local pending turn / sending / partial / un-migrated timeline / unlisted deep-link -> must hydrate
+    expect(
+      shouldHydrateLiveJournalForHistory({
+        detail: settledIdle,
+        messagesLength: settledIdle.messages.length,
+        listEntry: idleListEntry,
+        localHasPendingTurn: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldHydrateLiveJournalForHistory({
+        detail: { ...settledIdle, isPartial: true },
+        messagesLength: settledIdle.messages.length,
+        listEntry: idleListEntry,
+        localHasPendingTurn: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldHydrateLiveJournalForHistory({
+        detail: { ...settledIdle, timelineGeneration: 0 },
+        messagesLength: settledIdle.messages.length,
+        listEntry: idleListEntry,
+        localHasPendingTurn: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldHydrateLiveJournalForHistory({
+        detail: settledIdle,
+        messagesLength: settledIdle.messages.length,
+        listEntry: undefined,
+        localHasPendingTurn: false,
+      }),
+    ).toBe(true);
+  });
+
+  test("连续快速切换 5 个空闲历史会话，所有通道总请求数 <=7（对比未优化前 30+）且中止中途历史拉取", async () => {
+    vi.useFakeTimers();
+    const auth = createMemoryAuthSession(() => {}, "token");
+    const user: User = { id: "u1", displayName: "User", roles: ["user"] };
+    const idleIds = ["webhist00000", "webhist00001", "webhist00002", "webhist00003", "webhist00004", "webhist00005"];
+    vi.spyOn(api, "listSessions").mockResolvedValue(
+      idleIds.map((id, i) => ({
+        ...meta(id, `历史会话 ${i}`),
+        updatedAt: 10_000 - i * 100,
+        lastAt: 10_000 - i * 100,
+        runState: "idle" as const,
+      })) as never,
+    );
+
+    const getSessionSignals: Array<{ id: string; signal?: AbortSignal }> = [];
+    const getSessionSpy = vi.spyOn(api, "getSession").mockImplementation((_auth, id, _afterSeq, _rev, _limit, opts) => {
+      getSessionSignals.push({ id, signal: opts?.signal });
+      // Make the first rapid-switch click stay pending briefly so superseding it proves AbortSignal cancellation
+      if (id === "webhist00001") {
+        return new Promise((resolve, reject) => {
+          opts?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("aborted", "AbortError"));
+          });
+          setTimeout(() => resolve(detail(id)), 1_000);
+        });
+      }
+      return Promise.resolve(detail(id));
+    });
+    const liveUnitsSpy = vi.spyOn(api, "getSessionLiveUnits").mockResolvedValue({
+      sessionId: "webhist00005",
+      items: [],
+      nextSeq: 0,
+      hasMore: false,
+    } as never);
+    const preheatSpy = vi.spyOn(api, "preheatSession").mockResolvedValue({ ok: true } as never);
+    const repoSpy = vi.spyOn(api, "getRepoSelection").mockResolvedValue({ selected: false } as never);
+
+    let bgTasksCalls = 0;
+    let inflightDelegatesCalls = 0;
+    const origFetch = globalThis.fetch;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/background-tasks")) {
+        bgTasksCalls += 1;
+        return new Response(
+          JSON.stringify({ delegates: [], museJobs: [], bgCommands: [] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/inflight-delegates")) {
+        inflightDelegatesCalls += 1;
+        return new Response(
+          JSON.stringify({ items: [] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+
+    const mergeServerHistory = vi.fn();
+    const hydrateSessionFromStorage = vi.fn(async () => false);
+    const socket = {
+      storedMaxSeq: () => 0,
+      storedHistoryRevision: () => 1,
+      mergeServerHistory,
+      hydrateSessionFromStorage,
+      getSession: () => undefined,
+      isSessionBusy: () => false,
+      hasPendingTurn: () => false,
+      hydrateDurableLiveFrameJournal: vi.fn(
+        async (_id: string, _frames: unknown, _reload: unknown, fetchUnits?: (q: Record<string, unknown>) => Promise<unknown>) => {
+          await fetchUnits?.({});
+        },
+      ),
+      renameSession: vi.fn(),
+      removeSession: vi.fn(),
+      removePersisted: vi.fn(),
+    } as unknown as UseChatSocket;
+
+    try {
+      const { result } = renderHook(() => {
+        const list = useSessionList({
+          demo: false,
+          auth,
+          authSession: auth,
+          user,
+          agentId: "main",
+          sockRef: { current: socket },
+          confirmDialog: async () => false,
+          promptText: async () => null,
+          clearChatError: () => {},
+          onNewSessionReset: () => {},
+          onDeleteSession: () => {},
+          onActiveSessionDeleted: () => {},
+        });
+        useSessionPreheat({
+          auth,
+          userId: user.id,
+          activeId: list.activeId,
+          agentId: "main",
+          modelId: "claude-sonnet",
+          sending: false,
+          enabled: true,
+        });
+        useSessionBackgroundTasks({
+          sessionId: list.activeId ?? null,
+          auth,
+          enabled: Boolean(list.activeId),
+          liveMediaJobs: new Map(),
+        });
+        useInflightDelegates({
+          sessionId: list.activeId ?? null,
+          messages: [],
+          enabled: Boolean(list.activeId),
+          auth,
+        });
+        useRepoBinding({
+          auth,
+          activeId: list.activeId,
+          agentId: "main",
+          enabled: Boolean(list.activeId),
+          sendRepoBind: () => {},
+          sendRepoUnbind: () => {},
+          toast: () => {},
+        });
+        return list;
+      });
+
+      // Let initial boot + auto-select of webhist00000 finish completely
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SESSION_PREHEAT_OPEN_DEBOUNCE_MS + 100);
+      });
+      expect(result.current.activeId).toBe("webhist00000");
+
+      // Reset all network counters before the 5-switch storm measurement
+      getSessionSpy.mockClear();
+      getSessionSignals.length = 0;
+      liveUnitsSpy.mockClear();
+      preheatSpy.mockClear();
+      repoSpy.mockClear();
+      mergeServerHistory.mockClear();
+      bgTasksCalls = 0;
+      inflightDelegatesCalls = 0;
+
+      // Rapidly switch across 5 idle historical sessions (40ms apart)
+      for (const target of ["webhist00001", "webhist00002", "webhist00003", "webhist00004", "webhist00005"]) {
+        act(() => {
+          result.current.selectSession(target);
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(40);
+        });
+      }
+
+      // Let all debounce windows (150ms history/aux + 350ms preheat) settle
+      const settleMs =
+        Math.max(
+          SESSION_HISTORY_SWITCH_DEBOUNCE_MS,
+          SESSION_BG_TASKS_SWITCH_DEBOUNCE_MS,
+          SESSION_DELEGATES_SWITCH_DEBOUNCE_MS,
+          SESSION_REPO_SWITCH_DEBOUNCE_MS,
+          SESSION_PREHEAT_OPEN_DEBOUNCE_MS,
+        ) + 150;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(settleMs);
+      });
+
+      const getSessionCount = getSessionSpy.mock.calls.length;
+      const liveUnitsCount = liveUnitsSpy.mock.calls.length;
+      const preheatCount = preheatSpy.mock.calls.length;
+      const repoCount = repoSpy.mock.calls.length;
+      const totalRequests =
+        getSessionCount + liveUnitsCount + preheatCount + repoCount + bgTasksCalls + inflightDelegatesCalls;
+
+      expect(liveUnitsCount).toBe(0);
+      expect(preheatCount).toBe(1);
+      expect(repoCount).toBe(1);
+      expect(bgTasksCalls).toBe(1);
+      expect(inflightDelegatesCalls).toBe(1);
+      expect(getSessionCount).toBeLessThanOrEqual(2);
+      expect(totalRequests).toBeLessThanOrEqual(7);
+      // First in-flight switch (webhist00001) was aborted when superseded
+      expect(getSessionSignals.find((s) => s.id === "webhist00001")?.signal?.aborted).toBe(true);
+      // Final settled session (webhist00005) merged cleanly
+      expect(result.current.activeId).toBe("webhist00005");
+      expect(mergeServerHistory).toHaveBeenCalledWith(expect.objectContaining({ sessId: "webhist00005" }));
+    } finally {
+      fetchSpy.mockRestore();
+      globalThis.fetch = origFetch;
+      vi.useRealTimers();
+    }
+  });
+
+  test("切换到运行中或携带 openDispatch 的会话仍立即完整拉取 live-units 接管实时流", async () => {
+    const auth = createMemoryAuthSession(() => {}, "token");
+    const user: User = { id: "u1", displayName: "User", roles: ["user"] };
+    vi.spyOn(api, "listSessions").mockResolvedValue([
+      { ...meta("webidle00001", "空闲历史"), runState: "idle" as const, updatedAt: 5_000, lastAt: 5_000 },
+      { ...meta("webrun000002", "运行中会话"), runState: "running" as const, updatedAt: 4_000, lastAt: 4_000 },
+      { ...meta("webopen00003", "未决派发会话"), runState: "idle" as const, updatedAt: 3_000, lastAt: 3_000 },
+    ] as never);
+
+    vi.spyOn(api, "getSession").mockImplementation(async (_auth, id) => {
+      if (id === "webopen00003") {
+        return {
+          ...detail(id),
+          openDispatch: {
+            dispatchId: "disp-open-1",
+            clientMessageId: "cm-open-1",
+            status: "running",
+            acceptedAt: 100,
+            lastFrameAt: 200,
+          },
+        };
+      }
+      return detail(id);
+    });
+    const liveUnitsSpy = vi.spyOn(api, "getSessionLiveUnits").mockResolvedValue({
+      sessionId: "webrun000002",
+      items: [],
+      nextSeq: 0,
+      hasMore: false,
+    } as never);
+
+    const socket = {
+      storedMaxSeq: () => 0,
+      storedHistoryRevision: () => 1,
+      mergeServerHistory: vi.fn(),
+      getSession: () => undefined,
+      isSessionBusy: () => false,
+      hasPendingTurn: () => false,
+      hydrateDurableLiveFrameJournal: vi.fn(
+        async (_id: string, _frames: unknown, _reload: unknown, fetchUnits?: (q: Record<string, unknown>) => Promise<unknown>) => {
+          await fetchUnits?.({});
+        },
+      ),
+      applyLiveUnitsHydration: vi.fn(),
+      renameSession: vi.fn(),
+      removeSession: vi.fn(),
+      removePersisted: vi.fn(),
+    } as unknown as UseChatSocket;
+
+    const { result } = renderHook(() =>
+      useSessionList({
+        demo: false,
+        auth,
+        authSession: auth,
+        user,
+        agentId: "main",
+        sockRef: { current: socket },
+        confirmDialog: async () => false,
+        promptText: async () => null,
+        clearChatError: () => {},
+        onNewSessionReset: () => {},
+        onDeleteSession: () => {},
+        onActiveSessionDeleted: () => {},
+      }),
+    );
+
+    // Auto-selects webidle00001 -> no live-units call
+    await waitFor(() => expect(result.current.activeId).toBe("webidle00001"));
+    await waitFor(() => expect(socket.mergeServerHistory).toHaveBeenCalledWith(expect.objectContaining({ sessId: "webidle00001" })));
+    expect(liveUnitsSpy).not.toHaveBeenCalled();
+
+    // Switch to running session -> MUST immediately call getSessionLiveUnits
+    act(() => {
+      result.current.selectSession("webrun000002");
+    });
+    await waitFor(() => expect(liveUnitsSpy).toHaveBeenCalledWith(auth, "webrun000002", expect.anything()));
+
+    // Switch to session whose detail carries openDispatch -> MUST immediately call getSessionLiveUnits
+    liveUnitsSpy.mockClear();
+    act(() => {
+      result.current.selectSession("webopen00003");
+    });
+    await waitFor(() => expect(liveUnitsSpy).toHaveBeenCalledWith(auth, "webopen00003", expect.anything()));
   });
 });

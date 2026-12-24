@@ -12,6 +12,7 @@ import {
   PANE_TAB_STORAGE_KEY,
   paneRequestForSession,
 } from "./InspectorPanel";
+import { dispatchWorkbenchProjection } from "../lib/chat/inspectorState";
 import { Sheet } from "./ui/Sheet";
 import { preloadToolBody } from "./tool/lazyToolBody";
 import { loadBeforeAll } from "../test/moduleLoad";
@@ -464,5 +465,109 @@ describe("Codex r1 回归", () => {
     expect(onSheetOpenChange).not.toHaveBeenCalled();
     expect(screen.queryByTestId("pane-step-counter")).not.toBeInTheDocument();
     expect(await screen.findByTestId("outputs-view")).toBeInTheDocument();
+  });
+
+  test("U3: 代码块一键投射到工作台支持高亮/换行/复制、与产出 Tab 和平共存，并支持 Esc 逐级退回", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const onClose = vi.fn();
+    const code = "export function add(a: number, b: number) {\n  return a + b;\n}";
+    render(
+      <InspectorPanel
+        messages={session()}
+        request={{
+          tab: "outputs",
+          nonce: 10,
+          projection: {
+            kind: "code",
+            language: "ts",
+            code,
+            lineCount: 3,
+            nonce: 10,
+          },
+        }}
+        onClose={onClose}
+      />,
+    );
+
+    const view = screen.getByTestId("workbench-projection-code");
+    expect(view).toHaveTextContent("export function add");
+    expect(screen.getByTestId("projection-code-gutter")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "代码预览" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "产出" })).toBeInTheDocument();
+
+    // 切换换行后隐藏行号并应用 whitespace-pre-wrap
+    const wrapBtn = screen.getByTestId("projection-code-wrap");
+    fireEvent.click(wrapBtn);
+    expect(wrapBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByTestId("projection-code-gutter")).toBeNull();
+    expect(view.querySelector("pre")).toHaveClass("whitespace-pre-wrap");
+
+    // 复制完整源码
+    fireEvent.click(screen.getByTestId("projection-code-copy"));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(code));
+
+    // 与「产出」Tab 自由切换且不丢失投射内容
+    fireEvent.click(screen.getByRole("tab", { name: "产出" }));
+    expect(await screen.findByTestId("outputs-view")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "代码预览" }));
+    expect(screen.getByTestId("workbench-projection-code")).toBeInTheDocument();
+
+    // 第 1 次 Esc 仅关闭投射预览退回产出，不关闭工作台；第 2 次 Esc 才关闭工作台
+    fireEvent.keyDown(screen.getByTestId("workbench-projection-code"), { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("workbench-projection-code")).toBeNull();
+    expect(await screen.findByTestId("outputs-view")).toBeInTheDocument();
+
+    fireEvent.keyDown(screen.getByRole("tab", { name: "产出" }), { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  test("U3: 宽表格投射到工作台支持全宽展示、实时筛选与完整复制，且空面板使用微凹底色而非纯白墙", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    render(<InspectorPanel messages={[]} onClose={() => {}} />);
+
+    // 空会话面板：使用微凹工作台底色 + 嵌入式空态引导卡，避免 440px 纯白墙
+    const aside = screen.getByRole("complementary");
+    expect(aside).toHaveAttribute("data-workbench-empty", "true");
+    expect(aside).toHaveClass("wb-panel-empty-shell");
+    expect(aside).not.toHaveClass("bg-surface");
+    const emptyCard = screen.getByTestId("outputs-empty");
+    expect(emptyCard).toHaveClass("wb-empty-stage");
+    expect(emptyCard).toHaveTextContent("还没有产出");
+    expect(emptyCard).toHaveTextContent("在工作台展开");
+
+    // 动态触发宽表格投射事件 → 立即切换到表格预览 Tab
+    dispatchWorkbenchProjection({
+      kind: "table",
+      headers: ["服务", "P99", "状态"],
+      rows: [
+        ["gateway", "18ms", "正常"],
+        ["worker", "42ms", "正常"],
+        ["billing", "95ms", "告警"],
+        ["search", "21ms", "正常"],
+      ],
+    });
+
+    const tableView = await screen.findByTestId("workbench-projection-table");
+    expect(within(tableView).getAllByRole("row")).toHaveLength(5); // 1 header + 4 rows
+    expect(screen.getByTestId("projection-table-stats")).toHaveTextContent("4 行 · 3 列");
+
+    // 实时筛选
+    fireEvent.change(screen.getByTestId("projection-table-filter"), { target: { value: "告警" } });
+    expect(within(tableView).getAllByRole("row")).toHaveLength(2);
+    expect(screen.getByTestId("projection-table-stats")).toHaveTextContent("1 / 4 行 · 3 列");
+
+    // 复制表格仍复制完整原始 4 行（不受筛选影响）
+    fireEvent.click(screen.getByTestId("projection-table-copy"));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(String(writeText.mock.calls[0]?.[0] ?? "")).toContain("gateway\t18ms\t正常");
+    expect(String(writeText.mock.calls[0]?.[0] ?? "")).toContain("billing\t95ms\t告警");
+
+    // 关闭投射后恢复空态微凹引导卡
+    fireEvent.click(screen.getByTestId("projection-close"));
+    expect(screen.queryByTestId("workbench-projection-table")).toBeNull();
+    expect(screen.getByTestId("outputs-empty")).toHaveClass("wb-empty-stage");
   });
 });

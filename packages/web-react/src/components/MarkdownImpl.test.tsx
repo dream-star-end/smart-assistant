@@ -1,9 +1,10 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import MarkdownImpl from './MarkdownImpl'
+import MarkdownImpl, { TABLE_COLLAPSE_THRESHOLD, TABLE_COLLAPSE_VISIBLE_ROWS } from './MarkdownImpl'
 import { getLoadedMathPlugins } from './markdownMathPlugins'
 import { cachedCodeLanguage } from '../lib/codeLanguageDetect'
+import { subscribeWorkbenchProjection, type WorkbenchProjectionInput } from '../lib/chat/inspectorState'
 
 afterEach(cleanup)
 
@@ -583,3 +584,70 @@ test('OCV5-1577 glob shorthands and paths containing .. never enter media-sign b
   expect(screen.getAllByText(/pc-ui-u1\.\.u6-\*\.png/).length).toBeGreaterThanOrEqual(2);
   expect(screen.queryByText('媒体加载中…')).not.toBeInTheDocument();
 });
+
+describe('U3 + U5: Markdown 超 25 行表格自动折叠与一键投射工作台', () => {
+  function buildMarkdownTable(rowCount: number): string {
+    const header = '| 序号 | 服务名 | 延迟(ms) | 状态 |'
+    const sep = '| --- | --- | --- | --- |'
+    const rows = Array.from({ length: rowCount }, (_, i) => `| ${i + 1} | svc-${i + 1} | ${10 + i} | OK |`)
+    return [header, sep, ...rows].join('\n')
+  }
+
+  test('超过 25 行的表格默认折叠为前 15 行，点击胶囊条可瞬时展开/收起，且复制与投射工作台始终完整', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const projected: WorkbenchProjectionInput[] = []
+    const unsub = subscribeWorkbenchProjection((input) => projected.push(input))
+    try {
+      const md = buildMarkdownTable(30)
+      const { container } = render(<MarkdownImpl>{md}</MarkdownImpl>)
+
+      expect(TABLE_COLLAPSE_THRESHOLD).toBe(25)
+      expect(TABLE_COLLAPSE_VISIBLE_ROWS).toBe(15)
+      expect(container.querySelectorAll('tbody tr')).toHaveLength(15)
+
+      const toggleBtn = screen.getByTestId('markdown-table-collapse-toggle')
+      expect(toggleBtn).toHaveTextContent('展开全部 30 行')
+      expect(toggleBtn).toHaveAttribute('aria-expanded', 'false')
+
+      // 折叠状态下点击「复制表格」→ 复制全部 30 行（含表头共 31 行）
+      fireEvent.click(screen.getByTestId('markdown-table-copy'))
+      await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1))
+      const copiedText = String(writeText.mock.calls[0]?.[0] ?? '')
+      expect(copiedText.split('\n')).toHaveLength(31)
+      expect(copiedText).toContain('svc-30')
+
+      // 折叠状态下点击「在工作台展开」→ 投射全部 30 行完整数据
+      fireEvent.click(screen.getByTestId('markdown-table-dock-workbench'))
+      expect(projected).toHaveLength(1)
+      expect(projected[0]).toMatchObject({
+        kind: 'table',
+        headers: ['序号', '服务名', '延迟(ms)', '状态'],
+      })
+      if (projected[0]?.kind === 'table') {
+        expect(projected[0].rows).toHaveLength(30)
+        expect(projected[0].rows[29]?.[1]).toBe('svc-30')
+      }
+
+      // 展开后渲染全部 30 行，再点收起恢复 15 行
+      fireEvent.click(toggleBtn)
+      expect(container.querySelectorAll('tbody tr')).toHaveLength(30)
+      expect(toggleBtn).toHaveTextContent('收起表格')
+      expect(toggleBtn).toHaveAttribute('aria-expanded', 'true')
+
+      fireEvent.click(toggleBtn)
+      expect(container.querySelectorAll('tbody tr')).toHaveLength(15)
+      expect(toggleBtn).toHaveTextContent('展开全部 30 行')
+    } finally {
+      unsub()
+    }
+  })
+
+  test('25 行以内的表格不折叠，且 readOnly 模式隐藏「在工作台展开」按钮', () => {
+    const { container } = render(<MarkdownImpl readOnly>{buildMarkdownTable(25)}</MarkdownImpl>)
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(25)
+    expect(screen.queryByTestId('markdown-table-collapse-toggle')).toBeNull()
+    expect(screen.queryByTestId('markdown-table-dock-workbench')).toBeNull()
+  })
+})
+

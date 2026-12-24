@@ -1,5 +1,6 @@
-import { Check, ChevronDown, ChevronUp, Code2, Copy, Terminal, WrapText } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Code2, Copy, PanelRightOpen, Terminal, WrapText } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { dispatchWorkbenchProjection } from "../lib/chat/inspectorState";
 import { cn } from "../lib/utils";
 import { useToast } from "./ui";
 
@@ -37,12 +38,15 @@ export function CodeBlock({
   children,
   live = false,
   lineCount = 0,
+  dockable = true,
 }: {
   language?: string;
   children: ReactNode;
   /** 挂载时正文仍在流式生成:不折叠(用户正看着它长出来)。 */
   live?: boolean;
   lineCount?: number;
+  /** 是否在顶栏展示「在工作台展开」投射按钮（只读站内信/教程预览关闭）。 */
+  dockable?: boolean;
 }) {
   const ref = useRef<HTMLElement>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -106,6 +110,18 @@ export function CodeBlock({
     writeCodeWrap(!wrap);
   };
 
+  const dockToWorkbench = () => {
+    const raw = ref.current?.textContent ?? "";
+    const code = raw.replace(/\n$/, "");
+    const lines = lineCount > 0 ? lineCount : code ? code.split("\n").length : 1;
+    dispatchWorkbenchProjection({
+      kind: "code",
+      language,
+      code,
+      lineCount: lines,
+    });
+  };
+
   const isShell = /^(?:sh|bash|zsh|shell|console|terminal|powershell|cmd)$/i.test(language || "");
   const LangIcon = isShell ? Terminal : Code2;
   const showLineNumbers = !wrap && lineCount > 1 && lineCount <= 500;
@@ -113,10 +129,10 @@ export function CodeBlock({
 
   return (
     // overflow-clip(而非 hidden)不建立滚动容器,表头才能 sticky 在聊天滚动区顶部:长代码块
-    // 展开后滚到中段,「复制 / 换行」仍在手边。
-    <div className="oc-code-shell my-4 overflow-clip rounded-xl">
-      {/* Manus 2.0 极简代码顶栏:清淡浅雾/深炭底槽 + 无框语言标识 + 一键复制回执。 */}
-      <div className="oc-code-shell-header sticky top-0 z-[1] flex items-center justify-between gap-2 px-3.5 py-2">
+    // 展开后滚到中段,「换行 / 工作台 / 复制」仍在手边。inline overflow:clip 覆盖 styles.css 里的 overflow:hidden。
+    <div className="oc-code-shell my-4 overflow-clip rounded-xl" style={{ overflow: "clip" }}>
+      {/* 极简代码顶栏:清淡浅雾/深炭底槽 + 严格走 --z-sticky（低于 --z-header）吸顶 + 一键投射与复制回执。 */}
+      <div className="oc-code-shell-header sticky top-0 z-[var(--z-sticky)] flex items-center justify-between gap-2 px-3.5 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-caption font-medium tracking-wide text-muted">
             <LangIcon size={13} strokeWidth={1.65} aria-hidden="true" className="shrink-0 text-faint" />
@@ -156,6 +172,19 @@ export function CodeBlock({
             <WrapText size={13} strokeWidth={1.65} aria-hidden="true" />
             <span className="hidden sm:inline">换行</span>
           </button>
+          {dockable && (
+            <button
+              type="button"
+              onClick={dockToWorkbench}
+              aria-label="在工作台展开"
+              title="在工作台展开"
+              data-testid="codeblock-dock-workbench"
+              className="oc-btn-tactile flex items-center justify-center gap-1.5 rounded-md border border-transparent px-2 py-1 text-caption font-medium text-faint transition-colors hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11 max-sm:min-w-11 [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 [@media(hover:none)]:px-3"
+            >
+              <PanelRightOpen size={13} strokeWidth={1.65} aria-hidden="true" />
+              <span className="hidden sm:inline">工作台</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={copy}
@@ -190,7 +219,7 @@ export function CodeBlock({
             <span
               aria-hidden="true"
               data-testid="codeblock-line-numbers"
-              className="sticky left-0 z-[1] -ml-4 mr-4 shrink-0 select-none border-r border-border/60 bg-code pl-4 pr-3.5 text-right font-mono text-body leading-[1.7] tabular-nums text-faint/55"
+              className="oc-code-line-numbers sticky left-0 z-[1] -ml-4 mr-4 shrink-0 select-none border-r border-[var(--fg-6)] bg-code pl-4 pr-3.5 text-right font-mono text-body leading-[1.7] tabular-nums text-faint/55"
             >
               {Array.from({ length: gutterCount }, (_, i) => (
                 <span key={i + 1} className="block">

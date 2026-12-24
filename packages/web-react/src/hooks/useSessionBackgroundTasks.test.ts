@@ -1059,4 +1059,55 @@ describe("cross-session & trigger helpers", () => {
     expect(ok).toBe(false);
     expect(result.current.museJobs[0]?.status).toBe("running");
   });
+
+  test("R2: 150ms switch debounce coalesces 5 rapid session switches into 1 final fetch and aborts previous in-flight request", async () => {
+    vi.useFakeTimers();
+    const auth = createMemoryAuthSession(() => {});
+    const signals: Array<AbortSignal | undefined> = [];
+    vi.mocked(fetchSessionBackgroundTasksResult).mockImplementation((_sessionId, _auth, signal) => {
+      signals.push(signal);
+      return new Promise((resolve) => {
+        if (signals.length === 1) {
+          // Keep initial mount request pending so the switch aborts it
+          signal?.addEventListener("abort", () => {
+            resolve({ ok: false, routeMissing: false, sessionNotReady: false });
+          });
+          return;
+        }
+        resolve({
+          ok: true,
+          snapshot: { delegates: [], museJobs: [], bgCommands: [], sessionCrons: [] },
+        });
+      });
+    });
+
+    const { rerender } = renderHook(
+      ({ sessionId }) =>
+        useSessionBackgroundTasks({
+          sessionId,
+          auth,
+          enabled: true,
+          liveMediaJobs: new Map(),
+        }),
+      { initialProps: { sessionId: "s0" } },
+    );
+
+    // Initial mount fires immediately
+    expect(fetchSessionBackgroundTasksResult).toHaveBeenCalledTimes(1);
+    expect(signals[0]?.aborted).toBe(false);
+
+    // Rapidly skim 5 historical sessions (40ms apart < 150ms debounce)
+    for (const id of ["s1", "s2", "s3", "s4", "s5"]) {
+      rerender({ sessionId: id });
+      await act(() => vi.advanceTimersByTimeAsync(40));
+    }
+    // Initial in-flight request was aborted; none of s1..s5 have fired yet
+    expect(signals[0]?.aborted).toBe(true);
+    expect(fetchSessionBackgroundTasksResult).toHaveBeenCalledTimes(1);
+
+    // Settle past 150ms debounce -> only final s5 fetches
+    await act(() => vi.advanceTimersByTimeAsync(150));
+    expect(fetchSessionBackgroundTasksResult).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(fetchSessionBackgroundTasksResult).mock.calls[1]?.[0]).toBe("s5");
+  });
 });

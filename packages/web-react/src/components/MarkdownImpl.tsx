@@ -6,12 +6,14 @@
  * 异步 chunk，不进首屏 bundle。新增 markdown 重渲染相关依赖请加在本文件，勿回灌到
  * 同步路径。default export 为 React.lazy 约定。
  */
+import { Check, ChevronDown, ChevronUp, Copy, PanelRightOpen } from "lucide-react";
 import ReactMarkdown, { type Components, defaultUrlTransform } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import "../styles/prose.css";
 import {
   Children,
+  cloneElement,
   isValidElement,
   useCallback,
   useEffect,
@@ -20,11 +22,13 @@ import {
   useState,
   type ComponentProps,
   type ComponentPropsWithoutRef,
+  type ReactElement,
   type ReactNode,
 } from "react";
 import { isContainerPreviewUrl } from "@openclaude/protocol/containerPreview";
 import { domainViews } from "../hooks/domainViews";
 import { artifactDownloadPath } from "../lib/chat/artifactDownloadPath";
+import { dispatchWorkbenchProjection, formatTableAsTsv } from "../lib/chat/inspectorState";
 import { PRODUCT_CAPABILITIES } from "../lib/productCapabilities";
 import { cn } from "../lib/utils";
 import { SignedAudio, SignedFileCard, SignedImg, SignedVideo, ZoomableImage } from "./chat/media";
@@ -32,6 +36,7 @@ import { HtmlFileEmbed } from "./HtmlEmbed";
 import { CodeBlock } from "./CodeBlock";
 import { OptionsBlock, ChartBlock, HtmlPreview, MermaidBlock } from "./RichBlocks";
 import { LazyBoundary } from "./ChunkErrorBoundary";
+import { useToast } from "./ui";
 import { createRetryableLazy } from "./ui/retryableLazy";
 import { IuiMarkdownRendererContext } from "../lib/iuiMarkdownContext";
 import { renderUiFences as uiFencesToMarkdown } from "../lib/iuiPlainText";
@@ -283,13 +288,96 @@ const TABLE_CELL_CLASS =
   "[&_td]:[word-break:normal] [&_td]:[overflow-wrap:break-word] [&_th]:[word-break:keep-all] [&_th]:whitespace-nowrap " +
   "[&_td_a]:[overflow-wrap:break-word] [&_td_code]:[word-break:normal] [&_td_code]:[overflow-wrap:break-word]";
 
-function MarkdownTable({ children, className, ...props }: ComponentPropsWithoutRef<"table">) {
+/** 表格超过 25 行时默认折叠为前 15 行（U5），底部给出中性胶囊展开条，不影响复制或投射完整内容。 */
+export const TABLE_COLLAPSE_THRESHOLD = 25;
+// limit-registered: web-markdown-table-collapse-rows
+export const TABLE_COLLAPSE_VISIBLE_ROWS = 15;
+
+type ReactElementWithChildren = ReactElement<{ children?: ReactNode }>;
+
+function extractRowCellTexts(tr: ReactElementWithChildren): string[] {
+  return Children.toArray(tr.props.children)
+    .filter((cell): cell is ReactElementWithChildren => isValidElement<{ children?: ReactNode }>(cell))
+    .map((cell) => nodeText(cell.props.children).trim());
+}
+
+function inspectMarkdownTable(children: ReactNode): {
+  headers: string[];
+  allRows: string[][];
+  totalBodyRows: number;
+  colCount: number;
+  collapseChildren: () => ReactNode;
+} {
+  const childList = Children.toArray(children);
+  let headers: string[] = [];
+  let tbodyIndex = -1;
+  let tbodyElement: ReactElementWithChildren | null = null;
+  let bodyRowEls: ReactElementWithChildren[] = [];
+
+  for (let i = 0; i < childList.length; i += 1) {
+    const child = childList[i];
+    if (!isValidElement<{ children?: ReactNode }>(child)) continue;
+    if (child.type === "thead") {
+      const headRows = Children.toArray(child.props.children).filter(
+        (r): r is ReactElementWithChildren => isValidElement<{ children?: ReactNode }>(r),
+      );
+      if (headRows[0]) {
+        headers = extractRowCellTexts(headRows[0]);
+      }
+    } else if (child.type === "tbody") {
+      tbodyIndex = i;
+      tbodyElement = child;
+      bodyRowEls = Children.toArray(child.props.children).filter(
+        (r): r is ReactElementWithChildren => isValidElement<{ children?: ReactNode }>(r),
+      );
+    }
+  }
+
+  const allRows = bodyRowEls.map(extractRowCellTexts);
+  const colCount = headers.length || allRows[0]?.length || 0;
+
+  const collapseChildren = () => {
+    if (tbodyIndex < 0 || !tbodyElement || bodyRowEls.length <= TABLE_COLLAPSE_VISIBLE_ROWS) {
+      return children;
+    }
+    const slicedTbody = cloneElement(tbodyElement, undefined, bodyRowEls.slice(0, TABLE_COLLAPSE_VISIBLE_ROWS));
+    return childList.map((item, idx) => (idx === tbodyIndex ? slicedTbody : item));
+  };
+
+  return {
+    headers,
+    allRows,
+    totalBodyRows: bodyRowEls.length,
+    colCount,
+    collapseChildren,
+  };
+}
+
+function MarkdownTable({
+  children,
+  className,
+  live = false,
+  dockable = true,
+  ...props
+}: ComponentPropsWithoutRef<"table"> & { live?: boolean; dockable?: boolean }) {
   const regionRef = useRef<HTMLElement>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const toast = useToast();
   // 提示只在表格**真的溢出**(scrollWidth > clientWidth)时出现;此前不溢出也常显,文案与实际不符。
   const [overflowing, setOverflowing] = useState(false);
   const [atEnd, setAtEnd] = useState(false);
   const [dismissed, setDismissed] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const dismissHint = () => setDismissed(true);
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
+
   useEffect(() => {
     const region = regionRef.current;
     if (!region) return;
@@ -304,11 +392,81 @@ function MarkdownTable({ children, className, ...props }: ComponentPropsWithoutR
     observer.observe(region);
     return () => observer.disconnect();
   }, []);
+
+  const tableInfo = useMemo(() => inspectMarkdownTable(children), [children]);
+  const canCollapse = !live && tableInfo.totalBodyRows > TABLE_COLLAPSE_THRESHOLD;
+  const isCollapsed = canCollapse && !expanded;
+  const renderedChildren = isCollapsed ? tableInfo.collapseChildren() : children;
   const showHint = overflowing && !dismissed;
 
+  const handleCopyTable = async () => {
+    const tsv = formatTableAsTsv(tableInfo.headers, tableInfo.allRows);
+    try {
+      await navigator.clipboard.writeText(tsv);
+      setCopied(true);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1500);
+    } catch {
+      toast("复制失败，请手动选中文本复制", "error");
+    }
+  };
+
+  const handleDockTable = () => {
+    const tsv = formatTableAsTsv(tableInfo.headers, tableInfo.allRows);
+    dispatchWorkbenchProjection({
+      kind: "table",
+      headers: tableInfo.headers,
+      rows: tableInfo.allRows,
+      copyText: tsv,
+    });
+  };
+
   return (
-    <div className="markdown-table-wrap relative">
+    <div className="markdown-table-wrap relative" data-table-collapsed={isCollapsed ? "true" : undefined}>
       {showHint && <p className="markdown-table-hint sm:hidden">表格可左右滑动查看更多</p>}
+      {(tableInfo.colCount > 0 || tableInfo.totalBodyRows > 0) && (
+        <div className="markdown-table-toolbar" data-testid="markdown-table-toolbar">
+          <span className="markdown-table-meta">
+            {tableInfo.totalBodyRows > 0
+              ? `${tableInfo.totalBodyRows} 行 · ${tableInfo.colCount} 列`
+              : `${tableInfo.colCount} 列`}
+          </span>
+          <div className="markdown-table-actions">
+            <button
+              type="button"
+              onClick={() => void handleCopyTable()}
+              aria-label="复制表格"
+              title="复制完整表格"
+              data-testid="markdown-table-copy"
+              data-copied={copied ? "true" : undefined}
+              className="markdown-table-action"
+            >
+              {copied ? (
+                <Check size={13} strokeWidth={2} className="oc-check-pop" aria-hidden="true" />
+              ) : (
+                <Copy size={13} strokeWidth={1.65} aria-hidden="true" />
+              )}
+              <span>{copied ? "已复制" : "复制表格"}</span>
+            </button>
+            {dockable && (
+              <button
+                type="button"
+                onClick={handleDockTable}
+                aria-label="在工作台展开"
+                title="在工作台展开完整表格"
+                data-testid="markdown-table-dock-workbench"
+                className="markdown-table-action"
+              >
+                <PanelRightOpen size={13} strokeWidth={1.65} aria-hidden="true" />
+                <span className="hidden sm:inline">工作台</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       <div className="relative">
         <section
           ref={regionRef}
@@ -328,7 +486,7 @@ function MarkdownTable({ children, className, ...props }: ComponentPropsWithoutR
           }}
         >
           <table {...props} className={cn(TABLE_CELL_CLASS, className)}>
-            {children}
+            {renderedChildren}
           </table>
         </section>
         {overflowing && !atEnd && (
@@ -338,7 +496,31 @@ function MarkdownTable({ children, className, ...props }: ComponentPropsWithoutR
             className="pointer-events-none absolute inset-y-px right-px w-8 rounded-r-md bg-gradient-to-l from-surface via-surface/75 to-transparent"
           />
         )}
+        {isCollapsed && <div aria-hidden="true" className="markdown-table-collapsed-fade" />}
       </div>
+      {canCollapse && (
+        <div className="markdown-table-collapse-bar">
+          <button
+            type="button"
+            onClick={() => setExpanded((prev) => !prev)}
+            aria-expanded={expanded}
+            data-testid="markdown-table-collapse-toggle"
+            className="markdown-table-collapse-btn"
+          >
+            {isCollapsed ? (
+              <>
+                <ChevronDown size={13} strokeWidth={1.75} aria-hidden="true" />
+                <span>展开全部 {tableInfo.totalBodyRows} 行</span>
+              </>
+            ) : (
+              <>
+                <ChevronUp size={13} strokeWidth={1.75} aria-hidden="true" />
+                <span>收起表格</span>
+              </>
+            )}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -538,7 +720,7 @@ function createCodeComponent({
     const liveNow = getLive();
     if (isBlock && tutorialImage) {
       return (
-        <CodeBlock language={label} live={liveNow} lineCount={countLines(children)}>
+        <CodeBlock language={label} live={liveNow} lineCount={countLines(children)} dockable={false}>
           <span className={className} {...props}>{children}</span>
         </CodeBlock>
       );
@@ -570,7 +752,7 @@ function createCodeComponent({
       if (lang === "options") return <OptionsBlock code={raw} readOnly={readOnly} />;
       if (!readOnly && (lang === "html" || lang === "htmlpreview")) return <HtmlPreview code={raw} live={liveNow} />;
       return (
-        <CodeBlock language={label} live={liveNow} lineCount={countLines(children)}>
+        <CodeBlock language={label} live={liveNow} lineCount={countLines(children)} dockable={!readOnly}>
           <span className={className} {...props}>{children}</span>
         </CodeBlock>
       );
@@ -658,7 +840,9 @@ export default function MarkdownImpl({
   const components = useMemo<Components>(
     () => ({
       pre: ({ children }) => <>{children}</>,
-      table: ({ node: _node, ...props }) => <MarkdownTable {...props} />,
+      table: ({ node: _node, ...props }) => (
+        <MarkdownTable {...props} live={getLive()} dockable={!readOnly && !tutorialImage} />
+      ),
       details: ({ node: _node, ...props }) => <MarkdownDetails {...props} />,
       summary: ({ node: _node, ...props }) => <MarkdownSummary {...props} />,
       ...buildMediaComponents({ tutorialImage, signMedia, blockImages, readOnly }),

@@ -609,13 +609,13 @@ export function AccountTab({
         </div>
 
         {user?.id && !developerMode && (
-          <div className="py-2.5">
+          <div className="py-1 sm:py-2.5">
             <button
               type="button"
               data-testid="account-tech-details-toggle"
               aria-expanded={techDetailsOpen}
               onClick={() => setTechDetailsOpen((prev) => !prev)}
-              className="inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-caption font-medium text-faint transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="oc-mobile-target inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-caption font-medium text-faint transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:min-h-11 max-sm:px-2 [@media(hover:none)]:min-h-11"
             >
               <span>{techDetailsOpen ? "收起技术明细" : "查看技术明细"}</span>
               <ChevronDown
