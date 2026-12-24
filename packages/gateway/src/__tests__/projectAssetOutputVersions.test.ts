@@ -7,7 +7,7 @@
 import * as assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, open, readdir, readFile, rm, symlink, truncate, utimes, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, open, readdir, readFile, rm, symlink, truncate, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, it } from 'node:test'
@@ -125,13 +125,36 @@ describe('output version capture', () => {
     }
   })
 
-  it('a planted file under the digest name that is not those bytes is replaced', async () => {
+  it('a planted file under the digest name that is not those bytes is replaced (both wrong-size and same-size)', async () => {
     await mkdir(roots.cas, { recursive: true })
     await writeFile(join(roots.cas, `${sha('real')}.txt`), 'planted, wrong size')
     await writeFile(join(roots.generated, 'a.txt'), 'real')
     const captured = await captureOutputVersion(`${GEN}/a.txt`, roots)
     assert.equal(captured?.digest, sha('real'))
     assert.equal(await readFile(join(roots.cas, `${sha('real')}.txt`), 'utf8'), 'real')
+    assert.deepEqual((await casFiles()).filter((f) => f.startsWith('.tmp-')), [])
+
+    // Same byte length (4 bytes) but corrupted bytes must also be detected & replaced.
+    await writeFile(join(roots.cas, `${sha('real')}.txt`), 'fake')
+    const replaced = await captureOutputVersion(`${GEN}/a.txt`, roots)
+    assert.equal(replaced?.digest, sha('real'))
+    assert.equal(await readFile(join(roots.cas, `${sha('real')}.txt`), 'utf8'), 'real')
+  })
+
+  it('reuses an existing verified CAS file without rewriting or replacing its inode (OCV5-1587)', async () => {
+    await writeFile(join(roots.generated, 'copy-a.pdf'), 'identical-pdf-payload')
+    await writeFile(join(roots.generated, 'copy-b.pdf'), 'identical-pdf-payload')
+    const first = await captureOutputVersion(`${GEN}/copy-a.pdf`, roots)
+    assert.ok(first?.digest && first.url)
+    const casPath = join(roots.cas, first.url.slice('/api/media/'.length))
+    const stBefore = await lstat(casPath)
+
+    const second = await captureOutputVersion(`${GEN}/copy-b.pdf`, roots)
+    assert.equal(second?.digest, first.digest)
+    assert.equal(second?.url, first.url)
+    const stAfter = await lstat(casPath)
+    assert.equal(stAfter.ino, stBefore.ino, 'CAS hit must reuse the exact existing inode')
+    assert.equal(stAfter.mtimeMs, stBefore.mtimeMs, 'CAS hit must not rewrite the existing blob')
     assert.deepEqual((await casFiles()).filter((f) => f.startsWith('.tmp-')), [])
   })
 
@@ -246,6 +269,17 @@ describe('OCV5-725 — >50 MiB outputs preserve historical versions in CAS acros
       assert.equal(posted.length, 3)
       assert.equal(posted[2]!.items[0]!.digest, undefined)
       assert.equal(posted[2]!.items[0]!.size, size52M)
+
+      // Re-referencing an already-stored >50 MiB version reuses CAS without
+      // consuming additional quota or rewriting the CAS blob (OCV5-1587).
+      const dupPath = join(roots.generated, 'archive-v1-copy.bin')
+      await writeFile(dupPath, 'v1-header-')
+      await truncate(dupPath, size52M)
+      const casV1Before = await lstat(join(roots.cas, `${v1.digest}.bin`))
+      const reused = await captureOutputVersion('/home/agent/.openclaude/generated/archive-v1-copy.bin', roots)
+      assert.equal(reused?.digest, v1.digest)
+      assert.equal(reused?.url, v1.url)
+      assert.equal((await lstat(join(roots.cas, `${v1.digest}.bin`))).ino, casV1Before.ino)
 
       // Concurrent copies into a fresh CAS with a 90 MiB quota: two 52 MiB files
       // raced in parallel must serialize so only one publishes to CAS.

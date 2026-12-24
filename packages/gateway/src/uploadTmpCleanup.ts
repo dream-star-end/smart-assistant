@@ -5,7 +5,8 @@
  * previously blocked the event loop before `httpServer.listen()` on boot.
  */
 import { mkdir, readdir, realpath, stat, unlink } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { deduplicateColdGeneratedCasFiles } from './generatedCasDedup.js'
 
 const DEFAULT_ORPHAN_MAX_AGE_MS = 60 * 60 * 1000 // 1h
 const PER_USER_VOLUME_RE = /^oc-(v3|v5)-data-u[1-9][0-9]{0,18}$/
@@ -17,9 +18,11 @@ export interface UploadTmpCleanupLogger {
 
 export interface StartupUploadTmpCleanupOpts {
   uploadsDir: string
+  generatedDir?: string
   includePerUserVolumes: boolean
   volumesRoot?: string
   maxAgeMs?: number
+  coldDedupMinAgeMs?: number
   nowMs?: number
   shouldAbort?: () => boolean
   log: UploadTmpCleanupLogger
@@ -29,6 +32,8 @@ export interface StartupUploadTmpCleanupResult {
   legacyCleaned: number
   perUserCleaned: number
   perUserDirsSwept: number
+  coldDedupFiles: number
+  coldDedupBytesFreed: number
 }
 
 export async function sweepUploadTmpDirAsync(
@@ -65,10 +70,13 @@ export async function sweepUploadTmpDirAsync(
 export async function runStartupUploadTmpCleanup(
   opts: StartupUploadTmpCleanupOpts,
 ): Promise<StartupUploadTmpCleanupResult> {
-  const cutoffMs = (opts.nowMs ?? Date.now()) - (opts.maxAgeMs ?? DEFAULT_ORPHAN_MAX_AGE_MS)
+  const nowMs = opts.nowMs ?? Date.now()
+  const cutoffMs = nowMs - (opts.maxAgeMs ?? DEFAULT_ORPHAN_MAX_AGE_MS)
   let legacyCleaned = 0
   let perUserCleaned = 0
   let perUserDirsSwept = 0
+  let coldDedupFiles = 0
+  let coldDedupBytesFreed = 0
 
   if (!opts.shouldAbort?.()) {
     try {
@@ -77,6 +85,23 @@ export async function runStartupUploadTmpCleanup(
       if (cleaned > 0) {
         legacyCleaned = cleaned
         opts.log.info('upload .tmp orphan cleanup', { cleaned, dir: 'legacy' })
+      }
+      const generatedDir = opts.generatedDir ?? join(dirname(opts.uploadsDir), 'generated')
+      const dedup = await deduplicateColdGeneratedCasFiles({
+        generatedDir,
+        casDir: opts.uploadsDir,
+        ...(opts.coldDedupMinAgeMs !== undefined ? { minAgeMs: opts.coldDedupMinAgeMs } : {}),
+        nowMs,
+        shouldAbort: opts.shouldAbort,
+      })
+      if (dedup.deduplicatedFiles > 0) {
+        coldDedupFiles += dedup.deduplicatedFiles
+        coldDedupBytesFreed += dedup.bytesFreed
+        opts.log.info('cold generated/uploads hardlink dedup', {
+          dir: 'legacy',
+          deduplicatedFiles: dedup.deduplicatedFiles,
+          bytesFreed: dedup.bytesFreed,
+        })
       }
     } catch (err) {
       opts.log.warn('upload .tmp orphan cleanup (legacy) failed', undefined, err)
@@ -87,14 +112,26 @@ export async function runStartupUploadTmpCleanup(
     const volsRoot = opts.volumesRoot ?? '/var/lib/docker/volumes'
     try {
       const entries = await readdir(volsRoot)
+      let perUserDedupFiles = 0
+      let perUserDedupBytes = 0
       for (const entry of entries) {
         if (opts.shouldAbort?.()) break
         if (!PER_USER_VOLUME_RE.test(entry)) continue
-        const userUploads = join(volsRoot, entry, '_data', 'uploads')
+        const userData = join(volsRoot, entry, '_data')
+        const userUploads = join(userData, 'uploads')
         const r = await sweepUploadTmpDirAsync(userUploads, cutoffMs, opts.shouldAbort)
         if (r >= 0) {
           perUserDirsSwept++
           perUserCleaned += r
+          const dedup = await deduplicateColdGeneratedCasFiles({
+            generatedDir: join(userData, 'generated'),
+            casDir: userUploads,
+            ...(opts.coldDedupMinAgeMs !== undefined ? { minAgeMs: opts.coldDedupMinAgeMs } : {}),
+            nowMs,
+            shouldAbort: opts.shouldAbort,
+          })
+          perUserDedupFiles += dedup.deduplicatedFiles
+          perUserDedupBytes += dedup.bytesFreed
         }
       }
       if (perUserCleaned > 0 || perUserDirsSwept > 0) {
@@ -104,10 +141,19 @@ export async function runStartupUploadTmpCleanup(
           dir: 'per-user',
         })
       }
+      if (perUserDedupFiles > 0) {
+        coldDedupFiles += perUserDedupFiles
+        coldDedupBytesFreed += perUserDedupBytes
+        opts.log.info('cold generated/uploads hardlink dedup', {
+          dir: 'per-user',
+          deduplicatedFiles: perUserDedupFiles,
+          bytesFreed: perUserDedupBytes,
+        })
+      }
     } catch (err) {
       opts.log.warn('upload .tmp orphan cleanup (per-user) failed', undefined, err)
     }
   }
 
-  return { legacyCleaned, perUserCleaned, perUserDirsSwept }
+  return { legacyCleaned, perUserCleaned, perUserDirsSwept, coldDedupFiles, coldDedupBytesFreed }
 }

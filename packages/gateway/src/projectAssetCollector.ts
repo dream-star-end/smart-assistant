@@ -18,6 +18,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
 import {
   appendFile,
+  chmod,
   copyFile,
   link,
   lstat,
@@ -46,6 +47,7 @@ import {
 import { isCanonicalSessionId, PROJECT_ASSETS_REGISTER_PATH } from '@openclaude/protocol'
 import { request as undiciRequest } from 'undici'
 import { parseDocument } from './documentParser.js'
+import { deduplicateColdGeneratedCasFiles } from './generatedCasDedup.js'
 import { createLogger } from './logger.js'
 
 const log = createLogger({ module: 'projectAssets' })
@@ -489,6 +491,7 @@ async function sumLargeCasBytes(casDir: string, thresholdBytes: number): Promise
 async function publishCasVersionFile(
   tmp: string,
   finalPath: string,
+  digest: string,
   copied: number,
   casDir: string,
   quotaBytes: number,
@@ -508,10 +511,110 @@ async function publishCasVersionFile(
     await link(tmp, finalPath)
   } catch (err) {
     if ((err as { code?: string }).code !== 'EEXIST') throw err
-    // Same digest already stored. Anything that is not a regular file of
-    // the right size there is not those bytes: replace it.
-    const existing = await lstat(finalPath)
-    if (!existing.isFile() || existing.size !== copied) await rename(tmp, finalPath)
+    // Same digest already stored. Anything that is not a regular file of the
+    // exact verified digest there is not those bytes: replace it.
+    if (!(await verifyExistingCasFile(finalPath, digest, copied))) {
+      await rename(tmp, finalPath)
+    }
+  }
+}
+
+async function hashFileHandle(
+  fh: FileHandle,
+  maxBytes: number,
+): Promise<{ digest: string; size: number }> {
+  const hash = createHash('sha256')
+  const buf = Buffer.allocUnsafe(COPY_CHUNK_BYTES)
+  let size = 0
+  for (;;) {
+    const { bytesRead } = await fh.read(buf, 0, buf.length, size)
+    if (bytesRead === 0) break
+    size += bytesRead
+    if (size > maxBytes) throw new Error('output grew past the version copy cap')
+    hash.update(buf.subarray(0, bytesRead))
+  }
+  return { digest: hash.digest('hex'), size }
+}
+
+async function verifyExistingCasFile(
+  finalPath: string,
+  expectedDigest: string,
+  expectedSize: number,
+): Promise<boolean> {
+  let existingSt: Awaited<ReturnType<typeof lstat>>
+  try {
+    existingSt = await lstat(finalPath)
+  } catch {
+    return false
+  }
+  if (!existingSt.isFile() || existingSt.size !== expectedSize) return false
+  let fh: FileHandle | null = null
+  try {
+    fh = await open(finalPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
+    const st = await fh.stat()
+    if (!st.isFile() || st.size !== expectedSize) return false
+    const { digest, size } = await hashFileHandle(fh, expectedSize)
+    return size === expectedSize && digest === expectedDigest
+  } catch {
+    return false
+  } finally {
+    await fh?.close().catch(() => {})
+  }
+}
+
+async function probeExistingCasHit(
+  src: FileHandle,
+  name: string,
+  casDir: string,
+  maxCopyBytes: number,
+): Promise<CapturedOutputVersion | null> {
+  const { digest, size } = await hashFileHandle(src, maxCopyBytes)
+  const finalName = `${digest}.${outputVersionExt(name)}`
+  const finalPath = join(casDir, finalName)
+  if (await verifyExistingCasFile(finalPath, digest, size)) {
+    return { size, digest, url: `/api/media/${finalName}` }
+  }
+  return null
+}
+
+/**
+ * Attempt zero-block copy-on-write reflink into `tmp` via `/proc/self/fd/<fd>`.
+ * Succeeds atomically on CoW filesystems (XFS/Btrfs/APFS) while staying immune
+ * to subsequent in-place O_TRUNC overwrites of the source file. On ext4
+ * (EOPNOTSUPP) or unsupported environments, returns null to fall back cleanly.
+ */
+async function tryReflinkIntoTmp(
+  src: FileHandle,
+  tmp: string,
+  maxCopyBytes: number,
+): Promise<{ digest: string; size: number } | null> {
+  if (src.fd < 0) return null
+  try {
+    await copyFile(
+      `/proc/self/fd/${src.fd}`,
+      tmp,
+      fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE_FORCE,
+    )
+  } catch {
+    await rm(tmp, { force: true }).catch(() => {})
+    return null
+  }
+  let tmpFh: FileHandle | null = null
+  try {
+    tmpFh = await open(tmp, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
+    const st = await tmpFh.stat()
+    if (!st.isFile()) {
+      await rm(tmp, { force: true }).catch(() => {})
+      return null
+    }
+    const verified = await hashFileHandle(tmpFh, maxCopyBytes)
+    await chmod(tmp, 0o644)
+    return verified
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {})
+    throw err
+  } finally {
+    await tmpFh?.close().catch(() => {})
   }
 }
 
@@ -521,47 +624,69 @@ async function copyIntoCas(
   casDir: string,
   maxCopyBytes: number = OUTPUT_VERSION_COPY_MAX_BYTES,
   largeQuotaCheck?: { usedBeforeCopy?: number; quotaBytes: number; lockAlreadyHeld: boolean },
+  opts?: { skipCasHitProbe?: boolean },
 ): Promise<CapturedOutputVersion> {
   await mkdir(casDir, { recursive: true })
+  if (!opts?.skipCasHitProbe) {
+    const hit = await probeExistingCasHit(src, name, casDir, maxCopyBytes)
+    if (hit) return hit
+  }
   const tmp = join(casDir, `.tmp-output-${process.pid}-${randomUUID()}`)
-  const out = await open(tmp, 'wx', 0o644)
-  const hash = createHash('sha256')
-  let copied = 0
+  const quotaBytes = largeQuotaCheck?.quotaBytes ?? OUTPUT_VERSION_LARGE_CAS_QUOTA_BYTES
   try {
-    try {
-      const buf = Buffer.allocUnsafe(COPY_CHUNK_BYTES)
-      for (;;) {
-        const { bytesRead } = await src.read(buf, 0, buf.length, copied)
-        if (bytesRead === 0) break
-        copied += bytesRead
-        if (copied > maxCopyBytes) throw new Error('output grew past the version copy cap')
-        if (
-          largeQuotaCheck &&
-          copied > OUTPUT_VERSION_LARGE_THRESHOLD_BYTES &&
-          (copied > largeQuotaCheck.quotaBytes ||
-            (largeQuotaCheck.usedBeforeCopy !== undefined &&
-              largeQuotaCheck.usedBeforeCopy + copied > largeQuotaCheck.quotaBytes))
-        ) {
-          throw new Error('output exceeded large version CAS quota')
-        }
-        const chunk = buf.subarray(0, bytesRead)
-        hash.update(chunk)
-        await writeAll(out, chunk)
+    let digest: string
+    let copied: number
+    const reflunk = await tryReflinkIntoTmp(src, tmp, maxCopyBytes)
+    if (reflunk) {
+      copied = reflunk.size
+      digest = reflunk.digest
+      if (
+        largeQuotaCheck &&
+        copied > OUTPUT_VERSION_LARGE_THRESHOLD_BYTES &&
+        (copied > largeQuotaCheck.quotaBytes ||
+          (largeQuotaCheck.usedBeforeCopy !== undefined &&
+            largeQuotaCheck.usedBeforeCopy + copied > largeQuotaCheck.quotaBytes))
+      ) {
+        throw new Error('output exceeded large version CAS quota')
       }
-      await out.chmod(0o644)
-    } finally {
-      await out.close()
+    } else {
+      const out = await open(tmp, 'wx', 0o644)
+      const hash = createHash('sha256')
+      copied = 0
+      try {
+        const buf = Buffer.allocUnsafe(COPY_CHUNK_BYTES)
+        for (;;) {
+          const { bytesRead } = await src.read(buf, 0, buf.length, copied)
+          if (bytesRead === 0) break
+          copied += bytesRead
+          if (copied > maxCopyBytes) throw new Error('output grew past the version copy cap')
+          if (
+            largeQuotaCheck &&
+            copied > OUTPUT_VERSION_LARGE_THRESHOLD_BYTES &&
+            (copied > largeQuotaCheck.quotaBytes ||
+              (largeQuotaCheck.usedBeforeCopy !== undefined &&
+                largeQuotaCheck.usedBeforeCopy + copied > largeQuotaCheck.quotaBytes))
+          ) {
+            throw new Error('output exceeded large version CAS quota')
+          }
+          const chunk = buf.subarray(0, bytesRead)
+          hash.update(chunk)
+          await writeAll(out, chunk)
+        }
+        await out.chmod(0o644)
+      } finally {
+        await out.close()
+      }
+      digest = hash.digest('hex')
     }
-    const digest = hash.digest('hex')
     const finalName = `${digest}.${outputVersionExt(name)}`
     const finalPath = join(casDir, finalName)
-    const quotaBytes = largeQuotaCheck?.quotaBytes ?? OUTPUT_VERSION_LARGE_CAS_QUOTA_BYTES
     if (copied > OUTPUT_VERSION_LARGE_THRESHOLD_BYTES && !largeQuotaCheck?.lockAlreadyHeld) {
       await withLargeCasLock(casDir, async () => {
-        await publishCasVersionFile(tmp, finalPath, copied, casDir, quotaBytes)
+        await publishCasVersionFile(tmp, finalPath, digest, copied, casDir, quotaBytes)
       })
     } else {
-      await publishCasVersionFile(tmp, finalPath, copied, casDir, quotaBytes)
+      await publishCasVersionFile(tmp, finalPath, digest, copied, casDir, quotaBytes)
     }
     return { size: copied, digest, url: `/api/media/${finalName}` }
   } finally {
@@ -604,6 +729,13 @@ export async function captureOutputVersion(
     const quotaBytes = roots.largeVersionQuotaBytes ?? OUTPUT_VERSION_LARGE_CAS_QUOTA_BYTES
     if (st.size > OUTPUT_VERSION_LARGE_THRESHOLD_BYTES) {
       return await withLargeCasLock(roots.cas, async () => {
+        try {
+          const hit = await probeExistingCasHit(src, basename(containerPath), roots.cas, maxCopyBytes)
+          if (hit) return { ...hit, capturedAt: Math.round(st.mtimeMs) }
+        } catch (err) {
+          log.warn('output version CAS probe failed, registering the source path only', { containerPath }, err)
+          return { size: st.size }
+        }
         const usedLargeBytes = await sumLargeCasBytes(roots.cas, OUTPUT_VERSION_LARGE_THRESHOLD_BYTES)
         if (usedLargeBytes + st.size > quotaBytes) {
           log.warn('large output version skipped due to CAS quota, registering source path only', {
@@ -615,11 +747,18 @@ export async function captureOutputVersion(
           return { size: st.size }
         }
         try {
-          const copied = await copyIntoCas(src, basename(containerPath), roots.cas, maxCopyBytes, {
-            usedBeforeCopy: usedLargeBytes,
-            quotaBytes,
-            lockAlreadyHeld: true,
-          })
+          const copied = await copyIntoCas(
+            src,
+            basename(containerPath),
+            roots.cas,
+            maxCopyBytes,
+            {
+              usedBeforeCopy: usedLargeBytes,
+              quotaBytes,
+              lockAlreadyHeld: true,
+            },
+            { skipCasHitProbe: true },
+          )
           return { ...copied, capturedAt: Math.round(st.mtimeMs) }
         } catch (err) {
           log.warn('output version copy failed, registering the source path only', { containerPath }, err)
@@ -780,17 +919,52 @@ export async function flushOutputAssetSpool(opts: CollectSessionOutputAssetsOpts
   }
 }
 
+const COLD_DEDUP_MIN_INTERVAL_MS = 6 * 60 * 60 * 1000 // 6h
+let lastColdDedupAt = 0
+let coldDedupRunning = false
+
+function maybeScheduleColdCasDedup(roots: OutputVersionRoots): void {
+  if (coldDedupRunning) return
+  const now = Date.now()
+  if (now - lastColdDedupAt < COLD_DEDUP_MIN_INTERVAL_MS) return
+  lastColdDedupAt = now
+  coldDedupRunning = true
+  void deduplicateColdGeneratedCasFiles({
+    generatedDir: roots.generated,
+    casDir: roots.cas,
+    nowMs: now,
+  })
+    .then((res) => {
+      if (res.deduplicatedFiles > 0) {
+        log.info('cold generated/uploads hardlink dedup', {
+          deduplicatedFiles: res.deduplicatedFiles,
+          bytesFreed: res.bytesFreed,
+        })
+      }
+    })
+    .catch((err) => {
+      log.warn('cold generated/uploads hardlink dedup failed', {}, err)
+    })
+    .finally(() => {
+      coldDedupRunning = false
+    })
+}
+
 export async function collectSessionOutputAssets(opts: CollectSessionOutputAssetsOpts): Promise<void> {
   const env = opts.env ?? process.env
   const viaMaster = Boolean(env[ENV_MASTER_URL] && env[ENV_CONTAINER_TOKEN])
   if (viaMaster) {
     await flushOutputAssetSpool(opts).catch((err) => log.warn('output asset spool flush failed', {}, err))
   }
+  const resolvedRoots = opts.outputRoots ?? defaultOutputRoots()
+  if (!opts.outputRoots) {
+    maybeScheduleColdCasDedup(resolvedRoots)
+  }
   const fromText = extractGeneratedOutputPaths(opts.assistantText)
   const remaining = Math.max(0, PROJECT_ASSET_TURN_COLLECT_MAX - fromText.length)
   const fromWorkspace =
     remaining > 0
-      ? await promoteSessionWorkspaceOutputs(opts.sessionId, opts.outputRoots ?? defaultOutputRoots(), {
+      ? await promoteSessionWorkspaceOutputs(opts.sessionId, resolvedRoots, {
           max: remaining,
         })
       : []
