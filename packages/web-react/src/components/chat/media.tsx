@@ -221,11 +221,32 @@ export function SignedImg(
   const hasCached = Boolean(
     signPath && findReusableCachedImage(authScopedImageIdentity(authKey, signPath), thumbWidth),
   );
-  const { url: resolved, onError } = useSignedSrc(hasCached ? null : rawSrc);
+  const { url: resolved, settled, onError, retry } = useSignedSrc(hasCached ? null : rawSrc);
   if (!resolved && !hasCached) {
+    if (!settled) {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-md bg-hover px-2 py-1 text-xs text-faint">
+          <FileText size={12} /> {alt || "媒体加载中…"}
+        </span>
+      );
+    }
     return (
-      <span className="inline-flex items-center gap-1 rounded-md bg-hover px-2 py-1 text-xs text-faint">
-        <FileText size={12} /> {alt || "媒体加载中…"}
+      <span
+        role="status"
+        className="inline-flex items-center gap-1.5 rounded-md bg-hover px-2 py-1 text-xs text-faint"
+      >
+        <AlertCircle size={12} aria-hidden />
+        <span>{alt || "媒体暂不可用"}</span>
+        {signPath && (
+          <button
+            type="button"
+            onClick={retry}
+            className="inline-flex cursor-pointer items-center gap-0.5 text-fg underline-offset-2 hover:underline"
+          >
+            <RotateCcw size={11} aria-hidden />
+            重试
+          </button>
+        )}
       </span>
     );
   }

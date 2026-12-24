@@ -29,6 +29,52 @@ const SIGN_TTL_MS = 4 * 60_000;
 /** 对齐服务端 /api/media-sign 单批上限（MEDIA_SIGN_BATCH_MAX = 32），防超批整批 400。 */
 // limit-registered: web.media_sign.batch_max
 const MEDIA_SIGN_BATCH_MAX = 32;
+/** 对齐服务端 normalizeSignBatchInput 单路径最大长度。 */
+// limit-registered: web.media_sign.max_path_len
+const MEDIA_SIGN_MAX_PATH_LEN = 2048;
+
+/** 本地预筛：对齐服务端 normalizeSignBatchInput 的结构性拒收规则，防止单条非法路径混入批签触发整批 400。 */
+function isSignableMediaPath(path: string): boolean {
+  if (!path || path.length > MEDIA_SIGN_MAX_PATH_LEN) return false;
+  const isAbsolute = path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path);
+  if (!isAbsolute) return false;
+  if (path.includes("..")) return false;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-char screen matching backend mediaSign
+  if (/[\x00-\x1F\x7F]/.test(path)) return false;
+  return true;
+}
+
+function isBatchValidationError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const rec = error as { status?: unknown; code?: unknown };
+  return rec.status === 400 || rec.code === "VALIDATION";
+}
+
+type BatchEntry = [
+  string,
+  { resolve: (url: string | null) => void; reject: (error: unknown) => void },
+];
+
+/** 批签执行器：若多路径批次遭遇服务端 400 参数校验失败，按二分拆分隔离坏路径，不连坐同批正常媒体；401/429/5xx 不重试不放大。 */
+async function executeSignChunkWithIsolation(sign: SignFn, chunk: BatchEntry[]): Promise<void> {
+  const chunkPaths = chunk.map(([pendingPath]) => pendingPath);
+  try {
+    const urls = await sign(chunkPaths);
+    for (const [pendingPath, request] of chunk) {
+      request.resolve(urls?.[pendingPath] ?? null);
+    }
+  } catch (error) {
+    if (chunk.length > 1 && isBatchValidationError(error)) {
+      const mid = Math.ceil(chunk.length / 2);
+      await Promise.all([
+        executeSignChunkWithIsolation(sign, chunk.slice(0, mid)),
+        executeSignChunkWithIsolation(sign, chunk.slice(mid)),
+      ]);
+      return;
+    }
+    for (const [, request] of chunk) request.reject(error);
+  }
+}
 
 type CacheEntry = { url: string; expiresAt: number };
 type SignBatch = {
@@ -99,17 +145,7 @@ export function MediaSignProvider({
           const entries = [...scheduled.requests.entries()];
           for (let i = 0; i < entries.length; i += MEDIA_SIGN_BATCH_MAX) {
             const chunk = entries.slice(i, i + MEDIA_SIGN_BATCH_MAX);
-            const chunkPaths = chunk.map(([pendingPath]) => pendingPath);
-            void scheduled.sign(chunkPaths).then(
-              (urls) => {
-                for (const [pendingPath, request] of chunk) {
-                  request.resolve(urls?.[pendingPath] ?? null);
-                }
-              },
-              (error) => {
-                for (const [, request] of chunk) request.reject(error);
-              },
-            );
+            void executeSignChunkWithIsolation(scheduled.sign, chunk);
           }
         });
       }
@@ -118,6 +154,7 @@ export function MediaSignProvider({
 
   const ctxRef = useRef<MediaSignCtx>({
     resolve: async (path: string) => {
+      if (!isSignableMediaPath(path)) return null;
       const cache = cacheRef.current;
       const hit = cache.get(path);
       // TTL:过期条目视为 miss(此前缓存永不过期 → 长会话 >5min 后重挂载的媒体拿到
@@ -174,6 +211,7 @@ export function useSignedSrc(src: string | null | undefined): {
   url: string | null;
   settled: boolean;
   onError: () => void;
+  retry: () => void;
 } {
   const signer = useContext(Ctx);
   const { resolve, invalidate, peek } = signer;
@@ -185,6 +223,7 @@ export function useSignedSrc(src: string | null | undefined): {
   );
   const [attempt, setAttempt] = useState(0);
   const retriedRef = useRef<string | null>(null);
+  const forceResignRef = useRef(false);
   useEffect(() => {
     let alive = true;
     if (!src) {
@@ -197,7 +236,9 @@ export function useSignedSrc(src: string | null | undefined): {
       setSettled(true);
       return;
     }
-    const cached = attempt && retriedRef.current === src ? null : signer.peek(src);
+    const skipCache = forceResignRef.current || (attempt > 0 && retriedRef.current === src);
+    forceResignRef.current = false;
+    const cached = skipCache ? null : signer.peek(src);
     if (cached) {
       setUrl(cached);
       setSettled(true);
@@ -225,7 +266,14 @@ export function useSignedSrc(src: string | null | undefined): {
     invalidate(src);
     setAttempt((n) => n + 1); // 触发重签 effect
   };
-  return { url, settled, onError };
+  const retry = () => {
+    if (!src || !needsSignedSrc(src)) return;
+    retriedRef.current = null;
+    forceResignRef.current = true;
+    invalidate(src);
+    setAttempt((n) => n + 1);
+  };
+  return { url, settled, onError, retry };
 }
 
 /**
