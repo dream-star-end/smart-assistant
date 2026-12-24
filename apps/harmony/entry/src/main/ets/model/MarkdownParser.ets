@@ -568,6 +568,365 @@ function isEscapableMarkdownChar(ch: string): boolean {
   );
 }
 
+export const CODE_COLLAPSE_THRESHOLD_LINES: number = 40;
+export const CODE_COLLAPSED_PREVIEW_LINES: number = 24;
+
+export function shouldCollapseCodeBlock(lineCount: number, isStreaming: boolean): boolean {
+  return !isStreaming && lineCount > CODE_COLLAPSE_THRESHOLD_LINES;
+}
+
+export function getCollapsedCodePreview(code: string, maxLines: number = CODE_COLLAPSED_PREVIEW_LINES): string {
+  if (code.length === 0 || maxLines <= 0) {
+    return '';
+  }
+  let linesSeen: number = 0;
+  let pos: number = 0;
+  while (pos < code.length) {
+    const nl: number = code.indexOf('\n', pos);
+    linesSeen += 1;
+    if (nl < 0) {
+      return code;
+    }
+    if (linesSeen >= maxLines) {
+      return code.substring(0, nl);
+    }
+    pos = nl + 1;
+  }
+  return code;
+}
+
+function buildMathSymbolMap(): Map<string, string> {
+  const m: Map<string, string> = new Map<string, string>();
+  m.set('alpha', 'α');
+  m.set('beta', 'β');
+  m.set('gamma', 'γ');
+  m.set('delta', 'δ');
+  m.set('epsilon', 'ε');
+  m.set('varepsilon', 'ε');
+  m.set('zeta', 'ζ');
+  m.set('eta', 'η');
+  m.set('theta', 'θ');
+  m.set('iota', 'ι');
+  m.set('kappa', 'κ');
+  m.set('lambda', 'λ');
+  m.set('mu', 'μ');
+  m.set('nu', 'ν');
+  m.set('xi', 'ξ');
+  m.set('pi', 'π');
+  m.set('rho', 'ρ');
+  m.set('sigma', 'σ');
+  m.set('tau', 'τ');
+  m.set('phi', 'φ');
+  m.set('varphi', 'φ');
+  m.set('chi', 'χ');
+  m.set('psi', 'ψ');
+  m.set('omega', 'ω');
+  m.set('Gamma', 'Γ');
+  m.set('Delta', 'Δ');
+  m.set('Theta', 'Θ');
+  m.set('Lambda', 'Λ');
+  m.set('Pi', 'Π');
+  m.set('Sigma', 'Σ');
+  m.set('Phi', 'Φ');
+  m.set('Psi', 'Ψ');
+  m.set('Omega', 'Ω');
+  m.set('times', '×');
+  m.set('cdot', '·');
+  m.set('div', '÷');
+  m.set('pm', '±');
+  m.set('mp', '∓');
+  m.set('le', '≤');
+  m.set('leq', '≤');
+  m.set('ge', '≥');
+  m.set('geq', '≥');
+  m.set('ne', '≠');
+  m.set('neq', '≠');
+  m.set('approx', '≈');
+  m.set('equiv', '≡');
+  m.set('sim', '∼');
+  m.set('propto', '∝');
+  m.set('infty', '∞');
+  m.set('sum', '∑');
+  m.set('prod', '∏');
+  m.set('int', '∫');
+  m.set('partial', '∂');
+  m.set('nabla', '∇');
+  m.set('sqrt', '√');
+  m.set('in', '∈');
+  m.set('notin', '∉');
+  m.set('subset', '⊂');
+  m.set('subseteq', '⊆');
+  m.set('supset', '⊃');
+  m.set('cup', '∪');
+  m.set('cap', '∩');
+  m.set('forall', '∀');
+  m.set('exists', '∃');
+  m.set('to', '→');
+  m.set('rightarrow', '→');
+  m.set('leftarrow', '←');
+  m.set('Rightarrow', '⇒');
+  m.set('Leftarrow', '⇐');
+  m.set('Leftrightarrow', '⇔');
+  m.set('iff', '⇔');
+  m.set('dots', '…');
+  m.set('ldots', '…');
+  m.set('cdots', '⋯');
+  m.set('deg', '°');
+  m.set('angle', '∠');
+  m.set('perp', '⊥');
+  m.set('parallel', '∥');
+  return m;
+}
+
+const MATH_SYMBOLS: Map<string, string> = buildMathSymbolMap();
+
+function toSuperscriptChar(ch: string): string {
+  if (ch === '0') return '⁰';
+  if (ch === '1') return '¹';
+  if (ch === '2') return '²';
+  if (ch === '3') return '³';
+  if (ch === '4') return '⁴';
+  if (ch === '5') return '⁵';
+  if (ch === '6') return '⁶';
+  if (ch === '7') return '⁷';
+  if (ch === '8') return '⁸';
+  if (ch === '9') return '⁹';
+  if (ch === '+') return '⁺';
+  if (ch === '-') return '⁻';
+  if (ch === '=') return '⁼';
+  if (ch === '(') return '⁽';
+  if (ch === ')') return '⁾';
+  if (ch === 'n') return 'ⁿ';
+  if (ch === 'i') return 'ⁱ';
+  return '';
+}
+
+function toSubscriptChar(ch: string): string {
+  if (ch === '0') return '₀';
+  if (ch === '1') return '₁';
+  if (ch === '2') return '₂';
+  if (ch === '3') return '₃';
+  if (ch === '4') return '₄';
+  if (ch === '5') return '₅';
+  if (ch === '6') return '₆';
+  if (ch === '7') return '₇';
+  if (ch === '8') return '₈';
+  if (ch === '9') return '₉';
+  if (ch === '+') return '₊';
+  if (ch === '-') return '₋';
+  if (ch === '=') return '₌';
+  if (ch === '(') return '₍';
+  if (ch === ')') return '₎';
+  if (ch === 'a') return 'ₐ';
+  if (ch === 'e') return 'ₑ';
+  if (ch === 'i') return 'ᵢ';
+  if (ch === 'j') return 'ⱼ';
+  if (ch === 'k') return 'ₖ';
+  if (ch === 'n') return 'ₙ';
+  if (ch === 'x') return 'ₓ';
+  return '';
+}
+
+function convertScriptText(inner: string, isSuper: boolean): string {
+  let converted: string = '';
+  for (let i: number = 0; i < inner.length; i++) {
+    const ch: string = inner.charAt(i);
+    const mapped: string = isSuper ? toSuperscriptChar(ch) : toSubscriptChar(ch);
+    if (mapped.length === 0) {
+      return isSuper ? ('^(' + inner + ')') : ('_' + inner);
+    }
+    converted = converted + mapped;
+  }
+  return converted;
+}
+
+function readBracedGroupEnd(src: string, openBraceIdx: number): number {
+  let depth: number = 0;
+  for (let i: number = openBraceIdx; i < src.length; i++) {
+    const c: number = src.charCodeAt(i);
+    if (c === 123) {
+      depth++;
+    } else if (c === 125) {
+      depth--;
+      if (depth === 0) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+export function formatMathExpression(raw: string): string {
+  const trimmed: string = raw.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  if (
+    trimmed.indexOf('\\') < 0 &&
+    trimmed.indexOf('^') < 0 &&
+    trimmed.indexOf('_') < 0 &&
+    trimmed.indexOf('{') < 0
+  ) {
+    return trimmed;
+  }
+  let out: string = '';
+  let i: number = 0;
+  const len: number = trimmed.length;
+  while (i < len) {
+    const ch: string = trimmed.charAt(i);
+    if (ch === '\\' && i + 1 < len) {
+      let end: number = i + 1;
+      if (isAsciiLetter(trimmed.charCodeAt(end))) {
+        while (end < len && isAsciiLetter(trimmed.charCodeAt(end))) {
+          end++;
+        }
+        const cmd: string = trimmed.substring(i + 1, end);
+        if (cmd === 'left' || cmd === 'right' || cmd === 'displaystyle' || cmd === 'limits') {
+          i = end;
+          continue;
+        }
+        if (cmd === 'frac' || cmd === 'dfrac' || cmd === 'tfrac') {
+          let p: number = end;
+          while (p < len && trimmed.charCodeAt(p) === 32) {
+            p++;
+          }
+          if (p < len && trimmed.charCodeAt(p) === 123) {
+            const endNum: number = readBracedGroupEnd(trimmed, p);
+            if (endNum > p) {
+              let q: number = endNum + 1;
+              while (q < len && trimmed.charCodeAt(q) === 32) {
+                q++;
+              }
+              if (q < len && trimmed.charCodeAt(q) === 123) {
+                const endDen: number = readBracedGroupEnd(trimmed, q);
+                if (endDen > q) {
+                  const numStr: string = formatMathExpression(trimmed.substring(p + 1, endNum));
+                  const denStr: string = formatMathExpression(trimmed.substring(q + 1, endDen));
+                  const numFmt: string = numStr.indexOf(' ') >= 0 || numStr.indexOf('+') >= 0 || numStr.indexOf('-') >= 0
+                    ? '(' + numStr + ')'
+                    : numStr;
+                  const denFmt: string = denStr.indexOf(' ') >= 0 || denStr.indexOf('+') >= 0 || denStr.indexOf('-') >= 0
+                    ? '(' + denStr + ')'
+                    : denStr;
+                  out = out + numFmt + '/' + denFmt;
+                  i = endDen + 1;
+                  continue;
+                }
+              }
+            }
+          }
+        }
+        if (cmd === 'sqrt') {
+          let p: number = end;
+          while (p < len && trimmed.charCodeAt(p) === 32) {
+            p++;
+          }
+          if (p < len && trimmed.charCodeAt(p) === 123) {
+            const endArg: number = readBracedGroupEnd(trimmed, p);
+            if (endArg > p) {
+              const inner: string = formatMathExpression(trimmed.substring(p + 1, endArg));
+              out = out + '√(' + inner + ')';
+              i = endArg + 1;
+              continue;
+            }
+          }
+          out = out + '√';
+          i = end;
+          continue;
+        }
+        if (cmd === 'text' || cmd === 'mathrm' || cmd === 'mathbf' || cmd === 'mathbb' || cmd === 'mathit' || cmd === 'operatorname') {
+          let p: number = end;
+          while (p < len && trimmed.charCodeAt(p) === 32) {
+            p++;
+          }
+          if (p < len && trimmed.charCodeAt(p) === 123) {
+            const endArg: number = readBracedGroupEnd(trimmed, p);
+            if (endArg > p) {
+              out = out + trimmed.substring(p + 1, endArg);
+              i = endArg + 1;
+              continue;
+            }
+          }
+          i = end;
+          continue;
+        }
+        const sym: string | undefined = MATH_SYMBOLS.get(cmd);
+        if (sym !== undefined) {
+          out = out + sym;
+        } else {
+          out = out + cmd;
+        }
+        i = end;
+        continue;
+      } else {
+        const nextCh: string = trimmed.charAt(i + 1);
+        if (nextCh === ',' || nextCh === ';' || nextCh === '!' || nextCh === ' ') {
+          out = out + ' ';
+        } else if (nextCh === '\\') {
+          out = out + '\n';
+        } else {
+          out = out + nextCh;
+        }
+        i += 2;
+        continue;
+      }
+    }
+    if ((ch === '^' || ch === '_') && i + 1 < len) {
+      const isSuper: boolean = ch === '^';
+      if (trimmed.charCodeAt(i + 1) === 123) {
+        const endGrp: number = readBracedGroupEnd(trimmed, i + 1);
+        if (endGrp > i + 1) {
+          const inner: string = formatMathExpression(trimmed.substring(i + 2, endGrp));
+          out = out + convertScriptText(inner, isSuper);
+          i = endGrp + 1;
+          continue;
+        }
+      } else {
+        const singleCh: string = trimmed.charAt(i + 1);
+        const mappedSingle: string = isSuper ? toSuperscriptChar(singleCh) : toSubscriptChar(singleCh);
+        if (mappedSingle.length > 0) {
+          out = out + mappedSingle;
+        } else {
+          out = out + ch + singleCh;
+        }
+        i += 2;
+        continue;
+      }
+    }
+    if (ch === '{' || ch === '}') {
+      i += 1;
+      continue;
+    }
+    out = out + ch;
+    i += 1;
+  }
+  return out.trim();
+}
+
+function isLikelyInlineMath(inner: string): boolean {
+  const trimmed: string = inner.trim();
+  if (trimmed.length === 0 || trimmed.length > 160) {
+    return false;
+  }
+  // Ignore plain currency values like "$100" or "$12.50"
+  let allCurrencyChars: boolean = true;
+  for (let i: number = 0; i < trimmed.length; i++) {
+    const ch: string = trimmed.charAt(i);
+    if (!((ch >= '0' && ch <= '9') || ch === '.' || ch === ',' || ch === ' ')) {
+      allCurrencyChars = false;
+      break;
+    }
+  }
+  if (allCurrencyChars) {
+    return false;
+  }
+  return true;
+}
+
 function pushInlineSpan(
   out: InlineSpan[],
   text: string,
@@ -575,7 +934,8 @@ function pushInlineSpan(
   italic: boolean,
   strike: boolean,
   code: boolean,
-  linkUrl: string
+  linkUrl: string,
+  math: boolean = false
 ): void {
   if (text.length === 0) {
     return;
@@ -587,6 +947,7 @@ function pushInlineSpan(
       prev.italic === italic &&
       prev.strike === strike &&
       prev.code === code &&
+      prev.math === math &&
       prev.linkUrl === linkUrl
     ) {
       prev.text = prev.text + text;
@@ -599,15 +960,17 @@ function pushInlineSpan(
   span.italic = italic;
   span.strike = strike;
   span.code = code;
+  span.math = math;
   span.linkUrl = linkUrl;
   out.push(span);
 }
 
 function isInlineTriggerCode(code: number): boolean {
-  // \ (92), ` (96), ! (33), / (47), f (102), [ (91), h (104), * (42), ~ (126)
+  // \ (92), ` (96), $ (36), ! (33), / (47), f (102), [ (91), h (104), * (42), ~ (126)
   return (
     code === 92 ||
     code === 96 ||
+    code === 36 ||
     code === 33 ||
     code === 47 ||
     code === 102 ||
@@ -669,6 +1032,36 @@ function scanInlineSpans(
         i = closeTick + 1;
         plainStart = i;
         continue;
+      }
+    }
+
+    // Inline math $expr$ (ignores $$ and plain currency like $100)
+    if (
+      code === 36 &&
+      i + 2 < len &&
+      text.charCodeAt(i + 1) !== 36 &&
+      text.charCodeAt(i + 1) !== 32 &&
+      text.charCodeAt(i + 1) !== 10
+    ) {
+      let closeDollar: number = text.indexOf('$', i + 1);
+      while (closeDollar > i + 1 && text.charCodeAt(closeDollar - 1) === 92) {
+        closeDollar = text.indexOf('$', closeDollar + 1);
+      }
+      if (
+        closeDollar > i + 1 &&
+        text.charCodeAt(closeDollar - 1) !== 32 &&
+        (closeDollar + 1 >= len || text.charCodeAt(closeDollar + 1) !== 36)
+      ) {
+        const mathRaw: string = text.substring(i + 1, closeDollar);
+        if (mathRaw.indexOf('\n') < 0 && isLikelyInlineMath(mathRaw)) {
+          if (i > plainStart) {
+            pushInlineSpan(out, text.substring(plainStart, i), bold, italic, strike, false, linkUrl);
+          }
+          pushInlineSpan(out, formatMathExpression(mathRaw), bold, italic, strike, false, linkUrl, true);
+          i = closeDollar + 1;
+          plainStart = i;
+          continue;
+        }
       }
     }
 
@@ -1232,7 +1625,28 @@ function flushQuote(buf: string[], blocks: MarkdownBlock[]): void {
   }
 }
 
-function flushList(items: string[], ordered: boolean, startNumber: number, blocks: MarkdownBlock[]): void {
+function countLeadingIndentSpaces(rawLine: string): number {
+  let spaces: number = 0;
+  for (let i: number = 0; i < rawLine.length; i++) {
+    const c: number = rawLine.charCodeAt(i);
+    if (c === 32) {
+      spaces += 1;
+    } else if (c === 9) {
+      spaces += 2;
+    } else {
+      break;
+    }
+  }
+  return spaces;
+}
+
+function flushList(
+  items: string[],
+  levels: number[],
+  ordered: boolean,
+  startNumber: number,
+  blocks: MarkdownBlock[]
+): void {
   if (items.length === 0) {
     return;
   }
@@ -1241,8 +1655,10 @@ function flushList(items: string[], ordered: boolean, startNumber: number, block
   block.ordered = ordered;
   block.startNumber = startNumber;
   block.items = items.slice();
+  block.itemLevels = levels.slice();
   block.text = items.join('\n');
   items.length = 0;
+  levels.length = 0;
   blocks.push(block);
 }
 
@@ -1418,7 +1834,7 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
       return;
     }
     const joinedList: string = listBuf.join('\n');
-    flushList(listBuf, listOrdered, listStartNumber, result.blocks);
+    flushList(listBuf, listLevels, listOrdered, listStartNumber, result.blocks);
     if (joinedList.length > 0 && mayContainInlineMedia(joinedList)) {
       const embeds: MediaEmbedCandidate[] = extractInlineMediaCandidates(joinedList);
       for (let e: number = 0; e < embeds.length; e++) {
@@ -1430,8 +1846,24 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
   const paragraphBuf: string[] = [];
   const quoteBuf: string[] = [];
   const listBuf: string[] = [];
+  const listLevels: number[] = [];
   let listOrdered: boolean = false;
   let listStartNumber: number = 1;
+
+  let inMathBlock: boolean = false;
+  let mathLines: string[] = [];
+
+  const finalizeMathBlock = (): void => {
+    const rawMath: string = mathLines.join('\n').trim();
+    mathLines = [];
+    inMathBlock = false;
+    if (rawMath.length > 0) {
+      const mBlock: MarkdownBlock = new MarkdownBlock();
+      mBlock.type = 'math';
+      mBlock.text = formatMathExpression(rawMath);
+      result.blocks.push(mBlock);
+    }
+  };
 
   let inFence: boolean = false;
   let fenceChar: string = '';
@@ -1578,6 +2010,7 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
     codeBlock.type = 'code';
     codeBlock.language = primaryLang;
     codeBlock.text = content;
+    codeBlock.lineCount = fenceLines.length > 0 ? fenceLines.length : (content.length > 0 ? 1 : 0);
     result.blocks.push(codeBlock);
 
     cleanedLines.push(fenceDelim + fenceLang.trim());
@@ -1609,6 +2042,20 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
       continue;
     }
 
+    if (inMathBlock) {
+      cleanedLines.push(line);
+      copyLines.push(line);
+      if (trimmed === '$$' || trimmed.endsWith('$$')) {
+        if (trimmed.length > 2) {
+          mathLines.push(trimmed.substring(0, trimmed.length - 2).trim());
+        }
+        finalizeMathBlock();
+      } else {
+        mathLines.push(line);
+      }
+      continue;
+    }
+
     if (trimmed.length === 0) {
       flushParagraphWithMedia();
       flushQuote(quoteBuf, result.blocks);
@@ -1628,6 +2075,32 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
     }
 
     const firstCode: number = trimmed.charCodeAt(0);
+
+    // Display math block: $$...$$ (single-line or multi-line)
+    if (firstCode === 36 && trimmed.startsWith('$$')) {
+      flushParagraphWithMedia();
+      flushQuote(quoteBuf, result.blocks);
+      flushListWithMedia();
+      cleanedLines.push(line);
+      copyLines.push(line);
+      if (trimmed.length >= 4 && trimmed.endsWith('$$')) {
+        const inlineDisplay: string = trimmed.substring(2, trimmed.length - 2).trim();
+        if (inlineDisplay.length > 0) {
+          const mBlock: MarkdownBlock = new MarkdownBlock();
+          mBlock.type = 'math';
+          mBlock.text = formatMathExpression(inlineDisplay);
+          result.blocks.push(mBlock);
+        }
+      } else {
+        inMathBlock = true;
+        mathLines = [];
+        const restMath: string = trimmed.substring(2).trim();
+        if (restMath.length > 0) {
+          mathLines.push(restMath);
+        }
+      }
+      continue;
+    }
 
     // Fenced block opening: ``` or ~~~ (including 4+ char nested fences)
     if ((firstCode === 96 && trimmed.startsWith('```')) || (firstCode === 126 && trimmed.startsWith('~~~'))) {
@@ -1793,12 +2266,17 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
     if ((firstCode === 45 || firstCode === 42 || firstCode === 43) && isUnorderedListLine(trimmed)) {
       flushParagraphWithMedia();
       flushQuote(quoteBuf, result.blocks);
-      if (listBuf.length > 0 && listOrdered) {
+      const indentSpaces: number = countLeadingIndentSpaces(line);
+      const itemLevel: number = indentSpaces >= 2 ? 1 : 0;
+      if (listBuf.length > 0 && listOrdered && itemLevel === 0) {
         flushListWithMedia();
       }
-      listOrdered = false;
-      listStartNumber = 1;
+      if (listBuf.length === 0) {
+        listOrdered = false;
+        listStartNumber = 1;
+      }
       listBuf.push(stripListPrefix(trimmed));
+      listLevels.push(itemLevel);
       cleanedLines.push(line);
       copyLines.push(line);
       continue;
@@ -1807,7 +2285,9 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
     if (firstCode >= 48 && firstCode <= 57 && isOrderedListLine(trimmed)) {
       flushParagraphWithMedia();
       flushQuote(quoteBuf, result.blocks);
-      if (listBuf.length > 0 && !listOrdered) {
+      const indentSpaces: number = countLeadingIndentSpaces(line);
+      const itemLevel: number = indentSpaces >= 2 ? 1 : 0;
+      if (listBuf.length > 0 && !listOrdered && itemLevel === 0) {
         flushListWithMedia();
       }
       if (listBuf.length === 0) {
@@ -1815,6 +2295,7 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
         listStartNumber = extractOrderedListNumber(trimmed);
       }
       listBuf.push(stripListPrefix(trimmed));
+      listLevels.push(itemLevel);
       cleanedLines.push(line);
       copyLines.push(line);
       continue;
@@ -1829,6 +2310,9 @@ export function parseAssistantMarkdown(rawText: string): ParsedAssistant {
 
   if (inFence) {
     finalizeFence(false);
+  }
+  if (inMathBlock) {
+    finalizeMathBlock();
   }
   flushParagraphWithMedia();
   flushQuote(quoteBuf, result.blocks);

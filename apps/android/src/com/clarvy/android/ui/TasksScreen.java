@@ -117,6 +117,9 @@ public final class TasksScreen extends FrameLayout {
     private FrameLayout backBtn;
     private ImageView backIcon;
     private TextView topTitleTv;
+    private LinearLayout topActionsRow;
+    private FrameLayout refreshBtn;
+    private ImageView refreshIcon;
     private TextView newReminderBtn;
     private View topBarDivider;
 
@@ -191,11 +194,40 @@ public final class TasksScreen extends FrameLayout {
         titleLp.gravity = Gravity.CENTER;
         topBarRow.addView(topTitleTv, titleLp);
 
-        // Right: "+ 新建提醒" button
+        // Right: Manual refresh icon button (bypasses 15s auto-throttle) + "+ 新建提醒" primary button
+        topActionsRow = new LinearLayout(ctx);
+        topActionsRow.setOrientation(LinearLayout.HORIZONTAL);
+        topActionsRow.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout.LayoutParams actionsLp = new FrameLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        actionsLp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
+        actionsLp.rightMargin = dp(10);
+        topBarRow.addView(topActionsRow, actionsLp);
+
+        refreshBtn = new FrameLayout(ctx);
+        refreshBtn.setContentDescription("手动刷新");
+        refreshBtn.setClickable(true);
+        refreshBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                forceRefresh();
+            }
+        });
+        LinearLayout.LayoutParams refLp = new LinearLayout.LayoutParams(dp(36), dp(36));
+        refLp.rightMargin = dp(6);
+        topActionsRow.addView(refreshBtn, refLp);
+
+        refreshIcon = new ImageView(ctx);
+        refreshIcon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        FrameLayout.LayoutParams riLp = new FrameLayout.LayoutParams(dp(18), dp(18));
+        riLp.gravity = Gravity.CENTER;
+        refreshBtn.addView(refreshIcon, riLp);
+
         newReminderBtn = new TextView(ctx);
         newReminderBtn.setText("+ 新建提醒");
-        newReminderBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        newReminderBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        newReminderBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        newReminderBtn.setTypeface(ThemePalette.FONT_SANS_BOLD);
         newReminderBtn.setGravity(Gravity.CENTER);
         newReminderBtn.setSingleLine(true);
         newReminderBtn.setPadding(dp(11), dp(6), dp(11), dp(6));
@@ -207,11 +239,8 @@ public final class TasksScreen extends FrameLayout {
                 showCreateReminderSheet();
             }
         });
-        FrameLayout.LayoutParams addLp = new FrameLayout.LayoutParams(
-                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        addLp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
-        addLp.rightMargin = dp(12);
-        topBarRow.addView(newReminderBtn, addLp);
+        topActionsRow.addView(newReminderBtn, new LinearLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
 
         topBarDivider = new View(ctx);
         topBarWrapper.addView(topBarDivider, new LinearLayout.LayoutParams(
@@ -287,12 +316,23 @@ public final class TasksScreen extends FrameLayout {
         backIcon.setImageDrawable(new VectorIconDrawable(VectorIconDrawable.ICON_BACK, palette.fg, dp(1.9f)));
         topTitleTv.setTextColor(palette.fg);
 
-        newReminderBtn.setTextColor(palette.accent);
+        refreshBtn.setBackground(ThemePalette.rippleRounded(palette.hover, palette.border, 1, dp(999), palette.active));
+        refreshIcon.setImageDrawable(new VectorIconDrawable(VectorIconDrawable.ICON_REFRESH, palette.muted, dp(1.8f)));
+
+        newReminderBtn.setTextColor(palette.primaryFg);
         newReminderBtn.setBackground(ThemePalette.rippleRounded(
-                palette.accentSoft, 0, 0, dp(999), palette.accentSoft));
+                palette.primary, 0, 0, dp(999), palette.active));
 
         updateSegmentStyles();
         renderActiveSection();
+    }
+
+    public void forceRefresh() {
+        lastPendingFetchMs = 0L;
+        lastRemindersFetchMs = 0L;
+        loadPendingDecisions(true);
+        loadReminders(true);
+        showToast("正在刷新…");
     }
 
     public void applyWindowInsets(int topInset, int bottomInset) {
@@ -778,13 +818,41 @@ public final class TasksScreen extends FrameLayout {
         swLp.leftMargin = dp(8);
         topRow.addView(toggle, swLp);
 
+        // Subtitle: next run + last run status (human-readable, zero raw cron)
+        String metaSummary = formatReminderExecutionMeta(job);
+        if (!metaSummary.isEmpty()) {
+            LinearLayout metaRow = new LinearLayout(ctx);
+            metaRow.setOrientation(LinearLayout.HORIZONTAL);
+            metaRow.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams mrLp = new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            mrLp.topMargin = dp(6);
+            card.addView(metaRow, mrLp);
+
+            View statusDot = new View(ctx);
+            int dotColor = resolveLastRunDotColor(job);
+            statusDot.setBackground(ThemePalette.circle(dotColor, 0, 0));
+            LinearLayout.LayoutParams sdLp = new LinearLayout.LayoutParams(dp(6), dp(6));
+            sdLp.rightMargin = dp(6);
+            metaRow.addView(statusDot, sdLp);
+
+            TextView metaTv = new TextView(ctx);
+            metaTv.setText(metaSummary);
+            metaTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            metaTv.setTextColor(palette.faint);
+            metaTv.setSingleLine(true);
+            metaTv.setEllipsize(TextUtils.TruncateAt.END);
+            ThemePalette.applyTnum(metaTv);
+            metaRow.addView(metaTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+        }
+
         // Reminder content
         String contentText = resolveReminderContent(job);
         TextView contentTv = new TextView(ctx);
         contentTv.setText(contentText);
-        contentTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        contentTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         contentTv.setTextColor(job.enabled ? palette.muted : palette.faint);
-        contentTv.setLineSpacing(0f, 1.45f);
+        contentTv.setLineSpacing(0f, 1.48f);
         contentTv.setMaxLines(4);
         contentTv.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
@@ -792,7 +860,14 @@ public final class TasksScreen extends FrameLayout {
         cLp.topMargin = dp(8);
         card.addView(contentTv, cLp);
 
-        // Bottom subtle row: Delete button on right
+        // Subtle divider before bottom actions (.oc-surface-card footer)
+        View footerDiv = new View(ctx);
+        footerDiv.setBackgroundColor(palette.border);
+        LinearLayout.LayoutParams fdLp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 1);
+        fdLp.topMargin = dp(10);
+        card.addView(footerDiv, fdLp);
+
+        // Bottom row: lightweight "试运行" + "删除"
         LinearLayout bottomRow = new LinearLayout(ctx);
         bottomRow.setOrientation(LinearLayout.HORIZONTAL);
         bottomRow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
@@ -801,12 +876,76 @@ public final class TasksScreen extends FrameLayout {
         bLp.topMargin = dp(10);
         card.addView(bottomRow, bLp);
 
+        final boolean isRunningNow = busyIds.contains("run:" + job.id);
+        final LinearLayout testRunBtn = new LinearLayout(ctx);
+        testRunBtn.setOrientation(LinearLayout.HORIZONTAL);
+        testRunBtn.setGravity(Gravity.CENTER_VERTICAL);
+        testRunBtn.setPadding(dp(10), dp(6), dp(11), dp(6));
+        testRunBtn.setBackground(ThemePalette.rippleRounded(
+                palette.surface, palette.borderStrong, 1, dp(8), palette.active));
+        testRunBtn.setEnabled(!isRunningNow);
+        testRunBtn.setAlpha(isRunningNow ? 0.55f : 1f);
+        testRunBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (api == null || isEmpty(job.id)) {
+                    return;
+                }
+                ThemePalette.hapticConfirm(v);
+                final String busyKey = "run:" + job.id;
+                busyIds.add(busyKey);
+                renderActiveSection();
+                api.runCronJobNow(job.id, new ClarvyApiClient.Callback<Boolean>() {
+                    @Override
+                    public void onSuccess(Boolean ok) {
+                        runOnUi(new Runnable() {
+                            @Override
+                            public void run() {
+                                busyIds.remove(busyKey);
+                                showToast("已触发试运行");
+                                loadReminders(true);
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void onError(final int statusCode, final String code, final String message) {
+                        runOnUi(new Runnable() {
+                            @Override
+                            public void run() {
+                                busyIds.remove(busyKey);
+                                renderActiveSection();
+                                showToast(HumanCopy.friendlyError(statusCode, code, message));
+                            }
+                        });
+                    }
+                });
+            }
+        });
+        LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        trLp.rightMargin = dp(8);
+        bottomRow.addView(testRunBtn, trLp);
+
+        ImageView playIv = new ImageView(ctx);
+        playIv.setImageDrawable(new VectorIconDrawable(VectorIconDrawable.ICON_PLAY, palette.muted, dp(1.6f)));
+        LinearLayout.LayoutParams piLp = new LinearLayout.LayoutParams(dp(12), dp(12));
+        piLp.rightMargin = dp(5);
+        testRunBtn.addView(playIv, piLp);
+
+        TextView testRunTv = new TextView(ctx);
+        testRunTv.setText(isRunningNow ? "运行中…" : "试运行");
+        testRunTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        testRunTv.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
+        testRunTv.setTextColor(palette.fg);
+        testRunBtn.addView(testRunTv);
+
         TextView deleteBtn = new TextView(ctx);
         deleteBtn.setText("删除");
-        deleteBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        deleteBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         deleteBtn.setTextColor(palette.danger);
         deleteBtn.setGravity(Gravity.CENTER);
-        deleteBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        deleteBtn.setPadding(dp(11), dp(6), dp(11), dp(6));
         deleteBtn.setBackground(ThemePalette.rippleRounded(
                 palette.dangerSoft, 0, 0, dp(8), palette.dangerSoft));
         deleteBtn.setOnClickListener(new OnClickListener() {
@@ -819,6 +958,59 @@ public final class TasksScreen extends FrameLayout {
         bottomRow.addView(deleteBtn);
 
         return card;
+    }
+
+    private String formatReminderExecutionMeta(Models.CronJob job) {
+        if (job == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        if (job.nextRunAt > 0L && job.enabled) {
+            long nextMs = job.nextRunAt < 100000000000L ? (job.nextRunAt * 1000L) : job.nextRunAt;
+            SimpleDateFormat fmt = MONTH_DAY_TIME_FMT.get();
+            if (fmt != null) {
+                sb.append("下次：").append(fmt.format(new Date(nextMs)));
+            }
+        }
+        String lastLabel = "";
+        String rawStatus = job.lastStatus != null ? job.lastStatus.trim().toLowerCase(Locale.US) : "";
+        if ("ok".equals(rawStatus) || "success".equals(rawStatus) || "succeeded".equals(rawStatus)
+                || "completed".equals(rawStatus) || "done".equals(rawStatus)) {
+            lastLabel = "上次执行成功";
+        } else if ("failed".equals(rawStatus) || "error".equals(rawStatus)) {
+            lastLabel = "上次执行失败";
+        } else if ("timeout".equals(rawStatus) || "timed_out".equals(rawStatus)) {
+            lastLabel = "上次执行超时";
+        } else if ("running".equals(rawStatus) || "in_progress".equals(rawStatus)) {
+            lastLabel = "正在执行";
+        } else if (job.lastRunAt > 0L) {
+            lastLabel = "上次已执行";
+        } else {
+            lastLabel = "暂未执行";
+        }
+        if (sb.length() > 0) {
+            sb.append(" · ");
+        }
+        sb.append(lastLabel);
+        return sb.toString();
+    }
+
+    private int resolveLastRunDotColor(Models.CronJob job) {
+        if (job == null) {
+            return palette.faint;
+        }
+        String rawStatus = job.lastStatus != null ? job.lastStatus.trim().toLowerCase(Locale.US) : "";
+        if ("ok".equals(rawStatus) || "success".equals(rawStatus) || "succeeded".equals(rawStatus)
+                || "completed".equals(rawStatus) || "done".equals(rawStatus)) {
+            return palette.success;
+        }
+        if ("failed".equals(rawStatus) || "error".equals(rawStatus) || "timeout".equals(rawStatus)) {
+            return palette.danger;
+        }
+        if ("running".equals(rawStatus) || "in_progress".equals(rawStatus)) {
+            return palette.accent;
+        }
+        return job.enabled ? palette.faint : palette.borderStrong;
     }
 
     private String resolveReminderContent(Models.CronJob job) {
@@ -1686,10 +1878,10 @@ public final class TasksScreen extends FrameLayout {
                 new int[] {}
         };
         sw.setThumbTintList(new ColorStateList(states, new int[] {
-                palette.accent, palette.faint
+                0xFFFFFFFF, 0xFFFFFFFF
         }));
         sw.setTrackTintList(new ColorStateList(states, new int[] {
-                palette.accentSoft, palette.borderStrong
+                palette.accent, palette.borderStrong
         }));
     }
 
@@ -1738,6 +1930,8 @@ public final class TasksScreen extends FrameLayout {
         static final int ICON_BELL = 3;
         static final int ICON_CHECK_CIRCLE = 4;
         static final int ICON_CHEVRON_RIGHT = 5;
+        static final int ICON_REFRESH = 6;
+        static final int ICON_PLAY = 7;
 
         private final int kind;
         private final Paint paint;
@@ -1804,6 +1998,19 @@ public final class TasksScreen extends FrameLayout {
                 canvas.drawPath(path, paint);
                 tempRect.set(ox + 9.8f * sx, oy + 17.2f * sy, ox + 14.2f * sx, oy + 20.4f * sy);
                 canvas.drawArc(tempRect, 0f, 180f, false, paint);
+            } else if (kind == ICON_REFRESH) {
+                tempRect.set(ox + 4.8f * sx, oy + 4.8f * sy, ox + 19.2f * sx, oy + 19.2f * sy);
+                canvas.drawArc(tempRect, -45f, 290f, false, paint);
+                path.moveTo(ox + 16.5f * sx, oy + 4.5f * sy);
+                path.lineTo(ox + 18.6f * sx, oy + 7.8f * sy);
+                path.lineTo(ox + 14.8f * sx, oy + 8.4f * sy);
+                canvas.drawPath(path, paint);
+            } else if (kind == ICON_PLAY) {
+                path.moveTo(ox + 7.5f * sx, oy + 5.2f * sy);
+                path.lineTo(ox + 18.5f * sx, oy + 12f * sy);
+                path.lineTo(ox + 7.5f * sx, oy + 18.8f * sy);
+                path.close();
+                canvas.drawPath(path, paint);
             }
         }
 

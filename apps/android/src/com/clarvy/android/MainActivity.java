@@ -142,6 +142,10 @@ public class MainActivity extends Activity {
     private LinearLayout pendingBanner;
     private View pendingBannerDot;
     private TextView pendingBannerText;
+    private LinearLayout offlineBanner;
+    private View offlineBannerDot;
+    private TextView offlineBannerText;
+    private boolean connectionDisconnected = false;
 
     // Content Screens (PAGE_CHAT + 3 Fullscreen Secondary Pages)
     private FrameLayout contentContainer;
@@ -590,6 +594,7 @@ public class MainActivity extends Activity {
             drawer.applyWindowInsets(lastTopInset, lastNavBottomInset);
         }
         if (chatScreen != null) {
+            chatScreen.setTopInset(lastTopInset);
             chatScreen.setBottomNavInset(screenBottomInset);
         }
         if (tasksScreen != null) {
@@ -608,6 +613,12 @@ public class MainActivity extends Activity {
         super.onConfigurationChanged(newConfig);
         if ("system".equals(store.getThemeMode())) {
             applyCurrentTheme();
+        }
+        if (drawer != null) {
+            drawer.onViewportChanged();
+        }
+        if (chatScreen != null) {
+            chatScreen.onViewportChanged();
         }
     }
 
@@ -887,6 +898,11 @@ public class MainActivity extends Activity {
                 String safePath = (path != null && !path.trim().isEmpty()) ? path.trim() : "/";
                 String safeTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "交互视图";
                 openExploreRoute(safePath, safeTitle);
+            }
+
+            @Override
+            public void onOpenBrowserHandoff(String url, String title) {
+                openBrowserHandoff(url, title);
             }
         });
         chatScreen.setImageLoader(authImageLoader);
@@ -1261,6 +1277,49 @@ public class MainActivity extends Activity {
         pendingBannerText.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
         pendingBanner.addView(pendingBannerText, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        // Soft .oc-status-banner gray-amber offline reconnect bar (visible on DISCONNECTED, auto-hides on READY)
+        offlineBanner = new LinearLayout(this);
+        offlineBanner.setOrientation(LinearLayout.HORIZONTAL);
+        offlineBanner.setGravity(Gravity.CENTER_VERTICAL);
+        offlineBanner.setClickable(true);
+        offlineBanner.setVisibility(View.GONE);
+        offlineBanner.setPadding(ThemePalette.dp(this, 14), ThemePalette.dp(this, 8),
+                ThemePalette.dp(this, 14), ThemePalette.dp(this, 8));
+        offlineBanner.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                if (offlineBannerText != null) {
+                    offlineBannerText.setText("正在重新连接…");
+                }
+                if (stream != null) {
+                    stream.connect();
+                }
+            }
+        });
+        LinearLayout.LayoutParams obLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        obLp.leftMargin = ThemePalette.dp(this, 12);
+        obLp.rightMargin = ThemePalette.dp(this, 12);
+        obLp.topMargin = ThemePalette.dp(this, 6);
+        obLp.bottomMargin = ThemePalette.dp(this, 2);
+        workspaceColumn.addView(offlineBanner, obLp);
+
+        offlineBannerDot = new View(this);
+        LinearLayout.LayoutParams odLp = new LinearLayout.LayoutParams(
+                ThemePalette.dp(this, 7), ThemePalette.dp(this, 7));
+        odLp.rightMargin = ThemePalette.dp(this, 8);
+        offlineBanner.addView(offlineBannerDot, odLp);
+
+        offlineBannerText = new TextView(this);
+        offlineBannerText.setText("连接已断开 · 点击立即重连");
+        offlineBannerText.setSingleLine(true);
+        offlineBannerText.setEllipsize(TextUtils.TruncateAt.END);
+        offlineBannerText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        offlineBannerText.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
+        offlineBanner.addView(offlineBannerText, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
     }
 
     private void applyCurrentTheme() {
@@ -1296,8 +1355,16 @@ public class MainActivity extends Activity {
         pendingBannerDot.setBackground(ThemePalette.circle(palette.warning, 0, 0));
         pendingBannerText.setTextColor(palette.warning);
 
+        if (offlineBanner != null && offlineBannerDot != null && offlineBannerText != null) {
+            offlineBanner.setBackground(ThemePalette.rippleRounded(
+                    palette.warningBannerBg, palette.warningBannerBorder, stroke1, rMd, palette.active));
+            offlineBannerDot.setBackground(ThemePalette.circle(palette.warning, 0, 0));
+            offlineBannerText.setTextColor(palette.warning);
+        }
+
         updateMenuRunningDot();
         updatePendingIndicators();
+        updateOfflineBannerVisibility();
 
         if (chatScreen != null) chatScreen.applyTheme(palette);
         if (tasksScreen != null) tasksScreen.applyTheme(palette);
@@ -1330,6 +1397,7 @@ public class MainActivity extends Activity {
 
         updateChatTopBarState();
         updatePendingIndicators();
+        updateOfflineBannerVisibility();
         applyWindowInsetsToCurrentUi(lastTopInset, lastNavBottomInset, lastImeBottomInset);
 
         if (page == PAGE_REMINDERS && tasksScreen != null) {
@@ -1359,6 +1427,29 @@ public class MainActivity extends Activity {
         if (workbenchScreen != null) {
             workbenchInitialized = true;
             workbenchScreen.openRoute(path, title);
+        }
+    }
+
+    private void openBrowserHandoff(String url, String title) {
+        navigateToPage(PAGE_EXPLORE);
+        if (workbenchScreen != null) {
+            workbenchInitialized = true;
+            String safeTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "接管浏览器";
+            workbenchScreen.openTakeoverUrl(url, safeTitle);
+        }
+    }
+
+    private void updateOfflineBannerVisibility() {
+        if (offlineBanner == null) {
+            return;
+        }
+        if (activePage == PAGE_CHAT && connectionDisconnected) {
+            if (offlineBannerText != null) {
+                offlineBannerText.setText("连接已断开 · 点击立即重连");
+            }
+            offlineBanner.setVisibility(View.VISIBLE);
+        } else {
+            offlineBanner.setVisibility(View.GONE);
         }
     }
 
@@ -1419,6 +1510,8 @@ public class MainActivity extends Activity {
         stream.setListener(new ChatStreamController.Listener() {
             @Override
             public void onConnectionStateChanged(ChatStreamController.ConnectionState state, String detail) {
+                connectionDisconnected = (state == ChatStreamController.ConnectionState.DISCONNECTED);
+                updateOfflineBannerVisibility();
                 if (chatScreen != null) {
                     if (state == ChatStreamController.ConnectionState.COLD_START) {
                         chatScreen.setStageStatus("cold_start", HumanCopy.stageStatus("cold_start", detail));

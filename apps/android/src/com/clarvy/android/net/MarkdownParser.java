@@ -401,7 +401,7 @@ public final class MarkdownParser {
                     parseOptionsJsonObject(obj, out.optionGroups);
                     return FENCE_HANDLED_STRIP;
                 }
-                uiType = type;
+                uiType = normalizeUiCardType(type);
                 title = obj.optString("title", "").trim();
             } catch (Exception ignored) {
                 // Never degrade ```ui blocks into raw JSON code blocks
@@ -764,7 +764,51 @@ public final class MarkdownParser {
                 continue;
             }
 
-            // List (unordered or ordered)
+            // Standalone display math block: $$...$$ (single-line or multi-line)
+            if (trimmed.startsWith("$$")) {
+                flushParagraph(paragraph, blocks);
+                StringBuilder mathBuf = new StringBuilder();
+                if (trimmed.length() > 4 && trimmed.endsWith("$$")) {
+                    mathBuf.append(trimmed.substring(2, trimmed.length() - 2).trim());
+                    idx++;
+                } else {
+                    String afterOpen = trimmed.substring(2).trim();
+                    if (afterOpen.length() > 0) {
+                        mathBuf.append(afterOpen);
+                    }
+                    idx++;
+                    while (idx < n) {
+                        String mLine = proseLines.get(idx);
+                        String mTrim = mLine.trim();
+                        if (mTrim.equals("$$")) {
+                            idx++;
+                            break;
+                        }
+                        if (mTrim.endsWith("$$")) {
+                            String beforeClose = mTrim.substring(0, mTrim.length() - 2).trim();
+                            if (beforeClose.length() > 0) {
+                                if (mathBuf.length() > 0) mathBuf.append('\n');
+                                mathBuf.append(beforeClose);
+                            }
+                            idx++;
+                            break;
+                        }
+                        if (mathBuf.length() > 0) mathBuf.append('\n');
+                        mathBuf.append(mTrim);
+                        idx++;
+                    }
+                }
+                String formattedMath = formatMathExpression(mathBuf.toString());
+                if (formattedMath.length() > 0) {
+                    Models.MarkdownBlock mathBlock = new Models.MarkdownBlock();
+                    mathBlock.type = "math";
+                    mathBlock.text = formattedMath;
+                    blocks.add(mathBlock);
+                }
+                continue;
+            }
+
+            // List (unordered or ordered, supporting 2-level nested indentation)
             ListItemMatch firstListItem = parseListItem(line);
             if (firstListItem != null) {
                 flushParagraph(paragraph, blocks);
@@ -775,11 +819,15 @@ public final class MarkdownParser {
                 StringBuilder joined = new StringBuilder();
                 while (idx < n) {
                     ListItemMatch item = parseListItem(proseLines.get(idx));
-                    if (item == null || item.ordered != block.ordered) {
+                    if (item == null) {
+                        break;
+                    }
+                    if (item.level == 0 && item.ordered != block.ordered) {
                         break;
                     }
                     String cleanedItem = extractInlineMediaFromText(item.text, block.inlineMedia);
                     block.items.add(cleanedItem);
+                    block.itemLevels.add(Integer.valueOf(item.level));
                     if (joined.length() > 0) {
                         joined.append('\n');
                     }
@@ -1358,15 +1406,376 @@ public final class MarkdownParser {
         return count >= 3;
     }
 
+    public static String normalizeUiCardType(String rawType) {
+        if (rawType == null) {
+            return "";
+        }
+        String t = rawType.trim().toLowerCase(Locale.US);
+        if ("browser_takeover".equals(t)
+                || "browser_login".equals(t)
+                || "live_browser".equals(t)
+                || "takeover".equals(t)
+                || "browser-handoff".equals(t)
+                || "browserhandoff".equals(t)) {
+            return "browser_handoff";
+        }
+        return t;
+    }
+
+    /**
+     * Cleanly formats LaTeX math expressions (greek letters, operators, fractions,
+     * square roots, superscripts/subscripts) without regex overhead.
+     */
+    public static String formatMathExpression(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String s = raw.trim();
+        if (s.length() == 0) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder(s.length() + 16);
+        int i = 0;
+        int n = s.length();
+        while (i < n) {
+            char c = s.charAt(i);
+            if (c == '\\' && i + 1 < n) {
+                char next = s.charAt(i + 1);
+                if (next == '\\') {
+                    out.append('\n');
+                    i += 2;
+                    continue;
+                }
+                if (next == ',' || next == ';' || next == ':' || next == ' ') {
+                    out.append(' ');
+                    i += 2;
+                    continue;
+                }
+                if (next == '!') {
+                    i += 2;
+                    continue;
+                }
+                if (next == '{' || next == '}' || next == '%' || next == '$' || next == '_') {
+                    out.append(next);
+                    i += 2;
+                    continue;
+                }
+                int cmdStart = i + 1;
+                int cmdEnd = cmdStart;
+                while (cmdEnd < n) {
+                    char ch = s.charAt(cmdEnd);
+                    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
+                        cmdEnd++;
+                    } else {
+                        break;
+                    }
+                }
+                if (cmdEnd > cmdStart) {
+                    String cmd = s.substring(cmdStart, cmdEnd);
+                    if ("frac".equals(cmd) || "dfrac".equals(cmd) || "tfrac".equals(cmd)) {
+                        int[] numRange = extractBraceGroup(s, cmdEnd);
+                        if (numRange != null) {
+                            int[] denRange = extractBraceGroup(s, numRange[1]);
+                            if (denRange != null) {
+                                String num = formatMathExpression(s.substring(numRange[0] + 1, numRange[1] - 1));
+                                String den = formatMathExpression(s.substring(denRange[0] + 1, denRange[1] - 1));
+                                out.append(needsMathParens(num) ? ("(" + num + ")") : num)
+                                        .append(" / ")
+                                        .append(needsMathParens(den) ? ("(" + den + ")") : den);
+                                i = denRange[1];
+                                continue;
+                            }
+                        }
+                    }
+                    if ("sqrt".equals(cmd)) {
+                        int[] argRange = extractBraceGroup(s, cmdEnd);
+                        if (argRange != null) {
+                            String inner = formatMathExpression(s.substring(argRange[0] + 1, argRange[1] - 1));
+                            out.append("√(").append(inner).append(')');
+                            i = argRange[1];
+                            continue;
+                        }
+                        out.append('√');
+                        i = cmdEnd;
+                        continue;
+                    }
+                    if ("text".equals(cmd) || "mathrm".equals(cmd) || "mathbf".equals(cmd)
+                            || "mathit".equals(cmd) || "operatorname".equals(cmd) || "boldsymbol".equals(cmd)) {
+                        int[] argRange = extractBraceGroup(s, cmdEnd);
+                        if (argRange != null) {
+                            out.append(s.substring(argRange[0] + 1, argRange[1] - 1));
+                            i = argRange[1];
+                            continue;
+                        }
+                    }
+                    if ("left".equals(cmd) || "right".equals(cmd) || "displaystyle".equals(cmd)
+                            || "limits".equals(cmd) || "nolimits".equals(cmd)) {
+                        i = cmdEnd;
+                        continue;
+                    }
+                    String sym = mapLatexSymbol(cmd);
+                    if (sym != null) {
+                        out.append(sym);
+                        i = cmdEnd;
+                        continue;
+                    }
+                    out.append(cmd);
+                    i = cmdEnd;
+                    continue;
+                }
+            }
+            if ((c == '^' || c == '_') && i + 1 < n) {
+                boolean isSup = (c == '^');
+                int[] grp = extractBraceGroup(s, i + 1);
+                if (grp != null && grp[0] == i + 1) {
+                    String inner = formatMathExpression(s.substring(grp[0] + 1, grp[1] - 1));
+                    String converted = convertMathScript(inner, isSup);
+                    if (converted != null) {
+                        out.append(converted);
+                    } else {
+                        out.append(c).append('(').append(inner).append(')');
+                    }
+                    i = grp[1];
+                    continue;
+                }
+                char single = s.charAt(i + 1);
+                String converted = convertMathScript(String.valueOf(single), isSup);
+                if (converted != null) {
+                    out.append(converted);
+                    i += 2;
+                    continue;
+                }
+            }
+            if (c == '{' || c == '}') {
+                i++;
+                continue;
+            }
+            out.append(c);
+            i++;
+        }
+        return collapseMathSpaces(out.toString());
+    }
+
+    private static int[] extractBraceGroup(String s, int from) {
+        int n = s.length();
+        int p = from;
+        while (p < n && s.charAt(p) == ' ') {
+            p++;
+        }
+        if (p >= n || s.charAt(p) != '{') {
+            return null;
+        }
+        int depth = 0;
+        for (int i = p; i < n; i++) {
+            char ch = s.charAt(i);
+            if (ch == '\\' && i + 1 < n) {
+                i++;
+                continue;
+            }
+            if (ch == '{') {
+                depth++;
+            } else if (ch == '}') {
+                depth--;
+                if (depth == 0) {
+                    return new int[] { p, i + 1 };
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean needsMathParens(String expr) {
+        for (int i = 0; i < expr.length(); i++) {
+            char c = expr.charAt(i);
+            if (c == '+' || c == '-' || c == ' ' || c == '/') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String convertMathScript(String text, boolean superscript) {
+        if (text == null || text.length() == 0) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char mapped = superscript ? toSuperscriptChar(text.charAt(i)) : toSubscriptChar(text.charAt(i));
+            if (mapped == 0) {
+                return null;
+            }
+            sb.append(mapped);
+        }
+        return sb.toString();
+    }
+
+    private static char toSuperscriptChar(char c) {
+        switch (c) {
+            case '0': return '⁰';
+            case '1': return '¹';
+            case '2': return '²';
+            case '3': return '³';
+            case '4': return '⁴';
+            case '5': return '⁵';
+            case '6': return '⁶';
+            case '7': return '⁷';
+            case '8': return '⁸';
+            case '9': return '⁹';
+            case '+': return '⁺';
+            case '-': return '⁻';
+            case '=': return '⁼';
+            case '(': return '⁽';
+            case ')': return '⁾';
+            case 'n': return 'ⁿ';
+            case 'i': return 'ⁱ';
+            default: return 0;
+        }
+    }
+
+    private static char toSubscriptChar(char c) {
+        switch (c) {
+            case '0': return '₀';
+            case '1': return '₁';
+            case '2': return '₂';
+            case '3': return '₃';
+            case '4': return '₄';
+            case '5': return '₅';
+            case '6': return '₆';
+            case '7': return '₇';
+            case '8': return '₈';
+            case '9': return '₉';
+            case '+': return '₊';
+            case '-': return '₋';
+            case '=': return '₌';
+            case '(': return '₍';
+            case ')': return '₎';
+            case 'a': return 'ₐ';
+            case 'e': return 'ₑ';
+            case 'i': return 'ᵢ';
+            case 'j': return 'ⱼ';
+            case 'k': return 'ₖ';
+            case 'm': return 'ₘ';
+            case 'n': return 'ₙ';
+            case 'o': return 'ₒ';
+            case 'p': return 'ₚ';
+            case 'r': return 'ᵣ';
+            case 's': return 'ₛ';
+            case 't': return 'ₜ';
+            case 'x': return 'ₓ';
+            default: return 0;
+        }
+    }
+
+    private static String mapLatexSymbol(String cmd) {
+        switch (cmd) {
+            case "alpha": return "α";
+            case "beta": return "β";
+            case "gamma": return "γ";
+            case "delta": return "δ";
+            case "epsilon":
+            case "varepsilon": return "ε";
+            case "zeta": return "ζ";
+            case "eta": return "η";
+            case "theta":
+            case "vartheta": return "θ";
+            case "iota": return "ι";
+            case "kappa": return "κ";
+            case "lambda": return "λ";
+            case "mu": return "μ";
+            case "nu": return "ν";
+            case "xi": return "ξ";
+            case "pi": return "π";
+            case "rho": return "ρ";
+            case "sigma": return "σ";
+            case "tau": return "τ";
+            case "phi":
+            case "varphi": return "φ";
+            case "chi": return "χ";
+            case "psi": return "ψ";
+            case "omega": return "ω";
+            case "Gamma": return "Γ";
+            case "Delta": return "Δ";
+            case "Theta": return "Θ";
+            case "Lambda": return "Λ";
+            case "Pi": return "Π";
+            case "Sigma": return "Σ";
+            case "Phi": return "Φ";
+            case "Psi": return "Ψ";
+            case "Omega": return "Ω";
+            case "le":
+            case "leq": return " ≤ ";
+            case "ge":
+            case "geq": return " ≥ ";
+            case "ne":
+            case "neq": return " ≠ ";
+            case "approx": return " ≈ ";
+            case "equiv": return " ≡ ";
+            case "sim": return " ∼ ";
+            case "times": return " × ";
+            case "cdot": return " · ";
+            case "div": return " ÷ ";
+            case "pm": return " ± ";
+            case "mp": return " ∓ ";
+            case "to":
+            case "rightarrow": return " → ";
+            case "leftarrow": return " ← ";
+            case "leftrightarrow": return " ↔ ";
+            case "Rightarrow": return " ⇒ ";
+            case "Leftarrow": return " ⇐ ";
+            case "Leftrightarrow": return " ⇔ ";
+            case "infty": return "∞";
+            case "sum": return "∑";
+            case "prod": return "∏";
+            case "int": return "∫";
+            case "partial": return "∂";
+            case "nabla": return "∇";
+            case "in": return " ∈ ";
+            case "notin": return " ∉ ";
+            case "subset": return " ⊂ ";
+            case "subseteq": return " ⊆ ";
+            case "cup": return " ∪ ";
+            case "cap": return " ∩ ";
+            case "forall": return "∀";
+            case "exists": return "∃";
+            case "emptyset": return "∅";
+            case "dots":
+            case "ldots":
+            case "cdots": return "…";
+            case "quad": return "  ";
+            case "qquad": return "    ";
+            default: return null;
+        }
+    }
+
+    private static String collapseMathSpaces(String s) {
+        StringBuilder sb = new StringBuilder(s.length());
+        boolean prevSpace = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == ' ' || c == '\t') {
+                if (!prevSpace) {
+                    sb.append(' ');
+                    prevSpace = true;
+                }
+            } else {
+                sb.append(c);
+                prevSpace = false;
+            }
+        }
+        return sb.toString().trim();
+    }
+
     private static final class ListItemMatch {
         final String text;
         final boolean ordered;
         final int number;
+        final int level;
 
-        ListItemMatch(String text, boolean ordered, int number) {
+        ListItemMatch(String text, boolean ordered, int number, int level) {
             this.text = text;
             this.ordered = ordered;
             this.number = number;
+            this.level = level;
         }
     }
 
@@ -1375,24 +1784,36 @@ public final class MarkdownParser {
             return null;
         }
         int indent = 0;
-        while (indent < line.length() && indent < 4 && line.charAt(indent) == ' ') {
-            indent++;
+        int visualIndent = 0;
+        int n = line.length();
+        while (indent < n && visualIndent < 8) {
+            char ch = line.charAt(indent);
+            if (ch == ' ') {
+                indent++;
+                visualIndent++;
+            } else if (ch == '\t') {
+                indent++;
+                visualIndent += 4;
+            } else {
+                break;
+            }
         }
-        if (indent >= line.length()) {
+        if (indent >= n) {
             return null;
         }
+        int level = visualIndent >= 2 ? 1 : 0;
         char first = line.charAt(indent);
         if ((first == '-' || first == '*' || first == '+')
-                && indent + 1 < line.length()
+                && indent + 1 < n
                 && line.charAt(indent + 1) == ' ') {
-            return new ListItemMatch(line.substring(indent + 2).trim(), false, 1);
+            return new ListItemMatch(line.substring(indent + 2).trim(), false, 1, level);
         }
         if (first >= '0' && first <= '9') {
             int p = indent;
-            while (p < line.length() && line.charAt(p) >= '0' && line.charAt(p) <= '9') {
+            while (p < n && line.charAt(p) >= '0' && line.charAt(p) <= '9') {
                 p++;
             }
-            if (p > indent && p + 1 < line.length()
+            if (p > indent && p + 1 < n
                     && (line.charAt(p) == '.' || line.charAt(p) == ')')
                     && line.charAt(p + 1) == ' ') {
                 int num = 1;
@@ -1401,7 +1822,7 @@ public final class MarkdownParser {
                 } catch (NumberFormatException ignored) {
                     num = 1;
                 }
-                return new ListItemMatch(line.substring(p + 2).trim(), true, num);
+                return new ListItemMatch(line.substring(p + 2).trim(), true, num, level);
             }
         }
         return null;

@@ -64,13 +64,30 @@ public final class ThemePalette {
     public final int danger;
     public final int dangerSoft;
 
-    // Additional tokens from design-system.md
+    // Additional tokens from web-react styles.css & V2 SSoT
     public final int skeleton;
     public final int hover;
     public final int active;
     public final int borderControl;
     public final int accentStrong;
     public final int accentFg;
+
+    // V2 Web-Parity tokens (.oc-code-shell-header, .oc-composer-tray, .oc-surface-glass, .oc-sb-seg, Solar icons)
+    public final int codeHeader;
+    public final int composerTray;
+    public final int glassBg;
+    public final int glassBorder;
+    public final int segBg;
+    public final int railLine;
+    public final int handoffBorder;
+    public final int warningBannerBg;
+    public final int warningBannerBorder;
+    public final int solarNewChat;
+    public final int solarLibrary;
+    public final int solarTasks;
+    public final int solarExplore;
+    public final int solarSkills;
+    public final int solarSites;
 
     private static final ThemePalette LIGHT = new ThemePalette(false);
     private static final ThemePalette DARK = new ThemePalette(true);
@@ -107,14 +124,30 @@ public final class ThemePalette {
             this.warningSoft = 0x148A520C;
             this.danger = 0xFFC22933;
             this.dangerSoft = 0x12C22933;
+
+            this.codeHeader = 0xFFECECE9;
+            this.composerTray = 0xFFF2F2F0;
+            this.glassBg = 0xE2FFFFFF;
+            this.glassBorder = 0x16000000;
+            this.segBg = 0x0E1A1A1A;
+            this.railLine = 0x1C000000;
+            this.handoffBorder = 0x590B66C3;
+            this.warningBannerBg = 0xFFFBF5EC;
+            this.warningBannerBorder = 0x388A520C;
+            this.solarNewChat = 0xFF2F9E44;
+            this.solarLibrary = 0xFF4263EB;
+            this.solarTasks = 0xFF0CA678;
+            this.solarExplore = 0xFF7950F2;
+            this.solarSkills = 0xFFE67700;
+            this.solarSites = 0xFF1C7ED6;
         } else {
-            this.bg = 0xFF131316;
-            this.surface = 0xFF1C1C21;
-            this.elevated = 0xFF25252B;
-            this.sidebar = 0xFF101013;
+            this.bg = 0xFF161618;
+            this.surface = 0xFF1E1E21;
+            this.elevated = 0xFF28282C;
+            this.sidebar = 0xFF111112;
             this.sidebarActive = 0x14FFFFFF;
-            this.bubble = 0xFF242429;
-            this.code = 0xFF101012;
+            this.bubble = 0xFF242428;
+            this.code = 0xFF121214;
             this.skeleton = 0xFF2E2E34;
             this.hover = 0x0FF5F5F4;
             this.active = 0x1AF5F5F4;
@@ -137,7 +170,36 @@ public final class ThemePalette {
             this.warningSoft = 0x1CE5A742;
             this.danger = 0xFFF4787F;
             this.dangerSoft = 0x16F4787F;
+
+            this.codeHeader = 0xFF1A1A1D;
+            this.composerTray = 0xFF1A1A1D;
+            this.glassBg = 0xDB28282C;
+            this.glassBorder = 0x22FFFFFF;
+            this.segBg = 0x12F5F5F4;
+            this.railLine = 0x1EFFFFFF;
+            this.handoffBorder = 0x6266B0FF;
+            this.warningBannerBg = 0xFF272118;
+            this.warningBannerBorder = 0x45E5A742;
+            this.solarNewChat = 0xFF51CF66;
+            this.solarLibrary = 0xFF748FFC;
+            this.solarTasks = 0xFF38D9A9;
+            this.solarExplore = 0xFF9775FA;
+            this.solarSkills = 0xFFFFA94D;
+            this.solarSites = 0xFF4DABF7;
         }
+    }
+
+    public static final int WIDE_VIEWPORT_BREAKPOINT_DP = 600;
+    public static final int MAX_READING_COLUMN_DP = 768;
+
+    /**
+     * Computes golden reading column width in pixels (V2-UI-4):
+     * When viewport width >= 600dp (foldable unfolded / tablet / wide landscape),
+     * centers content within maxWidth = 768dp (strictly matching web-react max-w-3xl).
+     * Narrow phones (< 600dp) use full viewport width.
+     */
+    public static int computeReadingColumnWidthPx(int viewportWidthPx, float density) {
+        return com.clarvy.android.model.HumanCopy.computeReadingColumnWidthPx(viewportWidthPx, density);
     }
 
     public static void setHapticEnabled(boolean enabled) {

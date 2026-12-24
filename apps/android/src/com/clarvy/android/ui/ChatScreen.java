@@ -11,6 +11,9 @@ import android.graphics.Bitmap;
 import android.graphics.Outline;
 import android.graphics.PorterDuff;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -51,12 +54,15 @@ import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.MediaController;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TableLayout;
 import android.widget.TableRow;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.widget.VideoView;
 
 import com.clarvy.android.R;
 import com.clarvy.android.model.HumanCopy;
@@ -119,6 +125,9 @@ public final class ChatScreen extends FrameLayout {
         void onContinueFromRestart(Models.ChatMessage assistantMsg);
         void onRetryUserMessage(Models.ChatMessage failedUserMsg);
         void onOpenInWorkbench(String path, String title);
+        default void onOpenBrowserHandoff(String url, String title) {
+            onOpenUrl(url);
+        }
     }
 
     private static final class InlineParseResult {
@@ -325,7 +334,64 @@ public final class ChatScreen extends FrameLayout {
         signedMediaCache.evictAll();
     }
 
+    public void releaseActiveMediaPlayers() {
+        if (activeAudioProgressRunnable != null) {
+            mainHandler.removeCallbacks(activeAudioProgressRunnable);
+            activeAudioProgressRunnable = null;
+        }
+        if (activeAudioPlayer != null) {
+            try {
+                if (activeAudioPlayer.isPlaying()) {
+                    activeAudioPlayer.stop();
+                }
+            } catch (Exception ignored) {
+            }
+            try {
+                activeAudioPlayer.reset();
+            } catch (Exception ignored) {
+            }
+            try {
+                activeAudioPlayer.release();
+            } catch (Exception ignored) {
+            }
+            activeAudioPlayer = null;
+        }
+        activeAudioKey = "";
+        if (activeAudioUiReset != null) {
+            Runnable r = activeAudioUiReset;
+            activeAudioUiReset = null;
+            try {
+                r.run();
+            } catch (Exception ignored) {
+            }
+        }
+        if (activeVideoView != null) {
+            try {
+                activeVideoView.stopPlayback();
+            } catch (Exception ignored) {
+            }
+            activeVideoView = null;
+        }
+        if (activeVideoDialog != null) {
+            Dialog d = activeVideoDialog;
+            activeVideoDialog = null;
+            try {
+                if (d.isShowing()) {
+                    d.dismiss();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        releaseActiveMediaPlayers();
+        super.onDetachedFromWindow();
+    }
+
     public void shutdown() {
+        releaseActiveMediaPlayers();
         mainHandler.removeCallbacksAndMessages(null);
         clearTransientCaches();
         mediaExportExecutor.shutdownNow();
@@ -334,6 +400,15 @@ public final class ChatScreen extends FrameLayout {
             new HashMap<String, Map<String, Set<String>>>();
     private final Map<String, Map<String, String>> pendingOtherPermissionAnswers =
             new HashMap<String, Map<String, String>>();
+    private final Set<String> expandedCodeBlockKeys = new HashSet<String>();
+    private final Set<String> wrappedCodeBlockKeys = new HashSet<String>();
+    private MediaPlayer activeAudioPlayer = null;
+    private String activeAudioKey = "";
+    private Runnable activeAudioProgressRunnable = null;
+    private Runnable activeAudioUiReset = null;
+    private Dialog activeVideoDialog = null;
+    private VideoView activeVideoView = null;
+
     private ThemePalette palette;
     private AuthImageLoader imageLoader;
 
@@ -342,20 +417,24 @@ public final class ChatScreen extends FrameLayout {
     private FrameLayout feedArea;
     private ScrollView feedScroll;
     private LinearLayout feedContent;
+    private LinearLayout feedColumn;
     private LinearLayout emptyStateContainer;
     private TextView loadEarlierBtn;
     private LinearLayout messageListContainer;
     private FrameLayout scrollBottomBtn;
     private ImageView scrollBottomIcon;
+    private View scrollBottomOrb;
 
-    // Status & Next Suggestion strips
+    // Status & Next Suggestion strips + centered 768dp composer zone
+    private LinearLayout composerZone;
     private LinearLayout stageBanner;
     private ProgressBar stageSpinner;
     private TextView stageText;
     private HorizontalScrollView nextChipsScroll;
     private LinearLayout nextChipsRow;
 
-    // Floating Composer
+    // Floating 22dp Composer Dock + Recessed Tray
+    private LinearLayout composerTray;
     private LinearLayout composerCard;
     private HorizontalScrollView attachPreviewScroll;
     private LinearLayout attachPreviewRow;
@@ -385,6 +464,7 @@ public final class ChatScreen extends FrameLayout {
     private boolean isStreaming = false;
     private boolean userNearBottom = true;
     private boolean scrollBottomVisible = false;
+    private int topInset = 0;
     private int bottomNavInset = 0;
     private String activeSessionId = "";
     private String selectedModelId = "";
@@ -397,6 +477,7 @@ public final class ChatScreen extends FrameLayout {
         this.host = host;
 
         buildUi(ctx);
+        applyReadingColumnLayout();
         applyTheme(palette);
         updateSendButtonState();
         updateDeepThinkButtonStyle();
@@ -406,10 +487,59 @@ public final class ChatScreen extends FrameLayout {
         this.activeSessionId = sessionId == null ? "" : sessionId.trim();
     }
 
+    public void setTopInset(int topInset) {
+        this.topInset = Math.max(0, topInset);
+    }
+
     public void setBottomNavInset(int navBottom) {
         this.bottomNavInset = Math.max(0, navBottom);
         if (rootColumn != null) {
             rootColumn.setPadding(0, 0, 0, this.bottomNavInset);
+        }
+    }
+
+    public void onViewportChanged() {
+        applyReadingColumnLayout();
+        if (!currentMessages.isEmpty()) {
+            for (MessageHolder h : holdersByKey.values()) {
+                h.fingerprint = "";
+                h.clearStreamingRefs();
+            }
+            renderMessages(false);
+        }
+    }
+
+    private int getReadingColumnWidthPx() {
+        DisplayMetrics dm = getContext().getResources().getDisplayMetrics();
+        return HumanCopy.computeReadingColumnWidthPx(dm.widthPixels, dm.density);
+    }
+
+    private void applyReadingColumnLayout() {
+        DisplayMetrics dm = getContext().getResources().getDisplayMetrics();
+        int colW = HumanCopy.computeReadingColumnWidthPx(dm.widthPixels, dm.density);
+        boolean constrained = colW > 0 && colW < dm.widthPixels;
+        int targetW = constrained ? colW : LayoutParams.MATCH_PARENT;
+        if (feedColumn != null) {
+            ViewGroup.LayoutParams lp = feedColumn.getLayoutParams();
+            if (lp instanceof LinearLayout.LayoutParams) {
+                LinearLayout.LayoutParams llp = (LinearLayout.LayoutParams) lp;
+                if (llp.width != targetW) {
+                    llp.width = targetW;
+                    llp.gravity = Gravity.CENTER_HORIZONTAL;
+                    feedColumn.setLayoutParams(llp);
+                }
+            }
+        }
+        if (composerZone != null) {
+            ViewGroup.LayoutParams lp = composerZone.getLayoutParams();
+            if (lp instanceof LinearLayout.LayoutParams) {
+                LinearLayout.LayoutParams llp = (LinearLayout.LayoutParams) lp;
+                if (llp.width != targetW) {
+                    llp.width = targetW;
+                    llp.gravity = Gravity.CENTER_HORIZONTAL;
+                    composerZone.setLayoutParams(llp);
+                }
+            }
         }
     }
 
@@ -530,15 +660,23 @@ public final class ChatScreen extends FrameLayout {
 
         feedContent = new LinearLayout(ctx);
         feedContent.setOrientation(LinearLayout.VERTICAL);
+        feedContent.setGravity(Gravity.CENTER_HORIZONTAL);
         feedScroll.addView(feedContent, new ScrollView.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        feedColumn = new LinearLayout(ctx);
+        feedColumn.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams fcLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        fcLp.gravity = Gravity.CENTER_HORIZONTAL;
+        feedContent.addView(feedColumn, fcLp);
 
         // Empty State Welcome Container
         emptyStateContainer = new LinearLayout(ctx);
         emptyStateContainer.setOrientation(LinearLayout.VERTICAL);
         emptyStateContainer.setGravity(Gravity.CENTER_HORIZONTAL);
         emptyStateContainer.setPadding(dp16, ThemePalette.dp(ctx, 36), dp16, ThemePalette.dp(ctx, 24));
-        feedContent.addView(emptyStateContainer, new LinearLayout.LayoutParams(
+        feedColumn.addView(emptyStateContainer, new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
         // Load Earlier Messages Pill (visible only for long conversations > visibleTailLimit)
@@ -584,23 +722,24 @@ public final class ChatScreen extends FrameLayout {
                 LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
         leLp.gravity = Gravity.CENTER_HORIZONTAL;
         leLp.topMargin = dp12;
-        feedContent.addView(loadEarlierBtn, leLp);
+        feedColumn.addView(loadEarlierBtn, leLp);
 
         // Message List Container
         messageListContainer = new LinearLayout(ctx);
         messageListContainer.setOrientation(LinearLayout.VERTICAL);
-        messageListContainer.setPadding(dp16, dp12, dp16, ThemePalette.dp(ctx, 18));
+        messageListContainer.setPadding(dp16, dp12, dp16, ThemePalette.dp(ctx, 20));
         messageListContainer.setVisibility(GONE);
-        feedContent.addView(messageListContainer, new LinearLayout.LayoutParams(
+        feedColumn.addView(messageListContainer, new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-        // Scroll to Bottom Floating Button
+        // Centered .oc-surface-glass Scroll-to-Bottom Button (40dp circle + ChevronDown + subtle .oc-manus-orb)
         scrollBottomBtn = new FrameLayout(ctx);
         scrollBottomBtn.setVisibility(GONE);
         scrollBottomBtn.setAlpha(0f);
         scrollBottomBtn.setScaleX(0.85f);
         scrollBottomBtn.setScaleY(0.85f);
         scrollBottomBtn.setClickable(true);
+        scrollBottomBtn.setContentDescription("回到底部");
         if (Build.VERSION.SDK_INT >= 21) {
             scrollBottomBtn.setElevation(ThemePalette.dp(ctx, 4));
         }
@@ -614,18 +753,34 @@ public final class ChatScreen extends FrameLayout {
             }
         });
         FrameLayout.LayoutParams fabLp = new FrameLayout.LayoutParams(
-                ThemePalette.dp(ctx, 38), ThemePalette.dp(ctx, 38));
-        fabLp.gravity = Gravity.BOTTOM | Gravity.END;
-        fabLp.rightMargin = dp16;
+                ThemePalette.dp(ctx, 40), ThemePalette.dp(ctx, 40));
+        fabLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
         fabLp.bottomMargin = dp12;
         feedArea.addView(scrollBottomBtn, fabLp);
 
         scrollBottomIcon = new ImageView(ctx);
-        scrollBottomIcon.setImageResource(R.drawable.ic_arrow_down);
+        scrollBottomIcon.setImageResource(R.drawable.ic_chevron_down);
         FrameLayout.LayoutParams fabIconLp = new FrameLayout.LayoutParams(
                 ThemePalette.dp(ctx, 18), ThemePalette.dp(ctx, 18));
         fabIconLp.gravity = Gravity.CENTER;
         scrollBottomBtn.addView(scrollBottomIcon, fabIconLp);
+
+        scrollBottomOrb = new View(ctx);
+        scrollBottomOrb.setVisibility(GONE);
+        FrameLayout.LayoutParams orbLp = new FrameLayout.LayoutParams(
+                ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 7));
+        orbLp.gravity = Gravity.TOP | Gravity.END;
+        orbLp.topMargin = ThemePalette.dp(ctx, 6);
+        orbLp.rightMargin = ThemePalette.dp(ctx, 6);
+        scrollBottomBtn.addView(scrollBottomOrb, orbLp);
+
+        // Centered Composer Zone (maxWidth = 768dp on viewports >= 600dp)
+        composerZone = new LinearLayout(ctx);
+        composerZone.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams czLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        czLp.gravity = Gravity.CENTER_HORIZONTAL;
+        rootColumn.addView(composerZone, czLp);
 
         // 2. Stage Status Banner
         stageBanner = new LinearLayout(ctx);
@@ -637,7 +792,7 @@ public final class ChatScreen extends FrameLayout {
                 LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
         stageLp.gravity = Gravity.CENTER_HORIZONTAL;
         stageLp.bottomMargin = ThemePalette.dp(ctx, 6);
-        rootColumn.addView(stageBanner, stageLp);
+        composerZone.addView(stageBanner, stageLp);
 
         stageSpinner = new ProgressBar(ctx, null, android.R.attr.progressBarStyleSmall);
         ThemePalette.tintProgress(stageSpinner, palette.accent);
@@ -659,35 +814,41 @@ public final class ChatScreen extends FrameLayout {
         LinearLayout.LayoutParams ncsLp = new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         ncsLp.bottomMargin = dp8;
-        rootColumn.addView(nextChipsScroll, ncsLp);
+        composerZone.addView(nextChipsScroll, ncsLp);
 
         nextChipsRow = new LinearLayout(ctx);
         nextChipsRow.setOrientation(LinearLayout.HORIZONTAL);
         nextChipsScroll.addView(nextChipsRow);
 
-        // 4. Floating Composite Composer Card
-        composerCard = new LinearLayout(ctx);
-        composerCard.setOrientation(LinearLayout.VERTICAL);
-        composerCard.setPadding(dp12, ThemePalette.dp(ctx, 10), dp12, dp8);
-        LinearLayout.LayoutParams compLp = new LinearLayout.LayoutParams(
+        // 4. Recessed .oc-composer-tray + 22dp Floating .oc-composer-dock
+        composerTray = new LinearLayout(ctx);
+        composerTray.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams trayLp = new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        compLp.leftMargin = dp12;
-        compLp.rightMargin = dp12;
-        compLp.bottomMargin = dp8;
-        rootColumn.addView(composerCard, compLp);
+        trayLp.leftMargin = dp12;
+        trayLp.rightMargin = dp12;
+        trayLp.bottomMargin = dp8;
+        composerZone.addView(composerTray, trayLp);
 
-        // Pending Attachments Preview Row
+        // Pending Attachments Preview Row (sits inside recessed tray above floating dock)
         attachPreviewScroll = new HorizontalScrollView(ctx);
         attachPreviewScroll.setHorizontalScrollBarEnabled(false);
         attachPreviewScroll.setVisibility(GONE);
-        LinearLayout.LayoutParams apLp = new LinearLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        apLp.bottomMargin = dp8;
-        composerCard.addView(attachPreviewScroll, apLp);
+        attachPreviewScroll.setPadding(ThemePalette.dp(ctx, 6), ThemePalette.dp(ctx, 6),
+                ThemePalette.dp(ctx, 6), ThemePalette.dp(ctx, 4));
+        attachPreviewScroll.setClipToPadding(false);
+        composerTray.addView(attachPreviewScroll, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
         attachPreviewRow = new LinearLayout(ctx);
         attachPreviewRow.setOrientation(LinearLayout.HORIZONTAL);
         attachPreviewScroll.addView(attachPreviewRow);
+
+        composerCard = new LinearLayout(ctx);
+        composerCard.setOrientation(LinearLayout.VERTICAL);
+        composerCard.setPadding(dp12, ThemePalette.dp(ctx, 11), dp12, ThemePalette.dp(ctx, 9));
+        composerTray.addView(composerCard, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
         // Multi-line Input
         composerInput = new EditText(ctx);
@@ -698,7 +859,7 @@ public final class ChatScreen extends FrameLayout {
         composerInput.setMaxLines(5);
         composerInput.setGravity(Gravity.TOP | Gravity.START);
         composerInput.setPadding(ThemePalette.dp(ctx, 4), ThemePalette.dp(ctx, 2),
-                ThemePalette.dp(ctx, 4), ThemePalette.dp(ctx, 6));
+                ThemePalette.dp(ctx, 4), ThemePalette.dp(ctx, 8));
         composerInput.addTextChangedListener(new TextWatcher() {
             @Override
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -714,15 +875,16 @@ public final class ChatScreen extends FrameLayout {
         composerCard.addView(composerInput, new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-        // Composer Bottom Action Row (38dp): left '+' -> spacer -> right '深度思考' toggle + circular Send/Stop
+        // Composer Bottom Action Row: left 32dp circular '+' -> spacer -> right '深度思考' toggle + 32dp circular Send/Stop
         LinearLayout bottomRow = new LinearLayout(ctx);
         bottomRow.setOrientation(LinearLayout.HORIZONTAL);
         bottomRow.setGravity(Gravity.CENTER_VERTICAL);
         composerCard.addView(bottomRow, new LinearLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, ThemePalette.dp(ctx, 38)));
+                LayoutParams.MATCH_PARENT, ThemePalette.dp(ctx, 36)));
 
         attachBtn = new FrameLayout(ctx);
         attachBtn.setClickable(true);
+        attachBtn.setContentDescription("添加附件");
         attachBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -731,14 +893,14 @@ public final class ChatScreen extends FrameLayout {
             }
         });
         LinearLayout.LayoutParams abLp = new LinearLayout.LayoutParams(
-                ThemePalette.dp(ctx, 36), ThemePalette.dp(ctx, 36));
+                ThemePalette.dp(ctx, 32), ThemePalette.dp(ctx, 32));
         abLp.rightMargin = ThemePalette.dp(ctx, 6);
         bottomRow.addView(attachBtn, abLp);
 
         attachIcon = new ImageView(ctx);
         attachIcon.setImageResource(R.drawable.ic_new_chat);
         FrameLayout.LayoutParams aiLp = new FrameLayout.LayoutParams(
-                ThemePalette.dp(ctx, 19), ThemePalette.dp(ctx, 19));
+                ThemePalette.dp(ctx, 16), ThemePalette.dp(ctx, 16));
         aiLp.gravity = Gravity.CENTER;
         attachBtn.addView(attachIcon, aiLp);
 
@@ -746,7 +908,7 @@ public final class ChatScreen extends FrameLayout {
         View spacer = new View(ctx);
         bottomRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
-        // Single-Toggle Deep Think Pill (ON = "high", OFF = "")
+        // Single-Toggle Deep Think Pill (strictly gated by model.supportedEfforts)
         deepThinkBtn = new LinearLayout(ctx);
         deepThinkBtn.setOrientation(LinearLayout.HORIZONTAL);
         deepThinkBtn.setGravity(Gravity.CENTER_VERTICAL);
@@ -779,10 +941,10 @@ public final class ChatScreen extends FrameLayout {
         deepThinkText = new TextView(ctx);
         deepThinkText.setText(R.string.chat_deep_think);
         deepThinkText.setSingleLine(true);
-        deepThinkText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        deepThinkText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         deepThinkBtn.addView(deepThinkText);
 
-        // Send / Stop Circular Button (34x34dp)
+        // Send / Stop Circular Button (32x32dp)
         sendStopBtn = new FrameLayout(ctx);
         sendStopBtn.setClickable(true);
         sendStopBtn.setOnClickListener(new OnClickListener() {
@@ -799,12 +961,12 @@ public final class ChatScreen extends FrameLayout {
             }
         });
         bottomRow.addView(sendStopBtn, new LinearLayout.LayoutParams(
-                ThemePalette.dp(ctx, 34), ThemePalette.dp(ctx, 34)));
+                ThemePalette.dp(ctx, 32), ThemePalette.dp(ctx, 32)));
 
         sendStopIcon = new ImageView(ctx);
         sendStopIcon.setImageResource(R.drawable.ic_send);
         FrameLayout.LayoutParams ssiLp = new FrameLayout.LayoutParams(
-                ThemePalette.dp(ctx, 18), ThemePalette.dp(ctx, 18));
+                ThemePalette.dp(ctx, 16), ThemePalette.dp(ctx, 16));
         ssiLp.gravity = Gravity.CENTER;
         sendStopBtn.addView(sendStopIcon, ssiLp);
 
@@ -900,25 +1062,24 @@ public final class ChatScreen extends FrameLayout {
         this.palette = p;
         Context ctx = getContext();
         int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
-        float rXl = ThemePalette.dp(ctx, 16);
         float rFull = ThemePalette.dp(ctx, 999);
 
         setBackgroundColor(p.bg);
         scrollBottomBtn.setBackground(ThemePalette.rippleRounded(
-                p.elevated, p.borderStrong, stroke1, rFull, p.active));
+                p.glassBg, p.glassBorder, stroke1, rFull, p.active));
         scrollBottomIcon.setColorFilter(p.fg, PorterDuff.Mode.SRC_IN);
+        if (scrollBottomOrb != null) {
+            scrollBottomOrb.setBackground(ThemePalette.circle(p.accent, p.surface, stroke1));
+        }
 
         stageBanner.setBackground(ThemePalette.rounded(p.surface, p.border, stroke1, rFull));
         stageText.setTextColor(p.muted);
 
-        composerCard.setBackground(ThemePalette.rounded(p.surface, p.borderStrong, stroke1, rXl));
-        if (Build.VERSION.SDK_INT >= 21) {
-            composerCard.setElevation(p.dark ? 0f : ThemePalette.dp(ctx, 6));
-        }
+        updateComposerTrayVisuals();
         composerInput.setTextColor(p.fg);
         composerInput.setHintTextColor(p.faint);
 
-        attachBtn.setBackground(ThemePalette.rippleRounded(0x00000000, 0, 0, rFull, p.active));
+        attachBtn.setBackground(ThemePalette.rippleRounded(p.surface, p.border, stroke1, rFull, p.active));
         attachIcon.setColorFilter(p.muted, PorterDuff.Mode.SRC_IN);
 
         updateDeepThinkButtonStyle();
@@ -933,6 +1094,35 @@ public final class ChatScreen extends FrameLayout {
             h.clearStreamingRefs();
         }
         renderMessages(false);
+    }
+
+    private void updateComposerTrayVisuals() {
+        if (composerTray == null || composerCard == null || palette == null) {
+            return;
+        }
+        Context ctx = getContext();
+        int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
+        boolean hasTray = !pendingAttachments.isEmpty();
+        float r22 = ThemePalette.dp(ctx, 22);
+        float r19 = ThemePalette.dp(ctx, 19);
+
+        if (hasTray) {
+            int pad = ThemePalette.dp(ctx, 4);
+            composerTray.setPadding(pad, pad, pad, pad);
+            composerTray.setBackground(ThemePalette.rounded(palette.composerTray, palette.border, stroke1, r22));
+            composerCard.setBackground(ThemePalette.rounded(palette.surface, palette.border, stroke1, r19));
+            if (Build.VERSION.SDK_INT >= 21) {
+                composerCard.setElevation(palette.dark ? 0f : ThemePalette.dp(ctx, 2));
+            }
+        } else {
+            composerTray.setPadding(0, 0, 0, 0);
+            composerTray.setBackground(null);
+            composerCard.setBackground(ThemePalette.rounded(
+                    palette.surface, palette.dark ? palette.borderStrong : palette.border, stroke1, r22));
+            if (Build.VERSION.SDK_INT >= 21) {
+                composerCard.setElevation(palette.dark ? 0f : ThemePalette.dp(ctx, 5));
+            }
+        }
     }
 
     public void setModels(List<Models.ModelInfo> models, String currentModelId, String currentEffort) {
@@ -970,6 +1160,17 @@ public final class ChatScreen extends FrameLayout {
         if (deepThinkBtn == null || palette == null) {
             return;
         }
+        // Strictly check currently selected model's supportedEfforts (V2-UI-3):
+        // hide Deep Think capsule when supportedEfforts is empty, auto-show on reasoning models.
+        boolean supported = Models.ModelInfo.modelSupportsEffort(availableModels, selectedModelId);
+        if (!supported) {
+            deepThinkBtn.setVisibility(GONE);
+            if (!selectedEffort.isEmpty()) {
+                selectedEffort = "";
+            }
+            return;
+        }
+        deepThinkBtn.setVisibility(VISIBLE);
         Context ctx = getContext();
         int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
         float rFull = ThemePalette.dp(ctx, 999);
@@ -1035,6 +1236,21 @@ public final class ChatScreen extends FrameLayout {
                 stageBanner.setVisibility(GONE);
             }
         } else {
+            Context ctx = getContext();
+            int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
+            float rFull = ThemePalette.dp(ctx, 999);
+            String stLower = status == null ? "" : status.trim().toLowerCase(Locale.US);
+            boolean isCompacting = "compacting".equals(stLower) || "compact".equals(stLower);
+            if (isCompacting) {
+                stageBanner.setBackground(ThemePalette.rounded(
+                        palette.warningBannerBg, palette.warningBannerBorder, stroke1, rFull));
+                ThemePalette.tintProgress(stageSpinner, palette.warning);
+                stageText.setTextColor(palette.warning);
+            } else {
+                stageBanner.setBackground(ThemePalette.rounded(palette.surface, palette.border, stroke1, rFull));
+                ThemePalette.tintProgress(stageSpinner, palette.accent);
+                stageText.setTextColor(palette.muted);
+            }
             stageText.setText(label);
             if (stageBanner.getVisibility() != VISIBLE) {
                 stageBanner.setAlpha(0f);
@@ -1057,8 +1273,11 @@ public final class ChatScreen extends FrameLayout {
     }
 
     public void resetSessionUi() {
+        releaseActiveMediaPlayers();
         thinkingExpandedOverrides.clear();
         expandedToolKeys.clear();
+        expandedCodeBlockKeys.clear();
+        wrappedCodeBlockKeys.clear();
         multiOptionSelections.clear();
         submittedOptionCardKeys.clear();
         pendingPermissionAnswers.clear();
@@ -1472,22 +1691,22 @@ public final class ChatScreen extends FrameLayout {
         holder.structuralFingerprint = structuralFingerprint;
         holder.boundMsg = msg;
 
-        // 1. Live Thinking Disclosure Card (pre-attached, toggled GONE/VISIBLE in-place)
+        // 1. Frameless Live Thinking ProcessDisclosure (pre-attached, toggled GONE/VISIBLE in-place)
         LinearLayout thinkingCard = new LinearLayout(ctx);
         thinkingCard.setOrientation(LinearLayout.VERTICAL);
-        thinkingCard.setBackground(ThemePalette.rounded(palette.surface, palette.border, stroke1, rLg));
+        thinkingCard.setBackground(null);
         thinkingCard.setVisibility(GONE);
         LinearLayout.LayoutParams tCardLp = new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        tCardLp.bottomMargin = ThemePalette.dp(ctx, 10);
+        tCardLp.bottomMargin = ThemePalette.dp(ctx, 8);
         holder.container.addView(thinkingCard, tCardLp);
 
         LinearLayout header = new LinearLayout(ctx);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10),
-                ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10));
-        header.setBackground(ThemePalette.rippleRounded(0x00000000, 0, 0, rLg, palette.active));
+        header.setPadding(ThemePalette.dp(ctx, 2), ThemePalette.dp(ctx, 6),
+                ThemePalette.dp(ctx, 4), ThemePalette.dp(ctx, 6));
+        header.setBackground(ThemePalette.rippleRounded(0x00000000, 0, 0, ThemePalette.dp(ctx, 8), palette.hover));
         header.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1523,19 +1742,19 @@ public final class ChatScreen extends FrameLayout {
         chev.setImageResource(R.drawable.ic_chevron_down);
         chev.setColorFilter(palette.faint, PorterDuff.Mode.SRC_IN);
         header.addView(chev, new LinearLayout.LayoutParams(
-                ThemePalette.dp(ctx, 15), ThemePalette.dp(ctx, 15)));
+                ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 14)));
 
         LinearLayout bodyWrap = new LinearLayout(ctx);
         bodyWrap.setOrientation(LinearLayout.HORIZONTAL);
-        bodyWrap.setPadding(ThemePalette.dp(ctx, 12), 0, ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 12));
+        bodyWrap.setPadding(ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 2), ThemePalette.dp(ctx, 4), ThemePalette.dp(ctx, 6));
         thinkingCard.addView(bodyWrap, new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
         View leftLine = new View(ctx);
-        leftLine.setBackgroundColor(palette.borderStrong);
+        leftLine.setBackgroundColor(palette.railLine);
         LinearLayout.LayoutParams llLp = new LinearLayout.LayoutParams(
-                ThemePalette.dp(ctx, 2), LayoutParams.MATCH_PARENT);
-        llLp.rightMargin = ThemePalette.dp(ctx, 10);
+                stroke1, LayoutParams.MATCH_PARENT);
+        llLp.rightMargin = ThemePalette.dp(ctx, 11);
         bodyWrap.addView(leftLine, llLp);
 
         TextView bodyTv = new TextView(ctx);
@@ -1719,8 +1938,10 @@ public final class ChatScreen extends FrameLayout {
                                 String deltaSlice = committed.substring(prevCommitted.length());
                                 MarkdownParser.ParsedAssistant deltaParsed = MarkdownParser.parse(deltaSlice);
                                 if (deltaParsed != null && deltaParsed.blocks != null) {
+                                    int baseIdx = holder.streamingBlocksContainer.getChildCount();
                                     for (int bi = 0; bi < deltaParsed.blocks.size(); bi++) {
-                                        View bv = buildMarkdownBlockView(deltaParsed.blocks.get(bi));
+                                        View bv = buildMarkdownBlockView(deltaParsed.blocks.get(bi), true,
+                                                holder.key + "_sblk_" + (baseIdx + bi));
                                         if (bv != null) {
                                             holder.streamingBlocksContainer.addView(bv);
                                         }
@@ -1731,7 +1952,8 @@ public final class ChatScreen extends FrameLayout {
                                 holder.streamingBlocksContainer.removeAllViews();
                                 if (partialParsed != null && partialParsed.blocks != null) {
                                     for (int bi = 0; bi < partialParsed.blocks.size(); bi++) {
-                                        View bv = buildMarkdownBlockView(partialParsed.blocks.get(bi));
+                                        View bv = buildMarkdownBlockView(partialParsed.blocks.get(bi), true,
+                                                holder.key + "_sblk_" + bi);
                                         if (bv != null) {
                                             holder.streamingBlocksContainer.addView(bv);
                                         }
@@ -2139,8 +2361,8 @@ public final class ChatScreen extends FrameLayout {
         Context ctx = getContext();
         container.setGravity(Gravity.END);
         int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
-        DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
-        int maxW = Math.round(dm.widthPixels * 0.78f);
+        int colW = getReadingColumnWidthPx();
+        int maxW = Math.round(colW * 0.78f);
 
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -2227,9 +2449,11 @@ public final class ChatScreen extends FrameLayout {
         }
 
         if (msg.text != null && !msg.text.isEmpty()) {
-            float r16 = ThemePalette.dp(ctx, 16);
-            float r4 = ThemePalette.dp(ctx, 5);
-            float[] radii = new float[] { r16, r16, r16, r16, r4, r4, r16, r16 };
+            // Exact web-react .oc-user-bubble: #FFFFFF (light) / #242428 (dark), 1dp fine border,
+            // bottom-right subtle corner tuck [12, 12, 12, 12, 4, 4, 12, 12] dp, soft shadow in light mode only.
+            float r12 = ThemePalette.dp(ctx, 12);
+            float r4 = ThemePalette.dp(ctx, 4);
+            float[] radii = new float[] { r12, r12, r12, r12, r4, r4, r12, r12 };
 
             TextView bubble = new TextView(ctx);
             bubble.setText(msg.text);
@@ -2240,8 +2464,8 @@ public final class ChatScreen extends FrameLayout {
             bubble.setPadding(ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 10),
                     ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 10));
             bubble.setBackground(ThemePalette.roundedRadii(palette.bubble, palette.border, stroke1, radii));
-            if (Build.VERSION.SDK_INT >= 21 && !palette.dark) {
-                bubble.setElevation(ThemePalette.dp(ctx, 1));
+            if (Build.VERSION.SDK_INT >= 21) {
+                bubble.setElevation(palette.dark ? 0f : ThemePalette.dp(ctx, 1.5f));
             }
             bubble.setLongClickable(true);
             bubble.setOnLongClickListener(new OnLongClickListener() {
@@ -2297,7 +2521,7 @@ public final class ChatScreen extends FrameLayout {
             parsed = getParsedAssistant(holder.key, msg.text);
             if (parsed != null && parsed.blocks != null && !parsed.blocks.isEmpty()) {
                 for (int i = 0; i < parsed.blocks.size(); i++) {
-                    View blockView = buildMarkdownBlockView(parsed.blocks.get(i));
+                    View blockView = buildMarkdownBlockView(parsed.blocks.get(i), msg.streaming, holder.key + "_blk_" + i);
                     if (blockView != null) {
                         holder.container.addView(blockView);
                     }
@@ -2310,10 +2534,9 @@ public final class ChatScreen extends FrameLayout {
             }
         }
 
-        // 3.5 Assistant Multimodal Media Attachments (images + files)
+        // 3.5 Assistant Multimodal Media Attachments (images + video + audio + files)
         if (msg.media != null && !msg.media.isEmpty()) {
-            DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
-            int maxW = Math.round(dm.widthPixels * 0.86f);
+            int maxW = Math.round(getReadingColumnWidthPx() * 0.86f);
             holder.container.addView(buildMediaListView(msg.media, false, maxW));
         }
 
@@ -2686,11 +2909,620 @@ public final class ChatScreen extends FrameLayout {
             }
             if (isImageAttachment(att) && att.url != null && !att.url.trim().isEmpty()) {
                 mediaWrap.addView(buildImageThumbnailCard(att, maxW));
+            } else if (isVideoAttachment(att) && att.url != null && !att.url.trim().isEmpty()) {
+                mediaWrap.addView(buildVideoAttachmentCard(att, maxW));
+            } else if (isAudioAttachment(att) && att.url != null && !att.url.trim().isEmpty()) {
+                mediaWrap.addView(buildAudioAttachmentCard(att, maxW));
             } else {
                 mediaWrap.addView(buildFileAttachmentCard(att, maxW));
             }
         }
         return mediaWrap;
+    }
+
+    private static boolean isVideoAttachment(Models.MediaAttachment att) {
+        if (att == null) {
+            return false;
+        }
+        if ("video".equalsIgnoreCase(att.kind)) {
+            return true;
+        }
+        if (att.mimeType != null && att.mimeType.trim().toLowerCase(Locale.US).startsWith("video/")) {
+            return true;
+        }
+        String src = (att.filename != null && !att.filename.isEmpty()) ? att.filename : (att.url != null ? att.url : "");
+        String lower = src.toLowerCase(Locale.US);
+        int q = lower.indexOf('?');
+        if (q >= 0) lower = lower.substring(0, q);
+        return lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".mov")
+                || lower.endsWith(".m4v") || lower.endsWith(".mkv");
+    }
+
+    private static boolean isAudioAttachment(Models.MediaAttachment att) {
+        if (att == null) {
+            return false;
+        }
+        if ("audio".equalsIgnoreCase(att.kind)) {
+            return true;
+        }
+        if (att.mimeType != null && att.mimeType.trim().toLowerCase(Locale.US).startsWith("audio/")) {
+            return true;
+        }
+        String src = (att.filename != null && !att.filename.isEmpty()) ? att.filename : (att.url != null ? att.url : "");
+        String lower = src.toLowerCase(Locale.US);
+        int q = lower.indexOf('?');
+        if (q >= 0) lower = lower.substring(0, q);
+        return lower.endsWith(".mp3") || lower.endsWith(".wav") || lower.endsWith(".ogg")
+                || lower.endsWith(".oga") || lower.endsWith(".m4a") || lower.endsWith(".aac")
+                || lower.endsWith(".flac");
+    }
+
+    /**
+     * Native 16:9 dark-cover video delivery card (.oc-surface-card).
+     * Tapping opens a fullscreen native VideoView dialog that cleanly stops and releases on dismiss.
+     */
+    private View buildVideoAttachmentCard(final Models.MediaAttachment att, int maxW) {
+        final Context ctx = getContext();
+        int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
+        final float r12 = ThemePalette.dp(ctx, 12);
+        final String fname = (att.filename != null && !att.filename.isEmpty()) ? att.filename : "视频交付件.mp4";
+        int cardW = Math.min(Math.max(ThemePalette.dp(ctx, 220), maxW), ThemePalette.dp(ctx, 360));
+        int coverH = Math.round(cardW * 9f / 16f);
+
+        LinearLayout shell = new LinearLayout(ctx);
+        shell.setOrientation(LinearLayout.VERTICAL);
+        shell.setBackground(ThemePalette.rounded(palette.surface, palette.border, stroke1, r12));
+        if (Build.VERSION.SDK_INT >= 21) {
+            shell.setElevation(palette.dark ? 0f : ThemePalette.dp(ctx, 1.5f));
+            shell.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), r12);
+                }
+            });
+            shell.setClipToOutline(true);
+        }
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(cardW, LayoutParams.WRAP_CONTENT);
+        sLp.bottomMargin = ThemePalette.dp(ctx, 8);
+        shell.setLayoutParams(sLp);
+
+        // 16:9 Deep slate cover stage with frosted circular play button + filename badge
+        FrameLayout cover = new FrameLayout(ctx);
+        GradientDrawable coverBg = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[] { 0xFF1E293B, 0xFF0F172A });
+        cover.setBackground(coverBg);
+        cover.setClickable(true);
+        shell.addView(cover, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, coverH));
+
+        FrameLayout playBtn = new FrameLayout(ctx);
+        playBtn.setBackground(ThemePalette.circle(0xAA161618, 0x44FFFFFF, stroke1));
+        FrameLayout.LayoutParams pbLp = new FrameLayout.LayoutParams(
+                ThemePalette.dp(ctx, 50), ThemePalette.dp(ctx, 50));
+        pbLp.gravity = Gravity.CENTER;
+        cover.addView(playBtn, pbLp);
+
+        ImageView playIv = new ImageView(ctx);
+        playIv.setImageResource(R.drawable.ic_play);
+        playIv.setColorFilter(0xFFFFFFFF, PorterDuff.Mode.SRC_IN);
+        FrameLayout.LayoutParams piLp = new FrameLayout.LayoutParams(
+                ThemePalette.dp(ctx, 22), ThemePalette.dp(ctx, 22));
+        piLp.gravity = Gravity.CENTER;
+        piLp.leftMargin = ThemePalette.dp(ctx, 2);
+        playBtn.addView(playIv, piLp);
+
+        String metaTag = formatAttachmentMeta(att);
+        TextView badgeTv = new TextView(ctx);
+        badgeTv.setText(metaTag.isEmpty() ? "MP4 · 点按播放" : ("视频 · " + metaTag));
+        badgeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        badgeTv.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
+        badgeTv.setTextColor(0xFFF5F5F4);
+        badgeTv.setPadding(ThemePalette.dp(ctx, 8), ThemePalette.dp(ctx, 3),
+                ThemePalette.dp(ctx, 8), ThemePalette.dp(ctx, 3));
+        badgeTv.setBackground(ThemePalette.rounded(0x99111112, 0x2AFFFFFF, stroke1, ThemePalette.dp(ctx, 999)));
+        FrameLayout.LayoutParams bdgLp = new FrameLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        bdgLp.gravity = Gravity.BOTTOM | Gravity.START;
+        bdgLp.leftMargin = ThemePalette.dp(ctx, 10);
+        bdgLp.bottomMargin = ThemePalette.dp(ctx, 9);
+        cover.addView(badgeTv, bdgLp);
+
+        // Footer bar: filename + download button
+        LinearLayout foot = new LinearLayout(ctx);
+        foot.setOrientation(LinearLayout.HORIZONTAL);
+        foot.setGravity(Gravity.CENTER_VERTICAL);
+        foot.setPadding(ThemePalette.dp(ctx, 11), ThemePalette.dp(ctx, 8),
+                ThemePalette.dp(ctx, 8), ThemePalette.dp(ctx, 8));
+        shell.addView(foot, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        TextView nameTv = new TextView(ctx);
+        nameTv.setText(fname);
+        nameTv.setSingleLine(true);
+        nameTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        nameTv.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
+        nameTv.setTextColor(palette.fg);
+        foot.addView(nameTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+
+        LinearLayout dlBtn = new LinearLayout(ctx);
+        dlBtn.setOrientation(LinearLayout.HORIZONTAL);
+        dlBtn.setGravity(Gravity.CENTER_VERTICAL);
+        dlBtn.setClickable(true);
+        dlBtn.setPadding(ThemePalette.dp(ctx, 8), ThemePalette.dp(ctx, 4),
+                ThemePalette.dp(ctx, 8), ThemePalette.dp(ctx, 4));
+        dlBtn.setBackground(ThemePalette.rippleRounded(0x00000000, 0, 0, ThemePalette.dp(ctx, 7), palette.active));
+        dlBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                triggerAttachmentDownload(att);
+            }
+        });
+        foot.addView(dlBtn);
+
+        ImageView dlIv = new ImageView(ctx);
+        dlIv.setImageResource(R.drawable.ic_download);
+        dlIv.setColorFilter(palette.muted, PorterDuff.Mode.SRC_IN);
+        LinearLayout.LayoutParams diLp = new LinearLayout.LayoutParams(
+                ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 14));
+        diLp.rightMargin = ThemePalette.dp(ctx, 4);
+        dlBtn.addView(dlIv, diLp);
+
+        TextView dlTv = new TextView(ctx);
+        dlTv.setText("下载");
+        dlTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        dlTv.setTextColor(palette.muted);
+        dlBtn.addView(dlTv);
+
+        cover.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                final String raw = att.url == null ? "" : att.url.trim();
+                if (raw.isEmpty()) {
+                    return;
+                }
+                if (MarkdownParser.isSignableContainerPath(raw)) {
+                    Toast.makeText(ctx, "正在加载视频…", Toast.LENGTH_SHORT).show();
+                    resolveMediaUrlAsync(raw, new MediaSignCallback() {
+                        @Override
+                        public void onSigned(String signedUrl) {
+                            showFullscreenVideoDialog(signedUrl, fname, att);
+                        }
+
+                        @Override
+                        public void onFailed() {
+                            Toast.makeText(ctx, "暂时无法播放该视频，请稍后重试", Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                } else {
+                    showFullscreenVideoDialog(raw, fname, att);
+                }
+            }
+        });
+
+        return shell;
+    }
+
+    private void showFullscreenVideoDialog(final String videoUrl, final String title, final Models.MediaAttachment att) {
+        if (videoUrl == null || videoUrl.trim().isEmpty()) {
+            return;
+        }
+        releaseActiveMediaPlayers();
+        final Context ctx = getContext();
+        final Dialog dialog = new Dialog(ctx, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+
+        FrameLayout root = new FrameLayout(ctx);
+        root.setBackgroundColor(0xFF0C0C0E);
+
+        final VideoView vv = new VideoView(ctx);
+        FrameLayout.LayoutParams vvLp = new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        vvLp.gravity = Gravity.CENTER;
+        root.addView(vv, vvLp);
+
+        final ProgressBar spinner = new ProgressBar(ctx);
+        ThemePalette.tintProgress(spinner, 0xFFFFFFFF);
+        FrameLayout.LayoutParams spLp = new FrameLayout.LayoutParams(
+                ThemePalette.dp(ctx, 36), ThemePalette.dp(ctx, 36));
+        spLp.gravity = Gravity.CENTER;
+        root.addView(spinner, spLp);
+
+        // Top glass header with safe-area padding
+        LinearLayout topBar = new LinearLayout(ctx);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10) + topInset,
+                ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10));
+        topBar.setBackgroundColor(0xB8141416);
+        FrameLayout.LayoutParams tbLp = new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        tbLp.gravity = Gravity.TOP;
+        root.addView(topBar, tbLp);
+
+        FrameLayout backBtn = new FrameLayout(ctx);
+        backBtn.setClickable(true);
+        backBtn.setBackground(ThemePalette.rippleRounded(0x28FFFFFF, 0, 0, ThemePalette.dp(ctx, 999), 0x44FFFFFF));
+        backBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dialog.dismiss();
+            }
+        });
+        LinearLayout.LayoutParams bkLp = new LinearLayout.LayoutParams(
+                ThemePalette.dp(ctx, 36), ThemePalette.dp(ctx, 36));
+        bkLp.rightMargin = ThemePalette.dp(ctx, 10);
+        topBar.addView(backBtn, bkLp);
+
+        ImageView backIv = new ImageView(ctx);
+        backIv.setImageResource(R.drawable.ic_back);
+        backIv.setColorFilter(0xFFFFFFFF, PorterDuff.Mode.SRC_IN);
+        FrameLayout.LayoutParams biLp = new FrameLayout.LayoutParams(
+                ThemePalette.dp(ctx, 18), ThemePalette.dp(ctx, 18));
+        biLp.gravity = Gravity.CENTER;
+        backBtn.addView(backIv, biLp);
+
+        TextView titleTv = new TextView(ctx);
+        titleTv.setText(title == null || title.isEmpty() ? "视频播放" : title);
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        titleTv.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
+        titleTv.setTextColor(0xFFF5F5F4);
+        titleTv.setSingleLine(true);
+        titleTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        topBar.addView(titleTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+
+        FrameLayout dlBtn = new FrameLayout(ctx);
+        dlBtn.setClickable(true);
+        dlBtn.setBackground(ThemePalette.rippleRounded(0x28FFFFFF, 0, 0, ThemePalette.dp(ctx, 999), 0x44FFFFFF));
+        dlBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                triggerAttachmentDownload(att);
+            }
+        });
+        topBar.addView(dlBtn, new LinearLayout.LayoutParams(
+                ThemePalette.dp(ctx, 36), ThemePalette.dp(ctx, 36)));
+
+        ImageView dlIv = new ImageView(ctx);
+        dlIv.setImageResource(R.drawable.ic_download);
+        dlIv.setColorFilter(0xFFFFFFFF, PorterDuff.Mode.SRC_IN);
+        FrameLayout.LayoutParams diLp = new FrameLayout.LayoutParams(
+                ThemePalette.dp(ctx, 18), ThemePalette.dp(ctx, 18));
+        diLp.gravity = Gravity.CENTER;
+        dlBtn.addView(dlIv, diLp);
+
+        MediaController mc = new MediaController(ctx);
+        mc.setAnchorView(vv);
+        vv.setMediaController(mc);
+        vv.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+            @Override
+            public void onPrepared(MediaPlayer mp) {
+                spinner.setVisibility(GONE);
+                vv.start();
+            }
+        });
+        vv.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+            @Override
+            public boolean onError(MediaPlayer mp, int what, int extra) {
+                spinner.setVisibility(GONE);
+                Toast.makeText(ctx, "视频播放失败，可尝试下载后打开", Toast.LENGTH_SHORT).show();
+                return true;
+            }
+        });
+
+        dialog.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(android.content.DialogInterface d) {
+                try {
+                    vv.stopPlayback();
+                } catch (Exception ignored) {
+                }
+                if (activeVideoView == vv) {
+                    activeVideoView = null;
+                }
+                if (activeVideoDialog == dialog) {
+                    activeVideoDialog = null;
+                }
+            }
+        });
+
+        activeVideoDialog = dialog;
+        activeVideoView = vv;
+
+        dialog.setContentView(root);
+        Window w = dialog.getWindow();
+        if (w != null) {
+            w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
+        }
+        dialog.show();
+        vv.setVideoURI(Uri.parse(videoUrl.trim()));
+    }
+
+    /**
+     * Compact native inline audio delivery card (.oc-surface-card) backed by Android MediaPlayer.
+     * Enforces single active player instance and releases cleanly on pause/complete/session switch/destroy.
+     */
+    private View buildAudioAttachmentCard(final Models.MediaAttachment att, int maxW) {
+        final Context ctx = getContext();
+        int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
+        float r12 = ThemePalette.dp(ctx, 12);
+        final String fname = (att.filename != null && !att.filename.isEmpty()) ? att.filename : "音频文件";
+        final String audioKey = (att.url != null ? att.url.trim() : fname);
+        int cardW = Math.min(Math.max(ThemePalette.dp(ctx, 236), maxW), ThemePalette.dp(ctx, 360));
+
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 9),
+                ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 9));
+        card.setBackground(ThemePalette.rounded(palette.surface, palette.border, stroke1, r12));
+        if (Build.VERSION.SDK_INT >= 21 && !palette.dark) {
+            card.setElevation(ThemePalette.dp(ctx, 1));
+        }
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(cardW, LayoutParams.WRAP_CONTENT);
+        cLp.bottomMargin = ThemePalette.dp(ctx, 6);
+        card.setLayoutParams(cLp);
+
+        final FrameLayout playBtn = new FrameLayout(ctx);
+        playBtn.setClickable(true);
+        playBtn.setBackground(ThemePalette.rippleRounded(
+                palette.accentSoft, 0, 0, ThemePalette.dp(ctx, 999), palette.active));
+        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
+                ThemePalette.dp(ctx, 36), ThemePalette.dp(ctx, 36));
+        pbLp.rightMargin = ThemePalette.dp(ctx, 10);
+        card.addView(playBtn, pbLp);
+
+        final ImageView playIv = new ImageView(ctx);
+        playIv.setImageResource(R.drawable.ic_play);
+        playIv.setColorFilter(palette.accent, PorterDuff.Mode.SRC_IN);
+        FrameLayout.LayoutParams piLp = new FrameLayout.LayoutParams(
+                ThemePalette.dp(ctx, 16), ThemePalette.dp(ctx, 16));
+        piLp.gravity = Gravity.CENTER;
+        playBtn.addView(playIv, piLp);
+
+        LinearLayout midCol = new LinearLayout(ctx);
+        midCol.setOrientation(LinearLayout.VERTICAL);
+        card.addView(midCol, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView nameTv = new TextView(ctx);
+        nameTv.setText(fname);
+        nameTv.setSingleLine(true);
+        nameTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        nameTv.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
+        nameTv.setTextColor(palette.fg);
+        midCol.addView(nameTv);
+
+        LinearLayout progRow = new LinearLayout(ctx);
+        progRow.setOrientation(LinearLayout.HORIZONTAL);
+        progRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        prLp.topMargin = ThemePalette.dp(ctx, 4);
+        midCol.addView(progRow, prLp);
+
+        final SeekBar seekBar = new SeekBar(ctx);
+        seekBar.setMax(1000);
+        seekBar.setProgress(0);
+        seekBar.setPadding(0, 0, 0, 0);
+        seekBar.setEnabled(false);
+        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(0, ThemePalette.dp(ctx, 18), 1f);
+        sbLp.rightMargin = ThemePalette.dp(ctx, 6);
+        progRow.addView(seekBar, sbLp);
+
+        final TextView timeTv = new TextView(ctx);
+        timeTv.setText("00:00");
+        timeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        timeTv.setTextColor(palette.faint);
+        ThemePalette.applyTnum(timeTv);
+        progRow.addView(timeTv);
+
+        ImageView dlIv = new ImageView(ctx);
+        dlIv.setImageResource(R.drawable.ic_download);
+        dlIv.setColorFilter(palette.muted, PorterDuff.Mode.SRC_IN);
+        int dlPad = ThemePalette.dp(ctx, 6);
+        dlIv.setPadding(dlPad, dlPad, dlPad, dlPad);
+        dlIv.setClickable(true);
+        dlIv.setBackground(ThemePalette.rippleRounded(0x00000000, 0, 0, ThemePalette.dp(ctx, 999), palette.active));
+        dlIv.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                triggerAttachmentDownload(att);
+            }
+        });
+        LinearLayout.LayoutParams dlLp = new LinearLayout.LayoutParams(
+                ThemePalette.dp(ctx, 30), ThemePalette.dp(ctx, 30));
+        dlLp.leftMargin = ThemePalette.dp(ctx, 4);
+        card.addView(dlIv, dlLp);
+
+        final Runnable resetThisRow = new Runnable() {
+            @Override
+            public void run() {
+                playIv.setImageResource(R.drawable.ic_play);
+                seekBar.setProgress(0);
+                seekBar.setEnabled(false);
+                timeTv.setText("00:00");
+            }
+        };
+
+        seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                if (fromUser && activeAudioPlayer != null && audioKey.equals(activeAudioKey)) {
+                    try {
+                        int dur = activeAudioPlayer.getDuration();
+                        if (dur > 0) {
+                            int target = (int) ((long) dur * progress / 1000L);
+                            activeAudioPlayer.seekTo(target);
+                            timeTv.setText(formatMediaClock(target) + " / " + formatMediaClock(dur));
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar bar) {}
+
+            @Override
+            public void onStopTrackingTouch(SeekBar bar) {}
+        });
+
+        playBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                // Toggle pause/resume if this audio is already active
+                if (activeAudioPlayer != null && audioKey.equals(activeAudioKey)) {
+                    try {
+                        if (activeAudioPlayer.isPlaying()) {
+                            activeAudioPlayer.pause();
+                            playIv.setImageResource(R.drawable.ic_play);
+                            if (activeAudioProgressRunnable != null) {
+                                mainHandler.removeCallbacks(activeAudioProgressRunnable);
+                            }
+                        } else {
+                            activeAudioPlayer.start();
+                            playIv.setImageResource(R.drawable.ic_pause);
+                            if (activeAudioProgressRunnable != null) {
+                                mainHandler.post(activeAudioProgressRunnable);
+                            }
+                        }
+                        return;
+                    } catch (Exception ignored) {
+                        releaseActiveMediaPlayers();
+                    }
+                }
+
+                releaseActiveMediaPlayers();
+                final String rawUrl = att.url == null ? "" : att.url.trim();
+                if (rawUrl.isEmpty()) {
+                    return;
+                }
+                timeTv.setText("加载中…");
+                resolveMediaUrlAsync(rawUrl, new MediaSignCallback() {
+                    @Override
+                    public void onSigned(String signedUrl) {
+                        startInlineAudioPlayer(signedUrl, audioKey, playIv, seekBar, timeTv, resetThisRow);
+                    }
+
+                    @Override
+                    public void onFailed() {
+                        timeTv.setText("00:00");
+                        Toast.makeText(ctx, "暂时无法播放该音频", Toast.LENGTH_SHORT).show();
+                    }
+                });
+            }
+        });
+
+        return card;
+    }
+
+    @SuppressWarnings("deprecation")
+    private void startInlineAudioPlayer(String streamUrl, final String audioKey,
+                                        final ImageView playIv, final SeekBar seekBar,
+                                        final TextView timeTv, final Runnable resetUi) {
+        releaseActiveMediaPlayers();
+        final MediaPlayer mp = new MediaPlayer();
+        activeAudioPlayer = mp;
+        activeAudioKey = audioKey;
+        activeAudioUiReset = resetUi;
+        try {
+            mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
+            mp.setDataSource(streamUrl);
+            mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                @Override
+                public void onPrepared(MediaPlayer player) {
+                    if (activeAudioPlayer != player) {
+                        try {
+                            player.release();
+                        } catch (Exception ignored) {
+                        }
+                        return;
+                    }
+                    player.start();
+                    playIv.setImageResource(R.drawable.ic_pause);
+                    seekBar.setEnabled(true);
+                    final Runnable tick = new Runnable() {
+                        @Override
+                        public void run() {
+                            if (activeAudioPlayer != mp) {
+                                return;
+                            }
+                            try {
+                                int dur = mp.getDuration();
+                                int pos = mp.getCurrentPosition();
+                                if (dur > 0) {
+                                    seekBar.setProgress((int) Math.min(1000L, Math.max(0L, (long) pos * 1000L / dur)));
+                                    timeTv.setText(formatMediaClock(pos) + " / " + formatMediaClock(dur));
+                                } else {
+                                    timeTv.setText(formatMediaClock(pos));
+                                }
+                                if (mp.isPlaying()) {
+                                    mainHandler.postDelayed(this, 250L);
+                                }
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    };
+                    activeAudioProgressRunnable = tick;
+                    mainHandler.post(tick);
+                }
+            });
+            mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                @Override
+                public void onCompletion(MediaPlayer player) {
+                    releaseActiveMediaPlayers();
+                }
+            });
+            mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                @Override
+                public boolean onError(MediaPlayer player, int what, int extra) {
+                    releaseActiveMediaPlayers();
+                    Toast.makeText(getContext(), "音频播放失败，可尝试下载播放", Toast.LENGTH_SHORT).show();
+                    return true;
+                }
+            });
+            mp.prepareAsync();
+        } catch (Exception e) {
+            releaseActiveMediaPlayers();
+            Toast.makeText(getContext(), "音频播放失败，可尝试下载播放", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void triggerAttachmentDownload(final Models.MediaAttachment att) {
+        if (att == null || att.url == null || att.url.trim().isEmpty()) {
+            return;
+        }
+        final String raw = att.url.trim();
+        if (MarkdownParser.isSignableContainerPath(raw)) {
+            Toast.makeText(getContext(), "正在获取下载链接…", Toast.LENGTH_SHORT).show();
+            resolveMediaUrlAsync(raw, new MediaSignCallback() {
+                @Override
+                public void onSigned(String signedUrl) {
+                    if (host != null) {
+                        host.onOpenOrDownloadMedia(att, signedUrl);
+                    }
+                }
+
+                @Override
+                public void onFailed() {
+                    Toast.makeText(getContext(), "获取链接失败，请稍后重试", Toast.LENGTH_SHORT).show();
+                }
+            });
+        } else if (host != null) {
+            host.onOpenOrDownloadMedia(att, raw);
+        }
+    }
+
+    private static String formatMediaClock(int ms) {
+        int totalSec = Math.max(0, ms / 1000);
+        int min = totalSec / 60;
+        int sec = totalSec % 60;
+        return String.format(Locale.US, "%02d:%02d", min, sec);
     }
 
     private void resolveMediaUrlAsync(final String rawUrl, final MediaSignCallback cb) {
@@ -3079,9 +3911,12 @@ public final class ChatScreen extends FrameLayout {
     private void showFullscreenImageDialog(final Models.MediaAttachment att, final Bitmap initialBitmap) {
         final Context ctx = getContext();
         final Dialog dialog = new Dialog(ctx, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
+        float rFull = ThemePalette.dp(ctx, 999);
 
+        // Charcoal canvas aligned with web ImageViewer (#0C0C0E)
         final FrameLayout root = new FrameLayout(ctx);
-        root.setBackgroundColor(0xF5000000);
+        root.setBackgroundColor(0xFF0C0C0E);
 
         final Bitmap[] currentBitmap = new Bitmap[] { initialBitmap };
         final ZoomableImageView fullIv = new ZoomableImageView(ctx);
@@ -3099,33 +3934,62 @@ public final class ChatScreen extends FrameLayout {
         pbLp.gravity = Gravity.CENTER;
         root.addView(pb, pbLp);
 
-        // Top bar with filename & close button
+        // Top safe-area floating frosted-glass back bar
         final LinearLayout topBar = new LinearLayout(ctx);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(ThemePalette.dp(ctx, 16), ThemePalette.dp(ctx, 20),
-                ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 12));
-        topBar.setBackgroundColor(0x88000000);
+        topBar.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10) + topInset,
+                ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10));
+        topBar.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] { 0xD4111112, 0x80111112, 0x00111112 }));
         FrameLayout.LayoutParams tbLp = new FrameLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         tbLp.gravity = Gravity.TOP;
         root.addView(topBar, tbLp);
 
+        FrameLayout backBtn = new FrameLayout(ctx);
+        backBtn.setClickable(true);
+        backBtn.setContentDescription("返回");
+        backBtn.setBackground(ThemePalette.rippleRounded(0xCC242428, 0x26FFFFFF, stroke1, rFull, 0x44FFFFFF));
+        backBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                dialog.dismiss();
+            }
+        });
+        LinearLayout.LayoutParams bkLp = new LinearLayout.LayoutParams(
+                ThemePalette.dp(ctx, 36), ThemePalette.dp(ctx, 36));
+        bkLp.rightMargin = ThemePalette.dp(ctx, 10);
+        topBar.addView(backBtn, bkLp);
+
+        ImageView backIv = new ImageView(ctx);
+        backIv.setImageResource(R.drawable.ic_back);
+        backIv.setColorFilter(0xFFF5F5F4, PorterDuff.Mode.SRC_IN);
+        FrameLayout.LayoutParams biLp = new FrameLayout.LayoutParams(
+                ThemePalette.dp(ctx, 18), ThemePalette.dp(ctx, 18));
+        biLp.gravity = Gravity.CENTER;
+        backBtn.addView(backIv, biLp);
+
         TextView titleTv = new TextView(ctx);
         final String displayName = (att != null && att.filename != null && !att.filename.isEmpty()) ? att.filename : "图片预览";
         titleTv.setText(displayName);
         titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        titleTv.setTextColor(0xFFFFFFFF);
+        titleTv.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
+        titleTv.setTextColor(0xFFF5F5F4);
         titleTv.setSingleLine(true);
         titleTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         topBar.addView(titleTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
         FrameLayout closeBtn = new FrameLayout(ctx);
         closeBtn.setClickable(true);
-        closeBtn.setBackground(ThemePalette.rippleRounded(0x33FFFFFF, 0, 0, ThemePalette.dp(ctx, 999), 0x55FFFFFF));
+        closeBtn.setContentDescription("关闭");
+        closeBtn.setBackground(ThemePalette.rippleRounded(0xCC242428, 0x26FFFFFF, stroke1, rFull, 0x44FFFFFF));
         closeBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
+                ThemePalette.hapticLight(v);
                 dialog.dismiss();
             }
         });
@@ -3134,25 +3998,70 @@ public final class ChatScreen extends FrameLayout {
 
         ImageView closeIv = new ImageView(ctx);
         closeIv.setImageResource(R.drawable.ic_close);
-        closeIv.setColorFilter(0xFFFFFFFF, PorterDuff.Mode.SRC_IN);
+        closeIv.setColorFilter(0xFFF5F5F4, PorterDuff.Mode.SRC_IN);
         FrameLayout.LayoutParams ciLp = new FrameLayout.LayoutParams(
-                ThemePalette.dp(ctx, 18), ThemePalette.dp(ctx, 18));
+                ThemePalette.dp(ctx, 17), ThemePalette.dp(ctx, 17));
         ciLp.gravity = Gravity.CENTER;
         closeBtn.addView(closeIv, ciLp);
 
-        // Bottom bar: Pinch/Double-tap hint + Save to Gallery + Share
-        final LinearLayout bottomBar = new LinearLayout(ctx);
-        bottomBar.setOrientation(LinearLayout.HORIZONTAL);
-        bottomBar.setGravity(Gravity.CENTER);
-        bottomBar.setPadding(ThemePalette.dp(ctx, 16), ThemePalette.dp(ctx, 14),
-                ThemePalette.dp(ctx, 16), ThemePalette.dp(ctx, 24) + bottomNavInset);
-        bottomBar.setBackgroundColor(0x88000000);
+        // Bottom centered .oc-surface-glass capsule bar: live zoom % / 保存相册 / 分享导出
+        final FrameLayout bottomWrap = new FrameLayout(ctx);
+        bottomWrap.setPadding(ThemePalette.dp(ctx, 16), ThemePalette.dp(ctx, 10),
+                ThemePalette.dp(ctx, 16), ThemePalette.dp(ctx, 20) + bottomNavInset);
         FrameLayout.LayoutParams bbLp = new FrameLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         bbLp.gravity = Gravity.BOTTOM;
-        root.addView(bottomBar, bbLp);
+        root.addView(bottomWrap, bbLp);
 
-        LinearLayout savePill = buildFullscreenActionPill(ctx, R.drawable.ic_download, "保存图片", new OnClickListener() {
+        final LinearLayout glassCapsule = new LinearLayout(ctx);
+        glassCapsule.setOrientation(LinearLayout.HORIZONTAL);
+        glassCapsule.setGravity(Gravity.CENTER_VERTICAL);
+        glassCapsule.setPadding(ThemePalette.dp(ctx, 8), ThemePalette.dp(ctx, 6),
+                ThemePalette.dp(ctx, 8), ThemePalette.dp(ctx, 6));
+        glassCapsule.setBackground(ThemePalette.rounded(0xDC222226, 0x2AFFFFFF, stroke1, rFull));
+        if (Build.VERSION.SDK_INT >= 21) {
+            glassCapsule.setElevation(ThemePalette.dp(ctx, 6));
+        }
+        FrameLayout.LayoutParams gcLp = new FrameLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        gcLp.gravity = Gravity.CENTER_HORIZONTAL;
+        bottomWrap.addView(glassCapsule, gcLp);
+
+        final TextView zoomBadge = new TextView(ctx);
+        zoomBadge.setText("100%");
+        zoomBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        zoomBadge.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
+        zoomBadge.setTextColor(0xFFF5F5F4);
+        ThemePalette.applyTnum(zoomBadge);
+        zoomBadge.setGravity(Gravity.CENTER);
+        zoomBadge.setPadding(ThemePalette.dp(ctx, 11), ThemePalette.dp(ctx, 6),
+                ThemePalette.dp(ctx, 11), ThemePalette.dp(ctx, 6));
+        zoomBadge.setBackground(ThemePalette.rippleRounded(0x1FFFFFFF, 0, 0, rFull, 0x44FFFFFF));
+        zoomBadge.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                fullIv.resetZoom();
+            }
+        });
+        glassCapsule.addView(zoomBadge);
+
+        fullIv.setOnZoomChangedListener(new ZoomableImageView.OnZoomChangedListener() {
+            @Override
+            public void onZoomChanged(float zoom) {
+                int pct = Math.max(100, Math.round(zoom * 100f));
+                zoomBadge.setText(pct + "%");
+            }
+        });
+
+        View sep1 = new View(ctx);
+        sep1.setBackgroundColor(0x28FFFFFF);
+        LinearLayout.LayoutParams s1Lp = new LinearLayout.LayoutParams(stroke1, ThemePalette.dp(ctx, 16));
+        s1Lp.leftMargin = ThemePalette.dp(ctx, 6);
+        s1Lp.rightMargin = ThemePalette.dp(ctx, 6);
+        glassCapsule.addView(sep1, s1Lp);
+
+        LinearLayout savePill = buildFullscreenActionPill(ctx, R.drawable.ic_download, "保存相册", new OnClickListener() {
             @Override
             public void onClick(View v) {
                 ThemePalette.hapticConfirm(v);
@@ -3166,10 +4075,10 @@ public final class ChatScreen extends FrameLayout {
         });
         LinearLayout.LayoutParams spBtnLp = new LinearLayout.LayoutParams(
                 LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        spBtnLp.rightMargin = ThemePalette.dp(ctx, 12);
-        bottomBar.addView(savePill, spBtnLp);
+        spBtnLp.rightMargin = ThemePalette.dp(ctx, 4);
+        glassCapsule.addView(savePill, spBtnLp);
 
-        LinearLayout sharePill = buildFullscreenActionPill(ctx, R.drawable.ic_share, "分享", new OnClickListener() {
+        LinearLayout sharePill = buildFullscreenActionPill(ctx, R.drawable.ic_share, "分享导出", new OnClickListener() {
             @Override
             public void onClick(View v) {
                 ThemePalette.hapticLight(v);
@@ -3181,7 +4090,7 @@ public final class ChatScreen extends FrameLayout {
                 shareBitmapViaProvider(ctx, bm, displayName);
             }
         });
-        bottomBar.addView(sharePill);
+        glassCapsule.addView(sharePill);
 
         final boolean[] chromeVisible = new boolean[] { true };
         fullIv.setOnSingleTapListener(new ZoomableImageView.OnSingleTapListener() {
@@ -3190,7 +4099,7 @@ public final class ChatScreen extends FrameLayout {
                 chromeVisible[0] = !chromeVisible[0];
                 int vis = chromeVisible[0] ? VISIBLE : GONE;
                 topBar.setVisibility(vis);
-                bottomBar.setVisibility(vis);
+                bottomWrap.setVisibility(vis);
             }
         });
 
@@ -3387,25 +4296,26 @@ public final class ChatScreen extends FrameLayout {
     private View buildThinkingCard(final MessageHolder holder, final Models.ChatMessage msg) {
         Context ctx = getContext();
         int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
-        float rLg = ThemePalette.dp(ctx, 12);
+        float rMd = ThemePalette.dp(ctx, 8);
 
         Boolean override = thinkingExpandedOverrides.get(holder.key);
         final boolean expanded = override != null && override.booleanValue();
 
+        // Frameless ProcessDisclosure (no heavy white card border)
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(ThemePalette.rounded(palette.surface, palette.border, stroke1, rLg));
+        card.setBackground(null);
         LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        cardLp.bottomMargin = ThemePalette.dp(ctx, 10);
+        cardLp.bottomMargin = ThemePalette.dp(ctx, 6);
         card.setLayoutParams(cardLp);
 
         LinearLayout header = new LinearLayout(ctx);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10),
-                ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10));
-        header.setBackground(ThemePalette.rippleRounded(0x00000000, 0, 0, rLg, palette.active));
+        header.setPadding(ThemePalette.dp(ctx, 2), ThemePalette.dp(ctx, 6),
+                ThemePalette.dp(ctx, 4), ThemePalette.dp(ctx, 6));
+        header.setBackground(ThemePalette.rippleRounded(0x00000000, 0, 0, rMd, palette.hover));
         header.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -3443,20 +4353,22 @@ public final class ChatScreen extends FrameLayout {
         chev.setImageResource(expanded ? R.drawable.ic_chevron_down : R.drawable.ic_chevron_right);
         chev.setColorFilter(palette.faint, PorterDuff.Mode.SRC_IN);
         header.addView(chev, new LinearLayout.LayoutParams(
-                ThemePalette.dp(ctx, 15), ThemePalette.dp(ctx, 15)));
+                ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 14)));
 
         if (expanded) {
             LinearLayout bodyWrap = new LinearLayout(ctx);
             bodyWrap.setOrientation(LinearLayout.HORIZONTAL);
-            bodyWrap.setPadding(ThemePalette.dp(ctx, 12), 0, ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 12));
+            bodyWrap.setPadding(ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 2),
+                    ThemePalette.dp(ctx, 4), ThemePalette.dp(ctx, 6));
             card.addView(bodyWrap, new LinearLayout.LayoutParams(
                     LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
+            // 1dp .oc-codex-rail vertical timeline rail
             View leftLine = new View(ctx);
-            leftLine.setBackgroundColor(palette.borderStrong);
+            leftLine.setBackgroundColor(palette.railLine);
             LinearLayout.LayoutParams llLp = new LinearLayout.LayoutParams(
-                    ThemePalette.dp(ctx, 2), LayoutParams.MATCH_PARENT);
-            llLp.rightMargin = ThemePalette.dp(ctx, 10);
+                    stroke1, LayoutParams.MATCH_PARENT);
+            llLp.rightMargin = ThemePalette.dp(ctx, 11);
             bodyWrap.addView(leftLine, llLp);
 
             TextView body = new TextView(ctx);
@@ -3472,32 +4384,35 @@ public final class ChatScreen extends FrameLayout {
     }
 
     /**
-     * Neutral, restrained tool call pill using HumanCopy labels.
-     * Minimalist consumer-grade tool progress capsule:
-     * Consolidates all tool calls in a turn into one soft summary pill (e.g. "已完成 · 联网搜索、查阅资料").
-     * Expanding reveals ONLY a clean natural Chinese step list (icon + action label + status)
-     * with ZERO raw JSON parameters, terminal logs, millisecond timings, or English tool names.
+     * Frameless ProcessDisclosure strictly mirroring web-react ProcessDisclosure.tsx + .oc-codex-rail:
+     * - Collapsed: transparent single-line disclosure (sparkle/check/spinner + summary + N items + rotating chevron)
+     * - Expanded: left 1dp vertical timeline rail (.oc-codex-rail) with natural Chinese verbs and sanitized basenames
+     *   (zero heavy card border, zero absolute paths, zero raw JSON).
      */
     private View buildConsolidatedToolsCard(final MessageHolder holder, final Models.ChatMessage msg) {
         Context ctx = getContext();
         int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
-        float rMd = ThemePalette.dp(ctx, 10);
+        float rMd = ThemePalette.dp(ctx, 8);
         final String toolsKey = holder.key + "_tools";
         final boolean expanded = expandedToolKeys.contains(toolsKey);
 
         List<Models.ToolItem> tools = msg.tools;
         boolean anyRunning = false;
         String runningLabel = "";
+        long totalDurationMs = 0L;
         List<String> uniqueLabels = new ArrayList<String>();
         for (int i = 0; i < tools.size(); i++) {
             Models.ToolItem t = tools.get(i);
-            String label = HumanCopy.toolLabel(t.toolName);
+            String label = HumanCopy.toolLabelForItem(t.toolName, t.summary, t.inputPreview);
             if (!uniqueLabels.contains(label)) {
                 uniqueLabels.add(label);
             }
             if (t.running) {
                 anyRunning = true;
                 runningLabel = label;
+            }
+            if (t.durationMs > 0L) {
+                totalDurationMs += t.durationMs;
             }
         }
 
@@ -3510,22 +4425,35 @@ public final class ChatScreen extends FrameLayout {
             }
         } else {
             StringBuilder joined = new StringBuilder();
-            int limit = Math.min(3, uniqueLabels.size());
+            int limit = Math.min(2, uniqueLabels.size());
             for (int i = 0; i < limit; i++) {
                 if (i > 0) {
                     joined.append("、");
                 }
                 joined.append(uniqueLabels.get(i));
             }
-            if (uniqueLabels.size() > 3) {
-                joined.append("等");
+            String prefix;
+            if (totalDurationMs >= 1000L) {
+                long secs = Math.max(1L, Math.round(totalDurationMs / 1000.0));
+                prefix = "已工作 " + secs + "s";
+            } else {
+                prefix = "已完成";
             }
-            headerSummary = joined.length() > 0 ? ("已完成 · " + joined.toString()) : "已完成处理";
+            if (joined.length() > 0) {
+                if (tools.size() > 2) {
+                    headerSummary = prefix + " · " + joined.toString() + " 等 " + tools.size() + " 项";
+                } else {
+                    headerSummary = prefix + " · " + joined.toString();
+                }
+            } else {
+                headerSummary = prefix + " · " + tools.size() + " 项步骤";
+            }
         }
 
+        // Frameless transparent container (goodbye heavy .tool-card border)
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(ThemePalette.rounded(palette.surface, palette.border, stroke1, rMd));
+        card.setBackground(null);
         LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         cardLp.bottomMargin = ThemePalette.dp(ctx, 8);
@@ -3534,10 +4462,10 @@ public final class ChatScreen extends FrameLayout {
         LinearLayout pillRow = new LinearLayout(ctx);
         pillRow.setOrientation(LinearLayout.HORIZONTAL);
         pillRow.setGravity(Gravity.CENTER_VERTICAL);
-        pillRow.setMinimumHeight(ThemePalette.dp(ctx, 36));
-        pillRow.setPadding(ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 6),
-                ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 6));
-        pillRow.setBackground(ThemePalette.rippleRounded(0x00000000, 0, 0, rMd, palette.active));
+        pillRow.setMinimumHeight(ThemePalette.dp(ctx, 30));
+        pillRow.setPadding(ThemePalette.dp(ctx, 2), ThemePalette.dp(ctx, 5),
+                ThemePalette.dp(ctx, 4), ThemePalette.dp(ctx, 5));
+        pillRow.setBackground(ThemePalette.rippleRounded(0x00000000, 0, 0, rMd, palette.hover));
         pillRow.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -3559,15 +4487,15 @@ public final class ChatScreen extends FrameLayout {
             ThemePalette.tintProgress(pb, palette.accent);
             LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
                     ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 14));
-            pbLp.rightMargin = ThemePalette.dp(ctx, 8);
+            pbLp.rightMargin = ThemePalette.dp(ctx, 7);
             pillRow.addView(pb, pbLp);
         } else {
             ImageView icon = new ImageView(ctx);
-            icon.setImageResource(R.drawable.ic_check);
-            icon.setColorFilter(palette.muted, PorterDuff.Mode.SRC_IN);
+            icon.setImageResource(R.drawable.ic_sparkle);
+            icon.setColorFilter(palette.accent, PorterDuff.Mode.SRC_IN);
             LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(
                     ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 14));
-            icLp.rightMargin = ThemePalette.dp(ctx, 8);
+            icLp.rightMargin = ThemePalette.dp(ctx, 7);
             pillRow.addView(icon, icLp);
         }
 
@@ -3576,7 +4504,9 @@ public final class ChatScreen extends FrameLayout {
         sumTv.setSingleLine(true);
         sumTv.setEllipsize(TextUtils.TruncateAt.END);
         sumTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        sumTv.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
         sumTv.setTextColor(palette.muted);
+        ThemePalette.applyTnum(sumTv);
         pillRow.addView(sumTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
         ImageView chev = new ImageView(ctx);
@@ -3588,27 +4518,32 @@ public final class ChatScreen extends FrameLayout {
         pillRow.addView(chev, chLp);
 
         if (expanded) {
-            View divider = new View(ctx);
-            divider.setBackgroundColor(palette.border);
-            LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
-                    LayoutParams.MATCH_PARENT, stroke1);
-            divLp.leftMargin = ThemePalette.dp(ctx, 10);
-            divLp.rightMargin = ThemePalette.dp(ctx, 10);
-            card.addView(divider, divLp);
+            // Left 1dp vertical timeline rail (.oc-codex-rail)
+            LinearLayout railContainer = new LinearLayout(ctx);
+            railContainer.setOrientation(LinearLayout.HORIZONTAL);
+            railContainer.setPadding(ThemePalette.dp(ctx, 8), ThemePalette.dp(ctx, 2),
+                    ThemePalette.dp(ctx, 4), ThemePalette.dp(ctx, 4));
+            card.addView(railContainer, new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+            View railLine = new View(ctx);
+            railLine.setBackgroundColor(palette.railLine);
+            LinearLayout.LayoutParams rlLp = new LinearLayout.LayoutParams(
+                    stroke1, LayoutParams.MATCH_PARENT);
+            rlLp.rightMargin = ThemePalette.dp(ctx, 11);
+            railContainer.addView(railLine, rlLp);
 
             LinearLayout stepsList = new LinearLayout(ctx);
             stepsList.setOrientation(LinearLayout.VERTICAL);
-            stepsList.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 6),
-                    ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 8));
-            card.addView(stepsList, new LinearLayout.LayoutParams(
-                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+            railContainer.addView(stepsList, new LinearLayout.LayoutParams(
+                    0, LayoutParams.WRAP_CONTENT, 1f));
 
             for (int i = 0; i < tools.size(); i++) {
                 Models.ToolItem t = tools.get(i);
                 LinearLayout stepRow = new LinearLayout(ctx);
                 stepRow.setOrientation(LinearLayout.HORIZONTAL);
                 stepRow.setGravity(Gravity.CENTER_VERTICAL);
-                stepRow.setPadding(0, ThemePalette.dp(ctx, 4), 0, ThemePalette.dp(ctx, 4));
+                stepRow.setPadding(0, ThemePalette.dp(ctx, 3.5f), 0, ThemePalette.dp(ctx, 3.5f));
                 stepsList.addView(stepRow, new LinearLayout.LayoutParams(
                         LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
@@ -3617,30 +4552,52 @@ public final class ChatScreen extends FrameLayout {
                     ThemePalette.tintProgress(sp, palette.accent);
                     LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
                             ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 12));
-                    spLp.rightMargin = ThemePalette.dp(ctx, 8);
+                    spLp.rightMargin = ThemePalette.dp(ctx, 7);
                     stepRow.addView(sp, spLp);
                 } else {
                     ImageView stIc = new ImageView(ctx);
                     stIc.setImageResource(t.isError ? R.drawable.ic_info : R.drawable.ic_check);
-                    stIc.setColorFilter(palette.faint, PorterDuff.Mode.SRC_IN);
+                    stIc.setColorFilter(t.isError ? palette.warning : palette.success, PorterDuff.Mode.SRC_IN);
                     LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
                             ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 12));
-                    stLp.rightMargin = ThemePalette.dp(ctx, 8);
+                    stLp.rightMargin = ThemePalette.dp(ctx, 7);
                     stepRow.addView(stIc, stLp);
                 }
 
+                String verb = HumanCopy.toolLabelForItem(t.toolName, t.summary, t.inputPreview);
+                String targetBase = HumanCopy.extractToolTargetBasename(t.toolName, t.summary, t.inputPreview);
+
                 TextView actionTv = new TextView(ctx);
-                actionTv.setText(HumanCopy.toolLabel(t.toolName));
+                actionTv.setText(verb);
                 actionTv.setSingleLine(true);
-                actionTv.setEllipsize(TextUtils.TruncateAt.END);
                 actionTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
                 actionTv.setTextColor(palette.muted);
-                stepRow.addView(actionTv, new LinearLayout.LayoutParams(
-                        0, LayoutParams.WRAP_CONTENT, 1f));
+                LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
+                        targetBase.isEmpty() ? 0 : LayoutParams.WRAP_CONTENT,
+                        LayoutParams.WRAP_CONTENT,
+                        targetBase.isEmpty() ? 1f : 0f);
+                stepRow.addView(actionTv, actLp);
+
+                if (!targetBase.isEmpty()) {
+                    TextView targetTv = new TextView(ctx);
+                    targetTv.setText(targetBase);
+                    targetTv.setSingleLine(true);
+                    targetTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                    targetTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                    targetTv.setTypeface(ThemePalette.FONT_MONO_REGULAR);
+                    targetTv.setTextColor(palette.faint);
+                    targetTv.setPadding(ThemePalette.dp(ctx, 5), ThemePalette.dp(ctx, 1),
+                            ThemePalette.dp(ctx, 5), ThemePalette.dp(ctx, 1));
+                    targetTv.setBackground(ThemePalette.rounded(palette.hover, 0, 0, ThemePalette.dp(ctx, 5)));
+                    LinearLayout.LayoutParams tgLp = new LinearLayout.LayoutParams(
+                            0, LayoutParams.WRAP_CONTENT, 1f);
+                    tgLp.leftMargin = ThemePalette.dp(ctx, 6);
+                    stepRow.addView(targetTv, tgLp);
+                }
 
                 TextView statusTv = new TextView(ctx);
                 statusTv.setText(HumanCopy.toolStatus(t.running, t.isError));
-                statusTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                statusTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
                 statusTv.setTextColor(palette.faint);
                 LinearLayout.LayoutParams stvLp = new LinearLayout.LayoutParams(
                         LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
@@ -3662,6 +4619,10 @@ public final class ChatScreen extends FrameLayout {
     }
 
     private View buildMarkdownBlockView(Models.MarkdownBlock block) {
+        return buildMarkdownBlockView(block, false, "");
+    }
+
+    private View buildMarkdownBlockView(Models.MarkdownBlock block, boolean streaming, String blockKey) {
         if (block == null || block.type == null) {
             return null;
         }
@@ -3697,6 +4658,32 @@ public final class ChatScreen extends FrameLayout {
             return wrap;
         }
 
+        if ("math".equals(block.type)) {
+            float r10 = ThemePalette.dp(ctx, 10);
+            HorizontalScrollView hScroll = new HorizontalScrollView(ctx);
+            hScroll.setHorizontalScrollBarEnabled(false);
+            hScroll.setBackground(ThemePalette.rounded(palette.code, palette.border, stroke1, r10));
+            LinearLayout.LayoutParams hsLp = new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            hsLp.topMargin = ThemePalette.dp(ctx, 2);
+            hsLp.bottomMargin = ThemePalette.dp(ctx, 12);
+            hScroll.setLayoutParams(hsLp);
+
+            TextView mathTv = new TextView(ctx);
+            mathTv.setText(block.text == null ? "" : block.text);
+            mathTv.setTypeface(ThemePalette.FONT_MONO_REGULAR);
+            mathTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            mathTv.setTextColor(palette.fg);
+            mathTv.setGravity(Gravity.CENTER_HORIZONTAL);
+            mathTv.setLineSpacing(0f, 1.5f);
+            mathTv.setTextIsSelectable(true);
+            mathTv.setPadding(ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 11),
+                    ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 11));
+            hScroll.addView(mathTv, new HorizontalScrollView.LayoutParams(
+                    LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+            return hScroll;
+        }
+
         if ("quote".equals(block.type)) {
             LinearLayout row = new LinearLayout(ctx);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -3709,9 +4696,9 @@ public final class ChatScreen extends FrameLayout {
             row.setLayoutParams(lp);
 
             View bar = new View(ctx);
-            bar.setBackgroundColor(ThemePalette.withAlpha(palette.accent, 150));
+            bar.setBackgroundColor(palette.borderStrong);
             row.addView(bar, new LinearLayout.LayoutParams(
-                    ThemePalette.dp(ctx, 3), LayoutParams.MATCH_PARENT));
+                    ThemePalette.dp(ctx, 2), LayoutParams.MATCH_PARENT));
 
             TextView tv = new TextView(ctx);
             applyInlineText(tv, block.text);
@@ -3738,16 +4725,23 @@ public final class ChatScreen extends FrameLayout {
             }
             if (items != null) {
                 int startNum = block.startNumber > 0 ? block.startNumber : 1;
+                int topOrderSeq = startNum;
                 for (int i = 0; i < items.size(); i++) {
+                    int itemLevel = (block.itemLevels != null && i < block.itemLevels.size() && block.itemLevels.get(i) != null)
+                            ? block.itemLevels.get(i).intValue()
+                            : 0;
+                    boolean nested = itemLevel >= 1;
+                    int leftPad = ThemePalette.dp(ctx, nested ? 20 : 4);
+
                     LinearLayout itemRow = new LinearLayout(ctx);
                     itemRow.setOrientation(LinearLayout.HORIZONTAL);
-                    itemRow.setPadding(ThemePalette.dp(ctx, 4), 0, 0, ThemePalette.dp(ctx, 5));
+                    itemRow.setPadding(leftPad, 0, 0, ThemePalette.dp(ctx, 5));
 
                     TextView bullet = new TextView(ctx);
-                    if (block.ordered) {
-                        bullet.setText((startNum + i) + ".");
+                    if (block.ordered && !nested) {
+                        bullet.setText((topOrderSeq++) + ".");
                         bullet.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-                        bullet.setTypeface(Typeface.MONOSPACE);
+                        bullet.setTypeface(ThemePalette.FONT_MONO_REGULAR);
                         ThemePalette.applyTnum(bullet);
                         bullet.setGravity(Gravity.END);
                         bullet.setTextColor(palette.faint);
@@ -3756,8 +4750,8 @@ public final class ChatScreen extends FrameLayout {
                         bLp.rightMargin = ThemePalette.dp(ctx, 6);
                         itemRow.addView(bullet, bLp);
                     } else {
-                        bullet.setText("•");
-                        bullet.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                        bullet.setText(nested ? "◦" : "•");
+                        bullet.setTextSize(TypedValue.COMPLEX_UNIT_SP, nested ? 14f : 15f);
                         bullet.setTextColor(palette.faint);
                         LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
                                 ThemePalette.dp(ctx, 16), LayoutParams.WRAP_CONTENT);
@@ -3776,16 +4770,14 @@ public final class ChatScreen extends FrameLayout {
                 }
             }
             if (block.inlineMedia != null && !block.inlineMedia.isEmpty()) {
-                DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
-                int maxW = Math.round(dm.widthPixels * 0.86f);
+                int maxW = Math.round(getReadingColumnWidthPx() * 0.86f);
                 listWrap.addView(buildMediaListView(block.inlineMedia, false, maxW));
             }
             return listWrap;
         }
 
         if ("media".equals(block.type)) {
-            DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
-            int maxW = Math.round(dm.widthPixels * 0.86f);
+            int maxW = Math.round(getReadingColumnWidthPx() * 0.86f);
             Models.MediaAttachment att = new Models.MediaAttachment();
             att.kind = (block.mediaKind != null && !block.mediaKind.isEmpty()) ? block.mediaKind : "file";
             att.url = block.mediaUrl != null ? block.mediaUrl : "";
@@ -3831,7 +4823,7 @@ public final class ChatScreen extends FrameLayout {
             if ("openui".equals(langLower)) {
                 return buildInteractiveViewCard(extractInteractiveViewTitle(block.text), extractInteractiveViewSummary(block.text));
             }
-            return buildCodeCardView(block.language, block.text);
+            return buildCodeCardView(block.language, block.text, streaming, blockKey);
         }
 
         View paraView = buildParagraphView(block.text);
@@ -3990,14 +4982,21 @@ public final class ChatScreen extends FrameLayout {
         } catch (Exception ignored) {
         }
 
-        String type = (uiType != null && !uiType.trim().isEmpty())
+        String rawType = (uiType != null && !uiType.trim().isEmpty())
                 ? uiType.trim().toLowerCase(Locale.US)
                 : (obj != null ? obj.optString("type", "").trim().toLowerCase(Locale.US) : "");
+        String type = MarkdownParser.normalizeUiCardType(rawType);
 
         if (obj == null) {
             return buildInteractiveViewCard("交互视图", "包含交互式内容，点击前往查看完整体验。");
         }
 
+        if ("browser_handoff".equals(type)) {
+            return buildBrowserHandoffCard(obj);
+        }
+        if ("task_approval".equals(type) || "system_proposal".equals(type) || "governance_approval".equals(type)) {
+            return buildApprovalUiCard(type, obj);
+        }
         if ("callout".equals(type)) {
             return buildUiCalloutCard(obj);
         }
@@ -4034,6 +5033,291 @@ public final class ChatScreen extends FrameLayout {
         return buildInteractiveViewCard(title, summary);
     }
 
+    /**
+     * Native .oc-iui-card[data-iui="browser_handoff"] strictly aligned with web WorkBlocks.tsx:
+     * Fine blue 1dp border white card + HTTPS lock URL slot + reason + side-by-side dual buttons:
+     * "放大并接管浏览器" (launches built-in SSO WebView) and "交还并继续" (resumes session).
+     * Strictly zero misleading approve/deny buttons.
+     */
+    private View buildBrowserHandoffCard(JSONObject obj) {
+        Context ctx = getContext();
+        int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
+        float r14 = ThemePalette.dp(ctx, 14);
+        float r10 = ThemePalette.dp(ctx, 10);
+        float r8 = ThemePalette.dp(ctx, 8);
+
+        final String title = firstNonEmpty(obj.optString("title", ""), "需要你接管浏览器");
+        final String targetUrl = firstNonEmpty(obj.optString("url", ""), obj.optString("targetUrl", ""),
+                obj.optString("href", ""));
+        String reason = firstNonEmpty(obj.optString("reason", ""), obj.optString("message", ""),
+                obj.optString("description", ""), obj.optString("summary", ""),
+                "请在内置浏览器中完成登录、验证码或人工确认，完成后点击「交还并继续」。");
+        final String continuePrompt = firstNonEmpty(obj.optString("continuePrompt", ""),
+                obj.optString("resumePrompt", ""), "我已完成浏览器接管操作，请交还控制权并继续。");
+
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 13),
+                ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 13));
+        card.setBackground(ThemePalette.rounded(palette.surface, palette.handoffBorder, stroke1, r14));
+        if (Build.VERSION.SDK_INT >= 21 && !palette.dark) {
+            card.setElevation(ThemePalette.dp(ctx, 1.5f));
+        }
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        cardLp.topMargin = ThemePalette.dp(ctx, 4);
+        cardLp.bottomMargin = ThemePalette.dp(ctx, 12);
+        card.setLayoutParams(cardLp);
+
+        // Header row: lightweight accent icon badge + title + status tag
+        LinearLayout headerRow = new LinearLayout(ctx);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        card.addView(headerRow, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        FrameLayout iconBadge = new FrameLayout(ctx);
+        iconBadge.setBackground(ThemePalette.rounded(palette.accentSoft, 0, 0, r8));
+        LinearLayout.LayoutParams ibLp = new LinearLayout.LayoutParams(
+                ThemePalette.dp(ctx, 30), ThemePalette.dp(ctx, 30));
+        ibLp.rightMargin = ThemePalette.dp(ctx, 9);
+        headerRow.addView(iconBadge, ibLp);
+
+        ImageView globeIv = new ImageView(ctx);
+        globeIv.setImageResource(R.drawable.ic_compass);
+        globeIv.setColorFilter(palette.accent, PorterDuff.Mode.SRC_IN);
+        FrameLayout.LayoutParams giLp = new FrameLayout.LayoutParams(
+                ThemePalette.dp(ctx, 16), ThemePalette.dp(ctx, 16));
+        giLp.gravity = Gravity.CENTER;
+        iconBadge.addView(globeIv, giLp);
+
+        TextView titleTv = new TextView(ctx);
+        titleTv.setText(title);
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        titleTv.setTypeface(ThemePalette.FONT_SANS_BOLD);
+        titleTv.setTextColor(palette.fg);
+        headerRow.addView(titleTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView tagTv = new TextView(ctx);
+        tagTv.setText("人工接管");
+        tagTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        tagTv.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
+        tagTv.setTextColor(palette.accent);
+        tagTv.setPadding(ThemePalette.dp(ctx, 8), ThemePalette.dp(ctx, 2.5f),
+                ThemePalette.dp(ctx, 8), ThemePalette.dp(ctx, 2.5f));
+        tagTv.setBackground(ThemePalette.rounded(palette.accentSoft, 0, 0, ThemePalette.dp(ctx, 999)));
+        headerRow.addView(tagTv);
+
+        // HTTPS lock URL slot
+        if (!targetUrl.isEmpty()) {
+            LinearLayout urlSlot = new LinearLayout(ctx);
+            urlSlot.setOrientation(LinearLayout.HORIZONTAL);
+            urlSlot.setGravity(Gravity.CENTER_VERTICAL);
+            urlSlot.setPadding(ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 7),
+                    ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 7));
+            urlSlot.setBackground(ThemePalette.rounded(palette.code, palette.border, stroke1, r10));
+            LinearLayout.LayoutParams usLp = new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            usLp.topMargin = ThemePalette.dp(ctx, 10);
+            card.addView(urlSlot, usLp);
+
+            ImageView lockIv = new ImageView(ctx);
+            lockIv.setImageResource(R.drawable.ic_lock);
+            lockIv.setColorFilter(targetUrl.startsWith("https://") ? palette.success : palette.faint, PorterDuff.Mode.SRC_IN);
+            LinearLayout.LayoutParams lkLp = new LinearLayout.LayoutParams(
+                    ThemePalette.dp(ctx, 13), ThemePalette.dp(ctx, 13));
+            lkLp.rightMargin = ThemePalette.dp(ctx, 6);
+            urlSlot.addView(lockIv, lkLp);
+
+            TextView urlTv = new TextView(ctx);
+            urlTv.setText(targetUrl);
+            urlTv.setSingleLine(true);
+            urlTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            urlTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            urlTv.setTypeface(ThemePalette.FONT_MONO_REGULAR);
+            urlTv.setTextColor(palette.muted);
+            urlSlot.addView(urlTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+        }
+
+        // Handoff reason text
+        TextView reasonTv = new TextView(ctx);
+        reasonTv.setText(reason);
+        reasonTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        reasonTv.setTextColor(palette.muted);
+        reasonTv.setLineSpacing(0f, 1.52f);
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        rLp.topMargin = ThemePalette.dp(ctx, 9);
+        card.addView(reasonTv, rLp);
+
+        // Side-by-side dual action buttons: "放大并接管浏览器" + "交还并继续"
+        LinearLayout btnRow = new LinearLayout(ctx);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        brLp.topMargin = ThemePalette.dp(ctx, 12);
+        card.addView(btnRow, brLp);
+
+        TextView takeoverBtn = makeActionButton(ctx, "放大并接管浏览器", true);
+        takeoverBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        takeoverBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticConfirm(v);
+                if (host != null) {
+                    host.onOpenBrowserHandoff(targetUrl, title);
+                }
+            }
+        });
+        LinearLayout.LayoutParams tkLp = new LinearLayout.LayoutParams(0, ThemePalette.dp(ctx, 38), 1.25f);
+        tkLp.rightMargin = ThemePalette.dp(ctx, 8);
+        btnRow.addView(takeoverBtn, tkLp);
+
+        final TextView handbackBtn = makeActionButton(ctx, "交还并继续", false);
+        handbackBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        handbackBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticConfirm(v);
+                handbackBtn.setEnabled(false);
+                handbackBtn.setAlpha(0.6f);
+                handbackBtn.setText("已交还");
+                if (host != null) {
+                    host.onSendMessage(continuePrompt, null);
+                }
+            }
+        });
+        btnRow.addView(handbackBtn, new LinearLayout.LayoutParams(0, ThemePalette.dp(ctx, 38), 1f));
+
+        return card;
+    }
+
+    /**
+     * Clean 1dp bordered .oc-iui-card approval block for task_approval / system_proposal / governance_approval.
+     * Uses .oc-icon-badge-warning + craft "拒绝 / 批准执行" buttons (strictly zero 3dp left thick bar).
+     */
+    private View buildApprovalUiCard(String type, JSONObject obj) {
+        Context ctx = getContext();
+        int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
+        float r14 = ThemePalette.dp(ctx, 14);
+        float r8 = ThemePalette.dp(ctx, 8);
+
+        String fallbackTitle = "system_proposal".equals(type)
+                ? "系统设置变更确认"
+                : ("governance_approval".equals(type) ? "高风险操作审批" : "任务审批确认");
+        final String title = firstNonEmpty(obj.optString("title", ""), obj.optString("heading", ""), fallbackTitle);
+        String summary = firstNonEmpty(obj.optString("summary", ""), obj.optString("impact", ""),
+                obj.optString("description", ""), obj.optString("reason", ""), obj.optString("message", ""),
+                "该操作需要你确认后才会执行。");
+        final String refId = firstNonEmpty(obj.optString("id", ""), obj.optString("identifier", ""),
+                obj.optString("reference", ""));
+
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 13),
+                ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 13));
+        card.setBackground(ThemePalette.rounded(palette.surface, palette.border, stroke1, r14));
+        if (Build.VERSION.SDK_INT >= 21 && !palette.dark) {
+            card.setElevation(ThemePalette.dp(ctx, 1.5f));
+        }
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        cardLp.topMargin = ThemePalette.dp(ctx, 4);
+        cardLp.bottomMargin = ThemePalette.dp(ctx, 12);
+        card.setLayoutParams(cardLp);
+
+        LinearLayout titleRow = new LinearLayout(ctx);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        card.addView(titleRow, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        FrameLayout warnBadge = new FrameLayout(ctx);
+        warnBadge.setBackground(ThemePalette.rounded(palette.warningSoft, 0, 0, r8));
+        LinearLayout.LayoutParams wbLp = new LinearLayout.LayoutParams(
+                ThemePalette.dp(ctx, 30), ThemePalette.dp(ctx, 30));
+        wbLp.rightMargin = ThemePalette.dp(ctx, 9);
+        titleRow.addView(warnBadge, wbLp);
+
+        ImageView shield = new ImageView(ctx);
+        shield.setImageResource(R.drawable.ic_shield_alert);
+        shield.setColorFilter(palette.warning, PorterDuff.Mode.SRC_IN);
+        FrameLayout.LayoutParams shLp = new FrameLayout.LayoutParams(
+                ThemePalette.dp(ctx, 16), ThemePalette.dp(ctx, 16));
+        shLp.gravity = Gravity.CENTER;
+        warnBadge.addView(shield, shLp);
+
+        TextView titleTv = new TextView(ctx);
+        titleTv.setText(title);
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        titleTv.setTypeface(ThemePalette.FONT_SANS_BOLD);
+        titleTv.setTextColor(palette.fg);
+        titleRow.addView(titleTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView bodyTv = new TextView(ctx);
+        bodyTv.setText(summary);
+        bodyTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        bodyTv.setTextColor(palette.muted);
+        bodyTv.setLineSpacing(0f, 1.52f);
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        bLp.topMargin = ThemePalette.dp(ctx, 8);
+        card.addView(bodyTv, bLp);
+
+        final LinearLayout btnRow = new LinearLayout(ctx);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        brLp.topMargin = ThemePalette.dp(ctx, 12);
+        card.addView(btnRow, brLp);
+
+        final TextView statusTv = new TextView(ctx);
+        statusTv.setVisibility(GONE);
+        statusTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        stLp.topMargin = ThemePalette.dp(ctx, 10);
+        card.addView(statusTv, stLp);
+
+        TextView rejectBtn = makeActionButton(ctx, "拒绝", false);
+        rejectBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticConfirm(v);
+                btnRow.setVisibility(GONE);
+                statusTv.setText("已拒绝");
+                statusTv.setTextColor(palette.faint);
+                statusTv.setVisibility(VISIBLE);
+                if (host != null) {
+                    String suffix = refId.isEmpty() ? "" : (" (" + refId + ")");
+                    host.onSendMessage("拒绝执行：" + title + suffix, null);
+                }
+            }
+        });
+        LinearLayout.LayoutParams rjLp = new LinearLayout.LayoutParams(0, ThemePalette.dp(ctx, 38), 1f);
+        rjLp.rightMargin = ThemePalette.dp(ctx, 8);
+        btnRow.addView(rejectBtn, rjLp);
+
+        TextView approveBtn = makeActionButton(ctx, "批准执行", true);
+        approveBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticConfirm(v);
+                btnRow.setVisibility(GONE);
+                statusTv.setText("✓ 已批准执行");
+                statusTv.setTextColor(palette.success);
+                statusTv.setVisibility(VISIBLE);
+                if (host != null) {
+                    String suffix = refId.isEmpty() ? "" : (" (" + refId + ")");
+                    host.onSendMessage("批准执行：" + title + suffix, null);
+                }
+            }
+        });
+        btnRow.addView(approveBtn, new LinearLayout.LayoutParams(0, ThemePalette.dp(ctx, 38), 1f));
+
+        return card;
+    }
+
     private View buildUiCalloutCard(JSONObject obj) {
         Context ctx = getContext();
         int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
@@ -4043,55 +5327,41 @@ public final class ChatScreen extends FrameLayout {
         String body = firstNonEmpty(obj.optString("body", ""), obj.optString("text", ""),
                 obj.optString("content", ""), obj.optString("message", ""));
 
-        int barColor;
+        int accentColor;
         int bgColor;
-        int titleColor;
         if ("warning".equals(tone) || "warn".equals(tone)) {
-            barColor = palette.warning;
+            accentColor = palette.warning;
             bgColor = palette.warningSoft;
-            titleColor = palette.warning;
         } else if ("danger".equals(tone) || "error".equals(tone)) {
-            barColor = palette.danger;
+            accentColor = palette.danger;
             bgColor = palette.dangerSoft;
-            titleColor = palette.danger;
         } else if ("success".equals(tone) || "tip".equals(tone)) {
-            barColor = palette.success;
+            accentColor = palette.success;
             bgColor = palette.successSoft;
-            titleColor = palette.success;
         } else {
-            barColor = palette.accent;
+            accentColor = palette.accent;
             bgColor = palette.accentSoft;
-            titleColor = palette.accent;
         }
 
+        // Clean 1dp fine-bordered callout (.oc-callout, zero thick 3dp left bar)
         LinearLayout outer = new LinearLayout(ctx);
-        outer.setOrientation(LinearLayout.HORIZONTAL);
-        outer.setBackground(ThemePalette.rounded(bgColor, ThemePalette.withAlpha(barColor, 60), stroke1, rLg));
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setPadding(ThemePalette.dp(ctx, 13), ThemePalette.dp(ctx, 11),
+                ThemePalette.dp(ctx, 13), ThemePalette.dp(ctx, 11));
+        outer.setBackground(ThemePalette.rounded(bgColor, ThemePalette.withAlpha(accentColor, 64), stroke1, rLg));
         LinearLayout.LayoutParams outerLp = new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         outerLp.topMargin = ThemePalette.dp(ctx, 2);
         outerLp.bottomMargin = ThemePalette.dp(ctx, 12);
         outer.setLayoutParams(outerLp);
 
-        View bar = new View(ctx);
-        bar.setBackground(ThemePalette.roundedRadii(
-                barColor, 0, 0, new float[] { rLg, rLg, 0, 0, 0, 0, rLg, rLg }));
-        outer.addView(bar, new LinearLayout.LayoutParams(
-                ThemePalette.dp(ctx, 3.5f), LayoutParams.MATCH_PARENT));
-
-        LinearLayout inner = new LinearLayout(ctx);
-        inner.setOrientation(LinearLayout.VERTICAL);
-        inner.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10),
-                ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10));
-        outer.addView(inner, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
-
         if (!title.isEmpty()) {
             TextView tTv = new TextView(ctx);
             applyInlineText(tTv, title);
             tTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             tTv.setTypeface(ThemePalette.FONT_SANS_BOLD);
-            tTv.setTextColor(titleColor);
-            inner.addView(tTv);
+            tTv.setTextColor(accentColor);
+            outer.addView(tTv);
         }
         if (!body.isEmpty()) {
             TextView bTv = new TextView(ctx);
@@ -4104,7 +5374,7 @@ public final class ChatScreen extends FrameLayout {
             if (!title.isEmpty()) {
                 bLp.topMargin = ThemePalette.dp(ctx, 4);
             }
-            inner.addView(bTv, bLp);
+            outer.addView(bTv, bLp);
         }
         return outer;
     }
@@ -4901,42 +6171,113 @@ public final class ChatScreen extends FrameLayout {
         return tv;
     }
 
-    private View buildCodeCardView(String language, final String codeText) {
+    private View buildCodeCardView(String language, final String codeText, final boolean streaming, final String blockKey) {
         final Context ctx = getContext();
         int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
-        float rLg = ThemePalette.dp(ctx, 12);
+        final float rLg = ThemePalette.dp(ctx, 12);
+        final String safeCode = codeText == null ? "" : codeText;
+        final int totalLines = HumanCopy.countCodeLines(safeCode);
+        final String stableKey = (blockKey != null && !blockKey.isEmpty())
+                ? blockKey
+                : ("code_" + safeCode.length() + "_" + safeCode.hashCode());
+        final boolean collapsible = HumanCopy.shouldCollapseCodeBlock(safeCode, streaming);
+        final boolean[] isCollapsed = new boolean[] { collapsible && !expandedCodeBlockKeys.contains(stableKey) };
+        final boolean[] isWrapped = new boolean[] { wrappedCodeBlockKeys.contains(stableKey) };
 
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(ThemePalette.rounded(palette.code, palette.border, stroke1, rLg));
+        if (Build.VERSION.SDK_INT >= 21) {
+            if (!palette.dark) {
+                card.setElevation(ThemePalette.dp(ctx, 1));
+            }
+            card.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), rLg);
+                }
+            });
+            card.setClipToOutline(true);
+        }
         LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         cardLp.bottomMargin = ThemePalette.dp(ctx, 12);
         card.setLayoutParams(cardLp);
 
-        // Top 34dp language & copy header bar
+        // .oc-code-shell-header: frosted subtle header bar (icon + language + line count + wrap toggle + copy)
         LinearLayout topBar = new LinearLayout(ctx);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 6),
-                ThemePalette.dp(ctx, 10), ThemePalette.dp(ctx, 6));
+                ThemePalette.dp(ctx, 8), ThemePalette.dp(ctx, 6));
+        topBar.setBackgroundColor(palette.codeHeader);
         card.addView(topBar, new LinearLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, ThemePalette.dp(ctx, 34)));
+                LayoutParams.MATCH_PARENT, ThemePalette.dp(ctx, 36)));
 
-        TextView langTv = new TextView(ctx);
         String langLabel = (language != null && !language.trim().isEmpty())
                 ? language.trim().toLowerCase(Locale.US) : "code";
-        langTv.setText(langLabel);
-        langTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        langTv.setTypeface(Typeface.MONOSPACE);
-        langTv.setTextColor(palette.faint);
-        topBar.addView(langTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+        boolean isShellLang = "bash".equals(langLabel) || "sh".equals(langLabel) || "shell".equals(langLabel)
+                || "zsh".equals(langLabel) || "console".equals(langLabel) || "terminal".equals(langLabel);
 
+        ImageView langIcon = new ImageView(ctx);
+        langIcon.setImageResource(isShellLang ? R.drawable.ic_terminal : R.drawable.ic_code);
+        langIcon.setColorFilter(palette.muted, PorterDuff.Mode.SRC_IN);
+        LinearLayout.LayoutParams liLp = new LinearLayout.LayoutParams(
+                ThemePalette.dp(ctx, 13), ThemePalette.dp(ctx, 13));
+        liLp.rightMargin = ThemePalette.dp(ctx, 6);
+        topBar.addView(langIcon, liLp);
+
+        TextView langTv = new TextView(ctx);
+        langTv.setText(langLabel);
+        langTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        langTv.setTypeface(ThemePalette.FONT_MONO_MEDIUM);
+        langTv.setTextColor(palette.muted);
+        topBar.addView(langTv, new LinearLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+
+        TextView linesTagTv = new TextView(ctx);
+        linesTagTv.setText(totalLines + " 行");
+        linesTagTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        linesTagTv.setTypeface(ThemePalette.FONT_MONO_REGULAR);
+        linesTagTv.setTextColor(palette.faint);
+        ThemePalette.applyTnum(linesTagTv);
+        LinearLayout.LayoutParams ltLp = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+        ltLp.leftMargin = ThemePalette.dp(ctx, 8);
+        topBar.addView(linesTagTv, ltLp);
+
+        // Wrap toggle button
+        final LinearLayout wrapBtn = new LinearLayout(ctx);
+        wrapBtn.setOrientation(LinearLayout.HORIZONTAL);
+        wrapBtn.setGravity(Gravity.CENTER_VERTICAL);
+        wrapBtn.setPadding(ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 4),
+                ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 4));
+        wrapBtn.setBackground(ThemePalette.rippleRounded(
+                0x00000000, 0, 0, ThemePalette.dp(ctx, 6), palette.active));
+        LinearLayout.LayoutParams wbLp = new LinearLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        wbLp.rightMargin = ThemePalette.dp(ctx, 2);
+        topBar.addView(wrapBtn, wbLp);
+
+        final ImageView wrapIcon = new ImageView(ctx);
+        wrapIcon.setImageResource(R.drawable.ic_wrap);
+        wrapIcon.setColorFilter(isWrapped[0] ? palette.accent : palette.faint, PorterDuff.Mode.SRC_IN);
+        LinearLayout.LayoutParams wiLp = new LinearLayout.LayoutParams(
+                ThemePalette.dp(ctx, 13), ThemePalette.dp(ctx, 13));
+        wiLp.rightMargin = ThemePalette.dp(ctx, 3);
+        wrapBtn.addView(wrapIcon, wiLp);
+
+        final TextView wrapLabel = new TextView(ctx);
+        wrapLabel.setText("换行");
+        wrapLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        wrapLabel.setTextColor(isWrapped[0] ? palette.accent : palette.muted);
+        wrapBtn.addView(wrapLabel);
+
+        // Copy button
         final LinearLayout copyBtn = new LinearLayout(ctx);
         copyBtn.setOrientation(LinearLayout.HORIZONTAL);
         copyBtn.setGravity(Gravity.CENTER_VERTICAL);
-        copyBtn.setPadding(ThemePalette.dp(ctx, 8), ThemePalette.dp(ctx, 4),
-                ThemePalette.dp(ctx, 8), ThemePalette.dp(ctx, 4));
+        copyBtn.setPadding(ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 4),
+                ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 4));
         copyBtn.setBackground(ThemePalette.rippleRounded(
                 0x00000000, 0, 0, ThemePalette.dp(ctx, 6), palette.active));
         topBar.addView(copyBtn);
@@ -4951,7 +6292,7 @@ public final class ChatScreen extends FrameLayout {
 
         final TextView copyLabel = new TextView(ctx);
         copyLabel.setText(R.string.chat_copy);
-        copyLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        copyLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         copyLabel.setTextColor(palette.muted);
         copyBtn.addView(copyLabel);
 
@@ -4959,7 +6300,7 @@ public final class ChatScreen extends FrameLayout {
             @Override
             public void onClick(View v) {
                 ThemePalette.hapticConfirm(v);
-                copyTextToClipboard(codeText == null ? "" : codeText);
+                copyTextToClipboard(safeCode);
                 copyIcon.setImageResource(R.drawable.ic_check);
                 copyIcon.setColorFilter(palette.success, PorterDuff.Mode.SRC_IN);
                 copyLabel.setText(R.string.chat_copied);
@@ -4980,22 +6321,143 @@ public final class ChatScreen extends FrameLayout {
         divider.setBackgroundColor(palette.border);
         card.addView(divider, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, stroke1));
 
-        HorizontalScrollView hScroll = new HorizontalScrollView(ctx);
-        hScroll.setHorizontalScrollBarEnabled(true);
-        card.addView(hScroll, new LinearLayout.LayoutParams(
+        // Body wrapper with optional bottom fade overlay for collapsed >40-line history code blocks
+        final FrameLayout bodyWrap = new FrameLayout(ctx);
+        card.addView(bodyWrap, new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
-        TextView codeTv = new TextView(ctx);
-        codeTv.setText(codeText == null ? "" : codeText);
-        codeTv.setTypeface(Typeface.MONOSPACE);
-        codeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        final HorizontalScrollView hScroll = new HorizontalScrollView(ctx);
+        hScroll.setHorizontalScrollBarEnabled(true);
+        hScroll.setFillViewport(true);
+        bodyWrap.addView(hScroll, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        final TextView codeTv = new TextView(ctx);
+        codeTv.setTypeface(ThemePalette.FONT_MONO_REGULAR);
+        codeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         codeTv.setTextColor(palette.fg);
-        codeTv.setLineSpacing(0f, 1.52f);
+        codeTv.setLineSpacing(0f, 1.56f);
         codeTv.setTextIsSelectable(true);
         codeTv.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10),
                 ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 12));
         hScroll.addView(codeTv, new HorizontalScrollView.LayoutParams(
                 LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+
+        // Wrapped-mode TextView (swaps seamlessly without re-inflating parent)
+        final TextView wrappedCodeTv = new TextView(ctx);
+        wrappedCodeTv.setTypeface(ThemePalette.FONT_MONO_REGULAR);
+        wrappedCodeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        wrappedCodeTv.setTextColor(palette.fg);
+        wrappedCodeTv.setLineSpacing(0f, 1.56f);
+        wrappedCodeTv.setTextIsSelectable(true);
+        wrappedCodeTv.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10),
+                ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 12));
+        wrappedCodeTv.setVisibility(GONE);
+        bodyWrap.addView(wrappedCodeTv, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        // Bottom soft fade overlay + "展开全部 N 行" button when collapsed
+        final FrameLayout fadeOverlay = new FrameLayout(ctx);
+        fadeOverlay.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {
+                        ThemePalette.withAlpha(palette.code, 0),
+                        ThemePalette.withAlpha(palette.code, 215),
+                        palette.code
+                }));
+        FrameLayout.LayoutParams foLp = new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, ThemePalette.dp(ctx, 68));
+        foLp.gravity = Gravity.BOTTOM;
+        bodyWrap.addView(fadeOverlay, foLp);
+
+        final TextView expandBtn = new TextView(ctx);
+        expandBtn.setText("展开全部 " + totalLines + " 行");
+        expandBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        expandBtn.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
+        expandBtn.setTextColor(palette.fg);
+        expandBtn.setGravity(Gravity.CENTER);
+        expandBtn.setPadding(ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 6),
+                ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 6));
+        expandBtn.setBackground(ThemePalette.rippleRounded(
+                palette.surface, palette.borderStrong, stroke1, ThemePalette.dp(ctx, 999), palette.active));
+        FrameLayout.LayoutParams ebLp = new FrameLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        ebLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        ebLp.bottomMargin = ThemePalette.dp(ctx, 10);
+        fadeOverlay.addView(expandBtn, ebLp);
+
+        // Subtle collapse footer shown when a >40-line code block is expanded
+        final TextView collapseFooterBtn = new TextView(ctx);
+        collapseFooterBtn.setText("收起代码");
+        collapseFooterBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        collapseFooterBtn.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
+        collapseFooterBtn.setTextColor(palette.muted);
+        collapseFooterBtn.setGravity(Gravity.CENTER);
+        collapseFooterBtn.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 7),
+                ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 7));
+        collapseFooterBtn.setBackground(ThemePalette.rippleRounded(
+                palette.codeHeader, 0, 0, 0, palette.active));
+        card.addView(collapseFooterBtn, new LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
+        final Runnable syncCodePresentation = new Runnable() {
+            @Override
+            public void run() {
+                String shown = isCollapsed[0]
+                        ? HumanCopy.sliceCodePreviewLines(safeCode, HumanCopy.CODE_COLLAPSE_PREVIEW_LINES)
+                        : safeCode;
+                int bottomPad = isCollapsed[0] ? ThemePalette.dp(ctx, 44) : ThemePalette.dp(ctx, 12);
+                codeTv.setText(shown);
+                codeTv.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10),
+                        ThemePalette.dp(ctx, 12), bottomPad);
+                wrappedCodeTv.setText(shown);
+                wrappedCodeTv.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 10),
+                        ThemePalette.dp(ctx, 12), bottomPad);
+
+                hScroll.setVisibility(isWrapped[0] ? GONE : VISIBLE);
+                wrappedCodeTv.setVisibility(isWrapped[0] ? VISIBLE : GONE);
+                wrapIcon.setColorFilter(isWrapped[0] ? palette.accent : palette.faint, PorterDuff.Mode.SRC_IN);
+                wrapLabel.setTextColor(isWrapped[0] ? palette.accent : palette.muted);
+
+                fadeOverlay.setVisibility(isCollapsed[0] ? VISIBLE : GONE);
+                collapseFooterBtn.setVisibility((collapsible && !isCollapsed[0]) ? VISIBLE : GONE);
+            }
+        };
+        syncCodePresentation.run();
+
+        wrapBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                isWrapped[0] = !isWrapped[0];
+                if (isWrapped[0]) {
+                    wrappedCodeBlockKeys.add(stableKey);
+                } else {
+                    wrappedCodeBlockKeys.remove(stableKey);
+                }
+                syncCodePresentation.run();
+            }
+        });
+
+        expandBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                isCollapsed[0] = false;
+                expandedCodeBlockKeys.add(stableKey);
+                syncCodePresentation.run();
+            }
+        });
+
+        collapseFooterBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                isCollapsed[0] = true;
+                expandedCodeBlockKeys.remove(stableKey);
+                syncCodePresentation.run();
+            }
+        });
 
         return card;
     }
@@ -5153,45 +6615,47 @@ public final class ChatScreen extends FrameLayout {
         Context ctx = getContext();
         int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
         float rMd = ThemePalette.dp(ctx, 8);
-        float rLg = ThemePalette.dp(ctx, 12);
+        float r14 = ThemePalette.dp(ctx, 14);
 
+        // Clean 1dp fine-bordered .oc-iui-card (strictly zero 3dp thick left accent bar)
         LinearLayout outer = new LinearLayout(ctx);
-        outer.setOrientation(LinearLayout.HORIZONTAL);
-        outer.setBackground(ThemePalette.rounded(palette.surface, palette.border, stroke1, rLg));
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setPadding(ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 13),
+                ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 13));
+        outer.setBackground(ThemePalette.rounded(palette.surface, palette.border, stroke1, r14));
+        if (Build.VERSION.SDK_INT >= 21 && !palette.dark) {
+            outer.setElevation(ThemePalette.dp(ctx, 1.5f));
+        }
         LinearLayout.LayoutParams outerLp = new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         outerLp.topMargin = ThemePalette.dp(ctx, 6);
         outerLp.bottomMargin = ThemePalette.dp(ctx, 10);
         outer.setLayoutParams(outerLp);
 
-        // Left 3.5dp warning accent bar
-        View accentBar = new View(ctx);
-        accentBar.setBackground(ThemePalette.roundedRadii(
-                perm.settled ? palette.borderStrong : palette.warning, 0, 0,
-                new float[] { rLg, rLg, 0, 0, 0, 0, rLg, rLg }));
-        outer.addView(accentBar, new LinearLayout.LayoutParams(
-                ThemePalette.dp(ctx, 3.5f), LayoutParams.MATCH_PARENT));
+        LinearLayout inner = outer;
 
-        LinearLayout inner = new LinearLayout(ctx);
-        inner.setOrientation(LinearLayout.VERTICAL);
-        inner.setPadding(ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 12),
-                ThemePalette.dp(ctx, 14), ThemePalette.dp(ctx, 12));
-        outer.addView(inner, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
-
-        // Title row
+        // Title row with .oc-icon-badge-warning lightweight badge
         LinearLayout titleRow = new LinearLayout(ctx);
         titleRow.setOrientation(LinearLayout.HORIZONTAL);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
         inner.addView(titleRow, new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
+        FrameLayout warnBadge = new FrameLayout(ctx);
+        warnBadge.setBackground(ThemePalette.rounded(
+                perm.settled ? palette.hover : palette.warningSoft, 0, 0, rMd));
+        LinearLayout.LayoutParams wbLp = new LinearLayout.LayoutParams(
+                ThemePalette.dp(ctx, 30), ThemePalette.dp(ctx, 30));
+        wbLp.rightMargin = ThemePalette.dp(ctx, 9);
+        titleRow.addView(warnBadge, wbLp);
+
         ImageView shield = new ImageView(ctx);
         shield.setImageResource(R.drawable.ic_shield_alert);
         shield.setColorFilter(perm.settled ? palette.faint : palette.warning, PorterDuff.Mode.SRC_IN);
-        LinearLayout.LayoutParams shLp = new LinearLayout.LayoutParams(
+        FrameLayout.LayoutParams shLp = new FrameLayout.LayoutParams(
                 ThemePalette.dp(ctx, 16), ThemePalette.dp(ctx, 16));
-        shLp.rightMargin = ThemePalette.dp(ctx, 6);
-        titleRow.addView(shield, shLp);
+        shLp.gravity = Gravity.CENTER;
+        warnBadge.addView(shield, shLp);
 
         TextView titleTv = new TextView(ctx);
         titleTv.setText(perm.isAskUserQuestion ? "需要你做出选择" : "需要你的确认");
@@ -5208,7 +6672,7 @@ public final class ChatScreen extends FrameLayout {
             tag.setPadding(ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 2),
                     ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 2));
             tag.setBackground(ThemePalette.rounded(
-                    perm.settled ? palette.hover : palette.warningSoft, 0, 0, ThemePalette.dp(ctx, 6)));
+                    perm.settled ? palette.hover : palette.warningSoft, 0, 0, ThemePalette.dp(ctx, 999)));
             titleRow.addView(tag);
         }
 
@@ -5473,7 +6937,7 @@ public final class ChatScreen extends FrameLayout {
                 dLp.rightMargin = ThemePalette.dp(ctx, 8);
                 btnRow.addView(denyBtn, dLp);
 
-                TextView allowBtn = makeActionButton(ctx, ctx.getString(R.string.action_approve), true);
+                TextView allowBtn = makeActionButton(ctx, "批准执行", true);
                 allowBtn.setOnClickListener(new OnClickListener() {
                     @Override
                     public void onClick(View v) {
@@ -5572,6 +7036,44 @@ public final class ChatScreen extends FrameLayout {
     private View buildErrorBannerCard(final Models.ChatMessage msg, String title, String message) {
         Context ctx = getContext();
         int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
+        final boolean isCompact = msg != null && ChatStreamController.isCompactInProgressCode(msg.errorCode);
+        if (isCompact) {
+            // .oc-status-banner-warning: soft warm amber micro-gradient thin-border banner (never red error card)
+            LinearLayout banner = new LinearLayout(ctx);
+            banner.setOrientation(LinearLayout.HORIZONTAL);
+            banner.setGravity(Gravity.CENTER_VERTICAL);
+            banner.setPadding(ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 9),
+                    ThemePalette.dp(ctx, 12), ThemePalette.dp(ctx, 9));
+            GradientDrawable bg = new GradientDrawable(
+                    GradientDrawable.Orientation.LEFT_RIGHT,
+                    new int[] { palette.warningBannerBg, palette.surface });
+            bg.setCornerRadius(ThemePalette.dp(ctx, 11));
+            bg.setStroke(stroke1, palette.warningBannerBorder);
+            banner.setBackground(bg);
+            LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+            bLp.topMargin = ThemePalette.dp(ctx, 6);
+            bLp.bottomMargin = ThemePalette.dp(ctx, 4);
+            banner.setLayoutParams(bLp);
+
+            ImageView icon = new ImageView(ctx);
+            icon.setImageResource(R.drawable.ic_sparkle);
+            icon.setColorFilter(palette.warning, PorterDuff.Mode.SRC_IN);
+            LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(
+                    ThemePalette.dp(ctx, 15), ThemePalette.dp(ctx, 15));
+            icLp.rightMargin = ThemePalette.dp(ctx, 8);
+            banner.addView(icon, icLp);
+
+            TextView tv = new TextView(ctx);
+            tv.setText("正在整理长对话上下文，几秒后即可继续发送");
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            tv.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
+            tv.setTextColor(palette.warning);
+            tv.setLineSpacing(0f, 1.4f);
+            banner.addView(tv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+            return banner;
+        }
+
         final boolean isRestart = msg != null && ChatStreamController.isServiceRestartCode(msg.errorCode);
         int bgColor = isRestart ? palette.warningSoft : palette.dangerSoft;
         int accentColor = isRestart ? palette.warning : palette.danger;
@@ -5669,6 +7171,25 @@ public final class ChatScreen extends FrameLayout {
                     continue;
                 }
             }
+            // Inline Math: $...$ (skip $$ and currency like $100)
+            if (c == '$' && i + 1 < n && src.charAt(i + 1) != '$' && !Character.isWhitespace(src.charAt(i + 1))) {
+                int end = findClosingInlineMath(src, i + 1);
+                if (end > i + 1) {
+                    String rawMath = src.substring(i + 1, end);
+                    if (!isCurrencyLikeToken(rawMath)) {
+                        String formatted = MarkdownParser.formatMathExpression(rawMath);
+                        if (!formatted.isEmpty()) {
+                            int startSpan = sb.length();
+                            sb.append(formatted);
+                            int endSpan = sb.length();
+                            sb.setSpan(new TypefaceSpan("monospace"), startSpan, endSpan, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                            sb.setSpan(new RelativeSizeSpan(0.94f), startSpan, endSpan, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                            i = end + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
             // Bold Italic: ***...***
             if (c == '*' && i + 2 < n && src.charAt(i + 1) == '*' && src.charAt(i + 2) == '*') {
                 int end = src.indexOf("***", i + 3);
@@ -5762,6 +7283,46 @@ public final class ChatScreen extends FrameLayout {
                 ds.setUnderlineText(true);
             }
         };
+    }
+
+    private static int findClosingInlineMath(String src, int from) {
+        int n = src.length();
+        for (int i = from; i < n; i++) {
+            char c = src.charAt(i);
+            if (c == '\n') {
+                return -1;
+            }
+            if (c == '\\' && i + 1 < n) {
+                i++;
+                continue;
+            }
+            if (c == '$') {
+                if (i + 1 < n && src.charAt(i + 1) == '$') {
+                    return -1;
+                }
+                if (i > from && !Character.isWhitespace(src.charAt(i - 1))) {
+                    return i;
+                }
+                return -1;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isCurrencyLikeToken(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return true;
+        }
+        boolean hasLetterOrSymbol = false;
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '\\' || c == '^' || c == '_'
+                    || c == '=' || c == '+' || c == '-' || c == '/' || c == '*' || c == '<' || c == '>') {
+                hasLetterOrSymbol = true;
+                break;
+            }
+        }
+        return !hasLetterOrSymbol;
     }
 
     private static int findClosingSingleStar(String src, int from) {
@@ -5896,9 +7457,11 @@ public final class ChatScreen extends FrameLayout {
         attachPreviewRow.removeAllViews();
         if (pendingAttachments.isEmpty()) {
             attachPreviewScroll.setVisibility(GONE);
+            updateComposerTrayVisuals();
             return;
         }
         attachPreviewScroll.setVisibility(VISIBLE);
+        updateComposerTrayVisuals();
         Context ctx = getContext();
         int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
         float rMd = ThemePalette.dp(ctx, 8);
@@ -5981,6 +7544,9 @@ public final class ChatScreen extends FrameLayout {
 
     private void updateSendButtonState() {
         float rFull = ThemePalette.dp(getContext(), 999);
+        if (scrollBottomOrb != null) {
+            scrollBottomOrb.setVisibility(isStreaming ? VISIBLE : GONE);
+        }
         if (isStreaming) {
             sendStopBtn.setEnabled(true);
             sendStopBtn.setBackground(ThemePalette.rippleRounded(

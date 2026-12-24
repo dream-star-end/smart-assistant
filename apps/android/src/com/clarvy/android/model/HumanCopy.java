@@ -31,6 +31,11 @@ public final class HumanCopy {
     private HumanCopy() {
     }
 
+    public static final int CODE_COLLAPSE_THRESHOLD_LINES = 40;
+    public static final int CODE_COLLAPSE_PREVIEW_LINES = 24;
+    public static final int WIDE_VIEWPORT_BREAKPOINT_DP = 600;
+    public static final int MAX_READING_COLUMN_DP = 768;
+
     public static String toolLabel(String toolName) {
         if (toolName == null) {
             return "执行操作";
@@ -40,13 +45,26 @@ public final class HumanCopy {
             return "执行操作";
         }
         if ("执行操作".equals(trimmed)
+                || "执行终端操作".equals(trimmed)
                 || "执行系统操作".equals(trimmed)
                 || "阅读文件".equals(trimmed)
                 || "编辑文件".equals(trimmed)
+                || "编辑代码".equals(trimmed)
+                || "检索代码".equals(trimmed)
                 || "检索资料".equals(trimmed)
                 || "查阅资料".equals(trimmed)
                 || "联网搜索".equals(trimmed)
                 || "浏览网页".equals(trimmed)
+                || "提取网页内容".equals(trimmed)
+                || "创作多媒体".equals(trimmed)
+                || "发布站点".equals(trimmed)
+                || "检索学术文献".equals(trimmed)
+                || "检索记忆".equals(trimmed)
+                || "管理任务".equals(trimmed)
+                || "调整系统设置".equals(trimmed)
+                || "管理定时提醒".equals(trimmed)
+                || "加载技能".equals(trimmed)
+                || "调用扩展工具".equals(trimmed)
                 || "向你确认细节".equals(trimmed)
                 || "规划步骤".equals(trimmed)
                 || "协同处理".equals(trimmed)
@@ -54,22 +72,138 @@ public final class HumanCopy {
             return trimmed;
         }
 
-        String compact = normalizeToolCompact(trimmed);
+        // Strip MCP server prefix: mcp__<server>__<tool> or mcp_<server>_<tool>
+        String unwrapped = stripMcpToolPrefix(trimmed);
+        String compact = normalizeToolCompact(unwrapped);
+        String fullCompact = normalizeToolCompact(trimmed);
 
+        String mapped = mapCompactToolName(compact);
+        if (mapped != null) {
+            return mapped;
+        }
+        if (!fullCompact.equals(compact)) {
+            mapped = mapCompactToolName(fullCompact);
+            if (mapped != null) {
+                return mapped;
+            }
+        }
+        if (compact.contains("bashtool") || compact.contains("runcommand") || compact.contains("ocbash")) {
+            return "执行终端操作";
+        }
+        if (compact.startsWith("browser") || compact.contains("playwright") || compact.contains("ocbrowser")) {
+            return "浏览网页";
+        }
+        if (compact.contains("ocstudio") || compact.contains("ocmuse") || compact.contains("imagegen")) {
+            return "创作多媒体";
+        }
+        if (compact.contains("ocsite") || compact.contains("publishsite")) {
+            return "发布站点";
+        }
+        if (compact.contains("ocweb") || compact.contains("extracturl")) {
+            return "提取网页内容";
+        }
+        if (compact.contains("oclit") || compact.contains("occite") || compact.contains("ocingest")) {
+            return "检索学术文献";
+        }
+        if (compact.startsWith("delegate") || compact.contains("swarm") || compact.contains("subagent")) {
+            return "协同处理";
+        }
+        if (compact.contains("memory") || compact.contains("archival") || compact.contains("coresearch")
+                || compact.contains("sessionsearch")) {
+            return "检索记忆";
+        }
+        if (compact.contains("reminder") || compact.contains("cron") || compact.contains("schedule")) {
+            return "管理定时提醒";
+        }
+        if (compact.contains("task") || compact.contains("ticket") || compact.contains("approval")) {
+            return "管理任务";
+        }
+        if (compact.contains("system") || compact.contains("proposal")) {
+            return "调整系统设置";
+        }
+        if (compact.contains("skill")) {
+            return "加载技能";
+        }
+        return "处理请求";
+    }
+
+    /**
+     * Context-aware label for a ToolItem: refines generic Bash/oc_bash calls when invoking
+     * first-class Clarvy V5 CLI tools (oc-browser, oc-studio, oc-site, oc-web, oc-lit, etc.).
+     */
+    public static String toolLabelForItem(String toolName, String summary, String inputPreview) {
+        String base = toolLabel(toolName);
+        if ("执行终端操作".equals(base) || "执行操作".equals(base) || "处理请求".equals(base)) {
+            String hint = detectPlatformCliVerb(summary);
+            if (hint == null) {
+                hint = detectPlatformCliVerb(inputPreview);
+            }
+            if (hint != null) {
+                return hint;
+            }
+        }
+        return base;
+    }
+
+    /**
+     * Extracts a sanitized single-file basename (or safe host) for expanded ProcessDisclosure steps.
+     * Strictly strips absolute paths, directory prefixes, and raw JSON syntax.
+     */
+    public static String extractToolTargetBasename(String toolName, String summary, String inputPreview) {
+        String candidate = extractTargetFromText(inputPreview);
+        if (candidate.length() == 0) {
+            candidate = extractTargetFromText(summary);
+        }
+        if (candidate.length() == 0) {
+            return "";
+        }
+        if (candidate.length() > 36) {
+            candidate = candidate.substring(0, 35) + "…";
+        }
+        return candidate;
+    }
+
+    private static String stripMcpToolPrefix(String raw) {
+        String lower = raw.toLowerCase(Locale.US);
+        int idx = 0;
+        while (lower.startsWith("mcp__", idx)) {
+            int afterServer = raw.indexOf("__", idx + 5);
+            if (afterServer > idx + 5 && afterServer + 2 < raw.length()) {
+                idx = afterServer + 2;
+            } else {
+                break;
+            }
+        }
+        if (idx > 0 && idx < raw.length()) {
+            return raw.substring(idx);
+        }
+        if (lower.startsWith("mcp_ocbridge_")) {
+            String rest = raw.substring("mcp_ocbridge_".length());
+            if (rest.toLowerCase(Locale.US).startsWith("mcp__")) {
+                return stripMcpToolPrefix(rest);
+            }
+            return rest;
+        }
+        return raw;
+    }
+
+    private static String mapCompactToolName(String compact) {
         switch (compact) {
             case "bashtool":
             case "bash":
+            case "ocbash":
             case "shell":
             case "runcommand":
             case "exec":
             case "terminal":
             case "command":
-                return "执行操作";
+                return "执行终端操作";
             case "readfile":
             case "read":
             case "viewfile":
             case "cat":
             case "readresource":
+            case "listresources":
                 return "阅读文件";
             case "writefile":
             case "write":
@@ -77,10 +211,12 @@ public final class HumanCopy {
             case "edit":
             case "multiedit":
             case "replacefile":
+            case "replacefilecontent":
+            case "multireplacefilecontent":
             case "patchfile":
             case "applypatch":
             case "notebookedit":
-                return "编辑文件";
+                return "编辑代码";
             case "glob":
             case "grep":
             case "searchfiles":
@@ -90,13 +226,52 @@ public final class HumanCopy {
             case "listfiles":
             case "findfiles":
             case "ls":
-                return "查阅资料";
+                return "检索代码";
             case "websearch":
             case "searchweb":
                 return "联网搜索";
             case "webfetch":
             case "fetchurl":
+            case "ocbrowser":
                 return "浏览网页";
+            case "ocweb":
+                return "提取网页内容";
+            case "ocstudio":
+            case "ocmuse":
+            case "och3":
+            case "imagegenerator":
+                return "创作多媒体";
+            case "ocsite":
+                return "发布站点";
+            case "oclit":
+            case "occite":
+            case "ocingest":
+                return "检索学术文献";
+            case "ocmemory":
+            case "coresearch":
+            case "sessionsearch":
+            case "projectsearch":
+            case "archivaladd":
+            case "archivalsearch":
+            case "archivaldelete":
+                return "检索记忆";
+            case "octask":
+            case "taskcreate":
+            case "taskupdate":
+            case "presenttaskapproval":
+            case "taskoutput":
+            case "taskstop":
+                return "管理任务";
+            case "ocsystem":
+            case "systemproposal":
+                return "调整系统设置";
+            case "createreminder":
+            case "updatereminder":
+            case "deletereminder":
+            case "listreminders":
+            case "croncreate":
+            case "cronlist":
+                return "管理定时提醒";
             case "askuserquestion":
             case "askquestion":
                 return "向你确认细节";
@@ -105,25 +280,299 @@ public final class HumanCopy {
             case "updateplan":
             case "updatesteps":
                 return "规划步骤";
+            case "skill":
+            case "skillview":
+            case "skillsearch":
+            case "skillsave":
+                return "加载技能";
+            case "searchextratools":
+            case "executeextratool":
+                return "调用扩展工具";
             case "subagent":
             case "invokesubagent":
+            case "definesubagent":
+            case "managesubagents":
             case "task":
             case "agent":
             case "agentgroup":
+            case "swarm":
+            case "postmessage":
+            case "readboard":
+            case "swarmwait":
+            case "sendmessage":
+            case "sendtoagent":
+            case "delegatetask":
+            case "delegatetasks":
+            case "runworkflow":
                 return "协同处理";
             default:
-                break;
+                return null;
         }
-        if (compact.contains("bashtool") || compact.contains("runcommand")) {
-            return "执行操作";
+    }
+
+    private static String detectPlatformCliVerb(String raw) {
+        if (raw == null || raw.length() < 6) {
+            return null;
         }
-        if (compact.startsWith("browser")) {
+        String lower = raw.toLowerCase(Locale.US);
+        if (lower.contains("oc-browser")) {
             return "浏览网页";
         }
-        if (compact.startsWith("delegate")) {
-            return "协同处理";
+        if (lower.contains("oc-studio") || lower.contains("oc-muse") || lower.contains("oc-h3")) {
+            return "创作多媒体";
         }
-        return "处理请求";
+        if (lower.contains("oc-site")) {
+            return "发布站点";
+        }
+        if (lower.contains("oc-web")) {
+            return "提取网页内容";
+        }
+        if (lower.contains("oc-lit") || lower.contains("oc-cite") || lower.contains("oc-ingest")) {
+            return "检索学术文献";
+        }
+        if (lower.contains("oc-memory")) {
+            return "检索记忆";
+        }
+        if (lower.contains("oc-task")) {
+            return "管理任务";
+        }
+        if (lower.contains("oc-system")) {
+            return "调整系统设置";
+        }
+        return null;
+    }
+
+    private static String extractTargetFromText(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String s = raw.trim();
+        if (s.length() == 0) {
+            return "";
+        }
+        String pathVal = extractJsonStringField(s, "file_path");
+        if (pathVal.length() == 0) pathVal = extractJsonStringField(s, "filePath");
+        if (pathVal.length() == 0) pathVal = extractJsonStringField(s, "notebook_path");
+        if (pathVal.length() == 0) pathVal = extractJsonStringField(s, "path");
+        if (pathVal.length() == 0) pathVal = extractJsonStringField(s, "Path");
+        if (pathVal.length() > 0) {
+            return sanitizePathBasename(pathVal);
+        }
+        String urlVal = extractJsonStringField(s, "url");
+        if (urlVal.length() > 0) {
+            return extractSafeUrlHost(urlVal);
+        }
+        int httpIdx = s.indexOf("https://");
+        if (httpIdx < 0) httpIdx = s.indexOf("http://");
+        if (httpIdx >= 0) {
+            String host = extractSafeUrlHost(s.substring(httpIdx));
+            if (host.length() > 0) {
+                return host;
+            }
+        }
+        String tokenPath = findFirstPathTokenWithExt(s);
+        if (tokenPath.length() > 0) {
+            return sanitizePathBasename(tokenPath);
+        }
+        if (s.indexOf('{') < 0 && s.indexOf('}') < 0 && s.indexOf('/') < 0 && s.indexOf('\\') < 0
+                && s.indexOf(' ') < 0 && hasFileExtensionDot(s) && s.length() <= 48) {
+            return s;
+        }
+        return "";
+    }
+
+    private static String extractJsonStringField(String json, String key) {
+        String needle = "\"" + key + "\"";
+        int idx = json.indexOf(needle);
+        if (idx < 0) {
+            return "";
+        }
+        int p = idx + needle.length();
+        int n = json.length();
+        while (p < n && (json.charAt(p) == ' ' || json.charAt(p) == '\t' || json.charAt(p) == ':')) {
+            p++;
+        }
+        if (p >= n || json.charAt(p) != '"') {
+            return "";
+        }
+        p++;
+        StringBuilder sb = new StringBuilder();
+        while (p < n) {
+            char c = json.charAt(p++);
+            if (c == '\\' && p < n) {
+                sb.append(json.charAt(p++));
+                continue;
+            }
+            if (c == '"') {
+                return sb.toString().trim();
+            }
+            sb.append(c);
+        }
+        return sb.toString().trim();
+    }
+
+    private static String findFirstPathTokenWithExt(String s) {
+        int n = s.length();
+        int i = 0;
+        while (i < n) {
+            while (i < n && isPathDelimiter(s.charAt(i))) {
+                i++;
+            }
+            int start = i;
+            while (i < n && !isPathDelimiter(s.charAt(i))) {
+                i++;
+            }
+            if (i > start) {
+                String tok = s.substring(start, i);
+                if (tok.indexOf('/') >= 0 && !tok.startsWith("http://") && !tok.startsWith("https://")) {
+                    String base = sanitizePathBasename(tok);
+                    if (base.length() > 0 && hasFileExtensionDot(base)) {
+                        return tok;
+                    }
+                }
+            }
+        }
+        return "";
+    }
+
+    private static boolean isPathDelimiter(char c) {
+        return c <= ' ' || c == '"' || c == '\'' || c == ',' || c == ';' || c == '(' || c == ')'
+                || c == '[' || c == ']' || c == '{' || c == '}' || c == '`';
+    }
+
+    private static String sanitizePathBasename(String path) {
+        if (path == null) {
+            return "";
+        }
+        String p = path.trim();
+        while (p.endsWith("/") || p.endsWith("\\")) {
+            p = p.substring(0, p.length() - 1);
+        }
+        int q = p.indexOf('?');
+        if (q >= 0) {
+            p = p.substring(0, q);
+        }
+        int hash = p.indexOf('#');
+        if (hash >= 0) {
+            p = p.substring(0, hash);
+        }
+        int slash = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+        String base = (slash >= 0 && slash + 1 < p.length()) ? p.substring(slash + 1) : p;
+        int colon = base.indexOf(':');
+        if (colon > 0) {
+            base = base.substring(0, colon);
+        }
+        base = base.trim();
+        if (base.length() == 0 || ".".equals(base) || "..".equals(base)) {
+            return "";
+        }
+        if (base.indexOf('{') >= 0 || base.indexOf('}') >= 0 || base.indexOf('=') >= 0) {
+            return "";
+        }
+        return base;
+    }
+
+    private static String extractSafeUrlHost(String rawUrl) {
+        if (rawUrl == null) {
+            return "";
+        }
+        int schemeEnd = rawUrl.indexOf("://");
+        if (schemeEnd < 0) {
+            return "";
+        }
+        int start = schemeEnd + 3;
+        int n = rawUrl.length();
+        int end = start;
+        while (end < n) {
+            char c = rawUrl.charAt(end);
+            if (c == '/' || c == '?' || c == '#' || c <= ' ' || c == '"' || c == '\'' || c == ')' || c == '}') {
+                break;
+            }
+            end++;
+        }
+        if (end <= start) {
+            return "";
+        }
+        String hostPort = rawUrl.substring(start, end);
+        int at = hostPort.lastIndexOf('@');
+        if (at >= 0 && at + 1 < hostPort.length()) {
+            hostPort = hostPort.substring(at + 1);
+        }
+        int colon = hostPort.indexOf(':');
+        String host = colon > 0 ? hostPort.substring(0, colon) : hostPort;
+        if (containsIpLikePattern(host)) {
+            return "";
+        }
+        return host;
+    }
+
+    private static boolean hasFileExtensionDot(String name) {
+        int dot = name.lastIndexOf('.');
+        if (dot <= 0 || dot >= name.length() - 1) {
+            return false;
+        }
+        int extLen = name.length() - dot - 1;
+        if (extLen < 1 || extLen > 8) {
+            return false;
+        }
+        for (int i = dot + 1; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static int countCodeLines(String codeText) {
+        if (codeText == null || codeText.length() == 0) {
+            return 0;
+        }
+        int lines = 1;
+        int n = codeText.length();
+        for (int i = 0; i < n; i++) {
+            if (codeText.charAt(i) == '\n') {
+                lines++;
+            }
+        }
+        return lines;
+    }
+
+    public static boolean shouldCollapseCodeBlock(String codeText, boolean streaming) {
+        if (streaming) {
+            return false;
+        }
+        return countCodeLines(codeText) > CODE_COLLAPSE_THRESHOLD_LINES;
+    }
+
+    public static String sliceCodePreviewLines(String codeText, int previewLines) {
+        if (codeText == null || codeText.length() == 0 || previewLines <= 0) {
+            return "";
+        }
+        int n = codeText.length();
+        int lineBreaks = 0;
+        for (int i = 0; i < n; i++) {
+            if (codeText.charAt(i) == '\n') {
+                lineBreaks++;
+                if (lineBreaks >= previewLines) {
+                    return codeText.substring(0, i);
+                }
+            }
+        }
+        return codeText;
+    }
+
+    public static int computeReadingColumnWidthPx(int viewportWidthPx, float density) {
+        if (viewportWidthPx <= 0) {
+            return 0;
+        }
+        float safeDensity = density > 0f ? density : 1f;
+        float viewportDp = viewportWidthPx / safeDensity;
+        if (viewportDp >= WIDE_VIEWPORT_BREAKPOINT_DP) {
+            int maxPx = Math.round(MAX_READING_COLUMN_DP * safeDensity);
+            return Math.min(viewportWidthPx, maxPx);
+        }
+        return viewportWidthPx;
     }
 
     private static String normalizeToolCompact(String trimmed) {
