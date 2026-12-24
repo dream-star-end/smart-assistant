@@ -1,7 +1,8 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtemp, mkdir, rm, utimes, writeFile, readdir } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, utimes, writeFile, readdir, lstat } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { WebSocket, WebSocketServer } from 'ws'
@@ -204,6 +205,52 @@ describe('runStartupUploadTmpCleanup (non-blocking fs/promises)', () => {
       })
       assert.equal(res.legacyCleaned, 0)
       assert.deepEqual(await readdir(uploadsDir), ['.tmp-old'])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('deduplicates cold immutable generated/ <-> uploads/ files on startup for legacy and per-user volumes', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'oc-tmp-cold-dedup-'))
+    const uploadsDir = join(root, 'uploads')
+    const generatedDir = join(root, 'generated')
+    const volsRoot = join(root, 'volumes')
+    const userUploads = join(volsRoot, 'oc-v5-data-u7', '_data', 'uploads')
+    const userGenerated = join(volsRoot, 'oc-v5-data-u7', '_data', 'generated')
+    await mkdir(uploadsDir, { recursive: true })
+    await mkdir(generatedDir, { recursive: true })
+    await mkdir(userUploads, { recursive: true })
+    await mkdir(userGenerated, { recursive: true })
+
+    const nowMs = Date.now()
+    const coldDate = new Date(nowMs - 48 * 60 * 60 * 1000)
+    const payload = Buffer.alloc(72 * 1024, 0x77)
+    const digest = createHash('sha256').update(payload).digest('hex')
+
+    const legacyCas = join(uploadsDir, `${digest}.pdf`)
+    const legacyGen = join(generatedDir, 'report.pdf')
+    const userCas = join(userUploads, `${digest}.mp4`)
+    const userGen = join(userGenerated, 'clip.mp4')
+
+    await writeFile(legacyCas, payload)
+    await writeFile(legacyGen, payload)
+    await writeFile(userCas, payload)
+    await writeFile(userGen, payload)
+    await utimes(legacyGen, coldDate, coldDate)
+    await utimes(userGen, coldDate, coldDate)
+
+    try {
+      const res = await runStartupUploadTmpCleanup({
+        uploadsDir,
+        includePerUserVolumes: true,
+        volumesRoot: volsRoot,
+        nowMs,
+        log: { info: () => {}, warn: () => {} },
+      })
+      assert.equal(res.coldDedupFiles, 2)
+      assert.equal(res.coldDedupBytesFreed, payload.length * 2)
+      assert.equal((await lstat(legacyGen)).ino, (await lstat(legacyCas)).ino)
+      assert.equal((await lstat(userGen)).ino, (await lstat(userCas)).ino)
     } finally {
       await rm(root, { recursive: true, force: true })
     }
