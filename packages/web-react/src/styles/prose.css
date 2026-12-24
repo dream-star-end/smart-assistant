@@ -22,8 +22,24 @@
 .prose hr{border:none;height:1px;background:linear-gradient(90deg,transparent,var(--border-strong) 18%,var(--border-strong) 82%,transparent);margin:26px 0}
 .prose .markdown-table-wrap{margin:4px 0 18px}
 .prose .markdown-table-hint{margin:0 0 6px;font-size:11px;color:var(--faint)}
+.prose .markdown-table-toolbar{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.375rem;padding:0 .125rem}
+.prose .markdown-table-meta{font-family:var(--font-mono);font-size:var(--text-caption);font-variant-numeric:tabular-nums;color:var(--faint)}
+.prose .markdown-table-actions{display:inline-flex;align-items:center;gap:.25rem}
+.prose .markdown-table-action{display:inline-flex;align-items:center;gap:.3125rem;padding:.25rem .5rem;border:1px solid transparent;border-radius:var(--radius-md);background:transparent;color:var(--faint);font-size:var(--text-caption);font-weight:500;cursor:pointer;transition:background-color 140ms var(--ease-standard),color 140ms var(--ease-standard),border-color 140ms var(--ease-standard)}
+.prose .markdown-table-action:hover{background:var(--hover);color:var(--fg)}
+.prose .markdown-table-action:focus-visible{outline:none;box-shadow:0 0 0 2px var(--ring)}
+.prose .markdown-table-action[data-copied="true"]{border-color:color-mix(in srgb,var(--success) 30%,transparent);background:var(--success-soft);color:var(--success)}
 .prose .markdown-table-region{overflow-x:auto;border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--surface);box-shadow:var(--shadow-soft);outline:none}
 .prose .markdown-table-region:focus-visible{box-shadow:0 0 0 2px var(--ring)}
+.prose .markdown-table-collapsed-fade{pointer-events:none;position:absolute;inset-inline:1px;bottom:1px;height:3.25rem;border-radius:0 0 var(--radius-lg) var(--radius-lg);background:linear-gradient(to bottom,transparent,color-mix(in srgb,var(--surface) 88%,var(--bg)))}
+.prose .markdown-table-collapse-bar{display:flex;justify-content:center;padding-top:.5rem}
+.prose .markdown-table-collapse-btn{display:inline-flex;align-items:center;gap:.375rem;padding:.3125rem .875rem;border:1px solid var(--border);border-radius:var(--radius-full);background:color-mix(in srgb,var(--fg) 2.5%,var(--surface));color:var(--muted);font-size:var(--text-caption);font-weight:500;cursor:pointer;box-shadow:var(--shadow-soft);transition:background-color 140ms var(--ease-standard),border-color 140ms var(--ease-standard),color 140ms var(--ease-standard)}
+.prose .markdown-table-collapse-btn:hover{border-color:var(--border-strong);background:var(--hover);color:var(--fg)}
+.prose .markdown-table-collapse-btn:focus-visible{outline:none;box-shadow:0 0 0 2px var(--ring)}
+@media (hover:none){.prose .markdown-table-action,.prose .markdown-table-collapse-btn{min-height:2.75rem;padding-inline:.75rem}}
+.prose .oc-code-shell{overflow:clip}
+.prose .oc-code-shell-header{position:sticky;top:0;z-index:var(--z-sticky);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+.prose .oc-code-line-numbers{border-right:1px solid var(--fg-6)}
 .prose table{width:100%;border-collapse:separate;border-spacing:0;margin:0;font-size:14.5px;font-variant-numeric:tabular-nums}
 .prose th,.prose td{border:0;border-bottom:1px solid var(--border);padding:9px 14px;line-height:1.55;text-align:left;vertical-align:top}
 .prose td{max-width:26rem}

@@ -600,4 +600,22 @@ describe("Wave A2/A3 壳层与对话流/IUI 去 AI 味契约（OCV5-967 / docs/D
     );
     expect(phaseCss).not.toMatch(/font-weight:\s*(?:450|550|650|680|720)\b/);
   });
+
+  it("R2 U1/U4：PC 顶栏安全留白按端隔离、输入坞圆角收敛至 --radius-xl2 且模型弹层高度收敛至 500px/62dvh", () => {
+    const srcRoot = dirname(STYLESHEET);
+    expect(CSS).toMatch(/\.header-safe-t\{padding-top:env\(safe-area-inset-top,0px\)\}/);
+    expect(CSS).toMatch(/\.oc-surface-desktop \.header-safe-t\{padding-top:calc\(\.625rem \+ env\(safe-area-inset-top,0px\)\)\}/);
+    expect(CSS).toMatch(/\.sidebar-head-safe-t\{padding-top:calc\(\.5rem \+ var\(--oc-sheet-safe-t,env\(safe-area-inset-top,0px\)\)\)\}/);
+    expect(CSS).toMatch(/\.oc-composer-dock\{[^}]*border-radius:var\(--radius-xl2\)/);
+    expect(CSS).toMatch(/\.oc-composer-tray\{[^}]*border-radius:var\(--radius-xl2\)/);
+    expect(CSS).not.toMatch(/\.oc-composer-(?:dock|tray)\{[^}]*border-radius:\s*22px/);
+    expect(CSS).not.toMatch(/\.oc-status-banner\{[^}]*linear-gradient/);
+    expect(CSS).not.toMatch(/\.oc-skill-badge\{[^}]*linear-gradient/);
+
+    const modelSelectorCss = stripComments(
+      readFileSync(resolve(srcRoot, "components/modelSelector.css"), "utf8"),
+    );
+    expect(modelSelectorCss).toMatch(/\.model-picker-popover\{[^}]*min\(500px,62dvh/);
+    expect(DRIFT_METRICS.rawColor(modelSelectorCss)).toBe(0);
+  });
 });

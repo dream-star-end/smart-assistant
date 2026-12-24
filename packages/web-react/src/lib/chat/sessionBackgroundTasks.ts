@@ -358,13 +358,15 @@ export function isSessionNotReady404(body: unknown): boolean {
 export async function fetchSessionBackgroundTasksResult(
   sessionId: string,
   auth: AuthSession,
+  signal?: AbortSignal,
 ): Promise<SessionBackgroundTasksFetchResult> {
-  if (!sessionId) return { ok: false, routeMissing: false, sessionNotReady: false };
+  if (!sessionId || signal?.aborted) return { ok: false, routeMissing: false, sessionNotReady: false };
   try {
     const res = await callWithRefresh(auth, (t) =>
       fetch(`/api/sessions/${encodeURIComponent(sessionId)}/background-tasks`, {
         credentials: "include",
         headers: bearerHeaders(t),
+        ...(signal ? { signal } : {}),
       }),
     );
     if (res.status === 404) {

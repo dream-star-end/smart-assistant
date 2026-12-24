@@ -191,8 +191,7 @@ export const SessionRow = memo(function SessionRow({
         }}
         data-active={active ? "true" : undefined}
         className={cn(
-          "group relative flex h-full items-center rounded-sm pr-1.5 text-section transition-colors duration-150 ease-standard",
-          indent ? "gap-2 pl-2.5" : "gap-2.5 pl-2.5",
+          "group relative flex h-full items-center rounded-sm pl-2 pr-1 text-section transition-colors duration-150 ease-standard",
           "[-webkit-touch-callout:none] [@media(hover:none)]:select-none",
           active
             ? "bg-sidebar-active font-medium text-fg shadow-sidebar-active"
@@ -204,7 +203,7 @@ export const SessionRow = memo(function SessionRow({
       >
         {/* 多选态复选框放在状态点左侧而不是替换它：勾选时仍能看到运行 / 出错 / 未读（SR-04）。 */}
         {multiSelect && (
-          <label className="relative z-[1] -ml-1 flex h-full min-w-6 shrink-0 items-center justify-center [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11">
+          <label className="relative z-[1] -ml-1 mr-1.5 flex h-full min-w-6 shrink-0 items-center justify-center [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11">
             <input
               type="checkbox"
               checked={selected}
@@ -216,10 +215,7 @@ export const SessionRow = memo(function SessionRow({
         )}
         <span
           data-session-lead
-          className={cn(
-            "relative z-[1] flex shrink-0 items-center justify-center",
-            indent ? "size-3.5" : "size-4",
-          )}
+          className="relative z-[1] mr-1.5 flex size-3.5 shrink-0 items-center justify-center"
         >
           <SessionStatusDot
             running={running}
@@ -241,6 +237,7 @@ export const SessionRow = memo(function SessionRow({
           }}
           aria-current={active ? "true" : undefined}
           aria-label={title}
+          title={title}
           // 命中区铺满整行：点状态点 / 用时区也能切会话（原先只有标题文字可点）。
           className="flex h-full min-w-0 flex-1 items-center rounded-sm text-left outline-none after:absolute after:inset-0 after:rounded-sm after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring"
         >
@@ -276,13 +273,19 @@ export const SessionRow = memo(function SessionRow({
             </span>
           )}
         </button>
-        {/* 尾部槽：用时与「更多」叠放在同一位置。桌面悬停 / 键盘聚焦 / 菜单打开时用时淡出、「更多」淡入，
-            标题不再常年被一个隐形的 24px 按钮挤掉宽度。触屏只在当前会话常显「更多」，
-            其余行长按呼出同一菜单 —— 268px 抽屉里每行标题因此多出 44px（SIDEBAR-R1）。 */}
+        {/* 尾部槽：空闲无用时行默认 0 宽不白占 24px，桌面 hover / focus-within / 菜单展开时平滑撑开并显现「更多」；
+            有 durationText 时仅按文本自然宽占位，触屏仍保持当前会话常显「更多」、其余行长按呼出。 */}
         <div
+          data-session-trailing
           className={cn(
-            "relative z-[1] flex h-full shrink-0 items-center justify-end [@media(hover:hover)]:max-sm:min-w-11",
-            active ? "min-w-6" : "min-w-6 [@media(hover:none)]:min-w-0",
+            "relative z-[1] flex h-full shrink-0 items-center justify-end transition-[width,margin] duration-150",
+            durationText
+              ? "ml-1 min-w-0 [@media(hover:hover)]:group-hover:min-w-6 [@media(hover:hover)]:group-focus-within:min-w-6"
+              : "w-0 min-w-0 [@media(hover:hover)]:group-hover:ml-1 [@media(hover:hover)]:group-hover:w-6 [@media(hover:hover)]:group-focus-within:ml-1 [@media(hover:hover)]:group-focus-within:w-6",
+            menuOpen && (durationText ? "min-w-6" : "ml-1 w-6"),
+            menuOpen && "[@media(hover:hover)]:max-sm:min-w-11",
+            "[@media(hover:hover)]:max-sm:group-hover:min-w-11 [@media(hover:hover)]:max-sm:group-focus-within:min-w-11",
+            active && "[@media(hover:none)]:ml-1 [@media(hover:none)]:w-auto",
           )}
         >
           {durationText && (
@@ -290,7 +293,7 @@ export const SessionRow = memo(function SessionRow({
               title={durationTitle}
               data-session-duration
               className={cn(
-                "pointer-events-none pr-1.5 tabular-nums text-caption text-faint transition-opacity duration-150",
+                "pointer-events-none pr-0.5 tabular-nums text-caption text-faint transition-opacity duration-150",
                 "[@media(hover:hover)]:group-hover:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-0",
                 menuOpen && "opacity-0",
                 active && "[@media(hover:none)]:hidden",

@@ -369,4 +369,143 @@ describe("OCV5-1365: webSessionStorage IndexedDB transaction lifecycle hardening
 
     store.close();
   });
+
+  it("staged cold-start hydration loads only priority sessions without sessions.getAll() and restores others on demand", async () => {
+    let sessionsGetAllCalls = 0;
+    const { factory } = createLifecycleIdbFactory({
+      onTxCreated: (handle) => {
+        const drain = () => {
+          let idx = 0;
+          const step = () => {
+            if (idx < handle.requests.length) {
+              const next = handle.requests[idx++]!;
+              if (next.storeName === "sessions" && next.op === "getAll") {
+                sessionsGetAllCalls += 1;
+              }
+              next.req.onsuccess?.();
+              queueMicrotask(step);
+            } else {
+              handle.fireComplete();
+            }
+          };
+          queueMicrotask(step);
+        };
+        drain();
+      },
+    });
+
+    const writer = new SessionStore("u-staged-100", factory);
+    for (let i = 0; i < 100; i += 1) {
+      const id = `s-${String(i).padStart(3, "0")}`;
+      await writer.putSessionWithResult({
+        ...makeSession(id, 1, `Title ${i}`),
+        updatedAt: 10_000 + i,
+        lastAt: 10_000 + i,
+        messages: [{ id: `m-${i}`, role: "user", text: `msg ${i}`, ts: 10_000 + i }],
+      });
+    }
+    await writer.putPendingDispatch("s-090", makePending("s-090", "m-pend-90"));
+    await writer.putPendingControl({
+      kind: "control",
+      sessId: "s-085",
+      controlId: "ctrl-85",
+      controlKind: "stop",
+      agentId: "main",
+      enqueuedAt: 20_000,
+      attempt: 0,
+      payload: {
+        type: "inbound.control.stop",
+        controlId: "ctrl-85",
+        channel: "webchat",
+        peer: { id: "s-085", kind: "dm" },
+        agentId: "main",
+      },
+    });
+    writer.close();
+
+    sessionsGetAllCalls = 0;
+    const reader = new SessionStore("u-staged-100", factory);
+    const startup = await reader.getStartupHydration({
+      activeSessionId: "s-050",
+      recentLimit: 5,
+    });
+
+    expect(startup.staged).toBe(true);
+    expect(sessionsGetAllCalls).toBe(0);
+    const loadedIds = new Set(startup.sessions.map((s) => s.id));
+    expect(loadedIds.has("s-050")).toBe(true);
+    expect(loadedIds.has("s-090")).toBe(true);
+    expect(loadedIds.has("s-085")).toBe(true);
+    for (const recentId of ["s-099", "s-098", "s-097", "s-096", "s-095"]) {
+      expect(loadedIds.has(recentId)).toBe(true);
+    }
+    // Total hydrated is strictly bounded to priority set (active + 2 pending + top 5 = 8 << 100)
+    expect(startup.sessions.length).toBe(8);
+    expect(startup.sessions.find((s) => s.id === "s-090")?._pendingDispatches?.map((d) => d.msgId)).toEqual(["m-pend-90"]);
+    expect(startup.sessions.find((s) => s.id === "s-085")?._pendingControls?.map((c) => c.controlId)).toEqual(["ctrl-85"]);
+    // Pending journals never leak the internal recent_sessions_index metadata record
+    expect(startup.sessions.some((s) => s.id.includes("recent_sessions_index"))).toBe(false);
+
+    // Non-priority historical session restores cleanly on demand via getSession(id)
+    expect(loadedIds.has("s-030")).toBe(false);
+    const onDemand = await reader.getSession("s-030");
+    expect(onDemand?.id).toBe("s-030");
+    expect(onDemand?.title).toBe("Title 30");
+    expect(onDemand?.messages[0]?.text).toBe("msg 30");
+
+    reader.close();
+  });
+
+  it("populates recent_sessions_index on first legacy upgrade cold start so subsequent startups avoid sessions.getAll()", async () => {
+    let sessionsGetAllCalls = 0;
+    const { factory, stores } = createLifecycleIdbFactory({
+      onTxCreated: (handle) => {
+        const drain = () => {
+          let idx = 0;
+          const step = () => {
+            if (idx < handle.requests.length) {
+              const next = handle.requests[idx++]!;
+              if (next.storeName === "sessions" && next.op === "getAll") {
+                sessionsGetAllCalls += 1;
+              }
+              next.req.onsuccess?.();
+              queueMicrotask(step);
+            } else {
+              handle.fireComplete();
+            }
+          };
+          queueMicrotask(step);
+        };
+        drain();
+      },
+    });
+
+    // Seed legacy sessions directly without recent_sessions_index
+    const sessionsMap = new Map<string, unknown>();
+    for (let i = 0; i < 12; i += 1) {
+      const id = `legacy-${i}`;
+      sessionsMap.set(id, { ...makeSession(id, 1, `Legacy ${i}`), updatedAt: 1_000 + i, lastAt: 1_000 + i });
+    }
+    stores.set("sessions", sessionsMap);
+
+    const store1 = new SessionStore("u-legacy-upgrade", factory);
+    const firstBoot = await store1.getStartupHydration({ activeSessionId: "legacy-2", recentLimit: 5 });
+    expect(firstBoot.staged).toBe(false);
+    expect(sessionsGetAllCalls).toBe(1);
+    expect(firstBoot.sessions).toHaveLength(6);
+    store1.close();
+
+    // Wait a tick for best-effort index write, then verify second cold start uses staged path with 0 getAll()
+    await Promise.resolve();
+    sessionsGetAllCalls = 0;
+    const store2 = new SessionStore("u-legacy-upgrade", factory);
+    const secondBoot = await store2.getStartupHydration({ activeSessionId: "legacy-2", recentLimit: 5 });
+    expect(secondBoot.staged).toBe(true);
+    expect(sessionsGetAllCalls).toBe(0);
+    expect(secondBoot.sessions.map((s) => s.id)).toEqual(
+      expect.arrayContaining(["legacy-2", "legacy-11", "legacy-10", "legacy-9", "legacy-8", "legacy-7"]),
+    );
+    expect(secondBoot.sessions.length).toBe(6);
+    store2.close();
+  });
 });

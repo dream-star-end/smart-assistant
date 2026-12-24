@@ -24,7 +24,7 @@ export type InflightDelegateItem = Pick<
 
 export type InflightDelegatesFetchResult =
   | { ok: true; items: InflightDelegateItem[] }
-  | { ok: false; notFound: boolean };
+  | { ok: false; notFound: boolean; aborted?: boolean };
 
 export function isTerminalDelegateState(state: string): boolean {
   return isDelegateTerminalState(state);
@@ -125,13 +125,16 @@ export function mergeInflightWithTimeline(
 export async function fetchInflightDelegatesResult(
   sessionId: string,
   auth: AuthSession,
+  signal?: AbortSignal,
 ): Promise<InflightDelegatesFetchResult> {
   if (!sessionId) return { ok: false, notFound: false };
+  if (signal?.aborted) return { ok: false, notFound: false, aborted: true };
   try {
     const res = await callWithRefresh(auth, (t) =>
       fetch(`/api/sessions/${encodeURIComponent(sessionId)}/inflight-delegates?limit=20`, {
         credentials: "include",
         headers: bearerHeaders(t),
+        ...(signal ? { signal } : {}),
       }),
     );
     if (res.status === 404) return { ok: false, notFound: true };
@@ -145,8 +148,14 @@ export async function fetchInflightDelegatesResult(
       if (item) items.push(item);
     }
     return { ok: true, items };
-  } catch {
-    return { ok: false, notFound: false };
+  } catch (err) {
+    const isAbort =
+      signal?.aborted ||
+      (err instanceof DOMException && err.name === "AbortError") ||
+      (err instanceof Error && err.name === "AbortError");
+    return isAbort
+      ? { ok: false, notFound: false, aborted: true }
+      : { ok: false, notFound: false };
   }
 }
 

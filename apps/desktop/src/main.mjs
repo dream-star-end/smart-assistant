@@ -1879,6 +1879,8 @@ function handleDesktopShellTrigger(trigger) {
       return true
     case 'open-settings':
       return openSettingsPanel()
+    case 'open-downloads':
+      return openDownloadsPanel()
     case 'open-project':
       void openNativeProject()
       return true
@@ -2547,10 +2549,10 @@ function openDownloadsPanel() {
     void ensureNormalMainWindow().then(() => {
       if (isAlive(mainWindow)) openDownloadsPanel()
     })
-    return
+    return true
   }
   showMainWindow()
-  executeShellCommand({ type: 'downloads-open' })
+  return executeShellCommand({ type: 'downloads-open' })
 }
 
 function openSettingsPanel() {

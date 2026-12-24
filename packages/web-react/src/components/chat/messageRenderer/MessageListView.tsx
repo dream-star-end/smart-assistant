@@ -1,4 +1,5 @@
-import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { publishSessionWorkbenchMessages } from "../../../lib/chat/inspectorState";
 import { UserUpwardPagingController } from "../../../lib/chat/tapePaging";
 import { createBlankDetector } from "../../../lib/chat/timelineBlankProbe";
 import { createPaintGeometry, type ExpandSnapshot } from "./paintGeometry";
@@ -26,6 +27,12 @@ import {
   filterTimelineInputMessages,
 } from "./processCoalesce";
 import {
+  type OutlineAnchor,
+  type OutlineJumpState,
+  QuietOutlineRail,
+  useOutlineJumpState,
+} from "./QuietOutlineRail";
+import {
   projectSessionFind,
   SessionFindBar,
   type SessionFindResults,
@@ -34,6 +41,7 @@ import {
   useSessionFindState,
 } from "./SessionFindBar";
 import {
+  type FindPinState,
   type FollowBottomControllerRef,
   type ForcedPaintRangeState,
   type LiveUnitsViewportHold,
@@ -237,12 +245,16 @@ function useTimelineDataAndViewport(
   props: MessageListProps,
   core: SessionCore,
   findState: SessionFindState,
+  outlineJump: OutlineJumpState,
 ) {
   const {
     processDisclosure = false, sending, liveTurnUsage, archive,
     scrollParent, sessionId, followBottomRef,
   } = props;
   const messagesLength = core.messages.length;
+  const activePin: FindPinState | null = findState.findPin ?? outlineJump.outlinePin;
+  const activePinRef = useRef<FindPinState | null>(activePin);
+  activePinRef.current = findState.findPinRef.current ?? outlineJump.outlinePinRef.current;
 
   const projection = useMemo(
     () => projectTimelineMessages(core.messages, sessionId),
@@ -270,7 +282,7 @@ function useTimelineDataAndViewport(
     paintGeometry: core.paintGeometry,
     scrollParent, followBottomRef, windowVersion: core.windowVersion, messagesLength,
     listRootRef: core.listRootRef, viewportPreserveLockRef: core.viewportPreserveLockRef,
-    findPinRef: findState.findPinRef, lastViewportAnchorRef: core.lastViewportAnchorRef,
+    findPinRef: activePinRef, lastViewportAnchorRef: core.lastViewportAnchorRef,
     rowHeightCacheRef: core.rowHeightCacheRef, syncPaintRangeRef: core.syncPaintRangeRef,
   });
   useInitialBottomSnapLayoutEffect({
@@ -289,7 +301,7 @@ function useTimelineDataAndViewport(
     renderItems: pipeline.renderItems, scrollParent, sending,
     paintGeometry: core.paintGeometry, expandSnapshot: core.pendingExpandCorrectionRef.current,
     archiveLoading: Boolean(archive?.loading), archiveQueued: paging.archiveQueued,
-    findPin: findState.findPin, paintRange: core.paintRange, followBottomRef,
+    findPin: activePin, paintRange: core.paintRange, followBottomRef,
     itemCountRef: core.itemCountRef, visibleCountRef: core.visibleCountRef,
     visibleKeysRef: core.visibleKeysRef, startOverrideRef: core.startOverrideRef,
     eagerPayloadKeysRef: core.eagerPayloadKeysRef, eagerMediaKeysRef: core.eagerMediaKeysRef,
@@ -312,7 +324,7 @@ function useTimelineDataAndViewport(
     disclosureVersion: core.disclosureVersion, listRootRef: core.listRootRef,
     rowHeightCacheRef: core.rowHeightCacheRef, syncPaintRangeRef: core.syncPaintRangeRef,
     lastPaintSpanRef: core.lastPaintSpanRef, followBottomRefBox: core.followBottomRefBox,
-    viewportPreserveLockRef: core.viewportPreserveLockRef, findPinRef: findState.findPinRef,
+    viewportPreserveLockRef: core.viewportPreserveLockRef, findPinRef: activePinRef,
     lastViewportAnchorRef: core.lastViewportAnchorRef,
   });
 
@@ -397,6 +409,7 @@ type MessageListTranscriptProps = {
   props: MessageListProps;
   core: SessionCore;
   findState: SessionFindResults;
+  outlineJump: OutlineJumpState;
   timeline: TimelineViewportData;
   footer: ReactNode;
   pendingSig: string;
@@ -479,7 +492,7 @@ function MessageListStickyChrome({
 }
 
 function MessageListTranscript({
-  props, core, findState, timeline, footer, pendingSig, renderRecord,
+  props, core, findState, outlineJump, timeline, footer, pendingSig, renderRecord,
 }: MessageListTranscriptProps) {
   const {
     sending, turnActivity, archive, cb, onRespondPermission,
@@ -502,14 +515,24 @@ function MessageListTranscript({
       onClick={paging.handleManualOlderLiveSteps}
     />
   );
-  const findProjection = projectSessionFind(
-    findState, paintWindow.windowStart,
-    sending, scrollParent, followBottomRef,
-    (targetIndex) => {
+  const revealRenderIndex = useCallback(
+    (targetIndex: number) => {
       core.beginViewportPreserve();
       core.startOverrideRef.current = targetIndex;
       core.setWindowVersion((v) => v + 1);
     },
+    [core.beginViewportPreserve, core.startOverrideRef, core.setWindowVersion],
+  );
+  const findProjection = projectSessionFind(
+    findState, paintWindow.windowStart,
+    sending, scrollParent, followBottomRef,
+    revealRenderIndex,
+  );
+  const handleOutlineJump = useCallback(
+    (anchor: OutlineAnchor) => {
+      outlineJump.jumpToOutlineAnchor(anchor, paintWindow.windowStart, revealRenderIndex);
+    },
+    [outlineJump, paintWindow.windowStart, revealRenderIndex],
   );
   const renderItem = createTimelineItemRenderer({
     renderItems: pipeline.renderItems, turnStart: pipeline.turnStart,
@@ -533,9 +556,14 @@ function MessageListTranscript({
         findCurrent={findProjection.findCurrent}
         goFind={findProjection.goFind}
       />
+      <QuietOutlineRail
+        renderItems={pipeline.renderItems}
+        scrollParent={scrollParent}
+        onJumpToAnchor={handleOutlineJump}
+      />
       <TimelineScrollViewport
         core={core}
-        findPinRenderKey={findState.findPin?.renderKey}
+        findPinRenderKey={findState.findPin?.renderKey ?? outlineJump.outlinePin?.renderKey}
         findActive={Boolean(find)}
         findCurrentRenderKey={findProjection.findCurrentTarget?.renderKey}
         findHitRowKeys={findState.findHitRowKeys}
@@ -547,7 +575,10 @@ function MessageListTranscript({
         olderLiveStepsControl={olderLiveStepsControl}
         footer={footer}
         canJumpToBottom={Boolean(followBottomRef?.jumpToBottom && core.messages.length > 0)}
-        onJumpToBottom={() => jumpTimelineToBottom(core, scrollParent, followBottomRef)}
+        onJumpToBottom={() => {
+          outlineJump.cancelOutlineJump();
+          jumpTimelineToBottom(core, scrollParent, followBottomRef);
+        }}
         renderItem={renderItem}
       />
     </>
@@ -567,6 +598,9 @@ export function MessageListView({
     sessionId, followBottomRef, find,
   } = props;
   const core = useMessageListSessionCore(props);
+  useEffect(() => {
+    publishSessionWorkbenchMessages(sessionId ?? null, core.messages);
+  }, [sessionId, core.messages]);
   const findState = useSessionFindState({
     find,
     sessionId,
@@ -576,8 +610,15 @@ export function MessageListView({
     windowVersion: core.windowVersion,
     lastViewportAnchorRef: core.lastViewportAnchorRef,
   });
+  const outlineJump = useOutlineJumpState({
+    sessionId,
+    scrollParent,
+    followBottomRef,
+    windowVersion: core.windowVersion,
+    lastViewportAnchorRef: core.lastViewportAnchorRef,
+  });
   syncSessionSwitchRefs(core, findState, sessionId);
-  const timeline = useTimelineDataAndViewport(props, core, findState);
+  const timeline = useTimelineDataAndViewport(props, core, findState, outlineJump);
   const findResults = useSessionFindResults(findState, timeline.pipeline.renderItems);
 
   const footer = (
@@ -615,6 +656,7 @@ export function MessageListView({
       props={props}
       core={core}
       findState={findResults}
+      outlineJump={outlineJump}
       timeline={timeline}
       footer={footer}
       pendingSig={pendingSig}

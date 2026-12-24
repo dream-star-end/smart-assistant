@@ -1233,4 +1233,56 @@ describe("useTimelineBlankProbeEffect production onBlankHeal wiring", () => {
       else Reflect.deleteProperty(document, "visibilityState");
     }
   });
+
+  it("R2: collectProbeInput skips checkVisibility and inner rect reads for off-screen non-last rows", () => {
+    const scroller = document.createElement("div");
+    scroller.getBoundingClientRect = () => makeRect(0, 600);
+    Object.defineProperty(scroller, "clientHeight", { value: 600 });
+    Object.defineProperty(scroller, "scrollHeight", { value: 4000 });
+    Object.defineProperty(scroller, "scrollTop", { value: 2000 });
+
+    const root = document.createElement("div");
+    root.setAttribute("data-timeline-window-count", "4");
+    root.setAttribute("data-timeline-paint-count", "4");
+
+    const checkVisCalls: string[] = [];
+    const innerRectCalls: string[] = [];
+    const specs = [
+      { key: "tape:off-top-1", top: -1200, height: 100 },
+      { key: "tape:off-top-2", top: -500, height: 100 },
+      { key: "tape:in-view", top: 100, height: 300 },
+      { key: "tape:off-bottom-last", top: 900, height: 120 },
+    ];
+    for (const s of specs) {
+      const rowEl = document.createElement("div");
+      rowEl.setAttribute("data-chat-virtual-key", s.key);
+      rowEl.getBoundingClientRect = () => makeRect(s.top, s.height);
+      (rowEl as HTMLElement & { checkVisibility: () => boolean }).checkVisibility = () => {
+        checkVisCalls.push(s.key);
+        return true;
+      };
+      const inner = document.createElement("div");
+      inner.getBoundingClientRect = () => {
+        innerRectCalls.push(s.key);
+        return makeRect(s.top, s.height);
+      };
+      rowEl.append(inner);
+      root.append(rowEl);
+    }
+
+    const collected = collectProbeInput({
+      scroller,
+      root,
+      paintStart: 0,
+      paintEnd: 4,
+      sending: true,
+      followBottom: true,
+      messagesLength: 4,
+    });
+
+    expect(collected.rows).toHaveLength(4);
+    expect(checkVisCalls).toEqual(["tape:in-view", "tape:off-bottom-last"]);
+    expect(innerRectCalls).toEqual(["tape:in-view", "tape:off-bottom-last"]);
+    expect(classifyBlank(collected)).toBe("ok");
+  });
 });

@@ -2,7 +2,7 @@
 .sf-drawer[data-docked="true"]{position:static;flex:none;width:min(396px,46%);height:auto;min-height:0;margin:12px 12px 12px 0;border:1px solid var(--border);border-radius:18px;box-shadow:var(--shadow-soft)}
 .sf-drawer:not([open]){display:none}
 .sf-settings{border:1px solid var(--border);border-radius:11px;padding:10px 12px;color:var(--muted);font-size:var(--text-meta)}
-.sf-settings summary{cursor:pointer;font-weight:540}
+.sf-settings summary{cursor:pointer;font-weight:500}
 .sf-settings[open]{display:grid;gap:14px}
 .sf-settings[open]>div{margin-top:12px}
 .sf-drawer::backdrop{background:color-mix(in oklch,var(--bg) 45%,transparent);backdrop-filter:blur(2px)}

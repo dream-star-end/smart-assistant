@@ -1,7 +1,7 @@
 import { type MutableRefObject, useLayoutEffect } from "react";
 import type { ExpandSnapshot, PaintGeometry } from "./paintGeometry";
 import type { UserUpwardPagingController } from "../../../lib/chat/tapePaging";
-import { syncMountedRowHeights } from "../../../lib/chat/timelinePaint";
+import { PAINT_ENABLE_ITEMS, syncMountedRowHeights } from "../../../lib/chat/timelinePaint";
 import {
   captureVisibleVirtualRowAnchor,
   correctedScrollTop,
@@ -86,30 +86,67 @@ export type ListResizeFollowParams = {
   syncPaintRangeRef: MutableRefObject<SyncPaintRangeFn | null>;
 };
 
+const FOLLOW_RESIZE_HEIGHT_SYNC_THROTTLE_MS = 250;
+
 export function useListResizeFollowLayoutEffect(params: ListResizeFollowParams): void {
   const {
     scrollParent, followBottomRef, windowVersion, messagesLength,
     listRootRef, viewportPreserveLockRef, findPinRef, lastViewportAnchorRef,
     rowHeightCacheRef, syncPaintRangeRef, paintGeometry,
   } = params;
+  const hasMessages = messagesLength > 0;
   useLayoutEffect(() => {
     void windowVersion;
-    void messagesLength;
+    void hasMessages;
     const scroller = scrollParent;
     const root = listRootRef.current;
     if (!scroller || !root || !followBottomRef || typeof ResizeObserver === "undefined") return;
+    const isStickyAutoFollow = () =>
+      followBottomRef.current === true &&
+      followBottomRef.isInteracting?.() !== true &&
+      !viewportPreserveLockRef.current &&
+      !findPinRef.current;
     const recapture = () => {
       lastViewportAnchorRef.current = captureVisibleVirtualRowAnchor(scroller);
     };
+    let lastFollowHeightSyncAt = 0;
     const follow = () => {
+      if (viewportPreserveLockRef.current || findPinRef.current) {
+        if (syncMountedRowHeights(root, rowHeightCacheRef.current)) {
+          syncPaintRangeRef.current?.();
+        }
+        return;
+      }
+      if (isStickyAutoFollow()) {
+        // Streaming resize ticks while following bottom: skip O(N) checkVisibility/offsetHeight
+        // scans when paint virtualization isn't active, and throttle full re-measure when active,
+        // then pin scrollTop directly without a write->read anchor recapture reflow.
+        const windowCount = Number(root.getAttribute("data-timeline-window-count") ?? 0);
+        const paintVirtualized =
+          windowCount >= PAINT_ENABLE_ITEMS ||
+          Boolean(
+            root.querySelector(
+              "[data-testid='timeline-paint-spacer-top'],[data-testid='timeline-paint-spacer-bottom']",
+            ),
+          );
+        if (paintVirtualized) {
+          const now = Date.now();
+          if (now - lastFollowHeightSyncAt >= FOLLOW_RESIZE_HEIGHT_SYNC_THROTTLE_MS) {
+            lastFollowHeightSyncAt = now;
+            if (syncMountedRowHeights(root, rowHeightCacheRef.current)) {
+              syncPaintRangeRef.current?.();
+            }
+          }
+        }
+        followBottomRef.scrollToBottom?.(scroller);
+        return;
+      }
       const heightsChanged = syncMountedRowHeights(root, rowHeightCacheRef.current);
       if (heightsChanged) {
         syncPaintRangeRef.current?.();
       }
-      if (viewportPreserveLockRef.current || findPinRef.current) return;
       if (followBottomRef.current) {
         followBottomRef.scrollToBottom?.(scroller);
-        recapture();
         return;
       }
       const anchor = lastViewportAnchorRef.current;
@@ -120,10 +157,10 @@ export function useListResizeFollowLayoutEffect(params: ListResizeFollowParams):
     };
     const observer = new ResizeObserver(follow);
     observer.observe(root);
-    if (!lastViewportAnchorRef.current) recapture();
+    if (!lastViewportAnchorRef.current && !isStickyAutoFollow()) recapture();
     return () => observer.disconnect();
   }, [
-    scrollParent, followBottomRef, windowVersion, messagesLength,
+    scrollParent, followBottomRef, windowVersion, hasMessages,
     listRootRef, viewportPreserveLockRef, findPinRef, lastViewportAnchorRef,
     rowHeightCacheRef, syncPaintRangeRef, paintGeometry,
   ]);
@@ -266,7 +303,9 @@ export function useRowMeasureAndSpanAnchorLayoutEffect(params: RowMeasureAndSpan
         else correctToVisibleVirtualRowAnchor(el, lastViewportAnchorRef.current, follow.correctTo);
       }
     }
-    lastViewportAnchorRef.current = captureVisibleVirtualRowAnchor(el);
+    if (!(follow?.current === true && follow.isInteracting?.() !== true)) {
+      lastViewportAnchorRef.current = captureVisibleVirtualRowAnchor(el);
+    }
     return () => {
       if (raf1) cancelAnimationFrame(raf1);
       if (raf2) cancelAnimationFrame(raf2);

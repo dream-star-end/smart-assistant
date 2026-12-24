@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, type ComponentProps } from "react";
+import { useCallback, useEffect, useMemo, useRef, type ComponentProps } from "react";
 import {
   AccountSwitchNotice, AgentGate, AppDialogs, AuthGate, AutomationsWorkspaceView,
   ContainerWebPreview, DesktopEnrollPage, ErrorBanner, ExpertsWorkspaceView, IdentityRecoveryNotice,
@@ -219,14 +219,40 @@ export function renderAuthenticatedWorkspace(
     }),
     [chat.subscribeLive, chat.getLiveVersion, chat.getMessages, chat.getSession, chat.getTransientNotice],
   );
+  const liveScrollRafRef = useRef<number | null>(null);
+  const scrollToChatBottom = archiveScroll.scrollToChatBottom;
+  useEffect(
+    () => () => {
+      if (liveScrollRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(liveScrollRafRef.current);
+        liveScrollRafRef.current = null;
+      }
+    },
+    [activeId],
+  );
+  const onLiveTimelineCommit = useCallback(() => {
+    // When ResizeObserver is present (all modern browsers), list height growth already pins
+    // scrollTop pre-paint with clean layout; deferring the fallback commit snap onto rAF avoids
+    // forcing a synchronous layout right inside useLayoutEffect on every streamed frame.
+    if (typeof ResizeObserver === "function" && typeof requestAnimationFrame === "function") {
+      if (liveScrollRafRef.current !== null) return;
+      liveScrollRafRef.current = requestAnimationFrame(() => {
+        liveScrollRafRef.current = null;
+        scrollToChatBottom();
+      });
+      return;
+    }
+    scrollToChatBottom();
+  }, [scrollToChatBottom]);
+
   const chatLiveValue = useMemo<ChatLiveContextValue>(
     () => ({
       source: chatLiveSource,
       activeId,
       demo,
-      onLiveTimelineCommit: archiveScroll.scrollToChatBottom,
+      onLiveTimelineCommit,
     }),
-    [chatLiveSource, activeId, demo, archiveScroll.scrollToChatBottom],
+    [chatLiveSource, activeId, demo, onLiveTimelineCommit],
   );
 
   const onClearExpertTeam = useCallback(() => setActiveExpertTeam(null), [setActiveExpertTeam]);
@@ -241,15 +267,16 @@ export function renderAuthenticatedWorkspace(
       pane.setPaneOpen(false);
     }
   }, [overlays.containerPreviewUrl, paneSync.paneShown, pane.setPaneOpen]);
+  const hasWsMessages = wsMessages.length > 0;
   const onFindInSession = useMemo(
     () =>
-      demo || wsMessages.length === 0
+      demo || !hasWsMessages
         ? undefined
         : () => {
             setBoardOpen(false);
             overlays.setFindOpen(true);
           },
-    [demo, wsMessages.length, setBoardOpen, overlays.setFindOpen],
+    [demo, hasWsMessages, setBoardOpen, overlays.setFindOpen],
   );
 
   const appDialogsAccount = useMemo(
@@ -419,18 +446,20 @@ export function renderAuthenticatedWorkspace(
           />
         </DesktopSidebar>
       )}
-      <Sheet open={!assistantMode && overlays.mobileNavOpen && !isMdViewport} onOpenChange={overlays.setMobileNavOpen} side="left" srTitle="会话导航" className="w-[268px] max-w-[82vw] md:hidden" overlayClassName="md:hidden">
-        <Sidebar
-          sessionData={sidebarProps.sessionData}
-          sessionActions={sidebarProps.sessionActions}
-          liveStatus={sidebarProps.liveStatus}
-          projectData={sidebarProps.projectData}
-          projectActions={sidebarProps.projectActions}
-          workspaceNav={sidebarProps.workspaceNav}
-          account={sidebarProps.account}
-          layout={sidebarProps.mobileLayout}
-        />
-      </Sheet>
+      {!assistantMode && !isMdViewport && (
+        <Sheet open={overlays.mobileNavOpen} onOpenChange={overlays.setMobileNavOpen} side="left" srTitle="会话导航" className="w-[268px] max-w-[82vw] md:hidden" overlayClassName="md:hidden">
+          <Sidebar
+            sessionData={sidebarProps.sessionData}
+            sessionActions={sidebarProps.sessionActions}
+            liveStatus={sidebarProps.liveStatus}
+            projectData={sidebarProps.projectData}
+            projectActions={sidebarProps.projectActions}
+            workspaceNav={sidebarProps.workspaceNav}
+            account={sidebarProps.account}
+            layout={sidebarProps.mobileLayout}
+          />
+        </Sheet>
+      )}
       <main className="@container flex min-h-0 min-w-0 flex-1 flex-col">
         <AppWorkspaceMainBranch
           views={ROUTER_VIEWS} demo={demo} auth={auth} authRef={authRef} boardOpen={boardOpen}
@@ -493,7 +522,10 @@ export function renderAuthenticatedWorkspace(
           chatMain={chatMain}
         />
       </main>
-      {(!assistantMode || assistantPaneOpen || Boolean(overlays.containerPreviewUrl)) && <AppDetailInspectorPane
+      {(!assistantMode || assistantPaneOpen || Boolean(overlays.containerPreviewUrl)) &&
+        (paneSync.paneInline ||
+          (paneSync.paneAvailable && (assistantMode ? assistantPaneOpen : pane.paneSheetOpen) && !isWideViewport) ||
+          (isWideViewport && Boolean(overlays.containerPreviewUrl))) && <AppDetailInspectorPane
         views={ROUTER_VIEWS} activeId={activeId} activeSess={activeSess} demo={demo} auth={auth} agentId={agent.id}
         wsMessages={wsMessages} chatVersion={chat.version} wsSending={wsSending}
         paneRequestHere={paneSync.paneRequestHere} paneDeferredLoader={paneDeferredLoader}

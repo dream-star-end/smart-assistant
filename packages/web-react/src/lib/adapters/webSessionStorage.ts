@@ -143,6 +143,40 @@ function pendingControlKey(sessId: string, controlId: string): string {
   return `control\0${sessId}\0${controlId}`;
 }
 
+const RECENT_SESSIONS_INDEX_KEY = "__meta__:recent_sessions";
+/** Default number of most-recent historical sessions read during staged cold-start hydration. */
+// limit-registered: web.session_storage.startup_recent_hydration_max
+export const STARTUP_RECENT_HYDRATION_MAX = 5;
+/** Maximum session IDs tracked in the lightweight startup recency index. */
+// limit-registered: web.session_storage.recent_index_max
+const RECENT_SESSION_INDEX_MAX = 20;
+
+interface RecentSessionsIndexRecord {
+  kind: "recent_sessions_index";
+  ids: string[];
+  updatedAt: number;
+}
+
+export interface StartupHydrationOptions {
+  activeSessionId?: string | null;
+  recentLimit?: number;
+}
+
+export interface StartupHydrationResult {
+  sessions: StoredSession[];
+  staged: boolean;
+}
+
+export interface WebSessionStorageAdapter extends SessionStorageAdapter {
+  getStartupHydration?: (opts?: StartupHydrationOptions) => Promise<StartupHydrationResult>;
+}
+
+function isRecentSessionsIndexRecord(value: unknown): value is RecentSessionsIndexRecord {
+  if (!value || typeof value !== "object") return false;
+  const rec = value as Record<string, unknown>;
+  return rec.kind === "recent_sessions_index" && Array.isArray(rec.ids);
+}
+
 /** 解析可用的 IDBFactory；不可用（SSR/jsdom/禁用）返回 null。*/
 function resolveFactory(explicit?: IDBFactory): IDBFactory | null {
   if (explicit) return explicit;
@@ -565,6 +599,77 @@ class IdbKV {
   get<T>(storeName: string, key: string): Promise<T | undefined> {
     return this.run<T>("get", storeName, "readonly", (s) => s.get(key) as IDBRequest<T>);
   }
+  getMany<T>(storeName: string, keys: readonly string[]): Promise<T[]> {
+    if (keys.length === 0) return Promise.resolve([]);
+    return this.openDb().then((db) => {
+      if (!db || !db.objectStoreNames.contains(storeName)) return [];
+      return new Promise<T[]>((resolve) => {
+        let settled = false;
+        let timedOut = false;
+        let aborted = false;
+        let tx: IDBTransaction | null = null;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const results: T[] = [];
+        const finish = (value: T[]) => {
+          if (settled) return;
+          settled = true;
+          if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          resolve(value);
+        };
+        timer = setTimeout(() => {
+          timedOut = true;
+          try {
+            tx?.abort();
+          } catch {
+            /* ignore */
+          }
+          this.invalidateDb(db);
+          this.emitDiagnostic({
+            stage: "getMany:timeout",
+            storeNames: [storeName],
+            timedOut: true,
+            aborted,
+            settled,
+            lateCallback: false,
+            errorName: "TimeoutError",
+          });
+          finish([]);
+        }, this.txTimeoutMs);
+        try {
+          tx = db.transaction(storeName, "readonly");
+          const store = tx.objectStore(storeName);
+          for (const key of keys) {
+            const req = store.get(key) as IDBRequest<T | undefined>;
+            req.onsuccess = () => {
+              if (settled || timedOut || aborted) return;
+              if (req.result !== undefined) results.push(req.result);
+            };
+            req.onerror = () => {
+              /* skip failed individual key read */
+            };
+          }
+          tx.oncomplete = () => {
+            if (settled || timedOut || aborted) return;
+            finish(results);
+          };
+          tx.onerror = () => {
+            if (settled || timedOut || aborted) return;
+            finish(results);
+          };
+          tx.onabort = () => {
+            aborted = true;
+            if (settled) return;
+            finish([]);
+          };
+        } catch {
+          finish([]);
+        }
+      });
+    });
+  }
   getAll<T>(storeName: string): Promise<T[]> {
     return this.run<T[]>("getAll", storeName, "readonly", (s) => s.getAll() as IDBRequest<T[]>).then((r) => r ?? []);
   }
@@ -787,6 +892,7 @@ export class SessionStore implements SessionStorageAdapter {
   private onRemoteNewerSession?: (newer: StoredSession) => void;
   private readonly pendingJournalWrites = new Set<Promise<void>>();
   private leaseHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private recentIndexIds: string[] | null = null;
   // wipe 后置 dead：让随后到来的 flush/debounce 写（如登出 teardown 的 final flush）变 no-op，
   // 否则 live 会话会被重新写回刚清空的命名空间 → 击穿隐私 wipe。
   private dead = false;
@@ -846,6 +952,33 @@ export class SessionStore implements SessionStorageAdapter {
     this.onRemoteNewerSession = cb;
   }
 
+  private recordRecentSession(sessId: string): void {
+    if (this.dead || !sessId) return;
+    const base = this.recentIndexIds ?? [];
+    if (base[0] === sessId && this.recentIndexIds !== null) return;
+    const next = [sessId, ...base.filter((id) => id !== sessId)].slice(0, RECENT_SESSION_INDEX_MAX);
+    this.recentIndexIds = next;
+    const record: RecentSessionsIndexRecord = {
+      kind: "recent_sessions_index",
+      ids: next,
+      updatedAt: this.nowFn(),
+    };
+    void this.dispatchKv.put(PENDING_DISPATCH_STORE, RECENT_SESSIONS_INDEX_KEY, record).catch(() => {});
+  }
+
+  private removeRecentSession(sessId: string): void {
+    if (this.dead || !sessId || !this.recentIndexIds) return;
+    const next = this.recentIndexIds.filter((id) => id !== sessId);
+    if (next.length === this.recentIndexIds.length) return;
+    this.recentIndexIds = next;
+    const record: RecentSessionsIndexRecord = {
+      kind: "recent_sessions_index",
+      ids: next,
+      updatedAt: this.nowFn(),
+    };
+    void this.dispatchKv.put(PENDING_DISPATCH_STORE, RECENT_SESSIONS_INDEX_KEY, record).catch(() => {});
+  }
+
   async putSessionWithResult(s: StoredSession): Promise<SessionPutResult> {
     if (this.dead || !s?.id) {
       return { written: false, writeEpoch: s?._writeEpoch ?? 0 };
@@ -856,7 +989,9 @@ export class SessionStore implements SessionStorageAdapter {
       stripSessionJournalFields(s),
       false,
     );
-    if (!result.written && result.newerRemote) {
+    if (result.written) {
+      this.recordRecentSession(s.id);
+    } else if (result.newerRemote) {
       this.onRemoteNewerSession?.(result.newerRemote);
     }
     return result;
@@ -877,7 +1012,9 @@ export class SessionStore implements SessionStorageAdapter {
       stripSessionJournalFields(s),
       true,
     );
-    if (!result.written && result.newerRemote) {
+    if (result.written) {
+      this.recordRecentSession(s.id);
+    } else if (result.newerRemote) {
       this.onRemoteNewerSession?.(result.newerRemote);
     }
   }
@@ -1094,6 +1231,134 @@ export class SessionStore implements SessionStorageAdapter {
     return hydrated;
   }
 
+  /**
+   * Staged cold-start hydration (R2): reads `pending_dispatches` + `pending_controls` +
+   * target `activeSessionId` + recent Top-N sessions without deserializing 100+ historical
+   * session message bodies on startup. Falls back once to `getAllForHydration()` if the
+   * lightweight recency index has not been initialized yet, then persists the index so
+   * subsequent cold starts stay O(1) without scanning `SESSION_STORE`.
+   */
+  async getStartupHydration(opts?: StartupHydrationOptions): Promise<StartupHydrationResult> {
+    if (this.dead) return { sessions: [], staged: true };
+    const recentLimit = Math.max(0, opts?.recentLimit ?? STARTUP_RECENT_HYDRATION_MAX);
+    const activeId = typeof opts?.activeSessionId === "string" && opts.activeSessionId.trim()
+      ? opts.activeSessionId.trim()
+      : null;
+
+    const [dispatchEntries, legacyV2, settledRecords] = await Promise.all([
+      this.dispatchKv.getAll<unknown>(PENDING_DISPATCH_STORE),
+      this.sessionsKv.getAll<StoredPendingDispatchRecord>(PENDING_DISPATCH_STORE),
+      this.readAndPruneSettledRecords(),
+    ]);
+
+    let recentRecord: RecentSessionsIndexRecord | null = null;
+    const rawControls: StoredPendingControl[] = [];
+    const unresolvedDispatches = new Map<string, StoredPendingDispatchRecord>();
+    const addDispatch = (item: StoredPendingDispatchRecord) => {
+      if (
+        !item ||
+        typeof item.sessId !== "string" ||
+        !item.sessId ||
+        typeof item.msgId !== "string" ||
+        !item.msgId
+      ) {
+        return;
+      }
+      const key = pendingDispatchKey(item.sessId, item.msgId);
+      if (!isDispatchItemAlreadySettled(settledRecords.get(key), item) && !unresolvedDispatches.has(key)) {
+        unresolvedDispatches.set(key, item);
+      }
+    };
+
+    for (const raw of dispatchEntries) {
+      if (isRecentSessionsIndexRecord(raw)) {
+        if (!recentRecord || raw.updatedAt >= recentRecord.updatedAt) recentRecord = raw;
+        continue;
+      }
+      const rec = raw as Partial<StoredPendingControl & StoredPendingDispatchRecord> | null;
+      if (
+        rec?.kind === "control" &&
+        typeof rec.sessId === "string" &&
+        rec.sessId.length > 0 &&
+        typeof rec.controlId === "string" &&
+        rec.controlId.length > 0 &&
+        !settledRecords.has(pendingControlKey(rec.sessId, rec.controlId))
+      ) {
+        rawControls.push(rec as unknown as StoredPendingControl);
+        continue;
+      }
+      addDispatch(raw as StoredPendingDispatchRecord);
+    }
+    for (const item of legacyV2) addDispatch(item);
+
+    const pendingControls = rawControls.sort((a, b) => a.enqueuedAt - b.enqueuedAt);
+    const pendingDispatches = [...unresolvedDispatches.values()].sort(
+      (a, b) => a.enqueuedAt - b.enqueuedAt,
+    );
+
+    if (!recentRecord) {
+      const all = await this.getAllForHydration();
+      const sorted = [...all].sort((a, b) => {
+        const aBusy = a._sendingInFlight ? 1 : 0;
+        const bBusy = b._sendingInFlight ? 1 : 0;
+        if (aBusy !== bBusy) return bBusy - aBusy;
+        return (b.updatedAt ?? b.lastAt ?? 0) - (a.updatedAt ?? a.lastAt ?? 0);
+      });
+      const indexedIds = sorted.map((s) => s.id).slice(0, RECENT_SESSION_INDEX_MAX);
+      this.recentIndexIds = indexedIds;
+      const indexRec: RecentSessionsIndexRecord = {
+        kind: "recent_sessions_index",
+        ids: indexedIds,
+        updatedAt: this.nowFn(),
+      };
+      void this.dispatchKv.put(PENDING_DISPATCH_STORE, RECENT_SESSIONS_INDEX_KEY, indexRec).catch(() => {});
+
+      const keepIds = new Set<string>(indexedIds.slice(0, recentLimit));
+      if (activeId) keepIds.add(activeId);
+      const priority = sorted.filter(
+        (s) =>
+          keepIds.has(s.id) ||
+          s._sendingInFlight === true ||
+          (Array.isArray(s._pendingDispatches) && s._pendingDispatches.length > 0) ||
+          (Array.isArray(s._pendingControls) && s._pendingControls.length > 0),
+      );
+      return { sessions: priority, staged: false };
+    }
+
+    const indexedIds = recentRecord.ids
+      .filter((id): id is string => typeof id === "string" && id.length > 0)
+      .slice(0, RECENT_SESSION_INDEX_MAX);
+    this.recentIndexIds = indexedIds;
+
+    const priorityIds: string[] = [];
+    const seen = new Set<string>();
+    const addPriority = (id: string | null | undefined) => {
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      priorityIds.push(id);
+    };
+    addPriority(activeId);
+    for (const item of pendingDispatches) addPriority(item.sessId);
+    for (const item of pendingControls) addPriority(item.sessId);
+    for (const id of indexedIds.slice(0, recentLimit)) addPriority(id);
+
+    const loaded = await this.sessionsKv.getMany<StoredSession>(SESSION_STORE, priorityIds);
+    const { bySession, controlsBySession } = groupPendingJournalsBySession(
+      pendingDispatches,
+      pendingControls,
+    );
+    const hydrated = loaded.map((session) =>
+      hydrateSessionWithJournals(session, bySession, controlsBySession, settledRecords),
+    );
+    for (const [sessId, items] of bySession) {
+      hydrated.push(reconstructDispatchOnlySession(sessId, items));
+    }
+    for (const [sessId, controls] of controlsBySession) {
+      hydrated.push(reconstructControlOnlySession(sessId, controls));
+    }
+    return { sessions: hydrated, staged: true };
+  }
+
   getSession(id: string): Promise<StoredSession | undefined> {
     if (this.dead) return Promise.resolve(undefined);
     return this.sessionsKv
@@ -1109,6 +1374,7 @@ export class SessionStore implements SessionStorageAdapter {
 
   async deleteSession(id: string): Promise<void> {
     if (this.dead) return;
+    this.removeRecentSession(id);
     const [pending, controls] = await Promise.all([
       this.getPendingDispatches(),
       this.getPendingControls(),
@@ -1127,6 +1393,7 @@ export class SessionStore implements SessionStorageAdapter {
   /** 清空本 user 命名空间（登出/隐私收尾）。同步置 dead 防 wipe 与 final flush 竞态。*/
   async wipe(): Promise<void> {
     this.dead = true;
+    this.recentIndexIds = null;
     this.stopLeaseHeartbeat();
     await Promise.allSettled([...this.pendingJournalWrites]);
     const [pending, controls] = await Promise.all([
@@ -1178,6 +1445,6 @@ export function createWebSessionStorage(
   userId: string,
   opts?: SessionStoreOptions,
   factory?: IDBFactory,
-): SessionStorageAdapter {
+): WebSessionStorageAdapter {
   return new SessionStore(userId, factory, opts);
 }

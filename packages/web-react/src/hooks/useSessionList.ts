@@ -25,6 +25,57 @@ import { applyHistoryModel, metaToSession, storedToSession } from "./sessionList
 const HISTORY_REFETCH_COOLDOWN_MS = 5000;
 /** 侧栏列表刷新：对齐站内信，可见标签 60s 一轮。 */
 const LIST_POLL_MS = 60_000;
+/** 快速连续点击侧栏会话时的窗口与历史请求防抖时长：首次点击零延迟，连点期取消中间态请求。 */
+export const RAPID_SESSION_SWITCH_WINDOW_MS = 300;
+export const SESSION_HISTORY_SWITCH_DEBOUNCE_MS = 150;
+
+/**
+ * 判断 `GET /api/sessions/:id` 落定后是否仍需后台执行 `hydrateDurableLiveFrameJournal`
+ * （拉取 `live-units` 及必要时二次 `getSession(0)`）。
+ * 已结束的历史会话（`runState === "idle"`、无 `openDispatch`、无本地未决回合且已携带有效
+ * `timelineGeneration`/消息）无需再打冷 `live-units` 瀑布；运行中或存在任何未决信号时一律照常拉取。
+ */
+export function shouldHydrateLiveJournalForHistory(input: {
+  detail: {
+    openDispatch?: unknown;
+    isPartial?: boolean;
+    _historyRevisionUnsupported?: boolean;
+    timelineGeneration?: number;
+    permissionPrompts?: { items?: ReadonlyArray<{ status?: string }> } | null;
+    automaticRecoveries?: ReadonlyArray<unknown> | null;
+    totalMessageCount?: number;
+  };
+  messagesLength: number;
+  listEntry?: Pick<Session, "runState" | "messageCount"> | undefined;
+  localSending?: boolean;
+  localHasPendingTurn?: boolean;
+  localMessageCount?: number;
+}): boolean {
+  const {
+    detail,
+    messagesLength,
+    listEntry,
+    localSending,
+    localHasPendingTurn,
+    localMessageCount,
+  } = input;
+  if (detail.openDispatch) return true;
+  if (localSending || localHasPendingTurn) return true;
+  if (listEntry?.runState !== "idle") return true;
+  if (detail.isPartial === true || detail._historyRevisionUnsupported === true) return true;
+  if (
+    typeof detail.timelineGeneration !== "number" ||
+    !Number.isSafeInteger(detail.timelineGeneration) ||
+    detail.timelineGeneration < 1
+  ) {
+    return true;
+  }
+  if (detail.permissionPrompts?.items?.some((item) => item.status === "pending")) return true;
+  if (Array.isArray(detail.automaticRecoveries) && detail.automaticRecoveries.length > 0) return true;
+  const expectedCount = detail.totalMessageCount ?? listEntry.messageCount ?? 0;
+  if (messagesLength === 0 && expectedCount > 0 && (localMessageCount ?? 0) === 0) return true;
+  return false;
+}
 
 /** WS 会话 id（peer.id）：须匹配后端 `[A-Za-z0-9_-]{8,50}`。*/
 export function genWsSessionId(): string {
@@ -238,6 +289,8 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
   }, [demo]);
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
   // 历史拉取守卫（S2）：语义从"整页生命周期只拉一次"改为"只防并发 + 短时重复"。
   //  - historyFetchingRef：正在拉取的会话（防并发重入）；
   //  - historyFetchedAtRef：上次拉取时刻，HISTORY_REFETCH_COOLDOWN_MS 内不重拉。
@@ -246,6 +299,8 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
   const historyFetchingRef = useRef<Map<string, number>>(new Map());
   const historyAbortRef = useRef<Map<string, AbortController>>(new Map());
   const historyRequestTokenRef = useRef(0);
+  const selectHistoryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastUserSwitchAtRef = useRef(0);
   const [historyLoadingTokens, setHistoryLoadingTokens] = useState<Map<string, number>>(
     () => new Map(),
   );
@@ -379,6 +434,17 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
         return next;
       });
       try {
+        const sockBeforeFetch = cbRef.current.sockRef.current;
+        if (
+          sockBeforeFetch &&
+          !sockBeforeFetch.getSession?.(id) &&
+          sockBeforeFetch.hydrateSessionFromStorage
+        ) {
+          await sockBeforeFetch.hydrateSessionFromStorage(id);
+          if (userIdRef.current !== owner || historyFetchingRef.current.get(id) !== requestToken) {
+            return;
+          }
+        }
         const sinceSeq = cbRef.current.sockRef.current?.storedMaxSeq(id) ?? 0;
         const sinceHistoryRevision = cbRef.current.sockRef.current?.storedHistoryRevision(id);
         // 弱网 / 网关抖动:先静默重试,仍失败才显示「会话加载失败」(OCV5-421)。
@@ -438,7 +504,21 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
           });
         }
         const liveSocket = cbRef.current.sockRef.current;
-        if (liveSocket?.hydrateDurableLiveFrameJournal) {
+        const localSess = liveSocket?.getSession?.(id);
+        const listEntry = sessionsRef.current.find((s) => s.id === id);
+        const needsLiveJournalHydrate = shouldHydrateLiveJournalForHistory({
+          detail,
+          messagesLength: msgs.length,
+          listEntry,
+          localSending: Boolean(liveSocket?.isSending?.(id)),
+          localHasPendingTurn: Boolean(
+            localSess?._sendingInFlight ||
+              localSess?._activeClientMessageId ||
+              liveSocket?.dispatchStatus?.(id),
+          ),
+          localMessageCount: localSess?.messages.length ?? 0,
+        });
+        if (liveSocket?.hydrateDurableLiveFrameJournal && needsLiveJournalHydrate) {
           const hydrateAuth = cbRef.current.authSession;
           const hydrateEpoch = hydrateAuth.snapshot().epoch;
           const hydrateOwnerCurrent = () =>
@@ -525,6 +605,8 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
             next.delete(id);
             return next;
           });
+        } else if (isAbortError(e)) {
+          // 切会话或强制重拉主动取消的在途请求不记为 historyError。
         } else if (historyFetchingRef.current.get(id) === requestToken) {
           // 不外露英文/技术原文(如 "Failed to fetch"),统一走面向用户的中文文案。
           const message = apiErrorMessage(e, "会话加载失败，请重试");
@@ -561,22 +643,83 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
     [loadHistory],
   );
 
-  const selectSession = useCallback(
-    (id: string) => {
+  const clearPendingSelectHistoryTimer = useCallback(() => {
+    if (selectHistoryTimerRef.current !== null) {
+      clearTimeout(selectHistoryTimerRef.current);
+      selectHistoryTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearPendingSelectHistoryTimer(), [clearPendingSelectHistoryTimer]);
+
+  const abortInactiveHistoryFetches = useCallback((keepId?: string) => {
+    const abortedIds: string[] = [];
+    for (const [sid, controller] of historyAbortRef.current.entries()) {
+      if (sid === keepId) continue;
+      historyAbortRef.current.delete(sid);
+      historyFetchingRef.current.delete(sid);
+      abortedIds.push(sid);
+      controller.abort(new DOMException("superseded by session switch", "AbortError"));
+    }
+    if (abortedIds.length > 0) {
+      setHistoryLoadingTokens((current) => {
+        let changed = false;
+        const next = new Map(current);
+        for (const sid of abortedIds) {
+          if (next.delete(sid)) changed = true;
+        }
+        return changed ? next : current;
+      });
+    }
+  }, []);
+
+  const selectSessionInternal = useCallback(
+    (id: string, opts?: { autoSelect?: boolean }) => {
       if (id === activeId) return;
+      clearPendingSelectHistoryTimer();
       cbRef.current.clearChatError();
       setActiveId(id);
       if (demo) {
         cbRef.current.onDemoSelect?.(id);
         return;
       }
-      // 非 demo：消息来自 WS service 快照；选中后按需拉 server 历史合并（本地已注水的直接展示）。
-      void loadHistory(id);
+      abortInactiveHistoryFetches(id);
+      if (opts?.autoSelect) {
+        void loadHistory(id);
+        return;
+      }
+      const now = Date.now();
+      const isRapidSwitch =
+        lastUserSwitchAtRef.current > 0 &&
+        now - lastUserSwitchAtRef.current < RAPID_SESSION_SWITCH_WINDOW_MS;
+      lastUserSwitchAtRef.current = now;
+      if (!isRapidSwitch) {
+        // 非 demo：消息来自 WS service 快照；首次单次选中零延迟拉 server 历史合并。
+        void loadHistory(id);
+        return;
+      }
+      // 快速连切侧栏时先按需从本地 IDB 秒补水，延后 150ms 再发 REST GET，避免喷发请求风暴。
+      const sock = cbRef.current.sockRef.current;
+      if (sock && !sock.getSession?.(id) && sock.hydrateSessionFromStorage) {
+        void sock.hydrateSessionFromStorage(id);
+      }
+      selectHistoryTimerRef.current = setTimeout(() => {
+        selectHistoryTimerRef.current = null;
+        if (activeIdRef.current !== id) return;
+        void loadHistory(id);
+      }, SESSION_HISTORY_SWITCH_DEBOUNCE_MS);
     },
-    [activeId, demo, loadHistory],
+    [activeId, demo, loadHistory, clearPendingSelectHistoryTimer, abortInactiveHistoryFetches],
+  );
+
+  const selectSession = useCallback(
+    (id: string) => selectSessionInternal(id),
+    [selectSessionInternal],
   );
 
   const newSession = useCallback(() => {
+    clearPendingSelectHistoryTimer();
+    lastUserSwitchAtRef.current = 0;
     cbRef.current.onNewSessionReset();
     if (demo) {
       const s = makeLocalSession("新对话", "demo");
@@ -588,7 +731,7 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
     // 新建按钮只进入空白草稿态，首次发送再创建，先封住迟到 listSessions 自动选中。
     autoSelectedRef.current = true;
     setActiveId(undefined);
-  }, [demo, userId]);
+  }, [demo, userId, clearPendingSelectHistoryTimer]);
 
   // listSessions 是否已落定（成功或失败都算）：URL 深链恢复用它判定"等无可等"。
   const [serverListSettled, setServerListSettled] = useState(false);
@@ -727,8 +870,8 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
     }
     if (sessions.length === 0) return;
     autoSelectedRef.current = true;
-    selectSession(sessions[0].id);
-  }, [demo, auth, holdAutoSelect, activeId, sessions, selectSession]);
+    selectSessionInternal(sessions[0].id, { autoSelect: true });
+  }, [demo, auth, holdAutoSelect, activeId, sessions, selectSessionInternal]);
 
   const applySessionMetadata = useCallback((metadata: SessionMetadataSnapshot) => {
     if (!cbRef.current.user || cbRef.current.demo) return;
@@ -1111,6 +1254,8 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
 
   // 登出/登录时的整体重置（App 的 useAuth onClearAuth/onLoginSuccess 经 ref 回填调用）。
   const reset = useCallback(() => {
+    clearPendingSelectHistoryTimer();
+    lastUserSwitchAtRef.current = 0;
     listGenerationRef.current += 1;
     listRefreshInflightRef.current = null;
     loadMoreInflightRef.current = false;
@@ -1138,7 +1283,7 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
     setActiveId(undefined);
     setServerListSettled(false);
     setInitialListStatus("loading");
-  }, []);
+  }, [clearPendingSelectHistoryTimer]);
 
   return {
     sessions,

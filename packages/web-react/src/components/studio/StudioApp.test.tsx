@@ -751,4 +751,40 @@ describe('StudioApp (OCV5-593)', () => {
     fireEvent.click(backLinks[0]!)
     expect(onBackToChat).toHaveBeenCalledTimes(1)
   })
+
+  test('U6: studio home uses neutral light gallery with 52px topbar and zero non-discrete weights or >20px radii in studio CSS', async () => {
+    routes['GET /api/studio/providers'] = () => ({ status: 200, body: PROVIDERS })
+    routes['GET /api/studio/projects'] = () => ({ status: 200, body: { projects: [project()], next: null } })
+    history.replaceState(null, '', '/studio')
+    render(<StudioApp auth={auth} theme="light" onCycleTheme={() => {}} userCredits="1280" />)
+
+    const topbar = await screen.findByTestId('studio-home-topbar')
+    expect(topbar).toHaveTextContent('返回对话')
+    expect(topbar).toHaveTextContent('媒体工坊')
+    expect(screen.getByTestId('studio-home-credits')).toHaveTextContent('1,280')
+
+    const hero = screen.getByTestId('studio-home-hero')
+    expect(hero.classList.contains('st-stage')).toBe(false)
+    expect(hero.querySelector('.st-media.st-placeholder')).toBeNull()
+
+    const { readdirSync, readFileSync } = await import('node:fs')
+    const { resolve } = await import('node:path')
+    const studioDir = resolve(process.cwd(), 'src/components/studio')
+    const cssFiles = readdirSync(studioDir).filter((f) => f.endsWith('.css'))
+    const nonDiscrete = /(?:font-weight|fontWeight)\s*:\s*['"]?(?:450|510|540|550|560|580|620|650|660|680|720)\b/
+    for (const file of [...cssFiles, 'StudioHome.tsx']) {
+      const content = readFileSync(resolve(studioDir, file), 'utf8')
+      expect(nonDiscrete.test(content), `non-discrete font-weight found in ${file}`).toBe(false)
+      if (file.endsWith('.css')) {
+        for (const m of content.matchAll(/border-radius\s*:\s*([^;{}]+)/g)) {
+          for (const px of m[1]!.matchAll(/(\d+(?:\.\d+)?)px/g)) {
+            const n = Number(px[1])
+            if (n < 900) {
+              expect(n, `inflated border-radius ${n}px in ${file}`).toBeLessThanOrEqual(20)
+            }
+          }
+        }
+      }
+    }
+  })
 })

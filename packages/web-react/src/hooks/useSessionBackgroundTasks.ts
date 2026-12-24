@@ -26,6 +26,8 @@ import type { AuthSession, Session } from "../lib/types";
 
 const ACTIVE_POLL_MS = 5_000;
 const REFRESH_THROTTLE_MS = 1_500;
+/** Debounce delay when rapidly switching sidebar sessions so transient clicks don't burst background-tasks requests. */
+export const SESSION_BG_TASKS_SWITCH_DEBOUNCE_MS = 150;
 // 网关 cron 每 60s tick 一次（触发时刻可能落在目标分钟末尾如 :56），到期后按有限三段复查覆盖完整 tick 窗
 const CRON_DUE_RECHECK_OFFSETS_MS = [5_000, 35_000, 68_000] as const;
 const CRON_DUE_RECHECK_WINDOW_MS =
@@ -184,6 +186,9 @@ export function useSessionBackgroundTasks(
   const committedSeqRef = useRef(0);
   const lastRefreshAtRef = useRef(0);
   const refreshTimerRef = useRef<number | null>(null);
+  const switchDebounceTimerRef = useRef<number | null>(null);
+  const switchAbortRef = useRef<AbortController | null>(null);
+  const prevSessionIdRef = useRef<string | null>(null);
   const prevRefreshTriggerRef = useRef(refreshTrigger);
   const trackedCronDueRef = useRef<Map<string, number>>(new Map());
   const settlingOneshotAnchorRef = useRef<Map<string, number>>(new Map());
@@ -207,14 +212,15 @@ export function useSessionBackgroundTasks(
     }
   }, [sessionId, liveMediaJobs]);
 
-  const pullTasks = useCallback(async (sid: string, myGen: number) => {
+  const pullTasks = useCallback(async (sid: string, myGen: number, signal?: AbortSignal) => {
     const a = authRef.current;
-    if (!a || routeMissingRef.current.has(sid)) return;
+    if (!a || routeMissingRef.current.has(sid) || signal?.aborted) return;
     const epoch = a.snapshot().epoch;
     lastRefreshAtRef.current = Date.now();
     const mySeq = ++requestSeqRef.current;
-    const res = await fetchSessionBackgroundTasksResult(sid, a);
+    const res = await fetchSessionBackgroundTasksResult(sid, a, signal);
     if (
+      signal?.aborted ||
       genRef.current !== myGen ||
       mySeq < committedSeqRef.current ||
       authRef.current !== a ||
@@ -234,18 +240,24 @@ export function useSessionBackgroundTasks(
         res.snapshot.sessionCrons,
         lastRefreshAtRef.current,
       );
-      setRawMuseJobs(res.snapshot.museJobs);
-      setRawBgCommands(res.snapshot.bgCommands);
-      setSessionCrons(res.snapshot.sessionCrons);
+      setRawMuseJobs((prev) =>
+        prev.length === 0 && res.snapshot.museJobs.length === 0 ? prev : res.snapshot.museJobs,
+      );
+      setRawBgCommands((prev) =>
+        prev.length === 0 && res.snapshot.bgCommands.length === 0 ? prev : res.snapshot.bgCommands,
+      );
+      setSessionCrons((prev) =>
+        prev.length === 0 && res.snapshot.sessionCrons.length === 0 ? prev : res.snapshot.sessionCrons,
+      );
       return;
     }
     if (res.sessionNotReady) {
       committedSeqRef.current = mySeq;
       trackedCronDueRef.current.clear();
       settlingOneshotAnchorRef.current.clear();
-      setRawMuseJobs([]);
-      setRawBgCommands([]);
-      setSessionCrons([]);
+      setRawMuseJobs((prev) => (prev.length === 0 ? prev : []));
+      setRawBgCommands((prev) => (prev.length === 0 ? prev : []));
+      setSessionCrons((prev) => (prev.length === 0 ? prev : []));
       return;
     }
     if (res.routeMissing) {
@@ -253,9 +265,9 @@ export function useSessionBackgroundTasks(
       routeMissingRef.current.add(sid);
       trackedCronDueRef.current.clear();
       settlingOneshotAnchorRef.current.clear();
-      setRawMuseJobs([]);
-      setRawBgCommands([]);
-      setSessionCrons([]);
+      setRawMuseJobs((prev) => (prev.length === 0 ? prev : []));
+      setRawBgCommands((prev) => (prev.length === 0 ? prev : []));
+      setSessionCrons((prev) => (prev.length === 0 ? prev : []));
     }
   }, []);
 
@@ -264,30 +276,59 @@ export function useSessionBackgroundTasks(
       window.clearTimeout(refreshTimerRef.current);
       refreshTimerRef.current = null;
     }
+    if (switchDebounceTimerRef.current !== null) {
+      window.clearTimeout(switchDebounceTimerRef.current);
+      switchDebounceTimerRef.current = null;
+    }
+    switchAbortRef.current?.abort();
+    switchAbortRef.current = null;
     prevRefreshTriggerRef.current = refreshTrigger;
     trackedCronDueRef.current.clear();
     settlingOneshotAnchorRef.current.clear();
     userPausedCronIdsRef.current.clear();
     pendingDueRecheckRef.current = false;
     if (!enabled || !sessionId || !auth) {
+      prevSessionIdRef.current = null;
       genRef.current += 1;
       committedSeqRef.current = ++requestSeqRef.current;
-      setRawMuseJobs([]);
-      setRawBgCommands([]);
-      setSessionCrons([]);
-      setDismissed(new Set());
+      setRawMuseJobs((prev) => (prev.length === 0 ? prev : []));
+      setRawBgCommands((prev) => (prev.length === 0 ? prev : []));
+      setSessionCrons((prev) => (prev.length === 0 ? prev : []));
+      setDismissed((prev) => (prev.size === 0 ? prev : new Set()));
       return;
     }
+    const isSessionSwitch =
+      prevSessionIdRef.current !== null && prevSessionIdRef.current !== sessionId;
+    prevSessionIdRef.current = sessionId;
     const myGen = ++genRef.current;
     committedSeqRef.current = ++requestSeqRef.current;
-    setRawMuseJobs([]);
-    setRawBgCommands([]);
-    setSessionCrons([]);
+    setRawMuseJobs((prev) => (prev.length === 0 ? prev : []));
+    setRawBgCommands((prev) => (prev.length === 0 ? prev : []));
+    setSessionCrons((prev) => (prev.length === 0 ? prev : []));
     setDismissed(readDismissedBgMedia(sessionId));
     seenLiveRef.current = new Set();
-    void pullTasks(sessionId, myGen);
+    const controller = new AbortController();
+    switchAbortRef.current = controller;
+    if (isSessionSwitch) {
+      switchDebounceTimerRef.current = window.setTimeout(() => {
+        switchDebounceTimerRef.current = null;
+        if (genRef.current === myGen && !controller.signal.aborted) {
+          void pullTasks(sessionId, myGen, controller.signal);
+        }
+      }, SESSION_BG_TASKS_SWITCH_DEBOUNCE_MS);
+    } else {
+      void pullTasks(sessionId, myGen, controller.signal);
+    }
     return () => {
       genRef.current += 1;
+      controller.abort();
+      if (switchAbortRef.current === controller) {
+        switchAbortRef.current = null;
+      }
+      if (switchDebounceTimerRef.current !== null) {
+        window.clearTimeout(switchDebounceTimerRef.current);
+        switchDebounceTimerRef.current = null;
+      }
       if (refreshTimerRef.current !== null) {
         window.clearTimeout(refreshTimerRef.current);
         refreshTimerRef.current = null;
@@ -581,20 +622,36 @@ export function useSessionBackgroundTasks(
     rawBgCommands.length > 0 ||
     sessionCrons.length > 0;
 
-  return {
-    museJobs,
-    bgCommands: rawBgCommands,
-    sessionCrons,
-    mediaJobs,
-    hasAny,
-    cancelMuseJob,
-    cancelBgCommand,
-    cancelMediaJob,
-    toggleSessionCron,
-    deleteSessionCron,
-    dismissMuseJob,
-    refresh,
-  };
+  return useMemo(
+    () => ({
+      museJobs,
+      bgCommands: rawBgCommands,
+      sessionCrons,
+      mediaJobs,
+      hasAny,
+      cancelMuseJob,
+      cancelBgCommand,
+      cancelMediaJob,
+      toggleSessionCron,
+      deleteSessionCron,
+      dismissMuseJob,
+      refresh,
+    }),
+    [
+      museJobs,
+      rawBgCommands,
+      sessionCrons,
+      mediaJobs,
+      hasAny,
+      cancelMuseJob,
+      cancelBgCommand,
+      cancelMediaJob,
+      toggleSessionCron,
+      deleteSessionCron,
+      dismissMuseJob,
+      refresh,
+    ],
+  );
 }
 
 /**

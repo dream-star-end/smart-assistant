@@ -32,11 +32,13 @@ const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
 export const OFFICIAL_DESKTOP_UPDATE_ORIGIN = "https://claudeai.chat";
 export const DESKTOP_UPDATE_STATE_EVENT = "clarvy:desktop-update-state";
+export const DESKTOP_DRAG_INTENT_EVENT = "clarvy:desktop-drag-intent";
 export const NATIVE_AUTH_FAILED_EVENT = "clarvy:native-auth-failed";
 
 export type DesktopShellAction =
   | "browser-login"
   | "settings"
+  | "downloads"
   | "local-host"
   | "open-project"
   | "check-update"
@@ -170,6 +172,7 @@ export async function detectVisitorMacArch(userAgent?: string): Promise<DesktopA
 export function resolveDesktopShellActionPath(action: DesktopShellAction): string {
   if (action === "browser-login") return "/__desktop/auth/browser-login";
   if (action === "settings") return "/__desktop/settings";
+  if (action === "downloads") return "/__desktop/downloads";
   if (action === "open-project") return "/__desktop/open-project";
   if (action === "local-host") return "/__desktop/local-host";
   if (action === "check-update") return "/__desktop/check-update";

@@ -87,3 +87,16 @@
 .wb-xlsx-cell-btn:focus-visible{outline:2px solid var(--ring);outline-offset:-2px}
 .wb-xlsx-cell-error{background:color-mix(in srgb,var(--danger-soft) 85%,var(--surface))!important;color:var(--danger)!important;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--danger) 30%,transparent)}
 .wb-xlsx-cell-selected{background:color-mix(in srgb,var(--accent-soft) 80%,var(--surface))!important;box-shadow:inset 0 0 0 1.5px var(--accent)}
+.wb-panel-empty-shell{background-color:color-mix(in srgb,var(--fg) 2.2%,var(--bg))}
+.wb-empty-stage{display:flex;flex:1 1 auto;min-height:0;flex-direction:column;align-items:center;justify-content:center;padding:1.5rem;background-color:color-mix(in srgb,var(--fg) 2.2%,var(--bg))}
+.wb-empty-card{display:flex;width:100%;max-width:19.5rem;flex-direction:column;align-items:center;gap:.75rem;padding:1.5rem 1.25rem;border-radius:var(--radius-xl);border:1px dashed var(--border-strong);background-color:color-mix(in srgb,var(--surface) 78%,var(--bg));text-align:center}
+.wb-empty-tip{display:inline-flex;align-items:center;gap:.375rem;margin-top:.25rem;padding:.375rem .625rem;border-radius:var(--radius-md);border:1px solid var(--border);background-color:color-mix(in srgb,var(--fg) 2.5%,var(--surface));font-size:var(--text-caption);line-height:1.45;color:var(--muted);text-align:left}
+.wb-projection-shell{display:flex;flex:1 1 auto;min-height:0;flex-direction:column;background:var(--surface);color:var(--fg)}
+.wb-projection-code-scroll{flex:1 1 auto;min-height:0;overflow:auto;background:var(--code);scrollbar-width:thin}
+.wb-projection-code-pre{margin:0;padding:.875rem 1rem;font-family:var(--font-mono);font-size:var(--text-meta);line-height:1.7;color:var(--fg)}
+.wb-projection-gutter{position:sticky;left:0;z-index:1;margin-left:-1rem;margin-right:1rem;padding-left:1rem;padding-right:.875rem;border-right:1px solid var(--fg-6);background:var(--code);color:var(--faint);text-align:right;user-select:none;font-variant-numeric:tabular-nums;flex-shrink:0}
+.wb-projection-table-scroll{flex:1 1 auto;min-height:0;overflow:auto;background:var(--surface)}
+.wb-projection-table-scroll .wb-data-table tbody td{max-width:32rem;white-space:normal;word-break:normal;overflow-wrap:break-word}
+.wb-projection-filter-input{min-width:8.5rem;max-width:13rem;height:1.875rem;padding:0 .625rem;border-radius:var(--radius-md);border:1px solid var(--border-control);background:var(--surface);color:var(--fg);font-size:var(--text-caption);outline:none;transition:border-color 140ms var(--ease-standard),box-shadow 140ms var(--ease-standard)}
+.wb-projection-filter-input:focus{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--ring) 25%,transparent)}
+

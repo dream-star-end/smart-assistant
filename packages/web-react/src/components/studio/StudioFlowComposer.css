@@ -14,7 +14,7 @@
 .sfc-label{font-size:var(--text-meta);font-weight:600;color:var(--fg);padding:0}
 .sfc-hint{font-size:var(--text-caption);color:var(--faint)}
 .sfc-hint[data-tone='danger']{color:var(--danger);font-weight:600}
-.sfc-pill{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:34px;padding:5px 11px;border-radius:10px;border:1px solid var(--border-strong);background:var(--surface);color:var(--muted);font-size:var(--text-meta);font-weight:550;cursor:pointer;white-space:nowrap}
+.sfc-pill{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:34px;padding:5px 11px;border-radius:10px;border:1px solid var(--border-strong);background:var(--surface);color:var(--muted);font-size:var(--text-meta);font-weight:500;cursor:pointer;white-space:nowrap}
 .sfc-pill:hover:not(:disabled){background:var(--hover);color:var(--fg)}
 .sfc-pill[aria-pressed='true']{background:var(--sf-tint);border-color:var(--sfc-border-active);color:var(--fg);box-shadow:var(--shadow-soft)}
 .sfc-pill[aria-pressed='true'] svg{color:var(--sw-key)}
@@ -59,7 +59,7 @@
 .sfc-footer{position:sticky;bottom:0;background:var(--surface);padding-block-end:16px;gap:10px;padding-top:12px;border-top:1px solid var(--border)}
 .sfc-budget-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 12px;padding:9px 12px;border-radius:var(--radius-lg);background:color-mix(in oklch,var(--fg) 3.5%,var(--surface));border:1px solid var(--border);font-size:var(--text-meta)}
 .sfc-budget-item{display:inline-flex;align-items:center;gap:5px;color:var(--muted)}
-.sfc-budget-item strong{color:var(--fg);font-weight:620}
+.sfc-budget-item strong{color:var(--fg);font-weight:600}
 .sfc-budget-item[data-over='true'],.sfc-budget-item[data-over='true'] strong{color:var(--danger)}
 .sfc-error-box{gap:8px;padding:10px 12px;border-radius:var(--radius-lg);background:var(--danger-soft);border:1px solid color-mix(in oklch,var(--danger) 35%,var(--border));color:var(--danger);font-size:var(--text-meta)}
 .sfc-error-head{display:flex;align-items:flex-start;gap:8px}

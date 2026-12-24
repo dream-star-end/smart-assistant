@@ -525,7 +525,89 @@ test('P0-4: desktop-drop classifies folders vs files and forwards regular files 
     assert.match(bridgeScript, /isDirectory/)
     assert.match(bridgeScript, /stopImmediatePropagation/)
     assert.match(bridgeScript, /clarvy:desktop-file-drop/)
+    assert.match(bridgeScript, /clarvy:desktop-drag-intent/)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('U6: shell.css aligns 4-tier dark graphite + thin scrollbars + discrete weights, main.mjs wires /__desktop/downloads, and drop bridge publishes folder drag intent', async () => {
+  const [shellCss, mainSrc] = await Promise.all([
+    readFile(new URL('../src/shell/shell.css', import.meta.url), 'utf8'),
+    readFile(new URL('../src/main.mjs', import.meta.url), 'utf8'),
+  ])
+
+  // 1. Neutral gray/graphite + cobalt-blue token alignment & 0 non-discrete weights
+  assert.match(shellCss, /--elevated:\s*#ffffff/)
+  assert.match(shellCss, /--elevated:\s*#28282c/)
+  assert.match(shellCss, /--surface-hover:\s*#28282c/)
+  assert.match(shellCss, /\*::-webkit-scrollbar\s*\{\s*width:\s*7px/)
+  assert.equal(/font-weight:\s*(?:450|510|540|550|560|580|620|650|660|680|720)\b/.test(shellCss), false)
+
+  // 2. /__desktop/downloads trigger routes to openDownloadsPanel -> downloads-open -> setShellMode('downloads')
+  assert.match(mainSrc, /case 'open-downloads':\s*\n\s*return openDownloadsPanel\(\)/)
+  assert.match(mainSrc, /function openDownloadsPanel\(\)[\s\S]*return executeShellCommand\(\{\s*type:\s*'downloads-open'\s*\}\)/)
+  assert.match(mainSrc, /case 'downloads-open':[\s\S]*setShellMode\('downloads'\)/)
+
+  // 3. Drop bridge script publishes clarvy:desktop-drag-intent ('directory' -> null) in VM
+  const { default: vm } = await import('node:vm')
+  const listeners = new Map()
+  const intents = []
+  let dragendFired = 0
+  class FakeCustomEvent {
+    constructor(type, init = {}) {
+      this.type = type
+      this.detail = init.detail
+    }
+  }
+  class FakeEvent {
+    constructor(type) {
+      this.type = type
+    }
+  }
+  const fakeWindow = {
+    addEventListener(type, fn, capture) {
+      const key = `${type}:${capture ? 'cap' : 'bub'}`
+      const arr = listeners.get(key) || []
+      arr.push(fn)
+      listeners.set(key, arr)
+    },
+    dispatchEvent(evt) {
+      if (evt.type === 'clarvy:desktop-drag-intent') intents.push(evt.detail?.kind)
+      if (evt.type === 'dragend') dragendFired += 1
+      return true
+    },
+  }
+  const sandbox = {
+    window: fakeWindow,
+    document: { dispatchEvent: () => true, querySelectorAll: () => [], querySelector: () => null },
+    CustomEvent: FakeCustomEvent,
+    Event: FakeEvent,
+  }
+  vm.runInNewContext(buildProductDropBridgeScript(), sandbox)
+
+  const dirDragEvent = {
+    dataTransfer: {
+      types: ['Files'],
+      items: [{ kind: 'file', webkitGetAsEntry: () => ({ isDirectory: true, isFile: false }) }],
+    },
+    stopImmediatePropagationCalls: 0,
+    preventDefaultCalls: 0,
+    stopImmediatePropagation() {
+      this.stopImmediatePropagationCalls += 1
+    },
+    preventDefault() {
+      this.preventDefaultCalls += 1
+    },
+  }
+  for (const fn of listeners.get('dragenter:cap') || []) fn(dirDragEvent)
+  assert.equal(fakeWindow.__clarvyDesktopDragIntent, 'directory')
+  assert.deepEqual(intents, ['directory'])
+
+  for (const fn of listeners.get('drop:cap') || []) fn(dirDragEvent)
+  assert.equal(fakeWindow.__clarvyDesktopDragIntent, null)
+  assert.deepEqual(intents, ['directory', null])
+  assert.equal(dragendFired, 1)
+  assert.equal(dirDragEvent.stopImmediatePropagationCalls, 1)
+  assert.equal(dirDragEvent.preventDefaultCalls, 0)
 })

@@ -36,8 +36,8 @@ export function paintWindowEnabled(
 ): boolean {
   return Boolean(
     scroller &&
-    scroller.clientHeight >= PAINT_ENABLE_VIEWPORT_PX &&
-    count >= PAINT_ENABLE_ITEMS,
+    count >= PAINT_ENABLE_ITEMS &&
+    scroller.clientHeight >= PAINT_ENABLE_VIEWPORT_PX,
   );
 }
 

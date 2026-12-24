@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import {
   PAINT_ESTIMATE_PX,
+  PAINT_ENABLE_ITEMS,
   PAINT_MIN_ITEMS,
   ROW_GAP_PX,
   checkDomPaintCoverage,
@@ -13,6 +14,7 @@ import {
   measuredRangePx,
   medianPx,
   paintRangeCoversViewport,
+  paintWindowEnabled,
   revealWarmupSlice,
   rowHeightEstimatePx,
   selectPaintRange,
@@ -666,5 +668,23 @@ describe("ROW_GAP_PX alignment, live height cache sync, and spacer lockout recov
     expect(recovered.start).toBeLessThan(prev.start);
     expect(recovered.start).toBeLessThan(50);
     expect(recovered.end - recovered.start).toBeGreaterThanOrEqual(PAINT_MIN_ITEMS);
+  });
+
+  test("R2: paintWindowEnabled checks count threshold before reading scroller.clientHeight (avoids forced layout on <80 rows)", () => {
+    let clientHeightReads = 0;
+    const scroller = document.createElement("div");
+    Object.defineProperty(scroller, "clientHeight", {
+      configurable: true,
+      get: () => {
+        clientHeightReads += 1;
+        return 720;
+      },
+    });
+
+    expect(paintWindowEnabled(scroller, PAINT_ENABLE_ITEMS - 1)).toBe(false);
+    expect(clientHeightReads).toBe(0);
+
+    expect(paintWindowEnabled(scroller, PAINT_ENABLE_ITEMS)).toBe(true);
+    expect(clientHeightReads).toBe(1);
   });
 });

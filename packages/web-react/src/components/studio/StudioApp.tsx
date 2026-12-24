@@ -174,6 +174,8 @@ export function StudioApp({
             providers={availability.providers}
             navigate={navigate}
             userCredits={userCredits}
+            dark={dark}
+            onToggleTheme={handleToggleTheme}
             onBackToChat={handleBackToChat}
           />
         ) : (

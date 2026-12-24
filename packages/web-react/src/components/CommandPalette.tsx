@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Bell,
   Check,
+  Download,
   FileText,
   Folder,
   FolderInput,
@@ -14,6 +15,7 @@ import {
   Plus,
   Search,
   Share2,
+  SlidersHorizontal,
 } from "lucide-react";
 import {
   type CSSProperties,
@@ -26,6 +28,11 @@ import {
   useState,
 } from "react";
 import type { ProjectTab } from "../hooks/useAppRoute";
+import {
+  getClientEnvironment,
+  isRunningInDesktopApp,
+  triggerDesktopShellAction,
+} from "../lib/desktopClientEnv";
 import type { ManageTab } from "../lib/manageTabs";
 import type { ExecutionEnv } from "../lib/modelExecutionEnv";
 import { readPaletteRecents } from "../lib/paletteRecents";
@@ -49,10 +56,10 @@ import {
   type PaletteSiteItem,
   buildMoveTargets,
   buildPaletteGroups,
-  flattenPalette,
   nextPaletteFilter,
   paletteActions,
   paletteLiveLabel,
+  paletteMatches,
   parsePaletteQuery,
 } from "./palette/paletteModel";
 import { usePaletteSearch } from "./palette/usePaletteSearch";
@@ -65,6 +72,42 @@ import { SolarIcon, type SolarIconName } from "./ui/SolarIcons";
 
 export { PALETTE_SEARCH_DEBOUNCE_MS } from "./palette/usePaletteSearch";
 const ASSET_SEARCH_LIMIT = 20;
+
+type DesktopPaletteActionId = "desktop-downloads" | "desktop-settings";
+type DesktopPaletteItem = {
+  kind: "desktop-action";
+  key: `action:${DesktopPaletteActionId}`;
+  actionId: DesktopPaletteActionId;
+  label: string;
+  keywords: string;
+  hint?: string;
+};
+type ExtendedPaletteItem = PaletteItem | DesktopPaletteItem;
+type ExtendedPaletteGroup = { id: string; label: string; items: ExtendedPaletteItem[] };
+
+function desktopShellPaletteItems(queryTerm: string): DesktopPaletteItem[] {
+  if (!isRunningInDesktopApp()) return [];
+  const downloadsHint = getClientEnvironment().desktopPlatform === "darwin" ? "⌘J" : "Ctrl+J";
+  const all: DesktopPaletteItem[] = [
+    {
+      kind: "desktop-action",
+      key: "action:desktop-downloads",
+      actionId: "desktop-downloads",
+      label: "下载记录",
+      keywords: "downloads 下载记录 下载 文件 桌面 desktop ctrl+j",
+      hint: downloadsHint,
+    },
+    {
+      kind: "desktop-action",
+      key: "action:desktop-settings",
+      actionId: "desktop-settings",
+      label: "桌面版设置 / 切换服务器",
+      keywords: "desktop settings server profile update 桌面版设置 桌面设置 切换服务器 服务器 更新",
+      hint: "桌面版",
+    },
+  ];
+  return all.filter((item) => paletteMatches(`${item.label} ${item.keywords} ${item.hint ?? ""}`, queryTerm));
+}
 
 export type CommandPaletteProps = {
   open: boolean;
@@ -187,10 +230,10 @@ export function CommandPalette(props: CommandPaletteProps) {
     : null;
   const movable = activeSession && props.onMoveSession ? activeSession : null;
 
-  const groups: PaletteGroup[] = useMemo(() => {
+  const groups: ExtendedPaletteGroup[] = useMemo(() => {
     if (!open) return []; // Mounted after first use; don't rank every background stream update.
     if (mode === "move" && movable) return buildMoveTargets(projects, movable, query);
-    return buildPaletteGroups({
+    const baseGroups: ExtendedPaletteGroup[] = buildPaletteGroups({
       query,
       filter,
       projects,
@@ -238,7 +281,21 @@ export function CommandPalette(props: CommandPaletteProps) {
         canCompactSession: Boolean(props.onCompactSession && activeSession),
         canOpenContextHealth: Boolean(props.onOpenContextHealth && activeSession),
       }),
-    });
+    }).map((g: PaletteGroup) => ({ id: g.id, label: g.label, items: [...g.items] }));
+
+    if (parsedQuery.mode === "commands" || (parsedQuery.mode === "none" && filter === "all")) {
+      const desktopItems = desktopShellPaletteItems(q);
+      if (desktopItems.length > 0) {
+        const targetGroup =
+          baseGroups.find((g) => g.id === "workspace") ?? baseGroups.find((g) => g.id === "actions");
+        if (targetGroup) {
+          targetGroup.items.push(...desktopItems);
+        } else {
+          baseGroups.push({ id: "actions", label: "操作", items: desktopItems });
+        }
+      }
+    }
+    return baseGroups;
   }, [
     open, mode,
     movable,
@@ -246,6 +303,8 @@ export function CommandPalette(props: CommandPaletteProps) {
     projects,
     sessions,
     query,
+    parsedQuery.mode,
+    q,
     filter,
     hits,
     assets,
@@ -277,7 +336,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     props.onOpenGoal, props.onSwitchAgent, props.onFindInSession, props.onShareSession, props.onOpenInbox,
     props.onCompactSession, props.onOpenContextHealth,
   ]);
-  const flat = useMemo(() => flattenPalette(groups), [groups]);
+  const flat = useMemo(() => groups.flatMap((g) => g.items), [groups]);
 
   useEffect(() => {
     setActiveKeyState(null);
@@ -296,7 +355,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     }
   }, [searching, hits, flat, activeKeyState]);
 
-  const isDisabledItem = (item: PaletteItem) => item.kind === "model" && Boolean(item.disabled);
+  const isDisabledItem = (item: ExtendedPaletteItem) => item.kind === "model" && Boolean(item.disabled);
 
   const activeIndex = useMemo(() => {
     if (flat.length === 0) return -1;
@@ -367,8 +426,12 @@ export function CommandPalette(props: CommandPaletteProps) {
     }
   };
 
-  const activate = (item: PaletteItem) => {
+  const activate = (item: ExtendedPaletteItem) => {
     switch (item.kind) {
+      case "desktop-action":
+        close();
+        triggerDesktopShellAction(item.actionId === "desktop-downloads" ? "downloads" : "settings");
+        return;
       case "project":
         close();
         props.onOpenProject(item.project.id);
@@ -772,7 +835,7 @@ function PaletteRow({
   onClick,
 }: {
   id: string;
-  item: PaletteItem;
+  item: ExtendedPaletteItem;
   selected: boolean;
   query: string;
   inCurrentGroup: boolean;
@@ -983,6 +1046,20 @@ function PaletteRow({
       trail = item.action.hint ? <kbd className="oc-kbd">{item.action.hint}</kbd> : null;
       break;
     }
+    case "desktop-action": {
+      lead = (
+        <span aria-hidden className="oc-icon-badge size-7 rounded-sm">
+          {item.actionId === "desktop-downloads" ? (
+            <Download size={14} strokeWidth={1.75} />
+          ) : (
+            <SlidersHorizontal size={14} strokeWidth={1.75} />
+          )}
+        </span>
+      );
+      body = <span className="truncate font-medium">{item.label}</span>;
+      trail = item.hint ? <kbd className="oc-kbd">{item.hint}</kbd> : null;
+      break;
+    }
     case "move-target":
       lead = (
         <span aria-hidden className="oc-icon-badge size-7 rounded-sm">
@@ -1017,7 +1094,7 @@ function PaletteRow({
       aria-selected={selected}
       aria-disabled={disabled || undefined}
       data-palette-key={item.key}
-      data-palette-kind={item.kind}
+      data-palette-kind={item.kind === "desktop-action" ? "action" : item.kind}
       onMouseMove={selected ? undefined : onHover}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
@@ -1037,7 +1114,7 @@ function PaletteRow({
         </span>
       ) : trail ? (
         <span
-          aria-hidden={item.kind === "action" ? true : undefined}
+          aria-hidden={item.kind === "action" || item.kind === "desktop-action" ? true : undefined}
           className="shrink-0 text-caption tabular-nums text-faint"
         >
           {trail}

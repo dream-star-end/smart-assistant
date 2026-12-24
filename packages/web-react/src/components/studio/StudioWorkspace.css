@@ -3,12 +3,12 @@
 .sw-top,.sw-brand,.sw-buttons,.sw-top button,.sw-brand a,.sw-chatlink,.sw-summon{display:flex;align-items:center;gap:8px}
 .sw-top{min-height:56px;flex:none;justify-content:space-between;padding:8px 18px;display:grid;grid-template-columns:minmax(0,1fr) auto;border-bottom:1px solid var(--border);background:var(--surface)}
 .sw-brand{min-width:0;gap:14px}
-.sw-brand a{font-size:var(--text-section);font-weight:650;white-space:nowrap}
+.sw-brand a{font-size:var(--text-section);font-weight:600;white-space:nowrap}
 .sw-brand a svg,.sw-summon svg:first-child{color:var(--sw-key)}
-.sw-brand b{font-size:var(--text-body);font-weight:510;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.sw-brand b{font-size:var(--text-body);font-weight:500;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
 .sw-slash{color:var(--faint);font-size:var(--text-section)}
 .sw-buttons{justify-content:flex-end}
-.sw-top button,.sw-chatlink{flex:none;justify-content:center;border-radius:8px;min-width:34px;height:34px;font-size:var(--text-meta);font-weight:540;color:var(--muted)}
+.sw-top button,.sw-chatlink{flex:none;justify-content:center;border-radius:8px;min-width:34px;height:34px;font-size:var(--text-meta);font-weight:500;color:var(--muted)}
 .sw-top button:disabled{opacity:.42;cursor:not-allowed}
 .sw-top button:hover:not(:disabled),.sw-chatlink:hover{background:var(--hover);color:var(--fg)}
 .sw-top .sw-play,.sw-top .sw-export{padding:0 15px;color:var(--fg);border:1px solid var(--border-control)}
@@ -20,7 +20,7 @@
 .sw-size{position:absolute;width:7px;top:0;bottom:0;left:-4px;cursor:col-resize;z-index:2;touch-action:none}
 .sw-size:is(:hover,:focus-visible){background:color-mix(in oklch,var(--sw-key) 24%,transparent)}
 .sw-stage{position:relative;flex:1;min-height:0;isolation:isolate}
-.sw-summon{flex:none;justify-content:space-between;padding:10px 16px max(10px,env(safe-area-inset-bottom));border-top:1px solid var(--border);background:var(--surface);font-weight:620}
+.sw-summon{flex:none;justify-content:space-between;padding:10px 16px max(10px,env(safe-area-inset-bottom));border-top:1px solid var(--border);background:var(--surface);font-weight:600}
 .sw-summon span{margin-left:auto;border-radius:18px;padding:6px 12px;color:var(--muted);background:var(--hover);font-size:var(--text-meta);font-weight:400}
 .sw-shade{position:absolute;inset:0;background:color-mix(in oklch,var(--st-stage) 43%,transparent);z-index:3}
 .sw-compare{position:relative;max-height:100%;overflow:hidden;border-radius:14px;max-width:100%;height:100%;background:var(--st-stage);isolation:isolate}

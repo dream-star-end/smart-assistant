@@ -288,4 +288,41 @@ describe("refreshTrigger & cancel (OCV5-844)", () => {
     expect(ok).toBe(false);
     expect(fetchInflightDelegatesResult).toHaveBeenCalledTimes(1);
   });
+
+  test("R2: 150ms switch debounce coalesces 5 rapid session switches and aborted intermediate fetch never marks degraded", async () => {
+    vi.useFakeTimers();
+    const signals: Array<AbortSignal | undefined> = [];
+    vi.mocked(fetchInflightDelegatesResult).mockImplementation((_sessionId, _auth, signal) => {
+      signals.push(signal);
+      return new Promise((resolve) => {
+        if (signals.length === 1) {
+          signal?.addEventListener("abort", () => {
+            resolve({ ok: false, notFound: false, aborted: true });
+          });
+          return;
+        }
+        resolve({ ok: true, items: [] });
+      });
+    });
+
+    const { result, rerender } = renderHook(
+      ({ sessionId }) =>
+        useInflightDelegates({ sessionId, messages: [], enabled: true, auth }),
+      { initialProps: { sessionId: "s0" } },
+    );
+    expect(fetchInflightDelegatesResult).toHaveBeenCalledTimes(1);
+
+    for (const id of ["s1", "s2", "s3", "s4", "s5"]) {
+      rerender({ sessionId: id });
+      await act(() => vi.advanceTimersByTimeAsync(40));
+    }
+    expect(signals[0]?.aborted).toBe(true);
+    expect(fetchInflightDelegatesResult).toHaveBeenCalledTimes(1);
+    expect(result.current.degraded).toBe(false);
+
+    await act(() => vi.advanceTimersByTimeAsync(150));
+    expect(fetchInflightDelegatesResult).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(fetchInflightDelegatesResult).mock.calls[1]?.[0]).toBe("s5");
+    expect(result.current.degraded).toBe(false);
+  });
 });

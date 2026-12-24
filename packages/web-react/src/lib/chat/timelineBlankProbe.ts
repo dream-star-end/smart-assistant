@@ -561,13 +561,18 @@ export function collectProbeInput(args: {
   const sr = scroller.getBoundingClientRect();
   const rows: RowGeometry[] = [];
   if (root) {
-    for (const el of root.querySelectorAll<HTMLElement>("[data-chat-virtual-key]")) {
+    const rowEls = root.querySelectorAll<HTMLElement>("[data-chat-virtual-key]");
+    const lastIdx = rowEls.length - 1;
+    for (let i = 0; i < rowEls.length; i += 1) {
+      const el = rowEls[i]!;
       const r = el.getBoundingClientRect();
+      const inViewport = r.bottom > sr.top && r.top < sr.bottom;
+      const checkDetails = inViewport || i === lastIdx;
       let skipped = false;
-      if (typeof el.checkVisibility === "function") {
+      if (checkDetails && typeof el.checkVisibility === "function") {
         try { skipped = !el.checkVisibility({ contentVisibilityAuto: true }); } catch { /* engines without the flag */ }
       }
-      const inner = el.firstElementChild as HTMLElement | null;
+      const inner = checkDetails ? (el.firstElementChild as HTMLElement | null) : null;
       const key = el.getAttribute("data-chat-virtual-key") ?? "";
       rows.push({
         key: key.length > 48 ? `${key.slice(0, 20)}…${key.slice(-12)}` : key,
@@ -575,7 +580,9 @@ export function collectProbeInput(args: {
         height: Math.round(r.height),
         skipped,
         live: el.classList.contains("chat-timeline-row-live"),
-        innerHeight: inner ? Math.round(inner.getBoundingClientRect().height) : 0,
+        innerHeight: checkDetails
+          ? (inner ? Math.round(inner.getBoundingClientRect().height) : 0)
+          : Math.round(r.height),
         kind: key.split(":", 1)[0] ?? "",
       });
     }

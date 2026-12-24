@@ -165,6 +165,10 @@ describe("desktopClientEnv", () => {
     expect(triggerDesktopShellAction("settings")).toBe(true);
     expect(openSpy).toHaveBeenLastCalledWith("/__desktop/settings", "_blank");
 
+    expect(triggerDesktopShellAction("downloads")).toBe(true);
+    expect(openSpy).toHaveBeenLastCalledWith("/__desktop/downloads", "_blank");
+    expect(resolveDesktopShellActionPath("downloads")).toBe("/__desktop/downloads");
+
     expect(triggerDesktopShellAction("local-host")).toBe(true);
     expect(openSpy).toHaveBeenLastCalledWith("/__desktop/local-host", "_blank");
 

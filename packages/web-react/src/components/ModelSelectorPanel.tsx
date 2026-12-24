@@ -357,28 +357,36 @@ export function ModelSelectorPanel({
   }
 
   const renderRow = (row: ModelPickerRow, keyPrefix = '') => {
+    const isMenu = mode === 'menu'
     const family = rowFamily(row)
     const rowBadge = (active: boolean, locked = false) => (
       <span
         aria-hidden
         className={cn(
-          'oc-icon-badge size-7 rounded-sm',
+          'oc-icon-badge rounded-sm',
+          isMenu ? 'size-6' : 'size-7',
           active && !locked && 'oc-icon-badge-accent oc-breathe-aura',
           locked && 'opacity-70',
         )}
       >
-        <ModelFamilyIcon family={family} size={15} />
+        <ModelFamilyIcon family={family} size={isMenu ? 14 : 15} />
       </span>
     )
-    const baseRowCls =
-      'model-picker-row oc-spring-press oc-stagger-in justify-between gap-2.5 rounded-md'
+    const baseRowCls = cn(
+      'model-picker-row oc-spring-press oc-stagger-in justify-between rounded-md',
+      isMenu ? 'min-h-8 gap-2 px-2 py-1' : 'gap-2.5',
+    )
+    const rowLeadCls = cn('flex min-w-0 items-center', isMenu ? 'gap-2' : 'gap-2.5')
     const activeRowCls = 'model-picker-row-active font-medium text-fg'
     const checkMark = (
       <span
         aria-hidden
-        className="model-picker-check flex size-5 shrink-0 items-center justify-center rounded-full"
+        className={cn(
+          'model-picker-check flex shrink-0 items-center justify-center rounded-full',
+          isMenu ? 'size-4' : 'size-5',
+        )}
       >
-        <Check size={12} strokeWidth={2.4} />
+        <Check size={isMenu ? 11 : 12} strokeWidth={2.4} />
       </span>
     )
     const rowStyle = nextStaggerStyle()
@@ -400,7 +408,7 @@ export function ModelSelectorPanel({
           onSelect={degraded ? undefined : (event) => rememberAndSelect(m.id, event)}
           className={cn(baseRowCls, active && !degraded && activeRowCls)}
         >
-          <span className="flex min-w-0 items-center gap-2.5">
+          <span className={rowLeadCls}>
             {rowBadge(active && !degraded)}
             <ModelNameWithTags rawLabel={raw} modelId={m.id} family={family} />
           </span>
@@ -453,7 +461,7 @@ export function ModelSelectorPanel({
           }
           className={cn(baseRowCls, familyActive && !degraded && activeRowCls)}
         >
-          <span className="flex min-w-0 items-center gap-2.5">
+          <span className={rowLeadCls}>
             {rowBadge(familyActive && !degraded)}
             <ModelNameWithTags rawLabel={raw} modelId={representative} family={family} />
           </span>
@@ -488,7 +496,7 @@ export function ModelSelectorPanel({
           }}
           className={cn(baseRowCls, 'text-muted')}
         >
-          <span className="flex min-w-0 items-center gap-2.5">
+          <span className={rowLeadCls}>
             {rowBadge(false, true)}
             <ModelNameWithTags rawLabel={labelText} modelId={locked.id} family={family} />
             <span className="sr-only">（需升级解锁）</span>
@@ -528,7 +536,7 @@ export function ModelSelectorPanel({
           }
           className={cn(baseRowCls, familyActive && !degraded && activeRowCls)}
         >
-          <span className="flex min-w-0 items-center gap-2.5">
+          <span className={rowLeadCls}>
             {rowBadge(familyActive && !degraded)}
             <ModelNameWithTags rawLabel={raw} modelId={representative} family={family} />
           </span>
@@ -563,7 +571,7 @@ export function ModelSelectorPanel({
           }}
           className={cn(baseRowCls, 'text-muted')}
         >
-          <span className="flex min-w-0 items-center gap-2.5">
+          <span className={rowLeadCls}>
             {rowBadge(false, true)}
             <ModelNameWithTags
               rawLabel={raw}
@@ -599,7 +607,7 @@ export function ModelSelectorPanel({
         onSelect={degraded ? undefined : (event) => selectCursor(row.row.family, row.row.members, undefined, event)}
         className={cn(baseRowCls, familyActive && !degraded && activeRowCls)}
       >
-        <span className="flex min-w-0 items-center gap-2.5">
+        <span className={rowLeadCls}>
           {rowBadge(familyActive && !degraded)}
           <ModelNameWithTags rawLabel={raw} modelId={representative} family={family} />
         </span>
@@ -700,7 +708,7 @@ export function ModelSelectorPanel({
               <PickerLabel
                 mode={mode}
                 data-family-group={group.family}
-                className="model-picker-group-label px-2.5 pb-0.5 pt-1.5 text-caption font-semibold uppercase tracking-wider text-faint"
+                className="model-picker-group-label px-2 pb-0.5 pt-1 text-caption font-semibold uppercase tracking-wider text-faint"
               >
                 {MODEL_FAMILY_GROUP_LABELS[group.family]}
               </PickerLabel>
@@ -729,7 +737,10 @@ export function ModelSelectorPanel({
               event.preventDefault()
               setCollapsedOpen((cur) => !cur)
             }}
-            className="oc-spring-press justify-between rounded-md text-muted"
+            className={cn(
+              'oc-spring-press justify-between rounded-md text-muted',
+              mode === 'menu' && 'min-h-8 px-2 py-1',
+            )}
           >
             <span className="flex items-center gap-1.5">
               {collapsedOpen ? (
@@ -998,7 +1009,7 @@ export function ModelSelectorPanel({
           sideOffset={side === 'top' ? 8 : undefined}
           collisionPadding={16}
           data-testid="model-picker-two-col"
-          className="model-picker-popover oc-surface-popover flex w-[min(620px,calc(100vw-24px))] flex-col overflow-hidden p-0"
+          className="model-picker-popover oc-surface-popover flex w-[min(536px,calc(100vw-24px))] flex-col overflow-hidden p-0"
         >
           <div className="flex min-h-0 flex-1 flex-row divide-x divide-border/80">
             <div
@@ -1007,7 +1018,7 @@ export function ModelSelectorPanel({
             >
               <PickerLabel
                 mode="menu"
-                className="shrink-0 border-b border-border/70 px-3 py-2 text-caption font-semibold uppercase tracking-wider text-faint"
+                className="shrink-0 border-b border-border/70 px-2.5 py-1.5 text-caption font-semibold uppercase tracking-wider text-faint"
               >
                 对话模型
               </PickerLabel>
@@ -1043,7 +1054,7 @@ export function ModelSelectorPanel({
         sideOffset={side === 'top' ? 8 : undefined}
         collisionPadding={16}
         data-testid="model-picker-single-col"
-        className="model-picker-popover oc-surface-popover flex w-[min(340px,calc(100vw-24px))] min-w-[15.5rem] flex-col overflow-hidden p-1.5"
+        className="model-picker-popover oc-surface-popover flex w-[min(320px,calc(100vw-24px))] min-w-[15.5rem] flex-col overflow-hidden p-1.5"
       >
         <PickerLabel
           mode="menu"

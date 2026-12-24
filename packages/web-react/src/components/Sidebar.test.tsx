@@ -3351,4 +3351,34 @@ describe("Sidebar 运行位置", () => {
       vi.useRealTimers();
     }
   });
+
+  it("PC 侧栏标题拓宽：精简外层水平内边距、空闲行尾部不预占 24px 槽且保留键盘可达「更多」与长标题 title 提示", () => {
+    const longTitle = "超长会话标题用于校验侧栏标题拓宽与悬浮完整提示兜底行为";
+    const { container } = renderSidebar({
+      sessions: [
+        session({ id: "s-idle-long", title: longTitle }),
+        session({ id: "s-timed", title: "带用时的会话", createdAt: Date.now() - 5 * 60_000 }),
+      ],
+    });
+    const list = container.querySelector("[data-sidebar-list]");
+    expect(list).toHaveClass("px-1.5");
+
+    const idleBtn = screen.getByRole("button", { name: longTitle });
+    expect(idleBtn).toHaveAttribute("title", longTitle);
+    const idleRow = idleBtn.closest("div")!;
+    const idleTrailing = idleRow.querySelector("[data-session-trailing]")!;
+    expect(idleTrailing).toHaveClass("w-0", "min-w-0");
+    expect(idleTrailing.className).toContain("group-hover:w-6");
+    expect(idleTrailing.className).toContain("group-focus-within:w-6");
+    const moreBtn = Array.from(idleRow.querySelectorAll("button")).find(
+      (b) => b.getAttribute("aria-label") === "更多",
+    );
+    expect(moreBtn).toBeTruthy();
+    expect(moreBtn).not.toHaveAttribute("tabindex", "-1");
+
+    const timedRow = screen.getByRole("button", { name: "带用时的会话" }).closest("div")!;
+    const timedTrailing = timedRow.querySelector("[data-session-trailing]")!;
+    expect(timedTrailing).toHaveClass("ml-1", "min-w-0");
+    expect(timedTrailing).not.toHaveClass("w-0");
+  });
 });

@@ -4,9 +4,21 @@ export const SIDEBAR_WIDTH_DEFAULT = 268;
 export const SIDEBAR_WIDTH_MIN = 220;
 export const SIDEBAR_WIDTH_MAX = 460;
 export const SIDEBAR_WIDTH_STORAGE_KEY = "oc_v5_sidebar_width";
+/** 桌面三栏智能避让视口区间（1100px–1360px 笔记本屏幕打开右侧工作台时自动收起未钉住侧栏）。 */
+export const SIDEBAR_AUTO_YIELD_MIN_VIEWPORT = 1100;
+export const SIDEBAR_AUTO_YIELD_MAX_VIEWPORT = 1360;
 /** 键盘调宽步长（← / →）；按住 Shift 走大步。 */
 export const SIDEBAR_WIDTH_KEY_STEP = 16;
 export const SIDEBAR_WIDTH_KEY_STEP_LARGE = 64;
+
+/** 判断当前视口是否处于需要为三栏工作台自动收起左侧栏的笔记本区间（[1100px, 1360px)）。 */
+export function shouldAutoYieldSidebar(viewportWidth: number): boolean {
+  return (
+    Number.isFinite(viewportWidth) &&
+    viewportWidth >= SIDEBAR_AUTO_YIELD_MIN_VIEWPORT &&
+    viewportWidth < SIDEBAR_AUTO_YIELD_MAX_VIEWPORT
+  );
+}
 
 const SIDEBAR_WIDTH_OPTIONS = {
   storageKey: SIDEBAR_WIDTH_STORAGE_KEY,

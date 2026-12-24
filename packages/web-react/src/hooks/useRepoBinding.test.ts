@@ -182,4 +182,44 @@ describe("useRepoBinding", () => {
     });
     expect(hook.result.current.selection).toEqual({ selected: false });
   });
+
+  test("R2: 150ms switch debounce coalesces 5 rapid session switches and aborts superseded getRepoSelection", async () => {
+    vi.useFakeTimers();
+    const signals: Array<AbortSignal | undefined> = [];
+    getRepoSelection.mockImplementation((_auth: unknown, _id: string, opts?: { signal?: AbortSignal }) => {
+      signals.push(opts?.signal);
+      return new Promise((resolve, reject) => {
+        if (signals.length === 1) {
+          opts?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("aborted", "AbortError"));
+          });
+          return;
+        }
+        resolve({ selected: false } as RepoSelection);
+      });
+    });
+
+    const { hook } = setup({ activeId: "s0" });
+    expect(getRepoSelection).toHaveBeenCalledTimes(1);
+    expect(signals[0]?.aborted).toBe(false);
+
+    for (const id of ["s1", "s2", "s3", "s4", "s5"]) {
+      hook.rerender({
+        auth,
+        activeId: id,
+        agentId: "main",
+        enabled: true,
+        sendRepoBind: vi.fn(),
+        sendRepoUnbind: vi.fn(),
+        toast: vi.fn(),
+      });
+      await act(() => vi.advanceTimersByTimeAsync(40));
+    }
+    expect(signals[0]?.aborted).toBe(true);
+    expect(getRepoSelection).toHaveBeenCalledTimes(1);
+
+    await act(() => vi.advanceTimersByTimeAsync(150));
+    expect(getRepoSelection).toHaveBeenCalledTimes(2);
+    expect(getRepoSelection.mock.calls[1]?.[1]).toBe("s5");
+  });
 });

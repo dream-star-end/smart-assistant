@@ -36,7 +36,7 @@ function VoiceRecordingInlineControls({ onCancel }: { onCancel: () => void }) {
   return (
     <div
       data-testid="composer-voice-recording-controls"
-      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border-strong bg-surface pl-2.5 pr-1 text-xs font-medium text-danger"
+      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-border-strong bg-surface pl-2.5 pr-1 text-xs font-medium text-danger [@media(hover:none)]:h-11"
     >
       <Mic size={12} aria-hidden className="animate-pulse text-danger" />
       <span data-testid="composer-voice-timer" className="tabular-nums">
