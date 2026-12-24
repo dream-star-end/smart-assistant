@@ -75,6 +75,14 @@ describe("PracticalGuideView", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "建站与自动" }));
     expect(document.querySelectorAll("article[data-scenario-id]")).toHaveLength(2);
+    const scheduleCard = document.querySelector<HTMLElement>(
+      'article[data-scenario-id="scheduled-monitor-digest"]',
+    );
+    expect(scheduleCard).not.toBeNull();
+    if (!scheduleCard) throw new Error("expected scheduleCard");
+    fireEvent.click(within(scheduleCard).getByRole("button", { name: /看指令与要点/ }));
+    expect(scheduleCard.textContent).toContain("左侧「更多工具 → 自动化」");
+    expect(scheduleCard.textContent).not.toContain("管理中心 → 定时任务");
 
     fireEvent.click(screen.getByRole("button", { name: "全部" }));
     expect(document.querySelectorAll("article[data-scenario-id]")).toHaveLength(8);

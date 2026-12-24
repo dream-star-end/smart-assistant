@@ -4,6 +4,7 @@
 > - **`dogfood` 轨道（个人版 `v3-dev-sg`，单主干 `feat/v5-aurora-rewrite`）权威工程与快发手册**：`docs/V5_SELFHOST_PLAYBOOK.md`
 > - **`prod` 轨道（商业版 `kl-mirror`，单主干 `feat/v5-aurora-rewrite`）权威工程与发布手册**：`docs/V5_DEV_PLAYBOOK.md`（演进方向见 `docs/V5_ROADMAP_2026H2.md`）
 > - **30 秒极速改码路由卡**：`AGENTS.md`（UI/UX 宪章见 `docs/UI_DESIGN_SYSTEM.md`，包级技术不变量见 `packages/{web-react,commercial,gateway}/AGENTS.md`）
+> - **全仓文档总导航与架构总览**：`docs/README.md`、`docs/ARCHITECTURE.md`（历史文档归档见 `docs/archive/README.md`）
 > - **容器运行时助手人格与行为红线**：持久卷 `/home/agent/.openclaude/agents/main/CLAUDE.md` 与执行端 `action-policy.yaml`
 
 ---

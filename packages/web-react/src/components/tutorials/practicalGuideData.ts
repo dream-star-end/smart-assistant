@@ -157,7 +157,7 @@ export const PRACTICAL_GUIDE_SCENARIOS: readonly PracticalGuideScenario[] = [
     tips: [
       "先试跑一次核对模板和口径，满意后再设为周期执行，省得每天收到冗余消息。",
       "把固定的汇报结构、术语偏好写入长期记忆，后续定时任务都会自动沿用。",
-      "在「管理中心 → 定时任务」可随时查看下一次执行时间、暂停或调整周期。",
+      "在左侧「更多工具 → 自动化」可随时查看下一次执行时间、暂停或调整周期。",
     ],
     relatedTopics: ["schedules-reminders", "memory-auto-dream", "inbox"],
   },

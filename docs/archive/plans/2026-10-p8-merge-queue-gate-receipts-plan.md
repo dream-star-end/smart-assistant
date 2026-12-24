@@ -1,3 +1,5 @@
+> **已归档（2026-12-24，OCV5-1580）**：原位于仓库根目录 `PLAN.md`。本文件为 2026-10 期间针对旧 `feat/v5-selfhost` 分支的 P8 合并队列门回执工作草稿；2026-12-09 全仓已统一至单主干 `feat/v5-aurora-rewrite`（详见 [`docs/V5_SELFHOST_PLAYBOOK.md`](../../V5_SELFHOST_PLAYBOOK.md)），本文仅作历史留档。
+
 # P8 — selfhost merge-queue gate receipts (draft)
 
 DO NOT MERGE — 待真 Grok OD / 管家

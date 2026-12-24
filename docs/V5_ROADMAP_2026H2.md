@@ -1,5 +1,9 @@
 # V5 商业版开发演进路线(2026 H2)
 
+> **⚠️ 历史快照头注（2026-12-24 校准）**：
+> - 下文状态快照与排期冻结于 **2026-07-07**（`v5-2a1c24a8`），反映 V5 商业版刚完成 v3→v5 全量切流后的阶段状态；后续演进已推进至 **单主干 `feat/v5-aurora-rewrite`**（2026-12-09 统一 `dogfood`/`prod` 与桌面/移动独立 Tag 轨）、**OCP V6.2 协议总规范**（[`docs/architecture/V6_PROTOCOL_SPEC.md`](architecture/V6_PROTOCOL_SPEC.md)）及 **OCV5-1194 纯机械门禁体系**。
+> - 当前架构实况请以 [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) 与 [`docs/README.md`](README.md) 为准；现行研发/发布纪律请以 [`docs/V5_SELFHOST_PLAYBOOK.md`](V5_SELFHOST_PLAYBOOK.md)（`dogfood`）与 [`docs/V5_DEV_PLAYBOOK.md`](V5_DEV_PLAYBOOK.md)（`prod`）为准。本文保留作为 2026 H2 阶段决策与沿革记录。
+
 > 制定:2026-07-05;**本轮修订:2026-07-07**(结构重排:散落的"进度登记"blockquote 收编为下方状态快照,各阶段条目状态化;沿革细节以 git log + `V5_DEV_PLAYBOOK.md` 为准,本文只保留影响方向判断的状态与决策)。
 > 原则:**上线前一次做对**(v5 未全量 = 最后的重构窗口 → 现已全量,重构窗口关闭,现网纪律生效);每阶段有明确出口条件;架构债显式偿还,不许静默滚动。
 

@@ -1,6 +1,8 @@
-# commercial — v3 商业版
+# `@openclaude/commercial` — V5 统一控制面与出站代理后端
 
-v3 商业版后端 package。承载用户、账务、订单/支付、模型代理、compute-pool 调度等业务。
+> **状态头注（2026-12-24 校准）**：本包起源于 v3 商业版，现已演进为 **OpenClaude V5 单主干（`feat/v5-aurora-rewrite`）统一控制面与 Egress 代理后端**，同时服务 `dogfood`（个人版）与 `prod`（商业版）双轨。完整架构与工程规范见 [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md)、[`packages/commercial/AGENTS.md`](./AGENTS.md) 与 [`docs/V5_DEV_PLAYBOOK.md`](../../docs/V5_DEV_PLAYBOOK.md)。下文测试分层与本地 PG/Redis 指南仍适用。
+
+承载用户、账务、订单/支付、模型代理、账号池、compute-pool 调度、站点托管、媒体工坊与自愈后台等核心服务。
 
 ## 测试
 

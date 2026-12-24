@@ -15,7 +15,7 @@
 
 ## 三档风险行为差异
 - **低风险（`riskTier: "low"`）**：
-  - **P0 当前无开放的 `low` 直通写操作**：全部 23 项存量写操作均不低于 `medium`，调用 `oc-system apply` 会被服务端拒绝 `CONFIRMATION_REQUIRED`，必须使用 `oc-system prepare` 走确认卡。
+  - **P0 当前无开放的 `low` 直通写操作**：全部存量写操作（23 项全环境写操作及个人版 Flow 专属操作）均不低于 `medium`，调用 `oc-system apply` 会被服务端拒绝 `CONFIRMATION_REQUIRED`，必须使用 `oc-system prepare` 走确认卡。
   - 未来仅经服务端动态准入并满足可逆/CAS/限流证明的 L1 项才可使用 `oc-system apply`。
 - **中风险（`riskTier: "medium"`）**：
   - 仅可走 `oc-system prepare`；前端卡片显示「需确认」说明与变更前后对比，由本人在原生确认 sheet 拍板。取消无副作用。
