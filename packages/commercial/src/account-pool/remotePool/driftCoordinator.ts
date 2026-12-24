@@ -28,6 +28,7 @@ import {
  *    `(profile_id, target_fingerprint)`.
  */
 import type { Pool, PoolClient } from 'pg'
+import { hasPinnedCliUpgrade } from './cliReverification.js'
 import { EVENTS } from '../../admin/alertEvents.js'
 import { legacyProfileEngineForAuthority, loadRemoteDriverRegistry } from './registry.js'
 import {
@@ -137,6 +138,8 @@ export interface RecordDriverProbeResult {
   readonly drifted: boolean
   /** A trusted code rollout awaiting verification, not a model/policy change. */
   readonly bundleReverification?: true
+  /** A CLI-only upgrade with a running turn pinned to the previous verified generation. */
+  readonly cliReverification?: true
   readonly executionReady: boolean
   readonly fingerprint: string
   readonly readyGeneration: string
@@ -172,13 +175,10 @@ export async function recordDriverProbeSnapshot(
 /** The new probe must independently prove every member of the locked, verified set.
  * Never use the incoming fingerprint as authority, even on a repeated observation. */
 function strictlyAddedModels(
-  row: Record<string, any>,
+  verified: { snapshot: RemoteProbeSnapshot; fingerprint: string },
   current: RemoteProbeSnapshot,
   digests: { driverDigest: string; coreDigest: string; policySha256: string },
 ): string[] | null {
-  // Freshness comes from the incoming live probe, not the timestamp of the baseline.
-  const verified = verifyProfileReadyForV4(row, digests.driverDigest, digests.coreDigest, Date.now(), 0)
-  if (!verified.ready) return null
   const previous = verified.snapshot
   if (
     current.models.length <= previous.models.length ||
@@ -255,6 +255,7 @@ async function recordDriverProbeSnapshotInternal(
     const priorUnenqueuedAuthChange = prevManifest.unverifiedAuthChangeWhileUnhealthy === true
     const effectiveAuthChanged = authChanged || priorUnenqueuedAuthChange
 
+    let pinnedCliUpgrade = false
     // A wider upstream catalog is not a grant. Keep the original probe, discovered models,
     // generation and authority intact so placement and lease renewal still use the verified set.
     // Explicit commissioning (forceManualRetry) remains the path to verify the wider set.
@@ -268,9 +269,10 @@ async function recordDriverProbeSnapshotInternal(
       prevManifest.driverDigest === driverDigest && prevManifest.coreDigest === coreDigest &&
       prevManifest.policySha256 === input.policySha256
     ) {
-      const added = strictlyAddedModels(row, snapshot, {
-        driverDigest, coreDigest, policySha256: input.policySha256,
-      })
+      // Freshness comes from the live probe, not the timestamp of the verified baseline.
+      const verified = verifyProfileReadyForV4(row, driverDigest, coreDigest, Date.now(), 0)
+      const digests = { driverDigest, coreDigest, policySha256: input.policySha256 }
+      const added = verified.ready && strictlyAddedModels(verified, snapshot, digests)
       if (added) {
         await client.query(
           `UPDATE remote_agent_profiles
@@ -289,6 +291,12 @@ async function recordDriverProbeSnapshotInternal(
           verificationRunId: null,
           autoEligible: false,
         }
+      }
+      if (verified.ready && input.suiteDigest) {
+        pinnedCliUpgrade = await hasPinnedCliUpgrade(client, verified.snapshot, snapshot, {
+          ...digests, profileId: input.profileId, generation: String(row.ready_generation),
+          authEpoch: prevAuthEpoch, fingerprint: verified.fingerprint, suiteDigest: input.suiteDigest,
+        })
       }
     }
 
@@ -473,7 +481,7 @@ async function recordDriverProbeSnapshotInternal(
     // Compare against the row locked above, not the scheduler's earlier view.
     // Reproject today's live probe with only the previously verified bundle
     // digests. A CLI, model, capabilities, driver version or policy change
-    // must still take the normal fail-closed catalog path.
+    // is never a bundle-only recheck; CLI-only draining has a separate proof above.
     const oldCore = prevManifest.coreDigest
     const oldDriver = prevManifest.driverDigest
     const bundleOnly =
@@ -580,6 +588,7 @@ async function recordDriverProbeSnapshotInternal(
     return {
       profileId: input.profileId,
       drifted: true,
+      ...(pinnedCliUpgrade && verificationRunId ? { cliReverification: true as const } : {}),
       ...(bundleOnly && verificationRunId ? { bundleReverification: true as const } : {}),
       executionReady: false,
       fingerprint,

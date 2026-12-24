@@ -462,8 +462,9 @@ export function startRemoteDriverDriftScheduler(
         // revocation: catalog disable would invalidate every in-flight lease.
         // Real drift (including a second drift during verification), failed
         // or reaped runs and recovery still reconcile the catalog as usual.
-        if (!deps.skipCatalogSync && recorded.bundleReverification) {
-          deps.log?.info?.('remoteDriverDrift bundle recheck: holding catalog until verification', {
+        if (!deps.skipCatalogSync && (recorded.bundleReverification || recorded.cliReverification)) {
+          const kind = recorded.cliReverification ? 'CLI' : 'bundle'
+          deps.log?.info?.(`remoteDriverDrift ${kind} recheck: holding catalog until verification`, {
             profileId: p.id, generation: recorded.readyGeneration, runId: recorded.verificationRunId,
           })
         } else if (!deps.skipCatalogSync && (
@@ -567,14 +568,17 @@ export function startRemoteDriverDriftScheduler(
         readyGeneration: claimed.readyGeneration,
         leaseOwner: claimed.leaseOwner ?? leaseOwner,
       })
-      if (!deps.skipCatalogSync) {
-        await syncProfileOffersCatalogState(deps.pool, claimed.profileId)
-      }
     } catch (err) {
       deps.log?.warn?.('remoteDriverDrift auto-reverify failed', {
         runId: claimed.id,
         error: String(err),
       })
+    }
+    // The executor persists a failed result and then throws. Reconcile both
+    // outcomes now, not on a future successful probe: failed checks must end
+    // the catalog hold even if the next probe never reaches the node.
+    if (!deps.skipCatalogSync) {
+      await syncProfileOffersCatalogState(deps.pool, claimed.profileId)
     }
   }
 

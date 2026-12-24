@@ -106,3 +106,13 @@ it("privacy gate error is stable across live and durable replay; manual retry ne
     assert.equal(isDispatchLostCode(code), true);
   }
 });
+
+it("remote lease interruption does not claim an account change or replay unfinished work", () => {
+  for (const code of ["REMOTE_LEASE_REVOKED", "remote_lease_revoked"]) {
+    const notice = errorPresentation(code, undefined, undefined);
+    assert.equal(notice.title, "远程任务已中断");
+    assert.match(notice.message, /复验.*核对已有结果/);
+    assert.doesNotMatch(notice.message, /授权已变更|权限已变更/);
+    assert.equal(notice.fixedMessage, true);
+  }
+});

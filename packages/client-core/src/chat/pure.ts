@@ -974,7 +974,7 @@ export const BRIDGE_ERROR_MESSAGES: Record<TurnErrorCode, string> = {
   system_interrupt: "本轮因系统调度中断。你可以发送新消息继续。",
   runner_crashed: "执行环境意外中断，你的消息已保留，可以在当前会话继续。",
   remote_lease_expired: "远端执行凭证已过期。请先核对最后一步的结果，再从现有进度继续。",
-  remote_lease_revoked: "模型配置或访问权限已变更，本轮已停止。请核对已有结果和模型权限后继续。",
+  remote_lease_revoked: "远程执行凭证已失效，可能与模型复验或权限调整有关。请先核对已有结果，确认模型可用后再继续。",
   remote_billing_pending: "远端回执或结算尚未确认。请勿重复执行，稍后刷新查看结果。",
   remote_receipt_conflict: "远端回执不一致，已暂停处理。请保留请求 ID 并联系管理员，不要重复执行。",
   remote_disallowed_item: "模型尝试调用受限工具，本轮已安全拦截并停止。请先核对已有结果，再在当前会话继续。",
