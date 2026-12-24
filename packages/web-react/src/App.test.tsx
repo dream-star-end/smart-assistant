@@ -1985,7 +1985,7 @@ describe('Aurora v5 — P7 最小路由', () => {
       () => expect(screen.getByRole('heading', { name: '设置' })).toBeInTheDocument(),
       { timeout: 5000 },
     )
-    expect(screen.getByTestId('settings-mobile-detail-title')).toHaveTextContent('记忆')
+    expect(screen.getByTestId('settings-mobile-detail-title')).toHaveTextContent('个性化')
     await waitFor(
       () => expect(screen.getByTestId('memory-workspace')).toBeInTheDocument(),
       { timeout: 5000 },

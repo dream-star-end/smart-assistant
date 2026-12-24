@@ -51,7 +51,7 @@ export type AccountMenuContentProps = {
   onOpenOrg?: () => void;
   orgName?: string | null;
   orgRole?: OrgRole | null;
-  /** @deprecated 聊天应用已迁入「设置 → 我的电脑与渠道」，保留可选签名兼容调用方。 */
+  /** @deprecated 聊天应用已迁入「设置 → 消息渠道」，保留可选签名兼容调用方。 */
   onOpenChatApps?: () => void;
   /** @deprecated 媒体工坊已在侧栏「更多工具」提供，账号菜单不再重复展示。 */
   onOpenStudio?: () => void;
@@ -182,8 +182,8 @@ export function AccountMenuContent({
             type="button"
             data-testid="account-menu-billing-card"
             data-product-feature={PRODUCT_CAPABILITIES.billing.id}
-            aria-label={`${displayName}，打开账户与账单`}
-            title="账户与账单"
+            aria-label={`${displayName}，打开账户`}
+            title="账户"
           >
             {billingCardInner}
           </button>

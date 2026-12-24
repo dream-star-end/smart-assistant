@@ -47,6 +47,13 @@ vi.mock("./settings/DesktopDevicesSection", () => ({
     return <div data-testid="mock-desktop-devices">桌面设备与下载区</div>;
   },
 }));
+const chatAppsProps = vi.hoisted(() => vi.fn());
+vi.mock("./settings/ChatAppsDialog", () => ({
+  default: (props: unknown) => {
+    chatAppsProps(props);
+    return <div data-testid="mock-chat-apps-panel">内嵌消息渠道面板</div>;
+  },
+}));
 const memoryWorkspaceProps = vi.hoisted(() => vi.fn());
 vi.mock("./manage/MemoryWorkspaceView", () => ({
   MemoryWorkspaceView: (props: unknown) => {
@@ -88,6 +95,7 @@ afterEach(() => {
   hotkeysProps.mockClear();
   apiAccessProps.mockClear();
   desktopDevicesProps.mockClear();
+  chatAppsProps.mockClear();
   memoryWorkspaceProps.mockClear();
   window.matchMedia = originalMatchMedia;
 });
@@ -107,7 +115,7 @@ function stubMd(matches: boolean) {
   })) as typeof window.matchMedia;
 }
 
-test("移动端默认进入原生全屏分组首页，可进入「关于与反馈」切到真实反馈表单并返回", () => {
+test("移动端默认进入原生全屏分组首页，可进入「关于」切到真实反馈表单并返回", () => {
   render(<SettingsCenter {...base} />);
 
   const home = screen.getByTestId("settings-mobile-home");
@@ -117,17 +125,17 @@ test("移动端默认进入原生全屏分组首页，可进入「关于与反�
   expect(screen.queryByRole("button", { name: /快捷键/ })).not.toBeInTheDocument();
   expect(screen.getByTestId("settings-mobile-account-card")).toHaveTextContent("用户");
   expect(screen.getByText("常用设置")).toBeInTheDocument();
-  expect(screen.getByText("更多与高级")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /通用偏好/ })).toHaveTextContent("浅色");
+  expect(screen.getByText("更多")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /通用/ })).toHaveTextContent("浅色");
   expect(screen.getByText("设置")).toHaveClass("text-title");
   const dialog = screen.getByRole("dialog", { name: "设置" });
   expect(dialog).not.toHaveClass("oc-center-dialog");
   expect(dialog).toHaveClass("w-full", "max-w-none");
 
-  const aboutRow = screen.getByRole("button", { name: /关于与反馈/ });
+  const aboutRow = screen.getByRole("button", { name: /^关于/ });
   fireEvent.click(aboutRow);
 
-  expect(screen.getByTestId("settings-mobile-detail-title")).toHaveTextContent("关于与反馈");
+  expect(screen.getByTestId("settings-mobile-detail-title")).toHaveTextContent("关于");
   fireEvent.click(screen.getByRole("tab", { name: "意见反馈" }));
   expect(screen.getByRole("form", { name: "反馈表单" })).toBeInTheDocument();
   expect(screen.getByRole("group", { name: "反馈类型" })).toBeInTheDocument();
@@ -178,9 +186,9 @@ test("关于分区说明使用 text-caption text-faint，顶栏标题保持 text
 });
 
 test.each([
-  ["preferences", "通用偏好", "偏好页"],
-  ["account", "账户与账单", "账户页"],
-  ["feedback", "关于与反馈", null],
+  ["preferences", "通用", "偏好页"],
+  ["account", "账户", "账户页"],
+  ["feedback", "关于", null],
 ] as const)(
   "教程深链 settings.section=%s 在移动端直达对应二级详情页且可返回分组首页",
   async (section, heading, panel) => {
@@ -215,7 +223,7 @@ test.each([
   },
 );
 
-test("md 以上用 6 分区响应式分组竖导航（含账号卡、搜索框、图标），缩窄到移动端保留当前详情并可退回原生分组首页", () => {
+test("md 以上用 8 项平铺竖导航（无分组头，含账号卡、搜索框、图标），缩窄到移动端保留当前详情并可退回原生分组首页", () => {
   stubMd(true);
   const { rerender } = render(<SettingsCenter {...base} />);
   const dialog = screen.getByRole("dialog");
@@ -234,16 +242,22 @@ test("md 以上用 6 分区响应式分组竖导航（含账号卡、搜索框�
   expect(screen.getByTestId("settings-account-card")).toHaveTextContent("用户");
   expect(screen.getByTestId("settings-account-card")).toHaveTextContent("个人版");
   expect(screen.getByRole("searchbox", { name: "搜索" })).toBeInTheDocument();
+  // 去掉桌面左导分组头
+  expect(screen.queryByText("账户与使用")).not.toBeInTheDocument();
+  expect(screen.queryByText("偏好与连接")).not.toBeInTheDocument();
+  expect(screen.queryByText("关于与高级")).not.toBeInTheDocument();
   const navTabs = Array.from(desktopNav.querySelectorAll<HTMLElement>('[role="tab"]'));
   expect(navTabs.map((t) => t.textContent)).toEqual([
-    "账户与账单",
-    "通用偏好",
-    "记忆与个性化",
-    "我的电脑与渠道",
-    "快捷键与关于",
-    "高级与开发者",
+    "通用",
+    "个性化",
+    "我的电脑",
+    "消息渠道",
+    "账户",
+    "快捷键",
+    "开发者",
+    "关于",
   ]);
-  expect(navTabs[0]).toHaveAttribute("aria-controls", "settings-panel-account");
+  expect(navTabs[4]).toHaveAttribute("aria-controls", "settings-panel-account");
   // 图标导航每项含 svg 线框图标
   for (const tab of navTabs) {
     expect(tab.querySelector("svg")).not.toBeNull();
@@ -252,7 +266,7 @@ test("md 以上用 6 分区响应式分组竖导航（含账号卡、搜索框�
   stubMd(false);
   rerender(<SettingsCenter {...base} />);
   expect(screen.queryByRole("tablist", { name: "设置分区" })).not.toBeInTheDocument();
-  expect(screen.getByTestId("settings-mobile-detail-title")).toHaveTextContent("账户与账单");
+  expect(screen.getByTestId("settings-mobile-detail-title")).toHaveTextContent("账户");
   fireEvent.click(screen.getByRole("button", { name: "返回设置" }));
   expect(screen.getByTestId("settings-mobile-home")).toBeVisible();
   expect(screen.queryByRole("button", { name: /快捷键/ })).not.toBeInTheDocument();
@@ -264,18 +278,18 @@ test("桌面左导搜索实时按标签与关键词过滤，无命中显示轻�
   const search = screen.getByRole("searchbox", { name: "搜索" });
 
   fireEvent.change(search, { target: { value: "主题" } });
-  expect(screen.getByRole("tab", { name: "通用偏好" })).toBeInTheDocument();
-  expect(screen.queryByRole("tab", { name: "快捷键与关于" })).not.toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "通用" })).toBeInTheDocument();
+  expect(screen.queryByRole("tab", { name: "关于" })).not.toBeInTheDocument();
 
   fireEvent.change(search, { target: { value: "不存在的设置xyz" } });
   expect(screen.getByText("未找到匹配项")).toBeInTheDocument();
   expect(screen.queryByRole("tablist", { name: "设置分区" })).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "清空搜索" }));
-  expect(screen.getByRole("tab", { name: "快捷键与关于" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "关于" })).toBeInTheDocument();
 });
 
-test("桌面左栏「记忆与个性化」内嵌 MemoryWorkspaceView；搜索不再展示会强关弹窗的工作区直达", async () => {
+test("桌面左栏「个性化」内嵌 MemoryWorkspaceView；搜索不再展示会强关弹窗的工作区直达", async () => {
   stubMd(true);
   const onClose = vi.fn();
   const onSwitchToManage = vi.fn();
@@ -297,10 +311,11 @@ test("桌面左栏「记忆与个性化」内嵌 MemoryWorkspaceView；搜索不
   const navTabs = Array.from(
     screen.getByRole("tablist", { name: "设置分区" }).querySelectorAll<HTMLElement>('[role="tab"]'),
   ).map((t) => t.textContent);
-  expect(navTabs.indexOf("记忆与个性化")).toBe(navTabs.indexOf("通用偏好") + 1);
-  expect(navTabs.indexOf("我的电脑与渠道")).toBe(navTabs.indexOf("记忆与个性化") + 1);
+  expect(navTabs.indexOf("个性化")).toBe(navTabs.indexOf("通用") + 1);
+  expect(navTabs.indexOf("我的电脑")).toBe(navTabs.indexOf("个性化") + 1);
+  expect(navTabs.indexOf("消息渠道")).toBe(navTabs.indexOf("我的电脑") + 1);
 
-  fireEvent.click(screen.getByRole("tab", { name: "记忆与个性化" }));
+  fireEvent.click(screen.getByRole("tab", { name: "个性化" }));
   expect(await screen.findByTestId("mock-embedded-memory")).toBeInTheDocument();
   expect(memoryWorkspaceProps).toHaveBeenLastCalledWith(
     expect.objectContaining({
@@ -326,16 +341,16 @@ test("桌面左栏「记忆与个性化」内嵌 MemoryWorkspaceView；搜索不
 test("桌面竖导航方向键移动焦点到新 tab", () => {
   stubMd(true);
   render(<SettingsCenter {...base} />);
-  const current = screen.getByRole("tab", { name: "账户与账单" });
+  const current = screen.getByRole("tab", { name: "账户" });
   current.focus();
   fireEvent.keyDown(screen.getByRole("tablist", { name: "设置分区" }), { key: "ArrowDown" });
-  expect(screen.getByRole("tab", { name: "通用偏好" })).toHaveAttribute("aria-selected", "true");
-  expect(screen.getByRole("tab", { name: "通用偏好" })).toHaveFocus();
-  expect(screen.getByRole("tab", { name: "通用偏好" })).toHaveAttribute(
+  expect(screen.getByRole("tab", { name: "快捷键" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("tab", { name: "快捷键" })).toHaveFocus();
+  expect(screen.getByRole("tab", { name: "快捷键" })).toHaveAttribute(
     "aria-controls",
-    "settings-panel-preferences",
+    "settings-panel-hotkeys",
   );
-  expect(screen.getByRole("tab", { name: "账户与账单" })).not.toHaveAttribute("aria-controls");
+  expect(screen.getByRole("tab", { name: "账户" })).not.toHaveAttribute("aria-controls");
 });
 
 test("设置中心不再有 GitHub / 插件分区，未知 section 回落账户", () => {
@@ -344,22 +359,23 @@ test("设置中心不再有 GitHub / 插件分区，未知 section 回落账户"
   expect(screen.queryByRole("tab", { name: "插件" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "绑定/更换仓库" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "打开插件" })).not.toBeInTheDocument();
-  expect(screen.getByTestId("settings-mobile-detail-title")).toHaveTextContent("账户与账单");
+  expect(screen.getByTestId("settings-mobile-detail-title")).toHaveTextContent("账户");
   expect(screen.getByText("账户页")).toBeInTheDocument();
 });
 
-test("历史深链 usage 自动映射到「账户与账单」并直达消费趋势与明细视图", () => {
+test("历史深链 usage 自动映射到「账户」并直达用量明细视图", () => {
   stubMd(true);
   render(<SettingsCenter {...base} initialSection="usage" />);
-  expect(screen.getByRole("tab", { name: "账户与账单", selected: true })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "账户", selected: true })).toBeInTheDocument();
   expect(screen.getByText("用量页")).toBeInTheDocument();
 });
 
-test("快捷键深链映射到「快捷键与关于」即使偏好接口故障也照常立即渲染，并透传保存回调", async () => {
+test("快捷键独立成一级分区，即使偏好接口故障也照常立即渲染，并透传保存回调", async () => {
   stubMd(true);
   vi.spyOn(api, "getPreferences").mockRejectedValue(new Error("backend unavailable"));
   vi.spyOn(api, "getPublicModels").mockRejectedValue(new Error("backend unavailable"));
   render(<SettingsCenter {...base} initialSection="hotkeys" />);
+  expect(screen.getByRole("tab", { name: "快捷键", selected: true })).toBeInTheDocument();
   expect(await screen.findByText("快捷键页")).toBeInTheDocument();
   expect(screen.queryByText("加载偏好失败")).not.toBeInTheDocument();
   expect(preferencesProps).not.toHaveBeenCalled();
@@ -431,9 +447,9 @@ test("关于页展示产品版本并支持点击「查看更新日志」关闭�
   expect(onOpenChangelog).toHaveBeenCalledTimes(1);
 });
 
-test("高级与开发者对全体用户开放「开发者模式」总开关；普通用户默认不渲染 API 工作台，管理员开放", async () => {
+test("开发者分区对全体用户开放「开发者模式」总开关；普通用户默认不渲染 API 工作台，管理员开放", async () => {
   const first = render(<SettingsCenter {...base} initialSection="api-access" />);
-  expect(screen.getByTestId("settings-mobile-detail-title")).toHaveTextContent("高级与开发者");
+  expect(screen.getByTestId("settings-mobile-detail-title")).toHaveTextContent("开发者");
   const devSwitch = screen.getByTestId("developer-mode-switch");
   expect(devSwitch).toHaveAttribute("aria-checked", "false");
   fireEvent.click(devSwitch);
@@ -448,16 +464,16 @@ test("高级与开发者对全体用户开放「开发者模式」总开关；�
       user={{ id: "2", displayName: "管理员", roles: ["admin"], role: "admin" }}
     />,
   );
-  const apiRow = screen.getByRole("button", { name: /高级与开发者/ });
+  const apiRow = screen.getByRole("button", { name: /开发者/ });
   fireEvent.click(apiRow);
-  expect(screen.getByTestId("settings-mobile-detail-title")).toHaveTextContent("高级与开发者");
+  expect(screen.getByTestId("settings-mobile-detail-title")).toHaveTextContent("开发者");
   expect(await screen.findByText("API 接入页")).toBeInTheDocument();
   expect(apiAccessProps).toHaveBeenLastCalledWith(
     expect.objectContaining({ isAdmin: true, canAccess: true }),
   );
 });
 
-test("当 featureDeveloperApiPublic=true 时，普通登录用户在「高级与开发者」可见 API 接入并支持关键词搜索", async () => {
+test("当 featureDeveloperApiPublic=true 时，普通登录用户在「开发者」可见 API 接入并支持关键词搜索", async () => {
   stubMd(true);
   vi.spyOn(api, "getPublicConfig").mockResolvedValue({
     ...DEFAULT_PUBLIC_CONFIG,
@@ -465,7 +481,7 @@ test("当 featureDeveloperApiPublic=true 时，普通登录用户在「高级与
   });
   render(<SettingsCenter {...base} initialSection="api-access" />);
 
-  expect(await screen.findByRole("tab", { name: "高级与开发者" })).toBeInTheDocument();
+  expect(await screen.findByRole("tab", { name: "开发者" })).toBeInTheDocument();
   expect(await screen.findByText("API 接入页")).toBeInTheDocument();
   expect(apiAccessProps).toHaveBeenLastCalledWith(
     expect.objectContaining({ isAdmin: false, canAccess: true }),
@@ -473,10 +489,10 @@ test("当 featureDeveloperApiPublic=true 时，普通登录用户在「高级与
 
   const search = screen.getByRole("searchbox", { name: "搜索" });
   fireEvent.change(search, { target: { value: "Playground" } });
-  expect(screen.getByRole("tab", { name: "高级与开发者" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "开发者" })).toBeInTheDocument();
 
   fireEvent.change(search, { target: { value: "Gemini" } });
-  expect(screen.getByRole("tab", { name: "高级与开发者" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "开发者" })).toBeInTheDocument();
 });
 
 test("移动端不再渲染重复的「更多功能」顶栏跳转条", () => {
@@ -513,7 +529,7 @@ test("桌面左导搜索展示二级设置子项，点击切分区并滚动高�
       expect(subBtn).toBeInTheDocument();
       fireEvent.click(subBtn);
 
-      expect(screen.getByRole("tab", { name: "通用偏好" })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByRole("tab", { name: "通用" })).toHaveAttribute("aria-selected", "true");
       expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "center" });
       expect(anchor).toHaveClass("oc-settings-anchor-highlight");
       expect(anchor).toHaveAttribute("data-search-highlight", "true");
@@ -595,20 +611,37 @@ test("关于页:展示官方微信公众号关注卡片，二维码使用本地�
   expect(screen.queryByTestId("mock-desktop-devices")).toBeNull();
 });
 
-test("搜索桌面进入「我的电脑与渠道」分区，同时承载桌面设备与消息渠道入口", () => {
+test("我的电脑与消息渠道拆分为两个独立分区：搜索桌面进「我的电脑」，搜索微信进「消息渠道」并内嵌渠道面板", async () => {
   stubMd(true);
-  render(<SettingsCenter {...base} />);
-  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "桌面" } });
-  fireEvent.click(screen.getByRole("tab", { name: "我的电脑与渠道" }));
+  render(<SettingsCenter {...base} modelId="gpt-6.3-astra" />);
+  const search = screen.getByRole("searchbox");
+  fireEvent.change(search, { target: { value: "桌面" } });
+  fireEvent.click(screen.getByRole("tab", { name: "我的电脑" }));
   expect(screen.getByTestId("mock-desktop-devices")).toBeInTheDocument();
-  expect(screen.getByTestId("settings-channels-section")).toBeInTheDocument();
+  expect(screen.queryByTestId("settings-channels-section")).toBeNull();
   expect(desktopDevicesProps).toHaveBeenCalledWith(expect.objectContaining({ auth }));
+
+  fireEvent.change(search, { target: { value: "飞书" } });
+  fireEvent.click(screen.getByRole("tab", { name: "消息渠道" }));
+  expect(screen.getByTestId("settings-channels-section")).toBeInTheDocument();
+  expect(await screen.findByTestId("mock-chat-apps-panel")).toBeInTheDocument();
+  expect(screen.queryByTestId("mock-desktop-devices")).toBeNull();
+  expect(chatAppsProps).toHaveBeenLastCalledWith(
+    expect.objectContaining({ embedded: true, auth, model: "gpt-6.3-astra" }),
+  );
 });
 
-test("设备管理支持直接打开，不嵌在关于页面", () => {
-  render(<SettingsCenter {...base} initialSection="devices" />);
+test("我的电脑与消息渠道支持各自深链直达，不嵌在关于页面", async () => {
+  const first = render(<SettingsCenter {...base} initialSection="devices" />);
   expect(screen.getByTestId("mock-desktop-devices")).toBeInTheDocument();
   expect(screen.queryByTestId("about-wechat-follow")).toBeNull();
+  expect(screen.queryByTestId("settings-channels-section")).toBeNull();
+  first.unmount();
+
+  render(<SettingsCenter {...base} initialSection="channels" />);
+  expect(screen.getByTestId("settings-channels-section")).toBeInTheDocument();
+  expect(await screen.findByTestId("mock-chat-apps-panel")).toBeInTheDocument();
+  expect(screen.queryByTestId("mock-desktop-devices")).toBeNull();
 });
 
 test("关于页:检查更新 → 服务端同构建号时提示已是最新,不出现刷新按钮", async () => {
@@ -701,8 +734,8 @@ test("subscribeOpenSignal 是一次性信号：消费后回调归零，不重置
   expect(screen.getByTestId("mock-sub-dialog")).toBeInTheDocument();
   expect(onConsumed).toHaveBeenCalledTimes(1);
 
-  fireEvent.click(screen.getByRole("tab", { name: "快捷键与关于" }));
-  expect(screen.getByRole("tab", { name: "快捷键与关于" })).toHaveAttribute("aria-selected", "true");
+  fireEvent.click(screen.getByRole("tab", { name: "关于" }));
+  expect(screen.getByRole("tab", { name: "关于" })).toHaveAttribute("aria-selected", "true");
   rerender(
     <SettingsCenter
       {...base}
@@ -711,7 +744,7 @@ test("subscribeOpenSignal 是一次性信号：消费后回调归零，不重置
       onSubscribeSignalConsumed={onConsumed}
     />,
   );
-  expect(screen.getByRole("tab", { name: "快捷键与关于" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("tab", { name: "关于" })).toHaveAttribute("aria-selected", "true");
   expect(screen.getByTestId("mock-sub-dialog")).toBeInTheDocument();
 
   unmount();
@@ -724,7 +757,7 @@ test("subscribeOpenSignal 是一次性信号：消费后回调归零，不重置
     />,
   );
   expect(screen.queryByTestId("mock-sub-dialog")).toBeNull();
-  expect(screen.getByRole("tab", { name: "快捷键与关于" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("tab", { name: "快捷键" })).toHaveAttribute("aria-selected", "true");
 });
 
 test("OCV5-1484: 桌面双栏模式切换左侧设置分区时，右侧内容面板重置滚动位置至顶部", () => {
@@ -737,7 +770,7 @@ test("OCV5-1484: 桌面双栏模式切换左侧设置分区时，右侧内容面
   });
   tabpanel.scrollTo = scrollToSpy as unknown as typeof tabpanel.scrollTo;
 
-  fireEvent.click(screen.getByRole("tab", { name: "快捷键与关于" }));
+  fireEvent.click(screen.getByRole("tab", { name: "关于" }));
   expect(scrollToSpy).toHaveBeenCalledWith(0, 0);
   expect(tabpanel.scrollTop).toBe(0);
 });

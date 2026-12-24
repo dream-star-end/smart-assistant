@@ -86,6 +86,26 @@ describe("聊天应用", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("未能连接");
     expect(screen.queryByText("连接")).toBeNull();
   });
+  it("embedded 模式直接内嵌渲染消息渠道列表，不套额外弹窗且卸载时取消进行中的扫码", async () => {
+    vi.spyOn(chatAppsApi, "list").mockResolvedValue({ items: [] });
+    const op = vi.spyOn(chatAppsApi, "change").mockResolvedValue({
+      status: "scan",
+      url: "https://liteapp.weixin.qq.com/q/embedded-test",
+      interval: 50000,
+      id: "embedded-scan",
+    });
+    const { unmount } = render(
+      <ChatAppsDialog embedded auth={auth} model="model-a" agents={[DEFAULT_AGENT]} />,
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(await screen.findByRole("button", { name: "连接微信" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "连接微信" }));
+    expect(screen.getByRole("button", { name: "返回消息渠道" })).toBeVisible();
+    fireEvent.click(screen.getByText("获取微信二维码"));
+    expect(await screen.findByAltText("微信授权二维码")).toBeVisible();
+    unmount();
+    expect(op).toHaveBeenLastCalledWith(auth, "wechat", "cancel", { id: "embedded-scan" });
+  });
 });
 
 describe("QQ 统一管理", () => {

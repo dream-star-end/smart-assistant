@@ -974,6 +974,7 @@ describe('专家工作区 /experts 与旧 /market/* 兼容重定向（OCV5-1040�
 
   it('panel=settings 支持 section query，且 /memory 规范化为 /?panel=settings&section=memory（A-P0-1）', () => {
     expect(parseSettingsSection(new URLSearchParams('panel=settings&section=memory'))).toBe('memory')
+    expect(parseSettingsSection(new URLSearchParams('panel=settings&section=channels'))).toBe('channels')
     expect(parseSettingsSection(new URLSearchParams('panel=settings&section=unknown'))).toBeNull()
     expect(parseSettingsSection(new URLSearchParams('panel=help&section=memory'))).toBeNull()
 

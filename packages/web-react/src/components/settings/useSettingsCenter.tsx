@@ -35,6 +35,7 @@ export interface SettingsCenterProps {
   activeSessionId?: string;
   agentId?: string;
   agents?: { id: string; name: string }[];
+  modelId?: string;
   preferencesRevision?: number;
   open: boolean;
   auth: AuthSession | null;
@@ -46,7 +47,7 @@ export interface SettingsCenterProps {
   onRefreshMe?: () => void;
   onPreferencesChange?: (prefs: PrefsView, patch?: Record<string, unknown>) => void;
   onOpenRepo?: () => void;
-  /** 可选直达消息渠道（微信/飞书/钉钉等）绑定弹窗；缺省时在「我的电脑与渠道」内直接弹起。 */
+  /** @deprecated 消息渠道已独立为「设置 → 消息渠道」内嵌页，保留可选签名兼容调用方。 */
   onOpenChatApps?: () => void;
   /** 可选直达独立全屏工作区（兼容历史调用签名）。 */
   onSwitchToManage?: (tab: ManageTab) => void;
@@ -74,6 +75,7 @@ export function useSettingsCenter({
   activeSessionId,
   agentId = "main",
   agents = [],
+  modelId,
   open,
   auth,
   user,
@@ -171,11 +173,14 @@ export function useSettingsCenter({
   const [prefsErr, setPrefsErr] = useState<string | null>(null);
   const [prefsReloadTick, setPrefsReloadTick] = useState(0);
 
-  // 偏好页与「快捷键与关于」页都需要 prefs；快捷键表即使 prefs 加载中/失败也立即可渲染默认表（审计 SET-02）。
+  // 通用偏好页、快捷键页以及旧版独立 QQ 绑定降级路径都需要 prefs；快捷键表即使 prefs 加载中/失败也立即可渲染默认表（审计 SET-02）。
   // 移动端停留在分组首页时不预拉取，点进对应二级详情页再按需加载。
   const showingSectionPanel = desktop || mobileView === "detail";
   const needsPreferences =
-    showingSectionPanel && (section === "preferences" || (desktop && section === "about"));
+    showingSectionPanel &&
+    (section === "preferences" ||
+      section === "hotkeys" ||
+      (section === "channels" && getCachedPublicConfig()?.featureChatApps === false));
 
   const onSubscribeSignalConsumedRef = useRef(onSubscribeSignalConsumed);
   onSubscribeSignalConsumedRef.current = onSubscribeSignalConsumed;
@@ -194,9 +199,6 @@ export function useSettingsCenter({
       );
       setAccountSubTab(initialSection === "usage" ? "usage" : "billing");
       setAboutSubTab(initialSection === "feedback" ? "feedback" : "about");
-      if (initialSection === "hotkeys") {
-        setPendingAnchor({ section: "about", anchorId: "settings-pref-hotkeys", nonce: Date.now() });
-      }
       setMobileView(computedMobileInitialView);
       setMobileDir("none");
     } else {
@@ -544,7 +546,7 @@ export function useSettingsCenter({
   const isMobileHome = !desktop && mobileView === "home";
 
   const panelProps = {
-    activeSessionId, agentId, agents, section, desktop, auth, user, theme,
+    activeSessionId, agentId, agents, modelId, section, desktop, auth, user, theme,
     accountSubTab, onSelectAccountSubTab: setAccountSubTab,
     aboutSubTab, onSelectAboutSubTab: setAboutSubTab,
     prefs: activePrefs, privacySupport: activePrivacySupport, autoDreamFeature: activeAutoDreamFeature,

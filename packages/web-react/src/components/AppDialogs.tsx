@@ -390,6 +390,7 @@ function AppAccountDialogsHost(props: DialogHostProps) {
             activeSessionId={session.activeId}
             agentId={session.agent.id}
             agents={session.myAgents}
+            modelId={session.modelId}
             open={ov.settingsOpen}
             initialSection={ov.settingsSection}
             mobileInitialView={ov.settingsMobileLanding}

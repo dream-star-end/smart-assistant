@@ -1121,7 +1121,7 @@ const localLogin = createLoginDriver({
           : '系统安全存储不可用，请检查系统密钥环状态后重试。'
     lastHostError = { code: 'LOCAL_SETUP', message: code === 'storage' ? storageMessage
       : state === 'revoked' ? '这台电脑的授权已撤销，如需恢复请重新授权。'
-      : state === 'limit' ? '绑定电脑数量已达上限，请在「设置 → 我的电脑与渠道」中移除不再使用的本机电脑。'
+      : state === 'limit' ? '绑定电脑数量已达上限，请在「设置 → 我的电脑」中移除不再使用的本机电脑。'
       : '暂时无法连接我的电脑，请检查登录和网络后重试。' }
     installEnrollment()
     localStatus(state)
