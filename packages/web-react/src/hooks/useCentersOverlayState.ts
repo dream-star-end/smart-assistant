@@ -38,6 +38,7 @@ import {
 import type { BlogOpenTarget } from "./useChatCardActions";
 import type { ViewportClass } from "./useMdViewport";
 import {
+  type ResizableWidth,
   type ResizableWidthOptions,
   getLiveResizableWidth,
   subscribeResizableWidth,
@@ -467,6 +468,14 @@ type DetailPaneStoreState = {
   paneActive: ToolLike | null;
 };
 
+function noopSubscribe(): () => void {
+  return () => {};
+}
+
+function getUndefinedSnapshot(): undefined {
+  return undefined;
+}
+
 function getDesktopSidebarCollapsedSnapshot(): boolean | undefined {
   return liveDesktopSidebarCollapsed;
 }
@@ -539,8 +548,18 @@ export function useDetailPaneState({
   const paneBag = paneStoreRef.current;
   const paneState = useSyncExternalStore(paneBag.store.subscribe, paneBag.store.getSnapshot, paneBag.store.getSnapshot);
   const viewportWidth = useSyncExternalStore(subscribeViewportWidth, getViewportWidthSnapshot, () => 1440);
-  const liveCollapsed = useSyncExternalStore(subscribeDesktopSidebarCollapsed, getDesktopSidebarCollapsedSnapshot, () => undefined);
-  const liveSidebarWidth = useSyncExternalStore(subscribeSidebarWidthSnapshot, getSidebarWidthSnapshot, () => undefined);
+  const hasExplicitCollapsed = explicitSidebarCollapsed !== undefined;
+  const hasExplicitWidth = explicitSidebarWidth !== undefined;
+  const liveCollapsed = useSyncExternalStore(
+    hasExplicitCollapsed ? noopSubscribe : subscribeDesktopSidebarCollapsed,
+    hasExplicitCollapsed ? getUndefinedSnapshot : getDesktopSidebarCollapsedSnapshot,
+    getUndefinedSnapshot,
+  );
+  const liveSidebarWidth = useSyncExternalStore(
+    hasExplicitWidth ? noopSubscribe : subscribeSidebarWidthSnapshot,
+    hasExplicitWidth ? getUndefinedSnapshot : getSidebarWidthSnapshot,
+    getUndefinedSnapshot,
+  );
   const effectiveSidebarWidth = resolveEffectiveSidebarWidth(explicitSidebarWidth, explicitSidebarCollapsed, liveCollapsed, liveSidebarWidth);
   const dynamicMax =
     viewportWidth >= 1024
@@ -550,7 +569,19 @@ export function useDetailPaneState({
     () => ({ ...widthConfig, max: Math.max(widthConfig.min, dynamicMax) }),
     [widthConfig, dynamicMax],
   );
-  const paneWidth = useResizableWidth(syncedWidthConfig);
+  const paneWidthBase = useResizableWidth(syncedWidthConfig);
+  const paneWidth = useMemo<ResizableWidth>(
+    () => ({ ...paneWidthBase, sidebarWidth: effectiveSidebarWidth }),
+    [
+      paneWidthBase.width,
+      paneWidthBase.min,
+      paneWidthBase.max,
+      paneWidthBase.resizing,
+      paneWidthBase.onResizeStart,
+      paneWidthBase.onResizeKeyDown,
+      effectiveSidebarWidth,
+    ],
+  );
   const writeOpenRef = useRef(writeOpen);
   writeOpenRef.current = writeOpen;
   const paneToggleRef = useRef<(() => void) | null>(null);

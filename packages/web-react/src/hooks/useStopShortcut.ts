@@ -2,6 +2,11 @@ import { useEffect, useRef } from "react";
 import { useConfirm } from "../components/ui/ConfirmDialog";
 import { isDialogLayerOpen, resolveGlobalHotkey } from "../lib/hotkeys";
 
+function hasBlockingEscapeLayer(): boolean {
+  if (isDialogLayerOpen()) return true;
+  return typeof document !== "undefined" && Boolean(document.querySelector("[data-oc-escape-layer]"));
+}
+
 /** Esc only requests Stop. Confirmation belongs to the exact turn that opened it. */
 export function useStopShortcut({ enabled, turnKey, getStopAction }: {
   enabled: boolean;
@@ -18,7 +23,7 @@ export function useStopShortcut({ enabled, turnKey, getStopAction }: {
     let valid = true;
     const onKey = async (event: KeyboardEvent) => {
       if (pending.current || resolveGlobalHotkey(event, {
-        sending: enabled, dialogOpen: isDialogLayerOpen(),
+        sending: enabled, dialogOpen: hasBlockingEscapeLayer(),
       }) !== "stop") return;
       event.preventDefault();
       const stop = current.current.getStopAction();

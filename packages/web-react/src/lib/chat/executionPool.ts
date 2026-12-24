@@ -83,6 +83,7 @@ export class ExecutionPool {
 
   /** Read-only paths (including render) never create or connect a socket. */
   read(id: string) {
+    if (this.links.size <= 1) return this.cloud;
     return this.owner(id) ?? this.links.get(sessionDevice(this.user, id)) ?? this.cloud;
   }
 

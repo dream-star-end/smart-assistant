@@ -130,3 +130,39 @@ test("生成中允许筛选但禁用按键与按钮跳转，生成结束仍按�
   expect(current()).toHaveAttribute("data-chat-virtual-key", "a2");
   expect(followBottomRef.correctTo).toHaveBeenCalled();
 });
+
+test("A4 & A5: IME 组词期 Enter/Esc 不误触发跳转或关闭；焦点移出查找栏后按 Esc 仍优先关闭且不抢占上层 Dialog", () => {
+  const { props } = renderFind([
+    row("u1", "user", "库存一"),
+    row("a1", "assistant", "库存二"),
+  ]);
+  search("库存");
+  expect(count()).toHaveTextContent("1/2");
+  expect(current()).toHaveAttribute("data-chat-virtual-key", "u1");
+
+  // IME 组词期 Enter 不跳转、Esc 不关闭
+  fireEvent.keyDown(input(), { key: "Enter", isComposing: true });
+  fireEvent.keyDown(input(), { key: "Enter", keyCode: 229 });
+  expect(current()).toHaveAttribute("data-chat-virtual-key", "u1");
+
+  fireEvent.keyDown(input(), { key: "Escape", isComposing: true });
+  fireEvent.keyDown(input(), { key: "Escape", keyCode: 229 });
+  expect(props.find.onClose).not.toHaveBeenCalled();
+
+  // 上层存在 Dialog 时，全局 Esc 不抢占关闭查找栏
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  document.body.appendChild(dialog);
+  try {
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(props.find.onClose).not.toHaveBeenCalled();
+  } finally {
+    dialog.remove();
+  }
+
+  // 无弹层且焦点在查找栏外部时，按 Esc 关闭查找栏
+  const ev = new KeyboardEvent("keydown", { key: "Escape", cancelable: true, bubbles: true });
+  window.dispatchEvent(ev);
+  expect(ev.defaultPrevented).toBe(true);
+  expect(props.find.onClose).toHaveBeenCalledTimes(1);
+});

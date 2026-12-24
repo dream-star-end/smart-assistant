@@ -944,7 +944,6 @@ export const InspectorPanel = memo(function InspectorPanel({
 
   useEffect(() => {
     if (sidebarWidth !== undefined) {
-      setObservedSidebarWidth(Math.max(0, Math.round(sidebarWidth)));
       return;
     }
     const sync = () => setObservedSidebarWidth(measureDesktopSidebarWidth());

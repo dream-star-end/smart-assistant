@@ -6,6 +6,7 @@ import { api } from "../lib/api";
 import { createMemoryAuthSession } from "../lib/authSession";
 import {
   SESSION_PREHEAT_COOLDOWN_MS,
+  SESSION_PREHEAT_OPEN_DEBOUNCE_MS,
   useSessionPreheat,
   type UseSessionPreheatArgs,
 } from "./useSessionPreheat";
@@ -42,7 +43,7 @@ afterEach(() => {
 });
 
 describe("useSessionPreheat", () => {
-  test("打开已有会话立即触发预热，且 50s 冷却期内同会话+同模型聚焦/打字自动去重，过期后重新预热", () => {
+  test("打开已有会话在 350ms 防抖后触发预热，且 50s 冷却期内同会话+同模型聚焦/打字自动去重，过期后重新预热", () => {
     vi.useFakeTimers({ now: 10_000_000 });
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
 
@@ -50,6 +51,10 @@ describe("useSessionPreheat", () => {
       initialProps: baseArgs(),
     });
 
+    expect(api.preheatSession).not.toHaveBeenCalled();
+    act(() => {
+      vi.advanceTimersByTime(SESSION_PREHEAT_OPEN_DEBOUNCE_MS);
+    });
     expect(api.preheatSession).toHaveBeenCalledTimes(1);
     expect(vi.mocked(api.preheatSession).mock.calls[0]?.[1]).toEqual({
       sessionId: "sess-existing-1",
@@ -80,8 +85,11 @@ describe("useSessionPreheat", () => {
       reason: "composer_focus",
     });
 
-    // 切换模型或切换会话立即突破原键冷却期，触发新目标预热
+    // 切换模型或切换会话突破原键冷却期，在防抖窗口后触发新目标预热
     rerender(baseArgs({ modelId: "gpt-6.1-sol" }));
+    act(() => {
+      vi.advanceTimersByTime(SESSION_PREHEAT_OPEN_DEBOUNCE_MS);
+    });
     expect(api.preheatSession).toHaveBeenCalledTimes(3);
     expect(vi.mocked(api.preheatSession).mock.calls[2]?.[1]).toMatchObject({
       sessionId: "sess-existing-1",
@@ -91,12 +99,49 @@ describe("useSessionPreheat", () => {
     });
 
     rerender(baseArgs({ activeId: "sess-existing-2", modelId: "gpt-6.1-sol" }));
+    act(() => {
+      vi.advanceTimersByTime(SESSION_PREHEAT_OPEN_DEBOUNCE_MS);
+    });
     expect(api.preheatSession).toHaveBeenCalledTimes(4);
     expect(vi.mocked(api.preheatSession).mock.calls[3]?.[1]).toMatchObject({
       sessionId: "sess-existing-2",
       sessionKey: "agent:main:webchat:dm:sess-existing-2",
       reason: "session_open",
     });
+  });
+
+  test("350ms 防抖期内快速切换会话仅对最终停留会话预热，卸载时清理未触发定时器", () => {
+    vi.useFakeTimers({ now: 30_000_000 });
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+
+    const { rerender, unmount } = renderHook((props) => useSessionPreheat(props), {
+      initialProps: baseArgs({ activeId: "sess-fast-1" }),
+    });
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    rerender(baseArgs({ activeId: "sess-fast-2" }));
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    rerender(baseArgs({ activeId: "sess-fast-3" }));
+    expect(api.preheatSession).not.toHaveBeenCalled();
+
+    act(() => {
+      vi.advanceTimersByTime(SESSION_PREHEAT_OPEN_DEBOUNCE_MS);
+    });
+    expect(api.preheatSession).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.preheatSession).mock.calls[0]?.[1]).toMatchObject({
+      sessionId: "sess-fast-3",
+      reason: "session_open",
+    });
+
+    rerender(baseArgs({ activeId: "sess-fast-4" }));
+    unmount();
+    act(() => {
+      vi.advanceTimersByTime(SESSION_PREHEAT_OPEN_DEBOUNCE_MS + 100);
+    });
+    expect(api.preheatSession).toHaveBeenCalledTimes(1);
   });
 
   test("回合进行中（sending=true）或页面隐藏时不触发预热；草稿页聚焦/打字触发预热；失败静默吞掉", async () => {

@@ -487,6 +487,109 @@ describe("LiveBrowserStreamClient", () => {
     expect(vetoEvents).toHaveLength(1);
     client.dispose();
   });
+
+  test("A7: 离线期间不递增失败计数跌落 30s 轮询，online 事件瞬间清零并立即重连", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const fallbacks: string[] = [];
+    const requestTicket = vi.fn(
+      async (): Promise<LiveBrowserStreamTicketResponse> => ({
+        ticket: `tkt-${sockets.length + 1}`,
+        expiresAt: Date.now() + 60_000,
+        agentId: "main",
+        wsPath: LIVE_BROWSER_PUBLIC_WS_PATH,
+        protocol: LIVE_BROWSER_TICKET_PROTOCOL,
+      }),
+    );
+    const client = new LiveBrowserStreamClient({
+      agentId: "main",
+      getAuth: () => MOCK_AUTH,
+      maxConnectFailuresBeforeFallback: 2,
+      requestTicket,
+      createWebSocket: (url, protocols) => {
+        const ws = new FakeWebSocket(url, protocols);
+        sockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+      callbacks: {
+        onFallback: (reason) => fallbacks.push(reason),
+      },
+    });
+
+    const onLineDescriptor = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    const setOnLine = (online: boolean) => {
+      Object.defineProperty(navigator, "onLine", { value: online, configurable: true });
+    };
+
+    try {
+      setOnLine(true);
+      client.start();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(sockets).toHaveLength(1);
+      sockets[0]!.emitOpen();
+      sockets[0]!.emitMessage(
+        JSON.stringify({
+          type: "ready",
+          protocolVersion: 1,
+          agentId: "main",
+          state: {
+            active: true,
+            agentBusy: false,
+            humanTakeover: false,
+            url: "https://example.com",
+            title: "Live",
+            loading: false,
+            tabs: [],
+            dialog: null,
+          },
+        }),
+      );
+      expect(client.isConnected()).toBe(true);
+
+      // 断网后 WS 异常断开：保持 reconnecting，绝不跌落 fallback，也不烧重试定时器
+      setOnLine(false);
+      window.dispatchEvent(new Event("offline"));
+      sockets[0]!.emitAbnormalClose(1006, "network drop");
+      expect(client.getStatus()).toBe("reconnecting");
+      expect(fallbacks).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(requestTicket).toHaveBeenCalledTimes(1);
+      expect(fallbacks).toHaveLength(0);
+
+      // 网络恢复 online：瞬间清零计数并立即 connect
+      setOnLine(true);
+      window.dispatchEvent(new Event("online"));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(requestTicket).toHaveBeenCalledTimes(2);
+      expect(sockets).toHaveLength(2);
+
+      // 若已处于 fallback（30s 轮询态），收到 online 也应立即升级重连无需等待 30s
+      client.degradeToFallback("transient");
+      expect(client.getStatus()).toBe("fallback");
+      window.dispatchEvent(new Event("online"));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(requestTicket).toHaveBeenCalledTimes(3);
+      expect(sockets).toHaveLength(3);
+
+      // replaced 终态下收到 online 不得重连抢占
+      sockets[2]!.emitOpen();
+      sockets[2]!.close(1000, "replaced by newer connection");
+      expect(client.getStatus()).toBe("replaced");
+      window.dispatchEvent(new Event("online"));
+      await Promise.resolve();
+      expect(requestTicket).toHaveBeenCalledTimes(3);
+    } finally {
+      client.dispose();
+      if (onLineDescriptor) {
+        Object.defineProperty(navigator, "onLine", onLineDescriptor);
+      } else {
+        Object.defineProperty(navigator, "onLine", { value: true, configurable: true });
+      }
+    }
+  });
 });
 
 describe("sendLiveBrowserAction timeout guard", () => {

@@ -1,6 +1,7 @@
 import { Archive, Brain, FolderCog, FolderPlus, Layers, Pencil } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AuthEpochStaleError } from '../../lib/api'
+import { isImeComposingKeyEvent } from '../../lib/ime'
 import {
   type BoardAgent,
   BUILTIN_TEMPLATE_OPTIONS,
@@ -300,6 +301,7 @@ export function ProjectSettings({
               placeholder="例如：季度复盘、官网改版"
               onChange={(e) => setName(e.target.value)}
               onKeyDown={(e) => {
+                if (isImeComposingKeyEvent(e)) return
                 if (e.key === 'Enter') void (mode === 'edit' ? submitEdit() : submitCreate())
               }}
             />

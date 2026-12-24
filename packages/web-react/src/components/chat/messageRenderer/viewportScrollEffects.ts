@@ -402,12 +402,20 @@ export function useScrollPaintRangeEffect(params: ScrollPaintRangeParams): void 
       }
     };
     syncPaintRangeRef.current = scheduleUpdate;
+    const isStickyAutoFollow = () => {
+      const follow = followBottomRefBox.current;
+      return follow?.current === true && follow.isInteracting?.() !== true;
+    };
     const onScroll = () => {
-      lastViewportAnchorRef.current = captureVisibleVirtualRowAnchor(el);
+      if (!isStickyAutoFollow()) {
+        lastViewportAnchorRef.current = captureVisibleVirtualRowAnchor(el);
+      }
       scheduleUpdate();
     };
     el.addEventListener("scroll", onScroll, { passive: true });
-    lastViewportAnchorRef.current = captureVisibleVirtualRowAnchor(el);
+    if (!isStickyAutoFollow()) {
+      lastViewportAnchorRef.current = captureVisibleVirtualRowAnchor(el);
+    }
     update(false);
     return () => {
       if (syncPaintRangeRef.current === scheduleUpdate) {

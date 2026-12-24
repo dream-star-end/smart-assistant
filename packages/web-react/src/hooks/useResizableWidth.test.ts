@@ -209,4 +209,158 @@ describe("useResizableWidth(详情面板:把手在左缘)", () => {
       Object.defineProperty(window, "innerWidth", { value: prevInnerWidth, configurable: true, writable: true });
     }
   });
+
+  test("A1: pointermove 经 rAF 合帧且拖拽期零 setTimeout 分配，松手时 cancelAnimationFrame 并立即落盘", () => {
+    const rafQueue: Array<{ id: number; cb: FrameRequestCallback }> = [];
+    let nextRafId = 1;
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = nextRafId++;
+      rafQueue.push({ id, cb });
+      return id;
+    });
+    const cancelRafSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      const idx = rafQueue.findIndex((item) => item.id === id);
+      if (idx >= 0) rafQueue.splice(idx, 1);
+    });
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+
+    const { result } = renderHook(() => useResizableWidth(DETAIL_PANE_WIDTH));
+    const handle = document.createElement("div");
+    document.body.appendChild(handle);
+    try {
+      act(() => {
+        result.current.onResizeStart({
+          button: 0,
+          detail: 1,
+          pointerId: 31,
+          clientX: 800,
+          currentTarget: handle,
+          preventDefault() {},
+        } as unknown as import("react").PointerEvent);
+      });
+
+      setTimeoutSpy.mockClear();
+      // 同帧连发 10 次高频 pointermove，仅排 1 次 rAF、零 setTimeout
+      act(() => {
+        for (let i = 1; i <= 10; i++) {
+          document.dispatchEvent(new PointerEvent("pointermove", { clientX: 800 - i * 10, pointerId: 31 }));
+        }
+      });
+      expect(rafSpy).toHaveBeenCalledTimes(1);
+      expect(setTimeoutSpy).not.toHaveBeenCalled();
+      expect(result.current.width).toBe(440);
+
+      // rAF 执行后一次性应用最新 clientX (700 -> +100 => 540)
+      act(() => {
+        const pending = rafQueue.splice(0);
+        for (const item of pending) item.cb(16);
+      });
+      expect(result.current.width).toBe(540);
+      expect(setTimeoutSpy).not.toHaveBeenCalled();
+
+      // 未等到下一帧即松手：应取消未执行的 rAF 并立即 flush 最终宽度与 localStorage
+      act(() => {
+        document.dispatchEvent(new PointerEvent("pointermove", { clientX: 650, pointerId: 31 }));
+        document.dispatchEvent(new PointerEvent("pointerup", { clientX: 650, pointerId: 31 }));
+      });
+      expect(cancelRafSpy).toHaveBeenCalledTimes(1);
+      expect(result.current.width).toBe(590);
+      expect(localStorage.getItem(DETAIL_PANE_WIDTH.storageKey)).toBe("590");
+    } finally {
+      handle.remove();
+    }
+  });
+
+  test("A1: 跨 Tab storage 事件空闲态同步宽度，拖拽中忽略且非法值不污染", () => {
+    const { result } = renderHook(() => useResizableWidth(DETAIL_PANE_WIDTH));
+    expect(result.current.width).toBe(440);
+
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent("storage", { key: DETAIL_PANE_WIDTH.storageKey, newValue: "580" }),
+      );
+    });
+    expect(result.current.width).toBe(580);
+
+    // 非法值与无关 key 忽略
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent("storage", { key: DETAIL_PANE_WIDTH.storageKey, newValue: "not-a-number" }),
+      );
+      window.dispatchEvent(new StorageEvent("storage", { key: "other_key", newValue: "400" }));
+    });
+    expect(result.current.width).toBe(580);
+
+    // 拖拽中忽略跨 Tab storage 写入
+    const handle = document.createElement("div");
+    document.body.appendChild(handle);
+    try {
+      act(() => {
+        result.current.onResizeStart({
+          button: 0,
+          detail: 1,
+          pointerId: 41,
+          clientX: 700,
+          currentTarget: handle,
+          preventDefault() {},
+        } as unknown as import("react").PointerEvent);
+      });
+      act(() => {
+        window.dispatchEvent(
+          new StorageEvent("storage", { key: DETAIL_PANE_WIDTH.storageKey, newValue: "460" }),
+        );
+      });
+      expect(result.current.width).toBe(580);
+      act(() => {
+        document.dispatchEvent(new PointerEvent("pointerup", { clientX: 700, pointerId: 41 }));
+      });
+    } finally {
+      handle.remove();
+    }
+
+    // 清空 storage 项恢复默认宽度
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent("storage", { key: DETAIL_PANE_WIDTH.storageKey, newValue: null }),
+      );
+    });
+    expect(result.current.width).toBe(440);
+  });
+
+  test("A1: useDetailPaneState 接收显式 sidebarWidth 时直传 paneWidth.sidebarWidth 且不因 liveWidths 二次重渲", () => {
+    const prevInnerWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true, writable: true });
+    let renderCount = 0;
+    try {
+      const { result } = renderHook(() => {
+        renderCount += 1;
+        const sidebar = useSidebarWidth();
+        const pane = useDetailPaneState({
+          isWideViewport: true,
+          readInitialOpen: () => true,
+          writeOpen: () => {},
+          widthConfig: DETAIL_PANE_WIDTH,
+          sidebarWidth: sidebar.width,
+          sidebarCollapsed: false,
+        });
+        return { sidebar, pane };
+      });
+
+      expect(result.current.pane.paneWidth.sidebarWidth).toBe(268);
+      const countBefore = renderCount;
+      act(() => {
+        result.current.sidebar.onResizeKeyDown({
+          key: "ArrowRight",
+          shiftKey: true,
+          preventDefault() {},
+        } as unknown as import("react").KeyboardEvent);
+      });
+      expect(result.current.sidebar.width).toBe(332);
+      expect(result.current.pane.paneWidth.sidebarWidth).toBe(332);
+      // 仅发生 1 次由 sidebar state 触发的渲染，不会再由 liveWidths 订阅引起第 2 次级联重渲
+      expect(renderCount - countBefore).toBe(1);
+    } finally {
+      Object.defineProperty(window, "innerWidth", { value: prevInnerWidth, configurable: true, writable: true });
+    }
+  });
 });

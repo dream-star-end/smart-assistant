@@ -45,6 +45,8 @@ export function CodeBlock({
   lineCount?: number;
 }) {
   const ref = useRef<HTMLElement>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
   const [copied, setCopied] = useState(false);
   const [wrap, setWrap] = useState(readCodeWrap);
   const canCollapse = !live && lineCount > CODE_COLLAPSE_LINES;
@@ -53,17 +55,47 @@ export function CodeBlock({
   const toast = useToast();
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     const onWrap = (e: Event) => setWrap(!!(e as CustomEvent<boolean>).detail);
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === null) {
+        setWrap(false);
+        return;
+      }
+      if (e.key !== WRAP_KEY) return;
+      setWrap(e.newValue === "1");
+    };
     window.addEventListener(WRAP_EVENT, onWrap);
-    return () => window.removeEventListener(WRAP_EVENT, onWrap);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(WRAP_EVENT, onWrap);
+      window.removeEventListener("storage", onStorage);
+    };
   }, []);
 
   const copy = async () => {
     const text = ref.current?.textContent ?? "";
     try {
       await navigator.clipboard.writeText(text);
+      if (!mountedRef.current) return;
       setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1500);
     } catch {
       // 不再静默吞掉:用户得知道复制没成功(无 Provider 的子树里 useToast 是 no-op,不会抛)。
       toast(COPY_FAILED_TOAST, "error");

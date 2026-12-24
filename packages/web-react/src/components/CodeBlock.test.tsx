@@ -117,3 +117,51 @@ test('长代码块横向滚动时左侧行号列固定（sticky left-0 bg-code�
   const gutter = screen.getByTestId('codeblock-line-numbers')
   expect(gutter).toHaveClass('sticky', 'left-0', 'bg-code')
 })
+
+test('A6: 复制状态定时器连点重置且卸载时清理，避免悬空回调', async () => {
+  vi.useFakeTimers()
+  try {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const clearSpy = vi.spyOn(globalThis, 'clearTimeout')
+    const { unmount } = render(<CodeBlock language="ts">const a = 1;</CodeBlock>)
+    const copyBtn = screen.getByRole('button', { name: '复制' })
+
+    fireEvent.click(copyBtn)
+    await vi.waitFor(() => expect(copyBtn).toHaveTextContent('已复制'))
+
+    // 1000ms 后再次点击，应清理前一个定时器并从此刻重新计时 1500ms
+    await vi.advanceTimersByTimeAsync(1000)
+    fireEvent.click(copyBtn)
+    await Promise.resolve()
+    expect(clearSpy).toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(copyBtn).toHaveTextContent('已复制')
+
+    // 卸载前应清理尚未到期的定时器
+    const clearsBeforeUnmount = clearSpy.mock.calls.length
+    unmount()
+    expect(clearSpy.mock.calls.length).toBeGreaterThan(clearsBeforeUnmount)
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  }
+})
+
+test('A6: 跨 Tab storage 事件同步 oc_v5_code_wrap 换行状态', () => {
+  render(<CodeBlock language="ts">const a = 1;</CodeBlock>)
+  const pre = document.querySelector('pre')!
+  const toggle = screen.getByRole('button', { name: '换行' })
+  expect(pre.className).not.toContain('whitespace-pre-wrap')
+  expect(toggle).toHaveAttribute('aria-pressed', 'false')
+
+  fireEvent(window, new StorageEvent('storage', { key: 'oc_v5_code_wrap', newValue: '1' }))
+  expect(pre.className).toContain('whitespace-pre-wrap')
+  expect(toggle).toHaveAttribute('aria-pressed', 'true')
+
+  fireEvent(window, new StorageEvent('storage', { key: 'oc_v5_code_wrap', newValue: '0' }))
+  expect(pre.className).not.toContain('whitespace-pre-wrap')
+  expect(toggle).toHaveAttribute('aria-pressed', 'false')
+})

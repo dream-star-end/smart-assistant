@@ -133,5 +133,31 @@ describe("DeferredPayloadQueue", () => {
     expect(queue.peek("same")).toBe("fresh identity");
     queue.cancelAll();
     expect(queue.peek("same")).toBeNull();
+    expect(queue.cachedBytes).toBe(0);
+  });
+
+  test("evicts oldest cached payloads in FIFO order when total estimated bytes exceed maxCompletedBytes", async () => {
+    // 100 UTF-16 chars => ~200 bytes; cap at 450 bytes fits 2 entries, evicting oldest on 3rd.
+    const queue = new DeferredPayloadQueue<string>(2, 500, 450);
+    const s1 = "a".repeat(100);
+    const s2 = "b".repeat(100);
+    const s3 = "c".repeat(100);
+    await queue.request("k1", async () => s1);
+    await queue.request("k2", async () => s2);
+    expect(queue.peek("k1")).toBe(s1);
+    expect(queue.peek("k2")).toBe(s2);
+    expect(queue.cachedBytes).toBe(400);
+
+    await queue.request("k3", async () => s3);
+    expect(queue.peek("k1")).toBeNull();
+    expect(queue.peek("k2")).toBe(s2);
+    expect(queue.peek("k3")).toBe(s3);
+    expect(queue.cachedBytes).toBe(400);
+
+    // A single payload larger than maxCompletedBytes is returned to callers without being retained
+    const huge = "z".repeat(300);
+    await expect(queue.request("huge", async () => huge)).resolves.toBe(huge);
+    expect(queue.peek("huge")).toBeNull();
+    expect(queue.cachedBytes).toBe(400);
   });
 });

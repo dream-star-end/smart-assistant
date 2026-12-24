@@ -45,6 +45,7 @@ import { nativeWindowOptions, resolveThemeModeFromColor } from './desktop-chrome
 import {
   buildProductDropBridgeScript,
   classifyDroppedLocalPath,
+  describeDroppedFileError,
   forwardDroppedLocalFile,
 } from './desktop-drop.mjs'
 import {
@@ -60,7 +61,15 @@ import {
   shouldReleaseNotificationOnClose,
 } from './download-notify.mjs'
 import { installTarget } from './install-target.mjs'
-import { DEFAULT_DESKTOP_SETTINGS, DesktopSettingsStore, installTargetPatch } from './desktop-settings.mjs'
+import {
+  DEFAULT_DESKTOP_SETTINGS,
+  DEFAULT_ZOOM_FACTOR,
+  DesktopSettingsStore,
+  ZOOM_FACTOR_MAX,
+  ZOOM_FACTOR_MIN,
+  installTargetPatch,
+  normalizeZoomFactor,
+} from './desktop-settings.mjs'
 import {
   createDesktopTray,
   hideWindowForTray,
@@ -208,7 +217,9 @@ import {
   recoverWindowToWorkAreas,
 } from './window-state.mjs'
 import {
+  DOWNLOAD_PROGRESS_THROTTLE_MS,
   applyWindowsAppearance,
+  createDownloadProgressThrottle,
   handleDesktopShortcut,
   installJumpList,
   parseLaunchIntent,
@@ -222,9 +233,10 @@ const SHELL_PARTITION = 'openclaude-v5-shell-v1'
 const SMOKE_TIMEOUT_MS = 40_000
 // limit-registered: desktop.auth.native_web_session_max_attempts
 const NATIVE_WEB_SESSION_MAX_ATTEMPTS = 2
-const ZOOM_MIN = 0.5
-const ZOOM_MAX = 3
+const ZOOM_MIN = ZOOM_FACTOR_MIN
+const ZOOM_MAX = ZOOM_FACTOR_MAX
 const ZOOM_STEP = 0.1
+const ZOOM_PERSIST_DEBOUNCE_MS = 250
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const SHELL_PRELOAD_PATH = path.join(__dirname, 'shell-preload.cjs')
 const LOCAL_PRELOAD_PATH = path.join(__dirname, 'local-preload.cjs')
@@ -1720,6 +1732,16 @@ const configuredShellSessions = new WeakSet()
 const protocolSessions = new WeakSet()
 const downloads = new DownloadRegistry()
 const activeDownloadProgress = new Map()
+const downloadProgressThrottle = createDownloadProgressThrottle(
+  () => {
+    updateTaskbarProgress()
+    pushShellState()
+  },
+  { intervalMs: DOWNLOAD_PROGRESS_THROTTLE_MS },
+)
+let lastMenuSyncKey = null
+let zoomPersistTimer = null
+let pendingZoomPersist = null
 const productState = {
   loading: false,
   network: 'unknown',
@@ -1992,7 +2014,21 @@ function handleNavigation(webContents, windowKind, targetUrl, event, appOrigin) 
       void classifyDroppedLocalPath(localPath)
         .then((dropped) => {
           if (dropped.kind === 'directory') void openDroppedFolder(dropped.path)
-          else if (dropped.kind === 'file') void forwardDroppedLocalFile(dropped.path, webContents)
+          else if (dropped.kind === 'file') {
+            void forwardDroppedLocalFile(dropped.path, webContents)
+              .then((result) => {
+                const notice = describeDroppedFileError(result)
+                if (notice && isAlive(mainWindow)) {
+                  void showMessage(mainWindow, {
+                    type: 'info',
+                    title: notice.title,
+                    message: notice.message,
+                    detail: notice.detail,
+                  })
+                }
+              })
+              .catch(() => {})
+          }
         })
         .catch(() => {})
     } catch {
@@ -2194,15 +2230,17 @@ function installDownloadPolicy(desktopSession, appOrigin) {
       receivedBytes: 0,
       totalBytes: item.getTotalBytes(),
     })
-    updateTaskbarProgress()
-    pushShellState()
+    downloadProgressThrottle.flush()
     item.on('updated', (_updateEvent, state) => {
       const receivedBytes = item.getReceivedBytes()
       const totalBytes = item.getTotalBytes()
       downloads.update(id, { receivedBytes, totalBytes })
       activeDownloadProgress.set(id, { state, receivedBytes, totalBytes })
-      updateTaskbarProgress()
-      pushShellState()
+      if (state === 'interrupted') {
+        downloadProgressThrottle.flush()
+      } else {
+        downloadProgressThrottle.schedule()
+      }
     })
     item.once('done', (_doneEvent, state) => {
       if (state === 'completed') {
@@ -2234,8 +2272,7 @@ function installDownloadPolicy(desktopSession, appOrigin) {
         downloads.fail(id, state === 'cancelled' ? 'cancelled' : 'interrupted')
       }
       activeDownloadProgress.delete(id)
-      updateTaskbarProgress()
-      pushShellState()
+      downloadProgressThrottle.flush()
     })
   })
 }
@@ -2275,7 +2312,7 @@ function navigationSnapshot() {
   }
 }
 
-function shellStateSnapshot() {
+function shellStateSnapshot(navigation = navigationSnapshot()) {
   const dark = nativeTheme.shouldUseDarkColors === true
   let zoomFactor = 1
   try {
@@ -2286,7 +2323,7 @@ function shellStateSnapshot() {
     zoomFactor = 1
   }
   return {
-    navigation: navigationSnapshot(),
+    navigation,
     loading: { active: productState.loading },
     network: productState.network,
     theme: {
@@ -2320,10 +2357,11 @@ function shellStateSnapshot() {
 }
 
 function pushShellState() {
-  refreshApplicationMenuEnabled()
+  const navigation = navigationSnapshot()
+  refreshApplicationMenuEnabled(navigation)
   const shellWebContents = shellView?.webContents
   if (!shellReady || !shellWebContents || shellWebContents.isDestroyed()) return
-  shellWebContents.send(IPC_CHANNELS.state, shellStateSnapshot())
+  shellWebContents.send(IPC_CHANNELS.state, shellStateSnapshot(navigation))
 }
 
 function layoutViews() {
@@ -2339,6 +2377,10 @@ function setShellMode(nextMode, { focusProductOnToolbar = false } = {}) {
   const normalized = normalizeShellMode(nextMode)
   shellMode = normalized
 
+  if (downloadProgressThrottle.hasPending()) {
+    downloadProgressThrottle.cancel()
+    updateTaskbarProgress()
+  }
   productView?.setVisible(shouldShowProduct(normalized))
   layoutViews()
   if (isModalShellMode(normalized)) {
@@ -2412,7 +2454,7 @@ function goForward() {
   return true
 }
 
-function reloadProduct() {
+function reloadProduct({ ignoreCache = false } = {}) {
   if (!productWebContents || productWebContents.isDestroyed()) return false
   if (productState.error && productState.loading) return false
   if (!canFocusProduct(shellMode)) focusShell()
@@ -2422,7 +2464,11 @@ function reloadProduct() {
     return true
   }
   markProductLoading()
-  productWebContents.reload()
+  if (ignoreCache && typeof productWebContents.reloadIgnoringCache === 'function') {
+    productWebContents.reloadIgnoringCache()
+  } else {
+    productWebContents.reload()
+  }
   focusForShellMode()
   return true
 }
@@ -2435,10 +2481,57 @@ function homeProduct() {
   return true
 }
 
-function setProductZoom(nextFactor) {
+function flushPendingZoomPersist() {
+  if (zoomPersistTimer) {
+    clearTimeout(zoomPersistTimer)
+    zoomPersistTimer = null
+  }
+  const pending = pendingZoomPersist
+  pendingZoomPersist = null
+  if (!pending || smokeTest || !desktopSettingsStore) return
+  void desktopSettingsStore.setZoomFactor(pending.zoomFactor, pending.profileId).catch(() => {})
+}
+
+function scheduleZoomPersist(profileId, zoomFactor, { immediate = false } = {}) {
+  if (smokeTest || !desktopSettingsStore || !profileId) return
+  pendingZoomPersist = { profileId, zoomFactor }
+  if (immediate) {
+    flushPendingZoomPersist()
+    return
+  }
+  if (zoomPersistTimer) clearTimeout(zoomPersistTimer)
+  zoomPersistTimer = setTimeout(() => {
+    flushPendingZoomPersist()
+  }, ZOOM_PERSIST_DEBOUNCE_MS)
+  zoomPersistTimer.unref?.()
+}
+
+function persistedZoomFactorForActiveProfile() {
+  const profileId = profileOriginRegistry.activeProfileId
+  if (pendingZoomPersist && pendingZoomPersist.profileId === profileId) {
+    return pendingZoomPersist.zoomFactor
+  }
+  return normalizeZoomFactor(desktopSettingsStore?.getZoomFactorForProfile(profileId))
+}
+
+function applyPersistedProductZoom(webContents, { isSmoke = false } = {}) {
+  if (isSmoke || !webContents || webContents.isDestroyed()) return DEFAULT_ZOOM_FACTOR
+  const factor = persistedZoomFactorForActiveProfile()
+  try {
+    webContents.setZoomFactor(factor)
+  } catch {
+    /* best effort */
+  }
+  return factor
+}
+
+function setProductZoom(nextFactor, { immediate = false } = {}) {
   if (!productWebContents || productWebContents.isDestroyed()) return false
-  const normalized = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Number(nextFactor.toFixed(2))))
+  const normalized = normalizeZoomFactor(nextFactor)
   productWebContents.setZoomFactor(normalized)
+  scheduleZoomPersist(profileOriginRegistry.activeProfileId, normalized, {
+    immediate: immediate || normalized === DEFAULT_ZOOM_FACTOR,
+  })
   pushShellState()
   focusForShellMode()
   return true
@@ -2558,11 +2651,11 @@ function menuActions() {
   return {
     back: goBack,
     forward: goForward,
-    reload: reloadProduct,
+    reload: () => reloadProduct(),
     home: homeProduct,
     zoomIn: () => adjustProductZoom(ZOOM_STEP),
     zoomOut: () => adjustProductZoom(-ZOOM_STEP),
-    zoomReset: () => setProductZoom(1),
+    zoomReset: () => setProductZoom(DEFAULT_ZOOM_FACTOR, { immediate: true }),
     openDownloads: openDownloadsPanel,
     openDownloadsFolder,
     openLocalSettings: () => openLocalHostWindow(),
@@ -2587,23 +2680,33 @@ function menuActions() {
   }
 }
 
-function refreshApplicationMenuEnabled() {
-  if (!applicationMenu) return
-  applyNavigationEnabled(applicationMenu, navigationSnapshot())
+function menuSyncKey(navigation) {
+  return `${shellMode}:${navigation?.canGoBack === true}:${navigation?.canGoForward === true}`
+}
+
+function refreshApplicationMenuEnabled(navigation = navigationSnapshot(), { force = false } = {}) {
+  if (!applicationMenu) return false
+  const nextKey = menuSyncKey(navigation)
+  if (!force && nextKey === lastMenuSyncKey) return false
+  lastMenuSyncKey = nextKey
+  applyNavigationEnabled(applicationMenu, navigation)
+  return true
 }
 
 function installApplicationMenu() {
+  const navigation = navigationSnapshot()
   applicationMenu = Menu.buildFromTemplate(
     buildApplicationMenuTemplate({
       platform: process.platform,
       actions: menuActions(),
-      navigation: navigationSnapshot(),
+      navigation,
       settings: { autoLaunch: desktopSettingsStore?.autoLaunch === true },
       recentWorkspaces: desktopSettingsStore?.recentWorkspaces || [],
       update: latestUpdateState,
       updateDownload: updateDownloader?.getState?.() ?? null,
     }),
   )
+  lastMenuSyncKey = menuSyncKey(navigation)
   Menu.setApplicationMenu(applicationMenu)
 }
 
@@ -2617,10 +2720,11 @@ function desktopActions(source = 'product') {
       openMainSettings: openProductSettings,
       openSettings: openSettingsPanel,
     } : {}),
-    reload: reloadProduct,
+    reload: () => reloadProduct(),
+    reloadIgnoringCache: () => reloadProduct({ ignoreCache: true }),
     zoomIn: () => adjustProductZoom(ZOOM_STEP),
     zoomOut: () => adjustProductZoom(-ZOOM_STEP),
-    zoomReset: () => setProductZoom(1),
+    zoomReset: () => setProductZoom(DEFAULT_ZOOM_FACTOR, { immediate: true }),
   }
 }
 
@@ -2773,6 +2877,13 @@ function installProductEvents(webContents, { appOrigin, isSmoke }) {
 
   const current = () => productWebContents === webContents && !webContents.isDestroyed()
   let failedNavigation = false
+  let initialZoomRestored = false
+  webContents.on('dom-ready', () => {
+    if (!current() || initialZoomRestored) return
+    initialZoomRestored = true
+    applyPersistedProductZoom(webContents, { isSmoke })
+    pushShellState()
+  })
   webContents.on('did-start-loading', () => {
     if (!current()) return
     failedNavigation = false
@@ -3022,6 +3133,7 @@ async function createMainWindow({ startUrl, appOrigin, isSmoke = false } = {}) {
   productView = localProductView
   shellView = localShellView
   productWebContents = localProductView.webContents
+  applyPersistedProductZoom(localProductView.webContents, { isSmoke })
 
   const shellSession = localShellView.webContents.session
   ensureShellProtocol(shellSession)
@@ -3843,6 +3955,7 @@ async function swapProductViewForActiveProfile() {
   mainWindow.contentView.addChildView(nextView, 0)
   productView = nextView
   productWebContents = nextView.webContents
+  applyPersistedProductZoom(nextView.webContents, { isSmoke: false })
 
   if (oldView && oldView !== nextView) {
     try {
@@ -3883,6 +3996,8 @@ async function activateProfile(profileId) {
   closeAuxiliaryWindows({ includeLocalHost: true })
   downloads.clear()
   activeDownloadProgress.clear()
+  downloadProgressThrottle.cancel()
+  flushPendingZoomPersist()
   updateTaskbarProgress()
   await localLogin.clear()
   // Stop the old process before changing its origin. No pending approval,
@@ -4465,7 +4580,7 @@ if (!hasSingleInstanceLock) {
             assert.equal(installTarget.origin, process.env.CLARVY_SMOKE_EXPECT_ORIGIN)
           }
           const { runPilotSmoke } = await import('./pilot/smoke.mjs')
-          await runPilotSmoke({ app, BrowserWindow, screen, ipcMain, powerMonitor, session, safeStorage })
+          await runPilotSmoke({ app, BrowserWindow, screen, ipcMain, powerMonitor, session, safeStorage, nativeTheme })
         } catch (error) {
           await writeSmokeFailureReport('smoke', error)
           console.error('[desktop] Pilot smoke failed:', error)
@@ -4478,7 +4593,7 @@ if (!hasSingleInstanceLock) {
       }
       if (process.platform === 'win32' || process.platform === 'darwin') {
         pilot = createPilotController(
-          { BrowserWindow, screen, ipcMain, dialog, powerMonitor, globalShortcut, session, safeStorage, desktopCapturer },
+          { BrowserWindow, screen, ipcMain, dialog, powerMonitor, globalShortcut, session, safeStorage, desktopCapturer, nativeTheme },
           {
             getRoot: localAccountRoot,
             getAuth: async () => {
@@ -4732,6 +4847,8 @@ function installLocalAgentHost(prevalidatedRoots = null) {
 
 app.on('before-quit', (event) => {
   isQuitting = true
+  downloadProgressThrottle.cancel()
+  flushPendingZoomPersist()
   if (periodicUpdateTimer) {
     clearInterval(periodicUpdateTimer)
     periodicUpdateTimer = null

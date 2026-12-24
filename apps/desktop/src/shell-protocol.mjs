@@ -21,6 +21,25 @@ export const SHELL_CSP = [
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const DEFAULT_ROOT_DIRECTORY = path.join(__dirname, 'shell')
+const assetCacheByRoot = new Map()
+
+function getRootAssetCache(rootDirectory) {
+  const normalizedRoot = path.resolve(rootDirectory)
+  let rootCache = assetCacheByRoot.get(normalizedRoot)
+  if (!rootCache) {
+    rootCache = new Map()
+    assetCacheByRoot.set(normalizedRoot, rootCache)
+  }
+  return rootCache
+}
+
+export function clearShellAssetCache(rootDirectory) {
+  if (rootDirectory === undefined) {
+    assetCacheByRoot.clear()
+    return
+  }
+  assetCacheByRoot.delete(path.resolve(rootDirectory))
+}
 const ASSETS = new Map([
   ['/', Object.freeze({ filename: 'index.html', mime: 'text/html; charset=utf-8' })],
   ['/index.html', Object.freeze({ filename: 'index.html', mime: 'text/html; charset=utf-8' })],
@@ -159,7 +178,7 @@ export function resolveShellAsset(requestUrl, { allowSmoke = false } = {}) {
 
 export async function createShellResponse(
   request,
-  { rootDirectory = DEFAULT_ROOT_DIRECTORY, allowSmoke = false } = {},
+  { rootDirectory = DEFAULT_ROOT_DIRECTORY, allowSmoke = false, readFileImpl = readFile } = {},
 ) {
   if (!request || request.method !== 'GET') {
     return plainResponse(405, 'Method Not Allowed', { Allow: 'GET' })
@@ -169,7 +188,13 @@ export async function createShellResponse(
   if (!asset) return plainResponse(404, 'Not Found')
 
   try {
-    const contents = await readFile(path.join(rootDirectory, asset.filename))
+    const rootCache = getRootAssetCache(rootDirectory)
+    let contents = rootCache.get(asset.filename)
+    if (!contents) {
+      const raw = await readFileImpl(path.join(rootDirectory, asset.filename))
+      contents = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
+      rootCache.set(asset.filename, contents)
+    }
     return new Response(contents, {
       status: 200,
       headers: {

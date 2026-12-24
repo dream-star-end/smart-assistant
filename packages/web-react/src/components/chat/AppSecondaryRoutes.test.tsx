@@ -167,7 +167,14 @@ function makeViews(overrides?: Partial<AppRouterViews>): AppRouterViews {
       </WorkspacePageShell>
     )) as unknown as AppRouterViews["OrgWorkspaceView"],
     ProjectHome: Stub,
-    InspectorPanel: (() => <div data-testid="stub-inspector-panel">inspector</div>) as unknown as AppRouterViews["InspectorPanel"],
+    InspectorPanel: (({ sidebarWidth }: { sidebarWidth?: number }) => (
+      <div
+        data-testid="stub-inspector-panel"
+        data-sidebar-width={sidebarWidth !== undefined ? String(sidebarWidth) : ""}
+      >
+        inspector
+      </div>
+    )) as unknown as AppRouterViews["InspectorPanel"],
     InspectorPanelContent: (() => <div data-testid="stub-inspector-content">sheet</div>) as unknown as AppRouterViews["InspectorPanelContent"],
     QuickAskWindow: Stub,
     ImageAnnotationEditor: Stub,
@@ -441,6 +448,7 @@ describe("AppSecondaryRoutes 跨切片契约与 B-P1-4", () => {
         resizing: false,
         min: 320,
         max: 960,
+        sidebarWidth: 280,
         onResizeStart: vi.fn(),
         onResizeKeyDown: vi.fn(),
       } as unknown as AppDetailInspectorPaneProps["paneWidth"],
@@ -456,7 +464,8 @@ describe("AppSecondaryRoutes 跨切片契约与 B-P1-4", () => {
       "data-source-url",
       "http://localhost:3000/",
     );
-    // 原 InspectorPanel 隐藏保活不卸载
+    // 原 InspectorPanel 隐藏保活不卸载，且直传 sidebarWidth 避免 DOM 测量回流
+    expect(screen.getByTestId("stub-inspector-panel")).toHaveAttribute("data-sidebar-width", "280");
     expect(screen.getByTestId("stub-inspector-panel").parentElement).toHaveClass("hidden");
 
     cleanup();

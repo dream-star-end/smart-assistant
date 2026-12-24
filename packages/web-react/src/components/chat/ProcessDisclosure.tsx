@@ -221,7 +221,63 @@ export function ProcessDisclosure<T>({
   const lastFrameAt = activity?.lastFrameAt ?? null;
   const turnStartedAt = startedAt ?? bounds?.startedAt ?? null;
   const turnEndedAt = bounds?.endedAt ?? null;
-  const messages = sections.flatMap((section) => section.messages);
+
+  // 缓存已封口前序段（sections[0..-2]）的消息与工具签名，活跃流式帧仅增量拼接末段。
+  const sealedCount = Math.max(0, sections.length - 1);
+  let sealedPrefixSig = `${sealedCount}`;
+  for (let i = 0; i < sealedCount; i += 1) {
+    const sec = sections[i]!;
+    const lastMsg = sec.messages[sec.messages.length - 1];
+    sealedPrefixSig += `|${sec.key}:${sec.messages.length}:${lastMsg?.id ?? ""}:${lastMsg?._completed ? 1 : 0}:${lastMsg?.error || lastMsg?._isError || lastMsg?._errorCode ? 1 : 0}`;
+  }
+  const sealedCacheRef = useRef<{
+    sig: string;
+    messages: ChatMessage[];
+    toolRows: ChatMessage[];
+    toolSig: string;
+    firstRow: ChatMessage | undefined;
+  } | null>(null);
+  if (sealedCacheRef.current?.sig !== sealedPrefixSig) {
+    const sealedMessages: ChatMessage[] = [];
+    const sealedToolRows: ChatMessage[] = [];
+    const toolSigParts: string[] = [];
+    let firstRow: ChatMessage | undefined;
+    for (let i = 0; i < sealedCount; i += 1) {
+      const sec = sections[i]!;
+      for (let j = 0; j < sec.messages.length; j += 1) {
+        sealedMessages.push(sec.messages[j]!);
+      }
+      for (let j = 0; j < sec.items.length; j += 1) {
+        const rows = messagesOf(sec.items[j]!);
+        for (let k = 0; k < rows.length; k += 1) {
+          const row = rows[k]!;
+          if (!firstRow) firstRow = row;
+          if (row.role === "tool") {
+            sealedToolRows.push(row);
+            toolSigParts.push(
+              `${row.id}:${row._completed ? 1 : 0}:${row.error || row._isError || row._errorCode ? 1 : 0}:${row.output?.length ?? 0}:${row.partialJson?.length ?? 0}`,
+            );
+          }
+        }
+      }
+    }
+    sealedCacheRef.current = {
+      sig: sealedPrefixSig,
+      messages: sealedMessages,
+      toolRows: sealedToolRows,
+      toolSig: toolSigParts.join(","),
+      firstRow,
+    };
+  }
+  const sealedCache = sealedCacheRef.current;
+  const tailSection = sections.length > 0 ? sections[sections.length - 1] : undefined;
+  const messages =
+    sealedCache.messages.length === 0
+      ? (tailSection?.messages ?? [])
+      : tailSection && tailSection.messages.length > 0
+        ? [...sealedCache.messages, ...tailSection.messages]
+        : sealedCache.messages;
+
   // OCV5-367: 每一步的耗时(自上一步结束到本步结束)。按值签名缓存,数值不变时 Map 引用不变,
   // 步骤行(在 memo 边界之下读 context)不会被每一帧无谓重渲。
   const computedTimings = computeStepTimings(messages, { turnStartedAt, turnEndedAt, active });
@@ -241,8 +297,49 @@ export function ProcessDisclosure<T>({
   // 详情面板入口(OCV5-370 / OCV5-844):本轮改过文件 → 常显「改动 N 个文件」,点开面板的产出页;
   // 不再在完成行右侧挂打开「过程」Tab 的图标(单步全文按需从展开后的工具卡进入)。
   const openPane = useArtifactInspect().openPane;
-  const processRows = openPane ? sections.flatMap((section) => section.items.flatMap((item) => messagesOf(item))) : [];
-  const changedFiles = openPane ? toolChangedFileCount(processRows) : 0;
+  const changedFilesCacheRef = useRef<{
+    sig: string;
+    count: number;
+    firstRow: ChatMessage | undefined;
+  } | null>(null);
+  let changedFiles = 0;
+  let firstProcessRow: ChatMessage | undefined;
+  if (openPane) {
+    const tailToolRows: ChatMessage[] = [];
+    const tailToolSigParts: string[] = [];
+    let tailFirstRow = sealedCache.firstRow;
+    if (tailSection) {
+      for (let j = 0; j < tailSection.items.length; j += 1) {
+        const rows = messagesOf(tailSection.items[j]!);
+        for (let k = 0; k < rows.length; k += 1) {
+          const row = rows[k]!;
+          if (!tailFirstRow) tailFirstRow = row;
+          if (row.role === "tool") {
+            tailToolRows.push(row);
+            tailToolSigParts.push(
+              `${row.id}:${row._completed ? 1 : 0}:${row.error || row._isError || row._errorCode ? 1 : 0}:${row.output?.length ?? 0}:${row.partialJson?.length ?? 0}`,
+            );
+          }
+        }
+      }
+    }
+    const changedSig = `${sealedCache.toolSig}|${tailToolSigParts.join(",")}`;
+    if (changedFilesCacheRef.current?.sig !== changedSig) {
+      const allToolRows =
+        tailToolRows.length === 0
+          ? sealedCache.toolRows
+          : sealedCache.toolRows.length === 0
+            ? tailToolRows
+            : [...sealedCache.toolRows, ...tailToolRows];
+      changedFilesCacheRef.current = {
+        sig: changedSig,
+        count: toolChangedFileCount(allToolRows),
+        firstRow: tailFirstRow,
+      };
+    }
+    changedFiles = changedFilesCacheRef.current.count;
+    firstProcessRow = changedFilesCacheRef.current.firstRow;
+  }
   const elapsedValid = active && typeof startedAt === "number" && Number.isFinite(startedAt) && startedAt > 0;
   // 长步骤 / 步骤间隙的活性信号。当前段是叙述(中途说明)时原本不挂任何动效——流式文字本身就是信号;
   // 但文字写完后模型可能还要想很久、或下一条命令还没到,整屏就没有任何「还在干活」的迹象,
@@ -374,7 +471,7 @@ export function ProcessDisclosure<T>({
           data-testid="process-pane-changes"
           className="group/changes oc-btn-tactile ml-auto inline-flex shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11"
           title="在工作台查看这一轮的产出"
-          onClick={() => openPane("outputs", processRows[0])}
+          onClick={() => openPane("outputs", firstProcessRow)}
         >
           <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-border/80 bg-surface/90 px-2.5 text-caption font-medium text-muted transition-colors group-hover/changes:border-border-strong group-hover/changes:bg-hover group-hover/changes:text-fg">
             <Pencil size={11} strokeWidth={1.65} aria-hidden className="text-accent" />

@@ -902,14 +902,84 @@ export function initializeShell() {
     return '正在下载'
   }
 
-  function createDownloadItem(download) {
-    if (!download || typeof download !== 'object') return null
-    if (typeof download.id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(download.id)) return null
+  const downloadItemNodes = new Map()
+  let lastRenderedDownloadIds = []
 
+  function validDownloadEntry(download) {
+    return (
+      !!download &&
+      typeof download === 'object' &&
+      typeof download.id === 'string' &&
+      /^[A-Za-z0-9_-]{1,128}$/.test(download.id)
+    )
+  }
+
+  function updateDownloadItemRecord(record, download) {
+    const nextState = typeof download.state === 'string' ? download.state : 'progressing'
+    if (record.item.dataset.state !== nextState) {
+      record.item.dataset.state = nextState
+    }
+
+    const nextName =
+      typeof download.name === 'string' && download.name ? download.name.slice(0, 240) : '下载文件'
+    if (record.nameEl.textContent !== nextName) {
+      record.nameEl.textContent = nextName
+      record.nameEl.title = nextName
+    }
+
+    const nextStatus = downloadStatus(download)
+    if (record.statusEl.textContent !== nextStatus) {
+      record.statusEl.textContent = nextStatus
+    }
+
+    if (nextState === 'progressing') {
+      if (!record.progressEl) {
+        const progress = document.createElement('progress')
+        progress.max = 1
+        if (typeof record.metaEl.prepend === 'function') record.metaEl.prepend(progress)
+        else record.metaEl.append(progress)
+        record.progressEl = progress
+      }
+      if (typeof download.progress === 'number' && Number.isFinite(download.progress)) {
+        const clamped = Math.min(1, Math.max(0, download.progress))
+        if (record.progressEl.value !== clamped) record.progressEl.value = clamped
+      } else {
+        record.progressEl.removeAttribute?.('value')
+      }
+      const progressLabel = `${nextName} 下载进度`
+      if (record.progressEl.getAttribute?.('aria-label') !== progressLabel) {
+        record.progressEl.setAttribute('aria-label', progressLabel)
+      }
+    } else if (record.progressEl) {
+      record.progressEl.remove?.()
+      record.progressEl = null
+    }
+
+    const shouldShowButton = download.canShow === true && nextState === 'completed'
+    if (shouldShowButton) {
+      if (!record.showButtonEl) {
+        const showButton = document.createElement('button')
+        showButton.className = 'show-download-button'
+        showButton.type = 'button'
+        showButton.textContent = '显示位置'
+        showButton.addEventListener('click', () => send('show-download', { id: download.id }))
+        record.item.append(showButton)
+        record.showButtonEl = showButton
+      }
+      const buttonLabel = `在文件夹中显示 ${nextName}`
+      if (record.showButtonEl.getAttribute?.('aria-label') !== buttonLabel) {
+        record.showButtonEl.setAttribute('aria-label', buttonLabel)
+      }
+    } else if (record.showButtonEl) {
+      record.showButtonEl.remove?.()
+      record.showButtonEl = null
+    }
+  }
+
+  function createDownloadItemRecord(download) {
     const item = document.createElement('li')
     item.className = 'download-item'
     item.dataset.downloadId = download.id
-    item.dataset.state = typeof download.state === 'string' ? download.state : 'progressing'
 
     const icon = document.createElement('span')
     icon.className = 'download-icon'
@@ -920,69 +990,96 @@ export function initializeShell() {
 
     const copy = document.createElement('div')
     copy.className = 'download-copy'
-    const name = document.createElement('p')
-    name.className = 'download-name'
-    name.textContent =
-      typeof download.name === 'string' && download.name ? download.name.slice(0, 240) : '下载文件'
-    name.title = name.textContent
-    const meta = document.createElement('div')
-    meta.className = 'download-meta'
-    const status = document.createElement('span')
-    status.textContent = downloadStatus(download)
-    meta.append(status)
-
-    if (download.state === 'progressing') {
-      const progress = document.createElement('progress')
-      progress.max = 1
-      if (typeof download.progress === 'number' && Number.isFinite(download.progress)) {
-        progress.value = Math.min(1, Math.max(0, download.progress))
-      }
-      progress.setAttribute('aria-label', `${name.textContent} 下载进度`)
-      meta.prepend(progress)
-    }
-    copy.append(name, meta)
+    const nameEl = document.createElement('p')
+    nameEl.className = 'download-name'
+    const metaEl = document.createElement('div')
+    metaEl.className = 'download-meta'
+    const statusEl = document.createElement('span')
+    metaEl.append(statusEl)
+    copy.append(nameEl, metaEl)
     item.append(icon, copy)
 
-    if (download.canShow === true && download.state === 'completed') {
-      const showButton = document.createElement('button')
-      showButton.className = 'show-download-button'
-      showButton.type = 'button'
-      showButton.textContent = '显示位置'
-      showButton.setAttribute('aria-label', `在文件夹中显示 ${name.textContent}`)
-      showButton.addEventListener('click', () => send('show-download', { id: download.id }))
-      item.append(showButton)
+    const record = {
+      id: download.id,
+      item,
+      nameEl,
+      metaEl,
+      statusEl,
+      progressEl: null,
+      showButtonEl: null,
     }
-    return item
+    updateDownloadItemRecord(record, download)
+    return record
   }
 
   function renderDownloads() {
+    if (state.shellMode !== 'downloads') return
+
     const focusedElement = document.activeElement
     const focusedDownloadId = focusedElement
       ?.closest?.('.download-item')
       ?.getAttribute('data-download-id')
     const restoreDownloadAction = focusedElement?.classList?.contains('show-download-button')
     const focusWasInDialog = elements.downloadsDialog.contains(focusedElement)
-    const fragment = document.createDocumentFragment()
-    let renderedCount = 0
+
+    const nextIds = []
+    const seenIds = new Set()
+    const orderedItems = []
     for (const download of state.downloads) {
-      const item = createDownloadItem(download)
-      if (!item) continue
-      fragment.append(item)
-      renderedCount += 1
+      if (!validDownloadEntry(download) || seenIds.has(download.id)) continue
+      seenIds.add(download.id)
+      let record = downloadItemNodes.get(download.id)
+      if (record) {
+        updateDownloadItemRecord(record, download)
+      } else {
+        record = createDownloadItemRecord(download)
+        downloadItemNodes.set(download.id, record)
+      }
+      nextIds.push(download.id)
+      orderedItems.push(record.item)
     }
-    elements.downloadsList.replaceChildren(fragment)
+
+    for (const [id, record] of downloadItemNodes.entries()) {
+      if (!seenIds.has(id)) {
+        record.item.remove?.()
+        downloadItemNodes.delete(id)
+      }
+    }
+
+    const sameOrder =
+      nextIds.length === lastRenderedDownloadIds.length &&
+      nextIds.every((id, index) => id === lastRenderedDownloadIds[index])
+    if (!sameOrder) {
+      if (
+        typeof elements.downloadsList.insertBefore === 'function' &&
+        'firstChild' in elements.downloadsList
+      ) {
+        let cursor = elements.downloadsList.firstChild ?? null
+        for (const item of orderedItems) {
+          if (item === cursor) {
+            cursor = cursor.nextSibling ?? null
+          } else if (cursor) {
+            elements.downloadsList.insertBefore(item, cursor)
+          } else {
+            elements.downloadsList.append(item)
+          }
+        }
+      } else {
+        elements.downloadsList.replaceChildren(...orderedItems)
+      }
+      lastRenderedDownloadIds = nextIds
+    }
+
+    const renderedCount = orderedItems.length
     elements.downloadsEmpty.hidden = renderedCount !== 0
     elements.downloadsBadge.hidden = renderedCount === 0
     elements.downloadsBadge.textContent = ' · ' + renderedCount
 
-    if (state.shellMode !== 'downloads' || !focusWasInDialog) return
+    if (!focusWasInDialog) return
     if (restoreDownloadAction && focusedDownloadId) {
-      const restoredItem = [...elements.downloadsList.querySelectorAll('.download-item')].find(
-        (item) => item.dataset.downloadId === focusedDownloadId,
-      )
-      const restoredAction = restoredItem?.querySelector('.show-download-button')
+      const restoredAction = downloadItemNodes.get(focusedDownloadId)?.showButtonEl
       if (restoredAction) {
-        restoredAction.focus()
+        if (document.activeElement !== restoredAction) restoredAction.focus()
         return
       }
     }

@@ -12,6 +12,8 @@ export const NEW_COMPOSER_DRAFT_KEY = "new";
 // Storage has a size/quota limit; keep rejected drafts in this tab's memory so a
 // session switch cannot restore an older saved prefix. These do not survive reload.
 const volatileDrafts = new Map<string, string>();
+// Staged drafts awaiting asynchronous sessionStorage flush (readDraft always sees them immediately).
+const pendingDrafts = new Map<string, string>();
 
 function storageKey(key: string): string {
   return `${PREFIX}${key}`;
@@ -34,6 +36,7 @@ export function isNewComposerDraftKey(key: string | undefined | null): boolean {
  */
 export function teardownComposerDrafts(accountId?: string | null): void {
   volatileDrafts.clear();
+  pendingDrafts.clear();
   try {
     const id = accountId?.trim() ?? "";
     const toRemove: string[] = [];
@@ -50,8 +53,22 @@ export function teardownComposerDrafts(accountId?: string | null): void {
   }
 }
 
+export function stageDraft(key: string, text: string): void {
+  if (!key) return;
+  pendingDrafts.set(key, text);
+}
+
+export function flushDraft(key: string): void {
+  if (!key || !pendingDrafts.has(key)) return;
+  const text = pendingDrafts.get(key)!;
+  pendingDrafts.delete(key);
+  if (text) writeDraft(key, text);
+  else clearDraft(key);
+}
+
 export function readDraft(key: string): string {
   if (!key) return "";
+  if (pendingDrafts.has(key)) return pendingDrafts.get(key)!;
   if (volatileDrafts.has(key)) return volatileDrafts.get(key)!;
   try {
     return sessionStorage.getItem(storageKey(key)) ?? "";
@@ -62,8 +79,9 @@ export function readDraft(key: string): string {
 
 export function writeDraft(key: string, text: string): void {
   if (!key) return;
+  pendingDrafts.delete(key);
   try {
-    if (new Blob([text]).size > MAX_BYTES) {
+    if (draftExceedsStorage(text)) {
       volatileDrafts.set(key, text);
       sessionStorage.removeItem(storageKey(key));
       return;
@@ -77,6 +95,7 @@ export function writeDraft(key: string, text: string): void {
 
 export function clearDraft(key: string): void {
   if (!key) return;
+  pendingDrafts.delete(key);
   try {
     sessionStorage.removeItem(storageKey(key));
     volatileDrafts.delete(key);

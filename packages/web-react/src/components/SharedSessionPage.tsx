@@ -1,3 +1,4 @@
+import "../appLazyViews";
 import { AlertCircle, ArrowLeft, FileCode2, Printer, RotateCw, Share2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { ApiError } from "../lib/api/http";

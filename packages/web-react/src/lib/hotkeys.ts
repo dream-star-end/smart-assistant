@@ -1,3 +1,5 @@
+import { isRunningInDesktopApp } from "./desktopClientDetect";
+
 export type GlobalHotkeyAction =
   | "search"
   | "new"
@@ -327,6 +329,26 @@ function isEditableTarget(el: EventTarget | null | undefined): boolean {
   );
 }
 
+function isComposerTextarea(el: EventTarget | null | undefined): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  if (el.tagName !== "TEXTAREA") return false;
+  return Boolean(
+    el.closest('[data-product-entry-scope="composer-primary"]') ||
+      el.closest('[data-testid="composer-input-row"]'),
+  );
+}
+
+function canActionRunInEditable(
+  action: CustomizableHotkeyAction,
+  target: EventTarget | null | undefined,
+): boolean {
+  if (ACTION_ALLOW_EDITABLE[action]) return true;
+  if (action === "find") {
+    return isComposerTextarea(target) || isRunningInDesktopApp();
+  }
+  return false;
+}
+
 /** 弹层(Radix Dialog / AlertDialog / DropdownMenu / Select Listbox)在 DOM 里的落点。Esc 归它们时全局不接管。 */
 export const DIALOG_LAYER_SELECTOR = '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]';
 
@@ -399,7 +421,7 @@ export function resolveGlobalHotkey(
       if (!customRaw || !customRaw.trim()) continue;
       const normalized = normalizeHotkeyCombo(customRaw);
       if (matchesNormalizedCombo(e, eventCombo, normalized)) {
-        if (editable && !ACTION_ALLOW_EDITABLE[meta.action]) return null;
+        if (editable && !canActionRunInEditable(meta.action, e.target)) return null;
         return meta.action;
       }
     }
@@ -411,7 +433,7 @@ export function resolveGlobalHotkey(
       continue;
     }
     if (matchesNormalizedCombo(e, eventCombo, meta.defaultCombo)) {
-      if (editable && !ACTION_ALLOW_EDITABLE[meta.action]) return null;
+      if (editable && !canActionRunInEditable(meta.action, e.target)) return null;
       return meta.action;
     }
   }

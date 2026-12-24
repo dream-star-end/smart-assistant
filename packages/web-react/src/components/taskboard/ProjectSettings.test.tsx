@@ -248,3 +248,32 @@ test("P1-1: simplified personal create collapses templates into 高级设置, he
   );
   expect(create.mock.calls[0]?.[0]).not.toHaveProperty("executionAgentId");
 });
+
+test("A4: 项目名称输入框在中文 IME 组词期按 Enter 不触发提交", async () => {
+  vi.spyOn(taskboardApi, "listProjects").mockResolvedValue([]);
+  const auth = createMemoryAuthSession(() => {}, "tok");
+  const create = vi.fn(async (_input: unknown) => null);
+  render(
+    <ToastProvider>
+      <ProjectSettings
+        auth={auth}
+        agents={[]}
+        current={null}
+        mode="create"
+        onCreate={create}
+        onPatch={async () => null}
+        onArchive={async () => false}
+        onUnarchive={async () => false}
+      />
+    </ToastProvider>,
+  );
+
+  const nameInput = screen.getByTestId("project-name");
+  fireEvent.change(nameInput, { target: { value: "季度复盘" } });
+  fireEvent.keyDown(nameInput, { key: "Enter", isComposing: true });
+  fireEvent.keyDown(nameInput, { key: "Enter", keyCode: 229 });
+  expect(create).not.toHaveBeenCalled();
+
+  fireEvent.keyDown(nameInput, { key: "Enter" });
+  await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+});

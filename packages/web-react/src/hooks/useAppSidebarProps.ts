@@ -637,13 +637,14 @@ export function useAppSidebarProps(
   );
 
   const derivedPendingApprovalCount = useMemo(() => {
-    if (demo) return 0;
+    void socketMetaVersion;
+    if (demo || !taskboardEnabled) return 0;
     if (pendingApprovalCount !== undefined) return pendingApprovalCount;
     return sessionList.sessions.reduce(
       (count, s) => (!s.archived && sessionNeedsYou(s.id) === "approval" ? count + 1 : count),
       0,
     );
-  }, [demo, pendingApprovalCount, sessionList.sessions, sessionNeedsYou]);
+  }, [demo, taskboardEnabled, pendingApprovalCount, sessionList.sessions, sessionNeedsYou, socketMetaVersion]);
 
   const hasOpenExperts = Boolean(openExperts);
   const hasOpenLibrary = Boolean(openLibrary);

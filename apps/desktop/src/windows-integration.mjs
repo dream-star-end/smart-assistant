@@ -3,6 +3,70 @@ import { productBackgroundColor } from './desktop-chrome.mjs'
 // Electron supports system background materials on Windows 11 22H2 (build 22621) and newer.
 const WINDOWS_11_MICA_MIN_BUILD = 22_621
 
+export const DOWNLOAD_PROGRESS_THROTTLE_MS = 150
+
+export function createDownloadProgressThrottle(
+  onFlush,
+  {
+    intervalMs = DOWNLOAD_PROGRESS_THROTTLE_MS,
+    now = Date.now,
+    setTimeoutImpl = setTimeout,
+    clearTimeoutImpl = clearTimeout,
+  } = {},
+) {
+  if (typeof onFlush !== 'function') {
+    throw new TypeError('createDownloadProgressThrottle requires an onFlush callback')
+  }
+  const safeInterval = Number.isFinite(intervalMs) && intervalMs > 0 ? intervalMs : DOWNLOAD_PROGRESS_THROTTLE_MS
+  let timer = null
+  let pending = false
+  let lastFlushedAt = -Infinity
+
+  function clearTimer() {
+    if (timer !== null) {
+      clearTimeoutImpl(timer)
+      timer = null
+    }
+  }
+
+  function flush() {
+    clearTimer()
+    pending = false
+    lastFlushedAt = now()
+    onFlush()
+  }
+
+  function schedule() {
+    pending = true
+    if (timer !== null) return
+    const elapsed = now() - lastFlushedAt
+    if (elapsed >= safeInterval) {
+      flush()
+      return
+    }
+    const waitMs = Math.max(1, safeInterval - elapsed)
+    timer = setTimeoutImpl(() => {
+      timer = null
+      if (!pending) return
+      pending = false
+      lastFlushedAt = now()
+      onFlush()
+    }, waitMs)
+    if (typeof timer?.unref === 'function') timer.unref()
+  }
+
+  function cancel() {
+    clearTimer()
+    pending = false
+  }
+
+  function hasPending() {
+    return pending || timer !== null
+  }
+
+  return { schedule, flush, cancel, hasPending }
+}
+
 export function parseLaunchIntent(argv) {
   if (!Array.isArray(argv)) return null
   return argv.some((argument) => argument === '--home') ? { type: 'home' } : null
@@ -147,6 +211,11 @@ export function handleDesktopShortcut(input, actions = {}, platform = process.pl
   const shift = input.shift === true
   const meta = input.meta === true
 
+  if (!alt && !meta && lowerKey === 'f5') {
+    if (!control && !shift) return run(actions, 'reload')
+    if ((platform !== 'darwin' && control) || shift) return run(actions, 'reloadIgnoringCache')
+    return false
+  }
   if (platform !== 'darwin' && alt && !control && !shift && !meta) {
     if (lowerKey === 'arrowleft') return run(actions, 'back')
     if (lowerKey === 'arrowright') return run(actions, 'forward')
@@ -164,6 +233,7 @@ export function handleDesktopShortcut(input, actions = {}, platform = process.pl
   }
   if (alt || !primary) return false
   if (lowerKey === 'r' && !shift) return run(actions, 'reload')
+  if (lowerKey === 'r' && shift) return run(actions, 'reloadIgnoringCache')
   if (key === '+' || key === '=' || lowerKey === 'add') return run(actions, 'zoomIn')
   if (key === '-' || lowerKey === 'subtract') return run(actions, 'zoomOut')
   if (key === '0' || lowerKey === 'numpad0') return run(actions, 'zoomReset')

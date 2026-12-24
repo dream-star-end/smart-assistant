@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import { cn } from "../../lib/utils";
 import { Tooltip } from "./Tooltip";
 
@@ -102,6 +102,112 @@ export type TimeAgoProps = {
   className?: string;
 };
 
+const MINUTE_MS = 60_000;
+
+type SharedClockBucket = {
+  intervalMs: number;
+  now: number;
+  active: boolean;
+  listeners: Set<() => void>;
+  timer: ReturnType<typeof setTimeout> | null;
+  visListener: (() => void) | null;
+};
+
+const sharedClockBuckets = new Map<number, SharedClockBucket>();
+
+function getClockBucket(intervalMs: number): SharedClockBucket {
+  let bucket = sharedClockBuckets.get(intervalMs);
+  if (!bucket) {
+    bucket = {
+      intervalMs,
+      now: 0,
+      active: false,
+      listeners: new Set(),
+      timer: null,
+      visListener: null,
+    };
+    sharedClockBuckets.set(intervalMs, bucket);
+  }
+  return bucket;
+}
+
+function clearBucketTimer(bucket: SharedClockBucket): void {
+  if (bucket.timer !== null) {
+    clearTimeout(bucket.timer);
+    bucket.timer = null;
+  }
+}
+
+function nextClockDelay(intervalMs: number, now: number, isInitial: boolean): number {
+  if (intervalMs !== MINUTE_MS) return intervalMs;
+  const rem = MINUTE_MS - (now % MINUTE_MS);
+  // Avoid sub-second initial boundary ticks that would miss a 60s advance when a
+  // caller mounts right before `:00`; the following tick snaps to the minute mark.
+  if (isInitial && rem < 1_000) return MINUTE_MS;
+  return rem > 0 ? rem : MINUTE_MS;
+}
+
+function scheduleBucketTick(bucket: SharedClockBucket, isInitial: boolean): void {
+  clearBucketTimer(bucket);
+  if (bucket.listeners.size === 0) return;
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+  const delay = nextClockDelay(bucket.intervalMs, bucket.now || Date.now(), isInitial);
+  bucket.timer = setTimeout(() => {
+    bucket.timer = null;
+    if (bucket.listeners.size === 0) return;
+    bucket.now = Date.now();
+    for (const listener of bucket.listeners) listener();
+    if (bucket.listeners.size > 0) scheduleBucketTick(bucket, false);
+  }, delay);
+}
+
+function subscribeClock(intervalMs: number, listener: () => void): () => void {
+  const bucket = getClockBucket(intervalMs);
+  const wasEmpty = bucket.listeners.size === 0;
+  bucket.listeners.add(listener);
+  if (wasEmpty) {
+    bucket.active = true;
+    if (bucket.now === 0) bucket.now = Date.now();
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      const onVis = () => {
+        if (document.visibilityState === "hidden") {
+          clearBucketTimer(bucket);
+        } else if (bucket.listeners.size > 0) {
+          bucket.now = Date.now();
+          for (const l of bucket.listeners) l();
+          scheduleBucketTick(bucket, false);
+        }
+      };
+      bucket.visListener = onVis;
+      document.addEventListener("visibilitychange", onVis);
+    }
+    scheduleBucketTick(bucket, true);
+  }
+  return () => {
+    bucket.listeners.delete(listener);
+    if (bucket.listeners.size === 0) {
+      clearBucketTimer(bucket);
+      if (bucket.visListener && typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", bucket.visListener);
+        bucket.visListener = null;
+      }
+      bucket.active = false;
+      bucket.now = 0;
+    }
+  };
+}
+
+function readClockSnapshot(intervalMs: number): number {
+  const bucket = getClockBucket(intervalMs);
+  if (!bucket.active && bucket.now === 0) {
+    bucket.now = Date.now();
+  }
+  return bucket.now;
+}
+
+const subscribeNoop = () => () => {};
+const getStaticSnapshot = () => 0;
+
 export function TimeAgo({
   value,
   format = "relative",
@@ -113,13 +219,16 @@ export function TimeAgo({
 }: TimeAgoProps) {
   const date = toDate(value);
   const live = format === "relative" && refreshMs > 0;
-  const [now, setNow] = useState(() => Date.now());
-  // 相对时间会随墙钟走 —— 不自刷新的话「刚刚」会一直挂在那里骗人。
-  useEffect(() => {
-    if (!live) return;
-    const t = setInterval(() => setNow(Date.now()), refreshMs);
-    return () => clearInterval(t);
-  }, [live, refreshMs]);
+  const subscribe = useCallback(
+    (listener: () => void) => (live ? subscribeClock(refreshMs, listener) : subscribeNoop()),
+    [live, refreshMs],
+  );
+  const getSnapshot = useCallback(
+    () => (live ? readClockSnapshot(refreshMs) : getStaticSnapshot()),
+    [live, refreshMs],
+  );
+  const sharedNow = useSyncExternalStore(subscribe, getSnapshot, getStaticSnapshot);
+  const now = live ? sharedNow : Date.now();
 
   if (!date) return <span className={className}>{fallback}</span>;
 

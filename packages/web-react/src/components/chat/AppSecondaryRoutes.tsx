@@ -634,6 +634,7 @@ export function AppDetailInspectorPaneContent(props: AppDetailInspectorPaneProps
               resizing={paneWidth.resizing}
               widthMin={paneWidth.min ?? props.widthMin}
               widthMax={paneWidth.max ?? props.widthMax}
+              sidebarWidth={paneWidth.sidebarWidth}
               onResizeStart={paneWidth.onResizeStart}
               onResizeKeyDown={paneWidth.onResizeKeyDown}
               onAnnotateToComposer={props.appendToComposer}

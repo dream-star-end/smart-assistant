@@ -436,4 +436,29 @@ describe("projectTimelineMessages OCV5-1132 recovery give-up & context-rebuilt r
     const ids = projectTimelineMessages(messages, "s-live").renderableMessages.map((m) => m.id);
     expect(ids).toEqual(["u1", "t1", "t2"]);
   });
+
+  test("tail streaming delta and tool append fast path stay exact and invalidate on prefix replacement", () => {
+    const u1 = mk("user", { id: "u1", text: "你好", ts: 1000 });
+    const a1 = mk("assistant", { id: "a1", text: "首字", _clientMessageId: "u1", ts: 1100 });
+    const messages: ChatMessage[] = [u1, a1];
+
+    const p1 = projectTimelineMessages(messages, "sess-fast-path");
+    expect(p1.renderableMessages.map((m) => `${m.id}:${m.text}`)).toEqual(["u1:你好", "a1:首字"]);
+
+    // In-place tail delta hits fast path
+    a1.text = "首字+续写";
+    const p2 = projectTimelineMessages(messages, "sess-fast-path");
+    expect(p2.renderableMessages.map((m) => `${m.id}:${m.text}`)).toEqual(["u1:你好", "a1:首字+续写"]);
+
+    // Tail tool append hits fast path
+    const t1 = mk("tool", { id: "t1", toolName: "Read", _clientMessageId: "u1", ts: 1200 });
+    messages.push(t1);
+    const p3 = projectTimelineMessages(messages, "sess-fast-path");
+    expect(p3.renderableMessages.map((m) => m.id)).toEqual(["u1", "a1", "t1"]);
+
+    // Replacing prefix object with different inputJson invalidates fast path cleanly
+    const a1Replaced = mk("assistant", { id: "a1", text: "首字+续写", _clientMessageId: "u1", ts: 1100, inputJson: { changed: true } });
+    const p4 = projectTimelineMessages([u1, a1Replaced, t1], "sess-fast-path");
+    expect(p4.renderableMessages[1]).toBe(a1Replaced);
+  });
 });

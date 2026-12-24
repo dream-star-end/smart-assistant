@@ -1,5 +1,10 @@
 @import "tailwindcss";
 @import "@fontsource-variable/inter";
+@source not "../public";
+@source not "../browser-tests";
+@source not "../docs";
+@source not "../scripts";
+@source not "./**/*.test.{ts,tsx}";
 @theme {
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
     "PingFang SC", "Microsoft YaHei", "HarmonyOS Sans SC", "MiSans", "Noto Sans SC",

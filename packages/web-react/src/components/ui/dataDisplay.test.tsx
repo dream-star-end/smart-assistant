@@ -63,6 +63,37 @@ describe("TimeAgo(全站日期唯一权威)", () => {
     });
     expect(screen.getByText("1 分钟前")).toBeTruthy();
   });
+
+  it("多实例共享单一分钟对齐时钟，后台标签暂停并在恢复可见时立即刷新", () => {
+    vi.useFakeTimers({ now: 1_700_000_000_000 });
+    const visSpy = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const now = Date.now();
+    withTooltip(
+      <>
+        <TimeAgo value={now - 59_000} />
+        <TimeAgo value={now - 119_000} />
+        <TimeAgo value={now - 179_000} />
+      </>,
+    );
+    expect(vi.getTimerCount()).toBe(1);
+
+    // Background tab pauses timer
+    visSpy.mockReturnValue("hidden");
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Advance system clock while hidden, then become visible -> immediate refresh & timer resumes
+    vi.setSystemTime(now + 120_000);
+    visSpy.mockReturnValue("visible");
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(screen.getByText("2 分钟前")).toBeTruthy();
+    expect(vi.getTimerCount()).toBe(1);
+    visSpy.mockRestore();
+  });
 });
 
 describe("DescriptionList / DescriptionRow", () => {

@@ -54,6 +54,11 @@ export type ContainerPreviewNavigation = {
 const DIRECT_MESSAGE_SOURCE = 'oc-direct-preview-v1'
 const DIRECT_READY_TIMEOUT_MS = 8_000
 const DIRECT_HEARTBEAT_MS = 30_000
+const TRANSIENT_RECONNECT_DELAYS_MS = [1_000, 2_500] as const
+
+function isBrowserOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false
+}
 
 export function containerPreviewWebSocketUrl(origin: string): string {
   const url = new URL(CONTAINER_PREVIEW_PUBLIC_WS_PATH, origin)
@@ -133,9 +138,14 @@ export function useContainerPreview({
     let cancelled = false
     let directReadyTimer: ReturnType<typeof setTimeout> | null = null
     let heartbeatTimer: ReturnType<typeof setInterval> | null = null
+    let transientRetryTimer: ReturnType<typeof setTimeout> | null = null
     let issuedTicket: ContainerPreviewTicketResponse | null = null
     let legacyStarted = false
     let fallingBack = false
+    let hadReadyConnection = false
+    let transientRetryCount = 0
+    let waitingForOnline = false
+    let closedByTransientDrop = false
     explicitCloseRef.current = false
     lastFrameRef.current = { revision: 0, sequence: 0 }
     transportRef.current = 'legacy'
@@ -149,6 +159,50 @@ export function useContainerPreview({
     setSelection(null)
     setResolved(null)
     setNavigation(null)
+
+    const clearTransientRetryTimer = (): void => {
+      if (transientRetryTimer) {
+        clearTimeout(transientRetryTimer)
+        transientRetryTimer = null
+      }
+    }
+
+    const scheduleTransientReconnect = (): boolean => {
+      if (cancelled || explicitCloseRef.current || !issuedTicket) return false
+      if (isBrowserOffline()) {
+        clearTransientRetryTimer()
+        waitingForOnline = true
+        closedByTransientDrop = false
+        legacyStarted = false
+        lastFrameRef.current = { revision: 0, sequence: 0 }
+        setError(null)
+        setPhase('connecting')
+        return true
+      }
+      if (transientRetryCount >= TRANSIENT_RECONNECT_DELAYS_MS.length) {
+        closedByTransientDrop = true
+        return false
+      }
+      const delayMs = TRANSIENT_RECONNECT_DELAYS_MS[transientRetryCount]!
+      transientRetryCount += 1
+      waitingForOnline = false
+      closedByTransientDrop = false
+      legacyStarted = false
+      lastFrameRef.current = { revision: 0, sequence: 0 }
+      setError(null)
+      setPhase('connecting')
+      clearTransientRetryTimer()
+      transientRetryTimer = setTimeout(() => {
+        transientRetryTimer = null
+        if (cancelled || explicitCloseRef.current) return
+        if (isBrowserOffline()) {
+          waitingForOnline = true
+          return
+        }
+        requestLegacy(false, { isTransientReconnect: true })
+      }, delayMs)
+      return true
+    }
 
     const openLegacy = (issued: ContainerPreviewTicketResponse): void => {
       if (cancelled || legacyStarted) return
@@ -166,6 +220,7 @@ export function useContainerPreview({
       socketRef.current = socket
       const isCurrent = () => !cancelled && socketRef.current === socket
       let established = false
+      let socketHadPreviewError = false
       setPhase('connecting')
 
       socket.onopen = () => {
@@ -204,8 +259,20 @@ export function useContainerPreview({
         } catch {
           return
         }
-        if (message?.type === 'preview.ready') established = true
-        if (message?.type === 'preview.error') established = false
+        if (message?.type === 'preview.ready') {
+          established = true
+          hadReadyConnection = true
+          socketHadPreviewError = false
+          transientRetryCount = 0
+          waitingForOnline = false
+          closedByTransientDrop = false
+          setError(null)
+        }
+        if (message?.type === 'preview.error') {
+          established = false
+          socketHadPreviewError = true
+          closedByTransientDrop = false
+        }
         applyServerMessage(message, viewport)
       }
       socket.onclose = (event) => {
@@ -215,6 +282,7 @@ export function useContainerPreview({
             event.code === 1012 && event.reason === 'selfhost_preview_restart') {
           // No queued input, navigation or old ticket crosses the slot boundary.
           // Only another fully ready socket can qualify for a future restart.
+          clearTransientRetryTimer()
           legacyStarted = false
           lastFrameRef.current = { revision: 0, sequence: 0 }
           setError(null)
@@ -224,6 +292,18 @@ export function useContainerPreview({
           setNavigation(null)
           requestLegacy(true)
           return
+        }
+        if (
+          !explicitCloseRef.current &&
+          !socketHadPreviewError &&
+          hadReadyConnection &&
+          event.code === 1006 &&
+          scheduleTransientReconnect()
+        ) {
+          return
+        }
+        if (event.code !== 1006 || socketHadPreviewError || explicitCloseRef.current) {
+          closedByTransientDrop = false
         }
         setPhase('closed')
       }
@@ -242,9 +322,13 @@ export function useContainerPreview({
       void api.revokeContainerPreview(auth, sessionId).catch(() => undefined)
     }
 
-    const requestLegacy = (resumeOnly: boolean): void => {
+    const requestLegacy = (
+      resumeOnly: boolean,
+      opts?: { isTransientReconnect?: boolean },
+    ): void => {
       if (cancelled || legacyStarted || fallingBack || !issuedTicket) return
       fallingBack = true
+      clearTransientRetryTimer()
       if (directReadyTimer) clearTimeout(directReadyTimer)
       directReadyTimer = null
       if (heartbeatTimer) clearInterval(heartbeatTimer)
@@ -273,6 +357,9 @@ export function useContainerPreview({
         } catch (err) {
           if (cancelled) return
           fallingBack = false
+          if (opts?.isTransientReconnect && !explicitCloseRef.current && scheduleTransientReconnect()) {
+            return
+          }
           transportRef.current = 'legacy'
           directOriginRef.current = null
           setTransport('legacy')
@@ -284,6 +371,20 @@ export function useContainerPreview({
     }
     const fallback = () => requestLegacy(false)
     fallbackRef.current = fallback
+
+    const onOnline = (): void => {
+      if (cancelled || explicitCloseRef.current || !issuedTicket) return
+      if (!waitingForOnline && !transientRetryTimer && !closedByTransientDrop) return
+      clearTransientRetryTimer()
+      waitingForOnline = false
+      closedByTransientDrop = false
+      transientRetryCount = 0
+      legacyStarted = false
+      lastFrameRef.current = { revision: 0, sequence: 0 }
+      setError(null)
+      requestLegacy(false, { isTransientReconnect: true })
+    }
+    window.addEventListener('online', onOnline)
 
     const applyServerMessage = (
       message: ContainerPreviewServerMessage,
@@ -390,6 +491,8 @@ export function useContainerPreview({
       cancelled = true
       fallbackRef.current = null
       window.removeEventListener('message', onDirectMessage)
+      window.removeEventListener('online', onOnline)
+      clearTransientRetryTimer()
       if (directReadyTimer) clearTimeout(directReadyTimer)
       if (heartbeatTimer) clearInterval(heartbeatTimer)
       explicitCloseRef.current = true

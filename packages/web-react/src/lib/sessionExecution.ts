@@ -10,11 +10,82 @@ import type { DesktopDeviceSummary } from "./api/desktopApi";
 const key = (uid: string, sid: string) => JSON.stringify(["clarvy.execution.v1", uid, sid]);
 const draftKey = (uid: string) => JSON.stringify(["clarvy.execution.draft.v1", uid]);
 const changed = "clarvy:session-execution";
+const PREF_CACHE_MAX_ENTRIES = 4096;
+
+// In-memory mirror of localStorage session preferences to eliminate repeated
+// synchronous localStorage.getItem + JSON.stringify calls on hot render/sidebar paths.
+const prefCache = new Map<string, string | null>();
+let cachedStorageRef: Storage | null = null;
+let cachedStorageLength = -1;
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("storage", () => {
+    prefCache.clear();
+    cachedStorageLength = -1;
+  });
+}
+
+function prefCacheKey(uid: string, sid: string): string {
+  return `${uid}\0${sid}`;
+}
+
+function getSyncedStorage(): Storage | null {
+  try {
+    if (typeof localStorage === "undefined") return null;
+    const storage = localStorage;
+    const len = storage.length;
+    if (typeof len !== "number") return null;
+    if (cachedStorageRef !== storage || cachedStorageLength !== len) {
+      prefCache.clear();
+      cachedStorageRef = storage;
+      cachedStorageLength = len;
+    }
+    return storage;
+  } catch {
+    return null;
+  }
+}
+
+function updatePrefCache(uid: string, sid: string, value: string): void {
+  try {
+    const storage = localStorage;
+    if (typeof storage.length !== "number") {
+      prefCache.clear();
+      cachedStorageRef = null;
+      cachedStorageLength = -1;
+      return;
+    }
+    if (cachedStorageRef !== storage) {
+      prefCache.clear();
+      cachedStorageRef = storage;
+    }
+    if (prefCache.size >= PREF_CACHE_MAX_ENTRIES) prefCache.clear();
+    prefCache.set(prefCacheKey(uid, sid), value);
+    cachedStorageLength = storage.length;
+  } catch {
+    prefCache.clear();
+    cachedStorageRef = null;
+    cachedStorageLength = -1;
+  }
+}
 
 export function sessionPreference(uid: string | null | undefined, sid: string): string | null {
   if (!uid || !sid) return null;
+  const storage = getSyncedStorage();
+  if (!storage) {
+    try {
+      return localStorage.getItem(key(uid, sid)) || null;
+    } catch {
+      return null;
+    }
+  }
+  const cacheKey = prefCacheKey(uid, sid);
+  if (prefCache.has(cacheKey)) return prefCache.get(cacheKey)!;
   try {
-    return localStorage.getItem(key(uid, sid)) || null;
+    const value = storage.getItem(key(uid, sid)) || null;
+    if (prefCache.size >= PREF_CACHE_MAX_ENTRIES) prefCache.clear();
+    prefCache.set(cacheKey, value);
+    return value;
   } catch {
     return null;
   }
@@ -28,7 +99,9 @@ export function sessionDevice(uid: string | null | undefined, sid: string): stri
 
 export function selectSessionDevice(uid: string, sid: string, deviceId: string | null) {
   if (!uid || !sid) throw new Error("会话尚未就绪");
-  localStorage.setItem(key(uid, sid), deviceId ?? "cloud");
+  const value = deviceId ?? "cloud";
+  localStorage.setItem(key(uid, sid), value);
+  updatePrefCache(uid, sid, value);
   window.dispatchEvent(new Event(changed));
 }
 
@@ -64,6 +137,7 @@ export function reconcileSessionExecution(
       if (local === s.executionDeviceId) continue;
       try {
         localStorage.setItem(key(uid, s.id), s.executionDeviceId);
+        updatePrefCache(uid, s.id, s.executionDeviceId);
         wrote = true;
       } catch {
         // Routing falls back to the in-memory owner; the next refresh retries.
