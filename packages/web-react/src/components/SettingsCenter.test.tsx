@@ -249,15 +249,15 @@ test("md 以上用 8 项平铺竖导航（无分组头，含账号卡、搜索�
   const navTabs = Array.from(desktopNav.querySelectorAll<HTMLElement>('[role="tab"]'));
   expect(navTabs.map((t) => t.textContent)).toEqual([
     "通用",
+    "账户",
     "个性化",
     "我的电脑",
     "消息渠道",
-    "账户",
     "快捷键",
     "开发者",
     "关于",
   ]);
-  expect(navTabs[4]).toHaveAttribute("aria-controls", "settings-panel-account");
+  expect(navTabs[1]).toHaveAttribute("aria-controls", "settings-panel-account");
   // 图标导航每项含 svg 线框图标
   for (const tab of navTabs) {
     expect(tab.querySelector("svg")).not.toBeNull();
@@ -311,7 +311,8 @@ test("桌面左栏「个性化」内嵌 MemoryWorkspaceView；搜索不再展示
   const navTabs = Array.from(
     screen.getByRole("tablist", { name: "设置分区" }).querySelectorAll<HTMLElement>('[role="tab"]'),
   ).map((t) => t.textContent);
-  expect(navTabs.indexOf("个性化")).toBe(navTabs.indexOf("通用") + 1);
+  expect(navTabs.indexOf("账户")).toBe(navTabs.indexOf("通用") + 1);
+  expect(navTabs.indexOf("个性化")).toBe(navTabs.indexOf("账户") + 1);
   expect(navTabs.indexOf("我的电脑")).toBe(navTabs.indexOf("个性化") + 1);
   expect(navTabs.indexOf("消息渠道")).toBe(navTabs.indexOf("我的电脑") + 1);
 
@@ -344,11 +345,11 @@ test("桌面竖导航方向键移动焦点到新 tab", () => {
   const current = screen.getByRole("tab", { name: "账户" });
   current.focus();
   fireEvent.keyDown(screen.getByRole("tablist", { name: "设置分区" }), { key: "ArrowDown" });
-  expect(screen.getByRole("tab", { name: "快捷键" })).toHaveAttribute("aria-selected", "true");
-  expect(screen.getByRole("tab", { name: "快捷键" })).toHaveFocus();
-  expect(screen.getByRole("tab", { name: "快捷键" })).toHaveAttribute(
+  expect(screen.getByRole("tab", { name: "个性化" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("tab", { name: "个性化" })).toHaveFocus();
+  expect(screen.getByRole("tab", { name: "个性化" })).toHaveAttribute(
     "aria-controls",
-    "settings-panel-hotkeys",
+    "settings-panel-memory",
   );
   expect(screen.getByRole("tab", { name: "账户" })).not.toHaveAttribute("aria-controls");
 });
