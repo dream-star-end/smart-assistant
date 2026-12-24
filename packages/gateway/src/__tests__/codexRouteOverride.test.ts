@@ -219,9 +219,10 @@ describe('buildCodexProviderConfigArgs — requiresOpenaiAuth argv', () => {
       '-c', `model_providers.${id}.stream_max_retries=5`,
       '-c', `model_providers.${id}.requires_openai_auth=true`,
       '-c', `model_providers.${id}.supports_websockets=false`,
-      '-c', 'preferred_auth_method="chatgpt"',
-      '-c', 'disable_response_storage=true',
     ])
+    // OCV5-1589: codex 0.180.0 硬拒已移除的 -c 废弃键
+    assert.equal(args.some((a) => a.includes('preferred_auth_method')), false)
+    assert.equal(args.some((a) => a.includes('disable_response_storage')), false)
   })
 
   test('api_relay override(requiresOpenaiAuth 缺省)→ 不出现 requires_openai_auth', () => {

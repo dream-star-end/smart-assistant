@@ -8,6 +8,7 @@ import * as assert from 'node:assert/strict'
  *
  * Run: npx tsx --test packages/gateway/src/__tests__/codexShared.test.ts
  */
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
@@ -123,7 +124,7 @@ describe('buildCodexModelCatalogArgs', () => {
 })
 
 describe('buildCodexProviderConfigArgs', () => {
-  it('maps OC_CODEX_* env to TOML -c overrides', () => {
+  it('maps OC_CODEX_* env to TOML -c overrides and omits removed codex 0.180.0 keys', () => {
     const args = buildCodexProviderConfigArgs({
       OC_CODEX_MODEL_PROVIDER: 'api111',
       OC_CODEX_BASE_URL: 'https://yunwu.ai/v1',
@@ -145,11 +146,9 @@ describe('buildCodexProviderConfigArgs', () => {
       'model_providers.api111.request_max_retries=1',
       '-c',
       'model_providers.api111.stream_max_retries=5',
-      '-c',
-      'preferred_auth_method="apikey"',
-      '-c',
-      'disable_response_storage=true',
     ])
+    assert.ok(!args.some((a) => a.includes('preferred_auth_method')), args.join(' '))
+    assert.ok(!args.some((a) => a.includes('disable_response_storage')), args.join(' '))
   })
 
   it('per-turn route override wins over env defaults, without inheriting env-only fields', () => {
@@ -184,10 +183,6 @@ describe('buildCodexProviderConfigArgs', () => {
       'model_providers.route_provider.request_max_retries=1',
       '-c',
       'model_providers.route_provider.stream_max_retries=5',
-      '-c',
-      'preferred_auth_method="apikey"',
-      '-c',
-      'disable_response_storage=true',
     ])
   })
 
@@ -202,7 +197,7 @@ describe('buildCodexProviderConfigArgs', () => {
     assert.deepEqual(args, [])
   })
 
-  it('rejects malformed provider ids and honors false storage flag', () => {
+  it('rejects malformed provider ids and never emits removed codex 0.180.0 -c keys', () => {
     assert.deepEqual(
       buildCodexProviderConfigArgs({
         OC_CODEX_MODEL_PROVIDER: 'bad.provider',
@@ -210,12 +205,139 @@ describe('buildCodexProviderConfigArgs', () => {
       }),
       [],
     )
-    const args = buildCodexProviderConfigArgs({
-      OC_CODEX_MODEL_PROVIDER: 'api111',
-      OC_CODEX_BASE_URL: 'https://yunwu.ai/v1',
-      OC_CODEX_DISABLE_RESPONSE_STORAGE: 'false',
-    })
-    assert.ok(args.includes('disable_response_storage=false'), args.join(' '))
+    const args = buildCodexProviderConfigArgs(
+      {
+        OC_CODEX_MODEL_PROVIDER: 'api111',
+        OC_CODEX_BASE_URL: 'https://yunwu.ai/v1',
+        OC_CODEX_PREFERRED_AUTH_METHOD: 'chatgpt',
+        OC_CODEX_DISABLE_RESPONSE_STORAGE: 'false',
+      },
+      {
+        modelProvider: 'api111',
+        baseUrl: 'http://127.0.0.1:18789/internal/v3/codex-relay/route/test',
+        preferredAuthMethod: 'apikey',
+        disableResponseStorage: false,
+      },
+    )
+    assert.ok(!args.some((a) => a.includes('preferred_auth_method')), args.join(' '))
+    assert.ok(!args.some((a) => a.includes('disable_response_storage')), args.join(' '))
+  })
+
+  it('real codex CLI contract (OCV5-1589): provider + telemetry -c args pass app-server initialize', async (t) => {
+    const ver = spawnSync('codex', ['--version'], { encoding: 'utf8', timeout: 5000 })
+    if (ver.error || ver.status !== 0) {
+      t.skip('codex CLI not installed on PATH')
+      return
+    }
+    const codexHome = await mkdtemp(join(tmpdir(), 'codex-cli-compat-'))
+    try {
+      const initReq = `${JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { clientInfo: { name: 'oc-codex-shared-test', version: '0.1' } },
+      })}\n`
+      const telemetryArgs = buildCodexTelemetryHardeningArgs(
+        'http://127.0.0.1:18789/internal/v3/codex-relay/backend-api/codex',
+      )
+      for (const route of [
+        {
+          label: 'official_oauth',
+          override: {
+            modelProvider: 'oc_official_relay',
+            baseUrl: 'http://127.0.0.1:18789/internal/v3/codex-relay/backend-api/codex',
+            providerName: 'OpenAI (OpenClaude relay)',
+            wireApi: 'responses' as const,
+            preferredAuthMethod: 'chatgpt' as const,
+            disableResponseStorage: true,
+            requiresOpenaiAuth: true,
+          },
+        },
+        {
+          label: 'api_relay',
+          override: {
+            modelProvider: 'api111',
+            baseUrl: 'http://127.0.0.1:18789/internal/v3/codex-relay/route/test',
+            providerName: 'Relay',
+            wireApi: 'responses' as const,
+            preferredAuthMethod: 'apikey' as const,
+            disableResponseStorage: true,
+          },
+        },
+      ]) {
+        const providerArgs = buildCodexProviderConfigArgs({}, route.override)
+        const result = await new Promise<{
+          initLine: string | null
+          code: number | null
+          stderr: string
+        }>((resolve, reject) => {
+          const child = spawn(
+            'codex',
+            ['app-server', ...providerArgs, ...telemetryArgs, '--listen', 'stdio://'],
+            {
+              env: { ...process.env, CODEX_HOME: codexHome },
+              stdio: ['pipe', 'pipe', 'pipe'],
+            },
+          )
+          let stdout = ''
+          let stderr = ''
+          let settled = false
+          const finish = (val: { initLine: string | null; code: number | null; stderr: string }) => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            child.kill('SIGTERM')
+            resolve(val)
+          }
+          const timer = setTimeout(() => {
+            if (settled) return
+            settled = true
+            child.kill('SIGKILL')
+            reject(new Error(`${route.label}: timed out waiting for initialize, stderr=${stderr}`))
+          }, 5000)
+          child.stderr.on('data', (chunk: Buffer) => {
+            stderr += chunk.toString('utf8')
+          })
+          child.stdout.on('data', (chunk: Buffer) => {
+            stdout += chunk.toString('utf8')
+            const initLine = stdout
+              .split('\n')
+              .map((l) => l.trim())
+              .find((l) => l.startsWith('{') && l.includes('"id":1'))
+            if (initLine) finish({ initLine, code: 0, stderr })
+          })
+          child.on('error', (err) => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            reject(err)
+          })
+          child.on('close', (code) => {
+            const initLine =
+              stdout
+                .split('\n')
+                .map((l) => l.trim())
+                .find((l) => l.startsWith('{') && l.includes('"id":1')) ?? null
+            finish({ initLine, code, stderr })
+          })
+          child.stdin.write(initReq)
+        })
+        assert.equal(
+          result.code,
+          0,
+          `${route.label}: codex app-server exited ${result.code}, stderr=${result.stderr}`,
+        )
+        assert.ok(
+          !result.stderr.includes('unknown configuration field'),
+          `${route.label}: rejected -c field: ${result.stderr}`,
+        )
+        assert.ok(result.initLine, `${route.label}: missing initialize response, stderr=${result.stderr}`)
+        const parsed = JSON.parse(result.initLine) as { result?: { userAgent?: string } }
+        assert.equal(typeof parsed.result?.userAgent, 'string')
+      }
+    } finally {
+      await rm(codexHome, { recursive: true, force: true })
+    }
   })
 
   it('turn-retry:provider block 追加原生重试旋钮(request/stream max_retries,乘性→12)', () => {
