@@ -590,3 +590,32 @@ describe('Codex 0.177.3 generated schema fixture (runtime image pin 2026-12-12)'
     }
   })
 })
+
+describe('Codex 0.180.0 generated schema fixture (runtime image pin 2026-12-24, OCV5-1584)', () => {
+  const root180 = new URL('./fixtures/codex-app-server-0.180.0/', import.meta.url)
+  const read180 = (name: string): Buffer => readFileSync(new URL(name, root180))
+  const manifest180 = JSON.parse(read180('manifest.json').toString('utf8')) as JsonObject
+
+  it('pins 0.180.0 and keeps all four schemas byte-identical to 0.177.3', () => {
+    assert.equal(manifest180.codexVersion, '0.180.0')
+    assert.deepEqual(manifest180.methods, ['turn/steer', 'item/tool/requestUserInput'])
+    const generated180 = object(manifest180.generatedFiles, 'manifest180.generatedFiles')
+    const repository180 = object(manifest180.repositoryFiles, 'manifest180.repositoryFiles')
+    const manifest177 = JSON.parse(
+      readFileSync(new URL('./fixtures/codex-app-server-0.177.3/manifest.json', import.meta.url)).toString('utf8'),
+    ) as JsonObject
+    const generated177 = object(manifest177.generatedFiles, 'manifest177.generatedFiles')
+    for (const name of [
+      'TurnSteerParams.json',
+      'TurnSteerResponse.json',
+      'ToolRequestUserInputParams.json',
+      'ToolRequestUserInputResponse.json',
+    ] as const) {
+      const raw = read180(name)
+      assert.equal(repository180[name], sha256(raw), `${name} repository bytes`)
+      assert.equal(raw.at(-1), 0x0a, `${name} repository fixture must end in LF`)
+      assert.equal(generated180[name], sha256(raw.subarray(0, -1)), `${name} generator bytes`)
+      assert.equal(generated180[name], generated177[name], `${name} must not drift from 0.177.3`)
+    }
+  })
+})

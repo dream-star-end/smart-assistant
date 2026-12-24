@@ -121,10 +121,11 @@ describe("paidTier and model metadata refresh (OCV5-516)", () => {
     assert.equal(saved[1][2], null, 'SQL COALESCE preserves last valid directory');
   });
 
-  it("uses CLI 1.5.29 cl=1041714785 user-agent matching the pinned Antigravity binary", () => {
-    assert.match(ANTIGRAVITY_QUOTA_USER_AGENT, /^antigravity\/cli\/1\.5\.29 /);
-    assert.match(ANTIGRAVITY_QUOTA_USER_AGENT, /cl=1041714785;/);
+  it("uses CLI 1.6.4 cl=1051926885 user-agent matching the pinned Antigravity binary", () => {
+    assert.match(ANTIGRAVITY_QUOTA_USER_AGENT, /^antigravity\/cli\/1\.6\.4 /);
+    assert.match(ANTIGRAVITY_QUOTA_USER_AGENT, /cl=1051926885;/);
     assert.equal(ANTIGRAVITY_OAUTH_USER_AGENT, ANTIGRAVITY_QUOTA_USER_AGENT);
+    assert.equal(ANTIGRAVITY_QUOTA_USER_AGENT.includes("cl=1041714785"), false);
     assert.equal(ANTIGRAVITY_QUOTA_USER_AGENT.includes("cl=1040625269"), false);
     assert.equal(ANTIGRAVITY_QUOTA_USER_AGENT.includes("cl=1037545395"), false);
     assert.equal(ANTIGRAVITY_QUOTA_USER_AGENT.includes("cl=1030252320"), false);

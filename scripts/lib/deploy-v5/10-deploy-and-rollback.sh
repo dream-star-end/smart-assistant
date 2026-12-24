@@ -530,8 +530,8 @@ activate_staged_inner() {
     [[ "$image_commit" =~ ^[0-9a-f]{7,40}$ && "$expected_full_commit" == "$image_commit"* ]] || {
       echo "✗ runtime image source_commit=$image_commit is not target commit $expected_full_commit 的前缀" >&2; exit 1;
     }
-    [[ "$image_codex_version" == "0.177.3" ]] || {
-      echo "✗ runtime image codex label=$image_codex_version,expected=0.177.3" >&2; exit 1;
+    [[ "$image_codex_version" == "0.180.0" ]] || {
+      echo "✗ runtime image codex label=$image_codex_version,expected=0.180.0" >&2; exit 1;
     }
     [[ "$image_include_grok" == 1 ]] || {
       echo "✗ runtime image 缺 official Grok binary label(oc.runtime.include_grok=1)" >&2; exit 1;
@@ -539,8 +539,8 @@ activate_staged_inner() {
     actual_codex_version="$(ssh "$KL_HOST" "docker run --rm --entrypoint codex '$runtime_image_id' --version")" || {
       echo "✗ runtime image codex --version failed" >&2; exit 1;
     }
-    [[ "$actual_codex_version" == "codex-cli 0.177.3" ]] || {
-      echo "✗ runtime image codex binary=$actual_codex_version,expected='codex-cli 0.177.3'" >&2; exit 1;
+    [[ "$actual_codex_version" == "codex-cli 0.180.0" ]] || {
+      echo "✗ runtime image codex binary=$actual_codex_version,expected='codex-cli 0.180.0'" >&2; exit 1;
     }
     actual_grok_version="$(ssh "$KL_HOST" "docker run --rm --entrypoint grok-native '$runtime_image_id' --version")" || {
       echo "✗ runtime image grok-native --version failed" >&2; exit 1;
