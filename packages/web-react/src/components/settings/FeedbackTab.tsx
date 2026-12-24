@@ -331,7 +331,7 @@ export function FeedbackTab({
               id={DESCRIPTION_HELP_ID}
               className="mt-1.5 flex items-center justify-between gap-3 text-caption text-faint"
             >
-              <span>草稿仅保存在当前账号的本标签页</span>
+              <span>未提交内容仅暂存在当前标签页</span>
               <span className="tabular-nums">
                 {description.length.toLocaleString('zh-CN')} /{' '}
                 {FEEDBACK_DESCRIPTION_MAX.toLocaleString('zh-CN')}

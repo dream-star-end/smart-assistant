@@ -401,7 +401,7 @@ export function MemoryListTab({
                 }
                 options={[
                   { value: "recent", label: "最近更新" },
-                  { value: "size", label: "体积最大" },
+                  { value: "size", label: "篇幅最长" },
                   { value: "expiring", label: "即将过期" },
                 ]}
               />

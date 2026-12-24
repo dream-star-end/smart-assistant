@@ -501,8 +501,8 @@ describe("ApiAccessTab · 权限门槛与 4-Tab 工作台", () => {
 
     const row12 = await keyRow("12");
     expect(within(row12).getByText("paused")).toBeInTheDocument();
-    expect(within(row12).getByText("已禁用")).toBeInTheDocument();
-    expect(screen.getByRole("switch", { name: "禁用该密钥" })).toBeChecked();
+    expect(within(row12).getAllByText("已停用").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole("switch", { name: "停用该密钥" })).toBeChecked();
     expect(screen.getByRole("switch", { name: "启用该密钥" })).not.toBeChecked();
 
     // 展开底部常见客户端配置参考（6 款客户端中立等权）

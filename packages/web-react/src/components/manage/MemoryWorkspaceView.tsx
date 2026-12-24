@@ -197,14 +197,14 @@ function AuthenticatedMemoryWorkspace({
             ? "border-success/30 bg-success/10 text-fg hover:bg-success/15"
             : "border-border bg-surface text-muted hover:bg-hover hover:text-fg",
         )}
-        title="管理自动学习记忆与已收纳记忆回收站"
+        title="管理自动学习与记忆回收站"
       >
         <StatusDot
           tone={autoDreamRunning === true ? "success" : "neutral"}
           className="shrink-0"
         />
         <span>
-          {autoDreamRunning === true ? "自动学习记忆已开启" : "自动学习记忆已关闭"}
+          {autoDreamRunning === true ? "自动学习已开启" : "自动学习已关闭"}
         </span>
       </button>
 
@@ -235,7 +235,7 @@ function AuthenticatedMemoryWorkspace({
           >
             <span className="inline-flex items-center gap-2.5">
               <Sparkles size={14} strokeWidth={1.75} aria-hidden="true" />
-              <span>自动学习记忆与回收站</span>
+              <span>自动学习与记忆回收站</span>
             </span>
             <span
               data-testid="memory-more-automation-status"

@@ -519,7 +519,7 @@ describe("ContextSlimModal, ContextArchiveDrawer & MemoryContextHealthCard (OCV5
       </TooltipProvider>,
     );
 
-    const btn = await screen.findByRole("button", { name: /立即自动整理一次/ });
+    const btn = await screen.findByRole("button", { name: /立即整理/ });
     fireEvent.click(btn);
 
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
@@ -530,7 +530,7 @@ describe("ContextSlimModal, ContextArchiveDrawer & MemoryContextHealthCard (OCV5
       pruneSkillHistory: false,
       decayArchival: false,
     });
-    expect(screen.getByText(/自动整理完成：已收纳 2 条过期记忆.*恢复原样/)).toBeTruthy();
+    expect(screen.getByText(/整理完成：已收纳 2 条过期记忆.*恢复原样/)).toBeTruthy();
   });
 
   it("W2: AutoDreamToggleRow undoBatch reports error honestly on API failure (never fake success)", async () => {

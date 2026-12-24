@@ -1078,8 +1078,8 @@ export function MemoryAboutMeTab({
                     )}
                   >
                     {overLimit
-                      ? `超出字符上限（${chars}/${limit}）`
-                      : `已用 ${chars}/${limit} 字符`}
+                      ? `超出字数上限（${chars}/${limit}）`
+                      : `已用 ${chars}/${limit} 字`}
                   </span>
                 </div>
               ) : (
@@ -1112,7 +1112,7 @@ export function MemoryAboutMeTab({
                     loading={saving}
                     disabled={overLimit}
                     title={
-                      overLimit ? `已超出字符预算（${chars}/${limit}），请精简后再保存` : undefined
+                      overLimit ? `已超出字数上限（${chars}/${limit}），请精简后再保存` : undefined
                     }
                   >
                     保存更改

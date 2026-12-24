@@ -142,11 +142,11 @@ function DesktopCurrentClientCard({
                 </Badge>
               )}
               <Badge tone="success" size="sm" data-testid="desktop-running-badge">
-                当前正在从简桌面端运行
+                桌面版运行中
               </Badge>
             </div>
             <p className="mt-0.5 text-caption text-muted">
-              管理客户端偏好、本机文件夹授权与版本更新
+              管理桌面版偏好、本机文件夹授权与版本更新
             </p>
           </div>
         </div>
@@ -217,7 +217,7 @@ function DesktopCurrentClientCard({
           </span>
         </div>
         <div className="flex flex-col gap-0.5">
-          <span className="text-muted">客户端版本</span>
+          <span className="text-muted">桌面版版本</span>
           <span className="font-mono font-medium text-fg">{versionLabel}</span>
         </div>
         <div className="flex flex-col gap-0.5 min-w-0">
@@ -450,7 +450,7 @@ function DesktopWebDownloadCard({
           <Button type="button" size="sm" variant="secondary" onClick={() => void refreshRelease(true)}>重新获取版本</Button>
           {release?.edition === "personal" && location.protocol === "https:" && (
             <div className="flex min-w-0 basis-full flex-wrap items-center gap-2 border-t border-border pt-3">
-              <span>已有桌面版？在桌面设置的「添加服务器」中粘贴本站地址。</span>
+              <span>已有桌面版？在桌面版设置的「添加服务器」中粘贴本站地址。</span>
               <CopyChip value={location.origin} label="复制本站地址" mono={false} />
             </div>
           )}
@@ -539,7 +539,7 @@ export function DesktopDevicesSection({
             return;
           }
           await refresh({ force: true });
-          setNotice(name + "已启用，正在重新连接。");
+          setNotice(`「${name}」已启用，正在重新连接。`);
           return;
         }
         const result = await setDeviceRoutingMode(pause ? "cloud" : "desktop", device.id);
@@ -547,7 +547,7 @@ export function DesktopDevicesSection({
           setError("电脑状态已变化，请刷新后重试。");
           return;
         }
-        setNotice(name + (result.mode === "cloud" ? "已暂停。" : "已启用。"));
+        setNotice(`「${name}」${result.mode === "cloud" ? "已暂停。" : "已启用。"}`);
         return;
       }
       if (revoke) {
@@ -581,7 +581,7 @@ export function DesktopDevicesSection({
         <div data-testid="desktop-devices-card" className="oc-surface-card flex min-w-0 flex-col gap-4 rounded-2xl p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-section font-semibold text-fg">我的电脑</h3>
+              <h3 className="text-section font-semibold text-fg">已绑定电脑</h3>
               <span className="text-caption text-muted">{devices.length} 台已绑定 · {killSwitch ? 0 : available} 台可用</span>
             </div>
             <div className="flex items-center gap-2 max-sm:[&_button]:min-h-11">
@@ -676,7 +676,7 @@ export function DesktopDevicesSection({
                           {isThisMachine && <Badge tone="accent" size="sm">本机</Badge>}
                           <Badge tone={ready ? "success" : "neutral"} size="sm" data-testid={"desktop-device-status-" + device.id}>
                             <StatusDot tone={ready ? "success" : "neutral"} />
-                            {paused ? "已暂停" : device.local_only ? "仅限该电脑" : device.online ? "在线" : "离线"}
+                            {paused ? "已暂停" : device.local_only ? "仅本机可用" : device.online ? "在线" : "离线"}
                           </Badge>
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-muted">
@@ -698,8 +698,8 @@ export function DesktopDevicesSection({
                               <>
                                 <span>
                                   {env.isDesktopApp
-                                    ? "这台电脑目前仅限本机使用。"
-                                    : "这台电脑仅限本机使用，请在该电脑的从简桌面版「我的电脑」中开启「允许其他设备远程使用」。"}
+                                    ? "这台电脑目前仅本机可用。"
+                                    : "这台电脑目前仅本机可用，请在该电脑的从简桌面版「我的电脑」中开启「跨设备访问」。"}
                                 </span>
                                 {env.isDesktopApp && (
                                   <Button
@@ -713,7 +713,7 @@ export function DesktopDevicesSection({
                                     }}
                                     className="h-6 px-2 text-caption text-accent hover:text-accent"
                                   >
-                                    开启跨设备使用
+                                    开启跨设备访问
                                   </Button>
                                 )}
                               </>

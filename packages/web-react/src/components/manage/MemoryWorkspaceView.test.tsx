@@ -211,7 +211,7 @@ describe("MemoryWorkspaceView", () => {
 
     // 顶栏状态胶囊与 + 记住主按钮
     await waitFor(() =>
-      expect(screen.getByTestId("memory-automation-pill")).toHaveTextContent("自动学习记忆已开启"),
+      expect(screen.getByTestId("memory-automation-pill")).toHaveTextContent("自动学习已开启"),
     );
     expect(screen.getByTestId("memory-quick-add")).toBeInTheDocument();
 
@@ -271,7 +271,7 @@ describe("MemoryWorkspaceView", () => {
     // 点击状态胶囊 → 打开 MemoryAutomationModal
     fireEvent.click(screen.getByTestId("memory-automation-pill"));
     const autoModal = await screen.findByTestId("memory-automation-modal");
-    expect(within(autoModal).getByText("已收纳记忆回收站")).toBeInTheDocument();
+    expect(within(autoModal).getByText("记忆回收站")).toBeInTheDocument();
     expect(api.getContextHealth).toHaveBeenCalledWith(auth, "main", { scope: "memory" });
     expect(api.getAutoDreamReport).toHaveBeenCalledWith(auth, "main");
     expect(api.listArchivedSkills).not.toBeCalled();
@@ -284,7 +284,7 @@ describe("MemoryWorkspaceView", () => {
     // 默认非开发者模式：⋯ 菜单不展示「命中统计与诊断」
     openDropdown(screen.getByTestId("memory-more-trigger"));
     expect(await screen.findByTestId("memory-more-automation-item")).toHaveTextContent(
-      "自动学习记忆与回收站",
+      "自动学习与记忆回收站",
     );
     expect(screen.queryByRole("menuitem", { name: "命中统计与诊断" })).not.toBeInTheDocument();
     fireEvent.keyDown(document.body, { key: "Escape" });
@@ -375,8 +375,8 @@ describe("MemoryWorkspaceView", () => {
     expect(screen.getByTestId("memory-quick-add").className).not.toContain("hidden");
     expect(screen.getByTestId("memory-more-trigger").className).not.toContain("hidden");
 
-    // ⋯ 菜单保留自动学习记忆状态指示，不再重复收纳「怎么用」
-    await waitFor(() => expect(autoPill).toHaveTextContent("自动学习记忆已开启"));
+    // ⋯ 菜单保留自动学习状态指示，不再重复收纳「怎么用」
+    await waitFor(() => expect(autoPill).toHaveTextContent("自动学习已开启"));
     openDropdown(screen.getByTestId("memory-more-trigger"));
     const statusBadge = await screen.findByTestId("memory-more-automation-status");
     expect(statusBadge.className).toContain("sm:hidden");
@@ -411,9 +411,9 @@ describe("MemoryWorkspaceView", () => {
     expect(sheetDialog?.className).toContain("z-[var(--z-modal)]");
     fireEvent.click(within(createDrawer).getByRole("button", { name: "关闭抽屉" }));
 
-    // 2. 自动学习记忆关闭态下打开弹窗，顶部仍可见「自动学习记忆」开关卡与「已关闭」标识
+    // 2. 自动学习关闭态下打开弹窗，顶部仍可见「自动学习记忆」开关卡与「已关闭」标识
     const autoPill = screen.getByTestId("memory-automation-pill");
-    await waitFor(() => expect(autoPill).toHaveTextContent("自动学习记忆已关闭"));
+    await waitFor(() => expect(autoPill).toHaveTextContent("自动学习已关闭"));
     fireEvent.click(autoPill);
     const autoModal = await screen.findByTestId("memory-automation-modal");
     const toggleCard = await within(autoModal).findByTestId("auto-dream-toggle-card");

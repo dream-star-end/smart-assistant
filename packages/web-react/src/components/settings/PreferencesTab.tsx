@@ -286,8 +286,7 @@ export function PreferencesTab({
 
       {/* 外观：Manus 2.0 三选一可视化图标大卡（浅色 / 深色 / 自动） */}
       <section id="settings-pref-theme" className="scroll-mt-4 py-5 first:pt-4">
-        <div className="mb-1 text-section font-semibold text-fg">外观</div>
-        <div className="mb-3 text-caption text-muted">主题</div>
+        <div className="mb-3 text-section font-semibold text-fg">外观</div>
         <div className="grid max-w-md grid-cols-3 gap-3" data-testid="theme-selector-grid">
           {THEME_OPTIONS.map((o) => {
             const active = theme === o.value
@@ -326,7 +325,7 @@ export function PreferencesTab({
 
       {/* 默认模型 + 思考深度 */}
       <section id="settings-pref-model" className="scroll-mt-4 py-5">
-        <div className="mb-2 text-section font-semibold text-fg">对话默认</div>
+        <div className="mb-2 text-section font-semibold text-fg">新对话默认</div>
         <div className="divide-y divide-border">
           <div className="py-3.5">
             <label className="flex items-center justify-between gap-4">
@@ -393,9 +392,9 @@ export function PreferencesTab({
         )}
       </section>
 
-      {/* 回答样式：Intelligent UI */}
+      {/* 智能交互：Intelligent UI & 输入预测 */}
       <section id="settings-pref-iui" className="scroll-mt-4 py-5">
-        <div className="mb-2 text-section font-semibold text-fg">回答样式</div>
+        <div className="mb-2 text-section font-semibold text-fg">智能交互</div>
         <div className="divide-y divide-border">
           <div className="flex items-start justify-between gap-6 py-3.5">
             <div className="min-w-0">
@@ -404,7 +403,7 @@ export function PreferencesTab({
                 在回答里查看表格和对比卡，拖动滑块、切换方案时，数字和图表会一起更新。关闭后只显示文字。
               </p>
               {!iui.available && (
-                <p className="mt-1 text-meta text-warning">服务端已暂停此功能。</p>
+                <p className="mt-1 text-meta text-warning">此功能暂未开放。</p>
               )}
             </div>
             <Switch
@@ -420,10 +419,10 @@ export function PreferencesTab({
             <div className="min-w-0">
               <div className="text-body font-medium text-fg">输入预测</div>
               <p className="mt-1 text-meta leading-relaxed text-muted">
-                每条回答的末尾，助手会预测你接下来可能要说的话，用浅色字显示在输入框里：不打字直接点发送就发出这句，想改就按 Tab 或 → 填入后再改。每条回答约多写几十个字，按正常回答计费。打字时也会按本会话说过的话补全。
+                回复后在输入框提示下一句，直接发送或按 Tab / → 编辑，打字时也会自动补全。每条回复约多生成几十字，按正常用量计费。
               </p>
               {!iui.predictAvailable && (
-                <p className="mt-1 text-meta text-warning">服务端已暂停此功能。</p>
+                <p className="mt-1 text-meta text-warning">此功能暂未开放。</p>
               )}
             </div>
             <Switch
@@ -438,10 +437,10 @@ export function PreferencesTab({
         </div>
       </section>
 
-      {/* 输入：仅本设备 */}
+      {/* 输入与显示：仅本设备 */}
       <section id="settings-pref-send-key" className="scroll-mt-4 py-5">
         <div className="mb-3 flex items-center justify-between gap-2">
-          <div className="text-section font-semibold text-fg">输入</div>
+          <div className="text-section font-semibold text-fg">输入与显示</div>
           <span className="text-caption text-faint">仅本设备生效</span>
         </div>
         <div className="space-y-4">

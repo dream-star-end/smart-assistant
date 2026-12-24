@@ -383,7 +383,7 @@ function DeveloperModeSection({
       ) : (
         <div className="px-5 py-5 md:px-7">
           <p className="text-caption text-faint">
-            开发者 API 工作台（密钥与接口调试）仅对管理员或已开放环境提供。
+            开发者 API 工作台暂未对当前账号开放，仅支持管理员或已开通权限的账号使用。
           </p>
         </div>
       )}
@@ -609,7 +609,7 @@ function SettingsPanel({
         fallback={
           <div className="flex items-center justify-center px-5 py-14">
             <div className="oc-surface-card inline-flex items-center gap-2.5 rounded-full px-4 py-2 text-body text-muted">
-              <Spinner /> 加载记忆…
+              <Spinner /> 加载个性化设置…
             </div>
           </div>
         }
@@ -650,7 +650,7 @@ function SettingsPanel({
               </div>
             ) : (
               <div className="oc-surface-card inline-flex items-center gap-2.5 rounded-full px-4 py-2 text-body text-muted">
-                <Spinner /> 加载偏好…
+                <Spinner /> 加载通用设置…
               </div>
             )}
           </div>

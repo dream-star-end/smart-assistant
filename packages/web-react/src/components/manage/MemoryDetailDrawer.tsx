@@ -229,7 +229,7 @@ function EditMemoryDrawer({
   const remove = useCallback(async () => {
     const ok = await confirm({
       title: `删除记忆「${title}」？`,
-      body: "删除后这条记忆将不再注入专家上下文，且无法恢复。",
+      body: "删除后专家将不再参考这条记忆，且无法恢复。",
       danger: true,
       confirmText: "确认删除",
     });
@@ -492,7 +492,7 @@ function EditMemoryDrawer({
                         <div className="mt-2">
                           <Field
                             label="召回提示"
-                            hint="留空时会根据记忆内容自动生成摘要，用于对话按需召回。"
+                            hint="留空时会根据正文自动生成摘要，便于对话按需想起。"
                           >
                             <Input
                               value={front.description}
@@ -625,7 +625,7 @@ function EditMemoryDrawer({
                   loading={archiving}
                   disabled={saving || deleting}
                   className="oc-btn-tactile gap-1 text-muted hover:text-fg"
-                  title="移入已收纳记录（随时可恢复）"
+                  title="移入记忆回收站（随时可恢复）"
                 >
                   <Archive size={14} strokeWidth={1.75} />
                   收纳
@@ -839,7 +839,7 @@ function CreateMemoryDrawer({
                   <div className="mt-2">
                     <Field
                       label="召回提示"
-                      hint="无需手写，留空时后端会自动从正文首句生成摘要。"
+                      hint="留空时会根据正文自动生成摘要，便于对话按需想起。"
                     >
                       <Input
                         value={front.description}

@@ -469,8 +469,7 @@ export function AccountTab({
         )}
 
         <p className="mt-3.5 text-caption leading-relaxed text-faint">
-          按实际用量计量扣费，扣费优先消耗套餐期内积分。加量包仅在当前套餐有效期内可用；
-          存量钱包余额永久有效、扣完期内桶后继续使用。
+          按实际用量扣费，优先消耗套餐内积分（含加量包，当期有效），用完后再扣除永久有效的钱包余额。
         </p>
       </section>
 
