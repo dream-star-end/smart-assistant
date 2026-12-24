@@ -539,6 +539,7 @@ describe("UsageTab 真按日明细视图与交互可达性", () => {
     expect(within(summary).getByTestId("daily-bucket-2026-07-04")).toHaveTextContent("-210");
 
     const sessionsBlock = screen.getByTestId("usage-daily-sessions");
-    expect(within(sessionsBlock).getByText("按会话最近活跃日分组（已加载前 1 条）")).toBeInTheDocument();
+    expect(within(sessionsBlock).getByText("按会话查看（最近活跃日）")).toBeInTheDocument();
+    expect(within(sessionsBlock).getByText("已加载 1 条会话")).toBeInTheDocument();
   });
 });

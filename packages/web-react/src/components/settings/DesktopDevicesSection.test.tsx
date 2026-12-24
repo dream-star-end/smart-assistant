@@ -301,7 +301,7 @@ describe("DesktopDevicesSection", () => {
     expect(screen.queryByTestId("desktop-action-inapp-update")).toBeNull();
 
     expect(screen.getByTestId("desktop-current-client-card")).toBeInTheDocument();
-    expect(screen.getByTestId("desktop-running-badge")).toHaveTextContent("当前正在从简桌面端运行");
+    expect(screen.getByTestId("desktop-running-badge")).toHaveTextContent("桌面版运行中");
     expect(screen.getByTestId("desktop-current-version")).toHaveTextContent("v0.5.0");
     expect(screen.getByTestId("desktop-current-platform")).toHaveTextContent("Windows");
 
@@ -327,7 +327,7 @@ describe("DesktopDevicesSection", () => {
       expect(setModeSpy).not.toHaveBeenCalled();
       fireEvent.click(await screen.findByRole("button", { name: "确认暂停" }));
       await waitFor(() => expect(setModeSpy).toHaveBeenCalledWith(auth, "cloud", "dev-win-1"));
-      expect(await screen.findByText("DESKTOP-STUDIO已暂停。")).toBeInTheDocument();
+      expect(await screen.findByText("「DESKTOP-STUDIO」已暂停。")).toBeInTheDocument();
       expect(envEvents).toHaveLength(1);
       expect(envEvents[0]?.detail).toMatchObject({ mode: "cloud", previousMode: "desktop" });
     } finally {
@@ -577,9 +577,9 @@ describe("DesktopDevicesSection", () => {
     const { unmount } = render(<DesktopDevicesSection auth={auth} />);
 
     const row = within(await screen.findByTestId("desktop-device-dev-linux-1"));
-    expect(screen.getByTestId("desktop-device-status-dev-linux-1")).toHaveTextContent("仅限该电脑");
+    expect(screen.getByTestId("desktop-device-status-dev-linux-1")).toHaveTextContent("仅本机可用");
     expect(row.queryByText("离线")).toBeNull();
-    expect(row.getByText(/允许其他设备远程使用/)).toBeInTheDocument();
+    expect(row.getByText(/跨设备访问/)).toBeInTheDocument();
     expect(row.getByText("Linux")).toBeInTheDocument();
     expect(row.queryByText(/dev-linux-1/)).toBeNull();
     expect(row.queryByText(/证书/)).toBeNull();
@@ -599,7 +599,7 @@ describe("DesktopDevicesSection", () => {
     resetDesktopExecutionEnvStoreForTest();
     render(<DesktopDevicesSection auth={auth} />);
     const allowBtn = await screen.findByTestId("desktop-device-allow-remote-dev-linux-1");
-    expect(allowBtn).toHaveTextContent("开启跨设备使用");
+    expect(allowBtn).toHaveTextContent("开启跨设备访问");
     fireEvent.click(allowBtn);
     expect(openSpy).toHaveBeenCalledWith("/__desktop/local-host", "_blank");
   });

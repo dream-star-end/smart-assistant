@@ -794,7 +794,7 @@ function ApiKeyRow({
               </IconBtn>
               {disabled && (
                 <Badge tone="warning" size="sm">
-                  已禁用
+                  已停用
                 </Badge>
               )}
               {expired && (
@@ -834,7 +834,7 @@ function ApiKeyRow({
         <span className="flex shrink-0 items-center gap-1.5 text-caption text-faint">
           <span>{disabled ? "已停用" : "启用"}</span>
           <Switch
-            aria-label={disabled ? "启用该密钥" : "禁用该密钥"}
+            aria-label={disabled ? "启用该密钥" : "停用该密钥"}
             checked={!disabled}
             disabled={busy}
             onCheckedChange={(on) => void onPatch({ disabled: !on })}

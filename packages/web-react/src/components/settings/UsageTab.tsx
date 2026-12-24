@@ -283,13 +283,13 @@ export function UsageTab({
                 </h3>
                 {dailyReport.isCalendarDaily && (
                   <Badge tone="neutral" size="sm">
-                    按自然日聚合
+                    按天汇总
                   </Badge>
                 )}
               </div>
               {dailyReport.rows.length > 0 && (
                 <span className="text-caption tabular-nums text-faint">
-                  共 {dailyReport.rows.length} {dailyReport.isCalendarDaily ? "个有消耗日" : "个时段"}
+                  共 {dailyReport.rows.length} {dailyReport.isCalendarDaily ? "天有消耗" : "个时段"}
                 </span>
               )}
             </div>
@@ -345,10 +345,10 @@ export function UsageTab({
           <section data-testid="usage-daily-sessions">
             <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-section font-semibold text-fg">
-                按会话最近活跃日分组（已加载前 {sessions.length} 条）
+                按会话查看（最近活跃日）
               </h3>
               <span className="text-caption tabular-nums text-faint">
-                共 {sessions.length} 条会话
+                已加载 {sessions.length} 条会话
               </span>
             </div>
             <p className="mb-3 text-caption leading-relaxed text-muted">
@@ -357,7 +357,7 @@ export function UsageTab({
 
             {dailyGroups.length === 0 ? (
               <div className="oc-surface-recessed rounded-xl py-8 text-center text-meta text-faint">
-                暂无会话维度用量{data.cutoff_started_at ? "" : "（功能上线后开始记录）"}。
+                暂无会话用量记录{data.cutoff_started_at ? "" : "（功能上线后开始记录）"}。
               </div>
             ) : (
               <div className="flex flex-col gap-5">
@@ -659,7 +659,7 @@ export function UsageTab({
                 </span>
               </div>
               {data.savings.savings_unavailable && (
-                <p className="mt-1 text-caption text-faint">数据量较大，暂不展示节省精算值。</p>
+                <p className="mt-1 text-caption text-faint">数据量较大，暂不显示估算值。</p>
               )}
               <div className="oc-surface-recessed mt-3.5 grid grid-cols-2 gap-3 rounded-xl px-3.5 py-2.5 text-meta">
                 <div className="flex items-center justify-between gap-2">
@@ -694,7 +694,7 @@ export function UsageTab({
               </div>
               {sessions.length === 0 ? (
                 <div className="oc-surface-recessed rounded-xl py-5 text-center text-meta text-faint">
-                  暂无会话维度用量{data.cutoff_started_at ? "" : "（功能上线后开始记录）"}。
+                  暂无会话用量记录{data.cutoff_started_at ? "" : "（功能上线后开始记录）"}。
                 </div>
               ) : (
                 <>

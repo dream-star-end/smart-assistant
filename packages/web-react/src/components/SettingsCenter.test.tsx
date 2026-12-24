@@ -669,7 +669,7 @@ test("关于页:检查更新 → 服务端是新构建时给出「立即刷新�
   await withBuildMeta("build-2026.09.15-abc", async () => {
     render(<SettingsCenter {...base} initialSection="about" />);
     fireEvent.click(screen.getByRole("button", { name: "检查更新" }));
-    expect(await screen.findByText(/发现新版本 build-2026\.09\.1/)).toBeInTheDocument();
+    expect(await screen.findByText("发现新版本，刷新页面即可更新")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "立即刷新" }));
     expect(reloadNow).toHaveBeenCalledTimes(1);
   });
@@ -686,7 +686,7 @@ test("关于页:检查更新失败 / 读不到服务端版本时给出可重试�
     fireEvent.click(btn);
     expect(await screen.findByText("检查失败，请检查网络后重试")).toBeInTheDocument();
     fireEvent.click(btn);
-    expect(await screen.findByText("暂时读不到服务端版本，请稍后再试")).toBeInTheDocument();
+    expect(await screen.findByText("暂时无法检查更新，请稍后再试")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "立即刷新" })).toBeNull();
   });
   expect(fetchSpy).toHaveBeenCalledTimes(2);

@@ -54,20 +54,20 @@ export const HOTKEY_ACTION_META: readonly HotkeyActionMeta[] = [
   },
   {
     action: "copyLink",
-    label: "复制任务链接",
+    label: "复制会话链接",
     description: "打开会话时生效",
     defaultCombo: DEFAULT_HOTKEY_BINDINGS.copyLink,
     allowInEditable: false,
   },
   {
     action: "pane",
-    label: "开合会话工作区",
+    label: "展开 / 收起会话工作区",
     defaultCombo: DEFAULT_HOTKEY_BINDINGS.pane,
     allowInEditable: true,
   },
   {
     action: "quickAsk",
-    label: "开合快问小窗",
+    label: "打开 / 关闭快问小窗",
     defaultCombo: DEFAULT_HOTKEY_BINDINGS.quickAsk,
     allowInEditable: true,
   },

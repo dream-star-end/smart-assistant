@@ -70,9 +70,9 @@ function UpdateCheckRow({ clientBuild }: { clientBuild: string }) {
       : state.kind === "latest"
         ? "已是最新版本"
         : state.kind === "available"
-          ? `发现新版本 ${state.build}，刷新页面即可更新`
+          ? "发现新版本，刷新页面即可更新"
           : state.kind === "unknown"
-            ? "暂时读不到服务端版本，请稍后再试"
+            ? "暂时无法检查更新，请稍后再试"
             : state.kind === "failed"
               ? "检查失败，请检查网络后重试"
               : null;
@@ -142,7 +142,7 @@ function DesktopUpdateCheckRow() {
         检查更新
       </Button>
       <output className="break-all text-muted" aria-live="polite" data-testid="about-update-status">
-        {triggered ? "已在桌面客户端发起更新检查" : "检查桌面客户端是否有新版本"}
+        {triggered ? "已在桌面版发起更新检查" : "检查桌面版是否有新版本"}
       </output>
     </div>
   );
@@ -161,7 +161,7 @@ export function AboutSection({
   const formattedVersion =
     (isDesktopApp && clientEnv.desktopVersion ? `v${clientEnv.desktopVersion}` : null) ??
     formatChangelogVersion(changelogVersion);
-  const clientLabel = isDesktopApp ? `${BRAND.name} 桌面端` : `${BRAND.name} Web`;
+  const clientLabel = isDesktopApp ? `${BRAND.name}桌面版` : `${BRAND.name}网页版`;
   return (
     <div className="max-w-2xl px-5 py-4 md:px-7 md:py-5">
       <div className="border-b border-border pb-5">

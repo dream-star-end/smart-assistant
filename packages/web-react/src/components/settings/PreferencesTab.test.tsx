@@ -154,7 +154,7 @@ describe('BuiltinHotkeysTable · 快捷键只读表', () => {
     render(<BuiltinHotkeysTable />)
     expect(screen.getByText('搜索与跳转（项目、会话、文件）')).toBeInTheDocument()
     expect(screen.getByText('新建会话')).toBeInTheDocument()
-    expect(screen.getByText('确认停止（生成中）')).toBeInTheDocument()
+    expect(screen.getByText('停止生成（需确认）')).toBeInTheDocument()
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
     expect(screen.queryByPlaceholderText('动作名')).not.toBeInTheDocument()
     expect(models).not.toHaveBeenCalled()
@@ -217,7 +217,7 @@ describe('PreferencesTab · 输入分区', () => {
         onPatch={async () => {}}
       />,
     )
-    expect(await screen.findByText('输入')).toBeInTheDocument()
+    expect(await screen.findByText('输入与显示')).toBeInTheDocument()
     expect(screen.getByText('仅本设备生效')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Enter 发送' })).toBeInTheDocument()
     // 修饰键随平台(审计 SET-20);jsdom 非 mac → Ctrl。

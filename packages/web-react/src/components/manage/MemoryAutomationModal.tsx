@@ -237,9 +237,9 @@ export function MemoryAutomationModal({
           )}
 
           {/* 仅限记忆的回收站（不含任何技能） */}
-          <section className="flex flex-col gap-3" aria-label="已收纳记忆回收站">
+          <section className="flex flex-col gap-3" aria-label="记忆回收站">
             <SectionHeading
-              title="已收纳记忆回收站"
+              title="记忆回收站"
               count={archived.length}
               hint="手动收纳或后台自动整理归档的记忆会保存在这里，随时可一键恢复原样。"
               action={

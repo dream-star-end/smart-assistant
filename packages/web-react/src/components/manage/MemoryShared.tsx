@@ -880,7 +880,7 @@ export function MemoryUsageSection({
                 { label: "涉及会话", value: String(totals?.sessions ?? 0) },
                 { label: "记忆事件", value: String(totals?.events ?? 0) },
                 { label: "检索命中率", value: hitRate },
-                { label: "新鲜度提醒", value: String(totals?.freshnessGaps ?? 0) },
+                { label: "时效性提醒", value: String(totals?.freshnessGaps ?? 0) },
               ].map((s) => (
                 <div key={s.label} className="flex flex-col gap-1 bg-surface px-3.5 py-3">
                   <dt className="text-caption text-faint">{s.label}</dt>
@@ -949,7 +949,7 @@ export function MemoryUsageSection({
                         <span className="tabular-nums">写入 {s.writes}</span>
                         {s.freshnessGaps > 0 && (
                           <span className="text-warning tabular-nums">
-                            新鲜度提醒 {s.freshnessGaps}
+                            时效性提醒 {s.freshnessGaps}
                           </span>
                         )}
                         <TimeAgo value={s.lastAt} className="text-meta text-faint" />

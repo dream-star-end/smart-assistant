@@ -482,12 +482,12 @@ export function AutoDreamToggleRow({
       const archived = r?.expiredMemoriesArchived ?? 0;
       const detail =
         archived > 0
-          ? `已收纳 ${archived} 条过期记忆，随时可在「已收纳记录」中恢复原样`
+          ? `已收纳 ${archived} 条过期记忆，随时可在「${scope === "memory" ? "记忆回收站" : "已收纳记录"}」中恢复原样`
           : "当前记忆很干净，无需额外收纳";
-      toast(`自动整理完成：${detail}`, "success");
+      toast(`整理完成：${detail}`, "success");
       onChanged();
     } catch (e) {
-      toast(apiErrorMessage(e, "自动整理失败，请稍后重试"), "error");
+      toast(apiErrorMessage(e, "整理失败，请稍后重试"), "error");
     } finally {
       setRunningHygiene(false);
     }
@@ -603,13 +603,13 @@ export function AutoDreamToggleRow({
                 size="sm"
                 variant="secondary"
                 className="oc-btn-tactile oc-btn-secondary-craft h-7 gap-1.5 px-2.5 text-caption"
-                title="仅收纳已过期记忆，随时可在「已收纳记录」中恢复原样"
+                title={`仅收纳已过期记忆，随时可在「${scope === "memory" ? "记忆回收站" : "已收纳记录"}」中恢复原样`}
                 loading={runningHygiene}
                 disabled={runningHygiene}
                 onClick={() => void runHygieneNow()}
               >
                 <Sparkles size={12} strokeWidth={1.8} aria-hidden="true" />
-                立即自动整理一次
+                立即整理
               </Button>
               <Button
                 size="sm"

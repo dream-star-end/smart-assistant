@@ -434,7 +434,7 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
         )}
         {canConnect && app && !model && (
           <p role="status" className="rounded-xl bg-hover p-4 text-body text-muted">
-            请先在对话框里选择一个可用模型，再来连接{app.name}。之后可以在这里更换模型。
+            请先在对话页选择一个可用模型，再来连接{app.name}。之后可以在这里更换模型。
           </p>
         )}
         {canConnect && p && app && model && (
@@ -646,8 +646,8 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
                     </Button>
                   </div>
                   <p className="text-caption text-muted">
-                    配对码至 {new Date(row.expires!).toLocaleTimeString()}{" "}
-                    有效。收到回复后，这里会自动更新。
+                    配对码有效期至 {new Date(row.expires!).toLocaleTimeString()}
+                    。收到回复后，这里会自动更新。
                   </p>
                 </div>
               ) : (
@@ -695,7 +695,7 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
                           <div className="flex-1">
                             <div>定时任务与提醒</div>
                             <p className="mt-1 text-caption leading-relaxed text-muted">
-                              自动投递时，将提醒内容私发到已配对的 QQ。受 QQ 主动消息权限限制。
+                              触发定时任务或提醒时，私发到已配对的 QQ。受 QQ 主动消息权限限制。
                             </p>
                           </div>
                           <Switch

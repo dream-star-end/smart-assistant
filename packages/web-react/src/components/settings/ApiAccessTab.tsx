@@ -149,7 +149,7 @@ function AdminOnlyNoticeCard() {
         <div className="space-y-1.5">
           <h3 className="text-section font-semibold text-fg">开发者 API 暂未开放</h3>
           <p className="text-meta leading-relaxed text-muted">
-            当前环境策略仅允许管理员账号使用开发者 API 工作台。如需接入 OpenAI、Anthropic 或 Gemini
+            暂未对当前账号开放，仅支持管理员或已开通权限的账号使用。如需接入 OpenAI、Anthropic 或 Gemini
             兼容接口，请联系管理员开通权限。
           </p>
         </div>
@@ -457,7 +457,7 @@ export function ApiKeyUsagePanel({
     { value: ALL_KEYS, label: "全部密钥" },
     ...keys.map((k) => ({
       value: k.id,
-      label: k.disabledAt ? `${k.label}(已禁用)` : k.label,
+      label: k.disabledAt ? `${k.label}(已停用)` : k.label,
     })),
   ];
 
@@ -854,7 +854,7 @@ export function ApiKeyAuditPanel({
       { value: ALL_KEYS, label: "全部密钥" },
       ...keys.map((k) => ({
         value: k.id,
-        label: k.disabledAt ? `${k.label}(已禁用)` : k.label,
+        label: k.disabledAt ? `${k.label}(已停用)` : k.label,
       })),
     ],
     [keys],
@@ -926,12 +926,12 @@ export function ApiKeyAuditPanel({
       ) : entries.length === 0 ? (
         <EmptyRow>
           {errorsOnly
-            ? "该筛选下没有失败请求 —— 这是好事。关掉「只看失败」可查看全部请求。"
+            ? "当前筛选下没有失败请求。关闭「只看失败」可查看全部请求。"
             : "暂无审计记录。经 API Key 发起一次请求后，这里会出现它的协议、延迟、输入与结果。"}
         </EmptyRow>
       ) : (
         <>
-          <TableShell caption="外接请求审计" minWidth="48rem" maxHeight="32rem">
+          <TableShell caption="外部 API 请求审计" minWidth="48rem" maxHeight="32rem">
             <thead className={THEAD_CLS}>
               <tr>
                 <th className="px-3 py-2">时间</th>
@@ -940,7 +940,7 @@ export function ApiKeyAuditPanel({
                 <th className="px-3 py-2">模型</th>
                 <th className="px-3 py-2">档位</th>
                 <th className="px-3 py-2">状态</th>
-                <th className="px-3 py-2 text-right">耗时 / TTFT</th>
+                <th className="px-3 py-2 text-right">总耗时 / 首字延迟</th>
                 <th className="px-3 py-2">用户消息</th>
               </tr>
             </thead>

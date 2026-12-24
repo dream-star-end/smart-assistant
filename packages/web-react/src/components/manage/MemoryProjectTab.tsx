@@ -145,7 +145,7 @@ export function ProjectMemorySection({
   const deprecate = async (o: ProjectMemoryItem) => {
     const ok = await confirm({
       title: `废弃记忆「${projectMemoryTitle(o.slug)}」？`,
-      body: "废弃后这条记忆将不再自动注入该项目任务，稍后仍可在「已废弃的项目记忆」中恢复。",
+      body: "废弃后这条记忆将不再自动带入该项目任务，稍后仍可在「已废弃的项目记忆」中恢复。",
       confirmText: "废弃",
       cancelText: "返回",
       danger: true,
@@ -196,7 +196,7 @@ export function ProjectMemorySection({
               <SectionHeading
                 title="待确认的项目记忆"
                 count={candidates.length}
-                hint="审核通过后将自动注入该项目的后续对话与工单执行。"
+                hint="审核通过后将自动带入该项目的后续对话与工单执行。"
               />
               <ListGroup>
                 {candidates.map((c) => {
@@ -283,7 +283,7 @@ export function ProjectMemorySection({
                         </span>
                         {o.tampered && (
                           <Badge tone="warning" size="sm" className="oc-badge-craft">
-                            文件被改动，未注入
+                            文件被改动，未生效
                           </Badge>
                         )}
                       </div>

@@ -173,7 +173,7 @@ export function WechatSidebarPopover({ info }: { info: WechatMpInfo }) {
           <WechatQrImage name={name} qrSrc={qrSrc} size={160} className="p-2" />
         </div>
         <p className="mt-3 text-caption leading-relaxed text-muted">{tagline}</p>
-        <p className="mt-1 text-caption text-faint">微信搜一搜「{name}」亦可关注</p>
+        <p className="mt-1 text-caption text-faint">也可以在微信搜一搜「{name}」关注</p>
       </PopoverContent>
     </Popover>
   );
