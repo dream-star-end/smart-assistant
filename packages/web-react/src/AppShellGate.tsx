@@ -218,12 +218,6 @@ function AppShellGateInner() {
     confirmReset,
   } = authState;
 
-  // 直达会话深链（/s/<id>）且正在恢复登录时并行预热工作区 chunk，避免 auth/refresh + /api/me 完成后才串行拉取工作区。
-  useEffect(() => {
-    if (demo || !booting || !routingEnabled || !pathname.startsWith("/s/")) return;
-    void import("./AuthenticatedWorkspace").catch(() => {});
-  }, [demo, booting, routingEnabled, pathname]);
-
   // 进入登录页（view=app 且未认证）时拉公开配置：决定 AuthGate 是否渲染真 Turnstile
   // widget。失败采用 1s -> 2s -> 3s 退避重试最多 3 次，超限后外显 publicCfgError；停在首页（home）/demo/已登录均不拉。
   useEffect(() => {
