@@ -290,14 +290,13 @@ export function buildCodexProviderConfigArgs(
   const wireApi = (
     hasOverride ? override.wireApi ?? '' : env.OC_CODEX_WIRE_API ?? ''
   ).trim() || 'responses'
-  const authMethod = (
-    hasOverride ? override.preferredAuthMethod ?? '' : env.OC_CODEX_PREFERRED_AUTH_METHOD ?? ''
-  ).trim() || 'apikey'
-  const disableResponseStorage = hasOverride
-    ? override.disableResponseStorage ?? true
-    : envFlagDefaultTrue(env.OC_CODEX_DISABLE_RESPONSE_STORAGE)
   // requires_openai_auth 只有 override 路径(master 下发 official_oauth relay
   // override)会置 true;env 路径恒 false(不新增 env 键)。
+  // OCV5-1589: 不再向 `-c` 传入历史废弃键 `preferred_auth_method` 与
+  // `disable_response_storage` — Codex CLI ≤0.177.3 已彻底移除两键(二进制 0 hits,
+  // 0.177.3 静默忽略),而 0.180.0 新增 `codex_app_server::legacy_cli` 严格校验,
+  // 传任意未知 `-c` 键都会直接 exit 1 拒启。认证方式由 `requires_openai_auth` +
+  // `$CODEX_HOME/auth.json` 决定;CodexProviderConfigOverride 保留两可选字段兼容旧调用方。
   const requiresOpenaiAuth = hasOverride ? override.requiresOpenaiAuth === true : false
 
   return [
@@ -335,10 +334,6 @@ export function buildCodexProviderConfigArgs(
           `model_providers.${providerId}.supports_websockets=false`,
         ]
       : []),
-    '-c',
-    `preferred_auth_method=${tomlString(authMethod)}`,
-    '-c',
-    `disable_response_storage=${disableResponseStorage ? 'true' : 'false'}`,
   ]
 }
 
