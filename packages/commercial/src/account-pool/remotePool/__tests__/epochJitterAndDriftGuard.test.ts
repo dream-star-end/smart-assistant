@@ -233,6 +233,7 @@ interface MockEpochDb {
 function createMockEpochDb(options: {
   initialCatalogStates?: Partial<Record<string, Partial<CatalogRowState>>>
   initialBindingStates?: Partial<Record<string, Partial<BindingRowState>>>
+  pinnedRunningTurn?: boolean
   initialProfileReady?: boolean
   initialSnapshot?: RemoteProbeSnapshot
   alertChannels?: Array<{ id: string; event_types: string[] }>
@@ -349,6 +350,14 @@ function createMockEpochDb(options: {
       if (sql.includes("'model_catalog_changed'")) notifications.push('model_catalog_changed')
       if (sql.includes("'pricing_changed'")) notifications.push('pricing_changed')
       return { rows: [], rowCount: 1 } as unknown as QueryResult<any>
+    }
+
+    if (sql.includes('FROM remote_agent_bindings b') && sql.includes('JOIN remote_driver_verification_runs')) {
+      assert.match(sql, /b.state = 'running'/)
+      assert.match(sql, /r.state = 'passed'/)
+      assert.match(sql, /b.probe_fingerprint = r.target_fingerprint/)
+      assert.deepEqual(params, [PROFILE_ID, '25', AUTH_EPOCH, profile.verified_fingerprint, SUITE_DIGEST])
+      return { rows: options.pinnedRunningTurn ? [{ pinned: 1 }] : [] } as unknown as QueryResult<any>
     }
 
     // Reap expired verification runs
@@ -1026,6 +1035,63 @@ test('bundle change cannot hide simultaneous CLI, capability, policy or identity
     try { await scheduler.runOnce() } finally { await scheduler.stop() }
     assert.equal(db.profile.execution_ready, false, mismatch)
     assert.equal(db.epoch, 523, mismatch)
+  }
+})
+
+test('CLI upgrade drains pinned verified turns but blocks placement until verification (OCV5-1585)', async () => {
+  const next = makeRealAntigravitySnapshot({ cliVersion: '1.5.19', cliSha256: CLI_SHA_UPGRADED })
+  for (const outcome of ['passed', 'failed']) {
+    const db = createMockEpochDb({ pinnedRunningTurn: true })
+    const scheduler = startRemoteDriverDriftScheduler({
+      pool: db.pool, initialDelayMs: 600_000, suiteDigest: SUITE_DIGEST,
+      probeExecutor: async () => makeProbeResult(db, next),
+    })
+    try { await scheduler.runOnce() } finally { await scheduler.stop() }
+    const run = db.verificationRuns[0]
+    assert.equal(run.state, 'pending')
+    assert.equal(db.profile.ready_generation, '26')
+    assert.equal(db.profile.execution_ready, false)
+    const probe = makeProbeResult(db, next)
+    assert.equal(verifyProfileReadyForV4(db.profile, probe.driverDigest, probe.coreDigest).ready, false)
+    assert.equal(db.epoch, 522, 'do not revoke the old turn during a CLI-only recheck')
+    assert.equal(db.catalogUpdateSqls.length, 0)
+    run.state = outcome
+    if (outcome === 'passed') {
+      db.profile.verified_fingerprint = run.target_fingerprint
+      db.profile.execution_manifest.verifiedFingerprint = run.target_fingerprint
+      db.profile.execution_ready = true
+    }
+    await syncProfileOffersCatalogState(db.pool, PROFILE_ID)
+    assert.equal(db.epoch, outcome === 'passed' ? 522 : 523)
+    for (const row of db.bindings.values()) assert.equal(row.enabled, outcome === 'passed')
+  }
+})
+
+test('pinned CLI recheck cannot mask authority, capability, artifact or baseline changes', async () => {
+  for (const reason of ['auth', 'account', 'plan', 'model', 'capability', 'native', 'bridge', 'policy',
+    'bundle', 'manual', 'sameVersion', 'downgrade', 'badBaseline', 'authRace', 'noAuth', 'secondDrift']) {
+    const db = createMockEpochDb({ pinnedRunningTurn: true })
+    const next = makeRealAntigravitySnapshot({ cliVersion: '1.5.19', cliSha256: CLI_SHA_UPGRADED })
+    if (reason === 'auth') db.profile.execution_manifest.unverifiedAuthChangeWhileUnhealthy = true
+    if (reason === 'account') Object.assign(next, { accountHint: 'new' })
+    if (reason === 'plan') Object.assign(next, { planType: 'other' })
+    if (reason === 'model') Object.assign(next, { models: next.models.slice(1) })
+    if (reason === 'capability') Object.assign(next.models[0], { supportsVision: false })
+    if (reason === 'native') Object.assign(next, { nativeSha256: CLI_SHA_UPGRADED })
+    if (reason === 'bridge') Object.assign(next, { bridgeSha256: CLI_SHA_UPGRADED })
+    if (reason === 'policy') db.profile.execution_manifest.policySha256 = 'f'.repeat(64)
+    if (reason === 'bundle') pinPreviousBundle(db, db.profile.probe_snapshot)
+    if (reason === 'sameVersion') Object.assign(next, { cliVersion: '1.5.18' })
+    if (reason === 'downgrade') Object.assign(next, { cliVersion: '1.5.17' })
+    if (reason === 'badBaseline') db.profile.probe_snapshot.models[0].supportsVision = false
+    if (reason === 'noAuth') Object.assign(next, { authPresent: false })
+    if (reason === 'secondDrift') db.profile.execution_ready = false
+    const result = await recordProductionDriverProbeSnapshot(db.pool, {
+      profileId: PROFILE_ID, snapshot: next, policySha256: POLICY_SHA, suiteDigest: SUITE_DIGEST,
+      observedAuthEpoch: reason === 'authRace' ? 'rotated' : AUTH_EPOCH, forceManualRetry: reason === 'manual',
+    })
+    assert.equal(result.executionReady, false, reason)
+    assert.equal(result.cliReverification, undefined, reason)
   }
 })
 

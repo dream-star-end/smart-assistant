@@ -652,7 +652,7 @@ const ERROR_LABELS: Record<string, string> = {
   system_interrupt: "系统已中断本轮",
   runner_crashed: "执行环境异常中断",
   remote_lease_expired: "远端执行凭证已过期",
-  remote_lease_revoked: "模型授权已变更",
+  remote_lease_revoked: "远程任务已中断",
   remote_billing_pending: "正在核对远端回执",
   remote_receipt_conflict: "远端回执不一致",
   remote_disallowed_item: "受限工具调用已拦截",
