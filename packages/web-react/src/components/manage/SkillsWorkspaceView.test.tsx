@@ -1020,7 +1020,12 @@ describe("SkillsWorkspaceView 内嵌社区发布与我的发布状态闭环", ()
 
   test("「我的技能 → 我发布的」展示技能发布状态与审核理由，支持撤回与修改重发", async () => {
     vi.spyOn(api, "listMarketplaceMyPublishes").mockResolvedValue(MY_SKILL_PUBLISHES);
-    const withdrawSpy = vi.spyOn(api, "withdrawMarketplacePublish").mockResolvedValue({ ok: true });
+    let finishWithdrawal!: () => void;
+    const withdrawSpy = vi.spyOn(api, "withdrawMarketplacePublish").mockImplementation(
+      () => new Promise<{ ok: boolean }>((resolve) => {
+        finishWithdrawal = () => resolve({ ok: true });
+      }),
+    );
     vi.spyOn(expertLocalApi, "getMyPublishDraft").mockResolvedValue({
       versionId: "ver-pub-rejected",
       slug: "office-suite",
@@ -1071,7 +1076,14 @@ describe("SkillsWorkspaceView 内嵌社区发布与我的发布状态闭环", ()
     const rejectedRow = within(pubSection).getByTestId("my-publish-row-ver-pub-rejected");
     expect(rejectedRow).toHaveTextContent("已驳回");
     expect(rejectedRow).toHaveTextContent("请补充更清晰的适用场景描述");
-    fireEvent.click(within(rejectedRow).getByRole("button", { name: "修改重发" }));
+    // 撤回请求和列表刷新结束前，所有行操作都禁用；刷新后重新取当前行。
+    const resubmit = () =>
+      within(screen.getByTestId("my-publish-row-ver-pub-rejected"))
+        .getByRole("button", { name: "修改重发" });
+    expect(resubmit()).toBeDisabled();
+    finishWithdrawal();
+    await waitFor(() => expect(resubmit()).toBeEnabled());
+    fireEvent.click(resubmit());
 
     const dialog = await screen.findByRole("dialog", { name: /修改并发布技能新版本/ }, { timeout: 5000 });
     await waitFor(() => {
