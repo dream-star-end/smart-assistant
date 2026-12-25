@@ -29,12 +29,12 @@ priority: 5
 |---|---|---|---|---|
 | **图像** | `gpt-image` / `gpt-image-2` | 空间推理规划；多语种排版、多条件与品牌色最优 | ≤4 图；`16:9`/`9:16`/`1:1`；`t2i`/`i2i`/`edit` | 精准中英文海报、信息图/UI、严苛品牌色、语义精修 |
 | **图像** | `flow-image` / `nano3` | 多锚点一致性强；局部改图背景近零扰动；出图极快 | ≤7 图；`16:9`/`9:16`/`1:1`；`t2i`/`i2i`/`edit` | ≤7 图角色锚点融合、低扰动精确改图、批量分镜首帧 |
-| **视频** | `flow-video` / `omni-1.2-flash`（默认） | 连续秒级控长与一镜到底；原生多人对白口型同步 | `16:9`/`9:16`；整数 **3–15s**（尾帧 **≤10s**）；≤6 图；禁混 `image_ref` | 3–15s 长镜、精确卡口播秒数、原生多角色对白、4–6 图 `r2v` |
-| **视频** | `flow-video` / `veo-lite` | 电影级浅景深光影与真实物理音效；首尾帧稳 | `16:9`/`9:16`；**仅 4/6/8s**（`r2v` 固定 8s）；≤3 图；禁混 `image_ref` | 4/6/8s 电影光影短镜、高质感空镜/B-roll、海报微动效、首尾帧揭示 |
+| **视频** | `flow-video` / `omni-1.2-flash`（**全时长主力**） | 画质、物理真实感、提示词遵循度、跨镜一致性与原生对白最优 | `16:9`/`9:16`；整数 **3–15s**（尾帧 **≤10s**）；≤6 图；禁混 `image_ref` | **3–15s 全时长默认首选主力**、卡口播秒数、多人对白、多图 `r2v` |
+| **视频** | `flow-video` / `veo-lite`（次选/仅指定或对比） | 浅景深光学质感与瞬态动作音效；首尾帧稳 | `16:9`/`9:16`；**仅 4/6/8s**（`r2v` 固定 8s）；≤3 图；**禁作短镜默认** | **仅当用户显式点名或 `compare_select` 多模型对比分支时使用** |
 | **视频** | `muse-video` / `muse-video` | 大动态连贯叙事自然；独有同源潜空间续作 | ~10s；`16:9`/`9:16`/`1:1`；≤4 图；**无尾帧**；独有 `video.extend` | 在线时的 ~10s 叙事镜、同源快照无缝续拍、1:1 方形视频 |
-| **配音** | MiniMax `minimax` / `speech-2.8-hd`（批产 `speech-2.8-turbo`） | 中文气口、情感起伏与复刻还原度最细腻（`turbo` 极快） | 建议 ≤3,000 字；`<#x#>` 停顿与 2.8 语气标签 | **中文高质量配音首选 `speech-2.8-hd`**（极速批产选 `speech-2.8-turbo`） |
-| **配音/对话** | Gemini `gemini` / `gemini-3.8-flash-tts` 或 `dialogue` | 原生双人同轨自然互动与强戏剧情绪演绎 | 单人 ≤3,200 字；双人 ≤2,000 字（半角 `A:`/`B:` 且 `voice!==voice2`） | **双人播客/访谈唯一原生通道**、强表演台词、双语短旁白 |
-| **配音** | OpenAI `openai` / `gpt-4o-mini-tts` | 母语级英文韵律与科技缩写发音自然 | ≤3,200 字；自然语言 `style`；首选 `marin`/`cedar` | **英文旁白、出海广告与双语科技专有名词解说** |
+| **配音** | MiniMax `minimax` / `speech-2.8-hd`（批产 `speech-2.8-turbo`） | 中文气口、情感起伏与复刻还原最细腻 | ≤3,000 字；`<#x#>` 停顿；**必显式填贴合题材 `voiceId`（勿留空回退青涩音）** | **中文高质首选 `speech-2.8-hd`**（如 `presenter_male`/`male-qn-jingying`） |
+| **配音/对话** | Gemini `gemini` / `gemini-3.8-flash-tts` 或 `dialogue` | 原生双人互动；`Charon`/`Fenrir`/`Orus` 纪录播报、`Kore`/`Aoede` 女声 | 单人 ≤3,200 字；双人 ≤2,000 字（半角 `A:`/`B:` 且 `voice!==voice2`） | **双人对话唯一原生通道**、科普/纪录沉稳播报、强情绪台词 |
+| **配音** | OpenAI `openai` / `gpt-4o-mini-tts` | 母语级英文韵律与科技缩写发音自然 | ≤3,200 字；自然语言 `style`；优选 `cedar`/`marin`/`onyx` | **英文旁白、出海广告与双语科技专有名词解说** |
 | **订阅音频** | OpenAI Sound `sound`（仅点名时用） | 支持按目标秒数定长合成旁白、纯器乐与音效 | 需 `creative.sound` 就绪；配音写 `soundVoice`（`auto`/`female`/`male`，≤600 字、1–60s，禁 `voiceId`/`speed`/克隆）；配乐纯器乐 1–60s；音效 1–15s | 用户点名 Sound 时的定长旁白/纯器乐/音效 |
 | **配音** | Edge `edge`（仅开通且点名时用） | 标准播报平稳直白 | ≤2,000 字；3 款固定音色，无情绪/语速控制 | 用户点名 Edge 的朴素说明文朗读 |
 | **配乐** | Flow Music `flow-music` / `lyria-3.5`（`api`） | 按情绪弧线、配器与 BPM 定制高贴合度原创乐 | `bpm` 40–220；禁传 `seconds`；`instrumental: true` 禁传 `lyrics` | 原创电影感配乐与主题曲（口播垫乐必写中频避让 + 纯器乐） |
@@ -49,8 +49,8 @@ priority: 5
 
 1. **① 仅静图 / 海报 / 分镜稿（禁建视频链）**：`source_prompt → gen_image(t2i)`；改图 `source_asset(第1条原图)[+参考图] → gen_image(edit)`。
 2. **② 单图 → 4K 动态大片**：推镜先图超分 `gen_image → proc_upscale(4k) → gen_video(i2v) → compose_cut(1080p)`；真 4K 视频直出则先视频后超分 `image → gen_video(i2v) → proc_upscale(4k)` 直接下载。
-3. **③ 跨镜角色连贯 & 尾帧接力**：`nano3` 出定妆锚点；**身份+构图双锁**先 `gen_image(i2i)` 出首帧再单接 `gen_video.image`（禁混 `image_ref`）。连续动作接力用 `proc_extract_frame(last, offsetSec=0.08)` → 下镜 `gen_video.image`（只写增量动作）→ `compose_cut(seamTrimSec=0.08, grade="film")`；超 3–4 镜用定妆锚点经 `i2i` 重校准首帧防劣化。独立切镜保持 `seamTrimSec=0`。
-4. **④ 口播 / 双人对话 + 字幕（先声后画）**：先跑 `gen_tts`（或 `dialogue` → `source_asset`）与 `proc_stt` 取实测时长与 `cues`，再按实测时长（或中文 ~4 字/秒 + 0.4s 留白）定每镜 `durationSec`；`audio → compose_cut.audio`、`proc_stt.cues → compose_cut.cues` + 配乐 + `ducking: true`（-12dB 闪避）。
+3. **③ 跨镜角色连贯 & 尾帧接力**：`nano3` 出定妆锚点；**身份+构图双锁**先 `gen_image(i2i)` 出首帧再单接 `gen_video.image`（禁混 `image_ref`）。连续动作接力用 `proc_extract_frame(last, offsetSec=0.08)` → 下镜 `gen_video.image`（只写增量动作）→ `compose_cut(transition="auto", grade="film")`（自动识别接力硬切+0.08s 微裁，独立切镜自动淡化）；超 3–4 镜用锚点 `i2i` 重校准首帧。
+4. **④ 科普 / 口播短片默认标准（先声后画）**：非静音短片默认配齐 **分段逐镜 `gen_tts`（显式锁贴合题材音色）+ 对应多路 `proc_stt`（自动对齐分镜起点并切短句字幕）+ 纯器乐 BGM（`gen_music` `instrumental:true` 或曲库）+ `compose_cut(ducking=true, grade="film"|"cool"|"warm", transition="auto")`**（保留原片环境声开 `keepVideoAudio:true`）；按实测语音（或 ~4 字/秒+0.4s）定每镜 `durationSec`。
 5. **⑤ 多模型 A/B 对比择优**：`source_prompt → [模型A, 模型B]（各显式指定 provider+model）→ compare_select → 下游`。风格未决时先跑上游候选，确认 `selectedSlot` 后再运行下游视频。
 6. **⑥ 局部返修与变体导出**：`workflow get` 锁原 `nodeId` → 原位 `patch` → `run --mode dirty` 复用已完成成果；单镜抽卡用 `--mode single` + `select-take`；仅换画幅/字幕直接跑 `export`。
 

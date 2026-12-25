@@ -275,7 +275,10 @@ test('offline CLI contract passes text, audio and lyrics as data, and reads just
 a=sys.argv[1:]
 d={"args":a}
 if '--file' in a: d["text"]=pathlib.Path(a[a.index('--file')+1]).read_text()
-if 'stt' in a: d["audio"]=pathlib.Path(a[a.index('stt')+1]).read_text()
+if 'stt' in a:
+ i=a.index('stt')+1
+ if a[i]=='-m': i+=2
+ d["audio"]=pathlib.Path(a[i]).read_text()
 pathlib.Path(a[a.index('--out')+1]).write_text(json.dumps(d))
 `,
   )
@@ -298,7 +301,12 @@ pathlib.Path(a[a.index('--out')+1]).write_text(json.dumps(d))
     '--',
     '--test',
   ])
-  assert.equal(invoke({ kind: 'captions' }).audio, 'wav')
+  const captions = invoke({ kind: 'captions' })
+  assert.equal(captions.audio, 'wav')
+  const mIdx = captions.args.indexOf('-m')
+  assert.ok(mIdx > captions.args.indexOf('stt'), 'captions stt must pass -m flag')
+  assert.equal(captions.args[mIdx + 1], 'gemini-3.8-flash')
+  assert.ok(captions.args.includes('--timestamps'))
 })
 
 test('shared audio: pinned Google requests, no owner fallback or cross-tool access', async () => {

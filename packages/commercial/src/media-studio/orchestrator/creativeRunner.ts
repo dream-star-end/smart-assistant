@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory(prefix="studio-") as folder:
  if kind=="captions":
   src=root/("source.wav" if cfg["mime"]=="audio/wav" else "source.mp3")
   src.write_bytes(base64.b64decode(cfg["audio"],validate=True))
-  cmd += ["stt",str(src),"--timestamps","--out",str(root/"out.txt")]
+  cmd += ["stt","-m","gemini-3.8-flash",str(src),"--timestamps","--out",str(root/"out.txt")]
  elif kind=="music":
   cmd += ["music","--out",str(root/"out.wav")]
   if item["instrumental"]: cmd+=["--instrumental"]

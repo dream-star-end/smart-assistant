@@ -169,28 +169,214 @@ export interface Cue {
   endSec: number
   text: string
 }
+
+const TRANSCRIPT_CLAUSE_LIMIT = 18
+const TRANSCRIPT_MERGED_MAX = 26
+const TRANSCRIPT_MIN_CUE_SEC = 0.55
+const TRANSCRIPT_CAP_MERGED_MAX = 180
+const TRANSCRIPT_MAX_CUES = 240
+const TRANSCRIPT_MAX_CUE_LEN = 200
+
+function cleanCueLine(raw: string): string {
+  return raw
+    .replace(/```[^\n]*/g, '')
+    .replace(
+      /([\p{Script=Han}，。！？；、：”’」』）》])\s*\n+\s*(?=[\p{Script=Han}“‘「『（《])/gu,
+      '$1',
+    )
+    .replace(/\s*\n+\s*/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim()
+}
+
+function splitTranscriptClauses(text: string): string[] {
+  const boundary = /(?:[，。！？；、!?;]+|(?:(?<!\d)[.,]|(?<=\d)[.,](?!\d))+)[”’」』）》"']*\s*/gu
+  const parts: string[] = []
+  let start = 0
+  for (const m of text.matchAll(boundary)) {
+    const end = m.index! + m[0].length
+    if (parts.length === 0 && start === m.index!) continue
+    parts.push(text.slice(start, end))
+    start = end
+  }
+  if (start < text.length) parts.push(text.slice(start))
+  return parts.length ? parts : [text]
+}
+
+function splitLongTranscriptRun(segment: string, limit: number): string[] {
+  if ([...segment.trim()].length <= limit) return [segment]
+  const rawAtoms = segment.match(
+    /[A-Za-z0-9]+(?:[._'-][A-Za-z0-9]+)*\s*|[^\sA-Za-z0-9]\s*|\s+/gu,
+  ) ?? [...segment]
+  const atoms: string[] = []
+  for (const a of rawAtoms) {
+    if ([...a].length <= limit) atoms.push(a)
+    else atoms.push(...[...a])
+  }
+  let remLen = atoms.reduce((sum, a) => sum + [...a].length, 0)
+  const out: string[] = []
+  let cur = ''
+  let curLen = 0
+  for (const a of atoms) {
+    const aLen = [...a].length
+    const remGroups = Math.max(1, Math.ceil((remLen + curLen) / limit))
+    const ideal = Math.min(limit, Math.ceil((remLen + curLen) / remGroups))
+    if (curLen > 0 && curLen + aLen > limit) {
+      out.push(cur)
+      cur = a
+      curLen = aLen
+    } else if (curLen >= ideal && curLen + aLen > ideal && remLen <= (remGroups - 1) * limit) {
+      out.push(cur)
+      cur = a
+      curLen = aLen
+    } else {
+      cur += a
+      curLen += aLen
+    }
+    remLen -= aLen
+  }
+  if (cur) out.push(cur)
+  return out
+}
+
+function segmentWeight(s: string): number {
+  return Math.max(1, [...s.replace(/\s+/g, '')].length)
+}
+
+function segmentContentLen(s: string): number {
+  return [...s.replace(/[，。！？；、,.!?;”’」』）》"'\s]/gu, '')].length
+}
+
+function joinSegments(left: string, right: string): string {
+  if (!left) return right
+  if (!right) return left
+  const needsSpace = /[A-Za-z0-9,.!?;:'"]$/.test(left) && /^[A-Za-z0-9]/.test(right)
+  return needsSpace ? `${left} ${right}` : `${left}${right}`
+}
+
+function expandTranscriptCue(cue: Cue): Cue[] {
+  const span = cue.endSec - cue.startSec
+  const clauses = splitTranscriptClauses(cue.text)
+  if (clauses.length <= 1 && [...cue.text].length <= TRANSCRIPT_CLAUSE_LIMIT) return [cue]
+
+  const segments = clauses
+    .flatMap((c) => splitLongTranscriptRun(c, TRANSCRIPT_CLAUSE_LIMIT))
+    .map((s) => s.trim())
+    .filter(Boolean)
+  if (segments.length <= 1) return [cue]
+
+  while (segments.length > 1) {
+    const totalW = segments.reduce((sum, s) => sum + segmentWeight(s), 0)
+    let pick = -1
+    let pickDur = Number.POSITIVE_INFINITY
+    let pickTarget = -1
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i]!
+      const dur = (span * segmentWeight(seg)) / totalW
+      const tinyWord = segmentContentLen(seg) < 2
+      if (dur >= TRANSCRIPT_MIN_CUE_SEC && !tinyWord) continue
+      const maxLen = dur < TRANSCRIPT_MIN_CUE_SEC ? TRANSCRIPT_MERGED_MAX : 22
+      const leftMerged = i > 0 ? joinSegments(segments[i - 1]!, seg) : ''
+      const rightMerged = i + 1 < segments.length ? joinSegments(seg, segments[i + 1]!) : ''
+      const leftOk = i > 0 && leftMerged.length <= maxLen && [...leftMerged].length <= maxLen
+      const rightOk =
+        i + 1 < segments.length &&
+        rightMerged.length <= maxLen &&
+        [...rightMerged].length <= maxLen
+      if (!leftOk && !rightOk) continue
+      let target: number
+      if (leftOk && rightOk) {
+        target = segmentWeight(segments[i - 1]!) <= segmentWeight(segments[i + 1]!) ? i - 1 : i + 1
+      } else {
+        target = leftOk ? i - 1 : i + 1
+      }
+      if (dur < pickDur) {
+        pick = i
+        pickDur = dur
+        pickTarget = target
+      }
+    }
+    if (pick === -1) break
+    if (pickTarget < pick) {
+      segments[pickTarget] = joinSegments(segments[pickTarget]!, segments[pick]!)
+      segments.splice(pick, 1)
+    } else {
+      segments[pick] = joinSegments(segments[pick]!, segments[pickTarget]!)
+      segments.splice(pickTarget, 1)
+    }
+  }
+
+  if (segments.length <= 1) {
+    return [{ startSec: cue.startSec, endSec: cue.endSec, text: segments[0] ?? cue.text }]
+  }
+  let cursor = cue.startSec
+  const finalW = segments.reduce((sum, s) => sum + segmentWeight(s), 0)
+  return segments.map((seg, i) => {
+    const startSec = cursor
+    cursor = i === segments.length - 1 ? cue.endSec : cursor + (span * segmentWeight(seg)) / finalW
+    return { startSec, endSec: cursor, text: seg }
+  })
+}
+
 export function parseTranscript(text: string, total: number): Cue[] {
   if (!Number.isFinite(total) || total <= 0 || !text.trim() || text.length > 16000)
     throw new Error('invalid transcript')
-  const points = [...text.matchAll(/\[(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?:[.,](\d{1,3}))?\]/g)]
-  const cues: Cue[] = []
+  const stripped = text
+    .replace(/^\s*```[^\n]*\n?/gm, '')
+    .replace(/\n?\s*```\s*$/g, '')
+    .trim()
+  if (!stripped) throw new Error('invalid transcript')
+
+  const points = [...stripped.matchAll(/\[(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?:[.,](\d{1,3}))?\]/g)]
+  const rawCues: Cue[] = []
   for (let n = 0; n < points.length; n++) {
     const m = points[n]!
     const at =
       Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(`0.${m[4] ?? 0}`)
-    const line = text.slice(m.index! + m[0].length, points[n + 1]?.index).trim()
+    const line = cleanCueLine(stripped.slice(m.index! + m[0].length, points[n + 1]?.index))
     if (!line || at >= total) continue
-    const last = cues.at(-1)
+    const last = rawCues.at(-1)
     if (last && at <= last.startSec) {
-      last.text += ` ${line}`
+      last.text = joinSegments(last.text, line)
       continue
     }
     if (last) last.endSec = at
-    cues.push({ startSec: at, endSec: total, text: line })
+    rawCues.push({ startSec: at, endSec: total, text: line })
   }
-  if (!cues.length && !points.length) cues.push({ startSec: 0, endSec: total, text: text.trim() })
-  if (!cues.length || cues.length > 240 || cues.some((c) => c.text.length > 500))
+  if (!rawCues.length && !points.length) {
+    const single = cleanCueLine(stripped)
+    if (single) rawCues.push({ startSec: 0, endSec: total, text: single })
+  }
+  if (!rawCues.length) throw new Error('invalid transcript')
+
+  const cues = rawCues.flatMap((c) => expandTranscriptCue(c))
+  while (cues.length > TRANSCRIPT_MAX_CUES) {
+    let bestIdx = -1
+    let bestSpan = Number.POSITIVE_INFINITY
+    for (let i = 0; i + 1 < cues.length; i++) {
+      const merged = joinSegments(cues[i]!.text, cues[i + 1]!.text)
+      if (merged.length > TRANSCRIPT_CAP_MERGED_MAX) continue
+      const pairSpan = cues[i + 1]!.endSec - cues[i]!.startSec
+      if (pairSpan < bestSpan) {
+        bestSpan = pairSpan
+        bestIdx = i
+      }
+    }
+    if (bestIdx === -1) break
+    cues.splice(bestIdx, 2, {
+      startSec: cues[bestIdx]!.startSec,
+      endSec: cues[bestIdx + 1]!.endSec,
+      text: joinSegments(cues[bestIdx]!.text, cues[bestIdx + 1]!.text),
+    })
+  }
+
+  if (
+    !cues.length ||
+    cues.length > TRANSCRIPT_MAX_CUES ||
+    cues.some((c) => !c.text || c.text.length > TRANSCRIPT_MAX_CUE_LEN || !(c.endSec > c.startSec))
+  ) {
     throw new Error('invalid transcript')
+  }
   return cues
 }
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -21,7 +21,7 @@ import {
 } from '../grok/visionProxy.js'
 import { PUBLIC_VISION_AUTHZ } from './helpers/grokVisionFixtures.js'
 import type { StudioBlobStore } from '../media-studio/blobs.js'
-import type { ComposeOp, ComposeSpec } from '../media-studio/compose/spec.js'
+import { type ComposeOp, type ComposeSpec, buildCommand } from '../media-studio/compose/spec.js'
 import type { ComposeRunnerLike } from '../media-studio/orchestrator/compose.js'
 import type { ExecuteDeps } from '../media-studio/orchestrator/executeHelpers.js'
 import type { ProviderRegistry } from '../media-studio/providers/registry.js'
@@ -3920,6 +3920,674 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
       assert.equal(db.wallet.credits, 40n, '0 debit on failure')
       assert.equal(db.project.spent_credits, 10n)
       assert.equal(db.charges.size, 1)
+    }
+  })
+})
+
+describe('OCV5-1604 Media Studio compose_cut engine upgrades', () => {
+  it('OCV5-1604 (1): multi-segment gen_tts aligns 1:1 with shot starts or packs sequentially, orders scrambled audio/cues, and auto-offsets merged proc_stt subtitles', async () => {
+    const tmp = await mkdtemp(join(tmpdir(), 'oc-wf-cut-multi-tts-'))
+    try {
+      const vidPath = join(tmp, 'clip.mp4')
+      const audPath = join(tmp, 'voice.mp3')
+      await writeFile(vidPath, Buffer.from('00000018ftypmp42'))
+      await writeFile(audPath, Buffer.from('ID3mockaudio'))
+      const vSha = '1'.repeat(64)
+      const a1Sha = '2'.repeat(64)
+      const a2Sha = '3'.repeat(64)
+      const a3Sha = '4'.repeat(64)
+      const mSha = '5'.repeat(64)
+
+      // Part A: 3 shots + 3 gen_tts + 1 gen_music + 3 proc_stt (scrambled edge order -> 1:1 shot alignment)
+      {
+        const db = createMemoryWorkflowDb()
+        const store = new StudioWorkflowStore(db.pool)
+        const v1 = '44444444-0001-4000-8000-000000000001'
+        const v2 = '44444444-0002-4000-8000-000000000002'
+        const v3 = '44444444-0003-4000-8000-000000000003'
+        const tts1 = '44444444-0011-4000-8000-000000000011'
+        const tts2 = '44444444-0012-4000-8000-000000000012'
+        const tts3 = '44444444-0013-4000-8000-000000000013'
+        const bgm = '44444444-0019-4000-8000-000000000019'
+        const stt1 = '44444444-0021-4000-8000-000000000021'
+        const stt2 = '44444444-0022-4000-8000-000000000022'
+        const stt3 = '44444444-0023-4000-8000-000000000023'
+        const cutId = '44444444-0099-4000-8000-000000000099'
+
+        await store.patchGraph(USER_ID, PROJECT_ID, {
+          upsertNodes: [
+            { id: v1, kind: 'gen_video', label: '镜1 视频', position: { x: 0, y: 0 }, config: {} },
+            { id: v2, kind: 'gen_video', label: '镜2 视频', position: { x: 0, y: 300 }, config: {} },
+            { id: v3, kind: 'gen_video', label: '镜3 视频', position: { x: 0, y: 600 }, config: {} },
+            { id: tts1, kind: 'gen_tts', label: '配音1', position: { x: 200, y: 0 }, config: { text: '一' } },
+            { id: tts2, kind: 'gen_tts', label: '配音2', position: { x: 200, y: 300 }, config: { text: '二' } },
+            { id: tts3, kind: 'gen_tts', label: '配音3', position: { x: 200, y: 600 }, config: { text: '三' } },
+            { id: bgm, kind: 'gen_music', label: '氛围配乐', position: { x: 200, y: 900 }, config: { prompt: '钢琴' } },
+            { id: stt1, kind: 'proc_stt', label: '字幕1', position: { x: 400, y: 0 }, config: {} },
+            { id: stt2, kind: 'proc_stt', label: '字幕2', position: { x: 400, y: 300 }, config: {} },
+            { id: stt3, kind: 'proc_stt', label: '字幕3', position: { x: 400, y: 600 }, config: {} },
+            { id: cutId, kind: 'compose_cut', label: '成片合成', position: { x: 700, y: 300 }, config: { resolution: '1080p', subtitles: 'burn' } },
+          ],
+          upsertEdges: [
+            { sourceNodeId: v1, sourcePort: 'video', targetNodeId: cutId, targetPort: 'video' },
+            { sourceNodeId: v2, sourcePort: 'video', targetNodeId: cutId, targetPort: 'video' },
+            { sourceNodeId: v3, sourcePort: 'video', targetNodeId: cutId, targetPort: 'video' },
+            // Intentionally scramble audio and cues edge order to verify orderCompositionEdges + multiple cues
+            { sourceNodeId: tts3, sourcePort: 'audio', targetNodeId: cutId, targetPort: 'audio' },
+            { sourceNodeId: bgm, sourcePort: 'audio', targetNodeId: cutId, targetPort: 'audio' },
+            { sourceNodeId: tts1, sourcePort: 'audio', targetNodeId: cutId, targetPort: 'audio' },
+            { sourceNodeId: tts2, sourcePort: 'audio', targetNodeId: cutId, targetPort: 'audio' },
+            { sourceNodeId: tts1, sourcePort: 'audio', targetNodeId: stt1, targetPort: 'audio' },
+            { sourceNodeId: tts2, sourcePort: 'audio', targetNodeId: stt2, targetPort: 'audio' },
+            { sourceNodeId: tts3, sourcePort: 'audio', targetNodeId: stt3, targetPort: 'audio' },
+            { sourceNodeId: stt2, sourcePort: 'cues', targetNodeId: cutId, targetPort: 'cues' },
+            { sourceNodeId: stt3, sourcePort: 'cues', targetNodeId: cutId, targetPort: 'cues' },
+            { sourceNodeId: stt1, sourcePort: 'cues', targetNodeId: cutId, targetPort: 'cues' },
+          ],
+        })
+
+        // Verify compose_cut.cues accepts multiple incoming edges without overwriting earlier ones
+        const cuesEdges = [...db.edges.values()].filter((e) => e.target_node_id === cutId && e.target_port === 'cues')
+        assert.equal(cuesEdges.length, 3, 'compose_cut.cues must allow multiple proc_stt edges')
+
+        for (const id of [v1, v2, v3]) {
+          const row = db.nodes.get(id)!
+          row.status = 'succeeded'
+          row.output_data = { mediaKind: 'video', blobSha: vSha, mime: 'video/mp4', durationMs: 5000 }
+        }
+        const seedAudio = (id: string, blobSha: string, durationMs: number) => {
+          const row = db.nodes.get(id)!
+          row.status = 'succeeded'
+          row.output_data = { mediaKind: 'audio', blobSha, mime: 'audio/mpeg', durationMs }
+        }
+        seedAudio(tts1, a1Sha, 3200)
+        seedAudio(tts2, a2Sha, 4800)
+        seedAudio(tts3, a3Sha, 3000)
+        seedAudio(bgm, mSha, 30000)
+
+        const seedStt = (id: string, cues: Array<{ startSec: number; endSec: number; text: string }>) => {
+          const row = db.nodes.get(id)!
+          row.status = 'succeeded'
+          row.output_data = { mediaKind: 'cues', cues }
+        }
+        seedStt(stt1, [{ startSec: 0, endSec: 3.1, text: '第一镜旁白。' }])
+        seedStt(stt2, [{ startSec: 0, endSec: 4.7, text: '第二镜旁白。' }])
+        seedStt(stt3, [{ startSec: 0, endSec: 2.9, text: '第三镜旁白。' }])
+
+        let seenSpec: ComposeSpec | null = null
+        let seenAss = ''
+        const fakeCompose: ComposeRunnerLike = {
+          configured: () => true,
+          prepare: async (jobId) => {
+            const inDir = join(tmp, `a-${jobId}`, 'in')
+            const outDir = join(tmp, `a-${jobId}`, 'out')
+            await mkdir(inDir, { recursive: true })
+            await mkdir(outDir, { recursive: true })
+            return { inDir, outDir }
+          },
+          run: async (jobId, op) => {
+            if (op.op === 'compose') {
+              seenSpec = op.spec
+              seenAss = await readFile(join(tmp, `a-${jobId}`, 'in', 'subs.ass'), 'utf8')
+              const finalPath = join(tmp, `a-${jobId}`, 'out', 'final.mp4')
+              await writeFile(finalPath, Buffer.from('00000018ftypmp42'))
+              return { outputs: [{ name: 'final.mp4', path: finalPath, bytes: 16 }] }
+            }
+            return {
+              outputs: [],
+              stdoutJson: { format: { duration: '14.3' }, streams: [{ codec_type: 'video', width: 1920, height: 1080 }] },
+            }
+          },
+          cleanup: async () => {},
+        }
+
+        const runRes = await enqueueWorkflowRun({
+          pool: db.pool,
+          store,
+          userId: USER_ID,
+          projectId: PROJECT_ID,
+          mode: 'single',
+          nodeId: cutId,
+        })
+        await executeWorkflowNodeTask(
+          {
+            pool: db.pool,
+            providers: makeFakeRegistry([]),
+            blobs: {
+              ...db.blobStore,
+              open: async (_u: bigint, sha: string) =>
+                sha === vSha
+                  ? { path: vidPath, bytes: 16, mime: 'video/mp4', sha }
+                  : { path: audPath, bytes: 12, mime: 'audio/mpeg', sha },
+            } as unknown as StudioBlobStore,
+            compose: fakeCompose,
+            systemVoices: async () => [],
+          },
+          db.leaseTask(runRes.taskIds[0]!),
+          new AbortController().signal,
+        )
+
+        assert.ok(seenSpec)
+        const spec = seenSpec as ComposeSpec
+        // 3 independent 5s clips with 0.35s fade -> clipStartSec = [0, 4.65, 9.3]
+        // Voice starts: k=0 -> 0.15 (end 3.35); k=1 -> max(4.8, 3.55) = 4.8 (end 9.6); k=2 -> max(9.45, 9.8) = 9.8
+        assert.deepEqual(
+          spec.voice?.map((v) => v.startSec),
+          [0.15, 4.8, 9.8],
+        )
+        assert.ok(spec.music, 'BGM should be separated into music track')
+        assert.equal(spec.music?.duckDb, 12)
+        const dialogues = seenAss.split('\n').filter((l) => l.startsWith('Dialogue:'))
+        assert.equal(dialogues.length, 3)
+        assert.match(dialogues[0]!, /0:00:00\.15,0:00:03\.25,.*第一镜旁白。/)
+        assert.match(dialogues[1]!, /0:00:04\.80,0:00:09\.50,.*第二镜旁白。/)
+        assert.match(dialogues[2]!, /0:00:09\.80,0:00:12\.70,.*第三镜旁白。/)
+      }
+
+      // Part B: 3 shots + 2 gen_tts -> sequential packing (0, prevEnd + 0.25) + stt2 auto-offset
+      {
+        const db = createMemoryWorkflowDb()
+        const store = new StudioWorkflowStore(db.pool)
+        const v1 = '55555555-0001-4000-8000-000000000001'
+        const v2 = '55555555-0002-4000-8000-000000000002'
+        const v3 = '55555555-0003-4000-8000-000000000003'
+        const tts1 = '55555555-0011-4000-8000-000000000011'
+        const tts2 = '55555555-0012-4000-8000-000000000012'
+        const stt1 = '55555555-0021-4000-8000-000000000021'
+        const stt2 = '55555555-0022-4000-8000-000000000022'
+        const cutId = '55555555-0099-4000-8000-000000000099'
+
+        await store.patchGraph(USER_ID, PROJECT_ID, {
+          upsertNodes: [
+            { id: v1, kind: 'gen_video', label: 'S01 视频', position: { x: 0, y: 0 }, config: {} },
+            { id: v2, kind: 'gen_video', label: 'S02 视频', position: { x: 0, y: 200 }, config: {} },
+            { id: v3, kind: 'gen_video', label: 'S03 视频', position: { x: 0, y: 400 }, config: {} },
+            { id: tts1, kind: 'gen_tts', label: 'S01 配音', position: { x: 200, y: 0 }, config: { text: '上' } },
+            { id: tts2, kind: 'gen_tts', label: 'S02 配音', position: { x: 200, y: 200 }, config: { text: '下' } },
+            { id: stt1, kind: 'proc_stt', label: 'S01 字幕', position: { x: 400, y: 0 }, config: {} },
+            { id: stt2, kind: 'proc_stt', label: 'S02 字幕', position: { x: 400, y: 200 }, config: {} },
+            { id: cutId, kind: 'compose_cut', label: '成片合成', position: { x: 700, y: 200 }, config: { resolution: '1080p', subtitles: 'burn' } },
+          ],
+          upsertEdges: [
+            { sourceNodeId: v1, sourcePort: 'video', targetNodeId: cutId, targetPort: 'video' },
+            { sourceNodeId: v2, sourcePort: 'video', targetNodeId: cutId, targetPort: 'video' },
+            { sourceNodeId: v3, sourcePort: 'video', targetNodeId: cutId, targetPort: 'video' },
+            { sourceNodeId: tts2, sourcePort: 'audio', targetNodeId: cutId, targetPort: 'audio' },
+            { sourceNodeId: tts1, sourcePort: 'audio', targetNodeId: cutId, targetPort: 'audio' },
+            { sourceNodeId: tts1, sourcePort: 'audio', targetNodeId: stt1, targetPort: 'audio' },
+            { sourceNodeId: tts2, sourcePort: 'audio', targetNodeId: stt2, targetPort: 'audio' },
+            { sourceNodeId: stt2, sourcePort: 'cues', targetNodeId: cutId, targetPort: 'cues' },
+            { sourceNodeId: stt1, sourcePort: 'cues', targetNodeId: cutId, targetPort: 'cues' },
+          ],
+        })
+
+        for (const id of [v1, v2, v3]) {
+          const row = db.nodes.get(id)!
+          row.status = 'succeeded'
+          row.output_data = { mediaKind: 'video', blobSha: vSha, mime: 'video/mp4', durationMs: 5000 }
+        }
+        db.nodes.get(tts1)!.status = 'succeeded'
+        db.nodes.get(tts1)!.output_data = { mediaKind: 'audio', blobSha: a1Sha, mime: 'audio/mpeg', durationMs: 4500 }
+        db.nodes.get(tts2)!.status = 'succeeded'
+        db.nodes.get(tts2)!.output_data = { mediaKind: 'audio', blobSha: a2Sha, mime: 'audio/mpeg', durationMs: 3000 }
+        db.nodes.get(stt1)!.status = 'succeeded'
+        db.nodes.get(stt1)!.output_data = { mediaKind: 'cues', cues: [{ startSec: 0, endSec: 4.4, text: '上段解说。' }] }
+        db.nodes.get(stt2)!.status = 'succeeded'
+        db.nodes.get(stt2)!.output_data = { mediaKind: 'cues', cues: [{ startSec: 0, endSec: 2.8, text: '下段解说。' }] }
+
+        let seenSpec: ComposeSpec | null = null
+        let seenAss = ''
+        const fakeCompose: ComposeRunnerLike = {
+          configured: () => true,
+          prepare: async (jobId) => {
+            const inDir = join(tmp, `b-${jobId}`, 'in')
+            const outDir = join(tmp, `b-${jobId}`, 'out')
+            await mkdir(inDir, { recursive: true })
+            await mkdir(outDir, { recursive: true })
+            return { inDir, outDir }
+          },
+          run: async (jobId, op) => {
+            if (op.op === 'compose') {
+              seenSpec = op.spec
+              seenAss = await readFile(join(tmp, `b-${jobId}`, 'in', 'subs.ass'), 'utf8')
+              const finalPath = join(tmp, `b-${jobId}`, 'out', 'final.mp4')
+              await writeFile(finalPath, Buffer.from('00000018ftypmp42'))
+              return { outputs: [{ name: 'final.mp4', path: finalPath, bytes: 16 }] }
+            }
+            return {
+              outputs: [],
+              stdoutJson: { format: { duration: '14.3' }, streams: [{ codec_type: 'video', width: 1920, height: 1080 }] },
+            }
+          },
+          cleanup: async () => {},
+        }
+
+        const runRes = await enqueueWorkflowRun({
+          pool: db.pool,
+          store,
+          userId: USER_ID,
+          projectId: PROJECT_ID,
+          mode: 'single',
+          nodeId: cutId,
+        })
+        await executeWorkflowNodeTask(
+          {
+            pool: db.pool,
+            providers: makeFakeRegistry([]),
+            blobs: {
+              ...db.blobStore,
+              open: async (_u: bigint, sha: string) =>
+                sha === vSha
+                  ? { path: vidPath, bytes: 16, mime: 'video/mp4', sha }
+                  : { path: audPath, bytes: 12, mime: 'audio/mpeg', sha },
+            } as unknown as StudioBlobStore,
+            compose: fakeCompose,
+            systemVoices: async () => [],
+          },
+          db.leaseTask(runRes.taskIds[0]!),
+          new AbortController().signal,
+        )
+
+        assert.ok(seenSpec)
+        const spec = seenSpec as ComposeSpec
+        assert.deepEqual(
+          spec.voice?.map((v) => v.startSec),
+          [0, 4.75],
+        )
+        const dialogues = seenAss.split('\n').filter((l) => l.startsWith('Dialogue:'))
+        assert.equal(dialogues.length, 2)
+        assert.match(dialogues[0]!, /0:00:00\.00,0:00:04\.40,.*上段解说。/)
+        assert.match(dialogues[1]!, /0:00:04\.75,0:00:07\.55,.*下段解说。/)
+      }
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('OCV5-1604 (2): compose_cut splits 251+ char single subtitle cue into short cues without 200-char truncation', async () => {
+    const tmp = await mkdtemp(join(tmpdir(), 'oc-wf-cut-long-cue-'))
+    try {
+      const vidPath = join(tmp, 'clip.mp4')
+      await writeFile(vidPath, Buffer.from('00000018ftypmp42'))
+      const vSha = '7'.repeat(64)
+      const tailSentinel = '终章尾字完结。'
+      const sentences = Array.from(
+        { length: 18 },
+        (_, i) => `第${String(i + 1).padStart(2, '0')}段科普镜头展示宇宙演化。`,
+      )
+      const longText = sentences.join('') + tailSentinel
+      assert.ok(longText.length >= 251, `expected >= 251 chars, got ${longText.length}`)
+
+      const db = createMemoryWorkflowDb()
+      const store = new StudioWorkflowStore(db.pool)
+      const v1 = '66666666-0001-4000-8000-000000000001'
+      const sttId = '66666666-0002-4000-8000-000000000002'
+      const cutId = '66666666-0003-4000-8000-000000000003'
+
+      await store.patchGraph(USER_ID, PROJECT_ID, {
+        upsertNodes: [
+          { id: v1, kind: 'gen_video', label: '长镜头', position: { x: 0, y: 0 }, config: {} },
+          { id: sttId, kind: 'proc_stt', label: '字幕识别', position: { x: 200, y: 0 }, config: {} },
+          { id: cutId, kind: 'compose_cut', label: '成片合成', position: { x: 400, y: 0 }, config: { resolution: '1080p', subtitles: 'burn' } },
+        ],
+        upsertEdges: [
+          { sourceNodeId: v1, sourcePort: 'video', targetNodeId: cutId, targetPort: 'video' },
+          { sourceNodeId: sttId, sourcePort: 'cues', targetNodeId: cutId, targetPort: 'cues' },
+        ],
+      })
+      db.nodes.get(v1)!.status = 'succeeded'
+      db.nodes.get(v1)!.output_data = { mediaKind: 'video', blobSha: vSha, mime: 'video/mp4', durationMs: 60000 }
+      db.nodes.get(sttId)!.status = 'succeeded'
+      db.nodes.get(sttId)!.output_data = {
+        mediaKind: 'cues',
+        cues: [{ startSec: 0, endSec: 58, text: longText }],
+      }
+
+      let seenAss = ''
+      const fakeCompose: ComposeRunnerLike = {
+        configured: () => true,
+        prepare: async (jobId) => {
+          const inDir = join(tmp, jobId, 'in')
+          const outDir = join(tmp, jobId, 'out')
+          await mkdir(inDir, { recursive: true })
+          await mkdir(outDir, { recursive: true })
+          return { inDir, outDir }
+        },
+        run: async (jobId, op) => {
+          if (op.op === 'compose') {
+            seenAss = await readFile(join(tmp, jobId, 'in', 'subs.ass'), 'utf8')
+            const finalPath = join(tmp, jobId, 'out', 'final.mp4')
+            await writeFile(finalPath, Buffer.from('00000018ftypmp42'))
+            return { outputs: [{ name: 'final.mp4', path: finalPath, bytes: 16 }] }
+          }
+          return {
+            outputs: [],
+            stdoutJson: { format: { duration: '60' }, streams: [{ codec_type: 'video', width: 1920, height: 1080 }] },
+          }
+        },
+        cleanup: async () => {},
+      }
+
+      const runRes = await enqueueWorkflowRun({
+        pool: db.pool,
+        store,
+        userId: USER_ID,
+        projectId: PROJECT_ID,
+        mode: 'single',
+        nodeId: cutId,
+      })
+      await executeWorkflowNodeTask(
+        {
+          pool: db.pool,
+          providers: makeFakeRegistry([]),
+          blobs: {
+            ...db.blobStore,
+            open: async (_u: bigint, sha: string) => ({ path: vidPath, bytes: 16, mime: 'video/mp4', sha }),
+          } as unknown as StudioBlobStore,
+          compose: fakeCompose,
+          systemVoices: async () => [],
+        },
+        db.leaseTask(runRes.taskIds[0]!),
+        new AbortController().signal,
+      )
+
+      const dialogues = seenAss.split('\n').filter((l) => l.startsWith('Dialogue:'))
+      assert.ok(dialogues.length >= 15, `expected long cue split into >=15 short dialogues, got ${dialogues.length}`)
+      const texts = dialogues.map((line) => line.split(',,').at(-1) ?? '')
+      for (const t of texts) {
+        assert.ok(t.length <= 24, `expected short subtitle phrase, got length ${t.length}: ${t}`)
+      }
+      assert.ok(
+        texts.join('').includes(tailSentinel),
+        'splitting before toAss must preserve tail beyond 200-char MAX_CUE_CHARS',
+      )
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('OCV5-1604 (3): compose_cut auto-detects proc_extract_frame relay (through qa_inspect) for 0.08s seam trim + cut seam while auto-fading independent cuts', async () => {
+    const tmp = await mkdtemp(join(tmpdir(), 'oc-wf-cut-relay-'))
+    try {
+      const vidPath = join(tmp, 'clip.mp4')
+      await writeFile(vidPath, Buffer.from('00000018ftypmp42'))
+      const v1Sha = '8'.repeat(64)
+      const v2Sha = '9'.repeat(64)
+      const v3Sha = 'a'.repeat(64)
+
+      const db = createMemoryWorkflowDb()
+      const store = new StudioWorkflowStore(db.pool)
+      const v1 = '77777777-0001-4000-8000-000000000001'
+      const qa1 = '77777777-0002-4000-8000-000000000002'
+      const ext = '77777777-0003-4000-8000-000000000003'
+      const v2 = '77777777-0004-4000-8000-000000000004'
+      const v3 = '77777777-0005-4000-8000-000000000005'
+      const cutId = '77777777-0006-4000-8000-000000000006'
+
+      await store.patchGraph(USER_ID, PROJECT_ID, {
+        upsertNodes: [
+          { id: v1, kind: 'gen_video', label: '镜头1', position: { x: 0, y: 0 }, config: {} },
+          { id: qa1, kind: 'qa_inspect', label: '质检1', position: { x: 200, y: 0 }, config: {} },
+          { id: ext, kind: 'proc_extract_frame', label: '抽尾帧', position: { x: 200, y: 180 }, config: { position: 'last' } },
+          { id: v2, kind: 'gen_video', label: '镜头2接力', position: { x: 400, y: 180 }, config: {} },
+          { id: v3, kind: 'gen_video', label: '镜头3独立', position: { x: 400, y: 360 }, config: {} },
+          { id: cutId, kind: 'compose_cut', label: '成片合成', position: { x: 700, y: 180 }, config: { resolution: '1080p', subtitles: 'none' } },
+        ],
+        upsertEdges: [
+          { sourceNodeId: v1, sourcePort: 'video', targetNodeId: qa1, targetPort: 'video' },
+          { sourceNodeId: qa1, sourcePort: 'video', targetNodeId: cutId, targetPort: 'video' },
+          { sourceNodeId: v1, sourcePort: 'video', targetNodeId: ext, targetPort: 'video' },
+          { sourceNodeId: ext, sourcePort: 'image', targetNodeId: v2, targetPort: 'image' },
+          { sourceNodeId: v2, sourcePort: 'video', targetNodeId: cutId, targetPort: 'video' },
+          { sourceNodeId: v3, sourcePort: 'video', targetNodeId: cutId, targetPort: 'video' },
+        ],
+      })
+
+      for (const [id, sha] of [
+        [v1, v1Sha],
+        [qa1, v1Sha],
+        [v2, v2Sha],
+        [v3, v3Sha],
+      ] as const) {
+        const row = db.nodes.get(id)!
+        row.status = 'succeeded'
+        row.output_data = { mediaKind: 'video', blobSha: sha, mime: 'video/mp4', durationMs: 5000 }
+      }
+      db.nodes.get(ext)!.status = 'succeeded'
+      db.nodes.get(ext)!.output_data = { mediaKind: 'image', blobSha: 'b'.repeat(64), mime: 'image/png' }
+
+      let seenSpec: ComposeSpec | null = null
+      const fakeCompose: ComposeRunnerLike = {
+        configured: () => true,
+        prepare: async (jobId) => {
+          const inDir = join(tmp, jobId, 'in')
+          const outDir = join(tmp, jobId, 'out')
+          await mkdir(inDir, { recursive: true })
+          await mkdir(outDir, { recursive: true })
+          return { inDir, outDir }
+        },
+        run: async (jobId, op) => {
+          if (op.op === 'compose') {
+            seenSpec = op.spec
+            const finalPath = join(tmp, jobId, 'out', 'final.mp4')
+            await writeFile(finalPath, Buffer.from('00000018ftypmp42'))
+            return { outputs: [{ name: 'final.mp4', path: finalPath, bytes: 16 }] }
+          }
+          return {
+            outputs: [],
+            stdoutJson: { format: { duration: '14.57' }, streams: [{ codec_type: 'video', width: 1920, height: 1080 }] },
+          }
+        },
+        cleanup: async () => {},
+      }
+
+      const runRes = await enqueueWorkflowRun({
+        pool: db.pool,
+        store,
+        userId: USER_ID,
+        projectId: PROJECT_ID,
+        mode: 'single',
+        nodeId: cutId,
+      })
+      await executeWorkflowNodeTask(
+        {
+          pool: db.pool,
+          providers: makeFakeRegistry([]),
+          blobs: {
+            ...db.blobStore,
+            open: async (_u: bigint, sha: string) => ({ path: vidPath, bytes: 16, mime: 'video/mp4', sha }),
+          } as unknown as StudioBlobStore,
+          compose: fakeCompose,
+          systemVoices: async () => [],
+        },
+        db.leaseTask(runRes.taskIds[0]!),
+        new AbortController().signal,
+      )
+
+      assert.ok(seenSpec)
+      const spec = seenSpec as ComposeSpec
+      assert.equal(spec.clips[0]?.inSec, 0)
+      assert.equal(spec.clips[1]?.inSec, 0.08, 'relay clip must auto-trim 0.08s')
+      assert.equal(spec.clips[1]?.seam, 'cut', 'relay seam must hard-cut')
+      assert.equal(spec.clips[2]?.inSec, 0, 'independent clip must not be seam-trimmed')
+      assert.equal(spec.clips[2]?.seam, 'fade', 'independent seam must auto-fade')
+      assert.deepEqual(spec.transitions, { kind: 'fade', durSec: 0.35 })
+      assert.equal(db.nodes.get(cutId)?.output_data?.durationMs, 14570)
+      assert.equal(db.nodes.get(cutId)?.output_data?.seamTrimSec, 0.08)
+
+      const built = buildCommand({ op: 'compose', spec })
+      const graph = built.argv[built.argv.indexOf('-filter_complex') + 1]!
+      assert.match(graph, /\[v0\]\[v1\]concat=n=2:v=1:a=0,fps=24\[x1\]/)
+      assert.match(graph, /\[x1\]\[v2\]xfade=transition=fade:duration=0\.35:offset=9\.57\[vcat\]/)
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('OCV5-1604 (4): keepVideoAudio preserves native clip audio via take qa.hasAudio cache and probe fallback, with zero clip probes when disabled', async () => {
+    const tmp = await mkdtemp(join(tmpdir(), 'oc-wf-cut-native-audio-'))
+    try {
+      const vidPath = join(tmp, 'clip.mp4')
+      await writeFile(vidPath, Buffer.from('00000018ftypmp42'))
+      const sha1 = 'c'.repeat(64)
+      const sha2 = 'd'.repeat(64)
+      const sha3 = 'e'.repeat(64)
+
+      const runCase = async (keepVideoAudio: boolean) => {
+        const db = createMemoryWorkflowDb()
+        const store = new StudioWorkflowStore(db.pool)
+        const v1 = '88888888-0001-4000-8000-000000000001'
+        const v2 = '88888888-0002-4000-8000-000000000002'
+        const v3 = '88888888-0003-4000-8000-000000000003'
+        const cutId = '88888888-0004-4000-8000-000000000004'
+        const take1 = '88888888-1001-4000-8000-000000000001'
+
+        await store.patchGraph(USER_ID, PROJECT_ID, {
+          upsertNodes: [
+            { id: v1, kind: 'gen_video', label: '有声镜头1', position: { x: 0, y: 0 }, config: {} },
+            { id: v2, kind: 'gen_video', label: '静音镜头2', position: { x: 0, y: 200 }, config: {} },
+            { id: v3, kind: 'gen_video', label: '探测有声镜头3', position: { x: 0, y: 400 }, config: {} },
+            {
+              id: cutId,
+              kind: 'compose_cut',
+              label: '成片合成',
+              position: { x: 400, y: 200 },
+              config: {
+                resolution: '1080p',
+                subtitles: 'none',
+                transition: 'cut',
+                keepVideoAudio,
+                clipAudioGainDb: -16,
+              },
+            },
+          ],
+          upsertEdges: [
+            { sourceNodeId: v1, sourcePort: 'video', targetNodeId: cutId, targetPort: 'video' },
+            { sourceNodeId: v2, sourcePort: 'video', targetNodeId: cutId, targetPort: 'video' },
+            { sourceNodeId: v3, sourcePort: 'video', targetNodeId: cutId, targetPort: 'video' },
+          ],
+        })
+
+        // Seed take meta qa.hasAudio=true for v1 so compose_cut reuses it without probing v0.mp4
+        db.blobs.set(sha1, { sha: sha1, mime: 'video/mp4', bytes: Buffer.from('00000018ftypmp42') })
+        db.takes.set(take1, {
+          id: take1,
+          project_id: PROJECT_ID,
+          owner_kind: 'bible',
+          owner_id: v1,
+          version: 1,
+          provider: 'flow-video',
+          model: 'omni-1.2-flash',
+          op: 'video.from_text',
+          status: 'succeeded',
+          blob_sha: sha1,
+          cost_credits: '0',
+          provider_ref: null,
+          qa: null,
+          meta: { durationMs: 5000, qa: { hasAudio: true } },
+          error_code: null,
+          created_at: new Date(),
+        })
+        db.nodes.get(v1)!.status = 'succeeded'
+        db.nodes.get(v1)!.active_take_id = take1
+        db.nodes.get(v1)!.output_data = { mediaKind: 'video', blobSha: sha1, mime: 'video/mp4', durationMs: 5000 }
+        db.nodes.get(v2)!.status = 'succeeded'
+        db.nodes.get(v2)!.output_data = { mediaKind: 'video', blobSha: sha2, mime: 'video/mp4', durationMs: 5000 }
+        db.nodes.get(v3)!.status = 'succeeded'
+        db.nodes.get(v3)!.output_data = { mediaKind: 'video', blobSha: sha3, mime: 'video/mp4', durationMs: 5000 }
+
+        const captured: { spec: ComposeSpec | null } = { spec: null }
+        const probedFiles: string[] = []
+        const fakeCompose: ComposeRunnerLike = {
+          configured: () => true,
+          prepare: async (jobId) => {
+            const inDir = join(tmp, `${keepVideoAudio}-${jobId}`, 'in')
+            const outDir = join(tmp, `${keepVideoAudio}-${jobId}`, 'out')
+            await mkdir(inDir, { recursive: true })
+            await mkdir(outDir, { recursive: true })
+            return { inDir, outDir }
+          },
+          run: async (jobId, op) => {
+            if (op.op === 'probe') {
+              probedFiles.push(op.file)
+              if (op.file === 'v1.mp4') {
+                return { outputs: [], stdoutJson: { streams: [{ codec_type: 'video' }] } }
+              }
+              if (op.file === 'v2.mp4') {
+                return {
+                  outputs: [],
+                  stdoutJson: { streams: [{ codec_type: 'video' }, { codec_type: 'audio' }] },
+                }
+              }
+              return {
+                outputs: [],
+                stdoutJson: {
+                  format: { duration: '15' },
+                  streams: [{ codec_type: 'video', width: 1920, height: 1080 }, { codec_type: 'audio' }],
+                },
+              }
+            }
+            if (op.op === 'compose') {
+              captured.spec = op.spec
+              const finalPath = join(tmp, `${keepVideoAudio}-${jobId}`, 'out', 'final.mp4')
+              await writeFile(finalPath, Buffer.from('00000018ftypmp42'))
+              return { outputs: [{ name: 'final.mp4', path: finalPath, bytes: 16 }] }
+            }
+            return { outputs: [] }
+          },
+          cleanup: async () => {},
+        }
+
+        const runRes = await enqueueWorkflowRun({
+          pool: db.pool,
+          store,
+          userId: USER_ID,
+          projectId: PROJECT_ID,
+          mode: 'single',
+          nodeId: cutId,
+        })
+        await executeWorkflowNodeTask(
+          {
+            pool: db.pool,
+            providers: makeFakeRegistry([]),
+            blobs: {
+              ...db.blobStore,
+              open: async (_u: bigint, sha: string) => ({ path: vidPath, bytes: 16, mime: 'video/mp4', sha }),
+            } as unknown as StudioBlobStore,
+            compose: fakeCompose,
+            systemVoices: async () => [],
+          },
+          db.leaseTask(runRes.taskIds[0]!),
+          new AbortController().signal,
+        )
+        if (!captured.spec) throw new Error('expected compose spec')
+        return { spec: captured.spec, probedFiles }
+      }
+
+      const enabled = await runCase(true)
+      assert.deepEqual(
+        enabled.probedFiles,
+        ['v1.mp4', 'v2.mp4', 'final.mp4'],
+        'v0.mp4 has cached qa.hasAudio so only v1.mp4 and v2.mp4 should be probed',
+      )
+      assert.equal(enabled.spec.clipAudioGainDb, -16)
+      assert.equal(enabled.spec.clips[0]?.hasAudio, true)
+      assert.equal(enabled.spec.clips[1]?.hasAudio, undefined)
+      assert.equal(enabled.spec.clips[2]?.hasAudio, true)
+      const built = buildCommand({ op: 'compose', spec: enabled.spec })
+      const graph = built.argv[built.argv.indexOf('-filter_complex') + 1]!
+      assert.match(graph, /\[0:a:0\].*volume=-16dB,adelay=0\|0\[ca0\]/)
+      assert.doesNotMatch(graph, /\[1:a:0\]/)
+      assert.match(graph, /\[2:a:0\].*volume=-16dB,adelay=10000\|10000\[ca1\]/)
+      assert.match(graph, /\[ca0\]\[ca1\]amix=inputs=2:normalize=0:dropout_transition=0,apad\[clipamb\]/)
+      assert.match(graph, /aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo\[aout\]/)
+
+      const disabled = await runCase(false)
+      assert.deepEqual(disabled.probedFiles, ['final.mp4'], 'disabled keepVideoAudio must not probe clips')
+      assert.equal(disabled.spec.clipAudioGainDb, undefined)
+      assert.equal(disabled.spec.clips.some((c) => c.hasAudio), false)
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
     }
   })
 })

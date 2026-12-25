@@ -488,7 +488,7 @@ describe('ccb-baseline skills ↔ manifest', () => {
     assert.match(dockerfile, /pytest==9\.2\.0/)
   })
 
-  it('locks OCV5-1597/OCV5-1601 media-studio SKILL.md progressive navigation, size budget, quality-first no-credit-limit guidance, and 4 reference handbooks', () => {
+  it('locks OCV5-1597/OCV5-1601/OCV5-1604 media-studio SKILL.md progressive navigation, size budget, quality-first Omni-primary & audio/compose guidance, and 4 reference handbooks', () => {
     assert.ok(
       (V3_CCB_BASELINE_SKILL_NAMES as readonly string[]).includes('media-studio'),
       'V3_CCB_BASELINE_SKILL_NAMES must include media-studio',
@@ -565,11 +565,29 @@ describe('ccb-baseline skills ↔ manifest', () => {
       'soundVoice',
       'compare_select',
       'studio_project_card',
+      'Charon',
+      'voiceId',
+      'transition="auto"',
+      'keepVideoAudio:true',
     ]) {
       assert.ok(skillMd.includes(token), `media-studio/SKILL.md missing ${token}`)
     }
+    assert.match(skillMd, /omni-1\.2-flash.*全时长/)
+    assert.match(skillMd, /veo-lite.*仅当用户显式点名|veo-lite.*次选/)
+
+    const videoRef = readFileSync(join(mediaStudioDir, 'references', 'models-video.md'), 'utf8')
+    assert.match(videoRef, /全时长默认主力|全时长默认首选主力/)
+    assert.match(videoRef, /严禁将其作为短镜默认模型|禁作短镜默认/)
+    assert.ok(videoRef.includes('keepVideoAudio'), 'models-video.md must document keepVideoAudio')
+
+    const audioRef = readFileSync(join(mediaStudioDir, 'references', 'models-audio-music.md'), 'utf8')
+    assert.ok(audioRef.includes('分段逐镜口播'), 'models-audio-music.md must document per-shot segmented narration')
+    assert.ok(audioRef.includes('Charon') && audioRef.includes('Fenrir') && audioRef.includes('presenter_male'), 'models-audio-music.md must list genre-matched voices')
 
     const workflowsRef = readFileSync(join(mediaStudioDir, 'references', 'workflows-and-director.md'), 'utf8')
     assert.doesNotMatch(workflowsRef, /seedPlatformAgentHashes|directorGuidance\.ts|\bPINNED\b/)
+    for (const key of ['transition', 'transitionDurSec', 'keepVideoAudio', 'clipAudioGainDb', 'cues:cues*']) {
+      assert.ok(workflowsRef.includes(key), `workflows-and-director.md missing ${key}`)
+    }
   })
 })

@@ -243,6 +243,96 @@ describe('compose spec → argv (OCV5-588)', () => {
     assert.equal(cmd.argv[cmd.argv.lastIndexOf('-t') + 1], '9.5')
   })
 
+  test('OCV5-1604: mixed per-clip seam cut/fade tracks exact offsets, durations, and validates fields', () => {
+    const cmd = buildCommand({
+      op: 'compose',
+      spec: base({
+        clips: [
+          { file: 's1.mp4', inSec: 0, outSec: 5 },
+          { file: 's2.mp4', inSec: 0.08, outSec: 5, seam: 'cut' },
+          { file: 's3.mp4', inSec: 0, outSec: 5, seam: 'fade' },
+        ],
+        transitions: { kind: 'fade', durSec: 0.35 },
+      }),
+    })
+    const graph = cmd.argv[cmd.argv.indexOf('-filter_complex') + 1]!
+    assert.match(graph, /\[v0\]\[v1\]concat=n=2:v=1:a=0,fps=24\[x1\]/)
+    assert.match(graph, /\[x1\]\[v2\]xfade=transition=fade:duration=0\.35:offset=9\.57\[vcat\]/)
+    assert.equal(cmd.argv[cmd.argv.lastIndexOf('-t') + 1], '14.57')
+
+    const rev = buildCommand({
+      op: 'compose',
+      spec: base({
+        clips: [
+          { file: 's1.mp4', inSec: 0, outSec: 5 },
+          { file: 's2.mp4', inSec: 0, outSec: 5, seam: 'fade' },
+          { file: 's3.mp4', inSec: 0, outSec: 5, seam: 'cut' },
+        ],
+        transitions: { kind: 'cut', durSec: 0.5 },
+      }),
+    })
+    const revGraph = rev.argv[rev.argv.indexOf('-filter_complex') + 1]!
+    assert.match(revGraph, /\[v0\]\[v1\]xfade=transition=fade:duration=0\.5:offset=4\.5\[x1\]/)
+    assert.match(revGraph, /\[x1\]\[v2\]concat=n=2:v=1:a=0,fps=24\[vcat\]/)
+    assert.equal(rev.argv[rev.argv.lastIndexOf('-t') + 1], '14.5')
+
+    for (const bad of [
+      { clips: [{ file: 's1.mp4', inSec: 0, outSec: 5, seam: 'wipe' as never }] },
+      { clips: [{ file: 's1.mp4', inSec: 0, outSec: 5, hasAudio: 'yes' as never }] },
+      { clipAudioGainDb: -45 },
+      { clipAudioGainDb: 2 },
+    ] as Partial<ComposeSpec>[]) {
+      assert.throws(() => buildCommand({ op: 'compose', spec: base(bad) }), ComposeSpecError)
+    }
+  })
+
+  test('OCV5-1604: clipAudioGainDb preserves native clip audio only for hasAudio clips and keeps INC-20261027 stereo lock', () => {
+    const clips: ComposeSpec['clips'] = [
+      { file: 's1.mp4', inSec: 0, outSec: 5, hasAudio: true },
+      { file: 's2.mp4', inSec: 0.08, outSec: 5, seam: 'cut', hasAudio: false },
+      { file: 's3.mp4', inSec: 0, outSec: 5, seam: 'fade', hasAudio: true },
+    ]
+    const voice = [{ file: 'v.mp3', startSec: 0.15 }]
+    const music = { file: 'm.mp3', gainDb: -8, duckDb: 12 }
+
+    // Without clipAudioGainDb, no [clipamb] or [i:a:0] is emitted
+    const disabled = buildCommand({ op: 'compose', spec: base({ clips }) })
+    const disabledGraph = disabled.argv[disabled.argv.indexOf('-filter_complex') + 1]!
+    assert.doesNotMatch(disabledGraph, /\[clipamb\]/)
+    assert.doesNotMatch(disabledGraph, /\[0:a:0\]/)
+    assert.ok(disabled.argv.includes('-an'))
+
+    // Across all audio combinations, clip audio mixes cleanly and pins fltp 48 kHz stereo [aout]
+    for (const extra of [{}, { voice }, { music }, { voice, music }]) {
+      const cmd = buildCommand({
+        op: 'compose',
+        spec: base({
+          clips,
+          transitions: { kind: 'fade', durSec: 0.35 },
+          clipAudioGainDb: -18,
+          ...extra,
+        }),
+      })
+      const g = cmd.argv[cmd.argv.indexOf('-filter_complex') + 1]!
+      assert.match(
+        g,
+        /\[0:a:0\]atrim=start=0:end=5,asetpts=PTS-STARTPTS,aresample=48000,afade=t=in:st=0:d=0\.05,afade=t=out:st=4\.95:d=0\.05,volume=-18dB,adelay=0\|0\[ca0\]/,
+      )
+      assert.doesNotMatch(g, /\[1:a:0\]/, 'silent clip must never reference [1:a:0]')
+      assert.match(
+        g,
+        /\[2:a:0\]atrim=start=0:end=5,asetpts=PTS-STARTPTS,aresample=48000,afade=t=in:st=0:d=0\.05,afade=t=out:st=4\.95:d=0\.05,volume=-18dB,adelay=9570\|9570\[ca1\]/,
+      )
+      assert.match(g, /\[ca0\]\[ca1\]amix=inputs=2:normalize=0:dropout_transition=0,apad\[clipamb\]/)
+      const aout = g.split(';').find((f) => f.endsWith('[aout]'))
+      assert.ok(aout, `missing [aout] for ${Object.keys(extra).join('+') || 'clipAmbOnly'}`)
+      assert.ok(
+        aout.endsWith(',aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[aout]'),
+        `INC-20261027 stereo pin missing: ${aout}`,
+      )
+    }
+  })
+
   test('peaks are normalised maxima per bucket', () => {
     const pcm = Buffer.alloc(8)
     pcm.writeInt16LE(16384, 0)
