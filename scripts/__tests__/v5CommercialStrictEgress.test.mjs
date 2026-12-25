@@ -43,6 +43,34 @@ fi
 
 event() { printf '%s\n' "$1" >> trace; }
 deny() { event "forbidden:$1"; exit 99; }
+if [[ "$FLOW" == 1 ]]; then
+  source "$(dirname "$STAGE")/v5-commercial-flow-rollout.sh"
+  DS_operation_id=p3-deploy-bg-rt-joint-flow-test
+  OP=$DS_operation_id
+  KL_HOST=kl-mirror
+  REPO_ROOT=$PWD
+  MUTATION_LANE_INFLIGHT_ACTIVE=1
+  git() { [[ "$*" == "-C $PWD rev-parse HEAD" ]] || deny git; printf '%040d\n' 2; }
+  _v5_image_verify_source() {
+    if [[ "$1" == "$NEXT" ]]; then [[ "$2" == "$(printf '%040d' 2)" ]] || deny wrong-source
+    else [[ "$1" == "$PREV" && "$2" == ffb18a719efbfa92304d9efeb4e0210ab286eb65 ]] || deny wrong-old; fi
+  }
+  commercial_assert_no_active_flow_jobs() { event "idle-$1"; [[ "$FAULT:$1" != 'busy:B' ]]; }
+  _studio_flow_worker() {
+    case "$1:$2" in
+      refresh:B)
+        [[ "$3" == "$NEXT" && "$(cat actual)" == "$NEXT" && "$DS_transition_step" == 6 ]] || deny early-refresh
+        event refresh
+        [[ "$FAULT" != lost-flow-lease ]] || return 86
+        [[ "$FAULT" != bad-hello ]] ;;
+      rollback:A)
+        [[ "$3" == "$PREV" && "$(cat actual)" == "$PREV" && "$DS_transition_step" == 3 ]] || deny early-rollback
+        event old-bridge
+        [[ "$FAULT" != bad-restore ]] ;;
+      *) deny wrong-bridge ;;
+    esac
+  }
+fi
 for fn in rollback rollback_runtime_tuple ssh sshk systemctl curl psql scp ds_cas_or_die; do
   eval "$fn() { deny $fn; }"
 done
@@ -200,12 +228,13 @@ function fixture(t) {
   const put = (key, value) => writeFileSync(join(dir, key), value + '\n')
   put('actual', previous)
   put('ledger', row('ready'))
-  function run(action, { fault = '', fail = false, gen = 81 } = {}) {
+  function run(action, { fault = '', fail = false, gen = 81, flow = false } = {}) {
     put('trace', '')
     const r = spawnSync('/bin/bash', ['-c', program], {
       cwd: dir, timeout: 15000, encoding: 'utf8',
       env: { PATH: '/usr/bin:/bin', HOME: dir, RELEASES_ROOT: releases,
-        NEXT: target, PREV: previous, STAGE: stage, ACTION: action, GEN: String(gen), FAULT: fault },
+        NEXT: target, PREV: previous, STAGE: stage, ACTION: action, GEN: String(gen), FAULT: fault,
+        FLOW: flow ? '1' : '0' },
     })
     assert.ifError(r.error)
     const trace = get('trace')
@@ -307,6 +336,40 @@ test('joint finalize: real step 5 through stable validates before arming standby
   const trace = run('fresh')
   ordered(trace, 'drain-a', 'held', 'flip', 'public', 'timer', 'stable-b', 'cas')
   assert.equal(get('ledger'), row('active'))
+})
+
+test('Flow joint handoff: old master stays available until the new worker has proved its registration', t => {
+  const { run, get } = fixture(t)
+  ordered(run('fresh', {flow:true}), 'drain-a', 'held', 'flip', 'public', 'idle-B',
+    'refresh', 'timer', 'stable-b', 'cas')
+  assert.equal(get('ledger'), row('active'))
+})
+
+for (const fault of ['bad-hello', 'busy']) {
+  test('Flow joint handoff: ' + fault + ' compensates before old stable, even on --recover', t => {
+    const { run, get } = fixture(t)
+    const trace = run('resume', {flow:true, fault, fail:true})
+    ordered(trace, 'flip', 'public', 'idle-B', 'aborting', 'restore', 'old-smoke',
+      'drain-b', 'stop-b', 'stopped', 'idle-A', 'old-bridge', 'receipt', 'stable-a')
+    assert.equal(trace.includes('refresh'), fault === 'bad-hello')
+    assert.ok(!trace.some(k => ['stable-b','timer','cas'].includes(k)))
+    assert.equal(get('ledger'), row('rolled_back'))
+  })
+}
+
+test('Flow joint handoff: failed rollback cannot record a stable receipt', t => {
+  const { run, get } = fixture(t)
+  const trace = run('resume-abort', {flow:true, fault:'bad-restore', fail:true})
+  ordered(trace, 'old-smoke', 'idle-A', 'old-bridge', 'recovery')
+  assert.ok(!trace.includes('stable-a'))
+  assert.equal(get('ledger'),row('ready'))
+})
+
+test('Flow joint handoff: lost lease crash-stops, never tries an unfenced rollback', t => {
+  const { run } = fixture(t)
+  const trace = run('fresh', {flow:true, fault:'lost-flow-lease', fail:true})
+  ordered(trace, 'public', 'idle-B', 'refresh')
+  assert.ok(!trace.some(k => ['aborting', 'restore', 'stable-b', 'timer'].includes(k)))
 })
 
 test('joint finalize: step 6 interruption keeps both slots and resumes without re-flipping', t => {

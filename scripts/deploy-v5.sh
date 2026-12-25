@@ -54,7 +54,9 @@
 #                                  # lease 无 holder、无 detached deploy unit、nonce 无活进程、marker 年龄≥阈值
 #                                  # (默认 1800s,OC_V5_INFLIGHT_RECLAIM_MIN_AGE_SECONDS)才清。只清 marker,
 #                                  # 不碰 .manual-recovery-required。任一证据不足 fail-closed。
-#   scripts/deploy-v5.sh --stage=prewarm [--with-dist] [--egress]
+#   scripts/deploy-v5.sh --with-dist --egress --require-dual-slot --studio-flow-rollout
+#                                  # OCV5-1596: pinned single expansion + idle Flow handoff in the joint lane.
+#   scripts/deploy-v5.sh --stage=prewarm [--with-dist]
 #                                  # L0 真蓝绿预热:构建 + 空闲槽启动 + /healthz + 最小功能核(在线槽零中断)
 #                                  # 停在 phase=canary,step=10(READY),cohort_percent=0 并输出 CANDIDATE_READY
 #   scripts/deploy-v5.sh --stage=cutover [--keep-old-standby-sec=900] [--drain-ws]
@@ -346,6 +348,8 @@ source "$SCRIPT_DIR/lib/v5-commercial-gate-cache.sh"
 
 # shellcheck source=scripts/lib/deploy-v5/04-ci-and-reuse.sh
 source "$SCRIPT_DIR/lib/deploy-v5/04-ci-and-reuse.sh"
+source "$SCRIPT_DIR/lib/v5-commercial-flow-rollout.sh"
+source "$SCRIPT_DIR/lib/v5-commercial-migration-prepare.sh"
 
 run_ccb_baseline_remount() {
   local action="$1"

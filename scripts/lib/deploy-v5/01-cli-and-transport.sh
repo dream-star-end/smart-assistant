@@ -11,6 +11,7 @@ CUTOVER_NONCE=""; CUTOVER_TARGET_IMAGE=""
 # P3 cohort lane 参数
 RESUME_BUILT_RELEASE="" # ordinary-only sealed artifacts from an idle-gate failure
 REQUIRE_DUAL_SLOT=0
+STUDIO_FLOW_ROLLOUT=0
 CANARY_RELEASE=""     # --canary [<rel-*目录名>];空=从当前 HEAD build_release
 PROMOTE_PCT=""        # --promote <0..100>
 DRAIN_WS=0; DRAIN_WS_ON_TIMEOUT="${OC_V5_CUTOVER_DRAIN_WS_ON_TIMEOUT:-0}"; SINGLE_SLOT_IDLE=0 # --finalize/--stage=cutover/--single-slot-idle
@@ -43,6 +44,7 @@ for arg in "$@"; do
     # 代码+前端两生效面合并为一次重启(见 deploy() 内注释,2026-07-10 成对重启事故)
     --with-dist) WITH_DIST=1 ;;
     --require-dual-slot) REQUIRE_DUAL_SLOT=1 ;;
+    --studio-flow-rollout) STUDIO_FLOW_ROLLOUT=1 ;;
     --validation-profile=*) VALIDATION_PROFILE="${arg#*=}" ;;
     --validation-authorization-ref=*) VALIDATION_AUTHORIZATION_REF="${arg#*=}" ;;
     --resume-built-release=*) RESUME_BUILT_RELEASE="${arg#*=}" ;;
@@ -138,6 +140,13 @@ for arg in "$@"; do
     *) echo "未知参数: $arg" >&2; exit 2 ;;
   esac
 done
+if [[ "$STUDIO_FLOW_ROLLOUT" == 1 ]]; then
+  if [[ "$MODE" != deploy || "$DRY" != 0 || "$WITH_DIST$RESTART_EGRESS$REQUIRE_DUAL_SLOT" != 111 ||
+        -n "${OC_V5_DEPLOY_LOCK_FD:-}$CP_USER_IMPACT_EVIDENCE$VALIDATION_AUTHORIZATION_REF${COMMERCIAL_FAILURE_POLICY:-}" ]]; then
+    echo '✗ --studio-flow-rollout requires the queued --with-dist --egress --require-dual-slot lane' >&2
+    exit 2
+  fi
+fi
 if [[ "$REQUIRE_DUAL_SLOT" == 1 ]]; then
   [[ "$MODE" == deploy && "$WITH_DIST" == 1 && "$SINGLE_SLOT_IDLE" == 0 &&
      -z "$DEPLOY_STAGE$RESUME_BUILT_RELEASE$EMERGENCY_INCIDENT" && "$HOT_CONFIG" == 0 &&

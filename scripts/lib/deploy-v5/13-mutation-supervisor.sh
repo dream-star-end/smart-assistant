@@ -762,6 +762,15 @@ assert_development_release_queue || exit 3
 # available when canonical moves ahead of the currently deployed schema.
 case "$MODE" in
   smoke|bootstrap|reclaim-mutation-lease|reclaim-mutation-inflight|abort|rollback|recover|hide-luna|close-emergency-debt) ;;
+  deploy)
+    if [[ "${STUDIO_FLOW_ROLLOUT:-0}" == 1 ]]; then
+      # Only the named online expansion may be pending during offline construction.
+      # The full original gates run against both trees before any slot is prepared.
+      studio_flow_assert_scope || exit 1
+      v5_image_migration_preflight || exit 1
+    else
+      assert_repo_required_migrations || exit 1
+    fi ;;
   *) assert_repo_required_migrations || exit 1 ;;
 esac
 # Smoke 也必须验证应用角色真能使用已记账的 0151 对象；bootstrap 在 env 建好后

@@ -757,6 +757,37 @@ DATABASE_URL="$MIGRATE_OWNER_DATABASE_URL" \
 finalize/abort/recover 等写 lane 的统一硬门；目标 rollback/canary release 还会按自己的 metadata
 再验一次。任一缺行都在 symlink/unit/Caddy/状态机副作用前 fail-closed。若某分支较早创建的 14 位时间戳迁移晚于其他分支合入，runner 在无未满足 `-- order-dependency:` 时会自动按未应用集合顺序补跑；历史 4 位号仍受严格冻结与 out-of-order 硬门保护，绝不能仅补记账或用 `AUTO_MIGRATE=1` 绕过。
 
+#### OCV5-1596 工坊图像并发与商业 Flow 桥（仅适用于本批）
+
+本批业务基准为 `97dd78bd534fcfbbcb622aec2856e604345a048e`，前任必须是
+`ffb18a719efbfa92304d9efeb4e0210ab286eb65`。工具和业务制品使用**同一个**受保护合入提交。
+合入前在 PR head、合入后在 merge SHA 各执行
+`python3 -I -B scripts/lib/v5-commercial-flow-scope.py verify "$(git rev-parse HEAD)"`。
+按完整 Git 对象、类型、执行位、文件名及唯一测试登记字节核对；白名单只包含本批发布工具、测试和本文。
+若基准、授权范围、业务路径或当前版本不匹配，停止，不要改白名单放行。在主干合入前同时核验基分支仍为上述基准。
+
+1. 完整 CI、同树证明、个人版验收及隔离演练通过后按 §2.5 取正式队列并 pin。
+   除 `test:v5:ops` 中的无网络演练外，用一次性 PG16 做真实迁移与备份演练：
+   `bash scripts/__tests__/v5-commercial-migration-prepare.test.sh --pg16`（仅独立测试机）。
+   不复用生产数据库、登录态或用户项目，不以真实付费媒体请求验收。
+2. 仅从干净的商业 canonical 执行
+   `OC_V5_RELEASE_QUEUE_ID="$RQ" scripts/v5-deploy-detached.sh start -- --with-dist --egress --require-dual-slot --studio-flow-rollout`。
+   这是**联合**双槽发布：内部预热、核验和切流；不能拆成独立 `--stage=prewarm --egress`，
+   不接受单槽、跳检或复用未验证的候选。无此显式参数的发布保持原有迁移要求。
+3. 只有 `20261225014828_image_usage_three_inflight` 能在离线构建时尚未应用。
+   所有前任迁移先验；正式构建取得强制品，核验前任、桥入口与零在途，保持旧槽服务，
+   在写租约内用制品内原 CLI 预检、单快照备份使用及迁移两表并解码校验、受控执行、
+   复查触发器和索引、应用权限、旧槽健康。已应用时只复验；原仓库与制品两道完整迁移门均通过才可预热。
+   备份仅在生产本地受限目录 `/var/backups/openclaude-v5-migrations`，只记录摘要，不外传内容。
+4. READY 后按原流程排空旧槽和验证 Egress。稳定提交前仅在末段暂停 Flow 写入：
+   已有任务、未提交写、刚取消/失败或子进程未排空均不强切，锁内复验。
+   发布器验证服务、代次和旧进程后只对确认空闲的桥发一次优雅退出请求，由现有 supervisor 选择新槽。
+   校验新 PID、服务调用 ID、四个文件摘要、实际槽、注册日志和新握手。握手允许的并发不是可用窗口数量。
+5. 若握手失败，走原代次联合 abort：回旧出口、旧主和路由，确认候选已停后复验或恢复旧桥，最后才记 stable。
+   失锁、信号结果不明或补偿证明不足则保留证据停止，按原 `--abort` / `--recover` 规程处理；
+   保留 `/run/openclaude-v5/flow-bridge-preflight.json`，不要手工重启、清除标记或重放。
+   回退不逆向删库，旧业务可使用新表约束。验收 active/live、Egress、桥收据、队列与账务后再 finish。
+
 #### OCV5-1453 一次性桌面兼容版（不适用于常规升级）
 
 生产 `0652508cb` 的 Docker 写入依赖旧唯一索引。不能直接运行

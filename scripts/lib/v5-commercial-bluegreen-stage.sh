@@ -1633,7 +1633,14 @@ deploy_dual_slot_graceful_cutover() { # <target_release> <prev_release> <egress_
   ds_assert_phase stable
   if commercial_dual_slot_required && [[ "${RESTART_EGRESS:-0}" == 1 && "$DRY" != 1 ]]; then
     (( KEEP_OLD_STANDBY_SEC > 0 )) || { echo "✗ 严格联发要求旧主保持热备" >&2; return 1; }
-    if [[ "${COMMERCIAL_RUNTIME_DUAL_SLOT_CHANGE:-0}" == 1 ]]; then
+    if [[ "${STUDIO_FLOW_ROLLOUT:-0}" == 1 ]]; then
+      studio_flow_before_prewarm "$reldir" "$prev" || return $?
+      if [[ "${COMMERCIAL_RUNTIME_DUAL_SLOT_CHANGE:-0}" == 1 ]]; then
+        new_operation_id deploy-bg-rt-joint-flow
+      else
+        new_operation_id deploy-bg-joint-flow
+      fi
+    elif [[ "${COMMERCIAL_RUNTIME_DUAL_SLOT_CHANGE:-0}" == 1 ]]; then
       new_operation_id deploy-bg-rt-joint
     else
       new_operation_id deploy-bg-joint
