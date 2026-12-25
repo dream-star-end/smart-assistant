@@ -6,30 +6,30 @@
 
 ## 一、模型全景对比矩阵
 
-> **选型总铁律**：开拍前先看 `oc-studio status --json` 中各视频通道的实时状态，只从 `ready` 通道按镜头画面、时长与音画表现最优原则选型（媒体工坊不设项目积分预算与次数配额限制）；`config.provider` 与 `config.model` 必须填精确 ID（禁填展示名）。用户或项目已指定模型但遇通道离线或未开通时，**必须如实说明原因并询问用户，严禁静默暗换模型**。
+> **选型总铁律**：开拍前先看 `oc-studio status --json` 中各视频通道的实时状态，只从 `ready` 通道按镜头画面、时长与音画表现最优原则选型（媒体工坊不设项目积分预算与次数配额限制）；**`flow-video` / `omni-1.2-flash` 为所有时长（3–15 秒，含 3–8 秒短镜与 8–15 秒长镜）的默认首选主力模型**（画质、物理真实感、提示词遵循度与跨镜一致性全面最优），**`flow-video` / `veo-lite`（仅 4/6/8 秒）明确降级为次选，仅当用户显式点名或在 `compare_select` 多模型 A/B 对比分支中使用，严禁将其作为短镜默认模型**。`config.provider` 与 `config.model` 必须填精确 ID（禁填展示名）。用户或项目已指定模型但遇通道离线或未开通时，**必须如实说明原因并询问用户，严禁静默暗换模型**。
 
-| 维度 | `flow-video` / `omni-1.2-flash` | `flow-video` / `veo-lite` | `muse-video` / `muse-video` |
+| 维度 | `flow-video` / `omni-1.2-flash`（**全时长默认主力**） | `flow-video` / `veo-lite`（次选：仅显式指定或对比分支） | `muse-video` / `muse-video` |
 |---|---|---|---|
-| **展示名与默认态** | Gemini Omni 1.2 Flash (Flow)（Flow 默认） | Veo 3.1 Lite (Flow) | Muse 视频（Muse 通道默认） |
+| **展示名与选型定位** | Gemini Omni 1.2 Flash (Flow)（**3–15s 全时长默认首选主力**） | Veo 3.1 Lite (Flow)（**次选/仅点名或 `compare_select` 对比**） | Muse 视频（Muse 通道在线时选用） |
 | **时长范围与步长** | **3–15 秒**连续整数（步长 `1s`，缺省 `5s`） | **仅 `4`、`6`、`8` 秒**（步长 `2s`，缺省 `6s`；非步长在校验层报 400，底层兜底向上取整至下一偶数档） | **原生固定 ~10 秒**（时长由通道决定，无秒数旋钮；DAG `durationSec` 保持默认 `5` 即可过校验） |
 | **`maxEndFrameSec`** | **≤ 10 秒**（接 `image_end` 时仅限 `3–10s`） | **≤ 8 秒**（接 `image_end` 支持 `4/6/8s`） | **不支持尾帧**（接 `image_end` 直接报 400） |
 | **`maxSources` 上限** | **6 张**（单图 ≤ 10 MiB，PNG/JPG/WebP） | **3 张**（单图 ≤ 10 MiB，PNG/JPG/WebP） | **4 张**（单图 ≤ 10 MiB，PNG/JPG/WebP） |
 | **支持画幅 (`aspect`)** | 仅 `16:9`、`9:16`（传 `1:1` 报 400） | 仅 `16:9`、`9:16`（传 `1:1` 报 400） | `16:9`、`9:16`、**`1:1`**（唯一支持方形视频） |
 | **底层 `ops` 与模式** | `video.from_text` (`t2v`)、`video.from_image` (`i2v` 首帧 / 首尾帧 / `r2v` 多参考图) | `video.from_text` (`t2v`)、`video.from_image` (`i2v` 首帧 / 首尾帧 / `r2v` ≤3 图参考) | `video.from_text` (`t2v`)、`video.from_image` (`i2v` 首帧/源图)、**`video.extend`** |
-| **原生音轨表现** | 48kHz 立体声同步：多人对白唇形同步（Multi-speaker lip sync）、SFX 与环境音极强 | 48kHz 同步音画：环境音、物理动作 SFX 与单句短对白自然逼真 | 以画面叙事为主；口播/配乐/音效推荐走工坊 `gen_tts`/`gen_music`/`gen_sfx` 混音 |
-| **核心强项** | 3–15s 连续秒级控长、最高 15s 一镜到底、最多 6 图锁多角色+产品+场景、原生多人对白口型同步强 | 电影级景深光影与光学物理质感、真实物理动作音效同步、4/6/8s 短镜与首尾帧过渡稳 | 全工坊唯一原生 `video.extend` 快照潜空间续作、~10s 大动态自然叙事、支持 `1:1` |
-| **明显短板** | 首尾帧与 `image_ref` 硬互斥；带尾帧限 ≤10s；12–15s 超长单镜若塞入过多动作易发生注意力衰减与漂移 | 步长锁死 4/6/8s（不能卡 5s/7s/10s+）；最多 3 图；`r2v` 上游仅跑 8s；无延长模式 | 需账号已开通且桥接在线；不支持尾帧 `image_end`；无法指定 3–6s 短切镜 |
-| **最佳适用场景** | 8–15s 连续运镜长镜头、双人对白、精确匹配旁白时长、4–6 图复杂多锚点 `r2v` 短剧/广告 | 4/6/8s 电影光影短镜、高质感空镜/生活方式 B-roll、产品海报微动效、首尾帧揭示（Reveal） | 已开通 Muse 时的 ~10s 核心叙事镜、基于同源 `snapshotId` 的 `video.extend` 无缝长镜、1:1 社媒视频 |
+| **原生音轨表现** | 48kHz 立体声同步：多人对白唇形同步（Multi-speaker lip sync）、SFX 与环境音极强 | 48kHz 同步音画：环境音、物理动作 SFX 与单句短对白自然 | 以画面叙事为主；口播/配乐/音效推荐走工坊 `gen_tts`/`gen_music`/`gen_sfx` 混音 |
+| **核心强项** | 画质、物理真实感、提示词遵循度与跨镜一致性全面最优；3–15s 连续秒级控长、最多 6 图锁多角色+产品+场景、原生多人对白口型同步强 | 浅景深光学质感与物理动作音效；4/6/8s 首尾帧过渡 | 全工坊唯一原生 `video.extend` 快照潜空间续作、~10s 大动态自然叙事、支持 `1:1` |
+| **明显短板** | 首尾帧与 `image_ref` 硬互斥；带尾帧限 ≤10s；12–15s 超长单镜若塞入过多动作易发生注意力衰减与漂移 | 步长锁死 4/6/8s（不能卡 5s/7s/10s+）；最多 3 图；`r2v` 上游仅跑 8s；无延长模式；综合一致性弱于 Omni | 需账号已开通且桥接在线；不支持尾帧 `image_end`；无法指定 3–6s 短切镜 |
+| **最佳适用场景** | **所有 3–15s 短镜/中长镜默认首选**（海报微动效、空镜、首尾帧过渡、双人对白、精确匹配旁白时长、4–6 图复杂多锚点 `r2v`） | **仅当用户显式点名 `veo-lite`**，或在 `compare_select` 多模型 A/B 对比分支中作为对照候选时使用 | 已开通 Muse 时的 ~10s 核心叙事镜、基于同源 `snapshotId` 的 `video.extend` 无缝长镜、1:1 社媒视频 |
 
 ---
 
 ## 二、分模型深度指南
 
-### 1. `flow-video` / `omni-1.2-flash`（Gemini Omni 1.2 Flash）
+### 1. `flow-video` / `omni-1.2-flash`（Gemini Omni 1.2 Flash · 全时长默认主力）
 
-- **3–15s 连续时长三档位决策**：
-  - **3–5s（快切微动档）**：用于开场吸睛快切、微表情反应、静态海报/产品图微动效。单镜只允许 **1 个微小物理变化**（如眼神微抬、咖啡热气升腾），零拖沓废帧。
-  - **8–10s（黄金标准档）**：兼顾完整“起势 → 动作 → 落幅”与稳定画面张力的核心区间；也是**双人对白**与**首尾帧受控过渡（`maxEndFrameSec: 10` 硬上限）**的最长可用区间。
+- **全时长默认主力定位与 3–15s 三档位决策**：
+  - **3–5s（快切微动档）**：开场吸睛快切、微表情反应、静态海报/产品图微动效均默认直选 `omni-1.2-flash`（勿降级 `veo-lite`）。单镜只允许 **1 个微小物理变化**（如眼神微抬、咖啡热气升腾），零拖沓废帧。
+  - **6–10s（黄金标准档）**：兼顾完整“起势 → 动作 → 落幅”与稳定画面张力的核心区间；也是**双人对白**与**首尾帧受控过渡（`maxEndFrameSec: 10` 硬上限）**的最长可用区间。
   - **12–15s（一镜到底长镜档）**：适用于需要**不切镜连续空间调度**（如跟拍人物穿过走廊推门而入）的长镜头。**切记**：15 秒连续动作直接用 `omni-1.2-flash` 跑 15s，不要强拆成两段 7–8s 制造接缝；因长程注意力随时间递增易发散，Prompt **必须写时间戳分段**（如 `[00:00-00:05] ... [00:05-00:10] ... [00:10-00:15] ...`）。若 15s 镜头同时要求精确锁定结尾画面，因尾帧上限 10s，须拆为 `10s 首尾帧 + 5s 尾帧抽帧接力`。
 - **6 图锚点（`maxSources: 6`）黄金配比**：
   - 在 `r2v`（`image_ref`）模式下最多可喂入 6 张参考图，推荐配比：**主角正/侧半身定妆（2 张）+ 配角定妆（1 张）+ 核心交互道具/产品（1–2 张）+ 场景环境基调图（1 张）**。
@@ -37,8 +37,9 @@
 - **`r2v` 与首尾帧硬互斥机制（源码级铁律）**：
   - Google Flow 协议层一旦检测到任一输入为 `image_ref`（`role: "ref"`）或总输入图 > 2 张，立即切入 `r2v`（Ingredients to Video）自由构图模式，**首帧 `image` 与尾帧 `image_end` 的像素级起止构图约束会完全失效**。因此工坊校验器严禁在 Flow 视频节点混接 `image`/`image_end` 与 `image_ref`。
 
-### 2. `flow-video` / `veo-lite`（Veo 3.1 Lite）
+### 2. `flow-video` / `veo-lite`（Veo 3.1 Lite · 次选：仅显式点名或对比分支）
 
+- **次选定位红线**：`veo-lite` **绝不作为短镜默认模型**；仅当用户或项目设置明确指定 `veo-lite`，或在 `compare_select` 多模型 A/B 盲测中作为与 `omni-1.2-flash` 的对比分支时才启用。
 - **4 / 6 / 8s 步长铁律**：
   - **CLI 默认值必改**：`oc-studio video` 的 `--duration` 默认值为 `5`！选用 `--model veo-lite` 时**必须显式指定 `--duration 4`、`6` 或 `8`**，否则工作流校验直接抛 `400 INVALID_INPUT: 视频时长 5s 不可用，请选择 4、6、8 秒`。
   - **非步长向上取整规则**：当分镜编排传入小数或非步长时长（如 `4.2s`、`5s`、`7s`）进入底层适配器时，`clipSeconds` 会按 `Math.ceil(whole / 2) * 2` 向上取整请求 `6s` 或 `8s`，再由合成节点裁剪。实战按镜头叙事节奏直接显式选定 `4s`（快切微动）、`6s` 或 `8s`（完整起落幅电影光影短镜）；若需精确卡 `5s`/`7s`/`9s+` 口播秒数，直接选用 `omni-1.2-flash`。
@@ -114,18 +115,18 @@
 
 ### 3. 四大高频场景正反对比与真实 CLI / DAG 配置
 
-#### 示例 ①：海报 / 产品首帧微动效（锁包装文字零崩坏 · `veo-lite` 6s `i2v`）
+#### 示例 ①：海报 / 产品首帧微动效（锁包装文字零崩坏 · 默认主力 `omni-1.2-flash` 6s `i2v`）
 
 - ❌ **反面踩坑**：将精华液产品海报同时接 `image` 和 `image_end` 企图保住瓶身文字，Prompt 写 `"Dynamic 360-degree camera spin around the serum bottle, magical glowing aura, epic luxury ad, keep bottle label text crystal clear"`。
   - **翻车根因**：首尾同图无 `sameFrameLoop` 被剥离或锁死；360° 旋转迫使模型重绘瓶身透视，导致印刷文字瞬间融化成乱码。
-- ✅ **正面黄金写法**（Prompt the Delta：锁死机位与瓶身，只动水珠、冷雾与掠过的高光）：
+- ✅ **正面黄金写法**（Prompt the Delta：锁死机位与瓶身，只动水珠、冷雾与掠过的高光；默认直选主力 `omni-1.2-flash`，仅当用户点名或建 `compare_select` 对比分支时另配 `veo-lite` 4/6/8s）：
   - **Prompt**：`Macro close-up, locked-off static camera, shallow depth of field. The frosted glass serum bottle and its printed label remain completely stationary and sharp in the center. A single condensation droplet glides slowly down the left glass shoulder while soft golden morning caustic light sweeps gently across the wet slate surface behind it. Warm rim lighting, natural refraction. SFX: a delicate water drop chime. Ambient noise: quiet spa room tone.`
   - **真实 `oc-studio video` 命令**：
     ```bash
     oc-studio video "Macro close-up, locked-off static camera, shallow depth of field. The frosted glass serum bottle and its printed label remain completely stationary and sharp in the center. A single condensation droplet glides slowly down the left glass shoulder while soft golden morning caustic light sweeps gently across the wet slate surface behind it. Warm rim lighting, natural refraction. SFX: a delicate water drop chime. Ambient noise: quiet spa room tone." \
       --project <project_id> \
       --provider flow-video \
-      --model veo-lite \
+      --model omni-1.2-flash \
       --aspect 9:16 \
       --duration 6 \
       --image /home/agent/.openclaude/uploads/serum-poster.png \
@@ -140,7 +141,7 @@
       "position": { "x": 440, "y": 120 },
       "config": {
         "provider": "flow-video",
-        "model": "veo-lite",
+        "model": "omni-1.2-flash",
         "mode": "i2v",
         "aspect": "9:16",
         "durationSec": 6,
@@ -323,7 +324,8 @@
             "subtitles": "none",
             "ducking": true,
             "grade": "film",
-            "seamTrimSec": 0.08
+            "transition": "auto",
+            "keepVideoAudio": true
           }
         }
       ],
@@ -351,15 +353,15 @@
 | **报错 `Flow 的首尾帧与 image_ref 不能混接` 或起止姿态完全丢失** | 在 `omni-1.2-flash` / `veo-lite` 上同时连了 `image`（或 `image_end`）和 `image_ref`；Flow 一见 `ref` 即强制切 `r2v`。 | 拆为标准两步法：所有参考锚点先连 `gen_image(mode:"i2i")` 合成目标首帧，再将该首帧**单独连入** `gen_video.image`（清空 `image_ref`）。 |
 | **人物多手多腿、肢体融化、空间瞬移或面部中途崩坏** | ① 单镜塞入 ≥3 个动作；② 首帧手部处于半遮挡裁切边缘；③ 首尾两帧景别/角度跨度过大被强行单镜插值。 | ① 单镜减至 1 个核心动作，长镜加时间戳拆拍；② 首帧裁好 `16:9`/`9:16`，确保面部清晰、手部完整入画或完全出画；③ 大跨度机位改走独立两镜硬切（Cuts 藏瑕疵优于硬融）。 |
 | **海报、包装、UI 或招牌上的文字随镜头运动扭曲成乱码** | 视频扩散模型在透视旋转或大幅移镜下无法维持高频文字笔画拓扑。 | ① 改用 `Locked-off static camera` 固定机位首帧 `i2v`，明确含字物体 `remains completely stationary`，仅动光影/流体/背景；② 营销标题与字幕一律留给 `compose_cut` 或后期叠加，不在视频 Prompt 里要求生成新文字。 |
-| **尾帧接力拼接处闪黑、“咯噔”顿一下或连续接力越拍越糊** | ① `offsetSec=0` 抽到末尾编码衰减帧；② 下段首帧与上段尾帧完全相同导致接缝处重复静止 2–3 帧；③ 下段重抄上段已完成动作或多跳累积色偏。 | ① `proc_extract_frame` 保持 `position: "last", offsetSec: 0.08`；② `compose_cut` 开启 `seamTrimSec: 0.08`（独立切镜保持 `0`）并设统一 `grade`；③ 下段只写增量动作并原词复述光影环境；连续抽帧接力 ≤3 跳，超 3 跳回引原始角色锚点经 `gen_image` 重校准首帧。 |
+| **尾帧接力拼接处闪黑、“咯噔”顿一下或连续接力越拍越糊** | ① `offsetSec=0` 抽到末尾编码衰减帧；② 下段首帧与上段尾帧完全相同导致接缝处重复静止 2–3 帧；③ 下段重抄上段已完成动作或多跳累积色偏。 | ① `proc_extract_frame` 保持 `position: "last", offsetSec: 0.08`；② `compose_cut` 默认保持 `transition: "auto"`（引擎自动识别 `proc_extract_frame` 接力接缝做硬切并微裁 `0.08s`，独立切镜自动淡化且不误裁首帧；亦可显式设 `seamTrimSec: 0.08`）并设统一 `grade`；③ 下段只写增量动作并原词复述光影环境；连续抽帧接力 ≤3 跳，超 3 跳回引原始角色锚点经 `gen_image` 重校准首帧。 |
 | **校验报错 `视频时长 5s 不可用` / `带尾帧时请选择 3–10 秒` / `仅支持 16:9 或 9:16`** | ① `oc-studio video` 默认 `--duration 5` 直接撞上 `veo-lite` 的 `4/6/8s` 步长；② `omni-1.2-flash` 接 `image_end` 后仍传 `11–15s`；③ Flow 视频传了 `1:1`。 | ① `veo-lite` 显式传 `4`/`6`/`8`（`r2v` 固定传 `8`）；② `omni-1.2-flash` 带尾帧收紧至 `≤10s`；③ Flow 视频只用 `16:9`/`9:16`（方形视频仅在已开通 `muse-video` 时可用）。 |
-| **Muse 报 `不支持指定尾帧` 或 `video.extend needs a snapshot`** | `muse-video` 无尾帧能力；或拿外部上传视频、Flow 视频、超分/合成后视频去跑 `video.extend`。 | 需要首尾帧改选 `omni-1.2-flash` 或 `veo-lite`；无原始 Muse `snapshotId` 的视频续拍改走 `proc_extract_frame` + `i2v`。 |
+| **Muse 报 `不支持指定尾帧` 或 `video.extend needs a snapshot`** | `muse-video` 无尾帧能力；或拿外部上传视频、Flow 视频、超分/合成后视频去跑 `video.extend`。 | 需要首尾帧改选 `omni-1.2-flash`（用户点名时可选 `veo-lite`）；无原始 Muse `snapshotId` 的视频续拍改走 `proc_extract_frame` + `i2v`。 |
 | **通道报 `BRIDGE_OFFLINE` / `*_NOT_ENABLED` / `FLOW_QUEUE_FULL`** | 桥接离线、账号未开通该通道或上游并发槽满。 | 先查 `oc-studio status --json`；`FLOW_QUEUE_FULL` 属瞬态排队可等待；离线或未开通时**严禁暗换用户指定模型或死循环重试**，立即透明告知原因与当前就绪的可用替代通道，由用户确认。 |
 
 ---
 
 ## 快速选型红线（1分钟速查）
 
-- **`flow-video` / `omni-1.2-flash`（默认主力，3–15s 连续控长与原生多人对白最优）**：`16:9`/`9:16`，连续整数 `3–15s`（带尾帧 `≤10s`），≤ 6 图，原生多角色对白口型与立体声音效强；首尾帧严禁混接 `image_ref`，双锁（身份 + 构图）走两步法先 `gen_image(mode="i2i")` 出首帧再单接 `image`。
-- **`flow-video` / `veo-lite`（4/6/8s 电影光影短镜最优）**：`16:9`/`9:16`，仅 `4`/`6`/`8s` 步长 2s（`oc-studio video` 必改默认 5s；`r2v` 固定 8s），≤ 3 图；电影光影与物理音效强，支持首尾帧（禁混 `image_ref`），适合高质感短镜、B-roll 与首尾帧揭示。
+- **`flow-video` / `omni-1.2-flash`（全时长默认首选主力，3–15s 全覆盖）**：`16:9`/`9:16`，连续整数 `3–15s`（带尾帧 `≤10s`），≤ 6 图，画质、物理真实感、提示词遵循度、跨镜一致性与原生多角色对白口型全面最优；首尾帧严禁混接 `image_ref`，双锁（身份 + 构图）走两步法先 `gen_image(mode="i2i")` 出首帧再单接 `image`。需要保留原生 48kHz 视频环境声时在 `compose_cut` 开 `keepVideoAudio: true`。
+- **`flow-video` / `veo-lite`（次选：仅限用户显式点名或 `compare_select` 多模型对比分支，禁作短镜默认）**：`16:9`/`9:16`，仅 `4`/`6`/`8s` 步长 2s（`oc-studio video` 必改默认 5s；`r2v` 固定 8s），≤ 3 图；支持首尾帧（禁混 `image_ref`）。
 - **`muse-video` / `muse-video`（在线时 ~10s 叙事与同源续拍）**：固定约 `10s`，支持 `16:9`/`9:16`/`1:1`，≤ 4 图，不支持尾帧；独有同源快照 `video.extend`（禁混接图片）；仅在线可用时选用，离线或未开通绝不静默暗换。

@@ -16,16 +16,16 @@
 | `source` | `source_asset`<br>本地素材 / 角色设定 | 无 | `image:image*`<br>`audio:audio*`<br>`video:video*` | `{ assetId: "", blobSha: "", mediaKind: "image", name: "" }` | 引用已上传或已生成的图/音/视频资产 |
 | `source` | `source_music`<br>曲库 / 原曲素材 | 无 | `audio:audio*` | `{ providerId: "music-catalog", trackId: "", title: "", blobSha: "" }`（亦支持 `"music-mine"`） | 引用平台免版税曲库或用户个人曲库 |
 | `generate` | `gen_image`<br>图像生成 | `text:text`<br>`image:image*` | `image:image*` | `{ prompt: "", provider: "", model: "", aspect: "16:9", mode: "t2i" }` | 按画面目标选 `gpt-image-2` 或 `nano3` |
-| `generate` | `gen_video`<br>视频生成 | `text:text`<br>`image:image`<br>`image_end:image`<br>`image_ref:image*`<br>`video:video` | `video:video*` | `{ prompt: "", provider: "", model: "", aspect: "16:9", durationSec: 5, mode: "auto" }` | 按镜头诉求选 `omni-1.2-flash` / `veo-lite` / `muse-video` |
-| `generate` | `gen_tts`<br>AI 配音 | `text:text` | `audio:audio*` | `{ text: "", channel: "minimax", voiceId: "", voice: "", speed: 1, emotion: "" }`（Sound 通道用 `soundVoice`） | 按语种与表现力选 MiniMax HD/Turbo / Gemini / OpenAI 等 |
+| `generate` | `gen_video`<br>视频生成 | `text:text`<br>`image:image`<br>`image_end:image`<br>`image_ref:image*`<br>`video:video` | `video:video*` | `{ prompt: "", provider: "", model: "", aspect: "16:9", durationSec: 5, mode: "auto" }` | 3–15s 全时长默认首选主力 `omni-1.2-flash`（`veo-lite` 仅点名/对比分支；在线时可选 `muse-video`） |
+| `generate` | `gen_tts`<br>AI 配音 | `text:text` | `audio:audio*` | `{ text: "", channel: "minimax", voiceId: "", voice: "", speed: 1, emotion: "" }`（Sound 通道用 `soundVoice`） | 按题材显式选音色（MiniMax 勿留空 `voiceId`；科普/纪录推荐 Gemini `Charon`/`Fenrir`/`Orus`/`Kore`/`Aoede`） |
 | `generate` | `gen_music`<br>AI 原创配乐 | `text:text` | `audio:audio*` | `{ prompt: "", style: "", instrumental: true, bpm: 110, channel: "flow-music" }` | 原创定制配乐（Flow Music / `lyria-3.5`，点名时支持 Sound） |
 | `generate` | `gen_sfx`<br>AI 音效 / 环境音 | `text:text` | `audio:audio*` | `{ prompt: "", seconds: 5, mode: "sfx" }`（`mode: "ambient"` 走本地环境音） | ElevenLabs 动作拟音（`sfx`）或本地实时环境底噪（`ambient`） |
 | `process` | `proc_upscale`<br>超分增强 | `image:image`<br>`video:video` | `image:image*`<br>`video:video*` | `{ scale: "1080p" }`（可选 `"1080p"` \| `"4k"`） | 原生超分通道，不可用时自动走本地 FFmpeg 超分 |
-| `process` | `proc_stt`<br>字幕与节奏识别 | `audio:audio`<br>`video:video` | `cues:cues*`<br>`text:text*` | `{ language: "zh" }` | 输出毫秒级 `Cue[]` 字幕与节奏时间轴（需开通私有识别引擎） |
+| `process` | `proc_stt`<br>字幕与节奏识别 | `audio:audio`<br>`video:video` | `cues:cues*`<br>`text:text*` | `{ language: "zh" }` | 输出毫秒级短句 `Cue[]` 字幕与节奏时间轴（需开通私有识别引擎） |
 | `process` | `proc_extract_frame`<br>视频抽帧 | `video:video` | `image:image*` | `{ position: "last", offsetSec: 0.08, timeSec: 0 }` | 提取指定时间点画面帧（尾帧接力推荐 `offsetSec: 0.08`） |
 | `process` | `qa_inspect`<br>视觉质检打分 | `image:image`<br>`video:video`<br>`image_ref:image*`<br>`text:text` | `cues:cues*`（报告）<br>`image:image*`（透传）<br>`video:video*`（透传） | `{ criteria: "检查画面一致性、畸变与文字错误" }` | 多模态一致性与畸变质检，输出报告并透传原片 |
 | `branch` | `compare_select`<br>多模型分支对比 | `in_a:any`<br>`in_b:any`<br>`in_c:any`<br>`in_d:any` | `out:any*` | `{ selectedSlot: "in_a", mediaKind: "image" }` | 最多 4 路同类型候选槽择优透传 |
-| `compose` | `compose_cut`<br>多轨合成与导出 | `video:video*`<br>`audio:audio*`<br>`cues:cues` | `video:video*` | `{ resolution: "1080p", subtitles: "burn", ducking: true, grade: "none", seamTrimSec: 0 }` | FFmpeg 沙箱多轨剪辑、侧链闪避、影调统一与字幕压制 |
+| `compose` | `compose_cut`<br>多轨合成与导出 | `video:video*`<br>`audio:audio*`<br>`cues:cues*` | `video:video*` | `{ resolution: "1080p", subtitles: "burn", ducking: true, grade: "none", seamTrimSec: 0, transition: "auto", transitionDurSec: 0.35, keepVideoAudio: false }` | FFmpeg 沙箱多轨剪辑、分段配音/字幕自动对齐、智能转场、侧链闪避、影调统一与字幕压制 |
 
 ### 1.2 绝对禁连与校验铁律（违反即触发服务端拒绝或成片事故）
 
@@ -117,14 +117,14 @@
   1. **先锁定妆锚点，每 3–4 镜重锚定防劣化**：连续尾帧接力超过 3–4 代会累积高频伪影与色偏；第 4 镜起应重新用定妆锚点 `img_char` 经 `gen_image(mode="i2i")` 校准首帧。
   2. **Flow 通道严格拆离 `image` 与 `image_ref`**：先用 `img_char.image → img_shot1(gen_image, mode="i2i").image` 合成锁住人物与构图的镜头 01 首帧，再**只接 `vid1.image`**（不连 `vid1.image_ref`）；将 `img_char.image` 连到下游 `qa_inspect.image_ref` 做跨镜身份核验。（注：内置模板 `builtin-continuity-series` 含 `image`+`image_ref` 同连，在 Flow 导演校验下改图时必须移除 `gen_video` 上的冗余 `image_ref`。）
   3. **回退 0.08s 抽尾帧 + 增量动作提示词（Prompt the Delta）**：`proc_extract_frame` 保持 `position: "last", offsetSec: 0.08` 避开末尾模糊/黑帧；下镜 `vid2` 的 `prompt` **只描述上一瞬之后的新动作与运镜增量**，并在动作行进中切镜（Cut on Motion）。若需指定终点构图（受控转场），将 `ext1.image` 送入 `gen_image(mode="edit")` 产出目标终点帧接 `vid2.image_end`（Omni 带尾帧 ≤10s）。
-  4. **质检透传单路入剪 + `seamTrimSec: 0.08` + 连续声音床**：`cut1.video` 按序接 `vid1.video` 与 `qa1.video`（绝不重复接 `vid2.video`），开 `seamTrimSec: 0.08` 切掉第 2 镜起重复的接力首帧，配 `grade: "film"` 抹平跨镜色温微差，并铺一条不中断的环境音（如 `ambient rain`）掩盖画面接缝。
+  4. **质检透传单路入剪 + `transition: "auto"` 智能接缝微裁 + 连续声音床**：`cut1.video` 按序接 `vid1.video` 与 `qa1.video`（绝不重复接 `vid2.video`），保持 `transition: "auto"`（引擎自动识别 `proc_extract_frame` 接力接缝执行硬切并微裁 `0.08s` 重复首帧，非接力独立切镜自动平滑淡化且不误裁；亦可显式设 `seamTrimSec: 0.08`），配 `grade: "film"` 抹平跨镜色温微差，并铺一条不中断的环境音（如 `ambient rain`）或开启 `keepVideoAudio: true` 掩盖画面接缝。
 - **ASCII 拓扑（Flow 100% 合规版）**：
   ```text
   [p_char]──►[img_char: 定妆锚点]──┬─► image.[img_shot1 (i2i)]──► image.[vid1 (i2v, 5s)]──┬─► video.[ext1 (last, 0.08s)]──► image.[vid2 (i2v, 5s)]──► video.[qa1]
                                    │                                                      │   (可选受控终点: ext1 ──► [img_end2 (edit)] ──► image_end.[vid2])
                                    └──────────────────────────────────────────────────────┼──────────────────────────────────────────────────► image_ref.[qa1]
                                                                                           │                                                               │
-                                                                                          └──────────────────────► video (第1镜).[cut1 (seamTrimSec=0.08, grade="film")]
+                                                                                          └──────────────────────► video (第1镜).[cut1 (transition="auto", grade="film")]
                                                                                                                                  ▲                        ▲
   [sfx_rain: gen_sfx (mode="ambient", sound="rain")] ──► audio ──────────────────────────────────────────────────────────────────┘   qa1.video (第2镜) ───┘
   ```
@@ -135,7 +135,7 @@
       { "id": "<ext1_uuid>", "kind": "proc_extract_frame", "label": "提取镜头 01 尾帧", "position": { "x": 1120, "y": 360 }, "config": { "position": "last", "offsetSec": 0.08, "timeSec": 0 } },
       { "id": "<vid2_uuid>", "kind": "gen_video", "label": "镜头 02 视频", "position": { "x": 1480, "y": 200 }, "config": { "prompt": "承接上一瞬姿态，她收起相机迈步走向街对面暖光咖啡馆，稳定跟拍", "provider": "flow-video", "model": "omni-1.2-flash", "aspect": "16:9", "durationSec": 5, "mode": "i2v" } },
       { "id": "<qa1_uuid>", "kind": "qa_inspect", "label": "跨镜一致性质检", "position": { "x": 1840, "y": 80 }, "config": { "criteria": "核验与定妆锚点的人物身份/风衣服装一致性、光影连贯性及接缝跳变" } },
-      { "id": "<cut1_uuid>", "kind": "compose_cut", "label": "连贯成片合成", "position": { "x": 2200, "y": 220 }, "config": { "resolution": "1080p", "subtitles": "none", "ducking": true, "grade": "film", "seamTrimSec": 0.08, "videoOrder": ["<vid1_uuid>", "<qa1_uuid>"] } }
+      { "id": "<cut1_uuid>", "kind": "compose_cut", "label": "连贯成片合成", "position": { "x": 2200, "y": 220 }, "config": { "resolution": "1080p", "subtitles": "none", "ducking": true, "grade": "film", "transition": "auto", "videoOrder": ["<vid1_uuid>", "<qa1_uuid>"] } }
     ],
     "upsertEdges": [
       { "sourceNodeId": "<vid1_uuid>", "sourcePort": "video", "targetNodeId": "<ext1_uuid>", "targetPort": "video" },
@@ -150,32 +150,35 @@
 
 ---
 
-### 蓝图 ④：口播 / 双人对话 + 自动字幕卡点 MV（先声后画定镜法）
+### 蓝图 ④：非静音科普 / 口播 / 对话短片标准范式（分段逐镜口播 + 多路字幕对齐 + 纯器乐 BGM + 质感剪辑）
 
-- **适用需求**：科普解说、产品测评、新闻快讯、双人播客短片、带烧录字幕的品牌短片（覆盖并扩展内置模板 `builtin-voice-mv` 与 `builtin-short-film`）。
-- **核心工程铁律——先声后画（Audio-First Pacing）**：
-  1. **先配音测真时长，再定每镜秒数**：中文口播正常语速约 **3.8–4.5 字/秒（推荐 CPS = 4.2）**。先跑 `gen_tts`（单人，中文高质量首选 MiniMax `speech-2.8-hd`）或 `oc-studio dialogue`（双人 `A:` / `B:`）及 `proc_stt`，拿到精确到 0.01s 的语音总长与断句气口，再分配各镜 `gen_video.durationSec`（总画面时长 ≥ 语音总长 + 0.5s 留白收尾，严禁先盲拍 5s 视频再硬塞 9s 台词导致尾音被裁）。
-  2. **三层声音床 + 侧链闪避**：人声（`gen_tts` 或上传/对话 `source_asset`）+ 音乐床（`gen_music` 原创定制配乐或 `source_music` 平台免版税曲库）+ 轻音效（`gen_sfx`）同时接入 `compose_cut.audio`，开启 `ducking: true`，人声开口时配乐自动压低 12dB。
-  3. **唯一合法字幕链**：同一条人声音频同时连入 `compose_cut.audio` 与 `proc_stt.audio`，再将 `proc_stt.cues` 连入 `compose_cut.cues`。
-- **ASCII 拓扑**：
+- **适用需求**：科普解说、产品测评、新闻快讯、双人播客短片、带烧录短句字幕的品牌短片（覆盖并升级内置模板 `builtin-voice-mv` 与 `builtin-short-film`）。
+- **核心默认制作水准（先声后画 + 四项默认配齐）**：
+  1. **分段逐镜口播 + 先声后画（避免单段长口播声画漂移）**：中文口播正常语速约 **3.8–4.5 字/秒（推荐 CPS = 4.2）**。多镜短片推荐按分镜拆为多段 `gen_tts`（每镜一段台词，标签编为 `配音1`、`配音2`…），按每段实测语音时长（或字数换算 + 0.5s 留白）设定对应镜头 `omni-1.2-flash` 的 `durationSec`；将各段 `gen_tts.audio` 按序连入 `compose_cut.audio`，同时各自连入对应的 `proc_stt.audio` → `compose_cut.cues`（引擎自动将 1:1 分段配音对齐到各镜实际起点，并自动平移合并多路 `proc_stt` 时间轴、强制切分为短句字幕）。
+  2. **显式选贴合题材音色（严禁留空回退青涩青年音）**：科普/纪录片推荐 Gemini `Charon`（沉稳播报）/ `Fenrir`（浑厚纪录）/ `Orus`（干练男声）或清晰温暖女声 `Kore` / `Aoede`；中文精修选 MiniMax `speech-2.8-hd`（批产 `speech-2.8-turbo`）并显式填 `presenter_male` / `male-qn-jingying` / `audiobook_male_1` / `presenter_female` 等 `voiceId`；英文科技选 OpenAI `gpt-4o-mini-tts`（`cedar` / `marin` / `onyx`）；双人对话用 `oc-studio dialogue`。全片各分段必须锁死同一音色。
+  3. **纯器乐 BGM + 侧链闪避**：默认配齐贴合氛围的纯器乐 BGM（`gen_music` `instrumental: true` 中频避让或 `source_music` 免版税曲库）接入 `compose_cut.audio`，开启 `ducking: true`（人声开口时配乐自动压低 12dB）。
+  4. **剪辑质感默认就位**：`compose_cut` 按题材设 `grade`（纪录/科普/电影 `"film"`、科幻 `"cool"`、生活 `"warm"`），设 `transition: "auto"`（独立切镜自动平滑淡化，尾帧接力自动硬切+0.08s 微裁），需保留原片环境声时开 `keepVideoAudio: true`。
+- **ASCII 拓扑（多镜分段口播 + 多路 `proc_stt` 自动对齐推荐拓扑）**：
   ```text
-  [p_line: 口播脚本].text ──► text.[gen_tts: 主讲配音].audio ──┬─► audio.[proc_stt (zh)].cues ──► cues.[compose_cut (subtitles="burn", ducking=true)]
-                                                             └────────────────────────────────► audio.[compose_cut]
-  [vis1: gen_video (按前段气口定 6s)].video ──────────────────────────────────────────────────► video.[compose_cut]
-  [vis2: gen_video (按后段气口定 5s)].video ──────────────────────────────────────────────────► video.[compose_cut]
-  [bgm: gen_music / source_music].audio ──────────────────────────────────────────────────────► audio.[compose_cut]
+  [p_line1].text ──► text.[tts1: 配音1 (Charon / presenter_male)].audio ──┬─► audio.[stt1: proc_stt].cues ──┐
+                                                                          ├─────────────────────────────────┼─► audio.[compose_cut (subtitles="burn",
+  [p_line2].text ──► text.[tts2: 配音2 (锁同一音色)].audio ───────────────┼─► audio.[stt2: proc_stt].cues ──┼─► cues.  ducking=true, grade="film",
+                                                                          └─────────────────────────────────┤          transition="auto")]
+  [vis1: gen_video (omni-1.2-flash, 按配音1定 6s)].video ───────────────────────────────────────────────────┼─► video.[compose_cut]
+  [vis2: gen_video (omni-1.2-flash, 按配音2定 5s)].video ───────────────────────────────────────────────────┼─► video.[compose_cut]
+  [bgm: gen_music (instrumental=true) / source_music].audio ────────────────────────────────────────────────┘
   ```
-  > *双人对话变体*：先执行 `oc-studio dialogue "A: ...\nB: ..." --project <pid> --wait --json` 获得对话音频 `assetId`，在 DAG 中用 `source_asset(mediaKind="audio", assetId="<id>")` 替代上图中的 `gen_tts`，其余 `proc_stt` 与 `compose_cut` 连线完全一致。
+  > *双人对话变体*：先执行 `oc-studio dialogue "A: ...\nB: ..." --project <pid> --wait --json` 获得对话音频 `assetId`，在 DAG 中用 `source_asset(mediaKind="audio", assetId="<id>")` 接入 `proc_stt` 与 `compose_cut`。
 - **`oc-studio` 分步实战命令**：
   ```bash
-  # 1) 建项并先生成配音（或用 builtin-voice-mv 模板）
-  oc-studio create --title "AI 工作流三步科普" --aspect 9:16 --json
-  oc-studio tts "三步搭好属于你的 AI 影像工作流，每一个节点都清晰可控，改一镜不必重拍整片。" --project <pid> --channel minimax --speed 1.05 --wait --json
+  # 1) 建项并生成贴合题材音色的分段配音
+  oc-studio create --title "AI 工作流两镜科普" --aspect 9:16 --json
+  oc-studio tts "三步搭好属于你的 AI 影像工作流，每一个节点都清晰可控。" --project <pid> --channel minimax --voice presenter_male --wait --json
 
-  # 2) 按情绪定制原创配乐或检索曲库纯音乐（vocals=false 避免歌词撞人声）
+  # 2) 按情绪定制原创纯器乐配乐或检索曲库纯音乐（vocals=false 避免歌词撞人声）
   oc-studio music-search --text "minimal tech" --vocals false --limit 5 --json
 
-  # 3) 根据第 1 步返回的真实配音时长（如 8.4s → 拆为 5s + 4s 两镜），提交 workflow patch 连接 proc_stt、双镜头、配乐与 compose_cut，随后运行：
+  # 3) 按实测语音时长设定 omni-1.2-flash 各镜秒数，提交 workflow patch 连接分段 tts、多路 proc_stt、视频、BGM 与 compose_cut(grade="film", transition="auto", ducking=true)，随后运行：
   oc-studio workflow patch <pid> --patch-file patch.json --json
   oc-studio workflow run <pid> --mode dirty --wait --download --json
   ```
@@ -253,10 +256,14 @@
 | 参数名 | 合法枚举 / 范围 | 默认值 | 底层 FFmpeg 沙箱真实行为与适用规范 |
 |---|---|---|---|
 | `resolution` | `"1080p"` \| `"720p"` \| `"vertical"` | `"1080p"` | 由项目 `aspect` 与 `resolution` 共同决定输出像素画布（`canvasFor`）：<br>• 项目 `16:9`：`1080p` → **`1920×1080`**；`720p` → **`1280×720`**；`vertical` → **强制竖屏 `1080×1920`**<br>• 项目 `9:16`：`1080p` → **`1080×1920`**；`720p` → **`720×1280`**；`vertical` → **`1080×1920`**<br>• 项目 `1:1`：`1080p` → **`1080×1080`**；`720p` → **`720×720`**；`vertical` → **`1080×1920`**<br>比例不符的输入片段自动按原比例缩放并居中加黑边（`pad`），绝不拉伸变形；固定 `24fps`、`libx264`（`crf=20`、`yuv420p`、`+faststart`）。 |
-| `subtitles` | `"burn"` \| `"srt"` \| `"none"` | `"burn"` | 消费上游 `proc_stt.cues`（自动裁切至 `[0, 成片总长]` 有效范围）：<br>• `"burn"`：转换为自适应画幅字号的 ASS 字幕并硬烧录进 `final.mp4`（无 `cues` 输入时安全退化为无字幕）；<br>• `"srt"`：画面保持纯净无烧录字，同时生成独立 `.srt` 字幕存入 Blob（通过节点 `outputData.srtSha` 调用 `oc-studio download <srtSha>` 获取文件）；<br>• `"none"`：不烧录也不导出字幕。 |
-| `ducking` | `boolean` | `true` | 人声侧链闪避背景音乐开关：<br>• 音轨分流：`gen_music` 与 `source_music` 识别为背景配乐轨（默认基础增益 `-8 dB`，首尾自动加 `0.8s` 淡入与 `1.5s` 淡出）；`gen_tts`、`gen_sfx` 及音频 `source_asset` 汇入人声/音效总线 `vox`。<br>• 开启且同时有人声与配乐时：FFmpeg `sidechaincompress` 在人声发声期间将配乐自动压低 **`12 dB`**（`attack=20ms` 快速让人声字头清晰，`release=400ms` 句间平顺回升）；无配音纯音乐片可设 `false`。<br>• 终端响度：全片统一经 `loudnorm` 标准化至 **`-16 LUFS`**（真峰值 `-1.5 dBTP`），锁定 `48kHz` 立体声 `AAC 192kbps`。 |
-| `grade` | `"none"` \| `"warm"` \| `"cool"` \| `"film"` | `"none"` | 全局影调统一滤镜（仅此 4 个合法枚举，未知值回退 `"none"`）：<br>• `"none"`：保持原片直出色彩；<br>• `"warm"`：`saturation=1.06, gamma_r=1.04, gamma_b=0.97`（暖调生活、治愈、室内午后）；<br>• `"cool"`：`saturation=1.02, gamma_r=0.97, gamma_b=1.05`（冷调科技、夜景、雨夜霓虹）；<br>• `"film"`：`contrast=1.05, saturation=0.92` + S 曲线提反差（电影胶片质感，**多镜拼接抹平跨模型色差首选**）。 |
-| `seamTrimSec` | `0` .. `0.25`（秒，浮点数） | `0` | 尾帧接力接缝微裁（超 `0.25` 自动钳制为 `0.25`）：<br>• 生效机制：仅当视频片段数 `>= 2` 且单段裁后剩余时长 `>= 0.5s` 时，将**第 2 段起（`clips[1..n]`）**的入点 `inSec` 向后推迟 `seamTrimSec` 秒。<br>• **何时设 `0.08`**：仅用于「上镜 `proc_extract_frame(last)` → 下镜 `gen_video.image`」的**尾帧接力镜头**（约裁去 2 帧重复静止画面，消除接缝顿挫）。<br>• **何时必须为 `0`**：独立景别硬切、非接力平行剪辑、或已在时间轴开启 `fade`/`dissolve` 叠化转场时必须保持 `0`，防止误切新镜头的开场动作。 |
+| `subtitles` | `"burn"` \| `"srt"` \| `"none"` | `"burn"` | 消费上游单路或多路 `proc_stt.cues`（多路接入时自动按对应 `gen_tts` 配音在成片时间轴的实际起点平移合并、消除重叠，并在压制前强制执行短句切分兜底：横屏 ≤16 字、竖屏 ≤10 字左右，绝不出现超长单条大字幕或 200 字截断）：<br>• `"burn"`：转换为清晰白字、深黑描边与柔和阴影的自适应字号 ASS 字幕并硬烧录进 `final.mp4`（无 `cues` 输入时安全退化为无字幕）；<br>• `"srt"`：画面保持纯净无烧录字，同时生成独立 `.srt` 字幕存入 Blob（通过节点 `outputData.srtSha` 调用 `oc-studio download <srtSha>` 获取文件）；<br>• `"none"`：不烧录也不导出字幕。 |
+| `ducking` | `boolean` | `true` | 人声侧链闪避与多段配音自动对齐：<br>• 音轨分流与自动对齐：`gen_music` 与 `source_music` 识别为背景配乐轨（默认基础增益 `-8 dB`，首尾自动加 `0.8s` 淡入与 `1.5s` 淡出）；多段 `gen_tts` 接入且无手工时间轴时，若段数等于镜头数则自动 1:1 对齐各镜起点（含转场扣减，绝不叠声），否则按序顺排。<br>• 开启且同时有人声与配乐时：FFmpeg `sidechaincompress` 在人声发声期间将配乐自动压低 **`12 dB`**（`attack=20ms` 快速让人声字头清晰，`release=400ms` 句间平顺回升）；无配音纯音乐片可设 `false`。<br>• 终端响度：全片统一经 `loudnorm` 标准化至 **`-16 LUFS`**（真峰值 `-1.5 dBTP`），锁定 `48kHz` 立体声 `AAC 192kbps`。 |
+| `grade` | `"none"` \| `"warm"` \| `"cool"` \| `"film"` | `"none"` | 全局影调统一滤镜（仅此 4 个合法枚举，未知值回退 `"none"`）：<br>• `"none"`：保持原片直出色彩；<br>• `"warm"`：`saturation=1.06, gamma_r=1.04, gamma_b=0.97`（暖调生活、治愈、室内午后）；<br>• `"cool"`：`saturation=1.02, gamma_r=0.97, gamma_b=1.05`（冷调科幻、科技、夜景、雨夜霓虹）；<br>• `"film"`：`contrast=1.05, saturation=0.92` + S 曲线提反差（电影胶片质感，**纪录/科普/多镜拼接抹平跨镜色差默认首选**）。 |
+| `transition` | `"auto"` \| `"fade"` \| `"cut"` | `"auto"` | 多镜接缝智能转场策略（纯 DAG 模式下生效）：<br>• `"auto"`（**推荐默认**）：引擎自动沿边追溯上游是否由前一镜经 `proc_extract_frame` 尾帧接力——**非接力独立切镜自动采用平滑淡化（`fade`）**，**尾帧接力接缝自动采用硬切（`cut`）并自动微裁 `0.08s` 消除重复首帧卡顿**；<br>• `"fade"`：全部镜头接缝均使用 `xfade` 淡化叠化（总时长相应扣减 `transitionDurSec`）；<br>• `"cut"`：全部镜头接缝直接硬切拼接。 |
+| `transitionDurSec` | `0.2` .. `1.0`（秒，浮点数） | `0.35` | `"fade"` 或 `"auto"` 模式下非接力淡化转场的叠化持续时间（秒）。 |
+| `seamTrimSec` | `0` .. `0.25`（秒，浮点数） | `0` | 显式全局第 2 段起入点微裁（超 `0.25` 自动钳制为 `0.25`）：<br>• 若未设置或为 `0`：在默认 `transition: "auto"` 下，引擎**仅对识别为 `proc_extract_frame` 尾帧接力的片段自动微裁 `0.08s`**，独立切镜保持完整首帧不误裁；<br>• 若显式设 `> 0`（如 `0.08`）：对第 2 段起全部片段统一裁去起始 `seamTrimSec` 秒。 |
+| `keepVideoAudio` | `boolean` | `false` | 是否保留上游视频片段自带的原生音轨（如 `omni-1.2-flash` / `veo-lite` 生成的 48kHz 物理环境音与动作拟音）：开启后自动探测有音轨的片段，按其在成片时间轴的实际起止区间做 `0.05s` 微淡入淡出并以 `clipAudioGainDb` 混入总音轨（仍保持 `-16 LUFS` 标准化与声道锁定）。 |
+| `clipAudioGainDb` | `-30` .. `-6`（dB，数值） | `-18` | `keepVideoAudio: true` 时原片环境音轨的混音增益（默认 `-18 dB` 自然铺底不抢口播人声）。 |
 | `videoOrder` | `string[]`（上游节点 UUID 数组） | 自动生成 | 多镜头连入 `compose_cut.video` 时决定时间先后顺序。批量 Patch 建边时存储层按入边顺序自动写入 `videoOrder`；手工调整多镜顺序时可显式传入完整上游视频节点 ID 数组（注意：若接入了 `qa_inspect`，填 `qa_inspect` 的节点 ID）。 |
 
 ### 3.2 时间轴精剪限额与交付验收规范
@@ -324,9 +331,9 @@
 
 ## 五、快速编排红线（1分钟速查）
 
-- **效果最优与最短路径**：不设积分预算与配额限制，无需先报预算等待审批，按效果直接选最优模型；只要静图绝不建视频链；风格未决需盲测时可用 `compare_select`（各分支显式指定不同模型）先跑上游候选择优，确认 `selectedSlot` 后再触发下游视频。
-- **先声后画定镜**：口播/对话片先生成配音并走 `proc_stt` 取实测时长与 `cues`（缺配音时按中文 ~4 字/秒加停顿估算 `durationSec`），字幕唯一走 `proc_stt.cues → compose_cut.cues` 并开 `ducking: true`。
+- **效果最优与视频主力红线**：不设积分预算与配额限制，无需先报预算等待审批，按效果直接选最优模型；**3–15s 全时长视频默认首选主力 `omni-1.2-flash`**（`veo-lite` 仅作用户显式点名或 `compare_select` 多模型对比分支，禁作短镜默认）；只要静图绝不建视频链；风格未决需盲测时用 `compare_select`（各分支显式指定不同模型）先跑上游候选择优，确认 `selectedSlot` 后再触发下游视频。
+- **非静音短片默认质感与先声后画**：非静音科普/讲解/短片默认配齐 **逐镜分段 `gen_tts`（显式填贴合题材音色，勿留空 MiniMax `voiceId` 回退青涩音）+ 多路 `proc_stt` 自动对齐短句字幕 + 纯器乐 BGM（`ducking: true`）+ 贴合题材 `grade`（`film`/`cool`/`warm`）+ `transition: "auto"`**（需保留原片环境声开 `keepVideoAudio: true`）。
 - **三大禁连铁律**：Flow 视频禁混接 `image_ref` 与首尾帧（双锁先 `gen_image(mode="i2i")` 出首帧再单接 `image`）；禁把 `qa_inspect.cues` 接 `compose_cut.cues`；接入 `qa_inspect` 后下游只接透传端口禁双接原片；非循环镜头禁首尾接同图（真循环顶层写 `sameFrameLoop: true`）。
-- **连贯接力防劣化**：连续动作接力用 `proc_extract_frame(position="last", offsetSec=0.08)` + 增量动作提示词 + `compose_cut(seamTrimSec=0.08, grade="film")`；连续接力超过 3–4 镜用定妆锚点经 `gen_image(mode="i2i")` 重校准首帧。
+- **连贯接力防劣化**：连续动作接力用 `proc_extract_frame(position="last", offsetSec=0.08)` + 增量动作提示词 + `compose_cut(transition="auto", grade="film")`（自动识别接力硬切+0.08s 微裁，独立切镜自动淡化）；连续接力超过 3–4 镜用定妆锚点经 `gen_image(mode="i2i")` 重校准首帧。
 - **局部返修精准复用**：先读图锁原 `nodeId`/`assetId` 原位 `patch` 并跑 `--mode dirty` 复用已完成成果；单镜抽卡用 `--mode single` + `select-take`；仅换画幅或字幕变体直接走 `oc-studio export`。
 

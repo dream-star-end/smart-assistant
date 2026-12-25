@@ -37,26 +37,120 @@ export function finishFor(settings: Record<string, unknown>, brief = ''): Finish
 
 // Split narration at clause boundaries, not arbitrary UTF-16 offsets. Preserve source
 // text (including punctuation) and keep manually timed caption layers untouched.
-export function phrases(cue: SubtitleCue, limit: number): SubtitleCue[] {
-  const parts = cue.text.match(/[^，。！？；、,.!?;]+[，。！？；、,.!?;]*/gu)
-  if (!parts || parts.join('') !== cue.text || cue.text.length <= limit) return [cue]
-  const chunks: string[] = []
-  for (const part of parts) {
-    const last = chunks.length - 1
-    if (
-      last >= 0 &&
-      (chunks[last]!.length + part.length <= limit || part.length < 4 || chunks[last]!.length < 4)
-    )
-      chunks[last] += part
-    else chunks.push(part)
+function splitClauses(text: string): string[] {
+  const boundary = /(?:[，。！？；、!?;]+|(?:(?<!\d)[.,]|(?<=\d)[.,](?!\d))+)[”’」』）》"']*\s*/gu
+  const parts: string[] = []
+  let start = 0
+  for (const m of text.matchAll(boundary)) {
+    const end = m.index! + m[0].length
+    if (parts.length === 0 && start === m.index!) continue
+    parts.push(text.slice(start, end))
+    start = end
   }
+  if (start < text.length) parts.push(text.slice(start))
+  return parts.length ? parts : [text]
+}
+
+function splitLongPhrase(segment: string, limit: number): string[] {
+  if ([...segment].length <= limit) return [segment]
+  const rawAtoms = segment.match(
+    /[A-Za-z0-9]+(?:[._'-][A-Za-z0-9]+)*\s*|[^\sA-Za-z0-9]\s*|\s+/gu,
+  ) ?? [...segment]
+  const atoms: string[] = []
+  for (const a of rawAtoms) {
+    if ([...a].length <= limit) atoms.push(a)
+    else atoms.push(...[...a])
+  }
+  let remLen = atoms.reduce((sum, a) => sum + [...a].length, 0)
+  const out: string[] = []
+  let cur = ''
+  let curLen = 0
+  for (const a of atoms) {
+    const aLen = [...a].length
+    const remGroups = Math.max(1, Math.ceil((remLen + curLen) / limit))
+    const ideal = Math.min(limit, Math.ceil((remLen + curLen) / remGroups))
+    if (curLen > 0 && curLen + aLen > limit) {
+      out.push(cur)
+      cur = a
+      curLen = aLen
+    } else if (curLen >= ideal && curLen + aLen > ideal && remLen <= (remGroups - 1) * limit) {
+      out.push(cur)
+      cur = a
+      curLen = aLen
+    } else {
+      cur += a
+      curLen += aLen
+    }
+    remLen -= aLen
+  }
+  if (cur) out.push(cur)
+  return out
+}
+
+export function phrases(cue: SubtitleCue, limit: number): SubtitleCue[] {
   const span = cue.endSec - cue.startSec
-  if (chunks.length === 1 || chunks.some((t) => (span * t.length) / cue.text.length < 0.82))
-    return [cue]
+  const totalLen = [...cue.text].length
+  if (limit <= 0 || totalLen <= limit || !Number.isFinite(span) || span < 0.8) return [cue]
+
+  const segments = splitClauses(cue.text).flatMap((part) => splitLongPhrase(part, limit))
+  const chunks: string[] = []
+  for (const part of segments) {
+    const last = chunks.length - 1
+    if (last >= 0 && [...chunks[last]!].length + [...part].length <= limit) {
+      chunks[last] += part
+    } else {
+      chunks.push(part)
+    }
+  }
+  if (chunks.length <= 1) return [cue]
+
+  const maxMerged = Math.min(200, Math.max(limit * 2, limit + 8))
+  while (chunks.length > 1) {
+    const totalW = chunks.reduce((sum, t) => sum + Math.max(1, [...t].length), 0)
+    let pick = -1
+    let pickDur = Number.POSITIVE_INFINITY
+    let pickTarget = -1
+    for (let i = 0; i < chunks.length; i++) {
+      const curLen = [...chunks[i]!].length
+      const dur = (span * Math.max(1, curLen)) / totalW
+      if (dur >= 0.65) continue
+      const leftOk =
+        i > 0 &&
+        [...chunks[i - 1]!].length + curLen <= maxMerged &&
+        chunks[i - 1]!.length + chunks[i]!.length <= 200
+      const rightOk =
+        i + 1 < chunks.length &&
+        [...chunks[i + 1]!].length + curLen <= maxMerged &&
+        chunks[i]!.length + chunks[i + 1]!.length <= 200
+      if (!leftOk && !rightOk) continue
+      let target: number
+      if (leftOk && rightOk) {
+        target = [...chunks[i - 1]!].length <= [...chunks[i + 1]!].length ? i - 1 : i + 1
+      } else {
+        target = leftOk ? i - 1 : i + 1
+      }
+      if (dur < pickDur) {
+        pick = i
+        pickDur = dur
+        pickTarget = target
+      }
+    }
+    if (pick === -1) break
+    if (pickTarget < pick) {
+      chunks[pickTarget] = chunks[pickTarget]! + chunks[pick]!
+      chunks.splice(pick, 1)
+    } else {
+      chunks[pick] = chunks[pick]! + chunks[pickTarget]!
+      chunks.splice(pickTarget, 1)
+    }
+  }
+
+  if (chunks.length <= 1) return [cue]
   let cursor = cue.startSec
+  const finalTotal = chunks.reduce((sum, t) => sum + [...t].length, 0)
   return chunks.map((text, i) => {
     const startSec = cursor
-    cursor = i === chunks.length - 1 ? cue.endSec : cursor + (span * text.length) / cue.text.length
+    cursor = i === chunks.length - 1 ? cue.endSec : cursor + (span * [...text].length) / finalTotal
     return { text, startSec, endSec: cursor }
   })
 }

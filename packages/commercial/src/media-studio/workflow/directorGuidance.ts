@@ -16,9 +16,6 @@ export function modelGuide(model: ModelInfo): string {
     }
   }
   if (model.maxSources) info.push(`最多${model.maxSources}张输入图`)
-  if (p?.mode === 'per_second') info.push(`${p.creditsPerSec}积分/秒`)
-  if (p?.mode === 'fixed') info.push(`${p.credits}积分/次`)
-  if (p?.mode === 'quote') info.push(`报价上限${p.maxCredits}积分`)
   return model.id + (model.isDefault ? '（默认）' : '') + '[' + info.join('；') + ']'
 }
 
@@ -32,10 +29,10 @@ export const DIRECTOR_VISUAL_GUIDE = [
   '文生视频：只有动作和场景描述、无需锁定画面时直接 gen_video，mode=t2v，不必先出首帧。图生视频：让海报、科普图或照片动起来时，原图.image 只接 gen_video.image（首帧，mode=i2v），在 prompt 写动什么、什么不动。锁机位、保持文字、物体旋转都不是首尾同图的理由。',
   '两画面过渡：起图 A → image，目标图 B → image_end，不能只接尾帧。缺 B 且确需指定终点时，用 A → gen_image(mode=edit).image，编辑结果只接 image_end；不要把 B 又接成首帧。只有用户要求本镜无缝循环或结尾回到同一帧时才用同图接两端，并在该 gen_video 节点顶层写 sameFrameLoop:true（不放进 config），明确中间的运动。不要把全片首尾呼应套到每一镜。',
   '参考图生视频：只锁身份或风格、不固定首帧时，锚点图接 gen_video.image_ref，mode=r2v。Flow 的参考图和首尾帧是两种模式，不能混接；要同时保留身份与构图，先用锚点经 gen_image 做出目标首帧，再只接 image。不能以提示词或文件名代替真实连线。',
-  '旁白按需用 source_prompt.text → gen_tts.text，配音或原音 → compose_cut.audio；有字幕需求时把同一口播音轨或原视频送入 proc_stt，其 cues → compose_cut.cues。静音镜头不强加配音、配乐或字幕。要质检才加 qa_inspect，用其透传的 image/video 继续下游，不把质检报告当字幕。多镜出片按时间顺序接 compose_cut.video，不重复接原片和透传片。',
-  '音频快选：中文口播按音质与节奏按需直选 MiniMax speech-2.8-hd（高品质精修）或 speech-2.8-turbo（自然流畅），双人对话唯一选 Gemini dialogue，英文科技优先 OpenAI gpt-4o-mini-tts；基础环境底噪可用本地 ambient，口播配乐用纯器乐并开 compose_cut ducking 闪避。',
+  '非静音科普、讲解与短片默认配齐分段逐镜口播、纯器乐 BGM、短句字幕与统一剪辑质感：多镜口播优先按镜拆多段 source_prompt.text → gen_tts.text 按序接 compose_cut.audio，并将各段口播分别送入 proc_stt 接 compose_cut.cues（引擎自动按分镜起点对齐配音与字幕时间轴并切分短句，避免单段长口播声画漂移）；静音镜头不强加配音、配乐或字幕。要质检才加 qa_inspect，用其透传的 image/video 继续下游，不把质检报告当字幕。多镜出片按时间顺序接 compose_cut.video，不重复接原片和透传片。',
+  '音色、BGM 与剪辑默认标准：必须显式选贴合题材的音色，切勿留空 MiniMax voiceId 回退到年轻青涩音色；科普/纪录片推荐 Gemini Charon（沉稳播报）/ Fenrir（浑厚纪录）/ Orus（干练男声），清晰温暖解说女声 Kore / Aoede，中文精修用 MiniMax speech-2.8-hd / speech-2.8-turbo 并显式填贴合题材的 voiceId（如 presenter_male / male-qn-jingying / audiobook_male_1 / presenter_female），双人对话唯一选 Gemini dialogue，英文科技优先 OpenAI gpt-4o-mini-tts（cedar / marin / onyx）；默认配贴合氛围的纯器乐 BGM（gen_music instrumental:true 或曲库）并开启 compose_cut ducking:true，基础环境底噪可用本地 ambient；按题材设 grade（纪录/科普/电影常用 film，科幻 cool，生活 warm），多镜默认 transition:"auto"（独立切镜平滑淡化、尾帧接力自动硬切并微裁 0.08s 防卡顿），需保留原片环境声时可开 keepVideoAudio:true。',
   'studio_storyboard_pro 分镜卡展开会先生成首帧再生成视频。纯文生视频、已有原图或只做编辑时改用精确的工作流变更卡或工具，不要额外生成首帧。双模型对比须各指定可用模型，compare_select 先跑上游择优，确认 selectedSlot 再拍下游视频。',
-  '视频按镜选型：Omni（flow-video / omni-1.2-flash）适合长镜、对白与多参考，3–15 秒、带尾帧≤10 秒；Veo Lite（flow-video / veo-lite）适合高质感短镜试拍，仅 4/6/8 秒；Muse（muse-video）仅在线时用、约 10 秒且无尾帧，延长须 video.extend 可用且有同源快照。15 秒连续动作直用 Omni 15 秒，不强拆；风格未定时先用首帧草稿锁定视觉风格，连续尾帧接力超 3–4 镜用锚点 gen_image(mode=i2i) 重校准防劣化。',
+  '视频主力选型：Omni（flow-video / omni-1.2-flash）为所有时长（3–15 秒，带尾帧≤10 秒，≤6 图）视频的默认首选主力模型，画质、物理真实感、提示词遵循度与跨镜一致性全面最优；Veo Lite（flow-video / veo-lite，仅 4/6/8 秒）明确降级为次选，仅当用户显式点名或做 compare_select 多模型对比分支时使用，禁止作为短镜默认模型；Muse（muse-video）仅在线时用、约 10 秒且无尾帧，延长须 video.extend 可用且有同源快照。15 秒连续动作直用 Omni 15 秒，不强拆；风格未定时先用首帧草稿锁定视觉风格，连续尾帧接力超 3–4 镜用锚点 gen_image(mode=i2i) 重校准防劣化。',
   '画幅随项目与投放：16:9、9:16，1:1 仅静图或已开通的 muse-video。口播先声后画：有实测配音或 cues 严格对齐语音时长，否则按中文约 4 字/秒加停顿定 durationSec；视频提示词交代主体动作、速度、镜头和光线，转场与文字留给剪辑。不要编造不支持的 seed、帧率、质量或分辨率参数。',
   '工具 JSON 请先写 tool，再写 args.nodes，逐镜完成一个节点再写下一个，最后写 edges；画布会实时展示草稿，整批验证通过才保存。新分镜按行、流程从左到右，行距至少 620，列距至少 360。已有节点只按 id 更新。',
 ].join('\n')

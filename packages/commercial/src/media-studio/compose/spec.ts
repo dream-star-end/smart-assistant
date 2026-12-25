@@ -64,8 +64,18 @@ export interface ComposeSpec {
   width: 720 | 1080 | 1280 | 1920
   height: 720 | 1080 | 1280 | 1920
   fps: 24 | 25 | 30
-  clips: Array<{ file: string; inSec: number; outSec: number }>
+  clips: Array<{
+    file: string
+    inSec: number
+    outSec: number
+    /** Per-clip seam transition entering clip i (i >= 1). Defaults to spec.transitions?.kind ?? 'cut'. */
+    seam?: 'cut' | 'fade'
+    /** Explicit flag that this video file has an audio stream (safe to reference [i:a:0]). */
+    hasAudio?: boolean
+  }>
   transitions?: { kind: 'cut' | 'fade'; durSec?: number }
+  /** Optional gain in [-40, 0] dB to preserve native audio from clips marked hasAudio === true. */
+  clipAudioGainDb?: number
   grade?: 'none' | 'warm' | 'cool' | 'film'
   subtitles?: { file: string; burn: boolean }
   voice?: Array<{ file: string; startSec: number; gainDb?: number; tempo?: number }>
@@ -515,6 +525,10 @@ function validateSpec(spec: ComposeSpec): void {
     const b = inRange(c.outSec, 0, LIMITS.maxTotalSec, `clips[${i}].outSec`)
     if (b - a < 0.5 || b - a > LIMITS.maxClipSec)
       throw new ComposeSpecError(`clips[${i}] length must be 0.5..${LIMITS.maxClipSec}s`)
+    if (c.seam !== undefined && !['cut', 'fade'].includes(c.seam))
+      throw new ComposeSpecError(`clips[${i}].seam must be cut or fade`)
+    if (c.hasAudio !== undefined && typeof c.hasAudio !== 'boolean')
+      throw new ComposeSpecError(`clips[${i}].hasAudio must be a boolean`)
     total += b - a
   })
   if (total > LIMITS.maxTotalSec)
@@ -525,6 +539,8 @@ function validateSpec(spec: ComposeSpec): void {
     if (spec.transitions.durSec !== undefined)
       inRange(spec.transitions.durSec, 0.2, 1, 'transitions.durSec')
   }
+  if (spec.clipAudioGainDb !== undefined)
+    inRange(spec.clipAudioGainDb, -40, 0, 'clipAudioGainDb')
   if (spec.grade !== undefined && !(spec.grade in GRADES))
     throw new ComposeSpecError('unknown grade preset')
   if (spec.subtitles) assertBasename(spec.subtitles.file, 'subtitles.file')
@@ -571,25 +587,42 @@ function buildCompose(spec: ComposeSpec): BuiltCommand {
 
   let video: string
   let totalSec = durations.reduce((a, b) => a + b, 0)
-  const fade = spec.transitions?.kind === 'fade' && clipLabels.length > 1
-  if (!fade) {
+  const defaultSeam: 'cut' | 'fade' = spec.transitions?.kind ?? 'cut'
+  const seams: Array<'cut' | 'fade'> = spec.clips.slice(1).map((c) => c.seam ?? defaultSeam)
+  const hasFade = clipLabels.length > 1 && seams.some((s) => s === 'fade')
+  const clipStartSec: number[] = [0]
+  if (!hasFade) {
     graph.push(
       `${clipLabels.map((l) => `[${l}]`).join('')}concat=n=${clipLabels.length}:v=1:a=0[vcat]`,
     )
+    let cursor = 0
+    for (let i = 1; i < durations.length; i++) {
+      cursor += durations[i - 1]!
+      clipStartSec.push(cursor)
+    }
     video = 'vcat'
   } else {
     const dur = Math.min(spec.transitions?.durSec ?? 0.4, ...durations.map((d) => d / 2))
     let prev = clipLabels[0]!
-    let offset = durations[0]! - dur
+    let curLen = durations[0]!
     for (let i = 1; i < clipLabels.length; i++) {
       const out = i === clipLabels.length - 1 ? 'vcat' : `x${i}`
-      graph.push(
-        `[${prev}][${clipLabels[i]}]xfade=transition=fade:duration=${num(dur)}:offset=${num(offset)}[${out}]`,
-      )
+      if (seams[i - 1] === 'fade') {
+        const offset = curLen - dur
+        graph.push(
+          `[${prev}][${clipLabels[i]}]xfade=transition=fade:duration=${num(dur)}:offset=${num(offset)}[${out}]`,
+        )
+        clipStartSec.push(offset)
+        curLen = offset + durations[i]!
+        totalSec -= dur
+      } else {
+        // concat outputs AVTB (1/1000000) & clears frame_rate; re-pin fps so later xfade matches timebase.
+        graph.push(`[${prev}][${clipLabels[i]}]concat=n=2:v=1:a=0,fps=${fps}[${out}]`)
+        clipStartSec.push(curLen)
+        curLen += durations[i]!
+      }
       prev = out
-      offset += durations[i]! - dur
     }
-    totalSec -= dur * (clipLabels.length - 1)
     video = 'vcat'
   }
   const grade = GRADES[spec.grade ?? 'none']
@@ -654,6 +687,35 @@ function buildCompose(spec: ComposeSpec): BuiltCommand {
       audio = 'amix'
     } else {
       audio = 'mus'
+    }
+  }
+  const clipAudioLabels: string[] = []
+  if (spec.clipAudioGainDb !== undefined) {
+    const gainDb = num(spec.clipAudioGainDb, 2)
+    for (let i = 0; i < spec.clips.length; i++) {
+      const c = spec.clips[i]!
+      if (!c.hasAudio) continue
+      const d = durations[i]!
+      const fadeOutSt = Math.max(0, d - 0.05)
+      const startMs = Math.round((clipStartSec[i] ?? 0) * 1000)
+      const label = `ca${clipAudioLabels.length}`
+      graph.push(
+        `[${i}:a:0]atrim=start=${num(c.inSec)}:end=${num(c.outSec)},asetpts=PTS-STARTPTS,` +
+          `aresample=48000,afade=t=in:st=0:d=0.05,afade=t=out:st=${num(fadeOutSt)}:d=0.05,` +
+          `volume=${gainDb}dB,adelay=${startMs}|${startMs}[${label}]`,
+      )
+      clipAudioLabels.push(label)
+    }
+  }
+  if (clipAudioLabels.length > 0) {
+    graph.push(
+      `${clipAudioLabels.map((l) => `[${l}]`).join('')}amix=inputs=${clipAudioLabels.length}:normalize=0:dropout_transition=0,apad[clipamb]`,
+    )
+    if (audio) {
+      graph.push(`[${audio}][clipamb]amix=inputs=2:normalize=0:duration=longest[afull]`)
+      audio = 'afull'
+    } else {
+      audio = 'clipamb'
     }
   }
   if (audio) {

@@ -34,7 +34,7 @@ import {
 import { scanSkillArtifact } from '../marketplace/skillScanner.js'
 
 const PINNED: Record<string, string> = {
-  'studio-director@1.0.3': 'ee2c394050f32ade296e9ba7a7bf861385a095472e2ae0320d2ef591ab9da905',
+  'studio-director@1.0.4': '4b80ebc16c5f8d522b4d5644ef1a41cd813e0f1e0acd9949f3e6100e74533b4b',
   'office-assistant@1.0.4': 'e27a8fd46b28cb6d4c368ab3340d86dc1384f8a668fa6392f17ef2a19a0759a6',
   'coding-assistant@1.0.7': '3e2a9f0f7a2ce83437f259c3ce2cc60960d2ff35cb19a4f7baa4d6fe9a196c77',
   'general-assistant@1.0.2': '0fd52ce670313fc6a05e830785d41a811385ad3740fc6713ad2a31efb697f32d',
@@ -194,10 +194,10 @@ test('platform-admin-ops@1.0.0 is role-isolated from general presets and passes 
   assert.deepEqual(scan.flags, [], 'platform-admin-ops must produce zero scanner risk flags')
 })
 
-test('OCV5-1601: studio-director@1.0.3 stays compact (<= 750 chars), enforces quality-first no-budget workflow guardrails, and passes static scanner with zero risk flags', () => {
+test('OCV5-1601/OCV5-1604: studio-director@1.0.4 stays compact (<= 750 chars), enforces Omni-primary quality-first workflow & audio/compose defaults, and passes static scanner with zero risk flags', () => {
   const def = PLATFORM_SEED_AGENT_DEFS.find((item) => item.slug === 'studio-director')
   assert.ok(def, 'missing studio-director in PLATFORM_SEED_AGENT_DEFS')
-  assert.equal(def.body.version, '1.0.3')
+  assert.equal(def.body.version, '1.0.4')
 
   const validated = validateAgentManifest(def.body, {
     vettedToolsets: VETTED_AGENT_TOOLSETS,
@@ -211,7 +211,11 @@ test('OCV5-1601: studio-director@1.0.3 stays compact (<= 750 chars), enforces qu
   for (const token of [
     'oc-studio status --json',
     'skill_view("media-studio", subfile="references/...")',
+    'omni-1.2-flash',
+    'veo-lite',
     'proc_stt',
+    'ducking',
+    'transition:"auto"',
     'image_ref',
     'compare_select',
     'dirty',

@@ -206,10 +206,19 @@ export const WORKFLOW_NODE_SPECS: Record<WorkflowNodeKind, WorkflowNodeSpec> = {
     inputs: [
       { id: 'video', label: '视频轨', type: 'video', multiple: true },
       { id: 'audio', label: '音轨', type: 'audio', multiple: true },
-      { id: 'cues', label: '字幕轨', type: 'cues' },
+      { id: 'cues', label: '字幕轨', type: 'cues', multiple: true },
     ],
     outputs: [{ id: 'video', label: '最终成片', type: 'video', multiple: true }],
-    defaultConfig: { resolution: '1080p', subtitles: 'burn', ducking: true, grade: 'none', seamTrimSec: 0 },
+    defaultConfig: {
+      resolution: '1080p',
+      subtitles: 'burn',
+      ducking: true,
+      grade: 'none',
+      seamTrimSec: 0,
+      transition: 'auto',
+      transitionDurSec: 0.35,
+      keepVideoAudio: false,
+    },
   },
 }
 
@@ -443,31 +452,109 @@ export function collectDownstream(
   return [...visited]
 }
 
+function numberedLabelRank(label: string): number | null {
+  const s = label.trim()
+  if (!s) return null
+  const m =
+    /(?:第\s*)?(?:镜头?|配音|口播|旁白|解说|台词|字幕|分镜|片段)\s*0*(\d+)/.exec(s) ??
+    /(?:^|[\s·\-_/（(【\[])(?:shot|scene|clip|part|seg(?:ment)?|tts|stt|s)\s*[-_#]?\s*0*(\d+)(?:$|[^0-9])/i.exec(s) ??
+    /^0*(\d+)(?:[\s.、·\-_）)】\]]|$)/.exec(s) ??
+    /(?:[\s·\-_])0*(\d+)$/.exec(s)
+  if (!m) return null
+  const n = Number(m[1])
+  return Number.isFinite(n) ? n : null
+}
+
 // A transaction gives all new edges the same timestamp. Random UUID order
 // is not edit order. Keep other ports untouched (notably first/end frames).
 export function orderCompositionEdges(nodes: readonly WorkflowNode[], edges: readonly WorkflowEdge[]): WorkflowEdge[] {
   const ordered = [...edges]
   const byId = new Map(nodes.map(n => [n.id, n]))
+  const audioInputByTarget = new Map<string, string>()
+  for (const e of edges) {
+    if (e.targetPort === 'audio' && !audioInputByTarget.has(e.targetNodeId)) {
+      audioInputByTarget.set(e.targetNodeId, e.sourceNodeId)
+    }
+  }
   for (const cut of nodes) {
     if (cut.kind !== 'compose_cut') continue
-    const indexes = edges.flatMap((e, i) => e.targetNodeId === cut.id && e.targetPort === 'video' ? [i] : [])
-    if (indexes.length < 2) continue
-    const clips = indexes.map(i => edges[i]!)
-    const ids = Array.isArray(cut.config.videoOrder) ? cut.config.videoOrder : []
-    const ranks = new Map(ids.map((id, i) => [id, i]))
-    if (!ranks.size) {
-      // Legacy storyboard expansions use numbered shot labels. Never infer
-      // an order for arbitrary manual or mixed branches.
-      for (const edge of clips) {
-        const source = byId.get(edge.sourceNodeId)
-        const match = source?.kind === 'gen_video' && /^镜(?:头\s*)?(\d+)(?: · .+)? 视频$/.exec(source.label)
-        if (match) ranks.set(edge.sourceNodeId, Number(match[1]))
+
+    // 1. Video edges: preserve exact legacy contract (videoOrder -> numbered gen_video storyboard labels).
+    const videoIndexes = edges.flatMap((e, i) => e.targetNodeId === cut.id && e.targetPort === 'video' ? [i] : [])
+    if (videoIndexes.length >= 2) {
+      const clips = videoIndexes.map(i => edges[i]!)
+      const ids = Array.isArray(cut.config.videoOrder) ? cut.config.videoOrder : []
+      const ranks = new Map(ids.map((id, i) => [id, i]))
+      let shouldSort = ranks.size > 0
+      if (!shouldSort) {
+        // Legacy storyboard expansions use numbered shot labels. Never infer
+        // an order for arbitrary manual or mixed branches.
+        for (const edge of clips) {
+          const source = byId.get(edge.sourceNodeId)
+          const match = source?.kind === 'gen_video' && /^镜(?:头\s*)?(\d+)(?: · .+)? 视频$/.exec(source.label)
+          if (match) ranks.set(edge.sourceNodeId, Number(match[1]))
+        }
+        shouldSort = new Set(ranks.values()).size === clips.length
       }
-      if (new Set(ranks.values()).size !== clips.length) continue
+      if (shouldSort) {
+        const rank = (e: WorkflowEdge) => ranks.get(e.sourceNodeId) ?? Number.MAX_SAFE_INTEGER
+        clips.sort((a, b) => rank(a) - rank(b))
+        videoIndexes.forEach((at, i) => { ordered[at] = clips[i]! })
+      }
     }
-    const rank = (e: WorkflowEdge) => ranks.get(e.sourceNodeId) ?? Number.MAX_SAFE_INTEGER
-    clips.sort((a, b) => rank(a) - rank(b))
-    indexes.forEach((at, i) => { ordered[at] = clips[i]! })
+
+    // 2. Audio & cues edges: explicit audioOrder/cuesOrder -> numbered labels -> canvas layout -> original order.
+    const audioOrderIds = Array.isArray(cut.config.audioOrder) ? cut.config.audioOrder : []
+    const audioOrderRanks = new Map(audioOrderIds.map((id, i) => [id, i]))
+    for (const port of ['audio', 'cues'] as const) {
+      const portIndexes = edges.flatMap((e, i) => e.targetNodeId === cut.id && e.targetPort === port ? [i] : [])
+      if (portIndexes.length < 2) continue
+      const explicitIds =
+        port === 'audio'
+          ? audioOrderIds
+          : Array.isArray(cut.config.cuesOrder)
+            ? cut.config.cuesOrder
+            : []
+      const explicitRanks = new Map(explicitIds.map((id, i) => [id, i]))
+      const entries = portIndexes.map((origIdx, seq) => {
+        const edge = edges[origIdx]!
+        const src = byId.get(edge.sourceNodeId)
+        const upstreamAudioId = port === 'cues' ? audioInputByTarget.get(edge.sourceNodeId) : undefined
+        const explicitRank =
+          explicitRanks.get(edge.sourceNodeId) ??
+          (upstreamAudioId ? audioOrderRanks.get(upstreamAudioId) : undefined) ??
+          Number.MAX_SAFE_INTEGER
+        const directNum = src ? numberedLabelRank(src.label) : null
+        const upstreamNum =
+          directNum === null && upstreamAudioId
+            ? numberedLabelRank(byId.get(upstreamAudioId)?.label ?? '')
+            : null
+        const numRank = directNum ?? upstreamNum
+        const pos = src?.position ?? { x: 0, y: 0 }
+        const rowBucket = Math.round(pos.y / 60)
+        return {
+          edge,
+          explicitRank,
+          hasNum: numRank !== null ? 0 : 1,
+          numRank: numRank ?? Number.MAX_SAFE_INTEGER,
+          rowBucket,
+          x: pos.x,
+          y: pos.y,
+          seq,
+        }
+      })
+      entries.sort(
+        (a, b) =>
+          a.explicitRank - b.explicitRank ||
+          a.hasNum - b.hasNum ||
+          a.numRank - b.numRank ||
+          a.rowBucket - b.rowBucket ||
+          a.x - b.x ||
+          a.y - b.y ||
+          a.seq - b.seq,
+      )
+      portIndexes.forEach((at, i) => { ordered[at] = entries[i]!.edge })
+    }
   }
   return ordered
 }

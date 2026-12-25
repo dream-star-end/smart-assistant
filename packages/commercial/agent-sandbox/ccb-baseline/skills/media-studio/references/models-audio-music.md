@@ -72,14 +72,14 @@
 
 ### 2.4 MiniMax 常用系统音色与五大题材秒选表
 
-MiniMax 支持全量系统音色库（未指定时回退系统音色首项或 `male-qn-qingse`）。高频实测优选 ID：
-- **男声精选**：`male-qn-qingse`（青涩自然青年）、`male-qn-jingying`（精英干练男声）、`presenter_male`（专业男主持）、`audiobook_male_1`（深沉男有声书）。
+MiniMax 支持全量系统音色库（**铁律：必须显式填写贴合题材的 `voiceId`！未指定时底层会回退到 `male-qn-qingse` 青涩青年音色，严禁在科普、纪录片或商业大片中留空 `voiceId` 触发青涩音回退**）。高频实测优选 ID：
+- **男声精选**：`presenter_male`（专业沉稳男主持）、`male-qn-jingying`（精英干练男声）、`audiobook_male_1`（深沉浑厚男有声书）、`male-qn-qingse`（青涩自然青年，仅校园/青春题材用）。
 - **女声精选**：`presenter_female`（知性女主持）、`female-yujie`（成熟质感御姐）、`female-tianmei`（甜美亲和女声）、`female-shaonv`（灵动活力少女）、`audiobook_female_1`（温婉女有声书）。
 
-**按题材跨通道秒选速查**：
-- **硬核科普 / 产品教程**：中文高质首选 MiniMax HD `presenter_male` / `male-qn-jingying` 或 Gemini `Charon`；英文/双语选 OpenAI `cedar` / `marin`。
-- **商业广告 / 品牌大片**：中文高质首选 MiniMax HD `female-yujie` / `male-qn-jingying`；双语选 Gemini `Kore` / `Orus` 或 OpenAI `onyx`。
-- **故事剧情 / 纪录人文**：中文高质首选 MiniMax HD `audiobook_male_1` / `audiobook_female_1`；Gemini 选 `Aoede` / `Charon`。
+**按题材跨通道秒选速查（非静音短片必显式选定）**：
+- **硬核科普 / 产品教程**：中文高质首选 MiniMax HD `presenter_male` / `male-qn-jingying` 或 Gemini `Charon`（沉稳理性播报）/ `Kore`（清晰坚定女声）；英文/双语选 OpenAI `cedar` / `marin`。
+- **商业广告 / 品牌大片**：中文高质首选 MiniMax HD `female-yujie` / `male-qn-jingying`；双语选 Gemini `Orus`（干练男声）/ `Kore` 或 OpenAI `onyx`。
+- **故事剧情 / 纪录人文**：中文高质首选 MiniMax HD `audiobook_male_1` / `audiobook_female_1`；Gemini 选 `Fenrir`（浑厚张力纪录）/ `Charon` / `Aoede`（温润舒展女声）。
 - **双人播客 / 观点碰撞**：唯一原生选 `oc-studio dialogue`，经典女男搭档 `Kore` + `Puck`（职场科技）或 `Aoede` + `Charon`（人文深聊）。
 - **新闻快讯 / 社媒种草**：资讯选 MiniMax HD `presenter_female` 或 Gemini `Zephyr`；快节奏种草选 MiniMax HD `female-shaonv`（极速批产可选 Turbo）或 Gemini `Leda`。
 
@@ -100,14 +100,14 @@ MiniMax 支持全量系统音色库（未指定时回退系统音色首项或 `m
 
 > **对齐铁律**：若台词已由用户锁死不可删减，**必须按 `ceil(中文字数 / 4.0 + 0.5)` 反推调大视频镜头的 `durationSec`**（单镜超 15 秒则按句意拆分为多镜视频接力），绝不强塞进过短镜头。
 
-### 3.2 长旁白切段与锁同一说话人规则
+### 3.2 分段逐镜口播对齐与锁同一说话人规则
 
-1. **按通道区分切段策略**：
-   - **Gemini / OpenAI TTS**：单节点上限 `3,200` 字。超过 `480` 字时服务端自动在 `360..480` 字窗口按句末标点切分，并以 `24kHz PCM + 0.15s 静音间隔 + 首段电平基准自动防爆音衰减` 拼接为单条完整音频。建议按自然分镜或整篇单节点提交（不要在画布上手工把每句话拆成十几个碎 `gen_tts` 节点），以保持整段呼吸感与响度基准高度统一。
-   - **MiniMax Speech**：多镜视频推荐**一镜对应一个 `gen_tts` 节点**（高质量交付直接设 `model: "speech-2.8-hd"`，极速批产可选 `speech-2.8-turbo`）或整段合成后对齐时间轴，单节点文本控制在 `3,000` 字以内。
-   - **OpenAI Sound**：**单段硬上限 600 字、最长 60 秒**（超 600 字直接校验失败）。长篇旁白必须按段落拆分为多个 `<= 600` 字的独立节点。
-2. **长文拆分锁死同一说话人铁律**：
-   - 同一部片子的所有旁白分段节点，**必须显式写入完全一致的 `channel`、精确音色 ID（`voice` / `voiceId` / `soundVoice`）与统一的 `style` 语气描述**，禁止留空走默认回退。
+1. **多镜短片默认采用「分段逐镜口播 + 多路 `proc_stt` 自动对齐」**：
+   - **避免单段长口播声画漂移**：多镜头科普、解说与叙事短片，推荐**按分镜拆为多段 `gen_tts` 节点**（一镜对应一段 `gen_tts`，节点标签按 `配音1`、`配音2`…编号或按分镜顺序连入 `compose_cut.audio`），并将每段 `gen_tts.audio` 各自连入对应的 `proc_stt.audio` → `compose_cut.cues`（`compose_cut.cues` 支持多路输入）。
+   - **引擎自动分镜对齐与字幕偏移**：当接入的配音段数与视频镜头数相等（1:1 逐镜配音）时，`compose_cut` 会自动将每段配音精准对齐到对应分镜的实际时间轴起点（含 `fade` 转场扣减后的真实起点，且保证段间不重叠）；当段数不同时自动按序顺排不叠声。同时引擎自动将每路 `proc_stt` 的字幕时间轴按其上游配音起点同步平移合并，并在压制前强制切分为短句字幕（横屏 ≤16 字、竖屏 ≤10 字左右）。
+   - **单通道长度上限**：MiniMax Speech（高质量首选 `speech-2.8-hd`，批产可选 `speech-2.8-turbo`）单段建议 ≤ `3,000` 字；Gemini / OpenAI TTS 单节点上限 `3,200` 字（>480 字自动按句末标点切分并以 `0.15s` 静音拼接）；OpenAI Sound **单段硬上限 600 字、最长 60 秒**。
+2. **分段口播锁死同一说话人铁律**：
+   - 同一部片子的所有旁白分段节点，**必须显式写入完全一致的 `channel`、贴合题材的精确音色 ID（`voice` / `voiceId` / `soundVoice`）与统一的 `style` 语气描述**，严禁留空走默认回退。
    - Sound 通道多段旁白**严禁填 `soundVoice: "auto"`**（`auto` 会按每段文本独立推断性别，极易出现前段女声、后段男声），必须显式锁死 `"female"` 或 `"male"`。
 
 ### 3.3 `A:` / `B:` 双人对话脚本规范与正反例
@@ -130,8 +130,8 @@ B: 不仅剪辑效率翻倍，情绪推进也会顺畅得多。
 
 ### 3.4 `proc_stt` 字幕时间轴生成链路
 
-- **标准接线**：`gen_tts.audio`（或含人声的 `source_asset.audio` / `gen_video.video`）→ `proc_stt.audio`（或 `proc_stt.video`）→ `proc_stt.cues` → `compose_cut.cues`。
-- **输出规格**：`proc_stt`（Gemini STT）自动输出精确到毫秒的 `Cue[]`（`startSec` / `endSec` / `text`，最多 240 条、单条 ≤ 500 字），由 `compose_cut` 按 `subtitles: "burn"`（烧录硬字幕，默认）、`"srt"`（导出 SRT）或 `"none"` 渲染。
+- **标准接线（支持多路分段）**：各段 `gen_tts.audio`（或含人声的 `source_asset.audio` / `gen_video.video`）→ 各自 `proc_stt.audio`（或 `proc_stt.video`）→ 各路 `proc_stt.cues` 一并连入 `compose_cut.cues`。
+- **输出规格与短句兜底**：`proc_stt`（Gemini 逐句时间戳转写）自动输出精确到毫秒的短句 `Cue[]`（`startSec` / `endSec` / `text`，最多 240 条），多路接入时 `compose_cut` 自动按对应配音在成片中的实际起点偏移合并，并在渲染前强制执行短句切分兜底（杜绝超长单条大字幕或 200 字截断），按 `subtitles: "burn"`（烧录清晰白字深描边硬字幕，默认）、`"srt"`（导出 SRT）或 `"none"` 渲染。
 - **两条硬红线**：
   1. **严禁把 `qa_inspect.cues`（视觉质检报告）连到 `compose_cut.cues`**（连线规划器会直接抛错拒绝）。
   2. `proc_stt` 依赖实例开通私有识别引擎（`cap.engine === true` 且非 `audioOnly`）；若 `oc-studio status --json` 显示无私有引擎，切勿强建 `proc_stt` 节点导致整条 DAG 失败，应改设 `compose_cut.config.subtitles: "none"` 并向用户说明。
@@ -199,9 +199,9 @@ B: 不仅剪辑效率翻倍，情绪推进也会顺畅得多。
 # 0. 先探活可用音频通道与定制音色能力
 oc-studio status --json
 
-# 1. AI 配音：MiniMax Turbo / Gemini / OpenAI / OpenAI Sound / Edge
+# 1. AI 配音：MiniMax Turbo / Gemini / OpenAI / OpenAI Sound / Edge（必须显式指定贴合题材音色）
 oc-studio tts "在深海两千米之下，<#0.6#>生命依然以惊人的方式繁衍。" \
-  --project <pid> --channel minimax --voice male-qn-qingse --wait --download --json
+  --project <pid> --channel minimax --voice presenter_male --wait --download --json
 
 oc-studio tts "欢迎来到从简媒体工坊，今天我们用三分钟拆解全流程。" \
   --project <pid> --channel gemini --voice Kore --style "沉稳知性的科技解说，语速适中" --wait --download --json
@@ -360,8 +360,9 @@ oc-studio stt --project <pid> --source-id <audioAssetId> --wait --json
         "resolution": "1080p",
         "subtitles": "burn",
         "ducking": true,
-        "grade": "none",
-        "seamTrimSec": 0.08
+        "grade": "film",
+        "transition": "auto",
+        "keepVideoAudio": false
       }
     }
   ],
@@ -379,12 +380,12 @@ oc-studio stt --project <pid> --source-id <audioAssetId> --wait --json
 
 ## 快速选型红线（1分钟速查）
 
-- **中文旁白通道选型**：中文高质量配音交付直接首选 MiniMax `speech-2.8-hd`（气口与情感细节最细腻），大批量分镜极速批产或高频试音可选 `speech-2.8-turbo`，用 `<#x#>` 控精确停顿。
+- **中文与题材音色选型**：中文高质量配音直接首选 MiniMax `speech-2.8-hd`（极速批产可选 `speech-2.8-turbo`），**必须显式填贴合题材的 `voiceId`（如 `presenter_male`/`male-qn-jingying`/`audiobook_male_1`/`presenter_female`，严禁留空回退 `male-qn-qingse` 青涩音）**；科普/纪录沉稳播报亦推荐 Gemini `Charon`/`Fenrir`/`Orus` 或女声 `Kore`/`Aoede`。
 - **双人对话与表演选型**：原生双人对谈唯一选 Gemini TTS `dialogue`（严格半角 `A:`/`B:` 换行且 `voice !== voice2`，≤2000 字），单人情绪表演用 `gemini-3.8-flash-tts` 并将语气放入 `style` 而非台词正文。
-- **英文与双语科技选型**：英文旁白或密集科技专有名词优先选 OpenAI `gpt-4o-mini-tts` 的 `marin` 或 `cedar` 音色，用 `style` 自然语言控语调语速。
+- **英文与双语科技选型**：英文旁白或密集科技专有名词优先选 OpenAI `gpt-4o-mini-tts` 的 `marin`、`cedar` 或 `onyx` 音色，用 `style` 自然语言控语调语速。
 - **专属与受限通道纪律**：OpenAI Sound（`channel: "sound"`，配音用 `soundVoice` 单段 ≤600 字禁传 `voiceId`/`speed`，多段锁 `female`/`male`，配乐仅纯器乐）与 Edge TTS（`channel: "edge"`，3 款固定音色）仅在功能已就绪且用户明确点名时选用，离线或失败绝不静默换渠道。
 - **定制与复刻音色纪律**：MiniMax 音色设计/复刻仅在实例已开启定制音色能力时可用，声音复刻（`mode: "clone"`）必须由本人确认拥有合法声音授权后显式传 `--consent`。
-- **口播与镜头时长对齐**：严格按中文 4.0–4.5 字/秒、英文 2.4–2.7 词/秒双向对齐台词字数与视频 `durationSec`（留 0.4s 呼吸尾音），多段旁白必须显式锁死同一 `channel`、精确音色与 `style`。
-- **原创配乐与曲库选型**：口播背景配乐优先按音乐贴合度选 Flow Music / `lyria-3.5`（`bpm` 40–220，禁传 `seconds`，必须声明中频避让且 `instrumental: true` 配合 `compose_cut` `ducking: true` 自动 -12dB 闪避）；需固定已知时长曲目或原创配乐通道未开时用 `source_music` 免版税曲库。
+- **分段口播与分镜自动对齐**：多镜短片默认按镜拆多段 `gen_tts`（锁死同一 `channel`、精确音色与 `style`）接 `compose_cut.audio`，对应多路 `proc_stt` 接 `compose_cut.cues`（引擎自动对齐分镜起点、偏移合并字幕并切分短句）；按中文 4.0–4.5 字/秒、英文 2.4–2.7 词/秒双向对齐台词字数与 `durationSec`（留 0.4s 呼吸尾音）。
+- **原创配乐、闪避与原生环境音**：非静音科普/短片默认配齐纯器乐 BGM（Flow Music / `lyria-3.5` `instrumental: true` 中频避让或 `source_music` 免版税曲库）并开启 `compose_cut` `ducking: true`（自动 -12dB 闪避）；需保留视频原生 48kHz 动作/环境声时开 `keepVideoAudio: true`（可调 `clipAudioGainDb`）。
 - **音效分层与环境底噪**：具体动作转场/拟音选 ElevenLabs `gen_sfx`（`mode: "sfx"`，≤400 字，1–15s）；雨/风/海浪/提示音/重击持续环境铺底按需选用本地 `mode: "ambient"`（`rain`/`wind`/`sea`/`chime`/`impact`）。
 - **字幕链路与听觉诚实红线**：字幕唯一走 `音频/视频 → proc_stt → compose_cut.cues`（严禁把 `qa_inspect.cues` 接字幕轨）；无真实音频/转写与 BPM 数据前严禁声称听过原曲、伪造商用版权原曲或编造鼓点卡点。

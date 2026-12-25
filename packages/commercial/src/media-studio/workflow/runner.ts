@@ -13,6 +13,7 @@ import type { Pool, PoolClient } from 'pg'
 import { MAX_REFERENCE_IMAGES } from '../../billing/image2Run.js'
 import { HttpError } from '../../http/util.js'
 import { type SubtitleCue, toAss, toSrt } from '../compose/ass.js'
+import { phrases } from '../compose/finish.js'
 import type { ComposeSpec } from '../compose/spec.js'
 import { audioDurationMs } from '../music/audioLength.js'
 import { bookTaskCharge, reserveBudget } from '../orchestrator/budget.js'
@@ -167,6 +168,7 @@ export interface UpstreamMediaItem {
   blobSha: string
   mime: string | null
   durationMs: number | null
+  hasAudio?: boolean
   flowJob?: string
   resumeSnapshotId?: string
   text?: string
@@ -182,6 +184,7 @@ export interface CollectedInputs {
   videos: UpstreamMediaItem[]
   audios: UpstreamMediaItem[]
   cues: SubtitleCue[]
+  cueGroups?: Array<{ nodeId: string; cues: SubtitleCue[] }>
   byPort: Map<string, Array<{ node: WorkflowNode; media: UpstreamMediaItem | null; text: string }>>
 }
 
@@ -835,8 +838,10 @@ export async function collectUpstreamInputs(
   edges: readonly WorkflowEdge[],
 ): Promise<CollectedInputs> {
   const nodeById = new Map(nodes.map((n) => [n.id, n]))
-  const links = edges.filter((e) => e.targetNodeId === nodeId)
-  const incoming = nodeById.get(nodeId)?.kind === 'compose_cut' ? orderCompositionEdges(nodes, links) : links
+  const incoming =
+    nodeById.get(nodeId)?.kind === 'compose_cut'
+      ? orderCompositionEdges(nodes, edges).filter((e) => e.targetNodeId === nodeId)
+      : edges.filter((e) => e.targetNodeId === nodeId)
   const takeIds = [
     ...new Set(
       incoming
@@ -863,6 +868,7 @@ export async function collectUpstreamInputs(
   const videos: UpstreamMediaItem[] = []
   const audios: UpstreamMediaItem[] = []
   const cues: SubtitleCue[] = []
+  const cueGroups: Array<{ nodeId: string; cues: SubtitleCue[] }> = []
   const byPort = new Map<
     string,
     Array<{ node: WorkflowNode; media: UpstreamMediaItem | null; text: string }>
@@ -880,7 +886,8 @@ export async function collectUpstreamInputs(
     const blobSha =
       take?.blob_sha || str(out.blobSha) || (src.kind === 'source_asset' || src.kind === 'source_music' ? str(src.config.blobSha) : '')
     const mime = take?.mime ?? (str(out.mime) || null)
-    const metaDur = Number((take?.meta as Record<string, unknown> | null)?.durationMs)
+    const takeMeta = (take?.meta as Record<string, unknown> | null) ?? null
+    const metaDur = Number(takeMeta?.durationMs)
     const outDur = Number(out.durationMs)
     const durationMs =
       Number.isFinite(metaDur) && metaDur > 0
@@ -888,14 +895,24 @@ export async function collectUpstreamInputs(
         : Number.isFinite(outDur) && outDur > 0
           ? outDur
           : null
+    const metaQa = (takeMeta?.qa as Record<string, unknown> | null) ?? null
+    const outQa = (out.qa as Record<string, unknown> | null) ?? null
+    const hasAudio =
+      typeof metaQa?.hasAudio === 'boolean'
+        ? metaQa.hasAudio
+        : typeof outQa?.hasAudio === 'boolean'
+          ? outQa.hasAudio
+          : typeof out.hasAudio === 'boolean'
+            ? out.hasAudio
+            : undefined
     const flowJob =
       (take?.provider === 'flow-video' || take?.provider === 'flow-image') &&
       take.provider_ref?.table === 'flow_media_jobs'
         ? str(take.provider_ref.id) || undefined
         : undefined
     const resumeSnapshotId =
-      str((take?.meta as Record<string, unknown> | null)?.resumeSnapshotId) ||
-      str((take?.meta as Record<string, unknown> | null)?.snapshotId) ||
+      str(takeMeta?.resumeSnapshotId) ||
+      str(takeMeta?.snapshotId) ||
       undefined
 
     const media: UpstreamMediaItem | null = blobSha
@@ -908,6 +925,7 @@ export async function collectUpstreamInputs(
           blobSha,
           mime,
           durationMs,
+          ...(hasAudio !== undefined ? { hasAudio } : {}),
           ...(flowJob ? { flowJob } : {}),
           ...(resumeSnapshotId ? { resumeSnapshotId } : {}),
           ...(srcText ? { text: srcText } : {}),
@@ -922,7 +940,9 @@ export async function collectUpstreamInputs(
       texts.push(srcText)
     }
     if (e.targetPort === 'cues' || e.sourcePort === 'cues') {
-      cues.push(...parseCues(out.cues))
+      const parsed = parseCues(out.cues)
+      cues.push(...parsed)
+      if (parsed.length > 0) cueGroups.push({ nodeId: src.id, cues: parsed })
     }
 
     const mediaKindHint = str(out.mediaKind) || str(src.config.mediaKind)
@@ -974,6 +994,7 @@ export async function collectUpstreamInputs(
     videos,
     audios,
     cues,
+    cueGroups,
     byPort,
   }
 }
@@ -1655,6 +1676,83 @@ function gainToDb(gain: number): number {
   return Math.max(-30, Math.min(6, Math.round(20 * Math.log10(clamped) * 10) / 10))
 }
 
+const VIDEO_PASSTHROUGH_KINDS: ReadonlySet<WorkflowNodeKind> = new Set([
+  'qa_inspect',
+  'proc_upscale',
+  'compare_select',
+])
+
+function collectVideoChainIds(
+  startId: string | undefined,
+  nodeById: ReadonlyMap<string, WorkflowNode>,
+  edges: readonly WorkflowEdge[],
+): Set<string> {
+  const ids = new Set<string>()
+  let cur = startId
+  while (cur && !ids.has(cur)) {
+    ids.add(cur)
+    const n = nodeById.get(cur)
+    if (!n || !VIDEO_PASSTHROUGH_KINDS.has(n.kind)) break
+    const incoming = edges.filter((e) => e.targetNodeId === cur)
+    const nextEdge =
+      n.kind === 'compare_select'
+        ? (incoming.find(
+            (e) =>
+              e.targetPort ===
+              (str(n.outputData?.selectedSlot) || str(n.config.selectedSlot) || 'in_a'),
+          ) ?? incoming[0])
+        : (incoming.find((e) => e.targetPort === 'video') ?? incoming[0])
+    cur = nextEdge?.sourceNodeId
+  }
+  return ids
+}
+
+function traceVideoSourceNodeId(
+  startId: string | undefined,
+  nodeById: ReadonlyMap<string, WorkflowNode>,
+  edges: readonly WorkflowEdge[],
+): string | undefined {
+  let cur = startId
+  const seen = new Set<string>()
+  while (cur && !seen.has(cur)) {
+    seen.add(cur)
+    const n = nodeById.get(cur)
+    if (!n || !VIDEO_PASSTHROUGH_KINDS.has(n.kind)) return cur
+    const incoming = edges.filter((e) => e.targetNodeId === cur)
+    const nextEdge =
+      n.kind === 'compare_select'
+        ? (incoming.find(
+            (e) =>
+              e.targetPort ===
+              (str(n.outputData?.selectedSlot) || str(n.config.selectedSlot) || 'in_a'),
+          ) ?? incoming[0])
+        : (incoming.find((e) => e.targetPort === 'video') ?? incoming[0])
+    if (!nextEdge) return cur
+    cur = nextEdge.sourceNodeId
+  }
+  return cur
+}
+
+function traceAudioSourceNodeId(
+  startId: string | undefined,
+  nodeById: ReadonlyMap<string, WorkflowNode>,
+  edges: readonly WorkflowEdge[],
+): string | undefined {
+  let cur = startId
+  const seen = new Set<string>()
+  while (cur && !seen.has(cur)) {
+    seen.add(cur)
+    const n = nodeById.get(cur)
+    if (!n || n.kind !== 'compare_select') return cur
+    const incoming = edges.filter((e) => e.targetNodeId === cur)
+    const slot = str(n.outputData?.selectedSlot) || str(n.config.selectedSlot) || 'in_a'
+    const nextEdge = incoming.find((e) => e.targetPort === slot) ?? incoming[0]
+    if (!nextEdge) return cur
+    cur = nextEdge.sourceNodeId
+  }
+  return cur
+}
+
 async function runComposeCutNode(
   deps: ExecuteDeps,
   task: StudioTask,
@@ -1666,6 +1764,7 @@ async function runComposeCutNode(
     projectAspect: '16:9' | '9:16' | '1:1'
     projectSettings: Record<string, unknown>
     nodes: readonly WorkflowNode[]
+    edges: readonly WorkflowEdge[]
     inputs: CollectedInputs
   },
 ): Promise<NodeExecutionOutcome> {
@@ -1684,11 +1783,15 @@ async function runComposeCutNode(
   const timelineClips = Array.isArray(rawTimeline.clips) ? rawTimeline.clips : []
   const timelineAudio = Array.isArray(rawTimeline.audioTracks) ? rawTimeline.audioTracks : []
   const nodeById = new Map(input.nodes.map((n) => [n.id, n]))
+  const videoByNode = new Map(input.inputs.videos.map((v) => [v.nodeId, v]))
 
   // Resolve video clips: prefer explicit workflowTimeline clips when populated, else connected upstream videos
   const files: Record<string, string> = {}
   const texts: Record<string, string> = {}
   const clips: ComposeSpec['clips'] = []
+  const clipNodeIds: Array<string | undefined> = []
+  const clipKnownHasAudio: Array<boolean | undefined> = []
+  let usedTimelineClips = false
   let useFade = false
   let totalSec = 0
 
@@ -1721,9 +1824,20 @@ async function runComposeCutNode(
       const name = `v${clips.length}.mp4`
       files[name] = sha
       clips.push({ file: name, inSec, outSec: rawOut })
+      clipNodeIds.push(clip.nodeId)
+      const outQa = (refNode?.outputData?.qa as Record<string, unknown> | null) ?? null
+      const knownAudio =
+        (clip.nodeId ? videoByNode.get(clip.nodeId)?.hasAudio : undefined) ??
+        (typeof outQa?.hasAudio === 'boolean'
+          ? outQa.hasAudio
+          : typeof refNode?.outputData?.hasAudio === 'boolean'
+            ? refNode.outputData.hasAudio
+            : undefined)
+      clipKnownHasAudio.push(knownAudio)
       totalSec += rawOut - inSec
       if (clip.transition === 'fade' || clip.transition === 'dissolve') useFade = true
     }
+    if (clips.length > 0) usedTimelineClips = true
   }
 
   if (clips.length === 0) {
@@ -1732,6 +1846,8 @@ async function runComposeCutNode(
       const name = `v${clips.length}.mp4`
       files[name] = v.blobSha
       clips.push({ file: name, inSec: 0, outSec: dur })
+      clipNodeIds.push(v.nodeId)
+      clipKnownHasAudio.push(v.hasAudio)
       totalSec += dur
     }
   }
@@ -1744,29 +1860,123 @@ async function runComposeCutNode(
     )
   }
 
+  // Detect tail-frame relay seams (clip i's gen_video.image <- proc_extract_frame <- clip i-1).
+  const isRelay: boolean[] = clips.map(() => false)
+  for (let i = 1; i < clips.length; i++) {
+    const curOriginId = traceVideoSourceNodeId(clipNodeIds[i], nodeById, input.edges)
+    const curOrigin = curOriginId ? nodeById.get(curOriginId) : undefined
+    if (curOrigin?.kind !== 'gen_video') continue
+    const firstFrameEdge = input.edges.find(
+      (e) => e.targetNodeId === curOrigin.id && e.targetPort === 'image',
+    )
+    const extNode = firstFrameEdge ? nodeById.get(firstFrameEdge.sourceNodeId) : undefined
+    if (extNode?.kind !== 'proc_extract_frame') continue
+    const extVidEdge = input.edges.find(
+      (e) => e.targetNodeId === extNode.id && e.targetPort === 'video',
+    )
+    if (!extVidEdge) continue
+    const prevChain = collectVideoChainIds(clipNodeIds[i - 1], nodeById, input.edges)
+    const extOrigin = traceVideoSourceNodeId(extVidEdge.sourceNodeId, nodeById, input.edges)
+    if (prevChain.has(extVidEdge.sourceNodeId) || (extOrigin ? prevChain.has(extOrigin) : false)) {
+      isRelay[i] = true
+    }
+  }
+
   const rawSeamTrim = Number(input.node.config.seamTrimSec)
-  const seamTrimSec =
+  const explicitSeamTrim =
     Number.isFinite(rawSeamTrim) && rawSeamTrim > 0 ? round2(Math.min(0.25, rawSeamTrim)) : 0
-  if (seamTrimSec > 0 && clips.length > 1) {
+  const AUTO_RELAY_SEAM_TRIM_SEC = 0.08
+  let appliedAutoRelayTrim = false
+  if (clips.length > 1) {
     for (let i = 1; i < clips.length; i++) {
+      const trimSec =
+        explicitSeamTrim > 0 ? explicitSeamTrim : isRelay[i] ? AUTO_RELAY_SEAM_TRIM_SEC : 0
+      if (trimSec <= 0) continue
       const c = clips[i]!
-      const nextIn = round2(c.inSec + seamTrimSec)
+      const nextIn = round2(c.inSec + trimSec)
       if (c.outSec - nextIn >= 0.5) {
         totalSec -= nextIn - c.inSec
         c.inSec = nextIn
+        if (explicitSeamTrim === 0) appliedAutoRelayTrim = true
       }
     }
     totalSec = round2(Math.max(0.5, totalSec))
   }
+  const seamTrimSec =
+    explicitSeamTrim > 0 ? explicitSeamTrim : appliedAutoRelayTrim ? AUTO_RELAY_SEAM_TRIM_SEC : 0
 
   const rawGrade = str(input.node.config.grade)
   const grade: NonNullable<ComposeSpec['grade']> =
     rawGrade === 'warm' || rawGrade === 'cool' || rawGrade === 'film' ? rawGrade : 'none'
 
-  const transitionDur = useFade && clips.length > 1 ? 0.35 : 0
-  const expectedSec = round2(Math.max(0.5, totalSec - transitionDur * Math.max(0, clips.length - 1)))
+  const rawTransition = str(input.node.config.transition)
+  const explicitTransition: 'auto' | 'fade' | 'cut' | null =
+    rawTransition === 'auto' || rawTransition === 'fade' || rawTransition === 'cut'
+      ? rawTransition
+      : null
+  const rawTransDur = Number(input.node.config.transitionDurSec)
+  const configuredTransDur = Number.isFinite(rawTransDur)
+    ? round2(Math.max(0.2, Math.min(1, rawTransDur)))
+    : 0.35
+
+  let specTransitions: NonNullable<ComposeSpec['transitions']> = { kind: 'cut' }
+  let transitionMode: 'auto' | 'fade' | 'cut' = explicitTransition ?? 'auto'
+  if (clips.length <= 1) {
+    specTransitions = { kind: 'cut' }
+    transitionMode = explicitTransition ?? 'cut'
+  } else if (usedTimelineClips && explicitTransition === null) {
+    specTransitions = useFade ? { kind: 'fade', durSec: configuredTransDur } : { kind: 'cut' }
+    transitionMode = useFade ? 'fade' : 'cut'
+  } else if (transitionMode === 'cut') {
+    specTransitions = { kind: 'cut' }
+  } else if (transitionMode === 'fade') {
+    specTransitions = { kind: 'fade', durSec: configuredTransDur }
+  } else {
+    // 'auto': fade independent cuts, hard-cut tail-frame relays
+    let anyFade = false
+    for (let i = 1; i < clips.length; i++) {
+      const seam: 'cut' | 'fade' = isRelay[i] ? 'cut' : 'fade'
+      clips[i]!.seam = seam
+      if (seam === 'fade') anyFade = true
+    }
+    specTransitions = anyFade ? { kind: 'fade', durSec: configuredTransDur } : { kind: 'cut' }
+  }
+
+  // Track exact per-clip timeline start & total expectedSec matching compose/spec.ts.
+  const clipDurations = clips.map((c) => c.outSec - c.inSec)
+  const clipSeams: Array<'cut' | 'fade'> = clips
+    .slice(1)
+    .map((c) => c.seam ?? specTransitions.kind)
+  const hasAnyFade = clips.length > 1 && clipSeams.some((s) => s === 'fade')
+  const effectiveFadeDur = hasAnyFade
+    ? Math.min(specTransitions.durSec ?? 0.4, ...clipDurations.map((d) => d / 2))
+    : 0
+  const clipStartSec: number[] = [0]
+  let timelineCursor = clipDurations[0] ?? 0
+  let fadeCount = 0
+  for (let i = 1; i < clips.length; i++) {
+    if (clipSeams[i - 1] === 'fade') {
+      const start = Math.max(0, timelineCursor - effectiveFadeDur)
+      clipStartSec.push(round2(start))
+      timelineCursor = start + clipDurations[i]!
+      fadeCount += 1
+    } else {
+      clipStartSec.push(round2(timelineCursor))
+      timelineCursor += clipDurations[i]!
+    }
+  }
+  const expectedSec = round2(Math.max(0.5, totalSec - effectiveFadeDur * fadeCount))
+
+  const clipStartByNodeId = new Map<string, number>()
+  for (let i = 0; i < clips.length; i++) {
+    const startOffset = round2(Math.max(0, (clipStartSec[i] ?? 0) - clips[i]!.inSec))
+    for (const id of collectVideoChainIds(clipNodeIds[i], nodeById, input.edges)) {
+      if (!clipStartByNodeId.has(id)) clipStartByNodeId.set(id, startOffset)
+    }
+  }
 
   const voice: NonNullable<ComposeSpec['voice']> = []
+  const voiceStartByNodeId = new Map<string, number>()
   let music: ComposeSpec['music']
   const duckingEnabled = input.node.config.ducking !== false
 
@@ -1792,19 +2002,28 @@ async function runComposeCutNode(
         }
       } else {
         const name = `a${voice.length}.${ext}`
+        const startSec = Math.max(0, round2(Number(track.startSec) || 0))
         files[name] = sha
         voice.push({
           file: name,
-          startSec: Math.max(0, round2(Number(track.startSec) || 0)),
+          startSec,
           gainDb: gainToDb(typeof track.gain === 'number' ? track.gain : 1),
         })
+        if (track.nodeId) {
+          voiceStartByNodeId.set(track.nodeId, startSec)
+          const unwrapped = traceAudioSourceNodeId(track.nodeId, nodeById, input.edges)
+          if (unwrapped && !voiceStartByNodeId.has(unwrapped)) {
+            voiceStartByNodeId.set(unwrapped, startSec)
+          }
+        }
       }
     }
   } else {
+    const voiceInputs: UpstreamMediaItem[] = []
     for (const aud of input.inputs.audios) {
-      const ext = AUDIO_EXT[aud.mime ?? ''] ?? 'mp3'
       const isMusic = aud.nodeKind === 'gen_music' || aud.nodeKind === 'source_music'
       if (isMusic && !music) {
+        const ext = AUDIO_EXT[aud.mime ?? ''] ?? 'mp3'
         const name = `m.${ext}`
         files[name] = aud.blobSha
         music = {
@@ -1815,9 +2034,51 @@ async function runComposeCutNode(
           fadeOutSec: 1.5,
         }
       } else {
+        voiceInputs.push(aud)
+      }
+    }
+
+    if (voiceInputs.length === 1) {
+      const aud = voiceInputs[0]!
+      const ext = AUDIO_EXT[aud.mime ?? ''] ?? 'mp3'
+      const name = `a${voice.length}.${ext}`
+      files[name] = aud.blobSha
+      voice.push({ file: name, startSec: 0 })
+      voiceStartByNodeId.set(aud.nodeId, 0)
+      const unwrapped = traceAudioSourceNodeId(aud.nodeId, nodeById, input.edges)
+      if (unwrapped && !voiceStartByNodeId.has(unwrapped)) {
+        voiceStartByNodeId.set(unwrapped, 0)
+      }
+    } else if (voiceInputs.length > 1) {
+      const alignToClips = voiceInputs.length === clips.length
+      let prevEndSec = 0
+      for (let k = 0; k < voiceInputs.length; k++) {
+        const aud = voiceInputs[k]!
+        const durSec =
+          aud.durationMs !== null && Number.isFinite(aud.durationMs) && aud.durationMs > 0
+            ? aud.durationMs / 1000
+            : 4
+        let startSec: number
+        if (alignToClips) {
+          const shotStart = clipStartSec[k] ?? prevEndSec
+          startSec =
+            k === 0
+              ? round2(Math.max(0, shotStart + 0.15))
+              : round2(Math.max(shotStart + 0.15, prevEndSec + 0.2))
+        } else {
+          startSec = k === 0 ? 0 : round2(prevEndSec + 0.25)
+        }
+        startSec = Math.min(600, startSec)
+        const ext = AUDIO_EXT[aud.mime ?? ''] ?? 'mp3'
         const name = `a${voice.length}.${ext}`
         files[name] = aud.blobSha
-        voice.push({ file: name, startSec: 0 })
+        voice.push({ file: name, startSec })
+        voiceStartByNodeId.set(aud.nodeId, startSec)
+        const unwrapped = traceAudioSourceNodeId(aud.nodeId, nodeById, input.edges)
+        if (unwrapped && !voiceStartByNodeId.has(unwrapped)) {
+          voiceStartByNodeId.set(unwrapped, startSec)
+        }
+        prevEndSec = startSec + durSec
       }
     }
   }
@@ -1830,14 +2091,81 @@ async function runComposeCutNode(
     rawSubs === 'srt' || rawSubs === 'none' ? rawSubs : 'burn'
   const { width, height } = canvasFor(input.projectAspect, resolution)
 
-  const clampedCues = input.inputs.cues
+  // Offset per-node proc_stt cue groups by their source audio/video start time, merge & deduplicate overlaps.
+  const cueGroups =
+    input.inputs.cueGroups && input.inputs.cueGroups.length > 0
+      ? input.inputs.cueGroups
+      : input.inputs.cues.length > 0
+        ? [{ nodeId: '', cues: input.inputs.cues }]
+        : []
+  const mergedCues: SubtitleCue[] = []
+  for (const group of cueGroups) {
+    let offset = 0
+    if (group.nodeId) {
+      const audioEdge = input.edges.find(
+        (e) => e.targetNodeId === group.nodeId && e.targetPort === 'audio',
+      )
+      if (audioEdge) {
+        const direct = voiceStartByNodeId.get(audioEdge.sourceNodeId)
+        if (direct !== undefined) {
+          offset = direct
+        } else {
+          const unwrapped = traceAudioSourceNodeId(audioEdge.sourceNodeId, nodeById, input.edges)
+          if (unwrapped !== undefined && voiceStartByNodeId.has(unwrapped)) {
+            offset = voiceStartByNodeId.get(unwrapped)!
+          }
+        }
+      } else {
+        const videoEdge = input.edges.find(
+          (e) => e.targetNodeId === group.nodeId && e.targetPort === 'video',
+        )
+        if (videoEdge) {
+          const direct = clipStartByNodeId.get(videoEdge.sourceNodeId)
+          if (direct !== undefined) {
+            offset = direct
+          } else {
+            const unwrapped = traceVideoSourceNodeId(videoEdge.sourceNodeId, nodeById, input.edges)
+            if (unwrapped !== undefined && clipStartByNodeId.has(unwrapped)) {
+              offset = clipStartByNodeId.get(unwrapped)!
+            }
+          }
+        }
+      }
+    }
+    for (const c of group.cues) {
+      mergedCues.push({
+        startSec: round2(Math.max(0, c.startSec + offset)),
+        endSec: round2(Math.max(0, c.endSec + offset)),
+        text: c.text,
+      })
+    }
+  }
+  mergedCues.sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec)
+  for (let i = 1; i < mergedCues.length; i++) {
+    const prev = mergedCues[i - 1]!
+    const cur = mergedCues[i]!
+    if (cur.startSec < prev.endSec) {
+      if (cur.startSec > prev.startSec + 0.05) {
+        prev.endSec = cur.startSec
+      } else {
+        cur.startSec = prev.endSec
+      }
+    }
+  }
+
+  // Enforce short-phrase subtitle splitting regardless of upstream STT/caption origin.
+  const phraseLimit = width < height ? 10 : 16
+  const clampedCues = mergedCues
+    .filter((c) => c.startSec < expectedSec && c.endSec > c.startSec)
+    .flatMap((c) => phrases(c, phraseLimit))
     .filter((c) => c.startSec < expectedSec)
     .map((c) => ({
       startSec: round2(Math.max(0, c.startSec)),
       endSec: round2(Math.min(expectedSec, c.endSec)),
-      text: c.text,
+      text: c.text.trim(),
     }))
-    .filter((c) => c.endSec > c.startSec)
+    .filter((c) => c.endSec > c.startSec && c.text.length > 0)
+    .slice(0, 400)
 
   let subtitles: ComposeSpec['subtitles']
   let srt: string | null = null
@@ -1848,12 +2176,20 @@ async function runComposeCutNode(
     srt = toSrt(clampedCues)
   }
 
+  const keepVideoAudio = input.node.config.keepVideoAudio === true
+  const rawClipAudioGain = Number(input.node.config.clipAudioGainDb)
+  const clipAudioGainDb = keepVideoAudio
+    ? Number.isFinite(rawClipAudioGain)
+      ? round2(Math.max(-30, Math.min(-6, rawClipAudioGain)))
+      : -18
+    : undefined
+
   const spec: ComposeSpec = {
     width,
     height,
     fps: 24,
     clips,
-    transitions: transitionDur > 0 ? { kind: 'fade', durSec: transitionDur } : { kind: 'cut' },
+    transitions: specTransitions,
     ...(grade !== 'none' ? { grade } : {}),
     ...(subtitles ? { subtitles } : {}),
     ...(voice.length > 0 ? { voice } : {}),
@@ -1868,7 +2204,15 @@ async function runComposeCutNode(
     provider: 'compose',
     model: 'ffmpeg',
     op: 'compose',
-    request: { resolution, subtitles: subtitlesMode, clipCount: clips.length, grade, seamTrimSec },
+    request: {
+      resolution,
+      subtitles: subtitlesMode,
+      clipCount: clips.length,
+      grade,
+      seamTrimSec,
+      transition: transitionMode,
+      keepVideoAudio,
+    },
     prompt: null,
     estCredits: 0n,
   })
@@ -1885,6 +2229,38 @@ async function runComposeCutNode(
     }
     for (const [name, content] of Object.entries(texts)) {
       await writeFile(join(inDir, name), content)
+    }
+    if (keepVideoAudio) {
+      for (let i = 0; i < clips.length; i++) {
+        const clip = clips[i]!
+        const known = clipKnownHasAudio[i]
+        if (typeof known === 'boolean') {
+          if (known) clip.hasAudio = true
+          continue
+        }
+        try {
+          const probed = await runner.run(jobId, { op: 'probe', file: clip.file }, signal)
+          const streams = Array.isArray(
+            (probed.stdoutJson as { streams?: unknown } | undefined)?.streams,
+          )
+            ? (probed.stdoutJson as { streams: Array<{ codec_type?: unknown }> }).streams
+            : []
+          if (streams.some((s) => s?.codec_type === 'audio')) {
+            clip.hasAudio = true
+          }
+        } catch (err) {
+          if (
+            signal.aborted ||
+            err instanceof LeaseLostError ||
+            (err instanceof Error && err.name === 'AbortError')
+          ) {
+            throw err
+          }
+        }
+      }
+      if (clips.some((c) => c.hasAudio === true) && clipAudioGainDb !== undefined) {
+        spec.clipAudioGainDb = clipAudioGainDb
+      }
     }
     const out = await runner.run(jobId, { op: 'compose', spec }, signal)
     const film = out.outputs.find((o) => o.name === 'final.mp4')
@@ -1944,6 +2320,8 @@ async function runComposeCutNode(
         subtitles: subtitlesMode,
         grade,
         seamTrimSec,
+        transition: transitionMode,
+        keepVideoAudio,
         durationMs: Math.round(expectedSec * 1000),
       },
     }
@@ -2833,6 +3211,7 @@ async function dispatchWorkflowNode(
     projectAspect,
     projectSettings,
     nodes: ctx.nodes,
+    edges: ctx.edges,
     inputs,
   })
 }

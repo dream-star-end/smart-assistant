@@ -73,7 +73,7 @@ function validate(cues: SubtitleCue[]): SubtitleCue[] {
   })
 }
 
-/** Fixed house style: white text, thin dark outline, bottom centre, Noto Sans CJK SC. */
+/** Fixed house style: white text, crisp dark outline, soft shadow, bottom centre, Noto Sans CJK SC. */
 export function toAss(
   cues: SubtitleCue[],
   width: number,
@@ -81,8 +81,12 @@ export function toAss(
   polish?: { title?: string; duration: number },
 ): string {
   const list = validate(cues)
-  const fontSize = Math.round(polish ? Math.min(height * 0.067, width * 0.062) : height * 0.045)
-  const marginV = Math.round(height * (polish ? 0.095 : 0.06))
+  const fontSize = Math.round(
+    polish ? Math.min(height * 0.067, width * 0.062) : Math.min(height * 0.045, width * 0.046),
+  )
+  const marginV = Math.round(height * (polish ? 0.095 : 0.075))
+  const outlineColour = polish ? '&H64000000' : '&H14000000'
+  const styleMetrics = polish ? '-1,0,0,0,100,100,1,0,1,3,2' : '-1,0,0,0,100,100,0,0,1,3,1'
   const head = [
     '[Script Info]',
     'ScriptType: v4.00+',
@@ -93,7 +97,7 @@ export function toAss(
     '',
     '[V4+ Styles]',
     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-    `Style: Default,Noto Sans CJK SC,${fontSize},&H00FFFFFF,&H00FFFFFF,&H64000000,&H80000000,${polish ? '-1,0,0,0,100,100,1,0,1,3,2' : '0,0,0,0,100,100,0,0,1,2,0'},2,60,60,${marginV},1`,
+    `Style: Default,Noto Sans CJK SC,${fontSize},&H00FFFFFF,&H00FFFFFF,${outlineColour},&H80000000,${styleMetrics},2,60,60,${marginV},1`,
     '',
     '[Events]',
     'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
