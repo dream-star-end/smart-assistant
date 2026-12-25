@@ -18,12 +18,17 @@ import {
   tarjanScc,
 } from '../arch-health-snapshot.js'
 import {
+  DEFAULT_EXCLUDED_PATH_RULES,
+  type DispatchDecision,
+  type ExcludedPathRule,
   ITEM_COOLDOWN_MS,
   createEmptyCooldownLedger,
   isItemInCooldown,
+  matchExcludedPathRule,
   planGardeningDispatch,
   readGovernorState,
   recordGardeningFailure,
+  runGardeningDispatchCli,
 } from '../run-gardening-dispatch.js'
 import { diffBaselineJson, verifyMicroPrBounds } from '../verify-micro-pr-bounds.js'
 
@@ -139,7 +144,10 @@ describe('1. arch-health-snapshot: magnetScore, graceful baselines, and debt ran
 
       const categories = new Set(snapshot.prioritizedDebtQueue.map((i) => i.category))
       for (const expected of ['r2-export-star', 'wheel-consolidation', 'r3-env', 'dead-code']) {
-        assert.ok(categories.has(expected as PrioritizedDebtItem['category']), `missing ${expected}`)
+        assert.ok(
+          categories.has(expected as PrioritizedDebtItem['category']),
+          `missing ${expected}`,
+        )
       }
 
       // Verify strict descending order by priorityScore (= magnetScore * ttlUrgency)
@@ -245,7 +253,9 @@ describe('2. verify-micro-pr-bounds: >300L, >5 files, raised/flat baseline, test
       baselineDeltas: [shrunkBaseline],
     })
     assert.equal(sevenNonMechanicalWheel.ok, false)
-    assert.ok(sevenNonMechanicalWheel.violations.some((v) => v.code === 'NON_MECHANICAL_WHEEL_EDIT'))
+    assert.ok(
+      sevenNonMechanicalWheel.violations.some((v) => v.code === 'NON_MECHANICAL_WHEEL_EDIT'),
+    )
 
     const nineMechanicalWheel = verifyMicroPrBounds({
       category: 'wheel-consolidation',
@@ -350,7 +360,10 @@ describe('3. run-gardening-dispatch: 14d isolated cooldown (no collective freeze
       dispatchAtDay7.selected.map((s) => s.itemKey),
       [sampleQueue[1]!.itemKey, sampleQueue[2]!.itemKey, sampleQueue[3]!.itemKey],
     )
-    assert.match(dispatchAtDay7.selected[0]!.ocv5TicketCommand, /^oc-task ticket create --project-id OCV5/)
+    assert.match(
+      dispatchAtDay7.selected[0]!.ocv5TicketCommand,
+      /^oc-task ticket create --project-id OCV5/,
+    )
 
     // After 14 days + 1s, item 'a' cooldown expires and re-enters #1 slot
     const after14d = new Date(t0.getTime() + ITEM_COOLDOWN_MS + 1000)
@@ -493,5 +506,253 @@ describe('4. check-cron-liveness & 4-beat cadence template verification', () => 
       assert.ok(!job.id.startsWith('remind-'), `zombie reminder left in template: ${job.id}`)
     }
     assert.ok(!raw.includes('agent:main:webchat:dm:webmuqjhduqb0ifd9'), 'OCV5-308 watchdog removed')
+  })
+})
+
+describe('5. run-gardening-dispatch: default path exclusions, custom rules & CLI overrides', () => {
+  function makeDebtItem(
+    file: string,
+    rank: number,
+    category: PrioritizedDebtItem['category'] = 'strangler-extract',
+  ): PrioritizedDebtItem {
+    return {
+      rank,
+      itemKey: `${category}:${file}`,
+      category,
+      file,
+      loc: 800,
+      touches60d: 30,
+      touches14d: 5,
+      debtWeight: 40,
+      magnetScore: Math.max(100, 10_000 - rank * 100),
+      ttlUrgency: 1.3,
+      priorityScore: Math.max(130, (10_000 - rank * 100) * 1.3),
+      targetBaseline: 'arch/violations-baseline.json',
+      autonomyTier: 'L3-auto',
+      details: 'synthetic test candidate',
+      suggestedAction: `Refactor ${file} safely.`,
+    }
+  }
+
+  test('matchExcludedPathRule blocks billing/UI/auth/migrations/generated/gates and normalizes slashes & ./ prefix', () => {
+    const blockedCases: Array<[string, string]> = [
+      ['packages/commercial/src/billing/remoteDriverTurnBilling.ts', 'billing-payment-wallet'],
+      ['packages/commercial/src/site-pay/repo.ts', 'billing-payment-wallet'],
+      ['packages/commercial/src/wallet/ledger.ts', 'billing-payment-wallet'],
+      ['packages/web-react/src/components/chat/cards.tsx', 'existing-web-ui'],
+      ['packages/web-react/src/components/chat/ProcessDisclosure.tsx', 'existing-web-ui'],
+      ['packages/web-react/src/pages/WorkspacePage.tsx', 'existing-web-ui'],
+      ['packages/web-react/src/admin/pages/sitePay/index.tsx', 'existing-web-ui'],
+      ['packages/commercial/src/auth/tokenService.ts', 'auth-crypto-secret'],
+      ['packages/kernel/src/crypto/hmac.ts', 'auth-crypto-secret'],
+      ['packages/commercial/src/db/migrations/0230_init.sql', 'db-migrations'],
+      ['packages/gateway/src/engine/generated/antigravityNativeSchema.ts', 'generated-artifacts'],
+      ['scripts/check-architecture.ts', 'governance-deploy-scripts'],
+      ['scripts/deploy-v5-selfhost.sh', 'governance-deploy-scripts'],
+      ['scripts/harness-gate/governor.ts', 'governance-deploy-scripts'],
+      ['.github/workflows/v5-ci.yml', 'github-config'],
+      ['arch/modules.json', 'arch-config'],
+      ['.\\packages\\web-react\\src\\components\\chat\\cards.tsx', 'existing-web-ui'],
+      ['./.github/file-size-baseline.json', 'github-config'],
+    ]
+
+    for (const [filePath, expectedRuleId] of blockedCases) {
+      const hit = matchExcludedPathRule(filePath, DEFAULT_EXCLUDED_PATH_RULES)
+      assert.ok(hit, `expected ${filePath} to match an excluded path rule`)
+      assert.equal(hit.id, expectedRuleId, `unexpected rule id for ${filePath}`)
+    }
+
+    const allowedPaths = [
+      'packages/protocol/src/index.ts',
+      'packages/commercial/src/agent-sandbox/v3supervisor.ts',
+      'packages/gateway/src/server.ts',
+      'packages/web-react/src/hooks/useChatSocket.ts',
+      'scripts/gardening/arch-health-snapshot.ts',
+    ]
+    for (const filePath of allowedPaths) {
+      assert.equal(
+        matchExcludedPathRule(filePath, DEFAULT_EXCLUDED_PATH_RULES),
+        null,
+        `expected ${filePath} to be allowed`,
+      )
+    }
+  })
+
+  test('planGardeningDispatch filters excluded paths into excludedByPathPolicy and selects allowed candidates', () => {
+    const t0 = new Date('2026-12-25T09:00:00Z')
+    const ledger = createEmptyCooldownLedger(t0)
+
+    const queue: PrioritizedDebtItem[] = [
+      makeDebtItem('packages/web-react/src/components/chat/cards.tsx', 1),
+      makeDebtItem('packages/web-react/src/components/chat/ProcessDisclosure.tsx', 2),
+      makeDebtItem('packages/commercial/src/billing/remoteDriverTurnBilling.ts', 3),
+      makeDebtItem('packages/commercial/src/auth/jwtVerifier.ts', 4),
+      makeDebtItem('packages/commercial/src/db/migrations/0240_add_idx.sql', 5),
+      makeDebtItem('packages/gateway/src/engine/generated/antigravityNativeSchema.ts', 6),
+      makeDebtItem('scripts/check-ui-hard-gates.ts', 7),
+      makeDebtItem('packages/protocol/src/index.ts', 8, 'r2-export-star'),
+      makeDebtItem('packages/commercial/src/agent-sandbox/v3supervisor.ts', 9, 'r3-env'),
+    ]
+
+    const decision = planGardeningDispatch({
+      snapshot: { prioritizedDebtQueue: queue },
+      ledger,
+      governorMode: 'autonomous',
+      limit: 3,
+      dryRun: true,
+      now: t0,
+    })
+
+    assert.equal(decision.status, 'dispatched')
+    assert.deepEqual(
+      decision.selected.map((s) => s.file),
+      ['packages/protocol/src/index.ts', 'packages/commercial/src/agent-sandbox/v3supervisor.ts'],
+    )
+    assert.deepEqual(
+      decision.excludedByPathPolicy.map((e) => ({ file: e.file, rule: e.rule })),
+      [
+        { file: 'packages/web-react/src/components/chat/cards.tsx', rule: 'existing-web-ui' },
+        {
+          file: 'packages/web-react/src/components/chat/ProcessDisclosure.tsx',
+          rule: 'existing-web-ui',
+        },
+        {
+          file: 'packages/commercial/src/billing/remoteDriverTurnBilling.ts',
+          rule: 'billing-payment-wallet',
+        },
+        { file: 'packages/commercial/src/auth/jwtVerifier.ts', rule: 'auth-crypto-secret' },
+        {
+          file: 'packages/commercial/src/db/migrations/0240_add_idx.sql',
+          rule: 'db-migrations',
+        },
+        {
+          file: 'packages/gateway/src/engine/generated/antigravityNativeSchema.ts',
+          rule: 'generated-artifacts',
+        },
+        { file: 'scripts/check-ui-hard-gates.ts', rule: 'governance-deploy-scripts' },
+      ],
+    )
+    for (const entry of decision.excludedByPathPolicy) {
+      assert.ok(entry.itemKey.endsWith(entry.file))
+      assert.ok(entry.reason.length > 0)
+    }
+
+    // When only excluded items exist, no_eligible_items preserves excludedByPathPolicy and explains why
+    const onlyExcluded = planGardeningDispatch({
+      snapshot: { prioritizedDebtQueue: queue.slice(0, 3) },
+      ledger,
+      governorMode: 'autonomous',
+      now: t0,
+    })
+    assert.equal(onlyExcluded.status, 'no_eligible_items')
+    assert.equal(onlyExcluded.selected.length, 0)
+    assert.equal(onlyExcluded.excludedByPathPolicy.length, 3)
+    assert.match(onlyExcluded.reason ?? '', /excluded by path policy \(3\)/)
+  })
+
+  test('supports custom excludedPathRules, repeatable --exclude-prefix, and --include-excluded CLI override', async () => {
+    const t0 = new Date('2026-12-25T09:00:00Z')
+    const ledger = createEmptyCooldownLedger(t0)
+    const queue: PrioritizedDebtItem[] = [
+      makeDebtItem('packages/protocol/src/index.ts', 1, 'r2-export-star'),
+      makeDebtItem('packages/commercial/src/billing/remoteDriverTurnBilling.ts', 2),
+      makeDebtItem('packages/commercial/src/agent-sandbox/v3supervisor.ts', 3, 'r3-env'),
+    ]
+
+    // 1) Custom excludedPathRules override
+    const customRules: ExcludedPathRule[] = [
+      {
+        id: 'freeze-protocol',
+        pattern: /^packages\/protocol\//,
+        reason: 'Protocol freeze during wire migration.',
+      },
+    ]
+    const customRes = planGardeningDispatch({
+      snapshot: { prioritizedDebtQueue: queue },
+      ledger,
+      governorMode: 'autonomous',
+      excludedPathRules: customRules,
+      now: t0,
+    })
+    assert.deepEqual(
+      customRes.excludedByPathPolicy.map((e) => ({ file: e.file, rule: e.rule })),
+      [{ file: 'packages/protocol/src/index.ts', rule: 'freeze-protocol' }],
+    )
+    assert.deepEqual(
+      customRes.selected.map((s) => s.file),
+      [
+        'packages/commercial/src/billing/remoteDriverTurnBilling.ts',
+        'packages/commercial/src/agent-sandbox/v3supervisor.ts',
+      ],
+    )
+
+    // 2) CLI repeatable --exclude-prefix + --include-excluded via runGardeningDispatchCli
+    const tmp = await mkdtemp(path.join(tmpdir(), 'gardening-dispatch-cli-'))
+    try {
+      const healthFile = path.join(tmp, 'arch-health.json')
+      const govFile = path.join(tmp, 'mode.json')
+      const cooldownFile = path.join(tmp, 'cooldown.json')
+      await writeFile(healthFile, JSON.stringify({ prioritizedDebtQueue: queue }))
+      await writeFile(govFile, JSON.stringify({ mode: 'autonomous', breakerTripped: false }))
+
+      let captured = ''
+      const withPrefixes = (await runGardeningDispatchCli(
+        [
+          '--health',
+          healthFile,
+          '--governor-mode',
+          govFile,
+          '--cooldown',
+          cooldownFile,
+          '--dry-run',
+          '--exclude-prefix',
+          'packages/protocol/',
+          '--exclude-prefix',
+          './packages\\commercial\\src\\agent-sandbox',
+        ],
+        (s) => {
+          captured += s
+        },
+      )) as DispatchDecision
+
+      assert.equal(withPrefixes.status, 'no_eligible_items')
+      assert.equal(withPrefixes.selected.length, 0)
+      assert.deepEqual(
+        withPrefixes.excludedByPathPolicy.map((e) => e.rule),
+        [
+          'exclude-prefix:packages/protocol/',
+          'billing-payment-wallet',
+          'exclude-prefix:packages/commercial/src/agent-sandbox',
+        ],
+      )
+      assert.equal(JSON.parse(captured).excludedByPathPolicy.length, 3)
+
+      const withIncludeOverride = (await runGardeningDispatchCli(
+        [
+          '--health',
+          healthFile,
+          '--governor-mode',
+          govFile,
+          '--cooldown',
+          cooldownFile,
+          '--dry-run',
+          '--include-excluded',
+        ],
+        () => {},
+      )) as DispatchDecision
+
+      assert.equal(withIncludeOverride.status, 'dispatched')
+      assert.equal(withIncludeOverride.excludedByPathPolicy.length, 0)
+      assert.deepEqual(
+        withIncludeOverride.selected.map((s) => s.file),
+        [
+          'packages/protocol/src/index.ts',
+          'packages/commercial/src/billing/remoteDriverTurnBilling.ts',
+          'packages/commercial/src/agent-sandbox/v3supervisor.ts',
+        ],
+      )
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
   })
 })
