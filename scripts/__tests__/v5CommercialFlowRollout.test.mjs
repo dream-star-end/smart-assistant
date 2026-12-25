@@ -79,6 +79,102 @@ rejected()
   ok(result)
 })
 
+test('Studio: OCV5-1607 seals a single tool commit and every other Git object', () => {
+  const result = spawnSync('python3', ['-I', '-B', '-c', String.raw`
+import contextlib, hashlib, io, os, runpy, subprocess, tempfile
+from pathlib import Path
+
+m = runpy.run_path("scripts/lib/v5-commercial-flow-scope.py")
+check = m["verify_release"]
+g = check.__globals__
+assert m["SNAPSHOT"] == "5cfecac28a195ce30e4d024ea5f50198d8412009"
+assert m["SNAPSHOT_TREE"] == "e4eea737b97f88bfd9ca504e3342be3802571cf3"
+assert m["SNAPSHOT_DIGEST"] == "b1e9d34d6a36ba675cd1e037a8322b149d5682e6d8a5d8ab5b336f15abdebe7f"
+allowed = {"scripts/lib/v5-commercial-migration-prepare.py",
+           "scripts/__tests__/v5-commercial-migration-prepare.test.sh",
+           "docs/V5_DEV_PLAYBOOK.md", "scripts/lib/v5-commercial-flow-scope.py",
+           "scripts/__tests__/v5CommercialFlowRollout.test.mjs"}
+assert m["SCOPE_FILES"] == allowed
+assert m["LEGACY_COMMITS"] == {"88944170f91a597829c5fe20492fb9f1f2de37e7",
+                               "bdb132f563ce4d6366e69e6aa08edea7b0734f7d"}
+legacy = []
+g["verify"] = legacy.append
+for sha in sorted(m["LEGACY_COMMITS"]):
+    check(sha)
+assert legacy == sorted(m["LEGACY_COMMITS"])
+
+def reject(sha):
+    try:
+        check(sha)
+    except ValueError:
+        return
+    raise AssertionError("accepted unexpected release " + sha)
+
+def git(*args, data=None):
+    return subprocess.check_output(["git", "--no-replace-objects", *args], input=data).strip().decode()
+
+with tempfile.TemporaryDirectory() as tmp:
+    os.chdir(tmp)
+    git("init", "-q")
+    git("config", "user.name", "Isolated fixture")
+    git("config", "user.email", "fixture@example.invalid")
+    git("config", "commit.gpgsign", "false")
+    old = git("hash-object", "-w", "--stdin", data=b"original")
+    new = git("hash-object", "-w", "--stdin", data=b"revision")
+    business = {"package.json", "packages/commercial/src/flow/hub.ts",
+                "scripts/lib/v5-commercial-flow-fence.py", "packages/web-react/src/AppShellGate.tsx"}
+    def stage(name, oid, mode="100644"):
+        git("update-index", "--add", "--cacheinfo", mode, oid, name)
+    def commit(tree, *parents):
+        flags = [v for sha in parents for v in ("-p", sha)]
+        return git("commit-tree", tree, *flags, "-m", "offline")
+    for name in sorted(allowed | business):
+        stage(name, old)
+    original = git("write-tree")
+    base = commit(original)
+    g["SNAPSHOT"], g["SNAPSHOT_TREE"] = base, original
+    frozen = b"".join(name.encode()+b"\0"+b"100644 blob "+old.encode()+b"\0" for name in sorted(business))
+    g["SNAPSHOT_DIGEST"] = hashlib.sha256(frozen).hexdigest()
+    for name in allowed:
+        stage(name, new)
+    tree = git("write-tree")
+    good = commit(tree, base)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        check(good)
+    assert out.getvalue() == f"studio scope: base={base} head={good} paths=5 unchanged-manifest={g['SNAPSHOT_DIGEST']}\n"
+    git("tag", "-a", "not-a-commit", "-m", "fixture", good)
+    reject(git("rev-parse", "not-a-commit"))
+    reject(base)
+    reject(commit(original, base))
+    reject(commit(tree, good))
+    reject(commit(tree, base, good))
+    reject(commit(tree))
+    for name in sorted(business | {"new\nfile", "packages/commercial/flow-bridge/flow_bridge.py"}):
+        git("read-tree", tree)
+        stage(name, new)
+        reject(commit(git("write-tree"), base))
+    for name in sorted(allowed):
+        for mode in ("120000", "100755"):
+            git("read-tree", tree)
+            stage(name, new, mode)
+            reject(commit(git("write-tree"), base))
+        git("read-tree", tree)
+        git("update-index", "--force-remove", "--", name)
+        reject(commit(git("write-tree"), base))
+        git("read-tree", tree)
+        stage(name, old)
+        reject(commit(git("write-tree"), base))
+    for key in ("SNAPSHOT_TREE", "SNAPSHOT_DIGEST"):
+        saved = g[key]
+        g[key] = "0" * len(saved)
+        reject(good)
+        g[key] = saved
+    assert legacy == sorted(m["LEGACY_COMMITS"])
+`], {cwd:root, env, encoding:'utf8', timeout:30000})
+  ok(result)
+})
+
 test('Studio: construction and backup gate precede activation; loss of ownership is not generic failure', () => {
   const result=run(['-euc',String.raw`
 source "$1"

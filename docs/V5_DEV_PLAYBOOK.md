@@ -788,6 +788,19 @@ finalize/abort/recover 等写 lane 的统一硬门；目标 rollback/canary rele
    保留 `/run/openclaude-v5/flow-bridge-preflight.json`，不要手工重启、清除标记或重放。
    回退不逆向删库，旧业务可使用新表约束。验收 active/live、Egress、桥收据、队列与账务后再 finish。
 
+#### OCV5-1607 工坊与回访首屏（第二个封存快照，仍用上述联合流程）
+
+- 业务提交固定为 `5cfecac28a195ce30e4d024ea5f50198d8412009`（tree
+  `e4eea737b97f88bfd9ca504e3342be3802571cf3`）。只接受直接以此为唯一父提交的受保护工具合入；
+  必须且只能更改 `scripts/lib/v5-commercial-flow-scope.py`、`scripts/__tests__/v5CommercialFlowRollout.test.mjs`
+  、`scripts/lib/v5-commercial-migration-prepare.py`、`scripts/__tests__/v5-commercial-migration-prepare.test.sh`
+  和本文这五个既有普通文件。其余 14946 个文件的名称、模式、类型和 Git 对象清单 SHA-256
+  为 `b1e9d34d6a36ba675cd1e037a8322b149d5682e6d8a5d8ab5b336f15abdebe7f`。在 PR head 和合入后
+  仍分别执行上述 verify；不可将业务提交本身、树相同的后续提交或已漂移的主干用作候选。
+- 原 1596 的已审 PR head 及合入提交仍走原 20 文件校验，不是本次候选。前任、桥四文件、
+  签名、队列、回退及验收标准不变。仅当生产仍为原前任且指定迁移已应用、395 项和原备份复核无误才发车。
+  本批只能复验既有迁移，不能在缺失时补做；不重放旧队列或切流。
+
 #### OCV5-1453 一次性桌面兼容版（不适用于常规升级）
 
 生产 `0652508cb` 的 Docker 写入依赖旧唯一索引。不能直接运行

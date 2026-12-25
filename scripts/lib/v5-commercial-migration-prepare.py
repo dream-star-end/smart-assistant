@@ -253,6 +253,12 @@ def execute(candidate, source, predecessor, slot, revision, deploy_id, nonce, la
     ready()
     status = run_cli(candidate, fence, dry=True)
     require(status in ('dry-run', 'already-applied'), 'unexpected preflight status')
+    # OCV5-1607 is verification-only. Only the original rollout commit
+    # was approved for an apply, even if the pre-lease check went stale.
+    if source != '88944170f91a597829c5fe20492fb9f1f2de37e7':
+        require(status == 'already-applied'
+                and sql_read('SELECT count(*) FROM public.schema_migrations') == '395',
+                'expected the existing migration and 395 entries; cannot apply')
     digest = None
     if status == 'dry-run':
         ready()
