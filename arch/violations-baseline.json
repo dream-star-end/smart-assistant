@@ -18,7 +18,7 @@
   "R2-export-star|packages/gateway/src/index.ts|-": 31,
   "R2-export-star|packages/gateway/src/remotePool/index.ts|-": 9,
   "R2-export-star|packages/gateway/src/taskboard/db/index.ts|-": 14,
-  "R2-export-star|packages/protocol/src/index.ts|-": 42,
+  "R2-export-star|packages/protocol/src/index.ts|-": 36,
   "R2-export-star|packages/protocol/src/remotePool/index.ts|-": 4,
   "R2-same-layer|packages/channels/wechat/src/manager.ts|storage": 1,
   "R2-same-layer|packages/channels/wechat/src/pairing.ts|storage": 1,
