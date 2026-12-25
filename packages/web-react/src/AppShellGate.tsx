@@ -9,6 +9,9 @@ import { useSiteReferralAndSsoAuth } from "./hooks/useSiteReferralAndSsoAuth";
 import { useTheme } from "./hooks/useTheme";
 import { useVisualViewportVars } from "./hooks/useVisualViewportVars";
 import { api } from "./lib/api";
+import { hasAuthHint } from "./lib/authHint";
+import { readNetworkInformation, shouldPrefetchCenters } from "./lib/prefetchPolicy";
+import { parseSessionPath } from "./lib/sessionPath";
 import { isRunningInDesktopApp } from "./lib/desktopClientDetect";
 import { isStudioPath } from "./lib/studio/path";
 import type { PublicConfig } from "./lib/types";
@@ -223,6 +226,22 @@ function AppShellGateInner() {
     requestReset,
     confirmReset,
   } = authState;
+
+  // A returning session deep link needs the workspace after refresh + /me.
+  // Overlap static code loading only: the boot/account gates still own the mount.
+  useEffect(() => {
+    if (!booting || !routingEnabled || !parseSessionPath(pathname)) return;
+    if (!hasAuthHint({ failOpen: false }) || !shouldPrefetchCenters(readNetworkInformation())) return;
+    // Do not compete with /refresh on a first, uncontrolled navigation. A
+    // service worker may claim the page *after* navigation, so controller
+    // alone is not evidence that it handled this particular document.
+    const nav = performance.getEntriesByType?.("navigation")[0] as PerformanceNavigationTiming | undefined;
+    if (!nav?.workerStart) return;
+    // Let the initial refresh take its turn first. A rejected load is
+    // cleared by createRetryableLazy and can be retried on real render.
+    const timer = window.setTimeout(() => void AuthenticatedWorkspace.preload().catch(() => {}), 0);
+    return () => window.clearTimeout(timer);
+  }, [booting, pathname, routingEnabled]);
 
   // 进入登录页（view=app 且未认证）时拉公开配置：决定 AuthGate 是否渲染真 Turnstile
   // widget。失败采用 1s -> 2s -> 3s 退避重试最多 3 次，超限后外显 publicCfgError；停在首页（home）/demo/已登录均不拉。

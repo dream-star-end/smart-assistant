@@ -17,11 +17,7 @@ import {
   type TutorialWorkId,
 } from '../lib/tutorialHref'
 
-/** `/s/<id>` → 会话 id（形态对齐后端 peer.id 约束 `[A-Za-z0-9_-]`；不匹配返回 null）。 */
-export function parseSessionPath(pathname: string): string | null {
-  const m = /^\/s\/([A-Za-z0-9_-]{1,64})$/.exec(pathname)
-  return m ? m[1] : null
-}
+export { parseSessionPath } from '../lib/sessionPath'
 
 /** 工作区视图：对话主区 vs 任务面板全屏主区 vs 项目主页 vs 站点工作区 vs 资料库 vs 专家 vs 插件/技能 vs 自动化 vs 记忆 vs 组织。 */
 export type WorkspaceView =
