@@ -15,7 +15,8 @@
  *
  * Usage:
  *   npx tsx scripts/gardening/run-gardening-dispatch.ts --health <arch-health.json>
- *     [--cooldown <cooldown.json>] [--governor-mode <mode.json>] [--limit 3] [--dry-run] [--out <dispatch.json>]
+ *     [--cooldown <cooldown.json>] [--governor-mode <mode.json>] [--limit 3] [--dry-run]
+ *     [--exclude-prefix <prefix>]... [--include-excluded] [--out <dispatch.json>]
  *   npx tsx scripts/gardening/run-gardening-dispatch.ts --cooldown <cooldown.json>
  *     --record-failure <itemKey> --reason "<msg>" [--production-rollback]
  */
@@ -24,7 +25,11 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { asRecord, atomicWriteJson, errMsg, isRecord } from '../../packages/kernel/src/index.js'
-import type { ArchHealthSnapshot, DebtCategory, PrioritizedDebtItem } from './arch-health-snapshot.js'
+import type {
+  ArchHealthSnapshot,
+  DebtCategory,
+  PrioritizedDebtItem,
+} from './arch-health-snapshot.js'
 import {
   MAX_NET_LOC,
   MAX_STANDARD_FILES,
@@ -84,6 +89,100 @@ export interface GardeningTaskSpec {
   verificationCommands: string[]
 }
 
+export interface ExcludedPathRule {
+  id: string
+  pattern: RegExp
+  reason: string
+}
+
+export interface ExcludedByPathPolicyEntry {
+  itemKey: string
+  file: string
+  rule: string
+  reason: string
+}
+
+export const DEFAULT_EXCLUDED_PATH_RULES: readonly ExcludedPathRule[] = [
+  {
+    id: 'billing-payment-wallet',
+    pattern: /(?:^|\/)(?:billing|site-pay|wallet)\//,
+    reason: 'Billing, payment, and wallet paths require human review (redline).',
+  },
+  {
+    id: 'auth-crypto-secret',
+    pattern: /(?:^|\/)(?:auth|crypto)\//,
+    reason: 'Authentication, cryptography, and secret paths require human review (redline).',
+  },
+  {
+    id: 'db-migrations',
+    pattern: /(?:^|\/)migrations\//,
+    reason: 'Database migration directories are excluded from autonomous gardening.',
+  },
+  {
+    id: 'existing-web-ui',
+    pattern: /^packages\/web-react\/src\/(?:components|pages|admin\/pages)\//,
+    reason: 'Existing frontend UI components and pages are excluded from autonomous GC.',
+  },
+  {
+    id: 'generated-artifacts',
+    pattern: /(?:^|\/)generated\//,
+    reason: 'Auto-generated files must not be edited directly by gardening micro-PRs.',
+  },
+  {
+    id: 'governance-deploy-scripts',
+    pattern: /^scripts\/(?:check-|deploy-|harness-gate\/)/,
+    reason: 'Governance gate, deploy, and harness-gate scripts are protected.',
+  },
+  {
+    id: 'github-config',
+    pattern: /^\.github\//,
+    reason: 'GitHub workflows and repository baselines/configs are protected.',
+  },
+  {
+    id: 'arch-config',
+    pattern: /^arch\//,
+    reason: 'Architecture governance configs and baselines are protected.',
+  },
+]
+
+export function normalizeDispatchFilePath(filePath: string): string {
+  return filePath.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')
+}
+
+export function matchExcludedPathRule(
+  filePath: string,
+  rules: readonly ExcludedPathRule[] = DEFAULT_EXCLUDED_PATH_RULES,
+): ExcludedPathRule | null {
+  const normalized = normalizeDispatchFilePath(filePath)
+  for (const rule of rules) {
+    if (rule.pattern.global || rule.pattern.sticky) {
+      rule.pattern.lastIndex = 0
+    }
+    if (rule.pattern.test(normalized)) {
+      return rule
+    }
+  }
+  return null
+}
+
+function escapeRegExp(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+export function buildExcludePrefixRules(prefixes: readonly string[]): ExcludedPathRule[] {
+  const out: ExcludedPathRule[] = []
+  for (const raw of prefixes) {
+    const normalized = normalizeDispatchFilePath(raw.trim())
+    if (!normalized) continue
+    out.push({
+      id: `exclude-prefix:${normalized}`,
+      pattern: new RegExp(`^${escapeRegExp(normalized)}`),
+      reason: `Excluded by --exclude-prefix ${normalized}`,
+    })
+  }
+  return out
+}
+
 export interface DispatchDecision {
   schemaVersion: 1
   generatedAt: string
@@ -93,6 +192,7 @@ export interface DispatchDecision {
   reason?: string
   recentProductionRollbacks7d: number
   activeCooldownKeys: string[]
+  excludedByPathPolicy: ExcludedByPathPolicyEntry[]
   selected: GardeningTaskSpec[]
 }
 
@@ -274,6 +374,9 @@ export function planGardeningDispatch(args: {
   limit?: number
   dryRun?: boolean
   now?: Date
+  excludedPathRules?: readonly ExcludedPathRule[]
+  excludePrefixes?: readonly string[]
+  includeExcluded?: boolean
 }): DispatchDecision {
   const now = args.now ?? new Date()
   const dryRun = args.dryRun ?? false
@@ -294,6 +397,7 @@ export function planGardeningDispatch(args: {
       reason: 'Host governor mode is emergency_stop; skipping autonomous gardening dispatch.',
       recentProductionRollbacks7d: recentRollbacks,
       activeCooldownKeys,
+      excludedByPathPolicy: [],
       selected: [],
     }
   }
@@ -308,14 +412,36 @@ export function planGardeningDispatch(args: {
       reason: `Global circuit breaker active (${recentRollbacks} production rollbacks in last 7d >= ${GLOBAL_BREAKER_ROLLBACK_THRESHOLD}).`,
       recentProductionRollbacks7d: recentRollbacks,
       activeCooldownKeys,
+      excludedByPathPolicy: [],
       selected: [],
     }
   }
 
-  const eligible = args.snapshot.prioritizedDebtQueue.filter(
-    (item) =>
-      item.autonomyTier === 'L3-auto' && !isItemInCooldown(args.ledger, item.itemKey, now),
-  )
+  const baseRules = args.excludedPathRules ?? DEFAULT_EXCLUDED_PATH_RULES
+  const prefixRules = args.excludePrefixes ? buildExcludePrefixRules(args.excludePrefixes) : []
+  const effectiveRules = prefixRules.length > 0 ? [...baseRules, ...prefixRules] : baseRules
+  const includeExcluded = args.includeExcluded === true
+
+  const excludedByPathPolicy: ExcludedByPathPolicyEntry[] = []
+  const eligible: PrioritizedDebtItem[] = []
+
+  for (const item of args.snapshot.prioritizedDebtQueue) {
+    if (item.autonomyTier !== 'L3-auto') continue
+    if (!includeExcluded) {
+      const matchedRule = matchExcludedPathRule(item.file, effectiveRules)
+      if (matchedRule) {
+        excludedByPathPolicy.push({
+          itemKey: item.itemKey,
+          file: item.file,
+          rule: matchedRule.id,
+          reason: matchedRule.reason,
+        })
+        continue
+      }
+    }
+    if (isItemInCooldown(args.ledger, item.itemKey, now)) continue
+    eligible.push(item)
+  }
 
   const picked = eligible.slice(0, limit).map(toTaskSpec)
   if (picked.length === 0) {
@@ -325,9 +451,13 @@ export function planGardeningDispatch(args: {
       dryRun,
       governorMode: args.governorMode,
       status: 'no_eligible_items',
-      reason: 'All candidate debt items are either cooling down or require T2 human merge.',
+      reason:
+        excludedByPathPolicy.length > 0
+          ? `All candidate debt items are cooling down, excluded by path policy (${excludedByPathPolicy.length}), or require T2 human merge.`
+          : 'All candidate debt items are either cooling down or require T2 human merge.',
       recentProductionRollbacks7d: recentRollbacks,
       activeCooldownKeys,
+      excludedByPathPolicy,
       selected: [],
     }
   }
@@ -340,6 +470,7 @@ export function planGardeningDispatch(args: {
     status: 'dispatched',
     recentProductionRollbacks7d: recentRollbacks,
     activeCooldownKeys,
+    excludedByPathPolicy,
     selected: picked,
   }
 }
@@ -371,20 +502,43 @@ async function readJsonOrNull(filePath: string): Promise<unknown | null> {
   }
 }
 
-function readFlag(argv: string[], flag: string): string | undefined {
+function readFlag(argv: readonly string[], flag: string): string | undefined {
   const idx = argv.indexOf(flag)
   return idx >= 0 ? argv[idx + 1] : undefined
 }
 
-async function main(): Promise<void> {
-  const argv = process.argv.slice(2)
+export function readRepeatedFlag(argv: readonly string[], flag: string): string[] {
+  const values: string[] = []
+  const eqPrefix = `${flag}=`
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!
+    if (arg === flag) {
+      const next = argv[i + 1]
+      if (!next || next.startsWith('--')) {
+        throw new Error(`Missing value for ${flag}`)
+      }
+      values.push(next)
+      i++
+    } else if (arg.startsWith(eqPrefix)) {
+      const val = arg.slice(eqPrefix.length)
+      if (!val) throw new Error(`Missing value for ${flag}`)
+      values.push(val)
+    }
+  }
+  return values
+}
+
+export async function runGardeningDispatchCli(
+  argv: readonly string[],
+  writeStdout: (text: string) => void = (text) => {
+    process.stdout.write(text)
+  },
+): Promise<DispatchDecision | CooldownLedger> {
   const nowArg = readFlag(argv, '--now')
   const now = nowArg ? new Date(nowArg) : new Date()
   if (Number.isNaN(now.getTime())) throw new Error(`Invalid --now timestamp: ${nowArg}`)
 
-  const cooldownPath = path.resolve(
-    readFlag(argv, '--cooldown') ?? 'arch/gardening-cooldown.json',
-  )
+  const cooldownPath = path.resolve(readFlag(argv, '--cooldown') ?? 'arch/gardening-cooldown.json')
   const ledger = parseCooldownLedger(await readJsonOrNull(cooldownPath), now)
 
   const recordFailureKey = readFlag(argv, '--record-failure')
@@ -402,8 +556,8 @@ async function main(): Promise<void> {
     if (!argv.includes('--dry-run')) {
       await atomicWriteJson(cooldownPath, updated)
     }
-    process.stdout.write(`${JSON.stringify(updated, null, 2)}\n`)
-    return
+    writeStdout(`${JSON.stringify(updated, null, 2)}\n`)
+    return updated
   }
 
   const healthPath = readFlag(argv, '--health')
@@ -424,6 +578,8 @@ async function main(): Promise<void> {
   const limitArg = readFlag(argv, '--limit')
   const limit = limitArg ? Number.parseInt(limitArg, 10) : DEFAULT_WEEKLY_LIMIT
   const dryRun = argv.includes('--dry-run')
+  const excludePrefixes = readRepeatedFlag(argv, '--exclude-prefix')
+  const includeExcluded = argv.includes('--include-excluded')
 
   const decision = planGardeningDispatch({
     snapshot: { prioritizedDebtQueue: healthRaw.prioritizedDebtQueue as PrioritizedDebtItem[] },
@@ -433,13 +589,20 @@ async function main(): Promise<void> {
     limit,
     dryRun,
     now,
+    excludePrefixes,
+    includeExcluded,
   })
 
   const outPath = readFlag(argv, '--out')
   if (outPath && !dryRun) {
     await atomicWriteJson(path.resolve(outPath), decision)
   }
-  process.stdout.write(`${JSON.stringify(decision, null, 2)}\n`)
+  writeStdout(`${JSON.stringify(decision, null, 2)}\n`)
+  return decision
+}
+
+async function main(): Promise<void> {
+  await runGardeningDispatchCli(process.argv.slice(2))
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
