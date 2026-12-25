@@ -379,6 +379,9 @@ const OC_SURFACES: Record<string, Record<string, Probe>> = {
     wait: scriptProbe('oc-studio.py', ['wait', '--help'], { code: 0, stdout: /--download/ }),
     export: scriptProbe('oc-studio.py', ['export', '--help'], { code: 0, stdout: /--resolution/ }),
     download: scriptProbe('oc-studio.py', ['download', '--help'], { code: 0, stdout: /--filename/ }),
+    analyze: scriptProbe('oc-studio.py', ['analyze', '--help'], { code: 0, stdout: /--buckets/ }),
+    timeline: scriptProbe('oc-studio.py', ['timeline', '--help'], { code: 0, stdout: /get,set/ }),
+    motion: scriptProbe('oc-studio.py', ['motion', '--help'], { code: 0, stdout: /preflight,scaffold,render/ }),
   },
   'oc-site': {
     publish: scriptProbe('oc-site.py', ['publish', '--help'], { code: 0, stdout: /--api/ }),
