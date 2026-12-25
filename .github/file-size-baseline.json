@@ -147,7 +147,7 @@
     "packages/gateway/src/projectAssetCollector.ts": 866,
     "packages/gateway/src/promptQueueCoordinator.ts": 867,
     "packages/gateway/src/remotePool/relay.ts": 1627,
-    "packages/gateway/src/server.ts": 945,
+    "packages/gateway/src/server.ts": 943,
     "packages/gateway/src/sessionLifecycle.ts": 1612,
     "packages/gateway/src/sessionManager.ts": 1134,
     "packages/gateway/src/sessionRepoWorkspace.ts": 986,
