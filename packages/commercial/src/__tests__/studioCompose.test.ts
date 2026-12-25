@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { PassThrough, type Writable } from 'node:stream'
 import { after, describe, test } from 'node:test'
 
+import { analyzeAudioEnvelope } from '../media-studio/compose/analyze.js'
 import { escapeAssText, toAss, toSrt } from '../media-studio/compose/ass.js'
 import {
   COMPOSE_LABEL,
@@ -286,7 +287,7 @@ describe('compose spec → argv (OCV5-588)', () => {
     }
   })
 
-  test('OCV5-1604: clipAudioGainDb preserves native clip audio only for hasAudio clips and keeps INC-20261027 stereo lock', () => {
+  test('OCV5-1604 / OCV5-1606: clipAudioGainDb opens dedicated -vn audio inputs for hasAudio clips (preventing 2GB OOM) and keeps INC-20261027 stereo lock', () => {
     const clips: ComposeSpec['clips'] = [
       { file: 's1.mp4', inSec: 0, outSec: 5, hasAudio: true },
       { file: 's2.mp4', inSec: 0.08, outSec: 5, seam: 'cut', hasAudio: false },
@@ -295,15 +296,23 @@ describe('compose spec → argv (OCV5-588)', () => {
     const voice = [{ file: 'v.mp3', startSec: 0.15 }]
     const music = { file: 'm.mp3', gainDb: -8, duckDb: 12 }
 
-    // Without clipAudioGainDb, no [clipamb] or [i:a:0] is emitted
+    // Without clipAudioGainDb, no [clipamb], no -vn inputs, and no [i:a:0] is emitted
     const disabled = buildCommand({ op: 'compose', spec: base({ clips }) })
     const disabledGraph = disabled.argv[disabled.argv.indexOf('-filter_complex') + 1]!
     assert.doesNotMatch(disabledGraph, /\[clipamb\]/)
     assert.doesNotMatch(disabledGraph, /\[0:a:0\]/)
+    assert.equal(disabled.argv.includes('-vn'), false)
     assert.ok(disabled.argv.includes('-an'))
 
-    // Across all audio combinations, clip audio mixes cleanly and pins fltp 48 kHz stereo [aout]
-    for (const extra of [{}, { voice }, { music }, { voice, music }]) {
+    // Across all audio combinations, clip audio uses dedicated -vn inputs (idx >= clips.length),
+    // never shares video inputs [0..2], and pins fltp 48 kHz stereo [aout]
+    const cases: Array<{ extra: Partial<ComposeSpec>; expectedIdx: [number, number] }> = [
+      { extra: {}, expectedIdx: [3, 4] },
+      { extra: { voice }, expectedIdx: [4, 5] },
+      { extra: { music }, expectedIdx: [4, 5] },
+      { extra: { voice, music }, expectedIdx: [5, 6] },
+    ]
+    for (const { extra, expectedIdx } of cases) {
       const cmd = buildCommand({
         op: 'compose',
         spec: base({
@@ -314,14 +323,36 @@ describe('compose spec → argv (OCV5-588)', () => {
         }),
       })
       const g = cmd.argv[cmd.argv.indexOf('-filter_complex') + 1]!
-      assert.match(
-        g,
-        /\[0:a:0\]atrim=start=0:end=5,asetpts=PTS-STARTPTS,aresample=48000,afade=t=in:st=0:d=0\.05,afade=t=out:st=4\.95:d=0\.05,volume=-18dB,adelay=0\|0\[ca0\]/,
-      )
+      assert.doesNotMatch(g, /\[0:a:0\]/, 'video input 0 must not be pulled for audio')
       assert.doesNotMatch(g, /\[1:a:0\]/, 'silent clip must never reference [1:a:0]')
+      assert.doesNotMatch(g, /\[2:a:0\]/, 'video input 2 must not be pulled for audio')
+
+      const vnInputs: string[] = []
+      for (let i = 0; i < cmd.argv.length; i++) {
+        if (cmd.argv[i] === '-vn') {
+          assert.equal(cmd.argv[i + 1], '-t')
+          assert.equal(cmd.argv[i + 2], '5')
+          assert.equal(cmd.argv[i + 3], '-threads')
+          assert.equal(cmd.argv[i + 4], '1')
+          assert.equal(cmd.argv[i + 5], '-i')
+          vnInputs.push(cmd.argv[i + 6]!)
+        }
+      }
+      assert.deepEqual(vnInputs, ['/work/in/s1.mp4', '/work/in/s3.mp4'])
+
+      const [idx0, idx1] = expectedIdx
+      assert.ok(idx0 >= clips.length && idx1 >= clips.length)
       assert.match(
         g,
-        /\[2:a:0\]atrim=start=0:end=5,asetpts=PTS-STARTPTS,aresample=48000,afade=t=in:st=0:d=0\.05,afade=t=out:st=4\.95:d=0\.05,volume=-18dB,adelay=9570\|9570\[ca1\]/,
+        new RegExp(
+          `\\[${idx0}:a:0\\]atrim=start=0:end=5,asetpts=PTS-STARTPTS,aresample=48000,afade=t=in:st=0:d=0\\.05,afade=t=out:st=4\\.95:d=0\\.05,volume=-18dB,adelay=0\\|0\\[ca0\\]`,
+        ),
+      )
+      assert.match(
+        g,
+        new RegExp(
+          `\\[${idx1}:a:0\\]atrim=start=0:end=5,asetpts=PTS-STARTPTS,aresample=48000,afade=t=in:st=0:d=0\\.05,afade=t=out:st=4\\.95:d=0\\.05,volume=-18dB,adelay=9570\\|9570\\[ca1\\]`,
+        ),
       )
       assert.match(g, /\[ca0\]\[ca1\]amix=inputs=2:normalize=0:dropout_transition=0,apad\[clipamb\]/)
       const aout = g.split(';').find((f) => f.endsWith('[aout]'))
@@ -331,6 +362,206 @@ describe('compose spec → argv (OCV5-588)', () => {
         `INC-20261027 stereo pin missing: ${aout}`,
       )
     }
+  })
+
+  test('OCV5-1606: voice supports inSec/outSec/durationSec/fadeInSec/fadeOutSec while staying byte-identical when omitted', () => {
+    // 1. Backward compatibility: omitting new fields keeps the exact legacy filter string
+    const legacy = buildCommand({
+      op: 'compose',
+      spec: base({
+        voice: [
+          { file: 'v1.mp3', startSec: 0.6 },
+          { file: 'v2.mp3', startSec: 5, gainDb: -3, tempo: 1.05 },
+        ],
+      }),
+    })
+    const legacyGraph = legacy.argv[legacy.argv.indexOf('-filter_complex') + 1]!
+    assert.ok(
+      legacyGraph.includes('[2:a:0]aresample=48000,volume=0dB,adelay=600|600[a0]'),
+      `unexpected legacy graph: ${legacyGraph}`,
+    )
+    assert.ok(
+      legacyGraph.includes('[3:a:0]aresample=48000,atempo=1.05,volume=-3dB,adelay=5000|5000[a1]'),
+      `unexpected legacy tempo graph: ${legacyGraph}`,
+    )
+
+    // 2. Trim + micro-fades (explicit inSec/outSec, durationSec fallback, and J-cut/L-cut placement)
+    const edited = buildCommand({
+      op: 'compose',
+      spec: base({
+        voice: [
+          {
+            file: 'v1.mp3',
+            startSec: 1.2,
+            gainDb: -2,
+            inSec: 0.5,
+            outSec: 4.5,
+            fadeInSec: 0.15,
+            fadeOutSec: 0.25,
+          },
+          {
+            file: 'v2.mp3',
+            startSec: 4.4,
+            durationSec: 6,
+            fadeInSec: 0.1,
+            fadeOutSec: 0.4,
+          },
+          {
+            file: 'v3.mp3',
+            startSec: 6.5,
+            inSec: 1,
+            durationSec: 5,
+            fadeOutSec: 0.5,
+          },
+          {
+            file: 'v4.mp3',
+            startSec: 7.5,
+            fadeOutSec: 0.3,
+          },
+        ],
+      }),
+    })
+    const editedGraph = edited.argv[edited.argv.indexOf('-filter_complex') + 1]!
+    assert.ok(
+      editedGraph.includes(
+        '[2:a:0]atrim=start=0.5:end=4.5,asetpts=PTS-STARTPTS,aresample=48000,volume=-2dB,afade=t=in:st=0:d=0.15,afade=t=out:st=3.75:d=0.25,adelay=1200|1200[a0]',
+      ),
+      `unexpected trimmed voice graph: ${editedGraph}`,
+    )
+    assert.ok(
+      editedGraph.includes(
+        '[3:a:0]aresample=48000,volume=0dB,afade=t=in:st=0:d=0.1,afade=t=out:st=5.6:d=0.4,adelay=4400|4400[a1]',
+      ),
+      `unexpected durationSec voice graph: ${editedGraph}`,
+    )
+    assert.ok(
+      editedGraph.includes(
+        '[4:a:0]atrim=start=1,asetpts=PTS-STARTPTS,aresample=48000,volume=0dB,afade=t=out:st=3.5:d=0.5,adelay=6500|6500[a2]',
+      ),
+      `unexpected inSec+durationSec voice graph: ${editedGraph}`,
+    )
+    assert.ok(
+      editedGraph.includes('[5:a:0]aresample=48000,volume=0dB,adelay=7500|7500[a3]'),
+      `fadeOutSec without known duration must not emit broken afade: ${editedGraph}`,
+    )
+
+    // 3. Validation errors
+    for (const badVoice of [
+      { file: 'v.mp3', startSec: 0, inSec: -0.1 },
+      { file: 'v.mp3', startSec: 0, inSec: 601 },
+      { file: 'v.mp3', startSec: 0, inSec: 2, outSec: 2 },
+      { file: 'v.mp3', startSec: 0, inSec: 3, outSec: 1 },
+      { file: 'v.mp3', startSec: 0, outSec: 0 },
+      { file: 'v.mp3', startSec: 0, outSec: 601 },
+      { file: 'v.mp3', startSec: 0, durationSec: 0.05 },
+      { file: 'v.mp3', startSec: 0, durationSec: 601 },
+      { file: 'v.mp3', startSec: 0, fadeInSec: -0.1 },
+      { file: 'v.mp3', startSec: 0, fadeInSec: 5.5 },
+      { file: 'v.mp3', startSec: 0, fadeOutSec: -0.1 },
+      { file: 'v.mp3', startSec: 0, fadeOutSec: 5.5 },
+    ]) {
+      assert.throws(
+        () => buildCommand({ op: 'compose', spec: base({ voice: [badVoice] }) }),
+        ComposeSpecError,
+        JSON.stringify(badVoice),
+      )
+    }
+  })
+
+  test('OCV5-1606: analyzeAudioEnvelope handles all-silence, leading/trailing silence + dual speech segments, and transient peak markers', () => {
+    const SR = 8000
+    const makePcm = (
+      durSec: number,
+      spans: Array<{ startSec: number; endSec: number; amp: number }>,
+    ): Buffer => {
+      const totalSamples = Math.round(durSec * SR)
+      const buf = Buffer.alloc(totalSamples * 2)
+      for (const s of spans) {
+        const from = Math.max(0, Math.floor(s.startSec * SR))
+        const to = Math.min(totalSamples, Math.floor(s.endSec * SR))
+        const val = Math.round(Math.max(-1, Math.min(1, s.amp)) * 32767)
+        for (let i = from; i < to; i++) {
+          // Alternating sign simulates a clean AC waveform at exact amplitude
+          buf.writeInt16LE(i % 2 === 0 ? val : -val, i * 2)
+        }
+      }
+      return buf
+    }
+
+    // 1. All-silence: no speech segments, no peaks, safe non-inverted trim bounds
+    const silent = analyzeAudioEnvelope(makePcm(5, []), 5)
+    assert.equal(silent.durationSec, 5)
+    assert.equal(silent.bucketSec, 0.05)
+    assert.equal(silent.peaks.length, 100)
+    assert.equal(silent.leadingSilenceSec, 5)
+    assert.equal(silent.trailingSilenceSec, 5)
+    assert.deepEqual(silent.speechSegments, [])
+    assert.deepEqual(silent.peakTimestampsSec, [])
+    assert.equal(silent.suggestedTrimInSec, 0)
+    assert.equal(silent.suggestedTrimOutSec, 5)
+
+    // Empty / zero-duration guard
+    const empty = analyzeAudioEnvelope(Buffer.alloc(0), 0)
+    assert.equal(empty.durationSec, 0)
+    assert.deepEqual(empty.peaks, [])
+    assert.deepEqual(empty.speechSegments, [])
+
+    // 2. Leading/trailing silence + 2 speech segments (with brief 0.1s intra-phrase breath merged)
+    const dual = analyzeAudioEnvelope(
+      makePcm(6, [
+        { startSec: 1.0, endSec: 1.6, amp: 0.55 },
+        { startSec: 1.7, endSec: 2.5, amp: 0.72 }, // 0.1s breath gap merges into segment 1
+        { startSec: 3.5, endSec: 5.0, amp: 0.85 }, // 1.0s pause starts segment 2
+      ]),
+      6,
+    )
+    assert.equal(dual.speechSegments.length, 2)
+    assert.equal(dual.speechSegments[0]!.startSec, 1)
+    assert.equal(dual.speechSegments[0]!.endSec, 2.5)
+    assert.ok(dual.speechSegments[0]!.peak >= 0.7)
+    assert.equal(dual.speechSegments[1]!.startSec, 3.5)
+    assert.equal(dual.speechSegments[1]!.endSec, 5)
+    assert.ok(dual.speechSegments[1]!.peak >= 0.84)
+    assert.equal(dual.leadingSilenceSec, 1)
+    assert.equal(dual.trailingSilenceSec, 1)
+    assert.equal(dual.suggestedTrimInSec, 0.92)
+    assert.equal(dual.suggestedTrimOutSec, 5.08)
+    assert.ok(dual.peakTimestampsSec.length >= 2)
+    for (let i = 1; i < dual.peakTimestampsSec.length; i++) {
+      assert.ok(dual.peakTimestampsSec[i]! > dual.peakTimestampsSec[i - 1]!)
+    }
+
+    // 3. Short transient spikes for beat/accent sync (40ms hits below minSpeechSec still emit peaks)
+    const hitTimes = [0.5, 1.5, 2.5, 3.5]
+    const beats = analyzeAudioEnvelope(
+      makePcm(
+        4,
+        hitTimes.map((t, idx) => ({ startSec: t, endSec: t + 0.04, amp: 0.6 + idx * 0.1 })),
+      ),
+      4,
+    )
+    assert.deepEqual(beats.speechSegments, [], '40ms percussive hits stay below default minSpeechSec')
+    assert.equal(beats.peakTimestampsSec.length, 4)
+    for (let i = 0; i < hitTimes.length; i++) {
+      assert.ok(
+        Math.abs(beats.peakTimestampsSec[i]! - hitTimes[i]!) <= beats.bucketSec,
+        `expected beat ${i} near ${hitTimes[i]}s, got ${beats.peakTimestampsSec[i]}s`,
+      )
+    }
+
+    // 4. Cap at 16 strongest local peaks in ascending chronological order
+    const manyHits = Array.from({ length: 24 }, (_, i) => ({
+      startSec: 0.25 + i * 0.3,
+      endSec: 0.25 + i * 0.3 + 0.04,
+      amp: i < 16 ? 0.9 : 0.35,
+    }))
+    const capped = analyzeAudioEnvelope(makePcm(8, manyHits), 8)
+    assert.equal(capped.peakTimestampsSec.length, 16)
+    for (let i = 1; i < capped.peakTimestampsSec.length; i++) {
+      assert.ok(capped.peakTimestampsSec[i]! > capped.peakTimestampsSec[i - 1]!)
+    }
+    // Strongest 16 hits are all in the first ~5.0s
+    assert.ok(capped.peakTimestampsSec[15]! < 5.2)
   })
 
   test('peaks are normalised maxima per bucket', () => {

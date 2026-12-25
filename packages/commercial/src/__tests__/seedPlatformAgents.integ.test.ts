@@ -373,6 +373,7 @@ describe('seedPlatformGeneralAgents (integ) — 通用与预置专家', () => {
     'qa-automation-engineer',
     'security-architect',
     'studio-director',
+    'studio-editor',
   ]
 
   test('seed → 通用 agent(含预置专家)成为已批准、可搜的 agent listing(无条件,不依赖 research_config)', async (t) => {
@@ -406,6 +407,7 @@ describe('seedPlatformGeneralAgents (integ) — 通用与预置专家', () => {
         'qa-automation-engineer': { version: '1.0.0', model: 'auto' },
         'security-architect': { version: '1.0.1', model: 'auto' },
         'studio-director': { version: '1.0.4', model: 'gpt-6.3-astra' },
+        'studio-editor': { version: '1.0.0', model: 'gpt-6.3-astra' },
       },
       '当前 approved 版本应体现不同助手的默认模型(办公/编程 DeepSeek V4 Flash,通用与 9 位成熟专家 auto=不锁模型)',
     )

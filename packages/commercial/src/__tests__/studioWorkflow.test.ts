@@ -4576,9 +4576,21 @@ describe('OCV5-1604 Media Studio compose_cut engine upgrades', () => {
       assert.equal(enabled.spec.clips[2]?.hasAudio, true)
       const built = buildCommand({ op: 'compose', spec: enabled.spec })
       const graph = built.argv[built.argv.indexOf('-filter_complex') + 1]!
-      assert.match(graph, /\[0:a:0\].*volume=-16dB,adelay=0\|0\[ca0\]/)
+      // OCV5-1606: video inputs [0..2] must never be pulled for audio; dedicated -vn inputs [3], [4] are used instead
+      assert.doesNotMatch(graph, /\[0:a:0\]/)
       assert.doesNotMatch(graph, /\[1:a:0\]/)
-      assert.match(graph, /\[2:a:0\].*volume=-16dB,adelay=10000\|10000\[ca1\]/)
+      assert.doesNotMatch(graph, /\[2:a:0\]/)
+      assert.equal(built.argv.filter((a) => a === '-vn').length, 2, 'must emit two dedicated -vn inputs for hasAudio clips')
+      const vnInputs: string[] = []
+      for (let i = 0; i < built.argv.length; i++) {
+        if (built.argv[i] === '-vn') {
+          const iIdx = built.argv.indexOf('-i', i)
+          if (iIdx >= 0 && built.argv[iIdx + 1]) vnInputs.push(built.argv[iIdx + 1]!)
+        }
+      }
+      assert.deepEqual(vnInputs, ['/work/in/v0.mp4', '/work/in/v2.mp4'])
+      assert.match(graph, /\[3:a:0\].*volume=-16dB,adelay=0\|0\[ca0\]/)
+      assert.match(graph, /\[4:a:0\].*volume=-16dB,adelay=10000\|10000\[ca1\]/)
       assert.match(graph, /\[ca0\]\[ca1\]amix=inputs=2:normalize=0:dropout_transition=0,apad\[clipamb\]/)
       assert.match(graph, /aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo\[aout\]/)
 
@@ -4586,6 +4598,226 @@ describe('OCV5-1604 Media Studio compose_cut engine upgrades', () => {
       assert.deepEqual(disabled.probedFiles, ['final.mp4'], 'disabled keepVideoAudio must not probe clips')
       assert.equal(disabled.spec.clipAudioGainDb, undefined)
       assert.equal(disabled.spec.clips.some((c) => c.hasAudio), false)
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('OCV5-1606: compose_cut applies per-clip timeline transitions (mixed cut/fade + legacy clip0 fallback) and J/L-cut voice/sfx trim & micro-fades', async () => {
+    const tmp = await mkdtemp(join(tmpdir(), 'oc-wf-cut-jl-'))
+    try {
+      const vidPath = join(tmp, 'clip.mp4')
+      const audPath = join(tmp, 'aud.mp3')
+      await writeFile(vidPath, Buffer.from('00000018ftypmp42'))
+      await writeFile(audPath, Buffer.from('ID3dummy'))
+      const shaV1 = '1'.repeat(64)
+      const shaV2 = '2'.repeat(64)
+      const shaV3 = '3'.repeat(64)
+      const shaA1 = '4'.repeat(64)
+      const shaA2 = '5'.repeat(64)
+
+      const runTimelineCase = async (
+        timelineClips: Array<Record<string, unknown>>,
+        timelineAudio: Array<Record<string, unknown>>,
+      ) => {
+        const db = createMemoryWorkflowDb()
+        const store = new StudioWorkflowStore(db.pool)
+        const v1 = '99999999-0001-4000-8000-000000000001'
+        const v2 = '99999999-0002-4000-8000-000000000002'
+        const v3 = '99999999-0003-4000-8000-000000000003'
+        const a1 = '99999999-0004-4000-8000-000000000004'
+        const a2 = '99999999-0005-4000-8000-000000000005'
+        const cutId = '99999999-0006-4000-8000-000000000006'
+
+        await store.patchGraph(USER_ID, PROJECT_ID, {
+          upsertNodes: [
+            { id: v1, kind: 'gen_video', label: '镜头1', position: { x: 0, y: 0 }, config: {} },
+            { id: v2, kind: 'gen_video', label: '镜头2', position: { x: 0, y: 120 }, config: {} },
+            { id: v3, kind: 'gen_video', label: '镜头3', position: { x: 0, y: 240 }, config: {} },
+            { id: a1, kind: 'gen_tts', label: '旁白1', position: { x: 0, y: 360 }, config: {} },
+            { id: a2, kind: 'gen_sfx', label: '音效1', position: { x: 0, y: 480 }, config: {} },
+            {
+              id: cutId,
+              kind: 'compose_cut',
+              label: '成片合成',
+              position: { x: 400, y: 200 },
+              config: { resolution: '1080p', subtitles: 'none', transitionDurSec: 0.35 },
+            },
+          ],
+          upsertEdges: [
+            { sourceNodeId: v1, sourcePort: 'video', targetNodeId: cutId, targetPort: 'video' },
+            { sourceNodeId: v2, sourcePort: 'video', targetNodeId: cutId, targetPort: 'video' },
+            { sourceNodeId: v3, sourcePort: 'video', targetNodeId: cutId, targetPort: 'video' },
+            { sourceNodeId: a1, sourcePort: 'audio', targetNodeId: cutId, targetPort: 'audio' },
+            { sourceNodeId: a2, sourcePort: 'audio', targetNodeId: cutId, targetPort: 'audio' },
+          ],
+        })
+
+        for (const [id, sha] of [
+          [v1, shaV1],
+          [v2, shaV2],
+          [v3, shaV3],
+        ] as const) {
+          const row = db.nodes.get(id)!
+          row.status = 'succeeded'
+          row.output_data = { mediaKind: 'video', blobSha: sha, mime: 'video/mp4', durationMs: 5000 }
+        }
+        db.nodes.get(a1)!.status = 'succeeded'
+        db.nodes.get(a1)!.output_data = { mediaKind: 'audio', blobSha: shaA1, mime: 'audio/mpeg', durationMs: 4500 }
+        db.nodes.get(a2)!.status = 'succeeded'
+        db.nodes.get(a2)!.output_data = { mediaKind: 'audio', blobSha: shaA2, mime: 'audio/mpeg', durationMs: 5000 }
+
+        // Persist timeline directly in project settings to verify raw timeline fields including inSec/outSec & optional transition
+        await db.pool.query('UPDATE studio_projects SET settings = $2 WHERE id = $1', [
+          PROJECT_ID,
+          JSON.stringify({
+            composeNodeId: cutId,
+            clips: timelineClips,
+            audioTracks: timelineAudio,
+            subtitles: 'none',
+            resolution: '1080p',
+          }),
+        ])
+
+        const captured: { spec: ComposeSpec | null } = { spec: null }
+        const fakeCompose: ComposeRunnerLike = {
+          configured: () => true,
+          prepare: async (jobId) => {
+            const inDir = join(tmp, jobId, 'in')
+            const outDir = join(tmp, jobId, 'out')
+            await mkdir(inDir, { recursive: true })
+            await mkdir(outDir, { recursive: true })
+            return { inDir, outDir }
+          },
+          run: async (jobId, op) => {
+            if (op.op === 'compose') {
+              captured.spec = op.spec
+              const finalPath = join(tmp, jobId, 'out', 'final.mp4')
+              await writeFile(finalPath, Buffer.from('00000018ftypmp42'))
+              return { outputs: [{ name: 'final.mp4', path: finalPath, bytes: 16 }] }
+            }
+            return {
+              outputs: [],
+              stdoutJson: { format: { duration: '14.65' }, streams: [{ codec_type: 'video', width: 1920, height: 1080 }] },
+            }
+          },
+          cleanup: async () => {},
+        }
+
+        const runRes = await enqueueWorkflowRun({
+          pool: db.pool,
+          store,
+          userId: USER_ID,
+          projectId: PROJECT_ID,
+          mode: 'single',
+          nodeId: cutId,
+        })
+        await executeWorkflowNodeTask(
+          {
+            pool: db.pool,
+            providers: makeFakeRegistry([]),
+            blobs: {
+              ...db.blobStore,
+              open: async (_u: bigint, sha: string) => ({
+                path: sha === shaA1 || sha === shaA2 ? audPath : vidPath,
+                bytes: 16,
+                mime: sha === shaA1 || sha === shaA2 ? 'audio/mpeg' : 'video/mp4',
+                sha,
+              }),
+            } as unknown as StudioBlobStore,
+            compose: fakeCompose,
+            systemVoices: async () => [],
+          },
+          db.leaseTask(runRes.taskIds[0]!),
+          new AbortController().signal,
+        )
+        if (!captured.spec) throw new Error('expected compose spec')
+        return { spec: captured.spec, output: db.nodes.get(cutId)?.output_data }
+      }
+
+      // Case 1: Mixed per-clip seams (clip1=cut, clip2=dissolve -> fade) + J-cut (starts early at 4.2s before visual cut at 5s)
+      // and L-cut (starts at 2.5s and trails past visual cut at 5s using matched durationMs fallback)
+      const mixed = await runTimelineCase(
+        [
+          { id: 'c1', nodeId: '99999999-0001-4000-8000-000000000001', label: '镜1', inSec: 0, outSec: 5, durationSec: 5, transition: 'cut' },
+          { id: 'c2', nodeId: '99999999-0002-4000-8000-000000000002', label: '镜2', inSec: 0, outSec: 5, durationSec: 5, transition: 'cut' },
+          { id: 'c3', nodeId: '99999999-0003-4000-8000-000000000003', label: '镜3', inSec: 0, outSec: 5, durationSec: 5, transition: 'dissolve' },
+        ],
+        [
+          {
+            id: 'jcut-voice',
+            kind: 'voice',
+            nodeId: '99999999-0004-4000-8000-000000000004',
+            label: 'J-cut旁白',
+            startSec: 4.2,
+            durationSec: 4.5,
+            inSec: 0.3,
+            outSec: 3.8,
+            gain: 1,
+            fadeInSec: 0.15,
+            fadeOutSec: 0.25,
+          },
+          {
+            id: 'lcut-sfx',
+            kind: 'sfx',
+            nodeId: '99999999-0005-4000-8000-000000000005',
+            label: 'L-cut环境音效',
+            startSec: 2.5,
+            durationSec: 0, // triggers matched.durationMs / 1000 (= 5s) fallback
+            gain: 0.8,
+            fadeInSec: 0.1,
+            fadeOutSec: 0.4,
+          },
+        ],
+      )
+
+      assert.equal(mixed.spec.clips[1]?.seam, 'cut', 'clip 1 must hard-cut per timeline')
+      assert.equal(mixed.spec.clips[2]?.seam, 'fade', 'clip 2 dissolve must map to fade seam')
+      assert.deepEqual(mixed.spec.transitions, { kind: 'fade', durSec: 0.35 })
+      assert.equal(mixed.output?.durationMs, 14650, 'only 1 fade overlap (0.35s) should be subtracted from 15s')
+
+      assert.equal(mixed.spec.voice?.length, 2)
+      assert.deepEqual(mixed.spec.voice?.[0], {
+        file: 'a0.mp3',
+        startSec: 4.2,
+        gainDb: 0,
+        inSec: 0.3,
+        outSec: 3.8,
+        durationSec: 4.5,
+        fadeInSec: 0.15,
+        fadeOutSec: 0.25,
+      })
+      assert.equal(mixed.spec.voice?.[1]?.startSec, 2.5)
+      assert.equal(mixed.spec.voice?.[1]?.durationSec, 5, 'must fall back to matched.durationMs / 1000')
+      assert.equal(mixed.spec.voice?.[1]?.fadeInSec, 0.1)
+      assert.equal(mixed.spec.voice?.[1]?.fadeOutSec, 0.4)
+
+      const built = buildCommand({ op: 'compose', spec: mixed.spec })
+      const graph = built.argv[built.argv.indexOf('-filter_complex') + 1]!
+      assert.match(graph, /\[v0\]\[v1\]concat=n=2:v=1:a=0,fps=24\[x1\]/)
+      assert.match(graph, /\[x1\]\[v2\]xfade=transition=fade:duration=0\.35:offset=9\.65\[vcat\]/)
+      assert.match(
+        graph,
+        /\[3:a:0\]atrim=start=0\.3:end=3\.8,asetpts=PTS-STARTPTS,aresample=48000,volume=0dB,afade=t=in:st=0:d=0\.15,afade=t=out:st=3\.25:d=0\.25,adelay=4200\|4200\[a0\]/,
+      )
+      assert.match(
+        graph,
+        /\[4:a:0\]aresample=48000,volume=-1\.9dB,afade=t=in:st=0:d=0\.1,afade=t=out:st=4\.6:d=0\.4,adelay=2500\|2500\[a1\]/,
+      )
+
+      // Case 2: Legacy fallback — clip 0 sets fade while clips 1..2 leave transition undefined
+      const legacy = await runTimelineCase(
+        [
+          { id: 'c1', nodeId: '99999999-0001-4000-8000-000000000001', label: '镜1', inSec: 0, outSec: 5, durationSec: 5, transition: 'fade' },
+          { id: 'c2', nodeId: '99999999-0002-4000-8000-000000000002', label: '镜2', inSec: 0, outSec: 5, durationSec: 5 },
+          { id: 'c3', nodeId: '99999999-0003-4000-8000-000000000003', label: '镜3', inSec: 0, outSec: 5, durationSec: 5 },
+        ],
+        [],
+      )
+      assert.equal(legacy.spec.clips[1]?.seam, undefined)
+      assert.equal(legacy.spec.clips[2]?.seam, undefined)
+      assert.deepEqual(legacy.spec.transitions, { kind: 'fade', durSec: 0.35 })
+      assert.equal(legacy.output?.durationMs, 14300, 'legacy clip0 fade applies to both seams (0.7s overlap)')
     } finally {
       await rm(tmp, { recursive: true, force: true })
     }

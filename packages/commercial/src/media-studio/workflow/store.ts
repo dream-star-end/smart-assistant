@@ -198,20 +198,30 @@ function normalizeTimeline(raw: unknown): WorkflowTimeline {
     ? obj.audioTracks
         .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
         .slice(0, 32)
-        .map((a, idx) => ({
-          id: typeof a.id === 'string' && a.id ? a.id.slice(0, 64) : `audio-${idx + 1}`,
-          kind: (a.kind === 'music' || a.kind === 'sfx' ? a.kind : 'voice') as 'voice' | 'music' | 'sfx',
-          ...(typeof a.nodeId === 'string' ? { nodeId: a.nodeId } : {}),
-          ...(typeof a.takeId === 'string' ? { takeId: a.takeId } : {}),
-          label: typeof a.label === 'string' && a.label.trim() ? a.label.trim().slice(0, 80) : `音轨 ${idx + 1}`,
-          startSec: Math.max(0, Number(a.startSec) || 0),
-          durationSec: Math.max(0.5, Number(a.durationSec) || 5),
-          gain: typeof a.gain === 'number' && Number.isFinite(a.gain) ? Math.max(0, Math.min(2, a.gain)) : 1,
-          ducking: Boolean(a.ducking),
-          muted: Boolean(a.muted),
-          fadeInSec: Math.max(0, Math.min(10, Number(a.fadeInSec) || 0)),
-          fadeOutSec: Math.max(0, Math.min(10, Number(a.fadeOutSec) || 0)),
-        }))
+        .map((a, idx) => {
+          const durationSec = Math.max(0.5, Number(a.durationSec) || 5)
+          const rawIn = typeof a.inSec === 'number' && Number.isFinite(a.inSec) && a.inSec >= 0 ? Math.round(a.inSec * 100) / 100 : undefined
+          const rawOut =
+            typeof a.outSec === 'number' && Number.isFinite(a.outSec) && a.outSec > (rawIn ?? 0)
+              ? Math.round(a.outSec * 100) / 100
+              : undefined
+          return {
+            id: typeof a.id === 'string' && a.id ? a.id.slice(0, 64) : `audio-${idx + 1}`,
+            kind: (a.kind === 'music' || a.kind === 'sfx' ? a.kind : 'voice') as 'voice' | 'music' | 'sfx',
+            ...(typeof a.nodeId === 'string' ? { nodeId: a.nodeId } : {}),
+            ...(typeof a.takeId === 'string' ? { takeId: a.takeId } : {}),
+            label: typeof a.label === 'string' && a.label.trim() ? a.label.trim().slice(0, 80) : `音轨 ${idx + 1}`,
+            startSec: Math.max(0, Number(a.startSec) || 0),
+            durationSec,
+            ...(rawIn !== undefined ? { inSec: rawIn } : {}),
+            ...(rawOut !== undefined ? { outSec: rawOut } : {}),
+            gain: typeof a.gain === 'number' && Number.isFinite(a.gain) ? Math.max(0, Math.min(2, a.gain)) : 1,
+            ducking: Boolean(a.ducking),
+            muted: Boolean(a.muted),
+            fadeInSec: Math.max(0, Math.min(10, Number(a.fadeInSec) || 0)),
+            fadeOutSec: Math.max(0, Math.min(10, Number(a.fadeOutSec) || 0)),
+          }
+        })
     : []
   const subtitles = obj.subtitles === 'srt' || obj.subtitles === 'none' ? obj.subtitles : 'burn'
   const resolution = obj.resolution === '720p' || obj.resolution === 'vertical' ? obj.resolution : '1080p'

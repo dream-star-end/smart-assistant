@@ -276,6 +276,19 @@
   3. 在给用户的最终回复正文中直接附上**裸绝对路径**（例如 `/home/agent/.openclaude/generated/studio-a1b2c3d4e5f6.mp4`），严禁使用 `/tmp` 路径或 `![]()` Markdown 图片语法。
   4. 在普通对话或 `studio-director` 会话中，同步输出填有真实 `projectId`、`blobSha`、`takeId` 的 `studio_project_card` 供用户一键跳回画布精剪。
 
+### 3.3 导演 ↔ 剪辑专家（`studio-editor`）后期精剪与动态包装交接
+
+当多镜初剪素材已齐备，用户进一步提出**精细去首尾废帧、逐镜混排硬切与溶叠、J/L-cut 声画错位衔接、音乐鼓点精确对齐、或插入可编程动态标题卡/科普批注卡/数据卡片**时，遵循「导演管创意与生成、剪辑管节奏与包装」协同准则：
+
+1. **何时交接或加载 `media-studio-editing`**：
+   - 在多智能体或用户对话侧，可引导切换/交由专职「媒体剪辑专家」（`studio-editor`）接棒，或直接调用 `skill_view("media-studio-editing")`（及 `references/editing-craft.md`、`references/hyperframes-motion.md`、`references/timeline-and-qa.md`）进入精剪流水线，**复用既有节点与已完成 Take，绝不推倒重拍**。
+2. **先声画探针再精编 `workflowTimeline`**：
+   - 先跑 `oc-studio analyze <pid> --node <nid> --json` 测定镜头真实时长、首尾静音（`leadingSilenceSec`/`trailingSilenceSec`）、能量峰值（`peakTimestampsSec`）与 `suggestedTrim`。
+   - 再用 `oc-studio timeline get <pid> --json` / `oc-studio timeline set <pid> --timeline-file timeline.json --json` 逐镜设 `clips[].inSec`/`outSec` 去废帧、逐接缝混排 `clips[i].transition`（`"cut"` 硬切 vs `"fade"`/`"dissolve"` 溶叠；混排时保持 `compose_cut.config.transition` 为默认 `"auto"`），并在 `audioTracks[]` 用 `startSec`、`inSec`/`outSec` 做 J-cut（声音先行 `0.15s–0.45s`）/ L-cut（尾音延留 `0.25s–0.60s`）及 `0.04s–0.08s` `fadeInSec`/`fadeOutSec` 防截断爆音。
+3. **Apache 2.0 `HyperFrames` 可编程动态包装**：
+   - 片头章节卡（`title_card`）、科普术语卡（`callout_card`）、高光金句卡（`highlight_caption`）与指标数据卡（`data_card`）统一走 `oc-studio motion`（`preflight` → `scaffold` → `render --project <pid>` 或 `oc-studio upload`）生成确定性 MP4 入轨；**严守 Apache 2.0 / MIT 许可红线，严禁使用或安装 AGPL-3.0 与 Remotion**。
+   - 更新时间轴后仅单跑 `compose_cut`（`oc-studio workflow run <pid> --mode single --node <cutId> --wait --download`），并用 `oc-studio extract-frame` 多时间点抽帧复核包装、字幕与转场后再交付。
+
 ---
 
 ## 四、媒体导演 Agent 实战行为规范

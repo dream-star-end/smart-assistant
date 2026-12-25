@@ -28,6 +28,7 @@ EXPECTED_SKILLS=(
   muse-media
   flow-media
   media-studio
+  media-studio-editing
   market
   oc-lit
   oc-cite
@@ -86,7 +87,8 @@ LEGACY_RETIRED_SKILLS=(oc-vision)
 # before OCV5-895 may lack scientific-deep-audit; serving releases before
 # OCV5-960 may lack site-design-craft; serving releases before platform-guide
 # may lack platform-guide; serving releases before OCV5-1206 may lack flow-media;
-# serving releases before OCV5-1392 may lack media-studio.
+# serving releases before OCV5-1392 may lack media-studio; serving releases
+# before OCV5-1606 may lack media-studio-editing.
 # New releases remain exact-manifest strict.
 ALLOW_LEGACY_BASELINE_GAPS=0
 
@@ -180,7 +182,7 @@ assert_structure() { # <baseline-dir>
     # Serving releases before 2026-09-05 sync (2887d6d4b) have no
     # multi-model-review in baseline; legacy mode allows only that extra gap.
     # New releases remain exact-manifest strict.
-    for skill in cursor-cli manage-taskboard ssh multi-model-review ths blog-writer muse-media flow-media media-studio site-publishing site-design-craft scientific-deep-audit platform-guide; do
+    for skill in cursor-cli manage-taskboard ssh multi-model-review ths blog-writer muse-media flow-media media-studio media-studio-editing site-publishing site-design-craft scientific-deep-audit platform-guide; do
       if [[ ! -e "$root/skills/$skill" ]]; then
         skills_expected="$(grep -vx "$skill" <<<"$skills_expected")"
       fi
@@ -203,7 +205,7 @@ assert_structure() { # <baseline-dir>
   for skill in "${EXPECTED_SKILLS[@]}"; do
     if [[ "$ALLOW_LEGACY_BASELINE_GAPS" == 1 && ! -e "$root/skills/$skill" ]]; then
       case "$skill" in
-        cursor-cli|manage-taskboard|ssh|multi-model-review|ths|blog-writer|muse-media|flow-media|media-studio|site-publishing|site-design-craft|scientific-deep-audit|platform-guide) continue ;;
+        cursor-cli|manage-taskboard|ssh|multi-model-review|ths|blog-writer|muse-media|flow-media|media-studio|media-studio-editing|site-publishing|site-design-craft|scientific-deep-audit|platform-guide) continue ;;
       esac
     fi
     assert_skill_inner "$root" "$skill"

@@ -1791,6 +1791,7 @@ async function runComposeCutNode(
   const clips: ComposeSpec['clips'] = []
   const clipNodeIds: Array<string | undefined> = []
   const clipKnownHasAudio: Array<boolean | undefined> = []
+  const clipTransitions: Array<'cut' | 'fade' | 'dissolve' | undefined> = []
   let usedTimelineClips = false
   let useFade = false
   let totalSec = 0
@@ -1834,8 +1835,13 @@ async function runComposeCutNode(
             ? refNode.outputData.hasAudio
             : undefined)
       clipKnownHasAudio.push(knownAudio)
+      const explicitClipTrans =
+        clip.transition === 'cut' || clip.transition === 'fade' || clip.transition === 'dissolve'
+          ? clip.transition
+          : undefined
+      clipTransitions.push(explicitClipTrans)
       totalSec += rawOut - inSec
-      if (clip.transition === 'fade' || clip.transition === 'dissolve') useFade = true
+      if (explicitClipTrans === 'fade' || explicitClipTrans === 'dissolve') useFade = true
     }
     if (clips.length > 0) usedTimelineClips = true
   }
@@ -1919,14 +1925,32 @@ async function runComposeCutNode(
     ? round2(Math.max(0.2, Math.min(1, rawTransDur)))
     : 0.35
 
+  const hasPerClipTransition =
+    usedTimelineClips && clipTransitions.slice(1).some((t) => t !== undefined)
   let specTransitions: NonNullable<ComposeSpec['transitions']> = { kind: 'cut' }
   let transitionMode: 'auto' | 'fade' | 'cut' = explicitTransition ?? 'auto'
   if (clips.length <= 1) {
     specTransitions = { kind: 'cut' }
     transitionMode = explicitTransition ?? 'cut'
-  } else if (usedTimelineClips && explicitTransition === null) {
-    specTransitions = useFade ? { kind: 'fade', durSec: configuredTransDur } : { kind: 'cut' }
-    transitionMode = useFade ? 'fade' : 'cut'
+  } else if (
+    usedTimelineClips &&
+    (explicitTransition === null ||
+      (explicitTransition === 'auto' && (hasPerClipTransition || useFade)))
+  ) {
+    if (hasPerClipTransition) {
+      let anyFade = false
+      for (let i = 1; i < clips.length; i++) {
+        const t = clipTransitions[i]
+        const seam: 'cut' | 'fade' = t === 'fade' || t === 'dissolve' ? 'fade' : 'cut'
+        clips[i]!.seam = seam
+        if (seam === 'fade') anyFade = true
+      }
+      specTransitions = anyFade ? { kind: 'fade', durSec: configuredTransDur } : { kind: 'cut' }
+      transitionMode = anyFade ? 'fade' : 'cut'
+    } else {
+      specTransitions = useFade ? { kind: 'fade', durSec: configuredTransDur } : { kind: 'cut' }
+      transitionMode = useFade ? 'fade' : 'cut'
+    }
   } else if (transitionMode === 'cut') {
     specTransitions = { kind: 'cut' }
   } else if (transitionMode === 'fade') {
@@ -2002,12 +2026,63 @@ async function runComposeCutNode(
         }
       } else {
         const name = `a${voice.length}.${ext}`
-        const startSec = Math.max(0, round2(Number(track.startSec) || 0))
+        const startSec = Math.max(0, Math.min(600, round2(Number(track.startSec) || 0)))
+        const rawIn = Number(track.inSec)
+        const inSec =
+          track.inSec !== undefined && Number.isFinite(rawIn) && rawIn >= 0
+            ? round2(Math.min(600, rawIn))
+            : undefined
+        const rawOut = Number(track.outSec)
+        const clampedOut =
+          track.outSec !== undefined && Number.isFinite(rawOut)
+            ? round2(Math.min(600, rawOut))
+            : undefined
+        const outSec =
+          clampedOut !== undefined && clampedOut > (inSec ?? 0) ? clampedOut : undefined
+        const rawTrackDur = Number(track.durationSec)
+        const rawMatchedDur =
+          matched?.durationMs !== null &&
+          matched?.durationMs !== undefined &&
+          Number.isFinite(matched.durationMs) &&
+          matched.durationMs > 0
+            ? matched.durationMs / 1000
+            : Number.NaN
+        const rawRefDur =
+          typeof refNode?.outputData?.durationMs === 'number' &&
+          Number.isFinite(refNode.outputData.durationMs) &&
+          refNode.outputData.durationMs > 0
+            ? refNode.outputData.durationMs / 1000
+            : Number.NaN
+        const chosenDur =
+          Number.isFinite(rawTrackDur) && rawTrackDur >= 0.1
+            ? rawTrackDur
+            : Number.isFinite(rawMatchedDur) && rawMatchedDur >= 0.1
+              ? rawMatchedDur
+              : Number.isFinite(rawRefDur) && rawRefDur >= 0.1
+                ? rawRefDur
+                : undefined
+        const durationSec =
+          chosenDur !== undefined ? round2(Math.max(0.1, Math.min(600, chosenDur))) : undefined
+        const rawFadeIn = Number(track.fadeInSec)
+        const fadeInSec =
+          track.fadeInSec !== undefined && Number.isFinite(rawFadeIn) && rawFadeIn > 0
+            ? round2(Math.min(5, rawFadeIn))
+            : undefined
+        const rawFadeOut = Number(track.fadeOutSec)
+        const fadeOutSec =
+          track.fadeOutSec !== undefined && Number.isFinite(rawFadeOut) && rawFadeOut > 0
+            ? round2(Math.min(5, rawFadeOut))
+            : undefined
         files[name] = sha
         voice.push({
           file: name,
           startSec,
           gainDb: gainToDb(typeof track.gain === 'number' ? track.gain : 1),
+          ...(inSec !== undefined ? { inSec } : {}),
+          ...(outSec !== undefined ? { outSec } : {}),
+          ...(durationSec !== undefined ? { durationSec } : {}),
+          ...(fadeInSec !== undefined ? { fadeInSec } : {}),
+          ...(fadeOutSec !== undefined ? { fadeOutSec } : {}),
         })
         if (track.nodeId) {
           voiceStartByNodeId.set(track.nodeId, startSec)

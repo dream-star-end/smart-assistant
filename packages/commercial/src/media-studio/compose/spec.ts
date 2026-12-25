@@ -70,7 +70,7 @@ export interface ComposeSpec {
     outSec: number
     /** Per-clip seam transition entering clip i (i >= 1). Defaults to spec.transitions?.kind ?? 'cut'. */
     seam?: 'cut' | 'fade'
-    /** Explicit flag that this video file has an audio stream (safe to reference [i:a:0]). */
+    /** Explicit flag that this video file has an audio stream (safe to open an audio-only -vn input). */
     hasAudio?: boolean
   }>
   transitions?: { kind: 'cut' | 'fade'; durSec?: number }
@@ -78,7 +78,17 @@ export interface ComposeSpec {
   clipAudioGainDb?: number
   grade?: 'none' | 'warm' | 'cool' | 'film'
   subtitles?: { file: string; burn: boolean }
-  voice?: Array<{ file: string; startSec: number; gainDb?: number; tempo?: number }>
+  voice?: Array<{
+    file: string
+    startSec: number
+    gainDb?: number
+    tempo?: number
+    inSec?: number
+    outSec?: number
+    durationSec?: number
+    fadeInSec?: number
+    fadeOutSec?: number
+  }>
   music?: { file: string } & MusicEdit
   loudness?: { targetLufs: number }
 }
@@ -552,6 +562,17 @@ function validateSpec(spec: ComposeSpec): void {
       inRange(v.startSec, 0, LIMITS.maxTotalSec, `voice[${i}].startSec`)
       if (v.tempo !== undefined) inRange(v.tempo, 1, 1.12, 'voice.tempo')
       if (v.gainDb !== undefined) inRange(v.gainDb, -30, 12, `voice[${i}].gainDb`)
+      const vIn =
+        v.inSec !== undefined ? inRange(v.inSec, 0, LIMITS.maxTotalSec, `voice[${i}].inSec`) : 0
+      if (v.outSec !== undefined) {
+        const vOut = inRange(v.outSec, 0, LIMITS.maxTotalSec, `voice[${i}].outSec`)
+        if (vOut <= vIn)
+          throw new ComposeSpecError(`voice[${i}].outSec must be greater than inSec`)
+      }
+      if (v.durationSec !== undefined)
+        inRange(v.durationSec, 0.1, LIMITS.maxTotalSec, `voice[${i}].durationSec`)
+      if (v.fadeInSec !== undefined) inRange(v.fadeInSec, 0, 5, `voice[${i}].fadeInSec`)
+      if (v.fadeOutSec !== undefined) inRange(v.fadeOutSec, 0, 5, `voice[${i}].fadeOutSec`)
     })
   }
   if (spec.music) {
@@ -642,9 +663,31 @@ function buildCompose(spec: ComposeSpec): BuiltCommand {
   for (const [i, v] of (spec.voice ?? []).entries()) {
     argv.push('-t', String(LIMITS.maxTotalSec), '-i', inPath(v.file))
     const delayMs = Math.round(v.startSec * 1000)
-    graph.push(
-      `[${input}:a:0]aresample=48000,${v.tempo ? `atempo=${num(v.tempo, 4)},` : ''}volume=${num(v.gainDb ?? 0, 2)}dB,adelay=${delayMs}|${delayMs}[a${i}]`,
-    )
+    const parts: string[] = []
+    if (v.inSec !== undefined || v.outSec !== undefined) {
+      const trimArgs: string[] = []
+      if (v.inSec !== undefined) trimArgs.push(`start=${num(v.inSec)}`)
+      if (v.outSec !== undefined) trimArgs.push(`end=${num(v.outSec)}`)
+      parts.push(`atrim=${trimArgs.join(':')}`, 'asetpts=PTS-STARTPTS')
+    }
+    parts.push('aresample=48000')
+    if (v.tempo) parts.push(`atempo=${num(v.tempo, 4)}`)
+    parts.push(`volume=${num(v.gainDb ?? 0, 2)}dB`)
+    if (v.fadeInSec !== undefined && v.fadeInSec > 0) {
+      parts.push(`afade=t=in:st=0:d=${num(v.fadeInSec)}`)
+    }
+    if (v.fadeOutSec !== undefined && v.fadeOutSec > 0) {
+      const rawEnd = v.outSec ?? v.durationSec
+      const rawEffDur = rawEnd !== undefined ? rawEnd - (v.inSec ?? 0) : undefined
+      const effDur = rawEffDur !== undefined && v.tempo ? rawEffDur / v.tempo : rawEffDur
+      if (effDur !== undefined && effDur > 0) {
+        parts.push(
+          `afade=t=out:st=${num(Math.max(0, effDur - v.fadeOutSec))}:d=${num(v.fadeOutSec)}`,
+        )
+      }
+    }
+    parts.push(`adelay=${delayMs}|${delayMs}`)
+    graph.push(`[${input}:a:0]${parts.join(',')}[a${i}]`)
     voiceLabels.push(`a${i}`)
     input += 1
   }
@@ -695,12 +738,17 @@ function buildCompose(spec: ComposeSpec): BuiltCommand {
     for (let i = 0; i < spec.clips.length; i++) {
       const c = spec.clips[i]!
       if (!c.hasAudio) continue
+      // Open a dedicated audio-only (-vn) input so amix/adelay never forces the video demuxer
+      // to buffer uncompressed 1080p frames while xfade consumes later video streams (OCV5-1606).
+      argv.push('-vn', '-t', num(c.outSec), '-i', inPath(c.file))
+      const audioInput = input
+      input += 1
       const d = durations[i]!
       const fadeOutSt = Math.max(0, d - 0.05)
       const startMs = Math.round((clipStartSec[i] ?? 0) * 1000)
       const label = `ca${clipAudioLabels.length}`
       graph.push(
-        `[${i}:a:0]atrim=start=${num(c.inSec)}:end=${num(c.outSec)},asetpts=PTS-STARTPTS,` +
+        `[${audioInput}:a:0]atrim=start=${num(c.inSec)}:end=${num(c.outSec)},asetpts=PTS-STARTPTS,` +
           `aresample=48000,afade=t=in:st=0:d=0.05,afade=t=out:st=${num(fadeOutSt)}:d=0.05,` +
           `volume=${gainDb}dB,adelay=${startMs}|${startMs}[${label}]`,
       )

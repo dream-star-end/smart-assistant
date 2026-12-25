@@ -35,6 +35,7 @@ import { scanSkillArtifact } from '../marketplace/skillScanner.js'
 
 const PINNED: Record<string, string> = {
   'studio-director@1.0.4': '4b80ebc16c5f8d522b4d5644ef1a41cd813e0f1e0acd9949f3e6100e74533b4b',
+  'studio-editor@1.0.0': '0c2df551d9017360ceb73db7891672a873d394f86688d07f2255666de7aff227',
   'office-assistant@1.0.4': 'e27a8fd46b28cb6d4c368ab3340d86dc1384f8a668fa6392f17ef2a19a0759a6',
   'coding-assistant@1.0.7': '3e2a9f0f7a2ce83437f259c3ce2cc60960d2ff35cb19a4f7baa4d6fe9a196c77',
   'general-assistant@1.0.2': '0fd52ce670313fc6a05e830785d41a811385ad3740fc6713ad2a31efb697f32d',
@@ -239,4 +240,59 @@ test('OCV5-1601/OCV5-1604: studio-director@1.0.4 stays compact (<= 750 chars), e
   })
   assert.equal(scan.blocked, false, `scanner blocked studio-director: ${JSON.stringify(scan.flags)}`)
   assert.deepEqual(scan.flags, [], 'studio-director must produce zero scanner risk flags')
+})
+
+test('OCV5-1606: studio-editor@1.0.0 stays compact (<= 750 chars), guides analyze/timeline/HyperFrames motion/frame-QA workflow, and passes static scanner with zero risk flags', () => {
+  assert.equal(PLATFORM_GENERAL_AGENT_SLUGS.includes('studio-editor'), true)
+  const def = PLATFORM_SEED_AGENT_DEFS.find((item) => item.slug === 'studio-editor')
+  assert.ok(def, 'missing studio-editor in PLATFORM_SEED_AGENT_DEFS')
+  assert.equal(def.category, 'daily-tools')
+  assert.ok(isMarketplaceCategoryId(def.category))
+  assert.equal(def.body.version, '1.0.0')
+  assert.equal(def.body.model, DEFAULT_CODEX_ENGINE_MODEL)
+  assert.deepEqual(def.body.toolsets, ['core', 'web_context'])
+  assert.deepEqual(def.body.capabilities, [])
+  assert.deepEqual(def.body.skillDeps, [])
+  assert.equal(def.body.avatarEmoji, '✂️')
+
+  const validated = validateAgentManifest(def.body, {
+    vettedToolsets: VETTED_AGENT_TOOLSETS,
+    allowedModels: new Set(PLATFORM_SEED_AGENT_MODEL_IDS),
+  })
+  assert.ok(validated.ok, validated.ok ? '' : validated.errors.join('; '))
+  assert.ok(
+    validated.manifest.persona.length <= 750,
+    `studio-editor persona must stay <= 750 chars, got ${validated.manifest.persona.length}`,
+  )
+  for (const token of [
+    'studio-director',
+    'oc-studio status --json',
+    'oc-studio inspect',
+    'oc-studio analyze',
+    'oc-studio timeline get/set',
+    'workflowTimeline',
+    'inSec',
+    'outSec',
+    'J/L-cut',
+    'keepVideoAudio',
+    'oc-studio motion',
+    'HyperFrames',
+    'AGPL',
+    'Remotion',
+    'oc-studio upload',
+    'skill_view("media-studio-editing", subfile="references/...")',
+    'oc-studio extract-frame',
+    '/home/agent/.openclaude/generated/',
+  ]) {
+    assert.ok(validated.manifest.persona.includes(token), `studio-editor persona missing ${token}`)
+  }
+
+  const scan = scanSkillArtifact({
+    name: validated.manifest.name,
+    description: validated.manifest.description,
+    tags: validated.manifest.tags,
+    body: validated.manifest.persona,
+  })
+  assert.equal(scan.blocked, false, `scanner blocked studio-editor: ${JSON.stringify(scan.flags)}`)
+  assert.deepEqual(scan.flags, [], 'studio-editor must produce zero scanner risk flags')
 })
