@@ -1464,7 +1464,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--project")
     p.add_argument("--model")
     p.add_argument("--provider")
-    p.add_argument("--aspect", default="16:9", choices=("16:9", "9:16", "1:1", "4:3", "3:4"))
+    p.add_argument("--aspect", default="16:9", choices=("16:9", "9:16", "1:1"))
     p.add_argument("--ref", action="append", help="Reference image path (repeatable)")
     p.set_defaults(func=cmd_image)
 
