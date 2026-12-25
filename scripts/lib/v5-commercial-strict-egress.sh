@@ -1,6 +1,13 @@
 # shellcheck shell=bash
 # Strict master + egress activation stays reversible until Step 7. The operation
 # tag survives process death. A missing or stale ready row is never a waiver.
+strict_egress_has_flow() {
+  case "${DS_operation_id:-}" in
+    p3-deploy-bg-rt-joint-flow-*|p3-deploy-bg-joint-flow-*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 strict_egress_required() {
   case "${DS_operation_id:-}" in
     p3-deploy-bg-rt-joint-*|p3-deploy-bg-joint-*) return 0 ;;

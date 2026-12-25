@@ -611,10 +611,15 @@ finalize_run_steps() {
     if strict_egress_required; then
       local joint_rc=0
       strict_egress_precommit "$cand" "$candidate_release" "$DS_generation" || joint_rc=$?
+      # Keep the old master alive until the independent worker has proved the
+      # new release. The operation tag, not a CLI flag, also covers --recover.
+      if (( joint_rc == 0 )) && strict_egress_has_flow; then
+        studio_flow_transition refresh "$cand" "$candidate_release" || joint_rc=$?
+      fi
       if (( joint_rc != 0 )); then
         case "$joint_rc" in 78|79|86) exit "$joint_rc" ;; esac
         require_mutation_lease_for_compensation "strict-egress" || exit 86
-        echo '✗ 出口联合验证未通过，按原代次 abort，禁止原地重启现役主服务' >&2
+        echo '✗ 出口或桥联合验证未通过，按原代次 abort，禁止原地重启现役主服务' >&2
         abort
         exit 1
       fi
@@ -724,6 +729,14 @@ abort_continue() {
   fi
   local joint_abort=0
   if [[ "$DRY" != 1 ]] && strict_egress_required; then
+    # Both slots running can make the launcher prefer the newer release. The old
+    # bridge may only be restored after the candidate really has stopped.
+    if strict_egress_has_flow; then
+      studio_flow_transition rollback "$old" "$old_release" || {
+        mark_deploy_recovery_required "Flow rollback not verified; retain aborting state"
+        return 1
+      }
+    fi
     strict_egress_abort_receipt || { mark_deploy_recovery_required "joint abort receipt unconfirmed"; return 1; }
     joint_abort=1
   fi

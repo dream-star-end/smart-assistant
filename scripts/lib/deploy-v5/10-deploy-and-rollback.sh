@@ -45,6 +45,13 @@ deploy() {
   else
     build_release || { echo "✗ build_release 失败,未激活任何 release(live 未改)" >&2; exit 1; }
   fi
+  if [[ "${STUDIO_FLOW_ROLLOUT:-0}" == 1 ]]; then
+    studio_flow_prepare "$BUILT_RELEASE" "$kp_previous_release" || {
+      local studio_rc=$?
+      echo '✗ Studio preparation refused; no slot activation' >&2
+      exit "$studio_rc"
+    }
+  fi
   # 历史部署曾把 release 解成 775/664，并在共享 env 留 dev-only OPTIONAL=1。
   # 目标 release 已由 build_release 收紧后，先无重启地修 current+unit+env；即使后续
   # tuple/激活失败，未来意外重启也不会再无 baseline 裸奔。
