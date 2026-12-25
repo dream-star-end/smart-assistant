@@ -131,11 +131,24 @@ describe('Apache-2.0 HyperFrames motion graphics module (OCV5-1606)', () => {
     assert.deepEqual(
       buildHyperframesCliArgs('render', {
         projectDir: 'motion/card-1',
+        entryFile: 'compositions/intro.html',
         quality: 'delivery',
         output: 'renders/out.mp4',
         fps: 30,
       }),
-      ['hyperframes', 'render', 'motion/card-1', '--quality', 'delivery', '--fps', '30', '--output', 'renders/out.mp4'],
+      [
+        'hyperframes',
+        'render',
+        'motion/card-1',
+        '--composition',
+        'compositions/intro.html',
+        '--quality',
+        'delivery',
+        '--fps',
+        '30',
+        '--output',
+        'renders/out.mp4',
+      ],
     )
 
     assert.deepEqual(

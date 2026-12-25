@@ -957,6 +957,24 @@ COPY --chown=root:root ./platform-runtime/bin/oc-chrome-devtools-mcp.sh /usr/loc
 RUN chmod 0755 /usr/local/bin/oc-codebase-memory-mcp /usr/local/bin/oc-chrome-devtools-mcp
 
 # ------------------------------------------------------------
+# Media Studio Motion Graphics (Apache-2.0 HyperFrames + FFmpeg, OCV5-1606)
+# ------------------------------------------------------------
+# Trailing base-stage layer so heavy upstream layers (LibreOffice/Playwright/Chrome/Octave/MCP)
+# stay cached. Enables offline-ready `oc-studio motion check|render` using Playwright's
+# pre-installed chrome-headless-shell (beginFrame capture) + ffmpeg + Apache-2.0 hyperframes CLI.
+ARG OC_HYPERFRAMES_VERSION=0.10.72
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ffmpeg; \
+    ffmpeg -version | head -n 1; \
+    ffprobe -version | head -n 1; \
+    npm install -g "hyperframes@${OC_HYPERFRAMES_VERSION}" --no-audit --no-fund; \
+    test -x /usr/local/bin/hyperframes; \
+    /usr/local/bin/hyperframes --version; \
+    npm cache clean --force; \
+    rm -rf /root/.npm /var/lib/apt/lists/* /var/cache/apt/archives/*
+
+# ------------------------------------------------------------
 # 源码 embed(条件化 OC_EMBED_SOURCE,多阶段选择实现条件 COPY)
 # ------------------------------------------------------------
 # runtime hotcfg §3.2:v5 生产传 OC_EMBED_SOURCE=0 —— 不 COPY 个人版源码、不 npm install,只留
