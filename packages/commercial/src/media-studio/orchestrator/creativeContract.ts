@@ -170,10 +170,10 @@ export interface Cue {
   text: string
 }
 
-const TRANSCRIPT_CLAUSE_LIMIT = 18
-const TRANSCRIPT_MERGED_MAX = 26
+const TRANSCRIPT_CLAUSE_CHARS = 18
+const TRANSCRIPT_MERGED_CHARS = 26
 const TRANSCRIPT_MIN_CUE_SEC = 0.55
-const TRANSCRIPT_CAP_MERGED_MAX = 180
+const TRANSCRIPT_CAP_MERGED_CHARS = 180
 const TRANSCRIPT_MAX_CUES = 240
 const TRANSCRIPT_MAX_CUE_LEN = 200
 
@@ -257,10 +257,10 @@ function joinSegments(left: string, right: string): string {
 function expandTranscriptCue(cue: Cue): Cue[] {
   const span = cue.endSec - cue.startSec
   const clauses = splitTranscriptClauses(cue.text)
-  if (clauses.length <= 1 && [...cue.text].length <= TRANSCRIPT_CLAUSE_LIMIT) return [cue]
+  if (clauses.length <= 1 && [...cue.text].length <= TRANSCRIPT_CLAUSE_CHARS) return [cue]
 
   const segments = clauses
-    .flatMap((c) => splitLongTranscriptRun(c, TRANSCRIPT_CLAUSE_LIMIT))
+    .flatMap((c) => splitLongTranscriptRun(c, TRANSCRIPT_CLAUSE_CHARS))
     .map((s) => s.trim())
     .filter(Boolean)
   if (segments.length <= 1) return [cue]
@@ -275,7 +275,7 @@ function expandTranscriptCue(cue: Cue): Cue[] {
       const dur = (span * segmentWeight(seg)) / totalW
       const tinyWord = segmentContentLen(seg) < 2
       if (dur >= TRANSCRIPT_MIN_CUE_SEC && !tinyWord) continue
-      const maxLen = dur < TRANSCRIPT_MIN_CUE_SEC ? TRANSCRIPT_MERGED_MAX : 22
+      const maxLen = dur < TRANSCRIPT_MIN_CUE_SEC ? TRANSCRIPT_MERGED_CHARS : 22
       const leftMerged = i > 0 ? joinSegments(segments[i - 1]!, seg) : ''
       const rightMerged = i + 1 < segments.length ? joinSegments(seg, segments[i + 1]!) : ''
       const leftOk = i > 0 && leftMerged.length <= maxLen && [...leftMerged].length <= maxLen
@@ -355,7 +355,7 @@ export function parseTranscript(text: string, total: number): Cue[] {
     let bestSpan = Number.POSITIVE_INFINITY
     for (let i = 0; i + 1 < cues.length; i++) {
       const merged = joinSegments(cues[i]!.text, cues[i + 1]!.text)
-      if (merged.length > TRANSCRIPT_CAP_MERGED_MAX) continue
+      if (merged.length > TRANSCRIPT_CAP_MERGED_CHARS) continue
       const pairSpan = cues[i + 1]!.endSec - cues[i]!.startSec
       if (pairSpan < bestSpan) {
         bestSpan = pairSpan
