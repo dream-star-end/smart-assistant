@@ -4591,7 +4591,10 @@ describe('OCV5-1604 Media Studio compose_cut engine upgrades', () => {
       assert.deepEqual(vnInputs, ['/work/in/v0.mp4', '/work/in/v2.mp4'])
       assert.match(graph, /\[3:a:0\].*volume=-16dB,adelay=0\|0\[ca0\]/)
       assert.match(graph, /\[4:a:0\].*volume=-16dB,adelay=10000\|10000\[ca1\]/)
-      assert.match(graph, /\[ca0\]\[ca1\]amix=inputs=2:normalize=0:dropout_transition=0,apad\[clipamb\]/)
+      assert.match(
+        graph,
+        /\[ca0\]\[ca1\]amix=inputs=2:normalize=0:dropout_transition=0,apad=whole_dur=15,atrim=end=15\[clipamb\]/,
+      )
       assert.match(graph, /aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo\[aout\]/)
 
       const disabled = await runCase(false)
