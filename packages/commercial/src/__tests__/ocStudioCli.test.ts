@@ -506,14 +506,20 @@ describe('oc-studio.py CLI end-to-end against mock /internal/v3/studio/*', () =>
     assert.equal(missingErr.code, 'STUDIO_MOTION_DEPS_MISSING')
     assert.ok(missingErr.missing.includes('chrome'))
 
-    // 6. Motion render with ready tool stubs + --project auto-upload
+    // 6. Motion check & render with ready tool stubs (preferring local hyperframes + HYPERFRAMES_BROWSER_PATH) + --project auto-upload
     const fakeBin = join(tmpDir, 'fake-bin')
     await mkdir(fakeBin, { recursive: true })
-    for (const [name, script] of Object.entries({
-      node: '#!/bin/sh\necho "v22.10.0"\n',
-      'fake-chrome': '#!/bin/sh\necho "Chromium 130"\n',
-      ffmpeg: '#!/bin/sh\necho "ffmpeg version 7.0"\n',
-      npx: `#!/bin/sh
+    const hfStub = `#!/bin/sh
+if [ -z "$HYPERFRAMES_BROWSER_PATH" ]; then
+  echo "missing HYPERFRAMES_BROWSER_PATH" >&2
+  exit 2
+fi
+cmd="$1"
+shift 1
+if [ "$cmd" = "check" ]; then
+  echo "Check passed (stub)"
+  exit 0
+fi
 out=""
 while [ "$#" -gt 0 ]; do
   if [ "$1" = "--output" ]; then
@@ -524,20 +530,37 @@ while [ "$#" -gt 0 ]; do
   fi
 done
 python3 -c 'import sys; open(sys.argv[1], "wb").write(b"\\x00\\x00\\x00\\x18ftypmp42\\x00\\x00\\x00\\x00mp42isom")' "$out"
+`
+    for (const [name, script] of Object.entries({
+      node: '#!/bin/sh\necho "v22.10.0"\n',
+      'fake-chrome': '#!/bin/sh\necho "Chromium 130"\n',
+      ffmpeg: '#!/bin/sh\necho "ffmpeg version 7.0"\n',
+      hyperframes: hfStub,
+      npx: `#!/bin/sh
+echo "npx should not be called when local hyperframes binary exists" >&2
+exit 9
 `,
     })) {
       const p = join(fakeBin, name)
       await writeFile(p, script, 'utf8')
       await chmod(p, 0o755)
     }
+    const stubEnv = {
+      ...env,
+      PATH: `${fakeBin}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+      CHROME_PATH: join(fakeBin, 'fake-chrome'),
+    }
+    const checkOk = await runCli(['motion', 'check', motionDir, '--snapshots', '--json'], stubEnv)
+    assert.equal(checkOk.code, 0, checkOk.stderr)
+    const checkJson = JSON.parse(checkOk.stdout) as { ok: boolean; snapshots: boolean; summary: string }
+    assert.equal(checkJson.ok, true)
+    assert.equal(checkJson.snapshots, true)
+    assert.match(checkJson.summary, /Check passed/)
+
     const renderedOut = join(tmpDir, 'rendered-card.mp4')
     const renderOk = await runCli(
-      ['motion', 'render', motionDir, '--quality', 'delivery', '--out', renderedOut, '--project', PROJECT_ID, '--json'],
-      {
-        ...env,
-        PATH: `${fakeBin}:${process.env.PATH ?? '/usr/bin:/bin'}`,
-        CHROME_PATH: join(fakeBin, 'fake-chrome'),
-      },
+      ['motion', 'render', motionDir, '--quality', 'delivery', '--fps', '30', '--out', renderedOut, '--project', PROJECT_ID, '--json'],
+      stubEnv,
     )
     assert.equal(renderOk.code, 0, renderOk.stderr)
     const renderJson = JSON.parse(renderOk.stdout) as {

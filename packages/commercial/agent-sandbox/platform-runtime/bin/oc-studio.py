@@ -1443,6 +1443,31 @@ def _esc_js(val: str) -> str:
     return json.dumps(val)[1:-1].replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
 
 
+def _find_headless_shell() -> str | None:
+    bases: list[Path] = []
+    pw_env = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "").strip()
+    if pw_env:
+        bases.append(Path(pw_env))
+    bases.extend([
+        Path("/usr/local/share/ms-playwright"),
+        Path.home() / ".cache" / "hyperframes" / "chrome",
+        Path.home() / ".cache" / "ms-playwright",
+    ])
+    for base in bases:
+        if not base.is_dir():
+            continue
+        direct = base / "chrome-headless-shell"
+        if direct.is_file() and os.access(direct, os.X_OK):
+            return str(direct)
+        try:
+            for cand in sorted(base.glob("chromium_headless_shell-*/chrome-headless-shell-*/chrome-headless-shell"), reverse=True):
+                if cand.is_file() and os.access(cand, os.X_OK):
+                    return str(cand)
+        except OSError:
+            continue
+    return None
+
+
 def _motion_preflight() -> dict:
     node_bin, node_ver = shutil.which("node"), None
     if node_bin:
@@ -1452,24 +1477,54 @@ def _motion_preflight() -> dict:
         except OSError:
             node_ver = None
     chrome_path: str | None = None
-    chrome_override = os.environ.get("CHROME_PATH")
-    if chrome_override is not None:
-        cp = Path(chrome_override.strip())
-        if chrome_override.strip() and cp.is_file() and os.access(cp, os.X_OK):
+    headless_shell = False
+    browser_override = os.environ.get("HYPERFRAMES_BROWSER_PATH")
+    if browser_override is None:
+        browser_override = os.environ.get("CHROME_PATH")
+    if browser_override is not None:
+        cp = Path(browser_override.strip())
+        if browser_override.strip() and cp.is_file() and os.access(cp, os.X_OK):
             chrome_path = str(cp)
+            headless_shell = "headless-shell" in cp.name or "headless_shell" in str(cp)
     else:
-        chrome_path = next((shutil.which(c) for c in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser") if shutil.which(c)), None)
-        if not chrome_path:
-            chrome_path = next((f for f in ("/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium") if Path(f).is_file() and os.access(f, os.X_OK)), None)
+        hs = _find_headless_shell()
+        if hs:
+            chrome_path = hs
+            headless_shell = True
+        else:
+            chrome_path = next((shutil.which(c) for c in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser") if shutil.which(c)), None)
+            if not chrome_path:
+                chrome_path = next((f for f in ("/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium") if Path(f).is_file() and os.access(f, os.X_OK)), None)
     ffmpeg_path, npx_path, hf_path = shutil.which("ffmpeg"), shutil.which("npx"), shutil.which("hyperframes")
     missing = [k for k, ok in (("node", bool(node_ver)), ("chrome", bool(chrome_path)), ("ffmpeg", bool(ffmpeg_path)), ("npx", bool(npx_path or hf_path))) if not ok]
     ready = len(missing) == 0
-    guidance = "HyperFrames (Apache-2.0) 渲染依赖已就绪。" if ready else f"缺少包装渲染依赖 ({', '.join(missing)})：请确认容器已安装 Node.js、无头 Chromium/Chrome、ffmpeg 与 npx/hyperframes (Apache-2.0)。"
+    guidance = (
+        "HyperFrames (Apache-2.0) 渲染依赖已就绪（支持 chrome-headless-shell beginFrame 极速渲染）。"
+        if ready and headless_shell
+        else "HyperFrames (Apache-2.0) 渲染依赖已就绪。"
+        if ready
+        else f"缺少包装渲染依赖 ({', '.join(missing)})：请确认容器已安装 Node.js、无头 Chromium/Chrome、ffmpeg 与 hyperframes/npx (Apache-2.0)。"
+    )
     return {
         "engine": {"name": "hyperframes", "license": "Apache-2.0", "cliPackage": "hyperframes"},
         "ready": ready, "missing": missing, "nodeVersion": node_ver, "chromePath": chrome_path,
-        "ffmpegPath": ffmpeg_path, "npxPath": npx_path, "hyperframesPath": hf_path, "guidance": guidance,
+        "headlessShell": headless_shell, "ffmpegPath": ffmpeg_path, "npxPath": npx_path,
+        "hyperframesPath": hf_path, "guidance": guidance,
     }
+
+
+def _motion_cli_prefix(preflight: dict) -> list[str]:
+    if preflight.get("hyperframesPath"):
+        return [str(preflight["hyperframesPath"])]
+    return [str(preflight["npxPath"]), "--yes", "hyperframes"]
+
+
+def _motion_run_env(preflight: dict) -> dict[str, str]:
+    run_env = dict(os.environ)
+    if preflight.get("chromePath"):
+        run_env.setdefault("HYPERFRAMES_BROWSER_PATH", str(preflight["chromePath"]))
+        run_env.setdefault("CHROME_PATH", str(preflight["chromePath"]))
+    return run_env
 
 
 def _build_motion_files(*, template: str, title: str, subtitle: str | None, accent: str | None, metrics: list[tuple[str, str]], duration: float, width: int, height: int, fps: int, theme: str) -> tuple[str, str, str]:
@@ -1501,25 +1556,25 @@ def _build_motion_files(*, template: str, title: str, subtitle: str | None, acce
         f":root {{ --hf-bg:{bg}; --hf-surface:{surface}; --hf-border:{border}; --hf-ink:{ink}; --hf-muted:{muted}; --hf-accent:{acc_col}; --hf-accent-soft:{acc_soft}; --hf-font-sans: Noto Sans CJK SC, PingFang SC, sans-serif; }} "
         f"* {{ box-sizing:border-box; }} html, body {{ margin:0; width:{width}px; height:{height}px; overflow:hidden; background:#090d16; color:var(--hf-ink); font-family:var(--hf-font-sans); }} "
         f"#stage {{ position:relative; width:{width}px; height:{height}px; overflow:hidden; background:var(--hf-bg); }} .hf-safe {{ position:absolute; inset:0; padding:8%; display:flex; flex-direction:column; }} "
-        ".hf-hero { margin:auto 0; max-width:84%; display:flex; flex-direction:column; gap:1.8vmin; } .hf-eyebrow { align-self:flex-start; padding:0.6vmin 1.6vmin; border-radius:999px; background:var(--hf-accent-soft); border:1px solid var(--hf-border); color:var(--hf-accent); font-size:2.1vmin; font-weight:600; } "
+        ".hf-hero { margin:auto 0; max-width:84%; display:flex; flex-direction:column; gap:2vmin; } .hf-eyebrow { align-self:flex-start; padding:0.7vmin 1.8vmin; border-radius:999px; background:var(--hf-accent-soft); border:1px solid var(--hf-border); color:var(--hf-accent); font-size:2.8vmin; font-weight:600; } "
         ".hf-title { margin:0; font-size:6.8vmin; line-height:1.16; font-weight:700; } .hf-rule { width:9vmin; height:0.45vmin; border-radius:999px; background:var(--hf-accent); } "
-        ".hf-subtitle, .hf-callout-sub, .hf-caption-sub, .hf-data-sub, .hf-metric-lbl { margin:0; font-size:2.5vmin; color:var(--hf-muted); } .hf-callout-wrap { margin-top:auto; display:flex; } "
-        ".hf-callout-card { max-width:72%; padding:3.2vmin 3.8vmin; border-radius:2.2vmin; background:var(--hf-surface); border:1px solid var(--hf-border); border-left:0.6vmin solid var(--hf-accent); display:flex; flex-direction:column; gap:1.2vmin; } "
-        ".hf-pill { align-self:flex-start; padding:0.45vmin 1.3vmin; border-radius:0.8vmin; background:var(--hf-accent-soft); color:var(--hf-accent); font-size:1.9vmin; font-weight:600; } .hf-callout-title { margin:0; font-size:4.4vmin; font-weight:700; } "
+        ".hf-subtitle, .hf-callout-sub, .hf-caption-sub, .hf-data-sub, .hf-metric-lbl { margin:0; font-size:2.9vmin; color:var(--hf-muted); } .hf-callout-wrap { margin-top:auto; display:flex; } "
+        ".hf-callout-card { max-width:74%; padding:3.2vmin 3.8vmin; border-radius:2.2vmin; background:var(--hf-surface); border:1px solid var(--hf-border); border-left:0.6vmin solid var(--hf-accent); display:flex; flex-direction:column; gap:1.3vmin; } "
+        ".hf-pill { align-self:flex-start; padding:0.55vmin 1.5vmin; border-radius:0.8vmin; background:var(--hf-accent-soft); color:var(--hf-accent); font-size:2.7vmin; font-weight:600; } .hf-callout-title { margin:0; font-size:4.4vmin; font-weight:700; } "
         ".hf-caption-dock { margin-top:auto; display:flex; justify-content:center; } .hf-caption-bar { display:inline-flex; align-items:center; gap:2vmin; max-width:90%; padding:1.8vmin 3vmin; border-radius:1.6vmin; background:var(--hf-surface); border:1px solid var(--hf-border); } "
-        ".hf-caption-tag { padding:0.6vmin 1.4vmin; border-radius:0.9vmin; background:var(--hf-accent); color:#fff; font-size:2vmin; font-weight:700; } .hf-caption-title { font-size:3.4vmin; font-weight:700; } "
+        ".hf-caption-tag { padding:0.65vmin 1.5vmin; border-radius:0.9vmin; background:var(--hf-accent); color:#fff; font-size:2.7vmin; font-weight:700; } .hf-caption-title { font-size:3.5vmin; font-weight:700; } "
         ".hf-data-panel { margin:auto 0; display:flex; flex-direction:column; gap:3.2vmin; } .hf-data-title { margin:0; font-size:5.2vmin; font-weight:700; } "
-        ".hf-metrics-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(22vmin, 1fr)); gap:2.2vmin; } .hf-metric-card { padding:2.6vmin 2.8vmin; border-radius:1.8vmin; background:var(--hf-surface); border:1px solid var(--hf-border); display:flex; flex-direction:column; gap:0.8vmin; } .hf-metric-val { font-size:5vmin; font-weight:700; color:var(--hf-accent); }"
+        ".hf-metrics-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(22vmin, 1fr)); gap:2.2vmin; } .hf-metric-card { padding:2.6vmin 2.8vmin; border-radius:1.8vmin; background:var(--hf-surface); border:1px solid var(--hf-border); display:flex; flex-direction:column; gap:0.9vmin; } .hf-metric-val { font-size:5vmin; font-weight:700; color:var(--hf-accent); }"
     )
     html_doc = (
         f'<!doctype html>\n<html lang="zh-CN">\n<head>\n  <meta charset="utf-8" />\n  <meta name="viewport" content="width={width}, height={height}" />\n  <title>{t_html}</title>\n'
         f'  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script>\n  <style>{css}</style>\n</head>\n<body>\n'
         f'  <div id="stage" data-composition-id="{_esc_html(comp_id)}" data-start="0" data-width="{width}" data-height="{height}" data-duration="{dur}" data-fps="{fps}">\n'
-        f'    <section class="hf-safe clip" data-start="0" data-duration="{dur}" data-track-index="0">{body}</section>\n  </div>\n'
+        f'    <section id="hf-scene-root" class="hf-safe clip" data-start="0" data-duration="{dur}" data-track-index="0">{body}</section>\n  </div>\n'
         f'  <script>\n    (function () {{\n      var compId = "{_esc_js(comp_id)}";\n      var nodes = Array.prototype.slice.call(document.querySelectorAll(".hf-anim-item"));\n      window.__timelines = window.__timelines || {{}};\n'
         f'      if (window.gsap && typeof window.gsap.timeline === "function") {{\n        var tl = window.gsap.timeline({{ paused: true }});\n        if (nodes.length > 0) {{\n'
-        f'          tl.fromTo(nodes, {{ y: 24, opacity: 0 }}, {{ y: 0, opacity: 1, duration: {enter_d}, stagger: 0.06, ease: "power3.out" }}, 0);\n'
-        f'          if ({exit_d} > 0.05 && {exit_s} < {dur}) tl.to(nodes, {{ y: -12, opacity: 0, duration: {exit_d}, ease: "power2.in" }}, {exit_s});\n        }}\n        window.__timelines[compId] = tl;\n'
+        f'          tl.fromTo(nodes, {{ y: 12, opacity: 0.92 }}, {{ y: 0, opacity: 1, duration: {enter_d}, stagger: 0.05, ease: "power3.out" }}, 0);\n'
+        f'          if ({exit_d} > 0.05 && {exit_s} < {dur}) tl.to(nodes, {{ y: -10, opacity: 0.85, duration: {exit_d}, ease: "power2.in" }}, {exit_s});\n        }}\n        window.__timelines[compId] = tl;\n'
         f'      }} else {{\n        window.__timelines[compId] = {{ paused: true, duration: function () {{ return {dur}; }}, seek: function () {{ return this; }}, progress: function () {{ return this; }} }};\n      }}\n    }})();\n  </script>\n</body>\n</html>\n'
     )
     manifest = {
@@ -1536,7 +1591,8 @@ def cmd_motion(ns: argparse.Namespace) -> None:
     if ns.motion_action == "preflight":
         info = _motion_preflight()
         status_label = "READY" if info["ready"] else f"MISSING ({', '.join(info['missing'])})"
-        summary = f"HyperFrames (Apache-2.0) preflight: {status_label}\n- node: {info['nodeVersion'] or 'missing'} | chrome: {info['chromePath'] or 'missing'} | ffmpeg: {info['ffmpegPath'] or 'missing'} | npx: {info['npxPath'] or info['hyperframesPath'] or 'missing'}\n- guidance: {info['guidance']}"
+        browser_tag = f"{info['chromePath']} (headless-shell)" if info["chromePath"] and info.get("headlessShell") else (info["chromePath"] or "missing")
+        summary = f"HyperFrames (Apache-2.0) preflight: {status_label}\n- node: {info['nodeVersion'] or 'missing'} | browser: {browser_tag} | ffmpeg: {info['ffmpegPath'] or 'missing'} | hyperframes: {info['hyperframesPath'] or info['npxPath'] or 'missing'}\n- guidance: {info['guidance']}"
         emit(info, summary, ns.json)
         return
     if ns.motion_action == "scaffold":
@@ -1557,6 +1613,30 @@ def cmd_motion(ns: argparse.Namespace) -> None:
         res = {"ok": True, "engine": "hyperframes", "license": "Apache-2.0", "compositionId": comp_id, "template": ns.template, "outDir": str(out_dir), "htmlPath": str(html_path), "manifestPath": str(manifest_path), "width": ns.width, "height": ns.height, "fps": ns.fps, "durationSec": round(ns.duration, 3), "theme": ns.theme}
         emit(res, f"已生成 HyperFrames 包装工程 ({comp_id}): {html_path}", ns.json)
         return
+    if ns.motion_action == "check":
+        if str(ns.dir).startswith("-"):
+            raise StudioFailure("STUDIO_INVALID_INPUT", "paths must not start with '-'")
+        proj_dir = Path(ns.dir).expanduser().resolve()
+        if not proj_dir.is_dir() or not (proj_dir / "index.html").is_file():
+            raise StudioFailure("STUDIO_INVALID_INPUT", f"HyperFrames project index.html not found in: {proj_dir}")
+        preflight = _motion_preflight()
+        if not preflight["ready"]:
+            raise StudioFailure("STUDIO_MOTION_DEPS_MISSING", preflight["guidance"], missing=preflight["missing"], preflight=preflight)
+        argv = [*_motion_cli_prefix(preflight), "check", str(proj_dir)]
+        if ns.snapshots:
+            argv.append("--snapshots")
+        proc = subprocess.run(argv, capture_output=True, text=True, check=False, env=_motion_run_env(preflight), timeout=180)
+        output_text = (proc.stdout or proc.stderr or "").strip()
+        if proc.returncode != 0:
+            raise StudioFailure("STUDIO_MOTION_CHECK_FAILED", f"HyperFrames check failed: {output_text[-600:]}")
+        out_data = {
+            "ok": True, "engine": "hyperframes", "license": "Apache-2.0",
+            "dir": str(proj_dir), "snapshots": bool(ns.snapshots),
+            "headlessShell": bool(preflight.get("headlessShell")),
+            "summary": output_text[-2000:],
+        }
+        emit(out_data, output_text or f"HyperFrames check passed: {proj_dir}", ns.json)
+        return
     if ns.motion_action == "render":
         if str(ns.dir).startswith("-") or (ns.out and str(ns.out).startswith("-")):
             raise StudioFailure("STUDIO_INVALID_INPUT", "paths must not start with '-'")
@@ -1566,18 +1646,22 @@ def cmd_motion(ns: argparse.Namespace) -> None:
         preflight = _motion_preflight()
         if not preflight["ready"]:
             raise StudioFailure("STUDIO_MOTION_DEPS_MISSING", preflight["guidance"], missing=preflight["missing"], preflight=preflight)
-        out_path = Path(ns.out).expanduser().resolve() if ns.out else (resolve_out_dir(None) / f"motion-{int(time.time())}-{uuid.uuid4().hex[:8]}.mp4").resolve()
+        fmt = getattr(ns, "format", "mp4") or "mp4"
+        out_path = Path(ns.out).expanduser().resolve() if ns.out else (resolve_out_dir(None) / f"motion-{int(time.time())}-{uuid.uuid4().hex[:8]}.{fmt}").resolve()
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        prefix = [preflight["npxPath"], "--yes", "hyperframes"] if preflight["npxPath"] else [str(preflight["hyperframesPath"])]
-        argv = [*prefix, "render", str(proj_dir), "--quality", ns.quality, "--output", str(out_path)]
-        run_env = dict(os.environ)
-        if preflight["chromePath"]:
-            run_env.setdefault("CHROME_PATH", str(preflight["chromePath"]))
-        proc = subprocess.run(argv, capture_output=True, text=True, check=False, env=run_env, timeout=300)
+        argv = [*_motion_cli_prefix(preflight), "render", str(proj_dir), "--quality", ns.quality, "--format", fmt, "--output", str(out_path)]
+        if getattr(ns, "fps", None):
+            argv.extend(["--fps", str(ns.fps)])
+        proc = subprocess.run(argv, capture_output=True, text=True, check=False, env=_motion_run_env(preflight), timeout=300)
         if proc.returncode != 0 or not out_path.is_file():
             detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[-600:]
             raise StudioFailure("STUDIO_MOTION_RENDER_FAILED", f"HyperFrames render failed: {detail}")
-        out_data: dict = {"ok": True, "engine": "hyperframes", "license": "Apache-2.0", "dir": str(proj_dir), "quality": ns.quality, "outputPath": str(out_path)}
+        out_data: dict = {
+            "ok": True, "engine": "hyperframes", "license": "Apache-2.0",
+            "dir": str(proj_dir), "quality": ns.quality, "format": fmt,
+            "headlessShell": bool(preflight.get("headlessShell")),
+            "outputPath": str(out_path),
+        }
         lines = [f"渲染完成: {out_path}"]
         if ns.project:
             asset = upload_file(ns.project, str(out_path))
@@ -1845,9 +1929,9 @@ def build_parser() -> argparse.ArgumentParser:
     ptl.add_argument("--timeline-file", help="Path to timeline JSON file")
     ptl.set_defaults(func=cmd_timeline)
 
-    p_mo = subparsers.add_parser("motion", parents=[common], help="Apache-2.0 HyperFrames motion graphics workflow (preflight/scaffold/render)")
+    p_mo = subparsers.add_parser("motion", parents=[common], help="Apache-2.0 HyperFrames motion graphics workflow (preflight/scaffold/check/render)")
     mo_sub = p_mo.add_subparsers(dest="motion_action", required=True)
-    pmo = mo_sub.add_parser("preflight", parents=[common], help="Check local node, headless chrome/chromium, ffmpeg & npx readiness")
+    pmo = mo_sub.add_parser("preflight", parents=[common], help="Check local node, headless chrome/chromium, ffmpeg & hyperframes readiness")
     pmo.set_defaults(func=cmd_motion)
     pmo = mo_sub.add_parser("scaffold", parents=[common], help="Scaffold a self-contained HyperFrames HTML + manifest project")
     pmo.add_argument("--template", required=True, choices=("title_card", "callout_card", "highlight_caption", "data_card"))
@@ -1862,11 +1946,17 @@ def build_parser() -> argparse.ArgumentParser:
     pmo.add_argument("--theme", default="dark", choices=("dark", "light", "cinema"))
     pmo.add_argument("--out-dir", required=True)
     pmo.set_defaults(func=cmd_motion)
-    pmo = mo_sub.add_parser("render", parents=[common], help="Render a HyperFrames project directory to MP4 (optionally upload to project)")
+    pmo = mo_sub.add_parser("check", parents=[common], help="Run HyperFrames lint, runtime, WCAG contrast & craft check on a project directory")
+    pmo.add_argument("dir")
+    pmo.add_argument("--snapshots", action="store_true", help="Capture frame snapshots during check")
+    pmo.set_defaults(func=cmd_motion)
+    pmo = mo_sub.add_parser("render", parents=[common], help="Render a HyperFrames project directory to MP4/WebM (optionally upload to project)")
     pmo.add_argument("dir")
     pmo.add_argument("--quality", default="looks", choices=("draft", "looks", "delivery"))
-    pmo.add_argument("--out", help="Target output MP4 path")
-    pmo.add_argument("--project", help="Optional project ID to auto-upload rendered MP4")
+    pmo.add_argument("--format", default="mp4", choices=("mp4", "webm"))
+    pmo.add_argument("--fps", type=int, choices=(24, 25, 30))
+    pmo.add_argument("--out", help="Target output video path")
+    pmo.add_argument("--project", help="Optional project ID to auto-upload rendered video")
     pmo.set_defaults(func=cmd_motion)
 
     p = subparsers.add_parser("wait", parents=[common], help="Wait for project/node/asset tasks to settle")

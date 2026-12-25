@@ -7,7 +7,7 @@
 
 import { execFile } from 'node:child_process'
 import { constants as fsConstants } from 'node:fs'
-import { access } from 'node:fs/promises'
+import { access, readdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 export const HYPERFRAMES_ENGINE_META = {
@@ -77,6 +77,7 @@ export interface HyperframesEnvironmentStatus {
   missing: string[]
   nodeVersion: string | null
   chromePath: string | null
+  usesHeadlessShell?: boolean
   ffmpegPath: string | null
   guidance: string
 }
@@ -86,6 +87,7 @@ export interface HyperframesEnvProbe {
   isExecutable?: (filePath: string) => Promise<boolean>
   whichCommand?: (binName: string) => Promise<string | null>
   workspaceRoot?: string
+  playwrightBrowsersDir?: string
 }
 
 export class MotionSpecError extends Error {
@@ -436,29 +438,29 @@ export function buildHyperframesComposition(spec: MotionOverlaySpec): {
       #stage { position: relative; width: ${s.width}px; height: ${s.height}px; overflow: hidden; background: var(--hf-bg); }
       .hf-safe { position: absolute; inset: 0; padding: ${s.safeAreaPct}%; display: flex; flex-direction: column; }
       .hf-hero { margin: auto 0; max-width: 84%; display: flex; flex-direction: column; gap: 1.8vmin; }
-      .hf-eyebrow { display: inline-flex; align-self: flex-start; padding: 0.6vmin 1.6vmin; border-radius: 999px; background: var(--hf-accent-soft); border: 1px solid var(--hf-border); color: var(--hf-accent); font-size: 2.1vmin; font-weight: 600; letter-spacing: 0.08em; }
+      .hf-eyebrow { display: inline-flex; align-self: flex-start; padding: 0.7vmin 1.8vmin; border-radius: 999px; background: var(--hf-accent-soft); border: 1px solid var(--hf-border); color: var(--hf-accent); font-size: 2.8vmin; font-weight: 600; letter-spacing: 0.08em; }
       .hf-title { margin: 0; font-size: 6.8vmin; line-height: 1.16; font-weight: 700; letter-spacing: -0.02em; }
       .hf-rule { width: 9vmin; height: 0.45vmin; border-radius: 999px; background: var(--hf-accent); }
       .hf-subtitle { margin: 0; font-size: 3vmin; line-height: 1.45; color: var(--hf-muted); }
       .hf-callout-wrap { margin-top: auto; display: flex; align-items: flex-end; }
-      .hf-callout-card { max-width: 72%; padding: 3.2vmin 3.8vmin; border-radius: 2.2vmin; background: var(--hf-surface); border: 1px solid var(--hf-border); border-left: 0.6vmin solid var(--hf-accent); box-shadow: 0 20px 50px rgba(0, 0, 0, 0.28); display: flex; flex-direction: column; gap: 1.2vmin; }
-      .hf-pill { align-self: flex-start; padding: 0.45vmin 1.3vmin; border-radius: 0.8vmin; background: var(--hf-accent-soft); color: var(--hf-accent); font-size: 1.9vmin; font-weight: 600; }
+      .hf-callout-card { max-width: 74%; padding: 3.2vmin 3.8vmin; border-radius: 2.2vmin; background: var(--hf-surface); border: 1px solid var(--hf-border); border-left: 0.6vmin solid var(--hf-accent); box-shadow: 0 20px 50px rgba(0, 0, 0, 0.28); display: flex; flex-direction: column; gap: 1.3vmin; }
+      .hf-pill { align-self: flex-start; padding: 0.55vmin 1.5vmin; border-radius: 0.8vmin; background: var(--hf-accent-soft); color: var(--hf-accent); font-size: 2.7vmin; font-weight: 600; }
       .hf-callout-title { margin: 0; font-size: 4.4vmin; line-height: 1.24; font-weight: 700; }
-      .hf-callout-sub { margin: 0; font-size: 2.5vmin; line-height: 1.45; color: var(--hf-muted); }
+      .hf-callout-sub { margin: 0; font-size: 2.9vmin; line-height: 1.45; color: var(--hf-muted); }
       .hf-caption-dock { margin-top: auto; display: flex; justify-content: center; }
       .hf-caption-bar { display: inline-flex; align-items: center; gap: 2vmin; max-width: 90%; padding: 1.8vmin 3vmin; border-radius: 1.6vmin; background: var(--hf-surface); border: 1px solid var(--hf-border); box-shadow: 0 14px 36px rgba(0, 0, 0, 0.26); }
-      .hf-caption-tag { padding: 0.6vmin 1.4vmin; border-radius: 0.9vmin; background: var(--hf-accent); color: #ffffff; font-size: 2vmin; font-weight: 700; white-space: nowrap; }
+      .hf-caption-tag { padding: 0.65vmin 1.5vmin; border-radius: 0.9vmin; background: var(--hf-accent); color: #ffffff; font-size: 2.7vmin; font-weight: 700; white-space: nowrap; }
       .hf-caption-copy { display: flex; flex-direction: column; gap: 0.4vmin; }
-      .hf-caption-title { font-size: 3.4vmin; font-weight: 700; line-height: 1.25; }
-      .hf-caption-sub { font-size: 2.2vmin; color: var(--hf-muted); }
+      .hf-caption-title { font-size: 3.5vmin; font-weight: 700; line-height: 1.25; }
+      .hf-caption-sub { font-size: 2.8vmin; color: var(--hf-muted); }
       .hf-data-panel { margin: auto 0; display: flex; flex-direction: column; gap: 3.2vmin; }
       .hf-data-head { display: flex; flex-direction: column; gap: 1.2vmin; }
       .hf-data-title { margin: 0; font-size: 5.2vmin; font-weight: 700; line-height: 1.2; }
-      .hf-data-sub { margin: 0; font-size: 2.6vmin; color: var(--hf-muted); }
+      .hf-data-sub { margin: 0; font-size: 2.9vmin; color: var(--hf-muted); }
       .hf-metrics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(22vmin, 1fr)); gap: 2.2vmin; }
-      .hf-metric-card { padding: 2.6vmin 2.8vmin; border-radius: 1.8vmin; background: var(--hf-surface); border: 1px solid var(--hf-border); display: flex; flex-direction: column; gap: 0.8vmin; }
+      .hf-metric-card { padding: 2.6vmin 2.8vmin; border-radius: 1.8vmin; background: var(--hf-surface); border: 1px solid var(--hf-border); display: flex; flex-direction: column; gap: 0.9vmin; }
       .hf-metric-val { font-size: 5vmin; font-weight: 700; color: var(--hf-accent); line-height: 1.1; }
-      .hf-metric-lbl { font-size: 2.2vmin; color: var(--hf-muted); }
+      .hf-metric-lbl { font-size: 2.8vmin; color: var(--hf-muted); }
     </style>
   </head>
   <body>
@@ -472,6 +474,7 @@ export function buildHyperframesComposition(spec: MotionOverlaySpec): {
       data-fps="${s.fps}"
     >
       <section
+        id="hf-scene-root"
         class="hf-safe clip"
         data-start="0"
         data-duration="${s.durationSec}"
@@ -494,14 +497,14 @@ ${markup}
           if (nodes.length > 0) {
             tl.fromTo(
               nodes,
-              { y: 24, opacity: 0 },
-              { y: 0, opacity: 1, duration: enterDur, stagger: 0.06, ease: "power3.out" },
+              { y: 12, opacity: 0.92 },
+              { y: 0, opacity: 1, duration: enterDur, stagger: 0.05, ease: "power3.out" },
               0
             );
             if (exitDur > 0.05 && exitStart < totalDur) {
               tl.to(
                 nodes,
-                { y: -12, opacity: 0, duration: exitDur, ease: "power2.in" },
+                { y: -10, opacity: 0.85, duration: exitDur, ease: "power2.in" },
                 exitStart
               );
             }
@@ -602,7 +605,7 @@ export function buildHyperframesCliArgs(
     argv.push(assertSafeCliPath(opts.projectDir, 'projectDir'))
   }
   if (opts.entryFile !== undefined) {
-    argv.push('--entry', assertSafeCliPath(opts.entryFile, 'entryFile'))
+    argv.push('--composition', assertSafeCliPath(opts.entryFile, 'entryFile'))
   }
   if (opts.quality !== undefined) {
     if (!ALLOWED_QUALITIES.has(opts.quality)) {
@@ -688,6 +691,24 @@ async function resolveBinary(
   return whichChecks.find((c): c is string => c !== null) ?? null
 }
 
+async function findPlaywrightHeadlessShell(
+  browsersDir: string,
+  isExec: (p: string) => Promise<boolean>,
+): Promise<string | null> {
+  const entries = await readdir(browsersDir).catch(() => [] as string[])
+  const shellDirs = entries
+    .filter((name) => name.startsWith('chromium_headless_shell-'))
+    .sort()
+    .reverse()
+  for (const dir of shellDirs) {
+    for (const sub of ['chrome-headless-shell-linux64', 'chrome-headless-shell-linux-arm64']) {
+      const candidate = resolve(browsersDir, dir, sub, 'chrome-headless-shell')
+      if (await isExec(candidate)) return candidate
+    }
+  }
+  return null
+}
+
 export async function checkHyperframesEnvironment(
   probe: HyperframesEnvProbe = {},
 ): Promise<HyperframesEnvironmentStatus> {
@@ -696,21 +717,32 @@ export async function checkHyperframesEnvironment(
     const whichCmd = probe.whichCommand ?? defaultWhichCommand
     const getNodeVer = probe.nodeVersion ?? defaultNodeVersion
     const localHfBin = resolve(probe.workspaceRoot ?? process.cwd(), 'node_modules/.bin/hyperframes')
+    const pwDir = probe.playwrightBrowsersDir ?? '/usr/local/share/ms-playwright'
 
-    const [nodeVersion, chromePath, ffmpegPath, hyperframesBin, npxBin] = await Promise.all([
-      getNodeVer().catch(() => null),
-      resolveBinary(
-        CHROME_CANDIDATES,
-        ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'],
-        isExec,
-        whichCmd,
-      ).catch(() => null),
-      resolveBinary(FFMPEG_CANDIDATES, ['ffmpeg'], isExec, whichCmd).catch(() => null),
-      resolveBinary([localHfBin], ['hyperframes'], isExec, whichCmd).catch(() => null),
-      resolveBinary(['/usr/bin/npx', '/usr/local/bin/npx'], ['npx'], isExec, whichCmd).catch(
-        () => null,
-      ),
-    ])
+    const [nodeVersion, headlessShellPath, systemChromePath, ffmpegPath, hyperframesBin, npxBin] =
+      await Promise.all([
+        getNodeVer().catch(() => null),
+        findPlaywrightHeadlessShell(pwDir, isExec).catch(() => null),
+        resolveBinary(
+          CHROME_CANDIDATES,
+          ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'],
+          isExec,
+          whichCmd,
+        ).catch(() => null),
+        resolveBinary(FFMPEG_CANDIDATES, ['ffmpeg'], isExec, whichCmd).catch(() => null),
+        resolveBinary(
+          [localHfBin, '/usr/local/bin/hyperframes'],
+          ['hyperframes'],
+          isExec,
+          whichCmd,
+        ).catch(() => null),
+        resolveBinary(['/usr/bin/npx', '/usr/local/bin/npx'], ['npx'], isExec, whichCmd).catch(
+          () => null,
+        ),
+      ])
+
+    const chromePath = headlessShellPath ?? systemChromePath
+    const usesHeadlessShell = Boolean(headlessShellPath)
 
     const missing: string[] = []
     if (!nodeVersion) missing.push('node')
@@ -720,7 +752,9 @@ export async function checkHyperframesEnvironment(
 
     const ready = missing.length === 0
     const guidance = ready
-      ? 'HyperFrames (Apache-2.0) rendering dependencies are ready.'
+      ? usesHeadlessShell
+        ? 'HyperFrames (Apache-2.0) rendering dependencies are ready (chrome-headless-shell beginFrame capture available).'
+        : 'HyperFrames (Apache-2.0) rendering dependencies are ready.'
       : `Missing HyperFrames rendering dependencies (${missing.join(', ')}). Ensure Node.js, headless Chromium/Chrome, ffmpeg, and Apache-2.0 hyperframes CLI (local binary or npx) are installed.`
 
     return {
@@ -728,6 +762,7 @@ export async function checkHyperframesEnvironment(
       missing,
       nodeVersion,
       chromePath,
+      usesHeadlessShell,
       ffmpegPath,
       guidance,
     }

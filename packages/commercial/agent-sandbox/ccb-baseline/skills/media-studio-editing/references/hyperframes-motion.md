@@ -80,12 +80,12 @@ oc-studio motion scaffold \
 
 ### Step 3：静态契约检查与关键帧快照验证（`lint` & `check`）
 
-正式渲染成片前，可在包装工程目录执行 HyperFrames CLI 静态校验与快照抽检，提前拦截布局越界或时间轴异常：
+正式渲染成片前，直接在包装工程目录执行 `oc-studio motion check`（自动挂载容器内 Playwright `chrome-headless-shell`，一次性完成静态 lint、运行时校验、WCAG 对比度与 Craft 构图检查），亦可直接调 `hyperframes lint` / `hyperframes check --snapshots` 细分排查：
 
 ```bash
-cd ./motion-data
-npx --yes hyperframes lint
-npx --yes hyperframes check --snapshots
+oc-studio motion check ./motion-data --snapshots --json
+# 或在工程目录内直接调用底层 CLI：
+cd ./motion-data && hyperframes lint && hyperframes check --snapshots
 ```
 
 ### Step 4：分级质量渲染并自动上传入库（`render`）
